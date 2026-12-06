@@ -297,13 +297,8 @@ func (sw *scheduleSweep) missed(ctx context.Context, sc store.RunSchedule, rule 
 			return scheduleTickNone
 		}
 	}
-	won, err := sw.st.AdvanceRunSchedule(ctx, sc.ID, sc.NextAt, rule.nextOccurrence(sw.now), nil, scheduleOutcomeMissed)
-	if err != nil {
-		slog.WarnContext(ctx, "wardynd: run schedule advance failed", slog.String("schedule", sc.ID.String()), slog.Any("err", err))
-		sw.fault(sc)
-	}
-	if !won {
-		return scheduleTickNone // another sweep recorded this slot, and wrote its row
+	if !sw.record(ctx, sc, store.RunScheduleRecord{Next: rule.nextOccurrence(sw.now), Outcome: scheduleOutcomeMissed}) {
+		return scheduleTickNone // the write failed, or another sweep or a resume moved the schedule on
 	}
 	sw.fire(ctx, sc, nil, "failure", map[string]any{"reason": scheduleOutcomeMissed, "due_at": sc.NextAt})
 	return scheduleTickMissed
@@ -369,8 +364,7 @@ func (sw *scheduleSweep) outcome(ctx context.Context, sc store.RunSchedule, rule
 		if reason == "" {
 			reason = strconv.Itoa(code)
 		}
-		sw.pause(ctx, sc, scheduleRefusedPrefix+reason)
-		if sw.advance(ctx, sc, rule, nil, scheduleOutcomeRefused) {
+		if sw.advancePaused(ctx, sc, rule, nil, scheduleOutcomeRefused, scheduleRefusedPrefix+reason) {
 			sw.fire(ctx, sc, nil, "failure", map[string]any{"reason": reason, "due_at": sc.NextAt})
 		}
 		return scheduleTickNone
@@ -467,14 +461,17 @@ func (sw *scheduleSweep) settle(ctx context.Context, sc store.RunSchedule, rule 
 }
 
 // dropInactive ends the booking of an owner no longer live: one write moves the slot on recorded
-// cancel_pending:identity_inactive for runID and pauses the schedule identity_inactive (advancePaused), then the run
+// cancel_pending:identity_inactive for runID and pauses the schedule identity_inactive (record, owed), then the run
 // is cancelled and that record settled (retryCancel). retryCancels reads a pending cancel paused or not, so a cancel
 // that fails, or a stop after the write, leaves it owed on a paused schedule; a resume after that write is the
-// owner's own and stands. A write that fails records, pauses and cancels nothing: the schedule stays as it was (held,
-// or with the run only in its slot's key), and the next tick decides again from the owner's standing then.
+// owner's own and stands. A resume before it gave the schedule a new authority: the write still records the cancel
+// owed, but leaves the pause to the next tick under that authority. A write that fails records, pauses and cancels
+// nothing: the schedule stays as it was (held, or with the run only in its slot's key), and the next tick decides
+// again from the owner's standing then.
 func (sw *scheduleSweep) dropInactive(ctx context.Context, sc store.RunSchedule, rule scheduleRule, runID uuid.UUID) {
 	pending := scheduleOutcomeCancelPending + schedulePausedIdentity
-	if !sw.advancePaused(ctx, sc, rule, &runID, pending, schedulePausedIdentity) {
+	if !sw.record(ctx, sc, store.RunScheduleRecord{Next: rule.nextOccurrence(sc.NextAt), RunID: &runID, Outcome: pending,
+		Pause: schedulePausedIdentity, Owed: true}) {
 		return // the write failed, or another sweep recorded this slot and owes or settled its booking
 	}
 	slot := sc.NextAt
@@ -586,39 +583,40 @@ func (sw *scheduleSweep) settleErasures(ctx context.Context) {
 	}
 }
 
-// advance moves the schedule past this slot to the next after it, and reports whether this sweep's
-// compare-and-set did: only then does it write the slot's run.schedule.fire row, so two sweeps at once write one.
+// advance moves the schedule past this slot to the next after it (advancePaused, with no pause), and reports whether
+// this sweep's write did: only then does it write the slot's run.schedule.fire row, so two sweeps at once write one.
 func (sw *scheduleSweep) advance(ctx context.Context, sc store.RunSchedule, rule scheduleRule, runID *uuid.UUID, outcome string) bool {
-	won, err := sw.st.AdvanceRunSchedule(ctx, sc.ID, sc.NextAt, rule.nextOccurrence(sc.NextAt), runID, outcome)
-	if err != nil {
-		slog.WarnContext(ctx, "wardynd: run schedule advance failed", slog.String("schedule", sc.ID.String()), slog.Any("err", err))
-		sw.fault(sc)
-	}
-	return won && err == nil
+	return sw.advancePaused(ctx, sc, rule, runID, outcome, "")
 }
 
-// advancePaused is advance that, when reason is not "", also pauses the schedule as the system with reason in the
-// same write (AdvanceRunScheduleAndPause), so a stop between the two never leaves one without the other. The pause's
-// run.schedule.pause row is written when that write paused it. It reports whether this sweep's write won the slot.
+// advancePaused records the slot's outcome, moves the schedule to its next occurrence and, when reason is not "",
+// pauses it as the system with reason, all in one write (record).
 func (sw *scheduleSweep) advancePaused(ctx context.Context, sc store.RunSchedule, rule scheduleRule, runID *uuid.UUID, outcome, reason string) bool {
-	if reason == "" {
-		return sw.advance(ctx, sc, rule, runID, outcome)
-	}
-	won, paused, err := sw.st.AdvanceRunScheduleAndPause(ctx, sc.ID, sc.NextAt, rule.nextOccurrence(sc.NextAt), runID, outcome, reason, sw.now)
+	return sw.record(ctx, sc, store.RunScheduleRecord{Next: rule.nextOccurrence(sc.NextAt), RunID: runID, Outcome: outcome, Pause: reason})
+}
+
+// record writes r to sc as this sweep read it (RecordRunSchedule): only while sc is still due at the occurrence read
+// and, unless r.Owed, still holds the authority read, so a resume since leaves the decision to the next tick under the
+// new authority; an owed cancel is still recorded then, without its pause. The pause's run.schedule.pause row is
+// written when this write paused the schedule. It reports whether the write matched; a write that fails is a fault.
+func (sw *scheduleSweep) record(ctx context.Context, sc store.RunSchedule, r store.RunScheduleRecord) bool {
+	r.ID, r.WasNext, r.AuthorityAt, r.PausedAt = sc.ID, sc.NextAt, sc.AuthorityAt, sw.now
+	won, paused, err := sw.st.RecordRunSchedule(ctx, r)
 	if err != nil {
-		slog.WarnContext(ctx, "wardynd: run schedule advance and pause failed", slog.String("schedule", sc.ID.String()), slog.Any("err", err))
+		slog.WarnContext(ctx, "wardynd: run schedule record failed", slog.String("schedule", sc.ID.String()), slog.Any("err", err))
 		sw.fault(sc)
 		return false
 	}
 	if paused {
-		sw.pauseAudit(ctx, sc, reason)
+		sw.pauseAudit(ctx, sc, r.Pause)
 	}
 	return won
 }
 
-// pause pauses a schedule as the system, with the reason; the row is written only when it was active.
+// pause pauses a schedule as the system, with the reason; the row is written only when it is active and still holds
+// the authority this sweep read (PauseRunScheduleAsRead).
 func (sw *scheduleSweep) pause(ctx context.Context, sc store.RunSchedule, reason string) {
-	paused, err := sw.st.PauseRunSchedule(ctx, sc.ID, reason, sw.now)
+	paused, err := sw.st.PauseRunScheduleAsRead(ctx, sc.ID, sc.AuthorityAt, reason, sw.now)
 	if err != nil {
 		slog.WarnContext(ctx, "wardynd: run schedule pause failed", slog.String("schedule", sc.ID.String()), slog.Any("err", err))
 		sw.fault(sc)

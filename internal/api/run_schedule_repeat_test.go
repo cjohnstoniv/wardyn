@@ -352,28 +352,52 @@ func (f *fakeScheduleStore) AdvanceRunSchedule(_ context.Context, id uuid.UUID, 
 	return true, nil
 }
 
-// AdvanceRunScheduleAndPause is AdvanceRunSchedule and PauseRunSchedule in one write: either's error fails both.
-func (f *fakeScheduleStore) AdvanceRunScheduleAndPause(_ context.Context, id uuid.UUID, wasNext, next time.Time, runID *uuid.UUID, outcome, reason string, at time.Time) (bool, bool, error) {
+// RecordRunSchedule is the store's one write of an occurrence's outcome and its pause, fenced on next_at and, unless
+// owed, on authority_at; the pause applies to an active row of the generation read. advanceErr fails it, and pauseErr
+// too when it pauses.
+func (f *fakeScheduleStore) RecordRunSchedule(_ context.Context, r store.RunScheduleRecord) (bool, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := cmp.Or(f.advanceErr, f.pauseErr); err != nil {
+	err := f.advanceErr
+	if r.Pause != "" {
+		err = cmp.Or(err, f.pauseErr)
+	}
+	if err != nil {
 		return false, false, err
 	}
-	sc, ok := f.rows[id]
-	if !ok || !sc.NextAt.Equal(wasNext) {
+	sc, ok := f.rows[r.ID]
+	sameAuthority := ok && sc.AuthorityAt.Equal(r.AuthorityAt)
+	if !ok || !sc.NextAt.Equal(r.WasNext) || !(r.Owed || sameAuthority) {
 		return false, false, nil
 	}
-	sc.NextAt, sc.LastDueAt, sc.LastRunID, sc.LastOutcome = next, &wasNext, runID, outcome
-	paused := sc.PausedAt == nil
+	sc.NextAt, sc.LastDueAt, sc.LastRunID, sc.LastOutcome = r.Next, &r.WasNext, r.RunID, r.Outcome
+	paused := sc.PausedAt == nil && r.Pause != "" && sameAuthority
 	if paused {
-		sc.PausedAt, sc.PausedReason = &at, reason
+		at := r.PausedAt
+		sc.PausedAt, sc.PausedReason = &at, r.Pause
 	}
-	f.rows[id] = sc
+	f.rows[r.ID] = sc
 	if err := f.lostAnswer; err != nil {
 		f.lostAnswer = nil
 		return false, false, err
 	}
 	return true, paused, nil
+}
+
+// PauseRunScheduleAsRead is PauseRunSchedule on a row that still holds the authority read.
+func (f *fakeScheduleStore) PauseRunScheduleAsRead(_ context.Context, id uuid.UUID, authorityAt time.Time, reason string, at time.Time) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.pauseErr != nil {
+		return false, f.pauseErr
+	}
+	sc, ok := f.rows[id]
+	if !ok || sc.PausedAt != nil || !sc.AuthorityAt.Equal(authorityAt) {
+		return false, nil
+	}
+	sc.PausedAt, sc.PausedReason = &at, reason
+	f.rows[id] = sc
+	return true, nil
 }
 
 func (f *fakeScheduleStore) ScheduleOwnerSignedInAt(context.Context, string) (time.Time, bool, error) {
@@ -1432,6 +1456,107 @@ func TestRunScheduleSweep_IdentityPauseIsWrittenWithItsCancel(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// resumed is the owner's pause and resume of id as the store records them: active again under a new authority taken at
+// at, due at exactly the same start (a resume before it).
+func (f *fakeScheduleStore) resumed(id uuid.UUID, at time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	sc := f.rows[id]
+	sc.PausedAt, sc.PausedReason, sc.AuthorityAt = nil, "", at
+	f.rows[id] = sc
+}
+
+// A sweep that read a schedule, then decided under its owner's standing, writes nothing the decision rests on once the
+// owner has paused and resumed the schedule in between, even with its next start exactly the same: no pause, no
+// record of a kept booking. The next tick decides under the new authority. A run the old decision must cancel is still
+// cancelled and recorded (owed), without the pause. The control is the same tick with no resume.
+func TestRunScheduleSweep_StaleSweepLeavesAResumedScheduleToItsNewAuthority(t *testing.T) {
+	t.Setenv(envScheduledRuns, "1")
+	for _, tc := range []struct {
+		name       string
+		held, live bool
+		set        func(st *fakeScheduleStore, now time.Time)
+		reason     string
+	}{
+		{"group gained, nothing booked", false, true, func(st *fakeScheduleStore, _ time.Time) {
+			st.groups = store.PrincipalGroups{Groups: []string{"gained"}}
+		}, schedulePausedGroupsChanged},
+		{"idle, booking held", true, true, func(st *fakeScheduleStore, now time.Time) { st.signedIn = now.Add(-scheduleOwnerIdle - time.Hour) },
+			schedulePausedOwnerIdle},
+		{"not live, booking held", true, false, func(*fakeScheduleStore, time.Time) {}, schedulePausedIdentity},
+	} {
+		for _, resumed := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, resumed %v", tc.name, resumed), func(t *testing.T) {
+				now := time.Now()
+				st := newFakeScheduleStore()
+				sc := st.seed(now.Add(time.Minute), false)
+				runID := uuid.New()
+				st.runs = map[uuid.UUID]types.AgentRun{runID: {ID: runID, State: types.RunQueued}}
+				srv := scheduleTestServer(st)
+				create := booking201(uuid.New(), false, nil)
+				if tc.held {
+					create = heldOrBoundBooking(t, srv, st, now, runID, false)
+				}
+				tc.set(st, now)
+				newAuthority := now.Add(time.Second)
+				sw, creates := testSweep(srv, st, now, create, tc.live)
+				cancels := 0
+				sw.cancel = func(context.Context, uuid.UUID, string) (bool, error) { cancels++; return true, nil }
+				sw.live = func(context.Context, queueAuthority, time.Time) (bool, error) {
+					if resumed {
+						st.resumed(sc.ID, newAuthority) // after the due read, before any write
+					}
+					return tc.live, nil
+				}
+				if err := sw.run(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				got := st.row(t, sc.ID)
+				if pauses := pauseRowsNaming(srv, tc.reason); resumed == (got.PausedAt != nil) || pauses != map[bool]int{true: 0, false: 1}[resumed] {
+					t.Fatalf("schedule %+v with %d pause rows naming %s; want it paused only without the resume", got, pauses, tc.reason)
+				}
+				if !resumed && got.PausedReason != tc.reason {
+					t.Errorf("paused %q; want %s", got.PausedReason, tc.reason)
+				}
+				switch {
+				case !tc.held:
+					if *creates != 0 || !got.NextAt.Equal(sc.NextAt) || got.LastOutcome != "" {
+						t.Errorf("%d creates, schedule %+v; want nothing booked or recorded", *creates, got)
+					}
+				case tc.live && resumed:
+					if cancels != 0 || !scheduleBookingHeld(got) || !got.NextAt.Equal(sc.NextAt) || fireRowsBooked(srv, runID) != 0 {
+						t.Errorf("%d cancels, schedule %+v; want the booking still held for its slot, nothing recorded", cancels, got)
+					}
+				case tc.live:
+					if cancels != 0 || got.LastOutcome != scheduleOutcomeBooked || got.NextAt.Equal(sc.NextAt) || fireRowsBooked(srv, runID) != 1 {
+						t.Errorf("%d cancels, schedule %+v; want the booking recorded and kept", cancels, got)
+					}
+				default:
+					if cancels != 1 || got.LastOutcome != scheduleOutcomeCancelled+schedulePausedIdentity || got.NextAt.Equal(sc.NextAt) {
+						t.Errorf("%d cancels, schedule %+v; want the run cancelled and recorded %s%s", cancels, got, scheduleOutcomeCancelled, schedulePausedIdentity)
+					}
+					if rows := fireRowsNaming(srv, schedulePausedIdentity); len(rows) != 1 {
+						t.Errorf("fire rows naming %s = %v; want one", schedulePausedIdentity, rows)
+					}
+				}
+				if !resumed || !tc.live {
+					return
+				}
+				// The next tick reads the new authority, under which the owner may book.
+				st.groups, st.signedIn = store.PrincipalGroups{Groups: []string{}}, now
+				sw2, creates2 := testSweep(srv, st, now, create, true)
+				if err := sw2.run(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				if got := st.row(t, sc.ID); got.PausedAt != nil || got.LastOutcome != scheduleOutcomeBooked || got.NextAt.Equal(sc.NextAt) ||
+					*creates2 != map[bool]int{true: 0, false: 1}[tc.held] {
+					t.Errorf("the next tick: %d creates, schedule %+v; want the slot booked under the new authority, active", *creates2, got)
+				}
+			})
+		}
 	}
 }
 

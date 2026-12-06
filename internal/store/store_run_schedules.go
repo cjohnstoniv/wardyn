@@ -139,6 +139,18 @@ func (s PG) PauseRunSchedule(ctx context.Context, id uuid.UUID, reason string, a
 	return tag.RowsAffected() == 1, nil
 }
 
+// PauseRunScheduleAsRead is PauseRunSchedule for the leader sweep: it pauses the schedule only while it is still the
+// generation the sweep read, authority_at (a create or a resume sets it), so a pause decided under an authority the
+// owner has since replaced by a resume never applies to the new one.
+func (s PG) PauseRunScheduleAsRead(ctx context.Context, id uuid.UUID, authorityAt time.Time, reason string, at time.Time) (bool, error) {
+	tag, err := s.Pool.Exec(ctx, `UPDATE run_schedules SET paused_at = $4, paused_reason = $3
+		WHERE id = $1 AND paused_at IS NULL AND authority_at = $2`, id, authorityAt, reason, at)
+	if err != nil {
+		return false, fmt.Errorf("store: pause run schedule: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // ResumeRunSchedule makes a paused schedule active with a fresh authority and its next start; false when
 // it is gone or not paused.
 func (s PG) ResumeRunSchedule(ctx context.Context, id uuid.UUID, authority json.RawMessage, authorityAt, next time.Time) (bool, error) {
@@ -218,19 +230,40 @@ func (s PG) AdvanceRunSchedule(ctx context.Context, id uuid.UUID, wasNext, next 
 	return tag.RowsAffected() == 1, nil
 }
 
-// AdvanceRunScheduleAndPause is AdvanceRunSchedule that, in the same write, pauses the schedule with reason at at
-// when it is active, so the outcome is never recorded without the pause, nor the pause without the outcome. paused
-// reports whether this write paused it: a schedule already paused keeps its pause and reason.
-func (s PG) AdvanceRunScheduleAndPause(ctx context.Context, id uuid.UUID, wasNext, next time.Time, runID *uuid.UUID, outcome, reason string, at time.Time) (won, paused bool, err error) {
-	err = s.Pool.QueryRow(ctx, `UPDATE run_schedules SET next_at = $3, last_due_at = $2, last_run_id = $4, last_outcome = $5,
-		paused_reason = CASE WHEN paused_at IS NULL THEN $6 ELSE paused_reason END, paused_at = COALESCE(paused_at, $7)
-		WHERE id = $1 AND next_at = $2 RETURNING paused_at = $7 AND paused_reason = $6`,
-		id, wasNext, next, runID, outcome, reason, at).Scan(&paused)
+// RunScheduleRecord is the leader sweep's write of one occurrence's outcome to a schedule it read due at WasNext
+// under the authority taken at AuthorityAt: the schedule moves to Next with RunID and Outcome recorded, and, when Pause
+// is set, is paused with that reason as of PausedAt in the same write.
+type RunScheduleRecord struct {
+	ID                   uuid.UUID
+	WasNext, AuthorityAt time.Time
+	Next                 time.Time
+	RunID                *uuid.UUID
+	Outcome              string
+	Pause                string
+	PausedAt             time.Time
+	// Owed marks an outcome that carries a booked run's cancel: it is written while the occurrence is still due
+	// whatever authority the schedule now holds, and only its pause waits on the generation read.
+	Owed bool
+}
+
+// RecordRunSchedule writes r as one compare-and-set: on next_at = WasNext, so one occurrence is never recorded twice,
+// and, unless r.Owed, on authority_at = AuthorityAt, so nothing decided under an authority the owner has since
+// replaced by a resume applies to the new one. The pause applies only to an active schedule of that generation, so
+// the outcome is never recorded without its pause, nor the pause without the outcome. won reports whether the write
+// matched; paused whether this write paused the schedule, judged from the row as it stood under the write's lock.
+func (s PG) RecordRunSchedule(ctx context.Context, r RunScheduleRecord) (won, paused bool, err error) {
+	err = s.Pool.QueryRow(ctx, `UPDATE run_schedules s SET next_at = $4, last_due_at = $2, last_run_id = $5, last_outcome = $6,
+		paused_reason = CASE WHEN o.paused_at IS NULL AND $7 <> '' AND s.authority_at = $3 THEN $7 ELSE s.paused_reason END,
+		paused_at = CASE WHEN o.paused_at IS NULL AND $7 <> '' AND s.authority_at = $3 THEN $8 ELSE s.paused_at END
+		FROM (SELECT id, paused_at FROM run_schedules WHERE id = $1 FOR UPDATE) o
+		WHERE s.id = o.id AND s.next_at = $2 AND ($9 OR s.authority_at = $3)
+		RETURNING o.paused_at IS NULL AND $7 <> '' AND s.authority_at = $3`,
+		r.ID, r.WasNext, r.AuthorityAt, r.Next, r.RunID, r.Outcome, r.Pause, r.PausedAt, r.Owed).Scan(&paused)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return false, false, nil
 	case err != nil:
-		return false, false, fmt.Errorf("store: advance and pause run schedule: %w", err)
+		return false, false, fmt.Errorf("store: record run schedule: %w", err)
 	}
 	return true, paused, nil
 }

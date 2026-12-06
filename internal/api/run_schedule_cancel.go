@@ -66,18 +66,25 @@ func scheduleCancelRecord(reason string, runID uuid.UUID, dueAt time.Time, stopp
 
 // dropAdvance moves the schedule past the slot once the cancel of its booking with reason has answered
 // (scheduleCancelRecord). A cancel that failed (err) moves it recorded cancel_pending:<reason> with no fire row, for
-// the next tick to retry (retryCancels).
+// the next tick to retry (retryCancels). Either record is the booked run's (owed), so it is written while the slot is
+// still due even if the owner resumed the schedule since it was read.
 func (sw *scheduleSweep) dropAdvance(ctx context.Context, sc store.RunSchedule, rule scheduleRule, runID uuid.UUID, reason string, stopped bool, err error) {
 	if err != nil {
 		slog.ErrorContext(ctx, "wardynd: run schedule booking not cancelled; the next tick tries again", slog.String("schedule", sc.ID.String()),
 			slog.String("run_id", runID.String()), slog.Any("err", err))
-		sw.advance(ctx, sc, rule, &runID, scheduleOutcomeCancelPending+reason)
+		sw.owe(ctx, sc, rule, runID, scheduleOutcomeCancelPending+reason)
 		return
 	}
 	outcome, result, data := scheduleCancelRecord(reason, runID, sc.NextAt, stopped)
-	if sw.advance(ctx, sc, rule, &runID, outcome) {
+	if sw.owe(ctx, sc, rule, runID, outcome) {
 		sw.fire(ctx, sc, &runID, result, data)
 	}
+}
+
+// owe records the slot's outcome for its booked run runID, owed (record): written while the slot is still due, whatever
+// authority the schedule now holds.
+func (sw *scheduleSweep) owe(ctx context.Context, sc store.RunSchedule, rule scheduleRule, runID uuid.UUID, outcome string) bool {
+	return sw.record(ctx, sc, store.RunScheduleRecord{Next: rule.nextOccurrence(sc.NextAt), RunID: &runID, Outcome: outcome, Owed: true})
 }
 
 // retryCancels retries the cancel of each booking recorded cancel_pending:<reason>, paused or not, in two lanes
