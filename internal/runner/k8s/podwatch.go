@@ -207,6 +207,13 @@ func (nw *nsPodWatch) ring(p *corev1.Pod) {
 // have missed a change.
 func (w *podWatch) run(ns string, nw *nsPodWatch) {
 	defer w.wg.Done()
+	// However run ends, a watch that was live is marked not live and its waits are rung, so none is left on the
+	// resync of a watch that is gone: a close can land after a clean end, between the drain and the next open.
+	defer func() {
+		if nw.live.Swap(false) {
+			nw.ring(nil)
+		}
+	}()
 	rv, backoff, refused, announced := "", time.Second, false, false
 	for {
 		timeout := podWatchTimeoutSeconds
