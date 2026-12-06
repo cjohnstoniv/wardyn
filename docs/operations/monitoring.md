@@ -183,6 +183,7 @@ processors:
 - With `WARDYN_MODEL_USAGE=off` the call row keeps its times, status and ending but not the model or the counts, so a metered call's span has no GenAI usage attributes.
 - Prompts, answers, tool arguments and results, headers, paths and query strings are never on a call span.
 - Times are the run proxy's clock; a decision row's span uses wardynd's, so the two can differ by the hosts' skew.
+- A runner's call record whose end time is more than 5 minutes ahead of the database's clock at ingest is rejected: its row is written as `call_invalid` and has no call span. Keep each runner's clock within 5 minutes of the organisation's.
 - Each call span says who saw it in `wardyn.evidence_source`: `wardyn` when the organisation's own proxy or engine did, `runner_asserted` when a runner reported it.
 - A row whose run's trace id could not be read at that moment keeps its log record, with no trace or span id, and gets no span; it is never placed in the caller's trace.
 - Runs on runners get call spans when the runner, its proxy image and the organisation are all this release or newer. Their call spans and rows say `evidence_source` `runner_asserted`: the runner reported them, and nobody else can check them. A runner that cannot take them runs the call unchanged, with no call span.
