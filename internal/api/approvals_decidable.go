@@ -283,8 +283,10 @@ func (s *Server) scopeAvailable(r *http.Request, ap types.ApprovalRequest, run t
 	if !isHostCallRow(ap) || hostCallExact(ap) || hostCallAcceptsOnce(ap) {
 		return true
 	}
+	// decide reads the global tree before it looks at the run's unit, so a run with no unit meets the fallback too.
+	_, terr := s.deciderTree(r.Context())
 	v, err := s.governingRule(r.Context(), ap, run)
-	v.unreadable = err != nil // rules that cannot be read cap a decision at once
+	v.unreadable = err != nil || terr != nil // rules that cannot be read cap a decision at once
 	_, ok := decisionScope(ap, v)
 	return ok
 }

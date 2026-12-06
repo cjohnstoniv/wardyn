@@ -226,4 +226,42 @@ func TestApprovalRowsSayWhenTheRulesCouldNotBeRead(t *testing.T) {
 			t.Errorf("mayDecide: legacy host hold %v, plain egress hold %v, want false and true (the attention view reads it)", f.mayDecideAs(ctx, legacy), f.mayDecideAs(ctx, plain))
 		}
 	})
+
+	t.Run("a legacy host hold on a run with no unit, with the global tree unreadable, takes no place in the list", func(t *testing.T) {
+		f := newDCFix(t, func(f *dcFix) { f.run.UnitID = nil })
+		f.st.setRules(f.root.ID, dcRule(types.DeciderKindEgressDomain, types.DeciderUnitAdmins))
+		dcUnreadable["rules"](f.st)
+		now := time.Now().UTC()
+		// 499 holds a person can decide, then the legacy hold (older than they), then one more they can: the legacy
+		// hold would take the last of the 500 places if it counted, and push the last one out.
+		f.seedAged(types.ApprovalEgressDomain, f.run.ID, maxDecidableByMe-1, now)
+		legacy := f.hostHold()
+		legacy.RequestedAt = now.Add(-time.Second)
+		f.aps.mu.Lock()
+		f.aps.byID[legacy.ID] = legacy
+		f.aps.mu.Unlock()
+		f.seedAged(types.ApprovalEgressDomain, f.run.ID, 1, now.Add(-2*time.Second))
+
+		viewer := dcSecurity(t, dcSec) // another security admin than the run's creator
+		w, rows := f.inbox(viewer, "?decidable_by=me")
+		if w.Code != http.StatusOK || len(rows) != maxDecidableByMe || w.Header().Get("X-Wardyn-Truncated") != "" {
+			t.Fatalf("Waiting on you = %d, %d rows, truncated %q, want 200 and the %d plain holds, not cut", w.Code, len(rows), w.Header().Get("X-Wardyn-Truncated"), maxDecidableByMe)
+		}
+		for _, r := range rows {
+			if r["id"] == legacy.ID.String() {
+				t.Fatal("the legacy host hold is in Waiting on you")
+			}
+		}
+		if f.mayDecideAs(dcCtx(dcSec, oidc.RoleSecurityAdmin, nil, false), legacy) {
+			t.Error("mayDecide (attention's read) is true for the legacy hold")
+		}
+		for _, verb := range []string{"approve", "deny"} {
+			if w := f.decide(viewer, legacy, verb, ""); w.Code < http.StatusBadRequest {
+				t.Errorf("%s of the legacy hold = %d %s, want a refusal", verb, w.Code, w.Body)
+			}
+		}
+		if f.row(legacy).State != types.ApprovalPending {
+			t.Errorf("state %s after the refusals, want PENDING", f.row(legacy).State)
+		}
+	})
 }
