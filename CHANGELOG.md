@@ -14,7 +14,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Fixed
 
 - On a macOS VM run, refusals of more of Apple's background service hosts (software and push service set-up, location, news, weather and stocks, among others) carry `dest_category: apple_system_service`, so `?exclude_dest_category=apple_system_service` leaves them out. Only the tag changes: these hosts are not denied or allowed differently.
-- A macOS VM run refused because the default size is under the VM's minimum now names the policy field to set (`resources.cpu_millis` or `resources.memory_mib`).
+- A macOS VM run refused because the default size is under the VM's minimum now names the field to set on the run request and its least value in that field's units (`resources.cpu_millis` 4000 for 4 CPU, `resources.memory_mib`).
 
 ## [0.11.0-rc.14] — 2026-12-06
 
