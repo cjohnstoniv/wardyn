@@ -310,3 +310,77 @@ func TestDrivesCheck_AManifestThatDoesNotSayItNamesEveryHomeIsIncomplete(t *test
 		t.Fatalf("drives = %+v; want incomplete giving why the holds could not be read", c)
 	}
 }
+
+// TestExpectedHomes_AHeldObjectBelongsToTheDriveWithTheLongestPrefix: two drives made before object names carried the
+// drive id, "data" and "data-archive", share the prefix "wardyn-drive-data-". The object held for "data-archive" is
+// its home alone: "data" is not given a home "archive-<home>" that does not exist, and its own held object stays its
+// own. Mutation: let every matching drive claim the object, and "data" gets the archive's home.
+func TestExpectedHomes_AHeldObjectBelongsToTheDriveWithTheLongestPrefix(t *testing.T) {
+	data := types.UserDrive{ID: uuid.New(), Name: "data", Backend: types.DriveBackendDockerVolume}
+	archive := types.UserDrive{ID: uuid.New(), Name: "data-archive", Backend: types.DriveBackendDockerVolume}
+	const archiveHome, dataHome = "d-0123456789abcdef", "d-fedcba9876543210"
+	held := [][2]string{
+		{string(archive.Backend), types.DriveObjectName(archive, archiveHome)},
+		{string(data.Backend), types.DriveObjectName(data, dataHome)},
+	}
+	got := expectedHomes([]types.UserDriveListItem{{UserDrive: data}, {UserDrive: archive}}, nil, held, false)
+	if homes := got[archive.ID.String()]; len(homes) != 1 || !homes[archiveHome] {
+		t.Errorf("data-archive homes = %v; want only %q", homes, archiveHome)
+	}
+	if homes := got[data.ID.String()]; len(homes) != 1 || !homes[dataHome] {
+		t.Errorf("data homes = %v; want only %q", homes, dataHome)
+	}
+}
+
+// TestDriveHomesNotNamedDetail_AnUnreadableHoldsTableNamesTheGrant: a manifest taken by a role that cannot read
+// drive_object_holds says so in its rehearsal detail and names the grant that fixes it; an unreadable team drives
+// switch does not.
+func TestDriveHomesNotNamedDetail_AnUnreadableHoldsTableNamesTheGrant(t *testing.T) {
+	const hint = "grant the manifest's role SELECT on drive_object_holds"
+	if d := driveHomesNotNamedDetail(rehearseSet{DriveHomesUnread: holdsUnread}); !strings.Contains(d, hint) || !strings.Contains(d, holdsUnread) {
+		t.Errorf("detail for unreadable holds = %q; want it to give the cause and %q", d, hint)
+	}
+	if d := driveHomesNotNamedDetail(rehearseSet{DriveHomesUnread: teamSwitchUnread}); strings.Contains(d, "drive_object_holds") || !strings.Contains(d, teamSwitchUnread) {
+		t.Errorf("detail for an unreadable team drives switch = %q; want no holds grant", d)
+	}
+}
+
+// TestVMSnapshotsCheck: a ready VM snapshot row in the manifest or in the restored database leaves the restore
+// incomplete, as does a count that is not known on either side; none ready on both sides passes. A zero in the manifest
+// does not excuse a ready row in the restore. The manifest's count survives its JSON, a zero included.
+func TestVMSnapshotsCheck(t *testing.T) {
+	three, one, none, negative := 3, 1, 0, -1
+	for name, tc := range map[string]struct {
+		manifest, restored *int
+		want               string
+	}{
+		"ready in the manifest":                      {&three, &none, resultIncomplete},
+		"zero in the manifest, ready in the restore": {&none, &one, resultIncomplete},
+		"ready on both sides":                        {&three, &three, resultIncomplete},
+		"none on either side":                        {&none, &none, resultPass},
+		"negative in the manifest":                   {&negative, &none, resultIncomplete},
+		"manifest uncounted":                         {nil, &none, resultIncomplete},
+		"restore uncounted":                          {&none, nil, resultIncomplete},
+	} {
+		if c := vmSnapshotsCheck(rehearseSet{VMSnapshotsReady: tc.manifest}, tc.restored); c.Result != tc.want {
+			t.Errorf("%s: %+v; want %s", name, c, tc.want)
+		}
+	}
+	c := vmSnapshotsCheck(rehearseSet{VMSnapshotsReady: &none}, &one)
+	if c.Counts["ready"] != 1 || c.Counts["manifest_ready"] != 0 || !strings.Contains(c.Detail, "1 ready VM snapshot rows in the restored database (0 in the manifest)") {
+		t.Errorf("zero in the manifest, one in the restore = %+v; want both counts named", c)
+	}
+	for _, n := range []*int{&none, &three} {
+		body, err := json.Marshal(recoveryManifest{VMSnapshotsReady: n})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var back recoveryManifest
+		if err := json.Unmarshal(body, &back); err != nil {
+			t.Fatal(err)
+		}
+		if back.VMSnapshotsReady == nil || *back.VMSnapshotsReady != *n {
+			t.Errorf("manifest round trip of %d = %v", *n, back.VMSnapshotsReady)
+		}
+	}
+}

@@ -86,7 +86,7 @@ func newRehearseRig(t *testing.T) *rehearseRig {
 	rg.set = rehearseSet{
 		ID: uuid.NewString(), Dir: t.TempDir(), Source: dsnIdentity{Host: "source.invalid", Port: 5432, Database: "wardyn"},
 		AgeRecipient: rg.id.Recipient().String(), KeyClasses: keyClasses(t, targetPool), Spool: recoverySpool{Basename: "spool.jsonl"},
-		Recordings: recoveryRecordings{Store: "pg"}, DriveHomesNamed: true,
+		Recordings: recoveryRecordings{Store: "pg"}, DriveHomesNamed: true, VMSnapshotsReady: new(int),
 	}
 	rg.set.Migration, err = db.NewestMigration()
 	if err != nil {

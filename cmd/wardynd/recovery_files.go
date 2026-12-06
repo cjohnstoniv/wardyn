@@ -265,7 +265,15 @@ func expectedHomes(drives []types.UserDriveListItem, grants []types.UserDriveGra
 			}
 		}
 	}
+	// A held object belongs to the drive whose prefix is longest: a slug-scheme drive "data" also matches the object
+	// of "data-archive", whose prefix extends its own.
+	type heldHome struct {
+		d    types.UserDrive
+		home string
+	}
 	for _, hold := range held {
+		var best []heldHome
+		bestLen := 0
 		for _, d := range byID {
 			if string(d.Backend) != hold[0] || !types.DriveObjectNamedByWardyn(d.Backend) {
 				continue
@@ -275,10 +283,18 @@ func expectedHomes(drives []types.UserDriveListItem, grants []types.UserDriveGra
 				prefixes = append(prefixes, types.DrivePortalObjectName(d, ""))
 			}
 			for _, p := range prefixes {
-				if home, found := strings.CutPrefix(hold[1], p); found && validSegment(home) {
-					add(d, home)
+				home, found := strings.CutPrefix(hold[1], p)
+				if !found || !validSegment(home) || len(p) < bestLen {
+					continue
 				}
+				if len(p) > bestLen {
+					best, bestLen = nil, len(p)
+				}
+				best = append(best, heldHome{d, home})
 			}
+		}
+		for _, b := range best {
+			add(b.d, b.home)
 		}
 	}
 	return out
@@ -390,13 +406,62 @@ func subdirs(root *os.Root, rel string) ([]string, error) {
 	return out, nil
 }
 
-// fileChecks are the rehearsal's recordings and drives checks.
+// fileChecks are the rehearsal's recordings, drives and VM snapshots checks.
 func (s *rehearseSession) fileChecks(ctx context.Context, set rehearseSet, root *os.Root) ([]rehearseCheck, error) {
 	rec, err := s.recordingsCheck(ctx, set, root)
 	if err != nil {
 		return nil, err
 	}
-	return []rehearseCheck{rec, drivesCheck(set, root)}, nil
+	return []rehearseCheck{rec, drivesCheck(set, root), vmSnapshotsCheck(set, s.restoredVMSnapshots(ctx))}, nil
+}
+
+// readyVMSnapshots counts the machine_snapshots rows in state ready, nil when they cannot be read: the manifest then
+// says it does not know (vmSnapshotsCheck). The error, which can name a role, goes to stderr only.
+func readyVMSnapshots(ctx context.Context, pool *pgxpool.Pool) *int {
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM machine_snapshots WHERE state = 'ready'`).Scan(&n); err != nil {
+		fmt.Fprintf(os.Stderr, "wardynd: the manifest does not count the ready VM snapshots (%v); a rehearsal of this set will be incomplete\n", err)
+		return nil
+	}
+	return &n
+}
+
+// restoredVMSnapshots counts the ready machine_snapshots rows in the restored database the rehearsal reads, nil when
+// they cannot be read. The manifest's count is the source's at the time it was taken; this is the restore's.
+func (s *rehearseSession) restoredVMSnapshots(ctx context.Context) *int {
+	tx, err := s.readTx(ctx, pgx.RepeatableRead)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "wardynd: the restored database's ready VM snapshots could not be counted (%v)\n", err)
+		return nil
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var n int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM machine_snapshots WHERE state = 'ready'`).Scan(&n); err != nil {
+		fmt.Fprintf(os.Stderr, "wardynd: the restored database's ready VM snapshots could not be counted (%v)\n", err)
+		return nil
+	}
+	return &n
+}
+
+// vmSnapshotsCheck is incomplete while the manifest or the restored database has a ready VM snapshot, or either count
+// is unknown or negative. A snapshot's converted base and layer file stay on the runner that made it and are in no tree of the
+// set, so restoring the database alone keeps the row ready while the files it names may be gone. The restored count
+// matters apart from the manifest's: the manifest's is the source's when it was taken, and the restored database may
+// hold a row it did not. The check never reads a runner.
+func vmSnapshotsCheck(set rehearseSet, restored *int) rehearseCheck {
+	c := rehearseCheck{Name: "vm_snapshots", Result: resultPass}
+	switch {
+	case set.VMSnapshotsReady == nil:
+		c.Result, c.Detail = resultIncomplete, "the manifest does not count the ready VM snapshots (an older release took it, or machine_snapshots could not be read); take the manifest again with this release"
+	case *set.VMSnapshotsReady < 0:
+		c.Result, c.Detail = resultIncomplete, "the manifest's ready VM snapshot count is negative, so it cannot be trusted; take the manifest again with this release"
+	case restored == nil:
+		c.Result, c.Detail = resultIncomplete, "the ready VM snapshots in the restored database could not be counted, so the runner files they name are not known to be covered"
+	case *set.VMSnapshotsReady > 0 || *restored > 0:
+		c.Counts = map[string]int{"ready": *restored, "manifest_ready": *set.VMSnapshotsReady}
+		c.Result, c.Detail = resultIncomplete, fmt.Sprintf("%d ready VM snapshot rows in the restored database (%d in the manifest): each one's converted base and layer file are on the runner that made it, not in the set, and this rehearsal does not check them", *restored, *set.VMSnapshotsReady)
+	}
+	return c
 }
 
 func (s *rehearseSession) recordingsCheck(ctx context.Context, set rehearseSet, root *os.Root) (rehearseCheck, error) {
@@ -642,7 +707,11 @@ const driveHomesNotNamed = "the manifest does not say it lists every drive home 
 func driveHomesNotNamedDetail(set rehearseSet) string {
 	switch {
 	case set.DriveHomesUnread != "":
-		return "the drive homes could not all be read when the manifest was taken (" + set.DriveHomesUnread + "), so a home its allocations and run holds name may be left out; take the manifest again"
+		d := "the drive homes could not all be read when the manifest was taken (" + set.DriveHomesUnread + "), so a home its allocations and run holds name may be left out; "
+		if strings.Contains(set.DriveHomesUnread, holdsUnread) {
+			return d + "grant the manifest's role SELECT on drive_object_holds if it lacks it, then take the manifest again"
+		}
+		return d + "take the manifest again"
 	case !set.DriveHomesNamed:
 		return driveHomesNotNamed
 	}

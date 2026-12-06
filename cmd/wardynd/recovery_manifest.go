@@ -52,6 +52,11 @@ type recoveryManifest struct {
 	// DriveHomesUnread says, in fixed words, which of drive_object_holds and the team drives switch could not be
 	// read, with DriveHomesNamed false. The error itself went to stderr.
 	DriveHomesUnread string `json:"drive_homes_unread,omitempty"`
+	// VMSnapshotsReady is the count of machine_snapshots rows in state ready when the manifest was taken. Each one's
+	// converted base and layer file are on the runner that made it, in no tree of the set, so a count above zero
+	// leaves the restore incomplete (vmSnapshotsCheck). Nil says the count could not be read, or an earlier release
+	// took the manifest.
+	VMSnapshotsReady *int `json:"vm_snapshots_ready,omitempty"`
 }
 
 // recoveryKeys is the key configuration the set was taken under, as fingerprints and counts only
@@ -199,10 +204,11 @@ func createRecoveryManifest(ctx context.Context, in manifestSources) error {
 	if err != nil {
 		return refusedTo("write the manifest", "%v", err)
 	}
+	vmReady := readyVMSnapshots(ctx, s.pool)
 	m := recoveryManifest{
 		Manifest: recoveryManifestVersion, SetID: uuid.NewString(), CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		WardyndVersion: version.Version, Source: src, Snapshot: snap, Keys: keys, AuditSpool: spool, Recordings: recordings, Drives: drives,
-		DriveHomesNamed: unread == "", DriveHomesUnread: unread,
+		DriveHomesNamed: unread == "", DriveHomesUnread: unread, VMSnapshotsReady: vmReady,
 	}
 	body, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
