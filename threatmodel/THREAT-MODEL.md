@@ -589,7 +589,7 @@ is not the deployment described above.**
 | | But the relay is cooperative, so for a tool that is not an attached remote MCP server the class stays open below L2. | |
 | Sandbox writing into the control plane through the brokered approvals route | An inbound write surface from inside B1, bounded in shape but not in volume: [detail](#sandbox-writing-into-the-control-plane-through-the-brokered-approvals-route). | B1, B5, AU |
 | Container-runtime escape via known runc/containerd CVE classes | Hardened-runc floor on Docker (cap-drop ALL, no-new-privileges, tmpfs, RuntimeDefault seccomp — never `unconfined` — host-gated AppArmor) and container-level PSS hardening on every Kubernetes pod (`baseSecurityContext`, [`internal/runner/k8s/naming.go`](../internal/runner/k8s/naming.go)) **[shipped]**. | CC2, L0 |
-| | No hostPath is shipped by construction; userns (`hostUsers:false`) is **[planned]** — [§7](#7-confinement-class-claims) CC1 states the full posture. | |
+| | No hostPath is shipped by construction; userns (`hostUsers:false`) is an opt-in (`k8s.userNamespaces.enabled`, CC1 only, boot-probed) the project has not live-qualified — [§7](#7-confinement-class-claims) CC1 states the full posture. | |
 | | CC2 (gVisor) interposes a userspace kernel where `runsc` is present. | |
 | | The shipped policy floor is CC1 (`min_confinement_class` in [`examples/policies/default.json`](../examples/policies/default.json)); an unspecified run resolves to the strongest class the runner advertises at or above it (`strongestAdvertisedAtOrAbove`, [`internal/api/runs_policy.go`](../internal/api/runs_policy.go); residual 47). | |
 | | On a CC1-only host, the hardened-runc floor plus L0 is the only shipped mitigation. | |
@@ -4641,8 +4641,12 @@ injected script whatever the CSP says.
   - **Shipped by construction:** no hostPath volume, pinned by
     `TestCreateSandbox_DriveShapesTheAgentPod`
     ([`internal/runner/k8s/sandbox_test.go`](../internal/runner/k8s/sandbox_test.go)).
-  - 🟡 **Planned / operator-side:** userns (`hostUsers:false`), and namespace Pod
-    Security Standards labels (the chart sets none).
+  - 🟡 **Opt-in, not live-qualified by the project:** user namespaces. A Kubernetes run (CC1 only) gets
+    `hostUsers: false` when `k8s.userNamespaces.enabled` is set; a boot probe in each runs namespace must
+    pass first, and a pod is held to the nodes whose probe passed. The project has not qualified it on a
+    live cluster, so the operator qualifies it on their own nodes
+    ([Pod hardening](../docs/operations/k8s-pod-hardening.md)).
+  - 🟡 **Planned / operator-side:** namespace Pod Security Standards labels (the chart sets none).
 - Raises the bar for container-escape via known runc/containerd CVE classes.
 - L0/L1/L2/L3 egress controls (tier-independent) carry the real network defense;
   isolation here is the thinnest layer.
