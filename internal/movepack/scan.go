@@ -14,6 +14,8 @@ import (
 	"path"
 	"strconv"
 	"strings"
+
+	"github.com/cjohnstoniv/wardyn/internal/gitpack"
 )
 
 // The scan reads what is cheap and certain beyond a file's stored bytes: every loose git object inflated,
@@ -42,7 +44,7 @@ func (r *Reader) startGit(p string) *gitFeed {
 			decode = func(src io.Reader) error { return r.alternates(gd, src) }
 		case dir == "pack/" && strings.HasSuffix(name, ".pack"):
 			decode = func(src io.Reader) error { return r.pack(p, src) }
-		case len(dir) == 3 && isHex(dir[:2]) && (len(name) == 38 || len(name) == 62) && isHex(name):
+		case len(dir) == 3 && gitpack.IsHex(dir[:2]) && (len(name) == 38 || len(name) == 62) && gitpack.IsHex(name):
 			decode = func(src io.Reader) error { return r.loose(dir[:2]+name, src) }
 		}
 	}
@@ -398,13 +400,3 @@ func (in *inflated) Read(p []byte) (int, error) {
 }
 
 func objectKind(k string) bool { return k == "blob" || k == "tree" || k == "commit" || k == "tag" }
-
-func isHex(s string) bool {
-	for i := range len(s) {
-		c := s[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return s != ""
-}

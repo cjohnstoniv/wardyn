@@ -260,6 +260,11 @@ func Inspect(body []byte) (Result, error) {
 			return Result{}, fmt.Errorf("gitpack: push-options section: %w", err)
 		}
 	}
+	for _, c := range cmds {
+		if len(c.Old) != format.size*2 || len(c.New) != format.size*2 {
+			return Result{}, fmt.Errorf("gitpack: command for %q has an object id that is not %d hex digits, the width of %s", c.Ref, format.size*2, format.name)
+		}
+	}
 	res := Result{ObjectFormat: format.name, Commands: cmds}
 	if len(rest) == 0 {
 		// No pack at all: fine for a delete-only push, a refusal otherwise.
@@ -340,10 +345,10 @@ func parseCommand(line string) (cmd Command, skip bool, err error) {
 		return Command{}, true, nil
 	}
 	parts := strings.SplitN(line, " ", 3)
-	if len(parts) != 3 || parts[2] == "" || !isHex(parts[0]) || !isHex(parts[1]) {
+	if len(parts) != 3 || parts[2] == "" || !isOIDHex(parts[0]) || !isOIDHex(parts[1]) {
 		return Command{}, false, fmt.Errorf("gitpack: unsupported receive-pack command %q", line)
 	}
-	return Command{Old: parts[0], New: parts[1], Ref: parts[2]}, false, nil
+	return Command{Old: strings.ToLower(parts[0]), New: strings.ToLower(parts[1]), Ref: parts[2]}, false, nil
 }
 
 // skipPktSection consumes one flush-terminated pkt-line section and returns
@@ -842,11 +847,17 @@ func copyFromBase(r *bytes.Reader, op byte, base, out []byte) ([]byte, error) {
 // uses to say "this ref does not exist" on either side of an update.
 func isZeroOID(oid string) bool { return oid != "" && strings.Trim(oid, "0") == "" }
 
-// isHex reports whether s is a non-empty run of lowercase hex digits.
-func isHex(s string) bool {
-	if s == "" {
-		return false
+// isOIDHex reports whether s is a non-empty run of hex digits in either case, the spelling git itself reads for an
+// object id; callers lower-case what they keep, so every comparison and lookup sees one spelling.
+func isOIDHex(s string) bool { return IsHex(strings.ToLower(s)) }
+
+// IsHex reports whether s is a non-empty run of lowercase hex digits: an object id as git and the forges spell one.
+func IsHex(s string) bool {
+	for i := range len(s) {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
 	}
-	_, err := hex.DecodeString(s)
-	return err == nil
+	return s != ""
 }

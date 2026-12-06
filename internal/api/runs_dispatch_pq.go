@@ -28,11 +28,11 @@ const egressPostureUnknownSentence = "The organisation's site configuration coul
 	"egress setting is unknown. Try again."
 
 // postQuantumProxyUnprovenSentence is the refusal of a require run whose proxy is not proven to enforce it. It names
-// the two forms runner.ProxyImageLoads accepts on this server.
+// the forms runner.ProxyImageLoads and runner.ProxyImageProven accept on this server.
 const postQuantumProxyUnprovenSentence = "The organisation requires post-quantum egress (egress.tls.post_quantum: require), " +
 	"and this server cannot prove its proxy image enforces it. Name the image by a release tag, " + runner.ReleaseProxyRepo +
 	":" + postQuantumProxyRelease + " or later, or by a proxy image digest this server's release build was stamped with; " +
-	"a mirror's copy is proven only by such a digest."
+	"a mirror's copy is proven by such a digest, or when it is pinned by a digest whose content is the release's proxy image."
 
 // errEgressPostureUnread is an MCP sandbox build whose site configuration was unread (roster_unreadable).
 var errEgressPostureUnread = errors.New("the site configuration could not be read")

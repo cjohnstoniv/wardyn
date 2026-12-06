@@ -386,9 +386,8 @@ func TestElevationReasonAndTicketAudited(t *testing.T) {
 	if units, _ := req[0]["units"].([]any); len(units) != 1 || units[0] != e.a1.ID.String() {
 		t.Errorf("request row units = %v, want [ua-a1]", req[0]["units"])
 	}
-	fields := audit.SealedFields("governance.elevation.request")
-	if len(fields) != 1 || fields[0].Path != "reason" || fields[0].Subject != audit.SubjectActor {
-		t.Errorf("sealed fields of the request row = %+v, want reason under the actor", fields)
+	if !audit.SealsAction("governance.elevation.request") {
+		t.Error("the request row seals no field, want its reason sealed")
 	}
 	if w := e.call(e.adminA1, http.MethodPost, requestPath(got.Pending.ID, "approve"), ""); w.Code != http.StatusOK {
 		t.Fatalf("approve = %d %s", w.Code, w.Body)

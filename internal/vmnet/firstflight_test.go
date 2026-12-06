@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
+	"github.com/cjohnstoniv/wardyn/internal/vmnet/vmnettest"
 	"net"
 	"os"
 	"testing"
@@ -23,7 +24,7 @@ func clientHello(t *testing.T, serverName string) []byte {
 	}()
 	var out []byte
 	buf := make([]byte, 4096)
-	_ = b.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_ = b.SetReadDeadline(time.Now().Add(vmnettest.HangGuard))
 	for {
 		n, err := b.Read(buf)
 		out = append(out, buf[:n]...)
@@ -70,6 +71,7 @@ func feed(t *testing.T, pause time.Duration, chunks ...[]byte) (flight, error) {
 
 func TestReadFlight(t *testing.T) {
 	defer func(h, f time.Duration) { helloBudget, firstWait = h, f }(helloBudget, firstWait)
+	// The relay's own first-flight timers under test: the 50 ms pause below stays inside them, the 1 s one outlasts them.
 	helloBudget, firstWait = 300*time.Millisecond, 300*time.Millisecond
 	hello := clientHello(t, "Example.COM")
 
@@ -148,7 +150,7 @@ func TestReadFlightWaitsByPort(t *testing.T) {
 		if err != nil || fl.kind != flightNone {
 			t.Fatalf(":%d: kind %v err %v, want a silent flight", port, fl.kind, err)
 		}
-		if got := c.deadline.Sub(start); got < want || got > want+time.Second {
+		if got := c.deadline.Sub(start); got < want || got > want+vmnettest.HangGuard {
 			t.Errorf(":%d: first-byte wait %v, want %v", port, got, want)
 		}
 	}

@@ -17,10 +17,13 @@ import (
 
 // TestPQEvidence_NonGoClientGroupIsRecorded: a custom image's client is not Go. curl (OpenSSL, or whatever TLS
 // library the host's curl uses) through a terminated tunnel gets its own negotiated group recorded as
-// agent_tls_group. Skipped where curl is absent.
+// agent_tls_group. Skipped where curl is absent, unless WARDYN_REQUIRE_INTEROP is set (hosted CI), where that fails.
 func TestPQEvidence_NonGoClientGroupIsRecorded(t *testing.T) {
 	curl, err := exec.LookPath("curl")
 	if err != nil {
+		if os.Getenv("WARDYN_REQUIRE_INTEROP") != "" {
+			t.Fatal("WARDYN_REQUIRE_INTEROP is set and there is no curl on this host")
+		}
 		t.Skip("no curl on this host")
 	}
 	up, _ := pqUpstream(t, nil)

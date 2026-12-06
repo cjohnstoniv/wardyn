@@ -227,7 +227,7 @@ func (f *forgeRepo) adoBranchTip(ctx context.Context, ref string) (string, error
 		if r.Name != ref {
 			continue
 		}
-		if !isHex(r.ObjectID) {
+		if !gitpack.IsHex(r.ObjectID) {
 			return "", fmt.Errorf("reading %s named no commit", ref)
 		}
 		return r.ObjectID, nil
@@ -240,7 +240,7 @@ func (f *forgeRepo) adoBranchTip(ctx context.Context, ref string) (string, error
 // answer lists changes, which nothing here reads, so one is asked for.
 func (f *forgeRepo) adoContains(ctx context.Context, target, base string) (string, error) {
 	targetType := "branch"
-	if len(target) == 40 && isHex(target) {
+	if len(target) == 40 && gitpack.IsHex(target) {
 		targetType = "commit"
 	}
 	var diff struct {
@@ -267,7 +267,7 @@ func (f *forgeRepo) adoContains(ctx context.Context, target, base string) (strin
 		return "", err
 	case status != http.StatusOK:
 		return "", fmt.Errorf("reading commit %s answered %d", base, status)
-	case !isHex(commit.TreeID):
+	case !gitpack.IsHex(commit.TreeID):
 		return "", fmt.Errorf("commit %s named no tree", base)
 	}
 	return commit.TreeID, nil

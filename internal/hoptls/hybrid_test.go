@@ -94,6 +94,11 @@ func TestRequireHybrid_DefaultGoPeerConnects(t *testing.T) {
 
 func TestRequireHybrid_NamesItsRefusalOfAClassicalPeer(t *testing.T) {
 	for _, classical := range [][]tls.CurveID{{tls.X25519}, {tls.CurveP256}, {tls.CurveP384, tls.CurveP521}} {
+		// A FIPS process does not offer X25519 at all, so its handshake fails before the group check and names
+		// no classical peer. TestHybridGroups_FIPSUsesOnlyTheSecPGroups covers the FIPS refusal of X25519.
+		if fipsMode() && slices.Contains(classical, tls.X25519) {
+			continue
+		}
 		srv, cli := hopPair(t)
 		cli.CurvePreferences = classical
 		_, srvErr, _ := handshake(RequireHybrid(srv), cli)
@@ -119,8 +124,11 @@ func TestRequireHybrid_KeepsTheCallersVerifyConnection(t *testing.T) {
 }
 
 func TestHybridGroups_FIPSUsesOnlyTheSecPGroups(t *testing.T) {
-	if got := HybridGroups(); !slices.Equal(got, []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024}) {
-		t.Fatalf("standard list = %v", got)
+	// The standard list is for a process not in FIPS mode; a FIPS process already has the FIPS list.
+	if !fipsMode() {
+		if got := HybridGroups(); !slices.Equal(got, []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024}) {
+			t.Fatalf("standard list = %v", got)
+		}
 	}
 	orig := fipsMode
 	fipsMode = func() bool { return true }

@@ -29,9 +29,6 @@ const (
 // host's CPU cores, at least one, at most the ceiling.
 func SuggestedRunnerMaxRuns(cpus int) int { return min(max(1, cpus/2), RunnerMaxRunsCeiling) }
 
-// ValidRunnerMaxRuns reports whether n is a Runs at once a self-hosted runner may hold.
-func ValidRunnerMaxRuns(n int) bool { return n >= 1 && n <= RunnerMaxRunsCeiling }
-
 // RunnerAmounts is an amount of CPU (milli-CPU), memory (MiB) and disk (MiB).
 type RunnerAmounts struct {
 	CPUMillis int64 `json:"cpu_millis"`

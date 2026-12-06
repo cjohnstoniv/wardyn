@@ -89,6 +89,7 @@ func startFakeProxy(t *testing.T, allowed ...string) *fakeProxy {
 				// A server that speaks first answers after the dial, and the run
 				// proxy's tunnel closes both legs once the client leg ends: a
 				// relay that half-closes a silent guest's leg loses the banner.
+				// Short on purpose: a silent guest sends nothing, so this wait ends by timeout.
 				_ = c.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
 				if _, err := brw.Peek(1); err == io.EOF {
 					f.tunnel <- nil
@@ -97,7 +98,7 @@ func startFakeProxy(t *testing.T, allowed ...string) *fakeProxy {
 				_, _ = io.WriteString(c, banner)
 			}
 			// The guest's close normally ends the read; the deadline only stops a hang, so it allows a loaded runner.
-			_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+			_ = c.SetReadDeadline(time.Now().Add(vmnettest.HangGuard))
 			b, _ := io.ReadAll(brw)
 			f.tunnel <- b
 		case r.URL.Path == dnsPath && r.URL.Host == "":
@@ -138,7 +139,7 @@ func newTestRelay(t *testing.T, f *fakeProxy) (*Relay, *vmnettest.Guest) {
 // hold a report past its next flush.
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(vmnettest.HangGuard); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		if cond() {
 			return
 		}
@@ -183,7 +184,7 @@ func TestRelayTLSFlows(t *testing.T) {
 	addr := g.Resolve(t, "origin", "test")
 
 	tlsDial := func(port uint16, sni string) {
-		c, err := g.Dial(addr, port, 3*time.Second)
+		c, err := g.Dial(addr, port, vmnettest.HangGuard)
 		if err != nil {
 			t.Fatalf("dial :%d: %v", port, err)
 		}
@@ -192,7 +193,7 @@ func TestRelayTLSFlows(t *testing.T) {
 		// server answer, which the fake never sends, stays short.
 		wc := &firstWrite{Conn: c, wrote: make(chan struct{})}
 		tc := tls.Client(wc, &tls.Config{ServerName: sni, InsecureSkipVerify: true})
-		_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+		_ = c.SetDeadline(time.Now().Add(vmnettest.HangGuard))
 		hs := make(chan struct{})
 		go func() { _ = tc.Handshake(); close(hs) }()
 		select {
@@ -204,6 +205,7 @@ func TestRelayTLSFlows(t *testing.T) {
 				t.Fatalf(":%d: the client wrote no ClientHello", port)
 			}
 		}
+		// Short on purpose: the fake never answers the handshake, so this wait ends by timeout.
 		_ = c.SetReadDeadline(time.Now().Add(time.Second))
 		<-hs
 	}
@@ -215,7 +217,7 @@ func TestRelayTLSFlows(t *testing.T) {
 			if len(b) < 5 || b[0] != 0x16 {
 				t.Fatalf("tunnel got %d bytes not starting with a ClientHello", len(b))
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(vmnettest.HangGuard):
 			t.Fatal("no tunnel")
 		}
 		ev, _ := f.snapshot()
@@ -255,8 +257,9 @@ func TestRelayTLSFlows(t *testing.T) {
 		}
 	})
 	t.Run("delayed ClientHello is refused", func(t *testing.T) {
+		// The relay's own first-flight timer under test, not a test wait.
 		helloBudget = 500 * time.Millisecond
-		c, err := g.Dial(addr, 443, 3*time.Second)
+		c, err := g.Dial(addr, 443, vmnettest.HangGuard)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -265,8 +268,9 @@ func TestRelayTLSFlows(t *testing.T) {
 		waitFor(t, "sni-missing report", refusedWith(f, "sni-missing"))
 	})
 	t.Run("nothing sent on 443 is refused", func(t *testing.T) {
+		// The relay's own first-flight timer under test, not a test wait.
 		firstWait = 500 * time.Millisecond
-		c, err := g.Dial(addr, 443, 3*time.Second)
+		c, err := g.Dial(addr, 443, vmnettest.HangGuard)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -276,7 +280,7 @@ func TestRelayTLSFlows(t *testing.T) {
 	t.Run("a server-speaks-first protocol on a granted port tunnels after the wait", func(t *testing.T) {
 		f.setBanner("SSH-2.0-origin\r\n")
 		defer f.setBanner("")
-		c, err := g.Dial(addr, 2222, 3*time.Second)
+		c, err := g.Dial(addr, 2222, vmnettest.HangGuard)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -284,7 +288,7 @@ func TestRelayTLSFlows(t *testing.T) {
 		// The banner comes after the relay's one-second wait, the tunnel request and the fake proxy's
 		// 200 ms check; on a loaded macOS runner a proxy request alone has taken a second. The deadline
 		// only stops a hang: the banner ends the read as soon as it arrives.
-		_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+		_ = c.SetReadDeadline(time.Now().Add(vmnettest.HangGuard))
 		line, err := bufio.NewReader(c).ReadString('\n')
 		if err != nil || line != "SSH-2.0-origin\r\n" {
 			t.Fatalf("banner %q, %v", line, err)
@@ -305,7 +309,7 @@ func TestRelayRefusals(t *testing.T) {
 		addr := g.Resolve(t, "denied", "test")
 		// The reset ends the dial; the bound only stops a hang. A frozen runner can outlast a short one before
 		// the relay has asked, and the dial then fails with no ask recorded.
-		if c, err := g.Dial(addr, 443, 10*time.Second); err == nil {
+		if c, err := g.Dial(addr, 443, vmnettest.HangGuard); err == nil {
 			c.Close()
 			t.Fatal("connected to a refused name")
 		}
@@ -317,7 +321,7 @@ func TestRelayRefusals(t *testing.T) {
 		}
 	})
 	t.Run("a literal address is reset at the SYN and reported", func(t *testing.T) {
-		if c, err := g.Dial([4]byte{1, 1, 1, 1}, 443, 3*time.Second); err == nil {
+		if c, err := g.Dial([4]byte{1, 1, 1, 1}, 443, vmnettest.HangGuard); err == nil {
 			c.Close()
 			t.Fatal("connected to a literal address")
 		}
@@ -355,13 +359,13 @@ func TestRelayRefusals(t *testing.T) {
 		// Both bounds only stop a hang: the handshake and the reply end the waits. The reply waits on the
 		// relay, its dial to the proxy and the proxy's answer, and a stalled macOS runner froze this read
 		// past a three-second bound.
-		c, err := g.Dial(addr, 80, 10*time.Second)
+		c, err := g.Dial(addr, 80, vmnettest.HangGuard)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer c.Close()
 		_, _ = io.WriteString(c, "GET /x HTTP/1.1\r\nHost: origin.test\r\nConnection: close\r\n\r\n")
-		_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+		_ = c.SetReadDeadline(time.Now().Add(vmnettest.HangGuard))
 		resp, err := http.ReadResponse(bufio.NewReader(c), nil)
 		if err != nil || resp.StatusCode != 200 {
 			t.Fatalf("resp %v %v", resp, err)
@@ -389,7 +393,7 @@ func TestRelayDropsOversizedFrames(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "out of bounds") {
 			t.Fatalf("Serve returned %v", err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(vmnettest.HangGuard):
 		t.Fatal("an oversized frame length did not end the connection")
 	}
 }
@@ -420,7 +424,7 @@ func TestListenReturnsOnCancelWithIdleGuest(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Listen = %v, want nil", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(vmnettest.HangGuard):
 		t.Fatal("Listen still serving an idle guest after cancel")
 	}
 }

@@ -128,7 +128,7 @@ func TestProxyDirectCarriesBytesUnchanged(t *testing.T) {
 
 	payload := []byte("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nWardyn-Vmnet-Flow: 0011223344556677\r\nWardyn-Vmnet-Stage: ask\r\n\r\n")
 	payload = append(payload, 0x00, 0xff, 0x16, 0x03, 0x01, 0x80)
-	c, err := g.Dial(addr, 3128, 3*time.Second)
+	c, err := g.Dial(addr, 3128, vmnettest.HangGuard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestProxyDirectCarriesBytesUnchanged(t *testing.T) {
 	if _, err := c.Write(payload); err != nil {
 		t.Fatal(err)
 	}
-	_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_ = c.SetReadDeadline(time.Now().Add(vmnettest.HangGuard))
 	got := make([]byte, len(payload))
 	if _, err := io.ReadFull(c, got); err != nil {
 		t.Fatalf("echo: %v", err)
@@ -197,7 +197,7 @@ func TestProxyDirectExplicitHTTPS(t *testing.T) {
 	tr := &http.Transport{
 		Proxy: http.ProxyURL(proxyURL),
 		DialContext: func(context.Context, string, string) (net.Conn, error) {
-			c, err := g.Dial(addr, 3128, 3*time.Second)
+			c, err := g.Dial(addr, 3128, vmnettest.HangGuard)
 			if err != nil {
 				return nil, err
 			}
@@ -206,7 +206,7 @@ func TestProxyDirectExplicitHTTPS(t *testing.T) {
 		TLSClientConfig: &tls.Config{RootCAs: pool},
 	}
 	defer tr.CloseIdleConnections()
-	resp, err := (&http.Client{Transport: tr, Timeout: 10 * time.Second}).Get("https://example.com/")
+	resp, err := (&http.Client{Transport: tr, Timeout: vmnettest.HangGuard}).Get("https://example.com/")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,11 +229,11 @@ func TestProxyDirectOnlyExactNameAndPort(t *testing.T) {
 	_, g, addr := directRelay(t, f, raw.addr, 0, &logs)
 	other := g.Resolve(t, "origin", "test")
 
-	if c, err := g.Dial(addr, 443, 2*time.Second); err == nil {
+	if c, err := g.Dial(addr, 443, vmnettest.HangGuard); err == nil {
 		c.Close()
 		t.Fatal("wardyn-proxy:443 connected")
 	}
-	if c, err := g.Dial(other, 3128, 2*time.Second); err == nil {
+	if c, err := g.Dial(other, 3128, vmnettest.HangGuard); err == nil {
 		c.Close()
 		t.Fatal("origin.test:3128 connected")
 	}
@@ -268,7 +268,7 @@ func TestProxyDirectPrepStillResets(t *testing.T) {
 	gs := stackGuest(t, rl.Serve)
 
 	a, _, _ := newNameTable(time.Now, maxNames).resolve("wardyn-proxy")
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), vmnettest.HangGuard)
 	c, err := gonet.DialContextTCP(ctx, gs, tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4(a), Port: 3128}, ipv4.ProtocolNumber)
 	cancel()
 	if err == nil {
@@ -290,7 +290,7 @@ func TestProxyDirectAtTheTunnelLimit(t *testing.T) {
 	var logs lockedBuf
 	rl, g, addr := directRelay(t, f, raw.addr, 1, &logs)
 
-	first, err := g.Dial(addr, 3128, 3*time.Second)
+	first, err := g.Dial(addr, 3128, vmnettest.HangGuard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,13 +298,13 @@ func TestProxyDirectAtTheTunnelLimit(t *testing.T) {
 	if _, err := first.Write([]byte{'x'}); err != nil {
 		t.Fatal(err)
 	}
-	_ = first.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_ = first.SetReadDeadline(time.Now().Add(vmnettest.HangGuard))
 	if _, err := io.ReadFull(first, make([]byte, 1)); err != nil {
 		t.Fatalf("first flow echo: %v", err)
 	}
 	waitFor(t, "the first flow's slot", opaqueIs(rl, 1))
 
-	if c, err := g.Dial(addr, 3128, 3*time.Second); err == nil {
+	if c, err := g.Dial(addr, 3128, vmnettest.HangGuard); err == nil {
 		c.Close()
 		t.Fatal("a second proxy-direct flow past the bound was accepted")
 	}

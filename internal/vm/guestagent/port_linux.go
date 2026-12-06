@@ -26,9 +26,7 @@ func ServePort(ctx context.Context, path string, h http.Handler) error {
 		return err
 	}
 	l := newPortListener(ctx, f, 200*time.Millisecond)
-	var protocols http.Protocols
-	protocols.SetUnencryptedHTTP2(true)
-	srv := &http.Server{Handler: h, Protocols: &protocols, HTTP2: agentHTTP2Config(), ReadHeaderTimeout: time.Minute}
+	srv := newAgentServer(h)
 	go func() {
 		<-ctx.Done()
 		_ = srv.Close()

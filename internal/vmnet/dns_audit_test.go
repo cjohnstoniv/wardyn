@@ -42,6 +42,7 @@ func (f *fakeProxy) dnsWith(want dnsRecord) func() bool {
 // query's real outcome reaches the proxy as a DNS record.
 func TestRelayDNSAuditKeepsSyntheticAnswers(t *testing.T) {
 	defer func(h, w time.Duration) { helloBudget, firstWait = h, w }(helloBudget, firstWait)
+	// The relay's own first-flight timers under test, not a test wait.
 	helloBudget, firstWait = 500*time.Millisecond, 500*time.Millisecond
 	f := startFakeProxy(t, "origin.test:443")
 	rl, g := newTestRelay(t, f)
@@ -53,11 +54,12 @@ func TestRelayDNSAuditKeepsSyntheticAnswers(t *testing.T) {
 	answered := dnsRecord{Name: "origin.test", Type: "A", Outcome: dnsAnswered, Answer: net.IP(addr[:]).String()}
 	waitFor(t, "answered A record", f.dnsWith(answered))
 
-	c, err := g.Dial(addr, 443, 3*time.Second)
+	c, err := g.Dial(addr, 443, vmnettest.HangGuard)
 	if err != nil {
 		t.Fatal(err)
 	}
 	tc := tls.Client(c, &tls.Config{ServerName: "origin.test", InsecureSkipVerify: true})
+	// Short on purpose: the fake origin never answers the handshake, so this only bounds the wait after the ClientHello is out.
 	_ = tc.SetDeadline(time.Now().Add(time.Second))
 	_ = tc.Handshake()
 	c.Close()
@@ -66,7 +68,7 @@ func TestRelayDNSAuditKeepsSyntheticAnswers(t *testing.T) {
 		if len(b) == 0 || b[0] != 0x16 {
 			t.Fatalf("tunnel got %d bytes, want a ClientHello", len(b))
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(vmnettest.HangGuard):
 		t.Fatal("no tunnel to the allowed host through the synthetic address")
 	}
 
@@ -202,7 +204,7 @@ func recv(t *testing.T, ch chan dnsRecord) dnsRecord {
 	select {
 	case q := <-ch:
 		return q
-	case <-time.After(2 * time.Second):
+	case <-time.After(vmnettest.HangGuard):
 		t.Fatal("no DNS record sent")
 	}
 	return dnsRecord{}
@@ -213,7 +215,7 @@ func expectNone(t *testing.T, ch chan dnsRecord) {
 	select {
 	case q := <-ch:
 		t.Fatalf("unexpected DNS record %+v", q)
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(100 * time.Millisecond): // short on purpose: nothing may arrive
 	}
 }
 

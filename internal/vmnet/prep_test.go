@@ -125,14 +125,14 @@ func TestPrepDialGuest(t *testing.T) {
 		_, _ = io.Copy(io.Discard, c)
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), vmnettest.HangGuard)
 	defer cancel()
 	c, err := rl.DialGuest(ctx, 22)
 	if err != nil {
 		t.Fatalf("DialGuest: %v", err)
 	}
 	defer c.Close()
-	_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_ = c.SetReadDeadline(time.Now().Add(vmnettest.HangGuard))
 	line := make([]byte, len("SSH-2.0-guest\r\n"))
 	if _, err := io.ReadFull(c, line); err != nil || string(line) != "SSH-2.0-guest\r\n" {
 		t.Fatalf("banner %q, %v", line, err)
@@ -222,7 +222,7 @@ func TestPrepRefusesAllGuestEgress(t *testing.T) {
 		addr [4]byte
 		port uint16
 	}{{[4]byte{1, 1, 1, 1}, 443}, {[4]byte{93, 184, 216, 34}, 80}, {[4]byte{10, 0, 2, 2}, 3128}, {[4]byte{169, 254, 169, 254}, 80}, {[4]byte{198, 18, 0, 1}, 443}} {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), vmnettest.HangGuard)
 		c, err := gonet.DialContextTCP(ctx, gs, tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4(target.addr), Port: target.port}, ipv4.ProtocolNumber)
 		cancel()
 		if err == nil {
