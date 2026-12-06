@@ -433,8 +433,9 @@ var (
 
 // gitIdentity moves the run's author (the person) from the env into git's global config, so a repository's own
 // user.* names the author. Only a key neither global file sets is written, each in a section gitAuthorSection
-// marks, in the file `git config --global` writes: a kept home's own user.name and user.email stay and win,
-// each on its own. MacScrub drops the sections again unless someone changed them. The committer env stays, so a
+// marks, at the start of the file `git config --global` writes: a kept home's own user.name and user.email, and
+// any [user] or [include]/[includeIf] after it (a work identity for some repositories), win over the run's, each
+// key on its own. MacScrub drops the sections again unless someone changed them. The committer env stays, so a
 // commit's committer still names the run. The env stays when the file cannot be written, or when
 // XDG_CONFIG_HOME moves git's XDG file where the scrub does not look.
 func (a *AgentRun) gitIdentity() {
@@ -456,7 +457,7 @@ func (a *AgentRun) gitIdentity() {
 				target = files[1]
 			}
 		}
-		if err := appendConfig(target, secs); err != nil {
+		if err := prependConfig(target, secs); err != nil {
 			a.say("the run's git author stays in the environment: " + err.Error())
 			return
 		}
@@ -476,23 +477,39 @@ func (a *AgentRun) gitGlobalSets(files []string, key string) bool {
 	return false
 }
 
-// appendConfig adds text to the git config file at path, on a line of its own.
-func appendConfig(path, text string) error {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o644)
+// prependConfig puts text at the start of the git config file at path (a link followed), so every later section
+// and include in it wins. A temporary file with the old file's mode is renamed over it, so a failed write leaves
+// the old file as it was.
+func prependConfig(path, text string) error {
+	if p, err := filepath.EvalSymlinks(path); err == nil {
+		path = p
+	}
+	mode := os.FileMode(0o644)
+	old, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		if fi, serr := os.Stat(path); serr == nil {
+			mode = fi.Mode().Perm()
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".wardyn-gitconfig-*")
 	if err != nil {
 		return err
 	}
-	if fi, serr := f.Stat(); serr == nil && fi.Size() > 0 {
-		last := make([]byte, 1)
-		if _, rerr := f.ReadAt(last, fi.Size()-1); rerr == nil && last[0] != '\n' {
-			text = "\n" + text
-		}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.WriteString(text + string(old))
+	if err == nil {
+		err = tmp.Chmod(mode)
 	}
-	_, err = f.WriteString(text)
-	if cerr := f.Close(); err == nil {
+	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // gitBrokerRoutes points git at the run proxy's brokers (configure_git_broker_insteadof and

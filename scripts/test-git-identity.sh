@@ -3,10 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # configure_git_identity (deploy/images/common/agent-run-lib.sh) with the system git: the run's author (the
-# person) moves from GIT_AUTHOR_* into git's global config, so a repository's own user.* names the author,
-# while GIT_COMMITTER_* stays in the env and a commit's committer still names the run. The broker rewrites
-# already in ~/.gitconfig are kept, a boot pane's second call only drops the env, and a failed write keeps
-# the env as dispatch sent it. The macOS launcher's half is internal/vm/guestagent's TestAgentRunGitIdentity.
+# person) moves from GIT_AUTHOR_* into the start of ~/.gitconfig, so a repository's own user.*, the file's own
+# identity and an includeIf work identity name the author, while GIT_COMMITTER_* stays in the env and a commit's
+# committer still names the run. The broker rewrites already in ~/.gitconfig are kept, a boot pane's second call
+# only drops the env, and a failed write keeps the env as dispatch sent it. The macOS launcher's half is internal/vm/guestagent's TestAgentRunGitIdentity.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 LIB="$PWD/deploy/images/common/agent-run-lib.sh"
@@ -54,6 +54,37 @@ got="$(run "$home" :)"
 [[ "$got" == "alice <alice@wardyn.local>|wardyn-agent:claude-code <run-1@agent.wardyn.local>|" \
     && "$(git config --file "$home/.gitconfig" --get-all user.email)" == "alice@wardyn.local" ]] \
     && ok "a second call leaves one user.email and drops the env" || bad "second call: $got"
+
+# A work identity an includeIf reads for some repositories wins over the run's; a repository's own user.* wins
+# over both; the committer stays the run.
+work="$tmp/work"; mkdir -p "$work/repos"
+printf '[core]\n\teditor = vi\n[includeIf "gitdir:%s/"]\n\tpath = %s\n' "$work/repos" "$work/work.gitconfig" >"$work/.gitconfig"
+printf '[user]\n\tname = Work\n\temail = work@example.com\n' >"$work/work.gitconfig"
+wrun() { # <repo-setup>: run, in a repository under the includeIf's directory
+    local repo; repo="$(mktemp -d "$work/repos/r.XXXXXX")"
+    env -i PATH="$PATH" "${quiet[@]}" HOME="$work" GIT_CONFIG_NOSYSTEM=1 \
+        GIT_AUTHOR_NAME=alice GIT_AUTHOR_EMAIL=alice@wardyn.local \
+        GIT_COMMITTER_NAME=wardyn-agent:claude-code GIT_COMMITTER_EMAIL=run-1@agent.wardyn.local \
+        bash -c 'set -euo pipefail; . "$1"; configure_git_identity; cd "$2"; git init -q; eval "$3"
+            git commit -q --allow-empty -m t
+            echo "$(git log -1 --format="%an <%ae>|%cn <%ce>")|${GIT_AUTHOR_NAME-}${GIT_AUTHOR_EMAIL-}"' \
+        _ "$LIB" "$repo" "$1"
+}
+got="$(wrun :)"
+[[ "$got" == "Work <work@example.com>|wardyn-agent:claude-code <run-1@agent.wardyn.local>|" ]] \
+    && ok "an includeIf work identity is the author in its repositories" || bad "includeIf work identity: $got"
+got="$(wrun 'git config user.email dev@example.com')"
+[[ "$got" == "Work <dev@example.com>|wardyn-agent:claude-code <run-1@agent.wardyn.local>|" ]] \
+    && ok "a repository's own user.email beats the work identity" || bad "includeIf plus local user.email: $got"
+got="$(run "$work" :)"
+[[ "$got" == "alice <alice@wardyn.local>|wardyn-agent:claude-code <run-1@agent.wardyn.local>|" ]] \
+    && ok "outside the includeIf's directory the author is the person" || bad "outside includeIf: $got"
+
+# A ~/.gitconfig with its own identity keeps it.
+own="$tmp/own"; mkdir -p "$own"; printf '[user]\n\tname = Pat\n\temail = pat@example.com\n' >"$own/.gitconfig"
+got="$(run "$own" :)"
+[[ "$got" == "Pat <pat@example.com>|wardyn-agent:claude-code <run-1@agent.wardyn.local>|" ]] \
+    && ok "~/.gitconfig's own identity is the author" || bad "own identity: $got"
 
 # A ~/.gitconfig that cannot be written: the env stays, so the person is still the author.
 bad_home="$tmp/badhome"; mkdir -p "$bad_home/.gitconfig"

@@ -448,8 +448,8 @@ func TestAgentRunGitIdentity(t *testing.T) {
 
 // Prepare, the task and the kept-machine scrub with the system git, the broker route written by prepare. During
 // the run a repository's own user.* names the author, each user.name and user.email the home sets (in
-// ~/.gitconfig or only in git's XDG file) wins over the run's, the run's author fills the others, and the
-// committer is always the run. After the scrub the run's author and the broker route are gone from whichever
+// ~/.gitconfig, only in git's XDG file, or in a work identity an includeIf reads) wins over the run's, the
+// run's author fills the others, and the committer is always the run. After the scrub the run's author and the broker route are gone from whichever
 // file held them, and the home keeps its own settings, an identity the person set during the run included.
 func TestAgentRunGitIdentityPrepareTaskScrub(t *testing.T) {
 	gitBin, err := exec.LookPath("git")
@@ -459,6 +459,7 @@ func TestAgentRunGitIdentityPrepareTaskScrub(t *testing.T) {
 	run := "|wardyn-agent:claude-code <run-1@agent.wardyn.local>"
 	for _, tc := range []struct {
 		name, gitconfig, xdg, duringRun string
+		work                            string            // a work identity file ~/.gitconfig's includeIf reads for every test repository
 		want                            map[string]string // a repository's local user.* -> the commit's author
 		afterName, afterEmail           string            // the home's identity after the scrub; "" = none
 		afterXDG                        string            // a setting the XDG file keeps; "" = the file is gone
@@ -474,6 +475,10 @@ func TestAgentRunGitIdentityPrepareTaskScrub(t *testing.T) {
 		{name: "an XDG-only home with only an email", xdg: "[user]\n\temail = kept@example.com\n[core]\n\teditor = vim\n",
 			want:       map[string]string{"": "alice <kept@example.com>", "user.name=Dev": "Dev <kept@example.com>"},
 			afterEmail: "kept@example.com", afterXDG: "core.editor"},
+		{name: "an includeIf work identity", gitconfig: "[core]\n\teditor = vim\n[includeIf \"gitdir:REPOS/\"]\n\tpath = HOME/work.gitconfig\n",
+			work: "[user]\n\tname = Work\n\temail = work@example.com\n",
+			want: map[string]string{"": "Work <work@example.com>", "user.email=dev@example.com": "Work <dev@example.com>",
+				"user.name=Dev user.email=dev@example.com": "Dev <dev@example.com>"}},
 		{name: "an XDG-only home with only a name", xdg: "[user]\n\tname = Kim\n",
 			want: map[string]string{"": "Kim <alice@wardyn.local>"}, afterName: "Kim", afterXDG: "user.name"},
 	} {
@@ -483,7 +488,10 @@ func TestAgentRunGitIdentityPrepareTaskScrub(t *testing.T) {
 			t.Fatal(err)
 		}
 		if tc.gitconfig != "" {
-			writeHome(t, home, ".gitconfig", tc.gitconfig)
+			writeHome(t, home, ".gitconfig", strings.NewReplacer("REPOS", filepath.Dir(t.TempDir()), "HOME", home).Replace(tc.gitconfig))
+		}
+		if tc.work != "" {
+			writeHome(t, home, "work.gitconfig", tc.work)
 		}
 		if tc.xdg != "" {
 			writeHome(t, home, MacGitXDGConfig, tc.xdg)
@@ -534,6 +542,9 @@ func TestAgentRunGitIdentityPrepareTaskScrub(t *testing.T) {
 			if got, _ := git(home, base, "config", "--get", key); got != want {
 				t.Errorf("%s: %s after the scrub = %q, want %q", tc.name, key, got, want)
 			}
+		}
+		if b, _ := os.ReadFile(filepath.Join(home, ".gitconfig")); tc.work != "" && !strings.Contains(string(b), "[includeIf") {
+			t.Errorf("%s: the scrub dropped the includeIf: %q", tc.name, b)
 		}
 		if got, _ := git(home, base, "config", "--get-regexp", `^url\.`); got != "" {
 			t.Errorf("%s: a broker route is left: %q", tc.name, got)

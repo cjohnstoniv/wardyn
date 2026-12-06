@@ -374,18 +374,32 @@ trust_mounted_repos() {
 # The run's author (the person) goes into git's global config and leaves the
 # environment: git's GIT_AUTHOR_* env beats every config file, so with it set a
 # repository's own user.* could never name the author. GIT_COMMITTER_* stays in
-# the env, so a commit's committer still names the run. Call it after
-# install_artifact_config (a .gitconfig default lands only where none exists). A
-# variable stays in the env when its write fails. A boot pane calls it again
-# after prep, to drop the copy the tmux server inherited.
+# the env, so a commit's committer still names the run. A user.name or
+# user.email ~/.gitconfig already sets is left alone; a missing one goes at the
+# START of the file, so any later [user], [include] or [includeIf] (a work
+# identity for some repositories, from install_artifact_config's .gitconfig)
+# still wins. Call it after install_artifact_config. The env stays when the
+# write fails. A boot pane calls it again after prep, to drop the copy the tmux
+# server inherited.
 configure_git_identity() {
     command -v git >/dev/null 2>&1 || return 0
-    if [[ -n "${GIT_AUTHOR_NAME:-}" ]] && git config --global user.name "$GIT_AUTHOR_NAME" 2>/dev/null; then
-        unset GIT_AUTHOR_NAME
+    [[ -n "${GIT_AUTHOR_NAME:-}${GIT_AUTHOR_EMAIL:-}" ]] || return 0
+    local cfg="$HOME/.gitconfig" head k v
+    head="$(mktemp)" || return 0
+    for k in name email; do
+        if [[ "$k" == name ]]; then v="${GIT_AUTHOR_NAME:-}"; else v="${GIT_AUTHOR_EMAIL:-}"; fi
+        [[ -n "$v" ]] || continue
+        git config --file "$cfg" --includes --get "user.$k" >/dev/null 2>&1 && continue
+        git config --file "$head" "user.$k" "$v" 2>/dev/null || { rm -f "$head"; return 0; }
+    done
+    if [[ -s "$head" ]]; then
+        if ! { [[ ! -e "$cfg" ]] || cat "$cfg" >>"$head"; } 2>/dev/null || ! cat "$head" >"$cfg" 2>/dev/null; then
+            rm -f "$head"
+            return 0
+        fi
     fi
-    if [[ -n "${GIT_AUTHOR_EMAIL:-}" ]] && git config --global user.email "$GIT_AUTHOR_EMAIL" 2>/dev/null; then
-        unset GIT_AUTHOR_EMAIL
-    fi
+    rm -f "$head"
+    unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL
 }
 
 # ── Claude subscription (proxy-injected) ──────────────────────────────────────
