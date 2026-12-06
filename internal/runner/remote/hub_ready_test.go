@@ -138,7 +138,7 @@ func waitHubOnline(t *testing.T, ctx context.Context, hub *Hub, id uuid.UUID) {
 	for !hub.Online(id) {
 		select {
 		case <-ctx.Done():
-			t.Fatal(ctx.Err())
+			t.Fatalf("the hub never read the runner %s online (its session ended hub-side, or its READY was never recorded): %v", id, ctx.Err())
 		case <-time.After(time.Millisecond):
 		}
 	}
