@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Changed
+
+- The `post_quantum_proxy_unproven` refusal now also names the mirror proof: a mirror's copy of the proxy image pinned by a digest whose content is the release's proxy image is accepted, not only a release-stamped digest.
+
 ## [0.11.0-rc.13] — 2026-12-04
 
 ### Added
