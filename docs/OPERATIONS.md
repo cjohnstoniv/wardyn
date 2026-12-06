@@ -5282,7 +5282,7 @@ $ kubectl -n wardyn exec deploy/postgres -- dropdb -U wardyn wardyn_restorecheck
 - A
   key that does not match the restored ciphertext is a failed rollout, not a
   surprise at first use — the next section.
-- With signing on (the default) `secrets` also holds `wardyn-audit-receipt-key`. A restore that lacks it mints a new key, and the signer then stops with `foreign_row`, because the newest stored checkpoint is signed by a key it does not hold. Restore the row from the backup ([Signed checkpoints and receipts](#signed-checkpoints-and-receipts)).
+- With signing on (the default) `secrets` also holds `wardyn-audit-receipt-key`. A restore that lacks it mints a new key, and the signer then stops with `foreign_row`, because the newest stored checkpoint is signed by a key it does not hold. Restore the row from the backup ([Signed checkpoints and receipts](#signed-checkpoints-and-receipts)). The same holds for `wardyn-audit-receipt-hybrid-key`: a restore that lacks it, with `/3` checkpoints already stored, mints a new pair for the same Ed25519 key under a new key id, and the signer stops with `foreign_row` at the newest `/3` checkpoint, on every replica. `wardyn audit keys --pinned` then refuses the new file ("pinned key ... is missing"). Restore the row.
 
 ### The age key is a Secret, and the default loses your secrets on boot 2
 

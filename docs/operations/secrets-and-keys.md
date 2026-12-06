@@ -407,7 +407,8 @@ The Ed25519 key that signs audit checkpoints, so a rewrite of the log by someone
   - It is made on the first start of a replica that can sign hybrid, endorsed by the current Ed25519 key, and never by a FIPS replica.
   - A row that cannot be read, or whose pair names a replaced Ed25519 key, is never replaced, and that replica logs one ERROR. In the default mode it signs `/2`. With `WARDYN_AUDIT_REQUIRE_HYBRID` it signs nothing, waits, and counts `hybrid_unavailable`.
   - The two causes recover differently. A row that cannot be read must be made readable again (restore it) before a rotation can run, because the rotation refuses and writes nothing. A readable row whose pair names a replaced Ed25519 key is replaced by the next rotation, which makes a new pair.
-  - Back it up with the other boot keys, since a row that cannot be read stops hybrid signing until it is restored.
+  - A row that is absent is made again at boot, as a new pair under a new key id. If `/3` checkpoints already exist (a restore older than the row, or a deleted secret), the signer cannot verify the newest one under the lost key id, stops with `foreign_row` on every replica, and `wardyn audit keys --pinned` refuses the new file. Restore the row from the backup.
+  - Back it up with the other boot keys, since a row that cannot be read, or that is missing, stops hybrid signing until it is restored.
   - [Hybrid checkpoints](../OPERATIONS.md#signed-checkpoints-and-receipts) covers when `/3` is written.
 
 ### Rotating the key
