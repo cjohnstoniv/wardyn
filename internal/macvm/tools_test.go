@@ -48,6 +48,9 @@ type guest struct {
 	dialAsks []int
 	// sw overrides `softwareupdate` (nil: offers 16.4 and 16.10, installs fine).
 	sw func(argv []string) (string, int)
+	// clt says the Command Line Tools are installed: their git runs. A `softwareupdate -i` that exits 0
+	// installs them.
+	clt bool
 	// version overrides a version check's output.
 	version map[string]string
 	// passwords are the desktop passwords set, in order; passwordSet, if set,
@@ -80,15 +83,27 @@ func (g *guest) Run(_ context.Context, argv []string) (string, int, error) {
 	g.mu.Unlock()
 	switch {
 	case strings.HasSuffix(argv[0], "softwareupdate"):
-		if g.sw != nil {
-			out, exit := g.sw(argv)
-			return out, exit, nil
+		out, exit := "", 0
+		switch {
+		case g.sw != nil:
+			out, exit = g.sw(argv)
+		case argv[1] == "-l":
+			out = "Software Update found the following new or updated software:\n" +
+				"* Label: Command Line Tools for Xcode-16.4\n\tTitle: x\n* Label: Command Line Tools for Xcode-16.10\n\tTitle: y\n* Label: macOS 27.1\n"
 		}
-		if argv[1] == "-l" {
-			return "Software Update found the following new or updated software:\n" +
-				"* Label: Command Line Tools for Xcode-16.4\n\tTitle: x\n* Label: Command Line Tools for Xcode-16.10\n\tTitle: y\n* Label: macOS 27.1\n", 0, nil
+		if argv[1] == "-i" && exit == 0 {
+			g.mu.Lock()
+			g.clt = true
+			g.mu.Unlock()
 		}
-		return "", 0, nil
+		return out, exit, nil
+	case slices.Equal(argv, guestagent.CLTGitArgv):
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if !g.clt {
+			return "", 1, nil
+		}
+		return "git version 2.39.5 (Apple Git-154)", 0, nil
 	case strings.HasSuffix(argv[len(argv)-1], "--version"):
 		if v, ok := g.version[argv[0]]; ok {
 			return v, 0, nil
@@ -344,6 +359,133 @@ func TestStage2CLTRetriesOnce(t *testing.T) {
 	var boots, stops atomic.Int64
 	if res := runStage(t, f.stage(g, &boots, &stops)); !res.CLT || len(res.Harnesses) != 3 {
 		t.Fatalf("result = %+v", res)
+	}
+}
+
+// A base whose Command Line Tools' git already runs needs no offer: softwareupdate is never asked, and the
+// harnesses install (rc.13 field finding 1).
+func TestStage2CLTAlreadyWorkingNeedsNoOffer(t *testing.T) {
+	f, g := newTools(t), newGuest()
+	g.clt = true
+	g.sw = func([]string) (string, int) { return "No new software available.\n", 0 }
+	var boots, stops atomic.Int64
+	res := runStage(t, f.stage(g, &boots, &stops))
+	if !res.CLT || len(res.Harnesses) != 3 || len(res.Withheld) != 0 {
+		t.Fatalf("result = %+v", res)
+	}
+	if n := g.ranCount("softwareupdate"); n != 0 {
+		t.Fatalf("softwareupdate ran %d times for Tools already installed", n)
+	}
+}
+
+// With no Tools and no offer, every harness is withheld with the CLT reason.
+func TestStage2CLTNoOfferWithholds(t *testing.T) {
+	f, g := newTools(t), newGuest()
+	g.sw = func([]string) (string, int) { return "No new software available.\n", 0 }
+	var boots, stops atomic.Int64
+	res := runStage(t, f.stage(g, &boots, &stops))
+	if res.CLT || !slices.Equal(res.Harnesses, []string{"none"}) || len(res.Withheld) != 2 {
+		t.Fatalf("result = %+v", res)
+	}
+	for id, err := range res.Withheld {
+		if !strings.HasPrefix(err.Error(), macvm.CLTFailurePrefix) || !strings.Contains(err.Error(), "offered no Command Line Tools") {
+			t.Errorf("%s withheld for %v", id, err)
+		}
+	}
+	if n := g.ranCount("softwareupdate"); n != 2 {
+		t.Fatalf("softwareupdate -l ran %d times, want 2 (one per try)", n)
+	}
+}
+
+// NeedsToolsUpdate's value list for a withheld harness: the Command Line Tools' hold is not waited out.
+func TestNeedsToolsUpdateValueList(t *testing.T) {
+	pin := macvm.ToolPin{ID: "claude-code", Version: "2.1.310", SHA256: "aa"}
+	tooling := macvm.Tooling{Version: 1, Harnesses: []macvm.ToolPin{pin}}
+	tried := time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC)
+	want := macvm.PinRecord{Version: pin.Version, SHA256: pin.SHA256}
+	write := func(rec macvm.ToolsRecord) string {
+		dir := t.TempDir()
+		b, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, macvm.ToolsRecordFile), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	withheld := func(reason string) string {
+		return write(macvm.ToolsRecord{Pins: map[string]macvm.PinRecord{}, TriedAt: tried,
+			Withheld: map[string]macvm.WithheldRecord{pin.ID: {PinRecord: want, Reason: reason}}})
+	}
+	clt := withheld(macvm.CLTFailurePrefix + "softwareupdate offered no Command Line Tools")
+	other := withheld("its version check printed nothing")
+	current := write(macvm.ToolsRecord{Pins: map[string]macvm.PinRecord{pin.ID: want}, TriedAt: tried})
+	bumped := macvm.Tooling{Version: 2, Harnesses: []macvm.ToolPin{{ID: pin.ID, Version: "2.1.311", SHA256: "bb"}}}
+	for _, tc := range []struct {
+		name string
+		dir  string
+		t    macvm.Tooling
+		at   time.Time
+		want bool
+	}{
+		{"withheld by the Tools, at once", clt, tooling, tried.Add(time.Second), true},
+		{"withheld otherwise, inside the hour", other, tooling, tried.Add(59 * time.Minute), false},
+		{"withheld otherwise, after the hour", other, tooling, tried.Add(macvm.ToolsRetryAfter + time.Second), true},
+		{"pin current", current, tooling, tried.Add(time.Second), false},
+		{"new pin", current, bumped, tried.Add(time.Second), true},
+	} {
+		if got := macvm.NeedsToolsUpdate(tc.dir, tc.t, "", tc.at); got != tc.want {
+			t.Errorf("%s: NeedsToolsUpdate = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A base prepared while softwareupdate offered no Tools gets them from a later automatic update (no
+// Force) a minute on, with the same pins: no person runs a command.
+func TestAutomaticUpdateInstallsCLTAfterNoOffer(t *testing.T) {
+	f, tf, g := stage2Prep(t)
+	g.sw = func([]string) (string, int) { return "No new software available.\n", 0 }
+	m, err := macvm.Prepare(context.Background(), f.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(m.Harnesses, []string{"none"}) {
+		t.Fatalf("harnesses after no offer = %v", m.Harnesses)
+	}
+	base := f.opts.Layout.BaseDir(0)
+	rec, err := macvm.ReadToolsRecord(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := updateOpts(f, tf, newGuest(), "0.10.0") // the offer is back
+	o.Now = func() time.Time { return rec.TriedAt.Add(time.Minute) }
+	m, changed, err := macvm.UpdateTools(context.Background(), o)
+	if err != nil || !changed || !slices.Equal(m.Harnesses, []string{"none", "claude-code", "codex-cli"}) {
+		t.Fatalf("automatic update: %+v changed %v err %v", m, changed, err)
+	}
+	if rec, _ := macvm.ReadToolsRecord(base); len(rec.Withheld) != 0 || rec.Pins["claude-code"].Version != "2.1.310" {
+		t.Fatalf("record after the automatic update = %+v", rec)
+	}
+}
+
+// `macos-vm update-tools` (Force) right after a try that found no offer installs the Tools at once.
+func TestManualUpdateInstallsCLTAtOnce(t *testing.T) {
+	f, tf, g := stage2Prep(t)
+	g.sw = func([]string) (string, int) { return "No new software available.\n", 0 }
+	if _, err := macvm.Prepare(context.Background(), f.opts); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := macvm.ReadToolsRecord(f.opts.Layout.BaseDir(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := updateOpts(f, tf, newGuest(), "0.10.0")
+	o.Now = func() time.Time { return rec.TriedAt.Add(time.Second) }
+	o.Force = true
+	m, changed, err := macvm.UpdateTools(context.Background(), o)
+	if err != nil || !changed || !slices.Equal(m.Harnesses, []string{"none", "claude-code", "codex-cli"}) {
+		t.Fatalf("manual update: %+v changed %v err %v", m, changed, err)
 	}
 }
 
@@ -976,9 +1118,9 @@ func TestStage2CLTCommandsPassTheGuestAgentAllowlist(t *testing.T) {
 		}
 		checked++
 	}
-	// touch, softwareupdate -l, softwareupdate -i, git --version, rm -f; then the guest posture's six reads
-	if checked != 11 {
-		t.Fatalf("checked %d guest commands, want the 5 of the CLT install and the 6 posture reads: %q", checked, g.runs)
+	// git --version, touch, softwareupdate -l, softwareupdate -i, git --version, rm -f; then the guest posture's six reads
+	if checked != 12 {
+		t.Fatalf("checked %d guest commands, want the 6 of the CLT install and the 6 posture reads: %q", checked, g.runs)
 	}
 }
 

@@ -126,6 +126,7 @@ type macOSVMs struct {
 	kept  macOSVMKept  // the driver's kept machines and this Mac's limit for them
 	items macOSVMItems
 	bases macOSVMBases
+	clt   derivedBackoff // checkCLT's retry of a base whose Command Line Tools did not install
 }
 
 // macOSVMSetup is what openMacOSVMs reads.
@@ -337,6 +338,7 @@ func (m *macOSVMs) build(last *runnerwire.MacVMCaps) runnerwire.MacVMCaps {
 	c.Harnesses, c.Desktop = slices.Clone(man.Harnesses), man.Desktop
 	m.checkAgent(man)
 	m.checkItems(man)
+	m.checkCLT(man)
 	c.Bases = m.derivedBases(man)
 	if why, refusal, belowReason := m.belowMinimum(man); why != "" {
 		// design 3.10: a per-run limit below the base's minimum offers none and names the flag to raise.

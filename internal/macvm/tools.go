@@ -489,11 +489,12 @@ func pushAgent(ctx context.Context, g ToolsGuest, path, dest string) error {
 }
 
 // installCLT installs the Command Line Tools through softwareupdate, the
-// non-interactive route Homebrew's installer takes, and checks git runs. Every
-// command it issues is one the guest agent's tools mode allows as root
-// (guestagent.ToolsExecAllowed); the trigger file is the one softwareupdate
-// looks for before it offers the Tools to a non-interactive caller, which Apple
-// does not document (P2b).
+// non-interactive route Homebrew's installer takes, and checks git runs. A base
+// whose Tools' git already runs needs no offer: nothing is installed, and its
+// harnesses stay. Every command it issues is one the guest agent's tools mode
+// allows as root (guestagent.ToolsExecAllowed); the trigger file is the one
+// softwareupdate looks for before it offers the Tools to a non-interactive
+// caller, which Apple does not document (P2b).
 func installCLT(ctx context.Context, g ToolsGuest) error {
 	run := func(argv ...string) (string, error) {
 		out, exit, err := g.Run(ctx, argv)
@@ -501,6 +502,9 @@ func installCLT(ctx context.Context, g ToolsGuest) error {
 			err = fmt.Errorf("%s exited %d", argv[0], exit)
 		}
 		return out, err
+	}
+	if _, err := run(guestagent.CLTGitArgv...); err == nil || ctx.Err() != nil {
+		return ctx.Err()
 	}
 	if _, err := run("/usr/bin/touch", guestagent.MacCLTTrigger); err != nil {
 		return err
@@ -793,7 +797,8 @@ func writeToolsRecord(dir string, r ToolsResult, agentVersion string, at time.Ti
 // the guest agent build agentVersion, or its run launcher ("" skips both agent
 // checks: a base without the launcher cannot start a run). A harness
 // withheld at the current pin does not count for ToolsRetryAfter after the
-// attempt; a new pin counts at once. baseDir may as well be a kept machine's
+// attempt, unless the Command Line Tools withheld it (CLTFailurePrefix), whose
+// retry the runner paces itself; a new pin counts at once. baseDir may as well be a kept machine's
 // folder, which holds its own tools.json: it is judged by that record alone.
 func NeedsToolsUpdate(baseDir string, t Tooling, agentVersion string, now time.Time) bool {
 	rec, err := ReadToolsRecord(baseDir)
@@ -808,7 +813,7 @@ func NeedsToolsUpdate(baseDir string, t Tooling, agentVersion string, now time.T
 		if rec.Pins[p.ID] == want {
 			continue
 		}
-		if w, ok := rec.Withheld[p.ID]; ok && w.PinRecord == want && now.Sub(rec.TriedAt) < ToolsRetryAfter {
+		if w, ok := rec.Withheld[p.ID]; ok && w.PinRecord == want && !strings.HasPrefix(w.Reason, CLTFailurePrefix) && now.Sub(rec.TriedAt) < ToolsRetryAfter {
 			continue
 		}
 		return true
