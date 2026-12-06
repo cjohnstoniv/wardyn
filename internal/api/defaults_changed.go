@@ -342,7 +342,7 @@ var defaultChanges = []defaultChange{
 			"gets an output gap after it, because the server reads the runner's current capability.",
 		Old: "Point any older WARDYN_AGENT_IMAGES ref at a current image, and rebuild registered pre-wrapped images on the current agent-base. " +
 			"To read the output from the recording as before, set recording_output: recording-only in the policy (added in 0.11.0-rc.13) " +
-			"only once every image the run can use has the current wardyn-rec: a task on an older one is refused its start, because that wardyn-rec rejects the setting and runs nothing.",
+			"only once every image the run can use has a wardyn-rec from 0.11.0-rc.13 or later: a task on an image whose wardyn-rec predates 0.11.0-rc.13 does not start, because that wardyn-rec rejects the -recording-only flag and runs nothing.",
 		Applies: func(e upgradeEstate) bool {
 			return (e.K8sExecutor || e.K8sRunners > 0) && e.RecordingStoreOn
 		},
