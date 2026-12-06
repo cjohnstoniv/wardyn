@@ -65,8 +65,18 @@ func (s *Server) assistantScopeHolds(w http.ResponseWriter, r *http.Request) boo
 		return true
 	}
 	writeErrorReason(w, d.Status, string(d.Reason), d.Sentence)
-	s.recordRefusal(r.Context(), r, d)
+	if !assistantHealthProbe(r) {
+		s.recordRefusal(r.Context(), r, d)
+	}
 	return false
+}
+
+// assistantHealthProbe reports whether r is /healthz asking whether its bearer is signed in (healthzSignedIn).
+// That answer reaches no caller, which gets the anonymous body, so a probe that carries an assistant token is not
+// a refusal worth a row: one per probe would flood the audit log.
+func assistantHealthProbe(r *http.Request) bool {
+	rctx := chi.RouteContext(r.Context())
+	return r.Method == http.MethodGet && rctx != nil && rctx.RoutePattern() == "/healthz"
 }
 
 // apiTokenPersonKind is the kind of a mint by a signed-in person: assistant is accepted here and only here,
