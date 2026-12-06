@@ -51,6 +51,8 @@ type guest struct {
 	// clt says the Command Line Tools are installed: their git runs. A `softwareupdate -i` that exits 0
 	// installs them.
 	clt bool
+	// cltGit, if set, is what the Tools' git prints, exit 0, whether or not clt.
+	cltGit string
 	// version overrides a version check's output.
 	version map[string]string
 	// passwords are the desktop passwords set, in order; passwordSet, if set,
@@ -100,6 +102,9 @@ func (g *guest) Run(_ context.Context, argv []string) (string, int, error) {
 	case slices.Equal(argv, guestagent.CLTGitArgv):
 		g.mu.Lock()
 		defer g.mu.Unlock()
+		if g.cltGit != "" {
+			return g.cltGit, 0, nil
+		}
 		if !g.clt {
 			return "", 1, nil
 		}
@@ -375,6 +380,22 @@ func TestStage2CLTAlreadyWorkingNeedsNoOffer(t *testing.T) {
 	}
 	if n := g.ranCount("softwareupdate"); n != 0 {
 		t.Fatalf("softwareupdate ran %d times for Tools already installed", n)
+	}
+}
+
+// A guest whose every command exits 0 is no proof the Tools are there: git must answer as git does. Otherwise the
+// offer is asked for, and with none, every harness is withheld with the CLT reason.
+func TestStage2CLTGitExitZeroIsNotGit(t *testing.T) {
+	f, g := newTools(t), newGuest()
+	g.cltGit = "No new software available."
+	g.sw = func([]string) (string, int) { return "No new software available.\n", 0 }
+	var boots, stops atomic.Int64
+	res := runStage(t, f.stage(g, &boots, &stops))
+	if res.CLT || !slices.Equal(res.Harnesses, []string{"none"}) || len(res.Withheld) != 2 {
+		t.Fatalf("result = %+v", res)
+	}
+	if n := g.ranCount("softwareupdate"); n == 0 {
+		t.Fatal("softwareupdate never ran: an exit 0 from git was taken as the Tools")
 	}
 }
 
