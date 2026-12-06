@@ -2558,7 +2558,7 @@ These risks are **not closed by v1 Wardyn**.
     - `WARDYN_AGE_KEY` (or `WARDYN_AGE_KEY_FILE`) is the root of all Postgres secret-store encryption (`internal/secretstore/pg`): the age identity rows are encrypted under, or, with envelope encryption, the input the local KEK is HKDF-derived from.
     - Two things are stored under it in the same table.
     - First, every credential kept in the secret store: model API keys, forge tokens, SSH keys, captured AWS SSO sessions.
-    - Second, up to eight process-global keys that `loadOrCreateSecret` ([`cmd/wardynd/boot_keys.go`](../cmd/wardynd/boot_keys.go)) mints on first use:
+    - Second, process-global keys that `loadOrCreateSecret` ([`cmd/wardynd/boot_keys.go`](../cmd/wardynd/boot_keys.go)) mints on first use, among them:
       - the embedded-identity ES256 signing key (`wardyn-signing-key`), always present, which signs every run-identity token (SVID) and the ground-truth sensor token;
       - the OIDC session-cookie HMAC key (`wardyn-session-key`), only when an OIDC issuer is configured;
       - the SSH gateway host key (`wardyn-ssh-host-key`), only when `WARDYN_SSH_LISTEN` is set;
@@ -2566,7 +2566,7 @@ These risks are **not closed by v1 Wardyn**.
       - the AI gateway identity key (`wardyn-gateway-identity-key`), only after the first save that turns identity on;
       - the AI gateway client certificate CA (`wardyn-gateway-client-ca`), beside that key. An attacker who holds it can sign a certificate naming any run; a gateway that also checks the token still refuses a call with no valid token;
       - the audit checkpoint signing key (`wardyn-audit-receipt-key`), unless `WARDYN_AUDIT_CHECKPOINT_INTERVAL` is `0`. An attacker who holds it can forge checkpoints; those already sent to your sinks stay as signed.
-      - the audit checkpoint hybrid key (`wardyn-audit-receipt-hybrid-key`), beside it, on a replica that can sign hybrid. An attacker who holds it can forge the ML-DSA half of a `/3` checkpoint. A restore that lacks the row mints a new pair, and signing then stops until the row is restored.
+      - the audit checkpoint hybrid key (`wardyn-audit-receipt-hybrid-key`), beside it, on a replica that can sign hybrid. An attacker who holds it can forge the ML-DSA half of a `/3` checkpoint. A restore that lacks the row mints a new pair; if the newest stored `/3` checkpoint was signed under the lost pair, a signer stops until the row is restored and it restarts.
     - An attacker who holds the age key and a read of that table (the DSN, a backup or a replica) therefore holds all of it at once.
     - That means every stored credential in cleartext and run-identity tokens the broker accepts.
     - Wherever those features are on, it also means a console session forged for any human (admin included), forged UI relay cookies, the SSH gateway's identity and gateway tokens naming anyone.

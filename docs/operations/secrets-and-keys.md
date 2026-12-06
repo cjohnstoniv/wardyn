@@ -307,7 +307,7 @@ fi
 - A terminated origin that negotiates a classical group is refused in its handshake, before any request byte or credential. A plain-HTTP origin is refused before its dial. Each is answered with a 403 and a `policy:post-quantum` row whose `origin_tls_group` is the origin's group (`plaintext` for plain HTTP), never a retryable 502.
 - The cluster API door (a `kubectl` row) is covered: its own transport, with the cluster's CA, is refused or recorded the same way.
 - A runner older than this release, or one whose proxy image it cannot prove, is refused such a run.
-- The server's own proxy image must be a release tag of this release or later, or a proxy digest its release build was stamped with (`post_quantum_proxy_unproven`). A mirror's copy is proven only by such a digest ([A proxy image mirror](../runner-registration.md#a-proxy-image-mirror)).
+- The server's own proxy image must be a release tag of this release or later, or a proxy digest its release build was stamped with (`post_quantum_proxy_unproven`). A copy pinned by digest also counts when its image config is one the build was stamped with. A mirror's copy named by tag is never proven ([A proxy image mirror](../runner-registration.md#a-proxy-image-mirror)).
 - A revive, a move or an MCP restart raises a run stored under `report` to `require` when the organisation requires it now; it never lowers one. A live egress edit that remakes the run's proxy is a revive, refused the same way.
 - An MCP server's own sandbox has its own proxy, and the setting binds it too; a proxy older than this release refuses that config, so the sandbox does not start.
 
@@ -407,8 +407,10 @@ The Ed25519 key that signs audit checkpoints, so a rewrite of the log by someone
   - It is made on the first start of a replica that can sign hybrid, endorsed by the current Ed25519 key, and never by a FIPS replica.
   - A row that cannot be read, or whose pair names a replaced Ed25519 key, is never replaced, and that replica logs one ERROR. In the default mode it signs `/2`. With `WARDYN_AUDIT_REQUIRE_HYBRID` it signs nothing, waits, and counts `hybrid_unavailable`.
   - The two causes recover differently. A row that cannot be read must be made readable again (restore it) before a rotation can run, because the rotation refuses and writes nothing. A readable row whose pair names a replaced Ed25519 key is replaced by the next rotation, which makes a new pair.
-  - A row that is absent is made again at boot, as a new pair under a new key id. With `/3` checkpoints already stored (a restore older than the row, or a deleted secret), the signer stops with `foreign_row` on every replica, and `wardyn audit keys --pinned` refuses the new file. Restore the row.
-  - Back it up with the other boot keys, since a row that cannot be read, or that is missing, stops hybrid signing until it is restored.
+  - A row that is absent is made again at boot, as a new pair under a new key id. The signer reads only the newest checkpoint, and a `/2` may follow a `/3`. If the newest is a `/3` under the lost key id, that signer stops with `foreign_row` until it restarts.
+  - A pin that holds the lost pair refuses the new file; an Ed25519-only pin may accept a new pair the old key endorsed.
+  - Restore both original rows before any signer starts. A signer already stopped on the unchanged head needs the row restored and a restart. If a replacement pair has already written a `/3` head, check the head and your pins first.
+  - Back it up with the other boot keys, since a row that cannot be read stops hybrid signing until it is restored.
   - [Hybrid checkpoints](../OPERATIONS.md#signed-checkpoints-and-receipts) covers when `/3` is written.
 
 ### Rotating the key

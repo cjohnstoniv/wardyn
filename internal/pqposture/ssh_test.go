@@ -279,7 +279,11 @@ func TestPostQuantumPage_PinsTheFIPSSSHLists(t *testing.T) {
 			t.Errorf("the fips140=on prose does not name %s: %q", name, onProse)
 		}
 	}
-	if !strings.Contains(onlyProse, "ecdh-sha2-nistp*") || strings.Contains(onlyProse, "mlkem768x25519-sha256") {
+	if !strings.Contains(onProse, "`GODEBUG=fips140=on`:") {
+		t.Errorf("the fips140=on prose has no labelled list: %q", onProse)
+	}
+	names := regexp.MustCompile("`([^`]+)`").FindAllStringSubmatch(onlyProse, -1)
+	if len(names) != 1 || names[0][1] != "ecdh-sha2-nistp*" {
 		t.Errorf("the fips140=only prose is not the NIST exchanges alone: %q", onlyProse)
 	}
 }
