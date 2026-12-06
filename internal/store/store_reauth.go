@@ -81,6 +81,7 @@ func (s PG) ResolveReauthApproval(ctx context.Context, id uuid.UUID, decision ty
 // on the chain, so a row written this way links exactly as every other row
 // does.
 func InsertAuditEventTx(ctx context.Context, tx pgx.Tx, ev *types.AuditEvent) error {
+	SanitizeAuditEvent(ev)
 	ev.Target = CapAuditTarget(ev.Target)
 	dataJSON, err := json.Marshal(ev.Data)
 	if err != nil {

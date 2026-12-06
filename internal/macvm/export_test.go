@@ -110,3 +110,11 @@ func SetHardStopWait(d time.Duration) (restore func()) {
 	hardStopWait = d
 	return func() { hardStopWait = old }
 }
+
+// StageTry runs UpdateTools' last step (stage) on its own: whether the try is left out, base untouched, and
+// otherwise nb's tools.json and manifest written.
+func (o *UpdateOptions) StageTry(nb string, old, m Manifest, prev ToolsRecord, prevErr error, rec ToolsRecord) (bool, error) {
+	o.setDefaults()
+	_, same, err := o.stage(nb, old, m, prev, prevErr, rec)
+	return same, err
+}

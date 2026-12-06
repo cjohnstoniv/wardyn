@@ -213,6 +213,11 @@ test.describe("Admin Runners with a remote-hosted runner", () => {
   async function stubRunners(page: Page, current: () => ReturnType<typeof remoteRunner>) {
     await page.route(/\/api\/v1\/remote-runners(\?.*)?$/, (route) => route.fulfill({ json: [current()] }));
     await page.route(/\/api\/v1\/runners(\?.*)?$/, (route) => route.fulfill({ json: [] }));
+    // The page shows a skeleton until every one of its reads answers, so none is left to the live server: a
+    // slow answer there held the pool sheet back past the assertion's wait (#4011).
+    await page.route("**/api/v1/runners/settings", (route) => route.fulfill({ json: { enabled: true } }));
+    await page.route("**/api/v1/runners/tokens**", (route) => route.fulfill({ json: [] }));
+    await page.route("**/api/v1/runner-pool-defaults", (route) => route.fulfill({ json: {} }));
     await page.route(/\/api\/v1\/runner-pools(\?.*)?$/, (route) => route.fulfill({ json: { pools: [entry(POOL)] } }));
     await page.route(`**/api/v1/runner-pools/${POOL.id}`, (route) => route.fulfill({ json: POOL }));
     await page.route(`**/api/v1/runner-pools/${POOL.id}/members`, (route) => route.fulfill({ json: [member(current())] }));
@@ -223,7 +228,8 @@ test.describe("Admin Runners with a remote-hosted runner", () => {
     await gotoConsole(page, "admin");
     await page.goto(`/admin/runners?tab=pools&pool=${POOL.id}`);
     const sheet = page.getByRole("dialog");
-    await expect(sheet).toContainText(POOL.name);
+    // A cold first load of the console can outlast the default wait; the sheet is the condition, so wait on it.
+    await expect(sheet).toContainText(POOL.name, { timeout: 15_000 });
     await sheet.getByRole("button", { name: RUNNER.name, exact: true }).click();
     await expect(page).not.toHaveURL(/pool=/);
     await expect(page.getByRole("dialog").getByRole("button", { name: "Edit limits" })).toBeVisible();

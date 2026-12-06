@@ -8,6 +8,8 @@ package main
 import (
 	"context"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -70,5 +72,54 @@ func TestMacOSVMUpdateToolsRefusesWhileAJobRuns(t *testing.T) {
 	}
 	if _, err := os.Stat(args); !os.IsNotExist(err) {
 		t.Fatalf("a refused update-tools ran the helper: %q", calls(t, args))
+	}
+}
+
+// Only the Command Line Tools retry's start sets macvm.EnvCLTRetry on the helper. A manual update, and an
+// automatic one (agent drift and the install list start this way), leave it unset; runnerd's own value never
+// reaches the helper; and no start adds an argument an older helper would refuse.
+func TestMacOSVMHelperEnvMarksOnlyTheCLTRetry(t *testing.T) {
+	t.Setenv(macvm.EnvCLTRetry, "1") // runnerd's own: never passed on
+	r := newMacLedgerRig(t)
+	r.host.setProcs(admission.Proc{PID: os.Getpid(), UID: 501, Start: 3, Name: "wardyn-runnerd"})
+	m := r.open(t)
+	prev := prepareClaimWait
+	prepareClaimWait = 2 * time.Second
+	t.Cleanup(func() { prepareClaimWait = prev })
+	var args string
+	m.helper, args = fakeHelper(t, 0)
+	man, err := macvm.ReadManifest(m.layout.BaseDir(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	_ = m.updateTools(ctx)                            // manual: the fake helper claims nothing, so each start ends at once
+	_ = m.startToolsUpdate(ctx, man)                  // automatic
+	_ = m.startToolsUpdateWith(ctx, man, false, true) // the Command Line Tools retry (checkCLT)
+	b, _ := os.ReadFile(filepath.Join(filepath.Dir(args), "env"))
+	got := slices.DeleteFunc(strings.Split(strings.TrimSpace(string(b)), "\n"), func(l string) bool {
+		return !strings.HasPrefix(l, macvm.UpdateToolsCommand+" ")
+	})
+	if want := []string{"update-tools clt=unset", "update-tools clt=unset", "update-tools clt=1"}; !slices.Equal(got, want) {
+		t.Fatalf("the helper's %s values %q, want %q", macvm.EnvCLTRetry, got, want)
+	}
+	for _, call := range calls(t, args) {
+		if strings.Contains(call, "clt") {
+			t.Fatalf("a start passed the retry as an argument: %q", call)
+		}
+	}
+}
+
+func TestHelperEnv(t *testing.T) {
+	base := []string{"PATH=/usr/bin", macvm.EnvCLTRetry + "=1", "HOME=/var/root"}
+	if got := helperEnv(base, false); slices.ContainsFunc(got, func(kv string) bool { return strings.HasPrefix(kv, macvm.EnvCLTRetry+"=") }) ||
+		len(got) != 2 {
+		t.Fatalf("helperEnv(false) = %q, want runnerd's value dropped", got)
+	}
+	if got := helperEnv(base, true); !slices.Equal(got, []string{"PATH=/usr/bin", "HOME=/var/root", macvm.EnvCLTRetry + "=1"}) {
+		t.Fatalf("helperEnv(true) = %q", got)
+	}
+	if base[1] != macvm.EnvCLTRetry+"=1" {
+		t.Fatal("helperEnv changed its input")
 	}
 }

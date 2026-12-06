@@ -314,7 +314,7 @@ var classifyWriterPairs = classifyJoin(
 		"policy:tool-deny", "policy:tool-approve-each-unroutable", "policy:tool-approve-each-declined",
 		"brokered:mcp:tool-deny"),
 	classifyPairs("egress.deny", wallsRefused,
-		"vmnet:<reason>",
+		"vmnet:<reason>", "vmnet:not-http", "vmnet:first-flight-timeout", "vmnet:tunnel-limit",
 		"policy:denied", "policy:default-deny", "policy:method", "policy:port", "policy:require-tls",
 		"policy:post-quantum", "policy:no-network", "policy:ip-literal", "policy:host-rule", "policy:host-rule-needs-inspection",
 		"policy:host-rule:approval-denied", "policy:host-rule:approval-closed",

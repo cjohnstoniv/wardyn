@@ -280,6 +280,9 @@ func (m *macOSVMs) status(ctx context.Context) (macOSVMStatus, error) {
 		st.PreparedAt, st.HostOS = c.Base.CreatedAt, macProductVersion()
 		st.Desktop, st.Harnesses, st.minCPUs, st.minMemoryMiB = cmp.Or(c.Desktop, "none"), append(st.Harnesses, c.Harnesses...), c.MinCPUs, c.MinMemoryMiB
 		st.withheld = selftestWithheld(m.layout.BaseDir(0))
+		if c.Base.Failure == runnerwire.MacVMFailureTools {
+			st.withheld = append(st.withheld, cltWithheldLine)
+		}
 		st.editRead = m.editReadLines()
 	}
 	if ev, ok, _, _ := lastHelperLines(m.layout.PrepareLog()); ok {

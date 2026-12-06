@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -48,15 +49,74 @@ type fakeConsole struct {
 
 func (f fakeConsole) Console(context.Context) (uint32, error) { return f.uid, f.err }
 
+// The CA variables every exec as the agent account gets name the trust directory, outside the agent's home:
+// git, curl, Python, the AWS CLI and Node all read root's files there.
 func TestCAEnvReplacingVariablesNameTheFullBundle(t *testing.T) {
-	env := CAEnv(MacCABundlePath, MacCAFullPath)
+	env := caEnvFor([]File{{Path: MacCABundlePath}})
 	for _, k := range []string{"SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "AWS_CA_BUNDLE", "GIT_SSL_CAINFO"} {
-		if !slices.Contains(env, k+"=/Users/agent/.wardyn/ca-bundle.pem") {
+		if !slices.Contains(env, k+"=/private/var/wardyn/trust/ca-bundle.pem") {
 			t.Errorf("%s is not the full bundle: %v", k, env)
 		}
 	}
-	if !slices.Contains(env, "NODE_EXTRA_CA_CERTS=/Users/agent/.wardyn/ca.pem") || len(env) != 6 {
+	if !slices.Contains(env, "NODE_EXTRA_CA_CERTS=/private/var/wardyn/trust/ca.pem") || len(env) != 6 {
 		t.Errorf("NODE_EXTRA_CA_CERTS must add the CA alone: %v", env)
+	}
+	for _, kv := range env {
+		if strings.Contains(kv, MacAgentHome) {
+			t.Errorf("%s names a file in the agent's home", kv)
+		}
+	}
+}
+
+// rc13CAInit is the Init a runner that predates the trust directory sends a macOS guest: its managed files, then
+// the run's CA at the agent's ~/.wardyn/ca.pem, 0644 (internal/runner/docker macGuestInit before MacTrustDir).
+func rc13CAInit(ca string) Init {
+	return Init{Env: map[string]string{"DISABLE_AUTOUPDATER": "1", EnvManagedFiles: MacClaudeCodeManagedSettingsPath},
+		Files: []File{{Path: MacClaudeCodeManagedSettingsPath, Mode: 0o644, Content: []byte(`{"a":1}`)},
+			{Path: "/Users/agent/.wardyn/ca.pem", Mode: 0o644, Content: []byte(ca)}},
+		RunCA: ca}
+}
+
+// An older runner's CA, at the legacy name, becomes the trust directory's file, and then builds the CA variables
+// as a current runner's does; a current runner's Init is left as it is.
+func TestCanonicalCAFilesTakesAnOlderRunnersCA(t *testing.T) {
+	in := rc13CAInit("CA\n")
+	got, err := canonicalCAFiles(in.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []File{in.Files[0], {Path: MacCABundlePath, Mode: 0o644, Content: []byte("CA\n")}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("files = %+v, want %+v", got, want)
+	}
+	if in.Files[1].Path != MacLegacyCABundlePath {
+		t.Fatal("the Init given was changed")
+	}
+	if env := caEnvFor(got); !slices.Contains(env, "SSL_CERT_FILE="+MacCAFullPath) || !slices.Contains(env, "NODE_EXTRA_CA_CERTS="+MacCABundlePath) {
+		t.Fatalf("CA env = %v", env)
+	}
+	cur := []File{{Path: MacCABundlePath, Mode: 0o644, Content: []byte("CA\n")}}
+	if got, err := canonicalCAFiles(cur); err != nil || !reflect.DeepEqual(got, cur) {
+		t.Fatalf("a current runner's files = %+v, %v", got, err)
+	}
+	both := append(slices.Clone(in.Files), File{Path: MacCABundlePath, Mode: 0o644, Content: []byte("CA\n")})
+	if got, err := canonicalCAFiles(both); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("both names with one CA = %+v, %v; want one file", got, err)
+	}
+}
+
+// Inputs that cannot be read one way are refused: the CA at both names with different contents, and either CA
+// bundle path, which only the agent writes.
+func TestCanonicalCAFilesRefusesAConflict(t *testing.T) {
+	for name, files := range map[string][]File{
+		"two CAs":            {{Path: MacLegacyCABundlePath, Content: []byte("A")}, {Path: MacCABundlePath, Content: []byte("B")}},
+		"two CAs, new first": {{Path: MacCABundlePath, Content: []byte("B")}, {Path: MacLegacyCABundlePath, Content: []byte("A")}},
+		"the bundle":         {{Path: MacCAFullPath, Content: []byte("A")}},
+		"the old bundle":     {{Path: MacAgentHome + "/.wardyn/ca-bundle.pem", Content: []byte("A")}},
+	} {
+		if got, err := canonicalCAFiles(files); err == nil {
+			t.Errorf("%s: accepted as %+v", name, got)
+		}
 	}
 }
 

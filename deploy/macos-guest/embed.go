@@ -5,7 +5,11 @@
 // helper checks the very files that sit beside it in this directory.
 package macosguest
 
-import _ "embed"
+import (
+	_ "embed"
+	"encoding/json"
+	"sync"
+)
 
 // ToolingJSON is tooling.json: the harness CLI pins stage 2 installs.
 //
@@ -24,3 +28,14 @@ var PrepAllowlistJSON []byte
 //
 //go:embed boot-hosts.json
 var BootHostsJSON []byte
+
+// BootHosts is BootHostsJSON's host list, read once. A list that cannot be read is no hosts and the error.
+var BootHosts = sync.OnceValues(func() ([]string, error) {
+	var doc struct {
+		Hosts []string `json:"hosts"`
+	}
+	if err := json.Unmarshal(BootHostsJSON, &doc); err != nil {
+		return nil, err
+	}
+	return doc.Hosts, nil
+})

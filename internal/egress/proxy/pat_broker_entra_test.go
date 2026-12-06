@@ -138,13 +138,19 @@ func newADOGitHarnessFront(t *testing.T, setup func(p *Proxy, token string), fro
 	return h
 }
 
+// env keeps git's per-user files inside the test's HOME. An inherited
+// XDG_CONFIG_HOME (GitHub's runners set one) is a git XDG file every test
+// shares: once anything creates it, each harness's `git config --global` lands
+// there and the first test's closed proxy wins every later clone. Without it
+// git uses $HOME/.config, which follows a caller that sets its own HOME.
 func (h *adoGitHarness) env() []string {
 	var env []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
 		switch {
 		case strings.HasPrefix(k, "GIT_"), strings.EqualFold(k, "http_proxy"), strings.EqualFold(k, "https_proxy"),
-			strings.EqualFold(k, "all_proxy"), strings.EqualFold(k, "no_proxy"), k == "HOME", k == "SSH_ASKPASS":
+			strings.EqualFold(k, "all_proxy"), strings.EqualFold(k, "no_proxy"), k == "HOME", k == "SSH_ASKPASS",
+			k == "XDG_CONFIG_HOME":
 			continue
 		}
 		env = append(env, kv)

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -77,6 +78,16 @@ const workspaceBaseImageNoBuilderMsg = "The workspace's base image %s needs Ward
 	"A command that needs no model then runs on the stock agent image " +
 	"(or the workspace's convention image where a builder is wired) and needs no model provider."
 
+// workspaceNoBuilderMsg is workspaceBaseImageNoBuilderMsg for image, ending with the prewrappedRegisterHint
+// that msg, validateImageBuildRequest's refusal, ends with.
+func workspaceNoBuilderMsg(msg, image string) string {
+	out := fmt.Sprintf(workspaceBaseImageNoBuilderMsg, image)
+	if hint := fmt.Sprintf(prewrappedRegisterHint, image); strings.HasSuffix(msg, hint) {
+		out += " " + hint
+	}
+	return out
+}
+
 func (s *Server) seedAuthorizedWorkspace(ctx context.Context, r *http.Request, spec *types.RunPolicySpec, req *createRunRequest) (workspaceSeed, *runRefusal) {
 	// First, before a single source is folded: authorize EVERY selection against
 	// the CALLER. Everything below this line reasons about host paths that are
@@ -103,7 +114,7 @@ func (s *Server) seedAuthorizedWorkspace(ctx context.Context, r *http.Request, s
 	}
 	if msg, reason := s.validateImageBuildRequest(ctx, *req); msg != "" {
 		if reason == reasonImageBuilderUnavailable && seed.imageOpen {
-			msg = fmt.Sprintf(workspaceBaseImageNoBuilderMsg, req.Image)
+			msg = workspaceNoBuilderMsg(msg, req.Image)
 		}
 		return workspaceSeed{}, runError(http.StatusBadRequest, reason, msg)
 	}

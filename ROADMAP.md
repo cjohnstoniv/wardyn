@@ -52,6 +52,7 @@
 | **v0.11.0-rc.11** | rc.11: deployment ids and extra host names for model gateways, a Java trust store with the run's CA, OTLP service names and resource attributes, run traces and usage, and Kata qualified at CC3. | **Shipped (pre-alpha)** — `v0.11.0-rc.11`, 2026-12-02 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.11.0-rc.12** | rc.12: agent config from attached drives, a signed-in Azure CLI for Azure DevOps runs, tracing tied to a proven proxy image, proxied forked JVMs, and kept command output on Kubernetes. | **Shipped (pre-alpha)** — `v0.11.0-rc.12`, 2026-12-03 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.11.0-rc.13** | rc.13: hybrid post-quantum key exchange on internal Wardyn links, observed TLS groups on egress, Ed25519 and ML-DSA-87 audit checkpoints, gitleaks rules, an embedded OPA evaluator, and opt-in gVisor monitoring, Tetragon enforcement and pod hardening | **Shipped (pre-alpha)** — `v0.11.0-rc.13`, 2026-12-04 (see [CHANGELOG.md](CHANGELOG.md)) |
+| **v0.11.0-rc.14** | rc.14: macOS VM Command Line Tools retries and CA trust, NUL-safe audit rows, a no-reading usage mark, ACR workload-identity image proof, a run's own git author, and Apple service refusal tags. | **Shipped (pre-alpha)** — `v0.11.0-rc.14`, 2026-12-06 (see [CHANGELOG.md](CHANGELOG.md)) |
 
 ## Planned
 

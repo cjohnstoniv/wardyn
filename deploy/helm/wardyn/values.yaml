@@ -66,7 +66,7 @@ ha:
 #
 # /readyz adds a 3-second Postgres ping and takes the pod out of the Service while
 # it fails. It was added in 0.6, and the empty
-# image.tag above resolves to .Chart.AppVersion, which is 0.11.0-rc.13 — so the default
+# image.tag above resolves to .Chart.AppVersion, which is 0.11.0-rc.14 — so the default
 # image serves it. An image.tag PINNED at or below 0.5.0 does not: a probe set to
 # /readyz there 404s forever and the rollout hangs. `helm upgrade --reuse-values`
 # keeps the previous release's path, /readyz for a release installed before 0.10.4.
@@ -568,6 +568,15 @@ trustedCA: ""
 # create the Secret and never calls the Secrets API. env.WARDYN_REGISTRY_AUTH_FILE, if set, wins.
 imageAdmission:
   registryAuthSecret: ""
+  # true: the chart gives the pod its workload identity (secretStore.azure.tenantId
+  # and clientId; the pod label, service-account annotation and env) without Key
+  # Vault, so the proxy image proof can read k8s.proxyImage's repository when it is on
+  # an Azure Container Registry (<name>.azurecr.io) the registryAuthSecret has no
+  # entry for. A switch for the projection, not the read: a Key Vault workload-identity
+  # install gives the pod that identity, and the proof uses it, with false too. The
+  # identity needs AcrPull on the registry (Container Registry Repository Reader in
+  # ABAC mode). Nothing else is read with it.
+  azureWorkloadIdentity: false
 
 # Optional site-config seed (WARDYN_SITE_CONFIG_SEED_FILE): the network
 # settings wardynd writes at boot into a site config that does not have them,

@@ -166,6 +166,9 @@ func TestScrubUntrustsEveryRecordedRunCA(t *testing.T) {
 	}
 	put(t, root, MacCABundlePath, one)
 	put(t, root, MacCAFullPath, one)
+	// An older guest agent's CA files, left in a kept machine's ~/.wardyn.
+	put(t, root, MacLegacyCABundlePath, one)
+	put(t, root, MacAgentHome+"/.wardyn/ca-bundle.pem", one)
 	sha1Gone := ""
 	r.calls = nil
 	r.out = func(argv []string) ([]byte, error) {
@@ -202,11 +205,13 @@ func TestScrubUntrustsEveryRecordedRunCA(t *testing.T) {
 	if !slices.Equal(got, slices.Sorted(slices.Values([]string{fp1, fp2}))) {
 		t.Errorf("CAs = %v, want both fingerprints", rep.CAs)
 	}
-	if rep.Removed[ScrubCAUntrusted] != 2 || rep.Removed[ScrubCAFiles] != 2 || rep.Outcome != ScrubDone {
+	if rep.Removed[ScrubCAUntrusted] != 2 || rep.Removed[ScrubCAFiles] != 4 || rep.Outcome != ScrubDone {
 		t.Errorf("report = %+v", rep)
 	}
-	if exists(root, MacCABundlePath) || exists(root, MacCAFullPath) {
-		t.Error("the CA files are left")
+	for _, p := range []string{MacCABundlePath, MacCAFullPath, MacLegacyCABundlePath, MacAgentHome + "/.wardyn/ca-bundle.pem"} {
+		if exists(root, p) {
+			t.Errorf("the CA file %s is left", p)
+		}
 	}
 }
 
@@ -516,5 +521,23 @@ func TestScrubAWSConfigKeepsAPersonsSections(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A guest with no agent home still has its run's CA files removed from the trust directory, and the report counts
+// them.
+func TestScrubRemovesTheTrustDirCAWithoutAHome(t *testing.T) {
+	m, root := scrubOn(t, &fakeRunner{})
+	put(t, root, MacCABundlePath, "CA")
+	put(t, root, MacCAFullPath, "CA")
+	if exists(root, MacAgentHome) {
+		t.Fatal("the fixture has a home")
+	}
+	rep := m.Scrub(context.Background(), ScrubAtStop)
+	if exists(root, MacCABundlePath) || exists(root, MacCAFullPath) {
+		t.Fatal("the CA files are left")
+	}
+	if rep.Removed[ScrubCAFiles] != 2 || rep.Outcome != ScrubDone {
+		t.Errorf("report = %+v", rep)
 	}
 }

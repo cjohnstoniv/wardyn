@@ -302,6 +302,10 @@ func (s *Server) decisionEvents(ctx context.Context, claims *identity.Claims, so
 	dl.Refusal.AuditFields(fields)
 	// The key-exchange group of each leg of the request's connections; absent on a row about none.
 	dl.TLSAuditFields(fields)
+	// A macOS VM run's refusal of one of Apple's own service hosts names that destination; the run's kind is the
+	// liveness gate's read.
+	run, _ := liveRunFromContext(ctx)
+	dl.DestCategoryFields(fields, systemServiceHosts(run.MachineKind))
 	if dl.MatchedRule != "" {
 		fields["matched_rule"] = dl.MatchedRule // the tool_rules key behind a policy:tool-* row
 	}

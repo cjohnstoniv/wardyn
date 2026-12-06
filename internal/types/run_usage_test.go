@@ -49,3 +49,19 @@ func TestRunUsageJSON_UnmeasuredMemory(t *testing.T) {
 		}
 	}
 }
+
+// A run that ended with no reading at all is served as final and memory_unmeasured and nothing else: no source,
+// cpu_seconds, peak_memory_bytes or sampled_at, so no reader takes a missing figure for a zero.
+func TestRunUsageJSON_NoReading(t *testing.T) {
+	b, err := json.Marshal(RunUsage{Final: true, MemoryUnmeasured: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != `{"final":true,"memory_unmeasured":true}` {
+		t.Errorf("served %s, want only final and memory_unmeasured", b)
+	}
+	var back RunUsage
+	if err := json.Unmarshal(b, &back); err != nil || !back.Final || !back.MemoryUnmeasured || back.Source != "" || back.CPUSeconds != 0 {
+		t.Errorf("decoded %+v, %v", back, err)
+	}
+}

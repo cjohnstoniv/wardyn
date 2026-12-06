@@ -265,3 +265,40 @@ func TestUpdateToolsKeptRefusesWhatIsNotAKeptFolder(t *testing.T) {
 		t.Fatalf("base touched: %+v %v", bm, err)
 	}
 }
+
+// A kept machine whose update found no Command Line Tools offer keeps the hour's hold: each resume runs the
+// update without Force, and two in a row neither boot it nor ask softwareupdate. One asked for still runs at once.
+func TestKeptResumesWaitOutTheCLTHold(t *testing.T) {
+	k := newKeptFixture(t)
+	noOffer := func() *guest {
+		g := newGuest()
+		g.sw = func([]string) (string, int) { return "No new software available.\n", 0 }
+		return g
+	}
+	o := k.opts(noOffer(), "0.10.0")
+	o.Force = true
+	if _, _, err := macvm.UpdateTools(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := macvm.ReadToolsRecord(k.dir)
+	if err != nil || len(rec.Withheld) == 0 {
+		t.Fatalf("kept record after no offer = %+v, %v", rec, err)
+	}
+	for i, at := range []time.Duration{time.Minute, 2 * time.Minute} {
+		g := noOffer()
+		o := k.opts(g, "0.10.0")
+		o.Now = func() time.Time { return rec.TriedAt.Add(at) }
+		if _, changed, err := macvm.UpdateTools(context.Background(), o); err != nil || changed {
+			t.Fatalf("resume %d: changed %v err %v", i+1, changed, err)
+		}
+		if len(g.runs) != 0 {
+			t.Fatalf("resume %d booted the machine: %q", i+1, g.runs)
+		}
+	}
+	o = k.opts(newGuest(), "0.10.0")
+	o.Now = func() time.Time { return rec.TriedAt.Add(3 * time.Minute) }
+	o.Force = true
+	if m, changed, err := macvm.UpdateTools(context.Background(), o); err != nil || !changed || len(m.Harnesses) != 3 {
+		t.Fatalf("manual update: %+v changed %v err %v", m, changed, err)
+	}
+}

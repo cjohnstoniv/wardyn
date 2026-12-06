@@ -4,7 +4,7 @@
  */
 
 import type { Page } from "@playwright/test";
-import { test, expect, gotoConsole } from "./fixtures";
+import { test, expect, gotoConsole, layoutSettled } from "./fixtures";
 import { MACVM_K, MACVM_P, MACVM_R } from "../src/app/components/wardyn/copy/runner-macvm";
 import { DESKTOP } from "../src/app/components/wardyn/copy/desktop";
 import { RES } from "../src/app/components/wardyn/copy/runner-pools";
@@ -54,7 +54,11 @@ async function openRunners(page: Page, siteConfig: Record<string, unknown> = {})
 }
 const card = (page: Page, name: string) => page.getByRole("listitem", { name, exact: true });
 async function openDrawer(page: Page, name: string) {
-  await card(page, name).getByRole("button", { name, exact: true }).click();
+  // The shell's banners arrive as lazy chunks and push the list down, so the click waits for the card to stop
+  // moving (#4018).
+  const open = card(page, name).getByRole("button", { name, exact: true });
+  await layoutSettled(open);
+  await open.click();
   return page.getByRole("dialog");
 }
 
