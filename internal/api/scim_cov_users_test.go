@@ -128,8 +128,8 @@ func TestSCIMCovListUsers(t *testing.T) {
 	if list.TotalResults != 1 || len(list.Resources) != 1 || list.Resources[0].ID != pat.ID.String() || list.Resources[0].UserName != "Pat" {
 		t.Errorf("list = %+v, want only the identity under this deployment's issuer", list)
 	}
-	if got := st.searches; len(got) != 1 || got[0] != (scimCovSearch{Issuer: scimCovIssuer, Tenant: scimCovTenant, Attr: store.SearchEmail, Value: "PAT@corp.example", Limit: scimListLimit}) {
-		t.Errorf("the store was asked %+v, want one search of the configured issuer and tenant, capped at %d", got, scimListLimit)
+	if got := st.searches; len(got) != 1 || got[0] != (scimCovSearch{Issuer: scimCovIssuer, Tenant: scimCovTenant, Attr: store.SearchEmail, Value: "PAT@corp.example", Limit: scimListLimit + 1}) {
+		t.Errorf("the store was asked %+v, want one search of the configured issuer and tenant, capped at %d plus the one that tells an overflow", got, scimListLimit)
 	}
 
 	empty := e.scim(http.MethodGet, "/scim/v2/Users?filter="+url.QueryEscape(`userName eq "nobody"`), "")
