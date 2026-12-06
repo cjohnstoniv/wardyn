@@ -48,8 +48,14 @@ func TokenRequest(ctx context.Context, authority *url.URL, tenant, clientID, sco
 	return req, err
 }
 
+// knownErrors are the OAuth error codes an Exchange error names; any other code, and every description, is the
+// remote's own text and never copied.
+var knownErrors = map[string]bool{"invalid_request": true, "invalid_client": true, "invalid_grant": true,
+	"unauthorized_client": true, "unsupported_grant_type": true, "invalid_scope": true}
+
 // Exchange makes one TokenRequest through hc, following no redirect, and returns the access token and how long
-// it lives. An error names the answer's status and Entra's error code, never a token.
+// it lives. An error names the answer's status and a recognised OAuth error code, never a token or the
+// remote's text.
 func Exchange(ctx context.Context, hc *http.Client, authority *url.URL, tenant, clientID, scope, assertion string) (string, time.Duration, error) {
 	req, err := TokenRequest(ctx, authority, tenant, clientID, scope, assertion)
 	if err != nil {
@@ -69,7 +75,11 @@ func Exchange(ctx context.Context, hc *http.Client, authority *url.URL, tenant, 
 	}
 	_ = json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(&r)
 	if resp.StatusCode != http.StatusOK {
-		return "", 0, fmt.Errorf("the Entra token endpoint answered %d %s", resp.StatusCode, r.Error)
+		code := r.Error
+		if !knownErrors[code] {
+			code = "unrecognised"
+		}
+		return "", 0, fmt.Errorf("the Entra token endpoint answered %d (%s)", resp.StatusCode, code)
 	}
 	secs, err := strconv.Atoi(strings.Trim(string(r.ExpiresIn), `"`))
 	if r.AccessToken == "" || err != nil || secs <= 0 {

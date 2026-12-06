@@ -50,15 +50,29 @@ type expiring struct {
 	refreshAt time.Time
 }
 
+// newExpiring replaces value 5 minutes before expires, or halfway there for a shorter life; one already expired
+// is never fresh.
 func newExpiring(value string, now, expires time.Time) expiring {
-	margin := min(5*time.Minute, expires.Sub(now)/2)
+	margin := max(0, min(5*time.Minute, expires.Sub(now)/2))
 	return expiring{value: value, expires: expires, refreshAt: expires.Add(-margin)}
+}
+
+// opaqueTokenLife is how long a registry token with no readable exp claim is used.
+const opaqueTokenLife = time.Minute
+
+// tokenExpiry is tok's exp claim, past or not, else now plus opaqueTokenLife.
+func tokenExpiry(tok string, now time.Time) time.Time {
+	if exp, ok := jwtExpiry(tok); ok {
+		return exp
+	}
+	return now.Add(opaqueTokenLife)
 }
 
 func (e expiring) fresh(now time.Time) bool { return e.value != "" && now.Before(e.refreshAt) }
 
 // NewACRIdentity serves image's repository with the identity entra exchanges, in tenant. It is false when image
-// does not name a repository on a <name>.azurecr.io registry (no port, no custom domain).
+// does not name a repository on a <name>.azurecr.io registry (no port, no custom domain), or when file already
+// has a credential for that registry, which would always win over the identity.
 func NewACRIdentity(file CredentialSource, image, tenant string, entra func(context.Context) (string, time.Duration, error)) (*ACRIdentity, bool) {
 	ref, err := ParseRef(image)
 	if err != nil {
@@ -68,6 +82,11 @@ func NewACRIdentity(file CredentialSource, image, tenant string, entra func(cont
 	name, ok := strings.CutSuffix(host, acrSuffix)
 	if !ok || name == "" || strings.ContainsAny(name, ".:") {
 		return nil, false
+	}
+	if file != nil {
+		if a, have, err := file.Lookup(host); err == nil && have && a.Username != "" {
+			return nil, false
+		}
 	}
 	return &ACRIdentity{file: file, host: host, repo: ref.Repo, tenant: tenant, entra: entra, now: time.Now}, true
 }
@@ -83,14 +102,23 @@ func (s *ACRIdentity) Lookup(host string) (RegistryAuth, bool, error) {
 // serves reports whether the identity reads repo on host.
 func (s *ACRIdentity) serves(host, repo string) bool { return host == s.host && repo == s.repo }
 
-// repositoryToken is a pull token for the served repository, reusing each token until it is near expiry. hc
-// follows no redirect. An error is an *Unavailable and never carries a token.
+// invalidate forgets the access token tok, one the registry rejected, so the next repositoryToken mints another.
+func (s *ACRIdentity) invalidate(tok string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.access.value == tok {
+		s.access = expiring{}
+	}
+}
+
+// repositoryToken is a pull token for the served repository and when to stop using it, reusing each token until
+// it is near expiry. hc follows no redirect. An error is an *Unavailable and never carries a token.
 func (s *ACRIdentity) repositoryToken(ctx context.Context, hc *http.Client, registry string) (string, time.Time, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
 	if s.access.fresh(now) {
-		return s.access.value, s.access.expires, nil
+		return s.access.value, s.access.refreshAt, nil
 	}
 	if !s.refresh.fresh(now) {
 		if !s.aad.fresh(now) {
@@ -110,7 +138,7 @@ func (s *ACRIdentity) repositoryToken(ctx context.Context, hc *http.Client, regi
 			s.aad = expiring{}
 			return "", time.Time{}, err
 		}
-		s.refresh = newExpiring(rt, now, jwtExpiry(rt, now))
+		s.refresh = newExpiring(rt, now, tokenExpiry(rt, now))
 	}
 	at, err := s.post(ctx, hc, registry, "/oauth2/token", url.Values{"grant_type": {"refresh_token"}, "service": {s.host},
 		"scope": {"repository:" + s.repo + ":pull"}, "refresh_token": {s.refresh.value}}, "access_token")
@@ -118,8 +146,8 @@ func (s *ACRIdentity) repositoryToken(ctx context.Context, hc *http.Client, regi
 		s.refresh = expiring{}
 		return "", time.Time{}, err
 	}
-	s.access = newExpiring(at, now, jwtExpiry(at, now))
-	return at, s.access.expires, nil
+	s.access = newExpiring(at, now, tokenExpiry(at, now))
+	return at, s.access.refreshAt, nil
 }
 
 // post sends form to path on the registry and returns the answer's field.
@@ -158,25 +186,21 @@ func (s *ACRIdentity) post(ctx context.Context, hc *http.Client, registry, path 
 }
 
 // jwtExpiry is a registry token's exp claim, read without checking the signature (the registry checks it; this
-// only decides when to ask again). A token with none, or one already past, lives a minute.
-func jwtExpiry(tok string, now time.Time) time.Time {
-	fallback := now.Add(time.Minute)
+// only decides when to ask again). It is false for a token with none.
+func jwtExpiry(tok string) (time.Time, bool) {
 	parts := strings.Split(tok, ".")
 	if len(parts) != 3 {
-		return fallback
+		return time.Time{}, false
 	}
 	b, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return fallback
+		return time.Time{}, false
 	}
 	var claims struct {
 		Exp int64 `json:"exp"`
 	}
 	if json.Unmarshal(b, &claims) != nil || claims.Exp == 0 {
-		return fallback
+		return time.Time{}, false
 	}
-	if exp := time.Unix(claims.Exp, 0); exp.After(fallback) {
-		return exp
-	}
-	return fallback
+	return time.Unix(claims.Exp, 0), true
 }

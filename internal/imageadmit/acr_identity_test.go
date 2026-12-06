@@ -278,6 +278,63 @@ func TestACRIdentityRefreshesNearExpiry(t *testing.T) {
 	}
 }
 
+// Through RegistryClient's reads: a pull token is used only to its own exp, never moved later. One that expires
+// in 30 s is replaced 15 s on; one already expired when minted is never reused.
+func TestACRIdentityHonoursTheTokenExpiry(t *testing.T) {
+	now := time.Now()
+	ref := func(f *acrFake) Ref { return mustRef(t, host(f.acr)+"/"+acrRepo+"@"+sum(imageBody)) }
+
+	f := newACRFake(t)
+	f.access = fakeJWT("access", now.Add(30*time.Second))
+	id := f.identity(mapAuth{})
+	id.now = func() time.Time { return now }
+	if _, err := newTestClient(t, id, testGuard(), nil, f.acr).Manifest(context.Background(), ref(f)); err != nil {
+		t.Fatal(err)
+	}
+	id.now = func() time.Time { return now.Add(20 * time.Second) }
+	if _, err := newTestClient(t, id, testGuard(), nil, f.acr).Manifest(context.Background(), ref(f)); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.tokenCalls.Load(); got != 2 {
+		t.Errorf("a token 10 s from its exp: %d token calls, want 2 (replaced, not kept to a later time)", got)
+	}
+
+	f = newACRFake(t)
+	f.access = fakeJWT("access", now.Add(-time.Minute))
+	c := newTestClient(t, f.identity(mapAuth{}), testGuard(), nil, f.acr)
+	for i := 0; i < 2; i++ {
+		if _, err := c.Manifest(context.Background(), ref(f)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := f.tokenCalls.Load(); got != 2 {
+		t.Errorf("a token expired when minted: %d token calls, want 2 (never reused)", got)
+	}
+	if exp, ok := jwtExpiry(f.access); !ok || !exp.Before(now) {
+		t.Errorf("jwtExpiry moved an expired exp: %v %v", exp, ok)
+	}
+	if _, ok := jwtExpiry("opaque-token"); ok || !tokenExpiry("opaque-token", now).Equal(now.Add(opaqueTokenLife)) {
+		t.Error("an opaque token does not get the fallback life")
+	}
+}
+
+// A cached token the registry rejects before its exp is forgotten and renewed once, through the refresh token.
+func TestACRIdentityRenewsATokenTheRegistryRejects(t *testing.T) {
+	f := newACRFake(t)
+	c := newTestClient(t, f.identity(mapAuth{}), testGuard(), nil, f.acr)
+	r := mustRef(t, host(f.acr)+"/"+acrRepo+"@"+sum(imageBody))
+	if _, err := c.Manifest(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	f.access = fakeJWT("rotated", time.Now().Add(time.Hour)) // the registry now takes only the new token
+	if _, err := c.Manifest(context.Background(), r); err != nil {
+		t.Fatalf("after the registry rejected the cached token: %v", err)
+	}
+	if f.exchanges.Load() != 1 || f.tokenCalls.Load() != 2 {
+		t.Errorf("exchange %d, token %d calls; want 1 and 2", f.exchanges.Load(), f.tokenCalls.Load())
+	}
+}
+
 // No error the identity's path returns carries a token, whatever the registry or Entra answers.
 func TestACRIdentityErrorsCarryNoToken(t *testing.T) {
 	f := newACRFake(t)
@@ -296,7 +353,7 @@ func TestACRIdentityErrorsCarryNoToken(t *testing.T) {
 	}
 	err = f.manifest(t, id, acrRepo)
 	var un *Unavailable
-	if !errors.As(err, &un) || un.Cause != CauseAuthFile || !strings.Contains(err.Error(), "400 invalid_request") {
+	if !errors.As(err, &un) || un.Cause != CauseAuthFile || !strings.Contains(err.Error(), "400 (invalid_request)") {
 		t.Fatalf("Entra refusal: %v", err)
 	}
 	f.noSecret(t, "Entra refusal", err)
@@ -324,5 +381,9 @@ func TestNewACRIdentityTakesAzureContainerRegistryOnly(t *testing.T) {
 		if ok && (id.repo != "wardyn/wardyn-proxy" || !strings.HasSuffix(id.host, ".azurecr.io")) {
 			t.Errorf("%s: host %q repo %q", image, id.host, id.repo)
 		}
+	}
+	static := mapAuth{"wardynmirror.azurecr.io": {Username: "u", Password: "p"}}
+	if _, ok := NewACRIdentity(static, "wardynmirror.azurecr.io/wardyn/wardyn-proxy"+digest, "t", nil); ok {
+		t.Error("a registry the auth file has a credential for is served by the identity")
 	}
 }

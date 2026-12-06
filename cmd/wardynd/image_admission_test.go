@@ -53,3 +53,29 @@ func TestRegistryAuthFileCheckedAtBoot(t *testing.T) {
 		t.Errorf("env name %q", registryAuthFileEnv)
 	}
 }
+
+// Identity settings that are wrong but unused never stop the proxy image proof: not for a mirror that is not an
+// Azure Container Registry, nor for one the auth file has a credential for. Only an image the identity would
+// read refuses them.
+func TestProofRegistryChecksIdentitySettingsOnlyWhenUsed(t *testing.T) {
+	dir := t.TempDir()
+	authFile := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(authFile, []byte(`{"auths":{"static.azurecr.io":{"auth":"dXNlcjpwYXNz"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digest := "@sha256:" + strings.Repeat("a", 64)
+	env := map[string]string{registryAuthFileEnv: authFile, "WARDYN_AZURE_TENANT_ID": "not/a/tenant",
+		"WARDYN_AZURE_CLIENT_ID": "client-1", "AZURE_FEDERATED_TOKEN_FILE": filepath.Join(dir, "token"),
+		"WARDYN_AZURE_AUTHORITY_HOST": "http://not-https.example"}
+	getenv := func(k string) string { return env[k] }
+	for image, wantErr := range map[string]bool{
+		"registry.corp.example/wardyn/wardyn-proxy" + digest: false,
+		"static.azurecr.io/wardyn/wardyn-proxy" + digest:     false,
+		"mirror.azurecr.io/wardyn/wardyn-proxy" + digest:     true,
+	} {
+		reg, err := newProofRegistry(image, getenv)
+		if (err != nil) != wantErr || (err == nil && reg == nil) {
+			t.Errorf("%s: err %v, want an error %v", image, err, wantErr)
+		}
+	}
+}

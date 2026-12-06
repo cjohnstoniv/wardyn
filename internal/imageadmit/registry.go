@@ -481,6 +481,12 @@ func (c *RegistryClient) fetch(ctx context.Context, ref Ref, path string, q url.
 			return nil, nil, un
 		}
 		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
+			if src := c.identity(ref); src != nil && authz != "" {
+				// The registry rejected the identity's token before its expiry: forget it, so the one retry
+				// below mints another.
+				c.dropToken(ref.Registry+"|"+scope, authz)
+				src.invalidate(strings.TrimPrefix(authz, "Bearer "))
+			}
 			challenge := resp.Header.Values("Www-Authenticate")
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
 			resp.Body.Close()
@@ -706,6 +712,16 @@ func (c *RegistryClient) identityToken(ctx context.Context, src repositoryTokenS
 type repositoryTokenSource interface {
 	serves(host, repo string) bool
 	repositoryToken(ctx context.Context, hc *http.Client, registry string) (string, time.Time, error)
+	invalidate(tok string)
+}
+
+// dropToken forgets the cached Bearer header for key when it is header.
+func (c *RegistryClient) dropToken(key, header string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.tokens[key].header == header {
+		delete(c.tokens, key)
+	}
 }
 
 // keepToken caches a Bearer header until expires. One client serves the daemon's life and every repository
