@@ -184,8 +184,17 @@ func entryCoversAny(entry string, drop map[string]bool) bool {
 // filter both EmitArtifactConfig callers (planArtifactRedirect below,
 // workspace_envcode.go's envAsCodeFor) go through, so a network-only redirect
 // can never accidentally grow a package-manager config file.
+//
+// artifactBaseURLs is the site-level selection, from the stored rows alone: what a generic workspace export
+// (envAsCodeFor) has, since it has no run. A run's dispatch has the run's own verdicts and takes
+// artifactBaseURLsFor with them instead.
 func artifactBaseURLs(sc types.SiteConfig) map[string]string {
-	rows := ecosystemMirrorRows(sc)
+	return artifactBaseURLsFor(sc, decideRedirects(sc, nil))
+}
+
+// artifactBaseURLsFor is artifactBaseURLs under decisions, the verdicts decideRedirects gave sc's rows.
+func artifactBaseURLsFor(sc types.SiteConfig, decisions []redirectDecision) map[string]string {
+	rows := mirrorRowsFor(sc, decisions)
 	if len(rows) == 0 {
 		return nil
 	}
@@ -243,36 +252,48 @@ func decideRedirects(sc types.SiteConfig, have map[string]bool) []redirectDecisi
 }
 
 // ecosystemMirrorRows picks the one row per ecosystem whose To becomes that
-// ecosystem's tool config. The console suggests several hosts per ecosystem
+// ecosystem's tool config, from the stored rows alone (the site-level selection;
+// see mirrorRowsFor for a run's).
+func ecosystemMirrorRows(sc types.SiteConfig) map[string]types.EgressRedirect {
+	return mirrorRowsFor(sc, decideRedirects(sc, nil))
+}
+
+// mirrorRowsFor is that pick under decisions. The console suggests several hosts per ecosystem
 // (pypi.org and files.pythonhosted.org, proxy.golang.org and sum.golang.org,
 // crates.io, static.crates.io and index.crates.io), each stamped with the same
-// ecosystem; only the row for the host with the index role
-// (hostrules.RoleOfRegistryHost) names the mirror's index, so it wins over its
-// companion hosts, which stay network-only. With no index row the last row of
-// the ecosystem wins, as it always did. A row that is inert leaves its ecosystem
-// without a mirror. A row refused for a credential that conflicts with an
-// earlier row's on the same origin (conflictingCredentialRedirects) is skipped,
-// so the earlier row's mirror stands.
-func ecosystemMirrorRows(sc types.SiteConfig) map[string]types.EgressRedirect {
-	decisions := decideRedirects(sc, nil)
+// ecosystem; only a row for the host with the index role (hostrules.RoleOfRegistryHost)
+// names the mirror's index, so it wins over its companion hosts, which stay
+// network-only. With no index row configured at all, the last row of the ecosystem
+// wins, as it always did. The rows that are used are the candidates:
+//   - an inert row leaves its ecosystem without a mirror;
+//   - a row refused for a conflicting credential, or for a second port on this run, is not a
+//     candidate; when it is a row for the ecosystem's index host and no other used row is one,
+//     the ecosystem has no mirror, since a companion (a download or checksum host) does not
+//     implement an index. The companion's own network entry and token are not touched by this.
+func mirrorRowsFor(sc types.SiteConfig, decisions []redirectDecision) map[string]types.EgressRedirect {
 	rows := map[string][]types.EgressRedirect{}
 	inert := map[string]bool{}
+	indexRefused := map[string]bool{}
+	hasIndex := map[string]bool{}
 	for i, r := range sc.EgressRedirects {
 		if r.Ecosystem == "" {
 			continue // network-only: no per-tool config file
 		}
+		isIndex := hostrules.RoleOfRegistryHost(r.Ecosystem, r.From) == hostrules.RoleIndex
 		switch decisions[i].verdict {
-		case redirectConflict:
-			continue // the earlier row of the origin is the one that is used
+		case redirectConflict, redirectSecondPort:
+			indexRefused[r.Ecosystem] = indexRefused[r.Ecosystem] || isIndex
+			continue
 		case redirectInert:
 			inert[r.Ecosystem] = true // an inert row leaves its ecosystem without a mirror, not with a sibling's
 			continue
 		}
+		hasIndex[r.Ecosystem] = hasIndex[r.Ecosystem] || isIndex
 		rows[r.Ecosystem] = append(rows[r.Ecosystem], r)
 	}
 	out := map[string]types.EgressRedirect{}
 	for eco, rs := range rows {
-		if inert[eco] {
+		if inert[eco] || (indexRefused[eco] && !hasIndex[eco]) {
 			continue
 		}
 		froms := make([]string, len(rs))
@@ -332,11 +353,18 @@ const redirectConflictRefusal = "Refused: another redirect for this host and por
 	"allowed through it; give each feed its own host, or the same token"
 
 // artifactGoSumDBOff reports whether the LAST eligible go row opts out of checksum-database
-// verification, as the last go row always did; the row that names the mirror (ecosystemMirrorRows)
+// verification, as the last go row always did; the row that names the mirror (mirrorRowsFor)
 // does not decide it. A row that is not used (inert, or refused for a conflicting credential) decides nothing:
-// its setting is never paired with another row's mirror.
+// its setting is never paired with another row's mirror. This is the site-level answer, from the stored rows
+// alone, for a generic workspace export and for the setup report; a run's dispatch takes
+// artifactGoSumDBOffFor with the run's own verdicts.
 func artifactGoSumDBOff(sc types.SiteConfig) bool {
-	decisions := decideRedirects(sc, nil)
+	return artifactGoSumDBOffFor(sc, decideRedirects(sc, nil))
+}
+
+// artifactGoSumDBOffFor is artifactGoSumDBOff under decisions, the verdicts decideRedirects gave sc's rows: a
+// go row refused on the run (a second port) decides nothing either.
+func artifactGoSumDBOffFor(sc types.SiteConfig, decisions []redirectDecision) bool {
 	off := false
 	for i, r := range sc.EgressRedirects {
 		if r.Ecosystem == "go" && decisions[i].verdict == redirectUsed {
@@ -344,6 +372,16 @@ func artifactGoSumDBOff(sc types.SiteConfig) bool {
 		}
 	}
 	return off
+}
+
+// effectiveGoChecksumDBOffHosts names the go mirror whose modules are not checked against the checksum database
+// in what is emitted: the mirror, once, when GOSUMDB=off is written for it (artifactGoSumDBOff with a go mirror
+// to write it for), else nil. It is the posture the setup report states.
+func effectiveGoChecksumDBOffHosts(sc types.SiteConfig) []string {
+	if r, ok := ecosystemMirrorRows(sc)["go"]; ok && artifactGoSumDBOff(sc) {
+		return []string{r.To}
+	}
+	return nil
 }
 
 // planArtifactRedirect builds the dispatch-time egress-redirect plan for a run
@@ -372,7 +410,10 @@ func (s *Server) planArtifactRedirect(ctx context.Context, run types.AgentRun, s
 	}
 	have := artifactRunHostSet(preDomains)
 	s.auditInertRedirects(ctx, run, sc, have)
-	files, env := hostrules.EmitArtifactConfig(artifactBaseURLs(sc), artifactGoSumDBOff(sc), proxyURL)
+	// The run's verdicts decide its tool config and checksum-database setting too, not the stored rows alone: a
+	// row refused on this run supplies neither a mirror nor a GOSUMDB.
+	decisions := decideRedirects(sc, have)
+	files, env := hostrules.EmitArtifactConfig(artifactBaseURLsFor(sc, decisions), artifactGoSumDBOffFor(sc, decisions), proxyURL)
 	if len(env) > 0 {
 		plan.env = env
 	}
@@ -407,7 +448,6 @@ func (s *Server) planArtifactRedirect(ctx context.Context, run types.AgentRun, s
 	// shared host with divergent token refs resolves first-sighted-wins stably
 	// without needing a sort.
 	seenHost := map[string]int{} // host -> the port its token was injected for
-	decisions := decideRedirects(sc, have)
 	for i, r := range sc.EgressRedirects {
 		if r.TokenSecretRef == "" && r.TokenIntegrationRef == "" {
 			continue // no token configured for this redirect

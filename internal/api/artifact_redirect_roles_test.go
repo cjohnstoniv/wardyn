@@ -82,17 +82,34 @@ func TestConflictingCredentialRedirects(t *testing.T) {
 	}
 }
 
-// Two rows of one ecosystem on one origin with different credentials: the earlier row's config stands.
-func TestEcosystemMirrorRows_ConflictKeepsTheEarlierRow(t *testing.T) {
+// Two rows of one ecosystem on one origin with different credentials. A refused companion leaves the earlier
+// index row's config standing. A refused index leaves the ecosystem with no tool mirror: the earlier companion (a
+// download host) does not implement an index, so it never becomes one, yet its own network entry and token stay.
+func TestEcosystemMirrorRows_RefusedIndexLeavesNoMirrorAndACompanionNeverBecomesIt(t *testing.T) {
 	files := types.EgressRedirect{From: "https://files.pythonhosted.org", To: "https://art.corp/api/pypi/files", TokenSecretRef: "tok-a", Ecosystem: "pip"}
 	index := types.EgressRedirect{From: "https://pypi.org/simple/", To: "https://art.corp/api/pypi/simple", TokenSecretRef: "tok-b", Ecosystem: "pip"}
-	// The earlier row is the companion: the refused index row does not take its place or empty the ecosystem.
-	if got := artifactBaseURLs(types.SiteConfig{EgressRedirects: []types.EgressRedirect{files, index}}); got["pip"] != files.To {
-		t.Errorf("pip = %q, want the earlier row %q", got["pip"], files.To)
+	sc := types.SiteConfig{EgressRedirects: []types.EgressRedirect{files, index}}
+	if got, has := artifactBaseURLs(sc)["pip"]; has {
+		t.Errorf("pip = %q, want no mirror: the configured index is refused", got)
 	}
+	// The companion keeps what it had: the host is allowed for a run that reaches pip, with its token.
+	if got := substituteArtifactEgress([]string{"pypi.org"}, sc); !slices.Contains(got, "art.corp:443") {
+		t.Errorf("egress = %v, want the earlier row's mirror entry", got)
+	}
+	s, _ := conflictServer("tok-a", "tok-b")
+	plan := s.planArtifactRedirect(context.Background(), types.AgentRun{ID: uuid.New()}, sc, []string{"pypi.org"}, nil, "")
+	if len(plan.injections) != 1 || plan.configB64 != "" {
+		t.Errorf("plan = %+v, want the companion's one injection and no pip config", plan)
+	}
+	// The earlier row is the index: the refused companion changes nothing.
 	index.TokenSecretRef, files.TokenSecretRef = "tok-a", "tok-b"
 	if got := artifactBaseURLs(types.SiteConfig{EgressRedirects: []types.EgressRedirect{index, files}}); got["pip"] != index.To {
-		t.Errorf("pip = %q, want the earlier row %q", got["pip"], index.To)
+		t.Errorf("pip = %q, want the earlier index row %q", got["pip"], index.To)
+	}
+	// No index configured at all: the legacy fallback, the last row, is unchanged.
+	files.TokenSecretRef = "tok-a"
+	if got := artifactBaseURLs(types.SiteConfig{EgressRedirects: []types.EgressRedirect{files}}); got["pip"] != files.To {
+		t.Errorf("pip = %q, want the legacy fallback %q", got["pip"], files.To)
 	}
 }
 
@@ -260,5 +277,78 @@ func TestDecideRedirects_ConflictIsDecidedBeforeSecondPort(t *testing.T) {
 	}
 	if n := len(s.localRedirectIntents(r, spec, sc, nil)); n != 1 {
 		t.Errorf("intents = %d, want only the first row's: dispatch refuses the second port", n)
+	}
+}
+
+// A run's dispatch emits tool config and GOSUMDB from the run's own verdicts, not the stored rows alone: a row
+// refused on this run (a second port) supplies neither a mirror nor a GOSUMDB setting. A generic workspace export
+// has no run and keeps the site-level selection.
+func TestPlanArtifactRedirect_ToolConfigAndGoSumDBFollowTheRunsVerdicts(t *testing.T) {
+	goIndex := types.EgressRedirect{From: "https://proxy.golang.org", To: "https://art.corp/api/go/go-remote", TokenSecretRef: "tok-a", Ecosystem: "go"}
+	goSum := types.EgressRedirect{From: "https://sum.golang.org", To: "https://art.corp:8443/api/go/sumdb", TokenSecretRef: "tok-a", Ecosystem: "go", GoChecksumDBOff: true}
+	spec := []string{"proxy.golang.org", "sum.golang.org"}
+	s, _ := conflictServer("tok-a")
+
+	// The last go row is refused on this run (another port of the host): it cannot turn the check off for the
+	// surviving mirror. Site-level, with no run, it would.
+	sc := types.SiteConfig{EgressRedirects: []types.EgressRedirect{goIndex, goSum}}
+	plan := s.planArtifactRedirect(context.Background(), types.AgentRun{ID: uuid.New()}, sc, spec, nil, "")
+	if plan.env["GOPROXY"] != goIndex.To || plan.env["GOSUMDB"] == "off" {
+		t.Errorf("dispatch env = %v, want the index mirror and the checksum database on", plan.env)
+	}
+	if !artifactGoSumDBOff(sc) {
+		t.Errorf("site-level GOSUMDB off = false, want true: with no run the stored rows alone decide")
+	}
+
+	// The index row is the one refused on this run: no go mirror is emitted at all, not the companion's.
+	companion := goSum
+	companion.To = "https://art.corp/api/go/sumdb"
+	index := goIndex
+	index.To = "https://art.corp:8443/api/go/go-remote"
+	sc = types.SiteConfig{EgressRedirects: []types.EgressRedirect{companion, index}}
+	plan = s.planArtifactRedirect(context.Background(), types.AgentRun{ID: uuid.New()}, sc, spec, nil, "")
+	if len(plan.env) != 0 {
+		t.Errorf("dispatch env = %v, want none: the run refuses the go index row", plan.env)
+	}
+	if got := artifactBaseURLs(sc)["go"]; got != index.To {
+		t.Errorf("site-level go mirror = %q, want %q", got, index.To)
+	}
+}
+
+// The setup report states the effective checksum-database state: the last used go row decides it, and no go mirror
+// means no GOSUMDB is emitted. The audit's list stays the configured flags of used rows.
+func TestSetupReportsTheEffectiveGoSumDBState(t *testing.T) {
+	idx := func(off bool) types.EgressRedirect {
+		return types.EgressRedirect{From: "https://proxy.golang.org", To: "https://go-mirror.corp/repo", Ecosystem: "go", GoChecksumDBOff: off}
+	}
+	sum := func(off bool) types.EgressRedirect {
+		return types.EgressRedirect{From: "https://sum.golang.org", To: "https://go-mirror.corp/sumdb", Ecosystem: "go", GoChecksumDBOff: off}
+	}
+	refused := func() []types.EgressRedirect { // the index row conflicts with the earlier companion's origin
+		c, i := sum(true), idx(false)
+		c.TokenSecretRef, i.TokenSecretRef, i.To = "tok-a", "tok-b", c.To
+		return []types.EgressRedirect{c, i}
+	}
+	for name, tc := range map[string]struct {
+		rows       []types.EgressRedirect
+		warn       bool
+		configured int
+	}{
+		"an earlier off row, a later on row: verification is on":  {[]types.EgressRedirect{idx(true), sum(false)}, false, 1},
+		"an earlier on row, a later off row: verification is off": {[]types.EgressRedirect{idx(false), sum(true)}, true, 1},
+		"the only row is off": {[]types.EgressRedirect{idx(true)}, true, 1},
+		"a refused index leaves no go mirror to turn the check off for": {refused(), false, 1},
+	} {
+		sc := types.SiteConfig{EgressRedirects: tc.rows}
+		chk := artifactRepoCheck(sc)
+		if (chk.Status == "warn") != tc.warn {
+			t.Errorf("%s: setup = %+v, want warn=%v", name, chk, tc.warn)
+		}
+		if tc.warn && !strings.Contains(chk.Detail, "go-mirror.corp/repo") {
+			t.Errorf("%s: the warning does not name the go mirror: %q", name, chk.Detail)
+		}
+		if got := len(goChecksumDBOffHosts(sc.EgressRedirects)); got != tc.configured {
+			t.Errorf("%s: configured off rows = %d, want %d", name, got, tc.configured)
+		}
 	}
 }
