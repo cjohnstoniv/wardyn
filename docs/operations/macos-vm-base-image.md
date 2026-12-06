@@ -387,7 +387,7 @@ Stage 1 writes these when it prepares a base. Every tools update writes them aga
 - The filter also hides refusals you configured yourself: an explicit deny of a listed host you also allow, and a default-deny of a listed host on a port your allow does not cover.
 - A run that allows all egress is left as it is.
 - To reach one of these hosts, allow it: an exact name or a wildcard in the run's policy. That host is then handled as any allowed host.
-- Apple ID sign-in, the App Store, developer downloads and certificate checks are not on the list. They keep first-use approval.
+- Apple ID sign-in, the App Store, developer downloads and certificate checks are not on the boot deny list. They keep first-use approval, though some of their hosts are on the tag-only list and their refusals can be filtered out. Tagging happens when a row is written: rows stored before an upgrade keep their original data.
 - **Apple developer services.** To allow those hosts once for everyone, add a custom component with this definition and attach it to the runs that need it:
 
 ```json
