@@ -59,6 +59,14 @@ type RunSchedule struct {
 // outcome holds a booking its sweep has not yet settled (CreateQueuedRun writes it with the run).
 const RunScheduleBooked = "booked"
 
+// RunScheduleCancelPending prefixes the outcome of a slot whose booked run's cancel is owed and not yet settled
+// (cancel_pending:<reason>). The row is that cancel's only retry, so DeleteRunSchedule keeps it.
+const RunScheduleCancelPending = "cancel_pending:"
+
+// ErrRunScheduleCancelOwed refuses the delete of a schedule whose booked run's cancel is still owed
+// (RunScheduleCancelPending).
+var ErrRunScheduleCancelOwed = errors.New("store: the run schedule still owes its booked run's cancel")
+
 // runScheduleGeneration is RunSchedule.Generation in SQL: kept in the authority document, so no column was added.
 const runScheduleGeneration = `COALESCE((authority->>'schedule_generation')::bigint, 0)`
 
@@ -195,13 +203,25 @@ func (s PG) ResumeRunSchedule(ctx context.Context, id uuid.UUID, authority json.
 	return row, true, nil
 }
 
-// DeleteRunSchedule deletes one schedule; false when there was none.
+// DeleteRunSchedule deletes one schedule; false when there was none. One whose booked run's cancel is still owed
+// (RunScheduleCancelPending) stays, ErrRunScheduleCancelOwed: its row is that cancel's only retry. A schedule whose
+// cancel settles between the delete and the read after it is refused once; the next delete takes it.
 func (s PG) DeleteRunSchedule(ctx context.Context, id uuid.UUID) (bool, error) {
-	tag, err := s.Pool.Exec(ctx, `DELETE FROM run_schedules WHERE id = $1`, id)
+	tag, err := s.Pool.Exec(ctx, `DELETE FROM run_schedules WHERE id = $1 AND NOT starts_with(last_outcome, $2)`, id, RunScheduleCancelPending)
 	if err != nil {
 		return false, fmt.Errorf("store: delete run schedule: %w", err)
 	}
-	return tag.RowsAffected() == 1, nil
+	if tag.RowsAffected() == 1 {
+		return true, nil
+	}
+	var kept bool
+	if err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_schedules WHERE id = $1)`, id).Scan(&kept); err != nil {
+		return false, fmt.Errorf("store: read a run schedule not deleted: %w", err)
+	}
+	if kept {
+		return false, ErrRunScheduleCancelOwed
+	}
+	return false, nil
 }
 
 // DeleteRunSchedulesOf deletes every schedule owner keeps (the run tasks and credentials erasures) and returns how
@@ -278,6 +298,9 @@ type RunScheduleRecord struct {
 	// Owed marks an outcome that carries a booked run's cancel: it is written while the occurrence is still due
 	// whatever authority the schedule now holds, and only its pause waits on the generation read.
 	Owed bool
+	// NextFrom, when set, is Next computed from the row under the write's lock, in place of Next: an owed record's
+	// row may hold an authority newer than the one read, and its next start must follow that one.
+	NextFrom func(cur RunSchedule) time.Time
 }
 
 // RecordRunSchedule writes r as one compare-and-set: on next_at = WasNext, so one occurrence is never recorded twice,
@@ -285,10 +308,30 @@ type RunScheduleRecord struct {
 // the owner has since replaced by a resume applies to the new one. The pause applies only to an active schedule under
 // that authority, so the outcome is never recorded without its pause, nor the pause without the outcome. won reports
 // whether the write matched; paused whether this write paused the schedule, judged from the row as it stood under the
-// write's lock.
+// write's lock. With r.NextFrom the row is locked and read first, in one transaction, and the next start computed
+// from it.
 func (s PG) RecordRunSchedule(ctx context.Context, r RunScheduleRecord) (won, paused bool, err error) {
+	if r.NextFrom == nil {
+		return recordRunSchedule(ctx, s.Pool, r)
+	}
+	err = s.inTx(ctx, func(q Querier) error {
+		cur, err := scanRunSchedule(q.QueryRow(ctx, `SELECT `+runScheduleCols+` FROM run_schedules WHERE id = $1 FOR UPDATE`, r.ID))
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return nil
+		case err != nil:
+			return fmt.Errorf("store: read run schedule for its record: %w", err)
+		}
+		r.Next = r.NextFrom(cur)
+		won, paused, err = recordRunSchedule(ctx, q, r)
+		return err
+	})
+	return won, paused, err
+}
+
+func recordRunSchedule(ctx context.Context, q queryRower, r RunScheduleRecord) (won, paused bool, err error) {
 	const sameGen = `COALESCE((s.authority->>'schedule_generation')::bigint, 0) = $3 AND s.authority_at = $10`
-	err = s.Pool.QueryRow(ctx, `UPDATE run_schedules s SET next_at = $4, last_due_at = $2, last_run_id = $5, last_outcome = $6,
+	err = q.QueryRow(ctx, `UPDATE run_schedules s SET next_at = $4, last_due_at = $2, last_run_id = $5, last_outcome = $6,
 		paused_reason = CASE WHEN o.paused_at IS NULL AND $7 <> '' AND `+sameGen+` THEN $7 ELSE s.paused_reason END,
 		paused_at = CASE WHEN o.paused_at IS NULL AND $7 <> '' AND `+sameGen+` THEN $8 ELSE s.paused_at END
 		FROM (SELECT id, paused_at FROM run_schedules WHERE id = $1 FOR UPDATE) o

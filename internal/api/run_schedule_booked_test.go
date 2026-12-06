@@ -4,11 +4,16 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -232,5 +237,164 @@ func TestRunScheduleSweep_AHeldBookingOnAPausedScheduleIsRecorded(t *testing.T) 
 	if *creates != 0 || got.PausedAt == nil || got.LastRunID == nil || *got.LastRunID != runID || got.LastOutcome != scheduleOutcomeBooked ||
 		!got.NextAt.Equal(rule.nextOccurrence(sc.NextAt)) || fireRowsBooked(srv, runID) != 1 {
 		t.Errorf("%d creates, schedule %+v, %d success rows; want run %s recorded booked once, the pause kept", *creates, got, fireRowsBooked(srv, runID), runID)
+	}
+}
+
+// A delete of a schedule whose booked run's cancel is still owed finishes that cancel first, since the row is its only
+// retry. While the kill still fails the delete answers 500 and the schedule stays, pending, with no fire row; the next
+// healthy sweep settles the cancel with its one fire row, and the delete after that removes the schedule. A delete
+// when the kill works settles the cancel itself, then removes the schedule. On the base the delete removed the row and
+// the owed cancel with it: no later sweep retried it and no fire row was written.
+func TestRunScheduleDelete_KeepsAnOwedCancel(t *testing.T) {
+	t.Setenv(envScheduledRuns, "1")
+	for _, killFails := range []bool{true, false} {
+		t.Run(fmt.Sprintf("kill fails %v", killFails), func(t *testing.T) {
+			st := newFakeScheduleStore()
+			sc := st.seed(time.Now().Add(time.Hour), false)
+			runID, due := uuid.New(), time.Now().Add(-time.Minute)
+			st.runs = map[uuid.UUID]types.AgentRun{runID: {ID: runID, State: types.RunQueued}}
+			srv := scheduleTestServer(st)
+			sw, _ := testSweep(srv, st, time.Now(), nil, true)
+			sw.cancel = func(context.Context, uuid.UUID, string) (bool, error) { return false, errors.New("fake: kill failed") }
+			rule, err := scheduleRuleOf(sc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sc.NextAt, sc.LastDueAt = due, nil // the slot read due, its booking settled as the owner found no longer live
+			st.rows[sc.ID] = sc
+			sw.dropInactive(context.Background(), sc, rule, runID)
+			if got := st.row(t, sc.ID); got.LastOutcome != scheduleOutcomeCancelPending+schedulePausedIdentity {
+				t.Fatalf("after the failed kill the schedule is %+v; want its cancel pending", got)
+			}
+			delete(st.runs, runID) // the next kill finds the run gone: stopped
+			if killFails {
+				st.getRunErr = errors.New("fake: run read failed")
+			}
+			del := func() int {
+				w := httptest.NewRecorder()
+				srv.handleDeleteRunSchedule(w, scheduleRequest(memberCtxFor("sub-person"), http.MethodDelete,
+					"/api/v1/run-schedules/"+sc.ID.String(), sc.ID.String(), ""))
+				return w.Code
+			}
+			if killFails {
+				if code := del(); code != http.StatusInternalServerError {
+					t.Fatalf("delete while the kill fails = %d; want 500", code)
+				}
+				if got := st.row(t, sc.ID); got.LastOutcome != scheduleOutcomeCancelPending+schedulePausedIdentity ||
+					len(fireRowsNaming(srv, schedulePausedIdentity)) != 0 {
+					t.Fatalf("after the refused delete the schedule is %+v; want it kept, its cancel pending, no fire row", got)
+				}
+				st.getRunErr = nil
+				if err := srv.RunScheduleSweep(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				if got := st.row(t, sc.ID); got.LastOutcome != scheduleOutcomeCancelled+schedulePausedIdentity {
+					t.Fatalf("after the healthy sweep the schedule is %+v; want its cancel settled", got)
+				}
+			}
+			if code := del(); code != http.StatusNoContent {
+				t.Fatalf("delete = %d; want 204", code)
+			}
+			if _, ok := st.rows[sc.ID]; ok {
+				t.Error("the schedule is still there after the delete")
+			}
+			if rows := fireRowsNaming(srv, schedulePausedIdentity); len(rows) != 1 || rows[0]["run_id"] != runID.String() {
+				t.Errorf("fire rows naming %s = %v; want one for run %s", schedulePausedIdentity, rows, runID)
+			}
+		})
+	}
+}
+
+// A paused schedule holding a booking whose stored rule this server cannot read keeps that booking held and says so
+// in the log each tick, naming the schedule, while a readable one beside it is recorded. On the base the unreadable
+// one was skipped without a word.
+func TestRunScheduleSweep_AnUnreadablePausedHoldIsLogged(t *testing.T) {
+	t.Setenv(envScheduledRuns, "1")
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	now := time.Now()
+	st := newFakeScheduleStore()
+	st.runs = map[uuid.UUID]types.AgentRun{}
+	srv := scheduleTestServer(st)
+	held := map[uuid.UUID]uuid.UUID{}
+	for range 2 {
+		sc := st.seed(now.Add(time.Minute), false)
+		runID := uuid.New()
+		st.runs[runID] = types.AgentRun{ID: runID, State: types.RunQueued}
+		sw, _ := testSweep(srv, st, now, insertBooking(st, runID), true)
+		st.advanceErr = errors.New("fake: write failed")
+		_ = sw.run(context.Background())
+		st.advanceErr = nil
+		if ok, err := st.PauseRunSchedule(context.Background(), sc.ID, schedulePausedByOwner, now); err != nil || !ok {
+			t.Fatalf("pause: %v, %v", ok, err)
+		}
+		held[sc.ID] = runID
+	}
+	var bad, good uuid.UUID
+	for id := range held {
+		if bad == uuid.Nil {
+			bad = id
+		} else {
+			good = id
+		}
+	}
+	st.mu.Lock()
+	row := st.rows[bad]
+	row.TimeZone = "Nowhere/Unknown"
+	st.rows[bad] = row
+	st.mu.Unlock()
+	next, _ := testSweep(srv, st, now, nil, true)
+	_ = next.run(context.Background())
+	if got := st.row(t, bad); !scheduleBookingHeld(got) || !strings.Contains(logs.String(), "rule or authority is unreadable") ||
+		!strings.Contains(logs.String(), bad.String()) {
+		t.Errorf("the unreadable schedule is %+v, logs %q; want its booking still held and a log line naming it", got, logs.String())
+	}
+	if got := st.row(t, good); got.LastOutcome != scheduleOutcomeBooked || scheduleBookingHeld(got) || fireRowsBooked(srv, held[good]) != 1 {
+		t.Errorf("the readable schedule is %+v; want its booking recorded with one success row", got)
+	}
+}
+
+// The delete of a schedule holding a booking not yet recorded names that run and its start in its run.schedule.delete
+// row, since no run.schedule.fire row will; a schedule with nothing held writes the owner alone. On the base the row
+// carried the owner alone either way.
+func TestRunScheduleDelete_NamesAHeldBooking(t *testing.T) {
+	for _, holds := range []bool{true, false} {
+		t.Run(fmt.Sprintf("booking held %v", holds), func(t *testing.T) {
+			st := newFakeScheduleStore()
+			sc := st.seed(time.Now().Add(time.Minute), false)
+			runID := uuid.New()
+			if holds {
+				slot := sc.NextAt
+				sc.LastDueAt, sc.LastRunID, sc.LastOutcome = &slot, &runID, scheduleOutcomeBooked
+				st.rows[sc.ID] = sc
+			}
+			srv := scheduleTestServer(st)
+			w := httptest.NewRecorder()
+			srv.handleDeleteRunSchedule(w, scheduleRequest(memberCtxFor("sub-person"), http.MethodDelete,
+				"/api/v1/run-schedules/"+sc.ID.String(), sc.ID.String(), ""))
+			if w.Code != http.StatusNoContent {
+				t.Fatalf("delete = %d %s; want 204", w.Code, w.Body)
+			}
+			var rows []map[string]any
+			for _, ev := range srv.cfg.Audit.(*recRecorder).snapshot() {
+				if ev.Action == "run.schedule.delete" {
+					var data map[string]any
+					if err := json.Unmarshal(ev.Data, &data); err != nil {
+						t.Fatal(err)
+					}
+					rows = append(rows, data)
+				}
+			}
+			if len(rows) != 1 || rows[0]["owner"] != "sub-person" {
+				t.Fatalf("run.schedule.delete rows = %v; want one naming the owner", rows)
+			}
+			_, named := rows[0]["run_id"]
+			due, _ := time.Parse(time.RFC3339Nano, fmt.Sprint(rows[0]["due_at"]))
+			if named != holds || (holds && (rows[0]["run_id"] != runID.String() || !due.Equal(sc.NextAt))) {
+				t.Errorf("run.schedule.delete row = %v; want run %s and its start named %v", rows[0], runID, holds)
+			}
+		})
 	}
 }

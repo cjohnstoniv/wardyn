@@ -362,6 +362,81 @@ func TestRunSchedules_RecordIsFencedOnTheAuthorityRead_PG(t *testing.T) {
 	}
 }
 
+// An owed record with NextFrom computes its next start from the row under the write's lock: a resume after the read,
+// with a newer authority time, is the one the next start follows, and the owed outcome is still written without its
+// pause. A record without NextFrom writes the Next it was given.
+func TestRunSchedules_OwedRecordTakesItsNextFromTheLockedRow_PG(t *testing.T) {
+	pg := store.NewPG(runsPGPoolIsolated(t))
+	ctx := t.Context()
+	slot := time.Now().UTC().Add(-72 * time.Hour).Truncate(time.Microsecond)
+	sc := runScheduleRow("sub-owed-next", slot)
+	if err := pg.CreateRunSchedule(ctx, sc, 20); err != nil {
+		t.Fatal(err)
+	}
+	read, err := pg.GetRunSchedule(ctx, sc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := pg.PauseRunSchedule(ctx, sc.ID, "by_owner", slot); err != nil || !ok {
+		t.Fatalf("pause: %v, %v", ok, err)
+	}
+	resumedAt := time.Now().UTC().Truncate(time.Microsecond)
+	if _, ok, err := pg.ResumeRunSchedule(ctx, sc.ID, read.Authority, resumedAt, func(cur store.RunSchedule) time.Time { return cur.NextAt }); err != nil || !ok {
+		t.Fatalf("resume: %v, %v", ok, err)
+	}
+	runID := uuid.New()
+	var from time.Time
+	won, paused, err := pg.RecordRunSchedule(ctx, store.RunScheduleRecord{ID: sc.ID, WasNext: slot, Generation: read.Generation,
+		AuthorityAt: read.AuthorityAt, RunID: &runID, Outcome: "cancel_pending:identity_inactive", Pause: "identity_inactive",
+		PausedAt: resumedAt, Owed: true, NextFrom: func(cur store.RunSchedule) time.Time {
+			from = cur.AuthorityAt
+			return cur.AuthorityAt.Add(24 * time.Hour)
+		}})
+	if err != nil || !won || paused {
+		t.Fatalf("owed record: won %v, paused %v, %v; want won, not paused", won, paused, err)
+	}
+	got, err := pg.GetRunSchedule(ctx, sc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !from.Equal(resumedAt) || !got.NextAt.Equal(resumedAt.Add(24*time.Hour)) || got.PausedAt != nil || got.LastOutcome != "cancel_pending:identity_inactive" {
+		t.Errorf("NextFrom read authority %s; schedule %+v; want %s, next %s, active, the owed outcome", from, got, resumedAt, resumedAt.Add(24*time.Hour))
+	}
+}
+
+// DeleteRunSchedule keeps a schedule whose booked run's cancel is still owed and refuses with
+// ErrRunScheduleCancelOwed; once that cancel is settled the schedule is deleted, and a schedule that is not there is
+// not deleted, with no error.
+func TestRunSchedules_DeleteKeepsAnOwedCancel_PG(t *testing.T) {
+	pg := store.NewPG(runsPGPoolIsolated(t))
+	ctx := t.Context()
+	at := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
+	sc := runScheduleRow("sub-owed-delete", at)
+	if err := pg.CreateRunSchedule(ctx, sc, 20); err != nil {
+		t.Fatal(err)
+	}
+	runID := uuid.New()
+	pending := store.RunScheduleCancelPending + "identity_inactive"
+	if ok, err := pg.AdvanceRunSchedule(ctx, sc.ID, at, at.Add(24*time.Hour), &runID, pending); err != nil || !ok {
+		t.Fatalf("advance: %v %v", ok, err)
+	}
+	if deleted, err := pg.DeleteRunSchedule(ctx, sc.ID); deleted || !errors.Is(err, store.ErrRunScheduleCancelOwed) {
+		t.Fatalf("delete with the cancel owed = %v, %v; want refused with ErrRunScheduleCancelOwed", deleted, err)
+	}
+	if _, err := pg.GetRunSchedule(ctx, sc.ID); err != nil {
+		t.Fatalf("the schedule after the refused delete: %v", err)
+	}
+	if ok, err := pg.SettleRunScheduleCancel(ctx, sc.ID, runID, pending, "cancelled:identity_inactive"); err != nil || !ok {
+		t.Fatalf("settle: %v, %v", ok, err)
+	}
+	if deleted, err := pg.DeleteRunSchedule(ctx, sc.ID); !deleted || err != nil {
+		t.Fatalf("delete once settled = %v, %v; want deleted", deleted, err)
+	}
+	if deleted, err := pg.DeleteRunSchedule(ctx, sc.ID); deleted || err != nil {
+		t.Fatalf("delete of a schedule not there = %v, %v; want false, no error", deleted, err)
+	}
+}
+
 // PausedRunScheduleHolds lists a paused schedule that holds a booking of its slot, paged by keyset, and never an active
 // one that holds a booking, a paused one whose booking is recorded and moved on, or a paused one with a pending cancel.
 func TestRunSchedules_PausedHoldsListOnlyHeldPausedRows_PG(t *testing.T) {

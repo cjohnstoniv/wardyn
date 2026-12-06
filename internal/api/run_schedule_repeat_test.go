@@ -281,7 +281,10 @@ func (f *fakeScheduleStore) ResumeRunSchedule(_ context.Context, id uuid.UUID, a
 func (f *fakeScheduleStore) DeleteRunSchedule(_ context.Context, id uuid.UUID) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	_, ok := f.rows[id]
+	sc, ok := f.rows[id]
+	if ok && strings.HasPrefix(sc.LastOutcome, scheduleOutcomeCancelPending) {
+		return false, store.ErrRunScheduleCancelOwed
+	}
 	delete(f.rows, id)
 	return ok, nil
 }
@@ -382,6 +385,9 @@ func (f *fakeScheduleStore) RecordRunSchedule(_ context.Context, r store.RunSche
 	sameAuthority := ok && sc.Generation == r.Generation && sc.AuthorityAt.Equal(r.AuthorityAt)
 	if !ok || !sc.NextAt.Equal(r.WasNext) || !(r.Owed || sameAuthority) {
 		return false, false, nil
+	}
+	if r.NextFrom != nil {
+		r.Next = r.NextFrom(sc)
 	}
 	sc.NextAt, sc.LastDueAt, sc.LastRunID, sc.LastOutcome = r.Next, &r.WasNext, r.RunID, r.Outcome
 	paused := sc.PausedAt == nil && r.Pause != "" && sameAuthority

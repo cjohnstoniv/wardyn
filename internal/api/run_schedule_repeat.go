@@ -80,7 +80,7 @@ const (
 	scheduleOutcomeCancelled     = "cancelled:"
 	// scheduleOutcomeCancelPending and the cancel's reason is a slot whose booking's cancel failed; the sweep retries
 	// it (retryCancels) and books nothing for the schedule until it settles.
-	scheduleOutcomeCancelPending = "cancel_pending:"
+	scheduleOutcomeCancelPending = store.RunScheduleCancelPending
 )
 
 // Why the sweep cancelled a booking it made, or recorded a replayed one as not booked: the kill's reason, the
@@ -623,7 +623,9 @@ func resumeNext(rule scheduleRule, cur store.RunSchedule, now time.Time) time.Ti
 }
 
 // handleDeleteRunSchedule is DELETE /run-schedules/{id}, for the owner or an operator. A start already booked
-// stays booked.
+// stays booked. A booked run whose cancel the schedule still owes (cancel_pending) has that cancel finished first, as
+// the sweep's retry would (retryCancel), since the row is its only retry: while it still fails the delete answers the
+// server fault and the schedule stays, for the sweep to settle (store.ErrRunScheduleCancelOwed).
 func (s *Server) handleDeleteRunSchedule(w http.ResponseWriter, r *http.Request) {
 	st, ok := s.runScheduleStoreOr(w)
 	if !ok {
@@ -638,14 +640,21 @@ func (s *Server) handleDeleteRunSchedule(w http.ResponseWriter, r *http.Request)
 		writeErrorReason(w, http.StatusNotFound, reasonRunScheduleNotFound, runScheduleNotFoundMsg)
 		return
 	}
+	if strings.HasPrefix(sc.LastOutcome, scheduleOutcomeCancelPending) {
+		s.newScheduleSweep(st).retryCancel(ctx, sc)
+	}
 	deleted, err := st.DeleteRunSchedule(ctx, sc.ID)
 	if err != nil {
 		writeServerError(w, r, "delete run schedule", err)
 		return
 	}
 	if deleted {
+		data := map[string]any{"owner": sc.Owner}
+		if scheduleBookingHeld(sc) { // a booking not yet recorded: no fire row will name it now
+			data["run_id"], data["due_at"] = *sc.LastRunID, sc.NextAt
+		}
 		s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r), "run.schedule.delete",
-			sc.ID.String(), "success", mustJSON(map[string]any{"owner": sc.Owner})))
+			sc.ID.String(), "success", mustJSON(data)))
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

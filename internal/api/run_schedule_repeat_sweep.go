@@ -470,7 +470,8 @@ func (sw *scheduleSweep) settle(ctx context.Context, sc store.RunSchedule, rule 
 
 // dropInactive ends the booking of an owner no longer live: one write moves the slot on recorded
 // cancel_pending:identity_inactive for runID and pauses the schedule identity_inactive (record, owed), then the run
-// is cancelled and that record settled (retryCancel). retryCancels reads a pending cancel paused or not, so a cancel
+// is cancelled and that record settled (retryCancel). The next start follows the authority the row holds under the
+// write's lock (NextFrom, successor), so a resume landing after this sweep's read moves it past that resume too. retryCancels reads a pending cancel paused or not, so a cancel
 // that fails, or a stop after the write, leaves it owed on a paused schedule; a resume after that write is the
 // owner's own and stands. A resume before it gave the schedule a new authority: the write still records the cancel
 // owed, but leaves the pause to the next tick under that authority. A write that fails records, pauses and cancels
@@ -478,8 +479,8 @@ func (sw *scheduleSweep) settle(ctx context.Context, sc store.RunSchedule, rule 
 // again from the owner's standing then.
 func (sw *scheduleSweep) dropInactive(ctx context.Context, sc store.RunSchedule, rule scheduleRule, runID uuid.UUID) {
 	pending := scheduleOutcomeCancelPending + schedulePausedIdentity
-	if !sw.record(ctx, sc, store.RunScheduleRecord{Next: successor(rule, sc), RunID: &runID, Outcome: pending,
-		Pause: schedulePausedIdentity, Owed: true}) {
+	next := func(cur store.RunSchedule) time.Time { return successor(rule, cur) }
+	if !sw.record(ctx, sc, store.RunScheduleRecord{NextFrom: next, RunID: &runID, Outcome: pending, Pause: schedulePausedIdentity, Owed: true}) {
 		return // the write failed, or another sweep recorded this slot and owes or settled its booking
 	}
 	slot := sc.NextAt
@@ -615,19 +616,25 @@ func successor(rule scheduleRule, sc store.RunSchedule) time.Time {
 
 // settlePausedHolds settles the booking each paused schedule holds (scheduleBookingHeld), which the due list, of
 // active schedules only, never reads, in two lanes as retryCancels reads: settle records the slot as for an active
-// schedule and leaves the pause, so a booking the schedule shows is recorded whether or not it is paused. A schedule
-// whose rule or authority this server cannot read keeps its booking held until a resume.
+// schedule and leaves the pause, so while WARDYN_SCHEDULED_RUNS is on a booking the schedule shows is recorded whether
+// or not it is paused. A schedule whose rule or authority this server cannot read keeps its booking held, logged each
+// tick: a resume refuses that rule too, so only a fixed row or a delete ends it.
 func (sw *scheduleSweep) settlePausedHolds(ctx context.Context) {
 	err := keysetwalk.Walk(ctx, &sw.s.scheduleLanes.holds, scheduleQueuePages, 1, scheduleSweepBatch,
 		func(ctx context.Context, after keysetwalk.Key, limit int) ([]store.RunSchedule, error) {
 			return sw.st.PausedRunScheduleHolds(ctx, after.At, after.ID, limit)
 		}, nil, scheduleKey, func(sc store.RunSchedule) {
+			if !scheduleBookingHeld(sc) {
+				return
+			}
 			rule, err := scheduleRuleOf(sc)
 			var a queueAuthority
 			if err == nil {
 				err = json.Unmarshal(sc.Authority, &a)
 			}
-			if err != nil || !scheduleBookingHeld(sc) {
+			if err != nil {
+				slog.WarnContext(ctx, "wardynd: run schedule booking held on a paused schedule unsettled: its rule or authority is unreadable",
+					slog.String("schedule", sc.ID.String()), slog.String("run_id", sc.LastRunID.String()), slog.Any("err", err))
 				return
 			}
 			sw.settle(ctx, sc, rule, a, *sc.LastRunID, true, nil, "")
