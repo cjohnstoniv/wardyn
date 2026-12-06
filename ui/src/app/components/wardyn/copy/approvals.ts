@@ -410,4 +410,6 @@ export const RULES_UNREADABLE = {
   ONCE_HINT: "Allows this one request. The next one asks again.",
   AFTER_REFUSAL: "That choice is unavailable. Choose Once or try again later.",
   DEFAULT_ONCE_NOTE: "Approve allows this request once.",
+  // A hold that takes no one-request answer: nothing on it can be decided until the rules can be read.
+  RETRY_ONLY: "The approval rules can’t be read right now. Try again later.",
 } as const;

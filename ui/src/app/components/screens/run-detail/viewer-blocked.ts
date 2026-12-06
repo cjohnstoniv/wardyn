@@ -8,6 +8,7 @@ import {
   canDecideApproval,
   isAdoCapabilityRequest,
   isExactCallRequest,
+  rulesUnreadableOff,
   type ApprovalRequest,
 } from "../../../lib/types";
 
@@ -22,16 +23,14 @@ import {
  * write the viewer may decide (the server's per-row verdict, else ownership) is excluded the same way.
  */
 export function viewerBlockedOnDecision(pending: ApprovalRequest[], securityOperator: boolean, isRunOwner: boolean): boolean {
-  return (
-    pending.length > 0 &&
-    !securityOperator &&
-    pending.some((p) => p.kind !== "credential_reauth") &&
-    !pending.some(
-      (p) =>
-        p.kind !== "credential_reauth" &&
-        (canDecideApproval(false, p.kind) ||
-          (isAdoCapabilityRequest(p) && canDecideAdoCapability(false, isRunOwner)) ||
-          (isExactCallRequest(p) && (p.decidable ?? isRunOwner))),
-    )
-  );
+  // A row marked rules_unreadable is actionable only with the server's own yes, for a security caller too, so the header
+  // agrees with the buttons the strip and the cards draw.
+  const mine = (p: ApprovalRequest) =>
+    p.kind !== "credential_reauth" &&
+    !rulesUnreadableOff(p) &&
+    (securityOperator ||
+      canDecideApproval(false, p.kind) ||
+      (isAdoCapabilityRequest(p) && canDecideAdoCapability(false, isRunOwner)) ||
+      (isExactCallRequest(p) && (p.decidable ?? isRunOwner)));
+  return pending.some((p) => p.kind !== "credential_reauth") && !pending.some(mine);
 }

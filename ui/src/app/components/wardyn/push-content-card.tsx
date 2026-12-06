@@ -30,7 +30,7 @@
 import * as React from "react";
 import { Check, Loader2, X } from "lucide-react";
 import type { AgentRun, ApprovalRequest } from "../../lib/types";
-import { isHeld, isTerminalRunState, type PushContentScope } from "../../lib/types";
+import { isHeld, isTerminalRunState, rulesUnreadableOff, type PushContentScope } from "../../lib/types";
 import { absoluteTime, relativeTime } from "../../lib/format";
 import { PUSH } from "./copy/push";
 import { APPROVAL, APPROVAL_BANNER_LABEL, SECURITY_ONLY_REASON } from "./copy";
@@ -163,6 +163,8 @@ export function PushContentCard({
   onApprove: () => void;
   onDeny: () => void;
 }) {
+  // A row marked rules_unreadable is actionable only with the server's own yes.
+  const buttonsOff = decideOff || rulesUnreadableOff(item);
   const scope = item.requested_scope;
   const runEnded = !!run && isTerminalRunState(run.state);
   const shown = scope.paths ?? [];
@@ -244,10 +246,10 @@ export function PushContentCard({
           <p className="text-xs text-muted-foreground">{APPROVAL.CANCELLED_BODY}</p>
         ) : securityOperator || listed ? (
           <>
-            <Button size="sm" variant="info" disabled={busy !== null || decideOff} onClick={onApprove}>
+            <Button size="sm" variant="info" disabled={busy !== null || buttonsOff} onClick={onApprove}>
               {busy === "approve" ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />} Approve
             </Button>
-            <Button size="sm" variant="outline" disabled={busy !== null || decideOff} onClick={onDeny}>
+            <Button size="sm" variant="outline" disabled={busy !== null || buttonsOff} onClick={onDeny}>
               {busy === "deny" ? <Loader2 className="size-4 animate-spin" /> : <X className="size-4" />} Deny
             </Button>
           </>

@@ -9,7 +9,7 @@ import userEvent from "@testing-library/user-event";
 import type { ApprovalRequest, HostCallScope, HostExactCall } from "../../lib/types";
 import { OperatorProvider } from "./operator-context";
 import { DECIDERS_INBOX } from "./copy/deciders-inbox";
-import { APPROVAL, APPROVAL_HOST_EXACT, APPROVAL_MCP_CALL, APPROVAL_POLICY, APPROVAL_SCOPE_LABEL } from "./copy/approvals";
+import { APPROVAL, APPROVAL_HOST_EXACT, APPROVAL_MCP_CALL, APPROVAL_POLICY, APPROVAL_SCOPE_LABEL, RULES_UNREADABLE } from "./copy/approvals";
 import { HOST_CALL_CARD as C } from "./copy/files-review";
 import { HostCallCard } from "./host-call-card";
 
@@ -290,5 +290,27 @@ describe("an exact request hold (approve_each)", () => {
     expect(within(card).queryByTestId("policy-changed-banner")).toBeNull();
     expect(card).toHaveTextContent(APPROVAL_POLICY.STAMP_UNKNOWN);
     expect(within(card).getByRole("button", { name: E.APPROVE })).toBeEnabled();
+  });
+});
+
+describe("HostCallCard reads the row's own mark for rules that cannot be read", () => {
+  it("a hold that takes Once shows the Once state and Deny sends Once", async () => {
+    const { onDeny } = renderCard(row({ ...scope, accepts_once: true }, { rules_unreadable: true }));
+    expect(screen.getByText(C.DENY_ONE_NOTE)).toBeTruthy();
+    await userEvent.setup().click(screen.getByRole("button", { name: /^Deny$/ }));
+    expect(onDeny).toHaveBeenCalledWith("once");
+  });
+
+  it("a legacy hold says to retry later and offers nothing", () => {
+    renderCard(row(scope, { rules_unreadable: true }));
+    expect(screen.getByText(RULES_UNREADABLE.RETRY_ONLY)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Deny$/ })).toBeDisabled();
+  });
+
+  it("an unmarked hold keeps today's words and a bare Deny", async () => {
+    const { onDeny } = renderCard(row({ ...scope, accepts_once: true }));
+    expect(screen.getByText(C.DENY_NOTE)).toBeTruthy();
+    await userEvent.setup().click(screen.getByRole("button", { name: /^Deny$/ }));
+    expect(onDeny).toHaveBeenCalledWith(undefined);
   });
 });

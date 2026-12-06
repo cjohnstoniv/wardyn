@@ -8,6 +8,7 @@ import { useNavigate } from "react-router-dom";
 import { Bot, Check, ChevronRight, Code2, ShieldCheck, X } from "lucide-react";
 import {
   canDecideApproval,
+  rulesUnreadableOff,
   isAdoCapabilityRequest,
   isAdoConsentRequest,
   isKubeCallRequest,
@@ -207,7 +208,9 @@ export function ApprovalCard({
   // the role-and-kind guess and the host grant do not gate it there. On the Pending tab an own card whose rule leaves
   // the owner out is not the owner's to decide, unless the viewer is the security tier.
   const ownerLeftOut = !waiting && !securityOperator && !item.requested_by && !!item.deciders && !item.deciders.includes("owner");
-  const canDecide = waiting ? !runEnded : kindDecidable && !hostUngranted && !runEnded && !ownerLeftOut;
+  // A row marked rules_unreadable is actionable only with the server's own yes, on either tab (rulesUnreadableOff).
+  const mayDecide = waiting ? !rulesUnreadableOff(item) : kindDecidable;
+  const canDecide = waiting ? mayDecide && !runEnded : kindDecidable && !hostUngranted && !runEnded && !ownerLeftOut;
   // A row whose policy changed cannot be decided by anyone: the banner says so and the buttons stay drawn, off.
   const stale = policyStale(item);
   // Approve and Deny stay off on a stale row; Close ends it with a deny the server answers by closing it (409).
@@ -337,7 +340,7 @@ export function ApprovalCard({
         <PolicyGate item={item} onClosed={closeStale}>
         <McpCallCard
           item={item}
-          canDecide={waiting ? !runEnded : kindDecidable && !runEnded}
+          canDecide={mayDecide && !runEnded}
           run={run}
           busy={pushBusy}
           onApprove={async () => {
@@ -364,7 +367,7 @@ export function ApprovalCard({
         {runRow}
         <FileDownloadCard
           item={item as ApprovalRequest & { requested_scope: FileDownloadScope }}
-          canDecide={waiting ? !runEnded : kindDecidable && !runEnded}
+          canDecide={mayDecide && !runEnded}
           run={run}
           busy={pushBusy}
           onApprove={async () => {
@@ -389,7 +392,7 @@ export function ApprovalCard({
         <PolicyGate item={item} onClosed={closeStale}>
         <KubeCallCard
           item={item}
-          canDecide={waiting ? !runEnded : kindDecidable && !runEnded}
+          canDecide={mayDecide && !runEnded}
           run={run}
           busy={pushBusy}
           onApprove={async () => {
@@ -414,19 +417,20 @@ export function ApprovalCard({
         {runRow}
         <HostCallCard
           item={item}
-          canDecide={waiting ? !runEnded : kindDecidable && !runEnded}
+          canDecide={mayDecide && !runEnded}
           run={run}
           busy={pushBusy}
-          onStaleClosed={stale && (waiting ? !runEnded : kindDecidable && !runEnded) ? onStaleClosed : undefined}
+          onStaleClosed={stale && (mayDecide && !runEnded) ? onStaleClosed : undefined}
           onApprove={async (scope) => {
             setPushBusy("approve");
             if (scope) await onAdoDecide(item.id, true, [{ scope }]);
             else await onPushDecide(item.id, true);
             setPushBusy(null);
           }}
-          onDeny={async () => {
+          onDeny={async (scope) => {
             setPushBusy("deny");
-            await onPushDecide(item.id, false);
+            if (scope) await onAdoDecide(item.id, false, [{ scope }]);
+            else await onPushDecide(item.id, false);
             setPushBusy(null);
           }}
         />

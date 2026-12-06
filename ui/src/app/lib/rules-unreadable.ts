@@ -3,11 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// Whether a request's approval rules cannot be read, as the newest rows say, and what to tell the person after a choice above
-// the cap was refused.
-import type { ApprovalRequest } from "./types";
+// Whether a request's approval rules cannot be read, as the newest rows say; what is sent for a row from a handler held
+// across a read; and what to tell the person after a choice above the cap was refused.
+import { isHostCallRequest, rowCap, rulesUnreadableOff, type ApprovalRequest, type ApprovalScope } from "./types";
 import { HttpError } from "./api/core";
 import { RULES_UNREADABLE } from "../components/wardyn/copy/approvals";
+import { aboveCap } from "../components/wardyn/reason-dialog";
 
 // The newest row's own mark leads once the request is listed; the mark it opened with holds until then.
 export const rulesUnreadableNow = (id: string, opening: boolean | undefined, ...lists: ApprovalRequest[][]): boolean => {
@@ -15,16 +16,26 @@ export const rulesUnreadableNow = (id: string, opening: boolean | undefined, ...
   return row ? !!row.rules_unreadable : !!opening;
 };
 
+// A host hold whose proxy takes no Once: its yes reads as the run, so under unreadable rules nothing can be sent for it.
+const runOnlyHost = (r: ApprovalRequest): boolean =>
+  isHostCallRequest(r) && !r.requested_scope.exact && r.requested_scope.accepts_once !== true;
+
+// A decision from a handler that was drawn before the newest read: judged against the NEWEST row. Blocked when that row is
+// marked and has no yes from the server, when the scope asked for is above the row's cap, or when it is a run-only host hold
+// under unreadable rules. No row (not listed yet) is left to the server's own check.
+export const sendBlocked = (row: ApprovalRequest | undefined, scope?: ApprovalScope): boolean =>
+  !!row && (rulesUnreadableOff(row) || (!!scope && aboveCap(scope, rowCap(row))) || (!!row.rules_unreadable && runOnlyHost(row)));
+
 // decision_scope_above_rule is refused for a unit's rule as well as for rules that cannot be read, so the refusal alone says
-// nothing of an outage. The rows are read again and only the row's own mark switches the words to the Once wording; null
-// leaves the server's refusal as it is.
+// nothing of an outage. `reread` returns the rows of a read that landed, or null when it failed or an older answer was
+// dropped; only a landed row's own mark switches the words to the Once wording, and never for a hold that takes no Once.
+// null leaves the server's refusal as it is.
 export async function afterScopeRefusal(
   err: unknown,
   id: string,
-  reread: () => Promise<unknown>,
-  rows: () => ApprovalRequest[],
+  reread: () => Promise<ApprovalRequest[] | null>,
 ): Promise<string | null> {
   if (!(err instanceof HttpError) || err.reason !== "decision_scope_above_rule") return null;
-  await reread().catch(() => {});
-  return rows().find((x) => x.id === id)?.rules_unreadable ? RULES_UNREADABLE.AFTER_REFUSAL : null;
+  const row = (await reread().catch(() => null))?.find((x) => x.id === id);
+  return row?.rules_unreadable && !runOnlyHost(row) ? RULES_UNREADABLE.AFTER_REFUSAL : null;
 }

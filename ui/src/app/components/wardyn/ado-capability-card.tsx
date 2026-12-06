@@ -53,10 +53,12 @@ import type { AgentRun, ApprovalRequest, DecisionOptions, RunDetail } from "../.
 import {
   canDecideAdoCapability,
   isAdoConsentRequest,
+  rulesUnreadableOff,
   type AdoCapabilityScope,
   type AdoConsentScope,
 } from "../../lib/types/approvals";
 import { isTerminalRunState } from "../../lib/types";
+import { RULES_UNREADABLE } from "./copy/approvals";
 import { ADO } from "../../lib/ado-entra-copy";
 import { clockTime } from "../../lib/format";
 import { ADO_CAP_COPY } from "../../lib/workspace-providers-copy";
@@ -219,7 +221,12 @@ export function AdoCapabilityCard({
   onApprove: (opts: [DecisionOptions]) => void;
   onDeny: (opts: [DecisionOptions]) => void;
 }) {
-  const [scope, setScope] = React.useState<"once" | "run">("run");
+  const [picked, setPicked] = React.useState<"once" | "run">("run");
+  // A row marked rules_unreadable is decided at Once at most, whoever decides it, and only with the server's own yes: the
+  // staged scope is Once, which is what both verbs send, and the card stays off without that yes.
+  const onceOnly = item.rules_unreadable === true;
+  const scope = onceOnly ? "once" : picked;
+  const buttonsOff = decideOff || rulesUnreadableOff(item);
   const [menuOpen, setMenuOpen] = React.useState(false);
   // The hold window's own timer (#458, #1197): `held`/`held_until` are
   // now server fields (internal/approval.Hold's projection) — reading
@@ -339,12 +346,12 @@ export function AdoCapabilityCard({
               size="sm"
               variant={destructive ? "outline" : "info"}
               className="rounded-r-none"
-              disabled={busy !== null || decideOff}
+              disabled={busy !== null || buttonsOff}
               onClick={() => onApprove(adoDecisionArgs(scope))}
             >
               {busy === "approve" ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />} Approve
             </Button>
-            <AdoScopeMenu scope={scope} thing={thing} onPick={(s) => setScope(s)} open={menuOpen} onOpenChange={setMenuOpen} />
+            <AdoScopeMenu scope={scope} thing={thing} onceOnly={onceOnly} onPick={(s) => setPicked(s)} open={menuOpen} onOpenChange={setMenuOpen} />
             {/* The scope readout sits directly after Approve's own group,
                 BEFORE Deny (F7/round-2): a deny sticks for the rest of the
                 run regardless of which scope was staged (#414), so a reader
@@ -355,7 +362,7 @@ export function AdoCapabilityCard({
               size="sm"
               variant={destructive ? "destructive" : "outline"}
               className="ml-1"
-              disabled={busy !== null || decideOff}
+              disabled={busy !== null || buttonsOff}
               onClick={() => onDeny(adoDecisionArgs(scope))}
             >
               {busy === "deny" ? <Loader2 className="size-3.5 animate-spin" /> : <X className="size-3.5" />} Deny
@@ -405,6 +412,7 @@ const SCOPE_ITEM_CLS =
 function AdoScopeMenu({
   scope,
   thing,
+  onceOnly,
   onPick,
   open,
   onOpenChange,
@@ -414,6 +422,8 @@ function AdoScopeMenu({
   // noun the consequence sentences do ("push", not "request"); the mock
   // (State 5, Q2's "drawn open" variant) shows it there too.
   thing: string;
+  // The approval rules cannot be read: This run is not offered.
+  onceOnly: boolean;
   onPick: (s: "once" | "run") => void;
   open: boolean;
   onOpenChange: (o: boolean) => void;
@@ -433,6 +443,7 @@ function AdoScopeMenu({
           <button
             key={s}
             type="button"
+            disabled={onceOnly && s === "run"}
             onClick={() => {
               onPick(s);
               onOpenChange(false);
@@ -444,7 +455,7 @@ function AdoScopeMenu({
               {SCOPE_LABEL[s]}
             </span>
             <span className="text-meta text-muted-foreground">
-              {s === "once" ? ADO.REQ_SCOPE_ONCE_HINT(thing) : ADO.REQ_SCOPE_RUN_HINT(thing)}
+              {onceOnly && s === "run" ? RULES_UNREADABLE.SCOPE_HINT : s === "once" ? ADO.REQ_SCOPE_ONCE_HINT(thing) : ADO.REQ_SCOPE_RUN_HINT(thing)}
             </span>
           </button>
         ))}

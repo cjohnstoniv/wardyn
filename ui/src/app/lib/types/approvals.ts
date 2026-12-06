@@ -174,7 +174,7 @@ export interface ApprovalRequest {
 export function canDecideApproval(
   operator: boolean,
   kind: ApprovalKind,
-  row?: Pick<ApprovalRequest, "grant_id" | "requested_scope" | "decidable">,
+  row?: Pick<ApprovalRequest, "grant_id" | "requested_scope" | "decidable" | "rules_unreadable">,
 ): boolean {
   // credential_reauth is NOT DECIDABLE BY ANYONE, security operator included:
   // it is resolved by its owner signing in, and the server answers 409 to an
@@ -183,6 +183,7 @@ export function canDecideApproval(
   // the sidecar's next resolve would raise a fresh row. The console renders a
   // door for this kind instead of an Approve/Deny pair.
   if (kind === "credential_reauth") return false;
+  if (rulesUnreadableOff(row)) return false;
   if (operator) return true;
   // One MCP call or one held kubectl write (the server's isExactCallRow): its run's owner decides it too (the list
   // is owner-scoped, so a row on screen is the viewer's own), and the server's per-row verdict leads when it sent
@@ -190,6 +191,15 @@ export function canDecideApproval(
   if (row && isExactCallRequest({ kind, ...row })) return row.decidable ?? true;
   return kind === "egress_domain";
 }
+
+// A row marked rules_unreadable is actionable only when the server's own verdict on it says the caller may decide: a row
+// whose run could not be read is marked with no verdict, even for a security caller, and anyone else is refused. One
+// predicate for the strip, the Approvals screen, the run's Approvals tab and the run header.
+export const rulesUnreadableOff = (row?: Pick<ApprovalRequest, "rules_unreadable" | "decidable">): boolean =>
+  !!row?.rules_unreadable && row.decidable !== true;
+
+// How far one decision on a row reaches: Once while its rules cannot be read, else the governing rule's cap.
+export const rowCap = (r: Pick<ApprovalRequest, "rules_unreadable" | "max_scope">): ApprovalScope | undefined => (r.rules_unreadable ? "once" : r.max_scope);
 
 // approve/deny's optional third argument — egress_domain only (the server
 // 400s a scope on any other kind; see internal/api/approvals.go's rule 4).

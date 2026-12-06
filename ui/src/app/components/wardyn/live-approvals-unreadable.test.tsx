@@ -14,6 +14,7 @@ import { OperatorProvider } from "./operator-context";
 import { ReasonDialog } from "./reason-dialog";
 import { APPROVAL_SCOPE_HINT, RULES_UNREADABLE as R } from "./copy/approvals";
 import { DECIDERS_INBOX } from "./copy/deciders-inbox";
+import { HOST_CALL_CARD as HC } from "./copy/files-review";
 
 const listApprovalsMock = vi.fn((..._a: unknown[]): Promise<ApprovalRequest[]> => Promise.resolve([]));
 const approveMock = vi.fn((..._a: unknown[]): Promise<unknown> => Promise.resolve({}));
@@ -42,6 +43,18 @@ const hostHold = (accepts: boolean, over: Partial<ApprovalRequest> = {}) =>
     requested_at: new Date().toISOString(),
     requested_scope: { host: "api.payments.example.com", method: "POST", path: "/v1/refunds", call_sha256: "7ab4c1e09d3f".padEnd(64, "0"), hold_seconds: 90, ...(accepts ? { accepts_once: true } : {}) },
     held: true,
+    ...over,
+  }) as ApprovalRequest;
+
+const adoRow = (over: Partial<ApprovalRequest> = {}) =>
+  ({
+    id: "ado-1",
+    run_id: "r1",
+    kind: "tool_call",
+    state: "PENDING",
+    requested_at: new Date().toISOString(),
+    grant_id: "grant_1",
+    requested_scope: { lane: "azure_devops", provider_id: "row_1", org: "acme", grant_id: "grant_1", capability: "code_write", repo: "api", ref_class: "", tool: "Azure DevOps", cmd: "Push" },
     ...over,
   }) as ApprovalRequest;
 
@@ -97,7 +110,7 @@ describe("the strip, rules that cannot be read", () => {
     expect(menu).not.toHaveTextContent(DECIDERS_INBOX.SCOPE_CAP("Once"));
     await user.keyboard("{Escape}");
     await user.click(named(row, /^Approve$/));
-    expect(approveMock).toHaveBeenCalledWith("e1", "approved live");
+    expect(approveMock).toHaveBeenCalledWith("e1", "approved live", { scope: "once" });
   });
 
   it("the Deny menu keeps its own words for Once", async () => {
@@ -120,11 +133,11 @@ describe("the strip, rules that cannot be read", () => {
     for (const b of buttons(row)) expect(b).toBeDisabled();
   });
 
-  it("a legacy host hold under unreadable rules shows the notice with nothing enabled", async () => {
+  it("a legacy host hold under unreadable rules says to retry, with nothing enabled", async () => {
     listApprovalsMock.mockResolvedValue([hostHold(false, { decidable: true, rules_unreadable: true })]);
     mount("operator");
     const card = await screen.findByTestId("host-call-card");
-    expect(within(card).getByTestId("rules-unreadable-notice")).toHaveTextContent(R.NOTICE_TITLE);
+    expect(card).toHaveTextContent(R.RETRY_ONLY);
     for (const b of buttons(card)) expect(b).toBeDisabled();
     expect(within(card).queryByRole("button", { name: /^Just this request$/ })).toBeNull();
   });
@@ -214,5 +227,90 @@ describe("the approve dialog, rules that cannot be read", () => {
     expect(within(dialog).queryByTestId("rules-unreadable-notice")).toBeNull();
     expect(dialog).not.toHaveTextContent(R.ONCE_HINT);
     expect(within(dialog).getByRole("radio", { name: /^Deny for this run/ })).toBeDisabled();
+  });
+});
+
+describe("an Azure DevOps escalation, rules that cannot be read", () => {
+  it("sends Once on Approve and on Deny, and offers no wider scope", async () => {
+    listApprovalsMock.mockResolvedValue([adoRow({ decidable: true, rules_unreadable: true })]);
+    const user = mount("operator");
+    const card = await screen.findByTestId("ado-capability-card");
+    await user.click(within(card).getByRole("button", { name: /more options/i }));
+    const menu = await screen.findByRole("dialog", { name: /more options/i });
+    expect(within(menu).getByRole("button", { name: /^This run/ })).toBeDisabled();
+    expect(within(menu).getByRole("button", { name: /^Once/ })).toBeEnabled();
+    await user.keyboard("{Escape}");
+    await user.click(named(card, /^Approve$/));
+    await waitFor(() => expect(approveMock).toHaveBeenCalledTimes(1));
+    expect(approveMock).toHaveBeenCalledWith("ado-1", "approved live", { scope: "once" });
+    await user.click(await screen.findByRole("button", { name: /^Deny$/ }));
+    await waitFor(() => expect(denyMock).toHaveBeenCalledTimes(1));
+    expect(denyMock).toHaveBeenCalledWith("ado-1", expect.anything(), { scope: "once" });
+  });
+
+  it("is off for a row with no server yes", async () => {
+    listApprovalsMock.mockResolvedValue([adoRow({ rules_unreadable: true })]);
+    mount("operator");
+    const card = await screen.findByTestId("ado-capability-card");
+    expect(named(card, /^Approve$/)).toBeDisabled();
+    expect(named(card, /^Deny$/)).toBeDisabled();
+  });
+
+  it("an unmarked row sends This run as before", async () => {
+    listApprovalsMock.mockResolvedValue([adoRow({ decidable: true })]);
+    const user = mount("operator");
+    const card = await screen.findByTestId("ado-capability-card");
+    await user.click(named(card, /^Approve$/));
+    await waitFor(() => expect(approveMock).toHaveBeenCalledTimes(1));
+    expect(approveMock).toHaveBeenCalledWith("ado-1", "approved live", { scope: "run" });
+  });
+});
+
+describe("a host hold, rules that cannot be read", () => {
+  it("a legacy hold says to retry later and not that only this request can be approved", async () => {
+    listApprovalsMock.mockResolvedValue([hostHold(false, { decidable: true, rules_unreadable: true })]);
+    mount("operator");
+    const card = await screen.findByTestId("host-call-card");
+    expect(card).toHaveTextContent(R.RETRY_ONLY);
+    expect(card).not.toHaveTextContent(R.NOTICE_BODY);
+    expect(card).not.toHaveTextContent(HC.DENY_NOTE);
+  });
+
+  it("a modern non-exact hold uses the one-request denial words, and Deny sends Once", async () => {
+    listApprovalsMock.mockResolvedValue([hostHold(true, { decidable: true, rules_unreadable: true })]);
+    const user = mount("operator");
+    const card = await screen.findByTestId("host-call-card");
+    expect(card).toHaveTextContent(HC.DENY_ONE_NOTE);
+    expect(card).not.toHaveTextContent(HC.DENY_NOTE);
+    expect(card).not.toHaveTextContent(R.RETRY_ONLY);
+    await user.click(named(card, /^Deny$/));
+    await waitFor(() => expect(denyMock).toHaveBeenCalledTimes(1));
+    expect(denyMock).toHaveBeenCalledWith("h1", expect.anything(), { scope: "once" });
+  });
+
+  it("Just this request sends Once", async () => {
+    listApprovalsMock.mockResolvedValue([hostHold(true, { decidable: true, rules_unreadable: true })]);
+    const user = mount("operator");
+    const card = await screen.findByTestId("host-call-card");
+    await user.click(named(card, /^Just this request$/));
+    await waitFor(() => expect(approveMock).toHaveBeenCalledTimes(1));
+    expect(approveMock).toHaveBeenCalledWith("h1", expect.anything(), { scope: "once" });
+  });
+
+  it("an unmarked hold keeps today's denial words", async () => {
+    listApprovalsMock.mockResolvedValue([hostHold(true, { decidable: true })]);
+    mount("operator");
+    const card = await screen.findByTestId("host-call-card");
+    expect(card).not.toHaveTextContent(HC.DENY_ONE_NOTE);
+    expect(card).toHaveTextContent(HC.DENY_NOTE);
+  });
+});
+
+describe("a member, rules that cannot be read", () => {
+  it("gets the strip's Approve off on a marked row the server has not said they may decide", async () => {
+    listApprovalsMock.mockResolvedValue([egress({ rules_unreadable: true })]);
+    mount("member");
+    const row = await screen.findByTestId("live-approval-row");
+    expect(named(row, /^Approve$/)).toBeDisabled();
   });
 });

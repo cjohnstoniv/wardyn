@@ -51,7 +51,8 @@ import { NEEDS_YOU } from "../wardyn/copy/needs-you";
 import { APPROVALS } from "../../lib/approvals-copy";
 import { PUSH } from "../wardyn/copy/push";
 import { APPROVALS_TAB, APPROVAL_MCP_CALL, APPROVAL_POLICY } from "../wardyn/copy/approvals";
-import { afterScopeRefusal, rulesUnreadableNow } from "../../lib/rules-unreadable";
+import { afterScopeRefusal, rulesUnreadableNow, sendBlocked } from "../../lib/rules-unreadable";
+import { usePromptCap } from "./approvals-prompt-cap";
 import { FILE_DOWNLOAD_CARD, HOST_CALL_CARD, KUBE_CALL_CARD } from "../wardyn/copy/files-review";
 import { DECIDERS_INBOX } from "../wardyn/copy/deciders-inbox";
 import { escapeUnsafeRunes } from "../../lib/escape-runes";
@@ -320,9 +321,6 @@ export function deriveBanner(kind: ApprovalKind, scope: Scope, reauth?: ReauthAu
   }
 }
 
-// The tighter of two caps; a missing one does not loosen the other.
-const tighterCap = (a?: ApprovalScope, b?: ApprovalScope): ApprovalScope | undefined => (!a ? b : !b ? a : aboveCap(a, b) ? b : a);
-
 export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
   // B3/prompt-v2 point 5: the list is already server-scoped to the member's
   // own runs (handleListApprovals's creator-pager branch) — role only picks
@@ -384,44 +382,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
   // null: not asked yet, or the last ask failed without an answer.
   const [knows, setKnows] = React.useState<boolean | null>(null);
   const [waitingRows, setWaitingRows] = React.useState<ApprovalRequest[]>([]);
-  // The newest answer received for each list, kept apart from the rendered rows so a decision can be checked against the
-  // latest cap before React has rendered it. They are assigned where the list's read-order guard lets an answer land,
-  // so an older late answer never loosens a cap. A click whose handler runs before the answer has returned is covered
-  // by the server's own cap only.
-  const pendingRowsRef = React.useRef<ApprovalRequest[]>([]);
-  const waitingRowsRef = React.useRef<ApprovalRequest[]>([]);
-  // What the newest rows say about a request: whether either list holds it, and its cap, which is the tighter one when
-  // both lists carry one. A row that is present with no cap lifts the cap; a request in neither list says nothing.
-  const latestCap = (id: string, a: ApprovalRequest[], b: ApprovalRequest[]): { present: boolean; cap?: ApprovalScope } => {
-    const rows = [a.find((x) => x.id === id), b.find((x) => x.id === id)].filter((x): x is ApprovalRequest => !!x);
-    return {
-      present: rows.length > 0,
-      cap: rows.map((r) => r.max_scope).reduce<ApprovalScope | undefined>(tighterCap, undefined),
-    };
-  };
-  // The tightest cap seen on the open request while it was in a list, and the open prompt, both read from the fetch
-  // callbacks, so a cap that narrows and then drops out of both lists is never loosened back to the opening one.
-  const promptRef = React.useRef(prompt);
-  promptRef.current = prompt;
-  const seenCap = React.useRef<{ id: string; cap?: ApprovalScope }>({ id: "" });
-  const noteSeen = () => {
-    const p = promptRef.current;
-    if (!p) return;
-    const latest = latestCap(p.id, pendingRowsRef.current, waitingRowsRef.current);
-    if (!latest.present) return;
-    seenCap.current = { id: p.id, cap: tighterCap(seenCap.current.id === p.id ? seenCap.current.cap : undefined, latest.cap) };
-  };
-  const noteSeenRef = React.useRef(noteSeen);
-  noteSeenRef.current = noteSeen;
-  // One calculation for what the dialog shows and what a click may send: the cap on the newest row when either list holds
-  // the request (none if that row has none), else the tighter of the cap the dialog opened with and the tightest one seen
-  // while the request was listed. The opening cap is itself taken across both lists when the dialog opens.
-  const effectiveCap = (id: string, a: ApprovalRequest[], b: ApprovalRequest[], opening?: ApprovalScope): ApprovalScope | undefined => {
-    const latest = latestCap(id, a, b);
-    return latest.present ? latest.cap : tighterCap(opening, seenCap.current.id === id ? seenCap.current.cap : undefined);
-  };
-  // Memoised on the value, so a poll with an equal cap hands the dialog the same object.
-  const promptMax = prompt ? effectiveCap(prompt.id, pendingItems, waitingRows, prompt.maxScope) : undefined;
+  const { pendingRowsRef, waitingRowsRef, promptRef, seenCap, noteSeenRef, effectiveCap, promptMax } = usePromptCap(prompt, pendingItems, waitingRows);
   const promptUnreadable = prompt ? rulesUnreadableNow(prompt.id, prompt.rulesUnreadable, pendingItems, waitingRows) : false;
   const dialogPrompt = React.useMemo(() => (prompt ? { ...prompt, maxScope: promptMax, rulesUnreadable: promptUnreadable } : null), [prompt, promptMax, promptUnreadable]);
   const [waitingTruncated, setWaitingTruncated] = React.useState(false);
@@ -716,11 +677,18 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
     return true;
   };
 
+  const newestRow = (id: string) => [...pendingRowsRef.current, ...waitingRowsRef.current].find((x) => x.id === id);
+  // The rows of a read that landed, or null when it failed or an older answer was dropped.
+  const rereadRows = async (): Promise<ApprovalRequest[] | null> =>
+    (await fetchAll()).approvals ? [...pendingRowsRef.current, ...waitingRowsRef.current] : null;
+
   const decide = async (reason: string, decisionScope: ApprovalScope, until?: string): Promise<boolean> => {
     if (!prompt) return false;
     // The cap as of the newest answers received, not the last render: a scope above it is not sent, the dialog narrows
     // on its next render, and a second click sends the narrowed one.
     if (prompt.kind === "egress_domain" && aboveCap(decisionScope, effectiveCap(prompt.id, pendingRowsRef.current, waitingRowsRef.current, prompt.maxScope))) return false;
+    // And the newest row's own mark: a request that lost its yes, or that sits under unreadable rules above Once, is not sent.
+    if (sendBlocked(newestRow(prompt.id), prompt.kind === "egress_domain" ? decisionScope : undefined)) return false;
     const id = prompt.id;
     markDeciding(id);
     try {
@@ -743,7 +711,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
       return true;
     } catch (err) {
       noteRefusal(prompt.id, err);
-      const afterRefusal = await afterScopeRefusal(err, id, fetchAll, () => [...pendingRowsRef.current, ...waitingRowsRef.current]);
+      const afterRefusal = await afterScopeRefusal(err, id, rereadRows);
       if (afterRefusal) toast.error(DECIDERS_INBOX.TOAST_SCOPE_ABOVE_RULE, { description: afterRefusal });
       else if (!refusalToast(err)) {
         toast.error(
@@ -766,6 +734,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
   // decision_scope — see ado-capability-card.tsx's adoDecisionArgs for why a
   // bodyless decide can't be used here. The push card passes no opts at all.
   const decideAdoDirect = async (id: string, approve: boolean, opts: [] | [DecisionOptions]): Promise<void> => {
+    if (sendBlocked(newestRow(id), opts[0]?.scope)) return;
     markDeciding(id);
     try {
       if (approve) await api.approve(id, "approved", ...opts);
@@ -774,13 +743,16 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
       void readAfterDecision(id);
       onChanged?.();
     } catch (err) {
-      if (refusalToast(err)) {
+      const afterRefusal = await afterScopeRefusal(err, id, rereadRows);
+      if (afterRefusal) toast.error(DECIDERS_INBOX.TOAST_SCOPE_ABOVE_RULE, { description: afterRefusal });
+      else if (refusalToast(err)) {
         if (!(await refreshIfDecided(id, err))) releaseDeciding(id);
         return;
+      } else {
+        toast.error(approve ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, {
+          description: getErrorMessage(err),
+        });
       }
-      toast.error(approve ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, {
-        description: getErrorMessage(err),
-      });
       if (!(await refreshIfDecided(id, err))) releaseDeciding(id);
     }
   };

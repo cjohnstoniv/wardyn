@@ -61,7 +61,7 @@ import { AUDIT } from "./audit-copy";
 import { EmptyState, ErrorState, TableSkeleton, TruncatedNote } from "../wardyn/states";
 import { Refusal } from "../wardyn/refusal";
 import { REFUSAL, RUN_NOT_FOUND } from "../wardyn/copy/refusal";
-import { afterScopeRefusal } from "../../lib/rules-unreadable";
+import { afterScopeRefusal, sendBlocked } from "../../lib/rules-unreadable";
 import { isHeld } from "../wardyn/live-approvals";
 import { ReasonDialog, aboveCap } from "../wardyn/reason-dialog";
 import { useRefusedApprovals } from "../../lib/hooks/use-refused-approvals";
@@ -125,7 +125,7 @@ function RunDetailPage({ id }: { id: string }) {
   const {
     run, grants, egress, approvals, approvalsRef, audit, auditGap, recordingAudit, recordingIndex, status, loadMessage, tab, setTab,
     recording, recState, recRefusal, setRecState, recKey, setRecKey, recordingDisabled,
-    load, terminal, pending, endingEvents, held, killAgain, outcomeReady, killConfirmWaitOver, killConfirmReadFailed,
+    load, rereadApprovals, terminal, pending, endingEvents, held, killAgain, outcomeReady, killConfirmWaitOver, killConfirmReadFailed,
   } = useRunDetail(id);
   const workload = useRunWorkload(run?.id);
   // Support sessions: nothing is read or drawn unless the setup answer carries support_sessions.
@@ -230,6 +230,8 @@ function RunDetailPage({ id }: { id: string }) {
     // its next render, and a second click sends the narrowed one. A click that lands before the answer has returned is
     // covered by the server's own cap only.
     if (decide.kind === "egress_domain" && aboveCap(scope, approvalsRef.current.find((a) => a.id === decide.id)?.max_scope)) return false;
+    // And the newest row's own mark: a request that lost its yes, or that sits under unreadable rules above Once, is not sent.
+    if (sendBlocked(approvalsRef.current.find((a) => a.id === decide.id), decide.kind === "egress_domain" ? scope : undefined)) return false;
     try {
       const args = decisionArgs(scope, until);
       if (decide.action === "approve") await approvalsApi.approve(decide.id, reason, ...args);
@@ -241,7 +243,7 @@ function RunDetailPage({ id }: { id: string }) {
       return true;
     } catch (err) {
       noteRefusal(decide.id, err);
-      const description = (await afterScopeRefusal(err, decide.id, async () => void (await load(false)), () => approvalsRef.current)) ?? getErrorMessage(err);
+      const description = (await afterScopeRefusal(err, decide.id, rereadApprovals)) ?? getErrorMessage(err);
       toast.error(decide.action === "approve" ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, { description });
       // Someone else decided it first: the card is stale, so the list is read at once and the dialog closes with it.
       if (isAlreadyDecided(err)) {
@@ -260,13 +262,15 @@ function RunDetailPage({ id }: { id: string }) {
   // with adoDecisionRule's different bodyless default (see ado-capability-
   // card.tsx's adoDecisionArgs). The push card passes no opts at all.
   const decideAdoDirect = async (id: string, approve: boolean, opts: [] | [DecisionOptions]): Promise<void> => {
+    if (sendBlocked(approvalsRef.current.find((a) => a.id === id), opts[0]?.scope)) return;
     try {
       if (approve) await approvalsApi.approve(id, "approved", ...opts);
       else await approvalsApi.deny(id, "denied", ...opts);
       toast.success(approve ? APPROVALS.TOAST_APPROVED : APPROVALS.TOAST_DENIED);
       void load(false);
     } catch (err) {
-      toast.error(approve ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, { description: getErrorMessage(err) });
+      const description = (await afterScopeRefusal(err, id, rereadApprovals)) ?? getErrorMessage(err);
+      toast.error(approve ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, { description });
       if (isAlreadyDecided(err)) await load(false);
     }
   };

@@ -22,6 +22,8 @@ import { AlertTriangle, ShieldAlert, Clock, Check, Loader2, X } from "lucide-rea
 import { toast } from "sonner";
 import {
   canDecideApproval,
+  rowCap,
+  rulesUnreadableOff,
   isMCPCallRequest,
   isHostCallRequest,
   decisionArgs,
@@ -87,7 +89,7 @@ import { APPROVAL_ASKED, APPROVAL_POLICY, RULES_UNREADABLE } from "./copy/approv
 import { DECIDERS_INBOX } from "./copy/deciders-inbox";
 import { CardShell, useStripFocus } from "./live-approvals-focus";
 import { RulesUnreadableNotice } from "./rules-unreadable-notice";
-import { afterScopeRefusal } from "../../lib/rules-unreadable";
+import { afterScopeRefusal, sendBlocked } from "../../lib/rules-unreadable";
 import { isApprovalPolicyChanged, PolicyChangedBanner, PolicyGate, PolicyStampLine, policyStale } from "./policy-changed-banner";
 import { useAgentName } from "./use-agent-name";
 import { attentionRank } from "./run-state-glyph";
@@ -312,14 +314,13 @@ export function LiveApprovals({
       onWallsRefusal?.(id, e);
     }
   };
-  // How far one decision on a row reaches: Once while the rules cannot be read, else the governing rule's cap.
-  const capOf = (a: ApprovalRequest): ApprovalScope | undefined => (a.rules_unreadable ? "once" : a.max_scope);
+  const capOf = rowCap;
   const latestCap = (id: string): ApprovalScope | undefined => {
     const r = latestRows.current.find((x) => x.id === id);
     return r && capOf(r);
   };
 
-  const refresh = React.useCallback(async () => {
+  const refresh = React.useCallback(async (): Promise<ApprovalRequest[] | null> => {
     const seq = ++refreshSeq.current;
     let all: ApprovalRequest[];
     try {
@@ -336,7 +337,7 @@ export function LiveApprovals({
         landedSeq.current = seq;
         setPollError(true);
       }
-      return;
+      return null;
     }
     // run_id is a belt-and-braces no-op now that the fetch above carries ?run_id=; it stays so a backend that
     // ignored the predicate cannot surface another run's holds on this run's strip.
@@ -347,7 +348,7 @@ export function LiveApprovals({
           (a.kind === "credential" && !!carryCredentialKinds?.includes(credentialKind(a.requested_scope)))),
     );
     // An answer older than the last one landed changes nothing: not the rows, the warning, a refusal or the re-auth history.
-    if (seq <= landedSeq.current) return;
+    if (seq <= landedSeq.current) return null;
     landedSeq.current = seq;
     latestRows.current = rows;
     // A deny confirmation for a request that is no longer pending (decided elsewhere, expired, run ended) must
@@ -411,6 +412,7 @@ export function LiveApprovals({
         // A failed read is not a reason to claim anything happened.
       }
     }
+    return rows;
   }, [runId, carryCredentialKinds]);
 
   // usePoll drives the BACKGROUND refreshes only; the initial load is ours.
@@ -436,9 +438,7 @@ export function LiveApprovals({
   // different bodyless default; see decideAdo's doc.
   // The server's per-row `decidable` (egress_host grant applied) leads; role+kind is only the guess for an
   // unstamped row. A 403 capability_egress_host still turns that row off, for a grant withdrawn since the list.
-  // Rules that cannot be read refuse everyone but a security caller, so a row the server has not itself marked decidable is
-  // off for anyone else, whatever their role would otherwise allow.
-  const unreadableOff = (a: ApprovalRequest) => !!a.rules_unreadable && !securityOperator && a.decidable !== true;
+  const unreadableOff = rulesUnreadableOff;
   const canDecide = (a: ApprovalRequest) => (a.decidable ?? canDecideApproval(securityOperator, a.kind, a)) && !adminOnly.has(a.id) && !unreadableOff(a);
   // The server sends decidable=false on a row whose policy changed, whoever the viewer is, so on such a row the flag says
   // nothing about the viewer's role. The card is drawn as for anyone who could decide it, its controls inert under the
@@ -452,12 +452,12 @@ export function LiveApprovals({
   };
   // The cards' own controls (Azure DevOps, push, host call): off for a refusal this strip has seen, or a row the newest list
   // marks undecidable (a row whose policy changed is marked for everyone, so it is judged by refusals alone).
-  const cardOff = (a: ApprovalRequest) => adminOnly.has(a.id) || (a.decidable === false && !policyStale(a));
+  const cardOff = (a: ApprovalRequest) => adminOnly.has(a.id) || unreadableOff(a) || (a.decidable === false && !policyStale(a));
   // Checked at the moment of sending, as actableNow is, for the cards' decide path: no second send while one is out, and
   // none for a row whose policy changed.
   const cardActableNow = (id: string): boolean => {
     const r = latestRows.current.find((x) => x.id === id);
-    return !!r && !refusedAt.current.has(id) && !inFlight.current.has(id) && !policyStale(r) && r.decidable !== false;
+    return !!r && !refusedAt.current.has(id) && !inFlight.current.has(id) && !policyStale(r) && !unreadableOff(r) && r.decidable !== false;
   };
   // scope is undefined for the bare Approve, which sends no scope and leaves the choice to the server.
   const decide = async (a: ApprovalRequest, approve: boolean, scope?: ApprovalScope, until?: string) => {
@@ -487,7 +487,7 @@ export function LiveApprovals({
       toast.success(approve ? APPROVALS.TOAST_APPROVED : APPROVALS.TOAST_DENIED);
     } catch (e) {
       noteRefusal(a.id, e);
-      const description = (await afterScopeRefusal(e, a.id, refresh, () => latestRows.current)) ?? getErrorMessage(e);
+      const description = (await afterScopeRefusal(e, a.id, refresh)) ?? getErrorMessage(e);
       if (isApprovalPolicyChanged(e)) toast.error(APPROVAL_POLICY.TOAST_CHANGED);
       else toast.error(approve ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, { description });
       // Someone else decided it first, or the server closed it for a changed policy: the row is stale, so the list is
@@ -505,7 +505,7 @@ export function LiveApprovals({
   // card ALWAYS sends an explicit decision_scope (adoDecisionArgs in
   // ado-capability-card.tsx), never decisionArgs()'s omit-for-"run" shape.
   const decideAdo = async (a: ApprovalRequest, approve: boolean, opts: [] | [DecisionOptions]) => {
-    if (!cardActableNow(a.id)) return;
+    if (!cardActableNow(a.id) || sendBlocked(latestRows.current.find((x) => x.id === a.id), opts[0]?.scope)) return;
     const order = orderIds.current.slice();
     const seq = begin();
     inFlight.current.add(a.id);
@@ -519,8 +519,9 @@ export function LiveApprovals({
       toast.success(approve ? APPROVALS.TOAST_APPROVED : APPROVALS.TOAST_DENIED);
     } catch (e) {
       noteRefusal(a.id, e);
+      const description = (await afterScopeRefusal(e, a.id, refresh)) ?? getErrorMessage(e);
       if (isApprovalPolicyChanged(e)) toast.error(APPROVAL_POLICY.TOAST_CHANGED);
-      else toast.error(approve ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, { description: getErrorMessage(e) });
+      else toast.error(approve ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, { description });
       if (isAlreadyDecided(e) || isApprovalPolicyChanged(e)) await refresh();
     } finally {
       inFlight.current.delete(a.id);
@@ -755,11 +756,10 @@ export function LiveApprovals({
               item={a}
               canDecide={canDecideCard(a)}
               rulesRefused={decidersRefused.has(a.id)}
-              rulesUnreadable={!!a.rules_unreadable}
               run={run}
               busy={cardBusy.get(a.id) ?? null}
               onApprove={(scope) => decideAdo(a, true, scope ? [{ scope }] : [])}
-              onDeny={() => decidePush(a, false)}
+              onDeny={(scope) => decideAdo(a, false, scope ? [{ scope }] : [])}
             />
             </CardShell>
           );
@@ -839,7 +839,9 @@ export function LiveApprovals({
               // Squared on the right only when the scope caret is drawn next to it.
               className={scoped && !walled ? "h-7 rounded-r-none border-r-0" : "h-7"}
               disabled={approveOff}
-              onClick={() => decide(a, true)}
+              // A row marked as unreadable promises one request, so it sends Once itself: an unset scope reads as the run if the
+              // rules were read again between this render and the send.
+              onClick={() => decide(a, true, scoped && a.rules_unreadable ? "once" : undefined)}
             >
               {busyRows.has(a.id) && decidingSpinner ? (
                 <Loader2 className="size-3.5 animate-spin" />

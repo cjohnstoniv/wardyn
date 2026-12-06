@@ -91,7 +91,6 @@ export function HostCallCard({
   item,
   canDecide,
   rulesRefused = false,
-  rulesUnreadable = false,
   run,
   busy,
   onApprove,
@@ -103,13 +102,12 @@ export function HostCallCard({
   canDecide: boolean;
   /** The server refused this viewer with the unit's deciders rule: the line names that, not a missing role. */
   rulesRefused?: boolean;
-  /** The approval rules for this row cannot be read: only a request that takes Once can be approved, and only as Once. */
-  rulesUnreadable?: boolean;
   run: Pick<AgentRun, "state"> | null | undefined;
   busy: "approve" | "deny" | null;
   /** "run" or "once" on a row whose proxy accepts once; no scope on any other row. */
   onApprove: (scope?: "run" | "once") => void;
-  onDeny: () => void;
+  /** "once" when the row is in its one-request state (its rules cannot be read, or a rule caps it), so a bodyless Deny cannot widen. */
+  onDeny: (scope?: "once") => void;
   /** Set for a viewer who may decide a row whose policy changed: its Close, then the caller's list read again. */
   onStaleClosed?: (id: string) => void | Promise<void>;
 }) {
@@ -121,7 +119,7 @@ export function HostCallCard({
   // The server decides such a row once at most under a cap below run: run is refused, a bodyless Deny is once.
   // An exact request keeps its own once semantics whatever the rules read; any other row under unreadable rules is capped at Once,
   // which a legacy run-only hold cannot be: its yes reads as the run, so nothing on it can be approved.
-  const unreadable = rulesUnreadable && !exact;
+  const unreadable = item.rules_unreadable === true && !exact;
   const legacyOff = unreadable && !acceptsOnce;
   const capped = acceptsOnce && ((!!item.max_scope && item.max_scope !== "run") || unreadable);
   const [picked, setPicked] = React.useState<"run" | "once">("run");
@@ -194,7 +192,7 @@ export function HostCallCard({
             <Button size="sm" variant="info" disabled={busy !== null || stale} onClick={() => onApprove("once")}>
               {busy === "approve" ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />} {EX.APPROVE}
             </Button>
-            <Button size="sm" variant="outline" disabled={busy !== null || stale} onClick={onDeny}>
+            <Button size="sm" variant="outline" disabled={busy !== null || stale} onClick={() => onDeny()}>
               {busy === "deny" ? <Loader2 className="size-4 animate-spin" /> : <X className="size-4" />} {MCP.DENY}
             </Button>
           </>
@@ -224,7 +222,7 @@ export function HostCallCard({
                 {busy === "approve" && picked === "once" ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />} {C.APPROVE_ONCE}
               </Button>
             )}
-            <Button size="sm" variant="outline" disabled={busy !== null || stale || legacyOff} onClick={onDeny}>
+            <Button size="sm" variant="outline" disabled={busy !== null || stale || legacyOff} onClick={() => onDeny(capped ? "once" : undefined)}>
               {busy === "deny" ? <Loader2 className="size-4 animate-spin" /> : <X className="size-4" />} {MCP.DENY}
             </Button>
           </>
@@ -236,7 +234,8 @@ export function HostCallCard({
         </span>
       </div>
 
-      {unreadable && !runEnded && <RulesUnreadableNotice className="mt-2.5" />}
+      {legacyOff && !runEnded && <p className="mt-2.5 text-xs text-muted-foreground" data-testid="rules-unreadable-retry">{RULES_UNREADABLE.RETRY_ONLY}</p>}
+      {unreadable && acceptsOnce && !runEnded && <RulesUnreadableNotice className="mt-2.5" />}
       {unreadable && !runEnded && canDecide && acceptsOnce && (
         <p className="mt-1 text-xs text-muted-foreground">{`${RULES_UNREADABLE.SCOPE_HINT} ${RULES_UNREADABLE.ONCE_HINT}`}</p>
       )}
@@ -252,7 +251,9 @@ export function HostCallCard({
         <>
           {!runEnded && hasDeadline && <p className="mt-2.5 text-xs text-muted-foreground">{held ? C.HELD_NOTE : heldExpired}</p>}
           {!runEnded && canDecide && acceptsOnce && <p className="mt-1 text-xs text-muted-foreground">{C.ONCE_NOTE}</p>}
-          {!runEnded && canDecide && <p className="mt-1 text-xs text-muted-foreground">{capped && !unreadable ? C.CAP_NOTE : C.DENY_NOTE}</p>}
+          {!runEnded && canDecide && !legacyOff && (
+            <p className="mt-1 text-xs text-muted-foreground">{unreadable ? C.DENY_ONE_NOTE : capped ? C.CAP_NOTE : C.DENY_NOTE}</p>
+          )}
         </>
       )}
     </div>
