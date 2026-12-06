@@ -171,6 +171,7 @@ func (m *memRunOutputs) EraseRecordingRunOutputs(_ context.Context, ids []uuid.U
 		m.recording[id] = p
 		if r, found := m.rows[id]; found && r.Source == recordingOutputSource {
 			delete(m.rows, id)
+			delete(m.fills, id)
 			n++
 		}
 	}

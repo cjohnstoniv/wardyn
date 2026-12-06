@@ -6,6 +6,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -82,7 +83,9 @@ func (m *memRunOutputs) SaveFinalRunOutput(_ context.Context, o store.RunOutput)
 		m.failSave--
 		return false, errors.New("postgres is down")
 	}
+	complete := o.Source == "stdout" && !o.Incomplete && !o.CaptureGap
 	if r, ok := m.rows[o.RunID]; ok && r.CapturedAt != nil && !(r.Source == "stdout" && r.CaptureGap) &&
+		!(complete && r.Source == "stdout" && r.Incomplete && !r.CaptureGap && o.MaskScope == r.MaskScope) &&
 		!(r.Source == recordingOutputSource && m.fills[o.RunID] && !r.CaptureGap && o.Source == "stdout" && !o.Incomplete && !o.CaptureGap && o.MaskScope == r.MaskScope) {
 		return false, nil
 	}
@@ -149,6 +152,7 @@ func (m *memRunOutputs) EraseRunOutputs(_ context.Context, ids []uuid.UUID) erro
 	for _, id := range ids {
 		m.erased[id] = true
 		delete(m.rows, id)
+		delete(m.fills, id)
 		p := m.recording[id]
 		p.completed, p.token = p.requested, uuid.Nil
 		m.recording[id] = p
@@ -163,6 +167,7 @@ func (m *memRunOutputs) DeleteRunOutputsOlderThan(_ context.Context, age time.Du
 	for id, r := range m.rows {
 		if r.CapturedAt != nil && time.Since(*r.CapturedAt) > age {
 			delete(m.rows, id)
+			delete(m.fills, id)
 			n++
 		}
 	}
@@ -863,6 +868,73 @@ func TestFinalOutputAuditsOnlyAStoredIncompleteRow(t *testing.T) {
 		}
 		if f.srv.tailFor(f.run.ID) != nil {
 			t.Fatal("the tail outlived the final row")
+		}
+	}
+}
+
+// The double keeps PG's fills_stdout rules: the mark goes with the row it was on, so after a fill, a retention delete, a
+// recording gap and a recording a complete stdout replaces nothing; and a complete stdout replaces incomplete stdout of
+// its own mask scope, and only that.
+func TestMemRunOutputs_FillMarkGoesWithItsRowAndCompleteStdoutReplacesIncompleteStdout(t *testing.T) {
+	f := newOutputFixture(t)
+	f.st.mu.Lock()
+	f.st.state = types.RunCompleted
+	f.st.mu.Unlock()
+	ctx, mem, id := t.Context(), f.mem, f.run.ID
+	record := func(o store.RunOutput) store.RecordingSaved {
+		t.Helper()
+		if err := mem.QueueRecordingRunOutput(ctx, id, 0, 0, true); err != nil {
+			t.Fatal(err)
+		}
+		claim, ok, err := mem.ClaimRecordingRunOutput(ctx, id, 0, time.Hour)
+		if err != nil || !ok {
+			t.Fatalf("claim: %v %v", ok, err)
+		}
+		saved, err := mem.SaveRecordingRunOutput(ctx, claim, o, 0, "", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return saved
+	}
+	complete := func() bool {
+		t.Helper()
+		stored, err := mem.SaveFinalRunOutput(ctx, store.RunOutput{RunID: id, Source: "stdout", Output: []byte("whole\n")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stored
+	}
+	before := []byte("before\n")
+	sum := sha256.Sum256(before)
+	if _, err := mem.SaveFinalRunOutput(ctx, store.RunOutput{RunID: id, Source: "stdout", Output: before, Incomplete: true}); err != nil {
+		t.Fatal(err)
+	}
+	// A recording that continues the incomplete stdout is a fill.
+	if saved := record(store.RunOutput{RunID: id, Source: recordingOutputSource, Output: []byte("before\nmore\n"), Continues: sum[:]}); saved != store.RecordingSavedRow || !mem.fills[id] {
+		t.Fatalf("fill: saved %v, fills %v", saved, mem.fills[id])
+	}
+	// Its retention delete takes the mark with it: the recording gap and recording after it are no fill.
+	if n, err := mem.DeleteRunOutputsOlderThan(ctx, 0); err != nil || n != 1 || mem.fills[id] {
+		t.Fatalf("retention delete: %d %v, fills %v", n, err, mem.fills[id])
+	}
+	if gap, err := mem.SaveGapRunOutput(ctx, id, recordingOutputSource, "", "", 0); err != nil || gap != store.GapRowEmpty {
+		t.Fatalf("gap: %v %v", gap, err)
+	}
+	if saved := record(store.RunOutput{RunID: id, Source: recordingOutputSource, Output: []byte("read again\n")}); saved != store.RecordingSavedRow {
+		t.Fatalf("recording: saved %v", saved)
+	}
+	if complete() {
+		t.Fatal("a complete stdout replaced a recording row that filled nothing")
+	}
+	// A complete stdout replaces incomplete stdout of its own mask scope, and only that.
+	for _, scope := range []string{"", "run"} {
+		inc := newOutputFixture(t)
+		if _, err := inc.mem.SaveFinalRunOutput(ctx, store.RunOutput{RunID: inc.run.ID, Source: "stdout", Output: before, Incomplete: true}); err != nil {
+			t.Fatal(err)
+		}
+		stored, err := inc.mem.SaveFinalRunOutput(ctx, store.RunOutput{RunID: inc.run.ID, Source: "stdout", Output: []byte("whole\n"), MaskScope: scope})
+		if replaces := scope == ""; err != nil || stored != replaces {
+			t.Fatalf("scope %q: complete stdout over incomplete stdout stored=%v err=%v, want %v", scope, stored, err, replaces)
 		}
 	}
 }
