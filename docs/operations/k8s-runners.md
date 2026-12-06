@@ -259,6 +259,32 @@
 - runnerd checks only a claim name's drive or portal prefix. Wardyn names drive claims `wardyn-drive-<drive-id-hex>-<home>` or `wardyn-drive-<drive-slug>-<home>`, and portal claims `wardyn-portal-…`.
 - Linux VM sandboxes refuse drives. PVC drives under Kata are untested: a cluster that advertises a Kata runtime class is not a tested combination.
 
+## Sizing
+
+By default an agent pod requests its whole limit, so a run is never evicted or OOM-killed because a neighbour got busy. A run reserves the agent plus the proxy pod:
+
+| Part | CPU | Memory |
+|---|---|---|
+| Agent, daemon default (a policy's own size wins) | `2000m` | `4096Mi` |
+| Proxy (`WARDYN_PROXY_CPU_MILLIS`, `WARDYN_PROXY_MEMORY_MIB`) | `500m` | `256Mi` (`400Mi` for a run with an Azure route) |
+
+A default run therefore reserves `2500m` and about 4.25 GiB. The Wardyn Helm chart sets a smaller default size of `1000m` and `2048Mi`: see [ENV.md](../ENV.md#wardyn_sandbox_default_cpu_millis).
+
+The table below uses the daemon default.
+
+Default runs that fit a node by CPU requests alone, before the node's own reservations and other pods:
+
+| Node | Requests equal limits | `WARDYN_SANDBOX_REQUEST_RATIO=0.5` |
+|---|---|---|
+| 4 vCPU | 1 | 2 |
+| 8 vCPU | 3 | 5 |
+| 16 vCPU | 6 | 10 |
+
+- The ratio scales the agent's requests only. The proxy pod stays at its full size.
+- Memory is a second bound: the ratio-free memory request per run is the sum in the first table.
+- The cost is overcommit. Pods that run at their limits use more than the scheduler counted, so CPU is throttled and memory pressure evicts or OOM-kills them. Start near `1` and lower it only while real usage sits well below limits.
+- The daemon reads the ratio at boot; the full rules are under [`WARDYN_SANDBOX_REQUEST_RATIO`](../ENV.md#wardyn_sandbox_request_ratio).
+
 ## Upgrade
 
 1. Read the release notes for a verb added to the Roles. Apply that RBAC first when `rbac.create` is `false`.
