@@ -20,8 +20,8 @@ import (
 // ended by an older writer carries no exit_code of its own, and the row can land later than one poll.
 var completionWait = 30 * time.Second
 
-// completionWindow is the one context that bounds the reads of a run's end, the optional lookups of its reason
-// included: the earlier of the wait's deadline and completionWait.
+// completionWindow is the one context that bounds the reads of a run's end, the exit read and its retries: the earlier
+// of the wait's deadline and completionWait. The lookup of the run's reason runs after it, on its own reasonBudget.
 func completionWindow(waitCtx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(waitCtx, completionWait)
 }
@@ -116,7 +116,8 @@ var reasonBudget = 5 * time.Second
 // deadline and completionWait), which bounds the first read and every retry: a row that says the agent never started,
 // or has no exit of its own, ends it at once, and an absent row or an unreadable trail is read again every poll until
 // the window ends. The run itself is read again with each poll, because the server commits FAILED before it stamps the
-// hint, and a late exit_code or hint ends the wait as soon as it is seen. That includes a create or dispatch failure,
+// hint, and a late exit_code or hint ends the wait as soon as it is seen; a hint on the snapshot given in ends it before
+// any such read. That includes a create or dispatch failure,
 // which writes no row: nothing on the run proves its agent never started, so it waits the window and then exits 1. The
 // one other end is a run whose own hint says the agent started and its tracking was lost (trackingLostHint): the server
 // stopped it with no watcher, so no row will come. A read the window cut short says what the last completed read said.
@@ -139,7 +140,12 @@ func exitOf(ctx context.Context, c *sdk.Client, runID uuid.UUID, run types.Agent
 		if kind != completionAbsent && kind != completionUnreadable {
 			return code, kind, run
 		}
-		if again, err := c.GetRun(ctx, runID); err == nil {
+		// The snapshot already read is honoured before any read of the run is made again: that read can stall to the end
+		// of the window, and a hint already seen is never given up for a snapshot that lacks it.
+		if strings.HasPrefix(run.FailureHint, trackingLostHint) {
+			return 0, completionNoExit, run
+		}
+		if again, err := c.GetRun(ctx, runID); err == nil && (again.ExitCode != nil || again.FailureHint != "") {
 			run = again
 		}
 		if run.ExitCode != nil {

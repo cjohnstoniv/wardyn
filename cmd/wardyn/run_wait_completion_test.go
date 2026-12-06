@@ -23,6 +23,12 @@ import (
 // nothing may rely on.
 func completionServer(t *testing.T, audit func(n int32, w http.ResponseWriter, r *http.Request), shape ...func(getN int32, r *types.AgentRun)) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
+	return completionServerWithFailures(t, audit, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("[]")) }, shape...)
+}
+
+// completionServerWithFailures also answers the failure-outcome audit reads that look for a failed run's reason.
+func completionServerWithFailures(t *testing.T, audit func(n int32, w http.ResponseWriter, r *http.Request), failures func(w http.ResponseWriter, r *http.Request), shape ...func(getN int32, r *types.AgentRun)) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
 	runID := uuid.New()
 	var reads, gets atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -43,7 +49,7 @@ func completionServer(t *testing.T, audit func(n int32, w http.ResponseWriter, r
 		case r.URL.Path == "/api/v1/audit" && strings.Contains(r.URL.RawQuery, "run.complete"):
 			audit(reads.Add(1), w, r)
 		case r.URL.Path == "/api/v1/audit":
-			_, _ = w.Write([]byte("[]"))
+			failures(w, r)
 		default:
 			w.WriteHeader(http.StatusNotFound) // no event feed: run --wait keeps its poll
 		}
@@ -292,6 +298,70 @@ func TestRunCmd_WaitSeesAHintStampedAfterTheFailedState(t *testing.T) {
 		}
 		if d := time.Since(start); d > 10*time.Second {
 			t.Errorf("took %s, want the late hint to end the wait long before the window", d)
+		}
+	})
+}
+
+// A hint on the snapshot the wait was given ends it at once, whatever the next read of the run does: that read can stall
+// to the end of the window.
+func TestRunCmd_WaitHonoursTheHintItWasGivenBeforeReadingTheRunAgain(t *testing.T) {
+	setWaitPollInterval(t, time.Millisecond)
+	completionWait = 20 * time.Second
+	release := make(chan struct{})
+	var auditSeen atomic.Bool
+	hint := func(_ int32, r *types.AgentRun) {
+		r.FailureHint = "the agent started but its exec id could not be persisted, so the run could not be tracked"
+		if auditSeen.Load() {
+			<-release // the read of the run made after the first audit read stalls
+		}
+	}
+	srv, _ := completionServer(t, func(_ int32, w http.ResponseWriter, _ *http.Request) {
+		auditSeen.Store(true)
+		_, _ = w.Write([]byte("[]"))
+	}, hint)
+	t.Cleanup(func() { close(release) }) // runs before the server closes
+	start := time.Now()
+	_, ee, err := waitOnFailed(t, srv)
+	if ee == nil || ee.code != 1 || strings.Contains(err.Error(), "never started") || strings.Contains(err.Error(), "arrived") {
+		t.Fatalf("err = %v, want exit 1 with no agent exit code, neither never started nor a missing record", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %s, want the hint already seen to end the wait without waiting on the next read of the run", d)
+	}
+}
+
+// With no hint on the run, its reason is only reachable in the audit trail, after the completion window is used up: the
+// lookup has a budget of its own, and the user's --timeout still bounds it.
+func TestRunCmd_WaitReasonLookupHasItsOwnBudgetBoundedByTimeout(t *testing.T) {
+	setWaitPollInterval(t, time.Millisecond)
+	noHint := func(_ int32, r *types.AgentRun) { r.FailureHint = "" }
+	noRow := thenHold(func(_ int32, w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("[]")) })
+	t.Run("found after the window", func(t *testing.T) {
+		completionWait = 200 * time.Millisecond
+		failure := func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode([]types.AuditEvent{{Action: "Create sandbox", Outcome: "failure", Data: json.RawMessage(`{"error":"pull failed"}`)}})
+		}
+		srv, _ := completionServerWithFailures(t, noRow, failure, noHint)
+		stderr, ee, err := waitOnFailed(t, srv)
+		if ee == nil || ee.code != 1 || !strings.Contains(stderr, "reason: Create sandbox: pull failed") {
+			t.Fatalf("err = %v, stderr:\n%s\nwant the reason read after the window", err, stderr)
+		}
+	})
+	t.Run("a held read ends at --timeout", func(t *testing.T) {
+		completionWait = 100 * time.Millisecond
+		old := reasonBudget
+		reasonBudget = 30 * time.Second
+		t.Cleanup(func() { reasonBudget = old })
+		held := func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+		srv, _ := completionServerWithFailures(t, noRow, held, noHint)
+		start := time.Now()
+		stderr, err := runWithStderr(t, "run", "--url", srv.URL, "--token", "tok", "--agent", "claude-code", "--wait", "--timeout", "1s")
+		var ee *exitError
+		if !errors.As(err, &ee) || ee.code != 1 || strings.Contains(stderr, "reason:") {
+			t.Fatalf("err = %v, stderr:\n%s\nwant exit 1 and no reason", err, stderr)
+		}
+		if d := time.Since(start); d > 5*time.Second {
+			t.Errorf("took %s, want the held reason read cut at --timeout (1s), not the reason budget", d)
 		}
 	})
 }
