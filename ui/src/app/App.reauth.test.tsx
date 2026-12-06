@@ -599,21 +599,22 @@ describe("App — a deliberate sign-out (#483)", () => {
         return endLogout;
       }
 
-      it("an action started in that window posts nothing, and nothing from the old account is on the gate", async () => {
+      it("an action started in that window posts nothing, in it or after the gate is up, and nothing from the old account is on the gate", async () => {
         const header = await openConsole();
         await user.click(screen.getByRole("button", { name: "Post direct toast" }));
         await screen.findByText("Direct notice naming eve@example.org.");
         const endLogout = await startSignOut(header);
         await user.click(screen.getByRole("button", { name: "Post person toast" }));
+        // Started while the logout is out: it takes the generation as it stands in that window.
         await user.click(screen.getByRole("button", { name: "Start slow person action" }));
+        expect(screen.queryByText("Signed dana@example.org out everywhere.")).toBeNull();
+        endLogout(json(200, {}));
+        await screen.findByText("Admin token", { exact: true });
+        // Its answer lands only now, with the gate up and the sign-out over.
         await act(async () => {
           personAction.resolve();
           await Promise.resolve();
         });
-        expect(screen.queryByText("Signed dana@example.org out everywhere.")).toBeNull();
-        expect(screen.queryByText("Removed keys for late@example.org.")).toBeNull();
-        endLogout(json(200, {}));
-        await screen.findByText("Admin token", { exact: true });
         await act(async () => {
           vi.advanceTimersByTime(500);
         });
@@ -622,11 +623,14 @@ describe("App — a deliberate sign-out (#483)", () => {
         }
       });
 
-      it("a person notification posts again for the next sign-in", async () => {
+      it("a person notification posts again once the next person has signed in", async () => {
         const header = await openConsole();
         const endLogout = await startSignOut(header);
         endLogout(json(200, {}));
         await screen.findByText("Admin token", { exact: true });
+        setField(screen.getByLabelText("Admin token"), "good-token");
+        await user.click(screen.getByRole("button", { name: "Sign in" }));
+        await waitFor(() => expect(assign).toHaveBeenCalledWith("/runs"));
         accountToast("success", "Next sign-in notice.", signInGeneration());
         expect(await screen.findByText("Next sign-in notice.")).toBeInTheDocument();
       });

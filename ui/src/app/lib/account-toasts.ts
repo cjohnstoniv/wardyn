@@ -39,8 +39,11 @@ export function beginSignOut(): void {
 }
 
 /** The logout has settled and the sign-in gate is next: dismiss every notification, tracked or not, so nothing from
- *  the old account survives onto it. A notice that names no one posts after this, as the sign-out failure one does. */
+ *  the old account survives onto it. A notice that names no one posts after this, as the sign-out failure one does.
+ *  The generation advances again, so a token an action took while the logout was out (after beginSignOut's bump)
+ *  no longer matches and its late result posts nothing. */
 export function endSignOut(): void {
   signingOut = false;
+  generation++;
   toast.dismiss();
 }
