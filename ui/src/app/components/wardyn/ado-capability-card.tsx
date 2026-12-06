@@ -169,6 +169,7 @@ export function AdoCapabilityCard({
   run,
   ownershipScopedList = false,
   tokenWidens = false,
+  decideOff = false,
   busy,
   onApprove,
   onDeny,
@@ -206,6 +207,9 @@ export function AdoCapabilityCard({
   // The run holds an Azure DevOps token Wardyn creates: approving replaces it
   // with one carrying the added access, even on "Once" (#1428).
   tokenWidens?: boolean;
+  // The viewer's decision on this row is known to be refused (the strip's remembered refusal, or the list's own verdict):
+  // both buttons stay off.
+  decideOff?: boolean;
   // "approve" | "deny" while THAT decision is in flight, else null (#458):
   // the old single boolean correctly disabled BOTH buttons but ALSO spun
   // BOTH of them, so a reader couldn't tell which action their click had
@@ -335,7 +339,7 @@ export function AdoCapabilityCard({
               size="sm"
               variant={destructive ? "outline" : "info"}
               className="rounded-r-none"
-              disabled={busy !== null}
+              disabled={busy !== null || decideOff}
               onClick={() => onApprove(adoDecisionArgs(scope))}
             >
               {busy === "approve" ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />} Approve
@@ -351,7 +355,7 @@ export function AdoCapabilityCard({
               size="sm"
               variant={destructive ? "destructive" : "outline"}
               className="ml-1"
-              disabled={busy !== null}
+              disabled={busy !== null || decideOff}
               onClick={() => onDeny(adoDecisionArgs(scope))}
             >
               {busy === "deny" ? <Loader2 className="size-3.5 animate-spin" /> : <X className="size-3.5" />} Deny

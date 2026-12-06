@@ -145,6 +145,7 @@ export function PushContentCard({
   securityOperator,
   listed = false,
   run,
+  decideOff = false,
   busy,
   onApprove,
   onDeny,
@@ -154,6 +155,8 @@ export function PushContentCard({
   /** The server listed this row as one the viewer may decide now (the Waiting on you read): a unit's deciders rule names them. */
   listed?: boolean;
   run: PushCardRun | null | undefined;
+  /** The viewer's decision on this row is known to be refused (the strip's remembered refusal, or the list's own verdict): both buttons stay off. */
+  decideOff?: boolean;
   /** Which decide call is in flight, else null — both buttons disable, only
    *  the pressed one spins (#458, the same shape as ado-capability-card.tsx). */
   busy: "approve" | "deny" | null;
@@ -241,10 +244,10 @@ export function PushContentCard({
           <p className="text-xs text-muted-foreground">{APPROVAL.CANCELLED_BODY}</p>
         ) : securityOperator || listed ? (
           <>
-            <Button size="sm" variant="info" disabled={busy !== null} onClick={onApprove}>
+            <Button size="sm" variant="info" disabled={busy !== null || decideOff} onClick={onApprove}>
               {busy === "approve" ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />} Approve
             </Button>
-            <Button size="sm" variant="outline" disabled={busy !== null} onClick={onDeny}>
+            <Button size="sm" variant="outline" disabled={busy !== null || decideOff} onClick={onDeny}>
               {busy === "deny" ? <Loader2 className="size-4 animate-spin" /> : <X className="size-4" />} Deny
             </Button>
           </>

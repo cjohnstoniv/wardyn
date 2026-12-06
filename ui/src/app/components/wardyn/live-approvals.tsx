@@ -293,7 +293,8 @@ export function LiveApprovals({
   const [wallsRefused, setWallsRefused] = React.useState<ReadonlySet<string>>(new Set());
   const noteRefusal = (id: string, e: unknown) => {
     if (!(e instanceof HttpError) || e.status !== 403) return;
-    if (e.reason === "capability_egress_host") {
+    // not_a_decider: the unit's deciders rule leaves this viewer out, which the list's `decidable` may not yet say.
+    if (e.reason === "capability_egress_host" || e.reason === "not_a_decider") {
       refusedAt.current.set(id, refreshSeq.current);
       setAdminOnly(new Map(refusedAt.current));
     } else if (WALLS_REFUSAL_LAYER.has(e.reason)) {
@@ -428,6 +429,14 @@ export function LiveApprovals({
     if (!r || refusedAt.current.has(id) || inFlight.current.has(id) || (approve && (r.walls_block || wallsRefusedIds.current.has(id) || wallsHeld?.has(id)))) return false;
     return !policyStale(r) && (r.decidable ?? canDecideApproval(securityOperator, r.kind, r));
   };
+  // The cards' own controls (Azure DevOps, push, host call): off for a refusal this strip has seen, or a row the newest list
+  // marks undecidable (a row whose policy changed is marked for everyone, so it is judged by refusals alone).
+  const cardOff = (a: ApprovalRequest) => adminOnly.has(a.id) || (a.decidable === false && !policyStale(a));
+  // Checked at the moment of sending, as actableNow is, for the cards' decide path: no second send while one is out.
+  const cardActableNow = (id: string): boolean => {
+    const r = latestRows.current.find((x) => x.id === id);
+    return !!r && !refusedAt.current.has(id) && !inFlight.current.has(id) && (r.decidable !== false || policyStale(r));
+  };
   // scope is undefined for the bare Approve, which sends no scope and leaves the choice to the server.
   const decide = async (a: ApprovalRequest, approve: boolean, scope?: ApprovalScope, until?: string) => {
     // Checked at the moment of sending, not from the last render: a stale menu, a same-turn pick or a second click sends nothing.
@@ -471,6 +480,8 @@ export function LiveApprovals({
   // card ALWAYS sends an explicit decision_scope (adoDecisionArgs in
   // ado-capability-card.tsx), never decisionArgs()'s omit-for-"run" shape.
   const decideAdo = async (a: ApprovalRequest, approve: boolean, opts: [] | [DecisionOptions]) => {
+    if (!cardActableNow(a.id)) return;
+    inFlight.current.add(a.id);
     setBusy(a.id);
     setBusyAction(approve ? "approve" : "deny");
     try {
@@ -479,10 +490,12 @@ export function LiveApprovals({
       await refresh();
       toast.success(approve ? APPROVALS.TOAST_APPROVED : APPROVALS.TOAST_DENIED);
     } catch (e) {
+      noteRefusal(a.id, e);
       if (isApprovalPolicyChanged(e)) toast.error(APPROVAL_POLICY.TOAST_CHANGED);
       else toast.error(approve ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, { description: getErrorMessage(e) });
       if (isAlreadyDecided(e) || isApprovalPolicyChanged(e)) await refresh();
     } finally {
+      inFlight.current.delete(a.id);
       setBusy(null);
       setBusyAction(null);
     }
@@ -659,6 +672,7 @@ export function LiveApprovals({
               // proves this viewer may decide it, `run` or no `run`. See the
               // card's own doc for what this does and does not change.
               ownershipScopedList
+              decideOff={cardOff(a)}
               busy={busy === a.id ? busyAction : null}
               onApprove={(opts: [DecisionOptions]) => decideAdo(a, true, opts)}
               onDeny={(opts: [DecisionOptions]) => decideAdo(a, false, opts)}
@@ -677,6 +691,7 @@ export function LiveApprovals({
               item={a}
               securityOperator={securityOperator}
               run={run}
+              decideOff={cardOff(a)}
               busy={busy === a.id ? busyAction : null}
               onApprove={() => decidePush(a, true)}
               onDeny={() => decidePush(a, false)}

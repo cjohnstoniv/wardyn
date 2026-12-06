@@ -1,0 +1,147 @@
+/**
+ * Copyright 2026 The Wardyn Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// The strip's own cards (Azure DevOps, git push, host call) follow the same rule as its egress rows: controls off for a
+// row the list says the viewer may not decide or a refusal this strip has seen, a refusal kept until a later read says
+// the viewer may decide, and a second send dropped while one is out.
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ApprovalRequest } from "../../lib/types";
+import { OperatorProvider } from "./operator-context";
+
+const listApprovalsMock = vi.fn((..._a: unknown[]): Promise<ApprovalRequest[]> => Promise.resolve([]));
+const approveMock = vi.fn((..._a: unknown[]): Promise<unknown> => Promise.resolve({}));
+const denyMock = vi.fn((..._a: unknown[]): Promise<unknown> => Promise.resolve({}));
+vi.mock("../../lib/api/approvals", () => ({
+  approvals: {
+    listApprovals: (...a: unknown[]) => listApprovalsMock(...a),
+    approve: (...a: unknown[]) => approveMock(...a),
+    deny: (...a: unknown[]) => denyMock(...a),
+  },
+}));
+vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() } }));
+
+import { LiveApprovals } from "./live-approvals";
+import { HttpError } from "../../lib/api/core";
+
+const base = { run_id: "r1", state: "PENDING", requested_at: new Date().toISOString() };
+const adoRow = (over: Partial<ApprovalRequest> = {}) =>
+  ({
+    ...base,
+    id: "ado-1",
+    kind: "tool_call",
+    grant_id: "grant_1",
+    requested_scope: { lane: "azure_devops", provider_id: "row_1", org: "acme", grant_id: "grant_1", capability: "code_write", repo: "api", ref_class: "", tool: "Azure DevOps", cmd: "Push" },
+    ...over,
+  }) as ApprovalRequest;
+const pushRow = (over: Partial<ApprovalRequest> = {}) =>
+  ({
+    ...base,
+    id: "push-1",
+    kind: "push_content",
+    requested_scope: { repo: "github.com/acme/widgets", branch: "refs/heads/x", acts_as: "github_token:1", paths: ["a.txt"], paths_total: 1, commits: ["d".repeat(40)], paths_digest: "a".repeat(64), acts_as_kind: "github_app", acts_as_label: "dana@acme.example" },
+    ...over,
+  }) as ApprovalRequest;
+const hostRow = (over: Partial<ApprovalRequest> = {}) =>
+  ({
+    ...base,
+    id: "host-1",
+    kind: "tool_call",
+    requested_scope: { host: "api.payments.example.com", method: "POST", path: "/v1/refunds", call_sha256: "7ab4c1e09d3f".padEnd(64, "0"), hold_seconds: 90 },
+    held: true,
+    ...over,
+  }) as ApprovalRequest;
+
+const notDecider = () => new HttpError(403, "only the run's owner or an admin of this unit decides this", "not_a_decider");
+const CARDS = [
+  ["Azure DevOps", "ado-capability-card", adoRow],
+  ["git push", "push-content-card", pushRow],
+] as const;
+
+function mount(securityOperator = true) {
+  return render(
+    <OperatorProvider operator={securityOperator} securityOperator={securityOperator} principal="dana@acme.example">
+      <LiveApprovals runId="r1" run={{ created_by: "dana@acme.example", state: "RUNNING" }} />
+    </OperatorProvider>,
+  );
+}
+const btn = (card: HTMLElement, name: RegExp) => within(card).getByRole("button", { name });
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+describe("LiveApprovals cards follow who may decide and what is in flight", () => {
+  beforeEach(() => {
+    listApprovalsMock.mockReset().mockResolvedValue([]);
+    approveMock.mockReset().mockResolvedValue({});
+    denyMock.mockReset().mockResolvedValue({});
+  });
+
+  for (const [name, testid, make] of CARDS) {
+    describe(name, () => {
+      it("both buttons are off for a row the list says the viewer may not decide", async () => {
+        listApprovalsMock.mockResolvedValue([make({ decidable: false })]);
+        mount();
+        const card = await screen.findByTestId(testid);
+        expect(btn(card, /^Approve$/)).toBeDisabled();
+        expect(btn(card, /^Deny$/)).toBeDisabled();
+      });
+
+      it("a deciders refusal turns both buttons off and they stay off on a read that does not say decidable", async () => {
+        listApprovalsMock.mockResolvedValue([make()]);
+        approveMock.mockRejectedValueOnce(notDecider());
+        mount();
+        const card = await screen.findByTestId(testid);
+        fireEvent.click(btn(card, /^Approve$/));
+        await waitFor(() => expect(btn(card, /^Approve$/)).toBeDisabled());
+        expect(btn(card, /^Deny$/)).toBeDisabled();
+        const reads = listApprovalsMock.mock.calls.length;
+        await waitFor(() => expect(listApprovalsMock.mock.calls.length).toBeGreaterThan(reads + 1), { timeout: 8000 });
+        expect(btn(card, /^Approve$/)).toBeDisabled();
+        expect(btn(card, /^Deny$/)).toBeDisabled();
+      }, 20000);
+
+      it("a later read that says decidable turns them back on", async () => {
+        listApprovalsMock.mockResolvedValue([make()]);
+        approveMock.mockRejectedValueOnce(notDecider());
+        mount();
+        const card = await screen.findByTestId(testid);
+        fireEvent.click(btn(card, /^Approve$/));
+        await waitFor(() => expect(btn(card, /^Approve$/)).toBeDisabled());
+        listApprovalsMock.mockResolvedValue([make({ decidable: true })]);
+        await waitFor(() => expect(btn(card, /^Approve$/)).toBeEnabled(), { timeout: 8000 });
+        expect(btn(card, /^Deny$/)).toBeEnabled();
+      }, 20000);
+
+      it("a second click in the same turn sends nothing more", async () => {
+        listApprovalsMock.mockResolvedValue([make()]);
+        mount();
+        const card = await screen.findByTestId(testid);
+        const approve = btn(card, /^Approve$/);
+        await act(async () => {
+          fireEvent.click(approve);
+          fireEvent.click(approve);
+          await sleep(0);
+        });
+        expect(approveMock).toHaveBeenCalledTimes(1);
+      });
+    });
+  }
+
+  describe("host call", () => {
+    it("a deciders refusal takes the decision buttons away, and a second click in the same turn sends one", async () => {
+      listApprovalsMock.mockResolvedValue([hostRow()]);
+      approveMock.mockRejectedValueOnce(notDecider());
+      mount(false);
+      const card = await screen.findByTestId("host-call-card");
+      const approve = within(card).getAllByRole("button").find((b) => /approve/i.test(b.textContent ?? ""))!;
+      await act(async () => {
+        fireEvent.click(approve);
+        fireEvent.click(approve);
+        await sleep(0);
+      });
+      expect(approveMock).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(within(card).queryAllByRole("button")).toHaveLength(0));
+    }, 20000);
+  });
+});
