@@ -9,6 +9,7 @@ import (
 	"io"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -24,6 +25,10 @@ type runUsageState struct {
 	at   time.Time
 	data []types.RunUsageAggregate
 	tick tickHistogram
+	// unavailable is what the substrate last said to a usage read: true after one answered ErrActivityUnavailable,
+	// false after one that did not. The sweep that marks ended runs with no reading (markEndedRunsNoReading) waits
+	// while it is true, so a cluster that cannot report is not marked run by run.
+	unavailable atomic.Bool
 }
 
 // tickHistogram is wardyn_run_usage_tick_seconds: how long the leader's usage ticks take, which bounds the real gap

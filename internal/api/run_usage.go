@@ -39,6 +39,7 @@ type runUsageStore interface {
 	RunUsageTargets(ctx context.Context, after uuid.UUID, limit int) ([]store.RunUsageTarget, error)
 	ApplyRunUsage(ctx context.Context, id uuid.UUID, ref string, r runner.SandboxUsage, final bool) (bool, error)
 	MarkRunUsageNoReading(ctx context.Context, id uuid.UUID, ref string) (bool, error)
+	MarkEndedRunUsageNoReading(ctx context.Context, id uuid.UUID) (bool, error)
 	RunsUsageToObserve(ctx context.Context, settle time.Duration, limit int) ([]uuid.UUID, error)
 	ObserveRunUsage(ctx context.Context, id uuid.UUID) (bool, error)
 	RunUsageAggregates(ctx context.Context) ([]types.RunUsageAggregate, error)
@@ -116,15 +117,32 @@ func (s *Server) sampleRunUsage(ctx context.Context, us runUsageStore, smp runne
 	callCtx, cancel := context.WithTimeout(ctx, runResourcesExecTimeout)
 	defer cancel()
 	got, err := smp.SampleUsage(callCtx, refs)
+	s.runUsage.unavailable.Store(errors.Is(err, runner.ErrActivityUnavailable))
 	for _, t := range targets {
 		if r, ok := got[t.Ref]; ok {
 			s.applyRunUsage(ctx, t.ID, t.Ref, r, false)
 		}
 	}
-	if errors.Is(err, runner.ErrActivityUnavailable) {
+	return withoutUnavailable(err)
+}
+
+// withoutUnavailable is err without the substrates' "cannot report" answers, which are no failure, and with every
+// other error a joined answer holds kept: one substrate that cannot report does not hide another's real error.
+func withoutUnavailable(err error) error {
+	if err == nil || !errors.Is(err, runner.ErrActivityUnavailable) {
+		return err
+	}
+	j, ok := err.(interface{ Unwrap() []error })
+	if !ok {
 		return nil
 	}
-	return err
+	var keep []error
+	for _, e := range j.Unwrap() {
+		if e = withoutUnavailable(e); e != nil {
+			keep = append(keep, e)
+		}
+	}
+	return errors.Join(keep...)
 }
 
 // applyRunUsage writes one reading and says whether it was written; a store error is logged and the next tick tries
@@ -151,6 +169,7 @@ func (s *Server) observeRunUsage(ctx context.Context, us runUsageStore) error {
 			return err
 		}
 		for _, id := range ids {
+			s.markEndedRunNoReading(ctx, us, id)
 			if _, err := us.ObserveRunUsage(ctx, id); err != nil {
 				// One run that cannot be taken does not hold up the rest; it stays owed and the next tick tries again.
 				slog.WarnContext(ctx, "api: could not take a run's usage observation", slog.String("run_id", id.String()), slog.Any("err", err))
@@ -161,6 +180,22 @@ func (s *Server) observeRunUsage(ctx context.Context, us runUsageStore) error {
 		if len(ids) < runUsageBatch || len(failed) > 0 {
 			return errors.Join(failed...)
 		}
+	}
+}
+
+// markEndedRunNoReading marks an ended run that is owed its observation and holds no reading, so a run whose end
+// never reached the teardown mark, or whose mark write failed, still reads memory_unmeasured and final. It is the
+// retry for every way a sandbox ends (an operator or lease kill, the idle and age stops, the containment stop, a
+// strict outage end, a forced or orphan recovery), none of which waits on a usage read. It runs only where a read
+// is possible: usage on, a runner that samples, and a substrate that has not just said it cannot report; the store
+// leaves a macOS VM run, a remote runner's run and any run with a reading alone. A failure is logged and the next
+// tick tries again.
+func (s *Server) markEndedRunNoReading(ctx context.Context, us runUsageStore, id uuid.UUID) {
+	if _, ok := s.usageSampler(); !ok || s.runUsage.unavailable.Load() {
+		return
+	}
+	if _, err := us.MarkEndedRunUsageNoReading(ctx, id); err != nil {
+		slog.WarnContext(ctx, "api: could not record that an ended run has no usage reading", slog.String("run_id", id.String()), slog.Any("err", err))
 	}
 }
 
@@ -186,6 +221,7 @@ func (s *Server) teardownUsageSample(ctx context.Context, ref string) (reading *
 	defer cancel()
 	got, err := smp.SampleUsage(rctx, []string{ref})
 	unavailable := errors.Is(err, runner.ErrActivityUnavailable)
+	s.runUsage.unavailable.Store(unavailable)
 	if err != nil && !unavailable {
 		slog.WarnContext(ctx, "api: the usage read at a run's end failed; its last tick's reading stands", slog.Any("err", err))
 	}

@@ -160,6 +160,20 @@ func (s PG) MarkRunUsageNoReading(ctx context.Context, id uuid.UUID, ref string)
 	return marked, err
 }
 
+// MarkEndedRunUsageNoReading is MarkRunUsageNoReading for a terminal run found by the sweep, which has no sandbox ref
+// to name: the run's end already released it. It sets usage_final on a run that holds no reading and is not final, and
+// is not a macOS VM run, and is the server's own (a remote runner's run may belong to an older or offline runner, so
+// only its teardown, which asked, marks it). It reports whether it wrote. The caller decides that a read is possible.
+func (s PG) MarkEndedRunUsageNoReading(ctx context.Context, id uuid.UUID) (bool, error) {
+	tag, err := s.Pool.Exec(ctx, `UPDATE agent_runs SET usage_final = true
+		WHERE id = $1 AND state = ANY($2) AND usage_source IS NULL AND NOT usage_final
+		  AND machine_kind <> $3 AND runner_id IS NULL`, id, terminalStateNames(), string(types.MachineMacOSVM))
+	if err != nil {
+		return false, fmt.Errorf("store: mark an ended run's usage with no reading: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // state is the persisted accumulation the columns hold, with counters decoded from usage_counters.
 func (c runUsageCols) state(countersRaw []byte) (types.RunUsageState, error) {
 	st := types.RunUsageState{Final: c.final, Overflow: c.overflow}

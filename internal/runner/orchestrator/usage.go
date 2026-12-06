@@ -33,12 +33,14 @@ func (o *Orchestrator) SampleUsage(ctx context.Context, refs []string) (map[stri
 	}
 	var groups []*group
 	byName := map[string]*group{}
+	noSampler := false
 	for _, ref := range refs {
 		s, err := o.subForRef(ctx, ref)
 		if err != nil {
 			continue
 		}
 		if _, ok := s.(runner.UsageSampler); !ok {
+			noSampler = true
 			continue
 		}
 		g := byName[s.Name()]
@@ -79,6 +81,11 @@ func (o *Orchestrator) SampleUsage(ctx context.Context, refs []string) (map[stri
 		}()
 	}
 	wg.Wait()
+	if len(groups) == 0 && noSampler {
+		// Every ref sits on a substrate that cannot sample: say so, so a caller never reads it as "could report and
+		// found nothing". A call that reached some sampler says nothing about the others' refs.
+		errs = append(errs, runner.ErrActivityUnavailable)
+	}
 	return out, errors.Join(errs...)
 }
 

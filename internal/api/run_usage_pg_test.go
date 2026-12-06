@@ -250,9 +250,11 @@ func TestRunUsage_ObserveSweep(t *testing.T) {
 }
 
 // A Mac runner that does not know the call gives no reading, and the run it held is counted as unmeasured. The stand-in
-// answers as the remote substrate does for an older runner (no reading, no error).
+// answers as the remote substrate does for an older runner: no reading and ErrActivityUnavailable.
 func TestRunUsage_OldMacRunnerNoReading(t *testing.T) {
-	pool, cfg, run, ur := usageFixture(t, func(context.Context, []string) (map[string]runner.SandboxUsage, error) { return nil, nil })
+	pool, cfg, run, ur := usageFixture(t, func(context.Context, []string) (map[string]runner.SandboxUsage, error) {
+		return nil, fmt.Errorf("%w: runner does not answer sandbox_usage", runner.ErrActivityUnavailable)
+	})
 	ctx := t.Context()
 	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET machine_kind = 'macos_vm' WHERE id = $1`, run.ID); err != nil {
 		t.Fatal(err)

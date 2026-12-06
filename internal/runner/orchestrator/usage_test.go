@@ -54,8 +54,8 @@ func TestOrchestrator_SampleUsageRoutes(t *testing.T) {
 	o.mu.Unlock()
 
 	got, err := o.SampleUsage(context.Background(), []string{"d-1", "runner:A/a1", "runner:B/b1", "v-1", "unrouted", "runner:C/c1"})
-	if err == nil || err.Error() != "a failed" {
-		t.Errorf("err = %v, want only A's", err)
+	if err == nil || err.Error() != "a failed" || errors.Is(err, runner.ErrActivityUnavailable) {
+		t.Errorf("err = %v, want only A's: a call that reached some sampler says nothing about the substrate without one", err)
 	}
 	for ref, origin := range map[string]string{"d-1": "docker", "runner:A/a1": "runner:A", "runner:B/b1": "runner:B"} {
 		if got[ref].Origin != origin {
@@ -104,5 +104,22 @@ func TestOrchestrator_SampleUsageMembership(t *testing.T) {
 	}
 	if len(big.calls) != 2 || len(big.calls[0]) != 256 || len(big.calls[1]) != 1 {
 		t.Errorf("calls = %d, want 256 then 1", len(big.calls))
+	}
+}
+
+// TestOrchestrator_SampleUsageNoSampler: a ref on a substrate that cannot sample reads as "cannot report", never as
+// "could report and found nothing", and a call that reached no sampler at all says so with ErrActivityUnavailable.
+func TestOrchestrator_SampleUsageNoSampler(t *testing.T) {
+	plain := &fakeSubstrate{name: "vmm", refPrefix: "v-"}
+	o := New(plain)
+	o.mu.Lock()
+	o.byRef["v-1"] = plain
+	o.mu.Unlock()
+	got, err := o.SampleUsage(context.Background(), []string{"v-1"})
+	if !errors.Is(err, runner.ErrActivityUnavailable) || len(got) != 0 {
+		t.Errorf("a ref on a substrate with no sampler: %v, %v; want no reading and ErrActivityUnavailable", got, err)
+	}
+	if got, err := o.SampleUsage(context.Background(), []string{"unrouted"}); err != nil || len(got) != 0 {
+		t.Errorf("a ref no substrate owns: %v, %v; want no reading and no error", got, err)
 	}
 }

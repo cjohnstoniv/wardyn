@@ -847,3 +847,92 @@ func TestMarkRunUsageNoReading_OnlyWhereASandboxWasHeld(t *testing.T) {
 		t.Errorf("mark on an unknown run = %v, want ErrNotFound", err)
 	}
 }
+
+// A run observed before its teardown (a kept sandbox past the settle time) and then marked still counts once: the mark
+// is no second observation, the aggregates do not move, and the run reads as marked.
+func TestMarkRunUsageNoReading_ObservedBeforeTeardownCountsOnce(t *testing.T) {
+	ctx := context.Background()
+	pool := runsPGPoolIsolated(t)
+	pg := store.NewPG(pool)
+	r := owedUsageRun(t, pg)
+	if ok, err := pg.UpdateRunStateIf(ctx, r.ID, types.RunRunning, types.RunStopped); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if took, err := pg.ObserveRunUsage(ctx, r.ID); err != nil || !took {
+		t.Fatal(took, err)
+	}
+	if c := aggCount(t, pg, types.RunUsageMetricUnmeasured, "CC2", ""); c != 1 {
+		t.Fatalf("unmeasured count %d after the observation, want 1", c)
+	}
+	if ok, err := pg.MarkRunUsageNoReading(ctx, r.ID, usageRef); err != nil || !ok {
+		t.Fatalf("mark after the observation = %v, %v; want written", ok, err)
+	}
+	if took, err := pg.ObserveRunUsage(ctx, r.ID); err != nil || took {
+		t.Errorf("a second observation = %v, %v; want not taken", took, err)
+	}
+	if c := aggCount(t, pg, types.RunUsageMetricUnmeasured, "CC2", ""); c != 1 {
+		t.Errorf("unmeasured count %d after the mark, want 1", c)
+	}
+	if g, _ := pg.GetRun(ctx, r.ID); g.Usage == nil || !g.Usage.Final || !g.Usage.MemoryUnmeasured {
+		t.Errorf("run reads %+v, want the mark", g.Usage)
+	}
+}
+
+// MarkEndedRunUsageNoReading marks a terminal run of the server's own that holds no reading, once, and leaves alone a
+// run still going, a run that holds a reading or is final, a macOS VM run and a remote runner's run.
+func TestMarkEndedRunUsageNoReading_Eligibility(t *testing.T) {
+	ctx := context.Background()
+	pool := runsPGPoolIsolated(t)
+	pg := store.NewPG(pool)
+	end := func(r types.AgentRun) {
+		t.Helper()
+		if ok, err := pg.UpdateRunStateIf(ctx, r.ID, types.RunRunning, types.RunStopped); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+	}
+
+	live := owedUsageRun(t, pg)
+	if ok, err := pg.MarkEndedRunUsageNoReading(ctx, live.ID); err != nil || ok {
+		t.Errorf("a run still going = %v, %v; want nothing written", ok, err)
+	}
+
+	ended := owedUsageRun(t, pg)
+	end(ended)
+	if ok, err := pg.MarkEndedRunUsageNoReading(ctx, ended.ID); err != nil || !ok {
+		t.Fatalf("an ended run with no reading = %v, %v; want written", ok, err)
+	}
+	if ok, err := pg.MarkEndedRunUsageNoReading(ctx, ended.ID); err != nil || ok {
+		t.Errorf("a second mark = %v, %v; want nothing written", ok, err)
+	}
+	if u := readUsage(t, pool, ended.ID); !u.final || u.cpu != nil || u.peak != nil || u.source != nil || u.sampledAt != nil {
+		t.Errorf("row = %+v, want only usage_final set", u)
+	}
+
+	read := owedUsageRun(t, pg)
+	if ok, err := pg.ApplyRunUsage(ctx, read.ID, usageRef, measuredUsage(usagePart("c1", 6, time.Now(), 2<<20)), false); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	end(read)
+	if ok, err := pg.MarkEndedRunUsageNoReading(ctx, read.ID); err != nil || ok {
+		t.Errorf("an ended run with a reading = %v, %v; want nothing written", ok, err)
+	}
+
+	mac := usageRun(t, pg, types.RunRunning, types.MachineMacOSVM)
+	end(mac)
+	if ok, err := pg.MarkEndedRunUsageNoReading(ctx, mac.ID); err != nil || ok {
+		t.Errorf("a macOS VM run = %v, %v; want nothing written", ok, err)
+	}
+
+	remote := owedUsageRun(t, pg)
+	end(remote)
+	rn, err := pg.CreateRunner(ctx, newRunner("usage-owner"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET runner_id = $2 WHERE id = $1`, remote.ID, rn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := pg.MarkEndedRunUsageNoReading(ctx, remote.ID); err != nil || ok {
+		t.Errorf("a remote runner's run = %v, %v; want nothing written", ok, err)
+	}
+}
