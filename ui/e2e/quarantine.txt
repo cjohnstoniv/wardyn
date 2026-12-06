@@ -24,4 +24,3 @@
 #   runs.spec.ts | Runs page › filters by status | #1234 | @cjohnstoniv | 2026-10-07
 #
 # Entries:
-runner-macvm.spec.ts | Runner drawer: macOS virtual machines › ready: the guest, the live runs, the smallest run and the desktop | #4018 | @cjohnstoniv | 2026-12-08
