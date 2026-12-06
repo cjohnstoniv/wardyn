@@ -9,7 +9,7 @@
 # committed data, so a checkout with no tags reads the same input (#4531). An open band with no row, or a row that is
 # not one four-digit number from the band's start to one past the tree's highest prefix in it, is an error.
 split_role_band_files() {
-  local dir=$1 bands=$2 anchors=$3 from=$4 first last open _ anchor f n rc=0
+  local dir=$1 bands=$2 anchors=$3 from=$4 first last open _ anchor top f n rc=0
   while IFS=$'\t' read -r first last open _; do
     [ "${open}" = yes ] && [ "$((10#${last}))" -lt "$((10#${from}))" ] || continue
     anchor="$(awk -F'\t' -v b="${first}" '$1 == b { print $2 }' "${anchors}")"
