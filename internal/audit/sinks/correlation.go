@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/tracectx"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -88,7 +89,18 @@ func (c *correlationEnricher) apply(ctx context.Context, ev types.AuditEvent) ty
 		return ev
 	}
 	if c.covers != nil && !c.covers(*ev.RunID) {
-		return ev // asked on every emit, before the cache: a fence applies at once, warm or cold
+		// Asked on every emit, before the cache: a fence applies at once, warm or cold. A fence or a manifest not
+		// yet complete leaves the id off. The exception is a strict W3C traceparent (trace context, not caller prose,
+		// whose ids leave on the run's spans in any case) on the rows written before the manifest completes.
+		if !writtenBeforeMasking[ev.Action] {
+			return ev
+		}
+		if id, ok := c.idOf(ctx, *ev.RunID); ok && strictTraceparent(id) {
+			if data, ok := stampCorrelation(ev.Data, id); ok {
+				ev.Data = data
+			}
+		}
+		return ev
 	}
 	id, ok := c.idOf(ctx, *ev.RunID)
 	if !ok || id == "" {
@@ -108,6 +120,20 @@ func (c *correlationEnricher) apply(ctx context.Context, ev types.AuditEvent) ty
 		ev.Data = data // a new slice: the caller's event, which the store already took, is untouched
 	}
 	return ev
+}
+
+// writtenBeforeMasking names the rows a run writes at create and in dispatch, before its masking manifest is
+// complete: the only rows that carry a strict traceparent correlation id while the run is not covered.
+var writtenBeforeMasking = map[string]bool{
+	"run.create":                 true,
+	"run.ceiling.reassert":       true,
+	"run.upstream_proxy.resolve": true,
+}
+
+// strictTraceparent reports whether id is a W3C traceparent under the audit sinks' strict rule.
+func strictTraceparent(id string) bool {
+	_, _, ok := tracectx.Strict(id)
+	return ok
 }
 
 // masked is id with the run's registered secrets replaced, "" when what comes back is not a JSON string

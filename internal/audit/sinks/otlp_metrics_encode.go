@@ -23,9 +23,8 @@ const temporalityCumulative = 2
 var processStart = strconv.FormatInt(time.Now().UnixNano(), 10)
 
 // carriedCounters are the counters the scrape reads from state that outlives a
-// wardynd restart: the eBPF sensor's counts since the sensor started, the
-// acknowledged-delivery checkpoint table, and the spool quarantine count read
-// from disk at boot. Their start is not known here, so their points carry no
+// wardynd restart: the eBPF sensor's counts since the sensor started, and the
+// acknowledged-delivery checkpoint table. Their start is not known here, so their points carry no
 // start time, and a backend reads them as it reads a scraped counter.
 var carriedCounters = map[string]bool{
 	"wardyn_groundtruth_observed_total":         true,
@@ -33,7 +32,6 @@ var carriedCounters = map[string]bool{
 	"wardyn_groundtruth_dropped_unmapped_total": true,
 	"wardyn_groundtruth_observed_by_kind_total": true,
 	"wardyn_audit_delivery_resets_total":        true,
-	"wardyn_audit_spool_quarantined_total":      true,
 	// The run usage families read the run_usage_aggregates table, cumulative since the migration and never
 	// reset by a restart (wardyn_run_usage_tick_seconds is the process's own and keeps the process start).
 	"wardyn_run_cpu_usage_seconds":             true,
