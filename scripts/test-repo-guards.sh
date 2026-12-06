@@ -729,7 +729,7 @@ else
     promote_copy="$(yq -r '.jobs.promote.steps[] | select(.name | test("^Promote, sign and attest each image")) | .run' "$REL" | nocomment)"
     printf '%s' "$promote_copy" | grep -E '^[[:space:]]*cosign copy --force ' >/dev/null \
         && printf '%s' "$promote_copy" | grep -F 'test "$got" = "$DIGEST"' >/dev/null \
-        || { bad "$REL: the promote job's copy step must run cosign copy --force (a final tag's :latest already exists, and cosign refuses to move it without) and then check the tag's digest equals \$DIGEST"; stage_fail=1; }
+        || { bad "$REL: the promote job's copy step must run cosign copy --force (cosign copy refuses to move a tag that already holds a different digest, as a re-run of the job finds on its versioned tags; see the comment above the step) and then check the tag's digest equals \$DIGEST"; stage_fail=1; }
     for pat in '^[[:space:]]*cosign sign --yes ' '^[[:space:]]*cosign attest --yes --type cyclonedx ' '^[[:space:]]*syft "registry:' 'refusing to attest it' 'set -euo pipefail; promote_one'; do
         printf '%s' "$promote_copy" | grep -E -- "$pat" >/dev/null \
             || { bad "$REL: the promote job's loop no longer has a command matching '$pat' — a promoted image would lose its signature, SBOM attestation, or its per-image failure isolation"; stage_fail=1; }
