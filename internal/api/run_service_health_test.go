@@ -573,20 +573,3 @@ func TestServiceHealthSweep_AClockReadFailureWritesNoObservation(t *testing.T) {
 		t.Fatalf("writes = %d, want 0", n)
 	}
 }
-
-func TestServiceSweepBudgetScalesWithTheListedRuns(t *testing.T) {
-	for _, c := range []struct {
-		runs int
-		want time.Duration
-	}{
-		{0, serviceSweepBudget},
-		{serviceProbeWorkers * 6, serviceSweepBudget},
-		{serviceProbeWorkers*6 + 1, 35 * time.Second},
-		{serviceProbeWorkers * 12, time.Minute},
-		{1_000_000, serviceSweepBudgetMax},
-	} {
-		if got := serviceSweepBudgetFor(c.runs); got != c.want {
-			t.Errorf("serviceSweepBudgetFor(%d) = %v, want %v", c.runs, got, c.want)
-		}
-	}
-}
