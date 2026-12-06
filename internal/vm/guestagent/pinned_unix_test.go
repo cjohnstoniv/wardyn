@@ -218,33 +218,75 @@ func TestWriteTrustedOwnerAndModeOfEveryAncestor(t *testing.T) {
 			t.Errorf("%s = %q, %v", p, b, fi.Mode())
 		}
 	}
-	// A group's write on the trust directory is taken off at the next write.
-	if err := os.Chmod(filepath.Join(root, MacTrustDir), 0o775); err != nil {
-		t.Fatal(err)
-	}
-	setVar(t, &trustedGroupGIDs, []uint32{uint32(os.Getgid())})
-	if err := writeTrusted(root, MacTrustDir, "ca.pem", 0o644, putBytes("again")); err != nil {
-		t.Fatal(err)
-	}
-	if fi, _ := os.Stat(filepath.Join(root, MacTrustDir)); fi.Mode().Perm() != 0o755 {
-		t.Errorf("trust directory mode %v after a write, want 0755", fi.Mode().Perm())
+}
+
+// rootOnlyDir's value list: only a root-owned directory no group and no other can write passes; wheel's and
+// admin's write and a sticky world-writable directory, which checkDir allows, are refused.
+func TestRootOnlyDirValueList(t *testing.T) {
+	uid := uint32(os.Getuid())
+	setVar(t, &trustedOwnerUID, uid)
+	setVar(t, &trustedGroupGIDs, []uint32{0, 80, uint32(os.Getgid())}) // the directory's group is a "trusted" one
+	for _, tc := range []struct {
+		name  string
+		mode  os.FileMode
+		owner uint32
+		ok    bool
+	}{
+		{"root's 0755", 0o755, uid, true},
+		{"root's 0700", 0o700, uid, true},
+		{"group-writable", 0o775, uid, false},
+		{"world-writable", 0o757, uid, false},
+		{"sticky world-writable", os.ModeSticky | 0o777, uid, false},
+		{"another user's 0755", 0o755, uid + 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setVar(t, &trustedOwnerUID, tc.owner)
+			d := filepath.Join(t.TempDir(), "d")
+			if err := os.Mkdir(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(d, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			fd, err := syscall.Open(d, syscall.O_RDONLY|syscall.O_DIRECTORY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer syscall.Close(fd)
+			if tc.name == "sticky world-writable" && checkDir(fd, "test", d, nil) != nil {
+				t.Fatal("the fixture is not the sticky directory checkDir allows")
+			}
+			err = rootOnlyDir(fd, "test", d)
+			if tc.ok != (err == nil) || (err != nil && !errors.Is(err, ErrUnsafeParent)) {
+				t.Fatalf("rootOnlyDir = %v, want ok %v", err, tc.ok)
+			}
+		})
 	}
 }
 
 // Anything on the way to the trust directory that is not only root's refuses the write, which leaves nothing: a
-// directory of another user's, one a group outside wheel and admin can write, and a link.
+// directory of another user's, one a group can write even if it is wheel or admin, a sticky world-writable one,
+// and a link.
 func TestWriteTrustedRefusesAnUnsafeAncestor(t *testing.T) {
 	uid := uint32(os.Getuid())
 	for name, setup := range map[string]func(t *testing.T, root string){
 		"another user's": func(t *testing.T, root string) {
 			setVar(t, &trustedOwnerUID, uid+1) // the test user is the agent now
 		},
-		"group-writable": func(t *testing.T, root string) {
-			setVar(t, &trustedGroupGIDs, nil)
+		"admin-group-writable": func(t *testing.T, root string) {
+			setVar(t, &trustedGroupGIDs, []uint32{0, 80, uint32(os.Getgid())})
 			if err := os.MkdirAll(filepath.Join(root, "private/var"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Chmod(filepath.Join(root, "private/var"), 0o775); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"sticky world-writable": func(t *testing.T, root string) {
+			if err := os.MkdirAll(filepath.Join(root, "private/var"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(filepath.Join(root, "private/var"), os.ModeSticky|0o777); err != nil {
 				t.Fatal(err)
 			}
 		},

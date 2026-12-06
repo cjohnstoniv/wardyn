@@ -110,9 +110,8 @@ func writePinned(anchor, rel string, perm os.FileMode, fill func(*os.File) error
 }
 
 // trustDir opens dir, absolute and clean, below anchor for a root write the agent account can neither redirect
-// nor change, and returns its fd: anchor and every directory below it down to dir must be one only root can change
-// (checkDir), and none may be a link. A missing component is made 0755 on its parent's descriptor, which has just
-// passed that check, and dir itself is left 0755.
+// nor change, and returns its fd: anchor and every directory below it down to dir must be rootOnlyDir, and none may
+// be a link. A missing component is made 0755 on its parent's descriptor, which has just passed that check.
 func trustDir(anchor, dir string) (int, error) {
 	const what = "the trust directory"
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
@@ -123,7 +122,7 @@ func trustDir(anchor, dir string) (int, error) {
 	if err != nil {
 		return -1, fmt.Errorf("%q: %w", anchor, err)
 	}
-	if err := checkDir(fd, what, "/", nil); err != nil {
+	if err := rootOnlyDir(fd, what, "/"); err != nil {
 		_ = unix.Close(fd)
 		return -1, err
 	}
@@ -150,9 +149,11 @@ func trustDir(anchor, dir string) (int, error) {
 			return -1, fmt.Errorf("%q: %s: %w", what, at, err)
 		}
 		fd = next
-		err = checkDir(fd, what, at, nil)
-		if err == nil && (made || at == dir) {
-			err = unix.Fchmod(fd, 0o755) // the umask narrows Mkdirat's mode; an admin group's write is taken off dir
+		if made {
+			err = unix.Fchmod(fd, 0o755) // the umask narrows Mkdirat's mode; only root can be at this name
+		}
+		if err == nil {
+			err = rootOnlyDir(fd, what, at)
 		}
 		if err != nil {
 			_ = unix.Close(fd)
@@ -160,6 +161,23 @@ func trustDir(anchor, dir string) (int, error) {
 		}
 	}
 	return fd, nil
+}
+
+// rootOnlyDir refuses the directory fd unless it is root's (trustedOwnerUID in tests) and writable by neither its
+// group nor others, sticky bit or not: stricter than checkDir, which trusts wheel's and admin's write and a sticky
+// world-writable directory, since the trust directory's files decide which TLS servers every run trusts.
+func rootOnlyDir(fd int, what, at string) error {
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return fmt.Errorf("%q: %s: %w", what, at, err)
+	}
+	switch {
+	case st.Uid != 0 && st.Uid != trustedOwnerUID:
+		return fmt.Errorf("%q: %q is uid %d's: %w", what, at, st.Uid, ErrUnsafeParent)
+	case st.Mode&(unix.S_IWGRP|unix.S_IWOTH) != 0:
+		return fmt.Errorf("%q: %q is writable by others than its owner (mode %o): %w", what, at, st.Mode&0o7777, ErrUnsafeParent)
+	}
+	return nil
 }
 
 // writeTrusted writes name in dir below anchor, root's with mode perm, as replaceFile does, through trustDir's
