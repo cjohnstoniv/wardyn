@@ -30,6 +30,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"time"
 )
 
 // agentHTTP2Config is the guest agent's HTTP/2 receive windows. An exec's input is its request body, which the
@@ -39,6 +40,14 @@ func agentHTTP2Config() *http.HTTP2Config {
 	const streams, perStream = 250, 256 << 10
 	return &http.HTTP2Config{MaxConcurrentStreams: streams, MaxReceiveBufferPerStream: perStream,
 		MaxReceiveBufferPerConnection: streams * perStream}
+}
+
+// newAgentServer is the guest agent's HTTP server for h: cleartext HTTP/2 with agentHTTP2Config's windows. ServePort
+// and the test rigs build theirs here, so a test of the windows runs the server the port serves.
+func newAgentServer(h http.Handler) *http.Server {
+	var protocols http.Protocols
+	protocols.SetUnencryptedHTTP2(true)
+	return &http.Server{Handler: h, Protocols: &protocols, HTTP2: agentHTTP2Config(), ReadHeaderTimeout: time.Minute}
 }
 
 // PortName is the virtio-serial port the agent serves; in the guest it is /dev/virtio-ports/PortName.
