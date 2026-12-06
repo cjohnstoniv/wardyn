@@ -141,7 +141,7 @@ func TestSubstituteArtifactEgress_ConflictingRowIsInert(t *testing.T) {
 
 // Under allow_all_egress the refused row's ecosystem is denied unless an earlier row gives it a mirror.
 func TestAppendNetworkRedirectDenials_ConflictingRow(t *testing.T) {
-	got := appendNetworkRedirectDenials(nil, conflictPair())
+	got := appendNetworkRedirectDenials(nil, conflictPair(), nil)
 	if !slices.Contains(got, "pypi.org") || !slices.Contains(got, "files.pythonhosted.org") || slices.Contains(got, "registry.npmjs.org") {
 		t.Errorf("denials = %v, want pip's public hosts and not npm's", got)
 	}
@@ -149,7 +149,7 @@ func TestAppendNetworkRedirectDenials_ConflictingRow(t *testing.T) {
 		{From: "https://pypi.org/simple/", To: "https://art.corp/api/pypi/simple", TokenSecretRef: "tok-a", Ecosystem: "pip"},
 		{From: "https://files.pythonhosted.org", To: "https://art.corp/api/pypi/files", TokenSecretRef: "tok-b", Ecosystem: "pip"},
 	}}
-	if got := appendNetworkRedirectDenials(nil, same); got != nil {
+	if got := appendNetworkRedirectDenials(nil, same, nil); got != nil {
 		t.Errorf("denials = %v, want none: the earlier pip row's mirror stands", got)
 	}
 }
@@ -209,29 +209,41 @@ func TestArtifactGoSumDBOff_OnlyEligibleRowsDecide(t *testing.T) {
 	sum := func(off bool, tok string) types.EgressRedirect {
 		return types.EgressRedirect{From: "https://sum.golang.org", To: "https://art.corp/api/go/sumdb", TokenSecretRef: tok, Ecosystem: "go", GoChecksumDBOff: off}
 	}
+	// off is the raw setting of the last used go row; emitted is what is written: a run with no go mirror (the
+	// index row refused, the companion kept) writes no GOSUMDB at all, whatever the raw setting.
 	for name, tc := range map[string]struct {
 		rows    []types.EgressRedirect
 		off     bool
-		reports int // goChecksumDBOffHosts
+		emitted string // "on", "off" or "none"
+		reports int    // goChecksumDBOffHosts
 	}{
-		"earlier keeps the check, refused later row says off": {[]types.EgressRedirect{mod(false, "tok-a"), sum(true, "tok-b")}, false, 0},
-		"earlier says off, refused later row says on":         {[]types.EgressRedirect{mod(true, "tok-a"), sum(false, "tok-b")}, true, 1},
-		"reversed: earlier keeps the check":                   {[]types.EgressRedirect{sum(false, "tok-a"), mod(true, "tok-b")}, false, 0},
-		"reversed: earlier says off":                          {[]types.EgressRedirect{sum(true, "tok-a"), mod(false, "tok-b")}, true, 1},
-		"same credential: the last row decides, as before":    {[]types.EgressRedirect{mod(true, "tok-a"), sum(false, "tok-a")}, false, 1},
+		"earlier keeps the check, refused later row says off": {[]types.EgressRedirect{mod(false, "tok-a"), sum(true, "tok-b")}, false, "on", 0},
+		"earlier says off, refused later row says on":         {[]types.EgressRedirect{mod(true, "tok-a"), sum(false, "tok-b")}, true, "off", 1},
+		"reversed: the index is refused, no go mirror":        {[]types.EgressRedirect{sum(false, "tok-a"), mod(true, "tok-b")}, false, "none", 0},
+		"reversed, companion says off: still no go mirror":    {[]types.EgressRedirect{sum(true, "tok-a"), mod(false, "tok-b")}, true, "none", 1},
+		"same credential: the last row decides, as before":    {[]types.EgressRedirect{mod(true, "tok-a"), sum(false, "tok-a")}, false, "on", 1},
 	} {
 		sc := types.SiteConfig{EgressRedirects: tc.rows}
 		if got := artifactGoSumDBOff(sc); got != tc.off {
 			t.Errorf("%s: artifactGoSumDBOff = %v, want %v", name, got, tc.off)
 		}
+		emitted := func(env map[string]string) string {
+			switch v := env["GOSUMDB"]; {
+			case v == "":
+				return "none"
+			case v == "off":
+				return "off"
+			}
+			return "on"
+		}
 		_, env := hostrules.EmitArtifactConfig(artifactBaseURLs(sc), artifactGoSumDBOff(sc), "")
-		if (env["GOSUMDB"] == "off") != tc.off {
-			t.Errorf("%s: env-as-code GOSUMDB = %q, want off=%v", name, env["GOSUMDB"], tc.off)
+		if got := emitted(env); got != tc.emitted {
+			t.Errorf("%s: env-as-code GOSUMDB = %q (%s), want %s", name, env["GOSUMDB"], got, tc.emitted)
 		}
 		s, _ := conflictServer("tok-a", "tok-b")
 		plan := s.planArtifactRedirect(context.Background(), types.AgentRun{ID: uuid.New()}, sc, []string{"proxy.golang.org", "sum.golang.org"}, nil, "")
-		if (plan.env["GOSUMDB"] == "off") != tc.off {
-			t.Errorf("%s: dispatch GOSUMDB = %q, want off=%v", name, plan.env["GOSUMDB"], tc.off)
+		if got := emitted(plan.env); got != tc.emitted {
+			t.Errorf("%s: dispatch GOSUMDB = %q (%s), want %s", name, plan.env["GOSUMDB"], got, tc.emitted)
 		}
 		if got := len(goChecksumDBOffHosts(sc.EgressRedirects)); got != tc.reports {
 			t.Errorf("%s: goChecksumDBOffHosts lists %d, want %d", name, got, tc.reports)
@@ -350,5 +362,56 @@ func TestSetupReportsTheEffectiveGoSumDBState(t *testing.T) {
 		if got := len(goChecksumDBOffHosts(sc.EgressRedirects)); got != tc.configured {
 			t.Errorf("%s: configured off rows = %d, want %d", name, got, tc.configured)
 		}
+	}
+}
+
+// Inverse flags, with the setting depending on the run: the first go row opts out, the last leaves the check on
+// but is refused for its port on a run that reaches the Go registries. Dispatch turns the check off for such a
+// run, so setup says so, naming the redirect that sets the flag, which is not the mirror's.
+func TestSetupWarnsWhenOnlyARunsVerdictsTurnTheCheckOff(t *testing.T) {
+	first := types.EgressRedirect{From: "https://proxy.golang.org", To: "https://art.corp/api/go/go-remote", TokenSecretRef: "tok-a", Ecosystem: "go", GoChecksumDBOff: true}
+	last := types.EgressRedirect{From: "https://sum.golang.org", To: "https://art.corp:8443/api/go/sumdb", TokenSecretRef: "tok-a", Ecosystem: "go"}
+	sc := types.SiteConfig{EgressRedirects: []types.EgressRedirect{first, last}}
+	if artifactGoSumDBOff(sc) {
+		t.Fatal("site-level GOSUMDB is off, want on: the last row, which leaves the check on, decides")
+	}
+	s, _ := conflictServer("tok-a")
+	plan := s.planArtifactRedirect(context.Background(), types.AgentRun{ID: uuid.New()}, sc, []string{"proxy.golang.org", "sum.golang.org"}, nil, "")
+	if plan.env["GOSUMDB"] != "off" {
+		t.Fatalf("dispatch GOSUMDB = %q, want off: the last row is refused on this run", plan.env["GOSUMDB"])
+	}
+	chk := artifactRepoCheck(sc)
+	if chk.Status != "warn" || !strings.Contains(chk.Detail, "set by the go redirect from https://proxy.golang.org") ||
+		!strings.Contains(chk.Detail, "on a run that reaches only the Go registries") || !strings.Contains(chk.Detail, first.To) ||
+		!strings.Contains(chk.Fix, "https://proxy.golang.org") {
+		t.Errorf("setup = %+v, want a warning that names the redirect setting the flag and the kind of run", chk)
+	}
+}
+
+// The denial of a refused row's public hosts and the run's tool mirror are one decision: the site has an index
+// mirror, but this run refuses it for a second port, so a conflicting companion's public hosts are denied too.
+func TestAppendNetworkRedirectDenials_UsesTheRunsMirror(t *testing.T) {
+	npm := types.EgressRedirect{From: "https://registry.npmjs.org/", To: "https://art.corp/api/npm/", TokenSecretRef: "tok-a", Ecosystem: "npm"}
+	index := types.EgressRedirect{From: "https://pypi.org/simple/", To: "https://art.corp:8443/api/pypi/simple", TokenSecretRef: "tok-a", Ecosystem: "pip"}
+	files := types.EgressRedirect{From: "https://files.pythonhosted.org", To: "https://art.corp:8443/api/pypi/files", TokenSecretRef: "tok-b", Ecosystem: "pip"}
+	sc := types.SiteConfig{EgressRedirects: []types.EgressRedirect{npm, index, files}}
+	run := []string{"registry.npmjs.org", "pypi.org", "files.pythonhosted.org"}
+	if got := artifactBaseURLs(sc)["pip"]; got != index.To {
+		t.Fatalf("site-level pip mirror = %q, want %q", got, index.To)
+	}
+	// Site-only: the index is a mirror, so the conflicting companion adds no denial.
+	if got := appendNetworkRedirectDenials(nil, sc, nil); got != nil {
+		t.Errorf("without a run the denials = %v, want none", got)
+	}
+	// This run: the index is refused for its port (npm holds 443), so there is no pip mirror and pip's public
+	// hosts are denied, which an allow-all policy needs since subtracting them from the allowlist revokes nothing.
+	got := appendNetworkRedirectDenials(nil, sc, run)
+	if !slices.Contains(got, "pypi.org") || !slices.Contains(got, "files.pythonhosted.org") || slices.Contains(got, "registry.npmjs.org") {
+		t.Errorf("the run's denials = %v, want pip's public hosts and not npm's", got)
+	}
+	s, _ := conflictServer("tok-a", "tok-b")
+	plan := s.planArtifactRedirect(context.Background(), types.AgentRun{ID: uuid.New()}, sc, run, nil, "")
+	if strings.Contains(plan.configB64, ".config/pip/pip.conf") {
+		t.Errorf("the run writes a pip config although the denial says it has no pip mirror: %q", plan.configB64)
 	}
 }

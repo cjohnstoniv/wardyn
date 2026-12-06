@@ -896,11 +896,18 @@ func artifactRepoCheck(sc types.SiteConfig) SetupCheck {
 			Fix:    "Save each such redirect again with a URL that has no userinfo, query string or fragment; a registry token goes in token_secret_ref or token_integration_ref.",
 		}
 	}
-	if off := effectiveGoChecksumDBOffHosts(sc); len(off) > 0 {
+	if off := effectiveGoSumDBOffSettings(sc); len(off) > 0 {
+		var what, froms []string
+		for _, o := range off {
+			what = append(what, "for "+o.Mirror+" ("+strings.Join(o.Scopes, " and ")+"), set by the go redirect from "+o.From)
+			if !slices.Contains(froms, o.From) {
+				froms = append(froms, o.From)
+			}
+		}
 		return SetupCheck{
 			ID: "artifact_repo", Label: "Egress redirection", Status: "warn",
-			Detail: detail + " Go checksum-database verification is OFF for " + strings.Join(off, ", ") + " (go_checksum_db_off): modules that mirror serves are not checked against sum.golang.org.",
-			Fix:    "Make the mirror proxy /sumdb/sum.golang.org and clear go_checksum_db_off on that redirect.",
+			Detail: detail + " Go checksum-database verification is OFF (go_checksum_db_off) " + strings.Join(what, "; ") + ": modules that mirror serves are not checked against sum.golang.org.",
+			Fix:    "Clear go_checksum_db_off on the go redirect from " + strings.Join(froms, " and from ") + ", or make the mirror proxy /sumdb/sum.golang.org.",
 		}
 	}
 	return SetupCheck{ID: "artifact_repo", Label: "Egress redirection", Status: "info", Detail: detail}

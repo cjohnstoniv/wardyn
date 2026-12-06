@@ -217,24 +217,26 @@ func substituteArtifactEgress(domains []string, sc types.SiteConfig) []string {
 // To host was added. A valid ecosystem row stays subtraction-only (a public CDN may still
 // be a legitimate fallback). An INERT ecosystem row (unsafeRedirectReason) has no mirror to
 // fall back to, so its ecosystem's public registry hosts are denied as well, on every run; so is a row refused for
-// a conflicting credential (conflictingCredentialRedirects) when no earlier row gives its ecosystem a mirror.
-// Deduped against the existing deny-list; a no-op when neither is configured.
-func appendNetworkRedirectDenials(denied []string, sc types.SiteConfig) []string {
+// a conflicting credential or a second port (decideRedirects) when no row gives its ecosystem a mirror. That mirror
+// is the run's own: preDomains is the run's pre-substitution egress, which decides the second-port refusals, so
+// the denial and the tool config of the run read the same mirror. Deduped against the existing deny-list; a no-op
+// when neither is configured.
+func appendNetworkRedirectDenials(denied []string, sc types.SiteConfig, preDomains []string) []string {
 	have := map[string]bool{}
 	for _, d := range denied {
 		have[strings.ToLower(strings.TrimSpace(d))] = true
 	}
 	var add []string
-	decisions := decideRedirects(sc, nil)
-	var mirrors map[string]types.EgressRedirect // read when a conflicting row asks
+	decisions := decideRedirects(sc, artifactRunHostSet(preDomains))
+	var mirrors map[string]types.EgressRedirect // read when a refused row asks
 	for i, r := range sc.EgressRedirects {
 		if r.Ecosystem != "" {
 			switch decisions[i].verdict {
 			case redirectUsed:
 				continue
-			case redirectConflict:
+			case redirectConflict, redirectSecondPort:
 				if mirrors == nil {
-					mirrors = ecosystemMirrorRows(sc)
+					mirrors = mirrorRowsFor(sc, decisions)
 				}
 				if _, has := mirrors[r.Ecosystem]; has {
 					continue // an earlier row's mirror stands for this ecosystem

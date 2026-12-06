@@ -251,14 +251,9 @@ func decideRedirects(sc types.SiteConfig, have map[string]bool) []redirectDecisi
 	return out
 }
 
-// ecosystemMirrorRows picks the one row per ecosystem whose To becomes that
-// ecosystem's tool config, from the stored rows alone (the site-level selection;
-// see mirrorRowsFor for a run's).
-func ecosystemMirrorRows(sc types.SiteConfig) map[string]types.EgressRedirect {
-	return mirrorRowsFor(sc, decideRedirects(sc, nil))
-}
-
-// mirrorRowsFor is that pick under decisions. The console suggests several hosts per ecosystem
+// mirrorRowsFor picks the one row per ecosystem whose To becomes that
+// ecosystem's tool config, under decisions, the verdicts decideRedirects gave sc's rows.
+// The console suggests several hosts per ecosystem
 // (pypi.org and files.pythonhosted.org, proxy.golang.org and sum.golang.org,
 // crates.io, static.crates.io and index.crates.io), each stamped with the same
 // ecosystem; only a row for the host with the index role (hostrules.RoleOfRegistryHost)
@@ -310,7 +305,7 @@ func mirrorRowsFor(sc types.SiteConfig, decisions []redirectDecision) map[string
 // credential, to that earlier redirect's index. One injection serves a host, so the later feed would be sent the
 // earlier feed's identity, or none: it is refused, and the earlier one keeps working as it did. Rows with the
 // same secret and integration are compatible and are not listed. It reads the stored rows alone, and it is the one
-// answer every reader takes: the tool config (ecosystemMirrorRows), the injection and its audit row
+// answer every reader takes: the tool config (mirrorRowsFor), the injection and its audit row
 // (planArtifactRedirect), the run's egress (substituteArtifactEgress, appendNetworkRedirectDenials) and the
 // placement intents (localRedirectIntents). A refused row is read as an inert one there: it adds no entry and
 // gets no token and no config of its own.
@@ -374,14 +369,56 @@ func artifactGoSumDBOffFor(sc types.SiteConfig, decisions []redirectDecision) bo
 	return off
 }
 
-// effectiveGoChecksumDBOffHosts names the go mirror whose modules are not checked against the checksum database
-// in what is emitted: the mirror, once, when GOSUMDB=off is written for it (artifactGoSumDBOff with a go mirror
-// to write it for), else nil. It is the posture the setup report states.
-func effectiveGoChecksumDBOffHosts(sc types.SiteConfig) []string {
-	if r, ok := ecosystemMirrorRows(sc)["go"]; ok && artifactGoSumDBOff(sc) {
-		return []string{r.To}
+// goSumDBOffSetting is one go redirect that, in effect, turns checksum-database verification off: the redirect
+// that sets the flag (its from), the go mirror whose modules go unchecked (its to), and which kinds of run it holds for.
+type goSumDBOffSetting struct {
+	From, Mirror string
+	Scopes       []string // the kinds of run it holds for, as phrases
+}
+
+// effectiveGoSumDBOffSettings is the posture the setup report states, which depends on the run: what dispatch
+// writes (artifactGoSumDBOffFor) follows the run's own verdicts, and a second port of a host an earlier row
+// fronts is refused only for a run that reaches both. So it is read for three kinds of run: the site-level answer
+// (no run), a run that reaches only the Go registries, and a run that reaches every redirected registry. Each
+// setting names the redirect that sets the flag, which need not be the mirror's row. Empty when GOSUMDB=off is
+// written for no kind of run; a run with no go mirror writes no GOSUMDB at all.
+func effectiveGoSumDBOffSettings(sc types.SiteConfig) []goSumDBOffSetting {
+	var all []string
+	for _, r := range sc.EgressRedirects {
+		all = append(all, redirectPublicHosts(r)...)
 	}
-	return nil
+	scenarios := []struct {
+		have  map[string]bool
+		scope string
+	}{
+		{nil, "in the workspace export, which has no run"},
+		{artifactRunHostSet(hostrules.PublicRegistryHosts("go")), "on a run that reaches only the Go registries"},
+		{artifactRunHostSet(all), "on a run that reaches every redirected registry"},
+	}
+	var out []goSumDBOffSetting
+	for _, sn := range scenarios {
+		decisions := decideRedirects(sc, sn.have)
+		mirror, ok := mirrorRowsFor(sc, decisions)["go"]
+		if !ok {
+			continue
+		}
+		setter := -1
+		for i, r := range sc.EgressRedirects {
+			if r.Ecosystem == "go" && decisions[i].verdict == redirectUsed {
+				setter = i
+			}
+		}
+		if setter < 0 || !sc.EgressRedirects[setter].GoChecksumDBOff {
+			continue
+		}
+		from := sc.EgressRedirects[setter].From
+		if j := slices.IndexFunc(out, func(o goSumDBOffSetting) bool { return o.From == from && o.Mirror == mirror.To }); j >= 0 {
+			out[j].Scopes = append(out[j].Scopes, sn.scope)
+		} else {
+			out = append(out, goSumDBOffSetting{From: from, Mirror: mirror.To, Scopes: []string{sn.scope}})
+		}
+	}
+	return out
 }
 
 // planArtifactRedirect builds the dispatch-time egress-redirect plan for a run

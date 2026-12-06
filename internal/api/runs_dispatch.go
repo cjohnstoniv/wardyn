@@ -904,7 +904,7 @@ func (s *Server) planArtifactRedirection(ctx context.Context, run types.AgentRun
 	// Deny each network-only redirect's From host so an allow_all_egress run
 	// cannot keep reaching the public host the operator redirected away
 	// (GAP-EGRESS-4); deny beats allow-all in the proxy's evaluator.
-	policy.DeniedDomains = appendNetworkRedirectDenials(policy.DeniedDomains, siteCfg)
+	policy.DeniedDomains = appendNetworkRedirectDenials(policy.DeniedDomains, siteCfg, preDomains)
 	planCfg, planDomains := redirectPlanScope(siteCfg, preDomains, probe)
 	artifactPlan = s.planArtifactRedirect(ctx, run, planCfg, planDomains, resolvedLaneHosts(adoRun, adoInject), proxyURL)
 	for k, v := range artifactPlan.env {
