@@ -18,7 +18,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A queued run's quota check refuses a need above a quota whose hard limit is zero, as it does one above a hard limit above zero, instead of leaving the run to wait for ever.
 - A run that ends with exit code 99 while its policy record cannot be read shows the same failure reason after a reconcile as after a normal end: the generic "exit code 99" line is shown by neither.
 - A failed or timed-out probe of the agent after it exits is tried once more, so the run keeps the driver's reason for the exit.
-- A record session whose create answered an error after storing its run now ends that run and frees its slot.
+- A record session whose create answered an error after storing its run now fails that run through the shared settle step, which reads the row back and fails it on a context the request's cancellation does not reach, so the run cannot keep its slot after a cancelled request.
 - A model-limited run keeps its gateway's interception entry when the gateway's grant is withheld, at dispatch and again at revive, so a direct call to the gateway is checked against the model list instead of refused as an opaque tunnel.
 - A Linux VM run's guest sensor is decided from the dispatch's one retried site configuration read, so a transient read failure no longer leaves it off.
 - A revived task run that gains review paths from a restriction is marked unattended, so the proxy refuses a push that would need review rather than holding it for an approval nobody is there to give.
