@@ -11,6 +11,15 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- A run refused for `kernel.enforce: on` now names the Kubernetes substrate, not an executor, in its failure sentence.
+- The sandbox placement (`WARDYN_K8S_SANDBOX_PLACEMENT`) refuses a `podLabels` entry `wardyn.kernel-enforce`, which only a pod built under `kernel.enforce` may carry.
+- A user namespace probe that times out while the node's runtime cannot start the pod now reports the kubelet's `FailedCreatePodSandBox` message as its reason, not only that it gave no verdict.
+- With `kernel.enforce` and user namespaces both on, the user namespace probe runs on the architecture `kernel.enforce` pins the pod to, so it no longer qualifies a node the pod cannot be placed on.
+- `wardyn-tetragon-ingest`, gVisor monitoring: a coverage row the sink's full buffer refused is written again instead of being marked written, a point it refused counts toward the run's `unattributed_total`, and a stream that restarts inside the grace is no longer followed by the old stream's `lost` row.
+- The Compose `wardyn-tetragon-ingest` service passes `WARDYN_GVISOR_MONITOR_SOCKET` and `WARDYN_GVISOR_RUNSC_ROOT` through, and carries a commented mount for the socket directory.
+
 ## [0.11.0-rc.13] — 2026-12-04
 
 ### Added
