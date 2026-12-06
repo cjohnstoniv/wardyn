@@ -5,6 +5,7 @@ package imageadmit_test
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -124,5 +125,58 @@ func TestAdmitConcurrentChecksDoNotShareAFlightAcrossRepositories(t *testing.T) 
 	}
 	if !unsignedV.Admitted() && unsignedV.Reason != imageadmit.SignatureMissing {
 		t.Fatalf("unsigned repository = %+v", unsignedV)
+	}
+}
+
+// An admission verified for the digest and policy answers before a refusal kept for the repository asked about.
+func TestAdmitAdmissionBeatsAKeptRefusalForTheSameDigest(t *testing.T) {
+	s, _, a := twoRepos(t)
+	p := compile(t, s, corpCI())
+	v, _ := admit(t, a, p, unsignedRepo)
+	wantReason(t, v, imageadmit.SignatureMissing)
+	if v, _ := admit(t, a, p, signedRepo); !v.Admitted() {
+		t.Fatalf("signed = %+v", v)
+	}
+	v, _ = admit(t, a, p, unsignedRepo)
+	if !v.Admitted() || !v.Cached {
+		t.Fatalf("the refused repository after an admission = %+v, want the cached admission", v)
+	}
+}
+
+// incompleteRegistry lists what the fake holds and says the listing was not read to its end.
+type incompleteRegistry struct{ *fakeRegistry }
+
+func (r incompleteRegistry) Referrers(ctx context.Context, ref imageadmit.Ref, subject, at string) ([]imageadmit.Descriptor, error) {
+	ds, err := r.fakeRegistry.Referrers(ctx, ref, subject, at)
+	if err != nil {
+		return nil, err
+	}
+	return ds, fmt.Errorf("%w: page 2", imageadmit.ErrIncomplete)
+}
+
+// The referrers read before a page failed still verify, so a signature on page 1 with a bad page 2 admits.
+func TestAdmitIncompleteListingStillAdmitsWhatVerifies(t *testing.T) {
+	s, f, _, c := signedImage(t)
+	a := imageadmit.NewAdmitter(incompleteRegistry{f}, imageadmit.AdmitterOptions{Now: c.Now})
+	v, err := admit(t, a, compile(t, s, corpCI()), ref)
+	if err != nil || !v.Admitted() {
+		t.Fatalf("verdict = %+v, %v; want an admission", v, err)
+	}
+}
+
+// A refusal read from a listing that was not read to its end is not kept as confirmed absence.
+func TestAdmitIncompleteListingRefusalIsNotKept(t *testing.T) {
+	s := releasesigtest.New(t)
+	f := newFake()
+	f.image("1.4", digest) // no signature among what was read
+	c := &clock{now: time.Unix(1_800_000_000, 0)}
+	a := imageadmit.NewAdmitter(incompleteRegistry{f}, imageadmit.AdmitterOptions{Now: c.Now})
+	p := compile(t, s, corpCI())
+	v, _ := admit(t, a, p, ref)
+	wantReason(t, v, imageadmit.SignatureMissing)
+	reads := f.n("Referrers")
+	v, _ = admit(t, a, p, ref)
+	if v.Cached || f.n("Referrers") == reads {
+		t.Fatalf("the second check = %+v after %d more referrer reads, want a fresh read, not a cached refusal", v, f.n("Referrers")-reads)
 	}
 }

@@ -118,7 +118,7 @@ func (a *Admitter) check(ctx context.Context, req Requirements, ref Ref, key cac
 		}
 	}
 	repo := Ref{Registry: ref.Registry, Repo: ref.Repo}
-	bundles, err := a.bundles(ctx, repo, key.digest)
+	bundles, incomplete, err := a.bundles(ctx, repo, key.digest)
 	if err != nil {
 		return unavailable(ref, key.digest, err), err
 	}
@@ -127,6 +127,11 @@ func (a *Admitter) check(ctx context.Context, req Requirements, ref Ref, key cac
 		return unavailable(ref, key.digest, err), err
 	}
 	v := CheckCandidates(req, key.digest, Candidates{Bundles: bundles, Legacy: legacy})
+	if incomplete && v.Reason != "" {
+		// A referrers listing that was not read to its end proves no absence: this refusal is answered now and
+		// is not kept, so the next check reads again.
+		return v, nil
+	}
 	a.cache.put(key, v, a.now())
 	return v, nil
 }
@@ -134,23 +139,25 @@ func (a *Admitter) check(ctx context.Context, req Requirements, ref Ref, key cac
 // bundles reads the Sigstore bundles that refer to digest: from at most MaxReferrers referrers in all, and only
 // the first MaxCandidatesPerSigner bundles, since Check verifies no more. A referrer whose manifest or blob is
 // missing, too large or not its digest is skipped, as an unsigned one is; a registry that cannot be read fails
-// the whole check. A referrers index that does not parse lists none.
-func (a *Admitter) bundles(ctx context.Context, repo Ref, digest string) ([][]byte, error) {
+// the whole check. A referrers index that does not parse lists none. A listing that could not be read to its end
+// (ErrIncomplete) keeps the referrers it did list, and the second result says so.
+func (a *Admitter) bundles(ctx context.Context, repo Ref, digest string) (out [][]byte, incomplete bool, err error) {
 	var refs []Descriptor
 	for _, at := range bundleArtifactTypes {
 		ds, err := a.reg.Referrers(ctx, repo, digest, at)
-		if errors.Is(err, ErrMalformed) { // an index that does not parse names no bundle: unsigned, as an empty one is
+		switch {
+		case errors.Is(err, ErrIncomplete):
+			incomplete = true
+		case errors.Is(err, ErrMalformed): // an index that does not parse names no bundle: unsigned, as an empty one is
 			continue
-		}
-		if err != nil {
-			return nil, err
+		case err != nil:
+			return nil, false, err
 		}
 		refs = append(refs, ds...)
 	}
 	if len(refs) > MaxReferrers {
 		refs = refs[:MaxReferrers]
 	}
-	var out [][]byte
 	for _, d := range refs {
 		if len(out) == MaxCandidatesPerSigner {
 			break
@@ -160,10 +167,10 @@ func (a *Admitter) bundles(ctx context.Context, repo Ref, digest string) ([][]by
 		case err == nil && b != nil:
 			out = append(out, b)
 		case err != nil && registryDown(err):
-			return nil, err
+			return nil, false, err
 		}
 	}
-	return out, nil
+	return out, incomplete, nil
 }
 
 // bundle fetches the bundle a referrer manifest holds as its first bundle layer; nil when it holds none.

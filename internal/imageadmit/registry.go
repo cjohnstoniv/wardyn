@@ -55,6 +55,11 @@ var (
 	ErrDigestMismatch = errors.New("content does not match its digest")
 	// ErrMalformed means the registry answered a referrers index that does not parse: its content, not an outage.
 	ErrMalformed = errors.New("not a valid referrers index")
+	// ErrIncomplete accompanies the descriptors Referrers did read when it could not read the listing to its end:
+	// a later page did not parse or was missing, a Link led off the registry's origin, or a page, byte or
+	// descriptor limit was reached with another page named. What was read is still returned; an absence of a
+	// signature among it is not proof of one.
+	ErrIncomplete = errors.New("the referrers listing was not read to its end")
 	// ErrTooLarge means a response exceeded its bound.
 	ErrTooLarge = errors.New("response larger than its bound")
 
@@ -366,9 +371,11 @@ func parseManifest(body []byte, hdr http.Header, wantDigest string) (*Manifest, 
 
 // Referrers lists the manifests that name subject, through the referrers API and, when the registry answers
 // 404, the tag schema (sha256-<hex>). A non-empty artifactType filters, client-side as well, because the
-// fallback and some registries ignore the query. A referrers listing is followed through its same-origin Link
-// (rel="next") pages, at most MaxReferrerPages and MaxReferrerBytes in all; at most MaxReferrers descriptors are
-// returned.
+// fallback and some registries ignore the query. A referrers listing is followed through its Link (rel="next")
+// pages, resolved against the URL that answered the last page and followed only while the answer and the next page
+// stay on the origin the registry was asked at; at most MaxReferrerPages and MaxReferrerBytes in all, and at most
+// MaxReferrers descriptors are returned. When the listing cannot be read to its end (see ErrIncomplete) the
+// descriptors read so far are returned with that error.
 func (c *RegistryClient) Referrers(ctx context.Context, ref Ref, subject, artifactType string) ([]Descriptor, error) {
 	if !sha256Re.MatchString(subject) {
 		return nil, fmt.Errorf("subject %q is not a sha256 digest", subject)
@@ -377,24 +384,33 @@ func (c *RegistryClient) Referrers(ctx context.Context, ref Ref, subject, artifa
 	if artifactType != "" {
 		q = url.Values{"artifactType": {artifactType}}
 	}
-	u := c.registryURL(ref, "referrers/"+subject, q)
-	body, hdr, err := c.fetchURL(ctx, ref, u, ociIndex, MaxManifestBytes)
+	origin := c.registryURL(ref, "referrers/"+subject, q)
+	body, hdr, final, err := c.fetchURL(ctx, ref, origin, ociIndex, MaxManifestBytes)
 	if errors.Is(err, ErrNotFound) {
 		body, hdr, err = c.fetch(ctx, ref, "manifests/"+tagOf(subject), nil, ociIndex, MaxManifestBytes)
 		if errors.Is(err, ErrNotFound) {
 			return nil, nil
 		}
-		u = nil // the tag schema has no pages
+		final = nil // the tag schema has no pages
 	}
 	var out []Descriptor
 	read := int64(0)
 	for page := 1; ; page++ {
 		if err != nil {
+			if page > 1 && errors.Is(err, ErrNotFound) { // a page the registry named is missing
+				return out, fmt.Errorf("%w: page %d is missing", ErrIncomplete, page)
+			}
+			if page > 1 && errors.Is(err, ErrTooLarge) {
+				return out, fmt.Errorf("%w: page %d is over the byte bound", ErrIncomplete, page)
+			}
 			return nil, err
 		}
 		read += int64(len(body))
 		m, perr := parseManifest(body, hdr, "")
 		if perr != nil {
+			if page > 1 { // the descriptors of the pages before it still count
+				return out, fmt.Errorf("%w: page %d: %w", ErrIncomplete, page, ErrMalformed)
+			}
 			return nil, fmt.Errorf("%w: %w", ErrMalformed, perr)
 		}
 		for _, d := range m.Manifests {
@@ -402,49 +418,127 @@ func (c *RegistryClient) Referrers(ctx context.Context, ref Ref, subject, artifa
 				out = append(out, d)
 			}
 		}
-		next := nextPage(u, hdr)
-		if next == nil || len(out) >= MaxReferrers || page >= MaxReferrerPages || read >= MaxReferrerBytes {
+		next, named := nextPage(origin, final, hdr)
+		switch {
+		case !named:
 			return out, nil
+		case next == nil:
+			return out, fmt.Errorf("%w: the next page is not on the registry's origin", ErrIncomplete)
+		case len(out) >= MaxReferrers || page >= MaxReferrerPages || read >= MaxReferrerBytes:
+			return out, fmt.Errorf("%w: a limit was reached with another page named", ErrIncomplete)
 		}
-		body, hdr, err = c.fetchURL(ctx, ref, next, ociIndex, min(MaxManifestBytes, MaxReferrerBytes-read))
-		if errors.Is(err, ErrNotFound) { // a listing that ends in a missing page ends there
-			return out, nil
-		}
-		u = next
+		body, hdr, final, err = c.fetchURL(ctx, ref, next, ociIndex, min(MaxManifestBytes, MaxReferrerBytes-read))
 	}
 }
 
-// nextPage is the page the response's Link header (rel="next") names, resolved against the page it answered; nil
-// for none, for a header that does not parse and for another origin. A registry's pagination is followed only
-// within the origin the first request went to: the registry's credential is not another origin's, and a link must
-// not steer the check to a host the registry did not choose.
-func nextPage(base *url.URL, hdr http.Header) *url.URL {
-	if base == nil {
-		return nil
+// nextPage is the page the response's Link header names as rel="next", and whether it names one. The link is
+// resolved against final, the URL that answered (after any redirect), and is returned only while both final and the
+// page stay on the origin of first, the URL the registry was asked at: the registry's credential is not another
+// origin's, and a link must not steer the check to a host the registry did not choose. A link that does not parse,
+// or leads off that origin, is named and nil.
+func nextPage(first, final *url.URL, hdr http.Header) (*url.URL, bool) {
+	if first == nil || final == nil {
+		return nil, false
 	}
 	for _, h := range hdr.Values("Link") {
-		for _, m := range linkRe.FindAllStringSubmatch(h, -1) {
-			if !relNextRe.MatchString(m[2]) {
-				continue
-			}
-			t, err := url.Parse(strings.TrimSpace(m[1]))
-			if err != nil {
-				return nil
-			}
-			t = base.ResolveReference(t)
-			if originOf(t) != originOf(base) {
-				return nil
-			}
-			return t
+		target, ok := linkNext(h)
+		if !ok {
+			continue
 		}
+		if originOf(final) != originOf(first) {
+			return nil, true
+		}
+		t, err := url.Parse(strings.TrimSpace(target))
+		if err != nil {
+			return nil, true
+		}
+		if t = final.ResolveReference(t); originOf(t) != originOf(first) {
+			return nil, true
+		}
+		return t, true
 	}
-	return nil
+	return nil, false
 }
 
-var (
-	linkRe    = regexp.MustCompile(`<([^>]*)>((?:\s*;\s*[^;,]*)*)`)
-	relNextRe = regexp.MustCompile(`(?i);\s*rel\s*=\s*"?(?:[^",;]*\s)?next(?:\s[^",;]*)?"?\s*(?:;|$)`)
-)
+// linkNext is the target of the first link-value of an RFC 8288 Link header whose rel names "next". The parameters'
+// quoted strings may hold commas, semicolons and escaped quotes, which do not end a link-value or a parameter. A
+// header that does not parse ends at the point it fails.
+func linkNext(h string) (string, bool) {
+	isSpace := func(c byte) bool { return c == ' ' || c == '\t' }
+	i := 0
+	skip := func() {
+		for i < len(h) && isSpace(h[i]) {
+			i++
+		}
+	}
+	for {
+		for i < len(h) && (isSpace(h[i]) || h[i] == ',') {
+			i++
+		}
+		if i >= len(h) || h[i] != '<' {
+			return "", false
+		}
+		end := strings.IndexByte(h[i:], '>')
+		if end < 0 {
+			return "", false
+		}
+		target := h[i+1 : i+end]
+		i += end + 1
+		next, relSeen := false, false
+		for {
+			skip()
+			if i >= len(h) || h[i] == ',' {
+				break
+			}
+			if h[i] != ';' {
+				return "", false
+			}
+			i++
+			skip()
+			start := i
+			for i < len(h) && !strings.ContainsRune("=;, \t", rune(h[i])) {
+				i++
+			}
+			name := strings.ToLower(h[start:i])
+			skip()
+			var val strings.Builder
+			if i < len(h) && h[i] == '=' {
+				i++
+				skip()
+				if i < len(h) && h[i] == '"' {
+					i++
+					for i < len(h) && h[i] != '"' {
+						if h[i] == '\\' && i+1 < len(h) {
+							i++
+						}
+						val.WriteByte(h[i])
+						i++
+					}
+					if i >= len(h) {
+						return "", false
+					}
+					i++
+				} else {
+					for i < len(h) && !strings.ContainsRune(";, \t", rune(h[i])) {
+						val.WriteByte(h[i])
+						i++
+					}
+				}
+			}
+			if name == "rel" && !relSeen {
+				relSeen = true
+				for _, f := range strings.Fields(val.String()) {
+					if strings.EqualFold(f, "next") {
+						next = true
+					}
+				}
+			}
+		}
+		if next {
+			return target, true
+		}
+	}
+}
 
 // LegacyTag fetches the cosign tag manifest sha256-<hex><suffix> for subject; suffix is ".sig" or ".att".
 // The layers carry the payloads and the signature, certificate and bundle annotations.
@@ -486,7 +580,8 @@ func sum256(b []byte) string { h := sha256.Sum256(b); return "sha256:" + hex.Enc
 
 // fetch GETs https://<registry>/v2/<repo>/<path>, answering a 401 challenge once.
 func (c *RegistryClient) fetch(ctx context.Context, ref Ref, path string, q url.Values, accept string, limit int64) ([]byte, http.Header, error) {
-	return c.fetchURL(ctx, ref, c.registryURL(ref, path, q), accept, limit)
+	body, hdr, _, err := c.fetchURL(ctx, ref, c.registryURL(ref, path, q), accept, limit)
+	return body, hdr, err
 }
 
 func (c *RegistryClient) registryURL(ref Ref, path string, q url.Values) *url.URL {
@@ -497,8 +592,8 @@ func (c *RegistryClient) registryURL(ref Ref, path string, q url.Values) *url.UR
 	return u
 }
 
-// fetchURL GETs u, answering a 401 challenge once.
-func (c *RegistryClient) fetchURL(ctx context.Context, ref Ref, u *url.URL, accept string, limit int64) ([]byte, http.Header, error) {
+// fetchURL GETs u, answering a 401 challenge once. It also returns the URL that answered, after any redirect.
+func (c *RegistryClient) fetchURL(ctx context.Context, ref Ref, u *url.URL, accept string, limit int64) ([]byte, http.Header, *url.URL, error) {
 	scope := "repository:" + ref.Repo + ":pull"
 	authz := c.cachedToken(ref.Registry, scope)
 	for attempt := 0; ; attempt++ {
@@ -508,7 +603,7 @@ func (c *RegistryClient) fetchURL(ctx context.Context, ref Ref, u *url.URL, acce
 		}
 		req, err := http.NewRequestWithContext(rctx, http.MethodGet, u.String(), nil)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if accept != "" {
 			req.Header.Set("Accept", accept)
@@ -518,7 +613,7 @@ func (c *RegistryClient) fetchURL(ctx context.Context, ref Ref, u *url.URL, acce
 		}
 		resp, err := c.hc.Do(req)
 		if err != nil {
-			return nil, nil, classify(err, ref.Registry, ref.Registry)
+			return nil, nil, nil, classify(err, ref.Registry, ref.Registry)
 		}
 		if resp.StatusCode == http.StatusUnauthorized && originOf(resp.Request.URL) != originOf(u) {
 			// A redirect led to another origin and it sent the challenge, on the first request or after the
@@ -527,21 +622,23 @@ func (c *RegistryClient) fetchURL(ctx context.Context, ref Ref, u *url.URL, acce
 			resp.Body.Close()
 			un := c.unavailable(CauseUnauthorized, resp.Request.URL.Host, ref.Registry, nil)
 			un.Withheld = true
-			return nil, nil, un
+			return nil, nil, nil, un
 		}
 		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
 			challenge := resp.Header.Values("Www-Authenticate")
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
 			resp.Body.Close()
 			if authz, err = c.authorize(ctx, ref, challenge, scope); err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			if authz != "" {
 				continue
 			}
-			return nil, nil, c.unavailable(CauseUnauthorized, ref.Registry, ref.Registry, nil)
+			return nil, nil, nil, c.unavailable(CauseUnauthorized, ref.Registry, ref.Registry, nil)
 		}
-		return c.finish(resp, ref, limit)
+		final := resp.Request.URL
+		body, hdr, err := c.finish(resp, ref, limit)
+		return body, hdr, final, err
 	}
 }
 

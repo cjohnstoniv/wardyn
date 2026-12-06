@@ -6,10 +6,12 @@ package imageadmit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
@@ -89,8 +91,8 @@ func TestReferrersRefusesCrossOriginLink(t *testing.T) {
 			defer reg.Close()
 			c := newTestClient(t, nil, testGuard(), nil, reg, other)
 			got, err := c.Referrers(context.Background(), mustRef(t, host(reg)+"/team/app"), subject, bundleType)
-			if err != nil {
-				t.Fatal(err)
+			if !errors.Is(err, ErrIncomplete) {
+				t.Fatalf("err = %v, want ErrIncomplete: the listing did not end", err)
 			}
 			if len(got) != 2 || otherHits.Load() != 0 {
 				t.Fatalf("got %d referrers and %d requests to the other origin, want the first page only and none", len(got), otherHits.Load())
@@ -111,8 +113,8 @@ func TestReferrersPageLimits(t *testing.T) {
 		defer srv.Close()
 		c := newTestClient(t, nil, testGuard(), nil, srv)
 		got, err := c.Referrers(context.Background(), mustRef(t, host(srv)+"/team/app"), subject, bundleType)
-		if err != nil || len(got) != 0 || int(hits.Load()) != MaxReferrerPages {
-			t.Fatalf("got %d referrers, %v after %d requests; want none, nil and %d requests", len(got), err, hits.Load(), MaxReferrerPages)
+		if !errors.Is(err, ErrIncomplete) || len(got) != 0 || int(hits.Load()) != MaxReferrerPages {
+			t.Fatalf("got %d referrers, %v after %d requests; want none, ErrIncomplete and %d requests", len(got), err, hits.Load(), MaxReferrerPages)
 		}
 	})
 	t.Run("full pages stop at the descriptor limit", func(t *testing.T) {
@@ -125,8 +127,8 @@ func TestReferrersPageLimits(t *testing.T) {
 		defer srv.Close()
 		c := newTestClient(t, nil, testGuard(), nil, srv)
 		got, err := c.Referrers(context.Background(), mustRef(t, host(srv)+"/team/app"), subject, bundleType)
-		if err != nil || len(got) != MaxReferrers || hits.Load() != 2 {
-			t.Fatalf("got %d referrers, %v after %d requests; want %d, nil and 2", len(got), err, hits.Load(), MaxReferrers)
+		if !errors.Is(err, ErrIncomplete) || len(got) != MaxReferrers || hits.Load() != 2 {
+			t.Fatalf("got %d referrers, %v after %d requests; want %d, ErrIncomplete and 2", len(got), err, hits.Load(), MaxReferrers)
 		}
 	})
 	t.Run("a page over the byte bound is refused", func(t *testing.T) {
@@ -140,11 +142,12 @@ func TestReferrersPageLimits(t *testing.T) {
 		}))
 		defer srv.Close()
 		c := newTestClient(t, nil, testGuard(), nil, srv)
-		if _, err := c.Referrers(context.Background(), mustRef(t, host(srv)+"/team/app"), subject, bundleType); err == nil {
-			t.Fatal("an over-bound page was accepted")
+		got, err := c.Referrers(context.Background(), mustRef(t, host(srv)+"/team/app"), subject, bundleType)
+		if !errors.Is(err, ErrIncomplete) || len(got) != 1 {
+			t.Fatalf("got %d referrers, %v; want the first page's 1 and ErrIncomplete for the over-bound page", len(got), err)
 		}
 	})
-	t.Run("a missing later page ends the listing", func(t *testing.T) {
+	t.Run("a missing later page ends the listing, incomplete", func(t *testing.T) {
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("n") != "" {
 				http.NotFound(w, r)
@@ -156,26 +159,35 @@ func TestReferrersPageLimits(t *testing.T) {
 		defer srv.Close()
 		c := newTestClient(t, nil, testGuard(), nil, srv)
 		got, err := c.Referrers(context.Background(), mustRef(t, host(srv)+"/team/app"), subject, bundleType)
-		if err != nil || len(got) != 2 {
-			t.Fatalf("got %d, %v; want the first page's 2 and nil", len(got), err)
+		if !errors.Is(err, ErrIncomplete) || len(got) != 2 {
+			t.Fatalf("got %d, %v; want the first page's 2 and ErrIncomplete", len(got), err)
 		}
 	})
 }
 
 func TestNextPageParsesLinkHeaders(t *testing.T) {
 	base, _ := url.Parse("https://reg.example:443/v2/a/b/referrers/sha256:x?artifactType=y")
-	for _, tc := range []struct{ name, link, want string }{
-		{"none", "", ""},
-		{"relative", `</v2/a/b/referrers/sha256:x?last=1>; rel="next"`, "https://reg.example:443/v2/a/b/referrers/sha256:x?last=1"},
-		{"unquoted rel", `<?last=2>; rel=next`, "https://reg.example:443/v2/a/b/referrers/sha256:x?last=2"},
-		{"other relation", `</v2/a/b?last=1>; rel="prev"`, ""},
-		{"next among several", `</p>; rel="prev", </n?z=1>; rel="next"; type="x"`, "https://reg.example:443/n?z=1"},
-		{"default port matches", `<https://reg.example/n>; rel="next"`, "https://reg.example/n"},
-		{"other host", `<https://evil.example/n>; rel="next"`, ""},
-		{"other port", `<https://reg.example:8443/n>; rel="next"`, ""},
-		{"downgrade", `<http://reg.example/n>; rel="next"`, ""},
-		{"scheme-relative other host", `<//evil.example/n>; rel="next"`, ""},
-		{"not a url", "<%zz>; rel=\"next\"", ""},
+	for _, tc := range []struct {
+		name, link, want string
+		named            bool
+	}{
+		{"none", "", "", false},
+		{"relative", `</v2/a/b/referrers/sha256:x?last=1>; rel="next"`, "https://reg.example:443/v2/a/b/referrers/sha256:x?last=1", true},
+		{"unquoted rel", `<?last=2>; rel=next`, "https://reg.example:443/v2/a/b/referrers/sha256:x?last=2", true},
+		{"other relation", `</v2/a/b?last=1>; rel="prev"`, "", false},
+		{"next among several", `</p>; rel="prev", </n?z=1>; rel="next"; type="x"`, "https://reg.example:443/n?z=1", true},
+		{"rel list", `</n?z=2>; rel="last next"`, "https://reg.example:443/n?z=2", true},
+		{"quoted comma before rel", `</n?z=3>; title="a, b"; rel="next"`, "https://reg.example:443/n?z=3", true},
+		{"quoted comma and semicolon before the next link", `</skip>; title="x, </y>; rel=next"; rel="prev", </n?z=4>; rel="next"`, "https://reg.example:443/n?z=4", true},
+		{"rel inside a quoted title is not a rel", `</skip>; title="see; rel=\"next\""`, "", false},
+		{"escaped quote", `</n?z=5>; title="a\"b, c"; rel="next"`, "https://reg.example:443/n?z=5", true},
+		{"unterminated quote", `</n?z=6>; title="a, rel="next"`, "", false},
+		{"default port matches", `<https://reg.example/n>; rel="next"`, "https://reg.example/n", true},
+		{"other host", `<https://evil.example/n>; rel="next"`, "", true},
+		{"other port", `<https://reg.example:8443/n>; rel="next"`, "", true},
+		{"downgrade", `<http://reg.example/n>; rel="next"`, "", true},
+		{"scheme-relative other host", `<//evil.example/n>; rel="next"`, "", true},
+		{"not a url", "<%zz>; rel=\"next\"", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := http.Header{}
@@ -183,12 +195,93 @@ func TestNextPageParsesLinkHeaders(t *testing.T) {
 				h.Add("Link", tc.link)
 			}
 			got := ""
-			if n := nextPage(base, h); n != nil {
+			n, named := nextPage(base, base, h)
+			if n != nil {
 				got = n.String()
 			}
-			if got != tc.want {
-				t.Errorf("nextPage = %q, want %q", got, tc.want)
+			if got != tc.want || named != tc.named {
+				t.Errorf("nextPage = %q, %v; want %q, %v", got, named, tc.want, tc.named)
 			}
 		})
+	}
+}
+
+// A relative Link is resolved against the URL that answered, after a redirect, and followed only while that
+// answer stays on the registry's origin.
+func TestReferrersLinkResolvesAgainstTheRedirectedURL(t *testing.T) {
+	subject := sum(imageBody)
+	t.Run("a same-origin canonical-path redirect, then a relative link, continues", func(t *testing.T) {
+		var paths []string
+		var mu sync.Mutex
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			paths = append(paths, r.URL.Path)
+			mu.Unlock()
+			switch r.URL.Path {
+			case "/v2/team/app/referrers/" + subject:
+				http.Redirect(w, r, "/v2/canon/team/app/referrers/"+subject, http.StatusTemporaryRedirect)
+			case "/v2/canon/team/app/referrers/" + subject:
+				w.Header().Add("Link", `<more?page=2>; rel="next"`) // relative to the canonical path
+				serveManifest(w, pageIndex(0, 2, bundleType), ociIndexType, "")
+			case "/v2/canon/team/app/referrers/more":
+				serveManifest(w, pageIndex(2, 1, bundleType), ociIndexType, "")
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+		c := newTestClient(t, nil, testGuard(), nil, srv)
+		got, err := c.Referrers(context.Background(), mustRef(t, host(srv)+"/team/app"), subject, bundleType)
+		if err != nil || len(got) != 3 {
+			mu.Lock()
+			defer mu.Unlock()
+			t.Fatalf("got %d referrers, %v after requests %v; want 3 and nil", len(got), err, paths)
+		}
+	})
+	t.Run("a final response on another origin stops, and the link is not requested", func(t *testing.T) {
+		var otherPaths []string
+		var mu sync.Mutex
+		other := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			otherPaths = append(otherPaths, r.URL.Path)
+			mu.Unlock()
+			if r.URL.Path == "/page1" {
+				w.Header().Add("Link", `</more>; rel="next"`)
+				serveManifest(w, pageIndex(0, 2, bundleType), ociIndexType, "")
+				return
+			}
+			serveManifest(w, pageIndex(2, 1, bundleType), ociIndexType, "")
+		}))
+		defer other.Close()
+		reg := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://127.0.0.1:"+port(other)+"/page1", http.StatusTemporaryRedirect)
+		}))
+		defer reg.Close()
+		c := newTestClient(t, nil, testGuard(), nil, reg, other)
+		got, err := c.Referrers(context.Background(), mustRef(t, host(reg)+"/team/app"), subject, bundleType)
+		mu.Lock()
+		defer mu.Unlock()
+		if !errors.Is(err, ErrIncomplete) || len(got) != 2 || len(otherPaths) != 1 {
+			t.Fatalf("got %d referrers, %v, other origin saw %v; want 2, ErrIncomplete and only /page1", len(got), err, otherPaths)
+		}
+	})
+}
+
+// A later page that does not parse keeps the descriptors of the pages before it.
+func TestReferrersMalformedLaterPageKeepsEarlierDescriptors(t *testing.T) {
+	subject := sum(imageBody)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("n") == "" {
+			w.Header().Add("Link", `</v2/team/app/referrers/`+subject+`?n=1>; rel="next"`)
+			serveManifest(w, pageIndex(0, 2, bundleType), ociIndexType, "")
+			return
+		}
+		serveManifest(w, []byte(`not json`), ociIndexType, "")
+	}))
+	defer srv.Close()
+	c := newTestClient(t, nil, testGuard(), nil, srv)
+	got, err := c.Referrers(context.Background(), mustRef(t, host(srv)+"/team/app"), subject, bundleType)
+	if !errors.Is(err, ErrIncomplete) || !errors.Is(err, ErrMalformed) || len(got) != 2 {
+		t.Fatalf("got %d, %v; want the first page's 2 with ErrIncomplete and ErrMalformed", len(got), err)
 	}
 }

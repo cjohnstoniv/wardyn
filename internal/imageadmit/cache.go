@@ -49,16 +49,17 @@ func newVerdictCache() *verdictCache {
 	return &verdictCache{order: list.New(), byKey: map[cacheKey]*list.Element{}}
 }
 
-// get answers with the refusal kept for k.origin or the admission kept for every origin.
+// get answers with the admission kept for every origin, else the refusal kept for k.origin: an admission that
+// was verified for this digest and policy is the applicable answer wherever a refusal was read.
 func (c *verdictCache) get(k cacheKey, now time.Time) (Verdict, bool) {
-	if v, ok := c.getExact(k, now); ok {
-		return v, true
-	}
 	if k.origin != "" {
-		k.origin = ""
-		return c.getExact(k, now)
+		shared := k
+		shared.origin = ""
+		if v, ok := c.getExact(shared, now); ok {
+			return v, true
+		}
 	}
-	return Verdict{}, false
+	return c.getExact(k, now)
 }
 
 func (c *verdictCache) getExact(k cacheKey, now time.Time) (Verdict, bool) {
