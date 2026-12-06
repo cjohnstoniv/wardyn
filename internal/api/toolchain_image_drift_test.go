@@ -28,7 +28,7 @@ func TestFullImageToolchainEnvMatchesDispatch(t *testing.T) {
 		}
 		var seen int
 		// 'export KEY=value' in the profile script and 'KEY=value' in an ENV instruction.
-		for _, m := range regexp.MustCompile(`(?m)(?:export |^ENV |^\s+)` + key + `=(\S+?)(?:'| \\|$)`).FindAllStringSubmatch(dockerfile, -1) {
+		for _, m := range regexp.MustCompile(`(?m)(?:export |^ENV |^\s+)`+key+`=(\S+?)(?:'| \\|$)`).FindAllStringSubmatch(dockerfile, -1) {
 			seen++
 			if m[1] != want {
 				t.Errorf("deploy/images/full/Dockerfile sets %s=%s, dispatch sets %s", key, m[1], want)
