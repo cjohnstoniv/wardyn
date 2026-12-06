@@ -45,6 +45,16 @@ func (s *Server) applyRunRecording(ctx context.Context, run *types.AgentRun, spe
 			run.RecordingLevel = choice.Resolve()
 		}
 	}
+	// A Windows VM run cannot be recorded: one the level or a requirement now records is refused here, before the
+	// lease, the proxy config and the resident delivery, with the sentence create gives (windowsRecordingChoiceRefusal).
+	if run.MachineKind == types.MachineWindowsVM && orgOn {
+		if rf := windowsRecordingChoiceRefusal(choice); rf != nil {
+			s.failAndRevoke(ctx, run.ID, types.RunStarting, rf.body.Error)
+			s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
+				run.ID.String(), "failure", mustJSON(map[string]any{"reason": reasonWindowsVMFeatureRefused})))
+			return false
+		}
+	}
 	if orgOn && run.RecordingLevel == types.RecordingOff {
 		off := false
 		spec.Record = &off

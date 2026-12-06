@@ -279,6 +279,60 @@ func TestWindowsVMRecordingRequiredRefuses(t *testing.T) {
 	}
 }
 
+// A Windows VM run whose recording the organisation now keeps (a requirement or a level above off, raised after
+// create) is refused at dispatch, once its level is resolved, with windows_vm_feature_refused and the recording
+// sentence, and no sandbox is created. Recording off and a deployment that keeps no recordings are admitted.
+func TestWindowsVMDispatchRefusesARecordedRun(t *testing.T) {
+	srv, st, audit, run := dispatchTeardownFixture(t, &fakeRunner{}, types.RunPending)
+	srv.cfg.RecordingStore = fsRecordingStore(t)
+	run.MachineKind = types.MachineWindowsVM
+	srv.dispatchRun(context.Background(), run, ceilingForDispatch(governanceCeiling{}, adoEntraUngraded(), bedrockCredUngraded()), dispatchParams{
+		RunToken: "run-token", Image: winvmRef,
+	})
+	fr := srv.cfg.Runner.(*fakeRunner)
+	if fr.createCalls != 0 {
+		t.Errorf("CreateSandbox was called %d times for a recorded Windows VM run, want none", fr.createCalls)
+	}
+	if got := st.State(); got != types.RunFailed {
+		t.Fatalf("state = %s, want FAILED", got)
+	}
+	if hint := st.FailureHint(); !strings.Contains(hint, "cannot be recorded") {
+		t.Errorf("failure hint = %q, want the Windows recording sentence", hint)
+	}
+	ev := findAudit(audit.snapshot(), run.ID, "run.create", "failure")
+	if ev == nil || auditData(t, *ev)["reason"] != reasonWindowsVMFeatureRefused {
+		t.Fatalf("run.create failure row = %+v, want reason %s", ev, reasonWindowsVMFeatureRefused)
+	}
+}
+
+// applyRunRecording refuses a Windows VM run by the resolved level: required and terminal are refused with their
+// sentences, and off is admitted.
+func TestWindowsVMApplyRunRecordingRefusesByLevel(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		choice  types.RecordingChoice
+		want    bool
+		wantMsg string
+	}{
+		{"required", types.RecordingChoice{Policy: types.RecordingOff, Required: true}, false, windowsRecordingMsg},
+		{"terminal", types.RecordingChoice{Policy: types.RecordingTerminal}, false, "cannot be recorded"},
+		{"off", types.RecordingChoice{Policy: types.RecordingOff}, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, st, _, run := dispatchTeardownFixture(t, &fakeRunner{}, types.RunStarting)
+			srv.cfg.RecordingStore = fsRecordingStore(t)
+			run.MachineKind = types.MachineWindowsVM
+			var spec runner.SandboxSpec
+			if got := srv.applyRunRecording(context.Background(), &run, &spec, tc.choice); got != tc.want {
+				t.Fatalf("applyRunRecording = %v, want %v (state %s, hint %q)", got, tc.want, st.State(), st.FailureHint())
+			}
+			if !tc.want && (st.State() != types.RunFailed || !strings.Contains(st.FailureHint(), tc.wantMsg)) {
+				t.Errorf("state %s, hint %q; want FAILED naming %q", st.State(), st.FailureHint(), tc.wantMsg)
+			}
+		})
+	}
+}
+
 // A Windows VM runs only on an organisation's registered runner that reports Windows VM caps: no runner, the
 // deployment's executor, a person's runner, a runner with no Windows caps are each refused.
 func TestWindowsVMPlacementRefusals(t *testing.T) {
