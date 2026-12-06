@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -433,7 +434,8 @@ var (
 
 // gitIdentity moves the run's author (the person) from the env into git's global config, so a repository's own
 // user.* names the author. Only a key neither global file sets is written, each in a section gitAuthorSection
-// marks, at the start of git's XDG file (~/.config/git/config, made 0644 in a 0755 directory when absent). git
+// marks, at the start of git's XDG file (~/.config/git/config, made 0644 in a 0755 directory when absent), and only
+// where the scrub can take it out again (prependHomeConfig). git
 // reads that file first of the global files, so ~/.gitconfig, a [user] or [include]/[includeIf] (a work
 // identity for some repositories) in either file, and a repository's own config all win, each key on its own.
 // MacScrub drops the sections again unless someone changed them. The committer env stays, so a commit's
@@ -452,11 +454,7 @@ func (a *AgentRun) gitIdentity() {
 		}
 	}
 	if secs != "" {
-		err := os.MkdirAll(filepath.Dir(files[1]), 0o755)
-		if err == nil {
-			err = prependConfig(files[1], secs)
-		}
-		if err != nil {
+		if err := prependHomeConfig(home, MacGitXDGConfig, secs); err != nil {
 			a.say("the run's git author stays in the environment: " + err.Error())
 			return
 		}
@@ -476,39 +474,76 @@ func (a *AgentRun) gitGlobalSets(files []string, key string) bool {
 	return false
 }
 
-// prependConfig puts text at the start of the git config file at path (a link followed), so every later section
-// and include in it wins. A temporary file with the old file's mode is renamed over it, so a failed write leaves
-// the old file as it was.
-func prependConfig(path, text string) error {
-	if p, err := filepath.EvalSymlinks(path); err == nil {
-		path = p
+// afterPreamble puts secs after old's leading lines that open no section (comments and blank lines, which set
+// nothing), so each of secs' sections ends where one of old's begins and the scrub takes it out whole.
+func afterPreamble(old, secs string) string {
+	i := 0
+	for _, l := range strings.SplitAfter(old, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(l), "[") {
+			break
+		}
+		i += len(l)
 	}
+	pre := old[:i]
+	if pre != "" && !strings.HasSuffix(pre, "\n") {
+		pre += "\n"
+	}
+	return pre + secs + old[i:]
+}
+
+// prependHomeConfig puts text before every section of the git config file rel in home (afterPreamble), through home as an os.Root, only
+// where MacScrub can read and rewrite it again: a regular file, never a link (dangling or not), inside the home,
+// at most scrubReadMax bytes with text added. Anything else is an error and nothing is written, so a section the
+// scrub could not remove never names the next run's author. A temporary file with the old file's mode is renamed
+// over it, so a failed write leaves the old file as it was.
+func prependHomeConfig(home, rel, text string) error {
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	mode := os.FileMode(0o644)
-	old, err := os.ReadFile(path)
+	var old []byte
+	fi, err := root.Lstat(rel)
 	switch {
 	case err == nil:
-		if fi, serr := os.Stat(path); serr == nil {
-			mode = fi.Mode().Perm()
+		if !fi.Mode().IsRegular() {
+			return fmt.Errorf("~/%s is not a regular file, so a stop could not clean it", rel)
 		}
-	case !errors.Is(err, os.ErrNotExist):
+		mode = fi.Mode().Perm()
+		if old, err = root.ReadFile(rel); err != nil {
+			return err
+		}
+	case errors.Is(err, os.ErrNotExist):
+		if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
+			return err
+		}
+	default:
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".wardyn-gitconfig-*")
+	content := afterPreamble(string(old), text)
+	if len(content) > scrubReadMax {
+		return fmt.Errorf("~/%s would be larger than a stop cleans", rel)
+	}
+	tmp := filepath.Join(filepath.Dir(rel), fmt.Sprintf(".wardyn-gitconfig-%d", time.Now().UnixNano()))
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
-	_, err = tmp.WriteString(text + string(old))
+	_, err = f.WriteString(content)
 	if err == nil {
-		err = tmp.Chmod(mode)
+		err = f.Chmod(mode)
 	}
-	if cerr := tmp.Close(); err == nil {
+	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	if err != nil {
-		return err
+	if err == nil {
+		err = root.Rename(tmp, rel)
 	}
-	return os.Rename(tmp.Name(), path)
+	if err != nil {
+		_ = root.Remove(tmp)
+	}
+	return err
 }
 
 // gitBrokerRoutes points git at the run proxy's brokers (configure_git_broker_insteadof and

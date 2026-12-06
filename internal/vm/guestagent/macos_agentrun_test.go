@@ -490,6 +490,11 @@ func TestAgentRunGitIdentityPrepareTaskScrub(t *testing.T) {
 		{name: "a ~/.gitconfig identity beside an XDG file", gitconfig: "[user]\n\tname = Pat\n\temail = pat@example.com\n",
 			xdg: "[core]\n\teditor = vim\n", want: map[string]string{"": "Pat <pat@example.com>"},
 			afterName: "Pat", afterEmail: "pat@example.com", afterXDG: "core.editor"},
+		{name: "an XDG file that opens with comments", gitconfig: "[core]\n\tpager = less\n",
+			xdg: "# my settings\n\n[core]\n\teditor = vim\n", want: map[string]string{"": "alice <alice@wardyn.local>"},
+			afterXDG: "core.editor"},
+		{name: "an XDG file that opens with a blank line", gitconfig: "[core]\n\tpager = less\n",
+			xdg: "\n[core]\n\teditor = vim\n", want: map[string]string{"": "alice <alice@wardyn.local>"}, afterXDG: "core.editor"},
 		{name: "an XDG-only home with only a name", xdg: "[user]\n\tname = Kim\n",
 			want: map[string]string{"": "Kim <alice@wardyn.local>"}, afterName: "Kim", afterXDG: "user.name"},
 	} {
@@ -512,14 +517,17 @@ func TestAgentRunGitIdentityPrepareTaskScrub(t *testing.T) {
 			out, err := runCommand(dir, append([]string{"git"}, args...), environ, "")
 			return strings.TrimSpace(out), err
 		}
-		a := &AgentRun{Run: runCommand, Stderr: io.Discard, Env: map[string]string{"HOME": home, "PATH": filepath.Dir(gitBin),
-			"GIT_CONFIG_NOSYSTEM": "1", "WARDYN_GIT_PAT_BROKER_HOSTS": "dev.azure.com",
-			"GIT_AUTHOR_NAME": "alice", "GIT_AUTHOR_EMAIL": "alice@wardyn.local",
-			"GIT_COMMITTER_NAME": "wardyn-agent:claude-code", "GIT_COMMITTER_EMAIL": "run-1@agent.wardyn.local"}}
-		if _, err := a.prepare(""); err != nil {
-			t.Fatalf("%s: prepare: %v", tc.name, err)
+		prepare := func(person string) []string {
+			a := &AgentRun{Run: runCommand, Stderr: io.Discard, Env: map[string]string{"HOME": home, "PATH": filepath.Dir(gitBin),
+				"GIT_CONFIG_NOSYSTEM": "1", "WARDYN_GIT_PAT_BROKER_HOSTS": "dev.azure.com",
+				"GIT_AUTHOR_NAME": person, "GIT_AUTHOR_EMAIL": person + "@wardyn.local",
+				"GIT_COMMITTER_NAME": "wardyn-agent:claude-code", "GIT_COMMITTER_EMAIL": "run-1@agent.wardyn.local"}}
+			if _, err := a.prepare(""); err != nil {
+				t.Fatalf("%s: prepare %s: %v", tc.name, person, err)
+			}
+			return a.environ()
 		}
-		task := a.environ()
+		task := prepare("alice")
 		if got, _ := git(home, task, "config", "--get-regexp", `^url\.`); !strings.Contains(got, "/wardyn/git/dev.azure.com/") {
 			t.Fatalf("%s: prepare wrote no broker route: %q", tc.name, got)
 		}
@@ -568,6 +576,121 @@ func TestAgentRunGitIdentityPrepareTaskScrub(t *testing.T) {
 		}
 		if tc.afterXDG != "" && !strings.Contains(xdg, tc.afterXDG+"=") {
 			t.Errorf("%s: the XDG file lost %s: %q", tc.name, tc.afterXDG, xdg)
+		}
+		if strings.Contains(string(b1)+string(b2), gitAuthorMarker) {
+			t.Errorf("%s: a run's author section is left: %q %q", tc.name, b1, b2)
+		}
+
+		// The next person's run: alice's author is nowhere, so where alice was the default, bob is.
+		next := prepare("bob")
+		repo := t.TempDir()
+		for _, c := range [][]string{{"init", "-q"}, {"commit", "-q", "--allow-empty", "-m", "t"}} {
+			if out, err := git(repo, next, c...); err != nil {
+				t.Fatalf("%s: next run: git %q: %v %s", tc.name, c, err, out)
+			}
+		}
+		want := strings.ReplaceAll(tc.want[""], "alice", "bob") + run
+		if got, _ := git(repo, next, "log", "-1", "--format=%an <%ae>|%cn <%ce>"); got != want {
+			t.Errorf("%s: the next run's commit %q, want %q", tc.name, got, want)
+		}
+	}
+}
+
+// A git XDG file the stop's scrub cannot clean (a link, dangling or not, or one the author would push over the
+// scrub's size limit) is never written: the run's author stays in the env, the person's link and file stay as
+// they were, and after the scrub the next person's prepare names that person. A file the author just fits is
+// written, and the scrub takes it out again.
+func TestAgentRunGitIdentityOnlyWhereTheScrubCleans(t *testing.T) {
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("no git on this host")
+	}
+	xdgRel := MacGitXDGConfig
+	pad := func(n int) string { // a valid git config of exactly n bytes
+		line := "# " + strings.Repeat("x", 997) + "\n"
+		b := strings.Repeat(line, n/len(line))
+		if r := n - len(b); r == 1 {
+			b += "\n"
+		} else if r > 1 {
+			b += "#" + strings.Repeat("y", r-2) + "\n"
+		}
+		return b
+	}
+	alice := gitAuthorSection("name", "alice") + gitAuthorSection("email", "alice@wardyn.local")
+	for _, tc := range []struct {
+		name    string
+		setup   func(home string) // makes the XDG path
+		written bool              // the first person's author goes into the file
+	}{
+		{"a link to a file in the home", func(home string) {
+			writeHome(t, home, "dotfiles/gitconfig", "[core]\n\teditor = vim\n")
+			if err := os.Symlink(filepath.Join(home, "dotfiles/gitconfig"), filepath.Join(home, xdgRel)); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"a dangling link", func(home string) {
+			if err := os.Symlink(filepath.Join(home, "dotfiles/missing"), filepath.Join(home, xdgRel)); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"a file the author just fits", func(home string) { writeHome(t, home, xdgRel, pad(scrubReadMax-len(alice))) }, true},
+		{"a file one byte too large for the author", func(home string) { writeHome(t, home, xdgRel, pad(scrubReadMax-len(alice)+1)) }, false},
+	} {
+		m, root := scrubOn(t, &fakeRunner{})
+		home := filepath.Join(root, MacAgentHome)
+		if err := os.MkdirAll(filepath.Join(home, filepath.Dir(xdgRel)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// The launcher's own global writes (safe.directory, broker routes) go to ~/.gitconfig, which the scrub cleans.
+		writeHome(t, home, ".gitconfig", "[core]\n\tpager = less\n")
+		tc.setup(home)
+		snapshot := func() string { // the XDG path's link target, or its bytes, and the link target's bytes
+			l, _ := os.Readlink(filepath.Join(home, xdgRel))
+			b, _ := os.ReadFile(filepath.Join(home, xdgRel))
+			return l + "|" + string(b)
+		}
+		before := snapshot()
+		prepare := func(person string) *AgentRun {
+			a := &AgentRun{Run: runCommand, Stderr: io.Discard, Env: map[string]string{"HOME": home, "PATH": filepath.Dir(gitBin),
+				"GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": person, "GIT_AUTHOR_EMAIL": person + "@wardyn.local",
+				"GIT_COMMITTER_NAME": "wardyn-agent:claude-code", "GIT_COMMITTER_EMAIL": "run-1@agent.wardyn.local"}}
+			if _, err := a.prepare(""); err != nil {
+				t.Fatalf("%s: prepare %s: %v", tc.name, person, err)
+			}
+			return a
+		}
+		author := func(a *AgentRun) string {
+			repo := t.TempDir()
+			for _, c := range [][]string{{"init", "-q"}, {"commit", "-q", "--allow-empty", "-m", "t"}, {"log", "-1", "--format=%an <%ae>"}} {
+				out, err := runCommand(repo, append([]string{"git"}, c...), a.environ(), "")
+				if err != nil {
+					t.Fatalf("%s: git %q: %v %s", tc.name, c, err, out)
+				}
+				if c[0] == "log" {
+					return strings.TrimSpace(out)
+				}
+			}
+			return ""
+		}
+
+		a := prepare("alice")
+		if _, kept := a.Env["GIT_AUTHOR_NAME"]; kept == tc.written {
+			t.Errorf("%s: written %v, but the author env kept is %v", tc.name, tc.written, kept)
+		}
+		if !tc.written && snapshot() != before {
+			t.Errorf("%s: the person's XDG path changed", tc.name)
+		}
+		if got := author(a); got != "alice <alice@wardyn.local>" {
+			t.Errorf("%s: first run's author %q", tc.name, got)
+		}
+		if rep := m.Scrub(context.Background(), ScrubAtStop); rep.Outcome != ScrubDone {
+			t.Fatalf("%s: scrub %+v", tc.name, rep)
+		}
+		if snapshot() != before {
+			t.Errorf("%s: after the scrub the XDG path is not as the person left it", tc.name)
+		}
+		if got := author(prepare("bob")); got != "bob <bob@wardyn.local>" {
+			t.Errorf("%s: the next run's author is %q, want bob", tc.name, got)
 		}
 	}
 }
