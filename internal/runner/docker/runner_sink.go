@@ -29,7 +29,10 @@ type DecisionSink interface {
 	// refuses while the run's last proxy is not settled.
 	Succeed(runID uuid.UUID, hash [32]byte) error
 	ProxyConfig(key string) any
-	Drain(ctx context.Context, runID uuid.UUID) error
+	// Drain drains the run's producer whose key hash is producer, and only while it is the run's producer: a
+	// run handed to a new proxy since gets no drain, so the new proxy goes on admitting. The zero hash, as in
+	// ProducerGone, is the run's producer, whatever its key.
+	Drain(ctx context.Context, runID uuid.UUID, producer [32]byte) error
 	// ProducerGone settles the run's producer whose key hash is producer, once its proxy is gone. A producer the
 	// run has since handed to a new one is already settled, and the call leaves the new one alone. The zero hash
 	// is a removal that saw no proxy's own key: it settles the run's producer, whatever its key.
@@ -120,11 +123,16 @@ func (d *Driver) sinkKeyHash(runID uuid.UUID) (string, error) {
 }
 
 // drainSink asks the run's proxy, in runner mode, to stop admitting and deliver what it holds before the
-// driver stops or removes it. Whatever it answers, the stop goes on; a failed drain is logged, because the
-// records the proxy still held are then settled as an estimated loss.
-func (d *Driver) drainSink(ctx context.Context, runID uuid.UUID) {
+// driver stops or removes it. producer is the proxy's key hash as proxyAt read it ("" for a stop that saw no
+// key: the run's producer, whatever its key). Whatever it answers, the stop goes on; a failed drain is
+// logged, because the records the proxy still held are then settled as an estimated loss.
+func (d *Driver) drainSink(ctx context.Context, runID uuid.UUID, producer string) {
 	if d.runnerMode() && d.cfg.DecisionSink != nil {
-		if err := d.cfg.DecisionSink.Drain(ctx, runID); err != nil {
+		h, err := sinkProducer(runID, producer)
+		if err == nil {
+			err = d.cfg.DecisionSink.Drain(ctx, runID, h)
+		}
+		if err != nil {
 			slog.WarnContext(ctx, "docker: the proxy's decisions were not drained before the stop",
 				slog.String("run_id", runID.String()), slog.Any("err", err))
 		}
@@ -148,25 +156,38 @@ func (d *Driver) removeProxy(ctx context.Context, runID uuid.UUID) error {
 // label at the operation's start. The sink settles it only while it is the run's producer, so a completion
 // that comes after a revive handed the run to a new proxy leaves that proxy alone. "" is a removal that saw
 // no proxy's own key (by name, of no proxy, or of one started before the label): it settles the run's
-// producer, whatever its key, when the run's record names one.
+// producer, whatever its key, when the run's record names one. When a revive has started the run's next
+// proxy by then, that settles the next proxy while it serves: it is cut off from the sink, and the credit it
+// holds is counted as loss (#4656).
 func (d *Driver) proxyGone(ctx context.Context, runID uuid.UUID, producer string) error {
 	if !d.runnerMode() || d.cfg.DecisionSink == nil || d.cfg.Evidence == nil {
 		return nil
 	}
-	var h [32]byte
 	if producer == "" {
 		if kept, err := d.sinkKeyHash(runID); err != nil || kept == "" {
 			return err
 		}
-	} else if b, err := hex.DecodeString(producer); err != nil || len(b) != len(h) {
-		return fmt.Errorf("docker: run %s: malformed sink key hash on its proxy", runID)
-	} else {
-		h = [32]byte(b)
+	}
+	h, err := sinkProducer(runID, producer)
+	if err != nil {
+		return err
 	}
 	if err := d.cfg.DecisionSink.ProducerGone(ctx, runID, h); err != nil {
 		return fmt.Errorf("docker: settle the proxy's decisions: %w", err)
 	}
 	return nil
+}
+
+// sinkProducer decodes a proxy's labelSinkKey value; "" is the zero hash, the run's producer whatever its key.
+func sinkProducer(runID uuid.UUID, producer string) (h [32]byte, err error) {
+	if producer == "" {
+		return h, nil
+	}
+	b, err := hex.DecodeString(producer)
+	if err != nil || len(b) != len(h) {
+		return h, fmt.Errorf("docker: run %s: malformed sink key hash on its proxy", runID)
+	}
+	return [32]byte(b), nil
 }
 
 // ReregisterSinks registers each run's kept sink key hash again. wardyn-runnerd calls it at startup,

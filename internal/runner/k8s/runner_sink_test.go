@@ -55,7 +55,7 @@ func (f *fakeSink) ProxyConfig(key string) any {
 	return map[string]string{"url": "tls://10.96.0.40:9443", "spki_sha256": "pin", "key": key}
 }
 
-func (f *fakeSink) Drain(context.Context, uuid.UUID) error {
+func (f *fakeSink) Drain(context.Context, uuid.UUID, [32]byte) error {
 	f.events = append(f.events, "drain")
 	return nil
 }

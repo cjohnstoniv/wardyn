@@ -55,8 +55,8 @@ var sinkAcceptBound = sinkHelloTimeout
 // none), so a test acts only once Drain has pinned the producer.
 var drainLooked func(*sinkSession)
 
-// anyProducer, the zero hash, is ProducerGone's for a removal that saw no proxy's own key: by name, of no proxy, or
-// of one started before its key was on it. No producer's key hashes to it.
+// anyProducer, the zero hash, is Drain's and ProducerGone's for a stop or removal that saw no proxy's own key: by name,
+// of no proxy, or of one started before its key was on it. No producer's key hashes to it.
 var anyProducer [32]byte
 
 var (
@@ -619,14 +619,16 @@ func (s *spoolSink) regrant(ctx context.Context, ss *sinkSession, seq, body int6
 const sinkDrainPoll = 25 * time.Millisecond
 
 // Drain asks the run's proxy to stop reserving and flush, and returns its drained reply, waiting at most
-// sinkDrainTimeout in all. It is for the producer it first finds: a session that ends before the reply is followed to
+// sinkDrainTimeout in all. It is for the producer keyHash, the key of the proxy the caller is stopping
+// (anyProducer: the run's producer when Drain first looks). A session that ends before the reply is followed to
 // the same producer's next one, which is asked again (a proxy drains once, however often it is asked), and once that
 // producer is settled or the run handed to a new one (Succeed) the drain ends, and the new producer is never asked.
 // Every caller for the producer returns the reply the sink stored, one stored before it came included, without
-// asking again. A run the sink does not hold, or a producer already settled, is errNothingToDrain at once; a producer
-// settled or replaced while Drain waits, before it answered, is errDrainUnanswered; a bound that ends before any
-// session came is errNoSinkSession. Containment proceeds whatever it returns.
-func (s *spoolSink) Drain(ctx context.Context, runID uuid.UUID) (runnerspool.Drained, error) {
+// asking again. A run the sink does not hold, a producer already settled, or a run already another key's is
+// errNothingToDrain at once, before any frame is sent; a producer settled or replaced while Drain waits, before it
+// answered, is errDrainUnanswered; a bound that ends before any session came is errNoSinkSession. Containment
+// proceeds whatever it returns.
+func (s *spoolSink) Drain(ctx context.Context, runID uuid.UUID, keyHash [32]byte) (runnerspool.Drained, error) {
 	ctx, cancel := context.WithTimeout(ctx, sinkDrainTimeout)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
@@ -650,7 +652,7 @@ func (s *spoolSink) Drain(ctx context.Context, runID uuid.UUID) (runnerspool.Dra
 			return runnerspool.Drained{}, timedOut(err)
 		}
 		r := s.runs[runID]
-		if first && r != nil {
+		if first && r != nil && (keyHash == anyProducer || r.keyHash == keyHash) {
 			run, key, producer = r, r.keyHash, r.writer
 		}
 		if r == nil || r != run || producer == nil || r.keyHash != key {
@@ -705,19 +707,20 @@ func (s *spoolSink) lockCtx(ctx context.Context) error {
 // completion evidence only (never a NotFound alone or termination unknown):
 // exact on a proven drained reply (sinkRun.proven) at the current gen with
 // every sequence committed, else an estimate never below the loss the proxy
-// reported (sinkRun.seen). It emits the loss row when the reserve is free (Tick
-// retries otherwise) and releases the writer lock, so Seal waits only for the
-// org's ack. The settlement runs in one section under the sink's lock, as
-// handle's Accept does (the invariant there): a session still live is detached
-// and abandoned, with no proof, and a record it still sends is refused by the
-// settled grant. A retry after a failed settlement finds the same proof, or
-// none, and the same reported loss.
+// reported to this process (sinkRun.seen, which a restart loses). It emits the
+// loss row when the reserve is free (Tick retries otherwise) and releases the
+// writer lock, so Seal waits only for the org's ack. The settlement runs in one
+// section under the sink's lock, as handle's Accept does (the invariant there):
+// a session still live is detached and abandoned, with no proof, and a record
+// it still sends is refused by the settled grant. A retry after a failed
+// settlement finds the same proof, or none, and the same reported loss.
 //
 // keyHash is the producer the caller has completion evidence for: the key the
 // proxy it saw end was started with. Once the run is another producer's, handed
 // over by Succeed or registered again under a new key, the call concerns a
 // producer already settled and does nothing. anyProducer is a removal that saw
-// no proxy's own key, and settles the run's producer, whatever its key.
+// no proxy's own key, and settles the run's producer, whatever its key: one a
+// revive started since included, while it serves (#4656).
 func (s *spoolSink) ProducerGone(ctx context.Context, runID uuid.UUID, keyHash [32]byte) (runnerspool.Loss, error) {
 	s.mu.Lock()
 	r := s.runs[runID]

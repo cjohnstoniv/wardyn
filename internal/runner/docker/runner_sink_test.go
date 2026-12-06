@@ -15,25 +15,38 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 )
 
 // fakeSink is the decision sink as the driver drives it. Succeed refuses a run whose last proxy is not
-// settled, and ProducerGone settles only the run's current producer (any, for the zero hash), as runnerd's sink
-// does.
+// settled, and Drain and ProducerGone reach only the run's current producer (any, for the zero hash), as
+// runnerd's sink does. A drained producer admits no more decisions.
 type fakeSink struct {
 	mu         sync.Mutex
 	live       map[uuid.UUID]bool
 	succeeded  map[uuid.UUID][][32]byte
 	registered map[uuid.UUID][32]byte
 	gone       [][32]byte // the producer each ProducerGone named
+	drained    [][32]byte // the producer each drain reached, a drain that reached none left out
 	calls      []string
+}
+
+// current is the run's live producer, false for none; s.mu is held.
+func (s *fakeSink) current(id uuid.UUID) ([32]byte, bool) {
+	keys := s.succeeded[id]
+	if !s.live[id] || len(keys) == 0 {
+		return [32]byte{}, false
+	}
+	return keys[len(keys)-1], true
 }
 
 func newFakeSink() *fakeSink {
@@ -69,9 +82,12 @@ func (s *fakeSink) ProxyConfig(key string) any {
 	return proxy.DecisionSinkConfig{URL: "tls://host.docker.internal:7000", SPKISHA256: strings.Repeat("ab", 32), Key: key}
 }
 
-func (s *fakeSink) Drain(context.Context, uuid.UUID) error {
+func (s *fakeSink) Drain(_ context.Context, id uuid.UUID, h [32]byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if k, ok := s.current(id); ok && (h == ([32]byte{}) || h == k) {
+		s.drained = append(s.drained, k)
+	}
 	s.calls = append(s.calls, "drain")
 	return nil
 }
@@ -201,10 +217,10 @@ func TestEveryProxyMountsNothingAndRunnerProxiesSendToTheSink(t *testing.T) {
 	}
 }
 
-// A stop that acts for a generation settles the producer of the proxy it inspected. When a revive hands the run to a
-// new proxy while that stop is still on its way, the stop's late completion names the old producer, which the
-// revive already settled, and leaves the new one live: its key is in the new proxy's label, and the old one's in
-// the old proxy's.
+// A stop that acts for a generation drains and settles the producer of the proxy it inspected. When a revive hands
+// the run to a new proxy while that stop is still on its way, the stop's late drain and completion name the old
+// producer, which the revive already drained and settled, and leave the new one live and admitting: its key is in
+// the new proxy's label, and the old one's in the old proxy's.
 func TestALateStopCompletionLeavesTheNextProducer(t *testing.T) {
 	f := newFakeDocker()
 	f.images["busybox:latest"] = true
@@ -242,10 +258,73 @@ func TestALateStopCompletionLeavesTheNextProducer(t *testing.T) {
 		t.Fatalf("succeeded %d keys, live %v, settled %x; want the old producer settled twice and the new one live",
 			len(keys), sink.live[spec.RunID], sink.gone)
 	}
+	if !slices.Equal(sink.drained, [][32]byte{first}) {
+		t.Fatalf("the drains reached %x; want the old producer's at the revive, and none for the new one", sink.drained)
+	}
+	if k, ok := sink.current(spec.RunID); !ok || k != keys[1] || slices.Contains(sink.drained, k) {
+		t.Fatal("the new proxy no longer admits a decision after the old stop's late drain")
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if c := f.containers[name]; c == old || c.removed || c.cfg.Labels[labelSinkKey] != hex.EncodeToString(keys[1][:]) {
 		t.Fatalf("the new proxy was removed (%v) or carries %q; want it running with its own key", c.removed, c.cfg.Labels[labelSinkKey])
+	}
+}
+
+// takenNameDocker models a revive that lost the proxy's name to another revive's proxy, started under another key:
+// the first proxy create after it is armed finds that proxy under the name.
+type takenNameDocker struct {
+	*fakeDocker
+	name  string
+	taker *createdContainer
+}
+
+func (s *takenNameDocker) ContainerCreate(ctx context.Context, o client.ContainerCreateOptions) (client.ContainerCreateResult, error) {
+	if s.taker != nil && o.Name == s.name {
+		s.mu.Lock()
+		s.containers[s.name], s.containers[s.taker.id] = s.taker, s.taker
+		s.mu.Unlock()
+		s.taker = nil
+		return client.ContainerCreateResult{}, fakeConflict{msg: "Conflict. The container name \"/" + s.name + "\" is already in use"}
+	}
+	return s.fakeDocker.ContainerCreate(ctx, o)
+}
+
+// A revive whose create finds the name taken settles the key it was handed, which no proxy runs under, so its retry,
+// which removes the proxy that took the name, can hand the run to a key of its own and start the run's proxy.
+func TestAReviveRetryAfterANameConflictStartsTheProxy(t *testing.T) {
+	f := newFakeDocker()
+	f.images["busybox:latest"] = true
+	sink, ev := newFakeSink(), &memEvidence{m: map[uuid.UUID][]byte{}}
+	w := &takenNameDocker{fakeDocker: f, name: proxyContainerName(testSpec().RunID)}
+	d := newWithClient(w, Config{ProxyImage: "wardyn-proxy:dev", InternalNetwork: "wardyn-internal",
+		RunnerID: "runner-1", DecisionSink: sink, Evidence: ev})
+	ctx := context.Background()
+	sb, err := d.CreateSandbox(ctx, testSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := strings.Repeat("cd", 32) // the other revive's key, which the sink already settled
+	w.taker = &createdContainer{name: w.name, id: "other-proxy",
+		cfg:   &container.Config{Labels: map[string]string{labelSinkKey: other}},
+		host:  &container.HostConfig{NetworkMode: container.NetworkMode(internalNetName(testSpec().RunID))},
+		state: &container.State{Status: "running", Running: true}}
+	taker := w.taker
+	if _, err := d.ReplaceProxyHashedAt(ctx, sb.Ref, renderedTestConfig(t, "fresh"), 2); err != nil {
+		t.Fatalf("a revive whose first create found the name taken = %v; want its retry to start the proxy", err)
+	}
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	keys := sink.succeeded[testSpec().RunID]
+	if len(keys) != 3 || !sink.live[testSpec().RunID] || !slices.Contains(sink.gone, keys[1]) {
+		t.Fatalf("succeeded %d keys, live %v, settled %x; want the conflicted key settled and the retry's live",
+			len(keys), sink.live[testSpec().RunID], sink.gone)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if c := f.containers[w.name]; !taker.removed || c == taker || c.removed || c.cfg.Labels[labelSinkKey] != hex.EncodeToString(keys[2][:]) {
+		t.Fatalf("the other proxy removed %v; the run's proxy carries %q; want the retry's proxy under its own key",
+			taker.removed, c.cfg.Labels[labelSinkKey])
 	}
 }
 
@@ -282,7 +361,9 @@ func TestRunnerProxyRefusedWithoutTheSink(t *testing.T) {
 // failingDrainSink is a sink whose drain fails, as when no proxy session came back inside its bound.
 type failingDrainSink struct{ *fakeSink }
 
-func (failingDrainSink) Drain(context.Context, uuid.UUID) error { return errors.New("no live session") }
+func (failingDrainSink) Drain(context.Context, uuid.UUID, [32]byte) error {
+	return errors.New("no live session")
+}
 
 // A drain that fails is logged with the run, and the stop it precedes goes on.
 func TestDrainSinkLogsAFailedDrain(t *testing.T) {
@@ -292,7 +373,7 @@ func TestDrainSinkLogsAFailedDrain(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(old) })
 	d := newWithClient(newFakeDocker(), Config{RunnerID: "runner-1", DecisionSink: failingDrainSink{newFakeSink()}})
 	id := uuid.New()
-	d.drainSink(context.Background(), id)
+	d.drainSink(context.Background(), id, "")
 	if out := buf.String(); !strings.Contains(out, "not drained") || !strings.Contains(out, id.String()) || !strings.Contains(out, "no live session") {
 		t.Fatalf("a failed drain left the log %q; want the run and the cause", out)
 	}

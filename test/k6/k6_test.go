@@ -442,8 +442,8 @@ func (s *fakeSink) NewKey() (string, [32]byte, error) {
 	}
 	return hex.EncodeToString(k[:]), sha256.Sum256(k[:]), nil
 }
-func (s *fakeSink) Register(uuid.UUID, [32]byte) error     { return nil }
-func (s *fakeSink) Drain(context.Context, uuid.UUID) error { return nil }
+func (s *fakeSink) Register(uuid.UUID, [32]byte) error               { return nil }
+func (s *fakeSink) Drain(context.Context, uuid.UUID, [32]byte) error { return nil }
 func (s *fakeSink) ProxyConfig(key string) any {
 	return proxy.DecisionSinkConfig{URL: s.url, SPKISHA256: s.pin, Key: key}
 }

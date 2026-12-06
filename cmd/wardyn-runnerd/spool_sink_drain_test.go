@@ -182,7 +182,7 @@ type drainResult struct {
 func (h *sinkHarness) drainAsync(ctx context.Context) <-chan drainResult {
 	ch := make(chan drainResult, 1)
 	go func() {
-		d, err := h.sink.Drain(ctx, h.id)
+		d, err := h.sink.Drain(ctx, h.id, h.hash)
 		ch <- drainResult{d, err}
 	}()
 	return ch
@@ -273,7 +273,7 @@ func TestSpoolSinkDrainCallersShareTheReceipt(t *testing.T) {
 		}
 	}
 	start := time.Now()
-	if d, err := h.sink.Drain(t.Context(), h.id); err != nil || d != want || time.Since(start) > time.Second {
+	if d, err := h.sink.Drain(t.Context(), h.id, h.hash); err != nil || d != want || time.Since(start) > time.Second {
 		t.Fatalf("a drain after the reply = %+v, %v after %v; want the stored reply at once", d, err, time.Since(start))
 	}
 	_ = c.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
@@ -317,7 +317,7 @@ func TestSpoolSinkDrainBound(t *testing.T) {
 		proxyAccept(t, c)
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		if _, err := h.sink.Drain(ctx, h.id); !errors.Is(err, context.Canceled) {
+		if _, err := h.sink.Drain(ctx, h.id, h.hash); !errors.Is(err, context.Canceled) {
 			t.Fatalf("drain = %v; want the context's end", err)
 		}
 		_ = c.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
@@ -622,6 +622,31 @@ func TestSpoolSinkEstimateKeepsAReportedLoss(t *testing.T) {
 	want := runnerspool.Loss{Count: 1, Basis: runnerspool.LossEstimate}
 	if loss, err := h.gone(ctx); err != nil || loss != want {
 		t.Fatalf("loss = %+v, %v; want %+v, the reported loss", loss, err, want)
+	}
+}
+
+// A loss the proxy reported outlives the session it came on: after a reconnect that has sent no reply yet, the
+// settlement still records it, though the new session's accept cleared the reply that session would prove.
+func TestSpoolSinkEstimateKeepsALossReportedBeforeAReconnect(t *testing.T) {
+	ctx := t.Context()
+	h := newSinkHarness(t)
+	h.fillSpool(false)
+	c := h.dial(h.key, inst)
+	gen := proxyAccept(t, c).Gen
+	res := h.drainAsync(ctx)
+	mustRead(t, c, proxy.FrameDrain)
+	if err := proxy.WriteSinkFrame(c, proxy.SinkFrame{T: proxy.FrameDrained, Gen: gen, FinalSeq: 0, Consumed: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if r := waitDrain(t, res, 5*time.Second); r.err != nil || r.d.Consumed != 1 {
+		t.Fatalf("drain = %+v, %v; want the reply", r.d, r.err)
+	}
+	if next := proxyAccept(t, h.dial(h.key, inst)).Gen; next == gen {
+		t.Fatalf("the reconnect was accepted at generation %d, the first session's", next)
+	}
+	want := runnerspool.Loss{Count: 1, Basis: runnerspool.LossEstimate}
+	if loss, err := h.gone(ctx); err != nil || loss != want {
+		t.Fatalf("loss = %+v, %v; want %+v, the loss reported before the reconnect", loss, err, want)
 	}
 }
 

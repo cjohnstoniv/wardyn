@@ -192,7 +192,7 @@ func (d *Driver) stopProxyAt(ctx context.Context, runID uuid.UUID, cid, producer
 	if cid == "" {
 		return d.removeProxyAt(ctx, runID, "", producer)
 	}
-	d.drainSink(ctx, runID)
+	d.drainSink(ctx, runID, producer)
 	timeout := int(stopTimeout.Seconds())
 	_, err := d.cli.ContainerStop(ctx, cid, client.ContainerStopOptions{Timeout: &timeout})
 	if err != nil && !isNotFound(err) {
@@ -286,7 +286,7 @@ func (d *Driver) removeProxyForReplace(ctx context.Context, id uuid.UUID, gen in
 	if gen > 0 && have >= gen {
 		return fmt.Errorf("%w: it is for generation %d, this replace is for %d", runner.ErrProxyGenerationNewer, have, gen)
 	}
-	d.drainSink(ctx, id)
+	d.drainSink(ctx, id, producer)
 	// A failed remove may still have removed it.
 	if err := d.removeProxyAt(ctx, id, cid, producer); err != nil {
 		return fmt.Errorf("%w: %w", runner.ErrProxyReplaceFailed, err)

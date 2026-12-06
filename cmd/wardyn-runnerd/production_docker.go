@@ -727,10 +727,10 @@ func (a sinkAdapter) ProxyConfig(key string) any {
 }
 
 // Drain answers whatever the proxy did; its reply is the sink's own record (runnerspool.Drained). Nothing to drain (a
-// run already settled) is no failure, so the driver logs none. The proxy closes no open tunnel on drain: those end with
-// the pod or container, which is why the caller removes it right after and never treats a drain as evidence.
-func (a sinkAdapter) Drain(ctx context.Context, id uuid.UUID) error {
-	if _, err := a.s.Drain(ctx, id); !errors.Is(err, errNothingToDrain) {
+// run already settled, or another producer's) is no failure, so the driver logs none. A drained proxy admits nothing
+// more and closes its open tunnels; the caller removes it right after, and never treats a drain as evidence.
+func (a sinkAdapter) Drain(ctx context.Context, id uuid.UUID, hash [32]byte) error {
+	if _, err := a.s.Drain(ctx, id, hash); !errors.Is(err, errNothingToDrain) {
 		return err
 	}
 	return nil

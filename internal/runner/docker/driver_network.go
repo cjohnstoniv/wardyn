@@ -515,7 +515,7 @@ func (d *Driver) stopProxy(ctx context.Context, ref string) error {
 		return err
 	}
 	name := proxyContainerName(id)
-	d.drainSink(ctx, id)
+	d.drainSink(ctx, id, "")
 	timeout := int(stopTimeout.Seconds())
 	_, err = d.cli.ContainerStop(ctx, name, client.ContainerStopOptions{Timeout: &timeout})
 	if err != nil && !isNotFound(err) {
@@ -694,7 +694,7 @@ func (d *Driver) teardown(ctx context.Context, agentRef string) (tdErr error) {
 		return fmt.Errorf("docker: teardown of agent %s: %w", agentRef, errTeardownUnresolved)
 	}
 
-	d.drainSink(ctx, id)
+	d.drainSink(ctx, id, "")
 	// The run's resolver volume, which the agent mounted and is gone by now. Before the proxy, so that a crash
 	// or a failure here leaves the proxy for the orphan sweep to key a retry on.
 	if err := d.removeDNSVolume(ctx, id); err != nil {

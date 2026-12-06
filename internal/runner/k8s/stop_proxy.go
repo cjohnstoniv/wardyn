@@ -211,8 +211,12 @@ func (d *Driver) containPod(ctx context.Context, runID uuid.UUID, component, nam
 		if drain && d.cfg.Sink != nil {
 			// Drain before the delete: the proxy stops reserving and flushes, at most 5 s.
 			// Containment proceeds whatever it answers.
+			var key [32]byte // the run's saved key; the zero hash, any producer, for a record without one
+			if b, err := hex.DecodeString(ev.SinkKeyHash); err == nil && len(b) == len(key) {
+				key = [32]byte(b)
+			}
 			dctx, cancel := context.WithTimeout(ctx, sinkDrainBound)
-			_ = d.cfg.Sink.Drain(dctx, runID)
+			_ = d.cfg.Sink.Drain(dctx, runID, key)
 			cancel()
 		}
 		ns, err := d.runNamespace(ctx, runID)

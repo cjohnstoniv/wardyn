@@ -576,7 +576,7 @@ func (d *Driver) StartMCPSandbox(ctx context.Context, id runner.MCPSandboxID) er
 // KillMCPSandbox stops the MCP proxy as StopMCPProxies does, then removes the container and the MCP network. The
 // relay link stays.
 func (d *Driver) KillMCPSandbox(ctx context.Context, id runner.MCPSandboxID) error {
-	d.drainSink(ctx, id.RunID)
+	d.drainSink(ctx, id.RunID, "")
 	return d.killMCP(ctx, id.RunID, id.Ordinal)
 }
 
@@ -586,7 +586,7 @@ func (d *Driver) KillRunMCPSandboxes(ctx context.Context, runID uuid.UUID) error
 	if err != nil || len(ords) == 0 {
 		return err
 	}
-	d.drainSink(ctx, runID)
+	d.drainSink(ctx, runID, "")
 	return eachMCPOrdinal(ords, func(ord int) error { return d.killMCP(ctx, runID, ord) })
 }
 
@@ -638,7 +638,7 @@ func (d *Driver) StopMCPProxies(ctx context.Context, agentRef string) error {
 	if err != nil || len(ords) == 0 {
 		return err
 	}
-	d.drainSink(ctx, runID)
+	d.drainSink(ctx, runID, "")
 	return eachMCPOrdinal(ords, func(ord int) error { return d.stopMCPProxy(ctx, runID, ord) })
 }
 

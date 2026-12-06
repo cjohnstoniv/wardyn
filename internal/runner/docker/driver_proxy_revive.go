@@ -342,7 +342,15 @@ func (d *Driver) startProxyWithMAC(ctx context.Context, image string, runID uuid
 		Name:             proxyContainerName(runID),
 	})
 	if err != nil {
-		return "", "", fmt.Errorf("docker: create proxy: %w", &proxyStepError{step: "create", err: err})
+		err = fmt.Errorf("docker: create proxy: %w", &proxyStepError{step: "create", err: err})
+		// No proxy runs under the new key: settle it now, for the sink refuses the run's next key, the one a name
+		// conflict's retry starts with, while this one is the run's producer.
+		if producer != "" {
+			if gerr := d.proxyGone(ctx, runID, producer); gerr != nil {
+				err = errors.Join(err, gerr)
+			}
+		}
+		return "", "", err
 	}
 	// The rollback has a bound of its own: a revive reaches it under the run's lock (ReplaceProxy), and a remove
 	// that never answers would hold that lock with it.

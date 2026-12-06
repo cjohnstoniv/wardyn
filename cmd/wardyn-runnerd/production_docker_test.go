@@ -513,23 +513,23 @@ func TestDockerSinkDrainAfterTheSettlementIsNoFailure(t *testing.T) {
 			_ = proxy.WriteSinkFrame(c, proxy.SinkFrame{T: proxy.FrameDrained, Gen: gen})
 		}
 	}()
-	if err := a.Drain(ctx, h.id); err != nil {
+	if err := a.Drain(ctx, h.id, h.hash); err != nil {
 		t.Fatal(err)
 	}
 	c.Close()
 	if err := a.ProducerGone(ctx, h.id, h.hash); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.Drain(ctx, h.id); err != nil {
+	if err := a.Drain(ctx, h.id, h.hash); err != nil {
 		t.Fatalf("the second drain = %v, want nothing to log", err)
 	}
-	if err := a.Drain(ctx, uuid.New()); err != nil {
+	if err := a.Drain(ctx, uuid.New(), anyProducer); err != nil {
 		t.Fatalf("a drain of a run the sink does not hold = %v, want nothing to log", err)
 	}
 	unanswered := newSinkHarness(t)
 	pinned := drainSees(t, func(*sinkSession) bool { return true })
 	errc := make(chan error, 1)
-	go func() { errc <- (sinkAdapter{s: unanswered.sink}).Drain(ctx, unanswered.id) }()
+	go func() { errc <- (sinkAdapter{s: unanswered.sink}).Drain(ctx, unanswered.id, unanswered.hash) }()
 	waitClosed(t, pinned, "the drain's first look at the run")
 	if _, err := unanswered.gone(ctx); err != nil {
 		t.Fatal(err)
@@ -541,7 +541,7 @@ func TestDockerSinkDrainAfterTheSettlementIsNoFailure(t *testing.T) {
 	sinkDrainTimeout = 200 * time.Millisecond
 	t.Cleanup(func() { sinkDrainTimeout = old })
 	waiting := newSinkHarness(t)
-	if err := (sinkAdapter{s: waiting.sink}).Drain(ctx, waiting.id); !errors.Is(err, errNoSinkSession) {
+	if err := (sinkAdapter{s: waiting.sink}).Drain(ctx, waiting.id, waiting.hash); !errors.Is(err, errNoSinkSession) {
 		t.Fatalf("a drain with no session = %v, want %v", err, errNoSinkSession)
 	}
 }

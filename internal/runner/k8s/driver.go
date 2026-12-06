@@ -236,7 +236,8 @@ type DecisionSink interface {
 	NewKey() (key string, hash [32]byte, err error)
 	Register(runID uuid.UUID, hash [32]byte) error
 	ProxyConfig(key string) any
-	Drain(ctx context.Context, runID uuid.UUID) error
+	// Drain drains the run's producer whose key hash is producer: a run's one key, here.
+	Drain(ctx context.Context, runID uuid.UUID, producer [32]byte) error
 	// ProducerGone settles the run's producer whose key hash is producer: a run's one key, here.
 	ProducerGone(ctx context.Context, runID uuid.UUID, producer [32]byte) error
 }
