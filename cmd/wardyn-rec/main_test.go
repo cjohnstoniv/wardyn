@@ -465,12 +465,12 @@ func TestRunAsciinemaForwardsTermination(t *testing.T) {
 
 // The no-asciinema fallback reports a signal-killed agent the same way: 128+signal, never -1 (255 at exit).
 func TestRecordToLogReportsASignalKilledAgentAs128PlusSignal(t *testing.T) {
-	code, _, err := recordToLog(filepath.Join(t.TempDir(), "r.log"), []string{"sh", "-c", "kill -TERM $$"}, os.Stdout, os.Stderr)
+	res, err := recordToLog(filepath.Join(t.TempDir(), "r.log"), []string{"sh", "-c", "kill -TERM $$"}, os.Stdout, os.Stderr)
 	if err != nil {
 		t.Fatalf("recordToLog: %v", err)
 	}
-	if want := 128 + int(syscall.SIGTERM); code != want {
-		t.Fatalf("exit code = %d, want %d", code, want)
+	if want := 128 + int(syscall.SIGTERM); res.code != want {
+		t.Fatalf("exit code = %d, want %d", res.code, want)
 	}
 }
 

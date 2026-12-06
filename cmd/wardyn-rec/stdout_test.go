@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -183,9 +184,9 @@ func TestLogCopy_ABlockedStdoutIsBounded(t *testing.T) {
 	t.Cleanup(func() { close(w.release) })
 	start := time.Now()
 	finish := startLogCopy(log, w, nil)
-	code, _, err := recordToLog(log, []string{"sh", "-c", "head -c 200000 /dev/zero; printf done"}, nil, nil)
-	if err != nil || code != 0 {
-		t.Fatalf("recordToLog = %d, %v", code, err)
+	res, err := recordToLog(log, []string{"sh", "-c", "head -c 200000 /dev/zero; printf done"}, nil, nil)
+	if err != nil || res.code != 0 {
+		t.Fatalf("recordToLog = %+v, %v", res, err)
 	}
 	finish()
 	if took := time.Since(start); took > 3*time.Second {
@@ -419,9 +420,9 @@ func TestRun_StdoutMarkerComesFirst(t *testing.T) {
 // copy that ends with the closing line holds it.
 func TestRecordToLog_LogOnlyWaitsForALeftRunningProcess(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "r.log")
-	code, held, err := recordToLog(log, []string{"sh", "-c", "(sleep 1; echo late) & echo now"}, nil, nil)
-	if err != nil || code != 0 || held {
-		t.Fatalf("recordToLog = %d, held %v, %v", code, held, err)
+	res, err := recordToLog(log, []string{"sh", "-c", "(sleep 1; echo late) & echo now"}, nil, nil)
+	if err != nil || res.code != 0 || res.cut {
+		t.Fatalf("recordToLog = %+v, %v", res, err)
 	}
 	b, err := os.ReadFile(log)
 	if err != nil {
@@ -449,9 +450,9 @@ func TestRecordToLog_AHeldOpenPipeIsBoundedAndMarksTheCopyIncomplete(t *testing.
 			var cut atomic.Bool
 			finish := startLogCopy(log, &out, &cut)
 			start := time.Now()
-			code, held, err := recordToLog(log, []string{"sh", "-c", tc.script}, nil, nil)
-			if err != nil || code != tc.code || !held {
-				t.Fatalf("recordToLog = %d, held %v, %v; want %d, held", code, held, err, tc.code)
+			res, err := recordToLog(log, []string{"sh", "-c", tc.script}, nil, nil)
+			if err != nil || res.code != tc.code || !res.cut {
+				t.Fatalf("recordToLog = %+v, %v; want %d, cut", res, err, tc.code)
 			}
 			if took := time.Since(start); took > 2*time.Second {
 				t.Fatalf("a held-open pipe held recordToLog for %v", took)
@@ -473,10 +474,10 @@ func TestRecordToLog_ALogThatCannotBeWrittenIsReported(t *testing.T) {
 		code         int
 	}{{"success", "echo hi", 0}, {"failure", "echo hi; exit 5", 5}} {
 		t.Run(tc.name, func(t *testing.T) {
-			code, cut, err := recordToLog("/dev/full", []string{"sh", "-c", tc.script}, nil, nil)
+			res, err := recordToLog("/dev/full", []string{"sh", "-c", tc.script}, nil, nil)
 			var lost *logCopyError
-			if !errors.As(err, &lost) || code != tc.code || !cut {
-				t.Fatalf("recordToLog = %d, cut %v, %v; want the agent's status %d, cut, and a *logCopyError", code, cut, err, tc.code)
+			if !errors.As(err, &lost) || res.code != tc.code || !res.cut {
+				t.Fatalf("recordToLog = %+v, %v; want the agent's status %d, cut, and a *logCopyError", res, err, tc.code)
 			}
 		})
 	}
@@ -508,25 +509,74 @@ func TestRun_ALogThatCannotBeWrittenKeepsTheAgentStatus(t *testing.T) {
 	}
 }
 
-// A stdout that never takes what is written to it holds back neither the log's writes nor the bound on the wait for the
-// agent's pipe: recordToLog returns within agentPipeWait with the whole output in the log, and says it is cut.
-func TestRecordToLog_AStalledMirrorIsAbandonedAtTheBound(t *testing.T) {
+// A stdout that never takes what is written to it never holds back the log, the agent or the wait for the agent's pipe: with
+// far more output than the mirror's queue and the pipe's buffer together hold, the agent still runs to its end, the log
+// holds every byte, and the result says the recording is whole and only the terminal copy lost output. The outer
+// timeout is the test's own, independent of the recorder's bounds.
+func TestRecordToLog_AStalledMirrorNeverBackPressuresTheLog(t *testing.T) {
 	oldWait := agentPipeWait
 	agentPipeWait = 200 * time.Millisecond
 	t.Cleanup(func() { agentPipeWait = oldWait })
 	log := filepath.Join(t.TempDir(), "r.log")
 	w := &blockedWriter{release: make(chan struct{})}
 	t.Cleanup(func() { close(w.release) })
-	start := time.Now()
-	code, cut, err := recordToLog(log, []string{"sh", "-c", "echo now"}, w, nil)
-	if err != nil || code != 0 || !cut {
-		t.Fatalf("recordToLog = %d, cut %v, %v; want a clean exit and the output reported cut", code, cut, err)
+	type outcome struct {
+		res logRun
+		err error
 	}
-	if took := time.Since(start); took > 3*time.Second {
-		t.Fatalf("a stalled stdout held recordToLog for %v", took)
+	done := make(chan outcome, 1)
+	go func() {
+		res, err := recordToLog(log, []string{"sh", "-c", "head -c 4000000 /dev/zero; printf done"}, w, nil)
+		done <- outcome{res, err}
+	}()
+	select {
+	case o := <-done:
+		if o.err != nil || o.res.code != 0 || o.res.cut || !o.res.mirrorLost {
+			t.Fatalf("recordToLog = %+v, %v; want a clean exit, a whole recording and a lost mirror", o.res, o.err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("a stalled stdout held the agent or the recorder")
 	}
-	if b, err := os.ReadFile(log); err != nil || string(b) != "now\n" {
-		t.Fatalf("log = %q (err %v), want the agent's output", b, err)
+	if b, err := os.ReadFile(log); err != nil || len(b) != 4000004 || !strings.HasSuffix(string(b), "done") {
+		t.Fatalf("log holds %d bytes (err %v), want the whole 4000004", len(b), err)
+	}
+}
+
+// waitWithin waits for c, killing it and failing the test when it has not ended within d.
+func waitWithin(t *testing.T, c *exec.Cmd, d time.Duration) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- c.Wait() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(d):
+		_ = c.Process.Kill()
+		<-done
+		t.Fatalf("the recorder was still running after %v", d)
+		return nil
+	}
+}
+
+// fillPipe writes to w, in non-blocking mode, until the pipe is full (EAGAIN), whatever its capacity, and leaves w
+// blocking again, so the next write of its holder blocks.
+func fillPipe(t *testing.T, w *os.File) {
+	t.Helper()
+	fd := int(w.Fd()) // Fd leaves the file in blocking mode; the mode set next is on the shared open file
+	if err := syscall.SetNonblock(fd, true); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 4096)
+	for {
+		if _, err := syscall.Write(fd, buf); err != nil {
+			if !errors.Is(err, syscall.EAGAIN) {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
+	if err := syscall.SetNonblock(fd, false); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -550,9 +600,7 @@ func TestRun_RecordingOnlyHeldPipeDiagnosticNeverHoldsDelivery(t *testing.T) {
 				_ = r.Close()
 			} else {
 				defer r.Close()
-				if _, err := w.Write(make([]byte, 1<<16)); err != nil { // the pipe's capacity: the next write blocks
-					t.Fatal(err)
-				}
+				fillPipe(t, w)
 			}
 			c := exec.Command(exe, "-test.run=^TestRecHelper$") //nolint:gosec
 			c.Env = append(os.Environ(), "WARDYN_REC_TEST_ARGS="+strings.Join(args, "\x1f"), "WARDYN_REC_TEST_PIPE_WAIT=200ms")
@@ -563,7 +611,7 @@ func TestRun_RecordingOnlyHeldPipeDiagnosticNeverHoldsDelivery(t *testing.T) {
 			}
 			_ = w.Close()
 			var ee *exec.ExitError
-			if err := c.Wait(); !errors.As(err, &ee) || ee.ExitCode() != 3 {
+			if err := waitWithin(t, c, 30*time.Second); !errors.As(err, &ee) || ee.ExitCode() != 3 {
 				t.Fatalf("wardyn-rec child = %v, want the agent's status 3", err)
 			}
 			if took := time.Since(start); took > 8*time.Second {
@@ -573,6 +621,38 @@ func TestRun_RecordingOnlyHeldPipeDiagnosticNeverHoldsDelivery(t *testing.T) {
 				t.Fatalf("delivered log = %q (err %v), want the output so far", b, err)
 			}
 		})
+	}
+}
+
+// On the plain-log path, with no copy asked for, the agent's output is mirrored to the recorder's own stdout and stderr: a
+// real closed stdout and stderr end only that mirror. The recorder is not killed by SIGPIPE, delivers the whole log and
+// exits with the agent's status.
+func TestRun_PlainLogClosedStdoutAndStderrKeepDeliveryAndStatus(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outDir := t.TempDir()
+	args := []string{"-cast-dir", t.TempDir(), "-run", "run-1", "-asciinema", "definitely-not-a-real-binary-xyz",
+		"-out-dir", outDir, "--", "sh", "-c", "echo out; echo err >&2; exit 4"}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = r.Close()
+	c := exec.Command(exe, "-test.run=^TestRecHelper$") //nolint:gosec
+	c.Env = append(os.Environ(), "WARDYN_REC_TEST_ARGS="+strings.Join(args, "\x1f"))
+	c.Stdout, c.Stderr = w, w
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	var ee *exec.ExitError
+	if err := waitWithin(t, c, 30*time.Second); !errors.As(err, &ee) || ee.ExitCode() != 4 {
+		t.Fatalf("wardyn-rec child = %v, want the agent's status 4, not a signal", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(outDir, "run-1.log")); err != nil || (string(b) != "out\nerr\n" && string(b) != "err\nout\n") {
+		t.Fatalf("delivered log = %q (err %v), want both lines", b, err)
 	}
 }
 
