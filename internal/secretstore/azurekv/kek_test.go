@@ -269,7 +269,7 @@ func TestKEK_ErrorClassification(t *testing.T) {
 	if err := unwrap(503, 503, 503, 503); !errors.Is(err, secretstore.ErrUnavailable) {
 		t.Fatalf("four 503s = %v; want ErrUnavailable", err)
 	}
-	k.c.lastFetched = time.Time{} // let the 401 fetch a new token, which the vault refuses too
+	k.c.lastAttempt = time.Time{} // let the 401 fetch a new token, which the vault refuses too
 	for name, force := range map[string][]int{"401 after a refresh": {401, 401}, "403": {403}, "404": {404}} {
 		err := unwrap(force...)
 		kektest.Definitive(t, name, err)
