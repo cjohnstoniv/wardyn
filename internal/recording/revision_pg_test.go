@@ -29,6 +29,13 @@ func TestPGStore_JoinedRevisionChangesWithAnyWrite(t *testing.T) {
 	if _, _, err := recording.JoinedRevision(t.Context(), s, run); !errors.Is(err, recording.ErrNotFound) {
 		t.Fatalf("a run with no cast: %v, want ErrNotFound", err)
 	}
+	// Parts without their bare cast are never played, so they have no revision.
+	if err := s.SaveCastNamed(t.Context(), run, recording.PartSuffix(2), strings.NewReader("orphan")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := recording.JoinedRevision(t.Context(), s, run); ok || !errors.Is(err, recording.ErrNotFound) {
+		t.Fatalf("a run with parts and no bare cast: ok %v, err %v, want ErrNotFound", ok, err)
+	}
 	if err := s.SaveCast(t.Context(), run, strings.NewReader("first")); err != nil {
 		t.Fatal(err)
 	}
@@ -43,14 +50,14 @@ func TestPGStore_JoinedRevisionChangesWithAnyWrite(t *testing.T) {
 	if r2 == r1 {
 		t.Fatal("a cast written again with the same length kept its revision")
 	}
-	if err := s.SaveCastNamed(t.Context(), run, recording.PartSuffix(2), strings.NewReader("more")); err != nil {
+	if err := s.SaveCastNamed(t.Context(), run, recording.PartSuffix(3), strings.NewReader("more")); err != nil {
 		t.Fatal(err)
 	}
 	r3 := rev()
 	if r3 == r2 {
 		t.Fatal("a part added kept the revision")
 	}
-	if err := s.SaveCastNamed(t.Context(), run, recording.PartSuffix(2), strings.NewReader("MORE")); err != nil {
+	if err := s.SaveCastNamed(t.Context(), run, recording.PartSuffix(3), strings.NewReader("MORE")); err != nil {
 		t.Fatal(err)
 	}
 	if rev() == r3 {

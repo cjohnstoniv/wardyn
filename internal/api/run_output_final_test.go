@@ -1068,6 +1068,22 @@ func TestNoFillVerdicts_AreOneServersAndBounded(t *testing.T) {
 	if a.noFill.holds(id, at, "rev-2") || a.noFill.holds(id, at.Add(time.Second), "rev-1") {
 		t.Fatal("a verdict outlived the revision or the row it was made for")
 	}
+	// A verdict expires, so a transaction id that recurs after a wraparound misleads it for a bounded time.
+	oldClock := noFillClock
+	t.Cleanup(func() { noFillClock = oldClock })
+	made := time.Now()
+	noFillClock = func() time.Time { return made }
+	exp := uuid.New()
+	a.noFill.remember(exp, at, "rev-1")
+	noFillClock = func() time.Time { return made.Add(noFillVerdictTTL - time.Second) }
+	if !a.noFill.holds(exp, at, "rev-1") {
+		t.Fatal("a verdict expired before its time")
+	}
+	noFillClock = func() time.Time { return made.Add(noFillVerdictTTL) }
+	if a.noFill.holds(exp, at, "rev-1") {
+		t.Fatal("a verdict outlived noFillVerdictTTL")
+	}
+	noFillClock = oldClock
 	for range 2 * maxNoFillVerdicts {
 		a.noFill.remember(uuid.New(), at, "rev")
 	}

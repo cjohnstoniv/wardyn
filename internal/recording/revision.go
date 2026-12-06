@@ -11,13 +11,19 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // RevisionedStore is a Store that names the revision of one run's whole cast, across every part stored for it: a
 // fixed-width token that differs whenever any part was written again, by any replica, whatever its length. Only a store
 // whose backing storage versions every committed write can promise that; PGStore does (the row's xmin), and FSStore does
 // not (a file's inode, size and modification time can recur, and a network filesystem may serve them from a cache), so
-// it has none and a caller reads its casts again. JoinedRevision answers ErrNotFound and ErrErased as OpenCast does.
+// it has none and a caller reads its casts again. JoinedRevision answers ErrNotFound when the run's bare cast is absent
+// (parts alone are never played, so they have no revision) and ErrErased as OpenCast does.
+//
+// A revision is not a version number: xmin is a 32-bit transaction id that can recur after a wraparound, so an equal
+// revision means "unchanged" with that qualification, and a caller that keeps one must let it expire.
 type RevisionedStore interface {
 	Store
 	JoinedRevision(ctx context.Context, runID string) (string, error)
@@ -37,10 +43,11 @@ func JoinedRevision(ctx context.Context, s Store, runID string) (string, bool, e
 var _ RevisionedStore = (*PGStore)(nil)
 
 // JoinedRevision reads, in one transaction under the run's lock and erasure fence, the xmin of every row stored for the
-// run (its bare cast and each part): the id of the transaction that wrote the row's current version, which every
-// committed write changes, whichever replica made it and whatever the data's length. Parts the replay would not play are
-// counted too, which can only cost a read. The answer is the SHA-256 of the length-prefixed (key, xmin) pairs, in key
-// order.
+// run under exactly the keys OpenJoined plays (its bare cast and parts 2 to types.RecordingMaxParts, looked up by key
+// equality so the primary key's index answers, whatever the database's collation): the id of the transaction that
+// wrote the row's current version, which every committed write changes, whichever replica made it and whatever the
+// data's length. A part past a gap is counted too, which can only cost a read. The answer is the SHA-256 of the
+// length-prefixed (key, xmin) pairs, in key order, and ErrNotFound when the bare cast is absent.
 func (s *PGStore) JoinedRevision(ctx context.Context, runID string) (string, error) {
 	if err := validKey(runID); err != nil {
 		return "", err
@@ -48,8 +55,12 @@ func (s *PGStore) JoinedRevision(ctx context.Context, runID string) (string, err
 	h := sha256.New()
 	found := false
 	err := s.runTx(ctx, runID, false, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT cast_key, xmin::text FROM recordings
-			WHERE cast_key = $1 OR starts_with(cast_key, $1 || $2) ORDER BY cast_key`, runID, castSep)
+		keys := make([]string, 0, types.RecordingMaxParts)
+		keys = append(keys, runID)
+		for n := 2; n <= types.RecordingMaxParts; n++ {
+			keys = append(keys, CastKey(runID, PartSuffix(n)))
+		}
+		rows, err := tx.Query(ctx, `SELECT cast_key, xmin::text FROM recordings WHERE cast_key = ANY($1::text[]) ORDER BY cast_key`, keys)
 		if err != nil {
 			return err
 		}
@@ -59,7 +70,7 @@ func (s *PGStore) JoinedRevision(ctx context.Context, runID string) (string, err
 			if err := rows.Scan(&key, &xmin); err != nil {
 				return err
 			}
-			found = true
+			found = found || key == runID
 			for _, field := range []string{key, xmin} {
 				_ = binary.Write(h, binary.BigEndian, uint32(len(field)))
 				h.Write([]byte(field))

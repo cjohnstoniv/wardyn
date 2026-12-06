@@ -124,26 +124,39 @@ func (s *Server) finishFillWait() time.Duration {
 // verdictSet remembers, per run, that the run's recording was read against the stdout row captured at rowAt and could
 // not fill it (the recording holds other bytes or fewer, so it does not continue the row), when the recording was at
 // revision rev (recording.JoinedRevision, which changes whenever any part is written again, by any replica, whatever its
-// length; the file store has none, so its casts are always read). The same row against the same revision gets the same answer, so recoverRecordingOutput reads neither again:
-// a reader of such a row would otherwise cost one recording read for every claim cooldown (runOutputPendingStale) for
-// as long as it reads. A different row or revision is a new question. It lives in one Server, in memory, and is
-// bounded: past maxNoFillVerdicts one verdict makes room for the next, and a lost verdict costs one read.
+// length; the file store has none, so its casts are always read). The same row against the same revision gets the same
+// answer, so recoverRecordingOutput reads neither again: a reader of such a row would otherwise cost one recording read
+// for every claim cooldown (runOutputPendingStale) for as long as it reads. A different row or revision is a new
+// question. The revision is Postgres's 32-bit transaction id, which can recur after a wraparound, so a verdict also
+// expires after noFillVerdictTTL, and a recurrence can mislead it for that long at most. It lives in one Server, in
+// memory, and is bounded: past maxNoFillVerdicts one verdict makes room for the next, and a lost verdict costs one read.
 type verdictSet struct {
 	mu sync.Mutex
 	m  map[uuid.UUID]noFillVerdict
 }
 
-const maxNoFillVerdicts = 4096
+const (
+	maxNoFillVerdicts = 4096
+	noFillVerdictTTL  = 10 * time.Minute
+)
+
+// noFillClock is the verdicts' clock; a variable for tests.
+var noFillClock = time.Now
 
 type noFillVerdict struct {
 	rowAt time.Time
 	rev   string
+	made  time.Time
 }
 
 func (v *verdictSet) holds(id uuid.UUID, rowAt time.Time, rev string) bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	got, ok := v.m[id]
+	if ok && noFillClock().Sub(got.made) >= noFillVerdictTTL {
+		delete(v.m, id)
+		return false
+	}
 	return ok && got.rev == rev && got.rowAt.Equal(rowAt)
 }
 
@@ -159,7 +172,7 @@ func (v *verdictSet) remember(id uuid.UUID, rowAt time.Time, rev string) {
 			break
 		}
 	}
-	v.m[id] = noFillVerdict{rowAt: rowAt, rev: rev}
+	v.m[id] = noFillVerdict{rowAt: rowAt, rev: rev, made: noFillClock()}
 }
 
 // recordingRevision is the revision of run's recording across its parts, or false when the store has none or it cannot
@@ -405,7 +418,15 @@ func recordingOutputGap(runID uuid.UUID) store.RunOutput {
 // The recording's I/O ends at deadline.
 func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdout []byte, deadline time.Time) (store.RunOutput, string) {
 	gap := recordingOutputGap(runID)
-	if !s.maskCovered(ctx, runID) {
+	// The coverage lookups are recording I/O too (they read the manifest store), so they share the read's deadline: one
+	// that runs out of time is the budget ending, which leaves the work pending, not data found uncovered.
+	readCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	expired := func() bool { return errors.Is(readCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil }
+	if !s.maskCovered(readCtx, runID) {
+		if expired() {
+			return gap, "recording_over_budget"
+		}
 		return gap, "mask_uncovered"
 	}
 	// The tail is private and takes no capture generation: a new one would leave the run's stored stdout and its
@@ -414,8 +435,6 @@ func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdou
 	tail.sink = &tailSink{ring: &tail.ring}
 	begins := &prefixCheck{want: stdout}
 	tail.mw = &liveMaskWriter{reg: s.cfg.MaskRegistry, runID: runID, dst: io.MultiWriter(tail.sink, begins), guard: s.maskGuard(runID)}
-	readCtx, cancel := context.WithDeadline(ctx, deadline)
-	defer cancel()
 	done := make(chan error, 1)
 	go func() {
 		if err := readCtx.Err(); err != nil {
@@ -452,8 +471,16 @@ func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdou
 	// question: in a sweep pass the caller's own deadline is what ended it, and
 	// a coverage read on that context could only answer "uncovered".
 	overBudget := readErr != nil && errors.Is(readCtx.Err(), context.DeadlineExceeded)
-	out, truncated, _, uncovered := tail.seal(!overBudget && !s.maskCovered(ctx, runID), true)
+	closing := !overBudget && !s.maskCovered(readCtx, runID)
+	if closing && expired() {
+		overBudget = true // the closing lookup ran out of the budget: the bytes are held back, and the work stays pending
+	}
+	out, truncated, _, uncovered := tail.seal(closing, true)
 	s.releaseRunOutput(runID, tail)
+	if closing && overBudget {
+		clear(out)
+		return gap, "recording_over_budget"
+	}
 	if errors.Is(readErr, recording.ErrErased) {
 		clear(out)
 		return gap, "recording_erased"
