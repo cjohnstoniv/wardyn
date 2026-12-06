@@ -41,7 +41,8 @@ import (
 
 const sinkHelloTimeout = 10 * time.Second
 
-// sinkDrainTimeout bounds Drain, the wait for a reconnecting proxy included. A variable so a test can shorten it.
+// sinkDrainTimeout bounds Drain in all: the sink's lock, a reconnecting proxy, an accept still being written and every
+// write. A variable so a test can shorten it.
 var sinkDrainTimeout = 5 * time.Second
 
 // sinkAcceptBound bounds Accept, which runs under the sink's lock: a spool whose file lock never frees
@@ -53,6 +54,8 @@ var (
 	// errSinkRunUnknown: the sink holds no such run, never registered or forgotten (sealed, or its spool
 	// erased).
 	errSinkRunUnknown = errors.New("decision sink: run not registered")
+	// errSessionNotReady: the session ended before its accept and first grant were written.
+	errSessionNotReady = errors.New("decision sink: the session ended before its accept")
 )
 
 type spoolSinkOptions struct {
@@ -86,8 +89,13 @@ type sinkRun struct {
 	id      uuid.UUID
 	keyHash [32]byte
 	spool   *runnerspool.Spool
-	writer  *os.File // the held writer.lock; nil once the producer is settled
-	sess    *sinkSession
+	// writer is the held writer.lock; nil once the producer is settled. Succeed holds a new one for the next producer,
+	// so it also tells a pending Drain whether the producer it was asked for is still the run's.
+	writer *os.File
+	sess   *sinkSession
+	// drained is the producer's drained reply, the settlement's proof: stored only by the run's current session, so
+	// it is always the current producer's at the current generation, and cleared by the next accept (the proxy tells
+	// each new session again) and by Succeed. Every Drain for the producer returns it.
 	drained *runnerspool.Drained
 	// fullHandled: the run's full spool was seen and acted on (EndVMsWithFullSpools); guarded by spoolSink.mu.
 	fullHandled bool
@@ -106,17 +114,41 @@ type sinkSession struct {
 	// same bytes the proxy counts against grant.Bytes.
 	bytesSince int64
 	epoch      uuid.UUID
-	wmu        sync.Mutex
-	drainCh    chan runnerspool.Drained
-	trace      bool // its accept granted call spans: ended when the organisation's version no longer gives that grant
-	orgV       int  // the organisation's version its accept named (orgVersion): ended when it moves
+	// wsem is the write lock, a channel so a writer waits only as long as its context allows. handle holds it from
+	// before the session is published until the accept and the first grant are written (ready): a proxy takes only an
+	// accept as a session's first frame (remoteSink.session), so no Drain, regrant or ack may go before them.
+	wsem  chan struct{}
+	ready bool // guarded by wsem
+	trace bool // its accept granted call spans: ended when the organisation's version no longer gives that grant
+	orgV  int  // the organisation's version its accept named (sinkGrantOf): ended when it moves
 }
 
-func (ss *sinkSession) send(f proxy.SinkFrame) error {
-	ss.wmu.Lock()
-	defer ss.wmu.Unlock()
+// send writes f once the session is ready. The wait for the write lock (another frame's write, or the accept still
+// being written) and the write itself end with ctx, and a ctx that has ended sends nothing.
+func (ss *sinkSession) send(ctx context.Context, f proxy.SinkFrame) error {
+	select {
+	case ss.wsem <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-ss.wsem }()
+	if !ss.ready {
+		return errSessionNotReady
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return ss.write(ctx, f)
+}
+
+// write writes f under the held write lock, for at most sinkHelloTimeout or until ctx's deadline, whichever is first.
+func (ss *sinkSession) write(ctx context.Context, f proxy.SinkFrame) error {
 	f.Gen = ss.gen
-	_ = ss.conn.SetWriteDeadline(time.Now().Add(sinkHelloTimeout))
+	deadline := time.Now().Add(sinkHelloTimeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	_ = ss.conn.SetWriteDeadline(deadline)
 	return proxy.WriteSinkFrame(ss.conn, f)
 }
 
@@ -377,10 +409,12 @@ func (s *spoolSink) handle(c *tls.Conn) {
 		return
 	}
 	trace, orgV := sinkGrantOf(s.org.Get())
-	ss := &sinkSession{run: r, conn: c, gen: acc.Gen, instance: instance, grant: acc.Grant, drainCh: make(chan runnerspool.Drained, 1), epoch: epoch,
+	ss := &sinkSession{run: r, conn: c, gen: acc.Gen, instance: instance, grant: acc.Grant, epoch: epoch, wsem: make(chan struct{}, 1),
 		trace: trace, orgV: orgV}
+	ss.wsem <- struct{}{} // held until the accept and the first grant are written
 	old := r.sess
-	r.sess = ss
+	// A drained reply names the generation it came on, which this accept moves past: the proxy tells the new session.
+	r.sess, r.drained = ss, nil
 	s.mu.Unlock()
 	if old != nil {
 		old.conn.Close() // superseded: its gen is fenced in the manifest already
@@ -388,8 +422,14 @@ func (s *spoolSink) handle(c *tls.Conn) {
 	_ = c.SetDeadline(time.Time{})
 	// RecordVersion is a build fact, whatever the organisation stores: this runner keeps a body of every version this build knows, and its
 	// replay holds one an older organisation cannot store. Trace and OrgRecordVersion carry what the organisation stores.
-	accept := proxy.SinkFrame{T: proxy.FrameAccept, Seq: acc.Seq, Usage: true, DNS: true, RecordVersion: runnerspool.RecordVersion, OrgRecordVersion: ss.orgV, Trace: ss.trace}
-	if ss.send(accept) != nil || ss.send(grantFrame(acc.Grant, ss.epoch)) != nil {
+	accept := proxy.SinkFrame{T: proxy.FrameAccept, Seq: acc.Seq, Usage: true, DNS: true, RecordVersion: runnerspool.RecordVersion, OrgRecordVersion: orgV, Trace: trace}
+	err = ss.write(ctx, accept)
+	if err == nil {
+		err = ss.write(ctx, grantFrame(acc.Grant, epoch))
+	}
+	ss.ready = err == nil
+	<-ss.wsem
+	if err != nil {
 		s.ended(ss)
 		return
 	}
@@ -455,7 +495,7 @@ func (s *spoolSink) pump(ctx context.Context, ss *sinkSession) error {
 			if fresh && disp == runnerspool.Appended && body.Activity {
 				_ = runneractivity.Record(s.opts.ActivityDir(r.id), body.Epoch)
 			}
-			if err := ss.send(proxy.SinkFrame{T: proxy.FrameAck, Seq: f.Seq, Disposition: string(disp)}); err != nil {
+			if err := ss.send(ctx, proxy.SinkFrame{T: proxy.FrameAck, Seq: f.Seq, Disposition: string(disp)}); err != nil {
 				return err
 			}
 			var added int64
@@ -470,14 +510,13 @@ func (s *spoolSink) pump(ctx context.Context, ss *sinkSession) error {
 				return err
 			}
 		case proxy.FrameDrained:
-			d := runnerspool.Drained{Gen: ss.gen, FinalSeq: f.FinalSeq, Consumed: f.Consumed}
+			// Only the run's current session stores the reply: a superseded one's names a generation the spool has
+			// moved past, which the settlement refuses, and must not replace the newer session's.
 			s.mu.Lock()
-			r.drained = &d
-			s.mu.Unlock()
-			select {
-			case ss.drainCh <- d:
-			default:
+			if r.sess == ss {
+				r.drained = &runnerspool.Drained{Gen: ss.gen, FinalSeq: f.FinalSeq, Consumed: f.Consumed}
 			}
+			s.mu.Unlock()
 		case proxy.FrameLapsed:
 			// Evidence only on an authenticated session at the current gen.
 			s.mu.Lock()
@@ -515,61 +554,79 @@ func (s *spoolSink) regrant(ctx context.Context, ss *sinkSession, seq, body int6
 		ss.bytesSince = 0 // the new grant's Base is the committed producer seq
 	}
 	ss.grant, ss.epoch = g, epoch
-	return ss.send(grantFrame(g, epoch))
+	return ss.send(ctx, grantFrame(g, epoch))
 }
 
-// Drain asks the run's proxy to stop reserving and flush, waiting at most 5 s in all. A run that is registered with
-// its producer unsettled but has no live session, as while its proxy reconnects after the sink ended its session,
-// waits for the reconnect inside that bound. Containment proceeds whatever it returns.
+// sinkDrainPoll is how often Drain looks at the run while it waits: for a session, a reconnect or the reply.
+const sinkDrainPoll = 25 * time.Millisecond
+
+// Drain asks the run's proxy to stop reserving and flush, and returns its drained reply, waiting at most
+// sinkDrainTimeout in all. It is for the producer it first finds: a session that ends before the reply is followed to
+// the same producer's next one, which is asked again (a proxy drains once, however often it is asked), and once that
+// producer is settled or the run handed to a new one (Succeed) the drain ends, and the new producer is never asked.
+// Every caller for the producer returns the reply the sink stored, one stored before it came included, without
+// asking again. A run the sink does not hold, or whose producer is settled, has nothing to wait for. Containment
+// proceeds whatever it returns.
 func (s *spoolSink) Drain(ctx context.Context, runID uuid.UUID) (runnerspool.Drained, error) {
 	ctx, cancel := context.WithTimeout(ctx, sinkDrainTimeout)
 	defer cancel()
-	ss, err := s.drainSession(ctx, runID)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return runnerspool.Drained{}, err
 	}
-	select {
-	case d := <-ss.drainCh:
-		return d, nil
-	case <-ctx.Done():
-		return runnerspool.Drained{}, ctx.Err()
-	}
-}
-
-// sinkDrainPoll is how often Drain looks for a session while the run's proxy reconnects.
-const sinkDrainPoll = 25 * time.Millisecond
-
-// drainSession sends the drain request on the run's live session. A run with no live session, or whose session
-// ends before the request is written, is retried until ctx ends; a run the sink does not hold, or whose producer
-// is settled, has nothing to wait for.
-func (s *spoolSink) drainSession(ctx context.Context, runID uuid.UUID) (*sinkSession, error) {
 	tick := time.NewTicker(sinkDrainPoll)
 	defer tick.Stop()
-	for {
-		s.mu.Lock()
-		r := s.runs[runID]
-		var ss *sinkSession
-		waiting := false
-		if r != nil {
-			ss = r.sess
-			waiting = r.writer != nil
+	var run *sinkRun
+	var producer *os.File // the producer's held writer lock (sinkRun.writer)
+	var asked *sinkSession
+	sawSession := false
+	timedOut := func(err error) error {
+		if !sawSession {
+			return fmt.Errorf("%w: waited for a reconnect: %w", errNoSinkSession, err)
 		}
+		return fmt.Errorf("decision sink: no drained reply: %w", err)
+	}
+	for first := true; ; first = false {
+		if err := s.lockCtx(ctx); err != nil {
+			return runnerspool.Drained{}, timedOut(err)
+		}
+		r := s.runs[runID]
+		if first && r != nil {
+			run, producer = r, r.writer
+		}
+		if r == nil || r != run || producer == nil || r.writer != producer {
+			s.mu.Unlock()
+			return runnerspool.Drained{}, errNoSinkSession
+		}
+		if d := r.drained; d != nil {
+			s.mu.Unlock()
+			return *d, nil
+		}
+		ss := r.sess
 		s.mu.Unlock()
-		if ss != nil {
-			if err := ss.send(proxy.SinkFrame{T: proxy.FrameDrain}); err == nil {
-				return ss, nil
-			} else if !waiting {
-				return nil, err
-			}
-		} else if !waiting {
-			return nil, errNoSinkSession
+		sawSession = sawSession || ss != nil
+		// A write that fails leaves the session unasked: it is ending, and a later look finds the next one.
+		if ss != nil && ss != asked && ss.send(ctx, proxy.SinkFrame{T: proxy.FrameDrain}) == nil {
+			asked = ss
 		}
 		select {
 		case <-tick.C:
 		case <-ctx.Done():
-			return nil, fmt.Errorf("%w: waited for a reconnect: %w", errNoSinkSession, ctx.Err())
+			return runnerspool.Drained{}, timedOut(ctx.Err())
 		}
 	}
+}
+
+// lockCtx takes s.mu unless ctx ends first: an Accept or a registration on a hung disk can hold it, and Drain must
+// still answer within its own bound.
+func (s *spoolSink) lockCtx(ctx context.Context) error {
+	for !s.mu.TryLock() {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	return nil
 }
 
 // ProducerGone writes off the run's liability on completion evidence only

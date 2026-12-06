@@ -42,6 +42,12 @@ type sinkHarness struct {
 
 func newSinkHarness(t *testing.T) *sinkHarness {
 	t.Helper()
+	return newSinkHarnessOn(t, nil)
+}
+
+// newSinkHarnessOn serves the sink on wrap's listener when wrap is set.
+func newSinkHarnessOn(t *testing.T, wrap func(net.Listener) net.Listener) *sinkHarness {
+	t.Helper()
 	h := &sinkHarness{t: t, dir: t.TempDir(), id: uuid.New()}
 	cert, pin, err := loadOrCreateSinkCert(filepath.Join(h.dir, "sink.key"))
 	if err != nil {
@@ -69,6 +75,9 @@ func newSinkHarness(t *testing.T) *sinkHarness {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if wrap != nil {
+		ln = wrap(ln)
 	}
 	h.addr = ln.Addr().String()
 	served := make(chan struct{})
@@ -115,12 +124,16 @@ func mustRead(t *testing.T, c net.Conn, want string) proxy.SinkFrame {
 
 func (h *sinkHarness) record(c net.Conn, gen uint64, seq int64, admitted bool) proxy.SinkFrame {
 	h.t.Helper()
-	body, _ := json.Marshal(proxy.RecordBody{Admitted: admitted, Decision: egress.DecisionLog{
-		Request: egress.Request{RunID: h.id, Host: "example.test", Time: time.Unix(int64(seq), 0).UTC()}, Decision: egress.Allow, RuleSource: "policy:allowed"}})
-	if err := proxy.WriteSinkFrame(c, proxy.SinkFrame{T: proxy.FrameRecord, Gen: gen, Seq: seq, Body: body}); err != nil {
+	if err := proxy.WriteSinkFrame(c, proxy.SinkFrame{T: proxy.FrameRecord, Gen: gen, Seq: seq, Body: h.recordBody(seq, admitted)}); err != nil {
 		h.t.Fatal(err)
 	}
 	return mustRead(h.t, c, proxy.FrameAck)
+}
+
+func (h *sinkHarness) recordBody(seq int64, admitted bool) json.RawMessage {
+	body, _ := json.Marshal(proxy.RecordBody{Admitted: admitted, Decision: egress.DecisionLog{
+		Request: egress.Request{RunID: h.id, Host: "example.test", Time: time.Unix(seq, 0).UTC()}, Decision: egress.Allow, RuleSource: "policy:allowed"}})
+	return body
 }
 
 func (h *sinkHarness) spool() *runnerspool.Spool {
@@ -234,7 +247,8 @@ func TestSpoolSinkDisconnectIsNotAnExit(t *testing.T) {
 }
 
 // TestSpoolSinkDrainWaitsForAReconnect: a stop that lands while the proxy is between sessions, as when the sink
-// ended its session over a version change, waits for the reconnect inside Drain's bound and drains the new session.
+// ended its session over a version change, waits for the reconnect inside Drain's bound and drains the new session,
+// after its accept and first grant.
 func TestSpoolSinkDrainWaitsForAReconnect(t *testing.T) {
 	h := newSinkHarness(t)
 	done := make(chan error, 1)
@@ -251,20 +265,8 @@ func TestSpoolSinkDrainWaitsForAReconnect(t *testing.T) {
 	default:
 	}
 	c := h.dial(h.key, inst)
-	// The drain may be written between the accept and the grant, or before them; read until both are in.
-	var gen uint64
-	for drained := false; !drained || gen == 0; {
-		f, err := read(t, c)
-		if err != nil {
-			t.Fatal(err)
-		}
-		switch f.T {
-		case proxy.FrameAccept:
-			gen = f.Gen
-		case proxy.FrameDrain:
-			drained = true
-		}
-	}
+	gen := proxyAccept(t, c).Gen
+	mustRead(t, c, proxy.FrameDrain)
 	if err := proxy.WriteSinkFrame(c, proxy.SinkFrame{T: proxy.FrameDrained, Gen: gen, FinalSeq: 0, Consumed: 0}); err != nil {
 		t.Fatal(err)
 	}
