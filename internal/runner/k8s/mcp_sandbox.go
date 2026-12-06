@@ -817,7 +817,7 @@ func (d *Driver) runHasMCP(ctx context.Context, ns string, runID uuid.UUID) bool
 
 // deleteMCPServices deletes the run's MCP Services by name, for every rank. Their slices go with the run's.
 // A refusal is handled as the run's own Service delete is: with keep off, a 403 is logged and teardown goes on
-// only when the Service then reads as gone, or cannot be read at all.
+// only when the Service then reads as gone. A Service the Role will not let this server read may remain.
 func (d *Driver) deleteMCPServices(ctx context.Context, ns string, runID uuid.UUID) error {
 	services := d.clientset.CoreV1().Services(ns)
 	for n := range runner.MCPSandboxMax {
@@ -827,7 +827,7 @@ func (d *Driver) deleteMCPServices(ctx context.Context, ns string, runID uuid.UU
 				continue
 			}
 			if !d.keepOn() && apierrors.IsForbidden(err) {
-				if _, gerr := services.Get(ctx, name, metav1.GetOptions{}); isNotFound(gerr) || apierrors.IsForbidden(gerr) {
+				if _, gerr := services.Get(ctx, name, metav1.GetOptions{}); isNotFound(gerr) {
 					slog.Warn("wardynd: k8s substrate: teardown could not delete an MCP Service: the runs Role lacks the per-run Service verbs",
 						slog.String("namespace", ns), slog.String("service", name), slog.String("error", err.Error()))
 					continue
