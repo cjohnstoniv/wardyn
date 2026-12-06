@@ -36,12 +36,11 @@ const AuditTargetTruncatedMarker = "…[truncated]"
 func CapAuditTarget(target string) string {
 	// The column is UTF-8 text, so Postgres refuses (22021) a target with a bad
 	// byte, and a refused row is replayed from the spool and refused again.
-	// Valid text passes through untouched. A NUL is no better: text cannot hold it (22021), so it
-	// becomes U+FFFD here too, for a caller that did not go through SanitizeAuditEvent.
+	// Valid text passes through untouched. A NUL is left for SanitizeAuditEvent, which runs first and records
+	// where it was: this cap only bounds the length.
 	if !utf8.ValidString(target) {
 		target = strings.ToValidUTF8(target, "\uFFFD")
 	}
-	target = strings.ReplaceAll(target, auditNUL, auditNULReplacement)
 	if len(target) <= MaxAuditTargetLen {
 		return target
 	}

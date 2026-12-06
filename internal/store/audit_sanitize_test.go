@@ -135,8 +135,34 @@ func TestSanitizeAuditEvent_NonObjectData(t *testing.T) {
 	}
 }
 
-func TestCapAuditTarget_ReplacesNUL(t *testing.T) {
-	if got := store.CapAuditTarget("/a\x00b"); got != "/a�b" {
-		t.Errorf("CapAuditTarget = %q, want the NUL replaced", got)
+// CapAuditTarget only bounds the length: a NUL is left for SanitizeAuditEvent, which runs first and records where it was.
+func TestCapAuditTarget_LeavesNULToSanitize(t *testing.T) {
+	if got := store.CapAuditTarget("/a\x00b"); got != "/a\x00b" {
+		t.Errorf("CapAuditTarget = %q, want the NUL kept", got)
+	}
+}
+
+// Data that is not exactly one valid JSON value keeps its original bytes, so the insert's own validation error
+// stands: trailing bytes, a second value, a truncated value. A NUL in the target is still replaced.
+func TestSanitizeAuditEvent_NotOneValueKeepsBytes(t *testing.T) {
+	for name, data := range map[string]string{
+		"trailing garbage": `{"p":"\u0000"} x`,
+		"two values":       `{"p":"\u0000"}{"q":"\u0000"}`,
+		"truncated":        `{"p":"\u0000"`,
+		"trailing comma":   `{"p":"\u0000",}`,
+	} {
+		ev := types.AuditEvent{Target: "/a\x00", Data: json.RawMessage(data)}
+		store.SanitizeAuditEvent(&ev)
+		if string(ev.Data) != data {
+			t.Errorf("%s: data %q, want the original bytes", name, ev.Data)
+		}
+		if ev.Target != "/a\uFFFD" {
+			t.Errorf("%s: target %q, want the NUL replaced", name, ev.Target)
+		}
+	}
+	ok := types.AuditEvent{Data: json.RawMessage(" {\"p\":\"\\u0000\"} \n")} // surrounding whitespace is still one value
+	store.SanitizeAuditEvent(&ok)
+	if bytes.Contains(ok.Data, []byte(`\u0000`)) {
+		t.Errorf("data %q, want a value with surrounding whitespace sanitized", ok.Data)
 	}
 }

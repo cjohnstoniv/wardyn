@@ -7,12 +7,14 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -183,5 +185,84 @@ func TestPG_AuditNUL_CollisionsKeepEveryField(t *testing.T) {
 	}
 	if list, _ := s.data["__sanitized"].([]any); len(list) != 1 || list[0] != "data/a�#2" {
 		t.Errorf("stored %s, want the list at __sanitized", s.raw)
+	}
+}
+
+// A write refused for a busy append slot has already been normalized: the event the sinks and the spool see is in its
+// stored form, with no hashes, and its replay lands once with that form and the list once.
+func TestPG_AuditNUL_BusyAdmissionThenReplay(t *testing.T) {
+	ctx := context.Background()
+	pool := runsPGPoolIsolated(t)
+	restore := db.AuditChainLockTimeout
+	db.AuditChainLockTimeout = 400 * time.Millisecond
+	t.Cleanup(func() { db.AuditChainLockTimeout = restore })
+	slots := store.AuditAppendSlotCount(pool)
+	holder, poller := outsideConn(t, pool), outsideConn(t, pool)
+	release := holdChainLockOn(t, holder)
+
+	var wg sync.WaitGroup
+	for range slots {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ev := auditProbeEvent()
+			_ = store.InsertAuditEvent(ctx, pool, &ev) // takes a slot and waits on the held chain lock
+		}()
+	}
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		var n int
+		if err := poller.QueryRow(ctx, slotWaitersSQL, db.AuditChainLockKey).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n >= slots {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d of %d slots are taken", n, slots)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	ev := nulEvent()
+	err := store.InsertAuditEvent(ctx, pool, &ev)
+	if !isLockRefusal(err) { // busy, or the lock wait's own bound when a slot freed first: either way the write was refused
+		t.Fatalf("write with every slot taken and the chain lock held = %v, want a busy or lock-timeout refusal", err)
+	}
+	if strings.Contains(ev.Target, "\x00") || strings.Contains(ev.Actor, "\x00") || strings.Contains(string(ev.Data), `\u0000`) {
+		t.Errorf("a busy refusal left the event with a NUL: %q %q %s", ev.Target, ev.Actor, ev.Data)
+	}
+	if ev.PrevHash != "" || ev.RowHash != "" {
+		t.Errorf("a refused write carries hashes %q %q", ev.PrevHash, ev.RowHash)
+	}
+	if n := auditRowsWithID(t, pool, ev.ID); n != 0 {
+		t.Fatalf("%d rows stored by a refused write, want none", n)
+	}
+	release()
+	wg.Wait()
+
+	if err := store.InsertAuditEvent(store.WithAuditReplay(ctx), pool, &ev); err != nil { // the spool's replay of the event the sinks saw
+		t.Fatalf("replay: %v", err)
+	}
+	if n := auditRowsWithID(t, pool, ev.ID); n != 1 {
+		t.Fatalf("%d rows after the replay, want 1", n)
+	}
+	wantNULStored(t, "replay after a busy refusal", readStoredAudit(t, pool, ev.ID))
+}
+
+// Data that is not one valid JSON value is not rewritten: the insert's own error stands, nothing is stored, and the
+// event's data keeps its original bytes.
+func TestPG_AuditNUL_TrailingGarbageKeepsTheInsertError(t *testing.T) {
+	ctx := context.Background()
+	pool := runsPGPoolIsolated(t)
+	ev := nulEvent()
+	ev.Data = json.RawMessage(`{"path":"/a\u0000b"} trailing`)
+	if err := store.InsertAuditEvent(ctx, pool, &ev); err == nil {
+		t.Fatal("a row whose data is not one JSON value was stored")
+	}
+	if string(ev.Data) != `{"path":"/a\u0000b"} trailing` {
+		t.Errorf("data %s, want the original bytes", ev.Data)
+	}
+	if n := auditRowsWithID(t, pool, ev.ID); n != 0 {
+		t.Errorf("%d rows stored, want none", n)
 	}
 }

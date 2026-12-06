@@ -6,6 +6,7 @@ package store
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"sort"
 	"strconv"
 	"strings"
@@ -32,8 +33,12 @@ var auditNULEscape = []byte(`\u0000`)
 //
 // A member name that collides with another once its NUL is replaced keeps the replaced name with a suffix
 // ("name�#2", "#3", ...), so no field is lost. The list goes under "sanitized", or, when the row already
-// has a member of that name, under the first free of "_sanitized", "__sanitized", ... . A row whose data is not
-// a JSON object has its NULs replaced and no list.
+// has a member of that name, under the first free of "_sanitized", "__sanitized", ... .
+//
+// Two limits. Data that is not exactly one valid JSON value is kept as it came, so the insert's own validation
+// error stands. Data that is valid but not a JSON object (an array or a bare string; nothing in this tree writes
+// one) has its NULs replaced and carries no list, and no envelope is put around it, since that would change the
+// shape its readers expect; a NUL in the target, actor or source IP of such a row is replaced and goes unlisted.
 func SanitizeAuditEvent(ev *types.AuditEvent) {
 	var paths []string
 	fix := func(name string, s *string) {
@@ -59,13 +64,16 @@ func SanitizeAuditEvent(ev *types.AuditEvent) {
 }
 
 // sanitizeAuditData replaces NULs in every string value and member name of data. ok is false when data
-// does not decode (the marshal that follows then reports it, as it always did) or holds no NUL after all,
-// the `\\u0000` case. Numbers are kept as written.
+// is not exactly one valid JSON value (the marshal that follows then reports it, as it always did) or holds no
+// NUL after all, the `\\u0000` case. Numbers are kept as written.
 func sanitizeAuditData(data json.RawMessage) (out json.RawMessage, paths []string, ok bool) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	var v any
 	if err := dec.Decode(&v); err != nil {
+		return nil, nil, false
+	}
+	if _, err := dec.Token(); err != io.EOF { // trailing bytes: not one value, so the original bytes stand
 		return nil, nil, false
 	}
 	var changed bool

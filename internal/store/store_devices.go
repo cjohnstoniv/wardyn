@@ -235,9 +235,6 @@ func FederatedRowProblem(r types.FederatedAuditRow) string {
 	if r.DeviceID != nil {
 		return "device_id is set by this organisation, not claimed"
 	}
-	if strings.Contains(r.Target, auditNUL) { // CapAuditTarget replaces it now; a claimed target is stored as claimed
-		return "target holds a NUL"
-	}
 	if CapAuditTarget(r.Target) != r.Target {
 		return fmt.Sprintf("target exceeds %d bytes", MaxAuditTargetLen)
 	}

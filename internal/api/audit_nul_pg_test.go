@@ -7,10 +7,12 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -61,5 +63,46 @@ func TestPG_AuditSpool_NULPathDenyDrainsAndIsListed(t *testing.T) {
 	}
 	if list, _ := data["sanitized"].([]any); len(list) != 1 || list[0] != "data/path" {
 		t.Errorf("row data %s, want sanitized to name data/path", row.Data)
+	}
+}
+
+// A strict intent row (the change's audit.intent.record) for a request whose path and route parameter hold an encoded
+// NUL is stored, and the row lists where: the target, data/path and data/params/id. The cap on the path and the
+// parameters cuts a length only and leaves the NUL to the store, so the locations survive to the list.
+func TestPG_StrictIntentNULPathKeepsItsLocations(t *testing.T) {
+	e := newUnitAuditEnv(t)
+	e.srv.cfg.AuditStrict = store.Recorder{Pool: e.pool}
+	r := httptest.NewRequest(http.MethodPut, "/api/v1/policies/x", nil)
+	r.URL.Path = "/api/v1/policies/p\x00q"
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("id", "p\x00q")
+	rctx.RoutePatterns = []string{"/api/v1/policies/{id}"}
+	r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
+	if !e.srv.recordStrictIntent(r, rctx, nil) {
+		t.Fatal("the strict intent row for a NUL path was refused")
+	}
+	var target, raw string
+	if err := e.pool.QueryRow(context.Background(),
+		`SELECT target, data::text FROM audit_events WHERE action = 'audit.intent.record' ORDER BY seq DESC LIMIT 1`).Scan(&target, &raw); err != nil {
+		t.Fatal(err)
+	}
+	var data map[string]any
+	if err := json.Unmarshal([]byte(raw), &data); err != nil {
+		t.Fatal(err)
+	}
+	if target != "/api/v1/policies/p�q" || data["path"] != target {
+		t.Errorf("target %q path %v, want the NUL replaced", target, data["path"])
+	}
+	params, _ := data["params"].(map[string]any)
+	if params["id"] != "p�q" {
+		t.Errorf("params %v, want id with U+FFFD", data["params"])
+	}
+	list, _ := data["sanitized"].([]any)
+	want := map[string]bool{"target": true, "data/path": true, "data/params/id": true}
+	for _, p := range list {
+		delete(want, p.(string))
+	}
+	if len(want) != 0 || len(list) != 3 {
+		t.Errorf("sanitized = %v, want target, data/path and data/params/id", list)
 	}
 }
