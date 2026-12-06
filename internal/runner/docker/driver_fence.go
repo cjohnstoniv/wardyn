@@ -146,48 +146,57 @@ func isNotConnected(err error) bool {
 
 // isNameConflict detects a create refused because its name is taken.
 func isNameConflict(err error) bool {
-	return err != nil && (errdefs.IsConflict(err) || strings.Contains(err.Error(), "is already in use"))
+	return err != nil && !errors.Is(err, errKeyUnsettled) && (errdefs.IsConflict(err) || strings.Contains(err.Error(), "is already in use"))
 }
 
-// proxyAt inspects the run's proxy by its name and answers the container id it found, the policy generation
-// its label names (0 for none, or one that is not a non-negative number) and whether there is one. Every
-// removal that follows names the id it answered, so a proxy started under the same name in between is
-// never the one removed.
-func (d *Driver) proxyAt(ctx context.Context, id uuid.UUID) (containerID string, gen int, found bool, err error) {
+// errKeyUnsettled marks a failed proxy create whose decision sink key could not be settled. No retry can hand the
+// run a key of its own while that one is the run's producer, so the failure is never a name conflict to retry.
+var errKeyUnsettled = errors.New("docker: the sink key of a proxy whose create failed is not settled")
+
+// proxyAt inspects the run's proxy by its name and answers the container id it found ("" for none), the
+// policy generation its label names (0 for none, or one that is not a non-negative number) and, on a runner,
+// its producer in the decision sink: the key hash its labelSinkKey names ("" for none). Every removal and
+// settlement that follows names the id and the producer it answered, so a proxy started under the same name
+// in between is never the one removed or settled.
+func (d *Driver) proxyAt(ctx context.Context, id uuid.UUID) (containerID string, gen int, producer string, err error) {
 	res, err := d.cli.ContainerInspect(ctx, proxyContainerName(id), client.ContainerInspectOptions{})
 	if isNotFound(err) {
-		return "", 0, false, nil
+		return "", 0, "", nil
 	}
 	if err != nil {
-		return "", 0, false, fmt.Errorf("docker: inspect proxy: %w", err)
+		return "", 0, "", fmt.Errorf("docker: inspect proxy: %w", err)
 	}
 	if res.Container.Config != nil {
 		if n, perr := strconv.Atoi(res.Container.Config.Labels[labelProxyGeneration]); perr == nil && n > 0 {
 			gen = n
 		}
+		if h := res.Container.Config.Labels[labelSinkKey]; h != "" {
+			producer = h
+		}
 	}
-	return res.Container.ID, gen, true, nil
+	return res.Container.ID, gen, producer, nil
 }
 
-// removeProxyAt is removeProxy by the container id proxyAt answered. cid "" is no proxy: nothing to remove,
-// and the producer is settled as removeProxy does.
-func (d *Driver) removeProxyAt(ctx context.Context, runID uuid.UUID, cid string) error {
+// removeProxyAt is removeProxy by the container id and the producer proxyAt answered. cid "" is no proxy:
+// nothing to remove, and the producer is settled.
+func (d *Driver) removeProxyAt(ctx context.Context, runID uuid.UUID, cid, producer string) error {
 	d.closeLocalModels(runID) // before the remove frees the proxy's addresses
 	if cid != "" {
 		if _, err := d.cli.ContainerRemove(ctx, cid, client.ContainerRemoveOptions{Force: true}); err != nil && !isNotFound(err) {
 			return fmt.Errorf("docker: remove proxy: %w", err)
 		}
 	}
-	return d.proxyGone(ctx, runID)
+	return d.proxyGone(ctx, runID, producer)
 }
 
-// stopProxyAt is stopProxy by the container id proxyAt answered: the graceful stop, the kill when that
-// fails, then the removal, all of that container and no other.
-func (d *Driver) stopProxyAt(ctx context.Context, runID uuid.UUID, cid string) error {
+// stopProxyAt is stopProxy by the container id and the producer proxyAt answered: the graceful stop, the
+// kill when that fails, then the removal, all of that container and no other, and the settlement of its
+// producer and no other.
+func (d *Driver) stopProxyAt(ctx context.Context, runID uuid.UUID, cid, producer string) error {
 	if cid == "" {
-		return d.removeProxyAt(ctx, runID, "")
+		return d.removeProxyAt(ctx, runID, "", producer)
 	}
-	d.drainSink(ctx, runID)
+	d.drainSink(ctx, runID, producer)
 	timeout := int(stopTimeout.Seconds())
 	_, err := d.cli.ContainerStop(ctx, cid, client.ContainerStopOptions{Timeout: &timeout})
 	if err != nil && !isNotFound(err) {
@@ -195,25 +204,25 @@ func (d *Driver) stopProxyAt(ctx context.Context, runID uuid.UUID, cid string) e
 			return fmt.Errorf("docker: stop proxy: %w; kill proxy: %w", err, kerr)
 		}
 	}
-	return d.removeProxyAt(ctx, runID, cid)
+	return d.removeProxyAt(ctx, runID, cid, producer)
 }
 
-// checkStopGeneration resolves the run's proxy for a stop or an end that acts for gen. A proxy started for a
-// newer generation refuses it with runner.ErrProxyGenerationNewer and nothing is touched; the same
-// generation is the caller's own proxy and goes.
-func (d *Driver) checkStopGeneration(ctx context.Context, ref string, gen int) (runID uuid.UUID, cid string, err error) {
+// checkStopGeneration resolves the run's proxy for a stop or an end that acts for gen, with its producer
+// (proxyAt). A proxy started for a newer generation refuses it with runner.ErrProxyGenerationNewer and
+// nothing is touched; the same generation is the caller's own proxy and goes.
+func (d *Driver) checkStopGeneration(ctx context.Context, ref string, gen int) (runID uuid.UUID, cid, producer string, err error) {
 	runID, err = d.proxyRunID(ctx, ref)
 	if err != nil {
-		return uuid.Nil, "", err
+		return uuid.Nil, "", "", err
 	}
-	cid, have, _, err := d.proxyAt(ctx, runID)
+	cid, have, producer, err := d.proxyAt(ctx, runID)
 	if err != nil {
-		return uuid.Nil, "", err
+		return uuid.Nil, "", "", err
 	}
 	if have > gen {
-		return uuid.Nil, "", fmt.Errorf("%w: it is for generation %d, this call is for %d", runner.ErrProxyGenerationNewer, have, gen)
+		return uuid.Nil, "", "", fmt.Errorf("%w: it is for generation %d, this call is for %d", runner.ErrProxyGenerationNewer, have, gen)
 	}
-	return runID, cid, nil
+	return runID, cid, producer, nil
 }
 
 // StopProxyAt is StopProxy that acts for policy generation gen (runner.ProxyGenerationStopper): gen 0 is
@@ -223,11 +232,11 @@ func (d *Driver) StopProxyAt(ctx context.Context, ref string, gen int) error {
 	if gen == 0 {
 		return d.StopProxy(ctx, ref)
 	}
-	runID, cid, err := d.checkStopGeneration(ctx, ref, gen)
+	runID, cid, producer, err := d.checkStopGeneration(ctx, ref, gen)
 	if err != nil {
 		return err
 	}
-	err = d.stopProxyAt(ctx, runID, cid)
+	err = d.stopProxyAt(ctx, runID, cid, producer)
 	if err == nil {
 		return nil
 	}
@@ -246,7 +255,7 @@ func (d *Driver) EndSandboxAt(ctx context.Context, ref string, gen int) (endErr 
 	if gen == 0 {
 		return d.EndSandbox(ctx, ref)
 	}
-	runID, cid, err := d.checkStopGeneration(ctx, ref, gen)
+	runID, cid, producer, err := d.checkStopGeneration(ctx, ref, gen)
 	if err != nil {
 		return err
 	}
@@ -261,7 +270,7 @@ func (d *Driver) EndSandboxAt(ctx context.Context, ref string, gen int) (endErr 
 	if _, err := d.cli.ContainerStop(ctx, ref, client.ContainerStopOptions{Timeout: &timeout}); err != nil && !isNotFound(err) {
 		return fmt.Errorf("docker: stop agent: %w", err)
 	}
-	if err := d.stopProxyAt(ctx, runID, cid); err != nil {
+	if err := d.stopProxyAt(ctx, runID, cid, producer); err != nil {
 		return err
 	}
 	return wipeErr
@@ -269,20 +278,21 @@ func (d *Driver) EndSandboxAt(ctx context.Context, ref string, gen int) (endErr 
 
 // removeProxyForReplace removes the run's proxy ahead of a replacement that acts for policy generation gen.
 // With gen > 0, a proxy whose label is gen or newer refuses it with runner.ErrProxyGenerationNewer before
-// anything is touched, the drain included. What it removes is the container it inspected: a proxy
-// started under the same name since is not it. A failed remove is runner.ErrProxyReplaceFailed, as a
-// failed removeProxy was; the inspect and the refusal are not, for nothing was removed.
+// anything is touched, the drain included. What it removes, and the producer it settles, is the container
+// it inspected: a proxy started under the same name since is not it. A failed remove is
+// runner.ErrProxyReplaceFailed, as a failed removeProxy was; the inspect and the refusal are not, for
+// nothing was removed.
 func (d *Driver) removeProxyForReplace(ctx context.Context, id uuid.UUID, gen int) error {
-	cid, have, _, err := d.proxyAt(ctx, id)
+	cid, have, producer, err := d.proxyAt(ctx, id)
 	if err != nil {
 		return fmt.Errorf("docker: replace proxy: %w", err)
 	}
 	if gen > 0 && have >= gen {
 		return fmt.Errorf("%w: it is for generation %d, this replace is for %d", runner.ErrProxyGenerationNewer, have, gen)
 	}
-	d.drainSink(ctx, id)
+	d.drainSink(ctx, id, producer)
 	// A failed remove may still have removed it.
-	if err := d.removeProxyAt(ctx, id, cid); err != nil {
+	if err := d.removeProxyAt(ctx, id, cid, producer); err != nil {
 		return fmt.Errorf("%w: %w", runner.ErrProxyReplaceFailed, err)
 	}
 	return nil

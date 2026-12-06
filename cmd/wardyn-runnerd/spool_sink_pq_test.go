@@ -6,8 +6,11 @@ package main
 import (
 	"crypto/tls"
 	"errors"
+	"log/slog"
 	"net"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -70,4 +73,47 @@ func sinkHandshake(t *testing.T, srv, cli *tls.Config) (tls.ConnectionState, err
 	c := tls.Client(raw, cli)
 	_ = c.Handshake()
 	return c.ConnectionState(), <-done
+}
+
+// lockedBuffer is a log sink a test reads while a session goroutine writes it.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// The decision sink names a classical-only proxy in its log when the connection goes through handle, where the
+// handshake error is otherwise dropped: the proxy sees only a bad certificate alert.
+func TestPQSkew_SpoolSinkLogsAClassicalProxyThroughHandle(t *testing.T) {
+	var logs lockedBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	h := newSinkHarness(t)
+	c, err := tls.Dial("tcp", h.addr, &tls.Config{
+		InsecureSkipVerify: true, //nolint:gosec // the test checks the sink's group refusal, not its key
+		NextProtos:         []string{proxy.SinkALPN}, MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519},
+	})
+	if err == nil { // TLS 1.3 may finish the client's side before the server's alert arrives
+		c.Close()
+	}
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if strings.Contains(logs.String(), "decision sink refused a peer") {
+			break
+		}
+	}
+	if out := logs.String(); !strings.Contains(out, "decision sink refused a peer") || !strings.Contains(out, "hybrid post-quantum") {
+		t.Fatalf("the refusal of a classical-only proxy was not logged by name:\n%s", out)
+	}
 }

@@ -50,7 +50,8 @@ import (
 //   - an agent request through it succeeds, and its decision lands in runnerd's spool and is
 //     acknowledged by the organisation;
 //   - a revive (ReplaceProxy) hands the run to a new proxy, whose request lands the same way;
-//   - the containment stop (StopProxy) drains and settles it with nothing lost, and the records stay.
+//   - the containment stop (StopProxy) drains and settles it, and the records stay: each settlement is
+//     exact with nothing lost, or an estimate of the credit its proxy held.
 //
 // The allowed host is an internal_hosts name the proxy's hosts map to a CGNAT bridge gateway where a
 // host-network httpd answers, as the internal_hosts runner pin does. Skipped unless WARDYN_TEST_DOCKER=1.
@@ -83,7 +84,7 @@ func TestDockerProxySendsDecisionsToTheSink_Live(t *testing.T) {
 	port := strconv.Itoa(20000 + mathrand.IntN(10000))
 	httpd := "wardyn-sink-httpd-" + tag
 	sinkDocker(t, "run", "-d", "--name", httpd, "--network", "host", "busybox:latest",
-		"sh", "-c", "mkdir -p /w && echo internal > /w/index.html && exec httpd -f -p "+port+" -h /w")
+		"sh", "-c", "mkdir -p /w && echo internal > /w/create && echo internal > /w/revive && exec httpd -f -p "+port+" -h /w")
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", httpd).Run() })
 	const host = "svc.corp.internal"
 
@@ -197,35 +198,47 @@ func TestDockerProxySendsDecisionsToTheSink_Live(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer spool.Close()
-	fetch := func(step string) {
+	// fetch asks for path, one of the two pages: each proxy asks for its own, so its decision is told apart.
+	fetch := func(path string) {
 		t.Helper()
-		code, out := sinkLiveExec(t, ctx, sub, ref, "http_proxy=http://wardyn-proxy:"+strconv.Itoa(runner.ProxyListenPort)+" wget -q -T 20 -O - http://"+host+":"+port+"/ 2>&1")
+		code, out := sinkLiveExec(t, ctx, sub, ref, "http_proxy=http://wardyn-proxy:"+strconv.Itoa(runner.ProxyListenPort)+" wget -q -T 20 -O - http://"+host+":"+port+path+" 2>&1")
 		if code != 0 || strings.TrimSpace(out) != "internal" {
-			t.Fatalf("%s: the agent's request through its proxy = %d %q, want the page", step, code, out)
+			t.Fatalf("%s: the agent's request through its proxy = %d %q, want the page", path, code, out)
 		}
 	}
-	// allowed is the organisation's rows that are allowed decisions for host.
-	allowed := func() []runnerspool.Record {
+	// rows is the organisation's rows by sequence: a row delivered again must be the same row.
+	rows := func() map[int64]runnerspool.Record {
 		orgMu.Lock()
 		defer orgMu.Unlock()
-		var out []runnerspool.Record
+		out := map[int64]runnerspool.Record{}
 		for _, r := range orgRows {
-			if r.Decision.Request.Host == host && r.Decision.Decision == egress.Allow && r.ValidHash() {
-				out = append(out, r)
+			if p, ok := out[r.Seq]; ok && p.Hash != r.Hash {
+				t.Fatalf("the organisation got two rows at sequence %d: %+v and %+v", r.Seq, p, r)
 			}
+			out[r.Seq] = r
 		}
 		return out
 	}
-	// landed waits up to a minute until the organisation got the nth allowed decision for host from
-	// runnerd's spool, and runnerd recorded its acknowledgement.
-	landed := func(step string, n int) {
+	// decision is the sequence of the organisation's allowed decision for path, in a row whose hash checks; 0
+	// for none.
+	decision := func(path string) int64 {
+		for seq, r := range rows() {
+			if q := r.Decision.Request; q.Host == host && q.Path == path && r.Decision.Decision == egress.Allow && r.ValidHash() {
+				return seq
+			}
+		}
+		return 0
+	}
+	// landed waits up to a minute until the organisation got the decision for path from runnerd's spool, and
+	// runnerd recorded its acknowledgement.
+	landed := func(path string) {
 		t.Helper()
 		ctx, done := context.WithTimeout(ctx, time.Minute)
 		defer done()
-		for len(allowed()) < n {
-			sinkLiveWait(t, ctx, step+": the decision never reached the organisation through runnerd's spool")
+		seq := decision(path)
+		for ; seq == 0; seq = decision(path) {
+			sinkLiveWait(t, ctx, path+": the decision never reached the organisation through runnerd's spool")
 		}
-		seq := allowed()[n-1].Seq
 		for {
 			pos, err := spool.Get(ctx)
 			if err != nil {
@@ -234,11 +247,11 @@ func TestDockerProxySendsDecisionsToTheSink_Live(t *testing.T) {
 			if pos.Seq >= seq {
 				return
 			}
-			sinkLiveWait(t, ctx, step+": runnerd never recorded the organisation's acknowledgement")
+			sinkLiveWait(t, ctx, path+": runnerd never recorded the organisation's acknowledgement")
 		}
 	}
-	fetch("create")
-	landed("create", 1)
+	fetch("/create")
+	landed("/create")
 
 	cfgJSON, err := runner.BuildProxyConfig(runID, pc, runner.ProxyListenPort)
 	if err != nil {
@@ -247,18 +260,18 @@ func TestDockerProxySendsDecisionsToTheSink_Live(t *testing.T) {
 	if err := org.ReplaceProxy(ctx, created.Ref, cfgJSON); err != nil {
 		t.Fatalf("ReplaceProxy: %v", err)
 	}
-	fetch("revive")
-	landed("revive", 2)
+	fetch("/revive")
+	landed("/revive")
 
 	if err := org.StopProxy(ctx, created.Ref); err != nil {
 		t.Fatalf("StopProxy: %v", err)
 	}
 	l, err := spool.Liability(ctx)
 	if err != nil || !l.Settled() || l.PendingLoss != nil {
-		t.Fatalf("after the stop: liability %+v (%v); want the producer settled", l, err)
+		t.Fatalf("after the stop: liability %+v (%v); want the producer settled and its loss row written", l, err)
 	}
-	// A loss row, had the stop lost anything, was written before StopProxy returned: once the
-	// organisation has every row, none may be one.
+	// A loss row was written before StopProxy returned: once the organisation has every row, each is
+	// checked below.
 	for {
 		depth, _, _, err := spool.Stats(ctx)
 		if err != nil {
@@ -269,15 +282,38 @@ func TestDockerProxySendsDecisionsToTheSink_Live(t *testing.T) {
 		}
 		sinkLiveWait(t, ctx, "the organisation never got the spool's last rows")
 	}
-	orgMu.Lock()
-	defer orgMu.Unlock()
-	for _, r := range orgRows {
-		if r.Decision.RuleSource == "builtin:spool-lost" {
-			t.Fatalf("a loss row after drained stops: %+v", r)
+	// Each settlement, the revive's of the first proxy and the stop's of the second, is exact when runnerd
+	// read that proxy's stream to its end first, and an estimate when the container's removal came first:
+	// Docker's stop waits for the container, not for runnerd's reader. The drained proxies lost nothing, so
+	// an exact settlement writes no row, and an estimate's row counts only the credit the proxy held. Each
+	// order is tested on its own, deterministically: TestSpoolSinkSettlesOnAReplyReadToTheEnd and
+	// TestSpoolSinkSettlesAnUnreadStreamAsAnEstimate.
+	//
+	// The revive settled the first proxy before the replacement was accepted, so the first proxy's loss row
+	// comes between the two decisions, and the replacement's after its own.
+	first, next := decision("/create"), decision("/revive")
+	decisions, firstLosses, nextLosses := 0, 0, 0
+	for seq, r := range rows() {
+		switch {
+		case r.Decision.RuleSource == "builtin:spool-lost" && r.ValidHash():
+			n, ok := strings.CutSuffix(r.Decision.Cause, " egress decisions were not recorded (estimate)")
+			if c, err := strconv.Atoi(n); !ok || err != nil || c < 1 || c > runnerspool.GrantRecords || seq < first {
+				t.Fatalf("a loss row that is not the credit's estimate, or that comes before the first decision: %+v", r)
+			}
+			if seq < next {
+				firstLosses++
+			} else {
+				nextLosses++
+			}
+		case r.Decision.Request.Host == host && r.Decision.Decision == egress.Allow && r.ValidHash():
+			decisions++
+		default:
+			t.Fatalf("the organisation got a row it should not have: %+v", r)
 		}
 	}
-	if len(orgRows) != 2 {
-		t.Fatalf("the organisation got %d rows, want the two decisions", len(orgRows))
+	if decisions != 2 || first == 0 || first >= next || firstLosses > 1 || nextLosses > 1 {
+		t.Fatalf("the organisation got %d decisions (at %d and %d) and %d, %d loss rows; want each proxy's own decision, in order, and at most one loss row per proxy",
+			decisions, first, next, firstLosses, nextLosses)
 	}
 }
 

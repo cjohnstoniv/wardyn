@@ -726,19 +726,21 @@ func (a sinkAdapter) ProxyConfig(key string) any {
 	return proxy.DecisionSinkConfig{URL: a.url(), SPKISHA256: a.s.SPKIPin(), Key: key}
 }
 
-// Drain answers whatever the proxy did; its reply is the sink's own record (runnerspool.Drained).
-// The proxy closes no open tunnel on drain: those end with the pod or
-// container, which is why the caller removes it right after and never treats a drain as evidence.
-func (a sinkAdapter) Drain(ctx context.Context, id uuid.UUID) error {
-	_, err := a.s.Drain(ctx, id)
-	return err
+// Drain answers whatever the proxy did; its reply is the sink's own record (runnerspool.Drained). Nothing to drain (a
+// run already settled, or another producer's) is no failure, so the driver logs none. A drained proxy admits nothing
+// more and closes its open tunnels; the caller removes it right after, and never treats a drain as evidence.
+func (a sinkAdapter) Drain(ctx context.Context, id uuid.UUID, hash [32]byte) error {
+	if _, err := a.s.Drain(ctx, id, hash); !errors.Is(err, errNothingToDrain) {
+		return err
+	}
+	return nil
 }
 
-// ProducerGone settles the run's producer. A run the sink no longer holds (sealed at retirement, its
-// spool erased, or retired before this restart) has nothing left to settle, so a later stop of it, such as
-// the orphan sweep removing a kept agent, still succeeds.
-func (a sinkAdapter) ProducerGone(ctx context.Context, id uuid.UUID) error {
-	_, err := a.s.ProducerGone(ctx, id)
+// ProducerGone settles the run's producer hash, the one the driver saw end. A run the sink no longer holds (sealed at
+// retirement, its spool erased, or retired before this restart) has nothing left to settle, so a later stop of it,
+// such as the orphan sweep removing a kept agent, still succeeds.
+func (a sinkAdapter) ProducerGone(ctx context.Context, id uuid.UUID, hash [32]byte) error {
+	_, err := a.s.ProducerGone(ctx, id, hash)
 	if errors.Is(err, errSinkRunUnknown) {
 		return nil
 	}

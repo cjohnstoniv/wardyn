@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"io"
 	"testing"
 )
 
@@ -51,5 +52,32 @@ func TestSinkAccept_OlderProxyIgnoresOrgVersion(t *testing.T) {
 	// And this build's own decoder keeps tolerating a key it does not know, which is what lets the next field ride the same way.
 	if f, err := ReadSinkFrame(sinkWire(t, `{"t":"accept","gen":4,"record_version":3,"org_record_version":3,"future":1}`)); err != nil || f.OrgRecordVersion != 3 {
 		t.Fatalf("decode with an unknown key = %+v (%v)", f, err)
+	}
+}
+
+// A stream that ends where a new frame would begin is io.EOF; one that ends inside a frame, in its length or before
+// or inside its body, is io.ErrUnexpectedEOF, so runnerd never takes a frame it saw begin for the stream's normal end.
+func TestReadSinkFrameTellsACutFromTheEnd(t *testing.T) {
+	whole := sinkWire(t, `{"t":"drained","gen":1,"final_seq":1,"consumed":2}`)
+	b := make([]byte, whole.Len())
+	if _, err := whole.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		wire []byte
+		want error
+	}{
+		{"nothing", nil, io.EOF},
+		{"part of the length", b[:2], io.ErrUnexpectedEOF},
+		{"the length alone", b[:4], io.ErrUnexpectedEOF},
+		{"part of the body", b[:9], io.ErrUnexpectedEOF},
+	} {
+		if f, err := ReadSinkFrame(bytes.NewReader(tc.wire)); err != tc.want {
+			t.Errorf("%s: %+v, %v; want %v", tc.name, f, err, tc.want)
+		}
+	}
+	if f, err := ReadSinkFrame(bytes.NewReader(b)); err != nil || f.T != FrameDrained || f.Consumed != 2 {
+		t.Fatalf("the whole frame: %+v, %v", f, err)
 	}
 }

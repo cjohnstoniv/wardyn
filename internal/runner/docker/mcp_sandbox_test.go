@@ -411,7 +411,10 @@ type drainLogSink struct {
 	r recordingDocker
 }
 
-func (s drainLogSink) Drain(context.Context, uuid.UUID) error { s.r.note("drain"); return nil }
+func (s drainLogSink) Drain(context.Context, uuid.UUID, [32]byte) error {
+	s.r.note("drain")
+	return nil
+}
 
 // TestStopMCPProxiesDrainsThenRemoves: the run's sink is drained first, then each MCP proxy is stopped with the
 // stop timeout before any kill or remove, and the MCP containers stay.

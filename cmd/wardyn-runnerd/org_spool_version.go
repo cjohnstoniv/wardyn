@@ -17,7 +17,9 @@ type orgSpoolVersion struct {
 	onChange func(from, to int)
 }
 
-// Set records v, read as at least 1.
+// Set records v, read as at least 1. The first AUTH_OK after a start compares with 1 too: a proxy reads its grant only
+// at its accept, so a session accepted before that connect keeps version 1's grant until it reconnects, and the sink
+// ends only the sessions whose grant the new version changes (renegotiate). A first version of 1 changes nothing.
 func (o *orgSpoolVersion) Set(v int) {
 	v = min(max(v, 1), math.MaxInt32)
 	from := max(int(o.v.Swap(int32(v))), 1)

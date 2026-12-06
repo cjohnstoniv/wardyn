@@ -125,7 +125,9 @@ func WriteSinkFrame(w io.Writer, f SinkFrame) error {
 	return err
 }
 
-// ReadSinkFrame reads one length-prefixed frame, refusing an oversized one.
+// ReadSinkFrame reads one length-prefixed frame, refusing an oversized one. It answers io.EOF only for a stream
+// that ended where a new frame would begin; one that ended inside a frame, its length or its body, is
+// io.ErrUnexpectedEOF.
 func ReadSinkFrame(r io.Reader) (SinkFrame, error) {
 	var f SinkFrame
 	var n [4]byte
@@ -138,6 +140,9 @@ func ReadSinkFrame(r io.Reader) (SinkFrame, error) {
 	}
 	b := make([]byte, size)
 	if _, err := io.ReadFull(r, b); err != nil {
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
 		return f, err
 	}
 	err := json.Unmarshal(b, &f)
@@ -405,7 +410,7 @@ func (s *remoteSink) beginDrainLocked() {
 }
 
 // lapse drains exactly as a drain frame does, then queues lapsed after the
-// drained reply, so runnerd settles the exact loss rather than the upper bound.
+// drained reply, so runnerd settles the exact loss rather than an estimate.
 func (s *remoteSink) lapse(reason string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
