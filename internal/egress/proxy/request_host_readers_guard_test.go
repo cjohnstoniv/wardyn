@@ -15,7 +15,7 @@ import (
 	"testing"
 )
 
-// classifiedRequestHostReaders is every call site in this package that reads the Host field of an
+// classifiedRequestHostReaders is every call site, in the four trees the injection guard walks, that reads the Host field of an
 // *http.Request, keyed like classifiedHostReaders (file, function, the occurrence of that same line text in the
 // function, and the trimmed line), with why that read is the right one. A request's Host is what the sender
 // wrote: the guard exists so that a new reader says whether it may trust that name for a decision, or only
@@ -32,6 +32,16 @@ var classifiedRequestHostReaders = map[string]string{
 	"internal/egress/proxy/via_org.go:viaOrgADOGitRoute: return route, r.Host, ok":                                                                                                          "forwards: the authority reported to the organisation, which reads the git path itself",
 	"internal/egress/proxy/via_org.go:viaOrgRouteFor: authority := r.Host":                                                                                                                  "trusted: the authority a CONNECT or origin-form request names, matched against the via_org routes",
 	"internal/egress/proxy/via_org.go:viaOrgRouteFor: return p.viaOrgRoutes[i], r.Host, true":                                                                                               "forwards: the authority reported to the organisation, for a route the grant id already chose",
+	"internal/api/attach.go:refuseLocalModeAttach: if s.cfg.LocalMode && !isLoopbackHost(r.Host) {":                                                                                         "trusted: refuses a non-loopback Host in local mode (the DNS-rebinding guard); a forged Host can only meet the loopback peer check beside it",
+	"internal/api/csrf.go:originIsRequestHost: return ok && asciiEqualFold(host, r.Host)":                                                                                                   "trusted: local mode's Origin check, which compares the Origin's host with the name the request arrived on, and only after the loopback Host gate",
+	"internal/api/csrf.go:originNamesThisDeployment: if asciiEqualFold(host, r.Host) {":                                                                                                     "trusted: one of the names an Origin may carry, beside the configured redirect host; a mismatch refuses",
+	"internal/api/http.go:humanOrAdminAuth: if !isLoopbackHost(r.Host) {":                                                                                                                   "trusted: refuses a non-loopback Host on the no-auth local surface (the DNS-rebinding guard)",
+	"internal/api/record.go:promotableRecordHosts: if h := egressEntryHost(r.Host); hostrules.ValidApprovedHost(h) {":                                                                       "forwards: the name is only added to the set of hosts left out of promotion, so a spoofed Host can suppress a promotion and never cause one",
+	"internal/api/security_headers.go:securityHeaders: h.Set(\"Content-Security-Policy\", fmt.Sprintf(csp, uiForm, cspConnectSrc(r.Host)+uiBind, mediaSrc))":                                "forwards: the name goes into connect-src only after cspSafeHost accepts it, else 'self'",
+	"internal/api/uigateway.go:uiEnterCommon: if want := s.uiRunOrigin(runID); want != \"\" && !strings.EqualFold(r.Host, want) {":                                                          "trusted: refuses an enter served on a host other than the run's own origin; a wrong Host only refuses",
+	"internal/api/uigateway.go:uiEnterCommon: s.auditUIRefusedBounded(runID, app, map[string]any{\"reason\": \"wrong host for run\", \"host\": r.Host})":                                    "logs: the refused Host in a bounded audit row; no decision reads it",
+	"internal/api/uigateway_inbound.go:uiCrossSite: if err != nil || !strings.EqualFold(u.Host, r.Host) || (scheme != \"\" && !strings.EqualFold(u.Scheme, scheme)) {":                      "trusted: the cross-site test compares the Origin's host with the request's; a mismatch is cross-site and refused",
+	"internal/api/uigateway_inbound.go:uiOwnOrigin: if err != nil || u.Host == \"\" || !strings.EqualFold(u.Host, r.Host) {":                                                                "trusted: an Origin whose host is not the request's is not the gateway's own origin, so the caller treats it as not own",
 }
 
 // TestRequestHostReadersAreClassified fails on a read of an *http.Request's Host field that is not in the table
@@ -39,43 +49,48 @@ var classifiedRequestHostReaders = map[string]string{
 // variable made by http.NewRequest, http.NewRequestWithContext, Clone or WithContext; a write to the field is not
 // a read.
 func TestRequestHostReadersAreClassified(t *testing.T) {
-	files, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatal(err)
-	}
+	root := filepath.Join("..", "..", "..")
 	var unclassified []string
 	seen := map[string]bool{}
-	for _, name := range files {
-		if strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		src, err := os.ReadFile(name)
+	// The same trees as TestInjectionHostReadersAreClassified, each its own files only.
+	for _, dir := range []string{"internal/egress/proxy", "internal/api", "internal/placement", "internal/runner"} {
+		files, err := filepath.Glob(filepath.Join(root, dir, "*.go"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		lines := strings.Split(string(src), "\n")
-		fset := token.NewFileSet()
-		f, err := parser.ParseFile(fset, name, src, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		count := map[string]int{}
-		for _, decl := range f.Decls {
-			fd, ok := decl.(*ast.FuncDecl)
-			if !ok || fd.Body == nil {
+		for _, path := range files {
+			if strings.HasSuffix(path, "_test.go") {
 				continue
 			}
-			for _, line := range requestHostReads(fset, fd) {
-				text := strings.TrimSpace(lines[line-1])
-				site := "internal/egress/proxy/" + name + ":" + fd.Name.Name
-				count[site+": "+text]++
-				if n := count[site+": "+text]; n > 1 {
-					site += "#" + strconv.Itoa(n)
+			src, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := strings.Split(string(src), "\n")
+			fset := token.NewFileSet()
+			f, err := parser.ParseFile(fset, path, src, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rel := dir + "/" + filepath.Base(path)
+			count := map[string]int{}
+			for _, decl := range f.Decls {
+				fd, ok := decl.(*ast.FuncDecl)
+				if !ok || fd.Body == nil {
+					continue
 				}
-				key := site + ": " + text
-				seen[key] = true
-				if _, ok := classifiedRequestHostReaders[key]; !ok {
-					unclassified = append(unclassified, key+" (line "+strconv.Itoa(line)+")")
+				for _, line := range requestHostReads(fset, fd) {
+					text := strings.TrimSpace(lines[line-1])
+					site := rel + ":" + fd.Name.Name
+					count[site+": "+text]++
+					if n := count[site+": "+text]; n > 1 {
+						site += "#" + strconv.Itoa(n)
+					}
+					key := site + ": " + text
+					seen[key] = true
+					if _, ok := classifiedRequestHostReaders[key]; !ok {
+						unclassified = append(unclassified, key+" (line "+strconv.Itoa(line)+")")
+					}
 				}
 			}
 		}
