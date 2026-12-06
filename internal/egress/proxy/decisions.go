@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"os"
 	"strconv"
@@ -407,12 +406,28 @@ func maskDecisionBytes(b []byte) []byte {
 	return m.Mask(b)
 }
 
-// decisionMasks is the masker every decision is masked with, kept until a corpus it was built from moves: gens
-// is, for each key the registry holds, the generation of the corpus the masker covers.
+// decisionMasks is the masker every decision shares, kept until a corpus it was built from moves: gens is, for
+// each key the registry held, the generation of the corpus the masker covers. epoch counts the evictions the
+// registry has told it of; a masker is kept only if none came while it was being built.
 var decisionMasks struct {
-	mu   sync.Mutex
-	gens map[uuid.UUID]uint64
-	m    secretmask.Masker
+	mu    sync.Mutex
+	gens  map[uuid.UUID]uint64
+	m     secretmask.Masker
+	epoch uint64
+}
+
+func init() {
+	// A run's secrets must not outlive its eviction in a copy kept here: the merged masker goes at once, while the
+	// process sits idle, and a masker being built from the registry as it stood before is not kept.
+	procRegistry.OnEvict(func(uuid.UUID) { resetDecisionMasker() })
+}
+
+// resetDecisionMasker drops the shared masker and the epoch it was built in.
+func resetDecisionMasker() {
+	decisionMasks.mu.Lock()
+	decisionMasks.epoch++
+	decisionMasks.gens, decisionMasks.m = nil, secretmask.Masker{}
+	decisionMasks.mu.Unlock()
 }
 
 // decisionMasker is the masker over every secret the registry holds, JSON-escaped variants included, built when a
@@ -420,38 +435,52 @@ var decisionMasks struct {
 // does again, so a decision pays for one read of each key's generation, not for building a masker.
 //
 // Every key: uuid.Nil is a sidecar's (the whole process), and each ViaOrgEngine embedded in wardynd files its own
-// until it closes. Masking with all of them only ever masks more.
+// until it closes. Masking with all of them only ever masks more. The keys and their maskers are read from the
+// registry at one moment (JSONVariantMaskers), so a key that has left is never read back in.
 //
 // SECURITY: the callers hand the masker JSON, not plain text — json.Marshal escapes \n, \", \\ and HTML-escapes
 // & < >, so a raw-value masker would miss a registered secret carrying those bytes. The registry's JSON variant
 // masker covers that expansion (secretmask.JSONEscapedVariants, shared with internal/api/recording.go and
 // cmd/wardynd's audit maskingRecorder).
 func decisionMasker() secretmask.Masker {
-	keys := procRegistry.RunIDs()
-	gens := make(map[uuid.UUID]uint64, len(keys))
-	maskers := make([]secretmask.Masker, 0, len(keys))
-	for _, key := range keys {
-		m, gen := procRegistry.JSONVariantMaskerGen(key)
-		gens[key] = gen
-		maskers = append(maskers, m)
-	}
+	decisionMasks.mu.Lock()
+	epoch := decisionMasks.epoch
+	decisionMasks.mu.Unlock()
+	keyed := procRegistry.JSONVariantMaskers()
 	decisionMasks.mu.Lock()
 	defer decisionMasks.mu.Unlock()
-	if decisionMasks.gens != nil && maps.Equal(decisionMasks.gens, gens) {
-		return decisionMasks.m
+	if decisionMasks.gens != nil && len(decisionMasks.gens) == len(keyed) {
+		same := true
+		for _, k := range keyed {
+			if g, ok := decisionMasks.gens[k.ID]; !ok || g != k.Gen {
+				same = false
+				break
+			}
+		}
+		if same {
+			return decisionMasks.m
+		}
 	}
 	seen := map[string]struct{}{}
 	var all [][]byte
-	for _, m := range maskers {
-		for _, v := range m.Secrets() {
+	for _, k := range keyed {
+		for _, v := range k.Secrets() {
 			if _, dup := seen[string(v)]; !dup {
 				seen[string(v)] = struct{}{}
 				all = append(all, v)
 			}
 		}
 	}
-	decisionMasks.gens, decisionMasks.m = gens, secretmask.NewMasker(all)
-	return decisionMasks.m
+	m := secretmask.NewMasker(all)
+	if decisionMasks.epoch != epoch {
+		return m // a run was evicted meanwhile: this one is for this decision only
+	}
+	gens := make(map[uuid.UUID]uint64, len(keyed))
+	for _, k := range keyed {
+		gens[k.ID] = k.Gen
+	}
+	decisionMasks.gens, decisionMasks.m = gens, m
+	return m
 }
 
 // droppedCount reports how many decision logs were dropped on backpressure.

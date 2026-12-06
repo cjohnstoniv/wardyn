@@ -53,6 +53,7 @@ type Registry struct {
 	mu        sync.RWMutex
 	perRun    map[uuid.UUID][][]byte                       // run id -> set of secret values
 	dropGuard atomic.Pointer[func(runID uuid.UUID) func()] // brackets a Drop*Value or Evict (backend.go)
+	onEvict   atomic.Pointer[func(runID uuid.UUID)]        // told after an Evict has removed a run's values (evict_hook.go)
 	// globals is every process-wide value masked right now, on every run: the
 	// union of current, retired and rows, rebuilt by reflatten whenever one changes.
 	globals [][]byte
@@ -514,6 +515,11 @@ func (r *Registry) JSONVariantMasker(runID uuid.UUID) Masker {
 func (r *Registry) rebuild(runID uuid.UUID, withVariant bool) *runMaskers {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.rebuildLocked(runID, withVariant)
+}
+
+// rebuildLocked is rebuild for a caller that holds r.mu for writing.
+func (r *Registry) rebuildLocked(runID uuid.UUID, withVariant bool) *runMaskers {
 	c := r.cached[runID]
 	if c == nil || c.gen != r.runGen(runID) {
 		g := r.sharedLocked()
@@ -611,6 +617,9 @@ func (r *Registry) Evict(runID uuid.UUID) {
 		r.bumpEvicted(runID)
 	}
 	r.mu.Unlock()
+	if f := r.onEvict.Load(); f != nil {
+		(*f)(runID)
+	}
 }
 
 // RunIDs returns the run ids the registry holds anything for (a per-run

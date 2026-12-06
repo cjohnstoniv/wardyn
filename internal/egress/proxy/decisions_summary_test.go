@@ -6,6 +6,7 @@ package proxy
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -324,4 +325,87 @@ func TestDecisionSinkBatch_ModeTransitionKeepsTheQueueMetadata(t *testing.T) {
 	start()
 	closeSink(t, s)
 	wantMarked(t, "the record too large for a batch", singlePosts(big)["h4.test"], true)
+}
+
+// cachedDecisionMaskHolds reports whether the shared decision masker holds secret, read without a decision.
+func cachedDecisionMaskHolds(secret string) bool {
+	decisionMasks.mu.Lock()
+	defer decisionMasks.mu.Unlock()
+	for _, v := range decisionMasks.m.Secrets() {
+		if string(v) == secret {
+			return true
+		}
+	}
+	return false
+}
+
+// TestDecisionMasker_EvictionDropsTheSharedCopy: a run's secret is gone from the shared masker as soon as the
+// registry evicts the run, with no decision after it to rebuild the masker.
+func TestDecisionMasker_EvictionDropsTheSharedCopy(t *testing.T) {
+	key := uuid.New()
+	t.Cleanup(func() { procRegistry.Evict(key) })
+	const secret = "evict-copy-secret-value-01"
+	procMaskFor(key, []byte(secret))
+	_ = maskDecisionBytes([]byte(`{"x":"` + secret + `"}`))
+	if !cachedDecisionMaskHolds(secret) {
+		t.Fatal("the shared masker does not hold a registered secret after a decision; the test proves nothing")
+	}
+	procRegistry.Evict(key)
+	if cachedDecisionMaskHolds(secret) {
+		t.Fatal("the shared masker still holds an evicted run's secret while no decision has run")
+	}
+}
+
+// TestDecisionMasker_ConcurrentEvictionKeepsNoLeftKey: engines are registered, masked with and evicted while
+// decisions are masked on other goroutines. When it is over no evicted key is back in the registry, no evicted
+// secret is in the shared masker, and an engine that stayed is still masked.
+func TestDecisionMasker_ConcurrentEvictionKeepsNoLeftKey(t *testing.T) {
+	stay := uuid.New()
+	t.Cleanup(func() { procRegistry.Evict(stay) })
+	const stays = "staying-engine-secret-value"
+	procMaskFor(stay, []byte(stays))
+
+	const engines = 200
+	keys := make([]uuid.UUID, engines)
+	secrets := make([]string, engines)
+	done := make(chan struct{})
+	var readers sync.WaitGroup
+	for range 4 {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+					_ = maskDecisionBytes([]byte(`{"x":"decision"}`))
+				}
+			}
+		}()
+	}
+	for i := range engines {
+		keys[i], secrets[i] = uuid.New(), fmt.Sprintf("engine-secret-value-%04d", i)
+		procMaskFor(keys[i], []byte(secrets[i]))
+		_ = maskDecisionBytes([]byte(`{"x":"` + secrets[i] + `"}`))
+		procRegistry.Evict(keys[i])
+	}
+	close(done)
+	readers.Wait()
+
+	held := map[uuid.UUID]bool{}
+	for _, id := range procRegistry.RunIDs() {
+		held[id] = true
+	}
+	for i, k := range keys {
+		if held[k] {
+			t.Fatalf("evicted engine %d is back in the registry", i)
+		}
+		if cachedDecisionMaskHolds(secrets[i]) {
+			t.Fatalf("evicted engine %d's secret is in the shared masker", i)
+		}
+	}
+	if got := maskDecisionBytes([]byte(`{"x":"` + stays + `"}`)); bytes.Contains(got, []byte(stays)) {
+		t.Fatalf("an engine that stayed is no longer masked: %s", got)
+	}
 }
