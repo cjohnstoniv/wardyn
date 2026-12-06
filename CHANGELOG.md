@@ -11,6 +11,13 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- **A decision the proxy queued while the control plane was out of reach keeps its outage marker when it is posted alone.** The single post a batch record falls back to now carries `cp_contact` and `contact_age_s` in headers beside the record's id and time, so the stored row has the marker whichever delivery lands first. A proxy that sends no marker, and a control plane that ignores it, behave as before.
+- **The proxy's summary of dropped decisions is no longer counted twice.** A summary keeps its id, queue time and count until the control plane acknowledges it, across idle reports, shutdown, the single-post fallback and batch retries, so one the control plane stored but never answered is held, not added again. Drops after it go in the next summary.
+- **The DNS audit no longer records lookups of the MCP proxy's own name**, `wardyn-mcp-proxy`, as it does not for `wardyn-proxy`.
+- **The proxy builds its decision-masking set once per change to the registered secrets**, not once per decision.
+
 ## [0.11.0-rc.13] — 2026-12-04
 
 ### Added
