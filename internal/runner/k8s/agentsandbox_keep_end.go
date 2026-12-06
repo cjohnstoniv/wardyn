@@ -200,7 +200,8 @@ func (d *Driver) deleteKeptAgentPod(ctx context.Context, ns string, runID uuid.U
 }
 
 // StartSandbox starts a kept run's agent: it reads the held pod back against the Sandbox's own template, removes the
-// gate, and waits for the main container. A pod the controller has not yet made is waited for by the read-back.
+// gate, and waits for every container of the pod: the main container, then each extra, naming the one that does not
+// start. A pod the controller has not yet made is waited for by the read-back.
 func (k *keepDriver) StartSandbox(ctx context.Context, ref string) error {
 	runID, ns, err := k.refRun(ctx, ref)
 	if err != nil {
@@ -215,6 +216,9 @@ func (k *keepDriver) StartSandbox(ctx context.Context, ref string) error {
 	}
 	if err == nil && !agentPodGated(pod) {
 		if mainContainerRunning(pod) {
+			if extras := podExtras(pod); len(extras) > 0 {
+				return k.waitAgentContainers(ctx, k.newStartClock(), ns, runID, extras, nil)
+			}
 			return nil
 		}
 		return errors.New("k8s: keep: the agent pod is not held (its gate was removed earlier) and its main container is not running, as after a start that stopped partway; the run's end makes the pod again held, so revive again after that")
@@ -227,7 +231,18 @@ func (k *keepDriver) StartSandbox(ctx context.Context, ref string) error {
 	if err := k.admitAgentSandboxPod(ctx, clock, want, uid); err != nil {
 		return err
 	}
-	return k.waitContainerRunning(ctx, clock, ns, agentPodName(runID), mainContainerName, nil)
+	return k.waitAgentContainers(ctx, clock, ns, runID, podExtras(want), nil)
+}
+
+// podExtras is the names of the pod's containers other than the agent's main container.
+func podExtras(pod *corev1.Pod) []string {
+	var out []string
+	for _, c := range pod.Spec.Containers {
+		if c.Name != mainContainerName {
+			out = append(out, c.Name)
+		}
+	}
+	return out
 }
 
 func mainContainerRunning(pod *corev1.Pod) bool {
