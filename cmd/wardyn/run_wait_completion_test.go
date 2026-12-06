@@ -18,11 +18,12 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// completionServer serves a run that is already FAILED, with no exit_code of its own. Its run.complete row (exit
-// code 3) appears from the rowAt-th read of the completion rows on; rowAt 0 means never. /healthz answers version, or
-// 404 when version is "".
-func completionServer(t *testing.T, runID uuid.UUID, rowAt int32, version string) (*httptest.Server, *atomic.Int32) {
+// completionServer serves a run that is already FAILED, with no exit_code of its own (one an older writer ended).
+// audit answers each read of the run.complete rows; reads counts them. /healthz answers a current version, which
+// nothing may rely on.
+func completionServer(t *testing.T, audit func(n int32, w http.ResponseWriter, r *http.Request)) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
+	runID := uuid.New()
 	var reads atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -30,17 +31,12 @@ func completionServer(t *testing.T, runID uuid.UUID, rowAt int32, version string
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/runs":
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(types.AgentRun{ID: runID, State: types.RunPending})
-		case r.URL.Path == "/healthz" && version != "":
-			_ = json.NewEncoder(w).Encode(map[string]string{"version": version})
+		case r.URL.Path == "/healthz":
+			_ = json.NewEncoder(w).Encode(map[string]string{"version": "0.11.1"})
 		case r.URL.Path == "/api/v1/runs/"+runID.String():
 			_ = json.NewEncoder(w).Encode(types.AgentRun{ID: runID, State: types.RunFailed, FailureHint: "the image could not be pulled"})
 		case r.URL.Path == "/api/v1/audit" && strings.Contains(r.URL.RawQuery, "run.complete"):
-			n := reads.Add(1)
-			if rowAt > 0 && n >= rowAt {
-				_ = json.NewEncoder(w).Encode([]types.AuditEvent{{Action: "run.complete", Data: json.RawMessage(`{"exit_code":3,"state":"FAILED"}`)}})
-				return
-			}
-			_, _ = w.Write([]byte("[]"))
+			audit(reads.Add(1), w, r)
 		case r.URL.Path == "/api/v1/audit":
 			_, _ = w.Write([]byte("[]"))
 		default:
@@ -51,41 +47,95 @@ func completionServer(t *testing.T, runID uuid.UUID, rowAt int32, version string
 	return srv, &reads
 }
 
-// A FAILED run read before its run.complete row is written keeps being read until the row appears, so the exit is
-// the task's own code, not the fallback 1.
-func TestRunCmd_WaitKeepsReadingForTheCompletionRow(t *testing.T) {
-	setWaitPollInterval(t, time.Millisecond)
-	completionWait = 10 * time.Second // the row lands well inside it
-	srv, reads := completionServer(t, uuid.New(), 5, "0.10.5")
-	_, err := runWithStderr(t, "run", "--url", srv.URL, "--token", "tok", "--agent", "claude-code", "--wait")
-	var ee *exitError
-	if !errors.As(err, &ee) || ee.code != 3 {
-		t.Fatalf("err = %v, want exit 3 (the task's code, read from the row that landed on read 5; reads %d)", err, reads.Load())
+func completionRow(data string) func(int32, http.ResponseWriter, *http.Request) {
+	return func(_ int32, w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode([]types.AuditEvent{{Action: "run.complete", Data: json.RawMessage(data)}})
 	}
 }
 
-// A server that sends the run's own exit code does not hold --wait for a run that never started its agent: a FAILED
-// run with no exit_code and no run.complete row (an image that cannot be pulled) ends after one re-read, not after
-// completionWait. The same run on a server from before exit_code is polled for the row.
-func TestRunCmd_WaitDoesNotHoldADispatchFailureOnACurrentServer(t *testing.T) {
+func waitOnFailed(t *testing.T, srv *httptest.Server) (stderr string, ee *exitError, err error) {
+	t.Helper()
+	stderr, err = runWithStderr(t, "run", "--url", srv.URL, "--token", "tok", "--agent", "claude-code", "--wait")
+	errors.As(err, &ee)
+	return stderr, ee, err
+}
+
+// A FAILED run an older writer ended has no exit_code, so the run.complete row is read until it lands, and its code is
+// the exit. The server's version changes nothing.
+func TestRunCmd_WaitKeepsReadingForADelayedCompletionRow(t *testing.T) {
 	setWaitPollInterval(t, time.Millisecond)
-	for version, polled := range map[string]bool{"0.11.0-rc.13": false, "0.11.1": false, "0.11.0": false, "0.11.0-rc.12": true, "0.10.6": true, "": true} {
-		t.Run("server "+version, func(t *testing.T) {
-			completionWait = 100 * time.Millisecond
-			srv, reads := completionServer(t, uuid.New(), 0, version)
-			_, err := runWithStderr(t, "run", "--url", srv.URL, "--token", "tok", "--agent", "claude-code", "--wait")
-			var ee *exitError
-			if !errors.As(err, &ee) || ee.code != 1 || !strings.Contains(err.Error(), "run.complete") {
-				t.Fatalf("err = %v, want exit 1 naming the missing run.complete row", err)
+	completionWait = 10 * time.Second // the row lands well inside it
+	srv, _ := completionServer(t, func(n int32, w http.ResponseWriter, r *http.Request) {
+		if n < 5 {
+			_, _ = w.Write([]byte("[]"))
+			return
+		}
+		completionRow(`{"exit_code":3,"state":"FAILED"}`)(n, w, r)
+	})
+	if _, ee, err := waitOnFailed(t, srv); ee == nil || ee.code != 3 {
+		t.Fatalf("err = %v, want exit 3, the task's code from the row that landed on read 5", err)
+	}
+}
+
+// Each kind of run.complete evidence ends the wait as it should: a row that says the agent never started, or has no
+// exit of its own, ends it at once; an absent row is read until the window ends; an unreadable trail is not reported as
+// an absent row; and a genuine recorded code, 99 included, is the task's own.
+func TestRunCmd_WaitClassifiesTheCompletionEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		audit    func(int32, http.ResponseWriter, *http.Request)
+		wantExit int
+		wantIn   string // in the error
+		atOnce   bool   // ends at the first read, however long the window
+	}{
+		{"the agent never started", completionRow(`{"exec_started":false,"error":"the exec never started"}`), 1, "the agent never started", true},
+		{"a row with no exit", completionRow(`{"state":"FAILED"}`), 1, "no agent exit code recorded;", true},
+		{"a driver's negative stand-in", completionRow(`{"exit_code":-1,"state":"FAILED"}`), 1, "no agent exit code recorded;", true},
+		{"a lost kernel policy", completionRow(`{"exit_code":99,"state":"FAILED","reason":"kernel_enforce_lost"}`), 1, "no agent exit code recorded;", true},
+		{"a genuine 99", completionRow(`{"exit_code":99,"state":"FAILED"}`), 99, "agent exit code 99", true},
+		{"no row", func(_ int32, w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("[]")) }, 1, "did not appear", false},
+		{"an unreadable trail", func(_ int32, w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }, 1, "could not be read", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setWaitPollInterval(t, time.Millisecond)
+			completionWait = 200 * time.Millisecond
+			srv, reads := completionServer(t, tc.audit)
+			stderr, ee, err := waitOnFailed(t, srv)
+			if ee == nil || ee.code != tc.wantExit || !strings.Contains(err.Error(), tc.wantIn) {
+				t.Fatalf("err = %v, want exit %d containing %q", err, tc.wantExit, tc.wantIn)
 			}
-			if got := reads.Load() > 3; got != polled {
-				t.Errorf("%d reads of the completion rows; polled = %v, want %v", reads.Load(), got, polled)
+			if tc.wantExit == 1 && strings.Contains(stderr+err.Error(), "agent exit code -1") {
+				t.Errorf("a stand-in was reported as the agent's code: %s %v", stderr, err)
+			}
+			if tc.atOnce != (reads.Load() == 1) {
+				t.Errorf("%d reads of the completion rows; ends at the first read = %v, want %v", reads.Load(), reads.Load() == 1, tc.atOnce)
 			}
 		})
 	}
 }
 
-// A run's own exit_code is read without any audit read, and a FAILED run with one never waits.
+// One completion window bounds every read, the first included: an audit response held past it does not run the wait
+// to its own, much later, deadline.
+func TestRunCmd_WaitCutsAHeldAuditReadAtTheCompletionWindow(t *testing.T) {
+	setWaitPollInterval(t, time.Millisecond)
+	completionWait = 100 * time.Millisecond
+	srv, _ := completionServer(t, func(_ int32, _ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(20 * time.Second):
+		}
+	})
+	start := time.Now()
+	_, ee, err := waitOnFailed(t, srv) // --timeout is 30 minutes
+	if ee == nil || ee.code != 1 || !strings.Contains(err.Error(), "could not be read") {
+		t.Fatalf("err = %v, want exit 1 saying the trail could not be read", err)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("took %s, want the held read cut near the %s window", d, completionWait)
+	}
+}
+
+// A run's own exit_code is the exit, with no audit read at all.
 func TestRunCmd_WaitReadsTheRunsOwnExitCode(t *testing.T) {
 	setWaitPollInterval(t, time.Millisecond)
 	completionWait = 10 * time.Second
@@ -109,40 +159,8 @@ func TestRunCmd_WaitReadsTheRunsOwnExitCode(t *testing.T) {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	_, err := runWithStderr(t, "run", "--url", srv.URL, "--token", "tok", "--agent", "claude-code", "--wait")
-	var ee *exitError
-	if !errors.As(err, &ee) || ee.code != 3 || audits.Load() != 0 {
+	_, ee, err := waitOnFailed(t, srv)
+	if ee == nil || ee.code != 3 || audits.Load() != 0 {
 		t.Fatalf("err = %v, completion-row reads %d; want exit 3 from the run's exit_code with no read", err, audits.Load())
-	}
-}
-
-// releaseAtLeast orders releases and their release candidates, and refuses a version it cannot read.
-func TestReleaseAtLeast(t *testing.T) {
-	for _, tc := range []struct {
-		v    string
-		want bool
-	}{
-		{"0.11.0-rc.13", true}, {"0.11.0-rc.14", true}, {"0.11.0", true}, {"0.11.0+abc", true}, {"0.11.1", true}, {"0.12.0-rc.1", true}, {"1.0.0", true},
-		{"0.11.0-rc.12", false}, {"0.10.9", false}, {"0.11.0-dev", false}, {"dev", false}, {"", false},
-	} {
-		if got := releaseAtLeast(tc.v, "0.11.0-rc.13"); got != tc.want {
-			t.Errorf("releaseAtLeast(%q) = %v, want %v", tc.v, got, tc.want)
-		}
-	}
-}
-
-// A completion row that never appears ends the wait at completionWait with exit 1 and a sentence that names it.
-func TestRunCmd_WaitNamesAMissingCompletionRow(t *testing.T) {
-	setWaitPollInterval(t, time.Millisecond)
-	completionWait = 50 * time.Millisecond
-	srv, reads := completionServer(t, uuid.New(), 0, "0.10.5")
-	start := time.Now()
-	_, err := runWithStderr(t, "run", "--url", srv.URL, "--token", "tok", "--agent", "claude-code", "--wait")
-	var ee *exitError
-	if !errors.As(err, &ee) || ee.code != 1 || !strings.Contains(err.Error(), "run.complete") {
-		t.Fatalf("err = %v, want exit 1 naming the missing run.complete row", err)
-	}
-	if reads.Load() < 3 || time.Since(start) > 10*time.Second {
-		t.Errorf("%d reads in %s, want it to keep reading until completionWait and then stop", reads.Load(), time.Since(start))
 	}
 }

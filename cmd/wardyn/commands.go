@@ -436,7 +436,8 @@ func queueEndSentence(run types.AgentRun) string {
 // endOfRun reports how a run that reached a terminal state ended and returns the exit for it: nil for a
 // COMPLETED run, the agent's own code for a FAILED one, and 2 for a lifecycle termination.
 func endOfRun(waitCtx context.Context, errW io.Writer, c *sdk.Client, runID uuid.UUID, run types.AgentRun) error {
-	code, known := exitOf(waitCtx, c, runID, run)
+	code, kind := exitOf(waitCtx, c, runID, run)
+	known := kind == completionCode
 	if known {
 		fmt.Fprintf(errW, "run %s finished: state %s, agent exit code %d\n", runID, run.State, code)
 	} else {
@@ -455,7 +456,7 @@ func endOfRun(waitCtx context.Context, errW io.Writer, c *sdk.Client, runID uuid
 		}
 		switch {
 		case !known:
-			return &exitError{code: 1, err: fmt.Errorf("run %s FAILED (no agent exit code recorded: its run.complete audit row did not appear while waiting for it; exiting 1)", runID)}
+			return &exitError{code: 1, err: fmt.Errorf("run %s FAILED (%s; exiting 1)", runID, kind.missing())}
 		case code == 0:
 			return &exitError{code: 1, err: fmt.Errorf("run %s FAILED (agent exit code 0; exiting 1)", runID)}
 		}
@@ -468,38 +469,6 @@ func endOfRun(waitCtx context.Context, errW io.Writer, c *sdk.Client, runID uuid
 		}
 		return &exitError{code: 2, err: fmt.Errorf("run %s terminated: %s", runID, run.State)}
 	}
-}
-
-// agentExitCode reads the agent's real exit code from the last run.complete
-// audit event. Best-effort: known is false when the event is missing or unparseable.
-//
-// action_prefix, not the whole trail: an unfiltered per-run read is CAPPED by
-// the server (internal/api/audit.go's auditPerRunDefaultLimit, 1000 events,
-// seq ASC) and run.complete is the newest event there is — so on any run that
-// clears the cap the completion event fell off the page and every FAILED run
-// reported the "missing/unreadable" fallback of 1 instead of the task's own
-// code that docs/CI.md's taxonomy promises. The filter is applied server-side
-// before the cap on BOTH store paths (handleQueryAudit's pager arm and its
-// fetch-all fallback), so one bounded request always reaches it. The Action
-// re-check below stays: it costs nothing and keeps this correct against a
-// wardynd too old to know the parameter.
-func agentExitCode(ctx context.Context, c *sdk.Client, runID uuid.UUID) (code int, known bool) {
-	events, _, err := c.AuditEventsPage(ctx, runID, sdk.AuditFilter{ActionPrefix: "run.complete"})
-	if err != nil {
-		return 0, false
-	}
-	for _, e := range events {
-		if e.Action != "run.complete" || len(e.Data) == 0 {
-			continue
-		}
-		var d struct {
-			ExitCode *int `json:"exit_code"`
-		}
-		if json.Unmarshal(e.Data, &d) == nil && d.ExitCode != nil {
-			code, known = *d.ExitCode, true
-		}
-	}
-	return code, known
 }
 
 // approvalScopePeek extracts the fields common to the several

@@ -6,9 +6,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"math"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,95 +14,99 @@ import (
 	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
-// completionWait is how long --wait keeps reading a FAILED run's audit trail for its run.complete row from a server
-// that does not send the run's own exit code (var for tests). The run's event stream can announce the terminal state
-// before that row is written, and the row can land later than one poll.
+// completionWait bounds how long --wait reads a FAILED run's audit trail for its run.complete row, requests
+// included (var for tests). The run's event stream can announce the terminal state before that row is written, a run
+// ended by an older writer carries no exit_code of its own, and the row can land later than one poll.
 var completionWait = 30 * time.Second
 
-// exitOf is the agent's exit code for a run that has reached a terminal state, and whether one was recorded. The run's
-// own exit_code is stored by the write that ends it, so it is read first. Without it, the run.complete row is read, and
-// a FAILED run with no code yet is read again: a run that never started its agent (an image that cannot be pulled, a
-// dispatch refused) has no code and no row to wait for. A server that sends exit_code says so with its version, and its
-// FAILED run with none is read once more after a poll, in case the row lands just after the state. A server that does
-// not send it is polled for up to completionWait, since for it the row is the only source.
-func exitOf(waitCtx context.Context, c *sdk.Client, runID uuid.UUID, run types.AgentRun) (code int, known bool) {
-	if run.ExitCode != nil {
-		return *run.ExitCode, true
+// completionKind is what a read of a run's run.complete audit rows says about the agent's exit.
+type completionKind int
+
+const (
+	completionAbsent     completionKind = iota // the read worked and there is no run.complete row yet
+	completionUnreadable                       // the read failed or was cut: nothing is known
+	completionNoAgent                          // a row that says exec_started:false: the agent never started
+	completionNoExit                           // a row with no exit of the agent's own: none recorded, a driver's negative stand-in, or a lost kernel policy
+	completionCode                             // the agent's own exit code
+)
+
+// kernelEnforceLostReason tags a run.complete row whose exit_code is Wardyn's own code for a lost kernel policy.
+const kernelEnforceLostReason = "kernel_enforce_lost"
+
+// missing is the clause of the FAILED error for a run with no agent exit code.
+func (k completionKind) missing() string {
+	switch k {
+	case completionAbsent:
+		return "no agent exit code recorded: its run.complete audit row did not appear while waiting for it"
+	case completionUnreadable:
+		return "no agent exit code recorded: its run.complete audit row could not be read"
+	case completionNoAgent:
+		return "no agent exit code recorded: the agent never started"
 	}
-	code, known = agentExitCode(waitCtx, c, runID)
-	if run.State != types.RunFailed || (known && code != 0) {
-		return code, known
-	}
-	if !known && !serverSendsExitCode(waitCtx, c) {
-		return awaitCompletionRow(waitCtx, c, runID)
-	}
-	select {
-	case <-waitCtx.Done():
-	case <-time.After(waitPollInterval):
-	}
-	return agentExitCode(waitCtx, c, runID)
+	return "no agent exit code recorded"
 }
 
-// awaitCompletionRow reads a FAILED run's agent exit code again every poll until its run.complete row appears, for
-// up to completionWait. The sleep ends at the wait's deadline too; the read after it is then cut, and known stays
-// false, which the caller turns into exit 1.
-func awaitCompletionRow(waitCtx context.Context, c *sdk.Client, runID uuid.UUID) (code int, known bool) {
-	giveUp := time.Now().Add(completionWait)
+// completionOf reads the run.complete rows of a run. Action-prefix filtered, not the whole trail: see the server's
+// per-run page cap (internal/api/audit.go's auditPerRunDefaultLimit, seq ASC), which drops the newest event, and
+// run.complete is the newest there is. A row with the agent's own code wins over one without; a row that says the
+// agent never started wins over one that is merely without an exit. The Action re-check stays, to keep this correct
+// against a wardynd too old to know the filter.
+func completionOf(ctx context.Context, c *sdk.Client, runID uuid.UUID) (code int, kind completionKind) {
+	events, _, err := c.AuditEventsPage(ctx, runID, sdk.AuditFilter{ActionPrefix: "run.complete"})
+	if err != nil {
+		return 0, completionUnreadable
+	}
+	kind = completionAbsent
+	for _, e := range events {
+		if e.Action != "run.complete" {
+			continue
+		}
+		var d struct {
+			ExitCode    *int   `json:"exit_code"`
+			ExecStarted *bool  `json:"exec_started"`
+			Reason      string `json:"reason"`
+		}
+		_ = json.Unmarshal(e.Data, &d)
+		switch {
+		case d.ExecStarted != nil && !*d.ExecStarted:
+			if kind != completionCode {
+				kind = completionNoAgent
+			}
+		case d.ExitCode == nil || *d.ExitCode < 0 || d.Reason == kernelEnforceLostReason:
+			if kind == completionAbsent {
+				kind = completionNoExit
+			}
+		default:
+			code, kind = *d.ExitCode, completionCode
+		}
+	}
+	return code, kind
+}
+
+// exitOf is the agent's exit code for a run that has reached a terminal state and what is known about it. The run's
+// own exit_code is read first: the write that ends the run stores it. Without it a non-FAILED run is read once. A FAILED
+// run is read through one completion window, the earlier of the wait's deadline and completionWait, that bounds the
+// first read and every retry: a row that says the agent never started, or has no exit of its own, ends it at once,
+// and an absent row or an unreadable trail is read again every poll until the window ends. No server version decides
+// this: a run ended by an older writer has no exit_code whatever the responding server is.
+func exitOf(waitCtx context.Context, c *sdk.Client, runID uuid.UUID, run types.AgentRun) (int, completionKind) {
+	if run.ExitCode != nil {
+		return *run.ExitCode, completionCode
+	}
+	if run.State != types.RunFailed {
+		return completionOf(waitCtx, c, runID)
+	}
+	ctx, cancel := context.WithTimeout(waitCtx, completionWait)
+	defer cancel()
 	for {
+		code, kind := completionOf(ctx, c, runID)
+		if kind != completionAbsent && kind != completionUnreadable {
+			return code, kind
+		}
 		select {
-		case <-waitCtx.Done():
+		case <-ctx.Done():
+			return code, kind
 		case <-time.After(waitPollInterval):
 		}
-		code, known = agentExitCode(waitCtx, c, runID)
-		if known || waitCtx.Err() != nil || !time.Now().Before(giveUp) {
-			return code, known
-		}
 	}
-}
-
-// exitCodeSince is the first release whose GET /runs/{id} carries exit_code.
-const exitCodeSince = "0.11.0-rc.13"
-
-// serverSendsExitCode reports whether the server's version is exitCodeSince or later. A version it cannot read (a failed
-// /healthz, a development build) is "no": the run.complete poll is the safe way to wait, only slower.
-func serverSendsExitCode(ctx context.Context, c *sdk.Client) bool {
-	raw, err := c.Healthz(ctx)
-	if err != nil {
-		return false
-	}
-	var h struct {
-		Version string `json:"version"`
-	}
-	if json.Unmarshal(raw, &h) != nil {
-		return false
-	}
-	return releaseAtLeast(h.Version, exitCodeSince)
-}
-
-// releaseAtLeast reports whether version v, "major.minor.patch" with an optional "-rc.N" and "+build", is at least
-// floor, written the same way. A version either side that is not in that form is not at least anything.
-func releaseAtLeast(v, floor string) bool {
-	core := func(s string) (parts []int, rc int, ok bool) {
-		s, _, _ = strings.Cut(s, "+")
-		s, pre, hasPre := strings.Cut(s, "-")
-		if parts = releaseParts(s); parts == nil {
-			return nil, 0, false
-		}
-		if !hasPre {
-			return parts, math.MaxInt, true // a release sorts after its release candidates
-		}
-		n, err := strconv.Atoi(strings.TrimPrefix(pre, "rc."))
-		return parts, n, err == nil && strings.HasPrefix(pre, "rc.")
-	}
-	vp, vrc, vok := core(v)
-	mp, mrc, mok := core(floor)
-	if !vok || !mok {
-		return false
-	}
-	for i := range 3 {
-		if vp[i] != mp[i] {
-			return vp[i] > mp[i]
-		}
-	}
-	return vrc >= mrc
 }
