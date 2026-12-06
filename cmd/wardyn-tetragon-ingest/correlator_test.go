@@ -388,7 +388,8 @@ func (f *failingLister) managedContainers(context.Context) ([]managedContainer, 
 	return nil, errors.New("docker is down")
 }
 
-// gateLister answers a docker query only once release is closed, counting the queries and signalling the first.
+// gateLister answers a docker query only once release is closed, or fails it when the query's context ends, counting
+// the queries and signalling the first.
 type gateLister struct {
 	calls   atomic.Int32
 	entered chan struct{}
@@ -400,12 +401,16 @@ func newGateLister(list ...managedContainer) *gateLister {
 	return &gateLister{entered: make(chan struct{}), release: make(chan struct{}), list: list}
 }
 
-func (g *gateLister) managedContainers(context.Context) ([]managedContainer, error) {
+func (g *gateLister) managedContainers(ctx context.Context) ([]managedContainer, error) {
 	if g.calls.Add(1) == 1 {
 		close(g.entered)
 	}
-	<-g.release
-	return g.list, nil
+	select {
+	case <-g.release:
+		return g.list, nil
+	case <-ctx.Done(): // as a real docker query is killed with its context
+		return nil, ctx.Err()
+	}
 }
 
 func awaitJoined(t *testing.T, c *dockerCorrelator, n int32) {

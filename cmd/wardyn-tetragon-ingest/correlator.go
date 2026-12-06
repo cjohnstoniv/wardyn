@@ -248,9 +248,9 @@ func (c *dockerCorrelator) Refresh(ctx context.Context) error {
 // (dockerRefreshTimeout), so a caller that gives up, the one that started it included, does not cancel it for the
 // others. Without one running, a refresh starts only when minRefreshGap has elapsed since the last attempt, a failed
 // one included, so a wedged or failing docker cannot be queried again by every following miss. It returns once a
-// refresh the caller started or waited for has finished (the caller then looks the cache up again), and false when
-// throttled or when ctx ended first.
-func (c *dockerCorrelator) maybeRefresh(ctx context.Context) bool {
+// refresh the caller started or waited for has finished, when throttled, or when ctx ends; the caller then looks the
+// cache up again.
+func (c *dockerCorrelator) maybeRefresh(ctx context.Context) {
 	c.mu.Lock()
 	f := c.flight
 	if f != nil {
@@ -259,7 +259,7 @@ func (c *dockerCorrelator) maybeRefresh(ctx context.Context) bool {
 	} else {
 		if time.Since(c.lastRefresh) < c.minRefreshGap {
 			c.mu.Unlock()
-			return false
+			return
 		}
 		c.lastRefresh = time.Now()
 		f = &refreshFlight{done: make(chan struct{})}
@@ -275,9 +275,7 @@ func (c *dockerCorrelator) maybeRefresh(ctx context.Context) bool {
 	}
 	select {
 	case <-f.done:
-		return true
 	case <-ctx.Done():
-		return false
 	}
 }
 
