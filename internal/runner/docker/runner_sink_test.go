@@ -25,6 +25,7 @@ import (
 	"github.com/moby/moby/client"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 )
 
 // fakeSink is the decision sink as the driver drives it. Succeed refuses a run whose last proxy is not
@@ -325,6 +326,54 @@ func TestAReviveRetryAfterANameConflictStartsTheProxy(t *testing.T) {
 	if c := f.containers[w.name]; !taker.removed || c == taker || c.removed || c.cfg.Labels[labelSinkKey] != hex.EncodeToString(keys[2][:]) {
 		t.Fatalf("the other proxy removed %v; the run's proxy carries %q; want the retry's proxy under its own key",
 			taker.removed, c.cfg.Labels[labelSinkKey])
+	}
+}
+
+// unsettlingSink refuses to settle a run's newest key once the run has had another, as a sink whose disk refuses the
+// write would.
+type unsettlingSink struct{ *fakeSink }
+
+func (s unsettlingSink) ProducerGone(ctx context.Context, id uuid.UUID, h [32]byte) error {
+	s.mu.Lock()
+	keys := s.succeeded[id]
+	newest := len(keys) > 1 && keys[len(keys)-1] == h
+	s.mu.Unlock()
+	if newest {
+		return errors.New("sink: the settlement was not written")
+	}
+	return s.fakeSink.ProducerGone(ctx, id, h)
+}
+
+// A revive whose create finds the name taken, and whose own key then cannot be settled, fails with that settlement's
+// error. It is no name conflict to retry: a retry could not hand the run a key of its own, and the proxy that took
+// the name is left alone.
+func TestAReviveWhoseKeyIsNotSettledIsNoNameConflict(t *testing.T) {
+	f := newFakeDocker()
+	f.images["busybox:latest"] = true
+	sink := unsettlingSink{newFakeSink()}
+	w := &takenNameDocker{fakeDocker: f, name: proxyContainerName(testSpec().RunID)}
+	d := newWithClient(w, Config{ProxyImage: "wardyn-proxy:dev", InternalNetwork: "wardyn-internal",
+		RunnerID: "runner-1", DecisionSink: sink, Evidence: &memEvidence{m: map[uuid.UUID][]byte{}}})
+	ctx := context.Background()
+	sb, err := d.CreateSandbox(ctx, testSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.taker = &createdContainer{name: w.name, id: "other-proxy",
+		cfg:   &container.Config{Labels: map[string]string{labelSinkKey: strings.Repeat("cd", 32)}},
+		host:  &container.HostConfig{NetworkMode: container.NetworkMode(internalNetName(testSpec().RunID))},
+		state: &container.State{Status: "running", Running: true}}
+	taker := w.taker
+	_, err = d.ReplaceProxyHashedAt(ctx, sb.Ref, renderedTestConfig(t, "fresh"), 2)
+	if !errors.Is(err, runner.ErrProxyReplaceFailed) || !errors.Is(err, errKeyUnsettled) || !strings.Contains(err.Error(), "not written") {
+		t.Fatalf("a revive whose key was not settled = %v; want ErrProxyReplaceFailed with the settlement's error", err)
+	}
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if keys := sink.succeeded[testSpec().RunID]; len(keys) != 2 || taker.removed {
+		t.Fatalf("%d keys handed out, the other proxy removed %v; want no retry", len(keys), taker.removed)
 	}
 }
 

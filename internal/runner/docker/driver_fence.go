@@ -146,8 +146,12 @@ func isNotConnected(err error) bool {
 
 // isNameConflict detects a create refused because its name is taken.
 func isNameConflict(err error) bool {
-	return err != nil && (errdefs.IsConflict(err) || strings.Contains(err.Error(), "is already in use"))
+	return err != nil && !errors.Is(err, errKeyUnsettled) && (errdefs.IsConflict(err) || strings.Contains(err.Error(), "is already in use"))
 }
+
+// errKeyUnsettled marks a failed proxy create whose decision sink key could not be settled. No retry can hand the
+// run a key of its own while that one is the run's producer, so the failure is never a name conflict to retry.
+var errKeyUnsettled = errors.New("docker: the sink key of a proxy whose create failed is not settled")
 
 // proxyAt inspects the run's proxy by its name and answers the container id it found ("" for none), the
 // policy generation its label names (0 for none, or one that is not a non-negative number) and, on a runner,

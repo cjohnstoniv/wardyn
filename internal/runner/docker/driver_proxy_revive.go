@@ -343,11 +343,12 @@ func (d *Driver) startProxyWithMAC(ctx context.Context, image string, runID uuid
 	})
 	if err != nil {
 		err = fmt.Errorf("docker: create proxy: %w", &proxyStepError{step: "create", err: err})
-		// No proxy runs under the new key: settle it now, for the sink refuses the run's next key, the one a name
-		// conflict's retry starts with, while this one is the run's producer.
+		// No proxy runs under the new key: settle it now, once and by that key, for the sink refuses the run's next
+		// key, the one a retry starts with, while this one is the run's producer. A settlement that fails is
+		// errKeyUnsettled, which nothing retries.
 		if producer != "" {
 			if gerr := d.proxyGone(ctx, runID, producer); gerr != nil {
-				err = errors.Join(err, gerr)
+				err = errors.Join(err, fmt.Errorf("%w: %w", errKeyUnsettled, gerr))
 			}
 		}
 		return "", "", err
