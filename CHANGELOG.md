@@ -13,7 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Added
 
-- **A token's kind in the token lists.** `GET /api/v1/tokens` and the token list answers now carry `kind` (`api`, `inbound` or `assistant`; absent from a server that does not send it). `wardyn session list` and `wardyn service-identity token list` print a `KIND` column, and Settings, API tokens marks an assistant token with an "Assistant only" chip.
+- **A token's kind in the token lists.** `GET /api/v1/tokens` and the token list answers now carry `kind` (`api`, `inbound`, `assistant`, `cli_access` or `cli_admin`; absent from a server that does not send it). `wardyn session list` and `wardyn service-identity token list` print a `KIND` column, and Settings, API tokens marks an assistant token with an "Assistant only" chip.
 - **`wardyn run get` prints a recorded pause.** A running run with a recorded pause shows when and why it was recorded, in Wardyn's words, so a resume that failed before it cleared the pause no longer reads as an ordinary active run.
 
 ### Fixed
