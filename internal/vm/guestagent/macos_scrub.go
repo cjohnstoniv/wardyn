@@ -229,13 +229,17 @@ func (m MacScrub) scrubHome(s *scrubbing) {
 		return
 	}
 	defer home.Close()
+	// The run's CA files are in MacTrustDir; a guest agent that predates it wrote them in ~/.wardyn, where a kept
+	// machine may still hold them.
 	for _, p := range []string{MacCABundlePath, MacCAFullPath} {
-		rel := strings.TrimPrefix(p, MacAgentHome+"/")
-		err := home.Remove(rel)
+		s.remove(ScrubCAFiles, m.path(p))
+	}
+	for _, n := range macLegacyCAFiles {
+		err := home.Remove(filepath.Join(".wardyn", n))
 		if err == nil {
 			s.add(ScrubCAFiles, 1)
 		}
-		s.fail(p, err)
+		s.fail("~/.wardyn/"+n, err)
 	}
 	m.scrubAWSConfig(home, s)
 	for _, rel := range MacScrubHomeFiles {

@@ -48,15 +48,22 @@ type fakeConsole struct {
 
 func (f fakeConsole) Console(context.Context) (uint32, error) { return f.uid, f.err }
 
+// The CA variables every exec as the agent account gets name the trust directory, outside the agent's home:
+// git, curl, Python, the AWS CLI and Node all read root's files there.
 func TestCAEnvReplacingVariablesNameTheFullBundle(t *testing.T) {
-	env := CAEnv(MacCABundlePath, MacCAFullPath)
+	env := caEnvFor([]File{{Path: MacCABundlePath}})
 	for _, k := range []string{"SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "AWS_CA_BUNDLE", "GIT_SSL_CAINFO"} {
-		if !slices.Contains(env, k+"=/Users/agent/.wardyn/ca-bundle.pem") {
+		if !slices.Contains(env, k+"=/private/var/wardyn/trust/ca-bundle.pem") {
 			t.Errorf("%s is not the full bundle: %v", k, env)
 		}
 	}
-	if !slices.Contains(env, "NODE_EXTRA_CA_CERTS=/Users/agent/.wardyn/ca.pem") || len(env) != 6 {
+	if !slices.Contains(env, "NODE_EXTRA_CA_CERTS=/private/var/wardyn/trust/ca.pem") || len(env) != 6 {
 		t.Errorf("NODE_EXTRA_CA_CERTS must add the CA alone: %v", env)
+	}
+	for _, kv := range env {
+		if strings.Contains(kv, MacAgentHome) {
+			t.Errorf("%s names a file in the agent's home", kv)
+		}
 	}
 }
 

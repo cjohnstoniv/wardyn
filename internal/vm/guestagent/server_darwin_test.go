@@ -650,6 +650,8 @@ func javaDarwinServer(t *testing.T, answer func(cmd *exec.Cmd) error) (*Server, 
 	var dirs []uint32
 	s.Cred = &syscall.Credential{Uid: 501, Gid: 20}
 	// The hosted macOS job is not root: the CA and its bundle land under a temp root, and the system roots are read there.
+	// The test user stands in for root as the trust directory's owner.
+	setVar(t, &trustedOwnerUID, uint32(os.Getuid()))
 	s.Root = t.TempDir()
 	if err := os.MkdirAll(s.path("/etc/ssl"), 0o755); err != nil {
 		t.Fatal(err)

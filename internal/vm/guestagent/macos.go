@@ -22,13 +22,20 @@ const (
 	MacAgentUser = "agent"
 	MacAgentHome = "/Users/agent"
 
+	// MacTrustDir is where a run's CA files land in a macOS guest: outside the agent's home, root's and 0755,
+	// below folders only root can change (trustDir), so the agent account reads them and changes none.
+	MacTrustDir = "/private/var/wardyn/trust"
 	// MacCABundlePath is where a run's proxy CA certificates land in a macOS guest. A managed file at
 	// this path in Init makes the agent build MacCAFullPath and point the TLS tools' environment at
 	// the two (CAEnv).
-	MacCABundlePath = MacAgentHome + "/.wardyn/ca.pem"
+	MacCABundlePath = MacTrustDir + "/ca.pem"
 	// MacCAFullPath is the system roots followed by MacCABundlePath, built at Init, for the tools whose
 	// variable replaces their trust store rather than adding to it.
-	MacCAFullPath = MacAgentHome + "/.wardyn/ca-bundle.pem"
+	MacCAFullPath = MacTrustDir + "/ca-bundle.pem"
+	// MacLegacyCABundlePath is MacCABundlePath for a guest agent whose Ready has no TrustDir: one that
+	// predates MacTrustDir and writes the run's CA, as root, in the agent's ~/.wardyn. The runner sends
+	// it the CA there, so its TLS tools still trust the run's proxy until a tools update replaces it.
+	MacLegacyCABundlePath = MacAgentHome + "/.wardyn/ca.pem"
 	// MacSystemRoots is the macOS system root bundle.
 	MacSystemRoots = "/etc/ssl/cert.pem"
 
@@ -48,6 +55,10 @@ const (
 	// first and an idle connection otherwise gives the agent nothing to tell it a viewer has come.
 	DesktopOpenByte = 0x01
 )
+
+// macLegacyCAFiles are the CA files a guest agent that predates MacTrustDir wrote, as root, in the agent's
+// ~/.wardyn.
+var macLegacyCAFiles = []string{"ca.pem", "ca-bundle.pem"}
 
 // caReplaceEnv are the variables whose value replaces the tool's trust store, so they name the full
 // bundle (system roots plus the run's CA); caAddEnv adds to the tool's roots, so it names the CA alone.

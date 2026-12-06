@@ -184,3 +184,149 @@ func TestWritePinnedLeavesModesAloneInAParentOnlyRootChanges(t *testing.T) {
 		}
 	}
 }
+
+// The run's CA lands root's in the trust directory: every directory from the anchor down to it is root's (here the
+// test user, root's stand-in) and writable by no one else, the ones made and the trust directory itself 0755, and
+// the file the mode asked for.
+func TestWriteTrustedOwnerAndModeOfEveryAncestor(t *testing.T) {
+	old := syscall.Umask(0o077)
+	t.Cleanup(func() { syscall.Umask(old) })
+	uid := uint32(os.Getuid())
+	setVar(t, &trustedOwnerUID, uid)
+	root := t.TempDir()
+	for _, name := range []string{"ca.pem", "ca-bundle.pem"} {
+		if err := writeTrusted(root, MacTrustDir, name, 0o644, putBytes(name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for d := MacTrustDir; d != "/"; d = filepath.Dir(d) {
+		fi, err := os.Lstat(filepath.Join(root, d))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st := fi.Sys().(*syscall.Stat_t); !fi.IsDir() || st.Uid != uid || fi.Mode().Perm() != 0o755 {
+			t.Errorf("%s: %v uid %d, want a 0755 directory of uid %d", d, fi.Mode(), st.Uid, uid)
+		}
+	}
+	for _, name := range []string{"ca.pem", "ca-bundle.pem"} {
+		p := filepath.Join(root, MacTrustDir, name)
+		fi, err := os.Lstat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := os.ReadFile(p); string(b) != name || fi.Mode().Perm() != 0o644 || fi.Sys().(*syscall.Stat_t).Uid != uid {
+			t.Errorf("%s = %q, %v", p, b, fi.Mode())
+		}
+	}
+	// A group's write on the trust directory is taken off at the next write.
+	if err := os.Chmod(filepath.Join(root, MacTrustDir), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	setVar(t, &trustedGroupGIDs, []uint32{uint32(os.Getgid())})
+	if err := writeTrusted(root, MacTrustDir, "ca.pem", 0o644, putBytes("again")); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(filepath.Join(root, MacTrustDir)); fi.Mode().Perm() != 0o755 {
+		t.Errorf("trust directory mode %v after a write, want 0755", fi.Mode().Perm())
+	}
+}
+
+// Anything on the way to the trust directory that is not only root's refuses the write, which leaves nothing: a
+// directory of another user's, one a group outside wheel and admin can write, and a link.
+func TestWriteTrustedRefusesAnUnsafeAncestor(t *testing.T) {
+	uid := uint32(os.Getuid())
+	for name, setup := range map[string]func(t *testing.T, root string){
+		"another user's": func(t *testing.T, root string) {
+			setVar(t, &trustedOwnerUID, uid+1) // the test user is the agent now
+		},
+		"group-writable": func(t *testing.T, root string) {
+			setVar(t, &trustedGroupGIDs, nil)
+			if err := os.MkdirAll(filepath.Join(root, "private/var"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(filepath.Join(root, "private/var"), 0o775); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a link": func(t *testing.T, root string) {
+			if err := os.MkdirAll(filepath.Join(root, "private/var"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(t.TempDir(), filepath.Join(root, "private/var/wardyn")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setVar(t, &trustedOwnerUID, uid)
+			root := t.TempDir()
+			setup(t, root)
+			err := writeTrusted(root, MacTrustDir, "ca.pem", 0o644, putBytes("CA"))
+			if !errors.Is(err, ErrUnsafeParent) {
+				t.Fatalf("err = %v, want ErrUnsafeParent", err)
+			}
+			if _, err := os.Lstat(filepath.Join(root, MacCABundlePath)); err == nil {
+				t.Fatal("the CA was written")
+			}
+		})
+	}
+}
+
+// ~/.wardyn becomes the agent's plain folder at every Init, 0700, and an older guest agent's root CA files in it go;
+// the agent's own files stay. A link there is refused and changes nothing.
+func TestAgentWardynDirIsTheAgents(t *testing.T) {
+	uid, gid := uint32(os.Getuid()), uint32(os.Getgid())
+	setVar(t, &trustedOwnerUID, uid)
+	root := t.TempDir()
+	dir := filepath.Join(root, "Users/agent/.wardyn")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"ca.pem", "ca-bundle.pem", "agent-config.json"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte(n), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := agentWardynDir(root, MacAgentHome, uid, gid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := fi.Sys().(*syscall.Stat_t); !fi.IsDir() || st.Uid != uid || st.Gid != gid || fi.Mode().Perm() != 0o700 {
+		t.Errorf("~/.wardyn: %v uid %d gid %d, want 0700 of %d:%d", fi.Mode(), st.Uid, st.Gid, uid, gid)
+	}
+	es, _ := os.ReadDir(dir)
+	if len(es) != 1 || es[0].Name() != "agent-config.json" {
+		t.Errorf("~/.wardyn holds %v, want only the agent's agent-config.json", es)
+	}
+
+	fresh := t.TempDir()
+	if err := agentWardynDir(fresh, MacAgentHome, uid, gid); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(filepath.Join(fresh, "Users/agent/.wardyn")); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("a missing ~/.wardyn: %v, %v; want made 0700", fi, err)
+	}
+
+	linked := t.TempDir()
+	elsewhere := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(linked, "Users/agent"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(linked, "Users/agent/.wardyn")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(elsewhere, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := agentWardynDir(linked, MacAgentHome, uid, gid); !errors.Is(err, ErrUnsafeParent) {
+		t.Fatalf("a linked ~/.wardyn: err = %v, want ErrUnsafeParent", err)
+	}
+	if fi, _ := os.Stat(elsewhere); fi.Mode().Perm() != 0o755 {
+		t.Errorf("the link's target was changed: %v", fi.Mode())
+	}
+}

@@ -108,3 +108,95 @@ func writePinned(anchor, rel string, perm os.FileMode, fill func(*os.File) error
 	defer func() { _ = unix.Close(fd) }()
 	return replaceInDir(fd, filepath.Clean(dir), base, perm, fill)
 }
+
+// trustDir opens dir, absolute and clean, below anchor for a root write the agent account can neither redirect
+// nor change, and returns its fd: anchor and every directory below it down to dir must be one only root can change
+// (checkDir), and none may be a link. A missing component is made 0755 on its parent's descriptor, which has just
+// passed that check, and dir itself is left 0755.
+func trustDir(anchor, dir string) (int, error) {
+	const what = "the trust directory"
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return -1, fmt.Errorf("%q: not an absolute, clean path", dir)
+	}
+	const flags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	fd, err := unix.Open(anchor, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, fmt.Errorf("%q: %w", anchor, err)
+	}
+	if err := checkDir(fd, what, "/", nil); err != nil {
+		_ = unix.Close(fd)
+		return -1, err
+	}
+	at := ""
+	for _, comp := range strings.Split(dir, "/") {
+		if comp == "" {
+			continue
+		}
+		at += "/" + comp
+		made := false
+		next, err := unix.Openat(fd, comp, flags, 0)
+		if errors.Is(err, unix.ENOENT) {
+			err = unix.Mkdirat(fd, comp, 0o755)
+			if err == nil || errors.Is(err, unix.EEXIST) {
+				made = err == nil
+				next, err = unix.Openat(fd, comp, flags, 0)
+			}
+		}
+		_ = unix.Close(fd)
+		switch {
+		case errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR): // a link: darwin says ELOOP, Linux ENOTDIR
+			return -1, fmt.Errorf("%q: %q is a link or not a directory: %w", what, at, ErrUnsafeParent)
+		case err != nil:
+			return -1, fmt.Errorf("%q: %s: %w", what, at, err)
+		}
+		fd = next
+		err = checkDir(fd, what, at, nil)
+		if err == nil && (made || at == dir) {
+			err = unix.Fchmod(fd, 0o755) // the umask narrows Mkdirat's mode; an admin group's write is taken off dir
+		}
+		if err != nil {
+			_ = unix.Close(fd)
+			return -1, err
+		}
+	}
+	return fd, nil
+}
+
+// writeTrusted writes name in dir below anchor, root's with mode perm, as replaceFile does, through trustDir's
+// descriptor: the run's CA files, which the agent account reads and cannot change.
+func writeTrusted(anchor, dir, name string, perm os.FileMode, fill func(*os.File) error) error {
+	fd, err := trustDir(anchor, dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unix.Close(fd) }()
+	return replaceInDir(fd, dir, name, perm, fill)
+}
+
+// agentWardynDir makes home's .wardyn, below anchor, the agent account's plain folder: opened (or made) as pinnedDir
+// opens a directory, then given to uid and gid and set 0700 on that descriptor (fchown, fchmod), so the agent
+// config installer can stage there and record its outcome. A CA file a guest agent that predates MacTrustDir left
+// there, root's, is removed through the same descriptor.
+func agentWardynDir(anchor, home string, uid, gid uint32) error {
+	fd, err := pinnedDir(anchor, filepath.Join(home, ".wardyn"))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unix.Close(fd) }()
+	if err := unix.Fchown(fd, int(uid), int(gid)); err != nil {
+		return fmt.Errorf("~/.wardyn: %w", err)
+	}
+	if err := unix.Fchmod(fd, 0o700); err != nil {
+		return fmt.Errorf("~/.wardyn: %w", err)
+	}
+	for _, n := range macLegacyCAFiles {
+		var st unix.Stat_t
+		if unix.Fstatat(fd, n, &st, unix.AT_SYMLINK_NOFOLLOW) != nil || (st.Uid != 0 && st.Uid != trustedOwnerUID) {
+			continue
+		}
+		if err := unix.Unlinkat(fd, n, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+			return fmt.Errorf("~/.wardyn/%s: %w", n, err)
+		}
+	}
+	return nil
+}

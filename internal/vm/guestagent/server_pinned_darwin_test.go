@@ -4,16 +4,21 @@
 package guestagent
 
 import (
+	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"syscall"
 	"testing"
 )
 
-// pinnedServer is a Server whose Root holds the system roots, with the agent home's .wardyn a link to a
-// directory elsewhere when linked.
+// pinnedServer is a Server whose Root holds the system roots, with the trust directory's parent a link to a
+// directory elsewhere when linked. The test user stands in for root.
 func pinnedServer(t *testing.T, linked bool) (s *Server, elsewhere string) {
 	t.Helper()
+	setVar(t, &trustedOwnerUID, uint32(os.Getuid()))
 	s = &Server{Root: t.TempDir()}
 	if err := os.MkdirAll(s.path("/etc/ssl"), 0o755); err != nil {
 		t.Fatal(err)
@@ -23,10 +28,10 @@ func pinnedServer(t *testing.T, linked bool) (s *Server, elsewhere string) {
 	}
 	elsewhere = t.TempDir()
 	if linked {
-		if err := os.MkdirAll(s.path(MacAgentHome), 0o755); err != nil {
+		if err := os.MkdirAll(s.path(filepath.Dir(filepath.Dir(MacTrustDir))), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(elsewhere, s.path(MacAgentHome+"/.wardyn")); err != nil {
+		if err := os.Symlink(elsewhere, s.path(filepath.Dir(MacTrustDir))); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -118,5 +123,53 @@ func TestDarwinWriteFileReplacesALinkAtTheFileName(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(dst); string(b) != "new" {
 		t.Errorf("file = %q", b)
+	}
+}
+
+// An Init with the run's CA: the CA and its bundle are root's in the trust directory, which the agent cannot
+// change; the agent account's execs name them there; ~/.wardyn is the agent's; and Ready says so to the runner.
+func TestDarwinInitPutsTheCAInTheTrustDir(t *testing.T) {
+	s, _, _ := newDarwinServer(t)
+	uid, gid := uint32(os.Getuid()), uint32(os.Getgid())
+	setVar(t, &trustedOwnerUID, uid)
+	s.Root = t.TempDir()
+	s.Cred = &syscall.Credential{Uid: uid, Gid: gid}
+	if err := os.MkdirAll(s.path("/etc/ssl"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.path(MacSystemRoots), []byte("SYSTEM ROOTS\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h, err := s.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rw := httptest.NewRecorder()
+	h.ServeHTTP(rw, httptest.NewRequest("GET", "/v1/ready", nil))
+	var ready Ready
+	if err := json.Unmarshal(rw.Body.Bytes(), &ready); err != nil || !ready.TrustDir {
+		t.Fatalf("Ready = %s (%v), want trust_dir", rw.Body, err)
+	}
+	if w := postInit(h, Init{Files: []File{{Path: MacCABundlePath, Mode: 0o644, Content: []byte("CA\n")}}}); w.Code != 200 {
+		t.Fatalf("init = %d %s", w.Code, w.Body)
+	}
+	for _, kv := range []string{"SSL_CERT_FILE=" + MacCAFullPath, "GIT_SSL_CAINFO=" + MacCAFullPath, "NODE_EXTRA_CA_CERTS=" + MacCABundlePath} {
+		if !slices.Contains(s.env, kv) {
+			t.Errorf("exec env lacks %s: %v", kv, s.env)
+		}
+	}
+	for _, p := range []string{MacCABundlePath, MacCAFullPath} {
+		fi, err := os.Lstat(s.path(p))
+		if err != nil || fi.Mode().Perm() != 0o644 || fi.Sys().(*syscall.Stat_t).Uid != uid {
+			t.Errorf("%s: %v, %v", p, fi, err)
+		}
+	}
+	for d := MacTrustDir; d != "/"; d = filepath.Dir(d) {
+		if fi, err := os.Lstat(s.path(d)); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o755 {
+			t.Errorf("%s: %v, %v; want a 0755 directory", d, fi, err)
+		}
+	}
+	if fi, err := os.Lstat(s.path(MacAgentHome + "/.wardyn")); err != nil || fi.Mode().Perm() != 0o700 || fi.Sys().(*syscall.Stat_t).Uid != uid {
+		t.Errorf("~/.wardyn: %v, %v; want the agent's 0700 folder", fi, err)
 	}
 }

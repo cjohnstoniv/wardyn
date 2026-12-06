@@ -157,7 +157,7 @@ func (s *Server) Handler() (http.Handler, error) {
 	s.fence = fence
 	s.mu.Unlock()
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/ready", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, Ready{Version: s.Version}) })
+	mux.HandleFunc("GET /v1/ready", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, Ready{Version: s.Version, TrustDir: true}) })
 	mux.HandleFunc("POST /v1/init", s.handleInit)
 	mux.HandleFunc("POST /v1/scrub", s.handleScrub)
 	mux.HandleFunc("POST /v1/exec", s.handleExec)
@@ -259,6 +259,13 @@ func (s *Server) handleInit(w http.ResponseWriter, r *http.Request) {
 	res := InitResult{SignIns: SignInsRunDisk, Scrub: s.BootScrub}
 	if s.Desktop != nil {
 		res.DesktopPasswordSet = new(bool)
+	}
+	// The agent config installer stages in ~/.wardyn and records its outcome there, as the agent. It does not
+	// fail the Init: a run without it installs no drive's agent config, and says so.
+	if s.Cred != nil {
+		if err := agentWardynDir(cmp.Or(s.Root, "/"), MacAgentHome, s.Cred.Uid, s.Cred.Gid); err != nil {
+			slog.Warn("guest agent: ~/.wardyn could not be given to the agent account; no drive's agent config installs", "err", err)
+		}
 	}
 	for _, f := range in.Files {
 		if err := s.writeFile(f); err != nil {
@@ -425,13 +432,19 @@ func (s *Server) buildCA(files []File) error {
 			if err != nil {
 				return err
 			}
-			return s.writePinned(MacCAFullPath, 0o644, func(fh *os.File) error {
+			return s.writeTrust(filepath.Base(MacCAFullPath), 0o644, func(fh *os.File) error {
 				_, err := fh.Write(b)
 				return err
 			})
 		}
 	}
 	return nil
+}
+
+// writeTrust writes name in MacTrustDir, root's, with mode perm, through descriptors (writeTrusted): under Root the
+// walk starts at Root; otherwise at "/".
+func (s *Server) writeTrust(name string, perm os.FileMode, fill func(*os.File) error) error {
+	return writeTrusted(cmp.Or(s.Root, "/"), MacTrustDir, name, perm, fill)
 }
 
 // writePinned writes the guest path p, root's, with mode perm, through descriptors: no link on p's parents
@@ -590,7 +603,7 @@ func (s *Server) writeFile(f File) error {
 	if strings.Contains(f.Path, "..") {
 		return fmt.Errorf("managed file %q has \"..\" in its path", f.Path)
 	}
-	return s.writePinned(f.Path, f.Mode.Perm(), func(fh *os.File) error {
+	fill := func(fh *os.File) error {
 		if _, err := fh.Write(f.Content); err != nil {
 			return err
 		}
@@ -598,7 +611,11 @@ func (s *Server) writeFile(f File) error {
 			return fh.Chown(int(s.Cred.Uid), int(s.Cred.Gid))
 		}
 		return nil
-	})
+	}
+	if filepath.Dir(f.Path) == MacTrustDir {
+		return s.writeTrust(filepath.Base(f.Path), f.Mode.Perm(), fill)
+	}
+	return s.writePinned(f.Path, f.Mode.Perm(), fill)
 }
 
 func (s *Server) command(er ExecRequest) (*exec.Cmd, error) {

@@ -55,6 +55,9 @@ const (
 // Ready is GET /v1/ready's answer.
 type Ready struct {
 	Version string `json:"version"`
+	// TrustDir says the agent takes a run's CA at MacCABundlePath, in MacTrustDir (a macOS guest agent
+	// that predates it takes it at MacLegacyCABundlePath).
+	TrustDir bool `json:"trust_dir,omitempty"`
 }
 
 // Init is POST /v1/init: what the sandbox holds before its first exec. Env and SecretEnv reach every
