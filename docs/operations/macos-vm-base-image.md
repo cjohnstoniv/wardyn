@@ -379,6 +379,9 @@ Stage 1 writes these when it prepares a base. Every tools update writes them aga
 
 - The list holds exact names, never wildcards. Push courier hosts, Apple News hosts and Apple addresses reached by IP are not on it: a run records a denial for each.
 - The list is `deploy/macos-guest/boot-hosts.json`. It grows only from hosts a real Mac pass records.
+- A refusal of a listed host on a macOS VM run carries `dest_category: apple_system_service` in its audit row's data. Only a refusal the host list itself decided carries it (`rule_source` `policy:denied` or `policy:default-deny`). Rows for other hosts, and the vmnet relay's UDP drops, carry no tag.
+- The tag names the destination, never who asked. A task's own refused request to a listed host carries the same tag.
+- To hide those rows, add `?exclude_dest_category=apple_system_service` to `GET /api/v1/audit` or `GET /api/v1/audit/export`. This is a destination filter: it also hides a task's own refused request to a listed host. Without it, every row is served.
 - A run that allows all egress is left as it is.
 - To reach one of these hosts, allow it: an exact name or a wildcard in the run's policy. That host is then handled as any allowed host.
 - Apple ID sign-in, the App Store, developer downloads and certificate checks are not on the list. They keep first-use approval.

@@ -505,3 +505,66 @@ func TestPG_RunnerSpoolAPrepareFailureWritesNothing(t *testing.T) {
 		t.Fatalf("the row was not accepted on its retry: %v %v", ok, err)
 	}
 }
+
+// A macOS VM run's spooled refusal of one of Apple's service hosts (deploy/macos-guest/boot-hosts.json) carries
+// dest_category as the live door writes it (decisionEvents). A vmnet relay drop the relay could not attribute and a
+// host off the list carry none, and neither does any refusal of a run of another kind.
+func TestPG_RunnerSpoolMacOSRefusalCarriesTheDestCategory(t *testing.T) {
+	for _, macOS := range []bool{true, false} {
+		pool, st, rn, run, row := spoolPGFixture(t)
+		ctx := context.Background()
+		if macOS {
+			if _, err := pool.Exec(ctx, `UPDATE agent_runs SET machine_kind = $2 WHERE id = $1`, run.ID, string(types.MachineMacOSVM)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cases := []struct {
+			host, rule string
+			tagged     bool
+		}{
+			{"gdmf.apple.com", egress.RuleSourcePolicyDenied, true},
+			{"mesu.apple.com", egress.RuleSourceDefaultDeny, true},
+			{"17.253.144.10", "vmnet:udp", false},
+			{"example.com", egress.RuleSourceDefaultDeny, false},
+		}
+		for i, c := range cases {
+			if i > 0 {
+				row.Seq++
+			}
+			row.Decision.Decision, row.Decision.RuleSource = egress.Deny, c.rule
+			row.Decision.Request.Host = c.host
+			row = rehashSpoolRow(t, row)
+			if _, err := st.IngestRunnerDecision(ctx, rn.ID, row, prepareSpoolTest); err != nil {
+				t.Fatalf("macOS %v, row %d: %v", macOS, i, err)
+			}
+		}
+		rows, err := pool.Query(ctx, `SELECT COALESCE(data->>'dest_category', '') FROM audit_events
+			WHERE run_id = $1 AND action = 'egress.deny' ORDER BY seq`, run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for rows.Next() {
+			var c string
+			if err := rows.Scan(&c); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, c)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != len(cases) {
+			t.Fatalf("macOS %v: %d deny rows, want %d", macOS, len(got), len(cases))
+		}
+		for i, c := range cases {
+			want := ""
+			if macOS && c.tagged {
+				want = egress.DestCategoryAppleSystemService
+			}
+			if got[i] != want {
+				t.Errorf("macOS %v, %s (%s): dest_category %q, want %q", macOS, c.host, c.rule, got[i], want)
+			}
+		}
+	}
+}

@@ -250,3 +250,57 @@ func TestPG_AuditFilterDataContainsAnyAgreesWithGoAndFollowsSeq(t *testing.T) {
 		}
 	}
 }
+
+// DataNotContains is `(data @> $n::jsonb) IS NOT TRUE` on the server and the negated dataContains in Go: both leave
+// out only the rows whose data contains the object, and keep a row with other data, a JSON null or none of the key.
+func TestPG_AuditFilterDataNotContainsAgreesWithGo(t *testing.T) {
+	pool := throwawayDatabase(t)
+	ctx := context.Background()
+	testutil.MarkSchemaUpgraded(t, pool)
+	if err := db.Migrate(ctx, pool); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	pg := store.NewPG(pool)
+	at := time.Now().UTC().Truncate(time.Second)
+	insert := func(data string) string {
+		ev := types.AuditEvent{
+			ID: uuid.New(), Time: at, ActorType: types.ActorAgent, Actor: "spiffe://wardyn.local/run/x", Action: "egress.deny",
+			Outcome: "denied",
+		}
+		if data != "" {
+			ev.Data = []byte(data)
+		}
+		if err := store.InsertAuditEvent(ctx, pool, &ev); err != nil {
+			t.Fatalf("seed %s: %v", data, err)
+		}
+		return ev.ID.String()
+	}
+	tagged := insert(`{"host":"gdmf.apple.com","rule_source":"policy:denied","dest_category":"apple_system_service"}`)
+	kept := []string{
+		insert(`{"host":"example.com","rule_source":"policy:default-deny"}`),
+		insert(`{"host":"17.253.144.10","rule_source":"vmnet:udp"}`),
+		insert(`{"dest_category":"other"}`),
+		insert(""),
+	}
+	recent, err := pg.QueryRecentAuditEvents(ctx, 0)
+	if err != nil {
+		t.Fatalf("unfiltered feed: %v", err)
+	}
+	f := store.AuditFilter{DataNotContains: `{"dest_category":"apple_system_service"}`}
+	sqlIDs, goIDs := pagedIDs(t, pg, nil, f), eventIDs(f.Keep(recent))
+	if !slices.Equal(sqlIDs, goIDs) {
+		t.Fatalf("SQL %v, Go %v, want equal", sqlIDs, goIDs)
+	}
+	if slices.Contains(sqlIDs, tagged) || len(sqlIDs) != len(kept) {
+		t.Fatalf("DataNotContains kept %v, want the %d untagged rows %v", sqlIDs, len(kept), kept)
+	}
+	for _, id := range kept {
+		if !slices.Contains(sqlIDs, id) {
+			t.Errorf("DataNotContains left out untagged row %s", id)
+		}
+	}
+	// The zero filter is the unfiltered feed: the tagged row is served.
+	if all := pagedIDs(t, pg, nil, store.AuditFilter{ActionPrefix: "egress."}); !slices.Contains(all, tagged) || len(all) != len(kept)+1 {
+		t.Errorf("unfiltered egress rows %v, want all %d", all, len(kept)+1)
+	}
+}

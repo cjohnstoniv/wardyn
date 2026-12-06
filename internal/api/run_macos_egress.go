@@ -4,7 +4,6 @@
 package api
 
 import (
-	"encoding/json"
 	"log/slog"
 	"slices"
 	"strings"
@@ -19,14 +18,12 @@ import (
 // boot. A list that cannot be read is empty, which leaves today's behaviour (the hosts are held for
 // approval), never a wider one.
 var macOSBootHosts = sync.OnceValue(func() []string {
-	var doc struct {
-		Hosts []string `json:"hosts"`
-	}
-	if err := json.Unmarshal(macosguest.BootHostsJSON, &doc); err != nil {
+	hosts, err := macosguest.BootHosts()
+	if err != nil {
 		slog.Error("wardynd: the macOS boot-host list cannot be read; its hosts keep first-use approval", slog.Any("err", err))
 		return nil
 	}
-	return doc.Hosts
+	return hosts
 })
 
 // appendMacOSBootDenials is a macOS VM run's denied domains with Apple's background boot hosts added, so the
@@ -77,4 +74,14 @@ func activityIgnoreHosts(kind types.MachineKind) []string {
 		return nil
 	}
 	return slices.Clone(macOSBootHosts())
+}
+
+// systemServiceHosts is the hosts a run's refused egress rows name as Apple's own services
+// (egress.DecisionLog.DestCategoryFields): a macOS VM run's boot hosts, and none for any other kind. The runner
+// spool replay tags its rows by the same list (store.runnerDecisionEvents).
+func systemServiceHosts(kind types.MachineKind) []string {
+	if !kind.IsMacOSVM() {
+		return nil
+	}
+	return macOSBootHosts()
 }
