@@ -244,6 +244,14 @@ func (s *Server) unsealed(ctx context.Context, evs []types.AuditEvent, err error
 // ?target=<person> also match the subject the person resolves to. Rows written
 // before it was turned on keep the name, so the name still matches.
 func (s *Server) parseAuditFilterFor(w http.ResponseWriter, r *http.Request) (store.AuditFilter, bool) {
+	return s.parseAuditFilterWith(w, r, func(err error) {
+		writeServerError(w, r, "translate the audit actor or target filter", err)
+	})
+}
+
+// parseAuditFilterWith is parseAuditFilterFor with lookupFailed answering a translation that could not be read: it
+// must write the response. A malformed filter is still the 400 parseAuditFilter writes.
+func (s *Server) parseAuditFilterWith(w http.ResponseWriter, r *http.Request, lookupFailed func(error)) (store.AuditFilter, bool) {
 	f, ok := parseAuditFilter(w, r)
 	if !ok || (f.Actor == "" && f.Target == "") {
 		return f, ok
@@ -258,7 +266,7 @@ func (s *Server) parseAuditFilterFor(w http.ResponseWriter, r *http.Request) (st
 		}
 		stored, found, err := t.StoredActor(r.Context(), *p.name)
 		if err != nil {
-			writeServerError(w, r, "translate the audit actor or target filter", err)
+			lookupFailed(err)
 			return store.AuditFilter{}, false
 		}
 		if found {
@@ -316,7 +324,10 @@ func (s *Server) handleExportAudit(w http.ResponseWriter, r *http.Request) {
 		writeErrorReason(w, http.StatusNotImplemented, reasonAuditExportStoreUnavailable, "audit export requires a paging store backend")
 		return
 	}
-	filter, ok := s.parseAuditFilterFor(w, r)
+	// A person's stored subject that cannot be read is a read failure before the first byte, like any other.
+	filter, ok := s.parseAuditFilterWith(w, r, func(err error) {
+		s.failAuditExport(w, r, "actor or target filter translation", 0, false, err)
+	})
 	if !ok {
 		return
 	}
