@@ -27,8 +27,8 @@ import { useSupportHelperDoors } from "../../wardyn/support-helper-context";
 import { useShellSetupStatus } from "../../wardyn/model-access-context";
 import { VIEWER_APPROVAL_BLOCKS_NOTE } from "../../wardyn/copy";
 import { deriveTitle } from "../approvals";
-import { viewerBlockedOnDecision, viewerNoDecision, viewerRetryOnly } from "./viewer-blocked";
-import { APPROVALS_TAB, RULES_UNREADABLE } from "../../wardyn/copy/approvals";
+import { viewerBlockedOnDecision, viewerRetryOnly } from "./viewer-blocked";
+import { RULES_UNREADABLE } from "../../wardyn/copy/approvals";
 import { RunCanvas } from "./canvas";
 import { RunStatusStrip, useEvidenceFacts } from "./status-strip";
 import { isMacOSVM } from "../../../lib/types/machine-kind";
@@ -186,7 +186,7 @@ export function Cockpit({
               tool_call stay admin-only regardless. */}
           {viewerBlocked && (
             <p className="rounded-lg border border-border bg-muted/40 px-2.5 py-2 text-xs leading-relaxed text-muted-foreground">
-              {viewerNoDecision(pending) ? APPROVALS_TAB.NO_DECISION : viewerRetryOnly(pending) ? RULES_UNREADABLE.RETRY_ONLY : VIEWER_APPROVAL_BLOCKS_NOTE}
+              {viewerRetryOnly(pending) ? RULES_UNREADABLE.RETRY_ONLY : VIEWER_APPROVAL_BLOCKS_NOTE}
             </p>
           )}
           <LiveApprovals runId={run.id} hasWorkspace={runHasWorkspace(run)} run={run} adminView={view === "admin"} wallsHeld={wallsHeld} onWallsRefusal={onWallsRefusal} />

@@ -26,16 +26,6 @@ import { runOnlyHost } from "../../../lib/rules-unreadable";
 // A marked row nobody can act on until the rules can be read: no server yes, or a hold that takes no one-request answer.
 const retryRow = (p: ApprovalRequest): boolean => rulesUnreadableOff(p) || (!!p.rules_unreadable && runOnlyHost(p));
 
-// A hold no one can decide under its current limit (the runs list's attention.by "none"): a marked hold that takes no
-// one-request answer. Read here from the pending rows, since the run detail answer carries no attention.
-const noDecisionRow = (p: ApprovalRequest): boolean => !!p.rules_unreadable && runOnlyHost(p);
-
-/** Every decision the run waits on is one no one can make right now, whoever is looking. */
-export function viewerNoDecision(pending: ApprovalRequest[]): boolean {
-  const rows = pending.filter((p) => p.kind !== "credential_reauth");
-  return rows.length > 0 && rows.every(noDecisionRow);
-}
-
 /** Every decision the run waits on is one to retry later, not one for an admin. */
 export function viewerRetryOnly(pending: ApprovalRequest[]): boolean {
   const rows = pending.filter((p) => p.kind !== "credential_reauth");

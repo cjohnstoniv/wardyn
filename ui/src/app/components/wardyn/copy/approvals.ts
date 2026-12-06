@@ -19,8 +19,6 @@ export const APPROVALS_TAB = {
   WAITING: "Waiting on you",
   /** Every decision waits on approval rules that cannot be read. */
   WAITING_RETRY: "You can’t decide this right now",
-  /** Every decision waits on a hold no one can decide under its current limit. */
-  NO_DECISION: "No one can decide this request right now",
   HISTORY: "History",
 } as const;
 

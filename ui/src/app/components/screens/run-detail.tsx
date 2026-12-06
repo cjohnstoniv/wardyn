@@ -76,7 +76,7 @@ import { RULES_UNREADABLE } from "../wardyn/copy/approvals";
 import { ProfileReview } from "./profile-review";
 import { SummaryHeader } from "./run-detail-summary-header";
 import { useRunWorkload } from "./workloads/use-run-workload";
-import { viewerBlockedOnDecision, viewerNoDecision, viewerRetryOnly } from "./run-detail/viewer-blocked";
+import { viewerBlockedOnDecision, viewerRetryOnly } from "./run-detail/viewer-blocked";
 import { ApprovalsTab } from "./run-detail-approvals-tab";
 import { NeedsYouBanner } from "../wardyn/needs-you-banner";
 import { NEEDS_YOU } from "../wardyn/copy/needs-you";
@@ -387,7 +387,6 @@ function RunDetailPage({ id }: { id: string }) {
             pendingApprovalCount={pending.length}
             viewerBlocked={viewerBlockedOnDecision(pending, securityOperator, run.created_by === principal)}
             retryOnly={viewerRetryOnly(pending)}
-            noDecision={viewerNoDecision(pending)}
             sandboxHeld={pending.some(isHeld)}
             // F13 — split, so the AWS-named chip never fires for an Azure
             // DevOps consent row (isAdoConsentRequest is also credential_reauth).
@@ -486,7 +485,6 @@ function RunDetailPage({ id }: { id: string }) {
               run={run}
               viewerBlocked={viewerBlockedOnDecision(pending, securityOperator, run.created_by === principal)}
               retryOnly={viewerRetryOnly(pending)}
-            noDecision={viewerNoDecision(pending)}
               onDecide={(approvalId, action, kind) => setDecide({ id: approvalId, action, kind })}
               onAdoDecide={decideAdoDirect}
               onPushDecide={decidePushDirect}
