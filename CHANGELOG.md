@@ -11,6 +11,13 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- **Replacing the MDM device CA reconnects each connected Mac runner.** Setting or clearing the CA already did; replacing one CA with another left a Mac that held only the old CA's certificate refused for up to 6 hours. The check now compares a hash of the stored CA.
+- **A runner's output that ends cleanly finishes its sink at once.** The last bytes were recorded on a context the closing link could cancel, which left the output to the 30 s stall recovery.
+- **A stalled output write no longer holds up the run's create reply or the output sink check.**
+- **A runner whose output attaches after the sink moved to another process hears a refusal**, not a cancel, so it keeps its buffer unacknowledged.
+
 ## [0.11.0-rc.13] — 2026-12-04
 
 ### Added

@@ -22,6 +22,9 @@ import (
 )
 
 type outputSink struct {
+	// wmu orders the writes: one accept at a time runs, and it is taken before mu. mu is never held across a write,
+	// so a writer that waits (the masker's queue is full) holds up the streams copying into the sink and nothing else.
+	wmu    sync.Mutex
 	mu     sync.Mutex
 	writer io.Writer
 	offset int64
@@ -41,29 +44,48 @@ type outputSink struct {
 	stallRecovering bool
 	leaseRead       bool // a sink check's lease read for it has not returned yet
 	dropped         bool
+	// writing is an accept's write in flight, outside mu. A finish that finds it leaves the end of the drain to
+	// the write (afterWrite), so the end never overtakes the bytes being written.
+	writing    bool
+	afterWrite func()
 }
 
 func (s *outputSink) accept(offset int64, data []byte) (int64, error) {
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.dropped {
+		defer s.mu.Unlock()
 		return s.offset, errOutputYielded
 	}
 	if offset < 0 || offset > s.offset {
+		defer s.mu.Unlock()
 		return s.offset, runner.ErrOutputUnrecoverable
 	}
 	skip := min(int64(len(data)), s.offset-offset)
 	data = data[skip:]
 	if len(data) == 0 {
+		defer s.mu.Unlock()
 		return s.offset, nil
 	}
 	if s.ended {
+		defer s.mu.Unlock()
 		return s.offset, io.ErrClosedPipe
 	}
 	if s.end == nil {
 		s.end = runner.BeginOutputDrain(s.writer)
 	}
-	n, err := s.writer.Write(data)
+	w := s.writer
+	s.writing = true
+	s.mu.Unlock()
+	n, err := w.Write(data)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.writing = false
+	if f := s.afterWrite; f != nil {
+		s.afterWrite = nil
+		defer f()
+	}
 	if n < 0 || n > len(data) {
 		return s.offset, errors.New("remote: invalid output writer count")
 	}
@@ -83,6 +105,11 @@ func (s *outputSink) finish(err error) {
 	s.ended = true
 	if s.end == nil {
 		s.end = runner.BeginOutputDrain(s.writer)
+	}
+	if s.writing {
+		end := s.end
+		s.afterWrite = func() { end(err) }
+		return
 	}
 	s.end(err)
 }
@@ -184,6 +211,22 @@ func (s *Substrate) outputAccepted(ctx context.Context, id uuid.UUID, accepted i
 	}
 }
 
+// accountingContext is the context of one chunk's accounting, outputAccepted and then outputACK. While the stream is
+// live it is the stream's own, which ends with the link, so a lost link stops the retries. Once the peer has
+// half-closed it cleanly, its bytes still buffered are the run's last: the link that is closed behind the CLOSE
+// (the holder closes its end of a forwarded stream at once) must not cancel their accounting, or the sink is never
+// finished and the stall recovery runs 30 s later. That context outlives the link, bounded by callTimeout.
+func accountingContext(st *runnerwire.Stream) (context.Context, context.CancelFunc) {
+	select {
+	case <-st.Done():
+		if st.Err() == nil {
+			return context.WithTimeout(context.WithoutCancel(st.Context()), callTimeout)
+		}
+	default:
+	}
+	return st.Context(), func() {}
+}
+
 // receiveOutput returns nil at EOF and otherwise the error that ended it.
 func (s *Substrate) receiveOutput(id uuid.UUID, sink *outputSink, st *runnerwire.Stream, offset int64) error {
 	// Output has no stdin. Half-close it so an EOF can release both wire ends
@@ -197,26 +240,31 @@ func (s *Substrate) receiveOutput(id uuid.UUID, sink *outputSink, st *runnerwire
 		accepted, writeErr := sink.accept(offset, data[:n])
 		offset += int64(n)
 		if errors.Is(writeErr, errOutputYielded) {
-			// The sink yielded to the process that took the run over: this one records and ACKs nothing more.
-			_ = st.Close()
+			// The sink yielded to the process that took the run over: this one records and ACKs nothing more, and the
+			// runner hears a refusal, as the streams yieldSink reset do.
+			st.Abort(runnerwire.ResetRefused)
 			return writeErr
 		}
 		// The org's record of what it accepted is committed before the runner
 		// is told. Failing that, the stream ends as a transport loss does, with
 		// no ACK: the runner keeps the bytes and the sink keeps its writer.
-		if err := s.outputAccepted(st.Context(), id, accepted); err != nil {
+		actx, endAccounting := accountingContext(st)
+		if err := s.outputAccepted(actx, id, accepted); err != nil {
+			endAccounting()
 			_ = st.Close()
 			return err
 		}
 		// Even a short write has accepted its prefix; only those bytes are ACKed.
-		ackErr := s.outputACK(st.Context(), id, accepted)
+		ackErr := s.outputACK(actx, id, accepted)
+		accounting := actx.Err() == nil // the ACK failed on its own, not because its context ended
+		endAccounting()
 		if writeErr != nil {
 			sink.finish(writeErr)
 			_ = st.Close()
 			return writeErr
 		}
 		if ackErr != nil {
-			if st.Context().Err() == nil {
+			if accounting {
 				sink.finish(ackErr)
 			} else if reset := st.Err(); reset != nil && errors.Is(ackErr, context.Canceled) {
 				ackErr = reset // the ACK saw only the stream's end: report why it ended
