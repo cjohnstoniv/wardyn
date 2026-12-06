@@ -325,7 +325,7 @@ var classifyWriterPairs = classifyJoin(
 		"brokered:git", "brokered:git:branch-ns", "brokered:git:branch-ns-encoding",
 		"brokered:git:push-rules", "brokered:git:push-too-large", "brokered:git:push-uninspectable",
 		"brokered:git:push-entry-underivable", "brokered:git:push-deny-all", "brokered:git:push-deny-all-forge",
-		"brokered:git:push-held", "brokered:git:push-held-unattended", "brokered:git:push-capability",
+		"brokered:git:push-held", "brokered:git:push-held-unattended", "brokered:git:push-held-resend", "brokered:git:push-capability",
 		"brokered:git-pat", "brokered:git-pat:denied", "brokered:git-pat:repo", "brokered:git-pat:read-only",
 		"brokered:git-pat:api:denied", "brokered:ado:denied", "brokered:ado-git:denied",
 		"brokered:github-api:refused", "brokered:azure-arm:refused", "brokered:kube-api:refused",

@@ -4072,7 +4072,7 @@ What the pack can and cannot show, and why every gap is closed toward refusal:
   - A forge other than GitHub, a push that builds on no counted commit, a read that fails, answers other than `200` or comes back truncated,
     - and a comparison needing more than 64 reads or 20 seconds all refuse the push,
     - and the refusal names the reason.
-  - The reads happen only for a push the pack alone would refuse, while it holds the sidecar's inspection slot.
+  - The reads happen only for a push the pack alone would refuse, while it holds the sidecar's scan budget.
 - **A symlink or submodule is opaque the same way.**
   - It is a leaf in the pushed tree, but a checkout resolves paths beneath it to content no tree entry names — `infra -> stage` makes `stage/prod/main.tf` readable as `infra/prod/main.tf`, and a submodule's contents come from another repository.
   - One at or above a path a deny pattern could match refuses the push.
@@ -4095,8 +4095,8 @@ What the pack can and cannot show, and why every gap is closed toward refusal:
   - A push is a small body the agent chooses that inflates to what `internal/gitpack`'s ceilings allow.
     - Four compressed 31 MiB blobs are a 34 KB request.
     - And the proxy sidecar has a hard 256 MiB cap.
-  - Inspection takes the same process-wide slot and retained-bytes budget as LLM request scanning, and a push that cannot get them in time is refused, never forwarded unread.
-  - A push takes the whole slot (`internal/egress/proxy`'s `inspectPush`), so it is inspected alone.
+  - Inspection takes the same process-wide scan budget and retained-bytes budget as LLM request scanning, and a push that cannot get them in time is refused, never forwarded unread.
+  - A push takes the whole scan budget (`internal/egress/proxy`'s `inspectPush`), so it is inspected alone.
   - One inspection is bounded beyond its body at about 296 MiB, as `internal/gitpack`'s package comment breaks down:
     - `maxInflatedBytes` (128 MiB) of inflated objects,
     - per-object bookkeeping held under 160 bytes an object by `maxObjects` (200,000; about 30 MiB),
