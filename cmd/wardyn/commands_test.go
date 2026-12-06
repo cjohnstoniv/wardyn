@@ -604,9 +604,9 @@ func waitServer(t *testing.T, runID uuid.UUID, states []types.RunState, audit []
 
 func setWaitPollInterval(t *testing.T, d time.Duration) {
 	t.Helper()
-	old := waitPollInterval
-	waitPollInterval = d
-	t.Cleanup(func() { waitPollInterval = old })
+	old, oldWait := waitPollInterval, completionWait
+	waitPollInterval, completionWait = d, 20*d
+	t.Cleanup(func() { waitPollInterval, completionWait = old, oldWait })
 }
 
 func TestRunCmd_WaitRunningThenCompleted(t *testing.T) {

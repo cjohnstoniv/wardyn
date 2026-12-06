@@ -331,6 +331,11 @@ func printPreflight(ctx context.Context, w io.Writer, c *sdk.Client, body sdk.Cr
 // waitPollInterval is how often --wait polls the run state (var for tests).
 var waitPollInterval = 2 * time.Second
 
+// completionWait is how long --wait keeps reading a FAILED run's audit trail for its run.complete row (var for
+// tests). The run's event stream can announce the terminal state before that row is written, and the row can land
+// later than one poll.
+var completionWait = 30 * time.Second
+
 // waitForRun polls the run until it is terminal and maps the outcome to the
 // CLI's exit code: COMPLETED→0, FAILED→the agent's real exit code from the
 // run.complete audit event (fallback 1), KILLED/STOPPED/ARCHIVED→2, timeout→124.
@@ -438,15 +443,20 @@ func queueEndSentence(run types.AgentRun) string {
 func endOfRun(waitCtx context.Context, errW io.Writer, c *sdk.Client, runID uuid.UUID, run types.AgentRun) error {
 	code, known := agentExitCode(waitCtx, c, runID)
 	if run.State == types.RunFailed && (!known || code == 0) {
-		// The terminal state commits just before the run.complete
-		// audit write; one retry covers that tiny window. The sleep
-		// ends at the deadline too; the read after it is then cut,
-		// and the fallback 1 below applies.
-		select {
-		case <-waitCtx.Done():
-		case <-time.After(waitPollInterval):
+		// The terminal state commits just before the run.complete audit write, and the event stream can wake this
+		// read before the write lands. Read again every poll until the row appears, for up to completionWait. The
+		// sleep ends at the deadline too; the read after it is then cut, and the fallback 1 below applies.
+		giveUp := time.Now().Add(completionWait)
+		for {
+			select {
+			case <-waitCtx.Done():
+			case <-time.After(waitPollInterval):
+			}
+			code, known = agentExitCode(waitCtx, c, runID)
+			if known || waitCtx.Err() != nil || !time.Now().Before(giveUp) {
+				break
+			}
 		}
-		code, known = agentExitCode(waitCtx, c, runID)
 	}
 	if known {
 		fmt.Fprintf(errW, "run %s finished: state %s, agent exit code %d\n", runID, run.State, code)
@@ -466,7 +476,7 @@ func endOfRun(waitCtx context.Context, errW io.Writer, c *sdk.Client, runID uuid
 		}
 		switch {
 		case !known:
-			return &exitError{code: 1, err: fmt.Errorf("run %s FAILED (no agent exit code recorded; exiting 1)", runID)}
+			return &exitError{code: 1, err: fmt.Errorf("run %s FAILED (no agent exit code recorded: its run.complete audit row did not appear while waiting for it; exiting 1)", runID)}
 		case code == 0:
 			return &exitError{code: 1, err: fmt.Errorf("run %s FAILED (agent exit code 0; exiting 1)", runID)}
 		}
