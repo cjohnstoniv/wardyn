@@ -338,12 +338,18 @@ func TestRecHelper(t *testing.T) {
 		}
 		agentPipeWait = d
 	}
-	if v := os.Getenv("WARDYN_REC_TEST_STALL_WAIT"); v != "" {
-		d, err := time.ParseDuration(v)
-		if err != nil {
-			t.Fatal(err)
+	for env, knob := range map[string]*time.Duration{
+		"WARDYN_REC_TEST_STALL_WAIT":  &mirrorStallWait,
+		"WARDYN_REC_TEST_MARKER_WAIT": &stdoutMarkerWait,
+		"WARDYN_REC_TEST_JOIN_WAIT":   &stdoutJoinWait,
+	} {
+		if v := os.Getenv(env); v != "" {
+			d, err := time.ParseDuration(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			*knob = d
 		}
-		mirrorStallWait = d
 	}
 	if err := run(strings.Split(raw, "\x1f")); err != nil {
 		os.Stderr.WriteString("wardyn-rec: " + err.Error() + "\n")

@@ -712,6 +712,44 @@ func TestRun_TheTerminalFrameClosesOnlyOnAWholeCopy(t *testing.T) {
 	}
 }
 
+// With the copy asked for (types.RecorderStdoutEnv, the Kubernetes runner's ask) and a stdout and stderr that are one
+// pipe nobody reads, the copy's first-line wait and its join give up and say so best effort: the recorder still
+// delivers the whole log and exits with the agent's status.
+func TestRun_StdoutAskedBlockedStdoutAndStderrKeepDeliveryAndStatus(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outDir := t.TempDir()
+	args := []string{"-cast-dir", t.TempDir(), "-run", "run-1", "-asciinema", "definitely-not-a-real-binary-xyz",
+		"-out-dir", outDir, "--", "sh", "-c", "echo now; exit 3"}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	fillPipe(t, w)
+	c := exec.Command(exe, "-test.run=^TestRecHelper$") //nolint:gosec
+	c.Env = append(os.Environ(), "WARDYN_REC_TEST_ARGS="+strings.Join(args, "\x1f"), types.RecorderStdoutEnv+"=1",
+		"WARDYN_REC_TEST_MARKER_WAIT=200ms", "WARDYN_REC_TEST_JOIN_WAIT=200ms")
+	c.Stdout, c.Stderr = w, w
+	start := time.Now()
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	var ee *exec.ExitError
+	if err := waitWithin(t, c, 30*time.Second); !errors.As(err, &ee) || ee.ExitCode() != 3 {
+		t.Fatalf("wardyn-rec child = %v, want the agent's status 3", err)
+	}
+	if took := time.Since(start); took > 8*time.Second {
+		t.Fatalf("the copy's diagnostics held the recorder for %v", took)
+	}
+	if b, err := os.ReadFile(filepath.Join(outDir, "run-1.log")); err != nil || string(b) != "now\n" {
+		t.Fatalf("delivered log = %q (err %v), want the agent's output", b, err)
+	}
+}
+
 // A delivery that fails with a stderr nobody reads holds the recorder no longer than a diagnostic may: it exits with
 // the agent's status.
 func TestRun_AFailedDeliveryWithABlockedStderrKeepsTheStatus(t *testing.T) {

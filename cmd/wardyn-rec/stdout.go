@@ -86,7 +86,8 @@ func startLogCopy(log string, w io.Writer, cut *atomic.Bool) (finish func()) {
 }
 
 // startFollowCopy runs the copy startStdoutCopy and startLogCopy describe, with copyOut moving path's content to w. A
-// non-nil cut that is set when the copy has read to the end of path withholds the closing line.
+// non-nil cut that is set when the copy has read to the end of path withholds the closing line. The caller's waits say
+// on stderr when they give up, best effort (warnBestEffort): a stderr backed up with the stdout cannot hold the caller.
 func startFollowCopy(path string, w io.Writer, cut *atomic.Bool, copyOut func(io.Writer, io.Reader) error) (finish func()) {
 	stop, done, marked := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	poll := stdoutPoll // read here, not in the copy's goroutine, which can outlive a test that set it
@@ -114,14 +115,14 @@ func startFollowCopy(path string, w io.Writer, cut *atomic.Bool, copyOut func(io
 	select {
 	case <-marked:
 	case <-time.After(stdoutMarkerWait):
-		fmt.Fprintln(os.Stderr, "wardyn-rec: stdout did not take the recorded output's first line; going on without waiting")
+		warnBestEffort("wardyn-rec: stdout did not take the recorded output's first line; going on without waiting")
 	}
 	return func() {
 		close(stop)
 		select {
 		case <-done:
 		case <-time.After(stdoutJoinWait):
-			fmt.Fprintln(os.Stderr, "wardyn-rec: stdout did not take the rest of the recorded output; its copy is incomplete")
+			warnBestEffort("wardyn-rec: stdout did not take the rest of the recorded output; its copy is incomplete")
 		}
 	}
 }
