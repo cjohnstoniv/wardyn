@@ -20,11 +20,17 @@ const (
 )
 
 // cacheKey is the requirements' fingerprint (signers, trust roots, profile set) and the image digest, so any
-// change to the policy or a root misses.
+// change to the policy or a root misses. origin is the repository the evidence was read from (registry/repo):
+// signatures are found per repository, so a refusal is kept for that repository only. An admission is kept with
+// no origin, since what it verified is the signature over the digest, which holds wherever the digest is pulled.
 type cacheKey struct {
 	fingerprint [32]byte
 	digest      string
+	origin      string
 }
+
+// originOfRef is the repository a check reads its evidence from.
+func originOfRef(r Ref) string { return r.Registry + "/" + r.Repo }
 
 type cacheEntry struct {
 	key     cacheKey
@@ -43,7 +49,19 @@ func newVerdictCache() *verdictCache {
 	return &verdictCache{order: list.New(), byKey: map[cacheKey]*list.Element{}}
 }
 
+// get answers with the refusal kept for k.origin or the admission kept for every origin.
 func (c *verdictCache) get(k cacheKey, now time.Time) (Verdict, bool) {
+	if v, ok := c.getExact(k, now); ok {
+		return v, true
+	}
+	if k.origin != "" {
+		k.origin = ""
+		return c.getExact(k, now)
+	}
+	return Verdict{}, false
+}
+
+func (c *verdictCache) getExact(k cacheKey, now time.Time) (Verdict, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	el, ok := c.byKey[k]
@@ -66,6 +84,7 @@ func (c *verdictCache) put(k cacheKey, v Verdict, now time.Time) {
 	switch v.Reason {
 	case "":
 		ttl = PositiveTTL
+		k.origin = ""
 	case SignatureMissing, SignatureInvalid, AttestationMissing:
 		ttl = NegativeTTL
 	default:

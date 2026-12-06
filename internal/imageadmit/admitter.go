@@ -61,8 +61,10 @@ func NewAdmitter(reg Registry, o AdmitterOptions) *Admitter {
 //     covers is ever contacted.
 //   - A tag is resolved to a digest on every call and never kept, so a moved tag is checked again; the digest
 //     comes from the manifest bytes. A digest reference is fetched by digest on a miss.
-//   - The verdict is kept for req.Fingerprint() and the digest. Concurrent checks of one key share one set of
-//     reads, and a caller that gives up does not fail the others.
+//   - The verdict is kept for req.Fingerprint() and the digest; a refusal also for the repository the evidence was
+//     read from, since signatures are found per repository, while an admission holds for the digest wherever it
+//     is pulled. Concurrent checks of one key share one set of reads, and a caller that gives up does not fail
+//     the others.
 //
 // The error is non-nil exactly when the verdict is image_admission_unavailable: it is the registry's error, for
 // the log, and Verdict.Detail is its public sentence. Such a verdict is never kept.
@@ -84,12 +86,12 @@ func (a *Admitter) Admit(ctx context.Context, req Requirements) (Verdict, error)
 		}
 		digest = m.Digest
 	}
-	key := cacheKey{fingerprint: req.Fingerprint(), digest: digest}
+	key := cacheKey{fingerprint: req.Fingerprint(), digest: digest, origin: originOfRef(ref)}
 	if v, ok := a.cache.get(key, a.now()); ok {
 		v.Cached = true
 		return v, nil
 	}
-	ch := a.flight.DoChan(string(key.fingerprint[:])+digest, func() (any, error) {
+	ch := a.flight.DoChan(string(key.fingerprint[:])+digest+"\x00"+key.origin, func() (any, error) {
 		return a.check(context.WithoutCancel(ctx), req, ref, key)
 	})
 	select {
