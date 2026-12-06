@@ -7,8 +7,8 @@
 // paused/ending-soon are mutually exclusive server facts, so this pins each
 // state's own copy and actions, and that only one ever renders (the
 // tightened note is the one exception, F19).
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { makeRun } from "../../../../test/factories";
 import type { ApprovalRequest, RunDetail } from "../../../lib/types";
@@ -249,34 +249,40 @@ describe("RunLifetimeBanner — a lease-ended run", () => {
     expect(screen.queryByText(/files are kept until/)).not.toBeInTheDocument();
   });
 
-  it("a kept run past its maximum lifetime shows the retention deadline, no revival, and keeps End run", () => {
-    const keptUntil = new Date(NOW + 3 * 86_400_000).toISOString();
-    renderBanner(
-      detail({
-        lost_reason: "ended",
-        lost_at: new Date(NOW - 3_600_000).toISOString(),
-        interactive: true,
-        kept_until: keptUntil,
-        lifetime_cap_at: new Date(NOW - 60_000).toISOString(),
-      }),
-    );
-    expect(screen.queryByRole("button", { name: "Extend and revive" })).toBeNull();
-    expect(screen.getByRole("button", { name: "End run" })).toBeInTheDocument();
-    expect(screen.getByTestId("run-lifetime-ended")).toHaveTextContent(`Its files are kept until ${keptUntilText(keptUntil)}`);
-    expect(screen.getByTestId("run-lifetime-ended")).toHaveTextContent("cannot be revived");
-  });
+  // The banner compares the cap with the clock, so these run on a fixed one: the cap is past at the instant it
+  // names and not before, whatever the machine's own clock says.
+  describe("against a fixed clock", () => {
+    const T0 = Date.UTC(2026, 11, 1, 12, 0, 0);
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const keptRun = (capAt: number) =>
+      detail({ lost_reason: "ended", lost_at: iso(T0 - 3_600_000), interactive: true, kept_until: iso(T0 + 3 * 86_400_000), lifetime_cap_at: iso(capAt) });
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(T0);
+    });
+    afterEach(() => vi.useRealTimers());
 
-  it("a kept run whose cap is still ahead keeps Extend and revive (control)", () => {
-    renderBanner(
-      detail({
-        lost_reason: "ended",
-        lost_at: new Date(NOW - 60_000).toISOString(),
-        interactive: true,
-        kept_until: new Date(NOW + 86_400_000).toISOString(),
-        lifetime_cap_at: new Date(NOW + 86_400_000).toISOString(),
-      }),
-    );
-    expect(screen.getByRole("button", { name: "Extend and revive" })).toBeInTheDocument();
+    it("a kept run past its maximum lifetime shows the retention deadline, no revival, and keeps End run", () => {
+      const keptUntil = iso(T0 + 3 * 86_400_000);
+      renderBanner(keptRun(T0 - 60_000));
+      expect(screen.queryByRole("button", { name: "Extend and revive" })).toBeNull();
+      expect(screen.getByRole("button", { name: "End run" })).toBeInTheDocument();
+      expect(screen.getByTestId("run-lifetime-ended")).toHaveTextContent(`Its files are kept until ${keptUntilText(keptUntil)}`);
+      expect(screen.getByTestId("run-lifetime-ended")).toHaveTextContent("cannot be revived");
+    });
+
+    it("a kept run whose cap is still ahead keeps Extend and revive (control)", () => {
+      renderBanner(keptRun(T0 + 86_400_000));
+      expect(screen.getByRole("button", { name: "Extend and revive" })).toBeInTheDocument();
+    });
+
+    it("the cap is past at the very instant it names, and not a millisecond before", () => {
+      renderBanner(keptRun(T0));
+      expect(screen.queryByRole("button", { name: "Extend and revive" })).toBeNull();
+      cleanup();
+      renderBanner(keptRun(T0 + 1));
+      expect(screen.getByRole("button", { name: "Extend and revive" })).toBeInTheDocument();
+    });
   });
 
   it("Extend and revive sets a fresh future end BEFORE reviving, in order", async () => {

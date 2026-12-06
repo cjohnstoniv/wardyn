@@ -944,4 +944,100 @@ describe("WorkspaceDetailScreen — an egress approval belongs to the workspace 
     expect(screen.getByRole("heading", { name: "beta" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "alpha" })).not.toBeInTheDocument();
   });
+
+  // The guided path: approve the held host, then replay the session confined. It is the only approve that chains a
+  // second write, so it is the one a left-behind screen could keep going.
+  const blockedRR = {
+    run_id: "vr1",
+    label: "build & test",
+    mode: "interactive",
+    confined: true,
+    status: "recorded",
+    observations: { domains: [{ host: "evil.example.com", allow_count: 0, deny_count: 0, pending_count: 1 }], minted_grant_ids: [] },
+  } as unknown as RecordResult;
+  const learnedRR = { run_id: "o1", label: "build & test", mode: "interactive", status: "recorded" } as RecordResult;
+  const mountGuided = () => {
+    const withReplay = () => ws({ id: "ws-a", name: "alpha", requirements: {}, record_results: { "build-test": learnedRR, "verify:build-test": blockedRR } });
+    getWorkspaceMock.mockImplementation((id: string) => Promise.resolve(id === "ws-a" ? withReplay() : ws({ id: "ws-b", name: "beta" })));
+    recordTaskMock.mockResolvedValue({ ok: true });
+    render(
+      <MemoryRouter initialEntries={["/workspaces/ws-a"]}>
+        <OperatorProvider operator securityOperator>
+          <NavButton to="/workspaces/ws-b" />
+          <Routes>
+            <Route path="/workspaces/:id" element={<WorkspaceDetailScreen />} />
+          </Routes>
+        </OperatorProvider>
+      </MemoryRouter>,
+    );
+    return withReplay;
+  };
+  const approveAndReplay = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(await screen.findByRole("button", { name: /^approve 1 selected host and replay again$/i }));
+    await user.click(await screen.findByRole("button", { name: /approve host/i }));
+    await waitFor(() => expect(setRequirementsMock).toHaveBeenCalled());
+  };
+
+  it("on screen, an approved host is followed by the confined replay (control)", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const withReplay = mountGuided();
+    setRequirementsMock.mockResolvedValue(withReplay());
+    await approveAndReplay(user);
+    await waitFor(() => expect(recordTaskMock).toHaveBeenCalledWith("ws-a", "build & test", true));
+    expect(toast.success).toHaveBeenCalledWith("Approved egress to evil.example.com");
+  });
+
+  it("an approve still out for the first workspace names it and starts no replay once the operator has moved", async () => {
+    let landA: (w: Workspace) => void = () => {};
+    setRequirementsMock.mockReturnValue(new Promise<Workspace>((res) => (landA = res)));
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const withReplay = mountGuided();
+    await approveAndReplay(user);
+    await user.click(screen.getByText(/go to \/workspaces\/ws-b/i));
+    expect(await screen.findByRole("heading", { name: "beta" })).toBeInTheDocument();
+    landA(withReplay());
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Approved egress to evil.example.com on "alpha"'));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(recordTaskMock).not.toHaveBeenCalled();
+    expect(screen.getByRole("heading", { name: "beta" })).toBeInTheDocument();
+  });
+
+  it("a failed write for the first workspace names it, so it is not read as the second's", async () => {
+    let failA: (e: unknown) => void = () => {};
+    setRequirementsMock.mockReturnValue(new Promise<Workspace>((_, rej) => (failA = rej)));
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    mountGuided();
+    await approveAndReplay(user);
+    await user.click(screen.getByText(/go to \/workspaces\/ws-b/i));
+    expect(await screen.findByRole("heading", { name: "beta" })).toBeInTheDocument();
+    failA(new Error("refused"));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Failed to approve host on "alpha"', { description: "refused" }));
+  });
+
+  it("a delete still out for the first workspace does not pull the operator off the second", async () => {
+    let doneA: () => void = () => {};
+    deleteWorkspaceMock.mockReturnValue(new Promise<void>((res) => (doneA = res)));
+    getWorkspaceMock.mockImplementation((id: string) => Promise.resolve(id === "ws-a" ? ws({ id: "ws-a", name: "alpha" }) : ws({ id: "ws-b", name: "beta" })));
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    render(
+      <MemoryRouter initialEntries={["/workspaces/ws-a"]}>
+        <OperatorProvider operator securityOperator>
+          <NavButton to="/workspaces/ws-b" />
+          <Routes>
+            <Route path="/workspaces/:id" element={<WorkspaceDetailScreen />} />
+            <Route path="/workspaces" element={<p>back on the list</p>} />
+          </Routes>
+        </OperatorProvider>
+      </MemoryRouter>,
+    );
+    await user.click(await screen.findByRole("button", { name: /delete this workspace/i }));
+    await user.click(await screen.findByRole("button", { name: /^delete workspace$/i }));
+    await waitFor(() => expect(deleteWorkspaceMock).toHaveBeenCalledWith("ws-a"));
+    await user.click(screen.getByText(/go to \/workspaces\/ws-b/i));
+    expect(await screen.findByRole("heading", { name: "beta" })).toBeInTheDocument();
+    doneA();
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Workspace “alpha” deleted"));
+    expect(screen.queryByText("back on the list")).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "beta" })).toBeInTheDocument();
+  });
 });

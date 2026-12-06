@@ -233,6 +233,10 @@ function WorkspaceDetail({ id }: { id: string }) {
     })();
   }, [id]);
 
+  // A notice about a write that was out for this workspace names it once the operator has moved to another, so a
+  // failure on one is never read as the other's.
+  const forWorkspace = (said: string): string => (onScreen.current || !ws ? said : `${said} on "${ws.name}"`);
+
   const rebuild = async () => {
     if (!ws) return;
     setRebuilding(true);
@@ -246,10 +250,10 @@ function WorkspaceDetail({ id }: { id: string }) {
         setFollowing(true);
       } else if (res.state === "done" || res.state === "nothing_to_build") toast.info(`Nothing to rebuild for "${ws.name}".`, { description: res.detail });
       else if (res.state === "none") toast.warning(`"${ws.name}" was not rebuilt.`, { description: res.detail });
-      else toast.error("Failed to start the rebuild", { description: res.detail });
+      else toast.error(forWorkspace("Failed to start the rebuild"), { description: res.detail });
       void q.refetch();
     } catch (e) {
-      toast.error("Failed to start the rebuild", { description: getErrorMessage(e) });
+      toast.error(forWorkspace("Failed to start the rebuild"), { description: getErrorMessage(e) });
     } finally {
       setRebuilding(false);
     }
@@ -287,7 +291,7 @@ function WorkspaceDetail({ id }: { id: string }) {
       }
       void q.refetch();
     } catch (e) {
-      toast.error(confined ? "Confined replay failed to start" : "Recording failed to start", {
+      toast.error(forWorkspace(confined ? "Confined replay failed to start" : "Recording failed to start"), {
         description: getErrorMessage(e),
       });
     } finally {
@@ -304,7 +308,7 @@ function WorkspaceDetail({ id }: { id: string }) {
       await runsApi.killRun(runId);
       void q.refetch();
     } catch (e) {
-      toast.error("Failed to stop the session", { description: getErrorMessage(e) });
+      toast.error(forWorkspace("Failed to stop the session"), { description: getErrorMessage(e) });
     }
   };
 
@@ -321,9 +325,9 @@ function WorkspaceDetail({ id }: { id: string }) {
       const { skipped_hosts: skipped, ...updated } = await workspacesApi.promoteRecordEgress(ws.id, taskKey, hosts);
       setWs(updated as Workspace);
       const said = skipped?.length ? EGRESS.PROMOTED_SKIPPED(hosts.length - skipped.length, skipped) : "Approved observed egress";
-      toast.success(onScreen.current ? said : `${said} on "${ws.name}"`);
+      toast.success(forWorkspace(said));
     } catch (e) {
-      toast.error("Failed to promote egress", { description: getErrorMessage(e) });
+      toast.error(forWorkspace("Failed to promote egress"), { description: getErrorMessage(e) });
     }
   };
   // ONE write for N hosts, onto the REQUIREMENTS lane — the same lane promote
@@ -353,10 +357,10 @@ function WorkspaceDetail({ id }: { id: string }) {
       for (const host of hosts) next[`egress:${host}`] = { level: "required", provenance: "operator_set" };
       setWs(await workspacesApi.setRequirements(ws.id, next, person));
       const said = hosts.length === 1 ? `Approved egress to ${hosts[0]}` : `Approved egress to ${hosts.length} hosts`;
-      toast.success(onScreen.current ? said : `${said} on "${ws.name}"`);
+      toast.success(forWorkspace(said));
       return true;
     } catch (e) {
-      toast.error("Failed to approve host", { description: getErrorMessage(e) });
+      toast.error(forWorkspace("Failed to approve host"), { description: getErrorMessage(e) });
       return false;
     }
   };
@@ -620,7 +624,10 @@ function WorkspaceDetail({ id }: { id: string }) {
         description={WORKSPACE_COPY_EXTRA.DELETE_BODY}
         onOpenChange={(o) => !o && setConfirmDelete(false)}
         onDelete={() => workspacesApi.deleteWorkspace(ws.id)}
-        onDeleted={() => navigate("/workspaces")}
+        // A delete still out when the operator moved to another workspace must not pull them off it.
+        onDeleted={() => {
+          if (onScreen.current) void navigate("/workspaces");
+        }}
       />
 
       <WorkspaceLLMCredDialog
