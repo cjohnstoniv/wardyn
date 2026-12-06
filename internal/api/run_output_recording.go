@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -97,8 +98,62 @@ func (s *Server) fillStdoutFromRecording(ctx context.Context, st store.RunOutput
 		return
 	}
 	if fill, err := s.recordingFillsStdoutNow(ctx, run, row); fill && err == nil {
+		// The run's teardown waits for this read, so it gets a short budget; a read that outlives it stays pending for
+		// the sweep and the read door, which read with the full one (outputRecoverWait).
+		ctx, cancel := context.WithTimeout(ctx, runOutputFinishFillWait)
+		defer cancel()
 		_ = s.finalizeRecordingOutput(ctx, st, run) // logged inside; a failure leaves the work durable for the sweep
 	}
+}
+
+// runOutputFinishFillWait bounds the recording read that follows a run's captured stdout stored incomplete
+// (fillStdoutFromRecording), which the run's end waits for.
+const runOutputFinishFillWait = 3 * time.Second
+
+// noFillVerdicts remembers, per run, that the run's recording was read against the stdout row captured at rowAt and
+// could not fill it (the recording holds other bytes or fewer, so it does not continue the row), when the recording was
+// size bytes long. The same row against a recording of the same length gets the same answer, so recoverRecordingOutput
+// reads neither again: a reader of such a row would otherwise cost one recording read for every claim cooldown
+// (runOutputPendingStale) for as long as it reads. A different row or length is a new question. In memory, per process,
+// and bounded: a lost verdict costs one read.
+var noFillVerdicts = &verdictSet{}
+
+const maxNoFillVerdicts = 4096
+
+type noFillVerdict struct {
+	rowAt time.Time
+	size  int64
+}
+
+type verdictSet struct {
+	mu sync.Mutex
+	m  map[uuid.UUID]noFillVerdict
+}
+
+func (v *verdictSet) holds(id uuid.UUID, rowAt time.Time, size int64) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	got, ok := v.m[id]
+	return ok && got.size == size && got.rowAt.Equal(rowAt)
+}
+
+func (v *verdictSet) remember(id uuid.UUID, rowAt time.Time, size int64) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.m == nil || len(v.m) >= maxNoFillVerdicts {
+		v.m = map[uuid.UUID]noFillVerdict{}
+	}
+	v.m[id] = noFillVerdict{rowAt: rowAt, size: size}
+}
+
+// recordingLength is the bytes run's recording holds across its parts, or -1 when that cannot be read: no verdict is
+// then kept or used.
+func (s *Server) recordingLength(ctx context.Context, runID uuid.UUID) int64 {
+	size, _, err := recording.StatJoined(ctx, s.cfg.RecordingStore, runID.String(), 0)
+	if err != nil {
+		return -1
+	}
+	return size
 }
 
 // stdoutAwaitsRecording is whether run has ended with a row its recording may still add to: captured stdout stored
@@ -242,7 +297,21 @@ func (s *Server) recoverRecordingOutput(ctx context.Context, st store.RunOutputS
 		if err != nil || !ok {
 			return err
 		}
-		row, reason := s.readRecordingOutput(ctx, run.ID, stdoutToContinue(ctx, st, run.ID))
+		stdout, stdoutAt := stdoutToContinue(ctx, st, run.ID)
+		// Measured before the read, so a recording that grows during it is asked again, never taken as judged.
+		size := int64(-1)
+		if stdout != nil {
+			size = s.recordingLength(ctx, run.ID)
+		}
+		var row store.RunOutput
+		var reason string
+		if size >= 0 && noFillVerdicts.holds(run.ID, *stdoutAt, size) {
+			// This recording was judged unable to fill this row: the claim is settled over the final row without a read,
+			// as for any gap, which never replaces it.
+			row = recordingOutputGap(run.ID)
+		} else {
+			row, reason = s.readRecordingOutput(ctx, run.ID, stdout)
+		}
 		switch reason {
 		case "recording_over_budget":
 			return errRecordingOutputOverBudget
@@ -266,6 +335,9 @@ func (s *Server) recoverRecordingOutput(ctx context.Context, st store.RunOutputS
 		}
 		if err != nil {
 			return err
+		}
+		if size >= 0 && reason == "" && !row.CaptureGap && row.Continues == nil && saved == store.RecordingSavedNone {
+			noFillVerdicts.remember(run.ID, *stdoutAt, size)
 		}
 		switch saved {
 		case store.RecordingSavedRow:
@@ -386,14 +458,14 @@ func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdou
 	return row, ""
 }
 
-// stdoutToContinue is the bytes of run's final row when that row is direct stdout that came out incomplete, which a
-// recording row replaces only when it continues them (readRecordingOutput); nil for any other row, or none.
-func stdoutToContinue(ctx context.Context, st store.RunOutputStore, runID uuid.UUID) []byte {
+// stdoutToContinue is the bytes of run's final row, and when it was captured, when that row is direct stdout that came out
+// incomplete, which a recording row replaces only when it continues them (readRecordingOutput); nil for any other row, or none.
+func stdoutToContinue(ctx context.Context, st store.RunOutputStore, runID uuid.UUID) ([]byte, *time.Time) {
 	row, found, err := st.GetRunOutput(ctx, runID)
 	if err != nil || !found || row.CapturedAt == nil || row.Source != "stdout" || !row.Incomplete || row.CaptureGap || row.Truncated {
-		return nil
+		return nil, nil
 	}
-	return append([]byte{}, row.Output...)
+	return append([]byte{}, row.Output...), row.CapturedAt
 }
 
 // prefixCheck follows what is written to it against want: held reports that it began with all of want.

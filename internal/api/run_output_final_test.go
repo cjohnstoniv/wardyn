@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"runtime"
 	"strings"
@@ -981,5 +982,62 @@ func TestRecordingOutput_ACommitAfterTheFillExtendsTheRow(t *testing.T) {
 	}
 	if r, _ := f.mem.row(f.run.ID); string(r.Output) != cutStdout+"the answer\na late line\n" || r.Source != recordingOutputSource || !r.Incomplete {
 		t.Fatalf("row after the late commit = %q from %s incomplete=%v, want the whole recording, incomplete", r.Output, r.Source, r.Incomplete)
+	}
+}
+
+// A recording that was read against a run's incomplete stdout and could not fill it is not read again for that row
+// while the recording keeps its length: the row stays what it was, and the recording is opened again only when it grows.
+func TestRecordingOutput_ARecordingThatCannotFillIsNotReadAgain(t *testing.T) {
+	const other = partsHeader + `[0,"o","other bytes, and more of them than the stdout holds\n"]` + "\n"
+	f, rs := newCutStdoutFixture(t, other)
+	f.srv.FinishRunOutput(t.Context(), f.run.ID)
+	opened := rs.opens.Load()
+	if opened == 0 {
+		t.Fatal("the run's end did not read the recording")
+	}
+	upload := func() {
+		t.Helper()
+		if err := f.srv.uploadedRecordingOutput(t.Context(), f.run.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	upload() // the same recording, committed again
+	if n := rs.opens.Load(); n != opened {
+		t.Fatalf("an unchanged recording was opened %d more times, want none", n-opened)
+	}
+	saveOutputCast(t, rs, f.run.ID, other+`[1,"o","and a line more\n"]`+"\n")
+	upload() // a longer recording is a new question
+	if n := rs.opens.Load(); n == opened {
+		t.Fatal("a recording that grew was not read again")
+	}
+	if r, _ := f.mem.row(f.run.ID); string(r.Output) != cutStdout || r.Source != "stdout" {
+		t.Fatalf("row = %q from %s, want the stdout as it was", r.Output, r.Source)
+	}
+}
+
+// The recording read that follows the run's end, which teardown waits for, runs on a short budget; the same read from an
+// upload keeps the full one.
+func TestRecordingOutput_TheFinishTimeFillHasAShortBudget(t *testing.T) {
+	const answered = partsHeader + `[0,"o","before the agent\n"]` + "\n" + `[880.3,"o","the answer\n"]` + "\n"
+	f, rs := newCutStdoutFixture(t, partsHeader+`[0,"o","other bytes\n"]`+"\n")
+	var left []time.Duration
+	var mu sync.Mutex
+	rs.open = func(ctx context.Context, key string) (io.ReadCloser, error) {
+		if dl, ok := ctx.Deadline(); ok && key == f.run.ID.String() {
+			mu.Lock()
+			left = append(left, time.Until(dl))
+			mu.Unlock()
+		}
+		return rs.Store.OpenCast(ctx, key)
+	}
+	f.srv.FinishRunOutput(t.Context(), f.run.ID)
+	saveOutputCast(t, rs, f.run.ID, answered)
+	if err := f.srv.uploadedRecordingOutput(t.Context(), f.run.ID); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(left) < 2 || left[0] > runOutputFinishFillWait || left[len(left)-1] <= runOutputFinishFillWait {
+		t.Fatalf("time left to read at the run's end and at an upload = %v, want the first within %v and the second beyond it", left, runOutputFinishFillWait)
 	}
 }
