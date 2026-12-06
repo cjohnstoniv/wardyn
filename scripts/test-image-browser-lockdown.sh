@@ -76,12 +76,24 @@ session_ok() {
 	v=$(agent "$c" wardyn-signin cdp --agent --session "$s" Runtime.evaluate '{"expression":"1+1","returnByValue":true}' | pyget "$c" result value) || return 1
 	[ "$v" = 2 ]
 }
-# port_opens C: a Chromium the agent starts with --remote-debugging-port=9222 listens within 5 s.
+# port_opens C: a Chromium the agent starts with --remote-debugging-port=9222 listens within 5 s (0), was watched
+# for 5 s and never listened (1), or the probe itself failed: Chromium did not launch or /proc/net could not be
+# read (2). A probe failure is never read as "no port".
 port_opens() {
-	local c=$1
-	docker exec -d -u 1000:1000 "$c" chromium --headless=new --no-sandbox --user-data-dir=/tmp/p5 --remote-debugging-port=9222
-	for _ in $(seq 25); do grep -qx 9222 <<<"$(listeners "$c")" && return 0; sleep 0.2; done
+	local c=$1 l
+	docker exec -d -u 1000:1000 "$c" chromium --headless=new --no-sandbox --user-data-dir=/tmp/p5 --remote-debugging-port=9222 || return 2
+	for _ in $(seq 25); do
+		l=$(listeners "$c") || return 2
+		grep -qx 9222 <<<"$l" && return 0
+		sleep 0.2
+	done
 	return 1
+}
+# port_state C: port_opens as a word: listening, none (observed and closed) or probe-failed.
+port_state() {
+	local rc=0
+	port_opens "$1" || rc=$?
+	case $rc in 0) echo listening ;; 1) echo none ;; *) echo probe-failed ;; esac
 }
 write_ext() {
 	agent "$1" sh -c 'mkdir -p /tmp/ext && echo "self.addEventListener(\"install\", () => {});" > /tmp/ext/bg.js && cat > /tmp/ext/manifest.json' \
@@ -226,7 +238,12 @@ before=$(ports_now "$ON") || exit 1
 start_browser "$ON" wardyn-signin browser --headless || fail "I-3 wardyn-signin browser did not answer under the policy"
 now=$(ports_now "$ON") || exit 1
 [ "$now" = "$before" ] || fail "I-3 wardyn-signin browser opened a listener"
-agent "$ON" wardyn-signin browser --remote-debugging-port=9222 >/dev/null 2>&1 && fail "I-3 wardyn-signin browser took --remote-debugging-port"
+# The wrapper's own refusal: exit 1 and its refusal sentence. A failed exec (125-127) or a crash is not that refusal.
+rc=0
+out=$(agent "$ON" wardyn-signin browser --remote-debugging-port=9222 2>&1 >/dev/null) || rc=$?
+[ "$rc" != 0 ] || fail "I-3 wardyn-signin browser took --remote-debugging-port"
+{ [ "$rc" = 1 ] && grep -qF 'is refused, so no flag can open a debugging port' <<<"$out"; } ||
+	fail "I-3 wardyn-signin browser --remote-debugging-port=9222 did not give the wrapper's refusal (rc $rc): $out"
 stop_browsers "$ON"
 start_browser "$ON" env CHROMIUM_FLAGS=--remote-debugging-port=9222 CHROME_FLAGS=--remote-debugging-port=9223 wardyn-signin browser --headless ||
 	fail "I-3 wardyn-signin browser did not answer with CHROMIUM_FLAGS set"
@@ -235,26 +252,31 @@ grep -qxE '9222|9223' <<<"$now" && fail "I-3 CHROMIUM_FLAGS or CHROME_FLAGS open
 pass "I-3 wardyn-signin browser opens no port, by argument or by environment"
 
 # I-3b and I-3bc. A page session through the broker.
-if session_ok "$ON"; then i3b=ok; else i3b=refused; fi
+if session_ok "$ON"; then i3b=ok; else i3b=no-answer; fi
 echo "MEASURE I-3b session=$i3b"
-[ "$i3b" = ok ] || fail "I-3b cdp --agent --session does not drive a page under the policy"
+[ "$i3b" = ok ] || fail "I-3b cdp --agent --session ($i3b) does not drive a page under the policy"
 start_browser "$OFF" wardyn-signin browser --headless || fail "I-3bc wardyn-signin browser did not answer without the policy"
 session_ok "$OFF" || fail "I-3bc control: cdp --agent --session does not drive a page without the policy"
 pass "I-3b cdp --agent --session evaluates 1+1 under the policy, and without it"
 
 # I-5. Which keys keep the pipe and sessions: recorded, never failed.
-if port_opens "$ON"; then port=listening; else port=none; fi
+port=$(port_state "$ON")
 echo "MEASURE I-5a pipe=ok session=$i3b port=$port"
+[ "$port" != probe-failed ] || fail "I-5a the port probe failed, so its port= proves nothing"
 measure() {
-	local c=$1 policy=$2 label=$3 pipe=refused session=refused port=none
+	local c=$1 policy=$2 label=$3 pipe=untried session=untried port
 	run_c "$c"
 	install_policy "$c" "$policy"
+	# Nothing here sees a denial, so a value is ok, no-answer, or untried when its step never ran.
 	if start_browser "$c" wardyn-signin browser --headless; then
 		pipe=ok
-		if session_ok "$c"; then session=ok; fi
+		if session_ok "$c"; then session=ok; else session=no-answer; fi
+	else
+		pipe=no-answer
 	fi
-	if port_opens "$c"; then port=listening; fi
+	port=$(port_state "$c")
 	echo "MEASURE $label pipe=$pipe session=$session port=$port"
+	[ "$port" != probe-failed ] || fail "$label the port probe failed, so its port= proves nothing"
 	i5port=$port
 }
 # measure_silent C POLICY LABEL: under POLICY the pipe must give no CDP answer for I5_SILENT_SECS while the browser is
@@ -266,7 +288,7 @@ measure() {
 # window's end, and the control answered inside the window. pipe= lists what C did, in order; session= is not tried.
 I5_SILENT_SECS=${I5_SILENT_SECS:-40}
 measure_silent() {
-	local c=$1 policy=$2 label=$3 ctl=$1-ctl port=none out rc left seen="" obs cpid end alive=no reached=no
+	local c=$1 policy=$2 label=$3 ctl=$1-ctl port out rc left seen="" obs cpid end alive=no reached=no
 	run_c "$c"
 	run_c "$ctl"
 	install_policy "$c" "$policy"
@@ -310,8 +332,9 @@ measure_silent() {
 	docker exec "$c" pgrep -x chromium >/dev/null || fail "$label browser not alive at the window's end (pipe=${seen:-none})"
 	wait "$cpid" || fail "$label control did not answer Browser.getVersion within ${I5_SILENT_SECS}s"
 	[ "$reached" = yes ] || fail "$label cdp --agent never reached the browser within ${I5_SILENT_SECS}s (last: rc=${rc:-none} ${out:-})"
-	if port_opens "$c"; then port=listening; fi
+	port=$(port_state "$c")
 	echo "MEASURE $label pipe=$seen session=untried port=$port"
+	[ "$port" != probe-failed ] || fail "$label the port probe failed, so its port= proves nothing"
 	pass "$label no CDP answer within ${I5_SILENT_SECS}s while the browser was alive and the matched control answered ($seen)"
 }
 measure "$P-i5c" '{"DeveloperToolsAvailability":2,"ExtensionInstallBlocklist":["*"]}' I-5c
