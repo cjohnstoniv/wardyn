@@ -297,6 +297,10 @@ crash or a usage limit resumes with the same command:
      [`scripts/test-claims-match-code.sh`](scripts/test-claims-match-code.sh) to the first migration number this
      release does not ship, and keep this release's `Split-role installs` bullet in its own section; the next release
      starts a new bullet.
+   - **At a final release, move each band's anchor too.** Set every row of
+     [`scripts/lib/split-role-anchors.tsv`](scripts/lib/split-role-anchors.tsv) to the first migration of that band this
+     release does not ship, read from the migrations in this release's own tree, never from a maintenance line's
+     highest tag.
    - **At the first final release of a new minor, move the older minors out.** Cut every `## [X.Y.…]` section of the
      previous minor, release candidates (`X.Y.Z-rc.N`) included, from `CHANGELOG.md` into `docs/releases/<minor>.md`
      (see [0.8.md](docs/releases/0.8.md)), newest first, and link the new file from the CHANGELOG header.
