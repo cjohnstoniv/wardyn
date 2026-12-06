@@ -134,7 +134,7 @@ func waitForCall(t *testing.T, ch <-chan struct{}, what string) {
 // approval is already granted. That approval is answered by a request to push again, with nothing forwarded;
 // the matching resend is then forwarded once, without a second question.
 func TestHeldPushReleasesItsChargeBeforeApprovalIO(t *testing.T) {
-	p, _, up, cp, _ := newAppLaneHold(t, reviewSpec(30, []string{".github/workflows/**"}), types.ApprovalApproved)
+	p, sink, up, cp, _ := newAppLaneHold(t, reviewSpec(30, []string{".github/workflows/**"}), types.ApprovalApproved)
 	g := newGatedApproval(t, cp, p)
 	body := heldPushOf(t, p, 2<<20)
 	got := make(chan *httptest.ResponseRecorder, 1)
@@ -161,6 +161,11 @@ func TestHeldPushReleasesItsChargeBeforeApprovalIO(t *testing.T) {
 	}
 	if n := heldPushCharge(p); n != 0 {
 		t.Errorf("%d bytes charged after the resend request, want 0", n)
+	}
+	// Nobody said no, so the row is not the one an admin's deny or a held-queue refusal writes.
+	if log := sink.String(); !strings.Contains(log, `"rule_source":"`+ruleSourceGitPushHeldResend+`"`) ||
+		strings.Contains(log, `"rule_source":"`+ruleSourceGitPushHeld+`"`) {
+		t.Errorf("decision log %q, want a %s row and no %s row", log, ruleSourceGitPushHeldResend, ruleSourceGitPushHeld)
 	}
 	raises, _ := cp.counts()
 	if rec := postPush(t, p, string(body)); rec.Code != http.StatusOK || !bytes.Equal(up.gitBody, body) || up.gitHits != 1 {

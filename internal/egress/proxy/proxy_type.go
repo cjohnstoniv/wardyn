@@ -192,6 +192,10 @@ type Proxy struct {
 	// dial connects to a vetted "ip:port" target. Both the plain-HTTP
 	// transport and the CONNECT path use this single seam; tests override it.
 	dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// dialBudget is the most dial may spend on all of one host's addresses together: the default dialer's own
+	// timeout, or what a caller that replaced dial declared it to be. 0 is unknown, and then only the context's
+	// deadline bounds it.
+	dialBudget time.Duration
 	// transport forwards plain-HTTP requests AND the MITM LLM path. Its
 	// DialContext is pinned to the vetted IP via the request context (no
 	// transport-side re-resolution) UNLESS an upstream corp proxy is configured,
