@@ -39,9 +39,11 @@ import (
 func (s *Server) applyRunRecording(ctx context.Context, run *types.AgentRun, spec *runner.SandboxSpec, choice types.RecordingChoice) bool {
 	orgOn := s.cfg.RecordingStore != nil
 	macOS := run.MachineKind.IsMacOSVM()
+	var readErr error
 	if run.RecordingLevel = choice.Resolve(); run.RecordingLevel == types.RecordingOff {
-		// Required (the organisation's or the pool's) is read only for a run that would go unrecorded.
-		if _, choice.Required, _ = s.recordingRequired(ctx, *run); choice.Required {
+		// Required (the organisation's or the pool's) is read only for a run that would go unrecorded. A setting
+		// that cannot be read counts as required, and readErr keeps that the cause for the Windows refusal below.
+		if _, choice.Required, readErr = s.recordingRequired(ctx, *run); choice.Required {
 			run.RecordingLevel = choice.Resolve()
 		}
 	}
@@ -51,7 +53,11 @@ func (s *Server) applyRunRecording(ctx context.Context, run *types.AgentRun, spe
 	// resident delivery and CreateSandbox come after this step, so neither is reached.
 	if run.MachineKind == types.MachineWindowsVM && orgOn {
 		if rf := windowsRecordingChoiceRefusal(choice); rf != nil {
-			s.failAndRevoke(ctx, run.ID, types.RunStarting, rf.body.Error)
+			held := rf.body.Error
+			if readErr != nil {
+				held = runnerpool.RecordingSettingUnreadableMsg() // not a requirement that was read, as recordingHold says
+			}
+			s.failAndRevoke(ctx, run.ID, types.RunStarting, held)
 			s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
 				run.ID.String(), "failure", mustJSON(map[string]any{"reason": reasonWindowsVMFeatureRefused})))
 			return false

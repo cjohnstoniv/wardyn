@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -25,6 +26,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/imageadmit"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/runnerpool"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -330,6 +332,36 @@ func TestWindowsVMApplyRunRecordingRefusesByLevel(t *testing.T) {
 				t.Errorf("state %s, hint %q; want FAILED naming %q", st.State(), st.FailureHint(), tc.wantMsg)
 			}
 		})
+	}
+}
+
+// unreadableRecordingStore is the dispatch test store whose organisation recording setting cannot be read.
+type unreadableRecordingStore struct {
+	*dispatchTestStore
+	store.RunnerPoolStore
+}
+
+func (unreadableRecordingStore) GetRunnerPoolOrgDefaults(context.Context) (types.RunnerPoolDefaults, error) {
+	return types.RunnerPoolDefaults{}, errors.New("connection reset")
+}
+
+// A Windows VM run whose recording setting cannot be read is still refused, but with the could-not-read sentence
+// and not the one that says the organisation or pool requires recording, which nothing read says.
+func TestWindowsVMApplyRunRecordingNamesAnUnreadableSetting(t *testing.T) {
+	srv, st, audit, run := dispatchTeardownFixture(t, &fakeRunner{}, types.RunStarting)
+	srv.cfg.RecordingStore = fsRecordingStore(t)
+	srv.cfg.Store = unreadableRecordingStore{dispatchTestStore: st}
+	run.MachineKind = types.MachineWindowsVM
+	var spec runner.SandboxSpec
+	if srv.applyRunRecording(context.Background(), &run, &spec, types.RecordingChoice{Policy: types.RecordingOff}) {
+		t.Fatal("a Windows VM run whose recording setting could not be read was admitted")
+	}
+	if st.State() != types.RunFailed || st.FailureHint() != runnerpool.RecordingSettingUnreadableMsg() {
+		t.Errorf("state %s, hint %q; want FAILED with %q", st.State(), st.FailureHint(), runnerpool.RecordingSettingUnreadableMsg())
+	}
+	ev := findAudit(audit.snapshot(), run.ID, "run.create", "failure")
+	if ev == nil || auditData(t, *ev)["reason"] != reasonWindowsVMFeatureRefused {
+		t.Errorf("run.create failure row = %+v, want reason %s", ev, reasonWindowsVMFeatureRefused)
 	}
 }
 
