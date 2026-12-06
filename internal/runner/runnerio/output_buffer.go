@@ -57,6 +57,8 @@ type outputBuffer struct {
 	lossy bool
 	// acks counts the ACKs taken, so a refusal seen before the latest one marks nothing.
 	acks uint64
+	// copying counts the streams copying this output to an org now: its own and a recovery's.
+	copying int
 	// drains counts copies begun and not ended; output completes when the
 	// last one ends, with the first error any of them ended with.
 	drains   int
@@ -426,6 +428,18 @@ func (b *outputBuffer) unacknowledgedSince(acks uint64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.acks != acks {
+		return
+	}
+	b.lossy = true
+	b.notify()
+}
+
+// unacknowledgedIfAlone marks the output as having no acker, waking a parked Write, unless another copy of it is
+// still running, whose org ACKs it.
+func (b *outputBuffer) unacknowledgedIfAlone() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.copying > 0 {
 		return
 	}
 	b.lossy = true

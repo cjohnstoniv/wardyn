@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/placement"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 )
@@ -66,6 +67,65 @@ func parkedProducer(t *testing.T, server *Server, id uuid.UUID, size int) (*runn
 	return org, st, written
 }
 
+func bufferCopying(server *Server, id uuid.UUID) int {
+	server.mu.Lock()
+	b := server.outputs[id]
+	server.mu.Unlock()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.copying
+}
+
+// waitCopying waits until n streams are copying run id's output.
+func waitCopying(t *testing.T, server *Server, id uuid.UUID, n int) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); bufferCopying(server, id) != n; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d streams copying, want %d", bufferCopying(server, id), n)
+		}
+	}
+}
+
+// waitEnd waits until run id's buffer holds at least end bytes.
+func waitEnd(t *testing.T, server *Server, id uuid.UUID, end int64) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); bufferState(server, id).End < end; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the buffer holds %d bytes, want %d", bufferState(server, id).End, end)
+		}
+	}
+}
+
+func awaitWrite(t *testing.T, written <-chan error, what string) {
+	t.Helper()
+	select {
+	case err := <-written:
+		if err != nil {
+			t.Fatalf("the producer ended with %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal(what)
+	}
+}
+
+// recoverFrom has the org ask the runner for a recovery copy of run id's output and takes the stream it opens.
+func recoverFrom(t *testing.T, org *runnerwire.Peer, id uuid.UUID) *runnerwire.Stream {
+	t.Helper()
+	var res runnerwire.RecoverResult
+	args := runnerwire.RecoverOutputArgs{Ref: placement.RunnerRefPrefix("laptop") + "local-" + id.String()}
+	if err := org.Call(t.Context(), runnerwire.MethodRecoverOutput, args, &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Unrecoverable {
+		t.Fatal("the runner holds no copy to recover")
+	}
+	st, err := org.TakeStream(res.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
 // An org that took the output OPEN and then refused the stream (its sink yielded to the process that took the run
 // over) wakes a producer parked on the full buffer, as a refused OPEN does: nothing will ACK, so the agent must
 // not wait for it.
@@ -74,53 +134,76 @@ func TestOutputLateRefusalWakesAParkedProducer(t *testing.T) {
 	id := uuid.New()
 	_, st, written := parkedProducer(t, server, id, outputLimit+outputLimit/8)
 	st.Abort(runnerwire.ResetRefused)
-	select {
-	case err := <-written:
-		if err != nil {
-			t.Fatalf("the parked write ended with %v", err)
-		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("the parked producer was never woken by the late refusal")
-	}
+	awaitWrite(t, written, "the parked producer was never woken by the late refusal")
 	if !bufferLossy(server, id) {
 		t.Fatal("the late refusal left the output marked as acknowledged")
 	}
 }
 
-// An ACK that arrives before the late refusal is an acker: it wakes the producer itself, and the refusal that
-// follows is stale, so it does not mark the output unacknowledged.
-func TestOutputLateRefusalAfterAnACKKeepsTheOutputAcknowledged(t *testing.T) {
+// The refused stream's own earlier ACKs are not another acker: a producer that refilled the buffer behind them wakes
+// at the refusal, with no ACK after it.
+func TestOutputLateRefusalAfterTheStreamsOwnACKWakesTheProducer(t *testing.T) {
 	server := outputServer(t)
 	id := uuid.New()
-	marked := make(chan struct{})
-	server.markRefused = func(b *outputBuffer, acks uint64) {
-		defer close(marked)
-		b.unacknowledgedSince(acks)
-	}
-	// Twice the limit: the producer parks again after the ACK, so the stream is still open for the refusal.
 	org, st, written := parkedProducer(t, server, id, 2*outputLimit+outputLimit/8)
 	if err := org.Call(t.Context(), runnerwire.MethodOutputAck, runnerwire.OutputAckArgs{RunID: id, Offset: outputLimit}, nil); err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(20 * time.Second); bufferState(server, id).End <= outputLimit; time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the ACK did not wake the parked producer")
-		}
+	waitEnd(t, server, id, 2*outputLimit) // the producer refilled the buffer behind the ACK and is parked again
+	select {
+	case err := <-written:
+		t.Fatalf("the producer ended with %v before the refusal", err)
+	default:
 	}
 	st.Abort(runnerwire.ResetRefused)
+	awaitWrite(t, written, "the producer stayed parked after its only stream was refused")
+}
+
+// A recovery copy that is still running is another acker: the refusal of the run's own stream marks nothing, and the
+// recovery's ACK after it wakes the producer with the output still acknowledged.
+func TestOutputLateRefusalWithARecoveryRunningKeepsTheOutputAcknowledged(t *testing.T) {
+	server := outputServer(t)
+	id := uuid.New()
+	handled := make(chan struct{})
+	server.streamRefused = func(b *outputBuffer) {
+		defer close(handled)
+		b.unacknowledgedIfAlone()
+	}
+	org, st, written := parkedProducer(t, server, id, outputLimit+outputLimit/8)
+	recoverFrom(t, org, id)
+	waitCopying(t, server, id, 2)
+	st.Abort(runnerwire.ResetRefused)
 	select {
-	case <-marked:
+	case <-handled:
 	case <-time.After(20 * time.Second):
-		t.Fatal("the runner never handled the late refusal")
+		t.Fatal("the runner never handled the refusal")
 	}
 	if bufferLossy(server, id) {
-		t.Fatal("a refusal after an ACK marked the output unacknowledged")
+		t.Fatal("a refusal beside a running recovery marked the output unacknowledged")
 	}
-	// Let the producer finish, so nothing is left parked.
-	if err := org.Call(t.Context(), runnerwire.MethodOutputAck, runnerwire.OutputAckArgs{RunID: id, Offset: bufferState(server, id).End}, nil); err != nil {
+	select {
+	case err := <-written:
+		t.Fatalf("the producer ended with %v with nothing ACKed", err)
+	default:
+	}
+	if err := org.Call(t.Context(), runnerwire.MethodOutputAck, runnerwire.OutputAckArgs{RunID: id, Offset: outputLimit}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := waitFor(t, "the producer", written); err != nil {
-		t.Fatal(err)
+	awaitWrite(t, written, "the recovery's ACK did not wake the producer")
+	if bufferLossy(server, id) {
+		t.Fatal("the output was marked unacknowledged though the recovery ACKed")
 	}
+}
+
+// A recovery stream the org took and then refused is the loss of the last acker too, as the run's own stream is.
+func TestOutputRecoveredStreamRefusalWakesTheProducer(t *testing.T) {
+	server := outputServer(t)
+	id := uuid.New()
+	org, st, written := parkedProducer(t, server, id, outputLimit+outputLimit/8)
+	st.Abort(runnerwire.ResetCancelled) // the run's own stream ends, refusing nothing
+	waitCopying(t, server, id, 0)
+	recovery := recoverFrom(t, org, id)
+	waitCopying(t, server, id, 1)
+	recovery.Abort(runnerwire.ResetRefused)
+	awaitWrite(t, written, "the producer stayed parked after the recovery stream was refused")
 }

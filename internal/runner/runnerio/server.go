@@ -52,6 +52,8 @@ type Server struct {
 	times         localTimes
 	// markRefused, when set, marks a refused output OPEN in place of unacknowledgedSince: a test seam.
 	markRefused func(b *outputBuffer, acks uint64)
+	// streamRefused, when set, handles a stream the org took and then refused in place of unacknowledgedIfAlone: a test seam.
+	streamRefused func(b *outputBuffer)
 }
 
 // New opens private output storage beneath the runner's state directory.

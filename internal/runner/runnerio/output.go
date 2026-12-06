@@ -27,11 +27,6 @@ func (s *Server) sendOutput(peer *runnerwire.Peer, id uuid.UUID, b *outputBuffer
 			st, err := peer.Open(ctx, runnerwire.Open{Kind: runnerwire.KindOutput, Target: id.String(), Offset: offset})
 			if err == nil {
 				s.copyOutput(ctx, st, b, offset)
-				// The org took the OPEN and refused the stream after it (its sink yielded to another process): the
-				// same refusal as one that answers the OPEN, and it wakes a parked agent the same way.
-				if reset := (*runnerwire.ResetError)(nil); errors.As(st.Err(), &reset) && reset.Code == runnerwire.ResetRefused {
-					s.refusedOutput(b, acks)
-				}
 				return
 			}
 			var reset *runnerwire.ResetError
@@ -67,7 +62,36 @@ func (s *Server) refusedOutput(b *outputBuffer, acks uint64) {
 	b.unacknowledgedSince(acks)
 }
 
+// copyOutput copies b to st from offset until the output ends, st ends or ctx does. It serves a run's own output
+// stream and a recovery's. A stream the org took and then refused (its sink yielded to another process) is the same
+// refusal as one that answers the OPEN, and it wakes a parked agent the same way, unless another copy of the
+// output is still running: that copy's org still ACKs, so the output is not without an acker. Past ACKs on the
+// refused stream itself do not count, which is why this does not compare ACK counts as an OPEN's refusal does.
 func (s *Server) copyOutput(ctx context.Context, st *runnerwire.Stream, b *outputBuffer, offset int64) {
+	b.mu.Lock()
+	b.copying++
+	b.mu.Unlock()
+	defer func() {
+		b.mu.Lock()
+		b.copying--
+		b.mu.Unlock()
+		if reset := (*runnerwire.ResetError)(nil); errors.As(st.Err(), &reset) && reset.Code == runnerwire.ResetRefused {
+			s.refusedStream(b)
+		}
+	}()
+	s.copyBytes(ctx, st, b, offset)
+}
+
+// refusedStream is the refusal of a stream that was accepted, once its copy has ended.
+func (s *Server) refusedStream(b *outputBuffer) {
+	if s.streamRefused != nil {
+		s.streamRefused(b)
+		return
+	}
+	b.unacknowledgedIfAlone()
+}
+
+func (s *Server) copyBytes(ctx context.Context, st *runnerwire.Stream, b *outputBuffer, offset int64) {
 	life, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() {
