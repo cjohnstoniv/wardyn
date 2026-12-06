@@ -111,7 +111,9 @@ WARDYN_TEST_PG=postgres://... make release-check   # runs `make ci`, plus the Po
     2. Poll `GET /api/v1/runs/{run_id}` until the state is `RUNNING`.
     3. `wardyn attach <run_id>` opens the sandbox's terminal, where the Claude login runs. Open the address it prints, approve the subscription and copy the setup-token it prints.
     4. `PUT /api/v1/model-providers/{id}/sign-in` with `{"run_id": "<run_id>", "token": "<setup-token>"}` stores it. `GET /api/v1/setup/status` then shows that provider's `provider_access` state as `live`.
-    5. Launch a `claude-code` run on the provider with one prompt. The run answers, so the subscription served the call. Its sandbox holds only the inert sentinel credentials file, not your token ([CREDENTIALS.md](docs/CREDENTIALS.md)).
+    5. Launch a `claude-code` run on the provider with one prompt. The run answers, so the subscription served the call.
+    6. In that run's terminal, print only counts, never the contents: `printf %s "$WARDYN_CLAUDE_MANAGED_B64" | base64 -d | grep -c wardyn-inert-sentinel` must print `1`, and `printf %s "$WARDYN_CLAUDE_MANAGED_B64" | base64 -d | grep -cF "<first 12 characters of the setup-token>"` must print `0`. The run holds only the inert sentinel ([CREDENTIALS.md](docs/CREDENTIALS.md)).
+    7. As a second person who may use the provider, repeat steps 1 to 5 with their own subscription. Then launch another run as the first person: it must still answer, and the first person's `provider_access` state must still be `live`.
   - Record the commit, the date and the result in the release notes. Any failed step stops the tag.
 
 - `release-check` pushes nothing and tags nothing.
