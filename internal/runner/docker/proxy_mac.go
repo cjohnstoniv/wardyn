@@ -58,7 +58,7 @@ func (d *Driver) startProxyOn(ctx context.Context, image string, runID uuid.UUID
 		"run", runID, "err", err)
 	// What the first attempt made is gone, or never was: settle its producer, as every other second start does, so a
 	// runner's sink takes the second attempt's key.
-	if gerr := d.proxyGone(ctx, runID); gerr != nil {
+	if gerr := d.proxyGone(ctx, runID, ""); gerr != nil {
 		return id, sum, err
 	}
 	id2, sum2, err2 := d.startProxyWithMAC(ctx, image, runID, labels, env, prep, ip, nil)

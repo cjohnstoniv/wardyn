@@ -4,11 +4,14 @@
 package runnerspool
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/google/uuid"
@@ -184,21 +187,26 @@ func TestRemoteRestartKnowsLiabilityBeforeRegrant(t *testing.T) {
 }
 
 // TestRemoteLossSettlement: a clean drain leaves no loss row; an unemitted
-// reservation after a drain is the exact loss; no drained reply is the upper
-// bound; a settled producer is never accepted again.
+// reservation after a drain is the exact loss; with no proven drained reply
+// the loss is an estimate, the credit still held, raised to the loss a reply
+// reported; a settled producer is never accepted again.
 func TestRemoteLossSettlement(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name    string
 		drained func(gen uint64) *Drained
+		proven  bool
 		count   uint64
 		basis   LossBasis
 	}{
-		{"clean drain", func(g uint64) *Drained { return &Drained{Gen: g, FinalSeq: 2, Consumed: 2} }, 0, ""},
-		{"exact", func(g uint64) *Drained { return &Drained{Gen: g, FinalSeq: 2, Consumed: 3} }, 1, LossExact},
-		{"crash", func(uint64) *Drained { return nil }, GrantRecords - 2, LossUpperBound},
-		{"stale drained gen", func(g uint64) *Drained { return &Drained{Gen: g - 1, FinalSeq: 2, Consumed: 2} }, GrantRecords - 2, LossUpperBound},
-		{"uncommitted tail", func(g uint64) *Drained { return &Drained{Gen: g, FinalSeq: 3, Consumed: 3} }, GrantRecords - 2, LossUpperBound},
+		{"clean drain", func(g uint64) *Drained { return &Drained{Gen: g, FinalSeq: 2, Consumed: 2} }, true, 0, ""},
+		{"exact", func(g uint64) *Drained { return &Drained{Gen: g, FinalSeq: 2, Consumed: 3} }, true, 1, LossExact},
+		{"crash", func(uint64) *Drained { return nil }, false, GrantRecords - 2, LossEstimate},
+		{"stale drained gen", func(g uint64) *Drained { return &Drained{Gen: g - 1, FinalSeq: 2, Consumed: 2} }, true, GrantRecords - 2, LossEstimate},
+		{"uncommitted tail", func(g uint64) *Drained { return &Drained{Gen: g, FinalSeq: 3, Consumed: 3} }, true, GrantRecords - 2, LossEstimate},
+		{"unproven reply", func(g uint64) *Drained { return &Drained{Gen: g, FinalSeq: 2, Consumed: 3} }, false, GrantRecords - 2, LossEstimate},
+		{"unproven reply past the credit", func(g uint64) *Drained { return &Drained{Gen: g, FinalSeq: 2, Consumed: 2 + GrantRecords} }, false, GrantRecords, LossEstimate},
+		{"stale reply past the credit", func(g uint64) *Drained { return &Drained{Gen: g - 1, FinalSeq: 2, Consumed: 2 + GrantRecords} }, true, GrantRecords, LossEstimate},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _, id := testSpool(t)
@@ -206,7 +214,7 @@ func TestRemoteLossSettlement(t *testing.T) {
 			acc, _ := s.Accept(ctx, inst)
 			produce(t, s, id, acc.Gen, 1, true)
 			produce(t, s, id, acc.Gen, 2, true)
-			loss, err := s.SettleLoss(ctx, tc.drained(acc.Gen))
+			loss, err := s.SettleLoss(ctx, tc.drained(acc.Gen), tc.proven)
 			if err != nil || loss.Count != tc.count || (tc.count > 0 && loss.Basis != tc.basis) {
 				t.Fatalf("loss = %+v, %v; want %d %s", loss, err, tc.count, tc.basis)
 			}
@@ -218,6 +226,53 @@ func TestRemoteLossSettlement(t *testing.T) {
 				t.Fatalf("settled producer reaccepted: %v", err)
 			}
 		})
+	}
+}
+
+// A pending loss that a spool from an earlier release names upper_bound is read as an estimate, and its row says so.
+func TestRemoteLossReadsTheEarlierBasisAsAnEstimate(t *testing.T) {
+	ctx := context.Background()
+	s, dir, id := testSpool(t)
+	s.Accept(ctx, inst)
+	if _, err := s.SettleLoss(ctx, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	p := filepath.Join(dir, "state.json")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := bytes.Replace(b, []byte(`"basis":"estimate"`), []byte(`"basis":"upper_bound"`), 1)
+	if bytes.Equal(old, b) {
+		t.Fatalf("no estimate in %s", b)
+	}
+	if err := os.WriteFile(p, old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s, err = Open(dir, id); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	if l := liability(t, s); l.PendingLoss == nil || l.PendingLoss.Basis != LossEstimate {
+		t.Fatalf("pending loss %+v; want it read as an estimate", l.PendingLoss)
+	}
+	if ok, err := s.EmitLoss(ctx); err != nil || !ok {
+		t.Fatalf("emit = %v, %v", ok, err)
+	}
+	var cause string
+	if err := s.Replay(ctx, func(_ context.Context, rows []Record) error {
+		for _, r := range rows {
+			if r.Decision.RuleSource == "builtin:spool-lost" {
+				cause = r.Decision.Cause
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("%d egress decisions were not recorded (estimate)", GrantRecords); cause != want {
+		t.Fatalf("loss row cause %q, want %q", cause, want)
 	}
 }
 
@@ -250,7 +305,7 @@ func TestRemoteSealWaitsForSettledAndAckedLoss(t *testing.T) {
 	if seal() {
 		t.Fatal("sealed with an outstanding write-ahead grant")
 	}
-	if _, err := s.SettleLoss(ctx, nil); err != nil {
+	if _, err := s.SettleLoss(ctx, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	// Crash between loss detection and emission.
@@ -260,7 +315,7 @@ func TestRemoteSealWaitsForSettledAndAckedLoss(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	if l := liability(t, s); l.PendingLoss == nil || l.PendingLoss.Basis != LossUpperBound {
+	if l := liability(t, s); l.PendingLoss == nil || l.PendingLoss.Basis != LossEstimate {
 		t.Fatalf("pending loss lost in a crash: %+v", l.PendingLoss)
 	}
 	if seal() {
@@ -315,7 +370,7 @@ func TestRemoteLossRowFitsTheReserve(t *testing.T) {
 	if acc.Grant.Through != 1 || acc.Grant.Bytes != 0 {
 		t.Fatalf("grant into the reserve: %+v", acc.Grant)
 	}
-	if _, err := s.SettleLoss(ctx, nil); err != nil {
+	if _, err := s.SettleLoss(ctx, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := s.EmitLoss(ctx); err != nil || !ok {
@@ -362,7 +417,7 @@ func TestRemoteCorruptSealedManifestIsRefused(t *testing.T) {
 func TestRemoteSettleWithoutProducerWritesNoLoss(t *testing.T) {
 	ctx := context.Background()
 	s, _, _ := testSpool(t)
-	loss, err := s.SettleLoss(ctx, nil)
+	loss, err := s.SettleLoss(ctx, nil, false)
 	if err != nil || loss.Count != 0 {
 		t.Fatalf("settle with no producer = %+v, %v; want no loss", loss, err)
 	}
@@ -389,7 +444,7 @@ func TestRemoteSucceedOpensTheSpoolToANewProducer(t *testing.T) {
 	if err := s.Succeed(ctx); !errors.Is(err, ErrProducer) {
 		t.Fatalf("succeed over a producer with a grant = %v, want ErrProducer", err)
 	}
-	if _, err := s.SettleLoss(ctx, nil); err != nil {
+	if _, err := s.SettleLoss(ctx, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Succeed(ctx); err != nil {

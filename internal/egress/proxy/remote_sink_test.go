@@ -425,7 +425,7 @@ func TestRemoteSink_SixteenScannedRequestsInFlight(t *testing.T) {
 }
 
 // TestRemoteSink_LapseDrainsBeforeLapsed (M2): a lapse answers drained before
-// lapsed, so runnerd settles the exact loss (here 0), not the upper bound.
+// lapsed, so runnerd settles the exact loss (here 0), not an estimate.
 func TestRemoteSink_LapseDrainsBeforeLapsed(t *testing.T) {
 	rs, f := startedSink(t)
 	c := accept(t, rs, f.next(), 1, 0, 10, 1<<20)

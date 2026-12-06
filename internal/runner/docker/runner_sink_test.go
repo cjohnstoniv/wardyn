@@ -25,12 +25,14 @@ import (
 )
 
 // fakeSink is the decision sink as the driver drives it. Succeed refuses a run whose last proxy is not
-// settled, as runnerd's sink does.
+// settled, and ProducerGone settles only the run's current producer (any, for the zero hash), as runnerd's sink
+// does.
 type fakeSink struct {
 	mu         sync.Mutex
 	live       map[uuid.UUID]bool
 	succeeded  map[uuid.UUID][][32]byte
 	registered map[uuid.UUID][32]byte
+	gone       [][32]byte // the producer each ProducerGone named
 	calls      []string
 }
 
@@ -74,10 +76,13 @@ func (s *fakeSink) Drain(context.Context, uuid.UUID) error {
 	return nil
 }
 
-func (s *fakeSink) ProducerGone(_ context.Context, id uuid.UUID) error {
+func (s *fakeSink) ProducerGone(_ context.Context, id uuid.UUID, h [32]byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.live[id] = false
+	if keys := s.succeeded[id]; h == ([32]byte{}) || (len(keys) > 0 && keys[len(keys)-1] == h) {
+		s.live[id] = false
+	}
+	s.gone = append(s.gone, h)
 	s.calls = append(s.calls, "gone")
 	return nil
 }
@@ -193,6 +198,54 @@ func TestEveryProxyMountsNothingAndRunnerProxiesSendToTheSink(t *testing.T) {
 				t.Fatalf("a restart registered %x (%v), want the current proxy's key hash", sink.registered[spec.RunID], err)
 			}
 		})
+	}
+}
+
+// A stop that acts for a generation settles the producer of the proxy it inspected. When a revive hands the run to a
+// new proxy while that stop is still on its way, the stop's late completion names the old producer, which the
+// revive already settled, and leaves the new one live: its key is in the new proxy's label, and the old one's in
+// the old proxy's.
+func TestALateStopCompletionLeavesTheNextProducer(t *testing.T) {
+	f := newFakeDocker()
+	f.images["busybox:latest"] = true
+	sink, ev := newFakeSink(), &memEvidence{m: map[uuid.UUID][]byte{}}
+	d := newWithClient(f, Config{ProxyImage: "wardyn-proxy:dev", InternalNetwork: "wardyn-internal",
+		RunnerID: "runner-1", DecisionSink: sink, Evidence: ev})
+	ctx := context.Background()
+	spec := testSpec()
+	sb, err := d.CreateSandbox(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := proxyContainerName(spec.RunID)
+	// A daemon's container ids are its own, never the name: the old proxy's id stays its own after the revive.
+	f.mu.Lock()
+	old := f.containers[name]
+	old.id = "old-proxy"
+	f.containers[old.id] = old
+	f.mu.Unlock()
+	runID, cid, producer, err := d.checkStopGeneration(ctx, sb.Ref, 1) // the stop's inspect
+	first := sink.succeeded[spec.RunID][0]
+	if err != nil || cid != old.id || producer != hex.EncodeToString(first[:]) {
+		t.Fatalf("the stop saw %q with producer %q (%v); want the old proxy and its own key", cid, producer, err)
+	}
+	if _, err := d.ReplaceProxyHashedAt(ctx, sb.Ref, renderedTestConfig(t, "fresh"), 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.stopProxyAt(ctx, runID, cid, producer); err != nil { // the stop's late rest
+		t.Fatal(err)
+	}
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	keys := sink.succeeded[spec.RunID]
+	if len(keys) != 2 || !sink.live[spec.RunID] || len(sink.gone) != 2 || sink.gone[0] != first || sink.gone[1] != first {
+		t.Fatalf("succeeded %d keys, live %v, settled %x; want the old producer settled twice and the new one live",
+			len(keys), sink.live[spec.RunID], sink.gone)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if c := f.containers[name]; c == old || c.removed || c.cfg.Labels[labelSinkKey] != hex.EncodeToString(keys[1][:]) {
+		t.Fatalf("the new proxy was removed (%v) or carries %q; want it running with its own key", c.removed, c.cfg.Labels[labelSinkKey])
 	}
 }
 

@@ -60,7 +60,7 @@ func (f *fakeSink) Drain(context.Context, uuid.UUID) error {
 	return nil
 }
 
-func (f *fakeSink) ProducerGone(context.Context, uuid.UUID) error {
+func (f *fakeSink) ProducerGone(context.Context, uuid.UUID, [32]byte) error {
 	f.events = append(f.events, "producer_gone")
 	return nil
 }

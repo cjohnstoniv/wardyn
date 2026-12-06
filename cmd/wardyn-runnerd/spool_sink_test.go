@@ -34,6 +34,7 @@ type sinkHarness struct {
 	dir    string
 	id     uuid.UUID
 	key    string
+	hash   [32]byte // the key's hash, the run's producer in the sink
 	pin    string
 	mu     sync.Mutex
 	ended  int
@@ -68,7 +69,7 @@ func newSinkHarnessOn(t *testing.T, wrap func(net.Listener) net.Listener) *sinkH
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.key = key
+	h.key, h.hash = key, hash
 	if err := h.sink.Register(h.id, hash); err != nil {
 		t.Fatal(err)
 	}
@@ -92,6 +93,11 @@ func newSinkHarnessOn(t *testing.T, wrap func(net.Listener) net.Listener) *sinkH
 		h.sink.handlers.Wait()
 	})
 	return h
+}
+
+// gone settles the harness's own producer (ProducerGone).
+func (h *sinkHarness) gone(ctx context.Context) (runnerspool.Loss, error) {
+	return h.sink.ProducerGone(ctx, h.id, h.hash)
 }
 
 func (h *sinkHarness) dial(key, instance string) *tls.Conn {
@@ -323,7 +329,7 @@ func TestSpoolSinkDrainAfterTheSettlement(t *testing.T) {
 		t.Fatal(r.err)
 	}
 	c.Close()
-	if _, err := h.sink.ProducerGone(ctx, h.id); err != nil {
+	if _, err := h.gone(ctx); err != nil {
 		t.Fatal(err)
 	}
 	start := time.Now()
@@ -371,7 +377,7 @@ func TestSpoolSinkDrainExactLossAckedBeforeSeal(t *testing.T) {
 	}
 	c.Close() // the producer is gone, and the sink reads its stream to the end
 	h.waitEnded(1)
-	loss, err := h.sink.ProducerGone(ctx, h.id)
+	loss, err := h.gone(ctx)
 	if err != nil || loss.Count != 1 || loss.Basis != runnerspool.LossExact {
 		t.Fatalf("loss = %+v, %v", loss, err)
 	}
@@ -395,7 +401,7 @@ func TestSpoolSinkDrainExactLossAckedBeforeSeal(t *testing.T) {
 
 // TestSpoolSinkRestartKeepsGrantAndWriter (P3): after a runnerd restart the
 // re-registered run holds the writer lock again and its outstanding grant is
-// known; ProducerGone without a drained reply writes off the upper bound.
+// known; ProducerGone without a drained reply writes off an estimate, the credit.
 func TestSpoolSinkRestartKeepsGrantAndWriter(t *testing.T) {
 	ctx := t.Context()
 	h := newSinkHarness(t)
@@ -428,8 +434,8 @@ func TestSpoolSinkRestartKeepsGrantAndWriter(t *testing.T) {
 	if _, err := s.HoldWriter(); !errors.Is(err, runnerspool.ErrWriterHeld) {
 		t.Fatalf("writer lock not re-held: %v", err)
 	}
-	loss, err := sink.ProducerGone(ctx, h.id)
-	if err != nil || loss.Basis != runnerspool.LossUpperBound || loss.Count != uint64(g.Through-1) {
+	loss, err := sink.ProducerGone(ctx, h.id, hash)
+	if err != nil || loss.Basis != runnerspool.LossEstimate || loss.Count != uint64(g.Through-1) {
 		t.Fatalf("loss = %+v, %v", loss, err)
 	}
 }
@@ -502,7 +508,7 @@ func TestSpoolSinkSucceedHandsTheRunToANewProxy(t *testing.T) {
 	}
 	c.Close() // removed: the sink reads its stream to the end
 	h.waitEnded(1)
-	if loss, err := h.sink.ProducerGone(ctx, h.id); err != nil || loss.Count != 0 {
+	if loss, err := h.gone(ctx); err != nil || loss.Count != 0 {
 		t.Fatalf("settle = %+v, %v; want exact and nothing lost", loss, err)
 	}
 	if err := h.sink.Succeed(h.id, hash); err != nil {
@@ -584,14 +590,14 @@ func TestSpoolSinkTickForgetsErasedAndSealedRuns(t *testing.T) {
 		if registered(h) || strings.Contains(logs.String(), "loss row not written") {
 			t.Fatalf("after its spool was erased the run is still registered (%v), or Tick warned:\n%s", registered(h), logs.String())
 		}
-		if _, err := h.sink.ProducerGone(ctx, h.id); !errors.Is(err, errSinkRunUnknown) {
+		if _, err := h.gone(ctx); !errors.Is(err, errSinkRunUnknown) {
 			t.Fatalf("settling a forgotten run = %v, want %v", err, errSinkRunUnknown)
 		}
 	})
 	t.Run("sealed", func(t *testing.T) {
 		ctx := t.Context()
 		h := newSinkHarness(t)
-		if _, err := h.sink.ProducerGone(ctx, h.id); err != nil {
+		if _, err := h.gone(ctx); err != nil {
 			t.Fatal(err)
 		}
 		h.sink.Tick(ctx)

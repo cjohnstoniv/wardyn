@@ -349,16 +349,16 @@ func TestSpoolSinkDrainCancelInterruptsItsWrite(t *testing.T) {
 	}
 }
 
-// A drain is for the producer it first found. When that producer is settled and the run handed to a new proxy
-// (Succeed) while the drain waits for a reconnect, the drain ends with nothing to drain, and the new proxy is never
-// asked.
+// A drain is for the producer it first found. When that producer is settled without a reply and the run handed to a
+// new proxy (Succeed) while the drain waits for a reconnect, the drain ends unanswered, which the Docker driver logs,
+// and the new proxy is never asked.
 func TestSpoolSinkDrainKeepsToItsProducer(t *testing.T) {
 	ctx := t.Context()
 	h := newSinkHarness(t)
 	pinned := drainSees(t, func(*sinkSession) bool { return true })
 	res := h.drainAsync(ctx)
 	waitClosed(t, pinned, "the drain's first look at the run") // it waits for the first proxy to reconnect
-	if _, err := h.sink.ProducerGone(ctx, h.id); err != nil {
+	if _, err := h.gone(ctx); err != nil {
 		t.Fatal(err)
 	}
 	key, hash, err := newSinkKey()
@@ -374,13 +374,13 @@ func TestSpoolSinkDrainKeepsToItsProducer(t *testing.T) {
 	if f, err := proxy.ReadSinkFrame(c); !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("the new proxy read %+v (%v): a drain for the settled one reached it", f, err)
 	}
-	if r := waitDrain(t, res, 5*time.Second); !errors.Is(r.err, errNothingToDrain) {
-		t.Fatalf("drain = %v; want errNothingToDrain once its producer is settled", r.err)
+	if r := waitDrain(t, res, 5*time.Second); !errors.Is(r.err, errDrainUnanswered) {
+		t.Fatalf("drain = %v; want errDrainUnanswered once its producer is settled", r.err)
 	}
 }
 
 // A superseded session's late drained reply does not replace the current session's: the current one is the proof the
-// settlement takes, and the older generation's would turn an exact loss into the upper bound.
+// settlement takes, and the older generation's would turn an exact loss into an estimate.
 func TestSpoolSinkRetiredSessionKeepsNoReceipt(t *testing.T) {
 	ctx := t.Context()
 	ln := &stallListener{}
@@ -424,7 +424,7 @@ func TestSpoolSinkRetiredSessionKeepsNoReceipt(t *testing.T) {
 	waitClosed(t, first.readFailed, "the superseded session's next read")
 	b.Close() // the producer is gone, and the sink reads its stream to the end
 	h.waitEnded(1)
-	loss, err := h.sink.ProducerGone(ctx, h.id)
+	loss, err := h.gone(ctx)
 	if err != nil || loss.Basis != runnerspool.LossExact || loss.Count != 0 {
 		t.Fatalf("loss = %+v, %v; want exact and nothing lost, by the current session's reply", loss, err)
 	}
@@ -458,14 +458,15 @@ func correct(t *testing.T, c net.Conn, gen uint64) {
 	}
 }
 
-// upperBound is the loss of settling the run's producer, which committed record 1, with no proof.
-func (h *sinkHarness) upperBound() runnerspool.Loss {
+// estimate is the loss of settling the run's producer, which committed record 1 and reported nothing lost, with no
+// proof: the credit it still held.
+func (h *sinkHarness) estimate() runnerspool.Loss {
 	h.t.Helper()
 	l, err := h.sink.Liability(h.t.Context(), h.id)
 	if err != nil || l.Grant == nil {
 		h.t.Fatalf("liability %+v, %v", l, err)
 	}
-	return runnerspool.Loss{Count: uint64(l.Grant.Through - 1), Basis: runnerspool.LossUpperBound}
+	return runnerspool.Loss{Count: uint64(l.Grant.Through - 1), Basis: runnerspool.LossEstimate}
 }
 
 // The settlement takes a drained reply as exact once the sink has read the proxy's stream to its normal end after it,
@@ -478,16 +479,16 @@ func TestSpoolSinkSettlesOnAReplyReadToTheEnd(t *testing.T) {
 	c.Close()
 	h.waitEnded(1)
 	want := runnerspool.Loss{Count: 1, Basis: runnerspool.LossExact}
-	if loss, err := h.sink.ProducerGone(t.Context(), h.id); err != nil || loss != want {
+	if loss, err := h.gone(t.Context()); err != nil || loss != want {
 		t.Fatalf("loss = %+v, %v; want %+v, by the corrected reply", loss, err, want)
 	}
 }
 
 // A reply on a stream the sink has not read to the proxy's normal end proves nothing: a correction may be on its way,
-// as here, where it has reached the connection but not the sink's reader. The settlement takes the upper bound, and
-// so does a retry after a settlement that failed, and a stream runnerd closed itself (to renegotiate, or after a
-// failed regrant).
-func TestSpoolSinkSettlesAnUnreadStreamAtTheUpperBound(t *testing.T) {
+// as here, where it has reached the connection but not the sink's reader. The settlement takes an estimate, and so
+// does a retry after a settlement that failed, and a stream runnerd closed itself (to renegotiate, or after a failed
+// regrant).
+func TestSpoolSinkSettlesAnUnreadStreamAsAnEstimate(t *testing.T) {
 	t.Run("a retry after a settlement whose context ended", func(t *testing.T) {
 		ln := &stallListener{}
 		h := newSinkHarnessOn(t, ln.wrap)
@@ -495,13 +496,13 @@ func TestSpoolSinkSettlesAnUnreadStreamAtTheUpperBound(t *testing.T) {
 		sc.r.hold(t)
 		correct(t, c, gen)
 		waitClosed(t, sc.r.held, "the correction's arrival")
-		want := h.upperBound()
+		want := h.estimate()
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		if _, err := h.sink.ProducerGone(ctx, h.id); !errors.Is(err, context.Canceled) {
+		if _, err := h.gone(ctx); !errors.Is(err, context.Canceled) {
 			t.Fatalf("a settlement whose context had ended = %v; want it to fail", err)
 		}
-		if loss, err := h.sink.ProducerGone(t.Context(), h.id); err != nil || loss != want {
+		if loss, err := h.gone(t.Context()); err != nil || loss != want {
 			t.Fatalf("the retry's loss = %+v, %v; want %+v", loss, err, want)
 		}
 	})
@@ -515,15 +516,15 @@ func TestSpoolSinkSettlesAnUnreadStreamAtTheUpperBound(t *testing.T) {
 		h.sink.org.Set(3) // the organisation's version moves, and runnerd ends the session to renegotiate
 		sc.r.release()
 		h.waitEnded(1)
-		want := h.upperBound()
-		if loss, err := h.sink.ProducerGone(t.Context(), h.id); err != nil || loss != want {
+		want := h.estimate()
+		if loss, err := h.gone(t.Context()); err != nil || loss != want {
 			t.Fatalf("loss = %+v, %v; want %+v", loss, err, want)
 		}
 	})
 }
 
-// A settlement that began before Succeed handed the run to a new producer concerns the old one, which Succeed found
-// settled: it leaves the new producer alone, whether or not that producer's proxy has connected yet.
+// A settlement that comes after Succeed handed the run to a new producer, for the old producer's key, concerns the one
+// Succeed found settled: it leaves the new producer alone, whether or not that producer's proxy has connected yet.
 func TestSpoolSinkLateSettlementLeavesTheNextProducer(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -534,21 +535,8 @@ func TestSpoolSinkLateSettlementLeavesTheNextProducer(t *testing.T) {
 			h := newSinkHarness(t)
 			c := h.dial(h.key, inst)
 			proxyAccept(t, c)
-			began, release := make(chan struct{}), make(chan struct{})
-			var once sync.Once
-			producerGoneBegan = func() {
-				late := false
-				once.Do(func() { late = true; close(began) })
-				if late {
-					<-release
-				}
-			}
-			t.Cleanup(func() { producerGoneBegan = nil })
-			late := make(chan error, 1)
-			go func() { _, err := h.sink.ProducerGone(ctx, h.id); late <- err }()
-			waitClosed(t, began, "the late settlement's start")
 			c.Close()
-			if _, err := h.sink.ProducerGone(ctx, h.id); err != nil {
+			if _, err := h.gone(ctx); err != nil {
 				t.Fatal(err)
 			}
 			key, hash, err := newSinkKey()
@@ -562,14 +550,8 @@ func TestSpoolSinkLateSettlementLeavesTheNextProducer(t *testing.T) {
 				proxyAccept(t, h.dial(key, "ffffffffffffffffffffffffffffffff"))
 				h.waitReady()
 			}
-			close(release)
-			select {
-			case err := <-late:
-				if err != nil {
-					t.Fatal(err)
-				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("the late settlement did not return")
+			if loss, err := h.gone(ctx); err != nil || loss != (runnerspool.Loss{}) {
+				t.Fatalf("the old producer's late settlement = %+v, %v; want nothing done", loss, err)
 			}
 			h.sink.mu.Lock()
 			r := h.sink.runs[h.id]
@@ -580,6 +562,66 @@ func TestSpoolSinkLateSettlementLeavesTheNextProducer(t *testing.T) {
 				t.Fatalf("writer held %v, session live %v, liability %+v (%v); want the new producer untouched", held, live, l, err)
 			}
 		})
+	}
+}
+
+// A stream that ends inside a frame, after its length or partway through it, did not end where the proxy closes it:
+// the frame it began is lost, so the reply before it is no proof, and the settlement takes an estimate. Only a stream
+// that ends where a new frame would begin proves it (TestSpoolSinkSettlesOnAReplyReadToTheEnd).
+func TestSpoolSinkACutFrameProvesNoReply(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		wire []byte
+	}{
+		{"part of a length", []byte{0, 0}},
+		{"a length alone", []byte{0, 0, 0, 40}},
+		{"part of a body", []byte{0, 0, 0, 40, '{', '"', 't', '"'}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ln := &stallListener{}
+			h := newSinkHarnessOn(t, ln.wrap)
+			c, _, _ := h.drainedOnce(ln)
+			if _, err := c.Write(tc.wire); err != nil {
+				t.Fatal(err)
+			}
+			c.Close() // a TLS close, read as the end of the stream: the cut is the frame's, not the connection's
+			h.waitEnded(1)
+			want := h.estimate()
+			if loss, err := h.gone(t.Context()); err != nil || loss != want {
+				t.Fatalf("loss = %+v, %v; want %+v", loss, err, want)
+			}
+		})
+	}
+}
+
+// A loss the proxy reported is the least the settlement records. Here the spool is full, so the proxy holds no
+// credit, and it reports a decision it dropped without any: a settlement before its stream ends, which takes no
+// proof, still records that one, and so does its retry after a first attempt that failed.
+func TestSpoolSinkEstimateKeepsAReportedLoss(t *testing.T) {
+	ctx := t.Context()
+	h := newSinkHarness(t)
+	h.fillSpool(false)
+	c := h.dial(h.key, inst)
+	gen := proxyAccept(t, c).Gen
+	if l, err := h.sink.Liability(ctx, h.id); err != nil || l.Grant == nil || l.Grant.Through != 0 {
+		t.Fatalf("liability %+v, %v; want a grant of no credit", l, err)
+	}
+	res := h.drainAsync(ctx)
+	mustRead(t, c, proxy.FrameDrain)
+	if err := proxy.WriteSinkFrame(c, proxy.SinkFrame{T: proxy.FrameDrained, Gen: gen, FinalSeq: 0, Consumed: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if r := waitDrain(t, res, 5*time.Second); r.err != nil || r.d.Consumed != 1 {
+		t.Fatalf("drain = %+v, %v; want the reply", r.d, r.err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := h.gone(cancelled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a settlement whose context had ended = %v; want it to fail", err)
+	}
+	want := runnerspool.Loss{Count: 1, Basis: runnerspool.LossEstimate}
+	if loss, err := h.gone(ctx); err != nil || loss != want {
+		t.Fatalf("loss = %+v, %v; want %+v, the reported loss", loss, err, want)
 	}
 }
 

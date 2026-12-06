@@ -490,17 +490,18 @@ func TestDockerSinkNeverListensOnAKeptAddressTheRelayMayNotUse(t *testing.T) {
 func TestDockerSinkSettlesARunItNoLongerHoldsAsDone(t *testing.T) {
 	h := newSinkHarness(t)
 	gone := uuid.New()
-	if _, err := h.sink.ProducerGone(t.Context(), gone); !errors.Is(err, errSinkRunUnknown) {
+	if _, err := h.sink.ProducerGone(t.Context(), gone, h.hash); !errors.Is(err, errSinkRunUnknown) {
 		t.Fatalf("the sink's own answer = %v, want %v", err, errSinkRunUnknown)
 	}
-	if err := (sinkAdapter{s: h.sink}).ProducerGone(t.Context(), gone); err != nil {
+	if err := (sinkAdapter{s: h.sink}).ProducerGone(t.Context(), gone, h.hash); err != nil {
 		t.Fatalf("the driver's settle of a run the sink no longer holds = %v, want nothing to do", err)
 	}
 }
 
 // The driver logs a drain that fails (drainSink). A second drain once the run is settled, as a teardown after
 // EndSandbox or the orphan sweep makes, has nothing to drain: the adapter answers nil, so nothing is logged. A drain
-// whose bound ended with no session still fails.
+// whose producer another path settled while it waited, unanswered, fails, and so does one whose bound ended with no
+// session.
 func TestDockerSinkDrainAfterTheSettlementIsNoFailure(t *testing.T) {
 	ctx := t.Context()
 	h := newSinkHarness(t)
@@ -516,7 +517,7 @@ func TestDockerSinkDrainAfterTheSettlementIsNoFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.Close()
-	if err := a.ProducerGone(ctx, h.id); err != nil {
+	if err := a.ProducerGone(ctx, h.id, h.hash); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.Drain(ctx, h.id); err != nil {
@@ -524,6 +525,17 @@ func TestDockerSinkDrainAfterTheSettlementIsNoFailure(t *testing.T) {
 	}
 	if err := a.Drain(ctx, uuid.New()); err != nil {
 		t.Fatalf("a drain of a run the sink does not hold = %v, want nothing to log", err)
+	}
+	unanswered := newSinkHarness(t)
+	pinned := drainSees(t, func(*sinkSession) bool { return true })
+	errc := make(chan error, 1)
+	go func() { errc <- (sinkAdapter{s: unanswered.sink}).Drain(ctx, unanswered.id) }()
+	waitClosed(t, pinned, "the drain's first look at the run")
+	if _, err := unanswered.gone(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-errc; !errors.Is(err, errDrainUnanswered) {
+		t.Fatalf("a drain whose producer was settled while it waited = %v, want %v", err, errDrainUnanswered)
 	}
 	old := sinkDrainTimeout
 	sinkDrainTimeout = 200 * time.Millisecond

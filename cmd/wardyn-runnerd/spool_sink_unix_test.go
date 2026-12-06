@@ -55,7 +55,7 @@ func TestSpoolSinkRetryAfterAFailedManifestWrite(t *testing.T) {
 	ln := &stallListener{}
 	h := newSinkHarnessOn(t, ln.wrap)
 	h.drainedOnce(ln)
-	want := h.upperBound()
+	want := h.estimate()
 	dir := filepath.Join(h.dir, "spools", h.id.String())
 	fi, err := os.Stat(dir)
 	if err != nil {
@@ -65,13 +65,13 @@ func TestSpoolSinkRetryAfterAFailedManifestWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, fi.Mode().Perm()) })
-	if _, err := h.sink.ProducerGone(t.Context(), h.id); err == nil {
+	if _, err := h.gone(t.Context()); err == nil {
 		t.Fatal("the settlement wrote into a read-only spool")
 	}
 	if err := os.Chmod(dir, fi.Mode().Perm()); err != nil {
 		t.Fatal(err)
 	}
-	if loss, err := h.sink.ProducerGone(t.Context(), h.id); err != nil || loss != want {
+	if loss, err := h.gone(t.Context()); err != nil || loss != want {
 		t.Fatalf("the retry's loss = %+v, %v; want %+v", loss, err, want)
 	}
 }

@@ -447,7 +447,7 @@ func (s *fakeSink) Drain(context.Context, uuid.UUID) error { return nil }
 func (s *fakeSink) ProxyConfig(key string) any {
 	return proxy.DecisionSinkConfig{URL: s.url, SPKISHA256: s.pin, Key: key}
 }
-func (s *fakeSink) ProducerGone(_ context.Context, id uuid.UUID) error {
+func (s *fakeSink) ProducerGone(_ context.Context, id uuid.UUID, _ [32]byte) error {
 	s.mu.Lock()
 	s.gone[id]++
 	s.mu.Unlock()

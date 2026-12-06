@@ -316,8 +316,8 @@ func TestRunnerTrace_PendingRecordsResumeOnCompatibleReader(t *testing.T) {
 	}
 }
 
-// A run that ends while records are held sends no drained reply, so runnerd settles the upper bound of its grant,
-// which counts every held seq as lost.
+// A run that ends while records are held sends no drained reply, so runnerd settles an estimate, the credit its grant
+// still held, which counts every held seq as lost.
 func TestRunnerTrace_HeldRecordsEndCounted(t *testing.T) {
 	p, rs, f, _ := runnerTraced(t, true, nil)
 	c2, _ := heldSession1(t, p, rs, f, spanAllow(runnerTestSpanID), callRecord(), spanAllow(""))
@@ -336,10 +336,10 @@ func TestRunnerTrace_HeldRecordsEndCounted(t *testing.T) {
 			t.Fatalf("a %s frame reached the older reader", fr.T)
 		}
 	}
-	// runnerd's settlement without a drained reply: the grant's upper bound over its committed producer seq.
+	// runnerd's settlement without a drained reply: the grant's credit over its committed producer seq.
 	const through, committed = 11, 1
 	if lost := through - committed; lost < 2 {
-		t.Fatalf("the upper bound %d does not count the 2 held seqs", lost)
+		t.Fatalf("the estimate %d does not count the 2 held seqs", lost)
 	}
 }
 

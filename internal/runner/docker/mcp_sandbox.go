@@ -345,7 +345,7 @@ func (d *Driver) mcpProxyConfig(runID uuid.UUID, cfgJSON []byte, container netip
 	if err != nil {
 		return nil, err
 	}
-	if cfgJSON, err = d.runnerSinkConfig(runID, cfgJSON); err != nil {
+	if cfgJSON, _, err = d.runnerSinkConfig(runID, cfgJSON); err != nil {
 		return nil, err
 	}
 	var data map[string]json.RawMessage

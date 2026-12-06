@@ -221,7 +221,7 @@ func (d *Driver) startProxy(ctx context.Context, runID uuid.UUID, labels map[str
 		return id, "", err
 	}
 	// The container that refused, by its id: a proxy started under the name since is not it.
-	if err := d.removeProxyAt(ctx, runID, id); err != nil {
+	if err := d.removeProxyAt(ctx, runID, id, ""); err != nil {
 		return "", "", fmt.Errorf("docker: remove the proxy that refused allowed_peers: %w", err)
 	}
 	if prep.cfgJSON, err = withoutProxyConfigKey(prep.cfgJSON, "allowed_peers"); err != nil {
@@ -267,7 +267,8 @@ func (d *Driver) notePeersOnly(image string, fellBack bool) {
 // per-run network (the one the agent's hosts entry pins), and mac, when set, its
 // MAC address there (startProxyOn). On any failure it removes what it created; a
 // failed create or start is a proxyStepError. It answers the container id and the
-// hash of the config written to it (startWithConfig).
+// hash of the config written to it (startWithConfig). On a runner the container
+// carries its sink key's hash (labelSinkKey).
 func (d *Driver) startProxyWithMAC(ctx context.Context, image string, runID uuid.UUID, labels map[string]string, env []string, prep proxyPrep, ip netip.Addr, mac network.HardwareAddr) (string, string, error) {
 	cfgJSON := prep.cfgJSON
 	cfg := &container.Config{
@@ -319,9 +320,16 @@ func (d *Driver) startProxyWithMAC(ctx context.Context, image string, runID uuid
 	if d.cfg.ProxyBinaryHostPath != "" {
 		host.Binds = []string{d.cfg.ProxyBinaryHostPath + ":/usr/local/bin/wardyn-proxy:ro"}
 	}
-	cfgJSON, err := d.runnerSinkConfig(runID, cfgJSON)
+	cfgJSON, producer, err := d.runnerSinkConfig(runID, cfgJSON)
 	if err != nil {
 		return "", "", err
+	}
+	if producer != "" {
+		cfg.Labels = maps.Clone(cfg.Labels)
+		if cfg.Labels == nil {
+			cfg.Labels = map[string]string{}
+		}
+		cfg.Labels[labelSinkKey] = producer
 	}
 	ep := &network.EndpointSettings{MacAddress: mac}
 	if ip.IsValid() {

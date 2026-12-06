@@ -308,7 +308,11 @@ func (d *Driver) settleProducer(ctx context.Context, runID uuid.UUID) (bool, err
 	if ev.ProducerGone || ev.SinkKeyHash == "" || d.cfg.Sink == nil {
 		return true, nil
 	}
-	if err := d.cfg.Sink.ProducerGone(ctx, runID); err != nil {
+	b, err := hex.DecodeString(ev.SinkKeyHash)
+	if err != nil || len(b) != 32 {
+		return false, fmt.Errorf("k8s: run %s: malformed sink key hash", runID)
+	}
+	if err := d.cfg.Sink.ProducerGone(ctx, runID, [32]byte(b)); err != nil {
 		return false, fmt.Errorf("k8s: settle the proxy's decision producer: %w", err)
 	}
 	_, err = d.mutate(runID, func(ev *runEvidence) (bool, error) {

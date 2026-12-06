@@ -736,11 +736,11 @@ func (a sinkAdapter) Drain(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 
-// ProducerGone settles the run's producer. A run the sink no longer holds (sealed at retirement, its
-// spool erased, or retired before this restart) has nothing left to settle, so a later stop of it, such as
-// the orphan sweep removing a kept agent, still succeeds.
-func (a sinkAdapter) ProducerGone(ctx context.Context, id uuid.UUID) error {
-	_, err := a.s.ProducerGone(ctx, id)
+// ProducerGone settles the run's producer hash, the one the driver saw end. A run the sink no longer holds (sealed at
+// retirement, its spool erased, or retired before this restart) has nothing left to settle, so a later stop of it,
+// such as the orphan sweep removing a kept agent, still succeeds.
+func (a sinkAdapter) ProducerGone(ctx context.Context, id uuid.UUID, hash [32]byte) error {
+	_, err := a.s.ProducerGone(ctx, id, hash)
 	if errors.Is(err, errSinkRunUnknown) {
 		return nil
 	}
