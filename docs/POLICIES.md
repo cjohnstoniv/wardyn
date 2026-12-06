@@ -1548,7 +1548,7 @@ In-kernel controls for the run. A layer below can only turn enforcement on, neve
 
 | Field | Type | Default | What it asks for |
 |---|---|---|---|
-| `enforce` | `KernelEnforce` | omitted = none | `on` asks for Tetragon's in-kernel enforcement on the run's agent pod: Kubernetes, CC1 only, with `WARDYN_K8S_KERNEL_ENFORCE` on and the Kubernetes ground-truth sensor running. A run that cannot have it is refused, never started without it. `off` asks for none. See [kernel enforcement](operations/kubernetes-kernel-enforce.md). |
+| `enforce` | `KernelEnforce` | omitted = none | `on` asks for Tetragon's in-kernel enforcement on the run's agent pod: Kubernetes, CC1 only, with `WARDYN_K8S_KERNEL_ENFORCE` on and its ground-truth sensor running. A run without that is refused, never started unenforced. `off` asks for none. See [kernel enforcement](operations/kubernetes-kernel-enforce.md). |
 
 ## `tool_rules` — `[]ToolRule`
 
