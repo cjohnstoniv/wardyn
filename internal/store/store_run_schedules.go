@@ -181,6 +181,16 @@ func (s PG) DueRunSchedules(ctx context.Context, before, afterAt time.Time, afte
 		[]any{before, afterAt, afterID, limit}, scanRunSchedule)
 }
 
+// DueRunSchedulesWithFresh is DueRunSchedules' page with, ahead of the schedules after (afterAt, afterID) and in the
+// same order, the due schedules at or before it that were made or last resumed at or after since (authority_at): a
+// schedule made just before its start can sort behind a keyset position its reader has already passed.
+func (s PG) DueRunSchedulesWithFresh(ctx context.Context, before, afterAt time.Time, afterID uuid.UUID, since time.Time, limit int) ([]RunSchedule, error) {
+	return collect(ctx, s.Pool, "list", "due run schedules",
+		`SELECT `+runScheduleCols+` FROM run_schedules WHERE paused_at IS NULL AND next_at <= $1
+		AND ((next_at, id) > ($2, $3) OR authority_at >= $4) ORDER BY next_at, id LIMIT $5`,
+		[]any{before, afterAt, afterID, since, limit}, scanRunSchedule)
+}
+
 // AdvanceRunSchedule moves a schedule from the occurrence wasNext to next and records that occurrence's
 // outcome. It is a compare-and-set on next_at: false when another advance already moved it, so one
 // occurrence is never advanced twice.

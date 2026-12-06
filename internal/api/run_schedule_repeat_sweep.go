@@ -93,16 +93,21 @@ func scheduleKey(sc store.RunSchedule) keysetwalk.Key {
 	return keysetwalk.Key{At: sc.NextAt, ID: sc.ID}
 }
 
-// run books the due list in two lanes (keysetwalk.Walk, with the bound at scheduleSweepBatch): the forward lane reads
+// run books the due list in two lanes (keysetwalk.Walk, with the bounds at scheduleSweepBatch): the forward lane reads
 // on from where the last tick left it, and the retry lane reads again the schedules behind that position that are still
-// due (a fault, a key in flight, one made or resumed with an earlier start), so neither kind holds the other back.
+// due (a fault, a key in flight), so neither kind holds the other back. The tick's first read also takes the schedules
+// made or resumed within scheduleFreshWindow that sort behind the position, so a first start soon after a create or a
+// resume never waits behind the retries.
 func (sw *scheduleSweep) run(ctx context.Context) error {
 	sw.retryCancels(ctx)
-	before := sw.now.Add(scheduleFireLead)
+	before, since := sw.now.Add(scheduleFireLead), sw.now.Add(-scheduleFreshWindow)
 	var missed, booked, seen int
 	err := keysetwalk.Walk(ctx, &sw.s.scheduleLanes.due, scheduleSweepBatches, scheduleRetryPages, scheduleSweepBatch,
 		func(ctx context.Context, after keysetwalk.Key, limit int) ([]store.RunSchedule, error) {
 			return sw.st.DueRunSchedules(ctx, before, after.At, after.ID, limit)
+		},
+		func(ctx context.Context, after keysetwalk.Key, limit int) ([]store.RunSchedule, error) {
+			return sw.st.DueRunSchedulesWithFresh(ctx, before, after.At, after.ID, since, limit)
 		}, scheduleKey,
 		func(sc store.RunSchedule) {
 			seen++
@@ -511,7 +516,7 @@ func (sw *scheduleSweep) settleErasures(ctx context.Context) {
 	err := keysetwalk.Walk(ctx, &sw.s.scheduleLanes.erasures, scheduleQueuePages, 1, scheduleSweepBatch,
 		func(ctx context.Context, after keysetwalk.Key, limit int) ([]store.RunOwingErasure, error) {
 			return sw.st.RunsOwingErasure(ctx, after.At, after.ID, limit)
-		},
+		}, nil,
 		func(o store.RunOwingErasure) keysetwalk.Key { return keysetwalk.Key{At: o.MarkedAt, ID: o.ID} },
 		func(o store.RunOwingErasure) {
 			if !sw.eraseBooked(ctx, o.ID) {

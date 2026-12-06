@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -204,6 +205,44 @@ func TestRunSchedules_DueKeysetPagesAlignedStarts_PG(t *testing.T) {
 		if i > 0 && (seen[i-1].NextAt.After(sc.NextAt) || (seen[i-1].NextAt.Equal(sc.NextAt) && bytes.Compare(seen[i-1].ID[:], sc.ID[:]) >= 0)) {
 			t.Errorf("row %d is out of (next_at, id) order", i)
 		}
+	}
+}
+
+// DueRunSchedulesWithFresh answers, ahead of the due schedules after the key, the due schedules at or before it made
+// or resumed at or after since, all in (next_at, id) order; an older one at or before the key, a paused one and one not
+// yet due are left out.
+func TestRunSchedules_DueWithFreshTakesNewRowsBehindTheKey_PG(t *testing.T) {
+	pg := store.NewPG(runsPGPoolIsolated(t))
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	since := now.Add(-3 * time.Minute)
+	row := func(owner string, next, authorityAt time.Time) store.RunSchedule {
+		sc := runScheduleRow(owner, next)
+		sc.AuthorityAt = authorityAt
+		if err := pg.CreateRunSchedule(ctx, sc, 20); err != nil {
+			t.Fatal(err)
+		}
+		return sc
+	}
+	oldBehind := row("sub-old", now.Add(-time.Minute), now.Add(-time.Hour))
+	freshBehind := row("sub-fresh", now.Add(30*time.Second), now)
+	key := row("sub-key", now.Add(time.Minute), now.Add(-time.Hour)) // the reader's position
+	ahead := row("sub-ahead", now.Add(90*time.Second), now.Add(-time.Hour))
+	row("sub-late", now.Add(time.Hour), now) // fresh, but not due
+	paused := row("sub-paused", now.Add(20*time.Second), now)
+	if _, err := pg.PauseRunSchedule(ctx, paused.ID, "by_owner", now); err != nil {
+		t.Fatal(err)
+	}
+	got, err := pg.DueRunSchedulesWithFresh(ctx, now.Add(2*time.Minute), key.NextAt, key.ID, since, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []uuid.UUID
+	for _, sc := range got {
+		ids = append(ids, sc.ID)
+	}
+	if want := []uuid.UUID{freshBehind.ID, ahead.ID}; !slices.Equal(ids, want) {
+		t.Fatalf("the page = %v; want the fresh one behind the key, then the one after it (%v), not %s", ids, want, oldBehind.ID)
 	}
 }
 

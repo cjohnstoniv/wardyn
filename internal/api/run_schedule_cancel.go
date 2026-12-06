@@ -88,7 +88,7 @@ func (sw *scheduleSweep) retryCancels(ctx context.Context) {
 	err := keysetwalk.Walk(ctx, &sw.s.scheduleLanes.cancels, scheduleQueuePages, 1, scheduleSweepBatch,
 		func(ctx context.Context, after keysetwalk.Key, limit int) ([]store.RunSchedule, error) {
 			return sw.st.PendingRunScheduleCancels(ctx, scheduleOutcomeCancelPending, after.At, after.ID, limit)
-		}, scheduleKey, func(sc store.RunSchedule) { sw.retryCancel(ctx, sc) })
+		}, nil, scheduleKey, func(sc store.RunSchedule) { sw.retryCancel(ctx, sc) })
 	if err != nil {
 		slog.WarnContext(ctx, "wardynd: pending run schedule cancels unread", slog.Any("err", err))
 		sw.readFaults++

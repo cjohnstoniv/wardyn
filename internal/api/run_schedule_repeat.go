@@ -36,18 +36,27 @@ const (
 	scheduleOwnerIdle = 30 * 24 * time.Hour // no SSO sign-in for this long pauses the owner's schedules
 	runScheduleLimit  = 20                  // schedules per owner
 	// scheduleSweepBatch is the most rows one read of a sweep queue takes, and scheduleSweepBatches the most reads of the
-	// due list one tick makes, scheduleRetryPages of them kept for its retry lane (keysetwalk): a tick reads up to 500
-	// due schedules in (next_at, id) order, one create at a time, so a common booking minute is booked whole. The bound
-	// that gives: a due schedule the forward lane has not reached is read within ceil(n/400) ticks, n being the due
-	// schedules from its position up to and including that one, however many keep failing behind the position; one at
-	// or behind the position (read before and still due) is read again within two retry rounds of ceil(m/100)+1 ticks
-	// each, m being the due schedules at or behind the position.
+	// due list one tick makes, scheduleRetryPages of them kept for its retry lane while it has schedules to retry
+	// (keysetwalk). A tick reads up to 500 due schedules in (next_at, id) order, one create at a time: 500 a tick when
+	// every booking goes through, since pages the retry lane does not need are read forward. The bounds that gives:
+	//   - A schedule made or resumed within scheduleFreshWindow, due and behind the forward position, is read on every
+	//     tick until its start while fewer than 50 such schedules sort before it (the tick's first read).
+	//   - A due schedule ahead of the forward position is read within ceil(n/350) ticks, n being the due schedules from
+	//     the position up to and including it, however many keep failing behind the position (400 a tick less the
+	//     schedules the first read returns behind the position).
+	//   - One at or behind the position (read before and still due) is read again within two retry rounds of
+	//     ceil(m/100)+1 ticks each, m being the due schedules at or behind the position.
 	scheduleSweepBatch   = 50
 	scheduleSweepBatches = 10
 	scheduleRetryPages   = 2
+	// scheduleFreshWindow is how recently a schedule must have been made or resumed (authority_at) for the tick's first
+	// read to take it wherever it sorts. Only a schedule whose start is within scheduleFireLead of its create or resume
+	// can sort behind a position the forward lane has passed; the extra minute covers the create's own time and the
+	// clocks of the server that took it and the sweep's.
+	scheduleFreshWindow = scheduleFireLead + time.Minute
 	// scheduleQueuePages is the most reads a tick makes of the runs owing their erasure, and of the pending cancels: one
 	// for each lane, so a run or cancel ahead is reached within ceil(n/50) ticks and one tried before is tried again
-	// within two rounds of ceil(m/50)+1 ticks each, however many keep failing.
+	// within two rounds of ceil(m/50)+1 ticks each, however many keep failing; 100 a tick when every one goes through.
 	scheduleQueuePages = 2
 	// scheduleReplayWindow is how long a missed occurrence's booking is replayed under its key: the create
 	// keeps an Idempotency-Key's answer this long (handleCreateRunRoute).
@@ -105,6 +114,7 @@ type runScheduleStore interface {
 	ResumeRunSchedule(ctx context.Context, id uuid.UUID, authority json.RawMessage, authorityAt, next time.Time) (bool, error)
 	DeleteRunSchedule(ctx context.Context, id uuid.UUID) (bool, error)
 	DueRunSchedules(ctx context.Context, before, afterAt time.Time, afterID uuid.UUID, limit int) ([]store.RunSchedule, error)
+	DueRunSchedulesWithFresh(ctx context.Context, before, afterAt time.Time, afterID uuid.UUID, since time.Time, limit int) ([]store.RunSchedule, error)
 	AdvanceRunSchedule(ctx context.Context, id uuid.UUID, wasNext, next time.Time, runID *uuid.UUID, outcome string) (bool, error)
 	ScheduleOwnerSignedInAt(ctx context.Context, principal string) (time.Time, bool, error)
 	GetPrincipalGroups(ctx context.Context, principal, portal string) (store.PrincipalGroups, error)

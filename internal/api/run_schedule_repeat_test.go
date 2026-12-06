@@ -294,6 +294,28 @@ func (f *fakeScheduleStore) DueRunSchedules(_ context.Context, before, afterAt t
 	return out, nil
 }
 
+// DueRunSchedulesWithFresh is DueRunSchedules' page with the due schedules at or before the key whose AuthorityAt is at
+// or after since ahead of the rest, in (next_at, id) order.
+func (f *fakeScheduleStore) DueRunSchedulesWithFresh(_ context.Context, before, afterAt time.Time, afterID uuid.UUID, since time.Time, limit int) ([]store.RunSchedule, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.dueCalls++
+	var out []store.RunSchedule
+	for _, sc := range f.rows {
+		if sc.PausedAt == nil && !sc.NextAt.After(before) &&
+			(scheduleKey(sc).After(keysetwalk.Key{At: afterAt, ID: afterID}) || !sc.AuthorityAt.Before(since)) {
+			out = append(out, sc)
+		}
+	}
+	slices.SortFunc(out, func(a, b store.RunSchedule) int {
+		return cmp.Or(a.NextAt.Compare(b.NextAt), bytes.Compare(a.ID[:], b.ID[:]))
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
 func (f *fakeScheduleStore) AdvanceRunSchedule(_ context.Context, id uuid.UUID, wasNext, next time.Time, runID *uuid.UUID, outcome string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -855,29 +877,24 @@ func bookedCount(st *fakeScheduleStore) (n int) {
 	return n
 }
 
-// 600 schedules with one start time (a common booking minute) are booked whole across ticks, not 50 a tick: a tick's
-// forward lane takes up to scheduleSweepBatches-scheduleRetryPages pages, and the next resumes after the last schedule
-// it took.
+// 1601 schedules with one start time (a common booking minute) that all book are booked across the four ticks before
+// it, 500 a tick: a tick reads scheduleSweepBatches pages, the ones its retry lane does not need read forward, and the
+// next resumes after the last schedule it took.
 func TestRunScheduleSweep_AlignedCohortIsBookedInBatches(t *testing.T) {
 	t.Setenv(envScheduledRuns, "1")
 	now := time.Now()
 	st := newFakeScheduleStore()
-	seedDue(st, 600, now.Add(time.Minute), 0)
+	seedDue(st, 1601, now.Add(time.Minute), 0)
 	srv := scheduleTestServer(st)
 	create, attempts := bookingsByKey(nil)
-	sw, _ := testSweep(srv, st, now, create, true)
-	if err := sw.run(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := bookedCount(st), scheduleSweepBatch*(scheduleSweepBatches-scheduleRetryPages); got != want {
-		t.Fatalf("one tick booked %d of 600; want its bound, %d", got, want)
-	}
-	sw2, _ := testSweep(srv, st, now, create, true)
-	if err := sw2.run(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if got := bookedCount(st); got != 600 {
-		t.Errorf("two ticks booked %d of 600", got)
+	for tick := 1; tick <= 4; tick++ {
+		sw, _ := testSweep(srv, st, now, create, true)
+		if err := sw.run(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := bookedCount(st), min(tick*scheduleSweepBatch*scheduleSweepBatches, 1601); got != want {
+			t.Fatalf("after tick %d, %d of 1601 booked; want %d", tick, got, want)
+		}
 	}
 	for id, n := range attempts {
 		if n != 1 {
@@ -917,9 +934,10 @@ func TestRunScheduleSweep_FailingEarlyPageDoesNotHideTheRest(t *testing.T) {
 	}
 }
 
-// The sweep's forward position survives from one tick to the next while a tick stops at its bound: the second tick
-// reads on after the last schedule the first took, and its retry lane reads the 50 failing ones at the front again, so
-// the tick says they still fail; the third tick has nothing ahead and retries them again.
+// The sweep's forward position survives from one tick to the next while a tick stops at its bound: the first tick reads
+// 500 (no retry round yet, so its retry pages read forward), the second reads on after the last schedule the first
+// took, and its retry lane reads the 50 failing ones at the front again, so the tick says they still fail; the third
+// tick has nothing ahead and retries them again.
 func TestRunScheduleSweep_BoundedTickResumesWhereItStopped(t *testing.T) {
 	t.Setenv(envScheduledRuns, "1")
 	now := time.Now()
@@ -941,12 +959,12 @@ func TestRunScheduleSweep_BoundedTickResumesWhereItStopped(t *testing.T) {
 		}
 		return n
 	}
-	if err := tick(); err == nil || bookedCount(st) != 350 || tries() != 50 {
-		t.Fatalf("tick 1: %v, %d booked, %d tries of the failing; want a fault, 350 booked, 50 tries", err, bookedCount(st), tries())
+	if err := tick(); err == nil || bookedCount(st) != 450 || tries() != 50 {
+		t.Fatalf("tick 1: %v, %d booked, %d tries of the failing; want a fault, 450 booked, 50 tries", err, bookedCount(st), tries())
 	}
-	// Tick 2 reads on after tick 1's last row (200 left); its retry lane reads the failing 50 at the front once more.
-	if err := tick(); err == nil || !strings.Contains(err.Error(), "50 of 250 due schedules") || bookedCount(st) != 550 || tries() != 100 {
-		t.Fatalf("tick 2: %v, %d booked, %d tries of the failing; want 50 of 250 faulted, 550 booked, 100 tries", err, bookedCount(st), tries())
+	// Tick 2 reads on after tick 1's last row (100 left); its retry lane reads the failing 50 at the front once more.
+	if err := tick(); err == nil || !strings.Contains(err.Error(), "50 of 150 due schedules") || bookedCount(st) != 550 || tries() != 100 {
+		t.Fatalf("tick 2: %v, %d booked, %d tries of the failing; want 50 of 150 faulted, 550 booked, 100 tries", err, bookedCount(st), tries())
 	}
 	if err := tick(); err == nil || !strings.Contains(err.Error(), "50 of 50 due schedules") || tries() != 150 {
 		t.Fatalf("tick 3: %v, %d tries of the failing; want 50 of 50 faulted, 150 tries", err, tries())
@@ -1025,6 +1043,52 @@ func TestRunScheduleSweep_FairnessBoundAtScale(t *testing.T) {
 		if n != 1 {
 			t.Errorf("schedule %s was booked %d times", id, n)
 		}
+	}
+}
+
+// A schedule made just before its start sorts behind a forward position the sweep has already passed, and 1500 earlier
+// schedules whose bookings keep failing sit ahead of it in the retry round. The tick after its create books it all the
+// same, before its start: the first read takes the schedules made within scheduleFreshWindow wherever they sort. The
+// clock moves on 30 seconds a tick, and no tick reads the due list more than scheduleSweepBatches times.
+func TestRunScheduleSweep_ScheduleMadeBehindThePositionIsBookedBeforeItsStart(t *testing.T) {
+	t.Setenv(envScheduledRuns, "1")
+	now0 := time.Now().Truncate(time.Second)
+	st := newFakeScheduleStore()
+	failing := map[uuid.UUID]bool{}
+	for _, sc := range seedDue(st, 1500, now0.Add(-5*time.Minute), 1) {
+		failing[sc.ID] = true
+	}
+	later := st.seed(now0.Add(2*time.Minute), false) // the forward position reaches it at now0
+	srv := scheduleTestServer(st)
+	create := func(w http.ResponseWriter, r *http.Request) {
+		id, _ := uuid.Parse(strings.Split(r.Header.Get(idempotencyKeyHeader), ":")[1])
+		if failing[id] {
+			answers(http.StatusServiceUnavailable)(w, r)
+			return
+		}
+		booking201(uuid.New(), false, nil)(w, r)
+	}
+	tick := func(at time.Time) {
+		t.Helper()
+		reads := st.dueCalls
+		sw, _ := testSweep(srv, st, at, create, true)
+		_ = sw.run(context.Background()) // the failing schedules fail every tick
+		if reads = st.dueCalls - reads; reads > scheduleSweepBatches {
+			t.Fatalf("the tick at %s read the due list %d times; the bound is %d", at.Sub(now0), reads, scheduleSweepBatches)
+		}
+	}
+	for at := now0.Add(-90 * time.Second); !at.After(now0); at = at.Add(30 * time.Second) {
+		tick(at)
+	}
+	if got := st.row(t, later.ID); got.LastOutcome != scheduleOutcomeBooked {
+		t.Fatalf("the schedule due at now0+2m is %+v after the tick at now0; want it booked, the forward position past it", got)
+	}
+	made := st.seed(now0.Add(time.Minute), false) // made at now0+5s for now0+1m: behind the position
+	made.AuthorityAt = now0.Add(5 * time.Second)
+	st.rows[made.ID] = made
+	tick(now0.Add(30 * time.Second)) // the one tick before its start
+	if got := st.row(t, made.ID); got.LastOutcome != scheduleOutcomeBooked || got.LastDueAt == nil || !got.LastDueAt.Equal(made.NextAt) {
+		t.Errorf("the schedule made behind the position is %+v after the tick before its start; want its first start booked", got)
 	}
 }
 

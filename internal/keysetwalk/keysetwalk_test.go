@@ -20,10 +20,12 @@ const (
 )
 
 // item is one row of a simulated queue. A visit fails while fails is not 0 (a negative fails always does), and a
-// visit that does not fail takes the row out of the queue, as a booking advances a schedule out of the due list.
+// visit that does not fail takes the row out of the queue, as a booking advances a schedule out of the due list. A
+// fresh row is one the queue's first read returns wherever it sorts, as the due list's does a schedule just made.
 type item struct {
 	key     Key
 	fails   int
+	fresh   bool
 	visits  []int // the ticks it was read on
 	settled int   // the tick it left the queue on, 0 while it stays
 }
@@ -35,6 +37,7 @@ type queue struct {
 	tick  int
 	reads map[int]int
 	fail  error // the next read's answer once set
+	first bool  // walk passes the first read, which returns the fresh rows at or before the key too
 }
 
 func newQueue() *queue { return &queue{reads: map[int]int{}} }
@@ -51,7 +54,24 @@ func (q *queue) add(n, fails int) []*item {
 	return out
 }
 
+// insertAt puts one row at at, wherever that sorts, failing fails times.
+func (q *queue) insertAt(at time.Time, fails int, fresh bool) *item {
+	it := &item{key: Key{At: at, ID: uuid.New()}, fails: fails, fresh: fresh}
+	i, _ := slices.BinarySearchFunc(q.items, it, func(a, b *item) int {
+		if a.key.After(b.key) {
+			return 1
+		}
+		return -1
+	})
+	q.items = slices.Insert(q.items, i, it)
+	return it
+}
+
 func (q *queue) read(_ context.Context, after Key, limit int) ([]*item, error) {
+	return q.readFresh(after, limit, false)
+}
+
+func (q *queue) readFresh(after Key, limit int, fresh bool) ([]*item, error) {
 	q.reads[q.tick]++
 	if q.fail != nil {
 		err := q.fail
@@ -60,7 +80,7 @@ func (q *queue) read(_ context.Context, after Key, limit int) ([]*item, error) {
 	}
 	var out []*item
 	for _, it := range q.items {
-		if it.settled == 0 && it.key.After(after) && len(out) < limit {
+		if it.settled == 0 && (it.key.After(after) || (fresh && it.fresh)) && len(out) < limit {
 			out = append(out, it)
 		}
 	}
@@ -82,8 +102,17 @@ func (q *queue) visit(it *item) {
 func (q *queue) walk(t *testing.T, l *Lanes) {
 	t.Helper()
 	q.tick++
-	if err := Walk(context.Background(), l, testPages, testRetry, testSize, q.read, func(it *item) Key { return it.key }, q.visit); err != nil {
+	var first func(context.Context, Key, int) ([]*item, error)
+	if q.first {
+		first = func(_ context.Context, after Key, limit int) ([]*item, error) { return q.readFresh(after, limit, true) }
+	}
+	if err := Walk(context.Background(), l, testPages, testRetry, testSize, q.read, first, func(it *item) Key { return it.key }, q.visit); err != nil {
 		t.Fatal(err)
+	}
+	for _, it := range q.items {
+		if n := len(it.visits); n > 1 && it.visits[n-1] == it.visits[n-2] {
+			t.Fatalf("tick %d read row %v twice", q.tick, it.key.At.Unix())
+		}
 	}
 	if q.reads[q.tick] > testPages {
 		t.Fatalf("tick %d made %d reads; the bound is %d", q.tick, q.reads[q.tick], testPages)
@@ -238,7 +267,7 @@ func TestWalk_FailedReadKeepsThePositions(t *testing.T) {
 	}
 	q.fail = errors.New("store down")
 	q.tick++
-	if err := Walk(context.Background(), &l, testPages, testRetry, testSize, q.read, func(it *item) Key { return it.key }, q.visit); err == nil {
+	if err := Walk(context.Background(), &l, testPages, testRetry, testSize, q.read, nil, func(it *item) Key { return it.key }, q.visit); err == nil {
 		t.Fatal("a failed read answered nil")
 	}
 	if l.fwd != pos {
@@ -249,5 +278,80 @@ func TestWalk_FailedReadKeepsThePositions(t *testing.T) {
 		if len(it.visits) != 2 {
 			t.Fatalf("row %v read on ticks %v; want once before the failed read and once after", it.key.At.Unix(), it.visits)
 		}
+	}
+}
+
+// With nothing to retry, the pages the retry lane leaves are read forward: 2000 rows that all go through are read 500
+// a tick, pages*size, not 400.
+func TestWalk_UnusedRetryPagesAreReadForward(t *testing.T) {
+	q := newQueue()
+	rows := q.add(2000, 0)
+	var l Lanes
+	for tick := 1; tick <= 4; tick++ {
+		q.walk(t, &l)
+		settled := 0
+		for _, it := range rows {
+			if it.settled != 0 {
+				settled++
+			}
+		}
+		if want := tick * testPages * testSize; settled != want {
+			t.Fatalf("after tick %d, %d rows read; want %d", tick, settled, want)
+		}
+	}
+}
+
+// A retry round that still has rows keeps its pages: with 300 rows behind the position that keep failing and 1000
+// healthy ones ahead, each tick reads 100 of the failing ones again and 400 ahead.
+func TestWalk_RetryRoundWithRowsKeepsItsPages(t *testing.T) {
+	q := newQueue()
+	failing := q.add(300, -1)
+	var l Lanes
+	q.walk(t, &l) // reads the 300, all of them failing, and catches up
+	ahead := q.add(1000, 0)
+	q.walk(t, &l)
+	retried, read := 0, 0
+	for _, it := range failing {
+		if len(it.visits) == 2 {
+			retried++
+		}
+	}
+	for _, it := range ahead {
+		if it.settled != 0 {
+			read++
+		}
+	}
+	if retried != retryRows || read != fwdRows {
+		t.Fatalf("the tick retried %d and read %d ahead; want %d and %d", retried, read, retryRows, fwdRows)
+	}
+}
+
+// A row made behind the forward position, which the forward lane has passed, is read on the next tick when the first
+// read returns it, even with 1500 rows that keep failing ahead of it in the retry round. A retry round that starts that
+// tick from the front does not read again a row the first read returned.
+func TestWalk_FirstReadReachesARowMadeBehindThePosition(t *testing.T) {
+	q := newQueue()
+	q.first = true
+	q.add(1500, -1)
+	last := q.add(1, 0)[0]
+	var l Lanes
+	for range ceilDiv(1501, fwdRows) {
+		q.walk(t, &l)
+	}
+	if l.fwd != last.key {
+		t.Fatalf("the forward position is %v; want the last row", l.fwd.At.Unix())
+	}
+	for !l.retry.Front() {
+		q.walk(t, &l) // until the round under way ends, so the next tick's round starts at the front
+	}
+	made := q.insertAt(last.key.At.Add(-time.Second/2), 1, true) // behind the position, failing once
+	front := q.insertAt(time.Unix(0, 0).UTC(), -1, true)         // behind it too, at the front of the round
+	q.walk(t, &l)
+	q.walk(t, &l)
+	if !slices.Equal(made.visits, []int{q.tick - 1, q.tick}) || made.settled != q.tick {
+		t.Fatalf("the row made behind the position was read on ticks %v; want %d and %d", made.visits, q.tick-1, q.tick)
+	}
+	if !slices.Equal(front.visits, []int{q.tick - 1, q.tick}) {
+		t.Fatalf("the row made at the front was read on ticks %v; want once on each of %d and %d", front.visits, q.tick-1, q.tick)
 	}
 }

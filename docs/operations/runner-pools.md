@@ -172,7 +172,7 @@ With `WARDYN_SCHEDULED_RUNS` set, a person signed in with single sign-on keeps u
 - Erasing a person's `run_tasks` or `credentials`, or a leaver purge, deletes their schedules.
 - A start refused for a reason not about the owner, such as a full queue, is skipped, and the schedule stays active.
 - A start missed while no server ran is skipped, never started late.
-- One server books at most 500 schedules every 30 seconds, and a start it cannot book by its time is skipped and logged, never started late.
+- One server books at most 500 schedules every 30 seconds, 2,000 for one start time; a start it misses is skipped and logged, never started late.
 - An API token, a service or a delegate cannot make or resume a schedule (`run_schedule_owner_unsupported`), and nor can an admin in the Admin view.
 
 ## Your own pools
