@@ -49,8 +49,10 @@ func WithAuditReplay(ctx context.Context) context.Context {
 // ErrAuditAppendBusy without having sent anything.
 func InsertAuditEvent(ctx context.Context, pool *pgxpool.Pool, ev *types.AuditEvent) error {
 	// Before the slot, so an event refused for a busy slot (ErrAuditAppendBusy) is already in its stored form when the
-	// sinks and the spool see it. Failure and hash semantics are unchanged: the replay lands the same bytes.
+	// sinks and the spool see it, the cap on the target included (it runs after the NUL's replacement, which can
+	// lengthen the target). Failure and hash semantics are unchanged: the replay lands the same bytes.
 	SanitizeAuditEvent(ev)
+	ev.Target = CapAuditTarget(ev.Target)
 	release, left, err := takeAuditAppendSlot(ctx, pool, db.AuditChainLockTimeout)
 	if err != nil {
 		return err
@@ -59,7 +61,6 @@ func InsertAuditEvent(ctx context.Context, pool *pgxpool.Pool, ev *types.AuditEv
 	// The cap lives at the one INSERT every audit writer reaches (api server,
 	// broker, identity, approval sweeper, spool drain), not in Server.auditEvent,
 	// which internal/approval bypasses by building its own AuditEvent values.
-	ev.Target = CapAuditTarget(ev.Target)
 	dataJSON, err := json.Marshal(ev.Data)
 	if err != nil {
 		return fmt.Errorf("store: marshal audit data: %w", err)

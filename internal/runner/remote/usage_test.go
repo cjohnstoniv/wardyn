@@ -105,8 +105,12 @@ func TestRemoteUsage_InnerRefMapping(t *testing.T) {
 	if got, err := s.SampleUsage(context.Background(), []string{"runner:r1/a"}); !errors.Is(err, runner.ErrActivityUnavailable) || got != nil || len(tr.asked) != 1 {
 		t.Errorf("offline: %v %v asked %d, want nothing sent and ErrActivityUnavailable: an offline runner cannot report", got, err, len(tr.asked))
 	}
-	if got, err := s.SampleUsage(context.Background(), []string{"runner:r2/b", "plain"}); err != nil || got != nil {
-		t.Errorf("no ref of this runner: %v %v, want no reading and no error", got, err)
+	// Refs none of which is this runner's were never asked of it: that is not an empty answer.
+	if got, err := s.SampleUsage(context.Background(), []string{"runner:r2/b", "plain"}); !errors.Is(err, runner.ErrActivityUnavailable) || got != nil || len(tr.asked) != 1 {
+		t.Errorf("no ref of this runner: %v %v asked %d, want no reading, nothing sent and ErrActivityUnavailable", got, err, len(tr.asked))
+	}
+	if got, err := s.SampleUsage(context.Background(), nil); err != nil || got != nil {
+		t.Errorf("no refs: %v %v, want no reading and no error", got, err)
 	}
 }
 

@@ -27,6 +27,20 @@ func nulEvent() types.AuditEvent {
 		Data: json.RawMessage(`{"host":"evil.example","path":"/a\u0000b","k\u0000":"v","big":12345678901234567890123}`)}
 }
 
+// nulEdgeTarget is a target of exactly MaxAuditTargetLen bytes whose last byte is a NUL: it fits the cap until the NUL
+// becomes U+FFFD (three bytes), so the cap must run after the replacement.
+func nulEdgeTarget() string { return strings.Repeat("a", store.MaxAuditTargetLen-1) + "\x00" }
+
+// wantCappedEdgeTarget checks what nulEdgeTarget becomes: the cap cut it back to a rune boundary and added the marker,
+// so it holds no NUL, no half rune, and no more than the cap plus the marker.
+func wantCappedEdgeTarget(t *testing.T, what, got string) {
+	t.Helper()
+	want := strings.Repeat("a", store.MaxAuditTargetLen-1) + store.AuditTargetTruncatedMarker
+	if got != want {
+		t.Errorf("%s: target %d bytes ending %q, want the %d a's then the truncation marker", what, len(got), got[max(0, len(got)-20):], store.MaxAuditTargetLen-1)
+	}
+}
+
 type storedAudit struct {
 	target, actor, sourceIP string
 	data                    map[string]any
@@ -188,9 +202,11 @@ func TestPG_AuditNUL_CollisionsKeepEveryField(t *testing.T) {
 	}
 }
 
-// A write refused for a busy append slot has already been normalized: the event the sinks and the spool see is in its
-// stored form, with no hashes, and its replay lands once with that form and the list once.
-func TestPG_AuditNUL_BusyAdmissionThenReplay(t *testing.T) {
+// refuseWhileBusy writes ev with every append slot taken and the chain lock held, checks that the write was refused with
+// no row and no hashes, and returns the pool once the holders are done. One refusal per call: a refusal waits out the
+// lock bound, which frees the slots it was waiting for.
+func refuseWhileBusy(t *testing.T, ev *types.AuditEvent) *pgxpool.Pool {
+	t.Helper()
 	ctx := context.Background()
 	pool := runsPGPoolIsolated(t)
 	restore := db.AuditChainLockTimeout
@@ -205,8 +221,8 @@ func TestPG_AuditNUL_BusyAdmissionThenReplay(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ev := auditProbeEvent()
-			_ = store.InsertAuditEvent(ctx, pool, &ev) // takes a slot and waits on the held chain lock
+			held := auditProbeEvent()
+			_ = store.InsertAuditEvent(ctx, pool, &held) // takes a slot and waits on the held chain lock
 		}()
 	}
 	for deadline := time.Now().Add(3 * time.Second); ; {
@@ -223,13 +239,9 @@ func TestPG_AuditNUL_BusyAdmissionThenReplay(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	ev := nulEvent()
-	err := store.InsertAuditEvent(ctx, pool, &ev)
+	err := store.InsertAuditEvent(ctx, pool, ev)
 	if !isLockRefusal(err) { // busy, or the lock wait's own bound when a slot freed first: either way the write was refused
 		t.Fatalf("write with every slot taken and the chain lock held = %v, want a busy or lock-timeout refusal", err)
-	}
-	if strings.Contains(ev.Target, "\x00") || strings.Contains(ev.Actor, "\x00") || strings.Contains(string(ev.Data), `\u0000`) {
-		t.Errorf("a busy refusal left the event with a NUL: %q %q %s", ev.Target, ev.Actor, ev.Data)
 	}
 	if ev.PrevHash != "" || ev.RowHash != "" {
 		t.Errorf("a refused write carries hashes %q %q", ev.PrevHash, ev.RowHash)
@@ -239,14 +251,85 @@ func TestPG_AuditNUL_BusyAdmissionThenReplay(t *testing.T) {
 	}
 	release()
 	wg.Wait()
+	return pool
+}
 
-	if err := store.InsertAuditEvent(store.WithAuditReplay(ctx), pool, &ev); err != nil { // the spool's replay of the event the sinks saw
+// A write refused for a busy append slot has already been normalized: the event the sinks and the spool see is in its
+// stored form, with no hashes, and its replay lands once with that form and the list once.
+func TestPG_AuditNUL_BusyAdmissionThenReplay(t *testing.T) {
+	ev := nulEvent()
+	pool := refuseWhileBusy(t, &ev)
+	if strings.Contains(ev.Target, "\x00") || strings.Contains(ev.Actor, "\x00") || strings.Contains(string(ev.Data), `\u0000`) {
+		t.Errorf("a busy refusal left the event with a NUL: %q %q %s", ev.Target, ev.Actor, ev.Data)
+	}
+	if err := store.InsertAuditEvent(store.WithAuditReplay(context.Background()), pool, &ev); err != nil { // the spool's replay of the event the sinks saw
 		t.Fatalf("replay: %v", err)
 	}
 	if n := auditRowsWithID(t, pool, ev.ID); n != 1 {
 		t.Fatalf("%d rows after the replay, want 1", n)
 	}
 	wantNULStored(t, "replay after a busy refusal", readStoredAudit(t, pool, ev.ID))
+}
+
+// The target cap runs before the slot wait too: a refused write of a target at the cap that ends in a NUL already
+// holds the capped target, and its replay stores exactly that.
+func TestPG_AuditNUL_BusyAdmissionCapsTheTarget(t *testing.T) {
+	ev := nulEvent()
+	ev.Target = nulEdgeTarget()
+	pool := refuseWhileBusy(t, &ev)
+	wantCappedEdgeTarget(t, "busy refusal", ev.Target)
+	if err := store.InsertAuditEvent(store.WithAuditReplay(context.Background()), pool, &ev); err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+	wantCappedEdgeTarget(t, "replay after a busy refusal", readStoredAudit(t, pool, ev.ID).target)
+}
+
+// A target at the cap that ends in a NUL is capped after the replacement, on every path that stores it: single,
+// batch, Recorder and a caller's transaction. The stored target is what the event holds afterwards.
+func TestPG_AuditNUL_TargetCapRunsAfterReplacement(t *testing.T) {
+	ctx := context.Background()
+	pool := runsPGPoolIsolated(t)
+	mk := func() types.AuditEvent {
+		ev := nulEvent()
+		ev.Target = nulEdgeTarget()
+		return ev
+	}
+
+	single := mk()
+	if err := store.InsertAuditEvent(ctx, pool, &single); err != nil {
+		t.Fatal(err)
+	}
+	wantCappedEdgeTarget(t, "single (event)", single.Target)
+	wantCappedEdgeTarget(t, "single (stored)", readStoredAudit(t, pool, single.ID).target)
+
+	b1, b2 := mk(), mk()
+	if _, err := store.InsertAuditEvents(ctx, pool, []*types.AuditEvent{&b1, &b2}); err != nil {
+		t.Fatal(err)
+	}
+	wantCappedEdgeTarget(t, "batch (event)", b1.Target)
+	wantCappedEdgeTarget(t, "batch (stored)", readStoredAudit(t, pool, b2.ID).target)
+
+	rec := []types.AuditEvent{mk()}
+	if err := (store.Recorder{Pool: pool}).RecordBatch(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	wantCappedEdgeTarget(t, "RecordBatch (caller's event)", rec[0].Target)
+	wantCappedEdgeTarget(t, "RecordBatch (stored)", readStoredAudit(t, pool, rec[0].ID).target)
+
+	inTx := mk()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.InsertAuditEventTx(ctx, tx, &inTx); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	wantCappedEdgeTarget(t, "InsertAuditEventTx (stored)", readStoredAudit(t, pool, inTx.ID).target)
+	verifyChainOK(t, pool)
 }
 
 // Data that is not one valid JSON value is not rewritten: the insert's own error stands, nothing is stored, and the

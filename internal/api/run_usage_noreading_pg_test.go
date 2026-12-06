@@ -7,11 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -48,15 +50,22 @@ func wantNoReadingMark(t *testing.T, what string, u *types.RunUsage) {
 	}
 }
 
-// A run that ends when the substrate's read finds nothing (the metrics API has not scraped it yet, so its answer
-// has no entry for the run), fails, or returns a reading with no usable part reads memory_unmeasured and final with
+// localUsageRun turns the fixture run into the server's own on the docker substrate (the fixture's is a runner's), as
+// the sweep's mark requires, and tells the config which substrate that is.
+func localUsageRun(t *testing.T, pool *pgxpool.Pool, cfg *Config, id uuid.UUID) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `UPDATE agent_runs SET runner_id = NULL, sandbox_ref = 'local-usage-sandbox', runner_target = 'docker' WHERE id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	cfg.RunnerTarget = "docker"
+}
+
+// A run that ends when the substrate's read answers with nothing (the metrics API has not scraped it yet, so its
+// answer has no entry for the run), or returns a reading with no usable part, reads memory_unmeasured and final with
 // no figure, and counts once as unmeasured and never as a CPU sample.
 func TestRunUsage_EndedWithNoReadingIsMarked(t *testing.T) {
 	for name, sample := range map[string]func(context.Context, []string) (map[string]runner.SandboxUsage, error){
 		"no entry for the run": func(context.Context, []string) (map[string]runner.SandboxUsage, error) { return nil, nil },
-		"read failed": func(context.Context, []string) (map[string]runner.SandboxUsage, error) {
-			return nil, errors.New("metrics down")
-		},
 		"no usable part": func(_ context.Context, refs []string) (map[string]runner.SandboxUsage, error) {
 			return map[string]runner.SandboxUsage{refs[0]: usageReading()}, nil
 		},
@@ -90,6 +99,23 @@ func TestRunUsage_DocumentedAbsentCasesStayAbsent(t *testing.T) {
 			t.Errorf("usage %+v from a substrate that cannot report, want none", u)
 		}
 	})
+	// A read that did not answer is not "could report and found nothing": the run is not marked.
+	for name, readErr := range map[string]error{
+		"read failed":                 errors.New("metrics down"),
+		"runner offline":              fmt.Errorf("%w: runner is gone", runner.ErrRunnerOffline),
+		"unregistered runner":         fmt.Errorf("%w: no registered substrate runner:x for ref", runner.ErrRunnerOffline),
+		"interrupted remote teardown": fmt.Errorf("remote read: %w", context.Canceled),
+		"read timed out":              context.DeadlineExceeded,
+	} {
+		t.Run(name, func(t *testing.T) {
+			u, _, _, _ := endRunNoReading(t, func(context.Context, []string) (map[string]runner.SandboxUsage, error) {
+				return nil, readErr
+			}, nil)
+			if u != nil {
+				t.Errorf("usage %+v after a read that did not answer, want none", u)
+			}
+		})
+	}
 	t.Run("macOS VM run", func(t *testing.T) {
 		u, _, _, _ := endRunNoReading(t, func(context.Context, []string) (map[string]runner.SandboxUsage, error) { return nil, nil },
 			func(t *testing.T, cfg Config, run types.AgentRun) {
@@ -162,7 +188,8 @@ func releasedRun(t *testing.T, cfg Config, run types.AgentRun, state types.RunSt
 
 // Every way a sandbox ends that does not wait on a usage read leaves an ended run the sweep marks: an operator kill (the
 // kill tail), a recovery that only clears the ref (the orphan and forced paths, reconcile), and the idle and age
-// stops. The sweep marks it once and counts it once as unmeasured, never as a CPU sample.
+// stops. The sweep marks it once, where the substrate has answered a read in this process, and counts it once as
+// unmeasured, never as a CPU sample.
 func TestRunUsage_SweepMarksRunsEndedWithoutATeardownRead(t *testing.T) {
 	for name, release := range map[string]func(*testing.T, *Server, types.AgentRun){
 		"operator kill": func(t *testing.T, srv *Server, run types.AgentRun) {
@@ -181,11 +208,15 @@ func TestRunUsage_SweepMarksRunsEndedWithoutATeardownRead(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			pool, cfg, run, _ := usageFixture(t, func(context.Context, []string) (map[string]runner.SandboxUsage, error) { return nil, nil })
 			ownedRun(t, pool, run.ID)
+			localUsageRun(t, pool, &cfg, run.ID)
+			srv := New(cfg)
+			if err := srv.runUsageTick(t.Context()); err != nil { // the live run's read: the substrate answered, with nothing
+				t.Fatal(err)
+			}
 			releasedRun(t, cfg, run, types.RunKilled, release)
 			if u := usageOf(t, cfg, run.ID); u != nil {
 				t.Fatalf("usage %+v before the sweep, want none: nothing read at this end", u)
 			}
-			srv := New(cfg)
 			for range 2 { // a second tick finds nothing more to do
 				if err := srv.runUsageTick(t.Context()); err != nil {
 					t.Fatal(err)
@@ -218,6 +249,7 @@ func (f *failingMarkStore) MarkRunUsageNoReading(ctx context.Context, id uuid.UU
 func TestRunUsage_MarkWriteFailureHealsAtTheSweep(t *testing.T) {
 	pool, cfg, run, _ := usageFixture(t, func(context.Context, []string) (map[string]runner.SandboxUsage, error) { return nil, nil })
 	ownedRun(t, pool, run.ID)
+	localUsageRun(t, pool, &cfg, run.ID)
 	fs := &failingMarkStore{PG: cfg.Store.(store.PG)}
 	fs.fail.Store(1)
 	cfg.Store = fs
@@ -262,13 +294,13 @@ func TestRunUsage_SweepLeavesRunsWhereNoReadingIsPossible(t *testing.T) {
 	cases := map[string]struct {
 		sample  func(context.Context, []string) (map[string]runner.SandboxUsage, error)
 		prepare string
-		live    bool // a live run's tick is what tells the sweep the substrate cannot report
+		live    bool // a live run's tick is what tells the sweep what the substrate said to a read
 	}{
 		"substrate cannot report": {sample: func(context.Context, []string) (map[string]runner.SandboxUsage, error) {
 			return nil, runner.ErrActivityUnavailable
 		}, live: true},
 		"macOS VM run": {sample: func(context.Context, []string) (map[string]runner.SandboxUsage, error) { return nil, nil },
-			prepare: `UPDATE agent_runs SET machine_kind = 'macos_vm' WHERE id = $1`},
+			prepare: `UPDATE agent_runs SET machine_kind = 'macos_vm' WHERE id = $1`, live: true},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -279,6 +311,7 @@ func TestRunUsage_SweepLeavesRunsWhereNoReadingIsPossible(t *testing.T) {
 				}
 			}
 			ownedRun(t, pool, run.ID)
+			localUsageRun(t, pool, &cfg, run.ID)
 			srv := New(cfg)
 			if c.live { // one tick with the run live: the substrate answers that it cannot report
 				if err := srv.runUsageTick(t.Context()); err != nil {
@@ -326,5 +359,115 @@ func TestRunUsage_StrandedGatedStartIsMarkedNotCounted(t *testing.T) {
 	}
 	if aggs, _ := cfg.Store.(store.PG).RunUsageAggregates(t.Context()); len(aggs) != 0 {
 		t.Errorf("aggregates %+v for a run that never reached RUNNING, want none", aggs)
+	}
+}
+
+// A process that has had no answered read does not know its substrate reports, so its sweep marks nothing: the killed
+// run stays absent and is still counted once as unmeasured. A new leader starts there, whatever the last one knew.
+func TestRunUsage_FreshProcessLeavesAKilledRunUnmarked(t *testing.T) {
+	pool, cfg, run, _ := usageFixture(t, func(context.Context, []string) (map[string]runner.SandboxUsage, error) { return nil, nil })
+	ownedRun(t, pool, run.ID)
+	localUsageRun(t, pool, &cfg, run.ID)
+	old := New(cfg)
+	if err := old.runUsageTick(t.Context()); err != nil { // the previous leader had read the substrate
+		t.Fatal(err)
+	}
+	releasedRun(t, cfg, run, types.RunKilled, func(t *testing.T, srv *Server, run types.AgentRun) {
+		if err := srv.clearSandboxRef(t.Context(), run.ID); err != nil {
+			t.Fatal(err)
+		}
+	})
+	fresh := New(cfg)
+	if err := fresh.runUsageTick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if u := usageOf(t, cfg, run.ID); u != nil {
+		t.Errorf("usage %+v from a process that had read nothing, want none", u)
+	}
+	if n := aggCountOf(t, cfg, types.RunUsageMetricUnmeasured); n != 1 {
+		t.Errorf("unmeasured count %d, want 1", n)
+	}
+}
+
+// failingEndedMarkStore refuses the first n sweep marks.
+type failingEndedMarkStore struct {
+	store.PG
+	fail atomic.Int32
+}
+
+func (f *failingEndedMarkStore) MarkEndedRunUsageNoReading(ctx context.Context, id uuid.UUID, readable []string) (bool, error) {
+	if f.fail.Add(-1) >= 0 {
+		return false, errors.New("store blipped")
+	}
+	return f.PG.MarkEndedRunUsageNoReading(ctx, id, readable)
+}
+
+// A failure of the sweep's own mark leaves the run owed: it is not observed, so a later tick still finds it, marks it,
+// and counts it in the aggregate exactly once.
+func TestRunUsage_SweepMarkFailureLeavesTheRunOwed(t *testing.T) {
+	pool, cfg, run, _ := usageFixture(t, func(context.Context, []string) (map[string]runner.SandboxUsage, error) { return nil, nil })
+	ownedRun(t, pool, run.ID)
+	localUsageRun(t, pool, &cfg, run.ID)
+	fs := &failingEndedMarkStore{PG: cfg.Store.(store.PG)}
+	fs.fail.Store(1)
+	cfg.Store = fs
+	srv := New(cfg)
+	if err := srv.runUsageTick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	releasedRun(t, cfg, run, types.RunKilled, func(t *testing.T, srv *Server, run types.AgentRun) {
+		if err := srv.clearSandboxRef(t.Context(), run.ID); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err := srv.runUsageTick(t.Context()); err == nil {
+		t.Fatal("the tick with a failed mark returned no error")
+	}
+	if u := usageOf(t, cfg, run.ID); u != nil {
+		t.Errorf("usage %+v after a failed mark, want none yet", u)
+	}
+	if n := aggCountOf(t, cfg, types.RunUsageMetricUnmeasured); n != 0 {
+		t.Errorf("unmeasured count %d after a failed mark, want 0: the run must stay owed", n)
+	}
+	for range 2 { // the recovering tick, then one that finds nothing more
+		if err := srv.runUsageTick(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantNoReadingMark(t, "after the recovering tick", usageOf(t, cfg, run.ID))
+	if n := aggCountOf(t, cfg, types.RunUsageMetricUnmeasured); n != 1 {
+		t.Errorf("unmeasured count %d, want exactly 1", n)
+	}
+}
+
+// A run killed while STARTING never owed an observation (it never reached RUNNING) and its end released the ref, so
+// nothing records that it held a sandbox: the sweep leaves it without usage and does not count it. Pinned so the
+// documented scope (reached RUNNING, or ended through the teardown read) stays true.
+func TestRunUsage_KilledWhileStartingIsNeitherMarkedNorCountedBySweep(t *testing.T) {
+	pool, cfg, run, _ := usageFixture(t, func(context.Context, []string) (map[string]runner.SandboxUsage, error) { return nil, nil })
+	localUsageRun(t, pool, &cfg, run.ID)
+	if _, err := pool.Exec(t.Context(), `UPDATE agent_runs SET state = 'STARTING' WHERE id = $1`, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	other := New(cfg)
+	if err := other.runUsageTick(t.Context()); err != nil { // the substrate is known to report
+		t.Fatal(err)
+	}
+	if ok, err := cfg.Store.UpdateRunStateIf(t.Context(), run.ID, types.RunStarting, types.RunKilled); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if err := other.clearSandboxRef(t.Context(), run.ID); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := other.runUsageTick(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if u := usageOf(t, cfg, run.ID); u != nil {
+		t.Errorf("usage %+v for a run killed while starting, want none", u)
+	}
+	if aggs, _ := cfg.Store.(store.PG).RunUsageAggregates(t.Context()); len(aggs) != 0 {
+		t.Errorf("aggregates %+v, want none: it never reached RUNNING", aggs)
 	}
 }

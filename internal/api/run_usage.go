@@ -39,7 +39,7 @@ type runUsageStore interface {
 	RunUsageTargets(ctx context.Context, after uuid.UUID, limit int) ([]store.RunUsageTarget, error)
 	ApplyRunUsage(ctx context.Context, id uuid.UUID, ref string, r runner.SandboxUsage, final bool) (bool, error)
 	MarkRunUsageNoReading(ctx context.Context, id uuid.UUID, ref string) (bool, error)
-	MarkEndedRunUsageNoReading(ctx context.Context, id uuid.UUID) (bool, error)
+	MarkEndedRunUsageNoReading(ctx context.Context, id uuid.UUID, readable []string) (bool, error)
 	RunsUsageToObserve(ctx context.Context, settle time.Duration, limit int) ([]uuid.UUID, error)
 	ObserveRunUsage(ctx context.Context, id uuid.UUID) (bool, error)
 	RunUsageAggregates(ctx context.Context) ([]types.RunUsageAggregate, error)
@@ -110,20 +110,44 @@ func (s *Server) sampleRunUsage(ctx context.Context, us runUsageStore, smp runne
 	if len(targets) == 0 {
 		return nil
 	}
-	refs := make([]string, len(targets))
-	for i, t := range targets {
-		refs[i] = t.Ref
-	}
-	callCtx, cancel := context.WithTimeout(ctx, runResourcesExecTimeout)
-	defer cancel()
-	got, err := smp.SampleUsage(callCtx, refs)
-	s.runUsage.unavailable.Store(errors.Is(err, runner.ErrActivityUnavailable))
+	// One call per substrate the targets sit on (a local substrate by runner_target, the runners as one group), so what
+	// one says never decides what another is known to do: a remote that cannot report leaves a local substrate's state
+	// as its own reads set it.
+	groups := map[string][]store.RunUsageTarget{}
 	for _, t := range targets {
-		if r, ok := got[t.Ref]; ok {
-			s.applyRunUsage(ctx, t.ID, t.Ref, r, false)
+		key := t.Target
+		if t.Remote {
+			key = ""
 		}
+		groups[key] = append(groups[key], t)
 	}
-	return withoutUnavailable(err)
+	var errs []error
+	for key, ts := range groups {
+		refs := make([]string, len(ts))
+		for i, t := range ts {
+			refs[i] = t.Ref
+		}
+		callCtx, cancel := context.WithTimeout(ctx, runResourcesExecTimeout)
+		got, err := smp.SampleUsage(callCtx, refs)
+		cancel()
+		if key != "" {
+			// Answered: it returned a reading, or the call ended with no error at all (an empty answer is an answer).
+			// Said it cannot report: not known. Any other failure says nothing and leaves the state as it was.
+			switch {
+			case len(got) > 0 || err == nil:
+				s.runUsage.setReports(key, true)
+			case errors.Is(err, runner.ErrActivityUnavailable):
+				s.runUsage.setReports(key, false)
+			}
+		}
+		for _, t := range ts {
+			if r, ok := got[t.Ref]; ok {
+				s.applyRunUsage(ctx, t.ID, t.Ref, r, false)
+			}
+		}
+		errs = append(errs, withoutUnavailable(err))
+	}
+	return errors.Join(errs...)
 }
 
 // withoutUnavailable is err without the substrates' "cannot report" answers, which are no failure, and with every
@@ -169,7 +193,12 @@ func (s *Server) observeRunUsage(ctx context.Context, us runUsageStore) error {
 			return err
 		}
 		for _, id := range ids {
-			s.markEndedRunNoReading(ctx, us, id)
+			if err := s.markEndedRunNoReading(ctx, us, id); err != nil {
+				// The run stays owed: observing it now would clear what the next tick's mark needs to find it by.
+				slog.WarnContext(ctx, "api: could not record that an ended run has no usage reading", slog.String("run_id", id.String()), slog.Any("err", err))
+				failed = append(failed, err)
+				continue
+			}
 			if _, err := us.ObserveRunUsage(ctx, id); err != nil {
 				// One run that cannot be taken does not hold up the rest; it stays owed and the next tick tries again.
 				slog.WarnContext(ctx, "api: could not take a run's usage observation", slog.String("run_id", id.String()), slog.Any("err", err))
@@ -187,24 +216,29 @@ func (s *Server) observeRunUsage(ctx context.Context, us runUsageStore) error {
 // never reached the teardown mark, or whose mark write failed, still reads memory_unmeasured and final. It is the
 // retry for every way a sandbox ends (an operator or lease kill, the idle and age stops, the containment stop, a
 // strict outage end, a forced or orphan recovery), none of which waits on a usage read. It runs only where a read
-// is possible: usage on, a runner that samples, and a substrate that has not just said it cannot report; the store
-// leaves a macOS VM run, a remote runner's run and any run with a reading alone. A failure is logged and the next
-// tick tries again.
-func (s *Server) markEndedRunNoReading(ctx context.Context, us runUsageStore, id uuid.UUID) {
-	if _, ok := s.usageSampler(); !ok || s.runUsage.unavailable.Load() {
-		return
+// is known: usage on, a runner that samples, and the run's local substrate answered a read in this process (reports).
+// With none known, nothing is marked and the run is still observed, as unmeasured. The store leaves a macOS VM run, a
+// remote runner's run and any run with a reading alone. The error is the store's: the caller leaves the run owed.
+func (s *Server) markEndedRunNoReading(ctx context.Context, us runUsageStore, id uuid.UUID) error {
+	if _, ok := s.usageSampler(); !ok {
+		return nil
 	}
-	if _, err := us.MarkEndedRunUsageNoReading(ctx, id); err != nil {
-		slog.WarnContext(ctx, "api: could not record that an ended run has no usage reading", slog.String("run_id", id.String()), slog.Any("err", err))
+	readable := s.runUsage.readable()
+	if len(readable) == 0 {
+		return nil
 	}
+	_, err := us.MarkEndedRunUsageNoReading(ctx, id, readable)
+	return err
 }
 
 // teardownUsageSample reads ref's usage for finalizeRunEffects, before it asks whether it still holds the run's lock
 // and its end hold, so a slow read can only make those checks say no. The read is bounded by the lesser of
 // runUsageTeardownRead and a third of the time left in ctx; nil is no reading (an error or a timeout, logged).
-// readable is false where no reading is possible: usage off, a runner that cannot sample, a substrate that says it
-// cannot report. A run that ends there with no reading stays without `usage`, as the docs say. Where it is true and
-// the reading is nil, the run ended with no reading at all (markRunUsageNoReading).
+// readable is true only for an answered read: the substrate returned the reading, or answered with none and no error.
+// Anything else is unknown and readable is false: usage off, a runner that cannot sample, a substrate that says it
+// cannot report, a runner that is offline or not registered, a transport or RPC error, a read that was interrupted or
+// timed out, and no time left to read in. A run that ends there with no reading stays without `usage`, as the docs
+// say. Where it is true and the reading is nil, the run ended with no reading at all (markRunUsageNoReading).
 func (s *Server) teardownUsageSample(ctx context.Context, ref string) (reading *runner.SandboxUsage, readable bool) {
 	smp, ok := s.usageSampler()
 	if !ok {
@@ -215,20 +249,23 @@ func (s *Server) teardownUsageSample(ctx context.Context, ref string) (reading *
 		bound = min(bound, time.Until(dl)/3)
 	}
 	if bound <= 0 {
-		return nil, true
+		return nil, false
 	}
 	rctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 	got, err := smp.SampleUsage(rctx, []string{ref})
 	unavailable := errors.Is(err, runner.ErrActivityUnavailable)
-	s.runUsage.unavailable.Store(unavailable)
 	if err != nil && !unavailable {
 		slog.WarnContext(ctx, "api: the usage read at a run's end failed; its last tick's reading stands", slog.Any("err", err))
+	}
+	answered := err == nil || len(got) > 0
+	if answered && !onRunner(ref) && s.cfg.RunnerTarget != "" {
+		s.runUsage.setReports(s.cfg.RunnerTarget, true)
 	}
 	if r, ok := got[ref]; ok {
 		return &r, true
 	}
-	return nil, !unavailable
+	return nil, err == nil
 }
 
 // settleRunUsage writes the reading taken at a run's end. It is a measurement, not a stop, so a hold that ran out

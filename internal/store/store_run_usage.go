@@ -45,20 +45,23 @@ func (c runUsageCols) runUsage() *types.RunUsage {
 		Final: c.final, Partial: c.overflow > 0, MemoryUnmeasured: *c.peak == 0}
 }
 
-// RunUsageTarget is a live run's id and the sandbox_ref its usage is read by.
+// RunUsageTarget is a live run's id and the sandbox_ref its usage is read by, with the substrate that holds it:
+// Target is the server's own (runner_target: docker or k8s) and Remote is true for a run on a registered runner.
 type RunUsageTarget struct {
-	ID  uuid.UUID
-	Ref string
+	ID     uuid.UUID
+	Ref    string
+	Target string
+	Remote bool
 }
 
 // RunUsageTargets returns up to limit runs in STARTING or RUNNING that hold a sandbox_ref (a paused run is RUNNING,
 // so it is included), with ids after the given one, in id order: the sampler pages through them.
 func (s PG) RunUsageTargets(ctx context.Context, after uuid.UUID, limit int) ([]RunUsageTarget, error) {
-	return collect(ctx, s.Pool, "list", "runs to sample usage for", `SELECT id, sandbox_ref FROM agent_runs
+	return collect(ctx, s.Pool, "list", "runs to sample usage for", `SELECT id, sandbox_ref, runner_target, runner_id IS NOT NULL FROM agent_runs
 		WHERE state IN ('STARTING', 'RUNNING') AND sandbox_ref <> '' AND id > $1 ORDER BY id LIMIT $2`, []any{after, limit},
 		func(r pgx.Row) (RunUsageTarget, error) {
 			var t RunUsageTarget
-			err := r.Scan(&t.ID, &t.Ref)
+			err := r.Scan(&t.ID, &t.Ref, &t.Target, &t.Remote)
 			return t, err
 		})
 }
@@ -162,12 +165,17 @@ func (s PG) MarkRunUsageNoReading(ctx context.Context, id uuid.UUID, ref string)
 
 // MarkEndedRunUsageNoReading is MarkRunUsageNoReading for a terminal run found by the sweep, which has no sandbox ref
 // to name: the run's end already released it. It sets usage_final on a run that holds no reading and is not final, and
-// is not a macOS VM run, and is the server's own (a remote runner's run may belong to an older or offline runner, so
-// only its teardown, which asked, marks it). It reports whether it wrote. The caller decides that a read is possible.
-func (s PG) MarkEndedRunUsageNoReading(ctx context.Context, id uuid.UUID) (bool, error) {
-	tag, err := s.Pool.Exec(ctx, `UPDATE agent_runs SET usage_final = true
+// is not a macOS VM run, and is the server's own on one of the substrates in readable (runner_target; a remote
+// runner's run may belong to an older or offline runner, so only its teardown, which asked, marks it). It reports
+// whether it wrote. The caller says which substrates are known to report; with none, nothing is written.
+func (s PG) MarkEndedRunUsageNoReading(ctx context.Context, id uuid.UUID, readable []string) (bool, error) {
+	if len(readable) == 0 {
+		return false, nil
+	}
+	tag, err := s.execRunWrite(ctx, `UPDATE agent_runs SET usage_final = true
 		WHERE id = $1 AND state = ANY($2) AND usage_source IS NULL AND NOT usage_final
-		  AND machine_kind <> $3 AND runner_id IS NULL`, id, terminalStateNames(), string(types.MachineMacOSVM))
+		  AND machine_kind <> $3 AND runner_id IS NULL AND runner_target = ANY($4)`,
+		id, terminalStateNames(), string(types.MachineMacOSVM), readable)
 	if err != nil {
 		return false, fmt.Errorf("store: mark an ended run's usage with no reading: %w", err)
 	}

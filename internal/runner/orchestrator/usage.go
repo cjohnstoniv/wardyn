@@ -34,9 +34,14 @@ func (o *Orchestrator) SampleUsage(ctx context.Context, refs []string) (map[stri
 	var groups []*group
 	byName := map[string]*group{}
 	noSampler := false
+	var errs []error
 	for _, ref := range refs {
 		s, err := o.subForRef(ctx, ref)
 		if err != nil {
+			// A ref no substrate answers for (a runner that is not registered or is offline, an untracked ref, a failed
+			// lookup) was not asked: it is not an empty answer. Said as "cannot report", so the tick, which skips that,
+			// does not fail on it and a teardown does not read it as "could report and found nothing".
+			errs = append(errs, fmt.Errorf("%w: no substrate answered for %q: %w", runner.ErrActivityUnavailable, ref, err))
 			continue
 		}
 		if _, ok := s.(runner.UsageSampler); !ok {
@@ -52,10 +57,9 @@ func (o *Orchestrator) SampleUsage(ctx context.Context, refs []string) (map[stri
 		g.refs = append(g.refs, ref)
 	}
 	var (
-		mu   sync.Mutex
-		wg   sync.WaitGroup
-		out  = map[string]runner.SandboxUsage{}
-		errs []error
+		mu  sync.Mutex
+		wg  sync.WaitGroup
+		out = map[string]runner.SandboxUsage{}
 	)
 	for _, g := range groups {
 		wg.Add(1)
@@ -81,6 +85,10 @@ func (o *Orchestrator) SampleUsage(ctx context.Context, refs []string) (map[stri
 		}()
 	}
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		// An interrupted or timed-out call is not an answer, whatever a sampler returned when it was cut off.
+		errs = append(errs, err)
+	}
 	if len(groups) == 0 && noSampler {
 		// Every ref sits on a substrate that cannot sample: say so, so a caller never reads it as "could report and
 		// found nothing". A call that reached some sampler says nothing about the others' refs.

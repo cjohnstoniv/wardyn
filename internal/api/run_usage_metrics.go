@@ -9,7 +9,6 @@ import (
 	"io"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -25,10 +24,35 @@ type runUsageState struct {
 	at   time.Time
 	data []types.RunUsageAggregate
 	tick tickHistogram
-	// unavailable is what the substrate last said to a usage read: true after one answered ErrActivityUnavailable,
-	// false after one that did not. The sweep that marks ended runs with no reading (markEndedRunsNoReading) waits
-	// while it is true, so a cluster that cannot report is not marked run by run.
-	unavailable atomic.Bool
+	// reports is, per local substrate (agent_runs.runner_target), whether it has answered a usage read with a real
+	// answer: a reading, or a supported answer with none. It starts empty in every process, a new leader's included,
+	// so "unknown" is the default; the sweep that marks ended runs with no reading (markEndedRunNoReading) marks only
+	// a run on a substrate set here. A remote runner's state is never kept: its runs are marked at their own teardown.
+	rmu     sync.Mutex
+	reports map[string]bool
+}
+
+// setReports records whether the local substrate target answered a usage read.
+func (u *runUsageState) setReports(target string, ok bool) {
+	u.rmu.Lock()
+	defer u.rmu.Unlock()
+	if u.reports == nil {
+		u.reports = map[string]bool{}
+	}
+	u.reports[target] = ok
+}
+
+// readable lists the local substrates known to report.
+func (u *runUsageState) readable() []string {
+	u.rmu.Lock()
+	defer u.rmu.Unlock()
+	var out []string
+	for t, ok := range u.reports {
+		if ok {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // tickHistogram is wardyn_run_usage_tick_seconds: how long the leader's usage ticks take, which bounds the real gap

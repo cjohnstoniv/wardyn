@@ -879,7 +879,8 @@ func TestMarkRunUsageNoReading_ObservedBeforeTeardownCountsOnce(t *testing.T) {
 }
 
 // MarkEndedRunUsageNoReading marks a terminal run of the server's own that holds no reading, once, and leaves alone a
-// run still going, a run that holds a reading or is final, a macOS VM run and a remote runner's run.
+// run still going, a run on a substrate the caller does not know to report (none known, or another), a run that holds a
+// reading or is final, a macOS VM run and a remote runner's run.
 func TestMarkEndedRunUsageNoReading_Eligibility(t *testing.T) {
 	ctx := context.Background()
 	pool := runsPGPoolIsolated(t)
@@ -891,17 +892,23 @@ func TestMarkEndedRunUsageNoReading_Eligibility(t *testing.T) {
 		}
 	}
 
+	docker := []string{"docker"} // the substrates the caller knows report
 	live := owedUsageRun(t, pg)
-	if ok, err := pg.MarkEndedRunUsageNoReading(ctx, live.ID); err != nil || ok {
+	if ok, err := pg.MarkEndedRunUsageNoReading(ctx, live.ID, docker); err != nil || ok {
 		t.Errorf("a run still going = %v, %v; want nothing written", ok, err)
 	}
 
 	ended := owedUsageRun(t, pg)
 	end(ended)
-	if ok, err := pg.MarkEndedRunUsageNoReading(ctx, ended.ID); err != nil || !ok {
+	for name, readable := range map[string][]string{"no substrate known": nil, "another substrate known": {"k8s"}} {
+		if ok, err := pg.MarkEndedRunUsageNoReading(ctx, ended.ID, readable); err != nil || ok {
+			t.Errorf("%s = %v, %v; want nothing written", name, ok, err)
+		}
+	}
+	if ok, err := pg.MarkEndedRunUsageNoReading(ctx, ended.ID, docker); err != nil || !ok {
 		t.Fatalf("an ended run with no reading = %v, %v; want written", ok, err)
 	}
-	if ok, err := pg.MarkEndedRunUsageNoReading(ctx, ended.ID); err != nil || ok {
+	if ok, err := pg.MarkEndedRunUsageNoReading(ctx, ended.ID, docker); err != nil || ok {
 		t.Errorf("a second mark = %v, %v; want nothing written", ok, err)
 	}
 	if u := readUsage(t, pool, ended.ID); !u.final || u.cpu != nil || u.peak != nil || u.source != nil || u.sampledAt != nil {
@@ -913,13 +920,13 @@ func TestMarkEndedRunUsageNoReading_Eligibility(t *testing.T) {
 		t.Fatal(ok, err)
 	}
 	end(read)
-	if ok, err := pg.MarkEndedRunUsageNoReading(ctx, read.ID); err != nil || ok {
+	if ok, err := pg.MarkEndedRunUsageNoReading(ctx, read.ID, docker); err != nil || ok {
 		t.Errorf("an ended run with a reading = %v, %v; want nothing written", ok, err)
 	}
 
 	mac := usageRun(t, pg, types.RunRunning, types.MachineMacOSVM)
 	end(mac)
-	if ok, err := pg.MarkEndedRunUsageNoReading(ctx, mac.ID); err != nil || ok {
+	if ok, err := pg.MarkEndedRunUsageNoReading(ctx, mac.ID, docker); err != nil || ok {
 		t.Errorf("a macOS VM run = %v, %v; want nothing written", ok, err)
 	}
 
@@ -932,7 +939,7 @@ func TestMarkEndedRunUsageNoReading_Eligibility(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET runner_id = $2 WHERE id = $1`, remote.ID, rn.ID); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := pg.MarkEndedRunUsageNoReading(ctx, remote.ID); err != nil || ok {
+	if ok, err := pg.MarkEndedRunUsageNoReading(ctx, remote.ID, docker); err != nil || ok {
 		t.Errorf("a remote runner's run = %v, %v; want nothing written", ok, err)
 	}
 }

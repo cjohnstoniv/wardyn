@@ -35,7 +35,11 @@ func (s *Substrate) SampleUsage(ctx context.Context, refs []string) (map[string]
 		}
 	}
 	if len(own) == 0 {
-		return nil, nil
+		if len(refs) == 0 {
+			return nil, nil
+		}
+		// Asked about refs none of which is this runner's: not an empty answer, and no one asked the runner.
+		return nil, fmt.Errorf("%w: no ref asked of runner %s is its own", runner.ErrActivityUnavailable, s.id)
 	}
 	if !s.t.Online() {
 		return nil, fmt.Errorf("%w: runner %s is offline", runner.ErrActivityUnavailable, s.id)
