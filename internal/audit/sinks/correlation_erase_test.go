@@ -187,9 +187,9 @@ func TestEnrichRuns_NoIDForARunTheCoverageGateDoesNotVouchFor(t *testing.T) {
 	f.EnrichRuns(rows.lookup, nil, func(uuid.UUID) bool { return covered.Load() })
 
 	emitFor(t, f, run) // cold, not covered
-	// The row is read to tell a traceparent, which an uncovered run still sends, from other text, which it does not.
-	if _, ok := sink.correlation(t); ok {
-		t.Fatalf("an uncovered run: id sent %v after %d reads, want none sent", ok, rows.reads.Load())
+	// run.create is read to tell a traceparent, which an uncovered run still sends, from other text, which it does not.
+	if _, ok := sink.correlation(t); ok || rows.reads.Load() != 1 {
+		t.Fatalf("an uncovered run: id sent %v after %d reads, want none sent after exactly 1 read", ok, rows.reads.Load())
 	}
 	covered.Store(true)
 	emitFor(t, f, run) // warms the cache
@@ -373,5 +373,22 @@ func TestEnrichRuns_AnEvictionAndAReloadAroundTheMaskingExportNothing(t *testing
 	defer sink.mu.Unlock()
 	if strings.Contains(string(sink.ev.Data), secret) || strings.Contains(string(sink.ev.Data), CorrelationKey) {
 		t.Errorf("the sink got %s", sink.ev.Data)
+	}
+}
+
+// An uncovered run's row that is not one of the three written before masking completes needs no id, so it costs no
+// read on a cold cache.
+func TestEnrichRuns_UncoveredUnlistedActionCostsNoRead(t *testing.T) {
+	run := uuid.New()
+	rows := &erasableRows{ids: map[uuid.UUID]string{run: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"}}
+	sink := &lastEventSink{}
+	f := NewFanout(sink)
+	f.EnrichRuns(rows.lookup, nil, func(uuid.UUID) bool { return false })
+	ev := types.AuditEvent{ID: uuid.New(), RunID: &run, Action: "egress.deny", Outcome: "denied", Data: json.RawMessage(`{"k":1}`)}
+	if err := f.Emit(context.Background(), ev); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := sink.correlation(t); ok || rows.reads.Load() != 0 {
+		t.Errorf("an unlisted action of an uncovered run: id sent %v after %d reads, want none and no read", ok, rows.reads.Load())
 	}
 }

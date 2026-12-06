@@ -137,8 +137,9 @@ processors:
     from the stored `mask_scope: globals_only` label. A row held for re-sealing can be exported after the run is
     covered, and then gets an ordinary, masked id.
   - `run.create` is also written for some failures after the sandbox was created.
-  - Any other correlation id is caller-chosen text (up to 128 characters of letters, digits and `. _ : / -`), so it
-    stays off those rows ([`correlation_id`](../sdk.md#scheduled-runs)).
+  - Any other correlation id is caller-chosen text (up to 128 characters of letters, digits and `. _ : / -`).
+    It stays off while the exporting replica lacks the run's complete masking, and goes out masked once it holds it
+    ([`correlation_id`](../sdk.md#scheduled-runs)).
 - Every traced run's sandbox gets `TRACEPARENT`, naming the run span, and `OTEL_RESOURCE_ATTRIBUTES` with
   `wardyn.run_id`. Most SDKs do not read `TRACEPARENT` on their own: extract it once at start with the SDK's
   propagator (the OpenTelemetry "Environment Variables as Context Propagation Carriers" specification) and start
