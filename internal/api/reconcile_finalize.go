@@ -116,11 +116,12 @@ func (s *Server) reconcileFinalizeWith(ctx context.Context, runID uuid.UUID, to 
 		return // the run moved on since the sweep read it: its dispatcher recorded a sandbox or an exec
 	}
 	// The exit is stored with the move, and only when it is the agent's (agentExitOf). A run whose kernel policy was
-	// lost did not exit "99" by itself, so the status's hint worded from that code is not copied to it.
+	// lost did not exit "99" by itself, and one whose policy record cannot be read, or is absent, may not have either,
+	// so the status's hint worded from that code is copied to neither, as the completion watcher stamps none.
 	var stored *int
 	if exit != nil {
 		var lost bool
-		if stored, lost = s.agentExitOf(ctx, runID, *exit); lost {
+		if stored, lost = s.agentExitOf(ctx, runID, *exit); lost || (stored == nil && *exit == kernelEnforceLostExit) {
 			hint = ""
 		}
 	}
