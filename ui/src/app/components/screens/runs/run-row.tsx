@@ -58,7 +58,8 @@ function metaLine(run: AgentRun, adminView: boolean, own: boolean, names: Readon
   // own end time is lost_at (runs-model.ts's endedAtMs makes the same
   // choice, for the same reason) — so without this it still reads "started
   // …" like a live run, even though rowPresentation already renders it grey.
-  const endedIso = run.ended_at ?? (run.lost_reason === "ended" ? run.lost_at : undefined);
+  // After the grace the cleanup sets ended_at too, but the run ended at lost_at, so that wins.
+  const endedIso = (run.lost_reason === "ended" ? run.lost_at : undefined) ?? run.ended_at;
   const scheduled = scheduledMeta(run);
   if (signInTimedOut(run)) {
     // The sentence replaces the times: the run never started, so "ended … · ran …" would say otherwise.

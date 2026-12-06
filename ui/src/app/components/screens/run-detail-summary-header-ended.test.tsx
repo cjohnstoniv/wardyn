@@ -76,6 +76,23 @@ describe("SummaryHeader: elapsed time of a kept run", () => {
     expect(screen.getByLabelText("Total run time 9m 0s")).toHaveTextContent(`Ran 9m 0s · ended ${shortTime(at(9 * 60_000))}`);
   });
 
+  it("reads the same total before and after the cleanup that sets ended_at", () => {
+    const kept = { ...runningInteractive, created_at: at(0), lost_at: at(9 * 60_000), lost_reason: "ended", updated_at: at(2 * 86_400_000) };
+    const { unmount } = renderHeader(
+      <OperatorProvider operator={false} principal="me">
+        <SummaryHeader run={{ ...kept, state: "RUNNING" } as RunDetail} terminal={false} onKill={() => {}} />
+      </OperatorProvider>,
+    );
+    expect(screen.getByLabelText("Total run time 9m 0s")).toHaveTextContent(`Ran 9m 0s · ended ${shortTime(at(9 * 60_000))}`);
+    unmount();
+    renderHeader(
+      <OperatorProvider operator={false} principal="me">
+        <SummaryHeader run={{ ...kept, state: "STOPPED", ended_at: at(2 * 86_400_000) } as RunDetail} terminal={true} onKill={() => {}} />
+      </OperatorProvider>,
+    );
+    expect(screen.getByLabelText("Total run time 9m 0s")).toHaveTextContent(`Ran 9m 0s · ended ${shortTime(at(9 * 60_000))}`);
+  });
+
   it("keeps counting for a running run that lost its sandbox for another reason", () => {
     const run = { ...runningInteractive, state: "RUNNING", created_at: at(0), lost_at: at(9 * 60_000), lost_reason: "outage" } as RunDetail;
     renderHeader(

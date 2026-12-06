@@ -188,10 +188,11 @@ export function SummaryHeader({
   const supportHelper = useSupportHelper();
   const resolved = useOperatorResolved();
   const canAttach = supportHelper || mayEnterRunOrUnknown(run, principal, operator, resolved);
-  // A kept run (its lease ended; state stays RUNNING, no ended_at) ran until lost_at, so its clock stops there
-  // and does not keep growing while the files are kept.
-  const keptEnd = !run.ended_at && run.lost_reason === "ended" ? run.lost_at : undefined;
-  const endedAt = run.ended_at ?? keptEnd ?? run.updated_at;
+  // A run whose lease ended (a kept run stays RUNNING with no ended_at) ran until lost_at, so its clock stops there:
+  // it does not keep growing while the files are kept, and it does not jump to the cleanup time (ended_at) when the
+  // grace ends. Any other terminal run keeps its own ended_at.
+  const keptEnd = run.lost_reason === "ended" ? run.lost_at : undefined;
+  const endedAt = keptEnd ?? run.ended_at ?? run.updated_at;
   const elapsed = useElapsed(run.created_at, endedAt, terminal || !!keptEnd);
   const sentence = statusSentence(run, terminal, pendingApprovalCount, viewerBlocked);
   // The list's chip, so a row and its page say the same thing: a live service's health in place of "Running".
