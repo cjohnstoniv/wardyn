@@ -84,6 +84,30 @@ describe("DesktopReviewRow", () => {
     expect(onRefused).toHaveBeenCalled();
   });
 
+  it("a file changed since its review replaces Download approved with Request another review, focused, which asks again", async () => {
+    const sentence = "the file changed after it was reviewed: its bytes are not the ones approved. Nothing was sent; ask for another review.";
+    downloadMock.mockRejectedValue(new HttpError(409, sentence, "file_changed_since_review"));
+    reviewMock.mockResolvedValue(row({ id: "ap_2" }));
+    const { onAsked } = renderRow(row({ state: "APPROVED", decided_by: "sam@acme.example", decided_at: aheadByHours(-1) }));
+    await userEvent.click(screen.getByRole("button", { name: C.downloadApproved }));
+    expect(await screen.findByText(`${C.downloadFailed}: ${sentence}`)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: C.downloadApproved })).toBeNull();
+    const again = screen.getByRole("button", { name: C.requestAnother });
+    expect(document.activeElement).toBe(again);
+    await userEvent.click(again);
+    expect(reviewMock).toHaveBeenCalledWith("r1", file.name);
+    expect(onAsked).toHaveBeenCalledTimes(1);
+  });
+
+  it("any other refusal of Download approved keeps the Download approved button", async () => {
+    downloadMock.mockRejectedValue(new HttpError(409, "spent", "desktop_review_spent"));
+    renderRow(row({ state: "APPROVED", decided_by: "sam@acme.example", decided_at: aheadByHours(-1) }));
+    await userEvent.click(screen.getByRole("button", { name: C.downloadApproved }));
+    expect(await screen.findByText(`${C.downloadFailed}: spent`)).toBeTruthy();
+    expect(screen.getByRole("button", { name: C.downloadApproved })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: C.requestAnother })).toBeNull();
+  });
+
   it("Download approved asks for the file once while a download is in flight, and offers it again after a failure", async () => {
     let fail: (e: Error) => void = () => {};
     downloadMock.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));

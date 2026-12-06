@@ -46,6 +46,14 @@ export function DesktopReviewRow({ runId, file, latest, onAsked, onRefused }: De
   const [fetching, setFetching] = React.useState(false);
   const fetchingRef = React.useRef(false);
   // The release this browser just made: the request reads "released" only after the next read of the requests.
+  // The approval whose file the server found changed since its review: it cannot release the file, so the row offers a
+  // new review in place of Download approved. Kept by the approval's id, so a newer request clears it.
+  const [changedFor, setChangedFor] = React.useState<string | null>(null);
+  const requestAgainRef = React.useRef<HTMLButtonElement>(null);
+  // Download approved leaves with the refusal; focus moves to its replacement rather than falling to the page.
+  React.useEffect(() => {
+    if (changedFor !== null) requestAgainRef.current?.focus();
+  }, [changedFor]);
   const [released, setReleased] = React.useState<{ id: string; at: string; sha: string } | null>(null);
 
   const state = latest?.state;
@@ -83,6 +91,7 @@ export function DesktopReviewRow({ runId, file, latest, onAsked, onRefused }: De
       setReleased({ id: request.id, at: clockOf(), sha: sha256 });
       onRefused();
     } catch (e) {
+      if (e instanceof Error && "reason" in e && e.reason === "file_changed_since_review") setChangedFor(request.id);
       setFailed(message(e));
     } finally {
       fetchingRef.current = false;
@@ -113,11 +122,16 @@ export function DesktopReviewRow({ runId, file, latest, onAsked, onRefused }: De
     );
   } else if (latest && state === "APPROVED" && !spent) {
     chip = <Chip tone="success" dot>{C.stateApproved}</Chip>;
-    action = (
-      <Button size="sm" disabled={fetching} onClick={() => void fetchApproved(latest)}>
-        {C.downloadApproved}
-      </Button>
-    );
+    action =
+      changedFor === latest.id ? (
+        <Button ref={requestAgainRef} size="sm" variant="outline" disabled={asking} onClick={() => void ask()}>
+          {asking ? C.asking : C.requestAnother}
+        </Button>
+      ) : (
+        <Button size="sm" disabled={fetching} onClick={() => void fetchApproved(latest)}>
+          {C.downloadApproved}
+        </Button>
+      );
     line = <p className="text-meta text-muted-foreground">{C.approvedLine(latest.decided_by ?? "", clockOf(latest.decided_at))}</p>;
   } else if (latest && spent) {
     // Only a release this browser received says Downloaded; the approval is spent before the file is sent.
