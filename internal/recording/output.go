@@ -34,7 +34,7 @@ func CopyOutput(ctx context.Context, dst io.Writer, src io.Reader) error {
 	}
 	var header CastHeader
 	if err := json.Unmarshal(lines.Bytes(), &header); err != nil || header.Version != 2 || header.Width <= 0 || header.Height <= 0 {
-		return fmt.Errorf("%w: header", ErrInvalidCast)
+		return readFailure(lines, fmt.Errorf("%w: header", ErrInvalidCast))
 	}
 	for {
 		if err := ctx.Err(); err != nil {
@@ -51,7 +51,7 @@ func CopyOutput(ctx context.Context, dst io.Writer, src io.Reader) error {
 		}
 		data, output, err := outputEvent(lines.Bytes())
 		if err != nil {
-			return err
+			return readFailure(lines, err)
 		}
 		if output {
 			n, err := io.WriteString(dst, data)
@@ -63,6 +63,16 @@ func CopyOutput(ctx context.Context, dst io.Writer, src io.Reader) error {
 			}
 		}
 	}
+}
+
+// readFailure is invalid, the answer for a line that does not decode, unless the read stopped with an error inside that
+// line: the scanner hands over the last bytes it has, cut short, with the read's error pending. That error is the
+// answer then, as a later read may not repeat it; only bytes the source gave whole are judged invalid.
+func readFailure(lines *bufio.Scanner, invalid error) error {
+	if err := lines.Err(); err != nil {
+		return err
+	}
+	return invalid
 }
 
 func outputEvent(line []byte) (string, bool, error) {

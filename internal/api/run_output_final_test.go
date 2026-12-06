@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/google/uuid"
@@ -1074,7 +1075,7 @@ func TestRecordingOutput_APlainLogRecordingIsNotDecodedAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for range 3 { // the same plain log, committed again
+	for range 3 { // repeated recovery triggers on one revision
 		upload()
 	}
 	if n := rs.opens.Load(); n != opened {
@@ -1090,6 +1091,51 @@ func TestRecordingOutput_APlainLogRecordingIsNotDecodedAgain(t *testing.T) {
 	upload()
 	if r, _ := f.mem.row(f.run.ID); string(r.Output) != cutStdout+"the answer\n" || r.Source != recordingOutputSource {
 		t.Fatalf("row = %q from %s, want the cast that continues the stdout", r.Output, r.Source)
+	}
+}
+
+// A read that fails inside an event leaves the bytes unjudged: the recovery stays pending as unavailable, and its retry
+// at the same revision reads the recording again and fills the row. A verdict made on the cut-short event would have
+// kept the retry from reading at all.
+func TestRecordingOutput_ATransientErrorInsideAnEventIsRetriedAtTheSameRevision(t *testing.T) {
+	const answered = partsHeader + `[0,"o","before the agent\n"]` + "\n" + `[1,"o","the answer\n"]` + "\n"
+	f, rs := newCutStdoutFixture(t, answered)
+	var cut atomic.Bool
+	rs.open = func(ctx context.Context, key string) (io.ReadCloser, error) {
+		if key == recording.CastKey(f.run.ID.String(), "") && cut.CompareAndSwap(false, true) {
+			head := answered[:len(answered)-12] // the second event, cut short by the read's error
+			return io.NopCloser(io.MultiReader(strings.NewReader(head), iotest.ErrReader(errors.New("connection reset by peer")))), nil
+		}
+		return rs.Store.OpenCast(ctx, key)
+	}
+	rev, err := rs.JoinedRevision(t.Context(), f.run.ID.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.srv.FinishRunOutput(t.Context(), f.run.ID)
+	if !cut.Load() {
+		t.Fatal("the run's end did not read the recording")
+	}
+	if r, _ := f.mem.row(f.run.ID); string(r.Output) != cutStdout || r.Source != "stdout" {
+		t.Fatalf("row after the cut read = %q from %s, want the stdout as it was", r.Output, r.Source)
+	}
+	f.mem.mu.Lock()
+	p := f.mem.recording[f.run.ID]
+	pending := p.requested > p.completed
+	p.claimedAt = time.Now().Add(-2 * runOutputPendingStale)
+	f.mem.recording[f.run.ID] = p
+	f.mem.mu.Unlock()
+	if !pending {
+		t.Fatal("a read error inside an event settled the recovery, want it pending")
+	}
+	if again, err := rs.JoinedRevision(t.Context(), f.run.ID.String()); err != nil || again != rev {
+		t.Fatalf("the recording's revision moved (%v), want the retry at the same one", err)
+	}
+	if err := f.srv.SweepRunOutputs(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := f.mem.row(f.run.ID); string(r.Output) != cutStdout+"the answer\n" || r.Source != recordingOutputSource {
+		t.Fatalf("row after the retry = %q from %s, want the recording's", r.Output, r.Source)
 	}
 }
 
