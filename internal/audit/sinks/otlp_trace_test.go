@@ -243,7 +243,7 @@ func TestOTLPTraces_OffByDefault(t *testing.T) {
 func TestOTLPTraces_RetryAndDropAccounting(t *testing.T) {
 	t.Parallel()
 	// One receiver fails every request, logs and traces alike.
-	failTraces := newOTLPReceiver(t, func(int) int { return 500 })
+	failTraces := newOTLPReceiver(t, func(int) int { return 503 })
 	sink, cancel, done := startOTLP(t, sinks.OTLPConfig{
 		Endpoint: failTraces.srv.URL, BatchSize: 2, FlushInterval: "20ms", MaxRetries: 2, RetryBaseDelay: "1ms", Traces: true,
 	})

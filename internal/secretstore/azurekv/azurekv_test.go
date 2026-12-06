@@ -136,7 +136,7 @@ func TestManagedIdentity_DoesNotFollowARedirect(t *testing.T) {
 func TestUnauthorized_RefreshesTheTokenBounded(t *testing.T) {
 	f := newFakeKV(t)
 	s := newFakeStore(t, f)
-	s.c.lastFetched = time.Time{}
+	s.c.lastAttempt = time.Time{}
 	f.mu.Lock()
 	f.tokens = map[string]bool{} // every token revoked
 	f.mu.Unlock()
@@ -152,6 +152,39 @@ func TestUnauthorized_RefreshesTheTokenBounded(t *testing.T) {
 	}
 	if f.exchanges != 2 {
 		t.Fatalf("exchanges = %d; want 2 (boot, one refresh)", f.exchanges)
+	}
+}
+
+// A failed token refresh counts against the once-per-refreshEvery bound too: while the identity provider
+// refuses, repeated 401s cost one exchange, not one per call, and each answers with the token failure
+// (transient, naming the endpoint's code) rather than the vault's bare 401.
+func TestUnauthorized_FailedRefreshIsThrottled(t *testing.T) {
+	f := newFakeKV(t)
+	s := newFakeStore(t, f)
+	ref, err := s.Put(t.Context(), "", "k", "", []byte("v"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.c.lastAttempt = time.Time{} // the first 401 may refresh
+	f.mu.Lock()
+	f.tokens = map[string]bool{} // every token revoked
+	f.tokenForce = []tokenAnswer{{400, "invalid_client", "AADSTS700024: Client assertion is not within its valid time range."}}
+	before := f.exchanges
+	f.mu.Unlock()
+	for i := range 3 {
+		_, err := s.Get(t.Context(), "", "k", ref)
+		if !errors.Is(err, secretstore.ErrUnavailable) || statusOf(err) == http.StatusUnauthorized {
+			t.Fatalf("Get %d after a refused refresh = %v; want the transient token failure", i, err)
+		}
+		if !strings.Contains(err.Error(), "invalid_client") {
+			t.Errorf("Get %d = %v; want the endpoint's error code in the cause", i, err)
+		}
+	}
+	f.mu.Lock()
+	got := f.exchanges - before
+	f.mu.Unlock()
+	if got != 1 {
+		t.Fatalf("token exchanges over three 401s = %d; want 1 (the failed attempt throttles the rest)", got)
 	}
 }
 

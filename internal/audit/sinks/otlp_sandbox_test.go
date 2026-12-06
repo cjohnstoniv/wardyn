@@ -239,6 +239,62 @@ func TestCheckSandboxSpans_ReservedConfiguredServiceName(t *testing.T) {
 	sbxPasses(t, td)
 }
 
+// A look-alike of the configured service name is the same name: padded, with an invisible character, with a
+// non-ASCII dash, in full-width letters. A service.name that is not a string is refused whatever it holds.
+func TestCheckSandboxSpans_ReservedServiceNameIsNormalised(t *testing.T) {
+	run := sbxRun
+	run.ReservedServiceName = "agents-prod"
+	check := func(v *commonpb.AnyValue) error {
+		td := sbxExport(sbxSpan())
+		td.ResourceSpans[0].Resource.Attributes = []*commonpb.KeyValue{{Key: "service.name", Value: v}}
+		body, err := proto.Marshal(td)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = sinks.CheckSandboxSpans(body, run, sbxMask())
+		return err
+	}
+	str := func(s string) *commonpb.AnyValue {
+		return &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: s}}
+	}
+	for name, v := range map[string]string{
+		"leading space":     " agents-prod",
+		"trailing tab":      "agents-prod\t",
+		"no-break space":    "agents-prod\u00a0",
+		"zero-width space":  "agents\u200b-prod",
+		"byte order mark":   "\ufeffagents-prod",
+		"non-ASCII hyphen":  "agents\u2010prod",
+		"non-breaking dash": "agents\u2011prod",
+		"minus sign dash":   "agents\u2212prod",
+		"full-width":        "\uff41gents-prod",
+		"mixed case":        "Agents-PROD",
+	} {
+		if err := check(str(v)); !errors.Is(err, sinks.ErrSandboxSpansInvalid) || !strings.HasSuffix(err.Error(), ": reserved_name") {
+			t.Errorf("%s (%q): err = %v, want reserved_name", name, v, err)
+		}
+	}
+	for name, v := range map[string]*commonpb.AnyValue{
+		"array": {Value: &commonpb.AnyValue_ArrayValue{ArrayValue: &commonpb.ArrayValue{Values: []*commonpb.AnyValue{str("agents-prod")}}}},
+		"list":  {Value: &commonpb.AnyValue_KvlistValue{KvlistValue: &commonpb.KeyValueList{Values: []*commonpb.KeyValue{sbxStr("a", "b")}}}},
+		"int":   {Value: &commonpb.AnyValue_IntValue{IntValue: 7}},
+		"bool":  {Value: &commonpb.AnyValue_BoolValue{BoolValue: true}},
+		"bytes": {Value: &commonpb.AnyValue_BytesValue{BytesValue: []byte("agents-prod")}},
+		"unset": {},
+		"nil":   nil,
+	} {
+		// Bytes are refused earlier, by their own label; the rest by the reserved-name check.
+		if err := check(v); !errors.Is(err, sinks.ErrSandboxSpansInvalid) {
+			t.Errorf("non-string %s: err = %v, want a refusal", name, err)
+		}
+	}
+	// A different name stays a different name, and so does an inner space.
+	for _, v := range []string{"agents prod", "agents-prod-app", "app", "my-wardyn-app"} {
+		if err := check(str(v)); err != nil {
+			t.Errorf("service.name %q: err = %v, want accepted", v, err)
+		}
+	}
+}
+
 func TestCheckSandboxSpans_KeepsTheAppResource(t *testing.T) {
 	run := sbxRun
 	run.ReservedServiceName = "agents-prod"

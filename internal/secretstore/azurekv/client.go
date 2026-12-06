@@ -95,8 +95,9 @@ type client struct {
 	group     tls.CurveID
 	groupSeen bool
 
-	refreshMu   sync.Mutex // serialises token fetches; guards lastFetched
-	lastFetched time.Time
+	refreshMu   sync.Mutex // serialises token fetches; guards lastAttempt and lastErr
+	lastAttempt time.Time  // when the last token fetch began, whether or not it succeeded
+	lastErr     error      // that fetch's failure; nil when it succeeded
 }
 
 // kvError is a non-2xx answer (other than the 404 callers interpret). status
@@ -382,38 +383,45 @@ func (c *client) accessToken(ctx context.Context) (string, error) {
 
 // forceRefresh answers a 401 met with token used: it reports whether a retry
 // can use a different token. A new one is fetched at most once per
-// refreshEvery, since an identity the vault no longer accepts would otherwise
-// cost a token exchange per call.
-func (c *client) forceRefresh(ctx context.Context, used string) bool {
+// refreshEvery, counting attempts that failed, since an identity the vault no
+// longer accepts, or an identity provider that is down, would otherwise cost a
+// token exchange per call. When it reports false, cause is the token failure
+// that left the call without a fresh token (the one just met, or the one that
+// began the window), and nil when a fresh token was fetched and the vault
+// still refused it.
+func (c *client) forceRefresh(ctx context.Context, used string) (retry bool, cause error) {
 	c.refreshMu.Lock()
 	defer c.refreshMu.Unlock()
 	c.mu.Lock()
 	cur := c.token
 	c.mu.Unlock()
 	if cur != used {
-		return true // fetched by another caller since
+		return true, nil // fetched by another caller since
 	}
-	if time.Since(c.lastFetched) < refreshEvery {
-		return false
+	if time.Since(c.lastAttempt) < refreshEvery {
+		return false, c.lastErr
 	}
 	_, err := c.fetch(ctx)
-	return err == nil
+	return err == nil, err
 }
 
-// fetch gets a new token. Callers hold refreshMu.
+// fetch gets a new token. Callers hold refreshMu. The attempt is stamped
+// before the exchange, so a failed one throttles forceRefresh too.
 func (c *client) fetch(ctx context.Context) (string, error) {
 	var (
 		tok string
 		ttl time.Duration
 		err error
 	)
+	c.lastAttempt, c.lastErr = time.Now(), nil
 	if c.auth == AuthManagedIdentity {
 		tok, ttl, err = c.fromIMDS(ctx)
 	} else {
 		tok, ttl, err = c.fromFederatedToken(ctx)
 	}
 	if err != nil {
-		return "", &tokenError{err}
+		c.lastErr = &tokenError{err}
+		return "", c.lastErr
 	}
 	margin := 5 * time.Minute
 	if ttl/2 < margin {
@@ -422,7 +430,6 @@ func (c *client) fetch(ctx context.Context) (string, error) {
 	c.mu.Lock()
 	c.token, c.refreshAt = tok, time.Now().Add(ttl-margin)
 	c.mu.Unlock()
-	c.lastFetched = time.Now()
 	return tok, nil
 }
 
@@ -556,7 +563,8 @@ func (c *client) sendOnce(ctx context.Context, hc *http.Client, build func(conte
 // call makes one Key Vault call on path (relative to the vault, no leading
 // "/", or an absolute nextLink on this vault). The status is returned with a
 // nil error for 2xx and 404, which callers interpret; every other answer is a
-// *kvError. A 401 fetches a new token (bounded) and retries once.
+// *kvError. A 401 fetches a new token (bounded) and retries once; when no new
+// token can be had the answer is that token failure, not the 401.
 func (c *client) call(ctx context.Context, method, path string, in, out any) (int, error) {
 	status, _, err := c.callRetried(ctx, method, path, in, out)
 	return status, err
@@ -578,10 +586,16 @@ func (c *client) callRetried(ctx context.Context, method, path string, in, out a
 	}
 	op := method + " " + u.Path
 	status, raw, used, retried, err := c.authed(ctx, method, u.String(), op, body)
-	if err == nil && status == http.StatusUnauthorized && c.forceRefresh(ctx, used) {
-		var again bool
-		status, raw, _, again, err = c.authed(ctx, method, u.String(), op, body)
-		retried = retried || again
+	if err == nil && status == http.StatusUnauthorized {
+		refreshed, cause := c.forceRefresh(ctx, used)
+		switch {
+		case refreshed:
+			var again bool
+			status, raw, _, again, err = c.authed(ctx, method, u.String(), op, body)
+			retried = retried || again
+		case cause != nil:
+			return 0, retried, cause // the token could not be renewed: transient, and says why
+		}
 	}
 	if err != nil {
 		return 0, retried, err

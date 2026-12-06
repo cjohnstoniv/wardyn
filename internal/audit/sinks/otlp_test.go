@@ -288,7 +288,7 @@ func TestOTLPSink_RetryOnServerError(t *testing.T) {
 
 func TestOTLPSink_DropCounterOnRetryExhaustion(t *testing.T) {
 	t.Parallel()
-	rcv := newOTLPReceiver(t, func(int) int { return http.StatusInternalServerError })
+	rcv := newOTLPReceiver(t, func(int) int { return http.StatusServiceUnavailable })
 	sink, cancel, done := startOTLP(t, sinks.OTLPConfig{
 		Endpoint: rcv.srv.URL, BatchSize: 2, FlushInterval: "1h", MaxRetries: 3, RetryBaseDelay: "1ms",
 	})
