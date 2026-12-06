@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -177,7 +179,7 @@ func withholdUnboundInjections(cfg *proxy.Config) (hosts []string) {
 //
 // That entry is also put back where the stored config lacks it, as a run dispatched before dispatch kept it
 // is: rebuilt from the run's model list and routes (modelGatewayMITMHosts), and only for a gateway the revived
-// policy still allows by an exact entry, so a gateway the ceiling or the seal took out stays out. Only the
+// policy still lets a connection reach on the route's port, so a gateway the ceiling or the seal took out stays out. Only the
 // gateway entry comes back, never a withheld grant's alias entry or its credential.
 func (s *Server) pruneUnpairedInterception(cfg *proxy.Config) {
 	var gateways, gatewayEntries []string
@@ -199,10 +201,16 @@ func (s *Server) pruneUnpairedInterception(cfg *proxy.Config) {
 	if len(gatewayEntries) == 0 {
 		return
 	}
-	allowed := proxy.CompilePolicy(cfg.Policy).AllowedExactHost
+	pol := proxy.CompilePolicy(cfg.Policy)
 	for _, e := range gatewayEntries {
-		host := interceptionEntryHost(e)
-		if !slices.ContainsFunc(cfg.MITMHosts, func(have string) bool { return hostEqual(interceptionEntryHost(have), host) }) && allowed(host) {
+		host, portStr, err := net.SplitHostPort(e)
+		port, perr := strconv.Atoi(portStr)
+		if err != nil || perr != nil {
+			continue
+		}
+		// Judged as the proxy judges a CONNECT to the route's host and port (a wildcard covers it, a deny of that port
+		// keeps it out), not by the exact-name rule a credential binds under: this adds no credential.
+		if !slices.ContainsFunc(cfg.MITMHosts, func(have string) bool { return hostEqual(interceptionEntryHost(have), host) }) && pol.AllowsHostPort(host, port) {
 			cfg.MITMHosts = append(cfg.MITMHosts, e)
 		}
 	}

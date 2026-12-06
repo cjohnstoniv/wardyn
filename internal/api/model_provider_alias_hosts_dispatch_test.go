@@ -253,6 +253,35 @@ func TestRevive_RebuildsAMissingModelLimitedGatewayEntry(t *testing.T) {
 	}
 }
 
+// The rebuild judges the route as the proxy judges a connection to it: a wildcard that covers the host rebuilds it
+// (the grant is withheld, and no credential comes back), a deny of the route's port keeps it out. A bare allow of the host beside an explicit deny of the route's port stays out
+// (the ceiling removed that entry), an exact allow of a non-default port is rebuilt for a route on it, and one authored
+// for another port rebuilds nothing.
+func TestRevive_RebuildJudgesTheRoutesPort(t *testing.T) {
+	models := []string{"claude-sonnet"}
+	for name, tc := range map[string]struct {
+		route  string
+		policy types.RunPolicySpec
+		want   []string
+	}{
+		"bare allow, route port denied": {"https://" + adGW + ":8443", types.RunPolicySpec{AllowedDomains: []string{adGW}, DeniedDomains: []string{adGW + ":8443"}}, nil},
+		"bare allow, other port denied": {"https://" + adGW + ":8443", types.RunPolicySpec{AllowedDomains: []string{adGW}, DeniedDomains: []string{adGW + ":443"}}, []string{adGW + ":8443"}},
+		"exact allow of the route port": {"https://" + adGW + ":8443", types.RunPolicySpec{AllowedDomains: []string{adGW + ":8443"}}, []string{adGW + ":8443"}},
+		"exact allow of another port":   {"https://" + adGW, types.RunPolicySpec{AllowedDomains: []string{adGW + ":8443"}}, nil},
+		"covered by a wildcard":         {"https://" + adGW, types.RunPolicySpec{AllowedDomains: []string{"*.corp.example"}}, []string{adGW + ":443"}},
+		"wildcard, route port denied":   {"https://" + adGW + ":8443", types.RunPolicySpec{AllowedDomains: []string{"*.corp.example"}, DeniedDomains: []string{adGW + ":8443"}}, nil},
+	} {
+		cfg := &proxy.Config{AllowedModels: &models, LLMUpstreams: map[string]string{"claude-code": tc.route}, Policy: tc.policy}
+		(&Server{}).pruneUnpairedInterception(cfg)
+		if !slices.Equal(cfg.MITMHosts, tc.want) {
+			t.Errorf("%s: MITM hosts = %v, want %v", name, cfg.MITMHosts, tc.want)
+		}
+		if len(cfg.Injection) != 0 {
+			t.Errorf("%s: the rebuild left %d credential rules", name, len(cfg.Injection))
+		}
+	}
+}
+
 // The rebuilt entry is added once: a config that already holds the gateway's entry, spelled with a scheme, keeps it
 // alone.
 func TestRevive_RebuildAddsTheGatewayEntryOnce(t *testing.T) {
