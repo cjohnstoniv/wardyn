@@ -195,6 +195,12 @@ func TestNextPageParsesLinkHeaders(t *testing.T) {
 		{"a token value is fine", `</n?z=17>; title*=UTF-8''%e2%82%ac; rel=next`, "https://reg.example:443/n?z=17", true},
 		{"an empty quoted value is fine", `</n?z=18>; title=""; rel="next"`, "https://reg.example:443/n?z=18", true},
 		{"spaces around the equals are fine", `</n?z=19>; rel = "next"`, "https://reg.example:443/n?z=19", true},
+		{"a bare rel names no relation", `</n?z=20>; rel`, "", true},
+		{"a bare rel before another parameter", `</n?z=21>; rel; title="x"`, "", true},
+		{"an empty quoted rel names no relation", `</n?z=22>; rel=""`, "", true},
+		{"a blank quoted rel names no relation", `</n?z=23>; rel=" "`, "", true},
+		{"a bare rel ahead of a readable rel", `</n?z=24>; rel; rel="next"`, "", true},
+		{"a link with no rel at all is not next", `</n?z=25>; title="x"`, "", false},
 		{"unclosed target", `</n?z=9; rel="next"`, "", true},
 		{"default port matches", `<https://reg.example/n>; rel="next"`, "https://reg.example/n", true},
 		{"other host", `<https://evil.example/n>; rel="next"`, "", true},
@@ -308,6 +314,8 @@ func TestReferrersUnreadableLinkIsIncomplete(t *testing.T) {
 		"a doubled equals":          `rel==next`,
 		"no value after the equals": `rel=`,
 		"an empty parameter name":   `=next; rel="next"`,
+		"a bare rel":                `rel`,
+		"an empty quoted rel":       `rel=""`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

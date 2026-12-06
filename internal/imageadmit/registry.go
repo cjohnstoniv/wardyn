@@ -521,7 +521,8 @@ func linkNext(h string) (target string, found, malformed bool) {
 			name := strings.ToLower(h[start:i])
 			skip()
 			var val strings.Builder
-			if i < len(h) && h[i] == '=' {
+			hasValue := i < len(h) && h[i] == '='
+			if hasValue {
 				i++
 				skip()
 				if i < len(h) && h[i] == '"' {
@@ -550,7 +551,11 @@ func linkNext(h string) (target string, found, malformed bool) {
 			}
 			if name == "rel" && !relSeen {
 				relSeen = true
-				for _, f := range strings.Fields(val.String()) {
+				rels := strings.Fields(val.String())
+				if !hasValue || len(rels) == 0 { // rel names at least one relation type: bare or empty is unreadable
+					return "", false, true
+				}
+				for _, f := range rels {
 					if strings.EqualFold(f, "next") {
 						next = true
 					}
