@@ -455,12 +455,12 @@ func (d *Driver) teardownRunHeld(ctx context.Context, runID uuid.UUID, drifted *
 	// The run's Service and EndpointSlices: every server-mode run has them; a run made by an older release has none,
 	// and the delete finds nothing. They go after the Secret, so a failed delete here never leaves the Secret, and
 	// before the NetworkPolicies, so a run whose Service survives is still found by the orphan sweep, which deletes
-	// it again. With keep off, a 403 is logged and the NetworkPolicies still go only when the run's Service then reads
-	// as gone, or cannot be read at all: a Role that lacks every per-run Service verb (k8s.rbac.create=false, not yet
-	// updated) made no Service either. A Service that is still there keeps the NetworkPolicies. What this leaves: a
-	// Role that may create Services but may neither delete nor get them leaves the Service unfound by the sweep, and an
-	// EndpointSlice whose delete is refused after its Service went is left behind, routing nothing. A server with
-	// WARDYN_K8S_RUN_SERVICE off made no Service and may hold none of these verbs, so it asks for nothing here; one
+	// it again. With keep off, a 403 on the delete is logged and the NetworkPolicies still go only when the run's Service
+	// then reads as gone (not found). A Service the Role will not let this server read may remain, so teardown reports
+	// the refusal and the NetworkPolicies stay for the orphan sweep: a server-mode install whose Role lacks the per-run
+	// Service verbs (k8s.rbac.create=false, not yet updated) gets that error until the Role grants them. What this
+	// leaves: an EndpointSlice whose delete is refused after its Service went is left behind, routing nothing. A server
+	// with WARDYN_K8S_RUN_SERVICE off made no Service and may hold none of these verbs, so it asks for nothing here; one
 	// switched off while runs still had a Service leaves those behind.
 	if err := d.deleteRunServices(ctx, ns, runID); err != nil {
 		return err
