@@ -551,11 +551,11 @@ func TestRecordToLog_ASlowMirrorReceivesEveryByte(t *testing.T) {
 	}
 }
 
-// A copy that has finished is never called cut, even when the bound has passed before finish asks: stderr's finish
-// runs on the deadline stdout's used up.
+// A copy that has finished is never called cut, even when the bound has passed before endCopy asks: stderr's endCopy
+// runs on the bound stdout's may have used up. Likewise a mirror that has taken everything is never called lost.
 func TestLogPipe_AFinishedCopyIsNotCutByAnExpiredBound(t *testing.T) {
 	var log lockedBuffer
-	p, err := startLogPipe(&log, nil)
+	p, err := startLogPipe(&log, nil, make(chan struct{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -571,12 +571,114 @@ func TestLogPipe_AFinishedCopyIsNotCutByAnExpiredBound(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	for i := 0; i < 50; i++ { // the select would otherwise pick the expired bound about half the time
-		if cut, lost := p.finish(ctx); cut || lost {
-			t.Fatalf("finish = cut %v, lost %v on a drained pipe, want neither", cut, lost)
+		if cut, lost := p.endCopy(ctx), p.drainMirror(ctx); cut || lost {
+			t.Fatalf("endCopy, drainMirror = cut %v, lost %v on a drained pipe, want neither", cut, lost)
 		}
 	}
 	if got := log.String(); got != "all of it" {
 		t.Fatalf("log = %q", got)
+	}
+}
+
+// slowExitScript writes far more than the mirror's queue and the agent's pipe hold together, so the agent's last write
+// waits on a slow mirror and it exits with the queue full, the copy waiting for room, and output still in the pipe.
+const slowExitScript = "head -c 1048576 /dev/zero | tr '\\0' x; printf done"
+
+// recordSlowExit runs slowExitScript under recordToLog with w as the mirror, within the test's own outer bound.
+func recordSlowExit(t *testing.T, w io.Writer) (logRun, string) {
+	t.Helper()
+	log := filepath.Join(t.TempDir(), "r.log")
+	type outcome struct {
+		res logRun
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		res, err := recordToLog(log, []string{"sh", "-c", slowExitScript}, w, nil)
+		done <- outcome{res, err}
+	}()
+	var o outcome
+	select {
+	case o = <-done:
+	case <-time.After(90 * time.Second):
+		t.Fatal("recordToLog did not return")
+	}
+	if o.err != nil || o.res.code != 0 {
+		t.Fatalf("recordToLog = %+v, %v; want a clean exit", o.res, o.err)
+	}
+	b, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o.res, string(b)
+}
+
+// A slow mirror at the agent's exit neither cuts the recording nor keeps output from the log: once the agent has exited
+// the copy stops waiting for the mirror and takes the rest of the pipe into the log at once, well inside the bound on
+// the pipe, whatever the mirror still holds. Here the drain's cap is shorter than the mirror's backlog, so the mirror is
+// given up and holds a prefix of the log.
+func TestRecordToLog_ASlowMirrorAtExitNeverCutsTheLog(t *testing.T) {
+	oldWait, oldCap := agentPipeWait, mirrorDrainCap
+	agentPipeWait, mirrorDrainCap = 300*time.Millisecond, 400*time.Millisecond
+	t.Cleanup(func() { agentPipeWait, mirrorDrainCap = oldWait, oldCap })
+	w := &slowWriter{pause: 150 * time.Millisecond}
+	res, log := recordSlowExit(t, w)
+	if res.cut || len(log) != 1048580 || !strings.HasSuffix(log, "done") {
+		t.Fatalf("cut %v, log holds %d bytes; want the whole 1048580 and nothing cut", res.cut, len(log))
+	}
+	if got := w.String(); !res.mirrorLost || !strings.HasPrefix(log, got) || len(got) == len(log) {
+		t.Fatalf("mirror lost %v with %d of %d bytes; want it given up at the cap, holding a prefix of the log", res.mirrorLost, len(got), len(log))
+	}
+}
+
+// A mirror that drains steadily is waited for past the bound on the agent's pipe: the drain after the agent's exit ends
+// on the mirror's inactivity, not on that bound, so a backlog that takes many times the bound to drain arrives whole.
+func TestRecordToLog_AMirrorDrainingPastThePipeBoundCompletes(t *testing.T) {
+	oldWait := agentPipeWait
+	agentPipeWait = 300 * time.Millisecond
+	t.Cleanup(func() { agentPipeWait = oldWait })
+	w := &slowWriter{pause: 100 * time.Millisecond}
+	res, log := recordSlowExit(t, w)
+	if res.cut || res.mirrorLost || len(log) != 1048580 {
+		t.Fatalf("cut %v, mirror lost %v, log holds %d bytes; want the whole 1048580, nothing cut and nothing lost", res.cut, res.mirrorLost, len(log))
+	}
+	if got := w.String(); got != log {
+		t.Fatalf("the mirror received %d bytes, the log holds %d", len(got), len(log))
+	}
+}
+
+// A terminal copy that lost output is reported where the runner reads it, beside the log: the recorder leaves the
+// mirror-loss sidecar (types.RecorderMirrorLostExt). A copy that lost nothing leaves none, and an earlier call's sidecar
+// is removed first, so it is never read as this call's.
+func TestRun_AStalledMirrorLeavesTheMirrorLossSidecar(t *testing.T) {
+	for _, stalled := range []bool{false, true} {
+		var env []string // a stdout that is read keeps the default bounds, so a slow runner cannot make it stall
+		if stalled {
+			env = []string{"WARDYN_REC_TEST_STALL_WAIT=100ms", "WARDYN_REC_TEST_PIPE_WAIT=200ms"}
+		}
+		castDir := t.TempDir()
+		sidecar := filepath.Join(castDir, "run-1"+types.RecorderMirrorLostExt)
+		if err := os.WriteFile(sidecar, []byte("an earlier call's\n"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		c, pipe, stderr := startRec(t, env, "-cast-dir", castDir, "-run", "run-1", "-asciinema", "definitely-not-a-real-binary-xyz",
+			"--", "sh", "-c", "head -c 2000000 /dev/zero; printf done")
+		if !stalled {
+			go func() { _, _ = io.Copy(io.Discard, pipe) }()
+		} // stalled: nobody reads the recorder's stdout
+		if err := waitWithin(t, c, 30*time.Second); err != nil {
+			t.Fatalf("stalled %v: wardyn-rec child = %v (stderr %q)", stalled, err, stderr.String())
+		}
+		if b, err := os.ReadFile(filepath.Join(castDir, "run-1.log")); err != nil || len(b) != 2000004 {
+			t.Fatalf("stalled %v: log holds %d bytes (err %v), want the whole 2000004", stalled, len(b), err)
+		}
+		_, err := os.Stat(sidecar)
+		if stalled && err != nil {
+			t.Errorf("stalled stdout: no mirror-loss sidecar (%v)", err)
+		}
+		if !stalled && !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("stdout read to its end: mirror-loss sidecar stat = %v, want none", err)
+		}
 	}
 }
 

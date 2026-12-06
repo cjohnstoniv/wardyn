@@ -338,6 +338,13 @@ func TestRecHelper(t *testing.T) {
 		}
 		agentPipeWait = d
 	}
+	if v := os.Getenv("WARDYN_REC_TEST_STALL_WAIT"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mirrorStallWait = d
+	}
 	if err := run(strings.Split(raw, "\x1f")); err != nil {
 		os.Stderr.WriteString("wardyn-rec: " + err.Error() + "\n")
 		os.Exit(1)

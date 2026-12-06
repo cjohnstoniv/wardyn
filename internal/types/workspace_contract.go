@@ -127,6 +127,13 @@ const RecorderStdoutLine = "wardyn-rec: terminal output follows"
 // with this line was cut short (a cast that did not decode, or a recorder that stopped), so its output is incomplete.
 const RecorderStdoutEndLine = "wardyn-rec: terminal output ends"
 
+// RecorderMirrorLostExt names the sidecar wardyn-rec leaves in its cast directory, <cast-dir>/<run-id> with this
+// extension, when the stdout and stderr it mirrored the agent's output to were given less than the recording holds (a
+// terminal that stalled, went away, or was still taking output at the recorder's bound). A runner whose stream of that
+// terminal is the run's output reads it once the stream has ended and reports the output incomplete. A recorder
+// removes an earlier call's sidecar before it records.
+const RecorderMirrorLostExt = ".mirror-lost"
+
 // ImageContractTools are the runner tools an image must carry in /usr/local/bin for the runner to exec,
 // record, verify and broker git into it: the wrap COPYs them in (envbuild's requiredTools), and a prewrapped
 // image's registration check looks for them.

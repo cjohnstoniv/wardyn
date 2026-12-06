@@ -173,7 +173,7 @@ func (d *Driver) exec(ctx context.Context, ref string, argv []string, out io.Wri
 	if isPending {
 		return "", d.runAsMainProcess(ctx, ref, p, argv)
 	}
-	cmd := argv
+	cmd, lostFile := argv, "" // lostFile: the recorder's mirror-loss sidecar, read when the stream ends
 	if d.cfg.Record {
 		// Recover the run id and the run's own recording choice from the
 		// container labels so wardyn-rec names the recording deterministically.
@@ -195,6 +195,7 @@ func (d *Driver) exec(ctx context.Context, ref string, argv []string, out io.Wri
 		}
 		if record {
 			cmd = d.recordCmd(runID, defaultCastDir, argv)
+			lostFile = path.Join(defaultCastDir, runID.String()+types.RecorderMirrorLostExt)
 		}
 	}
 	execCfg := client.ExecCreateOptions{
@@ -231,9 +232,38 @@ func (d *Driver) exec(ctx context.Context, ref string, argv []string, out io.Wri
 	go func() {
 		defer resp.Close()
 		_, err := io.Copy(w, resp.Reader)
+		if err == nil && lostFile != "" {
+			err = d.recorderMirrorLoss(ref, lostFile)
+		}
 		endDrain(err)
 	}()
 	return created.ID, nil
+}
+
+// errRecorderMirrorLost ends the drain of a recorded exec whose recorder left its mirror-loss sidecar
+// (types.RecorderMirrorLostExt): the exec's stream is the recorder's terminal copy, and it lacks output the recording
+// holds, so the run's output is incomplete although the stream ended cleanly.
+var errRecorderMirrorLost = errors.New("docker: exec: the recorder's terminal copy lacks output its recording holds")
+
+// mirrorLossReadWait bounds the read of a recorder's mirror-loss sidecar once its exec's stream has ended. A var so
+// tests can shorten it.
+var mirrorLossReadWait = 5 * time.Second
+
+// recorderMirrorLoss reads, once a recorded exec's stream has ended at EOF, whether its recorder left the sidecar at p
+// that says the stream lacks output. The recorder writes it before it exits, so before the stream ends. A sidecar the
+// daemon reports absent is no loss: a recorder whose terminal copy is whole, an asciinema recording, or a recorder
+// older than the sidecar. Any other failure to read it is reported too, since the stream cannot then be vouched whole.
+func (d *Driver) recorderMirrorLoss(ref, p string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), mirrorLossReadWait)
+	defer cancel()
+	_, _, err := d.firstArchiveEntry(ctx, ref, p, 0)
+	switch {
+	case isNotFound(err):
+		return nil
+	case err != nil:
+		return fmt.Errorf("docker: exec: the recorder's verdict on its terminal copy could not be read: %w", err)
+	}
+	return errRecorderMirrorLost
 }
 
 // keepExecOutput remembers w (SandboxSpec.ExecOutput) for ref's agent execs.

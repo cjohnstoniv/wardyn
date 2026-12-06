@@ -189,6 +189,10 @@ func run(args []string) error {
 	// Fallback: plain log capture. A .log has no header to re-prefix, so it
 	// uploads in one PUT at exit rather than in parts (uploadLog).
 	log := logFile(*castDir, *runID)
+	// A previous call's verdict on its terminal copy is not this call's (removeStaleRecording).
+	if err := os.Remove(mirrorLostFile(log)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove stale recording file: %w", err)
+	}
 	agentOut, agentErr, finishCopy := io.Writer(os.Stdout), io.Writer(os.Stderr), func() {}
 	var cut atomic.Bool // set when the log lacks output the agent's left-running processes wrote late
 	if *recordingOnly {
@@ -204,6 +208,9 @@ func run(args []string) error {
 		agentOut, agentErr, finishCopy = nil, nil, startLogCopy(log, os.Stdout, &cut)
 	}
 	res, err := recordToLog(log, agentArgv, agentOut, agentErr)
+	if res.mirrorLost {
+		markMirrorLost(log)
+	}
 	exitCode := res.code
 	if res.cut {
 		cut.Store(true)
@@ -265,7 +272,7 @@ func deliverThenExit(srcPath, outDir string, upload func() error, exitCode int, 
 func castFile(dir, runID string) string { return filepath.Join(dir, runID+".cast") }
 func logFile(dir, runID string) string  { return filepath.Join(dir, runID+".log") }
 
-// removeStaleRecording deletes the cast and exit sidecar a previous wardyn-rec
+// removeStaleRecording deletes the cast and the exit and mirror-loss sidecars a previous wardyn-rec
 // call under the same run id left behind. A wrapped image runs two recorded
 // Execs in one sandbox (the selftest, then the task): asciinema refuses to
 // record over the selftest's non-empty cast and exits without running the
@@ -273,7 +280,7 @@ func logFile(dir, runID string) string  { return filepath.Join(dir, runID+".log"
 // code. An absent file is fine; any other failure refuses, and it runs before
 // the tail uploader so nothing is uploaded from a cast this call did not make.
 func removeStaleRecording(cast string) error {
-	for _, p := range []string{cast, agentExitFile(cast)} {
+	for _, p := range []string{cast, agentExitFile(cast), mirrorLostFile(cast)} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove stale recording file: %w", err)
 		}
@@ -367,6 +374,22 @@ func agentExitFile(cast string) string {
 	return strings.TrimSuffix(cast, filepath.Ext(cast)) + ".exit"
 }
 
+// mirrorLostFile is the sidecar that says the terminal copy of the recording at path lacks output the recording holds
+// (types.RecorderMirrorLostExt), beside it as the exit sidecar is.
+func mirrorLostFile(path string) string {
+	return strings.TrimSuffix(path, filepath.Ext(path)) + types.RecorderMirrorLostExt
+}
+
+// markMirrorLost leaves mirrorLostFile(log) for the runner, whose stream of this process's terminal is the run's
+// output: it reads the sidecar once that stream has ended and reports the output incomplete. A sidecar that cannot be
+// written is reported on stderr, best effort.
+func markMirrorLost(log string) {
+	msg := "the terminal copy of the agent's output lacks output the recording holds\n"
+	if err := os.WriteFile(mirrorLostFile(log), []byte(msg), 0o640); err != nil {
+		warnBestEffort("wardyn-rec: could not record that the terminal copy is incomplete: " + err.Error())
+	}
+}
+
 // readAgentExitFile reads the agent's real exit code from the sidecar, if the
 // -c trailer wrote it. ok=false when absent/unparseable (the trailer never ran).
 func readAgentExitFile(cast string) (int, bool) {
@@ -403,6 +426,10 @@ func buildAsciinemaArgv(asciinemaPath, cast string, agentArgv []string) []string
 // agent's output: past it the log is as far as the pipe got, and the copy is incomplete. A var so tests can shorten it.
 var agentPipeWait = 10 * time.Second
 
+// mirrorDrainCap is the most recordToLog waits, from the agent's exit, for the stdout and stderr the output is mirrored
+// to: a mirror that is still taking output then, however steadily, is given up. A var so tests can shorten it.
+var mirrorDrainCap = time.Minute
+
 // diagWait bounds how long a best-effort diagnostic on stderr may hold the recorder: stderr may be a pipe nobody reads.
 var diagWait = time.Second
 
@@ -422,7 +449,8 @@ type logRun struct {
 	// open past agentPipeWait, or the log could not be written. The recording is incomplete.
 	cut bool
 	// mirrorLost is whether the stdout or stderr it was mirrored to was handed less than the log holds: a reader that
-	// stalled or went away. The recording is whole; only that terminal copy is not.
+	// stalled, went away, or was still taking output at mirrorDrainCap. Only that terminal copy lacks it; run leaves
+	// the mirror-loss sidecar for the runner (markMirrorLost).
 	mirrorLost bool
 }
 
@@ -435,12 +463,14 @@ type logRun struct {
 // closed it, so output from a process the agent left running is captured. One that
 // holds the pipe open longer than agentPipeWait after the agent exits is not waited
 // for: cut reports that the log may lack output, and it then lacks whatever that
-// process writes later. The log is the primary stream and is never held back: the
-// mirror has a goroutine and a queue of its own: a slow stdout or stderr is waited
-// for and loses nothing, and one that takes nothing for mirrorStallWait is given up,
-// so it holds the agent for that bound at most and the log not at all, and
-// mirrorLost says that output was dropped. A failure to write the log is a *logCopyError,
-// returned with the agent's exit code and cut set.
+// process writes later. Each chunk is written to the log first; the mirror has a
+// goroutine and a queue of its own (logPipe). While the agent runs, a mirror whose
+// queue is full holds the agent's pipe for up to mirrorStallWait per chunk; once the
+// agent has exited, the log takes the rest of the pipe at disk speed and the mirror's
+// backlog waits in memory. The mirror is then waited for as long as it completes a
+// write within mirrorStallWait of the last one, and never past mirrorDrainCap from the
+// agent's exit; mirrorLost says output was dropped. A failure to write the log is a
+// *logCopyError, returned with the agent's exit code and cut set.
 func recordToLog(logPath string, agentArgv []string, stdout, stderr io.Writer) (logRun, error) {
 	catchSIGPIPE() // the mirror's writes to a closed stdout or stderr fail, never end the recorder
 	f, err := os.Create(logPath)
@@ -449,13 +479,14 @@ func recordToLog(logPath string, agentArgv []string, stdout, stderr io.Writer) (
 	}
 	defer f.Close()
 
-	outPipe, err := startLogPipe(f, stdout)
+	exited := make(chan struct{})
+	outPipe, err := startLogPipe(f, stdout, exited)
 	if err != nil {
 		return logRun{}, fmt.Errorf("run agent: %w", err)
 	}
 	errPipe := outPipe
 	if stdout != nil || stderr != nil { // with neither mirrored, the streams share one pipe and keep their order
-		if errPipe, err = startLogPipe(f, stderr); err != nil {
+		if errPipe, err = startLogPipe(f, stderr, exited); err != nil {
 			outPipe.closeBoth()
 			return logRun{}, fmt.Errorf("run agent: %w", err)
 		}
@@ -472,19 +503,25 @@ func recordToLog(logPath string, agentArgv []string, stdout, stderr io.Writer) (
 	if runErr == nil {
 		runErr = cmd.Wait()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), agentPipeWait)
-	defer cancel()
+	close(exited) // no hand-over to a mirror waits from here on: the log takes the rest of the pipe at disk speed
+	pipeBound, cancelPipe := context.WithTimeout(context.Background(), agentPipeWait)
+	defer cancelPipe()
+	drainCap, cancelDrain := context.WithTimeout(context.Background(), mirrorDrainCap)
+	defer cancelDrain()
 	res := logRun{}
-	cut, lost := outPipe.finish(ctx)
+	// Both logs end before either mirror is waited for, so a slow mirror never runs the pipe's bound down.
+	res.cut = outPipe.endCopy(pipeBound)
 	copyErr := outPipe.logErr
 	if errPipe != outPipe {
-		cut2, lost2 := errPipe.finish(ctx)
-		cut, lost = cut || cut2, lost || lost2
+		res.cut = errPipe.endCopy(pipeBound) || res.cut
 		if copyErr == nil {
 			copyErr = errPipe.logErr
 		}
 	}
-	res.cut, res.mirrorLost = cut, lost
+	res.mirrorLost = outPipe.drainMirror(drainCap)
+	if errPipe != outPipe {
+		res.mirrorLost = errPipe.drainMirror(drainCap) || res.mirrorLost
+	}
 	var logErr error
 	if copyErr != nil {
 		res.cut, logErr = true, &logCopyError{copyErr}
@@ -504,59 +541,93 @@ func recordToLog(logPath string, agentArgv []string, stdout, stderr io.Writer) (
 	return res, logErr
 }
 
-// mirrorQueue is how many chunks of the agent's output wait for a stdout or stderr that is slow to take them.
-const mirrorQueue = 16
+// mirrorQueue is how many chunks of the agent's output wait for a stdout or stderr that is slow to take them while the
+// agent runs; mirrorExitQueue is how many more may wait once it has exited, when nothing waits for the mirror (32 KiB
+// each at most, so 4 MiB a stream).
+const (
+	mirrorQueue     = 16
+	mirrorExitQueue = 128
+)
 
-// mirrorStallWait is how long the copy waits for room in a full mirror queue before it gives that chunk up: a mirror
-// that takes nothing for this long is stalled, not slow. A variable so tests can shorten it.
+// mirrorStallWait is how long a mirror may go without completing a write before it is stalled, not slow: while the agent
+// runs, the copy waits this long for room in a full queue before it drops the chunk; once the agent has exited, the
+// mirror is given up when this long passes with no write completed. A variable so tests can shorten it.
 var mirrorStallWait = 5 * time.Second
 
 // logPipe is a pipe given to the agent for one of its streams. Its copy goroutine writes what the agent writes into
 // the log first and unconditionally, then hands it to the mirror, the stdout or stderr that gets it too, which has a
-// goroutine of its own. A slow mirror is waited for, so it loses nothing; one that has taken nothing for mirrorStallWait,
-// or that is still holding output when the exit bound ends (abandon), is given up: the chunk is dropped and mirrorLost is
-// set, and while it stays stalled further chunks are dropped without waiting. A stalled mirror therefore holds the
-// agent's pipe for one bound at most, never the log.
+// goroutine of its own. While the agent runs a slow mirror is waited for, so it loses nothing; one whose queue frees no
+// room for mirrorStallWait is stalled: the chunk is dropped, mirrorLost is set, and further chunks are dropped without
+// waiting until it completes a write again. Once the agent has exited the copy never waits for the mirror: what the
+// queue has no room for goes to the exit queue behind it, or is dropped when that is full too, and drainMirror decides
+// how long the mirror is waited for.
 type logPipe struct {
 	r, w       *os.File
-	copied     chan struct{} // closed when the copy goroutine has ended
-	mirrored   chan struct{} // closed when the mirror has been given everything it was handed, or there is none
-	abandon    chan struct{} // closed by finish when the exit bound has passed: no hand-over waits any longer
+	exited     <-chan struct{} // closed when the agent has exited
+	queue      chan []byte     // the mirror's queue while the agent runs; nil without a mirror
+	exitQueue  chan []byte     // the mirror's queue once the agent has exited, read after queue
+	exitQueued bool            // queue is closed and chunks go to exitQueue; the copy goroutine's alone
+	copied     chan struct{}   // closed when the copy goroutine has ended
+	mirrored   chan struct{}   // closed when the mirror has been given everything it was handed, or there is none
+	progress   chan struct{}   // takes a signal each time the mirror completes a write
+	abandon    chan struct{}   // closed by drainMirror when it gives the mirror up: the mirror writes nothing more
 	abandonOne sync.Once
-	stalled    atomic.Bool // the mirror took nothing for mirrorStallWait; cleared when it takes a chunk
+	stalled    atomic.Bool // the mirror freed no room for mirrorStallWait; cleared when it completes a write
 	mirrorLost atomic.Bool // the mirror was not handed, or did not take, some of what the log holds
 	logErr     error       // the first failure to write the log; read after copied is closed
 }
 
-func startLogPipe(log io.Writer, mirror io.Writer) (*logPipe, error) {
+func startLogPipe(log io.Writer, mirror io.Writer, exited <-chan struct{}) (*logPipe, error) {
 	r, w, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
-	p := &logPipe{r: r, w: w, copied: make(chan struct{}), mirrored: make(chan struct{}), abandon: make(chan struct{})}
-	var queue chan []byte
+	p := &logPipe{r: r, w: w, exited: exited, copied: make(chan struct{}), mirrored: make(chan struct{}),
+		progress: make(chan struct{}, 1), abandon: make(chan struct{})}
 	if mirror != nil {
-		queue = make(chan []byte, mirrorQueue)
+		p.queue, p.exitQueue = make(chan []byte, mirrorQueue), make(chan []byte, mirrorExitQueue)
 		go func() {
 			defer close(p.mirrored)
 			failed := false
-			for chunk := range queue {
-				// A mirror that fails ends only its own copy; the log is not its to lose.
-				if !failed {
-					if _, err := mirror.Write(chunk); err != nil {
-						failed = true
-						p.mirrorLost.Store(true)
-					} else {
-						p.stalled.Store(false)
-					}
+			give := func(chunk []byte) {
+				select {
+				case <-p.abandon:
+					failed = true
+				default:
 				}
+				// A mirror that fails, or was given up, ends only its own copy; the log is not its to lose.
+				if failed {
+					p.mirrorLost.Store(true)
+					return
+				}
+				if _, err := mirror.Write(chunk); err != nil {
+					failed = true
+					p.mirrorLost.Store(true)
+					return
+				}
+				p.stalled.Store(false)
+				select {
+				case p.progress <- struct{}{}:
+				default:
+				}
+			}
+			for chunk := range p.queue {
+				give(chunk)
+			}
+			for chunk := range p.exitQueue {
+				give(chunk)
 			}
 		}()
 	}
 	go func() {
 		defer close(p.copied)
-		if queue != nil {
-			defer close(queue) // the mirror's goroutine ends, and closes mirrored, when it has taken everything queued
+		if p.queue != nil {
+			defer func() { // the mirror's goroutine ends, and closes mirrored, when it has taken everything queued
+				if !p.exitQueued {
+					close(p.queue)
+				}
+				close(p.exitQueue)
+			}()
 		} else {
 			defer close(p.mirrored) // no mirror: the copy is all there is to wait for
 		}
@@ -570,8 +641,8 @@ func startLogPipe(log io.Writer, mirror io.Writer) (*logPipe, error) {
 					p.logErr = werr
 					return
 				}
-				if queue != nil {
-					p.hand(queue, append([]byte(nil), buf[:n]...))
+				if p.queue != nil {
+					p.hand(append([]byte(nil), buf[:n]...))
 				}
 			}
 			if rerr != nil {
@@ -582,26 +653,41 @@ func startLogPipe(log io.Writer, mirror io.Writer) (*logPipe, error) {
 	return p, nil
 }
 
-// hand gives chunk to the mirror's queue: at once when there is room, else after waiting for room for at most
-// mirrorStallWait, and never past abandon. Otherwise the chunk is dropped and the mirror is lost.
-func (p *logPipe) hand(queue chan<- []byte, chunk []byte) {
-	select {
-	case queue <- chunk:
-		return
-	default:
-	}
-	if !p.stalled.Load() {
-		t := time.NewTimer(mirrorStallWait)
-		defer t.Stop()
+// hand gives chunk to the mirror. While the agent runs it goes into the queue: at once when there is room, else after
+// waiting for room for at most mirrorStallWait, and not at all while the mirror is stalled; a chunk not queued is
+// dropped and the mirror is lost. Once the agent has exited nothing waits: the queue is closed, and this and every later
+// chunk goes to the exit queue behind it, or is dropped when that is full.
+func (p *logPipe) hand(chunk []byte) {
+	if !p.exitQueued {
 		select {
-		case queue <- chunk:
+		case p.queue <- chunk:
 			return
-		case <-t.C:
-			p.stalled.Store(true)
-		case <-p.abandon:
+		case <-p.exited:
+		default:
+			if p.stalled.Load() {
+				p.mirrorLost.Store(true)
+				return
+			}
+			t := time.NewTimer(mirrorStallWait)
+			defer t.Stop()
+			select {
+			case p.queue <- chunk:
+				return
+			case <-t.C:
+				p.stalled.Store(true)
+				p.mirrorLost.Store(true)
+				return
+			case <-p.exited:
+			}
 		}
+		close(p.queue)
+		p.exitQueued = true
 	}
-	p.mirrorLost.Store(true)
+	select {
+	case p.exitQueue <- chunk:
+	default:
+		p.mirrorLost.Store(true)
+	}
 }
 
 func (p *logPipe) closeBoth() {
@@ -609,35 +695,55 @@ func (p *logPipe) closeBoth() {
 	_ = p.r.Close()
 }
 
-// finish waits for the copy to reach the pipe's end, or for ctx to end: the pipe is then closed from the reading side,
-// which ends the copy goroutine (it reads a pipe that is closed and writes a file), and cut is true: the recording may
-// lack output. A copy that has completed is never called cut, whichever of the two a select would have chosen. It then
-// waits for the mirror to take what it was handed, or for ctx: a mirror that has not by then is lost, which leaves the
-// recording whole. lost is also true for a mirror that dropped or failed any output.
-func (p *logPipe) finish(ctx context.Context) (cut, lost bool) {
+// endCopy waits for the copy to reach the pipe's end, or for ctx (the bound on a process the agent left running) to
+// end: the pipe is then closed from the reading side, which ends the copy goroutine (it reads a pipe that is closed and
+// writes a file), and cut is true: the recording may lack output. A copy that has completed is never called cut,
+// whichever of the two a select would have chosen. It is called once the agent has exited, when the copy never waits
+// for the mirror, so a slow mirror cannot make it cut.
+func (p *logPipe) endCopy(ctx context.Context) (cut bool) {
 	select {
 	case <-p.copied:
+		return false
 	case <-ctx.Done():
 		select {
 		case <-p.copied: // both were ready: the copy wins
+			return false
 		default:
-			p.abandonOne.Do(func() { close(p.abandon) })
-			_ = p.r.Close()
-			<-p.copied
-			cut = true
+		}
+	}
+	_ = p.r.Close()
+	<-p.copied
+	return true
+}
+
+// drainMirror waits, after endCopy, for the mirror to take what it was handed. It waits as long as the mirror completes
+// a write within mirrorStallWait of the last one (or of the wait's start), and never past hardCap: a mirror that has not
+// taken everything by then is given up (abandon), and what it still holds is dropped. A mirror that has taken
+// everything is never given up, whichever a select would have chosen. lost is true for a mirror given up, or one that
+// dropped or failed any output.
+func (p *logPipe) drainMirror(hardCap context.Context) (lost bool) {
+	idle := time.NewTimer(mirrorStallWait)
+	defer idle.Stop()
+	for waiting := true; waiting; {
+		select {
+		case <-p.mirrored:
+			return p.mirrorLost.Load()
+		case <-p.progress:
+			idle.Reset(mirrorStallWait)
+		case <-idle.C:
+			waiting = false
+		case <-hardCap.Done():
+			waiting = false
 		}
 	}
 	select {
-	case <-p.mirrored:
+	case <-p.mirrored: // both were ready: the mirror wins
+		return p.mirrorLost.Load()
 	default:
-		select {
-		case <-p.mirrored:
-		case <-ctx.Done():
-			p.abandonOne.Do(func() { close(p.abandon) })
-			p.mirrorLost.Store(true)
-		}
 	}
-	return cut, p.mirrorLost.Load()
+	p.abandonOne.Do(func() { close(p.abandon) })
+	p.mirrorLost.Store(true)
+	return true
 }
 
 // catchSIGPIPE makes a write by this process to a closed stdout or stderr fail with EPIPE instead of ending it with
