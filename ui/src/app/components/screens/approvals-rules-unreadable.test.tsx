@@ -40,6 +40,7 @@ import { ApprovalsScreen } from "./approvals";
 import { OperatorProvider } from "../wardyn/operator-context";
 import { ModelAccessProvider } from "../wardyn/model-access-context";
 import { APPROVAL_SCOPE_LABEL, RULES_UNREADABLE as R } from "../wardyn/copy/approvals";
+import { APPROVALS } from "../../lib/approvals-copy";
 import { HttpError } from "../../lib/api/core";
 import { decisionArgs } from "../../lib/types";
 
@@ -104,8 +105,24 @@ describe("the Approvals inbox, rules that cannot be read", () => {
     await screen.findByRole("dialog");
     rows = [egress({ rules_unreadable: true })];
     await act(() => vi.advanceTimersByTimeAsync(10_500));
-    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^approve$/i }));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByRole("button", { name: /^approve$/i })).toBeDisabled();
+    expect(dialog.getByTestId("decide-off-note")).toHaveTextContent(R.RETRY_ONLY);
+    await user.click(dialog.getByRole("button", { name: /^approve$/i }));
     expect(approveMock).not.toHaveBeenCalled();
+  });
+
+  it("titles a refusal confirmed as unreadable rules with the generic failure, and explains it in the description", async () => {
+    rows = [egress({ decidable: true })];
+    approveMock.mockRejectedValueOnce(new HttpError(403, "above the rule", "decision_scope_above_rule"));
+    const user = await mount({ operator: true, securityOperator: true });
+    await user.click(await screen.findByRole("button", { name: /^approve$/i }));
+    const dialog = within(await screen.findByRole("dialog"));
+    rows = [egress({ decidable: true, rules_unreadable: true })];
+    await user.click(dialog.getByRole("button", { name: /^approve$/i }));
+    await waitFor(() => expect(toastError).toHaveBeenCalled());
+    expect(toastError.mock.calls[0][0]).toBe(APPROVALS.TOAST_APPROVE_FAILED);
+    expect(toastError.mock.calls[0][1]).toEqual({ description: R.AFTER_REFUSAL });
   });
 
   it("keeps the server's words when the read after a refusal fails", async () => {

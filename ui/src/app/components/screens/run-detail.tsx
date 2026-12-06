@@ -30,6 +30,7 @@ import {
   type AuditEvent,
   type DecisionOptions,
   type RunDetail,
+  rulesUnreadableOff,
 } from "../../lib/types";
 import { ERASED_VALUE } from "../../lib/types";
 import { isMacOSVM, isVMKind } from "../../lib/types/machine-kind";
@@ -72,7 +73,7 @@ import { RUN_COCKPIT, RUN_OUTPUT } from "../wardyn/copy";
 import { ProfileReview } from "./profile-review";
 import { SummaryHeader } from "./run-detail-summary-header";
 import { useRunWorkload } from "./workloads/use-run-workload";
-import { viewerBlockedOnDecision } from "./run-detail/viewer-blocked";
+import { viewerBlockedOnDecision, viewerRetryOnly } from "./run-detail/viewer-blocked";
 import { ApprovalsTab } from "./run-detail-approvals-tab";
 import { NeedsYouBanner } from "../wardyn/needs-you-banner";
 import { NEEDS_YOU } from "../wardyn/copy/needs-you";
@@ -153,9 +154,10 @@ function RunDetailPage({ id }: { id: string }) {
   const decideHideAlways = !!mcpSandboxOf(decideRow?.requested_scope);
   const decideMaxScope = decideRow?.max_scope;
   const decideUnreadable = !!decideRow?.rules_unreadable;
+  const decideOff = rulesUnreadableOff(decideRow);
   const decidePrompt = React.useMemo(
-    () => (decide ? { ...decide, hideAlways: decideHideAlways, maxScope: decideMaxScope, rulesUnreadable: decideUnreadable } : null),
-    [decide, decideHideAlways, decideMaxScope, decideUnreadable],
+    () => (decide ? { ...decide, hideAlways: decideHideAlways, maxScope: decideMaxScope, rulesUnreadable: decideUnreadable, decideOff } : null),
+    [decide, decideHideAlways, decideMaxScope, decideUnreadable, decideOff],
   );
 
   const copyLink = () => {
@@ -369,6 +371,7 @@ function RunDetailPage({ id }: { id: string }) {
             exitCode={exitCodeFromAudit(endingEvents)}
             pendingApprovalCount={pending.length}
             viewerBlocked={viewerBlockedOnDecision(pending, securityOperator, run.created_by === principal)}
+            retryOnly={viewerRetryOnly(pending)}
             sandboxHeld={pending.some(isHeld)}
             // F13 — split, so the AWS-named chip never fires for an Azure
             // DevOps consent row (isAdoConsentRequest is also credential_reauth).

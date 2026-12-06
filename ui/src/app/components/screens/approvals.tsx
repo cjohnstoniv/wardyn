@@ -20,6 +20,7 @@ import {
   type ApprovalRequest,
   type ApprovalScope,
   type DecisionOptions,
+  rulesUnreadableOff,
 } from "../../lib/types";
 import { approvals as api } from "../../lib/api/approvals";
 import { mcpSandboxOf } from "../../lib/api/run-mcp";
@@ -384,7 +385,12 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
   const [waitingRows, setWaitingRows] = React.useState<ApprovalRequest[]>([]);
   const { pendingRowsRef, waitingRowsRef, promptRef, seenCap, noteSeenRef, effectiveCap, promptMax } = usePromptCap(prompt, pendingItems, waitingRows);
   const promptUnreadable = prompt ? rulesUnreadableNow(prompt.id, prompt.rulesUnreadable, pendingItems, waitingRows) : false;
-  const dialogPrompt = React.useMemo(() => (prompt ? { ...prompt, maxScope: promptMax, rulesUnreadable: promptUnreadable } : null), [prompt, promptMax, promptUnreadable]);
+  // The newest row has lost its server yes under unreadable rules: the dialog says so and Submit goes off.
+  const promptOff = prompt ? rulesUnreadableOff([...pendingItems, ...waitingRows].find((x) => x.id === prompt.id)) : false;
+  const dialogPrompt = React.useMemo(
+    () => (prompt ? { ...prompt, maxScope: promptMax, rulesUnreadable: promptUnreadable, decideOff: promptOff } : null),
+    [prompt, promptMax, promptUnreadable, promptOff],
+  );
   const [waitingTruncated, setWaitingTruncated] = React.useState(false);
   const [waitingStatus, setWaitingStatus] = React.useState<"idle" | "loading" | "error" | "ready">("idle");
   const [latched, setLatched] = React.useState(false);
@@ -712,8 +718,9 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
     } catch (err) {
       noteRefusal(prompt.id, err);
       const afterRefusal = await afterScopeRefusal(err, id, rereadRows);
-      if (afterRefusal) toast.error(DECIDERS_INBOX.TOAST_SCOPE_ABOVE_RULE, { description: afterRefusal });
-      else if (!refusalToast(err)) {
+      if (afterRefusal) {
+        toast.error(prompt.action === "approve" ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, { description: afterRefusal });
+      } else if (!refusalToast(err)) {
         toast.error(
           prompt.action === "approve" ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED,
           { description: getErrorMessage(err) },
@@ -744,8 +751,9 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
       onChanged?.();
     } catch (err) {
       const afterRefusal = await afterScopeRefusal(err, id, rereadRows);
-      if (afterRefusal) toast.error(DECIDERS_INBOX.TOAST_SCOPE_ABOVE_RULE, { description: afterRefusal });
-      else if (refusalToast(err)) {
+      if (afterRefusal) {
+        toast.error(approve ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, { description: afterRefusal });
+      } else if (refusalToast(err)) {
         if (!(await refreshIfDecided(id, err))) releaseDeciding(id);
         return;
       } else {

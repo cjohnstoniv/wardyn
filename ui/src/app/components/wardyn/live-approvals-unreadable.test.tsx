@@ -5,8 +5,8 @@
 
 // A request whose approval rules cannot be read (the row's rules_unreadable): the notice, Once as the only choice where
 // one request can be approved at all, nothing enabled where it cannot, and the refusal wording after a wider choice.
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, within, waitFor } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { act, render, screen, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ApprovalRequest } from "../../lib/types";
 import { makeApproval } from "../../../test/factories";
@@ -312,5 +312,65 @@ describe("a member, rules that cannot be read", () => {
     mount("member");
     const row = await screen.findByTestId("live-approval-row");
     expect(named(row, /^Approve$/)).toBeDisabled();
+  });
+});
+
+describe("a poll that marks a row while its dialog is open", () => {
+  beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
+  afterEach(() => vi.useRealTimers());
+
+  it("the strip's Deny confirmation stays open, says why and cannot be confirmed", async () => {
+    listApprovalsMock.mockResolvedValue([egress({ decidable: true })]);
+    const user = mount("operator");
+    const row = await screen.findByTestId("live-approval-row");
+    await user.click(named(row, /^Deny$/));
+    const dialog = await screen.findByRole("alertdialog");
+    listApprovalsMock.mockResolvedValue([egress({ rules_unreadable: true })]);
+    await act(() => vi.advanceTimersByTimeAsync(2500));
+    expect(await within(dialog).findByTestId("deny-off-note")).toHaveTextContent(R.RETRY_ONLY);
+    expect(within(dialog).getByRole("button", { name: /^Deny$/ })).toBeDisabled();
+    expect(denyMock).not.toHaveBeenCalled();
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+  });
+});
+
+describe("a refusal confirmed as unreadable rules", () => {
+  const above = () => new HttpError(403, "above the rule", "decision_scope_above_rule");
+
+  it("advises Once only when the server says this viewer may decide", async () => {
+    listApprovalsMock.mockResolvedValue([egress({ decidable: true })]);
+    approveMock.mockRejectedValueOnce(above());
+    const user = mount("operator");
+    const row = await screen.findByTestId("live-approval-row");
+    await user.click(within(row).getAllByRole("button", { name: /more options/i })[0]);
+    listApprovalsMock.mockResolvedValue([egress({ rules_unreadable: true })]);
+    await user.click(await screen.findByRole("button", { name: /^This run/ }));
+    await waitFor(() => expect(toastError).toHaveBeenCalled());
+    expect(toastError.mock.calls[0][1]).toEqual({ description: above().message });
+  });
+});
+
+describe("the card chips on a marked row with no server yes", () => {
+  const mcp = () =>
+    ({
+      id: "m1",
+      run_id: "r1",
+      kind: "tool_call",
+      state: "PENDING",
+      requested_at: new Date().toISOString(),
+      requested_scope: { tool: "mcp__docs__search", mcp_server: "docs", mcp_tool: "search", call_sha256: "9bd2c1e09d3f".padEnd(64, "0"), hold_seconds: 90 },
+      call_text: { arguments: "{}" },
+      rules_unreadable: true,
+    }) as ApprovalRequest;
+
+  it("say to try again later, not that only an owner or admin can decide", async () => {
+    listApprovalsMock.mockResolvedValue([mcp(), hostHold(true, { id: "h2", rules_unreadable: true })]);
+    mount("operator");
+    const host = await screen.findByTestId("host-call-card");
+    expect(host).toHaveTextContent(R.RETRY_ONLY);
+    expect(host).not.toHaveTextContent(/Only the run/i);
+    const mcpCard = await screen.findByTestId("mcp-call-card");
+    expect(mcpCard).toHaveTextContent(R.RETRY_ONLY);
+    expect(mcpCard).not.toHaveTextContent(/Only the run/i);
   });
 });

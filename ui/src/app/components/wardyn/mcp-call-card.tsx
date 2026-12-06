@@ -17,10 +17,10 @@
 import * as React from "react";
 import { Check, Loader2, X } from "lucide-react";
 import type { AgentRun, ApprovalRequest, MCPCallScope } from "../../lib/types";
-import { isHeld, isTerminalRunState } from "../../lib/types";
+import { isHeld, isTerminalRunState, rulesUnreadableOff } from "../../lib/types";
 import { relativeTime, absoluteTime } from "../../lib/format";
 import { APPROVAL, APPROVAL_BANNER_LABEL } from "./copy";
-import { APPROVAL_MCP_CALL as C } from "./copy/approvals";
+import { APPROVAL_MCP_CALL as C, RULES_UNREADABLE } from "./copy/approvals";
 import { Button } from "../ui/button";
 import { ApprovalKindChip, Chip } from "./primitives";
 import { DecidedByLine, SecondPersonLine } from "./decider-lines";
@@ -163,7 +163,7 @@ export function McpCallCard({
             </Button>
           </>
         ) : (
-          <Chip tone="neutral">{rulesRefused ? DECIDERS_INBOX.NOT_ONE_OF_DECIDERS : C.CANNOT_DECIDE}</Chip>
+          <Chip tone="neutral">{rulesUnreadableOff(item) ? RULES_UNREADABLE.RETRY_ONLY : rulesRefused ? DECIDERS_INBOX.NOT_ONE_OF_DECIDERS : C.CANNOT_DECIDE}</Chip>
         )}
         <span className="ml-auto text-xs text-muted-foreground" title={absoluteTime(item.requested_at)}>
           requested {relativeTime(item.requested_at)}

@@ -48,7 +48,7 @@ vi.mock("sonner", () => ({ toast: { warning: vi.fn(), error: vi.fn(), success: v
 import { RunDetailScreen } from "./run-detail";
 import { OperatorProvider } from "../wardyn/operator-context";
 import { ModelAccessProvider } from "../wardyn/model-access-context";
-import { APPROVALS_TAB, APPROVAL_SCOPE_LABEL } from "../wardyn/copy/approvals";
+import { APPROVALS_TAB, APPROVAL_SCOPE_LABEL, RULES_UNREADABLE } from "../wardyn/copy/approvals";
 import { RUNS_ROW_WORD } from "../wardyn/copy/runs-landing";
 import { decisionArgs } from "../../lib/types";
 
@@ -140,7 +140,10 @@ describe("RunDetailScreen Approvals tab: rules that cannot be read", () => {
     await screen.findByRole("dialog");
     marked = true;
     await act(() => vi.advanceTimersByTimeAsync(4000));
-    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^approve$/i }));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByRole("button", { name: /^approve$/i })).toBeDisabled();
+    expect(dialog.getByTestId("decide-off-note")).toHaveTextContent(RULES_UNREADABLE.RETRY_ONLY);
+    await user.click(dialog.getByRole("button", { name: /^approve$/i }));
     expect(approveMock).not.toHaveBeenCalled();
   });
 });

@@ -17,7 +17,7 @@ export const rulesUnreadableNow = (id: string, opening: boolean | undefined, ...
 };
 
 // A host hold whose proxy takes no Once: its yes reads as the run, so under unreadable rules nothing can be sent for it.
-const runOnlyHost = (r: ApprovalRequest): boolean =>
+export const runOnlyHost = (r: ApprovalRequest): boolean =>
   isHostCallRequest(r) && !r.requested_scope.exact && r.requested_scope.accepts_once !== true;
 
 // A decision from a handler that was drawn before the newest read: judged against the NEWEST row. Blocked when that row is
@@ -37,5 +37,6 @@ export async function afterScopeRefusal(
 ): Promise<string | null> {
   if (!(err instanceof HttpError) || err.reason !== "decision_scope_above_rule") return null;
   const row = (await reread().catch(() => null))?.find((x) => x.id === id);
-  return row?.rules_unreadable && !runOnlyHost(row) ? RULES_UNREADABLE.AFTER_REFUSAL : null;
+  // Only a viewer the server says may decide can choose Once; for anyone else the advice would point at a button that is off.
+  return row?.rules_unreadable && row.decidable === true && !runOnlyHost(row) ? RULES_UNREADABLE.AFTER_REFUSAL : null;
 }

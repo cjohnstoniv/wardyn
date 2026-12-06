@@ -5,7 +5,7 @@
 
 import { describe, it, expect } from "vitest";
 import type { ApprovalRequest } from "../../../lib/types";
-import { viewerBlockedOnDecision } from "./viewer-blocked";
+import { viewerBlockedOnDecision, viewerRetryOnly } from "./viewer-blocked";
 
 const kubeWrite = {
   id: "ap-1",
@@ -38,6 +38,27 @@ describe("viewerBlockedOnDecision on a row whose rules cannot be read", () => {
   it("calls a security caller blocked when the row has no server yes, and not when it has one", () => {
     expect(viewerBlockedOnDecision([marked], true, false)).toBe(true);
     expect(viewerBlockedOnDecision([{ ...marked, decidable: true }], true, false)).toBe(false);
+  });
+
+  it("calls a legacy run-only host hold blocked for a security caller with the server's yes, and says to retry", () => {
+    const legacy = {
+      id: "h1",
+      kind: "tool_call",
+      requested_scope: { host: "h.example", method: "POST", path: "/p", call_sha256: "ab", hold_seconds: 90 },
+      held: true,
+      rules_unreadable: true,
+      decidable: true,
+    } as unknown as ApprovalRequest;
+    expect(viewerBlockedOnDecision([legacy], true, false)).toBe(true);
+    expect(viewerRetryOnly([legacy])).toBe(true);
+    const once = { ...legacy, requested_scope: { ...legacy.requested_scope, accepts_once: true } } as unknown as ApprovalRequest;
+    expect(viewerBlockedOnDecision([once], true, false)).toBe(false);
+    expect(viewerRetryOnly([once])).toBe(false);
+  });
+
+  it("says retry only while every blocked row waits on the rules, not when a plain admin-only row is among them", () => {
+    expect(viewerRetryOnly([marked])).toBe(true);
+    expect(viewerRetryOnly([marked, { id: "ap-9", kind: "credential", requested_scope: {} } as unknown as ApprovalRequest])).toBe(false);
   });
 
   it("is not blocked while another row on the run is decidable", () => {

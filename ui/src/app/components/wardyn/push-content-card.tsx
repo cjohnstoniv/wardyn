@@ -30,6 +30,7 @@
 import * as React from "react";
 import { Check, Loader2, X } from "lucide-react";
 import type { AgentRun, ApprovalRequest } from "../../lib/types";
+import { RULES_UNREADABLE } from "./copy/approvals";
 import { isHeld, isTerminalRunState, rulesUnreadableOff, type PushContentScope } from "../../lib/types";
 import { absoluteTime, relativeTime } from "../../lib/format";
 import { PUSH } from "./copy/push";
@@ -252,9 +253,10 @@ export function PushContentCard({
             <Button size="sm" variant="outline" disabled={busy !== null || buttonsOff} onClick={onDeny}>
               {busy === "deny" ? <Loader2 className="size-4 animate-spin" /> : <X className="size-4" />} Deny
             </Button>
+            {rulesUnreadableOff(item) && <Chip tone="neutral">{RULES_UNREADABLE.RETRY_ONLY}</Chip>}
           </>
         ) : (
-          <Chip tone="neutral">{SECURITY_ONLY_REASON}</Chip>
+          <Chip tone="neutral">{rulesUnreadableOff(item) ? RULES_UNREADABLE.RETRY_ONLY : SECURITY_ONLY_REASON}</Chip>
         )}
         <span className="ml-auto text-xs text-muted-foreground" title={absoluteTime(item.requested_at)}>
           requested {relativeTime(item.requested_at)}

@@ -24,6 +24,11 @@ describe("afterScopeRefusal", () => {
     expect(await afterScopeRefusal(above, "a1", () => Promise.reject(new Error("503")))).toBeNull();
   });
 
+  it("keeps the server's reason when the marked row has no server yes for this viewer", async () => {
+    expect(await afterScopeRefusal(above, "a1", async () => [egress({ rules_unreadable: true })])).toBeNull();
+    expect(await afterScopeRefusal(above, "a1", async () => [egress({ rules_unreadable: true, decidable: false })])).toBeNull();
+  });
+
   it("keeps the server's reason when the landed row is not marked", async () => {
     expect(await afterScopeRefusal(above, "a1", async () => [egress({ decidable: true })])).toBeNull();
   });

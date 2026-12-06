@@ -53,11 +53,13 @@ import type { AgentRun, ApprovalRequest, DecisionOptions, RunDetail } from "../.
 import {
   canDecideAdoCapability,
   isAdoConsentRequest,
+  rowCap,
   rulesUnreadableOff,
   type AdoCapabilityScope,
   type AdoConsentScope,
 } from "../../lib/types/approvals";
 import { isTerminalRunState } from "../../lib/types";
+import { aboveCap } from "./reason-dialog";
 import { RULES_UNREADABLE } from "./copy/approvals";
 import { ADO } from "../../lib/ado-entra-copy";
 import { clockTime } from "../../lib/format";
@@ -222,9 +224,13 @@ export function AdoCapabilityCard({
   onDeny: (opts: [DecisionOptions]) => void;
 }) {
   const [picked, setPicked] = React.useState<"once" | "run">("run");
-  // A row marked rules_unreadable is decided at Once at most, whoever decides it, and only with the server's own yes: the
-  // staged scope is Once, which is what both verbs send, and the card stays off without that yes.
-  const onceOnly = item.rules_unreadable === true;
+  // The scopes on offer come from the row's own cap: a rule capped below This run, or rules that cannot be read (a marked
+  // row is decided at Once at most), leaves Once. Both verbs send the staged scope, which is Once whenever This run is off,
+  // and stays Once if the cap lifts later, so the readout never flips back by itself.
+  const onceOnly = aboveCap("run", rowCap(item));
+  React.useEffect(() => {
+    if (onceOnly) setPicked("once");
+  }, [onceOnly]);
   const scope = onceOnly ? "once" : picked;
   const buttonsOff = decideOff || rulesUnreadableOff(item);
   const [menuOpen, setMenuOpen] = React.useState(false);
@@ -367,6 +373,7 @@ export function AdoCapabilityCard({
             >
               {busy === "deny" ? <Loader2 className="size-3.5 animate-spin" /> : <X className="size-3.5" />} Deny
             </Button>
+            {rulesUnreadableOff(item) && <Chip tone="neutral">{RULES_UNREADABLE.RETRY_ONLY}</Chip>}
           </div>
           <p className="mt-2.5 text-meta text-muted-foreground">
             {boldFirstWord(scope === "once" ? ADO.REQ_APPROVING_ONCE(thing) : ADO.REQ_APPROVING_RUN(thing))}
@@ -455,7 +462,7 @@ function AdoScopeMenu({
               {SCOPE_LABEL[s]}
             </span>
             <span className="text-meta text-muted-foreground">
-              {onceOnly && s === "run" ? RULES_UNREADABLE.SCOPE_HINT : s === "once" ? ADO.REQ_SCOPE_ONCE_HINT(thing) : ADO.REQ_SCOPE_RUN_HINT(thing)}
+              {s === "once" ? ADO.REQ_SCOPE_ONCE_HINT(thing) : ADO.REQ_SCOPE_RUN_HINT(thing)}
             </span>
           </button>
         ))}

@@ -19,7 +19,7 @@
 import * as React from "react";
 import { Check, Loader2, X } from "lucide-react";
 import type { AgentRun, ApprovalRequest, HostCallScope, HostExactCall } from "../../lib/types";
-import { isHeld, isTerminalRunState } from "../../lib/types";
+import { isHeld, isTerminalRunState, rulesUnreadableOff } from "../../lib/types";
 import { relativeTime, absoluteTime, fmtBytes } from "../../lib/format";
 import { APPROVAL, APPROVAL_BANNER_LABEL } from "./copy";
 import { APPROVAL_HOST_EXACT as EX, APPROVAL_MCP_CALL as MCP, APPROVAL_SCOPE_LABEL, RULES_UNREADABLE } from "./copy/approvals";
@@ -227,7 +227,7 @@ export function HostCallCard({
             </Button>
           </>
         ) : (
-          <Chip tone="neutral">{rulesRefused ? DECIDERS_INBOX.NOT_ONE_OF_DECIDERS : MCP.CANNOT_DECIDE}</Chip>
+          <Chip tone="neutral">{rulesUnreadableOff(item) ? RULES_UNREADABLE.RETRY_ONLY : rulesRefused ? DECIDERS_INBOX.NOT_ONE_OF_DECIDERS : MCP.CANNOT_DECIDE}</Chip>
         )}
         <span className="ml-auto text-xs text-muted-foreground" title={absoluteTime(item.requested_at)}>
           requested {relativeTime(item.requested_at)}

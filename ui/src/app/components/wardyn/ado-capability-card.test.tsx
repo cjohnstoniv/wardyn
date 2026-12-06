@@ -10,6 +10,7 @@ import { MemoryRouter } from "react-router-dom";
 import type { ApprovalRequest } from "../../lib/types";
 import { AdoCapabilityCard, type AdoCardRun } from "./ado-capability-card";
 import { ADO } from "../../lib/ado-entra-copy";
+import { RULES_UNREADABLE } from "./copy/approvals";
 import { heldFieldsFor } from "../../lib/test-hold-fixture";
 import { ADO_CAPABILITIES } from "../../lib/ado-capabilities";
 
@@ -693,5 +694,51 @@ describe("AdoCapabilityCard — the mid-run sign-in state", () => {
     expect(within(card).getByText("Waiting for dana@acme.example")).toBeInTheDocument();
     expect(within(card).getByText(/Only dana@acme.example can sign in again/)).toBeInTheDocument();
     expect(within(card).queryByRole("link")).not.toBeInTheDocument();
+  });
+});
+
+describe("AdoCapabilityCard — the scope on offer follows the row's cap", () => {
+  const cards = (item: ApprovalRequest, onApprove = vi.fn(), onDeny = vi.fn()) => (
+    <MemoryRouter>
+      <AdoCapabilityCard item={item} securityOperator run={OWNER} busy={null} onApprove={onApprove} onDeny={onDeny} />
+    </MemoryRouter>
+  );
+
+  for (const cap of ["once", "until"] as const) {
+    it(`a rule capped at ${cap} turns This run off and both verbs send Once`, async () => {
+      const onApprove = vi.fn();
+      const onDeny = vi.fn();
+      const user = userEvent.setup();
+      render(cards(escalation({ max_scope: cap }), onApprove, onDeny));
+      const card = await screen.findByTestId("ado-capability-card");
+      expect(within(card).getByText(ADO.REQ_SCOPE_READOUT("Once"))).toBeInTheDocument();
+      await user.click(within(card).getByRole("button", { name: /more options/i }));
+      expect(await screen.findByRole("button", { name: /^This run/ })).toBeDisabled();
+      await user.keyboard("{Escape}");
+      await user.click(within(card).getByRole("button", { name: /^Approve$/ }));
+      expect(onApprove).toHaveBeenCalledWith([{ scope: "once" }]);
+      await user.click(within(card).getByRole("button", { name: /^Deny$/ }));
+      expect(onDeny).toHaveBeenCalledWith([{ scope: "once" }]);
+    });
+  }
+
+  it("stays on Once when the cap lifts later, so the readout does not flip back by itself", async () => {
+    const view = render(cards(escalation({ rules_unreadable: true, decidable: true })));
+    const card = await screen.findByTestId("ado-capability-card");
+    expect(within(card).getByText(ADO.REQ_SCOPE_READOUT("Once"))).toBeInTheDocument();
+    view.rerender(cards(escalation({ decidable: true })));
+    expect(within(await screen.findByTestId("ado-capability-card")).getByText(ADO.REQ_SCOPE_READOUT("Once"))).toBeInTheDocument();
+  });
+
+  it("an uncapped row keeps This run as its default", async () => {
+    render(cards(escalation()));
+    expect(within(await screen.findByTestId("ado-capability-card")).getByText(ADO.REQ_SCOPE_READOUT("This run"))).toBeInTheDocument();
+  });
+
+  it("a marked row with no server yes says to try again later beside the off buttons", async () => {
+    render(cards(escalation({ rules_unreadable: true })));
+    const card = await screen.findByTestId("ado-capability-card");
+    expect(within(card).getByRole("button", { name: /^Approve$/ })).toBeDisabled();
+    expect(card).toHaveTextContent(RULES_UNREADABLE.RETRY_ONLY);
   });
 });

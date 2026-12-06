@@ -24,6 +24,7 @@ import {
   canDecideApproval,
   rowCap,
   rulesUnreadableOff,
+  isKubeCallRequest,
   isMCPCallRequest,
   isHostCallRequest,
   decisionArgs,
@@ -37,10 +38,12 @@ import {
 import { AdoCapabilityCard, type AdoCardRun } from "./ado-capability-card";
 import { isPushContentRequest, PushContentCard } from "./push-content-card";
 import { McpCallCard } from "./mcp-call-card";
+import { KubeCallCard } from "./kube-call-card";
+import { clip, isKnownTelemetryHost, rowLabel } from "./live-approvals-labels";
 import { HostCallCard } from "./host-call-card";
 import { ADO } from "../../lib/ado-entra-copy";
 import { APPROVALS } from "../../lib/approvals-copy";
-import { OIDC_HOLD_LANE, REAUTH_ROW, REAUTH_HEADING, REAUTH_SIGNED_IN_TOAST } from "./model-access-copy";
+import { OIDC_HOLD_LANE, REAUTH_HEADING, REAUTH_SIGNED_IN_TOAST } from "./model-access-copy";
 import { OIDC_SIGN_IN } from "./copy/oidc-signin";
 import { aboveCap } from "./reason-dialog";
 import { useShellSetupStatus } from "./model-access-context";
@@ -126,38 +129,6 @@ interface DenyTarget {
 // policy's first_use_hold_seconds CAN override it (configureHold), so under
 // a longer hold this chip stops flagging at 30s; wire the policy value
 // through if anyone ships a policy that sets it.
-
-// rowLabel is the identity string behind a row: the host for an egress hold, the tool and its command for a tool
-// hold. It names the telemetry tag and the Deny dialog; the row itself reads deriveTitle, as the Approvals card does.
-// clip() keeps the strip one line tall.
-function rowLabel(a: ApprovalRequest): string {
-  // A re-auth row has no host and no tool: its scope is an identity. The label
-  // states the NEED, which is all the row proves.
-  if (a.kind === "credential_reauth") return REAUTH_ROW.label;
-  if (a.kind !== "tool_call") return String((a.requested_scope?.host as string) ?? "unknown host");
-  const parts = [a.requested_scope?.tool, a.requested_scope?.cmd]
-    .map((v) => (typeof v === "string" ? v.trim() : ""))
-    .filter(Boolean);
-  return parts.join(": ") || "a tool call";
-}
-
-// D7 — the agent CLI's own known telemetry endpoints (DATA-FLOW.md:27,
-// DEMO-SCRIPT.md:701). Client-side recognition only — this is identification
-// for the tag, not a policy; the row still decides through the normal
-// Approve/Deny controls.
-const KNOWN_TELEMETRY_HOSTS = ["http-intake.logs.us5.datadoghq.com"];
-
-function isKnownTelemetryHost(host: string): boolean {
-  return KNOWN_TELEMETRY_HOSTS.some((known) =>
-    known.startsWith("*.") ? host === known.slice(2) || host.endsWith(known.slice(1)) : host === known,
-  );
-}
-
-const STRIP_LABEL_MAX = 72;
-
-function clip(s: string): string {
-  return s.length > STRIP_LABEL_MAX ? s.slice(0, STRIP_LABEL_MAX - 1) + "…" : s;
-}
 
 // Two rows, then the overflow link — the strip sits UNDER the terminal it
 // belongs to and must never grow past it. A fifth held row pushing the session
@@ -539,11 +510,19 @@ export function LiveApprovals({
   // sends a body, just an empty options list; this card never builds one.
   const decidePush = (a: ApprovalRequest, approve: boolean) => decideAdo(a, approve, []);
 
+  // The dialog's row as the newest poll has it: off once it is marked and the server has not said this viewer may decide.
+  const denyOff = !!denyTarget && unreadableOff(pending.find((x) => x.id === denyTarget.request.id) ?? denyTarget.request);
   const confirmDeny = async () => {
     if (!denyTarget) return;
     // The cap may have tightened since the dialog opened: narrow to Once and show its text before anything is sent.
     if (denyTarget.request.kind === "egress_domain" && aboveCap(denyTarget.scope, latestCap(denyTarget.request.id))) {
       setDenyTarget((t) => t && { ...t, scope: "once", until: undefined });
+      return;
+    }
+    // The newest row has lost its server yes under unreadable rules: the dialog stays open and says why.
+    const newest = latestRows.current.find((x) => x.id === denyTarget.request.id);
+    if (newest && unreadableOff(newest)) {
+      toast.error(RULES_UNREADABLE.RETRY_ONLY);
       return;
     }
     await decide(denyTarget.request, false, denyTarget.scope, denyTarget.until);
@@ -721,6 +700,24 @@ export function LiveApprovals({
               listed={a.decidable === true}
               run={run}
               decideOff={cardOff(a)}
+              busy={cardBusy.get(a.id) ?? null}
+              onApprove={() => decidePush(a, true)}
+              onDeny={() => decidePush(a, false)}
+            />
+            </PolicyGate>
+            </CardShell>
+          );
+        }
+        // One held kubectl write: its own card, which shows the exact body and keeps Approve off when the server sent none
+        // (the strip's plain row shows only the method and namespace).
+        if (isKubeCallRequest(a) && a.state === "PENDING") {
+          return (
+            <CardShell key={a.id} shellRef={rowRef(a.id)}>
+            <PolicyGate item={a}>
+            <KubeCallCard
+              item={a}
+              canDecide={canDecideCard(a)}
+              run={run}
               busy={cardBusy.get(a.id) ?? null}
               onApprove={() => decidePush(a, true)}
               onDeny={() => decidePush(a, false)}
@@ -967,6 +964,11 @@ export function LiveApprovals({
                 : denyTarget?.request.kind === "credential"
                   ? "Denying refuses this credential mint — the agent gets no key. The allowlist still governs what the run can reach; this decision doesn't touch it."
                   : denyDialogCopy(denyTarget?.scope ?? "run", { until: denyTarget?.until })}
+              {denyOff && (
+                <span className="mt-2 block" data-testid="deny-off-note">
+                  {RULES_UNREADABLE.RETRY_ONLY}
+                </span>
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -976,7 +978,7 @@ export function LiveApprovals({
               // Enter while the first decide() was still in flight) could fire
               // confirmDeny() twice concurrently, same race the row buttons
               // already guard against via busyRows.
-              disabled={!!denyTarget && busyRows.has(denyTarget.request.id)}
+              disabled={denyOff || (!!denyTarget && busyRows.has(denyTarget.request.id))}
               onClick={(e) => {
                 e.preventDefault();
                 void confirmDeny();
