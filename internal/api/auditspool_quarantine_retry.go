@@ -12,7 +12,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
+	"strings"
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -42,7 +44,7 @@ var quarantineRetryRecordMax = 64 << 20
 //
 // A timeout, a lock-wait abort or a deferred re-seal says nothing about the line: no further store call is made,
 // and that line and every line after it are kept unattempted, to wait for the next start. One warning with the
-// counts, the reason and the store's last error is logged when a pass stops early, lands nothing or copies a record
+// counts, the reason and the class of the store's last refusal is logged when a pass stops early, lands nothing or copies a record
 // through; it never carries a line.
 //
 // The sidecar is streamed: one record at a time in, through a 64 KiB reader, and kept lines out through a buffered
@@ -59,6 +61,11 @@ func (a *AuditSpool) RetryQuarantine(ctx context.Context, rec audit.Recorder) (l
 	defer a.qmu.Unlock()
 
 	path := a.quarantinePath()
+	// A crash after the rewrite began leaves its temporary file behind, with the sidecar still whole; nothing
+	// durable depends on it, so it goes before anything else, whether or not there is a sidecar.
+	if fi, lerr := os.Lstat(path + ".tmp"); lerr == nil && fi.Mode().IsRegular() {
+		_ = os.Remove(path + ".tmp")
+	}
 	src, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, 0, nil
@@ -83,7 +90,7 @@ func (a *AuditSpool) RetryQuarantine(ctx context.Context, rec audit.Recorder) (l
 	in := bufio.NewReaderSize(src, spoolCopyChunk)
 	var buf []byte
 	var stopReason string // why no further store call was made; empty while the pass runs on
-	var lastErr error     // the store's last refusal
+	var lastErr error     // the store's last refusal; only its class is ever logged
 	oversize := 0
 	var off int64 // where the record being read starts
 	for {
@@ -137,7 +144,11 @@ func (a *AuditSpool) RetryQuarantine(ctx context.Context, rec audit.Recorder) (l
 		if stopReason != "" && out == nil {
 			// Nothing has landed and nothing more will be tried: the sidecar stays as it is, uncopied. The rest
 			// is only counted.
-			left += int(countSpoolLinesIn(in))
+			n, cerr := countQuarantineRecords(in)
+			if cerr != nil {
+				return 0, 0, fmt.Errorf("read audit spool quarantine: %w", cerr)
+			}
+			left += int(n)
 			break
 		}
 	}
@@ -145,9 +156,11 @@ func (a *AuditSpool) RetryQuarantine(ctx context.Context, rec audit.Recorder) (l
 		// Counts and the reason only: never a line. The next start tries what is left; nothing retries sooner.
 		slog.WarnContext(ctx, "wardynd: quarantined audit spool lines not all re-fed; the rest wait for the next start",
 			slog.Int("landed", landed), slog.Int("left", left), slog.Int("oversize", oversize),
-			slog.String("stopped", stopReason), slog.Any("last_store_error", lastErr))
+			slog.String("stopped", stopReason), slog.String("store_error_class", storeErrorClass(lastErr)),
+			slog.String("sqlstate", storeErrorSQLState(lastErr)))
 	}
 	if landed == 0 {
+		a.quarantined.Store(int64(left)) // the whole file was read: the gauge is the depth observed, not what boot counted
 		return 0, left, nil
 	}
 	if err := out.Flush(); err != nil {
@@ -274,4 +287,101 @@ func (a *AuditSpool) retryQuarantineOnStart(ctx context.Context, rec audit.Recor
 	if _, _, err := a.RetryQuarantine(ctx, rec); err != nil {
 		slog.WarnContext(ctx, "wardynd: quarantined audit spool lines not re-fed", slog.Any("err", err))
 	}
+}
+
+// storeErrorClass is the closed class of a store refusal for the startup warning: never the error's text, which can
+// repeat an archived event's action, outcome or data. One of none, deferred, timeout, lock_wait, outcome_rejected,
+// store_unavailable or other.
+func storeErrorClass(err error) string {
+	state := storeErrorSQLState(err)
+	var netErr net.Error
+	switch {
+	case err == nil:
+		return "none"
+	case errors.Is(err, audit.ErrReplayDeferred):
+		return "deferred"
+	case errors.Is(err, store.ErrAuditOutcome):
+		return "outcome_rejected"
+	case errors.Is(err, store.ErrAuditAppendBusy), state == sqlStateLockNotAvailable:
+		return "lock_wait"
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled), state == sqlStateQueryCanceled:
+		return "timeout"
+	case strings.HasPrefix(state, "08"), strings.HasPrefix(state, "57P"), strings.HasPrefix(state, "53"),
+		errors.As(err, &netErr), errors.Is(err, io.ErrUnexpectedEOF):
+		return "store_unavailable"
+	}
+	return "other"
+}
+
+// storeErrorSQLState is the five-character SQLSTATE a driver error carries, or "" when it has none or the value is
+// not five upper-case letters and digits.
+func storeErrorSQLState(err error) string {
+	var coded interface{ SQLState() string }
+	if !errors.As(err, &coded) {
+		return ""
+	}
+	state := coded.SQLState()
+	if len(state) != 5 {
+		return ""
+	}
+	for i := 0; i < len(state); i++ {
+		if c := state[i]; (c < '0' || c > '9') && (c < 'A' || c > 'Z') {
+			return ""
+		}
+	}
+	return state
+}
+
+// countQuarantineRecords counts the lines of r that hold something other than whitespace, through one fixed buffer:
+// the records the retry pass sees. A torn tail with no newline is a record.
+func countQuarantineRecords(r io.Reader) (int64, error) {
+	buf := make([]byte, spoolCopyChunk)
+	var n int64
+	content := false
+	for {
+		k, err := r.Read(buf)
+		for _, c := range buf[:k] {
+			switch c {
+			case '\n':
+				if content {
+					n++
+				}
+				content = false
+			case ' ', '\t', '\r', '\v', '\f':
+			default:
+				content = true
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return n, err
+		}
+	}
+	if content {
+		n++
+	}
+	return n, nil
+}
+
+// bootQuarantineDepth is the quarantine gauge's value at start: the records in the sidecar, counted as the retry
+// pass counts them. No sidecar is 0. A sidecar that cannot be read in full is logged and counts at least 1, because
+// the trail is missing something and a healthy-looking 0 would hide it.
+func bootQuarantineDepth(path string) int64 {
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0
+	}
+	if err != nil {
+		slog.Warn("wardynd: audit spool quarantine file unreadable at start; its depth is unknown", slog.Any("err", err))
+		return 1
+	}
+	defer f.Close()
+	n, err := countQuarantineRecords(f)
+	if err != nil {
+		slog.Warn("wardynd: audit spool quarantine file not read in full at start; its depth is a lower bound", slog.Any("err", err))
+		return max(n, 1)
+	}
+	return n
 }

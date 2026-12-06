@@ -383,8 +383,9 @@ copy is permanent.
   leaves the quarantine file, and the quarantine gauge falls with it; a line still refused stays. The pass runs
   once per start and nothing retries it sooner. If the store is unavailable, or a timeout, a deferred seal or a lock
   wait stops the pass, the remaining lines wait for the next start, and wardynd logs one warning with the counts, the
-  reason and the store's last error. Repeated deferrals at the same head can keep later rows waiting. A record over
-  64 MiB is copied back unread, and the warning counts it: recover it by hand (see the quarantine paragraph below).
+  reason and the class of the store's last refusal (never its text). Repeated deferrals at the same head can keep
+  later rows waiting. A record over 64 MiB is copied back unread, and the warning counts it: recover it by hand (see
+  the quarantine paragraph below).
 - A missing or mismatched cursor restarts replay from
   the beginning and can duplicate events; replay is at-least-once.
 
@@ -1013,16 +1014,23 @@ commands are the ones in "Back them up" and "Restore them", and in
   - After three consecutive rejections of the same line the drain now tries the lines *behind* it,
     - and **only if the store accepts one** (proving it is up, and that the problem is that line) moves the rejected
       line to `<spool>.quarantine` —
-    - fsync'd there before it leaves the spool, verbatim, so the file is a valid JSONL spool you can move back onto
-      the spool path once the cause is fixed.
+    - fsync'd there before it leaves the spool, verbatim, so each line is a valid JSONL record: once the cause is
+      fixed, wardynd re-feeds them itself at the next start, and a line it cannot (see below) is recovered by the
+      stopped, append-only steps below, never by moving the whole file over the spool.
     - At each start wardynd tries each quarantined line once more: a line the store now takes is recorded and
       leaves the quarantine file, and the gauge falls with it; a line still refused stays, byte for byte. The pass
       runs once per start. If the store is unavailable, or a timeout, a deferred seal or a lock wait stops it, the
-      rest wait for the next start and a warning says so, because the drain's ticker reads only the main spool. A
-      recovered decision row is stored once only if it arrives within 24 hours of its first append.
+      rest wait for the next start and a warning says so (counts, reason and the class of the store's last refusal,
+      never its text), because the drain's ticker reads only the main spool. A recovered decision row is stored once
+      only if it arrives within 24 hours of its first append.
     - A record up to 64 MiB is read and tried one at a time, however long. A longer one is copied back unread and the
-      warning counts it. To recover it, stop wardynd, append its line to the spool file and delete it from
-      `<spool>.quarantine`; the drain's passes read a line of any length.
+      warning counts it. To recover it, stop wardynd and keep the original file. Append exactly one complete,
+      newline-terminated record to the spool, adding a newline first if the spool's last byte is not one, or the
+      record joins a torn tail and the drain discards both. Sync the file, then start wardynd; a pure append keeps the
+      cursor. First confirm the underlying refusal is fixed: a still-refused head over 64 MiB fills the drain's whole
+      read window and delays the rows behind it. Confirm the event id in the queryable trail before deleting its line
+      from `<spool>.quarantine`, again with wardynd stopped. With Helm HA both files live in the pod's own emptyDir:
+      copy the owning replica's recovery files off before deleting or replacing that pod.
   - A store that is simply down accepts nothing, so nothing is ever quarantined during an outage.
   - Before the move, the drain writes an `audit.spool.quarantine` row on the event's run, if any, so a confined
     workspace replay of that run ends as failed, not clean; if the store refuses that row too, the line stays.
@@ -1065,10 +1073,14 @@ commands are the ones in "Back them up" and "Restore them", and in
   - A run like that is exactly what "an event shape from another binary version" produces.
   - It is not silent: the held-back line is logged at WARN by event id every tick, which reads differently from the
     drain-deferred line an outage produces, and the spool gauge stays flat.
-  - With the store demonstrably up and that WARN repeating, triage the spool by hand: stop wardynd, move the head
-    lines to `<spool>.quarantine` yourself, delete `<spool>.consumed` (the cursor names byte offsets, which the edit
-    moved; replay then restarts from the beginning, at least once), and start it again. Never edit either file while
-    wardynd runs: its lock cannot cover your edit.
+  - With the store demonstrably up and that WARN repeating, triage the spool by hand. Do not hand-move a run's
+    events into `<spool>.quarantine`: that skips the `audit.spool.quarantine` row wardynd writes first, so a confined
+    replay of the run can look clean despite the missing event. Let wardynd quarantine them. For a run already
+    triaged by hand, treat its earlier verdict as unverified: recover the event, then replay again for a fresh one;
+    a byte backup is no substitute for the row. For events of no run, stop wardynd, move the head lines yourself,
+    delete `<spool>.consumed` (the cursor names byte offsets, which the edit moved; replay then restarts from the
+    beginning, at least once) and start it again. Never edit either file while wardynd runs: its lock cannot cover
+    your edit.
   - Second, one drain pass is deadline-bounded (15s, half the tick).
   - The spool lock is held across the store call, so a call that never returns would otherwise stall every request
     whose own audit write falls back to the spool.

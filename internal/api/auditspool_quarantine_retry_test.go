@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -308,7 +310,8 @@ func TestAuditSpool_RetryQuarantine_DeferredHeadCreatesNoTemporaryFile(t *testin
 // Lines before the first one to land are copied once, in place, with blank separators gone from the count: the
 // gauge is set to what is left in the file whatever it held before, a restored sidecar's boot count included.
 func TestAuditSpool_RetryQuarantine_PrefixKeptAndGaugeSetToWhatIsLeft(t *testing.T) {
-	sp, err := NewAuditSpool(filepath.Join(t.TempDir(), "audit-spool.jsonl"))
+	spoolPath := filepath.Join(t.TempDir(), "audit-spool.jsonl")
+	sp, err := NewAuditSpool(spoolPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,6 +332,23 @@ func TestAuditSpool_RetryQuarantine_PrefixKeptAndGaugeSetToWhatIsLeft(t *testing
 	}
 	if q := sp.Quarantined(); q != 3 {
 		t.Errorf("Quarantined() = %d, want exactly the 3 lines left", q)
+	}
+	// Reopened, the boot count sees the same three records, not the blank separator; and a pass that lands nothing
+	// sets the gauge to the depth it observed.
+	reopened, err := NewAuditSpool(spoolPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q := reopened.Quarantined(); q != 3 {
+		t.Errorf("after a reopen Quarantined() = %d, want 3 records", q)
+	}
+	reopened.quarantined.Store(9)
+	refuse := &quarantineTestRecorder{refuse: map[uuid.UUID]error{r1: errors.New("invalid input"), r2: errors.New("invalid input")}}
+	if landed, left, err := reopened.RetryQuarantine(context.Background(), refuse); err != nil || landed != 0 || left != 3 {
+		t.Fatalf("a pass that lands nothing = %d, %d, %v; want 0 landed and 3 left", landed, left, err)
+	}
+	if q := reopened.Quarantined(); q != 3 {
+		t.Errorf("after a pass that landed nothing Quarantined() = %d, want the observed 3", q)
 	}
 	// Everything lands: the file goes and the gauge reads 0, though it had read more.
 	sp.quarantined.Store(7)
@@ -441,7 +461,8 @@ func TestAuditSpool_RetryQuarantine_StoreDownWarnsAndKeepsEverything(t *testing.
 		t.Fatal(err)
 	}
 	sp.quarantined.Store(2)
-	down := errors.New("connection refused")
+	const archived = "archived-action-7f3a9c"
+	down := fmt.Errorf("%w: action %q outcome %q", store.ErrAuditOutcome, archived, archived)
 	rec := &quarantineTestRecorder{refuse: map[uuid.UUID]error{a: down, b: down}}
 	if landed, left, err := sp.RetryQuarantine(context.Background(), rec); err != nil || landed != 0 || left != 2 {
 		t.Fatalf("RetryQuarantine = %d, %d, %v; want 0 landed, 2 left", landed, left, err)
@@ -453,12 +474,12 @@ func TestAuditSpool_RetryQuarantine_StoreDownWarnsAndKeepsEverything(t *testing.
 	if n := strings.Count(out, "not all re-fed"); n != 1 {
 		t.Fatalf("the warning was logged %d times, want once: %s", n, out)
 	}
-	for _, want := range []string{"level=WARN", "landed=0", "left=2", "connection refused", "next start"} {
+	for _, want := range []string{"level=WARN", "landed=0", "left=2", "store_error_class=outcome_rejected", "next start"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the warning lacks %q: %s", want, out)
 		}
 	}
-	if strings.Contains(out, "evil.example") || strings.Contains(out, a.String()) {
+	if strings.Contains(out, "evil.example") || strings.Contains(out, a.String()) || strings.Contains(out, archived) {
 		t.Errorf("the warning carries line content: %s", out)
 	}
 }
@@ -495,5 +516,69 @@ func TestAuditSpool_RetryQuarantine_WarnsOnlyWhenSomethingWaits(t *testing.T) {
 	}
 	if out := logs2.String(); strings.Contains(out, "not all re-fed") {
 		t.Errorf("a pass that landed everything warned: %s", out)
+	}
+}
+
+type codedTestError struct{ state, text string }
+
+func (e codedTestError) Error() string    { return e.text }
+func (e codedTestError) SQLState() string { return e.state }
+
+// The warning's class for a store refusal is one of a closed set, and its SQLSTATE only a five-character code.
+func TestStoreErrorClass(t *testing.T) {
+	for _, c := range []struct {
+		err          error
+		class, state string
+	}{
+		{nil, "none", ""},
+		{audit.ErrReplayDeferred, "deferred", ""},
+		{fmt.Errorf("%w: action %q", store.ErrAuditOutcome, "x"), "outcome_rejected", ""},
+		{store.ErrAuditAppendBusy, "lock_wait", ""},
+		{codedTestError{"55P03", "secret-text"}, "lock_wait", "55P03"},
+		{codedTestError{"57014", "secret-text"}, "timeout", "57014"},
+		{context.DeadlineExceeded, "timeout", ""},
+		{codedTestError{"08006", "secret-text"}, "store_unavailable", "08006"},
+		{codedTestError{"23514", "secret-text"}, "other", "23514"},
+		{codedTestError{"bad state; secret-text", "secret-text"}, "other", ""},
+		{errors.New("secret-text"), "other", ""},
+	} {
+		if got := storeErrorClass(c.err); got != c.class {
+			t.Errorf("storeErrorClass(%v) = %q, want %q", c.err, got, c.class)
+		}
+		if got := storeErrorSQLState(c.err); got != c.state {
+			t.Errorf("storeErrorSQLState(%v) = %q, want %q", c.err, got, c.state)
+		}
+	}
+}
+
+// A temporary file a crashed rewrite left behind is removed at the next start, with or without a sidecar, and a
+// leftover that is not a regular file is not touched.
+func TestAuditSpool_RetryQuarantine_RemovesAnAbandonedTemporaryFile(t *testing.T) {
+	sp, err := NewAuditSpool(filepath.Join(t.TempDir(), "audit-spool.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := sp.quarantinePath() + ".tmp"
+	if err := os.WriteFile(tmp, []byte("half a rewrite"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if landed, left, err := sp.RetryQuarantine(context.Background(), &quarantineTestRecorder{}); err != nil || landed != 0 || left != 0 {
+		t.Fatalf("no sidecar = %d, %d, %v", landed, left, err)
+	}
+	if _, err := os.Stat(tmp); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the abandoned temporary file with no sidecar: %v, want it removed", err)
+	}
+	line := quarantineTestLine(t, uuid.New(), false) + "\n"
+	if err := os.WriteFile(sp.quarantinePath(), []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tmp, []byte("half a rewrite"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if landed, left, err := sp.RetryQuarantine(context.Background(), &quarantineTestRecorder{}); err != nil || landed != 1 || left != 0 {
+		t.Fatalf("with a sidecar = %d, %d, %v", landed, left, err)
+	}
+	if _, err := os.Stat(tmp); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the abandoned temporary file beside a sidecar: %v, want it removed", err)
 	}
 }

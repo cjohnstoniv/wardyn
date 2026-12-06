@@ -169,7 +169,7 @@ func NewAuditSpool(path string) (*AuditSpool, error) {
 	// batch (a crash between rec.Record succeeding and the on-disk trim).
 	a.consumed = seedSpoolCursor(a.consumedPath(), path, spoolFileSize(path))
 	a.lines.Store(countSpoolLinesFrom(path, a.consumed))
-	a.quarantined.Store(countSpoolLines(a.quarantinePath()))
+	a.quarantined.Store(bootQuarantineDepth(a.quarantinePath()))
 	// Said once, at boot, where an operator reads it — not left to be inferred
 	// from a quarantine counter that came back 0 after a deploy. WARN rather
 	// than a refusal: an ephemeral spool is still better than no spool (it
