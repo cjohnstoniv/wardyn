@@ -531,7 +531,7 @@ A service identity is automation that runs under its own name. It is not a perso
 - **Pin a portal to one unit** with `"run_in_under":"<unit id or exact name>"` at registration. The default is no pin.
   - A run through a pinned portal must resolve to that unit or one below it, or `POST /runs` and `POST /runs/preflight` answer `403` `portal_unit_scope`. A default context outside the unit is refused too.
   - The person's restrictions still apply after the pick.
-  - The pin is set at registration only; register a new portal to change it. A deleted unit leaves a portal that refuses every launch. An unreadable portal record answers `503` `portal_unit_unavailable`.
+  - The pin is set at registration only; register a new portal to change it. A deleted unit leaves a portal that refuses every launch. An unreadable portal record or unit list answers `503` `portal_unit_unavailable` on create, and the same on extend and on an attach ticket's mint or redemption: it never reads as an unpinned portal.
   - The pin is not checked against any other setting: a super admin may pin any unit.
   - A platform's tools can travel as inline `components` on the portal's `POST /runs`. Anything naming a secret stays an organisation component.
 
