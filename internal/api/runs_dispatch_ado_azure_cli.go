@@ -29,6 +29,8 @@ const (
 	// adoAzureCLIRelease is the first release whose proxy image reads ado_grant.cli_tenant_id; it is the floor for
 	// this server's own image. A runner judges its own image (runnerwire.ProxySettingADOCLITenant).
 	adoAzureCLIRelease = "0.11.0-rc.12"
+	// adoCLIPolicyReachesEntra is the sentence of the run.ado_cli.skip row.
+	adoCLIPolicyReachesEntra = "The run's Azure CLI was not signed in to Azure DevOps: the run's policy allows all egress, or allows the Microsoft sign-in host (login.microsoftonline.com) directly (with no port, or port 443), and Wardyn stages no sign-in beside that."
 )
 
 // signInADOAzureCLI signs the run's Azure CLI in for Azure DevOps, once every lane's withdrawal is decided, so
@@ -37,7 +39,9 @@ const (
 // tenant-level profile and the gate's CLITenantID. Nothing is staged when any of these hold:
 //   - the lane is gone, or is a Server lane;
 //   - the door's endpoint is withheld (loginDoorWithheld) or the run's policy denies the Entra host;
-//   - (with no arm) the policy reaches the Entra host itself, so its own sign-ins keep working;
+//   - (with no arm) the policy allows all egress or names the Entra host directly (namesLoginDoor), so its own
+//     sign-ins keep working; this one is recorded as run.ado_cli.skip. An allowed entry for the host on another
+//     port alone also stages nothing, and records nothing;
 //   - (with no arm) the lane is delivered via_org;
 //   - (with no arm) the proxy the run starts is not known to load the key.
 func (s *Server) signInADOAzureCLI(ctx context.Context, run types.AgentRun, ado adoEntraRun, lane *adoEntraLane,
@@ -52,8 +56,13 @@ func (s *Server) signInADOAzureCLI(ctx context.Context, run types.AgentRun, ado 
 			[]string{azureCLICacheScope, adoAzureCLIScope}, s.cfg.Now()))
 		return
 	}
-	if loads, _ := s.adoCLIDoorLoads(run); !loads || policy.AllowAllEgress ||
-		ceilingDenies(policy.AllowedDomains, proxy.AzureLoginHost) || s.adoLaneViaOrg(ctx, run) {
+	if policy.AllowAllEgress || slices.ContainsFunc(policy.AllowedDomains, namesLoginDoor) {
+		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.ado_cli.skip", run.ID.String(), "success",
+			mustJSON(map[string]string{"reason": "policy_reaches_entra", "detail": adoCLIPolicyReachesEntra})))
+		return
+	}
+	if loads, _ := s.adoCLIDoorLoads(run); !loads || ceilingDenies(policy.AllowedDomains, proxy.AzureLoginHost) ||
+		s.adoLaneViaOrg(ctx, run) {
 		return
 	}
 	lane.gate.CLITenantID = ado.tenantID

@@ -6,7 +6,6 @@ package api
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -32,10 +31,10 @@ func (s *prewrapHintStore) GetBaseImageByRef(_ context.Context, _ string, ref st
 	return s.row, nil
 }
 
-// With no image builder, a digest no prewrapped row names keeps the builder reason and text and adds the
-// way to register it, but only where this control plane can check a prewrapped image. A row that is not
-// ready, a store that cannot be read, a tag, and a substrate that checks nothing keep today's answers. The
-// workspace door's refusal carries the same hint.
+// With no image builder, an image no prewrapped row names keeps the builder reason and leads with the way to
+// register it (a digest is told to register it, a tag to pin it by digest first), but only where this control
+// plane can check a prewrapped image. A row that is not ready, a store that cannot be read, and a substrate
+// that checks nothing keep today's answers. The workspace door's refusal leads with the same hint.
 func TestValidateImageBuildRequest_UnregisteredPrewrappedDigest(t *testing.T) {
 	unregistered := "ghcr.io/acme/agent@sha256:" + strings.Repeat("ab", 32)
 	waiting := "ghcr.io/acme/waiting@sha256:" + strings.Repeat("cd", 32)
@@ -52,7 +51,10 @@ func TestValidateImageBuildRequest_UnregisteredPrewrappedDigest(t *testing.T) {
 		{"a substrate that checks nothing", unregistered, &fakeRunner{}, nil, reasonImageBuilderUnavailable, false},
 		{"a checker that cannot check now", unregistered, &prewrapRunner{fakeRunner: &fakeRunner{}, unavailable: "no NetworkPolicy enforcement"}, nil, reasonImageBuilderUnavailable, false},
 		{"a store that cannot be read", unregistered, checker, errors.New("connection refused"), reasonImageBuilderUnavailable, false},
-		{"a tag", "ghcr.io/acme/agent:1", checker, nil, reasonImageBuilderUnavailable, false},
+		{"a tag, checkable here", "ghcr.io/acme/agent:1", checker, nil, reasonImageBuilderUnavailable, true},
+		{"a tag, a substrate that checks nothing", "ghcr.io/acme/agent:1", &fakeRunner{}, nil, reasonImageBuilderUnavailable, false},
+		{"a tag with a control character", "ghcr.io/acme/agent:1\nsecond line", checker, nil, reasonImageBuilderUnavailable, false},
+		{"a tag over 512 bytes", "ghcr.io/acme/agent:" + strings.Repeat("a", 600), checker, nil, reasonImageBuilderUnavailable, false},
 		{"a registered row not ready", waiting, checker, nil, reasonPrewrappedImageNotRegistered, false},
 	} {
 		h := newHarness(t)
@@ -64,21 +66,33 @@ func TestValidateImageBuildRequest_UnregisteredPrewrappedDigest(t *testing.T) {
 			t.Errorf("%s: reason %q, want %q (%s)", tc.name, reason, tc.reason, msg)
 			continue
 		}
-		hint := fmt.Sprintf(prewrappedRegisterHint, tc.image)
-		if strings.HasSuffix(msg, hint) != tc.hint {
+		hint := prewrappedHint(tc.image)
+		if strings.HasPrefix(msg, hint) != tc.hint {
 			t.Errorf("%s: hint given = %v, want %v: %s", tc.name, !tc.hint, tc.hint, msg)
+		}
+		if reason == reasonPrewrappedImageNotRegistered && msg != prewrappedNotReadyMsg("image "+tc.image) {
+			t.Errorf("%s: an explicit image's not-ready refusal = %q, want it to name the reference", tc.name, msg)
 		}
 		if reason != reasonImageBuilderUnavailable {
 			continue
+		}
+		if !tc.hint && strings.Contains(msg, tc.image) {
+			t.Errorf("%s: the refusal echoes the image: %q", tc.name, msg)
 		}
 		if !strings.Contains(msg, "no image builder wired") {
 			t.Errorf("%s: the builder text is gone: %s", tc.name, msg)
 		}
 		ws := workspaceNoBuilderMsg(msg, tc.image)
-		if want := fmt.Sprintf(workspaceBaseImageNoBuilderMsg, tc.image); !strings.HasPrefix(ws, want) || strings.HasSuffix(ws, hint) != tc.hint {
-			t.Errorf("%s: workspace refusal %q", tc.name, ws)
+		plain := workspaceBaseImageNoBuilderMsg
+		if strings.Contains(ws, tc.image) {
+			t.Errorf("%s: the workspace refusal echoes the saved image: %q", tc.name, ws)
 		}
-		if !tc.hint && ws != fmt.Sprintf(workspaceBaseImageNoBuilderMsg, tc.image) {
+		if want := plain; tc.hint {
+			want = prewrappedHintFor(workspaceSavedImage, tc.image) + " " + workspacePrewrappedTail
+			if ws != want {
+				t.Errorf("%s: workspace refusal %q, want %q", tc.name, ws, want)
+			}
+		} else if ws != plain {
 			t.Errorf("%s: workspace refusal changed: %q", tc.name, ws)
 		}
 	}
@@ -86,10 +100,19 @@ func TestValidateImageBuildRequest_UnregisteredPrewrappedDigest(t *testing.T) {
 	cfg := baseTestConfig(h, &prewrapHintStore{})
 	cfg.Runner = checker
 	msg, _ := New(cfg).validateImageBuildRequest(context.Background(), createRunRequest{Image: unregistered})
-	if want := "a custom sandbox image was requested but this control plane has no image builder wired " +
-		"(start wardynd with -tags docker and set WARDYN_ENVBUILD_TOOLS_DIR / -envbuild). Image " + unregistered +
-		" is pinned by digest but is not registered as a prewrapped base image: if it is built FROM agent-base, register it " +
-		"(POST /api/v1/base-images with kind \"prewrapped\", or Images in the console), then retry the run once the image passes its check."; msg != want {
+	if want := "Image " + unregistered +
+		" is pinned by digest but is not registered as a prewrapped base image: if it is built FROM agent-base, an admin or security admin registers it " +
+		"(POST /api/v1/base-images with kind \"prewrapped\", or Images in the console; a member asks one of them, " +
+		"and for an image grant on the digest if the run needs one), then retry the run once the image passes its check. " +
+		noImageBuilderClause; msg != want {
 		t.Errorf("refusal =\n%s\nwant\n%s", msg, want)
+	}
+	const tag = "ghcr.io/acme/agent:1"
+	msg, _ = New(cfg).validateImageBuildRequest(context.Background(), createRunRequest{Image: tag})
+	if want := "Image " + tag + " is not pinned by digest, and a prewrapped base image is registered by its digest: " +
+		"if it is built FROM agent-base, an admin or security admin registers it as <repository>@sha256:<digest> " +
+		"(POST /api/v1/base-images with kind \"prewrapped\", or Images in the console; a member asks one of them, " +
+		"and for an image grant on the digest if the run needs one), then run that digest once it passes its check. " + noImageBuilderClause; msg != want {
+		t.Errorf("tag refusal =\n%s\nwant\n%s", msg, want)
 	}
 }

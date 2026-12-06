@@ -335,11 +335,14 @@ var defaultChanges = []defaultChange{
 			"as source stdout, complete once the capture is final, where it read source recording, always incomplete, after the run ended. " +
 			"The output also sits unmasked in the agent container's log on its node until the pod is deleted, as an unrecorded run's does: " +
 			"anyone with pods/log on the namespace can read it, not only pods/exec, and a cluster log collector may ship it off the node and keep it " +
-			"after the pod is deleted. Before this change a recorded run's terminal output was in neither place. An agent image older than this release " +
-			"keeps no output on such a run: it reads empty and incomplete. Two kinds of image keep an older wardyn-rec: one pinned in WARDYN_AGENT_IMAGES, " +
+			"after the pod is deleted. Before this change a recorded run's terminal output was in neither place. In the default stream mode, an agent image whose " +
+			"wardyn-rec is older than this release makes no live copy: nothing streams and the output reads empty and incomplete, though a usable terminal recording " +
+			"can still fill it after the run exits. Two kinds of image can keep an older wardyn-rec: a ref in WARDYN_AGENT_IMAGES that names an older image, " +
 			"and a registered pre-wrapped image built FROM an older agent-base. A run started before the upgrade whose recording recovery is still pending " +
 			"gets an output gap after it, because the server reads the runner's current capability.",
-		Old: "Use agent images from this release, and rebuild registered pre-wrapped images on its agent-base; no setting restores the old source.",
+		Old: "Point any older WARDYN_AGENT_IMAGES ref at a current image, and rebuild registered pre-wrapped images on the current agent-base. " +
+			"To read the output from the recording as before, set recording_output: recording-only in the policy (added in 0.11.0-rc.13) " +
+			"only once every image the run can use has a wardyn-rec from 0.11.0-rc.13 or later: a task on an image whose wardyn-rec predates 0.11.0-rc.13 does not start, because that wardyn-rec rejects the -recording-only flag and runs nothing.",
 		Applies: func(e upgradeEstate) bool {
 			return (e.K8sExecutor || e.K8sRunners > 0) && e.RecordingStoreOn
 		},

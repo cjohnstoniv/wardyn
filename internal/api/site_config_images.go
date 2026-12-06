@@ -19,12 +19,14 @@ import (
 )
 
 // imageDigestRequiredMsg and imageDigestSeededMsg are the digest rule's two refusal sentences: the
-// first for an image the member named, the second for an attached workspace's base image, whoever owns it.
+// first for an image the member named, the second for an attached workspace's base image, whoever owns it. The
+// second never prints the reference: it is the workspace owner's registry coordinate, which a member who may
+// launch the workspace is not served.
 const (
-	imageDigestRequiredMsg = "Image %s is not pinned by digest — this organisation requires images pinned by digest " +
+	imageDigestRequiredMsg = "%s is not pinned by digest — this organisation requires images pinned by digest " +
 		"(image@sha256:<digest>), because an image grant names what an admin approved and only a digest makes that what runs " +
 		"(site setting images.require_digest). Use the digest form of the image, or launch with the agent's convention image"
-	imageDigestSeededMsg = "Image %s comes from the workspace's base image and is not pinned by digest — this organisation requires " +
+	imageDigestSeededMsg = workspaceSavedImage + " comes from the workspace and is not pinned by digest — this organisation requires " +
 		"images pinned by digest (image@sha256:<digest>) (site setting images.require_digest). " +
 		"Set the workspace's base image to its digest form (or ask its owner to), or launch with the agent's convention image"
 )
@@ -76,6 +78,10 @@ func (s *Server) digestVerdictBy(ctx context.Context, image *string, ungoverned 
 	return digestRefused, nil
 }
 
+// imageDigestReviveSubject names the image in a revive's digest refusal. The run's stored input cannot tell a ref
+// the member named from a workspace's saved one, which a member is not served, so the refusal never prints it.
+const imageDigestReviveSubject = "This run's saved image"
+
 // imageDigestReviveSuffix ends a revive's digest refusal: a kept sandbox cannot change its image.
 const imageDigestReviveSuffix = ". Start a new run to use an allowed image"
 
@@ -102,13 +108,9 @@ func (s *Server) reviveImageDigestRefusal(ctx context.Context, run types.AgentRu
 	if v != digestRefused {
 		return nil, nil
 	}
-	ref := run.Image
-	if run.ImageInput != nil {
-		ref = *run.ImageInput
-	}
 	s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.revive", run.ID.String(), "denied",
 		mustJSON(map[string]any{"subject": run.CreatedBy, "reason": reasonImageDigestRequired})))
-	return nil, reviveRefused(http.StatusForbidden, reasonImageDigestRequired, fmt.Sprintf(imageDigestRequiredMsg, ref)+imageDigestReviveSuffix)
+	return nil, reviveRefused(http.StatusForbidden, reasonImageDigestRequired, fmt.Sprintf(imageDigestRequiredMsg, imageDigestReviveSubject)+imageDigestReviveSuffix)
 }
 
 var errImageDigestRuleUnreadable = errors.New("read the site config for the image digest rule")
@@ -127,11 +129,10 @@ func (s *Server) imageDigestRefusal(ctx context.Context, image string, seeded bo
 	if v != digestRefused {
 		return nil
 	}
-	msg := imageDigestRequiredMsg
 	if seeded {
-		msg = imageDigestSeededMsg
+		return runError(http.StatusForbidden, reasonImageDigestRequired, imageDigestSeededMsg)
 	}
-	return runError(http.StatusForbidden, reasonImageDigestRequired, fmt.Sprintf(msg, image))
+	return runError(http.StatusForbidden, reasonImageDigestRequired, fmt.Sprintf(imageDigestRequiredMsg, "Image "+image))
 }
 
 // markImageDigestExempt stamps image_digest_exempt on a run.create datum when the rule is on and an operator's
