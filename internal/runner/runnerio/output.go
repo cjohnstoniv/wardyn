@@ -27,6 +27,11 @@ func (s *Server) sendOutput(peer *runnerwire.Peer, id uuid.UUID, b *outputBuffer
 			st, err := peer.Open(ctx, runnerwire.Open{Kind: runnerwire.KindOutput, Target: id.String(), Offset: offset})
 			if err == nil {
 				s.copyOutput(ctx, st, b, offset)
+				// The org took the OPEN and refused the stream after it (its sink yielded to another process): the
+				// same refusal as one that answers the OPEN, and it wakes a parked agent the same way.
+				if reset := (*runnerwire.ResetError)(nil); errors.As(st.Err(), &reset) && reset.Code == runnerwire.ResetRefused {
+					s.refusedOutput(b, acks)
+				}
 				return
 			}
 			var reset *runnerwire.ResetError
@@ -36,11 +41,7 @@ func (s *Server) sendOutput(peer *runnerwire.Peer, id uuid.UUID, b *outputBuffer
 			if reset.Code == runnerwire.ResetRefused {
 				// The org holds no sink for this run (it restarted): nothing will
 				// ACK until it recovers the run, so the agent must not wait for it.
-				if s.markRefused != nil {
-					s.markRefused(b, acks)
-				} else {
-					b.unacknowledgedSince(acks)
-				}
+				s.refusedOutput(b, acks)
 			}
 			if reset.Code != runnerwire.ResetCapacity {
 				return
@@ -55,6 +56,15 @@ func (s *Server) sendOutput(peer *runnerwire.Peer, id uuid.UUID, b *outputBuffer
 			delay = min(2*delay, time.Second)
 		}
 	}()
+}
+
+// refusedOutput marks b as having no acker, unless an ACK came after acks was read (see unacknowledgedSince).
+func (s *Server) refusedOutput(b *outputBuffer, acks uint64) {
+	if s.markRefused != nil {
+		s.markRefused(b, acks)
+		return
+	}
+	b.unacknowledgedSince(acks)
 }
 
 func (s *Server) copyOutput(ctx context.Context, st *runnerwire.Stream, b *outputBuffer, offset int64) {
