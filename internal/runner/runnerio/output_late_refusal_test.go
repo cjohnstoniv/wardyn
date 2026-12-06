@@ -163,15 +163,25 @@ func TestOutputLateRefusalWakesAParkedProducer(t *testing.T) {
 	}
 }
 
+// takeFrom has the org take n bytes from st, as its sink does before it ACKs them.
+func takeFrom(t *testing.T, st *runnerwire.Stream, n int64) {
+	t.Helper()
+	read := make(chan error, 1)
+	go func() { _, err := io.CopyN(io.Discard, st, n); read <- err }()
+	if err := waitFor(t, "the org's read of its stream", read); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The refused stream's own earlier ACKs are not another acker: a producer that refilled the buffer behind them wakes
-// at the refusal, with no ACK after it.
+// at the refusal, with no ACK after it. The org ACKs only what it took from the stream, so the copy is past every byte
+// the ACK lets the producer drop.
 func TestOutputLateRefusalAfterTheStreamsOwnACKWakesTheProducer(t *testing.T) {
 	server := outputServer(t)
 	id := uuid.New()
 	org, st, written := parkedProducer(t, server, id, 2*outputLimit+outputLimit/8)
-	if err := org.Call(t.Context(), runnerwire.MethodOutputAck, runnerwire.OutputAckArgs{RunID: id, Offset: outputLimit}, nil); err != nil {
-		t.Fatal(err)
-	}
+	takeFrom(t, st, outputLimit)
+	ackOutput(t, org, id, outputLimit)
 	waitEnd(t, server, id, 2*outputLimit) // the producer refilled the buffer behind the ACK and is parked again
 	select {
 	case err := <-written:
