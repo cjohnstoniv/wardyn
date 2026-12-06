@@ -17,6 +17,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/db"
+	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -117,7 +118,7 @@ const (
 // With no run_id it returns the global
 // SIEM-style feed (newest first across all runs) that the Audit view renders;
 // with ?run_id= it returns that run's chronological trail. Either can be
-// narrowed by ?since=&until=&action=&action_prefix=&actor_type=&outcome=
+// narrowed by ?since=&until=&action=&action_prefix=&actor_type=&outcome=&exclude_dest_category=
 // (see parseAuditFilter) — the corp-operator questions ("what happened between
 // 14:00 and 16:00", "every secret.write this quarter", "every failure") that
 // more rows never answer, because the answer is 40 events inside 200k.
@@ -502,8 +503,10 @@ func (s *Server) handleVerifyAuditChain(w http.ResponseWriter, r *http.Request) 
 // writing a 400 and returning ok=false on a malformed value. ?actor= is the exact
 // principal ("everything developer X did"); ?target= is the exact target column,
 // a person's principal for a person.* row; ?origin= separates the rows enrolled
-// devices forwarded (device) from the organisation's own (organisation). All are additive and optional; none
-// set is the zero filter, which changes nothing about the query taken.
+// devices forwarded (device) from the organisation's own (organisation). ?exclude_dest_category=apple_system_service
+// leaves out the rows whose data names that destination category (egress.DecisionLog.DestCategoryFields): a
+// destination filter, so a task's own refused request to one of those hosts is left out too. All are additive
+// and optional; none set is the zero filter, which changes nothing about the query taken.
 // Timestamps are RFC3339, the same encoding the audit rows are served in.
 func parseAuditFilter(w http.ResponseWriter, r *http.Request) (store.AuditFilter, bool) {
 	q := r.URL.Query()
@@ -541,6 +544,14 @@ func parseAuditFilter(w http.ResponseWriter, r *http.Request) (store.AuditFilter
 	case "", store.AuditOriginDevice, store.AuditOriginOrganisation:
 	default:
 		writeErrorReason(w, http.StatusBadRequest, reasonAuditInvalidOrigin, "invalid origin (want device or organisation)")
+		return store.AuditFilter{}, false
+	}
+	switch c := q.Get("exclude_dest_category"); c {
+	case "":
+	case egress.DestCategoryAppleSystemService:
+		f.DataNotContains = string(mustJSON(map[string]string{"dest_category": c}))
+	default:
+		writeErrorReason(w, http.StatusBadRequest, reasonAuditInvalidDestCategory, "invalid exclude_dest_category (want apple_system_service)")
 		return store.AuditFilter{}, false
 	}
 	return f, true

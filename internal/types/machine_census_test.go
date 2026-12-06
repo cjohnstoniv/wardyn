@@ -157,13 +157,14 @@ var kindTestCensus = map[string]censusSite{
 	"runner/remote/substrate.go:checkVMCaps":                              {1, kindEdited, "a windows case"},
 	"runner/runneragent/dispatch.go:create":                               {2, kindEdited, "a refusal case"},
 	"store/store_run_usage.go:ApplyRunUsage":                              {1, kindNonMac, "a measured reading only, as a container takes: a Windows run is never a macOS VM, whose reading is a reserved figure"},
+	"store/store_runner_spool.go:runnerSystemHosts":                       {1, kindNonMac, "a macOS VM run's Apple service hosts; a Windows run has none, so its refusals carry no dest_category"},
 	"store/store_watcher.go:ClaimStaleRunWatchers":                        {1, kindNonMac, "the macOS prep clause; a Windows run never carries that status"},
 
 	"api/run_mac_window.go":         {3, kindMacOSOnly, macOSOnlyWhy},
 	"api/run_mac_window_launch.go":  {2, kindMacOSOnly, macOSOnlyWhy},
 	"api/run_macos_base.go":         {4, kindMacOSOnly, macOSOnlyWhy},
 	"api/run_macos_disk.go":         {1, kindMacOSOnly, macOSOnlyWhy},
-	"api/run_macos_egress.go":       {2, kindMacOSOnly, macOSOnlyWhy},
+	"api/run_macos_egress.go":       {3, kindMacOSOnly, macOSOnlyWhy},
 	"api/run_macos_hold.go":         {1, kindMacOSOnly, macOSOnlyWhy},
 	"api/run_macos_view.go":         {3, kindMacOSOnly, macOSOnlyWhy},
 	"runner/docker/macvm_prep.go":   {1, kindMacOSOnly, macOSOnlyWhy},
@@ -344,7 +345,7 @@ func TestMachineKindTestCensus(t *testing.T) {
 		sel, ok := n.(*ast.SelectorExpr)
 		return ok && (sel.Sel.Name == "MachineLinuxVM" || sel.Sel.Name == "MachineMacOSVM")
 	})
-	censusCompare(t, "kind test", got, kindTestCensus, 105)
+	censusCompare(t, "kind test", got, kindTestCensus, 107)
 }
 
 // Every Docker driver VM lookup is classified for the Windows VM's vmRun.

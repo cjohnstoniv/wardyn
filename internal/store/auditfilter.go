@@ -63,6 +63,9 @@ type AuditFilter struct {
 	// at least one of them. A string for the same reason. A value that is not an array of objects matches no
 	// row, and so does an empty array.
 	DataContainsAny string
+	// DataNotContains is a JSON object the row's data must not contain, as DataContains reads one (Postgres
+	// `(data @> $n::jsonb) IS NOT TRUE`): a row with no data does not contain it and is kept.
+	DataNotContains string
 	// TargetIdentityIssuer, when set, keeps out a row whose target is the id of an identity of another issuer,
 	// or of another tenant than TargetIdentityTenant by the SCIM tenant rule (an empty tenant, or an identity
 	// with no tenant recorded, matches). A row whose target names no identity is kept. The store decides it
@@ -105,6 +108,8 @@ func (f AuditFilter) Matches(ev types.AuditEvent) bool {
 	case f.DataContains != "" && !dataContains(ev.Data, f.DataContains):
 		return false
 	case f.DataContainsAny != "" && !dataContainsAny(ev.Data, f.DataContainsAny):
+		return false
+	case f.DataNotContains != "" && dataContains(ev.Data, f.DataNotContains):
 		return false
 	}
 	return true
@@ -257,6 +262,9 @@ func (f AuditFilter) where(args []any) ([]string, []any) {
 			alts = []string{"false"}
 		}
 		clauses = append(clauses, "("+strings.Join(alts, " OR ")+")")
+	}
+	if f.DataNotContains != "" {
+		add("(data @> $%d::jsonb) IS NOT TRUE", f.DataNotContains)
 	}
 	if f.TargetIdentityIssuer != "" {
 		args = append(args, f.TargetIdentityIssuer, f.TargetIdentityTenant)
