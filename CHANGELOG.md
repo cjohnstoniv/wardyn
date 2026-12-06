@@ -14,6 +14,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Changed
 
 - The `post_quantum_proxy_unproven` refusal now also names the mirror proof: a mirror's copy of the proxy image pinned by a digest whose content is the release's proxy image is accepted, not only a release-stamped digest.
+- `egress.tls.post_quantum` is read as `require` only when the stored value is exactly `require`; any other stored value reads as the default (report). No writer stores another value today.
 
 ## [0.11.0-rc.13] — 2026-12-04
 
