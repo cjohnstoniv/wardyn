@@ -194,7 +194,9 @@ func (d *Driver) followExecOutput(ns, ref string, w io.Writer) error {
 			if errs++; errs >= execWaitMaxProbeErrors {
 				return err
 			}
-			_ = b.sleep(ctx, execWaitPollInterval, execWaitPollInterval)
+			// A fixed interval, as Wait's: a ring of the pod's bell must not spend the error budget faster than one
+			// failed read a second.
+			time.Sleep(execWaitPollInterval)
 			continue
 		}
 		errs = 0
