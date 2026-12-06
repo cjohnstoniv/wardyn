@@ -118,8 +118,9 @@ import (
 )
 
 // keychainIdentities reads the identities in the System keychain, where an MDM installs a device identity.
-// Not yet tried on a real Mac: whether a root, ad hoc signed helper may use such an identity's key without a
-// prompt is unconfirmed.
+// The helper runs as the person, not as root. A field report on 0.11.0-rc.3 (docs/operations/macos-vms.md) saw a
+// prompt during its search of the System keychain; it does not say which key operation raised it. No independent
+// macOS run has confirmed it.
 type keychainIdentities struct{}
 
 func (keychainIdentities) Identities() ([]deviceIdentity, error) {
