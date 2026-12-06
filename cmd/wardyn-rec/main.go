@@ -204,10 +204,23 @@ func run(args []string) error {
 		}
 		agentOut, agentErr, finishCopy = nil, nil, startLogCopy(log, os.Stdout, &cut)
 	}
-	exitCode, held, err := recordToLog(log, agentArgv, agentOut, agentErr)
-	if held {
+	exitCode, cutOff, err := recordToLog(log, agentArgv, agentOut, agentErr)
+	if cutOff {
 		cut.Store(true)
-		fmt.Fprintln(os.Stderr, "wardyn-rec: a process the agent left running kept its output open after the agent exited; "+
+	}
+	var lost *logCopyError
+	switch {
+	case errors.As(err, &lost):
+		// The log lacks output: reported here, ahead of the closing line (not written now), with the agent's own status
+		// kept when it failed, as a copy error was when the agent ran to its end, which is a failed recording.
+		warnBestEffort("wardyn-rec: " + err.Error())
+		if exitCode == 0 {
+			finishCopy()
+			return errReported
+		}
+		err = nil
+	case cutOff && err == nil:
+		warnBestEffort("wardyn-rec: a process the agent left running kept its output open after the agent exited; " +
 			"output it wrote later is not in the recording or the copy, which is incomplete")
 	}
 	if err != nil {
@@ -390,6 +403,18 @@ func buildAsciinemaArgv(asciinemaPath, cast string, agentArgv []string) []string
 // agent's output: past it the log is as far as the pipe got, and the copy is incomplete. A var so tests can shorten it.
 var agentPipeWait = 10 * time.Second
 
+// diagWait bounds how long a best-effort diagnostic on stderr may hold the recorder: stderr may be a pipe nobody reads.
+var diagWait = time.Second
+
+// logCopyError is a failure to write the agent's output into the log (a full disk, say): the log lacks bytes the agent
+// wrote, whatever the agent's own exit status was.
+type logCopyError struct{ err error }
+
+func (e *logCopyError) Error() string {
+	return "writing the agent's output to the recording log failed, so the recording is incomplete: " + e.err.Error()
+}
+func (e *logCopyError) Unwrap() error { return e.err }
+
 // recordToLog runs the agent argv directly, tee-ing combined output to a log
 // file and to stdout/stderr; a nil stdout or stderr is not tee'd, and the agent
 // writes that stream to the log alone. Used when asciinema is unavailable.
@@ -397,8 +422,12 @@ var agentPipeWait = 10 * time.Second
 // for why a non-zero exit is returned rather than exited directly here.
 // The agent gets a pipe per stream, read until every holder of its write end has
 // closed it, so output from a process the agent left running is captured. One that
-// holds the pipe open longer than agentPipeWait after the agent exits is let go:
-// the bool reports it, and the log then lacks whatever that process writes later.
+// holds the pipe open longer than agentPipeWait after the agent exits is not waited
+// for: the bool reports that the log may lack output, and the log then lacks whatever
+// that process writes later. The log is written by its own goroutine, which a stalled
+// stdout or stderr cannot hold: the mirror has a goroutine of its own, abandoned at that
+// bound. A failure to write the log is a *logCopyError, returned with the agent's exit
+// code and the bool set.
 func recordToLog(logPath string, agentArgv []string, stdout, stderr io.Writer) (int, bool, error) {
 	f, err := os.Create(logPath)
 	if err != nil {
@@ -406,14 +435,13 @@ func recordToLog(logPath string, agentArgv []string, stdout, stderr io.Writer) (
 	}
 	defer f.Close()
 
-	so, se := teeToLog(stdout, f), teeToLog(stderr, f)
-	outPipe, err := startLogPipe(so)
+	outPipe, err := startLogPipe(f, stdout)
 	if err != nil {
 		return 0, false, fmt.Errorf("run agent: %w", err)
 	}
 	errPipe := outPipe
-	if se != so {
-		if errPipe, err = startLogPipe(se); err != nil {
+	if stdout != nil || stderr != nil { // with neither mirrored, the streams share one pipe and keep their order
+		if errPipe, err = startLogPipe(f, stderr); err != nil {
 			outPipe.closeBoth()
 			return 0, false, fmt.Errorf("run agent: %w", err)
 		}
@@ -432,36 +460,91 @@ func recordToLog(logPath string, agentArgv []string, stdout, stderr io.Writer) (
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), agentPipeWait)
 	defer cancel()
-	held := outPipe.finish(ctx)
-	if errPipe != outPipe && errPipe.finish(ctx) {
-		held = true
+	cut := outPipe.finish(ctx)
+	copyErr := outPipe.logErr
+	if errPipe != outPipe {
+		cut = errPipe.finish(ctx) || cut
+		if copyErr == nil {
+			copyErr = errPipe.logErr
+		}
+	}
+	var logErr error
+	if copyErr != nil {
+		cut, logErr = true, &logCopyError{copyErr}
 	}
 	if runErr != nil {
 		var exitErr *exec.ExitError
 		if errors.As(runErr, &exitErr) {
-			return exitCodeOf(exitErr), held, nil
+			return exitCodeOf(exitErr), cut, logErr
 		}
-		return 0, held, fmt.Errorf("run agent: %w", runErr)
+		return 0, cut, fmt.Errorf("run agent: %w", runErr)
 	}
-	return 0, held, nil
+	return 0, cut, logErr
 }
 
-// logPipe is a pipe given to the agent for one of its streams, and the goroutine that copies it to dst.
+// mirrorQueue is how many chunks of the agent's output wait for a stdout or stderr that is slow to take them.
+const mirrorQueue = 16
+
+// logPipe is a pipe given to the agent for one of its streams. Its copy goroutine writes what the agent writes into
+// the log, and hands it to the mirror, the stdout or stderr that gets it too, which has a goroutine of its own, so a
+// mirror that stalls holds back neither the log's own writes nor the bound on waiting for the pipe.
 type logPipe struct {
-	r, w *os.File
-	done chan struct{}
+	r, w     *os.File
+	copied   chan struct{} // closed when the copy goroutine has ended
+	mirrored chan struct{} // closed when the mirror has been given everything, or there is none
+	abandon  chan struct{} // closed to stop handing the mirror anything more
+	logErr   error         // the first failure to write the log; read after copied is closed
 }
 
-func startLogPipe(dst io.Writer) (*logPipe, error) {
+func startLogPipe(log io.Writer, mirror io.Writer) (*logPipe, error) {
 	r, w, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
-	p := &logPipe{r: r, w: w, done: make(chan struct{})}
+	p := &logPipe{r: r, w: w, copied: make(chan struct{}), mirrored: make(chan struct{}), abandon: make(chan struct{})}
+	var queue chan []byte
+	if mirror != nil {
+		queue = make(chan []byte, mirrorQueue)
+		go func() {
+			defer close(p.mirrored)
+			failed := false
+			for chunk := range queue {
+				// A mirror that fails ends only its own copy; the log is not its to lose.
+				if !failed {
+					_, err := mirror.Write(chunk)
+					failed = err != nil
+				}
+			}
+		}()
+	}
 	go func() {
-		defer close(p.done)
-		_, _ = io.Copy(dst, r)
-		_ = r.Close() // a copy that stopped on a write error leaves the agent writing to a closed pipe, not a full one
+		defer close(p.copied)
+		if queue != nil {
+			defer close(queue) // the mirror's goroutine ends, and closes mirrored, when it has taken everything queued
+		} else {
+			defer close(p.mirrored) // no mirror: the copy is all there is to wait for
+		}
+		// Whatever ends this goroutine closes the read end: an agent that goes on writing meets a closed pipe, not a full one.
+		defer r.Close()
+		buf := make([]byte, 32<<10)
+		for {
+			n, rerr := r.Read(buf)
+			if n > 0 {
+				if _, werr := log.Write(buf[:n]); werr != nil {
+					p.logErr = werr
+					return
+				}
+				if queue != nil {
+					select {
+					case queue <- append([]byte(nil), buf[:n]...):
+					case <-p.abandon:
+					}
+				}
+			}
+			if rerr != nil {
+				return
+			}
+		}
 	}()
 	return p, nil
 }
@@ -471,26 +554,35 @@ func (p *logPipe) closeBoth() {
 	_ = p.r.Close()
 }
 
-// finish waits for the copy to reach the pipe's end, or for ctx to end: the pipe is then closed from the reading side,
-// and finish reports that it was cut.
+// finish waits for the copy to reach the pipe's end and the mirror to be given all of it, or for ctx to end: the
+// mirror is then abandoned and the pipe closed from the reading side, which ends the copy goroutine, and finish
+// reports that the output was cut. Only the copy goroutine is waited for after that, and it cannot block: it reads a
+// pipe that is closed, writes a file, and hands the mirror nothing once it is abandoned.
 func (p *logPipe) finish(ctx context.Context) bool {
 	select {
-	case <-p.done:
+	case <-p.mirrored:
 		return false
 	case <-ctx.Done():
+		close(p.abandon)
 		_ = p.r.Close()
-		<-p.done
+		<-p.copied
 		return true
 	}
 }
 
-// teeToLog is w and the log together, or the log alone when w is nil. With both nil the two wrappers compare equal, so
-// stdout and stderr share one pipe and one writer (recordToLog), and their output stays in the order it was written.
-func teeToLog(w io.Writer, log *os.File) io.Writer {
-	if w == nil {
-		return struct{ io.Writer }{log}
+// warnBestEffort writes a diagnostic to stderr without letting stderr hold the recorder: from a goroutine, waited for
+// at most diagWait, with SIGPIPE caught so a closed stderr fails the write instead of ending the process.
+func warnBestEffort(msg string) {
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fmt.Fprintln(os.Stderr, msg)
+	}()
+	select {
+	case <-done:
+	case <-time.After(diagWait):
 	}
-	return io.MultiWriter(w, log)
 }
 
 // deliver copies/uploads the finished recording file. Both modes may be active;

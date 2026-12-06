@@ -465,6 +465,117 @@ func TestRecordToLog_AHeldOpenPipeIsBoundedAndMarksTheCopyIncomplete(t *testing.
 	}
 }
 
+// A log that cannot be written (a full disk: /dev/full) is a failed recording, never a clean one: recordToLog reports it
+// with the agent's own exit status and says the output is cut, so the copy has no closing line.
+func TestRecordToLog_ALogThatCannotBeWrittenIsReported(t *testing.T) {
+	for _, tc := range []struct {
+		name, script string
+		code         int
+	}{{"success", "echo hi", 0}, {"failure", "echo hi; exit 5", 5}} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, cut, err := recordToLog("/dev/full", []string{"sh", "-c", tc.script}, nil, nil)
+			var lost *logCopyError
+			if !errors.As(err, &lost) || code != tc.code || !cut {
+				t.Fatalf("recordToLog = %d, cut %v, %v; want the agent's status %d, cut, and a *logCopyError", code, cut, err, tc.code)
+			}
+		})
+	}
+}
+
+// The same through the whole recorder, on the plain-log path without the copy: an agent that ran to its end is a failed
+// recorder (status 1, nothing hidden), and an agent that failed keeps its own status.
+func TestRun_ALogThatCannotBeWrittenKeepsTheAgentStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name, script string
+		code         int
+	}{{"success", "echo hi", 1}, {"failure", "echo hi; exit 5", 5}} {
+		t.Run(tc.name, func(t *testing.T) {
+			castDir := t.TempDir()
+			if err := os.Symlink("/dev/full", filepath.Join(castDir, "run-1.log")); err != nil {
+				t.Fatal(err)
+			}
+			c, pipe, stderr := startRec(t, nil, "-cast-dir", castDir, "-run", "run-1", "-asciinema", "definitely-not-a-real-binary-xyz",
+				"--", "sh", "-c", tc.script)
+			_, _ = io.Copy(io.Discard, pipe)
+			var ee *exec.ExitError
+			if err := c.Wait(); !errors.As(err, &ee) || ee.ExitCode() != tc.code {
+				t.Fatalf("wardyn-rec child = %v, want status %d (stderr %q)", err, tc.code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "recording is incomplete") {
+				t.Fatalf("stderr = %q, want the failed write reported", stderr.String())
+			}
+		})
+	}
+}
+
+// A stdout that never takes what is written to it holds back neither the log's writes nor the bound on the wait for the
+// agent's pipe: recordToLog returns within agentPipeWait with the whole output in the log, and says it is cut.
+func TestRecordToLog_AStalledMirrorIsAbandonedAtTheBound(t *testing.T) {
+	oldWait := agentPipeWait
+	agentPipeWait = 200 * time.Millisecond
+	t.Cleanup(func() { agentPipeWait = oldWait })
+	log := filepath.Join(t.TempDir(), "r.log")
+	w := &blockedWriter{release: make(chan struct{})}
+	t.Cleanup(func() { close(w.release) })
+	start := time.Now()
+	code, cut, err := recordToLog(log, []string{"sh", "-c", "echo now"}, w, nil)
+	if err != nil || code != 0 || !cut {
+		t.Fatalf("recordToLog = %d, cut %v, %v; want a clean exit and the output reported cut", code, cut, err)
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("a stalled stdout held recordToLog for %v", took)
+	}
+	if b, err := os.ReadFile(log); err != nil || string(b) != "now\n" {
+		t.Fatalf("log = %q (err %v), want the agent's output", b, err)
+	}
+}
+
+// With -recording-only a process the agent left running that holds the output open, and a stderr that is closed or that
+// nobody reads, hold neither the delivery nor the agent's own exit status: the diagnostic is best effort.
+func TestRun_RecordingOnlyHeldPipeDiagnosticNeverHoldsDelivery(t *testing.T) {
+	for _, stderr := range []string{"closed", "full"} {
+		t.Run(stderr, func(t *testing.T) {
+			exe, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			outDir := t.TempDir()
+			args := []string{"-recording-only", "-cast-dir", t.TempDir(), "-run", "run-1", "-asciinema", "definitely-not-a-real-binary-xyz",
+				"-out-dir", outDir, "--", "sh", "-c", "(sleep 3) & echo now; exit 3"}
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stderr == "closed" {
+				_ = r.Close()
+			} else {
+				defer r.Close()
+				if _, err := w.Write(make([]byte, 1<<16)); err != nil { // the pipe's capacity: the next write blocks
+					t.Fatal(err)
+				}
+			}
+			c := exec.Command(exe, "-test.run=^TestRecHelper$") //nolint:gosec
+			c.Env = append(os.Environ(), "WARDYN_REC_TEST_ARGS="+strings.Join(args, "\x1f"), "WARDYN_REC_TEST_PIPE_WAIT=200ms")
+			c.Stdout, c.Stderr = w, w
+			start := time.Now()
+			if err := c.Start(); err != nil {
+				t.Fatal(err)
+			}
+			_ = w.Close()
+			var ee *exec.ExitError
+			if err := c.Wait(); !errors.As(err, &ee) || ee.ExitCode() != 3 {
+				t.Fatalf("wardyn-rec child = %v, want the agent's status 3", err)
+			}
+			if took := time.Since(start); took > 8*time.Second {
+				t.Fatalf("the diagnostic held the recorder for %v", took)
+			}
+			if b, err := os.ReadFile(filepath.Join(outDir, "run-1.log")); err != nil || string(b) != "now\n" {
+				t.Fatalf("delivered log = %q (err %v), want the output so far", b, err)
+			}
+		})
+	}
+}
+
 // A stdout whose reader is gone before the recorder writes ends only the copy: the task runs, wardyn-rec exits with the
 // task's status, and the recording is delivered whole.
 func TestRun_StdoutAskedClosedStdoutEndsOnlyTheCopy(t *testing.T) {

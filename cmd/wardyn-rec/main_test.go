@@ -331,6 +331,13 @@ func TestRecHelper(t *testing.T) {
 	if raw == "" {
 		t.Skip("child process only")
 	}
+	if v := os.Getenv("WARDYN_REC_TEST_PIPE_WAIT"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		agentPipeWait = d
+	}
 	if err := run(strings.Split(raw, "\x1f")); err != nil {
 		os.Stderr.WriteString("wardyn-rec: " + err.Error() + "\n")
 		os.Exit(1)
