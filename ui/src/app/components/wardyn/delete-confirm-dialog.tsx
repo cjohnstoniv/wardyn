@@ -5,7 +5,7 @@
 
 import * as React from "react";
 import { Loader2, Trash2 } from "lucide-react";
-import { toast } from "sonner";
+import { accountToast, signInGeneration } from "../../lib/account-toasts";
 import { getErrorMessage } from "../../lib/format";
 import {
   AlertDialog,
@@ -68,12 +68,14 @@ export function DeleteConfirmDialog({
     if (inFlight.current) return;
     inFlight.current = true;
     setDeleting(true);
+    // The notices name what was deleted, so they belong to the sign-in that asked for it.
+    const startedUnder = signInGeneration();
     try {
       await onDelete();
-      toast.success(wording ? `${capitalize(wording.subject)} ${wording.past}` : `${capitalize(entity)} “${name}” deleted`);
+      accountToast("success", wording ? `${capitalize(wording.subject)} ${wording.past}` : `${capitalize(entity)} “${name}” deleted`, startedUnder);
       onDeleted();
     } catch (e) {
-      toast.error(wording ? `Failed to ${wording.verb.toLowerCase()} ${wording.subject}` : `Failed to delete ${entity} “${name}”`, {
+      accountToast("error", wording ? `Failed to ${wording.verb.toLowerCase()} ${wording.subject}` : `Failed to delete ${entity} “${name}”`, startedUnder, {
         description: getErrorMessage(e),
       });
     } finally {
