@@ -36,8 +36,8 @@ var (
 	Gateway = [4]byte{10, 0, 2, 2}
 )
 
-// HangGuard bounds every positive-path wait in the vmnet tests: a dial or read that must succeed, or an event that
-// must arrive. It only stops a hang, never measures latency, so it is long enough for a stalled hosted runner. A
+// HangGuard bounds the positive-path waits in the guest, DHCP, DNS-audit, first-flight, prep, proxy-direct, reach and
+// relay tests: a dial or read that must succeed, or an event that must arrive. It only stops a hang, never measures latency, so it is long enough for a stalled hosted runner. A
 // wait that must stay short (nothing may arrive, or a product timer is under test) is not bounded by it, and says why.
 const HangGuard = 10 * time.Second
 
