@@ -51,7 +51,22 @@ export function useStripFocus(pending: ApprovalRequest[]) {
     if (el) rowEls.current.set(id, el);
     else rowEls.current.delete(id);
   };
-  const decided = (id: string, order: string[]) => {
+  // Sends are numbered as they start. The person's latest interaction owns the focus intent: a send that finishes while a
+  // newer one is still out, or after a newer one has set its intent, sets nothing.
+  const started = React.useRef(0);
+  const out = React.useRef(new Set<number>());
+  const intentSeq = React.useRef(0);
+  const begin = () => {
+    const seq = ++started.current;
+    out.current.add(seq);
+    return seq;
+  };
+  const end = (seq: number) => {
+    out.current.delete(seq);
+  };
+  const decided = (id: string, order: string[], seq: number) => {
+    if (seq < intentSeq.current || [...out.current].some((s) => s > seq)) return;
+    intentSeq.current = seq;
     const i = order.indexOf(id);
     decidedRow.current = { id, after: i < 0 ? [] : order.slice(i + 1) };
     bumpFocus();
@@ -78,5 +93,5 @@ export function useStripFocus(pending: ApprovalRequest[]) {
     focusAfter.current = null;
     (rowEls.current.get(id) ?? headingEl.current ?? quietEl.current)?.focus();
   }, [focusTick, pending]);
-  return { rowEls, headingEl, quietEl, orderIds, rowRef, menuLost, decided, denyOpener, denyCaretEls, denyClosed };
+  return { rowEls, headingEl, quietEl, orderIds, rowRef, menuLost, begin, end, decided, denyOpener, denyCaretEls, denyClosed };
 }

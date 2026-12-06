@@ -56,6 +56,17 @@ const hostRow = (over: Partial<ApprovalRequest> = {}) =>
     ...over,
   }) as ApprovalRequest;
 
+const mcpRow = (over: Partial<ApprovalRequest> = {}) =>
+  ({
+    ...base,
+    id: "mcp-1",
+    kind: "tool_call",
+    requested_scope: { tool: "mcp__docs__search", mcp_server: "docs", mcp_tool: "search", call_sha256: "9bd2c1e09d3f".padEnd(64, "0"), hold_seconds: 90 },
+    call_text: { arguments: "{}" },
+    ...over,
+  }) as ApprovalRequest;
+const egressRow = (over: Partial<ApprovalRequest> = {}) =>
+  ({ ...base, id: "eg-1", kind: "egress_domain", requested_scope: { host: "other.example" }, decidable: false, ...over }) as ApprovalRequest;
 const notDecider = () => new HttpError(403, "only the run's owner or an admin of this unit decides this", "not_a_decider");
 const CARDS = [
   ["Azure DevOps", "ado-capability-card", adoRow],
@@ -185,6 +196,31 @@ describe("LiveApprovals cards follow who may decide and what is in flight", () =
     });
   });
 
+  describe("a mixed strip: one row the role keeps out, one the deciders rule refused", () => {
+    it.each([
+      ["host call", "host-call-card", hostRow],
+      ["MCP call", "mcp-call-card", mcpRow],
+    ] as const)("the %s card names the rule on its own row, and the role line stays for the other", async (_n, testid, make) => {
+      listApprovalsMock.mockResolvedValue([make({ decidable: true }), egressRow()]);
+      approveMock.mockRejectedValueOnce(notDecider());
+      mount(false);
+      const card = await screen.findByTestId(testid);
+      const approve = within(card).getAllByRole("button").find((b) => /approve/i.test(b.textContent ?? ""))!;
+      fireEvent.click(approve);
+      await waitFor(() => expect(within(card).getByText(DECIDERS_INBOX.NOT_ONE_OF_DECIDERS)).toBeInTheDocument());
+      expect(within(card).queryByText(/Only the run's owner or an admin can decide this/)).toBeNull();
+      expect(within(screen.getByTestId("live-approvals")).getByText(SECURITY_ONLY_REASON)).toBeInTheDocument();
+    });
+
+    it("a host call card the role keeps out (no refusal) still says the role", async () => {
+      listApprovalsMock.mockResolvedValue([hostRow({ decidable: false })]);
+      mount(false);
+      const card = await screen.findByTestId("host-call-card");
+      expect(within(card).getByText(/Only the run's owner or an admin can decide this/)).toBeInTheDocument();
+      expect(within(card).queryByText(DECIDERS_INBOX.NOT_ONE_OF_DECIDERS)).toBeNull();
+    });
+  });
+
   describe("two cards deciding at once", () => {
     it("each card stays busy until its own decision is back", async () => {
       listApprovalsMock.mockResolvedValue([pushRow({ id: "push-1" }), pushRow({ id: "push-2" })]);
@@ -212,18 +248,24 @@ describe("LiveApprovals cards follow who may decide and what is in flight", () =
     });
   });
 
-  describe("a row whose policy changed", () => {
-    it("sends nothing from a card", async () => {
-      listApprovalsMock.mockResolvedValue([pushRow({ policy_changed: true, decidable: false })]);
+  describe("a row whose policy changed after the card was drawn", () => {
+    // A click inside a disabled fieldset never reaches the handler, so the test holds the handler from before the change
+    // and calls it after: the send check itself must refuse.
+    it("sends nothing from a handler held across the change", async () => {
+      listApprovalsMock.mockResolvedValue([pushRow()]);
       mount();
       const card = await screen.findByTestId("push-content-card");
-      fireEvent.click(btn(card, /^Approve$/));
-      fireEvent.click(btn(card, /^Deny$/));
+      const approve = btn(card, /^Approve$/);
+      const propsKey = Object.keys(approve).find((k) => k.startsWith("__reactProps")) as string;
+      const held = (approve as unknown as Record<string, { onClick: () => void }>)[propsKey].onClick;
+      // Only the policy flag changes, so the stale check is the one thing that can refuse the send.
+      listApprovalsMock.mockResolvedValue([pushRow({ policy_changed: true })]);
+      await waitFor(() => expect(btn(card, /^Approve$/)).toBeDisabled(), { timeout: 8000 });
       await act(async () => {
+        held();
         await sleep(0);
       });
       expect(approveMock).not.toHaveBeenCalled();
-      expect(denyMock).not.toHaveBeenCalled();
-    });
+    }, 20000);
   });
 });

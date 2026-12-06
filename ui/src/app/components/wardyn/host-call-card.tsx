@@ -29,6 +29,7 @@ import { ApprovalKindChip, Chip } from "./primitives";
 import { DecidedByLine, SecondPersonLine } from "./decider-lines";
 import { escapeUnsafeRunes } from "../../lib/escape-runes";
 import { CopyButton } from "./copy-button";
+import { DECIDERS_INBOX } from "./copy/deciders-inbox";
 import { PolicyChangedBanner, PolicyStampLine, policyStale } from "./policy-changed-banner";
 
 // One fingerprint line of an exact card: the text, and a button that copies the full value when there is one.
@@ -88,6 +89,7 @@ function ExactFingerprints({ exact }: { exact: HostExactCall }) {
 export function HostCallCard({
   item,
   canDecide,
+  rulesRefused = false,
   run,
   busy,
   onApprove,
@@ -97,6 +99,8 @@ export function HostCallCard({
   item: ApprovalRequest & { requested_scope: HostCallScope };
   /** The viewer may decide this row (the same verdict the kubectl card takes). */
   canDecide: boolean;
+  /** The server refused this viewer with the unit's deciders rule: the line names that, not a missing role. */
+  rulesRefused?: boolean;
   run: Pick<AgentRun, "state"> | null | undefined;
   busy: "approve" | "deny" | null;
   /** "run" or "once" on a row whose proxy accepts once; no scope on any other row. */
@@ -217,7 +221,7 @@ export function HostCallCard({
             </Button>
           </>
         ) : (
-          <Chip tone="neutral">{MCP.CANNOT_DECIDE}</Chip>
+          <Chip tone="neutral">{rulesRefused ? DECIDERS_INBOX.NOT_ONE_OF_DECIDERS : MCP.CANNOT_DECIDE}</Chip>
         )}
         <span className="ml-auto text-xs text-muted-foreground" title={absoluteTime(item.requested_at)}>
           requested {relativeTime(item.requested_at)}

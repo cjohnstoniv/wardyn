@@ -25,6 +25,7 @@ import { Button } from "../ui/button";
 import { ApprovalKindChip, Chip } from "./primitives";
 import { DecidedByLine, SecondPersonLine } from "./decider-lines";
 import { CopyButton } from "./copy-button";
+import { DECIDERS_INBOX } from "./copy/deciders-inbox";
 import { escapeUnsafeRunes, quoteToASCII } from "../../lib/escape-runes";
 
 export type McpCallCardRun = Pick<AgentRun, "state">;
@@ -53,6 +54,7 @@ export function ExactText({ text, label, copyLabel }: { text: string; label: str
 export function McpCallCard({
   item,
   canDecide,
+  rulesRefused = false,
   run,
   busy,
   onApprove,
@@ -61,6 +63,8 @@ export function McpCallCard({
   item: ApprovalRequest & { requested_scope: MCPCallScope };
   /** The viewer may decide this row: a security admin, or the run's owner (canDecideApproval with the row). */
   canDecide: boolean;
+  /** The server refused this viewer with the unit's deciders rule: the line names that, not a missing role. */
+  rulesRefused?: boolean;
   run: McpCallCardRun | null | undefined;
   busy: "approve" | "deny" | null;
   onApprove: () => void;
@@ -159,7 +163,7 @@ export function McpCallCard({
             </Button>
           </>
         ) : (
-          <Chip tone="neutral">{C.CANNOT_DECIDE}</Chip>
+          <Chip tone="neutral">{rulesRefused ? DECIDERS_INBOX.NOT_ONE_OF_DECIDERS : C.CANNOT_DECIDE}</Chip>
         )}
         <span className="ml-auto text-xs text-muted-foreground" title={absoluteTime(item.requested_at)}>
           requested {relativeTime(item.requested_at)}

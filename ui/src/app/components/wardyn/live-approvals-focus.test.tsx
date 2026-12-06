@@ -6,7 +6,7 @@
 // Where keyboard focus goes in the live approvals strip: after a decision takes the focused row out of it, and when
 // the Deny confirmation closes. Never the page.
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, within, waitFor } from "@testing-library/react";
+import { act, render, screen, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ApprovalRequest } from "../../lib/types";
 import { makeApproval } from "../../../test/factories";
@@ -144,6 +144,46 @@ describe("focus after a successful decision takes the focused row out of the str
     await new Promise((r) => setTimeout(r, 50));
     expect(document.activeElement).toBe(other);
   }, 20000);
+
+  describe("two decisions out at once", () => {
+    // Four rows, all drawn: a is decided first, c second (the person's latest), and c's answer comes back before a's.
+    async function start() {
+      rows = [row("a"), row("b"), row("c"), row("d")];
+      const release = new Map<string, () => void>();
+      approveMock.mockImplementation((id: unknown) => new Promise((res) => release.set(String(id), () => res(leaves(String(id))()))));
+      const { panel, user } = await mount();
+      await user.click(screen.getByTestId("live-approvals-show-all"));
+      await waitFor(() => expect(rowEls(panel)).toHaveLength(4));
+      await user.click(approve(rowEls(panel)[0]));
+      await user.click(approve(rowEls(panel)[2]));
+      expect(approveMock).toHaveBeenCalledTimes(2);
+      return { panel, user, release };
+    }
+    const bothBack = (release: Map<string, () => void>) =>
+      act(async () => {
+        release.get("c")?.();
+        release.get("a")?.();
+        await new Promise((r) => setTimeout(r, 0));
+      });
+
+    it("the latest decision's row decides where focus goes, whichever answer comes back last", async () => {
+      const { panel, release } = await start();
+      await bothBack(release);
+      await waitFor(() => expect(rowEls(panel)).toHaveLength(2));
+      await settled(() => rowEls(panel)[1]);
+      expect(rowEls(panel)[1]).toHaveTextContent("d.example");
+    }, 20000);
+
+    it("leaves focus on a separate control that survived", async () => {
+      const { panel, release } = await start();
+      const other = approve(rowEls(panel)[1]);
+      other.focus();
+      await bothBack(release);
+      await waitFor(() => expect(rowEls(panel)).toHaveLength(2));
+      await new Promise((r) => setTimeout(r, 50));
+      expect(document.activeElement).toBe(other);
+    }, 20000);
+  });
 
   it("goes to the heading row when the decided row was the last", async () => {
     rows = [row("e1"), row("e2")];

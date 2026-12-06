@@ -457,6 +457,7 @@ export function LiveApprovals({
     const order = orderIds.current.slice();
     // A chosen scope (an explicit This run too) is checked against the newest cap received: above it, nothing is sent.
     if (scope !== undefined && a.kind === "egress_domain" && aboveCap(scope, latestCap(a.id))) return;
+    const seq = begin();
     inFlight.current.add(a.id);
     setBusyRows(new Set(inFlight.current));
     try {
@@ -472,7 +473,7 @@ export function LiveApprovals({
         await api.deny(a.id, reasonDeny, ...args);
       }
       await refresh();
-      decided(a.id, order);
+      decided(a.id, order, seq);
       toast.success(approve ? APPROVALS.TOAST_APPROVED : APPROVALS.TOAST_DENIED);
     } catch (e) {
       noteRefusal(a.id, e);
@@ -486,6 +487,7 @@ export function LiveApprovals({
       if (isAlreadyDecided(e) || isApprovalPolicyChanged(e)) await refresh();
     } finally {
       inFlight.current.delete(a.id);
+      end(seq);
       setBusyRows(new Set(inFlight.current));
     }
   };
@@ -497,6 +499,7 @@ export function LiveApprovals({
   const decideAdo = async (a: ApprovalRequest, approve: boolean, opts: [] | [DecisionOptions]) => {
     if (!cardActableNow(a.id)) return;
     const order = orderIds.current.slice();
+    const seq = begin();
     inFlight.current.add(a.id);
     cardAction.current.set(a.id, approve ? "approve" : "deny");
     setCardBusy(new Map(cardAction.current));
@@ -504,7 +507,7 @@ export function LiveApprovals({
       if (approve) await api.approve(a.id, reasonApprove, ...opts);
       else await api.deny(a.id, reasonDeny, ...opts);
       await refresh();
-      decided(a.id, order);
+      decided(a.id, order, seq);
       toast.success(approve ? APPROVALS.TOAST_APPROVED : APPROVALS.TOAST_DENIED);
     } catch (e) {
       noteRefusal(a.id, e);
@@ -513,6 +516,7 @@ export function LiveApprovals({
       if (isAlreadyDecided(e) || isApprovalPolicyChanged(e)) await refresh();
     } finally {
       inFlight.current.delete(a.id);
+      end(seq);
       cardAction.current.delete(a.id);
       setCardBusy(new Map(cardAction.current));
     }
@@ -538,7 +542,7 @@ export function LiveApprovals({
   };
 
   // Where focus goes when a menu, a decided row or the Deny confirmation takes it away: see live-approvals-focus.tsx.
-  const { headingEl, quietEl, orderIds, rowRef, menuLost, decided, denyOpener, denyCaretEls, denyClosed } = useStripFocus(pending);
+  const { headingEl, quietEl, orderIds, rowRef, menuLost, begin, end, decided, denyOpener, denyCaretEls, denyClosed } = useStripFocus(pending);
 
   if (pending.length === 0) {
     if (pollError) {
@@ -724,6 +728,7 @@ export function LiveApprovals({
             <McpCallCard
               item={a}
               canDecide={canDecideCard(a)}
+              rulesRefused={decidersRefused.has(a.id)}
               run={run}
               busy={cardBusy.get(a.id) ?? null}
               onApprove={() => decidePush(a, true)}
@@ -741,6 +746,7 @@ export function LiveApprovals({
             <HostCallCard
               item={a}
               canDecide={canDecideCard(a)}
+              rulesRefused={decidersRefused.has(a.id)}
               run={run}
               busy={cardBusy.get(a.id) ?? null}
               onApprove={(scope) => decideAdo(a, true, scope ? [{ scope }] : [])}
