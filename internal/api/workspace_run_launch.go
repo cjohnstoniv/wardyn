@@ -714,8 +714,9 @@ func (s *Server) launchRecordRun(ctx context.Context, actor string, ws types.Wor
 	}
 	created, err := s.createRun(ctx, run)
 	if err != nil {
-		// An insert that stored no row leaves the release's cascade nothing to run; with a row, the second revoke is harmless.
-		s.cfg.Identity.RevokeRun(ctx, runID) //nolint:errcheck // best-effort cleanup of the minted-but-unused token
+		// A row the insert stored, its commit landed with the reply lost, is failed here so its slot is freed; with no
+		// row the identity minted for the run is revoked.
+		s.settleRefusedInsert(ctx, runID, err, "the recording session could not start")
 		return types.AgentRun{}, false, abort(fmt.Errorf("create record run: %w", s.stepRunInsertRefusal(ctx, ceiling, err)))
 	}
 	// Clone grants only AFTER the run row exists — credential_grants.run_id has an
