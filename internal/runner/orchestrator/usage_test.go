@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -54,8 +55,11 @@ func TestOrchestrator_SampleUsageRoutes(t *testing.T) {
 	o.mu.Unlock()
 
 	got, err := o.SampleUsage(context.Background(), []string{"d-1", "runner:A/a1", "runner:B/b1", "v-1", "unrouted", "runner:C/c1"})
-	if err == nil || err.Error() != "a failed" {
-		t.Errorf("err = %v, want only A's", err)
+	// A's failure, and for each ref nothing answered for (a ref no substrate owns, a runner that is not registered) an
+	// ErrActivityUnavailable naming it: not asked is not an empty answer. The sampler-less substrate's ref adds none.
+	if err == nil || !strings.Contains(err.Error(), "a failed") || !errors.Is(err, runner.ErrActivityUnavailable) ||
+		!errors.Is(err, runner.ErrRunnerOffline) || !strings.Contains(err.Error(), `"runner:C/c1"`) {
+		t.Errorf("err = %v, want A's failure plus unavailable answers for the unrouted refs, the runner's offline among them", err)
 	}
 	for ref, origin := range map[string]string{"d-1": "docker", "runner:A/a1": "runner:A", "runner:B/b1": "runner:B"} {
 		if got[ref].Origin != origin {
@@ -104,5 +108,64 @@ func TestOrchestrator_SampleUsageMembership(t *testing.T) {
 	}
 	if len(big.calls) != 2 || len(big.calls[0]) != 256 || len(big.calls[1]) != 1 {
 		t.Errorf("calls = %d, want 256 then 1", len(big.calls))
+	}
+}
+
+// TestOrchestrator_SampleUsageNoSampler: a ref on a substrate that cannot sample reads as "cannot report", never as
+// "could report and found nothing", and a call that reached no sampler at all says so with ErrActivityUnavailable.
+func TestOrchestrator_SampleUsageNoSampler(t *testing.T) {
+	plain := &fakeSubstrate{name: "vmm", refPrefix: "v-"}
+	o := New(plain)
+	o.mu.Lock()
+	o.byRef["v-1"] = plain
+	o.mu.Unlock()
+	got, err := o.SampleUsage(context.Background(), []string{"v-1"})
+	if !errors.Is(err, runner.ErrActivityUnavailable) || len(got) != 0 {
+		t.Errorf("a ref on a substrate with no sampler: %v, %v; want no reading and ErrActivityUnavailable", got, err)
+	}
+	two := New(plain, &fakeSubstrate{name: "vmm2", refPrefix: "w-"})
+	if got, err := two.SampleUsage(context.Background(), []string{"unrouted"}); !errors.Is(err, runner.ErrActivityUnavailable) || len(got) != 0 {
+		t.Errorf("a ref no substrate owns: %v, %v; want no reading and ErrActivityUnavailable, not an empty success", got, err)
+	}
+}
+
+// TestOrchestrator_SampleUsageUnregisteredRunner: a runner's ref whose substrate is not registered is not "could
+// report and found nothing" (the ref was never asked): the error is both ErrRunnerOffline and ErrActivityUnavailable,
+// alone or beside another ref that was answered; and a call cut off by its context is an error whatever a sampler said.
+func TestOrchestrator_SampleUsageUnregisteredRunner(t *testing.T) {
+	a := &usageSubstrate{fakeSubstrate: &fakeSubstrate{name: "runner:A"}}
+	o := New(a)
+	got, err := o.SampleUsage(context.Background(), []string{"runner:C/c1"})
+	if !errors.Is(err, runner.ErrRunnerOffline) || !errors.Is(err, runner.ErrActivityUnavailable) || len(got) != 0 {
+		t.Errorf("unregistered runner: %v, %v; want no reading, ErrRunnerOffline and ErrActivityUnavailable", got, err)
+	}
+	// The answer for the unregistered runner is one entry of the join with one chain, so a caller that drops "cannot
+	// report" entries drops all of it (and keeps a failure that is its own entry).
+	if j, ok := err.(interface{ Unwrap() []error }); !ok {
+		t.Errorf("err %T is not a join", err)
+	} else {
+		for _, e := range j.Unwrap() {
+			if _, multi := e.(interface{ Unwrap() []error }); multi {
+				t.Errorf("entry %T wraps several errors; the route answer must be one chain", e)
+			}
+		}
+	}
+	got, err = o.SampleUsage(context.Background(), []string{"runner:A/a1", "runner:C/c1"})
+	if !errors.Is(err, runner.ErrRunnerOffline) || got["runner:A/a1"].Origin != "runner:A" || len(got) != 1 {
+		t.Errorf("one registered, one not: %v, %v; want A's reading and the offline error", got, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	empty := &usageSubstrate{fakeSubstrate: &fakeSubstrate{name: "runner:E"}, reply: func([]string) map[string]runner.SandboxUsage { return nil }}
+	cut := New(a, empty)
+	got, err = cut.SampleUsage(ctx, []string{"runner:A/a1", "runner:E/e1"})
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, runner.ErrActivityUnavailable) || !strings.Contains(err.Error(), `"runner:E/e1"`) || strings.Contains(err.Error(), `"runner:A/a1"`) {
+		t.Errorf("an interrupted call: %v, want an unavailable context.Canceled naming only the ref with no reading", err)
+	}
+	if got["runner:A/a1"].Origin != "runner:A" {
+		t.Errorf("an interrupted call dropped a reading that arrived: %v", got)
+	}
+	if _, err := o.SampleUsage(ctx, []string{"runner:A/a1"}); err != nil {
+		t.Errorf("an interrupted call whose every ref has a reading: %v, want none", err)
 	}
 }
