@@ -79,7 +79,9 @@ func (s *Server) refusedOutput(b *outputBuffer, acks uint64) {
 // go; the run's own copy holds none. A stream the org took and then refused (its sink yielded to another process) is
 // the same refusal as one that answers the OPEN, and it wakes a parked agent the same way, unless another copy of the
 // output is still running: that copy's org still ACKs, so the output is not without an acker. Past ACKs on the
-// refused stream itself do not count, which is why this does not compare ACK counts as an OPEN's refusal does.
+// refused stream itself do not count, which is why this does not compare ACK counts as an OPEN's refusal does. A copy
+// that fails aborts st, which leaves its RESET to the reply worker: the count ends at once, not when the link's writer
+// frees, so a copy that has stopped never stands in for an acker.
 func (s *Server) copyOutput(ctx context.Context, st *runnerwire.Stream, b *outputBuffer, offset int64, pin *outputPin) {
 	defer func() {
 		b.endCopy(pin)
@@ -103,7 +105,7 @@ func (s *Server) copyOutput(ctx context.Context, st *runnerwire.Stream, b *outpu
 			wrote, writeErr := st.Write(data[:n])
 			offset += int64(wrote)
 			if writeErr != nil {
-				_ = st.Reset(runnerwire.ResetInternal)
+				st.Abort(runnerwire.ResetInternal)
 				return
 			}
 		}
@@ -112,7 +114,7 @@ func (s *Server) copyOutput(ctx context.Context, st *runnerwire.Stream, b *outpu
 			return
 		}
 		if err != nil {
-			_ = st.Reset(runnerwire.ResetInternal)
+			st.Abort(runnerwire.ResetInternal)
 			return
 		}
 	}

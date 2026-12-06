@@ -309,7 +309,7 @@ func outputOtherWakeKeepsAPinsLapse(t *testing.T) {
 
 // linkedOutput binds run id's output with a part in it and connects an org that takes its stream, returning the org
 // and the link.
-func linkedOutput(t *testing.T, server *Server, id uuid.UUID) (*runnerwire.Peer, *runnerwire.LoopConn) {
+func linkedOutput(t *testing.T, server *Server, id uuid.UUID) (*runnerwire.Peer, *runnerEnd) {
 	t.Helper()
 	w, err := server.Output(id)
 	if err != nil {
@@ -507,4 +507,30 @@ func outputSecondWriterWaitsAfterAnotherMakesRoom(t *testing.T) {
 		}
 	}
 	b.endCopy(pin)
+}
+
+// A copy that fails while the link's writer is stalled ends its count at once, its RESET left to wait for the writer,
+// so it does not stand in for an acker: another stream's refusal still wakes the producer. Here the run's own copy
+// falls behind what the org took through a recovery and ACKed, and fails reading below the buffer's start.
+func TestOutputCopyFailingOnAStalledLinkLeavesARefusalStanding(t *testing.T) {
+	server := outputServer(t)
+	id := uuid.New()
+	org, own, written, link := linkedProducer(t, server, id, 2*outputLimit+outputLimit/8)
+	recovery := recoverFrom(t, org, id)
+	takeFrom(t, recovery, outputLimit)
+	ackOutput(t, org, id, outputLimit)
+	waitEnd(t, server, id, 2*outputLimit) // the producer refilled behind the ACK, past the run's own copy
+	takeFrom(t, recovery, outputLimit)    // the recovery has sent every byte and waits for more
+	if n := bufferCopying(server, id); n != 2 {
+		t.Fatalf("%d copies before the stall, want the run's own and the recovery", n)
+	}
+	link.holdResets()
+	readChunk(t, own, make([]byte, outputChunk)) // credit for the own copy, which sends its chunk and reads below the start
+	awaitClosed(t, link.held, "the run's own copy never failed")
+	waitCopying(t, server, id, 1) // within 20 s, while its RESET still waits on the link
+	recovery.Abort(runnerwire.ResetRefused)
+	awaitWrite(t, written, "a copy that had failed kept the recovery's refusal from waking the producer")
+	if !bufferLossy(server, id) {
+		t.Fatal("the refusal of the last acker left the output acknowledged")
+	}
 }

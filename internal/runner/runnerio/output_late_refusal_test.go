@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,11 +29,32 @@ func acceptingOrg(t *testing.T, server *Server) (*runnerwire.Peer, <-chan *runne
 	return org, opened
 }
 
-// linkedOrg is acceptingOrg that also returns the link, whose writes a test may stall.
-func linkedOrg(t *testing.T, server *Server) (*runnerwire.Peer, <-chan *runnerwire.Stream, *runnerwire.LoopConn) {
+// runnerEnd is the runner's end of a test link. Once holdResets is called, a RESET the runner writes waits in
+// WriteFrame, keeping the runner's writer, until the link ends; what the org writes still arrives.
+type runnerEnd struct {
+	*runnerwire.LoopConn
+	holding atomic.Bool
+	held    chan struct{} // closed when the first RESET is held
+	once    sync.Once
+}
+
+func (c *runnerEnd) holdResets() { c.holding.Store(true) }
+
+func (c *runnerEnd) WriteFrame(ctx context.Context, f runnerwire.Frame) error {
+	if f.Type == runnerwire.TypeReset && c.holding.Load() {
+		c.once.Do(func() { close(c.held) })
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return c.LoopConn.WriteFrame(ctx, f)
+}
+
+// linkedOrg is acceptingOrg that also returns the runner's end of the link, whose writes a test may stall.
+func linkedOrg(t *testing.T, server *Server) (*runnerwire.Peer, <-chan *runnerwire.Stream, *runnerEnd) {
 	t.Helper()
 	opened := make(chan *runnerwire.Stream, 4)
-	o, r := runnerwire.Loopback()
+	o, loop := runnerwire.Loopback()
+	r := &runnerEnd{LoopConn: loop, held: make(chan struct{})}
 	org := runnerwire.NewPeer(o, runnerwire.PeerConfig{Org: true, OnOpen: func(st *runnerwire.Stream, _ runnerwire.Open) error {
 		opened <- st
 		return nil
@@ -53,6 +75,13 @@ func linkedOrg(t *testing.T, server *Server) (*runnerwire.Peer, <-chan *runnerwi
 // write's end.
 func parkedProducer(t *testing.T, server *Server, id uuid.UUID, size int) (*runnerwire.Peer, *runnerwire.Stream, <-chan error) {
 	t.Helper()
+	org, st, written, _ := linkedProducer(t, server, id, size)
+	return org, st, written
+}
+
+// linkedProducer is parkedProducer that also returns the runner's end of the link.
+func linkedProducer(t *testing.T, server *Server, id uuid.UUID, size int) (*runnerwire.Peer, *runnerwire.Stream, <-chan error, *runnerEnd) {
+	t.Helper()
 	w, err := server.Output(id)
 	if err != nil {
 		t.Fatal(err)
@@ -61,7 +90,7 @@ func parkedProducer(t *testing.T, server *Server, id uuid.UUID, size int) (*runn
 		t.Fatal(err)
 	}
 	end := runner.BeginOutputDrain(w)
-	org, opened := acceptingOrg(t, server)
+	org, opened, link := linkedOrg(t, server)
 	var st *runnerwire.Stream
 	select {
 	case st = <-opened:
@@ -74,7 +103,7 @@ func parkedProducer(t *testing.T, server *Server, id uuid.UUID, size int) (*runn
 			t.Fatal("the write never filled the buffer")
 		}
 	}
-	return org, st, written
+	return org, st, written, link
 }
 
 // pattern is n bytes that tell their own offset apart: byte i is i mod 251.
