@@ -29,6 +29,14 @@ const (
 	// DecisionFinalHeader marks the last attempt at a batch: the proxy will not send it again.
 	DecisionFinalHeader = "Wardyn-Decision-Final"
 	MaxDecisionBatch    = 128
+	// DecisionContactHeader and DecisionContactAgeHeader carry a batch record's cp_contact and contact_age_s on
+	// the single post it falls back to, beside DecisionIDHeader and DecisionTimeHeader. The proxy sets them only
+	// on a record decided while the control plane could not be reached, so a decision that was not is posted
+	// as before. A control plane that does not read them stores the decision without the marker, as before.
+	DecisionContactHeader    = "X-Wardyn-Decision-Contact"
+	DecisionContactAgeHeader = "X-Wardyn-Decision-Contact-Age"
+	// DecisionContactLost is the one value of DecisionContactHeader, and of a record's cp_contact.
+	DecisionContactLost = "lost"
 )
 
 // DecisionRecord is one entry of a batch post.
@@ -105,7 +113,7 @@ type batchRecord struct {
 func encodeBatchRecord(q queuedDecision) (batchRecord, error) {
 	rec := DecisionRecord{ID: q.id, Time: q.at, Decision: q.log}
 	if q.lost {
-		rec.CPContact, rec.ContactAgeS = "lost", q.ageS
+		rec.CPContact, rec.ContactAgeS = DecisionContactLost, q.ageS
 	}
 	b, err := json.Marshal(rec)
 	if err != nil {
@@ -140,6 +148,14 @@ func (s *decisionSink) postBatches(first queuedDecision) {
 	}
 }
 
+// pendingSummaryFor is the summary a batch may carry: none in a relayed batch, whose rows are not the run's.
+func (s *decisionSink) pendingSummaryFor(relayed bool) *droppedSummary {
+	if relayed {
+		return nil
+	}
+	return s.pendingSummary(s.reported)
+}
+
 // postBatch fills a batch led by first, posts it, and returns the queued record that starts the next batch, or
 // nil. The summary of decisions dropped since the last one rides first in a batch that is not relayed (a single
 // post never marks it relayed) and that first fits in beside it; otherwise first goes without it, so a record
@@ -149,10 +165,11 @@ func (s *decisionSink) postBatch(first batchRecord) *queuedDecision {
 	size := batchWrapper
 	relayed := first.q.log.Request.Relayed
 	var summaryAt uint64
-	if cur := s.dropped.Load(); cur > s.reported && !relayed {
-		sq := queuedDecision{log: droppedSummaryLog(cur - s.reported), id: uuid.New(), at: time.Now()}
-		if sr, err := encodeBatchRecord(sq); err == nil {
-			recs, size, summaryAt = append(recs, sr), size+len(sr.body), cur
+	if p := s.pendingSummaryFor(relayed); p != nil {
+		// The summary keeps its id, queue time and count until it is acknowledged, so a batch that carries it
+		// again after a lost answer is held by the control plane, never counted a second time.
+		if sr, err := encodeBatchRecord(queuedDecision{log: p.log, id: p.id, at: p.at}); err == nil {
+			recs, size, summaryAt = append(recs, sr), size+len(sr.body), p.upto
 		}
 	}
 	add := func(r batchRecord) bool {
@@ -232,11 +249,11 @@ func (s *decisionSink) sendBatch(recs []batchRecord, relayed bool, summaryAt uin
 			// queue time in headers so a control plane that reads them stores a retried record once.
 			s.batchMax.Store(0)
 			for i, r := range recs {
-				err := s.postRecord(r.q.log, &recordIdentity{id: r.q.id, at: r.q.at})
+				err := s.postRecord(r.q.log, &recordIdentity{id: r.q.id, at: r.q.at, lost: r.q.lost, ageS: r.q.ageS})
 				switch {
 				case i == 0 && summaryAt > 0:
 					if err == nil {
-						s.reported = summaryAt
+						s.summaryAcked(summaryAt)
 					}
 				case err != nil:
 					s.dropped.Add(1)
@@ -245,7 +262,7 @@ func (s *decisionSink) sendBatch(recs []batchRecord, relayed bool, summaryAt uin
 			return
 		case err == nil && code/100 == 2:
 			if summaryAt > 0 {
-				s.reported = summaryAt
+				s.summaryAcked(summaryAt)
 			}
 			return
 		case err == nil && code != http.StatusTooManyRequests && code/100 != 5:
