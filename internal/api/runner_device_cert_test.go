@@ -1124,7 +1124,10 @@ func checkVerdictShapes(t *testing.T, fset *token.FileSet, fn *ast.FuncDecl) (ca
 // deviceFake is the store behind a device_cert event: one runner row, and what the event stored.
 type deviceFake struct {
 	store.Store
-	rn      types.Runner
+	rn types.Runner
+	// noCA is a site with no MDM device CA; siteErr fails the site config read.
+	noCA    bool
+	siteErr error
 	chains  [][][]byte
 	records int
 	changed bool
@@ -1132,6 +1135,16 @@ type deviceFake struct {
 }
 
 func (d *deviceFake) GetRunner(context.Context, uuid.UUID) (types.Runner, error) { return d.rn, nil }
+
+func (d *deviceFake) GetSiteConfig(context.Context) (types.SiteConfig, error) {
+	if d.siteErr != nil {
+		return types.SiteConfig{}, d.siteErr
+	}
+	if d.noCA {
+		return types.SiteConfig{Runners: &types.RunnerSettings{Enabled: true}}, nil
+	}
+	return types.SiteConfig{Runners: &types.RunnerSettings{Enabled: true, MDMDeviceCAPEM: "-----BEGIN CERTIFICATE-----", MDMDeviceCRLURL: "https://ca.example/ca.crl"}}, nil
+}
 
 func (d *deviceFake) RecordRunnerDeviceCertFrom(_ context.Context, _ uuid.UUID, session string, chains [][][]byte, _ time.Time) (bool, error) {
 	d.records++
@@ -1319,6 +1332,29 @@ func TestDeviceCertFromRunner_RefusesBadShape(t *testing.T) {
 	}
 	if e.store.records != 0 {
 		t.Fatalf("a refused report stored %d times", e.store.records)
+	}
+}
+
+// With no MDM device CA set a report from an older runner is refused as a permanent refusal and stores nothing; a
+// site config that cannot be read is no refusal, so the report is replayed.
+func TestDeviceCertFromRunner_RefusesWhenNoCAIsSet(t *testing.T) {
+	e := newDeviceProofEnv(t)
+	e.store.noCA = true
+	err := e.send(e.proof("device", e.fp, e.org, e.now))
+	if !errors.Is(err, errDeviceCertNoCA) || !errors.Is(err, errRunnerEventRefused) {
+		t.Fatalf("a report with no CA set: %v, want errDeviceCertNoCA", err)
+	}
+	if e.store.records != 0 || len(e.audit.rows) != 0 {
+		t.Errorf("a refused report stored %d times and wrote %d audit rows", e.store.records, len(e.audit.rows))
+	}
+	e.store.noCA, e.store.siteErr = false, errors.New("site config unreadable")
+	err = e.send(e.proof("device", e.fp, e.org, e.now))
+	if err == nil || errors.Is(err, errRunnerEventRefused) {
+		t.Errorf("an unreadable site config: %v, want a transient error", err)
+	}
+	e.store.siteErr = nil
+	if err := e.send(e.proof("device", e.fp, e.org, e.now)); err != nil || e.store.records != 1 {
+		t.Errorf("with a CA set: err %v, %d stores, want stored once", err, e.store.records)
 	}
 }
 
