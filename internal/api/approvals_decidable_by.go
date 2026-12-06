@@ -7,6 +7,8 @@
 package api
 
 import (
+	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -48,39 +50,50 @@ func (s *Server) listDecidableByMe(w http.ResponseWriter, r *http.Request) bool 
 		}
 	}
 	r = withDeciderMemo(r)
-	cands, ok := s.decidableCandidates(w, r)
+	next, ok := s.decidablePages(w, r, runID)
 	if !ok {
 		return true
 	}
-	slices.SortFunc(cands, func(a, b types.ApprovalRequest) int {
-		if c := b.RequestedAt.Compare(a.RequestedAt); c != 0 {
-			return c
-		}
-		return strings.Compare(a.ID.String(), b.ID.String()) // a total order, so the 500 cut is stable
-	})
 	runs := map[uuid.UUID]types.AgentRun{}
 	rows := []types.ApprovalRequest{}
 	truncated := false
-	for _, ap := range cands {
-		if ap.State != types.ApprovalPending || ap.Kind == types.ApprovalHumanTakeover || (runID != uuid.Nil && ap.RunID != runID) {
-			continue // a takeover is answered by taking over or declining, never decided
+pages:
+	for {
+		page, err := next()
+		if err != nil {
+			writeServerError(w, r, "list decidable approvals", err)
+			return true
 		}
-		run, seen := runs[ap.RunID]
-		if !seen {
-			var err error
-			if run, err = s.cfg.Store.GetRun(r.Context(), ap.RunID); err != nil {
-				continue // a run that cannot be read decides nothing
-			}
-			runs[ap.RunID] = run
-		}
-		if !s.mayDecide(r, ap, run) {
-			continue
-		}
-		if len(rows) == maxDecidableByMe {
-			truncated = true
+		if len(page) == 0 {
 			break
 		}
-		rows = append(rows, ap)
+		for _, ap := range page {
+			if ap.State != types.ApprovalPending || ap.Kind == types.ApprovalHumanTakeover || (runID != uuid.Nil && ap.RunID != runID) {
+				continue // a takeover is answered by taking over or declining, never decided
+			}
+			run, seen := runs[ap.RunID]
+			if !seen {
+				if run, err = s.cfg.Store.GetRun(r.Context(), ap.RunID); errors.Is(err, store.ErrNotFound) {
+					continue // a run that is gone decides nothing
+				} else if err != nil {
+					// Not "nothing to decide": a list that skipped it would read as a complete one.
+					slog.ErrorContext(r.Context(), "api: read a run for the decidable approvals",
+						slog.String("run_id", ap.RunID.String()), slog.Any("err", err))
+					writeErrorReason(w, http.StatusServiceUnavailable, reasonRunUnreadable,
+						"A run could not be read, so the approvals you can decide could not be listed. Try again.")
+					return true
+				}
+				runs[ap.RunID] = run
+			}
+			if !s.mayDecide(r, ap, run) {
+				continue
+			}
+			if len(rows) == maxDecidableByMe {
+				truncated = true
+				break pages
+			}
+			rows = append(rows, ap)
+		}
 	}
 	rows, _ = s.withHoldProjectionAll(r, func() ([]types.ApprovalRequest, error) { return rows, nil })()
 	principal := principalFromRequest(r)
@@ -94,6 +107,63 @@ func (s *Server) listDecidableByMe(w http.ResponseWriter, r *http.Request) bool 
 	}
 	writeJSON(w, http.StatusOK, rows)
 	return true
+}
+
+// decidablePages is the candidates of a decidable_by listing, newest first by request and by id within one
+// instant, a page at a time: next returns an empty page once they are read. A store that pages in the database
+// (store.ApprovalsDecidablePager) is asked for the run's rows alone and for one more than the cap, then for the
+// next page only while the live authority checks left the list short. Any other store gives every candidate in the
+// one page decidableCandidates reads, sorted here.
+func (s *Server) decidablePages(w http.ResponseWriter, r *http.Request, runID uuid.UUID) (func() ([]types.ApprovalRequest, error), bool) {
+	ctx := r.Context()
+	pager, paged := s.cfg.Approvals.(store.ApprovalsDecidablePager)
+	if !paged {
+		cands, ok := s.decidableCandidates(w, r)
+		if !ok {
+			return nil, false
+		}
+		slices.SortFunc(cands, func(a, b types.ApprovalRequest) int {
+			if c := b.RequestedAt.Compare(a.RequestedAt); c != 0 {
+				return c
+			}
+			return strings.Compare(a.ID.String(), b.ID.String()) // a total order, so the 500 cut is stable
+		})
+		return func() ([]types.ApprovalRequest, error) {
+			page := cands
+			cands = nil
+			return page, nil
+		}, true
+	}
+	q := store.DecidableCandidateQuery{RunID: runID, Limit: maxDecidableByMe + 1}
+	if !s.isSecurityOperator(ctx) {
+		q.Scoped, q.Creator = true, principalFromRequest(r)
+		tree, err := s.deciderTree(ctx)
+		if err != nil {
+			// Not "no rules": answering the caller's own runs here would read as nothing waiting.
+			writeServerError(w, r, "read the deciders rules", err)
+			return nil, false
+		}
+		if tree != nil {
+			q.Units = tree.governedUnits()
+		}
+	}
+	done := false
+	return func() ([]types.ApprovalRequest, error) {
+		if done {
+			return nil, nil
+		}
+		page, err := pager.ListPendingDecidableCandidates(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+		if len(page) < q.Limit {
+			done = true
+		} else {
+			last := page[len(page)-1]
+			q.After = &store.DecidableCursor{RequestedAt: last.RequestedAt, ID: last.ID}
+		}
+		return page, nil
+	}, true
 }
 
 // decidableCandidates is every PENDING approval the caller could possibly decide: all of them for a security

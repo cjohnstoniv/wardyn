@@ -15,6 +15,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 - **The run's Policy tab names an agent's rules as the cause of what they changed.** `GET /runs/{id}/policy` gives the change cause `agent_rules`, with `agent` naming the harness, for a host the rules removed or denied, and the console groups those changes under "Your organisation's rules for <agent>" instead of "Set by Wardyn when the run started". Approving a host an agent's rules deny was already refused (`agent_rules_host`, 403) at every scope.
 - **An approval row names the scope the server will accept.** Every pending egress row a unit's deciders rule governs now carries `max_scope`: the rule's own cap, `run` when the rule sets none, and `once` while a security caller's rules cannot be read. The approvals inbox and the run page no longer offer a scope the server refuses.
+- **The approvals queue no longer hides a run-store outage.** `GET /approvals?decidable_by=me` answers 503 `run_unreadable` when a run it must check cannot be read, instead of an empty or short list that reads as complete; a run that is gone is still left out. The list's run filter, its page bound and its scope are now in the database query.
 
 ## [0.11.0-rc.13] — 2026-12-04
 

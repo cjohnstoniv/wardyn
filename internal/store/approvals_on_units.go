@@ -5,6 +5,8 @@ package store
 
 import (
 	"context"
+	"strconv"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -35,4 +37,69 @@ func (s PG) ListPendingApprovalsOnUnits(ctx context.Context, units []uuid.UUID) 
 		WHERE state = 'PENDING' AND run_id IN (SELECT id FROM agent_runs WHERE unit_id = ANY($1))
 		ORDER BY requested_at DESC`
 	return collect(ctx, s.Pool, "list", "pending approvals on units", q, []any{units}, scanApproval)
+}
+
+// DecidableCursor is the position after which the next page of ListPendingDecidableCandidates reads: the last
+// row of the page before it, in the order the page is read (requested_at, then id, newest first).
+type DecidableCursor struct {
+	RequestedAt time.Time
+	ID          uuid.UUID
+}
+
+// DecidableCandidateQuery is one page of the candidates GET /approvals?decidable_by=me checks against the live
+// authority. Scoped false reads the PENDING approvals of every run (a security operator's); Scoped true reads
+// those on runs Creator created or launched in one of Units. RunID, when set, narrows either to one run. After,
+// when set, skips what a page already read. Limit bounds the page, 1 or more.
+type DecidableCandidateQuery struct {
+	Scoped  bool
+	Creator string
+	Units   []uuid.UUID
+	RunID   uuid.UUID
+	After   *DecidableCursor
+	Limit   int
+}
+
+// ApprovalsDecidablePager is the read behind GET /approvals?decidable_by=me that pages in the database: the run
+// and scope predicates and the page bound are in the query, so a busy organisation's unrelated backlog is never
+// read. A capability interface like ApprovalsOnUnitsPager; the api falls back to that and
+// ApprovalsByRunCreatorPager where it is absent, and still fails closed where those are.
+type ApprovalsDecidablePager interface {
+	// ListPendingDecidableCandidates returns at most q.Limit PENDING approvals matching q, newest request first
+	// and by id within one instant, so a page boundary is stable.
+	ListPendingDecidableCandidates(ctx context.Context, q DecidableCandidateQuery) ([]types.ApprovalRequest, error)
+}
+
+var _ ApprovalsDecidablePager = PG{}
+
+// ListPendingDecidableCandidates — see ApprovalsDecidablePager. The partial pending index bounds every page to the
+// pending set, which is small (a pending request stops waiting when its budget or its run ends); the run, scope
+// and keyset tests are row filters over it and the order is a sort of it, so no index of its own is needed.
+func (s PG) ListPendingDecidableCandidates(ctx context.Context, q DecidableCandidateQuery) ([]types.ApprovalRequest, error) {
+	where, args := `state = 'PENDING'`, []any{}
+	arg := func(v any) string {
+		args = append(args, v)
+		return "$" + strconv.Itoa(len(args))
+	}
+	if q.RunID != uuid.Nil {
+		where += ` AND run_id = ` + arg(q.RunID)
+	}
+	if q.Scoped {
+		units := q.Units
+		if units == nil {
+			units = []uuid.UUID{}
+		}
+		creator := arg(q.Creator)
+		where += ` AND run_id IN (SELECT id FROM agent_runs WHERE created_by = ` + creator + ` OR unit_id = ANY(` + arg(units) + `))`
+	}
+	if q.After != nil {
+		at := arg(q.After.RequestedAt)
+		where += ` AND (requested_at, id) < (` + at + `, ` + arg(q.After.ID) + `)`
+	}
+	sql := `
+		SELECT ` + approvalCols + `
+		FROM approvals
+		WHERE ` + where + `
+		ORDER BY requested_at DESC, id DESC
+		LIMIT ` + arg(q.Limit)
+	return collect(ctx, s.Pool, "list", "pending decidable approval candidates", sql, args, scanApproval)
 }
