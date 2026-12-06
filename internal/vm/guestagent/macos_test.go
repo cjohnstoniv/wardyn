@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -63,6 +64,58 @@ func TestCAEnvReplacingVariablesNameTheFullBundle(t *testing.T) {
 	for _, kv := range env {
 		if strings.Contains(kv, MacAgentHome) {
 			t.Errorf("%s names a file in the agent's home", kv)
+		}
+	}
+}
+
+// rc13CAInit is the Init a runner that predates the trust directory sends a macOS guest: its managed files, then
+// the run's CA at the agent's ~/.wardyn/ca.pem, 0644 (internal/runner/docker macGuestInit before MacTrustDir).
+func rc13CAInit(ca string) Init {
+	return Init{Env: map[string]string{"DISABLE_AUTOUPDATER": "1", EnvManagedFiles: MacClaudeCodeManagedSettingsPath},
+		Files: []File{{Path: MacClaudeCodeManagedSettingsPath, Mode: 0o644, Content: []byte(`{"a":1}`)},
+			{Path: "/Users/agent/.wardyn/ca.pem", Mode: 0o644, Content: []byte(ca)}},
+		RunCA: ca}
+}
+
+// An older runner's CA, at the legacy name, becomes the trust directory's file, and then builds the CA variables
+// as a current runner's does; a current runner's Init is left as it is.
+func TestCanonicalCAFilesTakesAnOlderRunnersCA(t *testing.T) {
+	in := rc13CAInit("CA\n")
+	got, err := canonicalCAFiles(in.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []File{in.Files[0], {Path: MacCABundlePath, Mode: 0o644, Content: []byte("CA\n")}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("files = %+v, want %+v", got, want)
+	}
+	if in.Files[1].Path != MacLegacyCABundlePath {
+		t.Fatal("the Init given was changed")
+	}
+	if env := caEnvFor(got); !slices.Contains(env, "SSL_CERT_FILE="+MacCAFullPath) || !slices.Contains(env, "NODE_EXTRA_CA_CERTS="+MacCABundlePath) {
+		t.Fatalf("CA env = %v", env)
+	}
+	cur := []File{{Path: MacCABundlePath, Mode: 0o644, Content: []byte("CA\n")}}
+	if got, err := canonicalCAFiles(cur); err != nil || !reflect.DeepEqual(got, cur) {
+		t.Fatalf("a current runner's files = %+v, %v", got, err)
+	}
+	both := append(slices.Clone(in.Files), File{Path: MacCABundlePath, Mode: 0o644, Content: []byte("CA\n")})
+	if got, err := canonicalCAFiles(both); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("both names with one CA = %+v, %v; want one file", got, err)
+	}
+}
+
+// Inputs that cannot be read one way are refused: the CA at both names with different contents, and either CA
+// bundle path, which only the agent writes.
+func TestCanonicalCAFilesRefusesAConflict(t *testing.T) {
+	for name, files := range map[string][]File{
+		"two CAs":            {{Path: MacLegacyCABundlePath, Content: []byte("A")}, {Path: MacCABundlePath, Content: []byte("B")}},
+		"two CAs, new first": {{Path: MacCABundlePath, Content: []byte("B")}, {Path: MacLegacyCABundlePath, Content: []byte("A")}},
+		"the bundle":         {{Path: MacCAFullPath, Content: []byte("A")}},
+		"the old bundle":     {{Path: MacAgentHome + "/.wardyn/ca-bundle.pem", Content: []byte("A")}},
+	} {
+		if got, err := canonicalCAFiles(files); err == nil {
+			t.Errorf("%s: accepted as %+v", name, got)
 		}
 	}
 }

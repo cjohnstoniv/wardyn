@@ -60,6 +60,34 @@ const (
 // ~/.wardyn.
 var macLegacyCAFiles = []string{"ca.pem", "ca-bundle.pem"}
 
+// canonicalCAFiles is an Init's managed files with the run's CA at MacCABundlePath, for a runner that predates
+// MacTrustDir too: such a runner sends the CA at MacLegacyCABundlePath, and only the canonical name builds the
+// bundle, sets the CA variables and feeds the Java store. Every CA entry, at either name, becomes one file at
+// MacCABundlePath, in the place of the first. Entries whose contents differ are refused, as is a file at either
+// bundle path (MacCAFullPath, or ~/.wardyn/ca-bundle.pem), which the agent builds and a runner never sends. A
+// refusal comes before the Init does anything.
+func canonicalCAFiles(files []File) ([]File, error) {
+	legacyBundle := MacAgentHome + "/.wardyn/ca-bundle.pem"
+	var out []File
+	ca := -1
+	for _, f := range files {
+		switch f.Path {
+		case MacCAFullPath, legacyBundle:
+			return nil, fmt.Errorf("managed file %q is the CA bundle the agent builds; a runner never sends it", f.Path)
+		case MacCABundlePath, MacLegacyCABundlePath:
+			if ca >= 0 {
+				if !bytes.Equal(out[ca].Content, f.Content) {
+					return nil, fmt.Errorf("the run's CA was sent twice with different contents (%s and %s)", MacCABundlePath, MacLegacyCABundlePath)
+				}
+				continue
+			}
+			f.Path, ca = MacCABundlePath, len(out)
+		}
+		out = append(out, f)
+	}
+	return out, nil
+}
+
 // caReplaceEnv are the variables whose value replaces the tool's trust store, so they name the full
 // bundle (system roots plus the run's CA); caAddEnv adds to the tool's roots, so it names the CA alone.
 // macOS has no supported way to add a root to the system trust programmatically, so a tool that reads

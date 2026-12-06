@@ -6,6 +6,7 @@ package guestagent
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -123,6 +124,67 @@ func TestDarwinWriteFileReplacesALinkAtTheFileName(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(dst); string(b) != "new" {
 		t.Errorf("file = %q", b)
+	}
+}
+
+// trustServer is newDarwinServer under a temp Root holding the system roots, the test user standing in for root
+// and for the agent account.
+func trustServer(t *testing.T) (*Server, http.Handler) {
+	t.Helper()
+	s, _, _ := newDarwinServer(t)
+	uid, gid := uint32(os.Getuid()), uint32(os.Getgid())
+	setVar(t, &trustedOwnerUID, uid)
+	s.Root = t.TempDir()
+	s.Cred = &syscall.Credential{Uid: uid, Gid: gid}
+	if err := os.MkdirAll(s.path("/etc/ssl"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.path(MacSystemRoots), []byte("SYSTEM ROOTS\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h, err := s.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, h
+}
+
+// A runner that predates the trust directory (rollback) sends its exact Init, with the CA at ~/.wardyn/ca.pem: the
+// guest writes it in the trust directory, builds the bundle there and names both in the CA variables, and leaves
+// no CA in the agent's home.
+func TestDarwinInitTakesAnOlderRunnersCA(t *testing.T) {
+	s, h := trustServer(t)
+	if w := postInit(h, rc13CAInit("CA\n")); w.Code != 200 {
+		t.Fatalf("init = %d %s", w.Code, w.Body)
+	}
+	for _, kv := range []string{"SSL_CERT_FILE=" + MacCAFullPath, "NODE_EXTRA_CA_CERTS=" + MacCABundlePath} {
+		if !slices.Contains(s.env, kv) {
+			t.Errorf("exec env lacks %s: %v", kv, s.env)
+		}
+	}
+	if b, _ := os.ReadFile(s.path(MacCAFullPath)); string(b) != "SYSTEM ROOTS\nCA\n" {
+		t.Errorf("bundle = %q", b)
+	}
+	if _, err := os.Lstat(s.path(MacLegacyCABundlePath)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the CA was written in the agent's home: %v", err)
+	}
+}
+
+// An Init whose CA cannot be read one way is refused before anything is written: no marker, no file.
+func TestDarwinInitRefusesConflictingCAs(t *testing.T) {
+	s, h := trustServer(t)
+	in := rc13CAInit("A\n")
+	in.Files = append(in.Files, File{Path: MacCABundlePath, Mode: 0o644, Content: []byte("B\n")})
+	if w := postInit(h, in); w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("init = %d %s, want 422", w.Code, w.Body)
+	}
+	if _, err := os.Lstat(filepath.Join(s.MarkerDir, initMarkerFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the refused Init wrote its marker: %v", err)
+	}
+	for _, p := range []string{MacClaudeCodeManagedSettingsPath, MacCABundlePath, MacLegacyCABundlePath} {
+		if _, err := os.Lstat(s.path(p)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s was written: %v", p, err)
+		}
 	}
 }
 

@@ -204,6 +204,13 @@ func (s *Server) handleInit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad init: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	// A runner that predates the trust directory names the run's CA by its old path; nothing is written yet.
+	files, err := canonicalCAFiles(in.Files)
+	if err != nil {
+		http.Error(w, "bad init: "+err.Error(), http.StatusUnprocessableEntity)
+		return
+	}
+	in.Files = files
 	// A run with a desktop starts only once the agent account is at the console. Auto-login runs once per
 	// boot, so a guest still at the login window when the wait ends stays there: the run fails with that
 	// reason instead of running with a desktop nobody can sign in to. Nothing is written before.
