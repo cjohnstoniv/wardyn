@@ -4,8 +4,10 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -180,15 +182,21 @@ func newPortalDriveRig(t *testing.T) portalDriveRig {
 	return portalDriveRig{issuerAttachRig: rig, marked: marked, plain: plain, secondVia: types.DelegationVia{Delegate: second.ID, Grant: g.ID}, allocation: allocation}
 }
 
-// dialThrough redeems an attach ticket the portal behind via minted for the person on run, as the terminal's own door
-// does. It returns the open socket, or nil and the refusal's status.
-func (rig portalDriveRig) dialThrough(t *testing.T, via types.DelegationVia, run types.AgentRun) (*websocket.Conn, int) {
+// mint is an attach ticket the portal behind via issues the person for run, as the ticket door does.
+func (rig portalDriveRig) mint(t *testing.T, via types.DelegationVia, run types.AgentRun) string {
 	t.Helper()
 	tok, err := mintAttachTicket(audit.WithDelegation(context.Background(), via), rig.srv.cfg.Store, run.ID, types.ActorHuman,
 		rig.person, oidc.RoleUser, oidc.Issue{At: time.Now()})
 	if err != nil {
 		t.Fatalf("mint a ticket: %v", err)
 	}
+	return tok
+}
+
+// redeem presents tok at the terminal's door for run. It returns the open socket, or nil with the refusal's status and
+// body.
+func (rig portalDriveRig) redeem(t *testing.T, tok string, run types.AgentRun) (*websocket.Conn, int, []byte) {
+	t.Helper()
 	url := "ws" + strings.TrimPrefix(rig.ts.URL, "http") + "/api/v1/runs/" + run.ID.String() + "/attach?ticket=" + tok
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -197,10 +205,21 @@ func (rig portalDriveRig) dialThrough(t *testing.T, via types.DelegationVia, run
 		if resp == nil {
 			t.Fatalf("dial attach: %v", err)
 		}
-		return nil, resp.StatusCode
+		body, _ := io.ReadAll(resp.Body)
+		return nil, resp.StatusCode, body
 	}
 	t.Cleanup(func() { _ = c.CloseNow() })
-	return c, http.StatusSwitchingProtocols
+	return c, http.StatusSwitchingProtocols, nil
+}
+
+// dialThrough mints and redeems a ticket in one step, and fails unless the socket opens.
+func (rig portalDriveRig) dialThrough(t *testing.T, via types.DelegationVia, run types.AgentRun) *websocket.Conn {
+	t.Helper()
+	c, status, body := rig.redeem(t, rig.mint(t, via, run), run)
+	if c == nil {
+		t.Fatalf("the ticket was refused: %d %s", status, body)
+	}
+	return c
 }
 
 // endSocket closes c and waits for the server to record its detach, so the next redemption meets no open terminal.
@@ -214,48 +233,100 @@ func (rig portalDriveRig) endSocket(t *testing.T, c *websocket.Conn) {
 	}
 }
 
+// auditRows are the recorded rows of action, polled until want have landed (the rig's recorder appends after the
+// handler's own step, so a read straight after a refusal or a detach can precede its row) or the bound passes.
+func (rig portalDriveRig) auditRows(t *testing.T, action string, want int, match func(types.AuditEvent) bool) []types.AuditEvent {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var rows []types.AuditEvent
+		for _, ev := range rig.audit.snapshot() {
+			if ev.Action == action && match(ev) {
+				rows = append(rows, ev)
+			}
+		}
+		if len(rows) >= want || time.Now().After(deadline) {
+			return rows
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// auditReasonOf is the "reason" of an audit row's data.
+func auditReasonOf(t *testing.T, ev types.AuditEvent) string {
+	t.Helper()
+	var data struct {
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(ev.Data, &data); err != nil {
+		t.Fatalf("decode the %s row: %v", ev.Action, err)
+	}
+	return data.Reason
+}
+
 // A ticket for an existing run that mounted the first portal's drive is redeemed through the creating portal and
-// refused through the second, which serves the same person on the same issuer: the allocation's removal changes neither
-// answer, because the run's scope is the portal that created it and not the allocation. The run's mark is read from
-// Postgres, where the store's fence wrote it. The control is a run of the same person through the same portal that
-// mounted no portal drive: the second portal redeems its ticket, so the refusal is the portal drive fence and nothing
-// else about the second portal's ticket. The refusal is the byte-for-byte bad ticket answer (403).
+// refused through the second, which serves the same person on the same issuer. Tickets are minted before the
+// allocation is removed and redeemed after, so the removal is shown to change neither answer: the run's scope is the
+// portal that created it, read from Postgres where the store's fence wrote it, and not the allocation. The public
+// refusal is the same status and body as for a ticket that never existed, and the audit row names the real verdict,
+// portal_run_scope. The control is a run of the same person through the same portal that mounted no portal drive: the
+// second portal redeems its ticket, so the refusal is the portal drive fence and nothing else about that ticket.
 func TestPortalTeamDrive_TicketRedemptionOnAnExistingRunSurvivesTheAllocationsRemoval_PG(t *testing.T) {
 	rig := newPortalDriveRig(t)
-	check := func(when string) {
+	type tickets struct{ first, second, plain string }
+	mintAll := func() tickets {
+		return tickets{rig.mint(t, rig.via, rig.marked), rig.mint(t, rig.secondVia, rig.marked), rig.mint(t, rig.secondVia, rig.plain)}
+	}
+	refusedRows := 0
+	redeemAll := func(when string, tk tickets) {
 		t.Helper()
-		c, status := rig.dialThrough(t, rig.via, rig.marked)
+		c, status, body := rig.redeem(t, tk.first, rig.marked)
 		if c == nil {
-			t.Fatalf("%s: the creating portal's ticket = %d, want it redeemed", when, status)
+			t.Fatalf("%s: the creating portal's ticket = %d %s, want it redeemed", when, status, body)
 		}
 		rig.endSocket(t, c)
-		if c, status := rig.dialThrough(t, rig.secondVia, rig.marked); c != nil || status != http.StatusForbidden {
-			t.Errorf("%s: the other portal's ticket on the portal drive run = %d (open %v), want 403", when, status, c != nil)
+		if c, status, body = rig.redeem(t, tk.second, rig.marked); c != nil || status != http.StatusForbidden {
+			t.Fatalf("%s: the other portal's ticket on the portal drive run = %d %s (open %v), want 403", when, status, body, c != nil)
 		}
-		c, status = rig.dialThrough(t, rig.secondVia, rig.plain)
-		if c == nil {
-			t.Fatalf("%s: the other portal's ticket on a run with no portal drive = %d, want it redeemed", when, status)
+		// The internal verdict, in the attach refusal's audit row.
+		refusedRows++
+		rows := rig.auditRows(t, "session.attach", refusedRows, func(ev types.AuditEvent) bool {
+			return ev.RunID != nil && *ev.RunID == rig.marked.ID && ev.Outcome == "failure" && auditReasonOf(t, ev) == reasonPortalRunScope
+		})
+		if len(rows) < refusedRows {
+			t.Errorf("%s: %d refusal rows with reason %s, want %d", when, len(rows), reasonPortalRunScope, refusedRows)
+		}
+		// The public answer is the one a ticket that never existed gets.
+		_, badStatus, badBody := rig.redeem(t, "no-such-ticket-"+uuid.NewString(), rig.marked)
+		if status != badStatus || !bytes.Equal(body, badBody) || len(body) == 0 {
+			t.Errorf("%s: the refusal = %d %q, the bad ticket's = %d %q; want the same status and body", when, status, body, badStatus, badBody)
+		}
+		if c, status, body = rig.redeem(t, tk.plain, rig.plain); c == nil {
+			t.Fatalf("%s: the other portal's ticket on a run with no portal drive = %d %s, want it redeemed", when, status, body)
 		}
 		rig.endSocket(t, c)
 	}
-	check("before the allocation is removed")
+	redeemAll("before the allocation is removed", mintAll())
+	after := mintAll()
 	if _, err := rig.env.st.DeleteUserDriveGrant(context.Background(), rig.allocation.ID); err != nil {
 		t.Fatal(err)
 	}
-	check("after the allocation is removed")
+	redeemAll("after the allocation is removed, with tickets minted before", after)
 }
 
 // A terminal already open through the first portal when its allocation is removed stays open past a re-check, and the
-// next re-check that finds the person suspended still ends it: the removal neither cuts the stream nor stops the
-// authority checks that do. The open socket is observed through its session.detach audit row, which the server writes
-// when the socket ends and whose reason names the authority's end, and through the next read on the socket failing.
-// An issuer portal's cut closes the raw connection (stream_cut.go closeRawConn), so there is no close frame and no
-// close code to require: the reason on the detach row is what tells a cut from a reset or a retryable 1013.
+// next re-check that finds the person suspended still ends it. The first frame is the attach-mode frame the server
+// always sends, read here so what follows is the cut. The cut is tied to the suspension by timing: no detach for more
+// than a re-check after the removal, then one within a re-check and its bound of the suspension (the oracle of
+// attach_issuer_pg_test.go). An issuer portal's cut closes the raw connection (stream_cut.go closeRawConn), so there
+// is no close frame and no close code: the socket must then fail to read within its deadline, and its detach row is
+// recorded. The detach reason is the authority's end for every issuer cut (a refusal, a spent budget, a panic or the
+// hard end alike), so it shows the socket ended by its cut and the timing shows what cut it.
 func TestPortalTeamDrive_OpenStreamSurvivesTheAllocationsRemovalAndKeepsItsCut_PG(t *testing.T) {
 	rig := newPortalDriveRig(t)
-	c, status := rig.dialThrough(t, rig.via, rig.marked)
-	if c == nil {
-		t.Fatalf("the creating portal's ticket = %d, want it redeemed", status)
+	c := rig.dialThrough(t, rig.via, rig.marked)
+	if mode := readAttachMode(t, c); mode.Type != "attach-mode" {
+		t.Fatalf("the first frame = %+v, want the attach-mode frame", mode)
 	}
 	if _, err := rig.env.st.DeleteUserDriveGrant(context.Background(), rig.allocation.ID); err != nil {
 		t.Fatal(err)
@@ -274,27 +345,18 @@ func TestPortalTeamDrive_OpenStreamSurvivesTheAllocationsRemovalAndKeepsItsCut_P
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, _, err := c.Read(ctx)
-	if err == nil || ctx.Err() != nil {
-		t.Fatalf("read on the cut socket = %v (context %v), want the socket closed", err, ctx.Err())
+	var err error
+	for err == nil && ctx.Err() == nil {
+		_, _, err = c.Read(ctx) // any output the pump wrote before the cut
 	}
-	if got := websocket.CloseStatus(err); got == websocket.StatusTryAgainLater || got == websocket.StatusNormalClosure {
-		t.Errorf("the socket closed with %d, want neither the unconfirmed-session retry (1013) nor a normal close", got)
+	if ctx.Err() != nil {
+		t.Fatalf("the cut socket was still readable after %v: %v", 5*time.Second, err)
 	}
-	var reason string
-	for _, ev := range rig.audit.snapshot() {
-		if ev.Action != "session.detach" {
-			continue
-		}
-		var data struct {
-			Reason string `json:"reason"`
-		}
-		if err := json.Unmarshal(ev.Data, &data); err != nil {
-			t.Fatalf("decode the detach row: %v", err)
-		}
-		reason = data.Reason
+	rows := rig.auditRows(t, "session.detach", 1, func(types.AuditEvent) bool { return true })
+	if len(rows) != 1 {
+		t.Fatalf("%d session.detach rows, want 1", len(rows))
 	}
-	if reason != attachAuthEndedReason {
+	if reason := auditReasonOf(t, rows[0]); reason != attachAuthEndedReason {
 		t.Errorf("detach reason = %q, want %q", reason, attachAuthEndedReason)
 	}
 }
