@@ -511,7 +511,7 @@ if [[ "${1:-}" == "--idle" || "${1:-}" == "--revive" ]]; then
     make_ephemeral_dirs  # scratch sources: no host mount, created in the sandbox
     make_toolchain_dirs  # GOTMPDIR from the platform env — go will not create it
     trust_mounted_repos  # host-owned mounts: git dubious-ownership refusal breaks git + go VCS stamping
-    configure_git_broker_insteadof; configure_git_pat_broker_insteadof  # route granted GitHub repos through the git-broker
+    configure_git_identity; configure_git_broker_insteadof; configure_git_pat_broker_insteadof  # route granted GitHub repos through the git-broker
     dispatch_repo_clones
     resolve_workdir  # prefer the cloned repo dir as the attach landing dir
     layer_agent_config
@@ -577,6 +577,7 @@ if [[ "${1:-}" == "--boot-seed" ]]; then
     # file.  See the functions for why each is shaped the way it is.
     boot_seed_wait_for_prep
     recover_git_helper_secret
+    configure_git_identity  # the tmux server kept the run's author env; prep wrote it to git's config
 
     # Land where --idle prepared the workspace (it wrote the resolved dir last);
     # ~/work is the fallback, the same one resolve_workdir falls back to.
@@ -637,6 +638,7 @@ if [[ "${1:-}" == "--continue" ]]; then
     : "${HOME:=/home/agent}"; export HOME
     boot_seed_wait_for_prep
     recover_git_helper_secret
+    configure_git_identity  # as the boot seed
     # The conversation the stopped pause recorded, by id, in the directory it was started in (session.json), which
     # Claude Code keys it by: the revive's own prep writes ~/.wardyn/workdir without it. Else the workspace's most
     # recent conversation, in the workspace.
@@ -714,7 +716,7 @@ trust_mounted_repos  # host-owned mounts: git dubious-ownership refusal breaks g
 # WARDYN_REPO_URL fallback) — see clone_one/dispatch_repo_clones in
 # agent-run-lib.sh. Route granted GitHub repos through the git-broker first, so the
 # clone uses the broker URL (github.com is not in this run's egress allowlist).
-configure_git_broker_insteadof; configure_git_pat_broker_insteadof
+configure_git_identity; configure_git_broker_insteadof; configure_git_pat_broker_insteadof
 dispatch_repo_clones
 
 # CLOSE the proxy's ssh agent now that the clone is done: the agent process below

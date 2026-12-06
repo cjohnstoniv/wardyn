@@ -309,6 +309,7 @@ func (a *AgentRun) prepare(harness string) (string, error) {
 		_ = os.MkdirAll(d, 0o755)
 	}
 	_ = a.git("", "config", "--global", "--add", "safe.directory", "*")
+	a.gitIdentity()
 	a.gitBrokerRoutes()
 	a.clones(workdir)
 	return a.resolveWorkdir(workdir)
@@ -429,6 +430,17 @@ var (
 	ghSlug   = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
 	hostLike = regexp.MustCompile(`^([A-Za-z0-9-]+@)?[A-Za-z0-9.-]+$`)
 )
+
+// gitIdentity is configure_git_identity (agent-run-lib.sh): the run's author (the person) goes into git's
+// global config and leaves the started process's env, so a repository's own user.* names the author. The
+// committer env stays, so a commit's committer still names the run. A variable whose write fails stays.
+func (a *AgentRun) gitIdentity() {
+	for _, kv := range [][2]string{{"GIT_AUTHOR_NAME", "user.name"}, {"GIT_AUTHOR_EMAIL", "user.email"}} {
+		if v := a.Env[kv[0]]; v != "" && a.git("", "config", "--global", kv[1], v) == nil {
+			delete(a.Env, kv[0])
+		}
+	}
+}
 
 // gitBrokerRoutes points git at the run proxy's brokers (configure_git_broker_insteadof and
 // configure_git_pat_broker_insteadof): a GitHub repo of the run's github_token grant, and each host of

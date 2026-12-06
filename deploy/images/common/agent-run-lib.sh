@@ -371,6 +371,23 @@ trust_mounted_repos() {
     command -v git >/dev/null 2>&1 && git config --global --add safe.directory '*' 2>/dev/null || true
 }
 
+# The run's author (the person) goes into git's global config and leaves the
+# environment: git's GIT_AUTHOR_* env beats every config file, so with it set a
+# repository's own user.* could never name the author. GIT_COMMITTER_* stays in
+# the env, so a commit's committer still names the run. Call it after
+# install_artifact_config (a .gitconfig default lands only where none exists). A
+# variable stays in the env when its write fails. A boot pane calls it again
+# after prep, to drop the copy the tmux server inherited.
+configure_git_identity() {
+    command -v git >/dev/null 2>&1 || return 0
+    if [[ -n "${GIT_AUTHOR_NAME:-}" ]] && git config --global user.name "$GIT_AUTHOR_NAME" 2>/dev/null; then
+        unset GIT_AUTHOR_NAME
+    fi
+    if [[ -n "${GIT_AUTHOR_EMAIL:-}" ]] && git config --global user.email "$GIT_AUTHOR_EMAIL" 2>/dev/null; then
+        unset GIT_AUTHOR_EMAIL
+    fi
+}
+
 # ── Claude subscription (proxy-injected) ──────────────────────────────────────
 # A Claude subscription run gets NO credential in the sandbox. Dispatch delivers
 # an inert SENTINEL .credentials.json in WARDYN_CLAUDE_MANAGED_B64 (base64 of the

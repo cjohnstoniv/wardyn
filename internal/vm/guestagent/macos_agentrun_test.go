@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -400,6 +401,85 @@ func TestAgentRunGitBrokerRoutes(t *testing.T) {
 	}
 	if slices.ContainsFunc(r.ran, func(a []string) bool { return strings.Contains(strings.Join(a, " "), "bad/host") }) {
 		t.Error("a malformed broker host became a route")
+	}
+}
+
+// The run's author moves from the env into git's global config; the committer env stays the run's. A write
+// that fails leaves its variable in the env.
+func TestAgentRunGitIdentity(t *testing.T) {
+	ident := map[string]string{"WARDYN_TASK_MODE": "exec", "GIT_AUTHOR_NAME": "alice", "GIT_AUTHOR_EMAIL": "alice@wardyn.local",
+		"GIT_COMMITTER_NAME": "wardyn-agent:claude-code", "GIT_COMMITTER_EMAIL": "run-1@agent.wardyn.local"}
+	r := newLaunchRig(t, ident)
+	if code := r.a.Main([]string{"true"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, r.stderr.String())
+	}
+	for _, want := range [][]string{{"git", "config", "--global", "user.name", "alice"}, {"git", "config", "--global", "user.email", "alice@wardyn.local"}} {
+		if !r.ranArgv(want...) {
+			t.Errorf("missing %q in %q", want, r.ran)
+		}
+	}
+	for k, want := range map[string]string{"GIT_AUTHOR_NAME": "", "GIT_AUTHOR_EMAIL": "", "GIT_COMMITTER_NAME": "wardyn-agent:claude-code", "GIT_COMMITTER_EMAIL": "run-1@agent.wardyn.local"} {
+		if v, ok := r.env(k); ok != (want != "") || v != want {
+			t.Errorf("task env %s = %q (set %v), want %q", k, v, ok, want)
+		}
+	}
+
+	r = newLaunchRig(t, ident)
+	r.fail = []string{"git", "config", "--global", "user.email"}
+	if code := r.a.Main([]string{"true"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, r.stderr.String())
+	}
+	if _, ok := r.env("GIT_AUTHOR_NAME"); ok {
+		t.Error("GIT_AUTHOR_NAME stayed after its write succeeded")
+	}
+	if v, _ := r.env("GIT_AUTHOR_EMAIL"); v != "alice@wardyn.local" {
+		t.Errorf("GIT_AUTHOR_EMAIL = %q after its write failed", v)
+	}
+}
+
+// With the system git: the person is the author by default, a repository's own user.email or user.* wins
+// for the author, the committer is always the run, and a broker route already in ~/.gitconfig is kept.
+func TestAgentRunGitIdentityWithGit(t *testing.T) {
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("no git on this host")
+	}
+	home := t.TempDir()
+	env := map[string]string{"HOME": home, "PATH": filepath.Dir(gitBin), "GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_AUTHOR_NAME": "alice", "GIT_AUTHOR_EMAIL": "alice@wardyn.local",
+		"GIT_COMMITTER_NAME": "wardyn-agent:claude-code", "GIT_COMMITTER_EMAIL": "run-1@agent.wardyn.local"}
+	git := func(dir string, environ []string, args ...string) string {
+		t.Helper()
+		out, err := runCommand(dir, append([]string{"git"}, args...), environ, "")
+		if err != nil {
+			t.Fatalf("git %q: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(out)
+	}
+	base := []string{"HOME=" + home, "PATH=" + filepath.Dir(gitBin), "GIT_CONFIG_NOSYSTEM=1"}
+	git("", base, "config", "--global", "url.http://wardyn-proxy:3128/wardyn/gh/o/r.insteadOf", "https://github.com/o/r")
+	a := &AgentRun{Env: env, Run: runCommand}
+	a.gitIdentity()
+	task := a.environ()
+	for _, tc := range []struct{ name, local, want string }{
+		{"no repository identity", "", "alice <alice@wardyn.local>"},
+		{"a repository's user.email", "user.email=dev@example.com", "alice <dev@example.com>"},
+		{"a repository's user.*", "user.name=Dev user.email=dev@example.com", "Dev <dev@example.com>"},
+	} {
+		repo := t.TempDir()
+		git(repo, task, "init", "-q")
+		for _, kv := range strings.Fields(tc.local) {
+			k, v, _ := strings.Cut(kv, "=")
+			git(repo, task, "config", k, v)
+		}
+		git(repo, task, "commit", "-q", "--allow-empty", "-m", "t")
+		got := git(repo, task, "log", "-1", "--format=%an <%ae>|%cn <%ce>")
+		if want := tc.want + "|wardyn-agent:claude-code <run-1@agent.wardyn.local>"; got != want {
+			t.Errorf("%s: commit %q, want %q", tc.name, got, want)
+		}
+	}
+	if got := git("", base, "config", "--global", "--get", "url.http://wardyn-proxy:3128/wardyn/gh/o/r.insteadOf"); got != "https://github.com/o/r" {
+		t.Errorf("broker route = %q", got)
 	}
 }
 
