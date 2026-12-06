@@ -822,4 +822,17 @@ func TestPortalRegistration_HeldCommitFailureRefusesBeforeVerification_PG(t *tes
 	if n := x.ver.asked(); n != 0 {
 		t.Errorf("the verifier was asked %d time(s) for a credential whose registration never committed, want 0", n)
 	}
+	if s := e.changeState(t, change); s != types.GovernanceChangePending {
+		t.Fatalf("change state after the failed commit = %s, want %s", s, types.GovernanceChangePending)
+	}
+
+	// The same pending registration, approved again with the trigger gone, applies and its credential exchanges:
+	// the 401 above is the failed commit's, not a credential that never worked.
+	if w := e.decideHeld(t, change, "approve"); w.Code != http.StatusOK {
+		t.Fatalf("approval after the trigger was dropped = %d %s, want 200", w.Code, w.Body.String())
+	}
+	portalToken(t, e.exchange(t, id, cred, "subject-token"))
+	if n := x.ver.asked(); n != 1 {
+		t.Errorf("the verifier was asked %d time(s) once the registration committed, want 1", n)
+	}
 }
