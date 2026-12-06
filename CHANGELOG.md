@@ -14,6 +14,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Fixed
 
 - **A weekly schedule is made on the weekday you confirmed.** The New Run dialog now sends the weekday its "Repeats every week on ..." line names, and `POST /run-schedules` takes it as `weekday` (0 is Sunday). If the first start has since fallen on another weekday, because the dialog sat open across the chosen minute, the server answers `409` `run_schedule_weekday_moved` and creates nothing, and the dialog shows the new day to confirm. A client that sends no `weekday` is unaffected.
+- **Schedule health no longer reports success while bookings cannot advance.** The repeating-schedule sweep used to answer success once its first read of the due list worked, even when every later read or write failed. A failure on one schedule's turn (a store read or write, a pause, or a booking the server answered 5xx) now lets every other due schedule run, then fails the tick with how many schedules were hit and how many are already past their time, so the sweep health row and the log show it.
 
 ## [0.11.0-rc.13] — 2026-12-04
 
