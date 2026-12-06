@@ -209,7 +209,7 @@ func mavenSettings(base, proxyURL string) string {
       <port>%s</port>
       <nonProxyHosts>%s</nonProxyHosts>
     </proxy>
-`, protocol, protocol, host, port, javatrust.NonProxyHosts)
+`, protocol, protocol, host, port, javatrust.NonProxyHostsFor(host))
 		}
 		b.WriteString("  </proxies>\n")
 	}

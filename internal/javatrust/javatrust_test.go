@@ -238,7 +238,7 @@ func TestMerge(t *testing.T) {
 // proxyOpts is ProxyOptions' string for host and port.
 func proxyOpts(host, port string) string {
 	return "-Dhttp.proxyHost=" + host + " -Dhttp.proxyPort=" + port + " -Dhttps.proxyHost=" + host + " -Dhttps.proxyPort=" + port +
-		" -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|wardyn-proxy"
+		" -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|" + host
 }
 
 // proxyURLCases are proxy URLs and the options each gives, "" for one Wardyn leaves out.
