@@ -270,10 +270,10 @@ func TestSpoolSink_RefusesUnderDeclaredBody(t *testing.T) {
 	}
 }
 
-// One proxy, connected while its runner is offline and kept connected, follows its organisation from no version to 2,
-// down to 1 and back to 2. Each change of grant closes its session, and each reconnect's accept carries the new
-// grant; once the grant returns, a new call's version-2 record is stored and acknowledged. A connect that names the
-// same version again leaves the session open.
+// One proxy, connected while its runner is offline, is left open by the first version the organisation names, then
+// follows its organisation down to 1 and back to 2. Each change of a known version that changes the grant closes the
+// session, and each reconnect's accept carries the new grant; once the grant returns, a new call's version-2 record
+// is stored and acknowledged. A connect that names the same version again leaves the session open.
 func TestSpoolSink_RenegotiatesTraceBothWays(t *testing.T) {
 	h := newSinkHarness(t)
 	session := func(want bool) (*tls.Conn, uint64) {
@@ -294,8 +294,13 @@ func TestSpoolSink_RenegotiatesTraceBothWays(t *testing.T) {
 		h.waitEnded(ended)
 	}
 	c, _ := session(false) // offline: no AUTH_OK yet
-	h.sink.org.Set(2)
-	closed(c, 1)
+	h.sink.org.Set(2)      // the first AUTH_OK after a start sets the version without ending live sessions
+	_ = c.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	if f, err := proxy.ReadSinkFrame(c); err == nil || !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the first version touched the session: %+v (%v)", f, err)
+	}
+	c.Close()
+	h.waitEnded(1)
 	c, _ = session(true)
 	h.sink.org.Set(1)
 	closed(c, 2)
