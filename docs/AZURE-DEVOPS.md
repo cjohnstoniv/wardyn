@@ -269,7 +269,7 @@ https://<your-wardyn-address>/api/v1/scm/azure-devops/callback
     - the owner's governance profile or the Wardyn boundary denies `login.microsoftonline.com`, or allows a list that lacks it on port 443;
     - the organisation relays the run's Azure DevOps token (`via_org`);
     - the run's runner does not advertise support;
-    - the server's proxy image is not proven Wardyn's 0.11.0-rc.12 or later image (a mirror proves by digest or content).
+    - the server's proxy image is not proven Wardyn's 0.11.0-rc.12 or later image (a mirror pinned by digest is proven by it or, once its manifest is read, by content; a tag alone is not).
 - A run's credential covers an onboarded workspace's repositories and the run's own `repo` alike.
   - It never covers `devcontainer_repo`, which the server clones.
   - `inline_policy.workspace_repos` naming a repository that is not onboarded is still refused.
