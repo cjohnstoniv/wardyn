@@ -81,7 +81,7 @@
 
 ## Updating the tools
 
-`wardyn-runnerd macos-vm update-tools` starts a tools update of the ready base now: the update a stale guest agent or a changed install list starts by itself.
+`wardyn-runnerd macos-vm update-tools` starts a tools update of the ready base now: the update a stale guest agent, a changed install list or Command Line Tools that did not install start by itself. The Tools are tried again 1 minute after the failed try, then after 2, 4, 8, 16 and 30 minutes, and every 30 minutes after that, on AC power only. A kept machine waits an hour between tries.
 
 - It runs in the background; see `tools-update.log` and `status`. It updates even when the base looks current.
 - Run it in Terminal on the Mac with the runner serving. It refuses without a ready base, and while a prepare, a tools update or edit-base runs.
@@ -379,8 +379,8 @@ Stage 1 writes these when it prepares a base. Every tools update writes them aga
 
 - The list holds exact names, never wildcards. Push courier hosts, Apple News hosts and Apple addresses reached by IP are not on it: a run records a denial for each.
 - The list is `deploy/macos-guest/boot-hosts.json`. It grows only from hosts a real Mac pass records.
-- A refusal of a listed host on a macOS VM run carries `dest_category: apple_system_service` in its audit row's data. Its `rule_source` is `policy:denied`, `policy:default-deny`, or a vmnet drop naming the host other than an SNI or host mismatch (`vmnet:not-http`, `vmnet:first-flight-timeout`, `vmnet:tunnel-limit`).
-- Rows for other hosts, vmnet drops naming only an address, and SNI or host mismatches carry no tag.
+- A refusal of a listed host on a macOS VM run carries `dest_category: apple_system_service` in its audit row's data. Its `rule_source` is `policy:denied`, `policy:default-deny`, or a vmnet drop naming the host other than a missing or mismatched SNI or a Host mismatch (`vmnet:not-http`, `vmnet:first-flight-timeout`, `vmnet:tunnel-limit`).
+- Rows for other hosts, vmnet drops naming only an address, a missing or mismatched SNI, and a Host mismatch carry no tag.
 - The tag is by destination and refusal class only, even for a name the run's policy covers. It names the destination, never who asked. A task's own refused request to a listed host carries the same tag.
 - To hide those rows, add `?exclude_dest_category=apple_system_service` to `GET /api/v1/audit` or `GET /api/v1/audit/export`. Without it, every row is served.
 - The filter also hides refusals you configured yourself: an explicit deny of a listed host you also allow, and a default-deny of a listed host on a port your allow does not cover.

@@ -295,7 +295,8 @@ Wardyn asks these in order, and the first that refuses answers. Every refusal wr
 
 | Limit | Detail |
 |---|---|
-| Harnesses | Claude Code, Codex CLI and "Your own tools", depending on what the base installed and what passed the launcher's self-test. If Apple's Command Line Tools cannot install, only "Your own tools" is offered |
+| Harnesses | Claude Code, Codex CLI and "Your own tools", depending on what the base installed and what passed the launcher's self-test. If Apple's Command Line Tools cannot install, only "Your own tools" is offered until a retry installs them |
+| Tools retry | A base that already has the Tools keeps its harnesses. While serving, the runner tries the install again by itself, 1 to 30 minutes apart, on AC power; `wardyn-runnerd macos-vm update-tools` tries at once |
 | Desktop | One fixed 1920 x 1080 display. A `view only` desktop ([Preparing the base image](macos-vm-base-image.md#preparing-the-base-image)) can be watched, not controlled |
 | Clipboard | Paste in is allowed and copy out is blocked by default, as for other desktops, if Apple's Screen Sharing carries the standard clipboard messages. Otherwise nothing is copied either way |
 | Heat and battery | New VMs are refused at serious or critical thermal state. Battery use and lid-close sleep on MacBooks were not measured |
@@ -320,6 +321,8 @@ With `macos_vm_inspection_ca` on and the run's base trusting this Mac's CA, the 
 - A host given as an IP address is not among the chain's names: the chain permits no address, so system-trust apps fail TLS to it.
 - `inspection_ca` reads `not_trusted` on a base that does not trust the CA yet, and `expired` once the CA's five years have passed. An expired CA signs nothing: rotate it.
 - **The CA variables.** `SSL_CERT_FILE`, `GIT_SSL_CAINFO`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `AWS_CA_BUNDLE` and `CURL_CA_BUNDLE` are set for every process a run starts.
+- **The CA files.** The CA variables name the run's CA files in `/private/var/wardyn/trust`, which root owns; `~/.wardyn` is the agent's own folder. The guest sets `/private/var/wardyn` and its trust directory to 0755.
+- **Searchable system folders.** The guest refuses to start a run when `/`, `/private` or `/private/var` cannot be searched by the agent account. It reads the owner, group or others bits the way the kernel does, with the agent's groups, and does not evaluate ACLs.
 - **Your organisation's root.** Trust it by hand in `edit-base` ([The organisation CA](macos-vm-base-image.md#the-organisation-ca)). That reaches a Tunnel only host.
 - **The run's proxy certificate.** Trusting it by hand can't help: the certificate is new for each run.
 - **Which hosts are which.** The run's Policy tab and `wardyn run policy` mark each host.
