@@ -211,6 +211,17 @@ func (s *Server) handleInit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Files = files
+	// The agent account reads the trust directory's files through system directories Wardyn never changes: one
+	// it cannot search refuses the Init here, before anything is written.
+	for _, f := range in.Files {
+		if filepath.Dir(f.Path) == MacTrustDir {
+			if err := trustReachable(cmp.Or(s.Root, "/"), MacTrustDir); err != nil {
+				http.Error(w, "bad init: "+err.Error(), http.StatusUnprocessableEntity)
+				return
+			}
+			break
+		}
+	}
 	// A run with a desktop starts only once the agent account is at the console. Auto-login runs once per
 	// boot, so a guest still at the login window when the wait ends stays there: the run fails with that
 	// reason instead of running with a desktop nobody can sign in to. Nothing is written before.

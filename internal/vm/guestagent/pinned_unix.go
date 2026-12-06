@@ -111,7 +111,10 @@ func writePinned(anchor, rel string, perm os.FileMode, fill func(*os.File) error
 
 // trustDir opens dir, absolute and clean, below anchor for a root write the agent account can neither redirect
 // nor change, and returns its fd: anchor and every directory below it down to dir must be rootOnlyDir, and none may
-// be a link. A missing component is made 0755 on its parent's descriptor, which has just passed that check.
+// be a link. A missing component is made on its parent's descriptor, which has just passed that check. dir and its
+// parent (/private/var/wardyn) are Wardyn's and set 0755 even when they exist, so the agent account reaches the
+// files; the system directories above them are never changed, and one the agent cannot search is refused
+// (agentCanSearch).
 func trustDir(anchor, dir string) (int, error) {
 	const what = "the trust directory"
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
@@ -122,10 +125,15 @@ func trustDir(anchor, dir string) (int, error) {
 	if err != nil {
 		return -1, fmt.Errorf("%q: %w", anchor, err)
 	}
-	if err := rootOnlyDir(fd, what, "/"); err != nil {
+	err = rootOnlyDir(fd, what, "/")
+	if err == nil {
+		err = agentCanSearch(fd, "/")
+	}
+	if err != nil {
 		_ = unix.Close(fd)
 		return -1, err
 	}
+	wardyns := filepath.Dir(dir)
 	at := ""
 	for _, comp := range strings.Split(dir, "/") {
 		if comp == "" {
@@ -155,6 +163,13 @@ func trustDir(anchor, dir string) (int, error) {
 		if err == nil {
 			err = rootOnlyDir(fd, what, at)
 		}
+		switch {
+		case err != nil:
+		case at == dir || at == wardyns:
+			err = unix.Fchmod(fd, 0o755) // root's, as rootOnlyDir has just shown: an existing 0700 one is opened up
+		default:
+			err = agentCanSearch(fd, at)
+		}
 		if err != nil {
 			_ = unix.Close(fd)
 			return -1, err
@@ -176,6 +191,58 @@ func rootOnlyDir(fd int, what, at string) error {
 		return fmt.Errorf("%q: %q is uid %d's: %w", what, at, st.Uid, ErrUnsafeParent)
 	case st.Mode&(unix.S_IWGRP|unix.S_IWOTH) != 0:
 		return fmt.Errorf("%q: %q is writable by others than its owner (mode %o): %w", what, at, st.Mode&0o7777, ErrUnsafeParent)
+	}
+	return nil
+}
+
+// ErrTrustUnreachable refuses a trust write the agent account could not read: a system directory above the trust
+// directory, which Wardyn does not own and never changes, is not searchable by others.
+var ErrTrustUnreachable = errors.New("a system directory above the trust directory is not searchable by the agent account")
+
+// agentCanSearch refuses the directory fd unless others may search it (o+x), so the agent account can pass through.
+func agentCanSearch(fd int, at string) error {
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return fmt.Errorf("%q: %w", at, err)
+	}
+	if st.Mode&unix.S_IXOTH == 0 {
+		return fmt.Errorf("%q has mode %o: %w", at, st.Mode&0o7777, ErrTrustUnreachable)
+	}
+	return nil
+}
+
+// trustReachable is trustDir's check of the system directories alone, made before Init changes anything: anchor and
+// each existing directory above dir's parent must be rootOnlyDir, not a link, and agentCanSearch. It makes and
+// changes nothing; a missing one stops the walk, and trustDir makes it 0755 later.
+func trustReachable(anchor, dir string) error {
+	const what = "the trust directory"
+	fd, err := unix.Open(anchor, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("%q: %w", anchor, err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	at := "/"
+	for _, comp := range strings.Split(filepath.Dir(filepath.Dir(dir)), "/") {
+		if comp != "" {
+			next, err := unix.Openat(fd, comp, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+			at = filepath.Join(at, comp)
+			switch {
+			case errors.Is(err, unix.ENOENT):
+				return nil
+			case errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR):
+				return fmt.Errorf("%q: %q is a link or not a directory: %w", what, at, ErrUnsafeParent)
+			case err != nil:
+				return fmt.Errorf("%q: %s: %w", what, at, err)
+			}
+			_ = unix.Close(fd)
+			fd = next
+		}
+		if err := rootOnlyDir(fd, what, at); err != nil {
+			return err
+		}
+		if err := agentCanSearch(fd, at); err != nil {
+			return err
+		}
 	}
 	return nil
 }

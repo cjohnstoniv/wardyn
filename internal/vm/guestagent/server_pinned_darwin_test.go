@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -20,7 +21,7 @@ import (
 func pinnedServer(t *testing.T, linked bool) (s *Server, elsewhere string) {
 	t.Helper()
 	setVar(t, &trustedOwnerUID, uint32(os.Getuid()))
-	s = &Server{Root: t.TempDir()}
+	s = &Server{Root: searchableRoot(t)}
 	if err := os.MkdirAll(s.path("/etc/ssl"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +135,7 @@ func trustServer(t *testing.T) (*Server, http.Handler) {
 	s, _, _ := newDarwinServer(t)
 	uid, gid := uint32(os.Getuid()), uint32(os.Getgid())
 	setVar(t, &trustedOwnerUID, uid)
-	s.Root = t.TempDir()
+	s.Root = searchableRoot(t)
 	s.Cred = &syscall.Credential{Uid: uid, Gid: gid}
 	if err := os.MkdirAll(s.path("/etc/ssl"), 0o755); err != nil {
 		t.Fatal(err)
@@ -188,13 +189,43 @@ func TestDarwinInitRefusesConflictingCAs(t *testing.T) {
 	}
 }
 
+// A system directory on the way to the trust directory the agent cannot search refuses the Init before anything:
+// no marker, no file, and the directory is left as it was.
+func TestDarwinInitRefusesAnUnsearchableSystemDir(t *testing.T) {
+	s, h := trustServer(t)
+	if err := os.MkdirAll(s.path("/private/var"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(s.path("/private/var"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	w := postInit(h, Init{Files: []File{
+		{Path: MacClaudeCodeManagedSettingsPath, Mode: 0o644, Content: []byte("{}")},
+		{Path: MacCABundlePath, Mode: 0o644, Content: []byte("CA\n")},
+	}})
+	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), ErrTrustUnreachable.Error()) {
+		t.Fatalf("init = %d %s, want 422 naming the unsearchable directory", w.Code, w.Body)
+	}
+	if _, err := os.Lstat(filepath.Join(s.MarkerDir, initMarkerFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the refused Init wrote its marker: %v", err)
+	}
+	for _, p := range []string{MacClaudeCodeManagedSettingsPath, MacCABundlePath, MacTrustDir} {
+		if _, err := os.Lstat(s.path(p)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s was written: %v", p, err)
+		}
+	}
+	if fi, err := os.Lstat(s.path("/private/var")); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("/private/var: %v, %v; want it left 0700", fi, err)
+	}
+}
+
 // An Init with the run's CA: the CA and its bundle are root's in the trust directory, which the agent cannot
 // change; the agent account's execs name them there; ~/.wardyn is the agent's; and Ready says so to the runner.
 func TestDarwinInitPutsTheCAInTheTrustDir(t *testing.T) {
 	s, _, _ := newDarwinServer(t)
 	uid, gid := uint32(os.Getuid()), uint32(os.Getgid())
 	setVar(t, &trustedOwnerUID, uid)
-	s.Root = t.TempDir()
+	s.Root = searchableRoot(t)
 	s.Cred = &syscall.Credential{Uid: uid, Gid: gid}
 	if err := os.MkdirAll(s.path("/etc/ssl"), 0o755); err != nil {
 		t.Fatal(err)

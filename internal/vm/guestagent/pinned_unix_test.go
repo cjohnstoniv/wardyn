@@ -18,6 +18,16 @@ func putBytes(s string) func(*os.File) error {
 	return func(f *os.File) error { _, err := f.WriteString(s); return err }
 }
 
+// searchableRoot is a temp root others may search, as a Mac's / is: t.TempDir is 0700.
+func searchableRoot(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
 func emptyDir(t *testing.T, dir string) {
 	t.Helper()
 	if es, err := os.ReadDir(dir); err != nil || len(es) != 0 {
@@ -193,7 +203,7 @@ func TestWriteTrustedOwnerAndModeOfEveryAncestor(t *testing.T) {
 	t.Cleanup(func() { syscall.Umask(old) })
 	uid := uint32(os.Getuid())
 	setVar(t, &trustedOwnerUID, uid)
-	root := t.TempDir()
+	root := searchableRoot(t)
 	for _, name := range []string{"ca.pem", "ca-bundle.pem"} {
 		if err := writeTrusted(root, MacTrustDir, name, 0o644, putBytes(name)); err != nil {
 			t.Fatal(err)
@@ -301,7 +311,7 @@ func TestWriteTrustedRefusesAnUnsafeAncestor(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			setVar(t, &trustedOwnerUID, uid)
-			root := t.TempDir()
+			root := searchableRoot(t)
 			setup(t, root)
 			err := writeTrusted(root, MacTrustDir, "ca.pem", 0o644, putBytes("CA"))
 			if !errors.Is(err, ErrUnsafeParent) {
@@ -311,6 +321,61 @@ func TestWriteTrustedRefusesAnUnsafeAncestor(t *testing.T) {
 				t.Fatal("the CA was written")
 			}
 		})
+	}
+}
+
+// An existing 0700 trust directory, or 0700 /private/var/wardyn above it, is root's and passes the root-only rule,
+// but the agent could not read the CA through it: both are Wardyn's and are opened up to 0755 at every write.
+func TestWriteTrustedOpensUpAnExisting0700WardynDir(t *testing.T) {
+	setVar(t, &trustedOwnerUID, uint32(os.Getuid()))
+	for _, d := range []string{MacTrustDir, filepath.Dir(MacTrustDir)} {
+		t.Run(d, func(t *testing.T) {
+			root := searchableRoot(t)
+			if err := os.MkdirAll(filepath.Join(root, MacTrustDir), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(filepath.Join(root, d), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeTrusted(root, MacTrustDir, "ca.pem", 0o644, putBytes("CA")); err != nil {
+				t.Fatal(err)
+			}
+			if fi, err := os.Lstat(filepath.Join(root, d)); err != nil || fi.Mode().Perm() != 0o755 {
+				t.Fatalf("%s: %v, %v; want 0755", d, fi, err)
+			}
+		})
+	}
+}
+
+// A system directory above the trust directory (/, /private, /private/var) the agent cannot search is refused by
+// name, before anything is made or written, and never opened up: trustReachable (Init's check) and the write agree.
+func TestTrustRefusesAnUnsearchableSystemDir(t *testing.T) {
+	setVar(t, &trustedOwnerUID, uint32(os.Getuid()))
+	for _, d := range []string{"/", "/private", "/private/var"} {
+		t.Run(d, func(t *testing.T) {
+			root := searchableRoot(t)
+			if err := os.MkdirAll(filepath.Join(root, "private/var"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(filepath.Join(root, d), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := trustReachable(root, MacTrustDir); !errors.Is(err, ErrTrustUnreachable) {
+				t.Fatalf("trustReachable = %v, want ErrTrustUnreachable", err)
+			}
+			if err := writeTrusted(root, MacTrustDir, "ca.pem", 0o644, putBytes("CA")); !errors.Is(err, ErrTrustUnreachable) {
+				t.Fatalf("writeTrusted = %v, want ErrTrustUnreachable", err)
+			}
+			if _, err := os.Lstat(filepath.Join(root, "private/var/wardyn")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("/private/var/wardyn was made: %v", err)
+			}
+			if fi, err := os.Lstat(filepath.Join(root, d)); err != nil || fi.Mode().Perm() != 0o700 {
+				t.Errorf("%s: %v, %v; want it left 0700", d, fi, err)
+			}
+		})
+	}
+	if err := trustReachable(searchableRoot(t), MacTrustDir); err != nil {
+		t.Fatalf("trustReachable on a fresh root = %v, want nil (a missing directory is made later)", err)
 	}
 }
 
