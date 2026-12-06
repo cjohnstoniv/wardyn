@@ -14,7 +14,7 @@
 // (D6) and no shared secret; the server refuses both anyway.
 import * as React from "react";
 import { Link } from "react-router-dom";
-import { Loader2, Plus, TriangleAlert, X } from "lucide-react";
+import { Loader2, TriangleAlert } from "lucide-react";
 import { components as api } from "../../../../lib/api/components";
 import { HttpError } from "../../../../lib/api/core";
 import { getErrorMessage } from "../../../../lib/format";
@@ -22,29 +22,24 @@ import type { Component, ComponentRef, ComponentSaved } from "../../../../lib/ty
 import { Button } from "../../../ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../../ui/dialog";
 import { Input } from "../../../ui/input";
-import { Textarea } from "../../../ui/textarea";
 import { CUSTOM_COMPONENT as T } from "../../../wardyn/copy/components";
 import { Field } from "../../../wardyn/form-primitives";
 import { useShellSetupStatus } from "../../../wardyn/model-access-context";
 import { Segmented } from "../../../wardyn/segmented";
 import {
-  blankSecret,
-  blankSetting,
   draftOf,
   firstErrorField,
-  headerHostChoices,
-  hostLines,
   placeServerError,
   requestOf,
-  settingField,
   validateDraft,
   withStored,
   type ComponentDraft,
   type FormErrors,
 } from "./custom-component-form-model";
 import { requestRulesRefusal } from "../../components/component-editor-model";
-import { RequestRulesField, ruleDomId } from "../../components/request-rules-field";
-import { SecretRow, FieldError, errorProps, secretDomId } from "./custom-component-secret-row";
+import { ruleDomId } from "../../components/request-rules-field";
+import { ComponentForm, type ComponentFormCopy, type ComponentFormIds } from "./component-form";
+import { FieldError, errorProps, secretDomId } from "./custom-component-secret-row";
 
 export interface CustomComponentDialogProps {
   /** A saved row being edited; absent for a new component. */
@@ -73,6 +68,45 @@ export type Keep = "run" | "save";
 
 const settingId = (s: { key: number }, field: "name" | "value") => `ccd-set-${s.key}-${field}`;
 const RULES_ID = "ccd-rules";
+
+// What the shared form says and the ids its controls take in this dialog.
+const FORM_COPY: ComponentFormCopy = {
+  hosts: T.HOSTS,
+  hostsHint: T.HOSTS_HINT,
+  image: T.IMAGE,
+  imageHint: T.IMAGE_HINT,
+  imagePlaceholder: T.IMAGE_PLACEHOLDER,
+  secrets: T.SECRETS,
+  secretsHint: T.SECRETS_HINT,
+  addSecret: T.ADD_SECRET,
+  settings: T.SETTINGS,
+  settingsHint: T.SETTINGS_HINT,
+  settingName: T.SETTING_NAME,
+  settingValue: T.SETTING_VALUE,
+  addSetting: T.ADD_SETTING,
+  removeSetting: T.REMOVE_SETTING,
+  secretName: T.SECRET_NAME,
+  removeSecret: T.REMOVE_SECRET,
+  delivery: T.DELIVERY,
+  mode: {
+    header: { label: T.DELIVERY_HEADER, hint: T.DELIVERY_HEADER_HINT },
+    env: { label: T.DELIVERY_ENV, hint: T.DELIVERY_ENV_HINT },
+    file: { label: T.DELIVERY_FILE, hint: T.DELIVERY_FILE_HINT },
+  },
+  headerHost: T.HEADER_HOST,
+  headerHostHint: T.HEADER_HOST_HINT,
+  headerHostNone: T.HEADER_HOST_NONE,
+  headerName: T.HEADER_NAME,
+  headerNamePlaceholder: T.HEADER_NAME_PLACEHOLDER,
+  headerFormat: T.HEADER_FORMAT,
+  headerFormatPlaceholder: T.HEADER_FORMAT_PLACEHOLDER,
+  headerFormatHint: T.HEADER_FORMAT_HINT,
+  varLabel: T.VAR,
+  varHint: T.VAR_HINT,
+  fileLabel: T.FILE,
+  fileHint: T.FILE_HINT,
+};
+const FORM_IDS: ComponentFormIds = { hosts: "ccd-hosts", image: "ccd-image", rules: RULES_ID, secret: secretDomId, setting: settingId, secretTestId: "custom-component-secret-row" };
 
 /** The control a field path stands for, so a refusal can move focus to it. */
 function domIdOf(field: string, d: ComponentDraft, errors: FormErrors, rulesOn: boolean | null): string | undefined {
@@ -114,7 +148,6 @@ export function CustomComponentDialog({
   const [saving, setSaving] = React.useState(false);
   const [saved, setSaved] = React.useState<ComponentSaved | null>(null);
   const summaryRef = React.useRef<HTMLDivElement>(null);
-  const hostChoices = headerHostChoices(hostLines(draft.hosts));
   const refused = Object.keys(errors).length > 0;
   const setup = useShellSetupStatus().status;
   const rulesOn = setup ? setup.features?.component_request_rules === true : null;
@@ -230,124 +263,38 @@ export function CustomComponentDialog({
         )}
         {context === "run" && !component && keep === "save" && <p className="-mt-2 text-xs text-muted-foreground">{T.KEEP_SAVE_HINT}</p>}
 
-        <Field label={T.NAME} htmlFor="ccd-name" hint={keep === "save" ? T.NAME_HINT_SAVE : T.NAME_HINT_RUN} required={keep === "save"}>
-          <Input
-            id="ccd-name"
-            autoFocus
-            disabled={saving}
-            value={draft.name}
-            onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-            autoComplete="off"
-            {...errorProps("ccd-name", errors.name)}
-          />
-        </Field>
-        <FieldError id="ccd-name" text={errors.name} />
-
-        <Field label={T.HOSTS} htmlFor="ccd-hosts" hint={T.HOSTS_HINT}>
-          <Textarea
-            id="ccd-hosts"
-            rows={3}
-            disabled={saving}
-            value={draft.hosts}
-            onChange={(e) => setDraft({ ...draft, hosts: e.target.value })}
-            className="font-mono"
-            spellCheck={false}
-            {...errorProps("ccd-hosts", errors.hosts)}
-          />
-        </Field>
-        <FieldError id="ccd-hosts" text={errors.hosts} />
-
-        <Field label={T.IMAGE} htmlFor="ccd-image" hint={T.IMAGE_HINT}>
-          <Input
-            id="ccd-image"
-            disabled={saving}
-            value={draft.image ?? ""}
-            maxLength={255}
-            placeholder={T.IMAGE_PLACEHOLDER}
-            onChange={(e) => setDraft({ ...draft, image: e.target.value })}
-            className="font-mono placeholder:font-sans"
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </Field>
-        <RequestRulesField
-          on={rulesOn}
-          rules={draft.requestRules ?? []}
-          hadRules={(component?.definition.request_rules ?? []).length > 0}
-          hosts={hostChoices}
-          onChange={(requestRules) => setDraft({ ...draft, requestRules })}
-          idPrefix={RULES_ID}
-          refusal={errors.request_rules ?? null}
-          failing={rulesRefusal}
-          disabled={saving}
+        <ComponentForm
+          draft={draft}
+          onDraft={setDraft}
+          copy={FORM_COPY}
+          ids={FORM_IDS}
+          errors={errors}
+          saving={saving}
+          lockFields={saving}
+          residentAllowed={residentAllowed}
+          rules={{
+            on: rulesOn,
+            hadRules: (component?.definition.request_rules ?? []).length > 0,
+            refusal: errors.request_rules ?? null,
+            failing: rulesRefusal,
+          }}
+          lead={
+            <>
+              <Field label={T.NAME} htmlFor="ccd-name" hint={keep === "save" ? T.NAME_HINT_SAVE : T.NAME_HINT_RUN} required={keep === "save"}>
+                <Input
+                  id="ccd-name"
+                  autoFocus
+                  disabled={saving}
+                  value={draft.name}
+                  onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                  autoComplete="off"
+                  {...errorProps("ccd-name", errors.name)}
+                />
+              </Field>
+              <FieldError id="ccd-name" text={errors.name} />
+            </>
+          }
         />
-
-        <fieldset disabled={saving} className="space-y-3">
-          <legend className="text-sm font-medium text-foreground">{T.SECRETS}</legend>
-          <p className="text-xs text-muted-foreground">{T.SECRETS_HINT}</p>
-          {draft.secrets.map((s, i) => (
-            <SecretRow
-              key={s.key}
-              n={i + 1}
-              secret={s}
-              hostChoices={hostChoices}
-              residentAllowed={residentAllowed}
-              errors={errors}
-              onChange={(next) => setDraft({ ...draft, secrets: draft.secrets.map((x) => (x.key === s.key ? next : x)) })}
-              onRemove={() => setDraft({ ...draft, secrets: draft.secrets.filter((x) => x.key !== s.key) })}
-            />
-          ))}
-          <Button type="button" variant="outline" size="sm" onClick={() => setDraft({ ...draft, secrets: [...draft.secrets, blankSecret()] })}>
-            <Plus className="size-3.5" />
-            {T.ADD_SECRET}
-          </Button>
-        </fieldset>
-
-        <fieldset disabled={saving} className="space-y-3">
-          <legend className="text-sm font-medium text-foreground">{T.SETTINGS}</legend>
-          <p className="text-xs text-muted-foreground">{T.SETTINGS_HINT}</p>
-          {draft.settings.map((s, i) => (
-            <div key={s.key} className="space-y-1">
-              <div className="flex items-end gap-2">
-                <Field label={T.SETTING_NAME} htmlFor={settingId(s, "name")} className="flex-1">
-                  <Input
-                    id={settingId(s, "name")}
-                    value={s.name}
-                    className="font-mono"
-                    autoComplete="off"
-                    onChange={(e) => setDraft({ ...draft, settings: draft.settings.map((x) => (x.key === s.key ? { ...x, name: e.target.value } : x)) })}
-                    {...errorProps(settingId(s, "name"), errors[settingField(s, "name")])}
-                  />
-                </Field>
-                <Field label={T.SETTING_VALUE} htmlFor={settingId(s, "value")} className="flex-1">
-                  <Input
-                    id={settingId(s, "value")}
-                    value={s.value}
-                    className="font-mono"
-                    autoComplete="off"
-                    onChange={(e) => setDraft({ ...draft, settings: draft.settings.map((x) => (x.key === s.key ? { ...x, value: e.target.value } : x)) })}
-                    {...errorProps(settingId(s, "value"), errors[settingField(s, "value")])}
-                  />
-                </Field>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  aria-label={T.REMOVE_SETTING(i + 1)}
-                  onClick={() => setDraft({ ...draft, settings: draft.settings.filter((x) => x.key !== s.key) })}
-                >
-                  <X className="size-4" />
-                </Button>
-              </div>
-              <FieldError id={settingId(s, "name")} text={errors[settingField(s, "name")]} />
-              <FieldError id={settingId(s, "value")} text={errors[settingField(s, "value")]} />
-            </div>
-          ))}
-          <Button type="button" variant="outline" size="sm" onClick={() => setDraft({ ...draft, settings: [...draft.settings, blankSetting()] })}>
-            <Plus className="size-3.5" />
-            {T.ADD_SETTING}
-          </Button>
-        </fieldset>
 
         <DialogFooter>
           <Button variant="ghost" disabled={saving} onClick={onClose}>
