@@ -309,6 +309,10 @@ declare -A ALLOWLIST=(
   # compares the printed date and time to those literals; the conformance self-test passes a fixed now in as the clock.
   ["cmd/wardyn-runnerd/macos_vm_machines_test.go"]=5
   ["test/conformance/macvm/kept_test.go"]=1
+  # The Command Line Tools retry: a fixed instant starts the injected clock (cltClock), and a tools record's
+  # TriedAt is compared only to instants derived from it (tried.Add, t0.Add), never to the wall clock.
+  ["cmd/wardyn-runnerd/macos_vm_clt_test.go"]=8
+  ["internal/macvm/tools_test.go"]=2
   ["pkg/client/governance_review_test.go"]=10 # passthrough only: approval, impact and live-run times decoded as given, never compared to the clock
   ["cmd/wardyn/governance_review_test.go"]=10 # passthrough only: proposal, expiry and approval times decoded and printed as given, never compared to the clock
   ["internal/api/run_clone_status_test.go"]=1 # the fixture's injected clock: the server reads it through cfg.Now, never the wall clock

@@ -24,7 +24,7 @@ ok() { echo "ok  $1"; }
 # envOnce <label> <render> <name> <value>: the name renders once, with the value.
 envOnce() {
   [[ "$(grep -c "name: $3\$" <<<"$2")" == 1 ]] || die "$1: $3 does not render exactly once"
-  grep -A1 "name: $3\$" <<<"$2" | grep -q "value: \"$4\"" || die "$1: $3 is not $4"
+  grep -A1 "name: $3\$" <<<"$2" | grep "value: \"$4\"" >/dev/null || die "$1: $3 is not $4"
 }
 
 ACR=(--set imageAdmission.azureWorkloadIdentity=true --set secretStore.azure.tenantId=tenant-1 --set secretStore.azure.clientId=client-1)
