@@ -664,6 +664,12 @@ type ApprovalRequest struct {
 	// require a second person where the rule does not.
 	MaxScope    ApprovalScope `json:"max_scope,omitempty"`
 	SecondHuman bool          `json:"second_human,omitempty"`
+	// RulesUnreadable is true on a PENDING row a deciders rule could govern (an egress, credential, push, file
+	// download, Azure DevOps, MCP or Kubernetes hold) when the rules, the unit tree or the run could not be read
+	// for this response: a security caller then decides it under the narrowest rule (once, with a second person) and
+	// anyone else's decision is refused. Projected at response time, never stored; absent (an older server) reads as
+	// false, and is absent on a row whose rules were read, whether or not any governs it.
+	RulesUnreadable bool `json:"rules_unreadable,omitempty"`
 	// RequestedBy is the run's creator, projected at response time and never stored, on a PENDING row served to
 	// a decider who is not that creator (GET /approvals?decidable_by=me). Absent on the creator's own row.
 	RequestedBy string `json:"requested_by,omitempty"`

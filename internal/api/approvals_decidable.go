@@ -145,6 +145,7 @@ func (s *Server) projectDecidable(r *http.Request, rows []types.ApprovalRequest)
 				runs[ap.RunID] = got
 			}
 			if got == nil && !operator {
+				rows[i].RulesUnreadable = deciderKindOf(ap) != "" && (tree != nil || terr != nil)
 				continue
 			}
 			if got != nil {
@@ -155,6 +156,7 @@ func (s *Server) projectDecidable(r *http.Request, rows []types.ApprovalRequest)
 		}
 		v, err := s.governingRule(r.Context(), ap, run)
 		if err != nil && !operator {
+			rows[i].RulesUnreadable = true // governingRule fails only for a kind a rule could govern
 			continue
 		}
 		may := ap.Kind != types.ApprovalCredentialReauth && !ap.PolicyChanged && s.decidableKindAndOwner(r, ap, run)
@@ -165,7 +167,9 @@ func (s *Server) projectDecidable(r *http.Request, rows []types.ApprovalRequest)
 		}
 		// The cap decide enforces, so the console offers only scopes it accepts: a security caller whose rules or run
 		// cannot be read decides once at most (deciderForDecide).
-		if v.kind == types.DeciderKindEgressDomain && operator && (err != nil || terr != nil || runUnread && tree != nil) {
+		unreadable := v.kind != "" && (err != nil || terr != nil || runUnread && tree != nil)
+		rows[i].RulesUnreadable = unreadable // deciderForDecide's fallback: the narrowest rule for a security caller
+		if v.kind == types.DeciderKindEgressDomain && operator && unreadable {
 			v.unreadable = true
 		}
 		if v.kind == types.DeciderKindEgressDomain {

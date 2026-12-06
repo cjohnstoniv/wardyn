@@ -144,6 +144,10 @@ export interface ApprovalRequest {
   // decide, beside deciders on the same PENDING rows. Absent when no rule governs the row or the rule sets neither.
   max_scope?: ApprovalScope;
   second_human?: boolean;
+  // rules_unreadable: true on a PENDING row a deciders rule could govern when the rules, the unit tree or the run could
+  // not be read for this response: a security caller then decides it at once at most, with a second person, and anyone
+  // else's decision is refused. Absent when the rules were read, and from a server that predates it (read as false).
+  rules_unreadable?: boolean;
   // requested_by: the run's creator, on a PENDING row served to a decider who is not that creator
   // (GET /approvals?decidable_by=me). Absent on the creator's own row.
   requested_by?: string;
