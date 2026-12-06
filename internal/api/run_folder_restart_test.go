@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -27,6 +29,7 @@ type fencedStartSandbox struct {
 	*folderSandboxRunner
 	pid1      string
 	startErr  error
+	stopFails bool // the agent's stop leaves a process it cannot end
 	restarted atomic.Bool
 	mu        sync.Mutex
 	calls     []string
@@ -69,6 +72,9 @@ func (r *fencedStartSandbox) ExecStream(ctx context.Context, ref string, spec ru
 	if !r.ended {
 		stop := func() (string, int) {
 			r.note("stop")
+			if r.stopFails {
+				return "1234\n", 1
+			}
 			r.agentKilled.Store(true)
 			return agentStoppedMark + "\n", 0
 		}
@@ -148,6 +154,7 @@ func TestFolderBack_ASandboxThatCannotStartCleanlyRunsNoPass(t *testing.T) {
 	}{
 		"its start fails":                      {func(fs *fencedStartSandbox) { fs.startErr = errors.New("no such container") }, []string{"start"}},
 		"its main process is not the idle one": {func(fs *fencedStartSandbox) { fs.pid1 = "claude\x00" }, []string{"start", "pid1"}},
+		"its agent cannot be stopped":          {func(fs *fencedStartSandbox) { fs.stopFails = true }, []string{"start", "pid1", "stop"}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -195,6 +202,52 @@ func TestFolderBack_NoStartWhereItDoesNotApply(t *testing.T) {
 			t.Errorf("lease.txt on the computer = %q; want the agent's", b)
 		}
 	})
+}
+
+// restartFencedForPass starts a stopped sandbox again only where the start applies, and says it asked for one
+// whenever it did, so the caller's teardown stops the sandbox: a run on a runner, a virtual machine and a substrate
+// that cannot end the sandbox's agent ask for no start, and an agent that cannot be stopped after the start is
+// still a started sandbox the record calls stopped.
+func TestRestartFencedForPass_Guards(t *testing.T) {
+	someRunner := uuid.New()
+	for name, tc := range map[string]struct {
+		setup         func(*types.AgentRun, *fencedStartSandbox)
+		wantRestarted bool
+		wantErr       string // "" for none
+		calls         []string
+	}{
+		"a run on a runner":              {func(r *types.AgentRun, _ *fencedStartSandbox) { r.RunnerID = &someRunner }, false, "", nil},
+		"a linux virtual machine":        {func(r *types.AgentRun, _ *fencedStartSandbox) { r.MachineKind = types.MachineLinuxVM }, false, "", nil},
+		"a macOS virtual machine":        {func(r *types.AgentRun, _ *fencedStartSandbox) { r.MachineKind = types.MachineMacOSVM }, false, "", nil},
+		"a substrate that cannot end it": {func(_ *types.AgentRun, fs *fencedStartSandbox) { fs.startErr = runner.ErrEndUnsupported }, false, "", []string{"start"}},
+		"an agent that cannot be stopped": {func(_ *types.AgentRun, fs *fencedStartSandbox) { fs.stopFails = true }, true,
+			"started again, what it started could not be stopped", []string{"start", "pid1", "stop"}},
+		"the start applies": {func(*types.AgentRun, *fencedStartSandbox) {}, true, "", []string{"start", "pid1", "stop"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, cs, _, run, fs, _ := leaseEnded(t, "lease.txt")
+			// The fixture's returned run is a copy from before it recorded the agent's exec; the stored run is the
+			// one the quiesce reads, so each row changes that one.
+			run, err := cs.GetRun(context.Background(), run.ID)
+			if err != nil || run.AgentExecID == "" {
+				t.Fatalf("the configured run = %+v, %v; want one with the agent's exec id", run, err)
+			}
+			tc.setup(&run, fs)
+			restarted, err := s.restartFencedForPass(context.Background(), run, "sbx")
+			if restarted != tc.wantRestarted {
+				t.Errorf("restarted = %v, want %v (calls %v)", restarted, tc.wantRestarted, fs.callList())
+			}
+			switch {
+			case tc.wantErr == "" && err != nil:
+				t.Errorf("error = %v, want none", err)
+			case tc.wantErr != "" && (!errors.Is(err, errSandboxStopped) || !strings.Contains(err.Error(), tc.wantErr)):
+				t.Errorf("error = %v, want errSandboxStopped naming %q", err, tc.wantErr)
+			}
+			if got := fs.callList(); !slices.Equal(got, tc.calls) {
+				t.Errorf("calls = %v, want %v", got, tc.calls)
+			}
+		})
+	}
 }
 
 // A sandbox started again whose cut pass kept it runs its next pass: the agent's exec the start dropped reads as

@@ -15,11 +15,33 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
+// verified wires a recording verifier into the server, as the exchange tests do, and returns the exchange harness
+// that holds it. The registered issuers here are loopback servers the real verifier refuses before it dials, so only
+// a recording verifier shows whether the exchange reached it.
+func (e *regPG) verified() *exchPG {
+	x := &exchPG{delegationPG: e.delegationPG, ver: &fakePortalVerifier{enforceAge: true}}
+	e.h.srv.cfg.PortalIssuers = x.ver
+	e.h.srv.cfg.Audit = storedRecorder{pool: e.pool, mem: e.h.audit}
+	return x
+}
+
+// heldID is the portal row id a held registration's change names.
+func (e *regPG) heldID(t *testing.T, change string) uuid.UUID {
+	t.Helper()
+	var key string
+	if err := e.pool.QueryRow(context.Background(), `SELECT target_key FROM governance_changes WHERE id = $1`, change).Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	return uuid.MustParse(key)
+}
+
 // No door before the exchange reaches out: a direct registration, a held proposal, the reads an approver
-// previews it with (the change and its impact) and the approval make no call through the default transport
-// and no connection to either registered issuer or the internal address each names.
+// previews it with (the change and its impact) and the approval make no call through the default transport,
+// no connection to either registered issuer or the internal address each names, and no call to the verifier;
+// the approved credential then reaches the verifier with its registered issuer.
 func TestPortalRegistration_NoOutboundCallBeforeExchange_PG(t *testing.T) {
 	e := newRegPG(t)
+	x := e.verified()
 	calls := countDefaultTransport(t) // after the harness's own sign-in fixture
 	direct, held, internal := newDiscoveryEndpoint(t), newDiscoveryEndpoint(t), newDiscoveryEndpoint(t)
 	t.Setenv(envPortalInternalIssuerHosts, internal.authority)
@@ -31,13 +53,16 @@ func TestPortalRegistration_NoOutboundCallBeforeExchange_PG(t *testing.T) {
 		if n := direct.conns.Load() + held.conns.Load() + internal.conns.Load(); n != 0 {
 			t.Errorf("after the %s: %d connection(s) to a registered issuer or internal address, want 0", door, n)
 		}
+		if n := x.ver.asked(); n != 0 {
+			t.Errorf("after the %s: the verifier was asked %d time(s), want 0", door, n)
+		}
 	}
 
 	e.registered(t, map[string]any{"issuer": direct.url, "internal_issuer": internal.url})
 	quiet("direct registration")
 
 	t.Setenv(envGovernanceSecondHuman, "true")
-	change, _, w := e.proposeHeld(t, map[string]any{"issuer": held.url, "internal_issuer": internal.url})
+	change, heldCred, w := e.proposeHeld(t, map[string]any{"issuer": held.url, "internal_issuer": internal.url})
 	if change == "" {
 		t.Fatalf("proposal = %d %s, want 202", w.Code, w.Body.String())
 	}
@@ -54,6 +79,14 @@ func TestPortalRegistration_NoOutboundCallBeforeExchange_PG(t *testing.T) {
 		t.Fatalf("approval = %d %s, want 200", w.Code, w.Body.String())
 	}
 	quiet("approval")
+
+	x.ver.subj = x.personAt(held.url, "u1", "")
+	portalToken(t, e.exchange(t, e.heldID(t, change), heldCred, "subject-token"))
+	x.ver.mu.Lock()
+	defer x.ver.mu.Unlock()
+	if len(x.ver.asks) != 1 || x.ver.asks[0].reg.Issuer != held.url || x.ver.asks[0].raw != "subject-token" {
+		t.Errorf("the approved credential's exchange asked the verifier %+v, want one ask of issuer %s for the subject token", x.ver.asks, held.url)
+	}
 }
 
 // A portal that chooses its own people (portal-managed admission, no required claim) carries the plain note in
