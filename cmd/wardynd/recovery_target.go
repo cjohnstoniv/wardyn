@@ -229,7 +229,8 @@ func (s *rehearseSession) lockVisibility(ctx context.Context, c targetChecks) er
 }
 
 // checkVersion is T7: the target's newest migration, the manifest's and this binary's must be one, and the target
-// must have applied every migration this binary ships: the newest name alone passes a target with a gap below it.
+// must hold exactly this binary's set: no recorded name wardynd's own startup check refuses (a retired name is fine) and
+// none of the shipped names missing. The newest name alone passes a gap, or an extra name, below it.
 func (s *rehearseSession) checkVersion(ctx context.Context, manifest string) error {
 	var target string
 	if err := s.conn().QueryRow(ctx, `SELECT COALESCE(max(filename COLLATE "C"), '') FROM schema_migrations`).Scan(&target); err != nil {
@@ -243,14 +244,13 @@ func (s *rehearseSession) checkVersion(ctx context.Context, manifest string) err
 		return refusedTo(rehearseVerb, "T7 version: newest migration is %q on the target, %q in the manifest and %q in this binary. "+
 			"A read-only rehearsal cannot migrate the target: run the release that took the set", target, manifest, binary)
 	}
-	shipped, err := db.ShippedMigrations()
+	missing, unknown, err := db.AppliedMigrationProblems(ctx, s.conn())
 	if err != nil {
-		return err
-	}
-	var missing []string
-	if err := s.conn().QueryRow(ctx, `SELECT COALESCE(array_agg(m ORDER BY m COLLATE "C"), ARRAY[]::text[])
-		FROM unnest($1::text[]) AS m WHERE m NOT IN (SELECT filename FROM schema_migrations)`, shipped).Scan(&missing); err != nil {
 		return fmt.Errorf("T7 version: compare the target's applied migrations: %w", err)
+	}
+	if len(unknown) > 0 {
+		return refusedTo(rehearseVerb, "T7 version: the target records %d migration(s) this binary does not ship, the newest %q: the check wardynd starts under refuses it. "+
+			"A read-only rehearsal cannot migrate the target: run the release that took the set", len(unknown), unknown[len(unknown)-1])
 	}
 	if len(missing) > 0 {
 		return refusedTo(rehearseVerb, "T7 version: the target has not applied %d migration(s) this binary ships, the first %q. "+

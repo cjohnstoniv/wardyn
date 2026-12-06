@@ -192,8 +192,7 @@ func migrateOn(ctx context.Context, db migrationExecutor, allowUnknown bool, fsy
 
 	// Before anything is written: check whether a newer wardynd migrated this database, or it was
 	// migrated under a retired name (retiredMigrations), which is not a downgrade at all.
-	shipped := append(slices.Clone(names), slices.Sorted(maps.Keys(retiredMigrations))...)
-	unknown, err := unknownAppliedMigrations(ctx, db, shipped)
+	unknown, err := unknownAppliedMigrations(ctx, db, withRetiredNames(names))
 	if err != nil {
 		return err
 	}
@@ -778,6 +777,50 @@ func triggerMigrationFiles(trigger string) ([]string, error) {
 	}
 	sort.Strings(names)
 	return names, nil
+}
+
+// withRetiredNames is the names a database may record without being newer than this binary: the shipped
+// filenames and the retired ones (retiredMigrations).
+func withRetiredNames(shipped []string) []string {
+	return append(slices.Clone(shipped), slices.Sorted(maps.Keys(retiredMigrations))...)
+}
+
+// missingMigrations returns, in shipped's order, the shipped names applied does not record. A name whose retired
+// alias is recorded counts as recorded: that database ran the same migration under its old name.
+func missingMigrations(shipped, applied []string) []string {
+	var missing []string
+	for _, name := range shipped {
+		if slices.Contains(applied, name) {
+			continue
+		}
+		aliased := false
+		for old, now := range retiredMigrations {
+			aliased = aliased || (now == name && slices.Contains(applied, old))
+		}
+		if !aliased {
+			missing = append(missing, name)
+		}
+	}
+	return missing
+}
+
+// AppliedMigrationProblems compares the migrations conn's database records with this binary's: unknown are
+// the recorded names this binary does not ship, retired names excepted, by the very check wardynd refuses to
+// start on (unknownAppliedMigrations), and missing are the shipped names the database lacks. Both empty means
+// the database holds exactly the set this binary would leave it with.
+func AppliedMigrationProblems(ctx context.Context, conn *pgxpool.Conn) (missing, unknown []string, err error) {
+	shipped, err := ShippedMigrations()
+	if err != nil {
+		return nil, nil, err
+	}
+	if unknown, err = unknownAppliedMigrations(ctx, conn, withRetiredNames(shipped)); err != nil {
+		return nil, nil, err
+	}
+	var applied []string
+	if err := conn.QueryRow(ctx, `SELECT COALESCE(array_agg(filename), ARRAY[]::text[]) FROM schema_migrations`).Scan(&applied); err != nil {
+		return nil, nil, fmt.Errorf("db: list applied migrations: %w", err)
+	}
+	return missingMigrations(shipped, applied), unknown, nil
 }
 
 // ShippedMigrations is the filenames of every migration this binary ships, in byte order.

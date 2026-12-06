@@ -279,6 +279,39 @@ func TestRehearseTarget_T7RefusesAGapBelowTheNewestMigration(t *testing.T) {
 	requireExit(t, err, exitMigrateRefused, "T7")
 }
 
+// A recorded name below the newest that this binary does not ship is what startup refuses; a retired name is not.
+func TestRehearseTarget_T7ReadsTheStartupCheckForExtraNamesAndAliases(t *testing.T) {
+	for _, c := range []struct {
+		name, row string
+		refused   bool
+	}{
+		{"an extra name below the newest", "0000_extra_lower.sql", true},
+		{"a retired alias", "0065_secret_envelope_v1.sql", false},
+		{"nothing added", "", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			live, target := migratedDatabase(t), migratedDatabase(t)
+			if c.row != "" {
+				ctx := context.Background()
+				admin, err := db.Connect(ctx, target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := admin.Exec(ctx, `INSERT INTO schema_migrations (filename) VALUES ($1) ON CONFLICT DO NOTHING`, c.row); err != nil {
+					t.Fatal(err)
+				}
+				admin.Close()
+			}
+			_, err := runChain(t, chainFor(t, live, target))
+			if c.refused {
+				requireExit(t, err, exitMigrateRefused, "T7")
+			} else if err != nil {
+				t.Fatalf("T7 must pass: %v", err)
+			}
+		})
+	}
+}
+
 func TestRehearseTarget_TheBackendIsReadOnly(t *testing.T) {
 	live, target := migratedDatabase(t), migratedDatabase(t)
 	s, err := runChain(t, chainFor(t, live, target))
