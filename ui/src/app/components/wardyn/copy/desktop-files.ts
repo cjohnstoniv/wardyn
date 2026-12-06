@@ -43,6 +43,8 @@ export const DESKTOP_FILES = {
   requestDownload: "Request download",
   asking: "Asking…",
   downloadApproved: "Download approved",
+  // The approved file changed after it was reviewed: that approval cannot release it, so the row offers a new review.
+  requestAnother: "Request another review",
   stateWaiting: "Waiting for approval",
   stateApproved: "Approved",
   stateDenied: "Denied",

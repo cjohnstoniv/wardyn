@@ -40,11 +40,23 @@ export interface DesktopReviewRowProps {
 export function DesktopReviewRow({ runId, file, latest, onAsked, onRefused }: DesktopReviewRowProps) {
   const [asking, setAsking] = React.useState(false);
   const [notAsked, setNotAsked] = React.useState<string | null>(null);
-  const [failed, setFailed] = React.useState<string | null>(null);
+  // A refused download, with the request it was for: a newer request on the file (asked elsewhere) shows no stale failure.
+  const [failed, setFailed] = React.useState<{ id: string; text: string } | null>(null);
   // An approved download in flight: a second click must not ask for the file again. A ref as well as the state,
   // so two clicks in one tick fetch once.
   const [fetching, setFetching] = React.useState(false);
   const fetchingRef = React.useRef(false);
+  // The approval whose file the server found changed since its review: it cannot release the file, so the row offers a
+  // new review in place of Download approved. Kept by the approval's id, so a newer request clears it.
+  const [changedFor, setChangedFor] = React.useState<string | null>(null);
+  const requestAgainRef = React.useRef<HTMLButtonElement>(null);
+  // Download approved leaves with the refusal. Focus moves to its replacement only if it fell to the page with the old
+  // button; focus the person moved elsewhere stays.
+  React.useEffect(() => {
+    if (changedFor === null) return;
+    const at = document.activeElement;
+    if (!at || at === document.body) requestAgainRef.current?.focus();
+  }, [changedFor]);
   // The release this browser just made: the request reads "released" only after the next read of the requests.
   const [released, setReleased] = React.useState<{ id: string; at: string; sha: string } | null>(null);
 
@@ -83,7 +95,8 @@ export function DesktopReviewRow({ runId, file, latest, onAsked, onRefused }: De
       setReleased({ id: request.id, at: clockOf(), sha: sha256 });
       onRefused();
     } catch (e) {
-      setFailed(message(e));
+      if (e instanceof Error && "reason" in e && e.reason === "file_changed_since_review") setChangedFor(request.id);
+      setFailed({ id: request.id, text: message(e) });
     } finally {
       fetchingRef.current = false;
       setFetching(false);
@@ -113,11 +126,16 @@ export function DesktopReviewRow({ runId, file, latest, onAsked, onRefused }: De
     );
   } else if (latest && state === "APPROVED" && !spent) {
     chip = <Chip tone="success" dot>{C.stateApproved}</Chip>;
-    action = (
-      <Button size="sm" disabled={fetching} onClick={() => void fetchApproved(latest)}>
-        {C.downloadApproved}
-      </Button>
-    );
+    action =
+      changedFor === latest.id ? (
+        <Button ref={requestAgainRef} size="sm" variant="outline" disabled={asking} onClick={() => void ask()}>
+          {asking ? C.asking : C.requestAnother}
+        </Button>
+      ) : (
+        <Button size="sm" disabled={fetching} onClick={() => void fetchApproved(latest)}>
+          {C.downloadApproved}
+        </Button>
+      );
     line = <p className="text-meta text-muted-foreground">{C.approvedLine(latest.decided_by ?? "", clockOf(latest.decided_at))}</p>;
   } else if (latest && spent) {
     // Only a release this browser received says Downloaded; the approval is spent before the file is sent.
@@ -150,9 +168,9 @@ export function DesktopReviewRow({ runId, file, latest, onAsked, onRefused }: De
           {C.notAsked}: {notAsked}
         </p>
       )}
-      {failed !== null && (
+      {failed !== null && failed.id === latest?.id && (
         <p className="text-meta text-muted-foreground">
-          {C.downloadFailed}: {failed}
+          {C.downloadFailed}: {failed.text}
         </p>
       )}
     </li>

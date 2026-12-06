@@ -22,6 +22,9 @@ import { AlertTriangle, ShieldAlert, Clock, Check, Loader2, X } from "lucide-rea
 import { toast } from "sonner";
 import {
   canDecideApproval,
+  rowCap,
+  rulesUnreadableOff,
+  isKubeCallRequest,
   isMCPCallRequest,
   isHostCallRequest,
   decisionArgs,
@@ -35,10 +38,13 @@ import {
 import { AdoCapabilityCard, type AdoCardRun } from "./ado-capability-card";
 import { isPushContentRequest, PushContentCard } from "./push-content-card";
 import { McpCallCard } from "./mcp-call-card";
+import { KubeCallCard } from "./kube-call-card";
+import { KUBE_CALL_CARD } from "./copy/files-review";
+import { clip, isKnownTelemetryHost, rowLabel } from "./live-approvals-labels";
 import { HostCallCard } from "./host-call-card";
 import { ADO } from "../../lib/ado-entra-copy";
 import { APPROVALS } from "../../lib/approvals-copy";
-import { OIDC_HOLD_LANE, REAUTH_ROW, REAUTH_HEADING, REAUTH_SIGNED_IN_TOAST } from "./model-access-copy";
+import { OIDC_HOLD_LANE, REAUTH_HEADING, REAUTH_SIGNED_IN_TOAST } from "./model-access-copy";
 import { OIDC_SIGN_IN } from "./copy/oidc-signin";
 import { aboveCap } from "./reason-dialog";
 import { useShellSetupStatus } from "./model-access-context";
@@ -83,7 +89,11 @@ export function stripCarries(a: ApprovalRequest): boolean {
 }
 import { Chip, SectionLabel } from "./primitives";
 import { useSecurityOperator, usePrincipal } from "./operator-context";
-import { APPROVAL_ASKED, APPROVAL_POLICY } from "./copy/approvals";
+import { APPROVAL_ASKED, APPROVAL_POLICY, RULES_UNREADABLE } from "./copy/approvals";
+import { DECIDERS_INBOX } from "./copy/deciders-inbox";
+import { CardShell, useStripFocus } from "./live-approvals-focus";
+import { RulesUnreadableNotice } from "./rules-unreadable-notice";
+import { afterScopeRefusal, kubeApproveBlocked, sendBlocked } from "../../lib/rules-unreadable";
 import { isApprovalPolicyChanged, PolicyChangedBanner, PolicyGate, PolicyStampLine, policyStale } from "./policy-changed-banner";
 import { useAgentName } from "./use-agent-name";
 import { attentionRank } from "./run-state-glyph";
@@ -120,38 +130,6 @@ interface DenyTarget {
 // policy's first_use_hold_seconds CAN override it (configureHold), so under
 // a longer hold this chip stops flagging at 30s; wire the policy value
 // through if anyone ships a policy that sets it.
-
-// rowLabel is the identity string behind a row: the host for an egress hold, the tool and its command for a tool
-// hold. It names the telemetry tag and the Deny dialog; the row itself reads deriveTitle, as the Approvals card does.
-// clip() keeps the strip one line tall.
-function rowLabel(a: ApprovalRequest): string {
-  // A re-auth row has no host and no tool: its scope is an identity. The label
-  // states the NEED, which is all the row proves.
-  if (a.kind === "credential_reauth") return REAUTH_ROW.label;
-  if (a.kind !== "tool_call") return String((a.requested_scope?.host as string) ?? "unknown host");
-  const parts = [a.requested_scope?.tool, a.requested_scope?.cmd]
-    .map((v) => (typeof v === "string" ? v.trim() : ""))
-    .filter(Boolean);
-  return parts.join(": ") || "a tool call";
-}
-
-// D7 — the agent CLI's own known telemetry endpoints (DATA-FLOW.md:27,
-// DEMO-SCRIPT.md:701). Client-side recognition only — this is identification
-// for the tag, not a policy; the row still decides through the normal
-// Approve/Deny controls.
-const KNOWN_TELEMETRY_HOSTS = ["http-intake.logs.us5.datadoghq.com"];
-
-function isKnownTelemetryHost(host: string): boolean {
-  return KNOWN_TELEMETRY_HOSTS.some((known) =>
-    known.startsWith("*.") ? host === known.slice(2) || host.endsWith(known.slice(1)) : host === known,
-  );
-}
-
-const STRIP_LABEL_MAX = 72;
-
-function clip(s: string): string {
-  return s.length > STRIP_LABEL_MAX ? s.slice(0, STRIP_LABEL_MAX - 1) + "…" : s;
-}
 
 // Two rows, then the overflow link — the strip sits UNDER the terminal it
 // belongs to and must never grow past it. A fifth held row pushing the session
@@ -242,12 +220,10 @@ export function LiveApprovals({
     return a.kind === "tool_call" && agentCount >= 2 && typeof harness === "string" && harness ? harness : undefined;
   };
   const [pending, setPending] = React.useState<ApprovalRequest[]>([]);
-  const [busy, setBusy] = React.useState<string | null>(null);
-  // Which of the busy row's two actions is in flight (#458) — `busy` alone
-  // (a row id) is shared with every non-ADO row's own decide(), which never
-  // needed the distinction; only the ADO card's split Approve/Deny does. See
-  // AdoCapabilityCard's own `busy` doc for why a single boolean isn't enough.
-  const [busyAction, setBusyAction] = React.useState<"approve" | "deny" | null>(null);
+  const cardAction = React.useRef(new Map<string, "approve" | "deny">());
+  const [cardBusy, setCardBusy] = React.useState<ReadonlyMap<string, "approve" | "deny">>(new Map());
+  // Which of a card row's two actions is in flight, per row (#458): the ADO card's split Approve/Deny needs the
+  // distinction, and two cards deciding at once each keep their own. See AdoCapabilityCard's own `busy` doc.
   // A misclick on Deny (any scope) can't silently poison a host the operator
   // meant to keep — a confirm stop, mirroring DeleteConfirmDialog's pattern.
   // Approve's DEFAULT scope stays a single click: it is the low-risk,
@@ -261,7 +237,7 @@ export function LiveApprovals({
   // Rulebook §7: `disabled` already follows `busy` immediately per-row below
   // (`busyRows.has(a.id)`) — only the spinner needs deferring, so only showSpinner
   // is read from the hook.
-  const { showSpinner: decidingSpinner } = useDeferredBusy(busy !== null || busyRows.size > 0);
+  const { showSpinner: decidingSpinner } = useDeferredBusy(cardBusy.size > 0 || busyRows.size > 0);
   // A failed poll must not fall silently back to the last
   // snapshot, which for an empty snapshot would render the SAME affirmative
   // "Watching for…" idle text as a confirmed-empty poll — the one state where
@@ -291,20 +267,32 @@ export function LiveApprovals({
   // Ref and state as above. On the run page, the page's copy (wallsHeld) outlasts this one across a tab switch.
   const wallsRefusedIds = React.useRef(new Set<string>());
   const [wallsRefused, setWallsRefused] = React.useState<ReadonlySet<string>>(new Set());
+  // Refused rows whose refusal was not_a_decider (a unit's deciders rule leaves the viewer out), kept apart from the
+  // others so the strip does not say the admin role is missing. Lifted with the refusal.
+  const decidersRefusedIds = React.useRef(new Set<string>());
+  const [decidersRefused, setDecidersRefused] = React.useState<ReadonlySet<string>>(new Set());
   const noteRefusal = (id: string, e: unknown) => {
     if (!(e instanceof HttpError) || e.status !== 403) return;
-    if (e.reason === "capability_egress_host") {
+    // not_a_decider: the unit's deciders rule leaves this viewer out, which the list's `decidable` may not yet say.
+    if (e.reason === "capability_egress_host" || e.reason === "not_a_decider") {
       refusedAt.current.set(id, refreshSeq.current);
       setAdminOnly(new Map(refusedAt.current));
+      if (e.reason === "not_a_decider") decidersRefusedIds.current.add(id);
+      else decidersRefusedIds.current.delete(id);
+      setDecidersRefused(new Set(decidersRefusedIds.current));
     } else if (WALLS_REFUSAL_LAYER.has(e.reason)) {
       wallsRefusedIds.current.add(id);
       setWallsRefused(new Set(wallsRefusedIds.current));
       onWallsRefusal?.(id, e);
     }
   };
-  const latestCap = (id: string): ApprovalScope | undefined => latestRows.current.find((x) => x.id === id)?.max_scope;
+  const capOf = rowCap;
+  const latestCap = (id: string): ApprovalScope | undefined => {
+    const r = latestRows.current.find((x) => x.id === id);
+    return r && capOf(r);
+  };
 
-  const refresh = React.useCallback(async () => {
+  const refresh = React.useCallback(async (): Promise<ApprovalRequest[] | null> => {
     const seq = ++refreshSeq.current;
     let all: ApprovalRequest[];
     try {
@@ -321,7 +309,7 @@ export function LiveApprovals({
         landedSeq.current = seq;
         setPollError(true);
       }
-      return;
+      return null;
     }
     // run_id is a belt-and-braces no-op now that the fetch above carries ?run_id=; it stays so a backend that
     // ignored the predicate cannot surface another run's holds on this run's strip.
@@ -332,7 +320,7 @@ export function LiveApprovals({
           (a.kind === "credential" && !!carryCredentialKinds?.includes(credentialKind(a.requested_scope)))),
     );
     // An answer older than the last one landed changes nothing: not the rows, the warning, a refusal or the re-auth history.
-    if (seq <= landedSeq.current) return;
+    if (seq <= landedSeq.current) return null;
     landedSeq.current = seq;
     latestRows.current = rows;
     // A deny confirmation for a request that is no longer pending (decided elsewhere, expired, run ended) must
@@ -346,10 +334,14 @@ export function LiveApprovals({
       const at = refusedAt.current.get(r.id);
       if (r.decidable === true && at !== undefined && at < seq) {
         refusedAt.current.delete(r.id);
+        decidersRefusedIds.current.delete(r.id);
         lifted = true;
       }
     }
-    if (lifted) setAdminOnly(new Map(refusedAt.current));
+    if (lifted) {
+      setAdminOnly(new Map(refusedAt.current));
+      setDecidersRefused(new Set(decidersRefusedIds.current));
+    }
     // egress_domain + tool_call: both park the run live, so both belong on the
     // surface the human is already watching. tool_call gained its first
     // producer with the toolgate (a `hold` run raises one per mutating tool
@@ -392,6 +384,7 @@ export function LiveApprovals({
         // A failed read is not a reason to claim anything happened.
       }
     }
+    return rows;
   }, [runId, carryCredentialKinds]);
 
   // usePoll drives the BACKGROUND refreshes only; the initial load is ours.
@@ -417,7 +410,8 @@ export function LiveApprovals({
   // different bodyless default; see decideAdo's doc.
   // The server's per-row `decidable` (egress_host grant applied) leads; role+kind is only the guess for an
   // unstamped row. A 403 capability_egress_host still turns that row off, for a grant withdrawn since the list.
-  const canDecide = (a: ApprovalRequest) => (a.decidable ?? canDecideApproval(securityOperator, a.kind, a)) && !adminOnly.has(a.id);
+  const unreadableOff = rulesUnreadableOff;
+  const canDecide = (a: ApprovalRequest) => (a.decidable ?? canDecideApproval(securityOperator, a.kind, a)) && !adminOnly.has(a.id) && !unreadableOff(a);
   // The server sends decidable=false on a row whose policy changed, whoever the viewer is, so on such a row the flag says
   // nothing about the viewer's role. The card is drawn as for anyone who could decide it, its controls inert under the
   // banner, and says nothing about roles; only a refusal this strip has seen (adminOnly) turns the controls off.
@@ -426,14 +420,26 @@ export function LiveApprovals({
   const actableNow = (id: string, approve: boolean): boolean => {
     const r = latestRows.current.find((x) => x.id === id);
     if (!r || refusedAt.current.has(id) || inFlight.current.has(id) || (approve && (r.walls_block || wallsRefusedIds.current.has(id) || wallsHeld?.has(id)))) return false;
-    return !policyStale(r) && (r.decidable ?? canDecideApproval(securityOperator, r.kind, r));
+    return !policyStale(r) && !unreadableOff(r) && (r.decidable ?? canDecideApproval(securityOperator, r.kind, r));
+  };
+  // The cards' own controls (Azure DevOps, push, host call): off for a refusal this strip has seen, or a row the newest list
+  // marks undecidable (a row whose policy changed is marked for everyone, so it is judged by refusals alone).
+  const cardOff = (a: ApprovalRequest) => adminOnly.has(a.id) || unreadableOff(a) || (a.decidable === false && !policyStale(a));
+  // Checked at the moment of sending, as actableNow is, for the cards' decide path: no second send while one is out, and
+  // none for a row whose policy changed.
+  const cardActableNow = (id: string): boolean => {
+    const r = latestRows.current.find((x) => x.id === id);
+    return !!r && !refusedAt.current.has(id) && !inFlight.current.has(id) && !policyStale(r) && !unreadableOff(r) && r.decidable !== false;
   };
   // scope is undefined for the bare Approve, which sends no scope and leaves the choice to the server.
   const decide = async (a: ApprovalRequest, approve: boolean, scope?: ApprovalScope, until?: string) => {
     // Checked at the moment of sending, not from the last render: a stale menu, a same-turn pick or a second click sends nothing.
     if (!actableNow(a.id, approve)) return;
+    // The order drawn now, before anything is awaited: where focus goes next is read from it.
+    const order = orderIds.current.slice();
     // A chosen scope (an explicit This run too) is checked against the newest cap received: above it, nothing is sent.
     if (scope !== undefined && a.kind === "egress_domain" && aboveCap(scope, latestCap(a.id))) return;
+    const seq = begin();
     inFlight.current.add(a.id);
     setBusyRows(new Set(inFlight.current));
     try {
@@ -449,19 +455,19 @@ export function LiveApprovals({
         await api.deny(a.id, reasonDeny, ...args);
       }
       await refresh();
+      decided(a.id, order, seq);
       toast.success(approve ? APPROVALS.TOAST_APPROVED : APPROVALS.TOAST_DENIED);
     } catch (e) {
       noteRefusal(a.id, e);
+      const description = (await afterScopeRefusal(e, a.id, refresh)) ?? getErrorMessage(e);
       if (isApprovalPolicyChanged(e)) toast.error(APPROVAL_POLICY.TOAST_CHANGED);
-      else
-        toast.error(approve ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, {
-          description: getErrorMessage(e),
-        });
+      else toast.error(approve ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, { description });
       // Someone else decided it first, or the server closed it for a changed policy: the row is stale, so the list is
       // read at once, with the row busy until it answers.
       if (isAlreadyDecided(e) || isApprovalPolicyChanged(e)) await refresh();
     } finally {
       inFlight.current.delete(a.id);
+      end(seq);
       setBusyRows(new Set(inFlight.current));
     }
   };
@@ -471,20 +477,32 @@ export function LiveApprovals({
   // card ALWAYS sends an explicit decision_scope (adoDecisionArgs in
   // ado-capability-card.tsx), never decisionArgs()'s omit-for-"run" shape.
   const decideAdo = async (a: ApprovalRequest, approve: boolean, opts: [] | [DecisionOptions]) => {
-    setBusy(a.id);
-    setBusyAction(approve ? "approve" : "deny");
+    const newest = latestRows.current.find((x) => x.id === a.id);
+    if (!cardActableNow(a.id) || sendBlocked(newest, opts[0]?.scope)) return;
+    // A held kubectl write is approved only while the newest row still shows its exact body; a deny needs no body.
+    if (approve && isKubeCallRequest(a) && kubeApproveBlocked(newest, a.requested_scope.call_sha256)) return void (newest && toast.error(KUBE_CALL_CARD.NO_TEXT));
+    const order = orderIds.current.slice();
+    const seq = begin();
+    inFlight.current.add(a.id);
+    cardAction.current.set(a.id, approve ? "approve" : "deny");
+    setCardBusy(new Map(cardAction.current));
     try {
       if (approve) await api.approve(a.id, reasonApprove, ...opts);
       else await api.deny(a.id, reasonDeny, ...opts);
       await refresh();
+      decided(a.id, order, seq);
       toast.success(approve ? APPROVALS.TOAST_APPROVED : APPROVALS.TOAST_DENIED);
     } catch (e) {
+      noteRefusal(a.id, e);
+      const description = (await afterScopeRefusal(e, a.id, refresh)) ?? getErrorMessage(e);
       if (isApprovalPolicyChanged(e)) toast.error(APPROVAL_POLICY.TOAST_CHANGED);
-      else toast.error(approve ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, { description: getErrorMessage(e) });
+      else toast.error(approve ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, { description });
       if (isAlreadyDecided(e) || isApprovalPolicyChanged(e)) await refresh();
     } finally {
-      setBusy(null);
-      setBusyAction(null);
+      inFlight.current.delete(a.id);
+      end(seq);
+      cardAction.current.delete(a.id);
+      setCardBusy(new Map(cardAction.current));
     }
   };
 
@@ -496,6 +514,8 @@ export function LiveApprovals({
   // sends a body, just an empty options list; this card never builds one.
   const decidePush = (a: ApprovalRequest, approve: boolean) => decideAdo(a, approve, []);
 
+  // The dialog's row as the newest poll has it: off once it is marked and the server has not said this viewer may decide.
+  const denyOff = !!denyTarget && unreadableOff(pending.find((x) => x.id === denyTarget.request.id) ?? denyTarget.request);
   const confirmDeny = async () => {
     if (!denyTarget) return;
     // The cap may have tightened since the dialog opened: narrow to Once and show its text before anything is sent.
@@ -503,26 +523,18 @@ export function LiveApprovals({
       setDenyTarget((t) => t && { ...t, scope: "once", until: undefined });
       return;
     }
+    // The newest row has lost its server yes under unreadable rules: the dialog stays open and says why.
+    const newest = latestRows.current.find((x) => x.id === denyTarget.request.id);
+    if (newest && unreadableOff(newest)) {
+      toast.error(RULES_UNREADABLE.RETRY_ONLY);
+      return;
+    }
     await decide(denyTarget.request, false, denyTarget.scope, denyTarget.until);
     setDenyTarget(null);
   };
 
-  // Where focus goes when an open scope menu is taken away: its row, else the heading, else the strip's one line. Never the page.
-  const rowEls = React.useRef(new Map<string, HTMLDivElement>());
-  const headingEl = React.useRef<HTMLDivElement>(null);
-  const quietEl = React.useRef<HTMLParagraphElement>(null);
-  const focusAfter = React.useRef<string | null>(null);
-  const [focusTick, bumpFocus] = React.useReducer((n: number) => n + 1, 0);
-  const menuLost = (id: string) => {
-    focusAfter.current = id;
-    bumpFocus();
-  };
-  React.useLayoutEffect(() => {
-    const id = focusAfter.current;
-    if (id === null) return;
-    focusAfter.current = null;
-    (rowEls.current.get(id) ?? headingEl.current ?? quietEl.current)?.focus();
-  }, [focusTick]);
+  // Where focus goes when a menu, a decided row or the Deny confirmation takes it away: see live-approvals-focus.tsx.
+  const { headingEl, quietEl, orderIds, rowRef, menuLost, begin, end, decided, denyOpener, denyCaretEls, denyClosed } = useStripFocus(pending);
 
   if (pending.length === 0) {
     if (pollError) {
@@ -553,6 +565,7 @@ export function LiveApprovals({
   // stable, so equally-ranked rows keep the order the server sent.
   const ordered = [...pending].sort((a, b) => rowRank(a) - rowRank(b));
   const shown = showAll ? ordered : ordered.slice(0, STRIP_ROWS);
+  orderIds.current = ordered.map((a) => a.id);
   const hiddenCount = ordered.length - shown.length;
 
   const anyHeld = pending.some(isHeld);
@@ -611,8 +624,10 @@ export function LiveApprovals({
             over a strip the viewer can, in fact, act on. Inlined rather than
             OperatorOnlyHint (primitives.tsx): the gate here is
             isSecurityOperator, not isOperator — X3-F6. */}
-        {!securityOperator &&
-          pending.some(
+        {(() => {
+          // A refusal that named the deciders rule is not a missing role, so it gets its own line.
+          const byRole = (a: ApprovalRequest) => !decidersRefused.has(a.id) && !canDecide(a);
+          const roleOff = !securityOperator && pending.some(
             // The re-auth kind is EXCLUDED: "requires the admin role" is false
             // of a row the admin cannot decide either (canDecideApproval is
             // false for it on every tier), and the person it is addressed to is
@@ -624,12 +639,17 @@ export function LiveApprovals({
             // decide it — with or without a `run` object in hand. Without
             // this, a run's own owner read "requires the admin role" on a row
             // their own card lets them decide, on the very same strip.
-            (a) => a.kind !== "credential_reauth" && !policyStale(a) && !canDecide(a) && !isAdoCapabilityRequest(a),
-          ) && (
-          <span className="ml-auto text-meta font-normal normal-case text-muted-foreground">
-            {SECURITY_ONLY_REASON}
-          </span>
-        )}
+            (a) => a.kind !== "credential_reauth" && !policyStale(a) && byRole(a) && !isAdoCapabilityRequest(a),
+          );
+          const decidersOff = !roleOff && pending.some((a) => decidersRefused.has(a.id));
+          return (
+            (roleOff || decidersOff) && (
+              <span className="ml-auto text-meta font-normal normal-case text-muted-foreground">
+                {roleOff ? SECURITY_ONLY_REASON : DECIDERS_INBOX.NOT_ONE_OF_DECIDERS}
+              </span>
+            )
+          );
+        })()}
       </div>
       {shown.map((a) => {
         // S10 — an Azure DevOps escalation (or its Entra-consent chain) gets
@@ -647,7 +667,8 @@ export function LiveApprovals({
         // approvals.tsx's ApprovalCard.
         if ((isAdoCapabilityRequest(a) || isAdoConsentRequest(a)) && a.state === "PENDING") {
           return (
-            <PolicyGate key={a.id} item={a}>
+            <CardShell key={a.id} shellRef={rowRef(a.id)}>
+            <PolicyGate item={a}>
             <AdoCapabilityCard
               item={a}
               securityOperator={securityOperator}
@@ -659,11 +680,13 @@ export function LiveApprovals({
               // proves this viewer may decide it, `run` or no `run`. See the
               // card's own doc for what this does and does not change.
               ownershipScopedList
-              busy={busy === a.id ? busyAction : null}
+              decideOff={cardOff(a)}
+              busy={cardBusy.get(a.id) ?? null}
               onApprove={(opts: [DecisionOptions]) => decideAdo(a, true, opts)}
               onDeny={(opts: [DecisionOptions]) => decideAdo(a, false, opts)}
             />
             </PolicyGate>
+            </CardShell>
           );
         }
         // #181 — a held push gets its own card too, the same reason the ADO
@@ -672,46 +695,74 @@ export function LiveApprovals({
         // own `PushCardRun` (state, and interactive when it has one) — structurally assignable as-is.
         if (isPushContentRequest(a) && a.state === "PENDING") {
           return (
-            <PolicyGate key={a.id} item={a}>
+            <CardShell key={a.id} shellRef={rowRef(a.id)}>
+            <PolicyGate item={a}>
             <PushContentCard
               item={a}
               securityOperator={securityOperator}
+              // The server's own yes leads for a viewer without the role; an older server sends none, and the role decides.
+              listed={a.decidable === true}
               run={run}
-              busy={busy === a.id ? busyAction : null}
+              decideOff={cardOff(a)}
+              busy={cardBusy.get(a.id) ?? null}
               onApprove={() => decidePush(a, true)}
               onDeny={() => decidePush(a, false)}
             />
             </PolicyGate>
+            </CardShell>
+          );
+        }
+        // One held kubectl write: its own card, which shows the exact body and keeps Approve off when the server sent none
+        // (the strip's plain row shows only the method and namespace).
+        if (isKubeCallRequest(a) && a.state === "PENDING") {
+          return (
+            <CardShell key={a.id} shellRef={rowRef(a.id)}>
+            <PolicyGate item={a}>
+            <KubeCallCard
+              item={a}
+              canDecide={canDecideCard(a)}
+              run={run}
+              busy={cardBusy.get(a.id) ?? null}
+              onApprove={() => decidePush(a, true)}
+              onDeny={() => decidePush(a, false)}
+            />
+            </PolicyGate>
+            </CardShell>
           );
         }
         // One MCP call: its own card, which shows the exact arguments (the strip's plain row has no room for them).
         if (isMCPCallRequest(a) && a.state === "PENDING") {
           return (
-            <PolicyGate key={a.id} item={a}>
+            <CardShell key={a.id} shellRef={rowRef(a.id)}>
+            <PolicyGate item={a}>
             <McpCallCard
               item={a}
               canDecide={canDecideCard(a)}
+              rulesRefused={decidersRefused.has(a.id)}
               run={run}
-              busy={busy === a.id ? busyAction : null}
+              busy={cardBusy.get(a.id) ?? null}
               onApprove={() => decidePush(a, true)}
               onDeny={() => decidePush(a, false)}
             />
             </PolicyGate>
+            </CardShell>
           );
         }
         // One held request to a rule-held host: its own card, which shows the whole host, method and path and says the
         // approval lasts the run (the strip's plain row clips a long title and offers a bare Approve).
         if (isHostCallRequest(a) && a.state === "PENDING") {
           return (
+            <CardShell key={a.id} shellRef={rowRef(a.id)}>
             <HostCallCard
-              key={a.id}
               item={a}
               canDecide={canDecideCard(a)}
+              rulesRefused={decidersRefused.has(a.id)}
               run={run}
-              busy={busy === a.id ? busyAction : null}
+              busy={cardBusy.get(a.id) ?? null}
               onApprove={(scope) => decideAdo(a, true, scope ? [{ scope }] : [])}
-              onDeny={() => decidePush(a, false)}
+              onDeny={(scope) => decideAdo(a, false, scope ? [{ scope }] : [])}
             />
+            </CardShell>
           );
         }
         const label = rowLabel(a);
@@ -725,7 +776,11 @@ export function LiveApprovals({
         // A hold raised by an MCP server's sandbox, not by the agent: it is named, and decided for the run at most.
         const mcpSandbox = scoped ? mcpSandboxOf(a.requested_scope) : "";
         if (a.kind === "credential_reauth") {
-          return <ReauthRow key={a.id} request={a} adminView={adminView} runId={runId} />;
+          return (
+            <CardShell key={a.id} shellRef={rowRef(a.id)}>
+              <ReauthRow request={a} adminView={adminView} runId={runId} />
+            </CardShell>
+          );
         }
         // One state per verb for the bare button and its caret, so a menu never offers what its button refuses.
         const walled = !!a.walls_block || wallsRefused.has(a.id) || !!wallsHeld?.has(a.id);
@@ -736,10 +791,7 @@ export function LiveApprovals({
         return (
           <div
             key={a.id}
-            ref={(el) => {
-              if (el) rowEls.current.set(a.id, el);
-              else rowEls.current.delete(a.id);
-            }}
+            ref={rowRef(a.id)}
             tabIndex={-1}
             className="flex flex-wrap items-center gap-2 outline-none focus-visible:ring-ring focus-visible:ring-[3px]"
             data-testid="live-approval-row"
@@ -788,7 +840,9 @@ export function LiveApprovals({
               // Squared on the right only when the scope caret is drawn next to it.
               className={scoped && !walled ? "h-7 rounded-r-none border-r-0" : "h-7"}
               disabled={approveOff}
-              onClick={() => decide(a, true)}
+              // A row marked as unreadable promises one request, so it sends Once itself: an unset scope reads as the run if the
+              // rules were read again between this render and the send.
+              onClick={() => decide(a, true, scoped && a.rules_unreadable ? "once" : undefined)}
             >
               {busyRows.has(a.id) && decidingSpinner ? (
                 <Loader2 className="size-3.5 animate-spin" />
@@ -803,7 +857,8 @@ export function LiveApprovals({
                 hasWorkspace={hasWorkspace}
                 securityOperator={securityOperator}
                 hideAlways={!!mcpSandbox}
-                maxScope={a.max_scope}
+                maxScope={capOf(a)}
+                rulesUnreadable={!!a.rules_unreadable}
                 latestCap={() => latestCap(a.id)}
                 triggerClassName="rounded-l-none"
                 disabled={approveOff}
@@ -817,7 +872,11 @@ export function LiveApprovals({
               className={scoped ? "h-7 ml-1 rounded-r-none border-r-0" : "h-7 ml-1"}
               disabled={denyOff}
               // A row capped below This run is denied for Once: Until would need an expiry the bare button has no picker for.
-              onClick={() => { if (actableNow(a.id, false)) setDenyTarget({ request: a, scope: scoped && aboveCap("run", a.max_scope) ? "once" : "run" }); }}
+              onClick={(e) => {
+                if (!actableNow(a.id, false)) return;
+                denyOpener.current = { id: a.id, el: e.currentTarget };
+                setDenyTarget({ request: a, scope: scoped && aboveCap("run", capOf(a)) ? "once" : "run" });
+              }}
             >
               {busyRows.has(a.id) && decidingSpinner ? (
                 <Loader2 className="size-3.5 animate-spin" />
@@ -832,17 +891,29 @@ export function LiveApprovals({
                 hasWorkspace={hasWorkspace}
                 securityOperator={securityOperator}
                 hideAlways={!!mcpSandbox}
-                maxScope={a.max_scope}
+                maxScope={capOf(a)}
+                rulesUnreadable={!!a.rules_unreadable}
                 latestCap={() => latestCap(a.id)}
                 triggerClassName="rounded-l-none"
                 disabled={denyOff}
+                triggerRef={(el) => {
+                  if (el) denyCaretEls.current.set(a.id, el);
+                  else denyCaretEls.current.delete(a.id);
+                }}
                 onMenuLost={() => menuLost(a.id)}
-                onPick={(scope, until) => { if (actableNow(a.id, false)) setDenyTarget({ request: a, scope, until }); }}
+                onPick={(scope, until) => {
+                  if (!actableNow(a.id, false)) return;
+                  denyOpener.current = { id: a.id, el: denyCaretEls.current.get(a.id) ?? null };
+                  setDenyTarget({ request: a, scope, until });
+                }}
               />
             )}
             </div>
             <PolicyStampLine item={a} className="basis-full pl-[22px]" />
             <PolicyChangedBanner item={a} className="basis-full" />
+            {scoped && a.rules_unreadable && (
+              <RulesUnreadableNotice className="basis-full pl-[22px]" note={approveOff ? undefined : RULES_UNREADABLE.DEFAULT_ONCE_NOTE} />
+            )}
             {banner && (
               <div className="basis-full pl-[22px]" data-testid={`live-approval-banner-${a.id}`}>
                 <div className="text-meta text-foreground">{banner.what}</div>
@@ -867,7 +938,12 @@ export function LiveApprovals({
         </button>
       )}
       <AlertDialog open={!!denyTarget} onOpenChange={(o) => !o && setDenyTarget(null)}>
-        <AlertDialogContent>
+        <AlertDialogContent
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            denyClosed();
+          }}
+        >
           <AlertDialogHeader>
             <AlertDialogTitle>
               Deny <Mono>{denyTarget ? clip(rowLabel(denyTarget.request)) : ""}</Mono>?
@@ -892,6 +968,11 @@ export function LiveApprovals({
                 : denyTarget?.request.kind === "credential"
                   ? "Denying refuses this credential mint — the agent gets no key. The allowlist still governs what the run can reach; this decision doesn't touch it."
                   : denyDialogCopy(denyTarget?.scope ?? "run", { until: denyTarget?.until })}
+              {denyOff && (
+                <span className="mt-2 block" data-testid="deny-off-note">
+                  {RULES_UNREADABLE.RETRY_ONLY}
+                </span>
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -901,7 +982,7 @@ export function LiveApprovals({
               // Enter while the first decide() was still in flight) could fire
               // confirmDeny() twice concurrently, same race the row buttons
               // already guard against via busyRows.
-              disabled={!!denyTarget && busyRows.has(denyTarget.request.id)}
+              disabled={denyOff || (!!denyTarget && busyRows.has(denyTarget.request.id))}
               onClick={(e) => {
                 e.preventDefault();
                 void confirmDeny();

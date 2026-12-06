@@ -8,6 +8,7 @@ import { useNavigate } from "react-router-dom";
 import { Bot, Check, ChevronRight, Code2, ShieldCheck, X } from "lucide-react";
 import {
   canDecideApproval,
+  rulesUnreadableOff,
   isAdoCapabilityRequest,
   isAdoConsentRequest,
   isKubeCallRequest,
@@ -50,7 +51,7 @@ import type { PolicyRef } from "../../lib/api/health";
 import { WHY_CARD } from "../../lib/why-card-copy";
 import { wallPresetApprovalSentence } from "./run-detail/wall-preset-run-lines";
 import { APPROVAL, APPROVAL_BANNER_LABEL, SECURITY_ONLY_REASON, approvalScopeBadge } from "../wardyn/copy";
-import { APPROVAL_ASKED, APPROVAL_ESCALATION, APPROVAL_POLICY } from "../wardyn/copy/approvals";
+import { APPROVAL_ASKED, APPROVAL_ESCALATION, APPROVAL_POLICY, RULES_UNREADABLE } from "../wardyn/copy/approvals";
 import { PolicyChangedBanner, PolicyGate, PolicyStampLine, policyStale } from "../wardyn/policy-changed-banner";
 import { DECIDERS_INBOX } from "../wardyn/copy/deciders-inbox";
 import { DecidedByLine, RequestedByRow, SecondPersonLine, basisSentence } from "../wardyn/decider-lines";
@@ -96,7 +97,8 @@ export function ApprovalCard({
   onAdoDecide: (id: string, approve: boolean, opts: [DecisionOptions]) => Promise<void>;
   // #181 — the push_content card's own decide path; see decidePushDirect's
   // doc above for why it bypasses onAct/ReasonDialog too, minus the scope.
-  onPushDecide: (id: string, approve: boolean) => Promise<void>;
+  /** `callSha256` names the held kubectl write an approval was drawn for, so the send can check the newest row still shows it. */
+  onPushDecide: (id: string, approve: boolean, callSha256?: string) => Promise<void>;
   // #2963 — a "Needs you" request's Decline (Take over opens the run instead).
   onDecline?: (id: string) => Promise<void>;
   // A caller on the run's own page opens its Overview for Take over instead of navigating.
@@ -207,7 +209,9 @@ export function ApprovalCard({
   // the role-and-kind guess and the host grant do not gate it there. On the Pending tab an own card whose rule leaves
   // the owner out is not the owner's to decide, unless the viewer is the security tier.
   const ownerLeftOut = !waiting && !securityOperator && !item.requested_by && !!item.deciders && !item.deciders.includes("owner");
-  const canDecide = waiting ? !runEnded : kindDecidable && !hostUngranted && !runEnded && !ownerLeftOut;
+  // A row marked rules_unreadable is actionable only with the server's own yes, on either tab (rulesUnreadableOff).
+  const mayDecide = waiting ? !rulesUnreadableOff(item) : kindDecidable;
+  const canDecide = waiting ? mayDecide && !runEnded : kindDecidable && !hostUngranted && !runEnded && !ownerLeftOut;
   // A row whose policy changed cannot be decided by anyone: the banner says so and the buttons stay drawn, off.
   const stale = policyStale(item);
   // Approve and Deny stay off on a stale row; Close ends it with a deny the server answers by closing it (409).
@@ -337,7 +341,7 @@ export function ApprovalCard({
         <PolicyGate item={item} onClosed={closeStale}>
         <McpCallCard
           item={item}
-          canDecide={waiting ? !runEnded : kindDecidable && !runEnded}
+          canDecide={mayDecide && !runEnded}
           run={run}
           busy={pushBusy}
           onApprove={async () => {
@@ -364,7 +368,7 @@ export function ApprovalCard({
         {runRow}
         <FileDownloadCard
           item={item as ApprovalRequest & { requested_scope: FileDownloadScope }}
-          canDecide={waiting ? !runEnded : kindDecidable && !runEnded}
+          canDecide={mayDecide && !runEnded}
           run={run}
           busy={pushBusy}
           onApprove={async () => {
@@ -389,12 +393,12 @@ export function ApprovalCard({
         <PolicyGate item={item} onClosed={closeStale}>
         <KubeCallCard
           item={item}
-          canDecide={waiting ? !runEnded : kindDecidable && !runEnded}
+          canDecide={mayDecide && !runEnded}
           run={run}
           busy={pushBusy}
           onApprove={async () => {
             setPushBusy("approve");
-            await onPushDecide(item.id, true);
+            await onPushDecide(item.id, true, item.requested_scope.call_sha256);
             setPushBusy(null);
           }}
           onDeny={async () => {
@@ -414,19 +418,20 @@ export function ApprovalCard({
         {runRow}
         <HostCallCard
           item={item}
-          canDecide={waiting ? !runEnded : kindDecidable && !runEnded}
+          canDecide={mayDecide && !runEnded}
           run={run}
           busy={pushBusy}
-          onStaleClosed={stale && (waiting ? !runEnded : kindDecidable && !runEnded) ? onStaleClosed : undefined}
+          onStaleClosed={stale && (mayDecide && !runEnded) ? onStaleClosed : undefined}
           onApprove={async (scope) => {
             setPushBusy("approve");
             if (scope) await onAdoDecide(item.id, true, [{ scope }]);
             else await onPushDecide(item.id, true);
             setPushBusy(null);
           }}
-          onDeny={async () => {
+          onDeny={async (scope) => {
             setPushBusy("deny");
-            await onPushDecide(item.id, false);
+            if (scope) await onAdoDecide(item.id, false, [{ scope }]);
+            else await onPushDecide(item.id, false);
             setPushBusy(null);
           }}
         />
@@ -587,7 +592,7 @@ export function ApprovalCard({
                 a role the caller may not need. */}
             {!canDecide && (
               <Chip tone="neutral">
-                {ownerLeftOut ? DECIDERS_INBOX.SOMEONE_ELSE : hostUngranted ? DENIED.APPROVE_CHIP : SECURITY_ONLY_REASON}
+                {rulesUnreadableOff(item) ? RULES_UNREADABLE.RETRY_ONLY : ownerLeftOut ? DECIDERS_INBOX.SOMEONE_ELSE : hostUngranted ? DENIED.APPROVE_CHIP : SECURITY_ONLY_REASON}
               </Chip>
             )}
           </>

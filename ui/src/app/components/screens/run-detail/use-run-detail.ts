@@ -315,6 +315,13 @@ export function useRunDetail(id: string) {
     [id, detailKey, approvalsKey, refetchDetail, refetchApprovals],
   );
 
+  // Re-reads the approvals alone and returns the rows of the read that landed, or null when it failed.
+  const rereadApprovals = React.useCallback(async (): Promise<ApprovalRequest[] | null> => {
+    if (id === "") return null;
+    const r = (await fresh(approvalsKey, refetchApprovals)) as { isError?: boolean; data?: ApprovalRequest[] };
+    return r.isError ? null : (r.data ?? null);
+  }, [id, approvalsKey, refetchApprovals]);
+
   React.useEffect(() => {
     // Reset recording state on run-id change too: without it, the Recording
     // tab would keep showing the PREVIOUS run's cast (labelled as this run)
@@ -437,6 +444,6 @@ export function useRunDetail(id: string) {
   return {
     run, grants, egress, approvals, approvalsRef, audit, auditGap, recordingAudit, recordingIndex, status, loadMessage, tab, setTab,
     recording, recState, recRefusal, setRecState, recKey, setRecKey, recordingDisabled,
-    load, terminal, pending, endingEvents, held, killAgain, outcomeReady, killConfirmWaitOver, killConfirmReadFailed,
+    load, rereadApprovals, terminal, pending, endingEvents, held, killAgain, outcomeReady, killConfirmWaitOver, killConfirmReadFailed,
   };
 }

@@ -320,7 +320,6 @@ describe("DesktopFilesPanel under review", () => {
   });
 
   it.each([
-    [409, "file_changed_since_review", "the file changed after it was reviewed: its bytes are not the ones approved. Nothing was sent; ask for another review."],
     [409, "desktop_review_spent", "that approval already released its file; ask for another review. Nothing was sent."],
     [403, "desktop_review_not_approved", "that approval is not an approved review of this file on this run. Nothing was sent."],
   ])("a %i %s refusal of Download approved prints Download failed with the sentence", async (status, reason, sentence) => {
@@ -331,6 +330,21 @@ describe("DesktopFilesPanel under review", () => {
     expect(downloadMock).toHaveBeenCalledWith("r1", "a.csv", "ap_1");
     expect(await within(panel).findByText(`${C.downloadFailed}: ${sentence}`)).toBeTruthy();
     expect(within(panel).getByRole("button", { name: C.downloadApproved })).toBeTruthy();
+  });
+
+  it("a file changed since its review offers Request another review in place of Download approved, and asks for one", async () => {
+    const sentence = "the file changed after it was reviewed: its bytes are not the ones approved. Nothing was sent; ask for another review.";
+    listApprovalsMock.mockResolvedValue([fileRow({ state: "APPROVED", decided_by: "lee@acme.example", decided_at: aheadByHours(-1) })]);
+    downloadMock.mockRejectedValue(new HttpError(409, sentence, "file_changed_since_review"));
+    reviewMock.mockResolvedValue(fileRow({ id: "ap_2" }));
+    const panel = await openFrom();
+    await userEvent.click(await within(panel).findByRole("button", { name: C.downloadApproved }));
+    expect(await within(panel).findByText(`${C.downloadFailed}: ${sentence}`)).toBeTruthy();
+    expect(within(panel).queryByRole("button", { name: C.downloadApproved })).toBeNull();
+    await userEvent.click(within(panel).getByRole("button", { name: C.requestAnother }));
+    expect(reviewMock).toHaveBeenCalledWith("r1", "a.csv");
+    expect(await within(panel).findByText(C.stateWaiting)).toBeTruthy();
+    expect(within(panel).queryByRole("button", { name: C.requestAnother })).toBeNull();
   });
 
   it("a request approved while the From tab is open shows Approved on the next read", async () => {

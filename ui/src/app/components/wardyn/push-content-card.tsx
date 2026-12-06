@@ -30,7 +30,8 @@
 import * as React from "react";
 import { Check, Loader2, X } from "lucide-react";
 import type { AgentRun, ApprovalRequest } from "../../lib/types";
-import { isHeld, isTerminalRunState, type PushContentScope } from "../../lib/types";
+import { RULES_UNREADABLE } from "./copy/approvals";
+import { isHeld, isTerminalRunState, rulesUnreadableOff, type PushContentScope } from "../../lib/types";
 import { absoluteTime, relativeTime } from "../../lib/format";
 import { PUSH } from "./copy/push";
 import { APPROVAL, APPROVAL_BANNER_LABEL, SECURITY_ONLY_REASON } from "./copy";
@@ -145,6 +146,7 @@ export function PushContentCard({
   securityOperator,
   listed = false,
   run,
+  decideOff = false,
   busy,
   onApprove,
   onDeny,
@@ -154,12 +156,16 @@ export function PushContentCard({
   /** The server listed this row as one the viewer may decide now (the Waiting on you read): a unit's deciders rule names them. */
   listed?: boolean;
   run: PushCardRun | null | undefined;
+  /** The viewer's decision on this row is known to be refused (the strip's remembered refusal, or the list's own verdict): both buttons stay off. */
+  decideOff?: boolean;
   /** Which decide call is in flight, else null — both buttons disable, only
    *  the pressed one spins (#458, the same shape as ado-capability-card.tsx). */
   busy: "approve" | "deny" | null;
   onApprove: () => void;
   onDeny: () => void;
 }) {
+  // A row marked rules_unreadable is actionable only with the server's own yes.
+  const buttonsOff = decideOff || rulesUnreadableOff(item);
   const scope = item.requested_scope;
   const runEnded = !!run && isTerminalRunState(run.state);
   const shown = scope.paths ?? [];
@@ -241,15 +247,16 @@ export function PushContentCard({
           <p className="text-xs text-muted-foreground">{APPROVAL.CANCELLED_BODY}</p>
         ) : securityOperator || listed ? (
           <>
-            <Button size="sm" variant="info" disabled={busy !== null} onClick={onApprove}>
+            <Button size="sm" variant="info" disabled={busy !== null || buttonsOff} onClick={onApprove}>
               {busy === "approve" ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />} Approve
             </Button>
-            <Button size="sm" variant="outline" disabled={busy !== null} onClick={onDeny}>
+            <Button size="sm" variant="outline" disabled={busy !== null || buttonsOff} onClick={onDeny}>
               {busy === "deny" ? <Loader2 className="size-4 animate-spin" /> : <X className="size-4" />} Deny
             </Button>
+            {rulesUnreadableOff(item) && <Chip tone="neutral">{RULES_UNREADABLE.RETRY_ONLY}</Chip>}
           </>
         ) : (
-          <Chip tone="neutral">{SECURITY_ONLY_REASON}</Chip>
+          <Chip tone="neutral">{rulesUnreadableOff(item) ? RULES_UNREADABLE.RETRY_ONLY : SECURITY_ONLY_REASON}</Chip>
         )}
         <span className="ml-auto text-xs text-muted-foreground" title={absoluteTime(item.requested_at)}>
           requested {relativeTime(item.requested_at)}

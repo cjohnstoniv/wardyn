@@ -18,6 +18,9 @@ export const DECIDERS_INBOX = {
   HELP: "A profile is a governance unit.",
   REQUESTED_BY: (who: string, run: string) => ({ before: "Requested by ", who, middle: " · run ", run }),
   CANT_OPEN_RUN: "You can't open this run.",
+  /** The list the request was opened from has refreshed without it. */
+  REQUEST_GONE: "This request is no longer shown in this list. Close this dialog and check again.",
+  NOT_ONE_OF_DECIDERS: "You're not one of the people who can decide this one.",
   SOMEONE_ELSE: "Someone else decides this",
   EMPTY_TITLE: "Nothing is waiting on you",
   EMPTY_BODY: "Requests you can decide appear here, including ones from other people's runs.",

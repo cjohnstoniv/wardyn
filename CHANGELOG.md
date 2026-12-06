@@ -34,6 +34,11 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - **The Audit page words the four inbound federation actions** (turning inbound federation on or off, and adding, confirming and removing an inbound trust) instead of showing the raw action name.
 - **The Walls pool inspector counts only runs that are running as running.** A pending or starting run no longer adds to the "running" figure.
 - **The Walls orbit and drag hint shows only in the 3D view.** The list and 2D views show just the keyboard keys.
+- **Live approvals: the Azure DevOps, git push and host call cards follow who may decide.** Their buttons go off for a row the list says you may not decide, and after a refusal from the server until a later read says you may; a second click while a decision is out sends nothing more.
+- **Live approvals: focus stays in the strip after a decision.** When you decide the row that holds keyboard focus and it leaves the list, focus moves to the next row, else the strip's heading row, else its one line, instead of falling to the page.
+- **Live approvals: the Deny confirmation returns focus to where it was opened.** Cancelling or confirming it puts focus back on the caret or Deny button that opened it; if that row left or turned off, on the row, else the strip's heading row, else its one line, instead of the page heading.
+- **Files panel: a file that changed after its review offers "Request another review".** When Download approved is refused because the file changed since it was reviewed, the row stops offering the old approval and offers a new review instead. The server still refuses to release the changed file under the old approval.
+- **Approve dialog and live approvals: say when only a one-time approval is allowed because the approval rules cannot be read.** A request whose rules cannot be read shows a notice, offers Once as the only choice where one request can be approved, and says so in the choice hints, in place of the usual unit-rule wording. A host request that cannot be approved once shows a line to try again later with nothing to press, and a person who cannot decide it sees the notice only. An older server shows the dialog as before.
 
 ## [0.11.0] — 2026-12-06
 

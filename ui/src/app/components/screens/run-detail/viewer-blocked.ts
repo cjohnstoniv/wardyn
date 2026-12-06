@@ -8,8 +8,10 @@ import {
   canDecideApproval,
   isAdoCapabilityRequest,
   isExactCallRequest,
+  rulesUnreadableOff,
   type ApprovalRequest,
 } from "../../../lib/types";
+import { runOnlyHost } from "../../../lib/rules-unreadable";
 
 /**
  * True when the run waits on a decision this viewer cannot make (an admin-only credential or tool call).
@@ -21,17 +23,24 @@ import {
  * canDecideApproval does not know the ownership carve-out (canDecideAdoCapability does). One MCP call or held kubectl
  * write the viewer may decide (the server's per-row verdict, else ownership) is excluded the same way.
  */
+// A marked row nobody can act on until the rules can be read: no server yes, or a hold that takes no one-request answer.
+const retryRow = (p: ApprovalRequest): boolean => rulesUnreadableOff(p) || (!!p.rules_unreadable && runOnlyHost(p));
+
+/** Every decision the run waits on is one to retry later, not one for an admin. */
+export function viewerRetryOnly(pending: ApprovalRequest[]): boolean {
+  const rows = pending.filter((p) => p.kind !== "credential_reauth");
+  return rows.length > 0 && rows.every(retryRow);
+}
+
 export function viewerBlockedOnDecision(pending: ApprovalRequest[], securityOperator: boolean, isRunOwner: boolean): boolean {
-  return (
-    pending.length > 0 &&
-    !securityOperator &&
-    pending.some((p) => p.kind !== "credential_reauth") &&
-    !pending.some(
-      (p) =>
-        p.kind !== "credential_reauth" &&
-        (canDecideApproval(false, p.kind) ||
-          (isAdoCapabilityRequest(p) && canDecideAdoCapability(false, isRunOwner)) ||
-          (isExactCallRequest(p) && (p.decidable ?? isRunOwner))),
-    )
-  );
+  // A row marked rules_unreadable is actionable only with the server's own yes, for a security caller too, so the header
+  // agrees with the buttons the strip and the cards draw.
+  const mine = (p: ApprovalRequest) =>
+    p.kind !== "credential_reauth" &&
+    !retryRow(p) &&
+    (securityOperator ||
+      canDecideApproval(false, p.kind) ||
+      (isAdoCapabilityRequest(p) && canDecideAdoCapability(false, isRunOwner)) ||
+      (isExactCallRequest(p) && (p.decidable ?? isRunOwner)));
+  return pending.some((p) => p.kind !== "credential_reauth") && !pending.some(mine);
 }

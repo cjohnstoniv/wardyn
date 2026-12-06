@@ -34,6 +34,7 @@ export function ApprovalsTab({
   onTakeOver,
   onDecline,
   viewerBlocked = false,
+  retryOnly = false,
   refused,
   presetRefused,
   onStaleClosed,
@@ -44,12 +45,14 @@ export function ApprovalsTab({
   run: RunDetail;
   onDecide: (id: string, action: "approve" | "deny", kind: ApprovalRequest["kind"]) => void;
   onAdoDecide: (id: string, approve: boolean, opts: [DecisionOptions]) => Promise<void>;
-  onPushDecide: (id: string, approve: boolean) => Promise<void>;
+  onPushDecide: (id: string, approve: boolean, callSha256?: string) => Promise<void>;
   // #2963 — a "Needs you" request: Take over goes to the run's Overview, under its banner.
   onTakeOver?: () => void;
   onDecline?: (id: string) => Promise<void>;
   /** The pending decisions are ones this viewer cannot make (viewerBlockedOnDecision). */
   viewerBlocked?: boolean;
+  /** Every blocked decision waits on approval rules that cannot be read (viewerRetryOnly): the label says so. */
+  retryOnly?: boolean;
   /** Approvals the server refused for the run's wall preset (wall_preset_host). */
   presetRefused?: ReadonlySet<string>;
   /** Requests the server refused this viewer with capability_egress_host. */
@@ -73,7 +76,7 @@ export function ApprovalsTab({
   }
   const waiting = approvals.filter((a) => a.state === "PENDING");
   // The Runs list's wording, when the pending decisions are an admin's to make.
-  const waitingLabel = viewerBlocked ? RUNS_ROW_WORD.WAITING_FOR_ADMIN : APPROVALS_TAB.WAITING;
+  const waitingLabel = viewerBlocked ? (retryOnly ? APPROVALS_TAB.WAITING_RETRY : RUNS_ROW_WORD.WAITING_FOR_ADMIN) : APPROVALS_TAB.WAITING;
   const history = approvals.filter((a) => a.state !== "PENDING");
   return (
     <div className="flex max-w-3xl flex-col gap-5">
