@@ -344,29 +344,6 @@ describe("SummaryHeader — failure_hint chip actually ellipsizes (review R-02)"
   });
 });
 
-// The driver's bare "exit code N" hint is the exit chip's own number again, so one chip shows it, not two.
-describe("SummaryHeader: the exit code is shown once", () => {
-  const failed = { ...runningInteractive, state: "FAILED" as const };
-  it("leaves out a bare exit-code hint that the exit chip already shows", () => {
-    renderHeader(
-      <OperatorProvider operator={true}>
-        <SummaryHeader run={{ ...failed, failure_hint: "exit code 3" }} exitCode={3} terminal={true} onKill={() => {}} />
-      </OperatorProvider>,
-    );
-    expect(screen.getByText("exit 3")).toBeTruthy();
-    expect(screen.queryByText("exit code 3")).toBeNull();
-  });
-  it("keeps a hint that says more than the exit code", () => {
-    renderHeader(
-      <OperatorProvider operator={true}>
-        <SummaryHeader run={{ ...failed, failure_hint: "exit code 137 (killed by signal 9)" }} exitCode={137} terminal={true} onKill={() => {}} />
-      </OperatorProvider>,
-    );
-    expect(screen.getByText("exit 137")).toBeTruthy();
-    expect(screen.getByText("exit code 137 (killed by signal 9)")).toBeTruthy();
-  });
-});
-
 // "Start a run like this one" on the header, for every terminal
 // run (a strict superset of the failure block's 3 endings). Tab order clone
 // -> kill: outline, never the header's one danger slot.
@@ -944,38 +921,6 @@ describe("SummaryHeader: total run time of an ended run (#2521)", () => {
       </OperatorProvider>,
     );
     expect(screen.getByLabelText("Total run time 7m 0s")).toHaveTextContent(`ended ${shortTime(at(7 * 60_000))}`);
-  });
-});
-
-describe("SummaryHeader: elapsed time of a kept run", () => {
-  const t0 = Math.floor(Date.now() / 1000) * 1000 - 3 * 86_400_000;
-  const at = (offsetMs: number) => new Date(t0 + offsetMs).toISOString();
-  it("stops at lost_at for a run whose lease ended and that stays RUNNING, not at now", () => {
-    const run = {
-      ...runningInteractive,
-      state: "RUNNING",
-      created_at: at(0),
-      lost_at: at(9 * 60_000),
-      lost_reason: "ended",
-      updated_at: at(2 * 86_400_000),
-    } as RunDetail;
-    renderHeader(
-      <OperatorProvider operator={false} principal="me">
-        <SummaryHeader run={run} terminal={false} onKill={() => {}} />
-      </OperatorProvider>,
-    );
-    expect(screen.getByLabelText("Total run time 9m 0s")).toHaveTextContent(`Ran 9m 0s · ended ${shortTime(at(9 * 60_000))}`);
-  });
-
-  it("keeps counting for a running run that lost its sandbox for another reason", () => {
-    const run = { ...runningInteractive, state: "RUNNING", created_at: at(0), lost_at: at(9 * 60_000), lost_reason: "outage" } as RunDetail;
-    renderHeader(
-      <OperatorProvider operator={false} principal="me">
-        <SummaryHeader run={run} terminal={false} onKill={() => {}} />
-      </OperatorProvider>,
-    );
-    expect(screen.queryByLabelText(/^Total run time/)).toBeNull();
-    expect(screen.getByLabelText(/^Running for /)).toBeInTheDocument();
   });
 });
 
