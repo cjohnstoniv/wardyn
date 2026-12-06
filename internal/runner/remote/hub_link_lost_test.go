@@ -97,6 +97,7 @@ func (r *linkLostRig) connect(t *testing.T, c *runnerwire.Client, online chan *r
 		t.Fatalf("session resumed = %v, want %v", got, wantResumed)
 	}
 	waitOnline(t, r.ctx, r.link)
+	waitHubOnline(t, r.ctx, r.hub, r.row.ID)
 	return done
 }
 
