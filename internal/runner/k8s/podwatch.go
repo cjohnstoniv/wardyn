@@ -278,7 +278,7 @@ func drainPodWatch(ctx context.Context, wi watch.Interface, nw *nsPodWatch, rv s
 			return rv, ctx.Err()
 		case ev, ok := <-wi.ResultChan():
 			if !ok {
-				return rv, nil
+				return rv, ctx.Err() // a close that raced the stream's own end is a close, not a clean end
 			}
 			if ev.Type == watch.Error {
 				return rv, apierrors.FromObject(ev.Object)

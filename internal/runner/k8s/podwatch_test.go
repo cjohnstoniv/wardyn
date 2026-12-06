@@ -284,6 +284,20 @@ func TestPodWatchCleanEndWithAFailedResumeRingsWaits(t *testing.T) {
 	}
 }
 
+// A stream whose channel closed as the watch's context ended is a close, not a clean end: drainPodWatch answers the
+// context's error whichever of the two its select sees first, so the watch is marked not live and rings its waits.
+func TestDrainPodWatchCloseRacingACleanEndIsAClose(t *testing.T) {
+	for range 50 {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		fw := watch.NewFake()
+		fw.Stop()
+		if _, err := drainPodWatch(ctx, fw, &nsPodWatch{subs: map[*podBell]struct{}{}}, "7"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("drainPodWatch = %v, want context.Canceled", err)
+		}
+	}
+}
+
 func TestPodWatchExpiredResourceVersionRestartsFromNow(t *testing.T) {
 	d, cs := newTestDriver(t, Config{})
 	w := withPodWatch(t, d, cs)
