@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/recoveryset"
@@ -549,4 +551,166 @@ func TestRecoveryRehearseMode_AFIFOSpoolRefusesWithoutHanging(t *testing.T) {
 	var err error
 	within(t, 30*time.Second, "the rehearsal", func() { err = rg.runMode(rg.id.String(), dir, rg.targetDSN) })
 	requireExit(t, err, exitMigrateRefused, "spool.jsonl")
+}
+
+// limitedRoleDSN makes a role that can read every table but drive_object_holds, and returns dsn reached as it.
+func limitedRoleDSN(t *testing.T, dsn string) string {
+	t.Helper()
+	ctx := context.Background()
+	admin, err := db.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	role := "manifest_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	for _, stmt := range []string{
+		`CREATE ROLE ` + role + ` LOGIN PASSWORD 'limited-role-pw'`,
+		`GRANT SELECT ON ALL TABLES IN SCHEMA public TO ` + role,
+		`REVOKE ALL ON drive_object_holds FROM ` + role,
+	} {
+		if _, err := admin.Exec(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.User = url.UserPassword(role, "limited-role-pw")
+	return u.String()
+}
+
+// TestRecoveryManifest_AHoldsTableTheRoleCannotReadIsRecordedAndNamesTheGrant takes the drive entries twice over a
+// drive a run held a home of: as the owner, which reads the hold and names the home, and as a role with no SELECT on
+// drive_object_holds, which cannot, so the manifest records the fixed words for it and the rehearsal detail built from
+// them names the grant. Mutation: read the failure as no holds, and the unread words are empty.
+func TestRecoveryManifest_AHoldsTableTheRoleCannotReadIsRecordedAndNamesTheGrant(t *testing.T) {
+	dsn := migratedDatabase(t)
+	ctx := context.Background()
+	pool := connect(t, dsn)
+	d, err := store.PG{Pool: pool}.UpsertUserDrive(ctx, types.UserDrive{
+		Name: "held-drive", Backend: types.DriveBackendDockerVolume, HomeTemplate: types.HomeTemplateHash,
+		ObjectScheme: types.DriveObjectSchemeID, Reclaim: types.DriveReclaimRetain,
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const home = "d-0123456789abcdef"
+	run := uuid.New()
+	if _, err := pool.Exec(ctx, `INSERT INTO agent_runs(id, created_by, agent, repo, confinement_class, state, spiffe_id, runner_target)
+		VALUES($1, 'alice', 'claude-code', 'https://example.invalid/repo', 'CC2', 'STARTING', 'spiffe://test/run', 'docker')`, run); err != nil {
+		t.Fatal(err)
+	}
+	if err := (store.PG{Pool: pool}).HoldDriveObject(ctx, d.Backend, types.DriveObjectName(d, home), run); err != nil {
+		t.Fatal(err)
+	}
+	named := func(out []recoveryDrive) bool {
+		for _, e := range out {
+			if e.DriveID == d.ID.String() && e.Home == home && e.State == treeNotInSet {
+				return true
+			}
+		}
+		return false
+	}
+	take := func(p *pgxpool.Pool) ([]recoveryDrive, string) {
+		root, err := os.OpenRoot(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		_, out, unread, err := stageFiles(ctx, p, root, "pg")
+		if err != nil {
+			t.Fatalf("stageFiles: %v", err)
+		}
+		return out, unread
+	}
+	if out, unread := take(pool); unread != "" || !named(out) {
+		t.Fatalf("as the owner: unread %q, held home named %v; want none unread and the home named", unread, named(out))
+	}
+	limited := connect(t, limitedRoleDSN(t, dsn))
+	if _, err := heldDriveObjects(ctx, limited); err == nil {
+		t.Fatal("heldDriveObjects as a role without SELECT succeeded")
+	}
+	out, unread := take(limited)
+	if unread != holdsUnread || named(out) {
+		t.Fatalf("as the limited role: unread %q, held home named %v; want %q and the home not named", unread, named(out), holdsUnread)
+	}
+	if detail := driveHomesNotNamedDetail(rehearseSet{DriveHomesUnread: unread}); !strings.Contains(detail, "grant the manifest's role SELECT on drive_object_holds") {
+		t.Errorf("detail = %q; want the grant named", detail)
+	}
+}
+
+// TestRecoveryManifest_ATeamDriveAllocatedToAGroupIsNamedOnlyWhileTeamDrivesAreOn: teamDrivesOn reads the site
+// config switch, and a team drive's team folder is a home the manifest names, not in the set, only when it is on.
+func TestRecoveryManifest_ATeamDriveAllocatedToAGroupIsNamedOnlyWhileTeamDrivesAreOn(t *testing.T) {
+	ctx := context.Background()
+	pool := connect(t, migratedDatabase(t))
+	pg := store.PG{Pool: pool}
+	d, err := pg.UpsertUserDrive(ctx, types.UserDrive{
+		Name: "team-folder", Backend: types.DriveBackendDockerVolume, HomeTemplate: types.HomeTemplateHash,
+		ObjectScheme: types.DriveObjectSchemeID, Reclaim: types.DriveReclaimRetain, Team: true,
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pg.AddUserDriveGrant(ctx, types.UserDriveGrant{DriveID: d.ID, SubjectType: types.CapabilitySubjectGroup, Subject: "eng", Enabled: true}, false); err != nil {
+		t.Fatal(err)
+	}
+	staged := func() []recoveryDrive {
+		root, err := os.OpenRoot(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		_, out, unread, err := stageFiles(ctx, pool, root, "pg")
+		if err != nil || unread != "" {
+			t.Fatalf("stageFiles = %v, unread %q", err, unread)
+		}
+		return out
+	}
+	named := func(out []recoveryDrive) bool {
+		for _, e := range out {
+			if e.DriveID == d.ID.String() && e.Home == types.DriveTeamHome(d) && e.State == treeNotInSet {
+				return true
+			}
+		}
+		return false
+	}
+	if on, err := teamDrivesOn(ctx, pool); err != nil || on {
+		t.Fatalf("teamDrivesOn with no site config = %v, %v; want off", on, err)
+	}
+	if named(staged()) {
+		t.Error("the team folder is named while team drives are off")
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO site_config (config) VALUES ('{"workspace_providers": {"storage": {"user_drive": {"team_drives": true}}}}'::jsonb)
+		ON CONFLICT (singleton) DO UPDATE SET config = EXCLUDED.config`); err != nil {
+		t.Fatal(err)
+	}
+	if on, err := teamDrivesOn(ctx, pool); err != nil || !on {
+		t.Fatalf("teamDrivesOn with the switch set = %v, %v; want on", on, err)
+	}
+	if !named(staged()) {
+		t.Error("the team folder is not named, not in the set, while team drives are on")
+	}
+}
+
+// TestRecoveryFiles_VMSnapshotsTheManifestCountsLeaveTheRehearsalIncomplete: the manifest records the count of ready
+// VM snapshot rows (none here, as zero and not as unknown); a manifest that counts ready snapshots ends the rehearsal
+// incomplete, exit five, naming the count.
+func TestRecoveryFiles_VMSnapshotsTheManifestCountsLeaveTheRehearsalIncomplete(t *testing.T) {
+	rg := newRehearseRig(t)
+	dir := rg.stagedSet()
+	m, err := readRecoveryManifest(dir, "verify the set")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.VMSnapshotsReady == nil || *m.VMSnapshotsReady != 0 {
+		t.Fatalf("manifest vm_snapshots_ready = %v; want a recorded zero", m.VMSnapshotsReady)
+	}
+	rg.editManifest(dir, func(m *recoveryManifest) { two := 2; m.VMSnapshotsReady = &two })
+	r := rg.runSet(dir)
+	requireExit(t, r.err, exitRehearseIncomplete)
+	if c, _ := r.check("vm_snapshots"); c.Result != resultIncomplete || c.Counts["ready"] != 2 || !strings.Contains(c.Detail, "2 ready VM snapshot rows") {
+		t.Errorf("vm_snapshots with two ready = %+v; want incomplete counting 2", c)
+	}
 }

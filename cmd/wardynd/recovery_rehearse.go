@@ -69,6 +69,8 @@ type rehearseSet struct {
 	DriveHomesNamed bool
 	// DriveHomesUnread is the manifest's: why drive_object_holds or the team drives switch could not be read.
 	DriveHomesUnread string
+	// VMSnapshotsReady is the manifest's count of ready VM snapshot rows, nil when it recorded none.
+	VMSnapshotsReady *int
 }
 
 type rehearseCheck struct {

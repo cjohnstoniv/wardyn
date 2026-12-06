@@ -310,3 +310,65 @@ func TestDrivesCheck_AManifestThatDoesNotSayItNamesEveryHomeIsIncomplete(t *test
 		t.Fatalf("drives = %+v; want incomplete giving why the holds could not be read", c)
 	}
 }
+
+// TestExpectedHomes_AHeldObjectBelongsToTheDriveWithTheLongestPrefix: two drives made before object names carried the
+// drive id, "data" and "data-archive", share the prefix "wardyn-drive-data-". The object held for "data-archive" is
+// its home alone: "data" is not given a home "archive-<home>" that does not exist, and its own held object stays its
+// own. Mutation: let every matching drive claim the object, and "data" gets the archive's home.
+func TestExpectedHomes_AHeldObjectBelongsToTheDriveWithTheLongestPrefix(t *testing.T) {
+	data := types.UserDrive{ID: uuid.New(), Name: "data", Backend: types.DriveBackendDockerVolume}
+	archive := types.UserDrive{ID: uuid.New(), Name: "data-archive", Backend: types.DriveBackendDockerVolume}
+	const archiveHome, dataHome = "d-0123456789abcdef", "d-fedcba9876543210"
+	held := [][2]string{
+		{string(archive.Backend), types.DriveObjectName(archive, archiveHome)},
+		{string(data.Backend), types.DriveObjectName(data, dataHome)},
+	}
+	got := expectedHomes([]types.UserDriveListItem{{UserDrive: data}, {UserDrive: archive}}, nil, held, false)
+	if homes := got[archive.ID.String()]; len(homes) != 1 || !homes[archiveHome] {
+		t.Errorf("data-archive homes = %v; want only %q", homes, archiveHome)
+	}
+	if homes := got[data.ID.String()]; len(homes) != 1 || !homes[dataHome] {
+		t.Errorf("data homes = %v; want only %q", homes, dataHome)
+	}
+}
+
+// TestDriveHomesNotNamedDetail_AnUnreadableHoldsTableNamesTheGrant: a manifest taken by a role that cannot read
+// drive_object_holds says so in its rehearsal detail and names the grant that fixes it; an unreadable team drives
+// switch does not.
+func TestDriveHomesNotNamedDetail_AnUnreadableHoldsTableNamesTheGrant(t *testing.T) {
+	const hint = "grant the manifest's role SELECT on drive_object_holds"
+	if d := driveHomesNotNamedDetail(rehearseSet{DriveHomesUnread: holdsUnread}); !strings.Contains(d, hint) || !strings.Contains(d, holdsUnread) {
+		t.Errorf("detail for unreadable holds = %q; want it to give the cause and %q", d, hint)
+	}
+	if d := driveHomesNotNamedDetail(rehearseSet{DriveHomesUnread: teamSwitchUnread}); strings.Contains(d, "drive_object_holds") || !strings.Contains(d, teamSwitchUnread) {
+		t.Errorf("detail for an unreadable team drives switch = %q; want no holds grant", d)
+	}
+}
+
+// TestVMSnapshotsCheck: ready VM snapshot rows leave the restore incomplete, as does a manifest that does not count
+// them; none ready passes. The count survives the manifest's JSON, a zero included.
+func TestVMSnapshotsCheck(t *testing.T) {
+	three, none := 3, 0
+	if c := vmSnapshotsCheck(rehearseSet{VMSnapshotsReady: &three}); c.Result != resultIncomplete || c.Counts["ready"] != 3 || !strings.Contains(c.Detail, "3 ready VM snapshot rows") {
+		t.Errorf("three ready = %+v; want incomplete counting 3", c)
+	}
+	if c := vmSnapshotsCheck(rehearseSet{VMSnapshotsReady: &none}); c.Result != resultPass {
+		t.Errorf("none ready = %+v; want pass", c)
+	}
+	if c := vmSnapshotsCheck(rehearseSet{}); c.Result != resultIncomplete || !strings.Contains(c.Detail, "does not count") {
+		t.Errorf("uncounted = %+v; want incomplete saying the manifest does not count them", c)
+	}
+	for _, n := range []*int{&none, &three} {
+		body, err := json.Marshal(recoveryManifest{VMSnapshotsReady: n})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var back recoveryManifest
+		if err := json.Unmarshal(body, &back); err != nil {
+			t.Fatal(err)
+		}
+		if back.VMSnapshotsReady == nil || *back.VMSnapshotsReady != *n {
+			t.Errorf("manifest round trip of %d = %v", *n, back.VMSnapshotsReady)
+		}
+	}
+}
