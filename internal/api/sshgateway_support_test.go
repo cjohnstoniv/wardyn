@@ -540,6 +540,13 @@ func TestSSHProbe_OwnerConnectionEndsWhenTheBudgetRunsOut(t *testing.T) {
 				if !closedWithin(owner, 5*time.Second) {
 					t.Fatal("the owner's connection stayed open past its spent budget")
 				}
+				// A close by silence or an unanswered keepalive is not the budget's: the budget's writes the window's one
+				// ended row for this run and principal, and a silent close inside the window would write closed.
+				rows, data := wantUnconfirmedRows(t, h.audit, 1)
+				if data[0]["result"] != "ended" || data[0]["surface"] != sessionSurfaceSSH ||
+					rows[0].RunID == nil || *rows[0].RunID != run.ID || rows[0].Actor != principal {
+					t.Fatalf("session.unconfirmed row %v (run %v, actor %q), want ended on ssh for run %s and %q", data[0], rows[0].RunID, rows[0].Actor, run.ID, principal)
+				}
 				return
 			}
 			waitFor(t, "failed key reads to ride the budget", func() bool { return int(st.failedReads.Load()) >= rodeReads })
