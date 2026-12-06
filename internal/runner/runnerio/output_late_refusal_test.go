@@ -24,6 +24,13 @@ import (
 // reading it: the org's sink took the OPEN and may reset the stream afterwards.
 func acceptingOrg(t *testing.T, server *Server) (*runnerwire.Peer, <-chan *runnerwire.Stream) {
 	t.Helper()
+	org, opened, _ := linkedOrg(t, server)
+	return org, opened
+}
+
+// linkedOrg is acceptingOrg that also returns the link, whose writes a test may stall.
+func linkedOrg(t *testing.T, server *Server) (*runnerwire.Peer, <-chan *runnerwire.Stream, *runnerwire.LoopConn) {
+	t.Helper()
 	opened := make(chan *runnerwire.Stream, 4)
 	o, r := runnerwire.Loopback()
 	org := runnerwire.NewPeer(o, runnerwire.PeerConfig{Org: true, OnOpen: func(st *runnerwire.Stream, _ runnerwire.Open) error {
@@ -38,7 +45,7 @@ func acceptingOrg(t *testing.T, server *Server) (*runnerwire.Peer, <-chan *runne
 	go rp.Run(t.Context())
 	server.Online(rp)
 	t.Cleanup(func() { rp.Close(); org.Close(); server.Offline(rp) })
-	return org, opened
+	return org, opened, r
 }
 
 // parkedProducer binds run id's output, connects an accepting org and starts a write of size bytes, more than the

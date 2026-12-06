@@ -164,9 +164,21 @@ func outputStalledRecoveryLosesItsPin(t *testing.T) {
 	b.endCopy(pin)
 }
 
-// A recovery whose OPEN is still pending when its budget runs out lets go of its reservation then, on the runner's
-// clock, though the org's call has no deadline: a lossy producer parked behind it goes on, and the OPEN's acceptance
-// after the budget starts no copy and gives the count back once.
+// recoveryCall has the org ask the runner for a recovery copy of run id's output in the background and returns the
+// call's end.
+func recoveryCall(t *testing.T, org *runnerwire.Peer, id uuid.UUID) <-chan error {
+	result := make(chan error, 1)
+	go func() {
+		var res runnerwire.RecoverResult
+		args := runnerwire.RecoverOutputArgs{Ref: placement.RunnerRefPrefix("laptop") + "local-" + id.String()}
+		result <- org.Call(t.Context(), runnerwire.MethodRecoverOutput, args, &res)
+	}()
+	return result
+}
+
+// A recovery still short of its OPEN when its budget runs out lets go of its reservation then, on the runner's clock,
+// though the org's call has no deadline: a lossy producer parked behind it goes on, and the OPEN sent after the
+// budget starts no copy and gives the count back once.
 func TestOutputRecoveryOpenPastItsBudgetLetsGo(t *testing.T) {
 	server := outputServer(t)
 	server.recoveryOpenWait = 200 * time.Millisecond
@@ -175,19 +187,14 @@ func TestOutputRecoveryOpenPastItsBudgetLetsGo(t *testing.T) {
 	late := make(chan struct{})
 	server.recoveryOpening = func(ctx context.Context) error {
 		markLossy(server, id) // only the reservation keeps the start now
-		<-ctx.Done()          // the OPEN is still pending when its budget runs out
+		<-ctx.Done()          // the OPEN is not sent before its budget runs out
 		close(late)
-		return nil // and is accepted after it
+		return nil
 	}
-	result := make(chan error, 1)
-	go func() {
-		var res runnerwire.RecoverResult
-		args := runnerwire.RecoverOutputArgs{Ref: placement.RunnerRefPrefix("laptop") + "local-" + id.String()}
-		result <- org.Call(t.Context(), runnerwire.MethodRecoverOutput, args, &res)
-	}()
+	result := recoveryCall(t, org, id)
 	awaitClosed(t, late, "the recovery's OPEN was never cut off by its budget")
 	if err := waitFor(t, "the recovery", result); err == nil {
-		t.Fatal("an OPEN accepted after its budget started a copy")
+		t.Fatal("an OPEN sent after its budget started a copy")
 	}
 	awaitWrite(t, written, "the producer stayed parked behind a recovery past its budget")
 	if n := bufferCopying(server, id); n != 1 {
@@ -298,6 +305,123 @@ func outputOtherWakeKeepsAPinsLapse(t *testing.T) {
 		t.Fatal("a wait for a pin marked an acknowledged output lossy")
 	}
 	b.endCopy(pin)
+}
+
+// linkedOutput binds run id's output with a part in it and connects an org that takes its stream, returning the org
+// and the link.
+func linkedOutput(t *testing.T, server *Server, id uuid.UUID) (*runnerwire.Peer, *runnerwire.LoopConn) {
+	t.Helper()
+	w, err := server.Output(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.BindOutput(id, "local-"+id.String()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(pattern(outputChunk)); err != nil {
+		t.Fatal(err)
+	}
+	org, opened, link := linkedOrg(t, server)
+	select {
+	case <-opened:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the runner never opened its output")
+	}
+	return org, link
+}
+
+// released checks that run id's output is back to the run's own copy, with no pin left.
+func released(t *testing.T, server *Server, id uuid.UUID) {
+	t.Helper()
+	waitCopying(t, server, id, 1)
+	if n := bufferPins(server, id); n != 0 {
+		t.Fatalf("%d pins left, want none", n)
+	}
+}
+
+// A recovery whose OPEN cannot get onto the link, the link's writer stalled, lets go of its reservation at its budget
+// all the same: the OPEN waits for the writer, which no budget bounds, and the recovery does not wait with it.
+func TestOutputRecoveryOpenOnAStalledLinkLetsGoAtItsBudget(t *testing.T) {
+	server := outputServer(t)
+	server.recoveryOpenWait = 200 * time.Millisecond
+	id := uuid.New()
+	org, link := linkedOutput(t, server, id)
+	opening := make(chan struct{})
+	server.recoveryOpening = func(context.Context) error {
+		link.SetDelay(time.Hour) // until the test ends: each frame written from here on holds the writer
+		close(opening)
+		return nil
+	}
+	recoveryCall(t, org, id)
+	awaitClosed(t, opening, "the recovery never reached its OPEN")
+	released(t, server, id) // within 20 s, while the OPEN still waits on the link
+}
+
+// openedLate starts a recovery of run id's output whose OPEN is accepted only as its budget runs out, stalling the
+// link's writer first when stall is set. It returns the runner's stream, the org's, which the org took before the
+// budget ran out, and the call's end.
+func openedLate(t *testing.T, server *Server, id uuid.UUID, stall bool) (*runnerwire.Stream, *runnerwire.Stream, <-chan error) {
+	t.Helper()
+	server.recoveryOpenWait = 200 * time.Millisecond
+	org, link := linkedOutput(t, server, id)
+	type streams struct {
+		runner, org *runnerwire.Stream
+		err         error
+	}
+	opened := make(chan streams, 1)
+	server.recoveryOpened = func(ctx context.Context, st *runnerwire.Stream) {
+		taken, err := org.TakeStream(st.ID())
+		if stall {
+			link.SetDelay(time.Hour) // until the test ends: the RESET waits for the writer
+		}
+		opened <- streams{st, taken, err}
+		<-ctx.Done()
+	}
+	result := recoveryCall(t, org, id)
+	select {
+	case got := <-opened:
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		return got.runner, got.org, result
+	case <-time.After(20 * time.Second):
+		t.Fatal("the recovery's OPEN was never accepted")
+		return nil, nil, nil
+	}
+}
+
+func resetCancelled(t *testing.T, st *runnerwire.Stream, whose string) {
+	t.Helper()
+	awaitClosed(t, st.Done(), "the "+whose+" stream was never reset")
+	if reset := (*runnerwire.ResetError)(nil); !errors.As(st.Err(), &reset) || reset.Code != runnerwire.ResetCancelled {
+		t.Fatalf("the %s stream ended with %v, want cancelled", whose, st.Err())
+	}
+}
+
+// An OPEN accepted after the recovery's budget starts no copy: the runner resets the stream as cancelled, which is
+// what the org sees, and gives the copy's count and pin back.
+func TestOutputRecoveryOpenedPastItsBudgetIsCancelled(t *testing.T) {
+	server := outputServer(t)
+	id := uuid.New()
+	_, orgStream, result := openedLate(t, server, id, false)
+	if err := waitFor(t, "the recovery", result); err == nil {
+		t.Fatal("an OPEN accepted after its budget started a copy")
+	}
+	resetCancelled(t, orgStream, "org's")
+	released(t, server, id)
+}
+
+// The same late OPEN on a link whose writer has stalled lets go at the budget: the runner aborts the stream, its RESET
+// left to wait for the writer, and does not wait for that RESET to go out.
+func TestOutputRecoveryOpenedPastItsBudgetOnAStalledLinkLetsGo(t *testing.T) {
+	server := outputServer(t)
+	id := uuid.New()
+	runnerStream, orgStream, _ := openedLate(t, server, id, true)
+	resetCancelled(t, runnerStream, "runner's")
+	released(t, server, id) // within 20 s, while the RESET still waits on the link
+	if err := orgStream.Err(); err != nil {
+		t.Fatalf("the org's stream ended with %v on a stalled link", err)
+	}
 }
 
 // An ACK of every byte lets the producer drop only what a recovery copy has read: the copy delivers every byte in

@@ -58,6 +58,9 @@ type Server struct {
 	// recoveryOpening, when set, runs in a recovery after its copy is counted and before its OPEN, on the OPEN's
 	// budget, and its error ends the recovery as a failed OPEN does: a test seam.
 	recoveryOpening func(ctx context.Context) error
+	// recoveryOpened, when set, runs in a recovery once its OPEN is accepted, on the OPEN's budget and before the
+	// recovery looks at that budget: a test seam.
+	recoveryOpened func(ctx context.Context, st *runnerwire.Stream)
 	// recoveryOpenWait, when set, is a recovery's OPEN budget in place of recoveryOpenTimeout: a test seam.
 	recoveryOpenWait time.Duration
 }

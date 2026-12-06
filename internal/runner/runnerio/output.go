@@ -17,9 +17,9 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 )
 
-// recoveryOpenTimeout bounds a recovery's OPEN, and with it the reservation that keeps its start: the org's stall
-// recovery gives up its recover_output call after 30 s, an OPEN is one round trip on a live link, and a full buffer
-// parked behind the reservation still lets go well inside outputAckWait.
+// recoveryOpenTimeout bounds a recovery's OPEN, and with it the reservation that keeps its start, however long the
+// link's writer takes: the org's stall recovery gives up its recover_output call after 30 s, and an OPEN is one round
+// trip on a live link.
 const recoveryOpenTimeout = 30 * time.Second
 
 func (s *Server) sendOutput(peer *runnerwire.Peer, id uuid.UUID, b *outputBuffer) {
@@ -187,25 +187,49 @@ func (s *Server) recoverOutput(ctx context.Context, peer *runnerwire.Peer, id ui
 	if lost {
 		return runnerwire.RecoverResult{Unrecoverable: true}, nil
 	}
-	// The OPEN runs on the runner's own budget, so the reservation ends on it, not when the org gives up the call;
-	// an OPEN answered after the budget copies nothing.
+	// The OPEN runs on the runner's own budget, so the reservation ends on it, not when the org gives up the call.
+	// It runs aside: its frames wait for the link's writer, which no budget bounds, and the reservation ends at the
+	// budget all the same. A stream opened after the budget copies nothing and is aborted, which never waits on the
+	// writer.
 	open, cancel := context.WithTimeout(ctx, cmp.Or(s.recoveryOpenWait, recoveryOpenTimeout))
 	defer cancel()
-	var st *runnerwire.Stream
-	if s.recoveryOpening != nil {
-		err = s.recoveryOpening(open)
+	type opened struct {
+		st  *runnerwire.Stream
+		err error
 	}
-	if err == nil {
-		st, err = peer.Open(open, runnerwire.Open{Kind: runnerwire.KindOutput, Target: args.Ref, Call: id})
+	done := make(chan opened, 1)
+	go func() {
+		var o opened
+		if s.recoveryOpening != nil {
+			o.err = s.recoveryOpening(open)
+		}
+		if o.err == nil {
+			o.st, o.err = peer.Open(open, runnerwire.Open{Kind: runnerwire.KindOutput, Target: args.Ref, Call: id})
+		}
+		if o.err == nil && s.recoveryOpened != nil {
+			s.recoveryOpened(open, o.st)
+		}
+		done <- o
+	}()
+	var o opened
+	select {
+	case o = <-done:
+		if o.err == nil && open.Err() != nil {
+			o.st.Abort(runnerwire.ResetCancelled)
+			o.err = open.Err()
+		}
+	case <-open.Done():
+		o.err = open.Err()
+		go func() {
+			if late := <-done; late.err == nil {
+				late.st.Abort(runnerwire.ResetCancelled)
+			}
+		}()
 	}
-	if err == nil && open.Err() != nil {
-		_ = st.Reset(runnerwire.ResetCancelled)
-		err = open.Err()
-	}
-	if err != nil {
+	if o.err != nil {
 		found.endCopy(pin)
-		return nil, err
+		return nil, o.err
 	}
-	go s.copyOutput(s.life(peer), st, found, start, pin)
-	return runnerwire.RecoverResult{Stream: st.ID(), Gap: start}, nil
+	go s.copyOutput(s.life(peer), o.st, found, start, pin)
+	return runnerwire.RecoverResult{Stream: o.st.ID(), Gap: start}, nil
 }
