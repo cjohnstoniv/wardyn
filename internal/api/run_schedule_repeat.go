@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -36,8 +37,11 @@ const (
 	scheduleFireLead  = 2 * time.Minute     // an occurrence is booked this long before it is due
 	scheduleOwnerIdle = 30 * 24 * time.Hour // no SSO sign-in for this long pauses the owner's schedules
 	runScheduleLimit  = 20                  // schedules per owner
-	// scheduleSweepBatch is the most schedules one tick books, one create at a time.
-	scheduleSweepBatch = 50
+	// scheduleSweepBatch is the most schedules one due read takes, and scheduleSweepBatches the most reads one tick
+	// makes: a tick walks up to scheduleSweepBatch*scheduleSweepBatches due schedules in (next_at, id) order, one create
+	// at a time, so a common booking minute is booked whole, and a failing early page does not hide the ones behind it.
+	scheduleSweepBatch   = 50
+	scheduleSweepBatches = 10
 	// scheduleReplayWindow is how long a missed occurrence's booking is replayed under its key: the create
 	// keeps an Idempotency-Key's answer this long (handleCreateRunRoute).
 	scheduleReplayWindow = 24 * time.Hour
@@ -93,7 +97,7 @@ type runScheduleStore interface {
 	PauseRunSchedule(ctx context.Context, id uuid.UUID, reason string, at time.Time) (bool, error)
 	ResumeRunSchedule(ctx context.Context, id uuid.UUID, authority json.RawMessage, authorityAt, next time.Time) (bool, error)
 	DeleteRunSchedule(ctx context.Context, id uuid.UUID) (bool, error)
-	DueRunSchedules(ctx context.Context, before time.Time, limit int) ([]store.RunSchedule, error)
+	DueRunSchedules(ctx context.Context, before, afterAt time.Time, afterID uuid.UUID, limit int) ([]store.RunSchedule, error)
 	AdvanceRunSchedule(ctx context.Context, id uuid.UUID, wasNext, next time.Time, runID *uuid.UUID, outcome string) (bool, error)
 	ScheduleOwnerSignedInAt(ctx context.Context, principal string) (time.Time, bool, error)
 	GetPrincipalGroups(ctx context.Context, principal, portal string) (store.PrincipalGroups, error)
@@ -103,6 +107,28 @@ type runScheduleStore interface {
 	ClearRunCreateResponseOfRun(ctx context.Context, runID uuid.UUID) error
 	PendingRunScheduleCancels(ctx context.Context, prefix string, limit int) ([]store.RunSchedule, error)
 	SettleRunScheduleCancel(ctx context.Context, id, runID uuid.UUID, was, outcome string) (bool, error)
+}
+
+// scheduleCursor is where the sweep's next tick starts reading the due list: the last schedule, in (next_at, id) order,
+// that the tick before took when it stopped at its bound. The zero value is the front of the list. It lives as long as
+// the process and is not stored, so a restart reads from the front; the sweep's compare-and-set advances and
+// idempotency keys make a repeated read harmless.
+type scheduleCursor struct {
+	mu sync.Mutex
+	at time.Time
+	id uuid.UUID
+}
+
+func (c *scheduleCursor) position() (time.Time, uuid.UUID) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.at, c.id
+}
+
+func (c *scheduleCursor) hold(at time.Time, id uuid.UUID) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.at, c.id = at, id
 }
 
 // runScheduleEraser deletes a person's schedules (eraseRunSchedulesOf).
@@ -651,19 +677,33 @@ const (
 
 func (sw *scheduleSweep) run(ctx context.Context) error {
 	sw.retryCancels(ctx)
-	due, err := sw.st.DueRunSchedules(ctx, sw.now.Add(scheduleFireLead), scheduleSweepBatch)
-	if err != nil {
-		return err
-	}
-	var missed, booked int
-	for _, sc := range due {
-		switch sw.one(ctx, sc) {
-		case scheduleTickBooked:
-			booked++
-		case scheduleTickMissed:
-			missed++
+	// The tick walks the due list by keyset, from where the last tick that hit its bound stopped, so schedules that
+	// stay due (a fault, a key in flight) are not taken first again and again. A page short of full is the end of the
+	// list: the next tick starts from the front. The position is held in memory only; a restart starts from the front.
+	at, id := sw.s.scheduleCursor.position()
+	var missed, booked, seen int
+	for batch := 0; batch < scheduleSweepBatches && ctx.Err() == nil; batch++ {
+		due, err := sw.st.DueRunSchedules(ctx, sw.now.Add(scheduleFireLead), at, id, scheduleSweepBatch)
+		if err != nil {
+			sw.s.scheduleCursor.hold(at, id)
+			return err
 		}
+		seen += len(due)
+		for _, sc := range due {
+			switch sw.one(ctx, sc) {
+			case scheduleTickBooked:
+				booked++
+			case scheduleTickMissed:
+				missed++
+			}
+		}
+		if len(due) < scheduleSweepBatch {
+			at, id = time.Time{}, uuid.Nil
+			break
+		}
+		at, id = due[len(due)-1].NextAt, due[len(due)-1].ID
 	}
+	sw.s.scheduleCursor.hold(at, id)
 	if missed > 0 {
 		slog.WarnContext(ctx, "wardynd: scheduled starts missed", slog.Int("missed", missed), slog.Int("booked", booked))
 	}
@@ -677,7 +717,7 @@ func (sw *scheduleSweep) run(ctx context.Context) error {
 		}
 	}
 	slog.ErrorContext(ctx, "wardynd: scheduled starts could not advance", slog.Int("faulted", len(sw.faults)), slog.Int("overdue", overdue), slog.Int("booked", booked))
-	return fmt.Errorf("run schedule sweep: %d of %d due schedules met a store or booking fault (%d already overdue), %d booked", len(sw.faults), len(due), overdue, booked)
+	return fmt.Errorf("run schedule sweep: %d of %d due schedules met a store or booking fault (%d already overdue), %d booked", len(sw.faults), seen, overdue, booked)
 }
 
 // one is a due schedule's turn: the owner's standing, then their groups and email from the latest sign-in, a

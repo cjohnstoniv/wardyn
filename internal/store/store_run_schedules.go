@@ -170,12 +170,15 @@ func (s PG) DeleteRunSchedulesOf(ctx context.Context, owner string) (int, error)
 	return int(tag.RowsAffected()), nil
 }
 
-// DueRunSchedules is the active schedules whose next start is at or before before, soonest first, at most
-// limit.
-func (s PG) DueRunSchedules(ctx context.Context, before time.Time, limit int) ([]RunSchedule, error) {
+// DueRunSchedules is the active schedules whose next start is at or before before, soonest first (next_at, then
+// id), at most limit. It is a keyset read: only schedules after (afterAt, afterID) in that order, so a caller walks
+// the whole due list a page at a time by passing the last row of the page before. The zero time and the nil id
+// start from the first.
+func (s PG) DueRunSchedules(ctx context.Context, before, afterAt time.Time, afterID uuid.UUID, limit int) ([]RunSchedule, error) {
 	return collect(ctx, s.Pool, "list", "due run schedules",
-		`SELECT `+runScheduleCols+` FROM run_schedules WHERE paused_at IS NULL AND next_at <= $1 ORDER BY next_at, id LIMIT $2`,
-		[]any{before, limit}, scanRunSchedule)
+		`SELECT `+runScheduleCols+` FROM run_schedules WHERE paused_at IS NULL AND next_at <= $1 AND (next_at, id) > ($2, $3)
+		ORDER BY next_at, id LIMIT $4`,
+		[]any{before, afterAt, afterID, limit}, scanRunSchedule)
 }
 
 // AdvanceRunSchedule moves a schedule from the occurrence wasNext to next and records that occurrence's

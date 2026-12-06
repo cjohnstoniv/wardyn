@@ -4,9 +4,11 @@
 package store_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -140,7 +142,7 @@ func TestRunSchedules_DueSkipsPaused_PG(t *testing.T) {
 	if ok, err := pg.PauseRunSchedule(ctx, paused.ID, "by_owner", now); err != nil || !ok {
 		t.Fatalf("pause = %v %v", ok, err)
 	}
-	got, err := pg.DueRunSchedules(ctx, now, 50)
+	got, err := pg.DueRunSchedules(ctx, now, time.Time{}, uuid.Nil, 50)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,8 +156,54 @@ func TestRunSchedules_DueSkipsPaused_PG(t *testing.T) {
 	if ok, err := pg.AdvanceRunSchedule(ctx, due.ID, due.NextAt, next, nil, "missed"); err != nil || ok {
 		t.Fatalf("a second advance of the same occurrence = %v %v; want false", ok, err)
 	}
-	if got, err := pg.DueRunSchedules(ctx, now, 50); err != nil || len(got) != 0 {
+	if got, err := pg.DueRunSchedules(ctx, now, time.Time{}, uuid.Nil, 50); err != nil || len(got) != 0 {
 		t.Fatalf("due after the advance = %d, %v; want none", len(got), err)
+	}
+}
+
+// DueRunSchedules pages by keyset: each page continues after the last row of the one before in (next_at, id) order,
+// so schedules that share one start time (a common booking minute) are walked whole, none repeated and none skipped.
+func TestRunSchedules_DueKeysetPagesAlignedStarts_PG(t *testing.T) {
+	pg := store.NewPG(runsPGPoolIsolated(t))
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	want := map[uuid.UUID]bool{}
+	for i := range 7 {
+		// Six rows at one start time, then one later: the page boundary falls inside the tied rows.
+		next := now.Add(-time.Minute)
+		if i == 6 {
+			next = now.Add(-30 * time.Second)
+		}
+		sc := runScheduleRow("sub-"+strconv.Itoa(i), next)
+		if err := pg.CreateRunSchedule(ctx, sc, 20); err != nil {
+			t.Fatal(err)
+		}
+		want[sc.ID] = true
+	}
+	var seen []store.RunSchedule
+	afterAt, afterID := time.Time{}, uuid.Nil
+	for pages := 0; pages < 10; pages++ {
+		page, err := pg.DueRunSchedules(ctx, now, afterAt, afterID, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen = append(seen, page...)
+		if len(page) < 4 {
+			break
+		}
+		afterAt, afterID = page[len(page)-1].NextAt, page[len(page)-1].ID
+	}
+	if len(seen) != 7 {
+		t.Fatalf("pages of 4 read %d schedules; want all 7", len(seen))
+	}
+	for i, sc := range seen {
+		if !want[sc.ID] {
+			t.Errorf("row %d (%s) repeated or unknown", i, sc.ID)
+		}
+		delete(want, sc.ID)
+		if i > 0 && (seen[i-1].NextAt.After(sc.NextAt) || (seen[i-1].NextAt.Equal(sc.NextAt) && bytes.Compare(seen[i-1].ID[:], sc.ID[:]) >= 0)) {
+			t.Errorf("row %d is out of (next_at, id) order", i)
+		}
 	}
 }
 
