@@ -185,6 +185,16 @@ func TestNextPageParsesLinkHeaders(t *testing.T) {
 		{"a recognized next with a broken parameter", `</n?z=7>; rel="next"; title="oops`, "", true},
 		{"junk after a link", `</n?z=8>; rel="next" junk`, "", true},
 		{"not a link at all", `garbage`, "", true},
+		{"a doubled equals is not a value", `</n?z=10>; rel==next`, "", true},
+		{"no value after the equals", `</n?z=11>; rel=; title="x"`, "", true},
+		{"no value after the equals at the end", `</n?z=12>; rel=`, "", true},
+		{"an empty parameter name", `</n?z=13>; =next`, "", true},
+		{"a space in an unquoted value", `</n?z=14>; title=a b; rel="next"`, "", true},
+		{"a second equals in a value", `</n?z=15>; rel=next=x`, "", true},
+		{"a valueless extension is fine", `</n?z=16>; ext; rel="next"`, "https://reg.example:443/n?z=16", true},
+		{"a token value is fine", `</n?z=17>; title*=UTF-8''%e2%82%ac; rel=next`, "https://reg.example:443/n?z=17", true},
+		{"an empty quoted value is fine", `</n?z=18>; title=""; rel="next"`, "https://reg.example:443/n?z=18", true},
+		{"spaces around the equals are fine", `</n?z=19>; rel = "next"`, "https://reg.example:443/n?z=19", true},
 		{"unclosed target", `</n?z=9; rel="next"`, "", true},
 		{"default port matches", `<https://reg.example/n>; rel="next"`, "https://reg.example/n", true},
 		{"other host", `<https://evil.example/n>; rel="next"`, "", true},
@@ -293,14 +303,23 @@ func TestReferrersMalformedLaterPageKeepsEarlierDescriptors(t *testing.T) {
 // A Link header that cannot be read may hide a next page: the listing is incomplete, with what was read kept.
 func TestReferrersUnreadableLinkIsIncomplete(t *testing.T) {
 	subject := sum(imageBody)
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Add("Link", `</v2/team/app/referrers/`+subject+`?n=1>; rel="next"; title="oops`)
-		serveManifest(w, pageIndex(0, 2, bundleType), ociIndexType, "")
-	}))
-	defer srv.Close()
-	c := newTestClient(t, nil, testGuard(), nil, srv)
-	got, err := c.Referrers(context.Background(), mustRef(t, host(srv)+"/team/app"), subject, bundleType)
-	if !errors.Is(err, ErrIncomplete) || len(got) != 2 {
-		t.Fatalf("got %d, %v; want the page's 2 and ErrIncomplete", len(got), err)
+	for name, rel := range map[string]string{
+		"an unterminated quote":     `rel="next"; title="oops`,
+		"a doubled equals":          `rel==next`,
+		"no value after the equals": `rel=`,
+		"an empty parameter name":   `=next; rel="next"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Add("Link", `</v2/team/app/referrers/`+subject+`?n=1>; `+rel)
+				serveManifest(w, pageIndex(0, 2, bundleType), ociIndexType, "")
+			}))
+			defer srv.Close()
+			c := newTestClient(t, nil, testGuard(), nil, srv)
+			got, err := c.Referrers(context.Background(), mustRef(t, host(srv)+"/team/app"), subject, bundleType)
+			if !errors.Is(err, ErrIncomplete) || len(got) != 2 {
+				t.Fatalf("got %d, %v; want the page's 2 and ErrIncomplete", len(got), err)
+			}
+		})
 	}
 }

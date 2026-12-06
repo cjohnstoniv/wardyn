@@ -473,8 +473,9 @@ func nextPage(first, final *url.URL, hdr http.Header) (*url.URL, bool) {
 
 // linkNext is the target of the first link-value of an RFC 8288 Link header whose rel names "next". The parameters'
 // quoted strings may hold commas, semicolons and escaped quotes, which do not end a link-value or a parameter.
-// found is false for a header that names no next relation, and malformed is true, apart from that, for one that
-// does not parse: the two are not the same, since a header that cannot be read may hide a next page.
+// Parameters follow the grammar: a token name, then optionally '=' and a token or a quoted string, which is not
+// optional once '=' is there; a valueless extension parameter is fine. found is false for a header that names no
+// next relation, and malformed is true, apart from that, for one that does not parse: the two are not the same, since a header that cannot be read may hide a next page.
 func linkNext(h string) (target string, found, malformed bool) {
 	isSpace := func(c byte) bool { return c == ' ' || c == '\t' }
 	i := 0
@@ -511,8 +512,11 @@ func linkNext(h string) (target string, found, malformed bool) {
 			i++
 			skip()
 			start := i
-			for i < len(h) && !strings.ContainsRune("=;, \t", rune(h[i])) {
+			for i < len(h) && isTchar(h[i]) {
 				i++
+			}
+			if i == start { // a parameter name is a token: not empty, not '='
+				return "", false, true
 			}
 			name := strings.ToLower(h[start:i])
 			skip()
@@ -534,10 +538,14 @@ func linkNext(h string) (target string, found, malformed bool) {
 					}
 					i++
 				} else {
-					for i < len(h) && !strings.ContainsRune(";, \t", rune(h[i])) {
-						val.WriteByte(h[i])
+					start := i
+					for i < len(h) && isTchar(h[i]) {
 						i++
 					}
+					if i == start { // a value after '=' is a token or a quoted string, and is not optional
+						return "", false, true
+					}
+					val.WriteString(h[start:i])
 				}
 			}
 			if name == "rel" && !relSeen {
@@ -553,6 +561,16 @@ func linkNext(h string) (target string, found, malformed bool) {
 			return target, true, false
 		}
 	}
+}
+
+// isTchar is a character of an HTTP token (RFC 9110 section 5.6.2), the grammar of a Link parameter's name and
+// of its unquoted value.
+func isTchar(c byte) bool {
+	switch {
+	case c >= '0' && c <= '9', c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z':
+		return true
+	}
+	return strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0
 }
 
 // LegacyTag fetches the cosign tag manifest sha256-<hex><suffix> for subject; suffix is ".sig" or ".att".
