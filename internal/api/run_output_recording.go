@@ -98,11 +98,15 @@ func (s *Server) fillStdoutFromRecording(ctx context.Context, st store.RunOutput
 		return
 	}
 	if fill, err := s.recordingFillsStdoutNow(ctx, run, row); fill && err == nil {
-		// The run's teardown waits for this read, so it gets a short budget; a read that outlives it stays pending for
-		// the sweep and the read door, which read with the full one (outputRecoverWait).
-		ctx, cancel := context.WithTimeout(ctx, runOutputFinishFillWait)
-		defer cancel()
-		_ = s.finalizeRecordingOutput(ctx, st, run) // logged inside; a failure leaves the work durable for the sweep
+		// The retry is made durable first, on the persistence's own budget (ctx). Only the recording read is opportunistic:
+		// the run's teardown waits for it, so it gets a short budget, and a read that outlives it leaves the work pending,
+		// its claim held until it goes stale (runOutputPendingStale), when the sweep reads it with the full budget
+		// (outputRecoverWait); the read door asks again only after that.
+		if err := s.queueRecordingOutput(ctx, st, run, false); err != nil {
+			s.logRecordingOutputError(ctx, run.ID, err)
+			return
+		}
+		s.logRecordingOutputError(ctx, run.ID, s.recoverRecordingOutputWithin(ctx, st, run, s.finishFillWait()))
 	}
 }
 
@@ -110,50 +114,59 @@ func (s *Server) fillStdoutFromRecording(ctx context.Context, st store.RunOutput
 // (fillStdoutFromRecording), which the run's end waits for.
 const runOutputFinishFillWait = 3 * time.Second
 
-// noFillVerdicts remembers, per run, that the run's recording was read against the stdout row captured at rowAt and
-// could not fill it (the recording holds other bytes or fewer, so it does not continue the row), when the recording was
-// size bytes long. The same row against a recording of the same length gets the same answer, so recoverRecordingOutput
-// reads neither again: a reader of such a row would otherwise cost one recording read for every claim cooldown
-// (runOutputPendingStale) for as long as it reads. A different row or length is a new question. In memory, per process,
-// and bounded: a lost verdict costs one read.
-var noFillVerdicts = &verdictSet{}
-
-const maxNoFillVerdicts = 4096
-
-type noFillVerdict struct {
-	rowAt time.Time
-	size  int64
+func (s *Server) finishFillWait() time.Duration {
+	if s.runOutputFinishFillWaitOverride > 0 {
+		return s.runOutputFinishFillWaitOverride
+	}
+	return runOutputFinishFillWait
 }
 
+// verdictSet remembers, per run, that the run's recording was read against the stdout row captured at rowAt and could
+// not fill it (the recording holds other bytes or fewer, so it does not continue the row), when the recording was at
+// revision rev (recording.JoinedRevision, which changes whenever any part is saved again, by any replica, whatever its
+// length). The same row against the same revision gets the same answer, so recoverRecordingOutput reads neither again:
+// a reader of such a row would otherwise cost one recording read for every claim cooldown (runOutputPendingStale) for
+// as long as it reads. A different row or revision is a new question. It lives in one Server, in memory, and is
+// bounded: past maxNoFillVerdicts one verdict makes room for the next, and a lost verdict costs one read.
 type verdictSet struct {
 	mu sync.Mutex
 	m  map[uuid.UUID]noFillVerdict
 }
 
-func (v *verdictSet) holds(id uuid.UUID, rowAt time.Time, size int64) bool {
+const maxNoFillVerdicts = 4096
+
+type noFillVerdict struct {
+	rowAt time.Time
+	rev   string
+}
+
+func (v *verdictSet) holds(id uuid.UUID, rowAt time.Time, rev string) bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	got, ok := v.m[id]
-	return ok && got.size == size && got.rowAt.Equal(rowAt)
+	return ok && got.rev == rev && got.rowAt.Equal(rowAt)
 }
 
-func (v *verdictSet) remember(id uuid.UUID, rowAt time.Time, size int64) {
+func (v *verdictSet) remember(id uuid.UUID, rowAt time.Time, rev string) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.m == nil || len(v.m) >= maxNoFillVerdicts {
+	if v.m == nil {
 		v.m = map[uuid.UUID]noFillVerdict{}
 	}
-	v.m[id] = noFillVerdict{rowAt: rowAt, size: size}
+	if _, ok := v.m[id]; !ok && len(v.m) >= maxNoFillVerdicts {
+		for old := range v.m { // any one: a lost verdict is one read, and the rest stay
+			delete(v.m, old)
+			break
+		}
+	}
+	v.m[id] = noFillVerdict{rowAt: rowAt, rev: rev}
 }
 
-// recordingLength is the bytes run's recording holds across its parts, or -1 when that cannot be read: no verdict is
-// then kept or used.
-func (s *Server) recordingLength(ctx context.Context, runID uuid.UUID) int64 {
-	size, _, err := recording.StatJoined(ctx, s.cfg.RecordingStore, runID.String(), 0)
-	if err != nil {
-		return -1
-	}
-	return size
+// recordingRevision is the revision of run's recording across its parts, or false when the store has none or it cannot
+// be read: no verdict is then kept or used.
+func (s *Server) recordingRevision(ctx context.Context, runID uuid.UUID) (string, bool) {
+	rev, ok, err := recording.JoinedRevision(ctx, s.cfg.RecordingStore, runID.String())
+	return rev, ok && err == nil
 }
 
 // stdoutAwaitsRecording is whether run has ended with a row its recording may still add to: captured stdout stored
@@ -290,6 +303,12 @@ func (s *Server) logRecordingOutputError(ctx context.Context, runID uuid.UUID, e
 }
 
 func (s *Server) recoverRecordingOutput(ctx context.Context, st store.RunOutputStore, run types.AgentRun) error {
+	return s.recoverRecordingOutputWithin(ctx, st, run, s.outputRecoverWait())
+}
+
+// recoverRecordingOutputWithin is recoverRecordingOutput with the recording's read bounded by wait; the claim and the
+// write that settle it keep ctx.
+func (s *Server) recoverRecordingOutputWithin(ctx context.Context, st store.RunOutputStore, run types.AgentRun, wait time.Duration) error {
 	// One newer upload may have invalidated the first read. Further work stays
 	// durable for the elected sweep, rather than looping behind a busy uploader.
 	for attempt := 0; attempt < 2; attempt++ {
@@ -298,19 +317,20 @@ func (s *Server) recoverRecordingOutput(ctx context.Context, st store.RunOutputS
 			return err
 		}
 		stdout, stdoutAt := stdoutToContinue(ctx, st, run.ID)
-		// Measured before the read, so a recording that grows during it is asked again, never taken as judged.
-		size := int64(-1)
+		// Measured before the read, so a recording saved again during it is asked again, never taken as judged.
+		var rev string
+		var revised bool
 		if stdout != nil {
-			size = s.recordingLength(ctx, run.ID)
+			rev, revised = s.recordingRevision(ctx, run.ID)
 		}
 		var row store.RunOutput
 		var reason string
-		if size >= 0 && noFillVerdicts.holds(run.ID, *stdoutAt, size) {
+		if revised && s.noFill.holds(run.ID, *stdoutAt, rev) {
 			// This recording was judged unable to fill this row: the claim is settled over the final row without a read,
 			// as for any gap, which never replaces it.
 			row = recordingOutputGap(run.ID)
 		} else {
-			row, reason = s.readRecordingOutput(ctx, run.ID, stdout)
+			row, reason = s.readRecordingOutput(ctx, run.ID, stdout, wait)
 		}
 		switch reason {
 		case "recording_over_budget":
@@ -336,8 +356,8 @@ func (s *Server) recoverRecordingOutput(ctx context.Context, st store.RunOutputS
 		if err != nil {
 			return err
 		}
-		if size >= 0 && reason == "" && !row.CaptureGap && row.Continues == nil && saved == store.RecordingSavedNone {
-			noFillVerdicts.remember(run.ID, *stdoutAt, size)
+		if revised && reason == "" && !row.CaptureGap && row.Continues == nil && saved == store.RecordingSavedNone {
+			s.noFill.remember(run.ID, *stdoutAt, rev)
 		}
 		switch saved {
 		case store.RecordingSavedRow:
@@ -374,7 +394,7 @@ func recordingOutputGap(runID uuid.UUID) store.RunOutput {
 // readRecordingOutput reads run's recording into its masked output row, or answers a gap and its reason. stdout, when
 // not nil, is the run's direct stdout that came out incomplete (stdoutToContinue): a row whose masked output begins
 // with every byte of it and holds more carries its digest (Continues), which the store asks of a row that replaces it.
-func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdout []byte) (store.RunOutput, string) {
+func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdout []byte, wait time.Duration) (store.RunOutput, string) {
 	gap := recordingOutputGap(runID)
 	if !s.maskCovered(ctx, runID) {
 		return gap, "mask_uncovered"
@@ -385,7 +405,7 @@ func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdou
 	tail.sink = &tailSink{ring: &tail.ring}
 	begins := &prefixCheck{want: stdout}
 	tail.mw = &liveMaskWriter{reg: s.cfg.MaskRegistry, runID: runID, dst: io.MultiWriter(tail.sink, begins), guard: s.maskGuard(runID)}
-	readCtx, cancel := context.WithTimeout(ctx, s.outputRecoverWait())
+	readCtx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {

@@ -42,8 +42,9 @@ type memRunOutputs struct {
 	recording map[uuid.UUID]memRecordingOutput
 	fills     map[uuid.UUID]bool // the run's recording row stands in for its incomplete direct stdout (fills_stdout)
 
-	recordingGapChunks []byte // the run's ordinary live chunks, which a recording row without bytes gives way to
-	recordingUncovered bool   // a recording row with bytes answers ErrRecordingOutputUncovered
+	recordingGapChunks []byte        // the run's ordinary live chunks, which a recording row without bytes gives way to
+	recordingUncovered bool          // a recording row with bytes answers ErrRecordingOutputUncovered
+	queueDelay         time.Duration // QueueRecordingRunOutput takes this long, or until its context ends
 }
 
 func newMemRunOutputs(inner store.Store) *memRunOutputs {
@@ -943,15 +944,26 @@ func TestMemRunOutputs_FillMarkGoesWithItsRowAndCompleteStdoutReplacesIncomplete
 
 const cutStdout = "before the agent\n"
 
+// revisionedOutputStore is outputRecordingStore with the cast revisions of the file store under it, which the embedded
+// interface hides: the store a deployment has (recording.RevisionedStore).
+type revisionedOutputStore struct {
+	*outputRecordingStore
+	fs *recording.FSStore
+}
+
+func (r *revisionedOutputStore) CastRevision(ctx context.Context, key string) (string, error) {
+	return r.fs.CastRevision(ctx, key)
+}
+
 // newCutStdoutFixture is a finished run whose captured stdout came out incomplete (its copy was cut short), in front of
 // a recording store whose cast is cast, or none when cast is empty. The run's output is not finalised yet.
-func newCutStdoutFixture(t *testing.T, cast string) (*outputFixture, *outputRecordingStore) {
+func newCutStdoutFixture(t *testing.T, cast string) (*outputFixture, *revisionedOutputStore) {
 	t.Helper()
 	fs, err := recording.NewFSStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	rs := &outputRecordingStore{Store: fs}
+	rs := &revisionedOutputStore{outputRecordingStore: &outputRecordingStore{Store: fs}, fs: fs}
 	f := newOutputFixture(t, func(c *Config) { c.RecordingStore = rs })
 	w := f.open(t)
 	w.BeginDrain()
@@ -986,7 +998,8 @@ func TestRecordingOutput_ACommitAfterTheFillExtendsTheRow(t *testing.T) {
 }
 
 // A recording that was read against a run's incomplete stdout and could not fill it is not read again for that row
-// while the recording keeps its length: the row stays what it was, and the recording is opened again only when it grows.
+// while the recording keeps its revision: the row stays what it was, and the recording is opened again when it is saved
+// again, whether it grew or not.
 func TestRecordingOutput_ARecordingThatCannotFillIsNotReadAgain(t *testing.T) {
 	const other = partsHeader + `[0,"o","other bytes, and more of them than the stdout holds\n"]` + "\n"
 	f, rs := newCutStdoutFixture(t, other)
@@ -1001,14 +1014,72 @@ func TestRecordingOutput_ARecordingThatCannotFillIsNotReadAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	read := func(what string) {
+		t.Helper()
+		if n := rs.opens.Load(); n == opened {
+			t.Fatalf("%s: the recording was not read again", what)
+		} else {
+			opened = n
+		}
+	}
 	upload() // the same recording, committed again
 	if n := rs.opens.Load(); n != opened {
 		t.Fatalf("an unchanged recording was opened %d more times, want none", n-opened)
 	}
+	// Equal length, other bytes: a new revision, which a length would not tell from the one judged.
+	saveOutputCast(t, rs, f.run.ID, strings.Replace(other, "other bytes", "OTHER BYTES", 1))
+	upload()
+	read("an equal-length recording of other bytes")
+	upload()
+	if n := rs.opens.Load(); n != opened {
+		t.Fatalf("the second recording was opened %d more times, want none", n-opened)
+	}
 	saveOutputCast(t, rs, f.run.ID, other+`[1,"o","and a line more\n"]`+"\n")
 	upload() // a longer recording is a new question
-	if n := rs.opens.Load(); n == opened {
-		t.Fatal("a recording that grew was not read again")
+	read("a recording that grew")
+	if r, _ := f.mem.row(f.run.ID); string(r.Output) != cutStdout || r.Source != "stdout" {
+		t.Fatalf("row = %q from %s, want the stdout as it was", r.Output, r.Source)
+	}
+}
+
+// What one server learned of a recording is its own: another server, with the same run and the same row, asks again.
+// The set is bounded, and a full one keeps the newest verdict.
+func TestNoFillVerdicts_AreOneServersAndBounded(t *testing.T) {
+	a, b := &Server{}, &Server{}
+	id, at := uuid.New(), time.Now()
+	a.noFill.remember(id, at, "rev-1")
+	if !a.noFill.holds(id, at, "rev-1") || b.noFill.holds(id, at, "rev-1") {
+		t.Fatal("a verdict is held by the server that made it and by no other")
+	}
+	if a.noFill.holds(id, at, "rev-2") || a.noFill.holds(id, at.Add(time.Second), "rev-1") {
+		t.Fatal("a verdict outlived the revision or the row it was made for")
+	}
+	for range 2 * maxNoFillVerdicts {
+		a.noFill.remember(uuid.New(), at, "rev")
+	}
+	last := uuid.New()
+	a.noFill.remember(last, at, "rev")
+	if n := len(a.noFill.m); n > maxNoFillVerdicts || !a.noFill.holds(last, at, "rev") {
+		t.Fatalf("%d verdicts held, want at most %d with the newest among them", n, maxNoFillVerdicts)
+	}
+}
+
+// The retry is made durable on the persistence's own budget, and only the recording read has the short one: a store
+// that is slow to take the write, and a recording that is slow to read, still leave the work queued for the sweep.
+func TestRecordingOutput_AFinishTimeFillQueuesOnTheOuterBudget(t *testing.T) {
+	f, rs := newCutStdoutFixture(t, partsHeader+`[0,"o","before the agent\n"]`+"\n")
+	f.srv.runOutputFinishFillWaitOverride = 100 * time.Millisecond
+	f.mem.queueDelay = 400 * time.Millisecond // four times the read's budget
+	rs.open = func(ctx context.Context, _ string) (io.ReadCloser, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	f.srv.FinishRunOutput(t.Context(), f.run.ID)
+	f.mem.mu.Lock()
+	p := f.mem.recording[f.run.ID]
+	f.mem.mu.Unlock()
+	if p.requested == 0 || p.requested == p.completed {
+		t.Fatalf("recording work = %+v, want it queued and still pending", p)
 	}
 	if r, _ := f.mem.row(f.run.ID); string(r.Output) != cutStdout || r.Source != "stdout" {
 		t.Fatalf("row = %q from %s, want the stdout as it was", r.Output, r.Source)

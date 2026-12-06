@@ -99,6 +99,10 @@ type Server struct {
 	runOutputDrainWaitOverride, runOutputRetryBaseOverride time.Duration
 	// runOutputRecoverWaitOverride shrinks runOutputRecoverWait for a test.
 	runOutputRecoverWaitOverride time.Duration
+	// runOutputFinishFillWaitOverride shrinks runOutputFinishFillWait for a test.
+	runOutputFinishFillWaitOverride time.Duration
+	// noFill remembers which stdout rows this replica found their recording unable to fill (run_output_recording.go).
+	noFill verdictSet
 	// paneSnapshotTimeoutOverride shrinks the pane snapshot's bound for a test;
 	// zero uses paneSnapshotTimeout (run_output_snapshot.go).
 	paneSnapshotTimeoutOverride time.Duration
