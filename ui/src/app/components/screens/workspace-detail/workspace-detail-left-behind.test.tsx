@@ -33,11 +33,12 @@ vi.mock("../../../lib/api/permissions", async () => {
     permissions: { ...actual.permissions, getAvailability: () => new Promise(() => {}), getMyCapabilities: () => new Promise(() => {}) },
   };
 });
-vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn() } }));
+vi.mock("sonner", () => ({ toast: { error: vi.fn(() => "t-err"), success: vi.fn(() => "t-ok"), info: vi.fn(), warning: vi.fn(), dismiss: vi.fn() } }));
 vi.mock("../../attach-terminal", () => ({ AttachTerminal: () => null }));
 vi.mock("../../../lib/api/approvals", () => ({ approvals: { listApprovals: () => Promise.resolve([]) } }));
 
 import { toast } from "sonner";
+import { clearAccountToasts } from "../../../lib/account-toasts";
 import { WorkspaceDetailScreen } from "./workspace-detail";
 
 const ws = (over: Partial<Workspace> = {}): Workspace => ({
@@ -131,6 +132,27 @@ describe("WorkspaceDetailScreen: a write still out for a workspace the operator 
     expect(await screen.findByRole("heading", { name: "beta" })).toBeInTheDocument();
     failA(new Error("refused"));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Failed to approve host on "alpha"', { description: "refused" }));
+  });
+
+  // Sign-out unmounts this screen and the sign-in gate shares the notice store, so a workspace's notice belongs to
+  // the sign-in that started the write.
+  it("a failure that lands after sign-out posts nothing, and the notice already shown is dismissed", async () => {
+    let failA: (e: unknown) => void = () => {};
+    setRequirementsMock.mockReturnValueOnce(new Promise<Workspace>((_, rej) => (failA = rej)));
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const withReplay = mountGuided();
+    await approveAndReplay(user);
+    clearAccountToasts();
+    failA(new Error("refused for alpha"));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(toast.error).not.toHaveBeenCalled();
+    // A write that landed before sign-out leaves a notice, which sign-out takes down.
+    setRequirementsMock.mockResolvedValue(withReplay());
+    await user.click(await screen.findByRole("button", { name: /^approve 1 selected host and replay again$/i }));
+    await user.click(await screen.findByRole("button", { name: /approve host/i }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Approved egress to evil.example.com"));
+    clearAccountToasts();
+    expect(toast.dismiss).toHaveBeenCalledWith("t-ok");
   });
 
   it("a delete still out for the first workspace does not pull the operator off the second", async () => {

@@ -16,9 +16,9 @@ const shown = new Set<string | number>();
 export const signInGeneration = (): number => generation;
 
 /** Posts an account-scoped notification, unless the sign-in the action started under has ended. */
-export function accountToast(kind: "success" | "error", message: string, startedUnder: number): void {
+export function accountToast(kind: "success" | "error" | "info" | "warning", message: string, startedUnder: number, options?: { description?: string }): void {
   if (startedUnder !== generation) return;
-  const id = toast[kind](message);
+  const id = options ? toast[kind](message, options) : toast[kind](message);
   if (id !== undefined) shown.add(id);
 }
 

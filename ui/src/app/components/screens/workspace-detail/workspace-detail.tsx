@@ -14,6 +14,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { AlertTriangle, ChevronRight, Laptop, Trash2, XCircle } from "lucide-react";
 import { toast } from "sonner";
+import { accountToast, signInGeneration } from "../../../lib/account-toasts";
 import type { ConfinementClass, Workspace } from "../../../lib/types";
 import { workspaces as workspacesApi } from "../../../lib/api/workspaces";
 import { getExpectedPrincipal } from "../../../lib/api/core";
@@ -239,21 +240,22 @@ function WorkspaceDetail({ id }: { id: string }) {
 
   const rebuild = async () => {
     if (!ws) return;
+    const startedUnder = signInGeneration();
     setRebuilding(true);
     try {
       // The toast says what the server did: a 200 done or nothing_to_build
       // built nothing, and none means this server has no image builder.
       const res = await workspacesApi.buildWorkspace(ws.id, true);
       if (res.state === "building") {
-        toast.info(WORKSPACE_COPY_EXTRA.REBUILD_IN_PROGRESS + ` for "${ws.name}"`);
+        accountToast("info", WORKSPACE_COPY_EXTRA.REBUILD_IN_PROGRESS + ` for "${ws.name}"`, startedUnder);
         setFollowStart(res.started_at);
         setFollowing(true);
-      } else if (res.state === "done" || res.state === "nothing_to_build") toast.info(`Nothing to rebuild for "${ws.name}".`, { description: res.detail });
-      else if (res.state === "none") toast.warning(`"${ws.name}" was not rebuilt.`, { description: res.detail });
-      else toast.error(forWorkspace("Failed to start the rebuild"), { description: res.detail });
+      } else if (res.state === "done" || res.state === "nothing_to_build") accountToast("info", `Nothing to rebuild for "${ws.name}".`, startedUnder, { description: res.detail });
+      else if (res.state === "none") accountToast("warning", `"${ws.name}" was not rebuilt.`, startedUnder, { description: res.detail });
+      else accountToast("error", forWorkspace("Failed to start the rebuild"), startedUnder, { description: res.detail });
       void q.refetch();
     } catch (e) {
-      toast.error(forWorkspace("Failed to start the rebuild"), { description: getErrorMessage(e) });
+      accountToast("error", forWorkspace("Failed to start the rebuild"), startedUnder, { description: getErrorMessage(e) });
     } finally {
       setRebuilding(false);
     }
@@ -279,6 +281,7 @@ function WorkspaceDetail({ id }: { id: string }) {
 
   const doRecord = async (name: string, confined: boolean) => {
     if (!ws) return;
+    const startedUnder = signInGeneration();
     setRecordBusyTask((confined ? "verify:" : "") + sessionKeyOf(name));
     setRecordNotice(null);
     setRecordLaunch(null);
@@ -291,7 +294,7 @@ function WorkspaceDetail({ id }: { id: string }) {
       }
       void q.refetch();
     } catch (e) {
-      toast.error(forWorkspace(confined ? "Confined replay failed to start" : "Recording failed to start"), {
+      accountToast("error", forWorkspace(confined ? "Confined replay failed to start" : "Recording failed to start"), startedUnder, {
         description: getErrorMessage(e),
       });
     } finally {
@@ -304,11 +307,12 @@ function WorkspaceDetail({ id }: { id: string }) {
   // No unmount-time kill anywhere in this screen: a session survives
   // navigation — stop it explicitly from here or Runs.
   const doneRecording = async (runId: string) => {
+    const startedUnder = signInGeneration();
     try {
       await runsApi.killRun(runId);
       void q.refetch();
     } catch (e) {
-      toast.error(forWorkspace("Failed to stop the session"), { description: getErrorMessage(e) });
+      accountToast("error", forWorkspace("Failed to stop the session"), startedUnder, { description: getErrorMessage(e) });
     }
   };
 
@@ -321,13 +325,14 @@ function WorkspaceDetail({ id }: { id: string }) {
   // observed union — every host the operator just unchecked included.
   const promoteEgress = async (taskKey: string, hosts: string[]) => {
     if (!ws) return;
+    const startedUnder = signInGeneration();
     try {
       const { skipped_hosts: skipped, ...updated } = await workspacesApi.promoteRecordEgress(ws.id, taskKey, hosts);
       setWs(updated as Workspace);
       const said = skipped?.length ? EGRESS.PROMOTED_SKIPPED(hosts.length - skipped.length, skipped) : "Approved observed egress";
-      toast.success(forWorkspace(said));
+      accountToast("success", forWorkspace(said), startedUnder);
     } catch (e) {
-      toast.error(forWorkspace("Failed to promote egress"), { description: getErrorMessage(e) });
+      accountToast("error", forWorkspace("Failed to promote egress"), startedUnder, { description: getErrorMessage(e) });
     }
   };
   // ONE write for N hosts, onto the REQUIREMENTS lane — the same lane promote
@@ -343,6 +348,7 @@ function WorkspaceDetail({ id }: { id: string }) {
   // grows a new caller of approveHosts owes the same gate.
   const approveHosts = async (hosts: string[]) => {
     if (!ws || hosts.length === 0) return;
+    const startedUnder = signInGeneration();
     // Read before the fresh read below: the write names this person, not whoever signs in while it is out.
     const person = getExpectedPrincipal();
     try {
@@ -357,10 +363,10 @@ function WorkspaceDetail({ id }: { id: string }) {
       for (const host of hosts) next[`egress:${host}`] = { level: "required", provenance: "operator_set" };
       setWs(await workspacesApi.setRequirements(ws.id, next, person));
       const said = hosts.length === 1 ? `Approved egress to ${hosts[0]}` : `Approved egress to ${hosts.length} hosts`;
-      toast.success(forWorkspace(said));
+      accountToast("success", forWorkspace(said), startedUnder);
       return true;
     } catch (e) {
-      toast.error(forWorkspace("Failed to approve host"), { description: getErrorMessage(e) });
+      accountToast("error", forWorkspace("Failed to approve host"), startedUnder, { description: getErrorMessage(e) });
       return false;
     }
   };
