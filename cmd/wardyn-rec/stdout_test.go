@@ -6,6 +6,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -458,6 +459,86 @@ func TestRun_StdoutAskedClosedStdoutEndsOnlyTheCopy(t *testing.T) {
 	}
 	if _, err := os.Stat(ran); err != nil {
 		t.Fatalf("the task did not run: %v (stderr %q)", err, stderr.String())
+	}
+	if b, err := os.ReadFile(filepath.Join(outDir, "run-1.log")); err != nil || string(b) != "done" {
+		t.Fatalf("delivered log = %q (err %v), want the task's output", b, err)
+	}
+}
+
+// startClosedStreams starts wardyn-rec's run() in a child process whose stdout, and with stderr set its stderr too, is a
+// pipe whose reader is already gone: every write the child makes there fails with a broken pipe.
+func startClosedStreams(t *testing.T, stderr bool, args ...string) *exec.Cmd {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = r.Close()
+	c := exec.Command(exe, "-test.run=^TestRecHelper$") //nolint:gosec
+	c.Env = append(os.Environ(), "WARDYN_REC_TEST_ARGS="+strings.Join(args, "\x1f"), types.RecorderStdoutEnv+"=1")
+	c.Stdout = w
+	if stderr {
+		c.Stderr = w
+	}
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	return c
+}
+
+// With asciinema, a stdout and a stderr whose readers are gone end only the copy: the recorder exits cleanly and
+// delivers the whole cast.
+func TestRun_StdoutAskedClosedStdoutAndStderrAsciinema(t *testing.T) {
+	outDir := t.TempDir()
+	c := startClosedStreams(t, true, "-cast-dir", t.TempDir(), "-run", "run-1", "-asciinema", writeCopyStub(t),
+		"-out-dir", outDir, "--", "sh", "-c", "true")
+	if err := c.Wait(); err != nil {
+		t.Fatalf("wardyn-rec child with closed stdout and stderr: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(outDir, "run-1.cast")); err != nil || !strings.Contains(string(b), "second") {
+		t.Fatalf("delivered cast = %q (err %v), want the whole cast", b, err)
+	}
+}
+
+// With asciinema, a stdout whose reader goes away after the first line, in the middle of the copy, ends only the copy:
+// no closing line follows, and the recorder exits cleanly and delivers the whole cast.
+func TestRun_StdoutAskedClosedMidCopyAsciinema(t *testing.T) {
+	release, outDir := filepath.Join(t.TempDir(), "release"), t.TempDir()
+	c, pipe, stderr := startRec(t, []string{types.RecorderStdoutEnv + "=1", "RELEASE=" + release},
+		"-cast-dir", t.TempDir(), "-run", "run-1", "-asciinema", writeCopyStub(t),
+		"-out-dir", outDir, "--", "sh", "-c", "true")
+	want := marker + "first\r\n"
+	got := make([]byte, len(want))
+	// The stub waits for release, so these bytes are the live copy's first line and the cast's first output.
+	if _, err := io.ReadFull(pipe, got); err != nil || string(got) != want {
+		t.Fatalf("before release: got %q (err %v), want %q; stderr %q", got, err, want, stderr.String())
+	}
+	if err := pipe.(io.Closer).Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	finishRec(t, c, stderr)
+	if b, err := os.ReadFile(filepath.Join(outDir, "run-1.cast")); err != nil || !strings.Contains(string(b), "second") {
+		t.Fatalf("delivered cast = %q (err %v), want the whole cast; stderr %q", b, err, stderr.String())
+	}
+}
+
+// On the plain-log path, a task that exits non-zero with stdout and stderr both gone still runs to its end: wardyn-rec
+// exits with the task's status, not a broken pipe's, and delivers the task's output.
+func TestRun_StdoutAskedClosedStreamsKeepTaskExitStatus(t *testing.T) {
+	outDir := t.TempDir()
+	c := startClosedStreams(t, true, "-cast-dir", t.TempDir(), "-run", "run-1", "-asciinema", "definitely-not-a-real-binary-xyz",
+		"-out-dir", outDir, "--", "sh", "-c", "printf done; exit 7")
+	var ee *exec.ExitError
+	if err := c.Wait(); !errors.As(err, &ee) || ee.ExitCode() != 7 {
+		t.Fatalf("wardyn-rec child exit = %v, want status 7", err)
 	}
 	if b, err := os.ReadFile(filepath.Join(outDir, "run-1.log")); err != nil || string(b) != "done" {
 		t.Fatalf("delivered log = %q (err %v), want the task's output", b, err)
