@@ -267,12 +267,9 @@ func (m MacScrub) scrubHome(s *scrubbing) {
 		}
 		s.fail(rel, err)
 	}
-	n, err := m.rewrite(home, ".gitconfig", func(sec []string) bool { return brokerRoute(sec[0]) })
-	s.add(ScrubGitRoutes, n)
-	s.fail(".gitconfig", err)
-	m.scrubGitAuthor(home, s)
+	m.scrubGit(home, s)
 	recorded := m.recordedMCPTables(s)
-	n, err = m.rewrite(home, ".codex/config.toml", func(sec []string) bool { return wardynMCPTable(sec, recorded) })
+	n, err := m.rewrite(home, ".codex/config.toml", func(sec []string) bool { return wardynMCPTable(sec, recorded) })
 	s.add(ScrubMCPTables, n)
 	s.fail(".codex/config.toml", err)
 	if err == nil || errors.Is(err, fs.ErrNotExist) {
@@ -468,23 +465,22 @@ func dropSections(conf string, drop func(section []string) bool) (string, int) {
 	return out.String(), n
 }
 
-// MacGitAuthorConfig is git's XDG global file in the agent's home, where the launcher puts the run's author
-// (AgentRun.gitIdentity). ~/.gitconfig ranks above it, so the person's own identity there wins.
-const MacGitAuthorConfig = ".config/git/config"
+// MacGitXDGConfig is git's XDG global file in the agent's home. `git config --global` writes there when the home
+// has it and no ~/.gitconfig, so the launcher's broker routes and the run's author can be in either file.
+const MacGitXDGConfig = ".config/git/config"
 
-// gitAuthorMarker opens the [user] section gitAuthorSection writes; the digest after it covers the lines that
-// follow, so a section anyone changed no longer matches and the scrub leaves it.
+// gitAuthorMarker opens a [user] section gitAuthorSection writes; the digest after it covers the line that
+// follows, so a section anyone changed no longer matches and the scrub leaves it.
 const gitAuthorMarker = "# wardyn-run-author "
 
-// gitAuthorSection is the [user] section that names the run's author.
-func gitAuthorSection(name, email string) string {
-	q := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
-	keys := "\tname = \"" + q.Replace(name) + "\"\n\temail = \"" + q.Replace(email) + "\"\n"
-	return "[user]\n\t" + gitAuthorMarker + gitAuthorDigest(keys) + "\n" + keys
+// gitAuthorSection is a [user] section that sets key (name or email) to the run's author's value.
+func gitAuthorSection(key, value string) string {
+	line := "\t" + key + " = \"" + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(value) + "\"\n"
+	return "[user]\n\t" + gitAuthorMarker + gitAuthorDigest(line) + "\n" + line
 }
 
-func gitAuthorDigest(keys string) string {
-	sum := sha256.Sum256([]byte(keys))
+func gitAuthorDigest(lines string) string {
+	sum := sha256.Sum256([]byte(lines))
 	return hex.EncodeToString(sum[:8])
 }
 
@@ -497,17 +493,27 @@ func wardynGitAuthor(sec []string) bool {
 	return ok && digest == gitAuthorDigest(strings.Join(sec[2:], ""))
 }
 
-// scrubGitAuthor drops the run's author sections from MacGitAuthorConfig, and the file when nothing else is
-// left in it. A section someone changed stays, and so does everything the person wrote.
-func (m MacScrub) scrubGitAuthor(home *os.Root, s *scrubbing) {
-	n, err := m.rewrite(home, MacGitAuthorConfig, wardynGitAuthor)
-	s.add(ScrubGitAuthor, n)
-	s.fail(MacGitAuthorConfig, err)
-	if n == 0 || err != nil {
+// scrubGit drops the broker routes and the unchanged run's author sections from both of git's global files,
+// whichever one git wrote them to, and the XDG file when that leaves nothing in it. Every other setting stays,
+// a run's author section someone changed included.
+func (m MacScrub) scrubGit(home *os.Root, s *scrubbing) {
+	dropped := 0
+	for _, rel := range []string{".gitconfig", MacGitXDGConfig} {
+		n, err := m.rewrite(home, rel, func(sec []string) bool { return brokerRoute(sec[0]) })
+		s.add(ScrubGitRoutes, n)
+		s.fail(rel, err)
+		a, err := m.rewrite(home, rel, wardynGitAuthor)
+		s.add(ScrubGitAuthor, a)
+		s.fail(rel, err)
+		if rel == MacGitXDGConfig {
+			dropped = n + a
+		}
+	}
+	if dropped == 0 {
 		return
 	}
-	if b, err := readHomeFile(home, MacGitAuthorConfig); err == nil && b != nil && strings.TrimSpace(string(b)) == "" {
-		s.fail(MacGitAuthorConfig, home.Remove(MacGitAuthorConfig))
+	if b, err := readHomeFile(home, MacGitXDGConfig); err == nil && b != nil && strings.TrimSpace(string(b)) == "" {
+		s.fail(MacGitXDGConfig, home.Remove(MacGitXDGConfig))
 	}
 }
 

@@ -431,41 +431,68 @@ var (
 	hostLike = regexp.MustCompile(`^([A-Za-z0-9-]+@)?[A-Za-z0-9.-]+$`)
 )
 
-// gitIdentity moves the run's author (the person) from the env into git's XDG global file, the section
-// gitAuthorSection makes, so a repository's own user.* names the author. A kept home's ~/.gitconfig, the
-// person's own, ranks above that file and is never written, so its user.* stays and wins; MacScrub drops the
-// section again unless someone changed it. The committer env stays, so a commit's committer still names the
-// run. The env stays when the section cannot be written, or when XDG_CONFIG_HOME moves the file elsewhere.
+// gitIdentity moves the run's author (the person) from the env into git's global config, so a repository's own
+// user.* names the author. Only a key neither global file sets is written, each in a section gitAuthorSection
+// marks, in the file `git config --global` writes: a kept home's own user.name and user.email stay and win,
+// each on its own. MacScrub drops the sections again unless someone changed them. The committer env stays, so a
+// commit's committer still names the run. The env stays when the file cannot be written, or when
+// XDG_CONFIG_HOME moves git's XDG file where the scrub does not look.
 func (a *AgentRun) gitIdentity() {
 	name, email, home := a.Env["GIT_AUTHOR_NAME"], a.Env["GIT_AUTHOR_EMAIL"], a.Env["HOME"]
 	if name == "" || email == "" || a.Env["XDG_CONFIG_HOME"] != "" || strings.ContainsAny(name+email, "\x00\n") {
 		return
 	}
-	path := filepath.Join(home, MacGitAuthorConfig)
-	err := os.MkdirAll(filepath.Dir(path), 0o755)
-	var f *os.File
-	if err == nil {
-		f, err = os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o644)
+	files := []string{filepath.Join(home, ".gitconfig"), filepath.Join(home, MacGitXDGConfig)}
+	secs := ""
+	for _, kv := range [][2]string{{"name", name}, {"email", email}} {
+		if !a.gitGlobalSets(files, "user."+kv[0]) {
+			secs += gitAuthorSection(kv[0], kv[1])
+		}
 	}
-	if err == nil {
-		sec := gitAuthorSection(name, email)
-		if fi, serr := f.Stat(); serr == nil && fi.Size() > 0 {
-			last := make([]byte, 1)
-			if _, rerr := f.ReadAt(last, fi.Size()-1); rerr == nil && last[0] != '\n' {
-				sec = "\n" + sec
+	if secs != "" {
+		target := files[0]
+		if _, err := os.Lstat(target); errors.Is(err, os.ErrNotExist) {
+			if _, err := os.Lstat(files[1]); err == nil {
+				target = files[1]
 			}
 		}
-		_, err = f.WriteString(sec)
-		if cerr := f.Close(); err == nil {
-			err = cerr
+		if err := appendConfig(target, secs); err != nil {
+			a.say("the run's git author stays in the environment: " + err.Error())
+			return
 		}
-	}
-	if err != nil {
-		a.say("the run's git author stays in the environment: " + err.Error())
-		return
 	}
 	delete(a.Env, "GIT_AUTHOR_NAME")
 	delete(a.Env, "GIT_AUTHOR_EMAIL")
+}
+
+// gitGlobalSets reports whether one of git's global files sets key, its includes followed.
+func (a *AgentRun) gitGlobalSets(files []string, key string) bool {
+	for _, f := range files {
+		out, err := a.Run("", []string{"git", "config", "--file", f, "--includes", "--get", key}, a.environ(), "")
+		if err == nil && strings.TrimSpace(out) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// appendConfig adds text to the git config file at path, on a line of its own.
+func appendConfig(path, text string) error {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	if fi, serr := f.Stat(); serr == nil && fi.Size() > 0 {
+		last := make([]byte, 1)
+		if _, rerr := f.ReadAt(last, fi.Size()-1); rerr == nil && last[0] != '\n' {
+			text = "\n" + text
+		}
+	}
+	_, err = f.WriteString(text)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // gitBrokerRoutes points git at the run proxy's brokers (configure_git_broker_insteadof and
