@@ -45,8 +45,10 @@ func (s *Server) applyRunRecording(ctx context.Context, run *types.AgentRun, spe
 			run.RecordingLevel = choice.Resolve()
 		}
 	}
-	// A Windows VM run cannot be recorded: one the level or a requirement now records is refused here, before the
-	// lease, the proxy config and the resident delivery, with the sentence create gives (windowsRecordingChoiceRefusal).
+	// A Windows VM run cannot be recorded. While the organisation keeps recordings, one whose resolved level is above
+	// off, or whose requirement holds, is failed here, with a run.create failure row and the sentence create gives
+	// (windowsRecordingChoiceRefusal). Dispatch has by then held its create lease and kept the proxy config; the
+	// resident delivery and CreateSandbox come after this step, so neither is reached.
 	if run.MachineKind == types.MachineWindowsVM && orgOn {
 		if rf := windowsRecordingChoiceRefusal(choice); rf != nil {
 			s.failAndRevoke(ctx, run.ID, types.RunStarting, rf.body.Error)
