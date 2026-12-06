@@ -77,10 +77,12 @@ func NewServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 // serverHooks are what a ViaOrgEngine changes about a Server: no token renewer
 // (engine), and for tests a dialer and resolver in place of the network.
 type serverHooks struct {
-	dial    func(ctx context.Context, network, addr string) (net.Conn, error)
-	res     resolver
-	engine  bool
-	maskKey uuid.UUID // where this server's secrets are filed (procMaskFor)
+	dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// dialBudget is dial's overall budget for one host's addresses (Proxy.dialBudget); 0 is unknown.
+	dialBudget time.Duration
+	res        resolver
+	engine     bool
+	maskKey    uuid.UUID // where this server's secrets are filed (procMaskFor)
 	// lapseClock and lapseTune replace the self-lapse clock and renew cadence
 	// in tests; zero values are CLOCK_BOOTTIME and the design's cadence.
 	lapseClock bootClock
@@ -101,6 +103,7 @@ func (h serverHooks) clock() bootClock {
 func (h serverHooks) start(out *Server, p *Proxy, ts *tokenSource, cfg *Config, client *http.Client) {
 	if h.dial != nil {
 		p.dial = h.dial // every transport dials through p.dial at call time
+		p.dialBudget = h.dialBudget
 	}
 	if h.res != nil {
 		p.res = h.res

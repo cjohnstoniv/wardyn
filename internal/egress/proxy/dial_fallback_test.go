@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -90,21 +91,143 @@ func TestProxy_RequestSucceedsWhenTheFirstVettedAddressRefuses(t *testing.T) {
 	}
 }
 
-// When the overall budget is spent, no further address is tried and the dial fails with what ended it.
-func TestDialVetted_StopsWhenTheBudgetRunsOut(t *testing.T) {
-	rec := &dialRecorder{dial: func(ctx context.Context, _ string) (net.Conn, error) {
-		<-ctx.Done()
-		return nil, ctx.Err()
+// blockUntilDone is a dial that never answers: it returns when its context ends.
+func blockUntilDone(ctx context.Context, _ string) (net.Conn, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// An address that never answers cannot use the whole budget: each attempt has the budget left divided by the
+// addresses left, so the second address is reached and answers within the budget.
+func TestDialVetted_ABlackholedFirstAddressStillReachesTheSecond(t *testing.T) {
+	rec := &dialRecorder{dial: func(ctx context.Context, addr string) (net.Conn, error) {
+		if addr == deadAddr+":443" {
+			return blockUntilDone(ctx, addr)
+		}
+		c, _ := net.Pipe()
+		return c, nil
 	}}
 	p := newProxy(Options{RunID: uuid.New(), Dial: rec.Dial})
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	target := dialTarget(ips(deadAddr, goodAddr), 443)
-	_, err := p.dialVetted(ctx, "tcp", target, "multi.example.com")
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("err = %v, want the deadline", err)
+	start := time.Now()
+	conn, err := p.dialVetted(ctx, "tcp", dialTarget(ips(deadAddr, goodAddr), 443), "multi.example.com")
+	if err != nil {
+		t.Fatalf("dial: %v, want the second address to answer", err)
 	}
-	if got, want := rec.addrs(), deadAddr+":443"; got != want {
-		t.Errorf("dialed %q, want only %q once the budget was spent", got, want)
+	_ = conn.Close()
+	if took := time.Since(start); took > 1500*time.Millisecond {
+		t.Errorf("took %s, want the blackholed address to hold only its share of the 2s budget", took)
+	}
+	if got, want := rec.addrs(), deadAddr+":443 "+goodAddr+":443"; got != want {
+		t.Errorf("dialed %q, want %q", got, want)
+	}
+}
+
+// The proxy's own dial budget bounds the addresses together when the context has no deadline of its own, and a
+// caller's deadline that ends sooner wins.
+func TestDialVetted_TheBudgetIsTheCallersOrTheDialers(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		budget time.Duration
+		ctx    time.Duration // 0 = no deadline
+	}{
+		{"the dialer's own budget", 100 * time.Millisecond, 0},
+		{"the context's deadline", time.Hour, 100 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &dialRecorder{dial: blockUntilDone}
+			p := newProxy(Options{RunID: uuid.New(), Dial: rec.Dial})
+			p.dialBudget = tc.budget
+			ctx := context.Background()
+			if tc.ctx > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tc.ctx)
+				defer cancel()
+			}
+			start := time.Now()
+			_, err := p.dialVetted(ctx, "tcp", dialTarget(ips(deadAddr, goodAddr), 443), "multi.example.com")
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("err = %v, want the deadline", err)
+			}
+			if took := time.Since(start); took > 2*time.Second {
+				t.Errorf("took %s, want about 100ms", took)
+			}
+			if got, want := rec.addrs(), deadAddr+":443 "+goodAddr+":443"; got != want {
+				t.Errorf("dialed %q, want each address given its share: %q", got, want)
+			}
+		})
+	}
+}
+
+// pairResolver answers two addresses on its first lookup and two others on every later one, and counts lookups.
+type pairResolver struct{ calls atomic.Int32 }
+
+func (r *pairResolver) LookupIP(string) ([]net.IP, error) {
+	if r.calls.Add(1) == 1 {
+		return ips(deadAddr, goodAddr), nil
+	}
+	return ips("93.184.216.40", "93.184.216.41"), nil
+}
+
+// A dial drops the cached answer only when every address was tried and failed on its own, and only while that answer is
+// still the one dialed.
+func TestDialVetted_ForgetsTheCachedAnswerOnlyWhenEveryAddressFailed(t *testing.T) {
+	const host = "multi.example.com"
+	refused := func(context.Context, string) (net.Conn, error) { return nil, errors.New("connection refused") }
+	for _, tc := range []struct {
+		name       string
+		dial       func(context.Context, string) (net.Conn, error)
+		ctx        func() (context.Context, context.CancelFunc)
+		wantLookup int32 // lookups after a second one made to see whether the answer was kept
+		beforeDial func(c *cachedResolver)
+	}{
+		{name: "every address refused", dial: refused, wantLookup: 2},
+		{name: "the second answers", dial: func(_ context.Context, addr string) (net.Conn, error) {
+			if addr == deadAddr+":443" {
+				return nil, errors.New("connection refused")
+			}
+			c, _ := net.Pipe()
+			return c, nil
+		}, wantLookup: 1},
+		{name: "the caller cancelled mid-dial", dial: blockUntilDone, ctx: func() (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(context.Background())
+			time.AfterFunc(20*time.Millisecond, cancel)
+			return ctx, cancel
+		}, wantLookup: 1},
+		{name: "the budget ended before any address was tried", dial: refused, ctx: func() (context.Context, context.CancelFunc) {
+			return context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		}, wantLookup: 1},
+		{name: "the answer was refreshed while this dial ran", dial: refused, wantLookup: 1, beforeDial: func(c *cachedResolver) {
+			c.mu.Lock()
+			c.answers[host] = cachedAnswer{ips: ips("93.184.216.40", "93.184.216.41"), at: time.Now()}
+			c.mu.Unlock()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := &pairResolver{}
+			dial := tc.dial
+			p := newProxy(Options{RunID: uuid.New(), Resolver: res})
+			p.dial = func(ctx context.Context, _, addr string) (net.Conn, error) {
+				if tc.beforeDial != nil {
+					tc.beforeDial(p.res.(*cachedResolver))
+				}
+				return dial(ctx, addr)
+			}
+			first, _ := p.res.LookupIP(host) // fills the cache
+			ctx, cancel := context.Background(), context.CancelFunc(func() {})
+			if tc.ctx != nil {
+				ctx, cancel = tc.ctx()
+			}
+			defer cancel()
+			conn, _ := p.dialVetted(ctx, "tcp", dialTarget(first, 443), host)
+			if conn != nil {
+				_ = conn.Close()
+			}
+			_, _ = p.res.LookupIP(host)
+			if got := res.calls.Load(); got != tc.wantLookup {
+				t.Errorf("%d lookups, want %d", got, tc.wantLookup)
+			}
+		})
 	}
 }

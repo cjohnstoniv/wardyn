@@ -272,6 +272,9 @@ type ViaOrgEngineOptions struct {
 	Client   *http.Client
 	Dial     func(ctx context.Context, network, addr string) (net.Conn, error)
 	LookupIP func(host string) ([]net.IP, error)
+	// DialBudget is the most Dial spends on all of one host's addresses together, which a caller whose Dial has a
+	// timeout of its own sets to it. 0 leaves it to each request's context.
+	DialBudget time.Duration
 	// HoldCeiling bounds the total hold time of one request on the engine (first-use, push,
 	// capability, re-auth and mint approvals together): the caller sets it under the relay's idle
 	// cut, so a held request ends with the hold's own sentence, not a reset stream. 0 keeps the knobs.
@@ -301,7 +304,7 @@ func NewViaOrgEngine(ctx context.Context, cfg *Config, opts ViaOrgEngineOptions)
 			return nil, fmt.Errorf("%w: %s", ErrViaOrgADOUngated, in.Host)
 		}
 	}
-	h := serverHooks{dial: opts.Dial, engine: true, maskKey: uuid.New()}
+	h := serverHooks{dial: opts.Dial, dialBudget: opts.DialBudget, engine: true, maskKey: uuid.New()}
 	if opts.LookupIP != nil {
 		h.res = lookupFunc(opts.LookupIP)
 	}

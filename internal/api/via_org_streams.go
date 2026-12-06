@@ -99,11 +99,14 @@ type viaOrgStream struct {
 	last   atomic.Int64 // unix nanoseconds of the last byte either way
 }
 
+// viaOrgDialTimeout bounds one dial of a via_org engine, and all of one host's addresses together.
+const viaOrgDialTimeout = 30 * time.Second
+
 func (s *Server) viaOrgDial(ctx context.Context, network, addr string) (net.Conn, error) {
 	if s.viaOrg.dial != nil {
 		return s.viaOrg.dial(ctx, network, addr)
 	}
-	return (&net.Dialer{Timeout: 30 * time.Second}).DialContext(ctx, network, addr)
+	return (&net.Dialer{Timeout: viaOrgDialTimeout}).DialContext(ctx, network, addr)
 }
 
 func (s *Server) viaOrgLookupIP(host string) ([]net.IP, error) {
