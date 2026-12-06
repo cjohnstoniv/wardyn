@@ -379,7 +379,7 @@ func (f *fakeScheduleStore) RecordRunSchedule(_ context.Context, r store.RunSche
 		return false, false, err
 	}
 	sc, ok := f.rows[r.ID]
-	sameAuthority := ok && sc.Generation == r.Generation
+	sameAuthority := ok && sc.Generation == r.Generation && sc.AuthorityAt.Equal(r.AuthorityAt)
 	if !ok || !sc.NextAt.Equal(r.WasNext) || !(r.Owed || sameAuthority) {
 		return false, false, nil
 	}
@@ -397,15 +397,15 @@ func (f *fakeScheduleStore) RecordRunSchedule(_ context.Context, r store.RunSche
 	return true, paused, nil
 }
 
-// PauseRunScheduleAsRead is PauseRunSchedule on a row that still holds the authority generation read.
-func (f *fakeScheduleStore) PauseRunScheduleAsRead(_ context.Context, id uuid.UUID, generation int64, reason string, at time.Time) (bool, error) {
+// PauseRunScheduleAsRead is PauseRunSchedule on a row that still holds the authority read.
+func (f *fakeScheduleStore) PauseRunScheduleAsRead(_ context.Context, id uuid.UUID, generation int64, authorityAt time.Time, reason string, at time.Time) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.pauseErr != nil {
 		return false, f.pauseErr
 	}
 	sc, ok := f.rows[id]
-	if !ok || sc.PausedAt != nil || sc.Generation != generation {
+	if !ok || sc.PausedAt != nil || sc.Generation != generation || !sc.AuthorityAt.Equal(authorityAt) {
 		return false, nil
 	}
 	sc.PausedAt, sc.PausedReason = &at, reason
@@ -1895,71 +1895,35 @@ func booking201(runID uuid.UUID, replayed bool, before func()) http.HandlerFunc 
 	}
 }
 
-// A fresh booking whose schedule is paused, unreadable or gone once the 201 is in is cancelled with that cause, never
-// session_revoked, and writes one run.schedule.fire row naming it. A paused or unreadable slot moves on recorded
-// cancelled, so no later replay of its key is recorded booked; a gone one has no row to advance and still writes its
-// fire row. The failed read of an unreadable one fails the tick's answer.
+// A fresh booking whose schedule is gone once the 201 is in is cancelled with that cause, never session_revoked, and
+// writes one run.schedule.fire row naming it: there is no row to advance. (A paused or unreadable one keeps its run:
+// TestRunScheduleSweep_AFreshBookingIsKeptOnceShown.)
 func TestRunScheduleSweep_CancelledBookingAdvancesWithItsCause(t *testing.T) {
 	t.Setenv(envScheduledRuns, "1")
-	for _, tc := range []struct {
-		reason string
-		during func(*fakeScheduleStore, uuid.UUID)
-	}{
-		{scheduleCancelPaused, func(st *fakeScheduleStore, id uuid.UUID) {
-			_, _ = st.PauseRunSchedule(context.Background(), id, schedulePausedByOwner, time.Now())
-		}},
-		{scheduleCancelUnread, func(st *fakeScheduleStore, _ uuid.UUID) { st.getErr = errors.New("fake: read failed") }},
-		{scheduleCancelGone, func(st *fakeScheduleStore, id uuid.UUID) { _, _ = st.DeleteRunSchedule(context.Background(), id) }},
-	} {
-		t.Run(tc.reason, func(t *testing.T) {
-			now := time.Now()
-			st := newFakeScheduleStore()
-			sc := st.seed(now.Add(time.Minute), false)
-			runID := uuid.New()
-			srv := scheduleTestServer(st)
-			sw, _ := testSweep(srv, st, now, booking201(runID, false, func() { tc.during(st, sc.ID) }), true)
-			var cancelled []string
-			sw.cancel = func(_ context.Context, id uuid.UUID, reason string) (bool, error) {
-				if id == runID {
-					cancelled = append(cancelled, reason)
-				}
-				return true, nil
-			}
-			// A schedule unread after its booking is a store fault the tick counts, though its run is still cancelled.
-			err := sw.run(context.Background())
-			if tc.reason == scheduleCancelUnread {
-				if err == nil || !strings.Contains(err.Error(), "1 of 1 due schedules met a store or booking fault") {
-					t.Errorf("the tick with the schedule unread after its booking answered %v; want its store fault counted", err)
-				}
-			} else if err != nil {
-				t.Fatal(err)
-			}
-			if len(cancelled) != 1 || cancelled[0] != tc.reason {
-				t.Errorf("cancel reasons = %v, want [%s]", cancelled, tc.reason)
-			}
-			fires := 0
-			for _, ev := range srv.cfg.Audit.(*recRecorder).snapshot() {
-				var data map[string]any
-				if ev.Action == "run.schedule.fire" && json.Unmarshal(ev.Data, &data) == nil && data["reason"] == tc.reason {
-					fires++
-				}
-			}
-			if fires != 1 {
-				t.Errorf("run.schedule.fire rows naming %s = %d, want 1", tc.reason, fires)
-			}
-			if tc.reason == scheduleCancelGone {
-				return
-			}
-			st.getErr = nil
-			got := st.row(t, sc.ID)
-			if got.LastOutcome != scheduleOutcomeCancelled+tc.reason || got.LastRunID == nil || *got.LastRunID != runID || got.NextAt.Equal(sc.NextAt) {
-				t.Errorf("the schedule after the cancel = %+v; want it past the slot, recorded %s%s", got, scheduleOutcomeCancelled, tc.reason)
-			}
-		})
+	now := time.Now()
+	st := newFakeScheduleStore()
+	sc := st.seed(now.Add(time.Minute), false)
+	runID := uuid.New()
+	srv := scheduleTestServer(st)
+	sw, _ := testSweep(srv, st, now, booking201(runID, false, func() { _, _ = st.DeleteRunSchedule(context.Background(), sc.ID) }), true)
+	var cancelled []string
+	sw.cancel = func(_ context.Context, id uuid.UUID, reason string) (bool, error) {
+		if id == runID {
+			cancelled = append(cancelled, reason)
+		}
+		return true, nil
+	}
+	if err := sw.run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(cancelled) != 1 || cancelled[0] != scheduleCancelGone {
+		t.Errorf("cancel reasons = %v, want [%s]", cancelled, scheduleCancelGone)
+	}
+	if rows := fireRowsNaming(srv, scheduleCancelGone); len(rows) != 1 {
+		t.Errorf("run.schedule.fire rows naming %s = %v, want 1", scheduleCancelGone, rows)
 	}
 }
 
-// fireRowsNaming is the run.schedule.fire rows srv wrote whose reason or cancel_too_late is reason.
 func fireRowsNaming(srv *Server, reason string) []map[string]any {
 	var out []map[string]any
 	for _, ev := range srv.cfg.Audit.(*recRecorder).snapshot() {
@@ -1971,78 +1935,22 @@ func fireRowsNaming(srv *Server, reason string) []map[string]any {
 	return out
 }
 
-// A fresh booking whose cancel fails is recorded cancel_pending with no fire row, never cancelled while its run may
-// still start, and its schedule books nothing while it stays pending, even with its next slot due. The tick after the
-// cancel goes through settles it cancelled, paused or not, and writes the slot's one fire row. A gone schedule has no
-// row to hold the retry, so its one fire row says the run was not cancelled.
-func TestRunScheduleSweep_FailedCancelStaysPendingUntilItStops(t *testing.T) {
+// A fresh booking of a gone schedule whose cancel fails has no row to hold a retry, so its one fire row says the run
+// was not cancelled.
+func TestRunScheduleSweep_FailedCancelOfAGoneBookingSaysSo(t *testing.T) {
 	t.Setenv(envScheduledRuns, "1")
-	for _, tc := range []struct {
-		reason string
-		during func(*fakeScheduleStore, uuid.UUID)
-	}{
-		{scheduleCancelPaused, func(st *fakeScheduleStore, id uuid.UUID) {
-			_, _ = st.PauseRunSchedule(context.Background(), id, schedulePausedByOwner, time.Now())
-		}},
-		{scheduleCancelUnread, func(st *fakeScheduleStore, _ uuid.UUID) { st.getErr = errors.New("fake: read failed") }},
-		{scheduleCancelGone, func(st *fakeScheduleStore, id uuid.UUID) { _, _ = st.DeleteRunSchedule(context.Background(), id) }},
-	} {
-		t.Run(tc.reason, func(t *testing.T) {
-			now := time.Now()
-			st := newFakeScheduleStore()
-			sc := st.seed(now.Add(time.Minute), false)
-			runID := uuid.New()
-			srv := scheduleTestServer(st)
-			creates, fail := 0, true
-			tick := func(at time.Time) error { // each tick a sweep of its own, as RunScheduleSweep makes one
-				sw, _ := testSweep(srv, st, at, func(w http.ResponseWriter, r *http.Request) {
-					creates++
-					booking201(runID, false, func() { tc.during(st, sc.ID) })(w, r)
-				}, true)
-				sw.cancel = func(context.Context, uuid.UUID, string) (bool, error) {
-					if fail {
-						return false, errors.New("fake: kill failed")
-					}
-					return true, nil
-				}
-				return sw.run(context.Background())
-			}
-			if err := tick(now); err == nil || !strings.Contains(err.Error(), "1 booked runs not erased or cancelled") {
-				t.Fatalf("the tick with a failed cancel answered %v; want it counted", err)
-			}
-			st.getErr = nil
-			if tc.reason == scheduleCancelGone {
-				if rows := fireRowsNaming(srv, tc.reason); len(rows) != 1 || rows[0]["cancelled"] != false {
-					t.Errorf("fire rows naming %s = %v; want one with cancelled false", tc.reason, rows)
-				}
-				return
-			}
-			got := st.row(t, sc.ID)
-			if got.LastOutcome != scheduleOutcomeCancelPending+tc.reason || got.LastRunID == nil || *got.LastRunID != runID {
-				t.Errorf("the schedule after a failed cancel = %+v; want it recorded %s%s for its run", got, scheduleOutcomeCancelPending, tc.reason)
-			}
-			if rows := fireRowsNaming(srv, tc.reason); len(rows) != 0 {
-				t.Errorf("fire rows naming %s after a failed cancel = %v; want none", tc.reason, rows)
-			}
-
-			if err := tick(got.NextAt.Add(-time.Minute)); err == nil { // the next slot is due
-				t.Fatal("a tick while the cancel still fails answered clean")
-			}
-			if again := st.row(t, sc.ID); creates != 1 || again.LastOutcome != got.LastOutcome || !again.NextAt.Equal(got.NextAt) {
-				t.Errorf("a tick while the cancel still fails: %d creates, schedule %+v; want no new booking, still pending", creates, again)
-			}
-
-			fail = false
-			if err := tick(now); err != nil {
-				t.Fatal(err)
-			}
-			if got := st.row(t, sc.ID); got.LastOutcome != scheduleOutcomeCancelled+tc.reason {
-				t.Errorf("the schedule after the cancel went through = %+v; want it recorded %s%s", got, scheduleOutcomeCancelled, tc.reason)
-			}
-			if rows := fireRowsNaming(srv, tc.reason); len(rows) != 1 || rows[0]["run_id"] != runID.String() {
-				t.Errorf("fire rows naming %s after the cancel went through = %v; want one for run %s", tc.reason, rows, runID)
-			}
-		})
+	now := time.Now()
+	st := newFakeScheduleStore()
+	sc := st.seed(now.Add(time.Minute), false)
+	runID := uuid.New()
+	srv := scheduleTestServer(st)
+	sw, _ := testSweep(srv, st, now, booking201(runID, false, func() { _, _ = st.DeleteRunSchedule(context.Background(), sc.ID) }), true)
+	sw.cancel = func(context.Context, uuid.UUID, string) (bool, error) { return false, errors.New("fake: kill failed") }
+	if err := sw.run(context.Background()); err == nil || !strings.Contains(err.Error(), "1 booked runs not erased or cancelled") {
+		t.Fatalf("the tick with a failed cancel answered %v; want it counted", err)
+	}
+	if rows := fireRowsNaming(srv, scheduleCancelGone); len(rows) != 1 || rows[0]["cancelled"] != false {
+		t.Errorf("fire rows naming %s = %v; want one with cancelled false", scheduleCancelGone, rows)
 	}
 }
 
@@ -2137,29 +2045,31 @@ func TestCancelBookedRun_FailedReadClaimsNoKill(t *testing.T) {
 	}
 }
 
-// A run that started before its booking's cancel (a terminal run with AdmittedAt set) is not stopped and claims no
-// kill; the sweep records the slot booked, with one success fire row naming the cancel as too late.
+// A run that started before its booking's pending cancel (a terminal run with AdmittedAt set) is not stopped and claims
+// no kill; the sweep records the slot booked, with one success fire row naming the cancel as too late.
 func TestRunScheduleSweep_CancelAfterTheStartIsRecordedBooked(t *testing.T) {
 	t.Setenv(envScheduledRuns, "1")
 	now := time.Now()
 	admitted := now.Add(-time.Minute)
 	st := newFakeScheduleStore()
-	sc := st.seed(now.Add(time.Minute), false)
+	sc := st.seed(now.Add(time.Hour), false)
 	runID := uuid.New()
 	st.runs = map[uuid.UUID]types.AgentRun{runID: {ID: runID, State: types.RunCompleted, AdmittedAt: &admitted}}
 	srv := scheduleTestServer(st)
 	if stopped, err := srv.cancelBookedRun(context.Background(), runID, scheduleCancelPaused); stopped || err != nil || st.kills != 0 {
 		t.Fatalf("a started run's cancel = %v, %v after %d kill claims; want false, nil, no claim", stopped, err, st.kills)
 	}
-	sw, _ := testSweep(srv, st, now, booking201(runID, false, func() {
-		_, _ = st.PauseRunSchedule(context.Background(), sc.ID, schedulePausedByOwner, time.Now())
-	}), true)
+	// The cancel an older server recorded pending for a schedule paused after its booking, retried here.
+	due := now.Add(-time.Minute)
+	sc.LastRunID, sc.LastDueAt, sc.LastOutcome = &runID, &due, scheduleOutcomeCancelPending+scheduleCancelPaused
+	st.rows[sc.ID] = sc
+	sw, _ := testSweep(srv, st, now, nil, true)
 	sw.cancel = srv.cancelBookedRun
 	if err := sw.run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := st.row(t, sc.ID); got.LastOutcome != scheduleOutcomeBooked || got.LastRunID == nil || *got.LastRunID != runID || got.NextAt.Equal(sc.NextAt) {
-		t.Errorf("the schedule after a cancel that came too late = %+v; want it past the slot, recorded %s", got, scheduleOutcomeBooked)
+	if got := st.row(t, sc.ID); got.LastOutcome != scheduleOutcomeBooked || got.LastRunID == nil || *got.LastRunID != runID || !got.NextAt.Equal(sc.NextAt) {
+		t.Errorf("the schedule after a cancel that came too late = %+v; want it recorded %s, its next start unmoved", got, scheduleOutcomeBooked)
 	}
 	var fires []types.AuditEvent
 	for _, ev := range srv.cfg.Audit.(*recRecorder).snapshot() {

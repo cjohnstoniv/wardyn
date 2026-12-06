@@ -248,12 +248,14 @@ func TestRunSchedules_DueWithFreshTakesNewRowsBehindTheKey_PG(t *testing.T) {
 
 // RecordRunSchedule and PauseRunScheduleAsRead write only to the schedule as the sweep read it. A schedule paused and
 // resumed since, with exactly the same next_at (a resume before the slot), refuses a record and a pause read under its
-// old generation, except an owed cancel, which is recorded without its pause; the same writes under the new
-// generation apply. Two resumes at one clock reading are still two generations. The pause applies to an active
+// old authority, except an owed cancel, which is recorded without its pause; the same writes under the new authority
+// apply. Two resumes at one clock reading are still two generations, and a resume by an older server, which drops the
+// generation and takes a fresh authority time, still replaces the authority read. The pause applies to an active
 // schedule only, and paused says whether this write paused it, even for a schedule already paused at the same time
 // with the same reason.
 func TestRunSchedules_RecordIsFencedOnTheAuthorityRead_PG(t *testing.T) {
-	pg := store.NewPG(runsPGPoolIsolated(t))
+	pool := runsPGPoolIsolated(t)
+	pg := store.NewPG(pool)
 	ctx := t.Context()
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	slot, next := now.Add(time.Minute), now.Add(24*time.Hour)
@@ -263,7 +265,11 @@ func TestRunSchedules_RecordIsFencedOnTheAuthorityRead_PG(t *testing.T) {
 		if err := pg.CreateRunSchedule(ctx, sc, 20); err != nil {
 			t.Fatal(err)
 		}
-		return sc
+		got, err := pg.GetRunSchedule(ctx, sc.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got // its authority time as stored
 	}
 	pause := func(sc store.RunSchedule, reason string, at time.Time) {
 		if ok, err := pg.PauseRunSchedule(ctx, sc.ID, reason, at); err != nil || !ok {
@@ -288,10 +294,26 @@ func TestRunSchedules_RecordIsFencedOnTheAuthorityRead_PG(t *testing.T) {
 	if got, err := pg.GetRunSchedule(ctx, twice.ID); err != nil || got.Generation != 2 || !got.AuthorityAt.Equal(newAuthority) {
 		t.Fatalf("resumed twice at one clock reading: %+v, %v; want generation 2", got, err)
 	}
+	// older is resumed by a server older than the generation: its authority without one, taken at olderAt.
+	older, olderAt := mk("sub-older"), now.Add(-2*time.Second)
+	oldResume := func(sc store.RunSchedule) {
+		if _, err := pool.Exec(ctx, `UPDATE run_schedules SET authority = authority - 'schedule_generation', authority_at = $2
+			WHERE id = $1`, sc.ID, olderAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldResume(older)
+	// rec is a record read at generation and the authority time of sc as created, or newAuthority once resumed.
 	rec := func(sc store.RunSchedule, wasNext time.Time, generation int64, pause string, owed bool) store.RunScheduleRecord {
-		return store.RunScheduleRecord{ID: sc.ID, WasNext: wasNext, Generation: generation, Next: next, RunID: &runID,
+		at := sc.AuthorityAt
+		if generation > 0 {
+			at = newAuthority
+		}
+		return store.RunScheduleRecord{ID: sc.ID, WasNext: wasNext, Generation: generation, AuthorityAt: at, Next: next, RunID: &runID,
 			Outcome: "cancel_pending:identity_inactive", Pause: pause, PausedAt: now, Owed: owed}
 	}
+	underOlder := rec(older, slot, 0, "groups_changed", false)
+	underOlder.AuthorityAt = olderAt
 	for _, tc := range []struct {
 		name              string
 		r                 store.RunScheduleRecord
@@ -308,6 +330,8 @@ func TestRunSchedules_RecordIsFencedOnTheAuthorityRead_PG(t *testing.T) {
 		{"resumed twice at one clock reading: decision under the second", rec(twice, slot, 2, "groups_changed", false), true, true, "groups_changed", "cancel_pending:identity_inactive", false, true},
 		{"paused by its owner", rec(byOwner, slot, 0, "identity_inactive", false), true, false, "by_owner", "cancel_pending:identity_inactive", false, true},
 		{"paused at the same time, same reason", rec(same, slot, 0, "identity_inactive", false), true, false, "identity_inactive", "cancel_pending:identity_inactive", false, true},
+		{"resumed by an older server: decision under the authority before it", rec(older, slot, 0, "groups_changed", false), false, false, "", "", true, false},
+		{"resumed by an older server: decision under its authority", underOlder, true, true, "groups_changed", "cancel_pending:identity_inactive", false, true},
 	} {
 		won, paused, err := pg.RecordRunSchedule(ctx, tc.r)
 		if err != nil || won != tc.won || paused != tc.paused {
@@ -321,15 +345,19 @@ func TestRunSchedules_RecordIsFencedOnTheAuthorityRead_PG(t *testing.T) {
 			t.Errorf("%s: schedule %+v; want paused %q (active %v), outcome %q, moved %v", tc.name, got, tc.reason, tc.active, tc.outcome, tc.nextMoved)
 		}
 	}
-	// The same pause alone: refused under the generation a resume replaced, applied under the new one.
-	other := mk("sub-other")
+	// The same pause alone: refused under the authority a resume replaced, applied under the new one, from this server
+	// or an older one.
+	other, otherOld := mk("sub-other"), mk("sub-other-older")
 	resume(other)
+	oldResume(otherOld)
 	for _, tc := range []struct {
+		sc         store.RunSchedule
 		generation int64
+		at         time.Time
 		want       bool
-	}{{0, false}, {1, true}} {
-		if ok, err := pg.PauseRunScheduleAsRead(ctx, other.ID, tc.generation, "groups_changed", now); err != nil || ok != tc.want {
-			t.Fatalf("pause read at generation %d: %v, %v; want %v", tc.generation, ok, err, tc.want)
+	}{{other, 0, other.AuthorityAt, false}, {other, 1, newAuthority, true}, {otherOld, 0, otherOld.AuthorityAt, false}, {otherOld, 0, olderAt, true}} {
+		if ok, err := pg.PauseRunScheduleAsRead(ctx, tc.sc.ID, tc.generation, tc.at, "groups_changed", now); err != nil || ok != tc.want {
+			t.Fatalf("pause of %s read at generation %d, %s: %v, %v; want %v", tc.sc.Owner, tc.generation, tc.at, ok, err, tc.want)
 		}
 	}
 }

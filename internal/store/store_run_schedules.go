@@ -50,8 +50,8 @@ type RunSchedule struct {
 	LastOutcome  string
 	CreatedAt    time.Time
 	// Generation is the authority's generation: 0 at the create, one more at each resume (ResumeRunSchedule). The
-	// sweep's writes and a booking's insert are fenced on it, not on AuthorityAt: a clock reading two resumes can
-	// repeat, which the revocation checks still read.
+	// sweep's writes and a booking's insert are fenced on it and on AuthorityAt together: the generation tells apart two
+	// resumes at one clock reading, and AuthorityAt a resume by a server older than the generation, which drops it.
 	Generation int64
 }
 
@@ -150,12 +150,12 @@ func (s PG) PauseRunSchedule(ctx context.Context, id uuid.UUID, reason string, a
 	return tag.RowsAffected() == 1, nil
 }
 
-// PauseRunScheduleAsRead is PauseRunSchedule for the leader sweep: it pauses the schedule only while it is still the
-// authority generation the sweep read, so a pause decided under an authority the owner has since replaced by a resume
-// never applies to the new one.
-func (s PG) PauseRunScheduleAsRead(ctx context.Context, id uuid.UUID, generation int64, reason string, at time.Time) (bool, error) {
+// PauseRunScheduleAsRead is PauseRunSchedule for the leader sweep: it pauses the schedule only while it still holds
+// the authority the sweep read, its generation and its authorityAt, so a pause decided under an authority the owner
+// has since replaced by a resume never applies to the new one.
+func (s PG) PauseRunScheduleAsRead(ctx context.Context, id uuid.UUID, generation int64, authorityAt time.Time, reason string, at time.Time) (bool, error) {
 	tag, err := s.Pool.Exec(ctx, `UPDATE run_schedules SET paused_at = $4, paused_reason = $3
-		WHERE id = $1 AND paused_at IS NULL AND `+runScheduleGeneration+` = $2`, id, generation, reason, at)
+		WHERE id = $1 AND paused_at IS NULL AND `+runScheduleGeneration+` = $2 AND authority_at = $5`, id, generation, reason, at, authorityAt)
 	if err != nil {
 		return false, fmt.Errorf("store: pause run schedule: %w", err)
 	}
@@ -263,36 +263,38 @@ func (s PG) AdvanceRunSchedule(ctx context.Context, id uuid.UUID, wasNext, next 
 }
 
 // RunScheduleRecord is the leader sweep's write of one occurrence's outcome to a schedule it read due at WasNext
-// under the authority generation Generation: the schedule moves to Next with RunID and Outcome recorded, and, when
-// Pause is set, is paused with that reason as of PausedAt in the same write.
+// under the authority of generation Generation taken at AuthorityAt: the schedule moves to Next with RunID and Outcome
+// recorded, and, when Pause is set, is paused with that reason as of PausedAt in the same write.
 type RunScheduleRecord struct {
-	ID         uuid.UUID
-	WasNext    time.Time
-	Generation int64
-	Next       time.Time
-	RunID      *uuid.UUID
-	Outcome    string
-	Pause      string
-	PausedAt   time.Time
+	ID          uuid.UUID
+	WasNext     time.Time
+	Generation  int64
+	AuthorityAt time.Time
+	Next        time.Time
+	RunID       *uuid.UUID
+	Outcome     string
+	Pause       string
+	PausedAt    time.Time
 	// Owed marks an outcome that carries a booked run's cancel: it is written while the occurrence is still due
 	// whatever authority the schedule now holds, and only its pause waits on the generation read.
 	Owed bool
 }
 
 // RecordRunSchedule writes r as one compare-and-set: on next_at = WasNext, so one occurrence is never recorded twice,
-// and, unless r.Owed, on the generation read, so nothing decided under an authority the owner has since replaced by a
-// resume applies to the new one. The pause applies only to an active schedule of that generation, so the outcome is
-// never recorded without its pause, nor the pause without the outcome. won reports whether the write matched; paused
-// whether this write paused the schedule, judged from the row as it stood under the write's lock.
+// and, unless r.Owed, on the authority read (its generation and AuthorityAt), so nothing decided under an authority
+// the owner has since replaced by a resume applies to the new one. The pause applies only to an active schedule under
+// that authority, so the outcome is never recorded without its pause, nor the pause without the outcome. won reports
+// whether the write matched; paused whether this write paused the schedule, judged from the row as it stood under the
+// write's lock.
 func (s PG) RecordRunSchedule(ctx context.Context, r RunScheduleRecord) (won, paused bool, err error) {
-	const sameGen = `COALESCE((s.authority->>'schedule_generation')::bigint, 0) = $3`
+	const sameGen = `COALESCE((s.authority->>'schedule_generation')::bigint, 0) = $3 AND s.authority_at = $10`
 	err = s.Pool.QueryRow(ctx, `UPDATE run_schedules s SET next_at = $4, last_due_at = $2, last_run_id = $5, last_outcome = $6,
 		paused_reason = CASE WHEN o.paused_at IS NULL AND $7 <> '' AND `+sameGen+` THEN $7 ELSE s.paused_reason END,
 		paused_at = CASE WHEN o.paused_at IS NULL AND $7 <> '' AND `+sameGen+` THEN $8 ELSE s.paused_at END
 		FROM (SELECT id, paused_at FROM run_schedules WHERE id = $1 FOR UPDATE) o
 		WHERE s.id = o.id AND s.next_at = $2 AND ($9 OR `+sameGen+`)
 		RETURNING o.paused_at IS NULL AND $7 <> '' AND `+sameGen,
-		r.ID, r.WasNext, r.Generation, r.Next, r.RunID, r.Outcome, r.Pause, r.PausedAt, r.Owed).Scan(&paused)
+		r.ID, r.WasNext, r.Generation, r.Next, r.RunID, r.Outcome, r.Pause, r.PausedAt, r.Owed, r.AuthorityAt).Scan(&paused)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return false, false, nil

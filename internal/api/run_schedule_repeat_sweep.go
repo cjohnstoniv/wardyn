@@ -257,7 +257,7 @@ func (sw *scheduleSweep) standing(ctx context.Context, sc store.RunSchedule, a q
 // written with its record (settle): a pause alone would take the schedule out of the due list and strand it. A key
 // that cannot be read pauses nothing, for the next tick.
 func (sw *scheduleSweep) pauseOwner(ctx context.Context, sc store.RunSchedule, rule scheduleRule, a queueAuthority, reason string) scheduleTick {
-	runID, found, err := sw.slotBooking(ctx, sc, a)
+	runID, found, err := slotBooking(ctx, sw.st, sc, a)
 	switch {
 	case err != nil:
 		slog.WarnContext(ctx, "wardynd: run schedule slot key unread", slog.String("schedule", sc.ID.String()), slog.Any("err", err))
@@ -270,14 +270,14 @@ func (sw *scheduleSweep) pauseOwner(ctx context.Context, sc store.RunSchedule, r
 	return scheduleTickNone
 }
 
-// slotBooking is the run sc's slot key made, if it made one: the key's scope is the one the create path holds the
-// booking's request in (runCreateKeyIDOf).
-func (sw *scheduleSweep) slotBooking(ctx context.Context, sc store.RunSchedule, a queueAuthority) (uuid.UUID, bool, error) {
-	r, err := sw.bookingRequest(ctx, sc, a, nil)
+// slotBooking is the run sc's slot key made under a, if it made one: the key's scope is the one the create path holds
+// the booking's request in (runCreateKeyIDOf).
+func slotBooking(ctx context.Context, st runScheduleStore, sc store.RunSchedule, a queueAuthority) (uuid.UUID, bool, error) {
+	r, err := bookingRequest(context.Background(), sc, a, nil)
 	if err != nil {
 		return uuid.Nil, false, err
 	}
-	return sw.st.BoundRunCreateKey(ctx, runCreateKeyIDOf(r, r.Header.Get(idempotencyKeyHeader)))
+	return st.BoundRunCreateKey(ctx, runCreateKeyIDOf(r, r.Header.Get(idempotencyKeyHeader)))
 }
 
 // missed handles a slot whose time passed unbooked. Within the create's key window its booking is replayed once
@@ -310,7 +310,7 @@ func (sw *scheduleSweep) book(ctx context.Context, sc store.RunSchedule, a queue
 	if err != nil {
 		return http.StatusBadRequest, http.Header{}, nil
 	}
-	r, err := sw.bookingRequest(ctx, sc, a, body)
+	r, err := bookingRequest(ctx, sc, a, body)
 	if err != nil {
 		return http.StatusInternalServerError, http.Header{}, nil
 	}
@@ -326,7 +326,7 @@ func (sw *scheduleSweep) book(ctx context.Context, sc store.RunSchedule, a queue
 // on its context so the booked run judges revocations from it, under the key run-schedule:<id>:<due unix>. Its context
 // names the slot and the authority generation read, which the queued insert checks under the schedule's row lock
 // (store.RunQueueEntry.Booking): a pause or resume since stores no run and binds no key.
-func (sw *scheduleSweep) bookingRequest(ctx context.Context, sc store.RunSchedule, a queueAuthority, body []byte) (*http.Request, error) {
+func bookingRequest(ctx context.Context, sc store.RunSchedule, a queueAuthority, body []byte) (*http.Request, error) {
 	ctx2 := bindAuthority(ctx, a, contextChoice{})
 	if a.Epoch != nil {
 		ctx2 = oidc.WithAuthorityEpoch(ctx2, *a.Epoch)
@@ -334,7 +334,8 @@ func (sw *scheduleSweep) bookingRequest(ctx context.Context, sc store.RunSchedul
 	if a.Seq != 0 {
 		ctx2 = oidc.WithRevocationSeq(ctx2, a.Sub, a.Seq)
 	}
-	ctx2 = context.WithValue(ctx2, scheduleBookingKey{}, store.ScheduleBooking{Schedule: sc.ID, Slot: sc.NextAt, Generation: sc.Generation})
+	ctx2 = context.WithValue(ctx2, scheduleBookingKey{}, store.ScheduleBooking{Schedule: sc.ID, Slot: sc.NextAt,
+		Generation: sc.Generation, AuthorityAt: sc.AuthorityAt})
 	r, err := http.NewRequestWithContext(ctx2, http.MethodPost, "/api/v1/runs", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -352,9 +353,9 @@ func (sw *scheduleSweep) faultOnServerError(sc store.RunSchedule, code int) {
 	}
 }
 
-// outcome records what a booking came to. A fresh 201 re-reads the schedule (a Pause, Delete or erasure in the
-// tick, or a failed read, cancels the run it made) and re-checks the owner; a replayed 201 was booked before any
-// such change and keeps its run, unless that run ended before it started (settle). A refusal by the owner's standing
+// outcome records what a booking came to. A fresh 201 re-reads the schedule (a Delete or erasure in the tick cancels
+// the run it made) and re-checks the owner; a replayed 201 was booked before any such change and keeps its run, unless
+// that run ended before it started (settle). A refusal by the owner's standing
 // pauses the schedule; a busy key or a fault leaves it for the next tick; any other refusal skips this slot.
 func (sw *scheduleSweep) outcome(ctx context.Context, sc store.RunSchedule, rule scheduleRule, a queueAuthority, code int, hdr http.Header, body []byte) scheduleTick {
 	reason := bookingReason(body)
@@ -398,17 +399,21 @@ func (sw *scheduleSweep) booked(ctx context.Context, sc store.RunSchedule, rule 
 	if hdr.Get(idempotentReplayedHeader) == "true" {
 		return sw.settle(ctx, sc, rule, a, runID, true, map[string]any{"replayed": true}, "")
 	}
-	cur, err := sw.st.GetRunSchedule(ctx, sc.ID)
+	// The insert stored the run only while the schedule was active at this slot under the authority read, and held it
+	// on the row in the same commit, where the schedule shows it booked; so a pause read here came after that and keeps
+	// the run, as a pause of any booked start does. Only a gone schedule cancels it (dropBooked).
+	_, err := sw.st.GetRunSchedule(ctx, sc.ID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return sw.dropBooked(ctx, sc, rule, runID, scheduleCancelGone)
+		return sw.dropBooked(ctx, sc, runID)
 	case err != nil:
-		// The store failed: the tick counts it, and the run is still cancelled, since the schedule may be paused or gone.
+		// The store failed: the tick counts it, and the booking stays held for the next tick to settle. A schedule
+		// gone meanwhile had its run marked by the insert (settleErasures), or deleted after it, which an erasure's own
+		// cancel then reaches.
 		slog.WarnContext(ctx, "wardynd: run schedule unread after its booking", slog.String("schedule", sc.ID.String()), slog.Any("err", err))
 		sw.fault(sc)
-		return sw.dropBooked(ctx, sc, rule, runID, scheduleCancelUnread)
-	case cur.PausedAt != nil:
-		return sw.dropBooked(ctx, sc, rule, runID, scheduleCancelPaused)
+		sw.holdBooking(ctx, sc, runID)
+		return scheduleTickNone
 	}
 	return sw.settle(ctx, sc, rule, a, runID, false, nil, "")
 }
@@ -501,33 +506,26 @@ func (sw *scheduleSweep) holdBooking(ctx context.Context, sc store.RunSchedule, 
 	}
 }
 
-// dropBooked cancels a fresh booking whose schedule is gone, paused or unread, with reason, and moves the
-// schedule past the slot (dropAdvance), so a later replay of the slot's key never records the killed run
-// booked. A gone schedule (the owner's Delete or an erasure) also erases that one run while it still waits
-// (eraseBooked), first marking it so that no promotion takes it, unless its create already did. The cancel waits
-// for that erasure: a step that fails leaves the run QUEUED, never cancelled with its text, and settleErasures
-// finishes a marked run on a later tick. A run left unmarked was booked before its schedule went, so an erasure's
-// own blank and cancel reach it, and an owner's Delete leaves a booked start in place.
-func (sw *scheduleSweep) dropBooked(ctx context.Context, sc store.RunSchedule, rule scheduleRule, runID uuid.UUID, reason string) scheduleTick {
-	if reason == scheduleCancelGone {
-		if run, err := sw.s.cfg.Store.GetRun(ctx, runID); err != nil || run.State == types.RunQueued {
-			if _, err := sw.st.MarkQueuedRunTasksErased(ctx, runID); err != nil {
-				slog.WarnContext(ctx, "wardynd: run schedule booking not marked erased", slog.String("run_id", runID.String()), slog.Any("err", err))
-				sw.faultRun(runID)
-			}
-			if !sw.eraseBooked(ctx, runID) {
-				sw.fire(ctx, sc, &runID, "failure", map[string]any{"reason": reason, "run_id": runID, "due_at": sc.NextAt, "cancelled": false})
-				return scheduleTickNone
-			}
+// dropBooked cancels a fresh booking whose schedule is gone (the owner's Delete or an erasure), first erasing that one
+// run while it still waits (eraseBooked) and marking it so that no promotion takes it, unless its create already did.
+// The cancel waits for that erasure: a step that fails leaves the run QUEUED, never cancelled with its text, and
+// settleErasures finishes a marked run on a later tick. A run left unmarked was booked before its schedule went, so an
+// erasure's own blank and cancel reach it, and an owner's Delete leaves a booked start in place.
+func (sw *scheduleSweep) dropBooked(ctx context.Context, sc store.RunSchedule, runID uuid.UUID) scheduleTick {
+	reason := scheduleCancelGone
+	if run, err := sw.s.cfg.Store.GetRun(ctx, runID); err != nil || run.State == types.RunQueued {
+		if _, err := sw.st.MarkQueuedRunTasksErased(ctx, runID); err != nil {
+			slog.WarnContext(ctx, "wardynd: run schedule booking not marked erased", slog.String("run_id", runID.String()), slog.Any("err", err))
+			sw.faultRun(runID)
+		}
+		if !sw.eraseBooked(ctx, runID) {
+			sw.fire(ctx, sc, &runID, "failure", map[string]any{"reason": reason, "run_id": runID, "due_at": sc.NextAt, "cancelled": false})
+			return scheduleTickNone
 		}
 	}
-	stopped, err := sw.cancel(ctx, runID, scheduleKillReason(reason))
+	stopped, err := sw.cancel(ctx, runID, reason)
 	if err != nil {
 		sw.faultRun(runID)
-	}
-	if reason != scheduleCancelGone {
-		sw.dropAdvance(ctx, sc, rule, runID, reason, stopped, err)
-		return scheduleTickNone
 	}
 	// A gone schedule has no row to advance or to retry from, so its fire row cannot wait on either, and says
 	// whether the run was stopped; only the sweep that got the fresh 201 reaches here, so two sweeps write one row.
@@ -594,18 +592,24 @@ func (sw *scheduleSweep) advance(ctx context.Context, sc store.RunSchedule, rule
 }
 
 // advancePaused records the slot's outcome, moves the schedule to its next occurrence and, when reason is not "",
-// pauses it as the system with reason, all in one write (record).
+// pauses it as the system with reason, all in one write (record). The next occurrence is the first after both the slot
+// and the authority's issue: a resume that kept a slot already passed (resumeNext) books no start that fell while the
+// schedule was paused.
 func (sw *scheduleSweep) advancePaused(ctx context.Context, sc store.RunSchedule, rule scheduleRule, runID *uuid.UUID, outcome, reason string) bool {
-	return sw.record(ctx, sc, store.RunScheduleRecord{Next: rule.nextOccurrence(sc.NextAt), RunID: runID, Outcome: outcome, Pause: reason})
+	from := sc.NextAt
+	if sc.AuthorityAt.After(from) {
+		from = sc.AuthorityAt
+	}
+	return sw.record(ctx, sc, store.RunScheduleRecord{Next: rule.nextOccurrence(from), RunID: runID, Outcome: outcome, Pause: reason})
 }
 
 // record writes r to sc as this sweep read it (RecordRunSchedule): only while sc is still due at the occurrence read
-// and, unless r.Owed, still holds the authority generation read, so a resume since leaves the decision to the next
-// tick under the new authority; an owed cancel is still recorded then, without its pause (a resume keeps an unsettled
-// booking's slot, resumeNext). The pause's run.schedule.pause row is written when this write paused the schedule. It
-// reports whether the write matched; a write that fails is a fault.
+// and, unless r.Owed, still holds the authority read (its generation and the time it was taken), so a resume since
+// leaves the decision to the next tick under the new authority; an owed cancel is still recorded then, without its
+// pause (a resume keeps an unsettled booking's slot, resumeNext). The pause's run.schedule.pause row is written when
+// this write paused the schedule. It reports whether the write matched; a write that fails is a fault.
 func (sw *scheduleSweep) record(ctx context.Context, sc store.RunSchedule, r store.RunScheduleRecord) bool {
-	r.ID, r.WasNext, r.Generation, r.PausedAt = sc.ID, sc.NextAt, sc.Generation, sw.now
+	r.ID, r.WasNext, r.Generation, r.AuthorityAt, r.PausedAt = sc.ID, sc.NextAt, sc.Generation, sc.AuthorityAt, sw.now
 	won, paused, err := sw.st.RecordRunSchedule(ctx, r)
 	if err != nil {
 		slog.WarnContext(ctx, "wardynd: run schedule record failed", slog.String("schedule", sc.ID.String()), slog.Any("err", err))
@@ -619,9 +623,9 @@ func (sw *scheduleSweep) record(ctx context.Context, sc store.RunSchedule, r sto
 }
 
 // pause pauses a schedule as the system, with the reason; the row is written only when it is active and still holds
-// the authority generation this sweep read (PauseRunScheduleAsRead).
+// the authority this sweep read (PauseRunScheduleAsRead).
 func (sw *scheduleSweep) pause(ctx context.Context, sc store.RunSchedule, reason string) {
-	paused, err := sw.st.PauseRunScheduleAsRead(ctx, sc.ID, sc.Generation, reason, sw.now)
+	paused, err := sw.st.PauseRunScheduleAsRead(ctx, sc.ID, sc.Generation, sc.AuthorityAt, reason, sw.now)
 	if err != nil {
 		slog.WarnContext(ctx, "wardynd: run schedule pause failed", slog.String("schedule", sc.ID.String()), slog.Any("err", err))
 		sw.fault(sc)

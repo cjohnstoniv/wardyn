@@ -18,14 +18,14 @@ import (
 )
 
 // insertBooking is a booking's create as the queued insert answers it: for a schedule still active at the slot under
-// the generation read, runID stored with its key bound and held on the row as the slot's booking; for one paused,
+// the authority read, runID stored with its key bound and held on the row as the slot's booking; for one paused,
 // moved or resumed since, the answer its sweep records nothing on (store.ErrScheduleBookingStale).
 func insertBooking(st *fakeScheduleStore, runID uuid.UUID) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		b := scheduleBookingFrom(r.Context())
 		st.mu.Lock()
 		sc, ok := st.rows[b.Schedule]
-		stale := ok && (sc.PausedAt != nil || !sc.NextAt.Equal(b.Slot) || sc.Generation != b.Generation)
+		stale := ok && (sc.PausedAt != nil || !sc.NextAt.Equal(b.Slot) || sc.Generation != b.Generation || !sc.AuthorityAt.Equal(b.AuthorityAt))
 		if ok && !stale {
 			slot, id := b.Slot, runID
 			sc.LastDueAt, sc.LastRunID, sc.LastOutcome = &slot, &id, scheduleOutcomeBooked
@@ -52,7 +52,7 @@ func pauseAndResume(t *testing.T, st *fakeScheduleStore, sc store.RunSchedule, a
 		t.Fatalf("pause: %v, %v", ok, err)
 	}
 	got, ok, err := st.ResumeRunSchedule(context.Background(), sc.ID, sc.Authority, at, func(cur store.RunSchedule) time.Time {
-		return resumeNext(rule, cur, at)
+		return resumeNext(rule, cur, at, false)
 	})
 	if err != nil || !ok {
 		t.Fatalf("resume: %v, %v", ok, err)
@@ -195,5 +195,52 @@ func TestRunScheduleSweep_ResumeBeforeABookedSlotFiresOnce(t *testing.T) {
 	got := st.row(t, sc.ID)
 	if *creates3 != 1 || got.LastRunID == nil || *got.LastRunID != nextRun || !got.LastDueAt.Equal(successor) || fireRowsBooked(srv, nextRun) != 1 {
 		t.Errorf("at the slot after it: %d creates, schedule %+v; want run %s booked for %s with one success row", *creates3, got, nextRun, successor)
+	}
+}
+
+// A held booking whose schedule stays paused longer than one period, then is resumed, is settled at its kept slot and
+// moves to the first start after the resume, so no start that fell during the pause is booked or recorded missed. On
+// the base the settle moved the schedule to the start after the slot, already passed, and the next tick wrote a
+// failure row for it.
+func TestRunScheduleSweep_ALongPauseBooksNoStartFromThePause(t *testing.T) {
+	t.Setenv(envScheduledRuns, "1")
+	now := time.Now()
+	st := newFakeScheduleStore()
+	sc := st.seed(now.Add(time.Minute).Truncate(time.Minute), false)
+	rule, err := scheduleRuleOf(sc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runID := uuid.New()
+	st.runs = map[uuid.UUID]types.AgentRun{runID: {ID: runID, State: types.RunQueued}}
+	srv := scheduleTestServer(st)
+	sw, _ := testSweep(srv, st, now, insertBooking(st, runID), true)
+	st.advanceErr = errors.New("fake: write failed")
+	if err := sw.run(context.Background()); err == nil {
+		t.Fatal("a tick whose record failed answered clean")
+	}
+	st.advanceErr = nil
+	resumedAt := sc.NextAt.Add(25 * time.Hour) // a daily schedule paused past its next start
+	if got := pauseAndResume(t, st, sc, resumedAt); !got.NextAt.Equal(sc.NextAt) || !scheduleBookingHeld(got) {
+		t.Fatalf("after the resume the schedule is %+v; want its held slot %s kept", got, sc.NextAt)
+	}
+	for range 2 {
+		next, creates := testSweep(srv, st, resumedAt.Add(time.Second), answers(http.StatusUnprocessableEntity), true)
+		if err := next.run(context.Background()); err != nil || *creates != 0 {
+			t.Fatalf("a tick after the resume: %v, %d creates; want no booking", err, *creates)
+		}
+	}
+	got := st.row(t, sc.ID)
+	if got.LastRunID == nil || *got.LastRunID != runID || got.LastOutcome != scheduleOutcomeBooked || !got.NextAt.Equal(rule.nextOccurrence(resumedAt)) {
+		t.Errorf("the schedule after the ticks = %+v; want run %s recorded booked and the first start after the resume", got, runID)
+	}
+	fires := 0
+	for _, ev := range srv.cfg.Audit.(*recRecorder).snapshot() {
+		if ev.Action == "run.schedule.fire" {
+			fires++
+		}
+	}
+	if fires != 1 || fireRowsBooked(srv, runID) != 1 {
+		t.Errorf("run.schedule.fire rows = %d (%d for the run); want the run's one success row only", fires, fireRowsBooked(srv, runID))
 	}
 }

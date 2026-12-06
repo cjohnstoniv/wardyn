@@ -85,7 +85,8 @@ const (
 
 // Why the sweep cancelled a booking it made, or recorded a replayed one as not booked: the kill's reason, the
 // fire row's, and after scheduleOutcomeCancelled the slot's outcome. A booking whose owner may no longer act is
-// killed session_revoked, as their queued runs are when their credentials are revoked (cancelQueuedRunsOf).
+// killed session_revoked, as their queued runs are when their credentials are revoked (cancelQueuedRunsOf). The
+// paused and unread causes are a server before 0.11.1's, still settled when it left one pending (retryCancels).
 const (
 	scheduleCancelGone   = "schedule_gone"
 	scheduleCancelPaused = "schedule_paused"
@@ -118,7 +119,7 @@ type runScheduleStore interface {
 	DueRunSchedulesWithFresh(ctx context.Context, before, afterAt time.Time, afterID uuid.UUID, since time.Time, limit int) ([]store.RunSchedule, error)
 	BoundRunCreateKey(ctx context.Context, id store.RunCreateKeyID) (uuid.UUID, bool, error)
 	RecordRunSchedule(ctx context.Context, r store.RunScheduleRecord) (won, paused bool, err error)
-	PauseRunScheduleAsRead(ctx context.Context, id uuid.UUID, generation int64, reason string, at time.Time) (bool, error)
+	PauseRunScheduleAsRead(ctx context.Context, id uuid.UUID, generation int64, authorityAt time.Time, reason string, at time.Time) (bool, error)
 	AdvanceRunSchedule(ctx context.Context, id uuid.UUID, wasNext, next time.Time, runID *uuid.UUID, outcome string) (bool, error)
 	ScheduleOwnerSignedInAt(ctx context.Context, principal string) (time.Time, bool, error)
 	GetPrincipalGroups(ctx context.Context, principal, portal string) (store.PrincipalGroups, error)
@@ -591,8 +592,15 @@ func (s *Server) handleResumeRunSchedule(w http.ResponseWriter, r *http.Request)
 	}
 	now := s.cfg.Now()
 	ctx := r.Context()
+	keyed, err := slotKeyBooked(ctx, st, sc, a, now)
+	if err != nil {
+		writeServerError(w, r, "read run schedule booking key", err)
+		return
+	}
+	// keyed is read before the resume's lock, for the slot read here: a key bound since was bound by an insert that
+	// also held its run on the row, which resumeNext reads under the lock.
 	got, resumed, err := st.ResumeRunSchedule(ctx, sc.ID, mustJSON(a), now, func(cur store.RunSchedule) time.Time {
-		return resumeNext(rule, cur, now)
+		return resumeNext(rule, cur, now, keyed && cur.NextAt.Equal(sc.NextAt))
 	})
 	if err != nil {
 		writeServerError(w, r, "resume run schedule", err)
@@ -607,17 +615,34 @@ func (s *Server) handleResumeRunSchedule(w http.ResponseWriter, r *http.Request)
 }
 
 // resumeNext is the start a resumed schedule is due at, from its row under the resume's lock. A booking not yet settled
-// (scheduleBookingHeld: its insert wrote it, or a failed read held it) keeps its slot, even one already passed, so the
-// sweep still settles it and a cancel it owes is still recorded on that slot. Otherwise it is the first start after
-// now and after the last slot recorded, so a slot already booked or recorded is never settled twice.
-func resumeNext(rule scheduleRule, cur store.RunSchedule, now time.Time) time.Time {
-	if scheduleBookingHeld(cur) {
+// keeps its slot, even one already passed, so the sweep still settles it and a cancel it owes is still recorded on that
+// slot: one held on the row (scheduleBookingHeld: its insert wrote it, or a failed read held it), or one its slot's key
+// alone names (keyed, slotKeyBooked). Otherwise it is the first start after now and after the last slot recorded, so a
+// slot already booked or recorded is never settled twice.
+func resumeNext(rule scheduleRule, cur store.RunSchedule, now time.Time, keyed bool) time.Time {
+	if keyed || scheduleBookingHeld(cur) {
 		return cur.NextAt
 	}
 	if cur.LastDueAt != nil && cur.LastDueAt.After(now) {
 		now = *cur.LastDueAt
 	}
 	return rule.nextOccurrence(now)
+}
+
+// slotKeyBooked reports whether cur's passed slot has a run its key made that the row does not hold: a booking a server
+// before 0.11.1 stored without holding it, whose record then failed. The key is looked up only within the 24 hours the
+// sweep replays it in (scheduleReplayWindow), so the sweep then records that run. It is scoped by the authority the
+// sweep booked under, cur's; one this server cannot read is scoped by a, the same owner's.
+func slotKeyBooked(ctx context.Context, st runScheduleStore, cur store.RunSchedule, a queueAuthority, now time.Time) (bool, error) {
+	if scheduleBookingHeld(cur) || cur.NextAt.After(now) || now.Sub(cur.NextAt) >= scheduleReplayWindow {
+		return false, nil
+	}
+	var stored queueAuthority
+	if json.Unmarshal(cur.Authority, &stored) == nil {
+		a = stored
+	}
+	_, found, err := slotBooking(ctx, st, cur, a)
+	return found, err
 }
 
 // handleDeleteRunSchedule is DELETE /run-schedules/{id}, for the owner or an operator. A start already booked
