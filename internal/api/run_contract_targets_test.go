@@ -150,43 +150,68 @@ func TestTargetOverlapRefusalAgreesWithPairwise(t *testing.T) {
 	}
 }
 
-// TestTargetOverlapRefusalLongListsCompact places dozens of mounts that share one of three carrier sets, repeated
-// and nested at several depths, so each node's multi-carrier list compacts more than once, then probes the list
-// with a target that overlaps many of them. The probe must name the same mount as the pairwise check: the earliest
-// one with no carrier in common with it, which only holds while a compaction keeps the first mount of a set.
+// TestTargetOverlapRefusalLongListsCompact places dozens of mounts that share one of three carrier sets, so each
+// node's multi-carrier list compacts more than once, then probes the list with a target that overlaps many of them.
+// The probe must name the same mount as the pairwise check: the earliest one with no carrier in common with it,
+// which only holds while a compaction keeps the first mount of a set. The refusal's wording puts the inner path
+// first and names the outer mount, so a probe that encloses the mounts is named as the outer one and the mount it
+// selected shows as the inner path; a probe inside a mount names that mount. It runs over mounts that are siblings on
+// four branches, and over mounts nested in four levels, where several share each level's path.
 func TestTargetOverlapRefusalLongListsCompact(t *testing.T) {
 	const base = "/home/agent/w"
+	const inside, equal = "%s is inside %s, where %s mounts. Two mounts can't nest.", "%s is also where %s mounts. Give one of them another path."
 	sets := [][]string{{"A", "B"}, {"B", "C"}, {"A", "C"}}
-	var mounts []runTarget
-	for i := 0; i < 60; i++ {
-		owner := fmt.Sprintf("m%02d", i)
-		mounts = append(mounts, runTarget{kind: attachmentFolder, owner: owner, name: owner, carriers: sets[i%len(sets)],
-			target: fmt.Sprintf("%s/d%d/m%02d", base, i%4, i)})
+	lists := func(target func(i int) string) []runTarget {
+		var mounts []runTarget
+		for i := 0; i < 60; i++ {
+			owner := fmt.Sprintf("m%02d", i)
+			mounts = append(mounts, runTarget{kind: attachmentFolder, owner: owner, name: owner, carriers: sets[i%len(sets)], target: target(i)})
+		}
+		return mounts
 	}
 	probe := func(owner string, carriers []string, target string) runTarget {
 		return runTarget{kind: attachmentFolder, owner: owner, name: owner, carriers: carriers, target: target}
 	}
-	for _, tc := range []struct {
+	type probeCase struct {
 		name  string
 		probe runTarget
-		names string // the mount the refusal must name: the earliest that shares no carrier with the probe
+		want  string // the refusal's whole sentence
+	}
+	siblings := func(i int) string { return fmt.Sprintf("%s/d%d/m%02d", base, i%4, i) }
+	nested := func(i int) string { return base + strings.Repeat("/n", i%4+1) }
+	for layout, c := range map[string]struct {
+		target func(int) string
+		probes []probeCase
 	}{
-		{"around all of them, a stranger", probe("Z", []string{"Z"}, base), "m00"},
-		{"around all of them, sharing the first set's carriers", probe("A", []string{"A"}, base), "m01"},
-		{"around all of them, sharing two sets' carriers", probe("B", []string{"B"}, base), "m02"},
-		{"around one depth's mounts", probe("Z", []string{"Z"}, base+"/d3"), "m03"},
-		{"at the path of a mount", probe("Z", []string{"Z"}, mounts[41].target), "m41"},
+		"siblings on four branches": {siblings, []probeCase{
+			// Enclosing probes: the mount each selects is the inner path, the probe is the outer mount named.
+			{"around all, a stranger", probe("Z", []string{"Z"}, base), fmt.Sprintf(inside, base+"/d0/m00", base, "Z")},
+			{"around all, sharing the first set's carrier", probe("A", []string{"A"}, base), fmt.Sprintf(inside, base+"/d1/m01", base, "A")},
+			{"around all, sharing two sets' carrier", probe("B", []string{"B"}, base), fmt.Sprintf(inside, base+"/d2/m02", base, "B")},
+			{"around one branch", probe("Z", []string{"Z"}, base+"/d3"), fmt.Sprintf(inside, base+"/d3/m03", base+"/d3", "Z")},
+			{"at the path of a mount", probe("Z", []string{"Z"}, siblings(41)), fmt.Sprintf(equal, siblings(41), "m41")},
+		}},
+		"nested in four levels": {nested, []probeCase{
+			{"around all, a stranger", probe("Z", []string{"Z"}, base), fmt.Sprintf(inside, base+"/n", base, "Z")},
+			{"around all, sharing the first set's carrier", probe("A", []string{"A"}, base), fmt.Sprintf(inside, base+"/n/n", base, "A")},
+			{"inside every level, a stranger", probe("Z", []string{"Z"}, base+"/n/n/n/n/x"), fmt.Sprintf(inside, base+"/n/n/n/n/x", base+"/n", "m00")},
+			{"inside every level, sharing the first set's carrier", probe("A", []string{"A"}, base+"/n/n/n/n/x"), fmt.Sprintf(inside, base+"/n/n/n/n/x", base+"/n/n", "m01")},
+			{"inside the third level, sharing two sets' carrier", probe("B", []string{"B"}, base+"/n/n/n/x"), fmt.Sprintf(inside, base+"/n/n/n/x", base+"/n/n/n", "m02")},
+		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			targets := append(slices.Clone(mounts), tc.probe)
-			got := targetOverlapRefusal(targets)
-			if want := targetOverlapRefusalPairwise(targets); !sameRefusal(got, want) {
-				t.Fatalf("refusal %+v differs from the pairwise check %+v", got, want)
-			}
-			if got == nil || got.body.Reason != reasonWorkspaceTargetOverlap || !strings.Contains(got.body.Error, "where "+tc.names+" mounts") {
-				t.Fatalf("refusal = %+v, want it to name %s", got, tc.names)
-			}
-		})
+		mounts := lists(c.target)
+		for _, tc := range c.probes {
+			t.Run(layout+"/"+tc.name, func(t *testing.T) {
+				targets := append(slices.Clone(mounts), tc.probe)
+				got := targetOverlapRefusal(targets)
+				if want := targetOverlapRefusalPairwise(targets); !sameRefusal(got, want) {
+					t.Fatalf("refusal %+v differs from the pairwise check %+v", got, want)
+				}
+				if got == nil || got.body.Reason != reasonWorkspaceTargetOverlap || got.body.Error != tc.want {
+					t.Fatalf("refusal = %+v, want %q", got, tc.want)
+				}
+			})
+		}
 	}
 }
 
