@@ -253,7 +253,7 @@ done < <( { cut -d, -f3 "$tmp/go.csv"; jq -r '.[][] | .license // empty' "$tmp/u
   echo "| path | upstream | licence |"
   echo "|---|---|---|"
   echo "| \`ui/src/app/components/ui/\` | shadcn/ui — https://ui.shadcn.com | MIT, Copyright (c) 2023 shadcn |"
-  echo "| \`ui/e2e/demo/assets/player/\` | asciinema-player 3.16.0 | Apache-2.0 |"
+  echo "| \`ui/e2e/demo/assets/player/\` | asciinema-player 3.16.0 | Apache-2.0; it bundles MIT code from Solid Primitives and solid-transition-group, with their texts in \`LICENSE-bundled\` beside it |"
   echo "| \`internal/contentscan/gitleaks/\` | gitleaks v8.30.1 rule data (\`config/gitleaks.toml\`, unmodified) — https://github.com/gitleaks/gitleaks | MIT, Copyright (c) 2019 Zachary Rice; text in \`licenses/texts/in-tree/gitleaks/LICENSE\` |"
   echo
   echo "## Components invoked as separate processes, not linked"
