@@ -2,14 +2,18 @@
 
 The images above were published at 0.10.0, at every 0.10.x patch through 0.10.6
 and at every 0.11.0 release candidate before rc.14, and those tags are still
-pullable, but the tables above are the 0.11.0-rc.14 scan. The previous tables (the
-0.10.0 scan, with the asciinema modification notes added at 0.10.1) are recorded at
-the v0.11.0-rc.14 tag (`git show v0.11.0-rc.14:deploy/images/THIRD-PARTY-GPL.md`).
-The corresponding-source obligation for those tags is discharged the same way as
-for the tags above: `https://snapshot.debian.org` pinned to each package's own
-version, or `apt-get source <package>` on a trixie host, which that earlier record
-and the tables above are enough to reconstruct. The offer for them stands while
-the tags remain pullable, and for three years after the last copy is conveyed.
+pullable. The tables above are amd64 scans of the 0.11.0-rc.14 published images.
+The previous tables (the 0.10.0 scan, with the asciinema modification notes added
+at 0.10.1) are recorded at the v0.11.0-rc.14 tag
+(`git show v0.11.0-rc.14:deploy/images/THIRD-PARTY-GPL.md`). Neither scan shows
+which package versions an image published at an intermediate tag, or for another
+platform, carries. For that, read the image SBOMs (`sbom-<image>.cdx.json`) attached
+to that tag's GitHub release, scan the image at its platform digest, or request the
+source as described above. The corresponding-source obligation for those tags is
+discharged the same way as for the tags above: `https://snapshot.debian.org`
+pinned to each package's own version, or `apt-get source <package>` on a trixie
+host. The offer for them stands while the tags remain pullable, and for three
+years after the last copy is conveyed.
 
 ## Intermediate tags 0.9.4 through 0.10.0-rc.26, not individually re-scanned (still pullable)
 
