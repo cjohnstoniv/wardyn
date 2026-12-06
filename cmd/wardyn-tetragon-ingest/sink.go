@@ -277,7 +277,13 @@ func (s *eventSink) refreshToken() string {
 // emit queues an event without blocking and reports whether it was queued. On a full buffer the event is dropped
 // and the drop counter is incremented (mirrors decisionSink.emit); a closed sink queues nothing. A caller whose
 // row must not be lost (a coverage row) keeps its state unchanged on false and writes the row again later.
-func (s *eventSink) emit(ev types.AuditEvent) bool {
+func (s *eventSink) emit(ev types.AuditEvent) bool { return s.queue(ev, true) }
+
+// emitCoverage is emit for a coverage row the caller writes again when refused: the refusal is a retry, not a lost
+// event, so the heartbeat's dropped count does not rise.
+func (s *eventSink) emitCoverage(ev types.AuditEvent) bool { return s.queue(ev, false) }
+
+func (s *eventSink) queue(ev types.AuditEvent, countDrop bool) bool {
 	// Hold the lock ACROSS the send. close() takes the same lock to set closed +
 	// close(s.ch), so emit either fully precedes close (sends to an open channel)
 	// or observes closed and returns — it can never send on a closed channel (which
@@ -292,7 +298,9 @@ func (s *eventSink) emit(ev types.AuditEvent) bool {
 	case s.ch <- ev:
 		return true
 	default:
-		s.dropped.Add(1)
+		if countDrop {
+			s.dropped.Add(1)
+		}
 		return false
 	}
 }

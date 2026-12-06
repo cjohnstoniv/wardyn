@@ -517,7 +517,7 @@ func TestGvisorReceiver_StartupSweep(t *testing.T) {
 				{ID: id('h'), Runtime: "runsc-trace", Running: true, StartedAt: before}, // no run
 			}, nil
 		}}
-	if ok, _, _ := r.register(&gvisorLive{run: runs[id('f')], container: id('f')}); !ok {
+	if ok, _, _ := r.register(&gvisorLive{run: runs[id('f')], container: id('f')}, 0); !ok {
 		t.Fatal("register refused")
 	}
 	r.sweep(context.Background(), listened)
@@ -1426,5 +1426,129 @@ func TestGvisorReceiver_SweepStoppedWithOwedLossIsLogged(t *testing.T) {
 	r.sweep(ctx, time.Now())
 	if out := logs.String(); !strings.Contains(out, run.String()) || !strings.Contains(out, gvContainer) || !strings.Contains(out, "stopped before its lost row") {
 		t.Errorf("the owed loss is not in the log:\n%s", out)
+	}
+}
+
+// A refused connection's unattributed points are charged to the holder under the lock that names it the holder, so a
+// takeover that follows copies them: they are never added to a holder that has already been replaced.
+func TestGvisorReceiver_RefusedClaimIsChargedToTheHolderUnderTheLock(t *testing.T) {
+	r := &gvisorReceiver{}
+	holder := &gvisorLive{run: uuid.New(), container: gvContainer}
+	if ok, _, _ := r.register(holder, 0); !ok {
+		t.Fatal("the first connection was refused")
+	}
+	if ok, _, held := r.register(&gvisorLive{run: uuid.New(), container: gvContainer}, 3); ok || held != holder {
+		t.Fatalf("a second claim: ok %v, held %p, want it refused with the holder returned", ok, held)
+	}
+	if n := holder.unattributed.Load(); n != 3 {
+		t.Fatalf("holder unattributed %d, want the refused claim's 3 charged by register", n)
+	}
+	holder.closing.Store(true)
+	next := &gvisorLive{run: holder.run, container: gvContainer}
+	if ok, _, _ := r.register(next, 5); !ok {
+		t.Fatal("a closing holder was not taken over")
+	}
+	if n := next.unattributed.Load(); n != 3 {
+		t.Errorf("the new holder carries %d, want the old holder's 3 and no charge of its own (taken over, not refused)", n)
+	}
+}
+
+// Coverage rows go through the receiver's coverage path, events through emit.
+func TestGvisorReceiver_CoverageRowsUseTheCoveragePath(t *testing.T) {
+	var events, cover []types.AuditEvent
+	r := &gvisorReceiver{
+		emit:  func(ev types.AuditEvent) bool { events = append(events, ev); return true },
+		cover: func(ev types.AuditEvent) bool { cover = append(cover, ev); return true },
+	}
+	l := &gvisorLive{run: uuid.New(), container: gvContainer}
+	r.live = map[string]*gvisorLive{gvContainer: l}
+	if queued, owed := r.writeLive(l); !queued || owed {
+		t.Fatalf("writeLive = %v, %v", queued, owed)
+	}
+	if !r.lost(l) {
+		t.Fatal("lost refused")
+	}
+	if len(events) != 0 || len(cover) != 2 {
+		t.Errorf("events %s, coverage %s; want the live and lost rows on the coverage path", actionsOf(events), actionsOf(cover))
+	}
+}
+
+// A sweep whose receiver stops while it looks at Docker again still names a lost row it already owed: stopped is not
+// settled, so the entry is not dropped before the log sees it. The context is never canceled here.
+func TestGvisorReceiver_SweepStoppedDuringTheNextListingNamesTheOwedLoss(t *testing.T) {
+	logs := &syncBuffer{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	run := uuid.New()
+	corr := &gvCorr{known: map[string]uuid.UUID{gvContainer: run}}
+	inSecond, release := make(chan struct{}), make(chan struct{})
+	lists := 0
+	r := &gvisorReceiver{corr: corr, tick: time.Millisecond,
+		emit: func(types.AuditEvent) bool { return false },
+		traced: func(context.Context) ([]tracedContainer, error) {
+			lists++
+			if lists == 2 {
+				close(inSecond)
+				<-release
+			}
+			return []tracedContainer{{ID: gvContainer, Runtime: "runsc-trace", Running: true, StartedAt: time.Now().Add(-time.Hour)}}, nil
+		}}
+	done := make(chan struct{})
+	go func() { defer close(done); r.sweep(context.Background(), time.Now()) }()
+	select {
+	case <-inSecond:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sweep never reached its second listing")
+	}
+	r.shutdown() // the receiver stops during the listing
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sweep never ended")
+	}
+	if out := logs.String(); !strings.Contains(out, run.String()) || !strings.Contains(out, gvContainer) || !strings.Contains(out, "stopped before its lost row") {
+		t.Errorf("the owed loss is not in the log:\n%s", out)
+	}
+}
+
+// The stop that start answers waits for the sweep: a sweep ended while it waits on Docker has logged what it owed by
+// the time stop returns.
+func TestGvisorReceiver_StopWaitsForTheSweepsAccounting(t *testing.T) {
+	logs := &syncBuffer{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	run := uuid.New()
+	corr := &gvCorr{known: map[string]uuid.UUID{gvContainer: run}}
+	inSecond := make(chan struct{})
+	lists := 0
+	r := &gvisorReceiver{corr: corr, tick: time.Millisecond,
+		emit: func(types.AuditEvent) bool { return false },
+		traced: func(ctx context.Context) ([]tracedContainer, error) {
+			lists++
+			if lists == 2 {
+				close(inSecond)
+				<-ctx.Done() // Docker, still answering, until the sweep is ended
+				return nil, ctx.Err()
+			}
+			return []tracedContainer{{ID: gvContainer, Runtime: "runsc-trace", Running: true, StartedAt: time.Now().Add(-time.Hour)}}, nil
+		}}
+	ln, err := listenGvisor(filepath.Join(t.TempDir(), "gv.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stop := r.start(ctx, ln, time.Now())
+	select {
+	case <-inSecond:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sweep never reached its second listing")
+	}
+	stop()
+	if out := logs.String(); !strings.Contains(out, run.String()) || !strings.Contains(out, "stopped before its lost row") {
+		t.Errorf("stop returned before the sweep logged its owed loss:\n%s", out)
 	}
 }

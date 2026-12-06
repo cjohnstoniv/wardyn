@@ -80,6 +80,7 @@ var dockerContainerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 type gvisorReceiver struct {
 	corr     groundtruth.Correlator
 	emit     func(types.AuditEvent) bool // reports whether the row was queued; the sink's buffer may be full
+	cover    func(types.AuditEvent) bool // emit for coverage rows, whose refusal is retried and so is no drop; nil uses emit
 	unmapped *atomic.Uint64              // the heartbeat's dropped_unmapped
 	running  func(ctx context.Context, containerID string) bool
 	dropped  func(ctx context.Context, containerID string) (uint64, bool) // nil when -gvisor-runsc-root is unset
@@ -127,10 +128,21 @@ type tracedContainer struct {
 	StartedAt time.Time
 }
 
+// coverage queues a coverage row (live, partial or lost). A refused one stays owed and is written again, so the
+// sink does not count it as a dropped event when cover is set.
+func (r *gvisorReceiver) coverage(ev types.AuditEvent) bool {
+	if r.cover != nil {
+		return r.cover(ev)
+	}
+	return r.emit(ev)
+}
+
 // register records a bound connection. It refuses once the receiver stopped (stopped), and when another open
 // connection already holds the container (held, which is returned): a second stream naming the same container
-// cannot be told from the first, so neither is guessed to be the sandbox.
-func (r *gvisorReceiver) register(l *gvisorLive) (ok, stopped bool, held *gvisorLive) {
+// cannot be told from the first, so neither is guessed to be the sandbox. A refused connection's unattributed points
+// (charge) are added to the holder's count under the same lock that names it the holder, so a takeover cannot copy
+// the holder's total between the decision and the charge.
+func (r *gvisorReceiver) register(l *gvisorLive, charge uint64) (ok, stopped bool, held *gvisorLive) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.stopped {
@@ -138,6 +150,7 @@ func (r *gvisorReceiver) register(l *gvisorLive) (ok, stopped bool, held *gvisor
 	}
 	if cur := r.live[l.container]; cur != nil {
 		if !cur.closing.Load() {
+			cur.unattributed.Add(charge)
 			return false, false, cur
 		}
 		// The container's stream closed and a new one names it (a restart inside the grace): the new one reports it
@@ -182,7 +195,7 @@ func (r *gvisorReceiver) writeLive(l *gvisorLive) (queued, owed bool) {
 	if l.done || l.lostQueued.Load() || r.stopped || r.live[l.container] != l {
 		return false, false
 	}
-	if !r.emit(groundtruth.GvisorCoverageEvent(l.run, l.container, groundtruth.GvisorCoverageLive, 0)) {
+	if !r.coverage(groundtruth.GvisorCoverageEvent(l.run, l.container, groundtruth.GvisorCoverageLive, 0)) {
 		return false, true
 	}
 	l.liveQueued.Store(true)
@@ -206,7 +219,7 @@ func (r *gvisorReceiver) lost(l *gvisorLive) bool {
 		l.done = true // taken over: the later connection reports the container
 		return true
 	}
-	if !r.emit(groundtruth.GvisorCoverageEventUnattributed(l.run, l.container, groundtruth.GvisorCoverageLost,
+	if !r.coverage(groundtruth.GvisorCoverageEventUnattributed(l.run, l.container, groundtruth.GvisorCoverageLost,
 		l.dropped.Load(), l.unattributed.Load(), groundtruth.GvisorBindingClaimed)) {
 		return false
 	}
@@ -280,14 +293,17 @@ func (r *gvisorReceiver) sweep(ctx context.Context, listened time.Time) {
 		unresolved = unresolved[:0]
 		// A lost row the sink refused is the run's loss as observed at start, so it is written again whether or not
 		// the container is listed now, and only a connection holding it (or a stopped receiver) settles it otherwise.
+		stopped := false
 		for id, run := range owed {
-			queued, settled := r.sweepLost(run, id)
-			if settled {
+			switch r.sweepLost(run, id) {
+			case sweepQueued:
+				n++
+				fallthrough
+			case sweepHeld:
 				delete(owed, id)
 				decided[id] = true
-				if queued {
-					n++
-				}
+			case sweepStopped:
+				stopped = true
 			}
 		}
 		for _, c := range cs {
@@ -301,15 +317,22 @@ func (r *gvisorReceiver) sweep(ctx context.Context, listened time.Time) {
 			}
 			// Held or stopped is decided: a connection (or shutdown) writes that container's row. Otherwise the lost row
 			// is owed until the sink queues it, and the container is looked at again on the next attempt.
-			queued, settled := r.sweepLost(run, c.ID)
-			if !settled {
-				owed[c.ID] = run
-				continue
-			}
-			decided[c.ID] = true
-			if queued {
+			switch r.sweepLost(run, c.ID) {
+			case sweepQueued:
 				n++
+				decided[c.ID] = true
+			case sweepHeld:
+				decided[c.ID] = true
+			case sweepRefused:
+				owed[c.ID] = run
+			case sweepStopped:
+				owed[c.ID] = run
+				stopped = true
 			}
+		}
+		if stopped {
+			logOwedSweep(ctx, owed)
+			return
 		}
 		if err == nil && len(unresolved) == 0 && len(owed) == 0 {
 			break
@@ -322,12 +345,7 @@ func (r *gvisorReceiver) sweep(ctx context.Context, listened time.Time) {
 		slog.WarnContext(ctx, "wardyn-tetragon-ingest: gvisor startup sweep incomplete; retrying",
 			slog.Any("err", err), slog.Int("unmapped", len(unresolved)), slog.Int("not_queued", len(owed)), slog.Duration("in", wait))
 		if sleepCtx(ctx, wait) {
-			// Stopping with lost rows still owed: the receiver holds no connection for them, so nothing else writes
-			// them. Name each run and container, so the loss is on record where the row could not be.
-			for id, run := range owed {
-				slog.ErrorContext(ctx, "wardyn-tetragon-ingest: gvisor startup sweep stopped before its lost row was queued; the run's coverage stays unrecorded",
-					slog.String("run_id", run.String()), slog.String("container_id", id))
-			}
+			logOwedSweep(ctx, owed)
 			return
 		}
 		wait = min(2*wait, gvisorPollEvery)
@@ -335,19 +353,41 @@ func (r *gvisorReceiver) sweep(ctx context.Context, listened time.Time) {
 	slog.InfoContext(ctx, "wardyn-tetragon-ingest: gvisor startup sweep", slog.Int("lost", n))
 }
 
-// sweepLost queues the startup sweep's lost row for container id of run unless a connection holds the container or
-// the receiver stopped, checked and queued as one step under the receiver's lock. queued says a row was written;
-// settled says nothing more is owed for the container (false: the sink refused the row).
-func (r *gvisorReceiver) sweepLost(run uuid.UUID, id string) (queued, settled bool) {
+// sweepResult is what sweepLost decided for one container.
+type sweepResult int
+
+const (
+	sweepQueued  sweepResult = iota // the lost row is in the sink's queue
+	sweepHeld                       // a connection holds the container: it writes the row, nothing is owed here
+	sweepRefused                    // the sink refused the row: owed, tried again
+	sweepStopped                    // the receiver stopped with the row unwritten: owed, and named in the log
+)
+
+// logOwedSweep names each run and container whose startup lost row is still owed as the sweep stops: the receiver holds
+// no connection for them, so nothing else writes them, and the loss is on record where the row could not be.
+func logOwedSweep(ctx context.Context, owed map[string]uuid.UUID) {
+	for id, run := range owed {
+		slog.ErrorContext(ctx, "wardyn-tetragon-ingest: gvisor startup sweep stopped before its lost row was queued; the run's coverage stays unrecorded",
+			slog.String("run_id", run.String()), slog.String("container_id", id))
+	}
+}
+
+// sweepLost queues the startup sweep's lost row for container id of run unless a connection holds the container,
+// checked and queued as one step under the receiver's lock. A stopped receiver writes nothing and settles nothing:
+// shutdown only writes lost for the connections it holds, so the sweep names these itself.
+func (r *gvisorReceiver) sweepLost(run uuid.UUID, id string) sweepResult {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, held := r.live[id]; held || r.stopped {
-		return false, true
+	if _, held := r.live[id]; held {
+		return sweepHeld
 	}
-	if !r.emit(groundtruth.GvisorCoverageEventUnattributed(run, id, groundtruth.GvisorCoverageLost, 0, 0, groundtruth.GvisorBindingDocker)) {
-		return false, false
+	if r.stopped {
+		return sweepStopped
 	}
-	return true, true
+	if !r.coverage(groundtruth.GvisorCoverageEventUnattributed(run, id, groundtruth.GvisorCoverageLost, 0, 0, groundtruth.GvisorBindingDocker)) {
+		return sweepRefused
+	}
+	return sweepQueued
 }
 
 // listenGvisor listens on path, an absolute clean path, for runsc's sinks. A socket an earlier run left there is
@@ -544,7 +584,7 @@ func (c *gvisorConn) bind() {
 	live := &gvisorLive{run: run, container: c.candidate}
 	live.dropped.Store(c.dropped)
 	live.unattributed.Store(c.early)
-	ok, stopped, held := c.r.register(live)
+	ok, stopped, _ := c.r.register(live, 1+uint64(len(c.pending))+c.early)
 	if stopped {
 		return // the receiver is stopping: it writes no live it could not follow with lost
 	}
@@ -553,7 +593,7 @@ func (c *gvisorConn) bind() {
 		// good and its points are never written, and the held run is marked incomplete, since a stream that is not
 		// the run's sandbox just spoke for it.
 		c.refused = true
-		held.unattributed.Add(1 + uint64(len(c.pending)) + c.early)
+		// register charged the holder's count, under the lock that named it the holder.
 		c.r.unmapped.Add(1 + uint64(len(c.pending)))
 		c.pending, c.early = nil, 0
 		slog.Warn("wardyn-tetragon-ingest: gvisor connection claims a container another connection holds; refused",
@@ -622,7 +662,7 @@ func (c *gvisorConn) reportDrop(final bool) bool {
 	if l.lostQueued.Load() || l.done || !l.liveQueued.Load() {
 		return true
 	}
-	if !c.r.emit(groundtruth.GvisorCoverageEventUnattributed(c.run, c.container, groundtruth.GvisorCoveragePartial, dropped, unattr, groundtruth.GvisorBindingClaimed)) {
+	if !c.r.coverage(groundtruth.GvisorCoverageEventUnattributed(c.run, c.container, groundtruth.GvisorCoveragePartial, dropped, unattr, groundtruth.GvisorBindingClaimed)) {
 		return false
 	}
 	c.reported, c.repUnattr, c.lastDrop = dropped, unattr, time.Now()
@@ -838,14 +878,30 @@ func startGvisorReceiver(ctx context.Context, socket, runscRoot string, corr gro
 		return nil, err
 	}
 	listened := time.Now()
-	r := &gvisorReceiver{corr: corr, emit: sink.emit, unmapped: unmapped,
+	r := &gvisorReceiver{corr: corr, emit: sink.emit, cover: sink.emitCoverage, unmapped: unmapped,
 		running: dockerRunning, tick: gvisorTick, grace: gvisorLostGrace, traced: dockerTraced}
 	if runscRoot != "" {
 		r.dropped = runscDropped(runscRoot)
 	}
 	slog.InfoContext(ctx, "wardyn-tetragon-ingest: gvisor runtime monitoring receiver listening",
 		slog.String("socket", socket), slog.Bool("polls_runsc", r.dropped != nil))
+	return r.start(ctx, ln, listened), nil
+}
+
+// start serves ln and runs the startup sweep in the background. The stop it answers writes lost for the connections
+// held, then ends the sweep and waits for it: a sweep stopped with lost rows still owed names them in the log before
+// the process goes on to close the sink.
+func (r *gvisorReceiver) start(ctx context.Context, ln *net.UnixListener, listened time.Time) (stop func()) {
+	sweepCtx, endSweep := context.WithCancel(ctx)
+	swept := make(chan struct{})
 	go r.serve(ctx, ln)
-	go r.sweep(ctx, listened)
-	return r.shutdown, nil
+	go func() {
+		defer close(swept)
+		r.sweep(sweepCtx, listened)
+	}()
+	return func() {
+		r.shutdown()
+		endSweep()
+		<-swept
+	}
 }
