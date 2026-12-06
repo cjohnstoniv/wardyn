@@ -5,6 +5,7 @@ package imageadmit_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -164,19 +165,26 @@ func TestAdmitIncompleteListingStillAdmitsWhatVerifies(t *testing.T) {
 	}
 }
 
-// A refusal read from a listing that was not read to its end is not kept as confirmed absence.
-func TestAdmitIncompleteListingRefusalIsNotKept(t *testing.T) {
+// A listing that was not read to its end, with no satisfying signature among what was read, is a check that could
+// not be made: the same class as an unavailable registry, answered now and never kept.
+func TestAdmitIncompleteListingIsAnUncachedUnavailableVerdict(t *testing.T) {
 	s := releasesigtest.New(t)
 	f := newFake()
 	f.image("1.4", digest) // no signature among what was read
 	c := &clock{now: time.Unix(1_800_000_000, 0)}
 	a := imageadmit.NewAdmitter(incompleteRegistry{f}, imageadmit.AdmitterOptions{Now: c.Now})
 	p := compile(t, s, corpCI())
-	v, _ := admit(t, a, p, ref)
-	wantReason(t, v, imageadmit.SignatureMissing)
+	v, err := admit(t, a, p, ref)
+	wantReason(t, v, imageadmit.AdmissionUnavailable)
+	if !errors.Is(err, imageadmit.ErrIncomplete) || v.Detail == "" || v.Cached {
+		t.Fatalf("verdict = %+v, err = %v; want an unavailable verdict with a sentence and ErrIncomplete", v, err)
+	}
+	if imageadmit.LogCause(err) != "incomplete" {
+		t.Errorf("LogCause = %q, want incomplete", imageadmit.LogCause(err))
+	}
 	reads := f.n("Referrers")
 	v, _ = admit(t, a, p, ref)
 	if v.Cached || f.n("Referrers") == reads {
-		t.Fatalf("the second check = %+v after %d more referrer reads, want a fresh read, not a cached refusal", v, f.n("Referrers")-reads)
+		t.Fatalf("the second check = %+v after %d more referrer reads, want a fresh read, not a cached verdict", v, f.n("Referrers")-reads)
 	}
 }

@@ -56,9 +56,9 @@ var (
 	// ErrMalformed means the registry answered a referrers index that does not parse: its content, not an outage.
 	ErrMalformed = errors.New("not a valid referrers index")
 	// ErrIncomplete accompanies the descriptors Referrers did read when it could not read the listing to its end:
-	// a later page did not parse or was missing, a Link led off the registry's origin, or a page, byte or
-	// descriptor limit was reached with another page named. What was read is still returned; an absence of a
-	// signature among it is not proof of one.
+	// a later page did not parse or was missing, a Link led off the registry's origin, a page, byte or descriptor
+	// limit was reached with another page named, or matching descriptors were left out for the descriptor limit.
+	// What was read is still returned; an absence of a signature among it is not proof of one.
 	ErrIncomplete = errors.New("the referrers listing was not read to its end")
 	// ErrTooLarge means a response exceeded its bound.
 	ErrTooLarge = errors.New("response larger than its bound")
@@ -395,6 +395,7 @@ func (c *RegistryClient) Referrers(ctx context.Context, ref Ref, subject, artifa
 	}
 	var out []Descriptor
 	read := int64(0)
+	cut := false // a matching descriptor was left out for MaxReferrers
 	for page := 1; ; page++ {
 		if err != nil {
 			if page > 1 && errors.Is(err, ErrNotFound) { // a page the registry named is missing
@@ -414,12 +415,19 @@ func (c *RegistryClient) Referrers(ctx context.Context, ref Ref, subject, artifa
 			return nil, fmt.Errorf("%w: %w", ErrMalformed, perr)
 		}
 		for _, d := range m.Manifests {
-			if (artifactType == "" || d.ArtifactType == artifactType) && len(out) < MaxReferrers {
+			if artifactType != "" && d.ArtifactType != artifactType {
+				continue
+			}
+			if len(out) < MaxReferrers {
 				out = append(out, d)
+			} else {
+				cut = true
 			}
 		}
 		next, named := nextPage(origin, final, hdr)
 		switch {
+		case !named && cut:
+			return out, fmt.Errorf("%w: more than %d referrers named", ErrIncomplete, MaxReferrers)
 		case !named:
 			return out, nil
 		case next == nil:
