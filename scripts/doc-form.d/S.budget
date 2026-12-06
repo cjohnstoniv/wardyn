@@ -415,7 +415,7 @@
 # docs/sdk.md 43103 measured at the rc.6 join merge of the service sponsor cap work (ours 42998, theirs 42367).
 # docs/sdk.md 42473 measured (+211: a GPU for container runs, placed on the pool executor that offers it, and a move refused).
 # docs/sdk.md 43363 measured at the rc.6 join merge of the composer editors and unit stale-write work (+49 over 43314, which the lane's budget did not carry).
-docs/sdk.md=48233 share=21 # 48233 measured (+23: the rules_unreadable mark on a pending row; 48210 was +59 before it: the agent_rules cause, an egress row's effective max_scope, a local window's managed-device refusal); earlier: 48151 measured at the rc.13 train merge of the recording-only lane; earlier: 48050 measured at the rc.13 train merge of the mirror-URL credentials lane; earlier: 48028 at the silent-run output merge.
+docs/sdk.md=48262 share=21 # 48262 measured (+52 over 48210: the rules_unreadable mark on a pending row and when it appears; 48210 was +59 before it: the agent_rules cause, an egress row's effective max_scope, a local window's managed-device refusal); earlier: 48151 measured at the rc.13 train merge of the recording-only lane; earlier: 48050 measured at the rc.13 train merge of the mirror-URL credentials lane; earlier: 48028 at the silent-run output merge.
 # docs/sdk.md 28793 adds 34 over 28759, measured: the component_unit_pinned row and the two pin reasons beside the workspace pin's.
 # docs/sdk.md 20423 = ours 20195 + theirs 20288 - base 20060 at the 0.10 merge of main (W4a) into the W4b train.
 # docs/sdk.md 20315 = ours + theirs - base at the 0.10 HYB-C merge of main onto VM-A, measured.

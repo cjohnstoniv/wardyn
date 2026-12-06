@@ -118,4 +118,23 @@ func TestApprovalRowsSayWhenTheRulesCouldNotBeRead(t *testing.T) {
 			t.Error("the seeded host hold accepts once: it is not a legacy hold")
 		}
 	})
+
+	t.Run("member of a run with no unit: stamped, not actionable, and decide refuses", func(t *testing.T) {
+		f := newDCFix(t, func(f *dcFix) { f.run.UnitID = nil })
+		f.st.setRules(f.root.ID, dcRule(types.DeciderKindEgressDomain, types.DeciderUnitAdmins))
+		dcUnreadable["rules"](f.st)
+		eg := f.hold(types.DeciderKindEgressDomain)
+		owner := dcMember(t, dcOwner)
+		row := f.listed(owner, "?state=PENDING")[eg.ID.String()]
+		if row["rules_unreadable"] != true || row["decidable"] != nil {
+			t.Errorf("owner's row rules_unreadable = %v, decidable = %v, want true and not told", row["rules_unreadable"], row["decidable"])
+		}
+		w := f.decide(owner, eg, "approve", "")
+		if w.Code != http.StatusServiceUnavailable || wireReason(t, w) != reasonDecidersUnreadable {
+			t.Errorf("the same person's approve: %d %s, want 503 %s", w.Code, w.Body, reasonDecidersUnreadable)
+		}
+		if f.row(eg).State != types.ApprovalPending {
+			t.Errorf("state %s after the refusal, want PENDING", f.row(eg).State)
+		}
+	})
 }

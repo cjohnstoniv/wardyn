@@ -154,6 +154,12 @@ func (s *Server) projectDecidable(r *http.Request, rows []types.ApprovalRequest)
 				runUnread = true
 			}
 		}
+		if !operator && terr != nil && deciderKindOf(ap) != "" {
+			// decide reads the global tree before it looks at the run's unit, so a run with no unit is refused too: the
+			// row is told as unreadable and not actionable whatever the run says.
+			rows[i].RulesUnreadable = true
+			continue
+		}
 		v, err := s.governingRule(r.Context(), ap, run)
 		if err != nil && !operator {
 			rows[i].RulesUnreadable = true // governingRule fails only for a kind a rule could govern
