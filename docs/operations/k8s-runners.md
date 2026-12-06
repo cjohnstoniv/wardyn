@@ -265,10 +265,10 @@ A run reserves an agent pod and a proxy pod. Which settings size them depends on
 
 | Where the runner runs | Agent size | Proxy size | Request ratio |
 |---|---|---|---|
-| This page: an installed `wardyn-runnerd` | The run's own limits when its policy sets them; otherwise the control plane's default size, which the run carries to the runner as explicit limits | `500m` and `256Mi` (`400Mi` for a run with an Azure route) | None: requests equal limits |
+| This page: an installed `wardyn-runnerd` | The run's applied limits, which the control plane sends as explicit limits | `500m` and `256Mi` (`400Mi` for a run with an Azure route) | None: requests equal limits |
 | The control-plane chart's own substrate (`k8s.enabled`) | As above | `WARDYN_PROXY_CPU_MILLIS` and `WARDYN_PROXY_MEMORY_MIB` | `WARDYN_SANDBOX_REQUEST_RATIO` |
 
-- The control plane's default size is `WARDYN_SANDBOX_DEFAULT_CPU_MILLIS` and `WARDYN_SANDBOX_DEFAULT_MEMORY_MIB`, else the compiled-in `2000m` and `4096Mi`; the chart sets `1000m` and `2048Mi`. A run created without limits of its own takes that size as explicit limits, and they travel to an installed `wardyn-runnerd`.
+- The control plane sends the run's applied CPU and memory, including a pool's default and any cap that applies ([`resources_applied`](runner-pools.md)). With no pool default or tighter cap, a run without limits of its own gets `WARDYN_SANDBOX_DEFAULT_CPU_MILLIS` and `WARDYN_SANDBOX_DEFAULT_MEMORY_MIB`, else the compiled-in `2000m` and `4096Mi`; the chart sets `1000m` and `2048Mi`.
 - The proxy size and the ratio are the daemon's own, process-local. They never reach an installed `wardyn-runnerd`, which has no ratio or size setting of its own.
 - With no ratio, an agent pod requests its whole limit. That keeps its pod in the Guaranteed class; it does not make a pod immune to node-pressure eviction or to the kernel's out-of-memory kill.
 - A run with the compiled-in `2000m` and `4096Mi` agent reserves `2500m` and 4352Mi of requests with no ratio. The control-plane chart's `1000m` and `2048Mi` agent reserves `1500m` and 2304Mi.
