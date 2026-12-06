@@ -6,6 +6,7 @@ package remote
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -191,8 +192,143 @@ func TestOutputStreamAttachingAfterAYieldIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeAll(t, st, "late")
-	_, err = st.Read(make([]byte, 1))
+	// The receiver half-closes first, so a Read could return EOF before the RESET: wait for the stream's end.
+	select {
+	case <-st.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream was never ended")
+	}
+	if got := resetCode(st.Err()); got != runnerwire.ResetRefused {
+		t.Fatalf("the stream ended with %v (reset code %d), want a refused reset", st.Err(), got)
+	}
+}
+
+// An output open that finds its sink already yielded is refused at the OPEN, not accepted and reset after: the
+// check that the sink is still owned and the attaching of the stream are one step.
+func TestOutputOpenAfterAYieldIsRefusedAtTheOpen(t *testing.T) {
+	ctx := t.Context()
+	s, ls := newLauncher(ctx, Options{}, nil)
+	run := uuid.New()
+	sink := addSink(t, s, run, "", newEndBuf(), "")
+	sink.mu.Lock()
+	sink.dropped = true // the yield has taken the sink; it has not yet left outputs
+	sink.mu.Unlock()
+
+	_, err := ls.run.Open(ctx, runnerwire.Open{Kind: runnerwire.KindOutput, Target: run.String()})
 	if got := resetCode(err); got != runnerwire.ResetRefused {
-		t.Fatalf("the runner read %v (reset code %d), want a refused reset", err, got)
+		t.Fatalf("the open ended with %v (reset code %d), want a refused reset", err, got)
+	}
+	if _, n := sink.state(); n != 0 {
+		t.Fatalf("%d streams attached to a yielded sink", n)
+	}
+}
+
+// A clean CLOSE that arrives while the store call recording the last bytes is waiting does not leave the sink
+// unfinished when the link closes behind it: the failed recording is repeated on a context the link does not end.
+func TestOutputCleanEndDuringTheStoreCallFinishesTheSink(t *testing.T) {
+	ctx := t.Context()
+	lctx, endLink := context.WithCancel(ctx)
+	defer endLink()
+	calling, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	var released sync.Once
+	t.Cleanup(func() { released.Do(func() { close(release) }) })
+	s, ls := newLauncher(lctx, Options{OutputAccepted: func(ctx context.Context, _ uuid.UUID, _ int64) error {
+		if calls.Add(1) == 1 {
+			close(calling)
+			<-release
+		}
+		return ctx.Err()
+	}}, nil)
+	run := uuid.New()
+	w := newEndBuf()
+	sink := addSink(t, s, run, "", w, "")
+
+	st, err := ls.run.Open(ctx, runnerwire.Open{Kind: runnerwire.KindOutput, Target: run.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAll(t, st, "hello")
+	<-calling // the store call for "hello" is waiting, on the stream's context, which is live
+	if err := st.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	lst := attachedStream(t, sink)
+	waitUntil(t, "the runner's CLOSE arrives", func() bool { return endedCleanly(lst) })
+	_ = ls.run.Call(ctx, runnerwire.MethodStatus, nil, nil) // answered after the read loop took the CLOSE
+	endLink()
+	waitUntil(t, "the stream's context ends with the link", func() bool { return lst.Context().Err() != nil })
+	released.Do(func() { close(release) })
+
+	select {
+	case err := <-w.end:
+		if err != nil {
+			t.Fatalf("the sink finished with %v, want a clean end", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sink was not finished after the stream ended cleanly during the store call")
+	}
+	if got := calls.Load(); got < 2 {
+		t.Fatalf("the store was called %d times, want the failed call repeated", got)
+	}
+}
+
+// A yield that takes the sink after a stream's clean end, while the receiver finishes its accounting on a context
+// the yield's reset does not cancel, ends the sink with the yield: the receiver's own end of the stream must not
+// finish the sink as clean ahead of it.
+func TestOutputYieldAfterACleanEndIsNotACleanFinish(t *testing.T) {
+	ctx := t.Context()
+	accounting, releaseAccounting := make(chan struct{}), make(chan struct{})
+	yielding, releaseYield := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	var accOnce, yieldOnce sync.Once
+	relAccounting := func() { accOnce.Do(func() { close(releaseAccounting) }) }
+	relYield := func() { yieldOnce.Do(func() { close(releaseYield) }) }
+	t.Cleanup(func() { relAccounting(); relYield() })
+	s, ls := newLauncher(ctx, Options{
+		OutputAccepted: func(context.Context, uuid.UUID, int64) error {
+			if calls.Add(1) == 2 { // the accounting at the stream's EOF, after the bytes' own
+				close(accounting)
+				<-releaseAccounting
+			}
+			return nil
+		},
+		OutputYielded: func(uuid.UUID) { close(yielding); <-releaseYield },
+	}, nil)
+	run := uuid.New()
+	w := &blockingBuf{endBuf: newEndBuf(), entered: make(chan struct{}), release: make(chan struct{})}
+	var released sync.Once
+	t.Cleanup(func() { released.Do(func() { close(w.release) }) })
+	sink := &outputSink{writer: w}
+	s.mu.Lock()
+	s.outputs[run] = sink
+	s.mu.Unlock()
+
+	st, err := ls.run.Open(ctx, runnerwire.Open{Kind: runnerwire.KindOutput, Target: run.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAll(t, st, "x")
+	if err := st.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	<-w.entered
+	lst := attachedStream(t, sink)
+	waitUntil(t, "the runner's CLOSE arrives", func() bool { return endedCleanly(lst) })
+	released.Do(func() { close(w.release) })
+	<-accounting // the receiver has read the stream's EOF and is accounting for it, the end already clean
+	go s.yieldSink(run, sink)
+	<-yielding // the sink is taken and its streams reset; its own finish waits behind this callback
+	relAccounting()
+	waitUntil(t, "the receiver returns", func() bool { _, n := sink.state(); return n == 0 })
+	relYield()
+
+	select {
+	case err := <-w.end:
+		if err != errOutputYielded {
+			t.Fatalf("the sink finished with %v, want the yield", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sink was never finished")
 	}
 }

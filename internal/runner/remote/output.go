@@ -99,6 +99,22 @@ func (s *outputSink) accept(offset int64, data []byte) (int64, error) {
 func (s *outputSink) finish(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.finishLocked(err)
+}
+
+// finishUnlessYielded is finish for a stream's clean end: it reports false, and finishes nothing, when the sink has
+// yielded, whose own finish (errOutputYielded) is the sink's end.
+func (s *outputSink) finishUnlessYielded(err error) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.dropped {
+		return false
+	}
+	s.finishLocked(err)
+	return true
+}
+
+func (s *outputSink) finishLocked(err error) {
 	if s.ended {
 		return
 	}
@@ -152,9 +168,18 @@ func (s *Substrate) openOutput(st *runnerwire.Stream, o runnerwire.Open, forward
 		}
 		return ErrUnsupportedStream
 	}
+	// Checking that the sink is still owned and attaching the stream are one step under the sink's lock: a yield
+	// either finds the stream attached and refuses it, or has already marked the sink and this open is refused here.
 	sink.mu.Lock()
+	dropped := sink.dropped
 	wait := sink.pending || (sink.recovering && o.Offset > sink.offset)
+	if !dropped && !wait {
+		sink.attachLocked(st)
+	}
 	sink.mu.Unlock()
+	if dropped {
+		return ErrUnsupportedStream
+	}
 	if wait {
 		return runnerwire.ErrOpenCapacity // the runner retries a capacity reset
 	}
@@ -211,20 +236,48 @@ func (s *Substrate) outputAccepted(ctx context.Context, id uuid.UUID, accepted i
 	}
 }
 
-// accountingContext is the context of one chunk's accounting, outputAccepted and then outputACK. While the stream is
-// live it is the stream's own, which ends with the link, so a lost link stops the retries. Once the peer has
-// half-closed it cleanly, its bytes still buffered are the run's last: the link that is closed behind the CLOSE
-// (the holder closes its end of a forwarded stream at once) must not cancel their accounting, or the sink is never
-// finished and the stall recovery runs 30 s later. That context outlives the link, bounded by callTimeout.
-func accountingContext(st *runnerwire.Stream) (context.Context, context.CancelFunc) {
+// accountChunk records through Options.OutputAccepted and then ACKs the runner that the sink accepted bytes up to
+// accepted. While the stream is live that runs on its own context, which ends with the link, so a lost link stops
+// the retries. A stream the peer has half-closed cleanly is final, and its last bytes are the run's: the link that
+// is closed behind the CLOSE (the holder closes its end of a forwarded stream at once) must not leave them
+// unrecorded, or the sink is never finished and the stall recovery runs 30 s later. So when the stream's context
+// ended on a call in flight, and the stream's end is clean, the same accounting, which repeats safely, runs again
+// on a context that outlives the link, bounded by callTimeout. live is false when the failure is the context's own.
+func (s *Substrate) accountChunk(st *runnerwire.Stream, id uuid.UUID, accepted int64) (acceptErr, ackErr error, live bool) {
+	ctx, cancel := st.Context(), func() {}
+	detached := endedCleanly(st)
+	if detached {
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(st.Context()), callTimeout)
+	}
+	acceptErr, ackErr = s.recordAndACK(ctx, id, accepted)
+	live = ctx.Err() == nil
+	cancel()
+	if !detached && !live && (acceptErr != nil || ackErr != nil) && endedCleanly(st) {
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(st.Context()), callTimeout)
+		acceptErr, ackErr = s.recordAndACK(ctx, id, accepted)
+		live = ctx.Err() == nil
+		cancel()
+	}
+	return acceptErr, ackErr, live
+}
+
+// recordAndACK commits accepted before the runner is told: a failed commit sends no ACK.
+func (s *Substrate) recordAndACK(ctx context.Context, id uuid.UUID, accepted int64) (acceptErr, ackErr error) {
+	if acceptErr = s.outputAccepted(ctx, id, accepted); acceptErr != nil {
+		return acceptErr, nil
+	}
+	return nil, s.outputACK(ctx, id, accepted)
+}
+
+// endedCleanly is whether both halves of st are closed and nothing reset it: the peer's CLOSE has arrived, and its
+// buffered bytes are all that is left to read.
+func endedCleanly(st *runnerwire.Stream) bool {
 	select {
 	case <-st.Done():
-		if st.Err() == nil {
-			return context.WithTimeout(context.WithoutCancel(st.Context()), callTimeout)
-		}
+		return st.Err() == nil
 	default:
+		return false
 	}
-	return st.Context(), func() {}
 }
 
 // receiveOutput returns nil at EOF and otherwise the error that ended it.
@@ -248,16 +301,12 @@ func (s *Substrate) receiveOutput(id uuid.UUID, sink *outputSink, st *runnerwire
 		// The org's record of what it accepted is committed before the runner
 		// is told. Failing that, the stream ends as a transport loss does, with
 		// no ACK: the runner keeps the bytes and the sink keeps its writer.
-		actx, endAccounting := accountingContext(st)
-		if err := s.outputAccepted(actx, id, accepted); err != nil {
-			endAccounting()
+		acceptErr, ackErr, accounting := s.accountChunk(st, id, accepted)
+		if acceptErr != nil {
 			_ = st.Close()
-			return err
+			return acceptErr
 		}
 		// Even a short write has accepted its prefix; only those bytes are ACKed.
-		ackErr := s.outputACK(actx, id, accepted)
-		accounting := actx.Err() == nil // the ACK failed on its own, not because its context ended
-		endAccounting()
 		if writeErr != nil {
 			sink.finish(writeErr)
 			_ = st.Close()
@@ -273,7 +322,14 @@ func (s *Substrate) receiveOutput(id uuid.UUID, sink *outputSink, st *runnerwire
 			return ackErr
 		} // transport loss retains writer and offset for reconnect
 		if errors.Is(readErr, io.EOF) {
-			sink.finish(nil)
+			// The stream ended cleanly, but a yield may have reset it since, or taken the sink: then the yield's own
+			// finish, with errOutputYielded, is the sink's end, and this one must not come first.
+			if err := st.Err(); err != nil {
+				return err
+			}
+			if !sink.finishUnlessYielded(nil) {
+				return errOutputYielded
+			}
 			s.mu.Lock()
 			if s.outputs[id] == sink {
 				delete(s.outputs, id)
@@ -625,11 +681,15 @@ func (s *Substrate) ServableOutput(ctx context.Context, run uuid.UUID) bool {
 
 func (sink *outputSink) attach(st *runnerwire.Stream) {
 	sink.mu.Lock()
+	sink.attachLocked(st)
+	sink.mu.Unlock()
+}
+
+func (sink *outputSink) attachLocked(st *runnerwire.Stream) {
 	if sink.attached == nil {
 		sink.attached = map[*runnerwire.Stream]struct{}{}
 	}
 	sink.attached[st] = struct{}{}
-	sink.mu.Unlock()
 }
 
 func (sink *outputSink) detach(st *runnerwire.Stream) {
