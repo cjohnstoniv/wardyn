@@ -43,6 +43,7 @@ func (s *Server) runPolicyServed(ctx context.Context, run types.AgentRun, pe run
 		if p := create.Source.WallPreset; p != nil {
 			ev.preset = p.WallsSourceRecord
 		}
+		ev.agentRules = create.Source.AgentRules
 	} else {
 		ev.legacyGitBroker = s.holdsGitHubGrant(ctx, run.ID)
 	}

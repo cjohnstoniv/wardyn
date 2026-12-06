@@ -175,10 +175,10 @@ function RecordedPolicy({
   // A personal preset read by anyone but its owner has no name, and its changes (its spec rows) are not shown.
   const presetName = run.wall_preset?.name;
   const changes = React.useMemo(() => view.changes.filter((c) => c.cause !== "wall_preset" || !!presetName), [view.changes, presetName]);
-  const groups = groupChanges(changes, ownRun, run.created_by, spec.first_use_hold_seconds, presetName);
-  const marks = React.useMemo(() => changeMarks(changes), [changes]);
   const { status: setup } = useShellSetupStatus();
   const harnessNames = React.useMemo(() => new Map((setup?.harnesses ?? []).map((h) => [h.id, h.display])), [setup]);
+  const groups = groupChanges(changes, ownRun, run.created_by, spec.first_use_hold_seconds, presetName, harnessNames);
+  const marks = React.useMemo(() => changeMarks(changes), [changes]);
   return (
     <>
       {banner && (
@@ -278,7 +278,7 @@ function MarkChip({ mark }: { mark: PolicyMark }) {
 
 // The heading a change sits under, and what separates two headings of one cause
 // (a profile's name, a restart's date).
-function headingFor(c: RunPolicyChange, ownRun: boolean, person: string, presetName?: string): { key: string; heading: string } {
+function headingFor(c: RunPolicyChange, ownRun: boolean, person: string, presetName?: string, harnessNames?: ReadonlyMap<string, string>): { key: string; heading: string } {
   switch (c.cause) {
     case "limits":
       return { key: "limits", heading: ownRun ? CHANGE_HEADING.limitsOwn : CHANGE_HEADING.limitsOther(person) };
@@ -287,6 +287,10 @@ function headingFor(c: RunPolicyChange, ownRun: boolean, person: string, presetN
     // A wall preset's own heading, apart from the person's walls. Its changes reach here only with its name.
     case "wall_preset":
       return { key: "wall_preset", heading: WALL_PRESETS.CHANGE_HEADING(presetName ?? "") };
+    // An agent's rules, one heading per agent; the console says the id until it has read the agents' names.
+    case "agent_rules":
+      if (c.agent) return { key: `agent_rules:${c.agent}`, heading: CHANGE_HEADING.agent_rules(harnessNames?.get(c.agent) ?? c.agent) };
+      break;
     case "unit":
       if (c.unit) return { key: `profile:${c.unit}`, heading: CHANGE_HEADING.unit(c.unit) };
       break;
@@ -307,10 +311,10 @@ function headingFor(c: RunPolicyChange, ownRun: boolean, person: string, presetN
   return { key: "launch", heading: CHANGE_HEADING.launch };
 }
 
-function groupChanges(changes: RunPolicyChange[], ownRun: boolean, person: string, holdSeconds?: number, presetName?: string): Group[] {
+function groupChanges(changes: RunPolicyChange[], ownRun: boolean, person: string, holdSeconds?: number, presetName?: string, harnessNames?: ReadonlyMap<string, string>): Group[] {
   const groups = new Map<string, Group>();
   for (const c of changes) {
-    const { key, heading } = headingFor(c, ownRun, person, presetName);
+    const { key, heading } = headingFor(c, ownRun, person, presetName, harnessNames);
     const g = groups.get(key) ?? { key, heading, detail: [], entries: [] };
     groups.set(key, g);
     // The heading of a restart or a disk change already says what happened.

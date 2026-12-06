@@ -733,6 +733,7 @@ export type RunPolicyCause =
   | "overlay"
   | "unit"
   | "walls" | "wall_preset"
+  | "agent_rules"
   | "org_disk"
   | "pool_disk"
   | "restart"
@@ -748,6 +749,8 @@ export interface RunPolicyChange {
   // clamp_warnings lines, verbatim (cause "limits" only).
   detail?: string[];
   unit?: string;
+  // The harness whose rules made the change (cause "agent_rules" only).
+  agent?: string;
   // Restart time (cause "restart" only).
   at?: string;
 }

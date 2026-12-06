@@ -87,6 +87,7 @@ export const CHANGE_HEADING = {
   limitsOther: (person: string) => `Narrowed to fit the limits set for ${person}`, // S-14b
   wallsOwn: "Your walls",
   wallsOther: (person: string) => `${person}'s walls`,
+  agent_rules: (agent: string) => `Your organisation's rules for ${agent}`,
   workspace: "Added for the workspace", // S-15
   source_control: "Added so the run can reach its code", // S-16
   component: "Added for an attached component",
@@ -162,7 +163,7 @@ export const FIELD_LABEL: Record<string, string> = {
   "resources.disk_mib": "Limits",
 };
 
-export type PlainCause = Exclude<RunPolicyCause, "limits" | "unit" | "restart" | "walls" | "wall_preset">;
+export type PlainCause = Exclude<RunPolicyCause, "limits" | "unit" | "restart" | "walls" | "wall_preset" | "agent_rules">;
 
 // S-34 .. S-47: the Summary view.
 export const SUMMARY = {
