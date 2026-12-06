@@ -199,8 +199,12 @@ func (nw *nsPodWatch) ring(p *corev1.Pod) {
 	}
 }
 
-// run keeps ns's watch open until close. An end, an error or a refusal marks it not live and rings
-// every wait, which then polls on its own interval until the watch is open again.
+// run keeps ns's watch open until close. An error, a refusal, a close, a stream that ended within a second, or one that
+// ended cleanly having seen no resourceVersion marks it not live and rings every wait, which then polls on its own
+// interval until the watch is open again. A stream that ends cleanly after that, as the apiserver ends each one on its
+// timeout, is resumed from the last resourceVersion with the watch still live and no wait rung: the resumed watch
+// delivers what changed meanwhile, as events. Only a resume that cannot be opened rings the waits, since they may then
+// have missed a change.
 func (w *podWatch) run(ns string, nw *nsPodWatch) {
 	defer w.wg.Done()
 	rv, backoff, refused, announced := "", time.Second, false, false
@@ -218,14 +222,18 @@ func (w *podWatch) run(ns string, nw *nsPodWatch) {
 			}
 			rv, err = drainPodWatch(w.ctx, wi, nw, rv)
 			wi.Stop()
-			nw.live.Store(false)
-			nw.ring(nil)
 			if err == nil && time.Since(opened) < time.Second {
 				err = errPodWatchEndedAtOnce
 			}
 			if err == nil {
 				backoff = time.Second
 			}
+			if err != nil || rv == "" { // else a clean end with a position: resume below, still live, ringing nobody
+				nw.live.Store(false)
+				nw.ring(nil)
+			}
+		} else if nw.live.Swap(false) { // a resume that could not be opened
+			nw.ring(nil)
 		}
 		var pause time.Duration
 		switch {

@@ -188,7 +188,7 @@ func TestPodWatchForbiddenPollsOnTheFallbackInterval(t *testing.T) {
 	}
 }
 
-func TestPodWatchEndRingsEveryWaitAndResumesFromLastResourceVersion(t *testing.T) {
+func TestPodWatchEndAtOnceRingsEveryWaitAndResumesFromLastResourceVersion(t *testing.T) {
 	d, cs := newTestDriver(t, Config{})
 	w := withPodWatch(t, d, cs)
 	watchers := fakeWatches(cs)
@@ -209,6 +209,78 @@ func TestPodWatchEndRingsEveryWaitAndResumesFromLastResourceVersion(t *testing.T
 	}
 	if rv := watchRestrictions(t, acts[1]).ResourceVersion; rv != "7" {
 		t.Errorf("resumed watch resourceVersion = %q, want \"7\"", rv)
+	}
+}
+
+// A stream that ends cleanly after it lived a while, as the apiserver ends each one on its timeout, is resumed from the
+// last resourceVersion at once, still live, and rings no wait. An event on the resumed watch still rings its wait.
+func TestPodWatchCleanEndResumesWithoutRingingWaits(t *testing.T) {
+	d, cs := newTestDriver(t, Config{})
+	w := withPodWatch(t, d, cs)
+	watchers := fakeWatches(cs)
+	ba, bb := d.podBell(testNamespace, "a"), d.podBell(testNamespace, "b")
+	defer ba.stop()
+	defer bb.stop()
+	w.start(testNamespace)
+	fw := nextWatcher(t, watchers, time.Second)
+	time.Sleep(1100 * time.Millisecond) // past the at-once bound, so the end below is a plain end
+	pod := managedPod("a")
+	pod.ResourceVersion = "7"
+	fw.Modify(pod)
+	awaitRing(t, ba, time.Second, "a at its own event")
+	nw := w.nss[testNamespace]
+	fw.Stop()
+	fw2 := nextWatcher(t, watchers, time.Second) // no 1 s back-off: the resume is immediate
+	acts := awaitPodActions(t, cs, "watch", 2, time.Second)
+	if rv := watchRestrictions(t, acts[1]).ResourceVersion; rv != "7" {
+		t.Errorf("resumed watch resourceVersion = %q, want \"7\"", rv)
+	}
+	if !nw.live.Load() {
+		t.Error("the watch read as not live across a clean end that resumed")
+	}
+	for name, b := range map[string]*podBell{"a": ba, "b": bb} {
+		select {
+		case <-b.ring:
+			t.Errorf("wait %s rang at a clean stream end, want none", name)
+		default:
+		}
+	}
+	other := managedPod("b")
+	other.ResourceVersion = "8"
+	fw2.Modify(other)
+	awaitRing(t, bb, time.Second, "b at its own event on the resumed watch")
+}
+
+// A clean end whose resume cannot be opened rings every wait and marks the watch not live: the waits may have missed a
+// change, so they read their pods.
+func TestPodWatchCleanEndWithAFailedResumeRingsWaits(t *testing.T) {
+	d, cs := newTestDriver(t, Config{})
+	w := withPodWatch(t, d, cs)
+	var calls atomic.Int32
+	first := make(chan *watch.FakeWatcher, 1)
+	cs.PrependWatchReactor("pods", func(clienttesting.Action) (bool, watch.Interface, error) {
+		if calls.Add(1) > 1 {
+			return true, nil, errors.New("test: the apiserver refused the resume")
+		}
+		fw := watch.NewFake()
+		first <- fw
+		return true, fw, nil
+	})
+	ba, bb := d.podBell(testNamespace, "a"), d.podBell(testNamespace, "b")
+	defer ba.stop()
+	defer bb.stop()
+	w.start(testNamespace)
+	fw := nextWatcher(t, first, time.Second)
+	time.Sleep(1100 * time.Millisecond)
+	pod := managedPod("a")
+	pod.ResourceVersion = "7"
+	fw.Modify(pod)
+	awaitRing(t, ba, time.Second, "a at its own event")
+	fw.Stop()
+	awaitRing(t, ba, time.Second, "a when the resume failed")
+	awaitRing(t, bb, time.Second, "b when the resume failed")
+	if w.nss[testNamespace].live.Load() {
+		t.Error("the watch read as live after its resume failed")
 	}
 }
 
