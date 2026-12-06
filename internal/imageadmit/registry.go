@@ -261,6 +261,9 @@ func (c *RegistryClient) checkRedirect(req *http.Request, via []*http.Request) e
 	if req.URL.Scheme != "https" {
 		return fmt.Errorf("%w: a redirect to an address that is not https", ErrRefusedTarget)
 	}
+	if req.Context().Value(identityReadKey{}) != nil {
+		return fmt.Errorf("%w: the registry redirected a read made with the workload identity", ErrRefusedTarget)
+	}
 	if req.Context().Value(tokenRequestKey{}) != nil && originOf(req.URL) != originOf(via[len(via)-1].URL) {
 		// A token request carries the registry's credential (a Basic header or a refresh token in the body,
 		// which a 307 or 308 replays). It is never followed to another origin.
@@ -297,6 +300,11 @@ type authzGrantKey struct{}
 
 // tokenRequestKey marks a request to a token realm in its context, which redirects inherit.
 type tokenRequestKey struct{}
+
+// identityReadKey marks a read of the repository a workload identity serves (repositoryTokenSource). Such a read
+// follows no redirect: a same-origin redirect keeps the identity's bearer, and could carry it to another
+// repository.
+type identityReadKey struct{}
 
 func originOf(u *url.URL) string {
 	p := u.Port()
@@ -441,6 +449,9 @@ func (c *RegistryClient) fetch(ctx context.Context, ref Ref, path string, q url.
 	}
 	scope := "repository:" + ref.Repo + ":pull"
 	authz := c.cachedToken(ref.Registry, scope)
+	if c.identity(ref) != nil {
+		ctx = context.WithValue(ctx, identityReadKey{}, true)
+	}
 	for attempt := 0; ; attempt++ {
 		rctx := ctx
 		if authz != "" {

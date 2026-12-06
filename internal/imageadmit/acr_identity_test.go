@@ -41,6 +41,11 @@ type acrFake struct {
 	// makes /oauth2/token fail with that status and a body echoing the refresh token.
 	realm, redirect string
 	tokenStatus     int
+	// manifestRedirect makes a manifest GET of team/proxy answer 307 to that path on the same registry: before
+	// the identity's token is sent when redirectFirst, else once it is.
+	manifestRedirect string
+	redirectFirst    bool
+	otherRepoBearer  atomic.Int32
 }
 
 func newACRFake(t *testing.T) *acrFake {
@@ -86,6 +91,10 @@ func newACRFake(t *testing.T) *acrFake {
 			}
 			_, _ = w.Write([]byte(`{"access_token":"` + f.access + `"}`))
 		case strings.HasPrefix(r.URL.Path, "/v2/"+acrRepo+"/"):
+			if f.manifestRedirect != "" && (f.redirectFirst || r.Header.Get("Authorization") == "Bearer "+f.access) {
+				http.Redirect(w, r, f.manifestRedirect, http.StatusTemporaryRedirect)
+				return
+			}
 			if r.Header.Get("Authorization") != "Bearer "+f.access {
 				realm := cmpOr(f.realm, "https://"+host(f.acr)+"/oauth2/token")
 				w.Header().Set("Www-Authenticate", `Bearer realm="`+realm+`",service="`+host(f.acr)+`",scope="repository:*:*"`)
@@ -95,6 +104,9 @@ func newACRFake(t *testing.T) *acrFake {
 			serveManifest(w, imageBody, ociManifestType, "")
 		default:
 			f.otherRepoHits.Add(1)
+			if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+				f.otherRepoBearer.Add(1)
+			}
 			w.Header().Set("Www-Authenticate", `Bearer realm="https://`+host(f.acr)+`/oauth2/token",service="`+host(f.acr)+`"`)
 			w.WriteHeader(http.StatusUnauthorized)
 		}
@@ -196,6 +208,28 @@ func TestACRIdentityRefusesAForeignRealmOrARedirect(t *testing.T) {
 		t.Error("the exchange followed the redirect")
 	}
 	f.noSecret(t, "redirect", err)
+}
+
+// A manifest read of the served repository follows no redirect, the first challenge's or one after the identity's
+// token was sent: a same-origin 307 to another repository would otherwise carry the token there.
+func TestACRIdentityManifestReadFollowsNoRedirect(t *testing.T) {
+	for _, first := range []bool{true, false} {
+		f := newACRFake(t)
+		f.manifestRedirect, f.redirectFirst = "/v2/team/other/manifests/"+sum(imageBody), first
+		err := f.manifest(t, f.identity(mapAuth{}), acrRepo)
+		var un *Unavailable
+		if !errors.As(err, &un) || un.Cause != CauseRefused || !errors.Is(err, ErrRefusedTarget) ||
+			un.Err == nil || !strings.Contains(un.Err.Error(), "redirected a read made with the workload identity") {
+			t.Fatalf("redirect (first %v): %v, want refused as a redirected workload identity read", first, err)
+		}
+		if f.otherRepoHits.Load() != 0 || f.otherRepoBearer.Load() != 0 {
+			t.Errorf("redirect (first %v): followed to another repository (%d hits, %d with a bearer)", first, f.otherRepoHits.Load(), f.otherRepoBearer.Load())
+		}
+		if first && f.entraCalls.Load() != 0 {
+			t.Errorf("redirect before the challenge: the identity was exchanged")
+		}
+		f.noSecret(t, "manifest redirect", err)
+	}
 }
 
 // A static credential in the auth file for the host wins, and when the registry rejects it the identity is not
