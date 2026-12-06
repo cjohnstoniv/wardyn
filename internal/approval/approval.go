@@ -292,8 +292,8 @@ func recordPolicyCancel(ctx context.Context, st Store, closed types.ApprovalRequ
 	}
 }
 
-// PolicyCancelEvent is the approval.cancel row of one approval closed as policy_changed, in CancelForRun's shape:
-// the target is the approval's id. A caller that ends a row itself writes it with the end.
+// PolicyCancelEvent is the approval.cancel row of one approval closed as policy_changed, in CancelForRun's data shape;
+// the target is the approval's id, not the run's. A caller that ends a row itself writes it with the end.
 func PolicyCancelEvent(closed types.ApprovalRequest) types.AuditEvent {
 	data, _ := json.Marshal(map[string]any{
 		"approval_id": closed.ID,
