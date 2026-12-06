@@ -11,6 +11,11 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- **The Walls pool inspector counts only runs that are running as running.** A pending or starting run no longer adds to the "running" figure.
+- **The Walls orbit and drag hint shows only in the 3D view.** The list and 2D views show just the keyboard keys.
+
 ## [0.11.0-rc.13] — 2026-12-04
 
 ### Added
