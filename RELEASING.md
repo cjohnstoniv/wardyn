@@ -106,12 +106,12 @@ WARDYN_TEST_PG=postgres://... make release-check   # runs `make ci`, plus the Po
 - Run the Claude subscription sign-in check by hand whenever a release changes the sign-in (the sandbox, its image, the capture or the injection).
   - It needs a real Claude subscription, so it never runs in CI. It is not part of `make release-check`.
   - Start from an install that has built the Claude sign-in image ([build-images](docs/operations/build-images.md#claude-sign-in-image)) and an `anthropic_subscription` model provider that serves `claude-code`.
-  - Steps, as a person who may use that provider:
-    1. Sign in: `POST /api/v1/model-providers/{id}/sign-in`, or the sign-in action in the console. Open the address it prints, approve the subscription, and store the setup-token it prints with `PUT /api/v1/model-providers/{id}/sign-in`.
-    2. Check `GET /api/v1/setup/status`: that provider's `provider_access` state reads `live`.
-    3. Launch a `claude-code` run on the provider and give it one prompt. The run answers, so the subscription served the call.
-    4. In the run, read the credentials file: it holds only the inert sentinel, not your token ([CREDENTIALS.md](docs/CREDENTIALS.md)).
-    5. Sign in again as a second person and check the first person's runs are unaffected.
+  - Steps, as a person who may use that provider (the console's sign-in action does the same):
+    1. `POST /api/v1/model-providers/{id}/sign-in` answers `run_id` and state `PENDING` before the sign-in sandbox is dispatched.
+    2. Poll `GET /api/v1/runs/{run_id}` until the state is `RUNNING`.
+    3. `wardyn attach <run_id>` opens the sandbox's terminal, where the Claude login runs. Open the address it prints, approve the subscription and copy the setup-token it prints.
+    4. `PUT /api/v1/model-providers/{id}/sign-in` with `{"run_id": "<run_id>", "token": "<setup-token>"}` stores it. `GET /api/v1/setup/status` then shows that provider's `provider_access` state as `live`.
+    5. Launch a `claude-code` run on the provider with one prompt. The run answers, so the subscription served the call. Its sandbox holds only the inert sentinel credentials file, not your token ([CREDENTIALS.md](docs/CREDENTIALS.md)).
   - Record the commit, the date and the result in the release notes. Any failed step stops the tag.
 
 - `release-check` pushes nothing and tags nothing.
