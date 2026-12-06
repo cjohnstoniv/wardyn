@@ -31,9 +31,10 @@ func (a *AuditSpool) Quarantined() int64 {
 	return a.quarantined.Load()
 }
 
-// quarantineRetryRecordMax is the most of one sidecar record the retry holds in memory, one record at a time. The
-// main spool has no per-record cap (its pass reads a long line whole), so this is far above any real event; a record
-// longer than it is copied through unread and unsent, and the warning counts it. A variable so a test can shrink it.
+// quarantineRetryRecordMax is the longest sidecar record the retry reads and tries, one record at a time. The main
+// spool has no per-record cap (its pass reads a long line whole), so this is far above any real event; a longer
+// record is copied through unread and unsent, and the warning counts it. A record at the cap costs a few times that
+// at peak (the buffer's growth, the parse's copy, the store's own encoding). A variable so a test can shrink it.
 var quarantineRetryRecordMax = 64 << 20
 
 // RetryQuarantine tries each line of the quarantine sidecar against rec once, in order. A line the store takes
@@ -44,8 +45,8 @@ var quarantineRetryRecordMax = 64 << 20
 //
 // A timeout, a lock-wait abort or a deferred re-seal says nothing about the line: no further store call is made,
 // and that line and every line after it are kept unattempted, to wait for the next start. One warning with the
-// counts, the reason and the class of the store's last refusal is logged when a pass stops early, lands nothing or copies a record
-// through; it never carries a line.
+// counts, the reason and the class of the store's last refusal is logged when a pass stops early, lands nothing or
+// copies a record through; it never carries a line.
 //
 // The sidecar is streamed: one record at a time in, through a 64 KiB reader, and kept lines out through a buffered
 // writer to a temporary file, so memory is bounded by the largest single record. The temporary file is created only
@@ -63,8 +64,9 @@ func (a *AuditSpool) RetryQuarantine(ctx context.Context, rec audit.Recorder) (l
 	path := a.quarantinePath()
 	// A crash after the rewrite began leaves its temporary file behind, with the sidecar still whole; nothing
 	// durable depends on it, so it goes before anything else, whether or not there is a sidecar.
+	var cleanupErr error
 	if fi, lerr := os.Lstat(path + ".tmp"); lerr == nil && fi.Mode().IsRegular() {
-		_ = os.Remove(path + ".tmp")
+		cleanupErr = os.Remove(path + ".tmp")
 	}
 	src, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -75,6 +77,16 @@ func (a *AuditSpool) RetryQuarantine(ctx context.Context, rec audit.Recorder) (l
 	}
 	defer src.Close()
 	tmp := path + ".tmp"
+	if _, lerr := os.Lstat(tmp); lerr == nil {
+		// Something is still at the staging name after the cleanup above (not a regular file, or it would not go):
+		// it is never opened for writing, a symlink could point anywhere and a FIFO would block. No line is tried,
+		// since none could be retired; the sidecar and the gauge stay as they are.
+		n, _ := countQuarantineRecords(src)
+		slog.WarnContext(ctx, "wardynd: quarantined audit spool lines not all re-fed; the rest wait for the next start",
+			slog.Int("landed", 0), slog.Int("left", int(n)), slog.String("stopped", "temp_blocked"),
+			slog.Any("cleanup_error", cleanupErr)) // set when the removal of an abandoned regular file failed
+		return 0, int(n), nil
+	}
 	var dst *os.File
 	var out *bufio.Writer
 	replaced := false
@@ -115,7 +127,7 @@ func (a *AuditSpool) RetryQuarantine(ctx context.Context, rec audit.Recorder) (l
 					return 0, 0, fmt.Errorf("write audit spool quarantine rewrite: %w", err)
 				}
 			}
-		} else if body := bytes.TrimRight(buf, "\n"); len(bytes.TrimSpace(body)) > 0 {
+		} else if body := bytes.TrimRight(buf, "\n"); !quarantineBlank(body) {
 			if stopReason == "" && passCtx.Err() != nil {
 				stopReason = "the pass deadline passed"
 			}
@@ -182,7 +194,7 @@ func (a *AuditSpool) RetryQuarantine(ctx context.Context, rec audit.Recorder) (l
 
 // startQuarantineRewrite creates the temporary file and copies the first prefix bytes of the sidecar into it.
 func startQuarantineRewrite(tmp string, src *os.File, prefix int64) (*os.File, *bufio.Writer, error) {
-	dst, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	dst, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open audit spool quarantine rewrite: %w", err)
 	}
@@ -347,7 +359,7 @@ func countQuarantineRecords(r io.Reader) (int64, error) {
 					n++
 				}
 				content = false
-			case ' ', '\t', '\r', '\v', '\f':
+			case ' ', '\t', '\r', '\v', '\f': // quarantineBlank's set
 			default:
 				content = true
 			}
@@ -384,4 +396,18 @@ func bootQuarantineDepth(path string) int64 {
 		return max(n, 1)
 	}
 	return n
+}
+
+// quarantineBlank reports whether a line holds only ASCII whitespace. The pass and countQuarantineRecords share this
+// one rule, so a line counts the same at start and after a pass; anything else, a lone non-breaking space included,
+// is a record (and, unparseable, is kept as one).
+func quarantineBlank(line []byte) bool {
+	for _, c := range line {
+		switch c {
+		case ' ', '\t', '\r', '\v', '\f':
+		default:
+			return false
+		}
+	}
+	return true
 }

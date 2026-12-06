@@ -395,8 +395,13 @@ func TestAuditSpool_RetryQuarantine_NoStoreCallAfterTheDeadline(t *testing.T) {
 	}
 }
 
-// A replacement that cannot start leaves the original sidecar and the count alone.
-func TestAuditSpool_RetryQuarantine_FailedReplacementKeepsTheOriginal(t *testing.T) {
+// Whatever is at the staging name after the cleanup (here a directory) is never opened: the pass tries no line, says
+// why, and leaves the original sidecar and its count alone.
+func TestAuditSpool_RetryQuarantine_BlockedStagingNameKeepsTheOriginal(t *testing.T) {
+	var logs lockedBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
 	sp, err := NewAuditSpool(filepath.Join(t.TempDir(), "audit-spool.jsonl"))
 	if err != nil {
 		t.Fatal(err)
@@ -405,17 +410,54 @@ func TestAuditSpool_RetryQuarantine_FailedReplacementKeepsTheOriginal(t *testing
 	if err := os.WriteFile(sp.quarantinePath(), []byte(in), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(sp.quarantinePath()+".tmp", 0o700); err != nil { // the temporary file cannot be created
+	if err := os.Mkdir(sp.quarantinePath()+".tmp", 0o700); err != nil {
 		t.Fatal(err)
 	}
 	sp.quarantined.Store(1)
 	rec := &quarantineTestRecorder{}
-	if landed, _, err := sp.RetryQuarantine(context.Background(), rec); err == nil || landed != 0 {
-		t.Fatalf("RetryQuarantine = %d, %v; want an error and nothing landed", landed, err)
+	if landed, left, err := sp.RetryQuarantine(context.Background(), rec); err != nil || landed != 0 || left != 1 {
+		t.Fatalf("RetryQuarantine = %d, %d, %v; want nothing landed and 1 left", landed, left, err)
 	}
-	// The first landing is where the replacement starts; it cannot, so the original and its count stay.
-	if got, _ := os.ReadFile(sp.quarantinePath()); string(got) != in || sp.Quarantined() != 1 || rec.calls != 1 {
-		t.Errorf("sidecar = %q, count %d, %d store calls; want the original, 1 and 1", got, sp.Quarantined(), rec.calls)
+	if got, _ := os.ReadFile(sp.quarantinePath()); string(got) != in || sp.Quarantined() != 1 || rec.calls != 0 {
+		t.Errorf("sidecar = %q, count %d, %d store calls; want the original, 1 and none", got, sp.Quarantined(), rec.calls)
+	}
+	if out := logs.String(); !strings.Contains(out, "stopped=temp_blocked") {
+		t.Errorf("the warning does not give the cause: %s", out)
+	}
+}
+
+// A symlink at the staging name is not followed: the file it points to is untouched, the link stays, the sidecar and
+// the gauge are as they were, and no line that could have landed is sent.
+func TestAuditSpool_RetryQuarantine_SymlinkAtTheStagingNameIsNotFollowed(t *testing.T) {
+	dir := t.TempDir()
+	sp, err := NewAuditSpool(filepath.Join(dir, "audit-spool.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(dir, "unrelated.txt")
+	if err := os.WriteFile(victim, []byte("do not touch"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, sp.quarantinePath()+".tmp"); err != nil {
+		t.Skipf("symlinks are not available here: %v", err)
+	}
+	in := quarantineTestLine(t, uuid.New(), false) + "\n" + quarantineTestLine(t, uuid.New(), false) + "\n"
+	if err := os.WriteFile(sp.quarantinePath(), []byte(in), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sp.quarantined.Store(2)
+	rec := &quarantineTestRecorder{} // would accept every line
+	if landed, left, err := sp.RetryQuarantine(context.Background(), rec); err != nil || landed != 0 || left != 2 {
+		t.Fatalf("RetryQuarantine = %d, %d, %v; want nothing landed and 2 left", landed, left, err)
+	}
+	if got, _ := os.ReadFile(victim); string(got) != "do not touch" {
+		t.Errorf("the file the symlink points to was written: %q", got)
+	}
+	if fi, err := os.Lstat(sp.quarantinePath() + ".tmp"); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the symlink was removed or replaced: %v", err)
+	}
+	if got, _ := os.ReadFile(sp.quarantinePath()); string(got) != in || sp.Quarantined() != 2 || rec.calls != 0 {
+		t.Errorf("sidecar = %q, count %d, %d store calls; want the original, 2 and none", got, sp.Quarantined(), rec.calls)
 	}
 }
 
@@ -575,10 +617,71 @@ func TestAuditSpool_RetryQuarantine_RemovesAnAbandonedTemporaryFile(t *testing.T
 	if err := os.WriteFile(tmp, []byte("half a rewrite"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if landed, left, err := sp.RetryQuarantine(context.Background(), &quarantineTestRecorder{}); err != nil || landed != 1 || left != 0 {
+	// Staging uses O_EXCL, so the pass could not even start its rewrite over the leftover: it is gone before the
+	// store is first asked.
+	rec := &quarantineTestRecorder{hook: func() {
+		if _, err := os.Stat(tmp); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the abandoned temporary file was still there when the store was first asked: %v", err)
+		}
+	}}
+	if landed, left, err := sp.RetryQuarantine(context.Background(), rec); err != nil || landed != 1 || left != 0 {
 		t.Fatalf("with a sidecar = %d, %d, %v", landed, left, err)
 	}
 	if _, err := os.Stat(tmp); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the abandoned temporary file beside a sidecar: %v, want it removed", err)
+	}
+}
+
+// The boot count falls back to at least 1 when the sidecar cannot be read, or not in full, and says so.
+func TestBootQuarantineDepth_UnreadableFallbacks(t *testing.T) {
+	var logs lockedBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	dir := t.TempDir()
+	if n := bootQuarantineDepth(filepath.Join(dir, "none")); n != 0 {
+		t.Errorf("no sidecar = %d, want 0", n)
+	}
+	// A directory opens and then fails its first read: a partial read of nothing.
+	if n := bootQuarantineDepth(dir); n != 1 || !strings.Contains(logs.String(), "not read in full") {
+		t.Errorf("a sidecar that fails mid-read = %d, log %q; want 1 and a warning", n, logs.String())
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("file permissions do not stop root from opening the file")
+	}
+	locked := filepath.Join(dir, "locked")
+	if err := os.WriteFile(locked, []byte("{}\n"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if n := bootQuarantineDepth(locked); n != 1 || !strings.Contains(logs.String(), "unreadable at start") {
+		t.Errorf("an unopenable sidecar = %d, log %q; want 1 and a warning", n, logs.String())
+	}
+}
+
+// One blank rule: a line holding only a non-breaking space is a record at boot and after a pass alike.
+func TestAuditSpool_RetryQuarantine_OneBlankRuleAtBootAndInThePass(t *testing.T) {
+	spoolPath := filepath.Join(t.TempDir(), "audit-spool.jsonl")
+	sp, err := NewAuditSpool(spoolPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := uuid.New()
+	in := "\u00a0\n \t\n" + quarantineTestLine(t, refused, false) + "\n"
+	if err := os.WriteFile(sp.quarantinePath(), []byte(in), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := NewAuditSpool(spoolPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q := reopened.Quarantined(); q != 2 {
+		t.Fatalf("boot count = %d, want 2 (the non-breaking space line and the record)", q)
+	}
+	rec := &quarantineTestRecorder{refuse: map[uuid.UUID]error{refused: errors.New("invalid input")}}
+	if landed, left, err := reopened.RetryQuarantine(context.Background(), rec); err != nil || landed != 0 || left != 2 {
+		t.Fatalf("RetryQuarantine = %d, %d, %v; want 0 landed and the same 2 left", landed, left, err)
+	}
+	if q := reopened.Quarantined(); q != 2 {
+		t.Errorf("after the pass Quarantined() = %d, want the same 2", q)
 	}
 }

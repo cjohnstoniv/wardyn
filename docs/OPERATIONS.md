@@ -1075,7 +1075,8 @@ commands are the ones in "Back them up" and "Restore them", and in
     drain-deferred line an outage produces, and the spool gauge stays flat.
   - With the store demonstrably up and that WARN repeating, triage the spool by hand. Do not hand-move a run's
     events into `<spool>.quarantine`: that skips the `audit.spool.quarantine` row wardynd writes first, so a confined
-    replay of the run can look clean despite the missing event. Let wardynd quarantine them. For a run already
+    replay of the run can look clean despite the missing event. Leave a permanently refused run-scoped row in the
+    main spool until the underlying cause is corrected. For a run already
     triaged by hand, treat its earlier verdict as unverified: recover the event, then replay again for a fresh one;
     a byte backup is no substitute for the row. For events of no run, stop wardynd, move the head lines yourself,
     delete `<spool>.consumed` (the cursor names byte offsets, which the edit moved; replay then restarts from the
