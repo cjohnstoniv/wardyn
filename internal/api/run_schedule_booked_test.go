@@ -5,16 +5,15 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -133,70 +132,105 @@ func TestRunScheduleSweep_AnOlderServersResumeVoidsADecision(t *testing.T) {
 	}
 }
 
-// A resume keeps a passed slot whose key alone names its run, as a server before the insert held its bookings left
-// one whose record failed, while that key is within the 24 hours the sweep replays it in; the next tick replays the
-// key and records that run booked once. Without the key, or past those hours, the resume moves to the next start. On
-// the base the resume moved past the slot and its run was never recorded.
-func TestRunScheduleResume_KeepsAPassedSlotItsKeyAloneBooked(t *testing.T) {
+// A fresh booking whose schedule its owner deletes before the sweep reads it again keeps its run: no cancel, no blank,
+// no failure row, whether another sweep had already recorded it booked with its one success row or not. Only a run
+// marked erased, as a person's erasure marks it, is blanked and cancelled. On the base the sweep's failed read alone
+// marked, blanked and cancelled the run, and wrote a second, failed row after the success.
+func TestRunScheduleSweep_ADeleteAfterTheBookingKeepsTheRun(t *testing.T) {
 	t.Setenv(envScheduledRuns, "1")
-	ctx := context.Background()
-	now := time.Now()
 	for _, tc := range []struct {
-		name  string
-		ago   time.Duration
-		keyed bool
+		name             string
+		overlap, erasure bool
 	}{
-		{"key bound", time.Hour, true},
-		{"no key", time.Hour, false},
-		{"key past its 24 hours", scheduleReplayWindow + time.Minute, true},
+		{"owner's delete after another sweep's success", true, false},
+		{"owner's delete before any record", false, false},
+		{"erasure after another sweep's success", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now()
 			st := newFakeScheduleStore()
-			sc := st.seed(now.Add(-tc.ago).Truncate(time.Minute), true)
-			rule, err := scheduleRuleOf(sc)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var a queueAuthority
-			if err := json.Unmarshal(sc.Authority, &a); err != nil {
-				t.Fatal(err)
-			}
+			sc := st.seed(now.Add(time.Minute), false)
 			runID := uuid.New()
 			st.runs = map[uuid.UUID]types.AgentRun{runID: {ID: runID, State: types.RunQueued}}
-			if tc.keyed {
-				r, err := bookingRequest(ctx, sc, a, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				st.bindKey(r, runID)
+			srv := scheduleTestServer(st)
+			cancels := 0
+			kill := func(context.Context, uuid.UUID, string) (bool, error) {
+				cancels++
+				return true, nil
 			}
-			// The resume handler's steps.
-			keyed, err := slotKeyBooked(ctx, st, sc, a, now)
-			if err != nil {
+			other, _ := testSweep(srv, st, now, nil, true)
+			other.cancel = kill
+			insert := insertBooking(st, runID)
+			sw, _ := testSweep(srv, st, now, func(w http.ResponseWriter, r *http.Request) {
+				insert(w, r)
+				if tc.overlap {
+					if err := other.run(context.Background()); err != nil {
+						t.Error(err)
+					}
+				}
+				_, _ = st.DeleteRunSchedule(context.Background(), sc.ID)
+				if tc.erasure {
+					st.markErased(runID)
+				}
+			}, true)
+			sw.cancel = kill
+			if err := sw.run(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			got, ok, err := st.ResumeRunSchedule(ctx, sc.ID, sc.Authority, now, func(cur store.RunSchedule) time.Time {
-				return resumeNext(rule, cur, now, keyed && cur.NextAt.Equal(sc.NextAt))
-			})
-			if err != nil || !ok {
-				t.Fatalf("resume: %v, %v", ok, err)
+			wantSuccess := 0
+			if tc.overlap {
+				wantSuccess = 1
 			}
-			want := tc.keyed && tc.ago < scheduleReplayWindow
-			if got.NextAt.Equal(sc.NextAt) != want {
-				t.Fatalf("the resume moved the schedule to %s; want the slot %s kept %v", got.NextAt, sc.NextAt, want)
-			}
-			if !want {
+			gone := fireRowsNaming(srv, scheduleCancelGone)
+			st.mu.Lock()
+			blanked := slices.Contains(st.blanked, runID)
+			st.mu.Unlock()
+			if tc.erasure {
+				if cancels != 1 || !blanked || len(gone) != 1 || fireRowsBooked(srv, runID) != wantSuccess {
+					t.Errorf("%d cancels, blanked %v, gone rows %v, %d success rows; want the erased run blanked and cancelled",
+						cancels, blanked, gone, fireRowsBooked(srv, runID))
+				}
 				return
 			}
-			srv := scheduleTestServer(st)
-			sw, _ := testSweep(srv, st, now, booking201(runID, true, nil), true)
-			if err := sw.run(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if got := st.row(t, sc.ID); got.LastRunID == nil || *got.LastRunID != runID || got.LastOutcome != scheduleOutcomeBooked ||
-				!got.NextAt.Equal(rule.nextOccurrence(sc.NextAt)) || fireRowsBooked(srv, runID) != 1 {
-				t.Errorf("the tick after the resume: schedule %+v, %d success rows; want run %s recorded booked once", got, fireRowsBooked(srv, runID), runID)
+			if cancels != 0 || blanked || len(gone) != 0 || fireRowsBooked(srv, runID) != wantSuccess {
+				t.Errorf("%d cancels, blanked %v, gone rows %v, %d success rows; want the run kept with %d success rows",
+					cancels, blanked, gone, fireRowsBooked(srv, runID), wantSuccess)
 			}
 		})
+	}
+}
+
+// A booking held on a schedule its owner then pauses is recorded by the next tick, which books nothing: the slot is
+// recorded booked with one success row and the pause is kept. On the base the due list, of active schedules only,
+// never read it, so it stayed unrecorded until a resume.
+func TestRunScheduleSweep_AHeldBookingOnAPausedScheduleIsRecorded(t *testing.T) {
+	t.Setenv(envScheduledRuns, "1")
+	now := time.Now()
+	st := newFakeScheduleStore()
+	sc := st.seed(now.Add(time.Minute), false)
+	rule, err := scheduleRuleOf(sc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runID := uuid.New()
+	st.runs = map[uuid.UUID]types.AgentRun{runID: {ID: runID, State: types.RunQueued}}
+	srv := scheduleTestServer(st)
+	sw, _ := testSweep(srv, st, now, insertBooking(st, runID), true)
+	st.advanceErr = errors.New("fake: write failed")
+	if err := sw.run(context.Background()); err == nil {
+		t.Fatal("a tick whose record failed answered clean")
+	}
+	st.advanceErr = nil
+	if ok, err := st.PauseRunSchedule(context.Background(), sc.ID, schedulePausedByOwner, now); err != nil || !ok {
+		t.Fatalf("pause: %v, %v", ok, err)
+	}
+	next, creates := testSweep(srv, st, now, nil, true)
+	if err := next.run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got := st.row(t, sc.ID)
+	if *creates != 0 || got.PausedAt == nil || got.LastRunID == nil || *got.LastRunID != runID || got.LastOutcome != scheduleOutcomeBooked ||
+		!got.NextAt.Equal(rule.nextOccurrence(sc.NextAt)) || fireRowsBooked(srv, runID) != 1 {
+		t.Errorf("%d creates, schedule %+v, %d success rows; want run %s recorded booked once, the pause kept", *creates, got, fireRowsBooked(srv, runID), runID)
 	}
 }

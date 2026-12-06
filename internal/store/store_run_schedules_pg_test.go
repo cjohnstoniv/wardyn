@@ -362,6 +362,56 @@ func TestRunSchedules_RecordIsFencedOnTheAuthorityRead_PG(t *testing.T) {
 	}
 }
 
+// PausedRunScheduleHolds lists a paused schedule that holds a booking of its slot, paged by keyset, and never an active
+// one that holds a booking, a paused one whose booking is recorded and moved on, or a paused one with a pending cancel.
+func TestRunSchedules_PausedHoldsListOnlyHeldPausedRows_PG(t *testing.T) {
+	pg := store.NewPG(runsPGPoolIsolated(t))
+	ctx := t.Context()
+	at := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
+	want := map[uuid.UUID]bool{}
+	for i, tc := range []struct {
+		paused  bool
+		next    time.Time
+		outcome string
+		listed  bool
+	}{
+		{true, at, store.RunScheduleBooked, true},
+		{true, at, store.RunScheduleBooked, true},
+		{false, at, store.RunScheduleBooked, false},
+		{true, at.Add(24 * time.Hour), store.RunScheduleBooked, false},
+		{true, at, "cancel_pending:identity_inactive", false},
+	} {
+		sc := runScheduleRow("sub-held-"+strconv.Itoa(i), at)
+		if err := pg.CreateRunSchedule(ctx, sc, 20); err != nil {
+			t.Fatal(err)
+		}
+		runID := uuid.New()
+		if ok, err := pg.AdvanceRunSchedule(ctx, sc.ID, at, tc.next, &runID, tc.outcome); err != nil || !ok {
+			t.Fatalf("advance: %v %v", ok, err)
+		}
+		if tc.paused {
+			if ok, err := pg.PauseRunSchedule(ctx, sc.ID, "by_owner", at); err != nil || !ok {
+				t.Fatalf("pause: %v %v", ok, err)
+			}
+		}
+		if tc.listed {
+			want[sc.ID] = true
+		}
+	}
+	afterAt, afterID := time.Time{}, uuid.Nil
+	for range 2 {
+		page, err := pg.PausedRunScheduleHolds(ctx, afterAt, afterID, 1)
+		if err != nil || len(page) != 1 || !want[page[0].ID] {
+			t.Fatalf("a page of 1 after %s = %v, %v; want one paused held booking not read before", afterID, page, err)
+		}
+		delete(want, page[0].ID)
+		afterAt, afterID = page[0].NextAt, page[0].ID
+	}
+	if page, err := pg.PausedRunScheduleHolds(ctx, afterAt, afterID, 1); err != nil || len(page) != 0 {
+		t.Fatalf("the page after the last paused held booking = %v, %v; want none", page, err)
+	}
+}
+
 // PendingRunScheduleCancels pages by keyset as DueRunSchedules does: each page continues after the last row of the one
 // before in (next_at, id) order, through rows that share one next_at, and a schedule whose last outcome is not a
 // pending cancel is never listed.

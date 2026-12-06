@@ -4338,8 +4338,8 @@ docker compose -f deploy/compose/docker-compose.yaml up -d wardynd
 ### Upgrading to 0.11.1: repeating schedules
 
 - Do not let a 0.11.0 replica serve a schedule's resume once a 0.11.1 one runs: stop every older replica first. The chart's `Recreate` strategy does this; on Compose, `docker compose up -d` replaces the single `wardynd` container.
-- An older replica's resume picks the next start from its own clock, so it can move a schedule past a start the new sweep booked but has not recorded, which then stays unrecorded. A decision the new sweep made before that resume is not written.
-- A resume within 24 hours of a start an older server booked but did not record keeps that start; a later one moves past it once, unrecorded.
+- An older replica's resume picks the next start from its own clock, so it can move a schedule past a start the new sweep booked but has not recorded, which then stays unrecorded. The new sweep's authority checks narrow that window but do not close it.
+- A start an older server booked but never recorded can be skipped once by a resume after it.
 
 ### Upgrading to 0.11.0: audit row hashes
 

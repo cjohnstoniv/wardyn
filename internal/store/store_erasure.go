@@ -370,17 +370,19 @@ func (s PG) BlankRunTaskByID(ctx context.Context, runID uuid.UUID) error {
 // runContainerHasCommand is true of a run_containers row c one of whose extras keeps its command.
 const runContainerHasCommand = `EXISTS (SELECT 1 FROM jsonb_array_elements(c.containers) x WHERE x ? 'command')`
 
-// MarkQueuedRunTasksErased marks one run erased (tasks_erased_at) while it is QUEUED, and reports whether it was:
-// a repeating schedule's booking whose schedule was deleted after it committed, by the owner or by an erasure, owes
-// a blank and a cancel (a booking made after the delete is marked by CreateQueuedRun). No promotion takes a marked
-// run (queuePage, promoteQueuedRun), and RunsOwingErasure lists it until its erasure is done.
-func (s PG) MarkQueuedRunTasksErased(ctx context.Context, runID uuid.UUID) (bool, error) {
-	tag, err := s.Pool.Exec(ctx, `UPDATE agent_runs SET tasks_erased_at = COALESCE(tasks_erased_at, now())
-		WHERE id = $1 AND state = $2`, runID, string(types.RunQueued))
-	if err != nil {
-		return false, fmt.Errorf("store: mark a queued run erased: %w", err)
+// RunTasksErased reports whether a run is marked erased (tasks_erased_at): a repeating schedule's booking made after
+// its schedule was deleted (CreateQueuedRun marks it), or a run a person's run_tasks erasure reached. The sweep erases
+// and cancels a fresh booking whose schedule is gone only on this mark. A run that no longer exists is not marked.
+func (s PG) RunTasksErased(ctx context.Context, runID uuid.UUID) (bool, error) {
+	var marked bool
+	err := s.Pool.QueryRow(ctx, `SELECT tasks_erased_at IS NOT NULL FROM agent_runs WHERE id = $1`, runID).Scan(&marked)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("store: read a run's erasure mark: %w", err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return marked, nil
 }
 
 // RunOwingErasure is one run RunsOwingErasure lists: its id and when its erasure marked it, its place in the list.

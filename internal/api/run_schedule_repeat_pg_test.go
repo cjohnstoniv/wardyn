@@ -791,18 +791,18 @@ func TestRunSchedule_ErasureDuringTickLeavesNoRun_PG(t *testing.T) {
 	})
 }
 
-// flakyEraseStore fails the next marks, blanks and answer clears it is asked for, then does them.
+// flakyEraseStore fails the next erasure mark reads, blanks and answer clears it is asked for, then does them.
 type flakyEraseStore struct {
 	store.PG
-	markFails, blankFails, clearFails int
+	readFails, blankFails, clearFails int
 }
 
-func (f *flakyEraseStore) MarkQueuedRunTasksErased(ctx context.Context, runID uuid.UUID) (bool, error) {
-	if f.markFails > 0 {
-		f.markFails--
-		return false, errors.New("flaky: mark failed")
+func (f *flakyEraseStore) RunTasksErased(ctx context.Context, runID uuid.UUID) (bool, error) {
+	if f.readFails > 0 {
+		f.readFails--
+		return false, errors.New("flaky: mark read failed")
 	}
-	return f.PG.MarkQueuedRunTasksErased(ctx, runID)
+	return f.PG.RunTasksErased(ctx, runID)
 }
 
 func (f *flakyEraseStore) ClearRunCreateResponseOfRun(ctx context.Context, runID uuid.UUID) error {
@@ -1067,27 +1067,27 @@ func TestRunSchedule_OwedErasureSettlesWhateverHappens_PG(t *testing.T) {
 		}
 		e.settledAfterRestart(t, runs[0])
 	})
-	t.Run("the sweep's mark and blank fail", func(t *testing.T) {
+	t.Run("the sweep's mark read and blank fail", func(t *testing.T) {
 		e := newSchedEnv(t)
 		ctx := context.Background()
 		v := e.createAs(e.person, "")
 		erased := e.eraseInBooking(t)
 		e.dueIn(v.ID, time.Minute)
-		sw := e.srv.newScheduleSweep(&flakyEraseStore{PG: e.pg, markFails: 1, blankFails: 1})
+		sw := e.srv.newScheduleSweep(&flakyEraseStore{PG: e.pg, readFails: 1, blankFails: 1})
 		cancels := 0
 		sw.cancel = func(ctx context.Context, id uuid.UUID, reason string) (bool, error) {
 			cancels++
 			return e.srv.cancelBookedRun(ctx, id, reason)
 		}
 		if err := sw.run(ctx); err == nil {
-			t.Fatal("a tick with a failed mark and blank answered clean")
+			t.Fatal("a tick with a failed mark read and blank answered clean")
 		}
 		runs := e.bookedRuns()
 		if !*erased || len(runs) != 1 {
 			t.Fatalf("erased in the window %v, booked runs %d", *erased, len(runs))
 		}
 		if r := e.run(runs[0]); r.State != types.RunQueued || cancels != 0 {
-			t.Fatalf("after a failed mark and blank the booking is %s after %d cancels; want QUEUED, the cancel held", r.State, cancels)
+			t.Fatalf("after a failed mark read and blank the booking is %s after %d cancels; want QUEUED, the cancel held", r.State, cancels)
 		}
 		e.settledAfterRestart(t, runs[0])
 	})

@@ -52,7 +52,7 @@ func pauseAndResume(t *testing.T, st *fakeScheduleStore, sc store.RunSchedule, a
 		t.Fatalf("pause: %v, %v", ok, err)
 	}
 	got, ok, err := st.ResumeRunSchedule(context.Background(), sc.ID, sc.Authority, at, func(cur store.RunSchedule) time.Time {
-		return resumeNext(rule, cur, at, false)
+		return resumeNext(rule, cur, at)
 	})
 	if err != nil || !ok {
 		t.Fatalf("resume: %v, %v", ok, err)
@@ -242,5 +242,54 @@ func TestRunScheduleSweep_ALongPauseBooksNoStartFromThePause(t *testing.T) {
 	}
 	if fires != 1 || fireRowsBooked(srv, runID) != 1 {
 		t.Errorf("run.schedule.fire rows = %d (%d for the run); want the run's one success row only", fires, fireRowsBooked(srv, runID))
+	}
+}
+
+// A held booking whose schedule stays paused for days, is resumed, and whose owner the next tick finds no longer live,
+// has its cancel owed on the kept slot while a second resume lands in that tick: the owed record moves the schedule to
+// the first start after the resume it was read under, so once the cancel settles no start from the pause is recorded
+// missed. On the base the owed record moved it to the day after the held slot, days in the past, and the next tick
+// recorded that start missed.
+func TestRunScheduleSweep_AnOwedCancelAfterALongPauseMovesPastThePause(t *testing.T) {
+	t.Setenv(envScheduledRuns, "1")
+	now := time.Now()
+	st := newFakeScheduleStore()
+	sc := st.seed(now.Add(time.Minute).Truncate(time.Minute), false)
+	rule, err := scheduleRuleOf(sc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runID := uuid.New()
+	st.runs = map[uuid.UUID]types.AgentRun{runID: {ID: runID, State: types.RunQueued}}
+	srv := scheduleTestServer(st)
+	sw, _ := testSweep(srv, st, now, insertBooking(st, runID), true)
+	st.advanceErr = errors.New("fake: write failed")
+	if err := sw.run(context.Background()); err == nil {
+		t.Fatal("a tick whose record failed answered clean")
+	}
+	st.advanceErr = nil
+	resumedAt := sc.NextAt.Add(3*24*time.Hour + time.Hour)
+	if got := pauseAndResume(t, st, sc, resumedAt); !got.NextAt.Equal(sc.NextAt) || !scheduleBookingHeld(got) {
+		t.Fatalf("after the resume the schedule is %+v; want its held slot %s kept", got, sc.NextAt)
+	}
+	at := resumedAt.Add(time.Second)
+	owed, _ := testSweep(srv, st, at, nil, false)
+	again := false
+	owed.live = func(context.Context, queueAuthority, time.Time) (bool, error) {
+		if !again {
+			again = true
+			pauseAndResume(t, st, sc, at.Add(time.Second)) // after the due read, before the owed record
+		}
+		return false, nil
+	}
+	_ = owed.run(context.Background())
+	next, creates := testSweep(srv, st, at.Add(2*time.Second), answers(http.StatusUnprocessableEntity), true)
+	if err := next.run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got := st.row(t, sc.ID)
+	if *creates != 0 || got.PausedAt != nil || got.LastOutcome != scheduleOutcomeCancelled+schedulePausedIdentity ||
+		!got.NextAt.Equal(rule.nextOccurrence(resumedAt)) {
+		t.Errorf("%d creates, schedule %+v; want the cancel settled, the schedule active at the first start after the resume", *creates, got)
 	}
 }

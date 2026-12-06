@@ -314,6 +314,17 @@ func (s PG) PendingRunScheduleCancels(ctx context.Context, prefix string, afterA
 		[]any{prefix, afterAt, afterID, limit}, scanRunSchedule)
 }
 
+// PausedRunScheduleHolds is the paused schedules that hold a booking not yet settled (last_due_at is next_at, with
+// RunScheduleBooked and its run), at most limit, in (next_at, id) order and only those after (afterAt, afterID), as
+// DueRunSchedules pages: the due list reads active schedules only, so the sweep settles these from here.
+func (s PG) PausedRunScheduleHolds(ctx context.Context, afterAt time.Time, afterID uuid.UUID, limit int) ([]RunSchedule, error) {
+	return collect(ctx, s.Pool, "list", "run schedule bookings held on paused schedules",
+		`SELECT `+runScheduleCols+` FROM run_schedules WHERE paused_at IS NOT NULL AND last_outcome = $1
+		AND last_run_id IS NOT NULL AND last_due_at = next_at AND (next_at, id) > ($2, $3)
+		ORDER BY next_at, id LIMIT $4`,
+		[]any{RunScheduleBooked, afterAt, afterID, limit}, scanRunSchedule)
+}
+
 // SettleRunScheduleCancel records outcome in place of was for the booking runID, a compare-and-set on both: false
 // when the schedule no longer records was for that run.
 func (s PG) SettleRunScheduleCancel(ctx context.Context, id, runID uuid.UUID, was, outcome string) (bool, error) {
