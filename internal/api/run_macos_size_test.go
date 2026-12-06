@@ -66,11 +66,11 @@ func TestPlacementCapability_MacOSVMSizeNamesItsCause(t *testing.T) {
 		{"the server caps both", macOSVMAsk{CPUMillis: 2000, MemoryMiB: 4096, CPU: capped(8000, 2000, types.LimitSourceDeployment, ""), Memory: capped(16384, 4096, types.LimitSourceDeployment, "")},
 			sizeNeed + "This run gets 2 CPU and 4096 MiB: this server's limits cap it. Ask an operator to raise them."},
 		{"a default under the minimum, from governance", macOSVMAsk{CPUMillis: 1000, MemoryMiB: 8192, Profile: "Platform", CPU: defaulted(1000, types.LimitSourceGovernance)},
-			sizeNeed + "This run gets 1 CPU, the default size from your governance profile Platform. Ask for at least the minimum in the run's `resources`, or set it on Review."},
+			sizeNeed + "This run gets 1 CPU, the default size from your governance profile Platform. Set `resources.cpu_millis` to at least 4000 on the run request, or set the size on Review."},
 		{"a default under the minimum, from the pool", macOSVMAsk{CPUMillis: 1000, MemoryMiB: 8192, Pool: "Mac developers", CPU: defaulted(1000, types.LimitSourcePool)},
-			sizeNeed + "This run gets 1 CPU, the default size from the pool Mac developers. Ask for at least the minimum in the run's `resources`, or set it on Review."},
+			sizeNeed + "This run gets 1 CPU, the default size from the pool Mac developers. Set `resources.cpu_millis` to at least 4000 on the run request, or set the size on Review."},
 		{"a default under the minimum, on the server", macOSVMAsk{CPUMillis: 1000, MemoryMiB: 8192, CPU: defaulted(1000, types.LimitSourceDeployment)},
-			sizeNeed + "This run gets 1 CPU, the default size on this server. Ask for at least the minimum in the run's `resources`, or set it on Review."},
+			sizeNeed + "This run gets 1 CPU, the default size on this server. Set `resources.cpu_millis` to at least 4000 on the run request, or set the size on Review."},
 		// Both fields low: one cause shares a sentence and both settings, two causes get one each.
 		{"both capped by the ceiling", macOSVMAsk{CPUMillis: 1000, MemoryMiB: 4096, Profile: "Platform",
 			CPU: capped(8000, 1000, types.LimitSourceGovernance, runnerpool.CapKnobCeiling), Memory: capped(16384, 4096, types.LimitSourceGovernance, runnerpool.CapKnobCeiling)},
@@ -89,7 +89,9 @@ func TestPlacementCapability_MacOSVMSizeNamesItsCause(t *testing.T) {
 			sizeNeed + "This run gets 1 CPU and 2048 MiB: the Default governance unit, which holds everyone in no governance profile, caps it at this server's default size. " +
 				"Assign the person a governance profile that allows at least the CPUs and memory the refusal names."},
 		{"a default under the minimum, from the Default unit", macOSVMAsk{CPUMillis: 1000, MemoryMiB: 8192, CPU: defaulted(1000, types.LimitSourceGovernance)},
-			sizeNeed + "This run gets 1 CPU, the default size from the Default governance unit. Ask for at least the minimum in the run's `resources`, or set it on Review."},
+			sizeNeed + "This run gets 1 CPU, the default size from the Default governance unit. Set `resources.cpu_millis` to at least 4000 on the run request, or set the size on Review."},
+		{"a default under the minimum on both fields", macOSVMAsk{CPUMillis: 1000, MemoryMiB: 2048, CPU: defaulted(1000, types.LimitSourceDeployment), Memory: defaulted(2048, types.LimitSourceDeployment)},
+			sizeNeed + "This run gets 1 CPU and 2048 MiB, the default size on this server. Set `resources.cpu_millis` to at least 4000 and `resources.memory_mib` to at least 8192 on the run request, or set the size on Review."},
 		{"governance cap of no known setting", macOSVMAsk{CPUMillis: 1000, MemoryMiB: 8192, Profile: "Platform", CPU: capped(8000, 1000, types.LimitSourceGovernance, "")},
 			"A macOS VM needs at least 4 CPU and 8192 MiB."},
 	} {

@@ -55,3 +55,24 @@ func TestDestCategoryFields(t *testing.T) {
 		}
 	}
 }
+
+// A `*.` entry on the list tags the hosts under it, never the suffix name itself or a name that only ends in it;
+// an exact entry still matches only itself. A host off the list stays untagged on a policy deny and a default deny.
+func TestDestCategoryFieldsWildEntry(t *testing.T) {
+	hosts := []string{"gdmf.apple.com", "*.ls.apple.com", "bag.itunes.apple.com"}
+	for host, want := range map[string]bool{
+		"gspe35-ssl.ls.apple.com": true,
+		"ls.apple.com":            false,
+		"xls.apple.com":           false,
+		"bag.itunes.apple.com":    true,
+		"developer.apple.com":     false,
+	} {
+		for _, rule := range []string{RuleSourcePolicyDenied, RuleSourceDefaultDeny} {
+			fields := map[string]any{}
+			DecisionLog{Request: Request{Host: host, Port: 443}, Decision: Deny, RuleSource: rule}.DestCategoryFields(fields, hosts)
+			if _, has := fields["dest_category"]; has != want {
+				t.Errorf("%s on %s: fields %v, want tagged %v", host, rule, fields, want)
+			}
+		}
+	}
+}
