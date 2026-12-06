@@ -223,11 +223,35 @@ newest="$(basename "$(ls "${MIGDIR}"/[0-9][0-9][0-9][0-9]_*.sql | tail -1)" | cu
 # higher it skips migrations that exist (or will be taken by the next lane), so the check would prove nothing.
 [ "$((10#${UNRELEASED_FROM}))" -le "$((10#${newest} + 1))" ] \
   || fail "UNRELEASED_FROM ${UNRELEASED_FROM} is above the next migration number $((10#${newest} + 1)) (newest is ${newest}): the split-role check reads no migration it should (C8h). Set it to the first migration after the last release"
+# One integer anchor misses a forward-port into an older open band: release/0.10 keeps taking 03xx files after
+# main's anchor has moved past them (#4531). For each open band that a release line owns and that ends below the
+# anchor, a file of that band the line's newest final tag does not carry is read too. A checkout with no such tag
+# says so and reads the anchor alone.
+extra_files=" "
+extra_n=0
+band_rows="$(grep -v -e '^#' -e '^$' "${ROOT}/internal/db/migration_bands.tsv" || true)"
+while IFS=$'\t' read -r b_first b_last b_open _b_branches _b_follows b_tags; do
+  [ "${b_open}" = yes ] && [ "${b_tags}" != - ] || continue
+  [ "$((10#${b_last}))" -lt "$((10#${UNRELEASED_FROM}))" ] || continue
+  b_tag="$(git -C "${ROOT}" tag -l --sort=-v:refname "${b_tags}" 2>/dev/null | grep -v -e '-' | head -1 || true)"
+  if [ -z "${b_tag}" ]; then
+    echo "note: no final tag matches ${b_tags}, so band ${b_first}-${b_last} is read from the anchor alone (C8h)" >&2
+    continue
+  fi
+  shipped="$(git -C "${ROOT}" ls-tree --name-only "${b_tag}" -- internal/db/migrations/ | xargs -n1 basename)"
+  for f in "${MIGDIR}"/[0-9][0-9][0-9][0-9]_*.sql; do
+    num="$(basename "${f}" | cut -c1-4)"
+    [ "$((10#${num}))" -ge "$((10#${b_first}))" ] && [ "$((10#${num}))" -le "$((10#${b_last}))" ] || continue
+    grep -qxF "$(basename "${f}")" <<<"${shipped}" && continue
+    extra_files="${extra_files}${f} "
+    extra_n=$((extra_n + 1))
+  done
+done <<<"${band_rows}"
 checked=0
 new_tables=""
 for f in "${MIGDIR}"/[0-9][0-9][0-9][0-9]_*.sql; do
   num="$(basename "${f}" | cut -c1-4)"
-  [ "$((10#${num}))" -ge "$((10#${UNRELEASED_FROM}))" ] || continue
+  [ "$((10#${num}))" -ge "$((10#${UNRELEASED_FROM}))" ] || [[ "${extra_files}" == *" ${f} "* ]] || continue
   while read -r tbl; do
     [ -n "${tbl}" ] || continue
     checked=$((checked + 1))
@@ -236,7 +260,7 @@ for f in "${MIGDIR}"/[0-9][0-9][0-9][0-9]_*.sql; do
       || fail "migration ${num} creates table ${tbl}, and no CHANGELOG \"Split-role installs\" bullet since the last final release grants it: a split-role install that upgrades from that release by the notes cannot use the table (C8h). Name it in the bullet of the release that adds it"
   done <<< "$(grep -ioE 'CREATE TABLE (IF NOT EXISTS )?([%0-9$a-z_]+\.)?[a-z_]+' "${f}" | awk '{t = $NF; sub(/.*\./, "", t); print tolower(t)}' | sort -u || true)"
 done
-pass "C8h the split-role upgrade notes since the last final release grant all ${checked} tables created since migration ${UNRELEASED_FROM}"
+pass "C8h the split-role upgrade notes since the last final release grant all ${checked} tables created since migration ${UNRELEASED_FROM}, and by ${extra_n} later file(s) of older open bands"
 
 # ── C8h (verbs): the note grants every VERB the code uses on a table it names ─
 #
