@@ -72,6 +72,7 @@ export const APPROVAL = {
       case "run_completed":
       case "run_failed":
       case "run_stopped":
+      case "run_terminated":
         return APPROVAL.CANCELLED_BODY;
       default:
         return APPROVAL.CANCELLED_UNKNOWN;
