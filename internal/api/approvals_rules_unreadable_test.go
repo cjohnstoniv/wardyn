@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -262,6 +263,36 @@ func TestApprovalRowsSayWhenTheRulesCouldNotBeRead(t *testing.T) {
 		}
 		if f.row(legacy).State != types.ApprovalPending {
 			t.Errorf("state %s after the refusals, want PENDING", f.row(legacy).State)
+		}
+	})
+
+	t.Run("a run whose only hold is a legacy host hold under a cap below run is not waiting for an admin", func(t *testing.T) {
+		f := newDCFix(t)
+		f.st.setRules(f.root.ID, withMaxScope(dcRule(types.DeciderKindEgressDomain, types.DeciderUnitAdmins), types.ScopeUntil))
+		held := func(ap types.ApprovalRequest) types.ApprovalRequest {
+			ap.Held = true
+			return ap
+		}
+		legacy := held(f.hostHold())
+		plain := held(f.hold(types.DeciderKindEgressDomain))
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/runs", nil).WithContext(dcCtx(dcSec, oidc.RoleSecurityAdmin, nil, false))
+		for name, tc := range map[string]struct {
+			pending []types.ApprovalRequest
+			by      types.AttentionBy
+		}{
+			"only the legacy hold":         {[]types.ApprovalRequest{legacy}, types.AttentionNone},
+			"a hold the viewer can decide": {[]types.ApprovalRequest{legacy, plain}, types.AttentionYou},
+			"the viewer's own plain hold":  {[]types.ApprovalRequest{plain}, types.AttentionYou},
+		} {
+			got := f.srv.attention(req, f.run, tc.pending, true)
+			if got == nil || got.Kind != types.AttentionApproval || got.By != tc.by || got.Pending != len(tc.pending) {
+				t.Errorf("%s: attention = %+v, want approval by %s with %d pending", name, got, tc.by, len(tc.pending))
+			}
+		}
+		// A member's view of it is the same: no administrator can clear it either.
+		member := httptest.NewRequest(http.MethodGet, "/api/v1/runs", nil).WithContext(dcCtx(dcOther, oidc.RoleUser, nil, false))
+		if got := f.srv.attention(member, f.run, []types.ApprovalRequest{legacy}, false); got == nil || got.By != types.AttentionNone {
+			t.Errorf("member view: attention = %+v, want by none", got)
 		}
 	})
 }

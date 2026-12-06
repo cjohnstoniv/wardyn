@@ -159,6 +159,8 @@ export const RUNS_ROW_WORD = {
   NEEDS_YOU: "Needs you",
   HELD: (n: number) => `${n} held`,
   WAITING_FOR_ADMIN: "Waiting for an admin",
+  /** An approval no one can decide under the current limit (attention.by "none"); the run stays listed. */
+  HELD_NO_DECISION: "Held, no one can decide it now",
   /** #2963 (M8-Banner-A runs list): the agent asked a person to take over. */
   NEEDS_TAKEOVER: "Needs you to take over",
   /** Not on the boards: an admin's view of an owner's takeover request. */

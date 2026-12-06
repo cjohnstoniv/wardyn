@@ -41,6 +41,10 @@ const (
 	// AttentionAdmin: only a security operator can act; the viewer is a
 	// member who cannot decide this run's held approval.
 	AttentionAdmin AttentionBy = "admin"
+	// AttentionNone: a held approval no one can decide under the cap that governs it (a host hold from an older
+	// proxy, which takes only "run", under a deciders rule capped below run). It waits for the cap to change or the
+	// run to end; no viewer, an administrator included, can clear it as it stands.
+	AttentionNone AttentionBy = "none"
 )
 
 // RunAttention is GET /runs and GET /me/attention's projection onto one live

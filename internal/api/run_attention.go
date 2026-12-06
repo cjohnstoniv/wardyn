@@ -72,7 +72,10 @@ func (s *Server) heldCandidates(r *http.Request, run types.AgentRun, pending []t
 			rule7 = append(rule7, attentionCandidate{types.AttentionReauth, ownerBy})
 		default:
 			by := types.AttentionAdmin
-			if s.mayDecide(r, ap, run) {
+			switch {
+			case !s.scopeAvailable(r, ap, run):
+				by = types.AttentionNone // no scope is open to anyone, so naming an admin would promise what none can do
+			case s.mayDecide(r, ap, run):
 				by = types.AttentionYou
 			}
 			rule8 = append(rule8, attentionCandidate{types.AttentionApproval, by})
@@ -120,6 +123,9 @@ func (s *Server) attention(r *http.Request, run types.AgentRun, pending []types.
 		if c.by == types.AttentionYou {
 			pick = c
 			break
+		}
+		if pick.by == types.AttentionNone && c.by != types.AttentionNone {
+			pick = c // a hold someone can clear says more than one nobody can
 		}
 	}
 	return &types.RunAttention{Kind: pick.kind, By: pick.by, Pending: len(pending)}
