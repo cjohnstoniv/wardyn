@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- An audit event the spool set aside after the database refused it is tried again each time wardynd starts, so an event refused by an older release for a cause since fixed (for example a NUL in a refused request's path) reaches the audit log. Events still refused stay set aside.
+
 ## [0.11.0-rc.14] — 2026-12-06
 
 ### Added

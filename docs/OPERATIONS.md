@@ -379,7 +379,8 @@ copy is permanent.
 - Restore the matching files at `WARDYN_AUDIT_SPOOL` before wardynd starts.
 - `NewAuditSpool` resumes from the valid `.consumed` cursor, restores the backlog
   and quarantine counters, and the drain retries pending events.
-- Quarantine is not replayed automatically.
+- At each start wardynd tries every quarantined line once more. A line the store now takes is recorded and leaves
+  the quarantine file, and the quarantine counter falls with it; a line still refused stays.
 - A missing or mismatched cursor restarts replay from
   the beginning and can duplicate events; replay is at-least-once.
 
@@ -1010,6 +1011,8 @@ commands are the ones in "Back them up" and "Restore them", and in
       line to `<spool>.quarantine` —
     - fsync'd there before it leaves the spool, verbatim, so the file is a valid JSONL spool you can move back onto
       the spool path once the cause is fixed.
+    - At each start wardynd tries every quarantined line once more: a line the store now takes is recorded and
+      leaves the quarantine file, and the counter falls with it; a line still refused stays, byte for byte.
   - A store that is simply down accepts nothing, so nothing is ever quarantined during an outage.
   - Before the move, the drain writes an `audit.spool.quarantine` row on the event's run, if any, so a confined
     workspace replay of that run ends as failed, not clean; if the store refuses that row too, the line stays.

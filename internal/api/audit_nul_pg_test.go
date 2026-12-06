@@ -6,8 +6,10 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -59,6 +61,55 @@ func TestPG_AuditSpool_NULPathDenyDrainsAndIsListed(t *testing.T) {
 		t.Fatal(err)
 	}
 	if data["path"] != "/a�b" || data["host"] != "evil.example" {
+		t.Errorf("row data %s, want the path with U+FFFD for the NUL", row.Data)
+	}
+	if list, _ := data["sanitized"].([]any); len(list) != 1 || list[0] != "data/path" {
+		t.Errorf("row data %s, want sanitized to name data/path", row.Data)
+	}
+}
+
+// A row the spool set aside before a release stored a NUL path is re-fed from the quarantine file at the next start: it
+// is listed for its run with the NUL replaced and the change recorded, and the file is gone.
+func TestPG_AuditSpool_QuarantinedNULRowRefedAndListed(t *testing.T) {
+	e := newUnitAuditEnv(t)
+	sp, err := NewAuditSpool(filepath.Join(t.TempDir(), "audit-spool.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := types.AuditEvent{ID: uuid.New(), Time: time.Now().UTC(), RunID: &e.runA, ActorType: types.ActorSystem, Actor: "proxy",
+		Action: "egress.deny", Target: "evil.example", Outcome: "denied",
+		Data: json.RawMessage(`{"host":"evil.example","method":"GET","path":"/a\u0000b","reason":"not_allowed"}`)}
+	line, err := json.Marshal(spoolLine{AuditEvent: ev, DecisionReplay: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sp.quarantinePath(), append(line, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if landed, left, err := sp.RetryQuarantine(context.Background(), store.Recorder{Pool: e.pool}); err != nil || landed != 1 || left != 0 {
+		t.Fatalf("RetryQuarantine = %d, %d, %v; want the NUL row re-fed", landed, left, err)
+	}
+	if _, err := os.Stat(sp.quarantinePath()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("quarantine file after the re-feed: %v, want it removed", err)
+	}
+	w := e.call(e.alice, http.MethodGet, "/api/v1/audit?run_id="+e.runA.String(), "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/audit: %d %s", w.Code, w.Body.String())
+	}
+	var row *types.AuditEvent
+	for _, r := range uaRows(t, "/api/v1/audit", w) {
+		if r.ID == ev.ID {
+			row = &r
+		}
+	}
+	if row == nil {
+		t.Fatalf("the re-fed egress.deny row is not in the audit list: %s", w.Body.String())
+	}
+	var data map[string]any
+	if err := json.Unmarshal(row.Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	if data["path"] != "/a\ufffdb" {
 		t.Errorf("row data %s, want the path with U+FFFD for the NUL", row.Data)
 	}
 	if list, _ := data["sanitized"].([]any); len(list) != 1 || list[0] != "data/path" {

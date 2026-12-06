@@ -925,6 +925,7 @@ func (a *AuditSpool) drainUntilIdle(ctx context.Context, rec audit.Recorder, bat
 // the lock between batches so Append is not starved) until the backlog clears or a
 // replay error defers the rest to the next tick. It blocks; run it in a goroutine.
 func (a *AuditSpool) StartDrain(ctx context.Context, rec audit.Recorder, interval time.Duration, batch int) {
+	a.retryQuarantineOnStart(ctx, rec)
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
