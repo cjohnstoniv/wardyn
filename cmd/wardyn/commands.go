@@ -460,7 +460,8 @@ func endOfRun(waitCtx context.Context, errW io.Writer, c *sdk.Client, runID uuid
 		// Surface WHY, not just the exit code — a dispatch/image-pull
 		// failure has no agent exit and would otherwise read as an
 		// opaque "FAILED (agent exit code 1)".
-		if reason := runFailureReason(waitCtx, c, run); reason != "" {
+		// A reason that is only the exit code is left out: the line above and the error below already say it.
+		if reason := runFailureReason(waitCtx, c, run); reason != "" && !(known && reason == fmt.Sprintf("exit code %d", code)) {
 			fmt.Fprintf(errW, "  reason: %s\n", reason)
 		}
 		switch {

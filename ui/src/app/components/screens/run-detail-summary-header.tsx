@@ -332,8 +332,9 @@ export function SummaryHeader({
         )}
         {/* D9: the pre-agent-start failure class (mount failure, etc.) never gets an exit code at all.
             Independent of the exit chip: a run can show one, the other, both, or neither. Bare server text,
-            no prefix — the state badge already says "Failed". */}
-        {run.failure_hint && (
+            no prefix — the state badge already says "Failed". The bare "exit code N" hint is the exit chip's own
+            number again, so it is left out when the chip shows it. */}
+        {run.failure_hint && run.failure_hint !== `exit code ${exitCode}` && (
           <Chip tone="danger" className="min-w-0 max-w-full" title={run.failure_hint}>
             <span className="block min-w-0 truncate">{run.failure_hint}</span>
           </Chip>
