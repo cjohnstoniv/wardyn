@@ -174,10 +174,16 @@ func withholdUnboundInjections(cfg *proxy.Config) (hosts []string) {
 // list (modelGatewayMITMHosts), which dispatch keeps beside a withheld grant:
 // dropped here, a direct call to the gateway would be refused as an opaque
 // model tunnel instead of checked against the list.
+//
+// That entry is also put back where the stored config lacks it, as a run dispatched before dispatch kept it
+// is: rebuilt from the run's model list and routes (modelGatewayMITMHosts), and only for a gateway the revived
+// policy still allows by an exact entry, so a gateway the ceiling or the seal took out stays out. Only the
+// gateway entry comes back, never a withheld grant's alias entry or its credential.
 func (s *Server) pruneUnpairedInterception(cfg *proxy.Config) {
-	var gateways []string
+	var gateways, gatewayEntries []string
 	if cfg.AllowedModels != nil && len(*cfg.AllowedModels) > 0 {
-		for _, e := range modelGatewayMITMHosts(cfg.LLMUpstreams, cfg.LocalModels, nil) {
+		gatewayEntries = modelGatewayMITMHosts(cfg.LLMUpstreams, cfg.LocalModels, nil)
+		for _, e := range gatewayEntries {
 			gateways = append(gateways, interceptionEntryHost(e))
 		}
 	}
@@ -190,6 +196,16 @@ func (s *Server) pruneUnpairedInterception(cfg *proxy.Config) {
 			return slices.ContainsFunc(in.Hosts(), func(h string) bool { return hostEqual(h, host) }) // any name of the rule
 		})
 	})
+	if len(gatewayEntries) == 0 {
+		return
+	}
+	allowed := proxy.CompilePolicy(cfg.Policy).AllowedExactHost
+	for _, e := range gatewayEntries {
+		host := interceptionEntryHost(e)
+		if !slices.ContainsFunc(cfg.MITMHosts, func(have string) bool { return hostEqual(interceptionEntryHost(have), host) }) && allowed(host) {
+			cfg.MITMHosts = append(cfg.MITMHosts, e)
+		}
+	}
 }
 
 // interceptionEntryHost is the bare host of one interception entry, read as

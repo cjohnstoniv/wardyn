@@ -227,6 +227,44 @@ func TestRevive_ModelLimitedGatewayInterceptionKept(t *testing.T) {
 	}
 }
 
+// A run stored before dispatch kept the gateway's entry has none in its config, and a revive builds it from the run's
+// model list and routes, for a gateway the revived policy allows: the alias entry and the credential stay withheld.
+// A policy that excludes the gateway (not allowed, or denied) leaves it out.
+func TestRevive_RebuildsAMissingModelLimitedGatewayEntry(t *testing.T) {
+	models := []string{"claude-sonnet"}
+	for name, tc := range map[string]struct {
+		policy types.RunPolicySpec
+		want   []string
+	}{
+		"allowed":        {types.RunPolicySpec{AllowedDomains: []string{adGW}}, []string{adGW + ":443"}},
+		"not allowed":    {types.RunPolicySpec{AllowedDomains: []string{"other.example"}}, nil},
+		"denied":         {types.RunPolicySpec{AllowedDomains: []string{adGW}, DeniedDomains: []string{adGW}}, nil},
+		"no policy rows": {types.RunPolicySpec{}, nil},
+	} {
+		cfg := &proxy.Config{AllowedModels: &models, LLMUpstreams: map[string]string{"claude-code": "https://" + adGW},
+			Policy: tc.policy, MITMHosts: []string{adAlias + ":443"}}
+		(&Server{}).pruneUnpairedInterception(cfg)
+		if !slices.Equal(cfg.MITMHosts, tc.want) {
+			t.Errorf("%s: MITM hosts = %v, want %v", name, cfg.MITMHosts, tc.want)
+		}
+		if len(cfg.Injection) != 0 {
+			t.Errorf("%s: a rebuilt entry brought back %d credential rules", name, len(cfg.Injection))
+		}
+	}
+}
+
+// The rebuilt entry is added once: a config that already holds the gateway's entry, spelled with a scheme, keeps it
+// alone.
+func TestRevive_RebuildAddsTheGatewayEntryOnce(t *testing.T) {
+	models := []string{"claude-sonnet"}
+	cfg := &proxy.Config{AllowedModels: &models, LLMUpstreams: map[string]string{"claude-code": "https://" + adGW},
+		Policy: types.RunPolicySpec{AllowedDomains: []string{adGW}}, MITMHosts: []string{"https://" + adGW}}
+	(&Server{}).pruneUnpairedInterception(cfg)
+	if !slices.Equal(cfg.MITMHosts, []string{"https://" + adGW}) {
+		t.Errorf("MITM hosts = %v, want the one stored entry", cfg.MITMHosts)
+	}
+}
+
 func TestRevive_UnboundAliasWithholdsTheGrant(t *testing.T) {
 	cfg := &proxy.Config{Policy: types.RunPolicySpec{AllowedDomains: []string{adGW}}, MITMHosts: []string{adGW + ":443", adAlias + ":443"},
 		Injection: []proxy.InjectionConfig{{InjectionRule: aliasGrant().Rule}}}
