@@ -166,11 +166,7 @@ func (s *Server) projectDecidable(r *http.Request, rows []types.ApprovalRequest)
 			continue
 		}
 		may := ap.Kind != types.ApprovalCredentialReauth && !ap.PolicyChanged && s.decidableKindAndOwner(r, ap, run)
-		rows[i].Decidable = &may
 		rows[i].Deciders = v.deciderList()
-		if v.rule != nil {
-			rows[i].SecondHuman = v.rule.SecondHuman
-		}
 		// The cap decide enforces, so the console offers only scopes it accepts: a security caller whose rules or run
 		// cannot be read decides once at most (deciderForDecide).
 		unreadable := v.kind != "" && (err != nil || terr != nil || runUnread && tree != nil)
@@ -178,11 +174,27 @@ func (s *Server) projectDecidable(r *http.Request, rows []types.ApprovalRequest)
 		if v.kind == types.DeciderKindEgressDomain && operator && unreadable {
 			v.unreadable = true
 		}
+		rows[i].SecondHuman = v.secondHuman() || unreadable // the rules that cannot be read are read as asking for a second person
+		var scopeCap types.ApprovalScope
 		if v.kind == types.DeciderKindEgressDomain {
-			rows[i].MaxScope = v.effectiveMaxScope()
+			scopeCap = v.effectiveMaxScope()
+			if hostCallExact(ap) {
+				scopeCap = types.ScopeOnce // an exact hold takes no wider scope, whatever the rule says
+			} else if isHostCallRow(ap) && !hostCallAcceptsOnce(ap) && scopeCap != "" && scopeRank(scopeCap) < scopeRank(types.ScopeRun) {
+				// A hold from a proxy that takes no once is decided for the run, and a cap below run refuses that
+				// whichever verb it is: there is nothing to offer.
+				scopeCap, may = "", false
+			}
 		} else if v.rule != nil {
-			rows[i].MaxScope = v.rule.MaxScope
+			scopeCap = v.rule.MaxScope
 		}
+		if runUnread && unreadable && operator && !isAdminTokenCaller(r) {
+			// A second person cannot be verified without the run, so decide refuses a security caller (503), the
+			// admin token's break-glass aside; the row reads as the unreadable rules it is, and offers nothing.
+			scopeCap, may = "", false
+		}
+		rows[i].MaxScope = scopeCap
+		rows[i].Decidable = &may
 	}
 }
 

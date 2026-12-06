@@ -4,6 +4,8 @@
 package api
 
 import (
+	"encoding/json"
+	"errors"
 	"net/http"
 	"testing"
 
@@ -116,6 +118,62 @@ func TestApprovalRowsSayWhenTheRulesCouldNotBeRead(t *testing.T) {
 		}
 		if hostCallAcceptsOnce(ap) {
 			t.Error("the seeded host hold accepts once: it is not a legacy hold")
+		}
+		// It is decided for the run, which the cap once refuses on either verb: nothing to offer.
+		if row["decidable"] != false || row["max_scope"] != nil {
+			t.Errorf("legacy host hold decidable = %v, max_scope = %v, want false and none", row["decidable"], row["max_scope"])
+		}
+		if row["second_human"] != true {
+			t.Errorf("host hold second_human = %v, want true while the rules cannot be read", row["second_human"])
+		}
+	})
+
+	t.Run("a modern host hold takes once, an exact one takes only once", func(t *testing.T) {
+		f := newDCFix(t)
+		f.st.setRules(f.root.ID, withMaxScope(dcRule(types.DeciderKindEgressDomain, types.DeciderUnitAdmins), types.ScopeUntil))
+		modern := f.hostHold()
+		modern.RequestedScope = acceptingOnce(t, modern.RequestedScope)
+		ex := types.HostCallScope{Host: "api.example.com", Method: "POST", Path: "/admin", HoldSeconds: 90, Exact: &types.HostExactCall{}}
+		ex.CallSHA256 = ex.ComputeKey()
+		exact := f.hostHold()
+		exact.RequestedScope, _ = json.Marshal(ex)
+		f.aps.mu.Lock()
+		f.aps.byID[modern.ID], f.aps.byID[exact.ID] = modern, exact
+		f.aps.mu.Unlock()
+		rows := f.listed(dcSecurity(t, dcSec), "?state=PENDING")
+		if got := rows[modern.ID.String()]["max_scope"]; got != string(types.ScopeUntil) || rows[modern.ID.String()]["decidable"] != true {
+			t.Errorf("modern host hold max_scope = %v, decidable = %v, want the rule's until and true", got, rows[modern.ID.String()]["decidable"])
+		}
+		if got := rows[exact.ID.String()]["max_scope"]; got != string(types.ScopeOnce) {
+			t.Errorf("exact host hold max_scope = %v, want once", got)
+		}
+	})
+
+	t.Run("a security caller whose run cannot be read is told nothing to do, the admin token is not", func(t *testing.T) {
+		f := newDCFix(t)
+		f.st.setRules(f.root.ID, dcRule(types.DeciderKindEgressDomain, types.DeciderUnitAdmins))
+		eg := f.hold(types.DeciderKindEgressDomain)
+		f.srv.cfg.Store = &decidableRunReadFails{decidersStore: f.st, err: errors.New("run store down")}
+		row := f.listed(dcSecurity(t, dcSec), "?state=PENDING")[eg.ID.String()]
+		if row["rules_unreadable"] != true || row["decidable"] != false || row["max_scope"] != nil || row["second_human"] != true {
+			t.Errorf("row = unreadable %v decidable %v max_scope %v second_human %v, want true, false, none, true",
+				row["rules_unreadable"], row["decidable"], row["max_scope"], row["second_human"])
+		}
+		w := f.decide(dcSecurity(t, dcSec), eg, "approve", "")
+		if w.Code != http.StatusServiceUnavailable || wireReason(t, w) != reasonRunUnreadable {
+			t.Errorf("the same person's approve: %d %s, want 503 %s", w.Code, w.Body, reasonRunUnreadable)
+		}
+		if f.row(eg).State != types.ApprovalPending {
+			t.Errorf("state %s after the refusal, want PENDING", f.row(eg).State)
+		}
+		// The admin token's break-glass needs no second person, so its row still offers once.
+		aw := do(t, f.srv, http.MethodGet, "/api/v1/approvals?state=PENDING", adminToken, "")
+		var arows []map[string]any
+		if err := json.Unmarshal(aw.Body.Bytes(), &arows); err != nil || len(arows) != 1 {
+			t.Fatalf("admin token list = %d %s (%v)", aw.Code, aw.Body, err)
+		}
+		if arows[0]["decidable"] != true || arows[0]["max_scope"] != string(types.ScopeOnce) {
+			t.Errorf("admin token row decidable = %v, max_scope = %v, want true and once", arows[0]["decidable"], arows[0]["max_scope"])
 		}
 	})
 
