@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -222,5 +223,24 @@ func TestRunnerProxyRefusedWithoutTheSink(t *testing.T) {
 	defer f.mu.Unlock()
 	if c := f.containers[proxyContainerName(testSpec().RunID)]; c != nil && !c.removed {
 		t.Fatal("a refused create left a proxy behind")
+	}
+}
+
+// failingDrainSink is a sink whose drain fails, as when no proxy session came back inside its bound.
+type failingDrainSink struct{ *fakeSink }
+
+func (failingDrainSink) Drain(context.Context, uuid.UUID) error { return errors.New("no live session") }
+
+// A drain that fails is logged with the run, and the stop it precedes goes on.
+func TestDrainSinkLogsAFailedDrain(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	d := newWithClient(newFakeDocker(), Config{RunnerID: "runner-1", DecisionSink: failingDrainSink{newFakeSink()}})
+	id := uuid.New()
+	d.drainSink(context.Background(), id)
+	if out := buf.String(); !strings.Contains(out, "not drained") || !strings.Contains(out, id.String()) || !strings.Contains(out, "no live session") {
+		t.Fatalf("a failed drain left the log %q; want the run and the cause", out)
 	}
 }

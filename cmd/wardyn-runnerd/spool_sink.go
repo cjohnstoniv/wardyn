@@ -39,10 +39,10 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runnerspool"
 )
 
-const (
-	sinkHelloTimeout = 10 * time.Second
-	sinkDrainTimeout = 5 * time.Second
-)
+const sinkHelloTimeout = 10 * time.Second
+
+// sinkDrainTimeout bounds Drain, the wait for a reconnecting proxy included. A variable so a test can shorten it.
+var sinkDrainTimeout = 5 * time.Second
 
 // sinkAcceptBound bounds Accept, which runs under the sink's lock: a spool whose file lock never frees
 // (a hung disk) refuses that one session instead of stalling every run's hello, Tick and Drain.
@@ -514,29 +514,57 @@ func (s *spoolSink) regrant(ctx context.Context, ss *sinkSession, seq, body int6
 	return ss.send(grantFrame(g, epoch))
 }
 
-// Drain asks the run's proxy to stop reserving and flush, waiting at most 5 s.
-// Containment proceeds whatever it returns.
+// Drain asks the run's proxy to stop reserving and flush, waiting at most 5 s in all. A run that is registered with
+// its producer unsettled but has no live session, as while its proxy reconnects after the sink ended its session,
+// waits for the reconnect inside that bound. Containment proceeds whatever it returns.
 func (s *spoolSink) Drain(ctx context.Context, runID uuid.UUID) (runnerspool.Drained, error) {
-	s.mu.Lock()
-	r := s.runs[runID]
-	var ss *sinkSession
-	if r != nil {
-		ss = r.sess
-	}
-	s.mu.Unlock()
-	if ss == nil {
-		return runnerspool.Drained{}, errNoSinkSession
-	}
-	if err := ss.send(proxy.SinkFrame{T: proxy.FrameDrain}); err != nil {
-		return runnerspool.Drained{}, err
-	}
 	ctx, cancel := context.WithTimeout(ctx, sinkDrainTimeout)
 	defer cancel()
+	ss, err := s.drainSession(ctx, runID)
+	if err != nil {
+		return runnerspool.Drained{}, err
+	}
 	select {
 	case d := <-ss.drainCh:
 		return d, nil
 	case <-ctx.Done():
 		return runnerspool.Drained{}, ctx.Err()
+	}
+}
+
+// sinkDrainPoll is how often Drain looks for a session while the run's proxy reconnects.
+const sinkDrainPoll = 25 * time.Millisecond
+
+// drainSession sends the drain request on the run's live session. A run with no live session, or whose session
+// ends before the request is written, is retried until ctx ends; a run the sink does not hold, or whose producer
+// is settled, has nothing to wait for.
+func (s *spoolSink) drainSession(ctx context.Context, runID uuid.UUID) (*sinkSession, error) {
+	tick := time.NewTicker(sinkDrainPoll)
+	defer tick.Stop()
+	for {
+		s.mu.Lock()
+		r := s.runs[runID]
+		var ss *sinkSession
+		waiting := false
+		if r != nil {
+			ss = r.sess
+			waiting = r.writer != nil
+		}
+		s.mu.Unlock()
+		if ss != nil {
+			if err := ss.send(proxy.SinkFrame{T: proxy.FrameDrain}); err == nil {
+				return ss, nil
+			} else if !waiting {
+				return nil, err
+			}
+		} else if !waiting {
+			return nil, errNoSinkSession
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			return nil, fmt.Errorf("%w: waited for a reconnect: %w", errNoSinkSession, ctx.Err())
+		}
 	}
 }
 

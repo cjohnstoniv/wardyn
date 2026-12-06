@@ -233,6 +233,63 @@ func TestSpoolSinkDisconnectIsNotAnExit(t *testing.T) {
 	}
 }
 
+// TestSpoolSinkDrainWaitsForAReconnect: a stop that lands while the proxy is between sessions, as when the sink
+// ended its session over a version change, waits for the reconnect inside Drain's bound and drains the new session.
+func TestSpoolSinkDrainWaitsForAReconnect(t *testing.T) {
+	h := newSinkHarness(t)
+	done := make(chan error, 1)
+	var got runnerspool.Drained
+	go func() {
+		d, err := h.sink.Drain(t.Context(), h.id)
+		got = d
+		done <- err
+	}()
+	time.Sleep(200 * time.Millisecond) // the drain is waiting: the proxy has not reconnected
+	select {
+	case err := <-done:
+		t.Fatalf("drain returned before the proxy reconnected: %v", err)
+	default:
+	}
+	c := h.dial(h.key, inst)
+	// The drain may be written between the accept and the grant, or before them; read until both are in.
+	var gen uint64
+	for drained := false; !drained || gen == 0; {
+		f, err := read(t, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch f.T {
+		case proxy.FrameAccept:
+			gen = f.Gen
+		case proxy.FrameDrain:
+			drained = true
+		}
+	}
+	if err := proxy.WriteSinkFrame(c, proxy.SinkFrame{T: proxy.FrameDrained, Gen: gen, FinalSeq: 0, Consumed: 0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil || got.Gen != gen {
+		t.Fatalf("drain = %+v, %v; want the reconnected session's reply at gen %d", got, err, gen)
+	}
+}
+
+// With no reconnect, Drain gives up at its bound with the no-session error, and a run the sink does not hold does
+// not wait at all.
+func TestSpoolSinkDrainNoReconnectEndsAtTheBound(t *testing.T) {
+	old := sinkDrainTimeout
+	sinkDrainTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { sinkDrainTimeout = old })
+	h := newSinkHarness(t)
+	start := time.Now()
+	if _, err := h.sink.Drain(t.Context(), h.id); !errors.Is(err, errNoSinkSession) || time.Since(start) < 250*time.Millisecond {
+		t.Fatalf("drain with no session = %v after %v; want errNoSinkSession at the bound", err, time.Since(start))
+	}
+	start = time.Now()
+	if _, err := h.sink.Drain(t.Context(), uuid.New()); !errors.Is(err, errNoSinkSession) || time.Since(start) > 200*time.Millisecond {
+		t.Fatalf("drain of an unknown run = %v after %v; want errNoSinkSession at once", err, time.Since(start))
+	}
+}
+
 // TestSpoolSinkDrainExactLossAckedBeforeSeal (R6): drained with one held
 // reservation gives an exact loss of 1, emitted as a durable row; Seal waits
 // for the writer lock, then for the org's ack of the loss row.

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/google/uuid"
 	"github.com/moby/moby/client"
@@ -108,10 +109,14 @@ func (d *Driver) sinkKeyHash(runID uuid.UUID) (string, error) {
 }
 
 // drainSink asks the run's proxy, in runner mode, to stop admitting and deliver what it holds before the
-// driver stops or removes it. Whatever it answers, the stop goes on.
+// driver stops or removes it. Whatever it answers, the stop goes on; a failed drain is logged, because the
+// records the proxy still held are then settled as the upper-bound loss.
 func (d *Driver) drainSink(ctx context.Context, runID uuid.UUID) {
 	if d.runnerMode() && d.cfg.DecisionSink != nil {
-		_ = d.cfg.DecisionSink.Drain(ctx, runID)
+		if err := d.cfg.DecisionSink.Drain(ctx, runID); err != nil {
+			slog.WarnContext(ctx, "docker: the proxy's decisions were not drained before the stop",
+				slog.String("run_id", runID.String()), slog.Any("err", err))
+		}
 	}
 }
 
