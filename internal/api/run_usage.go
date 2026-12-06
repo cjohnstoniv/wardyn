@@ -151,22 +151,26 @@ func (s *Server) sampleRunUsage(ctx context.Context, us runUsageStore, smp runne
 }
 
 // withoutUnavailable is err without the substrates' "cannot report" answers, which are no failure, and with every
-// other error a joined answer holds kept: one substrate that cannot report does not hide another's real error.
+// other error a joined answer holds kept: one substrate that cannot report does not hide another's real error. An
+// error that says it cannot report is dropped whole, whatever it wraps (a runner that is offline or not registered
+// is the expected cause); a transport or database failure that is its own entry in the join is kept.
 func withoutUnavailable(err error) error {
-	if err == nil || !errors.Is(err, runner.ErrActivityUnavailable) {
-		return err
-	}
-	j, ok := err.(interface{ Unwrap() []error })
-	if !ok {
+	if err == nil {
 		return nil
 	}
-	var keep []error
-	for _, e := range j.Unwrap() {
-		if e = withoutUnavailable(e); e != nil {
-			keep = append(keep, e)
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		var keep []error
+		for _, e := range j.Unwrap() {
+			if e = withoutUnavailable(e); e != nil {
+				keep = append(keep, e)
+			}
 		}
+		return errors.Join(keep...)
 	}
-	return errors.Join(keep...)
+	if errors.Is(err, runner.ErrActivityUnavailable) {
+		return nil
+	}
+	return err
 }
 
 // applyRunUsage writes one reading and says whether it was written; a store error is logged and the next tick tries
@@ -258,9 +262,16 @@ func (s *Server) teardownUsageSample(ctx context.Context, ref string) (reading *
 	if err != nil && !unavailable {
 		slog.WarnContext(ctx, "api: the usage read at a run's end failed; its last tick's reading stands", slog.Any("err", err))
 	}
-	answered := err == nil || len(got) > 0
-	if answered && !onRunner(ref) && s.cfg.RunnerTarget != "" {
-		s.runUsage.setReports(s.cfg.RunnerTarget, true)
+	// The same transitions as the tick's: an answer makes the local substrate known to report, a "cannot report"
+	// answer makes it unknown again (so a sweep with no live run to read never marks on a stale yes), and any other
+	// failure leaves it as it was. A remote's state is never kept.
+	if !onRunner(ref) && s.cfg.RunnerTarget != "" {
+		switch {
+		case len(got) > 0 || err == nil:
+			s.runUsage.setReports(s.cfg.RunnerTarget, true)
+		case unavailable:
+			s.runUsage.setReports(s.cfg.RunnerTarget, false)
+		}
 	}
 	if r, ok := got[ref]; ok {
 		return &r, true

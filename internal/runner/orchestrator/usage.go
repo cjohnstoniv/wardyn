@@ -17,6 +17,20 @@ import (
 
 var _ runner.UsageSampler = (*Orchestrator)(nil)
 
+// notAsked is the answer for a ref no substrate was asked about: it is ErrActivityUnavailable and, through Unwrap, its
+// cause (ErrRunnerOffline, errRefUntracked). It is one error with one chain, so a caller that drops "cannot report"
+// answers drops all of it.
+type notAsked struct {
+	ref string
+	err error
+}
+
+func (e *notAsked) Error() string {
+	return fmt.Sprintf("no substrate answered for %q: %v", e.ref, e.err)
+}
+func (e *notAsked) Unwrap() error        { return e.err }
+func (e *notAsked) Is(target error) bool { return target == runner.ErrActivityUnavailable }
+
 // usageRunnerChunk is the most refs one call to a remote runner names (runnerwire.UsageMaxRefs).
 const usageRunnerChunk = 256
 
@@ -38,10 +52,15 @@ func (o *Orchestrator) SampleUsage(ctx context.Context, refs []string) (map[stri
 	for _, ref := range refs {
 		s, err := o.subForRef(ctx, ref)
 		if err != nil {
-			// A ref no substrate answers for (a runner that is not registered or is offline, an untracked ref, a failed
-			// lookup) was not asked: it is not an empty answer. Said as "cannot report", so the tick, which skips that,
-			// does not fail on it and a teardown does not read it as "could report and found nothing".
-			errs = append(errs, fmt.Errorf("%w: no substrate answered for %q: %w", runner.ErrActivityUnavailable, ref, err))
+			// A ref no substrate answers for was not asked: it is not an empty answer. A runner that is offline or not
+			// registered, or a ref nothing tracks, is said as "cannot report" (a single error that is both that and its
+			// cause), so the tick, which skips that, does not fail on it and a teardown does not read it as "could
+			// report and found nothing". A failed lookup is an error of its own and is kept as one.
+			if errors.Is(err, runner.ErrRunnerOffline) || errors.Is(err, errRefUntracked) {
+				errs = append(errs, &notAsked{ref: ref, err: err})
+			} else {
+				errs = append(errs, err)
+			}
 			continue
 		}
 		if _, ok := s.(runner.UsageSampler); !ok {

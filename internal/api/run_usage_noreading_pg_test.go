@@ -471,3 +471,37 @@ func TestRunUsage_KilledWhileStartingIsNeitherMarkedNorCountedBySweep(t *testing
 		t.Errorf("aggregates %+v, want none: it never reached RUNNING", aggs)
 	}
 }
+
+// A good read, then the metrics API goes away and the last run's teardown says it cannot report, then no run is live:
+// the sweep marks nothing on the stale yes, and the run is still counted once as unmeasured.
+func TestRunUsage_TeardownCannotReportLeavesTheSweepUnmarking(t *testing.T) {
+	var gone atomic.Bool
+	pool, cfg, run, _ := usageFixture(t, func(context.Context, []string) (map[string]runner.SandboxUsage, error) {
+		if gone.Load() {
+			return nil, runner.ErrActivityUnavailable
+		}
+		return nil, nil
+	})
+	ownedRun(t, pool, run.ID)
+	localUsageRun(t, pool, &cfg, run.ID)
+	srv := New(cfg)
+	if err := srv.runUsageTick(t.Context()); err != nil { // the substrate answered
+		t.Fatal(err)
+	}
+	gone.Store(true)
+	got, _ := cfg.Store.GetRun(t.Context(), run.ID)
+	if ok, err := cfg.Store.UpdateRunStateIf(t.Context(), run.ID, types.RunRunning, types.RunStopped); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	_ = srv.finalizeRunEffects(t.Context(), run.ID, got.SandboxRef, "run.complete", nil, false, false)
+	srv.WaitBackground()
+	if err := srv.runUsageTick(t.Context()); err != nil { // nothing live to read; the sweep takes the observation
+		t.Fatal(err)
+	}
+	if u := usageOf(t, cfg, run.ID); u != nil {
+		t.Errorf("usage %+v after a cannot-report teardown, want none", u)
+	}
+	if n := aggCountOf(t, cfg, types.RunUsageMetricUnmeasured); n != 1 {
+		t.Errorf("unmeasured count %d, want 1", n)
+	}
+}

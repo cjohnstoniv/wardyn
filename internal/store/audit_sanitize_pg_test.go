@@ -284,6 +284,30 @@ func TestPG_AuditNUL_BusyAdmissionCapsTheTarget(t *testing.T) {
 	wantCappedEdgeTarget(t, "replay after a busy refusal", readStoredAudit(t, pool, ev.ID).target)
 }
 
+// The cap is idempotent through a replay: a refused write whose capped target ends at a rune boundary short of the cap
+// (a 4-byte rune straddles it) is replayed with that target and stores it unchanged, with one marker.
+func TestPG_AuditNUL_ReplayOfACappedTargetKeepsOneMarker(t *testing.T) {
+	ctx := context.Background()
+	pool := runsPGPoolIsolated(t)
+	ev := nulEvent()
+	ev.Target = strings.Repeat("a", 506) + "\x00" + "\U0001F600" + "a"
+	if err := store.InsertAuditEvent(ctx, pool, &ev); err != nil {
+		t.Fatal(err)
+	}
+	first := ev.Target
+	again := ev
+	again.ID, again.PrevHash, again.RowHash = uuid.New(), "", ""
+	if err := store.InsertAuditEvent(store.WithAuditReplay(ctx), pool, &again); err != nil {
+		t.Fatal(err)
+	}
+	if again.Target != first || strings.Count(again.Target, store.AuditTargetTruncatedMarker) != 1 {
+		t.Errorf("a second pass turned %q into %q, want it unchanged with one marker", first[len(first)-20:], again.Target[len(again.Target)-20:])
+	}
+	if got := readStoredAudit(t, pool, again.ID).target; got != first {
+		t.Errorf("stored target %q, want %q", got[len(got)-20:], first[len(first)-20:])
+	}
+}
+
 // A target at the cap that ends in a NUL is capped after the replacement, on every path that stores it: single,
 // batch, Recorder and a caller's transaction. The stored target is what the event holds afterwards.
 func TestPG_AuditNUL_TargetCapRunsAfterReplacement(t *testing.T) {

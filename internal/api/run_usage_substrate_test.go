@@ -148,3 +148,49 @@ func TestRunUsageSubstrate_TeardownReadAnswers(t *testing.T) {
 		}
 	})
 }
+
+// routeError stands for the orchestrator's answer for a runner that is not registered: one error that is "cannot
+// report" and, through its chain, runner offline.
+type routeError struct{ err error }
+
+func (e routeError) Error() string        { return "no substrate answered: " + e.err.Error() }
+func (e routeError) Unwrap() error        { return e.err }
+func (e routeError) Is(target error) bool { return target == runner.ErrActivityUnavailable }
+
+// An expected offline or unregistered route does not fail the tick, alone or beside a read that answered; a failure
+// that is its own entry of the join still does.
+func TestRunUsageSubstrate_RouteUnavailableIsNotATickFailure(t *testing.T) {
+	route := routeError{fmt.Errorf("%w: no registered substrate runner:x", runner.ErrRunnerOffline)}
+	var answer error
+	srv, smp := substrateServer(func([]string) (map[string]runner.SandboxUsage, error) { return nil, answer })
+	us := &targetStore{targets: []store.RunUsageTarget{{ID: uuid.New(), Ref: "runner:x/sb", Target: "docker", Remote: true}}}
+
+	answer = errors.Join(route)
+	if err := srv.sampleRunUsage(t.Context(), us, smp); err != nil {
+		t.Errorf("tick error %v for an offline route alone, want none", err)
+	}
+	genuine := errors.New("runner link reset")
+	answer = errors.Join(route, genuine)
+	err := srv.sampleRunUsage(t.Context(), us, smp)
+	if err == nil || !errors.Is(err, genuine) || errors.Is(err, runner.ErrRunnerOffline) {
+		t.Errorf("tick error %v beside a genuine failure, want exactly the genuine one", err)
+	}
+}
+
+// A substrate that answered once and then says at a run's end that it cannot report is unknown again: with no live
+// run left to read, the sweep that follows marks nothing on the stale yes.
+func TestRunUsageSubstrate_TeardownCannotReportClearsWhatWasKnown(t *testing.T) {
+	var answer error
+	srv, _ := substrateServer(func([]string) (map[string]runner.SandboxUsage, error) { return nil, answer })
+	us := &targetStore{}
+	if _, readable := srv.teardownUsageSample(t.Context(), "local-1"); !readable {
+		t.Fatal("a read that answered with none must be readable")
+	}
+	answer = fmt.Errorf("%w: the metrics API is gone", runner.ErrActivityUnavailable)
+	if _, readable := srv.teardownUsageSample(t.Context(), "local-2"); readable {
+		t.Fatal("a cannot-report answer must not be readable")
+	}
+	if err := srv.markEndedRunNoReading(t.Context(), us, uuid.New()); err != nil || len(us.marks) != 0 {
+		t.Errorf("sweep after the cannot-report teardown: err %v marks %v, want no mark", err, us.marks)
+	}
+}

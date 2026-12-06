@@ -51,6 +51,27 @@ func TestCapAuditTarget(t *testing.T) {
 // A multi-byte rune straddling the cap, and a bare invalid byte, both left text
 // Postgres refuses (22021) and the spool replays forever. The capped target must be
 // valid UTF-8 and still carry the marker; a valid target is untouched.
+// Capping is idempotent: a target that was cut and given the marker is left as it is by a second cap, which is what a
+// replay of a stored or refused row does. The case that broke it: the cut falls back to a rune boundary, so the cut
+// target plus the marker is longer than the cap and used to be cut again.
+func TestCapAuditTarget_Idempotent(t *testing.T) {
+	edge := strings.Repeat("a", 506) + "\x00" + "\U0001F600" + "a" // 514 bytes once the NUL is U+FFFD
+	for name, target := range map[string]string{
+		"rune straddles the cut": strings.Repeat("a", 506) + "\uFFFD" + "\U0001F600" + "a",
+		"edge after replacement": strings.ReplaceAll(edge, "\x00", "\uFFFD"),
+		"ascii":                  strings.Repeat("a", 3000),
+		"two byte runes":         strings.Repeat("é", 400),
+	} {
+		once := store.CapAuditTarget(target)
+		if twice := store.CapAuditTarget(once); twice != once {
+			t.Errorf("%s: the second cap changed %d bytes to %d: %q", name, len(once), len(twice), twice[max(0, len(twice)-30):])
+		}
+		if !strings.HasSuffix(once, store.AuditTargetTruncatedMarker) || strings.Count(once, store.AuditTargetTruncatedMarker) != 1 {
+			t.Errorf("%s: %q, want exactly one marker at the end", name, once[max(0, len(once)-30):])
+		}
+	}
+}
+
 func TestCapAuditTarget_StaysValidUTF8(t *testing.T) {
 	// 511 ASCII bytes then a 2-byte rune: the cut at byte 512 falls inside it.
 	straddle := strings.Repeat("a", store.MaxAuditTargetLen-1) + "é" + strings.Repeat("b", 64)

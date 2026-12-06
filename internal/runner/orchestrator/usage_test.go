@@ -139,6 +139,17 @@ func TestOrchestrator_SampleUsageUnregisteredRunner(t *testing.T) {
 	if !errors.Is(err, runner.ErrRunnerOffline) || !errors.Is(err, runner.ErrActivityUnavailable) || len(got) != 0 {
 		t.Errorf("unregistered runner: %v, %v; want no reading, ErrRunnerOffline and ErrActivityUnavailable", got, err)
 	}
+	// The answer for the unregistered runner is one entry of the join with one chain, so a caller that drops "cannot
+	// report" entries drops all of it (and keeps a failure that is its own entry).
+	if j, ok := err.(interface{ Unwrap() []error }); !ok {
+		t.Errorf("err %T is not a join", err)
+	} else {
+		for _, e := range j.Unwrap() {
+			if _, multi := e.(interface{ Unwrap() []error }); multi {
+				t.Errorf("entry %T wraps several errors; the route answer must be one chain", e)
+			}
+		}
+	}
 	got, err = o.SampleUsage(context.Background(), []string{"runner:A/a1", "runner:C/c1"})
 	if !errors.Is(err, runner.ErrRunnerOffline) || got["runner:A/a1"].Origin != "runner:A" || len(got) != 1 {
 		t.Errorf("one registered, one not: %v, %v; want A's reading and the offline error", got, err)
