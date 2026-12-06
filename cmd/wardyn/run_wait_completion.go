@@ -83,18 +83,31 @@ func completionOf(ctx context.Context, c *sdk.Client, runID uuid.UUID) (code int
 	return code, kind
 }
 
+// agentNeverExecd reports whether the run's own record proves its agent was never started, so no run.complete row with
+// an exit will come: a task run on this server's own container runtime whose dispatch never recorded an exec id. That
+// is the server's rule for a stranded run (agentNotStarted, internal/api/run_exec.go), and a create or dispatch failure
+// (an image that cannot be pulled) leaves exactly this and writes no run.complete row. A run on a runner or a VM is not
+// judged by it, as the server does not judge them by it.
+func agentNeverExecd(run types.AgentRun) bool {
+	return !run.Interactive && run.Task != "" && run.AgentExecID == "" && run.RunnerID == nil && !run.MachineKind.IsVM()
+}
+
 // exitOf is the agent's exit code for a run that has reached a terminal state and what is known about it. The run's
 // own exit_code is read first: the write that ends the run stores it. Without it a non-FAILED run is read once. A FAILED
 // run is read through one completion window, the earlier of the wait's deadline and completionWait, that bounds the
 // first read and every retry: a row that says the agent never started, or has no exit of its own, ends it at once,
-// and an absent row or an unreadable trail is read again every poll until the window ends. No server version decides
-// this: a run ended by an older writer has no exit_code whatever the responding server is.
+// and an absent row or an unreadable trail is read again every poll until the window ends. A run whose own record
+// proves its agent never started (agentNeverExecd) ends it at once, with no read. No server version decides this: a run
+// ended by an older writer has no exit_code whatever the responding server is.
 func exitOf(waitCtx context.Context, c *sdk.Client, runID uuid.UUID, run types.AgentRun) (int, completionKind) {
 	if run.ExitCode != nil {
 		return *run.ExitCode, completionCode
 	}
 	if run.State != types.RunFailed {
 		return completionOf(waitCtx, c, runID)
+	}
+	if agentNeverExecd(run) {
+		return 0, completionNoAgent
 	}
 	ctx, cancel := context.WithTimeout(waitCtx, completionWait)
 	defer cancel()

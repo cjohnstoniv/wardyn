@@ -21,7 +21,7 @@ import (
 // completionServer serves a run that is already FAILED, with no exit_code of its own (one an older writer ended).
 // audit answers each read of the run.complete rows; reads counts them. /healthz answers a current version, which
 // nothing may rely on.
-func completionServer(t *testing.T, audit func(n int32, w http.ResponseWriter, r *http.Request)) (*httptest.Server, *atomic.Int32) {
+func completionServer(t *testing.T, audit func(n int32, w http.ResponseWriter, r *http.Request), shape ...func(*types.AgentRun)) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	runID := uuid.New()
 	var reads atomic.Int32
@@ -34,7 +34,11 @@ func completionServer(t *testing.T, audit func(n int32, w http.ResponseWriter, r
 		case r.URL.Path == "/healthz":
 			_ = json.NewEncoder(w).Encode(map[string]string{"version": "0.11.1"})
 		case r.URL.Path == "/api/v1/runs/"+runID.String():
-			_ = json.NewEncoder(w).Encode(types.AgentRun{ID: runID, State: types.RunFailed, FailureHint: "the image could not be pulled"})
+			run := types.AgentRun{ID: runID, State: types.RunFailed, FailureHint: "the image could not be pulled"}
+			for _, f := range shape {
+				f(&run)
+			}
+			_ = json.NewEncoder(w).Encode(run)
 		case r.URL.Path == "/api/v1/audit" && strings.Contains(r.URL.RawQuery, "run.complete"):
 			audit(reads.Add(1), w, r)
 		case r.URL.Path == "/api/v1/audit":
@@ -162,5 +166,39 @@ func TestRunCmd_WaitReadsTheRunsOwnExitCode(t *testing.T) {
 	_, ee, err := waitOnFailed(t, srv)
 	if ee == nil || ee.code != 3 || audits.Load() != 0 {
 		t.Fatalf("err = %v, completion-row reads %d; want exit 3 from the run's exit_code with no read", err, audits.Load())
+	}
+}
+
+// A create or dispatch failure writes no run.complete row, so a task run whose record shows no exec id ends the wait
+// at once, with no read of the trail, whatever the window. A run whose record does not prove it (an exec id, an
+// interactive run, no task, a runner's run) is read through the window.
+func TestRunCmd_WaitEndsAtOnceForARunWhoseAgentWasNeverExecd(t *testing.T) {
+	runner := uuid.New()
+	for _, tc := range []struct {
+		name   string
+		shape  func(*types.AgentRun)
+		atOnce bool
+	}{
+		{"a task run with no exec id", func(r *types.AgentRun) { r.Task = "fix the build" }, true},
+		{"a task run that recorded its exec id", func(r *types.AgentRun) { r.Task, r.AgentExecID = "fix the build", "exec-1" }, false},
+		{"an interactive run", func(r *types.AgentRun) { r.Task, r.Interactive = "fix the build", true }, false},
+		{"a run with no task", func(*types.AgentRun) {}, false},
+		{"a run on a runner", func(r *types.AgentRun) { r.Task, r.RunnerID = "fix the build", &runner }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setWaitPollInterval(t, time.Millisecond)
+			completionWait = 150 * time.Millisecond
+			srv, reads := completionServer(t, func(_ int32, w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("[]")) }, tc.shape)
+			_, ee, err := waitOnFailed(t, srv)
+			if ee == nil || ee.code != 1 || !strings.Contains(err.Error(), "no agent exit code recorded") {
+				t.Fatalf("err = %v, want exit 1 with no agent exit code", err)
+			}
+			if got := reads.Load() == 0; got != tc.atOnce {
+				t.Errorf("%d reads of the completion rows; ended with no read = %v, want %v", reads.Load(), got, tc.atOnce)
+			}
+			if tc.atOnce && !strings.Contains(err.Error(), "the agent never started") {
+				t.Errorf("err = %v, want it to say the agent never started", err)
+			}
+		})
 	}
 }
