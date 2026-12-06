@@ -12,7 +12,7 @@
 // denyDialogCopy/egressBlastRadius's `always` cases promise as the way to
 // undo one — before this existed that promise was console-wide false.
 import * as React from "react";
-import { toast } from "sonner";
+import { accountToast, signInGeneration } from "../../../lib/account-toasts";
 import { getErrorMessage } from "../../../lib/format";
 import { workspaces as workspacesApi } from "../../../lib/api/workspaces";
 import type { Workspace } from "../../../lib/types";
@@ -45,6 +45,7 @@ export function DeniedHostsCard({ ws, onWorkspaceUpdated }: { ws: Workspace; onW
 
   const remove = async (host: string) => {
     setRemoving(host);
+    const startedUnder = signInGeneration();
     try {
       const updated = await workspacesApi.setDeniedEgress(
         ws.id,
@@ -52,9 +53,9 @@ export function DeniedHostsCard({ ws, onWorkspaceUpdated }: { ws: Workspace; onW
         ws.updated_at,
       );
       onWorkspaceUpdated(updated);
-      toast.success(H.REMOVED_DENIED(host));
+      accountToast("success", H.REMOVED_DENIED(host), startedUnder);
     } catch (e) {
-      toast.error(`Failed to remove ${host}`, { description: getErrorMessage(e) });
+      accountToast("error", `Failed to remove ${host}`, startedUnder, { description: getErrorMessage(e) });
       await reloadIfStale(e, ws.id, onWorkspaceUpdated);
     } finally {
       setRemoving(null);

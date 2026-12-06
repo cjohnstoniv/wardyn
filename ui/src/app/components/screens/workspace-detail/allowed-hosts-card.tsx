@@ -11,7 +11,7 @@
 // carries neither.
 import * as React from "react";
 import { Globe } from "lucide-react";
-import { toast } from "sonner";
+import { accountToast, signInGeneration } from "../../../lib/account-toasts";
 import { getErrorMessage } from "../../../lib/format";
 import { getExpectedPrincipal } from "../../../lib/api/core";
 import { workspaces as workspacesApi } from "../../../lib/api/workspaces";
@@ -133,6 +133,8 @@ export function AllowedHostsCard({ ws, onWorkspaceUpdated }: { ws: Workspace; on
 
   const remove = async (host: string) => {
     setRemoving(host);
+    // The notices below name a host of this sign-in's workspace; one that lands after sign-out is dropped.
+    const startedUnder = signInGeneration();
     let cleared = true;
     // The second write goes out as the person who removed the host, never as whoever signs in after the first.
     const person = getExpectedPrincipal();
@@ -164,14 +166,14 @@ export function AllowedHostsCard({ ws, onWorkspaceUpdated }: { ws: Workspace; on
           // Half-done, said as half-done: the allowlist no longer carries the
           // host, the required-host row still does.
           cleared = false;
-          toast.error(`Removed ${host} from the allowlist, but its required-host row could not be cleared`, {
+          accountToast("error", `Removed ${host} from the allowlist, but its required-host row could not be cleared`, startedUnder, {
             description: getErrorMessage(e),
           });
         }
       }
-      if (cleared) toast.success(H.REMOVED_ALLOWED(host));
+      if (cleared) accountToast("success", H.REMOVED_ALLOWED(host), startedUnder);
     } catch (e) {
-      toast.error(`Failed to remove ${host}`, { description: getErrorMessage(e) });
+      accountToast("error", `Failed to remove ${host}`, startedUnder, { description: getErrorMessage(e) });
       await reloadIfStale(e, ws.id, onWorkspaceUpdated);
     } finally {
       setRemoving(null);
