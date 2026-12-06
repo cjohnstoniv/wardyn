@@ -527,7 +527,7 @@ The client has no methods for these routes yet; call them over HTTP with a singl
 - `name` is at most 200 characters, as a run title is (`400` `run_field_too_long`).
 - A schedule is `{id, name, every, weekday, time, time_zone, next_at, paused, last}`: `weekday` (0 is Sunday) for a weekly one, `paused` `{at, reason}`, and `last` `{due_at, run_id, outcome}`. It never carries the stored request.
 - `GET /run-schedules` lists your own; a security admin's `?view=admin` lists everyone's, each with `owner`. Both list soonest first and page by `?limit=` and `?offset=` (200 rows unless asked for more, at most 1000); `X-Wardyn-Truncated: true` says another page follows. That order moves as schedules are booked, so read every schedule with `?order=id`: pages in id order, each continued with `?cursor=` set to the last id of the one before.
-- `POST /run-schedules/{id}/pause` and `/resume` answer `200` with the schedule, and `DELETE /run-schedules/{id}` answers `204`. A resume runs the create's checks again.
+- `POST /run-schedules/{id}/pause` and `/resume` answer `200` with the schedule, and `DELETE /run-schedules/{id}` answers `204`, or `409` `run_schedule_cancel_pending` while the cancel of its booked run is still owed. A resume runs the create's checks again.
 
 ## Policy preview
 
