@@ -5,6 +5,8 @@ package remote
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -87,11 +89,12 @@ type HubConfig struct {
 	// LocalWindow, when set, says whether AUTH_OK tells a claimed runner the organisation allows a local window
 	// onto a Linux VM run (runnerwire.AuthOK.LocalWindow). Nil says false.
 	LocalWindow func(context.Context, types.Runner) bool
-	// DeviceCert, when set, says whether the organisation has an MDM device CA set. AUTH_OK tells every claimed
-	// runner (runnerwire.AuthOK.DeviceCert), and the stored-row recheck asks once for all live sessions and ends a
-	// Mac's session (posture OS darwin) whose AUTH_OK said otherwise, so a CA set or cleared through any replica
-	// reaches it within one recheck. Nil, or an error, says false in AUTH_OK and ends no session.
-	DeviceCert func(context.Context) (bool, error)
+	// DeviceCert, when set, answers the SHA-256 (DeviceCertHash) of the organisation's MDM device CA PEM, or the
+	// empty string when none is set. AUTH_OK tells every claimed runner whether one is set
+	// (runnerwire.AuthOK.DeviceCert), and the stored-row recheck asks once for all live sessions and ends a Mac's
+	// session (posture OS darwin) whose AUTH_OK carried another answer, so a CA set, cleared or replaced through
+	// any replica reaches it within one recheck. Nil, or an error, says false in AUTH_OK and ends no session.
+	DeviceCert func(context.Context) (string, error)
 	// Peer, when set, records this replica as the holder of each session it admits, touches the rows of the
 	// sessions whose link is up every second peerRefreshEvery, and drops a session's row when the session ends.
 	Peer PeerLoop
@@ -114,9 +117,9 @@ type hubSession struct {
 	// perRun is the per-run pair the session's AUTH_OK carried, which recheck compares with the stored
 	// row: a limits change committed through another replica ends the session. Nil before the first AUTH_OK.
 	perRun atomic.Pointer[perRunLimits]
-	// deviceCert is the device_cert answer the session's AUTH_OK carried, which recheck compares with the
-	// organisation's answer now. Nil before the first AUTH_OK.
-	deviceCert atomic.Pointer[bool]
+	// deviceCert is the CA hash (DeviceCertHash) the session's AUTH_OK was sent with, empty for no CA, which
+	// recheck compares with the organisation's answer now. Nil before the first AUTH_OK.
+	deviceCert atomic.Pointer[string]
 	// activityPeer is the peer a current-activity check has verified under mu, set while that check
 	// holds mu across its store lookups: Online reads it instead of reading the held mu as a session
 	// in transition. Nil whenever no check runs.
@@ -518,7 +521,7 @@ func (h *Hub) inactiveOf(ctx context.Context, rows map[uuid.UUID]types.Runner) m
 // peer's AUTH_OK carried, or, on a Mac, deviceCert (the organisation's answer this tick, nil when unread) differs
 // from the device_cert answer that AUTH_OK carried. The store already refuses a revoked runner's writes, so this
 // only bounds the session's lifetime.
-func (h *Hub) recheckRow(ctx context.Context, id uuid.UUID, s *hubSession, peer *runnerwire.Peer, current types.Runner, inactive, disabled bool, deviceCert *bool) {
+func (h *Hub) recheckRow(ctx context.Context, id uuid.UUID, s *hubSession, peer *runnerwire.Peer, current types.Runner, inactive, disabled bool, deviceCert *string) {
 	if current.ID != id {
 		return
 	}
@@ -588,10 +591,9 @@ func (h *Hub) start(ctx context.Context, conn runnerwire.Conn, row types.Runner,
 		}
 	}
 	ok := runnerwire.AuthOK{SessionID: s.id, Resumed: resumed, PingInterval: runnerwire.PingInterval, LastSeq: cfg.LastReceived}
-	h.orgChoices(ctx, &ok, current)
+	sentCert := h.orgChoices(ctx, &ok, current)
 	ok.StreamWindow = runnerwire.GrantStreamWindow(auth.StreamWindow)
 	s.perRun.Store(&perRunLimits{ok.PerRunCPUMillis, ok.PerRunMemoryMiB})
-	sentCert := ok.DeviceCert
 	s.deviceCert.Store(&sentCert)
 	if err := runnerwire.WriteControl(ctx, conn, runnerwire.TypeAuthOK, ok); err != nil {
 		return nil, err
@@ -845,8 +847,9 @@ func (h *Hub) Close() {
 	}
 }
 
-// orgChoices fills the fields of AUTH_OK the organisation chooses for the claimed runner current.
-func (h *Hub) orgChoices(ctx context.Context, ok *runnerwire.AuthOK, current types.Runner) {
+// orgChoices fills the fields of AUTH_OK the organisation chooses for the claimed runner current. It returns the
+// device CA hash AUTH_OK's DeviceCert was set from, empty for none, which the session keeps for the recheck.
+func (h *Hub) orgChoices(ctx context.Context, ok *runnerwire.AuthOK, current types.Runner) (certHash string) {
 	if h.cfg.ProxyImage != nil {
 		ok.ProxyImage = h.cfg.ProxyImage(current)
 	}
@@ -858,18 +861,30 @@ func (h *Hub) orgChoices(ctx context.Context, ok *runnerwire.AuthOK, current typ
 	}
 	p := perRunOf(current)
 	ok.PerRunCPUMillis, ok.PerRunMemoryMiB = p.cpuMillis, p.memoryMiB
-	if on := h.deviceCertAnswer(ctx); on != nil {
-		ok.DeviceCert = *on
+	if hash := h.deviceCertAnswer(ctx); hash != nil {
+		certHash = *hash
+		ok.DeviceCert = certHash != ""
 	}
 	// A build fact: this organisation stores every spool record version this build writes.
 	ok.SpoolVersion = runnerspool.RecordVersion
 	// Another: this organisation's agent_exit decoder knows AgentExit.Reason.
 	ok.ExitReason = true
+	return certHash
+}
+
+// DeviceCertHash is the hex SHA-256 of a device CA's PEM bytes, the empty string for no CA: the key the stored-row
+// recheck compares, so replacing one CA with another ends a Mac's session as setting or clearing one does.
+func DeviceCertHash(pem string) string {
+	if pem == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(pem))
+	return hex.EncodeToString(sum[:])
 }
 
 // deviceCertAnswer is DeviceCert's answer, nil when none is set or it could not be read: AUTH_OK then says no, and
 // the recheck ends no session on it.
-func (h *Hub) deviceCertAnswer(ctx context.Context) *bool {
+func (h *Hub) deviceCertAnswer(ctx context.Context) *string {
 	if h.cfg.DeviceCert == nil {
 		return nil
 	}
