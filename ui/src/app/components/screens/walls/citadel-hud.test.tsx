@@ -255,5 +255,18 @@ describe("citadel hud", () => {
     expect(screen.getByText(C.KEYS_HINT_FLAT)).toBeTruthy();
     expect(screen.queryByText(C.KEYS_HINT)).toBeNull();
     expect(/orbit/i.test(flat.container.textContent ?? "")).toBe(false);
+    expect(C.KEYS_HINT_FLAT).not.toMatch(/\bH\b/);
+  });
+
+  it("citadel hud 14: H flies home only where a canvas is drawn, so a flat view neither offers nor takes it", () => {
+    mount(build("security"));
+    expect(nav.canvasOn).toBe(false);
+    fireEvent.keyDown(window, { key: "h" });
+    fireEvent.keyDown(window, { key: "H" });
+    expect(nav.homeSignal).toBe(0);
+    cleanup();
+    mount(build("security"), true);
+    fireEvent.keyDown(window, { key: "h" });
+    expect(nav.homeSignal).toBe(1);
   });
 });

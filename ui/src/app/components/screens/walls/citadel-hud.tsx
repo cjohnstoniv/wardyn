@@ -167,7 +167,10 @@ function useCitadelKeys(nav: OrgNav, search: React.RefObject<HTMLInputElement | 
       if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
       if (e.key === "Escape") latest.current.back();
       else if (editable(e.target)) return;
-      else if (e.key === "h" || e.key === "H") latest.current.home();
+      // H flies the camera home, so it does nothing where no canvas is drawn.
+      else if (e.key === "h" || e.key === "H") {
+        if (latest.current.canvasOn) latest.current.home();
+      }
       else if (e.key === "/") {
         e.preventDefault();
         search.current?.focus();
