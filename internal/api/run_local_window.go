@@ -29,7 +29,8 @@ import (
 // by ending it, and every end writes one takeover.close row.
 //
 // localWindowCheck and then localWindowHere are the one question the open and the re-check ask, in the order below;
-// GET /runs/{id} asks localWindowCheck alone. Unlike the Mac's window it is no exception to the background contract:
+// the open and GET /runs/{id} ask localWindowOpenCheck, which is localWindowCheck plus the managed-device rule on the
+// runner (the re-check does not, so an open window stays open). Unlike the Mac's window it is no exception to the background contract:
 // a background-only run's desktop stays closed (run_mode_doors.go).
 // An open window is the person's presence: each re-check that keeps it stamps the run, so the run does not idle
 // out from under them, and a re-check that finds the run paused closes the window rather than thawing it.
