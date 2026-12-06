@@ -634,6 +634,14 @@ M="$PWD/.wardyn-restore-mark-$(printf '%s' "$id" | cksum | cut -d' ' -f1)"
 mkdir "$M.lock" || { echo "STOP: another restore of this installation holds $M.lock (remove it only if none runs)"; exit 1; }
 trap 'rmdir "$M.lock"' EXIT
 docker compose -f deploy/compose/docker-compose.yaml stop wardynd
+#    Right after a host reboot postgres may still be starting, and a read made
+#    too early would be taken for a lost mark. Wait up to 60 attempts a second
+#    apart for it to answer; if it never does, the reads below stop as they do.
+i=0
+until docker compose -f deploy/compose/docker-compose.yaml exec -T postgres \
+  pg_isready -h 127.0.0.1 -U wardyn -d wardyn >/dev/null 2>&1 || [ "$i" -ge 59 ]; do
+  i=$((i + 1)); sleep 1
+done
 if [ -f "$M" ]; then
   { IFS= read -r stored && IFS= read -r hwm; } < "$M" || { echo "STOP: $M cannot be read: see \"Revocation order\""; exit 1; }
   [ "$stored" = "$id" ] || { echo "STOP: $M belongs to another installation"; exit 1; }

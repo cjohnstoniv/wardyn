@@ -182,6 +182,20 @@ echo 0 >"$T/n"; T="$T" UP_AT=3 bash -c 'set -eu; . "$1"; . "$2"' _ "$T/wstub.sh"
 echo 0 >"$T/n"; ! T="$T" UP_AT=999 bash -c 'set -eu; . "$1"; . "$2"' _ "$T/wstub.sh" "$T/wait.sh" >/dev/null ||
   fail "the wait did not stop when postgres never came up"
 
+# Step 0 waits for postgres before it reads the revocation mark, so a restore run
+# right after a reboot does not take a starting database for a lost mark. The wait is
+# bounded and does not stop the script: the mark reads below it still do.
+awk '/^### Restore them/{r=1} r&&/^i=0$/{f=1} f{print} f&&/^done$/{exit}' "$doc" >"$T/wait0.sh"
+grep -q 'pg_isready -h 127.0.0.1' "$T/wait0.sh" || fail "no step-0 wait for postgres found in $doc"
+[ "$(awk '/^### Restore them/{r=1} r&&/^docker compose .* stop wardynd$/{s=NR} r&&/^i=0$/&&!i{i=NR} r&&/SELECT last_value FROM oidc_revocation_seq/&&!m{m=NR} END{print (s<i && i<m)}' "$doc")" = 1 ] ||
+  fail "the step-0 wait does not come before the first mark read"
+echo 0 >"$T/n"; T="$T" UP_AT=3 bash -c 'set -eu; . "$1"; . "$2"' _ "$T/wstub.sh" "$T/wait0.sh" >/dev/null ||
+  fail "the step-0 wait did not end once postgres came up"
+[ "$(cat "$T/n")" = 3 ] || fail "the step-0 wait did not poll until postgres came up"
+echo 0 >"$T/n"; T="$T" UP_AT=999 bash -c 'set -eu; . "$1"; . "$2"' _ "$T/wstub.sh" "$T/wait0.sh" >/dev/null ||
+  fail "the step-0 wait stopped the script when postgres never came up"
+[ "$(cat "$T/n")" = 60 ] || fail "the step-0 wait was not bounded at 60 attempts: $(cat "$T/n")"
+
 # Step 2's reset runs down -v in the script's own environment, so on the
 # installation step 0 named, and only when answered reset.
 awk '/^### Restore them/{r=1} r&&/^printf .Does %s already hold/{f=1} f{print} f&&/^esac$/{exit}' "$doc" >"$T/reset.sh"
