@@ -287,3 +287,77 @@ func TestFanoutEnrichRuns_MasksTheIDWithTheRunsRegistryOnEveryEmit(t *testing.T)
 		t.Errorf("the sink's data still holds the secret: %s", sink.ev.Data)
 	}
 }
+
+// TestFanoutEnrichRuns_UncoveredRunGetsOnlyAStrictTraceparent: a run whose masking is not held here keeps its id
+// off the sinks' rows, except an id that is a strict W3C traceparent. The id is read once for two rows, and a
+// covered run is unchanged.
+func TestFanoutEnrichRuns_UncoveredRunGetsOnlyAStrictTraceparent(t *testing.T) {
+	const strict = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+	zeroTrace := "00-" + strings.Repeat("0", 32) + "-b7ad6b7169203331-01"
+	runs := map[string]string{
+		"strict": strict, "plain": "build-42", "zero": zeroTrace,
+		"upper": "00-0AF7651916CD43DD8448EB211C80319C-B7AD6B7169203331-01", "version": "01-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+	}
+	byRun := map[uuid.UUID]string{}
+	byName := map[string]uuid.UUID{}
+	for name, id := range runs {
+		r := uuid.New()
+		byRun[r], byName[name] = id, r
+	}
+	var covered atomic.Bool
+	var reads atomic.Int32
+	sink := &lastSink{}
+	f := sinks.NewFanout(sink)
+	f.EnrichRuns(func(_ context.Context, id uuid.UUID) (string, bool, error) {
+		reads.Add(1)
+		return byRun[id], true, nil
+	}, nil, func(uuid.UUID) bool { return covered.Load() })
+	emit := func(name string) (string, bool) {
+		t.Helper()
+		id := byName[name]
+		if err := f.Emit(context.Background(), runEvent(&id, `{"k":1}`)); err != nil {
+			t.Fatal(err)
+		}
+		got, ok := dataOf(t, sink.ev)[sinks.CorrelationKey].(string)
+		return got, ok
+	}
+
+	if got, ok := emit("strict"); !ok || got != strict {
+		t.Errorf("an uncovered run with a strict traceparent id went out as %q (present %v)", got, ok)
+	}
+	if _, ok := emit("strict"); !ok || reads.Load() != 1 {
+		t.Errorf("%d reads for two rows of one run, want one (present %v)", reads.Load(), ok)
+	}
+	for _, name := range []string{"plain", "zero", "upper", "version"} {
+		if got, ok := emit(name); ok {
+			t.Errorf("an uncovered run with the %s id went out with %q, want no correlation id", name, got)
+		}
+	}
+	// Only the rows written before the manifest completes: any other row of an uncovered run keeps the id off.
+	other := byName["strict"]
+	late := runEvent(&other, `{"k":1}`)
+	late.Action = "run.trace.start"
+	if err := f.Emit(context.Background(), late); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := dataOf(t, sink.ev)[sinks.CorrelationKey]; ok {
+		t.Error("an uncovered run's run.trace.start row carried the traceparent, want the id left off")
+	}
+	for _, action := range []string{"run.ceiling.reassert", "run.upstream_proxy.resolve"} {
+		ev := runEvent(&other, `{"k":1}`)
+		ev.Action = action
+		if err := f.Emit(context.Background(), ev); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := dataOf(t, sink.ev)[sinks.CorrelationKey].(string); got != strict {
+			t.Errorf("%s of an uncovered run went out with %q, want the traceparent", action, got)
+		}
+	}
+	covered.Store(true)
+	if got, ok := emit("plain"); !ok || got != "build-42" {
+		t.Errorf("a covered run went out as %q (present %v), want its id", got, ok)
+	}
+	if got, ok := emit("strict"); !ok || got != strict {
+		t.Errorf("a covered run with a traceparent went out as %q (present %v)", got, ok)
+	}
+}

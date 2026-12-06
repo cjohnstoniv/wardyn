@@ -187,8 +187,9 @@ func TestEnrichRuns_NoIDForARunTheCoverageGateDoesNotVouchFor(t *testing.T) {
 	f.EnrichRuns(rows.lookup, nil, func(uuid.UUID) bool { return covered.Load() })
 
 	emitFor(t, f, run) // cold, not covered
-	if _, ok := sink.correlation(t); ok || rows.reads.Load() != 0 {
-		t.Fatalf("an uncovered run: id sent %v after %d reads, want neither", ok, rows.reads.Load())
+	// The row is read to tell a traceparent, which an uncovered run still sends, from other text, which it does not.
+	if _, ok := sink.correlation(t); ok {
+		t.Fatalf("an uncovered run: id sent %v after %d reads, want none sent", ok, rows.reads.Load())
 	}
 	covered.Store(true)
 	emitFor(t, f, run) // warms the cache

@@ -128,8 +128,10 @@ processors:
 - The run's root span is `wardyn.run`. Every span Wardyn exports for the run is in its trace.
 - The root span starts at dispatch, once the run's masking is complete, not at create. A run that ends before then
   gets its root span when it ends, with no caller link.
-- `run.create`, `run.ceiling.reassert` and `run.upstream_proxy.resolve` carry no `correlation_id` (a known limit): it is caller-chosen text (up to 128 characters of letters, digits and `. _ : / -`), kept
-  off rows labelled `mask_scope: globals_only` ([`correlation_id`](../sdk.md#scheduled-runs)).
+- `run.create`, `run.ceiling.reassert` and `run.upstream_proxy.resolve` are written before the run's masking is
+  complete. They carry the `correlation_id` when it is a W3C `traceparent` (trace context, not caller text). Any other
+  correlation id is caller-chosen text (up to 128 characters of letters, digits and `. _ : / -`), so it is kept off rows
+  labelled `mask_scope: globals_only` ([`correlation_id`](../sdk.md#scheduled-runs)).
 - Every traced run's sandbox gets `TRACEPARENT`, naming the run span, and `OTEL_RESOURCE_ATTRIBUTES` with
   `wardyn.run_id`. Most SDKs do not read `TRACEPARENT` on their own: extract it once at start with the SDK's
   propagator (the OpenTelemetry "Environment Variables as Context Propagation Carriers" specification) and start

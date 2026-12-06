@@ -14,6 +14,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Fixed
 
 - An audit event the spool set aside after the database refused it is tried again each time wardynd starts, so an event refused by an older release for a cause since fixed (for example a NUL in a refused request's path) reaches the audit log. Events still refused stay set aside.
+- When a run's `correlation_id` is a W3C `traceparent`, the rows written before the run's masking is complete (`run.create`, `run.ceiling.reassert`, `run.upstream_proxy.resolve`) now carry it too, so their spans carry `wardyn.correlation_id`. Any other correlation id is still left off those rows.
 
 ## [0.11.0-rc.14] — 2026-12-06
 
