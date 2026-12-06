@@ -109,7 +109,8 @@ type gvisorLive struct {
 	mu         sync.Mutex
 	liveQueued atomic.Bool // the live row is in the sink's queue
 	lostQueued atomic.Bool // the lost row is in the sink's queue
-	// carryDropped is runsc's dropped count of the streams this one took the container over from; dropped includes it.
+	// carryDropped is the cumulative dropped total of the streams this one took the container over from, taken once
+	// from the stream it replaced; dropped includes it.
 	carryDropped uint64
 	// done is set when nothing more is owed without a lost row: the container exited with its sink, or a later
 	// connection took it over.
@@ -146,7 +147,7 @@ func (r *gvisorReceiver) register(l *gvisorLive) (ok, stopped bool, held *gvisor
 		cur.mu.Unlock()
 		// Its totals (runsc's dropped count and the points it did not write on the run) may not have reached a row yet:
 		// the run's coverage carries them on, so a restart never reads as fewer lost points than the stream before it.
-		l.carryDropped = cur.carryDropped + cur.dropped.Load()
+		l.carryDropped = cur.dropped.Load() // already cumulative: it includes what cur carried from the streams before it
 		l.dropped.Store(l.carryDropped + l.dropped.Load())
 		l.unattributed.Add(cur.unattributed.Load())
 	}
@@ -166,25 +167,26 @@ func (r *gvisorReceiver) unregister(l *gvisorLive) {
 }
 
 // writeLive queues l's live row while it is still owed: l holds its container, the receiver runs and nothing later is
-// decided for l. It reports whether nothing is owed any more (queued, or no longer wanted); false means the sink
-// refused the row and a later call writes it. Ownership is checked and the row queued under one lock, so a row can
-// never follow a later connection's live or l's own lost.
-func (r *gvisorReceiver) writeLive(l *gvisorLive) bool {
+// decided for l. queued says the live row is in the sink's queue. owed says it still is wanted but the sink refused
+// it, so a later call writes it. Neither: the obligation was discontinued (a lost, a takeover, an exit or a stopped
+// receiver), and no row of l's but lost may follow, a partial included. Ownership is checked and the row queued
+// under one lock, so a row can never follow a later connection's live or l's own lost.
+func (r *gvisorReceiver) writeLive(l *gvisorLive) (queued, owed bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.liveQueued.Load() {
-		return true
+		return true, false
 	}
 	if l.done || l.lostQueued.Load() || r.stopped || r.live[l.container] != l {
-		return true
+		return false, false
 	}
 	if !r.emit(groundtruth.GvisorCoverageEvent(l.run, l.container, groundtruth.GvisorCoverageLive, 0)) {
-		return false
+		return false, true
 	}
 	l.liveQueued.Store(true)
-	return true
+	return true, false
 }
 
 // lost queues lost for l, carrying the connection's dropped and unattributed counts, while it is still owed. It
@@ -320,6 +322,12 @@ func (r *gvisorReceiver) sweep(ctx context.Context, listened time.Time) {
 		slog.WarnContext(ctx, "wardyn-tetragon-ingest: gvisor startup sweep incomplete; retrying",
 			slog.Any("err", err), slog.Int("unmapped", len(unresolved)), slog.Int("not_queued", len(owed)), slog.Duration("in", wait))
 		if sleepCtx(ctx, wait) {
+			// Stopping with lost rows still owed: the receiver holds no connection for them, so nothing else writes
+			// them. Name each run and container, so the loss is on record where the row could not be.
+			for id, run := range owed {
+				slog.ErrorContext(ctx, "wardyn-tetragon-ingest: gvisor startup sweep stopped before its lost row was queued; the run's coverage stays unrecorded",
+					slog.String("run_id", run.String()), slog.String("container_id", id))
+			}
 			return
 		}
 		wait = min(2*wait, gvisorPollEvery)
@@ -441,6 +449,7 @@ func (r *gvisorReceiver) handle(ctx context.Context, conn *net.UnixConn) {
 		}
 		if n == len(buf) {
 			c.lose() // possibly cut short: never decoded
+			c.reportDrop(false)
 			continue
 		}
 		c.message(buf[:n])
@@ -594,20 +603,23 @@ func (c *gvisorConn) reportDrop(final bool) bool {
 		return true
 	}
 	l := c.live
-	liveOK := l.liveQueued.Load() || c.r.writeLive(l)
+	queued, owed := l.liveQueued.Load(), false
+	if !queued {
+		queued, owed = c.r.writeLive(l)
+	}
 	dropped, unattr := l.dropped.Load(), l.unattributed.Load()
 	if dropped <= c.reported && unattr <= c.repUnattr {
-		return liveOK
+		return !owed
 	}
-	if !liveOK {
-		return false
+	if !queued {
+		return !owed // refused: retried; discontinued: no partial without a live, and nothing is owed
 	}
 	if !final && !c.lastDrop.IsZero() && time.Since(c.lastDrop) < gvisorPartialEvery {
 		return true
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.lostQueued.Load() || l.done {
+	if l.lostQueued.Load() || l.done || !l.liveQueued.Load() {
 		return true
 	}
 	if !c.r.emit(groundtruth.GvisorCoverageEventUnattributed(c.run, c.container, groundtruth.GvisorCoveragePartial, dropped, unattr, groundtruth.GvisorBindingClaimed)) {

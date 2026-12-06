@@ -1295,3 +1295,136 @@ func TestGvisorReceiver_CanceledInspectionLeavesTheHolderToShutdown(t *testing.T
 		t.Errorf("%d lost rows after a canceled inspection and shutdown, want 1: %s", n, actionsOf(h.events))
 	}
 }
+
+// Three streams of one container in turn, with runsc's own dropped count at 3, 0 and 0 (repeated header samples
+// included): the run's total stays 3 on every partial and on the final lost, each takeover handing the old
+// cumulative total over exactly once, and the unattributed point is carried once too.
+func TestGvisorReceiver_ThreeStreamChainKeepsTheTotalOnce(t *testing.T) {
+	h := newGvHarness(t)
+	h.r.tick = time.Minute
+	var calls atomic.Int32
+	inspecting, release := make(chan int, 3), make(chan struct{})
+	h.r.running = func(ctx context.Context, _ string) bool {
+		i := int(calls.Add(1))
+		inspecting <- i
+		if i <= 2 { // the first two streams are still closing when the next one binds
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+		return true
+	}
+	h.corr.set(gvContainer, uuid.New())
+	awaitInspection := func(want int) {
+		t.Helper()
+		select {
+		case got := <-inspecting:
+			if got != want {
+				t.Fatalf("inspection %d, want %d", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("inspection %d never started", want)
+		}
+	}
+	a := h.dial(t)
+	send(t, a, pb.MessageType_MESSAGE_CONTAINER_START, 0, startOf(gvContainer))
+	send(t, a, pb.MessageType_MESSAGE_SENTRY_EXEC, 3, execOf(gvOther, "/bin/forged")) // dropped 3, one unattributed point
+	h.waitFor(t, "the first stream's partial", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorDrop) == 1 })
+	_ = a.Close()
+	awaitInspection(1)
+	b := h.dial(t)
+	send(t, b, pb.MessageType_MESSAGE_CONTAINER_START, 0, startOf(gvContainer))
+	send(t, b, pb.MessageType_MESSAGE_SENTRY_EXEC, 0, execOf(gvContainer, "/bin/sh"))
+	send(t, b, pb.MessageType_MESSAGE_SENTRY_EXEC, 0, execOf(gvContainer, "/bin/sh"))
+	h.waitFor(t, "the second stream's live and carried partial", func(evs []types.AuditEvent) bool {
+		return count(evs, groundtruth.ActionGvisorMonitorConnect) == 2 && count(evs, groundtruth.ActionGvisorMonitorDrop) == 2
+	})
+	_ = b.Close()
+	awaitInspection(2)
+	c := h.dial(t)
+	send(t, c, pb.MessageType_MESSAGE_CONTAINER_START, 0, startOf(gvContainer))
+	send(t, c, pb.MessageType_MESSAGE_SENTRY_EXEC, 0, execOf(gvContainer, "/bin/sh"))
+	h.waitFor(t, "the third stream's live and carried partial", func(evs []types.AuditEvent) bool {
+		return count(evs, groundtruth.ActionGvisorMonitorConnect) == 3 && count(evs, groundtruth.ActionGvisorMonitorDrop) == 3
+	})
+	close(release)
+	_ = c.Close()
+	awaitInspection(3)
+	h.awaitHandlers(t)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if n := count(h.events, groundtruth.ActionGvisorMonitorDisconnect); n != 1 {
+		t.Fatalf("%d lost rows, want the last stream's one: %s", n, actionsOf(h.events))
+	}
+	for _, ev := range h.events {
+		if ev.Action == groundtruth.ActionGvisorMonitorDrop || ev.Action == groundtruth.ActionGvisorMonitorDisconnect {
+			if _, dropped := coverageOf(t, ev); dropped != 3 || unattributedOf(t, ev) != 1 {
+				t.Errorf("%s: dropped_total %d, unattributed_total %d; want 3 and 1", ev.Action, dropped, unattributedOf(t, ev))
+			}
+		}
+	}
+}
+
+// A bound stream whose every read is a full-buffer (possibly cut short) packet still retries the live row and reports
+// its growing unattributed count: those reads take the same coverage bookkeeping as any other message.
+func TestGvisorReceiver_OversizePacketsOnlyStillReportCoverage(t *testing.T) {
+	h := newGvHarness(t)
+	h.r.tick = time.Minute // no idle tick
+	h.refuse(groundtruth.ActionGvisorMonitorConnect, 4)
+	h.corr.set(gvContainer, uuid.New())
+	conn := h.dial(t)
+	send(t, conn, pb.MessageType_MESSAGE_CONTAINER_START, 0, startOf(gvContainer)) // three refused attempts
+	big := make([]byte, gvisorMaxMessage+16)
+	for i := 0; i < 2; i++ { // from here on every read is an oversize packet
+		if _, err := conn.Write(big); err != nil {
+			t.Fatal(err)
+		}
+	}
+	evs := h.waitFor(t, "live, then the partial", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorDrop) >= 1 })
+	if got := actionsOf(evs); !strings.HasPrefix(got, groundtruth.ActionGvisorMonitorConnect+","+groundtruth.ActionGvisorMonitorDrop) {
+		t.Errorf("rows %s, want live first, then a partial", got)
+	}
+	if n := unattributedOf(t, evs[len(evs)-1]); n != 2 {
+		t.Errorf("partial carries unattributed_total %d, want 2", n)
+	}
+}
+
+// A receiver that is stopping writes no partial for a connection whose live was never queued: shutdown writes its
+// lost, and a partial with no live before it would misstate the run's rows.
+func TestGvisorReceiver_StoppedReceiverWritesNoPartialWithoutLive(t *testing.T) {
+	var rows []types.AuditEvent
+	r := &gvisorReceiver{emit: func(ev types.AuditEvent) bool { rows = append(rows, ev); return true }, stopped: true}
+	l := &gvisorLive{run: uuid.New(), container: gvContainer}
+	l.unattributed.Store(1)
+	r.live = map[string]*gvisorLive{gvContainer: l}
+	c := &gvisorConn{r: r, bound: true, run: l.run, container: gvContainer, live: l}
+	if !c.reportDrop(true) {
+		t.Error("a discontinued live reads as still owed")
+	}
+	if len(rows) != 0 {
+		t.Fatalf("rows %s written by a stopped receiver with no live queued", actionsOf(rows))
+	}
+}
+
+// A startup sweep stopped while a lost row is still owed names each run and container in the log.
+func TestGvisorReceiver_SweepStoppedWithOwedLossIsLogged(t *testing.T) {
+	logs := &syncBuffer{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	run := uuid.New()
+	corr := &gvCorr{known: map[string]uuid.UUID{gvContainer: run}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := &gvisorReceiver{corr: corr, tick: time.Hour,
+		emit: func(types.AuditEvent) bool { return false },
+		traced: func(context.Context) ([]tracedContainer, error) {
+			cancel() // the receiver stops while the sweep waits to look again
+			return []tracedContainer{{ID: gvContainer, Runtime: "runsc-trace", Running: true, StartedAt: time.Now().Add(-time.Hour)}}, nil
+		}}
+	r.sweep(ctx, time.Now())
+	if out := logs.String(); !strings.Contains(out, run.String()) || !strings.Contains(out, gvContainer) || !strings.Contains(out, "stopped before its lost row") {
+		t.Errorf("the owed loss is not in the log:\n%s", out)
+	}
+}
