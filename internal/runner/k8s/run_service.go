@@ -20,12 +20,15 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 )
 
+// makesRunService is whether this driver makes a Service for each run: in server mode with WARDYN_K8S_RUN_SERVICE on.
+func (d *Driver) makesRunService() bool { return !d.runnerMode() && !d.cfg.RunServiceOff }
+
 // runService makes the run's Service, with no selector, and its EndpointSlice, empty, in server mode: the agent pins
 // the Service's ClusterIP from its create, and the slice names the proxy pod once that pod has its IP
 // (pointRunService). Runner mode, and a server with WARDYN_K8S_RUN_SERVICE off, make neither and return nil: the agent
 // then pins the proxy pod's IP once that pod is Ready, after a runner's relay fence has passed it.
 func (d *Driver) runService(ctx context.Context, ns string, runID uuid.UUID, labels map[string]string) (*corev1.Service, error) {
-	if d.runnerMode() || d.cfg.RunServiceOff {
+	if !d.makesRunService() {
 		return nil, nil
 	}
 	svc, err := d.createKeepService(ctx, ns, runID, labels)

@@ -157,6 +157,64 @@ func TestCheckFit_RunObjectsCountAgainstObjectQuotas(t *testing.T) {
 	}
 }
 
+// TestCheckFit_RunServiceCountsAgainstServiceQuotas: a server-mode run makes one Service, so a quota on Services is
+// predicted; a run that makes none (the run Service off) adds nothing to it.
+func TestCheckFit_RunServiceCountsAgainstServiceQuotas(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cfg  Config
+		need int64
+	}{
+		{"server mode", Config{}, 1},
+		{"run Service off", Config{RunServiceOff: true}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, cs := newTestDriver(t, tc.cfg)
+			seed(t, cs, quota("services", corev1.ResourceList{
+				"services":       resource.MustParse("5"),
+				"count/services": resource.MustParse("5"),
+			}, corev1.ResourceList{
+				"services":       resource.MustParse("5"),
+				"count/services": resource.MustParse("4"),
+			}))
+			fit, err := d.CheckFit(context.Background(), fitRes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.need == 0 {
+				if len(fit.Quota) != 0 {
+					t.Fatalf("quotas = %+v, want the Service quota left out of a run that makes no Service", fit.Quota)
+				}
+				return
+			}
+			if len(fit.Quota) != 1 {
+				t.Fatalf("quotas = %+v, want the Service quota to apply", fit.Quota)
+			}
+			for key, left := range map[string]int64{"services": 0, "count/services": 1} {
+				if a, ok := axisOf(fit.Quota[0], key); !ok || a.Need != tc.need || a.Left != left {
+					t.Errorf("%s = %+v (found %v), want need %d, left %d", key, a, ok, tc.need, left)
+				}
+			}
+		})
+	}
+}
+
+// A runner makes no run Service, as a server with the run Service off makes none.
+func TestMakesRunService(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cfg  Config
+		want bool
+	}{
+		"server mode":     {Config{}, true},
+		"run Service off": {Config{RunServiceOff: true}, false},
+		"runner":          {Config{RunnerID: "runner-1"}, false},
+	} {
+		if got := (&Driver{cfg: tc.cfg}).makesRunService(); got != tc.want {
+			t.Errorf("%s: makesRunService = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
 // TestCheckFit_PriorityClassScope: a scopeSelector on PriorityClass applies only to a run whose
 // placement sets that class.
 func TestCheckFit_PriorityClassScope(t *testing.T) {

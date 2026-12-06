@@ -34,9 +34,10 @@ type podDemand struct {
 	// NotTerminating quota scopes: both run pods carry one exactly when the run has its own
 	// lifetime cap (activeDeadline, sandbox.go), so a run with none is NotTerminating-scoped.
 	terminating bool
-	// secrets and networkPolicies are the per-run objects the pod carries in the count: CreateSandbox
-	// makes them once per run, so only the first pod holds them.
-	secrets, networkPolicies int64
+	// secrets, networkPolicies and services are the per-run objects the pod carries in the count: CreateSandbox
+	// makes them once per run, so only the first pod holds them. A run makes a Service only where runService
+	// makes one (makesRunService); other objects a controller adds for the run are not counted.
+	secrets, networkPolicies, services int64
 	// placement is where the scheduler may put the pod: the agent pod's RuntimeClass scheduling joined to
 	// the runner's placement (classPlacement), the proxy pod's the runner's own.
 	placement Placement
@@ -54,8 +55,12 @@ func (d *Driver) runPods(ctx context.Context, res runner.Resources) ([]podDemand
 		return nil, err
 	}
 	req, lim := withOverhead(agent.Requests, agent.Limits, ap.overhead)
+	var services int64
+	if d.makesRunService() {
+		services = 1
+	}
 	return []podDemand{
-		{requests: req, limits: lim, priorityClass: pc, terminating: term, secrets: 1, networkPolicies: 2, placement: ap.Placement},
+		{requests: req, limits: lim, priorityClass: pc, terminating: term, secrets: 1, networkPolicies: 2, services: services, placement: ap.Placement},
 		{requests: proxy.Requests, limits: proxy.Limits, priorityClass: pc, terminating: term, placement: d.placement},
 	}, nil
 }
@@ -150,6 +155,8 @@ func podUse(p podDemand, key corev1.ResourceName) int64 {
 		return p.secrets
 	case "count/networkpolicies.networking.k8s.io":
 		return p.networkPolicies
+	case corev1.ResourceServices, "count/services":
+		return p.services
 	case corev1.ResourceCPU, corev1.ResourceRequestsCPU:
 		return quantityOf(key, *p.requests.Cpu())
 	case corev1.ResourceMemory, corev1.ResourceRequestsMemory:
