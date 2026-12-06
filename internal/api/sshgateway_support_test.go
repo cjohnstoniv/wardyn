@@ -493,17 +493,38 @@ func TestSSHSupport_FailedReadRidesTheBudgetForHelperAndOwner(t *testing.T) {
 	}
 }
 
+// sshCountedKeyReadStore counts the key reads that failed, so a test can wait on the gateway's rechecks themselves.
+type sshCountedKeyReadStore struct {
+	*sshKeyReadFailureStore
+	failedReads atomic.Int32
+}
+
+func (s *sshCountedKeyReadStore) GetSSHKeyByFingerprint(ctx context.Context, fp string) (types.SSHPublicKey, error) {
+	key, err := s.sshKeyReadFailureStore.GetSSHKeyByFingerprint(ctx, fp)
+	if err != nil {
+		s.failedReads.Add(1)
+	}
+	return key, err
+}
+
 // An owner's connection whose key lookup fails on every tick closes once the budget runs out, and stays under an
 // hour's budget: the owner's SSH follows the same budget as every other open session.
+//
+// The probe also closes a connection whose client made no validated progress for three keepalive intervals, so a
+// short interval let a stalled runner close the connection for that reason alone. The interval is long enough here
+// that a stall cannot cause it, and the budget's own retry clock (10 ms, once the first tick's read has failed)
+// drives the rechecks. A connection that stays is shown by counting the failed reads that rode the budget, not by
+// sleeping and finding it still open.
 func TestSSHProbe_OwnerConnectionEndsWhenTheBudgetRunsOut(t *testing.T) {
+	const rodeReads = 10
 	for _, tc := range []struct {
 		budget time.Duration
 		closes bool
 	}{{50 * time.Millisecond, true}, {time.Hour, false}} {
 		t.Run(tc.budget.String(), func(t *testing.T) {
-			setKeepaliveForTest(t, 50*time.Millisecond)
+			setKeepaliveForTest(t, 500*time.Millisecond)
 			mem, run, principal := sshOwnedRunningRun(t)
-			st := &sshKeyReadFailureStore{sshMemStore: mem}
+			st := &sshCountedKeyReadStore{sshKeyReadFailureStore: &sshKeyReadFailureStore{sshMemStore: mem}}
 			priv, pub := mustSSHKeypair(t)
 			st.putKey(types.SSHPublicKey{Fingerprint: ssh.FingerprintSHA256(pub), Principal: principal, PublicKey: string(ssh.MarshalAuthorizedKey(pub))})
 			h := newSSHTestHarness(t, st, &sshFakeRunner{})
@@ -515,8 +536,15 @@ func TestSSHProbe_OwnerConnectionEndsWhenTheBudgetRunsOut(t *testing.T) {
 			}
 			defer owner.Close()
 			st.failed.Store(true)
-			if got := closedWithin(owner, time.Second); got != tc.closes {
-				t.Fatalf("the owner's connection closed = %v, want %v", got, tc.closes)
+			if tc.closes {
+				if !closedWithin(owner, 5*time.Second) {
+					t.Fatal("the owner's connection stayed open past its spent budget")
+				}
+				return
+			}
+			waitFor(t, "failed key reads to ride the budget", func() bool { return int(st.failedReads.Load()) >= rodeReads })
+			if closedWithin(owner, 10*time.Millisecond) {
+				t.Fatal("the owner's connection closed while its budget was unspent")
 			}
 		})
 	}
