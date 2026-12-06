@@ -31,9 +31,14 @@ type runUsageCols struct {
 }
 
 // runUsage is the API's RunUsage, nil until a reading was written. Partial is a run that hit the instance cap;
-// MemoryUnmeasured a run with a zero peak, which no complete reading raised (runusage.ApplyRead).
+// MemoryUnmeasured a run with a zero peak, which no complete reading raised (runusage.ApplyRead). A run whose
+// end found no reading at all (MarkRunUsageNoReading) has only usage_final set, and is served as that and
+// nothing else: no source, CPU, peak or time.
 func (c runUsageCols) runUsage() *types.RunUsage {
 	if c.source == nil || c.cpu == nil || c.peak == nil || c.sampledAt == nil {
+		if c.final && c.source == nil && c.cpu == nil && c.peak == nil && c.sampledAt == nil {
+			return &types.RunUsage{Final: true, MemoryUnmeasured: true}
+		}
 		return nil
 	}
 	return &types.RunUsage{CPUSeconds: *c.cpu, PeakMemoryBytes: *c.peak, Source: *c.source, SampledAt: *c.sampledAt,
@@ -120,6 +125,39 @@ func (s PG) ApplyRunUsage(ctx context.Context, id uuid.UUID, ref string, r runne
 		return nil
 	})
 	return applied, err
+}
+
+// MarkRunUsageNoReading records that run id ended with no usage reading at all: it sets usage_final and nothing
+// else, so the run is served as `{memory_unmeasured, final}` and counted once as unmeasured when it is observed. It
+// writes nothing when the run holds a reading (a measured figure is never replaced), when its sandbox_ref is no
+// longer ref, for a macos_vm run (its absent cases are documented), or when the mark is already there. A late reading
+// that the final flag lets through (ApplyRunUsage) replaces it with the measured figures.
+func (s PG) MarkRunUsageNoReading(ctx context.Context, id uuid.UUID, ref string) (bool, error) {
+	var marked bool
+	err := s.inRunWriteTx(ctx, func(q Querier) error {
+		var (
+			cur, kind string
+			source    *string
+			final     bool
+		)
+		err := q.QueryRow(ctx, `SELECT sandbox_ref, machine_kind, usage_source, usage_final FROM agent_runs WHERE id = $1 FOR UPDATE`, id).
+			Scan(&cur, &kind, &source, &final)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("store: lock run usage: %w", err)
+		}
+		if cur != ref || types.MachineKind(kind) == types.MachineMacOSVM || source != nil || final {
+			return nil
+		}
+		if _, err := q.Exec(ctx, `UPDATE agent_runs SET usage_final = true WHERE id = $1`, id); err != nil {
+			return fmt.Errorf("store: mark run usage with no reading: %w", err)
+		}
+		marked = true
+		return nil
+	})
+	return marked, err
 }
 
 // state is the persisted accumulation the columns hold, with counters decoded from usage_counters.

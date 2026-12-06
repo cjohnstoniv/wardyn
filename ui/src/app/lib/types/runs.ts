@@ -125,11 +125,12 @@ export interface ExtraContainer {
 
 // What a run's sandbox has used, read from outside it (internal/types/run_usage.go).
 export interface RunUsage {
-  cpu_seconds: number;
+  /** Absent for a run that ended with no reading at all: only `final` and `memory_unmeasured` are served then. */
+  cpu_seconds?: number;
   /** Absent when memory_unmeasured: no complete reading had any working set, so there is no peak to show. */
   peak_memory_bytes?: number;
-  source: string;
-  sampled_at: string;
+  source?: string;
+  sampled_at?: string;
   final: boolean;
   partial?: boolean;
   memory_unmeasured?: boolean;

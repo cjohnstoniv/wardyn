@@ -38,6 +38,7 @@ const (
 type runUsageStore interface {
 	RunUsageTargets(ctx context.Context, after uuid.UUID, limit int) ([]store.RunUsageTarget, error)
 	ApplyRunUsage(ctx context.Context, id uuid.UUID, ref string, r runner.SandboxUsage, final bool) (bool, error)
+	MarkRunUsageNoReading(ctx context.Context, id uuid.UUID, ref string) (bool, error)
 	RunsUsageToObserve(ctx context.Context, settle time.Duration, limit int) ([]uuid.UUID, error)
 	ObserveRunUsage(ctx context.Context, id uuid.UUID) (bool, error)
 	RunUsageAggregates(ctx context.Context) ([]types.RunUsageAggregate, error)
@@ -126,15 +127,18 @@ func (s *Server) sampleRunUsage(ctx context.Context, us runUsageStore, smp runne
 	return err
 }
 
-// applyRunUsage writes one reading; a store error is logged and the next tick tries again.
-func (s *Server) applyRunUsage(ctx context.Context, id uuid.UUID, ref string, r runner.SandboxUsage, final bool) {
+// applyRunUsage writes one reading and says whether it was written; a store error is logged and the next tick tries
+// again.
+func (s *Server) applyRunUsage(ctx context.Context, id uuid.UUID, ref string, r runner.SandboxUsage, final bool) bool {
 	us, ok := s.cfg.Store.(runUsageStore)
 	if !ok {
-		return
+		return false
 	}
-	if _, err := us.ApplyRunUsage(ctx, id, ref, r, final); err != nil {
+	applied, err := us.ApplyRunUsage(ctx, id, ref, r, final)
+	if err != nil {
 		slog.WarnContext(ctx, "api: could not record a run's usage", slog.String("run_id", id.String()), slog.Any("err", err))
 	}
+	return applied
 }
 
 // observeRunUsage takes the observation of every terminal run that is owed one and is ready for it. Each is one
@@ -163,36 +167,56 @@ func (s *Server) observeRunUsage(ctx context.Context, us runUsageStore) error {
 // teardownUsageSample reads ref's usage for finalizeRunEffects, before it asks whether it still holds the run's lock
 // and its end hold, so a slow read can only make those checks say no. The read is bounded by the lesser of
 // runUsageTeardownRead and a third of the time left in ctx; nil is no reading (an error or a timeout, logged).
-func (s *Server) teardownUsageSample(ctx context.Context, ref string) *runner.SandboxUsage {
+// readable is false where no reading is possible: usage off, a runner that cannot sample, a substrate that says it
+// cannot report. A run that ends there with no reading stays without `usage`, as the docs say. Where it is true and
+// the reading is nil, the run ended with no reading at all (markRunUsageNoReading).
+func (s *Server) teardownUsageSample(ctx context.Context, ref string) (reading *runner.SandboxUsage, readable bool) {
 	smp, ok := s.usageSampler()
 	if !ok {
-		return nil
+		return nil, false
 	}
 	bound := runUsageTeardownRead
 	if dl, ok := ctx.Deadline(); ok {
 		bound = min(bound, time.Until(dl)/3)
 	}
 	if bound <= 0 {
-		return nil
+		return nil, true
 	}
 	rctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 	got, err := smp.SampleUsage(rctx, []string{ref})
-	if err != nil && !errors.Is(err, runner.ErrActivityUnavailable) {
+	unavailable := errors.Is(err, runner.ErrActivityUnavailable)
+	if err != nil && !unavailable {
 		slog.WarnContext(ctx, "api: the usage read at a run's end failed; its last tick's reading stands", slog.Any("err", err))
 	}
 	if r, ok := got[ref]; ok {
-		return &r
+		return &r, true
 	}
-	return nil
+	return nil, !unavailable
 }
 
 // settleRunUsage writes the reading taken at a run's end. It is a measurement, not a stop, so a hold that ran out
 // does not skip it (settleAfterTeardown would); only a lost lock does, as everywhere, and the store re-checks the ref.
-func (s *Server) settleRunUsage(ctx context.Context, runID uuid.UUID, ref string, r runner.SandboxUsage) {
+func (s *Server) settleRunUsage(ctx context.Context, runID uuid.UUID, ref string, r runner.SandboxUsage) bool {
 	fenced, release := db.WithoutCancelUnlessLost(ctx)
 	defer release()
 	wctx, cancel := context.WithTimeout(fenced, runUsageWriteBound)
 	defer cancel()
-	s.applyRunUsage(wctx, runID, ref, r, true)
+	return s.applyRunUsage(wctx, runID, ref, r, true)
+}
+
+// markRunUsageNoReading records that a run ended with no reading at all, behind the same fences as settleRunUsage.
+// The store writes nothing for a run that holds a reading, and none for a macOS VM run.
+func (s *Server) markRunUsageNoReading(ctx context.Context, runID uuid.UUID, ref string) {
+	us, ok := s.cfg.Store.(runUsageStore)
+	if !ok {
+		return
+	}
+	fenced, release := db.WithoutCancelUnlessLost(ctx)
+	defer release()
+	wctx, cancel := context.WithTimeout(fenced, runUsageWriteBound)
+	defer cancel()
+	if _, err := us.MarkRunUsageNoReading(wctx, runID, ref); err != nil {
+		slog.WarnContext(ctx, "api: could not record that a run ended with no usage reading", slog.String("run_id", runID.String()), slog.Any("err", err))
+	}
 }

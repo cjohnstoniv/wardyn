@@ -25,7 +25,9 @@ var RunUsageSources = []string{RunUsageSourceCgroup, RunUsageSourceMetricsAPI, R
 // CPUSeconds is cumulative CPU time; PeakMemoryBytes the highest complete working-set reading. Source "runner" is
 // a remote runner's own report. Final is true when a reading was written at teardown. MemoryUnmeasured is true
 // when no complete reading had any working set, such as a run that ended before its first full reading: its
-// PeakMemoryBytes of 0 is no measurement.
+// PeakMemoryBytes of 0 is no measurement. A run that ended with no reading at all has only Final and
+// MemoryUnmeasured, and is served as exactly those two: no source, cpu_seconds, peak_memory_bytes or sampled_at,
+// so no reader takes a missing figure for a zero.
 type RunUsage struct {
 	CPUSeconds       float64   `json:"cpu_seconds"`
 	PeakMemoryBytes  int64     `json:"peak_memory_bytes"`
@@ -40,6 +42,12 @@ type RunUsage struct {
 // exactly; only what is served is rounded. A zero peak is served as memory_unmeasured with no peak_memory_bytes,
 // so no reader shows it as a measured 0.
 func (u RunUsage) MarshalJSON() ([]byte, error) {
+	if u.Source == "" { // no reading: the run's end found none (store.PG.MarkRunUsageNoReading)
+		return json.Marshal(struct {
+			Final            bool `json:"final"`
+			MemoryUnmeasured bool `json:"memory_unmeasured"`
+		}{u.Final, true})
+	}
 	type plain RunUsage
 	p := plain(u)
 	p.CPUSeconds = math.Round(p.CPUSeconds*1000) / 1000

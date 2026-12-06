@@ -149,8 +149,8 @@ func TestRunUsage_TeardownReadIsBounded(t *testing.T) {
 	if n := ur.runnerExitTailProbe.calls.Load(); n != 1 {
 		t.Errorf("StopSandbox reached %d times, want 1", n)
 	}
-	if u := usageOf(t, cfg, run.ID); u != nil {
-		t.Errorf("usage %+v written from a read that failed", u)
+	if u := usageOf(t, cfg, run.ID); u == nil || !u.Final || !u.MemoryUnmeasured || u.Source != "" || u.CPUSeconds != 0 {
+		t.Errorf("usage %+v after a read that failed, want only the no-reading mark: final and memory_unmeasured", u)
 	}
 	srv.WaitBackground()
 }
@@ -181,6 +181,9 @@ func TestRunUsage_OffStartsNothing(t *testing.T) {
 	aggs, _ := cfg.Store.(store.PG).RunUsageAggregates(t.Context())
 	if len(aggs) != 1 || aggs[0].Metric != types.RunUsageMetricUnmeasured || aggs[0].Count != 1 {
 		t.Errorf("aggregates %+v, want the one run counted unmeasured", aggs)
+	}
+	if u := usageOf(t, cfg, run.ID); u != nil {
+		t.Errorf("usage %+v with WARDYN_RUN_USAGE=off, want none", u)
 	}
 	srv.WaitBackground()
 }
