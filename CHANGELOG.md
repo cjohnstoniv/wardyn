@@ -13,6 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
+- **A recording store that cannot erase a run is refused when it is selected.** A person's erasure drops the output derived from recordings before it asks the recording store to delete them, so a store without `recording.RunDeleter` left recordings behind after the output was gone. `recording.New` now refuses such a store with `recording_store_cannot_erase` and a sentence, so the daemon does not start with it, and the store conformance suite requires erasure, including finishing after an attempt that was cut short. Both built-in stores (`pg`, `fs`) erase; only a third-party store is affected.
 - **A left-running process no longer holds `wardyn-rec` open on the plain-log path.** A background process that never exits and never closes its inherited stdout or stderr (`server &` with no redirection) kept the recorder's pipe open, so the recorder never delivered, wrote its closing line or exited. It now waits 10 seconds after the agent exits, then lets the pipe go: the recording is delivered with what the log held, a line on stderr says so, and the stdout copy ends without its closing line, so the run's output reads as incomplete.
 
 ## [0.11.0-rc.13] — 2026-12-04

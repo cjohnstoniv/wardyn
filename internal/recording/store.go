@@ -357,6 +357,20 @@ type RunDeleter interface {
 	DeleteRun(ctx context.Context, runID string) (int, error)
 }
 
+// ErrNoRunDeleter is the refusal of a store that cannot erase a run's recordings (recording_store_cannot_erase): without
+// RunDeleter a person's erasure would drop the output derived from a recording before it learned the recording itself
+// stays, so a store without it is never used to record.
+var ErrNoRunDeleter = errors.New("recording_store_cannot_erase: the recording store cannot erase a run's recordings " +
+	"(it does not implement recording.RunDeleter), so recording is refused: a person's erasure could not remove what it recorded")
+
+// RequireRunDeleter answers ErrNoRunDeleter, naming the store's type, for a store that is not a RunDeleter.
+func RequireRunDeleter(s Store) error {
+	if _, ok := s.(RunDeleter); ok {
+		return nil
+	}
+	return fmt.Errorf("%w; store type %T", ErrNoRunDeleter, s)
+}
+
 var _ RunDeleter = (*FSStore)(nil)
 
 // DeleteRun installs a durable fence and removes the run's bare and suffixed
