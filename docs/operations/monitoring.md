@@ -129,9 +129,16 @@ processors:
 - The root span starts at dispatch, once the run's masking is complete, not at create. A run that ends before then
   gets its root span when it ends, with no caller link.
 - `run.create`, `run.ceiling.reassert` and `run.upstream_proxy.resolve` are written before the run's masking is
-  complete. They carry the `correlation_id` when it is a W3C `traceparent` (trace context, not caller text). Any other
-  correlation id is caller-chosen text (up to 128 characters of letters, digits and `. _ : / -`), so it is kept off rows
-  labelled `mask_scope: globals_only` ([`correlation_id`](../sdk.md#scheduled-runs)).
+  complete. When the run's `correlation_id` is a W3C `traceparent`, every configured audit sink gets it on those three
+  rows, with run tracing on or off.
+  - It is caller-supplied and copied unmasked while the exporting replica lacks the run's complete masking: put only
+    trace context in it, never a secret.
+  - The choice is made when the row is exported, from whether that replica then holds the run's complete masking, not
+    from the stored `mask_scope: globals_only` label. A row held for re-sealing can be exported after the run is
+    covered, and then gets an ordinary, masked id.
+  - `run.create` is also written for some failures after the sandbox was created.
+  - Any other correlation id is caller-chosen text (up to 128 characters of letters, digits and `. _ : / -`), so it
+    stays off those rows ([`correlation_id`](../sdk.md#scheduled-runs)).
 - Every traced run's sandbox gets `TRACEPARENT`, naming the run span, and `OTEL_RESOURCE_ATTRIBUTES` with
   `wardyn.run_id`. Most SDKs do not read `TRACEPARENT` on their own: extract it once at start with the SDK's
   propagator (the OpenTelemetry "Environment Variables as Context Propagation Carriers" specification) and start
