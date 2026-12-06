@@ -168,8 +168,8 @@ func (s *recordStore) ListGrantsByRun(context.Context, uuid.UUID) ([]types.Crede
 }
 
 // SetWorkspaceRecordResult mirrors the store's per-key upsert + status-guard
-// (CAS) semantics so guard behavior is exercisable through the fake.
-func (s *recordStore) SetWorkspaceRecordResult(_ context.Context, _ uuid.UUID, task string, blob json.RawMessage, onlyIfStatus string) (types.Workspace, bool, error) {
+// (CAS) semantics, run-id fence included, so guard behavior is exercisable through the fake.
+func (s *recordStore) SetWorkspaceRecordResult(_ context.Context, _ uuid.UUID, task string, blob json.RawMessage, onlyIfStatus string, onlyIfRunID uuid.UUID) (types.Workspace, bool, error) {
 	cur := s.saved
 	if cur == nil {
 		cur = s.ws.RecordResults
@@ -178,14 +178,15 @@ func (s *recordStore) SetWorkspaceRecordResult(_ context.Context, _ uuid.UUID, t
 	if len(cur) > 0 {
 		_ = json.Unmarshal(cur, &m)
 	}
-	if onlyIfStatus != "" {
+	if onlyIfStatus != "" || onlyIfRunID != uuid.Nil {
 		var entry struct {
-			Status string `json:"status"`
+			Status string    `json:"status"`
+			RunID  uuid.UUID `json:"run_id"`
 		}
 		if raw, ok := m[task]; ok {
 			_ = json.Unmarshal(raw, &entry)
 		}
-		if entry.Status != onlyIfStatus {
+		if (onlyIfStatus != "" && entry.Status != onlyIfStatus) || (onlyIfRunID != uuid.Nil && entry.RunID != onlyIfRunID) {
 			ws := s.ws
 			ws.RecordResults = cur
 			return ws, false, nil

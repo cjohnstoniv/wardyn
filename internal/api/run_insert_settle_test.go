@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -333,5 +334,63 @@ func TestRecordDoorRefusedForAStoredTargetRevokesTheIdentity(t *testing.T) {
 	do(t, srv, http.MethodPost, "/api/v1/workspaces/"+ws.ID.String()+"/record", adminToken, `{"name":"capture"}`)
 	if len(spy.revoked) != 1 {
 		t.Fatalf("identities revoked %v; want the one minted identity revoked", spy.revoked)
+	}
+}
+
+// recordRacedStore is recordAbortStore whose insert stores the run and answers errInsertReplyLost, and whose
+// recording writes keep the entries and honour both guards the real store does (status and run id). After the
+// insert answers, a LATER launch has already taken the freed slot and saved its own `recording` entry under the
+// same key, which is what the first launch's abort then meets.
+type recordRacedStore struct {
+	*recordAbortStore
+	later   uuid.UUID
+	key     string
+	entries map[string]RecordTaskResult
+}
+
+func (s *recordRacedStore) CreateRun(ctx context.Context, run types.AgentRun) (types.AgentRun, error) {
+	if _, err := s.recordAbortStore.CreateRun(ctx, run); err != nil {
+		return types.AgentRun{}, err
+	}
+	s.entries[s.key] = RecordTaskResult{RunID: s.later, Label: s.key, Status: recordStatusRecording}
+	return types.AgentRun{}, errInsertReplyLost
+}
+
+func (s *recordRacedStore) SetWorkspaceRecordResult(_ context.Context, _ uuid.UUID, key string, raw json.RawMessage, onlyIfStatus string, onlyIfRunID uuid.UUID) (types.Workspace, bool, error) {
+	cur := s.entries[key]
+	if (onlyIfStatus != "" && cur.Status != onlyIfStatus) || (onlyIfRunID != uuid.Nil && cur.RunID != onlyIfRunID) {
+		return s.ws, false, nil
+	}
+	var res RecordTaskResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return types.Workspace{}, false, err
+	}
+	s.entries[key] = res
+	return s.ws, true, nil
+}
+
+// A record launch whose insert answered an error, and whose abort writes after a later launch has taken the same
+// label, leaves that later launch's `recording` entry alone: the abort's write names its own run, so the later
+// launch's entry survives and its finalizer's write still lands.
+func TestLaunchRecordRunLateAbortLeavesTheLaterLaunchRecording(t *testing.T) {
+	h := newHarness(t)
+	fake := &recordAbortStore{ws: types.Workspace{ID: uuid.New(), Kind: types.WorkspaceKindLocalDir, Source: "/w", Status: types.WorkspaceScanned}}
+	fake.ws.Requirements, fake.site = grantingRequirement()
+	st := &recordRacedStore{recordAbortStore: fake, later: uuid.New(), key: "build", entries: map[string]RecordTaskResult{}}
+	cfg := baseTestConfig(h, st)
+	cfg.Runner = &fakeRunner{}
+	cfg.Broker = h.broker
+	cfg.Secrets = &memSecrets{m: map[string][]byte{"artifactory-token": []byte("tok")}}
+	cfg.DefaultPolicy = types.RunPolicySpec{AllowedDomains: []string{"api.anthropic.com"}, MinConfinementClass: types.CC2}
+	srv := New(cfg)
+	if _, _, err := srv.launchRecordRun(context.Background(), "alice@example.com", fake.ws, "build", "build", false); err == nil {
+		t.Fatal("a record launch whose insert answered an error succeeded")
+	}
+	if got := st.entries["build"]; got.RunID != st.later || got.Status != recordStatusRecording {
+		t.Fatalf("entry %+v after the first launch's abort; want the later launch %s still recording", got, st.later)
+	}
+	done := RecordTaskResult{RunID: st.later, Label: "build", Status: recordStatusRecorded}
+	if _, applied, err := srv.putRecordResult(context.Background(), fake.ws.ID, "build", done, recordStatusRecording, st.later); err != nil || !applied {
+		t.Fatalf("the later launch's finalizing write applied=%v err=%v; want it to land", applied, err)
 	}
 }

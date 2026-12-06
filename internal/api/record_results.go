@@ -51,6 +51,9 @@ func inFlightRecordResults(raw json.RawMessage) json.RawMessage {
 // a compare-and-set on the entry's CURRENT status — the guard that stops a
 // late streaming upload from reverting a completed capture, and makes capture
 // itself idempotent across the watcher/kill/boot/read-repair triggers.
-func (s *Server) putRecordResult(ctx context.Context, wsID uuid.UUID, taskKey string, res RecordTaskResult, onlyIfStatus string) (types.Workspace, bool, error) {
-	return s.cfg.Store.SetWorkspaceRecordResult(ctx, wsID, taskKey, mustJSON(res), onlyIfStatus)
+// onlyIfRunID, when not uuid.Nil, adds the same atomic condition on the entry's
+// run: a status guard cannot tell one launch's `recording` entry from a later
+// launch's under the same label, so a write that belongs to one run names it.
+func (s *Server) putRecordResult(ctx context.Context, wsID uuid.UUID, taskKey string, res RecordTaskResult, onlyIfStatus string, onlyIfRunID uuid.UUID) (types.Workspace, bool, error) {
+	return s.cfg.Store.SetWorkspaceRecordResult(ctx, wsID, taskKey, mustJSON(res), onlyIfStatus, onlyIfRunID)
 }

@@ -58,7 +58,7 @@ func (s *fkGrantStore) GetSiteConfig(context.Context) (types.SiteConfig, error) 
 func (s *fkGrantStore) ClearWorkspaceActiveRun(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
 	return true, nil
 }
-func (s *fkGrantStore) SetWorkspaceRecordResult(_ context.Context, _ uuid.UUID, _ string, _ json.RawMessage, _ string) (types.Workspace, bool, error) {
+func (s *fkGrantStore) SetWorkspaceRecordResult(_ context.Context, _ uuid.UUID, _ string, _ json.RawMessage, _ string, _ uuid.UUID) (types.Workspace, bool, error) {
 	return s.ws, true, nil
 }
 func (s *fkGrantStore) SetWorkspaceBuiltImage(_ context.Context, _ uuid.UUID, _, imageRef, _ string, _ *types.ImageBuild) (bool, error) {

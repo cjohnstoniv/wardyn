@@ -118,11 +118,11 @@ type recordHintStore struct {
 	hints []string
 }
 
-func (s *recordHintStore) SetWorkspaceRecordResult(ctx context.Context, id uuid.UUID, key string, raw json.RawMessage, only string) (types.Workspace, bool, error) {
+func (s *recordHintStore) SetWorkspaceRecordResult(ctx context.Context, id uuid.UUID, key string, raw json.RawMessage, only string, onlyRun uuid.UUID) (types.Workspace, bool, error) {
 	var res RecordTaskResult
 	_ = json.Unmarshal(raw, &res)
 	s.cards = append(s.cards, res)
-	return s.recordAbortStore.SetWorkspaceRecordResult(ctx, id, key, raw, only)
+	return s.recordAbortStore.SetWorkspaceRecordResult(ctx, id, key, raw, only, onlyRun)
 }
 
 func (s *recordHintStore) SetRunFailureHint(_ context.Context, _ uuid.UUID, hint string) error {

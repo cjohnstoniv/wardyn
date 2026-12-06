@@ -388,10 +388,13 @@ func (s PG) SetWorkspaceRequirements(ctx context.Context, id uuid.UUID, reqs map
 // SetWorkspaceRecordResult atomically upserts ONE task's entry in the Record
 // Mode record_results map (jsonb merge, so concurrent writers of DIFFERENT
 // tasks never lose each other's entries). When onlyIfStatus is non-empty the
-// write is a compare-and-set against the task's stored status. Returns
+// write is a compare-and-set against the task's stored status. When onlyIfRunID
+// is not uuid.Nil the write is ALSO conditional, in the same statement, on the
+// entry still naming that run: a status guard alone cannot tell a launch's own
+// `recording` entry from a later launch's under the same task key. Returns
 // applied=false (no error) on a guard miss.
 func (s PG) SetWorkspaceRecordResult(ctx context.Context, id uuid.UUID,
-	taskKey string, result json.RawMessage, onlyIfStatus string) (types.Workspace, bool, error) {
+	taskKey string, result json.RawMessage, onlyIfStatus string, onlyIfRunID uuid.UUID) (types.Workspace, bool, error) {
 	q := `UPDATE workspaces
 		SET record_results = COALESCE(record_results,'{}'::jsonb) || jsonb_build_object($2::text, $3::jsonb),
 			updated_at=now()
@@ -401,9 +404,13 @@ func (s PG) SetWorkspaceRecordResult(ctx context.Context, id uuid.UUID,
 		q += ` AND COALESCE(record_results->$2->>'status','') = $4`
 		args = append(args, onlyIfStatus)
 	}
+	if onlyIfRunID != uuid.Nil {
+		args = append(args, onlyIfRunID.String())
+		q += fmt.Sprintf(` AND COALESCE(record_results->$2->>'run_id','') = $%d`, len(args))
+	}
 	ws, err := scanWorkspace(s.Pool.QueryRow(ctx, q+` RETURNING `+wsReadCols, args...))
 	ws, err = s.hydrateIfOK(ctx, ws, err)
-	if errors.Is(err, ErrNotFound) && onlyIfStatus != "" {
+	if errors.Is(err, ErrNotFound) && (onlyIfStatus != "" || onlyIfRunID != uuid.Nil) {
 		// Distinguish guard-miss from a missing workspace.
 		ws, gerr := s.GetWorkspace(ctx, id)
 		if gerr != nil {

@@ -651,7 +651,7 @@ func (s *Server) launchRecordRun(ctx context.Context, actor string, ws types.Wor
 	startedAt := s.cfg.Now().UTC()
 	if _, _, perr := s.putRecordResult(ctx, ws.ID, sessionKey, RecordTaskResult{
 		RunID: runID, Label: sessionLabel, Mode: recordModeInteractive, Confined: confined, Status: recordStatusRecording, StartedAt: startedAt,
-	}, ""); perr != nil {
+	}, "", uuid.Nil); perr != nil {
 		return types.AgentRun{}, false, release(fmt.Errorf("persist record state: %w", perr))
 	}
 	// A CreateGrant failure AFTER CreateRun (below) would otherwise orphan the
@@ -659,10 +659,13 @@ func (s *Server) launchRecordRun(ctx context.Context, actor string, ws types.Wor
 	// un-revoked, so every failure path from here on returns through abort.
 	abort := func(reason error) error {
 		now := s.cfg.Now().UTC()
+		// Fenced on this run's id as well as `recording`: a settled insert refusal frees the slot before this
+		// write, so a later launch can already hold the same key as `recording`, and a status guard alone would
+		// overwrite its entry.
 		_, _, _ = s.putRecordResult(ctx, ws.ID, sessionKey, RecordTaskResult{
 			RunID: runID, Label: sessionLabel, Mode: recordModeInteractive, Confined: confined, Status: recordStatusFailed, StartedAt: now, FinishedAt: &now,
 			FailureHint: recordLaunchFailureHint(reason),
-		}, recordStatusRecording)
+		}, recordStatusRecording, runID)
 		return release(reason)
 	}
 
@@ -771,7 +774,7 @@ func (s *Server) launchRecordRun(ctx context.Context, actor string, ws types.Wor
 		Status: recordStatusRecording, StartedAt: startedAt,
 		LLMMode: llmMode,
 		Caveats: repoDevcontainerImageCaveats(ws, image == agentImage("claude-code", s.cfg.AgentImages)),
-	}, recordStatusRecording)
+	}, recordStatusRecording, runID)
 
 	// Sessions are interactive (the operator drives the activity in the attach
 	// shell); no auto command plan. The `--idle` path clones the repo + attaches.

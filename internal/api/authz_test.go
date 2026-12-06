@@ -2793,7 +2793,7 @@ func (s *authzStore) SetWorkspaceOwningUnit(_ context.Context, id uuid.UUID, uni
 func (s *authzStore) SetWorkspaceRequirements(context.Context, uuid.UUID, map[string]types.WorkspaceRequirement) (types.Workspace, error) {
 	return types.Workspace{}, store.ErrNotFound
 }
-func (s *authzStore) SetWorkspaceRecordResult(context.Context, uuid.UUID, string, json.RawMessage, string) (types.Workspace, bool, error) {
+func (s *authzStore) SetWorkspaceRecordResult(context.Context, uuid.UUID, string, json.RawMessage, string, uuid.UUID) (types.Workspace, bool, error) {
 	return types.Workspace{}, false, store.ErrNotFound
 }
 func (s *authzStore) ClaimWorkspaceActiveRun(context.Context, uuid.UUID, uuid.UUID, *uuid.UUID) (types.Workspace, bool, error) {
