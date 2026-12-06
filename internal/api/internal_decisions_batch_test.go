@@ -464,15 +464,15 @@ func TestDecisionBatchDoc_ContactKeysOnEveryLabelledRow(t *testing.T) {
 }
 
 // TestDecisionBatchDoc_StatesWhereRetriesMiss: docs/AUDIT-ACTIONS.md says that a proxy whose clock is outside the
-// queue-time window loses the batch's dedupe (each retry adds the rows again), and that a row spooled on a 503'd
-// attempt and drained before the retry reaches no sink and no counter.
+// queue-time window still keeps the batch's dedupe (a retried record is found again by run and id), and that a row
+// spooled on a 503'd attempt and drained before the retry reaches no sink and no counter.
 func TestDecisionBatchDoc_StatesWhereRetriesMiss(t *testing.T) {
 	raw, err := os.ReadFile("../../docs/AUDIT-ACTIONS.md")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, sentence := range []string{
-		"A proxy whose clock is outside that window gets the control plane's time on every row, so each retry of its batch adds the rows again.",
+		"A proxy whose clock is outside that window gets the control plane's time on every row. That alone does not add rows on a retry: a retried record is found again by run and id among the rows first appended within the last 24 hours, whatever time it carries.",
 		"stored by the spool's drain before the retry, reaches no sink and no counter",
 	} {
 		if !strings.Contains(string(raw), sentence) {
