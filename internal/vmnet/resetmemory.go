@@ -18,7 +18,8 @@ import (
 // it would otherwise arrive as a new flow: a second ask to the proxy, and an opaque slot held for it, which
 // at the bound refuses a real flow as over the tunnel limit (#3932). A retransmit repeats its SYN's sequence
 // number; a guest that connects again on the same source port (a new attempt, with a new sequence number)
-// or on a new one is a new flow, which this never matches.
+// or on a new one is a new flow, which this usually does not match: a guest that binds a fixed source port and
+// reconnects within the window can pick the same sequence number again.
 const resetWindow = 10 * time.Second
 
 // maxResets bounds the memory. Full, it records nothing new until an entry is older than resetWindow: a

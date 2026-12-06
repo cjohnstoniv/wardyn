@@ -113,7 +113,10 @@
 # pipes, table separator rows, blockquote markers and list markers. wc -w is
 # not the measure: converting prose to tables adds markup words, so wc -w can
 # rise while the text a reader must read falls. A lane sets N to its
-# before-count minus one, so a rewrite whose prose grew fails.
+# before-count minus one, so a rewrite whose prose grew fails. A budget more
+# than 25 words (MAX_BUDGET_SLACK in the report code) above the measured prose
+# words also fails: slack lets the page grow back to N unseen, so tighten N to
+# the measured count.
 #
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -731,7 +734,9 @@ if WAIVERS or WAIVER_PARSE_ERRORS:
                 print(f"  ok   {w['where']} ({w['kind']} waiver, {path})")
 
 print()
-print(f"=== doc-form prose-word budgets ({len(budget_specs)} docs; a doc whose prose or share grew fails) ===")
+# A budget may sit this many prose words above the measured count; more is slack the page can grow back into unseen.
+MAX_BUDGET_SLACK = 25
+print(f"=== doc-form prose-word budgets ({len(budget_specs)} docs; a doc whose prose or share grew fails, and so does a budget with more than {MAX_BUDGET_SLACK} words of slack) ===")
 if not budget_specs:
     print("  no budgets set")
 for spec in budget_specs:
@@ -750,6 +755,9 @@ for spec in budget_specs:
     ok = True
     if r['prose_words'] > limit:
         print(f"  FAIL {path}: {r['prose_words']} prose words (budget {limit}, over by {r['prose_words'] - limit})")
+        ok = False
+    elif limit - r['prose_words'] > MAX_BUDGET_SLACK:
+        print(f"  FAIL {path}: {r['prose_words']} prose words, budget {limit} has {limit - r['prose_words']} words of slack (max {MAX_BUDGET_SLACK}): tighten it to {r['prose_words']}")
         ok = False
     if max_doc_share is not None and r['share'] > max_doc_share:
         print(f"  FAIL {path}: strict paragraph share {r['share']:.1f}% (budget share {max_doc_share}%)")

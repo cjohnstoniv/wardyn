@@ -34,6 +34,7 @@ func TestRelayFlushesEachChunk(t *testing.T) {
 				p = &Proxy{scrubResponses: true, maskKey: key}
 			}
 			body, upstream := io.Pipe()
+			t.Cleanup(func() { _ = upstream.Close() })
 			w := &flushTap{ResponseRecorder: httptest.NewRecorder(), flushed: make(chan string, 8)}
 			done := make(chan struct{})
 			go func() {

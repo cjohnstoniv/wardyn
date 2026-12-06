@@ -212,6 +212,18 @@ if run_gate --budget docs/scratch/budget.md=10; then
 fi
 echo "ok  a doc that grew past its budget fails"
 
+# 7b. A budget far above the measured count is slack the page can grow back into: the gate refuses it and names the
+#     count to tighten it to; 25 words above passes, 26 fails.
+run_gate --budget docs/scratch/budget.md=36 ||
+  fail "a budget 25 words above the measured count must PASS: $(gate_says --budget docs/scratch/budget.md=36)"
+out="$(gate_says --budget docs/scratch/budget.md=37)"
+grep -qF "budget 37 has 26 words of slack (max 25): tighten it to 11" <<<"$out" ||
+  fail "a budget 26 words above the measured count must FAIL and say so: $out"
+if run_gate --budget docs/scratch/budget.md=37; then
+  fail "a budget with slack must exit non-zero"
+fi
+echo "ok  a budget with more than 25 words of slack fails"
+
 # 8. A budget file works the same; a repeated flag checks every entry; a
 #    missing doc or a malformed spec is refused.
 echo "docs/scratch/budget.md=10  # grew by one" > "$TMP/scripts/doc-form.d/t.budget"

@@ -222,11 +222,20 @@ newest="$(basename "$(ls "${MIGDIR}"/[0-9][0-9][0-9][0-9]_*.sql | tail -1)" | cu
 # higher it skips migrations that exist (or will be taken by the next lane), so the check would prove nothing.
 [ "$((10#${UNRELEASED_FROM}))" -le "$((10#${newest} + 1))" ] \
   || fail "UNRELEASED_FROM ${UNRELEASED_FROM} is above the next migration number $((10#${newest} + 1)) (newest is ${newest}): the split-role check reads no migration it should (C8h). Set it to the first migration after the last release"
+# One integer anchor misses a forward-port into an older open band: release/0.10 keeps taking 03xx files after
+# main's anchor has moved past them (#4531). Each such band has its own anchor in scripts/lib/split-role-anchors.tsv,
+# committed data, so a checkout without tags reads the same files.
+# shellcheck source=scripts/lib/split-role-band-files.sh
+. "${ROOT}/scripts/lib/split-role-band-files.sh"
+extra_list="$(split_role_band_files "${MIGDIR}" "${ROOT}/internal/db/migration_bands.tsv" "${ROOT}/scripts/lib/split-role-anchors.tsv" "${UNRELEASED_FROM}")" \
+  || fail "an open migration band below ${UNRELEASED_FROM} has no anchor in scripts/lib/split-role-anchors.tsv (C8h)"
+extra_files=" $(tr '\n' ' ' <<<"${extra_list}") "
+extra_n=$(grep -c . <<<"${extra_list}" || true)
 checked=0
 new_tables=""
 for f in "${MIGDIR}"/[0-9][0-9][0-9][0-9]_*.sql; do
   num="$(basename "${f}" | cut -c1-4)"
-  [ "$((10#${num}))" -ge "$((10#${UNRELEASED_FROM}))" ] || continue
+  [ "$((10#${num}))" -ge "$((10#${UNRELEASED_FROM}))" ] || [[ "${extra_files}" == *" ${f} "* ]] || continue
   while read -r tbl; do
     [ -n "${tbl}" ] || continue
     checked=$((checked + 1))
@@ -239,7 +248,8 @@ done
 # with only column changes since, no table needs a bullet.
 [ "${checked}" -eq 0 ] || [ -n "${split_note}" ] \
   || fail "CHANGELOG.md carries no \"Split-role installs\" bullet — re-anchor this guard (C8h)"
-pass "C8h the split-role upgrade notes since the last final release grant all ${checked} tables created since migration ${UNRELEASED_FROM}"
+"${ROOT}/scripts/test-split-role-band-files.sh" >/dev/null || fail "scripts/test-split-role-band-files.sh failed: the older-band reading no longer finds a first forward-port (C8h)"
+pass "C8h the split-role upgrade notes since the last final release grant all ${checked} tables created since migration ${UNRELEASED_FROM}, and by ${extra_n} later file(s) of older open bands"
 
 # ── C8h (verbs): the note grants every VERB the code uses on a table it names ─
 #

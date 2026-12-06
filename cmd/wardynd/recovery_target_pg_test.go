@@ -264,6 +264,63 @@ func TestRehearseTarget_T7RefusesAVersionSkew(t *testing.T) {
 	requireExit(t, err, exitMigrateRefused, "T7")
 }
 
+func TestRehearseTarget_T7RefusesAGapBelowTheNewestMigration(t *testing.T) {
+	live, target := migratedDatabase(t), migratedDatabase(t)
+	ctx := context.Background()
+	admin, err := db.Connect(ctx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `DELETE FROM schema_migrations WHERE filename = (SELECT min(filename COLLATE "C") FROM schema_migrations)`); err != nil {
+		t.Fatal(err)
+	}
+	admin.Close()
+	_, err = runChain(t, chainFor(t, live, target))
+	requireExit(t, err, exitMigrateRefused, "T7")
+}
+
+// A recorded name below the newest that this binary does not ship is what startup refuses; a retired name is not.
+func TestRehearseTarget_T7ReadsTheStartupCheckForExtraNamesAndAliases(t *testing.T) {
+	const current, retired = "0069_secret_envelope_v1.sql", "0065_secret_envelope_v1.sql"
+	for _, c := range []struct {
+		name  string
+		sql   []string
+		wants string // empty: T7 passes; otherwise the refusal must contain it
+	}{
+		{"current name only", nil, ""},
+		{"both the retired and the current name", []string{`INSERT INTO schema_migrations (filename) VALUES ('` + retired + `') ON CONFLICT DO NOTHING`}, ""},
+		{"the retired name only", []string{`DELETE FROM schema_migrations WHERE filename = '` + current + `'`,
+			`INSERT INTO schema_migrations (filename) VALUES ('` + retired + `') ON CONFLICT DO NOTHING`}, current},
+		{"an unknown name below the newest", []string{`INSERT INTO schema_migrations (filename) VALUES ('0000_extra_lower.sql')`}, "0000_extra_lower.sql"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			live, target := migratedDatabase(t), migratedDatabase(t)
+			ctx := context.Background()
+			admin, err := db.Connect(ctx, target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, stmt := range c.sql {
+				if _, err := admin.Exec(ctx, stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			admin.Close()
+			_, err = runChain(t, chainFor(t, live, target))
+			if c.wants == "" {
+				if err != nil {
+					t.Fatalf("T7 must pass: %v", err)
+				}
+				return
+			}
+			requireExit(t, err, exitMigrateRefused, "T7")
+			if !strings.Contains(err.Error(), c.wants) {
+				t.Errorf("the refusal must name %q: %v", c.wants, err)
+			}
+		})
+	}
+}
+
 func TestRehearseTarget_TheBackendIsReadOnly(t *testing.T) {
 	live, target := migratedDatabase(t), migratedDatabase(t)
 	s, err := runChain(t, chainFor(t, live, target))
