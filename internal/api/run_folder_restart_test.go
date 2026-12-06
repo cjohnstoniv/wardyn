@@ -225,7 +225,13 @@ func TestRestartFencedForPass_Guards(t *testing.T) {
 		"the start applies": {func(*types.AgentRun, *fencedStartSandbox) {}, true, "", []string{"start", "pid1", "stop"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s, _, _, run, fs, _ := leaseEnded(t, "lease.txt")
+			s, cs, _, run, fs, _ := leaseEnded(t, "lease.txt")
+			// The fixture's returned run is a copy from before it recorded the agent's exec; the stored run is the
+			// one the quiesce reads, so each row changes that one.
+			run, err := cs.GetRun(context.Background(), run.ID)
+			if err != nil || run.AgentExecID == "" {
+				t.Fatalf("the configured run = %+v, %v; want one with the agent's exec id", run, err)
+			}
 			tc.setup(&run, fs)
 			restarted, err := s.restartFencedForPass(context.Background(), run, "sbx")
 			if restarted != tc.wantRestarted {
