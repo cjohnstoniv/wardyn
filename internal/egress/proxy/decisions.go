@@ -296,10 +296,11 @@ func (s *decisionSink) summaryAcked(upto uint64) {
 // time it was first built with, so a retry of one the control plane already stored
 // is held there, never counted again.
 func (s *decisionSink) reportDropped(reported *uint64) {
-	// One summary per pass, and another while drops remain beyond it: drops counted after a pending summary was
-	// built (a failed post earlier, a decision emitted once the sink closed) are in a summary of their own, so
-	// the pass that lands the pending one does not leave them unreported.
-	for {
+	// At most two summaries a pass: the pending one, and one catch-up for the drops counted after it. Under a
+	// sustained overload the counter grows while a summary is in flight, so a loop that ran until it caught up
+	// would never return to the decision the worker holds; the drops past the catch-up are in the next pass's,
+	// which the next decision, the idle tick and close each run.
+	for range 2 {
 		p := s.pendingSummary(*reported)
 		if p == nil {
 			return

@@ -197,3 +197,46 @@ func TestMaskDecisionBytes_FollowsTheRegistry(t *testing.T) {
 		t.Fatalf("an evicted key's secret is still masked: %s", got)
 	}
 }
+
+// TestDecisionSink_SummariesDoNotStarveTheQueue: while a summary is in flight more decisions are dropped, as under
+// a sustained overload. A pass reports the pending summary and one catch-up and then returns to the decision the
+// worker holds, so that decision is posted, and close still leaves the pass bounded.
+func TestDecisionSink_SummariesDoNotStarveTheQueue(t *testing.T) {
+	var s *decisionSink
+	c := newStubCP(t, func(_ int, p cpPost) (int, bool) {
+		if _, _, ok := summaryOf(p); ok {
+			s.dropped.Add(1) // each summary completes with more drops behind it
+		}
+		return http.StatusAccepted, false // single posts only
+	})
+	var start func()
+	s, start = pausedSink(c, 4, "tok")
+	s.dropped.Store(3)
+	s.emit(hostLog(1))
+	start()
+	waitFor := func() (before int) {
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			summaries := 0
+			for _, p := range c.got() {
+				if _, _, ok := summaryOf(p); ok {
+					summaries++
+					continue
+				}
+				if p.single.Request.Host == "h1.test" {
+					return summaries
+				}
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t.Fatal("the queued decision was never posted: summaries starve the worker")
+		return 0
+	}
+	if before := waitFor(); before > 2 {
+		t.Fatalf("%d summaries went before the queued decision, want at most 2 (the pending one and one catch-up)", before)
+	}
+	closeSink(t, s)
+	if s.reported < 3 {
+		t.Fatalf("reported %d, want at least the first 3 drops", s.reported)
+	}
+}
