@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- **Image admission reads every page of a referrers listing.** A signature on a later page no longer leaves a signed image refused. Pages are followed only through a same-origin `Link` header, at most 8 pages and 8 MiB in all; a link to another origin is not followed. (#4604)
+
 ## [0.11.0-rc.13] — 2026-12-04
 
 ### Added

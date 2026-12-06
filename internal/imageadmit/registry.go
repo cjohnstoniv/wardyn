@@ -33,6 +33,9 @@ const (
 	MaxManifestBytes = 4 << 20 // a manifest or index
 	MaxBlobBytes     = 1 << 20 // one signature or bundle blob
 	MaxReferrers     = 64      // referrer descriptors returned
+	MaxReferrerPages = 8       // pages of one referrers listing that are read
+	// MaxReferrerBytes bounds all pages of one referrers listing together.
+	MaxReferrerBytes = 8 << 20
 	MaxRedirects     = 3
 	maxTokenBytes    = 64 << 10
 	defaultTimeout   = 20 * time.Second
@@ -363,7 +366,9 @@ func parseManifest(body []byte, hdr http.Header, wantDigest string) (*Manifest, 
 
 // Referrers lists the manifests that name subject, through the referrers API and, when the registry answers
 // 404, the tag schema (sha256-<hex>). A non-empty artifactType filters, client-side as well, because the
-// fallback and some registries ignore the query. At most MaxReferrers descriptors are returned.
+// fallback and some registries ignore the query. A referrers listing is followed through its same-origin Link
+// (rel="next") pages, at most MaxReferrerPages and MaxReferrerBytes in all; at most MaxReferrers descriptors are
+// returned.
 func (c *RegistryClient) Referrers(ctx context.Context, ref Ref, subject, artifactType string) ([]Descriptor, error) {
 	if !sha256Re.MatchString(subject) {
 		return nil, fmt.Errorf("subject %q is not a sha256 digest", subject)
@@ -372,28 +377,74 @@ func (c *RegistryClient) Referrers(ctx context.Context, ref Ref, subject, artifa
 	if artifactType != "" {
 		q = url.Values{"artifactType": {artifactType}}
 	}
-	body, hdr, err := c.fetch(ctx, ref, "referrers/"+subject, q, ociIndex, MaxManifestBytes)
+	u := c.registryURL(ref, "referrers/"+subject, q)
+	body, hdr, err := c.fetchURL(ctx, ref, u, ociIndex, MaxManifestBytes)
 	if errors.Is(err, ErrNotFound) {
 		body, hdr, err = c.fetch(ctx, ref, "manifests/"+tagOf(subject), nil, ociIndex, MaxManifestBytes)
 		if errors.Is(err, ErrNotFound) {
 			return nil, nil
 		}
+		u = nil // the tag schema has no pages
 	}
-	if err != nil {
-		return nil, err
+	var out []Descriptor
+	read := int64(0)
+	for page := 1; ; page++ {
+		if err != nil {
+			return nil, err
+		}
+		read += int64(len(body))
+		m, perr := parseManifest(body, hdr, "")
+		if perr != nil {
+			return nil, fmt.Errorf("%w: %w", ErrMalformed, perr)
+		}
+		for _, d := range m.Manifests {
+			if (artifactType == "" || d.ArtifactType == artifactType) && len(out) < MaxReferrers {
+				out = append(out, d)
+			}
+		}
+		next := nextPage(u, hdr)
+		if next == nil || len(out) >= MaxReferrers || page >= MaxReferrerPages || read >= MaxReferrerBytes {
+			return out, nil
+		}
+		body, hdr, err = c.fetchURL(ctx, ref, next, ociIndex, min(MaxManifestBytes, MaxReferrerBytes-read))
+		if errors.Is(err, ErrNotFound) { // a listing that ends in a missing page ends there
+			return out, nil
+		}
+		u = next
 	}
-	m, err := parseManifest(body, hdr, "")
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrMalformed, err)
+}
+
+// nextPage is the page the response's Link header (rel="next") names, resolved against the page it answered; nil
+// for none, for a header that does not parse and for another origin. A registry's pagination is followed only
+// within the origin the first request went to: the registry's credential is not another origin's, and a link must
+// not steer the check to a host the registry did not choose.
+func nextPage(base *url.URL, hdr http.Header) *url.URL {
+	if base == nil {
+		return nil
 	}
-	out := make([]Descriptor, 0, min(len(m.Manifests), MaxReferrers))
-	for _, d := range m.Manifests {
-		if (artifactType == "" || d.ArtifactType == artifactType) && len(out) < MaxReferrers {
-			out = append(out, d)
+	for _, h := range hdr.Values("Link") {
+		for _, m := range linkRe.FindAllStringSubmatch(h, -1) {
+			if !relNextRe.MatchString(m[2]) {
+				continue
+			}
+			t, err := url.Parse(strings.TrimSpace(m[1]))
+			if err != nil {
+				return nil
+			}
+			t = base.ResolveReference(t)
+			if originOf(t) != originOf(base) {
+				return nil
+			}
+			return t
 		}
 	}
-	return out, nil
+	return nil
 }
+
+var (
+	linkRe    = regexp.MustCompile(`<([^>]*)>((?:\s*;\s*[^;,]*)*)`)
+	relNextRe = regexp.MustCompile(`(?i);\s*rel\s*=\s*"?(?:[^",;]*\s)?next(?:\s[^",;]*)?"?\s*(?:;|$)`)
+)
 
 // LegacyTag fetches the cosign tag manifest sha256-<hex><suffix> for subject; suffix is ".sig" or ".att".
 // The layers carry the payloads and the signature, certificate and bundle annotations.
@@ -435,10 +486,19 @@ func sum256(b []byte) string { h := sha256.Sum256(b); return "sha256:" + hex.Enc
 
 // fetch GETs https://<registry>/v2/<repo>/<path>, answering a 401 challenge once.
 func (c *RegistryClient) fetch(ctx context.Context, ref Ref, path string, q url.Values, accept string, limit int64) ([]byte, http.Header, error) {
+	return c.fetchURL(ctx, ref, c.registryURL(ref, path, q), accept, limit)
+}
+
+func (c *RegistryClient) registryURL(ref Ref, path string, q url.Values) *url.URL {
 	u := &url.URL{Scheme: "https", Host: ref.Registry, Path: "/v2/" + ref.Repo + "/" + path}
 	if q != nil {
 		u.RawQuery = q.Encode()
 	}
+	return u
+}
+
+// fetchURL GETs u, answering a 401 challenge once.
+func (c *RegistryClient) fetchURL(ctx context.Context, ref Ref, u *url.URL, accept string, limit int64) ([]byte, http.Header, error) {
 	scope := "repository:" + ref.Repo + ":pull"
 	authz := c.cachedToken(ref.Registry, scope)
 	for attempt := 0; ; attempt++ {
