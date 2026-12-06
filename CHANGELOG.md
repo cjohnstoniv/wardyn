@@ -11,6 +11,20 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- **A token's kind in the token lists.** `GET /api/v1/tokens` and the token list answers now carry `kind` (`api`, `inbound` or `assistant`; absent from a server that does not send it). `wardyn session list` and `wardyn service-identity token list` print a `KIND` column, and Settings, API tokens marks an assistant token with an "Assistant only" chip.
+- **`wardyn run get` prints a recorded pause.** A running run with a recorded pause shows when and why it was recorded, in Wardyn's words, so a resume that failed before it cleared the pause no longer reads as an ordinary active run.
+
+### Fixed
+
+- **`wardyn run --wait` keeps reading for a failed run's completion row.** A run whose terminal state is announced before its `run.complete` audit row is written is read again every poll for up to 30 s, so the exit is the task's own code, not a fallback `1`. When the row never appears the command exits `1` and says the row did not appear. A reason line that only repeated the exit code is no longer printed.
+- **`wardyn policy set -f -` reads the command's input**, as every other `-f -` reader does.
+- **`wardyn run forward --reconnect` no longer cancels an attempt that had come up** when the process stalled long enough for the settle and give-up timers to both be due.
+- **A slow event or output handler no longer cuts a healthy stream** in `pkg/client`: the idle cut waits while the handler runs and then gives back what was left of its wait.
+- **The run header shows the exit code once**, and a kept run's elapsed time stops at the end of its lease.
+- **Help and docs wording.** `wardyn apply --timeout` says what ending the wait does and does not do, the scripted-access page words exit `124` as the CI page does, and the workloads exit-code row no longer lists auth under `3` to `5`.
+
 ## [0.11.0-rc.13] — 2026-12-04
 
 ### Added
