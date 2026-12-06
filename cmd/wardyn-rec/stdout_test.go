@@ -6,11 +6,13 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -509,14 +511,104 @@ func TestRun_ALogThatCannotBeWrittenKeepsTheAgentStatus(t *testing.T) {
 	}
 }
 
+// slowWriter takes every write, each after a pause.
+type slowWriter struct {
+	pause time.Duration
+	lockedBuffer
+}
+
+func (w *slowWriter) Write(p []byte) (int, error) {
+	time.Sleep(w.pause)
+	return w.lockedBuffer.Write(p)
+}
+
+// A stdout that is slow but takes everything is waited for: far more output than the mirror's queue holds reaches it
+// whole, and nothing is reported lost. (On a Docker exec the mirror is the stored run output tail.)
+func TestRecordToLog_ASlowMirrorReceivesEveryByte(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "r.log")
+	w := &slowWriter{pause: 5 * time.Millisecond}
+	done := make(chan struct{})
+	var res logRun
+	var err error
+	go func() {
+		defer close(done)
+		res, err = recordToLog(log, []string{"sh", "-c", "head -c 2000000 /dev/zero | tr '\\0' x; printf done"}, w, nil)
+	}()
+	select {
+	case <-done:
+	case <-time.After(60 * time.Second):
+		t.Fatal("recordToLog did not return")
+	}
+	if err != nil || res.code != 0 || res.cut || res.mirrorLost {
+		t.Fatalf("recordToLog = %+v, %v; want a clean exit, nothing cut and nothing lost", res, err)
+	}
+	b, rerr := os.ReadFile(log)
+	if rerr != nil || len(b) != 2000004 {
+		t.Fatalf("log holds %d bytes (err %v), want 2000004", len(b), rerr)
+	}
+	if got := w.String(); got != string(b) {
+		t.Fatalf("the slow mirror received %d bytes, the log holds %d", len(got), len(b))
+	}
+}
+
+// A copy that has finished is never called cut, even when the bound has passed before finish asks: stderr's finish
+// runs on the deadline stdout's used up.
+func TestLogPipe_AFinishedCopyIsNotCutByAnExpiredBound(t *testing.T) {
+	var log lockedBuffer
+	p, err := startLogPipe(&log, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.w.WriteString("all of it"); err != nil {
+		t.Fatal(err)
+	}
+	_ = p.w.Close()
+	select {
+	case <-p.copied:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the copy did not end")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for i := 0; i < 50; i++ { // the select would otherwise pick the expired bound about half the time
+		if cut, lost := p.finish(ctx); cut || lost {
+			t.Fatalf("finish = cut %v, lost %v on a drained pipe, want neither", cut, lost)
+		}
+	}
+	if got := log.String(); got != "all of it" {
+		t.Fatalf("log = %q", got)
+	}
+}
+
+// The agent starts with SIGPIPE at its default: the recorder catches it (Notify), which exec resets, rather than
+// ignoring it, which the agent would inherit.
+func TestRecordToLog_TheAgentDoesNotInheritAnIgnoredSIGPIPE(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "r.log")
+	res, err := recordToLog(log, []string{"sh", "-c", "grep SigIgn /proc/self/status"}, nil, nil)
+	if err != nil || res.code != 0 {
+		t.Fatalf("recordToLog = %+v, %v", res, err)
+	}
+	b, rerr := os.ReadFile(log)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	mask, perr := strconv.ParseUint(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(b)), "SigIgn:")), 16, 64)
+	if perr != nil {
+		t.Fatalf("log = %q: %v", b, perr)
+	}
+	if mask&(1<<(uint(syscall.SIGPIPE)-1)) != 0 {
+		t.Fatalf("SigIgn = %#x: the agent inherited an ignored SIGPIPE", mask)
+	}
+}
+
 // A stdout that never takes what is written to it never holds back the log, the agent or the wait for the agent's pipe: with
 // far more output than the mirror's queue and the pipe's buffer together hold, the agent still runs to its end, the log
 // holds every byte, and the result says the recording is whole and only the terminal copy lost output. The outer
 // timeout is the test's own, independent of the recorder's bounds.
 func TestRecordToLog_AStalledMirrorNeverBackPressuresTheLog(t *testing.T) {
-	oldWait := agentPipeWait
-	agentPipeWait = 200 * time.Millisecond
-	t.Cleanup(func() { agentPipeWait = oldWait })
+	oldWait, oldStall := agentPipeWait, mirrorStallWait
+	agentPipeWait, mirrorStallWait = 200*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { agentPipeWait, mirrorStallWait = oldWait, oldStall })
 	log := filepath.Join(t.TempDir(), "r.log")
 	w := &blockedWriter{release: make(chan struct{})}
 	t.Cleanup(func() { close(w.release) })

@@ -47,6 +47,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -435,9 +436,10 @@ type logRun struct {
 // holds the pipe open longer than agentPipeWait after the agent exits is not waited
 // for: cut reports that the log may lack output, and it then lacks whatever that
 // process writes later. The log is the primary stream and is never held back: the
-// mirror has a goroutine and a queue of its own, and a chunk it has no room for
-// is dropped, so a stalled stdout or stderr costs the agent nothing and the log
-// nothing, and mirrorLost says so. A failure to write the log is a *logCopyError,
+// mirror has a goroutine and a queue of its own: a slow stdout or stderr is waited
+// for and loses nothing, and one that takes nothing for mirrorStallWait is given up,
+// so it holds the agent for that bound at most and the log not at all, and
+// mirrorLost says that output was dropped. A failure to write the log is a *logCopyError,
 // returned with the agent's exit code and cut set.
 func recordToLog(logPath string, agentArgv []string, stdout, stderr io.Writer) (logRun, error) {
 	catchSIGPIPE() // the mirror's writes to a closed stdout or stderr fail, never end the recorder
@@ -505,16 +507,25 @@ func recordToLog(logPath string, agentArgv []string, stdout, stderr io.Writer) (
 // mirrorQueue is how many chunks of the agent's output wait for a stdout or stderr that is slow to take them.
 const mirrorQueue = 16
 
+// mirrorStallWait is how long the copy waits for room in a full mirror queue before it gives that chunk up: a mirror
+// that takes nothing for this long is stalled, not slow. A variable so tests can shorten it.
+var mirrorStallWait = 5 * time.Second
+
 // logPipe is a pipe given to the agent for one of its streams. Its copy goroutine writes what the agent writes into
-// the log, and hands it to the mirror, the stdout or stderr that gets it too, which has a goroutine of its own. The
-// hand-over never waits: a full queue drops the chunk, so the agent's pipe is always drained as fast as the log takes
-// it, and a mirror that stalls holds back neither the agent, nor the log, nor the bound on waiting for the pipe.
+// the log first and unconditionally, then hands it to the mirror, the stdout or stderr that gets it too, which has a
+// goroutine of its own. A slow mirror is waited for, so it loses nothing; one that has taken nothing for mirrorStallWait,
+// or that is still holding output when the exit bound ends (abandon), is given up: the chunk is dropped and mirrorLost is
+// set, and while it stays stalled further chunks are dropped without waiting. A stalled mirror therefore holds the
+// agent's pipe for one bound at most, never the log.
 type logPipe struct {
 	r, w       *os.File
 	copied     chan struct{} // closed when the copy goroutine has ended
 	mirrored   chan struct{} // closed when the mirror has been given everything it was handed, or there is none
-	mirrorLost atomic.Bool   // the mirror was not handed, or did not take, some of what the log holds
-	logErr     error         // the first failure to write the log; read after copied is closed
+	abandon    chan struct{} // closed by finish when the exit bound has passed: no hand-over waits any longer
+	abandonOne sync.Once
+	stalled    atomic.Bool // the mirror took nothing for mirrorStallWait; cleared when it takes a chunk
+	mirrorLost atomic.Bool // the mirror was not handed, or did not take, some of what the log holds
+	logErr     error       // the first failure to write the log; read after copied is closed
 }
 
 func startLogPipe(log io.Writer, mirror io.Writer) (*logPipe, error) {
@@ -522,7 +533,7 @@ func startLogPipe(log io.Writer, mirror io.Writer) (*logPipe, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &logPipe{r: r, w: w, copied: make(chan struct{}), mirrored: make(chan struct{})}
+	p := &logPipe{r: r, w: w, copied: make(chan struct{}), mirrored: make(chan struct{}), abandon: make(chan struct{})}
 	var queue chan []byte
 	if mirror != nil {
 		queue = make(chan []byte, mirrorQueue)
@@ -535,6 +546,8 @@ func startLogPipe(log io.Writer, mirror io.Writer) (*logPipe, error) {
 					if _, err := mirror.Write(chunk); err != nil {
 						failed = true
 						p.mirrorLost.Store(true)
+					} else {
+						p.stalled.Store(false)
 					}
 				}
 			}
@@ -558,11 +571,7 @@ func startLogPipe(log io.Writer, mirror io.Writer) (*logPipe, error) {
 					return
 				}
 				if queue != nil {
-					select {
-					case queue <- append([]byte(nil), buf[:n]...):
-					default:
-						p.mirrorLost.Store(true)
-					}
+					p.hand(queue, append([]byte(nil), buf[:n]...))
 				}
 			}
 			if rerr != nil {
@@ -573,6 +582,28 @@ func startLogPipe(log io.Writer, mirror io.Writer) (*logPipe, error) {
 	return p, nil
 }
 
+// hand gives chunk to the mirror's queue: at once when there is room, else after waiting for room for at most
+// mirrorStallWait, and never past abandon. Otherwise the chunk is dropped and the mirror is lost.
+func (p *logPipe) hand(queue chan<- []byte, chunk []byte) {
+	select {
+	case queue <- chunk:
+		return
+	default:
+	}
+	if !p.stalled.Load() {
+		t := time.NewTimer(mirrorStallWait)
+		defer t.Stop()
+		select {
+		case queue <- chunk:
+			return
+		case <-t.C:
+			p.stalled.Store(true)
+		case <-p.abandon:
+		}
+	}
+	p.mirrorLost.Store(true)
+}
+
 func (p *logPipe) closeBoth() {
 	_ = p.w.Close()
 	_ = p.r.Close()
@@ -580,15 +611,21 @@ func (p *logPipe) closeBoth() {
 
 // finish waits for the copy to reach the pipe's end, or for ctx to end: the pipe is then closed from the reading side,
 // which ends the copy goroutine (it reads a pipe that is closed and writes a file), and cut is true: the recording may
-// lack output. It then waits for the mirror to take what it was handed, or for ctx: a mirror that has not by then is
-// lost, which leaves the recording whole. lost is also true for a mirror that dropped or failed any output.
+// lack output. A copy that has completed is never called cut, whichever of the two a select would have chosen. It then
+// waits for the mirror to take what it was handed, or for ctx: a mirror that has not by then is lost, which leaves the
+// recording whole. lost is also true for a mirror that dropped or failed any output.
 func (p *logPipe) finish(ctx context.Context) (cut, lost bool) {
 	select {
 	case <-p.copied:
 	case <-ctx.Done():
-		_ = p.r.Close()
-		<-p.copied
-		cut = true
+		select {
+		case <-p.copied: // both were ready: the copy wins
+		default:
+			p.abandonOne.Do(func() { close(p.abandon) })
+			_ = p.r.Close()
+			<-p.copied
+			cut = true
+		}
 	}
 	select {
 	case <-p.mirrored:
@@ -596,6 +633,7 @@ func (p *logPipe) finish(ctx context.Context) (cut, lost bool) {
 		select {
 		case <-p.mirrored:
 		case <-ctx.Done():
+			p.abandonOne.Do(func() { close(p.abandon) })
 			p.mirrorLost.Store(true)
 		}
 	}
