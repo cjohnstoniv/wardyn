@@ -449,8 +449,11 @@ func nextPage(first, final *url.URL, hdr http.Header) (*url.URL, bool) {
 		return nil, false
 	}
 	for _, h := range hdr.Values("Link") {
-		target, ok := linkNext(h)
-		if !ok {
+		target, found, malformed := linkNext(h)
+		if malformed {
+			return nil, true // a Link that cannot be read may hide the next page: the listing is not known to end
+		}
+		if !found {
 			continue
 		}
 		if originOf(final) != originOf(first) {
@@ -469,9 +472,10 @@ func nextPage(first, final *url.URL, hdr http.Header) (*url.URL, bool) {
 }
 
 // linkNext is the target of the first link-value of an RFC 8288 Link header whose rel names "next". The parameters'
-// quoted strings may hold commas, semicolons and escaped quotes, which do not end a link-value or a parameter. A
-// header that does not parse ends at the point it fails.
-func linkNext(h string) (string, bool) {
+// quoted strings may hold commas, semicolons and escaped quotes, which do not end a link-value or a parameter.
+// found is false for a header that names no next relation, and malformed is true, apart from that, for one that
+// does not parse: the two are not the same, since a header that cannot be read may hide a next page.
+func linkNext(h string) (target string, found, malformed bool) {
 	isSpace := func(c byte) bool { return c == ' ' || c == '\t' }
 	i := 0
 	skip := func() {
@@ -483,12 +487,15 @@ func linkNext(h string) (string, bool) {
 		for i < len(h) && (isSpace(h[i]) || h[i] == ',') {
 			i++
 		}
-		if i >= len(h) || h[i] != '<' {
-			return "", false
+		if i >= len(h) {
+			return "", false, false
+		}
+		if h[i] != '<' {
+			return "", false, true
 		}
 		end := strings.IndexByte(h[i:], '>')
 		if end < 0 {
-			return "", false
+			return "", false, true
 		}
 		target := h[i+1 : i+end]
 		i += end + 1
@@ -499,7 +506,7 @@ func linkNext(h string) (string, bool) {
 				break
 			}
 			if h[i] != ';' {
-				return "", false
+				return "", false, true
 			}
 			i++
 			skip()
@@ -523,7 +530,7 @@ func linkNext(h string) (string, bool) {
 						i++
 					}
 					if i >= len(h) {
-						return "", false
+						return "", false, true
 					}
 					i++
 				} else {
@@ -543,7 +550,7 @@ func linkNext(h string) (string, bool) {
 			}
 		}
 		if next {
-			return target, true
+			return target, true, false
 		}
 	}
 }

@@ -181,7 +181,11 @@ func TestNextPageParsesLinkHeaders(t *testing.T) {
 		{"quoted comma and semicolon before the next link", `</skip>; title="x, </y>; rel=next"; rel="prev", </n?z=4>; rel="next"`, "https://reg.example:443/n?z=4", true},
 		{"rel inside a quoted title is not a rel", `</skip>; title="see; rel=\"next\""`, "", false},
 		{"escaped quote", `</n?z=5>; title="a\"b, c"; rel="next"`, "https://reg.example:443/n?z=5", true},
-		{"unterminated quote", `</n?z=6>; title="a, rel="next"`, "", false},
+		{"unterminated quote is unreadable, not absent", `</n?z=6>; title="a, rel="next"`, "", true},
+		{"a recognized next with a broken parameter", `</n?z=7>; rel="next"; title="oops`, "", true},
+		{"junk after a link", `</n?z=8>; rel="next" junk`, "", true},
+		{"not a link at all", `garbage`, "", true},
+		{"unclosed target", `</n?z=9; rel="next"`, "", true},
 		{"default port matches", `<https://reg.example/n>; rel="next"`, "https://reg.example/n", true},
 		{"other host", `<https://evil.example/n>; rel="next"`, "", true},
 		{"other port", `<https://reg.example:8443/n>; rel="next"`, "", true},
@@ -283,5 +287,20 @@ func TestReferrersMalformedLaterPageKeepsEarlierDescriptors(t *testing.T) {
 	got, err := c.Referrers(context.Background(), mustRef(t, host(srv)+"/team/app"), subject, bundleType)
 	if !errors.Is(err, ErrIncomplete) || !errors.Is(err, ErrMalformed) || len(got) != 2 {
 		t.Fatalf("got %d, %v; want the first page's 2 with ErrIncomplete and ErrMalformed", len(got), err)
+	}
+}
+
+// A Link header that cannot be read may hide a next page: the listing is incomplete, with what was read kept.
+func TestReferrersUnreadableLinkIsIncomplete(t *testing.T) {
+	subject := sum(imageBody)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Link", `</v2/team/app/referrers/`+subject+`?n=1>; rel="next"; title="oops`)
+		serveManifest(w, pageIndex(0, 2, bundleType), ociIndexType, "")
+	}))
+	defer srv.Close()
+	c := newTestClient(t, nil, testGuard(), nil, srv)
+	got, err := c.Referrers(context.Background(), mustRef(t, host(srv)+"/team/app"), subject, bundleType)
+	if !errors.Is(err, ErrIncomplete) || len(got) != 2 {
+		t.Fatalf("got %d, %v; want the page's 2 and ErrIncomplete", len(got), err)
 	}
 }
