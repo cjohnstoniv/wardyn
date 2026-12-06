@@ -984,7 +984,7 @@ func (c sizeCause) sentence(group []sizeLow) string {
 		return gets + ": the Default governance unit, which holds everyone in no governance profile, caps it at this server's default size. " +
 			"Assign the person a governance profile that allows at least the CPUs and memory the refusal names."
 	}
-	return fmt.Sprintf("%s, the default size %s. Ask for at least the minimum in the run's `resources`, or set it on Review.", gets, c.name)
+	return fmt.Sprintf("%s, the default size %s. Set %s in the run's policy to at least the minimum, or set it on Review.", gets, c.name, strings.Join(resources, " and "))
 }
 
 // daysText is "1 day" for one and "<n> days" for every other count.
