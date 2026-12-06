@@ -438,10 +438,28 @@ func TestSetupWarnsWhenAnIntermediateRunMayTurnTheCheckOff(t *testing.T) {
 		}
 		chk := artifactRepoCheck(sc)
 		if chk.Status != "warn" || !strings.Contains(chk.Detail, "may be off depending on run egress") ||
-			!strings.Contains(chk.Detail, "set by the go redirect from "+tc.wantFrom) || strings.Contains(chk.Detail, "set by the go redirect from https://sum.golang.org") ||
+			!strings.Contains(chk.Detail, "may be off depending on run egress; check go_checksum_db_off on the redirect from "+tc.wantFrom+".") ||
+			strings.Contains(chk.Detail, "https://sum.golang.org") || strings.Contains(chk.Detail, tc.wantProxy) ||
 			chk.Fix != "Ensure the mirror proxies /sumdb/sum.golang.org, then clear go_checksum_db_off on the go redirect from "+tc.wantFrom+"." {
 			t.Errorf("%s: setup = %+v, want the conservative warning naming %s", name, chk, tc.wantFrom)
 		}
+	}
+}
+
+// An unrelated unusable redirect does not hide the checksum-database finding: both are stated, each with its fix.
+func TestSetupStatesTheChecksumDBBesideAnInertRedirect(t *testing.T) {
+	inertPip := types.EgressRedirect{From: "https://pypi.org/simple/", To: "https://user:pw@art.corp/api/pypi/simple", Ecosystem: "pip"}
+	goIndex := types.EgressRedirect{From: "https://proxy.golang.org", To: "https://go-mirror.corp/repo", Ecosystem: "go", GoChecksumDBOff: true}
+	chk := artifactRepoCheck(types.SiteConfig{EgressRedirects: []types.EgressRedirect{inertPip, goIndex}})
+	if chk.Status != "warn" || !strings.Contains(chk.Detail, "1 stored redirect(s) have userinfo") ||
+		!strings.Contains(chk.Detail, "Go checksum-database verification is OFF") || !strings.Contains(chk.Detail, goIndex.To) ||
+		!strings.Contains(chk.Fix, "Save each such redirect again") || !strings.Contains(chk.Fix, "clear go_checksum_db_off on the go redirect from https://proxy.golang.org") {
+		t.Errorf("setup = %+v, want both the unusable redirect and the checksum database stated, with both fixes", chk)
+	}
+	// Alone, the unusable redirect is unchanged: no checksum text.
+	chk = artifactRepoCheck(types.SiteConfig{EgressRedirects: []types.EgressRedirect{inertPip}})
+	if chk.Status != "warn" || strings.Contains(chk.Detail, "checksum") || strings.Contains(chk.Fix, "go_checksum_db_off") {
+		t.Errorf("setup = %+v, want only the unusable-redirect warning", chk)
 	}
 }
 

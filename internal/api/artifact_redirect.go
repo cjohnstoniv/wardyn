@@ -375,7 +375,8 @@ type goSumDBOffSetting struct {
 	From, Mirror string
 	Scopes       []string // the kinds of run it holds for, as phrases
 	// Unresolved: no kind of run read states it, but the flag is on a used go row and which rows a run uses depends
-	// on its egress (a second port of a token host), so some run may have the check off. Scopes is empty.
+	// on its egress (a second port of a token host), so some run may have the check off. Scopes and Mirror are
+	// empty: which mirror a run uses is as unresolved as whether it is affected, and the flag's own row may not be it.
 	Unresolved bool
 }
 
@@ -413,7 +414,7 @@ func effectiveGoSumDBOffSettings(sc types.SiteConfig) []goSumDBOffSetting {
 			}
 			if r.Ecosystem == "go" && r.GoChecksumDBOff && decisions[i].verdict == redirectUsed &&
 				!slices.ContainsFunc(flagged, func(f goSumDBOffSetting) bool { return f.From == r.From }) {
-				flagged = append(flagged, goSumDBOffSetting{From: r.From, Mirror: r.To, Unresolved: true})
+				flagged = append(flagged, goSumDBOffSetting{From: r.From, Unresolved: true})
 			}
 		}
 		mirror, ok := mirrorRowsFor(sc, decisions)["go"]
