@@ -15,6 +15,16 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 )
 
+// awaitSignal waits for ch to close, 5 s at most, so a handler that never gets there fails the test by name.
+func awaitSignal(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting: %s", what)
+	}
+}
+
 // attachedStream is the one stream copying into sink, once one is.
 func attachedStream(t *testing.T, sink *outputSink) *runnerwire.Stream {
 	t.Helper()
@@ -73,7 +83,7 @@ func TestOutputCleanEndFinishesTheSinkAfterTheLinkEnds(t *testing.T) {
 	if err := st.CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
-	<-w.entered // the receiver is writing "hello", and has recorded and ACKed nothing
+	awaitSignal(t, w.entered, "the receiver writing hello") // it has recorded and ACKed nothing
 	lst := attachedStream(t, sink)
 	waitUntil(t, "the runner's CLOSE arrives", func() bool {
 		select {
@@ -130,7 +140,7 @@ func TestOutputSinkWriteDoesNotHoldTheSinkLock(t *testing.T) {
 		n, err := sink.accept(0, []byte("abc"))
 		written <- result{n, err}
 	}()
-	<-w.entered
+	awaitSignal(t, w.entered, "the writer being entered")
 
 	others := make(chan struct{})
 	go func() {
@@ -152,8 +162,13 @@ func TestOutputSinkWriteDoesNotHoldTheSinkLock(t *testing.T) {
 	}
 
 	released.Do(func() { close(w.release) })
-	if r := <-written; r.n != 3 || r.err != nil {
-		t.Fatalf("accept = %d, %v, want 3 and no error", r.n, r.err)
+	select {
+	case r := <-written:
+		if r.n != 3 || r.err != nil {
+			t.Fatalf("accept = %d, %v, want 3 and no error", r.n, r.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("accept did not return after its write was released")
 	}
 	select {
 	case err := <-w.end:
@@ -249,7 +264,7 @@ func TestOutputCleanEndDuringTheStoreCallFinishesTheSink(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeAll(t, st, "hello")
-	<-calling // the store call for "hello" is waiting, on the stream's context, which is live
+	awaitSignal(t, calling, "the store call for hello") // waiting, on the stream's context, which is live
 	if err := st.CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
@@ -312,13 +327,13 @@ func TestOutputYieldAfterACleanEndIsNotACleanFinish(t *testing.T) {
 	if err := st.CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
-	<-w.entered
+	awaitSignal(t, w.entered, "the receiver writing")
 	lst := attachedStream(t, sink)
 	waitUntil(t, "the runner's CLOSE arrives", func() bool { return endedCleanly(lst) })
 	released.Do(func() { close(w.release) })
-	<-accounting // the receiver has read the stream's EOF and is accounting for it, the end already clean
+	awaitSignal(t, accounting, "the receiver's accounting at EOF") // it has read the stream's EOF and is accounting for it, the end already clean
 	go s.yieldSink(run, sink)
-	<-yielding // the sink is taken and its streams reset; its own finish waits behind this callback
+	awaitSignal(t, yielding, "the yield callback") // the sink is taken and its streams reset; its own finish waits behind this callback
 	relAccounting()
 	waitUntil(t, "the receiver returns", func() bool { _, n := sink.state(); return n == 0 })
 	relYield()
