@@ -1,2 +1,3 @@
 asciinema-player 3.16.0 — Apache-2.0 — vendored from ui/node_modules for the file:// demo lane
 (the product already depends on this package; see ui/package.json)
+The code the player bundles from Solid Primitives and solid-transition-group is under MIT; its copyright and permission notices are in LICENSE-bundled, beside this file.
