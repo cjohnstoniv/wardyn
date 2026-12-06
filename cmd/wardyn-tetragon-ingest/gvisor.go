@@ -64,6 +64,8 @@ const (
 	// gvisorSweepAttempts bounds the startup sweep's retries (a failed list, or a container Docker has not announced
 	// yet); at the backoff's cap that is about eight minutes.
 	gvisorSweepAttempts = 20
+	// gvisorLostAttempts bounds how often a lost row the sink's full buffer refused is written again, a grace apart.
+	gvisorLostAttempts = 5
 	// gvisorInspectAttempts bounds the state lookup after a sink closed when Docker fails to answer.
 	gvisorInspectAttempts = 3
 	// gvisorTracedRuntime is the operator's traced runtime, by its exact registered name.
@@ -75,8 +77,8 @@ var dockerContainerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 type gvisorReceiver struct {
 	corr     groundtruth.Correlator
-	emit     func(types.AuditEvent)
-	unmapped *atomic.Uint64 // the heartbeat's dropped_unmapped
+	emit     func(types.AuditEvent) bool // reports whether the row was queued; the sink's buffer may be full
+	unmapped *atomic.Uint64              // the heartbeat's dropped_unmapped
 	running  func(ctx context.Context, containerID string) bool
 	dropped  func(ctx context.Context, containerID string) (uint64, bool) // nil when -gvisor-runsc-root is unset
 	tick     time.Duration
@@ -137,11 +139,25 @@ func (r *gvisorReceiver) unregister(l *gvisorLive) {
 	}
 }
 
-// lost writes lost for l unless it was already decided.
-func (r *gvisorReceiver) lost(l *gvisorLive) {
-	if l.ended.CompareAndSwap(false, true) {
-		r.emit(groundtruth.GvisorCoverageEvent(l.run, l.container, groundtruth.GvisorCoverageLost, l.dropped.Load()))
+// lost writes lost for l unless it was already decided. It reports whether l is decided: false means the row was not
+// queued, and l stays undecided so a later call writes it.
+func (r *gvisorReceiver) lost(l *gvisorLive) bool {
+	if !l.ended.CompareAndSwap(false, true) {
+		return true
 	}
+	if r.emit(groundtruth.GvisorCoverageEvent(l.run, l.container, groundtruth.GvisorCoverageLost, l.dropped.Load())) {
+		return true
+	}
+	l.ended.Store(false)
+	return false
+}
+
+// current reports whether l is still the connection the receiver holds for its container: a later connection naming
+// the same container (a restart inside the grace) has taken it over otherwise.
+func (r *gvisorReceiver) current(l *gvisorLive) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.live[l.container] == l
 }
 
 // shutdown writes lost for every connection the receiver still holds (runsc's sink does not reconnect to the
@@ -372,7 +388,11 @@ func (c *gvisorConn) forward(p groundtruth.GvisorPoint) {
 		return
 	}
 	// Not counted in the heartbeat's observed_total: that is the host sensor's own, which /healthz reads.
-	c.r.emit(p.Event())
+	if !c.r.emit(p.Event()) && c.live != nil {
+		// The sink's buffer was full: the point is gone, so the run's coverage says it lost one (the sink counts the
+		// drop in its own total, which the heartbeat reports, not in this connection's).
+		c.live.unattributed.Add(1)
+	}
 }
 
 // lose counts one point the receiver will not write (oversize, undecodable, naming another container, or held past
@@ -460,8 +480,10 @@ func (c *gvisorConn) reportDrop(final bool) {
 	if !final && !c.lastDrop.IsZero() && time.Since(c.lastDrop) < gvisorPartialEvery {
 		return
 	}
+	if !c.r.emit(groundtruth.GvisorCoverageEventUnattributed(c.run, c.container, groundtruth.GvisorCoveragePartial, c.dropped, unattr, groundtruth.GvisorBindingClaimed)) {
+		return // not queued: nothing is marked reported, so the next call writes it
+	}
 	c.reported, c.repUnattr, c.lastDrop = c.dropped, unattr, time.Now()
-	c.r.emit(groundtruth.GvisorCoverageEventUnattributed(c.run, c.container, groundtruth.GvisorCoveragePartial, c.dropped, unattr, groundtruth.GvisorBindingClaimed))
 }
 
 // closed runs when the sink closed the connection: the last dropped count, then lost when the container is still
@@ -480,12 +502,33 @@ func (c *gvisorConn) closed(ctx context.Context) {
 	if sleepCtx(ctx, c.r.grace) {
 		return // stopping: shutdown writes lost
 	}
-	if c.r.running(ctx, c.container) {
-		c.r.lost(c.live)
-	} else {
-		c.live.ended.Store(true) // the container exited with its sink: no loss
+	if !c.r.current(c.live) || !c.r.running(ctx, c.container) {
+		// Superseded: a new stream naming the container (a restart inside the grace) now reports it, and a lost row
+		// after its live would read worse than the truth. Or the container exited with its sink: no loss.
+		c.live.ended.Store(true)
+		c.r.unregister(c.live)
+		return
 	}
-	c.r.unregister(c.live)
+	// A lost row the sink's full buffer refused is written again, a bounded number of times; past them the connection
+	// stays registered and the receiver's shutdown writes it.
+	for attempt := 1; ; attempt++ {
+		if c.r.lost(c.live) {
+			c.r.unregister(c.live)
+			return
+		}
+		if attempt >= gvisorLostAttempts {
+			slog.WarnContext(ctx, "wardyn-tetragon-ingest: gvisor lost row not queued; the sink's buffer is full",
+				slog.String("container_id", c.container))
+			return
+		}
+		if sleepCtx(ctx, c.r.grace) {
+			return // stopping: shutdown writes lost
+		}
+		if !c.r.current(c.live) {
+			c.live.ended.Store(true)
+			return
+		}
+	}
 }
 
 // dockerRunning asks Docker whether the container is still running after its sink closed. A container Docker no

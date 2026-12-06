@@ -274,9 +274,10 @@ func (s *eventSink) refreshToken() string {
 	return tok
 }
 
-// emit queues an event without blocking. On a full buffer the event is dropped
-// and the drop counter is incremented (mirrors decisionSink.emit).
-func (s *eventSink) emit(ev types.AuditEvent) {
+// emit queues an event without blocking and reports whether it was queued. On a full buffer the event is dropped
+// and the drop counter is incremented (mirrors decisionSink.emit); a closed sink queues nothing. A caller whose
+// row must not be lost (a coverage row) keeps its state unchanged on false and writes the row again later.
+func (s *eventSink) emit(ev types.AuditEvent) bool {
 	// Hold the lock ACROSS the send. close() takes the same lock to set closed +
 	// close(s.ch), so emit either fully precedes close (sends to an open channel)
 	// or observes closed and returns — it can never send on a closed channel (which
@@ -285,12 +286,14 @@ func (s *eventSink) emit(ev types.AuditEvent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return
+		return false
 	}
 	select {
 	case s.ch <- ev:
+		return true
 	default:
 		s.dropped.Add(1)
+		return false
 	}
 }
 
