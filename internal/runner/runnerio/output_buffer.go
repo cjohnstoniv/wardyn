@@ -73,11 +73,11 @@ type outputBuffer struct {
 	drainErr error
 }
 
-// outputPin is a recovery copy's floor: at is the offset it reads next. It holds while the copy waits in read
-// (deadline zero) and, between reads, until deadline, which each read moves outputAckWait on. A pin holding the
-// oldest part has not read since a writer parked on it, as any read of it takes that whole part and wakes the
-// writer (pinnedRead), so the pin has lapsed by the time the writer's own outputAckWait runs out. A reservation
-// not yet read from ends within its OPEN's budget (recoveryOpenTimeout): its first read or endCopy wakes the writer.
+// outputPin is a recovery copy's floor: at is the offset it reads next. It holds while the copy is inside read
+// (deadline zero) and otherwise until deadline: outputAckWait after its reservation, then after each read. A writer
+// parked on a part a pin holds wakes at the first such deadline (pinLapse), or as the read leaves (pinnedRead), and no
+// other wake puts that off, so a copy that stops reading holds output for outputAckWait after its last read and no
+// longer. A reservation whose OPEN fails ends sooner, at its budget (recoveryOpenTimeout).
 type outputPin struct {
 	at       int64
 	deadline time.Time
@@ -287,10 +287,26 @@ func (b *outputBuffer) pinned(end int64) bool {
 	return slices.ContainsFunc(b.pins, func(p *outputPin) bool { return p.at < end })
 }
 
+// pinLapse is the first deadline of the pins holding a byte before end; zero when no such pin has one, as a pin
+// inside a read wakes the writer when the read leaves (pinnedRead).
+func (b *outputBuffer) pinLapse(end int64) time.Time {
+	var first time.Time
+	for _, p := range b.pins {
+		if p.at < end && !p.deadline.IsZero() && (first.IsZero() || p.deadline.Before(first)) {
+			first = p.deadline
+		}
+	}
+	return first
+}
+
 func (b *outputBuffer) Write(data []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	n := 0
+	// ackDue is when a writer parked on a full buffer stops waiting for an ACK: outputAckWait after its first park
+	// since it last made room, and again after each ACK that moves. Other wakes do not move it.
+	var ackDue time.Time
+	var acked int64
 	for len(data) > 0 {
 		if b.stopped != nil {
 			return n, b.stopped
@@ -307,17 +323,33 @@ func (b *outputBuffer) Write(data []byte) (int, error) {
 				return n, err
 			}
 			if before != b.start() {
+				ackDue = time.Time{}
 				continue
+			}
+			if ackDue.IsZero() || acked != b.state.Ack {
+				ackDue, acked = time.Now().Add(outputAckWait), b.state.Ack
+			}
+			// The writer waits for an ACK only while the oldest part has none and the output is not lossy, and marks
+			// it lossy when ackDue passes; a pin holding the oldest part wakes it as it lapses, which marks nothing.
+			oldest := b.state.Parts[0]
+			end := oldest.Offset + int64(oldest.Size)
+			waitAck := !b.lossy && end > b.state.Ack
+			due := b.pinLapse(end)
+			if waitAck && (due.IsZero() || ackDue.Before(due)) {
+				due = ackDue
 			}
 			changed := b.changed
 			b.mu.Unlock()
-			timer := time.NewTimer(outputAckWait)
+			var expired <-chan time.Time // nil, never firing, while only a copy inside a read holds the part
+			if !due.IsZero() {
+				expired = time.After(time.Until(due))
+			}
 			select {
 			case <-changed:
-				timer.Stop()
-				b.mu.Lock()
-			case <-timer.C:
-				b.mu.Lock()
+			case <-expired:
+			}
+			b.mu.Lock()
+			if waitAck && acked == b.state.Ack && !time.Now().Before(ackDue) {
 				b.lossy = true
 			}
 			continue
@@ -408,8 +440,8 @@ func (b *outputBuffer) read(ctx context.Context, offset int64, data []byte) (int
 }
 
 // pinnedRead is read for the copy that holds pin (nil for none): the pin holds offset while the read runs, and the
-// next offset for outputAckWait after it returns. A read that takes the oldest part's last byte wakes a writer
-// parked on that part.
+// next offset for outputAckWait after it returns. A read in the oldest part wakes a writer parked on that part: the
+// read may have taken the part's last byte, and it has given the pin the deadline the writer waits for.
 func (b *outputBuffer) pinnedRead(ctx context.Context, pin *outputPin, offset int64, data []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -419,7 +451,7 @@ func (b *outputBuffer) pinnedRead(ctx context.Context, pin *outputPin, offset in
 	pin.at, pin.deadline = offset, time.Time{}
 	n, err := b.readLocked(ctx, offset, data)
 	pin.at, pin.deadline = offset+int64(n), time.Now().Add(outputAckWait)
-	if parts := b.state.Parts; n > 0 && len(parts) > 0 && pin.at == parts[0].Offset+int64(parts[0].Size) {
+	if parts := b.state.Parts; len(parts) > 0 && offset < parts[0].Offset+int64(parts[0].Size) {
 		b.notify()
 	}
 	return n, err

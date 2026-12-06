@@ -197,3 +197,127 @@ func TestOutputRecoveryOpenPastItsBudgetLetsGo(t *testing.T) {
 		t.Fatalf("%d pins left, want none", n)
 	}
 }
+
+// fullPinnedBuffer is a full buffer and a recovery's pin that has read its first part, so that only the pin keeps the
+// second part: lossy says nothing ACKs, else the org has ACKed every byte.
+func fullPinnedBuffer(t *testing.T, lossy bool) (*outputBuffer, *outputPin) {
+	t.Helper()
+	b := outputFixture(t)
+	t.Cleanup(func() { b.mu.Lock(); b.stopped = io.ErrClosedPipe; b.notify(); b.mu.Unlock() })
+	if _, err := b.Write(pattern(outputLimit)); err != nil {
+		t.Fatal(err)
+	}
+	if !lossy {
+		if err := b.ack(outputLimit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.mu.Lock()
+	pin := b.reserveRecoveryLocked(0)
+	b.lossy = lossy
+	b.mu.Unlock()
+	if n, err := b.pinnedRead(t.Context(), pin, 0, make([]byte, outputChunk)); n != outputChunk || err != nil {
+		t.Fatalf("the recovery's first read = %d, %v", n, err)
+	}
+	return b, pin
+}
+
+// writeParked starts a write of two parts into b, a full buffer whose second part a pin keeps: the first goes in at
+// once, and the write parks. It returns the write's end.
+func writeParked(t *testing.T, b *outputBuffer) <-chan error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { _, err := b.Write(pattern(2 * outputChunk)); done <- err }()
+	stillParked(t, done, "at once")
+	return done
+}
+
+// stillParked checks, once every goroutine in the bubble is blocked, that the write has not ended.
+func stillParked(t *testing.T, done <-chan error, when string) {
+	t.Helper()
+	synctest.Wait()
+	select {
+	case err := <-done:
+		t.Fatalf("%s the write ended with %v, past the recovery's pin", when, err)
+	default:
+	}
+}
+
+// wentOn checks, once every goroutine in the bubble is blocked, that the write has ended.
+func wentOn(t *testing.T, done <-chan error, what string) {
+	t.Helper()
+	synctest.Wait()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatal(what)
+	}
+}
+
+func TestOutputBufferWriterGoesOnAsAPinLapses(t *testing.T) {
+	synctest.Test(t, outputWriterGoesOnAsAPinLapses)
+}
+
+// A writer that parks behind a pin just before the pin lapses goes on as it lapses, not a whole outputAckWait later:
+// the recovery read its first part and stopped, its stream full, and the buffer filled up a moment before
+// outputAckWait had passed.
+func outputWriterGoesOnAsAPinLapses(t *testing.T) {
+	b, pin := fullPinnedBuffer(t, true)
+	time.Sleep(outputAckWait - 100*time.Millisecond)
+	done := writeParked(t, b)
+	time.Sleep(100 * time.Millisecond)
+	wentOn(t, done, "the writer stayed parked past the lapse of the pin it parked behind")
+	b.endCopy(pin)
+}
+
+func TestOutputBufferOtherWakeKeepsAPinsLapse(t *testing.T) {
+	synctest.Test(t, outputOtherWakeKeepsAPinsLapse)
+}
+
+// Another copy ending a second before a pin lapses wakes the writer parked behind the pin without putting the lapse
+// off: the writer goes on as the pin lapses. The org has ACKed every byte, so the wait marks nothing lossy.
+func outputOtherWakeKeepsAPinsLapse(t *testing.T) {
+	b, pin := fullPinnedBuffer(t, false)
+	b.mu.Lock()
+	other := b.reserveRecoveryLocked(outputLimit)
+	b.mu.Unlock()
+	time.Sleep(time.Second)
+	done := writeParked(t, b)
+	time.Sleep(outputAckWait - 2*time.Second)
+	b.endCopy(other)
+	stillParked(t, done, "after the other copy ended")
+	time.Sleep(time.Second)
+	wentOn(t, done, "the writer stayed parked past the pin's lapse after another copy ended")
+	b.mu.Lock()
+	lossy := b.lossy
+	b.mu.Unlock()
+	if lossy {
+		t.Fatal("a wait for a pin marked an acknowledged output lossy")
+	}
+	b.endCopy(pin)
+}
+
+// An ACK of every byte lets the producer drop only what a recovery copy has read: the copy delivers every byte in
+// order from its start, and the output is not lossy.
+func TestOutputAckedPartsARecoveryHasYetToReadAreKept(t *testing.T) {
+	server := outputServer(t)
+	id := uuid.New()
+	size := outputLimit + outputLimit/2
+	org, _, written := parkedProducer(t, server, id, size)
+	recovery := recoverFrom(t, org, id)
+	ackOutput(t, org, id, outputLimit) // the org has the whole buffer: only the recovery's pin keeps it now
+	data, buf := pattern(size), make([]byte, outputChunk)
+	for offset := 0; offset < size; offset += outputChunk {
+		readChunk(t, recovery, buf)
+		if !bytes.Equal(buf, data[offset:offset+outputChunk]) {
+			t.Fatalf("the recovery's bytes at %d are not the output's", offset)
+		}
+	}
+	awaitWrite(t, written, "the producer never finished behind the recovery")
+	if bufferLossy(server, id) {
+		t.Fatal("an acknowledged output went lossy behind a recovery")
+	}
+}
