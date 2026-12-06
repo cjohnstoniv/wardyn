@@ -13,11 +13,11 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Changed
 
-- A run whose image is not registered as a prewrapped base image, on a control plane that can check one, is now told first how to register it, and an image named by tag is told to register it by digest. A member is told to ask an admin or security admin to register it, and for an image grant on the digest if needed; a workspace is told to select the checked digest as its base image, or run that digest explicitly. The missing image builder is mentioned after, and not at all on the workspace path.
+- A run whose image is not registered as a prewrapped base image, on a control plane that can check one, is now told first how to register it, and an image named by tag is told to register it by digest. A member is told to ask an admin or security admin to register it, and for an image grant on the digest if needed; a workspace is told to select the checked digest as its base image, or run that digest explicitly. The missing image builder is mentioned after, and not at all on the workspace path. A refusal for an image a workspace chose names it as the workspace's saved base image and never prints its reference.
 
 ### Fixed
 
-- The upgrade notice on `/setup/status` for the recorded-output change of 0.11.0-rc.12 no longer says no setting restores the old source: it names `recording_output: recording-only` (added in 0.11.0-rc.13). It says to point older `WARDYN_AGENT_IMAGES` refs at current images and rebuild pre-wrapped images on the current agent-base before requiring it, because an older `wardyn-rec` rejects the setting and the task does not start. In the default stream mode, an older recorder gives no live output, and the recording can still fill it after the run exits.
+- The upgrade notice on `/setup/status` for the recorded-output change of 0.11.0-rc.12 no longer says no setting restores the old source: it names `recording_output: recording-only` (added in 0.11.0-rc.13). It says to point older `WARDYN_AGENT_IMAGES` refs at current images and rebuild pre-wrapped images on the current agent-base before requiring it, because a `wardyn-rec` older than 0.11.0-rc.13 rejects the `-recording-only` flag and the task does not start. In the default stream mode, an older recorder gives no live output, and the recording can still fill it after the run exits.
 - An Azure DevOps run whose policy allows all egress, or allows the Microsoft sign-in host (with no port, or port 443), now records why it has no Azure CLI sign-in (`run.ado_cli.skip`, reason `policy_reaches_entra`).
 
 ## [0.11.0-rc.14] — 2026-12-06
