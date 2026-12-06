@@ -45,7 +45,7 @@
 | `wardyn_run_usage_unmeasured_total{confinement_class}`, `wardyn_run_usage_partial_total{confinement_class}` | Counters. Ended runs with no reading, and runs that hit the 64-instance cap. |
 | `wardyn_run_usage_tick_seconds` | Histogram. How long the leader's usage ticks take, readings and observations together. It is the leader's own, in process, so it is zero on a replica that is not the leader. |
 | `wardyn_http_request_seconds{route}` | Histogram. Time to answer a request, by the route pattern it matched, or `unmatched`. An attach or stream counts its whole session, so read those routes apart. Per replica. |
-| `wardyn_egress_decision_record_seconds{decision}` | Histogram. From a proxy taking a request to wardynd saving its `allow`, `deny` or `hold` decision row, for proxies that post directly. It covers stored decision rows only: see below. Includes any approval wait. Clock skew reads as 0. |
+| `wardyn_egress_decision_record_seconds{decision}` | Histogram. From a proxy taking a request to wardynd saving its decision row, for proxies that post directly. Stored rows only: see below. Includes any approval wait. A negative time reads as 0; a proxy clock behind wardynd's inflates it. |
 | `wardyn_run_start_wait_seconds{reason}` | Summary (sum and count). Time a sandbox still being created spent waiting on each substrate reason, such as pulling an image, waiting for a node, or a reference that will not pull. See [Start deadlines](../OPERATIONS.md#the-start-deadlines). |
 | `wardyn_sso_refresh_total{outcome}` | Control-plane AWS SSO `CreateToken` renewal attempts (`awssso_refresh.go`), by `success`, `spent`, `transport_error` or `unavailable`. It graphs the same distinction the `harness.credential.refresh` audit row's `spent` field and expiry check make. |
 | `wardyn_credential_reauth_total{outcome}` | Counter. Mid-run model-credential re-auth workflows, by outcome: `requested`, `resolved`, `expired`, `cancelled` or `timeout`. The timeout series is the one to watch for a sign-in nobody answered; the egress deny counter does not count it. |
@@ -72,7 +72,8 @@
 - `wardyn_sso_refresh_total{outcome="spent"}` increments once per refresh token AWS retires, at the `CreateToken` call that discovers it. Later dispatches on that token short-circuit uncounted, so the series reads how many sessions AWS retired, not how many times people hit a dead one.
 - A climbing `transport_error` or `unavailable` series means the SSO-OIDC endpoint itself is in trouble.
 - `wardyn_egress_decision_record_seconds` counts a decision once its row is saved: written to the audit log, or kept in the audit spool to be written later. A decision whose row could not be saved is not counted.
-  - It covers stored decision rows only. A DNS query's row and a scan bypass's row are best-effort, never answered 503, and not timed.
+  - It covers stored decision rows only. A DNS query's row and a scan bypass's row are best-effort: a failure to store one is not itself answered 503, and it is not timed.
+  - A batch that holds one of them beside a durable decision row that was not stored is answered 503 as a whole.
 - `wardyn_audit_partitions_ahead` is left out when wardynd cannot read it (`/setup/status` then warns that it could not be checked), so alert on its absence while `wardyn_store_up` is 1, as well as on a value below 3.
 
 ## Model token usage
