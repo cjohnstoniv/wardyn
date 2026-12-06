@@ -78,12 +78,12 @@ const workspaceBaseImageNoBuilderMsg = "The workspace's base image %s needs Ward
 	"A command that needs no model then runs on the stock agent image " +
 	"(or the workspace's convention image where a builder is wired) and needs no model provider."
 
-// workspaceNoBuilderMsg is workspaceBaseImageNoBuilderMsg for image, ending with the prewrappedRegisterHint
-// that msg, validateImageBuildRequest's refusal, ends with.
+// workspaceNoBuilderMsg is workspaceBaseImageNoBuilderMsg for image, led by the prewrappedHint that msg,
+// validateImageBuildRequest's refusal, starts with.
 func workspaceNoBuilderMsg(msg, image string) string {
 	out := fmt.Sprintf(workspaceBaseImageNoBuilderMsg, image)
-	if hint := fmt.Sprintf(prewrappedRegisterHint, image); strings.HasSuffix(msg, hint) {
-		out += " " + hint
+	if hint := prewrappedHint(image); strings.HasPrefix(msg, hint) {
+		return hint + " " + out
 	}
 	return out
 }

@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Changed
+
+- A run whose image is not registered as a prewrapped base image, on a control plane that can check one, is now told first how to register it, and an image named by tag is told to register it by digest. The missing image builder is mentioned after.
+
 ### Fixed
 
 - An Azure DevOps run whose policy allows all egress, or allows the Microsoft sign-in host, now records why it has no Azure CLI sign-in (`run.ado_cli.skip`, reason `policy_reaches_entra`).

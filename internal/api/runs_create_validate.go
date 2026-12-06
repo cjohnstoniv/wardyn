@@ -523,8 +523,9 @@ func (s *Server) denyUserRunQuota(w http.ResponseWriter, r *http.Request, ceilin
 //
 // A prewrapped image needs no builder: it runs as is once its check made it ready, and one that is
 // not ready is refused for that. A store that cannot be read leaves the builder refusal standing. A
-// digest that no row names, on a control plane that can check a prewrapped image, adds
-// prewrappedRegisterHint: registering it is the way to run it.
+// image that no row names, on a control plane that can check a prewrapped image, leads with
+// prewrappedHint (a digest is told to register it, a tag to pin it by digest first) and then the builder
+// clause: registering it is the way to run it.
 func (s *Server) validateImageBuildRequest(ctx context.Context, req createRunRequest) (msg, reason string) {
 	if req.Image == "" {
 		return "", ""
@@ -542,9 +543,9 @@ func (s *Server) validateImageBuildRequest(ctx context.Context, req createRunReq
 		}
 		msg = "a custom sandbox image was requested but this control plane has no image builder wired " +
 			"(start wardynd with -tags docker and set WARDYN_ENVBUILD_TOOLS_DIR / -envbuild)"
-		if refusal == nil && s.cfg.Store != nil && prewrappedPinned(req.Image) {
+		if refusal == nil && s.cfg.Store != nil {
 			if c, _ := s.prewrappedChecker(); c != nil {
-				msg += ". " + fmt.Sprintf(prewrappedRegisterHint, req.Image)
+				msg = prewrappedHint(req.Image) + " " + noImageBuilderClause
 			}
 		}
 		return msg, reasonImageBuilderUnavailable
@@ -552,8 +553,28 @@ func (s *Server) validateImageBuildRequest(ctx context.Context, req createRunReq
 	return "", ""
 }
 
-// prewrappedRegisterHint ends the image_builder_unavailable refusal for a digest no prewrapped row names,
+// prewrappedRegisterHint leads the image_builder_unavailable refusal for a digest no prewrapped row names,
 // when this control plane can check a prewrapped image.
 const prewrappedRegisterHint = "Image %s is pinned by digest but is not registered as a prewrapped base image: " +
 	"if it is built FROM agent-base, register it (POST /api/v1/base-images with kind \"prewrapped\", or Images in the console), " +
 	"then retry the run once the image passes its check."
+
+// prewrappedTagHint is prewrappedRegisterHint for an image named by tag: a prewrapped base image is registered
+// by its digest (handleCreateBaseImage refuses anything else), so the tag is pinned first.
+const prewrappedTagHint = "Image %s is not pinned by digest, and a prewrapped base image is registered by its digest: " +
+	"if it is built FROM agent-base, register it as <repository>@sha256:<digest> (POST /api/v1/base-images with kind \"prewrapped\", " +
+	"or Images in the console), then run that reference once it passes its check."
+
+// noImageBuilderClause follows the registration hint: the missing builder matters only to an image not built
+// FROM agent-base.
+const noImageBuilderClause = "This control plane has no image builder wired (start wardynd with -tags docker and set " +
+	"WARDYN_ENVBUILD_TOOLS_DIR / -envbuild); it needs one only for an image not built FROM agent-base."
+
+// prewrappedHint is the registration sentence for image: prewrappedRegisterHint for a digest, prewrappedTagHint
+// for anything else.
+func prewrappedHint(image string) string {
+	if prewrappedPinned(image) {
+		return fmt.Sprintf(prewrappedRegisterHint, image)
+	}
+	return fmt.Sprintf(prewrappedTagHint, image)
+}
