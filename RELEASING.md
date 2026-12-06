@@ -103,6 +103,17 @@ WARDYN_TEST_PG=postgres://... make release-check   # runs `make ci`, plus the Po
   - a local commit-timestamp test could not tell the difference, and could not be cleared once `make screenshots` re-renders the PNGs byte-identically.
 - Re-shoot with `make screenshots` when a shot shows the change.
 
+- Run the Claude subscription sign-in check by hand whenever a release changes the sign-in (the sandbox, its image, the capture or the injection).
+  - It needs a real Claude subscription, so it never runs in CI. It is not part of `make release-check`.
+  - Start from an install that has built the Claude sign-in image ([build-images](docs/operations/build-images.md#claude-sign-in-image)) and an `anthropic_subscription` model provider that serves `claude-code`.
+  - Steps, as a person who may use that provider:
+    1. Sign in: `POST /api/v1/model-providers/{id}/sign-in`, or the sign-in action in the console. Open the address it prints, approve the subscription, and store the setup-token it prints with `PUT /api/v1/model-providers/{id}/sign-in`.
+    2. Check `GET /api/v1/setup/status`: that provider's `provider_access` state reads `live`.
+    3. Launch a `claude-code` run on the provider and give it one prompt. The run answers, so the subscription served the call.
+    4. In the run, read the credentials file: it holds only the inert sentinel, not your token ([CREDENTIALS.md](docs/CREDENTIALS.md)).
+    5. Sign in again as a second person and check the first person's runs are unaffected.
+  - Record the commit, the date and the result in the release notes. Any failed step stops the tag.
+
 - `release-check` pushes nothing and tags nothing.
 - A green local run means "no local reason not to tag", not "CI is green" — check the actual CI run on the commit before step 3.
 
