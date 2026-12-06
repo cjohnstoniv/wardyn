@@ -52,6 +52,20 @@ type deciderVerdict struct {
 
 func (v deciderVerdict) decides() bool { return v.basis != "" }
 
+// effectiveMaxScope is the widest scope decide accepts for a request under v (capScopeToRule): the rule's
+// max_scope, run under a rule that sets none, once while the rules cannot be read, and "" where nothing caps it.
+func (v deciderVerdict) effectiveMaxScope() types.ApprovalScope {
+	switch {
+	case v.unreadable:
+		return types.ScopeOnce
+	case v.rule == nil:
+		return ""
+	case v.rule.MaxScope != "":
+		return v.rule.MaxScope
+	}
+	return types.ScopeRun
+}
+
 func (v deciderVerdict) secondHuman() bool {
 	return v.unreadable || (v.rule != nil && v.rule.SecondHuman)
 }
@@ -397,13 +411,7 @@ func (s *Server) capScopeToRule(w http.ResponseWriter, r *http.Request, id uuid.
 	if v.rule == nil && !v.unreadable {
 		return scope, true
 	}
-	limit := types.ScopeRun
-	switch {
-	case v.unreadable:
-		limit = types.ScopeOnce
-	case v.rule.MaxScope != "":
-		limit = v.rule.MaxScope
-	}
+	limit := v.effectiveMaxScope()
 	if scope == "" {
 		if (ap.Kind == types.ApprovalEgressDomain || hostCallAcceptsOnce(ap)) && scopeRank(limit) < scopeRank(types.ScopeRun) {
 			return types.ScopeOnce, true

@@ -19,3 +19,12 @@ var _ store.ApprovalsOnUnitsPager = (*approvalService)(nil)
 func (s *approvalService) ListPendingApprovalsOnUnits(ctx context.Context, units []uuid.UUID) ([]types.ApprovalRequest, error) {
 	return s.st.ListPendingApprovalsOnUnits(ctx, units)
 }
+
+var _ store.ApprovalsDecidablePager = (*approvalService)(nil)
+
+// ListPendingDecidableCandidates is the paged read of GET /approvals?decidable_by=me; the api handler
+// type-asserts for it on s.cfg.Approvals, which here is this service, so without the method the query stays
+// unpaged. Pure delegation, promoted from the embedded store.PG.
+func (s *approvalService) ListPendingDecidableCandidates(ctx context.Context, q store.DecidableCandidateQuery) ([]store.DecidableCandidate, error) {
+	return s.st.ListPendingDecidableCandidates(ctx, q)
+}

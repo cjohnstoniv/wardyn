@@ -157,6 +157,13 @@ func hostCallAcceptsOnce(ap types.ApprovalRequest) bool {
 	return isHostCallRow(ap) && json.Unmarshal(ap.RequestedScope, &sc) == nil && sc.AcceptsOnce
 }
 
+// hostCallExact reports whether ap is a host rule hold approved by its exact bytes (approve_each), which takes
+// no scope but once.
+func hostCallExact(ap types.ApprovalRequest) bool {
+	var sc types.HostCallScope
+	return isHostCallRow(ap) && json.Unmarshal(ap.RequestedScope, &sc) == nil && sc.Exact != nil
+}
+
 // hostCallDecisionRule is decide's scope rule for a host rule hold. The proxy keeps a "run" answer for the
 // rest of the run (internal/egress/proxy/host_call_hold.go), so the row says so: "run" stores "run". A row
 // whose proxy accepts once (hostCallAcceptsOnce) also takes "once", which answers the one held request, and a

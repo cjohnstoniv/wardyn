@@ -223,7 +223,7 @@ func (s *Server) admitMove(ctx context.Context, ms store.RunMoveStore, req moveR
 		return x, ref, err
 	}
 	x.caps = caps
-	plan, ref, err := s.judgeMoveDestination(ctx, run, rec, dest, caps, sc)
+	plan, ref, err := s.judgeMoveDestination(ctx, req.ActorType, req.Principal, run, rec, dest, caps, sc)
 	if err != nil {
 		return x, refuseMove(http.StatusServiceUnavailable, reasonMovePolicyUnreadable, "A read the destination's judgement needs failed; nothing was stopped."), nil
 	}

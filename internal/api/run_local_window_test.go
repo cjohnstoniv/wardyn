@@ -20,6 +20,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/authz"
+	"github.com/cjohnstoniv/wardyn/internal/placement"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -189,7 +190,8 @@ func newLocalWindowRig(t *testing.T) *localWindowRig {
 // adoptRunner makes the run's runner a claimed one registered to the run's person, and the run local.
 func (r *localWindowRig) adoptRunner() {
 	r.t.Helper()
-	r.st.setRunner(types.Runner{ID: *r.h.run.RunnerID, Name: "Alice's laptop", Owner: r.h.owner, State: types.RunnerClaimed, OwnerKind: types.RunnerOwnerPerson})
+	r.st.setRunner(types.Runner{ID: *r.h.run.RunnerID, Name: "Alice's laptop", Owner: r.h.owner, State: types.RunnerClaimed, OwnerKind: types.RunnerOwnerPerson,
+		TrustClass: types.RunnerTrustManagedDevice})
 	r.h.run.Placement = types.PlacementLocal
 	r.h.store.putRun(r.h.run)
 }
@@ -533,6 +535,10 @@ func TestLocalWindowRefusalRows(t *testing.T) {
 			http.StatusConflict, reasonAttachNotRunning},
 		"a kept run": {func(r *localWindowRig) { r.set(func(run *types.AgentRun) { run.LostAt = &now }) },
 			http.StatusConflict, reasonAttachRunKept},
+		"a personal runner": {func(r *localWindowRig) {
+			r.setRunner(func(rn *types.Runner) { rn.TrustClass = types.RunnerTrustPersonal })
+		},
+			http.StatusUnprocessableEntity, string(placement.ReasonRunnerTrustRequired)},
 		"the runner offline":       {func(r *localWindowRig) { r.offline.Store(true) }, http.StatusConflict, reasonLocalWindowOffline},
 		"caps not yet reported":    {func(r *localWindowRig) { r.sub.reported = false }, http.StatusConflict, reasonLocalWindowOffline},
 		"a runner without the cap": {func(r *localWindowRig) { r.sub.supported = false }, http.StatusConflict, reasonLocalWindowRunnerTooOld},
@@ -979,6 +985,9 @@ func TestLocalWindowViewMessage(t *testing.T) {
 			r.set(func(run *types.AgentRun) { run.Experience = types.ExperienceBackground })
 		}, ""},
 		"not your computer": {func(r *localWindowRig) { r.setRunner(func(rn *types.Runner) { rn.Owner = "carol" }) }, localWindowNotYourComputerMsg},
+		"a personal runner": {func(r *localWindowRig) {
+			r.setRunner(func(rn *types.Runner) { rn.TrustClass = types.RunnerTrustPersonal })
+		}, localWindowManagedMsg},
 		"the profile denies a desktop": {func(r *localWindowRig) {
 			walledRun(r.h)(types.GovernanceLimits{DenyInteractive: true})
 		}, macWindowProfileMsg},
@@ -1047,5 +1056,22 @@ func TestLocalWindowClosesOnPersonPause(t *testing.T) {
 		if c := r.closeRow(); c["reason"] != macWindowRefusedRecheck || c["refused_by"] != reasonLocalWindowPaused {
 			t.Fatalf("%s: close = %v, want refused_by %s", reason, c, reasonLocalWindowPaused)
 		}
+	}
+}
+
+// The managed-device rule binds the open only: a runner marked personal after a window opened leaves that window
+// open through a re-check, and the next open on it is refused.
+func TestLocalWindowManagedDeviceRuleIsAtOpen(t *testing.T) {
+	r := newLocalWindowRig(t)
+	r.mustOpen()
+	r.setRunner(func(rn *types.Runner) { rn.TrustClass = types.RunnerTrustPersonal })
+	r.stays()
+	if r.h.srv.localWindows.open(r.h.run.ID) == nil {
+		t.Fatal("a window already open closed when its runner stopped being a managed device")
+	}
+	r.h.srv.closeLocalWindow(context.Background(), r.h.srv.localWindows.open(r.h.run.ID), localWindowEnd{reason: macWindowClosedByPerson})
+	w, rf := r.open(r.auth())
+	if w != nil || rf == nil || rf.body.Reason != string(placement.ReasonRunnerTrustRequired) || rf.body.Error != localWindowManagedMsg {
+		t.Fatalf("open on a personal runner = %v %+v, want refused with the managed-device sentence", w, rf)
 	}
 }

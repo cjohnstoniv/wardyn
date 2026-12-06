@@ -31,6 +31,7 @@ const (
 	causeUnit          = "unit"
 	causeWalls         = "walls"
 	causeWallPreset    = "wall_preset" // the run's wall preset; the view's wall_preset names it, or for a personal preset read by another, its scope
+	causeAgentRules    = "agent_rules" // the organisation's rules for an agent the run includes; the change's agent names the harness
 	causeOrgDisk       = "org_disk"
 	causePoolDisk      = "pool_disk" // the console heading is policy-tab-copy.ts pool_disk
 	causeRestart       = "restart"
@@ -40,7 +41,7 @@ const (
 
 var causeOrder = []string{
 	causeWorkspace, causeSourceControl, causeComponent, causeMirror, causeModelAccess, causeGitBroker,
-	causeOverlay, causeUnit, causeWalls, causeWallPreset, causeOrgDisk, causePoolDisk, causeRestart, causeLimits, causeLaunch,
+	causeOverlay, causeUnit, causeWalls, causeWallPreset, causeAgentRules, causeOrgDisk, causePoolDisk, causeRestart, causeLimits, causeLaunch,
 }
 
 // The RunPolicySpec fields a change can name, as their JSON names. The list
@@ -107,6 +108,8 @@ type auditEvidence struct {
 	legacyGitBroker                                                            bool                  // no confine row exists and the run holds a github grant
 	walls                                                                      *wallsSourceRecord    // what the launching person's walls narrowed (policy_source.personal_walls)
 	preset                                                                     *wallsSourceRecord    // what the run's wall preset narrowed (policy_source.wall_preset)
+
+	agentRules []agentRulesSourceRecord // what the rules of each agent the run includes narrowed (policy_source.agent_rules)
 }
 
 // explainRunPolicy attributes each difference between the policy a run started
@@ -132,8 +135,8 @@ func explainRunPolicy(base *types.RunPolicySpec, resolved types.RunPolicySpec, e
 	groups := map[changeKey]*runPolicyChange{}
 	put := func(field, entry string, added bool) {
 		cause, profile, at := x.cause(field, entry, added)
-		if field == fieldDesktop && cause != causeWalls && cause != causeWallPreset {
-			return // only a person's walls or the run's wall preset are said to narrow the desktop; any other layer's change stays unshown
+		if field == fieldDesktop && cause != causeWalls && cause != causeWallPreset && cause != causeAgentRules {
+			return // only a person's walls, the run's wall preset or an agent's rules (which meet the same wall steps) are said to narrow the desktop; any other layer's change stays unshown
 		}
 		k := changeKey{cause: cause, field: field, profile: profile}
 		if at != nil {
@@ -142,6 +145,9 @@ func explainRunPolicy(base *types.RunPolicySpec, resolved types.RunPolicySpec, e
 		c := groups[k]
 		if c == nil {
 			c = &runPolicyChange{Cause: cause, Field: field, Unit: profile, At: at}
+			if cause == causeAgentRules {
+				c.Unit, c.Agent = "", profile // the key's name is the harness, not a governance unit
+			}
 			groups[k] = c
 		}
 		if added {
@@ -171,7 +177,13 @@ func explainRunPolicy(base *types.RunPolicySpec, resolved types.RunPolicySpec, e
 		if fa, fb := slices.Index(policyFieldOrder, a.Field), slices.Index(policyFieldOrder, b.Field); fa != fb {
 			return fa < fb
 		}
-		return a.At != nil && b.At != nil && a.At.Before(*b.At)
+		if a.At != nil && b.At != nil && !a.At.Equal(*b.At) {
+			return a.At.Before(*b.At)
+		}
+		if a.Agent != b.Agent { // two agents narrowing one field tie on all of the above, and the map is unordered
+			return a.Agent < b.Agent
+		}
+		return a.Unit < b.Unit
 	})
 	for i := range out {
 		if out[i].Cause == causeLimits {
@@ -292,6 +304,8 @@ func (x *explainer) evidenceCause(field, entry string, added bool) (cause, profi
 		return causeWalls, "", nil, true
 	case wallsRecordHas(ev.preset, field, entry, added):
 		return causeWallPreset, "", nil, true
+	case agentRulesHarness(ev.agentRules, field, entry, added) != "":
+		return causeAgentRules, agentRulesHarness(ev.agentRules, field, entry, added), nil, true
 	case allowAdded && ev.workspace[entry]:
 		return causeWorkspace, "", nil, true
 	case allowAdded && ev.sourceControl[entry]:
@@ -341,6 +355,17 @@ func wallsRecordHas(w *wallsSourceRecord, field, entry string, added bool) bool 
 		return false
 	}
 	return slices.Contains(w.Narrowed, field)
+}
+
+// agentRulesHarness is the harness whose rules the run.create record names as having made the change (wallsRecordHas
+// over each harness's record, in the order the rules met), "" when none did.
+func agentRulesHarness(recs []agentRulesSourceRecord, field, entry string, added bool) string {
+	for _, rec := range recs {
+		if wallsRecordHas(rec.WallsSourceRecord, field, entry, added) {
+			return rec.Harness
+		}
+	}
+	return ""
 }
 
 func (x *explainer) derivedCause(field, entry string, added bool) string {

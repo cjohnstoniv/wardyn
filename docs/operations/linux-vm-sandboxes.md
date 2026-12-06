@@ -170,7 +170,7 @@
 - An admin turns it on with `features.local_window.enabled` in site config. A runner that is already connected picks the change up when it next connects; until then, `wardyn window` says the runner handed out no window nonce.
 - The window needs a Linux computer with an X11 display. It has not yet been tried under WSL2.
 - Update the runner on that computer and the `wardyn` CLI to 0.11.0 first. An older runner, or one started with `--local-attach=off`, cannot open the window.
-- Only the run's creator can open it, on a runner they registered as their own, and not through a delegated token.
+- Only the run's creator can open it, on a runner they registered as their own, and not through a delegated token. The runner must be marked `managed_device` by a security admin, or the open is refused with `runner_trust_required` and the person watches the run's browser desktop instead. A window already open stays open if the mark is later removed.
 - A background-only run, a run recorded at Screen and actions, a paused run and a run still being prepared are each refused with their reason.
 - The window has no clipboard: cut text is dropped both ways.
 - While the window is open, the run's browser desktop only watches. A browser desktop with control is closed first, and if it does not close within 5 seconds the window is refused.
