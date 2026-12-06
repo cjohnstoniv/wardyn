@@ -74,13 +74,17 @@ func (s *Server) refusedOutput(b *outputBuffer, acks uint64) {
 // output is still running: that copy's org still ACKs, so the output is not without an acker. Past ACKs on the
 // refused stream itself do not count, which is why this does not compare ACK counts as an OPEN's refusal does.
 func (s *Server) copyOutput(ctx context.Context, st *runnerwire.Stream, b *outputBuffer, offset int64) {
+	s.copyOutputHeld(ctx, st, b, offset, false)
+}
+
+func (s *Server) copyOutputHeld(ctx context.Context, st *runnerwire.Stream, b *outputBuffer, offset int64, held bool) {
 	defer func() {
 		b.endCopy()
 		if reset := (*runnerwire.ResetError)(nil); errors.As(st.Err(), &reset) && reset.Code == runnerwire.ResetRefused {
 			s.refusedStream(b)
 		}
 	}()
-	s.copyBytes(ctx, st, b, offset)
+	s.copyBytes(ctx, st, b, offset, held)
 }
 
 // refusedStream is the refusal of a stream that was accepted, once its copy has ended.
@@ -92,7 +96,19 @@ func (s *Server) refusedStream(b *outputBuffer) {
 	b.unacknowledgedIfAlone()
 }
 
-func (s *Server) copyBytes(ctx context.Context, st *runnerwire.Stream, b *outputBuffer, offset int64) {
+// copyRecovered is copyOutput for a recovery, whose start was held (reserveRecoveryLocked) until its first read.
+func (s *Server) copyRecovered(ctx context.Context, st *runnerwire.Stream, b *outputBuffer, start int64) {
+	s.copyOutputHeld(ctx, st, b, start, true)
+}
+
+func (s *Server) copyBytes(ctx context.Context, st *runnerwire.Stream, b *outputBuffer, offset int64, held bool) {
+	if held {
+		defer func() {
+			if held {
+				b.holdEnd()
+			}
+		}()
+	}
 	life, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() {
@@ -105,6 +121,10 @@ func (s *Server) copyBytes(ctx context.Context, st *runnerwire.Stream, b *output
 	data := make([]byte, outputChunk)
 	for {
 		n, err := b.read(life, offset, data)
+		if held {
+			held = false
+			b.holdEnd()
+		}
 		if n > 0 {
 			wrote, writeErr := st.Write(data[:n])
 			offset += int64(wrote)
@@ -174,19 +194,26 @@ func (s *Server) recoverOutput(ctx context.Context, peer *runnerwire.Peer, id ui
 	start := found.start()
 	lost := (start != 0 && !args.Gap) || found.interrupted || found.stopped != nil || found.state.Failure != ""
 	if !lost {
-		// Counted with the start sample, before the OPEN: a refusal of another stream from here on sees this copy and
-		// does not force out the bytes it promised from start.
-		found.copying++
+		// Counted, and the start held, with the start sample and before the OPEN: a refusal of another stream from
+		// here on sees this copy, and no writer evicts the bytes it promised from start, whether or not the buffer
+		// is lossy.
+		found.reserveRecoveryLocked(start)
 	}
 	found.mu.Unlock()
 	if lost {
 		return runnerwire.RecoverResult{Unrecoverable: true}, nil
 	}
-	st, err := peer.Open(ctx, runnerwire.Open{Kind: runnerwire.KindOutput, Target: args.Ref, Call: id})
+	var st *runnerwire.Stream
+	if s.recoveryOpening != nil {
+		err = s.recoveryOpening(ctx)
+	}
+	if err == nil {
+		st, err = peer.Open(ctx, runnerwire.Open{Kind: runnerwire.KindOutput, Target: args.Ref, Call: id})
+	}
 	if err != nil {
-		found.endCopy()
+		found.abandonRecovery()
 		return nil, err
 	}
-	go s.copyOutput(s.life(peer), st, found, start)
+	go s.copyRecovered(s.life(peer), st, found, start)
 	return runnerwire.RecoverResult{Stream: st.ID(), Gap: start}, nil
 }

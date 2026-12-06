@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"sync"
 	"testing"
 	"time"
@@ -18,17 +20,14 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 )
 
-// acceptingOrg connects server to an org peer that accepts every output OPEN, after gate when set, and hands the
-// stream over, without reading it: the org's sink took the OPEN and may reset the stream afterwards.
-func acceptingOrg(t *testing.T, server *Server, gate func(runnerwire.Open)) (*runnerwire.Peer, <-chan *runnerwire.Stream) {
+// acceptingOrg connects server to an org peer that accepts every output OPEN and hands the stream over, without
+// reading it: the org's sink took the OPEN and may reset the stream afterwards.
+func acceptingOrg(t *testing.T, server *Server) (*runnerwire.Peer, <-chan *runnerwire.Stream) {
 	t.Helper()
 	opened := make(chan *runnerwire.Stream, 4)
 	o, r := runnerwire.Loopback()
-	org := runnerwire.NewPeer(o, runnerwire.PeerConfig{Org: true, OnOpen: func(st *runnerwire.Stream, o runnerwire.Open) error {
+	org := runnerwire.NewPeer(o, runnerwire.PeerConfig{Org: true, OnOpen: func(st *runnerwire.Stream, _ runnerwire.Open) error {
 		opened <- st
-		if gate != nil {
-			gate(o) // a test holds the OPEN's answer here
-		}
 		return nil
 	}})
 	var rp *runnerwire.Peer
@@ -45,7 +44,7 @@ func acceptingOrg(t *testing.T, server *Server, gate func(runnerwire.Open)) (*ru
 // parkedProducer binds run id's output, connects an accepting org and starts a write of size bytes, more than the
 // buffer's limit. It returns once the write is parked on the full buffer, with the stream the org took and the
 // write's end.
-func parkedProducer(t *testing.T, server *Server, id uuid.UUID, size int, gate func(runnerwire.Open)) (*runnerwire.Peer, *runnerwire.Stream, <-chan error) {
+func parkedProducer(t *testing.T, server *Server, id uuid.UUID, size int) (*runnerwire.Peer, *runnerwire.Stream, <-chan error) {
 	t.Helper()
 	w, err := server.Output(id)
 	if err != nil {
@@ -55,20 +54,29 @@ func parkedProducer(t *testing.T, server *Server, id uuid.UUID, size int, gate f
 		t.Fatal(err)
 	}
 	end := runner.BeginOutputDrain(w)
-	org, opened := acceptingOrg(t, server, gate)
+	org, opened := acceptingOrg(t, server)
 	var st *runnerwire.Stream
 	select {
 	case st = <-opened:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the runner never opened its output")
 	}
-	written := writeAsync(w, end, bytes.Repeat([]byte("z"), size))
+	written := writeAsync(w, end, pattern(size))
 	for deadline := time.Now().Add(10 * time.Second); bufferState(server, id).End < outputLimit; time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the write never filled the buffer")
 		}
 	}
 	return org, st, written
+}
+
+// pattern is n bytes that tell their own offset apart: byte i is i mod 251.
+func pattern(n int) []byte {
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = byte(i % 251)
+	}
+	return b
 }
 
 func bufferCopying(server *Server, id uuid.UUID) int {
@@ -136,7 +144,7 @@ func recoverFrom(t *testing.T, org *runnerwire.Peer, id uuid.UUID) *runnerwire.S
 func TestOutputLateRefusalWakesAParkedProducer(t *testing.T) {
 	server := outputServer(t)
 	id := uuid.New()
-	_, st, written := parkedProducer(t, server, id, outputLimit+outputLimit/8, nil)
+	_, st, written := parkedProducer(t, server, id, outputLimit+outputLimit/8)
 	st.Abort(runnerwire.ResetRefused)
 	awaitWrite(t, written, "the parked producer was never woken by the late refusal")
 	if !bufferLossy(server, id) {
@@ -149,7 +157,7 @@ func TestOutputLateRefusalWakesAParkedProducer(t *testing.T) {
 func TestOutputLateRefusalAfterTheStreamsOwnACKWakesTheProducer(t *testing.T) {
 	server := outputServer(t)
 	id := uuid.New()
-	org, st, written := parkedProducer(t, server, id, 2*outputLimit+outputLimit/8, nil)
+	org, st, written := parkedProducer(t, server, id, 2*outputLimit+outputLimit/8)
 	if err := org.Call(t.Context(), runnerwire.MethodOutputAck, runnerwire.OutputAckArgs{RunID: id, Offset: outputLimit}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +181,7 @@ func TestOutputLateRefusalWithARecoveryRunningKeepsTheOutputAcknowledged(t *test
 		defer close(handled)
 		b.unacknowledgedIfAlone()
 	}
-	org, st, written := parkedProducer(t, server, id, outputLimit+outputLimit/8, nil)
+	org, st, written := parkedProducer(t, server, id, outputLimit+outputLimit/8)
 	recoverFrom(t, org, id)
 	waitCopying(t, server, id, 2)
 	st.Abort(runnerwire.ResetRefused)
@@ -203,7 +211,7 @@ func TestOutputLateRefusalWithARecoveryRunningKeepsTheOutputAcknowledged(t *test
 func TestOutputRecoveredStreamRefusalWakesTheProducer(t *testing.T) {
 	server := outputServer(t)
 	id := uuid.New()
-	org, st, written := parkedProducer(t, server, id, outputLimit+outputLimit/8, nil)
+	org, st, written := parkedProducer(t, server, id, outputLimit+outputLimit/8)
 	st.Abort(runnerwire.ResetCancelled) // the run's own stream ends, refusing nothing
 	waitCopying(t, server, id, 0)
 	recovery := recoverFrom(t, org, id)
@@ -212,9 +220,89 @@ func TestOutputRecoveredStreamRefusalWakesTheProducer(t *testing.T) {
 	awaitWrite(t, written, "the producer stayed parked after the recovery stream was refused")
 }
 
-// A refusal of the run's own stream between a recovery's start sample and the start of its copy does not force out the
-// bytes the recovery promised: the recovery is counted from its sample, so the refusal sees it, marks nothing, and the
-// recovery succeeds from the start it reported.
+// recoveryRig has the org ask for a recovery of run id's output while the producer is parked on a full buffer. The
+// recovery counts its copy and holds its start, then waits in the runnerio's recoveryOpening seam until the test
+// releases it, answering open as its OPEN's outcome. result is what the org's call returned.
+type recoveryRig struct {
+	holding chan struct{}
+	release func()
+	result  chan recoveryResult
+}
+
+type recoveryResult struct {
+	res runnerwire.RecoverResult
+	st  *runnerwire.Stream
+	err error
+}
+
+func startHeldRecovery(t *testing.T, server *Server, org *runnerwire.Peer, id uuid.UUID, open error, whileHeld func()) *recoveryRig {
+	t.Helper()
+	r := &recoveryRig{holding: make(chan struct{}), result: make(chan recoveryResult, 1)}
+	release := make(chan struct{})
+	var once sync.Once
+	r.release = func() { once.Do(func() { close(release) }) }
+	t.Cleanup(r.release)
+	server.recoveryOpening = func(context.Context) error {
+		close(r.holding)
+		if whileHeld != nil {
+			whileHeld()
+		}
+		<-release
+		return open
+	}
+	go func() {
+		var out recoveryResult
+		args := runnerwire.RecoverOutputArgs{Ref: placement.RunnerRefPrefix("laptop") + "local-" + id.String()}
+		out.err = org.Call(t.Context(), runnerwire.MethodRecoverOutput, args, &out.res)
+		if out.err == nil && !out.res.Unrecoverable {
+			out.st, out.err = org.TakeStream(out.res.Stream)
+		}
+		r.result <- out
+	}()
+	return r
+}
+
+func (r *recoveryRig) await(t *testing.T) recoveryResult {
+	t.Helper()
+	select {
+	case out := <-r.result:
+		return out
+	case <-time.After(20 * time.Second):
+		t.Fatal("the recovery never returned")
+		return recoveryResult{}
+	}
+}
+
+// replay reads the recovery stream's first chunk, checks it is the output's bytes from the offset the recovery
+// reported, and ACKs the bytes read, which is what an org does.
+func replay(t *testing.T, org *runnerwire.Peer, id uuid.UUID, out recoveryResult, data []byte) {
+	t.Helper()
+	if out.err != nil || out.res.Unrecoverable {
+		t.Fatalf("the recovery = %+v, %v, want a copy", out.res, out.err)
+	}
+	buf := make([]byte, outputChunk)
+	done := make(chan error, 1)
+	go func() { _, err := io.ReadFull(out.st, buf); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("reading the recovery stream: %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the recovery stream delivered no bytes")
+	}
+	if !bytes.Equal(buf, data[out.res.Gap:out.res.Gap+outputChunk]) {
+		t.Fatalf("the recovery's first bytes are not the output from offset %d", out.res.Gap)
+	}
+	ack := runnerwire.OutputAckArgs{RunID: id, Offset: out.res.Gap + outputChunk}
+	if err := org.Call(t.Context(), runnerwire.MethodOutputAck, ack, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A refusal of the run's own stream while a recovery's OPEN is in flight, after the recovery counted its copy, does
+// not force out the bytes the recovery reported: the refusal sees the recovery, marks nothing, and the recovery
+// copies the real first bytes, whose ACK then lets the producer finish.
 func TestOutputRefusalDuringARecoveryOpenForcesOutNothing(t *testing.T) {
 	server := outputServer(t)
 	id := uuid.New()
@@ -223,36 +311,10 @@ func TestOutputRefusalDuringARecoveryOpenForcesOutNothing(t *testing.T) {
 		defer close(handled)
 		b.unacknowledgedIfAlone()
 	}
-	holding, release := make(chan struct{}), make(chan struct{})
-	var releaseOnce sync.Once
-	releaseOpen := func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(releaseOpen)
-	gate := func(o runnerwire.Open) {
-		if o.Call != 0 { // the recovery's OPEN: held while the run's own stream is refused
-			close(holding)
-			<-release
-		}
-	}
-	org, st, written := parkedProducer(t, server, id, outputLimit+outputLimit/8, gate)
-	type recovered struct {
-		res runnerwire.RecoverResult
-		err error
-	}
-	got := make(chan recovered, 1)
-	go func() {
-		var res runnerwire.RecoverResult
-		args := runnerwire.RecoverOutputArgs{Ref: placement.RunnerRefPrefix("laptop") + "local-" + id.String()}
-		err := org.Call(t.Context(), runnerwire.MethodRecoverOutput, args, &res)
-		if err == nil {
-			_, err = org.TakeStream(res.Stream)
-		}
-		got <- recovered{res, err}
-	}()
-	select {
-	case <-holding: // the recovery has sampled its start and its OPEN waits for the org
-	case <-time.After(20 * time.Second):
-		t.Fatal("the recovery's OPEN never reached the org")
-	}
+	size := outputLimit + outputChunk
+	org, st, written := parkedProducer(t, server, id, size)
+	rig := startHeldRecovery(t, server, org, id, nil, nil)
+	awaitHeld(t, rig)
 	st.Abort(runnerwire.ResetRefused)
 	select {
 	case <-handled:
@@ -267,26 +329,95 @@ func TestOutputRefusalDuringARecoveryOpenForcesOutNothing(t *testing.T) {
 		t.Fatalf("the producer ended with %v: bytes were forced out of a full buffer", err)
 	default:
 	}
-	releaseOpen()
-	select {
-	case r := <-got:
-		if r.err != nil || r.res.Unrecoverable || r.res.Gap != 0 {
-			t.Fatalf("the recovery = %+v, %v, want a copy from byte 0", r.res, r.err)
-		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("the recovery never returned")
-	}
-	if err := org.Call(t.Context(), runnerwire.MethodOutputAck, runnerwire.OutputAckArgs{RunID: id, Offset: outputLimit}, nil); err != nil {
-		t.Fatal(err)
-	}
+	rig.release()
+	replay(t, org, id, rig.await(t), pattern(size))
 	awaitWrite(t, written, "the recovery's ACK did not wake the producer")
+	if bufferLossy(server, id) {
+		t.Fatal("the output was marked unacknowledged though the recovery ACKed")
+	}
+}
+
+func awaitHeld(t *testing.T, r *recoveryRig) {
+	t.Helper()
+	select {
+	case <-r.holding:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the recovery never reached its OPEN")
+	}
+}
+
+// A refusal set aside because a recovery's OPEN was in flight stands when that OPEN fails: the producer is woken at
+// once, not left to the ACK wait.
+func TestOutputRefusalSetAsideForAFailedRecoveryOpenStillWakesTheProducer(t *testing.T) {
+	server := outputServer(t)
+	id := uuid.New()
+	handled := make(chan struct{})
+	server.streamRefused = func(b *outputBuffer) {
+		defer close(handled)
+		b.unacknowledgedIfAlone()
+	}
+	org, st, written := parkedProducer(t, server, id, outputLimit+outputChunk)
+	rig := startHeldRecovery(t, server, org, id, errors.New("the OPEN failed"), nil)
+	awaitHeld(t, rig)
+	st.Abort(runnerwire.ResetRefused)
+	select {
+	case <-handled:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the runner never handled the refusal")
+	}
+	if bufferLossy(server, id) {
+		t.Fatal("the refusal marked the output while a recovery was still opening")
+	}
+	rig.release()
+	if out := rig.await(t); out.err == nil {
+		t.Fatalf("the recovery with a failed OPEN returned %+v", out.res)
+	}
+	awaitWrite(t, written, "the producer stayed parked after the recovery's OPEN failed")
+}
+
+// A buffer that is already marked unacknowledged does not evict the start a recovery reported while its OPEN is in
+// flight: the recovery's first bytes are the output's real first bytes.
+func TestOutputLossyBufferKeepsTheStartARecoveryReported(t *testing.T) {
+	server := outputServer(t)
+	id := uuid.New()
+	size := outputLimit + outputChunk
+	org, _, written := parkedProducer(t, server, id, size)
+	markLossy := func() {
+		server.mu.Lock()
+		b := server.outputs[id]
+		server.mu.Unlock()
+		b.mu.Lock()
+		b.lossy = true
+		b.notify()
+		b.mu.Unlock()
+	}
+	rig := startHeldRecovery(t, server, org, id, nil, markLossy)
+	awaitHeld(t, rig)
+	for i := 0; i < 50; i++ { // the woken producer would evict the first part at once
+		if bufferStart(server, id) != 0 {
+			t.Fatal("a lossy buffer evicted the start a recovery had reported")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	rig.release()
+	replay(t, org, id, rig.await(t), pattern(size))
+	awaitWrite(t, written, "the producer never finished after the recovery's ACK")
+}
+
+func bufferStart(server *Server, id uuid.UUID) int64 {
+	server.mu.Lock()
+	b := server.outputs[id]
+	server.mu.Unlock()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.start()
 }
 
 // A refused OPEN while a recovery copy is running marks nothing either: the recovery is an acker.
 func TestOutputRefusedOpenWithARecoveryRunningMarksNothing(t *testing.T) {
 	server := outputServer(t)
 	id := uuid.New()
-	org, st, written := parkedProducer(t, server, id, outputLimit+outputLimit/8, nil)
+	org, st, written := parkedProducer(t, server, id, outputLimit+outputLimit/8)
 	recoverFrom(t, org, id)
 	st.Abort(runnerwire.ResetCancelled) // the run's own stream ends; the recovery copy keeps running
 	waitCopying(t, server, id, 1)

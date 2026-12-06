@@ -57,8 +57,15 @@ type outputBuffer struct {
 	lossy bool
 	// acks counts the ACKs taken, so a refusal seen before the latest one marks nothing.
 	acks uint64
-	// copying counts the streams copying this output to an org now: its own and a recovery's.
-	copying int
+	// copying counts the streams copying this output to an org now, or about to (counted before their OPEN): its own
+	// and a recovery's. refusalPending is a refusal that was set aside because a copy was running: if that copy goes
+	// before anything is ACKed, the refusal stands and the output is marked unacknowledged then (endCopy).
+	copying        int
+	refusalPending bool
+	// holds counts the recoveries that sampled their start and have not yet read from it, and holdAt is the largest
+	// such start: no part at or below it is evicted meanwhile, so the start a recovery reports is the start it copies from.
+	holds  int
+	holdAt int64
 	// drains counts copies begun and not ended; output completes when the
 	// last one ends, with the first error any of them ended with.
 	drains   int
@@ -243,6 +250,9 @@ func (b *outputBuffer) evict(force bool) error {
 		return nil
 	}
 	p := b.state.Parts[0]
+	if b.holds > 0 && p.Offset <= b.holdAt {
+		return nil // a recovery reported this start, and has not yet read from it
+	}
 	if end := p.Offset + int64(p.Size); end > b.state.Ack {
 		if !force {
 			return nil
@@ -360,6 +370,7 @@ func (b *outputBuffer) ack(offset int64) error {
 		return errOutputOffset
 	}
 	b.lossy = false
+	b.refusalPending = false
 	b.acks++
 	if offset <= b.state.Ack {
 		return nil
@@ -429,10 +440,44 @@ func (b *outputBuffer) beginCopy() {
 	b.mu.Unlock()
 }
 
+// endCopy ends a copy's count. When it was the last copy and a refusal was set aside for it, the refusal stands now.
 func (b *outputBuffer) endCopy() {
 	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.endCopyLocked()
+}
+
+func (b *outputBuffer) endCopyLocked() {
 	b.copying--
-	b.mu.Unlock()
+	if b.copying == 0 && b.refusalPending {
+		b.refusalPending = false
+		b.lossy = true
+		b.notify()
+	}
+}
+
+// reserveRecoveryLocked counts a recovery copy from start and keeps that start from being evicted until holdEnd.
+func (b *outputBuffer) reserveRecoveryLocked(start int64) {
+	b.copying++
+	b.holds++
+	b.holdAt = max(b.holdAt, start)
+}
+
+// holdEnd lets eviction pass the start a recovery reserved, waking a writer parked on the full buffer.
+func (b *outputBuffer) holdEnd() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.holds--
+	b.notify()
+}
+
+// abandonRecovery undoes reserveRecoveryLocked for a recovery whose OPEN failed.
+func (b *outputBuffer) abandonRecovery() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.holds--
+	b.endCopyLocked()
+	b.notify()
 }
 
 // unacknowledgedSince marks the output as having no acker, waking a parked Write, unless an ACK
@@ -441,7 +486,11 @@ func (b *outputBuffer) endCopy() {
 func (b *outputBuffer) unacknowledgedSince(acks uint64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.acks != acks || b.copying > 0 {
+	if b.acks != acks {
+		return
+	}
+	if b.copying > 0 {
+		b.refusalPending = true
 		return
 	}
 	b.lossy = true
@@ -454,6 +503,7 @@ func (b *outputBuffer) unacknowledgedIfAlone() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.copying > 0 {
+		b.refusalPending = true
 		return
 	}
 	b.lossy = true

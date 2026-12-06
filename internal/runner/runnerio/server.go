@@ -54,6 +54,9 @@ type Server struct {
 	markRefused func(b *outputBuffer, acks uint64)
 	// streamRefused, when set, handles a stream the org took and then refused in place of unacknowledgedIfAlone: a test seam.
 	streamRefused func(b *outputBuffer)
+	// recoveryOpening, when set, runs in a recovery after its copy is counted and before its OPEN, and its error ends
+	// the recovery as a failed OPEN does: a test seam.
+	recoveryOpening func(ctx context.Context) error
 }
 
 // New opens private output storage beneath the runner's state directory.
