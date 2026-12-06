@@ -379,8 +379,8 @@ Stage 1 writes these when it prepares a base. Every tools update writes them aga
 
 - The boot list holds exact names, never wildcards. Push courier hosts, Apple News hosts and Apple addresses reached by IP are not on it: a run records a denial for each.
 - The boot list is `deploy/macos-guest/boot-hosts.json`. It grows only from hosts a real Mac pass records.
-- A second file, `deploy/macos-guest/system-service-hosts.json`, lists more of Apple's background service hosts (software and push service set-up, location, news, weather and stocks, among others). It only tags: those hosts are denied and allowed exactly as before. It holds exact names and one narrow `*.ls.apple.com` entry, never a whole Apple domain.
-- A refusal of a host on either file on a macOS VM run carries `dest_category: apple_system_service` in its audit row's data. Its `rule_source` is `policy:denied`, `policy:default-deny`, or a vmnet drop naming the host other than a missing or mismatched SNI or a Host mismatch (`vmnet:not-http`, `vmnet:first-flight-timeout`, `vmnet:tunnel-limit`).
+- `deploy/macos-guest/system-service-hosts.json` lists more of Apple's background hosts. It only tags: nothing on it is denied or allowed differently. It holds exact names and one `*.ls.apple.com` entry.
+- A refusal of a host on either list on a macOS VM run carries `dest_category: apple_system_service` in its audit row's data. Its `rule_source` is `policy:denied`, `policy:default-deny`, or a vmnet drop naming the host other than a missing or mismatched SNI or a Host mismatch (`vmnet:not-http`, `vmnet:first-flight-timeout`, `vmnet:tunnel-limit`).
 - Rows for other hosts, vmnet drops naming only an address, a missing or mismatched SNI, and a Host mismatch carry no tag.
 - The tag is by destination and refusal class only, even for a name the run's policy covers. It names the destination, never who asked. A task's own refused request to a listed host carries the same tag.
 - To hide those rows, add `?exclude_dest_category=apple_system_service` to `GET /api/v1/audit` or `GET /api/v1/audit/export`. Without it, every row is served.
