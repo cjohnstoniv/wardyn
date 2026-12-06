@@ -156,7 +156,16 @@ func TestOrchestrator_SampleUsageUnregisteredRunner(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := o.SampleUsage(ctx, []string{"runner:A/a1"}); !errors.Is(err, context.Canceled) {
-		t.Errorf("an interrupted call: %v, want context.Canceled in the error", err)
+	empty := &usageSubstrate{fakeSubstrate: &fakeSubstrate{name: "runner:E"}, reply: func([]string) map[string]runner.SandboxUsage { return nil }}
+	cut := New(a, empty)
+	got, err = cut.SampleUsage(ctx, []string{"runner:A/a1", "runner:E/e1"})
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, runner.ErrActivityUnavailable) || !strings.Contains(err.Error(), `"runner:E/e1"`) || strings.Contains(err.Error(), `"runner:A/a1"`) {
+		t.Errorf("an interrupted call: %v, want an unavailable context.Canceled naming only the ref with no reading", err)
+	}
+	if got["runner:A/a1"].Origin != "runner:A" {
+		t.Errorf("an interrupted call dropped a reading that arrived: %v", got)
+	}
+	if _, err := o.SampleUsage(ctx, []string{"runner:A/a1"}); err != nil {
+		t.Errorf("an interrupted call whose every ref has a reading: %v, want none", err)
 	}
 }

@@ -89,8 +89,8 @@ func (s *Server) runUsageTick(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// sampleRunUsage pages through the runs holding a sandbox, asks the runner once for all their refs, and applies each
-// reading. A substrate that cannot report is no error; an error that came with readings still lets them apply.
+// sampleRunUsage pages through the runs holding a sandbox, asks the runner once per substrate group for their refs, and
+// applies each reading. A substrate that cannot report is no error; an error that came with readings still lets them apply.
 func (s *Server) sampleRunUsage(ctx context.Context, us runUsageStore, smp runner.UsageSampler) error {
 	var (
 		targets []store.RunUsageTarget

@@ -72,6 +72,42 @@ func TestCapAuditTarget_Idempotent(t *testing.T) {
 	}
 }
 
+// Only a target a cut can have produced is left alone by the cap: a valid UTF-8 prefix of 509 to 512 bytes (the cut
+// falls back at most three bytes to a rune boundary) and the marker. A marker on a target outside those bounds is cut
+// like any over-long target, so the federated row check, which refuses a target the cap would change, refuses it.
+func TestCapAuditTarget_OnlyARealCutIsLeftAlone(t *testing.T) {
+	marker := store.AuditTargetTruncatedMarker
+	for prefixLen := 505; prefixLen <= 516; prefixLen++ {
+		target := strings.Repeat("a", prefixLen) + marker
+		capped := store.CapAuditTarget(target)
+		wantSame := prefixLen >= store.MaxAuditTargetLen-3 && prefixLen <= store.MaxAuditTargetLen
+		if (capped == target) != wantSame {
+			t.Errorf("prefix %d bytes (%d in all): cap left it alone = %v, want %v", prefixLen, len(target), capped == target, wantSame)
+		}
+		// Every target here is over the limit, so the federated check accepts exactly what the cap leaves alone.
+		if problem := store.FederatedRowProblem(types.FederatedAuditRow{Target: target}); (problem == "") != wantSame {
+			t.Errorf("prefix %d bytes (%d in all): federated row problem %q, want accepted = %v", prefixLen, len(target), problem, wantSame)
+		}
+	}
+	// The four lengths a real cut gives: 512 for ASCII, and 511, 510 and 509 where a 4-byte rune straddles the cap.
+	for prefixLen := 509; prefixLen <= 512; prefixLen++ {
+		raw := strings.Repeat("a", prefixLen) + "\U0001F600" + "a"
+		if prefixLen == 512 {
+			raw = strings.Repeat("a", 600)
+		}
+		once := store.CapAuditTarget(raw)
+		if want := strings.Repeat("a", prefixLen); !strings.HasPrefix(once, want) || len(once) != prefixLen+len(marker) {
+			t.Fatalf("cut of the %d-byte case = %d bytes, want %d", prefixLen, len(once), prefixLen+len(marker))
+		}
+		if twice := store.CapAuditTarget(once); twice != once {
+			t.Errorf("prefix %d: the second cap changed the target", prefixLen)
+		}
+		if problem := store.FederatedRowProblem(types.FederatedAuditRow{Target: once}); problem != "" {
+			t.Errorf("prefix %d: a real cut was refused: %s", prefixLen, problem)
+		}
+	}
+}
+
 func TestCapAuditTarget_StaysValidUTF8(t *testing.T) {
 	// 511 ASCII bytes then a 2-byte rune: the cut at byte 512 falls inside it.
 	straddle := strings.Repeat("a", store.MaxAuditTargetLen-1) + "é" + strings.Repeat("b", 64)

@@ -44,9 +44,11 @@ func CapAuditTarget(target string) string {
 	if len(target) <= MaxAuditTargetLen {
 		return target
 	}
-	// A target this function already cut (the cut part plus the marker) is within the cap plus the marker and is left
-	// as it is, so a second cap, a replay of a stored or refused row, changes nothing.
-	if len(target) <= MaxAuditTargetLen+len(AuditTargetTruncatedMarker) && strings.HasSuffix(target, AuditTargetTruncatedMarker) {
+	// A target this function already cut is left as it is, so a second cap (a replay of a stored or refused row)
+	// changes nothing. Only what a cut can produce counts: a valid UTF-8 prefix of the cap, or up to utf8.UTFMax-1
+	// bytes short of it where the cut fell back to a rune boundary, then the marker. Anything else over the cap is cut.
+	if prefix, ok := strings.CutSuffix(target, AuditTargetTruncatedMarker); ok &&
+		len(prefix) >= MaxAuditTargetLen-(utf8.UTFMax-1) && len(prefix) <= MaxAuditTargetLen && utf8.ValidString(prefix) {
 		return target
 	}
 	// Cut at a rune boundary: the length is in bytes, but a cut inside a

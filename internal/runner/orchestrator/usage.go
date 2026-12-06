@@ -105,8 +105,14 @@ func (o *Orchestrator) SampleUsage(ctx context.Context, refs []string) (map[stri
 	}
 	wg.Wait()
 	if err := ctx.Err(); err != nil {
-		// An interrupted or timed-out call is not an answer, whatever a sampler returned when it was cut off.
-		errs = append(errs, err)
+		// An interrupted or timed-out call is not an answer for a ref that has no reading, whatever a sampler returned
+		// when it was cut off. It is said per missing ref in the "cannot report" form, so a tick that skips that is not
+		// failed by a group that ran past its bound after returning readings, and a teardown reads it as unknown.
+		for _, ref := range refs {
+			if _, ok := out[ref]; !ok {
+				errs = append(errs, &notAsked{ref: ref, err: err})
+			}
+		}
 	}
 	if len(groups) == 0 && noSampler {
 		// Every ref sits on a substrate that cannot sample: say so, so a caller never reads it as "could report and

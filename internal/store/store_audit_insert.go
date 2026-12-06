@@ -58,9 +58,9 @@ func InsertAuditEvent(ctx context.Context, pool *pgxpool.Pool, ev *types.AuditEv
 		return err
 	}
 	defer release()
-	// The cap lives at the one INSERT every audit writer reaches (api server,
-	// broker, identity, approval sweeper, spool drain), not in Server.auditEvent,
-	// which internal/approval bypasses by building its own AuditEvent values.
+	// The cap (above, after the NUL's replacement) lives at the one INSERT every audit writer reaches (api server,
+	// broker, identity, approval sweeper, spool drain), not in Server.auditEvent, which internal/approval bypasses by
+	// building its own AuditEvent values.
 	dataJSON, err := json.Marshal(ev.Data)
 	if err != nil {
 		return fmt.Errorf("store: marshal audit data: %w", err)

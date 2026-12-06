@@ -127,7 +127,8 @@ func TestRunUsage_TeardownSampleHoldExpiresDuringSample(t *testing.T) {
 	srv.WaitBackground()
 }
 
-// A read that never returns delays the stop by no more than the 3 s bound, and the run is stopped with no reading.
+// A read that never returns delays the stop by no more than the 3 s bound, and the run is stopped with no usage: a read
+// that timed out is not an answer, so nothing says the substrate could report and found nothing.
 func TestRunUsage_TeardownReadIsBounded(t *testing.T) {
 	var remaining time.Duration
 	_, cfg, run, ur := usageFixture(t, func(ctx context.Context, _ []string) (map[string]runner.SandboxUsage, error) {
@@ -149,8 +150,8 @@ func TestRunUsage_TeardownReadIsBounded(t *testing.T) {
 	if n := ur.runnerExitTailProbe.calls.Load(); n != 1 {
 		t.Errorf("StopSandbox reached %d times, want 1", n)
 	}
-	if u := usageOf(t, cfg, run.ID); u == nil || !u.Final || !u.MemoryUnmeasured || u.Source != "" || u.CPUSeconds != 0 {
-		t.Errorf("usage %+v after a read that failed, want only the no-reading mark: final and memory_unmeasured", u)
+	if u := usageOf(t, cfg, run.ID); u != nil {
+		t.Errorf("usage %+v after a read that timed out, want none: it was not an answer", u)
 	}
 	srv.WaitBackground()
 }
