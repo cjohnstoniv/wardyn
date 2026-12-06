@@ -204,3 +204,47 @@ func TestRunEvents_FnErrorDoesNotAdvanceCursor(t *testing.T) {
 		t.Fatalf("err = %v, after = %d, want fn's error with the cursor still 3", err, after)
 	}
 }
+
+// A handler that outlasts the idle bound does not cut the stream: the cut waits while the handler runs, and a
+// healthy connection is not reconnected for a slow sink.
+func TestRunEvents_SlowHandlerDoesNotCutAHealthyStream(t *testing.T) {
+	fastStreams(t, 100*time.Millisecond)
+	var conns atomic.Int32
+	srv := sseServer(t, func(w http.ResponseWriter, r *http.Request, n int, last string) {
+		conns.Add(1)
+		fmt.Fprint(w, evLine(4, RunEventReady))
+		w.(http.Flusher).Flush()
+		time.Sleep(50 * time.Millisecond)
+		fmt.Fprint(w, evLine(5, RunEventEnded))
+	})
+	var ids []uint64
+	err := followEvents(t, srv, 0, func(ev RunEvent) error {
+		if ev.ID == 4 {
+			time.Sleep(350 * time.Millisecond) // three idle bounds inside the handler
+		}
+		ids = append(ids, ev.ID)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("RunEvents: %v", err)
+	}
+	if len(ids) != 2 || ids[0] != 4 || ids[1] != 5 || conns.Load() != 1 {
+		t.Fatalf("ids = %v over %d connections, want [4 5] over one", ids, conns.Load())
+	}
+}
+
+// A silent peer is still cut after the handler returns: the pause gives back only what the wait had left.
+func TestRunEvents_SilentPeerAfterASlowHandlerStillStalls(t *testing.T) {
+	fastStreams(t, 100*time.Millisecond)
+	srv := sseServer(t, func(w http.ResponseWriter, r *http.Request, n int, last string) {
+		if n == 1 {
+			fmt.Fprint(w, evLine(4, RunEventReady))
+			w.(http.Flusher).Flush()
+		}
+		<-r.Context().Done()
+	})
+	wantStall(t, followEvents(t, srv, 0, func(ev RunEvent) error {
+		time.Sleep(250 * time.Millisecond)
+		return nil
+	}), "4")
+}
