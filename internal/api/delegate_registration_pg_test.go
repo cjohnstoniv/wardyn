@@ -749,3 +749,77 @@ func TestPortalRegistration_HeldDecisions_PG(t *testing.T) {
 		}
 	})
 }
+
+// A held registration, approved by a distinct super admin, yields a credential that exchanges to success through
+// the one configured server: before the approval the credential is refused 401 and the verifier is never asked;
+// after it, an exchange with a valid subject answers a grant the person then signs in with, and the verifier is
+// asked once, for the held registration's issuer.
+func TestPortalRegistration_HeldApprovalThenExchange_PG(t *testing.T) {
+	e := newRegPG(t)
+	x := e.verified()
+	t.Setenv(envGovernanceSecondHuman, "true")
+	change, cred, w := e.proposeHeld(t, map[string]any{"issuer": portalTestIssuer})
+	if change == "" {
+		t.Fatalf("proposal = %d %s, want 202", w.Code, w.Body.String())
+	}
+	id := e.heldID(t, change)
+	x.ver.subj = x.person("held-person", "")
+	if w := e.exchange(t, id, cred, "subject-token"); w.Code != http.StatusUnauthorized {
+		t.Fatalf("exchange before the approval = %d %s, want 401", w.Code, w.Body.String())
+	}
+	if n := x.ver.asked(); n != 0 {
+		t.Fatalf("the verifier was asked %d time(s) before the approval, want 0", n)
+	}
+	if w := e.decideHeld(t, change, "approve"); w.Code != http.StatusOK {
+		t.Fatalf("approval = %d %s, want 200", w.Code, w.Body.String())
+	}
+	tok, _ := portalToken(t, e.exchange(t, id, cred, "subject-token"))
+	if n := x.ver.asked(); n != 1 {
+		t.Fatalf("the verifier was asked %d time(s) by the approved credential's exchange, want 1", n)
+	}
+	x.ver.mu.Lock()
+	ask := x.ver.asks[0]
+	x.ver.mu.Unlock()
+	if ask.reg.Issuer != portalTestIssuer || ask.raw != "subject-token" {
+		t.Errorf("the verifier was asked %+v, want the held registration's issuer %s and the subject token", ask, portalTestIssuer)
+	}
+	if w := do(t, e.h.srv, http.MethodGet, "/api/v1/me", tok, ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), x.ver.subj.Principal) {
+		t.Errorf("GET /me with the grant = %d %s, want the portal person %s", w.Code, w.Body.String(), x.ver.subj.Principal)
+	}
+}
+
+// When the approval's commit fails, nothing it wrote stands, and the credential is refused 401 before any
+// verification: the verifier is never asked, neither for the failed approval's credential nor after it.
+func TestPortalRegistration_HeldCommitFailureRefusesBeforeVerification_PG(t *testing.T) {
+	e := newRegPG(t)
+	x := e.verified()
+	ctx := context.Background()
+	t.Setenv(envGovernanceSecondHuman, "true")
+	change, cred, w := e.proposeHeld(t, map[string]any{"issuer": portalTestIssuer})
+	if change == "" {
+		t.Fatalf("proposal = %d %s, want 202", w.Code, w.Body.String())
+	}
+	id := e.heldID(t, change)
+	for _, stmt := range []string{
+		`CREATE OR REPLACE FUNCTION regtest_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'forced'; END $$`,
+		`CREATE CONSTRAINT TRIGGER regtest_fail AFTER INSERT ON delegates DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION regtest_fail()`,
+	} {
+		if _, err := e.pool.Exec(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	approved := e.decideHeld(t, change, "approve")
+	if _, err := e.pool.Exec(ctx, `DROP TRIGGER regtest_fail ON delegates`); err != nil {
+		t.Fatal(err)
+	}
+	if approved.Code != http.StatusInternalServerError {
+		t.Fatalf("approve with a failing commit = %d %s, want 500", approved.Code, approved.Body.String())
+	}
+	x.ver.subj = x.person("commit-failed", "")
+	if w := e.exchange(t, id, cred, "subject-token"); w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "invalid_client") {
+		t.Errorf("exchange with the credential of a registration whose commit failed = %d %s, want 401 invalid_client", w.Code, w.Body.String())
+	}
+	if n := x.ver.asked(); n != 0 {
+		t.Errorf("the verifier was asked %d time(s) for a credential whose registration never committed, want 0", n)
+	}
+}
