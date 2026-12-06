@@ -167,6 +167,10 @@ func (m MacScrub) Scrub(ctx context.Context, when string) ScrubReport {
 		s.remove(ScrubMCPTables, m.path(p))
 	}
 	m.scrubRunDirs(s, when)
+	// The run's CA files are in MacTrustDir, outside the home: removed whether or not the home opens.
+	for _, p := range []string{MacCABundlePath, MacCAFullPath} {
+		s.remove(ScrubCAFiles, m.path(p))
+	}
 	m.scrubHome(s)
 	u, err := m.Keychain.UntrustRecorded(ctx)
 	s.fail("run CA records", err)
@@ -229,11 +233,8 @@ func (m MacScrub) scrubHome(s *scrubbing) {
 		return
 	}
 	defer home.Close()
-	// The run's CA files are in MacTrustDir; a guest agent that predates it wrote them in ~/.wardyn, where a kept
-	// machine may still hold them.
-	for _, p := range []string{MacCABundlePath, MacCAFullPath} {
-		s.remove(ScrubCAFiles, m.path(p))
-	}
+	// A guest agent that predates MacTrustDir wrote the run's CA files in ~/.wardyn, where a kept machine may still
+	// hold them.
 	for _, n := range macLegacyCAFiles {
 		err := home.Remove(filepath.Join(".wardyn", n))
 		if err == nil {
