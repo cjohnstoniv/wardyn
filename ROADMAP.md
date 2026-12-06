@@ -146,7 +146,7 @@ These are known ceilings. None is scheduled. Accepted residuals of the security 
 - **An `ssh_key` grant covers the start-up clone only.** The proxy's SSH agent closes when the clone finishes, so a `local_dir` workspace, which has no clone, has no SSH credential for pull or push. Rewrite the remote to HTTPS.
 - **Team mode as a sealed multi-user product.**
   - Shipped: the `admin`, `security_admin` and `user` roles, owner scoping, capability grants and per-user `wdn_` tokens ([docs/OPERATIONS.md](docs/OPERATIONS.md) "Multi-user: who can change what").
-  - Not built: SAML, SCIM provisioning of joiners and movers (SCIM removes leavers only; see "Leavers and SCIM"), a tenant structure, and custom roles beyond those three. Units and unit admins are described in [unit-admins.md](docs/operations/unit-admins.md) and [platform-tenancy.md](docs/operations/platform-tenancy.md).
+  - Not built: SAML, SCIM provisioning of joiners and movers (SCIM removes leavers, and revokes access when a group removal moves a person; see "Leavers and SCIM"), a tenant structure, and custom roles beyond those three. Units and unit admins are described in [unit-admins.md](docs/operations/unit-admins.md) and [platform-tenancy.md](docs/operations/platform-tenancy.md).
   - The admin token and local mode stay one shared always-admin credential.
 - **Age-key rotation is offline.** `wardynd -rotate-age-key` re-encrypts every stored secret in one transaction ([docs/operations/secrets-and-keys.md](docs/operations/secrets-and-keys.md#rotating-the-age-key)). The daemon must be stopped and nothing enforces that. There is no scheduled rotation.
 - **A member's inline model-access grant needs an operator integration.**

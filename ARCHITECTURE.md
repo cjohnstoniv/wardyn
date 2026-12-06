@@ -560,9 +560,10 @@ The compose stack ([`deploy/compose/docker-compose.yaml`](deploy/compose/docker-
 - A **team** deployment, the compose control plane packaged and supported as a sealed, multi-user shared service, does not exist and is not scheduled (see [ROADMAP.md](ROADMAP.md)).
   - The Dex (SSO) profile and OIDC backend exist and are CI-tested, and the console's SSO sign-in lights up when OIDC is configured.
 - Authorization under it is real:
-  - every OIDC session carries an **admin**, **security_admin** or **user** role derived at login (`WARDYN_OIDC_ROLE_MAP` against Entra App Roles, groups or email, merged with console-managed rows; unset = everyone admin, upgrade-safe);
-  - a user is scoped to their own runs and approvals with owner-or-admin gating (a foreign resource answers a byte-identical 404, no existence oracle);
-  - a user's own policy is clamped to the operator's ceiling, and a user launches a custom image only with an `image` grant.
+  - every OIDC session carries an **admin**, **security_admin** or **user** role derived at login (`WARDYN_OIDC_ROLE_MAP` against Entra App Roles, groups or email, merged with console-managed rows). With no map, everyone is admin unless the legacy `WARDYN_OIDC_OPERATOR_EMAILS` list is set, which leaves unlisted people as `user`. OIDC with neither list nor map refuses to start unless explicitly overridden;
+  - a user is scoped by default to their own runs and approvals with owner-or-admin gating (a foreign resource answers a byte-identical 404, no existence oracle);
+  - a unit's deciders can still decide eligible approvals on runs they do not own;
+  - a user's own policy is clamped to the operator's ceiling, and a user who supplies their own image needs an `image` grant, with the digest rule still applying; an operator-seeded custom image needs no individual grant.
   - Units, unit admins, deciders and envelopes build on these roles: see [unit-admins.md](docs/operations/unit-admins.md) and [platform-tenancy.md](docs/operations/platform-tenancy.md).
 - The admin token and local mode are always admin: one shared credential carries no human to demote.
 - The second admin tier, `security_admin`, holds governance authority (approvals, audit, capability grants, governance profiles, revocation) that deliberately never reaches INTO a run. `isSecurityOperator` admits it and `isOperator` does not; the two predicates sit beside each other rather than on a ladder.
