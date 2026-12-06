@@ -7,9 +7,11 @@ package guestagent
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -404,8 +406,8 @@ func TestAgentRunGitBrokerRoutes(t *testing.T) {
 	}
 }
 
-// The run's author moves from the env into git's global config; the committer env stays the run's. A write
-// that fails leaves its variable in the env.
+// The run's author moves from the env into its section of git's XDG global file; the committer env stays the
+// run's. A file that cannot be written, or an XDG_CONFIG_HOME that moves it, leaves the env as it was.
 func TestAgentRunGitIdentity(t *testing.T) {
 	ident := map[string]string{"WARDYN_TASK_MODE": "exec", "GIT_AUTHOR_NAME": "alice", "GIT_AUTHOR_EMAIL": "alice@wardyn.local",
 		"GIT_COMMITTER_NAME": "wardyn-agent:claude-code", "GIT_COMMITTER_EMAIL": "run-1@agent.wardyn.local"}
@@ -413,10 +415,8 @@ func TestAgentRunGitIdentity(t *testing.T) {
 	if code := r.a.Main([]string{"true"}); code != 0 {
 		t.Fatalf("exit %d: %s", code, r.stderr.String())
 	}
-	for _, want := range [][]string{{"git", "config", "--global", "user.name", "alice"}, {"git", "config", "--global", "user.email", "alice@wardyn.local"}} {
-		if !r.ranArgv(want...) {
-			t.Errorf("missing %q in %q", want, r.ran)
-		}
+	if b, _ := os.ReadFile(filepath.Join(r.home, MacGitAuthorConfig)); string(b) != gitAuthorSection("alice", "alice@wardyn.local") {
+		t.Errorf("%s = %q", MacGitAuthorConfig, b)
 	}
 	for k, want := range map[string]string{"GIT_AUTHOR_NAME": "", "GIT_AUTHOR_EMAIL": "", "GIT_COMMITTER_NAME": "wardyn-agent:claude-code", "GIT_COMMITTER_EMAIL": "run-1@agent.wardyn.local"} {
 		if v, ok := r.env(k); ok != (want != "") || v != want {
@@ -424,62 +424,101 @@ func TestAgentRunGitIdentity(t *testing.T) {
 		}
 	}
 
-	r = newLaunchRig(t, ident)
-	r.fail = []string{"git", "config", "--global", "user.email"}
-	if code := r.a.Main([]string{"true"}); code != 0 {
-		t.Fatalf("exit %d: %s", code, r.stderr.String())
-	}
-	if _, ok := r.env("GIT_AUTHOR_NAME"); ok {
-		t.Error("GIT_AUTHOR_NAME stayed after its write succeeded")
-	}
-	if v, _ := r.env("GIT_AUTHOR_EMAIL"); v != "alice@wardyn.local" {
-		t.Errorf("GIT_AUTHOR_EMAIL = %q after its write failed", v)
+	for name, setup := range map[string]func(r *launchRig){
+		"the file cannot be written": func(r *launchRig) { writeHome(t, r.home, ".config/git", "a file where the folder goes") },
+		"XDG_CONFIG_HOME is set":     func(r *launchRig) { r.a.Env["XDG_CONFIG_HOME"] = filepath.Join(r.home, "xdg") },
+	} {
+		r := newLaunchRig(t, ident)
+		setup(r)
+		if code := r.a.Main([]string{"true"}); code != 0 {
+			t.Fatalf("%s: exit %d: %s", name, code, r.stderr.String())
+		}
+		for k, want := range map[string]string{"GIT_AUTHOR_NAME": "alice", "GIT_AUTHOR_EMAIL": "alice@wardyn.local"} {
+			if v, _ := r.env(k); v != want {
+				t.Errorf("%s: task env %s = %q, want %q", name, k, v, want)
+			}
+		}
 	}
 }
 
-// With the system git: the person is the author by default, a repository's own user.email or user.* wins
-// for the author, the committer is always the run, and a broker route already in ~/.gitconfig is kept.
-func TestAgentRunGitIdentityWithGit(t *testing.T) {
+// Prepare, the task and the kept-machine scrub with the system git. During the run a repository's own user.*
+// names the author, the home's own ~/.gitconfig identity wins over the run's, the run's author is the default
+// where the home has none, and the committer is always the run. After the scrub the run's author is gone, the
+// broker route too, and the home keeps its own identity, including one the person set during the run.
+func TestAgentRunGitIdentityPrepareTaskScrub(t *testing.T) {
 	gitBin, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("no git on this host")
 	}
-	home := t.TempDir()
-	env := map[string]string{"HOME": home, "PATH": filepath.Dir(gitBin), "GIT_CONFIG_NOSYSTEM": "1",
-		"GIT_AUTHOR_NAME": "alice", "GIT_AUTHOR_EMAIL": "alice@wardyn.local",
-		"GIT_COMMITTER_NAME": "wardyn-agent:claude-code", "GIT_COMMITTER_EMAIL": "run-1@agent.wardyn.local"}
-	git := func(dir string, environ []string, args ...string) string {
-		t.Helper()
-		out, err := runCommand(dir, append([]string{"git"}, args...), environ, "")
-		if err != nil {
-			t.Fatalf("git %q: %v: %s", args, err, out)
-		}
-		return strings.TrimSpace(out)
-	}
-	base := []string{"HOME=" + home, "PATH=" + filepath.Dir(gitBin), "GIT_CONFIG_NOSYSTEM=1"}
-	git("", base, "config", "--global", "url.http://wardyn-proxy:3128/wardyn/gh/o/r.insteadOf", "https://github.com/o/r")
-	a := &AgentRun{Env: env, Run: runCommand}
-	a.gitIdentity()
-	task := a.environ()
-	for _, tc := range []struct{ name, local, want string }{
-		{"no repository identity", "", "alice <alice@wardyn.local>"},
-		{"a repository's user.email", "user.email=dev@example.com", "alice <dev@example.com>"},
-		{"a repository's user.*", "user.name=Dev user.email=dev@example.com", "Dev <dev@example.com>"},
+	const route = "[url \"http://wardyn-proxy:3128/wardyn/gh/o/r\"]\n\tinsteadOf = https://github.com/o/r\n"
+	run := "|wardyn-agent:claude-code <run-1@agent.wardyn.local>"
+	for _, tc := range []struct {
+		name, gitconfig, duringRun string
+		want                       map[string]string // a repository's local user.* -> the commit's author
+		after                      string            // the home's user.email after the scrub; "" = none
+		xdgKept                    bool
+	}{
+		{name: "a home with its own identity", gitconfig: "[user]\n\tname = Pat\n\temail = pat@example.com\n" + route,
+			want: map[string]string{"": "Pat <pat@example.com>", "user.email=dev@example.com": "Pat <dev@example.com>",
+				"user.name=Dev user.email=dev@example.com": "Dev <dev@example.com>"}, after: "pat@example.com"},
+		{name: "a home with no identity", gitconfig: route,
+			want: map[string]string{"": "alice <alice@wardyn.local>", "user.email=dev@example.com": "alice <dev@example.com>",
+				"user.name=Dev user.email=dev@example.com": "Dev <dev@example.com>"}},
+		{name: "the person sets an identity during the run", gitconfig: route, duringRun: "--global user.email me@example.com",
+			want: map[string]string{"": "alice <me@example.com>"}, after: "me@example.com"},
+		{name: "the person edits the run's section", gitconfig: route, duringRun: "--file .config/git/config user.email edited@example.com",
+			want: map[string]string{"": "alice <edited@example.com>"}, after: "edited@example.com", xdgKept: true},
 	} {
-		repo := t.TempDir()
-		git(repo, task, "init", "-q")
-		for _, kv := range strings.Fields(tc.local) {
-			k, v, _ := strings.Cut(kv, "=")
-			git(repo, task, "config", k, v)
+		m, root := scrubOn(t, &fakeRunner{})
+		home := filepath.Join(root, MacAgentHome)
+		writeHome(t, home, ".gitconfig", tc.gitconfig)
+		base := []string{"HOME=" + home, "PATH=" + filepath.Dir(gitBin), "GIT_CONFIG_NOSYSTEM=1"}
+		git := func(dir string, environ []string, args ...string) (string, error) {
+			out, err := runCommand(dir, append([]string{"git"}, args...), environ, "")
+			return strings.TrimSpace(out), err
 		}
-		git(repo, task, "commit", "-q", "--allow-empty", "-m", "t")
-		got := git(repo, task, "log", "-1", "--format=%an <%ae>|%cn <%ce>")
-		if want := tc.want + "|wardyn-agent:claude-code <run-1@agent.wardyn.local>"; got != want {
-			t.Errorf("%s: commit %q, want %q", tc.name, got, want)
+		a := &AgentRun{Run: runCommand, Stderr: io.Discard, Env: map[string]string{"HOME": home, "PATH": filepath.Dir(gitBin),
+			"GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "alice", "GIT_AUTHOR_EMAIL": "alice@wardyn.local",
+			"GIT_COMMITTER_NAME": "wardyn-agent:claude-code", "GIT_COMMITTER_EMAIL": "run-1@agent.wardyn.local"}}
+		if _, err := a.prepare(""); err != nil {
+			t.Fatalf("%s: prepare: %v", tc.name, err)
 		}
-	}
-	if got := git("", base, "config", "--global", "--get", "url.http://wardyn-proxy:3128/wardyn/gh/o/r.insteadOf"); got != "https://github.com/o/r" {
-		t.Errorf("broker route = %q", got)
+		task := a.environ()
+		if tc.duringRun != "" {
+			if out, err := git(home, task, append([]string{"config"}, strings.Fields(tc.duringRun)...)...); err != nil {
+				t.Fatalf("%s: git config %s: %v %s", tc.name, tc.duringRun, err, out)
+			}
+		}
+		for local, want := range tc.want {
+			repo := t.TempDir()
+			cmds := [][]string{{"init", "-q"}}
+			for _, kv := range strings.Fields(local) {
+				k, v, _ := strings.Cut(kv, "=")
+				cmds = append(cmds, []string{"config", k, v})
+			}
+			cmds = append(cmds, []string{"commit", "-q", "--allow-empty", "-m", "t"})
+			for _, c := range cmds {
+				if out, err := git(repo, task, c...); err != nil {
+					t.Fatalf("%s: git %q: %v %s", tc.name, c, err, out)
+				}
+			}
+			if got, _ := git(repo, task, "log", "-1", "--format=%an <%ae>|%cn <%ce>"); got != want+run {
+				t.Errorf("%s, local %q: commit %q, want %q", tc.name, local, got, want+run)
+			}
+		}
+
+		if rep := m.Scrub(context.Background(), ScrubAtStop); rep.Outcome != ScrubDone {
+			t.Fatalf("%s: scrub %+v", tc.name, rep)
+		}
+		if got, _ := git(home, base, "config", "--get", "user.email"); got != tc.after {
+			t.Errorf("%s: user.email after the scrub = %q, want %q", tc.name, got, tc.after)
+		}
+		if got, _ := git(home, base, "config", "--get-regexp", `^url\.`); got != "" {
+			t.Errorf("%s: a broker route is left: %q", tc.name, got)
+		}
+		if _, err := os.Lstat(filepath.Join(home, MacGitAuthorConfig)); (err == nil) != tc.xdgKept {
+			t.Errorf("%s: %s kept = %v, want %v", tc.name, MacGitAuthorConfig, err == nil, tc.xdgKept)
+		}
 	}
 }
 

@@ -8,6 +8,8 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io/fs"
 	"log/slog"
@@ -81,6 +83,7 @@ const (
 	ScrubPlaceholderFiles = "placeholder_files"
 	ScrubAWSCaches        = "aws_caches"
 	ScrubGitRoutes        = "git_routes"
+	ScrubGitAuthor        = "git_author"
 	ScrubRunDirs          = "run_dirs"
 	ScrubDesktopPassword  = "desktop_password"
 	ScrubAWSProfiles      = "aws_profiles"
@@ -267,6 +270,7 @@ func (m MacScrub) scrubHome(s *scrubbing) {
 	n, err := m.rewrite(home, ".gitconfig", func(sec []string) bool { return brokerRoute(sec[0]) })
 	s.add(ScrubGitRoutes, n)
 	s.fail(".gitconfig", err)
+	m.scrubGitAuthor(home, s)
 	recorded := m.recordedMCPTables(s)
 	n, err = m.rewrite(home, ".codex/config.toml", func(sec []string) bool { return wardynMCPTable(sec, recorded) })
 	s.add(ScrubMCPTables, n)
@@ -462,6 +466,49 @@ func dropSections(conf string, drop func(section []string) bool) (string, int) {
 		}
 	}
 	return out.String(), n
+}
+
+// MacGitAuthorConfig is git's XDG global file in the agent's home, where the launcher puts the run's author
+// (AgentRun.gitIdentity). ~/.gitconfig ranks above it, so the person's own identity there wins.
+const MacGitAuthorConfig = ".config/git/config"
+
+// gitAuthorMarker opens the [user] section gitAuthorSection writes; the digest after it covers the lines that
+// follow, so a section anyone changed no longer matches and the scrub leaves it.
+const gitAuthorMarker = "# wardyn-run-author "
+
+// gitAuthorSection is the [user] section that names the run's author.
+func gitAuthorSection(name, email string) string {
+	q := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+	keys := "\tname = \"" + q.Replace(name) + "\"\n\temail = \"" + q.Replace(email) + "\"\n"
+	return "[user]\n\t" + gitAuthorMarker + gitAuthorDigest(keys) + "\n" + keys
+}
+
+func gitAuthorDigest(keys string) string {
+	sum := sha256.Sum256([]byte(keys))
+	return hex.EncodeToString(sum[:8])
+}
+
+// wardynGitAuthor is a section gitAuthorSection wrote that nobody has changed since.
+func wardynGitAuthor(sec []string) bool {
+	if len(sec) < 3 || strings.TrimSpace(sec[0]) != "[user]" {
+		return false
+	}
+	digest, ok := strings.CutPrefix(strings.TrimSpace(sec[1]), gitAuthorMarker)
+	return ok && digest == gitAuthorDigest(strings.Join(sec[2:], ""))
+}
+
+// scrubGitAuthor drops the run's author sections from MacGitAuthorConfig, and the file when nothing else is
+// left in it. A section someone changed stays, and so does everything the person wrote.
+func (m MacScrub) scrubGitAuthor(home *os.Root, s *scrubbing) {
+	n, err := m.rewrite(home, MacGitAuthorConfig, wardynGitAuthor)
+	s.add(ScrubGitAuthor, n)
+	s.fail(MacGitAuthorConfig, err)
+	if n == 0 || err != nil {
+		return
+	}
+	if b, err := readHomeFile(home, MacGitAuthorConfig); err == nil && b != nil && strings.TrimSpace(string(b)) == "" {
+		s.fail(MacGitAuthorConfig, home.Remove(MacGitAuthorConfig))
+	}
 }
 
 // brokerRoute is a git [url "<base>/wardyn/gh/..."] or [url "<base>/wardyn/git/..."] header, the

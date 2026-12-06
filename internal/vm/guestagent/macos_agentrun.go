@@ -431,15 +431,41 @@ var (
 	hostLike = regexp.MustCompile(`^([A-Za-z0-9-]+@)?[A-Za-z0-9.-]+$`)
 )
 
-// gitIdentity is configure_git_identity (agent-run-lib.sh): the run's author (the person) goes into git's
-// global config and leaves the started process's env, so a repository's own user.* names the author. The
-// committer env stays, so a commit's committer still names the run. A variable whose write fails stays.
+// gitIdentity moves the run's author (the person) from the env into git's XDG global file, the section
+// gitAuthorSection makes, so a repository's own user.* names the author. A kept home's ~/.gitconfig, the
+// person's own, ranks above that file and is never written, so its user.* stays and wins; MacScrub drops the
+// section again unless someone changed it. The committer env stays, so a commit's committer still names the
+// run. The env stays when the section cannot be written, or when XDG_CONFIG_HOME moves the file elsewhere.
 func (a *AgentRun) gitIdentity() {
-	for _, kv := range [][2]string{{"GIT_AUTHOR_NAME", "user.name"}, {"GIT_AUTHOR_EMAIL", "user.email"}} {
-		if v := a.Env[kv[0]]; v != "" && a.git("", "config", "--global", kv[1], v) == nil {
-			delete(a.Env, kv[0])
+	name, email, home := a.Env["GIT_AUTHOR_NAME"], a.Env["GIT_AUTHOR_EMAIL"], a.Env["HOME"]
+	if name == "" || email == "" || a.Env["XDG_CONFIG_HOME"] != "" || strings.ContainsAny(name+email, "\x00\n") {
+		return
+	}
+	path := filepath.Join(home, MacGitAuthorConfig)
+	err := os.MkdirAll(filepath.Dir(path), 0o755)
+	var f *os.File
+	if err == nil {
+		f, err = os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o644)
+	}
+	if err == nil {
+		sec := gitAuthorSection(name, email)
+		if fi, serr := f.Stat(); serr == nil && fi.Size() > 0 {
+			last := make([]byte, 1)
+			if _, rerr := f.ReadAt(last, fi.Size()-1); rerr == nil && last[0] != '\n' {
+				sec = "\n" + sec
+			}
+		}
+		_, err = f.WriteString(sec)
+		if cerr := f.Close(); err == nil {
+			err = cerr
 		}
 	}
+	if err != nil {
+		a.say("the run's git author stays in the environment: " + err.Error())
+		return
+	}
+	delete(a.Env, "GIT_AUTHOR_NAME")
+	delete(a.Env, "GIT_AUTHOR_EMAIL")
 }
 
 // gitBrokerRoutes points git at the run proxy's brokers (configure_git_broker_insteadof and
