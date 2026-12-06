@@ -30,7 +30,7 @@ func TestPreviewDomainCheck(t *testing.T) {
 		{"an IPv6 address, compressed against expanded", ":8081", "http://[2001:0db8:0:0:0:0:0:5]:8080/auth/callback", "http://[2001:db8::5]:8081", "", true},
 		{"an IPv6 address, upper case against lower", ":8081", "http://[2001:DB8::5]:8080/auth/callback", "http://[2001:db8::5]:8081", "", true},
 		{"an IPv6 address, a different one", ":8081", "http://[2001:db8::5]:8080/auth/callback", "http://[2001:db8::6]:8081", "", false},
-		{"an IPv4-mapped IPv6 address against its IPv4", ":8081", "http://10.0.0.5:8080/auth/callback", "http://[::ffff:10.0.0.5]:8081", "", true},
+		{"an IPv4-mapped IPv6 address against its IPv4, which keeps its own cookies", ":8081", "http://10.0.0.5:8080/auth/callback", "http://[::ffff:10.0.0.5]:8081", "", false},
 		{"another IP address, a different one", ":8081", "http://10.0.0.5:8080/auth/callback", "http://10.0.0.6:8081", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -994,14 +994,14 @@ func PreviewDomainUnderConsole(redirectURL, advertise, originTemplate string) (p
 	return preview, console, preview == console || strings.HasSuffix(preview, "."+console)
 }
 
-// ipLiteral parses host as an IP address, IPv4-mapped IPv6 as its IPv4 and with any zone dropped, so equal
-// addresses compare equal however they were spelled.
+// ipLiteral parses host as an IP address with any zone dropped, so equal addresses compare equal however
+// they were spelled. An IPv4-mapped IPv6 host stays IPv6: a browser keeps its cookies apart from the IPv4 host's.
 func ipLiteral(host string) (netip.Addr, bool) {
 	a, err := netip.ParseAddr(host)
 	if err != nil {
 		return netip.Addr{}, false
 	}
-	return a.WithZone("").Unmap(), true
+	return a.WithZone(""), true
 }
 
 // urlHostOf is the lower-cased host of raw, without port or trailing dot; "" when it names none.
