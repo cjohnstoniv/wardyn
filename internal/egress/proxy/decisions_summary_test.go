@@ -240,3 +240,88 @@ func TestDecisionSink_SummariesDoNotStarveTheQueue(t *testing.T) {
 		t.Fatalf("reported %d, want at least the first 3 drops", s.reported)
 	}
 }
+
+// singlePosts is the single posts a stub received, by request host.
+func singlePosts(c *stubCP) map[string]cpPost {
+	byHost := map[string]cpPost{}
+	for _, p := range c.got() {
+		if !p.batch {
+			byHost[p.single.Request.Host] = p
+		}
+	}
+	return byHost
+}
+
+// wantMarked fails unless p carries an id and, when lost is set, the outage marker; and none when it is not.
+func wantMarked(t *testing.T, name string, p cpPost, lost bool) {
+	t.Helper()
+	if p.hdr.Get(DecisionIDHeader) == "" || p.hdr.Get(DecisionTimeHeader) == "" {
+		t.Fatalf("%s: the single post carries no identity: %v", name, p.hdr)
+	}
+	if got := p.hdr.Get(DecisionContactHeader); (got == DecisionContactLost) != lost || (!lost && got != "") {
+		t.Fatalf("%s: contact header %q, want lost=%v", name, got, lost)
+	}
+	if lost && p.hdr.Get(DecisionContactAgeHeader) == "" {
+		t.Fatalf("%s: no contact age", name)
+	}
+}
+
+// TestDecisionSink_SingleModeKeepsTheQueueMetadata: a decision queued in an outage, before any answer said the
+// control plane takes batches, goes out alone with its id, time and outage marker, as a decision queued with the
+// control plane in reach goes with its identity and no marker. A usage record keeps its own contract: no identity.
+func TestDecisionSink_SingleModeKeepsTheQueueMetadata(t *testing.T) {
+	c := newStubCP(t, func(int, cpPost) (int, bool) { return http.StatusAccepted, false })
+	s, start := pausedSink(c, 16, "tok")
+	s.lastOK.Store(time.Now().Add(-30 * time.Second).UnixNano())
+	s.failing.Store(true)
+	s.emit(hostLog(1))
+	s.failing.Store(false)
+	s.emit(hostLog(2))
+	usage := hostLog(3)
+	usage.Usage = &egress.ModelUsage{CallID: uuid.New(), Vendor: "v", Host: "h3.test"}
+	s.emit(usage)
+	start()
+	closeSink(t, s)
+	got := singlePosts(c)
+	wantMarked(t, "queued in the outage", got["h1.test"], true)
+	wantMarked(t, "queued with the control plane in reach", got["h2.test"], false)
+	if u := got["h3.test"]; u.hdr.Get(DecisionIDHeader) != "" || u.hdr.Get(DecisionContactHeader) != "" {
+		t.Fatalf("the usage record carries queue metadata: %v", u.hdr)
+	}
+}
+
+// TestDecisionSinkBatch_ModeTransitionKeepsTheQueueMetadata: the batch mode goes single while records wait behind
+// the one in flight, and a record too large for a batch is posted alone; each goes with its identity and marker.
+func TestDecisionSinkBatch_ModeTransitionKeepsTheQueueMetadata(t *testing.T) {
+	c := newStubCP(t, func(_ int, p cpPost) (int, bool) {
+		if p.batch {
+			return http.StatusBadGateway, false // not read as a batch: the mode goes single
+		}
+		return http.StatusAccepted, false
+	})
+	s, start := pausedSink(c, 16, "tok")
+	s.batchMax.Store(MaxDecisionBatch)
+	s.lastOK.Store(time.Now().Add(-30 * time.Second).UnixNano())
+	s.failing.Store(true)
+	s.emit(hostLog(1))
+	relayed := hostLog(2) // the mark changes, so it starts the next batch, which finds the mode single
+	relayed.Request.Relayed = true
+	s.emit(relayed)
+	start()
+	closeSink(t, s)
+	got := singlePosts(c)
+	wantMarked(t, "the record in the failed batch", got["h1.test"], true)
+	wantMarked(t, "the record behind it, carried into single mode", got["h2.test"], true)
+
+	big := newStubCP(t, func(int, cpPost) (int, bool) { return http.StatusAccepted, true })
+	s, start = pausedSink(big, 4, "tok")
+	s.batchMax.Store(MaxDecisionBatch)
+	s.lastOK.Store(time.Now().Add(-30 * time.Second).UnixNano())
+	s.failing.Store(true)
+	huge := hostLog(4)
+	huge.RuleSource = strings.Repeat("a", maxBatchBody)
+	s.emit(huge)
+	start()
+	closeSink(t, s)
+	wantMarked(t, "the record too large for a batch", singlePosts(big)["h4.test"], true)
+}

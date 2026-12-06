@@ -132,14 +132,14 @@ func (s *decisionSink) postBatches(first queuedDecision) {
 		next = nil
 		if s.batchMax.Load() < 2 {
 			s.reportDropped(&s.reported)
-			if err := s.post(q.log); err != nil {
+			if err := s.postQueued(q); err != nil {
 				s.dropped.Add(1)
 			}
 			return
 		}
 		rec, err := encodeBatchRecord(q)
 		if q.log.Usage != nil || err != nil || batchWrapper+len(rec.body) > maxBatchBody {
-			if err := s.post(q.log); err != nil {
+			if err := s.postQueued(q); err != nil {
 				s.dropped.Add(1)
 			}
 			return

@@ -244,7 +244,7 @@ func (s *decisionSink) run() {
 			s.reportDropped(&s.reported) // piggyback on the next successful flush
 			// A decision the control plane REFUSED (e.g. 413 over maxJSONBody)
 			// counts as dropped too, so it isn't silently lost from the audit trail.
-			if err := s.post(q.log); err != nil {
+			if err := s.postQueued(q); err != nil {
 				s.dropped.Add(1)
 			}
 		case <-ticker.C:
@@ -333,6 +333,16 @@ func droppedSummaryLog(n uint64) egress.DecisionLog {
 // (best-effort — must never block egress).
 func (s *decisionSink) post(log egress.DecisionLog) error {
 	return s.postRecord(log, nil)
+}
+
+// postQueued posts a decision from the queue alone, carrying the id, queue time and outage marker it was stamped
+// with (queued), so the control plane stores it once and with its marker whichever way it was delivered. A usage
+// record goes as it always has, with no identity: the door ingests it as a count before it reads one.
+func (s *decisionSink) postQueued(q queuedDecision) error {
+	if q.log.Usage != nil {
+		return s.post(q.log)
+	}
+	return s.postRecord(q.log, &recordIdentity{id: q.id, at: q.at, lost: q.lost, ageS: q.ageS})
 }
 
 // recordIdentity is a batch record's id and decided time, which its single post carries in headers, and,

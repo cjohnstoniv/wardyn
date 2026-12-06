@@ -40,7 +40,7 @@ func rawDecisions(t *testing.T, body []byte) [][]byte {
 
 // The single post a batch falls back to sends the flat decision, byte for byte what the batch carried for that
 // record, masked, with the relayed mark kept, and adds the record's id and decided time in two headers. The
-// first post, a single before any batch, and a usage post carry neither.
+// first post, a single before any batch, carries its own id and queue time too; a usage post carries neither.
 func TestDecisionSinkBatch_SingleFallbackCarriesIdentity(t *testing.T) {
 	const secret = "tok-q54-identity-secret"
 	key := uuid.New()
@@ -64,8 +64,8 @@ func TestDecisionSinkBatch_SingleFallbackCarriesIdentity(t *testing.T) {
 	if got := shape(posts); got != "s b2 s s" {
 		t.Fatalf("posts %q, want %q", got, "s b2 s s")
 	}
-	if posts[0].hdr.Get(DecisionIDHeader) != "" || posts[0].hdr.Get(DecisionTimeHeader) != "" {
-		t.Fatalf("the first post, before any batch, carries identity headers: %v", posts[0].hdr)
+	if posts[0].hdr.Get(DecisionIDHeader) == "" || posts[0].hdr.Get(DecisionTimeHeader) == "" || posts[0].hdr.Get(DecisionContactHeader) != "" {
+		t.Fatalf("the first post, before any batch, carries %v, want its identity and no outage marker", posts[0].hdr)
 	}
 	raws := rawDecisions(t, posts[1].body)
 	for k, single := range posts[2:] {
