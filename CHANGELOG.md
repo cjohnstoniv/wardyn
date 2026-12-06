@@ -13,7 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Changed
 
-- A run whose image is not registered as a prewrapped base image, on a control plane that can check one, is now told first how to register it, and an image named by tag is told to register it by digest. A member is told to ask an admin or security admin to register it, and for an image grant on the digest if needed; a workspace is told to select the checked digest as its base image, or run that digest explicitly. The missing image builder is mentioned after, and not at all on the workspace path. A refusal for an image a workspace chose names it as the workspace's saved base image and never prints its reference.
+- A run whose image is not registered as a prewrapped base image, on a control plane that can check one, is now told first how to register it, and an image named by tag is told to register it by digest. A member is told to ask an admin or security admin to register it, and for an image grant on the digest if needed; a workspace is told to select the checked digest as its base image, or run that digest explicitly. The missing image builder is mentioned after, and not at all on the workspace path. A refusal for an image a workspace chose names it as the workspace's saved base image and never prints its reference, including the digest-rule refusal, a prewrapped image that has not passed its check, and the digest-rule refusal of a revive, which names the run's saved image.
 
 ### Fixed
 
