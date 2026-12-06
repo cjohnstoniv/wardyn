@@ -24,6 +24,9 @@ func TestDecodeDecisionRow_ReadsTheOutageMarker(t *testing.T) {
 		{"labelled", `{"host":"a.example.com","cp_contact":"lost","contact_age_s":42}`, true, 42 * time.Second},
 		{"labelled with no age", `{"host":"a.example.com","cp_contact":"lost"}`, true, 0},
 		{"a negative age reads as zero", `{"cp_contact":"lost","contact_age_s":-3}`, true, 0},
+		{"the largest age a duration holds", `{"cp_contact":"lost","contact_age_s":9223372036}`, true, 9223372036 * time.Second},
+		{"one past it reads as the largest", `{"cp_contact":"lost","contact_age_s":9223372037}`, true, 9223372036 * time.Second},
+		{"the largest integer reads as the largest, not negative", `{"cp_contact":"lost","contact_age_s":9223372036854775807}`, true, 9223372036 * time.Second},
 		{"unlabelled", `{"host":"a.example.com"}`, false, 0},
 		{"another label", `{"cp_contact":"ok","contact_age_s":9}`, false, 9 * time.Second},
 	}

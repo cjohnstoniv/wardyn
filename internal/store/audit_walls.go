@@ -93,7 +93,7 @@ func DecodeDecisionRow(ev types.AuditEvent, recordedAt time.Time, seq int64) (De
 		Reason: d.RefusalReason, LayerName: d.LayerName, MatchedRule: d.MatchedRule, DecidedAt: d.ObservedAt,
 		Cause: d.Cause, Flow: d.Flow, UpstreamFault: d.UpstreamFault, Via: d.Via, Sponsor: d.Sponsor,
 		Workload: d.RunWorkload, Format: 1,
-		ContactLost: d.CPContact == "lost", ContactAge: time.Duration(max(0, d.ContactAgeS)) * time.Second,
+		ContactLost: d.CPContact == "lost", ContactAge: time.Duration(min(max(0, d.ContactAgeS), auditWallsMaxContactAgeS)) * time.Second,
 	}
 	if ev.RunID != nil {
 		r.RunID = *ev.RunID
@@ -125,6 +125,9 @@ const (
 	auditWallsHold    = "egress.hold"
 	auditWallsPending = "egress.pending"
 )
+
+// auditWallsMaxContactAgeS is the most seconds a time.Duration holds; a longer stored age reads as that.
+const auditWallsMaxContactAgeS = (1<<63 - 1) / int64(time.Second)
 
 // auditWallsDroppedPrefix is the rule_source of the proxy's summary of decisions it could not post; the
 // count follows it (decisionSink.reportDropped).
