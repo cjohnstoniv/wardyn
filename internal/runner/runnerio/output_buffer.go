@@ -422,12 +422,26 @@ func (b *outputBuffer) read(ctx context.Context, offset int64, data []byte) (int
 	}
 }
 
+// beginCopy counts a stream about to copy this output; endCopy ends the count.
+func (b *outputBuffer) beginCopy() {
+	b.mu.Lock()
+	b.copying++
+	b.mu.Unlock()
+}
+
+func (b *outputBuffer) endCopy() {
+	b.mu.Lock()
+	b.copying--
+	b.mu.Unlock()
+}
+
 // unacknowledgedSince marks the output as having no acker, waking a parked Write, unless an ACK
-// came after acks was read: a recovery that ACKs before the refusal reaches the runner is an acker.
+// came after acks was read or another copy of it is running: a recovery that ACKs before the refusal
+// reaches the runner, or is still copying, is an acker.
 func (b *outputBuffer) unacknowledgedSince(acks uint64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.acks != acks {
+	if b.acks != acks || b.copying > 0 {
 		return
 	}
 	b.lossy = true

@@ -24,11 +24,15 @@ func (s *Server) sendOutput(peer *runnerwire.Peer, id uuid.UUID, b *outputBuffer
 	go func() {
 		delay := 50 * time.Millisecond
 		for {
+			// The copy is counted from before the OPEN, so no refusal of another stream sees this one missing in the
+			// interval between the org taking the OPEN and the copy starting.
+			b.beginCopy()
 			st, err := peer.Open(ctx, runnerwire.Open{Kind: runnerwire.KindOutput, Target: id.String(), Offset: offset})
 			if err == nil {
 				s.copyOutput(ctx, st, b, offset)
 				return
 			}
+			b.endCopy()
 			var reset *runnerwire.ResetError
 			if !errors.As(err, &reset) {
 				return
@@ -53,7 +57,8 @@ func (s *Server) sendOutput(peer *runnerwire.Peer, id uuid.UUID, b *outputBuffer
 	}()
 }
 
-// refusedOutput marks b as having no acker, unless an ACK came after acks was read (see unacknowledgedSince).
+// refusedOutput marks b as having no acker, unless an ACK came after acks was read or a copy is running (see
+// unacknowledgedSince).
 func (s *Server) refusedOutput(b *outputBuffer, acks uint64) {
 	if s.markRefused != nil {
 		s.markRefused(b, acks)
@@ -63,18 +68,14 @@ func (s *Server) refusedOutput(b *outputBuffer, acks uint64) {
 }
 
 // copyOutput copies b to st from offset until the output ends, st ends or ctx does. It serves a run's own output
-// stream and a recovery's. A stream the org took and then refused (its sink yielded to another process) is the same
+// stream and a recovery's, and the caller has counted the copy (beginCopy) before the OPEN that made st: copyOutput
+// ends the count. A stream the org took and then refused (its sink yielded to another process) is the same
 // refusal as one that answers the OPEN, and it wakes a parked agent the same way, unless another copy of the
 // output is still running: that copy's org still ACKs, so the output is not without an acker. Past ACKs on the
 // refused stream itself do not count, which is why this does not compare ACK counts as an OPEN's refusal does.
 func (s *Server) copyOutput(ctx context.Context, st *runnerwire.Stream, b *outputBuffer, offset int64) {
-	b.mu.Lock()
-	b.copying++
-	b.mu.Unlock()
 	defer func() {
-		b.mu.Lock()
-		b.copying--
-		b.mu.Unlock()
+		b.endCopy()
 		if reset := (*runnerwire.ResetError)(nil); errors.As(st.Err(), &reset) && reset.Code == runnerwire.ResetRefused {
 			s.refusedStream(b)
 		}
@@ -172,12 +173,18 @@ func (s *Server) recoverOutput(ctx context.Context, peer *runnerwire.Peer, id ui
 	// copy starts after them, and only for an org that says it can mark one.
 	start := found.start()
 	lost := (start != 0 && !args.Gap) || found.interrupted || found.stopped != nil || found.state.Failure != ""
+	if !lost {
+		// Counted with the start sample, before the OPEN: a refusal of another stream from here on sees this copy and
+		// does not force out the bytes it promised from start.
+		found.copying++
+	}
 	found.mu.Unlock()
 	if lost {
 		return runnerwire.RecoverResult{Unrecoverable: true}, nil
 	}
 	st, err := peer.Open(ctx, runnerwire.Open{Kind: runnerwire.KindOutput, Target: args.Ref, Call: id})
 	if err != nil {
+		found.endCopy()
 		return nil, err
 	}
 	go s.copyOutput(s.life(peer), st, found, start)
