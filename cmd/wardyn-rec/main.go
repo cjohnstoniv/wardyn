@@ -103,6 +103,10 @@ func exit(err error) {
 
 func run(args []string) error {
 	fs := flag.NewFlagSet("wardyn-rec", flag.ContinueOnError)
+	// The parser's diagnostic and usage text are collected, then said on stderr best effort, as every other
+	// diagnostic is: a stderr nobody reads cannot hold a recorder that was given a bad argument or -help.
+	var usage bytes.Buffer
+	fs.SetOutput(&usage)
 	castDir := fs.String("cast-dir", "/var/log/wardyn", "directory for in-progress recordings")
 	runID := fs.String("run", "", "run id (required)")
 	// asciinemaBin lets tests point at a stub; defaults to PATH lookup.
@@ -126,6 +130,9 @@ func run(args []string) error {
 	recordingOnly := fs.Bool("recording-only", false, "keep the agent's terminal output in the recording alone: none of it reaches stdout or stderr, whatever "+types.RecorderStdoutEnv+" asks")
 
 	if err := fs.Parse(args); err != nil {
+		if usage.Len() > 0 {
+			warnBestEffort(strings.TrimSuffix(usage.String(), "\n"))
+		}
 		return err
 	}
 	if *contract {
@@ -184,13 +191,14 @@ func run(args []string) error {
 		}
 		exitCode, err := runAsciinema(path, cast, agentArgv, recStdout)
 		if err != nil {
-			// Reported here, ahead of the closing line finishCopy writes, so that line is the last thing in the log.
+			// Reported before finishCopy, so it is written ahead of any closing line, best effort: one stderr has not
+			// taken within diagWait may still land after that line, and a reader then takes the output as incomplete.
 			warnBestEffort("wardyn-rec: " + err.Error())
 			finishCopy()
 			return errReported
 		}
-		// Delivery first, so its diagnostics land ahead of the closing line; the copy has been streaming the output
-		// all along and only its last lines wait for delivery. finishCopy's join is bounded.
+		// Delivery first, so its diagnostics are written ahead of the closing line (best effort, as above); the copy has
+		// been streaming the output all along and only its last lines wait for delivery. finishCopy's join is bounded.
 		return deliverThenExit(cast, *outDir, upload, exitCode, finishCopy)
 	}
 
@@ -219,7 +227,8 @@ func run(args []string) error {
 	res, err := recordToLog(log, agentArgv, agentOut, agentErr)
 	if frame && err == nil && !res.cut && !res.mirrorLost {
 		// The terminal was given every byte the log holds, and the log holds all of the agent's output: the closing line
-		// says so, after delivery and its diagnostics (deliverThenExit), as the last thing this process writes.
+		// says so, written after delivery and its diagnostics (deliverThenExit). A diagnostic stderr was slow to take can
+		// still land after it, and the output then reads as incomplete.
 		finishCopy = func() { _ = writeMarkerLine(types.RecorderStdoutEndLine) }
 	}
 	exitCode := res.code
@@ -242,7 +251,7 @@ func run(args []string) error {
 			"output it wrote later is not in the recording or the copy, which is incomplete")
 	}
 	if err != nil {
-		// Reported here, ahead of the closing line finishCopy writes, as on the asciinema path.
+		// Reported before finishCopy, best effort, as on the asciinema path.
 		warnBestEffort("wardyn-rec: " + err.Error())
 		finishCopy()
 		return errReported
@@ -251,7 +260,8 @@ func run(args []string) error {
 	if *uploadURL != "" {
 		upload = func() error { return retryFinal(func() error { return uploadLog(log, *uploadURL, *runToken) }) }
 	}
-	// Delivery first, so its diagnostics land ahead of the closing line; finishCopy's join is bounded.
+	// Delivery first, so its diagnostics are written ahead of the closing line (best effort); finishCopy's join is
+	// bounded.
 	return deliverThenExit(log, *outDir, upload, exitCode, finishCopy)
 }
 
@@ -267,8 +277,9 @@ func deliverAndExit(srcPath, outDir string, upload func() error, exitCode int) e
 	return deliverThenExit(srcPath, outDir, upload, exitCode, func() {})
 }
 
-// deliverThenExit is deliverAndExit with closeCopy run after delivery and before the exit: the closing line of the
-// stdout copy is the last thing the process writes, so the diagnostics of delivery cannot follow it.
+// deliverThenExit is deliverAndExit with closeCopy run after delivery and before the exit, so the diagnostics of
+// delivery are written ahead of the closing line of the stdout copy. They are best effort: one stderr has not taken
+// within diagWait may still land after that line, and a reader then takes the output as incomplete.
 func deliverThenExit(srcPath, outDir string, upload func() error, exitCode int, closeCopy func()) error {
 	if derr := deliver(srcPath, outDir, upload); derr != nil {
 		warnBestEffort("wardyn-rec: recording delivery failed (non-fatal): " + derr.Error())

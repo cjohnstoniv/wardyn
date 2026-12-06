@@ -787,7 +787,8 @@ func TestRun_AFailedDeliveryWithABlockedStderrKeepsTheStatus(t *testing.T) {
 }
 
 // An error the recorder reports, with a stderr nobody reads, holds it no longer than a diagnostic may: it exits 1 all
-// the same, whether run says the error itself (an agent that cannot start) or main does (a missing -run).
+// the same, whether run says the error itself (an agent that cannot start, a flag the parser rejects, with its usage)
+// or main does (a missing -run).
 func TestRun_AnErrorWithABlockedStderrStillExits1(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -796,7 +797,9 @@ func TestRun_AnErrorWithABlockedStderrStillExits1(t *testing.T) {
 	for name, args := range map[string][]string{
 		"the agent cannot start": {"-cast-dir", t.TempDir(), "-run", "run-1", "-asciinema", "definitely-not-a-real-binary-xyz",
 			"--", "definitely-not-a-real-agent-xyz"},
-		"main reports run's error": {"-cast-dir", t.TempDir(), "--", "true"},
+		"main reports run's error":     {"-cast-dir", t.TempDir(), "--", "true"},
+		"the parser rejects a flag":    {"-nosuchflag"},
+		"the parser is asked for help": {"-help"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, w, err := os.Pipe()
