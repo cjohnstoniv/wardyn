@@ -3,10 +3,11 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # configure_git_identity (deploy/images/common/agent-run-lib.sh) with the system git: the run's author (the
-# person) moves from GIT_AUTHOR_* into the start of ~/.gitconfig, so a repository's own user.*, the file's own
-# identity and an includeIf work identity name the author, while GIT_COMMITTER_* stays in the env and a commit's
-# committer still names the run. The broker rewrites already in ~/.gitconfig are kept, a boot pane's second call
-# only drops the env, and a failed write keeps the env as dispatch sent it. The macOS launcher's half is internal/vm/guestagent's TestAgentRunGitIdentity.
+# person) moves from GIT_AUTHOR_* into the start of git's XDG file, so a repository's own user.*, ~/.gitconfig's
+# identity and an includeIf work identity in either file name the author, while GIT_COMMITTER_* stays in the env
+# and a commit's committer still names the run. The broker rewrites already in ~/.gitconfig are kept, a boot
+# pane's second call only drops the env, a link and the file's mode are kept, and a failed write keeps both the
+# file and the env as they were. The macOS launcher's half is internal/vm/guestagent's TestAgentRunGitIdentity.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 LIB="$PWD/deploy/images/common/agent-run-lib.sh"
@@ -52,7 +53,7 @@ got="$(run "$home" 'git config user.name Dev; git config user.email dev@example.
 # A boot pane: prep already wrote the config; the tmux server's env still has the author.
 got="$(run "$home" :)"
 [[ "$got" == "alice <alice@wardyn.local>|wardyn-agent:claude-code <run-1@agent.wardyn.local>|" \
-    && "$(git config --file "$home/.gitconfig" --get-all user.email)" == "alice@wardyn.local" ]] \
+    && "$(git config --file "$home/.config/git/config" --get-all user.email)" == "alice@wardyn.local" ]] \
     && ok "a second call leaves one user.email and drops the env" || bad "second call: $got"
 
 # A work identity an includeIf reads for some repositories wins over the run's; a repository's own user.* wins
@@ -86,8 +87,50 @@ got="$(run "$own" :)"
 [[ "$got" == "Pat <pat@example.com>|wardyn-agent:claude-code <run-1@agent.wardyn.local>|" ]] \
     && ok "~/.gitconfig's own identity is the author" || bad "own identity: $got"
 
-# A ~/.gitconfig that cannot be written: the env stays, so the person is still the author.
-bad_home="$tmp/badhome"; mkdir -p "$bad_home/.gitconfig"
+# The same with the includeIf in git's XDG file beside an unrelated ~/.gitconfig.
+xwork="$tmp/xwork"; mkdir -p "$xwork/repos" "$xwork/.config/git"
+printf '[core]\n\teditor = vi\n' >"$xwork/.gitconfig"
+printf '[includeIf "gitdir:%s/"]\n\tpath = %s\n' "$xwork/repos" "$work/work.gitconfig" >"$xwork/.config/git/config"
+repo="$(mktemp -d "$xwork/repos/r.XXXXXX")"
+got="$(env -i PATH="$PATH" "${quiet[@]}" HOME="$xwork" GIT_CONFIG_NOSYSTEM=1 \
+    GIT_AUTHOR_NAME=alice GIT_AUTHOR_EMAIL=alice@wardyn.local \
+    GIT_COMMITTER_NAME=wardyn-agent:claude-code GIT_COMMITTER_EMAIL=run-1@agent.wardyn.local \
+    bash -c 'set -euo pipefail; . "$1"; configure_git_identity; cd "$2"; git init -q; git commit -q --allow-empty -m t
+        git log -1 --format="%an <%ae>|%cn <%ce>"' _ "$LIB" "$repo")"
+[[ "$got" == "Work <work@example.com>|wardyn-agent:claude-code <run-1@agent.wardyn.local>" ]] \
+    && ok "an includeIf work identity in the XDG file beats the run's beside an unrelated ~/.gitconfig" \
+    || bad "XDG includeIf beside ~/.gitconfig: $got"
+
+# A ~/.gitconfig identity beside an XDG file keeps it; nothing is written.
+gown="$tmp/gown"; mkdir -p "$gown/.config/git"; printf '[user]\n\tname = Pat\n\temail = pat@example.com\n' >"$gown/.gitconfig"
+printf '[core]\n\teditor = vi\n' >"$gown/.config/git/config"
+got="$(run "$gown" :)"
+[[ "$got" == "Pat <pat@example.com>|wardyn-agent:claude-code <run-1@agent.wardyn.local>|" \
+    && "$(cat "$gown/.config/git/config")" == "$(printf '[core]\n\teditor = vi')" ]] \
+    && ok "~/.gitconfig's identity beside an XDG file is the author; the XDG file is untouched" || bad "~/.gitconfig identity beside XDG: $got"
+
+# An XDG file that is a link to a 0600 file: the target gets the author first, keeps its mode, and stays linked.
+lnk="$tmp/lnk"; mkdir -p "$lnk/.config/git" "$lnk/dot"; printf '[core]\n\teditor = vi\n' >"$lnk/dot/gitconfig"
+chmod 600 "$lnk/dot/gitconfig"; ln -s "$lnk/dot/gitconfig" "$lnk/.config/git/config"
+got="$(run "$lnk" :)"
+[[ "$got" == "alice <alice@wardyn.local>|wardyn-agent:claude-code <run-1@agent.wardyn.local>|" && -L "$lnk/.config/git/config" \
+    && "$(stat -c %a "$lnk/dot/gitconfig")" == 600 && "$(head -1 "$lnk/dot/gitconfig")" == "[user]" \
+    && "$(tail -1 "$lnk/dot/gitconfig")" == "$(printf '\teditor = vi')" ]] \
+    && ok "a linked XDG file: its target gets the author first and keeps its mode" || bad "linked XDG file: $got $(stat -c %a "$lnk/dot/gitconfig")"
+
+# A failed rename (mv refuses): the XDG file keeps its content and mode, no temporary file is left, the env stays.
+fail_home="$tmp/failhome"; mkdir -p "$fail_home/.config/git" "$tmp/shim"
+printf '[core]\n\teditor = vi\n' >"$fail_home/.config/git/config"; chmod 640 "$fail_home/.config/git/config"
+before="$(cat "$fail_home/.config/git/config")"
+printf '#!/bin/sh\nexit 1\n' >"$tmp/shim/mv"; chmod +x "$tmp/shim/mv"
+left="$(env -i PATH="$tmp/shim:$PATH" "${quiet[@]}" HOME="$fail_home" GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=alice GIT_AUTHOR_EMAIL=alice@wardyn.local \
+    bash -c 'set -euo pipefail; . "$1"; configure_git_identity; echo "${GIT_AUTHOR_NAME-}|${GIT_AUTHOR_EMAIL-}"' _ "$LIB")"
+[[ "$left" == "alice|alice@wardyn.local" && "$(cat "$fail_home/.config/git/config")" == "$before" \
+    && "$(stat -c %a "$fail_home/.config/git/config")" == 640 && -z "$(find "$fail_home/.config/git" -name '.wardyn-gitconfig.*')" ]] \
+    && ok "a failed write keeps the XDG file, its mode and the author env" || bad "failed rename: $left"
+
+# An XDG file that cannot be written (a directory): the env stays, so the person is still the author.
+bad_home="$tmp/badhome"; mkdir -p "$bad_home/.config/git/config"
 left="$(env -i PATH="$PATH" "${quiet[@]}" HOME="$bad_home" GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=alice GIT_AUTHOR_EMAIL=alice@wardyn.local \
     bash -c 'set -euo pipefail; . "$1"; configure_git_identity; echo "${GIT_AUTHOR_NAME-}|${GIT_AUTHOR_EMAIL-}"' _ "$LIB")"
 [[ "$left" == "alice|alice@wardyn.local" ]] && ok "a failed write keeps the author env" || bad "failed write: $left"
@@ -95,7 +138,7 @@ left="$(env -i PATH="$PATH" "${quiet[@]}" HOME="$bad_home" GIT_CONFIG_NOSYSTEM=1
 # Dispatch from before this change, or a hand-run container: no author env, nothing written.
 none="$tmp/nohome"; mkdir -p "$none"
 env -i PATH="$PATH" "${quiet[@]}" HOME="$none" GIT_CONFIG_NOSYSTEM=1 bash -c 'set -euo pipefail; . "$1"; configure_git_identity' _ "$LIB"
-[[ ! -e "$none/.gitconfig" ]] && ok "no author env: ~/.gitconfig is not touched" || bad "no author env wrote ~/.gitconfig"
+[[ ! -e "$none/.gitconfig" && ! -e "$none/.config" ]] && ok "no author env: no git config is written" || bad "no author env wrote a git config"
 
 echo "git $(git --version | awk '{print $3}')"
 echo "--- test-git-identity: $([[ $fail -eq 0 ]] && echo PASS || echo FAIL) ---"

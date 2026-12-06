@@ -433,11 +433,12 @@ var (
 
 // gitIdentity moves the run's author (the person) from the env into git's global config, so a repository's own
 // user.* names the author. Only a key neither global file sets is written, each in a section gitAuthorSection
-// marks, at the start of the file `git config --global` writes: a kept home's own user.name and user.email, and
-// any [user] or [include]/[includeIf] after it (a work identity for some repositories), win over the run's, each
-// key on its own. MacScrub drops the sections again unless someone changed them. The committer env stays, so a
-// commit's committer still names the run. The env stays when the file cannot be written, or when
-// XDG_CONFIG_HOME moves git's XDG file where the scrub does not look.
+// marks, at the start of git's XDG file (~/.config/git/config, made 0644 in a 0755 directory when absent). git
+// reads that file first of the global files, so ~/.gitconfig, a [user] or [include]/[includeIf] (a work
+// identity for some repositories) in either file, and a repository's own config all win, each key on its own.
+// MacScrub drops the sections again unless someone changed them. The committer env stays, so a commit's
+// committer still names the run. The env stays when the file cannot be written, or when XDG_CONFIG_HOME moves
+// git's XDG file where the scrub does not look.
 func (a *AgentRun) gitIdentity() {
 	name, email, home := a.Env["GIT_AUTHOR_NAME"], a.Env["GIT_AUTHOR_EMAIL"], a.Env["HOME"]
 	if name == "" || email == "" || a.Env["XDG_CONFIG_HOME"] != "" || strings.ContainsAny(name+email, "\x00\n") {
@@ -451,13 +452,11 @@ func (a *AgentRun) gitIdentity() {
 		}
 	}
 	if secs != "" {
-		target := files[0]
-		if _, err := os.Lstat(target); errors.Is(err, os.ErrNotExist) {
-			if _, err := os.Lstat(files[1]); err == nil {
-				target = files[1]
-			}
+		err := os.MkdirAll(filepath.Dir(files[1]), 0o755)
+		if err == nil {
+			err = prependConfig(files[1], secs)
 		}
-		if err := prependConfig(target, secs); err != nil {
+		if err != nil {
 			a.say("the run's git author stays in the environment: " + err.Error())
 			return
 		}
