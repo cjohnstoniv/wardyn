@@ -37,6 +37,8 @@ import {
   UNTIL_PRESETS,
 } from "./copy";
 import { DECIDERS_INBOX } from "./copy/deciders-inbox";
+import { RULES_UNREADABLE } from "./copy/approvals";
+import { RulesUnreadableNotice } from "./rules-unreadable-notice";
 
 // How far each scope reaches, narrowest first: a unit rule's max_scope allows nothing above its own rank.
 const SCOPE_RANK: Record<ApprovalScope, number> = { once: 0, until: 1, run: 2, always: 3 };
@@ -65,7 +67,7 @@ export function ReasonDialog({
   onSubmit,
 }: {
   // maxScope: the governing unit rule's cap on how far one decision reaches; scopes wider than it are disabled.
-  prompt: { id: string; action: "approve" | "deny"; kind: ApprovalRequest["kind"]; maxScope?: ApprovalScope; hideAlways?: boolean } | null;
+  prompt: { id: string; action: "approve" | "deny"; kind: ApprovalRequest["kind"]; maxScope?: ApprovalScope; hideAlways?: boolean; rulesUnreadable?: boolean } | null;
   // Whether THIS run resolves to an onboarded workspace — Always writes there,
   // so it's greyed out without one. Default false: a caller that forgets to
   // pass it shows Always disabled rather than offering a click the server
@@ -93,7 +95,9 @@ export function ReasonDialog({
   // The cap and Always's removal only matter where a scope can be chosen (egress_domain). Every other kind keeps the
   // invisible "run" default, so decisionArgs sends what it always has.
   const showScope = prompt?.kind === "egress_domain";
-  const maxScope = showScope ? prompt?.maxScope : undefined;
+  // The approval rules cannot be read: the decision reaches Once at most, whatever cap the row carries.
+  const unreadable = showScope && !!prompt?.rulesUnreadable;
+  const maxScope = showScope ? (unreadable ? "once" : prompt?.maxScope) : undefined;
   const overCap = (s: ApprovalScope) => aboveCap(s, maxScope);
   const [scope, setScope] = React.useState<ApprovalScope>(() => openingScope(maxScope));
   // ISO string once chosen; null until the operator picks a preset or a time.
@@ -177,6 +181,7 @@ export function ReasonDialog({
           </DialogDescription>
         </DialogHeader>
 
+        {unreadable && approve && <RulesUnreadableNotice className="rounded-lg border border-border bg-muted/40 px-3 py-2" />}
         {showScope && (
           <div className="space-y-2 py-1">
             <div className="space-y-2" role="radiogroup" aria-label="Decision scope" {...scopeGroup.containerProps}>
@@ -186,8 +191,12 @@ export function ReasonDialog({
                 const item = disabled ? null : scopeGroup.itemProps(choosable.indexOf(s));
                 const label = approve ? APPROVAL_SCOPE_LABEL[s] : DENY_SCOPE_LABEL[s];
                 const hint = capped
-                  ? DECIDERS_INBOX.SCOPE_CAP(APPROVAL_SCOPE_LABEL[maxScope!].replace(/…$/, ""))
-                  : disabled
+                  ? unreadable
+                    ? RULES_UNREADABLE.SCOPE_HINT
+                    : DECIDERS_INBOX.SCOPE_CAP(APPROVAL_SCOPE_LABEL[maxScope!].replace(/…$/, ""))
+                  : unreadable && approve && s === "once"
+                    ? RULES_UNREADABLE.ONCE_HINT
+                    : disabled
                     ? alwaysReason
                     : approve ? APPROVAL_SCOPE_HINT[s] : DENY_SCOPE_HINT[s];
                 return (

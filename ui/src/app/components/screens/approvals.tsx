@@ -51,6 +51,7 @@ import { NEEDS_YOU } from "../wardyn/copy/needs-you";
 import { APPROVALS } from "../../lib/approvals-copy";
 import { PUSH } from "../wardyn/copy/push";
 import { APPROVALS_TAB, APPROVAL_MCP_CALL, APPROVAL_POLICY } from "../wardyn/copy/approvals";
+import { afterScopeRefusal, rulesUnreadableNow } from "../../lib/rules-unreadable";
 import { FILE_DOWNLOAD_CARD, HOST_CALL_CARD, KUBE_CALL_CARD } from "../wardyn/copy/files-review";
 import { DECIDERS_INBOX } from "../wardyn/copy/deciders-inbox";
 import { escapeUnsafeRunes } from "../../lib/escape-runes";
@@ -369,12 +370,8 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
   );
   const { refused, presetRefused, noteRefusal, withWallsRefusal } = useRefusedApprovals();
   const [prompt, setPrompt] = React.useState<{
-    id: string;
-    action: "approve" | "deny";
-    kind: ApprovalRequest["kind"];
-    maxScope?: ApprovalScope;
-    hideAlways?: boolean;
-    runId: string;
+    id: string; action: "approve" | "deny"; kind: ApprovalRequest["kind"]; runId: string;
+    maxScope?: ApprovalScope; hideAlways?: boolean; rulesUnreadable?: boolean;
   } | null>(null);
   const promptHasWorkspace = useRunHasWorkspace(prompt?.runId);
 
@@ -425,7 +422,8 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
   };
   // Memoised on the value, so a poll with an equal cap hands the dialog the same object.
   const promptMax = prompt ? effectiveCap(prompt.id, pendingItems, waitingRows, prompt.maxScope) : undefined;
-  const dialogPrompt = React.useMemo(() => (prompt ? { ...prompt, maxScope: promptMax } : null), [prompt, promptMax]);
+  const promptUnreadable = prompt ? rulesUnreadableNow(prompt.id, prompt.rulesUnreadable, pendingItems, waitingRows) : false;
+  const dialogPrompt = React.useMemo(() => (prompt ? { ...prompt, maxScope: promptMax, rulesUnreadable: promptUnreadable } : null), [prompt, promptMax, promptUnreadable]);
   const [waitingTruncated, setWaitingTruncated] = React.useState(false);
   const [waitingStatus, setWaitingStatus] = React.useState<"idle" | "loading" | "error" | "ready">("idle");
   const [latched, setLatched] = React.useState(false);
@@ -745,7 +743,9 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
       return true;
     } catch (err) {
       noteRefusal(prompt.id, err);
-      if (!refusalToast(err)) {
+      const afterRefusal = await afterScopeRefusal(err, id, fetchAll, () => [...pendingRowsRef.current, ...waitingRowsRef.current]);
+      if (afterRefusal) toast.error(DECIDERS_INBOX.TOAST_SCOPE_ABOVE_RULE, { description: afterRefusal });
+      else if (!refusalToast(err)) {
         toast.error(
           prompt.action === "approve" ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED,
           { description: getErrorMessage(err) },
@@ -833,7 +833,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
         caps={caps}
         waiting={waiting}
         onAct={(action) => {
-          const next = { id: a.id, action, kind: a.kind, maxScope: effectiveCap(a.id, pendingRowsRef.current, waitingRowsRef.current, a.max_scope), hideAlways: !!mcpSandboxOf(a.requested_scope), runId: a.run_id };
+          const next = { id: a.id, action, kind: a.kind, maxScope: effectiveCap(a.id, pendingRowsRef.current, waitingRowsRef.current, a.max_scope), hideAlways: !!mcpSandboxOf(a.requested_scope), runId: a.run_id, rulesUnreadable: !!a.rules_unreadable };
           seenCap.current = { id: a.id, cap: next.maxScope };
           promptRef.current = next;
           setPrompt(next);

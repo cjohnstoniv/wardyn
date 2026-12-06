@@ -401,3 +401,14 @@ export const APPROVAL_HOST_EXACT = {
   WAIT_NOTE: (seconds: number) => `The proxy waits up to ${seconds} seconds for this attempt. After that, approval cannot resume this attempt.`,
   DENY_NOTE: "Deny blocks matching requests in this proxy instance for the rest of the run. Another instance can ask again.",
 } as const;
+
+// The approval rules for a request cannot be read (the row's rules_unreadable): the decision is capped at Once, and a
+// second person decides. Shown with an egress request or a host request that takes Once; the Deny hints stay their own.
+export const RULES_UNREADABLE = {
+  NOTICE_TITLE: "Wardyn can’t read the approval rules for this request right now.",
+  NOTICE_BODY: "Only this request can be approved. Ask someone with approval access who didn’t start the run to decide it, or try again later.",
+  SCOPE_HINT: "Choose Once while the approval rules are unavailable.",
+  ONCE_HINT: "Allows this one request. The next one asks again.",
+  AFTER_REFUSAL: "That choice is unavailable. Choose Once or try again later.",
+  DEFAULT_ONCE_NOTE: "Approve allows this request once.",
+} as const;

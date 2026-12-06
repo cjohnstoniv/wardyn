@@ -61,6 +61,7 @@ import { AUDIT } from "./audit-copy";
 import { EmptyState, ErrorState, TableSkeleton, TruncatedNote } from "../wardyn/states";
 import { Refusal } from "../wardyn/refusal";
 import { REFUSAL, RUN_NOT_FOUND } from "../wardyn/copy/refusal";
+import { afterScopeRefusal } from "../../lib/rules-unreadable";
 import { isHeld } from "../wardyn/live-approvals";
 import { ReasonDialog, aboveCap } from "../wardyn/reason-dialog";
 import { useRefusedApprovals } from "../../lib/hooks/use-refused-approvals";
@@ -151,9 +152,10 @@ function RunDetailPage({ id }: { id: string }) {
   const decideRow = approvals.find((a) => a.id === decide?.id);
   const decideHideAlways = !!mcpSandboxOf(decideRow?.requested_scope);
   const decideMaxScope = decideRow?.max_scope;
+  const decideUnreadable = !!decideRow?.rules_unreadable;
   const decidePrompt = React.useMemo(
-    () => (decide ? { ...decide, hideAlways: decideHideAlways, maxScope: decideMaxScope } : null),
-    [decide, decideHideAlways, decideMaxScope],
+    () => (decide ? { ...decide, hideAlways: decideHideAlways, maxScope: decideMaxScope, rulesUnreadable: decideUnreadable } : null),
+    [decide, decideHideAlways, decideMaxScope, decideUnreadable],
   );
 
   const copyLink = () => {
@@ -239,9 +241,8 @@ function RunDetailPage({ id }: { id: string }) {
       return true;
     } catch (err) {
       noteRefusal(decide.id, err);
-      toast.error(decide.action === "approve" ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, {
-        description: getErrorMessage(err),
-      });
+      const description = (await afterScopeRefusal(err, decide.id, async () => void (await load(false)), () => approvalsRef.current)) ?? getErrorMessage(err);
+      toast.error(decide.action === "approve" ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, { description });
       // Someone else decided it first: the card is stale, so the list is read at once and the dialog closes with it.
       if (isAlreadyDecided(err)) {
         await load(false);

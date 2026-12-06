@@ -83,9 +83,11 @@ export function stripCarries(a: ApprovalRequest): boolean {
 }
 import { Chip, SectionLabel } from "./primitives";
 import { useSecurityOperator, usePrincipal } from "./operator-context";
-import { APPROVAL_ASKED, APPROVAL_POLICY } from "./copy/approvals";
+import { APPROVAL_ASKED, APPROVAL_POLICY, RULES_UNREADABLE } from "./copy/approvals";
 import { DECIDERS_INBOX } from "./copy/deciders-inbox";
 import { CardShell, useStripFocus } from "./live-approvals-focus";
+import { RulesUnreadableNotice } from "./rules-unreadable-notice";
+import { afterScopeRefusal } from "../../lib/rules-unreadable";
 import { isApprovalPolicyChanged, PolicyChangedBanner, PolicyGate, PolicyStampLine, policyStale } from "./policy-changed-banner";
 import { useAgentName } from "./use-agent-name";
 import { attentionRank } from "./run-state-glyph";
@@ -310,7 +312,12 @@ export function LiveApprovals({
       onWallsRefusal?.(id, e);
     }
   };
-  const latestCap = (id: string): ApprovalScope | undefined => latestRows.current.find((x) => x.id === id)?.max_scope;
+  // How far one decision on a row reaches: Once while the rules cannot be read, else the governing rule's cap.
+  const capOf = (a: ApprovalRequest): ApprovalScope | undefined => (a.rules_unreadable ? "once" : a.max_scope);
+  const latestCap = (id: string): ApprovalScope | undefined => {
+    const r = latestRows.current.find((x) => x.id === id);
+    return r && capOf(r);
+  };
 
   const refresh = React.useCallback(async () => {
     const seq = ++refreshSeq.current;
@@ -429,7 +436,10 @@ export function LiveApprovals({
   // different bodyless default; see decideAdo's doc.
   // The server's per-row `decidable` (egress_host grant applied) leads; role+kind is only the guess for an
   // unstamped row. A 403 capability_egress_host still turns that row off, for a grant withdrawn since the list.
-  const canDecide = (a: ApprovalRequest) => (a.decidable ?? canDecideApproval(securityOperator, a.kind, a)) && !adminOnly.has(a.id);
+  // Rules that cannot be read refuse everyone but a security caller, so a row the server has not itself marked decidable is
+  // off for anyone else, whatever their role would otherwise allow.
+  const unreadableOff = (a: ApprovalRequest) => !!a.rules_unreadable && !securityOperator && a.decidable !== true;
+  const canDecide = (a: ApprovalRequest) => (a.decidable ?? canDecideApproval(securityOperator, a.kind, a)) && !adminOnly.has(a.id) && !unreadableOff(a);
   // The server sends decidable=false on a row whose policy changed, whoever the viewer is, so on such a row the flag says
   // nothing about the viewer's role. The card is drawn as for anyone who could decide it, its controls inert under the
   // banner, and says nothing about roles; only a refusal this strip has seen (adminOnly) turns the controls off.
@@ -438,7 +448,7 @@ export function LiveApprovals({
   const actableNow = (id: string, approve: boolean): boolean => {
     const r = latestRows.current.find((x) => x.id === id);
     if (!r || refusedAt.current.has(id) || inFlight.current.has(id) || (approve && (r.walls_block || wallsRefusedIds.current.has(id) || wallsHeld?.has(id)))) return false;
-    return !policyStale(r) && (r.decidable ?? canDecideApproval(securityOperator, r.kind, r));
+    return !policyStale(r) && !unreadableOff(r) && (r.decidable ?? canDecideApproval(securityOperator, r.kind, r));
   };
   // The cards' own controls (Azure DevOps, push, host call): off for a refusal this strip has seen, or a row the newest list
   // marks undecidable (a row whose policy changed is marked for everyone, so it is judged by refusals alone).
@@ -477,11 +487,9 @@ export function LiveApprovals({
       toast.success(approve ? APPROVALS.TOAST_APPROVED : APPROVALS.TOAST_DENIED);
     } catch (e) {
       noteRefusal(a.id, e);
+      const description = (await afterScopeRefusal(e, a.id, refresh, () => latestRows.current)) ?? getErrorMessage(e);
       if (isApprovalPolicyChanged(e)) toast.error(APPROVAL_POLICY.TOAST_CHANGED);
-      else
-        toast.error(approve ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, {
-          description: getErrorMessage(e),
-        });
+      else toast.error(approve ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, { description });
       // Someone else decided it first, or the server closed it for a changed policy: the row is stale, so the list is
       // read at once, with the row busy until it answers.
       if (isAlreadyDecided(e) || isApprovalPolicyChanged(e)) await refresh();
@@ -747,6 +755,7 @@ export function LiveApprovals({
               item={a}
               canDecide={canDecideCard(a)}
               rulesRefused={decidersRefused.has(a.id)}
+              rulesUnreadable={!!a.rules_unreadable}
               run={run}
               busy={cardBusy.get(a.id) ?? null}
               onApprove={(scope) => decideAdo(a, true, scope ? [{ scope }] : [])}
@@ -845,7 +854,8 @@ export function LiveApprovals({
                 hasWorkspace={hasWorkspace}
                 securityOperator={securityOperator}
                 hideAlways={!!mcpSandbox}
-                maxScope={a.max_scope}
+                maxScope={capOf(a)}
+                rulesUnreadable={!!a.rules_unreadable}
                 latestCap={() => latestCap(a.id)}
                 triggerClassName="rounded-l-none"
                 disabled={approveOff}
@@ -862,7 +872,7 @@ export function LiveApprovals({
               onClick={(e) => {
                 if (!actableNow(a.id, false)) return;
                 denyOpener.current = { id: a.id, el: e.currentTarget };
-                setDenyTarget({ request: a, scope: scoped && aboveCap("run", a.max_scope) ? "once" : "run" });
+                setDenyTarget({ request: a, scope: scoped && aboveCap("run", capOf(a)) ? "once" : "run" });
               }}
             >
               {busyRows.has(a.id) && decidingSpinner ? (
@@ -878,7 +888,8 @@ export function LiveApprovals({
                 hasWorkspace={hasWorkspace}
                 securityOperator={securityOperator}
                 hideAlways={!!mcpSandbox}
-                maxScope={a.max_scope}
+                maxScope={capOf(a)}
+                rulesUnreadable={!!a.rules_unreadable}
                 latestCap={() => latestCap(a.id)}
                 triggerClassName="rounded-l-none"
                 disabled={denyOff}
@@ -897,6 +908,9 @@ export function LiveApprovals({
             </div>
             <PolicyStampLine item={a} className="basis-full pl-[22px]" />
             <PolicyChangedBanner item={a} className="basis-full" />
+            {scoped && a.rules_unreadable && (
+              <RulesUnreadableNotice className="basis-full pl-[22px]" note={approveOff ? undefined : RULES_UNREADABLE.DEFAULT_ONCE_NOTE} />
+            )}
             {banner && (
               <div className="basis-full pl-[22px]" data-testid={`live-approval-banner-${a.id}`}>
                 <div className="text-meta text-foreground">{banner.what}</div>

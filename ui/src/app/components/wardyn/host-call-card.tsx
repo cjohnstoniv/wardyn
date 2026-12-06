@@ -22,7 +22,8 @@ import type { AgentRun, ApprovalRequest, HostCallScope, HostExactCall } from "..
 import { isHeld, isTerminalRunState } from "../../lib/types";
 import { relativeTime, absoluteTime, fmtBytes } from "../../lib/format";
 import { APPROVAL, APPROVAL_BANNER_LABEL } from "./copy";
-import { APPROVAL_HOST_EXACT as EX, APPROVAL_MCP_CALL as MCP, APPROVAL_SCOPE_LABEL } from "./copy/approvals";
+import { APPROVAL_HOST_EXACT as EX, APPROVAL_MCP_CALL as MCP, APPROVAL_SCOPE_LABEL, RULES_UNREADABLE } from "./copy/approvals";
+import { RulesUnreadableNotice } from "./rules-unreadable-notice";
 import { HOST_CALL_CARD as C } from "./copy/files-review";
 import { Button } from "../ui/button";
 import { ApprovalKindChip, Chip } from "./primitives";
@@ -90,6 +91,7 @@ export function HostCallCard({
   item,
   canDecide,
   rulesRefused = false,
+  rulesUnreadable = false,
   run,
   busy,
   onApprove,
@@ -101,6 +103,8 @@ export function HostCallCard({
   canDecide: boolean;
   /** The server refused this viewer with the unit's deciders rule: the line names that, not a missing role. */
   rulesRefused?: boolean;
+  /** The approval rules for this row cannot be read: only a request that takes Once can be approved, and only as Once. */
+  rulesUnreadable?: boolean;
   run: Pick<AgentRun, "state"> | null | undefined;
   busy: "approve" | "deny" | null;
   /** "run" or "once" on a row whose proxy accepts once; no scope on any other row. */
@@ -115,7 +119,11 @@ export function HostCallCard({
   const stale = policyStale(item);
   const acceptsOnce = scope.accepts_once === true;
   // The server decides such a row once at most under a cap below run: run is refused, a bodyless Deny is once.
-  const capped = acceptsOnce && !!item.max_scope && item.max_scope !== "run";
+  // An exact request keeps its own once semantics whatever the rules read; any other row under unreadable rules is capped at Once,
+  // which a legacy run-only hold cannot be: its yes reads as the run, so nothing on it can be approved.
+  const unreadable = rulesUnreadable && !exact;
+  const legacyOff = unreadable && !acceptsOnce;
+  const capped = acceptsOnce && ((!!item.max_scope && item.max_scope !== "run") || unreadable);
   const [picked, setPicked] = React.useState<"run" | "once">("run");
   const what = capped ? C.WHAT_ONE : acceptsOnce ? C.WHAT_EITHER : C.WHAT;
   const heldExpired = capped ? C.HELD_EXPIRED_ONE : acceptsOnce ? C.HELD_EXPIRED_EITHER : C.HELD_EXPIRED;
@@ -195,7 +203,7 @@ export function HostCallCard({
             <Button
               size="sm"
               variant="info"
-              disabled={busy !== null || capped || stale}
+              disabled={busy !== null || capped || stale || legacyOff}
               onClick={() => {
                 setPicked("run");
                 onApprove(acceptsOnce ? "run" : undefined);
@@ -216,7 +224,7 @@ export function HostCallCard({
                 {busy === "approve" && picked === "once" ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />} {C.APPROVE_ONCE}
               </Button>
             )}
-            <Button size="sm" variant="outline" disabled={busy !== null || stale} onClick={onDeny}>
+            <Button size="sm" variant="outline" disabled={busy !== null || stale || legacyOff} onClick={onDeny}>
               {busy === "deny" ? <Loader2 className="size-4 animate-spin" /> : <X className="size-4" />} {MCP.DENY}
             </Button>
           </>
@@ -228,6 +236,10 @@ export function HostCallCard({
         </span>
       </div>
 
+      {unreadable && !runEnded && <RulesUnreadableNotice className="mt-2.5" />}
+      {unreadable && !runEnded && canDecide && acceptsOnce && (
+        <p className="mt-1 text-xs text-muted-foreground">{`${RULES_UNREADABLE.SCOPE_HINT} ${RULES_UNREADABLE.ONCE_HINT}`}</p>
+      )}
       {exact ? (
         !runEnded &&
         canDecide && (
@@ -240,7 +252,7 @@ export function HostCallCard({
         <>
           {!runEnded && hasDeadline && <p className="mt-2.5 text-xs text-muted-foreground">{held ? C.HELD_NOTE : heldExpired}</p>}
           {!runEnded && canDecide && acceptsOnce && <p className="mt-1 text-xs text-muted-foreground">{C.ONCE_NOTE}</p>}
-          {!runEnded && canDecide && <p className="mt-1 text-xs text-muted-foreground">{capped ? C.CAP_NOTE : C.DENY_NOTE}</p>}
+          {!runEnded && canDecide && <p className="mt-1 text-xs text-muted-foreground">{capped && !unreadable ? C.CAP_NOTE : C.DENY_NOTE}</p>}
         </>
       )}
     </div>
