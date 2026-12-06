@@ -370,39 +370,48 @@ func (s PG) BlankRunTaskByID(ctx context.Context, runID uuid.UUID) error {
 // runContainerHasCommand is true of a run_containers row c one of whose extras keeps its command.
 const runContainerHasCommand = `EXISTS (SELECT 1 FROM jsonb_array_elements(c.containers) x WHERE x ? 'command')`
 
-// MarkQueuedRunTasksErased marks one run erased (tasks_erased_at) while it is QUEUED, and reports whether it was:
-// a repeating schedule's booking whose schedule was deleted after it committed, by the owner or by an erasure, owes
-// a blank and a cancel (a booking made after the delete is marked by CreateQueuedRun). No promotion takes a marked
-// run (queuePage, promoteQueuedRun), and RunsOwingErasure lists it until its erasure is done.
-func (s PG) MarkQueuedRunTasksErased(ctx context.Context, runID uuid.UUID) (bool, error) {
-	tag, err := s.Pool.Exec(ctx, `UPDATE agent_runs SET tasks_erased_at = COALESCE(tasks_erased_at, now())
-		WHERE id = $1 AND state = $2`, runID, string(types.RunQueued))
-	if err != nil {
-		return false, fmt.Errorf("store: mark a queued run erased: %w", err)
+// RunTasksErased reports whether a run is marked erased (tasks_erased_at): a repeating schedule's booking made after
+// its schedule was deleted (CreateQueuedRun marks it), or a run a person's run_tasks erasure reached. The sweep erases
+// and cancels a fresh booking whose schedule is gone only on this mark. A run that no longer exists is not marked.
+func (s PG) RunTasksErased(ctx context.Context, runID uuid.UUID) (bool, error) {
+	var marked bool
+	err := s.Pool.QueryRow(ctx, `SELECT tasks_erased_at IS NOT NULL FROM agent_runs WHERE id = $1`, runID).Scan(&marked)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("store: read a run's erasure mark: %w", err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return marked, nil
+}
+
+// RunOwingErasure is one run RunsOwingErasure lists: its id and when its erasure marked it, its place in the list.
+type RunOwingErasure struct {
+	ID       uuid.UUID
+	MarkedAt time.Time
 }
 
 // RunsOwingErasure is up to limit runs an erasure marked (tasks_erased_at) that still owe part of it, oldest mark
-// first: text in the run or one of its agents' tasks, an extra container's command, a launch intent, an answer kept
-// for its create key and not erased, or a cancel while it is QUEUED. It reads the run rows, in whatever state, whether or not a queue row is left, so a marked run
-// another path ended is listed until its text and answer are gone; a run that owes nothing more drops out.
-func (s PG) RunsOwingErasure(ctx context.Context, limit int) ([]uuid.UUID, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT r.id FROM agent_runs r WHERE r.tasks_erased_at IS NOT NULL AND (
+// first (tasks_erased_at, then id), only those after (afterAt, afterID) in that order, so a caller pages the list by
+// passing the last run of the page before; the zero time and the nil id start from the first. A run owes text in the
+// run or one of its agents' tasks, an extra container's command, a launch intent, an answer kept for its create key and
+// not erased, or a cancel while it is QUEUED. It reads the run rows, in whatever state, whether or not a queue row is
+// left, so a marked run another path ended is listed until its text and answer are gone; a run that owes nothing more
+// drops out. A mark is set once, so a run keeps its place.
+func (s PG) RunsOwingErasure(ctx context.Context, afterAt time.Time, afterID uuid.UUID, limit int) ([]RunOwingErasure, error) {
+	return collect(ctx, s.Pool, "list", "runs owing their erasure",
+		`SELECT r.id, r.tasks_erased_at FROM agent_runs r WHERE r.tasks_erased_at IS NOT NULL AND (r.tasks_erased_at, r.id) > ($2, $3) AND (
 			r.state = $1 OR r.task <> '' OR r.title <> '' OR r.description <> '' OR r.correlation_id <> ''
 			OR EXISTS (SELECT 1 FROM run_harnesses h WHERE h.run_id = r.id AND h.task <> '')
 			OR EXISTS (SELECT 1 FROM run_containers c WHERE c.run_id = r.id AND `+runContainerHasCommand+`)
 			OR EXISTS (SELECT 1 FROM run_launch_intents li WHERE li.run_id = r.id)
 			OR EXISTS (SELECT 1 FROM run_create_keys k WHERE k.run_id = r.id AND NOT k.response_erased))
-		ORDER BY r.tasks_erased_at, r.id LIMIT $2`, string(types.RunQueued), limit)
-	if err != nil {
-		return nil, fmt.Errorf("store: list runs owing their erasure: %w", err)
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
-	if err != nil {
-		return nil, fmt.Errorf("store: list runs owing their erasure: %w", err)
-	}
-	return ids, nil
+		ORDER BY r.tasks_erased_at, r.id LIMIT $4`, []any{string(types.RunQueued), afterAt, afterID, limit},
+		func(row pgx.Row) (RunOwingErasure, error) {
+			var o RunOwingErasure
+			err := row.Scan(&o.ID, &o.MarkedAt)
+			return o, err
+		})
 }
 
 // PrincipalForName maps a name an event carries (a principal, an entra:<tenant>:<object> form, an

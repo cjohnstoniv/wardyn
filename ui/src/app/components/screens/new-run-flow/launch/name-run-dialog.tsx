@@ -27,14 +27,14 @@ import { NR_RUN } from "../../../wardyn/copy/new-run/run";
 import { NR_REVIEW } from "../../../wardyn/copy/new-run/review";
 import { NR_SHARED } from "../../../wardyn/copy/new-run/shared";
 import { AdoLaunchNote, AdoOwnTokenNote, adoLaunchNoteKind } from "../../../wardyn/ado-run-token-line";
-import { scheduleDaysAhead, scheduledRuns, startInstant, startWire, whenText, type StartProblem } from "../../../../lib/schedule";
+import { scheduleDaysAhead, scheduledRuns, startInstant, startWire, whenText, zoneWeekday, type StartProblem } from "../../../../lib/schedule";
 import { useOwnTokenRows } from "../../../../lib/hooks/use-own-token-rows";
 import { useModelAccessDoor, useShellSetupStatus } from "../../../wardyn/model-access-context";
 import { PolicyRemedy } from "../../../wardyn/policy-remedy";
 import { useAdoLaunchDoor } from "../checks/use-ado-launch-door";
 import { rememberedPreset } from "../steps/tools/use-wall-presets";
 import { intentToWire } from "../draft/intent-to-wire";
-import { launchStart, repeatLine, startHeld, startHeldText } from "../draft/launch-start";
+import { launchStart, repeatLine, repeatWeekday, startHeld, startHeldText } from "../draft/launch-start";
 import { RUN_SCHEDULE } from "../../../wardyn/copy/run-schedules";
 import type { NewRunLocation } from "../draft/new-run-url";
 import type { RunIntent } from "../draft/run-intent";
@@ -133,13 +133,23 @@ function NameRunForm({ onOpenChange, onCreated, onScheduled, pending, go }: Pick
   const { status } = useShellSetupStatus();
   const on = scheduledRuns(status);
   // A start later: its line, or the reason it can't launch yet. Nothing here when the run starts now.
-  const start = launchStart(draft, on, Date.now());
+  const now = Date.now();
+  const start = launchStart(draft, on, now);
+  // The first start the server named when it refused a weekly schedule's confirmed weekday (run_schedule_weekday_moved),
+  // for the start it was refused for: the line and the next create use its weekday, so a clock that disagrees with the
+  // server's cannot ask the same question again. A change to the repeat, time or zone drops it.
+  const [moved, setMoved] = React.useState<{ key: string; first: number } | null>(null);
+  const startKey = start ? `${start.choice.repeat ?? ""}|${start.choice.time}|${start.choice.zone}` : "";
   // A Later start the switch, off or not known, does not keep: Launch is held, never turned into a launch now,
   // until the person chooses Run now (or the server says the switch is on).
   const held = startHeld(draft, on);
   const repeat = start?.choice.repeat;
   const startAt = start && !start.problem && !repeat ? startInstant(start.choice) : null;
-  const repeats = start && !start.problem && repeat ? repeatLine(start.choice, Date.now()) : null;
+  const serverFirst = moved && moved.key === startKey ? moved.first : undefined;
+  const serverWeekday = start && serverFirst !== undefined ? zoneWeekday(serverFirst, start.choice.zone) : undefined;
+  const repeats = start && !start.problem && repeat ? repeatLine(start.choice, now, serverFirst) : null;
+  // The weekday that line names is the one confirmed: the create sends it, and the server asks again if it has moved.
+  const weekday = start && !start.problem && repeat ? (serverWeekday ?? repeatWeekday(start.choice, now)) : undefined;
   const ownRows = useOwnTokenRows(status);
   const adoAccess = status?.unreachable ? undefined : (status?.scm_access as SCMAccessPAT | undefined);
 
@@ -149,6 +159,11 @@ function NameRunForm({ onOpenChange, onCreated, onScheduled, pending, go }: Pick
   const [launchReason, setLaunchReason] = React.useState("");
   const refused = (e: unknown) => {
     setLaunchReason(e instanceof HttpError ? e.reason : "");
+    // The server's first start now falls on another weekday: that start, in the body as an RFC 3339 time, is the one to
+    // confirm next.
+    const detail = e instanceof HttpError && e.reason === "run_schedule_weekday_moved" ? (e.detail ?? "") : "";
+    const movedTo = /^\d{4}-\d\d-\d\dT/.test(detail) ? Date.parse(detail) : NaN;
+    if (Number.isFinite(movedTo)) setMoved({ key: startKey, first: movedTo });
     // The wall preset was deleted after Review loaded: it stays chosen, as an error, and Review holds Launch.
     const preset = draft.intent.wall_preset;
     if (preset && e instanceof HttpError && e.reason === WALL_PRESET_REASON.UNKNOWN) {
@@ -198,7 +213,7 @@ function NameRunForm({ onOpenChange, onCreated, onScheduled, pending, go }: Pick
           if (start && repeat) {
             // A repeating start is a schedule: the create request goes in it, with no start time of its own.
             const request = intentToWire(draft.intent, { title: title.trim(), description: description.trim() }).body;
-            void create.schedule({ name: title.trim(), every: repeat, time: start.choice.time, time_zone: start.choice.zone, request }, () => onScheduled?.(), session);
+            void create.schedule({ name: title.trim(), every: repeat, ...(weekday === undefined ? {} : { weekday }), time: start.choice.time, time_zone: start.choice.zone, request }, () => onScheduled?.(), session);
             return;
           }
           void create.launch(intentToWire(draft.intent, { title: title.trim(), description: description.trim(), start: start && startWire(start.choice) }).body, session);

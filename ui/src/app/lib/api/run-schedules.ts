@@ -27,6 +27,8 @@ export interface RunSchedule {
 export interface NewRunSchedule {
   name: string;
   every: ScheduleEvery;
+  /** The weekday (0 is Sunday) the person confirmed, for a weekly schedule: the server refuses the create when its first start no longer falls on it. */
+  weekday?: number;
   time: string;
   time_zone: string;
   /** A POST /runs body without start_at or start_time_zone. */

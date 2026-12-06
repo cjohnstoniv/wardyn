@@ -297,8 +297,8 @@ func (q queuedCreate) answer(s *Server, w http.ResponseWriter, r *http.Request) 
 		writeServerError(w, r, "record run queue facts", err)
 		return
 	}
-	entry.Schedule = scheduleBookingFrom(ctx) // a booking's insert holds its schedule (store.RunQueueEntry.Schedule)
-	if entry.Schedule == nil {                // an automatic occurrence carries no mark of its own: the schedule's create row has it
+	entry.Booking = scheduleBookingFrom(ctx) // a booking's insert holds its schedule (store.RunQueueEntry.Booking)
+	if entry.Booking == nil {                // an automatic occurrence carries no mark of its own: the schedule's create row has it
 		q.drafted, q.draftedBy, _ = s.assistantProvenance(r, types.AssistantTargetRun, "create", provenanceNewKey)
 	}
 	q.run.State = types.RunQueued
@@ -385,7 +385,8 @@ func (q queuedCreate) answer(s *Server, w http.ResponseWriter, r *http.Request) 
 }
 
 // writeQueuedInsertFailure answers a failed queue insert and reports whether it did: a full queue, a stale
-// pool, a revoked portal, a create key another request holds, or any other error; nil answers nothing.
+// pool, a revoked portal, a create key another request holds, a booking whose schedule changed, or any other error;
+// nil answers nothing.
 func writeQueuedInsertFailure(w http.ResponseWriter, r *http.Request, poolName string, err error) bool {
 	switch {
 	case errors.Is(err, store.ErrRunQueueFull):
@@ -397,6 +398,10 @@ func writeQueuedInsertFailure(w http.ResponseWriter, r *http.Request, poolName s
 	case errors.Is(err, store.ErrRunInputUnavailable):
 		writeRunInputUnavailable(w)
 	case errors.Is(err, store.ErrRunCreateKeySuperseded):
+		writeRunCreateKeyInFlight(w)
+	case errors.Is(err, store.ErrScheduleBookingStale):
+		// Only a schedule's own booking meets it. The answer is one its sweep books and records nothing on; the claim
+		// is released, so the next tick books the slot under the schedule as it is then.
 		writeRunCreateKeyInFlight(w)
 	case err != nil:
 		writeServerError(w, r, "create run", err)

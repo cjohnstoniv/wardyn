@@ -20,8 +20,9 @@ export const RUN_SCHEDULE = {
   RULE: (every: ScheduleEvery, time: string, weekday: string) =>
     every === "daily" ? `Every day at ${time}` : every === "weekdays" ? `Every weekday at ${time}` : `Every week on ${weekday} at ${time}`,
   /** The Run step's line under the picker and Review's: "Repeats every weekday at 09:00 Europe/London; first start Mon 30 Nov". */
-  REPEATS: (every: ScheduleEvery, time: string, weekday: string, zone: string, first: string) =>
-    `Repeats ${every === "daily" ? "every day" : every === "weekdays" ? "every weekday" : `every week on ${weekday}`} at ${time} ${zone}; first start ${first}`,
+  /** `first` is the first start's day, left out when the console cannot say which day the server will book. */
+  REPEATS: (every: ScheduleEvery, time: string, weekday: string, zone: string, first?: string) =>
+    `Repeats ${every === "daily" ? "every day" : every === "weekdays" ? "every weekday" : `every week on ${weekday}`} at ${time} ${zone}${first ? `; first start ${first}` : ""}`,
   REPEAT_HELP: "Policy and your access are checked again at every start.",
   REPEAT_MISSING: "Choose a time.",
   CHECKED_EVERY: "Checked again at every start.",
@@ -105,13 +106,15 @@ export const PAUSE_REASON: Record<string, { member: string; off: string; admin: 
   },
 };
 
-/** The server's sentences for the four schedule reasons, said when a refusal comes back with none. */
+/** The server's sentences for the six schedule reasons, said when a refusal comes back with none. */
 export const RUN_SCHEDULE_REFUSAL: Record<string, string> = {
   run_schedule_invalid:
     "A schedule needs every (daily, weekdays or weekly), time (HH:MM) and time_zone (an IANA zone such as Europe/London), and its request carries no start_at.",
   run_schedule_owner_unsupported: "Only a person signed in with single sign-on can keep a repeating schedule.",
   run_schedule_limit: "You have 20 schedules, the most allowed. Delete one first.",
   run_schedule_not_found: "No such schedule.",
+  run_schedule_weekday_moved: "The first start now falls on a different weekday than the one you confirmed. Check the schedule and create it again.",
+  run_schedule_cancel_pending: "This schedule is still cancelling its last booked run. Delete it again once that is done.",
 };
 
 /** The resume refusal's own sentence while scheduled runs are off. */

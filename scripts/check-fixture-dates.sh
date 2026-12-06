@@ -91,7 +91,7 @@ declare -A ALLOWLIST=(
   ["internal/egress/proxy/trace_core_test.go"]=2 # passthrough only: a request's Time and the same time in the golden JSON, never compared to the clock
   ["internal/identity/recovery_seal_test.go"]=1 # passthrough only: an opaque sealed answer's expires_at, compared as bytes after opening, never compared to the clock
   ["internal/runner/offline/contain_durable_test.go"]=1 # passthrough only: a containment request file's requested_at, never compared to the clock
-  ["ui/src/app/components/screens/new-run-flow/launch/name-run-dialog-schedule.test.tsx"]=1 # passthrough only: a created schedule's next_at in a mocked answer, never compared to the clock
+  ["ui/src/app/components/screens/new-run-flow/launch/name-run-dialog-schedule.test.tsx"]=5 # a created schedule's next_at in a mocked answer, never compared to the clock, the fixed Date.now values the weekly line is read at, and the first starts mocked 409s name
   ["ui/src/app/lib/api/run-schedules.test.ts"]=5 # ordering only: rows' next_at sorted against each other, never compared to the clock
   ["ui/src/app/lib/api/service-identities.test.ts"]=2 # passthrough only: revoked_at on filler rows in a paged list, never compared to the clock
   ["ui/src/app/components/screens/approvals-mcp-call.test.tsx"]=2 # passthrough only: a wire row's requested_at and decided_at, decoded as given, never compared to the clock
@@ -268,10 +268,10 @@ declare -A ALLOWLIST=(
   ["ui/src/app/components/screens/new-run-flow/draft/intent-to-wire.test.ts"]=2
   # Repeating schedules: next-slot and first-start math on an injected clock (NOW, or the now each helper is given),
   # and next_at/due_at/paused.at values the screens only format in a zone; nothing reads the wall clock.
-  ["ui/src/app/components/screens/new-run-flow/draft/launch-start.test.ts"]=16 # injected clock only: every call passes NOW or a fixed now, so past/far/first-start never read the wall clock
+  ["ui/src/app/components/screens/new-run-flow/draft/launch-start.test.ts"]=22 # injected clock only: every call passes NOW or a fixed now, and the server's first start as an argument, so past/far/first-start never read the wall clock
   ["ui/src/app/components/screens/new-run-flow/launch/review-with-launch-schedule.test.tsx"]=1 # passthrough only: the created schedule's next_at in the stubbed reply, never rendered or compared to the clock
   ["ui/src/app/components/screens/schedules.test.tsx"]=6 # display only: next_at, due_at and paused.at formatted in the schedule's zone, never compared to the clock
-  ["internal/api/run_schedule_repeat_test.go"]=14 # injected clock only: nextOccurrence and firstSlot take the instant as an argument; the start_at one is a body refused for carrying the field, never parsed
+  ["internal/api/run_schedule_repeat_test.go"]=16 # injected clock only: nextOccurrence and firstSlot take the instant as an argument, and the weekday-moved create runs on a fixed Config.Now and names its first start; the start_at one is a body refused for carrying the field, never parsed
   ["ui/src/app/components/screens/new-run-flow/launch/refusal-text.test.ts"]=2
   ["ui/src/app/components/screens/new-run-flow/steps/run/run-step.test.tsx"]=1
   ["ui/src/app/components/screens/run-detail-summary-header.test.tsx"]=1

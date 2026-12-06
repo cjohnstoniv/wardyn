@@ -4343,6 +4343,12 @@ docker compose -f deploy/compose/docker-compose.yaml up -d wardynd
   plan the window.
 - `--wait` (below) is what keeps it short.
 
+### Upgrading to 0.11.1: repeating schedules
+
+- Do not let a 0.11.0 replica serve a schedule's resume once a 0.11.1 one runs: stop every older replica first. The chart's `Recreate` strategy does this; on Compose, `docker compose up -d` replaces the single `wardynd` container.
+- An older replica's resume picks the next start from its own clock, so it can move a schedule past a start the new sweep booked but has not recorded, which then stays unrecorded. The new sweep's authority checks narrow that window but do not close it.
+- A start an older server booked but never recorded can be skipped once by a resume after it.
+
 ### Upgrading to 0.11.0: audit row hashes
 
 - There is no rolling upgrade across 0.11.0: stop every older replica before the first 0.11.0 one starts. The chart's `Recreate` strategy does this; on Compose, `docker compose up -d` replaces the single `wardynd` container.
