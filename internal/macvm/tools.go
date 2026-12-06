@@ -797,10 +797,20 @@ func writeToolsRecord(dir string, r ToolsResult, agentVersion string, at time.Ti
 // the guest agent build agentVersion, or its run launcher ("" skips both agent
 // checks: a base without the launcher cannot start a run). A harness
 // withheld at the current pin does not count for ToolsRetryAfter after the
-// attempt, unless the Command Line Tools withheld it (CLTFailurePrefix), whose
-// retry the runner paces itself; a new pin counts at once. baseDir may as well be a kept machine's
-// folder, which holds its own tools.json: it is judged by that record alone.
+// attempt; a new pin counts at once. baseDir may as well be a kept machine's
+// folder, which holds its own tools.json: it is judged by that record alone,
+// and a resume reads it, so even the Command Line Tools' hold is waited out.
 func NeedsToolsUpdate(baseDir string, t Tooling, agentVersion string, now time.Time) bool {
+	return needsToolsUpdate(baseDir, t, agentVersion, now, false)
+}
+
+// NeedsBaseToolsUpdate is NeedsToolsUpdate for a base, whose Command Line Tools retry the runner paces itself:
+// a harness the Tools withheld (CLTFailurePrefix) counts at once.
+func NeedsBaseToolsUpdate(baseDir string, t Tooling, agentVersion string, now time.Time) bool {
+	return needsToolsUpdate(baseDir, t, agentVersion, now, true)
+}
+
+func needsToolsUpdate(baseDir string, t Tooling, agentVersion string, now time.Time, cltAtOnce bool) bool {
 	rec, err := ReadToolsRecord(baseDir)
 	if err != nil {
 		return true
@@ -813,7 +823,9 @@ func NeedsToolsUpdate(baseDir string, t Tooling, agentVersion string, now time.T
 		if rec.Pins[p.ID] == want {
 			continue
 		}
-		if w, ok := rec.Withheld[p.ID]; ok && w.PinRecord == want && !strings.HasPrefix(w.Reason, CLTFailurePrefix) && now.Sub(rec.TriedAt) < ToolsRetryAfter {
+		w, ok := rec.Withheld[p.ID]
+		held := ok && w.PinRecord == want && now.Sub(rec.TriedAt) < ToolsRetryAfter
+		if held && !(cltAtOnce && strings.HasPrefix(w.Reason, CLTFailurePrefix)) {
 			continue
 		}
 		return true
@@ -900,7 +912,11 @@ func UpdateTools(ctx context.Context, o UpdateOptions) (Manifest, bool, error) {
 	if err != nil {
 		return m, false, err
 	}
-	if !o.Force && !NeedsToolsUpdate(base, o.Tooling, o.AgentVersion, o.Now()) && !ItemsChanged(base, o.ItemsDigest) {
+	needs := NeedsBaseToolsUpdate
+	if o.KeptDir != "" {
+		needs = NeedsToolsUpdate // a resume runs this update: the Tools' hold is waited out
+	}
+	if !o.Force && !needs(base, o.Tooling, o.AgentVersion, o.Now()) && !ItemsChanged(base, o.ItemsDigest) {
 		return m, false, nil
 	}
 	drifted := o.AgentVersion != "" && m.AgentVersion != o.AgentVersion

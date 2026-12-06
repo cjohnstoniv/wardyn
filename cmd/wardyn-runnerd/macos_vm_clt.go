@@ -17,7 +17,7 @@ import (
 // The Command Line Tools retry: a ready base whose tools update found no Tools offer withholds every harness,
 // and softwareupdate's offer comes back by itself. While serving, the runner asks for a tools update again on a
 // doubling wait, from derivedRetryMin up to derivedRetryMax, and never gives up. The update is an automatic one:
-// the helper runs it because macvm.NeedsToolsUpdate does not hold a harness the Tools withheld.
+// the helper runs it because macvm.NeedsBaseToolsUpdate does not hold a harness the Tools withheld.
 
 // cltWithheldLine is `macos-vm status`'s line for a ready base whose harnesses the Command Line Tools withheld.
 const cltWithheldLine = "withheld: every harness, until Apple's Command Line Tools install. While serving, the runner tries a tools update again by itself, waiting 1 to 30 minutes between tries. To try now, run `wardyn-runnerd macos-vm update-tools`."

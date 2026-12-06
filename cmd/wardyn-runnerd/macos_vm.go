@@ -743,7 +743,7 @@ const toolsUpdateLog = "tools-update.log"
 // the helper's `update-tools`, which takes the base's update lock, works on a staging copy and swaps it
 // in, so runs keep cloning the old base meanwhile. It is an automatic update, so it passes no --force,
 // which is for an update someone asks for (design 3.12, "an update someone asks for retries every pin";
-// updateTools): the helper compares the base's agent with its own build (macvm.NeedsToolsUpdate) and pushes its own.
+// updateTools): the helper compares the base's agent with its own build (macvm.NeedsBaseToolsUpdate) and pushes its own.
 func (m *macOSVMs) startToolsUpdate(ctx context.Context, man macvm.Manifest) error {
 	return m.startToolsUpdateWith(ctx, man, false)
 }

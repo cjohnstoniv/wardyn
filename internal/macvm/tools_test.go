@@ -397,7 +397,8 @@ func TestStage2CLTNoOfferWithholds(t *testing.T) {
 	}
 }
 
-// NeedsToolsUpdate's value list for a withheld harness: the Command Line Tools' hold is not waited out.
+// The predicates' value list for a withheld harness: a base does not wait out the Command Line Tools' hold
+// (NeedsBaseToolsUpdate), a kept machine's resume does (NeedsToolsUpdate).
 func TestNeedsToolsUpdateValueList(t *testing.T) {
 	pin := macvm.ToolPin{ID: "claude-code", Version: "2.1.310", SHA256: "aa"}
 	tooling := macvm.Tooling{Version: 1, Harnesses: []macvm.ToolPin{pin}}
@@ -423,20 +424,24 @@ func TestNeedsToolsUpdateValueList(t *testing.T) {
 	current := write(macvm.ToolsRecord{Pins: map[string]macvm.PinRecord{pin.ID: want}, TriedAt: tried})
 	bumped := macvm.Tooling{Version: 2, Harnesses: []macvm.ToolPin{{ID: pin.ID, Version: "2.1.311", SHA256: "bb"}}}
 	for _, tc := range []struct {
-		name string
-		dir  string
-		t    macvm.Tooling
-		at   time.Time
-		want bool
+		name       string
+		dir        string
+		t          macvm.Tooling
+		at         time.Time
+		base, kept bool
 	}{
-		{"withheld by the Tools, at once", clt, tooling, tried.Add(time.Second), true},
-		{"withheld otherwise, inside the hour", other, tooling, tried.Add(59 * time.Minute), false},
-		{"withheld otherwise, after the hour", other, tooling, tried.Add(macvm.ToolsRetryAfter + time.Second), true},
-		{"pin current", current, tooling, tried.Add(time.Second), false},
-		{"new pin", current, bumped, tried.Add(time.Second), true},
+		{"withheld by the Tools, at once", clt, tooling, tried.Add(time.Second), true, false},
+		{"withheld by the Tools, after the hour", clt, tooling, tried.Add(macvm.ToolsRetryAfter + time.Second), true, true},
+		{"withheld otherwise, inside the hour", other, tooling, tried.Add(59 * time.Minute), false, false},
+		{"withheld otherwise, after the hour", other, tooling, tried.Add(macvm.ToolsRetryAfter + time.Second), true, true},
+		{"pin current", current, tooling, tried.Add(time.Second), false, false},
+		{"new pin", current, bumped, tried.Add(time.Second), true, true},
 	} {
-		if got := macvm.NeedsToolsUpdate(tc.dir, tc.t, "", tc.at); got != tc.want {
-			t.Errorf("%s: NeedsToolsUpdate = %v, want %v", tc.name, got, tc.want)
+		if got := macvm.NeedsBaseToolsUpdate(tc.dir, tc.t, "", tc.at); got != tc.base {
+			t.Errorf("%s: NeedsBaseToolsUpdate = %v, want %v", tc.name, got, tc.base)
+		}
+		if got := macvm.NeedsToolsUpdate(tc.dir, tc.t, "", tc.at); got != tc.kept {
+			t.Errorf("%s: NeedsToolsUpdate (a kept machine's) = %v, want %v", tc.name, got, tc.kept)
 		}
 	}
 }
