@@ -119,8 +119,12 @@ type assistantEventNotice struct {
 }
 
 // assistantChanged wakes the readers of session and of its run on every replica. Every store write to a session
-// that a reader waits on calls it: an event, a replace, an end.
+// that a reader waits on calls it: an event, a replace, an end. A call with no session (uuid.Nil: a draft made
+// without one) changed nothing a reader waits on, so it wakes and publishes nothing.
 func (s *Server) assistantChanged(session uuid.UUID, run *uuid.UUID) {
+	if session == uuid.Nil {
+		return
+	}
 	runID := uuid.Nil
 	if run != nil {
 		runID = *run
