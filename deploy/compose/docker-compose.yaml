@@ -761,9 +761,17 @@ services:
       WARDYN_GROUNDTRUTH_BLIND_RUNS: "${WARDYN_GROUNDTRUTH_BLIND_RUNS:-}"
       # Opt-in (see README): forward host-wide events the sidecar could not map to a Wardyn run. Off by default.
       WARDYN_GROUNDTRUTH_FORWARD_UNMAPPED_HOST_EVENTS: "${WARDYN_GROUNDTRUTH_FORWARD_UNMAPPED_HOST_EVENTS:-false}"
+      # gVisor runtime monitoring (docs/operations/gvisor-runtime-monitoring.md). Empty leaves the receiver off.
+      # The socket must sit under the directory mounted below; the state root needs a runsc binary this image
+      # does not ship, so leave it empty unless you mount one (and the root) yourself.
+      WARDYN_GVISOR_MONITOR_SOCKET: "${WARDYN_GVISOR_MONITOR_SOCKET:-}"
+      WARDYN_GVISOR_RUNSC_ROOT: "${WARDYN_GVISOR_RUNSC_ROOT:-}"
     volumes:
       # Read the Tetragon JSON export.
       - tetragon_export:/var/log/tetragon:ro
+      # gVisor runtime monitoring: the host directory runsc-trace's sink connects through (mode 0700 on the host).
+      # Uncomment with WARDYN_GVISOR_MONITOR_SOCKET=/run/wardyn-gvisor/monitor.sock.
+      # - /run/wardyn-gvisor:/run/wardyn-gvisor
       # The host-sensor token wardynd's rotator keeps fresh, and the internal
       # CA certificate wardynd publishes at boot; read-only here.
       - groundtruth_token:/var/run/wardyn-gt:ro
