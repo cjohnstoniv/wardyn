@@ -80,7 +80,7 @@ intent:
 |---|---|
 | `--dry-run` | Writes nothing. Prints what the apply would do per workload, the diff and the setup checklist. Exits `1` when an apply would be refused. `--json` adds `preview`. Excludes `--wait`. A service token may run it |
 | `--wait` | Follows each launched run: until it is running for a service, until it ends for any other workload |
-| `--timeout` | Gives up waiting after this long, `30m` by default. The run keeps going |
+| `--timeout` | Gives up waiting after this long, `30m` by default. The run is not ended |
 | `--json` | Prints the results as a JSON array, with progress on stderr |
 
 - Each workload prints one line: `workload/web created run <id>`, `workload/web updated run <id>`, `workload/web unchanged`, or `workload/web refused <reason>: <sentence>`.
@@ -91,7 +91,7 @@ intent:
 | `0` | Every workload applied, with or without a new run |
 | `1` | A workload was refused (its spec is stored) |
 | `2` | A usage error: unknown flag, missing `-f`, unreadable file or invalid document |
-| `3` to `5` | The request failed as for any `wardyn` command: other `4xx`, `5xx`, network (auth: `2`). [Exit codes](../CI.md#exit-codes) |
+| `3` to `5` | Request failed as for any `wardyn` command: other `4xx`, `5xx`, network (auth: `2`). [Exit codes](../CI.md#exit-codes) |
 | `124` | `--wait` timed out |
 | `--wait` outcome | The run's own exit, as `wardyn run --wait`. A service that ends before it is running exits `1` if FAILED, else `2` |
 
