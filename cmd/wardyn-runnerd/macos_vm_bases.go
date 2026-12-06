@@ -267,8 +267,11 @@ func (m *macOSVMs) startDerive(ctx context.Context, v macvm.BaseVariant, man mac
 }
 
 // jobBusy says a derivation must wait: a prepare, tools update (Standard's, or a derivation) or edit of
-// this runner lives, or both VM slots are taken.
+// this runner lives or is starting (goToolsUpdate), or both VM slots are taken.
 func (m *macOSVMs) jobBusy() bool {
+	if m.toolsPending.Load() > 0 {
+		return true
+	}
 	for _, k := range []admission.Kind{admission.KindPrepare, admission.KindToolsUpdate, kindEditBase} {
 		if slices.ContainsFunc(m.own(k), func(e admission.Entry) bool { return !m.vmGone(e) }) {
 			return true

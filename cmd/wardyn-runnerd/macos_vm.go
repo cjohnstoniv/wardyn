@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -131,6 +132,9 @@ type macOSVMs struct {
 	power macvm.PowerSource
 	// toolsStart serialises startToolsUpdateWith's check and start, so two triggers asking at once start one update.
 	toolsStart sync.Mutex
+	// toolsPending counts tools updates goToolsUpdate has handed to the background that have not yet started or
+	// failed to: jobBusy counts them, so a derivation read in the same pass waits.
+	toolsPending atomic.Int32
 }
 
 // macOSVMSetup is what openMacOSVMs reads.
@@ -750,6 +754,16 @@ const toolsUpdateLog = "tools-update.log"
 // updateTools): the helper compares the base's agent with its own build (macvm.NeedsBaseToolsUpdate) and pushes its own.
 func (m *macOSVMs) startToolsUpdate(ctx context.Context, man macvm.Manifest) error {
 	return m.startToolsUpdateWith(ctx, man, false)
+}
+
+// goToolsUpdate runs start, a tools update's start, in the background, and counts it busy (jobBusy) from now
+// until start returns, by when its ledger entry is there or it did not start.
+func (m *macOSVMs) goToolsUpdate(start func()) {
+	m.toolsPending.Add(1)
+	go func() {
+		defer m.toolsPending.Add(-1)
+		start()
+	}()
 }
 
 // startToolsUpdateWith is startToolsUpdate, with force for an update someone asked for.

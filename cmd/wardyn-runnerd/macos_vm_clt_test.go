@@ -354,3 +354,34 @@ func TestMacOSVMStatusNamesUpdateToolsForCLT(t *testing.T) {
 		t.Fatalf("status names update-tools for a base with the Tools:\n%s", out.String())
 	}
 }
+
+// The retry's tools update counts as busy from the ask, before its background start has taken a ledger entry, so
+// a derivation read in the same pass (derivedBases, after checkCLT) waits; it stops counting once the start returns.
+func TestMacOSVMCLTAskIsBusyAtOnce(t *testing.T) {
+	r := newMacLedgerRig(t)
+	m := r.open(t)
+	onAC(m)
+	t0 := time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC)
+	man := cltBase(t, m, t0.Add(-time.Hour), t0, true)
+	cltClock(t, t0.Add(time.Hour))
+	release, started := make(chan struct{}), 0
+	m.toolsUpdate = func(macvm.Manifest) {
+		started++
+		m.goToolsUpdate(func() { <-release })
+	}
+	defer serving(m)()
+	if m.jobBusy() {
+		t.Fatal("busy before the ask")
+	}
+	m.checkCLT(man)
+	if started != 1 || !m.jobBusy() {
+		t.Fatalf("asks %d, busy %v: want one ask, counted busy before its start returns", started, m.jobBusy())
+	}
+	close(release)
+	for deadline := time.Now().Add(5 * time.Second); m.jobBusy(); {
+		if time.Now().After(deadline) {
+			t.Fatal("still busy after the start returned")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}

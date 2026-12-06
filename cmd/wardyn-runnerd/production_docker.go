@@ -982,11 +982,11 @@ func enableMacOSVM(ctx context.Context, sub *docker.Driver, runnerID, stateDir s
 		} else {
 			m.useDriver(sub)
 			m.toolsUpdate = func(man macvm.Manifest) {
-				go func() {
+				m.goToolsUpdate(func() {
 					if err := m.startToolsUpdate(context.WithoutCancel(ctx), man); err != nil {
 						slog.WarnContext(ctx, "macOS VM base: the tools update did not start", "error", err.Error())
 					}
-				}()
+				})
 			}
 			slog.InfoContext(ctx, "macOS VM sandboxes are on", "dir", root, "identity", string(cfg.Identity))
 		}
