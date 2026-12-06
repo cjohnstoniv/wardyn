@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 
@@ -969,12 +970,14 @@ func TestUserNSForKernelEnforceProbesTheQualifiedArch(t *testing.T) {
 	}
 }
 
-// A probe pod stuck in ContainerCreating while the kubelet retries FailedCreatePodSandBox reports the kubelet's
-// message when the probe times out, and only the kubelet's own latest event for that pod.
+// A probe pod stuck in ContainerCreating while the kubelet retries FailedCreatePodSandBox reports the cluster's latest
+// message for that pod, matched by name and UID, when the probe times out. The message is shown as reported: quoted,
+// with control characters replaced and cut at probeSandboxFailureMax.
 func TestProbeUserNSNamesAFailedSandbox(t *testing.T) {
 	old := userNSProbeTimeout
 	userNSProbeTimeout = 400 * time.Millisecond
 	defer func() { userNSProbeTimeout = old }()
+	const podUID = "probe-uid-1"
 	at := metav1.Now()
 	earlier := metav1.NewTime(at.Add(-time.Minute))
 	long := strings.Repeat("x", 3*probeSandboxFailureMax)
@@ -984,26 +987,35 @@ func TestProbeUserNSNamesAFailedSandbox(t *testing.T) {
 		want   string // substring of the verdict reason
 		not    string // substring it must not carry
 	}{
-		{"the kubelet's latest event", func(pod string) []corev1.Event {
+		{"the latest event", func(pod string) []corev1.Event {
 			return []corev1.Event{
-				sandboxEvent(pod, "kubelet", "old failure", earlier),
-				sandboxEvent(pod, "kubelet", `error mounting "sysfs" to rootfs at "/sys": operation not permitted`, at),
+				sandboxEvent(pod, podUID, "old failure", earlier),
+				sandboxEvent(pod, podUID, `error mounting "sysfs" to rootfs at "/sys": operation not permitted`, at),
 			}
-		}, `FailedCreatePodSandBox: error mounting "sysfs" to rootfs at "/sys": operation not permitted)`, "old failure"},
-		{"another component's event", func(pod string) []corev1.Event {
-			return []corev1.Event{sandboxEvent(pod, "somebody", "forged reason", at)}
-		}, "gave no verdict within", "forged reason"},
-		{"another pod's event", func(string) []corev1.Event {
-			return []corev1.Event{sandboxEvent("other-pod", "kubelet", "not ours", at)}
+		}, `the cluster reported FailedCreatePodSandBox: "error mounting \"sysfs\" to rootfs at \"/sys\": operation not permitted"`, "old failure"},
+		{"an event for another UID", func(pod string) []corev1.Event {
+			return []corev1.Event{sandboxEvent(pod, "some-other-uid", "same name, other pod", at)}
+		}, "gave no verdict within", "same name, other pod"},
+		{"an event for another pod", func(string) []corev1.Event {
+			return []corev1.Event{sandboxEvent("other-pod", podUID, "not ours", at)}
 		}, "gave no verdict within", "not ours"},
 		{"no events", func(string) []corev1.Event { return nil }, "gave no verdict within", "FailedCreatePodSandBox"},
+		{"control characters are replaced", func(pod string) []corev1.Event {
+			return []corev1.Event{sandboxEvent(pod, podUID, "bad\x1b[31m\nred\r\x00end", at)}
+		}, `"bad [31m red end"`, "\x1b"},
 		{"a long message is cut", func(pod string) []corev1.Event {
-			return []corev1.Event{sandboxEvent(pod, "kubelet", long, at)}
-		}, strings.Repeat("x", probeSandboxFailureMax) + "...", strings.Repeat("x", probeSandboxFailureMax+1)},
+			return []corev1.Event{sandboxEvent(pod, podUID, long, at)}
+		}, strings.Repeat("x", probeSandboxFailureMax) + `..."`, strings.Repeat("x", probeSandboxFailureMax+1)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			d, cs := userNSRunDriver(t, true)
+			cs.PrependReactor("create", "pods", func(action clienttesting.Action) (bool, runtime.Object, error) {
+				if p, ok := action.(clienttesting.CreateAction).GetObject().(*corev1.Pod); ok && strings.HasPrefix(p.Name, "wardyn-userns-probe-") {
+					p.UID = podUID // the API server assigns one; the fake does not
+				}
+				return false, nil, nil
+			})
 			cs.PrependReactor("list", "events", func(action clienttesting.Action) (bool, runtime.Object, error) {
 				name, _ := action.(clienttesting.ListAction).GetListRestrictions().Fields.RequiresExactMatch("involvedObject.name")
 				return true, &corev1.EventList{Items: tc.events(name)}, nil
@@ -1016,10 +1028,9 @@ func TestProbeUserNSNamesAFailedSandbox(t *testing.T) {
 	}
 }
 
-func sandboxEvent(pod, component, msg string, at metav1.Time) corev1.Event {
+func sandboxEvent(pod, uid, msg string, at metav1.Time) corev1.Event {
 	return corev1.Event{
-		InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: pod},
+		InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: pod, UID: k8stypes.UID(uid)},
 		Reason:         "FailedCreatePodSandBox", Message: msg, LastTimestamp: at,
-		Source: corev1.EventSource{Component: component},
 	}
 }

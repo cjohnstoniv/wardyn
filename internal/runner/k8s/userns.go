@@ -11,9 +11,12 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
@@ -22,6 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/fields"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -279,8 +283,12 @@ func (d *Driver) probeUserNS(ctx context.Context, key userNSKey, claim *string, 
 	defer deleteCanaryObject(func(ctx context.Context) error {
 		return d.clientset.CoreV1().Pods(ns).Delete(ctx, name, metav1.DeleteOptions{})
 	})
+	var uid k8stypes.UID
 	if err := createCanaryObject(ctx, func(ctx context.Context) error {
-		_, err := d.clientset.CoreV1().Pods(ns).Create(ctx, pod, metav1.CreateOptions{})
+		created, err := d.clientset.CoreV1().Pods(ns).Create(ctx, pod, metav1.CreateOptions{})
+		if created != nil {
+			uid = created.UID
+		}
 		return err
 	}); err != nil {
 		// Only an admission refusal is a verdict on the cluster; any other create error (a timeout, a throttle, a
@@ -314,8 +322,8 @@ func (d *Driver) probeUserNS(ctx context.Context, key userNSKey, claim *string, 
 		if ctx.Err() == nil && readErr == nil {
 			// A runtime that cannot start the pod leaves it in ContainerCreating while the kubelet retries, so the
 			// kubelet's own reason is the useful part.
-			if reason := d.probeSandboxFailure(ctx, ns, name); reason != "" {
-				why = fmt.Sprintf("the probe pod could not start (FailedCreatePodSandBox: %s); %s", reason, why)
+			if reason := d.probeSandboxFailure(ctx, ns, name, uid); reason != "" {
+				why = fmt.Sprintf("the probe pod could not start; the cluster reported FailedCreatePodSandBox: %s; %s", reason, why)
 			}
 		}
 		return userNSVerdict{why: why, transient: ctx.Err() != nil || readErr != nil}
@@ -323,17 +331,22 @@ func (d *Driver) probeUserNS(ctx context.Context, key userNSKey, claim *string, 
 	return out
 }
 
-// probeSandboxFailureMax bounds the kubelet's message kept in a verdict.
+// probeSandboxFailureMax bounds the cluster's message kept in a verdict.
 const probeSandboxFailureMax = 400
 
-// probeSandboxFailure is the message of the kubelet's latest FailedCreatePodSandBox event for the probe pod, or ""
-// when there is none or the events cannot be read. It is only a clearer reason for a verdict that already failed.
-// Events are writable by anything holding events: create in the namespace, so only the kubelet's own, for this pod,
-// are read, and the message is cut to probeSandboxFailureMax.
-func (d *Driver) probeSandboxFailure(ctx context.Context, ns, pod string) string {
+// probeSandboxFailure is the message of the latest FailedCreatePodSandBox event the cluster reports for the probe pod,
+// quoted and cut for display, or "" when there is none, the pod's UID is unknown or the events cannot be read. It is
+// only a clearer reason for a verdict that already failed at the timeout: Events are supplemental diagnostics, and
+// anything holding events: create in the namespace can write one, so it never decides the verdict. An event counts only
+// when it names this pod by name and UID (as pullingFromEvents does), and its text is shown as reported, with control
+// characters replaced and whitespace folded.
+func (d *Driver) probeSandboxFailure(ctx context.Context, ns, pod string, uid k8stypes.UID) string {
+	if uid == "" {
+		return ""
+	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	sel := fields.Set{"involvedObject.kind": "Pod", "involvedObject.name": pod, "reason": "FailedCreatePodSandBox"}.AsSelector().String()
+	sel := fields.Set{"involvedObject.kind": "Pod", "involvedObject.name": pod, "involvedObject.uid": string(uid), "reason": "FailedCreatePodSandBox"}.AsSelector().String()
 	evs, err := d.clientset.CoreV1().Events(ns).List(ctx, metav1.ListOptions{FieldSelector: sel})
 	if err != nil {
 		slog.Debug("wardynd: k8s substrate: cannot read the user namespace probe pod's events", slog.String("pod", pod), slog.Any("err", err))
@@ -342,8 +355,8 @@ func (d *Driver) probeSandboxFailure(ctx context.Context, ns, pod string) string
 	var last *corev1.Event
 	for i := range evs.Items {
 		e := &evs.Items[i]
-		if e.InvolvedObject.Kind != "Pod" || e.InvolvedObject.Name != pod || e.Reason != "FailedCreatePodSandBox" ||
-			(e.Source.Component != "kubelet" && e.ReportingController != "kubelet") {
+		// The selector narrows the read server-side; every field is checked again, since a fake or a proxying apiserver may ignore it.
+		if e.InvolvedObject.Kind != "Pod" || e.InvolvedObject.Name != pod || e.InvolvedObject.UID != uid || e.Reason != "FailedCreatePodSandBox" {
 			continue
 		}
 		if last == nil || !eventTime(*e).Before(eventTime(*last)) {
@@ -353,11 +366,16 @@ func (d *Driver) probeSandboxFailure(ctx context.Context, ns, pod string) string
 	if last == nil {
 		return ""
 	}
-	msg := strings.Join(strings.Fields(last.Message), " ")
+	msg := strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == utf8.RuneError {
+			return ' '
+		}
+		return r
+	}, last.Message)), " ")
 	if len(msg) > probeSandboxFailureMax {
 		msg = strings.ToValidUTF8(msg[:probeSandboxFailureMax], "") + "..."
 	}
-	return msg
+	return strconv.Quote(msg)
 }
 
 // bootUserNS is New's probe, run only with WARDYN_K8S_USER_NAMESPACES on: one base probe per runs namespace. A
