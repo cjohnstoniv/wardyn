@@ -14,7 +14,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Fixed
 
 - **A push approved after its bytes were given back is audited as `brokered:git:push-held-resend`.** It shared `brokered:git:push-held` with an admin's deny, so the audit row could not tell a person's no from a push that only needs sending again. The threat model now says "scan budget", not "slot", for the weighted inspection budget.
-- **The egress proxy tries every address a host resolves to.** It dialed only the first, so a host whose first address was unreachable failed even when another answered. All the addresses are vetted as before and are dialed in order, within the same 15 second dial budget.
+- **The egress proxy tries every address a host resolves to, on ordinary direct egress.** It dialed only the first, so a host whose first address was unreachable failed even when another answered. All the addresses are vetted as before and are dialed in order, each given an equal share of the dial's overall budget, so an address that never answers cannot use it all. A refused dial drops the cached DNS answer only when every address failed, never on a cancel or an expired budget. The LLM gateway route, the control-plane and trusted-host forwards, and a run behind a corporate upstream proxy still use one address.
 
 ## [0.11.0-rc.13] — 2026-12-04
 

@@ -1785,7 +1785,7 @@ Residual: a rule constrains requests addressed to its host name, not every route
 | A commit in the push names more than 1024 parents, another compiled-in ceiling | `413` | `brokered:git:push-too-large` | Merge fewer branches in one commit. |
 | The push cannot be read from its own bytes | `415` | `brokered:git:push-uninspectable` | Push from a complete clone (`git fetch --unshallow`) so the pack carries every object it deltifies against. |
 | A ref is set to a commit the request does not carry (for example a branch created at a commit the forge already has) | `415` | `brokered:git:push-uninspectable` | Leave the named refs out of the push, or point them at commits it carries. A complete clone (`git fetch --unshallow`) does not help, and one new commit need not fix every ref. |
-| The sidecar was busy inspecting other requests for longer than it waits | `503` | `brokered:git:push-uninspectable` | Retry the push. Inspection takes the sidecar's one inspection slot, shared with LLM request scanning, because a small compressed push can inflate to over a hundred MiB inside a sidecar capped at 256 MiB. |
+| The sidecar was busy inspecting other requests for longer than it waits | `503` | `brokered:git:push-uninspectable` | Retry the push. Inspection takes the sidecar's one inspection budget, shared with LLM request scanning, because a small compressed push can inflate to over a hundred MiB inside a sidecar capped at 256 MiB. |
 | A path matched `require_review_paths`, and an admin denied the push, nobody decided within `hold_seconds`, the request closed undecided, or it could not be asked | `403`. A push whose paths could not be worked out is a rejected ref whose reason git prints. A client that did not ask for git's push report gets `403` | `brokered:git:push-held` | Wait for the decision and push the same commits again, or take those paths out of the push. |
 | An admin approved a held push over 1 MiB | A rejected ref whose reason git prints; `403` for a client that did not ask for git's push report | `brokered:git:push-held-resend` | Push the same commits again. |
 | A path matched `require_review_paths` on an **unattended** run | A rejected ref whose reason git prints; `403` for a client that did not ask for git's push report | `brokered:git:push-held-unattended` | Take those paths out of the push, run the task interactively, or set `push_rules.hold_unattended: hold` so the push waits for an approver. Without it no approval is raised. |
@@ -1862,7 +1862,7 @@ So an entry a pattern matches is judged one of two ways:
 - No parent counts; or a read fails, answers other than `200`, comes back truncated or paged, needs more than 64 reads, or takes longer than 20 seconds.
 - On Azure DevOps, a push that moves a branch other than forward from the tip it states is not compared either: the commit it builds on does not show what the branch loses.
 - On Azure DevOps, a push that names more history than the broker follows (1,000,000 parent links, counted across every ref it sets) is not compared either.
-- The reads happen only for a push the pack alone would refuse, while it holds the sidecar's inspection slot, and the credential is normally the one the push's own discovery request already minted.
+- The reads happen only for a push the pack alone would refuse, while it holds the sidecar's inspection budget, and the credential is normally the one the push's own discovery request already minted.
 - In the refusal, a path ending in `/` names a directory the push does not carry, and `/` alone names the whole tree.
 
 **A push that adds no commits.**
@@ -1953,6 +1953,7 @@ So an entry a pattern matches is judged one of two ways:
 - **On Azure DevOps a review pattern holds only a push that touches a matching path.**
   - What the pack does not carry is compared through the Git REST API, so a new branch that touches no matching path goes through, on an unattended run too.
   - When the comparison cannot be made, the push is still held or refused. Git prints the refusal as a remote rejection. It says the paths could not be worked out on this lane, and why, rather than that the push touches them. The listed paths are what could not be cleared. The audit row is the same `brokered:git:push-held-unattended` or `brokered:git:push-held`.
+  - An approved push over 1 MiB, whatever its paths, is refused as `brokered:git:push-held-resend`.
 - **The hold lasts `hold_seconds`** (default 120, at most 600).
   - git waits on the open request — it only gives up early if `http.lowSpeedLimit` and `http.lowSpeedTime` are set.
   - Past the hold the push is refused and the request stays in the console; pushing the same commits again waits on that same request rather than raising another.
