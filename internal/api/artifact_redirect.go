@@ -198,14 +198,15 @@ func artifactBaseURLs(sc types.SiteConfig) map[string]string {
 
 // ecosystemMirrorRows picks the one row per ecosystem whose To becomes that
 // ecosystem's tool config. The console suggests several hosts per ecosystem
-// (pypi.org and files.pythonhosted.org, proxy.golang.org and sum.golang.org),
-// each stamped with the same ecosystem; only the row for the ecosystem's index
-// host (the first of its public hosts) names the mirror's index, so it wins
-// over its companion hosts, which stay network-only. With no index row the last
-// row of the ecosystem wins, as it always did.
+// (pypi.org and files.pythonhosted.org, proxy.golang.org and sum.golang.org,
+// crates.io, static.crates.io and index.crates.io), each stamped with the same
+// ecosystem; only the row for the host with the index role
+// (hostrules.RoleOfRegistryHost) names the mirror's index, so it wins over its
+// companion hosts, which stay network-only. With no index row the last row of
+// the ecosystem wins, as it always did. A row that is inert leaves its
+// ecosystem without a mirror.
 func ecosystemMirrorRows(sc types.SiteConfig) map[string]types.EgressRedirect {
-	out := map[string]types.EgressRedirect{}
-	indexed := map[string]bool{}
+	rows := map[string][]types.EgressRedirect{}
 	inert := map[string]bool{}
 	for _, r := range sc.EgressRedirects {
 		if r.Ecosystem == "" {
@@ -215,17 +216,18 @@ func ecosystemMirrorRows(sc types.SiteConfig) map[string]types.EgressRedirect {
 			inert[r.Ecosystem] = true // an inert row leaves its ecosystem without a mirror, not with a sibling's
 			continue
 		}
-		isIndex := false
-		if hosts := hostrules.PublicRegistryHosts(r.Ecosystem); len(hosts) > 0 {
-			isIndex = strings.EqualFold(hostrules.HostOf(r.From), hosts[0])
-		}
-		if indexed[r.Ecosystem] && !isIndex {
+		rows[r.Ecosystem] = append(rows[r.Ecosystem], r)
+	}
+	out := map[string]types.EgressRedirect{}
+	for eco, rs := range rows {
+		if inert[eco] {
 			continue
 		}
-		out[r.Ecosystem], indexed[r.Ecosystem] = r, isIndex || indexed[r.Ecosystem]
-	}
-	for eco := range inert {
-		delete(out, eco)
+		froms := make([]string, len(rs))
+		for i, r := range rs {
+			froms[i] = r.From
+		}
+		out[eco] = rs[hostrules.MirrorRowIndex(eco, froms)]
 	}
 	return out
 }

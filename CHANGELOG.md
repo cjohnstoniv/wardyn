@@ -15,6 +15,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 - **Image admission reads every page of a referrers listing.** A signature on a later page no longer leaves a signed image refused. Pages are followed only through a same-origin `Link` header, at most 8 pages and 8 MiB in all; a link to another origin is not followed. (#4604)
 - **A refusal for an image at one registry no longer denies the same image at another.** Image admission keeps a refusal, and shares an in-flight check, per repository the signatures were read from; an admission still holds for the digest wherever it is pulled. (#4605)
+- **Cargo's mirror is the sparse-index host's redirect.** With redirects for `crates.io` and `index.crates.io` to different destinations, `.cargo/config.toml` now points the index at the `index.crates.io` destination whatever the order of the rows; a cargo redirect for `crates.io` alone keeps naming the mirror. (#4615)
 
 ## [0.11.0-rc.13] — 2026-12-04
 
