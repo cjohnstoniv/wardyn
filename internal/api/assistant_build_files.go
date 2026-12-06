@@ -330,7 +330,9 @@ func (s *Server) assistantStartFetching(ctx context.Context, ss store.AssistantS
 	}
 	fail := func() (types.AssistantSession, *assistantRefusal) {
 		s.assistantDropHeld(ctx, ss, sess.ID)
-		s.endAssistantSession(ctx, ss, sess, types.AssistantEndProviderError, false)
+		// The session is visible once created, so a confirmation may have attached a run by now: the end stops the
+		// run the ended row held.
+		s.endAssistantSession(ctx, ss, sess, types.AssistantEndProviderError, true)
 		return sess, assistantRefusalFor(http.StatusInternalServerError, "", "Could not start the session.") // PROPOSED
 	}
 	heldJSON, _ := json.Marshal(held)

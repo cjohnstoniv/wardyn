@@ -97,3 +97,43 @@ func TestAssistantConfirmEndsStopTheRunAttachedMeanwhile(t *testing.T) {
 		})
 	}
 }
+
+// afterDraftStore runs a hook once the held files are stored, as a confirmation from another tab can from then on.
+type afterDraftStore struct {
+	*startOrderStore
+	afterDraft func(id uuid.UUID)
+}
+
+func (s *afterDraftStore) SetAssistantDraft(ctx context.Context, id uuid.UUID, draft []byte) error {
+	err := s.startOrderStore.SetAssistantDraft(ctx, id, draft)
+	if err == nil && draft != nil && s.afterDraft != nil {
+		s.afterDraft(id)
+	}
+	return err
+}
+
+// A repository draft's startup that fails after another tab confirmed the visible session ends it and stops the run
+// that confirmation attached, rather than leaving the run without a session.
+func TestAssistantRepoDraftStartupFailureStopsAnAttachedRun(t *testing.T) {
+	e := newStartOrderEnv(t)
+	var attached, session uuid.UUID
+	e.srv.cfg.Store = &afterDraftStore{startOrderStore: e.so, afterDraft: func(id uuid.UUID) {
+		session, attached = id, e.f.seedRun(t, e.person)
+		if err := e.f.AttachAssistantRun(context.Background(), id, attached); err != nil {
+			t.Error(err)
+		}
+	}}
+	e.f.appendFail = types.AssistantEventState
+	if w := e.create(t, e.digest, ""); w.Code != http.StatusInternalServerError {
+		t.Fatalf("create = %d %s, want 500", w.Code, w.Body)
+	}
+	if attached == uuid.Nil {
+		t.Fatal("no run was attached after the held files were stored")
+	}
+	if got := e.f.session(session); got.Live() || got.EndReason != types.AssistantEndProviderError {
+		t.Errorf("the session = %s/%s, want ended as a provider error", got.State, got.EndReason)
+	}
+	if got := e.f.runState(t, attached); !got.IsTerminal() {
+		t.Errorf("the run attached after the draft was stored = %s, want stopped", got)
+	}
+}
