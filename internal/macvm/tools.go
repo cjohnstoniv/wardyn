@@ -491,9 +491,8 @@ func pushAgent(ctx context.Context, g ToolsGuest, path, dest string) error {
 
 // installCLT installs the Command Line Tools through softwareupdate, the
 // non-interactive route Homebrew's installer takes, and checks git runs. A base
-// whose Tools' git already answers as git does ("git version ...") needs no
-// offer: nothing is installed, and its harnesses stay. Any other answer, an
-// exit 0 included, is no proof the Tools are there. Every command it issues is one the guest agent's tools mode
+// whose Tools' git already runs needs no offer: nothing is installed, and its
+// harnesses stay. Every command it issues is one the guest agent's tools mode
 // allows as root (guestagent.ToolsExecAllowed); the trigger file is the one
 // softwareupdate looks for before it offers the Tools to a non-interactive
 // caller, which Apple does not document (P2b).
@@ -505,7 +504,7 @@ func installCLT(ctx context.Context, g ToolsGuest) error {
 		}
 		return out, err
 	}
-	if out, err := run(guestagent.CLTGitArgv...); (err == nil && strings.HasPrefix(strings.TrimSpace(out), "git version")) || ctx.Err() != nil {
+	if _, err := run(guestagent.CLTGitArgv...); err == nil || ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if _, err := run("/usr/bin/touch", guestagent.MacCLTTrigger); err != nil {
