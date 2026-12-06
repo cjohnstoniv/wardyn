@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -559,7 +560,10 @@ func rejectRows(a *sshTestRecorder) int {
 // tests' leftover goroutines start and end on their own clock, so a process-wide count is noise here.
 // A test client's OpenChannel (sshServed's or sshFlood's) parked for good on a connection the server
 // closed (see sshServed) is not counted: that goroutine is the client's, never the server's.
-func sshGoroutines() int {
+func sshGoroutines() int { return len(sshGoroutineStacks()) }
+
+// sshGoroutineStacks is the counted goroutines of sshGoroutines, each stack keyed by its goroutine id.
+func sshGoroutineStacks() map[string]string {
 	buf := make([]byte, 1<<20)
 	for {
 		n := runtime.Stack(buf, true)
@@ -569,17 +573,32 @@ func sshGoroutines() int {
 		}
 		buf = make([]byte, 2*len(buf))
 	}
-	n := 0
+	counted := map[string]string{}
 	for _, g := range strings.Split(string(buf), "\n\n") {
 		if strings.Contains(g, "golang.org/x/crypto/ssh.(*mux).openChannel") &&
 			(strings.Contains(g, "internal/api.sshServed") || strings.Contains(g, "internal/api.sshFlood")) {
 			continue
 		}
 		if strings.Contains(g, "golang.org/x/crypto/ssh") || strings.Contains(g, "/internal/api/sshgateway") {
-			n++
+			id, _, _ := strings.Cut(g, " [")
+			counted[id] = g
 		}
 	}
-	return n
+	return counted
+}
+
+// sshGoroutinesAbove is the stacks of the counted goroutines that were not in base, so a failed count names what is
+// still running past the baseline: a goroutine that stays across the whole wait is a leak, and one that is not
+// there on the next dump was only slow.
+func sshGoroutinesAbove(base map[string]string) string {
+	var extra []string
+	for id, g := range sshGoroutineStacks() {
+		if _, was := base[id]; !was {
+			extra = append(extra, g)
+		}
+	}
+	sort.Strings(extra)
+	return strings.Join(extra, "\n\n")
 }
 
 // waitUntil polls cond until it holds or the deadline passes.
@@ -713,7 +732,8 @@ func TestSSHGateway_RefusedConnectionPipeliningDoesNotLeakGoroutines(t *testing.
 	if !sshServed(held) {
 		t.Fatal("connection was not served")
 	}
-	baseline := sshGoroutines()
+	base := sshGoroutineStacks()
+	baseline := len(base)
 	for i := range 4 {
 		over, err := sshDial(t, h, runID.String(), priv)
 		if err != nil {
@@ -724,7 +744,7 @@ func TestSSHGateway_RefusedConnectionPipeliningDoesNotLeakGoroutines(t *testing.
 		// has modest slack. The regression proof is
 		// TestSSHRefuseChannels_ServicesWhatTheMuxQueues.
 		if !waitUntil(8*time.Second, func() bool { return sshGoroutines() <= baseline+2 }) {
-			t.Fatalf("goroutines = %d after flooded refused connection %d closed, baseline %d", sshGoroutines(), i+1, baseline)
+			t.Fatalf("goroutines = %d after flooded refused connection %d closed, baseline %d; above the baseline:\n%s", sshGoroutines(), i+1, baseline, sshGoroutinesAbove(base))
 		}
 	}
 	if !sshServed(held) {
@@ -757,7 +777,8 @@ func TestSSHGateway_CeilingRefusedConnectionPipeliningDoesNotLeakGoroutines(t *t
 	if !sshServed(alice) {
 		t.Fatal("alice was not served")
 	}
-	baseline := sshGoroutines()
+	base := sshGoroutineStacks()
+	baseline := len(base)
 	for i := range 4 {
 		bob, err := sshDial(t, h, bobRun.String(), bobPriv)
 		if err != nil {
@@ -768,7 +789,7 @@ func TestSSHGateway_CeilingRefusedConnectionPipeliningDoesNotLeakGoroutines(t *t
 		}
 		sshFlood(bob)
 		if !waitUntil(8*time.Second, func() bool { return sshGoroutines() <= baseline+2 }) {
-			t.Fatalf("goroutines = %d after ceiling-refused connection %d closed, baseline %d", sshGoroutines(), i+1, baseline)
+			t.Fatalf("goroutines = %d after ceiling-refused connection %d closed, baseline %d; above the baseline:\n%s", sshGoroutines(), i+1, baseline, sshGoroutinesAbove(base))
 		}
 	}
 }
