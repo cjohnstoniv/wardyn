@@ -1568,7 +1568,7 @@ func (b *blockingLister) managedContainers(ctx context.Context) ([]managedContai
 }
 
 // The receiver stops while the startup sweep is inside the first of several unmapped-container lookups: that lookup
-// observes the sweep's context, no second Docker query starts for the containers after it, the loss the sweep already
+// stops waiting when the sweep's context ends, no second Docker query starts for the containers after it, the loss the sweep already
 // owed is logged, and stop returns at once, so the sink's flush that follows it is not held for Docker timeouts.
 func TestGvisorReceiver_StopDuringTheFirstOfSeveralLookupsStartsNoSecond(t *testing.T) {
 	logs := &syncBuffer{}
@@ -1602,7 +1602,7 @@ func TestGvisorReceiver_StopDuringTheFirstOfSeveralLookupsStartsNoSecond(t *test
 	began := time.Now()
 	stop()
 	if took := time.Since(began); took > 3*time.Second {
-		t.Errorf("stop took %s: the lookup in flight did not observe the sweep's context", took)
+		t.Errorf("stop took %s: the sweep kept waiting for the lookup in flight past its context", took)
 	}
 	if n := lister.calls.Load(); n != 1 {
 		t.Errorf("%d Docker queries, want the one in flight and no second", n)

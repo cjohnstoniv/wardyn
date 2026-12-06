@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/groundtruth"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 type fakeLister struct {
@@ -385,4 +386,127 @@ type failingLister struct{ calls atomic.Int32 }
 func (f *failingLister) managedContainers(context.Context) ([]managedContainer, error) {
 	f.calls.Add(1)
 	return nil, errors.New("docker is down")
+}
+
+// gateLister answers a docker query only once release is closed, counting the queries and signalling the first.
+type gateLister struct {
+	calls   atomic.Int32
+	entered chan struct{}
+	release chan struct{}
+	list    []managedContainer
+}
+
+func newGateLister(list ...managedContainer) *gateLister {
+	return &gateLister{entered: make(chan struct{}), release: make(chan struct{}), list: list}
+}
+
+func (g *gateLister) managedContainers(context.Context) ([]managedContainer, error) {
+	if g.calls.Add(1) == 1 {
+		close(g.entered)
+	}
+	<-g.release
+	return g.list, nil
+}
+
+func awaitJoined(t *testing.T, c *dockerCorrelator, n int32) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for c.joined.Load() < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d caller(s) joined the running refresh, want %d", c.joined.Load(), n)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// A host event that misses while another caller (the gVisor bind or sweep) already runs the refresh that lists its
+// container waits for that refresh and is attributed: one docker query, one mapped event, none dropped as unmapped.
+func TestDockerCorrelator_HostEventMissDuringARunningRefreshWaitsForIt(t *testing.T) {
+	run := uuid.New()
+	id := strings.Repeat("a", 64)
+	lister := newGateLister(managedContainer{ID: id, RunID: run})
+	c := newDockerCorrelator(lister, nil, time.Hour)
+	mapper := &gatedMapper{inner: groundtruth.NewMapper(c)}
+	type result struct {
+		run uuid.UUID
+		ok  bool
+	}
+	first := make(chan result, 1)
+	go func() { r, ok := c.RunForContainerCtx(context.Background(), id); first <- result{r, ok} }()
+	select {
+	case <-lister.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first caller never started the query")
+	}
+	second := make(chan types.AuditEvent, 1)
+	go func() {
+		ev, _ := mapper.MapLine([]byte(`{"process_exec":{"process":{"binary":"/bin/x","docker":"` + id + `"}}}`))
+		second <- ev
+	}()
+	awaitJoined(t, c, 1)
+	close(lister.release)
+	if r := <-first; !r.ok || r.run != run {
+		t.Errorf("the first caller: %+v", r)
+	}
+	select {
+	case ev := <-second:
+		if ev.RunID == nil || *ev.RunID != run {
+			t.Errorf("the host event was not attributed to the run: %+v", ev)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the host event never returned")
+	}
+	if n := lister.calls.Load(); n != 1 {
+		t.Errorf("%d docker queries, want 1", n)
+	}
+	if n := mapper.droppedUnmappedCount(); n != 0 {
+		t.Errorf("%d events dropped as unmapped, want 0", n)
+	}
+}
+
+// A caller that gives up while it waits, the one that started the refresh included, does not cancel it for the others.
+func TestDockerCorrelator_CancelingAWaiterDoesNotCancelTheRefreshForTheOthers(t *testing.T) {
+	run := uuid.New()
+	id := strings.Repeat("b", 64)
+	lister := newGateLister(managedContainer{ID: id, RunID: run})
+	c := newDockerCorrelator(lister, nil, time.Hour)
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	waiterCtx, cancelWaiter := context.WithCancel(context.Background())
+	defer cancelLeader()
+	defer cancelWaiter()
+	type result struct{ ok bool }
+	leader, waiter, patient := make(chan result, 1), make(chan result, 1), make(chan result, 1)
+	go func() { _, ok := c.RunForContainerCtx(leaderCtx, id); leader <- result{ok} }()
+	select {
+	case <-lister.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the leader never started the query")
+	}
+	go func() { _, ok := c.RunForContainerCtx(waiterCtx, id); waiter <- result{ok} }()
+	go func() { _, ok := c.RunForContainerCtx(context.Background(), id); patient <- result{ok} }()
+	awaitJoined(t, c, 2)
+	cancelLeader()
+	cancelWaiter()
+	for name, ch := range map[string]chan result{"the leader": leader, "the canceled waiter": waiter} {
+		select {
+		case r := <-ch:
+			if r.ok {
+				t.Errorf("%s resolved the container before the query finished", name)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s did not return on its own cancellation", name)
+		}
+	}
+	close(lister.release)
+	select {
+	case r := <-patient:
+		if !r.ok {
+			t.Error("the waiter that stayed lost the container: the refresh was canceled with the others")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the waiter that stayed never returned")
+	}
+	if n := lister.calls.Load(); n != 1 {
+		t.Errorf("%d docker queries, want 1", n)
+	}
 }
