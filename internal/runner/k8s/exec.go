@@ -252,6 +252,10 @@ const execLogMaxFailedReads = 5
 // errExecLogMoved is a log read again that no longer holds what was read from it before: the kubelet rotated it.
 var errExecLogMoved = errors.New("k8s: the agent exec container's log no longer holds the output already read from it (the kubelet rotated it), so its copy cannot resume")
 
+// errExecLogCut is a re-read of an exited container's log that ended before the bytes already read. A read cut there
+// reads the same as a log the kubelet rotated, so it is read once more before the log is called moved.
+var errExecLogCut = errors.New("k8s: the agent exec container's log read again ended before the output already read from it")
+
 // errExecPodGone is a pod deleted after a log read ended and before its exited container's log was read to its end:
 // what the agent wrote after that read may be missing.
 var errExecPodGone = errors.New("k8s: the agent pod was deleted before its exec container's log was read to its end")
@@ -280,6 +284,9 @@ type execLogStream struct {
 	failed int
 	wait   time.Duration
 	opened time.Time
+	// short is whether the last read of an exited container's log ended before the bytes already read: once is a cut,
+	// twice in a row is a log that has moved.
+	short bool
 	// runEnd is closed when the run's Wait returns (wakeExecCopy); nil once it has ended a pause.
 	runEnd <-chan struct{}
 	// closed, which copyExecLog sets for a recorded exec, reports whether the recorder's closing line was copied.
@@ -407,7 +414,8 @@ func (s *execLogStream) ended(progress, clean bool) {
 // open starts a read of the log, following it or not, and skips the bytes already read once their digest matches
 // what was copied; a read that opens ends the failed reads. The kubelet keeps only a log's newest file after it
 // rotates it, so an exited container's log shorter than what was copied has moved: nothing shows whether the copy
-// reached its end.
+// reached its end. A read that ended during the skip may only have been cut, so the first such read is a failed read
+// (errExecLogCut) and the second in a row is the log having moved.
 func (s *execLogStream) open(follow bool) error {
 	rc, err := s.logs(follow)
 	if err != nil {
@@ -419,13 +427,17 @@ func (s *execLogStream) open(follow bool) error {
 	case err == nil && !bytes.Equal(again.Sum(nil), s.sum.Sum(nil)):
 		err = errExecLogMoved
 	case !follow && errors.Is(err, io.EOF):
-		err = errExecLogMoved
+		err = errExecLogCut
+		if s.short {
+			err = errExecLogMoved
+		}
+		s.short = true
 	}
 	if err != nil {
 		_ = rc.Close()
 		return err
 	}
-	s.rc, s.follow, s.cut, s.from, s.failed, s.opened = rc, follow, nil, s.read, 0, time.Now()
+	s.rc, s.follow, s.cut, s.from, s.failed, s.opened, s.short = rc, follow, nil, s.read, 0, time.Now(), false
 	return nil
 }
 
