@@ -1054,9 +1054,9 @@ The previous tables (the 0.10.0 scan, with the asciinema modification notes adde
 at 0.10.1) are recorded at the v0.11.0-rc.14 tag
 (`git show v0.11.0-rc.14:deploy/images/THIRD-PARTY-GPL.md`). Neither scan shows
 which package versions an image published at an intermediate tag, or for another
-platform, carries. For that, read the image SBOMs (`sbom-<image>.cdx.json`) attached
-to that tag's GitHub release, scan the image at its platform digest, or request the
-source as described above. The corresponding-source obligation for those tags is
+platform, carries. For an intermediate tag, consult its image SBOM for the scanned
+platform. For another platform, scan that platform's manifest digest or request
+source. The corresponding-source obligation for those tags is
 discharged the same way as for the tags above: `https://snapshot.debian.org`
 pinned to each package's own version, or `apt-get source <package>` on a trixie
 host. The offer for them stands while the tags remain pullable, and for three

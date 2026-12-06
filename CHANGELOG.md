@@ -32,8 +32,8 @@ opt-in.
 This is the first final release of the 0.11 line, after 14 release candidates. Upgrading from 0.10.x, read the
 0.11.0-rc.1 to 0.11.0-rc.14 sections of the [v0.11.0 changelog](https://github.com/cjohnstoniv/wardyn/blob/v0.11.0/CHANGELOG.md), newest first: they list every
 change in detail. Apply the "Before you upgrade" steps for the features you use, and where a later candidate corrects
-an earlier one, follow the latest: for example, 0.11.0-rc.11 says to replace older or mirrored runners before turning
-on run tracing, 0.11.0-rc.12 lets a run on such a runner start untraced, and 0.11.0-rc.13 accepts a proven digest
+an earlier one, follow the latest: for example, 0.11.0-rc.11 says to upgrade older runners, or change a mirrored or
+digest-pinned proxy image, before turning on run tracing, 0.11.0-rc.12 lets a run on such a runner start untraced, and 0.11.0-rc.13 accepts a proven digest
 mirror of the proxy image. Many features new in 0.11 stay off until an admin
 turns them on, with a `features` key in site config (0.11.0-rc.1) or a `WARDYN_*` setting that the candidate's section
 names; some, such as pause (0.11.0-rc.6) and extra containers (0.11.0-rc.4), have no switch, and the defaults that
@@ -48,7 +48,10 @@ organisation before its devices (0.11.0-rc.4). Upgrade in stages: if a run uses 
 older than 0.10.4 to 0.10.4 or later (or set `WARDYN_PUSH_HOLD_REMOVALS=false` for now, 0.11.0-rc.7), then upgrade
 wardynd to 0.11.0, then its runners (0.11.0-rc.11, 0.11.0-rc.13). Before rolling wardynd back below 0.11.0-rc.13, end every
 runner-hosted run, untraced ones included, and keep its runner connected until the run's exit has reached the
-organisation; confirm each by its `run.complete` row, since a quiet runner log confirms nothing (0.11.0-rc.13). Update
+organisation. Confirm the drain run by run: let each run end on its own and look for its `run.complete` row; for a run
+an operator already stopped there is no such row, so look for its `runner_execution_exits` row by `run_id` and
+`generation`. A quiet runner log confirms nothing, and a drain you cannot confirm either way means putting off the
+downgrade (0.11.0-rc.13). Update
 `wardyn` before you verify a hybrid audit checkpoint or use a keys file refreshed after the upgrade (0.11.0-rc.13).
 Register `runsc-trace` on each Docker host before you turn on `features.gvisor_monitor.enabled`, as
 [gVisor runtime monitoring](https://github.com/cjohnstoniv/wardyn/blob/v0.11.0/docs/operations/gvisor-runtime-monitoring.md#turn-it-on-docker) describes
@@ -197,9 +200,9 @@ Each entry names the candidate that first shipped it; its section of the
   node until the pod is deleted, readable with `pods/log` on the namespace, and a cluster log collector may ship it
   off the node and keep it after the pod is deleted. For the old source, a policy sets
   `recording_output: recording-only` (rc.13), which also keeps the output out of the container log; a run that cannot
-  start that way is refused (`recording_only_refused`). Use agent images from this release: an older agent image keeps
-  no output on such a run, and so does an image pinned in `WARDYN_AGENT_IMAGES` or a registered pre-wrapped image built
-  `FROM` an older agent-base until it is rebuilt against this release's agent-base. See [streaming output](https://github.com/cjohnstoniv/wardyn/blob/v0.11.0/docs/operations/streaming-output.md).
+  start that way is refused (`recording_only_refused`). An image with a pre-0.11.0-rc.12 recorder cannot stream
+  recorded stdout. Update older `WARDYN_AGENT_IMAGES` refs, and rebuild pre-wrapped images built on an older
+  agent-base. A usable terminal recording can still supply output after exit. See [streaming output](https://github.com/cjohnstoniv/wardyn/blob/v0.11.0/docs/operations/streaming-output.md).
 - **A recovery rehearsal that passed before can now end `incomplete` (exit 5)** (rc.13), when a drive home its
   allocations or run holds name is not in the set, or when the manifest was taken by an earlier release (it has no
   `drive_homes_named`). Take the manifest again with this release.
