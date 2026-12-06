@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -974,7 +975,7 @@ func governAdminRunsCheck(on, recordingExempt, oidcConfigured bool) (SetupCheck,
 // WARDYN_UI_SANDBOX_ORIGIN_TEMPLATE ({run} read as one label), else of WARDYN_UI_SANDBOX_ADVERTISE. Either one
 // unset or unparsable, and a console on localhost or a loopback address (the compose demo's console and gateway,
 // which share it), report nothing; any other IP address that is also the preview host reports, since cookies
-// ignore ports. Both hosts come back lower-cased for the message.
+// ignore ports, however either address is spelled. Both hosts come back lower-cased for the message.
 func PreviewDomainUnderConsole(redirectURL, advertise, originTemplate string) (preview, console string, under bool) {
 	console = urlHostOf(redirectURL)
 	if originTemplate != "" {
@@ -985,7 +986,22 @@ func PreviewDomainUnderConsole(redirectURL, advertise, originTemplate string) (p
 	if console == "" || preview == "" || loopback.Host(console) {
 		return preview, console, false
 	}
+	if pa, ok := ipLiteral(preview); ok {
+		if ca, ok := ipLiteral(console); ok {
+			return preview, console, pa == ca // one address may be spelled expanded or compressed
+		}
+	}
 	return preview, console, preview == console || strings.HasSuffix(preview, "."+console)
+}
+
+// ipLiteral parses host as an IP address, IPv4-mapped IPv6 as its IPv4 and with any zone dropped, so equal
+// addresses compare equal however they were spelled.
+func ipLiteral(host string) (netip.Addr, bool) {
+	a, err := netip.ParseAddr(host)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return a.WithZone("").Unmap(), true
 }
 
 // urlHostOf is the lower-cased host of raw, without port or trailing dot; "" when it names none.

@@ -27,6 +27,7 @@ func TestPreviewDomainUnderConsoleWarning(t *testing.T) {
 		{"the compose demo on localhost", ":8081", "http://localhost:8081", "", "http://localhost:8080/auth/callback", false},
 		{"a loopback address console", ":8081", "http://127.0.0.1:8081", "", "http://127.0.0.1:8080/auth/callback", false},
 		{"another IP address, same address on another port", ":8081", "http://10.0.0.5:8081", "", "http://10.0.0.5:8080/auth/callback", true},
+		{"an IPv6 address spelled two ways", ":8081", "http://[2001:0db8:0:0:0:0:0:5]:8081", "", "http://[2001:db8::5]:8080/auth/callback", true},
 		{"no redirect URL", ":8081", "", "https://run-{run}.wardyn.example.com", "", false},
 		{"no preview address", ":8081", "", "", console, false},
 	} {
