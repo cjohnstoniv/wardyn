@@ -9,8 +9,8 @@ import (
 )
 
 // FuzzReplyGuard: an sftp reply stream is read through the framer and the DATA guard, which hold bytes until a
-// packet's type is known. No input, in any read size, may panic it, and a stream with a DATA reply never passes that
-// packet's type byte on. Run as a test it runs the seeds only.
+// packet's type is known. It checks only that no input, in any read size, panics them; the DATA guarantee is
+// pinned by TestSFTPReplyGuardStopsData. Run as a test it runs the seeds only.
 func FuzzReplyGuard(f *testing.F) {
 	f.Add([]byte{}, uint8(1))
 	f.Add(packet(101, 4), uint8(3))
