@@ -586,6 +586,38 @@ func TestReviveMembershipGone(t *testing.T) {
 	}
 }
 
+// TestReviveWorkspaceGoneRow: a revive of a run whose recorded workspace no longer exists is refused
+// unit_membership_gone whoever asks, and writes a run.revive denied row naming the workspace_gone arm, the
+// owner and the run's unit.
+func TestReviveWorkspaceGoneRow(t *testing.T) {
+	e := newGovEnvOn(t, throwawayPGPool(t))
+	u := e.seedProfile("rv-wsgone", "pypi.org")
+	run := types.AgentRun{ID: uuid.New(), UnitID: &u.ID, CreatedBy: "sub-rv-wsgone-owner", UserType: types.UserTypeStandard,
+		WorkspaceIDs: []uuid.UUID{uuid.New()}}
+	admin := operatorCtx("sub-rv-wsgone-admin", "rv-wsgone-admin@corp.example", oidc.RoleAdmin)
+	for name, c := range map[string]context.Context{"admin revive": admin, "admin bulk restart": context.Background()} {
+		before := len(e.audits("run.revive"))
+		if _, rerr := e.srv.reviveCeiling(c, run, types.ActorHuman, "sub-rv-wsgone-admin"); rerr == nil ||
+			rerr.reason != reasonUnitMembershipGone || rerr.status != http.StatusConflict {
+			t.Fatalf("%s of a run whose workspace is gone: %+v, want 409 %s", name, rerr, reasonUnitMembershipGone)
+		}
+		rows := e.audits("run.revive")
+		if len(rows) != before+1 {
+			t.Fatalf("%s wrote %d run.revive rows, want one", name, len(rows)-before)
+		}
+		var data struct {
+			Subject string     `json:"subject"`
+			Reason  string     `json:"reason"`
+			UnitID  *uuid.UUID `json:"unit_id"`
+			Arm     string     `json:"arm"`
+		}
+		if ev := rows[before]; ev.Outcome != "denied" || json.Unmarshal(ev.Data, &data) != nil || data.Arm != "workspace_gone" ||
+			data.Reason != reasonUnitMembershipGone || data.Subject != run.CreatedBy || data.UnitID == nil || *data.UnitID != u.ID {
+			t.Errorf("%s: run.revive row = %s %s, want denied naming workspace_gone, %s, the owner and the unit", name, ev.Outcome, ev.Data, reasonUnitMembershipGone)
+		}
+	}
+}
+
 // TestReviveEmailRowNeverAdmits: when anyone but the owner revives or restarts a run, an email-keyed
 // user row on the run's unit never counts as the owner's membership: with no other row that could
 // match, the revive is refused unit_membership_gone on the row_can_match arm.
