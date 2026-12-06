@@ -17,6 +17,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - **A runner's output that ends cleanly finishes its sink at once.** The last bytes were recorded on a context the closing link could cancel, which left the output to the 30 s stall recovery.
 - **A stalled output write no longer holds up the run's create reply or the output sink check.**
 - **A runner whose output attaches after the sink moved to another process hears a refusal**, not a cancel, so it keeps its buffer unacknowledged.
+- **Recovering a run's output while the agent keeps writing no longer fails part way.** A full runner buffer could drop bytes the recovery had not read yet, which ended it as unrecoverable. The runner now keeps them while the recovery reads, for up to 3 minutes after it stops, and gives up a recovery whose stream is not open within 30 s.
 
 ## [0.11.0-rc.13] — 2026-12-04
 

@@ -358,11 +358,13 @@ func TestOutputRecoveryResetReportsTheRunnersCause(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	// Force the eviction: a lossy buffer drops its oldest parts, which the recovery has not read.
+	// Force the eviction: the recovery's pin is dropped, as one that lapses is, and a lossy buffer then drops its
+	// oldest parts, which the recovery has not read.
 	server.mu.Lock()
 	b := server.outputs[id]
 	server.mu.Unlock()
 	b.mu.Lock()
+	b.pins = nil
 	b.lossy = true
 	b.mu.Unlock()
 	if err := waitFor(t, "write past the buffer", writeAsync(w, end, bytes.Repeat([]byte("z"), outputLimit+outputLimit/8))); err != nil {

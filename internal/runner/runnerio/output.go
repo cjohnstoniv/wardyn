@@ -4,6 +4,7 @@
 package runnerio
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,11 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 )
+
+// recoveryOpenTimeout bounds a recovery's OPEN, and with it the reservation that keeps its start: the org's stall
+// recovery gives up its recover_output call after 30 s, an OPEN is one round trip on a live link, and a full buffer
+// parked behind the reservation still lets go well inside outputAckWait.
+const recoveryOpenTimeout = 30 * time.Second
 
 func (s *Server) sendOutput(peer *runnerwire.Peer, id uuid.UUID, b *outputBuffer) {
 	ctx := s.life(peer)
@@ -29,10 +35,10 @@ func (s *Server) sendOutput(peer *runnerwire.Peer, id uuid.UUID, b *outputBuffer
 			b.beginCopy()
 			st, err := peer.Open(ctx, runnerwire.Open{Kind: runnerwire.KindOutput, Target: id.String(), Offset: offset})
 			if err == nil {
-				s.copyOutput(ctx, st, b, offset)
+				s.copyOutput(ctx, st, b, offset, nil)
 				return
 			}
-			b.endCopy()
+			b.endCopy(nil)
 			var reset *runnerwire.ResetError
 			if !errors.As(err, &reset) {
 				return
@@ -69,46 +75,18 @@ func (s *Server) refusedOutput(b *outputBuffer, acks uint64) {
 
 // copyOutput copies b to st from offset until the output ends, st ends or ctx does. It serves a run's own output
 // stream and a recovery's, and the caller has counted the copy (beginCopy) before the OPEN that made st: copyOutput
-// ends the count. A stream the org took and then refused (its sink yielded to another process) is the same
-// refusal as one that answers the OPEN, and it wakes a parked agent the same way, unless another copy of the
+// ends the count. A recovery's copy also holds pin (reserveRecoveryLocked), which its reads move on and its end lets
+// go; the run's own copy holds none. A stream the org took and then refused (its sink yielded to another process) is
+// the same refusal as one that answers the OPEN, and it wakes a parked agent the same way, unless another copy of the
 // output is still running: that copy's org still ACKs, so the output is not without an acker. Past ACKs on the
 // refused stream itself do not count, which is why this does not compare ACK counts as an OPEN's refusal does.
-func (s *Server) copyOutput(ctx context.Context, st *runnerwire.Stream, b *outputBuffer, offset int64) {
-	s.copyOutputHeld(ctx, st, b, offset, false)
-}
-
-func (s *Server) copyOutputHeld(ctx context.Context, st *runnerwire.Stream, b *outputBuffer, offset int64, held bool) {
+func (s *Server) copyOutput(ctx context.Context, st *runnerwire.Stream, b *outputBuffer, offset int64, pin *outputPin) {
 	defer func() {
-		b.endCopy()
+		b.endCopy(pin)
 		if reset := (*runnerwire.ResetError)(nil); errors.As(st.Err(), &reset) && reset.Code == runnerwire.ResetRefused {
 			s.refusedStream(b)
 		}
 	}()
-	s.copyBytes(ctx, st, b, offset, held)
-}
-
-// refusedStream is the refusal of a stream that was accepted, once its copy has ended.
-func (s *Server) refusedStream(b *outputBuffer) {
-	if s.streamRefused != nil {
-		s.streamRefused(b)
-		return
-	}
-	b.unacknowledgedIfAlone()
-}
-
-// copyRecovered is copyOutput for a recovery, whose start was held (reserveRecoveryLocked) until its first read.
-func (s *Server) copyRecovered(ctx context.Context, st *runnerwire.Stream, b *outputBuffer, start int64) {
-	s.copyOutputHeld(ctx, st, b, start, true)
-}
-
-func (s *Server) copyBytes(ctx context.Context, st *runnerwire.Stream, b *outputBuffer, offset int64, held bool) {
-	if held {
-		defer func() {
-			if held {
-				b.holdEnd()
-			}
-		}()
-	}
 	life, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() {
@@ -120,11 +98,7 @@ func (s *Server) copyBytes(ctx context.Context, st *runnerwire.Stream, b *output
 	}()
 	data := make([]byte, outputChunk)
 	for {
-		n, err := b.read(life, offset, data)
-		if held {
-			held = false
-			b.holdEnd()
-		}
+		n, err := b.pinnedRead(life, pin, offset, data)
 		if n > 0 {
 			wrote, writeErr := st.Write(data[:n])
 			offset += int64(wrote)
@@ -142,6 +116,15 @@ func (s *Server) copyBytes(ctx context.Context, st *runnerwire.Stream, b *output
 			return
 		}
 	}
+}
+
+// refusedStream is the refusal of a stream that was accepted, once its copy has ended.
+func (s *Server) refusedStream(b *outputBuffer) {
+	if s.streamRefused != nil {
+		s.streamRefused(b)
+		return
+	}
+	b.unacknowledgedIfAlone()
 }
 
 func (s *Server) outputAck(raw json.RawMessage) error {
@@ -193,27 +176,36 @@ func (s *Server) recoverOutput(ctx context.Context, peer *runnerwire.Peer, id ui
 	// copy starts after them, and only for an org that says it can mark one.
 	start := found.start()
 	lost := (start != 0 && !args.Gap) || found.interrupted || found.stopped != nil || found.state.Failure != ""
+	var pin *outputPin
 	if !lost {
-		// Counted, and the start held, with the start sample and before the OPEN: a refusal of another stream from
+		// Counted, and the start pinned, with the start sample and before the OPEN: a refusal of another stream from
 		// here on sees this copy, and no writer evicts the bytes it promised from start, whether or not the buffer
 		// is lossy.
-		found.reserveRecoveryLocked(start)
+		pin = found.reserveRecoveryLocked(start)
 	}
 	found.mu.Unlock()
 	if lost {
 		return runnerwire.RecoverResult{Unrecoverable: true}, nil
 	}
+	// The OPEN runs on the runner's own budget, so the reservation ends on it, not when the org gives up the call;
+	// an OPEN answered after the budget copies nothing.
+	open, cancel := context.WithTimeout(ctx, cmp.Or(s.recoveryOpenWait, recoveryOpenTimeout))
+	defer cancel()
 	var st *runnerwire.Stream
 	if s.recoveryOpening != nil {
-		err = s.recoveryOpening(ctx)
+		err = s.recoveryOpening(open)
 	}
 	if err == nil {
-		st, err = peer.Open(ctx, runnerwire.Open{Kind: runnerwire.KindOutput, Target: args.Ref, Call: id})
+		st, err = peer.Open(open, runnerwire.Open{Kind: runnerwire.KindOutput, Target: args.Ref, Call: id})
+	}
+	if err == nil && open.Err() != nil {
+		_ = st.Reset(runnerwire.ResetCancelled)
+		err = open.Err()
 	}
 	if err != nil {
-		found.abandonRecovery()
+		found.endCopy(pin)
 		return nil, err
 	}
-	go s.copyRecovered(s.life(peer), st, found, start)
+	go s.copyOutput(s.life(peer), st, found, start, pin)
 	return runnerwire.RecoverResult{Stream: st.ID(), Gap: start}, nil
 }

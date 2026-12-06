@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,14 +63,24 @@ type outputBuffer struct {
 	// before anything is ACKed, the refusal stands and the output is marked unacknowledged then (endCopy).
 	copying        int
 	refusalPending bool
-	// holds counts the recoveries that sampled their start and have not yet read from it, and holdAt is the largest
-	// such start: no part at or below it is evicted meanwhile, so the start a recovery reports is the start it copies from.
-	holds  int
-	holdAt int64
+	// pins is the recovery copies' floors. Invariant: no part ending after a pin's offset is evicted, lossy or not,
+	// while that pin holds, so a recovery never reads below the start; a pin holds from its reservation for as long
+	// as its copy keeps reading (outputPin), and one that lapses is dropped for good, leaving the plain rule.
+	pins []*outputPin
 	// drains counts copies begun and not ended; output completes when the
 	// last one ends, with the first error any of them ended with.
 	drains   int
 	drainErr error
+}
+
+// outputPin is a recovery copy's floor: at is the offset it reads next. It holds while the copy waits in read
+// (deadline zero) and, between reads, until deadline, which each read moves outputAckWait on. A pin holding the
+// oldest part has not read since a writer parked on it, as any read of it takes that whole part and wakes the
+// writer (pinnedRead), so the pin has lapsed by the time the writer's own outputAckWait runs out. A reservation
+// not yet read from ends within its OPEN's budget (recoveryOpenTimeout): its first read or endCopy wakes the writer.
+type outputPin struct {
+	at       int64
+	deadline time.Time
 }
 
 func newOutputBuffer(dir string) (*outputBuffer, error) {
@@ -250,8 +261,8 @@ func (b *outputBuffer) evict(force bool) error {
 		return nil
 	}
 	p := b.state.Parts[0]
-	if b.holds > 0 && p.Offset <= b.holdAt {
-		return nil // a recovery reported this start, and has not yet read from it
+	if b.pinned(p.Offset + int64(p.Size)) {
+		return nil // a recovery copy has yet to read this part
 	}
 	if end := p.Offset + int64(p.Size); end > b.state.Ack {
 		if !force {
@@ -267,6 +278,13 @@ func (b *outputBuffer) evict(force bool) error {
 		return err
 	}
 	return os.Remove(filepath.Join(b.dir, partName(p.Offset)))
+}
+
+// pinned reports whether a pin holds a byte before end, first dropping the pins that have lapsed.
+func (b *outputBuffer) pinned(end int64) bool {
+	now := time.Now()
+	b.pins = slices.DeleteFunc(b.pins, func(p *outputPin) bool { return !p.deadline.IsZero() && !now.Before(p.deadline) })
+	return slices.ContainsFunc(b.pins, func(p *outputPin) bool { return p.at < end })
 }
 
 func (b *outputBuffer) Write(data []byte) (int, error) {
@@ -386,8 +404,29 @@ func (b *outputBuffer) ack(offset int64) error {
 }
 
 func (b *outputBuffer) read(ctx context.Context, offset int64, data []byte) (int, error) {
+	return b.pinnedRead(ctx, nil, offset, data)
+}
+
+// pinnedRead is read for the copy that holds pin (nil for none): the pin holds offset while the read runs, and the
+// next offset for outputAckWait after it returns. A read that takes the oldest part's last byte wakes a writer
+// parked on that part.
+func (b *outputBuffer) pinnedRead(ctx context.Context, pin *outputPin, offset int64, data []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if pin == nil {
+		return b.readLocked(ctx, offset, data)
+	}
+	pin.at, pin.deadline = offset, time.Time{}
+	n, err := b.readLocked(ctx, offset, data)
+	pin.at, pin.deadline = offset+int64(n), time.Now().Add(outputAckWait)
+	if parts := b.state.Parts; n > 0 && len(parts) > 0 && pin.at == parts[0].Offset+int64(parts[0].Size) {
+		b.notify()
+	}
+	return n, err
+}
+
+// readLocked is read with b.mu held; it lets go of the lock only while it waits for more output.
+func (b *outputBuffer) readLocked(ctx context.Context, offset int64, data []byte) (int, error) {
 	for {
 		if b.stopped != nil {
 			return 0, b.stopped
@@ -440,14 +479,15 @@ func (b *outputBuffer) beginCopy() {
 	b.mu.Unlock()
 }
 
-// endCopy ends a copy's count. When it was the last copy and a refusal was set aside for it, the refusal stands now.
-func (b *outputBuffer) endCopy() {
+// endCopy ends a copy's count and its pin (nil for none), waking a writer the pin held. When it was the last copy and
+// a refusal was set aside for it, the refusal stands now.
+func (b *outputBuffer) endCopy(pin *outputPin) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.endCopyLocked()
-}
-
-func (b *outputBuffer) endCopyLocked() {
+	if pin != nil {
+		b.pins = slices.DeleteFunc(b.pins, func(p *outputPin) bool { return p == pin })
+		b.notify()
+	}
 	b.copying--
 	if b.copying == 0 && b.refusalPending {
 		b.refusalPending = false
@@ -456,28 +496,13 @@ func (b *outputBuffer) endCopyLocked() {
 	}
 }
 
-// reserveRecoveryLocked counts a recovery copy from start and keeps that start from being evicted until holdEnd.
-func (b *outputBuffer) reserveRecoveryLocked(start int64) {
+// reserveRecoveryLocked counts a recovery copy from start and pins start until the copy's first read, for
+// outputAckWait at most; endCopy undoes both.
+func (b *outputBuffer) reserveRecoveryLocked(start int64) *outputPin {
 	b.copying++
-	b.holds++
-	b.holdAt = max(b.holdAt, start)
-}
-
-// holdEnd lets eviction pass the start a recovery reserved, waking a writer parked on the full buffer.
-func (b *outputBuffer) holdEnd() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.holds--
-	b.notify()
-}
-
-// abandonRecovery undoes reserveRecoveryLocked for a recovery whose OPEN failed.
-func (b *outputBuffer) abandonRecovery() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.holds--
-	b.endCopyLocked()
-	b.notify()
+	pin := &outputPin{at: start, deadline: time.Now().Add(outputAckWait)}
+	b.pins = append(b.pins, pin)
+	return pin
 }
 
 // unacknowledgedSince marks the output as having no acker, waking a parked Write, unless an ACK
