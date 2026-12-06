@@ -522,7 +522,9 @@ func (s *Server) denyUserRunQuota(w http.ResponseWriter, r *http.Request, ceilin
 // cannot fix by changing the request — so each gets its own reason.
 //
 // A prewrapped image needs no builder: it runs as is once its check made it ready, and one that is
-// not ready is refused for that. A store that cannot be read leaves the builder refusal standing.
+// not ready is refused for that. A store that cannot be read leaves the builder refusal standing. A
+// digest that no row names, on a control plane that can check a prewrapped image, adds
+// prewrappedRegisterHint: registering it is the way to run it.
 func (s *Server) validateImageBuildRequest(ctx context.Context, req createRunRequest) (msg, reason string) {
 	if req.Image == "" {
 		return "", ""
@@ -538,8 +540,20 @@ func (s *Server) validateImageBuildRequest(ctx context.Context, req createRunReq
 		if refusal != nil && refusal.body.Reason == reasonPrewrappedImageNotRegistered {
 			return refusal.body.Error, refusal.body.Reason
 		}
-		return "a custom sandbox image was requested but this control plane has no image builder wired " +
-			"(start wardynd with -tags docker and set WARDYN_ENVBUILD_TOOLS_DIR / -envbuild)", reasonImageBuilderUnavailable
+		msg = "a custom sandbox image was requested but this control plane has no image builder wired " +
+			"(start wardynd with -tags docker and set WARDYN_ENVBUILD_TOOLS_DIR / -envbuild)"
+		if refusal == nil && s.cfg.Store != nil && prewrappedPinned(req.Image) {
+			if c, _ := s.prewrappedChecker(); c != nil {
+				msg += ". " + fmt.Sprintf(prewrappedRegisterHint, req.Image)
+			}
+		}
+		return msg, reasonImageBuilderUnavailable
 	}
 	return "", ""
 }
+
+// prewrappedRegisterHint ends the image_builder_unavailable refusal for a digest no prewrapped row names,
+// when this control plane can check a prewrapped image.
+const prewrappedRegisterHint = "Image %s is pinned by digest but is not registered as a prewrapped base image: " +
+	"if it is built FROM agent-base, register it (POST /api/v1/base-images with kind \"prewrapped\", or Images in the console), " +
+	"and the run starts once its check is ready."
