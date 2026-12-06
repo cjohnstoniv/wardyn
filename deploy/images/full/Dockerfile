@@ -191,7 +191,10 @@ RUN install -d -o agent -g agent /home/agent/go /home/agent/.cache /home/agent/.
 # expected. The user's ~/.m2/settings.xml stays theirs: Maven merges it over
 # this file by proxy id, so a run's own default there
 # (hostrules.MavenProxySettings, same ids) wins where the sandbox proxy URL is
-# not wardyn-proxy:3128. A Maven that mvnw or SDKMAN brings has its own conf
+# not wardyn-proxy:3128. The host, port and nonProxyHosts baked here are the ones
+# hostrules.MavenProxySettings gives the default proxy (javatrust.NonProxyHostsFor
+# for wardyn-proxy); TestMavenSettings_FullImageKeepsPackagedGlobalSettings fails
+# when they differ. A Maven that mvnw or SDKMAN brings has its own conf
 # and reads only the user file. Loopback stays direct so jsoup's local
 # integration-test server isn't proxied.
 RUN install -d -o agent -g agent /home/agent/.m2

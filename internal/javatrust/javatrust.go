@@ -199,11 +199,13 @@ func ProxyOptions(proxyURL string) string {
 		return ""
 	}
 	return fmt.Sprintf("-Dhttp.proxyHost=%s -Dhttp.proxyPort=%s -Dhttps.proxyHost=%s -Dhttps.proxyPort=%s "+
-		"-Dhttp.nonProxyHosts=%s", host, port, host, port, NonProxyHosts)
+		"-Dhttp.nonProxyHosts=%s", host, port, host, port, NonProxyHostsFor(host))
 }
 
-// NonProxyHosts is the hosts ProxyOptions leaves direct, in the JVM's | form, which Maven's settings.xml reads too.
-const NonProxyHosts = "localhost|127.0.0.1|::1|wardyn-proxy"
+// NonProxyHostsFor is the hosts ProxyOptions leaves direct for a proxy at host: loopback and the proxy itself, in the
+// JVM's | form, which Maven's settings.xml reads too. The proxy is named by its own host, not by the default
+// sidecar name, as NO_PROXY is (noProxyFor in internal/api); shProxy and the shell copies of it build the same list.
+func NonProxyHostsFor(host string) string { return "localhost|127.0.0.1|::1|" + host }
 
 // ProxyHostPort is the host and port ProxyOptions names for proxyURL, and ok=false where ProxyOptions is "".
 func ProxyHostPort(proxyURL string) (host, port string, ok bool) {
@@ -415,7 +417,7 @@ const shProxy = `        wardyn_jx=""
           esac
           case "$wardyn_jq" in
           ""|*[!0-9]*) ;;
-          *) wardyn_jx=" -Dhttp.proxyHost=$wardyn_jh -Dhttp.proxyPort=$wardyn_jq -Dhttps.proxyHost=$wardyn_jh -Dhttps.proxyPort=$wardyn_jq -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|wardyn-proxy";;
+          *) wardyn_jx=" -Dhttp.proxyHost=$wardyn_jh -Dhttp.proxyPort=$wardyn_jq -Dhttps.proxyHost=$wardyn_jh -Dhttps.proxyPort=$wardyn_jq -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|$wardyn_jh";;
           esac;;
         esac
 `

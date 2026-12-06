@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- **A JVM keeps a moved proxy direct.** `-Dhttp.nonProxyHosts` (and the Maven proxy entries) named `wardyn-proxy` even when the run's proxy URL names another host, as `NO_PROXY` already followed the URL. All of them now name the proxy's own host. A test pins the full image's toolchain paths to the ones dispatch sets.
+
 ## [0.11.0-rc.13] — 2026-12-04
 
 ### Added
