@@ -434,7 +434,10 @@ func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdou
 	tail := newExecOutputTail(s.cfg.RunOutputTailBytes, s.cfg.Now)
 	tail.sink = &tailSink{ring: &tail.ring}
 	begins := &prefixCheck{want: stdout}
-	tail.mw = &liveMaskWriter{reg: s.cfg.MaskRegistry, runID: runID, dst: io.MultiWriter(tail.sink, begins), guard: s.maskGuard(runID)}
+	// The writer's freshness and coverage reads per chunk are bounded by the read's deadline too, so the wait for the
+	// reader below ends with it.
+	tail.mw = &liveMaskWriter{reg: s.cfg.MaskRegistry, runID: runID, dst: io.MultiWriter(tail.sink, begins),
+		guard: s.maskGuardUntil(readCtx, runID), ctx: readCtx}
 	done := make(chan error, 1)
 	go func() {
 		if err := readCtx.Err(); err != nil {
@@ -477,7 +480,9 @@ func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdou
 	}
 	out, truncated, _, uncovered := tail.seal(closing, true)
 	s.releaseRunOutput(runID, tail)
-	if closing && overBudget {
+	// A read that ran out of time is the budget ending, whatever a coverage lookup cut short by it answered: the bytes are
+	// held back either way, and the work stays pending for a read with the full budget, which settles real uncovered data.
+	if overBudget && (closing || uncovered) {
 		clear(out)
 		return gap, "recording_over_budget"
 	}

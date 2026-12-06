@@ -118,6 +118,12 @@ const freshTimeout = 5 * time.Second
 // False means the caller cannot vouch for its masking and must fail closed: a
 // placeholder for a chunk, a 503 for an upload, a refused attach.
 func (r *Registry) Fresh(arrived time.Time) bool {
+	return r.FreshContext(context.Background(), arrived)
+}
+
+// FreshContext is Fresh with the read bounded by ctx as well as freshTimeout, for a caller whose work ends with ctx: a
+// read that ctx ends is "not fresh", as one Postgres does not answer is.
+func (r *Registry) FreshContext(ctx context.Context, arrived time.Time) bool {
 	if r == nil {
 		return true
 	}
@@ -127,7 +133,7 @@ func (r *Registry) Fresh(arrived time.Time) bool {
 	if b == nil {
 		return true
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), freshTimeout)
+	ctx, cancel := context.WithTimeout(ctx, freshTimeout)
 	defer cancel()
 	return b.Fresh(ctx, arrived) == nil
 }

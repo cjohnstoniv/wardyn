@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -971,14 +972,14 @@ func (r *revisionedOutputStore) JoinedRevision(ctx context.Context, runID string
 
 // newCutStdoutFixture is a finished run whose captured stdout came out incomplete (its copy was cut short), in front of
 // a recording store whose cast is cast, or none when cast is empty. The run's output is not finalised yet.
-func newCutStdoutFixture(t *testing.T, cast string) (*outputFixture, *revisionedOutputStore) {
+func newCutStdoutFixture(t *testing.T, cast string, shape ...func(*Config)) (*outputFixture, *revisionedOutputStore) {
 	t.Helper()
 	fs, err := recording.NewFSStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	rs := &revisionedOutputStore{outputRecordingStore: &outputRecordingStore{Store: fs}, fs: fs}
-	f := newOutputFixture(t, func(c *Config) { c.RecordingStore = rs })
+	f := newOutputFixture(t, append([]func(*Config){func(c *Config) { c.RecordingStore = rs }}, shape...)...)
 	w := f.open(t)
 	w.BeginDrain()
 	writeExecOutput(t, w, cutStdout)
@@ -1168,5 +1169,61 @@ func TestRecordingOutput_TheFinishTimeFillHasAShortBudget(t *testing.T) {
 	defer mu.Unlock()
 	if len(left) < 2 || left[0] > runOutputFinishFillWait || left[len(left)-1] <= runOutputFinishFillWait {
 		t.Fatalf("time left to read at the run's end and at an upload = %v, want the first within %v and the second beyond it", left, runOutputFinishFillWait)
+	}
+}
+
+// stuckCorpus is a shared masking corpus that, once stuck is set, never answers a freshness read: Fresh returns only
+// when the caller's context ends. Its other methods do nothing.
+type stuckCorpus struct{ stuck atomic.Bool }
+
+func (*stuckCorpus) PutRun(uuid.UUID, []byte) error                  { return nil }
+func (*stuckCorpus) GlobalGeneration(context.Context) (int64, error) { return 0, nil }
+func (*stuckCorpus) EvictGlobal(string, string, time.Time) error     { return nil }
+func (*stuckCorpus) RetireOwnerGlobals(context.Context, string, time.Time) error {
+	return nil
+}
+func (*stuckCorpus) SweepGlobals(context.Context, time.Time) (int, error) { return 0, nil }
+func (*stuckCorpus) PersistedRuns(context.Context) ([]uuid.UUID, error)   { return nil, nil }
+func (*stuckCorpus) PurgeRuns(context.Context, []uuid.UUID) error         { return nil }
+func (*stuckCorpus) EraseOwner(context.Context, string) (int, error)      { return 0, nil }
+func (*stuckCorpus) PutGlobal(int64, string, string, []secretmask.GlobalPut, bool, time.Time) error {
+	return nil
+}
+
+func (c *stuckCorpus) Fresh(ctx context.Context, _ time.Time) error {
+	if !c.stuck.Load() {
+		return nil
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// A shared masking corpus that does not answer is read under the recording read's deadline, chunk by chunk: the
+// finish-time fill gives up at its budget, not at the corpus's own 5 second bound, keeps none of the recording's bytes,
+// and leaves the work pending as a read over its budget, not settled as uncovered data.
+func TestRecordingOutput_AStuckCorpusIsUnderTheRecordingDeadline(t *testing.T) {
+	corpus := &stuckCorpus{}
+	reg := secretmask.NewRegistry()
+	reg.SetBackend(corpus)
+	f, _ := newCutStdoutFixture(t, partsHeader+`[0,"o","before the agent\n"]`+"\n"+`[1,"o","the answer\n"]`+"\n",
+		func(c *Config) { c.MaskRegistry = reg })
+	if open, _ := f.srv.tailFor(f.run.ID).awaitDrainsState(t.Context(), 5*time.Second); open {
+		t.Fatal("the captured stdout's drain did not end")
+	}
+	f.srv.runOutputFinishFillWaitOverride = 100 * time.Millisecond
+	corpus.stuck.Store(true)
+	start := time.Now()
+	f.srv.FinishRunOutput(t.Context(), f.run.ID)
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("a corpus that does not answer held the run's end for %v", took)
+	}
+	f.mem.mu.Lock()
+	p := f.mem.recording[f.run.ID]
+	f.mem.mu.Unlock()
+	if p.requested == 0 || p.requested == p.completed {
+		t.Fatalf("recording work = %+v, want it queued and still pending", p)
+	}
+	if r, _ := f.mem.row(f.run.ID); string(r.Output) != cutStdout || r.Source != "stdout" {
+		t.Fatalf("row = %q from %s, want the stdout as it was", r.Output, r.Source)
 	}
 }
