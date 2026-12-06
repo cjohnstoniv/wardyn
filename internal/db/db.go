@@ -780,6 +780,22 @@ func triggerMigrationFiles(trigger string) ([]string, error) {
 	return names, nil
 }
 
+// ShippedMigrations is the filenames of every migration this binary ships, in byte order.
+func ShippedMigrations() ([]string, error) {
+	entries, err := migrationFS.ReadDir("migrations")
+	if err != nil {
+		return nil, fmt.Errorf("db: read migrations dir: %w", err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".sql") {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
 // NewestMigration is the filename of the newest migration this binary ships.
 func NewestMigration() (string, error) {
 	entries, err := migrationFS.ReadDir("migrations")

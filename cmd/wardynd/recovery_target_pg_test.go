@@ -264,6 +264,21 @@ func TestRehearseTarget_T7RefusesAVersionSkew(t *testing.T) {
 	requireExit(t, err, exitMigrateRefused, "T7")
 }
 
+func TestRehearseTarget_T7RefusesAGapBelowTheNewestMigration(t *testing.T) {
+	live, target := migratedDatabase(t), migratedDatabase(t)
+	ctx := context.Background()
+	admin, err := db.Connect(ctx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `DELETE FROM schema_migrations WHERE filename = (SELECT min(filename COLLATE "C") FROM schema_migrations)`); err != nil {
+		t.Fatal(err)
+	}
+	admin.Close()
+	_, err = runChain(t, chainFor(t, live, target))
+	requireExit(t, err, exitMigrateRefused, "T7")
+}
+
 func TestRehearseTarget_TheBackendIsReadOnly(t *testing.T) {
 	live, target := migratedDatabase(t), migratedDatabase(t)
 	s, err := runChain(t, chainFor(t, live, target))

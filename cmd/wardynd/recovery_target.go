@@ -228,7 +228,8 @@ func (s *rehearseSession) lockVisibility(ctx context.Context, c targetChecks) er
 	return nil
 }
 
-// checkVersion is T7: the target's newest migration, the manifest's and this binary's must be one.
+// checkVersion is T7: the target's newest migration, the manifest's and this binary's must be one, and the target
+// must have applied every migration this binary ships: the newest name alone passes a target with a gap below it.
 func (s *rehearseSession) checkVersion(ctx context.Context, manifest string) error {
 	var target string
 	if err := s.conn().QueryRow(ctx, `SELECT COALESCE(max(filename COLLATE "C"), '') FROM schema_migrations`).Scan(&target); err != nil {
@@ -241,6 +242,19 @@ func (s *rehearseSession) checkVersion(ctx context.Context, manifest string) err
 	if target != manifest || target != binary {
 		return refusedTo(rehearseVerb, "T7 version: newest migration is %q on the target, %q in the manifest and %q in this binary. "+
 			"A read-only rehearsal cannot migrate the target: run the release that took the set", target, manifest, binary)
+	}
+	shipped, err := db.ShippedMigrations()
+	if err != nil {
+		return err
+	}
+	var missing []string
+	if err := s.conn().QueryRow(ctx, `SELECT COALESCE(array_agg(m ORDER BY m COLLATE "C"), ARRAY[]::text[])
+		FROM unnest($1::text[]) AS m WHERE m NOT IN (SELECT filename FROM schema_migrations)`, shipped).Scan(&missing); err != nil {
+		return fmt.Errorf("T7 version: compare the target's applied migrations: %w", err)
+	}
+	if len(missing) > 0 {
+		return refusedTo(rehearseVerb, "T7 version: the target has not applied %d migration(s) this binary ships, the first %q. "+
+			"A read-only rehearsal cannot migrate the target: run the release that took the set", len(missing), missing[0])
 	}
 	return nil
 }
