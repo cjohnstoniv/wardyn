@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -68,7 +69,14 @@ func TestUpdateToolsAsRunnerdStartsIt(t *testing.T) {
 				mu.Unlock()
 			}
 		})
-		tools.HandleFunc("POST /v1/tools/exec", func(w http.ResponseWriter, _ *http.Request) {
+		tools.HandleFunc("POST /v1/tools/exec", func(w http.ResponseWriter, r *http.Request) {
+			var x guestagent.ToolsExec
+			_ = json.NewDecoder(r.Body).Decode(&x)
+			if slices.Equal(x.Argv, guestagent.CLTGitArgv) {
+				// A base without the Command Line Tools: their git is missing.
+				_ = json.NewEncoder(w).Encode(guestagent.ToolsExecResult{Output: "xcrun: error: invalid active developer path", ExitCode: 1})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(guestagent.ToolsExecResult{Output: "No new software available.", ExitCode: 0})
 		})
 		control := http.NewServeMux()

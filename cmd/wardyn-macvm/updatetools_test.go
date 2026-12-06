@@ -338,6 +338,11 @@ func updateToolsJob(t *testing.T, drift, kept bool) {
 		mu.Lock()
 		execs = append(execs, x.Argv)
 		mu.Unlock()
+		if slices.Equal(x.Argv, guestagent.CLTGitArgv) {
+			// A base without the Command Line Tools: their git is missing.
+			_ = json.NewEncoder(w).Encode(guestagent.ToolsExecResult{Output: "xcrun: error: invalid active developer path", ExitCode: 1})
+			return
+		}
 		_ = json.NewEncoder(w).Encode(guestagent.ToolsExecResult{Output: "No new software available.", ExitCode: 0})
 	})
 	control := http.NewServeMux()
