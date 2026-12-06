@@ -256,9 +256,9 @@ func TestApprovalRowsSayWhenTheRulesCouldNotBeRead(t *testing.T) {
 		if f.mayDecideAs(dcCtx(dcSec, oidc.RoleSecurityAdmin, nil, false), legacy) {
 			t.Error("mayDecide (attention's read) is true for the legacy hold")
 		}
-		// A bodyless decision on a legacy hold is decided for the run (hostCallDecisionRule, approvals.go:366), and
-		// the rules that cannot be read cap it at once: capScopeToRule's refusal (deciders_resolve.go:424-428), a
-		// 403 policy refusal on either verb and not a server failure. wantStatus also checks the row stays PENDING.
+		// A bodyless decision on a legacy hold is decided for the run (hostCallDecisionRule), and the rules that
+		// cannot be read cap it at once: capScopeToRule's refusal, a 403 policy refusal on either verb and not a
+		// server failure. wantStatus also checks the row stays PENDING.
 		for _, verb := range []string{"approve", "deny"} {
 			f.wantStatus(verb+" of the legacy hold", f.decide(viewer, legacy, verb, ""), http.StatusForbidden, "decision_scope_above_rule", legacy)
 		}
