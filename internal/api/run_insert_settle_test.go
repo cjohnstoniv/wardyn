@@ -522,3 +522,74 @@ func TestLaunchRecordRunSettlesAnEntryWhoseWriteAnsweredAnError(t *testing.T) {
 		t.Error("the claim was not released")
 	}
 }
+
+// claimSlotStore models the workspace's one active-run slot with the store's compare-and-set and its fenced clear.
+// landThenErr makes a claim that wins store the run and still answer an error, as a failed read-back after the update does.
+type claimSlotStore struct {
+	*recordAbortStore
+	slot        *uuid.UUID
+	landThenErr bool
+	errOnLoss   bool
+}
+
+func (s *claimSlotStore) ClaimWorkspaceActiveRun(_ context.Context, _ uuid.UUID, runID uuid.UUID, expected *uuid.UUID) (types.Workspace, bool, error) {
+	same := (s.slot == nil && expected == nil) || (s.slot != nil && expected != nil && *s.slot == *expected)
+	if !same {
+		if s.errOnLoss {
+			return types.Workspace{}, false, errors.New("read the workspace: connection reset")
+		}
+		return s.ws, false, nil
+	}
+	s.slot = &runID
+	if s.landThenErr {
+		return types.Workspace{}, false, errors.New("hydrate the workspace: connection reset")
+	}
+	return s.ws, true, nil
+}
+
+func (s *claimSlotStore) ClearWorkspaceActiveRun(_ context.Context, _ uuid.UUID, runID uuid.UUID) (bool, error) {
+	if s.slot == nil || *s.slot != runID {
+		return false, nil
+	}
+	s.slot = nil
+	return true, nil
+}
+
+func claimSlotServer(t *testing.T, st *claimSlotStore) *Server {
+	t.Helper()
+	h := newHarness(t)
+	cfg := baseTestConfig(h, st)
+	cfg.Broker = h.broker
+	return New(cfg)
+}
+
+// A claim whose update stored the run and then answered an error leaves the slot clear: a run that is never created
+// must not keep the workspace busy for every later start.
+func TestClaimImportStepClearsASlotWhoseClaimAnsweredAnError(t *testing.T) {
+	fake := &recordAbortStore{ws: types.Workspace{ID: uuid.New()}}
+	st := &claimSlotStore{recordAbortStore: fake, landThenErr: true}
+	srv := claimSlotServer(t, st)
+	if _, _, err := srv.claimImportStep(context.Background(), fake.ws, uuid.New()); err == nil {
+		t.Fatal("a claim that answered an error succeeded")
+	}
+	if st.slot != nil {
+		t.Fatalf("slot holds %s after the failed claim; want it clear", st.slot)
+	}
+}
+
+// A launch that loses the slot to another, by a claim that answers not-applied or by one that errors, leaves the
+// winner's claim in place.
+func TestClaimImportStepLeavesTheWinnersSlot(t *testing.T) {
+	for name, errOnLoss := range map[string]bool{"not applied": false, "read error": true} {
+		winner := uuid.New()
+		fake := &recordAbortStore{ws: types.Workspace{ID: uuid.New()}}
+		st := &claimSlotStore{recordAbortStore: fake, slot: &winner, errOnLoss: errOnLoss}
+		srv := claimSlotServer(t, st)
+		if _, _, err := srv.claimImportStep(context.Background(), fake.ws, uuid.New()); err == nil {
+			t.Fatalf("%s: a claim that lost the slot succeeded", name)
+		}
+		if st.slot == nil || *st.slot != winner {
+			t.Fatalf("%s: slot = %v; want the winner's %s untouched", name, st.slot, winner)
+		}
+	}
+}

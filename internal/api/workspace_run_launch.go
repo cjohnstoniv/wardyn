@@ -123,6 +123,12 @@ func workspaceSourcesOfType(ws types.Workspace, typ types.WorkspaceSourceType) [
 func (s *Server) claimImportStep(ctx context.Context, ws types.Workspace, runID uuid.UUID) (types.Workspace, func(error) error, error) {
 	claimed, ok, err := s.cfg.Store.ClaimWorkspaceActiveRun(ctx, ws.ID, runID, ws.ActiveRunID)
 	if err != nil {
+		// An error does not say the claim did not land: the store hydrates the row after its update, and a failure
+		// there leaves active_run_id naming a run that is never created, which every later start reads as busy. The
+		// clear is fenced on this run's id, so a launch that won the slot meanwhile is untouched.
+		cctx, cancel := detachedBounded(ctx)
+		defer cancel()
+		_, _ = s.cfg.Store.ClearWorkspaceActiveRun(cctx, ws.ID, runID)
 		return types.Workspace{}, nil, fmt.Errorf("claim import-step slot: %w", err)
 	}
 	if !ok {
