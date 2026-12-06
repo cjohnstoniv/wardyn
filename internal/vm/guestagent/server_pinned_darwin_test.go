@@ -222,6 +222,24 @@ func TestDarwinInitRefusesAnUnsearchableSystemDir(t *testing.T) {
 	}
 }
 
+// A file the runner puts in the trust directory is root's and 0644 whatever it asks: agent_owned and its mode are
+// ignored there, so the agent can read the CA and never change it.
+func TestDarwinInitTrustFileIgnoresAgentOwnedAndMode(t *testing.T) {
+	s, h := trustServer(t)
+	uid := uint32(os.Getuid())
+	s.Cred = &syscall.Credential{Uid: uid + 1, Gid: s.Cred.Gid} // a chown to the agent would fail, or show
+	if w := postInit(h, Init{Files: []File{{Path: MacCABundlePath, Mode: 0o666, AgentOwned: true, Content: []byte("CA\n")}}}); w.Code != 200 {
+		t.Fatalf("init = %d %s", w.Code, w.Body)
+	}
+	fi, err := os.Lstat(s.path(MacCABundlePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(s.path(MacCABundlePath)); string(b) != "CA\n" || fi.Mode().Perm() != 0o644 || fi.Sys().(*syscall.Stat_t).Uid != uid {
+		t.Fatalf("%s = %q, %v uid %d; want root's (uid %d) 0644", MacCABundlePath, b, fi.Mode(), fi.Sys().(*syscall.Stat_t).Uid, uid)
+	}
+}
+
 // An Init with the run's CA: the CA and its bundle are root's in the trust directory, which the agent cannot
 // change; the agent account's execs name them there; ~/.wardyn is the agent's; and Ready says so to the runner.
 func TestDarwinInitPutsTheCAInTheTrustDir(t *testing.T) {

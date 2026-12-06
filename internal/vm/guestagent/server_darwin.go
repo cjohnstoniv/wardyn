@@ -613,13 +613,20 @@ func writeFence(dir string, f PauseFence) error {
 }
 
 // writeFile writes a managed file: created fresh (an existing one is replaced, never followed), root's
-// unless AgentOwned, with exactly its mode.
+// unless AgentOwned, with exactly its mode. A file in the trust directory is root's and 0644 whatever the
+// runner asked: the agent reads it and cannot change it.
 func (s *Server) writeFile(f File) error {
 	if !filepath.IsAbs(f.Path) || filepath.Clean(f.Path) != f.Path {
 		return fmt.Errorf("managed file %q is not a clean absolute path", f.Path)
 	}
 	if strings.Contains(f.Path, "..") {
 		return fmt.Errorf("managed file %q has \"..\" in its path", f.Path)
+	}
+	if filepath.Dir(f.Path) == MacTrustDir {
+		return s.writeTrust(filepath.Base(f.Path), 0o644, func(fh *os.File) error {
+			_, err := fh.Write(f.Content)
+			return err
+		})
 	}
 	fill := func(fh *os.File) error {
 		if _, err := fh.Write(f.Content); err != nil {
@@ -629,9 +636,6 @@ func (s *Server) writeFile(f File) error {
 			return fh.Chown(int(s.Cred.Uid), int(s.Cred.Gid))
 		}
 		return nil
-	}
-	if filepath.Dir(f.Path) == MacTrustDir {
-		return s.writeTrust(filepath.Base(f.Path), f.Mode.Perm(), fill)
 	}
 	return s.writePinned(f.Path, f.Mode.Perm(), fill)
 }
