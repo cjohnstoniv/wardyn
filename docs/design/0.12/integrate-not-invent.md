@@ -6,7 +6,7 @@ Names are used nominatively; no endorsement by or of any project is implied.
 
 ## Decision
 
-- Wardyn wires existing components together and invents no safety mechanism or cryptography.
+- Wardyn wires existing components together and invents no cryptographic primitive. Where a Wardyn-built mechanism has a maintained alternative, this record lists it below, though not every such mechanism is a row yet.
 - Each item below names what Wardyn does today, the upstream component that might replace a Wardyn-built part, and what has to be shown first.
 - Until an item leaves this record, the Wardyn-built part stays the enforcing path, and its fail-closed behaviour is unchanged.
 - Every licence below was read from the project's own licence file at the version named, on 2026-12-03.
@@ -28,6 +28,7 @@ Names are used nominatively; no endorsement by or of any project is implied.
 | Egress data plane | `wardyn-proxy`, the per-run enforcement point | Envoy | Apache-2.0 | No |
 | Audit transparency | Signed checkpoints under a key the control plane holds | Tessera, Rekor v2 | Apache-2.0 | No |
 | LLM gateway in the model path | Vendor routes, credential injection and inspection inside `wardyn-proxy` | agentgateway, LiteLLM, Portkey, the Envoy AI Gateway project | Apache-2.0; MIT; MIT outside `enterprise/` | No |
+| MCP broker | The proxy's per-run broker: blocked `tools/call` refused, per-call approval, blocked tools dropped from tool lists, server credential added | An MCP gateway such as agentgateway | Apache-2.0 | No |
 | Desktop server | Xvfb, x11vnc, websockify and noVNC behind an RFB filter | KasmVNC | GPL-2.0 | **Yes** |
 | VM network | `wardyn-vmnet`, a user-space relay to the proxy | passt | GPL-2.0-or-later | **Yes** |
 | Identity and sign-in | `embedded` run identity; Dex only as a test sign-in profile | SPIRE as the default, Dex as a production broker | Apache-2.0 | No |
