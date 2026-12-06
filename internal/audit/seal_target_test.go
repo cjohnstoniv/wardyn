@@ -307,3 +307,13 @@ func TestUnseal_ADeviceRowsSealedDataReadsAsStored(t *testing.T) {
 		t.Errorf("a device row's sealed reason reads %s, want it as stored (%s)", back[1].Data, dev.Data)
 	}
 }
+
+// A governance request row seals its reason under the actor, and only that field.
+func TestSealFields_GovernanceRequestRowsSealOnlyTheReasonUnderTheActor(t *testing.T) {
+	for _, action := range []string{"governance.elevation.request", "governance.image_request.request"} {
+		fs := sealFields[action]
+		if len(fs) != 1 || fs[0].Path != "reason" || fs[0].Subject != SubjectActor {
+			t.Errorf("%s seals %+v, want reason under the actor", action, fs)
+		}
+	}
+}

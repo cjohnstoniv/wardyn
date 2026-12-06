@@ -18,7 +18,7 @@ type SealMode string
 const (
 	// SealOff stores every field in the clear (the default).
 	SealOff SealMode = "off"
-	// SealFields seals the personal data fields SealedFields lists.
+	// SealFields seals the personal data fields the sealFields table lists.
 	SealFields SealMode = "fields"
 	// SealFull is SealFields and the human actor too: the actor column holds
 	// SubjectActorPrefix and the person's subject id.
@@ -147,12 +147,6 @@ func PersonTargetActions() []string {
 // UnsealedActions.
 func SealsTarget(action string) bool {
 	return slices.Contains(personTargetActions, action) && !slices.Contains(UnsealedActions, action)
-}
-
-// SealedFields lists the fields a row of action seals; nil for an action that
-// seals none.
-func SealedFields(action string) []SealField {
-	return slices.Clone(sealFields[action])
 }
 
 // SealsAction reports whether any field of action is sealed.
