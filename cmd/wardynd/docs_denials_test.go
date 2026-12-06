@@ -4,6 +4,9 @@
 package main
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"regexp"
 	"sort"
 	"strings"
@@ -16,10 +19,9 @@ import (
 var proxySettingConst = regexp.MustCompile(`(ProxySetting\w+)\s*=\s*"([a-z0-9_]+)"`)
 
 // denialsExemptSettings are the payload.go setting names the page need not list: a name is exempt only if it is never
-// written to a stored or a served denial payload. There are none. Every ProxySetting* constant is tested for the run's
-// proxy config by runnerwire.ProxySettingsSet (internal/runnerwire/proxy_settings.go), and a runner that does not name
-// it is refused by remote.CheckProxySettings with the setting in the sentence; local_model_relay is refused by the same
-// check. TestDenialsEverySettingIsRaisable proves the first half of that claim from the source.
+// written to a stored or a served denial payload. There are none today: every ProxySetting* constant is an element of
+// runnerwire.ProxySettings, which remote.CheckProxySettings walks, or is local_model_relay, which that function refuses
+// by name; its refusal sentence names the setting. TestDenialsEverySettingIsRefusedByName checks the source for that.
 var denialsExemptSettings = map[string]string{}
 
 // settingsBullet is the page's own list: the sentence that begins "The settings are" in the
@@ -76,16 +78,53 @@ func TestDenialsPayloadSettingsListed(t *testing.T) {
 	}
 }
 
-// TestDenialsEverySettingIsRaisable: every constant but local_model_relay is in runnerwire.ProxySettings, the list
-// remote.CheckProxySettings walks, so none may be exempted as never raised.
-func TestDenialsEverySettingIsRaisable(t *testing.T) {
-	proxySettings := readRepo(t, "internal/runnerwire/proxy_settings.go")
+// TestDenialsEverySettingIsRefusedByName: every constant is an element of the ProxySettings composite literal in
+// runnerwire/proxy_settings.go (the list CheckProxySettings walks), or is local_model_relay, which
+// remote.CheckProxySettings refuses by name in its own branch. This reads the source and proves a setting is listed
+// or named in a refusal, not that production can reach it: a constant in neither place fails the test, so it needs
+// an explicit entry in denialsExemptSettings with a reason.
+func TestDenialsEverySettingIsRefusedByName(t *testing.T) {
+	fset := token.NewFileSet()
+	parse := func(rel string) *ast.File {
+		t.Helper()
+		f, err := parser.ParseFile(fset, rel, readRepo(t, rel), 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", rel, err)
+		}
+		return f
+	}
+	inList := map[string]bool{}
+	ast.Inspect(parse("internal/runnerwire/proxy_settings.go"), func(n ast.Node) bool {
+		vs, ok := n.(*ast.ValueSpec)
+		if !ok || len(vs.Names) != 1 || vs.Names[0].Name != "ProxySettings" || len(vs.Values) != 1 {
+			return true
+		}
+		if lit, ok := vs.Values[0].(*ast.CompositeLit); ok {
+			for _, e := range lit.Elts {
+				if id, ok := e.(*ast.Ident); ok {
+					inList[id.Name] = true
+				}
+			}
+		}
+		return false
+	})
+	if len(inList) == 0 {
+		t.Fatal("internal/runnerwire/proxy_settings.go has no ProxySettings composite literal of identifiers: the test is stale")
+	}
+	namedByRefusal := false
+	ast.Inspect(parse("internal/runner/remote/substrate.go"), func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "ProxySettingLocalModelRelay" {
+			namedByRefusal = true
+		}
+		return true
+	})
 	for v, name := range payloadSettings(t) {
-		if v == "local_model_relay" {
-			continue // refused by CheckProxySettings's own local-model-relay branch
+		if _, exempt := denialsExemptSettings[v]; exempt || inList[name] {
+			continue
 		}
-		if !strings.Contains(proxySettings, name+",") {
-			t.Errorf("%s (%q) is not in runnerwire.ProxySettings, so CheckProxySettings never refuses it: exempt it in denialsExemptSettings with a reason, or add it", name, v)
+		if name == "ProxySettingLocalModelRelay" && namedByRefusal {
+			continue
 		}
+		t.Errorf("%s (%q) is not in runnerwire.ProxySettings and no refusal in internal/runner/remote/substrate.go names it: exempt it in denialsExemptSettings with a reason, or add it", name, v)
 	}
 }
