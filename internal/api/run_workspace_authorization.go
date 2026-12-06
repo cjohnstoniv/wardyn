@@ -78,14 +78,18 @@ const workspaceBaseImageNoBuilderMsg = "The workspace's base image %s needs Ward
 	"A command that needs no model then runs on the stock agent image " +
 	"(or the workspace's convention image where a builder is wired) and needs no model provider."
 
-// workspaceNoBuilderMsg is workspaceBaseImageNoBuilderMsg for image, led by the prewrappedHint that msg,
-// validateImageBuildRequest's refusal, starts with.
+// workspacePrewrappedTail follows a prewrappedHint on the workspace door: a ready registered digest runs as is, so
+// no wrap or builder is asked for, and the workspace is pointed at the digest.
+const workspacePrewrappedTail = "For a workspace, select the checked digest as its saved base image, or run that digest explicitly, " +
+	"then retry; no run was created."
+
+// workspaceNoBuilderMsg is workspaceBaseImageNoBuilderMsg for image, or, when msg, validateImageBuildRequest's
+// refusal, starts with the prewrappedHint, that hint and workspacePrewrappedTail alone.
 func workspaceNoBuilderMsg(msg, image string) string {
-	out := fmt.Sprintf(workspaceBaseImageNoBuilderMsg, image)
 	if hint := prewrappedHint(image); strings.HasPrefix(msg, hint) {
-		return hint + " " + out
+		return hint + " " + workspacePrewrappedTail
 	}
-	return out
+	return fmt.Sprintf(workspaceBaseImageNoBuilderMsg, image)
 }
 
 func (s *Server) seedAuthorizedWorkspace(ctx context.Context, r *http.Request, spec *types.RunPolicySpec, req *createRunRequest) (workspaceSeed, *runRefusal) {

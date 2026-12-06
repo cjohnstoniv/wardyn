@@ -54,6 +54,8 @@ func TestValidateImageBuildRequest_UnregisteredPrewrappedDigest(t *testing.T) {
 		{"a store that cannot be read", unregistered, checker, errors.New("connection refused"), reasonImageBuilderUnavailable, false},
 		{"a tag, checkable here", "ghcr.io/acme/agent:1", checker, nil, reasonImageBuilderUnavailable, true},
 		{"a tag, a substrate that checks nothing", "ghcr.io/acme/agent:1", &fakeRunner{}, nil, reasonImageBuilderUnavailable, false},
+		{"a tag with a control character", "ghcr.io/acme/agent:1\nsecond line", checker, nil, reasonImageBuilderUnavailable, false},
+		{"a tag over 512 bytes", "ghcr.io/acme/agent:" + strings.Repeat("a", 600), checker, nil, reasonImageBuilderUnavailable, false},
 		{"a registered row not ready", waiting, checker, nil, reasonPrewrappedImageNotRegistered, false},
 	} {
 		h := newHarness(t)
@@ -72,13 +74,16 @@ func TestValidateImageBuildRequest_UnregisteredPrewrappedDigest(t *testing.T) {
 		if reason != reasonImageBuilderUnavailable {
 			continue
 		}
+		if !tc.hint && strings.Contains(msg, tc.image) {
+			t.Errorf("%s: the refusal echoes the image: %q", tc.name, msg)
+		}
 		if !strings.Contains(msg, "no image builder wired") {
 			t.Errorf("%s: the builder text is gone: %s", tc.name, msg)
 		}
 		ws := workspaceNoBuilderMsg(msg, tc.image)
 		plain := fmt.Sprintf(workspaceBaseImageNoBuilderMsg, tc.image)
 		if want := plain; tc.hint {
-			want = hint + " " + plain
+			want = hint + " " + workspacePrewrappedTail
 			if ws != want {
 				t.Errorf("%s: workspace refusal %q, want %q", tc.name, ws, want)
 			}
@@ -91,16 +96,18 @@ func TestValidateImageBuildRequest_UnregisteredPrewrappedDigest(t *testing.T) {
 	cfg.Runner = checker
 	msg, _ := New(cfg).validateImageBuildRequest(context.Background(), createRunRequest{Image: unregistered})
 	if want := "Image " + unregistered +
-		" is pinned by digest but is not registered as a prewrapped base image: if it is built FROM agent-base, register it " +
-		"(POST /api/v1/base-images with kind \"prewrapped\", or Images in the console), then retry the run once the image passes its check. " +
+		" is pinned by digest but is not registered as a prewrapped base image: if it is built FROM agent-base, an admin or security admin registers it " +
+		"(POST /api/v1/base-images with kind \"prewrapped\", or Images in the console; a member asks one of them, " +
+		"and for an image grant on the digest if the run needs one), then retry the run once the image passes its check. " +
 		noImageBuilderClause; msg != want {
 		t.Errorf("refusal =\n%s\nwant\n%s", msg, want)
 	}
 	const tag = "ghcr.io/acme/agent:1"
 	msg, _ = New(cfg).validateImageBuildRequest(context.Background(), createRunRequest{Image: tag})
 	if want := "Image " + tag + " is not pinned by digest, and a prewrapped base image is registered by its digest: " +
-		"if it is built FROM agent-base, register it as <repository>@sha256:<digest> (POST /api/v1/base-images with kind \"prewrapped\", " +
-		"or Images in the console), then run that reference once it passes its check. " + noImageBuilderClause; msg != want {
+		"if it is built FROM agent-base, an admin or security admin registers it as <repository>@sha256:<digest> " +
+		"(POST /api/v1/base-images with kind \"prewrapped\", or Images in the console; a member asks one of them, " +
+		"and for an image grant on the digest if the run needs one), then run that digest once it passes its check. " + noImageBuilderClause; msg != want {
 		t.Errorf("tag refusal =\n%s\nwant\n%s", msg, want)
 	}
 }

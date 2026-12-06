@@ -543,7 +543,7 @@ func (s *Server) validateImageBuildRequest(ctx context.Context, req createRunReq
 		}
 		msg = "a custom sandbox image was requested but this control plane has no image builder wired " +
 			"(start wardynd with -tags docker and set WARDYN_ENVBUILD_TOOLS_DIR / -envbuild)"
-		if refusal == nil && s.cfg.Store != nil {
+		if refusal == nil && s.cfg.Store != nil && types.SafeImageRef(req.Image) { // the hint echoes the ref, so only a printable, bounded one
 			if c, _ := s.prewrappedChecker(); c != nil {
 				msg = prewrappedHint(req.Image) + " " + noImageBuilderClause
 			}
@@ -556,14 +556,16 @@ func (s *Server) validateImageBuildRequest(ctx context.Context, req createRunReq
 // prewrappedRegisterHint leads the image_builder_unavailable refusal for a digest no prewrapped row names,
 // when this control plane can check a prewrapped image.
 const prewrappedRegisterHint = "Image %s is pinned by digest but is not registered as a prewrapped base image: " +
-	"if it is built FROM agent-base, register it (POST /api/v1/base-images with kind \"prewrapped\", or Images in the console), " +
+	"if it is built FROM agent-base, an admin or security admin registers it (POST /api/v1/base-images with kind \"prewrapped\", " +
+	"or Images in the console; a member asks one of them, and for an image grant on the digest if the run needs one), " +
 	"then retry the run once the image passes its check."
 
 // prewrappedTagHint is prewrappedRegisterHint for an image named by tag: a prewrapped base image is registered
 // by its digest (handleCreateBaseImage refuses anything else), so the tag is pinned first.
 const prewrappedTagHint = "Image %s is not pinned by digest, and a prewrapped base image is registered by its digest: " +
-	"if it is built FROM agent-base, register it as <repository>@sha256:<digest> (POST /api/v1/base-images with kind \"prewrapped\", " +
-	"or Images in the console), then run that reference once it passes its check."
+	"if it is built FROM agent-base, an admin or security admin registers it as <repository>@sha256:<digest> " +
+	"(POST /api/v1/base-images with kind \"prewrapped\", or Images in the console; a member asks one of them, " +
+	"and for an image grant on the digest if the run needs one), then run that digest once it passes its check."
 
 // noImageBuilderClause follows the registration hint: the missing builder matters only to an image not built
 // FROM agent-base.
