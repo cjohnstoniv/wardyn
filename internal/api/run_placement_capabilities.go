@@ -961,8 +961,7 @@ func (w macOSSizeWhy) cause(ask macOSVMAsk, least, unit int) sizeCause {
 func (c sizeCause) sentence(group []sizeLow) string {
 	var got, resources, maxes, atLeast []string
 	for _, l := range group {
-		got, resources, maxes = append(got, l.got), append(resources, l.resource), append(maxes, l.max)
-		atLeast = append(atLeast, fmt.Sprintf("%s to at least %d", l.resource, l.least))
+		got, resources, maxes, atLeast = append(got, l.got), append(resources, l.resource), append(maxes, l.max), append(atLeast, fmt.Sprintf("%s to at least %d", l.resource, l.least))
 	}
 	gets := "This run gets " + strings.Join(got, " and ")
 	that, only := "that", "lowers it"
