@@ -1340,6 +1340,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     outputs:
+      publish: ${{ steps.stage.outputs.publish }}
       proxy_digests: ${{ steps.digests.outputs.proxy_digests }}
       proxy_config_digests: ${{ steps.digests.outputs.proxy_config_digests }}
     permissions:
@@ -1370,6 +1371,22 @@ jobs:
           [ -z "$running" ] || docker start $running >/dev/null
           docker info --format '{{.RegistryConfig.Mirrors}}' | grep -q mirror.gcr.io
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # A dispatch from train-suites names its run (dispatch_id) and stages only when its own head carries the candidate
+      # marker: `gh workflow run --ref` runs on the branch tip, which can be newer than the head whose marker the dispatcher
+      # read. A hand dispatch (no dispatch_id) keeps its publish input.
+      - id: stage
+        name: Decide whether this run stages images
+        env:
+          WANT_PUBLISH: ${{ github.event_name == 'workflow_dispatch' && inputs.publish }}
+          DISPATCH_ID: ${{ inputs.dispatch_id }}
+        run: |
+          set -euo pipefail
+          publish=false
+          if [ "$WANT_PUBLISH" = true ]; then
+            if [ -n "$DISPATCH_ID" ]; then publish="$(./scripts/ci-candidate-marker.sh)"; else publish=true; fi
+          fi
+          echo "stage images: $publish"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
@@ -1377,7 +1394,7 @@ jobs:
             [registry."docker.io"]
               mirrors = ["mirror.gcr.io"]
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        if: github.event_name == 'workflow_dispatch' && inputs.publish
+        if: steps.stage.outputs.publish == 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -1406,7 +1423,7 @@ jobs:
         with:
           context: .
           file: ${{ matrix.dockerfile }}
-          push: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && matrix.stage == 'true' }}
+          push: ${{ steps.stage.outputs.publish == 'true' && matrix.stage == 'true' }}
           platforms: linux/amd64,linux/arm64
           provenance: false
           build-args: ${{ matrix.build-args }}
@@ -1420,12 +1437,12 @@ jobs:
       # A scheduled run pushes nothing, so those builds carry none.
       - id: digests
         name: List the staged proxy image's digests
-        if: github.event_name == 'workflow_dispatch' && inputs.publish && matrix.stage == 'true'
+        if: steps.stage.outputs.publish == 'true' && matrix.stage == 'true'
         env:
           INDEX: ${{ steps.build.outputs.digest }}
         run: bash scripts/proxy-image-digests.sh ghcr.io/cjohnstoniv/staging/wardyn-proxy "$INDEX" >> "$GITHUB_OUTPUT"
       - name: Attest the staged digest's build provenance
-        if: github.event_name == 'workflow_dispatch' && inputs.publish && matrix.stage == 'true'
+        if: steps.stage.outputs.publish == 'true' && matrix.stage == 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/cjohnstoniv/staging/${{ matrix.name }}
@@ -1513,7 +1530,7 @@ jobs:
             [registry."docker.io"]
               mirrors = ["mirror.gcr.io"]
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        if: github.event_name == 'workflow_dispatch' && inputs.publish
+        if: needs.proxy-image.outputs.publish == 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -1542,7 +1559,7 @@ jobs:
         with:
           context: .
           file: ${{ matrix.dockerfile }}
-          push: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && matrix.stage == 'true' }}
+          push: ${{ needs.proxy-image.outputs.publish == 'true' && matrix.stage == 'true' }}
           platforms: linux/amd64,linux/arm64
           provenance: false
           build-args: ${{ matrix.build-args }}
@@ -1555,7 +1572,7 @@ jobs:
       # line at build time (which also covers a scheduled run that pushes
       # nothing); this reads it back out of what was pushed. Gated on the exit code.
       - name: Assert the staged digest carries the pinned GOFIPS140 snapshot
-        if: github.event_name == 'workflow_dispatch' && inputs.publish && matrix.stage == 'true' && contains(matrix.build-args, 'GOFIPS140=')
+        if: needs.proxy-image.outputs.publish == 'true' && matrix.stage == 'true' && contains(matrix.build-args, 'GOFIPS140=')
         env:
           BUILD_ARGS: ${{ matrix.build-args }}
           IMAGE_REF: ghcr.io/cjohnstoniv/staging/${{ matrix.name }}@${{ steps.build.outputs.digest }}
@@ -1565,7 +1582,7 @@ jobs:
           test -n "$pin"
           ./scripts/check-fips-image.sh "$IMAGE_REF" "$pin"
       - name: Attest the staged digest's build provenance
-        if: github.event_name == 'workflow_dispatch' && inputs.publish && matrix.stage == 'true'
+        if: needs.proxy-image.outputs.publish == 'true' && matrix.stage == 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/cjohnstoniv/staging/${{ matrix.name }}
@@ -1652,8 +1669,8 @@ jobs:
   # them on when a scheduled run pushes no agent-base.
   buildx-smoke-ui-sandbox:
     name: multi-arch build (${{ matrix.name }})
-    needs: buildx-smoke
-    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    needs: [buildx-smoke, proxy-image]
+    if: needs.proxy-image.outputs.publish == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     permissions:
@@ -1735,8 +1752,8 @@ jobs:
   # agent-base: so its own job, after that one, with the same steps.
   buildx-smoke-ui-sandbox-signin:
     name: multi-arch build (${{ matrix.name }})
-    needs: buildx-smoke-ui-sandbox
-    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    needs: [buildx-smoke-ui-sandbox, proxy-image]
+    if: needs.proxy-image.outputs.publish == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     permissions:
