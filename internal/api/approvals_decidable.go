@@ -135,6 +135,7 @@ func (s *Server) projectDecidable(r *http.Request, rows []types.ApprovalRequest)
 			continue
 		}
 		var run types.AgentRun
+		runUnread := false
 		if needRun {
 			got, seen := runs[ap.RunID]
 			if !seen && s.cfg.Store != nil {
@@ -148,6 +149,8 @@ func (s *Server) projectDecidable(r *http.Request, rows []types.ApprovalRequest)
 			}
 			if got != nil {
 				run = *got
+			} else {
+				runUnread = true
 			}
 		}
 		v, err := s.governingRule(r.Context(), ap, run)
@@ -158,7 +161,17 @@ func (s *Server) projectDecidable(r *http.Request, rows []types.ApprovalRequest)
 		rows[i].Decidable = &may
 		rows[i].Deciders = v.deciderList()
 		if v.rule != nil {
-			rows[i].MaxScope, rows[i].SecondHuman = v.rule.MaxScope, v.rule.SecondHuman
+			rows[i].SecondHuman = v.rule.SecondHuman
+		}
+		// The cap decide enforces, so the console offers only scopes it accepts: a security caller whose rules or run
+		// cannot be read decides once at most (deciderForDecide).
+		if v.kind == types.DeciderKindEgressDomain && operator && (err != nil || terr != nil || runUnread && tree != nil) {
+			v.unreadable = true
+		}
+		if v.kind == types.DeciderKindEgressDomain {
+			rows[i].MaxScope = v.effectiveMaxScope()
+		} else if v.rule != nil {
+			rows[i].MaxScope = v.rule.MaxScope
 		}
 	}
 }

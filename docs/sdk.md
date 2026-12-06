@@ -2251,7 +2251,7 @@ curl -sN -H 'Authorization: Bearer demo-admin-token' \
   is left out whether it exists or not, so `run_id=` on it answers the same empty list for a run the caller
   may not decide on as for one that does not exist. A portal's delegated token gets `403 delegation_scope`.
 - An approval row a unit deciders rule governs names how it is decided. A `PENDING` row carries the rule's
-  `max_scope` and `second_human` beside `deciders`. A decided row carries `decision_basis` (`owner`,
+  `max_scope` and `second_human` beside `deciders`; an egress row's `max_scope` is the widest scope the server accepts for it: the rule's, `run` when the rule sets none, `once` while a security caller's rules cannot be read. A decided row carries `decision_basis` (`owner`,
   `unit_admin:<unit id>`, `group:<name>`, `security`, `policy` or `admin_token`) and `decision_rule_unit`. Each is
   absent when no rule governs the row.
 
