@@ -361,6 +361,33 @@ func TestProveProxyImage_RegistryAnswerIsChecked(t *testing.T) {
 	}
 }
 
+// proofAttempts wraps a proof watch's attempts so a test can end them: after end returns no attempt is running and
+// none starts, so the shared stamped digests are not read by a goroutine the test no longer waits on.
+type proofAttempts struct {
+	mu     sync.Mutex
+	closed bool
+	live   sync.WaitGroup
+}
+
+func (p *proofAttempts) prove(ctx context.Context, v, image, platform string, fetch ManifestFetch) (ProxyProof, error) {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return ProxyProof{}, errors.New("the test ended the proof attempts")
+	}
+	p.live.Add(1)
+	p.mu.Unlock()
+	defer p.live.Done()
+	return ProveProxyImage(ctx, v, image, platform, fetch)
+}
+
+func (p *proofAttempts) end() {
+	p.mu.Lock()
+	p.closed = true
+	p.mu.Unlock()
+	p.live.Wait()
+}
+
 // TestProveProxyImage_ReadErrors: what a registry client's error says about reading again. A body that is not JSON, a
 // body over its bound, bytes that are not the digest asked for and a target the client will not contact (loopback,
 // link-local) are the same on every read: manifest_unusable, read once. A 404, a 401 and a transport error can change:
@@ -396,9 +423,15 @@ func TestProveProxyImage_ReadErrors(t *testing.T) {
 		}
 		reads.Store(0)
 		ctx, stop := context.WithCancel(context.Background())
-		StartProxyProof(ctx, ProxyProofWatch{Version: proofVersion, Image: image, Fetch: fetch, Retry: 2 * time.Millisecond})
-		time.Sleep(60 * time.Millisecond)
+		var attempts proofAttempts
+		StartProxyProof(ctx, ProxyProofWatch{Version: proofVersion, Image: image, Fetch: fetch, Retry: 2 * time.Millisecond, Prove: attempts.prove})
+		// The first read has returned: a refusal that reading again cannot change started no retry, so it was read
+		// once and is final. An unreachable registry is waited for until its retry has read it again.
+		if c.cause == ProofCauseUnreachable {
+			eventually(t, c.name+" to be read again", func() bool { return reads.Load() > 1 })
+		}
 		stop()
+		attempts.end() // the retry goroutine's last attempt is over before the next pass stamps the shared digests
 		again := reads.Load() > 1
 		if want := c.cause == ProofCauseUnreachable; again != want {
 			t.Errorf("%s: read %d times, read again = %v, want %v", c.name, reads.Load(), again, want)
