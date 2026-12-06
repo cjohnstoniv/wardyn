@@ -134,6 +134,12 @@ func newDockerCorrelator(lister dockerLister, watcher dockerWatcher, minRefreshG
 // a run. On a miss it triggers a throttled refresh and retries once, so a
 // just-started run is picked up promptly.
 func (c *dockerCorrelator) RunForContainer(id string) (uuid.UUID, bool) {
+	return c.RunForContainerCtx(context.Background(), id)
+}
+
+// RunForContainerCtx is RunForContainer whose on-miss refresh observes ctx, so a caller that is stopping (the gVisor
+// startup sweep) is not held for a full docker query.
+func (c *dockerCorrelator) RunForContainerCtx(ctx context.Context, id string) (uuid.UUID, bool) {
 	if id == "" {
 		return uuid.Nil, false
 	}
@@ -141,7 +147,7 @@ func (c *dockerCorrelator) RunForContainer(id string) (uuid.UUID, bool) {
 		return r, true
 	}
 	// Miss: maybe the index is stale (new run). Refresh (throttled) and retry.
-	if c.maybeRefresh(context.Background()) {
+	if c.maybeRefresh(ctx) {
 		if r, ok := c.lookupContainer(id); ok {
 			return r, true
 		}
@@ -231,15 +237,17 @@ func (c *dockerCorrelator) Refresh(ctx context.Context) error {
 	return nil
 }
 
-// maybeRefresh refreshes if minRefreshGap has elapsed since the last refresh.
-// Returns true if a refresh actually ran.
+// maybeRefresh refreshes if minRefreshGap has elapsed since the last refresh attempt, a failed one included: a
+// wedged or canceled docker query must not let every following miss start another one. The attempt is stamped
+// before it runs, so a concurrent miss does not start a second query beside it. Returns true if a refresh ran.
 func (c *dockerCorrelator) maybeRefresh(ctx context.Context) bool {
-	c.mu.RLock()
-	stale := time.Since(c.lastRefresh) >= c.minRefreshGap
-	c.mu.RUnlock()
-	if !stale {
+	c.mu.Lock()
+	if time.Since(c.lastRefresh) < c.minRefreshGap {
+		c.mu.Unlock()
 		return false
 	}
+	c.lastRefresh = time.Now()
+	c.mu.Unlock()
 	_ = c.Refresh(ctx)
 	return true
 }

@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -361,4 +363,26 @@ func TestGatedMapper_CountsUnmappedDrops(t *testing.T) {
 	if got := mapper.droppedUnmappedCount(); got != 1 {
 		t.Errorf("dropped_unmapped = %d, want 1 — an unrecorded kind is not a gated drop", got)
 	}
+}
+
+// A failed refresh counts as the attempt: the misses that follow it within minRefreshGap start no further Docker
+// query, so a wedged daemon costs one dockerRefreshTimeout and not one per missing id.
+func TestMaybeRefreshThrottlesAfterAFailedAttempt(t *testing.T) {
+	lister := &failingLister{}
+	c := newDockerCorrelator(lister, nil, time.Hour)
+	for _, id := range []string{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"} {
+		if _, ok := c.RunForContainer(id); ok {
+			t.Fatal("an unknown container resolved")
+		}
+	}
+	if n := lister.calls.Load(); n != 1 {
+		t.Errorf("%d docker queries for three misses after a failure, want 1", n)
+	}
+}
+
+type failingLister struct{ calls atomic.Int32 }
+
+func (f *failingLister) managedContainers(context.Context) ([]managedContainer, error) {
+	f.calls.Add(1)
+	return nil, errors.New("docker is down")
 }

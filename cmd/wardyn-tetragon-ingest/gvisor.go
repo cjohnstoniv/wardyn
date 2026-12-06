@@ -292,8 +292,10 @@ func (r *gvisorReceiver) sweep(ctx context.Context, listened time.Time) {
 		cs, err := r.traced(ctx)
 		unresolved = unresolved[:0]
 		// A lost row the sink refused is the run's loss as observed at start, so it is written again whether or not
-		// the container is listed now, and only a connection holding it (or a stopped receiver) settles it otherwise.
+		// the container is listed now. Only a connection holding the container settles it otherwise; a stopped
+		// receiver leaves it owed, and it is logged as the sweep ends.
 		stopped := false
+		var skipped []string // listed and running, not looked up because the sweep is stopping
 		for id, run := range owed {
 			switch r.sweepLost(run, id) {
 			case sweepQueued:
@@ -310,13 +312,19 @@ func (r *gvisorReceiver) sweep(ctx context.Context, listened time.Time) {
 			if _, isOwed := owed[c.ID]; isOwed || decided[c.ID] || c.Runtime != gvisorTracedRuntime || !c.Running || !c.StartedAt.Before(listened) {
 				continue
 			}
-			run, ok := r.corr.RunForContainer(c.ID)
+			if ctx.Err() != nil || r.isStopped() {
+				stopped = true // no new Docker lookup once stopping; the one in flight observed ctx
+				skipped = append(skipped, c.ID)
+				continue
+			}
+			run, ok := r.runFor(ctx, c.ID)
 			if !ok {
 				unresolved = append(unresolved, c.ID)
 				continue
 			}
-			// Held or stopped is decided: a connection (or shutdown) writes that container's row. Otherwise the lost row
-			// is owed until the sink queues it, and the container is looked at again on the next attempt.
+			// Held settles it: a connection writes that container's row. A stopped receiver leaves it owed, logged as
+			// the sweep ends. Otherwise the lost row is owed until the sink queues it, and the container is looked at
+			// again on the next attempt.
 			switch r.sweepLost(run, c.ID) {
 			case sweepQueued:
 				n++
@@ -332,6 +340,10 @@ func (r *gvisorReceiver) sweep(ctx context.Context, listened time.Time) {
 		}
 		if stopped {
 			logOwedSweep(ctx, owed)
+			if len(skipped) > 0 || len(unresolved) > 0 {
+				slog.WarnContext(ctx, "wardyn-tetragon-ingest: gvisor startup sweep stopped before it looked at these containers; their coverage stays unknown",
+					slog.Any("not_looked_up", skipped), slog.Any("unmapped_containers", unresolved))
+			}
 			return
 		}
 		if err == nil && len(unresolved) == 0 && len(owed) == 0 {
@@ -351,6 +363,25 @@ func (r *gvisorReceiver) sweep(ctx context.Context, listened time.Time) {
 		wait = min(2*wait, gvisorPollEvery)
 	}
 	slog.InfoContext(ctx, "wardyn-tetragon-ingest: gvisor startup sweep", slog.Int("lost", n))
+}
+
+// ctxCorrelator is a Correlator whose lookup can be bounded by a context, as the Docker one's on-miss refresh is.
+type ctxCorrelator interface {
+	RunForContainerCtx(ctx context.Context, containerID string) (uuid.UUID, bool)
+}
+
+// runFor is the run of a container, looked up under ctx where the correlator supports it.
+func (r *gvisorReceiver) runFor(ctx context.Context, id string) (uuid.UUID, bool) {
+	if cc, ok := r.corr.(ctxCorrelator); ok {
+		return cc.RunForContainerCtx(ctx, id)
+	}
+	return r.corr.RunForContainer(id)
+}
+
+func (r *gvisorReceiver) isStopped() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.stopped
 }
 
 // sweepResult is what sweepLost decided for one container.

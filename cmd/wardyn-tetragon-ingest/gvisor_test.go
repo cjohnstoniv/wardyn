@@ -1552,3 +1552,62 @@ func TestGvisorReceiver_StopWaitsForTheSweepsAccounting(t *testing.T) {
 		t.Errorf("stop returned before the sweep logged its owed loss:\n%s", out)
 	}
 }
+
+// blockingLister answers every docker query by waiting for the query's context and failing, counting the queries.
+type blockingLister struct {
+	calls   atomic.Int32
+	started chan struct{}
+}
+
+func (b *blockingLister) managedContainers(ctx context.Context) ([]managedContainer, error) {
+	if b.calls.Add(1) == 1 {
+		close(b.started)
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// The receiver stops while the startup sweep is inside the first of several unmapped-container lookups: that lookup
+// observes the sweep's context, no second Docker query starts for the containers after it, the loss the sweep already
+// owed is logged, and stop returns at once, so the sink's flush that follows it is not held for Docker timeouts.
+func TestGvisorReceiver_StopDuringTheFirstOfSeveralLookupsStartsNoSecond(t *testing.T) {
+	logs := &syncBuffer{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	known := strings.Repeat("a", 64)
+	run := uuid.New()
+	lister := &blockingLister{started: make(chan struct{})}
+	dc := newDockerCorrelator(lister, nil, time.Hour)
+	dc.add(managedContainer{ID: known, RunID: run})
+	var ids []tracedContainer
+	for _, c := range []string{known, strings.Repeat("b", 64), strings.Repeat("c", 64), strings.Repeat("d", 64)} {
+		ids = append(ids, tracedContainer{ID: c, Runtime: "runsc-trace", Running: true, StartedAt: time.Now().Add(-time.Hour)})
+	}
+	r := &gvisorReceiver{corr: dc, tick: time.Millisecond,
+		emit:   func(types.AuditEvent) bool { return false }, // the known container's lost row is owed
+		traced: func(context.Context) ([]tracedContainer, error) { return ids, nil }}
+	ln, err := listenGvisor(filepath.Join(t.TempDir(), "gv.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stop := r.start(ctx, ln, time.Now())
+	select {
+	case <-lister.started: // the first unmapped container's lookup is in flight
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sweep never started a lookup")
+	}
+	began := time.Now()
+	stop()
+	if took := time.Since(began); took > 3*time.Second {
+		t.Errorf("stop took %s: the lookup in flight did not observe the sweep's context", took)
+	}
+	if n := lister.calls.Load(); n != 1 {
+		t.Errorf("%d Docker queries, want the one in flight and no second", n)
+	}
+	if out := logs.String(); !strings.Contains(out, run.String()) || !strings.Contains(out, known) || !strings.Contains(out, "stopped before its lost row") {
+		t.Errorf("the known owed loss is not in the log:\n%s", out)
+	}
+}
