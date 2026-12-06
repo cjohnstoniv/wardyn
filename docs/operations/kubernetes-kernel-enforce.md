@@ -50,7 +50,7 @@ Tetragon reports no status for a policy, so Wardyn checks the outcome. The run's
 
 - The check proves that something denies that exec with `EPERM` in this container. It does not prove the denial is Wardyn's policy: a second enforcer on the node that denies it the same way would pass without the policy's own action loaded.
 - The agent pod's first init container, `wardyn-enforce-check`, runs the verifier from the wardyn-proxy image until the sentinel's exec is refused with `EPERM`. If it is not refused within 120 seconds the init container fails, and the run fails before anything from the run's image starts. It then copies the verifier into the pod.
-- The agent runs under that copy, `wardyn-enforce gate`, as PID 1 of the agent's container, with the agent as its child. The gate runs the same check for that container before the agent starts, so the agent never starts unenforced, in an image with no shell too.
+- The agent runs under that copy, `wardyn-enforce gate`, as PID 1 of the agent's container, with the agent as its child. The gate runs the same check for that container before the agent starts, so the agent never starts while the sentinel's exec is allowed (the limit above applies), in an image with no shell too.
 - KILL and STOP from inside the container never reach PID 1, and when it exits everything left in the container goes with it. A gate that finds itself not PID 1 refuses the run before the agent starts. A signal that crashes a Go program (SIGSEGV and its kind) ends the gate with exit 2, and the container with it, so the run fails closed.
 - Ptrace can still stop the gate. Where the node lets a process trace another process of its own user (`kernel.yama.ptrace_scope` 0), or the agent holds `CAP_SYS_PTRACE`, the agent can freeze the gate. Then only the runner's read of the policy acts on a loss, and it sees a deleted policy, not Tetragon stopped or restarted. Keep `kernel.yama.ptrace_scope` at 1 or above on these nodes, and never grant the agent `CAP_SYS_PTRACE` (Wardyn drops every capability from it).
 - While the agent runs, the gate tries the sentinel every 2 seconds. When the exec stops being refused (the policy deleted, Tetragon stopped or restarted with its sensors unloaded), it kills the agent and the container exits 99. An agent's own exit 99 is reported as 1.
@@ -87,7 +87,7 @@ See [AUDIT-ACTIONS.md](../AUDIT-ACTIONS.md).
 
 - x86_64 nodes with BTF. The Override on a `security_` hook needs kernel 5.7 or later (BPF `fmod_ret`), or `CONFIG_BPF_KPROBE_OVERRIDE`. Tetragon refuses to load a policy it cannot honour, and the attach check then fails the run.
 - The policy sets Tetragon's `policy-mode=enforce` and `disable-kprobe-multi=true`.
-- Turn on Tetragon's runtime hooks (`rthooks.enabled=true` in its chart). Without them Tetragon applies a policy to a new container once it learns the container's cgroup, so the agent pod's main container may run for a moment before it is covered. The agent itself is covered by its own check.
+- Turn on Tetragon's runtime hooks (`rthooks.enabled=true` in its chart). Without them Tetragon applies a policy to a new container once it learns the container's cgroup, so the agent pod's main container may run for a moment before it is covered. The agent's own check proves only that the sentinel's exec is refused, with the limit stated under "The attach check".
 - With Tetragon's `enableKeepSensorsOnExit` on, enforcement survives a Tetragon restart and the run goes on; with it off (the default), a restart stops enforced runs.
 
 ## Qualification
