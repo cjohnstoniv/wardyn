@@ -32,7 +32,9 @@ func TestHubAuthOKCarriesDeviceCert(t *testing.T) {
 			{"no answer", nil, false},
 			{"no CA", func(context.Context) (string, error) { return "", nil }, false},
 			{"CA set", func(context.Context) (string, error) { return DeviceCertHash("ca-a"), nil }, true},
-			{"unreadable", func(context.Context) (string, error) { return DeviceCertHash("ca-a"), errors.New("site config unreadable") }, false},
+			{"unreadable", func(context.Context) (string, error) {
+				return DeviceCertHash("ca-a"), errors.New("site config unreadable")
+			}, false},
 		} {
 			f := newInventoryFixture(t, realWire)
 			f.hub.cfg.DeviceCert = c.answer
