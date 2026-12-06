@@ -290,8 +290,10 @@ func (s *Server) reviveProxySettingRunnerRefusal(run types.AgentRun, cfg *proxy.
 }
 
 // reviveRaisedHoldRefusal raises the revived config's push hold removal (raiseRevivedPushHoldRemovals) and, only when
-// that raised it, holds the config to its runner's settings again (reviveProxySettingRunnerRefusal).
+// that raised it, holds the config to its runner's settings again (reviveProxySettingRunnerRefusal). It also raises the
+// unattended marker, as a task run that gained review paths is unattended (raiseRevivedUnattended).
 func (s *Server) reviveRaisedHoldRefusal(run types.AgentRun, cfg *proxy.Config) *reviveError {
+	raiseRevivedUnattended(run, cfg)
 	if !raiseRevivedPushHoldRemovals(s.cfg.PushHoldRemovals, cfg) {
 		return nil
 	}
