@@ -968,3 +968,58 @@ func TestUserNSForKernelEnforceProbesTheQualifiedArch(t *testing.T) {
 		t.Fatalf("no kernel.enforce: err=%v probes=%d, want the image's architectures to be their own probe", err, probePodCreates(cs))
 	}
 }
+
+// A probe pod stuck in ContainerCreating while the kubelet retries FailedCreatePodSandBox reports the kubelet's
+// message when the probe times out, and only the kubelet's own latest event for that pod.
+func TestProbeUserNSNamesAFailedSandbox(t *testing.T) {
+	old := userNSProbeTimeout
+	userNSProbeTimeout = 400 * time.Millisecond
+	defer func() { userNSProbeTimeout = old }()
+	at := metav1.Now()
+	earlier := metav1.NewTime(at.Add(-time.Minute))
+	long := strings.Repeat("x", 3*probeSandboxFailureMax)
+	cases := []struct {
+		name   string
+		events func(pod string) []corev1.Event
+		want   string // substring of the verdict reason
+		not    string // substring it must not carry
+	}{
+		{"the kubelet's latest event", func(pod string) []corev1.Event {
+			return []corev1.Event{
+				sandboxEvent(pod, "kubelet", "old failure", earlier),
+				sandboxEvent(pod, "kubelet", `error mounting "sysfs" to rootfs at "/sys": operation not permitted`, at),
+			}
+		}, `FailedCreatePodSandBox: error mounting "sysfs" to rootfs at "/sys": operation not permitted)`, "old failure"},
+		{"another component's event", func(pod string) []corev1.Event {
+			return []corev1.Event{sandboxEvent(pod, "somebody", "forged reason", at)}
+		}, "gave no verdict within", "forged reason"},
+		{"another pod's event", func(string) []corev1.Event {
+			return []corev1.Event{sandboxEvent("other-pod", "kubelet", "not ours", at)}
+		}, "gave no verdict within", "not ours"},
+		{"no events", func(string) []corev1.Event { return nil }, "gave no verdict within", "FailedCreatePodSandBox"},
+		{"a long message is cut", func(pod string) []corev1.Event {
+			return []corev1.Event{sandboxEvent(pod, "kubelet", long, at)}
+		}, strings.Repeat("x", probeSandboxFailureMax) + "...", strings.Repeat("x", probeSandboxFailureMax+1)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d, cs := userNSRunDriver(t, true)
+			cs.PrependReactor("list", "events", func(action clienttesting.Action) (bool, runtime.Object, error) {
+				name, _ := action.(clienttesting.ListAction).GetListRestrictions().Fields.RequiresExactMatch("involvedObject.name")
+				return true, &corev1.EventList{Items: tc.events(name)}, nil
+			})
+			v := d.probeUserNS(context.Background(), userNSKey{ns: testNamespace}, nil, nil)
+			if v.ok || v.transient || !strings.Contains(v.why, tc.want) || strings.Contains(v.why, tc.not) {
+				t.Fatalf("verdict %+v: want a failed, kept verdict naming %q and not %q", v, tc.want, tc.not)
+			}
+		})
+	}
+}
+
+func sandboxEvent(pod, component, msg string, at metav1.Time) corev1.Event {
+	return corev1.Event{
+		InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: pod},
+		Reason:         "FailedCreatePodSandBox", Message: msg, LastTimestamp: at,
+		Source: corev1.EventSource{Component: component},
+	}
+}
