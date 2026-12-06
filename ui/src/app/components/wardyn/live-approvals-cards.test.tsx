@@ -10,6 +10,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ApprovalRequest } from "../../lib/types";
 import { OperatorProvider } from "./operator-context";
+import { SECURITY_ONLY_REASON } from "./copy";
+import { DECIDERS_INBOX } from "./copy/deciders-inbox";
 
 const listApprovalsMock = vi.fn((..._a: unknown[]): Promise<ApprovalRequest[]> => Promise.resolve([]));
 const approveMock = vi.fn((..._a: unknown[]): Promise<unknown> => Promise.resolve({}));
@@ -143,5 +145,85 @@ describe("LiveApprovals cards follow who may decide and what is in flight", () =
       expect(approveMock).toHaveBeenCalledTimes(1);
       await waitFor(() => expect(within(card).queryAllByRole("button")).toHaveLength(0));
     }, 20000);
+  });
+
+  describe("who may decide, and what is shown", () => {
+    it("a push card is decidable for a viewer without the role when the server says so", async () => {
+      listApprovalsMock.mockResolvedValue([pushRow({ decidable: true })]);
+      mount(false);
+      const card = await screen.findByTestId("push-content-card");
+      expect(btn(card, /^Approve$/)).toBeEnabled();
+      expect(btn(card, /^Deny$/)).toBeEnabled();
+    });
+
+    it("a push card from a server that says nothing still follows the role, and a refusal still turns it off", async () => {
+      listApprovalsMock.mockResolvedValue([pushRow()]);
+      mount(false);
+      const card = await screen.findByTestId("push-content-card");
+      expect(within(card).queryByRole("button", { name: /^Approve$/ })).toBeNull();
+      expect(within(card).getByText(SECURITY_ONLY_REASON)).toBeInTheDocument();
+    });
+
+    it("a refusal naming the deciders rule says so, not that the admin role is missing", async () => {
+      listApprovalsMock.mockResolvedValue([pushRow({ decidable: true })]);
+      approveMock.mockRejectedValueOnce(notDecider());
+      mount(false);
+      const card = await screen.findByTestId("push-content-card");
+      fireEvent.click(btn(card, /^Approve$/));
+      const panel = screen.getByTestId("live-approvals");
+      await waitFor(() => expect(within(panel).getByText(DECIDERS_INBOX.NOT_ONE_OF_DECIDERS)).toBeInTheDocument());
+      expect(within(panel).queryByText(SECURITY_ONLY_REASON)).toBeNull();
+      expect(btn(card, /^Approve$/)).toBeDisabled();
+    });
+
+    it("a row the role keeps out still says the role is missing", async () => {
+      listApprovalsMock.mockResolvedValue([{ ...adoRow(), id: "tool-1", grant_id: undefined, requested_scope: { tool: "shell", cmd: "ls" }, decidable: false } as ApprovalRequest]);
+      mount(false);
+      const panel = await screen.findByTestId("live-approvals");
+      expect(within(panel).getByText(SECURITY_ONLY_REASON)).toBeInTheDocument();
+      expect(within(panel).queryByText(DECIDERS_INBOX.NOT_ONE_OF_DECIDERS)).toBeNull();
+    });
+  });
+
+  describe("two cards deciding at once", () => {
+    it("each card stays busy until its own decision is back", async () => {
+      listApprovalsMock.mockResolvedValue([pushRow({ id: "push-1" }), pushRow({ id: "push-2" })]);
+      const settle = new Map<string, () => void>();
+      approveMock.mockImplementation((id: unknown) => new Promise((res) => settle.set(String(id), () => res({}))));
+      mount();
+      await waitFor(() => expect(screen.getAllByTestId("push-content-card")).toHaveLength(2));
+      const [one, two] = screen.getAllByTestId("push-content-card");
+      await act(async () => {
+        fireEvent.click(btn(one, /^Approve$/));
+        await sleep(0);
+        fireEvent.click(btn(two, /^Approve$/));
+        await sleep(0);
+      });
+      expect(approveMock).toHaveBeenCalledTimes(2);
+      for (const card of [one, two]) {
+        expect(btn(card, /^Approve$/)).toBeDisabled();
+        expect(btn(card, /^Deny$/)).toBeDisabled();
+      }
+      await act(async () => {
+        settle.get("push-1")?.();
+        await sleep(0);
+      });
+      expect(btn(two, /^Approve$/)).toBeDisabled();
+    });
+  });
+
+  describe("a row whose policy changed", () => {
+    it("sends nothing from a card", async () => {
+      listApprovalsMock.mockResolvedValue([pushRow({ policy_changed: true, decidable: false })]);
+      mount();
+      const card = await screen.findByTestId("push-content-card");
+      fireEvent.click(btn(card, /^Approve$/));
+      fireEvent.click(btn(card, /^Deny$/));
+      await act(async () => {
+        await sleep(0);
+      });
+      expect(approveMock).not.toHaveBeenCalled();
+      expect(denyMock).not.toHaveBeenCalled();
+    });
   });
 });

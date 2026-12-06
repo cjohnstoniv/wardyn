@@ -29,6 +29,15 @@ import { HttpError } from "../../lib/api/core";
 
 const row = (id: string, over: Partial<ApprovalRequest> = {}) =>
   makeApproval({ id, run_id: "r1", kind: "egress_domain", requested_scope: { host: `${id}.example` }, state: "PENDING", requested_at: "", ...over });
+const pushCard = (id: string) =>
+  makeApproval({
+    id,
+    run_id: "r1",
+    kind: "push_content",
+    requested_scope: { repo: "github.com/acme/widgets", branch: "refs/heads/x", acts_as: "github_token:1", paths: ["a.txt"], paths_total: 1, commits: ["d".repeat(40)], paths_digest: "a".repeat(64), acts_as_kind: "github_app", acts_as_label: "dana@acme.example" },
+    state: "PENDING",
+    requested_at: "",
+  });
 // What every read answers; a decision removes its row, as the server's list would.
 let rows: ApprovalRequest[] = [];
 const leaves = (id: string) => () => {
@@ -74,6 +83,66 @@ describe("focus after a successful decision takes the focused row out of the str
     expect(approveMock).toHaveBeenCalledTimes(1);
     await settled(() => rowEls(panel)[0]);
     expect(rowEls(panel)[0]).toHaveTextContent("e2.example");
+  }, 20000);
+
+  it("a middle row hands focus to the row after it, not the first", async () => {
+    rows = [row("e1"), row("e2"), row("e3")];
+    approveMock.mockImplementationOnce(leaves("e2"));
+    const { panel, user } = await mount();
+    await user.click(approve(rowEls(panel)[1]));
+    await settled(() => rowEls(panel)[1]);
+    expect(rowEls(panel)[1]).toHaveTextContent("e3.example");
+    expect(rowEls(panel)).toHaveLength(2);
+  }, 20000);
+
+  it("uses the order from when the decision was sent, even if the row left the list while it was out", async () => {
+    rows = [row("e1"), row("e2"), row("e3")];
+    let release: () => void = () => {};
+    approveMock.mockImplementationOnce(() => new Promise((res) => (release = () => res({}))));
+    const { panel, user } = await mount();
+    await user.click(approve(rowEls(panel)[1]));
+    rows = [row("e1"), row("e3")];
+    // The next poll draws the list without the row, while its decision is still out.
+    await waitFor(() => expect(rowEls(panel)[1]).toHaveTextContent("e3.example"), { timeout: 8000 });
+    release();
+    await settled(() => rowEls(panel)[1]);
+    expect(rowEls(panel)[1]).toHaveTextContent("e3.example");
+  }, 20000);
+
+  it("goes to the next card when the rows after it are cards", async () => {
+    rows = [pushCard("p1"), pushCard("p2")];
+    approveMock.mockImplementationOnce(leaves("p1"));
+    const { panel, user } = await mount();
+    await user.click(within(screen.getAllByTestId("push-content-card")[0]).getByRole("button", { name: /^Approve$/ }));
+    await settled(() => screen.getByTestId("push-content-card").closest("[tabindex='-1']"));
+    expect(within(panel).getAllByTestId("push-content-card")).toHaveLength(1);
+  }, 20000);
+
+  it("keeps the intent when the read after the decision fails, and acts on the list that shows the row gone", async () => {
+    rows = [row("e1"), row("e2")];
+    approveMock.mockImplementationOnce(leaves("e1"));
+    const { panel, user } = await mount();
+    listApprovalsMock.mockImplementationOnce(() => Promise.reject(new Error("read failed")));
+    await user.click(approve(rowEls(panel)[0]));
+    await screen.findByTestId("live-approvals");
+    // The old list is still up and focus is where the person left it.
+    expect(rowEls(panel)).toHaveLength(2);
+    await waitFor(() => expect(rowEls(panel)).toHaveLength(1), { timeout: 8000 });
+    await settled(() => rowEls(panel)[0]);
+  }, 20000);
+
+  it("leaves focus the person moved while the read was failing", async () => {
+    rows = [row("e1"), row("e2")];
+    approveMock.mockImplementationOnce(leaves("e1"));
+    const { panel, user } = await mount();
+    listApprovalsMock.mockImplementationOnce(() => Promise.reject(new Error("read failed")));
+    await user.click(approve(rowEls(panel)[0]));
+    await screen.findByTestId("live-approvals");
+    const other = approve(rowEls(panel)[1]);
+    other.focus();
+    await waitFor(() => expect(rowEls(panel)).toHaveLength(1), { timeout: 8000 });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(document.activeElement).toBe(other);
   }, 20000);
 
   it("goes to the heading row when the decided row was the last", async () => {
