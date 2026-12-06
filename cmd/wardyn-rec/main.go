@@ -141,6 +141,9 @@ func run(args []string) error {
 
 	// Read once and removed from the environment, so the agent and a wardyn-rec it starts do not inherit the request.
 	copyOut := takeStdoutAsk() && !*recordingOnly
+	// The frame of the terminal copy: on the plain-log path only, where this process copies the agent's output to its
+	// own stdout and stderr itself and that copy can drop output (types.RecorderTerminalEnv).
+	frame := takeTerminalAsk() && !copyOut && !*recordingOnly
 	// A stdout whose reader has gone makes a write fail with EPIPE instead of killing wardyn-rec with SIGPIPE, so a
 	// lost log consumer ends only its copy, never the task, its recording or the delivery: in every mode, as the recorder
 	// writes stdout and stderr itself in all of them.
@@ -189,10 +192,6 @@ func run(args []string) error {
 	// Fallback: plain log capture. A .log has no header to re-prefix, so it
 	// uploads in one PUT at exit rather than in parts (uploadLog).
 	log := logFile(*castDir, *runID)
-	// A previous call's verdict on its terminal copy is not this call's (removeStaleRecording).
-	if err := os.Remove(mirrorLostFile(log)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove stale recording file: %w", err)
-	}
 	agentOut, agentErr, finishCopy := io.Writer(os.Stdout), io.Writer(os.Stderr), func() {}
 	var cut atomic.Bool // set when the log lacks output the agent's left-running processes wrote late
 	if *recordingOnly {
@@ -207,9 +206,16 @@ func run(args []string) error {
 		}
 		agentOut, agentErr, finishCopy = nil, nil, startLogCopy(log, os.Stdout, &cut)
 	}
+	if frame {
+		// Written before the agent starts, so it is the first thing on the terminal; one the terminal did not take in
+		// time is not followed by the closing line.
+		frame = writeMarkerLine(types.RecorderStdoutLine)
+	}
 	res, err := recordToLog(log, agentArgv, agentOut, agentErr)
-	if res.mirrorLost {
-		markMirrorLost(log)
+	if frame && err == nil && !res.cut && !res.mirrorLost {
+		// The terminal was given every byte the log holds, and the log holds all of the agent's output: the closing line
+		// says so, after delivery and its diagnostics (deliverThenExit), as the last thing this process writes.
+		finishCopy = func() { _ = writeMarkerLine(types.RecorderStdoutEndLine) }
 	}
 	exitCode := res.code
 	if res.cut {
@@ -260,7 +266,7 @@ func deliverAndExit(srcPath, outDir string, upload func() error, exitCode int) e
 // stdout copy is the last thing the process writes, so the diagnostics of delivery cannot follow it.
 func deliverThenExit(srcPath, outDir string, upload func() error, exitCode int, closeCopy func()) error {
 	if derr := deliver(srcPath, outDir, upload); derr != nil {
-		fmt.Fprintln(os.Stderr, "wardyn-rec: recording delivery failed (non-fatal):", derr)
+		warnBestEffort("wardyn-rec: recording delivery failed (non-fatal): " + derr.Error())
 	}
 	closeCopy()
 	if exitCode != 0 {
@@ -272,7 +278,7 @@ func deliverThenExit(srcPath, outDir string, upload func() error, exitCode int, 
 func castFile(dir, runID string) string { return filepath.Join(dir, runID+".cast") }
 func logFile(dir, runID string) string  { return filepath.Join(dir, runID+".log") }
 
-// removeStaleRecording deletes the cast and the exit and mirror-loss sidecars a previous wardyn-rec
+// removeStaleRecording deletes the cast and exit sidecar a previous wardyn-rec
 // call under the same run id left behind. A wrapped image runs two recorded
 // Execs in one sandbox (the selftest, then the task): asciinema refuses to
 // record over the selftest's non-empty cast and exits without running the
@@ -280,7 +286,7 @@ func logFile(dir, runID string) string  { return filepath.Join(dir, runID+".log"
 // code. An absent file is fine; any other failure refuses, and it runs before
 // the tail uploader so nothing is uploaded from a cast this call did not make.
 func removeStaleRecording(cast string) error {
-	for _, p := range []string{cast, agentExitFile(cast), mirrorLostFile(cast)} {
+	for _, p := range []string{cast, agentExitFile(cast)} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove stale recording file: %w", err)
 		}
@@ -374,22 +380,6 @@ func agentExitFile(cast string) string {
 	return strings.TrimSuffix(cast, filepath.Ext(cast)) + ".exit"
 }
 
-// mirrorLostFile is the sidecar that says the terminal copy of the recording at path lacks output the recording holds
-// (types.RecorderMirrorLostExt), beside it as the exit sidecar is.
-func mirrorLostFile(path string) string {
-	return strings.TrimSuffix(path, filepath.Ext(path)) + types.RecorderMirrorLostExt
-}
-
-// markMirrorLost leaves mirrorLostFile(log) for the runner, whose stream of this process's terminal is the run's
-// output: it reads the sidecar once that stream has ended and reports the output incomplete. A sidecar that cannot be
-// written is reported on stderr, best effort.
-func markMirrorLost(log string) {
-	msg := "the terminal copy of the agent's output lacks output the recording holds\n"
-	if err := os.WriteFile(mirrorLostFile(log), []byte(msg), 0o640); err != nil {
-		warnBestEffort("wardyn-rec: could not record that the terminal copy is incomplete: " + err.Error())
-	}
-}
-
 // readAgentExitFile reads the agent's real exit code from the sidecar, if the
 // -c trailer wrote it. ok=false when absent/unparseable (the trailer never ran).
 func readAgentExitFile(cast string) (int, bool) {
@@ -449,8 +439,8 @@ type logRun struct {
 	// open past agentPipeWait, or the log could not be written. The recording is incomplete.
 	cut bool
 	// mirrorLost is whether the stdout or stderr it was mirrored to was handed less than the log holds: a reader that
-	// stalled, went away, or was still taking output at mirrorDrainCap. Only that terminal copy lacks it; run leaves
-	// the mirror-loss sidecar for the runner (markMirrorLost).
+	// stalled, went away, or was still taking output at mirrorDrainCap. Only that terminal copy lacks it; run then does
+	// not close the terminal's frame (types.RecorderTerminalEnv), so the runner reads the copy as incomplete.
 	mirrorLost bool
 }
 

@@ -25,8 +25,9 @@ type OutputDrainer interface {
 	// returns, so a caller that waits for the process then sees the drain open.
 	BeginDrain()
 	// EndDrain is called once, when the copy returns: err is nil at EOF and the
-	// copy's error otherwise, or, at EOF, the reason the stream lacks output its
-	// source reported (a recorder whose terminal copy lost some). Neither call may block.
+	// copy's error otherwise, or, at EOF, an error saying the stream's source did
+	// not confirm it whole (a recorder's unclosed frame: termframe.ErrUnconfirmed).
+	// Neither call may block.
 	EndDrain(err error)
 }
 

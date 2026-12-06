@@ -36,6 +36,31 @@ func takeStdoutAsk() bool {
 	return asked
 }
 
+// takeTerminalAsk reports whether the launcher asked for the terminal copy to be framed (types.RecorderTerminalEnv), and
+// removes the request from this process's environment, as takeStdoutAsk does.
+func takeTerminalAsk() bool {
+	asked := os.Getenv(types.RecorderTerminalEnv) == "1"
+	_ = os.Unsetenv(types.RecorderTerminalEnv)
+	return asked
+}
+
+// writeMarkerLine writes line to stdout, from a goroutine waited for at most stdoutMarkerWait, and reports whether it
+// was written in that time: a terminal that does not take it holds the recorder no longer. One written later, after the
+// wait, can only make a framed stream read as incomplete.
+func writeMarkerLine(line string) bool {
+	done := make(chan error, 1)
+	go func() {
+		_, err := fmt.Fprintln(os.Stdout, line)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err == nil
+	case <-time.After(stdoutMarkerWait):
+		return false
+	}
+}
+
 // startStdoutCopy writes types.RecorderStdoutLine to w, then copies cast's output payloads to w as asciinema appends
 // them, with the decoder the control plane runs on the uploaded cast (recording.CopyOutput), so the two read alike, and
 // last types.RecorderStdoutEndLine when the whole cast was copied. Every write to w is made by the copy's own goroutine, so

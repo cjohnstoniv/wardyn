@@ -647,38 +647,104 @@ func TestRecordToLog_AMirrorDrainingPastThePipeBoundCompletes(t *testing.T) {
 	}
 }
 
-// A terminal copy that lost output is reported where the runner reads it, beside the log: the recorder leaves the
-// mirror-loss sidecar (types.RecorderMirrorLostExt). A copy that lost nothing leaves none, and an earlier call's sidecar
-// is removed first, so it is never read as this call's.
-func TestRun_AStalledMirrorLeavesTheMirrorLossSidecar(t *testing.T) {
+// Asked to frame its terminal copy (types.RecorderTerminalEnv), the plain-log recorder opens it with the first line and
+// closes it with the last only when the copy holds every byte of the log: a stdout nobody reads, which the copy gives
+// up on, gets the first line and never the last, so the runner reads the copy as incomplete. The agent does not
+// inherit the ask.
+func TestRun_TheTerminalFrameClosesOnlyOnAWholeCopy(t *testing.T) {
 	for _, stalled := range []bool{false, true} {
-		var env []string // a stdout that is read keeps the default bounds, so a slow runner cannot make it stall
+		env := []string{types.RecorderTerminalEnv + "=1"} // a stdout that is read keeps the default bounds
 		if stalled {
-			env = []string{"WARDYN_REC_TEST_STALL_WAIT=100ms", "WARDYN_REC_TEST_PIPE_WAIT=200ms"}
+			env = append(env, "WARDYN_REC_TEST_STALL_WAIT=100ms", "WARDYN_REC_TEST_PIPE_WAIT=200ms")
 		}
-		castDir := t.TempDir()
-		sidecar := filepath.Join(castDir, "run-1"+types.RecorderMirrorLostExt)
-		if err := os.WriteFile(sidecar, []byte("an earlier call's\n"), 0o640); err != nil {
+		exe, err := os.Executable()
+		if err != nil {
 			t.Fatal(err)
 		}
-		c, pipe, stderr := startRec(t, env, "-cast-dir", castDir, "-run", "run-1", "-asciinema", "definitely-not-a-real-binary-xyz",
-			"--", "sh", "-c", "head -c 2000000 /dev/zero; printf done")
-		if !stalled {
-			go func() { _, _ = io.Copy(io.Discard, pipe) }()
-		} // stalled: nobody reads the recorder's stdout
+		castDir := t.TempDir()
+		args := []string{"-cast-dir", castDir, "-run", "run-1", "-asciinema", "definitely-not-a-real-binary-xyz",
+			"--", "sh", "-c", "printf '%s:' \"${" + types.RecorderTerminalEnv + "-unset}\"; head -c 2000000 /dev/zero; printf done"}
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := exec.Command(exe, "-test.run=^TestRecHelper$") //nolint:gosec
+		c.Env = append(append(os.Environ(), "WARDYN_REC_TEST_ARGS="+strings.Join(args, "\x1f")), env...)
+		var stderr bytes.Buffer
+		c.Stdout, c.Stderr = w, &stderr
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		_ = w.Close()
+		var got []byte
+		read := make(chan struct{})
+		go func() {
+			defer close(read)
+			if !stalled {
+				got, _ = io.ReadAll(r)
+			}
+		}()
+		if stalled { // nobody reads the recorder's stdout until it has exited
+			<-read
+		}
 		if err := waitWithin(t, c, 30*time.Second); err != nil {
 			t.Fatalf("stalled %v: wardyn-rec child = %v (stderr %q)", stalled, err, stderr.String())
 		}
-		if b, err := os.ReadFile(filepath.Join(castDir, "run-1.log")); err != nil || len(b) != 2000004 {
-			t.Fatalf("stalled %v: log holds %d bytes (err %v), want the whole 2000004", stalled, len(b), err)
+		if stalled {
+			got, _ = io.ReadAll(r) // what the pipe took before the copy was given up
+		} else {
+			<-read
 		}
-		_, err := os.Stat(sidecar)
-		if stalled && err != nil {
-			t.Errorf("stalled stdout: no mirror-loss sidecar (%v)", err)
+		_ = r.Close()
+		if b, err := os.ReadFile(filepath.Join(castDir, "run-1.log")); err != nil || len(b) != 2000010 {
+			t.Fatalf("stalled %v: log holds %d bytes (err %v), want the whole 2000010", stalled, len(b), err)
 		}
-		if !stalled && !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("stdout read to its end: mirror-loss sidecar stat = %v, want none", err)
+		opening, closing := types.RecorderStdoutLine+"\n", types.RecorderStdoutEndLine+"\n"
+		if !bytes.HasPrefix(got, []byte(opening+"unset:")) {
+			t.Fatalf("stalled %v: stdout opens %q, want the first line, then the agent's output without the ask", stalled, got[:min(len(got), 64)])
 		}
+		if closed := bytes.HasSuffix(got, []byte("done"+closing)); closed == stalled {
+			t.Errorf("stalled %v: stdout of %d bytes ends %q; the last line must close a whole copy only", stalled, len(got), got[max(0, len(got)-64):])
+		}
+		if !stalled && len(got) != len(opening)+2000010+len(closing) {
+			t.Errorf("stdout holds %d bytes, want the frame around the whole log", len(got))
+		}
+	}
+}
+
+// A delivery that fails with a stderr nobody reads holds the recorder no longer than a diagnostic may: it exits with
+// the agent's status.
+func TestRun_AFailedDeliveryWithABlockedStderrKeepsTheStatus(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	notADir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notADir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-cast-dir", t.TempDir(), "-run", "run-1", "-asciinema", "definitely-not-a-real-binary-xyz",
+		"-out-dir", notADir, "--", "sh", "-c", "exit 3"}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	fillPipe(t, w)
+	c := exec.Command(exe, "-test.run=^TestRecHelper$") //nolint:gosec
+	c.Env = append(os.Environ(), "WARDYN_REC_TEST_ARGS="+strings.Join(args, "\x1f"))
+	c.Stderr = w
+	start := time.Now()
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	var ee *exec.ExitError
+	if err := waitWithin(t, c, 30*time.Second); !errors.As(err, &ee) || ee.ExitCode() != 3 {
+		t.Fatalf("wardyn-rec child = %v, want the agent's status 3", err)
+	}
+	if took := time.Since(start); took > 8*time.Second {
+		t.Fatalf("the failed delivery's diagnostic held the recorder for %v", took)
 	}
 }
 
