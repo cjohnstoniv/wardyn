@@ -203,25 +203,27 @@ func (s PG) ResumeRunSchedule(ctx context.Context, id uuid.UUID, authority json.
 	return row, true, nil
 }
 
-// DeleteRunSchedule deletes one schedule; false when there was none. One whose booked run's cancel is still owed
-// (RunScheduleCancelPending) stays, ErrRunScheduleCancelOwed: its row is that cancel's only retry. A schedule whose
-// cancel settles between the delete and the read after it is refused once; the next delete takes it.
-func (s PG) DeleteRunSchedule(ctx context.Context, id uuid.UUID) (bool, error) {
-	tag, err := s.Pool.Exec(ctx, `DELETE FROM run_schedules WHERE id = $1 AND NOT starts_with(last_outcome, $2)`, id, RunScheduleCancelPending)
-	if err != nil {
-		return false, fmt.Errorf("store: delete run schedule: %w", err)
-	}
-	if tag.RowsAffected() == 1 {
-		return true, nil
+// DeleteRunSchedule deletes one schedule and returns the row it deleted, as it stood under the delete's lock; nil when
+// there was none. One whose booked run's cancel is still owed (RunScheduleCancelPending) stays,
+// ErrRunScheduleCancelOwed: its row is that cancel's only retry. A schedule whose cancel settles between the delete and
+// the read after it is refused once; the next delete takes it.
+func (s PG) DeleteRunSchedule(ctx context.Context, id uuid.UUID) (*RunSchedule, error) {
+	gone, err := scanRunSchedule(s.Pool.QueryRow(ctx, `DELETE FROM run_schedules WHERE id = $1 AND NOT starts_with(last_outcome, $2)
+		RETURNING `+runScheduleCols, id, RunScheduleCancelPending))
+	switch {
+	case err == nil:
+		return &gone, nil
+	case !errors.Is(err, pgx.ErrNoRows):
+		return nil, fmt.Errorf("store: delete run schedule: %w", err)
 	}
 	var kept bool
 	if err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_schedules WHERE id = $1)`, id).Scan(&kept); err != nil {
-		return false, fmt.Errorf("store: read a run schedule not deleted: %w", err)
+		return nil, fmt.Errorf("store: read a run schedule not deleted: %w", err)
 	}
 	if kept {
-		return false, ErrRunScheduleCancelOwed
+		return nil, ErrRunScheduleCancelOwed
 	}
-	return false, nil
+	return nil, nil
 }
 
 // DeleteRunSchedulesOf deletes every schedule owner keeps (the run tasks and credentials erasures) and returns how

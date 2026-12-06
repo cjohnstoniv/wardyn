@@ -405,8 +405,8 @@ func TestRunSchedules_OwedRecordTakesItsNextFromTheLockedRow_PG(t *testing.T) {
 }
 
 // DeleteRunSchedule keeps a schedule whose booked run's cancel is still owed and refuses with
-// ErrRunScheduleCancelOwed; once that cancel is settled the schedule is deleted, and a schedule that is not there is
-// not deleted, with no error.
+// ErrRunScheduleCancelOwed; once that cancel is settled the schedule is deleted and the row it removed returned, and a
+// schedule that is not there is not deleted, with no row and no error.
 func TestRunSchedules_DeleteKeepsAnOwedCancel_PG(t *testing.T) {
 	pg := store.NewPG(runsPGPoolIsolated(t))
 	ctx := t.Context()
@@ -420,7 +420,7 @@ func TestRunSchedules_DeleteKeepsAnOwedCancel_PG(t *testing.T) {
 	if ok, err := pg.AdvanceRunSchedule(ctx, sc.ID, at, at.Add(24*time.Hour), &runID, pending); err != nil || !ok {
 		t.Fatalf("advance: %v %v", ok, err)
 	}
-	if deleted, err := pg.DeleteRunSchedule(ctx, sc.ID); deleted || !errors.Is(err, store.ErrRunScheduleCancelOwed) {
+	if deleted, err := pg.DeleteRunSchedule(ctx, sc.ID); deleted != nil || !errors.Is(err, store.ErrRunScheduleCancelOwed) {
 		t.Fatalf("delete with the cancel owed = %v, %v; want refused with ErrRunScheduleCancelOwed", deleted, err)
 	}
 	if _, err := pg.GetRunSchedule(ctx, sc.ID); err != nil {
@@ -429,10 +429,11 @@ func TestRunSchedules_DeleteKeepsAnOwedCancel_PG(t *testing.T) {
 	if ok, err := pg.SettleRunScheduleCancel(ctx, sc.ID, runID, pending, "cancelled:identity_inactive"); err != nil || !ok {
 		t.Fatalf("settle: %v, %v", ok, err)
 	}
-	if deleted, err := pg.DeleteRunSchedule(ctx, sc.ID); !deleted || err != nil {
-		t.Fatalf("delete once settled = %v, %v; want deleted", deleted, err)
+	if deleted, err := pg.DeleteRunSchedule(ctx, sc.ID); err != nil || deleted == nil || deleted.LastOutcome != "cancelled:identity_inactive" ||
+		deleted.LastRunID == nil || *deleted.LastRunID != runID {
+		t.Fatalf("delete once settled = %+v, %v; want the deleted row, its cancel settled for run %s", deleted, err, runID)
 	}
-	if deleted, err := pg.DeleteRunSchedule(ctx, sc.ID); deleted || err != nil {
+	if deleted, err := pg.DeleteRunSchedule(ctx, sc.ID); deleted != nil || err != nil {
 		t.Fatalf("delete of a schedule not there = %v, %v; want false, no error", deleted, err)
 	}
 }

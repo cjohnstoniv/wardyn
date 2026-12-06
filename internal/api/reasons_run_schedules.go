@@ -12,6 +12,7 @@ const (
 	reasonRunScheduleLimit            = "run_schedule_limit"             // 409: the owner has the most schedules
 	reasonRunScheduleNotFound         = "run_schedule_not_found"         // 404
 	reasonRunScheduleWeekdayMoved     = "run_schedule_weekday_moved"     // 409: a weekly schedule's first start fell on another weekday than the one confirmed
+	reasonRunScheduleCancelPending    = "run_schedule_cancel_pending"    // 409: a delete while the schedule still owes its booked run's cancel
 )
 
 const (
@@ -20,6 +21,7 @@ const (
 	runScheduleOwnerUnsupportedMsg = "Only a person signed in with single sign-on can keep a repeating schedule."
 	runScheduleLimitMsg            = "You have 20 schedules, the most allowed. Delete one first."
 	runScheduleNotFoundMsg         = "No such schedule."
+	runScheduleCancelPendingMsg    = "This schedule is still cancelling its last booked run. Delete it again once that is done."
 	// runScheduleWeekdayMovedMsg answers a weekly create whose confirmed weekday is not its first start's now; %s is
 	// that weekday.
 	runScheduleWeekdayMovedMsg = "The first start now falls on %s, not the weekday you confirmed. Check the schedule and create it again."

@@ -239,8 +239,8 @@ func (d *deleteAfterASettle) GetRunSchedule(ctx context.Context, id uuid.UUID) (
 	if err := d.srv.newScheduleSweep(d.PG).run(ctx); err != nil {
 		d.t.Errorf("the second sweep: %v", err)
 	}
-	if ok, err := d.PG.DeleteRunSchedule(ctx, id); err != nil || !ok {
-		d.t.Errorf("delete: %v, %v", ok, err)
+	if gone, err := d.PG.DeleteRunSchedule(ctx, id); err != nil || gone == nil {
+		d.t.Errorf("delete: %v, %v", gone, err)
 	}
 	return d.PG.GetRunSchedule(ctx, id)
 }

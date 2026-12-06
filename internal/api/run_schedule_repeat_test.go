@@ -278,15 +278,18 @@ func (f *fakeScheduleStore) ResumeRunSchedule(_ context.Context, id uuid.UUID, a
 	return sc, true, nil
 }
 
-func (f *fakeScheduleStore) DeleteRunSchedule(_ context.Context, id uuid.UUID) (bool, error) {
+func (f *fakeScheduleStore) DeleteRunSchedule(_ context.Context, id uuid.UUID) (*store.RunSchedule, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	sc, ok := f.rows[id]
-	if ok && strings.HasPrefix(sc.LastOutcome, scheduleOutcomeCancelPending) {
-		return false, store.ErrRunScheduleCancelOwed
+	switch {
+	case !ok:
+		return nil, nil
+	case strings.HasPrefix(sc.LastOutcome, scheduleOutcomeCancelPending):
+		return nil, store.ErrRunScheduleCancelOwed
 	}
 	delete(f.rows, id)
-	return ok, nil
+	return &sc, nil
 }
 
 // DueRunSchedules is the store's keyset read: due rows after (afterAt, afterID) in (next_at, id) order, at most limit.

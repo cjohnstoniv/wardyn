@@ -114,7 +114,7 @@ type runScheduleStore interface {
 	PauseRunSchedule(ctx context.Context, id uuid.UUID, reason string, at time.Time) (bool, error)
 	ResumeRunSchedule(ctx context.Context, id uuid.UUID, authority json.RawMessage, authorityAt time.Time,
 		next func(cur store.RunSchedule) time.Time) (store.RunSchedule, bool, error)
-	DeleteRunSchedule(ctx context.Context, id uuid.UUID) (bool, error)
+	DeleteRunSchedule(ctx context.Context, id uuid.UUID) (*store.RunSchedule, error)
 	DueRunSchedules(ctx context.Context, before, afterAt time.Time, afterID uuid.UUID, limit int) ([]store.RunSchedule, error)
 	DueRunSchedulesWithFresh(ctx context.Context, before, afterAt time.Time, afterID uuid.UUID, since time.Time, limit int) ([]store.RunSchedule, error)
 	BoundRunCreateKey(ctx context.Context, id store.RunCreateKeyID) (uuid.UUID, bool, error)
@@ -624,8 +624,10 @@ func resumeNext(rule scheduleRule, cur store.RunSchedule, now time.Time) time.Ti
 
 // handleDeleteRunSchedule is DELETE /run-schedules/{id}, for the owner or an operator. A start already booked
 // stays booked. A booked run whose cancel the schedule still owes (cancel_pending) has that cancel finished first, as
-// the sweep's retry would (retryCancel), since the row is its only retry: while it still fails the delete answers the
-// server fault and the schedule stays, for the sweep to settle (store.ErrRunScheduleCancelOwed).
+// the sweep's retry would (retryCancel), since the row is its only retry: while it is still owed the delete is
+// refused 409 run_schedule_cancel_pending and the schedule stays, for the sweep to settle
+// (store.ErrRunScheduleCancelOwed). The first read decides who may delete; the run.schedule.delete row is built from
+// the row the delete removed, so a booking held or recorded in between is named as it was deleted.
 func (s *Server) handleDeleteRunSchedule(w http.ResponseWriter, r *http.Request) {
 	st, ok := s.runScheduleStoreOr(w)
 	if !ok {
@@ -644,14 +646,18 @@ func (s *Server) handleDeleteRunSchedule(w http.ResponseWriter, r *http.Request)
 		s.newScheduleSweep(st).retryCancel(ctx, sc)
 	}
 	deleted, err := st.DeleteRunSchedule(ctx, sc.ID)
-	if err != nil {
+	switch {
+	case errors.Is(err, store.ErrRunScheduleCancelOwed):
+		writeErrorReason(w, http.StatusConflict, reasonRunScheduleCancelPending, runScheduleCancelPendingMsg)
+		return
+	case err != nil:
 		writeServerError(w, r, "delete run schedule", err)
 		return
 	}
-	if deleted {
-		data := map[string]any{"owner": sc.Owner}
-		if scheduleBookingHeld(sc) { // a booking not yet recorded: no fire row will name it now
-			data["run_id"], data["due_at"] = *sc.LastRunID, sc.NextAt
+	if deleted != nil {
+		data := map[string]any{"owner": deleted.Owner}
+		if scheduleBookingHeld(*deleted) { // a booking not yet recorded: no fire row will name it now
+			data["run_id"], data["due_at"] = *deleted.LastRunID, deleted.NextAt
 		}
 		s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r), "run.schedule.delete",
 			sc.ID.String(), "success", mustJSON(data)))
