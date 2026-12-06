@@ -770,6 +770,7 @@ test-scripts: ## Daemon-free shell regression tests (scripts/test-*.sh)
 	./scripts/lib/walk_api_test.sh
 	./scripts/test-agent-sandbox-class-check.sh
 	./scripts/test-check-managed-settings-drift.sh
+	./scripts/test-ci-api-prebuild.sh
 	./scripts/test-ci-cache-prune.sh
 	./scripts/test-ci-candidate-marker.sh
 	./scripts/test-ci-classify.sh

@@ -8,7 +8,7 @@
 # sources it after guard 25, so these guards share its fail, bad, ok, REL, NIGHTLY and NOTIFY_EXEMPT.
 #  38. float-latest joins the alias writers' concurrency group only for a run that can write (#4316).
 #  37. release.yml checks each image SBOM's own scan for components before the lockfile merge.
-#  36. ci.yml's go legs build with the Makefile recipes' flags; one split binary.
+#  36. ci.yml's go legs build with the Makefile recipes' flags; one split directory.
 #  34. nightly.yml's concurrency group: a dispatch shares its ref and scope's group; a called run gets its own.
 #  35. lane-check.yml's steps equal the ci.yml jobs they copy (ordered, with the named omissions).
 #  33. codeql.yml runs only once WARDYN_CODEQL_ADVANCED is 'true', and #3672's
@@ -249,13 +249,13 @@ else
     ok "release.yml checks the packaged guest agent's release stamp, and the check refuses an unstamped binary"
 fi
 
-# ── 36. ci.yml's go job: matrix.build equals the Makefile recipe's flags, and both split steps name one binary ──
-# CI-1 (r2, M1): with internal/api's tests split into slices of the prebuilt binary, the make step runs that file as
+# ── 36. ci.yml's go job: matrix.build equals the Makefile recipe's flags, and both split steps name one directory ──
+# CI-1 (r2, M1): with internal/api's tests split into slices of prebuilt binaries, the make step runs those files as
 # given, so the go job's `matrix.build` decides which tags and flags internal/api's tests are built with, and nothing
 # else ties it to the test-report* recipes. A recipe changed without its leg (or the reverse) would run internal/api
 # under the old tag set, green, while every other package uses the new one. This guard compares each leg's `build:`
 # with the recipe's words between the suite name and `./...` plus ` -covermode=atomic -coverpkg=./...`, and needs the
-# two steps that set WARDYN_TEST_REPORT_SPLIT_BIN to give it the same value.
+# two steps that set WARDYN_TEST_REPORT_SPLIT_DIR (the prebuild and the make step) to give it the same value.
 ci_split_problems() {
     local ci="$1" mk="$2" rows suite tgt build want bins
     rows="$(yq -r '.jobs.go.strategy.matrix.include[] | .suite + " " + .target + " " + .build' "$ci" 2>/dev/null)" || rows=""
@@ -268,22 +268,25 @@ ci_split_problems() {
             echo "leg $suite: build is '$build' but the Makefile recipe says '$want -covermode=atomic -coverpkg=./...'"
         fi
     done <<< "$rows"
-    bins="$(yq -r '.jobs.go.steps[] | .env.WARDYN_TEST_REPORT_SPLIT_BIN // ""' "$ci" 2>/dev/null)"
-    [ "$(printf '%s\n' "$bins" | sed '/^$/d' | wc -l)" = 2 ] || echo "exactly two go-job steps (the prebuild and the make step) must set WARDYN_TEST_REPORT_SPLIT_BIN"
-    [ "$(printf '%s\n' "$bins" | sed '/^$/d' | sort -u | wc -l)" = 1 ] || echo "the go job's two WARDYN_TEST_REPORT_SPLIT_BIN values differ"
+    bins="$(yq -r '.jobs.go.steps[] | .env.WARDYN_TEST_REPORT_SPLIT_DIR // ""' "$ci" 2>/dev/null)"
+    [ "$(printf '%s\n' "$bins" | sed '/^$/d' | wc -l)" = 2 ] || echo "exactly two go-job steps (the prebuild and the make step) must set WARDYN_TEST_REPORT_SPLIT_DIR"
+    [ "$(printf '%s\n' "$bins" | sed '/^$/d' | sort -u | wc -l)" = 1 ] || echo "the go job's two WARDYN_TEST_REPORT_SPLIT_DIR values differ"
 }
 split_ci="$(mktemp -d)"
 split_real="$(ci_split_problems .github/workflows/ci.yml Makefile)"
 cp .github/workflows/ci.yml "$split_ci/ci.yml"
 sed -i 's#build: -race -tags docker -covermode#build: -race -covermode#' "$split_ci/ci.yml"
 split_plant="$(ci_split_problems "$split_ci/ci.yml" Makefile)"
+cp .github/workflows/ci.yml "$split_ci/one.yml"
+sed -i '0,/WARDYN_TEST_REPORT_SPLIT_DIR:/{/WARDYN_TEST_REPORT_SPLIT_DIR:/d}' "$split_ci/one.yml"
+split_plant_one="$(ci_split_problems "$split_ci/one.yml" Makefile)"
 rm -rf "$split_ci"
 if [ -n "$split_real" ]; then
     bad "ci.yml's go job and the Makefile disagree about how internal/api's tests are built (CI-1): $split_real"
-elif [ -z "$split_plant" ]; then
-    bad "guard 36's plant (a leg without its -tags) was not caught, so the guard checks nothing"
+elif [ -z "$split_plant" ] || [ -z "$split_plant_one" ]; then
+    bad "guard 36's plants (a leg without its -tags, a split step without its directory) were not both caught, so the guard checks nothing"
 else
-    ok "ci.yml's go legs build with the Makefile recipes' flags, and the two split steps name one binary"
+    ok "ci.yml's go legs build with the Makefile recipes' flags, and the two split steps name one directory"
 fi
 
 # ── 34. nightly.yml's concurrency key: a dispatch shares its ref and scope's group, a called run gets its own ──

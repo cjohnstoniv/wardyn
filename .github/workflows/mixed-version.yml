@@ -80,9 +80,11 @@ jobs:
           # 8GiB, not 10: see ci.yml's go job (the compile still reached 15.3-15.6 GB at 10GiB on 2026-12-04).
           GOMEMLIMIT: 8GiB
           GOFLAGS: -gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w
+        # Only the two tests released-service-grant-tests.sh runs are compiled: about 0.48 of the test lines, so 9-10 GB
+        # against 15.7 GB for all of them (expected from the line counts, not yet measured).
         run: |
           mkdir -p "$RUNNER_TEMP/v0101-prebuilt"
-          scripts/ci-api-prebuild.sh 2 -race
+          scripts/ci-api-prebuild.sh 2 --run "$(bash .github/mixed-version/released-service-grant-tests.sh --run-pattern)" -race
       - name: Serve Docker Hub base-image pins from the GHCR copy (docs/REPO-CI.md)
         uses: ./.github/actions/base-image-mirror
         with:

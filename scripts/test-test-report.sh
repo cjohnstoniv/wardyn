@@ -330,10 +330,12 @@ ok "floor docker: TestGatewayRecipes_Live is not required while GITHUB_ACTIONS i
 floor_each "l0-docker" l0-docker WARDYN_TEST_DOCKER=1 "${l0_names[@]}"
 floor_each "conformance-vm" conformance-vm "" "${vm_names[@]}"
 floor_each "unit" unit "" "${unit_names[@]}"
-# ── internal/api's slices: WARDYN_TEST_REPORT_SPLIT_BIN ─────────────────────
-# A fixture module with one package run as three slices of its test binary beside the others. Wrappers stand in
-# for a binary that misbehaves (drops a case, lists a name no slice selects, lists one twice); test-report.sh
-# is not changed for them.
+# ── internal/api's slices: WARDYN_TEST_REPORT_SPLIT_DIR ─────────────────────
+# A fixture module with one package run as three slices of prebuilt test binaries beside the others. The directory
+# is laid out as scripts/ci-api-prebuild.sh --slices writes it: slices.re, all.list and slice-<i>.test, here three
+# copies of one real binary (each slice's -test.run still selects only its own names). Wrappers stand in for a
+# binary that misbehaves (drops a case, lists one twice) and an extra all.list line for a name no slice selects;
+# test-report.sh is not changed for them.
 sp="${tmp}/sp"
 mkdir -p "${sp}/split" "${sp}/other"
 cat > "${sp}/go.mod" <<'MOD'
@@ -379,20 +381,30 @@ grep -v 'TestCbSix/bad' "${tmp}/spq.txt" > "${tmp}/spq-nobad.txt"
 (cd "${sp}" && go test -c -o "${tmp}/split.test" ./split) || fail "split fixture: building the test binary failed"
 (cd "${sp}" && go test -c -covermode=atomic -coverpkg=./... -o "${tmp}/splitcov.test" ./split) || fail "split fixture: building the coverage binary failed"
 sp_out="${REPO_ROOT}/test/reports/go/${report}"
-sp_run() { # <binary> <cover 0|1> <quarantine file> <args...>: runs the split fixture, prints its log, returns its exit code
-  local bin="$1" cov="$2" q="$3"
+sp_dir() { # <name> <binary> [extra all.list line]: a split directory of three slices run from <binary>; prints its path
+  local d="${tmp}/dir-$1" i
+  mkdir -p "${d}"
+  for i in 1 2 3; do cp -p "$2" "${d}/slice-${i}.test"; done
+  (cd "${sp}/split" && "${tmp}/split.test" -test.list='.*') > "${d}/all.list"
+  python3 -I "${REPO_ROOT}/scripts/lib/test_slices.py" split 3 < "${d}/all.list" > "${d}/slices.re"
+  [ -z "${3:-}" ] || echo "$3" >> "${d}/all.list"
+  echo "${d}"
+}
+sp_run() { # <split dir> <cover 0|1> <quarantine file> <args...>: runs the split fixture, prints its log, returns its exit code
+  local dir="$1" cov="$2" q="$3"
   shift 3
   (cd "${sp}" && WARDYN_GO_QUARANTINE="${q}" WARDYN_TEST_REPORT_NAME="${report}" WARDYN_TEST_REPORT_SKIP_FLOOR=1 \
-    WARDYN_TEST_REPORT_COVER="${cov}" WARDYN_TEST_REPORT_SPLIT_PKG=fixture/split WARDYN_TEST_REPORT_SPLIT_N=3 \
-    WARDYN_TEST_REPORT_SPLIT_BIN="${bin}" "${REPO_ROOT}/scripts/test-report.sh" fixture "$@" 2>&1)
+    WARDYN_TEST_REPORT_COVER="${cov}" WARDYN_TEST_REPORT_SPLIT_PKG=fixture/split \
+    WARDYN_TEST_REPORT_SPLIT_DIR="${dir}" "${REPO_ROOT}/scripts/test-report.sh" fixture "$@" 2>&1)
 }
 mk_wrapper() { # <name>: a script that runs the real split binary after the body on stdin; $REAL is the binary
   { printf '#!/usr/bin/env bash\nREAL=%q\n' "${tmp}/split.test"; cat; } > "${tmp}/$1"
   chmod +x "${tmp}/$1"
 }
+real_dir="$(sp_dir real "${tmp}/split.test")"
 sp_count() { grep -c "\"Action\":\"$1\",\"Package\":\"fixture/split\",\"Test\":\"$2\"" "${sp_out}/test-output.json" || true; }
 
-log="$(sp_run "${tmp}/split.test" 0 "${tmp}/spq.txt" ./...)" || fail "split: the real binary should pass, got: ${log}"
+log="$(sp_run "${real_dir}" 0 "${tmp}/spq.txt" ./...)" || fail "split: the real binary should pass, got: ${log}"
 grep -qF ">> split: 3 slices, 8 names listed, 7 ran once, 1 quarantined" <<<"${log}" || fail "split: no summary line in: ${log}"
 for t in TestAaOne TestAbTwo TestBaThree TestBbFour TestCaFive TestCbSix; do
   [ "$(sp_count pass "${t}")" = 1 ] || fail "split: ${t} has $(sp_count pass "${t}") pass events, want 1"
@@ -406,7 +418,7 @@ want_names="$(printf '%s\n' TestAaOne TestAbTwo TestBaThree TestBbFour TestCaFiv
 ls "${sp_out}"/split-*.json >/dev/null 2>&1 && fail "split: a split-*.json is left in the report directory"
 ok "split: every test runs once in one slice"
 
-log="$(WARDYN_TEST_REPORT_SKIP=TestBbFour sp_run "${tmp}/split.test" 0 "${tmp}/spq.txt" ./...)" || fail "split: a name skipped through WARDYN_TEST_REPORT_SKIP must count as absent on purpose, got: ${log}"
+log="$(WARDYN_TEST_REPORT_SKIP=TestBbFour sp_run "${real_dir}" 0 "${tmp}/spq.txt" ./...)" || fail "split: a name skipped through WARDYN_TEST_REPORT_SKIP must count as absent on purpose, got: ${log}"
 grep -qF ">> split: 3 slices, 8 names listed, 6 ran once, 2 quarantined" <<<"${log}" || fail "split: SKIP: no summary line with 6 ran once in: ${log}"
 grep -q ">>   TestBbFour" <<<"${log}" || fail "split: SKIP: the banner does not name TestBbFour: ${log}"
 for t in TestBbFour TestDaQuarantined; do
@@ -424,15 +436,11 @@ for a in "$@"; do
 done
 exec "$REAL" "${args[@]}"
 EOF2
-log="$(sp_run "${tmp}/drop" 0 "${tmp}/spq.txt" ./...)" && fail "split: a dropped case must fail the run, got: ${log}"
+log="$(sp_run "$(sp_dir drop "${tmp}/drop")" 0 "${tmp}/spq.txt" ./...)" && fail "split: a dropped case must fail the run, got: ${log}"
 grep -q ">> SPLIT: TestBbFour is selected by slice " <<<"${log}" && grep -q "but has no outcome in it" <<<"${log}" || fail "split: dropped case: no message naming TestBbFour in: ${log}"
 ok "split: a dropped case fails the run (the selector is unchanged)"
 
-mk_wrapper ghost <<'EOF2'
-[ "$1" = "-test.list=.*" ] && { "$REAL" "$@"; echo TestZzGhost; exit 0; }
-exec "$REAL" "$@"
-EOF2
-log="$(sp_run "${tmp}/ghost" 0 "${tmp}/spq.txt" ./...)" && fail "split: a name no slice selects must fail the run, got: ${log}"
+log="$(sp_run "$(sp_dir ghost "${tmp}/split.test" TestZzGhost)" 0 "${tmp}/spq.txt" ./...)" && fail "split: a name no slice selects must fail the run, got: ${log}"
 grep -q ">> SPLIT: TestZzGhost is selected by no slice" <<<"${log}" || fail "split: no 'selected by no slice' message in: ${log}"
 ok "split: a name no slice selects fails"
 
@@ -440,24 +448,47 @@ mk_wrapper twice <<'EOF2'
 case "$1" in -test.list=*) [ "$1" = "-test.list=.*" ] || { "$REAL" "$@"; echo TestAaOne; exit 0; } ;; esac
 exec "$REAL" "$@"
 EOF2
-log="$(sp_run "${tmp}/twice" 0 "${tmp}/spq.txt" ./...)" && fail "split: a name two slices select must fail the run, got: ${log}"
+log="$(sp_run "$(sp_dir twice "${tmp}/twice")" 0 "${tmp}/spq.txt" ./...)" && fail "split: a name two slices select must fail the run, got: ${log}"
 grep -q ">> SPLIT: TestAaOne is selected by slices" <<<"${log}" || fail "split: no 'selected by slices' message in: ${log}"
 ok "split: a name two slices select fails"
 
-log="$(sp_run "${tmp}/nope" 0 "${tmp}/spq.txt" ./...)"; rc=$?
-[ "${rc}" = 2 ] && grep -q "is not an executable test binary" <<<"${log}" || fail "split: a missing binary: want exit 2 and the message, got ${rc}: ${log}"
-ok "split: a missing binary is refused"
+nope="$(sp_dir nope "${tmp}/split.test")"
+rm "${nope}/slice-3.test"
+log="$(sp_run "${nope}" 0 "${tmp}/spq.txt" ./...)"; rc=$?
+[ "${rc}" = 2 ] && grep -q "slice-3.test is not an executable test binary" <<<"${log}" || fail "split: a missing binary: want exit 2 and the message, got ${rc}: ${log}"
+ok "split: a missing slice binary is refused"
 
-log="$(sp_run "${tmp}/split.test" 0 "${tmp}/spq.txt" -run X ./...)"; rc=$?
+nolist="$(sp_dir nolist "${tmp}/split.test")"
+rm "${nolist}/all.list"
+log="$(sp_run "${nolist}" 0 "${tmp}/spq.txt" ./...)"; rc=$?
+[ "${rc}" = 2 ] && grep -q "has no slices.re or all.list" <<<"${log}" || fail "split: a missing all.list: want exit 2 and the message, got ${rc}: ${log}"
+ok "split: a directory without all.list is refused"
+
+log="$(cd "${sp}" && WARDYN_GO_QUARANTINE="${tmp}/spq.txt" WARDYN_TEST_REPORT_NAME="${report}" WARDYN_TEST_REPORT_SKIP_FLOOR=1 \
+  WARDYN_TEST_REPORT_COVER=0 WARDYN_TEST_REPORT_SPLIT_DIR="${real_dir}" "${REPO_ROOT}/scripts/test-report.sh" fixture ./... 2>&1)"; rc=$?
+[ "${rc}" = 2 ] && grep -q "WARDYN_TEST_REPORT_SPLIT_DIR is set without WARDYN_TEST_REPORT_SPLIT_PKG" <<<"${log}" || fail "split: SPLIT_DIR without SPLIT_PKG: want exit 2 and the message, got ${rc}: ${log}"
+ok "split: SPLIT_DIR without SPLIT_PKG exits 2"
+
+log="$(sp_run "${real_dir}" 0 "${tmp}/spq.txt" -run X ./...)"; rc=$?
 [ "${rc}" = 2 ] && grep -q "only -race, -tags and ./... may be passed" <<<"${log}" || fail "split: other arguments: want exit 2 and the message, got ${rc}: ${log}"
 ok "split: other arguments are refused"
 
-log="$(sp_run "${tmp}/splitcov.test" 1 "${tmp}/spq.txt" ./...)" || fail "split: the coverage run should pass, got: ${log}"
+log="$(sp_run "$(sp_dir cov "${tmp}/splitcov.test")" 1 "${tmp}/spq.txt" ./...)" || fail "split: the coverage run should pass, got: ${log}"
 [ "$(grep -c '^mode: ' "${sp_out}/cover.out")" = 1 ] && [ "$(head -1 "${sp_out}/cover.out")" = "mode: atomic" ] || fail "split: cover.out must hold one 'mode: atomic' line, first: $(grep -n '^mode: ' "${sp_out}/cover.out")"
 grep -qE '^fixture/split/split\.go:.* [1-9][0-9]*$' "${sp_out}/cover.out" || fail "split: cover.out has no covered block of split.go: $(cat "${sp_out}/cover.out")"
 ok "split: coverage merges like go test's"
 
-log="$(sp_run "${tmp}/split.test" 0 "${tmp}/spq-nobad.txt" ./...)" && fail "split: a failing test must fail the run, got: ${log}"
+mk_wrapper nocover <<'EOF2'
+args=()
+for a in "$@"; do case "$a" in -test.coverprofile=*) ;; *) args+=("$a") ;; esac; done
+exec "$REAL" "${args[@]}"
+EOF2
+sed -i "s#^REAL=.*#REAL=${tmp}/splitcov.test#" "${tmp}/nocover"
+log="$(sp_run "$(sp_dir nocover "${tmp}/nocover")" 1 "${tmp}/spq.txt" ./...)" && fail "split: a slice that writes no coverage profile must fail the run, got: ${log}"
+grep -q "wrote no atomic coverage profile" <<<"${log}" || fail "split: no 'wrote no atomic coverage profile' message in: ${log}"
+ok "split: a slice with no coverage profile fails"
+
+log="$(sp_run "${real_dir}" 0 "${tmp}/spq-nobad.txt" ./...)" && fail "split: a failing test must fail the run, got: ${log}"
 grep -q "fixture/split TestCbSix/bad" <<<"${log}" || fail "split: the failing test block does not name fixture/split TestCbSix/bad in: ${log}"
 ok "split: a failing test still fails the run"
 

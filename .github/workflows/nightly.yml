@@ -319,13 +319,19 @@ jobs:
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures). The step
           # that reuses this build sets the same GOFLAGS; with any other value it compiles the package again.
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
-        run: scripts/ci-api-prebuild.sh 1 -tags docker
+        # Only the internal/api tests the make target runs are compiled (read from its own -run: the internal_hosts test):
+        # about 0.48 of the test lines, so 9-10 GB against 15.3-15.6 GB for all of them (expected from the line counts,
+        # not yet measured). See ci.yml's conformance job.
+        run: |
+          set -o pipefail
+          R="$(make -n test-conformance-docker | python3 -I scripts/lib/make_run.py ./internal/api)"
+          scripts/ci-api-prebuild.sh 1 --run "$R" -tags docker
       - name: Docker conformance at CC2 (runsc)
         env:
           WARDYN_TEST_DOCKER: "1"
           WARDYN_TEST_REQUIRE_CLASS: CC2
-          # The same GOFLAGS as the prebuild above, so this step reuses its internal/api build.
-          GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
+          # The same GOFLAGS as the prebuild above, and its overlay, so this step reuses its internal/api build.
+          GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w -overlay=${{ runner.temp }}/api-overlay/overlay.json"
         shell: bash # pipefail — see the e2e-live job above
         # vmstat writes to the step log itself, every 15 s, so a runner lost mid-step still leaves its last numbers.
         run: |
@@ -990,6 +996,9 @@ jobs:
           --health-interval 10s --health-timeout 5s --health-retries 5
     env:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      # The one selector of this job's tests: the prebuild compiles only what it selects and the test step runs it, so the
+      # two cannot drift apart.
+      API_RUN: '^TestProviderSubscriptionDocker_'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Serve Docker Hub base-image pins from the GHCR copy (docs/REPO-CI.md)
@@ -1038,6 +1047,8 @@ jobs:
           GOMEMLIMIT: "8GiB"
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures).
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
+        # Only the tests API_RUN selects are compiled: about 0.48 of internal/api's test lines, so 9-10 GB against 15.3-15.6 GB
+        # for all of them (expected from the line counts, not yet measured).
         # The report file is made here and the prebuild's output goes into it from the first line, so a prebuild that
         # fails or times out still leaves its vmstat and compile output for the upload step below. pipefail keeps the
         # script's exit status through tee.
@@ -1045,7 +1056,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p test/reports/go
-          scripts/ci-api-prebuild.sh 1 -tags docker 2>&1 | tee test/reports/go/provider-subscription-docker-pg.log
+          scripts/ci-api-prebuild.sh 1 --run "$API_RUN" -tags docker 2>&1 | tee test/reports/go/provider-subscription-docker-pg.log
       # timeout-minutes 14 and go test -timeout 5m (it was 300s already; it covers the test binary only, not the
       # compile or link). The prebuild above leaves the compile in the cache, so this step is a link
       # (2.5 GB peak without DWARF, per the script) plus the test: the margin is 14 - 5 = 9 minutes. It does not
@@ -1063,13 +1074,19 @@ jobs:
           # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
           # its starting-heap boost. It cannot hold a compile below its live heap.
           GOMEMLIMIT: "8GiB"
-          # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures).
-          GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
+          # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures), from the prebuild's overlay.
+          GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w -overlay=${{ runner.temp }}/api-overlay/overlay.json"
         shell: bash
         run: |
           set -o pipefail
           mkdir -p test/reports/go
-          timeout -s QUIT -k 30s 12m go test -tags docker -count=1 -v -timeout 5m ./internal/api -run '^TestProviderSubscriptionDocker_' 2>&1 | tee -a test/reports/go/provider-subscription-docker-pg.log
+          timeout -s QUIT -k 30s 12m go test -tags docker -count=1 -v -timeout 5m ./internal/api -run "$API_RUN" 2>&1 | tee -a test/reports/go/provider-subscription-docker-pg.log
+      # A `go test` that skips exits 0, and the live test skips without Docker or PG. Every test API_RUN selected must
+      # have PASSed in this log (scripts/ci-api-provider-ran.sh), so a skip or a test that never ran fails here; the
+      # names and outcomes it checked go into the uploaded log.
+      - name: The selected provider-subscription tests ran and passed
+        shell: bash
+        run: scripts/ci-api-provider-ran.sh test/reports/go/provider-subscription-docker-pg.log "$RUNNER_TEMP/api-overlay" "$RUNNER_TEMP"
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
