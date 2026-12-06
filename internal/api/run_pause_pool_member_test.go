@@ -1,0 +1,122 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+// resumePoolStore is resumeRecheckStore with a runner pool's members and name, as a resume's membership check reads them.
+type resumePoolStore struct {
+	*resumeRecheckStore
+	store.RunnerPoolStore
+	pool    types.RunnerPool
+	members []types.RunnerPoolMember
+	readErr error
+}
+
+func (s *resumePoolStore) ListRunnerPoolMembers(context.Context, uuid.UUID) ([]types.RunnerPoolMember, error) {
+	return s.members, s.readErr
+}
+
+func (s *resumePoolStore) GetRunnerPool(context.Context, uuid.UUID) (types.RunnerPool, error) {
+	return s.pool, nil
+}
+
+// newResumePoolFixture is newResumeRecheckFixture with its run placed on pool "Dev machines" and on runner rid (a
+// remote-hosted runner, so the run needs no runner row) that is, to begin with, a member of it.
+func newResumePoolFixture(t *testing.T, rid string) (*pauseFixture, *resumePoolStore) {
+	t.Helper()
+	f, rs := newResumeRecheckFixture(t, types.GovernanceUnit{ID: uuid.New(), Name: "contractors"}, false)
+	pool := types.RunnerPool{ID: uuid.New(), Name: "Dev machines", Scope: types.RunnerPoolUser}
+	ps := &resumePoolStore{resumeRecheckStore: rs, pool: pool, members: []types.RunnerPoolMember{{PoolID: pool.ID, RemoteRunnerID: rid}}}
+	f.srv.cfg.Store = ps
+	f.st.run.RunnerPoolID, f.st.run.RunnerPoolExecutor = &pool.ID, rid
+	return f, ps
+}
+
+// TestResumeRun_RefusedForARunnerRemovedFromItsPool: a paused run whose runner was removed from the pool the run
+// was placed in thaws nothing, stays paused, and answers 409 run_runner_left_pool with a sentence naming the pool and one
+// run.resume denied row; with the runner added back, the same resume goes through.
+func TestResumeRun_RefusedForARunnerRemovedFromItsPool(t *testing.T) {
+	f, ps := newResumePoolFixture(t, "laptop-farm")
+	joined := ps.members
+	ps.members = nil // removed
+
+	err := f.srv.resumeRun(context.Background(), ps, f.st.run, types.ActorSystem, "wardynd", "request_closed")
+	var refused *errResumeRefused
+	if !errors.As(err, &refused) || refused.ref.status != http.StatusConflict || refused.ref.reason != reasonRunnerLeftPool ||
+		!strings.Contains(refused.ref.msg, "Dev machines") {
+		t.Fatalf("resume of a run whose runner left its pool = %v, want a 409 %s refusal naming the pool", err, reasonRunnerLeftPool)
+	}
+	if _, thaws := f.rn.counts(); thaws != 0 {
+		t.Errorf("thaws = %d, want 0: a refused resume never thaws the agent", thaws)
+	}
+	if pausedAt, _ := f.st.paused(); pausedAt == nil {
+		t.Error("the pause was cleared by a refused resume")
+	}
+	rows := f.rows("run.resume", "denied")
+	if len(rows) != 1 || leaseAuditData(t, rows[0])["refusal"] != reasonRunnerLeftPool {
+		t.Errorf("run.resume denied rows = %+v, want one with refusal %s", rows, reasonRunnerLeftPool)
+	}
+
+	ps.members = joined // added back
+	if err := f.srv.resumeRun(context.Background(), ps, f.st.run, types.ActorSystem, "wardynd", "request_closed"); err != nil {
+		t.Fatalf("resume with the runner back in its pool = %v, want nil", err)
+	}
+	if _, thaws := f.rn.counts(); thaws != 1 {
+		t.Errorf("thaws = %d, want 1", thaws)
+	}
+	if pausedAt, _ := f.st.paused(); pausedAt != nil {
+		t.Errorf("still paused at %v", pausedAt)
+	}
+}
+
+// TestResumeRun_ClaimedRunnerRemovedFromItsPool: the same refusal for a claimed runner (RunnerID), judged by its id, and
+// a run on no pool is not asked.
+func TestResumeRun_ClaimedRunnerRemovedFromItsPool(t *testing.T) {
+	f, ps := newResumePoolFixture(t, "")
+	mine, other := uuid.New(), uuid.New()
+	f.st.run.RunnerID = &mine
+	ps.members = []types.RunnerPoolMember{{PoolID: ps.pool.ID, RunnerID: &other}} // someone else's runner is in it
+
+	err := f.srv.resumeRun(context.Background(), ps, f.st.run, types.ActorSystem, "wardynd", "request_closed")
+	var refused *errResumeRefused
+	if !errors.As(err, &refused) || refused.ref.reason != reasonRunnerLeftPool {
+		t.Fatalf("resume with the run's runner not in its pool = %v, want a %s refusal", err, reasonRunnerLeftPool)
+	}
+
+	f.st.run.RunnerPoolID = nil // not on a pool: nothing to ask
+	if err := f.srv.resumeRun(context.Background(), ps, f.st.run, types.ActorSystem, "wardynd", "request_closed"); err != nil {
+		t.Fatalf("resume of a run on no pool = %v, want nil", err)
+	}
+}
+
+// TestResumeRun_UnreadablePoolMembershipFailsClosed: a membership that cannot be read refuses with 503
+// owner_unverifiable, thaws nothing and writes no denied row.
+func TestResumeRun_UnreadablePoolMembershipFailsClosed(t *testing.T) {
+	f, ps := newResumePoolFixture(t, "laptop-farm")
+	ps.readErr = errors.New("members unreadable")
+
+	err := f.srv.resumeRun(context.Background(), ps, f.st.run, types.ActorSystem, "wardynd", "request_closed")
+	var refused *errResumeRefused
+	if !errors.As(err, &refused) || refused.ref.status != http.StatusServiceUnavailable || refused.ref.reason != reasonOwnerUnverifiable {
+		t.Fatalf("resume with unreadable pool members = %v, want a 503 %s refusal", err, reasonOwnerUnverifiable)
+	}
+	if _, thaws := f.rn.counts(); thaws != 0 {
+		t.Errorf("thaws = %d, want 0", thaws)
+	}
+	if rows := f.rows("run.resume", "denied"); len(rows) != 0 {
+		t.Errorf("run.resume denied rows = %+v, want none", rows)
+	}
+}

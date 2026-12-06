@@ -1677,6 +1677,7 @@ sending `error` alone — completing the sweep this issue tracks:
 | `run_resume_move_unreadable` | `POST /runs/{id}/resume`, `503`: whether a move holds the run could not be read; try again. |
 | `run_resume_in_progress` | `POST /runs/{id}/resume`, `409`: A recent request claimed this run for resume. Check the run again in a minute. |
 | `run_resume_local_contained` | `POST /runs/{id}/resume` of a stopped pause, `409`: a local operator contained the run on its runner; end it and start a new one. |
+| `run_runner_left_pool` | `POST /runs/{id}/resume` and `POST /runs/{id}/revive`, `409`: the runner the run is on has been removed from the runner pool the run was placed in. The message names the pool, and the run stays paused. Add the runner back to the pool, then resume it. |
 | `run_resume_stop_unconfirmed` | `POST /runs/{id}/resume` of a stopped pause, `409`: the agent's exit, or its MCP servers' stop, is not confirmed yet, so it is not started again. The message names those servers. Try again in a minute, or end the run to give up. |
 | `run_pause_revoke_failed` | `POST /runs/{id}/resume` of a stopped pause, `503`: the credentials minted before the pause could not all be revoked, so the agent is not started again and the run stays paused; try again in a minute. |
 | `move_unavailable` | `409` on `POST /runs/{id}/move` and `GET /runs/{id}/placements`: moving a run is off in site config, or this release cannot turn it on. |

@@ -29,6 +29,20 @@ type poolReviveStore struct {
 	store.RemoteRunnerStore
 	rows    []store.RunnerPoolCatalogueRow
 	runners map[string]types.RemoteRunner
+	members []types.RunnerPoolMember // the pool's members, as the run's runner pool membership check reads them
+}
+
+func (s *poolReviveStore) ListRunnerPoolMembers(context.Context, uuid.UUID) ([]types.RunnerPoolMember, error) {
+	return s.members, nil
+}
+
+func (s *poolReviveStore) GetRunnerPool(_ context.Context, id uuid.UUID) (types.RunnerPool, error) {
+	for _, row := range s.rows {
+		if row.Pool.ID == id {
+			return row.Pool, nil
+		}
+	}
+	return types.RunnerPool{}, store.ErrNotFound
 }
 
 func (s *poolReviveStore) ListRunnerPoolCatalogue(context.Context, string, bool) ([]store.RunnerPoolCatalogueRow, error) {
@@ -51,6 +65,9 @@ func (f *reviveFixture) reviveInPool(row *store.RunnerPoolCatalogueRow, executor
 	if row != nil {
 		row.Pool.ID = pool
 		ps.rows = []store.RunnerPoolCatalogueRow{*row}
+	}
+	if executor != "" {
+		ps.members = []types.RunnerPoolMember{{PoolID: pool, RemoteRunnerID: executor}}
 	}
 	f.srv.cfg.Store = ps
 	f.st.run.UserType = types.UserTypeStandard
@@ -201,5 +218,29 @@ func TestRevive_RechecksTheRemoteRunnerPeoplePolicyForTheOwner(t *testing.T) {
 			}
 			f.assertReviveRefused(t, string(runnerpool.ReasonMemberMismatch))
 		})
+	}
+}
+
+// TestRevive_RefusesARunnerRemovedFromItsPool: a run on a remote-hosted runner whose runner has since left the
+// pool the run was placed in is refused, naming the pool, with the run left lost; with the runner back in the
+// pool the same revive goes through.
+func TestRevive_RefusesARunnerRemovedFromItsPool(t *testing.T) {
+	const rid = "laptop-farm"
+	f, _ := newOwnerFixture(t)
+	f.reviveInPool(&store.RunnerPoolCatalogueRow{Pool: types.RunnerPool{Name: "Mine", Scope: types.RunnerPoolUser, Owner: f.run.CreatedBy}}, rid,
+		map[string]types.RemoteRunner{rid: {ID: rid, PeoplePools: types.PeoplePoolsEveryone}})
+	ps := f.srv.cfg.Store.(*poolReviveStore)
+	joined := ps.members
+	ps.members = nil // the runner was removed from the pool
+
+	code, body := f.reviveAs(t, false)
+	if code != http.StatusConflict || !strings.Contains(body, runnerLeftPoolMsg("Mine")) {
+		t.Fatalf("revive of a run whose runner left its pool = %d %s; want 409 with %q", code, body, runnerLeftPoolMsg("Mine"))
+	}
+	f.assertReviveRefused(t, reasonRunnerLeftPool)
+
+	ps.members = joined // added back
+	if code, body = f.reviveAs(t, false); code != http.StatusOK {
+		t.Fatalf("revive with the runner back in its pool = %d %s, want 200", code, body)
 	}
 }
