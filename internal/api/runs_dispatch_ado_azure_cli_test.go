@@ -182,6 +182,9 @@ func TestSignInADOAzureCLI(t *testing.T) {
 			signInCase{name: "layer allows " + entry, w: withholding{layers: allow(entry)}, want: "ado"},
 		)
 	}
+	for _, entry := range []string{entra + ":8443", "*.microsoftonline.com:8443"} {
+		add(signInCase{name: "policy allows " + entry + " on another port only", policy: types.RunPolicySpec{AllowedDomains: []string{entry}}, want: "none"})
+	}
 	add(signInCase{name: "layer allows the host on another port only", w: withholding{layers: allow(entra + ":8443")}, want: "none"})
 	for _, image := range []string{
 		"ghcr.io/cjohnstoniv/wardyn-proxy:0.11.0-rc.11",
