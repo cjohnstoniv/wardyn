@@ -200,7 +200,7 @@ Scope: reachable from `./cmd/...` under the production build tags `docker,k8s`, 
 
 | package | version | licence |
 |---|---|---|
-| `@babel/runtime` | 7.29.7, 7.29.10 | MIT |
+| `@babel/runtime` | 7.29.10 | MIT |
 | `@floating-ui/core` | 1.8.0 | MIT |
 | `@floating-ui/dom` | 1.8.0 | MIT |
 | `@floating-ui/react-dom` | 2.1.9 | MIT |
@@ -245,12 +245,9 @@ Scope: reachable from `./cmd/...` under the production build tags `docker,k8s`, 
 | `@radix-ui/react-visually-hidden` | 1.2.13 | MIT |
 | `@radix-ui/rect` | 1.1.3 | MIT |
 | `@react-three/fiber` | 9.8.2 | MIT |
-| `@solid-primitives/refs` | 1.1.3 | MIT |
-| `@solid-primitives/transition-group` | 1.1.2 | MIT |
-| `@solid-primitives/utils` | 6.4.0 | MIT |
-| `@tanstack/query-core` | 5.107.1 | MIT |
-| `@tanstack/react-query` | 5.107.1 | MIT |
-| `@types/react` | 19.3.0 | MIT |
+| `@tanstack/query-core` | 5.108.4 | MIT |
+| `@tanstack/react-query` | 5.108.4 | MIT |
+| `@types/react` | 19.3.3 | MIT |
 | `@types/react-dom` | 19.3.0 | MIT |
 | `@types/react-reconciler` | 0.28.9 | MIT |
 | `@types/webxr` | 0.5.24 | MIT |
@@ -261,7 +258,7 @@ Scope: reachable from `./cmd/...` under the production build tags `docker,k8s`, 
 | `@xterm/addon-webgl` | 0.19.0 | MIT |
 | `@xterm/xterm` | 6.0.0 | MIT |
 | `aria-hidden` | 1.2.6 | MIT |
-| `asciinema-player` | 3.17.0 | Apache-2.0 |
+| `asciinema-player` | 3.19.0 | Apache-2.0 |
 | `base64-js` | 1.5.1 | MIT |
 | `buffer` | 6.0.3 | MIT |
 | `camera-controls` | 3.1.2 | MIT |
@@ -269,7 +266,7 @@ Scope: reachable from `./cmd/...` under the production build tags `docker,k8s`, 
 | `clsx` | 2.1.1 | MIT |
 | `cmdk` | 1.1.1 | MIT |
 | `cookie` | 1.1.1 | MIT |
-| `csstype` | 3.2.3 | MIT |
+| `csstype` | 3.2.4 | MIT |
 | `detect-node-es` | 1.1.0 | MIT |
 | `fast-equals` | 4.0.3 | MIT |
 | `get-nonce` | 1.0.1 | MIT |
@@ -279,31 +276,29 @@ Scope: reachable from `./cmd/...` under the production build tags `docker,k8s`, 
 | `js-base64` | 3.9.4 | BSD-3-Clause |
 | `js-tokens` | 4.0.0 | MIT |
 | `loose-envify` | 1.4.0 | MIT |
-| `lucide-react` | 1.61.0 | ISC |
+| `lucide-react` | 1.86.0 | ISC |
 | `object-assign` | 4.1.1 | MIT |
 | `prop-types` | 15.8.1 | MIT |
 | `react` | 19.3.1 | MIT |
 | `react-dom` | 19.3.1 | MIT |
 | `react-draggable` | 4.7.2 | MIT |
-| `react-grid-layout` | 2.3.0 | MIT |
+| `react-grid-layout` | 2.4.0 | MIT |
 | `react-is` | 16.13.1 | MIT |
 | `react-remove-scroll` | 2.7.2 | MIT |
 | `react-remove-scroll-bar` | 2.3.8 | MIT |
 | `react-resizable` | 3.2.0 | MIT |
-| `react-router` | 7.18.5 | MIT |
-| `react-router-dom` | 7.18.5 | MIT |
+| `react-router` | 7.18.7 | MIT |
+| `react-router-dom` | 7.18.7 | MIT |
 | `react-style-singleton` | 2.2.3 | MIT |
 | `react-use-measure` | 2.1.7 | MIT |
-| `resize-observer-polyfill` | 1.5.1 | MIT |
 | `scheduler` | 0.28.0 | MIT |
 | `seroval` | 1.6.12 | MIT |
 | `seroval-plugins` | 1.6.12 | MIT |
-| `set-cookie-parser` | 2.7.2 | MIT |
-| `solid-js` | 1.9.13 | MIT |
-| `solid-transition-group` | 0.2.3 | MIT |
+| `set-cookie-parser` | 2.7.3 | MIT |
+| `solid-js` | 1.9.20 | MIT |
 | `sonner` | 2.0.8 | MIT |
 | `suspend-react` | 0.1.3 | MIT |
-| `tailwind-merge` | 3.7.0 | MIT |
+| `tailwind-merge` | 3.7.3 | MIT |
 | `three` | 0.187.0 | MIT |
 | `tslib` | 2.8.1 | 0BSD |
 | `tw-animate-css` | 1.4.0 | MIT |
