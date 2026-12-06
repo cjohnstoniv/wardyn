@@ -77,9 +77,13 @@ func (g *goneProbe) holdThreeReplicas(holderAt int) []*Server {
 
 // goneFromAFreshRemoval starts from a container just removed: no absence stamp, and a watcher lease no replica holds.
 // The holder's sweep makes the first absent check, which stamps the run, and its watcher then makes the confirming
-// checks. The holder reads the database's clock plus an offset the test sets, so the time from the first check to the
-// run's end is the offset at which it ends: the run is still running 10 s short of store.RunnerSandboxGoneAfter, and
-// is ended FAILED (gone) one second past it. replicas is how many replicas share the database, the holder at holderAt.
+// checks. The time each check decides on (the database time it reads before its status call) is the test's, never the
+// wall clock's: it is frozen at the first check's own reading, which is before the stamp, so no check is due however
+// long the runner stalls. The run is then confirmed by moving it to exactly the stored stamp plus
+// store.RunnerSandboxGoneAfter, the first instant a check is due, and the run must end within two status checks of that
+// move: the one a check already begun may still make on the old time, and the first eligible one. A watcher that
+// needed further eligible probes would not end it that soon. The wall-clock waits only fail a test that hangs.
+// replicas is how many replicas share the database, the holder at holderAt.
 func goneFromAFreshRemoval(t *testing.T, replicas, holderAt int) {
 	prev := reconcileWatchIntervalNS.Swap(int64(5 * time.Millisecond))
 	t.Cleanup(func() { reconcileWatchIntervalNS.Store(prev) })
@@ -89,14 +93,18 @@ func goneFromAFreshRemoval(t *testing.T, replicas, holderAt int) {
 		t.Fatal(err)
 	}
 	g.exec(`UPDATE agent_runs SET sandbox_absent_at=NULL, watcher_heartbeat=now()-interval '1 hour' WHERE id=$1`)
-	var offset atomic.Int64
+	var frozen atomic.Pointer[time.Time]
 	databaseNow := g.srv.cfg.Store.(store.PG).DatabaseNow // read before the override: the database's own clock
 	moveDBClock(t, g.srv, func() time.Time {
+		if at := frozen.Load(); at != nil {
+			return *at
+		}
 		at, err := databaseNow(ctx)
 		if err != nil {
 			return time.Time{} // the test's context ended
 		}
-		return at.Add(time.Duration(offset.Load()))
+		frozen.CompareAndSwap(nil, &at) // the first check's reading, taken before it stamps the run, is every later one
+		return *frozen.Load()
 	})
 	sweepers := []*Server{g.srv}
 	if replicas == 3 {
@@ -116,22 +124,30 @@ func goneFromAFreshRemoval(t *testing.T, replicas, holderAt int) {
 			t.Fatalf("sweep %d, before the holder's: %d status checks of the run's sandbox, want 0", i+1, g.gp.calls())
 		}
 	}
-	if !g.stamped() {
+	stamp := g.stampAt()
+	if stamp == nil {
 		t.Fatal("the holder's sweep made no first absent check")
 	}
-	// The watcher checks on its own tick. Waiting for three checks after the offset is set means at least two began
-	// after it, so the clock they decided on was the new one.
-	offset.Store(int64(store.RunnerSandboxGoneAfter - 10*time.Second))
+	// Three more checks, all on the frozen time before the stamp: none is due, whatever the wall clock did.
 	n := g.gp.calls()
-	waitFor(t, "the watcher's checks on the shorter clock", func() bool { return g.gp.calls() >= n+3 })
+	waitFor(t, "the watcher's checks before the absence window", func() bool { return g.gp.calls() >= n+3 })
 	g.checkStillRunning()
-	offset.Store(int64(store.RunnerSandboxGoneAfter + time.Second))
+	if now := g.stampAt(); !sameAt(now, stamp) {
+		t.Fatalf("the stamp moved from %v to %v while the watcher kept checking", stamp, now)
+	}
+	// The first eligible instant. From here the confirming check decides.
+	confirm := stamp.Add(store.RunnerSandboxGoneAfter)
+	before := g.gp.calls()
+	frozen.Store(&confirm)
 	g.awaitGoneEnd()
+	if extra := g.gp.calls() - before; extra > 2 {
+		t.Fatalf("%d status checks from the first eligible instant to the run's end, want at most 2 (one already begun, one eligible)", extra)
+	}
 }
 
 // TestThreeReplicasGoneFromAFreshRemoval_PG: from a container just removed, the run's end takes the same time on three
 // replicas as on one. The first absent check stamps the run and the confirming check ends it once
-// store.RunnerSandboxGoneAfter has passed on the database's clock, wherever the holder of the runner's session sweeps
+// store.RunnerSandboxGoneAfter has passed on the database's clock (here a clock the test holds), wherever the holder of the runner's session sweeps
 // in that round; before, no test began at the removal, so none could tell a run that waited out extra cycles.
 func TestThreeReplicasGoneFromAFreshRemoval_PG(t *testing.T) {
 	t.Run("a single holder", func(t *testing.T) { goneFromAFreshRemoval(t, 1, 0) })
