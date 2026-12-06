@@ -19,7 +19,7 @@ import (
 
 // TestPG_ListPendingDecidableCandidates pins the query behind GET /approvals?decidable_by=me: only PENDING rows,
 // the caller's scope (runs they created, or launched in one of the units), the run predicate, and a keyset page
-// that walks every row once in requested_at, then id, newest first.
+// that walks every row once in requested_at newest first, then id ascending.
 func TestPG_ListPendingDecidableCandidates(t *testing.T) {
 	pool := runsPGPoolIsolated(t)
 	ctx := context.Background()
@@ -51,7 +51,7 @@ func TestPG_ListPendingDecidableCandidates(t *testing.T) {
 	a4 := seed(foreign, types.ApprovalPending, base.Add(-2*time.Minute))
 	seed(mine, types.ApprovalApproved, base.Add(-3*time.Minute)) // decided: never a candidate
 
-	ids := func(rows []types.ApprovalRequest) []uuid.UUID {
+	ids := func(rows []store.DecidableCandidate) []uuid.UUID {
 		out := make([]uuid.UUID, len(rows))
 		for i, ap := range rows {
 			out[i] = ap.ID
@@ -86,9 +86,31 @@ func TestPG_ListPendingDecidableCandidates(t *testing.T) {
 	sameSet("one run", read(store.DecidableCandidateQuery{RunID: foreign}), a4)
 	sameSet("one run outside the scope", read(store.DecidableCandidateQuery{Scoped: true, Creator: me, RunID: foreign}))
 
-	// Newest first, the id breaking the tie, and a page boundary neither repeats nor skips a row.
-	if len(all) != 4 || all[2] != a3 || all[3] != a4 || all[0].String() < all[1].String() {
-		t.Errorf("order = %v, want the two newest by id descending, then %v, then %v", all, a3, a4)
+	// Newest first, the id ascending to break the tie (the order the unpaged read cuts in), and a page boundary
+	// neither repeats nor skips a row. The tie is at the head, so a limit of one cuts it at an exact id.
+	lo, hi := a1, a2
+	if lo.String() > hi.String() {
+		lo, hi = hi, lo
+	}
+	if want := []uuid.UUID{lo, hi, a3, a4}; !slices.Equal(all, want) {
+		t.Errorf("order = %v, want %v", all, want)
+	}
+	if one := read(store.DecidableCandidateQuery{Limit: 1}); !slices.Equal(one, []uuid.UUID{lo}) {
+		t.Errorf("a limit of one over the tie = %v, want the lower id %v", one, lo)
+	}
+	mineOf := func(q store.DecidableCandidateQuery) map[uuid.UUID]bool {
+		rows, err := pg.ListPendingDecidableCandidates(ctx, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[uuid.UUID]bool{}
+		for _, c := range rows {
+			out[c.ID] = c.Mine
+		}
+		return out
+	}
+	if m := mineOf(store.DecidableCandidateQuery{Scoped: true, Creator: me, Units: []uuid.UUID{u1}, Limit: 10}); !m[a1] || m[a2] || len(m) != 2 {
+		t.Errorf("Mine = %v, want true for %v (the caller's run) and false for %v (a unit's)", m, a1, a2)
 	}
 	var walked []uuid.UUID
 	q := store.DecidableCandidateQuery{Limit: 1}

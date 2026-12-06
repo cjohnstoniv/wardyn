@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -44,7 +45,7 @@ func (s *Server) listDecidableByMe(w http.ResponseWriter, r *http.Request) bool 
 	var runID uuid.UUID
 	if raw := q.Get("run_id"); raw != "" {
 		var err error
-		if runID, err = uuid.Parse(raw); err != nil {
+		if runID, err = uuid.Parse(raw); err != nil || runID == uuid.Nil { // the nil id is no run, and an unset one means every run
 			writeErrorReason(w, http.StatusBadRequest, reasonInvalidRunIDParam, "invalid run_id")
 			return true
 		}
@@ -57,6 +58,7 @@ func (s *Server) listDecidableByMe(w http.ResponseWriter, r *http.Request) bool 
 	runs := map[uuid.UUID]types.AgentRun{}
 	rows := []types.ApprovalRequest{}
 	truncated := false
+	var clock time.Time // the database's clock, read once and only when a row has a window to check
 pages:
 	for {
 		page, err := next()
@@ -67,7 +69,8 @@ pages:
 		if len(page) == 0 {
 			break
 		}
-		for _, ap := range page {
+		for _, cand := range page {
+			ap := cand.ApprovalRequest
 			if ap.State != types.ApprovalPending || ap.Kind == types.ApprovalHumanTakeover || (runID != uuid.Nil && ap.RunID != runID) {
 				continue // a takeover is answered by taking over or declining, never decided
 			}
@@ -76,14 +79,25 @@ pages:
 				if run, err = s.cfg.Store.GetRun(r.Context(), ap.RunID); errors.Is(err, store.ErrNotFound) {
 					continue // a run that is gone decides nothing
 				} else if err != nil {
-					// Not "nothing to decide": a list that skipped it would read as a complete one.
 					slog.ErrorContext(r.Context(), "api: read a run for the decidable approvals",
 						slog.String("run_id", ap.RunID.String()), slog.Any("err", err))
+					if !cand.Mine && !s.isSecurityOperator(r.Context()) {
+						// A row reached only through a unit is the caller's to see only if a rule names them, which
+						// the run says. A 503 here would tell a caller no rule names of a hold they cannot see.
+						continue
+					}
+					// Not "nothing to decide": a list that skipped the caller's own would read as a complete one.
 					writeErrorReason(w, http.StatusServiceUnavailable, reasonRunUnreadable,
 						"A run could not be read, so the approvals you can decide could not be listed. Try again.")
 					return true
 				}
 				runs[ap.RunID] = run
+			}
+			if live, err := s.stillOpen(r, ap, run, &clock); err != nil {
+				writeServerError(w, r, "read the database's clock", err)
+				return true
+			} else if !live {
+				continue // the decide path refuses it, so it must not take a place under the cap
 			}
 			if !s.mayDecide(r, ap, run) {
 				continue
@@ -109,12 +123,12 @@ pages:
 	return true
 }
 
-// decidablePages is the candidates of a decidable_by listing, newest first by request and by id within one
+// decidablePages is the candidates of a decidable_by listing, newest first by request and by id ascending within one
 // instant, a page at a time: next returns an empty page once they are read. A store that pages in the database
 // (store.ApprovalsDecidablePager) is asked for the run's rows alone and for one more than the cap, then for the
 // next page only while the live authority checks left the list short. Any other store gives every candidate in the
 // one page decidableCandidates reads, sorted here.
-func (s *Server) decidablePages(w http.ResponseWriter, r *http.Request, runID uuid.UUID) (func() ([]types.ApprovalRequest, error), bool) {
+func (s *Server) decidablePages(w http.ResponseWriter, r *http.Request, runID uuid.UUID) (func() ([]store.DecidableCandidate, error), bool) {
 	ctx := r.Context()
 	pager, paged := s.cfg.Approvals.(store.ApprovalsDecidablePager)
 	if !paged {
@@ -122,13 +136,13 @@ func (s *Server) decidablePages(w http.ResponseWriter, r *http.Request, runID uu
 		if !ok {
 			return nil, false
 		}
-		slices.SortFunc(cands, func(a, b types.ApprovalRequest) int {
+		slices.SortFunc(cands, func(a, b store.DecidableCandidate) int {
 			if c := b.RequestedAt.Compare(a.RequestedAt); c != 0 {
 				return c
 			}
 			return strings.Compare(a.ID.String(), b.ID.String()) // a total order, so the 500 cut is stable
 		})
-		return func() ([]types.ApprovalRequest, error) {
+		return func() ([]store.DecidableCandidate, error) {
 			page := cands
 			cands = nil
 			return page, nil
@@ -148,7 +162,7 @@ func (s *Server) decidablePages(w http.ResponseWriter, r *http.Request, runID uu
 		}
 	}
 	done := false
-	return func() ([]types.ApprovalRequest, error) {
+	return func() ([]store.DecidableCandidate, error) {
 		if done {
 			return nil, nil
 		}
@@ -170,7 +184,7 @@ func (s *Server) decidablePages(w http.ResponseWriter, r *http.Request, runID uu
 // admin, and for anyone else those on runs they created plus those on runs launched in a unit a deciders rule
 // governs. mayDecide narrows it. A backend that cannot scope the read refuses (never an unscoped list), and a
 // deciders read that fails is an error, never the caller's own runs alone.
-func (s *Server) decidableCandidates(w http.ResponseWriter, r *http.Request) ([]types.ApprovalRequest, bool) {
+func (s *Server) decidableCandidates(w http.ResponseWriter, r *http.Request) ([]store.DecidableCandidate, bool) {
 	ctx := r.Context()
 	if s.isSecurityOperator(ctx) {
 		all, err := s.cfg.Approvals.List(ctx, types.ApprovalPending)
@@ -178,7 +192,7 @@ func (s *Server) decidableCandidates(w http.ResponseWriter, r *http.Request) ([]
 			writeServerError(w, r, "list decidable approvals", err)
 			return nil, false
 		}
-		return all, true
+		return candidatesOf(all, true), true
 	}
 	byCreator, capable := s.cfg.Approvals.(store.ApprovalsByRunCreatorPager)
 	if !capable {
@@ -197,11 +211,11 @@ func (s *Server) decidableCandidates(w http.ResponseWriter, r *http.Request) ([]
 		return nil, false
 	}
 	if tree == nil {
-		return own, true
+		return candidatesOf(own, true), true
 	}
 	units := tree.governedUnits()
 	if len(units) == 0 {
-		return own, true
+		return candidatesOf(own, true), true
 	}
 	onUnits, capable := s.cfg.Approvals.(store.ApprovalsOnUnitsPager)
 	if !capable {
@@ -217,12 +231,47 @@ func (s *Server) decidableCandidates(w http.ResponseWriter, r *http.Request) ([]
 	for _, ap := range own {
 		seen[ap.ID] = true
 	}
+	out := candidatesOf(own, true)
 	for _, ap := range more {
 		if !seen[ap.ID] {
-			own = append(own, ap)
+			out = append(out, store.DecidableCandidate{ApprovalRequest: ap})
 		}
 	}
-	return own, true
+	return out, true
+}
+
+// candidatesOf is rows as candidates, every one the caller's own or not as mine says.
+func candidatesOf(rows []types.ApprovalRequest, mine bool) []store.DecidableCandidate {
+	out := make([]store.DecidableCandidate, len(rows))
+	for i, ap := range rows {
+		out[i] = store.DecidableCandidate{ApprovalRequest: ap, Mine: mine}
+	}
+	return out
+}
+
+// stillOpen reports whether a PENDING approval can still be decided, as far as its run and its window say: a
+// run that has ended, one past its lifetime cap and a request past the wait that bounds it are refused by the
+// decide path (refuseIfRunEnded, and the store's decide UPDATE on the same expiry), so a list of what the caller
+// may decide leaves them out before it counts them. The clock is the database's, as decide reads it, read through
+// *clock on first use. Read-only: unlike refuseIfRunEnded it cancels nothing.
+func (s *Server) stillOpen(r *http.Request, ap types.ApprovalRequest, run types.AgentRun, clock *time.Time) (bool, error) {
+	if isTerminalRunState(run.State) {
+		return false, nil
+	}
+	if run.LifetimeCapAt == nil && ap.ExpiresAt == nil {
+		return true, nil
+	}
+	if clock.IsZero() {
+		now, err := s.dbNow(r.Context())
+		if err != nil {
+			return false, err
+		}
+		*clock = now
+	}
+	if pastLifetimeCap(run, *clock) {
+		return false, nil
+	}
+	return ap.ExpiresAt == nil || clock.Before(*ap.ExpiresAt), nil
 }
 
 // governedUnits is every unit in the tree that a rule governs: one with a rule of its own or below a unit that
