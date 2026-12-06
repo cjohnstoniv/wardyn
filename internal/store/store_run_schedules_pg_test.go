@@ -246,6 +246,47 @@ func TestRunSchedules_DueWithFreshTakesNewRowsBehindTheKey_PG(t *testing.T) {
 	}
 }
 
+// AdvanceRunScheduleAndPause records the occurrence and pauses an active schedule in one write; a schedule already
+// paused keeps its own pause and reason, and an advance that lost its compare-and-set writes nothing.
+func TestRunSchedules_AdvanceAndPauseIsOneWrite_PG(t *testing.T) {
+	pg := store.NewPG(runsPGPoolIsolated(t))
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	runID := uuid.New()
+	active, paused := runScheduleRow("sub-a", now.Add(time.Minute)), runScheduleRow("sub-b", now.Add(time.Minute))
+	for _, sc := range []store.RunSchedule{active, paused} {
+		if err := pg.CreateRunSchedule(ctx, sc, 20); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pg.PauseRunSchedule(ctx, paused.ID, "by_owner", now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	next := now.Add(24 * time.Hour)
+	for _, tc := range []struct {
+		sc                 store.RunSchedule
+		wasNext            time.Time
+		won, wrote         bool
+		wantReason, wantOf string
+	}{
+		{active, now.Add(time.Hour), false, false, "", ""}, // a lost compare-and-set
+		{active, active.NextAt, true, true, "identity_inactive", "cancel_pending:identity_inactive"},
+		{paused, paused.NextAt, true, false, "by_owner", "cancel_pending:identity_inactive"},
+	} {
+		won, wrote, err := pg.AdvanceRunScheduleAndPause(ctx, tc.sc.ID, tc.wasNext, next, &runID, "cancel_pending:identity_inactive", "identity_inactive", now)
+		if err != nil || won != tc.won || wrote != tc.wrote {
+			t.Fatalf("%s from %v: won %v, paused %v, %v; want %v, %v", tc.sc.Owner, tc.wasNext, won, wrote, err, tc.won, tc.wrote)
+		}
+		got, err := pg.GetRunSchedule(ctx, tc.sc.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.PausedReason != tc.wantReason || got.LastOutcome != tc.wantOf || (tc.won && (!got.NextAt.Equal(next) || got.LastRunID == nil || *got.LastRunID != runID)) {
+			t.Errorf("%s after the write: %+v; want paused %q, outcome %q", tc.sc.Owner, got, tc.wantReason, tc.wantOf)
+		}
+	}
+}
+
 // PendingRunScheduleCancels pages by keyset as DueRunSchedules does: each page continues after the last row of the one
 // before in (next_at, id) order, through rows that share one next_at, and a schedule whose last outcome is not a
 // pending cancel is never listed.

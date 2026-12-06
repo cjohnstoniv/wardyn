@@ -218,6 +218,23 @@ func (s PG) AdvanceRunSchedule(ctx context.Context, id uuid.UUID, wasNext, next 
 	return tag.RowsAffected() == 1, nil
 }
 
+// AdvanceRunScheduleAndPause is AdvanceRunSchedule that, in the same write, pauses the schedule with reason at at
+// when it is active, so the outcome is never recorded without the pause, nor the pause without the outcome. paused
+// reports whether this write paused it: a schedule already paused keeps its pause and reason.
+func (s PG) AdvanceRunScheduleAndPause(ctx context.Context, id uuid.UUID, wasNext, next time.Time, runID *uuid.UUID, outcome, reason string, at time.Time) (won, paused bool, err error) {
+	err = s.Pool.QueryRow(ctx, `UPDATE run_schedules SET next_at = $3, last_due_at = $2, last_run_id = $4, last_outcome = $5,
+		paused_reason = CASE WHEN paused_at IS NULL THEN $6 ELSE paused_reason END, paused_at = COALESCE(paused_at, $7)
+		WHERE id = $1 AND next_at = $2 RETURNING paused_at = $7 AND paused_reason = $6`,
+		id, wasNext, next, runID, outcome, reason, at).Scan(&paused)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, false, nil
+	case err != nil:
+		return false, false, fmt.Errorf("store: advance and pause run schedule: %w", err)
+	}
+	return true, paused, nil
+}
+
 // PendingRunScheduleCancels is the schedules whose last outcome starts with prefix (a booking whose cancel has not
 // yet gone through), paused or not, at most limit, in (next_at, id) order and only those after (afterAt, afterID), as
 // DueRunSchedules pages.
