@@ -169,7 +169,9 @@ func (s *Server) projectAttention(r *http.Request, runs []types.AgentRun, adminV
 	// egress row per poll. Installed once here, at the top of the one
 	// resolution every held row in this page is projected under.
 	ctx := withCapBatch(r.Context())
-	req := r.WithContext(ctx)
+	// The unit deciders are read once for the page, not once per held approval; two reads in one request could
+	// disagree (withDeciderMemo).
+	req := withDeciderMemo(r.WithContext(ctx))
 	for i := range runs {
 		runs[i].Attention = s.attention(req, runs[i], byRun[runs[i].ID], adminView)
 	}
