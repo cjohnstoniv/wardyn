@@ -649,11 +649,32 @@ func TestCasRunStateHeldCallersEndARunningRun(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		enclosing := ""
-		ast.Inspect(f, func(n ast.Node) bool {
-			if d, ok := n.(*ast.FuncDecl); ok {
-				enclosing = d.Name.Name
+		// The one forwarding call: casRunStateHeld's own `return s.casRunStateExitHeld(ctx, runID, from, to, nil)`,
+		// a direct return of its body that hands on the `from` it was given. Matched by shape, never by enclosing
+		// name and callee alone, so any other call in that wrapper, and a forward that swaps the state, is checked.
+		forward := map[*ast.CallExpr]bool{}
+		for _, d := range f.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Name.Name != "casRunStateHeld" || fn.Body == nil {
+				continue
 			}
+			for _, st := range fn.Body.List {
+				ret, ok := st.(*ast.ReturnStmt)
+				if !ok || len(ret.Results) != 1 {
+					continue
+				}
+				c, ok := ret.Results[0].(*ast.CallExpr)
+				if !ok || len(c.Args) != 5 {
+					continue
+				}
+				sel, ok := c.Fun.(*ast.SelectorExpr)
+				from, fromOK := c.Args[2].(*ast.Ident)
+				if ok && sel.Sel.Name == "casRunStateExitHeld" && fromOK && from.Name == "from" {
+					forward[c] = true
+				}
+			}
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
 			c, ok := n.(*ast.CallExpr)
 			if !ok {
 				return true
@@ -662,7 +683,7 @@ func TestCasRunStateHeldCallersEndARunningRun(t *testing.T) {
 			if !ok || sel.Sel.Name != "casRunStateHeld" && sel.Sel.Name != "casRunStateExitHeld" {
 				return true
 			}
-			if enclosing == "casRunStateHeld" && sel.Sel.Name == "casRunStateExitHeld" {
+			if forward[c] {
 				return true // the wrapper passes its caller's from on, and its callers are checked
 			}
 			calls++
