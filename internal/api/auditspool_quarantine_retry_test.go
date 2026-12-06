@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,12 +27,16 @@ type quarantineTestRecorder struct {
 	refuse map[uuid.UUID]error
 	got    []uuid.UUID
 	calls  int
+	hook   func() // runs at the start of every Record
 }
 
 func (r *quarantineTestRecorder) Record(_ context.Context, ev types.AuditEvent) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls++
+	if r.hook != nil {
+		r.hook()
+	}
 	if err := r.refuse[ev.ID]; err != nil {
 		return err
 	}
@@ -155,12 +160,9 @@ func TestAuditSpool_RetryQuarantine_StopsOnDeferral(t *testing.T) {
 	}
 }
 
-// A big sidecar is streamed, not held: the buffer is far smaller than the file, and the lines the store keeps refusing
+// A big sidecar is streamed, not held: the reader buffer is far smaller than the file, and the lines the store keeps refusing
 // come out verbatim and in order behind the one that landed.
 func TestAuditSpool_RetryQuarantine_LargeKeptTail(t *testing.T) {
-	old := quarantineRetryBuf
-	quarantineRetryBuf = 4096
-	defer func() { quarantineRetryBuf = old }()
 	sp, err := NewAuditSpool(filepath.Join(t.TempDir(), "audit-spool.jsonl"))
 	if err != nil {
 		t.Fatal(err)
@@ -177,8 +179,8 @@ func TestAuditSpool_RetryQuarantine_LargeKeptTail(t *testing.T) {
 		in.WriteString(l)
 		tail.WriteString(l)
 	}
-	if in.Len() < 100*quarantineRetryBuf {
-		t.Fatalf("the sidecar is %d bytes, want it far over the %d byte buffer", in.Len(), quarantineRetryBuf)
+	if in.Len() < 8*spoolCopyChunk {
+		t.Fatalf("the sidecar is %d bytes, want it well over the %d byte reader buffer", in.Len(), spoolCopyChunk)
 	}
 	if err := os.WriteFile(sp.quarantinePath(), []byte(in.String()), 0o600); err != nil {
 		t.Fatal(err)
@@ -199,44 +201,152 @@ func TestAuditSpool_RetryQuarantine_LargeKeptTail(t *testing.T) {
 	}
 }
 
-// A line longer than the buffer is neither parsed nor sent to the store, and stays byte for byte, in its place and
-// ended by a newline even when it was the unterminated last line of the file.
-func TestAuditSpool_RetryQuarantine_LineLongerThanTheBuffer(t *testing.T) {
-	old := quarantineRetryBuf
-	quarantineRetryBuf = 1024
-	defer func() { quarantineRetryBuf = old }()
+// A valid record bigger than the reader buffer (and the old 1 MiB threshold's spirit) is attempted one record at a
+// time; only a record over the per-record cap is copied through unattempted, in its place and ended by a newline even
+// when it was the unterminated last line, and the warning counts it.
+func TestAuditSpool_RetryQuarantine_LargeRecordsAndTheRecordCap(t *testing.T) {
+	old := quarantineRetryRecordMax
+	quarantineRetryRecordMax = 200 << 10
+	defer func() { quarantineRetryRecordMax = old }()
+	var logs lockedBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
 	sp, err := NewAuditSpool(filepath.Join(t.TempDir(), "audit-spool.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, big, last, bigLast := uuid.New(), uuid.New(), uuid.New(), uuid.New()
-	pad := func(id uuid.UUID) string {
+	first, bigValid, over, last, overLast := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	pad := func(id uuid.UUID, size int) string {
 		b, err := json.Marshal(spoolLine{AuditEvent: types.AuditEvent{ID: id, Time: time.Now().UTC(), Action: "egress.deny",
-			Data: json.RawMessage(`{"path":"` + strings.Repeat("x", 5000) + `"}`)}})
+			Data: json.RawMessage(`{"path":"` + strings.Repeat("x", size) + `"}`)}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return string(b)
 	}
-	lBig, lBigLast := pad(big), pad(bigLast)
-	in := quarantineTestLine(t, first, false) + "\n" + lBig + "\n" + quarantineTestLine(t, last, false) + "\n" + lBigLast
+	lValid, lOver, lOverLast := pad(bigValid, 150<<10), pad(over, 300<<10), pad(overLast, 250<<10)
+	if len(lValid) <= spoolCopyChunk || len(lValid) >= quarantineRetryRecordMax || len(lOver) <= quarantineRetryRecordMax {
+		t.Fatal("the fixtures no longer straddle the reader buffer and the record cap")
+	}
+	in := quarantineTestLine(t, first, false) + "\n" + lValid + "\n" + lOver + "\n" + quarantineTestLine(t, last, false) + "\n" + lOverLast
 	if err := os.WriteFile(sp.quarantinePath(), []byte(in), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sp.quarantined.Store(4)
+	sp.quarantined.Store(5)
 	rec := &quarantineTestRecorder{}
 	landed, left, err := sp.RetryQuarantine(context.Background(), rec)
-	if err != nil || landed != 2 || left != 2 {
-		t.Fatalf("RetryQuarantine = %d, %d, %v; want 2 landed and 2 left", landed, left, err)
+	if err != nil || landed != 3 || left != 2 {
+		t.Fatalf("RetryQuarantine = %d, %d, %v; want 3 landed (the large valid record too) and 2 left", landed, left, err)
 	}
-	if rec.calls != 2 {
-		t.Errorf("the store was asked %d times, want 2: a line over the buffer is not sent", rec.calls)
+	if rec.calls != 3 {
+		t.Errorf("the store was asked %d times, want 3: an over-cap record is not sent", rec.calls)
 	}
-	if got, _ := os.ReadFile(sp.quarantinePath()); string(got) != lBig+"\n"+lBigLast+"\n" {
-		t.Errorf("sidecar = %d bytes, want the two long lines verbatim, each ended by a newline", len(got))
+	if got, _ := os.ReadFile(sp.quarantinePath()); string(got) != lOver+"\n"+lOverLast+"\n" {
+		t.Errorf("sidecar = %d bytes, want the two over-cap records verbatim, each ended by a newline", len(got))
 	}
 	if q := sp.Quarantined(); q != 2 {
 		t.Errorf("Quarantined() = %d, want 2", q)
+	}
+	if out := logs.String(); !strings.Contains(out, "oversize=2") {
+		t.Errorf("the warning does not count the copied-through records: %s", out)
+	}
+}
+
+// A deferral at the head with a large tail behind it: nothing is copied, no temporary file is made at any point, the
+// directory is as it was, and the whole tail is counted.
+func TestAuditSpool_RetryQuarantine_DeferredHeadCreatesNoTemporaryFile(t *testing.T) {
+	dir := t.TempDir()
+	sp, err := NewAuditSpool(filepath.Join(dir, "audit-spool.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := uuid.New()
+	var in strings.Builder
+	in.WriteString(quarantineTestLine(t, head, false) + "\n")
+	const n = 3000
+	for i := 0; i < n; i++ {
+		in.WriteString(quarantineTestLine(t, uuid.New(), false) + "\n")
+	}
+	if err := os.WriteFile(sp.quarantinePath(), []byte(in.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sp.quarantined.Store(n + 1)
+	names := func() string {
+		es, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var b strings.Builder
+		for _, e := range es {
+			b.WriteString(e.Name() + " ")
+		}
+		return b.String()
+	}
+	before := names()
+	rec := &quarantineTestRecorder{refuse: map[uuid.UUID]error{head: audit.ErrReplayDeferred}}
+	rec.hook = func() {
+		if _, err := os.Stat(sp.quarantinePath() + ".tmp"); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("a temporary file exists during the pass: %v", err)
+		}
+	}
+	landed, left, err := sp.RetryQuarantine(context.Background(), rec)
+	if err != nil || landed != 0 || left != n+1 {
+		t.Fatalf("RetryQuarantine = %d, %d, %v; want nothing landed and all %d lines left", landed, left, err, n+1)
+	}
+	if rec.calls != 1 {
+		t.Errorf("the store was asked %d times, want 1: the deferral stops the pass", rec.calls)
+	}
+	if after := names(); after != before {
+		t.Errorf("directory entries changed: %q, was %q", after, before)
+	}
+	if got, _ := os.ReadFile(sp.quarantinePath()); string(got) != in.String() || sp.Quarantined() != n+1 {
+		t.Errorf("sidecar changed or count %d, want %d", sp.Quarantined(), n+1)
+	}
+}
+
+// Lines before the first one to land are copied once, in place, with blank separators gone from the count: the
+// gauge is set to what is left in the file whatever it held before, a restored sidecar's boot count included.
+func TestAuditSpool_RetryQuarantine_PrefixKeptAndGaugeSetToWhatIsLeft(t *testing.T) {
+	sp, err := NewAuditSpool(filepath.Join(t.TempDir(), "audit-spool.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1, r2, acc := uuid.New(), uuid.New(), uuid.New()
+	l1, l2, la := quarantineTestLine(t, r1, false), quarantineTestLine(t, r2, false), quarantineTestLine(t, acc, true)
+	in := l1 + "\n\n" + "{not json\n" + la + "\n\n" + l2 + "\n"
+	if err := os.WriteFile(sp.quarantinePath(), []byte(in), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sp.quarantined.Store(-1) // a count that failed, or a fixture that wrote the file after the spool opened
+	rec := &quarantineTestRecorder{refuse: map[uuid.UUID]error{r1: errors.New("invalid input"), r2: errors.New("invalid input")}}
+	landed, left, err := sp.RetryQuarantine(context.Background(), rec)
+	if err != nil || landed != 1 || left != 3 {
+		t.Fatalf("RetryQuarantine = %d, %d, %v; want 1 landed and 3 left", landed, left, err)
+	}
+	if got, _ := os.ReadFile(sp.quarantinePath()); string(got) != l1+"\n\n{not json\n"+l2+"\n" {
+		t.Errorf("sidecar = %q, want the prefix as it was, then the kept suffix", got)
+	}
+	if q := sp.Quarantined(); q != 3 {
+		t.Errorf("Quarantined() = %d, want exactly the 3 lines left", q)
+	}
+	// Everything lands: the file goes and the gauge reads 0, though it had read more.
+	sp.quarantined.Store(7)
+	if landed, left, err := sp.RetryQuarantine(context.Background(), &quarantineTestRecorder{}); err != nil || landed != 2 || left != 1 {
+		t.Fatalf("second pass = %d, %d, %v; want 2 landed and the unparseable line left", landed, left, err)
+	}
+	if q := sp.Quarantined(); q != 1 {
+		t.Errorf("Quarantined() = %d, want 1", q)
+	}
+	if err := os.WriteFile(sp.quarantinePath(), []byte(l1+"\n\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sp.quarantined.Store(2)
+	if landed, left, err := sp.RetryQuarantine(context.Background(), &quarantineTestRecorder{}); err != nil || landed != 1 || left != 0 {
+		t.Fatalf("full recovery = %d, %d, %v", landed, left, err)
+	}
+	if _, err := os.Stat(sp.quarantinePath()); !errors.Is(err, os.ErrNotExist) || sp.Quarantined() != 0 {
+		t.Errorf("after a full recovery the file is %v and the gauge %d, want it gone and 0", err, sp.Quarantined())
 	}
 }
 
@@ -283,8 +393,9 @@ func TestAuditSpool_RetryQuarantine_FailedReplacementKeepsTheOriginal(t *testing
 	if landed, _, err := sp.RetryQuarantine(context.Background(), rec); err == nil || landed != 0 {
 		t.Fatalf("RetryQuarantine = %d, %v; want an error and nothing landed", landed, err)
 	}
-	if got, _ := os.ReadFile(sp.quarantinePath()); string(got) != in || sp.Quarantined() != 1 || rec.calls != 0 {
-		t.Errorf("sidecar = %q, count %d, %d store calls; want the original, 1 and none", got, sp.Quarantined(), rec.calls)
+	// The first landing is where the replacement starts; it cannot, so the original and its count stay.
+	if got, _ := os.ReadFile(sp.quarantinePath()); string(got) != in || sp.Quarantined() != 1 || rec.calls != 1 {
+		t.Errorf("sidecar = %q, count %d, %d store calls; want the original, 1 and 1", got, sp.Quarantined(), rec.calls)
 	}
 }
 
@@ -310,5 +421,79 @@ func TestAuditSpool_RetryQuarantine_DirSyncFailureAfterReplace(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(sp.quarantinePath()); string(got) != l2+"\n" || sp.Quarantined() != 1 {
 		t.Errorf("sidecar = %q, count %d; want the kept line and 1", got, sp.Quarantined())
+	}
+}
+
+// A store that refuses every line leaves the sidecar as it was and says so once, with counts and the reason but no
+// line content.
+func TestAuditSpool_RetryQuarantine_StoreDownWarnsAndKeepsEverything(t *testing.T) {
+	var logs lockedBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	sp, err := NewAuditSpool(filepath.Join(t.TempDir(), "audit-spool.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := uuid.New(), uuid.New()
+	in := quarantineTestLine(t, a, false) + "\n" + quarantineTestLine(t, b, false) + "\n"
+	if err := os.WriteFile(sp.quarantinePath(), []byte(in), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sp.quarantined.Store(2)
+	down := errors.New("connection refused")
+	rec := &quarantineTestRecorder{refuse: map[uuid.UUID]error{a: down, b: down}}
+	if landed, left, err := sp.RetryQuarantine(context.Background(), rec); err != nil || landed != 0 || left != 2 {
+		t.Fatalf("RetryQuarantine = %d, %d, %v; want 0 landed, 2 left", landed, left, err)
+	}
+	if got, _ := os.ReadFile(sp.quarantinePath()); string(got) != in || sp.Quarantined() != 2 {
+		t.Errorf("sidecar = %q, count %d; want it unchanged and 2", got, sp.Quarantined())
+	}
+	out := logs.String()
+	if n := strings.Count(out, "not all re-fed"); n != 1 {
+		t.Fatalf("the warning was logged %d times, want once: %s", n, out)
+	}
+	for _, want := range []string{"level=WARN", "landed=0", "left=2", "connection refused", "next start"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the warning lacks %q: %s", want, out)
+		}
+	}
+	if strings.Contains(out, "evil.example") || strings.Contains(out, a.String()) {
+		t.Errorf("the warning carries line content: %s", out)
+	}
+}
+
+// A pass that stops early says why, and a pass that lands everything says nothing.
+func TestAuditSpool_RetryQuarantine_WarnsOnlyWhenSomethingWaits(t *testing.T) {
+	var logs lockedBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	sp, err := NewAuditSpool(filepath.Join(t.TempDir(), "audit-spool.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deferred := uuid.New()
+	if err := os.WriteFile(sp.quarantinePath(), []byte(quarantineTestLine(t, uuid.New(), false)+"\n"+quarantineTestLine(t, deferred, false)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sp.quarantined.Store(2)
+	rec := &quarantineTestRecorder{refuse: map[uuid.UUID]error{deferred: audit.ErrReplayDeferred}}
+	if _, _, err := sp.RetryQuarantine(context.Background(), rec); err != nil {
+		t.Fatal(err)
+	}
+	if out := logs.String(); !strings.Contains(out, "re-sealed") || !strings.Contains(out, "landed=1") {
+		t.Errorf("a deferral that stopped the pass was not reported with its reason: %s", out)
+	}
+	var logs2 lockedBuffer
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs2, nil)))
+	if err := os.WriteFile(sp.quarantinePath(), []byte(quarantineTestLine(t, uuid.New(), false)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sp.RetryQuarantine(context.Background(), &quarantineTestRecorder{}); err != nil {
+		t.Fatal(err)
+	}
+	if out := logs2.String(); strings.Contains(out, "not all re-fed") {
+		t.Errorf("a pass that landed everything warned: %s", out)
 	}
 }
