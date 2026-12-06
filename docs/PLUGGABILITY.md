@@ -84,7 +84,7 @@
 | **Physical sandbox** — the isolation boundary | **Genuinely pluggable.** See [below](#physical-sandbox). |
 | **Ingress / egress controls** | **Split, and the halves differ.** See [below](#ingress--egress-controls). |
 | **LLM gateway** | **Hard-wired.** A `custom_endpoint` provider can point at LiteLLM, Portkey or OpenRouter: [setup](operations/model-gateways.md). See [below](#llm-gateway). |
-| **MCP / tool gateway** | **Does not exist.** See [below](#mcp--tool-gateway). |
+| **MCP / tool gateway** | **Hard-wired, Wardyn-built.** The proxy's MCP broker governs the MCP servers a run attaches; there is no swap point. See [below](#mcp--tool-gateway). |
 
 - **One of four is genuinely pluggable.**
 - The strongest thing to say here is the first row: *two implementations, one conformance contract, both enforced in CI* —
@@ -116,12 +116,15 @@
 
 ### MCP / tool gateway
 
-- **Does not exist.**
-- `cmd/wardyn-toolgate` is **not** one, despite speaking MCP:
-  - it is a single-tool stdio server that relays one harness's own permission prompt into Wardyn's approval FSM,
-  - and it is wired so it is the only MCP endpoint the agent can see.
-- It has no policy, no tool allowlist, and no view of third-party MCP traffic.
-- The L3 layer that would govern that is planned, not built.
+- **Hard-wired, Wardyn-built.** The proxy's MCP broker ([`internal/egress/proxy/mcp_broker.go`](../internal/egress/proxy/mcp_broker.go)) is the only way a run reaches its remote MCP servers.
+  - A `tools/call` for a blocked tool is refused.
+  - A tool set to `approve_each` waits for a person, who sees the exact arguments.
+  - Blocked tools are left out of the tool lists the server returns.
+  - The server's credential is added by the proxy.
+- There is no seam to replace the broker.
+- It is per run and does not federate servers.
+- `cmd/wardyn-toolgate` is a different thing: a single-tool stdio server that relays one harness's own permission prompt into Wardyn's approval FSM.
+- Tool-call traffic that bypasses the proxy is not intercepted.
 
 ### An external AI gateway (for example agentgateway)
 
@@ -134,7 +137,7 @@
   - A gateway that holds its own provider key replaces that credential on the way out. A subscription sign-in token passes through.
   - The gateway adds what an organisation sets once for every caller: provider routing and failover, rate limits and its own logs.
 - **MCP servers.**
-  - Wardyn has no MCP gateway (above). A gateway can put many remote MCP servers behind one host, and hold or exchange a credential for each of them.
+  - Wardyn's MCP broker is per run and does not federate servers (above). A gateway can put many remote MCP servers behind one host, and hold or exchange a credential for each of them.
   - Allow that host in the run's egress policy. A gateway on a private address named by hostname also needs an `internal_hosts` entry in site config; an exact literal IP in `allowed_domains` is honoured on its own. Wardyn then governs whether a run reaches the gateway at all. The gateway decides which tools a caller gets.
 - **Before you set it up.**
   - A Claude subscription provider's `base_url` sends each person's sign-in token to the gateway on every call. That makes the gateway a trust decision for the people who connect.
