@@ -214,6 +214,19 @@ describe("the approve dialog, rules that cannot be read", () => {
     expect(run).toHaveTextContent(R.SCOPE_HINT);
   });
 
+  it("a dialog that is off shows the retry help and no scope choice, and cannot be submitted", async () => {
+    render(
+      <OperatorProvider operator securityOperator>
+        <ReasonDialog prompt={{ id: "e1", action: "approve", kind: "egress_domain", rulesUnreadable: true, decideOff: R.RETRY_ONLY }} hasWorkspace onClose={() => {}} onSubmit={async () => true} />
+      </OperatorProvider>,
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByTestId("decide-off-note")).toHaveTextContent(R.RETRY_ONLY);
+    expect(within(dialog).queryByRole("radiogroup")).toBeNull();
+    expect(within(dialog).queryByTestId("rules-unreadable-notice")).toBeNull();
+    expect(within(dialog).getByRole("button", { name: /^approve$/i })).toBeDisabled();
+  });
+
   it("an old payload keeps today's dialog", async () => {
     open("approve");
     const dialog = await screen.findByRole("dialog");

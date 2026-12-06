@@ -435,6 +435,12 @@ describe("Pending cards — who decides", () => {
       expect(within(dialog).getByRole("radio", { name: /^This run/ })).toHaveAttribute("aria-checked", "true");
       return dialog;
     }
+const expectGone = () => {
+      const dialog = within(screen.getByRole("dialog"));
+      expect(dialog.getByTestId("decide-off-note")).toHaveTextContent(DECIDERS_INBOX.REQUEST_GONE);
+      expect(dialog.getByRole("button", { name: /^approve$/i })).toBeDisabled();
+      expect(approveMock).not.toHaveBeenCalled();
+    };
     const expectOnceKeptReason = async () => {
       const dialog = screen.getByRole("dialog");
       expect(within(dialog).getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
@@ -528,7 +534,7 @@ describe("Pending cards — who decides", () => {
       expect(within(dialog).getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
     });
 
-    it("keeps the old cap when the request is in neither list any more", async () => {
+    it("cannot be submitted when the request is in neither list any more", async () => {
       mockKnows = false;
       mockPending = [egress("p1", { deciders: ["owner"], max_scope: "once" }), egress("p2", { deciders: ["owner"] })];
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -538,11 +544,11 @@ describe("Pending cards — who decides", () => {
       const dialog = await screen.findByRole("dialog");
       mockPending = [egress("p2", { deciders: ["owner"] })];
       await pollOnce();
-      expect(within(screen.getByRole("dialog")).getByRole("radio", { name: /^This run/ })).toBeDisabled();
-      expect(within(dialog).getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+      expect(dialog).toBeInTheDocument();
+      expectGone();
     });
 
-    it("sends nothing wider than the opening cap on a click in the same turn as the request leaving both lists", async () => {
+    it("sends nothing on a click in the same turn as the request leaving both lists", async () => {
       mockKnows = false;
       mockPending = [egress("p1", { deciders: ["owner"], max_scope: "once" }), egress("p2", { deciders: ["owner"] })];
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -568,12 +574,11 @@ describe("Pending cards — who decides", () => {
         fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^approve$/i }));
       });
       expect(approveMock).not.toHaveBeenCalled();
-      const now = within(screen.getByRole("dialog"));
-      expect(now.getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
-      expect((now.getByRole("textbox") as HTMLTextAreaElement).value).toBe("checked it");
+      expectGone();
+      expect((within(screen.getByRole("dialog")).getByRole("textbox") as HTMLTextAreaElement).value).toBe("checked it");
     });
 
-    it("opens under the tighter cap when the clicked card is looser than the other list, and keeps it when both rows go", async () => {
+    it("opens under the tighter cap when the clicked card is looser than the other list, and cannot be submitted when both rows go", async () => {
       mockPending = [others("b1", { max_scope: "run" })];
       mockWaiting = [others("b1", { max_scope: "once" })];
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -585,12 +590,10 @@ describe("Pending cards — who decides", () => {
       mockPending = [];
       mockWaiting = [];
       await pollOnce();
-      const now = within(screen.getByRole("dialog"));
-      expect(now.getByRole("radio", { name: /^This run/ })).toBeDisabled();
-      expect(now.getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+      expectGone();
     });
 
-    it("opens under the newest answer's cap when the old Run card is clicked in the same turn it arrives, and keeps it when the row goes", async () => {
+    it("opens under the newest answer's cap when the old Run card is clicked in the same turn it arrives, and cannot be submitted when the row goes", async () => {
       mockKnows = false;
       mockPending = [egress("p1", { deciders: ["owner"], max_scope: "run" })];
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -610,12 +613,10 @@ describe("Pending cards — who decides", () => {
       expect(within(dialog).getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
       mockPending = [];
       await pollOnce();
-      const now = within(screen.getByRole("dialog"));
-      expect(now.getByRole("radio", { name: /^This run/ })).toBeDisabled();
-      expect(now.getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+      expectGone();
     });
 
-    it("keeps a cap narrowed while open when the request then drops out of both lists", async () => {
+    it("keeps a cap narrowed while open, and cannot be submitted once the request drops out of both lists", async () => {
       mockKnows = false;
       mockPending = [egress("p1", { deciders: ["owner"], max_scope: "run" }), egress("p2", { deciders: ["owner"] })];
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -630,13 +631,21 @@ describe("Pending cards — who decides", () => {
       expect(within(screen.getByRole("dialog")).getByRole("radio", { name: /^This run/ })).toBeDisabled();
       mockPending = [egress("p2", { deciders: ["owner"] })];
       await pollOnce();
-      const now = within(screen.getByRole("dialog"));
-      expect(now.getByRole("radio", { name: /^This run/ })).toBeDisabled();
-      expect(now.getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
-      expect((now.getByRole("textbox") as HTMLTextAreaElement).value).toBe("checked it");
-      await userEvent.click(now.getByRole("button", { name: /^approve$/i }));
-      await waitFor(() => expect(approveMock).toHaveBeenCalledTimes(1));
-      expect(approveMock).toHaveBeenCalledWith("p1", "checked it", { scope: "once", until: undefined });
+      expectGone();
+      expect((within(screen.getByRole("dialog")).getByRole("textbox") as HTMLTextAreaElement).value).toBe("checked it");
+    });
+
+    it("cannot be submitted after a Waiting on you read lands without the request, and stays usable when that read fails", async () => {
+      mockWaiting = [others("w1", {})];
+      const dialog0 = await openFor("w1", "/approvals?tab=waiting");
+      expect(dialog0).toBeInTheDocument();
+      waitingMock.mockRejectedValueOnce(new Error("503"));
+      await pollOnce();
+      expect(within(screen.getByRole("dialog")).queryByTestId("decide-off-note")).toBeNull();
+      expect(within(screen.getByRole("dialog")).getByRole("button", { name: /^approve$/i })).toBeEnabled();
+      mockWaiting = [];
+      await pollOnce();
+      expectGone();
     });
 
     it("keeps the narrowing when an older read comes back late", async () => {

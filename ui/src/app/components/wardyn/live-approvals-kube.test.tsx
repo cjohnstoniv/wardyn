@@ -5,8 +5,8 @@
 
 // A held kubectl write on the run's live strip: the card that shows the exact body, with Approve off while the server sent
 // none, so the strip never offers a plain Approve for a write whose body the person has not seen.
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, within, waitFor } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { act, render, screen, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ApprovalRequest } from "../../lib/types";
 import { OperatorProvider } from "./operator-context";
@@ -15,11 +15,12 @@ import { APPROVAL_MCP_CALL } from "./copy/approvals";
 
 const listApprovalsMock = vi.fn((..._a: unknown[]): Promise<ApprovalRequest[]> => Promise.resolve([]));
 const approveMock = vi.fn((..._a: unknown[]): Promise<unknown> => Promise.resolve({}));
+const denyMock = vi.fn((..._a: unknown[]): Promise<unknown> => Promise.resolve({}));
 vi.mock("../../lib/api/approvals", () => ({
   approvals: {
     listApprovals: (...a: unknown[]) => listApprovalsMock(...a),
     approve: (...a: unknown[]) => approveMock(...a),
-    deny: vi.fn(),
+    deny: (...a: unknown[]) => denyMock(...a),
   },
 }));
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() } }));
@@ -61,6 +62,7 @@ function mount() {
 beforeEach(() => {
   listApprovalsMock.mockReset().mockResolvedValue([]);
   approveMock.mockReset().mockResolvedValue({});
+  denyMock.mockReset().mockResolvedValue({});
 });
 
 describe("the strip, a held kubectl write", () => {
@@ -82,5 +84,51 @@ describe("the strip, a held kubectl write", () => {
     const row = await screen.findByTestId("kube-call-card");
     expect(within(row).getByRole("button", { name: new RegExp(`^${MCP_APPROVE}`) })).toBeDisabled();
     expect(row).toHaveTextContent(KUBE_CALL_CARD.NO_TEXT);
+  });
+});
+
+describe("the strip, an approval sent after a later listing", () => {
+  beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
+  afterEach(() => vi.useRealTimers());
+
+  // The handler a still-drawn Approve button holds: read from the element, so it can run after the strip has moved on.
+  const handlerOf = (el: HTMLElement) => {
+    const key = Object.keys(el).find((k) => k.startsWith("__reactProps$"))!;
+    return (el as unknown as Record<string, { onClick: () => void }>)[key].onClick;
+  };
+
+  it("sends nothing when the newest listing lost the exact body, and Deny still goes", async () => {
+    listApprovalsMock.mockResolvedValue([kubeRow({ call_text: { arguments: BODY } })]);
+    const user = mount();
+    const card = await screen.findByTestId("kube-call-card");
+    const staleApprove = handlerOf(within(card).getByRole("button", { name: new RegExp(`^${MCP_APPROVE}`) }));
+    listApprovalsMock.mockResolvedValue([kubeRow()]);
+    await act(() => vi.advanceTimersByTimeAsync(2500));
+    await act(async () => staleApprove());
+    expect(approveMock).not.toHaveBeenCalled();
+    await user.click(within(await screen.findByTestId("kube-call-card")).getByRole("button", { name: /deny/i }));
+    await waitFor(() => expect(denyMock).toHaveBeenCalledTimes(1));
+  });
+
+  it("sends nothing when the newest listing no longer holds the request", async () => {
+    listApprovalsMock.mockResolvedValue([kubeRow({ call_text: { arguments: BODY } })]);
+    mount();
+    const card = await screen.findByTestId("kube-call-card");
+    const staleApprove = handlerOf(within(card).getByRole("button", { name: new RegExp(`^${MCP_APPROVE}`) }));
+    listApprovalsMock.mockResolvedValue([]);
+    await act(() => vi.advanceTimersByTimeAsync(2500));
+    await act(async () => staleApprove());
+    expect(approveMock).not.toHaveBeenCalled();
+  });
+
+  it("sends when the newest listing still carries the body, empty arguments included", async () => {
+    listApprovalsMock.mockResolvedValue([kubeRow({ call_text: { arguments: BODY } })]);
+    mount();
+    const card = await screen.findByTestId("kube-call-card");
+    const approve = handlerOf(within(card).getByRole("button", { name: new RegExp(`^${MCP_APPROVE}`) }));
+    listApprovalsMock.mockResolvedValue([kubeRow({ call_text: { arguments: "" } })]);
+    await act(() => vi.advanceTimersByTimeAsync(2500));
+    await act(async () => approve());
+    await waitFor(() => expect(approveMock).toHaveBeenCalledTimes(1));
   });
 });

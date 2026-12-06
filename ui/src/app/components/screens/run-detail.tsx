@@ -62,7 +62,8 @@ import { AUDIT } from "./audit-copy";
 import { EmptyState, ErrorState, TableSkeleton, TruncatedNote } from "../wardyn/states";
 import { Refusal } from "../wardyn/refusal";
 import { REFUSAL, RUN_NOT_FOUND } from "../wardyn/copy/refusal";
-import { afterScopeRefusal, sendBlocked } from "../../lib/rules-unreadable";
+import { KUBE_CALL_CARD } from "../wardyn/copy/files-review";
+import { afterScopeRefusal, kubeApproveBlocked, sendBlocked } from "../../lib/rules-unreadable";
 import { isHeld } from "../wardyn/live-approvals";
 import { ReasonDialog, aboveCap } from "../wardyn/reason-dialog";
 import { useRefusedApprovals } from "../../lib/hooks/use-refused-approvals";
@@ -70,6 +71,8 @@ import { APPROVALS } from "../../lib/approvals-copy";
 import { usePrincipal, useSecurityOperator } from "../wardyn/operator-context";
 import { useConsoleMode } from "../wardyn/console-view";
 import { RUN_COCKPIT, RUN_OUTPUT } from "../wardyn/copy";
+import { DECIDERS_INBOX } from "../wardyn/copy/deciders-inbox";
+import { RULES_UNREADABLE } from "../wardyn/copy/approvals";
 import { ProfileReview } from "./profile-review";
 import { SummaryHeader } from "./run-detail-summary-header";
 import { useRunWorkload } from "./workloads/use-run-workload";
@@ -154,7 +157,8 @@ function RunDetailPage({ id }: { id: string }) {
   const decideHideAlways = !!mcpSandboxOf(decideRow?.requested_scope);
   const decideMaxScope = decideRow?.max_scope;
   const decideUnreadable = !!decideRow?.rules_unreadable;
-  const decideOff = rulesUnreadableOff(decideRow);
+  // Off when the newest row has lost its server yes under unreadable rules, or when the list has refreshed without it.
+  const decideOff = decide && !decideRow ? DECIDERS_INBOX.REQUEST_GONE : rulesUnreadableOff(decideRow) ? RULES_UNREADABLE.RETRY_ONLY : undefined;
   const decidePrompt = React.useMemo(
     () => (decide ? { ...decide, hideAlways: decideHideAlways, maxScope: decideMaxScope, rulesUnreadable: decideUnreadable, decideOff } : null),
     [decide, decideHideAlways, decideMaxScope, decideUnreadable, decideOff],
@@ -233,6 +237,10 @@ function RunDetailPage({ id }: { id: string }) {
     // covered by the server's own cap only.
     if (decide.kind === "egress_domain" && aboveCap(scope, approvalsRef.current.find((a) => a.id === decide.id)?.max_scope)) return false;
     // And the newest row's own mark: a request that lost its yes, or that sits under unreadable rules above Once, is not sent.
+    if (!approvalsRef.current.some((a) => a.id === decide.id)) {
+      toast.error(DECIDERS_INBOX.REQUEST_GONE);
+      return false;
+    }
     if (sendBlocked(approvalsRef.current.find((a) => a.id === decide.id), decide.kind === "egress_domain" ? scope : undefined)) return false;
     try {
       const args = decisionArgs(scope, until);
@@ -263,8 +271,14 @@ function RunDetailPage({ id }: { id: string }) {
   // decision_scope — decisionArgs()'s omit-for-"run" shape would collide
   // with adoDecisionRule's different bodyless default (see ado-capability-
   // card.tsx's adoDecisionArgs). The push card passes no opts at all.
-  const decideAdoDirect = async (id: string, approve: boolean, opts: [] | [DecisionOptions]): Promise<void> => {
-    if (sendBlocked(approvalsRef.current.find((a) => a.id === id), opts[0]?.scope)) return;
+  const decideAdoDirect = async (id: string, approve: boolean, opts: [] | [DecisionOptions], callSha256?: string): Promise<void> => {
+    const newest = approvalsRef.current.find((a) => a.id === id);
+    if (sendBlocked(newest, opts[0]?.scope)) return;
+    // An approval of a held kubectl write goes only while the newest row still shows that call and its exact body.
+    if (approve && callSha256 !== undefined && kubeApproveBlocked(newest, callSha256)) {
+      if (newest) toast.error(KUBE_CALL_CARD.NO_TEXT);
+      return;
+    }
     try {
       if (approve) await approvalsApi.approve(id, "approved", ...opts);
       else await approvalsApi.deny(id, "denied", ...opts);
@@ -282,7 +296,7 @@ function RunDetailPage({ id }: { id: string }) {
   // ReasonDialog/submitDecision: the card's own control carries no reason
   // field — but unlike ADO, NO opts at all (decide's rule 4 refuses a
   // decision_scope on this kind).
-  const decidePushDirect = (id: string, approve: boolean): Promise<void> => decideAdoDirect(id, approve, []);
+  const decidePushDirect = (id: string, approve: boolean, callSha256?: string): Promise<void> => decideAdoDirect(id, approve, [], callSha256);
 
   // #2963 — a "Needs you" request's Decline from the Approvals tab.
   const declineTakeover = async (approvalId: string): Promise<void> => {
@@ -469,6 +483,7 @@ function RunDetailPage({ id }: { id: string }) {
               presetRefused={presetRefused}
               run={run}
               viewerBlocked={viewerBlockedOnDecision(pending, securityOperator, run.created_by === principal)}
+              retryOnly={viewerRetryOnly(pending)}
               onDecide={(approvalId, action, kind) => setDecide({ id: approvalId, action, kind })}
               onAdoDecide={decideAdoDirect}
               onPushDecide={decidePushDirect}

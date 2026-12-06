@@ -49,7 +49,7 @@ import { RunDetailScreen } from "./run-detail";
 import { OperatorProvider } from "../wardyn/operator-context";
 import { ModelAccessProvider } from "../wardyn/model-access-context";
 import { APPROVALS_TAB, APPROVAL_SCOPE_LABEL, RULES_UNREADABLE } from "../wardyn/copy/approvals";
-import { RUNS_ROW_WORD } from "../wardyn/copy/runs-landing";
+import { DECIDERS_INBOX } from "../wardyn/copy/deciders-inbox";
 import { decisionArgs } from "../../lib/types";
 
 const ME = "member@corp";
@@ -110,14 +110,14 @@ async function openTab(rows: () => ApprovalRequest[], who: { operator: boolean; 
 }
 
 describe("RunDetailScreen Approvals tab: rules that cannot be read", () => {
-  it("a member gets Approve and Deny off, and the header says so, on a marked row with no server yes", async () => {
-    const { region } = await openTab(() => [MARKED()], { operator: false, securityOperator: false }, RUNS_ROW_WORD.WAITING_FOR_ADMIN);
+  it("a member gets Approve and Deny off, and the header and the tab label say retry, on a marked row with no server yes", async () => {
+    const { region } = await openTab(() => [MARKED()], { operator: false, securityOperator: false }, APPROVALS_TAB.WAITING_RETRY);
     await waitFor(() => expect(region.getByRole("button", { name: /^approve$/i })).toBeDisabled());
     expect(region.getByRole("button", { name: /^deny$/i })).toBeDisabled();
   });
 
   it("a security caller gets Approve and Deny off on a marked row whose server verdict is absent", async () => {
-    const { region } = await openTab(() => [MARKED()], { operator: true, securityOperator: true }, RUNS_ROW_WORD.WAITING_FOR_ADMIN);
+    const { region } = await openTab(() => [MARKED()], { operator: true, securityOperator: true }, APPROVALS_TAB.WAITING_RETRY);
     await waitFor(() => expect(region.getByRole("button", { name: /^approve$/i })).toBeDisabled());
     expect(region.getByRole("button", { name: /^deny$/i })).toBeDisabled();
   });
@@ -146,4 +146,53 @@ describe("RunDetailScreen Approvals tab: rules that cannot be read", () => {
     await user.click(dialog.getByRole("button", { name: /^approve$/i }));
     expect(approveMock).not.toHaveBeenCalled();
   });
+});
+
+describe("RunDetailScreen Approvals tab: a dialog whose request leaves the list", () => {
+  it("cannot be submitted once a refresh lands without the request", async () => {
+    let current = [EGRESS("egress-1", { host: "registry.example.test" })];
+    const { user, region } = await openTab(() => current, { operator: true, securityOperator: true });
+    await user.click(await region.findByRole("button", { name: /^approve$/i }));
+    await screen.findByRole("dialog");
+    current = [];
+    await act(() => vi.advanceTimersByTimeAsync(4000));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByTestId("decide-off-note")).toHaveTextContent(DECIDERS_INBOX.REQUEST_GONE);
+    expect(dialog.getByRole("button", { name: /^approve$/i })).toBeDisabled();
+    expect(approveMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("RunDetailScreen Approvals tab: an approval of a held kubectl write sent after a later listing", () => {
+  const kube = (over: Partial<ApprovalRequest> = {}) =>
+    ({
+      id: "k1",
+      run_id: "run-1",
+      kind: "tool_call",
+      state: "PENDING",
+      requested_at: new Date().toISOString(),
+      requested_scope: { cluster: "k8s.example", namespace: "staging", method: "PATCH", path: "/apis/apps/v1/namespaces/staging/deployments/web", call_sha256: "5be1c09f7a2d".padEnd(64, "0"), hold_seconds: 90 },
+      held: true,
+      call_text: { arguments: "{}" },
+      ...over,
+    }) as ApprovalRequest;
+  const handlerOf = (el: HTMLElement) => {
+    const key = Object.keys(el).find((k) => k.startsWith("__reactProps$"))!;
+    return (el as unknown as Record<string, { onClick: () => void }>)[key].onClick;
+  };
+
+  for (const [label, next] of [
+    ["lost the exact body", () => [kube({ call_text: undefined })]],
+    ["no longer holds the request", () => [] as ApprovalRequest[]],
+  ] as const) {
+    it(`sends nothing when the newest listing ${label}`, async () => {
+      let current = [kube()];
+      const { region } = await openTab(() => current, { operator: true, securityOperator: true });
+      const stale = handlerOf(await region.findByRole("button", { name: /^approve once/i }));
+      current = next();
+      await act(() => vi.advanceTimersByTimeAsync(4000));
+      await act(async () => stale());
+      expect(approveMock).not.toHaveBeenCalled();
+    });
+  }
 });

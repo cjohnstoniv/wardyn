@@ -39,6 +39,7 @@ import { AdoCapabilityCard, type AdoCardRun } from "./ado-capability-card";
 import { isPushContentRequest, PushContentCard } from "./push-content-card";
 import { McpCallCard } from "./mcp-call-card";
 import { KubeCallCard } from "./kube-call-card";
+import { KUBE_CALL_CARD } from "./copy/files-review";
 import { clip, isKnownTelemetryHost, rowLabel } from "./live-approvals-labels";
 import { HostCallCard } from "./host-call-card";
 import { ADO } from "../../lib/ado-entra-copy";
@@ -92,7 +93,7 @@ import { APPROVAL_ASKED, APPROVAL_POLICY, RULES_UNREADABLE } from "./copy/approv
 import { DECIDERS_INBOX } from "./copy/deciders-inbox";
 import { CardShell, useStripFocus } from "./live-approvals-focus";
 import { RulesUnreadableNotice } from "./rules-unreadable-notice";
-import { afterScopeRefusal, sendBlocked } from "../../lib/rules-unreadable";
+import { afterScopeRefusal, kubeApproveBlocked, sendBlocked } from "../../lib/rules-unreadable";
 import { isApprovalPolicyChanged, PolicyChangedBanner, PolicyGate, PolicyStampLine, policyStale } from "./policy-changed-banner";
 import { useAgentName } from "./use-agent-name";
 import { attentionRank } from "./run-state-glyph";
@@ -476,7 +477,10 @@ export function LiveApprovals({
   // card ALWAYS sends an explicit decision_scope (adoDecisionArgs in
   // ado-capability-card.tsx), never decisionArgs()'s omit-for-"run" shape.
   const decideAdo = async (a: ApprovalRequest, approve: boolean, opts: [] | [DecisionOptions]) => {
-    if (!cardActableNow(a.id) || sendBlocked(latestRows.current.find((x) => x.id === a.id), opts[0]?.scope)) return;
+    const newest = latestRows.current.find((x) => x.id === a.id);
+    if (!cardActableNow(a.id) || sendBlocked(newest, opts[0]?.scope)) return;
+    // A held kubectl write is approved only while the newest row still shows its exact body; a deny needs no body.
+    if (approve && isKubeCallRequest(a) && kubeApproveBlocked(newest, a.requested_scope.call_sha256)) return void (newest && toast.error(KUBE_CALL_CARD.NO_TEXT));
     const order = orderIds.current.slice();
     const seq = begin();
     inFlight.current.add(a.id);

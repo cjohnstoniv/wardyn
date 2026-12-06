@@ -42,10 +42,29 @@ import { ModelAccessProvider } from "../wardyn/model-access-context";
 import { APPROVAL_SCOPE_LABEL, RULES_UNREADABLE as R } from "../wardyn/copy/approvals";
 import { APPROVALS } from "../../lib/approvals-copy";
 import { HttpError } from "../../lib/api/core";
+import { SECURITY_ONLY_REASON } from "../wardyn/copy";
 import { decisionArgs } from "../../lib/types";
 
 const egress = (over: Partial<ApprovalRequest> = {}) =>
   ({ id: "apr_1", run_id: "run_1", kind: "egress_domain", requested_scope: { host: "api.example.com" }, state: "PENDING", requested_at: new Date().toISOString(), ...over }) as ApprovalRequest;
+
+const kubeRow = (over: Partial<ApprovalRequest> = {}) =>
+  ({
+    id: "k1",
+    run_id: "run_1",
+    kind: "tool_call",
+    state: "PENDING",
+    requested_at: new Date().toISOString(),
+    requested_scope: { cluster: "k8s.example", namespace: "staging", method: "PATCH", path: "/apis/apps/v1/namespaces/staging/deployments/web", call_sha256: "5be1c09f7a2d".padEnd(64, "0"), hold_seconds: 90 },
+    held: true,
+    call_text: { arguments: "{}" },
+    ...over,
+  }) as ApprovalRequest;
+const handlerOf = (el: HTMLElement) => {
+  const key = Object.keys(el).find((k) => k.startsWith("__reactProps$"))!;
+  return (el as unknown as Record<string, { onClick: () => void }>)[key].onClick;
+};
+
 const once = new RegExp(`^${APPROVAL_SCOPE_LABEL.once}`);
 
 async function mount(who: { operator: boolean; securityOperator: boolean }) {
@@ -85,6 +104,9 @@ describe("the Approvals inbox, rules that cannot be read", () => {
     await mount({ operator: true, securityOperator: true });
     expect(await screen.findByRole("button", { name: /^approve$/i })).toBeDisabled();
     expect(screen.getByRole("button", { name: /^deny$/i })).toBeDisabled();
+    // The card says to retry, not that security access is missing.
+    expect(screen.getByText(R.RETRY_ONLY)).toBeInTheDocument();
+    expect(screen.queryByText(SECURITY_ONLY_REASON)).toBeNull();
   });
 
   it("a security caller with the server's yes opens on Once and the send carries Once", async () => {
@@ -136,4 +158,23 @@ describe("the Approvals inbox, rules that cannot be read", () => {
     await waitFor(() => expect(toastError).toHaveBeenCalled());
     expect(JSON.stringify(toastError.mock.calls[0])).not.toContain(R.AFTER_REFUSAL);
   });
+});
+
+describe("the Approvals inbox, an approval of a held kubectl write sent after a later listing", () => {
+  const approveName = /^approve once/i;
+  for (const [label, next] of [
+    ["lost the exact body", () => [kubeRow({ call_text: undefined })]],
+    ["no longer holds the request", () => [] as ApprovalRequest[]],
+  ] as const) {
+    it(`sends nothing when the newest listing ${label}`, async () => {
+      rows = [kubeRow()];
+      await mount({ operator: true, securityOperator: true });
+      const approve = await screen.findByRole("button", { name: approveName });
+      const stale = handlerOf(approve);
+      rows = next();
+      await act(() => vi.advanceTimersByTimeAsync(10_500));
+      await act(async () => stale());
+      expect(approveMock).not.toHaveBeenCalled();
+    });
+  }
 });

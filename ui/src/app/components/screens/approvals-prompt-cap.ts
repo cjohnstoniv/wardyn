@@ -6,12 +6,27 @@
 // How far one decision on the open request may reach, from the newest rows received: the Approvals screen's own copy of
 // the rule the live strip applies (a row's cap, Once while its rules cannot be read).
 import * as React from "react";
-import { rowCap, type ApprovalRequest, type ApprovalScope } from "../../lib/types";
+import { rowCap, rulesUnreadableOff, type ApprovalRequest, type ApprovalScope } from "../../lib/types";
 import { aboveCap } from "../wardyn/reason-dialog";
+import { RULES_UNREADABLE } from "../wardyn/copy/approvals";
+import { DECIDERS_INBOX } from "../wardyn/copy/deciders-inbox";
 
 // The tighter of two caps; a missing one does not loosen the other.
 export const tighterCap = (a?: ApprovalScope, b?: ApprovalScope): ApprovalScope | undefined => (!a ? b : !b ? a : aboveCap(a, b) ? b : a);
 
+// Why the open dialog cannot decide its request, or undefined while it can. It is off once the list the card was drawn from
+// has refreshed without the request (a read still out, or one that failed, leaves that list as it was, so only a landed
+// read takes the request away), or while the newest row has lost its server yes under unreadable rules.
+export function promptOffReason(
+  prompt: { id: string; list: "pending" | "waiting" } | null,
+  pendingItems: ApprovalRequest[],
+  waitingRows: ApprovalRequest[],
+): string | undefined {
+  if (!prompt) return undefined;
+  const origin = prompt.list === "waiting" ? waitingRows : pendingItems;
+  if (!origin.some((x) => x.id === prompt.id)) return DECIDERS_INBOX.REQUEST_GONE;
+  return rulesUnreadableOff([...pendingItems, ...waitingRows].find((x) => x.id === prompt.id)) ? RULES_UNREADABLE.RETRY_ONLY : undefined;
+}
 
 export function usePromptCap<P extends { id: string; maxScope?: ApprovalScope }>(prompt: P | null, pendingItems: ApprovalRequest[], waitingRows: ApprovalRequest[]) {
   // The newest answer received for each list, kept apart from the rendered rows so a decision can be checked against the

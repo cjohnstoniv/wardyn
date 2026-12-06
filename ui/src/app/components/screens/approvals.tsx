@@ -20,7 +20,6 @@ import {
   type ApprovalRequest,
   type ApprovalScope,
   type DecisionOptions,
-  rulesUnreadableOff,
 } from "../../lib/types";
 import { approvals as api } from "../../lib/api/approvals";
 import { mcpSandboxOf } from "../../lib/api/run-mcp";
@@ -52,8 +51,8 @@ import { NEEDS_YOU } from "../wardyn/copy/needs-you";
 import { APPROVALS } from "../../lib/approvals-copy";
 import { PUSH } from "../wardyn/copy/push";
 import { APPROVALS_TAB, APPROVAL_MCP_CALL, APPROVAL_POLICY } from "../wardyn/copy/approvals";
-import { afterScopeRefusal, rulesUnreadableNow, sendBlocked } from "../../lib/rules-unreadable";
-import { usePromptCap } from "./approvals-prompt-cap";
+import { afterScopeRefusal, kubeApproveBlocked, rulesUnreadableNow, sendBlocked } from "../../lib/rules-unreadable";
+import { promptOffReason, usePromptCap } from "./approvals-prompt-cap";
 import { FILE_DOWNLOAD_CARD, HOST_CALL_CARD, KUBE_CALL_CARD } from "../wardyn/copy/files-review";
 import { DECIDERS_INBOX } from "../wardyn/copy/deciders-inbox";
 import { escapeUnsafeRunes } from "../../lib/escape-runes";
@@ -371,6 +370,8 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
   const [prompt, setPrompt] = React.useState<{
     id: string; action: "approve" | "deny"; kind: ApprovalRequest["kind"]; runId: string;
     maxScope?: ApprovalScope; hideAlways?: boolean; rulesUnreadable?: boolean;
+    /** The list the card was drawn from, so a read of it that no longer holds the request closes the way to decide it. */
+    list: "pending" | "waiting";
   } | null>(null);
   const promptHasWorkspace = useRunHasWorkspace(prompt?.runId);
 
@@ -386,7 +387,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
   const { pendingRowsRef, waitingRowsRef, promptRef, seenCap, noteSeenRef, effectiveCap, promptMax } = usePromptCap(prompt, pendingItems, waitingRows);
   const promptUnreadable = prompt ? rulesUnreadableNow(prompt.id, prompt.rulesUnreadable, pendingItems, waitingRows) : false;
   // The newest row has lost its server yes under unreadable rules: the dialog says so and Submit goes off.
-  const promptOff = prompt ? rulesUnreadableOff([...pendingItems, ...waitingRows].find((x) => x.id === prompt.id)) : false;
+  const promptOff = promptOffReason(prompt, pendingItems, waitingRows);
   const dialogPrompt = React.useMemo(
     () => (prompt ? { ...prompt, maxScope: promptMax, rulesUnreadable: promptUnreadable, decideOff: promptOff } : null),
     [prompt, promptMax, promptUnreadable, promptOff],
@@ -440,7 +441,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
       setPendingItems(items);
       return true;
     });
-  }, [view]);
+  }, [view, pendingRowsRef, noteSeenRef]);
   const waitingAsked = React.useRef(0);
   const waitingLanded = React.useRef(0);
   const fetchWaiting = React.useCallback(() => {
@@ -456,7 +457,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
       if (rows.some((r) => !!r.requested_by)) setLatched(true);
       return true;
     });
-  }, []);
+  }, [waitingRowsRef, noteSeenRef]);
   // Every caller (mount, poll, a withdraw's reload) bumps this; only the newest read may land, so a slower read that
   // still saw a request pending cannot put it back after the reload that shows it withdrawn.
   const elevationRead = React.useRef(0);
@@ -694,6 +695,10 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
     // on its next render, and a second click sends the narrowed one.
     if (prompt.kind === "egress_domain" && aboveCap(decisionScope, effectiveCap(prompt.id, pendingRowsRef.current, waitingRowsRef.current, prompt.maxScope))) return false;
     // And the newest row's own mark: a request that lost its yes, or that sits under unreadable rules above Once, is not sent.
+    if (!(prompt.list === "waiting" ? waitingRowsRef : pendingRowsRef).current.some((x) => x.id === prompt.id)) {
+      toast.error(DECIDERS_INBOX.REQUEST_GONE);
+      return false;
+    }
     if (sendBlocked(newestRow(prompt.id), prompt.kind === "egress_domain" ? decisionScope : undefined)) return false;
     const id = prompt.id;
     markDeciding(id);
@@ -740,8 +745,14 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
   // every other kind on this screen. `opts` always carries an explicit
   // decision_scope — see ado-capability-card.tsx's adoDecisionArgs for why a
   // bodyless decide can't be used here. The push card passes no opts at all.
-  const decideAdoDirect = async (id: string, approve: boolean, opts: [] | [DecisionOptions]): Promise<void> => {
-    if (sendBlocked(newestRow(id), opts[0]?.scope)) return;
+  const decideAdoDirect = async (id: string, approve: boolean, opts: [] | [DecisionOptions], callSha256?: string): Promise<void> => {
+    const newest = newestRow(id);
+    if (sendBlocked(newest, opts[0]?.scope)) return;
+    // An approval of a held kubectl write goes only while the newest row still shows that call and its exact body.
+    if (approve && callSha256 !== undefined && kubeApproveBlocked(newest, callSha256)) {
+      if (newest) toast.error(KUBE_CALL_CARD.NO_TEXT);
+      return;
+    }
     markDeciding(id);
     try {
       if (approve) await api.approve(id, "approved", ...opts);
@@ -770,7 +781,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
   // approvals_push.go), and no ReasonDialog: the frozen mock (packet 7)
   // draws this card's own Approve/Deny pair, the same direct-decide shape
   // decideAdoDirect above takes for its own kind, minus the scope.
-  const decidePushDirect = (id: string, approve: boolean): Promise<void> => decideAdoDirect(id, approve, []);
+  const decidePushDirect = (id: string, approve: boolean, callSha256?: string): Promise<void> => decideAdoDirect(id, approve, [], callSha256);
 
   // #2963 — a "Needs you" request's Decline: not a decide() verb (approvals_takeover.go).
   const declineTakeover = async (id: string): Promise<void> => {
@@ -813,7 +824,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
         caps={caps}
         waiting={waiting}
         onAct={(action) => {
-          const next = { id: a.id, action, kind: a.kind, maxScope: effectiveCap(a.id, pendingRowsRef.current, waitingRowsRef.current, a.max_scope), hideAlways: !!mcpSandboxOf(a.requested_scope), runId: a.run_id, rulesUnreadable: !!a.rules_unreadable };
+          const next = { id: a.id, action, kind: a.kind, maxScope: effectiveCap(a.id, pendingRowsRef.current, waitingRowsRef.current, a.max_scope), hideAlways: !!mcpSandboxOf(a.requested_scope), runId: a.run_id, rulesUnreadable: !!a.rules_unreadable, list: waiting ? ("waiting" as const) : ("pending" as const) };
           seenCap.current = { id: a.id, cap: next.maxScope };
           promptRef.current = next;
           setPrompt(next);

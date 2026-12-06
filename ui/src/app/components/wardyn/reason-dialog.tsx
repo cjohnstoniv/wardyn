@@ -67,7 +67,7 @@ export function ReasonDialog({
   onSubmit,
 }: {
   // maxScope: the governing unit rule's cap on how far one decision reaches; scopes wider than it are disabled.
-  prompt: { id: string; action: "approve" | "deny"; kind: ApprovalRequest["kind"]; maxScope?: ApprovalScope; hideAlways?: boolean; rulesUnreadable?: boolean; decideOff?: boolean } | null;
+  prompt: { id: string; action: "approve" | "deny"; kind: ApprovalRequest["kind"]; maxScope?: ApprovalScope; hideAlways?: boolean; rulesUnreadable?: boolean; decideOff?: string } | null;
   // Whether THIS run resolves to an onboarded workspace — Always writes there,
   // so it's greyed out without one. Default false: a caller that forgets to
   // pass it shows Always disabled rather than offering a click the server
@@ -183,11 +183,11 @@ export function ReasonDialog({
 
         {prompt?.decideOff && (
           <p className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground" data-testid="decide-off-note">
-            {RULES_UNREADABLE.RETRY_ONLY}
+            {prompt.decideOff}
           </p>
         )}
         {unreadable && approve && !prompt?.decideOff && <RulesUnreadableNotice className="rounded-lg border border-border bg-muted/40 px-3 py-2" />}
-        {showScope && (
+        {showScope && !prompt?.decideOff && (
           <div className="space-y-2 py-1">
             <div className="space-y-2" role="radiogroup" aria-label="Decision scope" {...scopeGroup.containerProps}>
               {scopes.map((s) => {
