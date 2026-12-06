@@ -480,7 +480,7 @@ func (c *RegistryClient) fetch(ctx context.Context, ref Ref, path string, q url.
 			// registry accepted its credential. The registry's credential is not that origin's and was not sent
 			// there: answering would hand it to a realm the registry never chose.
 			resp.Body.Close()
-			un := c.unavailable(CauseUnauthorized, resp.Request.URL.Host, ref, nil)
+			un := ch.unavailable(CauseUnauthorized, resp.Request.URL.Host, ref, nil)
 			un.Withheld = true
 			return nil, nil, un
 		}
@@ -489,7 +489,7 @@ func (c *RegistryClient) fetch(ctx context.Context, ref Ref, path string, q url.
 				// The registry rejected the identity's token before its expiry: forget it, so the one retry
 				// below mints another.
 				c.dropToken(key, authz)
-				src.invalidate(strings.TrimPrefix(authz, "Bearer "))
+				src.invalidate(strings.TrimPrefix(authz, "Bearer "), false)
 			}
 			challenge := resp.Header.Values("Www-Authenticate")
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
@@ -500,13 +500,19 @@ func (c *RegistryClient) fetch(ctx context.Context, ref Ref, path string, q url.
 			if authz != "" {
 				continue
 			}
-			return nil, nil, c.unavailable(CauseUnauthorized, ref.Registry, ref, nil)
+			return nil, nil, ch.unavailable(CauseUnauthorized, ref.Registry, ref, nil)
 		}
-		return c.finish(resp, ref, limit)
+		if resp.StatusCode == http.StatusUnauthorized && src != nil && authz != "" {
+			// The token just minted for the retry was refused too: forget it and its refresh token, so the next
+			// read exchanges the identity again and a role granted since is used without a restart.
+			c.dropToken(key, authz)
+			src.invalidate(strings.TrimPrefix(authz, "Bearer "), true)
+		}
+		return c.finish(resp, ref, limit, ch)
 	}
 }
 
-func (c *RegistryClient) finish(resp *http.Response, ref Ref, limit int64) ([]byte, http.Header, error) {
+func (c *RegistryClient) finish(resp *http.Response, ref Ref, limit int64, ch credChoice) ([]byte, http.Header, error) {
 	defer resp.Body.Close()
 	answered := resp.Request.URL.Host
 	switch {
@@ -522,19 +528,16 @@ func (c *RegistryClient) finish(resp *http.Response, ref Ref, limit int64) ([]by
 	case resp.StatusCode == http.StatusNotFound:
 		return nil, nil, ErrNotFound
 	case resp.StatusCode == http.StatusUnauthorized:
-		return nil, nil, c.unavailable(CauseUnauthorized, answered, ref, nil)
+		return nil, nil, ch.unavailable(CauseUnauthorized, answered, ref, nil)
 	case resp.StatusCode == http.StatusForbidden:
-		return nil, nil, c.unavailable(CauseForbidden, answered, ref, nil)
+		return nil, nil, ch.unavailable(CauseForbidden, answered, ref, nil)
 	}
-	return nil, nil, c.unavailable(CauseServer, answered, ref, fmt.Errorf("status %d", resp.StatusCode))
+	return nil, nil, ch.unavailable(CauseServer, answered, ref, fmt.Errorf("status %d", resp.StatusCode))
 }
 
-func (c *RegistryClient) unavailable(cause Cause, host string, ref Ref, err error) *Unavailable {
-	has := c.identity(ref) != nil
-	if c.auth != nil && !has {
-		a, ok, _ := c.auth.Lookup(normalizeHost(ref.Registry))
-		has = ok && (a.Username != "" || a.IdentityToken != "")
-	}
+// unavailable is the read's failure, its HasCredential from the read's own credential choice.
+func (ch credChoice) unavailable(cause Cause, host string, ref Ref, err error) *Unavailable {
+	has := ch.src != nil || (ch.have && (ch.cred.Username != "" || ch.cred.IdentityToken != ""))
 	return &Unavailable{Cause: cause, Host: host, Registry: ref.Registry, HasCredential: has, Err: err}
 }
 
@@ -563,9 +566,6 @@ func (c *RegistryClient) choose(ref Ref) credChoice {
 	}
 	return ch
 }
-
-// identity is the source an identity read of ref would use now, or nil.
-func (c *RegistryClient) identity(ref Ref) repositoryTokenSource { return c.choose(ref).src }
 
 // tokenKey is the token cache's key for a read of registry with scope: an identity read's tokens are kept apart
 // from a static credential's, so neither is ever sent for the other.
@@ -664,11 +664,11 @@ func (c *RegistryClient) authorize(ctx context.Context, ref Ref, challenges []st
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized:
-		return "", c.unavailable(CauseUnauthorized, realm.Host, ref, nil)
+		return "", ch.unavailable(CauseUnauthorized, realm.Host, ref, nil)
 	case http.StatusForbidden:
-		return "", c.unavailable(CauseForbidden, realm.Host, ref, nil)
+		return "", ch.unavailable(CauseForbidden, realm.Host, ref, nil)
 	default:
-		return "", c.unavailable(CauseServer, realm.Host, ref, fmt.Errorf("token request: status %d", resp.StatusCode))
+		return "", ch.unavailable(CauseServer, realm.Host, ref, fmt.Errorf("token request: status %d", resp.StatusCode))
 	}
 	var tok struct {
 		Token       string `json:"token"`
@@ -676,13 +676,13 @@ func (c *RegistryClient) authorize(ctx context.Context, ref Ref, challenges []st
 		ExpiresIn   int    `json:"expires_in"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxTokenBytes)).Decode(&tok); err != nil {
-		return "", c.unavailable(CauseServer, realm.Host, ref, errors.New("token response is not JSON"))
+		return "", ch.unavailable(CauseServer, realm.Host, ref, errors.New("token response is not JSON"))
 	}
 	if tok.Token == "" {
 		tok.Token = tok.AccessToken
 	}
 	if tok.Token == "" {
-		return "", c.unavailable(CauseServer, realm.Host, ref, errors.New("token response has no token"))
+		return "", ch.unavailable(CauseServer, realm.Host, ref, errors.New("token response has no token"))
 	}
 	header := "Bearer " + tok.Token
 	ttl := time.Duration(min(max(tok.ExpiresIn, 30), 300)) * time.Second
@@ -747,7 +747,7 @@ func (c *RegistryClient) identityToken(ctx context.Context, src repositoryTokenS
 type repositoryTokenSource interface {
 	serves(host, repo string) bool
 	repositoryToken(ctx context.Context, hc *http.Client, registry string) (string, time.Time, error)
-	invalidate(tok string)
+	invalidate(tok string, refresh bool)
 }
 
 // dropToken forgets the cached Bearer header for key when it is header.

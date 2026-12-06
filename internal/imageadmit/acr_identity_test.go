@@ -50,6 +50,9 @@ type acrFake struct {
 	// manifest takes it too. lastBearer is the token the last manifest read was served for.
 	staticAccess string
 	lastBearer   atomic.Value
+	// grantedAt refuses every manifest read until that many exchanges have run: the identity's pull role is
+	// granted after the earlier ones.
+	grantedAt int32
 }
 
 const staticIdentityToken = "static-identity-token"
@@ -104,7 +107,8 @@ func newACRFake(t *testing.T) *acrFake {
 				return
 			}
 			bearer := r.Header.Get("Authorization")
-			if bearer != "Bearer "+f.access && (f.staticAccess == "" || bearer != "Bearer "+f.staticAccess) {
+			if bearer != "Bearer "+f.access && (f.staticAccess == "" || bearer != "Bearer "+f.staticAccess) ||
+				f.exchanges.Load() < f.grantedAt {
 				realm := cmpOr(f.realm, "https://"+host(f.acr)+"/oauth2/token")
 				w.Header().Set("Www-Authenticate", `Bearer realm="`+realm+`",service="`+host(f.acr)+`",scope="repository:*:*"`)
 				w.WriteHeader(http.StatusUnauthorized)
@@ -392,6 +396,26 @@ func TestACRIdentityIsChosenOnEachRead(t *testing.T) {
 	}
 }
 
+// When the token just minted for the retry is refused too, the next read exchanges the identity again, so a pull
+// role granted between the two reads is used without a new client.
+func TestACRIdentityExchangesAgainAfterARefusedRetry(t *testing.T) {
+	f := newACRFake(t)
+	f.grantedAt = 2
+	c := newTestClient(t, f.identity(mapAuth{}), testGuard(), nil, f.acr)
+	r := mustRef(t, host(f.acr)+"/"+acrRepo+"@"+sum(imageBody))
+	_, err := c.Manifest(context.Background(), r)
+	var un *Unavailable
+	if !errors.As(err, &un) || un.Cause != CauseUnauthorized {
+		t.Fatalf("before the role: %v, want unauthorized", err)
+	}
+	if _, err := c.Manifest(context.Background(), r); err != nil {
+		t.Fatalf("after the role: %v", err)
+	}
+	if f.exchanges.Load() != 2 {
+		t.Errorf("%d exchanges, want 2 (the refused refresh token not reused)", f.exchanges.Load())
+	}
+}
+
 // No error the identity's path returns carries a token, whatever the registry or Entra answers.
 func TestACRIdentityErrorsCarryNoToken(t *testing.T) {
 	f := newACRFake(t)
@@ -465,7 +489,7 @@ func (f *flipSource) repositoryToken(context.Context, *http.Client, string) (str
 	return "identity-token", time.Now().Add(time.Minute), nil
 }
 
-func (f *flipSource) invalidate(string) {}
+func (f *flipSource) invalidate(string, bool) {}
 
 // A read chooses its credential once: when the auth file changes between its first request and the challenge,
 // in either direction, the read keeps its first choice through the challenge and the retry. A static read

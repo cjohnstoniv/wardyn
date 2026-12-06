@@ -97,12 +97,16 @@ func (s *ACRIdentity) Lookup(host string) (RegistryAuth, bool, error) {
 // serves reports whether the identity reads repo on host.
 func (s *ACRIdentity) serves(host, repo string) bool { return host == s.host && repo == s.repo }
 
-// invalidate forgets the access token tok, one the registry rejected, so the next repositoryToken mints another.
-func (s *ACRIdentity) invalidate(tok string) {
+// invalidate forgets the access token tok, one the registry rejected, so the next repositoryToken mints another;
+// with refresh, the refresh token too, so the next one exchanges again and picks up a role granted since.
+func (s *ACRIdentity) invalidate(tok string, refresh bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.access.value == tok {
 		s.access = expiring{}
+		if refresh {
+			s.refresh = expiring{}
+		}
 	}
 }
 
