@@ -18,13 +18,13 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// pagedApprovals is ruleApprovals that pages its candidates as the database does, and records each query.
-type pagedApprovals struct {
+// decidablePageApprovals is ruleApprovals that pages its candidates as the database does, and records each query.
+type decidablePageApprovals struct {
 	*ruleApprovals
 	queries []store.DecidableCandidateQuery
 }
 
-func (p *pagedApprovals) ListPendingDecidableCandidates(_ context.Context, q store.DecidableCandidateQuery) ([]types.ApprovalRequest, error) {
+func (p *decidablePageApprovals) ListPendingDecidableCandidates(_ context.Context, q store.DecidableCandidateQuery) ([]types.ApprovalRequest, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.queries = append(p.queries, q)
@@ -70,7 +70,7 @@ func (f *dcFix) seedAged(kind types.ApprovalKind, run uuid.UUID, n int, at time.
 // here), and a list that fills the cap is cut there and says so.
 func TestDecidableByMePagesInTheDatabase(t *testing.T) {
 	f := newDCFix(t)
-	pager := &pagedApprovals{ruleApprovals: f.aps}
+	pager := &decidablePageApprovals{ruleApprovals: f.aps}
 	f.srv.cfg.Approvals = pager
 	now := time.Now().UTC()
 	f.seedAged(types.ApprovalCredentialReauth, f.run.ID, maxDecidableByMe+1, now) // no one decides these
@@ -97,7 +97,7 @@ func TestDecidableByMePagesInTheDatabase(t *testing.T) {
 // so, and reads one page.
 func TestDecidableByMeCutsAtTheCapInTheFirstPage(t *testing.T) {
 	f := newDCFix(t)
-	pager := &pagedApprovals{ruleApprovals: f.aps}
+	pager := &decidablePageApprovals{ruleApprovals: f.aps}
 	f.srv.cfg.Approvals = pager
 	f.seedAged(types.ApprovalEgressDomain, f.run.ID, maxDecidableByMe+3, time.Now().UTC())
 	w, rows := f.inbox(dcSecurity(t, dcSec), "?decidable_by=me")
@@ -109,13 +109,13 @@ func TestDecidableByMeCutsAtTheCapInTheFirstPage(t *testing.T) {
 	}
 }
 
-// runReadFails is decidersStore whose GetRun answers err.
-type runReadFails struct {
+// decidableRunReadFails is decidersStore whose GetRun answers err.
+type decidableRunReadFails struct {
 	*decidersStore
 	err error
 }
 
-func (s *runReadFails) GetRun(context.Context, uuid.UUID) (types.AgentRun, error) {
+func (s *decidableRunReadFails) GetRun(context.Context, uuid.UUID) (types.AgentRun, error) {
 	return types.AgentRun{}, s.err
 }
 
@@ -124,12 +124,12 @@ func (s *runReadFails) GetRun(context.Context, uuid.UUID) (types.AgentRun, error
 func TestDecidableByMeRunReadFailure(t *testing.T) {
 	f := newDCFix(t)
 	f.hold(types.DeciderKindEgressDomain)
-	f.srv.cfg.Store = &runReadFails{decidersStore: f.st, err: errors.New("run store down")}
+	f.srv.cfg.Store = &decidableRunReadFails{decidersStore: f.st, err: errors.New("run store down")}
 	w, _ := f.inbox(dcSecurity(t, dcSec), "?decidable_by=me")
 	if w.Code != http.StatusServiceUnavailable || wireReason(t, w) != reasonRunUnreadable {
 		t.Errorf("a run that cannot be read: %d %s, want 503 %s", w.Code, w.Body, reasonRunUnreadable)
 	}
-	f.srv.cfg.Store = &runReadFails{decidersStore: f.st, err: store.ErrNotFound}
+	f.srv.cfg.Store = &decidableRunReadFails{decidersStore: f.st, err: store.ErrNotFound}
 	w, rows := f.inbox(dcSecurity(t, dcSec), "?decidable_by=me")
 	if w.Code != http.StatusOK || len(rows) != 0 {
 		t.Errorf("a run that is gone: %d, %d rows, want 200 and none (%s)", w.Code, len(rows), w.Body)

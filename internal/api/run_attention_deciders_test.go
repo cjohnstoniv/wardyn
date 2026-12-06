@@ -16,10 +16,10 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// attentionApprovals is ruleApprovals that also answers the attention projection's read.
-type attentionApprovals struct{ *ruleApprovals }
+// attentionDecidersApprovals is ruleApprovals that also answers the attention projection's read.
+type attentionDecidersApprovals struct{ *ruleApprovals }
 
-func (a attentionApprovals) ListPendingApprovalsForRuns(_ context.Context, ids []uuid.UUID) ([]types.ApprovalRequest, error) {
+func (a attentionDecidersApprovals) ListPendingApprovalsForRuns(_ context.Context, ids []uuid.UUID) ([]types.ApprovalRequest, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	var out []types.ApprovalRequest
@@ -31,9 +31,11 @@ func (a attentionApprovals) ListPendingApprovalsForRuns(_ context.Context, ids [
 	return out, nil
 }
 
-func (a attentionApprovals) CountPendingApprovals(context.Context) (int, error) { return 0, nil }
+func (a attentionDecidersApprovals) CountPendingApprovals(context.Context) (int, error) {
+	return 0, nil
+}
 
-func (a attentionApprovals) CountPendingApprovalsByRunCreator(context.Context, string) (int, error) {
+func (a attentionDecidersApprovals) CountPendingApprovalsByRunCreator(context.Context, string) (int, error) {
 	return 0, nil
 }
 
@@ -55,7 +57,7 @@ func TestAttentionReadsTheDecidersOncePerPage(t *testing.T) {
 	f.st.setRules(f.root.ID, dcRule(types.DeciderKindMCPCall, types.DeciderOwner))
 	counter := &decidersReads{decidersStore: f.st}
 	f.srv.cfg.Store = counter
-	f.srv.cfg.Approvals = attentionApprovals{f.aps}
+	f.srv.cfg.Approvals = attentionDecidersApprovals{f.aps}
 
 	var runs []types.AgentRun
 	for range 3 {
