@@ -398,11 +398,15 @@ export interface AgentRun {
   end_tightened_at?: string;
   // Set while the run's agent is frozen because nobody is there (migration
   // 0097, #572): "waiting" = parked on an open request, "idle" = unused past
-  // its profile's pause_idle_after_sec. The run stays RUNNING; typing, an
-  // exec, the request closing or POST /runs/{id}/resume thaws it. active_at is
-  // the presence clock (absent = nothing stamped since create).
+  // its profile's pause_idle_after_sec. A person's pause is "manual" (frozen in
+  // place) or "stopped" (agent stopped, sandbox kept), and "resuming" is a
+  // stopped pause whose Resume is starting the agent again (types.PauseReasons).
+  // The run stays RUNNING for every reason, and paused_at is set before the
+  // pause answers; typing, an exec, the request closing or POST
+  // /runs/{id}/resume thaws it. active_at is the presence clock (absent =
+  // nothing stamped since create).
   paused_at?: string;
-  paused_reason?: "waiting" | "idle";
+  paused_reason?: "waiting" | "idle" | "manual" | "stopped" | "resuming";
   active_at?: string;
   // internal/types/types.go's AgentRun.ModelProviderID (migration 0076, #527) —
   // the id of the model provider chooseModelProvider (#526) resolved this run

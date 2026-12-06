@@ -205,6 +205,12 @@ describe("rowPresentation — a paused run (UXR-24)", () => {
     expect(p.needsYou).toBe(false);
   });
 
+  it.each(["waiting", "idle", "manual", "stopped", "resuming"] as const)("reads Paused for paused_reason %s too", (paused_reason) => {
+    const r = run({ state: "RUNNING", paused_at: aheadByHours(-1), paused_reason });
+    expect(isPausedRun(r)).toBe(true);
+    expect(rowPresentation(r).word).toBe("Paused");
+  });
+
   it("a lost run (reboot, outage or gone) is never Paused, even with paused_at set", () => {
     for (const lost_reason of ["reboot", "outage", "gone"] as const) {
       const r = run({ state: "RUNNING", paused_at: aheadByHours(-1), lost_reason });

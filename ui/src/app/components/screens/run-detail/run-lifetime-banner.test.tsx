@@ -412,6 +412,18 @@ describe("RunLifetimeBanner — paused", () => {
     expect(screen.getByText("Paused — nobody's been here for 30 minutes")).toBeInTheDocument();
   });
 
+  it.each([
+    ["manual", "Paused by a person", true],
+    ["stopped", "Paused by a person, agent stopped", true],
+    ["resuming", "Resuming", false],
+  ] as const)("a RUNNING run paused for reason %s reads as paused, never as idle time", (reason, title, resumable) => {
+    renderBanner(detail({ paused_at: new Date(NOW - 60_000).toISOString(), paused_reason: reason }));
+    expect(screen.getByTestId("run-lifetime-paused")).toBeInTheDocument();
+    expect(screen.getByText(title)).toBeInTheDocument();
+    expect(screen.queryByText(/nobody's been here/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Resume now" }) !== null).toBe(resumable);
+  });
+
   // F14 (PR #1317 review): the server never pauses an idle run sooner than
   // pauseDelayFloor (630s / 10.5 min), even under a profile that sets less.
   it("F14: a setting BELOW the server's 630s floor reads the floor, not the raw setting", () => {
