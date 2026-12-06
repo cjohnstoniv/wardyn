@@ -294,7 +294,7 @@ func (f *movePGFixture) laptopMoveAtCommit(t *testing.T) (*moveExec, types.Runne
 	if err != nil || ref != nil {
 		t.Fatalf("caps = %+v %v", ref, err)
 	}
-	plan, ref, err := f.srv.judgeMoveDestination(f.ctx, f.run, rec, d, caps, sc)
+	plan, ref, err := f.srv.judgeMoveDestination(f.ctx, types.ActorHuman, f.run.CreatedBy, f.run, rec, d, caps, sc)
 	if err != nil || ref != nil {
 		t.Fatalf("judgement = %+v %v", ref, err)
 	}

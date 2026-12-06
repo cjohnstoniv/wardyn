@@ -515,7 +515,9 @@ func moveNarrowing(src, dst types.RunPolicySpec, ownerDeny []string) (moveNarrow
 // destination's keep of a stopped sandbox, a folder bound to another runner, the image's architecture, the run's
 // class, a team or read-only drive, the managed files, a local destination's placement and trust classification,
 // the policy narrowing and the grants. A refusal names its layer; an error is a read the judgement needs that failed.
-func (s *Server) judgeMoveDestination(ctx context.Context, run types.AgentRun, rec runSandboxSpecRecord, d moveDest,
+// The run.revive denied rows the owner's ceiling writes are the requester's (actorType, actor), and say a move was
+// refused (withMoveRefusal).
+func (s *Server) judgeMoveDestination(ctx context.Context, actorType types.ActorType, actor string, run types.AgentRun, rec runSandboxSpecRecord, d moveDest,
 	caps runner.Capabilities, sc types.SiteConfig,
 ) (moveDestPlan, *moveRefusal, error) {
 	destRun := moveDestRun(run, d, "")
@@ -535,7 +537,7 @@ func (s *Server) judgeMoveDestination(ctx context.Context, run types.AgentRun, r
 			return refused(string(placement.ReasonRunnerDraining), "The destination runner is drained for maintenance, so no run moves onto it now. Choose another destination, or move the run once the runner is undrained.")
 		}
 	}
-	c, rerr := s.reviveCeilingAdmitting(ctx, destRun, types.ActorSystem, "wardynd")
+	c, rerr := s.reviveCeilingAdmitting(withMoveRefusal(ctx), destRun, actorType, actor)
 	if rerr != nil {
 		if rerr.status >= http.StatusInternalServerError {
 			return moveDestPlan{}, nil, errors.New(rerr.msg)
