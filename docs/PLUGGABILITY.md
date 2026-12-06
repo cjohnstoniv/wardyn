@@ -116,7 +116,7 @@
 
 ### MCP / tool gateway
 
-- **Hard-wired, Wardyn-built.** The proxy's MCP broker ([`internal/egress/proxy/mcp_broker.go`](../internal/egress/proxy/mcp_broker.go)) is the only way a run reaches its remote MCP servers.
+- **Hard-wired, Wardyn-built.** The proxy's MCP broker ([`internal/egress/proxy/mcp_broker.go`](../internal/egress/proxy/mcp_broker.go)) is the only way a run reaches the remote MCP servers attached to it.
   - A `tools/call` for a blocked tool is refused.
   - A tool set to `approve_each` waits for a person, who sees the exact arguments.
   - Blocked tools are left out of the tool lists the server returns.
