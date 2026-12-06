@@ -11,11 +11,25 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- **A token's kind in the token lists.** `GET /api/v1/tokens` and the token list answers now carry `kind` (`api`, `inbound`, `assistant`, `cli_access` or `cli_admin`; absent from a server that does not send it). `wardyn session list` and `wardyn service-identity token list` print a `KIND` column, and Settings, API tokens marks an assistant token with an "Assistant only" chip.
+- **`wardyn run get` prints a recorded pause.** A running run with a recorded pause shows when and why it was recorded, in Wardyn's words, so a resume that failed before it cleared the pause no longer reads as an ordinary active run.
+
 ### Changed
 
 - The `post_quantum_proxy_unproven` refusal now also names the mirror proof: a mirror's copy of the proxy image pinned by a digest whose content is the release's proxy image is accepted, not only a release-stamped digest.
 - `egress.tls.post_quantum` is read as `require` only when the stored value is exactly `require`; any other stored value reads as the default (report). No writer stores another value today.
 - A git push whose commands spell object ids in upper case is read as git reads it (the same id in lower case), and a command whose ids are not the repository's full hash width is refused.
+
+### Fixed
+
+- **`wardyn run --wait` reads a failed run's exit from the run, then from its completion row.** The run's own `exit_code` is the exit when it has one. Otherwise a failed run's `run.complete` audit row is read for up to 30 s (or until `--timeout`), the first read included, so a terminal state announced before the row is written, or a run an older server ended, no longer falls back to `1`. A create or dispatch failure with no exit evidence (an image that cannot be pulled writes no completion row) may wait the whole 30 s before it exits `1`. A row that says the agent never started, or that has no exit of the agent's own (a driver's negative stand-in, a lost kernel policy), ends the wait at once and is not reported as the agent's code; a genuine code is. An exit of `99` read only from the audit row, which the server also uses for a lost kernel policy it could not read, is printed as `exit code 99 (the server did not confirm it as the agent's own)` and still exits `99`. A diagnostic row written without ending the run (a probe failure, a watcher panic) is read past, as is a payload that does not decode. The run is read again while it waits, so a failure reason stamped after the failed state is still printed, and the reason lookup has its own short budget after the 30 s. When no row appears the command exits `1` and says so, and says so differently when the audit trail could not be read. A reason line that only repeated the exit code is no longer printed.
+- **`wardyn policy set -f -` reads the command's input**, as every other `-f -` reader does.
+- **`wardyn run forward --reconnect` no longer cancels an attempt that had come up** when the process stalled long enough for the settle and give-up timers to both be due.
+- **A slow event or output handler no longer cuts a healthy stream** in `pkg/client`: the idle cut waits while the handler runs and then gives back what was left of its wait.
+- **The run header shows the exit code once**, and a kept run's elapsed time stops at the end of its lease.
+- **Help and docs wording.** `wardyn apply --timeout` says what ending the wait does and does not do, the scripted-access page words exit `124` as the CI page does, and the workloads exit-code row no longer lists auth under `3` to `5`.
 
 ## [0.11.0] — 2026-12-06
 

@@ -407,8 +407,8 @@ func (d *Driver) createDaemonRunNetwork(ctx context.Context, name string, base c
 	return "", fmt.Errorf("docker: create internal network: %w", err)
 }
 
-// probeRemoveBound bounds the removal of a subnet probe network.
-const probeRemoveBound = 30 * time.Second
+// probeRemoveBound bounds the removal of a subnet probe network; a var so a test can shorten it.
+var probeRemoveBound = 30 * time.Second
 
 // daemonSubnet creates network name as opts asks, with no subnet, reads back
 // the IPv4 subnet the daemon gave it and removes it again.

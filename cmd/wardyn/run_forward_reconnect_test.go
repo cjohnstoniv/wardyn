@@ -1041,3 +1041,29 @@ func TestForwardAttemptCountsAReportWaitingBesideTheStartTimer(t *testing.T) {
 		}
 	}
 }
+
+// An attempt whose settle is armed when the give-up timer is read counts up: a settle is armed only when it ends
+// before the give-up instant. Both timers are readable when the loop reaches them, and select reads the give-up
+// timer before the report in about one round in four, so a revert to cancelling on it passes all 64 rounds in about
+// one run in 10^8 ((3/4)^64).
+func TestForwardAttemptCountsAnArmedSettleWhenTheGiveUpTimerIsRead(t *testing.T) {
+	prev := forwardTimer
+	t.Cleanup(func() { forwardTimer = prev })
+	forwardTimer = func(time.Duration) (<-chan time.Time, func() bool) {
+		c := make(chan time.Time, 1)
+		c <- time.Now() // the give-up timer and the settle timer are both due
+		return c, func() bool { return true }
+	}
+	for round := range 64 {
+		stopAt := time.Now().Add(time.Hour)
+		ready := make(chan time.Time, 1)
+		ready <- time.Now()
+		up, err := forwardAttempt(context.Background(), time.Time{}, stopAt, ready, func(context.Context) error {
+			time.Sleep(20 * time.Millisecond) // the loop reads both timers meanwhile
+			return nil
+		})
+		if !up || err != nil {
+			t.Fatalf("round %d: up %v, err %v; want the attempt counted up", round, up, err)
+		}
+	}
+}

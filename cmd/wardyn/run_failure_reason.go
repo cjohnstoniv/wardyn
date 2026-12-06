@@ -33,7 +33,7 @@ const maxReasonPages = 100
 // where the exit code is the whole story. ponytail: first failure ≈ root cause;
 // a later "failure" is usually a teardown cascade.
 //
-// ?outcome=failure for agentExitCode's reason: an unfiltered per-run read is
+// ?outcome=failure for completionOf's reason: an unfiltered per-run read is
 // capped at 1000 events, so on a chatty run the dispatch error that explains an
 // otherwise opaque "FAILED" was simply not on the page. Pages are walked on the
 // server's truncation flag, so refused reads ahead of the cause do not hide it.

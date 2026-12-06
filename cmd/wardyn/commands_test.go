@@ -591,8 +591,8 @@ func waitServer(t *testing.T, runID uuid.UUID, states []types.RunState, audit []
 			_ = json.NewEncoder(w).Encode(types.AgentRun{ID: runID, State: states[i]})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/audit":
 			_ = json.NewEncoder(w).Encode(audit)
-		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/events"):
-			w.WriteHeader(http.StatusNotFound) // no event feed: run --wait keeps its poll
+		case r.Method == http.MethodGet && (strings.HasSuffix(r.URL.Path, "/events") || r.URL.Path == "/healthz"):
+			w.WriteHeader(http.StatusNotFound) // no event feed: run --wait keeps its poll; no version: the run.complete poll
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -604,9 +604,9 @@ func waitServer(t *testing.T, runID uuid.UUID, states []types.RunState, audit []
 
 func setWaitPollInterval(t *testing.T, d time.Duration) {
 	t.Helper()
-	old := waitPollInterval
-	waitPollInterval = d
-	t.Cleanup(func() { waitPollInterval = old })
+	old, oldWait := waitPollInterval, completionWait
+	waitPollInterval, completionWait = d, 20*d
+	t.Cleanup(func() { waitPollInterval, completionWait = old, oldWait })
 }
 
 func TestRunCmd_WaitRunningThenCompleted(t *testing.T) {

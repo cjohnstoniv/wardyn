@@ -209,9 +209,9 @@ func serviceIdentityTokenCmd(client clientFn) *cobra.Command {
 				return emitJSON(cmd.OutOrStdout(), rows)
 			}
 			tw := newTab(cmd.OutOrStdout())
-			fmt.Fprintln(tw, "ID\tNAME\tCREATED\tEXPIRES\tREVOKED")
+			fmt.Fprintln(tw, "ID\tNAME\tCREATED\tEXPIRES\tREVOKED\tKIND")
 			for _, t := range rows {
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", t.ID, t.Name, t.CreatedAt.Format(time.RFC3339), tokenDay(t.ExpiresAt, "never"), tokenDay(t.RevokedAt, "-"))
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", t.ID, t.Name, t.CreatedAt.Format(time.RFC3339), tokenDay(t.ExpiresAt, "never"), tokenDay(t.RevokedAt, "-"), tokenKind(t))
 			}
 			return tw.Flush()
 		},
@@ -235,6 +235,14 @@ func serviceIdentityTokenCmd(client clientFn) *cobra.Command {
 	}
 	cmd.AddCommand(list, revoke)
 	return subcommandGroup(cmd)
+}
+
+// tokenKind is the kind column of a token list: the token's kind, or "-" from a server that does not send it.
+func tokenKind(t sdk.APIToken) string {
+	if t.Kind == "" {
+		return "-"
+	}
+	return t.Kind
 }
 
 func tokenDay(t *time.Time, none string) string {

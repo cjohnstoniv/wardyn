@@ -15,6 +15,7 @@ import { aheadByHours } from "../../../lib/test-clock";
 import type { ApiToken } from "../../../lib/types/service-identities";
 import { MINTED } from "../../wardyn/copy/credentials";
 import { OWN_TOKENS as O, SERVICES as T, TOKEN_DIALOG as D } from "../../wardyn/copy/service-tokens";
+import { TOKEN_KIND } from "../../wardyn/copy/token-kind";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { ApiTokensCard } from "./api-tokens-card";
 
@@ -83,6 +84,18 @@ describe("ApiTokensCard", () => {
     expect(rowOf("laptop-cli")).not.toHaveTextContent(T.INBOUND_ONLY);
     expect(rowOf("ci-hook")).toHaveTextContent(T.INBOUND_ONLY);
     expect(screen.getAllByText(T.INBOUND_ONLY)).toHaveLength(1);
+  });
+
+  it("marks an assistant token with the Assistant only chip, and no other row", async () => {
+    tokens = [api, inbound, tok({ id: "t4", name: "helper", kind: "assistant" })];
+    mount();
+    await openCard();
+    const rowOf = (name: string) => screen.getByText(name).closest("tr") as HTMLElement;
+    await screen.findByRole("table", { name: O.TABLE_LABEL });
+    expect(rowOf("helper")).toHaveTextContent(TOKEN_KIND.ASSISTANT_ONLY);
+    expect(rowOf("laptop-cli")).not.toHaveTextContent(TOKEN_KIND.ASSISTANT_ONLY);
+    expect(rowOf("ci-hook")).not.toHaveTextContent(TOKEN_KIND.ASSISTANT_ONLY);
+    expect(screen.getAllByText(TOKEN_KIND.ASSISTANT_ONLY)).toHaveLength(1);
   });
 
   it("an unrevoked token the browser reads as expired keeps Revoke", async () => {

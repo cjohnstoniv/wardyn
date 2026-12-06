@@ -411,3 +411,22 @@ describe("RunRow: a live service's health chip", () => {
     expect(screen.queryByText("Healthy")).not.toBeInTheDocument();
   });
 });
+
+describe("RunRow: the time a kept run ran", () => {
+  const t0 = Math.floor(Date.now() / 1000) * 1000 - 3 * 86_400_000;
+  const at = (offsetMs: number) => new Date(t0 + offsetMs).toISOString();
+  const kept = { created_at: at(0), lost_reason: "ended", lost_at: at(9 * 60_000) } as const;
+
+  it("reads the same ran time before and after the cleanup that sets ended_at", () => {
+    const { unmount } = renderRow(makeRun({ ...kept, state: "RUNNING" }));
+    expect(screen.getByTitle(/ · ran 9m 0s$/)).toBeInTheDocument();
+    unmount();
+    renderRow(makeRun({ ...kept, state: "STOPPED", ended_at: at(2 * 86_400_000) }));
+    expect(screen.getByTitle(/ · ran 9m 0s$/)).toBeInTheDocument();
+  });
+
+  it("keeps ended_at for an ordinary terminal run", () => {
+    renderRow(makeRun({ created_at: at(0), state: "COMPLETED", ended_at: at(5 * 60_000) }));
+    expect(screen.getByTitle(/ · ran 5m 0s$/)).toBeInTheDocument();
+  });
+});

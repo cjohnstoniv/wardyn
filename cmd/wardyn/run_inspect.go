@@ -83,6 +83,9 @@ func runGetCmd(client clientFn) *cobra.Command {
 				fmt.Fprintf(cmd.OutOrStdout(), "\nwaiting: %d ahead in pool %s; queued %s, gives up %s (%s)\n",
 					q.Position, q.PoolID, q.QueuedAt.Format(time.RFC3339), q.DeadlineAt.Format(time.RFC3339), q.Reason)
 			}
+			if line := pauseLine(run); line != "" {
+				fmt.Fprintf(cmd.OutOrStdout(), "\n%s\n", line)
+			}
 			if line := serviceLine(run, time.Now()); line != "" {
 				fmt.Fprintf(cmd.OutOrStdout(), "\n%s\n", line)
 			}
@@ -109,6 +112,20 @@ func runGetCmd(client clientFn) *cobra.Command {
 	}
 	get.Flags().BoolVar(&getJSON, "json", false, "emit raw JSON")
 	return get
+}
+
+// pauseLine is the pause Wardyn has on record for a RUNNING run, "paused since <time> (manual), as Wardyn's record
+// has it", and "" when none is recorded. A paused run keeps state RUNNING, and a resume that fails before it clears
+// the flag leaves the record behind, so the state column alone cannot tell the two apart.
+func pauseLine(run types.AgentRun) string {
+	if run.State != types.RunRunning || run.PausedAt == nil {
+		return ""
+	}
+	line := "paused since " + run.PausedAt.Format(time.RFC3339)
+	if run.PausedReason != "" {
+		line += " (" + string(run.PausedReason) + ")"
+	}
+	return line + ", as Wardyn's record has it"
 }
 
 // serviceLine is a service run's health as one line, "service: healthy · 3 restarts · checked 40s ago", and ""

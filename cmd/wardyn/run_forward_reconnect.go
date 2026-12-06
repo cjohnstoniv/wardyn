@@ -323,9 +323,12 @@ func forwardAttempt(ctx context.Context, startBy, stopAt time.Time, ready <-chan
 				return notUp()
 			}
 		case <-stopC:
-			if !pending() {
+			// A settle is armed only when it ends before the give-up instant, so with one armed the attempt had
+			// qualified by instants, however long the loop was parked before it read the give-up timer.
+			if settleC == nil && !pending() {
 				return notUp()
 			}
+			up, settleC, stopC = true, nil, nil
 		}
 	}
 }

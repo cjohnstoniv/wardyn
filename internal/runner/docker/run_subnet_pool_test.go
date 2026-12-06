@@ -326,3 +326,34 @@ func TestRunSubnetPoolFromEnv(t *testing.T) {
 		}
 	}
 }
+
+// TestDaemonRunNetwork_ProbeRemovalIsBounded: a daemon that never answers the removal of the subnet probe network
+// does not hold the create (and subnetMu with it) for ever: the removal runs under probeRemoveBound, and the create
+// fails naming the probe. The fake's removal ignores its context by default, so this holds the removal until the
+// context ends.
+func TestDaemonRunNetwork_ProbeRemovalIsBounded(t *testing.T) {
+	prev := probeRemoveBound
+	probeRemoveBound = 50 * time.Millisecond
+	t.Cleanup(func() { probeRemoveBound = prev })
+	f := newFakeDocker()
+	d := newWithClient(f, Config{ProxyImage: "wardyn-proxy:dev"})
+	var bounded atomic.Bool
+	f.onNetworkRemove = func(ctx context.Context, _ string) error {
+		_, hasDeadline := ctx.Deadline()
+		bounded.Store(hasDeadline)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Second): // an unbounded removal waits here
+			return nil
+		}
+	}
+	start := time.Now()
+	_, _, err := poolNet(t, f, d)
+	if err == nil || !strings.Contains(err.Error(), "remove the subnet probe") {
+		t.Fatalf("create = %v, want it to fail on the probe's removal", err)
+	}
+	if !bounded.Load() || time.Since(start) > 5*time.Second {
+		t.Errorf("the probe's removal was not bounded: deadline set %v, took %s", bounded.Load(), time.Since(start))
+	}
+}

@@ -177,3 +177,45 @@ func TestServiceLine(t *testing.T) {
 		}
 	}
 }
+
+// `run get` on a RUNNING run with a recorded pause prints the time and reason, worded as Wardyn's record; a
+// run with no recorded pause, and a terminal run, print none.
+func TestRunGetCmd_PrintsTheRecordedPause(t *testing.T) {
+	runID := uuid.New()
+	pausedAt := time.Date(2026, 11, 3, 8, 30, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name   string
+		state  types.RunState
+		paused *time.Time
+		want   string
+	}{
+		{"recorded", types.RunRunning, &pausedAt, "paused since 2026-11-03T08:30:00Z (manual), as Wardyn's record has it"},
+		{"none recorded", types.RunRunning, nil, ""},
+		{"terminal", types.RunCompleted, &pausedAt, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				run := types.AgentRun{ID: runID, Agent: "claude-code", State: tc.state, CreatedAt: pausedAt}
+				if tc.paused != nil {
+					run.PausedAt, run.PausedReason = tc.paused, types.PauseManual
+				}
+				_ = json.NewEncoder(w).Encode(run)
+			}))
+			defer srv.Close()
+			out := &strings.Builder{}
+			root := rootCmd()
+			root.SetArgs([]string{"run", "get", runID.String(), "--url", srv.URL, "--token", "tok"})
+			root.SetOut(out)
+			root.SetErr(&strings.Builder{})
+			if err := root.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if tc.want != "" && !strings.Contains(out.String(), tc.want) {
+				t.Errorf("run get output lacks %q:\n%s", tc.want, out)
+			}
+			if tc.want == "" && strings.Contains(out.String(), "paused since") {
+				t.Errorf("run get printed a pause it should not have:\n%s", out)
+			}
+		})
+	}
+}

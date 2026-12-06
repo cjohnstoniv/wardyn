@@ -6,11 +6,13 @@ package client
 // White-box (package client): the idle bound, the reconnect delay and runEventsOnce are unexported.
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -204,3 +206,70 @@ func TestRunEvents_FnErrorDoesNotAdvanceCursor(t *testing.T) {
 		t.Fatalf("err = %v, after = %d, want fn's error with the cursor still 3", err, after)
 	}
 }
+
+// A handler that outlasts the idle bound does not cut the stream: the cut waits while the handler runs, and a
+// healthy connection is not reconnected for a slow sink.
+func TestRunEvents_SlowHandlerDoesNotCutAHealthyStream(t *testing.T) {
+	fastStreams(t, 100*time.Millisecond)
+	var conns atomic.Int32
+	srv := sseServer(t, func(w http.ResponseWriter, r *http.Request, n int, last string) {
+		conns.Add(1)
+		fmt.Fprint(w, evLine(4, RunEventReady))
+		w.(http.Flusher).Flush()
+		time.Sleep(50 * time.Millisecond)
+		fmt.Fprint(w, evLine(5, RunEventEnded))
+	})
+	var ids []uint64
+	err := followEvents(t, srv, 0, func(ev RunEvent) error {
+		if ev.ID == 4 {
+			time.Sleep(350 * time.Millisecond) // three idle bounds inside the handler
+		}
+		ids = append(ids, ev.ID)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("RunEvents: %v", err)
+	}
+	if len(ids) != 2 || ids[0] != 4 || ids[1] != 5 || conns.Load() != 1 {
+		t.Fatalf("ids = %v over %d connections, want [4 5] over one", ids, conns.Load())
+	}
+}
+
+// A silent peer is still cut after the handler returns: the pause gives back only what the wait had left.
+func TestRunEvents_SilentPeerAfterASlowHandlerStillStalls(t *testing.T) {
+	fastStreams(t, 100*time.Millisecond)
+	srv := sseServer(t, func(w http.ResponseWriter, r *http.Request, n int, last string) {
+		if n == 1 {
+			fmt.Fprint(w, evLine(4, RunEventReady))
+			w.(http.Flusher).Flush()
+		}
+		<-r.Context().Done()
+	})
+	wantStall(t, followEvents(t, srv, 0, func(ev RunEvent) error {
+		time.Sleep(250 * time.Millisecond)
+		return nil
+	}), "4")
+}
+
+// A frame the handler accepts with none of the idle wait left restarts the cut for a full interval, not for the old
+// remainder: resuming the remainder first would leave a timer due at once to close a healthy body before the frame
+// counts. That window is a race between the timer's goroutine and the next statement, so many rounds; a revert fails
+// this only by losing the race, and pins the end state (body open, cut not fired, frame counted) every time.
+func TestReadFrames_AcceptedFrameWithNoTimeLeftIsNotCut(t *testing.T) {
+	for round := range 100 {
+		body := &closeCounter{}
+		pd := newProgressDeadline(body, time.Hour)
+		pd.due = time.Now().Add(-time.Second) // nothing left of the wait when the handler is entered
+		sc := bufio.NewScanner(strings.NewReader("event: ready\ndata: {}\n\n"))
+		_, progressed, err := readFrames(sc, pd, func(sseFrame) (bool, bool, error) { return false, true, nil })
+		time.Sleep(time.Millisecond) // a timer left due at once would have fired by now
+		pd.stop()
+		if err != nil || !progressed || pd.fired() || body.n.Load() != 0 {
+			t.Fatalf("round %d: err %v, progressed %v, fired %v, closed %d times; want an accepted frame counted and the body open", round, err, progressed, pd.fired(), body.n.Load())
+		}
+	}
+}
+
+type closeCounter struct{ n atomic.Int32 }
+
+func (c *closeCounter) Close() error { c.n.Add(1); return nil }

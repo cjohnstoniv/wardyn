@@ -437,7 +437,7 @@ func TestAssistantTokenMintDoor(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || created.ExpiresAt == nil {
 		t.Errorf("created = %+v (%v), want an expiry", created, err)
 	}
-	// The answer does not carry the kind (types.APIToken.Kind is json:"-"), so the stored row says it.
+	// The answer carries the kind too (types.APIToken.Kind); this test reads the stored row.
 	rows, err := e.st.tok.ListAPITokensByPrincipal(context.Background(), person)
 	if err != nil || len(rows) != 1 || rows[0].ID != created.ID || rows[0].Kind != types.APITokenKindAssistant {
 		t.Errorf("stored rows = %+v (%v), want the one row, of kind assistant", rows, err)

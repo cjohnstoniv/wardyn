@@ -119,7 +119,7 @@ func policyCmd(client clientFn) *cobra.Command {
 					return err
 				}
 			}
-			body, err := readPolicyFile(setFile, setName)
+			body, err := readPolicyFile(cmd.InOrStdin(), setFile, setName)
 			if err != nil {
 				return err
 			}
@@ -245,7 +245,7 @@ func replacePolicy(ctx context.Context, c *sdk.Client, id uuid.UUID, body sdk.Po
 	return c.UpdatePolicy(ctx, id, body)
 }
 
-// readPolicyFile parses a JSON policy body from path ("-" means stdin). The file
+// readPolicyFile parses a JSON policy body from path ("-" means in, the command's input). The file
 // may contain a full body ({"name":..., "spec":{...}}) or a bare spec object;
 // when the top-level "spec" key is absent the whole document is treated as the
 // spec. A non-empty nameOverride always wins over any name in the file. The
@@ -256,11 +256,11 @@ func replacePolicy(ctx context.Context, c *sdk.Client, id uuid.UUID, body sdk.Po
 // silently vanishing into a policy the operator believes enforces it. A
 // top-level "updated_at" becomes ExpectedUpdatedAt, so a replace from an older
 // dump is refused instead of undoing a later save.
-func readPolicyFile(path, nameOverride string) (sdk.PolicyRequest, error) {
+func readPolicyFile(in io.Reader, path, nameOverride string) (sdk.PolicyRequest, error) {
 	var raw []byte
 	var err error
 	if path == "-" {
-		raw, err = io.ReadAll(os.Stdin)
+		raw, err = io.ReadAll(in)
 	} else {
 		raw, err = os.ReadFile(path)
 	}

@@ -188,7 +188,12 @@ export function SummaryHeader({
   const supportHelper = useSupportHelper();
   const resolved = useOperatorResolved();
   const canAttach = supportHelper || mayEnterRunOrUnknown(run, principal, operator, resolved);
-  const elapsed = useElapsed(run.created_at, run.ended_at ?? run.updated_at, terminal);
+  // A run whose lease ended (a kept run stays RUNNING with no ended_at) ran until lost_at, so its clock stops there:
+  // it does not keep growing while the files are kept, and it does not jump to the cleanup time (ended_at) when the
+  // grace ends. Any other terminal run keeps its own ended_at.
+  const keptEnd = run.lost_reason === "ended" ? run.lost_at : undefined;
+  const endedAt = keptEnd ?? run.ended_at ?? run.updated_at;
+  const elapsed = useElapsed(run.created_at, endedAt, terminal || !!keptEnd);
   const sentence = statusSentence(run, terminal, pendingApprovalCount, viewerBlocked);
   // The list's chip, so a row and its page say the same thing: a live service's health in place of "Running".
   const paused = isPausedRun(run);
@@ -332,8 +337,9 @@ export function SummaryHeader({
         )}
         {/* D9: the pre-agent-start failure class (mount failure, etc.) never gets an exit code at all.
             Independent of the exit chip: a run can show one, the other, both, or neither. Bare server text,
-            no prefix — the state badge already says "Failed". */}
-        {run.failure_hint && (
+            no prefix — the state badge already says "Failed". The bare "exit code N" hint is the exit chip's own
+            number again, so it is left out when the chip shows it. */}
+        {run.failure_hint && run.failure_hint !== `exit code ${exitCode}` && (
           <Chip tone="danger" className="min-w-0 max-w-full" title={run.failure_hint}>
             <span className="block min-w-0 truncate">{run.failure_hint}</span>
           </Chip>
@@ -372,8 +378,8 @@ export function SummaryHeader({
             {run.state === "RUNNING" && canAttach ? "Interactive — attachable" : "Interactive"}
           </Chip>
         )}
-        <span className="text-muted-foreground" aria-label={`${terminal ? "Total run time" : "Running for"} ${elapsed}`}>
-          {terminal ? RUN_HEADER.RAN(elapsed, shortTime(run.ended_at ?? run.updated_at)) : elapsed}
+        <span className="text-muted-foreground" aria-label={`${terminal || keptEnd ? "Total run time" : "Running for"} ${elapsed}`}>
+          {terminal || keptEnd ? RUN_HEADER.RAN(elapsed, shortTime(endedAt)) : elapsed}
         </span>
         {/* #3034: the run's lifetime is two pill menus on the facts row, not a band under the header. */}
         {onLifetimeChanged && <RunEndsControls run={run} onChanged={onLifetimeChanged} />}

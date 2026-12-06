@@ -30,6 +30,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from ".
 import { CollapsibleCard } from "../../wardyn/collapsible-card";
 import { MINTED } from "../../wardyn/copy/credentials";
 import { inWords, OWN_TOKENS as O, SERVICES as T } from "../../wardyn/copy/service-tokens";
+import { TOKEN_KIND } from "../../wardyn/copy/token-kind";
 import { useOperator } from "../../wardyn/operator-context";
 import { Chip } from "../../wardyn/primitives";
 import { ErrorState, failureSentence, TableSkeleton } from "../../wardyn/states";
@@ -200,6 +201,7 @@ function TokenRow({ t, onRevoke }: { t: ApiToken; onRevoke: (t: ApiToken) => voi
           <span className="font-mono text-xs">{t.name}</span>
           {t.revoked_at ? <Chip tone="neutral" dot>{T.REVOKED}</Chip> : expired ? <Chip tone="neutral" dot>{T.EXPIRED}</Chip> : null}
           {t.inbound && <Chip tone="neutral">{T.INBOUND_ONLY}</Chip>}
+          {t.kind === "assistant" && <Chip tone="neutral">{TOKEN_KIND.ASSISTANT_ONLY}</Chip>}
         </span>
         <span className="block text-xs text-muted-foreground">{T.CREATED(inWords(t.created_at))}</span>
       </TableCell>
