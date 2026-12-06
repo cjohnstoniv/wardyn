@@ -162,6 +162,21 @@ func (h *sinkHarness) waitEnded(n int) {
 	h.t.Fatalf("sink saw fewer than %d session ends", n)
 }
 
+// waitReady waits until the run's session is ready: a proxy has its accept and first grant just before then, and
+// Tick skips a session that is not.
+func (h *sinkHarness) waitReady() {
+	h.t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		h.sink.mu.Lock()
+		ss := h.sink.runs[h.id].sess
+		h.sink.mu.Unlock()
+		if ss != nil && ss.ready.Load() {
+			return
+		}
+	}
+	h.t.Fatal("the run's session did not become ready")
+}
+
 // TestSpoolSinkHandshake: a wrong key gets no reply (the compare is constant
 // time over sha256(key)); an unknown run likewise; the right key is accepted
 // with a persisted gen and a write-ahead grant; a second session supersedes
@@ -283,12 +298,38 @@ func TestSpoolSinkDrainNoReconnectEndsAtTheBound(t *testing.T) {
 	t.Cleanup(func() { sinkDrainTimeout = old })
 	h := newSinkHarness(t)
 	start := time.Now()
-	if _, err := h.sink.Drain(t.Context(), h.id); !errors.Is(err, errNoSinkSession) || time.Since(start) < 250*time.Millisecond {
+	if _, err := h.sink.Drain(t.Context(), h.id); !errors.Is(err, errNoSinkSession) || errors.Is(err, errNothingToDrain) || time.Since(start) < 250*time.Millisecond {
 		t.Fatalf("drain with no session = %v after %v; want errNoSinkSession at the bound", err, time.Since(start))
 	}
 	start = time.Now()
-	if _, err := h.sink.Drain(t.Context(), uuid.New()); !errors.Is(err, errNoSinkSession) || time.Since(start) > 200*time.Millisecond {
-		t.Fatalf("drain of an unknown run = %v after %v; want errNoSinkSession at once", err, time.Since(start))
+	if _, err := h.sink.Drain(t.Context(), uuid.New()); !errors.Is(err, errNothingToDrain) || time.Since(start) > 200*time.Millisecond {
+		t.Fatalf("drain of an unknown run = %v after %v; want errNothingToDrain at once", err, time.Since(start))
+	}
+}
+
+// A drain after the settlement, as a later teardown of a stopped run makes, has nothing to drain and says so at once,
+// as distinct from a drain whose bound ended with no session.
+func TestSpoolSinkDrainAfterTheSettlement(t *testing.T) {
+	ctx := t.Context()
+	h := newSinkHarness(t)
+	c := h.dial(h.key, inst)
+	gen := proxyAccept(t, c).Gen
+	res := h.drainAsync(ctx)
+	mustRead(t, c, proxy.FrameDrain)
+	if err := proxy.WriteSinkFrame(c, proxy.SinkFrame{T: proxy.FrameDrained, Gen: gen}); err != nil {
+		t.Fatal(err)
+	}
+	if r := waitDrain(t, res, 5*time.Second); r.err != nil {
+		t.Fatal(r.err)
+	}
+	c.Close()
+	if _, err := h.sink.ProducerGone(ctx, h.id); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err := h.sink.Drain(ctx, h.id)
+	if !errors.Is(err, errNothingToDrain) || errors.Is(err, errNoSinkSession) || time.Since(start) > 200*time.Millisecond {
+		t.Fatalf("a drain after the settlement = %v after %v; want errNothingToDrain at once", err, time.Since(start))
 	}
 }
 
@@ -328,6 +369,7 @@ func TestSpoolSinkDrainExactLossAckedBeforeSeal(t *testing.T) {
 	if ackAndSeal() {
 		t.Fatal("sealed while the sink holds the writer lock")
 	}
+	c.Close() // the producer is gone
 	loss, err := h.sink.ProducerGone(ctx, h.id)
 	if err != nil || loss.Count != 1 || loss.Basis != runnerspool.LossExact {
 		t.Fatalf("loss = %+v, %v", loss, err)
@@ -457,6 +499,7 @@ func TestSpoolSinkSucceedHandsTheRunToANewProxy(t *testing.T) {
 	if _, err := h.sink.Drain(ctx, h.id); err != nil {
 		t.Fatal(err)
 	}
+	c.Close() // removed
 	if loss, err := h.sink.ProducerGone(ctx, h.id); err != nil || loss.Count != 0 {
 		t.Fatalf("settle = %+v, %v; want exact and nothing lost", loss, err)
 	}

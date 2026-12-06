@@ -29,6 +29,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/moby/moby/client"
 
+	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/federation"
 	"github.com/cjohnstoniv/wardyn/internal/placement"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -494,6 +495,42 @@ func TestDockerSinkSettlesARunItNoLongerHoldsAsDone(t *testing.T) {
 	}
 	if err := (sinkAdapter{s: h.sink}).ProducerGone(t.Context(), gone); err != nil {
 		t.Fatalf("the driver's settle of a run the sink no longer holds = %v, want nothing to do", err)
+	}
+}
+
+// The driver logs a drain that fails (drainSink). A second drain once the run is settled, as a teardown after
+// EndSandbox or the orphan sweep makes, has nothing to drain: the adapter answers nil, so nothing is logged. A drain
+// whose bound ended with no session still fails.
+func TestDockerSinkDrainAfterTheSettlementIsNoFailure(t *testing.T) {
+	ctx := t.Context()
+	h := newSinkHarness(t)
+	a := sinkAdapter{s: h.sink}
+	c := h.dial(h.key, inst)
+	gen := proxyAccept(t, c).Gen
+	go func() {
+		if f, err := read(t, c); err == nil && f.T == proxy.FrameDrain {
+			_ = proxy.WriteSinkFrame(c, proxy.SinkFrame{T: proxy.FrameDrained, Gen: gen})
+		}
+	}()
+	if err := a.Drain(ctx, h.id); err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	if err := a.ProducerGone(ctx, h.id); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Drain(ctx, h.id); err != nil {
+		t.Fatalf("the second drain = %v, want nothing to log", err)
+	}
+	if err := a.Drain(ctx, uuid.New()); err != nil {
+		t.Fatalf("a drain of a run the sink does not hold = %v, want nothing to log", err)
+	}
+	old := sinkDrainTimeout
+	sinkDrainTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { sinkDrainTimeout = old })
+	waiting := newSinkHarness(t)
+	if err := (sinkAdapter{s: waiting.sink}).Drain(ctx, waiting.id); !errors.Is(err, errNoSinkSession) {
+		t.Fatalf("a drain with no session = %v, want %v", err, errNoSinkSession)
 	}
 }
 

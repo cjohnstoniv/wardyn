@@ -9,12 +9,16 @@ import (
 	"errors"
 	"net"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
+	"github.com/cjohnstoniv/wardyn/internal/runneractivity"
 	"github.com/cjohnstoniv/wardyn/internal/runnerspool"
 )
 
@@ -47,7 +51,7 @@ func (l *stallListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	sc := &stallConn{Conn: c, held: make(chan struct{}), release: make(chan struct{}), readFailed: make(chan struct{})}
+	sc := &stallConn{Conn: c, w: newGate(), r: newGate(), interrupt: make(chan struct{}), readFailed: make(chan struct{})}
 	l.mu.Lock()
 	l.conns = append(l.conns, sc)
 	l.mu.Unlock()
@@ -65,25 +69,58 @@ func (l *stallListener) conn(t *testing.T, n int) *stallConn {
 	return l.conns[n]
 }
 
-// stallConn holds its writes once stalled, until unstalled. A held write then completes as written even if the
+// gate holds a connection's writes or reads once held, until released or the end of the test.
+type gate struct {
+	shut     atomic.Bool
+	held     chan struct{} // closed when the first held call starts waiting
+	heldOnce sync.Once
+	open     chan struct{}
+	openOnce sync.Once
+}
+
+func newGate() *gate { return &gate{held: make(chan struct{}), open: make(chan struct{})} }
+
+// hold holds every later call until release or the end of the test.
+func (g *gate) hold(t *testing.T) {
+	g.shut.Store(true)
+	t.Cleanup(g.release)
+}
+
+func (g *gate) release() { g.openOnce.Do(func() { close(g.open) }) }
+
+// pass waits while the gate is held, until it is released (true) or interrupt closes (false).
+func (g *gate) pass(interrupt <-chan struct{}) bool {
+	if !g.shut.Load() {
+		return true
+	}
+	g.heldOnce.Do(func() { close(g.held) })
+	select {
+	case <-g.open:
+		return true
+	case <-interrupt:
+		return false
+	}
+}
+
+// stallConn is the sink's side of a connection whose writes (w) or reads (r) a test holds. A held write ends early
+// when a write deadline that has passed is set, as a socket's does. Released, it completes as written even if the
 // connection was closed meanwhile, as one already in the socket's buffer does, so the sink's reader goes on to the
-// frames it had read before the close.
+// frames it had read before the close. A held read has its bytes from the socket and waits to hand them to the sink.
 type stallConn struct {
 	net.Conn
-	stalled    atomic.Bool
+	w, r       *gate
 	closed     atomic.Bool
-	held       chan struct{} // closed when the first held write starts waiting
-	heldOnce   sync.Once
-	release    chan struct{}
-	relOnce    sync.Once
+	interrupt  chan struct{} // closed when a write deadline that has passed is set
+	intOnce    sync.Once
 	readFailed chan struct{} // closed at the first read that fails
 	failOnce   sync.Once
 }
 
 func (c *stallConn) Write(p []byte) (int, error) {
-	if c.stalled.Load() {
-		c.heldOnce.Do(func() { close(c.held) })
-		<-c.release
+	if c.w.shut.Load() {
+		if !c.w.pass(c.interrupt) {
+			return 0, os.ErrDeadlineExceeded
+		}
 		if c.closed.Load() {
 			return len(p), nil
 		}
@@ -91,8 +128,18 @@ func (c *stallConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
+func (c *stallConn) SetWriteDeadline(t time.Time) error {
+	if !t.IsZero() && !t.After(time.Now()) {
+		c.intOnce.Do(func() { close(c.interrupt) })
+	}
+	return c.Conn.SetWriteDeadline(t)
+}
+
 func (c *stallConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
+	if n > 0 {
+		c.r.pass(nil)
+	}
 	if err != nil {
 		c.failOnce.Do(func() { close(c.readFailed) })
 	}
@@ -104,13 +151,19 @@ func (c *stallConn) Close() error {
 	return c.Conn.Close()
 }
 
-// stall holds every later write until unstall or the end of the test.
-func (c *stallConn) stall(t *testing.T) {
-	c.stalled.Store(true)
-	t.Cleanup(c.unstall)
+// drainSees sets drainLooked for the test: the channel closes once Drain has looked at the run and found a session
+// that match accepts (nil when it found none).
+func drainSees(t *testing.T, match func(*sinkSession) bool) <-chan struct{} {
+	ch := make(chan struct{})
+	var once sync.Once
+	drainLooked = func(ss *sinkSession) {
+		if match(ss) {
+			once.Do(func() { close(ch) })
+		}
+	}
+	t.Cleanup(func() { drainLooked = nil })
+	return ch
 }
-
-func (c *stallConn) unstall() { c.relOnce.Do(func() { close(c.release) }) }
 
 func waitClosed(t *testing.T, ch <-chan struct{}, what string) {
 	t.Helper()
@@ -154,12 +207,13 @@ func TestSpoolSinkNoFrameBeforeTheAccept(t *testing.T) {
 	h := newSinkHarnessOn(t, ln.wrap)
 	proxyAccept(t, h.dial(h.key, inst))
 	first := ln.conn(t, 0)
-	first.stall(t)
+	first.w.hold(t)
 	c := h.dial(h.key, inst)
-	waitClosed(t, first.held, "the close of the superseded session")
+	waitClosed(t, first.w.held, "the close of the superseded session")
+	found := drainSees(t, func(ss *sinkSession) bool { return ss != nil }) // the new session: the old one is retired
 	res := h.drainAsync(t.Context())
-	time.Sleep(200 * time.Millisecond) // the drain has found the new session
-	first.unstall()
+	waitClosed(t, found, "the drain's look at the new session")
+	first.w.release()
 	gen := proxyAccept(t, c).Gen
 	mustRead(t, c, proxy.FrameDrain)
 	if err := proxy.WriteSinkFrame(c, proxy.SinkFrame{T: proxy.FrameDrained, Gen: gen}); err != nil {
@@ -248,11 +302,11 @@ func TestSpoolSinkDrainBound(t *testing.T) {
 		c := h.dial(h.key, inst)
 		gen := proxyAccept(t, c).Gen
 		sc := ln.conn(t, 0)
-		sc.stall(t)
+		sc.w.hold(t)
 		if err := proxy.WriteSinkFrame(c, proxy.SinkFrame{T: proxy.FrameRecord, Gen: gen, Seq: 1, Body: h.recordBody(1, true)}); err != nil {
 			t.Fatal(err)
 		}
-		waitClosed(t, sc.held, "the record's ack write")
+		waitClosed(t, sc.w.held, "the record's ack write")
 		if r := waitDrain(t, h.drainAsync(t.Context()), 3*time.Second); !errors.Is(r.err, context.DeadlineExceeded) {
 			t.Fatalf("drain = %v; want its bound", r.err)
 		}
@@ -273,13 +327,37 @@ func TestSpoolSinkDrainBound(t *testing.T) {
 	})
 }
 
+// A cancel that comes while the drain request is being written interrupts that write, well inside Drain's bound, and
+// ends the session: a frame cut short leaves nothing that can follow it, so the proxy reconnects.
+func TestSpoolSinkDrainCancelInterruptsItsWrite(t *testing.T) {
+	ln := &stallListener{}
+	h := newSinkHarnessOn(t, ln.wrap)
+	c := h.dial(h.key, inst)
+	proxyAccept(t, c)
+	sc := ln.conn(t, 0)
+	sc.w.hold(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	res := h.drainAsync(ctx)
+	waitClosed(t, sc.w.held, "the drain request's write") // the session's only writer now
+	cancel()
+	if r := waitDrain(t, res, time.Second); !errors.Is(r.err, context.Canceled) {
+		t.Fatalf("drain = %v; want the cancel, at once", r.err)
+	}
+	h.waitEnded(1)
+	if f, err := read(t, c); err == nil {
+		t.Fatalf("the proxy read %+v on a session whose frame was cut short", f)
+	}
+}
+
 // A drain is for the producer it first found. When that producer is settled and the run handed to a new proxy
-// (Succeed) while the drain waits for a reconnect, the drain ends, and the new proxy is never asked.
+// (Succeed) while the drain waits for a reconnect, the drain ends with nothing to drain, and the new proxy is never
+// asked.
 func TestSpoolSinkDrainKeepsToItsProducer(t *testing.T) {
 	ctx := t.Context()
 	h := newSinkHarness(t)
+	pinned := drainSees(t, func(*sinkSession) bool { return true })
 	res := h.drainAsync(ctx)
-	time.Sleep(100 * time.Millisecond) // the drain waits for the first proxy to reconnect
+	waitClosed(t, pinned, "the drain's first look at the run") // it waits for the first proxy to reconnect
 	if _, err := h.sink.ProducerGone(ctx, h.id); err != nil {
 		t.Fatal(err)
 	}
@@ -296,8 +374,8 @@ func TestSpoolSinkDrainKeepsToItsProducer(t *testing.T) {
 	if f, err := proxy.ReadSinkFrame(c); !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("the new proxy read %+v (%v): a drain for the settled one reached it", f, err)
 	}
-	if r := waitDrain(t, res, 5*time.Second); !errors.Is(r.err, errNoSinkSession) {
-		t.Fatalf("drain = %v; want errNoSinkSession once its producer is settled", r.err)
+	if r := waitDrain(t, res, 5*time.Second); !errors.Is(r.err, errNothingToDrain) {
+		t.Fatalf("drain = %v; want errNothingToDrain once its producer is settled", r.err)
 	}
 }
 
@@ -310,7 +388,7 @@ func TestSpoolSinkRetiredSessionKeepsNoReceipt(t *testing.T) {
 	a := h.dial(h.key, inst)
 	genA := proxyAccept(t, a).Gen
 	first := ln.conn(t, 0)
-	first.stall(t)
+	first.w.hold(t)
 	// One write, so one TLS record: the sink has the drained reply in hand when it reads the record, and keeps it
 	// while the record's ack is held.
 	var buf bytes.Buffer
@@ -323,7 +401,7 @@ func TestSpoolSinkRetiredSessionKeepsNoReceipt(t *testing.T) {
 	if _, err := a.Write(buf.Bytes()); err != nil {
 		t.Fatal(err)
 	}
-	waitClosed(t, first.held, "the record's ack write")
+	waitClosed(t, first.w.held, "the record's ack write")
 	b := h.dial(h.key, inst)
 	genB := proxyAccept(t, b).Gen
 	if err := proxy.WriteSinkFrame(b, proxy.SinkFrame{T: proxy.FrameDrained, Gen: genB, FinalSeq: 1, Consumed: 1}); err != nil {
@@ -342,10 +420,96 @@ func TestSpoolSinkRetiredSessionKeepsNoReceipt(t *testing.T) {
 			t.Fatal("the current session's drained reply was not stored")
 		}
 	}
-	first.unstall() // the superseded session goes on to the drained reply it read
+	first.w.release() // the superseded session goes on to the drained reply it read
 	waitClosed(t, first.readFailed, "the superseded session's next read")
+	b.Close() // the producer is gone
 	loss, err := h.sink.ProducerGone(ctx, h.id)
 	if err != nil || loss.Basis != runnerspool.LossExact || loss.Count != 0 {
 		t.Fatalf("loss = %+v, %v; want exact and nothing lost, by the current session's reply", loss, err)
+	}
+}
+
+// A proxy sends its drained reply again, with more consumed, for a record it loses after the first
+// (remoteSink.lostLocked). The settlement takes a reply once the stream it came on has ended, so a correction the
+// connection has received counts even when the sink's reader has yet to apply it. A stream that has not ended within
+// sinkStreamEndWait may still correct the reply, so the settlement takes the upper bound.
+func TestSpoolSinkSettlesOnTheLastReply(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		applied bool // the sink's reader goes on to the correction, and the stream ends
+	}{{"the reader applies it", true}, {"the reader is held", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			applied := tc.applied
+			old := sinkStreamEndWait
+			sinkStreamEndWait = 300 * time.Millisecond
+			if applied {
+				sinkStreamEndWait = 5 * time.Second
+			}
+			t.Cleanup(func() { sinkStreamEndWait = old })
+			ctx := t.Context()
+			ln := &stallListener{}
+			h := newSinkHarnessOn(t, ln.wrap)
+			c := h.dial(h.key, inst)
+			gen := proxyAccept(t, c).Gen
+			h.record(c, gen, 1, true)
+			res := h.drainAsync(ctx)
+			mustRead(t, c, proxy.FrameDrain)
+			if err := proxy.WriteSinkFrame(c, proxy.SinkFrame{T: proxy.FrameDrained, Gen: gen, FinalSeq: 1, Consumed: 1}); err != nil {
+				t.Fatal(err)
+			}
+			if r := waitDrain(t, res, 5*time.Second); r.err != nil || r.d.Consumed != 1 {
+				t.Fatalf("drain = %+v, %v; want the first reply", r.d, r.err)
+			}
+			sc := ln.conn(t, 0)
+			sc.r.hold(t)
+			if err := proxy.WriteSinkFrame(c, proxy.SinkFrame{T: proxy.FrameDrained, Gen: gen, FinalSeq: 1, Consumed: 2}); err != nil {
+				t.Fatal(err)
+			}
+			c.Close() // the producer is gone
+			waitClosed(t, sc.r.held, "the corrected reply's arrival")
+			l, err := h.sink.Liability(ctx, h.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := runnerspool.Loss{Count: uint64(l.Grant.Through - 1), Basis: runnerspool.LossUpperBound}
+			if applied {
+				sc.r.release()
+				want = runnerspool.Loss{Count: 1, Basis: runnerspool.LossExact}
+			}
+			if loss, err := h.sink.ProducerGone(ctx, h.id); err != nil || loss != want {
+				t.Fatalf("loss = %+v, %v; want %+v", loss, err, want)
+			}
+		})
+	}
+}
+
+// Tick does not wait for a session whose accept is still being written: that session's first grant is still to
+// come, and the wait would hold every other run's regrant behind it. The next Tick sends the session what it skipped.
+func TestSpoolSinkTickSkipsASessionNotYetReady(t *testing.T) {
+	ln := &stallListener{}
+	h := newSinkHarnessOn(t, ln.wrap)
+	proxyAccept(t, h.dial(h.key, inst))
+	first := ln.conn(t, 0)
+	first.w.hold(t)
+	c := h.dial(h.key, inst)
+	// The new session is published, not ready. A new activity epoch gives a regrant a grant to send.
+	waitClosed(t, first.w.held, "the close of the superseded session")
+	epoch := uuid.New()
+	if err := runneractivity.Publish(filepath.Join(h.dir, "spools", h.id.String()), epoch); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	start := time.Now()
+	h.sink.Tick(ctx)
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("Tick took %v: it waited for a session not yet ready", d)
+	}
+	first.w.release()
+	proxyAccept(t, c)
+	h.waitReady()
+	h.sink.Tick(ctx)
+	if g := mustRead(t, c, proxy.FrameGrant); g.Epoch != epoch {
+		t.Fatalf("grant after the skip = %+v; want the new epoch %v", g, epoch)
 	}
 }
