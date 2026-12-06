@@ -135,8 +135,8 @@ func explainRunPolicy(base *types.RunPolicySpec, resolved types.RunPolicySpec, e
 	groups := map[changeKey]*runPolicyChange{}
 	put := func(field, entry string, added bool) {
 		cause, profile, at := x.cause(field, entry, added)
-		if field == fieldDesktop && cause != causeWalls && cause != causeWallPreset {
-			return // only a person's walls or the run's wall preset are said to narrow the desktop; any other layer's change stays unshown
+		if field == fieldDesktop && cause != causeWalls && cause != causeWallPreset && cause != causeAgentRules {
+			return // only a person's walls, the run's wall preset or an agent's rules (which meet the same wall steps) are said to narrow the desktop; any other layer's change stays unshown
 		}
 		k := changeKey{cause: cause, field: field, profile: profile}
 		if at != nil {
@@ -177,7 +177,13 @@ func explainRunPolicy(base *types.RunPolicySpec, resolved types.RunPolicySpec, e
 		if fa, fb := slices.Index(policyFieldOrder, a.Field), slices.Index(policyFieldOrder, b.Field); fa != fb {
 			return fa < fb
 		}
-		return a.At != nil && b.At != nil && a.At.Before(*b.At)
+		if a.At != nil && b.At != nil && !a.At.Equal(*b.At) {
+			return a.At.Before(*b.At)
+		}
+		if a.Agent != b.Agent { // two agents narrowing one field tie on all of the above, and the map is unordered
+			return a.Agent < b.Agent
+		}
+		return a.Unit < b.Unit
 	})
 	for i := range out {
 		if out[i].Cause == causeLimits {

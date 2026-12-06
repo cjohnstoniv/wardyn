@@ -42,3 +42,34 @@ func TestPolicyViewAttributesAgentRules(t *testing.T) {
 		t.Errorf("agent_rules must list after walls: %+v", got)
 	}
 }
+
+// TestPolicyViewAgentRulesDesktopAndTies: an agent's rules that block a desktop direction are shown as the cause
+// of that change, and two agents narrowing the same field list in the same order every time, by harness.
+func TestPolicyViewAgentRulesDesktopAndTies(t *testing.T) {
+	open := types.DesktopControls{CopyOut: types.TransferAllowed}
+	blocked := types.DesktopControls{CopyOut: types.TransferBlocked}
+	base := pvSpec([]string{"a.example", "b.example", "c.example"}, func(s *types.RunPolicySpec) { s.Desktop = &open })
+	resolved := pvSpec([]string{"a.example"}, func(s *types.RunPolicySpec) { s.Desktop = &blocked })
+	ev := evidenceOf(func(e *auditEvidence) {
+		e.agentRules = []agentRulesSourceRecord{
+			{Harness: "codex", Version: 1, WallsSourceRecord: &wallsSourceRecord{Narrowed: []string{fieldDesktop}, Added: map[string][]string{fieldDesktop: {"Block copy out"}},
+				Removed: map[string][]string{fieldAllowed: {"c.example"}}}},
+			{Harness: "claude-code", Version: 2, WallsSourceRecord: &wallsSourceRecord{Removed: map[string][]string{fieldAllowed: {"b.example"}}}},
+		}
+	})
+	for range 20 { // map iteration order differs from call to call
+		got := explainRunPolicy(&base, resolved, ev, types.SiteConfig{}, types.AgentRun{})
+		if c := pvChange(got, causeAgentRules, fieldDesktop); c == nil || c.Agent != "codex" || !slices.Equal(c.Added, []string{"Block copy out"}) {
+			t.Fatalf("desktop change = %+v, want agent_rules under codex adding Block copy out (changes %+v)", c, got)
+		}
+		var agents []string
+		for _, c := range got {
+			if c.Cause == causeAgentRules && c.Field == fieldAllowed {
+				agents = append(agents, c.Agent)
+			}
+		}
+		if !slices.Equal(agents, []string{"claude-code", "codex"}) {
+			t.Fatalf("allowed_domains agent_rules changes by agent = %v, want claude-code then codex (changes %+v)", agents, got)
+		}
+	}
+}
