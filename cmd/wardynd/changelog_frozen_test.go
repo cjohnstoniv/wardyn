@@ -96,6 +96,8 @@ var changelogPreexistingCorrections = map[string]string{
 	"0.10.2": "1255b0d2a9e0e8b382d2f3b3e360f8e179cd3378", // changelog: correct the 0.10.2 line on held drive deletes
 	// 0.11.0-rc.2 named the MDM device certificate's migration 0400_runner_device_cert; the file is 0404_runner_device_cert.
 	"0.11.0-rc.2": "cd3d9591690a3e68475ed8fff815c5d44e45f16d", // docs: the 0.11.0-rc.2 MDM note names migration 0404_runner_device_cert
+	// 0.11.0-rc.13 said multi-node user-namespace probing was planned for 0.11.1; no release schedules it.
+	"0.11.0-rc.13": "2389fe130036964fcb07472bc6344770a0f840d8", // docs: the 0.11.0-rc.13 user-namespace note no longer promises multi-node probing for 0.11.1
 }
 
 // changelogKnownGaps matches the spellings the #466 move unified into one
