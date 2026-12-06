@@ -6,7 +6,8 @@ Names are used nominatively; no endorsement by or of any project is implied.
 
 ## Decision
 
-- Wardyn wires existing components together and invents no cryptographic primitive. Where a Wardyn-built mechanism has a maintained alternative, this record lists it below, though not every such mechanism is a row yet.
+- Wardyn uses established cryptographic primitives. The table records Wardyn-built mechanisms reviewed so far and candidate upstream replacements.
+- Not yet evaluated: the OCI registry client, the vault adapters and the SSH gateway.
 - Each item below names what Wardyn does today, the upstream component that might replace a Wardyn-built part, and what has to be shown first.
 - Until an item leaves this record, the Wardyn-built part stays the enforcing path, and its fail-closed behaviour is unchanged.
 - Every licence below was read from the project's own licence file at the version named, on 2026-12-03.
