@@ -174,7 +174,7 @@ func workloadApplyCmd(client clientFn) *cobra.Command {
 	fileFlag(cmd, &file)
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "write nothing: print the diff against the stored workload and the setup checklist of the run it would start")
 	cmd.Flags().BoolVar(&wait, "wait", false, "follow each launched run until it completes (until it is running, for a service); exit with the run's outcome")
-	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Minute, "give up waiting after this long (with --wait; exit 124). The run keeps going")
+	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Minute, "give up waiting after this long (with --wait; exit 124). Bounds the requests too. Ending the wait does not end the run: a created run stays queued or keeps running (check it with 'wardyn run get', end it with 'wardyn run kill'). Must be positive")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit the results as a JSON array (progress goes to stderr)")
 	usageExitsTwo(cmd)
 	return cmd

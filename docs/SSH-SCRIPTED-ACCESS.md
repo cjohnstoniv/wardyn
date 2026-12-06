@@ -52,8 +52,9 @@ wardyn run ssh <id> --json                                   # -> {"host","port"
 - And `--timeout` (default `5m`, must be positive)
   exits `124` rather than hanging a script forever.
 - The timeout bounds the
-  requests too, and does not stop the run: on a `124` the run keeps running and
-  holds its sandbox and credentials until it ends (see
+  requests too, and does not stop the run: on a `124` a run already created stays
+  queued or keeps running, and once started it holds its sandbox and credentials
+  until it ends (see
   [ci-jobs-as-runs.md](ci-jobs-as-runs.md), "On `124`, kill the run").
 - **`wardyn run ssh <run-id> --json`** ([`cmd/wardyn/ssh.go`](../cmd/wardyn/ssh.go)) is the same `/healthz`
   read `--print`/`--config` use, shaped for a program instead of a terminal:
