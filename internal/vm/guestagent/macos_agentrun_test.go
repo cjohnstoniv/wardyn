@@ -617,14 +617,18 @@ func TestAgentRunGitIdentityOnlyWhereTheScrubCleans(t *testing.T) {
 		return b
 	}
 	alice := gitAuthorSection("name", "alice") + gitAuthorSection("email", "alice@wardyn.local")
-	// routes is how many bytes prepare's own global writes (safe.directory, a broker route) add to an XDG-only
-	// home's file, measured with no author to write.
+	// routes is how many bytes prepare's own global writes (safe.directory, a broker route, the start folder's
+	// safe.directory, all before the author) add to an XDG-only home's file, measured with no author to write.
+	start, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	routes := func() int {
 		_, root := scrubOn(t, &fakeRunner{})
 		home := filepath.Join(root, MacAgentHome)
 		writeHome(t, home, xdgRel, "[core]\n")
 		a := &AgentRun{Run: runCommand, Stderr: io.Discard, Env: map[string]string{"HOME": home, "PATH": filepath.Dir(gitBin),
-			"GIT_CONFIG_NOSYSTEM": "1", "WARDYN_GIT_PAT_BROKER_HOSTS": "dev.azure.com"}}
+			"GIT_CONFIG_NOSYSTEM": "1", "WARDYN_GIT_PAT_BROKER_HOSTS": "dev.azure.com", "WARDYN_START_FOLDER": start}}
 		if _, err := a.prepare(""); err != nil {
 			t.Fatal(err)
 		}
@@ -653,7 +657,7 @@ func TestAgentRunGitIdentityOnlyWhereTheScrubCleans(t *testing.T) {
 		}, false, false},
 		{"a file the author just fits", func(home string) { writeHome(t, home, xdgRel, pad(scrubReadMax-len(alice))) }, true, false},
 		{"a file one byte too large for the author", func(home string) { writeHome(t, home, xdgRel, pad(scrubReadMax-len(alice)+1)) }, false, false},
-		{"an XDG-only file the broker route takes one byte past the limit with the author", func(home string) {
+		{"an XDG-only file the launcher's own writes take one byte past the limit with the author", func(home string) {
 			writeHome(t, home, xdgRel, pad(scrubReadMax-len(alice)-routes+1))
 		}, false, true},
 	} {
@@ -675,7 +679,7 @@ func TestAgentRunGitIdentityOnlyWhereTheScrubCleans(t *testing.T) {
 		before := snapshot()
 		prepare := func(person string) *AgentRun {
 			a := &AgentRun{Run: runCommand, Stderr: io.Discard, Env: map[string]string{"HOME": home, "PATH": filepath.Dir(gitBin),
-				"GIT_CONFIG_NOSYSTEM": "1", "WARDYN_GIT_PAT_BROKER_HOSTS": "dev.azure.com",
+				"GIT_CONFIG_NOSYSTEM": "1", "WARDYN_GIT_PAT_BROKER_HOSTS": "dev.azure.com", "WARDYN_START_FOLDER": start,
 				"GIT_AUTHOR_NAME": person, "GIT_AUTHOR_EMAIL": person + "@wardyn.local",
 				"GIT_COMMITTER_NAME": "wardyn-agent:claude-code", "GIT_COMMITTER_EMAIL": "run-1@agent.wardyn.local"}}
 			if _, err := a.prepare(""); err != nil {

@@ -311,10 +311,12 @@ func (a *AgentRun) prepare(harness string) (string, error) {
 	}
 	_ = a.git("", "config", "--global", "--add", "safe.directory", "*")
 	a.gitBrokerRoutes()
-	// Last of the launcher's git config writes, so its size check sees the file as the run will leave it.
-	a.gitIdentity()
 	a.clones(workdir)
-	return a.resolveWorkdir(workdir)
+	dir, err := a.resolveWorkdir(workdir)
+	// After every other launcher write to git's global config (safe.directory, the broker routes, the clones'
+	// push.default, the start folder's safe.directory), so its size check sees the file as the run leaves it.
+	a.gitIdentity()
+	return dir, err
 }
 
 func cmpOr(a, b string) string {
