@@ -6,6 +6,8 @@ package api
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -13,13 +15,15 @@ import (
 )
 
 // sharedStoreReplica is a store that another replica changes between this pass's reads and its removal: the
-// first RunImageUse read answers the rows as they were, and every later one answers after.
+// first RunImageUse read answers the rows as they were, and every later one answers after. A workspace read is
+// the pass's own once; the re-read at the removal asks WorkspaceImageRefUsed, never for the whole list.
 type sharedStoreReplica struct {
 	reuseUseStore
 	after   []store.RunImageUse
 	lateWs  []types.Workspace
-	lateErr error
+	failOne error // the first re-read of the runs fails with it
 	lists   int
+	checks  int
 }
 
 func (s *sharedStoreReplica) RunImageUse(ctx context.Context, refs []string) ([]store.RunImageUse, error) {
@@ -27,41 +31,42 @@ func (s *sharedStoreReplica) RunImageUse(ctx context.Context, refs []string) ([]
 		return s.reuseUseStore.RunImageUse(ctx, refs)
 	}
 	s.useCalls++
-	if s.lateErr != nil {
-		return nil, s.lateErr
+	if err := s.failOne; err != nil {
+		s.failOne = nil
+		return nil, err
 	}
 	return s.after, nil
 }
 
 func (s *sharedStoreReplica) ListWorkspaces(ctx context.Context) ([]types.Workspace, error) {
-	if s.lists++; s.lists > 1 {
-		return s.lateWs, nil
-	}
+	s.lists++
 	return s.reuseUseStore.ListWorkspaces(ctx)
+}
+
+func (s *sharedStoreReplica) WorkspaceImageRefUsed(_ context.Context, ref string) (bool, error) {
+	s.checks++
+	return slices.ContainsFunc(s.lateWs, func(ws types.Workspace) bool { return ws.ImageRef == ref }), nil
 }
 
 // A launch on another replica that shares the database records the tag, or a workspace takes it, after this pass
 // read the runs and before it removes the tag: the use is read again at the removal and the tag stays. With
-// nothing changed the tag goes, and a re-read that fails removes nothing and is counted.
+// nothing changed the tag goes. The re-read asks for this tag's workspaces alone, not for every workspace.
 func TestReclaimReuseImages_ReadsTheUseAgainAtTheRemoval(t *testing.T) {
 	free := []store.RunImageUse{{Ref: reclaimRef, LastCreated: reclaimOld}}
 	for _, c := range []struct {
 		name       string
 		after      []store.RunImageUse
 		ws         []types.Workspace
-		readErr    error
 		wantRemove bool
-		wantFailed int
 	}{
-		{"nothing changed", free, nil, nil, true, 0},
-		{"a run on another replica took it", []store.RunImageUse{{Ref: reclaimRef, LastCreated: reclaimOld, InUse: true}}, nil, nil, false, 0},
-		{"a run was created from it", []store.RunImageUse{{Ref: reclaimRef, LastCreated: reclaimRecent}}, nil, nil, false, 0},
-		{"a workspace took it", free, []types.Workspace{{ImageRef: reclaimRef}}, nil, false, 0},
-		{"the run read fails", nil, nil, errors.New("store down"), false, 1},
+		{"nothing changed", free, nil, true},
+		{"a run on another replica took it", []store.RunImageUse{{Ref: reclaimRef, LastCreated: reclaimOld, InUse: true}}, nil, false},
+		{"a run was created from it", []store.RunImageUse{{Ref: reclaimRef, LastCreated: reclaimRecent}}, nil, false},
+		{"a workspace took it", free, []types.Workspace{{ImageRef: reclaimRef}}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rb := &reuseReclaimBuilder{images: []ReuseImage{{Ref: reclaimRef, Created: reclaimOld}}}
-			st := &sharedStoreReplica{reuseUseStore: reuseUseStore{rows: free}, after: c.after, lateWs: c.ws, lateErr: c.readErr}
+			st := &sharedStoreReplica{reuseUseStore: reuseUseStore{rows: free}, after: c.after, lateWs: c.ws}
 			srv, h := reuseReclaimServer(t, st)
 			if err := srv.reclaimReuseImages(t.Context(), rb, reclaimNow); err != nil {
 				t.Fatalf("reclaimReuseImages: %v", err)
@@ -69,16 +74,35 @@ func TestReclaimReuseImages_ReadsTheUseAgainAtTheRemoval(t *testing.T) {
 			if got := rb.removedRefs(); (len(got) == 1) != c.wantRemove {
 				t.Errorf("removed %v, want removal: %v", got, c.wantRemove)
 			}
-			evs := reclaimAudits(h)
-			switch {
-			case c.wantRemove && len(evs) != 1:
-				t.Errorf("got %d image.reuse.reclaim rows, want 1", len(evs))
-			case !c.wantRemove && c.wantFailed == 0 && len(evs) != 0:
-				t.Errorf("wrote %d rows for a tag that stayed, want none", len(evs))
+			if evs := reclaimAudits(h); c.wantRemove != (len(evs) == 1) {
+				t.Errorf("got %d image.reuse.reclaim rows, want one only when the tag went", len(evs))
 			}
-			if st.useCalls < 2 {
-				t.Errorf("RunImageUse called %d times, want the pass's read and one at the removal", st.useCalls)
+			if st.useCalls != 2 || st.lists != 1 || st.checks != 1 {
+				t.Errorf("run reads %d, workspace lists %d, targeted checks %d; want 2, 1 and 1", st.useCalls, st.lists, st.checks)
 			}
 		})
+	}
+}
+
+// A re-read that fails removes nothing of that tag and is counted as failed, and the next tag still goes.
+func TestReclaimReuseImages_AFailedReReadIsCountedAndTheRestGo(t *testing.T) {
+	r1 := "wardyn-byoi/reuse:" + strings.Repeat("1", 64)
+	r2 := "wardyn-byoi/reuse:" + strings.Repeat("2", 64)
+	rows := []store.RunImageUse{{Ref: r1, LastCreated: reclaimOld}, {Ref: r2, LastCreated: reclaimOld}}
+	rb := &reuseReclaimBuilder{images: []ReuseImage{{Ref: r1, Created: reclaimOld}, {Ref: r2, Created: reclaimOld}}}
+	st := &sharedStoreReplica{reuseUseStore: reuseUseStore{rows: rows}, after: rows, failOne: errors.New("store down")}
+	srv, h := reuseReclaimServer(t, st)
+	if err := srv.reclaimReuseImages(t.Context(), rb, reclaimNow); err != nil {
+		t.Fatalf("reclaimReuseImages: %v", err)
+	}
+	if got := rb.removedRefs(); len(got) != 1 || got[0] != r2 {
+		t.Fatalf("removed %v, want [%s]", got, r2)
+	}
+	evs := reclaimAudits(h)
+	if len(evs) != 1 {
+		t.Fatalf("got %d rows, want 1", len(evs))
+	}
+	if want := `{"failed":1,"max_age_days":7,"removed":["` + r2 + `"]}`; string(evs[0].Data) != want {
+		t.Errorf("data = %s, want %s", evs[0].Data, want)
 	}
 }

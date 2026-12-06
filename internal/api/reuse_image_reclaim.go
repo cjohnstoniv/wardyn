@@ -164,16 +164,26 @@ func reuseImageReclaimable(u store.RunImageUse, recorded bool, ref string, wss [
 // errReuseImageTaken is why a removal was not made: the image's use, read again at the removal, no longer allows it.
 var errReuseImageTaken = errors.New("a run or workspace now uses the reuse image")
 
-// reuseImageStillFree reads ref's use and the workspaces again, with no state of the pass's earlier reads, and
-// returns errReuseImageTaken when the image may no longer be removed (a launch on another replica recorded it since
-// the pass read), or the read's error. It removes nothing.
+// reuseImageStillFree reads ref's use again, with no state of the pass's earlier reads, and returns
+// errReuseImageTaken when the image may no longer be removed (a launch on another replica recorded it since the
+// pass read), or the read's error. It runs with the process's image holds locked, so it reads only what it must: the
+// runs that record ref, and whether any workspace does (a store that cannot answer that alone lists them all). It
+// removes nothing.
 func (s *Server) reuseImageStillFree(ctx context.Context, uses store.RunImageUseReader, ref string, cutoff time.Time) error {
 	rows, err := uses.RunImageUse(ctx, []string{ref})
 	if err != nil {
 		return fmt.Errorf("read the runs that used a reuse image again: %w", err)
 	}
-	wss, err := s.cfg.Store.ListWorkspaces(ctx)
-	if err != nil {
+	var wss []types.Workspace
+	if r, ok := s.cfg.Store.(store.WorkspaceImageRefReader); ok {
+		used, err := r.WorkspaceImageRefUsed(ctx, ref)
+		if err != nil {
+			return fmt.Errorf("read the workspaces that record a reuse image again: %w", err)
+		}
+		if used {
+			wss = []types.Workspace{{ImageRef: ref}}
+		}
+	} else if wss, err = s.cfg.Store.ListWorkspaces(ctx); err != nil {
 		return fmt.Errorf("list workspaces again: %w", err)
 	}
 	for _, u := range rows {

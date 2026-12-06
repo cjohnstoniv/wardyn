@@ -19,7 +19,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - **A boot warning and a `preview_domain` setup row now flag a preview domain that is the console's own host or a subdomain of it**, where a page served from a preview can set cookies the console receives. Nothing else changes: a preview on its own domain gives neither.
 - **The Walls views no longer count the push ruleset evidence row (`brokered:git:forge-ruleset`) as an allowed request.** It is classed with the configuration rows, as `docs/AUDIT-ACTIONS.md` describes it.
 - **A health probe that carries an assistant token no longer writes an `authz.denied` audit row on every probe.** The same token on any other route outside its allow-list is still refused and recorded.
-- **The reusable-image reclaim reads an image's use again at the removal**, so a launch on another replica that shares the database keeps an image it has just taken.
+- **The reusable-image reclaim reads an image's use again at the removal**, which narrows the window in which a launch on another replica that shares the database can lose an image it has just taken. It does not close it: a launch that records its image after that read can still lose it.
 - **A confirmation that ends a fetching assistant session now stops a run another confirmation had attached meanwhile**, so no run is left without a session.
 
 ## [0.11.0-rc.13] — 2026-12-04
