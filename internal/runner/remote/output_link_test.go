@@ -402,3 +402,44 @@ func TestOutputYieldedSinkDoesNotEndWithAWriteError(t *testing.T) {
 		t.Fatal("the sink was never finished")
 	}
 }
+
+// A recovery's answer that the output cannot be recovered, arriving after a yield has taken the sink, does not end
+// the sink: the yield's own finish is its end.
+func TestOutputStaleUnrecoverableAnswerDoesNotEndAYieldedSink(t *testing.T) {
+	ctx := t.Context()
+	asked, answer := make(chan struct{}), make(chan struct{})
+	yielding, releaseYield := make(chan struct{}), make(chan struct{})
+	var askOnce, answerOnce, yieldOnce sync.Once
+	relAnswer := func() { answerOnce.Do(func() { close(answer) }) }
+	relYield := func() { yieldOnce.Do(func() { close(releaseYield) }) }
+	t.Cleanup(func() { relAnswer(); relYield() })
+	s, _ := newLauncher(ctx, Options{OutputYielded: func(uuid.UUID) { close(yielding); <-releaseYield }},
+		func(ctx context.Context, _ *runnerwire.Peer, _ uint32, _ runnerwire.RecoverOutputArgs) (any, error) {
+			askOnce.Do(func() { close(asked) })
+			select {
+			case <-answer:
+			case <-ctx.Done():
+			}
+			return runnerwire.RecoverResult{Unrecoverable: true}, nil
+		})
+	run := uuid.New()
+	w := newEndBuf()
+	sink := addSink(t, s, run, "", w, "")
+	recovered := make(chan struct{})
+	go func() { s.recoverStalled(run, sink, "runner:x/a"); close(recovered) }()
+	awaitSignal(t, asked, "the recovery call")
+	go s.yieldSink(run, sink)
+	awaitSignal(t, yielding, "the yield callback") // the sink is taken; its own finish waits behind the callback
+	relAnswer()
+	awaitSignal(t, recovered, "the recovery returning")
+	relYield()
+
+	select {
+	case err := <-w.end:
+		if err != errOutputYielded {
+			t.Fatalf("the sink finished with %v, want the yield", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sink was never finished")
+	}
+}

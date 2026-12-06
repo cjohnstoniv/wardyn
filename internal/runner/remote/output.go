@@ -937,7 +937,7 @@ func (s *Substrate) recoverStalled(id uuid.UUID, sink *outputSink, ref string) {
 		return
 	}
 	if res.Unrecoverable {
-		sink.finish(runner.ErrOutputUnrecoverable)
+		sink.finishUnlessYielded(runner.ErrOutputUnrecoverable) // a yield may have taken the sink since the call began
 		return
 	}
 	st, err := sess.TakeStream(res.Stream)
@@ -952,7 +952,7 @@ func (s *Substrate) recoverStalled(id uuid.UUID, sink *outputSink, ref string) {
 	sink.mu.Unlock()
 	if past {
 		_ = st.Close()
-		sink.finish(runner.ErrOutputUnrecoverable)
+		sink.finishUnlessYielded(runner.ErrOutputUnrecoverable)
 		return
 	}
 	_ = s.receiveOutput(id, sink, st, res.Gap)
