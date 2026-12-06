@@ -84,6 +84,16 @@ export function rowPresentation(run: AgentRun, adminView = false): RowPresentati
     const you = a.by === "you";
     switch (a.kind) {
       case "approval":
+        // by=none: the hold is open to no one under its cap, so it must not read as waiting for an admin.
+        if (a.by === "none") {
+          return {
+            hue: "amber",
+            word: RUNS_ROW_WORD.HELD_NO_DECISION,
+            subword: RUN_WAIT.waitingHeld(a.pending),
+            action: null,
+            needsYou: false,
+          };
+        }
         // by=admin is a wait this viewer cannot clear: neutral wait copy, never a "needs you".
         if (!you) {
           return {
