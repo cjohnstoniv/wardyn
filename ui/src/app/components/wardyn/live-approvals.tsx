@@ -535,6 +535,18 @@ export function LiveApprovals({
     focusAfter.current = id;
     bumpFocus();
   };
+  // The control that opened the Deny confirmation (a row's Deny button, or the caret beside it), so closing it can go back there.
+  const denyOpener = React.useRef<{ id: string; el: HTMLElement | null } | null>(null);
+  const denyCaretEls = React.useRef(new Map<string, HTMLButtonElement>());
+  // The dialog closing, by Cancel or after a decision: back to the opener while it is still there and on, else its row,
+  // else the heading row, else the strip's one line. Never the page.
+  const denyClosed = () => {
+    const o = denyOpener.current;
+    denyOpener.current = null;
+    const el = o?.el;
+    const back = el && el.isConnected && !(el instanceof HTMLButtonElement && el.disabled) ? el : undefined;
+    (back ?? (o ? rowEls.current.get(o.id) : undefined) ?? headingEl.current ?? quietEl.current)?.focus();
+  };
   const decided = (id: string) => {
     decidedRow.current = { id, next: shownIds.current[shownIds.current.indexOf(id) + 1] };
     bumpFocus();
@@ -852,7 +864,11 @@ export function LiveApprovals({
               className={scoped ? "h-7 ml-1 rounded-r-none border-r-0" : "h-7 ml-1"}
               disabled={denyOff}
               // A row capped below This run is denied for Once: Until would need an expiry the bare button has no picker for.
-              onClick={() => { if (actableNow(a.id, false)) setDenyTarget({ request: a, scope: scoped && aboveCap("run", a.max_scope) ? "once" : "run" }); }}
+              onClick={(e) => {
+                if (!actableNow(a.id, false)) return;
+                denyOpener.current = { id: a.id, el: e.currentTarget };
+                setDenyTarget({ request: a, scope: scoped && aboveCap("run", a.max_scope) ? "once" : "run" });
+              }}
             >
               {busyRows.has(a.id) && decidingSpinner ? (
                 <Loader2 className="size-3.5 animate-spin" />
@@ -871,8 +887,16 @@ export function LiveApprovals({
                 latestCap={() => latestCap(a.id)}
                 triggerClassName="rounded-l-none"
                 disabled={denyOff}
+                triggerRef={(el) => {
+                  if (el) denyCaretEls.current.set(a.id, el);
+                  else denyCaretEls.current.delete(a.id);
+                }}
                 onMenuLost={() => menuLost(a.id)}
-                onPick={(scope, until) => { if (actableNow(a.id, false)) setDenyTarget({ request: a, scope, until }); }}
+                onPick={(scope, until) => {
+                  if (!actableNow(a.id, false)) return;
+                  denyOpener.current = { id: a.id, el: denyCaretEls.current.get(a.id) ?? null };
+                  setDenyTarget({ request: a, scope, until });
+                }}
               />
             )}
             </div>
@@ -902,7 +926,12 @@ export function LiveApprovals({
         </button>
       )}
       <AlertDialog open={!!denyTarget} onOpenChange={(o) => !o && setDenyTarget(null)}>
-        <AlertDialogContent>
+        <AlertDialogContent
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            denyClosed();
+          }}
+        >
           <AlertDialogHeader>
             <AlertDialogTitle>
               Deny <Mono>{denyTarget ? clip(rowLabel(denyTarget.request)) : ""}</Mono>?

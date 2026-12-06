@@ -57,6 +57,7 @@ export function ScopeMenu({
   maxScope,
   latestCap,
   triggerClassName,
+  triggerRef,
   disabled,
   onMenuLost,
   onPick,
@@ -73,6 +74,8 @@ export function ScopeMenu({
   // The cap as of the newest answer received, which a pick is checked against instead of the last render's.
   latestCap: () => ApprovalScope | undefined;
   triggerClassName?: string;
+  // The caret's own element, for a caller that returns focus to it.
+  triggerRef?: React.Ref<HTMLButtonElement>;
   // The row's own button state (who may act, walls, a decision outstanding): the caret follows it and an open menu closes.
   disabled: boolean;
   // Called when an open menu is taken away (its row turned off, or left the strip), so the strip can place focus.
@@ -172,7 +175,7 @@ export function ScopeMenu({
       <PopoverTrigger asChild>
         {/* Deliberately not named "…approve…"/"…deny…" — see the row comment
             above this component's two mount sites. */}
-        <Button size="sm" variant={verb === "approve" ? "info" : "outline"} className={cn("h-7 w-6 p-0", triggerClassName)} aria-label="More options" disabled={disabled}>
+        <Button ref={triggerRef} size="sm" variant={verb === "approve" ? "info" : "outline"} className={cn("h-7 w-6 p-0", triggerClassName)} aria-label="More options" disabled={disabled}>
           <ChevronDown className="size-3.5" />
         </Button>
       </PopoverTrigger>
