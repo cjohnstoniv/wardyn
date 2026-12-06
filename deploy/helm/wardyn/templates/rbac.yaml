@@ -128,6 +128,23 @@ rather than read as off.
 {{- if and .Values.k8s.enabled (($agentSandbox.keep | default dict).enabled) (not (include "wardyn.runService" .)) -}}
 {{- fail "wardyn: k8s.agentSandbox.keep.enabled needs k8s.runService.enabled=true: a kept run reaches its proxy through its own Service, and wardynd refuses to start with keep on and the run Service off. Set k8s.runService.enabled=true, or turn keep off." -}}
 {{- end -}}
+{{- /* The effective env, as deployment.yaml renders it: .Values.env, then extraEnv, which wins. */ -}}
+{{- $effEnv := dict -}}
+{{- range $k, $v := .Values.env }}{{ $_ := set $effEnv $k (toString $v) }}{{ end -}}
+{{- range .Values.extraEnv }}{{ if hasKey . "value" }}{{ $_ := set $effEnv (.name | toString) (toString .value) }}{{ else }}{{ $_ := set $effEnv (.name | toString) "<valueFrom>" }}{{ end }}{{ end -}}
+{{- $off := list "" "0" "false" "no" "off" -}}
+{{- /* Keep needs the run Service. An env or extraEnv entry can turn keep on whatever k8s.agentSandbox says, and the chart's own WARDYN_K8S_RUN_SERVICE is written last, so only k8s.runService.enabled decides the Service. The value is read as wardynd reads it: trimmed, any case. */ -}}
+{{- if and .Values.k8s.enabled (not (include "wardyn.runService" .)) -}}
+{{- $keepEnv := get $effEnv "WARDYN_K8S_AGENT_SANDBOX_KEEP" -}}
+{{- $keepTok := lower (trim (toString $keepEnv)) -}}
+{{- if eq $keepEnv "<valueFrom>" -}}
+{{- fail "wardyn: k8s.runService.enabled=false is refused while WARDYN_K8S_AGENT_SANDBOX_KEEP is set through extraEnv valueFrom (a ConfigMap or Secret key): the chart cannot read the value, and wardynd refuses to start with keep on and the run Service off. Set it as a literal value, or set k8s.runService.enabled=true." -}}
+{{- else if has $keepTok (list "1" "true" "yes" "on") -}}
+{{- fail "wardyn: WARDYN_K8S_AGENT_SANDBOX_KEEP is on in env or extraEnv and needs k8s.runService.enabled=true: a kept run reaches its proxy through its own Service, and wardynd refuses to start with keep on and the run Service off. Set k8s.runService.enabled=true, or turn WARDYN_K8S_AGENT_SANDBOX_KEEP off." -}}
+{{- else if not (has $keepTok $off) -}}
+{{- fail (printf "wardyn: WARDYN_K8S_AGENT_SANDBOX_KEEP in env or extraEnv is %q, which wardynd refuses to start with: use one of 1/true/yes/on or 0/false/no/off." (toString $keepEnv)) -}}
+{{- end -}}
+{{- end -}}
 {{- if and $agentSandbox.template (not $agentSandbox.enabled) -}}
 {{- fail "wardyn: k8s.agentSandbox.template needs k8s.agentSandbox.enabled=true: only the agent-sandbox backend reads a SandboxTemplate." -}}
 {{- end -}}
@@ -135,10 +152,6 @@ rather than read as off.
 {{- if not .Values.k8s.enabled -}}
 {{- fail "wardyn: k8s.agentSandbox.enabled needs k8s.enabled=true: the backend only changes how the Kubernetes runner creates its agent pod, and without the runner there is no pod to create." -}}
 {{- end -}}
-{{- $effEnv := dict -}}
-{{- range $k, $v := .Values.env }}{{ $_ := set $effEnv $k (toString $v) }}{{ end -}}
-{{- range .Values.extraEnv }}{{ if hasKey . "value" }}{{ $_ := set $effEnv (.name | toString) (toString .value) }}{{ else }}{{ $_ := set $effEnv (.name | toString) "<valueFrom>" }}{{ end }}{{ end -}}
-{{- $off := list "" "0" "false" "no" "off" -}}
 {{- /* The two settings that let the runner boot without an enforced NetworkPolicy: .Values.k8s key, env name. */ -}}
 {{- $overrides := list (list "allowUnenforcedNetPol" "WARDYN_K8S_ALLOW_UNENFORCED_NETPOL") (list "ackAmbientDefaultDeny" "WARDYN_K8S_ACK_AMBIENT_DEFAULT_DENY") -}}
 {{- range $ov := $overrides -}}
@@ -149,16 +162,6 @@ rather than read as off.
 {{- end -}}
 {{- if or (not (has (lower (toString (get $.Values.k8s $key))) $off)) (not (has (lower (toString (get $effEnv $envName))) $off)) -}}
 {{- fail (printf "wardyn: k8s.agentSandbox.enabled is refused with the NetworkPolicy override k8s.%s / %s: the backend relies on the deny-all NetworkPolicy holding before the gated pod is released, so it boots only on an enforced canary verdict, with no ambient default-deny acknowledged. Remove the override, or turn k8s.agentSandbox.enabled off." $key $envName) -}}
-{{- end -}}
-{{- end -}}
-{{- /* Keep needs the run Service, and an env or extraEnv entry can turn keep on with k8s.agentSandbox.keep.enabled off. The chart's own WARDYN_K8S_RUN_SERVICE is written last, so only the value decides the Service. */ -}}
-{{- if not (include "wardyn.runService" .) -}}
-{{- $keepEnv := get $effEnv "WARDYN_K8S_AGENT_SANDBOX_KEEP" -}}
-{{- if eq $keepEnv "<valueFrom>" -}}
-{{- fail "wardyn: k8s.runService.enabled=false is refused while WARDYN_K8S_AGENT_SANDBOX_KEEP is set through extraEnv valueFrom (a ConfigMap or Secret key): the chart cannot read the value, and wardynd refuses to start with keep on and the run Service off. Set it as a literal value, or set k8s.runService.enabled=true." -}}
-{{- end -}}
-{{- if not (has (lower (toString $keepEnv)) $off) -}}
-{{- fail "wardyn: WARDYN_K8S_AGENT_SANDBOX_KEEP in env or extraEnv needs k8s.runService.enabled=true: a kept run reaches its proxy through its own Service, and wardynd refuses to start with keep on and the run Service off. Set k8s.runService.enabled=true, or turn keep off." -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
