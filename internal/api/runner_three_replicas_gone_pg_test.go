@@ -6,9 +6,13 @@ package api
 import (
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/store"
 )
 
 // TestThreeReplicasGoneWithinOneCycle_PG: deterministic claiming across three replicas. With three replicas on one
@@ -17,7 +21,7 @@ import (
 // takes in that round. The other two replicas have peering and a holder row that routes the runner to the holder, and
 // still neither claim the run nor check its sandbox, before the holder's sweep or after it; the run has one run.lost
 // row. It starts past the first absent report and its confirmation, so it does not measure the time from the
-// container's removal to the run's end.
+// container's removal to the run's end: TestThreeReplicasGoneFromAFreshRemoval_PG does.
 func TestThreeReplicasGoneWithinOneCycle_PG(t *testing.T) {
 	for holderAt := range 3 {
 		t.Run(fmt.Sprintf("the holder sweeps %d of 3", holderAt+1), func(t *testing.T) {
@@ -28,21 +32,7 @@ func TestThreeReplicasGoneWithinOneCycle_PG(t *testing.T) {
 			}
 			// The container is gone: a check found it absent over 30 s ago, and the run's watcher lease is stale.
 			g.exec(`UPDATE agent_runs SET sandbox_absent_at=now()-interval '31 seconds', watcher_heartbeat=now()-interval '1 hour' WHERE id=$1`)
-			g.holdSession()
-			var session uuid.UUID
-			if err := g.pool.QueryRow(ctx, `SELECT session_id FROM runner_inventories WHERE runner_id=$1`, g.rn.ID).Scan(&session); err != nil {
-				t.Fatal(err)
-			}
-			if ok, err := g.st.ClaimRunnerSessionHolder(ctx, g.rn.ID, session, "holder", "https://holder.invalid"); err != nil || !ok {
-				t.Fatalf("the holder row for session %s: wrote=%v err=%v", session, ok, err)
-			}
-			var replicas []*Server
-			for range 2 {
-				cfg := g.cfg
-				peerShape(newPeerConfig())(&cfg)
-				replicas = append(replicas, New(cfg))
-			}
-			replicas = slices.Insert(replicas, holderAt, g.srv)
+			replicas := g.holdThreeReplicas(holderAt)
 			checks := 0
 			for i, srv := range replicas {
 				if err := srv.sweepRunWatchers(ctx); err != nil {
@@ -59,5 +49,93 @@ func TestThreeReplicasGoneWithinOneCycle_PG(t *testing.T) {
 			}
 			g.checkGoneEnd(g.getRun())
 		})
+	}
+}
+
+// holdThreeReplicas gives g.srv the live session to the rig's runner, writes the holder row that routes the runner to
+// it, and returns three replicas on the one database with g.srv at place holderAt. The other two have peering and a
+// session of neither.
+func (g *goneProbe) holdThreeReplicas(holderAt int) []*Server {
+	g.t.Helper()
+	ctx := g.t.Context()
+	g.holdSession()
+	var session uuid.UUID
+	if err := g.pool.QueryRow(ctx, `SELECT session_id FROM runner_inventories WHERE runner_id=$1`, g.rn.ID).Scan(&session); err != nil {
+		g.t.Fatal(err)
+	}
+	if ok, err := g.st.ClaimRunnerSessionHolder(ctx, g.rn.ID, session, "holder", "https://holder.invalid"); err != nil || !ok {
+		g.t.Fatalf("the holder row for session %s: wrote=%v err=%v", session, ok, err)
+	}
+	var replicas []*Server
+	for range 2 {
+		cfg := g.cfg
+		peerShape(newPeerConfig())(&cfg)
+		replicas = append(replicas, New(cfg))
+	}
+	return slices.Insert(replicas, holderAt, g.srv)
+}
+
+// goneFromAFreshRemoval starts from a container just removed: no absence stamp, and a watcher lease no replica holds.
+// The holder's sweep makes the first absent check, which stamps the run, and its watcher then makes the confirming
+// checks. The holder reads the database's clock plus an offset the test sets, so the time from the first check to the
+// run's end is the offset at which it ends: the run is still running 10 s short of store.RunnerSandboxGoneAfter, and
+// is ended FAILED (gone) one second past it. replicas is how many replicas share the database, the holder at holderAt.
+func goneFromAFreshRemoval(t *testing.T, replicas, holderAt int) {
+	prev := reconcileWatchIntervalNS.Swap(int64(5 * time.Millisecond))
+	t.Cleanup(func() { reconcileWatchIntervalNS.Store(prev) })
+	g := goneProbeFixture(t, t.Context())
+	ctx := t.Context()
+	if err := g.st.SetRunAgentExecID(ctx, g.run.ID, "exec-1"); err != nil {
+		t.Fatal(err)
+	}
+	g.exec(`UPDATE agent_runs SET sandbox_absent_at=NULL, watcher_heartbeat=now()-interval '1 hour' WHERE id=$1`)
+	var offset atomic.Int64
+	databaseNow := g.srv.cfg.Store.(store.PG).DatabaseNow // read before the override: the database's own clock
+	moveDBClock(t, g.srv, func() time.Time {
+		at, err := databaseNow(ctx)
+		if err != nil {
+			return time.Time{} // the test's context ended
+		}
+		return at.Add(time.Duration(offset.Load()))
+	})
+	sweepers := []*Server{g.srv}
+	if replicas == 3 {
+		sweepers = g.holdThreeReplicas(holderAt)
+	} else {
+		g.holdSession()
+		holderAt = 0
+	}
+	if g.stamped() {
+		t.Fatal("the run was stamped absent before any check")
+	}
+	for i, srv := range sweepers {
+		if err := srv.sweepRunWatchers(ctx); err != nil {
+			t.Fatalf("sweep %d: %v", i+1, err)
+		}
+		if i < holderAt && g.gp.calls() != 0 {
+			t.Fatalf("sweep %d, before the holder's: %d status checks of the run's sandbox, want 0", i+1, g.gp.calls())
+		}
+	}
+	if !g.stamped() {
+		t.Fatal("the holder's sweep made no first absent check")
+	}
+	// The watcher checks on its own tick. Waiting for three checks after the offset is set means at least two began
+	// after it, so the clock they decided on was the new one.
+	offset.Store(int64(store.RunnerSandboxGoneAfter - 10*time.Second))
+	n := g.gp.calls()
+	waitFor(t, "the watcher's checks on the shorter clock", func() bool { return g.gp.calls() >= n+3 })
+	g.checkStillRunning()
+	offset.Store(int64(store.RunnerSandboxGoneAfter + time.Second))
+	g.awaitGoneEnd()
+}
+
+// TestThreeReplicasGoneFromAFreshRemoval_PG: from a container just removed, the run's end takes the same time on three
+// replicas as on one. The first absent check stamps the run and the confirming check ends it once
+// store.RunnerSandboxGoneAfter has passed on the database's clock, wherever the holder of the runner's session sweeps
+// in that round; before, no test began at the removal, so none could tell a run that waited out extra cycles.
+func TestThreeReplicasGoneFromAFreshRemoval_PG(t *testing.T) {
+	t.Run("a single holder", func(t *testing.T) { goneFromAFreshRemoval(t, 1, 0) })
+	for holderAt := range 3 {
+		t.Run(fmt.Sprintf("the holder sweeps %d of 3", holderAt+1), func(t *testing.T) { goneFromAFreshRemoval(t, 3, holderAt) })
 	}
 }
