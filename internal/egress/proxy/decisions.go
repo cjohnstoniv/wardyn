@@ -407,7 +407,7 @@ func maskDecisionBytes(b []byte) []byte {
 }
 
 // decisionMasks is the masker every decision shares, kept until a corpus it was built from moves: gens is, for
-// each key the registry held, the generation of the corpus the masker covers. epoch counts the evictions the
+// each key the registry held, the generation of the corpus the masker covers. epoch counts the removals the
 // registry has told it of; a masker is kept only if none came while it was being built.
 var decisionMasks struct {
 	mu    sync.Mutex
@@ -417,9 +417,9 @@ var decisionMasks struct {
 }
 
 func init() {
-	// A run's secrets must not outlive its eviction in a copy kept here: the merged masker goes at once, while the
+	// A run's secrets must not outlive their removal in a copy kept here: the merged masker goes at once, while the
 	// process sits idle, and a masker being built from the registry as it stood before is not kept.
-	procRegistry.OnEvict(func(uuid.UUID) { resetDecisionMasker() })
+	procRegistry.OnDrop(func(uuid.UUID) { resetDecisionMasker() })
 }
 
 // resetDecisionMasker drops the shared masker and the epoch it was built in.

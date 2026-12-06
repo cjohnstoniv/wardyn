@@ -9,9 +9,9 @@ import (
 	"github.com/google/uuid"
 )
 
-// TestOnEvict_TellsAfterTheValuesAreGone: the hook runs once per Evict, after the run's values have left, and a
+// TestOnDrop_TellsAfterTheValuesAreGone: the hook runs once per Evict, after the run's values have left, and a
 // nil hook removes it.
-func TestOnEvict_TellsAfterTheValuesAreGone(t *testing.T) {
+func TestOnDrop_TellsAfterTheValuesAreGone(t *testing.T) {
 	r := NewRegistry()
 	id := uuid.New()
 	if err := r.Add(id, []byte("evict-hook-secret-01")); err != nil {
@@ -19,7 +19,7 @@ func TestOnEvict_TellsAfterTheValuesAreGone(t *testing.T) {
 	}
 	var told []uuid.UUID
 	var heldWhenTold bool
-	r.OnEvict(func(run uuid.UUID) {
+	r.OnDrop(func(run uuid.UUID) {
 		told = append(told, run)
 		heldWhenTold = len(r.Snapshot(run)) > 0
 	})
@@ -27,7 +27,7 @@ func TestOnEvict_TellsAfterTheValuesAreGone(t *testing.T) {
 	if len(told) != 1 || told[0] != id || heldWhenTold {
 		t.Fatalf("hook told %v (values still held: %v), want once for %s with the values gone", told, heldWhenTold, id)
 	}
-	r.OnEvict(nil)
+	r.OnDrop(nil)
 	r.Evict(id)
 	if len(told) != 1 {
 		t.Fatalf("a removed hook ran: %v", told)
@@ -60,5 +60,23 @@ func TestJSONVariantMaskers_ReadsOnlyWhatTheRegistryHolds(t *testing.T) {
 	}
 	if again[0].Gen != got[b].Gen {
 		t.Fatalf("b's generation moved from %d to %d with nothing registered for it", got[b].Gen, again[0].Gen)
+	}
+}
+
+// TestOnDrop_TellsOfDroppedValues: a dropped per-run value tells the hook with its run, after the value has left.
+func TestOnDrop_TellsOfDroppedValues(t *testing.T) {
+	r := NewRegistry()
+	id := uuid.New()
+	v := []byte("drop-hook-secret-value-01")
+	_ = r.Add(id, v)
+	var told []uuid.UUID
+	var held bool
+	r.OnDrop(func(run uuid.UUID) {
+		told = append(told, run)
+		held = len(r.Snapshot(run)) > 0
+	})
+	r.DropRunValue(id, v)
+	if len(told) != 1 || told[0] != id || held {
+		t.Fatalf("hook told %v (value still held: %v), want once for %s with the value gone", told, held, id)
 	}
 }

@@ -5,18 +5,19 @@ package secretmask
 
 import "github.com/google/uuid"
 
-// OnEvict sets f, called after every Evict has removed a run's values and released the registry's lock, so a
-// holder of a copy of those values can let it go at once instead of at its next read. f runs on the evicting
-// goroutine and must not block. A nil f removes the hook.
-func (r *Registry) OnEvict(f func(runID uuid.UUID)) {
+// OnDrop sets f, called after every Evict, DropRunValue and DropGlobalValue (with uuid.Nil: every run's corpus
+// holds the globals) has removed values and released the registry's lock, so a holder of a copy of those values
+// can let it go at once instead of at its next read. f runs on the removing goroutine and must not block. A nil f
+// removes the hook.
+func (r *Registry) OnDrop(f func(runID uuid.UUID)) {
 	if r == nil {
 		return
 	}
 	if f == nil {
-		r.onEvict.Store(nil)
+		r.onDrop.Store(nil)
 		return
 	}
-	r.onEvict.Store(&f)
+	r.onDrop.Store(&f)
 }
 
 // KeyedMasker is one run id's JSON variant Masker and the generation it was built at.
@@ -76,4 +77,11 @@ func (r *Registry) JSONVariantMaskers() []KeyedMasker {
 		build(id)
 	}
 	return out
+}
+
+// dropped tells the OnDrop hook that values of runID were removed.
+func (r *Registry) dropped(runID uuid.UUID) {
+	if f := r.onDrop.Load(); f != nil {
+		(*f)(runID)
+	}
 }

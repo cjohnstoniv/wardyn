@@ -409,3 +409,20 @@ func TestDecisionMasker_ConcurrentEvictionKeepsNoLeftKey(t *testing.T) {
 		t.Fatalf("an engine that stayed is no longer masked: %s", got)
 	}
 }
+
+// TestDecisionMasker_DroppedValueLeavesTheSharedCopy: a per-run value dropped from the registry (a rotated
+// credential, say) is gone from the shared masker at once, with no decision after it.
+func TestDecisionMasker_DroppedValueLeavesTheSharedCopy(t *testing.T) {
+	key := uuid.New()
+	t.Cleanup(func() { procRegistry.Evict(key) })
+	const secret = "dropped-copy-secret-value-01"
+	procMaskFor(key, []byte(secret))
+	_ = maskDecisionBytes([]byte(`{"x":"` + secret + `"}`))
+	if !cachedDecisionMaskHolds(secret) {
+		t.Fatal("the shared masker does not hold a registered secret after a decision; the test proves nothing")
+	}
+	procRegistry.DropRunValue(key, []byte(secret))
+	if cachedDecisionMaskHolds(secret) {
+		t.Fatal("the shared masker still holds a dropped value while no decision has run")
+	}
+}

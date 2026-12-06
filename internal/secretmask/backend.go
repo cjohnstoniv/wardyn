@@ -297,9 +297,10 @@ func (r *Registry) DropGlobalValue(id uuid.UUID) {
 	}
 	defer r.guardDrop(uuid.Nil)()
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	delete(r.rows, id)
 	r.reflattenLocked()
+	r.mu.Unlock()
+	r.dropped(uuid.Nil)
 }
 
 // DropRunValue forgets one value of runID's per-run corpus.
@@ -309,6 +310,7 @@ func (r *Registry) DropRunValue(runID uuid.UUID, value []byte) {
 	}
 	defer r.guardDrop(runID)()
 	r.RemoveLocal(runID, value)
+	r.dropped(runID)
 }
 
 // RemoveLocal takes one value out of runID's per-run corpus in this process, as DropRunValue does but
