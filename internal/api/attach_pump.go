@@ -120,16 +120,21 @@ func (s *Server) attachPump(ctx context.Context, c *websocket.Conn, runID uuid.U
 var attachEvictionBackstop = attachWriteTimeout
 
 // closeAfterEviction is the fallback for an eviction path that never closes the socket: when the pump is still
-// running attachEvictionBackstop after its open was cancelled by an eviction, it writes the close frame an
-// eviction writes (the socket's credential no longer holds, so the console does not reconnect on it), then
-// cancels. The close goes before the cancel, for the reason attachPump gives; the pump ending first cancels this.
+// running attachEvictionBackstop after its open was cancelled by an eviction, it writes the close frame the
+// eviction recorded (holder.evictClose: a take-over's 1008 and reason, a lost credential's 4401), so the console
+// reacts as it would to the closer's own frame; an eviction that recorded none gets 1001. It then cancels. The
+// close goes before the cancel, for the reason attachPump gives; the pump ending first cancels this.
 func (p *attachPumpState) closeAfterEviction() {
 	t := time.NewTimer(attachEvictionBackstop)
 	defer t.Stop()
 	select {
 	case <-p.ctx.Done():
 	case <-t.C:
-		_ = p.c.Close(attachAuthEndedCode, attachAuthEndedReason)
+		code, reason := websocket.StatusGoingAway, "session ended"
+		if c := p.holder.evictClose.Load(); c != nil {
+			code, reason = c.code, c.reason
+		}
+		_ = p.c.Close(code, reason)
 		p.cancel()
 	}
 }

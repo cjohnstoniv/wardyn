@@ -200,7 +200,10 @@ type attachHolder struct {
 	//
 	// atomic, not mu: the pumps read it on every frame and must never contend
 	// with a resize write.
-	evicted     atomic.Bool
+	evicted atomic.Bool
+	// evictClose is the close the eviction means to send this socket (code and reason), recorded with it and before
+	// evicted reads true, for the pump's backstop (attachEvictionBackstop) to send if the closer has not by then.
+	evictClose  atomic.Pointer[attachClose]
 	unconfirmed atomic.Bool // set while the socket's access has no confirmed check (the session budget's window): input is dropped and told (onDrop)
 
 	// id and lease are this client's claim on the run's cross-replica writer lease
@@ -635,6 +638,9 @@ func (s *Server) evictAttachWriter(runID uuid.UUID, taker string, want *attachHo
 	// so it takes effect the moment the take-over is decided rather than
 	// whenever the displaced socket finishes closing. See the evicted field's
 	// doc for the window this closes.
+	if taker != "" {
+		prev.noteEvictClose(websocket.StatusPolicyViolation, attachTakeoverReason(taker))
+	}
 	prev.evicted.Store(true)
 
 	var promoted *attachHolder
@@ -805,4 +811,15 @@ func (s *Server) handleAttachTakeover(w http.ResponseWriter, r *http.Request) {
 		// doTakeover in attach-terminal.tsx.
 		"promoted": promoted,
 	})
+}
+
+// attachClose is a WebSocket close frame: its code and reason.
+type attachClose struct {
+	code   websocket.StatusCode
+	reason string
+}
+
+// noteEvictClose records the close frame h's eviction means to send, replacing an earlier one.
+func (h *attachHolder) noteEvictClose(code websocket.StatusCode, reason string) {
+	h.evictClose.Store(&attachClose{code: code, reason: reason})
 }

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
@@ -125,6 +126,7 @@ func (s *Server) evictSupportWriter(runID uuid.UUID, owner, helper *attachHolder
 	if prev == nil {
 		return // it left, or was replaced, while the owner was registering
 	}
+	prev.noteEvictClose(websocket.StatusPolicyViolation, supportOwnerJoinedReason)
 	ctx := s.cfg.BaseCtx
 	if ctx == nil {
 		ctx = context.Background()
