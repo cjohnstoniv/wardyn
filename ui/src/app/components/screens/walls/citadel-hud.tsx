@@ -330,7 +330,7 @@ export function CitadelHud({ model, nav, prefs, live, baseCurrent, children }: C
             ))}
           </div>
         )}
-        <p className="text-meta text-muted-foreground">{hover || C.KEYS_HINT}</p>
+        <p className="text-meta text-muted-foreground">{hover || (nav.canvasOn ? C.KEYS_HINT : C.KEYS_HINT_FLAT)}</p>
       </header>
       <div className="grid gap-4 px-4 py-3 lg:grid-cols-[minmax(0,1fr)_18rem]">
         <div className="min-w-0">{children}</div>
