@@ -349,7 +349,7 @@ func TestDriveHomesNotNamedDetail_AnUnreadableHoldsTableNamesTheGrant(t *testing
 // incomplete, as does a count that is not known on either side; none ready on both sides passes. A zero in the manifest
 // does not excuse a ready row in the restore. The manifest's count survives its JSON, a zero included.
 func TestVMSnapshotsCheck(t *testing.T) {
-	three, one, none := 3, 1, 0
+	three, one, none, negative := 3, 1, 0, -1
 	for name, tc := range map[string]struct {
 		manifest, restored *int
 		want               string
@@ -358,6 +358,7 @@ func TestVMSnapshotsCheck(t *testing.T) {
 		"zero in the manifest, ready in the restore": {&none, &one, resultIncomplete},
 		"ready on both sides":                        {&three, &three, resultIncomplete},
 		"none on either side":                        {&none, &none, resultPass},
+		"negative in the manifest":                   {&negative, &none, resultIncomplete},
 		"manifest uncounted":                         {nil, &none, resultIncomplete},
 		"restore uncounted":                          {&none, nil, resultIncomplete},
 	} {

@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"net/url"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cjohnstoniv/wardyn/internal/db"
@@ -554,8 +556,9 @@ func TestRecoveryRehearseMode_AFIFOSpoolRefusesWithoutHanging(t *testing.T) {
 }
 
 // limitedRoleDSN makes a role that can read every table but drive_object_holds, and returns dsn reached as it. A
-// role belongs to the cluster, not the database, so it is dropped when the test ends (its grants first), and the test
-// skips where the server refuses to create one.
+// role belongs to the cluster, not the database, so it is dropped when the test ends (its grants first) over the
+// connection that made it, and a failure to drop fails the test. The test skips only where the server refuses the
+// role for want of privilege (SQLSTATE 42501); any other CREATE ROLE error fails it.
 func limitedRoleDSN(t *testing.T, dsn string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -563,22 +566,20 @@ func limitedRoleDSN(t *testing.T, dsn string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Close()
+	t.Cleanup(admin.Close)
 	role := "manifest_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 	password := "pw-" + uuid.NewString()
 	if _, err := admin.Exec(ctx, `CREATE ROLE `+role+` LOGIN PASSWORD '`+password+`'`); err != nil {
-		t.Skipf("the server refuses to create a role: %v", err)
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "42501" {
+			t.Skipf("the server refuses to create a role: %v", err)
+		}
+		t.Fatalf("create the role: %v", err)
 	}
 	t.Cleanup(func() {
-		c, err := db.Connect(context.Background(), dsn)
-		if err != nil {
-			t.Logf("drop role %s: %v", role, err)
-			return
-		}
-		defer c.Close()
-		for _, stmt := range []string{`DROP OWNED BY ` + role, `DROP ROLE IF EXISTS ` + role} {
-			if _, err := c.Exec(context.Background(), stmt); err != nil {
-				t.Logf("%s: %v", stmt, err)
+		for _, stmt := range []string{`DROP OWNED BY ` + role, `DROP ROLE ` + role} {
+			if _, err := admin.Exec(context.Background(), stmt); err != nil {
+				t.Errorf("%s: %v", stmt, err)
 			}
 		}
 	})
