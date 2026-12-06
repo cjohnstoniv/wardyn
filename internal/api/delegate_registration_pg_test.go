@@ -789,7 +789,7 @@ func TestPortalRegistration_HeldApprovalThenExchange_PG(t *testing.T) {
 }
 
 // When the approval's commit fails, nothing it wrote stands, and the credential is refused 401 before any
-// verification: the verifier is never asked, neither for the failed approval's credential nor after it.
+// verification: the verifier is never asked, until the registration commits.
 func TestPortalRegistration_HeldCommitFailureRefusesBeforeVerification_PG(t *testing.T) {
 	e := newRegPG(t)
 	x := e.verified()
