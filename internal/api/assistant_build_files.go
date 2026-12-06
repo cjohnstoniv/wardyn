@@ -434,7 +434,7 @@ func (s *Server) handleAssistantBuildFilesConfirm(w http.ResponseWriter, r *http
 	}
 	if json.Unmarshal(sess.Draft, &held) != nil || sess.Draft == nil {
 		s.assistantDropHeld(r.Context(), ss, sess.ID)
-		s.endAssistantSession(r.Context(), ss, sess, types.AssistantEndIdle, false)
+		s.endAssistantSession(r.Context(), ss, sess, types.AssistantEndIdle, true)
 		assistantBuildFilesNotPending().write(w, r)
 		return
 	}
@@ -478,10 +478,12 @@ func (s *Server) handleAssistantBuildFilesConfirm(w http.ResponseWriter, r *http
 	})
 }
 
-// assistantEndFetching ends a fetching session and drops the files it holds.
+// assistantEndFetching ends a fetching session and drops the files it holds. A confirmation may have attached a
+// run after the session was read as fetching; the end stops the run the ended row held, and a failed stop is
+// logged by endAssistantSession.
 func (s *Server) assistantEndFetching(ctx context.Context, ss store.AssistantSessionStore, sess types.AssistantSession, reason string) {
 	s.assistantDropHeld(ctx, ss, sess.ID)
-	s.endAssistantSession(ctx, ss, sess, reason, false)
+	s.endAssistantSession(ctx, ss, sess, reason, true)
 }
 
 // assistantExpireFetching ends a fetching session past its window, with its held files, only while it still fetches
