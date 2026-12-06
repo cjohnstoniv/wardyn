@@ -29,10 +29,13 @@ const (
 	// serviceStateMaxBytes bounds one read; the real file is under 100 bytes.
 	serviceStateMaxBytes = 4096
 	// serviceProbeTimeout bounds one run's read; serviceSweepBudget bounds a whole pass, and the runs
-	// it did not reach wait for the next tick.
-	serviceProbeTimeout = 5 * time.Second
-	serviceSweepBudget  = 30 * time.Second
-	serviceProbeWorkers = 8
+	// it did not reach wait for the next tick. A pass listing more runs than serviceSweepBudget covers
+	// at serviceProbeWorkers reads in flight gets the time they take (serviceSweepBudgetFor), up to
+	// serviceSweepBudgetMax.
+	serviceProbeTimeout   = 5 * time.Second
+	serviceSweepBudget    = 30 * time.Second
+	serviceSweepBudgetMax = 2 * time.Minute
+	serviceProbeWorkers   = 8
 	// serviceSupervisorGrace is how long a missing state file reads as a service still starting; after
 	// it the file is missing for good (an image with no supervisor).
 	serviceSupervisorGrace = 10 * time.Minute
@@ -188,6 +191,15 @@ func sameServiceStatus(a, b types.RunServiceStatus) bool {
 		(a.LastExitCode == nil || *a.LastExitCode == *b.LastExitCode) && sameServiceProbe(a.Probe, b.Probe)
 }
 
+// serviceSweepBudgetFor is the time a pass over n listed runs gets: serviceSweepBudget, or when n runs read
+// serviceProbeWorkers at a time, each taking serviceProbeTimeout, would take longer, that time, never more than
+// serviceSweepBudgetMax. Reads that answer fast leave most of it unspent; it only stops a pass over many runs
+// from cutting off the ones a hung runner holds up.
+func serviceSweepBudgetFor(n int) time.Duration {
+	rounds := (n + serviceProbeWorkers - 1) / serviceProbeWorkers
+	return min(serviceSweepBudgetMax, max(serviceSweepBudget, time.Duration(rounds)*serviceProbeTimeout))
+}
+
 // sweepServiceHealth is the run watcher's service health pass. A run with a runner is read by the
 // replica that holds that runner's session; a run with none (the in-process substrate or an
 // organization's executor) is read by the sweep leader alone, under its term. Both kinds share one
@@ -201,7 +213,7 @@ func (s *Server) sweepServiceHealth(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, serviceSweepBudget)
+	ctx, cancel := context.WithTimeout(ctx, serviceSweepBudgetFor(len(runs)))
 	defer cancel()
 	var reads []serviceRead
 	var led []types.AgentRun

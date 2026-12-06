@@ -1988,10 +1988,11 @@ jobs:
           # by scripts/lib/kind-sso-walk-image-provenance.sh before any spec runs): the
           # kind node holds exactly the digest the host daemon holds, for the four
           # `kind load`ed images. agent-aws-sso reaches the node through the walk's
-          # registry under a fresh tag, so it has no row to compare.
+          # registry under a fresh tag, so it has no row to compare. The agree column reads "NO" on every image when the
+          # runner's daemon uses the classic graphdriver image store (the caveat in the provenance script's header).
           for img in wardyn/wardynd:quickstart wardyn/wardyn-proxy:quickstart wardyn/agent-claude-code:local wardyn/awsssofake:local; do
             if ! awk -v i="$img" '$1==i && $NF=="yes" {f=1} END {exit !f}' "$evidence/images.txt"; then
-              echo "::error::$evidence/images.txt: the node does not hold the host daemon's $img — see the uploaded images.txt"
+              echo "::error::$evidence/images.txt: the node does not hold the host daemon's $img — see the uploaded images.txt (a NO on every row means the runner's daemon is on the graphdriver image store: scripts/lib/kind-sso-walk-image-provenance.sh, header of host_digest)"
               exit 1
             fi
           done
