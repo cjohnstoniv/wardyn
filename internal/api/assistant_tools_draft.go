@@ -213,7 +213,11 @@ func assistantPartFits(sub assistantSubject, one json.RawMessage) error {
 		if err := json.Unmarshal(one, &fields); err != nil {
 			return err
 		}
-		if _, named := fields["name"]; !named && fields != nil {
+		named := false
+		for k := range fields {
+			named = named || strings.EqualFold(k, "name") // encoding/json matches field names without regard to case
+		}
+		if !named && fields != nil {
 			fields["name"] = json.RawMessage(`"part"`)
 			one, _ = json.Marshal(fields)
 		}
