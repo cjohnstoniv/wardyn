@@ -311,7 +311,7 @@ fi
 - A revive, a move or an MCP restart raises a run stored under `report` to `require` when the organisation requires it now; it never lowers one. A live egress edit that remakes the run's proxy is a revive, refused the same way.
 - An MCP server's own sandbox has its own proxy, and the setting binds it too; a proxy older than this release refuses that config, so the sandbox does not start.
 
-**The SSH gateway** offers `mlkem768x25519-sha256` first; under `GODEBUG=fips140=only` it leaves out both X25519 exchanges. `WARDYN_SSH_POST_QUANTUM=require` offers the hybrid alone; a FIPS build refuses to start with it. The default list drops `diffie-hellman-group14-sha1`. The hybrid exchange is tested against the x/crypto client; the OpenSSH interop test runs where ssh(1) 9.9 or later is installed.
+**The SSH gateway** offers `mlkem768x25519-sha256` first; under `GODEBUG=fips140=on` it also leaves out the plain `curve25519-sha256` exchanges and `diffie-hellman-group14-sha256`, and under `GODEBUG=fips140=only` it leaves out both X25519 exchanges. `WARDYN_SSH_POST_QUANTUM=require` offers the hybrid alone; a FIPS build refuses to start with it. The default list drops `diffie-hellman-group14-sha1`. The hybrid exchange is tested against the x/crypto client; the OpenSSH interop test runs where ssh(1) 9.9 or later is installed.
 
 **Where each link stands.** `GET /post-quantum/posture` (administrator or `security_admin`) lists every link above, then the audit checkpoints and the Azure key wrap. Each entry gives its configured policy, how its group is observed, its certificate or signature algorithm and whether that algorithm is classical, and the response adds the group this replica saw on the request itself.
 

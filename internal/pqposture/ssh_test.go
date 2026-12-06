@@ -15,6 +15,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -222,7 +223,7 @@ func TestSSHKeyExchanges_PerFIPSMode(t *testing.T) {
 		{"fips140=only", nist},
 	} {
 		t.Run(c.godebug, func(t *testing.T) {
-			cmd := exec.Command(os.Args[0], "-test.run=^TestSSHKeyExchangesChild$", "-test.count=1", "-test.v")
+			cmd := exec.Command(os.Args[0], "-test.run=^TestSSHKeyExchangesChild$", "-test.count=1", "-test.v", "-test.timeout=60s")
 			env := make([]string, 0, len(os.Environ())+2)
 			for _, kv := range os.Environ() {
 				if k := strings.SplitN(kv, "=", 2)[0]; k != "GODEBUG" && k != "WARDYN_KEX_WANT" {
@@ -234,5 +235,51 @@ func TestSSHKeyExchanges_PerFIPSMode(t *testing.T) {
 				t.Fatalf("child under GODEBUG=%s: %v\n%s", c.godebug, err, out)
 			}
 		})
+	}
+}
+
+// The page's SSH prose and row name the FIPS-mode lists TestSSHKeyExchanges_PerFIPSMode reads off the wire:
+// the row's fips140=on clause is the hybrid and the NIST curves, its fips140=only clause the NIST curves
+// alone, and the prose above the table says what each mode leaves out.
+func TestPostQuantumPage_PinsTheFIPSSSHLists(t *testing.T) {
+	rows, page := tableRows(t)
+	row := rows["ssh-gateway"].configured
+	_, afterOn, ok := strings.Cut(row, "Under GODEBUG=fips140=on:")
+	if !ok {
+		t.Fatalf("the ssh-gateway row has no fips140=on clause: %q", row)
+	}
+	on, afterOnly, ok := strings.Cut(afterOn, "Under GODEBUG=fips140=only:")
+	if !ok {
+		t.Fatalf("the ssh-gateway row has no fips140=only clause: %q", row)
+	}
+	only, _, _ := strings.Cut(afterOnly, "With the gateway off")
+	if !strings.Contains(on, "`mlkem768x25519-sha256` and the three ecdh-sha2 exchanges") {
+		t.Errorf("the fips140=on clause is not the hybrid and the three NIST exchanges: %q", on)
+	}
+	if !strings.Contains(only, "the three ecdh-sha2 exchanges only") {
+		t.Errorf("the fips140=only clause is not the three NIST exchanges alone: %q", only)
+	}
+	for _, name := range []string{"mlkem768x25519-sha256", "curve25519-sha256", "diffie-hellman-group14-sha256"} {
+		if strings.Contains(only, name) {
+			t.Errorf("the fips140=only clause names %s: %q", name, only)
+		}
+	}
+	for _, name := range []string{"curve25519-sha256", "diffie-hellman-group14-sha256"} {
+		if strings.Contains(on, name) {
+			t.Errorf("the fips140=on clause names %s: %q", name, on)
+		}
+	}
+	prose := regexp.MustCompile(`- The gateway offers its configured list[^\n]*`).FindString(page)
+	onProse, onlyProse, ok := strings.Cut(prose, "`GODEBUG=fips140=only`:")
+	if !ok {
+		t.Fatalf("the FIPS prose has no fips140=only list: %q", prose)
+	}
+	for _, name := range []string{"mlkem768x25519-sha256", "ecdh-sha2-nistp*"} {
+		if !strings.Contains(onProse, name) {
+			t.Errorf("the fips140=on prose does not name %s: %q", name, onProse)
+		}
+	}
+	if !strings.Contains(onlyProse, "ecdh-sha2-nistp*") || strings.Contains(onlyProse, "mlkem768x25519-sha256") {
+		t.Errorf("the fips140=only prose is not the NIST exchanges alone: %q", onlyProse)
 	}
 }
