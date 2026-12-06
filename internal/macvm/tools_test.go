@@ -494,6 +494,140 @@ func TestManualUpdateInstallsCLTAtOnce(t *testing.T) {
 	}
 }
 
+// A forced update of a fully provisioned base whose record comes out the same still swaps in what stage 2 did (it
+// restores the guest agent, which may have been damaged at the same version) and records the try; marked as the
+// Tools retry or not, a forced update is never left out.
+func TestForcedSameRecordUpdateStillSwaps(t *testing.T) {
+	for _, cltRetry := range []bool{false, true} {
+		f, tf, _ := stage2Prep(t)
+		before, err := macvm.Prepare(context.Background(), f.opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := f.opts.Layout.BaseDir(0)
+		rec, err := macvm.ReadToolsRecord(base)
+		if err != nil || len(rec.Withheld) != 0 {
+			t.Fatalf("prepared record %+v %v, want every harness installed", rec, err)
+		}
+		gen, err := os.Stat(base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g := newGuest()
+		o := updateOpts(f, tf, g, "0.10.0")
+		o.HelperVersion, o.Force, o.CLTRetry = before.HelperVersion, true, cltRetry
+		at := rec.TriedAt.Add(time.Minute)
+		o.Now = func() time.Time { return at }
+		if _, changed, err := macvm.UpdateTools(context.Background(), o); err != nil || !changed {
+			t.Fatalf("CLTRetry %v: forced update changed %v err %v, want a swap", cltRetry, changed, err)
+		}
+		if _, ok := g.files["/usr/local/libexec/wardyn-guest-agent"]; !ok {
+			t.Fatalf("CLTRetry %v: stage 2 did not restore the guest agent: %v", cltRetry, g.runs)
+		}
+		if now, err := os.Stat(base); err != nil || os.SameFile(gen, now) {
+			t.Fatalf("CLTRetry %v: the base is the old generation (%v); the repaired one was not swapped in", cltRetry, err)
+		}
+		if after, _ := macvm.ReadToolsRecord(base); !after.TriedAt.Equal(at) {
+			t.Fatalf("CLTRetry %v: tried %v, want %v", cltRetry, after.TriedAt, at)
+		}
+	}
+}
+
+// A harness withheld for a reason other than the Command Line Tools, again at the next try after its hold, is
+// recorded again: TriedAt moves on, so the hold runs from this try. The Tools retry's mark does not change that.
+func TestRepeatedNonCLTFailureRefreshesTriedAt(t *testing.T) {
+	for _, cltRetry := range []bool{false, true} {
+		f, tf, g := stage2Prep(t)
+		g.version["/usr/local/bin/codex"] = "codex-cli 0.163.0"
+		before, err := macvm.Prepare(context.Background(), f.opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := f.opts.Layout.BaseDir(0)
+		rec, err := macvm.ReadToolsRecord(base)
+		if w, ok := rec.Withheld[macvm.HarnessCodexCLI]; err != nil || !ok || strings.HasPrefix(w.Reason, macvm.CLTFailurePrefix) {
+			t.Fatalf("prepared record %+v %v, want codex withheld for its version", rec, err)
+		}
+		ng := newGuest()
+		ng.version["/usr/local/bin/codex"] = "codex-cli 0.163.0"
+		o := updateOpts(f, tf, ng, "0.10.0")
+		o.HelperVersion, o.CLTRetry = before.HelperVersion, cltRetry
+		at := rec.TriedAt.Add(macvm.ToolsRetryAfter + time.Minute)
+		o.Now = func() time.Time { return at }
+		if _, changed, err := macvm.UpdateTools(context.Background(), o); err != nil || !changed {
+			t.Fatalf("CLTRetry %v: changed %v err %v, want the try recorded", cltRetry, changed, err)
+		}
+		after, err := macvm.ReadToolsRecord(base)
+		if err != nil || !after.TriedAt.Equal(at) || after.Withheld[macvm.HarnessCodexCLI].Reason == "" {
+			t.Fatalf("CLTRetry %v: record %+v %v, want codex withheld again, tried %v", cltRetry, after, err, at)
+		}
+	}
+}
+
+// The value list of the left-out try: only the Command Line Tools retry (CLTRetry), not forced, of a base whose
+// tools.json reads, where both records withhold harnesses only for the Tools and nothing else changed, leaves the
+// base as it was. Every other row swaps and records the try's TriedAt.
+func TestToolsUpdateLeftOutTryValueList(t *testing.T) {
+	t0 := time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC)
+	pin := macvm.PinRecord{Version: "2.1.310", SHA256: "aa"}
+	record := func(at time.Time, reason string) macvm.ToolsRecord {
+		return macvm.ToolsRecord{AgentVersion: "0.10.0", AgentRun: true, Pins: map[string]macvm.PinRecord{}, Harnesses: []string{"none"},
+			TriedAt: at, ItemsDigest: "d1", Withheld: map[string]macvm.WithheldRecord{
+				macvm.HarnessClaudeCode: {PinRecord: pin, Reason: macvm.CLTFailurePrefix + reason}}}
+	}
+	type try struct {
+		o         macvm.UpdateOptions
+		old, m    macvm.Manifest
+		prev, rec macvm.ToolsRecord
+		prevErr   error
+	}
+	withheld := func(x *try, prev, rec string) {
+		x.prev.Withheld[macvm.HarnessCodexCLI] = macvm.WithheldRecord{PinRecord: pin, Reason: prev}
+		x.rec.Withheld[macvm.HarnessCodexCLI] = macvm.WithheldRecord{PinRecord: pin, Reason: rec}
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*try)
+		skip   bool
+	}{
+		{"the Tools retry finds no Tools again", func(*try) {}, true},
+		{"a Tools reason in other words", func(x *try) { x.rec = record(x.rec.TriedAt, "softwareupdate timed out") }, true},
+		{"nil and empty harnesses in the manifest", func(x *try) { x.old.Harnesses, x.m.Harnesses = []string{}, nil }, true},
+		{"a kept machine", func(x *try) { x.o.KeptDir = "/kept" }, false},
+		{"an unreadable tools.json", func(x *try) { x.prevErr = errors.New("unreadable") }, false},
+		{"the helper version changed", func(x *try) { x.m.HelperVersion = "h2" }, false},
+		{"the agent version changed", func(x *try) { x.m.AgentVersion = "0.10.1" }, false},
+		{"a pin changed", func(x *try) { x.rec.Pins = map[string]macvm.PinRecord{macvm.HarnessCodexCLI: pin} }, false},
+		{"the install list changed", func(x *try) { x.rec.ItemsDigest = "d2" }, false},
+		{"another reason, different", func(x *try) { withheld(x, "version check: 0.163.0", "version check: 0.164.0") }, false},
+		{"another reason, the same", func(x *try) { withheld(x, "version check: 0.163.0", "version check: 0.163.0") }, false},
+		{"forced", func(x *try) { x.o.Force = true }, false},
+		{"not the Tools retry", func(x *try) { x.o.CLTRetry = false }, false},
+		{"the Tools installed", func(x *try) {
+			x.rec.Withheld, x.rec.Pins = nil, map[string]macvm.PinRecord{macvm.HarnessClaudeCode: pin}
+			x.rec.Harnesses = []string{"none", macvm.HarnessClaudeCode}
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			man := macvm.Manifest{AgentVersion: "0.10.0", HelperVersion: "h1", Harnesses: []string{"none"}}
+			x := try{o: macvm.UpdateOptions{CLTRetry: true}, old: man, m: man, prev: record(t0, "no offer"), rec: record(t0.Add(time.Minute), "no offer")}
+			tc.change(&x)
+			nb := t.TempDir()
+			skip, err := x.o.StageTry(nb, x.old, x.m, x.prev, x.prevErr, x.rec)
+			if err != nil || skip != tc.skip {
+				t.Fatalf("left out %v (%v), want %v", skip, err, tc.skip)
+			}
+			rec, err := macvm.ReadToolsRecord(nb)
+			switch {
+			case tc.skip && !errors.Is(err, os.ErrNotExist):
+				t.Fatalf("a left-out try wrote tools.json: %v", err)
+			case !tc.skip && (err != nil || !rec.TriedAt.Equal(x.rec.TriedAt)):
+				t.Fatalf("tools.json %+v %v, want the try recorded at %v", rec, err, x.rec.TriedAt)
+			}
+		})
+	}
+}
+
 // With no pins at all, and a guest agent to refresh, stage 2 pushes the agent.
 func TestStage2ReplacesGuestAgent(t *testing.T) {
 	f, g := newTools(t), newGuest()

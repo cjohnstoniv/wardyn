@@ -91,7 +91,12 @@ func TestMacOSVMCLTRetriedUntilInstalled(t *testing.T) {
 	cltBase(t, m, created, t0, true)
 	now := cltClock(t, t0)
 	var asks []time.Time
-	m.toolsUpdate = func(macvm.Manifest) { asks = append(asks, *now) }
+	m.toolsUpdate = func(_ macvm.Manifest, cltRetry bool) {
+		if !cltRetry {
+			t.Error("the Tools retry asked for an update that is not marked as its own (macvm.EnvCLTRetry)")
+		}
+		asks = append(asks, *now)
+	}
 	defer serving(m)()
 	at := func(d time.Duration) { *now = t0.Add(d); m.recompute() }
 
@@ -156,7 +161,7 @@ func TestMacOSVMCLTNotAsked(t *testing.T) {
 	t0 := time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC)
 	now := cltClock(t, t0)
 	asked := 0
-	m.toolsUpdate = func(macvm.Manifest) { asked++ }
+	m.toolsUpdate = func(macvm.Manifest, bool) { asked++ }
 	cltBase(t, m, t0, t0, true)
 	*now = t0.Add(time.Hour)
 	m.recompute()
@@ -194,7 +199,7 @@ func TestMacOSVMCLTRetriedAfterAFailedDriftUpdate(t *testing.T) {
 	t.Cleanup(func() { driftNow = prevDrift })
 	cltBaseAgent(t, m, t0, t0, true, "0.9.0") // drifted, and the Tools withheld
 	var asks int
-	m.toolsUpdate = func(man macvm.Manifest) {
+	m.toolsUpdate = func(man macvm.Manifest, _ bool) {
 		asks++
 		if asks == 1 { // checkAgent's: its helper starts, as startToolsUpdate records
 			e, err := m.ledger.Admit(admission.Request{Kind: admission.KindToolsUpdate, GuestCPUs: 4, GuestMemory: 8 * gib,
@@ -239,7 +244,7 @@ func TestMacOSVMCLTWaitsForACPower(t *testing.T) {
 	now := cltClock(t, t0.Add(time.Hour))
 	man := cltBase(t, m, t0, t0, true)
 	asked := 0
-	m.toolsUpdate = func(macvm.Manifest) { asked++ }
+	m.toolsUpdate = func(macvm.Manifest, bool) { asked++ }
 	defer serving(m)()
 	m.checkCLT(man)
 	*now = now.Add(time.Hour)
@@ -273,7 +278,7 @@ func TestMacOSVMCLTWaitsForALiveUpdate(t *testing.T) {
 	now := cltClock(t, t0.Add(time.Hour))
 	man := cltBase(t, m, t0, t0, true)
 	asked := 0
-	m.toolsUpdate = func(macvm.Manifest) { asked++ }
+	m.toolsUpdate = func(macvm.Manifest, bool) { asked++ }
 	defer serving(m)()
 	e, err := m.ledger.Admit(admission.Request{Kind: admission.KindToolsUpdate, GuestCPUs: 4, GuestMemory: 8 * gib,
 		DiskReserve: admission.RunDiskReservation(macvm.BaseDiskBytes), OwnerPID: os.Getpid(), OwnerStart: 3})
@@ -310,7 +315,7 @@ func TestMacOSVMCLTKeyResets(t *testing.T) {
 	m.mu.Unlock()
 	cltClock(t, t0.Add(time.Minute))
 	asked := 0
-	m.toolsUpdate = func(macvm.Manifest) { asked++ }
+	m.toolsUpdate = func(macvm.Manifest, bool) { asked++ }
 	defer serving(m)()
 	m.checkCLT(man)
 	if asked != 0 {
@@ -365,7 +370,7 @@ func TestMacOSVMCLTAskIsBusyAtOnce(t *testing.T) {
 	man := cltBase(t, m, t0.Add(-time.Hour), t0, true)
 	cltClock(t, t0.Add(time.Hour))
 	release, started := make(chan struct{}), 0
-	m.toolsUpdate = func(macvm.Manifest) {
+	m.toolsUpdate = func(macvm.Manifest, bool) {
 		started++
 		m.goToolsUpdate(func() { <-release })
 	}

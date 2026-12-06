@@ -72,8 +72,8 @@ func TestDeriveBaseClonesStandardAndInstallsItsList(t *testing.T) {
 	}
 }
 
-// A tools update that finds no Command Line Tools offer again installs nothing new: Standard is left as it was,
-// tools.json and all, so its stamp holds and a derived base stays ready, try after try.
+// The runner's Command Line Tools retry that finds no offer again installs nothing new: Standard is left as it
+// was, tools.json and all, so its stamp holds and a derived base stays ready, try after try.
 func TestNoOfferTriesLeaveDerivedBasesReady(t *testing.T) {
 	f, tf, g := stage2Prep(t)
 	noOffer := func([]string) (string, int) { return "No new software available.\n", 0 }
@@ -106,7 +106,7 @@ func TestNoOfferTriesLeaveDerivedBasesReady(t *testing.T) {
 		ng := newGuest()
 		ng.sw = noOffer
 		o := updateOpts(f, tf, ng, "0.10.0")
-		o.HelperVersion = man.HelperVersion
+		o.HelperVersion, o.CLTRetry = man.HelperVersion, true // the runner's Tools retry asks
 		o.Now = func() time.Time { return rec.TriedAt.Add(time.Duration(try) * time.Minute) }
 		if _, changed, err := macvm.UpdateTools(context.Background(), o); err != nil || changed {
 			t.Fatalf("try %d: changed %v err %v, want an unchanged base", try, changed, err)

@@ -57,7 +57,10 @@ func cltWithheld(rec macvm.ToolsRecord) bool {
 
 // checkCLT is the Command Line Tools trigger for the ready base whose manifest is man. While its tools record
 // withholds a harness for the Tools, it asks for a tools update once the wait is over: Fails tries asked so
-// far, and Due counted from the later of the last ask and the end of the last try (the record's TriedAt). It
+// far, and Due counted from the last ask. A try that again finds no Tools leaves the record, TriedAt and all, as
+// it was (macvm's CLTRetry), so the wait does not run from that try's end; the record's TriedAt counts only when
+// it is later. Restart resets the backoff. The next eligible check retries once at least one minute has passed
+// since the last recorded try. It
 // asks only while serving, while no prepare, tools update or edit of this runner lives, one at a time, and on AC
 // power: on battery the update would hold a VM slot while it waits for AC, so the ask waits instead, and uses no
 // try. Nothing is held while it waits. A base whose guest agent drifted is left to checkAgent's update until that
@@ -98,7 +101,7 @@ func (m *macOSVMs) checkCLT(man macvm.Manifest) {
 	m.mu.Unlock()
 	slog.Warn("macOS VM base: the Command Line Tools did not install, so every harness is withheld; a tools update tries again", "tries", bo.Fails+1)
 	if m.toolsUpdate != nil {
-		m.toolsUpdate(man)
+		m.toolsUpdate(man, true)
 	}
 }
 

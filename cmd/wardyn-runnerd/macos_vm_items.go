@@ -180,7 +180,7 @@ func (m *macOSVMs) checkItems(man macvm.Manifest) {
 	}
 	slog.Warn("macOS VM base: the install list changed; a tools update installs it")
 	if m.toolsUpdate != nil {
-		m.toolsUpdate(man)
+		m.toolsUpdate(man, false)
 	}
 }
 

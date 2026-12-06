@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -798,9 +799,8 @@ func toolsRecordOf(r ToolsResult, agentVersion string, at time.Time) ToolsRecord
 	return rec
 }
 
-// sameToolsTry says the tools records a and b, as tools.json holds them, differ at most in when they were tried
-// and in how the Command Line Tools failed: a harness the Tools withheld in both, at the same pin, counts as the
-// same.
+// sameToolsTry says the tools records a and b differ at most in when they were tried and in how the Command Line
+// Tools failed: a harness the Tools withheld in both, at the same pin, counts as the same.
 func sameToolsTry(a, b ToolsRecord) bool {
 	norm := func(r ToolsRecord) ToolsRecord {
 		r.TriedAt = time.Time{}
@@ -814,24 +814,63 @@ func sameToolsTry(a, b ToolsRecord) bool {
 		r.Withheld = w
 		return r
 	}
-	var ra, rb ToolsRecord
-	return roundTrip(a, &ra) && roundTrip(b, &rb) && sameJSON(norm(ra), norm(rb))
+	return sameJSON(norm(a), norm(b))
 }
 
-// roundTrip sets out to v as its JSON reads back, so a nil and an empty list compare as a file holds them.
-func roundTrip(v any, out any) bool {
-	b, err := json.Marshal(v)
-	return err == nil && json.Unmarshal(b, out) == nil
-}
-
-// sameJSON says a and b encode to the same JSON.
+// sameJSON says a and b encode to the same JSON, as a file holds them, once null, an empty list or object and an
+// absent key count as one: a nil and an empty list mean the same in a manifest or a tools record.
 func sameJSON(a, b any) bool {
-	ja, err := json.Marshal(a)
+	ca, okA := canonJSON(a)
+	cb, okB := canonJSON(b)
+	return okA && okB && reflect.DeepEqual(ca, cb)
+}
+
+// canonJSON is v's JSON read back as plain values, numbers as json.Number so they compare exactly, with every
+// key whose value is null or empty dropped.
+func canonJSON(v any) (any, bool) {
+	b, err := json.Marshal(v)
 	if err != nil {
-		return false
+		return nil, false
 	}
-	jb, err := json.Marshal(b)
-	return err == nil && bytes.Equal(ja, jb)
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var t any
+	if dec.Decode(&t) != nil {
+		return nil, false
+	}
+	return dropEmpty(t), true
+}
+
+// dropEmpty drops, in v and below, every object key whose value is null, [] or {} once its own are dropped.
+func dropEmpty(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, e := range x {
+			if e = dropEmpty(e); emptyJSON(e) {
+				delete(x, k)
+			} else {
+				x[k] = e
+			}
+		}
+	case []any:
+		for i := range x {
+			x[i] = dropEmpty(x[i])
+		}
+	}
+	return v
+}
+
+// emptyJSON says the plain JSON value v is null, [] or {}.
+func emptyJSON(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return true
+	case map[string]any:
+		return len(x) == 0
+	case []any:
+		return len(x) == 0
+	}
+	return false
 }
 
 // NeedsToolsUpdate says whether the base in baseDir lacks the pins in t or
@@ -905,6 +944,9 @@ type UpdateOptions struct {
 	// Force runs the update even when the base looks current or a withheld
 	// harness is inside its retry delay: an update someone asked for.
 	Force bool
+	// CLTRetry says the runner's Command Line Tools retry asked for this update (EnvCLTRetry): a try that again
+	// found no Tools, and changed nothing else, leaves the base as it was (stage).
+	CLTRetry bool
 	// CPUs and MemoryMiB are the runner's per-run limits, never raised.
 	CPUs          int
 	MemoryMiB     uint64
@@ -1022,13 +1064,16 @@ func UpdateTools(ctx context.Context, o UpdateOptions) (Manifest, bool, error) {
 	return m, true, nil
 }
 
-// stage writes the manifest m and the tools record rec into the staging dir nb, or, for a base (no KeptDir) whose
-// tools.json prev read (prevErr nil), says the try installed nothing new and writes nothing: rec differs from prev
-// at most as sameToolsTry allows, and m from the base's manifest old not at all. Such a try (the Tools still not offered) leaves the base and its
-// tools.json as they were, so BaseStamp holds and no derived base is derived again; the runner keeps the retry's
-// wait itself. A kept machine is swapped as before: its resumes wait out the hold from TriedAt.
+// stage writes the manifest m and the tools record rec into the staging dir nb, or says the try installed
+// nothing new and writes nothing. Only the runner's Command Line Tools retry (CLTRetry) of a base, not forced, can
+// be such a try: the base's record prev read (prevErr nil), it and rec withhold harnesses only because the Tools did
+// not install, rec differs from prev at most as sameToolsTry allows, and m from the base's manifest old not at all.
+// That try (the Tools still not offered) leaves the base and its tools.json as they were, so BaseStamp holds and no
+// derived base is derived again; the runner keeps the retry's wait itself. Every other update swaps in what stage 2
+// did, a repair of the guest agent or the base settings included, and records TriedAt.
 func (o *UpdateOptions) stage(nb string, old, m Manifest, prev ToolsRecord, prevErr error, rec ToolsRecord) (Manifest, bool, error) {
-	if o.KeptDir == "" && prevErr == nil && sameJSON(old, m) && sameToolsTry(prev, rec) {
+	cltAgain := o.CLTRetry && !o.Force && o.KeptDir == "" && prevErr == nil && cltOnly(prev) && cltOnly(rec)
+	if cltAgain && sameJSON(old, m) && sameToolsTry(prev, rec) {
 		o.Progress(PrepareEvent{Phase: PhaseReady, Fraction: 1})
 		return old, true, nil
 	}
@@ -1036,6 +1081,17 @@ func (o *UpdateOptions) stage(nb string, old, m Manifest, prev ToolsRecord, prev
 		return m, false, err
 	}
 	return m, false, writeJSONAtomic(filepath.Join(nb, ManifestFile), m, 0o600)
+}
+
+// cltOnly says the tools record r withholds harnesses, and every one because the Command Line Tools did not
+// install.
+func cltOnly(r ToolsRecord) bool {
+	for _, w := range r.Withheld {
+		if !strings.HasPrefix(w.Reason, CLTFailurePrefix) {
+			return false
+		}
+	}
+	return len(r.Withheld) > 0
 }
 
 // setDefaults fills UpdateTools' unset progress, power poll, clock and log.
