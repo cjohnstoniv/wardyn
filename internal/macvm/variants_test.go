@@ -72,6 +72,60 @@ func TestDeriveBaseClonesStandardAndInstallsItsList(t *testing.T) {
 	}
 }
 
+// A tools update that finds no Command Line Tools offer again installs nothing new: Standard is left as it was,
+// tools.json and all, so its stamp holds and a derived base stays ready, try after try.
+func TestNoOfferTriesLeaveDerivedBasesReady(t *testing.T) {
+	f, tf, g := stage2Prep(t)
+	noOffer := func([]string) (string, int) { return "No new software available.\n", 0 }
+	g.sw = noOffer
+	if _, err := macvm.Prepare(context.Background(), f.opts); err != nil {
+		t.Fatal(err)
+	}
+	std, dir := f.opts.Layout.BaseDir(0), f.opts.Layout.VariantDir("xcode-16")
+	p, pin := itemFile(t, t.TempDir(), "xcode.cfg", "xcode-config")
+	list := macvm.BaseList{Version: 1, Items: []macvm.BaseItem{{Kind: "file", Name: "xcode-cfg", Path: p, SHA256: pin, Dest: "/Library/Application Support/Org/xcode.cfg"}}}
+	stdItems := tf.opts.Items
+	ig := newItemGuest()
+	tf.opts.Items = list
+	o := updateOpts(f, tf, ig.guest, "0.10.0")
+	o.Stage, o.ItemsDigest = tf.itemStage(ig), list.Digest()
+	if _, changed, err := macvm.DeriveBase(context.Background(), o, "xcode-16"); err != nil || !changed {
+		t.Fatalf("derive: changed %v err %v", changed, err)
+	}
+	tf.opts.Items = stdItems
+	stamp := mustStamp(t, std)
+	rec, err := macvm.ReadToolsRecord(std)
+	if err != nil || len(rec.Withheld) == 0 {
+		t.Fatalf("Standard's record %+v %v, want harnesses the Tools withheld", rec, err)
+	}
+	man, err := macvm.ReadManifest(std)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for try := 1; try <= 2; try++ {
+		ng := newGuest()
+		ng.sw = noOffer
+		o := updateOpts(f, tf, ng, "0.10.0")
+		o.HelperVersion = man.HelperVersion
+		o.Now = func() time.Time { return rec.TriedAt.Add(time.Duration(try) * time.Minute) }
+		if _, changed, err := macvm.UpdateTools(context.Background(), o); err != nil || changed {
+			t.Fatalf("try %d: changed %v err %v, want an unchanged base", try, changed, err)
+		}
+		if !slices.ContainsFunc(ng.runs, func(argv []string) bool { return strings.HasSuffix(argv[0], "softwareupdate") }) {
+			t.Fatalf("try %d asked softwareupdate nothing: %v", try, ng.runs)
+		}
+		if s := mustStamp(t, std); s != stamp || !macvm.VariantCurrent(dir, stamp, list.Digest()) {
+			t.Fatalf("try %d: Standard's stamp %s, was %s; derived base current %v", try, s, stamp, macvm.VariantCurrent(dir, s, list.Digest()))
+		}
+		if after, _ := macvm.ReadToolsRecord(std); !after.TriedAt.Equal(rec.TriedAt) {
+			t.Fatalf("try %d rewrote tools.json: tried %v, was %v", try, after.TriedAt, rec.TriedAt)
+		}
+		if _, err := os.Stat(std + ".update"); !os.IsNotExist(err) {
+			t.Fatalf("try %d left its staging dir: %v", try, err)
+		}
+	}
+}
+
 func mustStamp(t *testing.T, dir string) string {
 	t.Helper()
 	s, err := macvm.BaseStamp(dir)

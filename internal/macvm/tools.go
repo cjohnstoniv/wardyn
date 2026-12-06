@@ -780,6 +780,11 @@ func ReadToolsRecord(baseDir string) (ToolsRecord, error) {
 }
 
 func writeToolsRecord(dir string, r ToolsResult, agentVersion string, at time.Time) error {
+	return writeJSONAtomic(filepath.Join(dir, ToolsRecordFile), toolsRecordOf(r, agentVersion, at), 0o600)
+}
+
+// toolsRecordOf is the tools.json stage 2's result r makes.
+func toolsRecordOf(r ToolsResult, agentVersion string, at time.Time) ToolsRecord {
 	rec := ToolsRecord{AgentVersion: agentVersion, AgentRun: r.AgentRun, Pins: r.Pins, Harnesses: r.Harnesses, TriedAt: at.UTC(),
 		ItemsDigest: r.ItemsDigest, Items: r.Items, Guest: r.Guest, AgentSignature: r.AgentSignature,
 		AgentSigningCertSHA256: r.AgentSigningCertSHA256, AgentSignRecord: r.AgentSignRecord}
@@ -790,7 +795,43 @@ func writeToolsRecord(dir string, r ToolsResult, agentVersion string, at time.Ti
 		}
 		rec.Withheld[id] = WithheldRecord{PinRecord: r.Tried[id], Reason: err.Error()}
 	}
-	return writeJSONAtomic(filepath.Join(dir, ToolsRecordFile), rec, 0o600)
+	return rec
+}
+
+// sameToolsTry says the tools records a and b, as tools.json holds them, differ at most in when they were tried
+// and in how the Command Line Tools failed: a harness the Tools withheld in both, at the same pin, counts as the
+// same.
+func sameToolsTry(a, b ToolsRecord) bool {
+	norm := func(r ToolsRecord) ToolsRecord {
+		r.TriedAt = time.Time{}
+		w := make(map[string]WithheldRecord, len(r.Withheld))
+		for id, x := range r.Withheld {
+			if strings.HasPrefix(x.Reason, CLTFailurePrefix) {
+				x.Reason = CLTFailurePrefix
+			}
+			w[id] = x
+		}
+		r.Withheld = w
+		return r
+	}
+	var ra, rb ToolsRecord
+	return roundTrip(a, &ra) && roundTrip(b, &rb) && sameJSON(norm(ra), norm(rb))
+}
+
+// roundTrip sets out to v as its JSON reads back, so a nil and an empty list compare as a file holds them.
+func roundTrip(v any, out any) bool {
+	b, err := json.Marshal(v)
+	return err == nil && json.Unmarshal(b, out) == nil
+}
+
+// sameJSON says a and b encode to the same JSON.
+func sameJSON(a, b any) bool {
+	ja, err := json.Marshal(a)
+	if err != nil {
+		return false
+	}
+	jb, err := json.Marshal(b)
+	return err == nil && bytes.Equal(ja, jb)
 }
 
 // NeedsToolsUpdate says whether the base in baseDir lacks the pins in t or
@@ -912,11 +953,8 @@ func UpdateTools(ctx context.Context, o UpdateOptions) (Manifest, bool, error) {
 	if err != nil {
 		return m, false, err
 	}
-	needs := NeedsBaseToolsUpdate
-	if o.KeptDir != "" {
-		needs = NeedsToolsUpdate // a resume runs this update: the Tools' hold is waited out
-	}
-	if !o.Force && !needs(base, o.Tooling, o.AgentVersion, o.Now()) && !ItemsChanged(base, o.ItemsDigest) {
+	// A kept machine's resume runs this update, so it waits out even the Tools' hold (NeedsToolsUpdate).
+	if !o.Force && !needsToolsUpdate(base, o.Tooling, o.AgentVersion, o.Now(), o.KeptDir == "") && !ItemsChanged(base, o.ItemsDigest) {
 		return m, false, nil
 	}
 	drifted := o.AgentVersion != "" && m.AgentVersion != o.AgentVersion
@@ -956,7 +994,7 @@ func UpdateTools(ctx context.Context, o UpdateOptions) (Manifest, bool, error) {
 		HardwareModel: m.HardwareModel, MachineIdentifier: id.MachineIdentifier,
 		DiskPath: filepath.Join(nb, DiskFile), AuxPath: filepath.Join(nb, AuxFile),
 	}
-	prev, _ := ReadToolsRecord(base)
+	prev, prevErr := ReadToolsRecord(base)
 	res, err := o.Stage.Run(ctx, Stage2Input{Spec: spec, Dir: nb, Previous: prev.Items, AgentSignature: prev.AgentSignature,
 		AgentSigningCertSHA256: prev.AgentSigningCertSHA256})
 	if res.ToolsDial != "" {
@@ -972,18 +1010,32 @@ func UpdateTools(ctx context.Context, o UpdateOptions) (Manifest, bool, error) {
 	if res.AgentVersion != "" {
 		agent = res.AgentVersion
 	}
+	old := m
 	m.AgentVersion, m.Harnesses, m.HelperVersion = agent, res.Harnesses, o.HelperVersion
-	if err := writeToolsRecord(nb, res, agent, o.Now()); err != nil {
-		return m, false, err
-	}
-	if err := writeJSONAtomic(filepath.Join(nb, ManifestFile), m, 0o600); err != nil {
-		return m, false, err
+	if out, same, err := o.stage(nb, old, m, prev, prevErr, toolsRecordOf(res, agent, o.Now())); same || err != nil {
+		return out, false, err
 	}
 	if err := site.swap(ctx, nb); err != nil {
 		return m, false, err
 	}
 	o.Progress(PrepareEvent{Phase: PhaseReady, Fraction: 1})
 	return m, true, nil
+}
+
+// stage writes the manifest m and the tools record rec into the staging dir nb, or, for a base (no KeptDir) whose
+// tools.json prev read (prevErr nil), says the try installed nothing new and writes nothing: rec differs from prev
+// at most as sameToolsTry allows, and m from the base's manifest old not at all. Such a try (the Tools still not offered) leaves the base and its
+// tools.json as they were, so BaseStamp holds and no derived base is derived again; the runner keeps the retry's
+// wait itself. A kept machine is swapped as before: its resumes wait out the hold from TriedAt.
+func (o *UpdateOptions) stage(nb string, old, m Manifest, prev ToolsRecord, prevErr error, rec ToolsRecord) (Manifest, bool, error) {
+	if o.KeptDir == "" && prevErr == nil && sameJSON(old, m) && sameToolsTry(prev, rec) {
+		o.Progress(PrepareEvent{Phase: PhaseReady, Fraction: 1})
+		return old, true, nil
+	}
+	if err := writeJSONAtomic(filepath.Join(nb, ToolsRecordFile), rec, 0o600); err != nil {
+		return m, false, err
+	}
+	return m, false, writeJSONAtomic(filepath.Join(nb, ManifestFile), m, 0o600)
 }
 
 // setDefaults fills UpdateTools' unset progress, power poll, clock and log.
