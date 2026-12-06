@@ -485,8 +485,7 @@ func pushAgent(ctx context.Context, g ToolsGuest, path, dest string) error {
 	return g.Push(ctx, dest, 0o755, f, fi.Size())
 }
 
-// installCLT installs the Command Line Tools through softwareupdate, the
-// non-interactive route Homebrew's installer takes, and checks git runs. A base
+// ToolsRetryAfter is how long an automatic tools update waits before trying a
 // harness again that stage 2 withheld. Any update that does run tries every
 // pin again.
 const ToolsRetryAfter = time.Hour

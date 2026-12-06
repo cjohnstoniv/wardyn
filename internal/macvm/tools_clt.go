@@ -15,6 +15,8 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/vm/guestagent"
 )
 
+// installCLT installs the Command Line Tools through softwareupdate, the
+// non-interactive route Homebrew's installer takes, and checks git runs. A base
 // whose Tools' git already runs needs no offer: nothing is installed, and its
 // harnesses stay. Every command it issues is one the guest agent's tools mode
 // allows as root (guestagent.ToolsExecAllowed); the trigger file is the one
@@ -86,5 +88,3 @@ func cmpVersionLabel(a, b string) int {
 	}
 	return len(x) - len(y)
 }
-
-// ToolsRetryAfter is how long an automatic tools update waits before trying a
