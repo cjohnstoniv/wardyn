@@ -86,6 +86,7 @@ func (sw *scheduleSweep) retryCancels(ctx context.Context) {
 	pending, err := sw.st.PendingRunScheduleCancels(ctx, scheduleOutcomeCancelPending, scheduleSweepBatch)
 	if err != nil {
 		slog.WarnContext(ctx, "wardynd: pending run schedule cancels unread", slog.Any("err", err))
+		sw.readFaults++
 		return
 	}
 	for _, sc := range pending {
@@ -97,12 +98,14 @@ func (sw *scheduleSweep) retryCancels(ctx context.Context) {
 		if err != nil {
 			slog.ErrorContext(ctx, "wardynd: run schedule booking still not cancelled", slog.String("schedule", sc.ID.String()),
 				slog.String("run_id", runID.String()), slog.Any("err", err))
+			sw.faultRun(runID)
 			continue
 		}
 		outcome, result, data := scheduleCancelRecord(reason, runID, *sc.LastDueAt, stopped)
 		won, err := sw.st.SettleRunScheduleCancel(ctx, sc.ID, runID, sc.LastOutcome, outcome)
 		if err != nil {
 			slog.WarnContext(ctx, "wardynd: run schedule cancel not settled", slog.String("schedule", sc.ID.String()), slog.Any("err", err))
+			sw.faultRun(runID)
 			continue
 		}
 		if won {

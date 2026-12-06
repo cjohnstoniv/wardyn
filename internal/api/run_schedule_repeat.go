@@ -108,25 +108,38 @@ type runScheduleStore interface {
 }
 
 // scheduleCursor is where the sweep's next tick starts reading the due list: the last schedule, in (next_at, id) order,
-// that the tick before took when it stopped at its bound. The zero value is the front of the list. It lives as long as
-// the process and is not stored, so a restart reads from the front; the sweep's compare-and-set advances and
-// idempotency keys make a repeated read harmless.
+// that the tick before took when it stopped at its page bound, and how many ticks in a row have stopped there. The zero
+// value is the front of the list. It lives as long as the process and is not stored, so a restart reads from the front;
+// the sweep's compare-and-set advances and idempotency keys make a repeated read harmless. A position is honoured for
+// scheduleCursorHonoured stopped ticks in a row, then the next tick reads from the front, so a schedule behind the
+// position (one that faulted, one whose key was in flight, one made or resumed with an earlier start) is read again
+// within a bounded number of ticks however long the list stays over the bound.
 type scheduleCursor struct {
-	mu sync.Mutex
-	at time.Time
-	id uuid.UUID
+	mu    sync.Mutex
+	at    time.Time
+	id    uuid.UUID
+	stops int
 }
 
-func (c *scheduleCursor) position() (time.Time, uuid.UUID) {
+// scheduleCursorHonoured is how many bounded ticks in a row a held position is read on from before the front is read.
+const scheduleCursorHonoured = 3
+
+// take is the position the tick starts from and the bound-stops it carries: the front once the held position has
+// been honoured scheduleCursorHonoured times.
+func (c *scheduleCursor) take() (at time.Time, id uuid.UUID, stops int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.at, c.id
+	if c.stops >= scheduleCursorHonoured {
+		return time.Time{}, uuid.Nil, 0
+	}
+	return c.at, c.id, c.stops
 }
 
-func (c *scheduleCursor) hold(at time.Time, id uuid.UUID) {
+// hold records where a tick left off: stops is the bound-stops now in a row, 0 when the tick reached the end of the list.
+func (c *scheduleCursor) hold(at time.Time, id uuid.UUID, stops int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.at, c.id = at, id
+	c.at, c.id, c.stops = at, id, stops
 }
 
 // runScheduleEraser deletes a person's schedules (eraseRunSchedulesOf).
@@ -474,7 +487,9 @@ func (s *Server) handleCreateRunSchedule(w http.ResponseWriter, r *http.Request)
 	now := s.cfg.Now()
 	first := rule.firstSlot(now)
 	if in.Weekday != nil && *in.Weekday != int(rule.Weekday) {
-		writeErrorReason(w, http.StatusConflict, reasonRunScheduleWeekdayMoved, fmt.Sprintf(runScheduleWeekdayMovedMsg, rule.Weekday))
+		// detail is the weekday the first start falls on now (0 is Sunday), for the console to show and confirm.
+		writeJSON(w, http.StatusConflict, errorBody{Error: fmt.Sprintf(runScheduleWeekdayMovedMsg, rule.Weekday), Reason: reasonRunScheduleWeekdayMoved,
+			Detail: strconv.Itoa(int(rule.Weekday))})
 		return
 	}
 	if !s.schedulePreflight(w, r, in.Request, in.TimeZone, false) {

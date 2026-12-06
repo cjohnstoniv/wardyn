@@ -15,6 +15,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -833,8 +834,8 @@ func TestRunSchedule_ErasedBookingSurvivesAFailedStep_PG(t *testing.T) {
 					return e.srv.cancelBookedRun(ctx, id, reason)
 				}
 			}
-			if err := sw.run(ctx); err != nil {
-				t.Fatal(err)
+			if err := sw.run(ctx); err == nil {
+				t.Fatal("a tick with a failed erasure step answered clean")
 			}
 			runs := e.bookedRuns()
 			if !erased || len(runs) != 1 {
@@ -1046,8 +1047,8 @@ func TestRunSchedule_OwedErasureSettlesWhateverHappens_PG(t *testing.T) {
 			cancels++
 			return e.srv.cancelBookedRun(ctx, id, reason)
 		}
-		if err := sw.run(ctx); err != nil {
-			t.Fatal(err)
+		if err := sw.run(ctx); err == nil {
+			t.Fatal("a tick with a failed mark and blank answered clean")
 		}
 		runs := e.bookedRuns()
 		if !*erased || len(runs) != 1 {
@@ -1064,8 +1065,8 @@ func TestRunSchedule_OwedErasureSettlesWhateverHappens_PG(t *testing.T) {
 		v := e.createAs(e.person, "")
 		erased := e.eraseInBooking(t)
 		e.dueIn(v.ID, time.Minute)
-		if err := e.srv.newScheduleSweep(&flakyEraseStore{PG: e.pg, blankFails: 1, clearFails: 1}).run(ctx); err != nil {
-			t.Fatal(err)
+		if err := e.srv.newScheduleSweep(&flakyEraseStore{PG: e.pg, blankFails: 1, clearFails: 1}).run(ctx); err == nil {
+			t.Fatal("a tick with a failed blank and clear answered clean")
 		}
 		runs := e.bookedRuns()
 		if !*erased || len(runs) != 1 {
@@ -1463,5 +1464,43 @@ func TestRunSchedule_OccurrenceCarriesNoDraftMark_PG(t *testing.T) {
 	row := e.createRow(runs[len(runs)-1])
 	if _, has := row["drafted_with_ai"]; has {
 		t.Errorf("a schedule's occurrence carries the draft mark: %v", row)
+	}
+}
+
+// A weekly create whose confirmed weekday is its first start's is created (201) with that weekday, one that names another
+// day is refused 409 run_schedule_weekday_moved and stores nothing, and a body with no weekday is created as before.
+func TestRunScheduleCreate_ConfirmedWeekday_PG(t *testing.T) {
+	e := newSchedEnv(t)
+	t0 := time.Now()
+	e.srv.cfg.Now = func() time.Time { return t0 }
+	rule, ok := parseScheduleRule(scheduleEveryWeekly, "09:00", "Europe/London")
+	if !ok {
+		t.Fatal("rule refused")
+	}
+	rule.firstSlot(t0)
+	first := int(rule.Weekday)
+	weekly := func(weekday string) string {
+		body := e.scheduleBody(scheduleEveryWeekly, "")
+		if weekday == "" {
+			return body
+		}
+		return strings.Replace(body, `"every":"weekly",`, `"every":"weekly","weekday":`+weekday+`,`, 1)
+	}
+	other := (first + 1) % 7
+	if w := e.call(e.person, http.MethodPost, "/api/v1/run-schedules", weekly(strconv.Itoa(other))); w.Code != http.StatusConflict || errorReason(w) != reasonRunScheduleWeekdayMoved {
+		t.Fatalf("a weekday that is not the first start's = %d %s; want 409 %s", w.Code, w.Body, reasonRunScheduleWeekdayMoved)
+	}
+	if n := e.count(`SELECT count(*) FROM run_schedules`); n != 0 {
+		t.Fatalf("a refused create stored %d schedules", n)
+	}
+	w := e.call(e.person, http.MethodPost, "/api/v1/run-schedules", weekly(strconv.Itoa(first)))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("the first start's weekday = %d %s; want 201", w.Code, w.Body)
+	}
+	if v := decodeJSON[runScheduleView](t, w); v.Weekday == nil || *v.Weekday != first {
+		t.Errorf("the schedule's weekday = %v; want %d", v.Weekday, first)
+	}
+	if w := e.call(e.person, http.MethodPost, "/api/v1/run-schedules", weekly("")); w.Code != http.StatusCreated {
+		t.Errorf("a weekly create with no weekday = %d %s; want 201 as before", w.Code, w.Body)
 	}
 }
