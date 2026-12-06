@@ -436,12 +436,19 @@ func queueEndSentence(run types.AgentRun) string {
 // endOfRun reports how a run that reached a terminal state ended and returns the exit for it: nil for a
 // COMPLETED run, the agent's own code for a FAILED one, and 2 for a lifecycle termination.
 func endOfRun(waitCtx context.Context, errW io.Writer, c *sdk.Client, runID uuid.UUID, run types.AgentRun) error {
-	winCtx, cancelWin := completionWindow(waitCtx) // the exit read and the reason lookup below share one budget
+	winCtx, cancelWin := completionWindow(waitCtx)
 	defer cancelWin()
-	code, kind := exitOf(winCtx, c, runID, run)
+	code, kind, run := exitOf(winCtx, c, runID, run)
 	known := kind == completionCode
+	// An exit read only from the audit trail, with no exit_code on the run, is not one the server confirmed as the
+	// agent's own when it is 99, which the server also gives a run whose kernel policy was lost and whose spec it could
+	// not read.
+	phrase := fmt.Sprintf("agent exit code %d", code)
+	if known && code == 99 && run.ExitCode == nil {
+		phrase = "exit code 99 (the server did not confirm it as the agent's own)"
+	}
 	if known {
-		fmt.Fprintf(errW, "run %s finished: state %s, agent exit code %d\n", runID, run.State, code)
+		fmt.Fprintf(errW, "run %s finished: state %s, %s\n", runID, run.State, phrase)
 	} else {
 		fmt.Fprintf(errW, "run %s finished: state %s, no agent exit code recorded\n", runID, run.State)
 	}
@@ -453,7 +460,10 @@ func endOfRun(waitCtx context.Context, errW io.Writer, c *sdk.Client, runID uuid
 		// failure has no agent exit and would otherwise read as an
 		// opaque "FAILED (agent exit code 1)".
 		// A reason that is only the exit code is left out: the line above and the error below already say it.
-		if reason := runFailureReason(winCtx, c, run); reason != "" && !(known && reason == fmt.Sprintf("exit code %d", code)) {
+		reasonCtx, cancelReason := context.WithTimeout(waitCtx, reasonBudget) // its own budget, not what the window left
+		reason := runFailureReason(reasonCtx, c, run)
+		cancelReason()
+		if reason != "" && !(known && reason == fmt.Sprintf("exit code %d", code)) {
 			fmt.Fprintf(errW, "  reason: %s\n", reason)
 		}
 		switch {
@@ -462,7 +472,7 @@ func endOfRun(waitCtx context.Context, errW io.Writer, c *sdk.Client, runID uuid
 		case code == 0:
 			return &exitError{code: 1, err: fmt.Errorf("run %s FAILED (agent exit code 0; exiting 1)", runID)}
 		}
-		return &exitError{code: code, err: fmt.Errorf("run %s FAILED (agent exit code %d)", runID, code)}
+		return &exitError{code: code, err: fmt.Errorf("run %s FAILED (%s)", runID, phrase)}
 	default: // KILLED / STOPPED / ARCHIVED: lifecycle termination, not an agent result
 		// A kill the platform made (a removed pool, a lifetime end) carries its reason.
 		if sentence := types.RunEndReason(run.StatusReason).Sentence(); sentence != "" {

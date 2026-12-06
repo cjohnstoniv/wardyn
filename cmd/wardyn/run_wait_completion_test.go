@@ -21,10 +21,10 @@ import (
 // completionServer serves a run that is already FAILED, with no exit_code of its own (one an older writer ended).
 // audit answers each read of the run.complete rows; reads counts them. /healthz answers a current version, which
 // nothing may rely on.
-func completionServer(t *testing.T, audit func(n int32, w http.ResponseWriter, r *http.Request), shape ...func(*types.AgentRun)) (*httptest.Server, *atomic.Int32) {
+func completionServer(t *testing.T, audit func(n int32, w http.ResponseWriter, r *http.Request), shape ...func(getN int32, r *types.AgentRun)) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	runID := uuid.New()
-	var reads atomic.Int32
+	var reads, gets atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
@@ -35,8 +35,9 @@ func completionServer(t *testing.T, audit func(n int32, w http.ResponseWriter, r
 			_ = json.NewEncoder(w).Encode(map[string]string{"version": "0.11.1"})
 		case r.URL.Path == "/api/v1/runs/"+runID.String():
 			run := types.AgentRun{ID: runID, State: types.RunFailed, FailureHint: "the image could not be pulled"}
+			n := gets.Add(1)
 			for _, f := range shape {
-				f(&run)
+				f(n, &run)
 			}
 			_ = json.NewEncoder(w).Encode(run)
 		case r.URL.Path == "/api/v1/audit" && strings.Contains(r.URL.RawQuery, "run.complete"):
@@ -49,6 +50,18 @@ func completionServer(t *testing.T, audit func(n int32, w http.ResponseWriter, r
 	}))
 	t.Cleanup(srv.Close)
 	return srv, &reads
+}
+
+// thenHold answers the first three reads of the completion rows with h and holds every later one until the window cuts
+// it, so a test that waits out the window never depends on how many polls fit in it.
+func thenHold(h func(int32, http.ResponseWriter, *http.Request)) func(int32, http.ResponseWriter, *http.Request) {
+	return func(n int32, w http.ResponseWriter, r *http.Request) {
+		if n <= 3 {
+			h(n, w, r)
+			return
+		}
+		<-r.Context().Done()
+	}
 }
 
 func completionRow(data string) func(int32, http.ResponseWriter, *http.Request) {
@@ -96,16 +109,16 @@ func TestRunCmd_WaitClassifiesTheCompletionEvidence(t *testing.T) {
 		{"a row with no exit", completionRow(`{"state":"FAILED"}`), 1, "no agent exit code recorded;", true},
 		{"a driver's negative stand-in", completionRow(`{"exit_code":-1,"state":"FAILED"}`), 1, "no agent exit code recorded;", true},
 		{"a lost kernel policy", completionRow(`{"exit_code":99,"state":"FAILED","reason":"kernel_enforce_lost"}`), 1, "no agent exit code recorded;", true},
-		{"a genuine 99", completionRow(`{"exit_code":99,"state":"FAILED"}`), 99, "agent exit code 99", true},
-		{"a diagnostic row and nothing else", completionRow(`{"error":"Wait agent exec: probe failed"}`), 1, "did not appear", false},
-		{"a watcher panic row and nothing else", completionRow(`{"panic":"driver bug"}`), 1, "did not appear", false},
+		{"an untagged 99 the server did not confirm", completionRow(`{"exit_code":99,"state":"FAILED"}`), 99, "exit code 99 (the server did not confirm it as the agent's own)", true},
+		{"a diagnostic row and nothing else", thenHold(completionRow(`{"error":"Wait agent exec: probe failed"}`)), 1, "no terminal run.complete record arrived", false},
+		{"a watcher panic row and nothing else", thenHold(completionRow(`{"panic":"driver bug"}`)), 1, "no terminal run.complete record arrived", false},
 		{"a payload that does not decode", completionRow(`{"exit_code":"3"}`), 1, "could not be read", false},
-		{"no row", func(_ int32, w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("[]")) }, 1, "did not appear", false},
+		{"no row", thenHold(func(_ int32, w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("[]")) }), 1, "no terminal run.complete record arrived", false},
 		{"an unreadable trail", func(_ int32, w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }, 1, "could not be read", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setWaitPollInterval(t, time.Millisecond)
-			completionWait = 200 * time.Millisecond
+			completionWait = 300 * time.Millisecond
 			srv, reads := completionServer(t, tc.audit)
 			stderr, ee, err := waitOnFailed(t, srv)
 			if ee == nil || ee.code != tc.wantExit || !strings.Contains(err.Error(), tc.wantIn) {
@@ -177,13 +190,13 @@ func TestRunCmd_WaitReadsTheRunsOwnExitCode(t *testing.T) {
 // started. A legacy-shaped run, with an empty exec id and a real exit that lands later, reports that code.
 func TestRunCmd_WaitDoesNotJudgeTheAgentFromTheRunRecord(t *testing.T) {
 	setWaitPollInterval(t, time.Millisecond)
-	completionWait = 150 * time.Millisecond
-	task := func(r *types.AgentRun) { r.Task = "fix the build" } // no agent exec id
+	completionWait = 300 * time.Millisecond
+	task := func(_ int32, r *types.AgentRun) { r.Task = "fix the build" } // no agent exec id
 	t.Run("a dispatch failure waits the window", func(t *testing.T) {
-		srv, reads := completionServer(t, func(_ int32, w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("[]")) }, task)
+		srv, reads := completionServer(t, thenHold(func(_ int32, w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("[]")) }), task)
 		_, ee, err := waitOnFailed(t, srv)
-		if ee == nil || ee.code != 1 || !strings.Contains(err.Error(), "did not appear") || strings.Contains(err.Error(), "never started") {
-			t.Fatalf("err = %v, want exit 1 saying the row did not appear, and not that the agent never started", err)
+		if ee == nil || ee.code != 1 || !strings.Contains(err.Error(), "no terminal run.complete record arrived") || strings.Contains(err.Error(), "never started") {
+			t.Fatalf("err = %v, want exit 1 saying no completion record arrived, and not that the agent never started", err)
 		}
 		if reads.Load() < 3 {
 			t.Errorf("%d reads of the completion rows, want it to read through the window", reads.Load())
@@ -210,14 +223,14 @@ func TestRunCmd_WaitDoesNotJudgeTheAgentFromTheRunRecord(t *testing.T) {
 func TestRunCmd_WaitEndsForARunWhoseTrackingWasLost(t *testing.T) {
 	setWaitPollInterval(t, time.Millisecond)
 	completionWait = 10 * time.Second
-	lost := func(r *types.AgentRun) {
+	lost := func(_ int32, r *types.AgentRun) {
 		r.Task = "fix the build"
 		r.FailureHint = "the agent started but its exec id could not be persisted, so the run could not be tracked"
 	}
 	srv, reads := completionServer(t, func(_ int32, w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("[]")) }, lost)
 	_, ee, err := waitOnFailed(t, srv)
-	if ee == nil || ee.code != 1 || strings.Contains(err.Error(), "never started") || strings.Contains(err.Error(), "did not appear") {
-		t.Fatalf("err = %v, want exit 1 with no agent exit code, neither never started nor a missing row", err)
+	if ee == nil || ee.code != 1 || strings.Contains(err.Error(), "never started") || strings.Contains(err.Error(), "no terminal run.complete record arrived") {
+		t.Fatalf("err = %v, want exit 1 with no agent exit code, neither never started nor a missing record", err)
 	}
 	if reads.Load() != 1 {
 		t.Errorf("%d reads of the completion rows, want one", reads.Load())
@@ -243,4 +256,42 @@ func TestRunCmd_WaitReadsPastADiagnosticRow(t *testing.T) {
 	if _, ee, err := waitOnFailed(t, srv); ee == nil || ee.code != 5 {
 		t.Fatalf("err = %v, want exit 5, the real exit that followed the diagnostic row", err)
 	}
+}
+
+// The server commits FAILED before it stamps the hint, so the first snapshot of the run has none. The run is read again
+// while the wait runs: a hint stamped late is the reason printed after a wait that used the whole window, and a
+// tracking-lost hint stamped late ends the wait as soon as it is seen.
+func TestRunCmd_WaitSeesAHintStampedAfterTheFailedState(t *testing.T) {
+	setWaitPollInterval(t, time.Millisecond)
+	late := func(n int32, r *types.AgentRun) {
+		if n < 2 {
+			r.FailureHint = ""
+		}
+	}
+	t.Run("the reason is printed after the window is used up", func(t *testing.T) {
+		completionWait = 200 * time.Millisecond
+		srv, _ := completionServer(t, thenHold(func(_ int32, w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("[]")) }), late)
+		stderr, ee, err := waitOnFailed(t, srv)
+		if ee == nil || ee.code != 1 || !strings.Contains(stderr, "reason: the image could not be pulled") {
+			t.Fatalf("err = %v, stderr:\n%s\nwant the late hint printed as the reason", err, stderr)
+		}
+	})
+	t.Run("a tracking-lost hint ends the wait early", func(t *testing.T) {
+		completionWait = 20 * time.Second
+		lostLate := func(n int32, r *types.AgentRun) {
+			r.FailureHint = ""
+			if n >= 2 {
+				r.FailureHint = "the agent started but its exec id could not be persisted, so the run could not be tracked"
+			}
+		}
+		srv, _ := completionServer(t, func(_ int32, w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("[]")) }, lostLate)
+		start := time.Now()
+		_, ee, err := waitOnFailed(t, srv)
+		if ee == nil || ee.code != 1 || strings.Contains(err.Error(), "never started") || strings.Contains(err.Error(), "arrived") {
+			t.Fatalf("err = %v, want exit 1 with no agent exit code, neither never started nor a missing record", err)
+		}
+		if d := time.Since(start); d > 10*time.Second {
+			t.Errorf("took %s, want the late hint to end the wait long before the window", d)
+		}
+	})
 }
