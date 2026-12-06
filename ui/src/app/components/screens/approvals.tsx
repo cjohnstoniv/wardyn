@@ -504,7 +504,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
   // The Waiting on you list rides every refresh while the tab is possible; its failure is its own, never the screen's.
   // It answers which lists landed (useReadHold): the approvals lists only when the Pending read and, while the tab is
   // possible, the Waiting on you read both did, since an approval can be drawn in either.
-  const fetchAll = React.useCallback((): Promise<ListsLanded> => {
+  const fetchAll = React.useCallback((): Promise<ListsLanded & { pending: boolean; waiting: boolean }> => {
     const read = begin();
     const waitingRead = waitingOnRef.current ? fetchWaiting().catch(() => false) : Promise.resolve(true);
     const pendingRead = fetchPending();
@@ -525,7 +525,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
     const lists = Promise.all([pendingRead.catch(() => false), waitingRead, elevationRead]).then(([p, w, e]) => {
       const l: ListsLanded = { approvals: p && w, elevation: e };
       landedAt(read, l);
-      return l;
+      return { ...l, pending: p, waiting: w };
     });
     return Promise.all([main, lists]).then(([, l]) => l);
   }, [fetchPending, fetchDecided, fetchWaiting, fetchElevation, view, begin, landedAt]);
@@ -689,8 +689,9 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
   type Origin = "pending" | "waiting";
   const originRows = (list: Origin) => (list === "waiting" ? waitingRowsRef : pendingRowsRef).current;
   const originRow = (list: Origin, id: string) => originRows(list).find((x) => x.id === id);
-  // The origin list's rows after a read that landed, or null when it failed or an older answer was dropped.
-  const rereadRows = (list: Origin) => async (): Promise<ApprovalRequest[] | null> => ((await fetchAll()).approvals ? originRows(list) : null);
+  // The origin list's rows after a read of that list landed, or null when it failed or an older answer was dropped: a failed
+  // read of the other list does not hide an answer the origin list gave.
+  const rereadRows = (list: Origin) => async (): Promise<ApprovalRequest[] | null> => ((await fetchAll())[list] ? originRows(list) : null);
 
   const decide = async (reason: string, decisionScope: ApprovalScope, until?: string): Promise<boolean> => {
     if (!prompt) return false;
@@ -750,8 +751,10 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
   // decision_scope — see ado-capability-card.tsx's adoDecisionArgs for why a
   // bodyless decide can't be used here. The push card passes no opts at all.
   const decideAdoDirect = async (id: string, approve: boolean, opts: [] | [DecisionOptions], callSha256: string | undefined, list: Origin): Promise<void> => {
+    // The origin list's row must still be there and still pending, for an approval or a deny alike; only a kubectl approval
+    // also needs its body.
     const newest = originRow(list, id);
-    if (sendBlocked(newest, opts[0]?.scope)) return;
+    if (newest?.state !== "PENDING" || sendBlocked(newest, opts[0]?.scope)) return;
     // An approval of a held kubectl write goes only while the newest row still shows that call and its exact body.
     if (approve && callSha256 !== undefined && kubeApproveBlocked(newest, callSha256)) {
       if (newest) toast.error(KUBE_CALL_CARD.NO_TEXT);

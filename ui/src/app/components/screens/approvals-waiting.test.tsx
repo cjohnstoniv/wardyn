@@ -690,6 +690,19 @@ const expectGone = () => {
       expect(approveMock).not.toHaveBeenCalled();
     });
 
+    it("explains a refusal from the origin list's own read even while the other list's read fails", async () => {
+      mockKnows = true;
+      mockPending = [egress("p1", { deciders: ["owner"], decidable: true })];
+      await openFor("p1");
+      approveMock.mockRejectedValueOnce(new HttpError(403, "above the rule", "decision_scope_above_rule"));
+      mockPending = [egress("p1", { deciders: ["owner"], decidable: true, rules_unreadable: true })];
+      waitingMock.mockRejectedValue(new Error("503"));
+      await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^approve$/i }));
+      await waitFor(() => expect(toastError).toHaveBeenCalled());
+      expect(toastError.mock.calls[0][1]).toEqual({ description: RULES_UNREADABLE.AFTER_REFUSAL });
+      waitingMock.mockImplementation(async () => ({ rows: mockWaiting, truncated: mockTruncated }));
+    });
+
     it("keeps the narrowing when an older read comes back late", async () => {
       mockKnows = false;
       mockPending = [egress("p1", { deciders: ["owner"] }), egress("p2", { deciders: ["owner"] })];
