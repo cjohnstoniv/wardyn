@@ -135,14 +135,20 @@ function NameRunForm({ onOpenChange, onCreated, onScheduled, pending, go }: Pick
   // A start later: its line, or the reason it can't launch yet. Nothing here when the run starts now.
   const now = Date.now();
   const start = launchStart(draft, on, now);
+  // The weekday the server named when it refused a weekly schedule's confirmed one (run_schedule_weekday_moved), for the
+  // start it was refused for: the line and the next create use it, so a clock that disagrees with the server's cannot
+  // ask the same question again. A change to the repeat, time or zone drops it.
+  const [moved, setMoved] = React.useState<{ key: string; weekday: number } | null>(null);
+  const startKey = start ? `${start.choice.repeat ?? ""}|${start.choice.time}|${start.choice.zone}` : "";
   // A Later start the switch, off or not known, does not keep: Launch is held, never turned into a launch now,
   // until the person chooses Run now (or the server says the switch is on).
   const held = startHeld(draft, on);
   const repeat = start?.choice.repeat;
   const startAt = start && !start.problem && !repeat ? startInstant(start.choice) : null;
-  const repeats = start && !start.problem && repeat ? repeatLine(start.choice, now) : null;
+  const serverWeekday = moved && moved.key === startKey ? moved.weekday : undefined;
+  const repeats = start && !start.problem && repeat ? repeatLine(start.choice, now, serverWeekday) : null;
   // The weekday that line names is the one confirmed: the create sends it, and the server asks again if it has moved.
-  const weekday = start && !start.problem && repeat ? repeatWeekday(start.choice, now) : undefined;
+  const weekday = start && !start.problem && repeat ? (serverWeekday ?? repeatWeekday(start.choice, now)) : undefined;
   const ownRows = useOwnTokenRows(status);
   const adoAccess = status?.unreachable ? undefined : (status?.scm_access as SCMAccessPAT | undefined);
 
@@ -152,6 +158,9 @@ function NameRunForm({ onOpenChange, onCreated, onScheduled, pending, go }: Pick
   const [launchReason, setLaunchReason] = React.useState("");
   const refused = (e: unknown) => {
     setLaunchReason(e instanceof HttpError ? e.reason : "");
+    // The server's first start now falls on another weekday: its day, in the body, is the one to confirm next.
+    const movedTo = e instanceof HttpError && e.reason === "run_schedule_weekday_moved" ? Number(e.detail) : NaN;
+    if (Number.isInteger(movedTo) && movedTo >= 0 && movedTo <= 6) setMoved({ key: startKey, weekday: movedTo });
     // The wall preset was deleted after Review loaded: it stays chosen, as an error, and Review holds Launch.
     const preset = draft.intent.wall_preset;
     if (preset && e instanceof HttpError && e.reason === WALL_PRESET_REASON.UNKNOWN) {

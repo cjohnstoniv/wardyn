@@ -34,11 +34,16 @@ export function launchStart(draft: Draft, on: boolean | undefined, now: number):
 
 /**
  * The line a repeating start reads as: "Repeats every weekday at 09:00 Europe/London; first start Mon 30 Nov". null
- * for a one-time start, or until a time is typed.
+ * for a one-time start, or until a time is typed. `weekday` is the day the server named for a weekly start when it refused
+ * the one confirmed; the line then reads that day, whatever this clock says.
  */
-export function repeatLine(choice: StartChoice, now: number): string | null {
-  const first = choice.repeat ? firstRepeatStart(choice, now) : null;
+export function repeatLine(choice: StartChoice, now: number, weekday?: number): string | null {
+  let first = choice.repeat ? firstRepeatStart(choice, now) : null;
   if (!choice.repeat || first === null) return null;
+  // The server said a weekly schedule's first start falls on `weekday`, which this clock disagrees with: show the server's day.
+  for (let day = 1; choice.repeat === "weekly" && weekday !== undefined && zoneWeekday(first, choice.zone) !== weekday && day <= 8; day++) {
+    first = firstRepeatStart(choice, now + day * 24 * 3600_000) ?? first;
+  }
   return RUN_SCHEDULE.REPEATS(choice.repeat, choice.time, weekdayName(zoneWeekday(first, choice.zone)), choice.zone, dayText(first, choice.zone));
 }
 

@@ -238,6 +238,8 @@ describe("Name this run: a repeating start from an assistant draft", () => {
   const SESSION = "6f1c2f6e-5d2a-4a43-9a53-0f0f6a1b2c3d";
   const origin: NewRunOrigin = { kind: "assistant", assistantSession: SESSION };
   const made = { id: "s-1", name: "Nightly", every: "weekly", time: "09:00", time_zone: "UTC", next_at: "2026-11-29T09:00:00Z" } as never;
+  // Monday, a minute past 09:00 UTC: the weekly start this clock names is Tuesday (2).
+  const MONDAY_0901 = Date.UTC(2026, 10, 30, 9, 1);
 
   it("names the assistant session on the schedule's create, as a run's create does", async () => {
     const createSchedule = vi.spyOn(runSchedules, "create").mockResolvedValue(made);
@@ -252,8 +254,8 @@ describe("Name this run: a repeating start from an assistant draft", () => {
 
   it("sends the weekday its line names, so the server can ask again when the first start has moved", async () => {
     const createSchedule = vi.spyOn(runSchedules, "create").mockResolvedValue(made);
-    // Monday 30 Nov, 09:01 UTC: 09:00 has passed, so the weekly start is Tuesday 1 Dec and the line says so.
-    const now = vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 10, 30, 9, 1));
+    // 09:00 has passed, so the weekly start is Tuesday and the line says so.
+    const now = vi.spyOn(Date, "now").mockReturnValue(MONDAY_0901);
     try {
       open(WEEKLY);
       const box = await screen.findByRole("dialog", { name: NR_LAUNCH.TITLE });
@@ -262,6 +264,34 @@ describe("Name this run: a repeating start from an assistant draft", () => {
       await userEvent.click(within(box).getByRole("button", { name: new RegExp(`^${RUN_SCHEDULE.CREATE}$`) }));
       await waitFor(() => expect(createSchedule).toHaveBeenCalledTimes(1));
       expect(createSchedule.mock.calls[0][0]).toMatchObject({ every: "weekly", weekday: 2 });
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("shows the server's sentence and weekday after run_schedule_weekday_moved, and a second Create sends that weekday", async () => {
+    // The server's clock says Wednesday (3) where this one says Tuesday (2): a skew that must not ask the same question twice.
+    const sentence = "The first start now falls on Wednesday, not the weekday you confirmed. Check the schedule and create it again.";
+    const createSchedule = vi
+      .spyOn(runSchedules, "create")
+      .mockRejectedValueOnce(new HttpError(409, sentence, "run_schedule_weekday_moved", "", "", "", undefined, "", "", "", "", "3"))
+      .mockResolvedValue(made);
+    const now = vi.spyOn(Date, "now").mockReturnValue(MONDAY_0901);
+    try {
+      open(WEEKLY);
+      const box = await screen.findByRole("dialog", { name: NR_LAUNCH.TITLE });
+      await named(box);
+      expect(within(box).getByText(/Repeats every week on Tuesday/)).toBeInTheDocument();
+      await userEvent.click(within(box).getByRole("button", { name: new RegExp(`^${RUN_SCHEDULE.CREATE}$`) }));
+      expect(await within(box).findByText(sentence)).toBeInTheDocument();
+      expect(createSchedule.mock.calls[0][0]).toMatchObject({ every: "weekly", weekday: 2 });
+      // The line now names the server's day, and nothing was made or left the dialog.
+      expect(within(box).getByText(/Repeats every week on Wednesday/)).toBeInTheDocument();
+      expect(within(box).queryByText(/Repeats every week on Tuesday/)).not.toBeInTheDocument();
+      expect(createSchedule).toHaveBeenCalledTimes(1);
+      await userEvent.click(within(box).getByRole("button", { name: new RegExp(`^${RUN_SCHEDULE.CREATE}$`) }));
+      await waitFor(() => expect(createSchedule).toHaveBeenCalledTimes(2));
+      expect(createSchedule.mock.calls[1][0]).toMatchObject({ every: "weekly", weekday: 3 });
     } finally {
       now.mockRestore();
     }

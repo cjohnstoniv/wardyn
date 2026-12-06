@@ -105,13 +105,14 @@ export const PAUSE_REASON: Record<string, { member: string; off: string; admin: 
   },
 };
 
-/** The server's sentences for the four schedule reasons, said when a refusal comes back with none. */
+/** The server's sentences for the five schedule reasons, said when a refusal comes back with none. */
 export const RUN_SCHEDULE_REFUSAL: Record<string, string> = {
   run_schedule_invalid:
     "A schedule needs every (daily, weekdays or weekly), time (HH:MM) and time_zone (an IANA zone such as Europe/London), and its request carries no start_at.",
   run_schedule_owner_unsupported: "Only a person signed in with single sign-on can keep a repeating schedule.",
   run_schedule_limit: "You have 20 schedules, the most allowed. Delete one first.",
   run_schedule_not_found: "No such schedule.",
+  run_schedule_weekday_moved: "The first start now falls on a different weekday than the one you confirmed. Check the schedule and create it again.",
 };
 
 /** The resume refusal's own sentence while scheduled runs are off. */

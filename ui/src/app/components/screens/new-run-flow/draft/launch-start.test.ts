@@ -65,6 +65,14 @@ describe("a repeating start", () => {
     expect(repeatLine({ ...repeat, repeat: "weekly" }, NOW)).toBe("Repeats every week on Wednesday at 09:00 Europe/London; first start Wed 21 Oct");
   });
 
+  it("reads the server's weekday for a weekly start when it disagrees with this clock", () => {
+    // NOW is Tue 20 Oct, 15:00 in London: this clock's first weekly start is Wed 21 Oct; a server one day ahead says Thursday.
+    const weekly = { ...repeat, repeat: "weekly" as const };
+    expect(repeatLine(weekly, NOW, 3)).toBe("Repeats every week on Wednesday at 09:00 Europe/London; first start Wed 21 Oct");
+    expect(repeatLine(weekly, NOW, 4)).toBe("Repeats every week on Thursday at 09:00 Europe/London; first start Thu 22 Oct");
+    expect(repeatLine({ ...repeat, repeat: "daily" }, NOW, 4)).toBe("Repeats every day at 09:00 Europe/London; first start Wed 21 Oct");
+  });
+
   it("confirms the weekday its line names, for a weekly start only", () => {
     // NOW is Tue 20 Oct, 15:00 in London: 09:00 has passed, so a weekly start is Wednesday (3).
     expect(repeatWeekday({ ...repeat, repeat: "weekly" }, NOW)).toBe(3);
