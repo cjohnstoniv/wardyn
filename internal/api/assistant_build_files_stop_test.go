@@ -33,7 +33,7 @@ func TestAssistantConfirmReplaceStopsTheRunAttachedMeanwhile(t *testing.T) {
 	e := newStartOrderEnv(t)
 	created, _ := e.created(t)
 	e.f.site.Assistant.Providers = e.f.site.Assistant.Providers[1:]
-	digest := e.digest(t)
+	digest := e.buildFilesEnv.digest(t)
 	var attached uuid.UUID
 	e.so.beforeReplace = func(old uuid.UUID) {
 		attached = e.f.seedRun(t, e.person)
