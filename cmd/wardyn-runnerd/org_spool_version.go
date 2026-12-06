@@ -10,21 +10,21 @@ import (
 
 // orgSpoolVersion is the spool record version runnerd's organisation stores, as its last AUTH_OK in this process
 // said: 1 until the first connect, so a runner that starts offline grants no call spans. The sink's accept and the
-// replay read it; onChange runs whenever a version already known changes, so a live proxy session whose grant of
-// call spans or named version no longer matches is ended and reconnects to the accept the new version gives, in
-// either direction. The value before the first connect is unknown, not version 1: the first AUTH_OK after a start
-// sets it without calling onChange, so a restart does not reconnect every live proxy once.
+// replay read it; onChange runs whenever it changes, so a live proxy session whose grant of call spans or named
+// version no longer matches is ended and reconnects to the accept the new version gives, in either direction.
 type orgSpoolVersion struct {
 	v        atomic.Int32
 	onChange func(from, to int)
 }
 
-// Set records v, read as at least 1.
+// Set records v, read as at least 1. The first AUTH_OK after a start compares with 1 too: a proxy reads its grant only
+// at its accept, so a session accepted before that connect keeps version 1's grant until it reconnects, and the sink
+// ends only the sessions whose grant the new version changes (renegotiate). A first version of 1 changes nothing.
 func (o *orgSpoolVersion) Set(v int) {
 	v = min(max(v, 1), math.MaxInt32)
-	prev := int(o.v.Swap(int32(v)))
-	if prev != 0 && v != prev && o.onChange != nil {
-		o.onChange(prev, v)
+	from := max(int(o.v.Swap(int32(v))), 1)
+	if v != from && o.onChange != nil {
+		o.onChange(from, v)
 	}
 }
 

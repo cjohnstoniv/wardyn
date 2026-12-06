@@ -196,9 +196,12 @@ func newSpoolSink(opts spoolSinkOptions) *spoolSink {
 	return s
 }
 
-// orgVersion is the record version the organisation stores, capped at what this build keeps: what an accept names
-// as OrgRecordVersion.
-func (s *spoolSink) orgVersion() int { return min(runnerspool.RecordVersion, s.org.Get()) }
+// sinkGrantOf is what an accept grants while the organisation stores version v: call spans (Trace) from version 2, and
+// v up to what this build keeps (OrgRecordVersion). An accept and renegotiate each read the version once and derive
+// both from that read, so a session's two never come from different versions.
+func sinkGrantOf(v int) (trace bool, orgV int) {
+	return v >= runnerspool.TraceRecordVersion, min(runnerspool.RecordVersion, v)
+}
 
 // renegotiate closes every live session whose accept no longer matches the organisation's version: its grant of call
 // spans (a granted session once the version no longer covers call spans, and an ungranted one once it does) or the
@@ -208,10 +211,10 @@ func (s *spoolSink) orgVersion() int { return min(runnerspool.RecordVersion, s.o
 // after Set has stored it, so none keeps a grant it should not have.
 func (s *spoolSink) renegotiate() {
 	s.mu.Lock()
-	eligible, orgV := s.org.Get() >= runnerspool.TraceRecordVersion, s.orgVersion()
+	trace, orgV := sinkGrantOf(s.org.Get())
 	var stale []net.Conn
 	for _, r := range s.runs {
-		if r.sess != nil && (r.sess.trace != eligible || r.sess.orgV != orgV) {
+		if r.sess != nil && (r.sess.trace != trace || r.sess.orgV != orgV) {
 			stale = append(stale, r.sess.conn)
 		}
 	}
@@ -373,8 +376,9 @@ func (s *spoolSink) handle(c *tls.Conn) {
 		slog.Warn("runnerd: decision sink session refused", slog.String("run_id", r.id.String()), slog.Any("err", err))
 		return
 	}
+	trace, orgV := sinkGrantOf(s.org.Get())
 	ss := &sinkSession{run: r, conn: c, gen: acc.Gen, instance: instance, grant: acc.Grant, drainCh: make(chan runnerspool.Drained, 1), epoch: epoch,
-		trace: s.org.Get() >= runnerspool.TraceRecordVersion, orgV: s.orgVersion()}
+		trace: trace, orgV: orgV}
 	old := r.sess
 	r.sess = ss
 	s.mu.Unlock()
