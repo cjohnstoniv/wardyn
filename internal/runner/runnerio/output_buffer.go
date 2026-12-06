@@ -303,10 +303,11 @@ func (b *outputBuffer) Write(data []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	n := 0
-	// ackDue is when a writer parked on a full buffer stops waiting for an ACK: outputAckWait after its first park
-	// since it last made room, and again after each ACK that moves. Other wakes do not move it.
+	// ackDue is when a writer parked behind an unacknowledged oldest part stops waiting for its ACK: outputAckWait
+	// after it began that wait with the buffer starting at ackStart and the ACK at ackAt. Room made by any writer, an
+	// ACK that moves, or a park with no unacknowledged oldest part starts the wait again; other wakes do not.
 	var ackDue time.Time
-	var acked int64
+	var ackStart, ackAt int64
 	for len(data) > 0 {
 		if b.stopped != nil {
 			return n, b.stopped
@@ -323,11 +324,7 @@ func (b *outputBuffer) Write(data []byte) (int, error) {
 				return n, err
 			}
 			if before != b.start() {
-				ackDue = time.Time{}
 				continue
-			}
-			if ackDue.IsZero() || acked != b.state.Ack {
-				ackDue, acked = time.Now().Add(outputAckWait), b.state.Ack
 			}
 			// The writer waits for an ACK only while the oldest part has none and the output is not lossy, and marks
 			// it lossy when ackDue passes; a pin holding the oldest part wakes it as it lapses, which marks nothing.
@@ -335,6 +332,12 @@ func (b *outputBuffer) Write(data []byte) (int, error) {
 			end := oldest.Offset + int64(oldest.Size)
 			waitAck := !b.lossy && end > b.state.Ack
 			due := b.pinLapse(end)
+			switch {
+			case !waitAck:
+				ackDue = time.Time{}
+			case ackDue.IsZero() || ackStart != before || ackAt != b.state.Ack:
+				ackDue, ackStart, ackAt = time.Now().Add(outputAckWait), before, b.state.Ack
+			}
 			if waitAck && (due.IsZero() || ackDue.Before(due)) {
 				due = ackDue
 			}
@@ -349,7 +352,7 @@ func (b *outputBuffer) Write(data []byte) (int, error) {
 			case <-expired:
 			}
 			b.mu.Lock()
-			if waitAck && acked == b.state.Ack && !time.Now().Before(ackDue) {
+			if waitAck && ackStart == b.start() && ackAt == b.state.Ack && !time.Now().Before(ackDue) {
 				b.lossy = true
 			}
 			continue

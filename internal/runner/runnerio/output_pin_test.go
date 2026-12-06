@@ -445,3 +445,66 @@ func TestOutputAckedPartsARecoveryHasYetToReadAreKept(t *testing.T) {
 		t.Fatal("an acknowledged output went lossy behind a recovery")
 	}
 }
+
+func TestOutputBufferSecondWriterWaitsAfterAnotherMakesRoom(t *testing.T) {
+	synctest.Test(t, outputSecondWriterWaitsAfterAnotherMakesRoom)
+}
+
+// Two writers parked behind a pin on an acknowledged part, for longer than outputAckWait: when the pin lapses, one
+// takes the acknowledged room and fills it, and the other then waits a whole outputAckWait for an ACK of the
+// unacknowledged part now oldest before it marks the output lossy and drops it.
+func outputSecondWriterWaitsAfterAnotherMakesRoom(t *testing.T) {
+	b := outputFixture(t)
+	t.Cleanup(func() { b.mu.Lock(); b.stopped = io.ErrClosedPipe; b.notify(); b.mu.Unlock() })
+	if _, err := b.Write(pattern(outputLimit)); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.ack(2 * outputChunk); err != nil { // the first two parts
+		t.Fatal(err)
+	}
+	b.mu.Lock()
+	pin := b.reserveRecoveryLocked(0)
+	b.mu.Unlock()
+	scratch := make([]byte, outputChunk)
+	if n, err := b.pinnedRead(t.Context(), pin, 0, scratch); n != outputChunk || err != nil {
+		t.Fatalf("the recovery's first read = %d, %v", n, err)
+	}
+	done := make(chan error, 2)
+	write := func(size int) {
+		go func() { _, err := b.Write(pattern(size)); done <- err }()
+		synctest.Wait()
+	}
+	write(2 * outputChunk) // takes the first part's room, then parks behind the pin on the second
+	write(outputChunk)     // parks behind the pin at once
+	time.Sleep(outputAckWait - time.Second)
+	if n, err := b.pinnedRead(t.Context(), pin, outputChunk, scratch[:1]); n != 1 || err != nil { // still reading
+		t.Fatalf("the recovery's second read = %d, %v", n, err)
+	}
+	time.Sleep(outputAckWait) // the pin lapses
+	synctest.Wait()
+	state := func() (ended int, start int64, lossy bool) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return len(done), b.start(), b.lossy
+	}
+	if ended, start, lossy := state(); ended != 1 || start != 2*outputChunk || lossy {
+		t.Fatalf("as the pin lapsed: %d writes ended, start %d, lossy %v; want one, %d, not lossy",
+			ended, start, lossy, 2*outputChunk)
+	}
+	time.Sleep(outputAckWait - time.Second)
+	synctest.Wait()
+	if ended, _, _ := state(); ended != 1 {
+		t.Fatal("the second writer dropped an unacknowledged part before outputAckWait")
+	}
+	time.Sleep(time.Second)
+	synctest.Wait()
+	if ended, _, lossy := state(); ended != 2 || !lossy {
+		t.Fatalf("after outputAckWait: %d writes ended, lossy %v; want both, lossy", ended, lossy)
+	}
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.endCopy(pin)
+}
