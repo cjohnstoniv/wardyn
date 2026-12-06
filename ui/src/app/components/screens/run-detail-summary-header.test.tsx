@@ -947,6 +947,38 @@ describe("SummaryHeader: total run time of an ended run (#2521)", () => {
   });
 });
 
+describe("SummaryHeader: elapsed time of a kept run", () => {
+  const t0 = Math.floor(Date.now() / 1000) * 1000 - 3 * 86_400_000;
+  const at = (offsetMs: number) => new Date(t0 + offsetMs).toISOString();
+  it("stops at lost_at for a run whose lease ended and that stays RUNNING, not at now", () => {
+    const run = {
+      ...runningInteractive,
+      state: "RUNNING",
+      created_at: at(0),
+      lost_at: at(9 * 60_000),
+      lost_reason: "ended",
+      updated_at: at(2 * 86_400_000),
+    } as RunDetail;
+    renderHeader(
+      <OperatorProvider operator={false} principal="me">
+        <SummaryHeader run={run} terminal={false} onKill={() => {}} />
+      </OperatorProvider>,
+    );
+    expect(screen.getByLabelText("Total run time 9m 0s")).toHaveTextContent(`Ran 9m 0s · ended ${shortTime(at(9 * 60_000))}`);
+  });
+
+  it("keeps counting for a running run that lost its sandbox for another reason", () => {
+    const run = { ...runningInteractive, state: "RUNNING", created_at: at(0), lost_at: at(9 * 60_000), lost_reason: "outage" } as RunDetail;
+    renderHeader(
+      <OperatorProvider operator={false} principal="me">
+        <SummaryHeader run={run} terminal={false} onKill={() => {}} />
+      </OperatorProvider>,
+    );
+    expect(screen.queryByLabelText(/^Total run time/)).toBeNull();
+    expect(screen.getByLabelText(/^Running for /)).toBeInTheDocument();
+  });
+});
+
 describe("SummaryHeader — a scheduled run's badge", () => {
   const queued = (reason: string): AgentRun => ({
     ...runningInteractive,

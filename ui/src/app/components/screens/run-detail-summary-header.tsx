@@ -188,7 +188,11 @@ export function SummaryHeader({
   const supportHelper = useSupportHelper();
   const resolved = useOperatorResolved();
   const canAttach = supportHelper || mayEnterRunOrUnknown(run, principal, operator, resolved);
-  const elapsed = useElapsed(run.created_at, run.ended_at ?? run.updated_at, terminal);
+  // A kept run (its lease ended; state stays RUNNING, no ended_at) ran until lost_at, so its clock stops there
+  // and does not keep growing while the files are kept.
+  const keptEnd = !run.ended_at && run.lost_reason === "ended" ? run.lost_at : undefined;
+  const endedAt = run.ended_at ?? keptEnd ?? run.updated_at;
+  const elapsed = useElapsed(run.created_at, endedAt, terminal || !!keptEnd);
   const sentence = statusSentence(run, terminal, pendingApprovalCount, viewerBlocked);
   // The list's chip, so a row and its page say the same thing: a live service's health in place of "Running".
   const paused = isPausedRun(run);
@@ -373,8 +377,8 @@ export function SummaryHeader({
             {run.state === "RUNNING" && canAttach ? "Interactive — attachable" : "Interactive"}
           </Chip>
         )}
-        <span className="text-muted-foreground" aria-label={`${terminal ? "Total run time" : "Running for"} ${elapsed}`}>
-          {terminal ? RUN_HEADER.RAN(elapsed, shortTime(run.ended_at ?? run.updated_at)) : elapsed}
+        <span className="text-muted-foreground" aria-label={`${terminal || keptEnd ? "Total run time" : "Running for"} ${elapsed}`}>
+          {terminal || keptEnd ? RUN_HEADER.RAN(elapsed, shortTime(endedAt)) : elapsed}
         </span>
         {/* #3034: the run's lifetime is two pill menus on the facts row, not a band under the header. */}
         {onLifetimeChanged && <RunEndsControls run={run} onChanged={onLifetimeChanged} />}
