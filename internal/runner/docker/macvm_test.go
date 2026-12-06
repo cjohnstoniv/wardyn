@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -130,8 +131,10 @@ type macRig struct {
 	setPassword bool
 	// desktop is the helper's shim (nil: none, which is also what a helper that predates the report says).
 	desktop macvm.DesktopShim
-	runs    sync.WaitGroup
-	stop    context.CancelFunc
+	// oldAgent makes the guest agent answer Ready as one that predates the trust directory.
+	oldAgent bool
+	runs     sync.WaitGroup
+	stop     context.CancelFunc
 }
 
 func newMacRig(t *testing.T) *macRig {
@@ -222,7 +225,10 @@ func (r *macRig) helper(ctx context.Context, dir string) {
 		defer r.runs.Done()
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /v1/ready", func(w http.ResponseWriter, _ *http.Request) {
-			_ = json.NewEncoder(w).Encode(guestagent.Ready{Version: "test"})
+			r.mu.Lock()
+			old := r.oldAgent
+			r.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(guestagent.Ready{Version: "test", TrustDir: !old})
 		})
 		mux.HandleFunc("POST /v1/init", func(w http.ResponseWriter, req *http.Request) {
 			var in guestagent.Init
@@ -482,6 +488,69 @@ func TestMacGuestInitForwardsNoLinuxCAPaths(t *testing.T) {
 	assertMacCA(t, in)
 	if in.Env["SSL_CERT_FILE"] != "/Users/agent/own.pem" {
 		t.Fatalf("an operator's own CA variable was dropped: %v", in.Env)
+	}
+}
+
+// The run's CA goes to the trust directory, outside the agent's home. A guest agent that predates it (its Ready
+// has no TrustDir) gets the CA in its ~/.wardyn, where it looks for it, and nothing else in its Init changes.
+func TestMacLegacyCAForAnOldGuestAgent(t *testing.T) {
+	in, err := macGuestInit(macSpec(), "operator-ca")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(guestagent.MacCABundlePath, guestagent.MacTrustDir+"/") || strings.HasPrefix(guestagent.MacCABundlePath, guestagent.MacAgentHome+"/") {
+		t.Fatalf("the CA path %s is not in the trust directory", guestagent.MacCABundlePath)
+	}
+	assertMacCA(t, in)
+	before := slices.Clone(in.Files)
+	old := macLegacyCA(in)
+	if !reflect.DeepEqual(in.Files, before) {
+		t.Fatal("macLegacyCA changed the Init it was given")
+	}
+	if len(old.Files) != len(in.Files) || !reflect.DeepEqual(old.Env, in.Env) {
+		t.Fatalf("legacy Init %+v, from %+v", old, in)
+	}
+	var moved int
+	for i, f := range old.Files {
+		switch {
+		case f.Path == guestagent.MacCABundlePath:
+			t.Fatalf("an old guest agent was sent the CA at %s", f.Path)
+		case in.Files[i].Path == guestagent.MacCABundlePath:
+			if f.Path != guestagent.MacLegacyCABundlePath || !bytes.Equal(f.Content, in.Files[i].Content) || f.Mode != 0o644 {
+				t.Fatalf("legacy CA file %+v", f)
+			}
+			moved++
+		case !reflect.DeepEqual(f, in.Files[i]):
+			t.Fatalf("file %d changed: %+v, was %+v", i, f, in.Files[i])
+		}
+	}
+	if moved != 1 {
+		t.Fatalf("%d CA files moved, want 1", moved)
+	}
+}
+
+// A run on a guest agent that predates the trust directory (a base not yet updated) hands it the run's CA at
+// the path that agent reads, so the run's TLS tools still trust the proxy.
+func TestMacVMCreateOldGuestAgentGetsTheLegacyCAPath(t *testing.T) {
+	r := newMacRig(t)
+	r.mu.Lock()
+	r.oldAgent = true
+	r.mu.Unlock()
+	if _, err := r.d.CreateSandbox(context.Background(), macSpec()); err != nil {
+		t.Fatal(err)
+	}
+	r.mu.Lock()
+	in := r.init
+	r.mu.Unlock()
+	if in == nil {
+		t.Fatal("the guest agent was never handed its sandbox")
+	}
+	var paths []string
+	for _, f := range in.Files {
+		paths = append(paths, f.Path)
+	}
+	if !slices.Contains(paths, guestagent.MacLegacyCABundlePath) || slices.Contains(paths, guestagent.MacCABundlePath) {
+		t.Fatalf("an old guest agent's Init files %q, want the CA at %s", paths, guestagent.MacLegacyCABundlePath)
 	}
 }
 

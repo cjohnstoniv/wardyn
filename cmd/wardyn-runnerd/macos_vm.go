@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -107,8 +108,8 @@ type macOSVMs struct {
 	// version is the guest agent this runner ships; a base whose agent differs needs a tools update.
 	version string
 	// toolsUpdate starts that update (design 3.4, guest agent drift) for the base whose manifest it is
-	// given; nil only says so in the log.
-	toolsUpdate func(macvm.Manifest)
+	// given, as the Command Line Tools retry (macvm.EnvCLTRetry) when cltRetry; nil only says so in the log.
+	toolsUpdate func(man macvm.Manifest, cltRetry bool)
 	// reclaim reconciles this runner's run entries whose VM and run directory are gone (the driver's).
 	reclaim func() error
 	// endNewest ends this runner's newest macOS VM run (the driver's), for the free-space check, given
@@ -126,6 +127,14 @@ type macOSVMs struct {
 	kept  macOSVMKept  // the driver's kept machines and this Mac's limit for them
 	items macOSVMItems
 	bases macOSVMBases
+	clt   derivedBackoff // checkCLT's retry of a base whose Command Line Tools did not install
+	// power is what checkCLT reads before it asks for an update (nil: pmset; tests replace it).
+	power macvm.PowerSource
+	// toolsStart serialises startToolsUpdateWith's check and start, so two triggers asking at once start one update.
+	toolsStart sync.Mutex
+	// toolsPending counts tools updates goToolsUpdate has handed to the background that have not yet started or
+	// failed to: jobBusy counts them, so a derivation read in the same pass waits.
+	toolsPending atomic.Int32
 }
 
 // macOSVMSetup is what openMacOSVMs reads.
@@ -337,6 +346,7 @@ func (m *macOSVMs) build(last *runnerwire.MacVMCaps) runnerwire.MacVMCaps {
 	c.Harnesses, c.Desktop = slices.Clone(man.Harnesses), man.Desktop
 	m.checkAgent(man)
 	m.checkItems(man)
+	m.checkCLT(man)
 	c.Bases = m.derivedBases(man)
 	if why, refusal, belowReason := m.belowMinimum(man); why != "" {
 		// design 3.10: a per-run limit below the base's minimum offers none and names the flag to raise.
@@ -433,7 +443,7 @@ func (m *macOSVMs) checkAgent(man macvm.Manifest) {
 	}
 	slog.Warn("macOS VM base: its guest agent is not this runner's; a tools update replaces it", "base_agent", man.AgentVersion, "runner", m.version)
 	if m.toolsUpdate != nil {
-		m.toolsUpdate(man)
+		m.toolsUpdate(man, false)
 	}
 }
 
@@ -656,9 +666,21 @@ type helperJob struct {
 	ledger string // the ledger directory ("" is the package's)
 	extra  []string
 	descr  string // the job in the error words: "prepare", "tools update" or "edit"
+	// cltRetry sets macvm.EnvCLTRetry in the helper's environment: the Command Line Tools retry's update only.
+	cltRetry bool
 	// out, when set, makes the job a foreground one (edit-base): its stdout goes to out as well as to the
 	// log, which holds only this run, and startJob returns once the helper has exited.
 	out io.Writer
+}
+
+// helperEnv is a helper job's environment: base without any macvm.EnvCLTRetry of runnerd's own, and with it set
+// to "1" when cltRetry (the Command Line Tools retry's update).
+func helperEnv(base []string, cltRetry bool) []string {
+	env := slices.DeleteFunc(slices.Clone(base), func(kv string) bool { return strings.HasPrefix(kv, macvm.EnvCLTRetry+"=") })
+	if cltRetry {
+		env = append(env, macvm.EnvCLTRetry+"=1")
+	}
+	return env
 }
 
 // startPrepare starts the helper's prepare (see startJob), or with newImage and a ready base its
@@ -741,16 +763,29 @@ const toolsUpdateLog = "tools-update.log"
 // the helper's `update-tools`, which takes the base's update lock, works on a staging copy and swaps it
 // in, so runs keep cloning the old base meanwhile. It is an automatic update, so it passes no --force,
 // which is for an update someone asks for (design 3.12, "an update someone asks for retries every pin";
-// updateTools): the helper compares the base's agent with its own build (macvm.NeedsToolsUpdate) and pushes its own.
+// updateTools): the helper compares the base's agent with its own build (macvm.NeedsBaseToolsUpdate) and pushes its own.
 func (m *macOSVMs) startToolsUpdate(ctx context.Context, man macvm.Manifest) error {
-	return m.startToolsUpdateWith(ctx, man, false)
+	return m.startToolsUpdateWith(ctx, man, false, false)
 }
 
-// startToolsUpdateWith is startToolsUpdate, with force for an update someone asked for.
-func (m *macOSVMs) startToolsUpdateWith(ctx context.Context, man macvm.Manifest, force bool) error {
+// goToolsUpdate runs start, a tools update's start, in the background, and counts it busy (jobBusy) from now
+// until start returns, by when its ledger entry is there or it did not start.
+func (m *macOSVMs) goToolsUpdate(start func()) {
+	m.toolsPending.Add(1)
+	go func() {
+		defer m.toolsPending.Add(-1)
+		start()
+	}()
+}
+
+// startToolsUpdateWith is startToolsUpdate, with force for an update someone asked for, and cltRetry for the
+// Command Line Tools retry's (checkCLT).
+func (m *macOSVMs) startToolsUpdateWith(ctx context.Context, man macvm.Manifest, force, cltRetry bool) error {
 	if m.ledger == nil {
 		return errors.New(cmp.Or(m.refusal, m.why))
 	}
+	m.toolsStart.Lock()
+	defer m.toolsStart.Unlock()
 	if slices.ContainsFunc(m.own(admission.KindToolsUpdate), func(e admission.Entry) bool { return !m.vmGone(e) }) {
 		return macvm.ErrToolsUpdateBusy // one at a time, as the helper's update lock has it
 	}
@@ -761,7 +796,7 @@ func (m *macOSVMs) startToolsUpdateWith(ctx context.Context, man macvm.Manifest,
 	if force {
 		items = append(items, "--"+macvm.FlagForce)
 	}
-	err = m.startJob(ctx, helperJob{kind: admission.KindToolsUpdate, extra: items, disk: admission.RunDiskReservation(cmp.Or(man.DiskBytes, macvm.BaseDiskBytes)),
+	err = m.startJob(ctx, helperJob{kind: admission.KindToolsUpdate, extra: items, cltRetry: cltRetry, disk: admission.RunDiskReservation(cmp.Or(man.DiskBytes, macvm.BaseDiskBytes)),
 		log: filepath.Join(m.layout.Root, toolsUpdateLog), sub: macvm.UpdateToolsCommand, helper: m.helper, cpus: max(man.MinCPUs, 1),
 		memMiB: m.guestMemory(man) >> 20, runner: m.runnerID, ledger: m.ledgerDir, descr: "tools update"})
 	if err == nil {
@@ -851,6 +886,7 @@ func (m *macOSVMs) startJob(ctx context.Context, j helperJob) error {
 		args = append(args, "--"+macvm.FlagSockRoot, m.sockRoot)
 	}
 	cmd := exec.Command(j.helper, append(args, j.extra...)...)
+	cmd.Env = helperEnv(os.Environ(), j.cltRetry)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Stdout, cmd.Stderr = logf, logf
 	if j.out != nil {

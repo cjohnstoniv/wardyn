@@ -404,6 +404,21 @@ func macGuestInit(spec runner.SandboxSpec, trustedPEM string) (guestagent.Init, 
 	return in, nil
 }
 
+// macLegacyCA is in for a guest agent that predates the trust directory (its Ready has no TrustDir), as a kept
+// machine or a base not yet updated has: the run's CA goes where that agent looks for it, in the agent's ~/.wardyn,
+// so its TLS tools still trust the run's proxy. That agent also leaves ~/.wardyn root's, so a drive's agent config
+// does not install there until a tools update replaces it.
+func macLegacyCA(in guestagent.Init) guestagent.Init {
+	files := slices.Clone(in.Files)
+	for i := range files {
+		if files[i].Path == guestagent.MacCABundlePath {
+			files[i].Path = guestagent.MacLegacyCABundlePath
+		}
+	}
+	in.Files = files
+	return in
+}
+
 // admitMacVM takes the run's ledger entry: the tombstone pass first, so another login's dead VM no longer
 // holds the slot, then the admission, which is the authority on host capacity.
 func (c *MacVMConfig) admitMacVM(req admission.Request) (admission.Entry, error) {
@@ -642,11 +657,13 @@ func (d *Driver) bootMacVM(ctx context.Context, v *vmRun, cc *macvm.ControlClien
 	if err := waitForSocket(ctx, filepath.Join(d.macVMConfig().sockDir(v.runID), macvm.AgentSock), 30*time.Second); err != nil {
 		return none, fmt.Errorf("docker: the macOS VM's guest agent: %w", err)
 	}
+	var ready guestagent.Ready
 	for {
 		attempt, stop := context.WithTimeout(ctx, 20*time.Second)
-		_, err := v.agent.Ready(attempt)
+		r, err := v.agent.Ready(attempt)
 		stop()
 		if err == nil {
+			ready = r
 			break
 		}
 		if st, serr := cc.Status(ctx); serr == nil && st.State != macvm.StateRunning {
@@ -659,6 +676,9 @@ func (d *Driver) bootMacVM(ctx context.Context, v *vmRun, cc *macvm.ControlClien
 	in, err := macGuestInit(spec, d.cfg.TrustedCAPEM)
 	if err != nil {
 		return none, err
+	}
+	if !ready.TrustDir {
+		in = macLegacyCA(in)
 	}
 	in = withMacInspection(in, signed)
 	in.Mounts, in.Disks = mounts, disks

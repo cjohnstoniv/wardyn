@@ -157,7 +157,7 @@ func (s *Server) Handler() (http.Handler, error) {
 	s.fence = fence
 	s.mu.Unlock()
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/ready", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, Ready{Version: s.Version}) })
+	mux.HandleFunc("GET /v1/ready", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, Ready{Version: s.Version, TrustDir: true}) })
 	mux.HandleFunc("POST /v1/init", s.handleInit)
 	mux.HandleFunc("POST /v1/scrub", s.handleScrub)
 	mux.HandleFunc("POST /v1/exec", s.handleExec)
@@ -203,6 +203,24 @@ func (s *Server) handleInit(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(io.LimitReader(r.Body, 32<<20)).Decode(&in); err != nil {
 		http.Error(w, "bad init: "+err.Error(), http.StatusBadRequest)
 		return
+	}
+	// A runner that predates the trust directory names the run's CA by its old path; nothing is written yet.
+	files, err := canonicalCAFiles(in.Files)
+	if err != nil {
+		http.Error(w, "bad init: "+err.Error(), http.StatusUnprocessableEntity)
+		return
+	}
+	in.Files = files
+	// The agent account reads the trust directory's files through system directories Wardyn never changes: one
+	// it cannot search refuses the Init here, before anything is written.
+	for _, f := range in.Files {
+		if filepath.Dir(f.Path) == MacTrustDir {
+			if err := trustReachable(cmp.Or(s.Root, "/"), MacTrustDir, s.Cred); err != nil {
+				http.Error(w, "bad init: "+err.Error(), http.StatusUnprocessableEntity)
+				return
+			}
+			break
+		}
 	}
 	// A run with a desktop starts only once the agent account is at the console. Auto-login runs once per
 	// boot, so a guest still at the login window when the wait ends stays there: the run fails with that
@@ -259,6 +277,13 @@ func (s *Server) handleInit(w http.ResponseWriter, r *http.Request) {
 	res := InitResult{SignIns: SignInsRunDisk, Scrub: s.BootScrub}
 	if s.Desktop != nil {
 		res.DesktopPasswordSet = new(bool)
+	}
+	// The agent config installer stages in ~/.wardyn and records its outcome there, as the agent. It does not
+	// fail the Init: a run without it installs no drive's agent config, and says so.
+	if s.Cred != nil {
+		if err := agentWardynDir(cmp.Or(s.Root, "/"), MacAgentHome, s.Cred.Uid, s.Cred.Gid); err != nil {
+			slog.Warn("guest agent: ~/.wardyn could not be given to the agent account; no drive's agent config installs", "err", err)
+		}
 	}
 	for _, f := range in.Files {
 		if err := s.writeFile(f); err != nil {
@@ -425,13 +450,19 @@ func (s *Server) buildCA(files []File) error {
 			if err != nil {
 				return err
 			}
-			return s.writePinned(MacCAFullPath, 0o644, func(fh *os.File) error {
+			return s.writeTrust(filepath.Base(MacCAFullPath), 0o644, func(fh *os.File) error {
 				_, err := fh.Write(b)
 				return err
 			})
 		}
 	}
 	return nil
+}
+
+// writeTrust writes name in MacTrustDir, root's, with mode perm, through descriptors (writeTrusted): under Root the
+// walk starts at Root; otherwise at "/".
+func (s *Server) writeTrust(name string, perm os.FileMode, fill func(*os.File) error) error {
+	return writeTrusted(cmp.Or(s.Root, "/"), MacTrustDir, name, perm, s.Cred, fill)
 }
 
 // writePinned writes the guest path p, root's, with mode perm, through descriptors: no link on p's parents
@@ -582,7 +613,8 @@ func writeFence(dir string, f PauseFence) error {
 }
 
 // writeFile writes a managed file: created fresh (an existing one is replaced, never followed), root's
-// unless AgentOwned, with exactly its mode.
+// unless AgentOwned, with exactly its mode. A file in the trust directory is root's and 0644 whatever the
+// runner asked: the agent reads it and cannot change it.
 func (s *Server) writeFile(f File) error {
 	if !filepath.IsAbs(f.Path) || filepath.Clean(f.Path) != f.Path {
 		return fmt.Errorf("managed file %q is not a clean absolute path", f.Path)
@@ -590,7 +622,13 @@ func (s *Server) writeFile(f File) error {
 	if strings.Contains(f.Path, "..") {
 		return fmt.Errorf("managed file %q has \"..\" in its path", f.Path)
 	}
-	return s.writePinned(f.Path, f.Mode.Perm(), func(fh *os.File) error {
+	if filepath.Dir(f.Path) == MacTrustDir {
+		return s.writeTrust(filepath.Base(f.Path), 0o644, func(fh *os.File) error {
+			_, err := fh.Write(f.Content)
+			return err
+		})
+	}
+	fill := func(fh *os.File) error {
 		if _, err := fh.Write(f.Content); err != nil {
 			return err
 		}
@@ -598,7 +636,8 @@ func (s *Server) writeFile(f File) error {
 			return fh.Chown(int(s.Cred.Uid), int(s.Cred.Gid))
 		}
 		return nil
-	})
+	}
+	return s.writePinned(f.Path, f.Mode.Perm(), fill)
 }
 
 func (s *Server) command(er ExecRequest) (*exec.Cmd, error) {

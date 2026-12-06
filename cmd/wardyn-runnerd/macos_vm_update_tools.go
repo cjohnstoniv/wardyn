@@ -38,5 +38,5 @@ func (m *macOSVMs) updateTools(ctx context.Context) error {
 	if err != nil {
 		return errUpdateToolsNoBase
 	}
-	return m.startToolsUpdateWith(ctx, man, true)
+	return m.startToolsUpdateWith(ctx, man, true, false)
 }
