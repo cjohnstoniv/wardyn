@@ -348,8 +348,13 @@ func (s *execLogStream) resume() error {
 			return s.cut
 		}
 		// Not at once: an exited container shows on the pod a moment after its log ends, and the log keeps what a cut
-		// follow has not read yet.
-		if err := s.pause(); err != nil {
+		// follow has not read yet. After a failed pod read the wait is a fixed interval, as the follower's: a ring of
+		// the pod's bell must not spend the error budget faster than one failed read a second.
+		if errs > 0 {
+			if err := s.sleepFixed(execWaitPollInterval); err != nil {
+				return err
+			}
+		} else if err := s.pause(); err != nil {
 			return err
 		}
 		pod, err := s.pod()
@@ -371,10 +376,28 @@ func (s *execLogStream) resume() error {
 			return err
 		case errors.Is(err, io.EOF):
 			s.ended(false, true) // a follow that ended before it caught up
+		case errors.Is(err, errExecLogCut):
+			// The read that confirms or clears the cut waits no longer than a first read does: it must start inside the
+			// time the run's output drain waits for the copy, whatever back-off earlier reads had built up.
+			s.cut = err
+			s.ended(false, false)
+			s.wait = execWaitPollInterval
 		default:
 			s.cut = err
 			s.ended(false, false)
 		}
+	}
+}
+
+// sleepFixed waits d, or until the copy's context ends.
+func (s *execLogStream) sleepFixed(d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-s.ctx.Done():
+		return s.ctx.Err()
+	case <-t.C:
+		return nil
 	}
 }
 

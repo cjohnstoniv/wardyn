@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -387,6 +388,41 @@ func TestExecLogStream_BacksOffReadsThatEndAtOnce(t *testing.T) {
 				t.Errorf("wait %v, want %v", s.wait, tc.wantWait)
 			}
 		})
+	}
+}
+
+// Pod reads that fail while the log is resumed are retried once a second, whatever rings the pod's bell: a burst of
+// pod changes must not spend the error budget (execWaitMaxProbeErrors) in a moment.
+func TestExecLogStream_FailedPodReadsAreRetriedOnAFixedInterval(t *testing.T) {
+	s, _ := scriptedLog(t, []logRead{{"before\n", nil}}, "running")
+	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+	defer cancel()
+	var reads atomic.Int32
+	s.ctx = ctx
+	s.pod = func() (*corev1.Pod, error) {
+		reads.Add(1)
+		return nil, errors.New("test: the API server failed")
+	}
+	if _, err := io.ReadAll(s); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("read ended with %v, want the context's end: the budget outlasts it", err)
+	}
+	if n := reads.Load(); n > 3 {
+		t.Errorf("pod reads in 1.5s with a ring always pending = %d, want at most 3 (one a second)", n)
+	}
+}
+
+// The read that confirms a cut re-read waits no longer than a first read, whatever back-off earlier reads had built
+// up, so it starts inside the 5 s its owner waits for the copy to end.
+func TestExecLogStream_AConfirmingReadDoesNotInheritBackOff(t *testing.T) {
+	const log = "early output\nthe answer\n"
+	s, _ := scriptedLog(t, []logRead{{log, nil}, {log, nil}, {log, nil}, {log, nil}, {log, nil}, {"early out", nil}, {log, nil}},
+		"running", "running", "running", "running", "exited")
+	out, err := io.ReadAll(s)
+	if err != nil || string(out) != log {
+		t.Fatalf("read %q, %v; want the whole log, nil", out, err)
+	}
+	if s.wait != execWaitPollInterval {
+		t.Errorf("wait %v after the confirming read, want %v", s.wait, execWaitPollInterval)
 	}
 }
 
