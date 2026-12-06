@@ -149,6 +149,7 @@ func substituteArtifactEgress(domains []string, sc types.SiteConfig) []string {
 	var add []string
 	added := map[string]bool{}
 	refused := secondPortTokenRedirects(sc, have)
+	conflicts := conflictingCredentialRedirects(sc)
 	for i, r := range sc.EgressRedirects {
 		if _, no := refused[i]; no {
 			continue // a second port of a token host: refused, so it neither drops public reach nor adds an entry
@@ -174,10 +175,11 @@ func substituteArtifactEgress(domains []string, sc types.SiteConfig) []string {
 		// redirectPort (80 for an explicit http://, 443 otherwise), so the credential
 		// and the SSRF trust are scoped to one port; a mirror on another port needs
 		// that port in the To.
-		if unsafeRedirectReason(r) != "" {
-			// An inert row still takes its public hosts off the allowlist and adds no entry for a To it
-			// may not use. Under allow_all_egress that subtraction revokes nothing, so
-			// appendNetworkRedirectDenials denies the same hosts.
+		if _, conflict := conflicts[i]; conflict || unsafeRedirectReason(r) != "" {
+			// An inert row, or one refused for a credential that conflicts with an earlier row's on the same
+			// origin, still takes its public hosts off the allowlist and adds no entry for a To it may not use.
+			// Under allow_all_egress that subtraction revokes nothing, so appendNetworkRedirectDenials denies
+			// the same hosts.
 			continue
 		}
 		entry := redirectToEntry(to, r.To)
@@ -215,7 +217,8 @@ func substituteArtifactEgress(domains []string, sc types.SiteConfig) []string {
 // operator policy), leaving From fully reachable while only the credentialed corp
 // To host was added. A valid ecosystem row stays subtraction-only (a public CDN may still
 // be a legitimate fallback). An INERT ecosystem row (unsafeRedirectReason) has no mirror to
-// fall back to, so its ecosystem's public registry hosts are denied as well, on every run.
+// fall back to, so its ecosystem's public registry hosts are denied as well, on every run; so is a row refused for
+// a conflicting credential (conflictingCredentialRedirects) when no earlier row gives its ecosystem a mirror.
 // Deduped against the existing deny-list; a no-op when neither is configured.
 func appendNetworkRedirectDenials(denied []string, sc types.SiteConfig) []string {
 	have := map[string]bool{}
@@ -223,10 +226,21 @@ func appendNetworkRedirectDenials(denied []string, sc types.SiteConfig) []string
 		have[strings.ToLower(strings.TrimSpace(d))] = true
 	}
 	var add []string
-	for _, r := range sc.EgressRedirects {
+	conflicts := conflictingCredentialRedirects(sc)
+	var mirrors map[string]types.EgressRedirect // read when a conflicting row asks
+	for i, r := range sc.EgressRedirects {
 		if r.Ecosystem != "" {
+			_, conflict := conflicts[i]
 			if unsafeRedirectReason(r) == "" {
-				continue
+				if !conflict {
+					continue
+				}
+				if mirrors == nil {
+					mirrors = ecosystemMirrorRows(sc)
+				}
+				if _, has := mirrors[r.Ecosystem]; has {
+					continue // an earlier row's mirror stands for this ecosystem
+				}
 			}
 			for _, h := range hostrules.PublicRegistryHosts(r.Ecosystem) {
 				if h = strings.ToLower(h); !have[h] {

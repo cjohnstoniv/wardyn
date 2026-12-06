@@ -11,12 +11,16 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Before you upgrade
+
+- Two redirects to one mirror origin (same host and port) with different `token_secret_ref` or `token_integration_ref` values are no longer merged silently: the later row is refused. It gets no mirror, no tool config and no token, and the earlier row keeps working. Find such rows by listing the site config's `egress_redirects` and looking for two token-bearing rows whose `to` has the same host and port but another token reference; each refusal also shows as a denied `run.artifact.redirect` audit row with `reason: credential_conflict`. Fix them by giving each feed its own origin, or by pointing both rows at the same token. Rows that already share one token are unaffected.
+
 ### Fixed
 
-- **Image admission reads every page of a referrers listing.** A signature on a later page no longer leaves a signed image refused. Pages are followed only through a same-origin `Link` header, at most 8 pages and 8 MiB in all; a link to another origin is not followed. (#4604)
+- **Image admission reads every page of a referrers listing.** A signature on a later page no longer leaves a signed image refused. Pages are followed only through a same-origin `Link` header, at most 8 pages and 8 MiB in all; a link to another origin is not followed, and a listing that could not be read to its end keeps the referrers it did read and does not cache a missing-signature refusal. (#4604)
 - **A refusal for an image at one registry no longer denies the same image at another.** Image admission keeps a refusal, and shares an in-flight check, per repository the signatures were read from; an admission still holds for the digest wherever it is pulled. (#4605)
 - **Cargo's mirror is the sparse-index host's redirect.** With redirects for `crates.io` and `index.crates.io` to different destinations, `.cargo/config.toml` now points the index at the `index.crates.io` destination whatever the order of the rows; a cargo redirect for `crates.io` alone keeps naming the mirror. (#4615)
-- **Two feeds on one mirror origin with different tokens are no longer merged into one.** A token is injected per host and port, so a second token-bearing redirect to an origin another redirect already reaches with a different `token_secret_ref` or `token_integration_ref` is refused, with a denied `run.artifact.redirect` audit row, and its ecosystem gets no mirror config. The first redirect keeps working; redirects that share the same credential are unchanged. (#4616)
+- **Two feeds on one mirror origin with different tokens are no longer merged into one.** A token is injected per host and port, so a later token-bearing redirect to an origin another redirect already reaches with a different `token_secret_ref` or `token_integration_ref` is refused, with a denied `run.artifact.redirect` audit row (`reason: credential_conflict`). It gets no mirror entry, no tool config and no token of its own, its public registry hosts stay off the run's allowlist, and the earlier redirect keeps working, tool config included. Redirects that share the same credential are unchanged. (#4616)
 
 ## [0.11.0-rc.13] — 2026-12-04
 

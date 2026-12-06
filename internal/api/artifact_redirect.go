@@ -203,9 +203,10 @@ func artifactBaseURLs(sc types.SiteConfig) map[string]string {
 // ecosystem; only the row for the host with the index role
 // (hostrules.RoleOfRegistryHost) names the mirror's index, so it wins over its
 // companion hosts, which stay network-only. With no index row the last row of
-// the ecosystem wins, as it always did. A row that is inert, or refused for a
-// credential that conflicts with another row's on the same origin
-// (conflictingCredentialRedirects), leaves its ecosystem without a mirror.
+// the ecosystem wins, as it always did. A row that is inert leaves its ecosystem
+// without a mirror. A row refused for a credential that conflicts with an
+// earlier row's on the same origin (conflictingCredentialRedirects) is skipped,
+// so the earlier row's mirror stands.
 func ecosystemMirrorRows(sc types.SiteConfig) map[string]types.EgressRedirect {
 	refused := conflictingCredentialRedirects(sc)
 	rows := map[string][]types.EgressRedirect{}
@@ -214,7 +215,10 @@ func ecosystemMirrorRows(sc types.SiteConfig) map[string]types.EgressRedirect {
 		if r.Ecosystem == "" {
 			continue // network-only: no per-tool config file
 		}
-		if _, conflicts := refused[i]; conflicts || unsafeRedirectReason(r) != "" {
+		if _, conflicts := refused[i]; conflicts {
+			continue // the earlier row of the origin is the one that is used
+		}
+		if unsafeRedirectReason(r) != "" {
 			inert[r.Ecosystem] = true // an inert row leaves its ecosystem without a mirror, not with a sibling's
 			continue
 		}
@@ -238,8 +242,11 @@ func ecosystemMirrorRows(sc types.SiteConfig) map[string]types.EgressRedirect {
 // (host and port, as the proxy injects for it) as an earlier token-bearing redirect, with a different configured
 // credential, to that earlier redirect's index. One injection serves a host, so the later feed would be sent the
 // earlier feed's identity, or none: it is refused, and the earlier one keeps working as it did. Rows with the
-// same secret and integration are compatible and are not listed. It reads the stored rows alone, so the plan,
-// the config files and the audit agree on which rows are refused.
+// same secret and integration are compatible and are not listed. It reads the stored rows alone, and it is the one
+// answer every reader takes: the tool config (ecosystemMirrorRows), the injection and its audit row
+// (planArtifactRedirect), the run's egress (substituteArtifactEgress, appendNetworkRedirectDenials) and the
+// placement intents (localRedirectIntents). A refused row is read as an inert one there: it adds no entry and
+// gets no token and no config of its own.
 func conflictingCredentialRedirects(sc types.SiteConfig) map[int]int {
 	type cred struct{ secret, integration string }
 	type first struct {
@@ -275,7 +282,8 @@ func conflictingCredentialRedirects(sc types.SiteConfig) map[int]int {
 
 // redirectConflictRefusal is the denied row's detail for a redirect conflictingCredentialRedirects refuses.
 const redirectConflictRefusal = "Refused: another redirect for this host and port carries a different token, and a token is injected per host, " +
-	"never per feed, so this redirect is not applied; give each feed its own host, or the same token"
+	"never per feed, so this redirect gets no mirror entry, no token and no tool config of its own, and the public hosts it replaces are not " +
+	"allowed through it; give each feed its own host, or the same token"
 
 // artifactGoSumDBOff reports whether the LAST go row opts out of checksum-database
 // verification, as it always has; the row that names the mirror (ecosystemMirrorRows)
@@ -381,7 +389,7 @@ func (s *Server) planArtifactRedirect(ctx context.Context, run types.AgentRun, s
 		if _, refused := conflicts[i]; refused {
 			s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.artifact.redirect",
 				run.ID.String(), "denied", mustJSON(map[string]any{
-					"ecosystem": r.Ecosystem, "host": host, "port": redirectPort(r.To),
+					"ecosystem": r.Ecosystem, "host": host, "port": redirectPort(r.To), "reason": "credential_conflict",
 					"detail": redirectConflictRefusal,
 				})))
 			continue
