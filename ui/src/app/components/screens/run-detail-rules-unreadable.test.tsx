@@ -50,6 +50,11 @@ import { OperatorProvider } from "../wardyn/operator-context";
 import { ModelAccessProvider } from "../wardyn/model-access-context";
 import { APPROVALS_TAB, APPROVAL_SCOPE_LABEL, RULES_UNREADABLE } from "../wardyn/copy/approvals";
 import { DECIDERS_INBOX } from "../wardyn/copy/deciders-inbox";
+import { RUN_HEADER } from "../wardyn/copy/run-header";
+import { RUNS_ROW_WORD } from "../wardyn/copy/runs-landing";
+import { rowPresentation } from "./runs/runs-model";
+import { viewerNoDecision } from "./run-detail/viewer-blocked";
+import { makeRun } from "../../../test/factories";
 import { decisionArgs } from "../../lib/types";
 
 const ME = "member@corp";
@@ -88,7 +93,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-async function openTab(rows: () => ApprovalRequest[], who: { operator: boolean; securityOperator: boolean }, label: string = APPROVALS_TAB.WAITING) {
+function renderRun(rows: () => ApprovalRequest[], who: { operator: boolean; securityOperator: boolean }) {
   getRunMock.mockImplementation(async () => ({ ...RUN_ROW }));
   listApprovalsMock.mockImplementation(async () => rows());
   approveMock.mockResolvedValue({});
@@ -103,7 +108,11 @@ async function openTab(rows: () => ApprovalRequest[], who: { operator: boolean; 
       </OperatorProvider>
     </MemoryRouter>,
   );
-  const user = userEvent.setup({ pointerEventsCheck: 0, advanceTimers: vi.advanceTimersByTimeAsync });
+  return userEvent.setup({ pointerEventsCheck: 0, advanceTimers: vi.advanceTimersByTimeAsync });
+}
+
+async function openTab(rows: () => ApprovalRequest[], who: { operator: boolean; securityOperator: boolean }, label: string = APPROVALS_TAB.WAITING) {
+  const user = renderRun(rows, who);
   await user.click(await screen.findByRole("tab", { name: /approvals/i }));
   const region = await screen.findByRole("region", { name: label });
   return { user, region: within(region) };
@@ -209,4 +218,48 @@ describe("RunDetailScreen Approvals tab: an approval of a held kubectl write sen
       expect(approveMock).not.toHaveBeenCalled();
     });
   }
+});
+
+describe("RunDetailScreen: a hold no one can decide", () => {
+  // The only pending request is a legacy run-only host hold under unreadable rules. The detail answer carries no
+  // attention, so the page reads the rows; the strip carries the row and no separate decision bar mounts.
+  const legacyHold = (): ApprovalRequest =>
+    ({
+      id: "host-1",
+      run_id: "run-1",
+      kind: "tool_call",
+      state: "PENDING",
+      requested_at: new Date().toISOString(),
+      requested_scope: { host: "api.payments.example.com", method: "POST", path: "/v1/refunds", call_sha256: "7ab4c1e09d3f".padEnd(64, "0"), hold_seconds: 90 },
+      held: true,
+      rules_unreadable: true,
+      decidable: true,
+    }) as ApprovalRequest;
+
+  for (const who of [
+    ["a member", { operator: false, securityOperator: false }],
+    ["a security caller", { operator: true, securityOperator: true }],
+  ] as const) {
+    it(`says no one can decide it, with no Review prompt and no decision bar, for ${who[0]}`, async () => {
+      renderRun(() => [legacyHold()], who[1]);
+      expect(await screen.findByText(RUN_HEADER.NO_DECISION)).toBeInTheDocument();
+      expect(screen.queryByText(RUN_HEADER.WAITING_FOR_ADMIN)).toBeNull();
+      expect(screen.queryByText(RUN_HEADER.WAITING)).toBeNull();
+      expect(screen.queryByText(/· Review/)).toBeNull();
+      expect(screen.queryByTestId("decision-bar")).toBeNull();
+      expect((await screen.findByTestId("host-call-card"))).toHaveTextContent(RULES_UNREADABLE.RETRY_ONLY);
+    });
+  }
+
+  it("labels the Approvals tab the same way", async () => {
+    await openTab(() => [legacyHold()], { operator: true, securityOperator: true }, APPROVALS_TAB.NO_DECISION);
+  });
+
+  it("agrees with the runs list row for the same hold", async () => {
+    const row = rowPresentation(makeRun({ attention: { kind: "approval", by: "none", pending: 1 } }), false);
+    expect(row).toMatchObject({ word: RUNS_ROW_WORD.HELD_NO_DECISION, action: null, needsYou: false });
+    expect(viewerNoDecision([legacyHold()])).toBe(true);
+    renderRun(() => [legacyHold()], { operator: false, securityOperator: false });
+    expect(await screen.findByText(RUN_HEADER.NO_DECISION)).toBeInTheDocument();
+  });
 });

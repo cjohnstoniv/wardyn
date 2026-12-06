@@ -5,7 +5,7 @@
 
 import { describe, it, expect } from "vitest";
 import type { ApprovalRequest } from "../../../lib/types";
-import { viewerBlockedOnDecision, viewerRetryOnly } from "./viewer-blocked";
+import { viewerBlockedOnDecision, viewerNoDecision, viewerRetryOnly } from "./viewer-blocked";
 
 const kubeWrite = {
   id: "ap-1",
@@ -63,5 +63,30 @@ describe("viewerBlockedOnDecision on a row whose rules cannot be read", () => {
 
   it("is not blocked while another row on the run is decidable", () => {
     expect(viewerBlockedOnDecision([marked, { ...marked, id: "ap-3", rules_unreadable: undefined }], false, false)).toBe(false);
+  });
+});
+
+describe("viewerNoDecision", () => {
+  const hold = (over: Record<string, unknown> = {}) =>
+    ({
+      id: "h1",
+      kind: "tool_call",
+      requested_scope: { host: "h.example", method: "POST", path: "/p", call_sha256: "ab", hold_seconds: 90 },
+      held: true,
+      rules_unreadable: true,
+      decidable: true,
+      ...over,
+    }) as unknown as ApprovalRequest;
+  const once = (over: Record<string, unknown> = {}) => hold({ requested_scope: { host: "h.example", method: "POST", path: "/p", call_sha256: "ab", hold_seconds: 90, accepts_once: true }, ...over });
+
+  it("is true for a sole legacy run-only hold under unreadable rules, whatever the verdict", () => {
+    expect(viewerNoDecision([hold()])).toBe(true);
+    expect(viewerNoDecision([hold({ decidable: undefined })])).toBe(true);
+  });
+
+  it("is false for a hold that takes Once, an unmarked hold, or when another hold can be decided", () => {
+    expect(viewerNoDecision([once()])).toBe(false);
+    expect(viewerNoDecision([hold({ rules_unreadable: undefined })])).toBe(false);
+    expect(viewerNoDecision([hold(), once({ id: "h2" })])).toBe(false);
   });
 });
