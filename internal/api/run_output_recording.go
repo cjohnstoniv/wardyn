@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -68,8 +69,16 @@ func (s *Server) recordingOutputEnabledNow(ctx context.Context, run types.AgentR
 // (store.RunOutputStore.SaveRecordingRunOutput), as a recording row: incomplete, never vouched whole. The bool and
 // the error are as recordingOutputEnabledNow's.
 func (s *Server) recordingFillsStdoutNow(ctx context.Context, run types.AgentRun, row store.RunOutput) (bool, error) {
-	if row.Source != "stdout" || !row.Incomplete || row.CaptureGap || row.Truncated ||
-		s.cfg.RecordingStore == nil || s.cfg.ExecOutputTailOff || s.runOutputStore() == nil ||
+	if row.Source != "stdout" || !row.Incomplete || row.CaptureGap || row.Truncated {
+		return false, nil
+	}
+	return s.recordingReadsRowNow(ctx, run)
+}
+
+// recordingReadsRowNow is whether run's recording may be read into its output row at all: a recorded run, not expired,
+// with the store and the output store the read needs. The bool and the error are as recordingOutputEnabledNow's.
+func (s *Server) recordingReadsRowNow(ctx context.Context, run types.AgentRun) (bool, error) {
+	if s.cfg.RecordingStore == nil || s.cfg.ExecOutputTailOff || s.runOutputStore() == nil ||
 		run.Interactive || runIsUnrecordable(run) || run.NotRecorded != "" {
 		return false, nil
 	}
@@ -89,12 +98,94 @@ func (s *Server) fillStdoutFromRecording(ctx context.Context, st store.RunOutput
 		return
 	}
 	if fill, err := s.recordingFillsStdoutNow(ctx, run, row); fill && err == nil {
-		_ = s.finalizeRecordingOutput(ctx, st, run) // logged inside; a failure leaves the work durable for the sweep
+		// The retry is made durable first, on the persistence's own budget (ctx). Only the recording read is opportunistic:
+		// the run's teardown waits for it, so it gets a short budget, and a read that outlives it leaves the work pending,
+		// its claim held until it goes stale (runOutputPendingStale), when the sweep reads it with the full budget
+		// (outputRecoverWait); the read door asks again only after that.
+		if err := s.queueRecordingOutput(ctx, st, run, false); err != nil {
+			s.logRecordingOutputError(ctx, run.ID, err)
+			return
+		}
+		s.logRecordingOutputError(ctx, run.ID, s.recoverRecordingOutputWithin(ctx, st, run, s.finishFillWait()))
 	}
 }
 
-// stdoutAwaitsRecording is whether run has ended with its captured stdout stored incomplete, a row its recording may
-// fill (recordingFillsStdoutNow). A row that cannot be read answers false, and the read door's repair asks again.
+// runOutputFinishFillWait bounds the recording read that follows a run's captured stdout stored incomplete
+// (fillStdoutFromRecording), which the run's end waits for.
+const runOutputFinishFillWait = 3 * time.Second
+
+func (s *Server) finishFillWait() time.Duration {
+	if s.runOutputFinishFillWaitOverride > 0 {
+		return s.runOutputFinishFillWaitOverride
+	}
+	return runOutputFinishFillWait
+}
+
+// verdictSet remembers, per run, that the run's recording was read against the stdout row captured at rowAt and could
+// not fill it (the recording holds other bytes or fewer, so it does not continue the row, or it is not a cast, as a
+// plain log is not), when the recording was at revision rev (recording.JoinedRevision, which changes whenever any part
+// is written again, by any replica, whatever its length; the file store has none, so its casts are always read). The same row against the same revision gets the same
+// answer, so recoverRecordingOutput reads neither again: a reader of such a row would otherwise cost one recording read
+// for every claim cooldown (runOutputPendingStale) for as long as it reads. A different row or revision is a new
+// question. The revision is Postgres's 32-bit transaction id, which can recur after a wraparound, so a verdict also
+// expires after noFillVerdictTTL, and a recurrence can mislead it for that long at most. It lives in one Server, in
+// memory, and is bounded: past maxNoFillVerdicts one verdict makes room for the next, and a lost verdict costs one read.
+type verdictSet struct {
+	mu sync.Mutex
+	m  map[uuid.UUID]noFillVerdict
+}
+
+const (
+	maxNoFillVerdicts = 4096
+	noFillVerdictTTL  = 10 * time.Minute
+)
+
+// noFillClock is the verdicts' clock; a variable for tests.
+var noFillClock = time.Now
+
+type noFillVerdict struct {
+	rowAt time.Time
+	rev   string
+	made  time.Time
+}
+
+func (v *verdictSet) holds(id uuid.UUID, rowAt time.Time, rev string) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	got, ok := v.m[id]
+	if ok && noFillClock().Sub(got.made) >= noFillVerdictTTL {
+		delete(v.m, id)
+		return false
+	}
+	return ok && got.rev == rev && got.rowAt.Equal(rowAt)
+}
+
+func (v *verdictSet) remember(id uuid.UUID, rowAt time.Time, rev string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.m == nil {
+		v.m = map[uuid.UUID]noFillVerdict{}
+	}
+	if _, ok := v.m[id]; !ok && len(v.m) >= maxNoFillVerdicts {
+		for old := range v.m { // any one: a lost verdict is one read, and the rest stay
+			delete(v.m, old)
+			break
+		}
+	}
+	v.m[id] = noFillVerdict{rowAt: rowAt, rev: rev, made: noFillClock()}
+}
+
+// recordingRevision is the revision of run's recording across its parts, or false when the store has none or it cannot
+// be read: no verdict is then kept or used.
+func (s *Server) recordingRevision(ctx context.Context, runID uuid.UUID) (string, bool) {
+	rev, ok, err := recording.JoinedRevision(ctx, s.cfg.RecordingStore, runID.String())
+	return rev, ok && err == nil
+}
+
+// stdoutAwaitsRecording is whether run has ended with a row its recording may still add to: captured stdout stored
+// incomplete, which the recording may fill (recordingFillsStdoutNow), or a row the recording already stands in for, which
+// a part committed after the fill extends (the recorder uploads before it exits, so a late commit is usual). A row that
+// cannot be read answers false, and the read door's repair asks again.
 func (s *Server) stdoutAwaitsRecording(ctx context.Context, run types.AgentRun) bool {
 	if !run.State.IsTerminal() {
 		return false
@@ -102,6 +193,10 @@ func (s *Server) stdoutAwaitsRecording(ctx context.Context, run types.AgentRun) 
 	row, found, err := s.readStoredRunOutputMeta(ctx, run.ID)
 	if err != nil || !found || row.CapturedAt == nil {
 		return false
+	}
+	if row.Source == recordingOutputSource && !row.CaptureGap {
+		on, err := s.recordingReadsRowNow(ctx, run)
+		return on && err == nil
 	}
 	fill, err := s.recordingFillsStdoutNow(ctx, run, row)
 	return fill && err == nil
@@ -221,6 +316,14 @@ func (s *Server) logRecordingOutputError(ctx context.Context, runID uuid.UUID, e
 }
 
 func (s *Server) recoverRecordingOutput(ctx context.Context, st store.RunOutputStore, run types.AgentRun) error {
+	return s.recoverRecordingOutputWithin(ctx, st, run, s.outputRecoverWait())
+}
+
+// recoverRecordingOutputWithin is recoverRecordingOutput with everything that touches the recording (its revision, its
+// content, and the second attempt) under one deadline, wait from now; the claim and the write that settle it keep ctx.
+// A deadline that passes leaves the claim held and the work pending, for the sweep.
+func (s *Server) recoverRecordingOutputWithin(ctx context.Context, st store.RunOutputStore, run types.AgentRun, wait time.Duration) error {
+	deadline := time.Now().Add(wait)
 	// One newer upload may have invalidated the first read. Further work stays
 	// durable for the elected sweep, rather than looping behind a busy uploader.
 	for attempt := 0; attempt < 2; attempt++ {
@@ -228,7 +331,28 @@ func (s *Server) recoverRecordingOutput(ctx context.Context, st store.RunOutputS
 		if err != nil || !ok {
 			return err
 		}
-		row, reason := s.readRecordingOutput(ctx, run.ID, stdoutToContinue(ctx, st, run.ID))
+		stdout, stdoutAt := stdoutToContinue(ctx, st, run.ID)
+		// Measured before the read, so a recording saved again during it is asked again, never taken as judged.
+		var rev string
+		var revised bool
+		if stdout != nil {
+			ioCtx, cancel := context.WithDeadline(ctx, deadline)
+			rev, revised = s.recordingRevision(ioCtx, run.ID)
+			expired := errors.Is(ioCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+			cancel()
+			if expired {
+				return errRecordingOutputOverBudget
+			}
+		}
+		var row store.RunOutput
+		var reason string
+		if revised && s.noFill.holds(run.ID, *stdoutAt, rev) {
+			// This recording was judged unable to fill this row: the claim is settled over the final row without a read,
+			// as for any gap, which never replaces it.
+			row = recordingOutputGap(run.ID)
+		} else {
+			row, reason = s.readRecordingOutput(ctx, run.ID, stdout, deadline)
+		}
 		switch reason {
 		case "recording_over_budget":
 			return errRecordingOutputOverBudget
@@ -252,6 +376,12 @@ func (s *Server) recoverRecordingOutput(ctx context.Context, st store.RunOutputS
 		}
 		if err != nil {
 			return err
+		}
+		// The same bytes give the same answer: a recording that does not continue the row, and one that is not a cast at
+		// all (a plain log), are judged for its revision. Every other gap may change without a new revision.
+		judged := reason == "" && !row.CaptureGap && row.Continues == nil || reason == "recording_invalid"
+		if revised && judged && saved == store.RecordingSavedNone {
+			s.noFill.remember(run.ID, *stdoutAt, rev)
 		}
 		switch saved {
 		case store.RecordingSavedRow:
@@ -288,9 +418,18 @@ func recordingOutputGap(runID uuid.UUID) store.RunOutput {
 // readRecordingOutput reads run's recording into its masked output row, or answers a gap and its reason. stdout, when
 // not nil, is the run's direct stdout that came out incomplete (stdoutToContinue): a row whose masked output begins
 // with every byte of it and holds more carries its digest (Continues), which the store asks of a row that replaces it.
-func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdout []byte) (store.RunOutput, string) {
+// The recording's I/O ends at deadline.
+func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdout []byte, deadline time.Time) (store.RunOutput, string) {
 	gap := recordingOutputGap(runID)
-	if !s.maskCovered(ctx, runID) {
+	// The coverage lookups are recording I/O too (they read the manifest store), so they share the read's deadline: one
+	// that runs out of time is the budget ending, which leaves the work pending, not data found uncovered.
+	readCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	expired := func() bool { return errors.Is(readCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil }
+	if !s.maskCovered(readCtx, runID) {
+		if expired() {
+			return gap, "recording_over_budget"
+		}
 		return gap, "mask_uncovered"
 	}
 	// The tail is private and takes no capture generation: a new one would leave the run's stored stdout and its
@@ -298,9 +437,10 @@ func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdou
 	tail := newExecOutputTail(s.cfg.RunOutputTailBytes, s.cfg.Now)
 	tail.sink = &tailSink{ring: &tail.ring}
 	begins := &prefixCheck{want: stdout}
-	tail.mw = &liveMaskWriter{reg: s.cfg.MaskRegistry, runID: runID, dst: io.MultiWriter(tail.sink, begins), guard: s.maskGuard(runID)}
-	readCtx, cancel := context.WithTimeout(ctx, s.outputRecoverWait())
-	defer cancel()
+	// The writer's freshness and coverage reads per chunk are bounded by the read's deadline too, so the wait for the
+	// reader below ends with it.
+	tail.mw = &liveMaskWriter{reg: s.cfg.MaskRegistry, runID: runID, dst: io.MultiWriter(tail.sink, begins),
+		guard: s.maskGuardUntil(readCtx, runID), ctx: readCtx}
 	done := make(chan error, 1)
 	go func() {
 		if err := readCtx.Err(); err != nil {
@@ -337,8 +477,18 @@ func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdou
 	// question: in a sweep pass the caller's own deadline is what ended it, and
 	// a coverage read on that context could only answer "uncovered".
 	overBudget := readErr != nil && errors.Is(readCtx.Err(), context.DeadlineExceeded)
-	out, truncated, _, uncovered := tail.seal(!overBudget && !s.maskCovered(ctx, runID), true)
+	closing := !overBudget && !s.maskCovered(readCtx, runID)
+	if closing && expired() {
+		overBudget = true // the closing lookup ran out of the budget: the bytes are held back, and the work stays pending
+	}
+	out, truncated, _, uncovered := tail.seal(closing, true)
 	s.releaseRunOutput(runID, tail)
+	// A read that ran out of time is the budget ending, whatever a coverage lookup cut short by it answered: the bytes are
+	// held back either way, and the work stays pending for a read with the full budget, which settles real uncovered data.
+	if overBudget && (closing || uncovered) {
+		clear(out)
+		return gap, "recording_over_budget"
+	}
 	if errors.Is(readErr, recording.ErrErased) {
 		clear(out)
 		return gap, "recording_erased"
@@ -372,14 +522,14 @@ func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdou
 	return row, ""
 }
 
-// stdoutToContinue is the bytes of run's final row when that row is direct stdout that came out incomplete, which a
-// recording row replaces only when it continues them (readRecordingOutput); nil for any other row, or none.
-func stdoutToContinue(ctx context.Context, st store.RunOutputStore, runID uuid.UUID) []byte {
+// stdoutToContinue is the bytes of run's final row, and when it was captured, when that row is direct stdout that came out
+// incomplete, which a recording row replaces only when it continues them (readRecordingOutput); nil for any other row, or none.
+func stdoutToContinue(ctx context.Context, st store.RunOutputStore, runID uuid.UUID) ([]byte, *time.Time) {
 	row, found, err := st.GetRunOutput(ctx, runID)
 	if err != nil || !found || row.CapturedAt == nil || row.Source != "stdout" || !row.Incomplete || row.CaptureGap || row.Truncated {
-		return nil
+		return nil, nil
 	}
-	return append([]byte{}, row.Output...)
+	return append([]byte{}, row.Output...), row.CapturedAt
 }
 
 // prefixCheck follows what is written to it against want: held reports that it began with all of want.

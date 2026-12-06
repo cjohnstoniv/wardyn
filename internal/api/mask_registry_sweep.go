@@ -48,7 +48,11 @@ func (s *Server) sweepCommittedMasks(ctx context.Context, lead bool, cold []uuid
 // recovered masker panic is: the writer never forwards bytes it cannot vouch for.
 // stale reports that the chunk was dealt with and err is the destination's.
 func (w *liveMaskWriter) replaceIfStale(n int) (stale bool, err error) {
-	if w.reg.Fresh(time.Now()) {
+	ctx := w.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if w.reg.FreshContext(ctx, time.Now()) {
 		return false, nil
 	}
 	w.tail = nil

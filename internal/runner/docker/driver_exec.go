@@ -23,6 +23,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
+	"github.com/cjohnstoniv/wardyn/internal/recording/termframe"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -173,7 +174,7 @@ func (d *Driver) exec(ctx context.Context, ref string, argv []string, out io.Wri
 	if isPending {
 		return "", d.runAsMainProcess(ctx, ref, p, argv)
 	}
-	cmd := argv
+	cmd, framed := argv, false // framed: the recorder frames its terminal copy, which is this exec's stream
 	if d.cfg.Record {
 		// Recover the run id and the run's own recording choice from the
 		// container labels so wardyn-rec names the recording deterministically.
@@ -194,7 +195,7 @@ func (d *Driver) exec(ctx context.Context, ref string, argv []string, out io.Wri
 			}
 		}
 		if record {
-			cmd = d.recordCmd(runID, defaultCastDir, argv)
+			cmd, framed = d.recordCmd(runID, defaultCastDir, argv), true
 		}
 	}
 	execCfg := client.ExecCreateOptions{
@@ -203,6 +204,9 @@ func (d *Driver) exec(ctx context.Context, ref string, argv []string, out io.Wri
 		AttachStdout: true,
 		AttachStderr: true,
 		Cmd:          cmd,
+	}
+	if framed {
+		execCfg.Env = []string{types.RecorderTerminalEnv + "=1"}
 	}
 	created, err := d.cli.ExecCreate(ctx, ref, execCfg)
 	if err != nil {
@@ -228,10 +232,18 @@ func (d *Driver) exec(ctx context.Context, ref string, argv []string, out io.Wri
 		w = d.execOutput(ref)
 	}
 	endDrain := runner.BeginOutputDrain(w)
+	// A recorded exec's stream is the recorder's terminal copy: its frame lines are dropped, and a framed copy that does
+	// not end with the closing line ends the drain in termframe.ErrUnconfirmed, so the run's output is stored incomplete,
+	// with termframe.Note at its end. An older recorder frames nothing, and its stream is passed as it is.
+	copyTo, end := w, func(err error) error { return err }
+	if framed {
+		tf := termframe.New(w)
+		copyTo, end = tf, tf.End
+	}
 	go func() {
 		defer resp.Close()
-		_, err := io.Copy(w, resp.Reader)
-		endDrain(err)
+		_, err := io.Copy(copyTo, resp.Reader)
+		endDrain(end(err))
 	}()
 	return created.ID, nil
 }

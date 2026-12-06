@@ -39,7 +39,15 @@ func New(name string, d Deps) (Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ctor(d)
+	s, err := ctor(d)
+	if err != nil || s == nil {
+		return nil, err
+	}
+	// Qualified here, before any run records: erasure needs it (RunDeleter).
+	if err := RequireRunDeleter(s); err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 func init() {

@@ -3028,7 +3028,26 @@ Other changes:
 | Variable | Type | Default | Notes |
 |---|---|---|---|
 | `WARDYN_RUN_TOKEN` 🔒 | string | (unset) | bearer for `-upload-url` auth (flag `-run-token`) |
-| `WARDYN_REC_STDOUT` | 1 or 0 | (unset) | set by the Kubernetes runner on a recorded task exec: `1` copies the terminal output to the container's log after the line "wardyn-rec: terminal output follows"; a [`recording-only`](POLICIES.md#recording_output) run gets `0` and `-recording-only`. Not operator configuration |
+| `WARDYN_REC_STDOUT` | 1 or 0 | (unset) | set by the Kubernetes runner on a recorded task exec, to copy the terminal output to the container's log; not operator configuration. [Details](#wardyn_rec_stdout) |
+| `WARDYN_REC_FRAME` | 1 | (unset) | set by the Docker runner on a recorded task exec, to frame the terminal copy so the runner can tell whole output from lossy; not operator configuration. [Details](#wardyn_rec_frame) |
+
+### `WARDYN_REC_STDOUT`
+
+- Set by the Kubernetes runner on a recorded task exec. It is not operator configuration.
+- `1` copies the terminal output to the container's log after the line "wardyn-rec: terminal output follows".
+- A [`recording-only`](POLICIES.md#recording_output) run gets `0` and `-recording-only`.
+- The recorder's own diagnostics on stderr are best effort. With asciinema, asciinema's own diagnostics go to stderr unbounded.
+
+### `WARDYN_REC_FRAME`
+
+- Set by the Docker runner on a recorded task exec. It is not operator configuration.
+- `1` makes a `wardyn-rec` recording without asciinema write "wardyn-rec: terminal output follows" to its terminal before the agent starts.
+- It writes "wardyn-rec: terminal output ends" last, and only when its terminal copy holds all of the agent's output.
+- The runner drops both lines. Output that opened with the first line and lacks the last is stored incomplete, ending with a line that points to the run's recording.
+- The separate recording may be unavailable if delivery failed.
+- Output whose first line never arrives whole is stored as from an older recorder, unframed.
+- The recorder waits 2 seconds for the first line. One the terminal takes later can make whole output read incomplete.
+- The task shares the terminal, so the lines are no evidence about the task.
 
 ## `internal/envbuild` (devcontainer builder, invoked by `wardynd`)
 

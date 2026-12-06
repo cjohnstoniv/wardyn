@@ -63,22 +63,34 @@ func (s *Server) maskCovered(ctx context.Context, runID uuid.UUID) bool {
 	if m == nil {
 		return true
 	}
-	arrived := time.Now()
-	ctx, cancel := context.WithTimeout(ctx, maskCheckTimeout)
-	defer cancel()
 	// Covered proves the run's manifest; Fresh proves this server has read every
 	// value any server committed before now (the run's per-run rows included),
 	// and fails when Postgres does not answer.
-	return m.Covered(ctx, runID) && s.cfg.MaskRegistry.Fresh(arrived)
+	return coveredAndFresh(ctx, func(c context.Context) bool { return m.Covered(c, runID) }, s.cfg.MaskRegistry.FreshContext)
+}
+
+// coveredAndFresh runs covered within maskCheckTimeout, then fresh, which bounds
+// itself, each inside ctx: fresh never inherits what covered left of its bound.
+func coveredAndFresh(ctx context.Context, covered func(context.Context) bool, fresh func(context.Context, time.Time) bool) bool {
+	arrived := time.Now()
+	cctx, cancel := context.WithTimeout(ctx, maskCheckTimeout)
+	defer cancel()
+	return covered(cctx) && fresh(ctx, arrived)
 }
 
 // maskGuard is the per-chunk check an in-flight consumer of runID carries: nil
 // when no manifests are kept, else Covered re-read at most once per beat.
 func (s *Server) maskGuard(runID uuid.UUID) func() bool {
+	return s.maskGuardUntil(context.Background(), runID)
+}
+
+// maskGuardUntil is maskGuard for a consumer whose work ends with ctx: no
+// re-read of Covered outlives it.
+func (s *Server) maskGuardUntil(ctx context.Context, runID uuid.UUID) func() bool {
 	if s.cfg.MaskManifests == nil {
 		return nil
 	}
-	return s.cfg.MaskManifests.Watch(runID, s.maskCheckPeriod())
+	return s.cfg.MaskManifests.WatchContext(ctx, runID, s.maskCheckPeriod())
 }
 
 // maskRefusal is the denial of door for an uncovered runID.

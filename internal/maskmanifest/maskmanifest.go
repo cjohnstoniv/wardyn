@@ -603,6 +603,12 @@ func (m *Manifests) FenceSubject(ctx context.Context, owner string) ([]uuid.UUID
 // Postgres at most once per every, the last answer returned in between. A
 // consumer calls it per chunk or beat and ends, or drops the chunk, on false.
 func (m *Manifests) Watch(runID uuid.UUID, every time.Duration) func() bool {
+	return m.WatchContext(context.Background(), runID, every)
+}
+
+// WatchContext is Watch for a consumer whose work ends with ctx: each re-read
+// is bounded by ctx as well, and one that ctx ends answers false.
+func (m *Manifests) WatchContext(ctx context.Context, runID uuid.UUID, every time.Duration) func() bool {
 	var mu sync.Mutex
 	var last time.Time
 	var ok bool
@@ -614,10 +620,10 @@ func (m *Manifests) Watch(runID uuid.UUID, every time.Duration) func() bool {
 		if !last.IsZero() && time.Since(last) < every && m.reg.RunGeneration(runID) == gen {
 			return ok
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		gen = m.reg.RunGeneration(runID)
-		ok, last = m.Covered(ctx, runID), time.Now()
+		ok, last = m.Covered(readCtx, runID), time.Now()
 		return ok
 	}
 }
