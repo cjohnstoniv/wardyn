@@ -13,13 +13,16 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// statx is unix.Statx; a test replaces it to drive fdMount down its fallback branches.
+var statx = unix.Statx
+
 // fdMount is the mount the folder fd is on: its device and mount ID. A bind mount of a folder on the home's own
 // device has its own mount ID, so it is told apart from the home. The ID is the kernel's for the open fd: from
 // statx (STATX_MNT_ID, Linux 5.8), else from /proc/self/fdinfo/<fd> with the device from fstat, also when statx
 // itself is missing or blocked (ENOSYS, EPERM). With neither, it is an error, and nothing is installed.
 func fdMount(fd int) (mount, error) {
 	var st unix.Statx_t
-	err := unix.Statx(fd, "", unix.AT_EMPTY_PATH|unix.AT_SYMLINK_NOFOLLOW, unix.STATX_MNT_ID, &st)
+	err := statx(fd, "", unix.AT_EMPTY_PATH|unix.AT_SYMLINK_NOFOLLOW, unix.STATX_MNT_ID, &st)
 	if err == nil && st.Mask&unix.STATX_MNT_ID != 0 {
 		return mount{dev: unix.Mkdev(st.Dev_major, st.Dev_minor), id: strconv.FormatUint(st.Mnt_id, 10)}, nil
 	}
