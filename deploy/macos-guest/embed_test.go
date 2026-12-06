@@ -20,7 +20,7 @@ import (
 )
 
 func TestEmbeddedBytesEqualTheFiles(t *testing.T) {
-	for name, got := range map[string][]byte{"tooling.json": macosguest.ToolingJSON, "prep-allowlist.json": macosguest.PrepAllowlistJSON, "boot-hosts.json": macosguest.BootHostsJSON} {
+	for name, got := range map[string][]byte{"tooling.json": macosguest.ToolingJSON, "prep-allowlist.json": macosguest.PrepAllowlistJSON, "boot-hosts.json": macosguest.BootHostsJSON, "system-service-hosts.json": macosguest.SystemServiceHostsJSON} {
 		want, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -98,5 +98,54 @@ func TestBootHostsAreOnlyBackgroundHosts(t *testing.T) {
 				t.Errorf("%q is a developer-facing or certificate-check host, which keeps first-use approval", h)
 			}
 		}
+	}
+}
+
+// The tag-only list names Apple's background hosts for dest_category alone. It is exact hosts plus leading `*.`
+// entries at least three labels deep, so a whole Apple domain is never tagged, and it shares no host with the deny
+// list.
+func TestSystemServiceHostsTagOnly(t *testing.T) {
+	var doc struct {
+		Version int      `json:"version"`
+		Hosts   []string `json:"hosts"`
+	}
+	if err := json.Unmarshal(macosguest.SystemServiceHostsJSON, &doc); err != nil || doc.Version != 1 {
+		t.Fatalf("system-service-hosts.json = %+v, %v", doc, err)
+	}
+	want := []string{
+		"*.ls.apple.com",
+		"albert.apple.com", "api.apple-cloudkit.com", "api.smoot.apple.com", "bag.itunes.apple.com",
+		"c.apple.news", "gdmf-ados.apple.com", "gsa.apple.com", "iadsdk.apple.com", "init-p01md.apple.com",
+		"init.ess.apple.com", "init.itunes.apple.com", "init.push.apple.com", "ocsp2.apple.com",
+		"pds-init.ess.apple.com", "sas.pcms.apple.com", "stocks-edge.apple.com", "swscan.apple.com",
+		"weather-edge.apple.com", "xp.apple.com",
+	}
+	if !slices.Equal(doc.Hosts, want) {
+		t.Fatalf("hosts = %q, want %q", doc.Hosts, want)
+	}
+	var boot struct {
+		Hosts []string `json:"hosts"`
+	}
+	if err := json.Unmarshal(macosguest.BootHostsJSON, &boot); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range doc.Hosts {
+		if strings.ContainsAny(h, ":/ ") || h != strings.ToLower(h) {
+			t.Errorf("%q is not a lower-case host", h)
+		}
+		if rest, wild := strings.CutPrefix(h, "*."); wild {
+			if strings.Contains(rest, "*") || len(strings.Split(rest, ".")) < 3 {
+				t.Errorf("%q is not a `*.` entry at least three labels deep", h)
+			}
+		} else if strings.Contains(h, "*") {
+			t.Errorf("%q has a `*` that is not a leading `*.`", h)
+		}
+		if slices.Contains(boot.Hosts, h) {
+			t.Errorf("%q is on boot-hosts.json too", h)
+		}
+	}
+	got, err := macosguest.SystemServiceHosts()
+	if err != nil || len(got) != len(boot.Hosts)+len(doc.Hosts) || !slices.Equal(got[:len(boot.Hosts)], boot.Hosts) {
+		t.Fatalf("SystemServiceHosts() = %q, %v, want the boot hosts then the tag-only hosts", got, err)
 	}
 }

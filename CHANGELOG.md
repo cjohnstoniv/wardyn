@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- On a macOS VM run, refusals of more of Apple's background service hosts (software and push service set-up, location, news, weather and stocks, among others) carry `dest_category: apple_system_service`, so `?exclude_dest_category=apple_system_service` leaves them out. Only the tag changes: these hosts are not denied or allowed differently.
+
 ## [0.11.0-rc.14] — 2026-12-06
 
 ### Added

@@ -76,12 +76,23 @@ func activityIgnoreHosts(kind types.MachineKind) []string {
 	return slices.Clone(macOSBootHosts())
 }
 
+// macOSSystemServiceHosts is the boot hosts plus deploy/macos-guest/system-service-hosts.json, which only tags. A
+// list that cannot be read is empty: refusals then carry no tag, and nothing else changes.
+var macOSSystemServiceHosts = sync.OnceValue(func() []string {
+	hosts, err := macosguest.SystemServiceHosts()
+	if err != nil {
+		slog.Error("wardynd: the macOS system-service host list cannot be read; refusals of its hosts carry no dest_category", slog.Any("err", err))
+		return nil
+	}
+	return hosts
+})
+
 // systemServiceHosts is the hosts a run's refused egress rows name as Apple's own services
-// (egress.DecisionLog.DestCategoryFields): a macOS VM run's boot hosts, and none for any other kind. The runner
-// spool replay tags its rows by the same list (store.runnerDecisionEvents).
+// (egress.DecisionLog.DestCategoryFields): a macOS VM run's boot and tag-only hosts, and none for any other kind. The
+// runner spool replay tags its rows by the same list (store.runnerDecisionEvents).
 func systemServiceHosts(kind types.MachineKind) []string {
 	if !kind.IsMacOSVM() {
 		return nil
 	}
-	return macOSBootHosts()
+	return macOSSystemServiceHosts()
 }

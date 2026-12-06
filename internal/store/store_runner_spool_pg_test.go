@@ -506,7 +506,7 @@ func TestPG_RunnerSpoolAPrepareFailureWritesNothing(t *testing.T) {
 	}
 }
 
-// A macOS VM run's spooled refusal of one of Apple's service hosts (deploy/macos-guest/boot-hosts.json) carries
+// A macOS VM run's spooled refusal of one of Apple's service hosts (deploy/macos-guest/boot-hosts.json and system-service-hosts.json) carries
 // dest_category as the live door writes it (decisionEvents), and so does a vmnet relay drop that refuses a flow to a
 // listed name for what it is. The tag is by destination and refusal class even for a covered name: an explicit deny
 // of a listed host the operator also allows (policy:denied) and a default-deny on a port the allow does not cover
@@ -529,6 +529,9 @@ func TestPG_RunnerSpoolMacOSRefusalCarriesTheDestCategory(t *testing.T) {
 			{"gdmf.apple.com", egress.RuleSourcePolicyDenied, 443, true}, // allow plus explicit deny of the same name
 			{"gdmf.apple.com", egress.RuleSourceDefaultDeny, 8443, true}, // a port the allow "gdmf.apple.com:443" misses
 			{"mesu.apple.com", egress.RuleSourceDefaultDeny, 443, true},
+			{"bag.itunes.apple.com", egress.RuleSourceDefaultDeny, 443, true}, // system-service-hosts.json, tag only
+			{"gspe35-ssl.ls.apple.com", egress.RuleSourceDefaultDeny, 443, true},
+			{"developer.apple.com", egress.RuleSourceDefaultDeny, 443, false},
 			{"gdmf.apple.com", "vmnet:first-flight-timeout", 443, true},
 			{"gdmf.apple.com", "vmnet:sni-mismatch", 443, false},
 			{"17.253.144.10", "vmnet:udp", 443, false},

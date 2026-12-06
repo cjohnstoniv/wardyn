@@ -255,13 +255,13 @@ func (c *spoolReceipt) accept(r runnerspool.Record) (bool, error) {
 }
 
 // runnerSystemHosts is the hosts a runner-hosted run's refused egress rows name as Apple's own services
-// (egress.DecisionLog.DestCategoryFields), as the live decision door names them: a macOS VM run's boot hosts
-// (deploy/macos-guest/boot-hosts.json), and none for any other kind or while the list cannot be read.
+// (egress.DecisionLog.DestCategoryFields), as the live decision door names them: a macOS VM run's boot and tag-only
+// hosts (deploy/macos-guest/boot-hosts.json and system-service-hosts.json), and none for any other kind or while the list cannot be read.
 func runnerSystemHosts(kind types.MachineKind) []string {
 	if !kind.IsMacOSVM() {
 		return nil
 	}
-	hosts, _ := macosguest.BootHosts()
+	hosts, _ := macosguest.SystemServiceHosts()
 	return hosts
 }
 

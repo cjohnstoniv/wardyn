@@ -8,6 +8,7 @@ package macosguest
 import (
 	_ "embed"
 	"encoding/json"
+	"slices"
 	"sync"
 )
 
@@ -38,4 +39,28 @@ var BootHosts = sync.OnceValues(func() ([]string, error) {
 		return nil, err
 	}
 	return doc.Hosts, nil
+})
+
+// SystemServiceHostsJSON is system-service-hosts.json: more of Apple's background service hosts, with one
+// narrow `*.` entry. It only tags: a macOS VM run's refusals of these hosts carry dest_category
+// apple_system_service. It allows and denies nothing, and the run's deny and idle-activity lists do not read it.
+//
+//go:embed system-service-hosts.json
+var SystemServiceHostsJSON []byte
+
+// SystemServiceHosts is the hosts a macOS VM run's refusals are tagged apple_system_service for, read once:
+// BootHosts' hosts followed by SystemServiceHostsJSON's. A file of either that cannot be read is the error and
+// no hosts.
+var SystemServiceHosts = sync.OnceValues(func() ([]string, error) {
+	boot, err := BootHosts()
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		Hosts []string `json:"hosts"`
+	}
+	if err := json.Unmarshal(SystemServiceHostsJSON, &doc); err != nil {
+		return nil, err
+	}
+	return append(slices.Clone(boot), doc.Hosts...), nil
 })
