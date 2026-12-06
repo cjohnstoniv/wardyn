@@ -346,6 +346,12 @@ expect_fail "$WORK" -- 'is never edited'
 git -C "$WORK" checkout --quiet -- "$MIG/0001_seed.sql"
 echo "ok  an edited migration the base already has fails"
 
+# 31b. a migration the base holds, removed on the branch, fails: the loop over the branch's files never visits it.
+rm "$WORK/$MIG/0001_seed.sql"
+expect_fail "$WORK" -- '0001_seed.sql is missing'
+git -C "$WORK" checkout --quiet -- "$MIG/0001_seed.sql"
+echo "ok  a removed migration the base holds fails"
+
 # 23. a push build of a branch other than main has no base to compare against and skips.
 expect_pass "$WORK" GITHUB_REF_NAME=release/0.10 -- 'skipping'
 echo "ok  push build of a non-main branch skips"
