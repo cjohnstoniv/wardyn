@@ -61,10 +61,10 @@ func TestOTLPSink_PermanentStatusIsNotRetried(t *testing.T) {
 	}
 }
 
-// 429, 502, 503 and 504 are retried and the batch lands when the collector recovers.
+// 408, 429, 502, 503 and 504 are retried and the batch lands when the collector recovers.
 func TestOTLPSink_RetryableStatusesAreRetried(t *testing.T) {
 	t.Parallel()
-	for _, code := range []int{429, 502, 503, 504} {
+	for _, code := range []int{408, 429, 502, 503, 504} {
 		url, arrivals := stampedCollector(t, func(n int) int {
 			if n < 2 {
 				return code

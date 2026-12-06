@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"strings"
@@ -343,9 +344,11 @@ func (o *OTLPSink) dropEncode(n int, err error) {
 
 // sendWithRetry POSTs body to target, which carries n records, retrying up to
 // MaxRetries times with doubling backoff. It follows the OTLP/HTTP retry
-// contract: a 429, 502, 503 or 504 (or no answer at all) is retried, waiting
-// at least the collector's Retry-After; any other status is a permanent
-// refusal that no retry changes, so the batch is dropped at once. A request
+// contract: a 408, 429, 502, 503 or 504 (or no answer at all) is retried; any
+// other status is a permanent refusal that no retry changes, so the batch is
+// dropped at once. A retry waits the doubling backoff, spread by random jitter,
+// or the collector's Retry-After when that is longer; Retry-After is capped at
+// maxOTLPRetryAfter, so a longer ask is shortened. A request
 // that still fails, is refused for good, or is abandoned by shutdown
 // mid-backoff, adds n to the drop counter and is not re-queued.
 func (o *OTLPSink) sendWithRetry(ctx context.Context, target string, body []byte, n int) {
@@ -374,7 +377,7 @@ func (o *OTLPSink) sendWithRetry(ctx context.Context, target string, body []byte
 				slog.Int("batch_size", n), slog.Int64("drops", o.drops.Load()))
 			return
 		}
-		wait := otlpRetryWait(delay, err)
+		wait := otlpRetryWait(delay, err, rand.Float64())
 		slog.Warn("sinks.otlp: delivery attempt failed, retrying",
 			slog.Int("attempt", attempt), slog.Int("max_retries", o.cfg.MaxRetries),
 			slog.Any("err", err), slog.Duration("retry_in", wait))
@@ -391,10 +394,15 @@ func (o *OTLPSink) sendWithRetry(ctx context.Context, target string, body []byte
 	}
 }
 
-// maxOTLPRetryAfter caps a collector's Retry-After: the flusher waits it out
-// with the batch in hand while the queue behind it fills, so a long ask is
+// maxOTLPRetryAfter caps a collector's Retry-After at 30 s: the flusher holds
+// the batch while it waits and the queue behind it fills, so a longer ask is
 // shortened rather than obeyed.
 const maxOTLPRetryAfter = 30 * time.Second
+
+// otlpJitter is the most a backoff is stretched by random jitter: a retry waits
+// between its delay and its delay plus a quarter of it, so collectors that
+// refused many sinks at once are not all retried at the same instant.
+const otlpJitter = 0.25
 
 // otlpStatusError is a non-2xx answer from the collector, with the Retry-After
 // it carried. The text carries no reply body or URL.
@@ -411,15 +419,17 @@ func (e *otlpStatusError) Error() string {
 // attempt; every other status is final.
 func (e *otlpStatusError) retryable() bool {
 	switch e.status {
-	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+	case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 		return true
 	}
 	return false
 }
 
-// otlpRetryWait is the wait before the next attempt: the backoff delay, or the
-// collector's Retry-After (at most maxOTLPRetryAfter) when that is longer.
-func otlpRetryWait(delay time.Duration, err error) time.Duration {
+// otlpRetryWait is the wait before the next attempt: the backoff delay stretched
+// by jitter (r in [0,1) picks the point between delay and delay*(1+otlpJitter)),
+// or the collector's Retry-After (at most maxOTLPRetryAfter) when that is longer.
+func otlpRetryWait(delay time.Duration, err error, r float64) time.Duration {
+	delay += time.Duration(float64(delay) * otlpJitter * r)
 	var se *otlpStatusError
 	if errors.As(err, &se) {
 		return max(delay, min(se.retryAfter, maxOTLPRetryAfter))
