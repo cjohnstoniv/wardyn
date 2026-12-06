@@ -48,8 +48,8 @@ type Server struct {
 	// buy" is a claim that has to be assertable rather than asserted — capability_batch_test.go's growth law
 	// reads it. One atomic add per row already being compared. Zero value is ready to use.
 	capRowsScanned atomic.Int64
-	// scheduleCursor is where the repeating schedules' sweep resumes its due read (run_schedule_repeat.go). Zero value is ready to use.
-	scheduleCursor scheduleCursor
+	// scheduleLanes is where the repeating schedules' sweep resumes each of its queues (run_schedule_repeat.go). Zero value is ready to use.
+	scheduleLanes scheduleLanes
 	// siteConfigSeed is the boot-time WARDYN_SITE_CONFIG_SEED_FILE (nil when
 	// unset), kept for the /setup/status row (site_config_seed.go).
 	siteConfigSeed *SiteConfigSeed

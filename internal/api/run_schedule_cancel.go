@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/keysetwalk"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -79,37 +80,42 @@ func (sw *scheduleSweep) dropAdvance(ctx context.Context, sc store.RunSchedule, 
 	}
 }
 
-// retryCancels retries the cancel of every booking recorded cancel_pending:<reason>, paused or not, and settles each
-// answered one with a compare-and-set on that pending outcome (scheduleCancelRecord). Only the sweep whose settle won
-// writes the slot's run.schedule.fire row. A cancel that fails again stays pending for the next tick.
+// retryCancels retries the cancel of each booking recorded cancel_pending:<reason>, paused or not, in two lanes
+// (scheduleQueuePages), and settles each answered one with a compare-and-set on that pending outcome
+// (scheduleCancelRecord). Only the sweep whose settle won writes the slot's run.schedule.fire row. A cancel that fails
+// again stays pending, for the retry lane.
 func (sw *scheduleSweep) retryCancels(ctx context.Context) {
-	pending, err := sw.st.PendingRunScheduleCancels(ctx, scheduleOutcomeCancelPending, scheduleSweepBatch)
+	err := keysetwalk.Walk(ctx, &sw.s.scheduleLanes.cancels, scheduleQueuePages, 1, scheduleSweepBatch,
+		func(ctx context.Context, after keysetwalk.Key, limit int) ([]store.RunSchedule, error) {
+			return sw.st.PendingRunScheduleCancels(ctx, scheduleOutcomeCancelPending, after.At, after.ID, limit)
+		}, scheduleKey, func(sc store.RunSchedule) { sw.retryCancel(ctx, sc) })
 	if err != nil {
 		slog.WarnContext(ctx, "wardynd: pending run schedule cancels unread", slog.Any("err", err))
 		sw.readFaults++
+	}
+}
+
+// retryCancel is one pending cancel's turn.
+func (sw *scheduleSweep) retryCancel(ctx context.Context, sc store.RunSchedule) {
+	if sc.LastRunID == nil || sc.LastDueAt == nil {
+		return // a pending cancel is always recorded with its run and slot (dropAdvance)
+	}
+	runID, reason := *sc.LastRunID, strings.TrimPrefix(sc.LastOutcome, scheduleOutcomeCancelPending)
+	stopped, err := sw.cancel(ctx, runID, scheduleKillReason(reason))
+	if err != nil {
+		slog.ErrorContext(ctx, "wardynd: run schedule booking still not cancelled", slog.String("schedule", sc.ID.String()),
+			slog.String("run_id", runID.String()), slog.Any("err", err))
+		sw.faultRun(runID)
 		return
 	}
-	for _, sc := range pending {
-		if sc.LastRunID == nil || sc.LastDueAt == nil {
-			continue // a pending cancel is always recorded with its run and slot (dropAdvance)
-		}
-		runID, reason := *sc.LastRunID, strings.TrimPrefix(sc.LastOutcome, scheduleOutcomeCancelPending)
-		stopped, err := sw.cancel(ctx, runID, scheduleKillReason(reason))
-		if err != nil {
-			slog.ErrorContext(ctx, "wardynd: run schedule booking still not cancelled", slog.String("schedule", sc.ID.String()),
-				slog.String("run_id", runID.String()), slog.Any("err", err))
-			sw.faultRun(runID)
-			continue
-		}
-		outcome, result, data := scheduleCancelRecord(reason, runID, *sc.LastDueAt, stopped)
-		won, err := sw.st.SettleRunScheduleCancel(ctx, sc.ID, runID, sc.LastOutcome, outcome)
-		if err != nil {
-			slog.WarnContext(ctx, "wardynd: run schedule cancel not settled", slog.String("schedule", sc.ID.String()), slog.Any("err", err))
-			sw.faultRun(runID)
-			continue
-		}
-		if won {
-			sw.fire(ctx, sc, &runID, result, data)
-		}
+	outcome, result, data := scheduleCancelRecord(reason, runID, *sc.LastDueAt, stopped)
+	won, err := sw.st.SettleRunScheduleCancel(ctx, sc.ID, runID, sc.LastOutcome, outcome)
+	if err != nil {
+		slog.WarnContext(ctx, "wardynd: run schedule cancel not settled", slog.String("schedule", sc.ID.String()), slog.Any("err", err))
+		sw.faultRun(runID)
+		return
+	}
+	if won {
+		sw.fire(ctx, sc, &runID, result, data)
 	}
 }

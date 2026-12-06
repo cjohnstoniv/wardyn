@@ -207,6 +207,44 @@ func TestRunSchedules_DueKeysetPagesAlignedStarts_PG(t *testing.T) {
 	}
 }
 
+// PendingRunScheduleCancels pages by keyset as DueRunSchedules does: each page continues after the last row of the one
+// before in (next_at, id) order, through rows that share one next_at, and a schedule whose last outcome is not a
+// pending cancel is never listed.
+func TestRunSchedules_PendingCancelsPageByKeyset_PG(t *testing.T) {
+	pg := store.NewPG(runsPGPoolIsolated(t))
+	ctx := t.Context()
+	at := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
+	want := map[uuid.UUID]bool{}
+	for i := range 4 {
+		sc := runScheduleRow("sub-"+strconv.Itoa(i), at)
+		if err := pg.CreateRunSchedule(ctx, sc, 20); err != nil {
+			t.Fatal(err)
+		}
+		outcome := "cancel_pending:schedule_paused"
+		if i == 3 {
+			outcome = "booked"
+		} else {
+			want[sc.ID] = true
+		}
+		runID := uuid.New()
+		if ok, err := pg.AdvanceRunSchedule(ctx, sc.ID, at, at.Add(24*time.Hour), &runID, outcome); err != nil || !ok {
+			t.Fatalf("advance: %v %v", ok, err)
+		}
+	}
+	afterAt, afterID := time.Time{}, uuid.Nil
+	for range 3 {
+		page, err := pg.PendingRunScheduleCancels(ctx, "cancel_pending:", afterAt, afterID, 1)
+		if err != nil || len(page) != 1 || !want[page[0].ID] {
+			t.Fatalf("a page of 1 after %s = %v, %v; want one pending cancel not read before", afterID, page, err)
+		}
+		delete(want, page[0].ID)
+		afterAt, afterID = page[0].NextAt, page[0].ID
+	}
+	if page, err := pg.PendingRunScheduleCancels(ctx, "cancel_pending:", afterAt, afterID, 1); err != nil || len(page) != 0 {
+		t.Fatalf("the page after the last pending cancel = %v, %v; want none", page, err)
+	}
+}
+
 // The erasure's delete fails for a role without the grant, leaving the schedule in place, and goes through for a
 // role holding SELECT and DELETE without INSERT: INSERT never decides it.
 func TestRunSchedules_EraseFailsWithoutTheGrant_PG(t *testing.T) {

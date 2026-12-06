@@ -194,11 +194,13 @@ func (s PG) AdvanceRunSchedule(ctx context.Context, id uuid.UUID, wasNext, next 
 }
 
 // PendingRunScheduleCancels is the schedules whose last outcome starts with prefix (a booking whose cancel has not
-// yet gone through), paused or not, at most limit.
-func (s PG) PendingRunScheduleCancels(ctx context.Context, prefix string, limit int) ([]RunSchedule, error) {
+// yet gone through), paused or not, at most limit, in (next_at, id) order and only those after (afterAt, afterID), as
+// DueRunSchedules pages.
+func (s PG) PendingRunScheduleCancels(ctx context.Context, prefix string, afterAt time.Time, afterID uuid.UUID, limit int) ([]RunSchedule, error) {
 	return collect(ctx, s.Pool, "list", "pending run schedule cancels",
-		`SELECT `+runScheduleCols+` FROM run_schedules WHERE starts_with(last_outcome, $1) ORDER BY next_at, id LIMIT $2`,
-		[]any{prefix, limit}, scanRunSchedule)
+		`SELECT `+runScheduleCols+` FROM run_schedules WHERE starts_with(last_outcome, $1) AND (next_at, id) > ($2, $3)
+		ORDER BY next_at, id LIMIT $4`,
+		[]any{prefix, afterAt, afterID, limit}, scanRunSchedule)
 }
 
 // SettleRunScheduleCancel records outcome in place of was for the booking runID, a compare-and-set on both: false

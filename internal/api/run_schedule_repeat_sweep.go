@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,17 +19,19 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/authz"
+	"github.com/cjohnstoniv/wardyn/internal/keysetwalk"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // The repeating schedules' sweep (run_schedule_repeat.go): one tick books each schedule due within the booking lead.
 
-// RunScheduleSweep books every repeating schedule due within the booking lead, on the sweeper leader every 30
-// seconds. It first finishes every erasure a run still owes (settleErasures), whatever WARDYN_SCHEDULED_RUNS says:
-// the switch governs new bookings only. Off, it also retries every cancel left pending (retryCancels), then starts
-// nothing and pauses nothing. It returns an error when a due read fails, and when a schedule's turn, an erasure or
-// a cancel meets a store or kill fault, after every other due schedule has had its turn (report).
+// RunScheduleSweep books the repeating schedules due within the booking lead, on the sweeper leader every 30 seconds,
+// each queue within its bound (scheduleSweepBatch, scheduleQueuePages). It first settles the erasures runs still owe
+// (settleErasures), whatever WARDYN_SCHEDULED_RUNS says: the switch governs new bookings only. Off, it also retries the
+// cancels left pending (retryCancels), then starts nothing and pauses nothing. It returns an error when a due read
+// fails, and when a schedule's turn, an erasure or a cancel meets a store or kill fault, after every other due
+// schedule has had its turn (report).
 func (s *Server) RunScheduleSweep(ctx context.Context) error {
 	st, ok := s.cfg.Store.(runScheduleStore)
 	if !ok {
@@ -54,8 +55,9 @@ type scheduleSweep struct {
 	create http.HandlerFunc
 	live   func(context.Context, queueAuthority, time.Time) (bool, error)
 	cancel func(context.Context, uuid.UUID, string) (bool, error)
-	// faults is every schedule whose turn met a store or booking fault, so its slot waits for the next tick; the
-	// value is whether that slot is already past its time. runFaults is every run whose erasure or cancel failed, to
+	// faults is every schedule whose turn met a store or booking fault, so its slot waits for the next tick (a booking
+	// whose schedule was unread after it is still cancelled, and its slot moved on); the value is whether that slot is
+	// already past its time. runFaults is every run whose erasure or cancel failed, to
 	// be tried again, and readFaults the list reads (owed erasures, pending cancels) that failed. The tick's result
 	// reports all three (report).
 	faults     map[uuid.UUID]bool
@@ -86,59 +88,32 @@ const (
 	scheduleTickMissed
 )
 
-// afterScheduleKey reports whether (at, id) sorts after (afterAt, afterID) in the due list's (next_at, id) order.
-func afterScheduleKey(at time.Time, id uuid.UUID, afterAt time.Time, afterID uuid.UUID) bool {
-	return at.After(afterAt) || (at.Equal(afterAt) && bytes.Compare(id[:], afterID[:]) > 0)
+// scheduleKey is a schedule's place in the due list's and the pending cancels' (next_at, id) order.
+func scheduleKey(sc store.RunSchedule) keysetwalk.Key {
+	return keysetwalk.Key{At: sc.NextAt, ID: sc.ID}
 }
 
+// run books the due list in two lanes (keysetwalk.Walk, with the bound at scheduleSweepBatch): the forward lane reads
+// on from where the last tick left it, and the retry lane reads again the schedules behind that position that are still
+// due (a fault, a key in flight, one made or resumed with an earlier start), so neither kind holds the other back.
 func (sw *scheduleSweep) run(ctx context.Context) error {
 	sw.retryCancels(ctx)
-	// The tick walks the due list by keyset in pages, at most scheduleSweepBatches of them, from where a tick that
-	// stopped at its bound left off (scheduleCursor), so schedules that stay due (a fault, a key in flight) are not
-	// taken first again and again. When the list runs out before the bound, the tick wraps to the front with the pages
-	// it has left and stops where it started, so schedules behind the position are read too.
-	start, startID, stops := sw.s.scheduleCursor.take()
-	at, id := start, startID
-	wrapped, ended := false, false
+	before := sw.now.Add(scheduleFireLead)
 	var missed, booked, seen int
-	for batch := 0; batch < scheduleSweepBatches && !ended && ctx.Err() == nil; batch++ {
-		due, err := sw.st.DueRunSchedules(ctx, sw.now.Add(scheduleFireLead), at, id, scheduleSweepBatch)
-		if err != nil {
-			sw.s.scheduleCursor.hold(at, id, stops)
-			return sw.report(ctx, seen, booked, missed, err)
-		}
-		full := len(due) == scheduleSweepBatch
-		if wrapped {
-			// Rows after where this tick started were taken before it wrapped.
-			if i := slices.IndexFunc(due, func(sc store.RunSchedule) bool { return afterScheduleKey(sc.NextAt, sc.ID, start, startID) }); i >= 0 {
-				due, ended = due[:i], true
-			}
-		}
-		seen += len(due)
-		for _, sc := range due {
+	err := keysetwalk.Walk(ctx, &sw.s.scheduleLanes.due, scheduleSweepBatches, scheduleRetryPages, scheduleSweepBatch,
+		func(ctx context.Context, after keysetwalk.Key, limit int) ([]store.RunSchedule, error) {
+			return sw.st.DueRunSchedules(ctx, before, after.At, after.ID, limit)
+		}, scheduleKey,
+		func(sc store.RunSchedule) {
+			seen++
 			switch sw.one(ctx, sc) {
 			case scheduleTickBooked:
 				booked++
 			case scheduleTickMissed:
 				missed++
 			}
-		}
-		switch {
-		case ended:
-		case !full && !wrapped && !start.IsZero():
-			wrapped, at, id = true, time.Time{}, uuid.Nil // the tail ran out: read the front with the pages left
-		case !full:
-			ended = true
-		default:
-			at, id = due[len(due)-1].NextAt, due[len(due)-1].ID
-		}
-	}
-	if ended {
-		sw.s.scheduleCursor.hold(time.Time{}, uuid.Nil, 0)
-	} else {
-		sw.s.scheduleCursor.hold(at, id, stops+1)
-	}
-	return sw.report(ctx, seen, booked, missed, nil)
+		})
+	return sw.report(ctx, seen, booked, missed, err)
 }
 
 // report is the tick's answer: nil when nothing faulted, else an error counting the schedules whose turn met a fault
@@ -182,8 +157,8 @@ func (sw *scheduleSweep) report(ctx context.Context, seen, booked, missed int, r
 	return fmt.Errorf("run schedule sweep: %s", summary)
 }
 
-// one is a due schedule's turn: the owner's standing, then their groups and email from the latest sign-in, a
-// missed slot or a fresh booking, then the booking's outcome.
+// one is a due schedule's turn: a booking held on the row is settled (holdBooking); otherwise the owner's standing,
+// then their groups and email from the latest sign-in, a missed slot or a fresh booking, then the booking's outcome.
 func (sw *scheduleSweep) one(ctx context.Context, sc store.RunSchedule) scheduleTick {
 	if strings.HasPrefix(sc.LastOutcome, scheduleOutcomeCancelPending) {
 		return scheduleTickNone // its last booking may still start: never book over a cancel still being retried
@@ -200,6 +175,9 @@ func (sw *scheduleSweep) one(ctx context.Context, sc store.RunSchedule) schedule
 		slog.WarnContext(ctx, "wardynd: run schedule authority unreadable", slog.String("schedule", sc.ID.String()), slog.Any("err", err))
 		sw.pause(ctx, sc, schedulePausedUnreadable)
 		return scheduleTickNone
+	}
+	if scheduleBookingHeld(sc) {
+		return sw.settle(ctx, sc, rule, a, *sc.LastRunID, true, nil) // never booked again, nor paused over unsettled
 	}
 	if !sw.standing(ctx, sc, a) {
 		return scheduleTickNone
@@ -337,8 +315,8 @@ func (sw *scheduleSweep) faultOnServerError(sc store.RunSchedule, code int) {
 
 // outcome records what a booking came to. A fresh 201 re-reads the schedule (a Pause, Delete or erasure in the
 // tick, or a failed read, cancels the run it made) and re-checks the owner; a replayed 201 was booked before any
-// such change and keeps its run, unless that run ended before it started. A refusal by the owner's standing pauses the schedule; a busy key or a fault leaves it for the
-// next tick; any other refusal skips this slot.
+// such change and keeps its run, unless that run ended before it started (settle). A refusal by the owner's standing
+// pauses the schedule; a busy key or a fault leaves it for the next tick; any other refusal skips this slot.
 func (sw *scheduleSweep) outcome(ctx context.Context, sc store.RunSchedule, rule scheduleRule, a queueAuthority, code int, hdr http.Header, body []byte) scheduleTick {
 	reason := bookingReason(body)
 	switch {
@@ -374,38 +352,60 @@ func (sw *scheduleSweep) booked(ctx context.Context, sc store.RunSchedule, rule 
 	}
 	_ = json.Unmarshal(body, &made) //nolint:errcheck // a 201 carries the run; a nil id is handled below
 	runID := made.ID
-	replayed := hdr.Get(idempotentReplayedHeader) == "true"
 	if runID == uuid.Nil {
 		slog.WarnContext(ctx, "wardynd: run schedule booking answered no run id", slog.String("schedule", sc.ID.String()))
 		sw.fault(sc)
 		return scheduleTickNone
 	}
-	if !replayed {
-		cur, err := sw.st.GetRunSchedule(ctx, sc.ID)
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			return sw.dropBooked(ctx, sc, rule, runID, scheduleCancelGone)
-		case err != nil:
-			slog.WarnContext(ctx, "wardynd: run schedule unread after its booking", slog.String("schedule", sc.ID.String()), slog.Any("err", err))
-			return sw.dropBooked(ctx, sc, rule, runID, scheduleCancelUnread)
-		case cur.PausedAt != nil:
-			return sw.dropBooked(ctx, sc, rule, runID, scheduleCancelPaused)
-		}
-	} else if run, err := sw.s.cfg.Store.GetRun(ctx, runID); err != nil && !errors.Is(err, store.ErrNotFound) {
-		slog.WarnContext(ctx, "wardynd: run schedule booking unread", slog.String("run_id", runID.String()), slog.Any("err", err))
+	if hdr.Get(idempotentReplayedHeader) == "true" {
+		return sw.settle(ctx, sc, rule, a, runID, true, map[string]any{"replayed": true})
+	}
+	cur, err := sw.st.GetRunSchedule(ctx, sc.ID)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return sw.dropBooked(ctx, sc, rule, runID, scheduleCancelGone)
+	case err != nil:
+		// The store failed: the tick counts it, and the run is still cancelled, since the schedule may be paused or gone.
+		slog.WarnContext(ctx, "wardynd: run schedule unread after its booking", slog.String("schedule", sc.ID.String()), slog.Any("err", err))
 		sw.fault(sc)
-		return scheduleTickNone // the next tick replays it again
-	} else if err != nil || (run.State.IsTerminal() && run.AdmittedAt == nil) {
-		if sw.advance(ctx, sc, rule, &runID, scheduleOutcomeCancelled+scheduleRunEnded) {
-			sw.fire(ctx, sc, &runID, "failure", map[string]any{"reason": scheduleRunEnded, "run_id": runID, "due_at": sc.NextAt, "replayed": true})
+		return sw.dropBooked(ctx, sc, rule, runID, scheduleCancelUnread)
+	case cur.PausedAt != nil:
+		return sw.dropBooked(ctx, sc, rule, runID, scheduleCancelPaused)
+	}
+	return sw.settle(ctx, sc, rule, a, runID, false, nil)
+}
+
+// settle ends the turn of a slot booked as runID. A booking that may be older than this tick (a replayed or a held
+// one, checkRun) records the slot cancelled:run_ended when its run ended before it started. An owner no longer live
+// has the run cancelled and the schedule paused identity_inactive. Otherwise the slot is recorded booked, with extra
+// in its fire row. A read that fails, of the run or of the owner's standing, is not an answer: the booking stays, the
+// slot waits, and the booking is held on the row (holdBooking) for the next tick to settle.
+func (sw *scheduleSweep) settle(ctx context.Context, sc store.RunSchedule, rule scheduleRule, a queueAuthority, runID uuid.UUID, checkRun bool, extra map[string]any) scheduleTick {
+	data := func(more map[string]any) map[string]any {
+		for k, v := range extra {
+			more[k] = v
 		}
-		return scheduleTickNone
+		return more
+	}
+	if checkRun {
+		run, err := sw.s.cfg.Store.GetRun(ctx, runID)
+		switch {
+		case err != nil && !errors.Is(err, store.ErrNotFound):
+			slog.WarnContext(ctx, "wardynd: run schedule booking unread", slog.String("run_id", runID.String()), slog.Any("err", err))
+			sw.fault(sc)
+			sw.holdBooking(ctx, sc, runID)
+			return scheduleTickNone
+		case err != nil || (run.State.IsTerminal() && run.AdmittedAt == nil):
+			if sw.advance(ctx, sc, rule, &runID, scheduleOutcomeCancelled+scheduleRunEnded) {
+				sw.fire(ctx, sc, &runID, "failure", data(map[string]any{"reason": scheduleRunEnded, "run_id": runID, "due_at": sc.NextAt}))
+			}
+			return scheduleTickNone
+		}
 	}
 	live, err := sw.live(ctx, a, sc.AuthorityAt)
 	if err != nil {
-		// Not "not live": the read failed, so the owner's standing is not known. The booking stays, the slot waits, and the
-		// next tick replays it under the same key and asks again.
 		sw.fault(sc)
+		sw.holdBooking(ctx, sc, runID)
 		return scheduleTickNone
 	}
 	if !live {
@@ -420,12 +420,26 @@ func (sw *scheduleSweep) booked(ctx context.Context, sc store.RunSchedule, rule 
 	if !sw.advance(ctx, sc, rule, &runID, scheduleOutcomeBooked) {
 		return scheduleTickNone // another sweep recorded this slot's booking, and wrote its row
 	}
-	data := map[string]any{"run_id": runID, "due_at": sc.NextAt}
-	if replayed {
-		data["replayed"] = true
-	}
-	sw.fire(ctx, sc, &runID, "success", data)
+	sw.fire(ctx, sc, &runID, "success", data(map[string]any{"run_id": runID, "due_at": sc.NextAt}))
 	return scheduleTickBooked
+}
+
+// scheduleBookingHeld reports whether sc's row holds a booking of the slot it is due at (holdBooking).
+func scheduleBookingHeld(sc store.RunSchedule) bool {
+	return sc.LastRunID != nil && sc.LastDueAt != nil && sc.LastDueAt.Equal(sc.NextAt) && sc.LastOutcome == scheduleOutcomeBooked
+}
+
+// holdBooking records runID on sc's row as the booking of its slot without moving the slot (an advance from the slot
+// to itself), so the next tick settles that booking (settle) before it reads the owner's standing, and an owner found
+// no longer live then has the run cancelled, not just the schedule paused. A write that fails leaves the row as it
+// was, for the next tick to book the slot again under the same key.
+func (sw *scheduleSweep) holdBooking(ctx context.Context, sc store.RunSchedule, runID uuid.UUID) {
+	if scheduleBookingHeld(sc) {
+		return
+	}
+	if _, err := sw.st.AdvanceRunSchedule(ctx, sc.ID, sc.NextAt, sc.NextAt, &runID, scheduleOutcomeBooked); err != nil {
+		slog.WarnContext(ctx, "wardynd: run schedule booking not held", slog.String("schedule", sc.ID.String()), slog.Any("err", err))
+	}
 }
 
 // dropBooked cancels a fresh booking whose schedule is gone, paused or unread, with reason, and moves the
@@ -491,23 +505,26 @@ func (sw *scheduleSweep) eraseBooked(ctx context.Context, runID uuid.UUID) bool 
 // cancel failed, a person's run its erasure left waiting after a failed cancel, one another path ended first, or
 // one a server that stopped midway left. It erases the run again (eraseBooked) and, once that is done, cancels it
 // with scheduleCancelErased while it waits (cancelBookedRun leaves a run that is not QUEUED as it is). A step that
-// fails again leaves the run listed for the next tick; one that owes nothing more is no longer listed. The kill's
-// own run.kill row records a cancel.
+// fails again leaves the run listed, for its retry lane (scheduleQueuePages); one that owes nothing more is no longer
+// listed. The kill's own run.kill row records a cancel.
 func (sw *scheduleSweep) settleErasures(ctx context.Context) {
-	pending, err := sw.st.RunsOwingErasure(ctx, scheduleSweepBatch)
+	err := keysetwalk.Walk(ctx, &sw.s.scheduleLanes.erasures, scheduleQueuePages, 1, scheduleSweepBatch,
+		func(ctx context.Context, after keysetwalk.Key, limit int) ([]store.RunOwingErasure, error) {
+			return sw.st.RunsOwingErasure(ctx, after.At, after.ID, limit)
+		},
+		func(o store.RunOwingErasure) keysetwalk.Key { return keysetwalk.Key{At: o.MarkedAt, ID: o.ID} },
+		func(o store.RunOwingErasure) {
+			if !sw.eraseBooked(ctx, o.ID) {
+				return
+			}
+			if _, err := sw.cancel(ctx, o.ID, scheduleCancelErased); err != nil {
+				slog.ErrorContext(ctx, "wardynd: erased run still not cancelled", slog.String("run_id", o.ID.String()), slog.Any("err", err))
+				sw.faultRun(o.ID)
+			}
+		})
 	if err != nil {
 		slog.WarnContext(ctx, "wardynd: runs owing their erasure unread", slog.Any("err", err))
 		sw.readFaults++
-		return
-	}
-	for _, runID := range pending {
-		if !sw.eraseBooked(ctx, runID) {
-			continue
-		}
-		if _, err := sw.cancel(ctx, runID, scheduleCancelErased); err != nil {
-			slog.ErrorContext(ctx, "wardynd: erased run still not cancelled", slog.String("run_id", runID.String()), slog.Any("err", err))
-			sw.faultRun(runID)
-		}
 	}
 }
 

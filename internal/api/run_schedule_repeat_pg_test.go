@@ -912,8 +912,8 @@ func (e *schedEnv) settledAfterRestart(t *testing.T, runID uuid.UUID) {
 	if n := e.count(`SELECT count(*) FROM run_create_keys WHERE run_id = $1 AND NOT (response_erased AND response_body IS NULL)`, runID); n != 0 {
 		t.Errorf("the run's keys with an answer left = %d, want 0", n)
 	}
-	owing, err := e.pg.RunsOwingErasure(context.Background(), 100)
-	if err != nil || slices.Contains(owing, runID) {
+	owing, err := e.pg.RunsOwingErasure(context.Background(), time.Time{}, uuid.Nil, 100)
+	if err != nil || slices.ContainsFunc(owing, func(o store.RunOwingErasure) bool { return o.ID == runID }) {
 		t.Errorf("runs owing their erasure = %v, %v; want the run settled", owing, err)
 	}
 }

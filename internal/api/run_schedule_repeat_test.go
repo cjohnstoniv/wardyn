@@ -23,6 +23,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
+	"github.com/cjohnstoniv/wardyn/internal/keysetwalk"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -141,6 +142,7 @@ type fakeScheduleStore struct {
 	mu         sync.Mutex
 	rows       map[uuid.UUID]store.RunSchedule
 	dueCalls   int
+	owingCalls int
 	signedIn   time.Time
 	signInErr  error
 	groups     store.PrincipalGroups
@@ -158,6 +160,7 @@ type fakeScheduleStore struct {
 	kills      int                          // kill claims (UpdateRunStateIf calls)
 	onKill     func(id uuid.UUID)           // once set, a kill claim runs it, under the lock, and loses the race
 	marked     map[uuid.UUID]bool           // runs MarkQueuedRunTasksErased marked
+	markedAt   map[uuid.UUID]time.Time      // a marked run's place in RunsOwingErasure's order, the zero time unless set
 	owes       map[uuid.UUID]bool           // marked runs whose blank or answer clear has not gone through since
 	blankErrs  int                          // the next blanks that fail
 	blanked    []uuid.UUID                  // the blanks that went through
@@ -166,7 +169,7 @@ type fakeScheduleStore struct {
 
 func newFakeScheduleStore() *fakeScheduleStore {
 	return &fakeScheduleStore{rows: map[uuid.UUID]store.RunSchedule{}, signedIn: time.Now(), groups: store.PrincipalGroups{Groups: []string{}},
-		marked: map[uuid.UUID]bool{}, owes: map[uuid.UUID]bool{}}
+		marked: map[uuid.UUID]bool{}, markedAt: map[uuid.UUID]time.Time{}, owes: map[uuid.UUID]bool{}}
 }
 
 func (f *fakeScheduleStore) CreateRunSchedule(_ context.Context, sc store.RunSchedule, _ int) error {
@@ -342,19 +345,27 @@ func (f *fakeScheduleStore) MarkQueuedRunTasksErased(_ context.Context, id uuid.
 	return true, nil
 }
 
-// RunsOwingErasure is every marked run still QUEUED, or whose blank or answer clear has not gone through since its
-// mark, in whatever state.
-func (f *fakeScheduleStore) RunsOwingErasure(context.Context, int) ([]uuid.UUID, error) {
+// RunsOwingErasure is the marked runs still QUEUED, or whose blank or answer clear has not gone through since their
+// mark, in whatever state: those after (afterAt, afterID) in (markedAt, id) order, at most limit.
+func (f *fakeScheduleStore) RunsOwingErasure(_ context.Context, afterAt time.Time, afterID uuid.UUID, limit int) ([]store.RunOwingErasure, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.owingCalls++
 	if f.owingErr != nil {
 		return nil, f.owingErr
 	}
-	var out []uuid.UUID
+	after := keysetwalk.Key{At: afterAt, ID: afterID}
+	var out []store.RunOwingErasure
 	for id := range f.marked {
-		if f.runs[id].State == types.RunQueued || f.owes[id] {
-			out = append(out, id)
+		if (f.runs[id].State == types.RunQueued || f.owes[id]) && (keysetwalk.Key{At: f.markedAt[id], ID: id}).After(after) {
+			out = append(out, store.RunOwingErasure{ID: id, MarkedAt: f.markedAt[id]})
 		}
+	}
+	slices.SortFunc(out, func(a, b store.RunOwingErasure) int {
+		return cmp.Or(a.MarkedAt.Compare(b.MarkedAt), bytes.Compare(a.ID[:], b.ID[:]))
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
 	}
 	return out, nil
 }
@@ -393,7 +404,9 @@ func (f *fakeScheduleStore) UpdateRunStateIf(_ context.Context, id uuid.UUID, _,
 	return false, errors.New("fake: kill claim not expected")
 }
 
-func (f *fakeScheduleStore) PendingRunScheduleCancels(_ context.Context, prefix string, _ int) ([]store.RunSchedule, error) {
+// PendingRunScheduleCancels is the schedules whose last outcome starts with prefix: those after (afterAt, afterID) in
+// (next_at, id) order, at most limit.
+func (f *fakeScheduleStore) PendingRunScheduleCancels(_ context.Context, prefix string, afterAt time.Time, afterID uuid.UUID, limit int) ([]store.RunSchedule, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.pendingErr != nil {
@@ -401,9 +414,15 @@ func (f *fakeScheduleStore) PendingRunScheduleCancels(_ context.Context, prefix 
 	}
 	var out []store.RunSchedule
 	for _, sc := range f.rows {
-		if strings.HasPrefix(sc.LastOutcome, prefix) {
+		if strings.HasPrefix(sc.LastOutcome, prefix) && scheduleKey(sc).After(keysetwalk.Key{At: afterAt, ID: afterID}) {
 			out = append(out, sc)
 		}
+	}
+	slices.SortFunc(out, func(a, b store.RunSchedule) int {
+		return cmp.Or(a.NextAt.Compare(b.NextAt), bytes.Compare(a.ID[:], b.ID[:]))
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
 	}
 	return out, nil
 }
@@ -835,8 +854,9 @@ func bookedCount(st *fakeScheduleStore) (n int) {
 	return n
 }
 
-// 600 schedules with one start time (a common booking minute) are booked whole across ticks, not 50 a tick: a tick
-// takes up to scheduleSweepBatches pages, and the next resumes after the last schedule it took.
+// 600 schedules with one start time (a common booking minute) are booked whole across ticks, not 50 a tick: a tick's
+// forward lane takes up to scheduleSweepBatches-scheduleRetryPages pages, and the next resumes after the last schedule
+// it took.
 func TestRunScheduleSweep_AlignedCohortIsBookedInBatches(t *testing.T) {
 	t.Setenv(envScheduledRuns, "1")
 	now := time.Now()
@@ -848,7 +868,7 @@ func TestRunScheduleSweep_AlignedCohortIsBookedInBatches(t *testing.T) {
 	if err := sw.run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := bookedCount(st), scheduleSweepBatch*scheduleSweepBatches; got != want {
+	if got, want := bookedCount(st), scheduleSweepBatch*(scheduleSweepBatches-scheduleRetryPages); got != want {
 		t.Fatalf("one tick booked %d of 600; want its bound, %d", got, want)
 	}
 	sw2, _ := testSweep(srv, st, now, create, true)
@@ -866,7 +886,7 @@ func TestRunScheduleSweep_AlignedCohortIsBookedInBatches(t *testing.T) {
 }
 
 // A failing early page does not hide the schedules behind it: the tick walks past 60 schedules the create path
-// answers 503 for, books the 60 after them, and reports the 60. The next tick starts from the front and tries them again.
+// answers 503 for, books the 60 after them, and reports the 60. The next tick's retry lane tries them again.
 func TestRunScheduleSweep_FailingEarlyPageDoesNotHideTheRest(t *testing.T) {
 	t.Setenv(envScheduledRuns, "1")
 	now := time.Now()
@@ -896,9 +916,9 @@ func TestRunScheduleSweep_FailingEarlyPageDoesNotHideTheRest(t *testing.T) {
 	}
 }
 
-// The sweep's position survives from one tick to the next while a tick stops at its bound: the second tick reads on
-// after the last schedule the first took, and when the list runs out it wraps to the front with the pages it has
-// left, so the 50 failing ones at the front are tried again in that tick and the tick says they still fail.
+// The sweep's forward position survives from one tick to the next while a tick stops at its bound: the second tick
+// reads on after the last schedule the first took, and its retry lane reads the 50 failing ones at the front again, so
+// the tick says they still fail; the third tick has nothing ahead and retries them again.
 func TestRunScheduleSweep_BoundedTickResumesWhereItStopped(t *testing.T) {
 	t.Setenv(envScheduledRuns, "1")
 	now := time.Now()
@@ -920,63 +940,98 @@ func TestRunScheduleSweep_BoundedTickResumesWhereItStopped(t *testing.T) {
 		}
 		return n
 	}
-	if err := tick(); err == nil || bookedCount(st) != 450 || tries() != 50 {
-		t.Fatalf("tick 1: %v, %d booked, %d tries of the failing; want a fault, 450 booked, 50 tries", err, bookedCount(st), tries())
+	if err := tick(); err == nil || bookedCount(st) != 350 || tries() != 50 {
+		t.Fatalf("tick 1: %v, %d booked, %d tries of the failing; want a fault, 350 booked, 50 tries", err, bookedCount(st), tries())
 	}
-	// Tick 2 reads on after tick 1's last row (100 left), then wraps to the front and tries the failing 50 once more.
-	if err := tick(); err == nil || !strings.Contains(err.Error(), "50 of 150 due schedules") || bookedCount(st) != 550 || tries() != 100 {
-		t.Fatalf("tick 2: %v, %d booked, %d tries of the failing; want 50 of 150 faulted, 550 booked, 100 tries", err, bookedCount(st), tries())
+	// Tick 2 reads on after tick 1's last row (200 left); its retry lane reads the failing 50 at the front once more.
+	if err := tick(); err == nil || !strings.Contains(err.Error(), "50 of 250 due schedules") || bookedCount(st) != 550 || tries() != 100 {
+		t.Fatalf("tick 2: %v, %d booked, %d tries of the failing; want 50 of 250 faulted, 550 booked, 100 tries", err, bookedCount(st), tries())
 	}
-	// Tick 3 starts from the front, where tick 2 ended.
 	if err := tick(); err == nil || !strings.Contains(err.Error(), "50 of 50 due schedules") || tries() != 150 {
 		t.Fatalf("tick 3: %v, %d tries of the failing; want 50 of 50 faulted, 150 tries", err, tries())
 	}
+	for id, n := range attempts {
+		if !failing[id] && n != 1 {
+			t.Errorf("healthy schedule %s was tried %d times; want once", id, n)
+		}
+	}
 }
 
-// A list that stays over the bound every tick (1500 schedules that keep failing) is read on from a held position for
-// three ticks, and the fourth starts from the front: the early schedule that failed once is booked on that tick, not
-// left behind the position for ever.
-func TestRunScheduleSweep_EarlyScheduleIsReadAgainUnderSustainedLoad(t *testing.T) {
+// The due sweep's bound (scheduleSweepBatch) at scale. Behind an early schedule and 1500 more whose bookings keep
+// failing, a healthy schedule at the tail is booked within ceil(1502/400) = 4 ticks, the forward lane's bound; the
+// early one, whose first booking failed, is booked on the next tick by the retry lane, and one in the middle that
+// recovers after its first try is booked within two retry rounds. Once the forward lane has passed them all, a
+// schedule due after them is booked on the next tick, however many still fail behind it. No tick reads the due list
+// more than scheduleSweepBatches times, and no schedule is booked twice.
+func TestRunScheduleSweep_FairnessBoundAtScale(t *testing.T) {
 	t.Setenv(envScheduledRuns, "1")
 	now := time.Now()
 	st := newFakeScheduleStore()
-	due := seedDue(st, 1500, now.Add(time.Minute), 1)
-	early := due[0]
-	failing := map[uuid.UUID]bool{}
-	for _, sc := range due {
+	due := seedDue(st, 1502, now.Add(time.Minute), 1)
+	early, middle, tail := due[0], due[750], due[1501]
+	failing, recovers := map[uuid.UUID]bool{}, map[uuid.UUID]bool{early.ID: true, middle.ID: true}
+	for _, sc := range due[:1501] {
 		failing[sc.ID] = true
 	}
-	var attempts map[uuid.UUID]int
+	attempts, made := map[uuid.UUID]int{}, map[uuid.UUID]int{}
 	create := func(w http.ResponseWriter, r *http.Request) {
 		id, _ := uuid.Parse(strings.Split(r.Header.Get(idempotencyKeyHeader), ":")[1])
 		attempts[id]++
-		if failing[id] && !(id == early.ID && attempts[id] > 1) {
+		if failing[id] && !(recovers[id] && attempts[id] > 1) {
 			answers(http.StatusServiceUnavailable)(w, r)
 			return
 		}
+		made[id]++
 		booking201(uuid.New(), false, nil)(w, r)
 	}
-	attempts = map[uuid.UUID]int{}
 	srv := scheduleTestServer(st)
-	bookedOn := 0
-	for tick := 1; tick <= 6 && bookedOn == 0; tick++ {
+	var fresh store.RunSchedule
+	bookedOn := map[uuid.UUID]int{}
+	// The bounds: the forward lane's for the tail, and two retry rounds after its first try for the middle one.
+	tailBy, middleBy := (1502+399)/400, 2+2*((1501+99)/100+1)
+	for tick := 1; tick <= middleBy; tick++ {
+		if tick == 5 {
+			fresh = st.seed(tail.NextAt.Add(time.Second), false) // due after every one the forward lane has passed
+		}
+		reads := st.dueCalls
 		sw, _ := testSweep(srv, st, now, create, true)
 		if err := sw.run(context.Background()); err == nil {
 			t.Fatalf("tick %d answered clean with 1500 schedules failing", tick)
 		}
-		if st.row(t, early.ID).LastOutcome == scheduleOutcomeBooked {
-			bookedOn = tick
+		if reads = st.dueCalls - reads; reads > scheduleSweepBatches {
+			t.Fatalf("tick %d read the due list %d times; the bound is %d", tick, reads, scheduleSweepBatches)
+		}
+		for _, sc := range []store.RunSchedule{early, middle, tail, fresh} {
+			if sc.ID != uuid.Nil && bookedOn[sc.ID] == 0 && st.row(t, sc.ID).LastOutcome == scheduleOutcomeBooked {
+				bookedOn[sc.ID] = tick
+			}
 		}
 	}
-	if bookedOn != scheduleCursorHonoured+1 {
-		t.Errorf("the early schedule was booked on tick %d; want tick %d, the first to start from the front", bookedOn, scheduleCursorHonoured+1)
+	if got := bookedOn[tail.ID]; got == 0 || got > tailBy {
+		t.Errorf("the tail schedule was booked on tick %d; want by tick %d", got, tailBy)
+	}
+	if bookedOn[early.ID] != 2 {
+		t.Errorf("the early schedule was booked on tick %d; want tick 2, its first retry", bookedOn[early.ID])
+	}
+	// The middle one is first tried on tick 2, then again within two retry rounds of ceil(1501/100)+1 ticks each.
+	if got := bookedOn[middle.ID]; got == 0 || got > middleBy {
+		t.Errorf("the middle schedule was booked on tick %d; want by tick %d", got, middleBy)
+	}
+	if bookedOn[fresh.ID] != 5 {
+		t.Errorf("a schedule due after the failing ones was booked on tick %d; want tick 5, the tick it was due", bookedOn[fresh.ID])
+	}
+	for id, n := range made {
+		if n != 1 {
+			t.Errorf("schedule %s was booked %d times", id, n)
+		}
 	}
 }
 
 // A failed read of the owner's standing after a booking is not "not live": the booking is not cancelled and the
-// schedule is not paused identity_inactive. The slot waits, the tick says so, and the next tick replays the booking
-// under its key and records it booked once the read answers.
-func TestRunScheduleSweep_FailedLiveReadAfterBookingWaitsForTheReplay(t *testing.T) {
+// schedule is not paused identity_inactive. The slot waits, the tick says so, and the booking is held on the row (the
+// slot's run, booked, the slot not moved), so the next tick settles it without booking again and records it booked
+// once the read answers.
+func TestRunScheduleSweep_FailedLiveReadAfterBookingIsHeldForTheNextTick(t *testing.T) {
 	t.Setenv(envScheduledRuns, "1")
 	now := time.Now()
 	st := newFakeScheduleStore()
@@ -998,16 +1053,79 @@ func TestRunScheduleSweep_FailedLiveReadAfterBookingWaitsForTheReplay(t *testing
 	if err := sw.run(context.Background()); err == nil || !strings.Contains(err.Error(), "1 of 1 due schedules") {
 		t.Fatalf("a failed live read after the booking answered %v; want its fault", err)
 	}
-	if got := st.row(t, sc.ID); cancels != 0 || got.PausedAt != nil || !got.NextAt.Equal(sc.NextAt) {
+	got := st.row(t, sc.ID)
+	if cancels != 0 || got.PausedAt != nil || !got.NextAt.Equal(sc.NextAt) {
 		t.Errorf("after the failed read: %d cancels, schedule %+v; want no cancel, no pause, the slot unadvanced", cancels, got)
 	}
-	sw2, _ := testSweep(srv, st, now, booking201(runID, true, nil), true) // the same key answers its first booking again
+	if got.LastOutcome != scheduleOutcomeBooked || got.LastRunID == nil || *got.LastRunID != runID || got.LastDueAt == nil || !got.LastDueAt.Equal(sc.NextAt) {
+		t.Errorf("after the failed read the schedule is %+v; want the booking of run %s held for its slot", got, runID)
+	}
+	sw2, creates := testSweep(srv, st, now, booking201(runID, true, nil), true)
 	if err := sw2.run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := st.row(t, sc.ID); got.LastOutcome != scheduleOutcomeBooked || got.LastRunID == nil || *got.LastRunID != runID || got.NextAt.Equal(sc.NextAt) {
-		t.Errorf("after the replay the schedule is %+v; want it booked for run %s and moved on", got, runID)
+	if got := st.row(t, sc.ID); *creates != 0 || got.LastOutcome != scheduleOutcomeBooked || got.LastRunID == nil || *got.LastRunID != runID || got.NextAt.Equal(sc.NextAt) {
+		t.Errorf("after the next tick: %d creates, schedule %+v; want no new booking, booked for run %s and moved on", *creates, got, runID)
 	}
+	if rows := fireRowsBooked(srv, runID); rows != 1 {
+		t.Errorf("run.schedule.fire success rows for run %s = %d; want 1", runID, rows)
+	}
+}
+
+// A booking held after a failed read of the owner's standing, whose owner the next tick finds no longer live, has its
+// run cancelled identity_inactive, the schedule paused, the slot moved on recorded cancelled and one run.schedule.fire
+// row naming the cause and the run, as a fresh booking would: the next tick's standing read does not pause the
+// schedule over the booking unsettled.
+func TestRunScheduleSweep_HeldBookingWhoseOwnerIsInactiveIsCancelled(t *testing.T) {
+	t.Setenv(envScheduledRuns, "1")
+	now := time.Now()
+	st := newFakeScheduleStore()
+	sc := st.seed(now.Add(time.Minute), false)
+	runID := uuid.New()
+	st.runs = map[uuid.UUID]types.AgentRun{runID: {ID: runID, State: types.RunQueued}}
+	srv := scheduleTestServer(st)
+	sw, _ := testSweep(srv, st, now, booking201(runID, false, nil), true)
+	reads := 0
+	sw.live = func(context.Context, queueAuthority, time.Time) (bool, error) {
+		if reads++; reads == 2 {
+			return false, errors.New("fake: standing read failed")
+		}
+		return true, nil
+	}
+	if err := sw.run(context.Background()); err == nil {
+		t.Fatal("a failed live read after the booking answered clean")
+	}
+	sw2, creates := testSweep(srv, st, now, booking201(runID, true, nil), false) // the owner is no longer live
+	var cancelled []string
+	sw2.cancel = func(_ context.Context, id uuid.UUID, reason string) (bool, error) {
+		if id == runID {
+			cancelled = append(cancelled, reason)
+		}
+		return true, nil
+	}
+	if err := sw2.run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got := st.row(t, sc.ID)
+	if *creates != 0 || len(cancelled) != 1 || cancelled[0] != scheduleKillReason(schedulePausedIdentity) {
+		t.Errorf("the next tick: %d creates, cancels %v; want no booking and run %s cancelled %s", *creates, cancelled, runID, scheduleKillReason(schedulePausedIdentity))
+	}
+	if got.PausedAt == nil || got.LastOutcome != scheduleOutcomeCancelled+schedulePausedIdentity || got.NextAt.Equal(sc.NextAt) {
+		t.Errorf("the schedule after the next tick = %+v; want it paused, recorded %s%s and moved on", got, scheduleOutcomeCancelled, schedulePausedIdentity)
+	}
+	if rows := fireRowsNaming(srv, schedulePausedIdentity); len(rows) != 1 || rows[0]["run_id"] != runID.String() {
+		t.Errorf("fire rows naming %s = %v; want one for run %s", schedulePausedIdentity, rows, runID)
+	}
+}
+
+// fireRowsBooked is how many run.schedule.fire success rows srv wrote for runID.
+func fireRowsBooked(srv *Server, runID uuid.UUID) (n int) {
+	for _, ev := range srv.cfg.Audit.(*recRecorder).snapshot() {
+		if ev.Action == "run.schedule.fire" && ev.Outcome == "success" && ev.RunID != nil && *ev.RunID == runID {
+			n++
+		}
+	}
+	return n
 }
 
 // Each failure the sweep meets while erasing or cancelling a booked run, or while listing the runs that owe one, fails
@@ -1119,6 +1237,88 @@ func TestRunScheduleSweep_ErasureAndCancelFaultsAreCounted(t *testing.T) {
 	})
 }
 
+// The runs owing their erasure and the pending cancels are each read in two lanes (scheduleQueuePages): 60 whose cancel
+// keeps failing at the front of either list do not keep the one after them from its turn, and the first of them, whose
+// cancel goes through on its second try, is settled on the next tick by the retry lane. Each tick reads either list at
+// most scheduleQueuePages times.
+func TestRunScheduleSweep_ErasureAndCancelQueuesReachTheTail(t *testing.T) {
+	t.Setenv(envScheduledRuns, "1")
+	now := time.Now()
+	ctx := context.Background()
+	// killer fails the cancel of every run in failing, but lets each run in recovers through on its second try; a cancel
+	// that goes through kills the run.
+	killer := func(st *fakeScheduleStore, failing, recovers map[uuid.UUID]bool) func(context.Context, uuid.UUID, string) (bool, error) {
+		tries := map[uuid.UUID]int{}
+		return func(_ context.Context, id uuid.UUID, _ string) (bool, error) {
+			tries[id]++
+			if failing[id] && !(recovers[id] && tries[id] > 1) {
+				return false, errors.New("fake: kill failed")
+			}
+			st.setState(id, types.RunKilled)
+			return true, nil
+		}
+	}
+	t.Run("runs owing their erasure", func(t *testing.T) {
+		st := newFakeScheduleStore()
+		st.runs = map[uuid.UUID]types.AgentRun{}
+		var ids []uuid.UUID
+		for i := range 61 {
+			id := uuid.New()
+			st.runs[id] = types.AgentRun{ID: id, State: types.RunQueued}
+			st.marked[id], st.markedAt[id] = true, now.Add(time.Duration(i)*time.Second)
+			ids = append(ids, id)
+		}
+		first, last := ids[0], ids[60]
+		failing := map[uuid.UUID]bool{}
+		for _, id := range ids[:60] {
+			failing[id] = true
+		}
+		srv := scheduleTestServer(st)
+		cancel := killer(st, failing, map[uuid.UUID]bool{first: true})
+		for tick := 1; tick <= 2; tick++ {
+			reads := st.owingCalls
+			sw, _ := testSweep(srv, st, now, nil, true)
+			sw.cancel = cancel
+			sw.settleErasures(ctx)
+			if reads = st.owingCalls - reads; reads > scheduleQueuePages {
+				t.Fatalf("tick %d read the runs owing their erasure %d times; the bound is %d", tick, reads, scheduleQueuePages)
+			}
+		}
+		if st.runs[last].State != types.RunKilled || st.runs[first].State != types.RunKilled {
+			t.Errorf("after two ticks the last run is %s and the first %s; want both cancelled", st.runs[last].State, st.runs[first].State)
+		}
+	})
+	t.Run("pending cancels", func(t *testing.T) {
+		st := newFakeScheduleStore()
+		st.runs = map[uuid.UUID]types.AgentRun{}
+		var scs []store.RunSchedule
+		for i := range 61 {
+			sc := st.seed(now.Add(time.Hour+time.Duration(i)*time.Second), false)
+			runID, dueAt := uuid.New(), now.Add(-time.Minute)
+			sc.LastRunID, sc.LastDueAt, sc.LastOutcome = &runID, &dueAt, scheduleOutcomeCancelPending+scheduleCancelPaused
+			st.rows[sc.ID] = sc
+			st.runs[runID] = types.AgentRun{ID: runID, State: types.RunQueued}
+			scs = append(scs, sc)
+		}
+		first, last := scs[0], scs[60]
+		failing := map[uuid.UUID]bool{}
+		for _, sc := range scs[:60] {
+			failing[*sc.LastRunID] = true
+		}
+		srv := scheduleTestServer(st)
+		cancel := killer(st, failing, map[uuid.UUID]bool{*first.LastRunID: true})
+		for range 2 {
+			sw, _ := testSweep(srv, st, now, nil, true)
+			sw.cancel = cancel
+			sw.retryCancels(ctx)
+		}
+		want := scheduleOutcomeCancelled + scheduleCancelPaused
+		if a, b := st.row(t, last.ID).LastOutcome, st.row(t, first.ID).LastOutcome; a != want || b != want {
+			t.Errorf("after two ticks the last pending cancel is %q and the first %q; want both %q", a, b, want)
+		}
+	})
+}
+
 // A missed slot whose owner is no longer live pauses identity_inactive before any replay.
 func TestRunScheduleSweep_MissedNotLivePausesBeforeReplay(t *testing.T) {
 	t.Setenv(envScheduledRuns, "1")
@@ -1150,7 +1350,7 @@ func booking201(runID uuid.UUID, replayed bool, before func()) http.HandlerFunc 
 // A fresh booking whose schedule is paused, unreadable or gone once the 201 is in is cancelled with that cause, never
 // session_revoked, and writes one run.schedule.fire row naming it. A paused or unreadable slot moves on recorded
 // cancelled, so no later replay of its key is recorded booked; a gone one has no row to advance and still writes its
-// fire row.
+// fire row. The failed read of an unreadable one fails the tick's answer.
 func TestRunScheduleSweep_CancelledBookingAdvancesWithItsCause(t *testing.T) {
 	t.Setenv(envScheduledRuns, "1")
 	for _, tc := range []struct {
@@ -1177,7 +1377,13 @@ func TestRunScheduleSweep_CancelledBookingAdvancesWithItsCause(t *testing.T) {
 				}
 				return true, nil
 			}
-			if err := sw.run(context.Background()); err != nil {
+			// A schedule unread after its booking is a store fault the tick counts, though its run is still cancelled.
+			err := sw.run(context.Background())
+			if tc.reason == scheduleCancelUnread {
+				if err == nil || !strings.Contains(err.Error(), "1 of 1 due schedules met a store or booking fault") {
+					t.Errorf("the tick with the schedule unread after its booking answered %v; want its store fault counted", err)
+				}
+			} else if err != nil {
 				t.Fatal(err)
 			}
 			if len(cancelled) != 1 || cancelled[0] != tc.reason {
@@ -1239,15 +1445,21 @@ func TestRunScheduleSweep_FailedCancelStaysPendingUntilItStops(t *testing.T) {
 			sc := st.seed(now.Add(time.Minute), false)
 			runID := uuid.New()
 			srv := scheduleTestServer(st)
-			sw, creates := testSweep(srv, st, now, booking201(runID, false, func() { tc.during(st, sc.ID) }), true)
-			fail := true
-			sw.cancel = func(context.Context, uuid.UUID, string) (bool, error) {
-				if fail {
-					return false, errors.New("fake: kill failed")
+			creates, fail := 0, true
+			tick := func(at time.Time) error { // each tick a sweep of its own, as RunScheduleSweep makes one
+				sw, _ := testSweep(srv, st, at, func(w http.ResponseWriter, r *http.Request) {
+					creates++
+					booking201(runID, false, func() { tc.during(st, sc.ID) })(w, r)
+				}, true)
+				sw.cancel = func(context.Context, uuid.UUID, string) (bool, error) {
+					if fail {
+						return false, errors.New("fake: kill failed")
+					}
+					return true, nil
 				}
-				return true, nil
+				return sw.run(context.Background())
 			}
-			if err := sw.run(context.Background()); err == nil || !strings.Contains(err.Error(), "1 booked runs not erased or cancelled") {
+			if err := tick(now); err == nil || !strings.Contains(err.Error(), "1 booked runs not erased or cancelled") {
 				t.Fatalf("the tick with a failed cancel answered %v; want it counted", err)
 			}
 			st.getErr = nil
@@ -1265,17 +1477,15 @@ func TestRunScheduleSweep_FailedCancelStaysPendingUntilItStops(t *testing.T) {
 				t.Errorf("fire rows naming %s after a failed cancel = %v; want none", tc.reason, rows)
 			}
 
-			sw.now = got.NextAt.Add(-time.Minute) // the next slot is due
-			if err := sw.run(context.Background()); err == nil {
+			if err := tick(got.NextAt.Add(-time.Minute)); err == nil { // the next slot is due
 				t.Fatal("a tick while the cancel still fails answered clean")
 			}
-			if again := st.row(t, sc.ID); *creates != 1 || again.LastOutcome != got.LastOutcome || !again.NextAt.Equal(got.NextAt) {
-				t.Errorf("a tick while the cancel still fails: %d creates, schedule %+v; want no new booking, still pending", *creates, again)
+			if again := st.row(t, sc.ID); creates != 1 || again.LastOutcome != got.LastOutcome || !again.NextAt.Equal(got.NextAt) {
+				t.Errorf("a tick while the cancel still fails: %d creates, schedule %+v; want no new booking, still pending", creates, again)
 			}
 
 			fail = false
-			sw.now = now
-			if err := sw.run(context.Background()); err != nil {
+			if err := tick(now); err != nil {
 				t.Fatal(err)
 			}
 			if got := st.row(t, sc.ID); got.LastOutcome != scheduleOutcomeCancelled+tc.reason {
@@ -1357,7 +1567,7 @@ func TestRunScheduleSweep_GoneBookingErasureOutlivesAFailedStep(t *testing.T) {
 				t.Errorf("after a restart cancels %v, run %s, creates %d; want one %s cancel, KILLED, no booking",
 					retried, st.runs[runID].State, *creates, scheduleCancelErased)
 			}
-			if again, _ := st.RunsOwingErasure(context.Background(), 1); len(again) != 0 {
+			if again, _ := st.RunsOwingErasure(context.Background(), time.Time{}, uuid.Nil, 1); len(again) != 0 {
 				t.Errorf("runs still owing their erasure after it settled: %v", again)
 			}
 		})

@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -23,6 +22,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/authz"
+	"github.com/cjohnstoniv/wardyn/internal/keysetwalk"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -35,11 +35,20 @@ const (
 	scheduleFireLead  = 2 * time.Minute     // an occurrence is booked this long before it is due
 	scheduleOwnerIdle = 30 * 24 * time.Hour // no SSO sign-in for this long pauses the owner's schedules
 	runScheduleLimit  = 20                  // schedules per owner
-	// scheduleSweepBatch is the most schedules one due read takes, and scheduleSweepBatches the most reads one tick
-	// makes: a tick walks up to scheduleSweepBatch*scheduleSweepBatches due schedules in (next_at, id) order, one create
-	// at a time, so a common booking minute is booked whole, and a failing early page does not hide the ones behind it.
+	// scheduleSweepBatch is the most rows one read of a sweep queue takes, and scheduleSweepBatches the most reads of the
+	// due list one tick makes, scheduleRetryPages of them kept for its retry lane (keysetwalk): a tick reads up to 500
+	// due schedules in (next_at, id) order, one create at a time, so a common booking minute is booked whole. The bound
+	// that gives: a due schedule the forward lane has not reached is read within ceil(n/400) ticks, n being the due
+	// schedules from its position up to and including that one, however many keep failing behind the position; one at
+	// or behind the position (read before and still due) is read again within two retry rounds of ceil(m/100)+1 ticks
+	// each, m being the due schedules at or behind the position.
 	scheduleSweepBatch   = 50
 	scheduleSweepBatches = 10
+	scheduleRetryPages   = 2
+	// scheduleQueuePages is the most reads a tick makes of the runs owing their erasure, and of the pending cancels: one
+	// for each lane, so a run or cancel ahead is reached within ceil(n/50) ticks and one tried before is tried again
+	// within two rounds of ceil(m/50)+1 ticks each, however many keep failing.
+	scheduleQueuePages = 2
 	// scheduleReplayWindow is how long a missed occurrence's booking is replayed under its key: the create
 	// keeps an Idempotency-Key's answer this long (handleCreateRunRoute).
 	scheduleReplayWindow = 24 * time.Hour
@@ -60,7 +69,7 @@ const (
 	scheduleOutcomeRefused       = "refused"
 	scheduleOutcomeSkippedPrefix = "skipped:"
 	scheduleOutcomeCancelled     = "cancelled:"
-	// scheduleOutcomeCancelPending and the cancel's reason is a slot whose booking's cancel failed; each tick retries
+	// scheduleOutcomeCancelPending and the cancel's reason is a slot whose booking's cancel failed; the sweep retries
 	// it (retryCancels) and books nothing for the schedule until it settles.
 	scheduleOutcomeCancelPending = "cancel_pending:"
 )
@@ -101,45 +110,18 @@ type runScheduleStore interface {
 	GetPrincipalGroups(ctx context.Context, principal, portal string) (store.PrincipalGroups, error)
 	BlankRunTaskByID(ctx context.Context, runID uuid.UUID) error
 	MarkQueuedRunTasksErased(ctx context.Context, runID uuid.UUID) (bool, error)
-	RunsOwingErasure(ctx context.Context, limit int) ([]uuid.UUID, error)
+	RunsOwingErasure(ctx context.Context, afterAt time.Time, afterID uuid.UUID, limit int) ([]store.RunOwingErasure, error)
 	ClearRunCreateResponseOfRun(ctx context.Context, runID uuid.UUID) error
-	PendingRunScheduleCancels(ctx context.Context, prefix string, limit int) ([]store.RunSchedule, error)
+	PendingRunScheduleCancels(ctx context.Context, prefix string, afterAt time.Time, afterID uuid.UUID, limit int) ([]store.RunSchedule, error)
 	SettleRunScheduleCancel(ctx context.Context, id, runID uuid.UUID, was, outcome string) (bool, error)
 }
 
-// scheduleCursor is where the sweep's next tick starts reading the due list: the last schedule, in (next_at, id) order,
-// that the tick before took when it stopped at its page bound, and how many ticks in a row have stopped there. The zero
-// value is the front of the list. It lives as long as the process and is not stored, so a restart reads from the front;
-// the sweep's compare-and-set advances and idempotency keys make a repeated read harmless. A position is honoured for
-// scheduleCursorHonoured stopped ticks in a row, then the next tick reads from the front, so a schedule behind the
-// position (one that faulted, one whose key was in flight, one made or resumed with an earlier start) is read again
-// within a bounded number of ticks however long the list stays over the bound.
-type scheduleCursor struct {
-	mu    sync.Mutex
-	at    time.Time
-	id    uuid.UUID
-	stops int
-}
-
-// scheduleCursorHonoured is how many bounded ticks in a row a held position is read on from before the front is read.
-const scheduleCursorHonoured = 3
-
-// take is the position the tick starts from and the bound-stops it carries: the front once the held position has
-// been honoured scheduleCursorHonoured times.
-func (c *scheduleCursor) take() (at time.Time, id uuid.UUID, stops int) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.stops >= scheduleCursorHonoured {
-		return time.Time{}, uuid.Nil, 0
-	}
-	return c.at, c.id, c.stops
-}
-
-// hold records where a tick left off: stops is the bound-stops now in a row, 0 when the tick reached the end of the list.
-func (c *scheduleCursor) hold(at time.Time, id uuid.UUID, stops int) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.at, c.id, c.stops = at, id, stops
+// scheduleLanes is where each of the sweep's three queues stands between ticks (keysetwalk.Lanes): the due list, the
+// runs owing their erasure and the pending cancels. It lives as long as the process and is not stored, so a restart
+// reads each from the front; the sweep's compare-and-set advances and settles and its idempotency keys make a repeated
+// read harmless.
+type scheduleLanes struct {
+	due, erasures, cancels keysetwalk.Lanes
 }
 
 // runScheduleEraser deletes a person's schedules (eraseRunSchedulesOf).
