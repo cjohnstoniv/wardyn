@@ -884,6 +884,13 @@ type ActivitySampler interface {
 // CPU signal to give.
 var ErrActivityUnavailable = errors.New("runner: this substrate cannot report sandbox CPU use")
 
+// ErrUsageNotAnswered marks the part of a UsageSampler's answer for refs that were not read because the call was cut
+// off (an interrupt or a deadline) after other refs of the same call had readings. It says nothing about whether the
+// substrate can report, so it is never ErrActivityUnavailable; a caller that takes the readings that arrived drops it,
+// and the refs are read next time. A call cut off with no reading at all is not this: it is an error of its own that
+// wraps the context error.
+var ErrUsageNotAnswered = errors.New("runner: a usage read was cut off before this ref was read")
+
 // ImageChecker is an OPTIONAL Runner capability: a substrate whose local image
 // cache can go stale (the docker driver) implements this so a stale cache can
 // be detected and fallen through to a rebuild. A substrate that pulls fresh

@@ -132,11 +132,12 @@ func (s *Server) sampleRunUsage(ctx context.Context, us runUsageStore, smp runne
 		cancel()
 		if key != "" {
 			// Answered: it returned a reading, or the call ended with no error at all (an empty answer is an answer).
-			// Said it cannot report: not known. Any other failure says nothing and leaves the state as it was.
+			// Said it cannot report: not known. Any other failure, a cut-off included, says nothing and leaves the
+			// state as it was; only a call whose every entry says it cannot report counts as that.
 			switch {
 			case len(got) > 0 || err == nil:
 				s.runUsage.setReports(key, true)
-			case errors.Is(err, runner.ErrActivityUnavailable):
+			case saidCannotReport(err):
 				s.runUsage.setReports(key, false)
 			}
 		}
@@ -145,7 +146,10 @@ func (s *Server) sampleRunUsage(ctx context.Context, us runUsageStore, smp runne
 				s.applyRunUsage(ctx, t.ID, t.Ref, r, false)
 			}
 		}
-		errs = append(errs, withoutUnavailable(err))
+		// The substrates' "cannot report" answers are no failure, and neither are the refs a group that returned readings
+		// did not reach before its bound: they are read next tick. A call cut off with no reading at all, a transport
+		// failure and a lookup failure still fail the tick.
+		errs = append(errs, withoutNotAnswered(withoutUnavailable(err)))
 	}
 	return errors.Join(errs...)
 }
@@ -155,19 +159,36 @@ func (s *Server) sampleRunUsage(ctx context.Context, us runUsageStore, smp runne
 // error that says it cannot report is dropped whole, whatever it wraps (a runner that is offline or not registered
 // is the expected cause); a transport or database failure that is its own entry in the join is kept.
 func withoutUnavailable(err error) error {
+	return withoutErrors(err, func(e error) bool { return errors.Is(e, runner.ErrActivityUnavailable) })
+}
+
+// withoutNotAnswered is err without the entries for refs a cut-off call left unread (runner.ErrUsageNotAnswered).
+func withoutNotAnswered(err error) error {
+	return withoutErrors(err, func(e error) bool { return errors.Is(e, runner.ErrUsageNotAnswered) })
+}
+
+// saidCannotReport reports whether err says the substrate cannot report: it is an error, and every entry of it is a
+// "cannot report" answer. One entry that is anything else (a failed listing, a transport error, a cut-off) means the
+// call did not say it.
+func saidCannotReport(err error) bool {
+	return err != nil && withoutUnavailable(err) == nil
+}
+
+// withoutErrors drops from a join every entry drop says yes to, whole, and keeps the rest.
+func withoutErrors(err error, drop func(error) bool) error {
 	if err == nil {
 		return nil
 	}
 	if j, ok := err.(interface{ Unwrap() []error }); ok {
 		var keep []error
 		for _, e := range j.Unwrap() {
-			if e = withoutUnavailable(e); e != nil {
+			if e = withoutErrors(e, drop); e != nil {
 				keep = append(keep, e)
 			}
 		}
 		return errors.Join(keep...)
 	}
-	if errors.Is(err, runner.ErrActivityUnavailable) {
+	if drop(err) {
 		return nil
 	}
 	return err
@@ -240,8 +261,10 @@ func (s *Server) markEndedRunNoReading(ctx context.Context, us runUsageStore, id
 // runUsageTeardownRead and a third of the time left in ctx; nil is no reading (an error or a timeout, logged).
 // readable is true only for an answered read: the substrate returned the reading, or answered with none and no error.
 // Anything else is unknown and readable is false: usage off, a runner that cannot sample, a substrate that says it
-// cannot report, a runner that is offline or not registered, a transport or RPC error, a read that was interrupted or
-// timed out, and no time left to read in. A run that ends there with no reading stays without `usage`, as the docs
+// cannot report (every entry of the answer says so), a runner that is offline or not registered, a transport or RPC
+// error, a listing that failed, a read that was interrupted or timed out, and no time left to read in. Only the first
+// of these, an explicit cannot-report answer, also makes the local substrate unknown to report; the others leave what
+// was known alone. A run that ends there with no reading stays without `usage`, as the docs
 // say. Where it is true and the reading is nil, the run ended with no reading at all (markRunUsageNoReading).
 func (s *Server) teardownUsageSample(ctx context.Context, ref string) (reading *runner.SandboxUsage, readable bool) {
 	smp, ok := s.usageSampler()
@@ -258,13 +281,13 @@ func (s *Server) teardownUsageSample(ctx context.Context, ref string) (reading *
 	rctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 	got, err := smp.SampleUsage(rctx, []string{ref})
-	unavailable := errors.Is(err, runner.ErrActivityUnavailable)
+	unavailable := saidCannotReport(err)
 	if err != nil && !unavailable {
 		slog.WarnContext(ctx, "api: the usage read at a run's end failed; its last tick's reading stands", slog.Any("err", err))
 	}
-	// The same transitions as the tick's: an answer makes the local substrate known to report, a "cannot report"
-	// answer makes it unknown again (so a sweep with no live run to read never marks on a stale yes), and any other
-	// failure leaves it as it was. A remote's state is never kept.
+	// The same transitions as the tick's: an answer makes the local substrate known to report, an answer that is
+	// wholly "cannot report" makes it unknown again (so a sweep with no live run to read never marks on a stale yes),
+	// and any other failure, a cut-off or a failed listing included, leaves it as it was. A remote's state is never kept.
 	if !onRunner(ref) && s.cfg.RunnerTarget != "" {
 		switch {
 		case len(got) > 0 || err == nil:

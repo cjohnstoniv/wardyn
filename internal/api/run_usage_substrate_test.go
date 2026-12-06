@@ -194,3 +194,86 @@ func TestRunUsageSubstrate_TeardownCannotReportClearsWhatWasKnown(t *testing.T) 
 		t.Errorf("sweep after the cannot-report teardown: err %v marks %v, want no mark", err, us.marks)
 	}
 }
+
+// notAnsweredError stands for the orchestrator's answer for a ref a cut-off call left unread after other refs of the
+// call had readings: it wraps the context error and is runner.ErrUsageNotAnswered, never "cannot report".
+type notAnsweredError struct{ err error }
+
+func (e notAnsweredError) Error() string        { return "usage read was cut off: " + e.err.Error() }
+func (e notAnsweredError) Unwrap() error        { return e.err }
+func (e notAnsweredError) Is(target error) bool { return target == runner.ErrUsageNotAnswered }
+
+// A read that was cut off, or failed in any way that is not a wholly cannot-report answer, says nothing about what a
+// substrate can do: a local substrate already confirmed readable stays readable, and an unrelated ended run is still
+// marked. A real cannot-report answer clears it (TestRunUsageSubstrate_UnknownMarksNothing).
+func TestRunUsageSubstrate_CutOffReadLeavesCapabilityAlone(t *testing.T) {
+	cannotReport := fmt.Errorf("%w: no metrics", runner.ErrActivityUnavailable)
+	for name, answer := range map[string]error{
+		"a cut-off with nothing read":           fmt.Errorf("orchestrator: usage read of docker: %w", context.DeadlineExceeded),
+		"a sampler error at cut-off":            errors.Join(errors.New("list containers: deadline exceeded"), context.DeadlineExceeded),
+		"a failed listing beside cannot-report": errors.Join(errors.New("list failed"), cannotReport),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var cur error
+			srv, smp := substrateServer(func([]string) (map[string]runner.SandboxUsage, error) { return nil, cur })
+			us := &targetStore{targets: []store.RunUsageTarget{{ID: uuid.New(), Ref: "local-1", Target: "docker"}}}
+			if err := srv.sampleRunUsage(t.Context(), us, smp); err != nil { // confirmed readable
+				t.Fatal(err)
+			}
+			cur = answer
+			if err := srv.sampleRunUsage(t.Context(), us, smp); err == nil {
+				t.Error("a failed read must fail the tick, got no error")
+			}
+			if _, readable := srv.teardownUsageSample(t.Context(), "local-2"); readable {
+				t.Error("a read that did not answer is unknown, not readable")
+			}
+			if got := srv.runUsage.readable(); !slices.Equal(got, []string{"docker"}) {
+				t.Fatalf("known to report %v after the failed reads, want [docker] unchanged", got)
+			}
+			if err := srv.markEndedRunNoReading(t.Context(), us, uuid.New()); err != nil {
+				t.Fatal(err)
+			}
+			if len(us.marks) != 1 || !slices.Equal(us.marks[0], []string{"docker"}) {
+				t.Errorf("sweep marks %v, want the unrelated ended run marked with [docker]", us.marks)
+			}
+		})
+	}
+	t.Run("a wholly cannot-report answer clears it", func(t *testing.T) {
+		var cur error
+		srv, smp := substrateServer(func([]string) (map[string]runner.SandboxUsage, error) { return nil, cur })
+		us := &targetStore{targets: []store.RunUsageTarget{{ID: uuid.New(), Ref: "local-1", Target: "docker"}}}
+		if err := srv.sampleRunUsage(t.Context(), us, smp); err != nil {
+			t.Fatal(err)
+		}
+		cur = errors.Join(cannotReport, routeError{fmt.Errorf("%w: gone", runner.ErrRunnerOffline)})
+		if err := srv.sampleRunUsage(t.Context(), us, smp); err != nil {
+			t.Fatalf("tick error %v for a wholly cannot-report answer, want none", err)
+		}
+		if got := srv.runUsage.readable(); len(got) != 0 {
+			t.Errorf("known %v, want none after a cannot-report answer", got)
+		}
+	})
+}
+
+// The refs a cut-off call left unread, after others had readings, are no tick failure and touch no state; a genuine
+// failure beside them still fails the tick; a cut-off with no reading does not hide behind them.
+func TestRunUsageSubstrate_NotAnsweredAfterReadingsIsNoTickFailure(t *testing.T) {
+	var answer error
+	srv, smp := substrateServer(func(refs []string) (map[string]runner.SandboxUsage, error) {
+		return map[string]runner.SandboxUsage{refs[0]: {}}, answer
+	})
+	us := &targetStore{targets: []store.RunUsageTarget{{ID: uuid.New(), Ref: "local-1", Target: "docker"}}}
+	answer = errors.Join(notAnsweredError{context.DeadlineExceeded})
+	if err := srv.sampleRunUsage(t.Context(), us, smp); err != nil {
+		t.Errorf("tick error %v for unread refs after readings, want none", err)
+	}
+	genuine := errors.New("runner link reset")
+	answer = errors.Join(notAnsweredError{context.DeadlineExceeded}, genuine)
+	if err := srv.sampleRunUsage(t.Context(), us, smp); !errors.Is(err, genuine) || errors.Is(err, runner.ErrUsageNotAnswered) {
+		t.Errorf("tick error %v, want exactly the genuine failure", err)
+	}
+	answer = fmt.Errorf("orchestrator: usage read of docker: %w", context.DeadlineExceeded)
+	if err := srv.sampleRunUsage(t.Context(), us, smp); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("tick error %v, want a cut-off that read nothing to fail the tick", err)
+	}
+}
