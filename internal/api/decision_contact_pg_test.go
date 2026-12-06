@@ -18,6 +18,8 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
+	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // postLostBatch posts a batch of dl, queued while the control plane could not be reached when lost is set.
@@ -68,6 +70,19 @@ func (d *dedupeDoor) storedContact(t *testing.T, id uuid.UUID) (string, int64) {
 	}
 	if err := json.Unmarshal(data, &m); err != nil {
 		t.Fatal(err)
+	}
+	// The typed accessor the Walls read uses agrees with the stored keys.
+	row, err := store.DecodeDecisionRow(types.AuditEvent{ID: id, Action: "egress.allow", Data: data}, time.Time{}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAge := time.Duration(0)
+	if m.AgeS != nil {
+		wantAge = time.Duration(max(0, *m.AgeS)) * time.Second
+	}
+	if row.ContactLost != (m.Contact == proxy.DecisionContactLost) || row.ContactAge != wantAge {
+		t.Fatalf("DecodeDecisionRow: ContactLost %v ContactAge %v for stored cp_contact %q, want %v and %v",
+			row.ContactLost, row.ContactAge, m.Contact, m.Contact == proxy.DecisionContactLost, wantAge)
 	}
 	if m.AgeS == nil {
 		return m.Contact, -1
