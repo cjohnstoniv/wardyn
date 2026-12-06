@@ -6,7 +6,6 @@ package api
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -81,9 +80,12 @@ func TestValidateImageBuildRequest_UnregisteredPrewrappedDigest(t *testing.T) {
 			t.Errorf("%s: the builder text is gone: %s", tc.name, msg)
 		}
 		ws := workspaceNoBuilderMsg(msg, tc.image)
-		plain := fmt.Sprintf(workspaceBaseImageNoBuilderMsg, tc.image)
+		plain := workspaceBaseImageNoBuilderMsg
+		if strings.Contains(ws, tc.image) {
+			t.Errorf("%s: the workspace refusal echoes the saved image: %q", tc.name, ws)
+		}
 		if want := plain; tc.hint {
-			want = hint + " " + workspacePrewrappedTail
+			want = prewrappedHintFor(workspaceSavedImage, tc.image) + " " + workspacePrewrappedTail
 			if ws != want {
 				t.Errorf("%s: workspace refusal %q, want %q", tc.name, ws, want)
 			}

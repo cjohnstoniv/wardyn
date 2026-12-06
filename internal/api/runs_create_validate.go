@@ -555,14 +555,14 @@ func (s *Server) validateImageBuildRequest(ctx context.Context, req createRunReq
 
 // prewrappedRegisterHint leads the image_builder_unavailable refusal for a digest no prewrapped row names,
 // when this control plane can check a prewrapped image.
-const prewrappedRegisterHint = "Image %s is pinned by digest but is not registered as a prewrapped base image: " +
+const prewrappedRegisterHint = "%s is pinned by digest but is not registered as a prewrapped base image: " +
 	"if it is built FROM agent-base, an admin or security admin registers it (POST /api/v1/base-images with kind \"prewrapped\", " +
 	"or Images in the console; a member asks one of them, and for an image grant on the digest if the run needs one), " +
 	"then retry the run once the image passes its check."
 
 // prewrappedTagHint is prewrappedRegisterHint for an image named by tag: a prewrapped base image is registered
 // by its digest (handleCreateBaseImage refuses anything else), so the tag is pinned first.
-const prewrappedTagHint = "Image %s is not pinned by digest, and a prewrapped base image is registered by its digest: " +
+const prewrappedTagHint = "%s is not pinned by digest, and a prewrapped base image is registered by its digest: " +
 	"if it is built FROM agent-base, an admin or security admin registers it as <repository>@sha256:<digest> " +
 	"(POST /api/v1/base-images with kind \"prewrapped\", or Images in the console; a member asks one of them, " +
 	"and for an image grant on the digest if the run needs one), then run that digest once it passes its check."
@@ -573,10 +573,14 @@ const noImageBuilderClause = "This control plane has no image builder wired (sta
 	"WARDYN_ENVBUILD_TOOLS_DIR / -envbuild); it needs one only for an image not built FROM agent-base."
 
 // prewrappedHint is the registration sentence for image: prewrappedRegisterHint for a digest, prewrappedTagHint
-// for anything else.
-func prewrappedHint(image string) string {
+// for anything else. It names the image by its reference.
+func prewrappedHint(image string) string { return prewrappedHintFor("Image "+image, image) }
+
+// prewrappedHintFor is prewrappedHint with subject, the words that open the sentence, naming the image: a
+// workspace's saved base image is named so, never by its reference, which a member is not served.
+func prewrappedHintFor(subject, image string) string {
 	if prewrappedPinned(image) {
-		return fmt.Sprintf(prewrappedRegisterHint, image)
+		return fmt.Sprintf(prewrappedRegisterHint, subject)
 	}
-	return fmt.Sprintf(prewrappedTagHint, image)
+	return fmt.Sprintf(prewrappedTagHint, subject)
 }
