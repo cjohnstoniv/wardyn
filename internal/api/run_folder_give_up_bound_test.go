@@ -34,11 +34,11 @@ func (l hungGiveUpLab) GiveUpRunLocalFolder(ctx context.Context, _ uuid.UUID, _ 
 // and its statement then never does. The give-up ends at heldStoreCallBound: the tick returns with the run's lock
 // free, and the next tick, the statement answering, gives the copy back up with its row. Catches: a bound on the
 // re-read alone, which leaves the statement and its audit row holding the lock and the loop.
-// The bound is a second, not 50 ms: the next tick's statement, its audit row and the re-read after them share one
-// fresh heldStoreCallBound, and a loaded runner did not always finish them inside 50 ms.
+// The short bound is for the hung statement alone: the next tick, whose statement answers, runs on the normal bound,
+// so a loaded runner that is slow to finish it is not read as a failed give-up.
 func TestTailOwner_AnAwayGiveUpThatNeverAnswersFreesTheRunLock(t *testing.T) {
 	old := heldStoreCallBound
-	heldStoreCallBound = time.Second
+	heldStoreCallBound = 50 * time.Millisecond
 	t.Cleanup(func() { heldStoreCallBound = old })
 	g := newTailRig(t)
 	g.lab.giveUpOK = true
@@ -53,6 +53,7 @@ func TestTailOwner_AnAwayGiveUpThatNeverAnswersFreesTheRunLock(t *testing.T) {
 		t.Fatalf("%d hung statements, %d answered give-ups; want the statement reached once, under the lock", hung.Load(), g.lab.giveUpCount())
 	}
 	g.s.cfg.Store = g.lab
+	heldStoreCallBound = old
 	g.tick()
 	if g.lab.giveUpCount() != 1 || transferAudit(g.audit) != 1 {
 		t.Fatalf("%d give-ups, %d given_up rows on the next tick; want 1, 1", g.lab.giveUpCount(), transferAudit(g.audit))
