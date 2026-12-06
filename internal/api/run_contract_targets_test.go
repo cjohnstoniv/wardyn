@@ -6,6 +6,7 @@ package api
 import (
 	"fmt"
 	"math/rand"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -146,6 +147,46 @@ func TestTargetOverlapRefusalAgreesWithPairwise(t *testing.T) {
 		if got, want := targetOverlapRefusal(targets), targetOverlapRefusalPairwise(targets); !sameRefusal(got, want) {
 			t.Fatalf("targets %+v: refusal %+v, pairwise check %+v", targets, got, want)
 		}
+	}
+}
+
+// TestTargetOverlapRefusalLongListsCompact places dozens of mounts that share one of three carrier sets, repeated
+// and nested at several depths, so each node's multi-carrier list compacts more than once, then probes the list
+// with a target that overlaps many of them. The probe must name the same mount as the pairwise check: the earliest
+// one with no carrier in common with it, which only holds while a compaction keeps the first mount of a set.
+func TestTargetOverlapRefusalLongListsCompact(t *testing.T) {
+	const base = "/home/agent/w"
+	sets := [][]string{{"A", "B"}, {"B", "C"}, {"A", "C"}}
+	var mounts []runTarget
+	for i := 0; i < 60; i++ {
+		owner := fmt.Sprintf("m%02d", i)
+		mounts = append(mounts, runTarget{kind: attachmentFolder, owner: owner, name: owner, carriers: sets[i%len(sets)],
+			target: fmt.Sprintf("%s/d%d/m%02d", base, i%4, i)})
+	}
+	probe := func(owner string, carriers []string, target string) runTarget {
+		return runTarget{kind: attachmentFolder, owner: owner, name: owner, carriers: carriers, target: target}
+	}
+	for _, tc := range []struct {
+		name  string
+		probe runTarget
+		names string // the mount the refusal must name: the earliest that shares no carrier with the probe
+	}{
+		{"around all of them, a stranger", probe("Z", []string{"Z"}, base), "m00"},
+		{"around all of them, sharing the first set's carriers", probe("A", []string{"A"}, base), "m01"},
+		{"around all of them, sharing two sets' carriers", probe("B", []string{"B"}, base), "m02"},
+		{"around one depth's mounts", probe("Z", []string{"Z"}, base+"/d3"), "m03"},
+		{"at the path of a mount", probe("Z", []string{"Z"}, mounts[41].target), "m41"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			targets := append(slices.Clone(mounts), tc.probe)
+			got := targetOverlapRefusal(targets)
+			if want := targetOverlapRefusalPairwise(targets); !sameRefusal(got, want) {
+				t.Fatalf("refusal %+v differs from the pairwise check %+v", got, want)
+			}
+			if got == nil || got.body.Reason != reasonWorkspaceTargetOverlap || !strings.Contains(got.body.Error, "where "+tc.names+" mounts") {
+				t.Fatalf("refusal = %+v, want it to name %s", got, tc.names)
+			}
+		})
 	}
 }
 
