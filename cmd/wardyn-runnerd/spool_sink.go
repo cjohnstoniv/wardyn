@@ -23,6 +23,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"math/big"
@@ -50,13 +51,13 @@ var sinkDrainTimeout = 5 * time.Second
 // (a hung disk) refuses that one session instead of stalling every run's hello, Tick and Drain.
 var sinkAcceptBound = sinkHelloTimeout
 
-// sinkStreamEndWait is how long ProducerGone waits for a gone producer's session to end, so that its reader applies
-// what the producer wrote before the settlement reads the drained reply. A variable so a test can shorten it.
-var sinkStreamEndWait = 2 * time.Second
-
 // drainLooked, nil but in a test, is given the session Drain found each time it looked at the run (nil when there was
 // none), so a test acts only once Drain has pinned the producer.
 var drainLooked func(*sinkSession)
+
+// producerGoneBegan, nil but in a test, is called once ProducerGone has noted the hand-overs so far and before it takes
+// the sink's lock, so a test can hand the run over (Succeed) between the two.
+var producerGoneBegan func()
 
 var (
 	// errNoSinkSession: Drain's bound ended while it waited for the producer's proxy to connect.
@@ -94,6 +95,8 @@ type spoolSink struct {
 	// accept grants a proxy call spans (Trace) only while it covers version 2, and names it (OrgRecordVersion) so a
 	// proxy writes a version-3 field only to an organisation that stores one.
 	org orgSpoolVersion
+	// handovers counts Succeed's hand-overs of a run to a new producer, read before ProducerGone takes the lock.
+	handovers atomic.Uint64
 
 	handlers sync.WaitGroup // the session goroutines Serve started
 }
@@ -106,10 +109,17 @@ type sinkRun struct {
 	// so it also tells a pending Drain whether the producer it was asked for is still the run's.
 	writer *os.File
 	sess   *sinkSession
-	// drained is the producer's drained reply, the settlement's proof: stored only by the run's current session, so
-	// it is always the current producer's at the current generation, and cleared by the next accept (the proxy tells
-	// each new session again) and by Succeed. Every Drain for the producer returns it.
+	// drained is the producer's drained reply: stored only by the run's current session, so it is always the current
+	// producer's at the current generation, and cleared by the next accept (the proxy tells each new session again) and
+	// by Succeed. Every Drain for the producer returns it.
 	drained *runnerspool.Drained
+	// proven is drained once the session it came on read its stream to the proxy's normal end (ended), so every
+	// correction the proxy sent before closing was applied: the only reply the settlement takes as exact. A proxy sends
+	// its reply again, with more consumed, for a record it loses after the first (remoteSink.lostLocked), so a reply
+	// on a stream still open, closed by runnerd or cut short may yet be revised. Cleared with drained.
+	proven *runnerspool.Drained
+	// handover is spoolSink.handovers when Succeed last handed the run to a new producer.
+	handover uint64
 	// fullHandled: the run's full spool was seen and acted on (EndVMsWithFullSpools); guarded by spoolSink.mu.
 	fullHandled bool
 	// endWarned is when a failed end of the run's VM was last logged; guarded by spoolSink.mu.
@@ -119,7 +129,6 @@ type sinkRun struct {
 type sinkSession struct {
 	run      *sinkRun
 	conn     *tls.Conn
-	done     chan struct{} // closed once the session has ended (ended): its reader applies nothing more
 	gen      uint64
 	instance string
 	gmu      sync.Mutex // grant, epoch, bytesSince: the pump and Tick both regrant
@@ -346,7 +355,7 @@ func (s *spoolSink) Succeed(runID uuid.UUID, keyHash [32]byte) error {
 	if err := r.spool.Succeed(context.Background()); err != nil {
 		return errors.Join(err, w.Close())
 	}
-	r.keyHash, r.writer, r.drained = keyHash, w, nil
+	r.keyHash, r.writer, r.drained, r.proven, r.handover = keyHash, w, nil, nil, s.handovers.Add(1)
 	return nil
 }
 
@@ -441,12 +450,12 @@ func (s *spoolSink) handle(c *tls.Conn) {
 		return
 	}
 	trace, orgV := sinkGrantOf(s.org.Get())
-	ss := &sinkSession{run: r, conn: c, done: make(chan struct{}), gen: acc.Gen, instance: instance, grant: acc.Grant, epoch: epoch,
-		wsem: make(chan struct{}, 1), trace: trace, orgV: orgV}
+	ss := &sinkSession{run: r, conn: c, gen: acc.Gen, instance: instance, grant: acc.Grant, epoch: epoch, wsem: make(chan struct{}, 1),
+		trace: trace, orgV: orgV}
 	ss.wsem <- struct{}{} // held until the accept and the first grant are written
 	old := r.sess
 	// A drained reply names the generation it came on, which this accept moves past: the proxy tells the new session.
-	r.sess, r.drained = ss, nil
+	r.sess, r.drained, r.proven = ss, nil, nil
 	s.mu.Unlock()
 	if old != nil {
 		old.conn.Close() // superseded: its gen is fenced in the manifest already
@@ -462,12 +471,12 @@ func (s *spoolSink) handle(c *tls.Conn) {
 	ss.ready.Store(err == nil)
 	<-ss.wsem
 	if err != nil {
-		s.ended(ss)
+		s.ended(ss, err)
 		return
 	}
 	// pump returns only with the error that ended the session.
 	err = s.pump(ctx, ss)
-	s.ended(ss)
+	s.ended(ss, err)
 	slog.Info("runnerd: decision sink session disconnected", slog.String("run_id", r.id.String()), slog.Any("err", err))
 }
 
@@ -476,16 +485,20 @@ func grantFrame(g runnerspool.Grant, epoch uuid.UUID) proxy.SinkFrame {
 }
 
 // ended marks a session disconnected (never an exit, R3-M1) and asks K2 for
-// an immediate pod read.
-func (s *spoolSink) ended(ss *sinkSession) {
+// an immediate pod read. err is why its reader stopped: only the proxy's normal
+// end of the stream (EOF), read by the run's current session, proves its drained
+// reply (sinkRun.proven).
+func (s *spoolSink) ended(ss *sinkSession, err error) {
 	ss.conn.Close()
 	s.mu.Lock()
 	current := ss.run.sess == ss
 	if current {
 		ss.run.sess = nil
+		if errors.Is(err, io.EOF) {
+			ss.run.proven = ss.run.drained
+		}
 	}
 	s.mu.Unlock()
-	close(ss.done)
 	if current && s.opts.OnSessionEnd != nil {
 		s.opts.OnSessionEnd(ss.run.id)
 	}
@@ -667,43 +680,36 @@ func (s *spoolSink) lockCtx(ctx context.Context) error {
 }
 
 // ProducerGone writes off the run's liability on completion evidence only
-// (never a NotFound alone or termination unknown): exact after a drained reply
-// at the current gen with every sequence committed, else the upper bound. It
-// emits the loss row when the reserve is free (Tick retries otherwise) and
-// releases the writer lock, so Seal waits only for the org's ack. The settlement
-// runs under the sink's lock, as handle's Accept does (the invariant there). A
-// record the closing session still sends is refused by the settled grant.
+// (never a NotFound alone or termination unknown): exact on a proven drained
+// reply (sinkRun.proven) at the current gen with every sequence committed, else
+// the upper bound. It emits the loss row when the reserve is free (Tick retries
+// otherwise) and releases the writer lock, so Seal waits only for the org's ack.
+// The settlement runs in one section under the sink's lock, as handle's Accept
+// does (the invariant there): a session still live is detached and abandoned,
+// with no proof, and a record it still sends is refused by the settled grant. A
+// retry after a failed settlement finds the same proof, or none.
 //
-// A proxy sends its drained reply again, with more consumed, for a record it
-// loses after the first (remoteSink.lostLocked), so the stored reply is the
-// last one the proxy wrote only once the stream it came on has ended. The
-// producer is gone, so its session ends: ProducerGone waits up to
-// sinkStreamEndWait for that, and a session still live then settles at the
-// upper bound.
+// It settles the producer the run had when the call began: one that began
+// before Succeed handed the run to a new producer concerns a producer Succeed
+// found settled, and does nothing.
 func (s *spoolSink) ProducerGone(ctx context.Context, runID uuid.UUID) (runnerspool.Loss, error) {
-	s.mu.Lock()
-	if r := s.runs[runID]; r != nil && r.sess != nil {
-		done := r.sess.done
-		s.mu.Unlock()
-		select {
-		case <-done:
-		case <-time.After(sinkStreamEndWait):
-		case <-ctx.Done():
-		}
-		s.mu.Lock()
+	began := s.handovers.Load()
+	if producerGoneBegan != nil {
+		producerGoneBegan()
 	}
+	s.mu.Lock()
 	r := s.runs[runID]
 	if r == nil {
 		s.mu.Unlock()
 		return runnerspool.Loss{}, fmt.Errorf("%w: %s", errSinkRunUnknown, runID)
 	}
+	if r.handover > began {
+		s.mu.Unlock()
+		return runnerspool.Loss{}, nil
+	}
 	ss := r.sess
 	r.sess = nil
-	drained := r.drained
-	if ss != nil {
-		drained = nil // a live stream may still revise it
-	}
-	loss, err := r.spool.SettleLoss(ctx, drained)
+	loss, err := r.spool.SettleLoss(ctx, r.proven)
 	if err == nil {
 		_, err = r.spool.EmitLoss(ctx)
 	}
@@ -713,7 +719,7 @@ func (s *spoolSink) ProducerGone(ctx context.Context, runID uuid.UUID) (runnersp
 	}
 	s.mu.Unlock()
 	if ss != nil {
-		ss.conn.Close()
+		_ = ss.conn.NetConn().Close() // abandoned: a TLS close could first wait to write its alert
 	}
 	if w != nil {
 		err = w.Close()

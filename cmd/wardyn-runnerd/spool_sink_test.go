@@ -369,7 +369,8 @@ func TestSpoolSinkDrainExactLossAckedBeforeSeal(t *testing.T) {
 	if ackAndSeal() {
 		t.Fatal("sealed while the sink holds the writer lock")
 	}
-	c.Close() // the producer is gone
+	c.Close() // the producer is gone, and the sink reads its stream to the end
+	h.waitEnded(1)
 	loss, err := h.sink.ProducerGone(ctx, h.id)
 	if err != nil || loss.Count != 1 || loss.Basis != runnerspool.LossExact {
 		t.Fatalf("loss = %+v, %v", loss, err)
@@ -499,7 +500,8 @@ func TestSpoolSinkSucceedHandsTheRunToANewProxy(t *testing.T) {
 	if _, err := h.sink.Drain(ctx, h.id); err != nil {
 		t.Fatal(err)
 	}
-	c.Close() // removed
+	c.Close() // removed: the sink reads its stream to the end
+	h.waitEnded(1)
 	if loss, err := h.sink.ProducerGone(ctx, h.id); err != nil || loss.Count != 0 {
 		t.Fatalf("settle = %+v, %v; want exact and nothing lost", loss, err)
 	}
