@@ -248,4 +248,9 @@ func TestDispatch_WithheldGatewayGrantKeepsTheModelLimitedGatewayEntry(t *testin
 	if got := keepModelGatewayInterception(true, plan, []string{adGW + ":443"}); !slices.Equal(got, []string{adGW + ":443"}) {
 		t.Errorf("a gateway entry already kept, MITM hosts = %v, want it once", got)
 	}
+	withAzure := plan
+	withAzure.azure.mitmHosts = []string{adGW + ":443"}
+	if got := keepModelGatewayInterception(true, withAzure, slices.Clone(pruned)); !slices.Equal(got, []string{"other.example:443"}) {
+		t.Errorf("a gateway the Azure lane already intercepts, MITM hosts = %v, want it not added again", got)
+	}
 }
