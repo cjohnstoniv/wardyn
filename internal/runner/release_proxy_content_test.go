@@ -361,6 +361,33 @@ func TestProveProxyImage_RegistryAnswerIsChecked(t *testing.T) {
 	}
 }
 
+// proofAttempts wraps a proof watch's attempts so a test can end them: after end returns no attempt is running and
+// none starts, so the shared stamped digests are not read by a goroutine the test no longer waits on.
+type proofAttempts struct {
+	mu     sync.Mutex
+	closed bool
+	live   sync.WaitGroup
+}
+
+func (p *proofAttempts) prove(ctx context.Context, v, image, platform string, fetch ManifestFetch) (ProxyProof, error) {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return ProxyProof{}, errors.New("the test ended the proof attempts")
+	}
+	p.live.Add(1)
+	p.mu.Unlock()
+	defer p.live.Done()
+	return ProveProxyImage(ctx, v, image, platform, fetch)
+}
+
+func (p *proofAttempts) end() {
+	p.mu.Lock()
+	p.closed = true
+	p.mu.Unlock()
+	p.live.Wait()
+}
+
 // TestProveProxyImage_ReadErrors: what a registry client's error says about reading again. A body that is not JSON, a
 // body over its bound, bytes that are not the digest asked for and a target the client will not contact (loopback,
 // link-local) are the same on every read: manifest_unusable, read once. A 404, a 401 and a transport error can change:
@@ -385,23 +412,39 @@ func TestProveProxyImage_ReadErrors(t *testing.T) {
 	}
 	image := mirrorRepo + "@" + repushIdx
 	for _, c := range cases {
-		stampedProof(t)
-		var reads atomic.Int32
-		fetch := func(context.Context, string, string) (ProxyManifest, error) {
-			reads.Add(1)
-			return ProxyManifest{}, c.err
-		}
-		if _, err := ProveProxyImage(context.Background(), proofVersion, image, "linux/amd64", fetch); err == nil || proofCause(t, err) != c.cause {
-			t.Errorf("%s: err = %v, want cause %s", c.name, err, c.cause)
-		}
-		reads.Store(0)
-		ctx, stop := context.WithCancel(context.Background())
-		StartProxyProof(ctx, ProxyProofWatch{Version: proofVersion, Image: image, Fetch: fetch, Retry: 2 * time.Millisecond})
-		time.Sleep(60 * time.Millisecond)
-		stop()
-		again := reads.Load() > 1
-		if want := c.cause == ProofCauseUnreachable; again != want {
-			t.Errorf("%s: read %d times, read again = %v, want %v", c.name, reads.Load(), again, want)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			stampedProof(t)
+			var reads atomic.Int32
+			fetch := func(context.Context, string, string) (ProxyManifest, error) {
+				reads.Add(1)
+				return ProxyManifest{}, c.err
+			}
+			if _, err := ProveProxyImage(context.Background(), proofVersion, image, "linux/amd64", fetch); err == nil || proofCause(t, err) != c.cause {
+				t.Errorf("err = %v, want cause %s", err, c.cause)
+			}
+			retry := c.cause == ProofCauseUnreachable
+			// The decision itself: one attempt says whether another read could help, with no goroutine and no wait.
+			reads.Store(0)
+			w := ProxyProofWatch{Version: proofVersion, Image: image, Fetch: fetch, Retry: 2 * time.Millisecond}
+			if got := proofAttemptFor(context.Background(), w)(); got != retry || reads.Load() != 1 {
+				t.Errorf("one attempt: retry = %v after %d reads, want %v after 1", got, reads.Load(), retry)
+			}
+			// The start the runner makes. The cleanup is registered after stampedProof's, so it runs first, on a pass
+			// that fails as on one that passes: the retry goroutine is over before the shared digests are put back.
+			reads.Store(0)
+			ctx, stop := context.WithCancel(context.Background())
+			var attempts proofAttempts
+			t.Cleanup(func() {
+				stop()
+				attempts.end()
+			})
+			w.Prove = attempts.prove
+			StartProxyProof(ctx, w)
+			if retry {
+				eventually(t, "the registry to be read again", func() bool { return reads.Load() > 1 })
+			} else if reads.Load() != 1 {
+				t.Errorf("a refusal that reading again cannot change was read %d times at the start, want 1", reads.Load())
+			}
+		})
 	}
 }
