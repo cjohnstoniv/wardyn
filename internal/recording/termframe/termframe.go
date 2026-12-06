@@ -39,7 +39,7 @@ var (
 // included: it cannot be told from an older recorder's. A missing closing line is no proof of lost output either: a
 // diagnostic the recorder wrote late can follow it. Only bytes that may yet be one of those lines
 // are held back: the start of a stream while it may still be the opening line, and, in a framed stream, a tail that
-// may be the start of the closing line. A prompt the agent waits at is passed at once.
+// may be the start of the closing line. A prompt the agent waits at is passed at once, unless it ends with the start of the closing line.
 type Writer struct {
 	w       io.Writer
 	decided bool   // the stream's start has been judged

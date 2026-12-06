@@ -130,7 +130,7 @@ const RecorderStdoutEndLine = "wardyn-rec: terminal output ends"
 
 // RecorderTerminalEnv, set to "1" on a recorded exec whose terminal stream is the run's output, asks wardyn-rec to frame
 // the copy of the agent's output it passes to that terminal: RecorderStdoutLine before the agent starts, and
-// RecorderStdoutEndLine as the last thing it writes, only when that copy holds all of the agent's output. Only the
+// RecorderStdoutEndLine after the agent's output, only when that copy holds all of the agent's output. Only the
 // plain-log path frames: with asciinema, asciinema writes that terminal itself, and wardyn-rec keeps no copy of its own
 // that could drop output. The Docker runner sets it and reads the frame (internal/recording/termframe).
 const RecorderTerminalEnv = "WARDYN_REC_FRAME"
