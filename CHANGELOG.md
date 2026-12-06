@@ -11,6 +11,16 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- **Kubernetes keep and revive:** reviving a kept run now waits for every container of its pod, the agent first and then each extra container, and names the one that does not start.
+- **Kubernetes teardown** no longer reads a run Service it is not allowed to read as already gone. If the Role refuses both the delete and the read of the run's Service, teardown reports the refusal and leaves the NetworkPolicies for the orphan sweep, instead of reporting success with the Service still there.
+- **Kubernetes quota fit:** the estimate now counts the run's own Service against `services` and `count/services` quotas, only where the run makes one (server mode with `k8s.runService.enabled` on).
+- **Helm chart:** `k8s.agentSandbox.keep.enabled=true` with `k8s.runService.enabled=false` now stops the render with a message naming both keys, instead of installing a server that refuses to start.
+- **Kubernetes pod watch:** when the API server ends the shared pod watch on its timeout, the watch resumes from its last position without waking every waiting run. Waiting runs are woken only when the resume fails or a change for their pod arrives.
+- **Kubernetes run output:** a re-read of an exited container's log that is cut during the skip is read once more before the log is called rotated, so output is no longer declared final early.
+- **Kubernetes run output:** a burst of pod changes while log reads are failing no longer ends the output tail after 30 s instead of 60.
+
 ## [0.11.0-rc.13] — 2026-12-04
 
 ### Added
