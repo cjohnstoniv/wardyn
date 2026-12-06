@@ -210,14 +210,13 @@ pass "C8c the migrator rationale names every ownership-requiring migration on th
 # the others. UNRELEASED_FROM is the first migration that final release does not
 # ship; move it only when a final release is cut (RELEASING.md, step 1), never at
 # a release candidate.
-UNRELEASED_FROM=0302 # v0.10.6, the last final release, ships migrations up to 0301
+UNRELEASED_FROM=0469 # v0.11.0, the last final release, ships migrations up to 0468
 split_note="$(awk '
   /^## \[/ && !/^## \[Unreleased\]/ && !/-rc\.[0-9]+\]/ { exit }
   /^- Split-role installs/ { on = 1; print; next }
   on && (/^- / || /^#/ || /^$/) { on = 0 }
   on { print }
 ' "${ROOT}/CHANGELOG.md")"
-[ -n "${split_note}" ] || fail "CHANGELOG.md carries no \"Split-role installs\" bullet — re-anchor this guard (C8h)"
 newest="$(basename "$(ls "${MIGDIR}"/[0-9][0-9][0-9][0-9]_*.sql | tail -1)" | cut -c1-4)"
 # Right after a release cut UNRELEASED_FROM is the next number and nothing is checked, which is correct; set any
 # higher it skips migrations that exist (or will be taken by the next lane), so the check would prove nothing.
@@ -236,6 +235,10 @@ for f in "${MIGDIR}"/[0-9][0-9][0-9][0-9]_*.sql; do
       || fail "migration ${num} creates table ${tbl}, and no CHANGELOG \"Split-role installs\" bullet since the last final release grants it: a split-role install that upgrades from that release by the notes cannot use the table (C8h). Name it in the bullet of the release that adds it"
   done <<< "$(grep -ioE 'CREATE TABLE (IF NOT EXISTS )?([%0-9$a-z_]+\.)?[a-z_]+' "${f}" | awk '{t = $NF; sub(/.*\./, "", t); print tolower(t)}' | sort -u || true)"
 done
+# An empty note fails only when a migration since the last final release creates a table: right after a cut, or
+# with only column changes since, no table needs a bullet.
+[ "${checked}" -eq 0 ] || [ -n "${split_note}" ] \
+  || fail "CHANGELOG.md carries no \"Split-role installs\" bullet — re-anchor this guard (C8h)"
 pass "C8h the split-role upgrade notes since the last final release grant all ${checked} tables created since migration ${UNRELEASED_FROM}"
 
 # ── C8h (verbs): the note grants every VERB the code uses on a table it names ─

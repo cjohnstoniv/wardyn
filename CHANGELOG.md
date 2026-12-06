@@ -11,6 +11,204 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+## [0.11.0] — 2026-12-06
+
+More kinds of run and more control over where they run. On Kubernetes a run can carry up to four extra containers
+beside its agent; a run can be paused, though some runs cannot, a container run can ask for a GPU, and repeating
+runs can be scheduled.
+Windows VM sandboxes start from an image your organisation registers, and have not yet been tried with a real Windows
+image on a real host. MCP servers that start from a command can run in a sandbox of their own. Organisations get sites,
+team drives, drives kept on their own Kubernetes runners, runner labels, drains and walls, agent rules per harness,
+governance changes that can need more than one approver, candidate allowlists, and allow and deny lists kept from a
+file. An AI assistant drafts runs, unit changes and templates with each person's own model credential when the
+provider takes one. Model
+providers can list the models they serve and map a gateway's deployments, runs record their usage and can be traced,
+and each audit sink can redact what it exports. The Kubernetes agent-sandbox backend is no longer experimental, and is
+supported with agent-sandbox `v1.0.9` only. Links between Wardyn's own components require a hybrid post-quantum key
+exchange, audit checkpoints can be signed with Ed25519 and ML-DSA-87 together, and secret scanning adds the gitleaks v8
+rules. Kernel enforcement on Kubernetes, gVisor runtime monitoring, pod hardening and an embedded OPA egress engine are
+opt-in.
+
+This is the first final release of the 0.11 line, after 14 release candidates. Upgrading from 0.10.x, read the
+0.11.0-rc.1 to 0.11.0-rc.14 sections of the [v0.11.0 changelog](https://github.com/cjohnstoniv/wardyn/blob/v0.11.0/CHANGELOG.md), newest first: they list every
+change in detail, and each "Before you upgrade" step applies to you. Many features new in 0.11 stay off until an admin
+turns them on, with a `features` key in site config (0.11.0-rc.1) or a `WARDYN_*` setting that the candidate's section
+names; some, such as pause (0.11.0-rc.6) and extra containers (0.11.0-rc.4), have no switch, and the defaults that
+changed are listed below. Take a database backup first: going back to a release without list
+sources means restoring the pre-upgrade dump, as for any forward-only migration (0.11.0-rc.8). There is no rolling
+upgrade across 0.11.0-rc.4, so stop every older replica before the first new one starts (0.11.0-rc.4). Upgrade the
+organisation before its devices (0.11.0-rc.4). Upgrade in stages: if a run uses review paths, first bring every runner
+older than 0.10.4 to 0.10.4 or later (or set `WARDYN_PUSH_HOLD_REMOVALS=false` for now, 0.11.0-rc.7), then upgrade
+wardynd to 0.11.0, then its runners (0.11.0-rc.11, 0.11.0-rc.13). Update `wardyn` before you verify a hybrid audit
+checkpoint (0.11.0-rc.13). Register `runsc-trace` on each Docker host before you turn on
+`features.gvisor_monitor.enabled` (0.11.0-rc.13). On a split-role install, the "Split-role installs" bullets of the
+0.11.0-rc.9, 0.11.0-rc.11, 0.11.0-rc.12 and 0.11.0-rc.13 sections of that changelog name the grant for every table the
+0.11 migrations add.
+
+### Defaults changed by this upgrade
+
+Each entry names the candidate that first shipped it; its section of the
+[v0.11.0 changelog](https://github.com/cjohnstoniv/wardyn/blob/v0.11.0/CHANGELOG.md) has the detail.
+
+- **Each run on the server's Kubernetes cluster reaches its proxy through its own ClusterIP Service** (rc.4), and its
+  agent pod is created together with its proxy pod. With `k8s.rbac.create=false`, the runs Role needs `create`, `get`,
+  `delete` on `services` and `create`, `get`, `update`, `deletecollection` on `endpointslices.discovery.k8s.io`, and
+  each run counts against a `services` or `count/services` quota in the runs namespace. For the 0.11.0-rc.3 path, set
+  `k8s.runService.enabled=false` (`WARDYN_K8S_RUN_SERVICE=off`), which came in rc.5.
+- **The chart renders two run Service admission policies and their bindings** (rc.4). They need Kubernetes 1.30 or
+  later serving `admissionregistration.k8s.io/v1`, and the chart refuses to render otherwise. From rc.5,
+  `k8s.admissionPolicies.create` decides it and, unset, follows `k8s.rbac.create`. An install with
+  `k8s.rbac.create=false` that keeps them sets `k8s.admissionPolicies.create=true`. A platform team that takes the
+  policies over first applies two ValidatingAdmissionPolicies and two bindings named unlike the chart's, confirms both
+  bindings enforce `Deny`, and only then upgrades with `k8s.admissionPolicies.create=false`: that upgrade makes Helm
+  delete the chart's two policies and two bindings, and an object applied under the same name is deleted with them.
+- **Wardyn refuses to boot when a pinned CC2 or CC3 RuntimeClass tolerates a taint but has no
+  `scheduling.nodeSelector`**, or cannot be read, or when `k8s.sandbox.tolerations` tolerates a taint the class
+  tolerates, or a selector key disagrees (rc.4). Before upgrading, add the selector and remove from
+  `k8s.sandbox.tolerations` any toleration the RuntimeClass already carries.
+- **Runs on the server's Kubernetes cluster need the cluster to keep pod source addresses** on pod-to-ClusterIP
+  traffic (no kube-proxy `masqueradeAll`), and its CNI must apply NetworkPolicy after Service translation (rc.4).
+  Interactive runs there rely on the agent image's own wait for its proxy, which Wardyn's images have had since 0.10.0.
+  An image built before that, or a custom one without that wait in `agent-run`, may find its first requests refused;
+  nothing leaves the sandbox.
+- **Audit rows are hashed with a per-row salt (hash format 2)** (rc.4). An older `wardyn audit verify` cannot check a
+  new row (it exits 1, 3 or 0 depending on the export, 0.11.0-rc.6): verify a new export with the 0.11.0-rc.4 CLI or later. An older replica that keeps running
+  reports a chain break at the first format 2 row, so stop every older replica before the first new one starts.
+- **With the image builder on, reusable custom-image wraps are removed** (rc.4): a `wardyn-byoi/reuse:<key>` wrap more
+  than a week old that no run has been started on for a week. Each pass that removes one writes an
+  `image.reuse.reclaim` audit row.
+- **`WARDYN_MCP_LOCAL_SERVERS` is removed** (rc.5, as the 0.11.0-rc.7 notes correct; the 0.11.0-rc.6 notes have the
+  detail). An MCP server that starts from a command runs only in a sandbox of its own, with `WARDYN_MCP_OWN_SANDBOX` on
+  and your organisation's Local MCP servers setting On. Its sandbox gets none of the run's files. End any run that uses
+  one before you upgrade: a revive afterwards does not restart it.
+- **A push that removes a file matching `require_review_paths` is held** (rc.7), like one that changes it
+  (`WARDYN_PUSH_HOLD_REMOVALS`), and refused on an unattended run unless its policy sets `push_rules.hold_unattended`
+  to `hold`. On a `git_pat` remote the broker cannot read, every push that moves an existing branch is held. Any run
+  with review paths, in its policy or a push rule set, is refused on a runner older than 0.10.4
+  (`runner_proxy_setting_unsupported`), so upgrade every runner to 0.10.4 or later before the server, or set
+  `WARDYN_PUSH_HOLD_REMOVALS=false` until you have. That setting also keeps the 0.10.x behaviour.
+- **A held unit or boundary change that was waiting at upgrade and adds a wildcard or shared-host entry is refused
+  when approved** (rc.7, `domain_reason_required`). Propose it again with a reason.
+- **A live run whose recorded workspace or organisation component has been deleted can no longer be extended,
+  resumed, revived, restarted or moved** (rc.7): `409` `unit_membership_gone` (`component_gone` for a component), and
+  `403` `move_destination_refused` for a move. Its service lease is not renewed either: a denied `run.end.set` row, and
+  the run ends at its lease. Start a new run without that workspace.
+- **Runs that use a strict workspace or an organisation component pinned to a unit are held to a membership in that
+  resource's unit or one under it** (rc.7), whatever unit the run is in, at extension, lease renewal, resume, revive,
+  admin restart and a move to another runner. A run launched outside governance is exempt. Before upgrading, find the
+  live runs whose owner holds no such membership: they will need a new run.
+- **`WARDYN_IDENTITY_NARROWING` defaults to `enforce`** (rc.8). A unit or group decider without the host's
+  `egress_host` grant cannot approve an egress host request, a restriction on another user type a person's sign-in
+  matches narrows them, and a person with a stale or truncated group snapshot can be refused with `403`
+  `groups_snapshot_stale`. Coming from 0.10.x, start with `WARDYN_IDENTITY_NARROWING=audit`, read the
+  `approval.authority.alert` and `governance.restriction.alert` rows, then unset it. To keep the audit-only behaviour,
+  set `WARDYN_IDENTITY_NARROWING=audit`.
+- **`WARDYN_SPIRE_SELECTORS` takes only the four run-entry selectors** (rc.8). A hand-set value with any other k8s
+  selector refuses boot; remove the extra selectors before you upgrade.
+- **Approvals still pending when you upgrade can no longer be approved or denied** (rc.9), a `credential_reauth`,
+  `human_takeover` or `file_download` request apart, because they carry no policy stamp. Decide them first.
+- **A request that waited for a person is judged against the run's denies again** (rc.9), so a live egress edit that
+  denies its host stops it. This covers host rule holds, `approve_each` holds and a domain's first-use approval, not
+  the kubectl write, MCP `approve_each`, push, Azure DevOps and credential holds. On a run started before the upgrade,
+  a request already waiting can still be sent once approved: revive or restart older runs if you need that at once.
+- **Approving a CLI sign-in needs the code `wardyn login` prints** (rc.10), typed on the approve page, which no longer
+  shows it (`WARDYN_CLI_SIGN_IN_REQUIRE_CODE`). For the old behaviour, set `WARDYN_CLI_SIGN_IN_REQUIRE_CODE=false`.
+- **A host-scoped `env_secret` or `file_secret` grant puts a placeholder in the sandbox** (rc.10), not the value,
+  unless it misses a limit, and the run's proxy fills it only in the `Authorization` header of a request to that host
+  (`WARDYN_ENV_SECRET_PLACEHOLDERS`, `WARDYN_FILE_SECRET_PLACEHOLDERS`). A program that uses the value any other way
+  now fails. For the old behaviour, set either switch to `false`.
+- **On a person's own runner, a host-scoped `runner_resident` grant gives the runner a placeholder** (rc.10), and
+  requests to that host leave from the organisation's network (`WARDYN_RUNNER_SECRET_PLACEHOLDERS`, separate from the
+  two above). For the old behaviour, set `WARDYN_RUNNER_SECRET_PLACEHOLDERS=false`.
+- **A run's proxy replaces a credential it holds with `<secret-hidden>` when a response echoes it** (rc.10)
+  (`WARDYN_PROXY_RESPONSE_SCRUB`). A runner older than 0.10 cannot scrub, so most new dispatches there are refused
+  until it is upgraded. Set `WARDYN_PROXY_RESPONSE_SCRUB=false` to turn the scrub off for new dispatches; a run already
+  stored with the scrub keeps it on revive.
+- **With `WARDYN_GIT_PAT_BROKER` `off`, an operator's run that would put its `git_pat` in the sandbox is refused**
+  (rc.10) with `git_pat_broker_off_resident`, as a member's run already was (`WARDYN_GIT_PAT_BROKER_OFF_REFUSED`). Set
+  `WARDYN_GIT_PAT_BROKER_OFF_REFUSED=false` to let operators' runs hold the PAT again.
+- **AWS requests are signed again at the proxy** (rc.10) for a `bedrock_sso` provider's lane or an AWS CLI component's
+  when the proxy can sign for every one of its AWS hosts (`WARDYN_AWS_SIGV4_AT_PROXY`), and the proxy refuses some
+  requests the sandbox could send before. A runner older than 0.10 is refused such runs. Set
+  `WARDYN_AWS_SIGV4_AT_PROXY=off` to keep the role credentials in the sandbox; unset now reads as on.
+- **A refusal on a configured model gateway reads `the configured model gateway`** (rc.11), or `model provider
+  "<name>"` in a run whose providers map deployments, where it named the vendor the gateway fronts. Update any script
+  that matches the old text.
+- **Relayed UI requests carry `X-Forwarded-Prefix`** (rc.11). An app that trusts its proxy's prefix header and was also
+  started with that path as its base path now gets the prefix twice. No setting removes the header; such an app should
+  keep one source of its base path.
+- **Model calls Wardyn cannot parse are recorded as not counted (`unknown_shape`)** (rc.11), so `uncounted_calls` can
+  rise where it read 0. No setting restores only the old coverage; `WARDYN_MODEL_USAGE=off` stops these rows and every
+  token count.
+- **Runs record their CPU time and peak memory** (rc.11). For no readings, set `WARDYN_RUN_USAGE=off`; the label on the
+  start histogram stays.
+- **`wardyn_run_start_phase_seconds` gains a `confinement_class` label** (rc.11), so un-aggregated queries return one
+  series per class.
+- **Every Linux, macOS and Windows VM run records one `kernel.sensor.bypass` row at dispatch** (rc.11), with reason
+  `linux-vm-host-ebpf-blind`, `macos-vm-host-ebpf-blind` or `windows-vm-host-ebpf-blind`, so a rule keyed on its
+  reasons sees three new values, on VM runs that had no row before.
+- **A model provider's `extra_headers` go only to its gateway's own host, port and scheme** (rc.11), or an alias host
+  of it. For the old behaviour, call the gateway on its configured `base_url` port and scheme.
+- **Java sandboxes trust the run's CA** (rc.11). Where an image has a `keytool`, `JAVA_TOOL_OPTIONS` gains a trust
+  store with the JDK's default trust and the run's CAs, and a JVM prints `Picked up JAVA_TOOL_OPTIONS` on stderr. For
+  none of it, set `WARDYN_SANDBOX_JAVA_TRUST=false`; for one image or command, name your own trust store.
+- **The `otlp` sink marks its spans as sampled** (rc.11) with `"traces": true`, so a Collector's unconditional
+  `trace_flags` policy keeps every trace containing a Wardyn span. For the old result, replace or scope that policy,
+  and sample Wardyn's traces with a `string_attribute` policy on the sink's `service_name` inside an `and` policy with
+  a `probabilistic` one.
+- **`wardyn run forward` reconnects when its connection drops** (rc.11), on the gateway path except on Windows, so a
+  script that waits for it to exit waits through reconnects. Pass `--reconnect=false` for the old behaviour.
+- **With `features.run_tracing` on, a run placed on a runner that cannot carry its trace starts without call
+  tracing** (rc.12) instead of failing with `runner_proxy_setting_unsupported`, and a `run.trace.drop` row names the
+  cause. A revive or move of a traced run onto such a runner is still refused.
+- **An 0.11.0-rc.11 runner no longer carries traced runs** (rc.12): a runner carries trace only when its caps also name
+  the proxy image it proved trace on (`trace_proxy_image`). Upgrade the runner, and later runs on it are traced.
+- **An Azure DevOps run has the Azure CLI signed in** (rc.12): a run on an Azure DevOps Services `entra` row gets an
+  `~/.azure` profile and a token cache whose Azure DevOps token is an inert placeholder, and the proxy answers the
+  tenant's public sign-in document on `login.microsoftonline.com` and refuses every token request there. A run whose
+  policy allows or denies `login.microsoftonline.com` is unchanged. A run that reached the real host through first-use
+  approval now needs it listed in its policy.
+- **Java sandboxes use the run's proxy in forked JVMs** (rc.12): where `JAVA_TOOL_OPTIONS` gains the trust store, it
+  also gains the run's proxy properties. For the old behaviour, name a proxy property in `JAVA_TOOL_OPTIONS`,
+  `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`, and Wardyn adds none; `WARDYN_SANDBOX_JAVA_TRUST=false` drops both.
+- **Recorded Kubernetes runs keep their command output as `stdout`** (rc.12), streamed while the run runs, where it
+  read `source` `recording` after the run ended. The output also sits unmasked in the agent container's log on its
+  node until the pod is deleted, readable with `pods/log` on the namespace, and a cluster log collector may ship it
+  off the node and keep it after the pod is deleted. For the old source, a policy sets
+  `recording_output: recording-only` (rc.13), which also keeps the output out of the container log; a run that cannot
+  start that way is refused (`recording_only_refused`). Use agent images from this release. See [streaming output](https://github.com/cjohnstoniv/wardyn/blob/v0.11.0/docs/operations/streaming-output.md).
+
+- **A recovery rehearsal that passed before can now end `incomplete` (exit 5)** (rc.13), when a drive home its
+  allocations or run holds name is not in the set, or when the manifest was taken by an earlier release (it has no
+  `drive_homes_named`). Take the manifest again with this release.
+- **The full image no longer ships `~/.m2/settings.xml`** (rc.13): it adds its proxy default (`wardyn-proxy:3128`, ids
+  `wardyn-http` and `wardyn-https`) to Maven's packaged global settings, so a derived image that edits
+  `/home/agent/.m2/settings.xml` must create it first. A run whose workspace scan found Maven or Gradle, or that has no
+  scan, gets a `~/.m2/settings.xml` naming the run's proxy where none exists, and Maven's requests then go through the
+  run's proxy. An existing `~/.m2/settings.xml` stops Wardyn creating that file, but on the full image the global proxy
+  entries still apply unless that file overrides the ids `wardyn-http` and `wardyn-https`.
+- **`detect_secret_patterns` also scans for the 217 gitleaks v8.30.1 rules that apply to text** (rc.13). A block-mode
+  policy blocks on exactly what it blocked before, plus the new prefixed provider tokens and keys. The
+  keyword-then-value and generic rules report at the new level `info`, which blocks only when a policy sets
+  `block_min_severity: info`.
+- **Template fields, extra gateway headers and image records also refuse providers' prefixed tokens** (rc.13). A value
+  stored before this release that the old catalog accepted and a prefixed token matches is refused when it is next
+  saved, and an extra gateway header at proxy start.
+- **Links between Wardyn components require a hybrid post-quantum key exchange** (rc.13): wardynd's internal listener,
+  each proxy's control calls, the proxy's decision-sink session with `wardyn-runnerd` and a replica's peer dial refuse a
+  peer that negotiates none. Runners and proxies from v0.10.1 on offer one by default; a peer built with an explicit
+  classical-only group list is refused.
+- **The SSH gateway no longer offers `diffie-hellman-group14-sha1`** (rc.13). Under `GODEBUG=fips140=on`, the `-fips`
+  image's default, x/crypto offers no `curve25519-sha256` or `diffie-hellman-group14-sha256` either.
+- **A redirect URL with userinfo, a query string or a fragment is refused on save, and a stored one is no longer
+  used** (rc.13). A run goes on without that redirect's mirror, config files and token, and such an ecosystem row's
+  public registry hosts are denied on every run, even under `allow_all_egress`. Save the redirect again with a plain
+  URL to repair it, and rotate any registry credential you ever put in a redirect URL. A `wardyn site-config set` file
+  or an MDM file that still holds such a URL is refused whole on every apply until it is changed.
+- **Inside a task, a repository's own `user.name` and `user.email`, and the home's global ones, now name the commit
+  author** (rc.14) instead of the run's person. The run's person stays the default author, written at the start of
+  git's XDG file instead of `GIT_AUTHOR_*`, and the committer stays the run.
+
 ## [0.11.0-rc.14] — 2026-12-06
 
 ### Added

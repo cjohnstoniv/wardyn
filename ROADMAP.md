@@ -53,6 +53,7 @@
 | **v0.11.0-rc.12** | rc.12: agent config from attached drives, a signed-in Azure CLI for Azure DevOps runs, tracing tied to a proven proxy image, proxied forked JVMs, and kept command output on Kubernetes. | **Shipped (pre-alpha)** — `v0.11.0-rc.12`, 2026-12-03 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.11.0-rc.13** | rc.13: hybrid post-quantum key exchange on internal Wardyn links, observed TLS groups on egress, Ed25519 and ML-DSA-87 audit checkpoints, gitleaks rules, an embedded OPA evaluator, and opt-in gVisor monitoring, Tetragon enforcement and pod hardening | **Shipped (pre-alpha)** — `v0.11.0-rc.13`, 2026-12-04 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.11.0-rc.14** | rc.14: macOS VM Command Line Tools retries and CA trust, NUL-safe audit rows, a no-reading usage mark, ACR workload-identity image proof, a run's own git author, and Apple service refusal tags. | **Shipped (pre-alpha)** — `v0.11.0-rc.14`, 2026-12-06 (see [CHANGELOG.md](CHANGELOG.md)) |
+| **v0.11.0** | Extra containers, pausing, GPU runs, scheduled runs, Windows VM sandboxes (not yet tried with real Windows) and MCP servers in their own sandbox. Sites, team drives, runner labels, drains and walls, an AI assistant, run tracing and security defaults on. | **Shipped (pre-alpha)** — `v0.11.0`, 2026-12-06 (see [CHANGELOG.md](CHANGELOG.md)) |
 
 ## Planned
 
