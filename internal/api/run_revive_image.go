@@ -49,8 +49,8 @@ func (s *Server) reviveImageRefusals(ctx context.Context, run types.AgentRun, pr
 // held under every scope, by the site's signers and the profile's. Each is checked at the digest it runs, the pin
 // its create's admission recorded, else the digest its request named (the shape check takes no other ref), so a
 // tag is never resolved. Unlike the member's image, whose coverage is asked of the ref as the create asked it, an
-// extra's stored image is its canonical pin (run_containers.go), so its coverage is asked of that: a signer entry
-// written for a short Docker Hub name does not cover it, and such a revive is refused. That is intended, and fails
+// extra's stored image is its canonical pin when admission recorded a pin (run_containers.go), so its coverage is
+// asked of that: a signer entry written for a short Docker Hub name does not cover it, and such a revive is refused. That is intended, and fails
 // closed. The first refused extra refuses the revive, named by its index. An exempt owner is not
 // checked, and the mark says so; audit mode refuses nothing; an unreadable site config or store refuses.
 func (s *Server) reviveContainersAdmission(ctx context.Context, run types.AgentRun, profile []string, actorType types.ActorType, actor string) (map[string]any, *reviveError) {
