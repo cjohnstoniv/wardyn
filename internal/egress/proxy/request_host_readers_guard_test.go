@@ -42,6 +42,7 @@ var classifiedRequestHostReaders = map[string]string{
 	"internal/api/uigateway.go:uiEnterCommon: s.auditUIRefusedBounded(runID, app, map[string]any{\"reason\": \"wrong host for run\", \"host\": r.Host})":                                    "logs: the refused Host in a bounded audit row; no decision reads it",
 	"internal/api/uigateway_inbound.go:uiCrossSite: if err != nil || !strings.EqualFold(u.Host, r.Host) || (scheme != \"\" && !strings.EqualFold(u.Scheme, scheme)) {":                      "trusted: the cross-site test compares the Origin's host with the request's; a mismatch is cross-site and refused",
 	"internal/api/uigateway_inbound.go:uiOwnOrigin: if err != nil || u.Host == \"\" || !strings.EqualFold(u.Host, r.Host) {":                                                                "trusted: an Origin whose host is not the request's is not the gateway's own origin, so the caller treats it as not own",
+	"internal/api/uigateway_proxy.go:uiRewrite: pr.Out.Header.Set(\"Origin\", \"http://\"+pr.Out.Host)":                                                                                     "outbound: the Host the relay set itself on its own outbound request (localhost and the app's port), reused as the app's Origin; no client-supplied name is read",
 }
 
 // TestRequestHostReadersAreClassified fails on a read of an *http.Request's Host field that is not in the table
@@ -107,101 +108,316 @@ func TestRequestHostReadersAreClassified(t *testing.T) {
 	}
 }
 
-// requestHostReads is the line of each read of a request's Host field inside fd.
-func requestHostReads(fset *token.FileSet, fd *ast.FuncDecl) []int {
-	reqs := map[string]bool{}
-	addParams := func(fl *ast.FieldList) {
-		if fl == nil {
-			return
+// hostKind is what a name is bound to in a scope, for the guard.
+type hostKind uint8
+
+const (
+	kindOther    hostKind = iota // anything else, and a name that hides a request's
+	kindRequest                  // an *http.Request
+	kindProxyReq                 // an httputil.ProxyRequest, whose In and Out are requests
+)
+
+// hostScope is one lexical scope of names. A name bound here, whatever it is bound to, hides the outer one.
+type hostScope struct {
+	parent *hostScope
+	names  map[string]hostKind
+}
+
+func (s *hostScope) lookup(name string) hostKind {
+	for ; s != nil; s = s.parent {
+		if k, ok := s.names[name]; ok {
+			return k
 		}
-		for _, field := range fl.List {
-			if isHTTPRequestPtr(field.Type) {
-				for _, n := range field.Names {
-					reqs[n.Name] = true
-				}
+	}
+	return kindOther
+}
+
+// set binds name here when define (a declaration), else rebinds the nearest scope that holds it.
+func (s *hostScope) set(name string, k hostKind, define bool) {
+	if name == "_" {
+		return
+	}
+	if !define {
+		for sc := s; sc != nil; sc = sc.parent {
+			if _, ok := sc.names[name]; ok {
+				sc.names[name] = k
+				return
 			}
 		}
 	}
-	addParams(fd.Recv)
-	addParams(fd.Type.Params)
-	ast.Inspect(fd.Body, func(n ast.Node) bool {
-		switch n := n.(type) {
-		case *ast.FuncLit:
-			addParams(n.Type.Params)
-		case *ast.AssignStmt:
-			if len(n.Rhs) == 1 && makesRequest(n.Rhs[0], reqs) && len(n.Lhs) >= 1 {
-				if id, ok := n.Lhs[0].(*ast.Ident); ok {
-					reqs[id.Name] = true
-				}
+	s.names[name] = k
+}
+
+// hostWalker is an ast.Visitor that follows which names are requests through the scopes of one function.
+type hostWalker struct {
+	scope   *hostScope
+	written map[*ast.SelectorExpr]bool // fields assigned to: a write is not a read
+	reads   *[]*ast.SelectorExpr
+}
+
+func (w *hostWalker) child() *hostWalker {
+	return &hostWalker{scope: &hostScope{parent: w.scope, names: map[string]hostKind{}}, written: w.written, reads: w.reads}
+}
+
+// typeKind is the kind a declared type gives its name.
+func typeKind(t ast.Expr) hostKind {
+	if star, ok := t.(*ast.StarExpr); ok && isPkgSel(star.X, "http", "Request") {
+		return kindRequest
+	}
+	if isPkgSel(t, "httputil", "ProxyRequest") {
+		return kindProxyReq
+	}
+	if star, ok := t.(*ast.StarExpr); ok && isPkgSel(star.X, "httputil", "ProxyRequest") {
+		return kindProxyReq
+	}
+	return kindOther
+}
+
+func isPkgSel(e ast.Expr, pkg, name string) bool {
+	sel, ok := e.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != name {
+		return false
+	}
+	id, ok := sel.X.(*ast.Ident)
+	return ok && id.Name == pkg
+}
+
+// exprKind is what e is: a request, a proxy request, or anything else. A request is a name bound to one, the In or
+// Out of a proxy request, a call that returns one (http.NewRequest, NewRequestWithContext, or Clone or WithContext
+// of a request), or the address of an http.Request literal.
+func (w *hostWalker) exprKind(e ast.Expr) hostKind {
+	switch e := e.(type) {
+	case *ast.ParenExpr:
+		return w.exprKind(e.X)
+	case *ast.Ident:
+		return w.scope.lookup(e.Name)
+	case *ast.SelectorExpr:
+		if (e.Sel.Name == "In" || e.Sel.Name == "Out") && w.exprKind(e.X) == kindProxyReq {
+			return kindRequest
+		}
+	case *ast.UnaryExpr:
+		if lit, ok := e.X.(*ast.CompositeLit); ok && e.Op == token.AND && isPkgSel(lit.Type, "http", "Request") {
+			return kindRequest
+		}
+	case *ast.CallExpr:
+		if id, ok := e.Fun.(*ast.Ident); ok && id.Name == "new" && len(e.Args) == 1 && isPkgSel(e.Args[0], "http", "Request") {
+			return kindRequest
+		}
+		sel, ok := e.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return kindOther
+		}
+		switch sel.Sel.Name {
+		case "NewRequest", "NewRequestWithContext":
+			if id, ok := sel.X.(*ast.Ident); ok && id.Name == "http" {
+				return kindRequest
 			}
-		case *ast.ValueSpec:
-			if isHTTPRequestPtr(n.Type) {
-				for _, id := range n.Names {
-					reqs[id.Name] = true
+		case "Clone", "WithContext":
+			if w.exprKind(sel.X) == kindRequest {
+				return kindRequest
+			}
+		}
+	}
+	return kindOther
+}
+
+func (w *hostWalker) bindParams(fl *ast.FieldList) {
+	if fl == nil {
+		return
+	}
+	for _, f := range fl.List {
+		for _, n := range f.Names {
+			w.scope.set(n.Name, typeKind(f.Type), true)
+		}
+	}
+}
+
+func (w *hostWalker) Visit(n ast.Node) ast.Visitor {
+	switch n := n.(type) {
+	case *ast.FuncDecl:
+		c := w.child()
+		c.bindParams(n.Recv)
+		c.bindParams(n.Type.Params)
+		return c
+	case *ast.FuncLit:
+		c := w.child()
+		c.bindParams(n.Type.Params)
+		return c
+	case *ast.BlockStmt, *ast.IfStmt, *ast.ForStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.CaseClause, *ast.CommClause:
+		return w.child()
+	case *ast.RangeStmt:
+		c := w.child()
+		if n.Tok == token.DEFINE {
+			for _, e := range []ast.Expr{n.Key, n.Value} {
+				if id, ok := e.(*ast.Ident); ok {
+					c.scope.set(id.Name, kindOther, true)
 				}
 			}
 		}
-		return true
-	})
-	written := map[*ast.SelectorExpr]bool{}
-	ast.Inspect(fd.Body, func(n ast.Node) bool {
-		if as, ok := n.(*ast.AssignStmt); ok {
-			for _, l := range as.Lhs {
-				if sel, ok := l.(*ast.SelectorExpr); ok {
-					written[sel] = true
-				}
+		return c
+	case *ast.AssignStmt:
+		for _, l := range n.Lhs {
+			if sel, ok := l.(*ast.SelectorExpr); ok {
+				w.written[sel] = true
 			}
 		}
-		return true
-	})
+		// The right side is read under the names as they were; the left side then binds, and its own
+		// sub-expressions (an index, say) are read under the new ones.
+		for _, e := range n.Rhs {
+			ast.Walk(w, e)
+		}
+		define := n.Tok == token.DEFINE
+		kinds := make([]hostKind, len(n.Lhs))
+		for i := range n.Lhs {
+			switch {
+			case len(n.Rhs) == len(n.Lhs):
+				kinds[i] = w.exprKind(n.Rhs[i])
+			case len(n.Rhs) == 1 && i == 0:
+				kinds[i] = w.exprKind(n.Rhs[0]) // a call returning the request first
+			}
+		}
+		for i, l := range n.Lhs {
+			// An assignment to a name that is already bound only ever makes it a request, never hides one.
+			if id, ok := l.(*ast.Ident); ok && (define || kinds[i] != kindOther) {
+				w.scope.set(id.Name, kinds[i], define)
+			}
+		}
+		for _, l := range n.Lhs {
+			ast.Walk(w, l)
+		}
+		return nil
+	case *ast.ValueSpec:
+		for _, e := range n.Values {
+			ast.Walk(w, e)
+		}
+		for i, id := range n.Names {
+			k := hostKind(kindOther)
+			switch {
+			case n.Type != nil:
+				k = typeKind(n.Type)
+			case len(n.Values) == len(n.Names):
+				k = w.exprKind(n.Values[i])
+			}
+			w.scope.set(id.Name, k, true)
+		}
+		return nil
+	case *ast.SelectorExpr:
+		if n.Sel.Name == "Host" && !w.written[n] && w.exprKind(n.X) == kindRequest {
+			*w.reads = append(*w.reads, n)
+		}
+	}
+	return w
+}
+
+// requestHostReads is the line of each read of a request's Host field inside fd.
+func requestHostReads(fset *token.FileSet, fd *ast.FuncDecl) []int {
+	var sels []*ast.SelectorExpr
+	w := &hostWalker{scope: &hostScope{names: map[string]hostKind{}}, written: map[*ast.SelectorExpr]bool{}, reads: &sels}
+	ast.Walk(w, fd)
 	var out []int
-	ast.Inspect(fd.Body, func(n ast.Node) bool {
-		sel, ok := n.(*ast.SelectorExpr)
-		if !ok || sel.Sel.Name != "Host" || written[sel] {
-			return true
-		}
-		if id, ok := sel.X.(*ast.Ident); ok && reqs[id.Name] {
-			out = append(out, fset.Position(sel.Pos()).Line)
-		}
-		return true
-	})
+	for _, sel := range sels {
+		out = append(out, fset.Position(sel.Pos()).Line)
+	}
 	return out
 }
 
-// isHTTPRequestPtr reports whether t is *http.Request.
-func isHTTPRequestPtr(t ast.Expr) bool {
-	star, ok := t.(*ast.StarExpr)
-	if !ok {
-		return false
-	}
-	sel, ok := star.X.(*ast.SelectorExpr)
-	if !ok || sel.Sel.Name != "Request" {
-		return false
-	}
-	id, ok := sel.X.(*ast.Ident)
-	return ok && id.Name == "http"
+// TestRequestHostReadsFindsEveryForm pins what the guard sees: a request named by a parameter, an alias, a proxy
+// request's In and Out (by value or pointer), a clone and a literal, and what it does not: a write, a name that
+// hides a request's in an inner scope, and a Host of anything else.
+func TestRequestHostReadsFindsEveryForm(t *testing.T) {
+	src := `package p
+
+import (
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+)
+
+func read(r *http.Request, u *url.URL) {
+	_ = r.Host // 1
+	_ = u.Host
 }
 
-// makesRequest reports whether e is a call that returns a request: http.NewRequest, http.NewRequestWithContext, or
-// Clone or WithContext of a request already known.
-func makesRequest(e ast.Expr, reqs map[string]bool) bool {
-	call, ok := e.(*ast.CallExpr)
-	if !ok {
-		return false
+func proxyPtr(pr *httputil.ProxyRequest) {
+	_ = pr.Out.Host // 2
+	_ = pr.In.Host  // 3
+	pr.Out.Host = "x"
+	_ = pr.Out.URL.Host
+}
+
+func proxyVal(pr httputil.ProxyRequest) {
+	_ = pr.Out.Host // 4
+}
+
+func aliases(r *http.Request, pr *httputil.ProxyRequest) {
+	a := r
+	_ = a.Host // 5
+	b := pr.Out
+	_ = b.Host // 6
+	var c *http.Request = r
+	_ = c.Host // 7
+	d := r.Clone(r.Context())
+	_ = d.Host // 8
+	e := r.WithContext(r.Context())
+	_ = e.Host // 9
+	f, _ := http.NewRequest("GET", "x", nil)
+	_ = f.Host // 10
+	g := &http.Request{}
+	_ = g.Host // 11
+	var h = pr.In
+	_ = h.Host // 12
+}
+
+func closures(r *http.Request) {
+	func(q *http.Request) {
+		_ = q.Host // 13
+	}(r)
+	_ = func() string { return r.Host }() // 14
+}
+
+func shadowed(r *http.Request, items []*url.URL) {
+	for _, r := range items {
+		_ = r.Host
 	}
-	sel, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok {
-		return false
+	{
+		r := &url.URL{}
+		_ = r.Host
 	}
-	id, ok := sel.X.(*ast.Ident)
-	if !ok {
-		return false
+	if r := (*url.URL)(nil); r != nil {
+		_ = r.Host
 	}
-	switch sel.Sel.Name {
-	case "NewRequest", "NewRequestWithContext":
-		return id.Name == "http"
-	case "Clone", "WithContext":
-		return reqs[id.Name]
+	_ = r.Host // 15
+}
+
+func rhsFirst(r *http.Request) {
+	r := func(h string) *url.URL { return &url.URL{Host: h} }(r.Host) // 16
+	_ = r.Host
+}
+
+func written(r *http.Request) {
+	r.Host = "x"
+	m := map[string]int{}
+	m[r.Host] = 1 // 17
+}
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return false
+	var got []string
+	for _, decl := range f.Decls {
+		if fd, ok := decl.(*ast.FuncDecl); ok {
+			for _, line := range requestHostReads(fset, fd) {
+				_, mark, _ := strings.Cut(strings.Split(src, "\n")[line-1], "// ")
+				got = append(got, mark)
+			}
+		}
+	}
+	want := []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17"}
+	sort.Strings(got)
+	sort.Strings(want)
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("reads found %v, want %v", got, want)
+	}
 }
