@@ -270,17 +270,17 @@ A run reserves an agent pod and a proxy pod. Which settings size them depends on
 
 - The size and ratio settings are the daemon's own, process-local. They never reach an installed `wardyn-runnerd`: only a run's explicit limits travel to it, and it has no ratio or size setting of its own.
 - With no ratio, an agent pod requests its whole limit. That keeps its pod in the Guaranteed class; it does not make a pod immune to node-pressure eviction or to the kernel's out-of-memory kill.
-- A default run therefore reserves `2500m` and about 4.25 GiB of requests.
+- A run with the compiled-in `2000m` and `4096Mi` agent reserves `2500m` and 4352Mi of requests with no ratio. The control-plane chart's `1000m` and `2048Mi` agent reserves `1500m` and 2304Mi.
 
-Default runs that fit a node by CPU requests alone, before the node's own reservations and other pods:
+Runs that fit a node by CPU requests alone, before the node's own reservations and other pods. Each column states its agent size:
 
-| Node | Requests equal limits (both modes) | `WARDYN_SANDBOX_REQUEST_RATIO=0.5` (the control-plane substrate only) |
-|---|---|---|
-| 4 vCPU | 1 | 2 |
-| 8 vCPU | 3 | 5 |
-| 16 vCPU | 6 | 10 |
+| Node | Installed runnerd, `2000m` agent | Control plane, `2000m` agent, ratio unset / `0.5` | Control plane, chart `1000m` agent, ratio unset / `0.5` |
+|---|---|---|---|
+| 4 vCPU | 1 | 1 / 2 | 2 / 4 |
+| 8 vCPU | 3 | 3 / 5 | 5 / 8 |
+| 16 vCPU | 6 | 6 / 10 | 10 / 16 |
 
-- The ratio scales the agent's requests only. The proxy pod stays at its full size, so `0.5` gives `1000m` plus `500m` per run.
+- The ratio scales the agent's requests only. The proxy pod stays at its full `500m`, so `0.5` gives `1500m` per run at a `2000m` agent and `1000m` at a `1000m` agent.
 - Memory is a second bound. Its per-run requests are the sums above.
 - The cost is overcommit. Pods that run at their limits use more than the scheduler counted, so CPU is throttled and memory pressure evicts or OOM-kills them. Start near `1` and lower it only while real usage sits well below limits: [`WARDYN_SANDBOX_REQUEST_RATIO`](../ENV.md#wardyn_sandbox_request_ratio).
 
