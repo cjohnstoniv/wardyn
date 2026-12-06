@@ -5,90 +5,73 @@ package recording
 
 import (
 	"context"
-	"errors"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"fmt"
-	"strings"
-	"syscall"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// RevisionedStore is a Store that names the revision of one stored cast: a token that differs whenever the cast was
-// saved again, whatever its length (a replaced file, a re-saved row, by any replica). CastRevision answers ErrNotFound
-// and ErrErased as OpenCast does. FSStore and PGStore are; a store that is not has no revision, and nothing can be
-// remembered about its casts.
+// RevisionedStore is a Store that names the revision of one run's whole cast, across every part stored for it: a
+// fixed-width token that differs whenever any part was written again, by any replica, whatever its length. Only a store
+// whose backing storage versions every committed write can promise that; PGStore does (the row's xmin), and FSStore does
+// not (a file's inode, size and modification time can recur, and a network filesystem may serve them from a cache), so
+// it has none and a caller reads its casts again. JoinedRevision answers ErrNotFound and ErrErased as OpenCast does.
 type RevisionedStore interface {
 	Store
-	CastRevision(ctx context.Context, key string) (string, error)
+	JoinedRevision(ctx context.Context, runID string) (string, error)
 }
 
-// JoinedRevision is the revision of the parts of runID's cast that OpenJoined plays, in order: it changes when any of
-// them is saved again, and when a part is added. The bool is false for a store with no revisions.
+// JoinedRevision is the revision of runID's cast across its parts, in one call to the store. The bool is false for a
+// store with no revisions.
 func JoinedRevision(ctx context.Context, s Store, runID string) (string, bool, error) {
 	rs, ok := s.(RevisionedStore)
 	if !ok {
 		return "", false, nil
 	}
-	var all []string
-	for n := 1; n <= types.RecordingMaxParts; n++ {
-		key := runID
-		if n > 1 {
-			key = CastKey(runID, PartSuffix(n))
-		}
-		rev, err := rs.CastRevision(ctx, key)
-		if errors.Is(err, ErrNotFound) && n > 1 {
-			break
-		}
-		if err != nil {
-			return "", false, err
-		}
-		all = append(all, rev)
-	}
-	return strings.Join(all, ","), true, nil
-}
-
-var _ RevisionedStore = (*FSStore)(nil)
-
-// CastRevision is the cast file's inode, size and modification time: a save replaces the file by rename, so a new
-// revision is a new inode, and the other two tell a reused one apart.
-func (s *FSStore) CastRevision(ctx context.Context, key string) (string, error) {
-	f, lock, err := s.openCast(ctx, key)
-	if lock != nil {
-		defer lock.Close()
-	}
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return "", err
-	}
-	var ino uint64
-	if st, ok := info.Sys().(*syscall.Stat_t); ok {
-		ino = uint64(st.Ino) //nolint:unconvert // its type differs between platforms
-	}
-	return fmt.Sprintf("%d:%d:%d", ino, info.Size(), info.ModTime().UnixNano()), nil
+	rev, err := rs.JoinedRevision(ctx, runID)
+	return rev, err == nil, err
 }
 
 var _ RevisionedStore = (*PGStore)(nil)
 
-// CastRevision is the row's updated_at, which every save sets from the database's clock, whichever replica saves.
-func (s *PGStore) CastRevision(ctx context.Context, key string) (string, error) {
-	if err := validKey(key); err != nil {
+// JoinedRevision reads, in one transaction under the run's lock and erasure fence, the xmin of every row stored for the
+// run (its bare cast and each part): the id of the transaction that wrote the row's current version, which every
+// committed write changes, whichever replica made it and whatever the data's length. Parts the replay would not play are
+// counted too, which can only cost a read. The answer is the SHA-256 of the length-prefixed (key, xmin) pairs, in key
+// order.
+func (s *PGStore) JoinedRevision(ctx context.Context, runID string) (string, error) {
+	if err := validKey(runID); err != nil {
 		return "", err
 	}
-	var rev string
-	err := s.runTx(ctx, key, false, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `SELECT updated_at::text FROM recordings WHERE cast_key = $1`, key).Scan(&rev)
+	h := sha256.New()
+	found := false
+	err := s.runTx(ctx, runID, false, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT cast_key, xmin::text FROM recordings
+			WHERE cast_key = $1 OR starts_with(cast_key, $1 || $2) ORDER BY cast_key`, runID, castSep)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var key, xmin string
+			if err := rows.Scan(&key, &xmin); err != nil {
+				return err
+			}
+			found = true
+			for _, field := range []string{key, xmin} {
+				_ = binary.Write(h, binary.BigEndian, uint32(len(field)))
+				h.Write([]byte(field))
+			}
+		}
+		return rows.Err()
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if err != nil {
+		return "", fmt.Errorf("recording: revision of the cast of %q: %w", runID, err)
+	}
+	if !found {
 		return "", ErrNotFound
 	}
-	if err != nil {
-		return "", fmt.Errorf("recording: revision of cast %q: %w", key, err)
-	}
-	return rev, nil
+	return hex.EncodeToString(h.Sum(nil)), nil
 }

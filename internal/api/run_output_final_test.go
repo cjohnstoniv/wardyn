@@ -944,15 +944,29 @@ func TestMemRunOutputs_FillMarkGoesWithItsRowAndCompleteStdoutReplacesIncomplete
 
 const cutStdout = "before the agent\n"
 
-// revisionedOutputStore is outputRecordingStore with the cast revisions of the file store under it, which the embedded
-// interface hides: the store a deployment has (recording.RevisionedStore).
+// revisionedOutputStore is outputRecordingStore with cast revisions, which the file store under it has none of: the
+// digest of the joined cast's bytes, so a recording written again with other bytes has another revision, as the
+// Postgres store's xmin gives it (recording.RevisionedStore). revision, when set, stands in for the digest.
 type revisionedOutputStore struct {
 	*outputRecordingStore
-	fs *recording.FSStore
+	fs       *recording.FSStore
+	revision func(ctx context.Context, runID string) (string, error)
 }
 
-func (r *revisionedOutputStore) CastRevision(ctx context.Context, key string) (string, error) {
-	return r.fs.CastRevision(ctx, key)
+func (r *revisionedOutputStore) JoinedRevision(ctx context.Context, runID string) (string, error) {
+	if r.revision != nil {
+		return r.revision(ctx, runID)
+	}
+	rc, err := recording.OpenJoined(ctx, r.fs, runID)
+	if err != nil {
+		return "", err
+	}
+	defer rc.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, rc); err != nil {
+		return "", err
+	}
+	return string(h.Sum(nil)), nil
 }
 
 // newCutStdoutFixture is a finished run whose captured stdout came out incomplete (its copy was cut short), in front of
@@ -1075,6 +1089,34 @@ func TestRecordingOutput_AFinishTimeFillQueuesOnTheOuterBudget(t *testing.T) {
 		return nil, ctx.Err()
 	}
 	f.srv.FinishRunOutput(t.Context(), f.run.ID)
+	f.mem.mu.Lock()
+	p := f.mem.recording[f.run.ID]
+	f.mem.mu.Unlock()
+	if p.requested == 0 || p.requested == p.completed {
+		t.Fatalf("recording work = %+v, want it queued and still pending", p)
+	}
+	if r, _ := f.mem.row(f.run.ID); string(r.Output) != cutStdout || r.Source != "stdout" {
+		t.Fatalf("row = %q from %s, want the stdout as it was", r.Output, r.Source)
+	}
+}
+
+// A recording whose revision is slow to learn is under the same deadline as its content: the finish-time fill gives up
+// at its budget without opening the recording, and leaves the work queued for the sweep.
+func TestRecordingOutput_ASlowRevisionIsUnderTheRecordingDeadline(t *testing.T) {
+	f, rs := newCutStdoutFixture(t, partsHeader+`[0,"o","before the agent\n"]`+"\n")
+	f.srv.runOutputFinishFillWaitOverride = 100 * time.Millisecond
+	rs.revision = func(ctx context.Context, _ string) (string, error) {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	start := time.Now()
+	f.srv.FinishRunOutput(t.Context(), f.run.ID)
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("a slow revision held the run's end for %v", took)
+	}
+	if n := rs.opens.Load(); n != 0 {
+		t.Fatalf("the recording was opened %d times after its revision ran out of time", n)
+	}
 	f.mem.mu.Lock()
 	p := f.mem.recording[f.run.ID]
 	f.mem.mu.Unlock()
