@@ -148,10 +148,9 @@ func substituteArtifactEgress(domains []string, sc types.SiteConfig) []string {
 	dropHost := map[string]bool{} // bare hosts to remove
 	var add []string
 	added := map[string]bool{}
-	refused := secondPortTokenRedirects(sc, have)
-	conflicts := conflictingCredentialRedirects(sc)
+	decisions := decideRedirects(sc, have)
 	for i, r := range sc.EgressRedirects {
-		if _, no := refused[i]; no {
+		if decisions[i].verdict == redirectSecondPort {
 			continue // a second port of a token host: refused, so it neither drops public reach nor adds an entry
 		}
 		to := strings.ToLower(hostrules.HostOf(r.To))
@@ -175,7 +174,7 @@ func substituteArtifactEgress(domains []string, sc types.SiteConfig) []string {
 		// redirectPort (80 for an explicit http://, 443 otherwise), so the credential
 		// and the SSRF trust are scoped to one port; a mirror on another port needs
 		// that port in the To.
-		if _, conflict := conflicts[i]; conflict || unsafeRedirectReason(r) != "" {
+		if decisions[i].verdict == redirectConflict || decisions[i].verdict == redirectInert {
 			// An inert row, or one refused for a credential that conflicts with an earlier row's on the same
 			// origin, still takes its public hosts off the allowlist and adds no entry for a To it may not use.
 			// Under allow_all_egress that subtraction revokes nothing, so appendNetworkRedirectDenials denies
@@ -226,15 +225,14 @@ func appendNetworkRedirectDenials(denied []string, sc types.SiteConfig) []string
 		have[strings.ToLower(strings.TrimSpace(d))] = true
 	}
 	var add []string
-	conflicts := conflictingCredentialRedirects(sc)
+	decisions := decideRedirects(sc, nil)
 	var mirrors map[string]types.EgressRedirect // read when a conflicting row asks
 	for i, r := range sc.EgressRedirects {
 		if r.Ecosystem != "" {
-			_, conflict := conflicts[i]
-			if unsafeRedirectReason(r) == "" {
-				if !conflict {
-					continue
-				}
+			switch decisions[i].verdict {
+			case redirectUsed:
+				continue
+			case redirectConflict:
 				if mirrors == nil {
 					mirrors = ecosystemMirrorRows(sc)
 				}

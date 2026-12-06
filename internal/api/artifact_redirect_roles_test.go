@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/hostrules"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -178,5 +179,86 @@ func TestPlanAndIntents_ConflictingRowCarriesNoCredential(t *testing.T) {
 	}
 	if got := len(s.localRedirectIntents(r, spec, sc, nil)); got != 1 {
 		t.Errorf("localRedirectIntents = %d, want 1", got)
+	}
+}
+
+// A row that is not used decides nothing about the checksum database: its setting is never paired with the
+// surviving row's mirror. Both rows, both orders and both settings, for the dispatch plan, the env-as-code
+// emit (the same two calls) and the reporting.
+func TestArtifactGoSumDBOff_OnlyEligibleRowsDecide(t *testing.T) {
+	mod := func(off bool, tok string) types.EgressRedirect {
+		return types.EgressRedirect{From: "https://proxy.golang.org", To: "https://art.corp/api/go/go-remote", TokenSecretRef: tok, Ecosystem: "go", GoChecksumDBOff: off}
+	}
+	sum := func(off bool, tok string) types.EgressRedirect {
+		return types.EgressRedirect{From: "https://sum.golang.org", To: "https://art.corp/api/go/sumdb", TokenSecretRef: tok, Ecosystem: "go", GoChecksumDBOff: off}
+	}
+	for name, tc := range map[string]struct {
+		rows    []types.EgressRedirect
+		off     bool
+		reports int // goChecksumDBOffHosts
+	}{
+		"earlier keeps the check, refused later row says off": {[]types.EgressRedirect{mod(false, "tok-a"), sum(true, "tok-b")}, false, 0},
+		"earlier says off, refused later row says on":         {[]types.EgressRedirect{mod(true, "tok-a"), sum(false, "tok-b")}, true, 1},
+		"reversed: earlier keeps the check":                   {[]types.EgressRedirect{sum(false, "tok-a"), mod(true, "tok-b")}, false, 0},
+		"reversed: earlier says off":                          {[]types.EgressRedirect{sum(true, "tok-a"), mod(false, "tok-b")}, true, 1},
+		"same credential: the last row decides, as before":    {[]types.EgressRedirect{mod(true, "tok-a"), sum(false, "tok-a")}, false, 1},
+	} {
+		sc := types.SiteConfig{EgressRedirects: tc.rows}
+		if got := artifactGoSumDBOff(sc); got != tc.off {
+			t.Errorf("%s: artifactGoSumDBOff = %v, want %v", name, got, tc.off)
+		}
+		_, env := hostrules.EmitArtifactConfig(artifactBaseURLs(sc), artifactGoSumDBOff(sc), "")
+		if (env["GOSUMDB"] == "off") != tc.off {
+			t.Errorf("%s: env-as-code GOSUMDB = %q, want off=%v", name, env["GOSUMDB"], tc.off)
+		}
+		s, _ := conflictServer("tok-a", "tok-b")
+		plan := s.planArtifactRedirect(context.Background(), types.AgentRun{ID: uuid.New()}, sc, []string{"proxy.golang.org", "sum.golang.org"}, nil, "")
+		if (plan.env["GOSUMDB"] == "off") != tc.off {
+			t.Errorf("%s: dispatch GOSUMDB = %q, want off=%v", name, plan.env["GOSUMDB"], tc.off)
+		}
+		if got := len(goChecksumDBOffHosts(sc.EgressRedirects)); got != tc.reports {
+			t.Errorf("%s: goChecksumDBOffHosts lists %d, want %d", name, got, tc.reports)
+		}
+	}
+}
+
+// Three rows with different scopes: a row refused for its credential reserves no port, so the legitimate row on
+// another port is not refused for it; and the second-port refusal itself still holds, in the placement intents too.
+func TestDecideRedirects_ConflictIsDecidedBeforeSecondPort(t *testing.T) {
+	r1 := types.EgressRedirect{From: "https://registry.npmjs.org/", To: "https://art.corp/api/npm/", TokenSecretRef: "tok-a", Ecosystem: "npm"}     // out of scope for the run
+	r2 := types.EgressRedirect{From: "https://pypi.org/simple/", To: "https://art.corp/api/pypi/simple", TokenSecretRef: "tok-b", Ecosystem: "pip"} // in scope, conflicts with r1
+	r3 := types.EgressRedirect{From: "https://proxy.golang.org", To: "https://art.corp:8443/api/go/", TokenSecretRef: "tok-b", Ecosystem: "go"}     // in scope, another port
+	sc := types.SiteConfig{EgressRedirects: []types.EgressRedirect{r1, r2, r3}}
+	spec := types.RunPolicySpec{AllowedDomains: []string{"pypi.org", "proxy.golang.org"}}
+	have := artifactRunHostSet(spec.AllowedDomains)
+
+	got := decideRedirects(sc, have)
+	if got[0].verdict != redirectUsed || got[1].verdict != redirectConflict || got[2].verdict != redirectUsed {
+		t.Fatalf("verdicts = %+v, want used, conflict, used", got)
+	}
+	out := substituteArtifactEgress(spec.AllowedDomains, sc)
+	if !slices.Contains(out, "art.corp:8443") || slices.Contains(out, "art.corp:443") {
+		t.Errorf("egress = %v, want the 8443 mirror entry and no 443 entry", out)
+	}
+	s, _ := conflictServer("tok-a", "tok-b")
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil)
+	if n := len(s.localRedirectIntents(r, spec, sc, nil)); n != 1 {
+		t.Errorf("intents = %d, want the one for the 8443 row", n)
+	}
+	plan := s.planArtifactRedirect(context.Background(), types.AgentRun{ID: uuid.New()}, sc, spec.AllowedDomains, nil, "")
+	if len(plan.injections) != 1 || !slices.Contains(plan.mitmHosts, "art.corp:8443") {
+		t.Errorf("plan = %+v, want the 8443 row's injection", plan)
+	}
+
+	// A legitimate second port of the same credential stays refused, in every reader.
+	r3.TokenSecretRef = "tok-a"
+	sc = types.SiteConfig{EgressRedirects: []types.EgressRedirect{r1, r3}}
+	spec = types.RunPolicySpec{AllowedDomains: []string{"registry.npmjs.org", "proxy.golang.org"}}
+	got = decideRedirects(sc, artifactRunHostSet(spec.AllowedDomains))
+	if got[1].verdict != redirectSecondPort || got[1].firstPort != 443 {
+		t.Fatalf("verdicts = %+v, want the second row refused for its port", got)
+	}
+	if n := len(s.localRedirectIntents(r, spec, sc, nil)); n != 1 {
+		t.Errorf("intents = %d, want only the first row's: dispatch refuses the second port", n)
 	}
 }

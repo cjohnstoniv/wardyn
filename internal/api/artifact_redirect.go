@@ -196,6 +196,52 @@ func artifactBaseURLs(sc types.SiteConfig) map[string]string {
 	return out
 }
 
+// redirectVerdict is what the stored redirects' readers decide about one row. There is one answer per row,
+// from decideRedirects, and every reader takes it: the tool config, the checksum-database setting, the egress,
+// the placement intents, the injection and its audit.
+type redirectVerdict uint8
+
+const (
+	// redirectUsed: the row is eligible and applies as configured.
+	redirectUsed redirectVerdict = iota
+	// redirectInert: a URL with userinfo, a query string or a fragment (unsafeRedirectReason).
+	redirectInert
+	// redirectConflict: a token-bearing row whose origin an earlier token-bearing row reaches with another
+	// credential (conflictingCredentialRedirects).
+	redirectConflict
+	// redirectSecondPort: a token-bearing row in scope for the run on another port of a host an earlier eligible
+	// row of the run fronts (secondPortTokenRedirects).
+	redirectSecondPort
+)
+
+type redirectDecision struct {
+	verdict   redirectVerdict
+	firstPort int // redirectSecondPort: the earlier row's port
+}
+
+// decideRedirects is the verdict of every row of sc, index for index. Inert comes first, then a conflicting
+// credential, which is a property of the stored rows alone, and only then the second-port refusal, which is
+// scoped to a run by have (the run's host set): a row already refused for its credential never reserves a port.
+// With a nil have no row is in scope for a run, so the result is the stored rows' own: what the tool config and
+// the checksum-database setting read.
+func decideRedirects(sc types.SiteConfig, have map[string]bool) []redirectDecision {
+	out := make([]redirectDecision, len(sc.EgressRedirects))
+	conflicts := conflictingCredentialRedirects(sc)
+	for i, r := range sc.EgressRedirects {
+		if unsafeRedirectReason(r) != "" {
+			out[i].verdict = redirectInert
+		} else if _, no := conflicts[i]; no {
+			out[i].verdict = redirectConflict
+		}
+	}
+	for i, first := range secondPortTokenRedirects(sc, have) {
+		if out[i].verdict == redirectUsed {
+			out[i] = redirectDecision{verdict: redirectSecondPort, firstPort: first}
+		}
+	}
+	return out
+}
+
 // ecosystemMirrorRows picks the one row per ecosystem whose To becomes that
 // ecosystem's tool config. The console suggests several hosts per ecosystem
 // (pypi.org and files.pythonhosted.org, proxy.golang.org and sum.golang.org,
@@ -208,17 +254,17 @@ func artifactBaseURLs(sc types.SiteConfig) map[string]string {
 // earlier row's on the same origin (conflictingCredentialRedirects) is skipped,
 // so the earlier row's mirror stands.
 func ecosystemMirrorRows(sc types.SiteConfig) map[string]types.EgressRedirect {
-	refused := conflictingCredentialRedirects(sc)
+	decisions := decideRedirects(sc, nil)
 	rows := map[string][]types.EgressRedirect{}
 	inert := map[string]bool{}
 	for i, r := range sc.EgressRedirects {
 		if r.Ecosystem == "" {
 			continue // network-only: no per-tool config file
 		}
-		if _, conflicts := refused[i]; conflicts {
+		switch decisions[i].verdict {
+		case redirectConflict:
 			continue // the earlier row of the origin is the one that is used
-		}
-		if unsafeRedirectReason(r) != "" {
+		case redirectInert:
 			inert[r.Ecosystem] = true // an inert row leaves its ecosystem without a mirror, not with a sibling's
 			continue
 		}
@@ -285,13 +331,15 @@ const redirectConflictRefusal = "Refused: another redirect for this host and por
 	"never per feed, so this redirect gets no mirror entry, no token and no tool config of its own, and the public hosts it replaces are not " +
 	"allowed through it; give each feed its own host, or the same token"
 
-// artifactGoSumDBOff reports whether the LAST go row opts out of checksum-database
-// verification, as it always has; the row that names the mirror (ecosystemMirrorRows)
-// does not decide it.
+// artifactGoSumDBOff reports whether the LAST eligible go row opts out of checksum-database
+// verification, as the last go row always did; the row that names the mirror (ecosystemMirrorRows)
+// does not decide it. A row that is not used (inert, or refused for a conflicting credential) decides nothing:
+// its setting is never paired with another row's mirror.
 func artifactGoSumDBOff(sc types.SiteConfig) bool {
+	decisions := decideRedirects(sc, nil)
 	off := false
-	for _, r := range sc.EgressRedirects {
-		if r.Ecosystem == "go" {
+	for i, r := range sc.EgressRedirects {
+		if r.Ecosystem == "go" && decisions[i].verdict == redirectUsed {
 			off = r.GoChecksumDBOff
 		}
 	}
@@ -359,13 +407,12 @@ func (s *Server) planArtifactRedirect(ctx context.Context, run types.AgentRun, s
 	// shared host with divergent token refs resolves first-sighted-wins stably
 	// without needing a sort.
 	seenHost := map[string]int{} // host -> the port its token was injected for
-	secondPort := secondPortTokenRedirects(sc, have)
-	conflicts := conflictingCredentialRedirects(sc)
+	decisions := decideRedirects(sc, have)
 	for i, r := range sc.EgressRedirects {
 		if r.TokenSecretRef == "" && r.TokenIntegrationRef == "" {
 			continue // no token configured for this redirect
 		}
-		if unsafeRedirectReason(r) != "" {
+		if decisions[i].verdict == redirectInert {
 			continue // inert: no token goes to a host this row names (auditInertRedirects says so)
 		}
 		// Scope: inject the corp token only for a run that actually
@@ -378,7 +425,8 @@ func (s *Server) planArtifactRedirect(ctx context.Context, run types.AgentRun, s
 		if host == "" {
 			continue
 		}
-		if first, refused := secondPort[i]; refused {
+		if decisions[i].verdict == redirectSecondPort {
+			first := decisions[i].firstPort
 			s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.artifact.redirect",
 				run.ID.String(), "denied", mustJSON(map[string]any{
 					"ecosystem": r.Ecosystem, "host": host, "port": redirectPort(r.To),
@@ -386,7 +434,7 @@ func (s *Server) planArtifactRedirect(ctx context.Context, run types.AgentRun, s
 				})))
 			continue
 		}
-		if _, refused := conflicts[i]; refused {
+		if decisions[i].verdict == redirectConflict {
 			s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.artifact.redirect",
 				run.ID.String(), "denied", mustJSON(map[string]any{
 					"ecosystem": r.Ecosystem, "host": host, "port": redirectPort(r.To), "reason": "credential_conflict",
@@ -491,11 +539,16 @@ func (s *Server) planArtifactRedirect(ctx context.Context, run types.AgentRun, s
 // such a redirect is refused outright: the plan injects nothing for it and substituteArtifactEgress adds no allow
 // entry for its host:port, so the first port's token is not carried to it by a redirect. Both read it, so they
 // cannot disagree. It covers token-bearing redirects only: a second port with no token, or a port the run's own
-// policy authors, is not refused here.
+// policy authors, is not refused here. A row refused for a conflicting credential neither reserves a port nor is
+// refused here; decideRedirects puts the two together.
 func secondPortTokenRedirects(sc types.SiteConfig, have map[string]bool) map[int]int {
 	first := map[string]int{}
 	var out map[int]int
+	conflicts := conflictingCredentialRedirects(sc)
 	for i, r := range sc.EgressRedirects {
+		if _, refused := conflicts[i]; refused {
+			continue // already refused for its credential: it reserves no port
+		}
 		if (r.TokenSecretRef == "" && r.TokenIntegrationRef == "") || unsafeRedirectReason(r) != "" || !artifactRedirectApplies(r, have) {
 			continue
 		}

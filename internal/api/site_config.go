@@ -382,11 +382,13 @@ func auditEgressRedirectPairs(redirects []types.EgressRedirect) ([]string, bool)
 }
 
 // goChecksumDBOffHosts is the sorted `to` of every go redirect that turns checksum-database
-// verification off, for site_config.write's datum and the setup warning.
+// verification off, for site_config.write's datum and the setup warning. A row that is not used (inert, or
+// refused for a conflicting credential, see decideRedirects) turns nothing off and is not listed.
 func goChecksumDBOffHosts(redirects []types.EgressRedirect) []string {
 	var out []string
-	for _, red := range redirects {
-		if red.Ecosystem == "go" && red.GoChecksumDBOff && unsafeRedirectReason(red) == "" {
+	decisions := decideRedirects(types.SiteConfig{EgressRedirects: redirects}, nil)
+	for i, red := range redirects {
+		if red.Ecosystem == "go" && red.GoChecksumDBOff && decisions[i].verdict == redirectUsed {
 			out = append(out, red.To)
 		}
 	}
