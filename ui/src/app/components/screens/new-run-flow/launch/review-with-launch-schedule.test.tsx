@@ -105,7 +105,9 @@ describe("Review makes a repeating schedule through the Name dialog", () => {
     expect(posted).toHaveBeenCalledTimes(1);
     const [method, body] = posted.mock.calls[0] as [string, Record<string, unknown>];
     expect(method).toBe("POST");
-    expect(Object.keys(body).sort()).toEqual(["every", "name", "request", "time", "time_zone"]);
+    // A weekly schedule carries the weekday its line named, for the server to check.
+    expect(Object.keys(body).sort()).toEqual(["every", "name", "request", "time", "time_zone", "weekday"]);
+    expect([0, 1, 2, 3, 4, 5, 6]).toContain(body.weekday);
     expect(body).toMatchObject({ name: "Nightly", every: "weekly", time: "09:00", time_zone: "Europe/London" });
     expect(body.request).toMatchObject({ shape: "agent_task", workload: { agent: "claude-code", task: "nightly report" } });
     expect(body.request).not.toHaveProperty("start_at");
