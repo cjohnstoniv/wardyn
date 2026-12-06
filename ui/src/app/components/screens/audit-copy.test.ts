@@ -171,6 +171,7 @@ describe("service audit rows", () => {
     ["credential.erase", "Erased a person's stored credentials", "Credential erasure failed", "Credential erasure refused"],
     ["person.deprovision", "Deprovisioned a person", "Person deprovisioning failed", "Person deprovisioning refused"],
     ["service_identity.retire", "Retired a service identity", "Retiring a service identity failed", "Retiring a service identity refused"],
+    ["inbound_trust.delete", "Removed an inbound trust", "Removing an inbound trust failed", "Removing an inbound trust refused"],
     ["token.revoke", "Revoked an API token", "Revoking an API token failed", "Revoking an API token refused"],
     ["session.revoke", "Signed a person out everywhere", "Signing a person out failed", "Signing a person out refused"],
     ["access.role_mapping.delete", "Removed a role mapping", "Removing a role mapping failed", "Removing a role mapping refused"],
@@ -182,6 +183,15 @@ describe("service audit rows", () => {
     expect(describeTabEvent(ev(action, "t1", { outcome: "failure" }))).toBe(`${failed} — t1`);
     expect(describeTabEvent(ev(action, "t1", { outcome: "denied" }))).toBe(`${refused} — t1`);
     expect(describeTabAction(ev(action, "t1", { outcome: "failure" }))).toBe(failed);
+  });
+
+  // The inbound federation rows show a verb, never the raw dotted action.
+  it.each([
+    ["inbound_federation.update", "Turned inbound federation on or off — inbound federation"],
+    ["inbound_trust.create", "Added an inbound trust — t1"],
+    ["inbound_trust.confirm", "Confirmed an inbound trust again — t1"],
+  ])("%s has a verb", (action, line) => {
+    expect(describeTabEvent(ev(action, action === "inbound_federation.update" ? "inbound federation" : "t1"))).toBe(line);
   });
 
   it("a person.erasure that failed on an unknown scope is not worded as an erasure", () => {

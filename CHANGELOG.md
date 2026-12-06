@@ -13,6 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
+- **The Audit page words the four inbound federation actions** (turning inbound federation on or off, and adding, confirming and removing an inbound trust) instead of showing the raw action name.
 - **The Walls pool inspector counts only runs that are running as running.** A pending or starting run no longer adds to the "running" figure.
 - **The Walls orbit and drag hint shows only in the 3D view.** The list and 2D views show just the keyboard keys.
 
