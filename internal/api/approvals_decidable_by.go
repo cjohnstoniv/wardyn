@@ -20,6 +20,12 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
+// runRead is one run's GetRun answer, kept for the rest of a listing.
+type runRead struct {
+	run types.AgentRun
+	err error
+}
+
 // maxDecidableByMe is how many rows decidable_by=me returns; a further decidable row sets X-Wardyn-Truncated.
 const maxDecidableByMe = 500
 
@@ -29,6 +35,12 @@ const maxDecidableByMe = 500
 // deciders rule governs. A hold the caller may not decide is left out, whether it exists or not, so the list
 // (and ?run_id= on it) tells no one of a request they could not decide. A portal's delegated token never gets
 // here: the route is not on its allow list. Limit and offset are not read; the cap is fixed.
+//
+// A run that cannot be read is an error (503 run_unreadable) for a security admin and for a hold on a run the
+// caller created, never a silently short list. A hold reached only through a unit rule cannot be shown to be the
+// caller's without the run, so while that run cannot be read it is left out and says nothing: someone a rule
+// genuinely names gets a short or empty list until the read recovers, and the list carries no mark that says so.
+// That is the price of not telling a caller no rule names of a hold they could not see.
 func (s *Server) listDecidableByMe(w http.ResponseWriter, r *http.Request) bool {
 	q := r.URL.Query()
 	if !q.Has("decidable_by") {
@@ -55,7 +67,7 @@ func (s *Server) listDecidableByMe(w http.ResponseWriter, r *http.Request) bool 
 	if !ok {
 		return true
 	}
-	runs := map[uuid.UUID]types.AgentRun{}
+	runs := map[uuid.UUID]runRead{} // each run's read, a failed one too, so a run is read and logged once per listing
 	rows := []types.ApprovalRequest{}
 	truncated := false
 	var clock time.Time // the database's clock, read once and only when a row has a window to check
@@ -74,33 +86,40 @@ pages:
 			if ap.State != types.ApprovalPending || ap.Kind == types.ApprovalHumanTakeover || (runID != uuid.Nil && ap.RunID != runID) {
 				continue // a takeover is answered by taking over or declining, never decided
 			}
-			run, seen := runs[ap.RunID]
+			rd, seen := runs[ap.RunID]
 			if !seen {
-				if run, err = s.cfg.Store.GetRun(r.Context(), ap.RunID); errors.Is(err, store.ErrNotFound) {
-					continue // a run that is gone decides nothing
-				} else if err != nil {
+				rd.run, rd.err = s.cfg.Store.GetRun(r.Context(), ap.RunID)
+				if rd.err != nil && !errors.Is(rd.err, store.ErrNotFound) {
 					slog.ErrorContext(r.Context(), "api: read a run for the decidable approvals",
-						slog.String("run_id", ap.RunID.String()), slog.Any("err", err))
-					if !cand.Mine && !s.isSecurityOperator(r.Context()) {
-						// A row reached only through a unit is the caller's to see only if a rule names them, which
-						// the run says. A 503 here would tell a caller no rule names of a hold they cannot see.
-						continue
-					}
-					// Not "nothing to decide": a list that skipped the caller's own would read as a complete one.
-					writeErrorReason(w, http.StatusServiceUnavailable, reasonRunUnreadable,
-						"A run could not be read, so the approvals you can decide could not be listed. Try again.")
-					return true
+						slog.String("run_id", ap.RunID.String()), slog.Any("err", rd.err))
 				}
-				runs[ap.RunID] = run
+				runs[ap.RunID] = rd
+			}
+			if errors.Is(rd.err, store.ErrNotFound) {
+				continue // a run that is gone decides nothing
+			}
+			if rd.err != nil {
+				if !cand.Mine && !s.isSecurityOperator(r.Context()) {
+					// A row reached only through a unit is the caller's to see only if a rule names them, which
+					// the run says. A 503 here would tell a caller no rule names of a hold they cannot see.
+					continue
+				}
+				// Not "nothing to decide": a list that skipped the caller's own would read as a complete one.
+				writeErrorReason(w, http.StatusServiceUnavailable, reasonRunUnreadable,
+					"A run could not be read, so the approvals you can decide could not be listed. Try again.")
+				return true
+			}
+			run := rd.run
+			// The caller's own verdict first: a clock that cannot be read fails only a request that has a row
+			// to show, so a hold the caller may not decide cannot turn an empty 200 into a 500.
+			if !s.mayDecide(r, ap, run) {
+				continue
 			}
 			if live, err := s.stillOpen(r, ap, run, &clock); err != nil {
 				writeServerError(w, r, "read the database's clock", err)
 				return true
 			} else if !live {
 				continue // the decide path refuses it, so it must not take a place under the cap
-			}
-			if !s.mayDecide(r, ap, run) {
-				continue
 			}
 			if len(rows) == maxDecidableByMe {
 				truncated = true
@@ -112,7 +131,7 @@ pages:
 	rows, _ = s.withHoldProjectionAll(r, func() ([]types.ApprovalRequest, error) { return rows, nil })()
 	principal := principalFromRequest(r)
 	for i := range rows {
-		if by := runs[rows[i].RunID].CreatedBy; by != "" && by != principal {
+		if by := runs[rows[i].RunID].run.CreatedBy; by != "" && by != principal {
 			rows[i].RequestedBy = by
 		}
 	}

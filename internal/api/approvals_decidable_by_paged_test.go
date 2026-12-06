@@ -121,11 +121,20 @@ func TestDecidableByMeCutsAtTheCapInTheFirstPage(t *testing.T) {
 // decidableRunReadFails is decidersStore whose GetRun answers err.
 type decidableRunReadFails struct {
 	*decidersStore
-	err error
+	err   error
+	reads int // the GetRun calls made
 }
 
 func (s *decidableRunReadFails) GetRun(context.Context, uuid.UUID) (types.AgentRun, error) {
+	s.reads++
 	return types.AgentRun{}, s.err
+}
+
+// decidableClockFails is decidersStore whose database clock cannot be read.
+type decidableClockFails struct{ *decidersStore }
+
+func (decidableClockFails) DatabaseNow(context.Context) (time.Time, error) {
+	return time.Time{}, errors.New("clock down")
 }
 
 // TestDecidableByMeRunReadFailure: a run that cannot be read is a retryable error, never an approval left out of
@@ -163,6 +172,20 @@ func TestDecidableByMeUnreadableRunNeedsAVisibleRow(t *testing.T) {
 	if hidden.Code != http.StatusOK || none.Code != http.StatusOK || hidden.Body.String() != none.Body.String() {
 		t.Errorf("a hidden hold: %d %s, nothing waiting: %d %s, want the same 200 answer", hidden.Code, hidden.Body, none.Code, none.Body)
 	}
+	// Someone the unit's rule names (a unit admin) sees the hold while the run reads, and while it does not gets the
+	// same short list as anyone else: the list says nothing of what it could not show.
+	admin := dcMember(t, dcAdmin)
+	if w, rows := empty.inbox(admin, "?decidable_by=me"); w.Code != http.StatusOK || len(rows) != 0 {
+		t.Fatalf("a named decider, nothing waiting: %d, %d rows", w.Code, len(rows))
+	}
+	if w, rows := f.inbox(admin, "?decidable_by=me"); w.Code != http.StatusOK || len(rows) != 0 {
+		t.Errorf("a named decider with the run unreadable: %d, %d rows %s, want 200 and a short (empty) list", w.Code, len(rows), w.Body)
+	}
+	f.srv.cfg.Store = f.st
+	if w, rows := f.inbox(admin, "?decidable_by=me"); w.Code != http.StatusOK || len(rows) != 1 {
+		t.Errorf("a named decider with the run readable: %d, %d rows, want the one hold", w.Code, len(rows))
+	}
+	f.srv.cfg.Store = failing
 	for who, c := range map[string]*http.Cookie{"the run's owner": dcMember(t, dcOwner), "a security admin": dcSecurity(t, dcSec)} {
 		if w, _ := f.inbox(c, "?decidable_by=me"); w.Code != http.StatusServiceUnavailable || wireReason(t, w) != reasonRunUnreadable {
 			t.Errorf("%s with the run unreadable: %d %s, want 503 %s", who, w.Code, w.Body, reasonRunUnreadable)
@@ -209,37 +232,80 @@ func TestDecidableByMeNilRunID(t *testing.T) {
 }
 
 // TestDecidableByMeCutsTiesByIDAscending: rows of one instant are cut at the cap in id order, with and without
-// the database's paging, so the two reads keep the same rows.
+// the database's paging, so the two reads keep the same rows. One set of rows serves both reads.
 func TestDecidableByMeCutsTiesByIDAscending(t *testing.T) {
-	read := func(paged bool) []string {
-		f := newDCFix(t)
-		if paged {
-			f.srv.cfg.Approvals = &decidablePageApprovals{ruleApprovals: f.aps}
-		}
-		f.seedAged(types.ApprovalEgressDomain, f.run.ID, maxDecidableByMe+5, time.Now().UTC())
-		f.aps.mu.Lock()
-		at := time.Now().UTC().Truncate(time.Second)
-		for id, ap := range f.aps.byID {
-			ap.RequestedAt = at
-			f.aps.byID[id] = ap
-		}
-		ids := make([]string, 0, len(f.aps.byID))
-		for id := range f.aps.byID {
-			ids = append(ids, id.String())
-		}
-		f.aps.mu.Unlock()
-		sort.Strings(ids)
+	f := newDCFix(t)
+	f.seedAged(types.ApprovalEgressDomain, f.run.ID, maxDecidableByMe+5, time.Now().UTC())
+	at := time.Now().UTC().Truncate(time.Second)
+	f.aps.mu.Lock()
+	want := make([]string, 0, len(f.aps.byID))
+	for id, ap := range f.aps.byID {
+		ap.RequestedAt = at
+		f.aps.byID[id] = ap
+		want = append(want, id.String())
+	}
+	f.aps.mu.Unlock()
+	sort.Strings(want)
+	want = want[:maxDecidableByMe]
+
+	read := func() []string {
 		_, rows := f.inbox(dcSecurity(t, dcSec), "?decidable_by=me")
 		got := make([]string, len(rows))
 		for i, r := range rows {
 			got[i] = r["id"].(string)
 		}
-		if !slices.Equal(got, ids[:maxDecidableByMe]) {
-			t.Errorf("paged=%v: the cut kept %d ids not the lowest %d in order", paged, len(got), maxDecidableByMe)
-		}
 		return got
 	}
-	if a, b := read(false), read(true); !slices.Equal(a, b) {
-		t.Error("the paged and unpaged reads kept different rows at the cap")
+	if got := read(); !slices.Equal(got, want) {
+		t.Errorf("unpaged: the cut kept %d ids, not the lowest %d in order", len(got), len(want))
+	}
+	f.srv.cfg.Approvals = &decidablePageApprovals{ruleApprovals: f.aps}
+	if got := read(); !slices.Equal(got, want) {
+		t.Errorf("paged: the cut kept %d ids, not the lowest %d in order", len(got), len(want))
+	}
+}
+
+// TestDecidableByMeClockFailureNeedsAVisibleRow: a database clock that cannot be read fails a request that has a
+// row the caller may decide and has a deadline to check, and only that one: a hold the caller may not decide
+// leaves the answer what an empty list's is.
+func TestDecidableByMeClockFailureNeedsAVisibleRow(t *testing.T) {
+	later := time.Now().UTC().Add(time.Hour)
+	setup := func(withHold bool) *dcFix {
+		f := newDCFix(t)
+		dcInboxRules(f)
+		if withHold {
+			ap := f.hold(types.DeciderKindEgressDomain)
+			f.aps.mu.Lock()
+			ap.ExpiresAt = &later
+			f.aps.byID[ap.ID] = ap
+			f.aps.mu.Unlock()
+		}
+		f.srv.cfg.Store = decidableClockFails{f.st}
+		return f
+	}
+	hidden, _ := setup(true).inbox(dcMember(t, dcOther), "?decidable_by=me")
+	none, _ := setup(false).inbox(dcMember(t, dcOther), "?decidable_by=me")
+	if hidden.Code != http.StatusOK || none.Code != http.StatusOK || hidden.Body.String() != none.Body.String() {
+		t.Errorf("a hidden hold with a deadline: %d %s, nothing waiting: %d %s, want the same 200 answer", hidden.Code, hidden.Body, none.Code, none.Body)
+	}
+	if w, _ := setup(true).inbox(dcSecurity(t, dcSec), "?decidable_by=me"); w.Code != http.StatusInternalServerError {
+		t.Errorf("a security admin's row with a deadline and no clock: %d %s, want 500", w.Code, w.Body)
+	}
+}
+
+// TestDecidableByMeReadsAFailedRunOnce: a run that cannot be read is read, and logged, once per listing however many
+// holds it has, and every hold on it is classified from that one failure.
+func TestDecidableByMeReadsAFailedRunOnce(t *testing.T) {
+	for who, c := range map[string]*http.Cookie{"a member who cannot see them": dcMember(t, dcOther), "a security admin": dcSecurity(t, dcSec), "the run's owner": dcMember(t, dcOwner)} {
+		f := newDCFix(t)
+		dcInboxRules(f)
+		f.srv.cfg.Approvals = &decidablePageApprovals{ruleApprovals: f.aps}
+		f.seedAged(types.ApprovalEgressDomain, f.run.ID, 5, time.Now().UTC())
+		failing := &decidableRunReadFails{decidersStore: f.st, err: errors.New("run store down")}
+		f.srv.cfg.Store = failing
+		f.inbox(c, "?decidable_by=me")
+		if failing.reads != 1 {
+			t.Errorf("%s: %d reads of one failed run for 5 holds, want 1", who, failing.reads)
+		}
 	}
 }
