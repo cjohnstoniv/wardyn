@@ -345,18 +345,29 @@ func TestDriveHomesNotNamedDetail_AnUnreadableHoldsTableNamesTheGrant(t *testing
 	}
 }
 
-// TestVMSnapshotsCheck: ready VM snapshot rows leave the restore incomplete, as does a manifest that does not count
-// them; none ready passes. The count survives the manifest's JSON, a zero included.
+// TestVMSnapshotsCheck: a ready VM snapshot row in the manifest or in the restored database leaves the restore
+// incomplete, as does a count that is not known on either side; none ready on both sides passes. A zero in the manifest
+// does not excuse a ready row in the restore. The manifest's count survives its JSON, a zero included.
 func TestVMSnapshotsCheck(t *testing.T) {
-	three, none := 3, 0
-	if c := vmSnapshotsCheck(rehearseSet{VMSnapshotsReady: &three}); c.Result != resultIncomplete || c.Counts["ready"] != 3 || !strings.Contains(c.Detail, "3 ready VM snapshot rows") {
-		t.Errorf("three ready = %+v; want incomplete counting 3", c)
+	three, one, none := 3, 1, 0
+	for name, tc := range map[string]struct {
+		manifest, restored *int
+		want               string
+	}{
+		"ready in the manifest":                      {&three, &none, resultIncomplete},
+		"zero in the manifest, ready in the restore": {&none, &one, resultIncomplete},
+		"ready on both sides":                        {&three, &three, resultIncomplete},
+		"none on either side":                        {&none, &none, resultPass},
+		"manifest uncounted":                         {nil, &none, resultIncomplete},
+		"restore uncounted":                          {&none, nil, resultIncomplete},
+	} {
+		if c := vmSnapshotsCheck(rehearseSet{VMSnapshotsReady: tc.manifest}, tc.restored); c.Result != tc.want {
+			t.Errorf("%s: %+v; want %s", name, c, tc.want)
+		}
 	}
-	if c := vmSnapshotsCheck(rehearseSet{VMSnapshotsReady: &none}); c.Result != resultPass {
-		t.Errorf("none ready = %+v; want pass", c)
-	}
-	if c := vmSnapshotsCheck(rehearseSet{}); c.Result != resultIncomplete || !strings.Contains(c.Detail, "does not count") {
-		t.Errorf("uncounted = %+v; want incomplete saying the manifest does not count them", c)
+	c := vmSnapshotsCheck(rehearseSet{VMSnapshotsReady: &none}, &one)
+	if c.Counts["ready"] != 1 || c.Counts["manifest_ready"] != 0 || !strings.Contains(c.Detail, "1 ready VM snapshot rows in the restored database (0 in the manifest)") {
+		t.Errorf("zero in the manifest, one in the restore = %+v; want both counts named", c)
 	}
 	for _, n := range []*int{&none, &three} {
 		body, err := json.Marshal(recoveryManifest{VMSnapshotsReady: n})

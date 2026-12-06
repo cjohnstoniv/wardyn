@@ -553,7 +553,9 @@ func TestRecoveryRehearseMode_AFIFOSpoolRefusesWithoutHanging(t *testing.T) {
 	requireExit(t, err, exitMigrateRefused, "spool.jsonl")
 }
 
-// limitedRoleDSN makes a role that can read every table but drive_object_holds, and returns dsn reached as it.
+// limitedRoleDSN makes a role that can read every table but drive_object_holds, and returns dsn reached as it. A
+// role belongs to the cluster, not the database, so it is dropped when the test ends (its grants first), and the test
+// skips where the server refuses to create one.
 func limitedRoleDSN(t *testing.T, dsn string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -563,8 +565,24 @@ func limitedRoleDSN(t *testing.T, dsn string) string {
 	}
 	defer admin.Close()
 	role := "manifest_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	password := "pw-" + uuid.NewString()
+	if _, err := admin.Exec(ctx, `CREATE ROLE `+role+` LOGIN PASSWORD '`+password+`'`); err != nil {
+		t.Skipf("the server refuses to create a role: %v", err)
+	}
+	t.Cleanup(func() {
+		c, err := db.Connect(context.Background(), dsn)
+		if err != nil {
+			t.Logf("drop role %s: %v", role, err)
+			return
+		}
+		defer c.Close()
+		for _, stmt := range []string{`DROP OWNED BY ` + role, `DROP ROLE IF EXISTS ` + role} {
+			if _, err := c.Exec(context.Background(), stmt); err != nil {
+				t.Logf("%s: %v", stmt, err)
+			}
+		}
+	})
 	for _, stmt := range []string{
-		`CREATE ROLE ` + role + ` LOGIN PASSWORD 'limited-role-pw'`,
 		`GRANT SELECT ON ALL TABLES IN SCHEMA public TO ` + role,
 		`REVOKE ALL ON drive_object_holds FROM ` + role,
 	} {
@@ -576,7 +594,7 @@ func limitedRoleDSN(t *testing.T, dsn string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	u.User = url.UserPassword(role, "limited-role-pw")
+	u.User = url.UserPassword(role, password)
 	return u.String()
 }
 
@@ -694,10 +712,51 @@ func TestRecoveryManifest_ATeamDriveAllocatedToAGroupIsNamedOnlyWhileTeamDrivesA
 	}
 }
 
-// TestRecoveryFiles_VMSnapshotsTheManifestCountsLeaveTheRehearsalIncomplete: the manifest records the count of ready
-// VM snapshot rows (none here, as zero and not as unknown); a manifest that counts ready snapshots ends the rehearsal
-// incomplete, exit five, naming the count.
-func TestRecoveryFiles_VMSnapshotsTheManifestCountsLeaveTheRehearsalIncomplete(t *testing.T) {
+// addReadySnapshot inserts a runner and a ready VM snapshot row of it into the rig's target database.
+func (rg *rehearseRig) addReadySnapshot() {
+	rg.t.Helper()
+	ctx := context.Background()
+	pool, err := db.Connect(ctx, rg.targetDSN)
+	if err != nil {
+		rg.t.Fatal(err)
+	}
+	defer pool.Close() // the rehearsal refuses a target that has another client
+	runner := uuid.New()
+	if _, err := pool.Exec(ctx, `INSERT INTO runners (id, owner, public_key, key_fingerprint, state, max_runs)
+		VALUES ($1, 'sub-a', decode(repeat('ab', 32), 'hex'), $2, 'claimed', 2)`, runner, runner.String()); err != nil {
+		rg.t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO machine_snapshots (id, owner_subject, runner_id, machine_kind, image_ref, image_id, vm_machine, layer_name, state)
+		VALUES ($1, 'sub-a', $2, 'linux_vm', 'example.invalid/img:1', 'img-1', '{}'::jsonb, 'layer-1', 'ready')`, uuid.New(), runner); err != nil {
+		rg.t.Fatal(err)
+	}
+}
+
+// TestRecoveryFiles_AReadyVMSnapshotTheManifestCountsLeavesTheRehearsalIncomplete: the manifest is taken over a database
+// with one ready snapshot row, so it records one (not unknown), and the rehearsal ends incomplete, exit five, naming
+// the count on both sides.
+func TestRecoveryFiles_AReadyVMSnapshotTheManifestCountsLeavesTheRehearsalIncomplete(t *testing.T) {
+	rg := newRehearseRig(t)
+	rg.addReadySnapshot()
+	dir := rg.stagedSet()
+	m, err := readRecoveryManifest(dir, "verify the set")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.VMSnapshotsReady == nil || *m.VMSnapshotsReady != 1 {
+		t.Fatalf("manifest vm_snapshots_ready = %v; want a recorded 1", m.VMSnapshotsReady)
+	}
+	r := rg.runSet(dir)
+	requireExit(t, r.err, exitRehearseIncomplete)
+	if c, _ := r.check("vm_snapshots"); c.Result != resultIncomplete || c.Counts["ready"] != 1 || c.Counts["manifest_ready"] != 1 {
+		t.Errorf("vm_snapshots = %+v; want incomplete counting 1 on both sides", c)
+	}
+}
+
+// TestRecoveryFiles_AReadyVMSnapshotOnlyTheRestoreHoldsLeavesTheRehearsalIncomplete: the manifest, taken before the
+// snapshot row existed, records zero, and the restored database the rehearsal reads has a ready row. The manifest's
+// zero does not excuse it: the check is incomplete, naming one in the restore and none in the manifest.
+func TestRecoveryFiles_AReadyVMSnapshotOnlyTheRestoreHoldsLeavesTheRehearsalIncomplete(t *testing.T) {
 	rg := newRehearseRig(t)
 	dir := rg.stagedSet()
 	m, err := readRecoveryManifest(dir, "verify the set")
@@ -707,10 +766,11 @@ func TestRecoveryFiles_VMSnapshotsTheManifestCountsLeaveTheRehearsalIncomplete(t
 	if m.VMSnapshotsReady == nil || *m.VMSnapshotsReady != 0 {
 		t.Fatalf("manifest vm_snapshots_ready = %v; want a recorded zero", m.VMSnapshotsReady)
 	}
-	rg.editManifest(dir, func(m *recoveryManifest) { two := 2; m.VMSnapshotsReady = &two })
+	rg.addReadySnapshot()
 	r := rg.runSet(dir)
 	requireExit(t, r.err, exitRehearseIncomplete)
-	if c, _ := r.check("vm_snapshots"); c.Result != resultIncomplete || c.Counts["ready"] != 2 || !strings.Contains(c.Detail, "2 ready VM snapshot rows") {
-		t.Errorf("vm_snapshots with two ready = %+v; want incomplete counting 2", c)
+	c, _ := r.check("vm_snapshots")
+	if c.Result != resultIncomplete || c.Counts["ready"] != 1 || c.Counts["manifest_ready"] != 0 {
+		t.Errorf("vm_snapshots = %+v; want incomplete counting 1 in the restore and 0 in the manifest", c)
 	}
 }
