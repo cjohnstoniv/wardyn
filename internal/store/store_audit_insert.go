@@ -56,6 +56,7 @@ func InsertAuditEvent(ctx context.Context, pool *pgxpool.Pool, ev *types.AuditEv
 	// The cap lives at the one INSERT every audit writer reaches (api server,
 	// broker, identity, approval sweeper, spool drain), not in Server.auditEvent,
 	// which internal/approval bypasses by building its own AuditEvent values.
+	SanitizeAuditEvent(ev)
 	ev.Target = CapAuditTarget(ev.Target)
 	dataJSON, err := json.Marshal(ev.Data)
 	if err != nil {

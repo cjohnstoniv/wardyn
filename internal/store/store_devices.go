@@ -235,6 +235,9 @@ func FederatedRowProblem(r types.FederatedAuditRow) string {
 	if r.DeviceID != nil {
 		return "device_id is set by this organisation, not claimed"
 	}
+	if strings.Contains(r.Target, auditNUL) { // CapAuditTarget replaces it now; a claimed target is stored as claimed
+		return "target holds a NUL"
+	}
 	if CapAuditTarget(r.Target) != r.Target {
 		return fmt.Sprintf("target exceeds %d bytes", MaxAuditTargetLen)
 	}
@@ -374,6 +377,8 @@ func (s PG) IngestDeviceAudit(ctx context.Context, deviceID uuid.UUID, peer stri
 		return DeviceIngestResult{}, fmt.Errorf("store: lock audit chain (waited up to %s; another transaction that inserted into audit_events may still be open): %w",
 			db.AuditChainLockTimeout, err)
 	}
+	// Not SanitizeAuditEvent: a federated row is stored as the device claimed it, so the claim re-checks from the
+	// stored row (FederatedRowProblem); replacing a NUL here would make the stored row differ from its claim.
 	const insertQ = `SELECT seq FROM audit_append($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`
 	for _, r := range toIngest {
 		data, err := mergeDeviceOrigin(deviceID, r, audit.ProxyPeer(ctx))

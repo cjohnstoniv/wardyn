@@ -940,6 +940,9 @@ func appendAuditEventTx(ctx context.Context, tx Querier, ev types.AuditEvent) (t
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, db.AuditChainLockKey); err != nil {
 		return types.AuditEvent{}, fmt.Errorf("broker: lock audit chain (waited up to %s): %w", db.AuditChainLockTimeout, err)
 	}
+	// Not store.SanitizeAuditEvent: this row is a credential mint written by the broker itself, whose fields come
+	// from its own grant and approval rows, never from a request path a sandbox chose, and the broker does not
+	// import the store.
 	const q = `SELECT seq, COALESCE(prev_hash, ''), COALESCE(row_hash, '') FROM audit_append($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`
 	var seq int64
 	if err := tx.QueryRow(ctx, q,
