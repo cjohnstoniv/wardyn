@@ -4,7 +4,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { test, expect, ADMIN_TOKEN, gotoConsole, mockMemberRole, navTo, navToRoute, sql } from "./fixtures";
+import { test, expect, ADMIN_TOKEN, gotoConsole, layoutSettled, mockMemberRole, navTo, navToRoute, sql } from "./fixtures";
 import { CHANGE_HEADING, POLICY_TAB, SUMMARY } from "../src/app/components/screens/run-detail/policy-tab-copy";
 import { GIT_PAT_SCOPE } from "../src/app/components/wardyn/copy";
 import type { Page } from "@playwright/test";
@@ -182,8 +182,11 @@ test.describe("Run detail — the Policy tab (#1425)", () => {
       });
       expect(reads).toBe(0);
 
-      // The identity rail's Policy row is a View link that opens the tab.
-      await page.getByRole("button", { name: "View", exact: true }).click();
+      // The identity rail's Policy row is a View link that opens the tab. The shell's banners arrive as lazy
+      // chunks and push the page down, so the click waits for the link to stop moving (#4017).
+      const view = page.getByRole("button", { name: "View", exact: true });
+      await layoutSettled(view);
+      await view.click();
       await expect(page.getByRole("tab", { name: POLICY_TAB.tab })).toHaveAttribute("data-state", "active");
       const tab = page.getByTestId("run-policy-tab");
       await expect(tab).toBeVisible();
