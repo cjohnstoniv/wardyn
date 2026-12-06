@@ -97,6 +97,9 @@ func TestRunCmd_WaitClassifiesTheCompletionEvidence(t *testing.T) {
 		{"a driver's negative stand-in", completionRow(`{"exit_code":-1,"state":"FAILED"}`), 1, "no agent exit code recorded;", true},
 		{"a lost kernel policy", completionRow(`{"exit_code":99,"state":"FAILED","reason":"kernel_enforce_lost"}`), 1, "no agent exit code recorded;", true},
 		{"a genuine 99", completionRow(`{"exit_code":99,"state":"FAILED"}`), 99, "agent exit code 99", true},
+		{"a diagnostic row and nothing else", completionRow(`{"error":"Wait agent exec: probe failed"}`), 1, "did not appear", false},
+		{"a watcher panic row and nothing else", completionRow(`{"panic":"driver bug"}`), 1, "did not appear", false},
+		{"a payload that does not decode", completionRow(`{"exit_code":"3"}`), 1, "could not be read", false},
 		{"no row", func(_ int32, w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("[]")) }, 1, "did not appear", false},
 		{"an unreadable trail", func(_ int32, w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }, 1, "could not be read", false},
 	} {
@@ -169,36 +172,75 @@ func TestRunCmd_WaitReadsTheRunsOwnExitCode(t *testing.T) {
 	}
 }
 
-// A create or dispatch failure writes no run.complete row, so a task run whose record shows no exec id ends the wait
-// at once, with no read of the trail, whatever the window. A run whose record does not prove it (an exec id, an
-// interactive run, no task, a runner's run) is read through the window.
-func TestRunCmd_WaitEndsAtOnceForARunWhoseAgentWasNeverExecd(t *testing.T) {
-	runner := uuid.New()
-	for _, tc := range []struct {
-		name   string
-		shape  func(*types.AgentRun)
-		atOnce bool
-	}{
-		{"a task run with no exec id", func(r *types.AgentRun) { r.Task = "fix the build" }, true},
-		{"a task run that recorded its exec id", func(r *types.AgentRun) { r.Task, r.AgentExecID = "fix the build", "exec-1" }, false},
-		{"an interactive run", func(r *types.AgentRun) { r.Task, r.Interactive = "fix the build", true }, false},
-		{"a run with no task", func(*types.AgentRun) {}, false},
-		{"a run on a runner", func(r *types.AgentRun) { r.Task, r.RunnerID = "fix the build", &runner }, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			setWaitPollInterval(t, time.Millisecond)
-			completionWait = 150 * time.Millisecond
-			srv, reads := completionServer(t, func(_ int32, w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("[]")) }, tc.shape)
-			_, ee, err := waitOnFailed(t, srv)
-			if ee == nil || ee.code != 1 || !strings.Contains(err.Error(), "no agent exit code recorded") {
-				t.Fatalf("err = %v, want exit 1 with no agent exit code", err)
+// A create or dispatch failure writes no run.complete row and nothing on the run proves its agent never started, so it
+// waits the bounded window whatever its record shows, then exits 1 naming the missing row; it never says the agent never
+// started. A legacy-shaped run, with an empty exec id and a real exit that lands later, reports that code.
+func TestRunCmd_WaitDoesNotJudgeTheAgentFromTheRunRecord(t *testing.T) {
+	setWaitPollInterval(t, time.Millisecond)
+	completionWait = 150 * time.Millisecond
+	task := func(r *types.AgentRun) { r.Task = "fix the build" } // no agent exec id
+	t.Run("a dispatch failure waits the window", func(t *testing.T) {
+		srv, reads := completionServer(t, func(_ int32, w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("[]")) }, task)
+		_, ee, err := waitOnFailed(t, srv)
+		if ee == nil || ee.code != 1 || !strings.Contains(err.Error(), "did not appear") || strings.Contains(err.Error(), "never started") {
+			t.Fatalf("err = %v, want exit 1 saying the row did not appear, and not that the agent never started", err)
+		}
+		if reads.Load() < 3 {
+			t.Errorf("%d reads of the completion rows, want it to read through the window", reads.Load())
+		}
+	})
+	t.Run("an empty exec id and a real delayed exit", func(t *testing.T) {
+		completionWait = 10 * time.Second
+		srv, _ := completionServer(t, func(n int32, w http.ResponseWriter, r *http.Request) {
+			if n < 3 {
+				_, _ = w.Write([]byte("[]"))
+				return
 			}
-			if got := reads.Load() == 0; got != tc.atOnce {
-				t.Errorf("%d reads of the completion rows; ended with no read = %v, want %v", reads.Load(), got, tc.atOnce)
-			}
-			if tc.atOnce && !strings.Contains(err.Error(), "the agent never started") {
-				t.Errorf("err = %v, want it to say the agent never started", err)
-			}
-		})
+			completionRow(`{"exit_code":4,"state":"FAILED"}`)(n, w, r)
+		}, task)
+		if _, ee, err := waitOnFailed(t, srv); ee == nil || ee.code != 4 {
+			t.Fatalf("err = %v, want exit 4, the code the late row carried", err)
+		}
+	})
+}
+
+// A run whose hint says the agent started and its exec id could not be persisted was stopped with no watcher, so no
+// row will come: the evidence is read once, and the run ends with no exit, neither waiting nor saying the agent never
+// started. A row that does exist still wins.
+func TestRunCmd_WaitEndsForARunWhoseTrackingWasLost(t *testing.T) {
+	setWaitPollInterval(t, time.Millisecond)
+	completionWait = 10 * time.Second
+	lost := func(r *types.AgentRun) {
+		r.Task = "fix the build"
+		r.FailureHint = "the agent started but its exec id could not be persisted, so the run could not be tracked"
+	}
+	srv, reads := completionServer(t, func(_ int32, w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("[]")) }, lost)
+	_, ee, err := waitOnFailed(t, srv)
+	if ee == nil || ee.code != 1 || strings.Contains(err.Error(), "never started") || strings.Contains(err.Error(), "did not appear") {
+		t.Fatalf("err = %v, want exit 1 with no agent exit code, neither never started nor a missing row", err)
+	}
+	if reads.Load() != 1 {
+		t.Errorf("%d reads of the completion rows, want one", reads.Load())
+	}
+	srv, _ = completionServer(t, completionRow(`{"exit_code":7,"state":"FAILED"}`), lost)
+	if _, ee, err := waitOnFailed(t, srv); ee == nil || ee.code != 7 {
+		t.Fatalf("err = %v, want exit 7 from the row that exists", err)
+	}
+}
+
+// A diagnostic run.complete row (a probe failure, a watcher panic) is written without ending the run, so it is not an
+// answer: the wait reads on, and the real exit that follows inside the window is the code.
+func TestRunCmd_WaitReadsPastADiagnosticRow(t *testing.T) {
+	setWaitPollInterval(t, time.Millisecond)
+	completionWait = 10 * time.Second
+	srv, _ := completionServer(t, func(n int32, w http.ResponseWriter, r *http.Request) {
+		if n < 4 {
+			completionRow(`{"error":"Wait agent exec: probe failed"}`)(n, w, r)
+			return
+		}
+		completionRow(`{"exit_code":5,"state":"FAILED"}`)(n, w, r)
+	})
+	if _, ee, err := waitOnFailed(t, srv); ee == nil || ee.code != 5 {
+		t.Fatalf("err = %v, want exit 5, the real exit that followed the diagnostic row", err)
 	}
 }

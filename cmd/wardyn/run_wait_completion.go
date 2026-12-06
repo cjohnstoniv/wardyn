@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,6 +20,12 @@ import (
 // ended by an older writer carries no exit_code of its own, and the row can land later than one poll.
 var completionWait = 30 * time.Second
 
+// completionWindow is the one context that bounds the reads of a run's end, the optional lookups of its reason
+// included: the earlier of the wait's deadline and completionWait.
+func completionWindow(waitCtx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(waitCtx, completionWait)
+}
+
 // completionKind is what a read of a run's run.complete audit rows says about the agent's exit.
 type completionKind int
 
@@ -29,6 +36,10 @@ const (
 	completionNoExit                           // a row with no exit of the agent's own: none recorded, a driver's negative stand-in, or a lost kernel policy
 	completionCode                             // the agent's own exit code
 )
+
+// trackingLostHint opens the failure hint of a run whose agent started and was then stopped because its exec id could
+// not be persisted (internal/api/runs_dispatch_start.go): no completion watcher ran, so no run.complete row follows.
+const trackingLostHint = "the agent started but its exec id could not be persisted"
 
 // kernelEnforceLostReason tags a run.complete row whose exit_code is Wardyn's own code for a lost kernel policy.
 const kernelEnforceLostReason = "kernel_enforce_lost"
@@ -65,15 +76,27 @@ func completionOf(ctx context.Context, c *sdk.Client, runID uuid.UUID) (code int
 			ExitCode    *int   `json:"exit_code"`
 			ExecStarted *bool  `json:"exec_started"`
 			Reason      string `json:"reason"`
+			State       string `json:"state"`
+			Error       any    `json:"error"`
+			Panic       any    `json:"panic"`
 		}
-		_ = json.Unmarshal(e.Data, &d)
+		if json.Unmarshal(e.Data, &d) != nil { // a payload that does not decode is not a row that says there was no exit
+			if kind == completionAbsent {
+				kind = completionUnreadable
+			}
+			continue
+		}
 		switch {
+		case d.State == "" && (d.Error != nil || d.Panic != nil) && (d.ExecStarted == nil || *d.ExecStarted):
+			// A diagnostic row (a watcher panic, a probe failure, a failed state write) is written without ending the
+			// run, and the real completion can follow: it is unresolved, as an absent row is. Only a row that carries
+			// the run's end (its state) or says the agent never started resolves the wait.
 		case d.ExecStarted != nil && !*d.ExecStarted:
 			if kind != completionCode {
 				kind = completionNoAgent
 			}
 		case d.ExitCode == nil || *d.ExitCode < 0 || d.Reason == kernelEnforceLostReason:
-			if kind == completionAbsent {
+			if kind == completionAbsent || kind == completionUnreadable {
 				kind = completionNoExit
 			}
 		default:
@@ -83,38 +106,29 @@ func completionOf(ctx context.Context, c *sdk.Client, runID uuid.UUID) (code int
 	return code, kind
 }
 
-// agentNeverExecd reports whether the run's own record proves its agent was never started, so no run.complete row with
-// an exit will come: a task run on this server's own container runtime whose dispatch never recorded an exec id. That
-// is the server's rule for a stranded run (agentNotStarted, internal/api/run_exec.go), and a create or dispatch failure
-// (an image that cannot be pulled) leaves exactly this and writes no run.complete row. A run on a runner or a VM is not
-// judged by it, as the server does not judge them by it.
-func agentNeverExecd(run types.AgentRun) bool {
-	return !run.Interactive && run.Task != "" && run.AgentExecID == "" && run.RunnerID == nil && !run.MachineKind.IsVM()
-}
-
 // exitOf is the agent's exit code for a run that has reached a terminal state and what is known about it. The run's
 // own exit_code is read first: the write that ends the run stores it. Without it a non-FAILED run is read once. A FAILED
-// run is read through one completion window, the earlier of the wait's deadline and completionWait, that bounds the
-// first read and every retry: a row that says the agent never started, or has no exit of its own, ends it at once,
-// and an absent row or an unreadable trail is read again every poll until the window ends. A run whose own record
-// proves its agent never started (agentNeverExecd) ends it at once, with no read. No server version decides this: a run
-// ended by an older writer has no exit_code whatever the responding server is.
-func exitOf(waitCtx context.Context, c *sdk.Client, runID uuid.UUID, run types.AgentRun) (int, completionKind) {
+// run is read through ctx, the completion window (completionWindow: the earlier of the wait's deadline and
+// completionWait), which bounds the first read and every retry: a row that says the agent never started, or has no exit
+// of its own, ends it at once, and an absent row or an unreadable trail is read again every poll until the window ends.
+// That includes a create or dispatch failure, which writes no row: nothing on the run itself proves its agent never
+// started, so it waits the window and then exits 1. The one other end is a run whose own hint says the agent started
+// and its tracking was lost (trackingLostHint): the server stopped it with no watcher, so no row will come. No server
+// version decides this: a run ended by an older writer has no exit_code whatever the responding server is.
+func exitOf(ctx context.Context, c *sdk.Client, runID uuid.UUID, run types.AgentRun) (int, completionKind) {
 	if run.ExitCode != nil {
 		return *run.ExitCode, completionCode
 	}
 	if run.State != types.RunFailed {
-		return completionOf(waitCtx, c, runID)
+		return completionOf(ctx, c, runID)
 	}
-	if agentNeverExecd(run) {
-		return 0, completionNoAgent
-	}
-	ctx, cancel := context.WithTimeout(waitCtx, completionWait)
-	defer cancel()
 	for {
 		code, kind := completionOf(ctx, c, runID)
 		if kind != completionAbsent && kind != completionUnreadable {
 			return code, kind
+		}
+		if strings.HasPrefix(run.FailureHint, trackingLostHint) {
+			return 0, completionNoExit
 		}
 		select {
 		case <-ctx.Done():
