@@ -142,7 +142,7 @@ func TestRecordCleanVerdictTakenAgainNeverOverwritesANewerEntry(t *testing.T) {
 	fake.events = append(fake.events, denyEvent(runID, "example.com"))
 	stale, _ := fake.GetWorkspace(ctx, uuid.Nil)
 	next := RecordTaskResult{RunID: uuid.New(), Label: "build", Mode: recordModeInteractive, Confined: true, Status: recordStatusRecording}
-	if _, applied, err := fake.SetWorkspaceRecordResult(ctx, uuid.Nil, "verify:build", mustJSON(next), ""); err != nil || !applied {
+	if _, applied, err := fake.SetWorkspaceRecordResult(ctx, uuid.Nil, "verify:build", mustJSON(next), "", uuid.Nil); err != nil || !applied {
 		t.Fatalf("re-record: applied %v, err %v", applied, err)
 	}
 

@@ -81,7 +81,7 @@ func TestPG_RecordEvidencePositionProbeAndSwap(t *testing.T) {
 		return b
 	}
 	for _, task := range []string{"verify:build", "build"} {
-		if _, applied, err := pg.SetWorkspaceRecordResult(ctx, ws.ID, task, entry(true), ""); err != nil || !applied {
+		if _, applied, err := pg.SetWorkspaceRecordResult(ctx, ws.ID, task, entry(true), "", uuid.Nil); err != nil || !applied {
 			t.Fatalf("seed %s: applied %v, err %v", task, applied, err)
 		}
 	}

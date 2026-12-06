@@ -882,7 +882,7 @@ func (s *Server) handlePromoteRecordEgress(w http.ResponseWriter, r *http.Reques
 	// did".
 	priorPromoted := res.EgressPromoted
 	res.EgressPromoted = priorPromoted || len(promoted) > 0
-	updated, applied, perr := s.putRecordResult(r.Context(), id, taskKey, res, recordStatusRecorded)
+	updated, applied, perr := s.putRecordResult(r.Context(), id, taskKey, res, recordStatusRecorded, res.RunID)
 	if perr != nil {
 		writeServerError(w, r, "persist promotion marker", perr)
 		return
@@ -901,7 +901,7 @@ func (s *Server) handlePromoteRecordEgress(w http.ResponseWriter, r *http.Reques
 			// gate against a concurrent re-record already happened above, so
 			// this second write only ever restores what was already there).
 			res.EgressPromoted = priorPromoted
-			if _, _, cerr := s.putRecordResult(r.Context(), id, taskKey, res, recordStatusRecorded); cerr != nil {
+			if _, _, cerr := s.putRecordResult(r.Context(), id, taskKey, res, recordStatusRecorded, res.RunID); cerr != nil {
 				slog.ErrorContext(r.Context(), "wardynd: promote-egress marker left set after a failed requirements merge",
 					slog.String("workspace_id", id.String()), slog.Any("err", cerr))
 			}

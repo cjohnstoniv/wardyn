@@ -21,10 +21,11 @@ import (
 // recording entry beside another run's.
 type strandedClaimStore struct {
 	store.Store
-	ws     types.Workspace
-	run    uuid.UUID
-	writes map[string]RecordTaskResult
-	fences []string
+	ws        types.Workspace
+	run       uuid.UUID
+	writes    map[string]RecordTaskResult
+	fences    []string
+	fenceRuns []uuid.UUID
 }
 
 func (s *strandedClaimStore) ReleaseStrandedRunClaims(context.Context, time.Duration) ([]store.StrandedRunClaim, error) {
@@ -38,12 +39,13 @@ func (s *strandedClaimStore) GetWorkspace(_ context.Context, id uuid.UUID) (type
 	return s.ws, nil
 }
 
-func (s *strandedClaimStore) SetWorkspaceRecordResult(_ context.Context, _ uuid.UUID, key string, raw json.RawMessage, onlyIf string) (types.Workspace, bool, error) {
+func (s *strandedClaimStore) SetWorkspaceRecordResult(_ context.Context, _ uuid.UUID, key string, raw json.RawMessage, onlyIf string, onlyRun uuid.UUID) (types.Workspace, bool, error) {
 	var res RecordTaskResult
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return types.Workspace{}, false, err
 	}
 	s.writes[key], s.fences = res, append(s.fences, onlyIf)
+	s.fenceRuns = append(s.fenceRuns, onlyRun)
 	return s.ws, true, nil
 }
 
@@ -71,6 +73,9 @@ func TestReleaseStrandedRunClaims_FailsTheStrandedRecording(t *testing.T) {
 	}
 	if len(st.fences) != 1 || st.fences[0] != recordStatusRecording {
 		t.Errorf("fences = %v, want the write fenced on recording", st.fences)
+	}
+	if len(st.fenceRuns) != 1 || st.fenceRuns[0] != stranded {
+		t.Errorf("run fences = %v, want the write fenced on run %s", st.fenceRuns, stranded)
 	}
 	src, err := os.ReadFile("run_watcher_tick.go")
 	if err != nil {

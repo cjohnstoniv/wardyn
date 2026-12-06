@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"golang.org/x/crypto/ssh"
@@ -241,4 +242,18 @@ func TestWindowsVMUITicketEntersTheDesktop(t *testing.T) {
 	if rec.Code != http.StatusFound || rec.Header().Get("Location") != desktopPath(h, "/") {
 		t.Fatalf("enter = %d to %q: %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
 	}
+}
+
+// A Windows VM run is desktop-only, so its previews are refused at every preview door: the create and the ticket
+// answer 409 windows_vm_feature_refused, and a session on a stored row is refused at its next re-check.
+func TestWindowsVMPreviewDoorsRefused(t *testing.T) {
+	g := newPreviewRig(t)
+	g.preview("create", g.put(previewOwner, "3000", `{}`))
+	cookie := g.openPreview(previewOwner, 3000)
+	wantRelay(t, "before the run is a Windows VM", g.relayPreview(3000, "/", cookie, nil), http.StatusOK, "")
+	g.set(func(run *types.AgentRun) { run.MachineKind = types.MachineWindowsVM })
+	g.refused("create", g.put(previewOwner, "3001", `{}`), http.StatusConflict, reasonWindowsVMFeatureRefused)
+	g.refused("ticket", g.ticket(previewOwner, "3000"), http.StatusConflict, reasonWindowsVMFeatureRefused)
+	g.h.clock.advance(time.Minute) // past the session's re-check debounce
+	wantRelay(t, "a stored row", g.relayPreview(3000, "/", cookie, nil), http.StatusConflict, reasonWindowsVMFeatureRefused)
 }

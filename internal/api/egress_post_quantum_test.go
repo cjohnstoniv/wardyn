@@ -131,22 +131,24 @@ func TestDispatchRefusesAnUnreadablePostQuantumPosture(t *testing.T) {
 	}
 }
 
-// dispatchRun reads the site configuration once, and nothing but the gVisor monitoring ask uses that snapshot
-// before the posture check refuses an unread one; the proxy config takes the posture only after the check.
-func TestDispatchRunUsesTheSnapshotForNothingButTheGvisorAskBeforeThePostureCheck(t *testing.T) {
+// dispatchRun reads the site configuration once, and nothing but the gVisor monitoring ask and the guest sensor's
+// secrets (which an unread snapshot leaves unminted, guestSensorSecrets) use that snapshot before the posture check
+// refuses an unread one; the proxy config takes the posture only after the check.
+func TestDispatchRunUsesTheSnapshotForNothingButTheGvisorAskAndTheGuestSensorBeforeThePostureCheck(t *testing.T) {
 	src, err := os.ReadFile("runs_dispatch.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	body := string(src)
-	const readStmt, ask = "siteCfg, siteCfgErr := s.siteConfigForDispatch(ctx)", "s.gvisorMonitorRequested(run, siteCfg, siteCfgErr)"
+	const readStmt, ask, sensor = "siteCfg, siteCfgErr := s.siteConfigForDispatch(ctx)", "s.gvisorMonitorRequested(run, siteCfg, siteCfgErr)",
+		"s.guestSensorSecrets(run, siteCfg, siteCfgErr)"
 	read := strings.Index(body, readStmt)
 	check := strings.Index(body, "if s.refuseEgressPosture(ctx, run, siteCfg, siteCfgErr) {")
 	use := strings.Index(body, "TLSPostQuantum: siteCfg.EgressPostQuantum()")
 	if read < 0 || check < read || use < check || strings.Count(body, "s.siteConfigForDispatch(ctx)") != 1 ||
-		strings.Contains(strings.Replace(body[read+len(readStmt):check], ask, "", 1), "siteCfg") {
-		t.Fatal("dispatchRun must read the site configuration once, use the snapshot for nothing but the gVisor ask before " +
-			"refusing an unread posture, and take the proxy config's posture only after that refusal")
+		strings.Contains(strings.Replace(strings.Replace(body[read+len(readStmt):check], ask, "", 1), sensor, "", 1), "siteCfg") {
+		t.Fatal("dispatchRun must read the site configuration once, use the snapshot for nothing but the gVisor ask and the " +
+			"guest sensor's secrets before refusing an unread posture, and take the proxy config's posture only after that refusal")
 	}
 }
 

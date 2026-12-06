@@ -356,6 +356,13 @@ func (p *Policy) evalHost(host string, port int) hostDecision {
 	return hostUnknown
 }
 
+// AllowsHostPort reports whether the policy ALONE lets a CONNECT to host:port through: the verdict the proxy reads
+// first for it (evalHost), wildcard and allow-all entries and every deny, port-qualified ones included. It says
+// nothing of a credential, which binds only to an exact entry (AllowedExactHost).
+func (p *Policy) AllowsHostPort(host string, port int) bool {
+	return p != nil && p.evalHost(host, port) == hostAllow
+}
+
 // deniesHost is evalHost's deny half for one spelling: the live list, then denied_domains.
 func (p *Policy) deniesHost(host string, port int) bool {
 	if p.live.denies(host, port) {

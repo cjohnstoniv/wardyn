@@ -139,11 +139,12 @@ func judgeFit(fit runner.Fit, waits bool) runFitVerdict {
 }
 
 // breachedAxes are the quota's limits the run asks more of than is left, or, for a run that waits for
-// a slot (neverFits), more than the quota's hard limit could ever hold.
+// a slot (neverFits), more than the quota's hard limit could ever hold. An axis is a limit the quota sets, so its
+// hard value is known, and a hard limit of zero holds nothing.
 func breachedAxes(axes []runner.QuotaAxis, neverFits bool) []runner.QuotaAxis {
 	var out []runner.QuotaAxis
 	for _, a := range axes {
-		if (neverFits && a.Hard > 0 && a.Need > a.Hard) || (!neverFits && a.Need > a.Left) {
+		if (neverFits && a.Need > a.Hard) || (!neverFits && a.Need > a.Left) {
 			out = append(out, a)
 		}
 	}

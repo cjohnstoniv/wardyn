@@ -44,6 +44,12 @@ func insertRefusedBeforeCommit(err error) bool {
 	return false
 }
 
+// detachedBounded is ctx without its cancellation, bounded by heldStoreCallBound: the context a launcher's failure
+// writes run on, each under its own bound, so a store that stops answering cannot hold the launch past it.
+func detachedBounded(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), heldStoreCallBound)
+}
+
 // settleRefusedInsert settles the PENDING run runID, whose identity was minted before its insert answered err. A
 // row the insert stored, its commit landed with the reply lost, is failed from PENDING with its revoke cascade,
 // which frees the slot it holds; the compare-and-set is the read back. With no row, a refusal before the commit,

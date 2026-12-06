@@ -19,6 +19,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/db"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -395,5 +396,46 @@ func TestPG_QueuePinnedRunWaitsForItsOwnRunner(t *testing.T) {
 		if !tc.admit && v.Wait != "runner_pool_no_runner_free" {
 			t.Errorf("a run whose pinned runner is offline waits with %q", v.Wait)
 		}
+	}
+}
+
+// poolFitRunner is the pool tests' runner with a quota to check: CheckFit answers fit, and checks counts the asks.
+type poolFitRunner struct {
+	*poolRunner
+	fit    runner.Fit
+	checks atomic.Int32
+}
+
+func (f *poolFitRunner) CheckFit(context.Context, runner.Resources) (runner.Fit, error) {
+	f.checks.Add(1)
+	return f.fit, nil
+}
+
+// The quota is asked about a waiting run only when no registered runner can take it: a launch whose pool has a free
+// registered runner is admitted without the ask, and one with only an own executor free is held back by a full
+// quota. Catches: the fit guard in queueAdmit dropped, which nothing else would fail.
+func TestPG_QueueAdmitAsksTheQuotaOnlyForARunOnAnOwnExecutor(t *testing.T) {
+	e := newQueueEnv(t)
+	fr := &poolFitRunner{poolRunner: e.runner, fit: runner.Fit{Quotas: runner.ReadOK, Quota: []runner.QuotaFit{
+		{Name: "full", Axes: []runner.QuotaAxis{{Key: "pods", Need: 2, Left: 0, Hard: 10}}}}}}
+	e.srv.cfg.Runner = fr
+	launch, _ := json.Marshal(queuedLaunch{Request: json.RawMessage(`{"agent":"claude-code"}`)})
+	auth, _ := json.Marshal(queueAuthority{Sub: e.personP, Role: oidc.RoleUser, UserType: types.UserTypeStandard, Groups: []string{}})
+	admit := func(pool types.RunnerPool) store.QueueVerdict {
+		t.Helper()
+		v, err := e.srv.queueAdmit(context.Background(), e.reread(pool), store.RunQueueEntry{RunID: uuid.New(), Owner: e.personP, Launch: launch, Authority: auth})
+		if err != nil {
+			t.Fatalf("queueAdmit: %v", err)
+		}
+		return v
+	}
+
+	withRunner, _ := e.mixedPool("Mixed")
+	if v := admit(withRunner); !v.Admit || len(v.Runners) == 0 || fr.checks.Load() != 0 {
+		t.Errorf("a pool with a free registered runner: verdict %+v after %d quota asks; want it admitted on the runner with none", v, fr.checks.Load())
+	}
+	executorOnly := e.cappedPool("Executors", 1)
+	if v := admit(executorOnly); v.Admit || v.Wait != "" || v.Stop || fr.checks.Load() == 0 {
+		t.Errorf("a pool with only an own executor free: verdict %+v after %d quota asks; want it held back by the full quota", v, fr.checks.Load())
 	}
 }

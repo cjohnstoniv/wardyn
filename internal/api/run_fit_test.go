@@ -285,6 +285,17 @@ func TestJudgeFit_WaitingRunOverTheLeftoverGetsNoNearFullWarning(t *testing.T) {
 	}
 }
 
+// A quota whose hard limit is zero holds nothing: a run that waits for a slot and needs any of it can never fit, so
+// it is refused with the never-fits sentence rather than queued behind a ceiling of zero.
+func TestJudgeFit_WaitingRunOverAZeroHardLimitIsRefused(t *testing.T) {
+	fit := runner.Fit{Quotas: runner.ReadOK, Nodes: runner.ReadSkipped, Quota: []runner.QuotaFit{
+		{Name: "frozen", Axes: []runner.QuotaAxis{{Key: "pods", Need: 2, Left: 0, Hard: 0}}},
+	}}
+	if v := judgeFit(fit, true); v.refusal != quotaNeverFitsReason("frozen", fit.Quota[0].Axes) {
+		t.Fatalf("a waiting run over a hard limit of zero: refusal %q, want the never-fits sentence", v.refusal)
+	}
+}
+
 // An Azure-gated run's proxy gets runner.AzureProxyMemoryMiB, so the fit is asked about that proxy:
 // a chosen Azure Foundry provider on the run or on any of its harnesses marks it, and nothing else does.
 func TestRunFit_AsksAboutAnAzureGatedProxy(t *testing.T) {

@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -170,14 +172,48 @@ func withholdUnboundInjections(cfg *proxy.Config) (hosts []string) {
 // re-assertion above can take the rule away: left in place, the entry would
 // have the proxy terminate that host's TLS and set nothing. A vendor's own
 // model host is kept — the proxy decides those by the run's inspection
-// intent, not by this list.
+// intent, not by this list. So is the gateway entry of a run held to a model
+// list (modelGatewayMITMHosts), which dispatch keeps beside a withheld grant:
+// dropped here, a direct call to the gateway would be refused as an opaque
+// model tunnel instead of checked against the list.
+//
+// That entry is also put back where the stored config lacks it, as a run dispatched before dispatch kept it
+// is: rebuilt from the run's model list and routes (modelGatewayMITMHosts), and only for a gateway the revived
+// policy still lets a connection reach on the route's port, so a gateway the ceiling or the seal took out stays out. Only the
+// gateway entry comes back, never a withheld grant's alias entry or its credential.
 func (s *Server) pruneUnpairedInterception(cfg *proxy.Config) {
+	var gateways, gatewayEntries []string
+	if cfg.AllowedModels != nil && len(*cfg.AllowedModels) > 0 {
+		gatewayEntries = modelGatewayMITMHosts(cfg.LLMUpstreams, cfg.LocalModels, nil)
+		for _, e := range gatewayEntries {
+			gateways = append(gateways, interceptionEntryHost(e))
+		}
+	}
 	cfg.MITMHosts = slices.DeleteFunc(cfg.MITMHosts, func(entry string) bool {
 		host := interceptionEntryHost(entry)
+		if slices.ContainsFunc(gateways, func(g string) bool { return hostEqual(g, host) }) {
+			return false
+		}
 		return !s.isModelProviderHost(host) && !slices.ContainsFunc(cfg.Injection, func(in proxy.InjectionConfig) bool {
 			return slices.ContainsFunc(in.Hosts(), func(h string) bool { return hostEqual(h, host) }) // any name of the rule
 		})
 	})
+	if len(gatewayEntries) == 0 {
+		return
+	}
+	pol := proxy.CompilePolicy(cfg.Policy)
+	for _, e := range gatewayEntries {
+		host, portStr, err := net.SplitHostPort(e)
+		port, perr := strconv.Atoi(portStr)
+		if err != nil || perr != nil {
+			continue
+		}
+		// Judged as the proxy judges a CONNECT to the route's host and port (a wildcard covers it, a deny of that port
+		// keeps it out), not by the exact-name rule a credential binds under: this adds no credential.
+		if !slices.ContainsFunc(cfg.MITMHosts, func(have string) bool { return hostEqual(interceptionEntryHost(have), host) }) && pol.AllowsHostPort(host, port) {
+			cfg.MITMHosts = append(cfg.MITMHosts, e)
+		}
+	}
 }
 
 // interceptionEntryHost is the bare host of one interception entry, read as

@@ -56,7 +56,7 @@ func (s *Server) failStrandedRecording(ctx context.Context, wsID, runID uuid.UUI
 		}
 		now := s.cfg.Now().UTC()
 		res.Status, res.FinishedAt, res.FailureHint = recordStatusFailed, &now, recordLaunchFailureHint(nil)
-		if _, _, err := s.putRecordResult(ctx, wsID, key, res, recordStatusRecording); err != nil {
+		if _, _, err := s.putRecordResult(ctx, wsID, key, res, recordStatusRecording, runID); err != nil {
 			slog.WarnContext(ctx, "wardynd: could not fail a stranded recording",
 				slog.String("workspace_id", wsID.String()), slog.String("run_id", runID.String()), slog.Any("err", err))
 		}

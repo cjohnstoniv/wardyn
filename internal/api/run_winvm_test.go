@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -25,6 +26,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/imageadmit"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/runnerpool"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -276,6 +278,90 @@ func TestWindowsVMRecordingRequiredRefuses(t *testing.T) {
 	}
 	if rf := windowsRecordingChoiceRefusal(types.RecordingChoice{Policy: types.RecordingOff}); rf != nil {
 		t.Errorf("recording off was refused: %s", rf.body.Error)
+	}
+}
+
+// A Windows VM run whose recording the organisation now keeps (a requirement or a level above off, raised after
+// create) is refused at dispatch, once its level is resolved, with windows_vm_feature_refused and the recording
+// sentence, and no sandbox is created. Recording off and a deployment that keeps no recordings are admitted.
+func TestWindowsVMDispatchRefusesARecordedRun(t *testing.T) {
+	srv, st, audit, run := dispatchTeardownFixture(t, &fakeRunner{}, types.RunPending)
+	srv.cfg.RecordingStore = fsRecordingStore(t)
+	run.MachineKind = types.MachineWindowsVM
+	srv.dispatchRun(context.Background(), run, ceilingForDispatch(governanceCeiling{}, adoEntraUngraded(), bedrockCredUngraded()), dispatchParams{
+		RunToken: "run-token", Image: winvmRef,
+	})
+	fr := srv.cfg.Runner.(*fakeRunner)
+	if fr.createCalls != 0 {
+		t.Errorf("CreateSandbox was called %d times for a recorded Windows VM run, want none", fr.createCalls)
+	}
+	if got := st.State(); got != types.RunFailed {
+		t.Fatalf("state = %s, want FAILED", got)
+	}
+	if hint := st.FailureHint(); !strings.Contains(hint, "cannot be recorded") {
+		t.Errorf("failure hint = %q, want the Windows recording sentence", hint)
+	}
+	ev := findAudit(audit.snapshot(), run.ID, "run.create", "failure")
+	if ev == nil || auditData(t, *ev)["reason"] != reasonWindowsVMFeatureRefused {
+		t.Fatalf("run.create failure row = %+v, want reason %s", ev, reasonWindowsVMFeatureRefused)
+	}
+}
+
+// applyRunRecording refuses a Windows VM run by the resolved level: required and terminal are refused with their
+// sentences, and off is admitted.
+func TestWindowsVMApplyRunRecordingRefusesByLevel(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		choice  types.RecordingChoice
+		want    bool
+		wantMsg string
+	}{
+		{"required", types.RecordingChoice{Policy: types.RecordingOff, Required: true}, false, windowsRecordingMsg},
+		{"terminal", types.RecordingChoice{Policy: types.RecordingTerminal}, false, "cannot be recorded"},
+		{"off", types.RecordingChoice{Policy: types.RecordingOff}, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, st, _, run := dispatchTeardownFixture(t, &fakeRunner{}, types.RunStarting)
+			srv.cfg.RecordingStore = fsRecordingStore(t)
+			run.MachineKind = types.MachineWindowsVM
+			var spec runner.SandboxSpec
+			if got := srv.applyRunRecording(context.Background(), &run, &spec, tc.choice); got != tc.want {
+				t.Fatalf("applyRunRecording = %v, want %v (state %s, hint %q)", got, tc.want, st.State(), st.FailureHint())
+			}
+			if !tc.want && (st.State() != types.RunFailed || !strings.Contains(st.FailureHint(), tc.wantMsg)) {
+				t.Errorf("state %s, hint %q; want FAILED naming %q", st.State(), st.FailureHint(), tc.wantMsg)
+			}
+		})
+	}
+}
+
+// unreadableRecordingStore is the dispatch test store whose organisation recording setting cannot be read.
+type unreadableRecordingStore struct {
+	*dispatchTestStore
+	store.RunnerPoolStore
+}
+
+func (unreadableRecordingStore) GetRunnerPoolOrgDefaults(context.Context) (types.RunnerPoolDefaults, error) {
+	return types.RunnerPoolDefaults{}, errors.New("connection reset")
+}
+
+// A Windows VM run whose recording setting cannot be read is still refused, but with the could-not-read sentence
+// and not the one that says the organisation or pool requires recording, which nothing read says.
+func TestWindowsVMApplyRunRecordingNamesAnUnreadableSetting(t *testing.T) {
+	srv, st, audit, run := dispatchTeardownFixture(t, &fakeRunner{}, types.RunStarting)
+	srv.cfg.RecordingStore = fsRecordingStore(t)
+	srv.cfg.Store = unreadableRecordingStore{dispatchTestStore: st}
+	run.MachineKind = types.MachineWindowsVM
+	var spec runner.SandboxSpec
+	if srv.applyRunRecording(context.Background(), &run, &spec, types.RecordingChoice{Policy: types.RecordingOff}) {
+		t.Fatal("a Windows VM run whose recording setting could not be read was admitted")
+	}
+	if st.State() != types.RunFailed || st.FailureHint() != runnerpool.RecordingSettingUnreadableMsg() {
+		t.Errorf("state %s, hint %q; want FAILED with %q", st.State(), st.FailureHint(), runnerpool.RecordingSettingUnreadableMsg())
+	}
+	ev := findAudit(audit.snapshot(), run.ID, "run.create", "failure")
+	if ev == nil || auditData(t, *ev)["reason"] != reasonWindowsVMFeatureRefused {
+		t.Errorf("run.create failure row = %+v, want reason %s", ev, reasonWindowsVMFeatureRefused)
 	}
 }
 

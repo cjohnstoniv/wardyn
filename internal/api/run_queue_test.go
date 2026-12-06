@@ -63,8 +63,15 @@ func TestJudgeFit_AWaitingRunIsRefusedOnlyWhenItCanNeverFit(t *testing.T) {
 	if v := judgeFit(fit(12000, 2000, 10000), true); v.refusal == "" {
 		t.Error("a waiting run needing more than the quota's hard limit was admitted")
 	}
-	if v := judgeFit(fit(4000, 2000, 0), true); v.refusal != "" {
-		t.Error("an axis with no hard limit refused a waiting run")
+	// An axis is on the fit only when the quota names it (runner/k8s quotaAxes walks the quota's own hard limits), so
+	// a hard value of zero is a limit the quota sets: nothing fits under it.
+	if v := judgeFit(fit(4000, 2000, 0), true); v.refusal == "" {
+		t.Error("a waiting run needing an axis whose hard limit is zero was admitted")
+	}
+	// A quota that does not name the axis puts none on the fit, and the run is admitted.
+	none := runner.Fit{Quotas: runner.ReadOK, Nodes: runner.ReadOK}
+	if v := judgeFit(none, true); v.refusal != "" {
+		t.Errorf("a waiting run was refused with no quota axis on the fit: %s", v.refusal)
 	}
 }
 

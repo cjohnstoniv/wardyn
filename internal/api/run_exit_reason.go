@@ -21,6 +21,10 @@ func (s *Server) stampAgentExitHint(ctx context.Context, runID uuid.UUID, ref, a
 		return
 	}
 	st, err := s.probeAgent(ctx, ref, agentExecID)
+	if err != nil && ctx.Err() == nil {
+		// One probe that failed or timed out leaves the run with no reason for good, so it is asked once more.
+		st, err = s.probeAgent(ctx, ref, agentExecID)
+	}
 	if err != nil || st.FailureHint == "" || st.ExitCode == nil || *st.ExitCode != exitCode {
 		return
 	}

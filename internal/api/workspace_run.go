@@ -429,7 +429,7 @@ func (s *Server) reconcileRecordRun(ctx context.Context, runID uuid.UUID) {
 	// Compare-and-set on `recording`: idempotent across the watcher/kill/boot/
 	// read-repair triggers, and a capture that lost to a concurrent finalizer
 	// (or a superseding re-record) writes and audits nothing.
-	_, applied, perr := s.putRecordResult(ctx, ws.ID, taskKey, res, recordStatusRecording)
+	_, applied, perr := s.putRecordResult(ctx, ws.ID, taskKey, res, recordStatusRecording, runID)
 	if perr != nil || !applied {
 		return
 	}
