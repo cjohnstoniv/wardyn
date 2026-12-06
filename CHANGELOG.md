@@ -17,6 +17,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
+- The upgrade notice on `/setup/status` for the recorded-output change of 0.11.0-rc.12 no longer says no setting restores the old source: it names `recording_output: recording-only` (added in 0.11.0-rc.13) and says a pre-wrapped or pinned image may need rebuilding against the released agent-base, or its capture can be empty.
 - An Azure DevOps run whose policy allows all egress, or allows the Microsoft sign-in host, now records why it has no Azure CLI sign-in (`run.ado_cli.skip`, reason `policy_reaches_entra`).
 
 ## [0.11.0-rc.14] — 2026-12-06

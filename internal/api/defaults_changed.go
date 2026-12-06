@@ -339,7 +339,9 @@ var defaultChanges = []defaultChange{
 			"keeps no output on such a run: it reads empty and incomplete. Two kinds of image keep an older wardyn-rec: one pinned in WARDYN_AGENT_IMAGES, " +
 			"and a registered pre-wrapped image built FROM an older agent-base. A run started before the upgrade whose recording recovery is still pending " +
 			"gets an output gap after it, because the server reads the runner's current capability.",
-		Old: "Use agent images from this release, and rebuild registered pre-wrapped images on its agent-base; no setting restores the old source.",
+		Old: "Use agent images from this release, and rebuild registered pre-wrapped images on its agent-base. " +
+			"To read the output from the recording as before, set recording_output: recording-only in the policy (added in 0.11.0-rc.13). " +
+			"A pre-wrapped or pinned image built on an older agent-base may need rebuilding against the released agent-base, or its capture can be empty.",
 		Applies: func(e upgradeEstate) bool {
 			return (e.K8sExecutor || e.K8sRunners > 0) && e.RecordingStoreOn
 		},
