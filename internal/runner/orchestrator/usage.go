@@ -17,9 +17,10 @@ import (
 
 var _ runner.UsageSampler = (*Orchestrator)(nil)
 
-// notAsked is the answer for a ref no substrate was asked about: it is ErrActivityUnavailable and, through Unwrap, its
-// cause (ErrRunnerOffline, errRefUntracked). It is one error with one chain, so a caller that drops "cannot report"
-// answers drops all of it.
+// notAsked is the answer for a ref whose substrate the orchestrator itself cannot reach: a runner that is offline or
+// not registered (ErrRunnerOffline), or a ref nothing tracks (errRefUntracked). It is ErrActivityUnavailable (the
+// substrate cannot be read) and, through Unwrap, its cause, in one chain, so a caller that drops "cannot report"
+// answers drops all of it. A call cut off by its context is never this.
 type notAsked struct {
 	ref string
 	err error
@@ -30,6 +31,20 @@ func (e *notAsked) Error() string {
 }
 func (e *notAsked) Unwrap() error        { return e.err }
 func (e *notAsked) Is(target error) bool { return target == runner.ErrActivityUnavailable }
+
+// cutOff is the answer for a ref left unread when its call was cut off by its context after other refs of the same
+// substrate had readings. It wraps that context error and is runner.ErrUsageNotAnswered, never ErrActivityUnavailable:
+// the substrate did not say it cannot report, it ran out of time.
+type cutOff struct {
+	ref string
+	err error
+}
+
+func (e *cutOff) Error() string {
+	return fmt.Sprintf("usage read for %q was cut off: %v", e.ref, e.err)
+}
+func (e *cutOff) Unwrap() error        { return e.err }
+func (e *cutOff) Is(target error) bool { return target == runner.ErrUsageNotAnswered }
 
 // usageRunnerChunk is the most refs one call to a remote runner names (runnerwire.UsageMaxRefs).
 const usageRunnerChunk = 256
@@ -44,6 +59,7 @@ func (o *Orchestrator) SampleUsage(ctx context.Context, refs []string) (map[stri
 	type group struct {
 		sub  substrate.Substrate
 		refs []string
+		read int // readings accepted from it, under mu
 	}
 	var groups []*group
 	byName := map[string]*group{}
@@ -96,6 +112,7 @@ func (o *Orchestrator) SampleUsage(ctx context.Context, refs []string) (map[stri
 				for ref, u := range accepted {
 					out[ref] = u
 				}
+				g.read += len(accepted)
 				if err != nil {
 					errs = append(errs, err)
 				}
@@ -105,12 +122,19 @@ func (o *Orchestrator) SampleUsage(ctx context.Context, refs []string) (map[stri
 	}
 	wg.Wait()
 	if err := ctx.Err(); err != nil {
-		// An interrupted or timed-out call is not an answer for a ref that has no reading, whatever a sampler returned
-		// when it was cut off. It is said per missing ref in the "cannot report" form, so a tick that skips that is not
-		// failed by a group that ran past its bound after returning readings, and a teardown reads it as unknown.
-		for _, ref := range refs {
-			if _, ok := out[ref]; !ok {
-				errs = append(errs, &notAsked{ref: ref, err: err})
+		// A call cut off by its context is not an answer, whatever a sampler returned when it was cut off, and it is
+		// never "cannot report". A substrate that returned no reading at all fails the call with an error that wraps
+		// the context error (what the parent did). One that returned some readings keeps them and its unread refs get
+		// a cutOff each, which a caller that takes the readings drops.
+		for _, g := range groups {
+			if g.read == 0 {
+				errs = append(errs, fmt.Errorf("orchestrator: usage read of %s: %w", g.sub.Name(), err))
+				continue
+			}
+			for _, ref := range g.refs {
+				if _, ok := out[ref]; !ok {
+					errs = append(errs, &cutOff{ref: ref, err: err})
+				}
 			}
 		}
 	}
