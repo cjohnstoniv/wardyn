@@ -45,6 +45,10 @@ var classifiedRequestHostReaders = map[string]string{
 	"internal/api/uigateway_proxy.go:uiRewrite: pr.Out.Header.Set(\"Origin\", \"http://\"+pr.Out.Host)":                                                                                     "outbound: the Host the relay set itself on its own outbound request (localhost and the app's port), reused as the app's Origin; no client-supplied name is read",
 }
 
+// Known residuals, which the guard does not see: a request held in a struct field (x.r.Host), one returned by a
+// function it does not recognise, and one passed through an interface or a generic parameter. A reader of any of
+// those needs its own review.
+//
 // TestRequestHostReadersAreClassified fails on a read of an *http.Request's Host field that is not in the table
 // above, and on a table entry no read matches any more. A request is the parameter or receiver of that type, or a
 // variable made by http.NewRequest, http.NewRequestWithContext, Clone or WithContext; a write to the field is not
@@ -115,6 +119,7 @@ const (
 	kindOther    hostKind = iota // anything else, and a name that hides a request's
 	kindRequest                  // an *http.Request
 	kindProxyReq                 // an httputil.ProxyRequest, whose In and Out are requests
+	kindRequests                 // a slice, array or map of *http.Request: ranging over it binds requests
 )
 
 // hostScope is one lexical scope of names. A name bound here, whatever it is bound to, hides the outer one.
@@ -161,6 +166,16 @@ func (w *hostWalker) child() *hostWalker {
 
 // typeKind is the kind a declared type gives its name.
 func typeKind(t ast.Expr) hostKind {
+	switch t := t.(type) {
+	case *ast.ArrayType:
+		if typeKind(t.Elt) == kindRequest {
+			return kindRequests
+		}
+	case *ast.MapType:
+		if typeKind(t.Value) == kindRequest {
+			return kindRequests
+		}
+	}
 	if star, ok := t.(*ast.StarExpr); ok && isPkgSel(star.X, "http", "Request") {
 		return kindRequest
 	}
@@ -238,27 +253,73 @@ func (w *hostWalker) Visit(n ast.Node) ast.Visitor {
 		c := w.child()
 		c.bindParams(n.Recv)
 		c.bindParams(n.Type.Params)
+		c.bindParams(n.Type.Results) // a named result is a binding too
 		return c
 	case *ast.FuncLit:
 		c := w.child()
 		c.bindParams(n.Type.Params)
+		c.bindParams(n.Type.Results)
 		return c
-	case *ast.BlockStmt, *ast.IfStmt, *ast.ForStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.CaseClause, *ast.CommClause:
+	case *ast.BlockStmt, *ast.IfStmt, *ast.ForStmt, *ast.SwitchStmt, *ast.CaseClause, *ast.CommClause:
 		return w.child()
+	case *ast.TypeSwitchStmt:
+		// switch r := v.(type): r is bound in each clause, to a request when the clause names *http.Request alone.
+		c := w.child()
+		if n.Init != nil {
+			ast.Walk(c, n.Init)
+		}
+		name := ""
+		switch a := n.Assign.(type) {
+		case *ast.AssignStmt:
+			if id, ok := a.Lhs[0].(*ast.Ident); ok {
+				name = id.Name
+			}
+			ast.Walk(c, a.Rhs[0])
+		case *ast.ExprStmt:
+			ast.Walk(c, a.X)
+		}
+		for _, st := range n.Body.List {
+			cc, ok := st.(*ast.CaseClause)
+			if !ok {
+				continue
+			}
+			cw := c.child()
+			if name != "" {
+				k := hostKind(kindOther)
+				if len(cc.List) == 1 {
+					k = typeKind(cc.List[0])
+				}
+				cw.scope.set(name, k, true)
+			}
+			for _, b := range cc.Body {
+				ast.Walk(cw, b)
+			}
+		}
+		return nil
 	case *ast.RangeStmt:
+		// The range expression is read under the names as they were; the key and value bind for the body only.
+		ast.Walk(w, n.X)
 		c := w.child()
 		if n.Tok == token.DEFINE {
-			for _, e := range []ast.Expr{n.Key, n.Value} {
+			for i, e := range []ast.Expr{n.Key, n.Value} {
 				if id, ok := e.(*ast.Ident); ok {
-					c.scope.set(id.Name, kindOther, true)
+					k := hostKind(kindOther)
+					if i == 1 && w.exprKind(n.X) == kindRequests {
+						k = kindRequest
+					}
+					c.scope.set(id.Name, k, true)
 				}
 			}
 		}
-		return c
+		ast.Walk(c, n.Body)
+		return nil
 	case *ast.AssignStmt:
-		for _, l := range n.Lhs {
-			if sel, ok := l.(*ast.SelectorExpr); ok {
-				w.written[sel] = true
+		// A plain assignment writes the field; a compound one (+=, say) reads it as well.
+		if n.Tok == token.ASSIGN || n.Tok == token.DEFINE {
+			for _, l := range n.Lhs {
+				if sel, ok := l.(*ast.SelectorExpr); ok {
+					w.written[sel] = true
+				}
 			}
 		}
 		// The right side is read under the names as they were; the left side then binds, and its own
@@ -390,14 +451,48 @@ func shadowed(r *http.Request, items []*url.URL) {
 }
 
 func rhsFirst(r *http.Request) {
-	r := func(h string) *url.URL { return &url.URL{Host: h} }(r.Host) // 16
-	_ = r.Host
+	{
+		r := func(h string) *url.URL { return &url.URL{Host: h} }(r.Host) // 16
+		_ = r.Host
+	}
 }
 
 func written(r *http.Request) {
 	r.Host = "x"
 	m := map[string]int{}
 	m[r.Host] = 1 // 17
+	r.Host += "y" // 18
+}
+
+func rangeFirst(r []*http.Request) {
+	for r := range r { // the range expression is read before r is bound
+		_ = r
+	}
+	for _, q := range r {
+		_ = q.Host // 19
+	}
+	for _, r := range r {
+		_ = r.Host // 20
+	}
+}
+
+func named() (r *http.Request) {
+	_ = r.Host // 21
+	return
+}
+
+func typeSwitch(v any) {
+	switch r := v.(type) {
+	case *http.Request:
+		_ = r.Host // 22
+	case *url.URL:
+		_ = r.Host
+	}
+}
+
+func hostOfRange(h *http.Request) {
+	for range h.Host { // 23
+	}
 }
 `
 	fset := token.NewFileSet()
@@ -414,7 +509,7 @@ func written(r *http.Request) {
 			}
 		}
 	}
-	want := []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17"}
+	want := []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23"}
 	sort.Strings(got)
 	sort.Strings(want)
 	if strings.Join(got, ",") != strings.Join(want, ",") {
