@@ -68,8 +68,16 @@ func (s *Server) recordingOutputEnabledNow(ctx context.Context, run types.AgentR
 // (store.RunOutputStore.SaveRecordingRunOutput), as a recording row: incomplete, never vouched whole. The bool and
 // the error are as recordingOutputEnabledNow's.
 func (s *Server) recordingFillsStdoutNow(ctx context.Context, run types.AgentRun, row store.RunOutput) (bool, error) {
-	if row.Source != "stdout" || !row.Incomplete || row.CaptureGap || row.Truncated ||
-		s.cfg.RecordingStore == nil || s.cfg.ExecOutputTailOff || s.runOutputStore() == nil ||
+	if row.Source != "stdout" || !row.Incomplete || row.CaptureGap || row.Truncated {
+		return false, nil
+	}
+	return s.recordingReadsRowNow(ctx, run)
+}
+
+// recordingReadsRowNow is whether run's recording may be read into its output row at all: a recorded run, not expired,
+// with the store and the output store the read needs. The bool and the error are as recordingOutputEnabledNow's.
+func (s *Server) recordingReadsRowNow(ctx context.Context, run types.AgentRun) (bool, error) {
+	if s.cfg.RecordingStore == nil || s.cfg.ExecOutputTailOff || s.runOutputStore() == nil ||
 		run.Interactive || runIsUnrecordable(run) || run.NotRecorded != "" {
 		return false, nil
 	}
@@ -93,8 +101,10 @@ func (s *Server) fillStdoutFromRecording(ctx context.Context, st store.RunOutput
 	}
 }
 
-// stdoutAwaitsRecording is whether run has ended with its captured stdout stored incomplete, a row its recording may
-// fill (recordingFillsStdoutNow). A row that cannot be read answers false, and the read door's repair asks again.
+// stdoutAwaitsRecording is whether run has ended with a row its recording may still add to: captured stdout stored
+// incomplete, which the recording may fill (recordingFillsStdoutNow), or a row the recording already stands in for, which
+// a part committed after the fill extends (the recorder uploads before it exits, so a late commit is usual). A row that
+// cannot be read answers false, and the read door's repair asks again.
 func (s *Server) stdoutAwaitsRecording(ctx context.Context, run types.AgentRun) bool {
 	if !run.State.IsTerminal() {
 		return false
@@ -102,6 +112,10 @@ func (s *Server) stdoutAwaitsRecording(ctx context.Context, run types.AgentRun) 
 	row, found, err := s.readStoredRunOutputMeta(ctx, run.ID)
 	if err != nil || !found || row.CapturedAt == nil {
 		return false
+	}
+	if row.Source == recordingOutputSource && !row.CaptureGap {
+		on, err := s.recordingReadsRowNow(ctx, run)
+		return on && err == nil
 	}
 	fill, err := s.recordingFillsStdoutNow(ctx, run, row)
 	return fill && err == nil

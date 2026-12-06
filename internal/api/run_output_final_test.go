@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/recording"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -936,5 +937,49 @@ func TestMemRunOutputs_FillMarkGoesWithItsRowAndCompleteStdoutReplacesIncomplete
 		if replaces := scope == ""; err != nil || stored != replaces {
 			t.Fatalf("scope %q: complete stdout over incomplete stdout stored=%v err=%v, want %v", scope, stored, err, replaces)
 		}
+	}
+}
+
+const cutStdout = "before the agent\n"
+
+// newCutStdoutFixture is a finished run whose captured stdout came out incomplete (its copy was cut short), in front of
+// a recording store whose cast is cast, or none when cast is empty. The run's output is not finalised yet.
+func newCutStdoutFixture(t *testing.T, cast string) (*outputFixture, *outputRecordingStore) {
+	t.Helper()
+	fs, err := recording.NewFSStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs := &outputRecordingStore{Store: fs}
+	f := newOutputFixture(t, func(c *Config) { c.RecordingStore = rs })
+	w := f.open(t)
+	w.BeginDrain()
+	writeExecOutput(t, w, cutStdout)
+	w.EndDrain(errors.New("the agent's log follow ended early"))
+	f.st.mu.Lock()
+	f.st.state = types.RunCompleted
+	f.st.mu.Unlock()
+	f.run.State = types.RunCompleted
+	if cast != "" {
+		saveOutputCast(t, rs, f.run.ID, cast)
+	}
+	return f, rs
+}
+
+// A part the recorder commits after its recording filled the run's row is read into the row too: the recorder uploads
+// before it exits, so the fill is often of a recording that is not complete yet.
+func TestRecordingOutput_ACommitAfterTheFillExtendsTheRow(t *testing.T) {
+	const answered = partsHeader + `[0,"o","before the agent\n"]` + "\n" + `[880.3,"o","the answer\n"]` + "\n"
+	f, rs := newCutStdoutFixture(t, answered)
+	f.srv.FinishRunOutput(t.Context(), f.run.ID)
+	if r := f.finalRow(t); string(r.Output) != cutStdout+"the answer\n" || r.Source != recordingOutputSource {
+		t.Fatalf("filled row = %q from %s, want the recording's", r.Output, r.Source)
+	}
+	saveOutputCast(t, rs, f.run.ID, answered+`[881,"o","a late line\n"]`+"\n")
+	if err := f.srv.uploadedRecordingOutput(t.Context(), f.run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := f.mem.row(f.run.ID); string(r.Output) != cutStdout+"the answer\na late line\n" || r.Source != recordingOutputSource || !r.Incomplete {
+		t.Fatalf("row after the late commit = %q from %s incomplete=%v, want the whole recording, incomplete", r.Output, r.Source, r.Incomplete)
 	}
 }
