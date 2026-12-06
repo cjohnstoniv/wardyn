@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 
@@ -926,5 +927,110 @@ func TestReplaceProxy_UserNamespacesRecoverFromALostBootNode(t *testing.T) {
 	proxy := storedProxyPod(t, cs)
 	if hostUsers(proxy) != "false" || !slices.Equal(requiredNodeNames(proxy), []string{"node-b"}) {
 		t.Fatalf("replacement proxy hostUsers=%s nodes=%v, want false on node-b", hostUsers(proxy), requiredNodeNames(proxy))
+	}
+}
+
+// lastProbePod is the newest user-namespace probe pod the driver created.
+func lastProbePod(cs *fake.Clientset) (probed *corev1.Pod) {
+	for _, a := range cs.Actions() {
+		if c, ok := a.(clienttesting.CreateAction); ok && a.GetResource().Resource == "pods" {
+			if p, ok := c.GetObject().(*corev1.Pod); ok && strings.HasPrefix(p.Name, "wardyn-userns-probe-") {
+				probed = p
+			}
+		}
+	}
+	return probed
+}
+
+// With both opt-ins on, the agent pod is required onto the qualified architecture whatever the image runs on, so the
+// probe is keyed and placed there too: an image of several architectures, or an unknown one, shares the one amd64
+// probe, and a probe never qualifies a node the pod cannot be placed on.
+func TestUserNSForKernelEnforceProbesTheQualifiedArch(t *testing.T) {
+	d, cs := userNSRunDriver(t, true)
+	installUserNSProbeReactor(t, cs, 0, true, "")
+	spec := testSandboxSpec()
+	spec.KernelEnforce = true
+	spec.ImageArches = []string{"arm64", "amd64"}
+	if _, err := d.userNSFor(context.Background(), testNamespace, types.CC1, "", spec); err != nil || probePodCreates(cs) != 1 {
+		t.Fatalf("multi-arch image under kernel.enforce: err=%v probes=%d, want one probe", err, probePodCreates(cs))
+	}
+	if p := lastProbePod(cs); p == nil || p.Spec.NodeSelector[corev1.LabelArchStable] != "amd64" {
+		t.Fatalf("the probe was not pinned to the qualified architecture: %+v", p)
+	}
+	for _, arches := range [][]string{nil, {"amd64"}, {"arm64", "amd64"}} {
+		spec.ImageArches = arches
+		if _, err := d.userNSFor(context.Background(), testNamespace, types.CC1, "", spec); err != nil || probePodCreates(cs) != 1 {
+			t.Fatalf("image arches %v under kernel.enforce: err=%v probes=%d, want the one amd64 verdict to stand", arches, err, probePodCreates(cs))
+		}
+	}
+	// Without kernel.enforce the image's own architectures still decide.
+	spec.KernelEnforce, spec.ImageArches = false, []string{"arm64", "amd64"}
+	if _, err := d.userNSFor(context.Background(), testNamespace, types.CC1, "", spec); err != nil || probePodCreates(cs) != 2 {
+		t.Fatalf("no kernel.enforce: err=%v probes=%d, want the image's architectures to be their own probe", err, probePodCreates(cs))
+	}
+}
+
+// A probe pod stuck in ContainerCreating while the kubelet retries FailedCreatePodSandBox reports the cluster's latest
+// message for that pod, matched by name and UID, when the probe times out. The message is shown as reported: quoted,
+// with control characters replaced and cut at probeSandboxFailureMax.
+func TestProbeUserNSNamesAFailedSandbox(t *testing.T) {
+	old := userNSProbeTimeout
+	userNSProbeTimeout = 400 * time.Millisecond
+	defer func() { userNSProbeTimeout = old }()
+	const podUID = "probe-uid-1"
+	at := metav1.Now()
+	earlier := metav1.NewTime(at.Add(-time.Minute))
+	long := strings.Repeat("x", 3*probeSandboxFailureMax)
+	cases := []struct {
+		name   string
+		events func(pod string) []corev1.Event
+		want   string // substring of the verdict reason
+		not    string // substring it must not carry
+	}{
+		{"the latest event", func(pod string) []corev1.Event {
+			return []corev1.Event{
+				sandboxEvent(pod, podUID, "old failure", earlier),
+				sandboxEvent(pod, podUID, `error mounting "sysfs" to rootfs at "/sys": operation not permitted`, at),
+			}
+		}, `the cluster reported FailedCreatePodSandBox: "error mounting \"sysfs\" to rootfs at \"/sys\": operation not permitted"`, "old failure"},
+		{"an event for another UID", func(pod string) []corev1.Event {
+			return []corev1.Event{sandboxEvent(pod, "some-other-uid", "same name, other pod", at)}
+		}, "gave no verdict within", "same name, other pod"},
+		{"an event for another pod", func(string) []corev1.Event {
+			return []corev1.Event{sandboxEvent("other-pod", podUID, "not ours", at)}
+		}, "gave no verdict within", "not ours"},
+		{"no events", func(string) []corev1.Event { return nil }, "gave no verdict within", "FailedCreatePodSandBox"},
+		{"control characters are replaced", func(pod string) []corev1.Event {
+			return []corev1.Event{sandboxEvent(pod, podUID, "bad\x1b[31m\nred\r\x00end", at)}
+		}, `"bad [31m red end"`, "\x1b"},
+		{"a long message is cut", func(pod string) []corev1.Event {
+			return []corev1.Event{sandboxEvent(pod, podUID, long, at)}
+		}, strings.Repeat("x", probeSandboxFailureMax) + `..."`, strings.Repeat("x", probeSandboxFailureMax+1)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d, cs := userNSRunDriver(t, true)
+			cs.PrependReactor("create", "pods", func(action clienttesting.Action) (bool, runtime.Object, error) {
+				if p, ok := action.(clienttesting.CreateAction).GetObject().(*corev1.Pod); ok && strings.HasPrefix(p.Name, "wardyn-userns-probe-") {
+					p.UID = podUID // the API server assigns one; the fake does not
+				}
+				return false, nil, nil
+			})
+			cs.PrependReactor("list", "events", func(action clienttesting.Action) (bool, runtime.Object, error) {
+				name, _ := action.(clienttesting.ListAction).GetListRestrictions().Fields.RequiresExactMatch("involvedObject.name")
+				return true, &corev1.EventList{Items: tc.events(name)}, nil
+			})
+			v := d.probeUserNS(context.Background(), userNSKey{ns: testNamespace}, nil, nil)
+			if v.ok || v.transient || !strings.Contains(v.why, tc.want) || strings.Contains(v.why, tc.not) {
+				t.Fatalf("verdict %+v: want a failed, kept verdict naming %q and not %q", v, tc.want, tc.not)
+			}
+		})
+	}
+}
+
+func sandboxEvent(pod, uid, msg string, at metav1.Time) corev1.Event {
+	return corev1.Event{
+		InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: pod, UID: k8stypes.UID(uid)},
+		Reason:         "FailedCreatePodSandBox", Message: msg, LastTimestamp: at,
 	}
 }

@@ -73,6 +73,10 @@ type dockerCorrelator struct {
 	mu          sync.RWMutex
 	byContainer map[string]indexEntry // full + truncated (12-char) ids -> run
 	lastRefresh time.Time
+	// flight is the on-miss refresh now running, if any: a miss that arrives meanwhile waits for it, then looks again.
+	flight *refreshFlight
+	// joined counts the misses that waited on a refresh another caller started (tests wait on it).
+	joined atomic.Int32
 	// minRefreshGap throttles on-miss refreshes so a flood of unmapped events
 	// cannot spawn a `docker ps` storm.
 	minRefreshGap time.Duration
@@ -82,6 +86,9 @@ type dockerCorrelator struct {
 	docker  dockerLister  // injectable for tests
 	watcher dockerWatcher // injectable for tests; nil disables Watch
 }
+
+// refreshFlight is one running on-miss refresh; done is closed when it has finished, success or not.
+type refreshFlight struct{ done chan struct{} }
 
 // indexEntry is one container->run mapping plus the last time the container was
 // seen (listed by `docker ps -a` or announced by `docker events`). seen drives
@@ -134,19 +141,23 @@ func newDockerCorrelator(lister dockerLister, watcher dockerWatcher, minRefreshG
 // a run. On a miss it triggers a throttled refresh and retries once, so a
 // just-started run is picked up promptly.
 func (c *dockerCorrelator) RunForContainer(id string) (uuid.UUID, bool) {
+	return c.RunForContainerCtx(context.Background(), id)
+}
+
+// RunForContainerCtx is RunForContainer whose wait for the on-miss refresh ends with ctx, so a caller that is stopping (the gVisor
+// startup sweep) is not held for a full docker query.
+func (c *dockerCorrelator) RunForContainerCtx(ctx context.Context, id string) (uuid.UUID, bool) {
 	if id == "" {
 		return uuid.Nil, false
 	}
 	if r, ok := c.lookupContainer(id); ok {
 		return r, true
 	}
-	// Miss: maybe the index is stale (new run). Refresh (throttled) and retry.
-	if c.maybeRefresh(context.Background()) {
-		if r, ok := c.lookupContainer(id); ok {
-			return r, true
-		}
-	}
-	return uuid.Nil, false
+	// Miss: maybe the index is stale (new run). Refresh (throttled, or wait for the one running) and look again. The
+	// look-again is unconditional: a refresh that finished between the first look and the throttle check has installed
+	// the index even though this caller started none.
+	c.maybeRefresh(ctx)
+	return c.lookupContainer(id)
 }
 
 func (c *dockerCorrelator) lookupContainer(id string) (uuid.UUID, bool) {
@@ -231,17 +242,41 @@ func (c *dockerCorrelator) Refresh(ctx context.Context) error {
 	return nil
 }
 
-// maybeRefresh refreshes if minRefreshGap has elapsed since the last refresh.
-// Returns true if a refresh actually ran.
-func (c *dockerCorrelator) maybeRefresh(ctx context.Context) bool {
-	c.mu.RLock()
-	stale := time.Since(c.lastRefresh) >= c.minRefreshGap
-	c.mu.RUnlock()
-	if !stale {
-		return false
+// maybeRefresh is the on-miss refresh, single-flight: the first miss starts one docker query; a miss that arrives
+// while it runs waits for it instead of returning unmapped, so an event for a container the query is about to list is
+// not lost. Each caller waits only as long as its own ctx: the query runs on its own bounded context
+// (dockerRefreshTimeout), so a caller that gives up, the one that started it included, does not cancel it for the
+// others. Without one running, a refresh starts only when minRefreshGap has elapsed since the last attempt, a failed
+// one included, so a wedged or failing docker cannot be queried again by every following miss. It returns once a
+// refresh the caller started or waited for has finished, when throttled, or when ctx ends; the caller then looks the
+// cache up again.
+func (c *dockerCorrelator) maybeRefresh(ctx context.Context) {
+	c.mu.Lock()
+	f := c.flight
+	if f != nil {
+		c.mu.Unlock()
+		c.joined.Add(1)
+	} else {
+		if time.Since(c.lastRefresh) < c.minRefreshGap {
+			c.mu.Unlock()
+			return
+		}
+		c.lastRefresh = time.Now()
+		f = &refreshFlight{done: make(chan struct{})}
+		c.flight = f
+		c.mu.Unlock()
+		go func() {
+			_ = c.Refresh(context.Background()) // bounded by dockerRefreshTimeout
+			c.mu.Lock()
+			c.flight = nil
+			c.mu.Unlock()
+			close(f.done)
+		}()
 	}
-	_ = c.Refresh(ctx)
-	return true
+	select {
+	case <-f.done:
+	case <-ctx.Done():
+	}
 }
 
 var _ groundtruth.Correlator = (*dockerCorrelator)(nil)

@@ -325,3 +325,32 @@ func TestEventSink_LostHeartbeatRaisesOnlyDroppedTotal(t *testing.T) {
 			num("dropped_total"), num("observed_total"), num("dropped_unmapped"))
 	}
 }
+
+// emit says whether it queued the row: a full buffer and a closed sink both refuse, and the full one counts the drop.
+func TestEventSinkEmitReportsWhetherQueued(t *testing.T) {
+	s := &eventSink{ch: make(chan types.AuditEvent, 1)}
+	if !s.emit(types.AuditEvent{}) {
+		t.Fatal("an empty buffer refused a row")
+	}
+	if s.emit(types.AuditEvent{}) || s.droppedCount() != 1 {
+		t.Fatalf("a full buffer: queued or dropped %d, want a refusal and one drop", s.droppedCount())
+	}
+	s.closed = true
+	if s.emit(types.AuditEvent{}) {
+		t.Fatal("a closed sink queued a row")
+	}
+}
+
+// A coverage row the sink refuses is written again by its caller, so it is not counted as a dropped event.
+func TestEventSinkEmitCoverageDoesNotCountADrop(t *testing.T) {
+	s := &eventSink{ch: make(chan types.AuditEvent, 1)}
+	if !s.emitCoverage(types.AuditEvent{}) {
+		t.Fatal("an empty buffer refused a coverage row")
+	}
+	if s.emitCoverage(types.AuditEvent{}) || s.droppedCount() != 0 {
+		t.Fatalf("a full buffer: queued or dropped %d, want a refusal and no drop", s.droppedCount())
+	}
+	if s.emit(types.AuditEvent{}) || s.droppedCount() != 1 {
+		t.Fatalf("an event on the same full buffer: dropped %d, want 1", s.droppedCount())
+	}
+}

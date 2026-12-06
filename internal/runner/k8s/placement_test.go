@@ -153,6 +153,7 @@ func TestPlacement_RefusedAtBoot(t *testing.T) {
 		{"reserved managed label", `{"podLabels": {"wardyn.managed": "false"}}`, "wardyn.managed"},
 		{"reserved run label", `{"podLabels": {"wardyn.run-id": "x"}}`, "wardyn.run-id"},
 		{"reserved component label", `{"podLabels": {"wardyn.component": "proxy"}}`, "wardyn.component"},
+		{"reserved kernel-enforce label", `{"podLabels": {"wardyn.kernel-enforce": "true"}}`, "wardyn.kernel-enforce"},
 		{"bad label value", `{"podLabels": {"team": "has space"}}`, "team"},
 		{"unknown field", `{"nodeSelctor": {"pool": "x"}}`, "nodeSelctor"},
 		{"not json", `pool=sandbox`, "invalid character"},
