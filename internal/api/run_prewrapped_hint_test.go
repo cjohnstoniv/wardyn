@@ -89,7 +89,7 @@ func TestValidateImageBuildRequest_UnregisteredPrewrappedDigest(t *testing.T) {
 	if want := "a custom sandbox image was requested but this control plane has no image builder wired " +
 		"(start wardynd with -tags docker and set WARDYN_ENVBUILD_TOOLS_DIR / -envbuild). Image " + unregistered +
 		" is pinned by digest but is not registered as a prewrapped base image: if it is built FROM agent-base, register it " +
-		"(POST /api/v1/base-images with kind \"prewrapped\", or Images in the console), and the run starts once its check is ready."; msg != want {
+		"(POST /api/v1/base-images with kind \"prewrapped\", or Images in the console), then retry the run once the image passes its check."; msg != want {
 		t.Errorf("refusal =\n%s\nwant\n%s", msg, want)
 	}
 }

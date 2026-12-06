@@ -556,4 +556,4 @@ func (s *Server) validateImageBuildRequest(ctx context.Context, req createRunReq
 // when this control plane can check a prewrapped image.
 const prewrappedRegisterHint = "Image %s is pinned by digest but is not registered as a prewrapped base image: " +
 	"if it is built FROM agent-base, register it (POST /api/v1/base-images with kind \"prewrapped\", or Images in the console), " +
-	"and the run starts once its check is ready."
+	"then retry the run once the image passes its check."
