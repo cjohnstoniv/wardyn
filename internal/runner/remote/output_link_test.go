@@ -443,3 +443,50 @@ func TestOutputStaleUnrecoverableAnswerDoesNotEndAYieldedSink(t *testing.T) {
 		t.Fatal("the sink was never finished")
 	}
 }
+
+// ackRefusing is a launcher's transport whose runner refuses every output ACK with err.
+type ackRefusing struct {
+	*launcherSession
+	err error
+}
+
+func (a ackRefusing) Call(ctx context.Context, method string, args, result any, opts ...runnerwire.CallOption) error {
+	if method == runnerwire.MethodOutputAck {
+		return a.err
+	}
+	return a.launcherSession.Call(ctx, method, args, result, opts...)
+}
+
+// An ACK the runner refuses, on a live stream, ends the sink with that refusal and closes the stream: the runner's
+// buffer acknowledges nothing more, so the receiver must not go on writing bytes it can never ACK.
+func TestOutputRefusedACKFinishesTheSink(t *testing.T) {
+	ctx := t.Context()
+	s, ls := newLauncher(ctx, Options{}, nil)
+	refused := errors.New("output acknowledgment failed: disk full")
+	s.t = ackRefusing{ls, refused}
+	run := uuid.New()
+	w := newEndBuf()
+	addSink(t, s, run, "", w, "")
+
+	st, err := ls.run.Open(ctx, runnerwire.Open{Kind: runnerwire.KindOutput, Target: run.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAll(t, st, "hello")
+	select {
+	case err := <-w.end:
+		if !errors.Is(err, refused) {
+			t.Fatalf("the sink finished with %v, want the refused ACK", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sink was not finished after its ACK was refused")
+	}
+	if got := w.String(); got != "hello" {
+		t.Fatalf("the sink holds %q, want hello", got)
+	}
+	select {
+	case <-st.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream was not closed after its ACK was refused")
+	}
+}
