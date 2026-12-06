@@ -25,7 +25,7 @@ var ErrUnconfirmed = errors.New("termframe: the recorder did not confirm that it
 // Note is the line Writer adds at the end of such a stream, where a reader of the output sees it. It is not in the
 // recording, so the recording never continues an output that ends with it.
 const Note = "\r\n[Wardyn: this terminal output may be incomplete. The recorder did not confirm that its copy holds all " +
-	"of the agent's output; see the run's recording, kept separately.]\r\n"
+	"of the agent's output. The run's recording, if it was delivered, is kept separately.]\r\n"
 
 // A line may end in "\r\n" (a terminal's, which turns the recorder's "\n" into it) or "\n".
 var (
@@ -35,7 +35,9 @@ var (
 
 // Writer passes a recorded agent's terminal stream to the writer it wraps. A stream that opens with
 // types.RecorderStdoutLine is framed: that line is dropped, and so is a types.RecorderStdoutEndLine that ends the stream,
-// which confirms the copy whole. Any other stream is passed as it is. Only bytes that may yet be one of those lines
+// which confirms the copy whole. Any other stream is passed as it is, a stream whose opening line never arrived whole
+// included: it cannot be told from an older recorder's. A missing closing line is no proof of lost output either: a
+// diagnostic the recorder wrote late can follow it. Only bytes that may yet be one of those lines
 // are held back: the start of a stream while it may still be the opening line, and, in a framed stream, a tail that
 // may be the start of the closing line. A prompt the agent waits at is passed at once.
 type Writer struct {
