@@ -45,8 +45,7 @@ func insertRefusedBeforeCommit(err error) bool {
 }
 
 // detachedBounded is ctx without its cancellation, bounded by heldStoreCallBound: the context a launcher's failure
-// writes run on, so a request that is cancelled or has timed out cannot leave the run it failed, its session entry or
-// its claim behind, and a store that stops answering cannot hold the launch past the bound.
+// writes run on, each under its own bound, so a store that stops answering cannot hold the launch past it.
 func detachedBounded(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), heldStoreCallBound)
 }

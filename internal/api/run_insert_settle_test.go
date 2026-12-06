@@ -472,3 +472,53 @@ func TestLaunchRecordRunFailedEntryComesBeforeTheRunEnds(t *testing.T) {
 		t.Fatalf("entry %+v after the launch; want the hint %q the launch wrote, kept", got, atEnd.FailureHint)
 	}
 }
+
+// recordAckLostStore is recordAbortStore whose recording writes keep the entries, and whose first one (the launch's
+// initial entry) stores it and then answers an error, as a hydration failure after the update does.
+type recordAckLostStore struct {
+	*recordAbortStore
+	entries map[string]RecordTaskResult
+	failed  bool
+}
+
+func (s *recordAckLostStore) SetWorkspaceRecordResult(_ context.Context, _ uuid.UUID, key string, raw json.RawMessage, onlyIfStatus string, onlyIfRunID uuid.UUID) (types.Workspace, bool, error) {
+	cur := s.entries[key]
+	if (onlyIfStatus != "" && cur.Status != onlyIfStatus) || (onlyIfRunID != uuid.Nil && cur.RunID != onlyIfRunID) {
+		return s.ws, false, nil
+	}
+	var res RecordTaskResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return types.Workspace{}, false, err
+	}
+	s.entries[key] = res
+	if !s.failed {
+		s.failed = true
+		return types.Workspace{}, false, errors.New("hydrate the workspace: connection reset")
+	}
+	return s.ws, true, nil
+}
+
+// A launch whose first entry write stored the entry and then answered an error settles that entry as failed, with the
+// launch's hint, and frees the claim: left `recording`, it would name a run that never existed.
+func TestLaunchRecordRunSettlesAnEntryWhoseWriteAnsweredAnError(t *testing.T) {
+	h := newHarness(t)
+	fake := &recordAbortStore{ws: types.Workspace{ID: uuid.New(), Kind: types.WorkspaceKindLocalDir, Source: "/w", Status: types.WorkspaceScanned}}
+	fake.ws.Requirements, fake.site = grantingRequirement()
+	st := &recordAckLostStore{recordAbortStore: fake, entries: map[string]RecordTaskResult{}}
+	cfg := baseTestConfig(h, st)
+	cfg.Runner = &fakeRunner{}
+	cfg.Broker = h.broker
+	cfg.Secrets = &memSecrets{m: map[string][]byte{"artifactory-token": []byte("tok")}}
+	cfg.DefaultPolicy = types.RunPolicySpec{AllowedDomains: []string{"api.anthropic.com"}, MinConfinementClass: types.CC2}
+	srv := New(cfg)
+	if _, _, err := srv.launchRecordRun(context.Background(), "alice@example.com", fake.ws, "build", "build", false); err == nil {
+		t.Fatal("a record launch whose entry write answered an error succeeded")
+	}
+	got := st.entries["build"]
+	if got.Status != recordStatusFailed || got.FailureHint == "" {
+		t.Fatalf("entry %+v; want the stored entry settled as failed with the launch's hint", got)
+	}
+	if !fake.clearedActive {
+		t.Error("the claim was not released")
+	}
+}

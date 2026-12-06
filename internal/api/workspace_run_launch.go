@@ -133,21 +133,21 @@ func (s *Server) claimImportStep(ctx context.Context, ws types.Workspace, runID 
 		// port, SQLSTATE), so the hint is fixed and e goes to the log.
 		slog.ErrorContext(ctx, "wardynd: the workspace import step could not start",
 			slog.String("run_id", runID.String()), slog.Any("err", e))
-		// On a context the request's cancellation does not reach, so a cancelled request leaves neither the run
-		// pending nor the slot held.
-		dctx, cancel := detachedBounded(ctx)
-		defer cancel()
-		s.failAndRevoke(dctx, runID, types.RunPending, "the workspace import step could not start")
-		_, _ = s.cfg.Store.ClearWorkspaceActiveRun(dctx, ws.ID, runID)
+		// Each write under its own bound, so one that hangs does not take the other's time.
+		fctx, cancelFail := detachedBounded(ctx)
+		defer cancelFail()
+		s.failAndRevoke(fctx, runID, types.RunPending, "the workspace import step could not start")
+		cctx, cancelClear := detachedBounded(ctx)
+		defer cancelClear()
+		_, _ = s.cfg.Store.ClearWorkspaceActiveRun(cctx, ws.ID, runID)
 		return e
 	}, nil
 }
 
 // failRecordEntry writes a record session's failed entry with its specific hint, and comes BEFORE the run is made
 // terminal: a read repair reads a `recording` entry whose run has ended and finalizes it with the generic hint. It runs
-// on a context the request's cancellation does not reach, and is fenced on the run's id as well as `recording`: once
-// the slot is freed a later launch can hold the same key as `recording`, and a status guard alone would overwrite its
-// entry.
+// under its own bound, and is fenced on the run's id as well as `recording`: once the slot is freed a later launch can
+// hold the same key as `recording`, and a status guard alone would overwrite its entry.
 func (s *Server) failRecordEntry(ctx context.Context, wsID uuid.UUID, sessionKey, label string, confined bool, runID uuid.UUID, reason error) {
 	now := s.cfg.Now().UTC()
 	dctx, cancel := detachedBounded(ctx)
@@ -668,15 +668,19 @@ func (s *Server) launchRecordRun(ctx context.Context, actor string, ws types.Wor
 		return types.AgentRun{}, false, err
 	}
 	startedAt := s.cfg.Now().UTC()
+	failEntry := func(reason error) { s.failRecordEntry(ctx, ws.ID, sessionKey, sessionLabel, confined, runID, reason) }
 	if _, _, perr := s.putRecordResult(ctx, ws.ID, sessionKey, RecordTaskResult{
 		RunID: runID, Label: sessionLabel, Mode: recordModeInteractive, Confined: confined, Status: recordStatusRecording, StartedAt: startedAt,
 	}, "", uuid.Nil); perr != nil {
-		return types.AgentRun{}, false, release(fmt.Errorf("persist record state: %w", perr))
+		// An error does not say the entry was not stored (a hydration failure follows the update), so the entry
+		// is failed too; where the write did not land, the fenced write finds no entry of this run and changes nothing.
+		reason := fmt.Errorf("persist record state: %w", perr)
+		failEntry(reason)
+		return types.AgentRun{}, false, release(reason)
 	}
 	// A CreateGrant failure AFTER CreateRun (below) would otherwise orphan the
 	// persisted RunPending run + leave its minted run token / eligible grants
 	// un-revoked, so every failure path from here on returns through abort.
-	failEntry := func(reason error) { s.failRecordEntry(ctx, ws.ID, sessionKey, sessionLabel, confined, runID, reason) }
 	abort := func(reason error) error {
 		failEntry(reason)
 		return release(reason)

@@ -268,6 +268,8 @@ func TestRevive_RebuildJudgesTheRoutesPort(t *testing.T) {
 		"bare allow, other port denied": {"https://" + adGW + ":8443", types.RunPolicySpec{AllowedDomains: []string{adGW}, DeniedDomains: []string{adGW + ":443"}}, []string{adGW + ":8443"}},
 		"exact allow of the route port": {"https://" + adGW + ":8443", types.RunPolicySpec{AllowedDomains: []string{adGW + ":8443"}}, []string{adGW + ":8443"}},
 		"exact allow of another port":   {"https://" + adGW, types.RunPolicySpec{AllowedDomains: []string{adGW + ":8443"}}, nil},
+		"allow-all":                     {"https://" + adGW, types.RunPolicySpec{AllowAllEgress: true}, []string{adGW + ":443"}},
+		"allow-all, route port denied":  {"https://" + adGW + ":8443", types.RunPolicySpec{AllowAllEgress: true, DeniedDomains: []string{adGW + ":8443"}}, nil},
 		"covered by a wildcard":         {"https://" + adGW, types.RunPolicySpec{AllowedDomains: []string{"*.corp.example"}}, []string{adGW + ":443"}},
 		"wildcard, route port denied":   {"https://" + adGW + ":8443", types.RunPolicySpec{AllowedDomains: []string{"*.corp.example"}, DeniedDomains: []string{adGW + ":8443"}}, nil},
 	} {
