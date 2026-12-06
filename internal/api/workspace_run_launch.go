@@ -133,10 +133,29 @@ func (s *Server) claimImportStep(ctx context.Context, ws types.Workspace, runID 
 		// port, SQLSTATE), so the hint is fixed and e goes to the log.
 		slog.ErrorContext(ctx, "wardynd: the workspace import step could not start",
 			slog.String("run_id", runID.String()), slog.Any("err", e))
-		s.failAndRevoke(ctx, runID, types.RunPending, "the workspace import step could not start")
-		_, _ = s.cfg.Store.ClearWorkspaceActiveRun(ctx, ws.ID, runID)
+		// On a context the request's cancellation does not reach, so a cancelled request leaves neither the run
+		// pending nor the slot held.
+		dctx, cancel := detachedBounded(ctx)
+		defer cancel()
+		s.failAndRevoke(dctx, runID, types.RunPending, "the workspace import step could not start")
+		_, _ = s.cfg.Store.ClearWorkspaceActiveRun(dctx, ws.ID, runID)
 		return e
 	}, nil
+}
+
+// failRecordEntry writes a record session's failed entry with its specific hint, and comes BEFORE the run is made
+// terminal: a read repair reads a `recording` entry whose run has ended and finalizes it with the generic hint. It runs
+// on a context the request's cancellation does not reach, and is fenced on the run's id as well as `recording`: once
+// the slot is freed a later launch can hold the same key as `recording`, and a status guard alone would overwrite its
+// entry.
+func (s *Server) failRecordEntry(ctx context.Context, wsID uuid.UUID, sessionKey, label string, confined bool, runID uuid.UUID, reason error) {
+	now := s.cfg.Now().UTC()
+	dctx, cancel := detachedBounded(ctx)
+	defer cancel()
+	_, _, _ = s.putRecordResult(dctx, wsID, sessionKey, RecordTaskResult{
+		RunID: runID, Label: label, Mode: recordModeInteractive, Confined: confined, Status: recordStatusFailed, StartedAt: now, FinishedAt: &now,
+		FailureHint: recordLaunchFailureHint(reason),
+	}, recordStatusRecording, runID)
 }
 
 // stepRunAgent is the agent EVERY server-launched step/probe/login run comes up
@@ -657,15 +676,9 @@ func (s *Server) launchRecordRun(ctx context.Context, actor string, ws types.Wor
 	// A CreateGrant failure AFTER CreateRun (below) would otherwise orphan the
 	// persisted RunPending run + leave its minted run token / eligible grants
 	// un-revoked, so every failure path from here on returns through abort.
+	failEntry := func(reason error) { s.failRecordEntry(ctx, ws.ID, sessionKey, sessionLabel, confined, runID, reason) }
 	abort := func(reason error) error {
-		now := s.cfg.Now().UTC()
-		// Fenced on this run's id as well as `recording`: a settled insert refusal frees the slot before this
-		// write, so a later launch can already hold the same key as `recording`, and a status guard alone would
-		// overwrite its entry.
-		_, _, _ = s.putRecordResult(ctx, ws.ID, sessionKey, RecordTaskResult{
-			RunID: runID, Label: sessionLabel, Mode: recordModeInteractive, Confined: confined, Status: recordStatusFailed, StartedAt: now, FinishedAt: &now,
-			FailureHint: recordLaunchFailureHint(reason),
-		}, recordStatusRecording, runID)
+		failEntry(reason)
 		return release(reason)
 	}
 
@@ -719,8 +732,12 @@ func (s *Server) launchRecordRun(ctx context.Context, actor string, ws types.Wor
 	if err != nil {
 		// A row the insert stored, its commit landed with the reply lost, is failed here so its slot is freed; with no
 		// row the identity minted for the run is revoked.
+		// The entry first, then the settle that ends the run: a read repair between the two would otherwise finalize
+		// it with the generic hint.
+		reason := fmt.Errorf("create record run: %w", s.stepRunInsertRefusal(ctx, ceiling, err))
+		failEntry(reason)
 		s.settleRefusedInsert(ctx, runID, err, "the recording session could not start")
-		return types.AgentRun{}, false, abort(fmt.Errorf("create record run: %w", s.stepRunInsertRefusal(ctx, ceiling, err)))
+		return types.AgentRun{}, false, release(reason)
 	}
 	// Clone grants only AFTER the run row exists — credential_grants.run_id has an
 	// immediate FK to agent_runs(id). Only the FIRST repo source's clone gets an

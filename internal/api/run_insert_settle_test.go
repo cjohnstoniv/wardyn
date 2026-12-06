@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"sync"
@@ -392,5 +393,82 @@ func TestLaunchRecordRunLateAbortLeavesTheLaterLaunchRecording(t *testing.T) {
 	done := RecordTaskResult{RunID: st.later, Label: "build", Status: recordStatusRecorded}
 	if _, applied, err := srv.putRecordResult(context.Background(), fake.ws.ID, "build", done, recordStatusRecording, st.later); err != nil || !applied {
 		t.Fatalf("the later launch's finalizing write applied=%v err=%v; want it to land", applied, err)
+	}
+}
+
+// recordRepairStore is recordAbortStore whose insert stores the run and answers errInsertReplyLost, whose recording
+// writes keep the entries, and which runs repair the moment the run is moved to a terminal state: a workspace read's
+// repair at the worst time, between the settle and whatever the launch writes after it.
+type recordRepairStore struct {
+	*recordAbortStore
+	entries map[string]RecordTaskResult
+	repair  func()
+	atEnd   map[string]RecordTaskResult // the entries as they stood when the run was moved to a terminal state
+}
+
+func (s *recordRepairStore) CreateRun(ctx context.Context, run types.AgentRun) (types.AgentRun, error) {
+	if _, err := s.recordAbortStore.CreateRun(ctx, run); err != nil {
+		return types.AgentRun{}, err
+	}
+	return types.AgentRun{}, errInsertReplyLost
+}
+
+func (s *recordRepairStore) SetWorkspaceRecordResult(_ context.Context, _ uuid.UUID, key string, raw json.RawMessage, onlyIfStatus string, onlyIfRunID uuid.UUID) (types.Workspace, bool, error) {
+	cur := s.entries[key]
+	if (onlyIfStatus != "" && cur.Status != onlyIfStatus) || (onlyIfRunID != uuid.Nil && cur.RunID != onlyIfRunID) {
+		return s.ws, false, nil
+	}
+	var res RecordTaskResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return types.Workspace{}, false, err
+	}
+	s.entries[key] = res
+	return s.ws, true, nil
+}
+
+func (s *recordRepairStore) UpdateRunStateIf(ctx context.Context, id uuid.UUID, from, to types.RunState) (bool, error) {
+	applied, err := s.recordAbortStore.UpdateRunStateIf(ctx, id, from, to)
+	if applied && to == types.RunFailed {
+		if s.atEnd == nil {
+			s.atEnd = maps.Clone(s.entries)
+		}
+		s.repair()
+	}
+	return applied, err
+}
+
+func (s *recordRepairStore) GetRun(context.Context, uuid.UUID) (types.AgentRun, error) {
+	ws := s.ws.ID
+	return types.AgentRun{ID: s.createdRunID, WorkspaceID: &ws, Task: "workspace record", State: s.stateTo}, nil
+}
+
+// A record launch whose insert answered an error writes its failed entry, with the launch's own hint, BEFORE the run is
+// made terminal, so a read repair that runs the moment the run ends finds nothing `recording` to finalize and the
+// specific hint survives it.
+func TestLaunchRecordRunFailedEntryComesBeforeTheRunEnds(t *testing.T) {
+	h := newHarness(t)
+	fake := &recordAbortStore{ws: types.Workspace{ID: uuid.New(), Kind: types.WorkspaceKindLocalDir, Source: "/w", Status: types.WorkspaceScanned}}
+	fake.ws.Requirements, fake.site = grantingRequirement()
+	st := &recordRepairStore{recordAbortStore: fake, entries: map[string]RecordTaskResult{}}
+	cfg := baseTestConfig(h, st)
+	cfg.Runner = &fakeRunner{}
+	cfg.Broker = h.broker
+	cfg.Secrets = &memSecrets{m: map[string][]byte{"artifactory-token": []byte("tok")}}
+	cfg.DefaultPolicy = types.RunPolicySpec{AllowedDomains: []string{"api.anthropic.com"}, MinConfinementClass: types.CC2}
+	srv := New(cfg)
+	st.repair = func() {
+		ws := fake.ws
+		ws.RecordResults = mustJSON(st.entries)
+		srv.repairStaleWorkspaceRuns(context.Background(), ws)
+	}
+	if _, _, err := srv.launchRecordRun(context.Background(), "alice@example.com", fake.ws, "build", "build", false); err == nil {
+		t.Fatal("a record launch whose insert answered an error succeeded")
+	}
+	atEnd := st.atEnd["build"]
+	if atEnd.Status != recordStatusFailed || atEnd.FailureHint == "" {
+		t.Fatalf("entry %+v when the run ended; want the failed entry with the launch's hint already written", atEnd)
+	}
+	if got := st.entries["build"]; got.Status != recordStatusFailed || got.FailureHint != atEnd.FailureHint {
+		t.Fatalf("entry %+v after the launch; want the hint %q the launch wrote, kept", got, atEnd.FailureHint)
 	}
 }
