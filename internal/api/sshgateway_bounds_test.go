@@ -556,13 +556,11 @@ func rejectRows(a *sshTestRecorder) int {
 	return n
 }
 
-// sshGoroutines counts the goroutines running ssh code: the gateway's own and the ssh library's. Other
+// sshGoroutineStacks reads the goroutines running ssh code: the gateway's own and the ssh library's. Other
 // tests' leftover goroutines start and end on their own clock, so a process-wide count is noise here.
 // A test client's OpenChannel (sshServed's or sshFlood's) parked for good on a connection the server
 // closed (see sshServed) is not counted: that goroutine is the client's, never the server's.
-func sshGoroutines() int { return len(sshGoroutineStacks()) }
-
-// sshGoroutineStacks is the counted goroutines of sshGoroutines, each stack keyed by its goroutine id.
+// The count is the length of the map, each stack keyed by its goroutine id.
 func sshGoroutineStacks() map[string]string {
 	buf := make([]byte, 1<<20)
 	for {
@@ -587,12 +585,11 @@ func sshGoroutineStacks() map[string]string {
 	return counted
 }
 
-// sshGoroutinesAbove is the stacks of the counted goroutines that were not in base, so a failed count names what is
-// still running past the baseline: a goroutine that stays across the whole wait is a leak, and one that is not
-// there on the next dump was only slow.
-func sshGoroutinesAbove(base map[string]string) string {
+// sshGoroutinesAbove is the stacks in sample, one sshGoroutineStacks reading, that were not in base, so a failed count
+// names what was still running past the baseline in the very reading that was counted.
+func sshGoroutinesAbove(base, sample map[string]string) string {
 	var extra []string
-	for id, g := range sshGoroutineStacks() {
+	for id, g := range sample {
 		if _, was := base[id]; !was {
 			extra = append(extra, g)
 		}
@@ -743,8 +740,9 @@ func TestSSHGateway_RefusedConnectionPipeliningDoesNotLeakGoroutines(t *testing.
 		// A supplement only: the harness cleanup does not join its gateway goroutine, so the count
 		// has modest slack. The regression proof is
 		// TestSSHRefuseChannels_ServicesWhatTheMuxQueues.
-		if !waitUntil(8*time.Second, func() bool { return sshGoroutines() <= baseline+2 }) {
-			t.Fatalf("goroutines = %d after flooded refused connection %d closed, baseline %d; above the baseline:\n%s", sshGoroutines(), i+1, baseline, sshGoroutinesAbove(base))
+		var sample map[string]string
+		if !waitUntil(8*time.Second, func() bool { sample = sshGoroutineStacks(); return len(sample) <= baseline+2 }) {
+			t.Fatalf("goroutines = %d after flooded refused connection %d closed, baseline %d; above the baseline:\n%s", len(sample), i+1, baseline, sshGoroutinesAbove(base, sample))
 		}
 	}
 	if !sshServed(held) {
@@ -788,8 +786,9 @@ func TestSSHGateway_CeilingRefusedConnectionPipeliningDoesNotLeakGoroutines(t *t
 			t.Fatalf("bob dial %d was served over a full ceiling", i+1)
 		}
 		sshFlood(bob)
-		if !waitUntil(8*time.Second, func() bool { return sshGoroutines() <= baseline+2 }) {
-			t.Fatalf("goroutines = %d after ceiling-refused connection %d closed, baseline %d; above the baseline:\n%s", sshGoroutines(), i+1, baseline, sshGoroutinesAbove(base))
+		var sample map[string]string
+		if !waitUntil(8*time.Second, func() bool { sample = sshGoroutineStacks(); return len(sample) <= baseline+2 }) {
+			t.Fatalf("goroutines = %d after ceiling-refused connection %d closed, baseline %d; above the baseline:\n%s", len(sample), i+1, baseline, sshGoroutinesAbove(base, sample))
 		}
 	}
 }
