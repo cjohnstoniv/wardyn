@@ -355,6 +355,12 @@ func TestChangelogEveryTaggedReleaseHasASection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("git tag --merged HEAD: %v", err)
 	}
+	// Tags without any merged into HEAD is a shallow clone that fetched tags: the watermark below would be empty and the
+	// guard would check no own-line tag at all (a clone with no tags checks nothing, and says so above).
+	if len(strings.Fields(string(all))) > 0 && len(strings.Fields(string(merged))) == 0 {
+		t.Fatal("this checkout has release tags but HEAD has merged none of them: a shallow clone with tags fetched. " +
+			"Fetch the full history (git fetch --unshallow) so the tag guard can run")
+	}
 	own, maintained, err := changelogLines(shippedversion.Version, changelogMaintainedLines)
 	if err != nil {
 		t.Fatal(err)

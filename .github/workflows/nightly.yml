@@ -3146,8 +3146,9 @@ jobs:
           set -euo pipefail
           # gh lists releases newest first, so the first tag of a line is that line's newest release. `--limit 1`
           # alone named whichever line published last, so a patch line went unscanned beside a newer one.
-          tags="$(gh release list --exclude-drafts --limit 200 --json tagName --jq '.[].tagName' \
-            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' || true)"
+          # gh runs on its own line, so a gh failure stops the step with gh's error; only the grep may match nothing.
+          all="$(gh release list --exclude-drafts --limit 200 --json tagName --jq '.[].tagName')"
+          tags="$(printf '%s\n' "$all" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' || true)"
           line="$(printf '%s\n' "$tags" | sed -nE 's/^v([0-9]+)\.([0-9]+)\..*/\1.\2/p' | sort -u -t. -k1,1nr -k2,2nr | sed -n "${LINE}p")"
           [ -n "$line" ] || { echo "::error::no published release on the minor line ${LINE} places from the newest"; exit 1; }
           tag="$(printf '%s\n' "$tags" | grep -E "^v${line//./\\.}\." | head -1)"
