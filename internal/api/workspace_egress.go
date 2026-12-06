@@ -151,7 +151,7 @@ func substituteArtifactEgress(domains []string, sc types.SiteConfig) []string {
 	decisions := decideRedirects(sc, have)
 	for i, r := range sc.EgressRedirects {
 		if decisions[i].verdict == redirectSecondPort {
-			continue // a second port of a token host: refused, so it neither drops public reach nor adds an entry
+			continue // a second port of a token host: refused, so it adds no entry and drops no public host; appendNetworkRedirectDenials denies those hosts when the run has no mirror for the ecosystem
 		}
 		to := strings.ToLower(hostrules.HostOf(r.To))
 		if to == "" {

@@ -374,6 +374,9 @@ func artifactGoSumDBOffFor(sc types.SiteConfig, decisions []redirectDecision) bo
 type goSumDBOffSetting struct {
 	From, Mirror string
 	Scopes       []string // the kinds of run it holds for, as phrases
+	// Unresolved: no kind of run read states it, but the flag is on a used go row and which rows a run uses depends
+	// on its egress (a second port of a token host), so some run may have the check off. Scopes is empty.
+	Unresolved bool
 }
 
 // effectiveGoSumDBOffSettings is the posture the setup report states, which depends on the run: what dispatch
@@ -382,6 +385,10 @@ type goSumDBOffSetting struct {
 // (no run), a run that reaches only the Go registries, and a run that reaches every redirected registry. Each
 // setting names the redirect that sets the flag, which need not be the mirror's row. Empty when GOSUMDB=off is
 // written for no kind of run; a run with no go mirror writes no GOSUMDB at all.
+//
+// Which rows a run uses is not monotone in the registries it reaches, so these three kinds do not cover every
+// subset. Where a second-port verdict exists at all, every used go row that carries the flag and is not named
+// above is reported as Unresolved rather than enumerating the subsets: some run may have the check off.
 func effectiveGoSumDBOffSettings(sc types.SiteConfig) []goSumDBOffSetting {
 	var all []string
 	for _, r := range sc.EgressRedirects {
@@ -396,8 +403,19 @@ func effectiveGoSumDBOffSettings(sc types.SiteConfig) []goSumDBOffSetting {
 		{artifactRunHostSet(all), "on a run that reaches every redirected registry"},
 	}
 	var out []goSumDBOffSetting
+	var flagged []goSumDBOffSetting // the used go rows carrying the flag, in any kind of run
+	portDependent := false
 	for _, sn := range scenarios {
 		decisions := decideRedirects(sc, sn.have)
+		for i, r := range sc.EgressRedirects {
+			if decisions[i].verdict == redirectSecondPort {
+				portDependent = true
+			}
+			if r.Ecosystem == "go" && r.GoChecksumDBOff && decisions[i].verdict == redirectUsed &&
+				!slices.ContainsFunc(flagged, func(f goSumDBOffSetting) bool { return f.From == r.From }) {
+				flagged = append(flagged, goSumDBOffSetting{From: r.From, Mirror: r.To, Unresolved: true})
+			}
+		}
 		mirror, ok := mirrorRowsFor(sc, decisions)["go"]
 		if !ok {
 			continue
@@ -416,6 +434,13 @@ func effectiveGoSumDBOffSettings(sc types.SiteConfig) []goSumDBOffSetting {
 			out[j].Scopes = append(out[j].Scopes, sn.scope)
 		} else {
 			out = append(out, goSumDBOffSetting{From: from, Mirror: mirror.To, Scopes: []string{sn.scope}})
+		}
+	}
+	if portDependent {
+		for _, f := range flagged {
+			if !slices.ContainsFunc(out, func(o goSumDBOffSetting) bool { return o.From == f.From }) {
+				out = append(out, f)
+			}
 		}
 	}
 	return out
@@ -649,7 +674,9 @@ func secondPortTokenRedirects(sc types.SiteConfig, have map[string]bool) map[int
 // redirectSecondPortRefusal is the denied row's detail for the redirect secondPortTokenRedirects refuses. It holds
 // whether or not the first redirect's token resolved or was vetoed. Arguments: the first redirect's port, this one's.
 const redirectSecondPortRefusal = "Refused: another redirect for this host on port %d carries a token, and a token is injected per host, " +
-	"never per host:port, so the redirect on port %d is not applied; give each mirror its own host"
+	"never per host:port, so the redirect on port %d is not applied: it gets no mirror entry, no tool config and no token, and the public " +
+	"hosts it replaces are not allowed through it (an ecosystem's public hosts are denied on every run unless another redirect gives that " +
+	"ecosystem a mirror on the run); give each mirror its own host"
 
 // redirectToken is one redirect's resolved credential presentation: which
 // stored secret, in which header, wrapped how.

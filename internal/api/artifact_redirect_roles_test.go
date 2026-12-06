@@ -388,6 +388,63 @@ func TestSetupWarnsWhenOnlyARunsVerdictsTurnTheCheckOff(t *testing.T) {
 	}
 }
 
+// Which rows a run uses is not monotone in the registries it reaches, so the three kinds of run setup reads can
+// all say "on" while a run in between has the check off. Setup then warns that it may be off depending on run
+// egress and names every go row that sets the flag; dispatch is the reference for each case.
+func TestSetupWarnsWhenAnIntermediateRunMayTurnTheCheckOff(t *testing.T) {
+	row := func(from, to, eco string, off bool) types.EgressRedirect {
+		return types.EgressRedirect{From: from, To: to, TokenSecretRef: "tok-a", Ecosystem: eco, GoChecksumDBOff: off}
+	}
+	for name, tc := range map[string]struct {
+		rows      []types.EgressRedirect
+		run       []string // a run between the kinds setup reads
+		wantFrom  string   // the go redirect that sets the flag
+		wantProxy string
+	}{
+		"four rows: a go index on one port, a checksum row on another host's port": {
+			rows: []types.EgressRedirect{
+				row("https://registry.npmjs.org", "https://a.corp:443/api/npm", "npm", false),
+				row("https://pypi.org", "https://b.corp:443/api/pypi", "pip", false),
+				row("https://proxy.golang.org", "https://b.corp:8443/api/go", "go", true),
+				row("https://sum.golang.org", "https://a.corp:8443/api/sumdb", "go", false),
+			},
+			run:       []string{"registry.npmjs.org", "proxy.golang.org", "sum.golang.org"},
+			wantFrom:  "https://proxy.golang.org",
+			wantProxy: "https://b.corp:8443/api/go",
+		},
+		"five rows across ecosystems, every row on one host": {
+			rows: []types.EgressRedirect{
+				row("https://pypi.org", "https://h.corp:8443/api/pypi", "pip", false),
+				row("https://registry.npmjs.org", "https://h.corp:443/api/npm", "npm", false),
+				row("https://gocenter.io", "https://h.corp:8443/api/gocenter", "go", false),
+				row("https://proxy.golang.org", "https://h.corp:443/api/go", "go", true),
+				row("https://sum.golang.org", "https://h.corp:8443/api/sumdb", "go", false),
+			},
+			run:       []string{"registry.npmjs.org", "proxy.golang.org", "sum.golang.org"},
+			wantFrom:  "https://proxy.golang.org",
+			wantProxy: "https://h.corp:443/api/go",
+		},
+	} {
+		sc := types.SiteConfig{EgressRedirects: tc.rows}
+		s, _ := conflictServer("tok-a")
+		plan := s.planArtifactRedirect(context.Background(), types.AgentRun{ID: uuid.New()}, sc, tc.run, nil, "")
+		if plan.env["GOPROXY"] != tc.wantProxy || plan.env["GOSUMDB"] != "off" {
+			t.Fatalf("%s: dispatch env = %v, want GOPROXY %s and GOSUMDB off", name, plan.env, tc.wantProxy)
+		}
+		for _, o := range effectiveGoSumDBOffSettings(sc) {
+			if !o.Unresolved || len(o.Scopes) != 0 {
+				t.Errorf("%s: setting %+v, want only unresolved ones: none of the three kinds of run turns the check off", name, o)
+			}
+		}
+		chk := artifactRepoCheck(sc)
+		if chk.Status != "warn" || !strings.Contains(chk.Detail, "may be off depending on run egress") ||
+			!strings.Contains(chk.Detail, "set by the go redirect from "+tc.wantFrom) || strings.Contains(chk.Detail, "set by the go redirect from https://sum.golang.org") ||
+			chk.Fix != "Ensure the mirror proxies /sumdb/sum.golang.org, then clear go_checksum_db_off on the go redirect from "+tc.wantFrom+"." {
+			t.Errorf("%s: setup = %+v, want the conservative warning naming %s", name, chk, tc.wantFrom)
+		}
+	}
+}
+
 // The denial of a refused row's public hosts and the run's tool mirror are one decision: the site has an index
 // mirror, but this run refuses it for a second port, so a conflicting companion's public hosts are denied too.
 func TestAppendNetworkRedirectDenials_UsesTheRunsMirror(t *testing.T) {
