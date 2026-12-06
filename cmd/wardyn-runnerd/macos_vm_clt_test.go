@@ -19,13 +19,31 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/macvm/admission"
 )
 
+// acPower is a power source that reads *on.
+type acPower struct{ on *bool }
+
+func (p acPower) OnAC(context.Context) (bool, error) { return *p.on, nil }
+
+// onAC puts m on a power source that reads AC until the returned bool is set false.
+func onAC(m *macOSVMs) *bool {
+	on := true
+	m.power = acPower{&on}
+	return &on
+}
+
 // cltBase makes the rig's ready base one prepared at created whose tools record says the Command Line Tools
 // did not install at tried (withheld), or that claude-code installed (not withheld), and returns its manifest.
 func cltBase(t *testing.T, m *macOSVMs, created, tried time.Time, withheld bool) macvm.Manifest {
 	t.Helper()
+	return cltBaseAgent(t, m, created, tried, withheld, m.version)
+}
+
+// cltBaseAgent is cltBase with the base's guest agent at agent.
+func cltBaseAgent(t *testing.T, m *macOSVMs, created, tried time.Time, withheld bool, agent string) macvm.Manifest {
+	t.Helper()
 	dir := m.layout.BaseDir(0)
 	harnesses := []string{"none", "claude-code"}
-	rec := macvm.ToolsRecord{AgentVersion: m.version, AgentRun: true, TriedAt: tried, ItemsDigest: macvm.BaseList{}.Digest(),
+	rec := macvm.ToolsRecord{AgentVersion: agent, AgentRun: true, TriedAt: tried, ItemsDigest: macvm.BaseList{}.Digest(),
 		Pins: map[string]macvm.PinRecord{"claude-code": {Version: "2.1.310", SHA256: "aa"}}}
 	if withheld {
 		harnesses, rec.Pins = []string{"none"}, map[string]macvm.PinRecord{}
@@ -33,7 +51,7 @@ func cltBase(t *testing.T, m *macOSVMs, created, tried time.Time, withheld bool)
 			Reason: macvm.CLTFailurePrefix + "softwareupdate offered no Command Line Tools"}}
 	}
 	rec.Harnesses = harnesses
-	man := map[string]any{"format": macvm.BaseFormat, "state": "ready", "guest_os": "macOS 26.1", "agent_version": m.version,
+	man := map[string]any{"format": macvm.BaseFormat, "state": "ready", "guest_os": "macOS 26.1", "agent_version": agent,
 		"min_cpus": 4, "min_memory_mib": 8192, "harnesses": harnesses, "created_at": created}
 	for name, v := range map[string]any{macvm.ManifestFile: man, macvm.ToolsRecordFile: rec} {
 		b, err := json.Marshal(v)
@@ -67,6 +85,7 @@ func cltClock(t *testing.T, start time.Time) *time.Time {
 func TestMacOSVMCLTRetriedUntilInstalled(t *testing.T) {
 	r := newMacLedgerRig(t)
 	m := r.open(t)
+	onAC(m)
 	t0 := time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC)
 	created := t0.Add(-time.Hour)
 	cltBase(t, m, created, t0, true)
@@ -133,6 +152,7 @@ func TestMacOSVMCLTRetriedUntilInstalled(t *testing.T) {
 func TestMacOSVMCLTNotAsked(t *testing.T) {
 	r := newMacLedgerRig(t)
 	m := r.open(t)
+	onAC(m)
 	t0 := time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC)
 	now := cltClock(t, t0)
 	asked := 0
@@ -150,10 +170,93 @@ func TestMacOSVMCLTNotAsked(t *testing.T) {
 		t.Fatalf("%d tools updates asked for a base with the Tools", asked)
 	}
 	man := cltBase(t, m, t0, t0, true)
-	m.version = "1.0.1" // the base's agent is not this runner's
+	m.version = "1.0.1" // the base's agent is not this runner's, and its update has not started
 	m.checkCLT(man)
 	if asked != 0 {
 		t.Fatalf("%d tools updates asked beside checkAgent's", asked)
+	}
+}
+
+// A failed automatic update of a drifted base's agent does not stop the Tools retry for the rest of the session:
+// checkAgent's update starts and its helper fails, the retry asks again once that job is gone, and that update
+// installs the agent and the Tools, with no restart.
+func TestMacOSVMCLTRetriedAfterAFailedDriftUpdate(t *testing.T) {
+	r := newMacLedgerRig(t)
+	self := admission.Proc{PID: os.Getpid(), UID: 501, Start: 3, Name: "wardyn-runnerd"}
+	helper := admission.Proc{PID: 71, UID: 501, Start: 9, Name: admission.HelperProcess}
+	r.host.setProcs(self, helper)
+	m := r.open(t)
+	onAC(m)
+	t0 := time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC)
+	now := cltClock(t, t0)
+	prevDrift := driftNow
+	driftNow = func() time.Time { return *now }
+	t.Cleanup(func() { driftNow = prevDrift })
+	cltBaseAgent(t, m, t0, t0, true, "0.9.0") // drifted, and the Tools withheld
+	var asks int
+	m.toolsUpdate = func(man macvm.Manifest) {
+		asks++
+		if asks == 1 { // checkAgent's: its helper starts, as startToolsUpdate records
+			e, err := m.ledger.Admit(admission.Request{Kind: admission.KindToolsUpdate, GuestCPUs: 4, GuestMemory: 8 * gib,
+				DiskReserve: admission.RunDiskReservation(macvm.BaseDiskBytes), OwnerPID: os.Getpid(), OwnerStart: 3})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.ledger.ClaimHelper(e.ID, helper.PID, helper.Start); err != nil {
+				t.Fatal(err)
+			}
+			m.driftStarted(m.driftKey(man))
+			return
+		}
+		cltBaseAgent(t, m, t0, *now, false, m.version) // the retry's update installed the agent and the Tools
+	}
+	defer serving(m)()
+	*now = t0.Add(time.Minute)
+	m.recompute()
+	m.recompute()
+	if asks != 1 {
+		t.Fatalf("asks while the drift update runs = %d, want 1 (checkAgent's)", asks)
+	}
+	r.host.setProcs(self) // its helper failed: the base is still drifted, the Tools still withheld
+	*now = now.Add(time.Second)
+	m.recompute()
+	if asks != 2 {
+		t.Fatalf("asks after the drift update failed = %d, want the Tools retry", asks)
+	}
+	m.recompute()
+	if c := m.current(); !slices.Contains(c.Harnesses, "claude-code") {
+		t.Fatalf("harnesses = %v, want claude-code offered with no restart", c.Harnesses)
+	}
+}
+
+// On battery the retry does not ask, holds no slot and uses no try; on AC it asks.
+func TestMacOSVMCLTWaitsForACPower(t *testing.T) {
+	r := newMacLedgerRig(t)
+	m := r.open(t)
+	ac := onAC(m)
+	*ac = false
+	t0 := time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC)
+	now := cltClock(t, t0.Add(time.Hour))
+	man := cltBase(t, m, t0, t0, true)
+	asked := 0
+	m.toolsUpdate = func(macvm.Manifest) { asked++ }
+	defer serving(m)()
+	m.checkCLT(man)
+	*now = now.Add(time.Hour)
+	m.checkCLT(man)
+	m.mu.Lock()
+	fails := m.clt.Fails
+	m.mu.Unlock()
+	if asked != 0 || fails != 0 {
+		t.Fatalf("on battery: asked %d, tries %d; want none", asked, fails)
+	}
+	if counted, _ := m.ledger.Counted(); len(counted) != 0 {
+		t.Fatalf("entries on battery: %+v", counted)
+	}
+	*ac = true
+	m.checkCLT(man)
+	if asked != 1 {
+		t.Fatalf("asks on AC = %d, want 1", asked)
 	}
 }
 
@@ -165,6 +268,7 @@ func TestMacOSVMCLTWaitsForALiveUpdate(t *testing.T) {
 	helper := admission.Proc{PID: 70, UID: 501, Start: 9, Name: admission.HelperProcess}
 	r.host.setProcs(self, helper)
 	m := r.open(t)
+	onAC(m)
 	t0 := time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC)
 	now := cltClock(t, t0.Add(time.Hour))
 	man := cltBase(t, m, t0, t0, true)
@@ -198,6 +302,7 @@ func TestMacOSVMCLTWaitsForALiveUpdate(t *testing.T) {
 func TestMacOSVMCLTKeyResets(t *testing.T) {
 	r := newMacLedgerRig(t)
 	m := r.open(t)
+	onAC(m)
 	t0 := time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC)
 	man := cltBase(t, m, t0, t0, true)
 	m.mu.Lock()

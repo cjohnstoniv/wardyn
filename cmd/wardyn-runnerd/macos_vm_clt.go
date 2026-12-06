@@ -6,6 +6,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -57,11 +58,16 @@ func cltWithheld(rec macvm.ToolsRecord) bool {
 // checkCLT is the Command Line Tools trigger for the ready base whose manifest is man. While its tools record
 // withholds a harness for the Tools, it asks for a tools update once the wait is over: Fails tries asked so
 // far, and Due counted from the later of the last ask and the end of the last try (the record's TriedAt). It
-// asks only while serving, while no prepare, tools update or edit of this runner lives, and one at a time;
-// nothing is held while it waits. A base whose guest agent drifted is left to checkAgent's update. The state
-// resets when the Tools install, or the base or its pins change.
+// asks only while serving, while no prepare, tools update or edit of this runner lives, one at a time, and on AC
+// power: on battery the update would hold a VM slot while it waits for AC, so the ask waits instead, and uses no
+// try. Nothing is held while it waits. A base whose guest agent drifted is left to checkAgent's update until that
+// update has started; once it has ended with the Tools still withheld, the retry goes on. The state resets when the
+// Tools install, or the base or its pins change.
 func (m *macOSVMs) checkCLT(man macvm.Manifest) {
-	if man.AgentVersion != "" && man.AgentVersion != m.version {
+	m.mu.Lock()
+	driftPending := man.AgentVersion != "" && man.AgentVersion != m.version && m.drift.started != man.AgentVersion
+	m.mu.Unlock()
+	if driftPending {
 		return // checkAgent's update installs the Tools too
 	}
 	rec, err := macvm.ReadToolsRecord(m.layout.BaseDir(0))
@@ -83,7 +89,7 @@ func (m *macOSVMs) checkCLT(man macvm.Manifest) {
 	}
 	m.clt = bo
 	m.mu.Unlock()
-	if !serving || cltNow().Before(bo.Due) || m.jobBusy() {
+	if !serving || cltNow().Before(bo.Due) || m.jobBusy() || !m.onAC() {
 		return
 	}
 	now := cltNow()
@@ -94,4 +100,17 @@ func (m *macOSVMs) checkCLT(man macvm.Manifest) {
 	if m.toolsUpdate != nil {
 		m.toolsUpdate(man)
 	}
+}
+
+// onAC says the Mac is on AC power (m.power, else pmset); a read that fails counts as battery, as a tools
+// update's own wait has it.
+func (m *macOSVMs) onAC() bool {
+	p := m.power
+	if p == nil {
+		p = macvm.PmsetPower{}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ac, err := p.OnAC(ctx)
+	return err == nil && ac
 }

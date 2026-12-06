@@ -127,6 +127,10 @@ type macOSVMs struct {
 	items macOSVMItems
 	bases macOSVMBases
 	clt   derivedBackoff // checkCLT's retry of a base whose Command Line Tools did not install
+	// power is what checkCLT reads before it asks for an update (nil: pmset; tests replace it).
+	power macvm.PowerSource
+	// toolsStart serialises startToolsUpdateWith's check and start, so two triggers asking at once start one update.
+	toolsStart sync.Mutex
 }
 
 // macOSVMSetup is what openMacOSVMs reads.
@@ -753,6 +757,8 @@ func (m *macOSVMs) startToolsUpdateWith(ctx context.Context, man macvm.Manifest,
 	if m.ledger == nil {
 		return errors.New(cmp.Or(m.refusal, m.why))
 	}
+	m.toolsStart.Lock()
+	defer m.toolsStart.Unlock()
 	if slices.ContainsFunc(m.own(admission.KindToolsUpdate), func(e admission.Entry) bool { return !m.vmGone(e) }) {
 		return macvm.ErrToolsUpdateBusy // one at a time, as the helper's update lock has it
 	}
