@@ -613,17 +613,27 @@ func TestPortalPinContext_ExtendAfterRevoke_PG(t *testing.T) {
 	}
 }
 
-// A launch through a portal pinned to the Default unit is created, lands in the Default unit (no unit on the run)
-// and passes the owner re-check with no membership.
+// A launch through a portal pinned to the Default unit, by a person who holds a real membership outside that pin,
+// is created in the Default unit (no unit on the run) and passes the owner re-check with no membership in the pin;
+// naming the unit of the outside membership is the pin's own refusal, 403 portal_unit_scope, at preflight and at
+// create alike, not unit_not_a_context.
 func TestPortalPinContext_LaunchPinnedToDefault_PG(t *testing.T) {
 	e := newAuthorityEnv(t)
 	d := e.portal(t, e.bind(t), &store.DefaultUnitID)
-	_, tok := e.person(t, d, "default-launch")
+	principal, tok := e.person(t, d, "default-launch")
+	e.personRow(t, principal, e.other)
 	run := createdRunOf(t, e.st, e.post(t, "/api/v1/runs", tok, pinRun("")))
 	if run.UnitID != nil {
 		t.Errorf("a launch pinned to Default landed in %s, want the Default unit (no unit)", *run.UnitID)
 	}
 	wantOwnerChecks(t, "a Default-pinned launch", e.ownerChecks(run), "")
+	body := pinRun(e.other.Name)
+	if w := do(t, e.h.srv, http.MethodPost, "/api/v1/runs/preflight", tok, body); !portalScopeRefused(w) {
+		t.Errorf("preflight naming the unit of a membership outside the Default pin = %d %s, want 403 portal_unit_scope", w.Code, w.Body.String())
+	}
+	if w := e.post(t, "/api/v1/runs", tok, body); !portalScopeRefused(w) {
+		t.Errorf("create naming the unit of a membership outside the Default pin = %d %s, want 403 portal_unit_scope", w.Code, w.Body.String())
+	}
 }
 
 // An elevation never widens the pin: outside it, a named elevation is the pin's refusal, and with no run_in it is
