@@ -62,9 +62,10 @@ func parsePlacement(raw string) (Placement, error) {
 var runtimeAnnotationPrefixes = []string{"io.katacontainers.", "io.kubernetes.cri-o.", "io.kubernetes.cri.", "io.containerd.", "dev.gvisor.", "run.oci."}
 
 // validate refuses, never merges or drops, anything that could reach confinement: a reserved wardyn
-// label (the NetworkPolicies select on them), any kubernetes.io/ or k8s.io/ key other than
-// safeToEvictKey (an AppArmor "unconfined" annotation is one such key), and an annotation in a
-// container runtime's namespace (runtimeAnnotationPrefixes).
+// label (the NetworkPolicies select on them), the kernel.enforce mark (labelKernelEnforce, which only a pod
+// built under kernel.enforce may carry), any kubernetes.io/ or k8s.io/ key other than safeToEvictKey (an
+// AppArmor "unconfined" annotation is one such key), and an annotation in a container runtime's namespace
+// (runtimeAnnotationPrefixes).
 func (p Placement) validate() error {
 	for k, v := range p.PodLabels {
 		if err := checkPlacementKey("podLabels", k); err != nil {
@@ -73,6 +74,8 @@ func (p Placement) validate() error {
 		switch k {
 		case labelManaged, labelRun, labelComponent:
 			return fmt.Errorf("podLabels key %q is reserved: the run NetworkPolicies select on it", k)
+		case labelKernelEnforce:
+			return fmt.Errorf("podLabels key %q is reserved: it marks a pod that kernel.enforce gates, which an operator label must not set", k)
 		}
 		if errs := validation.IsValidLabelValue(v); len(errs) > 0 {
 			return fmt.Errorf("podLabels %q has an invalid value %q: %s", k, v, strings.Join(errs, "; "))
