@@ -13,9 +13,9 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
-- **A recovery manifest names the cause when it cannot read `drive_object_holds`.** The rehearsal's detail for a manifest taken by a role without `SELECT` on `drive_object_holds` now says to grant that role the privilege before taking the manifest again, as well as to take it again.
+- **The recovery rehearsal says how to fix a manifest taken without `SELECT` on `drive_object_holds`.** Its detail for such a manifest now says to grant that role the privilege before taking the manifest again, as well as to take it again.
 - **A held drive object is attributed to the drive with the longest matching name prefix.** Two drives created before object names carried the drive id, such as `data` and `data-archive`, no longer give `data` a home that does not exist for an object held on `data-archive`, which left the rehearsal `incomplete`.
-- **A recovery manifest records how many VM snapshots were `ready`, and the rehearsal ends `incomplete` when there are any.** A snapshot's converted base and layer file stay on the runner that made it and are in no tree of the set, so a restored database can hold a `ready` row whose files are gone. The new `vm_snapshots` check names the count and does not read the runner. A manifest taken by an earlier release, or one that could not count them, is `incomplete` too: take the manifest again with this release.
+- **A recovery manifest records how many VM snapshots were `ready`, and the rehearsal ends `incomplete` when there are any, in the manifest or in the restored database.** A snapshot's converted base and layer file stay on the runner that made it and are in no tree of the set, so a restored database can hold a `ready` row whose files are gone. The new `vm_snapshots` check names both counts and does not read the runner; a count it cannot read is `incomplete` too. A manifest taken by an earlier release is `incomplete`: take the manifest again with this release.
 
 ## [0.11.0-rc.13] — 2026-12-04
 
