@@ -179,7 +179,7 @@ func TestNextPageParsesLinkHeaders(t *testing.T) {
 		{"rel list", `</n?z=2>; rel="last next"`, "https://reg.example:443/n?z=2", true},
 		{"quoted comma before rel", `</n?z=3>; title="a, b"; rel="next"`, "https://reg.example:443/n?z=3", true},
 		{"quoted comma and semicolon before the next link", `</skip>; title="x, </y>; rel=next"; rel="prev", </n?z=4>; rel="next"`, "https://reg.example:443/n?z=4", true},
-		{"rel inside a quoted title is not a rel", `</skip>; title="see; rel=\"next\""`, "", false},
+		{"rel inside a quoted title is not a rel", `</skip>; title="see; rel=\"next\""; rel="prev"`, "", false},
 		{"escaped quote", `</n?z=5>; title="a\"b, c"; rel="next"`, "https://reg.example:443/n?z=5", true},
 		{"unterminated quote is unreadable, not absent", `</n?z=6>; title="a, rel="next"`, "", true},
 		{"a recognized next with a broken parameter", `</n?z=7>; rel="next"; title="oops`, "", true},
@@ -200,7 +200,9 @@ func TestNextPageParsesLinkHeaders(t *testing.T) {
 		{"an empty quoted rel names no relation", `</n?z=22>; rel=""`, "", true},
 		{"a blank quoted rel names no relation", `</n?z=23>; rel=" "`, "", true},
 		{"a bare rel ahead of a readable rel", `</n?z=24>; rel; rel="next"`, "", true},
-		{"a link with no rel at all is not next", `</n?z=25>; title="x"`, "", false},
+		{"a link with no rel at all is unreadable", `</n?z=25>; title="x"`, "", true},
+		{"a link with no parameters is unreadable", `</n?z=26>`, "", true},
+		{"an earlier link without a rel hides a later next", `</n?z=27>; title="x", </n?z=28>; rel="next"`, "", true},
 		{"unclosed target", `</n?z=9; rel="next"`, "", true},
 		{"default port matches", `<https://reg.example/n>; rel="next"`, "https://reg.example/n", true},
 		{"other host", `<https://evil.example/n>; rel="next"`, "", true},
@@ -316,6 +318,7 @@ func TestReferrersUnreadableLinkIsIncomplete(t *testing.T) {
 		"an empty parameter name":   `=next; rel="next"`,
 		"a bare rel":                `rel`,
 		"an empty quoted rel":       `rel=""`,
+		"no rel at all":             `title="x"`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

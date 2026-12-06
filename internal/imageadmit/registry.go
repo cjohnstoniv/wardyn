@@ -562,6 +562,9 @@ func linkNext(h string) (target string, found, malformed bool) {
 				}
 			}
 		}
+		if !relSeen { // RFC 8288 section 3.3: every link-value carries a rel; one without cannot be told from a hidden next page
+			return "", false, true
+		}
 		if next {
 			return target, true, false
 		}
