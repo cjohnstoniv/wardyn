@@ -36,7 +36,7 @@ kernel:
 Only where Tetragon's selector scopes to one run: a CC1 run on the server's own cluster, by a `podSelector` on that run's id label. Every other case is refused at dispatch with `kernel_enforce_refused` before anything of the run exists:
 
 - the switch is off, or the ground-truth sensor is off;
-- the run's kernel sensor is blind (CC2 gVisor, CC3 Kata, and macOS and Windows VMs): `kernel.enforce: on` is refused whenever the run would get a `kernel.sensor.bypass` row;
+- the run's kernel sensor is blind (CC2 gVisor, CC3 Kata, and every VM): `kernel.enforce: on` is refused whenever the run would get a `kernel.sensor.bypass` row;
 - the run is not CC1, is not on the server's Kubernetes cluster (Docker, a runner, a runner pool);
 - the run has run inputs.
 
@@ -48,6 +48,7 @@ A neighbouring pod, in the same namespace, is never selected.
 
 Tetragon reports no status for a policy, so Wardyn checks the outcome. The run's Secret carries a sentinel file, projected read-only at `/run/wardyn-enforce/wardyn-enforce-sentinel`, and the run's policy refuses its exec without posting an event. Every check runs Wardyn's own verifier, `wardyn-enforce`, which ships in the wardyn-proxy image. No check runs the run's image or its shell, and each reports by exit code.
 
+- The check proves that something denies that exec with `EPERM` in this container. It does not prove the denial is Wardyn's policy: a second enforcer on the node that denies it the same way would pass without the policy's own action loaded.
 - The agent pod's first init container, `wardyn-enforce-check`, runs the verifier from the wardyn-proxy image until the sentinel's exec is refused with `EPERM`. If it is not refused within 120 seconds the init container fails, and the run fails before anything from the run's image starts. It then copies the verifier into the pod.
 - The agent runs under that copy, `wardyn-enforce gate`, as PID 1 of the agent's container, with the agent as its child. The gate runs the same check for that container before the agent starts, so the agent never starts unenforced, in an image with no shell too.
 - KILL and STOP from inside the container never reach PID 1, and when it exits everything left in the container goes with it. A gate that finds itself not PID 1 refuses the run before the agent starts. A signal that crashes a Go program (SIGSEGV and its kind) ends the gate with exit 2, and the container with it, so the run fails closed.
