@@ -16,7 +16,8 @@ type wallsClass string
 const (
 	// wallsControl is the run calling Wardyn's own control plane: no exit, no host.
 	wallsControl wallsClass = "control"
-	// wallsConfig is a start-up configuration row, not a request.
+	// wallsConfig is a configuration or evidence row, not a request: the upstream hop's start-up row, and the push
+	// ruleset evidence on a GitHub push (docs/AUDIT-ACTIONS.md says it is not a request).
 	wallsConfig wallsClass = "config"
 	// wallsToolRule is a tool call answered by the run's own tool rules.
 	wallsToolRule wallsClass = "tool_rule"
@@ -152,7 +153,7 @@ func wallsClassify(r store.DecisionRow) wallsVerdict {
 
 func wallsClassifyAllow(src string) wallsClass {
 	switch {
-	case src == "builtin:upstream-proxy":
+	case src == "builtin:upstream-proxy" || src == "brokered:git:forge-ruleset":
 		return wallsConfig
 	case wallsClassifyIn(wallsClassifyToolAllow, src):
 		return wallsToolRule
