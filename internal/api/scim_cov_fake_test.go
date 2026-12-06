@@ -354,6 +354,9 @@ func (s *scimCovStore) SearchIdentities(_ context.Context, issuer, tenant, attr,
 			out = append(out, *i)
 		}
 	}
+	if limit > 0 && len(out) > limit {
+		out = out[:limit] // as the store's LIMIT, applied after the issuer and tenant rules
+	}
 	return out, nil
 }
 

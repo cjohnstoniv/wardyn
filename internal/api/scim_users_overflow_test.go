@@ -41,3 +41,24 @@ func TestSCIMUsersFilter_CapAndOverflow(t *testing.T) {
 		})
 	}
 }
+
+// The cap counts only the users the issuer and tenant rules select: a crowd of the other tenant's or another
+// issuer's people under the same address neither fills the cap nor turns this tenant's one match into tooMany.
+func TestSCIMUsersFilter_CapCountsOnlyThisIssuerAndTenant(t *testing.T) {
+	const crowd = "crowd@corp.example"
+	st := newSCIMCovStore()
+	for i := range scimListLimit + 1 {
+		st.addIdentity(store.PrincipalIdentity{Issuer: scimCovIssuer, TenantID: "other-tenant", ObjectID: fmt.Sprintf("other-tenant-%03d", i), EmailLower: crowd})
+		st.addIdentity(store.PrincipalIdentity{Issuer: "https://other.example", TenantID: scimCovTenant, ObjectID: fmt.Sprintf("other-issuer-%03d", i), EmailLower: crowd})
+	}
+	mine := st.addIdentity(store.PrincipalIdentity{Issuer: scimCovIssuer, TenantID: scimCovTenant, ObjectID: "mine", EmailLower: crowd})
+	e := newSCIMCovEnv(t, st)
+	w := e.scim(http.MethodGet, "/scim/v2/Users?filter="+url.QueryEscape(`emails.value eq "`+crowd+`"`), "")
+	list := scimCovDecode[struct {
+		TotalResults int           `json:"totalResults"`
+		Resources    []scimCovUser `json:"Resources"`
+	}](t, w)
+	if w.Code != http.StatusOK || list.TotalResults != 1 || len(list.Resources) != 1 || list.Resources[0].ID != mine.ID.String() {
+		t.Errorf("list = %d %s, want 200 with only this tenant's person", w.Code, w.Body)
+	}
+}

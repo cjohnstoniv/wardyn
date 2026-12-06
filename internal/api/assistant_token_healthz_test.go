@@ -4,7 +4,10 @@
 package api
 
 import (
+	"encoding/json"
+	"maps"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -16,10 +19,22 @@ func TestAssistantTokenHealthProbeWritesNoDeniedRow(t *testing.T) {
 	e := newAssistantTokenEnv(t)
 	_, cookie := e.person()
 	token := e.mint(cookie, types.APITokenKindAssistant)
+	keysOf := func(token string) []string {
+		w := e.as(token, http.MethodGet, "/healthz", "")
+		var body map[string]json.RawMessage
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &body) != nil {
+			t.Fatalf("/healthz = %d %s, want 200 with a JSON body", w.Code, w.Body)
+		}
+		return slices.Sorted(maps.Keys(body))
+	}
+	anonymous := keysOf("")
 	before := len(e.denied())
 	for range 3 {
-		if w := e.as(token, http.MethodGet, "/healthz", ""); w.Code != http.StatusOK {
-			t.Fatalf("/healthz with an assistant token = %d %s, want 200", w.Code, w.Body)
+		got := keysOf(token)
+		// The probe is anonymous: the signed-in caller's topology (the runtime behind each class, the component
+		// behind each seam) is withheld, and the body is the anonymous one.
+		if slices.Contains(got, "components") || slices.Contains(got, "confinement_substrates") || !slices.Equal(got, anonymous) {
+			t.Errorf("/healthz keys with an assistant token = %v, want the anonymous body's %v", got, anonymous)
 		}
 	}
 	if got := len(e.denied()); got != before {

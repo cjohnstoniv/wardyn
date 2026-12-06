@@ -22,6 +22,11 @@ func TestAssistantPartFitsUnitNameKeyIsCaseInsensitive(t *testing.T) {
 		{`{"Name":"x"}`, false},
 		{`{"Name":5}`, true},
 		{`{"NAME":5}`, true},
+		// A mixed-case name that decodes to nothing keeps its own value and is refused; a stand-in appended after
+		// it would have replaced the value and passed.
+		{`{"Name":"   "}`, true},
+		{`{"Name":null}`, true},
+		{`{"nAmE":""}`, true},
 	} {
 		err := assistantPartFits(sub, json.RawMessage(c.part))
 		if (err != nil) != c.invalid {
