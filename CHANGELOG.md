@@ -18,6 +18,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - **The approvals queue no longer hides a run-store outage.** `GET /approvals?decidable_by=me` answers 503 `run_unreadable` when a run it must check cannot be read, instead of an empty or short list that reads as complete; a run that is gone is still left out. The list's run filter, its page bound and its scope are now in the database query.
 - **A run move refused by the owner's ceiling writes its `run.revive` denied row as the person who asked.** The row said `wardynd` and gave no sign a move was refused; it now names the requester and carries `move_refused`. A move refused because a component was deleted reads the same way as a lost unit membership.
 
+### Before you upgrade
+
+- **A window on your own computer opens only onto a run on a runner a security admin marked `managed_device`.** With `features.local_window.enabled` on, `wardyn window` and the run page's open are now refused with `runner_trust_required` (422) on a runner whose trust class is `personal`, as a macOS VM already is. Mark the runner with `wardyn runner trust <runner> managed_device`, or watch the run's browser desktop. A window already open stays open if its runner's mark is later removed; only the next open is refused.
+
 ## [0.11.0-rc.13] — 2026-12-04
 
 ### Added

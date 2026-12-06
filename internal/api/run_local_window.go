@@ -366,7 +366,7 @@ func (s *Server) openLocalWindow(ctx context.Context, run types.AgentRun, a macW
 		s.auditLocalWindowDenied(ctx, run, a, rf)
 		return nil, rf
 	}
-	rn, rf := s.localWindowCheck(ctx, run, a)
+	rn, rf := s.localWindowOpenCheck(ctx, run, a)
 	if rf == nil {
 		rf = s.localWindowHere(run, rn, localWindowAsk{})
 	}
@@ -556,7 +556,7 @@ func (s *Server) localWindowViewFor(ctx context.Context, run types.AgentRun, a m
 		at := w.opened
 		return &localWindowView{Open: true, OpenedAt: &at}
 	}
-	_, rf := s.localWindowCheck(ctx, run, a)
+	_, rf := s.localWindowOpenCheck(ctx, run, a)
 	return &localWindowView{Message: localWindowMessageOf(rf)}
 }
 
