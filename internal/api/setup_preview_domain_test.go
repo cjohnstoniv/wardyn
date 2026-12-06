@@ -3,7 +3,10 @@
 
 package api
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // The setup row appears for a preview domain at or under the console's host and for nothing else.
 func TestPreviewDomainCheck(t *testing.T) {
@@ -20,14 +23,17 @@ func TestPreviewDomainCheck(t *testing.T) {
 		{"a host that only ends with the console's name", ":8081", console, "", "https://run-{run}.notwardyn.example.com", false},
 		{"the gateway off", "", console, "", "https://run-{run}.wardyn.example.com", false},
 		{"localhost console", ":8081", "http://localhost:8080/auth/callback", "http://localhost:8081", "", false},
-		{"an IP address console", ":8081", "http://10.0.0.5:8080/auth/callback", "http://10.0.0.5:8081", "", false},
+		{"a loopback address console", ":8081", "http://127.0.0.1:8080/auth/callback", "http://127.0.0.1:8081", "", false},
+		{"an IPv6 loopback console", ":8081", "http://[::1]:8080/auth/callback", "http://[::1]:8081", "", false},
+		{"another IP address, same address on another port", ":8081", "http://10.0.0.5:8080/auth/callback", "http://10.0.0.5:8081", "", true},
+		{"another IP address, a different one", ":8081", "http://10.0.0.5:8080/auth/callback", "http://10.0.0.6:8081", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			chk, ok := previewDomainCheck(tc.listen, tc.redirect, tc.advertise, tc.template)
 			if ok != tc.want {
 				t.Fatalf("row shown = %v, want %v", ok, tc.want)
 			}
-			if ok && (chk.ID != "preview_domain" || chk.Status != "warn" || chk.Blocking || chk.Fix == "") {
+			if ok && (chk.ID != "preview_domain" || chk.Status != "warn" || chk.Blocking || !strings.Contains(chk.Fix, "run-{run}.ui.example.com") || strings.Contains(chk.Fix, "example.net")) {
 				t.Errorf("row = %+v, want a non-blocking warn with a fix", chk)
 			}
 		})

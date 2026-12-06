@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"net"
 	"net/url"
 	"slices"
 	"strings"
@@ -973,8 +972,9 @@ func governAdminRunsCheck(on, recordingExempt, oidcConfigured bool) (SetupCheck,
 // subdomain of it, so that a page there can set a Domain cookie the console receives. The console's host is the
 // host of WARDYN_OIDC_REDIRECT_URL, which its sign-in cookies are tied to; the preview host is the host of
 // WARDYN_UI_SANDBOX_ORIGIN_TEMPLATE ({run} read as one label), else of WARDYN_UI_SANDBOX_ADVERTISE. Either one
-// unset or unparsable, and a console on localhost or an IP address (the compose demo's console and gateway,
-// which share it), report nothing. Both hosts come back lower-cased for the message.
+// unset or unparsable, and a console on localhost or a loopback address (the compose demo's console and gateway,
+// which share it), report nothing; any other IP address that is also the preview host reports, since cookies
+// ignore ports. Both hosts come back lower-cased for the message.
 func PreviewDomainUnderConsole(redirectURL, advertise, originTemplate string) (preview, console string, under bool) {
 	console = urlHostOf(redirectURL)
 	if originTemplate != "" {
@@ -982,7 +982,7 @@ func PreviewDomainUnderConsole(redirectURL, advertise, originTemplate string) (p
 	} else {
 		preview = urlHostOf(advertise)
 	}
-	if console == "" || preview == "" || loopback.Host(console) || net.ParseIP(console) != nil {
+	if console == "" || preview == "" || loopback.Host(console) {
 		return preview, console, false
 	}
 	return preview, console, preview == console || strings.HasSuffix(preview, "."+console)
@@ -1011,8 +1011,8 @@ func previewDomainCheck(uiListen, redirectURL, advertise, originTemplate string)
 	}
 	return SetupCheck{
 		ID: "preview_domain", Label: "Preview domain", Status: "warn",
-		Detail: fmt.Sprintf("Previews are served from %s, which is the console's own host (%s) or a subdomain of it. A page served there can set cookies the console receives.", preview, console),
-		Fix:    "Serve previews from their own domain that is not under the console's host: set WARDYN_UI_SANDBOX_ORIGIN_TEMPLATE (or WARDYN_UI_SANDBOX_ADVERTISE) to a host elsewhere, e.g. wardyn-ui.example.net.",
+		Detail: fmt.Sprintf("Previews are served from %s, which is the console's own host (%s) or a subdomain of it. A page served there shares the console's cookie scope and can set cookies the console receives.", preview, console),
+		Fix:    "Serve previews from a sibling host of the console, not from it or under it: the same scheme and registrable domain, such as the console at https://wardyn.example.com and previews at https://run-{run}.ui.example.com (set WARDYN_UI_SANDBOX_ORIGIN_TEMPLATE). A host on another registrable domain is refused by the gateway's bind check.",
 	}, true
 }
 

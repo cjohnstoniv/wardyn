@@ -22,6 +22,6 @@ func previewDomainUnderConsoleWarning(uiListen, advertise, originTemplate, redir
 		return ""
 	}
 	return fmt.Sprintf("wardynd: the UI-sandbox gateway serves previews from %q, which is the console's own host %q (from WARDYN_OIDC_REDIRECT_URL) or a subdomain of it, "+
-		"so a page served there can set cookies the console receives; serve previews from their own domain that is not under the console's host "+
-		"(WARDYN_UI_SANDBOX_ORIGIN_TEMPLATE or WARDYN_UI_SANDBOX_ADVERTISE)", preview, console)
+		"so a page served there shares the console's cookie scope and can set cookies the console receives; serve previews from a sibling host of the console instead, "+
+		"the same scheme and registrable domain, such as run-{run}.ui.example.com for a console at wardyn.example.com (WARDYN_UI_SANDBOX_ORIGIN_TEMPLATE)", preview, console)
 }

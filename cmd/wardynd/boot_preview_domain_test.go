@@ -25,6 +25,8 @@ func TestPreviewDomainUnderConsoleWarning(t *testing.T) {
 		{"the gateway on its own host", ":8081", "https://wardyn-ui.example.com", "", console, false},
 		{"the gateway off", "", "https://wardyn.example.com:8081", "https://run-{run}.wardyn.example.com", console, false},
 		{"the compose demo on localhost", ":8081", "http://localhost:8081", "", "http://localhost:8080/auth/callback", false},
+		{"a loopback address console", ":8081", "http://127.0.0.1:8081", "", "http://127.0.0.1:8080/auth/callback", false},
+		{"another IP address, same address on another port", ":8081", "http://10.0.0.5:8081", "", "http://10.0.0.5:8080/auth/callback", true},
 		{"no redirect URL", ":8081", "", "https://run-{run}.wardyn.example.com", "", false},
 		{"no preview address", ":8081", "", "", console, false},
 	} {
@@ -33,8 +35,8 @@ func TestPreviewDomainUnderConsoleWarning(t *testing.T) {
 			if (got != "") != tc.warns {
 				t.Fatalf("warning = %q, want a warning: %v", got, tc.warns)
 			}
-			if tc.warns && !strings.Contains(got, "wardyn.example.com") {
-				t.Errorf("warning %q names neither host", got)
+			if tc.warns && !strings.Contains(got, "run-{run}.ui.example.com") {
+				t.Errorf("warning %q does not give the sibling example", got)
 			}
 		})
 	}
