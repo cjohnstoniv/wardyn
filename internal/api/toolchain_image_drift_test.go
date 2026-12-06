@@ -20,7 +20,7 @@ func TestFullImageToolchainEnvMatchesDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	dockerfile := string(b)
-	env := buildBaseSandboxEnv(types.AgentRun{CreatedBy: "op", Agent: "claude-code"}, "http://wardyn-proxy:3128", nil)
+	env := buildBaseSandboxEnv(types.AgentRun{CreatedBy: "op"}, "http://wardyn-proxy:3128", nil)
 	for _, key := range []string{"GOCACHE", "GOTMPDIR", "GOMODCACHE", "npm_config_cache"} {
 		want := env[key]
 		if want == "" {
