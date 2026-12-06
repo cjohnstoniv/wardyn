@@ -203,16 +203,18 @@ func artifactBaseURLs(sc types.SiteConfig) map[string]string {
 // ecosystem; only the row for the host with the index role
 // (hostrules.RoleOfRegistryHost) names the mirror's index, so it wins over its
 // companion hosts, which stay network-only. With no index row the last row of
-// the ecosystem wins, as it always did. A row that is inert leaves its
-// ecosystem without a mirror.
+// the ecosystem wins, as it always did. A row that is inert, or refused for a
+// credential that conflicts with another row's on the same origin
+// (conflictingCredentialRedirects), leaves its ecosystem without a mirror.
 func ecosystemMirrorRows(sc types.SiteConfig) map[string]types.EgressRedirect {
+	refused := conflictingCredentialRedirects(sc)
 	rows := map[string][]types.EgressRedirect{}
 	inert := map[string]bool{}
-	for _, r := range sc.EgressRedirects {
+	for i, r := range sc.EgressRedirects {
 		if r.Ecosystem == "" {
 			continue // network-only: no per-tool config file
 		}
-		if unsafeRedirectReason(r) != "" {
+		if _, conflicts := refused[i]; conflicts || unsafeRedirectReason(r) != "" {
 			inert[r.Ecosystem] = true // an inert row leaves its ecosystem without a mirror, not with a sibling's
 			continue
 		}
@@ -231,6 +233,49 @@ func ecosystemMirrorRows(sc types.SiteConfig) map[string]types.EgressRedirect {
 	}
 	return out
 }
+
+// conflictingCredentialRedirects maps the index of each token-bearing redirect that fronts the same origin
+// (host and port, as the proxy injects for it) as an earlier token-bearing redirect, with a different configured
+// credential, to that earlier redirect's index. One injection serves a host, so the later feed would be sent the
+// earlier feed's identity, or none: it is refused, and the earlier one keeps working as it did. Rows with the
+// same secret and integration are compatible and are not listed. It reads the stored rows alone, so the plan,
+// the config files and the audit agree on which rows are refused.
+func conflictingCredentialRedirects(sc types.SiteConfig) map[int]int {
+	type cred struct{ secret, integration string }
+	type first struct {
+		at int
+		c  cred
+	}
+	seen := map[string]first{}
+	var out map[int]int
+	for i, r := range sc.EgressRedirects {
+		if (r.TokenSecretRef == "" && r.TokenIntegrationRef == "") || unsafeRedirectReason(r) != "" {
+			continue
+		}
+		host := strings.ToLower(hostrules.HostOf(r.To))
+		if host == "" {
+			continue
+		}
+		key := redirectToEntry(host, r.To)
+		c := cred{r.TokenSecretRef, r.TokenIntegrationRef}
+		f, ok := seen[key]
+		if !ok {
+			seen[key] = first{i, c}
+			continue
+		}
+		if f.c != c {
+			if out == nil {
+				out = map[int]int{}
+			}
+			out[i] = f.at
+		}
+	}
+	return out
+}
+
+// redirectConflictRefusal is the denied row's detail for a redirect conflictingCredentialRedirects refuses.
+const redirectConflictRefusal = "Refused: another redirect for this host and port carries a different token, and a token is injected per host, " +
+	"never per feed, so this redirect is not applied; give each feed its own host, or the same token"
 
 // artifactGoSumDBOff reports whether the LAST go row opts out of checksum-database
 // verification, as it always has; the row that names the mirror (ecosystemMirrorRows)
@@ -307,6 +352,7 @@ func (s *Server) planArtifactRedirect(ctx context.Context, run types.AgentRun, s
 	// without needing a sort.
 	seenHost := map[string]int{} // host -> the port its token was injected for
 	secondPort := secondPortTokenRedirects(sc, have)
+	conflicts := conflictingCredentialRedirects(sc)
 	for i, r := range sc.EgressRedirects {
 		if r.TokenSecretRef == "" && r.TokenIntegrationRef == "" {
 			continue // no token configured for this redirect
@@ -329,6 +375,14 @@ func (s *Server) planArtifactRedirect(ctx context.Context, run types.AgentRun, s
 				run.ID.String(), "denied", mustJSON(map[string]any{
 					"ecosystem": r.Ecosystem, "host": host, "port": redirectPort(r.To),
 					"detail": fmt.Sprintf(redirectSecondPortRefusal, first, redirectPort(r.To)),
+				})))
+			continue
+		}
+		if _, refused := conflicts[i]; refused {
+			s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.artifact.redirect",
+				run.ID.String(), "denied", mustJSON(map[string]any{
+					"ecosystem": r.Ecosystem, "host": host, "port": redirectPort(r.To),
+					"detail": redirectConflictRefusal,
 				})))
 			continue
 		}
