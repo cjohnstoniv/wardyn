@@ -617,32 +617,55 @@ func TestAgentRunGitIdentityOnlyWhereTheScrubCleans(t *testing.T) {
 		return b
 	}
 	alice := gitAuthorSection("name", "alice") + gitAuthorSection("email", "alice@wardyn.local")
+	// routes is how many bytes prepare's own global writes (safe.directory, a broker route) add to an XDG-only
+	// home's file, measured with no author to write.
+	routes := func() int {
+		_, root := scrubOn(t, &fakeRunner{})
+		home := filepath.Join(root, MacAgentHome)
+		writeHome(t, home, xdgRel, "[core]\n")
+		a := &AgentRun{Run: runCommand, Stderr: io.Discard, Env: map[string]string{"HOME": home, "PATH": filepath.Dir(gitBin),
+			"GIT_CONFIG_NOSYSTEM": "1", "WARDYN_GIT_PAT_BROKER_HOSTS": "dev.azure.com"}}
+		if _, err := a.prepare(""); err != nil {
+			t.Fatal(err)
+		}
+		fi, err := os.Stat(filepath.Join(home, xdgRel))
+		if err != nil || fi.Size() <= int64(len("[core]\n")) {
+			t.Fatalf("prepare wrote nothing to an XDG-only home: %v", err)
+		}
+		return int(fi.Size()) - len("[core]\n")
+	}()
 	for _, tc := range []struct {
 		name    string
 		setup   func(home string) // makes the XDG path
 		written bool              // the first person's author goes into the file
+		xdgOnly bool              // no ~/.gitconfig: prepare's own global writes land in the XDG file first
 	}{
 		{"a link to a file in the home", func(home string) {
 			writeHome(t, home, "dotfiles/gitconfig", "[core]\n\teditor = vim\n")
 			if err := os.Symlink(filepath.Join(home, "dotfiles/gitconfig"), filepath.Join(home, xdgRel)); err != nil {
 				t.Fatal(err)
 			}
-		}, false},
+		}, false, false},
 		{"a dangling link", func(home string) {
 			if err := os.Symlink(filepath.Join(home, "dotfiles/missing"), filepath.Join(home, xdgRel)); err != nil {
 				t.Fatal(err)
 			}
-		}, false},
-		{"a file the author just fits", func(home string) { writeHome(t, home, xdgRel, pad(scrubReadMax-len(alice))) }, true},
-		{"a file one byte too large for the author", func(home string) { writeHome(t, home, xdgRel, pad(scrubReadMax-len(alice)+1)) }, false},
+		}, false, false},
+		{"a file the author just fits", func(home string) { writeHome(t, home, xdgRel, pad(scrubReadMax-len(alice))) }, true, false},
+		{"a file one byte too large for the author", func(home string) { writeHome(t, home, xdgRel, pad(scrubReadMax-len(alice)+1)) }, false, false},
+		{"an XDG-only file the broker route takes one byte past the limit with the author", func(home string) {
+			writeHome(t, home, xdgRel, pad(scrubReadMax-len(alice)-routes+1))
+		}, false, true},
 	} {
 		m, root := scrubOn(t, &fakeRunner{})
 		home := filepath.Join(root, MacAgentHome)
 		if err := os.MkdirAll(filepath.Join(home, filepath.Dir(xdgRel)), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		// The launcher's own global writes (safe.directory, broker routes) go to ~/.gitconfig, which the scrub cleans.
-		writeHome(t, home, ".gitconfig", "[core]\n\tpager = less\n")
+		if !tc.xdgOnly {
+			// The launcher's own global writes (safe.directory, broker routes) go to ~/.gitconfig.
+			writeHome(t, home, ".gitconfig", "[core]\n\tpager = less\n")
+		}
 		tc.setup(home)
 		snapshot := func() string { // the XDG path's link target, or its bytes, and the link target's bytes
 			l, _ := os.Readlink(filepath.Join(home, xdgRel))
@@ -652,7 +675,8 @@ func TestAgentRunGitIdentityOnlyWhereTheScrubCleans(t *testing.T) {
 		before := snapshot()
 		prepare := func(person string) *AgentRun {
 			a := &AgentRun{Run: runCommand, Stderr: io.Discard, Env: map[string]string{"HOME": home, "PATH": filepath.Dir(gitBin),
-				"GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": person, "GIT_AUTHOR_EMAIL": person + "@wardyn.local",
+				"GIT_CONFIG_NOSYSTEM": "1", "WARDYN_GIT_PAT_BROKER_HOSTS": "dev.azure.com",
+				"GIT_AUTHOR_NAME": person, "GIT_AUTHOR_EMAIL": person + "@wardyn.local",
 				"GIT_COMMITTER_NAME": "wardyn-agent:claude-code", "GIT_COMMITTER_EMAIL": "run-1@agent.wardyn.local"}}
 			if _, err := a.prepare(""); err != nil {
 				t.Fatalf("%s: prepare %s: %v", tc.name, person, err)
@@ -677,7 +701,7 @@ func TestAgentRunGitIdentityOnlyWhereTheScrubCleans(t *testing.T) {
 		if _, kept := a.Env["GIT_AUTHOR_NAME"]; kept == tc.written {
 			t.Errorf("%s: written %v, but the author env kept is %v", tc.name, tc.written, kept)
 		}
-		if !tc.written && snapshot() != before {
+		if !tc.written && !tc.xdgOnly && snapshot() != before {
 			t.Errorf("%s: the person's XDG path changed", tc.name)
 		}
 		if got := author(a); got != "alice <alice@wardyn.local>" {
@@ -686,7 +710,12 @@ func TestAgentRunGitIdentityOnlyWhereTheScrubCleans(t *testing.T) {
 		if rep := m.Scrub(context.Background(), ScrubAtStop); rep.Outcome != ScrubDone {
 			t.Fatalf("%s: scrub %+v", tc.name, rep)
 		}
-		if snapshot() != before {
+		if tc.xdgOnly {
+			// safe.directory stays, as on every home; the broker route and any author section go.
+			if b, _ := os.ReadFile(filepath.Join(home, xdgRel)); strings.Contains(string(b), gitAuthorMarker) || strings.Contains(string(b), "[url ") {
+				t.Errorf("%s: the scrub left an author section or a broker route", tc.name)
+			}
+		} else if snapshot() != before {
 			t.Errorf("%s: after the scrub the XDG path is not as the person left it", tc.name)
 		}
 		if got := author(prepare("bob")); got != "bob <bob@wardyn.local>" {

@@ -310,8 +310,9 @@ func (a *AgentRun) prepare(harness string) (string, error) {
 		_ = os.MkdirAll(d, 0o755)
 	}
 	_ = a.git("", "config", "--global", "--add", "safe.directory", "*")
-	a.gitIdentity()
 	a.gitBrokerRoutes()
+	// Last of the launcher's git config writes, so its size check sees the file as the run will leave it.
+	a.gitIdentity()
 	a.clones(workdir)
 	return a.resolveWorkdir(workdir)
 }
@@ -511,6 +512,9 @@ func prependHomeConfig(home, rel, text string) error {
 			return fmt.Errorf("~/%s is not a regular file, so a stop could not clean it", rel)
 		}
 		mode = fi.Mode().Perm()
+		if fi.Size()+int64(len(text)) > scrubReadMax {
+			return fmt.Errorf("~/%s would be larger than a stop cleans", rel)
+		}
 		if old, err = root.ReadFile(rel); err != nil {
 			return err
 		}
