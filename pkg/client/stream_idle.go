@@ -75,8 +75,8 @@ func (p *progressDeadline) progress() {
 	}
 }
 
-// pause holds the deadline while the caller's handler runs; resume restarts it with what pause left of the wait.
-// A deadline that had already fired stays fired.
+// pause holds the deadline while the caller's handler runs. resume restarts it with what pause left of the wait, for a
+// frame that was no progress; progress restarts it for a full interval. A deadline that had already fired stays fired.
 func (p *progressDeadline) pause() {
 	if p.paused = p.t.Stop(); p.paused {
 		p.left = max(time.Until(p.due), 0)
@@ -114,15 +114,15 @@ func readFrames(sc *bufio.Scanner, pd *progressDeadline, dispatch func(sseFrame)
 			f.data = strings.Join(data, "\n")
 			pd.pause()
 			d, known, err := dispatch(f)
-			pd.resume()
 			f, data = sseFrame{}, nil
 			if err != nil {
 				return false, progressed, err
 			}
 			if !known {
+				pd.resume() // a dropped frame is no progress: the cut resumes with what was left of its wait
 				continue
 			}
-			pd.progress()
+			pd.progress() // a known frame restarts the stopped timer for a full interval, never for the old remainder
 			progressed = true
 			if d {
 				return true, true, nil
