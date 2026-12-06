@@ -96,6 +96,12 @@ func TestDecisionContact_SingleThenBatchKeepsTheMarker_PG(t *testing.T) {
 	if label, age := d.storedContact(t, reachedID); label != "" || age != -1 {
 		t.Fatalf("a decision made with the control plane in reach: cp_contact %q contact_age_s %d, want none", label, age)
 	}
+	// A later delivery that claims an outage for the row stored without one is held, and adds no marker.
+	postLostBatch(t, d, dl, reachedID, at, true, 99)
+	postLostSingle(t, d, dl, reachedID, at, true, 99)
+	if label, age := d.storedContact(t, reachedID); label != "" || age != -1 {
+		t.Fatalf("a later delivery claiming an outage: cp_contact %q contact_age_s %d, want the row unchanged", label, age)
+	}
 	d.wantOnce(t, "single then batch", lostID, reachedID)
 }
 
