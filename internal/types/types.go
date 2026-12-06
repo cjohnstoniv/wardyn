@@ -657,8 +657,11 @@ type ApprovalRequest struct {
 	// unit_admins, group:<name>, then security), projected at response time and never stored. Nil when no rule
 	// governs the row.
 	Deciders []string `json:"deciders,omitempty"`
-	// MaxScope and SecondHuman are that rule's own max_scope and second_human, projected beside Deciders and
-	// never stored. A deployment's four-eyes switch can require a second person where the rule does not.
+	// MaxScope is the widest scope a decision on this row may take, as POST /approvals/{id}/approve would cap it:
+	// the rule's own max_scope, else run on an egress row (a decision on one host never reaches the workspace's
+	// allowlist through a rule's decider), else once while the rules cannot be read. SecondHuman is that rule's
+	// second_human. Both are projected beside Deciders and never stored. A deployment's four-eyes switch can
+	// require a second person where the rule does not.
 	MaxScope    ApprovalScope `json:"max_scope,omitempty"`
 	SecondHuman bool          `json:"second_human,omitempty"`
 	// RequestedBy is the run's creator, projected at response time and never stored, on a PENDING row served to
