@@ -26,4 +26,11 @@ echo "ok  the band that holds the main anchor adds nothing"
 : >"$TMP/empty.tsv"
 if split_role_band_files "$TMP/m" "$TMP/bands.tsv" "$TMP/empty.tsv" 0465 >/dev/null 2>&1; then fail "an open band with no anchor must fail"; fi
 echo "ok  an open band with no anchor fails"
+for bad in 0402 0304 0299 02 0302x; do
+  printf '0300\t%s\n' "$bad" >"$TMP/bad.tsv"
+  if split_role_band_files "$TMP/m" "$TMP/bands.tsv" "$TMP/bad.tsv" 0465 >/dev/null 2>&1; then fail "anchor '$bad' for band 0300 must fail"; fi
+done
+printf '0300\t0302\n0300\t0302\n' >"$TMP/bad.tsv"
+if split_role_band_files "$TMP/m" "$TMP/bands.tsv" "$TMP/bad.tsv" 0465 >/dev/null 2>&1; then fail "two rows for one band must fail"; fi
+echo "ok  a mistyped anchor (too high, below the band, short, not a number, repeated) fails"
 echo "test-split-role-band-files: all cases passed"
