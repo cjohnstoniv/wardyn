@@ -102,8 +102,8 @@ func (s *outputSink) finish(err error) {
 	s.finishLocked(err)
 }
 
-// finishUnlessYielded is finish for a stream's clean end: it reports false, and finishes nothing, when the sink has
-// yielded, whose own finish (errOutputYielded) is the sink's end.
+// finishUnlessYielded is finish for a stream's own end, clean or failed: it reports false, and finishes nothing,
+// when the sink has yielded, whose own finish (errOutputYielded) is the sink's end.
 func (s *outputSink) finishUnlessYielded(err error) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -308,13 +308,13 @@ func (s *Substrate) receiveOutput(id uuid.UUID, sink *outputSink, st *runnerwire
 		}
 		// Even a short write has accepted its prefix; only those bytes are ACKed.
 		if writeErr != nil {
-			sink.finish(writeErr)
+			sink.finishUnlessYielded(writeErr) // a yield's own finish is the sink's end
 			_ = st.Close()
 			return writeErr
 		}
 		if ackErr != nil {
 			if accounting {
-				sink.finish(ackErr)
+				sink.finishUnlessYielded(ackErr)
 			} else if reset := st.Err(); reset != nil && errors.Is(ackErr, context.Canceled) {
 				ackErr = reset // the ACK saw only the stream's end: report why it ended
 			}

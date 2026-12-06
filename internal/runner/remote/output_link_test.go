@@ -5,6 +5,7 @@ package remote
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -335,6 +336,60 @@ func TestOutputYieldAfterACleanEndIsNotACleanFinish(t *testing.T) {
 	go s.yieldSink(run, sink)
 	awaitSignal(t, yielding, "the yield callback") // the sink is taken and its streams reset; its own finish waits behind this callback
 	relAccounting()
+	waitUntil(t, "the receiver returns", func() bool { _, n := sink.state(); return n == 0 })
+	relYield()
+
+	select {
+	case err := <-w.end:
+		if err != errOutputYielded {
+			t.Fatalf("the sink finished with %v, want the yield", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sink was never finished")
+	}
+}
+
+// failingBuf is a sink writer whose Write waits until released and then fails.
+type failingBuf struct {
+	*endBuf
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *failingBuf) Write([]byte) (int, error) {
+	b.once.Do(func() { close(b.entered) })
+	<-b.release
+	return 0, errors.New("disk full")
+}
+
+// A sink that yielded while a write was in flight ends with the yield, though the write then fails: the failed
+// write's finish must not come ahead of the yield's own, which waits on its callback.
+func TestOutputYieldedSinkDoesNotEndWithAWriteError(t *testing.T) {
+	ctx := t.Context()
+	yielding, releaseYield := make(chan struct{}), make(chan struct{})
+	var yieldOnce sync.Once
+	relYield := func() { yieldOnce.Do(func() { close(releaseYield) }) }
+	t.Cleanup(relYield)
+	s, ls := newLauncher(ctx, Options{OutputYielded: func(uuid.UUID) { close(yielding); <-releaseYield }}, nil)
+	run := uuid.New()
+	w := &failingBuf{endBuf: newEndBuf(), entered: make(chan struct{}), release: make(chan struct{})}
+	var released sync.Once
+	t.Cleanup(func() { released.Do(func() { close(w.release) }) })
+	sink := &outputSink{writer: w}
+	s.mu.Lock()
+	s.outputs[run] = sink
+	s.mu.Unlock()
+
+	st, err := ls.run.Open(ctx, runnerwire.Open{Kind: runnerwire.KindOutput, Target: run.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAll(t, st, "x")
+	awaitSignal(t, w.entered, "the receiver writing")
+	go s.yieldSink(run, sink)
+	awaitSignal(t, yielding, "the yield callback") // the sink is taken; its own finish waits behind the callback
+	released.Do(func() { close(w.release) })
 	waitUntil(t, "the receiver returns", func() bool { _, n := sink.state(); return n == 0 })
 	relYield()
 
