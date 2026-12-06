@@ -287,7 +287,7 @@ type execLogStream struct {
 	wait   time.Duration
 	opened time.Time
 	// short is whether the last read of an exited container's log ended before the bytes already read: once is a cut,
-	// twice in a row is a log that has moved.
+	// twice in a row, with no other read between, is a log that has moved.
 	short bool
 	// runEnd is closed when the run's Wait returns (wakeExecCopy); nil once it has ended a pause.
 	runEnd <-chan struct{}
@@ -377,10 +377,11 @@ func (s *execLogStream) resume() error {
 		case errors.Is(err, io.EOF):
 			s.ended(false, true) // a follow that ended before it caught up
 		case errors.Is(err, errExecLogCut):
-			// The read that confirms or clears the cut waits no longer than a first read does: it must start inside the
-			// time the run's output drain waits for the copy, whatever back-off earlier reads had built up.
+			// The read that confirms or clears the cut is not a failed read, so earlier failed opens cannot use up the
+			// budget before it is made, and it waits no longer than a first read does: it must start inside the time
+			// the run's output drain waits for the copy, whatever back-off earlier reads had built up. open ends it
+			// with errExecLogMoved when it is cut again.
 			s.cut = err
-			s.ended(false, false)
 			s.wait = execWaitPollInterval
 		default:
 			s.cut = err
@@ -439,9 +440,11 @@ func (s *execLogStream) ended(progress, clean bool) {
 // open starts a read of the log, following it or not, and skips the bytes already read once their digest matches
 // what was copied; a read that opens ends the failed reads. The kubelet keeps only a log's newest file after it
 // rotates it, so an exited container's log shorter than what was copied has moved: nothing shows whether the copy
-// reached its end. A read that ended during the skip may only have been cut, so the first such read is a failed read
-// (errExecLogCut) and the second in a row is the log having moved.
+// reached its end. A read that ended during the skip may only have been cut, so the first such read is read again
+// (errExecLogCut, which is not a failed read) and the second in a row is the log having moved.
 func (s *execLogStream) open(follow bool) error {
+	wasShort := s.short
+	s.short = false // only a short read directly after a short read counts: any other outcome starts over
 	rc, err := s.logs(follow)
 	if err != nil {
 		return err
@@ -453,7 +456,7 @@ func (s *execLogStream) open(follow bool) error {
 		err = errExecLogMoved
 	case !follow && errors.Is(err, io.EOF):
 		err = errExecLogCut
-		if s.short {
+		if wasShort {
 			err = errExecLogMoved
 		}
 		s.short = true
@@ -462,7 +465,7 @@ func (s *execLogStream) open(follow bool) error {
 		_ = rc.Close()
 		return err
 	}
-	s.rc, s.follow, s.cut, s.from, s.failed, s.opened, s.short = rc, follow, nil, s.read, 0, time.Now(), false
+	s.rc, s.follow, s.cut, s.from, s.failed, s.opened = rc, follow, nil, s.read, 0, time.Now()
 	return nil
 }
 

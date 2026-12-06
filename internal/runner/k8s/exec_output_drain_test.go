@@ -344,6 +344,12 @@ func TestExecLogStream_EndsOnlyAtTheLogsEnd(t *testing.T) {
 			[]string{"exited"}, "early output\nthe answer\n", errExecLogMoved, []bool{false}},
 		{"other early bytes before the same last window", []logRead{{"AAAA" + window, nil}, {"BBBB" + window + "after\n", nil}},
 			[]string{"running"}, "AAAA" + window, errExecLogMoved, []bool{true}},
+		{"a cut during the skip after four failed opens", []logRead{{"early output\nthe answer\n", nil}, cut("early"), cut("early"), cut("early"), cut("early"),
+			{"early out", nil}, {"early output\nthe answer\n", nil}},
+			[]string{"exited"}, "early output\nthe answer\n", nil, []bool{false, false, false, false, false, false}},
+		{"two short reads with a failed open between", []logRead{{"early output\nthe answer\n", nil}, {"early out", nil}, cut("early"), {"early out", nil},
+			{"early output\nthe answer\n", nil}},
+			[]string{"exited"}, "early output\nthe answer\n", nil, []bool{false, false, false, false}},
 		{"a pod gone after the follow ended", []logRead{{"before\n", nil}}, []string{"gone"}, "before\n", errExecPodGone, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
