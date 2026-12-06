@@ -84,5 +84,5 @@ Each item is something the project could not run without a real vault. Run all o
 7. **Moved wrap.** Copy one row's `wrapped_dek` onto another row in SQL. Confirm the read is refused and the vault's audit log shows no `UnwrapKey` for it.
 8. **Rotation.** Rotate each key (`az keyvault key rotate`) and run `wardynd -rewrap`. Confirm it moves rows onto the new versions. Disable the older versions and confirm every row reads.
 9. **Migration.** With the old RSA pair as the previous pair, run the move on a copy of the database. Confirm the second run moves 0 rows. Stop the key service mid-run and confirm the database is as it was.
-10. **Link.** Confirm `/setup/status` shows the negotiated group for each key service. Confirm a private endpoint or proxy in front of the vault does not break the hybrid group. If a proxy or gateway terminates TLS, the group shown is to that proxy only, so check the hop beyond it yourself.
+10. **Link.** Confirm `/setup/status` names no classical or unobserved link for any key service. Confirm a private endpoint or proxy in front of the vault does not break the hybrid group. If a proxy or gateway terminates TLS, the group shown is to that proxy only, so check the hop beyond it yourself.
 11. **Throttling.** Under load, confirm 429 and 5xx answers from `wrapkey` and `unwrapkey` surface as transient (503 to the sink), not as a refusal.

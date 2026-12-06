@@ -4872,7 +4872,7 @@ production deployments. Requires a registered KVM microVM runtime — `kata*` (p
   - Audit checkpoints name their algorithm set inside the signed bytes (`wardyn-audit-checkpoint/3`). A hybrid key never validates an Ed25519-only `/2`, and `wardyn audit verify --require-hybrid-from` fails a `/2` written after a `/3`, from the file alone.
   - The Azure key wrap is a versioned envelope (`v1` RSA, `v2` A256KW) with its own signature label, and a build that does not know a version refuses the row.
   - Links between Wardyn components take their key-exchange groups from one helper, and refuse a peer that negotiates none of the hybrid groups, by name.
-- **What does not move with it:** certificates stay classical, the Azure row binding stays ES256 or HS256, and an ingress, an opaque CONNECT tunnel and the agent's own TLS stack are outside Wardyn's key exchange.
+- **What does not move with it:** certificates stay classical, the Azure row binding stays ES256, and an ingress, an opaque CONNECT tunnel and the agent's own TLS stack are outside Wardyn's key exchange.
 - A FIPS build cannot sign ML-DSA, because the pinned Go module snapshot has none, so it writes Ed25519-only checkpoints.
 - The per-link table, the policy knobs and the FIPS limits are in [POST-QUANTUM.md](../docs/POST-QUANTUM.md).
 
