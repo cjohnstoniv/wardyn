@@ -379,7 +379,8 @@ Stage 1 writes these when it prepares a base. Every tools update writes them aga
 
 - The list holds exact names, never wildcards. Push courier hosts, Apple News hosts and Apple addresses reached by IP are not on it: a run records a denial for each.
 - The list is `deploy/macos-guest/boot-hosts.json`. It grows only from hosts a real Mac pass records.
-- A refusal of a listed host on a macOS VM run carries `dest_category: apple_system_service` in its audit row's data. The refusal must be of a destination class: `rule_source` `policy:denied`, `policy:default-deny`, or a vmnet relay drop (`vmnet:<reason>`) that names the host. Rows for other hosts, and vmnet UDP drops that name no host, carry no tag.
+- A refusal of a listed host on a macOS VM run carries `dest_category: apple_system_service` in its audit row's data. Its `rule_source` is `policy:denied`, `policy:default-deny`, or a vmnet drop naming the host other than an SNI or host mismatch (`vmnet:not-http`, `vmnet:first-flight-timeout`, `vmnet:tunnel-limit`).
+- Rows for other hosts, vmnet drops naming only an address, and SNI or host mismatches carry no tag.
 - The tag is by destination and refusal class only, even for a name the run's policy covers. It names the destination, never who asked. A task's own refused request to a listed host carries the same tag.
 - To hide those rows, add `?exclude_dest_category=apple_system_service` to `GET /api/v1/audit` or `GET /api/v1/audit/export`. Without it, every row is served.
 - The filter also hides refusals you configured yourself: an explicit deny of a listed host you also allow, and a default-deny of a listed host on a port your allow does not cover.

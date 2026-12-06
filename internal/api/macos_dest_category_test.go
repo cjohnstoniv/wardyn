@@ -20,9 +20,10 @@ import (
 )
 
 // A macOS VM run's refusal of one of Apple's service hosts names that destination, whoever asked: the task's own
-// request and the guest's relayed one to the same name are tagged the same, and so is a vmnet relay drop that names
-// a listed host. A vmnet UDP drop the relay could not attribute, a host off the list, a refusal that is not of a
-// destination class, and every refusal of a run of another kind carry no dest_category.
+// request and the guest's relayed one to the same name are tagged the same, and so is a vmnet relay drop that refuses
+// a flow to a listed name for what it is. A vmnet drop that names only an address or nothing, an SNI or Host
+// mismatch on a listed name (a possible spoof), a host off the list, a refusal that is not of a destination class,
+// and every refusal of a run of another kind carry no dest_category.
 func TestDecisionEvents_MacOSRefusalNamesTheDestination(t *testing.T) {
 	h := newHarness(t)
 	srv, _ := callEndServer(h, &batchDoorStore{}, false)
@@ -38,10 +39,12 @@ func TestDecisionEvents_MacOSRefusalNamesTheDestination(t *testing.T) {
 		{"task request", deny("gdmf.apple.com", egress.RuleSourcePolicyDenied, false), true},
 		{"guest request", deny("gdmf.apple.com", egress.RuleSourcePolicyDenied, true), true},
 		{"not on the allow list", deny("mesu.apple.com", egress.RuleSourceDefaultDeny, false), true},
-		{"unattributed vmnet udp", deny("17.253.144.10", "vmnet:udp", true), false},
-		{"unattributed vmnet udp, no name", deny("", "vmnet:udp", true), false},
-		{"vmnet drop naming a listed host", deny("gdmf.apple.com", "vmnet:sni-mismatch", true), true},
-		{"attributed vmnet udp to a listed host", deny("gdmf.apple.com", "vmnet:udp", true), true},
+		{"vmnet udp, an address", deny("17.253.144.10", "vmnet:udp", true), false},
+		{"vmnet dropped frame, no name", deny("", "vmnet:dropped-frame", true), false},
+		{"vmnet first flight to a listed name", deny("gdmf.apple.com", "vmnet:first-flight-timeout", true), true},
+		{"vmnet tunnel limit on a listed name", deny("gdmf.apple.com", "vmnet:tunnel-limit", true), true},
+		{"vmnet sni mismatch on a listed name", deny("gdmf.apple.com", "vmnet:sni-mismatch", true), false},
+		{"vmnet host mismatch on a listed name", deny("gdmf.apple.com", "vmnet:host-mismatch", true), false},
 		{"host off the list", deny("courier.push.apple.com", egress.RuleSourcePolicyDenied, true), false},
 		{"refused after the list allowed it", deny("gdmf.apple.com", "builtin:dial-failed", false), false},
 		{"allowed", egress.DecisionLog{Request: egress.Request{Host: "gdmf.apple.com", Port: 443}, Decision: egress.Allow, RuleSource: egress.RuleSourcePolicyAllowed}, false},
@@ -67,7 +70,7 @@ func TestDecisionEvents_MacOSRefusalNamesTheDestination(t *testing.T) {
 	}
 }
 
-// The tag is by destination and refusal class even for a name the run's policy covers (PLAN rev 3.1): an explicit
+// The tag is by destination and refusal class even for a name the run's policy covers: an explicit
 // deny of a listed host the operator also allows, and a default-deny of a listed host on a port its allow does not
 // cover, are tagged too, so the opt-in filter hides them. The proxy's own evaluator decides each verdict here.
 func TestDecisionEvents_MacOSCoveredNameRefusalsAreTagged(t *testing.T) {

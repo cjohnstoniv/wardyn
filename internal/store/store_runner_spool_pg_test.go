@@ -507,11 +507,11 @@ func TestPG_RunnerSpoolAPrepareFailureWritesNothing(t *testing.T) {
 }
 
 // A macOS VM run's spooled refusal of one of Apple's service hosts (deploy/macos-guest/boot-hosts.json) carries
-// dest_category as the live door writes it (decisionEvents), and so does a vmnet relay drop that names a listed host.
-// The tag is by destination and refusal class even for a covered name (PLAN rev 3.1): an explicit deny of a listed
-// host the operator also allows (policy:denied) and a default-deny on a port the allow does not cover are tagged.
-// A vmnet UDP drop the relay could not attribute and a host off the list carry none, and neither does any refusal
-// of a run of another kind.
+// dest_category as the live door writes it (decisionEvents), and so does a vmnet relay drop that refuses a flow to a
+// listed name for what it is. The tag is by destination and refusal class even for a covered name: an explicit deny
+// of a listed host the operator also allows (policy:denied) and a default-deny on a port the allow does not cover
+// are tagged. A vmnet drop naming only an address, an SNI mismatch on a listed name and a host off the list carry
+// none, and neither does any refusal of a run of another kind.
 func TestPG_RunnerSpoolMacOSRefusalCarriesTheDestCategory(t *testing.T) {
 	for _, macOS := range []bool{true, false} {
 		pool, st, rn, run, row := spoolPGFixture(t)
@@ -529,9 +529,9 @@ func TestPG_RunnerSpoolMacOSRefusalCarriesTheDestCategory(t *testing.T) {
 			{"gdmf.apple.com", egress.RuleSourcePolicyDenied, 443, true}, // allow plus explicit deny of the same name
 			{"gdmf.apple.com", egress.RuleSourceDefaultDeny, 8443, true}, // a port the allow "gdmf.apple.com:443" misses
 			{"mesu.apple.com", egress.RuleSourceDefaultDeny, 443, true},
-			{"gdmf.apple.com", "vmnet:sni-mismatch", 443, true},
+			{"gdmf.apple.com", "vmnet:first-flight-timeout", 443, true},
+			{"gdmf.apple.com", "vmnet:sni-mismatch", 443, false},
 			{"17.253.144.10", "vmnet:udp", 443, false},
-			{"", "vmnet:udp", 443, false},
 			{"example.com", egress.RuleSourceDefaultDeny, 443, false},
 		}
 		for i, c := range cases {
