@@ -34,11 +34,12 @@ vi.mock("../../../lib/api/permissions", async () => {
     permissions: { ...actual.permissions, getAvailability: () => new Promise(() => {}), getMyCapabilities: () => new Promise(() => {}) },
   };
 });
-vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn() } }));
+vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn(() => "t-info"), warning: vi.fn(), dismiss: vi.fn() } }));
 vi.mock("../../attach-terminal", () => ({ AttachTerminal: () => null }));
 vi.mock("../../../lib/api/approvals", () => ({ approvals: { listApprovals: () => Promise.resolve([]) } }));
 
 import { toast } from "sonner";
+import { clearAccountToasts } from "../../../lib/account-toasts";
 import { WorkspaceDetailScreen } from "./workspace-detail";
 
 const workspace = {
@@ -157,5 +158,48 @@ describe("Workspace detail: following a rebuild", () => {
     expect(toast.success).not.toHaveBeenCalled();
     expect(toast.info).toHaveBeenCalledWith(WORKSPACE_DETAIL_EXTRA.REBUILD_ENDED_UNMATCHED("payments"));
     expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  // Sign-out keeps this page mounted while it waits, and the sign-in gate shares the notice store: the notices of a
+  // followed build belong to the sign-in that started the follow.
+  describe("across a sign-out", () => {
+    it("takes down the in-progress notice already shown, and posts nothing for a poll that lands late", async () => {
+      let land: (b: unknown) => void = () => {};
+      getWorkspaceBuildMock
+        .mockResolvedValueOnce({ state: "none" })
+        .mockReturnValueOnce(new Promise((res) => (land = res)));
+      await startRebuild();
+      await tick(2_500);
+      clearAccountToasts();
+      expect(toast.dismiss).toHaveBeenCalledWith("t-info");
+      land({ state: "done", record: { built_at: LATER } });
+      await tick(0);
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(toast.info).toHaveBeenCalledTimes(1);
+    });
+
+    it("a build followed since the page opened is the opening sign-in's too", async () => {
+      getWorkspaceBuildMock
+        .mockResolvedValueOnce({ state: "building", started_at: START })
+        .mockResolvedValue({ state: "failed", detail: "pull access denied" });
+      renderDetail();
+      await tick(0);
+      expect(screen.getByRole("status")).toHaveTextContent("Rebuild in progress");
+      clearAccountToasts();
+      await tick(2_500);
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it("a running build found after sign-out is not followed", async () => {
+      let land: (b: unknown) => void = () => {};
+      getWorkspaceBuildMock.mockReturnValueOnce(new Promise((res) => (land = res))).mockResolvedValue({ state: "done", record: { built_at: LATER } });
+      renderDetail();
+      await tick(0);
+      clearAccountToasts();
+      land({ state: "building", started_at: START });
+      await tick(2_500);
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(toast.success).not.toHaveBeenCalled();
+    });
   });
 });

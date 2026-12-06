@@ -13,7 +13,6 @@ import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { AlertTriangle, ChevronRight, Laptop, Trash2, XCircle } from "lucide-react";
-import { toast } from "sonner";
 import { accountToast, signInGeneration } from "../../../lib/account-toasts";
 import type { ConfinementClass, Workspace } from "../../../lib/types";
 import { workspaces as workspacesApi } from "../../../lib/api/workspaces";
@@ -198,6 +197,9 @@ function WorkspaceDetail({ id }: { id: string }) {
   // When the build being followed started: "Rebuilt" is said only for an image built at or after it.
   const [followStart, setFollowStart] = React.useState<string | undefined>();
   const [statusUnreadable, setStatusUnreadable] = React.useState(false);
+  // The sign-in the followed build belongs to, taken when the follow starts: its notices are that sign-in's, so a
+  // poll that lands after sign-out (the page stays mounted while the sign-out waits) posts nothing.
+  const followUnder = React.useRef(signInGeneration());
   const followBuild = () =>
     workspacesApi
       .getWorkspaceBuild(id)
@@ -207,12 +209,13 @@ function WorkspaceDetail({ id }: { id: string }) {
         if (b.state === "building") return;
         setFollowing(false);
         const name = ws?.name ?? id;
-        if (b.state === "failed") toast.error(WORKSPACE_COPY_EXTRA.REBUILD_FAILED(name), { description: b.detail });
+        const under = followUnder.current;
+        if (b.state === "failed") accountToast("error", WORKSPACE_COPY_EXTRA.REBUILD_FAILED(name), under, { description: b.detail });
         else if (b.state === "done") {
-          if (followStart && b.record?.built_at && Date.parse(b.record.built_at) >= Date.parse(followStart)) toast.success(WORKSPACE_COPY_EXTRA.REBUILT(name));
-          else toast.info(WORKSPACE_COPY_EXTRA.REBUILD_ENDED_UNMATCHED(name));
+          if (followStart && b.record?.built_at && Date.parse(b.record.built_at) >= Date.parse(followStart)) accountToast("success", WORKSPACE_COPY_EXTRA.REBUILT(name), under);
+          else accountToast("info", WORKSPACE_COPY_EXTRA.REBUILD_ENDED_UNMATCHED(name), under);
         }
-        else toast.warning(`"${name}" was not rebuilt.`, { description: b.detail });
+        else accountToast("warning", `"${name}" was not rebuilt.`, under, { description: b.detail });
         void q.refetch();
       })
       .catch(() => {
@@ -222,10 +225,12 @@ function WorkspaceDetail({ id }: { id: string }) {
   // A page opened while a build runs follows it too: the click that started it may be on an earlier page. A failed
   // read changes nothing; the page's own query reports an unreachable server.
   React.useEffect(() => {
+    const startedUnder = signInGeneration();
     void (async () => {
       try {
         const b = await workspacesApi.getWorkspaceBuild(id);
-        if (!onScreen.current || b.state !== "building") return;
+        if (!onScreen.current || b.state !== "building" || startedUnder !== signInGeneration()) return;
+        followUnder.current = startedUnder;
         setFollowStart(b.started_at);
         setFollowing(true);
       } catch {
@@ -249,6 +254,7 @@ function WorkspaceDetail({ id }: { id: string }) {
       if (res.state === "building") {
         accountToast("info", WORKSPACE_COPY_EXTRA.REBUILD_IN_PROGRESS + ` for "${ws.name}"`, startedUnder);
         setFollowStart(res.started_at);
+        followUnder.current = startedUnder;
         setFollowing(true);
       } else if (res.state === "done" || res.state === "nothing_to_build") accountToast("info", `Nothing to rebuild for "${ws.name}".`, startedUnder, { description: res.detail });
       else if (res.state === "none") accountToast("warning", `"${ws.name}" was not rebuilt.`, startedUnder, { description: res.detail });
@@ -279,9 +285,8 @@ function WorkspaceDetail({ id }: { id: string }) {
     run: (approved: string[]) => void;
   } | null>(null);
 
-  const doRecord = async (name: string, confined: boolean) => {
+  const doRecord = async (name: string, confined: boolean, startedUnder = signInGeneration()) => {
     if (!ws) return;
-    const startedUnder = signInGeneration();
     setRecordBusyTask((confined ? "verify:" : "") + sessionKeyOf(name));
     setRecordNotice(null);
     setRecordLaunch(null);
@@ -346,9 +351,8 @@ function WorkspaceDetail({ id }: { id: string }) {
   // a different tier. The Approve controls therefore carry their own
   // useOperator gate, in CaughtHosts where they live (F031) — anything that
   // grows a new caller of approveHosts owes the same gate.
-  const approveHosts = async (hosts: string[]) => {
+  const approveHosts = async (hosts: string[], startedUnder = signInGeneration()) => {
     if (!ws || hosts.length === 0) return;
-    const startedUnder = signInGeneration();
     // Read before the fresh read below: the write names this person, not whoever signs in while it is out.
     const person = getExpectedPrincipal();
     try {
@@ -378,10 +382,14 @@ function WorkspaceDetail({ id }: { id: string }) {
   const requestApproveHosts = (hosts: string[], replayName?: string) =>
     setPendingConfirm({
       hosts,
-      run: (approved) =>
-        void approveHosts(approved).then((ok) => {
-          if (ok && replayName && onScreen.current) void doRecord(replayName, true);
-        }),
+      run: (approved) => {
+        // The replay belongs to the sign-in that approved: one that ended since (the page stays mounted while a
+        // sign-out waits) starts nothing and posts nothing.
+        const startedUnder = signInGeneration();
+        void approveHosts(approved, startedUnder).then((ok) => {
+          if (ok && replayName && onScreen.current && startedUnder === signInGeneration()) void doRecord(replayName, true, startedUnder);
+        });
+      },
     });
   const requestPromoteEgress = (taskKey: string) => {
     if (!ws) return;

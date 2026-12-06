@@ -155,6 +155,21 @@ describe("WorkspaceDetailScreen: a write still out for a workspace the operator 
     expect(toast.dismiss).toHaveBeenCalledWith("t-ok");
   });
 
+  it("a sign-out between the approve and the confined replay starts no replay and posts nothing", async () => {
+    let land: (w: Workspace) => void = () => {};
+    setRequirementsMock.mockReturnValue(new Promise<Workspace>((res) => (land = res)));
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const withReplay = mountGuided();
+    await approveAndReplay(user);
+    // The page stays mounted while sign-out waits, so only the generation says the approval's sign-in has ended.
+    clearAccountToasts();
+    land(withReplay());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(recordTaskMock).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
   it("a delete still out for the first workspace does not pull the operator off the second", async () => {
     let doneA: () => void = () => {};
     deleteWorkspaceMock.mockReturnValue(new Promise<void>((res) => (doneA = res)));
