@@ -314,11 +314,14 @@ func runScheduleOf(w http.ResponseWriter, r *http.Request, st runScheduleStore) 
 	return sc, true
 }
 
-// runScheduleBody is POST /run-schedules' body. It has no weekday: a weekly schedule repeats on its first
-// slot's weekday (scheduleRule.firstSlot).
+// runScheduleBody is POST /run-schedules' body. A weekly schedule repeats on its first slot's weekday
+// (scheduleRule.firstSlot); Weekday is the one the person confirmed (0 is Sunday), for a weekly schedule only. When
+// the first slot now falls on another weekday the create is refused (reasonRunScheduleWeekdayMoved) and the person
+// confirms again; a body without it is taken as it stands.
 type runScheduleBody struct {
 	Name     string          `json:"name"`
 	Every    string          `json:"every"`
+	Weekday  *int            `json:"weekday,omitempty"`
 	Time     string          `json:"time"`
 	TimeZone string          `json:"time_zone"`
 	Request  json.RawMessage `json:"request"`
@@ -340,6 +343,8 @@ func decodeRunScheduleBody(w http.ResponseWriter, r *http.Request) (runScheduleB
 		}
 		if !hasStart && !hasZone {
 			rule, ok = parseScheduleRule(in.Every, in.Time, in.TimeZone)
+			// A confirmed weekday means something for a weekly schedule only, and is a day of the week.
+			ok = ok && (in.Weekday == nil || (rule.Every == scheduleEveryWeekly && *in.Weekday >= 0 && *in.Weekday <= 6))
 		}
 	}
 	if !ok {
@@ -444,6 +449,10 @@ func (s *Server) handleCreateRunSchedule(w http.ResponseWriter, r *http.Request)
 	}
 	now := s.cfg.Now()
 	first := rule.firstSlot(now)
+	if in.Weekday != nil && *in.Weekday != int(rule.Weekday) {
+		writeErrorReason(w, http.StatusConflict, reasonRunScheduleWeekdayMoved, fmt.Sprintf(runScheduleWeekdayMovedMsg, rule.Weekday))
+		return
+	}
 	if !s.schedulePreflight(w, r, in.Request, in.TimeZone, false) {
 		return
 	}

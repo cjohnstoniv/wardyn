@@ -250,6 +250,33 @@ describe("Name this run: a repeating start from an assistant draft", () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  it("sends the weekday its line names, so the server can ask again when the first start has moved", async () => {
+    const createSchedule = vi.spyOn(runSchedules, "create").mockResolvedValue(made);
+    // Monday 30 Nov, 09:01 UTC: 09:00 has passed, so the weekly start is Tuesday 1 Dec and the line says so.
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 10, 30, 9, 1));
+    try {
+      open(WEEKLY);
+      const box = await screen.findByRole("dialog", { name: NR_LAUNCH.TITLE });
+      await named(box);
+      expect(within(box).getByText(/Repeats every week on Tuesday/)).toBeInTheDocument();
+      await userEvent.click(within(box).getByRole("button", { name: new RegExp(`^${RUN_SCHEDULE.CREATE}$`) }));
+      await waitFor(() => expect(createSchedule).toHaveBeenCalledTimes(1));
+      expect(createSchedule.mock.calls[0][0]).toMatchObject({ every: "weekly", weekday: 2 });
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("sends no weekday for a daily or weekdays schedule", async () => {
+    const createSchedule = vi.spyOn(runSchedules, "create").mockResolvedValue(made);
+    open({ ...WEEKLY, repeat: "daily" });
+    const box = await screen.findByRole("dialog", { name: NR_LAUNCH.TITLE });
+    await named(box);
+    await userEvent.click(within(box).getByRole("button", { name: new RegExp(`^${RUN_SCHEDULE.CREATE}$`) }));
+    await waitFor(() => expect(createSchedule).toHaveBeenCalledTimes(1));
+    expect(createSchedule.mock.calls[0][0]).not.toHaveProperty("weekday");
+  });
+
   it("sends no session header for a draft that did not come from an assistant", async () => {
     const createSchedule = vi.spyOn(runSchedules, "create").mockResolvedValue(made);
     open(WEEKLY);

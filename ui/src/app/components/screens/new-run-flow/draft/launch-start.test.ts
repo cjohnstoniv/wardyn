@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { SCHEDULE_REFUSAL } from "../../../../lib/schedule-refusals";
 import { NR_RUN } from "../../../wardyn/copy/new-run/run";
 import { firstRepeatStart, zoneWeekday } from "../../../../lib/schedule";
-import { launchStart, repeatLine, startHeld, startHeldText } from "./launch-start";
+import { launchStart, repeatLine, repeatWeekday, startHeld, startHeldText } from "./launch-start";
 import type { RunIntent } from "./run-intent";
 
 const NOW = Date.UTC(2026, 9, 20, 14, 0);
@@ -63,6 +63,17 @@ describe("a repeating start", () => {
     expect(repeatLine({ ...repeat, repeat: "weekdays" }, NOW)).toBe("Repeats every weekday at 09:00 Europe/London; first start Wed 21 Oct");
     expect(repeatLine({ ...repeat, repeat: "daily" }, NOW)).toBe("Repeats every day at 09:00 Europe/London; first start Wed 21 Oct");
     expect(repeatLine({ ...repeat, repeat: "weekly" }, NOW)).toBe("Repeats every week on Wednesday at 09:00 Europe/London; first start Wed 21 Oct");
+  });
+
+  it("confirms the weekday its line names, for a weekly start only", () => {
+    // NOW is Tue 20 Oct, 15:00 in London: 09:00 has passed, so a weekly start is Wednesday (3).
+    expect(repeatWeekday({ ...repeat, repeat: "weekly" }, NOW)).toBe(3);
+    // One minute before 09:00 London it is still Tuesday (2): the person who confirmed Tuesday was right then.
+    expect(repeatWeekday({ ...repeat, repeat: "weekly" }, Date.UTC(2026, 9, 20, 7, 59))).toBe(2);
+    expect(repeatWeekday({ ...repeat, repeat: "daily" }, NOW)).toBeUndefined();
+    expect(repeatWeekday({ ...repeat, repeat: "weekdays" }, NOW)).toBeUndefined();
+    expect(repeatWeekday({ ...repeat, time: "", repeat: "weekly" }, NOW)).toBeUndefined();
+    expect(repeatWeekday(schedule, NOW)).toBeUndefined();
   });
 
   it("skips the weekend for a weekdays rule", () => {

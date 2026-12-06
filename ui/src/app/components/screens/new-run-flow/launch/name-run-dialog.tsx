@@ -34,7 +34,7 @@ import { PolicyRemedy } from "../../../wardyn/policy-remedy";
 import { useAdoLaunchDoor } from "../checks/use-ado-launch-door";
 import { rememberedPreset } from "../steps/tools/use-wall-presets";
 import { intentToWire } from "../draft/intent-to-wire";
-import { launchStart, repeatLine, startHeld, startHeldText } from "../draft/launch-start";
+import { launchStart, repeatLine, repeatWeekday, startHeld, startHeldText } from "../draft/launch-start";
 import { RUN_SCHEDULE } from "../../../wardyn/copy/run-schedules";
 import type { NewRunLocation } from "../draft/new-run-url";
 import type { RunIntent } from "../draft/run-intent";
@@ -133,13 +133,16 @@ function NameRunForm({ onOpenChange, onCreated, onScheduled, pending, go }: Pick
   const { status } = useShellSetupStatus();
   const on = scheduledRuns(status);
   // A start later: its line, or the reason it can't launch yet. Nothing here when the run starts now.
-  const start = launchStart(draft, on, Date.now());
+  const now = Date.now();
+  const start = launchStart(draft, on, now);
   // A Later start the switch, off or not known, does not keep: Launch is held, never turned into a launch now,
   // until the person chooses Run now (or the server says the switch is on).
   const held = startHeld(draft, on);
   const repeat = start?.choice.repeat;
   const startAt = start && !start.problem && !repeat ? startInstant(start.choice) : null;
-  const repeats = start && !start.problem && repeat ? repeatLine(start.choice, Date.now()) : null;
+  const repeats = start && !start.problem && repeat ? repeatLine(start.choice, now) : null;
+  // The weekday that line names is the one confirmed: the create sends it, and the server asks again if it has moved.
+  const weekday = start && !start.problem && repeat ? repeatWeekday(start.choice, now) : undefined;
   const ownRows = useOwnTokenRows(status);
   const adoAccess = status?.unreachable ? undefined : (status?.scm_access as SCMAccessPAT | undefined);
 
@@ -198,7 +201,7 @@ function NameRunForm({ onOpenChange, onCreated, onScheduled, pending, go }: Pick
           if (start && repeat) {
             // A repeating start is a schedule: the create request goes in it, with no start time of its own.
             const request = intentToWire(draft.intent, { title: title.trim(), description: description.trim() }).body;
-            void create.schedule({ name: title.trim(), every: repeat, time: start.choice.time, time_zone: start.choice.zone, request }, () => onScheduled?.(), session);
+            void create.schedule({ name: title.trim(), every: repeat, ...(weekday === undefined ? {} : { weekday }), time: start.choice.time, time_zone: start.choice.zone, request }, () => onScheduled?.(), session);
             return;
           }
           void create.launch(intentToWire(draft.intent, { title: title.trim(), description: description.trim(), start: start && startWire(start.choice) }).body, session);

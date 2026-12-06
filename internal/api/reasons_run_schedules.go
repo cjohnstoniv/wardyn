@@ -11,6 +11,7 @@ const (
 	reasonRunScheduleOwnerUnsupported = "run_schedule_owner_unsupported" // 422: only a person signed in through SSO keeps a schedule
 	reasonRunScheduleLimit            = "run_schedule_limit"             // 409: the owner has the most schedules
 	reasonRunScheduleNotFound         = "run_schedule_not_found"         // 404
+	reasonRunScheduleWeekdayMoved     = "run_schedule_weekday_moved"     // 409: a weekly schedule's first start fell on another weekday than the one confirmed
 )
 
 const (
@@ -19,6 +20,9 @@ const (
 	runScheduleOwnerUnsupportedMsg = "Only a person signed in with single sign-on can keep a repeating schedule."
 	runScheduleLimitMsg            = "You have 20 schedules, the most allowed. Delete one first."
 	runScheduleNotFoundMsg         = "No such schedule."
+	// runScheduleWeekdayMovedMsg answers a weekly create whose confirmed weekday is not its first start's now; %s is
+	// that weekday.
+	runScheduleWeekdayMovedMsg = "The first start now falls on %s, not the weekday you confirmed. Check the schedule and create it again."
 	// runScheduleResumeOffMsg answers a resume while WARDYN_SCHEDULED_RUNS is off, with reasonScheduledRunsOff.
 	runScheduleResumeOffMsg = "Scheduled runs are off on this server, so this schedule can't resume."
 	// runScheduleResumeDeniedMsg answers a resume the governance profile's deny_scheduled_runs refuses, with

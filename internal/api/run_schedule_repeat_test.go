@@ -457,11 +457,44 @@ func TestRunScheduleCreate_RefusesStartAtInRequest(t *testing.T) {
 	}
 }
 
-func TestRunScheduleCreate_RefusesWeekdayInBody(t *testing.T) {
+// A confirmed weekday is a day of the week for a weekly schedule only; any other body carrying one is refused.
+func TestRunScheduleCreate_WeekdayInBody(t *testing.T) {
 	t.Setenv(envScheduledRuns, "1")
-	body := `{"every":"weekly","weekday":2,"time":"09:00","time_zone":"UTC","request":{"agent":"claude-code"}}`
-	if w := createScheduleAs(memberCtxFor("sub-person"), scheduleTestServer(newFakeScheduleStore()), body); w.Code != http.StatusBadRequest || errorReason(w) != reasonRunScheduleInvalid {
-		t.Errorf("a body with weekday = %d %s; want 400 %s", w.Code, w.Body, reasonRunScheduleInvalid)
+	body := func(every, weekday string) string {
+		return `{"every":"` + every + `","weekday":` + weekday + `,"time":"09:00","time_zone":"UTC","request":{"agent":"claude-code"}}`
+	}
+	for name, tc := range map[string]struct {
+		every, weekday string
+		ok             bool
+	}{
+		"weekly Tuesday":  {"weekly", "2", true},
+		"weekly Sunday":   {"weekly", "0", true},
+		"weekly past 6":   {"weekly", "7", false},
+		"weekly negative": {"weekly", "-1", false},
+		"daily":           {"daily", "2", false},
+		"weekdays":        {"weekdays", "2", false},
+	} {
+		w := httptest.NewRecorder()
+		in, _, ok := decodeRunScheduleBody(w, scheduleRequest(memberCtxFor("sub-person"), http.MethodPost, "/api/v1/run-schedules", "", body(tc.every, tc.weekday)))
+		if ok != tc.ok || (!ok && (w.Code != http.StatusBadRequest || errorReason(w) != reasonRunScheduleInvalid)) || (ok && (in.Weekday == nil || strconv.Itoa(*in.Weekday) != tc.weekday)) {
+			t.Errorf("%s: ok %v (%d %s); want ok %v", name, ok, w.Code, w.Body, tc.ok)
+		}
+	}
+}
+
+// A weekly create whose confirmed weekday is not its first start's now is refused 409 and stores nothing: made at
+// 09:01 for 09:00, the first start is Tuesday 1 December, so a Monday confirmed before the minute passed is stale.
+func TestRunScheduleCreate_WeeklyWeekdayMovedIsRefused(t *testing.T) {
+	t.Setenv(envScheduledRuns, "1")
+	st := newFakeScheduleStore()
+	srv := New(Config{Store: st, Audit: &recRecorder{}, Now: func() time.Time { return time.Date(2026, 11, 30, 9, 1, 0, 0, time.UTC) }})
+	body := `{"every":"weekly","weekday":1,"time":"09:00","time_zone":"UTC","request":{"agent":"claude-code","task":"t"}}`
+	w := createScheduleAs(memberCtxFor("sub-person"), srv, body)
+	if w.Code != http.StatusConflict || errorReason(w) != reasonRunScheduleWeekdayMoved || !strings.Contains(w.Body.String(), "Tuesday") {
+		t.Fatalf("a stale Monday = %d %s; want 409 %s naming Tuesday", w.Code, w.Body, reasonRunScheduleWeekdayMoved)
+	}
+	if len(st.rows) != 0 {
+		t.Errorf("a refused create stored %d schedules", len(st.rows))
 	}
 }
 

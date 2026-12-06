@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- **A weekly schedule is made on the weekday you confirmed.** The New Run dialog now sends the weekday its "Repeats every week on ..." line names, and `POST /run-schedules` takes it as `weekday` (0 is Sunday). If the first start has since fallen on another weekday, because the dialog sat open across the chosen minute, the server answers `409` `run_schedule_weekday_moved` and creates nothing, and the dialog shows the new day to confirm. A client that sends no `weekday` is unaffected.
+
 ## [0.11.0-rc.13] — 2026-12-04
 
 ### Added

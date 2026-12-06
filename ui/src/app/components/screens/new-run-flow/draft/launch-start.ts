@@ -42,6 +42,15 @@ export function repeatLine(choice: StartChoice, now: number): string | null {
   return RUN_SCHEDULE.REPEATS(choice.repeat, choice.time, weekdayName(zoneWeekday(first, choice.zone)), choice.zone, dayText(first, choice.zone));
 }
 
+/**
+ * The weekday (0 is Sunday) a weekly start's line names at `now`: the one the person confirms, which the create sends so
+ * the server refuses a schedule whose first start has since fallen on another day. undefined for any other start.
+ */
+export function repeatWeekday(choice: StartChoice, now: number): number | undefined {
+  const first = choice.repeat === "weekly" ? firstRepeatStart(choice, now) : null;
+  return first === null ? undefined : zoneWeekday(first, choice.zone);
+}
+
 /** Why a Later start is held: the switch is off, or the server has not said whether it is on. */
 export type StartHeld = "off" | "unknown";
 
