@@ -58,8 +58,25 @@ type gvHarness struct {
 	running  atomic.Bool
 	unmapped atomic.Uint64
 	full     atomic.Bool // set: emit refuses, as a sink with a full buffer does
-	// refuseLost is how many lost rows emit refuses before it queues them.
-	refuseLost atomic.Int32
+	// refusals is how many more rows of an action emit refuses before it queues them (guarded by mu).
+	refusals map[string]int
+}
+
+// refuse makes emit refuse the next n rows of action.
+func (h *gvHarness) refuse(action string, n int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.refusals == nil {
+		h.refusals = map[string]int{}
+	}
+	h.refusals[action] = n
+}
+
+// refusing is how many refusals of action are still to come.
+func (h *gvHarness) refusing(action string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.refusals[action]
 }
 
 func newGvHarness(t *testing.T) *gvHarness {
@@ -68,11 +85,15 @@ func newGvHarness(t *testing.T) *gvHarness {
 	h.r = &gvisorReceiver{
 		corr: h.corr,
 		emit: func(ev types.AuditEvent) bool {
-			if h.full.Load() || (ev.Action == groundtruth.ActionGvisorMonitorDisconnect && h.refuseLost.Add(-1) >= 0) {
+			if h.full.Load() {
 				return false // the sink's buffer is full
 			}
 			h.mu.Lock()
 			defer h.mu.Unlock()
+			if h.refusals[ev.Action] > 0 {
+				h.refusals[ev.Action]--
+				return false
+			}
 			h.events = append(h.events, ev)
 			return true
 		},
@@ -843,23 +864,28 @@ func TestGvisorReceiver_FullSinkLeavesPartialToBeRewritten(t *testing.T) {
 	}
 }
 
-// A lost row the sink's buffer refused is written again, a grace later, and a lost row is never given up on quietly:
-// each attempt is a row the receiver would otherwise show as live for good.
+// A lost row the sink's buffer refused is written again, a grace later, with the connection's counts, and only once.
 func TestGvisorReceiver_FullSinkLostRowIsRetried(t *testing.T) {
 	h := newGvHarness(t)
 	h.r.grace = 10 * time.Millisecond
 	h.running.Store(true)
-	h.refuseLost.Store(2)
+	h.refuse(groundtruth.ActionGvisorMonitorDisconnect, 2)
 	h.corr.set(gvContainer, uuid.New())
 	conn := h.dial(t)
 	send(t, conn, pb.MessageType_MESSAGE_CONTAINER_START, 0, startOf(gvContainer))
+	send(t, conn, pb.MessageType_MESSAGE_SENTRY_EXEC, 0, execOf(gvOther, "/bin/forged")) // one unattributed point
 	h.waitFor(t, "live", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorConnect) == 1 })
+	h.waitFor(t, "partial", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorDrop) == 1 })
 	_ = conn.Close()
 	evs := h.waitFor(t, "lost after two refusals", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorDisconnect) == 1 })
-	if cov, _ := coverageOf(t, evs[len(evs)-1]); cov != groundtruth.GvisorCoverageLost {
+	last := evs[len(evs)-1]
+	if cov, _ := coverageOf(t, last); cov != groundtruth.GvisorCoverageLost {
 		t.Errorf("coverage %q, want lost", cov)
 	}
-	time.Sleep(50 * time.Millisecond)
+	if n := unattributedOf(t, last); n != 1 {
+		t.Errorf("lost row carries unattributed_total %d, want 1", n)
+	}
+	h.settle(t)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if n := count(h.events, groundtruth.ActionGvisorMonitorDisconnect); n != 1 {
@@ -867,56 +893,199 @@ func TestGvisorReceiver_FullSinkLostRowIsRetried(t *testing.T) {
 	}
 }
 
-// A lost row that never gets queued leaves the connection registered and undecided, so the receiver's shutdown writes it.
+// settle waits until the receiver holds no connection (every handler that was closing has finished).
+func (h *gvHarness) settle(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		h.r.mu.Lock()
+		n := len(h.r.live)
+		h.r.mu.Unlock()
+		if n == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the receiver still holds %d connection(s)", n)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+func unattributedOf(t *testing.T, ev types.AuditEvent) uint64 {
+	t.Helper()
+	var d struct {
+		Unattributed uint64 `json:"unattributed_total"`
+	}
+	if err := json.Unmarshal(ev.Data, &d); err != nil {
+		t.Fatal(err)
+	}
+	return d.Unattributed
+}
+
+// A lost row that never gets queued leaves the connection registered and owed, so the receiver's shutdown writes it.
 func TestGvisorReceiver_FullSinkLostRowLeftToShutdown(t *testing.T) {
 	h := newGvHarness(t)
 	h.r.grace = 10 * time.Millisecond
 	h.running.Store(true)
-	h.refuseLost.Store(gvisorLostAttempts)
+	h.refuse(groundtruth.ActionGvisorMonitorDisconnect, gvisorLostAttempts)
 	h.corr.set(gvContainer, uuid.New())
 	conn := h.dial(t)
 	send(t, conn, pb.MessageType_MESSAGE_CONTAINER_START, 0, startOf(gvContainer))
 	h.waitFor(t, "live", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorConnect) == 1 })
 	_ = conn.Close()
 	deadline := time.Now().Add(5 * time.Second)
-	for h.refuseLost.Load() > 0 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
+	for h.refusing(groundtruth.ActionGvisorMonitorDisconnect) > 0 && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
 	}
-	time.Sleep(50 * time.Millisecond)
+	h.r.mu.Lock()
+	held := len(h.r.live)
+	h.r.mu.Unlock()
 	h.mu.Lock()
 	n := count(h.events, groundtruth.ActionGvisorMonitorDisconnect)
 	h.mu.Unlock()
-	if n != 0 || h.refuseLost.Load() != 0 {
-		t.Fatalf("after %d attempts: %d lost rows, %d refusals left; want none written and every attempt made", gvisorLostAttempts, n, h.refuseLost.Load())
+	if n != 0 || held != 1 || h.refusing(groundtruth.ActionGvisorMonitorDisconnect) != 0 {
+		t.Fatalf("after %d attempts: %d lost rows, %d connections held, %d refusals left; want none written, one held, every attempt made",
+			gvisorLostAttempts, n, held, h.refusing(groundtruth.ActionGvisorMonitorDisconnect))
 	}
 	h.r.shutdown()
 	h.waitFor(t, "lost written at shutdown", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorDisconnect) == 1 })
 }
 
-// A container's sink closes and a new connection naming the same container binds inside the grace: the old
-// connection writes no lost row after the new one's live, so the container's last coverage row is live.
-func TestGvisorReceiver_RestartInsideGraceWritesNoLost(t *testing.T) {
+// Shutdown writes a lost row the sink refuses again, a tick apart, and does not lose it to the first refusal.
+func TestGvisorReceiver_ShutdownRetriesARefusedLost(t *testing.T) {
 	h := newGvHarness(t)
-	h.r.grace = 300 * time.Millisecond
-	h.running.Store(true)
+	h.corr.set(gvContainer, uuid.New())
+	conn := h.dial(t)
+	send(t, conn, pb.MessageType_MESSAGE_CONTAINER_START, 0, startOf(gvContainer))
+	h.waitFor(t, "live", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorConnect) == 1 })
+	h.refuse(groundtruth.ActionGvisorMonitorDisconnect, gvisorLostAttempts-1)
+	h.r.shutdown()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if n := count(h.events, groundtruth.ActionGvisorMonitorDisconnect); n != 1 {
+		t.Errorf("%d lost rows after shutdown with %d refusals, want 1", n, gvisorLostAttempts-1)
+	}
+}
+
+// A live row the sink refused is written again on the connection's next tick, and lost never precedes it.
+func TestGvisorReceiver_FullSinkLiveRowIsRetried(t *testing.T) {
+	h := newGvHarness(t)
+	h.refuse(groundtruth.ActionGvisorMonitorConnect, 2)
+	h.corr.set(gvContainer, uuid.New())
+	conn := h.dial(t)
+	send(t, conn, pb.MessageType_MESSAGE_CONTAINER_START, 0, startOf(gvContainer))
+	h.waitFor(t, "live after two refusals", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorConnect) == 1 })
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if left := h.refusals[groundtruth.ActionGvisorMonitorConnect]; left != 0 {
+		t.Errorf("%d refusals left, want both consumed before the row was queued", left)
+	}
+}
+
+// The final partial row, which a clean close leaves no next message or tick to write, is written again while the
+// sink refuses it, and an exited container still gets it: a run that lost a point never reads as fully covered.
+func TestGvisorReceiver_FullSinkFinalPartialIsRetried(t *testing.T) {
+	h := newGvHarness(t)
+	h.r.grace = 5 * time.Millisecond
+	h.r.tick = time.Minute // no idle tick writes the partial: only the stream and the close do
+	h.running.Store(false) // the container exited with its sink
+	h.corr.set(gvContainer, uuid.New())
+	conn := h.dial(t)
+	send(t, conn, pb.MessageType_MESSAGE_CONTAINER_START, 0, startOf(gvContainer))
+	h.waitFor(t, "live", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorConnect) == 1 })
+	h.refuse(groundtruth.ActionGvisorMonitorDrop, 3) // the in-stream attempt and two of the close's
+	send(t, conn, pb.MessageType_MESSAGE_SENTRY_EXEC, 0, execOf(gvOther, "/bin/forged"))
+	h.waitFor(t, "the in-stream partial refused", func([]types.AuditEvent) bool { return h.refusing(groundtruth.ActionGvisorMonitorDrop) == 2 })
+	_ = conn.Close()
+	evs := h.waitFor(t, "the partial, after the refusals", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorDrop) == 1 })
+	if n := unattributedOf(t, evs[len(evs)-1]); n != 1 {
+		t.Errorf("final partial carries unattributed_total %d, want 1", n)
+	}
+	h.settle(t)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if n := count(h.events, groundtruth.ActionGvisorMonitorDisconnect); n != 0 {
+		t.Errorf("lost written for an exited container: %s", actionsOf(h.events))
+	}
+}
+
+// A container's sink closes and a new connection naming the same container binds while the old handler's Docker
+// inspection is still outstanding: the old connection's lost is not written after the new one's live, so the
+// container's last coverage row is live. The inspection is held until the new stream is registered, and the old
+// handler is awaited to the end.
+func TestGvisorReceiver_RestartDuringInspectionWritesNoLost(t *testing.T) {
+	h := newGvHarness(t)
+	inspecting, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	h.r.running = func(context.Context, string) bool {
+		first := false
+		once.Do(func() { first = true })
+		if first {
+			close(inspecting)
+			<-release
+		}
+		return true
+	}
 	h.corr.set(gvContainer, uuid.New())
 	old := h.dial(t)
 	send(t, old, pb.MessageType_MESSAGE_CONTAINER_START, 0, startOf(gvContainer))
 	h.waitFor(t, "live", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorConnect) == 1 })
+	h.r.mu.Lock()
+	oldLive := h.r.live[gvContainer]
+	h.r.mu.Unlock()
 	_ = old.Close()
-	time.Sleep(30 * time.Millisecond) // the old connection is closing and waiting out the grace
+	select {
+	case <-inspecting: // the old handler is closing and asking Docker
+	case <-time.After(5 * time.Second):
+		t.Fatal("the old connection never reached its Docker inspection")
+	}
+	if !oldLive.closing.Load() {
+		t.Fatal("the old connection is not marked closing while it inspects")
+	}
 	fresh := h.dial(t)
 	send(t, fresh, pb.MessageType_MESSAGE_CONTAINER_START, 0, startOf(gvContainer))
 	h.waitFor(t, "the new stream's live", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorConnect) == 2 })
-	time.Sleep(h.r.grace + 150*time.Millisecond)
+	close(release)
+	_ = fresh.Close() // the new stream's own close writes the one lost row; both handlers are then awaited
+	finished := make(chan struct{})
+	go func() { h.r.handlers.Wait(); close(finished) }()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a connection handler never finished")
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if n := count(h.events, groundtruth.ActionGvisorMonitorDisconnect); n != 0 {
-		t.Errorf("%d lost rows after the new stream's live: %s", n, actionsOf(h.events))
+	if got := actionsOf(h.events); got != strings.Join([]string{
+		groundtruth.ActionGvisorMonitorConnect, groundtruth.ActionGvisorMonitorConnect, groundtruth.ActionGvisorMonitorDisconnect}, ",") {
+		t.Errorf("rows %s, want the old stream's live, the new stream's live, then one lost (the new stream's own)", got)
 	}
-	h.r.mu.Lock()
-	defer h.r.mu.Unlock()
-	if l := h.r.live[gvContainer]; l == nil || l.ended.Load() {
-		t.Errorf("the new stream is not the container's open connection: %+v", l)
+}
+
+// The startup sweep keeps a lost row the sink refused owed: it is not counted or decided, and the next attempt writes it.
+func TestGvisorReceiver_SweepRetriesARefusedLost(t *testing.T) {
+	corr := &gvCorr{known: map[string]uuid.UUID{gvContainer: uuid.New()}}
+	var mu sync.Mutex
+	var got []types.AuditEvent
+	refuse := 2
+	r := &gvisorReceiver{corr: corr, tick: time.Millisecond,
+		emit: func(ev types.AuditEvent) bool {
+			mu.Lock()
+			defer mu.Unlock()
+			if refuse > 0 {
+				refuse--
+				return false
+			}
+			got = append(got, ev)
+			return true
+		},
+		traced: func(context.Context) ([]tracedContainer, error) {
+			return []tracedContainer{{ID: gvContainer, Runtime: "runsc-trace", Running: true, StartedAt: time.Now().Add(-time.Hour)}}, nil
+		}}
+	r.sweep(context.Background(), time.Now())
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 1 || got[0].Action != groundtruth.ActionGvisorMonitorDisconnect || refuse != 0 {
+		t.Fatalf("sweep wrote %s with %d refusals left, want one lost after both refusals", actionsOf(got), refuse)
 	}
 }

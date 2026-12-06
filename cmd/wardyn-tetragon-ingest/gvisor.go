@@ -86,20 +86,30 @@ type gvisorReceiver struct {
 	sweepMax int                                                  // the sweep's attempt bound; zero is gvisorSweepAttempts
 	traced   func(ctx context.Context) ([]tracedContainer, error) // the startup sweep's list; nil skips the sweep
 
+	handlers sync.WaitGroup // the connection handlers serve started, so a test can await the last one
+
 	mu      sync.Mutex
 	live    map[string]*gvisorLive // container id -> its bound connection, until the connection ends
 	stopped bool
 }
 
-// gvisorLive is a bound connection as the receiver's shutdown sees it. ended is set once lost (or a clean close)
-// has been decided, so a connection is never written lost twice.
+// gvisorLive is a bound connection as the receiver's shutdown sees it. Its coverage rows are owed until queued: mu
+// serialises them, so a row is never written twice, never after lost or after a later connection took the container
+// over, and never marked written when the sink refused it. Lock order: gvisorReceiver.mu, then mu.
 type gvisorLive struct {
 	run       uuid.UUID
 	container string
 	dropped   atomic.Uint64
 	// unattributed counts points of the connection that were not written on the run; the connection reports it.
 	unattributed atomic.Uint64
-	ended        atomic.Bool
+	// mu guards done and the writes of liveQueued and lostQueued, and is held across the nonblocking emit of the
+	// connection's live, partial and lost rows.
+	mu         sync.Mutex
+	liveQueued atomic.Bool // the live row is in the sink's queue
+	lostQueued atomic.Bool // the lost row is in the sink's queue
+	// done is set when nothing more is owed without a lost row: the container exited with its sink, or a later
+	// connection took it over.
+	done bool
 	// closing is set once the sink closed, so a later connection naming the same container (a restart) can take over.
 	closing atomic.Bool
 }
@@ -121,8 +131,15 @@ func (r *gvisorReceiver) register(l *gvisorLive) (ok, stopped bool, held *gvisor
 	if r.stopped {
 		return false, true, nil
 	}
-	if cur := r.live[l.container]; cur != nil && !cur.closing.Load() {
-		return false, false, cur
+	if cur := r.live[l.container]; cur != nil {
+		if !cur.closing.Load() {
+			return false, false, cur
+		}
+		// The container's stream closed and a new one names it (a restart inside the grace): the new one reports it
+		// from here, so nothing more is owed for the old one, decided under the lock that makes the new one current.
+		cur.mu.Lock()
+		cur.done = true
+		cur.mu.Unlock()
 	}
 	if r.live == nil {
 		r.live = map[string]*gvisorLive{}
@@ -139,29 +156,69 @@ func (r *gvisorReceiver) unregister(l *gvisorLive) {
 	}
 }
 
-// lost writes lost for l unless it was already decided. It reports whether l is decided: false means the row was not
-// queued, and l stays undecided so a later call writes it.
-func (r *gvisorReceiver) lost(l *gvisorLive) bool {
-	if !l.ended.CompareAndSwap(false, true) {
-		return true
-	}
-	if r.emit(groundtruth.GvisorCoverageEvent(l.run, l.container, groundtruth.GvisorCoverageLost, l.dropped.Load())) {
-		return true
-	}
-	l.ended.Store(false)
-	return false
-}
-
-// current reports whether l is still the connection the receiver holds for its container: a later connection naming
-// the same container (a restart inside the grace) has taken it over otherwise.
-func (r *gvisorReceiver) current(l *gvisorLive) bool {
+// writeLive queues l's live row while it is still owed: l holds its container, the receiver runs and nothing later is
+// decided for l. It reports whether nothing is owed any more (queued, or no longer wanted); false means the sink
+// refused the row and a later call writes it. Ownership is checked and the row queued under one lock, so a row can
+// never follow a later connection's live or l's own lost.
+func (r *gvisorReceiver) writeLive(l *gvisorLive) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.live[l.container] == l
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.liveQueued.Load() {
+		return true
+	}
+	if l.done || l.lostQueued.Load() || r.stopped || r.live[l.container] != l {
+		return true
+	}
+	if !r.emit(groundtruth.GvisorCoverageEvent(l.run, l.container, groundtruth.GvisorCoverageLive, 0)) {
+		return false
+	}
+	l.liveQueued.Store(true)
+	return true
+}
+
+// lost queues lost for l, carrying the connection's dropped and unattributed counts, while it is still owed. It
+// reports whether nothing is owed any more: queued, or already queued, or l was taken over or ended without loss.
+// False means the sink refused the row; l stays owed and a later call writes it. The ownership check and the queueing
+// are one step under the receiver's lock, so a slow Docker answer taken beforehand cannot place lost after a later
+// connection's live.
+func (r *gvisorReceiver) lost(l *gvisorLive) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.lostQueued.Load() || l.done {
+		return true
+	}
+	if r.live[l.container] != l {
+		l.done = true // taken over: the later connection reports the container
+		return true
+	}
+	if !r.emit(groundtruth.GvisorCoverageEventUnattributed(l.run, l.container, groundtruth.GvisorCoverageLost,
+		l.dropped.Load(), l.unattributed.Load(), groundtruth.GvisorBindingClaimed)) {
+		return false
+	}
+	l.lostQueued.Store(true)
+	return true
+}
+
+// finish ends l with no lost row (its container exited with its sink) and lets the container's next connection bind.
+func (r *gvisorReceiver) finish(l *gvisorLive) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	l.mu.Lock()
+	l.done = true
+	l.mu.Unlock()
+	if r.live[l.container] == l {
+		delete(r.live, l.container)
+	}
 }
 
 // shutdown writes lost for every connection the receiver still holds (runsc's sink does not reconnect to the
-// next receiver) and binds no more. main runs it before the event sink closes.
+// next receiver) and binds no more. main runs it before the event sink closes. A lost row the sink refuses is tried
+// again, a tick apart, up to gvisorLostAttempts times; each connection still unwritten after that is named in the
+// log, since its last recorded status stays as it was.
 func (r *gvisorReceiver) shutdown() {
 	r.mu.Lock()
 	r.stopped = true
@@ -170,8 +227,25 @@ func (r *gvisorReceiver) shutdown() {
 		held = append(held, l)
 	}
 	r.mu.Unlock()
-	for _, l := range held {
-		r.lost(l)
+	for attempt := 1; len(held) > 0; attempt++ {
+		owed := held[:0]
+		for _, l := range held {
+			if !r.lost(l) {
+				owed = append(owed, l)
+			}
+		}
+		held = owed
+		if len(held) == 0 {
+			return
+		}
+		if attempt >= gvisorLostAttempts {
+			for _, l := range held {
+				slog.Error("wardyn-tetragon-ingest: gvisor lost row not queued at shutdown; the run's last coverage row stays as it was",
+					slog.String("run_id", l.run.String()), slog.String("container_id", l.container))
+			}
+			return
+		}
+		time.Sleep(r.tick)
 	}
 }
 
@@ -187,11 +261,11 @@ func (r *gvisorReceiver) sweep(ctx context.Context, listened time.Time) {
 	}
 	decided := map[string]bool{}
 	n := 0
-	var unresolved []string
+	var unresolved, refused []string
 	wait := r.tick
 	for attempt := 1; ; attempt++ {
 		cs, err := r.traced(ctx)
-		unresolved = unresolved[:0]
+		unresolved, refused = unresolved[:0], refused[:0]
 		for _, c := range cs {
 			if decided[c.ID] || c.Runtime != gvisorTracedRuntime || !c.Running || !c.StartedAt.Before(listened) {
 				continue
@@ -201,33 +275,49 @@ func (r *gvisorReceiver) sweep(ctx context.Context, listened time.Time) {
 				unresolved = append(unresolved, c.ID)
 				continue
 			}
-			decided[c.ID] = true
-			r.mu.Lock()
-			_, held := r.live[c.ID]
-			stopped := r.stopped
-			r.mu.Unlock()
-			if held || stopped {
+			// Held or stopped is decided: a connection (or shutdown) writes that container's row. Otherwise the lost row
+			// is owed until the sink queues it, and the container is looked at again on the next attempt.
+			queued, settled := r.sweepLost(run, c.ID)
+			if !settled {
+				refused = append(refused, c.ID)
 				continue
 			}
-			r.emit(groundtruth.GvisorCoverageEventUnattributed(run, c.ID, groundtruth.GvisorCoverageLost, 0, 0, groundtruth.GvisorBindingDocker))
-			n++
+			decided[c.ID] = true
+			if queued {
+				n++
+			}
 		}
-		if err == nil && len(unresolved) == 0 {
+		if err == nil && len(unresolved) == 0 && len(refused) == 0 {
 			break
 		}
 		if attempt >= cmp.Or(r.sweepMax, gvisorSweepAttempts) {
 			slog.WarnContext(ctx, "wardyn-tetragon-ingest: gvisor startup sweep gave up; those containers' coverage stays unknown",
-				slog.Any("err", err), slog.Any("unmapped_containers", unresolved))
+				slog.Any("err", err), slog.Any("unmapped_containers", unresolved), slog.Any("lost_not_queued", refused))
 			break
 		}
 		slog.WarnContext(ctx, "wardyn-tetragon-ingest: gvisor startup sweep incomplete; retrying",
-			slog.Any("err", err), slog.Int("unmapped", len(unresolved)), slog.Duration("in", wait))
+			slog.Any("err", err), slog.Int("unmapped", len(unresolved)), slog.Int("not_queued", len(refused)), slog.Duration("in", wait))
 		if sleepCtx(ctx, wait) {
 			return
 		}
 		wait = min(2*wait, gvisorPollEvery)
 	}
 	slog.InfoContext(ctx, "wardyn-tetragon-ingest: gvisor startup sweep", slog.Int("lost", n))
+}
+
+// sweepLost queues the startup sweep's lost row for container id of run unless a connection holds the container or
+// the receiver stopped, checked and queued as one step under the receiver's lock. queued says a row was written;
+// settled says nothing more is owed for the container (false: the sink refused the row).
+func (r *gvisorReceiver) sweepLost(run uuid.UUID, id string) (queued, settled bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, held := r.live[id]; held || r.stopped {
+		return false, true
+	}
+	if !r.emit(groundtruth.GvisorCoverageEventUnattributed(run, id, groundtruth.GvisorCoverageLost, 0, 0, groundtruth.GvisorBindingDocker)) {
+		return false, false
+	}
+	return true, true
 }
 
 // listenGvisor listens on path, an absolute clean path, for runsc's sinks. A socket an earlier run left there is
@@ -268,7 +358,11 @@ func (r *gvisorReceiver) serve(ctx context.Context, ln *net.UnixListener) {
 			}
 			return
 		}
-		go r.handle(ctx, conn)
+		r.handlers.Add(1)
+		go func() {
+			defer r.handlers.Done()
+			r.handle(ctx, conn)
+		}()
 	}
 }
 
@@ -437,7 +531,7 @@ func (c *gvisorConn) bind() {
 	}
 	c.early = 0
 	c.bound, c.run, c.container, c.live = true, run, c.candidate, live
-	c.r.emit(groundtruth.GvisorCoverageEvent(run, c.container, groundtruth.GvisorCoverageLive, 0))
+	c.r.writeLive(live) // refused: idle writes it on the next tick
 	pending := c.pending
 	c.pending = nil
 	for _, p := range pending {
@@ -449,6 +543,9 @@ func (c *gvisorConn) bind() {
 // idle runs on a read timeout: retry the binding, and poll runsc's dropped count when configured.
 func (c *gvisorConn) idle(ctx context.Context) {
 	c.bind()
+	if c.bound && !c.live.liveQueued.Load() {
+		c.r.writeLive(c.live)
+	}
 	if c.bound && c.r.dropped != nil && time.Since(c.lastPoll) >= gvisorPollEvery {
 		c.lastPoll = time.Now()
 		if n, ok := c.r.dropped(ctx, c.container); ok {
@@ -468,65 +565,78 @@ func (c *gvisorConn) noteDropped(n uint64) {
 }
 
 // reportDrop writes partial when runsc's dropped count or the unattributed count rose since the last report, at most once per
-// gvisorPartialEvery unless final.
-func (c *gvisorConn) reportDrop(final bool) {
+// gvisorPartialEvery unless final. It reports whether nothing is owed: false means the sink refused the row, and
+// nothing is marked reported, so the next call writes it. A row is not written once lost is queued or the connection
+// was taken over.
+func (c *gvisorConn) reportDrop(final bool) bool {
 	if !c.bound {
-		return
+		return true
 	}
 	unattr := c.live.unattributed.Load()
 	if c.dropped <= c.reported && unattr <= c.repUnattr {
-		return
+		return true
 	}
 	if !final && !c.lastDrop.IsZero() && time.Since(c.lastDrop) < gvisorPartialEvery {
-		return
+		return true
+	}
+	c.live.mu.Lock()
+	defer c.live.mu.Unlock()
+	if c.live.lostQueued.Load() || c.live.done {
+		return true
 	}
 	if !c.r.emit(groundtruth.GvisorCoverageEventUnattributed(c.run, c.container, groundtruth.GvisorCoveragePartial, c.dropped, unattr, groundtruth.GvisorBindingClaimed)) {
-		return // not queued: nothing is marked reported, so the next call writes it
+		return false
 	}
 	c.reported, c.repUnattr, c.lastDrop = c.dropped, unattr, time.Now()
+	return true
 }
 
-// closed runs when the sink closed the connection: the last dropped count, then lost when the container is still
-// running after the grace.
+// closed runs when the sink closed the connection. Everything it owes stays owed until the sink queues it, a grace
+// apart and a bounded number of times: the final partial row (the run's last dropped and unattributed counts), then,
+// when Docker says the container is still running after the grace, lost. A row still refused after the bound is
+// named in the log, and an unwritten lost is left to the receiver's shutdown. Docker is asked outside every lock; the
+// lost row's ownership is checked when it is queued (lost), so a connection that took the container over in the
+// meantime is not followed by this one's lost.
 func (c *gvisorConn) closed(ctx context.Context) {
-	if c.bound {
-		c.live.closing.Store(true)
-	}
 	if !c.bound {
 		c.r.unmapped.Add(uint64(len(c.pending)))
 		slog.InfoContext(ctx, "wardyn-tetragon-ingest: gvisor connection closed before it named a Wardyn run",
 			slog.String("container_id", c.candidate), slog.Int("held_points", len(c.pending)))
 		return
 	}
-	c.reportDrop(true)
-	if sleepCtx(ctx, c.r.grace) {
-		return // stopping: shutdown writes lost
-	}
-	if !c.r.current(c.live) || !c.r.running(ctx, c.container) {
-		// Superseded: a new stream naming the container (a restart inside the grace) now reports it, and a lost row
-		// after its live would read worse than the truth. Or the container exited with its sink: no loss.
-		c.live.ended.Store(true)
-		c.r.unregister(c.live)
-		return
-	}
-	// A lost row the sink's full buffer refused is written again, a bounded number of times; past them the connection
-	// stays registered and the receiver's shutdown writes it.
-	for attempt := 1; ; attempt++ {
-		if c.r.lost(c.live) {
-			c.r.unregister(c.live)
-			return
-		}
+	l := c.live
+	l.closing.Store(true)
+	c.r.writeLive(l)
+	for attempt := 1; !c.reportDrop(true); attempt++ {
 		if attempt >= gvisorLostAttempts {
-			slog.WarnContext(ctx, "wardyn-tetragon-ingest: gvisor lost row not queued; the sink's buffer is full",
-				slog.String("container_id", c.container))
-			return
+			slog.WarnContext(ctx, "wardyn-tetragon-ingest: gvisor final partial row not queued; the run's coverage count stays at its last report",
+				slog.String("run_id", c.run.String()), slog.String("container_id", c.container),
+				slog.Uint64("dropped_total", c.dropped), slog.Uint64("unattributed_total", l.unattributed.Load()))
+			break
 		}
 		if sleepCtx(ctx, c.r.grace) {
 			return // stopping: shutdown writes lost
 		}
-		if !c.r.current(c.live) {
-			c.live.ended.Store(true)
+	}
+	if sleepCtx(ctx, c.r.grace) {
+		return // stopping: shutdown writes lost
+	}
+	if !c.r.running(ctx, c.container) {
+		c.r.finish(l) // the container exited with its sink: no loss
+		return
+	}
+	for attempt := 1; ; attempt++ {
+		if c.r.lost(l) {
+			c.r.unregister(l)
 			return
+		}
+		if attempt >= gvisorLostAttempts {
+			slog.WarnContext(ctx, "wardyn-tetragon-ingest: gvisor lost row not queued; the receiver's shutdown writes it",
+				slog.String("run_id", c.run.String()), slog.String("container_id", c.container))
+			return
+		}
+		if sleepCtx(ctx, c.r.grace) {
+			return // stopping: shutdown writes lost
 		}
 	}
 }
