@@ -229,8 +229,9 @@ func TestRemoteLossSettlement(t *testing.T) {
 	}
 }
 
-// A pending loss that a spool from an earlier release names upper_bound is read as an estimate, and its row says so.
-func TestRemoteLossReadsTheEarlierBasisAsAnEstimate(t *testing.T) {
+// An estimated pending loss keeps the basis name earlier releases wrote, upper_bound, so their runnerd still opens
+// the spool; its row says estimate.
+func TestRemoteLossKeepsTheEarlierBasisOnDisk(t *testing.T) {
 	ctx := context.Background()
 	s, dir, id := testSpool(t)
 	s.Accept(ctx, inst)
@@ -238,17 +239,12 @@ func TestRemoteLossReadsTheEarlierBasisAsAnEstimate(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Close()
-	p := filepath.Join(dir, "state.json")
-	b, err := os.ReadFile(p)
+	b, err := os.ReadFile(filepath.Join(dir, "state.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := bytes.Replace(b, []byte(`"basis":"estimate"`), []byte(`"basis":"upper_bound"`), 1)
-	if bytes.Equal(old, b) {
-		t.Fatalf("no estimate in %s", b)
-	}
-	if err := os.WriteFile(p, old, 0o600); err != nil {
-		t.Fatal(err)
+	if !bytes.Contains(b, []byte(`"basis":"upper_bound"`)) {
+		t.Fatalf("state %s; want the estimate kept as upper_bound", b)
 	}
 	if s, err = Open(dir, id); err != nil {
 		t.Fatal(err)

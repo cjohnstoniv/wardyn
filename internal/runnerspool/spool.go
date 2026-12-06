@@ -111,10 +111,9 @@ const (
 	LossExact LossBasis = "exact"
 	// LossEstimate is the larger of the loss the proxy reported last and the credit it still held: no bound either
 	// way, for that credit may be unused, and a decision the proxy dropped after its last report, which takes no
-	// credit, is not in it.
-	LossEstimate LossBasis = "estimate"
-	// lossUpperBound is LossEstimate as a spool written by an earlier release names it; it is read as LossEstimate.
-	lossUpperBound LossBasis = "upper_bound"
+	// credit, is not in it. pending_loss keeps the name earlier releases gave it, so their runnerd still opens the
+	// spool; the builtin:spool-lost row calls it estimate.
+	LossEstimate LossBasis = "upper_bound"
 )
 
 // Producer is the remote proxy's durable position: the last sequence with a
@@ -363,9 +362,6 @@ func (s *Spool) readManifest() (manifest, error) {
 	// Before the sealed check, which reads Producer through remoteSettled.
 	if err := m.validRemote(); err != nil {
 		return m, err
-	}
-	if l := m.PendingLoss; l != nil && l.Basis == lossUpperBound {
-		l.Basis = LossEstimate
 	}
 	if m.Sealed && (m.Last != m.Ack.Seq || m.Drops != m.Reported || m.Overflow != nil || !m.remoteSettled()) {
 		return manifest{}, errors.New("sealed spool has unsettled evidence")
@@ -655,7 +651,7 @@ func (m manifest) validRemote() error {
 	if g := m.Grant; g != nil && (m.Producer == nil || g.Gen > m.Gen || g.Base < 0 || g.Base > g.Through || g.Through < m.Producer.Seq || g.Bytes < 0) {
 		return errors.New("invalid spool grant")
 	}
-	if l := m.PendingLoss; l != nil && (l.Count == 0 || (l.Basis != LossExact && l.Basis != LossEstimate && l.Basis != lossUpperBound)) {
+	if l := m.PendingLoss; l != nil && (l.Count == 0 || (l.Basis != LossExact && l.Basis != LossEstimate)) {
 		return errors.New("invalid spool pending loss")
 	}
 	return nil

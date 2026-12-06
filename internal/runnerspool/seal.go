@@ -238,11 +238,14 @@ func (s *Spool) EmitLoss(ctx context.Context) (emitted bool, err error) {
 		if m.Sealed || m.PendingLoss == nil {
 			return nil
 		}
-		l := m.PendingLoss
+		l, basis := m.PendingLoss, "exact"
+		if l.Basis == LossEstimate {
+			basis = "estimate" // a row earlier releases emitted keeps the upper_bound it was hashed with
+		}
 		r := Record{SpoolID: m.SpoolID, Seq: m.Last + 1, Decision: egress.DecisionLog{
 			Request:  egress.Request{RunID: s.runID, Time: time.Now().UTC()},
 			Decision: egress.Deny, RuleSource: "builtin:spool-lost",
-			Cause: fmt.Sprintf("%d egress decisions were not recorded (%s)", l.Count, l.Basis),
+			Cause: fmt.Sprintf("%d egress decisions were not recorded (%s)", l.Count, basis),
 		}}
 		r.Hash = r.digest()
 		b, err := json.Marshal(r)
