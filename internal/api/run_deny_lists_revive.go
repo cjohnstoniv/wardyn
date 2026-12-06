@@ -53,7 +53,7 @@ func (s *Server) reviveDenyLists(ctx context.Context, run types.AgentRun, c owne
 	}
 	deny := func(reason, msg string) *reviveError {
 		s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.revive", run.ID.String(), "denied",
-			mustJSON(map[string]any{"subject": run.CreatedBy, "reason": reason})))
+			reviveDeniedData(ctx, map[string]any{"subject": run.CreatedBy, "reason": reason})))
 		return reviveRefused(http.StatusForbidden, reason, msg)
 	}
 	comps, err := s.runComponentSnapshot(ctx, run.ID)
