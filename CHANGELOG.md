@@ -15,7 +15,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 - A Windows VM run whose recording floor rose after create is refused at dispatch with `windows_vm_feature_refused` and the recording sentence, before its sandbox is asked for, not later with a generic `sandbox_create` error.
 - A preview URL on a Windows VM run is refused with `409 windows_vm_feature_refused` at create, at its ticket and when a stored one is opened, as every other door of a desktop-only run is.
-- A queued run's quota check refuses a need above a quota whose hard limit is zero, as it does one above a hard limit above zero, instead of leaving the run to wait for ever.
+- A queued run's quota check refuses a need above a hard limit of zero that a quota sets, as it does one above a hard limit above zero, instead of leaving the run to wait for ever; a quota that does not name the resource leaves the run admitted.
 - A run that ends with exit code 99 while its policy record cannot be read shows the same failure reason after a reconcile as after a normal end: the generic "exit code 99" line is shown by neither.
 - A failed or timed-out probe of the agent after it exits is tried once more, so the run keeps the driver's reason for the exit.
 - A failed recording start no longer leaves the workspace busy: a start whose claim of the workspace's import slot answered an error after storing it now clears the slot, so the next start is not refused as already running.
