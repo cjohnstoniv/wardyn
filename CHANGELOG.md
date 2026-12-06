@@ -11,6 +11,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+## [0.11.0-rc.14] — 2026-12-06
+
 ### Added
 
 - **The proxy image proof can read `k8s.proxyImage` on an Azure Container Registry (`<name>.azurecr.io`) with the pod's workload identity.** Only that repository is read; a read with it follows no redirect, and a login in the registry auth file wins. Whether a read uses the identity is decided on each read: a static entry for the registry in the auth file (basic or identitytoken) wins, and settings no read uses never stop the proof. The Helm value `imageAdmission.azureWorkloadIdentity` gives the pod that identity from `secretStore.azure.tenantId` and `clientId` without Key Vault. It controls the projection, not the read: a Key Vault workload-identity install that already supplies the tenant, client and token gets the same proof identity with `false`. Give the identity `AcrPull` (Container Registry Repository Reader in ABAC mode). For a private mirror that requires authentication outside `<name>.azurecr.io`, including a custom domain, configure a static registry credential.
