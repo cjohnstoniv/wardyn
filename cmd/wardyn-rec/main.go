@@ -47,6 +47,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -190,6 +191,7 @@ func run(args []string) error {
 	// uploads in one PUT at exit rather than in parts (uploadLog).
 	log := logFile(*castDir, *runID)
 	agentOut, agentErr, finishCopy := io.Writer(os.Stdout), io.Writer(os.Stderr), func() {}
+	var cut atomic.Bool // set when the log lacks output the agent's left-running processes wrote late
 	if *recordingOnly {
 		agentOut, agentErr = nil, nil // the log alone
 	}
@@ -200,9 +202,14 @@ func run(args []string) error {
 		if err := os.Remove(log); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove stale recording file: %w", err)
 		}
-		agentOut, agentErr, finishCopy = nil, nil, startLogCopy(log, os.Stdout)
+		agentOut, agentErr, finishCopy = nil, nil, startLogCopy(log, os.Stdout, &cut)
 	}
-	exitCode, err := recordToLog(log, agentArgv, agentOut, agentErr)
+	exitCode, held, err := recordToLog(log, agentArgv, agentOut, agentErr)
+	if held {
+		cut.Store(true)
+		fmt.Fprintln(os.Stderr, "wardyn-rec: a process the agent left running kept its output open after the agent exited; "+
+			"output it wrote later is not in the recording or the copy, which is incomplete")
+	}
 	if err != nil {
 		// Reported here, ahead of the closing line finishCopy writes, as on the asciinema path.
 		fmt.Fprintln(os.Stderr, "wardyn-rec:", err)
@@ -379,35 +386,106 @@ func buildAsciinemaArgv(asciinemaPath, cast string, agentArgv []string) []string
 	}
 }
 
+// agentPipeWait is how long recordToLog waits, once the agent has exited, for a process it left running to close the
+// agent's output: past it the log is as far as the pipe got, and the copy is incomplete. A var so tests can shorten it.
+var agentPipeWait = 10 * time.Second
+
 // recordToLog runs the agent argv directly, tee-ing combined output to a log
 // file and to stdout/stderr; a nil stdout or stderr is not tee'd, and the agent
 // writes that stream to the log alone. Used when asciinema is unavailable.
 // The returned int is the agent's exit code (0 on success); see runAsciinema
 // for why a non-zero exit is returned rather than exited directly here.
-func recordToLog(logPath string, agentArgv []string, stdout, stderr io.Writer) (int, error) {
+// The agent gets a pipe per stream, read until every holder of its write end has
+// closed it, so output from a process the agent left running is captured. One that
+// holds the pipe open longer than agentPipeWait after the agent exits is let go:
+// the bool reports it, and the log then lacks whatever that process writes later.
+func recordToLog(logPath string, agentArgv []string, stdout, stderr io.Writer) (int, bool, error) {
 	f, err := os.Create(logPath)
 	if err != nil {
-		return 0, fmt.Errorf("create log: %w", err)
+		return 0, false, fmt.Errorf("create log: %w", err)
 	}
 	defer f.Close()
 
+	so, se := teeToLog(stdout, f), teeToLog(stderr, f)
+	outPipe, err := startLogPipe(so)
+	if err != nil {
+		return 0, false, fmt.Errorf("run agent: %w", err)
+	}
+	errPipe := outPipe
+	if se != so {
+		if errPipe, err = startLogPipe(se); err != nil {
+			outPipe.closeBoth()
+			return 0, false, fmt.Errorf("run agent: %w", err)
+		}
+	}
 	cmd := exec.Command(agentArgv[0], agentArgv[1:]...) //nolint:gosec
 	cmd.Stdin = os.Stdin
-	cmd.Stdout, cmd.Stderr = teeToLog(stdout, f), teeToLog(stderr, f)
-	if err := cmd.Run(); err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			return exitCodeOf(exitErr), nil
-		}
-		return 0, fmt.Errorf("run agent: %w", err)
+	cmd.Stdout, cmd.Stderr = outPipe.w, errPipe.w
+	runErr := cmd.Start()
+	// The agent holds its own copies of the write ends; ours must go for the pipes to reach their end.
+	_ = outPipe.w.Close()
+	if errPipe != outPipe {
+		_ = errPipe.w.Close()
 	}
-	return 0, nil
+	if runErr == nil {
+		runErr = cmd.Wait()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), agentPipeWait)
+	defer cancel()
+	held := outPipe.finish(ctx)
+	if errPipe != outPipe && errPipe.finish(ctx) {
+		held = true
+	}
+	if runErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(runErr, &exitErr) {
+			return exitCodeOf(exitErr), held, nil
+		}
+		return 0, held, fmt.Errorf("run agent: %w", runErr)
+	}
+	return 0, held, nil
 }
 
-// teeToLog is w and the log together, or the log alone when w is nil. The log alone is wrapped so it is not an
-// *os.File: exec then gives the agent a pipe and Wait reads it to EOF, so output from a process the agent left
-// running is in the log before the copy's closing line. The two wrappers compare equal, so stdout and stderr share
-// one pipe and one writer.
+// logPipe is a pipe given to the agent for one of its streams, and the goroutine that copies it to dst.
+type logPipe struct {
+	r, w *os.File
+	done chan struct{}
+}
+
+func startLogPipe(dst io.Writer) (*logPipe, error) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	p := &logPipe{r: r, w: w, done: make(chan struct{})}
+	go func() {
+		defer close(p.done)
+		_, _ = io.Copy(dst, r)
+		_ = r.Close() // a copy that stopped on a write error leaves the agent writing to a closed pipe, not a full one
+	}()
+	return p, nil
+}
+
+func (p *logPipe) closeBoth() {
+	_ = p.w.Close()
+	_ = p.r.Close()
+}
+
+// finish waits for the copy to reach the pipe's end, or for ctx to end: the pipe is then closed from the reading side,
+// and finish reports that it was cut.
+func (p *logPipe) finish(ctx context.Context) bool {
+	select {
+	case <-p.done:
+		return false
+	case <-ctx.Done():
+		_ = p.r.Close()
+		<-p.done
+		return true
+	}
+}
+
+// teeToLog is w and the log together, or the log alone when w is nil. With both nil the two wrappers compare equal, so
+// stdout and stderr share one pipe and one writer (recordToLog), and their output stays in the order it was written.
 func teeToLog(w io.Writer, log *os.File) io.Writer {
 	if w == nil {
 		return struct{ io.Writer }{log}

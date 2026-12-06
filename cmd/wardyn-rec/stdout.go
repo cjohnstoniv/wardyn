@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/recording"
@@ -42,7 +43,7 @@ func takeStdoutAsk() bool {
 // missing, which a reader takes as incomplete. A cast that does not decode ends the copy without the end line too.
 // finish, called once asciinema has exited, copies what is left and returns.
 func startStdoutCopy(cast string, w io.Writer) (finish func()) {
-	return startFollowCopy(cast, w, func(w io.Writer, r io.Reader) error {
+	return startFollowCopy(cast, w, nil, func(w io.Writer, r io.Reader) error {
 		return recording.CopyOutput(context.Background(), w, r)
 	})
 }
@@ -50,15 +51,18 @@ func startStdoutCopy(cast string, w io.Writer) (finish func()) {
 // startLogCopy is startStdoutCopy for the plain log written when asciinema is absent: the log's bytes are copied to w
 // as they are, with the same marker lines and the same bounds, so a w that blocks holds back neither the agent's
 // recording to the log nor its delivery. finish, called once the agent has exited, copies what is left and returns.
-func startLogCopy(log string, w io.Writer) (finish func()) {
-	return startFollowCopy(log, w, func(w io.Writer, r io.Reader) error {
+// A cut set before finish is called says the log lacks output (recordToLog gave up on a process that held the agent's
+// output open): the closing line is then not written, so the output reads incomplete.
+func startLogCopy(log string, w io.Writer, cut *atomic.Bool) (finish func()) {
+	return startFollowCopy(log, w, cut, func(w io.Writer, r io.Reader) error {
 		_, err := io.Copy(w, r)
 		return err
 	})
 }
 
-// startFollowCopy runs the copy startStdoutCopy and startLogCopy describe, with copyOut moving path's content to w.
-func startFollowCopy(path string, w io.Writer, copyOut func(io.Writer, io.Reader) error) (finish func()) {
+// startFollowCopy runs the copy startStdoutCopy and startLogCopy describe, with copyOut moving path's content to w. A
+// non-nil cut that is set when the copy has read to the end of path withholds the closing line.
+func startFollowCopy(path string, w io.Writer, cut *atomic.Bool, copyOut func(io.Writer, io.Reader) error) (finish func()) {
 	stop, done, marked := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	poll := stdoutPoll // read here, not in the copy's goroutine, which can outlive a test that set it
 	go func() {
@@ -73,6 +77,9 @@ func startFollowCopy(path string, w io.Writer, copyOut func(io.Writer, io.Reader
 		defer f.close()
 		if err := copyOut(w, f); err != nil {
 			fmt.Fprintln(os.Stderr, "wardyn-rec: copying the recorded output to stdout stopped:", err)
+			return
+		}
+		if cut != nil && cut.Load() {
 			return
 		}
 		if _, err := fmt.Fprintln(w, types.RecorderStdoutEndLine); err != nil {

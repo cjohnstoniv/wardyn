@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -181,8 +182,8 @@ func TestLogCopy_ABlockedStdoutIsBounded(t *testing.T) {
 	w := &blockedWriter{release: make(chan struct{})}
 	t.Cleanup(func() { close(w.release) })
 	start := time.Now()
-	finish := startLogCopy(log, w)
-	code, err := recordToLog(log, []string{"sh", "-c", "head -c 200000 /dev/zero; printf done"}, nil, nil)
+	finish := startLogCopy(log, w, nil)
+	code, _, err := recordToLog(log, []string{"sh", "-c", "head -c 200000 /dev/zero; printf done"}, nil, nil)
 	if err != nil || code != 0 {
 		t.Fatalf("recordToLog = %d, %v", code, err)
 	}
@@ -418,9 +419,9 @@ func TestRun_StdoutMarkerComesFirst(t *testing.T) {
 // copy that ends with the closing line holds it.
 func TestRecordToLog_LogOnlyWaitsForALeftRunningProcess(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "r.log")
-	code, err := recordToLog(log, []string{"sh", "-c", "(sleep 1; echo late) & echo now"}, nil, nil)
-	if err != nil || code != 0 {
-		t.Fatalf("recordToLog = %d, %v", code, err)
+	code, held, err := recordToLog(log, []string{"sh", "-c", "(sleep 1; echo late) & echo now"}, nil, nil)
+	if err != nil || code != 0 || held {
+		t.Fatalf("recordToLog = %d, held %v, %v", code, held, err)
 	}
 	b, err := os.ReadFile(log)
 	if err != nil {
@@ -428,6 +429,39 @@ func TestRecordToLog_LogOnlyWaitsForALeftRunningProcess(t *testing.T) {
 	}
 	if got := string(b); got != "now\nlate\n" {
 		t.Fatalf("log = %q, want the left-running process's line too", got)
+	}
+}
+
+// A process the agent leaves running that never closes the agent's output does not hold recordToLog: past agentPipeWait
+// it returns, with the agent's own exit code, and says the log is incomplete; the copy then has no closing line.
+func TestRecordToLog_AHeldOpenPipeIsBoundedAndMarksTheCopyIncomplete(t *testing.T) {
+	shortPoll(t)
+	oldWait := agentPipeWait
+	agentPipeWait = 200 * time.Millisecond
+	t.Cleanup(func() { agentPipeWait = oldWait })
+	for _, tc := range []struct {
+		name, script string
+		code         int
+	}{{"success", "(sleep 3) & echo now", 0}, {"failure", "(sleep 3) & echo now; exit 7", 7}} {
+		t.Run(tc.name, func(t *testing.T) {
+			log := filepath.Join(t.TempDir(), "r.log")
+			var out lockedBuffer
+			var cut atomic.Bool
+			finish := startLogCopy(log, &out, &cut)
+			start := time.Now()
+			code, held, err := recordToLog(log, []string{"sh", "-c", tc.script}, nil, nil)
+			if err != nil || code != tc.code || !held {
+				t.Fatalf("recordToLog = %d, held %v, %v; want %d, held", code, held, err, tc.code)
+			}
+			if took := time.Since(start); took > 2*time.Second {
+				t.Fatalf("a held-open pipe held recordToLog for %v", took)
+			}
+			cut.Store(true)
+			finish()
+			if got := out.String(); got != marker+"now\n" {
+				t.Fatalf("copy = %q, want the output so far and no closing line", got)
+			}
+		})
 	}
 }
 
