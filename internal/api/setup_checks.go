@@ -7,10 +7,13 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/cjohnstoniv/wardyn/internal/loopback"
 	"github.com/cjohnstoniv/wardyn/internal/setup"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -964,4 +967,63 @@ func governAdminRunsCheck(on, recordingExempt, oidcConfigured bool) (SetupCheck,
 		Detail: "Admins' own runs are governed: each is bounded by the governance profile and grants that apply to that person. " + recording +
 			" The admin token stays outside, as break-glass, and its runs are marked `governance_exempt` in the audit trail.",
 	}, true
+}
+
+// PreviewDomainUnderConsole reports whether the host previews are served from is the console's own host or a
+// subdomain of it, so that a page there can set a Domain cookie the console receives. The console's host is the
+// host of WARDYN_OIDC_REDIRECT_URL, which its sign-in cookies are tied to; the preview host is the host of
+// WARDYN_UI_SANDBOX_ORIGIN_TEMPLATE ({run} read as one label), else of WARDYN_UI_SANDBOX_ADVERTISE. Either one
+// unset or unparsable, and a console on localhost or an IP address (the compose demo's console and gateway,
+// which share it), report nothing. Both hosts come back lower-cased for the message.
+func PreviewDomainUnderConsole(redirectURL, advertise, originTemplate string) (preview, console string, under bool) {
+	console = urlHostOf(redirectURL)
+	if originTemplate != "" {
+		preview = urlHostOf(strings.ReplaceAll(originTemplate, "{run}", "run"))
+	} else {
+		preview = urlHostOf(advertise)
+	}
+	if console == "" || preview == "" || loopback.Host(console) || net.ParseIP(console) != nil {
+		return preview, console, false
+	}
+	return preview, console, preview == console || strings.HasSuffix(preview, "."+console)
+}
+
+// urlHostOf is the lower-cased host of raw, without port or trailing dot; "" when it names none.
+func urlHostOf(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+}
+
+// previewDomainCheck is the /setup/status row for a preview domain that sits at or under the console's host: a
+// page served there can set cookies the console receives (docs/UI-SANDBOXES.md, Where the UI origin sits). It
+// shows only while the UI-sandbox gateway is on and only for that posture, so a safe configuration has no row.
+// Never Blocking.
+func previewDomainCheck(uiListen, redirectURL, advertise, originTemplate string) (SetupCheck, bool) {
+	if uiListen == "" {
+		return SetupCheck{}, false
+	}
+	preview, console, under := PreviewDomainUnderConsole(redirectURL, advertise, originTemplate)
+	if !under {
+		return SetupCheck{}, false
+	}
+	return SetupCheck{
+		ID: "preview_domain", Label: "Preview domain", Status: "warn",
+		Detail: fmt.Sprintf("Previews are served from %s, which is the console's own host (%s) or a subdomain of it. A page served there can set cookies the console receives.", preview, console),
+		Fix:    "Serve previews from their own domain that is not under the console's host: set WARDYN_UI_SANDBOX_ORIGIN_TEMPLATE (or WARDYN_UI_SANDBOX_ADVERTISE) to a host elsewhere, e.g. wardyn-ui.example.net.",
+	}, true
+}
+
+// appendCookieDomainChecks adds the /setup/status rows about the console's sign-in cookies: the TLS posture of
+// the session cookie, and a preview domain under the console's host. Each is conditional.
+func (s *Server) appendCookieDomainChecks(checks []SetupCheck, oidcConfigured bool) []SetupCheck {
+	if chk, ok := tlsCookiePostureCheck(oidcConfigured, s.cfg.OIDCRedirectURL, s.cfg.OIDCSecureCookies); ok {
+		checks = append(checks, chk)
+	}
+	if chk, ok := previewDomainCheck(s.cfg.UIListenAddr, s.cfg.OIDCRedirectURL, s.cfg.UIAdvertiseURL, s.cfg.UIOriginTemplate); ok {
+		checks = append(checks, chk)
+	}
+	return checks
 }
