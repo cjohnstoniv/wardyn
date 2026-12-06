@@ -14,6 +14,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Fixed
 
 - **A webhook collector's `Retry-After` given as an HTTP date is honoured.** The acknowledged webhook sink read only a number of seconds and backed off on its own schedule for a date; it now reads both forms, as the organisation client already did, from one shared parser. The wait stays capped.
+- **The OTLP audit sink no longer retries a collector that refused a batch for good.** It follows the OTLP/HTTP retry rules: a 429, 502, 503 or 504 (or no answer) is retried and waits at least the collector's `Retry-After` (a number of seconds or an HTTP date, at most 30 seconds); any other status, a 400, 401, 403, 404, 413 or 500 for example, drops the batch at once and counts it in `wardyn_audit_sink_drops_total{sink="otlp"}` instead of sending it two more times. A reply that accepts a batch but rejects some records is counted as before.
 ## [0.11.0-rc.13] — 2026-12-04
 
 ### Added
