@@ -4349,6 +4349,7 @@ docker compose -f deploy/compose/docker-compose.yaml up -d wardynd
 - An older replica still running after the upgrade writes format 2 rows too, because the database makes the row's hash. What breaks is that replica's verify sweep and checkpoint signer: they recompute every row with the old formula, report a chain break at the first format 2 row, and the signer stops until it restarts. The rows themselves are not damaged.
 - Upgrade the organisation before its devices. A device that has not upgraded keeps sending format 1 rows, which the organisation still accepts.
 - Update the CLI before you verify a new export: an older `wardyn audit verify` ignores the format and the salt, so it reports every format 2 row as altered and exits 1.
+- The minimum reader of format 2 is 0.11.0: the `wardyn audit verify` CLI, every organisation replica and every device. Upgrade the verifying clients and the organisation replicas first, then the devices. Format 1 rows still verify on 0.11.0 and later. A release that adds another audit format names its minimum reader in its notes, and says from which release the writer uses it.
 
 ### Upgrading to 0.10.2: drives from before the upgrade
 
