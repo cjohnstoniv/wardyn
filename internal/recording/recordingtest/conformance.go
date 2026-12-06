@@ -102,9 +102,10 @@ func RunConformance(t *testing.T, newStore func(t *testing.T) recording.Store) {
 		}
 	})
 
-	t.Run("erases_a_run_and_resumes_after_a_cut_attempt", func(t *testing.T) {
+	t.Run("erases_a_run_and_repeats_after_a_cancelled_attempt", func(t *testing.T) {
 		// Erasure is part of the contract: a store that cannot do it is refused before it records (recording.New).
-		// An attempt cut short (a context already done) may leave the run partly erased; repeating it completes.
+		// An attempt whose context is already done either fails or completes; repeating it must finish the erasure. This
+		// is not a store's own partial failure, which a conformance suite cannot make a store have.
 		s := newStore(t)
 		if err := recording.RequireRunDeleter(s); err != nil {
 			t.Fatalf("the store is not a RunDeleter: %v", err)
@@ -119,7 +120,7 @@ func RunConformance(t *testing.T, newStore func(t *testing.T) recording.Store) {
 		}
 		cut, cancel := context.WithCancel(ctx)
 		cancel()
-		_, _ = del.DeleteRun(cut, runID) // either answer is fine; the store must not be left unable to finish
+		_, _ = del.DeleteRun(cut, runID) // either answer is fine; the store must still be able to finish
 		if _, err := del.DeleteRun(ctx, runID); err != nil {
 			t.Fatalf("DeleteRun after a cut attempt: %v", err)
 		}
