@@ -469,7 +469,7 @@ func (s *Server) claimReviveOwing(ctx context.Context, reviver store.RunReviver,
 			fmt.Sprintf("%s is at its limit, so this run cannot start there now. Try again when a run there finishes, or raise the runner's limits.", atMax.Runner))
 	}
 	if err != nil {
-		return time.Time{}, reviveRefused(http.StatusServiceUnavailable, reasonReviveClaimFailed, loggedMsg(ctx, "claim the run for revive", err))
+		return time.Time{}, s.reviveClaimError(ctx, run, err, actorType, actor)
 	}
 	if !claimed {
 		return time.Time{}, reviveRefused(http.StatusConflict, reasonReviveRunChanged, "the run changed while it was being revived (it ended, was lost or was revived); try again")

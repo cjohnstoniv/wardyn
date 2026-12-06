@@ -7,10 +7,12 @@ package api
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -34,5 +36,26 @@ func TestPG_RunnerRemovedFromItsPoolIsRefused(t *testing.T) {
 	e.addExecutors(pool.ID, "alpha")
 	if ref, err := e.srv.runnerPoolMemberRefusal(ctx, run); err != nil || ref != nil {
 		t.Fatalf("a run whose runner is back in its pool = %+v, %v; want no refusal", ref, err)
+	}
+}
+
+// The revive claim itself, under the pool's lock, refuses a run whose runner was removed from its pool: a removal
+// that landed after the request's own check is seen there, and the run stays lost.
+func TestPG_ReviveClaimRefusesARunnerRemovedFromItsPool(t *testing.T) {
+	e := newQueueEnv(t)
+	ctx := context.Background()
+	pool := e.cappedPool("Dev machines", 3)
+	run := e.occupy(pool)
+	e.exec(`UPDATE agent_runs SET runner_pool_executor = 'alpha', lost_at = now(), lost_reason = 'reboot' WHERE id = $1`, run.ID)
+	if removed, _, err := e.pg.RemoveRunnerPoolExecutor(ctx, pool.ID, "alpha", false); err != nil || !removed {
+		t.Fatalf("remove the runner from the pool = %v, %v", removed, err)
+	}
+	_, claimed, err := e.pg.MarkRunRevivedOwingStart(ctx, run.ID, types.LostReboot, nil, 0, store.PolicySlot{})
+	var left *store.RunnerLeftPoolError
+	if !errors.As(err, &left) || left.Pool != "Dev machines" || claimed {
+		t.Fatalf("claim = %v, %v; want a RunnerLeftPoolError naming the pool and no claim", claimed, err)
+	}
+	if got := e.run(run.ID); got.LostAt == nil || got.LostReason != types.LostReboot {
+		t.Errorf("the refused claim changed the run: lost %v %q", got.LostAt, got.LostReason)
 	}
 }

@@ -670,7 +670,11 @@ func (s *Server) reviveOwnerRecheck(ctx context.Context, run types.AgentRun, cfg
 		ref, err = s.ownerPoolRefusal(ctx, run)
 	}
 	if err == nil && ref == nil {
-		ref, err = s.runnerPoolMemberRefusal(ctx, run)
+		// An unreadable membership answers owner_unverifiable here as on a resume, not revive_owner_authority_unreadable.
+		var merr error
+		if ref, merr = s.runnerPoolMemberRefusal(ctx, run); merr != nil {
+			return reviveRefused(http.StatusServiceUnavailable, reasonOwnerUnverifiable, loggedMsg(ctx, "re-check the run's runner pool membership", merr))
+		}
 	}
 	if err == nil && ref == nil {
 		ref, err = s.modelProviderRefusal(ctx, run)

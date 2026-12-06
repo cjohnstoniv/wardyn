@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/runnerpool"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -96,6 +97,11 @@ func TestResumeRun_ClaimedRunnerRemovedFromItsPool(t *testing.T) {
 		t.Fatalf("resume with the run's runner not in its pool = %v, want a %s refusal", err, reasonRunnerLeftPool)
 	}
 
+	ps.members = append(ps.members, types.RunnerPoolMember{PoolID: ps.pool.ID, RunnerID: &mine}) // its own runner is a member: allowed
+	if err := f.srv.resumeRun(context.Background(), ps, f.st.run, types.ActorSystem, "wardynd", "request_closed"); err != nil {
+		t.Fatalf("resume with the run's claimed runner in its pool = %v, want nil", err)
+	}
+
 	f.st.run.RunnerPoolID = nil // not on a pool: nothing to ask
 	if err := f.srv.resumeRun(context.Background(), ps, f.st.run, types.ActorSystem, "wardynd", "request_closed"); err != nil {
 		t.Fatalf("resume of a run on no pool = %v, want nil", err)
@@ -118,5 +124,47 @@ func TestResumeRun_UnreadablePoolMembershipFailsClosed(t *testing.T) {
 	}
 	if rows := f.rows("run.resume", "denied"); len(rows) != 0 {
 		t.Errorf("run.resume denied rows = %+v, want none", rows)
+	}
+}
+
+// TestResumeRun_RunnerOfADeletedPoolIsRefusedAsThePoolNotFound: a pool that is deleted has no member to add the
+// runner back to, so its refusal is the pool refusals' own (the pool is not available), never the add-it-back one.
+func TestResumeRun_RunnerOfADeletedPoolIsRefusedAsThePoolNotFound(t *testing.T) {
+	f, ps := newResumePoolFixture(t, "laptop-farm")
+	ps.members, ps.pool.State = nil, types.RunnerPoolDeleted
+
+	err := f.srv.resumeRun(context.Background(), ps, f.st.run, types.ActorSystem, "wardynd", "request_closed")
+	var refused *errResumeRefused
+	if !errors.As(err, &refused) || refused.ref.reason != string(runnerpool.ReasonNotFound) || refused.ref.msg != runnerpool.NotFoundMsg() {
+		t.Fatalf("resume of a run on a deleted pool = %v, want a %s refusal with the pool-not-available sentence", err, runnerpool.ReasonNotFound)
+	}
+	if _, thaws := f.rn.counts(); thaws != 0 {
+		t.Errorf("thaws = %d, want 0", thaws)
+	}
+}
+
+// TestResumeRun_StoreWithoutPoolsFailsClosed: a run bound to a pool and a runner, on a store that keeps no pools,
+// cannot have its membership read, so the resume refuses 503 owner_unverifiable and thaws nothing; a run bound to a
+// pool but to no runner (one this control plane's own executor holds) is not asked.
+func TestResumeRun_StoreWithoutPoolsFailsClosed(t *testing.T) {
+	f, rs := newResumeRecheckFixture(t, types.GovernanceUnit{ID: uuid.New(), Name: "contractors"}, false)
+	pool := uuid.New()
+	f.st.run.RunnerPoolID, f.st.run.RunnerPoolExecutor = &pool, "laptop-farm"
+
+	err := f.srv.resumeRun(context.Background(), rs, f.st.run, types.ActorSystem, "wardynd", "request_closed")
+	var refused *errResumeRefused
+	if !errors.As(err, &refused) || refused.ref.status != http.StatusServiceUnavailable || refused.ref.reason != reasonOwnerUnverifiable {
+		t.Fatalf("resume on a store with no pools = %v, want a 503 %s refusal", err, reasonOwnerUnverifiable)
+	}
+	if _, thaws := f.rn.counts(); thaws != 0 {
+		t.Errorf("thaws = %d, want 0", thaws)
+	}
+	if _, err := f.srv.runnerPoolMemberRefusal(context.Background(), f.st.run); !errors.Is(err, errPoolMembershipUnavailable) {
+		t.Errorf("runnerPoolMemberRefusal error = %v, want errPoolMembershipUnavailable", err)
+	}
+
+	f.st.run.RunnerPoolExecutor = "" // bound to no runner
+	if err := f.srv.resumeRun(context.Background(), rs, f.st.run, types.ActorSystem, "wardynd", "request_closed"); err != nil {
+		t.Fatalf("resume of a run on a pool with no runner of its own = %v, want nil", err)
 	}
 }

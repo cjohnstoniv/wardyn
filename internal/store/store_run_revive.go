@@ -147,6 +147,10 @@ func (s PG) markRunRevivedUnderCap(ctx context.Context, id uuid.UUID, from types
 		if err := lockPoolForRevive(ctx, q, id, s.now()); err != nil {
 			return err
 		}
+		// Under the pool's lock, so a removal that commits first is seen and one that waits for it follows the claim.
+		if err := requireRunnerInPool(ctx, q, id); err != nil {
+			return err
+		}
 		if limit > 0 {
 			others, err := lockAndCountActiveRuns(ctx, q, id)
 			if err != nil {
@@ -261,6 +265,39 @@ type RunnerPoolFullError struct {
 
 func (e *RunnerPoolFullError) Error() string { return ErrRunnerPoolFull.Error() }
 func (e *RunnerPoolFullError) Unwrap() error { return ErrRunnerPoolFull }
+
+// ErrRunnerLeftPool is a revive's refusal when the run's runner is no longer a member of the pool the run was
+// placed in; RunnerLeftPoolError names the pool for the sentence.
+var ErrRunnerLeftPool = errors.New("store: the run's runner left its pool")
+
+type RunnerLeftPoolError struct{ Pool string }
+
+func (e *RunnerLeftPoolError) Error() string { return ErrRunnerLeftPool.Error() }
+func (e *RunnerLeftPoolError) Unwrap() error { return ErrRunnerLeftPool }
+
+// requireRunnerInPool refuses with a RunnerLeftPoolError when run runID is bound to a pool and to a runner (a
+// claimed one, or a remote-hosted one by its id) that is not among the pool's members. A run on no pool, or on neither
+// kind of runner, passes. The caller holds the pool's lock (lockPoolForRevive), which a member removal takes too.
+func requireRunnerInPool(ctx context.Context, q Querier, runID uuid.UUID) error {
+	var name string
+	var member bool
+	err := q.QueryRow(ctx, `
+		SELECT p.name, (r.runner_id IS NULL AND r.runner_pool_executor = '') OR EXISTS (
+			SELECT 1 FROM runner_pool_members m WHERE m.pool_id = p.id
+			  AND ((r.runner_id IS NOT NULL AND m.runner_id = r.runner_id)
+			    OR (r.runner_id IS NULL AND m.remote_runner_id = r.runner_pool_executor)))
+		FROM agent_runs r JOIN runner_pools p ON p.id = r.runner_pool_id WHERE r.id = $1`, runID).Scan(&name, &member)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("store: read revive pool membership: %w", err)
+	}
+	if !member {
+		return &RunnerLeftPoolError{Pool: name}
+	}
+	return nil
+}
 
 // lockPoolForRevive locks the run's pool row FOR NO KEY UPDATE and refuses when the pool has a
 // concurrent-run cap that its other slot-holders have reached or that has runs waiting. A scheduled run

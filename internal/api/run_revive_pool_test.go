@@ -238,9 +238,69 @@ func TestRevive_RefusesARunnerRemovedFromItsPool(t *testing.T) {
 		t.Fatalf("revive of a run whose runner left its pool = %d %s; want 409 with %q", code, body, runnerLeftPoolMsg("Mine"))
 	}
 	f.assertReviveRefused(t, reasonRunnerLeftPool)
+	// The lost run stays lost: still RUNNING with its lost mark, its proxy neither replaced nor stopped.
+	if got := f.st.State(); got != types.RunRunning || f.rr.proxyStopCount() != 0 {
+		t.Errorf("after the refusal: state %s, proxy stops %d; want RUNNING and 0", got, f.rr.proxyStopCount())
+	}
 
 	ps.members = joined // added back
 	if code, body = f.reviveAs(t, false); code != http.StatusOK {
 		t.Fatalf("revive with the runner back in its pool = %d %s, want 200", code, body)
+	}
+}
+
+// readbackPoolStore is the readback store (the live egress edit's) with a remote-hosted runner's pool: its catalogue
+// row, its runner and its members.
+type readbackPoolStore struct {
+	*readbackStore
+	store.RunnerPoolStore
+	store.RemoteRunnerStore
+	pool    store.RunnerPoolCatalogueRow
+	runners map[string]types.RemoteRunner
+	members []types.RunnerPoolMember
+}
+
+func (s *readbackPoolStore) ListRunnerPoolCatalogue(context.Context, string, bool) ([]store.RunnerPoolCatalogueRow, error) {
+	return []store.RunnerPoolCatalogueRow{s.pool}, nil
+}
+
+func (s *readbackPoolStore) ListRunnerPoolMembers(context.Context, uuid.UUID) ([]types.RunnerPoolMember, error) {
+	return s.members, nil
+}
+
+func (s *readbackPoolStore) GetRunnerPool(context.Context, uuid.UUID) (types.RunnerPool, error) {
+	return s.pool.Pool, nil
+}
+
+func (s *readbackPoolStore) GetRemoteRunner(_ context.Context, id string) (store.RemoteRunnerRow, error) {
+	rr, ok := s.runners[id]
+	if !ok {
+		return store.RemoteRunnerRow{}, store.ErrNotFound
+	}
+	return store.RemoteRunnerRow{Runner: rr}, nil
+}
+
+// TestEgressEdit_RefusesARunnerRemovedFromItsPool: a live run on a remote-hosted runner that has left its pool has
+// its egress edit refused, naming the pool, with the run left RUNNING and live on its existing policy: no proxy is
+// replaced or stopped.
+func TestEgressEdit_RefusesARunnerRemovedFromItsPool(t *testing.T) {
+	const rid = "laptop-farm"
+	f := newEgressEditFixture(t)
+	pool := types.RunnerPool{ID: uuid.New(), Name: "Mine", Scope: types.RunnerPoolUser, Owner: f.run.CreatedBy}
+	ps := &readbackPoolStore{readbackStore: f.rb, pool: store.RunnerPoolCatalogueRow{Pool: pool},
+		runners: map[string]types.RemoteRunner{rid: {ID: rid, PeoplePools: types.PeoplePoolsEveryone}}}
+	f.srv.cfg.Store = ps
+	f.st.run.UserType = types.UserTypeStandard
+	f.st.run.RunnerPoolID, f.st.run.RunnerPoolExecutor = &pool.ID, rid
+
+	w := f.editEgress(t, `{"deny_hosts":["evil.example"]}`)
+	if w.Code != http.StatusConflict || errorReason(w) != reasonRunnerLeftPool || !strings.Contains(w.Body.String(), runnerLeftPoolMsg("Mine")) {
+		t.Fatalf("edit of a run whose runner left its pool = %d %s, want 409 %s naming the pool", w.Code, w.Body.String(), reasonRunnerLeftPool)
+	}
+	if lostAt, _ := f.st.lost(); lostAt != nil || f.st.State() != types.RunRunning {
+		t.Errorf("after the refusal: lost at %v, state %s; want a live RUNNING run", lostAt, f.st.State())
+	}
+	if n, stops := len(f.rr.replaced), f.rr.proxyStopCount(); n != 0 || stops != 0 {
+		t.Errorf("proxy replaces = %d, stops = %d; want 0 and 0: the live proxy was not touched", n, stops)
 	}
 }
