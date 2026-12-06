@@ -98,6 +98,7 @@ func (s *Server) attachPump(ctx context.Context, c *websocket.Conn, runID uuid.U
 		case errors.Is(err, errAttachCancelled):
 			if p.holder.evicted.Load() {
 				p.note("attach failed")
+				go p.closeAfterEviction()
 			}
 		default:
 			p.end("attach failed")
@@ -111,6 +112,25 @@ func (s *Server) attachPump(ctx context.Context, c *websocket.Conn, runID uuid.U
 		return reason
 	default:
 		return "context cancelled"
+	}
+}
+
+// attachEvictionBackstop bounds how long a pump whose exec open an eviction cancelled waits for the eviction's own
+// close frame. A var so a test need not wait it out.
+var attachEvictionBackstop = attachWriteTimeout
+
+// closeAfterEviction is the fallback for an eviction path that never closes the socket: when the pump is still
+// running attachEvictionBackstop after its open was cancelled by an eviction, it writes the close frame an
+// eviction writes (the socket's credential no longer holds, so the console does not reconnect on it), then
+// cancels. The close goes before the cancel, for the reason attachPump gives; the pump ending first cancels this.
+func (p *attachPumpState) closeAfterEviction() {
+	t := time.NewTimer(attachEvictionBackstop)
+	defer t.Stop()
+	select {
+	case <-p.ctx.Done():
+	case <-t.C:
+		_ = p.c.Close(attachAuthEndedCode, attachAuthEndedReason)
+		p.cancel()
 	}
 }
 
