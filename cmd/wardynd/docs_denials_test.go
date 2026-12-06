@@ -111,10 +111,41 @@ func TestDenialsEverySettingIsRefusedByName(t *testing.T) {
 	if len(inList) == 0 {
 		t.Fatal("internal/runnerwire/proxy_settings.go has no ProxySettings composite literal of identifiers: the test is stale")
 	}
+	// The named refusal: an if whose condition references ProxySettingLocalModelRelay and whose body returns an error
+	// that carries that same setting in its Setting field (a nil or another setting does not count).
+	isRelay := func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		return ok && sel.Sel.Name == "ProxySettingLocalModelRelay"
+	}
+	refs := func(root ast.Node) bool {
+		found := false
+		ast.Inspect(root, func(n ast.Node) bool {
+			found = found || isRelay(n)
+			return !found
+		})
+		return found
+	}
 	namedByRefusal := false
 	ast.Inspect(parse("internal/runner/remote/substrate.go"), func(n ast.Node) bool {
-		if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "ProxySettingLocalModelRelay" {
-			namedByRefusal = true
+		stmt, ok := n.(*ast.IfStmt)
+		if !ok || !refs(stmt.Cond) {
+			return true
+		}
+		for _, st := range stmt.Body.List {
+			ret, ok := st.(*ast.ReturnStmt)
+			if !ok {
+				continue
+			}
+			for _, res := range ret.Results {
+				ast.Inspect(res, func(m ast.Node) bool {
+					if kv, ok := m.(*ast.KeyValueExpr); ok {
+						if key, ok := kv.Key.(*ast.Ident); ok && key.Name == "Setting" && isRelay(kv.Value) {
+							namedByRefusal = true
+						}
+					}
+					return true
+				})
+			}
 		}
 		return true
 	})
@@ -125,6 +156,6 @@ func TestDenialsEverySettingIsRefusedByName(t *testing.T) {
 		if name == "ProxySettingLocalModelRelay" && namedByRefusal {
 			continue
 		}
-		t.Errorf("%s (%q) is not in runnerwire.ProxySettings and no refusal in internal/runner/remote/substrate.go names it: exempt it in denialsExemptSettings with a reason, or add it", name, v)
+		t.Errorf("%s (%q) is not in runnerwire.ProxySettings and no refusal in internal/runner/remote/substrate.go returns an error naming it: exempt it in denialsExemptSettings with a reason, or add it", name, v)
 	}
 }
