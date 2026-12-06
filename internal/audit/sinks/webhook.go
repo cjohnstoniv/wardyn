@@ -12,12 +12,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/cjohnstoniv/wardyn/internal/retryafter"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -389,7 +389,7 @@ func postNDJSON(ctx context.Context, client *http.Client, cfg WebhookConfig, bod
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	_ = resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return resp.StatusCode, parseRetryAfter(resp.Header.Get("Retry-After")),
+		return resp.StatusCode, retryafter.Parse(resp.Header.Get("Retry-After"), time.Now()),
 			fmt.Errorf("http post: unexpected status %d", resp.StatusCode)
 	}
 	return resp.StatusCode, 0, nil
@@ -403,17 +403,6 @@ func withoutURL(err error) error {
 		return ue.Err
 	}
 	return err
-}
-
-// parseRetryAfter reads a collector's Retry-After in seconds, the only form
-// Wardyn documents for it; anything else (an HTTP-date, garbage) reads as 0,
-// which backs off on its own schedule instead of guessing.
-func parseRetryAfter(h string) time.Duration {
-	secs, err := strconv.Atoi(h)
-	if err != nil || secs <= 0 {
-		return 0
-	}
-	return time.Duration(secs) * time.Second
 }
 
 // encodeBatch serialises each event as JSON-lines / NDJSON via marshalEvent,

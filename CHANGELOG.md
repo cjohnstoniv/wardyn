@@ -11,6 +11,9 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- **A webhook collector's `Retry-After` given as an HTTP date is honoured.** The acknowledged webhook sink read only a number of seconds and backed off on its own schedule for a date; it now reads both forms, as the organisation client already did, from one shared parser. The wait stays capped.
 ## [0.11.0-rc.13] — 2026-12-04
 
 ### Added
