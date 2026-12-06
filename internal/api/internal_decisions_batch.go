@@ -91,10 +91,33 @@ func (s *Server) identifySingleDecision(r *http.Request, primary *types.AuditEve
 	now := s.cfg.Now().UTC()
 	at := decisionStoredTime(decided, now, decisionOldest(r, now))
 	primary.ID, primary.Time = id, at
+	if ageS, lost := decisionContact(r); lost {
+		primary.Data = withContactLost(primary.Data, ageS)
+	}
 	for i := range extra {
 		extra[i].ID, extra[i].Time = uuid.NewSHA1(id, []byte("llm.scan")), at
 	}
 	return true
+}
+
+// decisionContact reads the outage marker a proxy sets on a batch record it posts alone
+// (proxy.DecisionContactHeader and proxy.DecisionContactAgeHeader): lost only when the label is exactly
+// proxy.DecisionContactLost, as a batch record's cp_contact must be, and the age, in seconds, is absent (0) or an
+// integer. Any other label, or an age that is not an integer, is read as no marker, so the row is stored as it
+// would be from a proxy that sent none. An older proxy sends neither header.
+func decisionContact(r *http.Request) (ageS int64, lost bool) {
+	if r.Header.Get(proxy.DecisionContactHeader) != proxy.DecisionContactLost {
+		return 0, false
+	}
+	age := r.Header.Get(proxy.DecisionContactAgeHeader)
+	if age == "" {
+		return 0, true
+	}
+	n, err := strconv.ParseInt(age, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
 }
 
 // decisionIdentity reads a single post's record id and decided time from its headers; ok only when both parse.
@@ -384,7 +407,7 @@ func validDecisionBatch(b proxy.DecisionBatch) bool {
 	}
 	seen := make(map[uuid.UUID]bool, len(b.Records))
 	for _, rec := range b.Records {
-		if rec.ID == uuid.Nil || seen[rec.ID] || rec.Decision.Usage != nil || !consistentDecision(rec.Decision) || (rec.CPContact != "" && rec.CPContact != "lost") {
+		if rec.ID == uuid.Nil || seen[rec.ID] || rec.Decision.Usage != nil || !consistentDecision(rec.Decision) || (rec.CPContact != "" && rec.CPContact != proxy.DecisionContactLost) {
 			return false
 		}
 		seen[rec.ID] = true
@@ -422,7 +445,7 @@ func (s *Server) handlePostDecisionBatch(w http.ResponseWriter, r *http.Request,
 		primary, extra := s.decisionEvents(ctx, claims, r.RemoteAddr, dl)
 		at := decisionStoredTime(rec.Time, now, oldest)
 		primary.ID, primary.Time = rec.ID, at
-		if rec.CPContact == "lost" {
+		if rec.CPContact == proxy.DecisionContactLost {
 			primary.Data = withContactLost(primary.Data, rec.ContactAgeS)
 		}
 		evs = append(evs, s.stampAuditEvent(ctx, *primary))

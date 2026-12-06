@@ -267,7 +267,7 @@ func newRemoteSink(runID uuid.UUID, c DecisionSinkConfig) (*remoteSink, error) {
 		retry: time.Second, drainFor: 3 * time.Second, res: map[uuid.UUID]spoolReservation{}, granted: make(chan struct{})}
 	s.cond = sync.NewCond(&s.mu)
 	s.dial = func(ctx context.Context) (net.Conn, error) {
-		d := tls.Dialer{NetDialer: &net.Dialer{Timeout: 5 * time.Second}, Config: s.tls}
+		d := tls.Dialer{NetDialer: &net.Dialer{Timeout: 5 * time.Second, Resolver: &net.Resolver{}}, Config: s.tls}
 		return d.DialContext(ctx, "tcp", s.addr)
 	}
 	go s.run()

@@ -53,6 +53,7 @@ type Registry struct {
 	mu        sync.RWMutex
 	perRun    map[uuid.UUID][][]byte                       // run id -> set of secret values
 	dropGuard atomic.Pointer[func(runID uuid.UUID) func()] // brackets a Drop*Value or Evict (backend.go)
+	onDrop    atomic.Pointer[func(runID uuid.UUID)]        // told after an Evict or a Drop*Value has removed values (evict_hook.go)
 	// globals is every process-wide value masked right now, on every run: the
 	// union of current, retired and rows, rebuilt by reflatten whenever one changes.
 	globals [][]byte
@@ -508,35 +509,6 @@ func (r *Registry) JSONVariantMasker(runID uuid.UUID) Masker {
 	return r.rebuild(runID, true).variant
 }
 
-// rebuild derives runID's Maskers at the CURRENT generation and caches them,
-// re-checking under the write lock: two masked events racing on a cold cache
-// would otherwise both build, the second overwriting a newer entry.
-func (r *Registry) rebuild(runID uuid.UUID, withVariant bool) *runMaskers {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	c := r.cached[runID]
-	if c == nil || c.gen != r.runGen(runID) {
-		g := r.sharedLocked()
-		c = &runMaskers{gen: r.runGen(runID), plain: newMaskerOver(r.perRun[runID], g.plain, g.plainSet)}
-		if r.cached == nil {
-			r.cached = map[uuid.UUID]*runMaskers{}
-		}
-		r.cached[runID] = c
-	}
-	if withVariant && !c.haveVariant {
-		g := r.sharedLocked()
-		if !g.haveVariant {
-			g.variant = NewMasker(JSONEscapedVariants(g.plain)).secrets
-			g.variantSet = setOf(g.variant)
-			g.haveVariant = true
-		}
-		own := ownValues(r.perRun[runID], g.plainSet)
-		c.variant = newMaskerOver(JSONEscapedVariants(own), g.variant, g.variantSet)
-		c.haveVariant = true
-	}
-	return c
-}
-
 // sharedLocked returns the globals' shared masking state, deriving it once after
 // each change of globals. The caller holds r.mu for writing.
 func (r *Registry) sharedLocked() *globalMasks {
@@ -611,6 +583,7 @@ func (r *Registry) Evict(runID uuid.UUID) {
 		r.bumpEvicted(runID)
 	}
 	r.mu.Unlock()
+	r.dropped(runID)
 }
 
 // RunIDs returns the run ids the registry holds anything for (a per-run

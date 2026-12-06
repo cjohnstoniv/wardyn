@@ -306,6 +306,14 @@ func TestAnswerDNSOwnName(t *testing.T) {
 		{"wardyn-proxyx.", dnsmessage.TypeAAAA, false},
 		{"evil.wardyn-proxy.", dnsmessage.TypeAAAA, false},
 		{"wardyn-proxy.com.", dnsmessage.TypeAAAA, false},
+		// The MCP proxy's own name is exempt the same way (the names an MCP server's container reaches its proxy by).
+		{"wardyn-mcp-proxy.", dnsmessage.TypeAAAA, true},
+		{"Wardyn-MCP-Proxy.", dnsmessage.TypeAAAA, true},
+		{"wardyn-mcp-proxy.", dnsmessage.TypeA, false},
+		{"wardyn-mcp-proxy.", dnsmessage.TypeTXT, false},
+		{"wardyn-mcp-proxy.evil.com.", dnsmessage.TypeAAAA, false},
+		{"xwardyn-mcp-proxy.", dnsmessage.TypeAAAA, false},
+		{"wardyn-mcp.", dnsmessage.TypeAAAA, false},
 	}
 	for _, c := range cases {
 		out, q, record, ok := answerDNS(dnsQueryWire(t, c.name, c.typ))

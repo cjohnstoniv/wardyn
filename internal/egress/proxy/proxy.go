@@ -34,7 +34,8 @@ const controlPlaneCallTimeout = 130 * time.Second
 func newProxy(opts Options) *Proxy {
 	dial := opts.Dial
 	if dial == nil {
-		nd := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+		// Its own Resolver, so a test that swaps net.DefaultResolver cannot race a dial in flight.
+		nd := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second, Resolver: &net.Resolver{}}
 		dial = nd.DialContext
 	}
 	now := opts.Now

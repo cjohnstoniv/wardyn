@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -253,17 +254,18 @@ func (l *dnsLimiter) flush() {
 	}
 }
 
-// dnsOwnName is the name the agent reaches this proxy by. Its /etc/hosts (the
-// pod's HostAliases on Kubernetes, the container's extra hosts on Docker) holds
-// only the IPv4 address, so the resolver asks DNS for the AAAA.
-const dnsOwnName = "wardyn-proxy"
+// dnsOwnNames are the names the agent and an MCP server's container reach this proxy by: "wardyn-proxy" and
+// "wardyn-mcp-proxy". Their /etc/hosts (the pod's HostAliases on Kubernetes, the container's extra hosts on
+// Docker) holds only the IPv4 address, so the resolver asks DNS for the AAAA.
+var dnsOwnNames = []string{"wardyn-proxy", "wardyn-mcp-proxy"}
 
 // isOwnDNSQuestion reports whether q is the one question the resolver asks that
-// /etc/hosts cannot answer: AAAA, in the Internet class, for the proxy's exact
-// name in any case, with or without the trailing dot. An A or any other type for
+// /etc/hosts cannot answer: AAAA, in the Internet class, for one of the proxy's exact
+// names in any case, with or without the trailing dot. An A or any other type for
 // that name, "wardyn-proxy.example.com" and "xwardyn-proxy" are not it.
 func isOwnDNSQuestion(q dnsmessage.Question) bool {
-	return q.Class == dnsmessage.ClassINET && q.Type == dnsmessage.TypeAAAA && strings.TrimSuffix(strings.ToLower(q.Name.String()), ".") == dnsOwnName
+	return q.Class == dnsmessage.ClassINET && q.Type == dnsmessage.TypeAAAA &&
+		slices.Contains(dnsOwnNames, strings.TrimSuffix(strings.ToLower(q.Name.String()), "."))
 }
 
 // answerDNS answers one DNS message, echoing its one question. A standard
