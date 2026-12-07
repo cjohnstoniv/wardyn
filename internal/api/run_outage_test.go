@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -54,6 +55,37 @@ func TestSidecarPolicyDropsLocalFolders(t *testing.T) {
 	}
 	if in.LocalFolders == nil {
 		t.Fatal("sidecarPolicy cleared the caller's local_folders")
+	}
+}
+
+// TestEncodeRevivedConfigDropsEveryControlPlaneKey: a revive leaves off the same policy keys dispatch does
+// (stripControlPlanePolicy), on the copy it marshals, never on the caller's config.
+func TestEncodeRevivedConfigDropsEveryControlPlaneKey(t *testing.T) {
+	cfg := &proxy.Config{RunID: uuid.New(), RunToken: "tok", ControlPlaneURL: "https://wardynd:8443",
+		ControlPlaneCAPEM: string(testHopCA(t).CertPEM)}
+	cfg.Policy = types.RunPolicySpec{
+		Recording: types.RecordingTerminal, RecordingOutput: types.RecordingOutputOnly, DataOut: types.TransferBlocked,
+		Outage:       &types.OutageControls{AllowanceMinutes: 30},
+		LocalFolders: &types.LocalFolderRules{DenyPull: true},
+		Kernel:       &types.KernelControls{Enforce: types.KernelEnforceOn},
+	}
+	b, rerr := encodeRevivedConfig(context.Background(), cfg)
+	if rerr != nil {
+		t.Fatalf("encode: %+v", rerr)
+	}
+	var doc struct {
+		Policy map[string]json.RawMessage `json:"policy"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"recording", "recording_output", "data_out", "outage", "local_folders", "kernel"} {
+		if _, ok := doc.Policy[k]; ok {
+			t.Errorf("the revived proxy config carries policy.%s: %s", k, b)
+		}
+	}
+	if cfg.Policy.Outage == nil || cfg.Policy.LocalFolders == nil || cfg.Policy.Kernel == nil || cfg.Policy.RecordingOutput == "" {
+		t.Errorf("encoding blanked the caller's policy: %+v", cfg.Policy)
 	}
 }
 

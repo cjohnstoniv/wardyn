@@ -705,11 +705,10 @@ func (s *Server) reviveOwnerRecheck(ctx context.Context, run types.AgentRun, cfg
 // the claim and before the old proxy is touched: replacing a proxy with one
 // that exits at config load leaves the run no proxy at all.
 func encodeRevivedConfig(ctx context.Context, cfg *proxy.Config) ([]byte, *reviveError) {
-	// data_out and recording are kept by the control plane, never the proxy, and a previous release's proxy
-	// refuses both keys; the caller's cfg keeps them for the policy generation the doors read (sidecarPolicy
-	// does the same at dispatch).
+	// The keys the control plane keeps for itself are left off, as dispatch leaves them (stripControlPlanePolicy);
+	// the caller's cfg keeps them for the policy generation the doors read.
 	sidecar := *cfg
-	sidecar.Policy.DataOut, sidecar.Policy.Recording = "", ""
+	stripControlPlanePolicy(&sidecar.Policy)
 	// provider_names rides only with provider_deployments, as dispatch writes it (runner.ProviderNamesFor): a proxy
 	// from before the key refuses it. The copy is changed, never the stored struct the doors read.
 	sidecar.ProviderNames = runner.ProviderNamesFor(cfg.ProviderNames, runner.ProviderDeploymentsOf(cfg.ProviderDeployments))
