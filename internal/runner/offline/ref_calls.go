@@ -252,9 +252,13 @@ func (m *Manager) AfterRefCall(ctx context.Context, method, ref, execID string, 
 			r.ExitAcked = false
 		case runnerwire.MethodReplaceProxy:
 			r.ProxyStoppedAt = nil
+			m.overtakeStops(ref)
 		case runnerwire.MethodStopProxy, runnerwire.MethodStop, runnerwire.MethodKill, runnerwire.MethodEnd:
-			at := m.now().UTC()
-			r.ProxyStoppedAt = &at
+			// A stop a revive overtook may have stopped only the proxy the revive replaced (#4656).
+			if !m.overtaken[mutationKey{method, ref, generation}] {
+				at := m.now().UTC()
+				r.ProxyStoppedAt = &at
+			}
 		}
 		if err == nil {
 			m.state.Runs[id] = r

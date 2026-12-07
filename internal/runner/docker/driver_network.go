@@ -309,10 +309,10 @@ func (d *Driver) runNetworkAndProxy(ctx context.Context, spec runner.SandboxSpec
 		// startProxy's own exit-watch failure deliberately leaves the container behind so its logs
 		// still name the cause; it holds no config, so on CREATE nothing needs it kept, and THIS
 		// caller removes it before rolling back the rest.
-		_ = d.removeProxy(context.Background(), spec.RunID)
+		_ = d.removeProxy(context.Background(), spec.RunID, "")
 		return fail(err)
 	}
-	rollback = append(rollback, func() { _ = d.removeProxy(context.Background(), spec.RunID) })
+	rollback = append(rollback, func() { _ = d.removeProxy(context.Background(), spec.RunID, "") })
 
 	// Resolve the proxy's IP on the per-run internal network so the agent can reach it via a static
 	// /etc/hosts entry instead of Docker's embedded DNS: gVisor's netstack (CC2/runsc) does NOT
@@ -508,14 +508,16 @@ func (d *Driver) StopProxy(ctx context.Context, ref string) error {
 // fails, then removes it: a drain (on a runner) and the graceful stop first let it deliver its last
 // decisions, and nothing a revive needs is kept in the container. A kill refused because the proxy is
 // already stopped is that stop confirmed; a missing proxy is already gone. A failed remove is an
-// error to retry. Once the container is gone, its decisions are settled (removeProxy).
+// error to retry. Once the container is gone, its decisions are settled (removeProxy). It stops and
+// removes by name, but drains and settles only the producer of the proxy the name held at its start.
 func (d *Driver) stopProxy(ctx context.Context, ref string) error {
 	id, err := d.proxyRunID(ctx, ref)
 	if err != nil {
 		return err
 	}
 	name := proxyContainerName(id)
-	d.drainSink(ctx, id, "")
+	producer := d.namedProducer(ctx, id)
+	d.drainSink(ctx, id, producer)
 	timeout := int(stopTimeout.Seconds())
 	_, err = d.cli.ContainerStop(ctx, name, client.ContainerStopOptions{Timeout: &timeout})
 	if err != nil && !isNotFound(err) {
@@ -523,7 +525,7 @@ func (d *Driver) stopProxy(ctx context.Context, ref string) error {
 			return fmt.Errorf("docker: stop proxy: %w; kill proxy: %w", err, kerr)
 		}
 	}
-	return d.removeProxy(ctx, id)
+	return d.removeProxy(ctx, id, producer)
 }
 
 // proxyRunID resolves the run id of the agent ref's proxy sidecar: from the
@@ -700,7 +702,8 @@ func (d *Driver) teardown(ctx context.Context, agentRef string) (tdErr error) {
 	if err := d.removeDNSVolume(ctx, id); err != nil {
 		return err
 	}
-	if err := d.removeProxy(ctx, id); err != nil {
+	// The agent is gone, so every proxy of the run goes with whatever key it holds: a revive needs the agent.
+	if err := d.removeProxy(ctx, id, ""); err != nil {
 		return err
 	}
 	// A VM's network relay is on the run's network, which Docker removes only once it is gone. A removal of it
