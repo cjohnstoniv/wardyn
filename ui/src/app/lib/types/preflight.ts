@@ -120,6 +120,9 @@ export interface PreflightResult {
   setup_items: SetupItem[];
   enforced_confinement_class: ConfinementClass;
   confinement_raise_cause?: "blast_radius_floor";
+  // What enforces enforced_confinement_class: a virtual machine's own boundary or a container runtime. Absent on an
+  // older server.
+  confinement_boundary?: "vm" | "container";
   risk_assessment?: RiskItem[];
   overall_risk?: RiskLevel;
   // Clamp notices — non-empty only for a MEMBER whose inline_policy the server

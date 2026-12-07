@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 
 	"github.com/google/uuid"
 
@@ -213,6 +212,11 @@ func (s *Server) resolveEnforcedConfinement(ctx context.Context, w http.Response
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonConfinementClassConflict, err.Error())
 		return "", "", false
 	}
+	// A virtual machine meets a class its runtimes cannot with its own boundary. A headless deployment read no
+	// classes, so nothing is raised there.
+	if !headless {
+		enforced = vmClass(caps.ConfinementClasses, enforced, place.vm)
+	}
 
 	// Confinement gating: refuse to schedule a run whose confinement class the
 	// placement cannot structurally enforce (invariant 5, fail closed).
@@ -227,7 +231,7 @@ func (s *Server) resolveEnforcedConfinement(ctx context.Context, w http.Response
 	// cannot enforce at all — strongestAdvertisedAtOrAbove falls back to the
 	// floor unchanged when nothing advertised meets it, so THIS check is what
 	// still 422s that case exactly as it did before the default rule existed.
-	if !headless && enforced != "" && !slices.Contains(caps.ConfinementClasses, enforced) {
+	if !headless && enforced != "" && !classEnforced(caps.ConfinementClasses, enforced, place.vm) {
 		if place.pooled && p == types.PlacementLocal {
 			ref := targetRefusal(placement.ReasonPlacementCapability, place.pool.Name, place.pool.Scope)
 			writeJSON(w, ref.status, ref.body)

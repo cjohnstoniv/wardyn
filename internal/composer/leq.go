@@ -399,8 +399,12 @@ func leqRubric(a, b *types.AutonomyRubric) bool {
 }
 
 // leqConfinementFloors holds when a floors every trait b floors, at the same class or higher: a floor a lowers
-// or removes is wider, and one a adds or raises is narrower.
+// or removes is wider, and one a adds or raises is narrower. Dropping b's ignore_vm_boundary is wider too: a
+// VM run's own boundary would then meet a floor b holds it to the container runtimes for.
 func leqConfinementFloors(a, b *types.ConfinementFloors) bool {
+	if b != nil && b.IgnoreVMBoundary && (a == nil || !a.IgnoreVMBoundary) {
+		return false
+	}
 	classes := func(f *types.ConfinementFloors) [3]types.ConfinementClass {
 		if f == nil {
 			return [3]types.ConfinementClass{}

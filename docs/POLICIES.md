@@ -786,7 +786,9 @@ With `WARDYN_GOVERNANCE_SECOND_HUMAN` on, every PUT and DELETE is held for a sec
 
 Each is `CC1`, `CC2` or `CC3`, or absent; an absent trait raises nothing. A run that has several traits takes the strongest class. A requested `confinement_class` below the raised floor is refused (422 `confinement_class_conflict`).
 
-A composed profile takes the higher class per trait, and an overlay floor below its base's is refused. A restriction does not carry it. Set it with `POST /governance/units` or `PUT /governance/units/{id}` (`limits.confinement_floors`, or `overlay_limits.confinement_floors` on a composed profile), or with `wardyn governance set`; the console shows it in no editor.
+A virtual machine run's own kernel boundary meets a `CC2` or `CC3` floor or request that the runner's container runtimes cannot, and the run is recorded `CC3`. Its hosting container starts at the runner's strongest class. `ignore_vm_boundary: true` turns this off: a VM run is held to its runner's container classes, and a floor they cannot meet refuses it (422 `confinement_class_unsupported`, or `placement_capability` in a pool). Give the runner a CC3 runtime, or remove the setting.
+
+A composed profile takes the higher class per trait, and keeps `ignore_vm_boundary` when either side sets it. An overlay floor below its base's is refused. A restriction does not carry it. Set it with `POST /governance/units` or `PUT /governance/units/{id}` (`limits.confinement_floors`, or `overlay_limits.confinement_floors` on a composed profile), or with `wardyn governance set`; the console shows it in no editor.
 
 The floors bind the runs of whoever the profile governs. An admin's runs are bound only when they are governed ([`WARDYN_GOVERN_ADMIN_RUNS`](ENV.md)); the admin token and local mode resolve no profile, so no floor binds them.
 
