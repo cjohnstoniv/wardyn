@@ -229,7 +229,7 @@ func TestConfinementRaisedWarning(t *testing.T) {
 	}
 	// strongest_offered raises the class itself, for every run, not a minimum because of what the run does.
 	got = confinementRaisedWarning(types.CC2, []string{"strongest_offered"})
-	if len(got) != 1 || !strings.Contains(got[0], "confinement class to CC2") || !strings.Contains(got[0], "every run") ||
+	if len(got) != 1 || !strings.Contains(got[0], "confinement class to CC2, the strongest class its placement allows") || !strings.Contains(got[0], "every run") ||
 		strings.Contains(got[0], "minimum") || strings.Contains(got[0], "what the run does") {
 		t.Errorf("warnings = %q, want one sentence raising the class to CC2 for every run", got)
 	}

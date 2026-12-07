@@ -231,22 +231,38 @@ func (r *launchRunner) ExecOutputUncapturedFor(_ context.Context, _ string, clas
 	return false, true
 }
 
-// TestRunLaunchClassTargets: a VM recorded CC3 by its own boundary launches at CC1 on a [CC1] target, whichever the
-// row names: a registered runner, a pool's executor or the deployment's runner. A container run keeps CC3.
+// executorRunner is a deployment runner offering [CC1] whose configured executor "pool-exec" offers [CC1, CC2]
+// (runner.TargetInspector), so a class read from the wrong one shows.
+type executorRunner struct{ *fakeRunner }
+
+func (executorRunner) RunnerFacts(string) (runner.TargetFacts, bool) {
+	return runner.TargetFacts{}, false
+}
+
+func (executorRunner) ExecutorFacts(_ context.Context, name string) (runner.TargetFacts, bool) {
+	if name != "pool-exec" {
+		return runner.TargetFacts{}, false
+	}
+	return runner.TargetFacts{Classes: []types.ConfinementClass{types.CC1, types.CC2}}, true
+}
+
+// TestRunLaunchClassTargets: a VM recorded CC3 by its own boundary launches at the strongest class of the target its
+// row names: a registered runner, a pool's executor (CC2, where the deployment's runner offers only CC1) or the
+// deployment's runner. A container run keeps CC3.
 func TestRunLaunchClassTargets(t *testing.T) {
 	cc1 := &fakeRunner{capsClasses: []types.ConfinementClass{types.CC1}}
 	id := uuid.New()
 	byRunner := capsServer(runnerFactsRunner{facts: map[uuid.UUID]runner.TargetFacts{id: {Classes: []types.ConfinementClass{types.CC1}}}})
 	vm := types.AgentRun{MachineKind: types.MachineLinuxVM, ConfinementClass: types.CC3}
 	onRunner, onExecutor := vm, vm
-	onRunner.RunnerID, onExecutor.RunnerPoolExecutor = &id, "fake"
+	onRunner.RunnerID, onExecutor.RunnerPoolExecutor = &id, "pool-exec"
 	for name, tc := range map[string]struct {
 		s    *Server
 		run  types.AgentRun
 		want types.ConfinementClass
 	}{
 		"a registered runner":   {byRunner, onRunner, types.CC1},
-		"a pool's executor":     {capsServer(cc1), onExecutor, types.CC1},
+		"a pool's executor":     {capsServer(executorRunner{cc1}), onExecutor, types.CC2},
 		"the deployment":        {capsServer(cc1), vm, types.CC1},
 		"a container at CC3":    {capsServer(cc1), types.AgentRun{ConfinementClass: types.CC3}, types.CC3},
 		"a VM its target meets": {capsServer(&fakeRunner{}), vm, types.CC3},

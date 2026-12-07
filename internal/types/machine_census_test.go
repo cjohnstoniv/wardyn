@@ -51,7 +51,7 @@ var isVMCensus = map[string]censusSite{
 	"api/run_agent_cut.go:copyBackCut":                          {1, isVMGuest, "a computer folder's copy back; a Windows run has no computer folder"},
 	"api/run_computer_folder.go:quiesceKeptSandbox":             {2, isVMGuest, "a kept computer folder; a Windows run has none"},
 	"api/run_confinement_vm.go:confinementBoundary":             {1, isVMAnyVM, "any VM's class is enforced by its own boundary, named vm"},
-	"api/run_confinement_vm.go:runLaunchClass":                  {1, isVMAnyVM, "any VM's hosting container launches at a class its target offers"},
+	"api/run_confinement_vm.go:runLaunchClass":                  {1, isVMAnyVM, "any VM is asked of its target at a class the target offers, which routes the create"},
 	"api/run_confinement_vm.go:vmBoundaryCounts":                {1, isVMAnyVM, "any VM's own boundary meets a CC3 class, a Windows guest's too"},
 	"api/run_containers.go:containersShapeRefusal":              {1, isVMAnyVM, "extra containers are refused on any VM, a Windows one too"},
 	"api/run_contain_d1.go:d1ServerMode":                        {1, isVMAnyVM, "false: a VM is never a hosted Kubernetes run"},

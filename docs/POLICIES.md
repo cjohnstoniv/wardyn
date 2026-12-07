@@ -786,7 +786,7 @@ With `WARDYN_GOVERNANCE_SECOND_HUMAN` on, every PUT and DELETE is held for a sec
 - `strongest_offered`: `true` makes every run under the profile take the strongest class its placement offers at or above its minimum that its pool allows (CC3 for a virtual machine run, where the pool allows CC3).
   - An organisation default barrier and a requested class below it are raised to it, never refused, and `run.create` names `strongest_offered` in `confinement_raised_by`.
   - An interactive run is never raised onto a class whose runtime has no shell.
-  - The raise uses the runners that have room now; a full or offline runner is not waited for.
+  - The raise reads the runners the run could be placed on now. Where some have room, only those count. Where none has room, the full ones count and the run waits in the pool's queue. In a pool that caps its concurrent runs, every online runner counts, full or not. An offline or draining runner never counts.
   - A composed profile keeps `true` when either side sets it.
 
 Each is `CC1`, `CC2` or `CC3`, or absent; an absent trait raises nothing. A run that has several traits takes the strongest class. A requested `confinement_class` below the raised floor is refused (422 `confinement_class_conflict`).
@@ -794,7 +794,7 @@ Each is `CC1`, `CC2` or `CC3`, or absent; an absent trait raises nothing. A run 
 A virtual machine run's own kernel boundary meets a `CC2` or `CC3` floor or request that the runner's container runtimes cannot, and the run is recorded `CC3`.
 
 - The runner is still asked to accept the run at the strongest class it offers. That class routes the run and does not set the VM's isolation.
-- A Linux or Windows VM's QEMU runs in a container on the Docker daemon's default runtime, hardened. A macOS VM's monitor is a helper process on the Mac, with no container.
+- On a Docker runner, a Linux or Windows VM's QEMU runs in a container on the daemon's default runtime, hardened. On Kubernetes, a VM is a pod on the CC3 RuntimeClass. A macOS VM's monitor is a helper process on the Mac, with no container.
 - `ignore_vm_boundary: true` turns this off: a VM run is held to its runner's container classes, and a floor they cannot meet refuses it (422 `confinement_class_unsupported`, or `placement_capability` in a pool). Give the runner a CC3 runtime, or remove the setting.
 - `WARDYN_CONFINEMENT_IGNORE_VM_BOUNDARY=true` does the same for every run of the deployment, runs no profile governs included ([boundary.md](operations/boundary.md)).
 
