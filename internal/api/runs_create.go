@@ -236,6 +236,9 @@ type workspaceSeed struct {
 	imageOwner              string
 	// imageOpen: the request named no image, so the workspaces decide it.
 	imageOpen bool
+	// buildRefusal is the 400 the image's registration or builder check gave, nil when it passed. It is
+	// answered by stepImageBuild, after the confinement floor and the placement gates, never by the seed.
+	buildRefusal *runRefusal
 }
 
 // attachedWorkspaceIDs is the request's attach list: workspaces[] in order, else
