@@ -2168,7 +2168,7 @@ and, with `hmac_secret` set, `X-Wardyn-Signature`. Only these fields are ever se
 |---|---|
 | `schema` | the literal `wardyn.approval.v1` |
 | `delivery_id` | the outbox row's id, stable across retries |
-| `event`, `tier` | `raised` at tier 0, `escalated` above it |
+| `event`, `tier` | `raised` at tier 0, `escalated` above it, or `test` for a test send, which carries only `schema`, `delivery_id` and `event` |
 | `approval.id`, `approval.kind`, `approval.requested_at` | the approval |
 | `approval.sla_due_at` | when the next tier is due; omitted when no later tier is scheduled |
 | `run.id` | the run that raised it |
@@ -2345,6 +2345,26 @@ per run per hour (per replica).
       userinfo), `last_success_at`, the last error class and time, and `failed_last_hour` (rows dead in the last hour).
   - `GET /api/v1/setup/status` adds a non-blocking `approval_notify` row, present only when the setting is on: `warn`
     when any row went dead in the last hour, otherwise `ok`.
+  - The card's "Send test" button calls `POST /api/v1/approval-notify/channels/{id}/test` (security tier, the tier of
+    the status read) and shows at once whether the endpoint took the message:
+    - The path id is the only input. No body is read, so no URL, host, recipient or text can be supplied and a
+      destination stays writable only through the boot config. An unknown id, or notifications off, answers `404`
+      (`approval_notify_channel_not_found`).
+    - Each channel takes two tests at once, then one every five minutes (`429`, `approval_notify_test_rate_limited`).
+      The limit is per channel and per replica, so a deployment with several replicas allows each of them its own.
+    - A `webhook` channel gets `{"schema":"wardyn.approval.v1","delivery_id":...,"event":"test"}`, signed like any
+      delivery. A `teams` or `slack` channel gets a card titled "Test message: approval notifications" with the
+      channel id, the time and a note that it requests no approval, and no link. An `smtp` channel gets the same text
+      as mail with the subject `[Wardyn] Test message: approval notifications`, to its fixed `to` only; with none it
+      answers `no_recipient` without dialling, even where approvals with dynamic recipients can be delivered.
+    - The answer is `200 {channel, accepted, error?, at}` for every attempt. `accepted` means the HTTP endpoint
+      answered `2xx` or the SMTP relay accepted the message; `error` is a class from the list above. A Teams workflow answers before it
+      posts, so check the channel itself.
+    - A test is one attempt and is never retried. It writes no outbox row, so it changes neither the last delivery
+      nor the failure count above. The only record is an `approval.notify.test` audit row per attempt. It is written after the send and the
+      answer waits at most five seconds for it. A row not confirmed by then may still be written or spooled afterwards;
+      it is lost only if the store and the spool both fail, or if four earlier writes are still outstanding. In both
+      cases wardynd logs a warning with the channel and the class, and the answer is unchanged.
 - **Network policy.**
   - On Kubernetes wardynd's NetworkPolicy is default-deny for egress.
   - Add a rule for each notification endpoint, and for a corporate proxy if one fronts them, through

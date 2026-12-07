@@ -42,7 +42,8 @@
         "type": "AdaptiveCard",
         "version": "1.4"
       },
-      "contentType": "application/vnd.microsoft.card.adaptive"
+      "contentType": "application/vnd.microsoft.card.adaptive",
+      "contentUrl": null
     }
   ],
   "type": "message"
