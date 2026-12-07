@@ -366,8 +366,6 @@ func TestDiffReportsTheDoorsDiagnostics(t *testing.T) {
 	}
 }
 
-// TestApplyDryRunWritesNothing: --dry-run prints the diff and the run's setup checklist, with the
-// workload's name as the run's title, and never PUTs.
 // apply --dry-run names the boundary on its dry run line when the preflight reports one.
 func TestApplyDryRunNamesTheBoundary(t *testing.T) {
 	rig := newRouteRig(t, doorRoutes(t, map[string]func(http.ResponseWriter, []byte){
@@ -383,6 +381,8 @@ func TestApplyDryRunNamesTheBoundary(t *testing.T) {
 	}
 }
 
+// TestApplyDryRunWritesNothing: --dry-run prints the diff and the run's setup checklist, with the
+// workload's name as the run's title, and never PUTs.
 func TestApplyDryRunWritesNothing(t *testing.T) {
 	rig := newRouteRig(t, doorRoutes(t, map[string]func(http.ResponseWriter, []byte){
 		getWeb:    replyJSON(http.StatusNotFound, map[string]string{"error": "workload_not_found"}),
