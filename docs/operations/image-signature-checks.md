@@ -127,6 +127,11 @@
 - Wardyn reads the registries your signers name, with the transport that honours `WARDYN_TRUSTED_CA_FILE` and the daemon proxy.
 - Credentials come from `WARDYN_REGISTRY_AUTH_FILE`, a Docker `config.json`-shaped file. Unset means anonymous. See [ENV](../ENV.md).
 - On Kubernetes, `imageAdmission.registryAuthSecret` mounts a `dockerconfigjson` Secret for it.
+- For Azure Container Registries, `WARDYN_REGISTRY_ACR_IDENTITY_HOSTS` lists `<name>.azurecr.io` hosts (chart `imageAdmission.azureWorkloadIdentityRegistries`) that wardynd reads with its own workload identity.
+  - It applies to any repository on a listed host that the auth file has no entry for. An auth-file entry for the host wins.
+  - It needs `WARDYN_AZURE_TENANT_ID`, `WARDYN_AZURE_CLIENT_ID` and a federated token file; wardynd refuses to start without them or with a host that is not an Azure Container Registry.
+  - Grant the identity AcrPull on each listed registry, or Container Registry Repository Reader in ABAC mode. Without it the refusal reads "refused wardynd's workload identity".
+  - The identity's token goes only to the listed registry's own token endpoint, never to a realm on another host.
 - A credential is sent only to its own registry's token realm, over https. A redirect to another host carries none.
 - A registry, realm or redirect whose literal address, or local resolution, is loopback, link-local or the metadata address is refused.
 - Behind the operator's forward proxy the proxy resolves names it is handed. What they resolve to is the operator's boundary.

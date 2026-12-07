@@ -8,6 +8,8 @@
 #     WARDYN_AZURE_TENANT_ID and WARDYN_AZURE_CLIENT_ID once each, and no Key Vault setting;
 #   - with Key Vault too, each of the two is still rendered once;
 #   - the switch without secretStore.azure.tenantId and clientId refuses to render;
+#   - imageAdmission.azureWorkloadIdentityRegistries renders WARDYN_REGISTRY_ACR_IDENTITY_HOSTS once, as a comma
+#     list, and without the pod's workload identity refuses to render;
 #   - the default render has none of it.
 # `make helm-lint` runs it. Needs helm.
 set -euo pipefail
@@ -48,6 +50,17 @@ fi
 grep -q 'imageAdmission.azureWorkloadIdentity needs secretStore.azure.tenantId' <<<"$err" || die "the refusal does not name the missing settings: $err"
 ok "the switch without a tenant and client id refuses to render"
 
+out="$(render "${ACR[@]}" --set 'imageAdmission.azureWorkloadIdentityRegistries={a.azurecr.io,b.azurecr.io}')"
+envOnce "registries" "$out" WARDYN_REGISTRY_ACR_IDENTITY_HOSTS "a.azurecr.io,b.azurecr.io"
+ok "a registry list renders WARDYN_REGISTRY_ACR_IDENTITY_HOSTS"
+
+if err="$(render --set 'imageAdmission.azureWorkloadIdentityRegistries={a.azurecr.io}' 2>&1)"; then
+  die "a registry list without the workload identity rendered"
+fi
+grep -q 'imageAdmission.azureWorkloadIdentityRegistries needs the pod.s workload identity: set imageAdmission.azureWorkloadIdentity, or a Key Vault secret store with auth workload-identity' <<<"$err" || die "the refusal does not say how to fix it: $err"
+ok "a registry list without the workload identity refuses to render"
+
 out="$(render)"
+if grep -q 'WARDYN_REGISTRY_ACR_IDENTITY_HOSTS' <<<"$out"; then die "the default render has a registry list"; fi
 if grep -q 'azure.workload.identity\|name: WARDYN_AZURE_TENANT_ID$' <<<"$out"; then die "the default render has a workload identity"; fi
 ok "the default render has no workload identity"

@@ -51,6 +51,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - The audit spool drain's held-back warning, quarantine error and deferred-tick warning log a fixed error class and the SQLSTATE, not the store's error text, which can carry an archived event's action and outcome; the deferred-tick warning also logs an I/O error's errno words.
 - Under `GODEBUG=fips140=only`, the ids of an assistant suggestion row, an `llm.scan` row, a `run.agent_config.load` row and a move's work drive are derived as in every other mode, as the kept work folder's drive id already was.
 
+### Added
+
+- Image signature checks can read run images from Azure Container Registries with wardynd's own workload identity: list the registries in `WARDYN_REGISTRY_ACR_IDENTITY_HOSTS` (chart `imageAdmission.azureWorkloadIdentityRegistries`). A registry the registry auth file has an entry for still uses that entry.
+
 ## [0.11.1] — 2026-12-07
 
 The 0.11.x patch release. It ships 0.11.1-rc.1's code unchanged. The Node-based agent images now build on Node.js 24.23.0, which

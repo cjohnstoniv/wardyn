@@ -575,8 +575,18 @@ imageAdmission:
   # entry for. A switch for the projection, not the read: a Key Vault workload-identity
   # install gives the pod that identity, and the proof uses it, with false too. The
   # identity needs AcrPull on the registry (Container Registry Repository Reader in
-  # ABAC mode). Nothing else is read with it.
+  # ABAC mode). Image signature checks read with it only the registries
+  # azureWorkloadIdentityRegistries lists.
   azureWorkloadIdentity: false
+  # <name>.azurecr.io hosts that image signature checks read with the pod's workload
+  # identity, for any repository registryAuthSecret has no entry for (an entry wins).
+  # Each is the registry's own host: no port, no custom domain. Needs the identity:
+  # azureWorkloadIdentity: true, or a Key Vault secret store with auth
+  # workload-identity; the chart refuses to render without it. The identity needs
+  # AcrPull on each listed registry (Container Registry Repository Reader in ABAC
+  # mode). Sets WARDYN_REGISTRY_ACR_IDENTITY_HOSTS unless env sets it. Empty (default):
+  # registries are read as registryAuthSecret says, anonymously without an entry.
+  azureWorkloadIdentityRegistries: []
 
 # Optional site-config seed (WARDYN_SITE_CONFIG_SEED_FILE): the network
 # settings wardynd writes at boot into a site config that does not have them,

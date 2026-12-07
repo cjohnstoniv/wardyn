@@ -770,6 +770,16 @@ spec:
             - name: WARDYN_REGISTRY_AUTH_FILE
               value: {{ "/etc/wardyn/registry-auth/config.json" | quote }}
             {{- end }}
+            {{- if and (.Values.imageAdmission | default dict).azureWorkloadIdentityRegistries (not (hasKey $eff "WARDYN_REGISTRY_ACR_IDENTITY_HOSTS")) }}
+            {{- if ne (include "wardyn.azureWorkloadIdentity" .) "true" }}
+            {{- fail "wardyn: imageAdmission.azureWorkloadIdentityRegistries needs the pod's workload identity: set imageAdmission.azureWorkloadIdentity, or a Key Vault secret store with auth workload-identity" }}
+            {{- end }}
+            # The Azure Container Registries image signature checks read with the
+            # pod's workload identity, for a repository the registry credentials
+            # have no entry for (imageAdmission.azureWorkloadIdentityRegistries).
+            - name: WARDYN_REGISTRY_ACR_IDENTITY_HOSTS
+              value: {{ join "," .Values.imageAdmission.azureWorkloadIdentityRegistries | quote }}
+            {{- end }}
             {{- if and (.Values.imageAdmission | default dict).azureWorkloadIdentity (not (include "wardyn.azureConsumer" .)) }}
             # The Entra identity the proxy image proof reads an Azure Container Registry
             # mirror with, with no Key Vault (imageAdmission.azureWorkloadIdentity). The
