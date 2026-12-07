@@ -485,15 +485,9 @@ func nextPage(first, final *url.URL, hdr http.Header) (*url.URL, bool) {
 // optional once '=' is there; a valueless extension parameter is fine. found is false for a header that names no
 // next relation, and malformed is true, apart from that, for one that does not parse: the two are not the same, since a header that cannot be read may hide a next page.
 func linkNext(h string) (target string, found, malformed bool) {
-	isSpace := func(c byte) bool { return c == ' ' || c == '\t' }
 	i := 0
-	skip := func() {
-		for i < len(h) && isSpace(h[i]) {
-			i++
-		}
-	}
 	for {
-		for i < len(h) && (isSpace(h[i]) || h[i] == ',') {
+		for i < len(h) && (isLinkSpace(h[i]) || h[i] == ',') {
 			i++
 		}
 		if i >= len(h) {
@@ -510,63 +504,29 @@ func linkNext(h string) (target string, found, malformed bool) {
 		i += end + 1
 		next, relSeen := false, false
 		for {
-			skip()
+			i = skipLinkSpace(h, i)
 			if i >= len(h) || h[i] == ',' {
 				break
 			}
 			if h[i] != ';' {
 				return "", false, true
 			}
-			i++
-			skip()
-			start := i
-			for i < len(h) && isTchar(h[i]) {
-				i++
-			}
-			if i == start { // a parameter name is a token: not empty, not '='
+			name, val, hasValue, after, ok := linkParam(h, i+1)
+			if !ok {
 				return "", false, true
 			}
-			name := strings.ToLower(h[start:i])
-			skip()
-			var val strings.Builder
-			hasValue := i < len(h) && h[i] == '='
-			if hasValue {
-				i++
-				skip()
-				if i < len(h) && h[i] == '"' {
-					i++
-					for i < len(h) && h[i] != '"' {
-						if h[i] == '\\' && i+1 < len(h) {
-							i++
-						}
-						val.WriteByte(h[i])
-						i++
-					}
-					if i >= len(h) {
-						return "", false, true
-					}
-					i++
-				} else {
-					start := i
-					for i < len(h) && isTchar(h[i]) {
-						i++
-					}
-					if i == start { // a value after '=' is a token or a quoted string, and is not optional
-						return "", false, true
-					}
-					val.WriteString(h[start:i])
-				}
+			i = after
+			if name != "rel" || relSeen {
+				continue
 			}
-			if name == "rel" && !relSeen {
-				relSeen = true
-				rels := strings.Fields(val.String())
-				if !hasValue || len(rels) == 0 { // rel names at least one relation type: bare or empty is unreadable
-					return "", false, true
-				}
-				for _, f := range rels {
-					if strings.EqualFold(f, "next") {
-						next = true
-					}
+			relSeen = true
+			rels := strings.Fields(val)
+			if !hasValue || len(rels) == 0 { // rel names at least one relation type: bare or empty is unreadable
+				return "", false, true
+			}
+			for _, f := range rels {
+				if strings.EqualFold(f, "next") {
+					next = true
 				}
 			}
 		}
@@ -577,6 +537,56 @@ func linkNext(h string) (target string, found, malformed bool) {
 			return target, true, false
 		}
 	}
+}
+
+// linkParam reads one link-param of h starting at i, just past its ';': a token name, then an optional '=' with a
+// token or quoted-string value. It returns the lower-cased name, the value, whether an '=' was present, and the
+// index after the param; ok is false when the param is malformed.
+func linkParam(h string, i int) (name, val string, hasValue bool, after int, ok bool) {
+	i = skipLinkSpace(h, i)
+	start := i
+	for i < len(h) && isTchar(h[i]) {
+		i++
+	}
+	if i == start { // a parameter name is a token: not empty, not '='
+		return "", "", false, i, false
+	}
+	name = strings.ToLower(h[start:i])
+	i = skipLinkSpace(h, i)
+	if i >= len(h) || h[i] != '=' {
+		return name, "", false, i, true
+	}
+	i = skipLinkSpace(h, i+1)
+	if i < len(h) && h[i] == '"' {
+		var b strings.Builder
+		for i++; i < len(h) && h[i] != '"'; i++ {
+			if h[i] == '\\' && i+1 < len(h) {
+				i++
+			}
+			b.WriteByte(h[i])
+		}
+		if i >= len(h) {
+			return "", "", false, i, false
+		}
+		return name, b.String(), true, i + 1, true
+	}
+	start = i
+	for i < len(h) && isTchar(h[i]) {
+		i++
+	}
+	if i == start { // a value after '=' is a token or a quoted string, and is not optional
+		return "", "", false, i, false
+	}
+	return name, h[start:i], true, i, true
+}
+
+func isLinkSpace(c byte) bool { return c == ' ' || c == '\t' }
+
+func skipLinkSpace(h string, i int) int {
+	for i < len(h) && isLinkSpace(h[i]) {
+		i++
+	}
+	return i
 }
 
 // isTchar is a character of an HTTP token (RFC 9110 section 5.6.2), the grammar of a Link parameter's name and
