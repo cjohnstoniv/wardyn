@@ -55,6 +55,15 @@ func (ch Channel) send(ctx context.Context, client *http.Client, deliveryID stri
 	if ch.BearerToken != "" {
 		req.Header.Set("Authorization", "Bearer "+ch.BearerToken)
 	}
+	var entraToken string
+	if ch.entra != nil {
+		tok, r := ch.entra.token(ctx, client, now)
+		if r.class != "" {
+			return r
+		}
+		entraToken = tok
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return classify(err)
@@ -66,6 +75,10 @@ func (ch Channel) send(ctx context.Context, client *http.Client, deliveryID stri
 		return result{}
 	case code >= 300 && code < 400:
 		return result{class: classRedirectRefused}
+	case code == http.StatusUnauthorized && ch.entra != nil:
+		// The trigger refused the token: it may have been revoked or aged out early, so the next send gets a new one.
+		ch.entra.drop(entraToken)
+		return result{class: classHTTPStatus(code), retryable: true}
 	case code == http.StatusRequestTimeout, code == http.StatusTooManyRequests, code >= 500:
 		return result{class: classHTTPStatus(code), retryable: true}
 	}

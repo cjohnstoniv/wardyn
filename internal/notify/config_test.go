@@ -4,6 +4,7 @@
 package notify
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -94,5 +95,106 @@ func TestParse_RefusalsNameTheRuleAndNeverAValue(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// entraRaw is a one-channel config carrying an entra object.
+func entraRaw(typ, extra, entraBody string) string {
+	return `{"channels":[{"id":"c1","type":"` + typ + `","url":"https://hooks.example.com/trigger-value"` + extra + `,"entra":{` + entraBody + `}}]}`
+}
+
+const entraOK = `"tenant_id":"00000000-0000-4000-8000-000000000001","client_id":"00000000-0000-4000-8000-000000000002","client_secret":"secret-value-xyz"`
+
+func TestParse_EntraRefusalsNameTheChannelAndFieldNeverAValue(t *testing.T) {
+	smtp := `{"channels":[{"id":"c1","type":"smtp","host":"mail.example.com","port":587,"from":"a@example.com","to":["b@example.com"],"entra":{` + entraOK + `}}]}`
+	cases := []struct{ name, raw, field string }{
+		{"webhook", entraRaw("webhook", "", entraOK), "only for a teams channel"},
+		{"slack", entraRaw("slack", "", entraOK), "only for a teams channel"},
+		{"smtp", smtp, "only for a teams channel"},
+		{"bearer", entraRaw("teams", `,"bearer_token":"bearer-value-xyz"`, entraOK), "bearer_token"},
+		{"tenant", entraRaw("teams", "", `"tenant_id":"tenant-value-xyz","client_id":"00000000-0000-4000-8000-000000000002","client_secret":"secret-value-xyz"`), "tenant_id"},
+		{"client", entraRaw("teams", "", `"tenant_id":"00000000-0000-4000-8000-000000000001","client_id":"client-value-xyz","client_secret":"secret-value-xyz"`), "client_id"},
+		{"empty secret", entraRaw("teams", "", `"tenant_id":"00000000-0000-4000-8000-000000000001","client_id":"00000000-0000-4000-8000-000000000002","client_secret":""`), "client_secret"},
+		{"control secret", entraRaw("teams", "", `"tenant_id":"00000000-0000-4000-8000-000000000001","client_id":"00000000-0000-4000-8000-000000000002","client_secret":"secret-value-xyz\n"`), "client_secret"},
+		{"authority http", entraRaw("teams", "", entraOK+`,"authority":"http://login-value-xyz.example.com"`), "authority"},
+		{"authority path", entraRaw("teams", "", entraOK+`,"authority":"https://login-value-xyz.example.com/path"`), "authority"},
+		{"authority query", entraRaw("teams", "", entraOK+`,"authority":"https://login-value-xyz.example.com?x=1"`), "authority"},
+		{"authority userinfo", entraRaw("teams", "", entraOK+`,"authority":"https://user-value-xyz:pw@login.example.com"`), "authority"},
+		{"authority fragment", entraRaw("teams", "", entraOK+`,"authority":"https://login-value-xyz.example.com#f"`), "authority"},
+		{"audience http", entraRaw("teams", "", entraOK+`,"audience":"http://aud-value-xyz.example.com/"`), "audience"},
+		{"audience query", entraRaw("teams", "", entraOK+`,"audience":"https://aud-value-xyz.example.com/?x=1"`), "audience"},
+		{"audience userinfo", entraRaw("teams", "", entraOK+`,"audience":"https://user-value-xyz@aud.example.com/"`), "audience"},
+		{"audience fragment", entraRaw("teams", "", entraOK+`,"audience":"https://aud-value-xyz.example.com/#f"`), "audience"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse(tc.raw)
+			if err == nil {
+				t.Fatal("accepted")
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, `channel "c1"`) || !strings.Contains(msg, tc.field) {
+				t.Errorf("error %q does not name the channel and %q", msg, tc.field)
+			}
+			if strings.Contains(msg, "value-xyz") || strings.Contains(msg, "00000000-0000") {
+				t.Errorf("error %q holds a value", msg)
+			}
+		})
+	}
+}
+
+// An unknown key inside entra is the schema error, as for any other nested object.
+func TestParse_EntraUnknownKeyRefusesBoot(t *testing.T) {
+	_, err := Parse(entraRaw("teams", "", entraOK+`,"client_secrte":"typo-value-xyz"`))
+	if err == nil || !strings.Contains(err.Error(), "does not match the schema") || strings.Contains(err.Error(), "value-xyz") {
+		t.Fatalf("error = %v, want the schema error with no value", err)
+	}
+}
+
+func TestParse_EntraAcceptsAndNormalises(t *testing.T) {
+	c, err := Parse(entraRaw("teams", "", `"tenant_id":"00000000-0000-4000-8000-00000000ABCD","client_id":"00000000-0000-4000-8000-000000000002","client_secret":"s","authority":"https://login.microsoftonline.us/","audience":"https://api.flow.microsoft.us/"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := c.Channels[0].Entra
+	if e.TenantID != "00000000-0000-4000-8000-00000000abcd" || e.Authority != "https://login.microsoftonline.us" || e.Audience != "https://api.flow.microsoft.us/" {
+		t.Errorf("stored %+v", e)
+	}
+	if c.Channels[0].entra == nil || c.Channels[0].entra.scope != "https://api.flow.microsoft.us//.default" {
+		t.Errorf("source = %+v", c.Channels[0].entra)
+	}
+	if d, err := Parse(entraRaw("teams", "", entraOK)); err != nil || d.Channels[0].entra.scope != "https://service.flow.microsoft.com//.default" || d.Channels[0].entra.authority.String() != "https://login.microsoftonline.com" {
+		t.Errorf("defaults: %v %+v", err, d)
+	}
+	if plain, err := Parse(`{"channels":[{"id":"c1","type":"teams","url":"https://hooks.example.com/x"}]}`); err != nil || plain.Channels[0].entra != nil {
+		t.Errorf("a channel without entra built a source: %v", err)
+	}
+}
+
+// An authority is kept as parsed, so a scoped address is stored usable or refused with a field-only error.
+func TestParse_EntraAuthorityIsAlwaysUsableOrRefused(t *testing.T) {
+	for _, authority := range []string{
+		"https://login.microsoftonline.com/", "https://login.microsoftonline.com", "https://localhost:8443/",
+		"https://[fe80::1%25eth0]", "https://[fe80::1%25eth0]:8443/", "https://[2001:db8::1]/", "https://[fe80::1%eth0]/", "https://[fe80::1%]",
+		"https://[fe80::1%25]", "https://[fe80::1", "https://:443", "https://%zz.example.com",
+	} {
+		c, err := Parse(entraRaw("teams", "", entraOK+`,"authority":`+strconv.Quote(authority)))
+		if err != nil {
+			if !strings.Contains(err.Error(), `channel "c1"`) || !strings.Contains(err.Error(), "authority") || strings.Contains(err.Error(), "fe80") {
+				t.Errorf("%q: error %q is not field-only", authority, err)
+			}
+			continue
+		}
+		u := c.Channels[0].entra.authority
+		if u == nil || u.Scheme != "https" || u.Hostname() == "" || u.Path != "" {
+			t.Errorf("%q: stored authority %v is not usable", authority, u)
+			continue
+		}
+		if got := u.JoinPath("tenant", "oauth2", "v2.0", "token").String(); !strings.HasPrefix(got, u.String()+"/tenant/") {
+			t.Errorf("%q: token URL %q", authority, got)
+		}
+		if _, err := Parse(entraRaw("teams", "", entraOK+`,"authority":`+strconv.Quote(c.Channels[0].Entra.Authority))); err != nil {
+			t.Errorf("%q: the stored form %q does not parse again: %v", authority, c.Channels[0].Entra.Authority, err)
+		}
 	}
 }
