@@ -731,11 +731,11 @@ func (s *Server) DeviceCertFromRunner(ctx context.Context, runnerID uuid.UUID, s
 	// A current runner sends nothing while no MDM device CA is set (runnerDeviceCertWanted); a report that
 	// arrives anyway comes from an older runner and is refused rather than stored. A site config that cannot be
 	// read is not a refusal: the link fails and the report is replayed.
-	wanted, err := s.runnerDeviceCertWanted(ctx)
+	caHash, err := s.runnerDeviceCertWanted(ctx)
 	if err != nil {
 		return err
 	}
-	if !wanted {
+	if caHash == "" {
 		return errDeviceCertNoCA
 	}
 	rn, err := st.GetRunner(ctx, runnerID)
