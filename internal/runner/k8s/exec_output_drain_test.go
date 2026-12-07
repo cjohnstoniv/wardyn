@@ -341,7 +341,7 @@ func TestExecLogStream_EndsOnlyAtTheLogsEnd(t *testing.T) {
 		{"an exited log read again and cut twice in a row", []logRead{{"early output\nthe answer\n", nil}, {"early out", nil}, {"early output\n", nil}},
 			[]string{"exited"}, "early output\nthe answer\n", errExecLogMoved, []bool{false, false}},
 		{"a repeated footer after other output", []logRead{{"early output\nthe answer\n", nil}, {"new output\nthe answer\n", nil}},
-			[]string{"exited"}, "early output\nthe answer\n", errExecLogMoved, []bool{false}},
+			[]string{"exited"}, "early output\nthe answer\n", errExecLogMoved, []bool{false, false}},
 		{"other early bytes before the same last window", []logRead{{"AAAA" + window, nil}, {"BBBB" + window + "after\n", nil}},
 			[]string{"running"}, "AAAA" + window, errExecLogMoved, []bool{true}},
 		{"a cut during the skip after four failed opens", []logRead{{"early output\nthe answer\n", nil}, cut("early"), cut("early"), cut("early"), cut("early"),
