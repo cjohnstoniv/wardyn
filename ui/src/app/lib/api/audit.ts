@@ -155,20 +155,23 @@ export function demoAuditRows(events: AuditEvent[]): DemoAuditRow[] {
   return [...egressRows, ...credentialRows];
 }
 
-// The agent's real exit code is only ever recorded in run.complete's
-// data.exit_code — nothing on AgentRun carries it, so the console reads it off
-// the same audit trail the run-detail screen already holds. Mirrors the CLI's
+// The agent's exit code: the run's own exit_code (AgentRun.exit_code) is read
+// first by the screen; this is the fallback for a run that record never carried
+// it for (one an older writer ended), read off run.complete's data.exit_code on
+// the audit trail the run-detail screen already holds. Mirrors the CLI's
 // agentExitCode fold (cmd/wardyn/commands.go): keep the LAST event that
 // actually carries a numeric code, because a later run.complete can be pure
 // forensics ({"error":…}/{"panic":…}) with no code, and "the last run.complete"
-// would then hide a code that WAS recorded. undefined = never recorded (killed,
-// or finalized by the boot reconciler, which emits run.reconcile instead).
+// would then hide a code that WAS recorded. A driver's negative stand-in and the
+// code of a lost kernel policy (reason kernel_enforce_lost) are not the agent's
+// exit and are skipped. undefined = never recorded (killed, or finalized by the
+// boot reconciler, which emits run.reconcile instead).
 export function exitCodeFromAudit(events: AuditEvent[]): number | undefined {
   let code: number | undefined;
   for (const e of events) {
     if (e.action !== "run.complete") continue;
     const c = num(e.data?.exit_code);
-    if (c !== undefined) code = c;
+    if (c !== undefined && c >= 0 && e.data?.reason !== "kernel_enforce_lost") code = c;
   }
   return code;
 }

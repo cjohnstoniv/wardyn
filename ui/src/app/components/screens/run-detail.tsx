@@ -383,7 +383,7 @@ function RunDetailPage({ id }: { id: string }) {
           <SummaryHeader
             run={run}
             terminal={terminal}
-            exitCode={exitCodeFromAudit(endingEvents)}
+            exitCode={run.exit_code ?? exitCodeFromAudit(endingEvents)}
             pendingApprovalCount={pending.length}
             viewerBlocked={viewerBlockedOnDecision(pending, securityOperator, run.created_by === principal)}
             retryOnly={viewerRetryOnly(pending)}

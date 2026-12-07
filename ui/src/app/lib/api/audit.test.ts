@@ -282,6 +282,17 @@ describe("exitCodeFromAudit", () => {
       .toBeUndefined();
   });
 
+  it("skips a driver's negative stand-in and a lost kernel policy's code", () => {
+    expect(exitCodeFromAudit([ev({ action: "run.complete", data: { exit_code: -1 } })])).toBeUndefined();
+    expect(exitCodeFromAudit([ev({ action: "run.complete", data: { exit_code: 99, reason: "kernel_enforce_lost" } })])).toBeUndefined();
+    expect(
+      exitCodeFromAudit([
+        ev({ action: "run.complete", data: { exit_code: 4 } }),
+        ev({ action: "run.complete", data: { exit_code: -1 } }),
+      ]),
+    ).toBe(4);
+  });
+
   // The forensics variants (Wait error / panic recover) emit run.complete with
   // NO exit_code, and the deferred one fires LAST — taking "the last
   // run.complete" would blank a code that was actually recorded.
