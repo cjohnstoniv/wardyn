@@ -1045,14 +1045,15 @@ the `RUN` in `deploy/images/base/Dockerfile` that sets the `+wardyn1` version, i
 | `ca-certificates` | 20250419~deb12u1 | GPL-2, GPL-2+, MPL-2.0 | deb |
 | `netbase` | 6.4 | GPL-2 | deb |
 
-## Intermediate tags 0.10.0 through 0.11.0-rc.13, not individually re-scanned (still pullable)
+## Intermediate tags 0.10.0 through 0.11.0, not individually re-scanned (still pullable)
 
-The images above were published at 0.10.0, at every 0.10.x patch through 0.10.6
-and at every 0.11.0 release candidate before rc.14, and those tags are still
-pullable. The tables above are amd64 scans of the 0.11.0-rc.14 published images.
-The previous tables (the 0.10.0 scan, with the asciinema modification notes added
-at 0.10.1) are recorded at the v0.11.0-rc.14 tag
-(`git show v0.11.0-rc.14:deploy/images/THIRD-PARTY-GPL.md`). Neither scan shows
+The images above were published at 0.10.0, at every 0.10.x patch through 0.10.6,
+at every 0.11.0 release candidate and at 0.11.0, and those tags are still
+pullable. The tables above are amd64 scans of the 0.11.1-rc.1 published images.
+The previous tables (the 0.11.0-rc.14 scan) are recorded at the v0.11.1-rc.1 tag
+(`git show v0.11.1-rc.1:deploy/images/THIRD-PARTY-GPL.md`), and the 0.10.0 scan,
+with the asciinema modification notes added at 0.10.1, at the v0.11.0-rc.14 tag
+(`git show v0.11.0-rc.14:deploy/images/THIRD-PARTY-GPL.md`). No scan shows
 which package versions an image published at an intermediate tag, or for another
 platform, carries. For an intermediate tag, consult its image SBOM for the scanned
 platform. For another platform, scan that platform's manifest digest or request
