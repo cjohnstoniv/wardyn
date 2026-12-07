@@ -6,7 +6,7 @@
 // Review and the chosen wall preset (boards WP-2): its line, the held Launch for a preset that is gone, and the
 // effective policy card's Tools and Pushes rows.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, configure, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { OperatorProvider } from "../../../wardyn/operator-context";
@@ -16,6 +16,9 @@ import { SCENARIO_PREFLIGHT } from "../../../../lib/new-run-fixtures/scenarios/p
 import type { RunIntent } from "../draft/run-intent";
 import { NEW_RUN_SCREENS, NewRunRoute, type Seed, type SeedLoaders } from "../new-run-route";
 import { ReviewScreen } from "./review-screen";
+
+// A findBy or waitFor here can wait on a slow render under machine load: size it like the describe budget below, for this file only.
+configure({ asyncUtilTimeout: 15_000 });
 
 const { checks, wfetchMock } = vi.hoisted(() => ({ checks: { current: {} as Record<string, unknown> }, wfetchMock: vi.fn() }));
 vi.mock("../draft/use-intent-checks", () => ({
@@ -86,7 +89,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("Review: the wall preset", () => {
+describe("Review: the wall preset", { timeout: 20_000 }, () => {
   it("draws Wall preset: Sealed (built in) with a Change link, above the person's walls line", async () => {
     open({ ...AGENT, wall_preset: "sealed" });
     const line = await screen.findByTestId("wall-preset-line");

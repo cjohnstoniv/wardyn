@@ -181,6 +181,10 @@ None.
 - A second click on Sign out while the first sign-out is still being confirmed is now ignored, so it can no longer reopen the window in which notices naming a person can post.
 - The audit view now labels the `brokered:git:push-held-resend` decision "Push refused — resend it" instead of the generic "Brokered" label.
 - On the Approvals screen, a Waiting on you list that was not read (the tab is off) is no longer treated as a landed read when deciding whether to explain a refused scope.
+### Fixed
+
+- The setup rail's Providers step reads "Unavailable · re-check" when the provider list cannot be read and no read has worked yet, instead of "Skipped". A failed refresh after a good read still keeps the last count.
+- A unit admin's Walls search results list is labelled with the filters unit search accepts, not the security admin's `runner:` filter.
 
 ## [0.11.1-rc.1] — 2026-12-07
 
