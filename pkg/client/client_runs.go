@@ -4,7 +4,6 @@
 package client
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -170,32 +169,35 @@ func (c *Client) ResumeRunResult(ctx context.Context, id uuid.UUID) (ResumeResul
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrBody))
-		return unknown, NewAPIError(resp.StatusCode, raw)
+		// As in do: parse the whole bounded envelope for its reason, then cap the diagnostic Body.
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxPendingErrBody))
+		apiErr := NewAPIError(resp.StatusCode, raw)
+		if len(apiErr.Body) > maxErrBody {
+			apiErr.Body = apiErr.Body[:maxErrBody]
+		}
+		return unknown, apiErr
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResumeAnswer))
-	if err != nil {
+	// One byte past the cap tells a body that ended at the limit from one that went on.
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResumeAnswer+1))
+	if err != nil || len(raw) > maxResumeAnswer {
 		return unknown, nil
 	}
 	return resumeAnswer(id, raw), nil
 }
 
-// resumeAnswer is a resume's answer body read strictly: one complete JSON object and nothing after it but
-// whitespace. Anything else, or an id that is not the run's, is unknown (a nil Paused).
+// resumeAnswer is a resume's answer body read strictly: one JSON object and nothing after it but whitespace, which
+// json.Unmarshal enforces. Anything else, a missing or null id, or an id that is not the run's, is unknown (a nil
+// Paused).
 func resumeAnswer(id uuid.UUID, raw []byte) ResumeResult {
 	unknown := ResumeResult{ID: id}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	var out ResumeResult
-	if err := dec.Decode(&out); err != nil {
+	var out struct {
+		ID     *uuid.UUID `json:"id"`
+		Paused *bool      `json:"paused"`
+	}
+	if json.Unmarshal(raw, &out) != nil || out.ID == nil || *out.ID != id || out.Paused == nil {
 		return unknown
 	}
-	if _, err := dec.Token(); err != io.EOF {
-		return unknown
-	}
-	if out.ID != id || out.Paused == nil {
-		return unknown
-	}
-	return out
+	return ResumeResult{ID: id, Paused: out.Paused}
 }
 
 // EditRunEgressRequest is PATCH /api/v1/runs/{id}/egress's body: allowlist entries to remove and

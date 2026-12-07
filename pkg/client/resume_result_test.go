@@ -5,12 +5,16 @@ package client_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
 // ResumeRunResult reports the paused flag only when the answer established it for the run asked about: true and false
@@ -77,6 +81,61 @@ func TestResumeRunResult_RefusalIsAnError(t *testing.T) {
 	}
 	if got.ID != id || got.Paused != nil {
 		t.Errorf("a refusal answered %+v, want only the requested id", got)
+	}
+}
+
+// resumeAnswerCap is ResumeRunResult's 1 MiB answer cap.
+const resumeAnswerCap = 1 << 20
+
+// A body is read to the cap and one byte past it: a definitive answer padded to exactly the cap still counts, and one
+// with anything past the cap is unknown, as is an answer that leaves out the id when the id asked about is zero.
+func TestResumeRunResult_BoundedAndIDRequired(t *testing.T) {
+	id := uuid.New()
+	obj := `{"id":"` + id.String() + `","paused":true}`
+	atCap := obj + strings.Repeat(" ", resumeAnswerCap-len(obj))
+	for _, tc := range []struct {
+		name   string
+		id     uuid.UUID
+		body   string
+		paused bool
+	}{
+		{"exactly at the cap", id, atCap, true},
+		{"a byte past the cap", id, atCap + "x", false},
+		{"a second value past the cap", id, atCap + `{}`, false},
+		{"a zero id with no id in the answer", uuid.Nil, `{"paused":false}`, false},
+		{"a zero id with a null id", uuid.Nil, `{"id":null,"paused":false}`, false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		got, err := newTestClient(srv).ResumeRunResult(context.Background(), tc.id)
+		srv.Close()
+		if err != nil {
+			t.Errorf("%s: error %v, want a success", tc.name, err)
+			continue
+		}
+		if got.ID != tc.id || (got.Paused != nil) != tc.paused {
+			t.Errorf("%s: answered %+v, want id %s with a known flag %v", tc.name, got, tc.id, tc.paused)
+		}
+	}
+}
+
+// A refusal longer than the 2 KiB diagnostic cap still gives its reason; only Body is capped.
+func TestResumeRunResult_LongRefusalKeepsItsReason(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": strings.Repeat("m", 4096), "reason": "run_not_paused"})
+	}))
+	defer srv.Close()
+	_, err := newTestClient(srv).ResumeRunResult(context.Background(), uuid.New())
+	var apiErr *client.APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("error %v, want an *APIError", err)
+	}
+	if apiErr.Reason != "run_not_paused" {
+		t.Errorf("Reason = %q, want run_not_paused", apiErr.Reason)
+	}
+	if len(apiErr.Body) > 2048 {
+		t.Errorf("Body is %d bytes, want at most 2048", len(apiErr.Body))
 	}
 }
 
