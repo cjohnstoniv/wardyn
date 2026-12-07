@@ -11,6 +11,12 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- `GET /approvals?decidable_by=me` answers a retryable `503` `deciders_unreadable` (with `Retry-After`) when the rules that say who decides cannot be read, where it answered `500`. The console keeps the last Waiting cards and says the list may be out of date until a read succeeds.
+- A command over the SSH exec channel (`wardyn run exec`, `rsync`) into a Kubernetes task run whose agent has not started is refused, as `POST /runs/{id}/exec` already refuses it, instead of running in a container the agent does not share.
+- A component's plain config now replaces the tool variables dispatch sets as defaults (`MAVEN_OPTS`, `GRADLE_OPTS`, `GOPROXY`, `GOSUMDB`, `GOTMPDIR`, `GOCACHE`, `GOMODCACHE`). The proxy and trust variables are still never replaced.
+
 ## [0.11.1-rc.1] — 2026-12-07
 
 ### Before you upgrade
