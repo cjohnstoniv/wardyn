@@ -294,7 +294,7 @@ func TestRunContractReasonsAreTheTypeScriptOnes(t *testing.T) {
 }
 
 // TestAllowedImageIsNeverBesideABuiltImage pins the exclusivity at the contract
-// step itself (the doors refuse image earlier when no builder is wired).
+// step itself (the doors answer the image shape earlier; the builder refusal waits for stepImageBuild).
 func TestAllowedImageIsNeverBesideABuiltImage(t *testing.T) {
 	for _, req := range []createRunRequest{
 		{AllowedImage: "ghcr.io/acme/dev:1", Image: "ghcr.io/acme/other:1"},

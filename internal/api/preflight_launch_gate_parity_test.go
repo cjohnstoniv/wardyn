@@ -715,4 +715,19 @@ func TestPreflightCallsLaunchsPlainFunctionGates(t *testing.T) {
 	if !preview["desktopWindowRequestRefusal"] {
 		t.Error("handlePolicyPreview does not call desktopWindowRequestRefusal: a bogus desktop_window would pass Review and 400 at launch")
 	}
+	// The image/devcontainer_repo exclusion is launch's own 400. Review and the policy preview ask it where
+	// the request is final: seedAuthorizedWorkspace (after a workspace's base_image has set req.Image) and
+	// authorizePreviewRequest.
+	for _, door := range []struct {
+		name string
+		fn   *ast.FuncDecl
+	}{
+		{"decodeAndValidateCreateRun", parseHandler(t, fset, "runs_create_validate.go", "decodeAndValidateCreateRun")},
+		{"seedAuthorizedWorkspace", parseHandler(t, fset, "run_workspace_authorization.go", "seedAuthorizedWorkspace")},
+		{"authorizePreviewRequest", parseHandler(t, fset, "policy_preview.go", "authorizePreviewRequest")},
+	} {
+		if !calls(door.fn)["validateImageShape"] {
+			t.Errorf("%s does not call validateImageShape: image and devcontainer_repo would pass at this door and 400 at another", door.name)
+		}
+	}
 }

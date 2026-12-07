@@ -202,8 +202,10 @@ type runFoldStep struct {
 //   - Azure DevOps standing and PAT narrowing read autonomy's site snapshot.
 //   - The run's end reads the resolved pool, the governance ceiling and the deployment,
 //     so it sits after placement and refuses before capacity.
-//   - The image's registration and builder refusal right after the run's placement capability: the
-//     confinement floor and the placement gates name what the caller can fix first, at every door.
+//   - The image's registration and builder refusal right after the run's placement capability: a floor the
+//     pool does not allow and a placement that cannot run the request are answered first at every door, and
+//     create answers a class its runner lacks first too. The dry doors only read that class, so Review's
+//     refusal carries confinement_class_offered.
 //   - Image admission after every cheaper gate, since it is the one step that reads a registry,
 //     and before capacity, so its refusal also leaves no identity and no run row.
 //   - The extras' budget right after the resources it reads, their placement right after the run's placement
