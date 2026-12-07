@@ -510,29 +510,37 @@ func TestViaOrg_RelayedVMFlowIsNotActivity(t *testing.T) {
 			if w.Code != http.StatusOK || w.Body.String() != "upstream-ok" {
 				t.Fatalf("via_org = %d %s", w.Code, w.Body)
 			}
-			// The decision rows flush with the engine.
-			f.srv.endViaOrgRunner(f.rn.ID)
+			// Retire the run's engine and drain it: its decision posts are answered only after the row is stored and
+			// the run touched (or not), so once Close returns both are done and the clock is read once.
+			f.srv.viaOrg.mu.Lock()
+			vr := f.srv.viaOrg.runs[f.run.ID]
+			f.srv.viaOrg.mu.Unlock()
+			if vr == nil {
+				t.Fatal("no via_org state for the run")
+			}
+			vr.mu.Lock()
+			gen := vr.engine
+			vr.engine = nil
+			vr.mu.Unlock()
+			if gen == nil {
+				t.Fatal("no via_org engine for the run")
+			}
+			gen.active.Wait()
+			ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
+			defer cancel()
+			if err := gen.engine.Close(ctx); err != nil {
+				t.Fatalf("drain the via_org engine: %v", err)
+			}
 			waitFor(t, "the org-side allow row", func() bool {
 				_, ok := relayAudit(f.srv, f.run.ID, "egress.allow")
 				return ok
 			})
-			touched := func() bool {
-				var moved bool
-				if err := f.pool.QueryRow(f.ctx, `SELECT updated_at > now() - interval '30 minutes' FROM agent_runs WHERE id = $1`, f.run.ID).Scan(&moved); err != nil {
-					t.Fatal(err)
-				}
-				return moved
+			var touched bool
+			if err := f.pool.QueryRow(f.ctx, `SELECT updated_at > now() - interval '30 minutes' FROM agent_runs WHERE id = $1`, f.run.ID).Scan(&touched); err != nil {
+				t.Fatal(err)
 			}
-			// A post that carries its record's identity touches the run right after its row is stored, in the same
-			// post, so the row can be read before the touch is made: wait for the touch, or long enough for it.
-			if !marked {
-				waitFor(t, "the unmarked flow to move the idle clock", touched)
-				return
-			}
-			for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-				if touched() {
-					t.Fatal("marked=true: the idle clock moved, want it unmoved")
-				}
+			if touched == marked {
+				t.Fatalf("marked=%v: the idle clock moved=%v, want %v", marked, touched, !marked)
 			}
 		})
 	}
