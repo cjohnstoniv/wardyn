@@ -200,7 +200,7 @@ func (s *Server) checkImageAt(ctx context.Context, adm *types.SiteImageAdmission
 	req.Ref = at
 	got, err := a.Admit(ctx, req)
 	if err != nil {
-		slog.WarnContext(ctx, "api: image admission check could not be made", slog.String("image", ref), slog.String("cause", imageadmit.LogCause(err)), slog.String("registry", imageadmit.LogRegistry(err)))
+		slog.WarnContext(ctx, "api: image admission check could not be made", slog.String("image", ref), slog.String("cause", imageadmit.LogCause(err)), slog.String("registry", imageadmit.LogRegistry(err)), slog.String("detail", imageadmit.LogDetail(err)))
 		got.Reason = imageadmit.AdmissionUnavailable
 	}
 	return got, imageAdmissionRefusal(ref, got)

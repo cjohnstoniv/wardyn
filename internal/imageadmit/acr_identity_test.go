@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -53,6 +54,31 @@ type acrFake struct {
 	// grantedAt refuses every manifest read until that many exchanges have run: the identity's pull role is
 	// granted after the earlier ones.
 	grantedAt int32
+	// extra maps another repository the fake serves to the access token it takes (set with serveRepo).
+	extraMu sync.Mutex
+	extra   map[string]string
+}
+
+// serveRepo makes the fake serve repo, answering a pull token for its scope and taking only that token.
+func (f *acrFake) serveRepo(repo, token string) {
+	f.extraMu.Lock()
+	defer f.extraMu.Unlock()
+	if f.extra == nil {
+		f.extra = map[string]string{}
+	}
+	f.extra[repo] = token
+}
+
+// extraToken is the access token of the extra repository that scope (or a /v2/ path) names.
+func (f *acrFake) extraToken(name string) (string, bool) {
+	f.extraMu.Lock()
+	defer f.extraMu.Unlock()
+	for repo, tok := range f.extra {
+		if name == "repository:"+repo+":pull" || strings.HasPrefix(name, "/v2/"+repo+"/") {
+			return tok, true
+		}
+	}
+	return "", false
 }
 
 const staticIdentityToken = "static-identity-token"
@@ -89,6 +115,10 @@ func newACRFake(t *testing.T) *acrFake {
 			_, _ = w.Write([]byte(`{"refresh_token":"` + f.refresh + `"}`))
 		case r.URL.Path == "/oauth2/token" && r.PostForm.Get("refresh_token") == staticIdentityToken:
 			_, _ = w.Write([]byte(`{"access_token":"` + f.staticAccess + `"}`))
+		case r.URL.Path == "/oauth2/token" && r.PostForm.Get("refresh_token") == f.refresh && f.hasExtra(r.PostForm.Get("scope")):
+			f.tokenCalls.Add(1)
+			tok, _ := f.extraToken(r.PostForm.Get("scope"))
+			_, _ = w.Write([]byte(`{"access_token":"` + tok + `"}`))
 		case r.URL.Path == "/oauth2/token":
 			f.tokenCalls.Add(1)
 			if f.tokenStatus != 0 {
@@ -116,6 +146,14 @@ func newACRFake(t *testing.T) *acrFake {
 			}
 			f.lastBearer.Store(strings.TrimPrefix(bearer, "Bearer "))
 			serveManifest(w, imageBody, ociManifestType, "")
+		case f.hasExtra(r.URL.Path):
+			tok, _ := f.extraToken(r.URL.Path)
+			if r.Header.Get("Authorization") != "Bearer "+tok {
+				w.Header().Set("Www-Authenticate", `Bearer realm="https://`+host(f.acr)+`/oauth2/token",service="`+host(f.acr)+`"`)
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			serveManifest(w, imageBody, ociManifestType, "")
 		default:
 			f.otherRepoHits.Add(1)
 			if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
@@ -128,6 +166,8 @@ func newACRFake(t *testing.T) *acrFake {
 	t.Cleanup(f.acr.Close)
 	return f
 }
+
+func (f *acrFake) hasExtra(name string) bool { _, ok := f.extraToken(name); return ok }
 
 func cmpOr(a, b string) string {
 	if a != "" {
@@ -283,7 +323,7 @@ func TestACRIdentityRefreshesNearExpiry(t *testing.T) {
 		{40 * time.Minute, [3]int32{2, 2, 4}}, // the refresh token is near expiry: Entra, exchange and token again
 	} {
 		now = now.Add(step.advance)
-		if _, _, err := id.repositoryToken(context.Background(), &hc, host(f.acr)); err != nil {
+		if _, _, err := id.repositoryToken(context.Background(), &hc, host(f.acr), acrRepo); err != nil {
 			t.Fatalf("+%s: %v", step.advance, err)
 		}
 		if got := calls(); got != step.want {
@@ -434,7 +474,7 @@ func TestACRIdentityErrorsCarryNoToken(t *testing.T) {
 	}
 	err = f.manifest(t, id, acrRepo)
 	var un *Unavailable
-	if !errors.As(err, &un) || un.Cause != CauseAuthFile || !strings.Contains(err.Error(), "400 (invalid_request)") {
+	if !errors.As(err, &un) || un.Cause != CauseIdentity || !un.Identity || !strings.Contains(err.Error(), "400 (invalid_request)") {
 		t.Fatalf("Entra refusal: %v", err)
 	}
 	f.noSecret(t, "Entra refusal", err)
@@ -484,7 +524,7 @@ func (f *flipSource) Lookup(string) (RegistryAuth, bool, error) {
 
 func (f *flipSource) serves(h, r string) bool { return h == f.host && r == f.repo }
 
-func (f *flipSource) repositoryToken(context.Context, *http.Client, string) (string, time.Time, error) {
+func (f *flipSource) repositoryToken(context.Context, *http.Client, string, string) (string, time.Time, error) {
 	f.mints.Add(1)
 	return "identity-token", time.Now().Add(time.Minute), nil
 }
