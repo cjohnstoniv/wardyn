@@ -1,3 +1,6 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
 // Command complexity is a local stand-in for the hosted gocyclo check: it
 // computes the cyclomatic complexity of the Go functions a change touches and
 // fails above the limit in .golangci.yml. Opt-in; it is not part of the push gate.
