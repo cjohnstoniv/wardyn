@@ -958,7 +958,25 @@ func (s *Server) handleResumeRun(w http.ResponseWriter, r *http.Request) {
 		writeErrorReason(w, http.StatusBadGateway, reasonRunResumeFailed, "resuming the run failed; try again")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": run.ID, "paused": false})
+	// The pause a newer person or sweep landed after the thaw is the answer, as for a stopped pause.
+	paused, err := s.pausedAfterThaw(r.Context(), run.ID)
+	if err != nil {
+		writeErrorReason(w, http.StatusBadGateway, reasonRunResumeFailed, "resuming the run failed; try again")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": run.ID, "paused": paused})
+}
+
+// pausedAfterThaw reports whether run id reads paused now, after a thaw released its lock: a pause that landed
+// since is the run's state, and the answer to a Resume must say so.
+func (s *Server) pausedAfterThaw(ctx context.Context, id uuid.UUID) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, resumeClaimReadBound)
+	defer cancel()
+	cur, err := s.cfg.Store.GetRun(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	return cur.PausedAt != nil, nil
 }
 
 // handleInternalActivity serves POST /internal/activity: the proxy reporting
