@@ -31,6 +31,11 @@ export const sendBlocked = (row: ApprovalRequest | undefined, scope?: ApprovalSc
 // nothing of the viewer and the stale-policy banner speaks for it instead (as on the live strip).
 export const undecidableNow = (row: ApprovalRequest | undefined): boolean => !!row && row.decidable === false && !policyStale(row);
 
+// At the moment of a direct send: nothing goes for a row the newest read marks undecidable or whose policy changed (the
+// stale-policy banner closes the card's form; a handler drawn before it must not send either), as the strip's
+// cardActableNow.
+export const directSendOff = (row: ApprovalRequest | undefined): boolean => !!row && (row.decidable === false || policyStale(row));
+
 // An approval of a held kubectl write is sent only while the newest row still names the same held call and carries its
 // exact projection; a deny needs neither. A projection with empty arguments is a valid one.
 export const kubeApproveBlocked = (row: ApprovalRequest | undefined, callSha256: string): boolean =>

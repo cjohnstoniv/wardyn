@@ -146,5 +146,28 @@ describe("the Approvals screen when the newest row says the viewer cannot decide
     expect(denyMock).not.toHaveBeenCalled();
     expect(approveMock).not.toHaveBeenCalled();
   });
-});
 
+  it("sends nothing from a handler drawn before a read that marks the row's policy changed", async () => {
+    rows = [pushRow()];
+    await mount();
+    const stale = handlerOf(within(await screen.findByTestId("push-content-card")).getByRole("button", { name: /^Approve$/ }));
+    rows = [pushRow({ policy_changed: true, decidable: false })];
+    await poll();
+    await act(async () => stale());
+    expect(approveMock).not.toHaveBeenCalled();
+  });
+
+  it("sends one decision when the same card's handler runs twice before the first answer", async () => {
+    rows = [pushRow()];
+    let answer: (v: unknown) => void = () => {};
+    approveMock.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    await mount();
+    const go = handlerOf(within(await screen.findByTestId("push-content-card")).getByRole("button", { name: /^Approve$/ }));
+    await act(async () => {
+      go();
+      go();
+    });
+    expect(approveMock).toHaveBeenCalledTimes(1);
+    await act(async () => answer({}));
+  });
+});

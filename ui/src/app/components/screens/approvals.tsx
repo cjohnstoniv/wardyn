@@ -51,7 +51,7 @@ import { NEEDS_YOU } from "../wardyn/copy/needs-you";
 import { APPROVALS } from "../../lib/approvals-copy";
 import { PUSH } from "../wardyn/copy/push";
 import { APPROVALS_TAB, APPROVAL_MCP_CALL } from "../wardyn/copy/approvals";
-import { afterScopeRefusal, kubeApproveBlocked, rulesUnreadableNow, sendBlocked, undecidableNow } from "../../lib/rules-unreadable";
+import { afterScopeRefusal, kubeApproveBlocked, directSendOff, rulesUnreadableNow, sendBlocked } from "../../lib/rules-unreadable";
 import { promptOffReason, usePromptCap } from "./approvals-prompt-cap";
 import { FILE_DOWNLOAD_CARD, HOST_CALL_CARD, KUBE_CALL_CARD } from "../wardyn/copy/files-review";
 import { DECIDERS_INBOX } from "../wardyn/copy/deciders-inbox";
@@ -427,7 +427,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
   // asks for such a read after it, in the view then shown (fetchAllRef), so the request it decided is gone from that list.
   const viewRef = React.useRef(view);
   viewRef.current = view;
-  const { held: deciding, mark: markDeciding, release: releaseDeciding, begin, newestRead, landedAt, holdUntilRead } =
+  const { held: deciding, isHeld: decidingNow, mark: markDeciding, release: releaseDeciding, begin, newestRead, landedAt, holdUntilRead } =
     useReadHold();
   const pendingAsked = React.useRef(0);
   const pendingLanded = React.useRef(0);
@@ -754,7 +754,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
     // The origin list's row must still be there and still pending, for an approval or a deny alike; only a kubectl approval
     // also needs its body.
     const newest = originRow(list, id);
-    if (newest?.state !== "PENDING" || refusedNow(id) || undecidableNow(newest) || sendBlocked(newest, opts[0]?.scope)) return;
+    if (newest?.state !== "PENDING" || decidingNow(id) || refusedNow(id) || directSendOff(newest) || sendBlocked(newest, opts[0]?.scope)) return;
     // An approval of a held kubectl write goes only while the newest row still shows that call and its exact body.
     if (approve && callSha256 !== undefined && kubeApproveBlocked(newest, callSha256)) {
       if (newest) toast.error(KUBE_CALL_CARD.NO_TEXT);
