@@ -169,12 +169,12 @@ func TestContainerStillRefusedCC3(t *testing.T) {
 	id := installRunner(t, s, true, laptopCaps(types.CC1))
 	floor := types.RunPolicySpec{MinConfinementClass: types.CC3}
 	w := httptest.NewRecorder()
-	if _, _, ok := s.resolveEnforcedConfinement(capsCtx, w, types.PlacementLocal, id, floor, "", composer.Baseline{}, runPlacement{}); ok ||
+	if _, _, _, ok := s.resolveEnforcedConfinement(capsCtx, w, types.PlacementLocal, id, floor, "", composer.Baseline{}, runPlacement{}); ok ||
 		w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "confinement_class_unsupported") {
 		t.Errorf("an unpooled container: ok=%v %d %s, want 422 confinement_class_unsupported", ok, w.Code, w.Body.String())
 	}
 	w = httptest.NewRecorder()
-	if got, _, ok := s.resolveEnforcedConfinement(capsCtx, w, types.PlacementLocal, id, floor, "", composer.Baseline{}, runPlacement{vm: true}); !ok || got != types.CC3 {
+	if got, _, _, ok := s.resolveEnforcedConfinement(capsCtx, w, types.PlacementLocal, id, floor, "", composer.Baseline{}, runPlacement{vm: true}); !ok || got != types.CC3 {
 		t.Errorf("an unpooled VM: %q ok=%v %s, want CC3", got, ok, w.Body.String())
 	}
 }
@@ -298,7 +298,7 @@ func TestDispatchVMLaunchesAtTargetClass(t *testing.T) {
 		RunToken: "run-token", Image: "img", Policy: types.RunPolicySpec{MinConfinementClass: types.CC1},
 	})
 	if rn.createCalls != 1 {
-		t.Fatalf("the sandbox was not created; events: %s", auditDump(audit.events, run.ID))
+		t.Fatalf("the sandbox was not created; events: %s", auditDump(audit.snapshot(), run.ID))
 	}
 	if got := rn.lastSpec.ConfinementClass; got != types.CC1 {
 		t.Errorf("SandboxSpec.ConfinementClass = %q, want CC1", got)
@@ -311,7 +311,7 @@ func TestUnflooredVMClassUnchanged(t *testing.T) {
 	s := capsServer(&fakeRunner{})
 	id := installRunner(t, s, true, laptopCaps(types.CC1))
 	w := httptest.NewRecorder()
-	got, _, ok := s.resolveEnforcedConfinement(capsCtx, w, types.PlacementLocal, id, types.RunPolicySpec{MinConfinementClass: types.CC1}, "", composer.Baseline{}, runPlacement{vm: true})
+	got, _, _, ok := s.resolveEnforcedConfinement(capsCtx, w, types.PlacementLocal, id, types.RunPolicySpec{MinConfinementClass: types.CC1}, "", composer.Baseline{}, runPlacement{vm: true})
 	if !ok || got != types.CC1 {
 		t.Errorf("an unfloored VM: %q ok=%v %s, want CC1", got, ok, w.Body.String())
 	}
