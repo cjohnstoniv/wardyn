@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -1093,7 +1094,7 @@ func TestRunExecOverheadExcludesTheCommand(t *testing.T) {
 	}
 	start := histSeries(t, out, `wardyn_run_exec_overhead_seconds_sum{phase="start"}`)
 	reply := histSeries(t, out, `wardyn_run_exec_overhead_seconds_sum{phase="reply"}`)
-	if start+reply != total {
+	if math.Abs(start+reply-total) > 1e-6 {
 		t.Errorf("start %v + reply %v != total %v", start, reply, total)
 	}
 }

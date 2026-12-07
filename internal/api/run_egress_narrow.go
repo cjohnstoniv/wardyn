@@ -65,9 +65,9 @@ const (
 // egressEditInPlace marks an edit that narrowed the proxy in place instead of replacing it.
 type egressEditInPlace struct {
 	proxyWasBehind bool
-	// confirmed is set once the proxy's answer was confirmed, and readback is the time that took from the edit's start.
-	confirmed bool
-	readback  time.Duration
+	// began is when the edit started, set once the proxy took the narrowing. The edit's own success sets the
+	// readback time from it: the proxy's answer alone does not confirm the edit.
+	began time.Time
 }
 
 // narrowEdit is one in-place edit while it holds the run's lock.
@@ -162,8 +162,7 @@ func (s *Server) narrowRunEgress(r *http.Request, run types.AgentRun, edit liveE
 	}
 	res, rerr = ne.deliver(ctx)
 	if rerr == nil {
-		inPlace.confirmed, inPlace.readback = true, time.Since(began)
-		s.metrics.narrowingConfirmed(inPlace.readback)
+		inPlace.began = began
 	}
 	return res, rerr, inPlace
 }
