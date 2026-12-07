@@ -13,7 +13,7 @@ import { setExpectedPrincipal } from "./core";
 describe("approvalNotify.sendTest", () => {
   let fetchMock: ReturnType<typeof vi.fn>;
   const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
-  const at = "2026-12-06T10:00:00Z";
+  const at = new Date().toISOString();
 
   beforeEach(() => {
     fetchMock = vi.fn();
