@@ -13,11 +13,11 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
-- The run page's header shows the run's own recorded exit code, zero included, when the audit slice it holds has no `run.complete` row; the audit row is the fallback for an older run, and a driver's negative stand-in or a lost kernel policy's code is not shown as the agent's exit.
+- The run page's header shows the run's own recorded exit code, zero included, when the audit slice it holds has no `run.complete` row; the audit row is the fallback for an older run, and a driver's negative stand-in, a lost kernel policy's code, a diagnostic row and a row for an agent that never started are not shown as the agent's exit.
 - `wardyn session list` shows an unrevoked token past its expiry as `expired`, not `active`.
 - `wardyn run --wait` follows a truncated page of a failed run's `run.complete` rows, so a row on a later page is no longer missed.
-- `wardyn run get` and the run page's Credentials card show why a run's `az` sign-in was skipped (the `run.ado_cli.skip` row), as they do for a declined Azure DevOps lane.
-- The audit spool drain's held-back warning and quarantine error log a fixed error class and the SQLSTATE, not the store's error text, which can carry an archived event's action and outcome.
+- `wardyn run get` and the run page's Credentials card show why a run's `az` sign-in was skipped (the `run.ado_cli.skip` row), as they do for a declined Azure DevOps lane. The console reads the audit rows it already loads, so on a run with a very long trail the row can be missing from its view; `wardyn run get` reads the row itself.
+- The audit spool drain's held-back warning, quarantine error and deferred-tick warning log a fixed error class and the SQLSTATE (and an I/O error's errno words), not the store's error text, which can carry an archived event's action and outcome.
 - Under `GODEBUG=fips140=only`, the ids of an assistant suggestion row, an `llm.scan` row, a `run.agent_config.load` row and a move's work drive are derived as in every other mode, as the kept work folder's drive id already was.
 
 ## [0.11.1-rc.1] — 2026-12-07
