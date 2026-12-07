@@ -269,7 +269,7 @@ https://<your-wardyn-address>/api/v1/scm/azure-devops/callback
     - the owner's governance profile or the Wardyn boundary denies `login.microsoftonline.com`, or allows a list that lacks it on port 443;
     - the organisation relays the run's Azure DevOps token (`via_org`);
     - a registered runner does not advertise support;
-    - a server executor cannot prove its proxy is Wardyn 0.11.0-rc.12 or later.
+    - a remote-hosted runner cannot prove its proxy is Wardyn 0.11.0-rc.12 or later.
   - The official release tag qualifies as that proof. A mirror must be pinned by digest. Its manifest, index or verified image config must match a stamp from the release of the binary checking it.
 - A run's credential covers an onboarded workspace's repositories and the run's own `repo` alike.
   - It never covers `devcontainer_repo`, which the server clones.
