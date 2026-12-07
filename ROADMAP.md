@@ -55,6 +55,7 @@
 | **v0.11.0-rc.14** | rc.14: macOS VM Command Line Tools retries and CA trust, NUL-safe audit rows, a no-reading usage mark, ACR workload-identity image proof, a run's own git author, and Apple service refusal tags. | **Shipped (pre-alpha)** — `v0.11.0-rc.14`, 2026-12-06 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.11.0** | Extra containers, pausing, GPU runs, scheduled runs, Windows VM sandboxes (not yet tried with real Windows) and MCP servers in their own sandbox. Sites, team drives, runner labels, drains and walls, an AI assistant, run tracing and security defaults on. | **Shipped (pre-alpha)** — `v0.11.0`, 2026-12-06 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.11.1-rc.1** | rc.1: agent images on Node.js 24.23.0, a Teams approval channel that signs in with an Entra app, a test message for approval notifications, and fixes across runs, runners, audit and the console. | **Shipped (pre-alpha)** — `v0.11.1-rc.1`, 2026-12-07 (see [CHANGELOG.md](CHANGELOG.md)) |
+| **v0.11.1** | Agent images on Node.js 24.23.0, a Teams approval channel that signs in with an Entra app, a test message for approval notifications, and fixes across runs, runners, audit and the console. | **Shipped (pre-alpha)** — `v0.11.1`, 2026-12-07 (see [CHANGELOG.md](CHANGELOG.md)) |
 
 ## Planned
 
