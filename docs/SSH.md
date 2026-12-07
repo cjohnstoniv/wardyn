@@ -149,10 +149,10 @@ ssh <run-id>@<advertise-host> -p <port>
   address off `/healthz` and execs your local `ssh(1)` against it, so there is
   no connect string to copy.
 - It refuses a plain-http, non-loopback `--url` in every mode, before it reads `/healthz`; use `https://`.
-- With SSH tickets on it connects with no key, through a ticket of its own that opens a terminal only ([SSH tickets](#ssh-tickets)). `--print`, `--config` and `--json` still print the key form below, and `--key` connects with your key.
+- With SSH tickets on it connects with no key, through a ticket of its own that opens a terminal only ([SSH tickets](#ssh-tickets)). `--print` and `--config` show that connection's `wardyn run ssh-proxy` form (no ticket and no key in it, and the gateway's host key pinned in `~/.wardyn/known_hosts`), `--json` still prints the key form below, and `--key` connects, prints and configures with your key.
 - `wardyn run ssh --print <run-id>` emits that command
   instead of running it (for a script or a demo) and `--config` emits the
-  `ssh_config` block below — both byte-identical to what the card renders.
+  `ssh_config` block below — both byte-identical to what the card renders (with SSH tickets off, or with `--key`).
 - It is a separate command from `wardyn attach`, deliberately: `attach` mints a
   single-use ticket with your configured token (`WARDYN_TOKEN` or
   `WARDYN_ADMIN_TOKEN`) and carries it over a WebSocket.

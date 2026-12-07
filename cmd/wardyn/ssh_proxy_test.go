@@ -744,20 +744,51 @@ func TestTicketPath_ChoosesThePath(t *testing.T) {
 	}
 }
 
-func TestRunSSH_PrintModesKeepTheKeyForm(t *testing.T) {
-	homeWithKey(t, true)
+// --json keeps the key form; --print and --config show the ssh-proxy form the connection itself uses, with the host
+// key pinned, no ticket minted and none shown. --key keeps the key form in every mode.
+func TestRunSSH_PrintAndConfigShowTheProxyFormOnTickets(t *testing.T) {
+	home := homeWithKey(t, true)
 	hk := newTestHostKey(t)
 	on := newTicketFixture(t, ticketHealthz(hk, true, ""))
 	off := newTicketFixture(t, ticketHealthz(hk, false, ""))
-	for _, mode := range []string{"--print", "--config", "--json"} {
+	for _, mode := range []string{"--json"} {
 		got, _, err := runTicketCmd(t, sshCmd, on.url, "", strings.NewReader(""), testRunID, mode)
 		want, _, werr := runTicketCmd(t, sshCmd, off.url, "", strings.NewReader(""), testRunID, mode)
 		if err != nil || werr != nil || got != want {
 			t.Errorf("%s with tickets = %q (%v), want %q (%v) as without", mode, got, err, want, werr)
 		}
 	}
+	for _, mode := range []string{"--print", "--config"} {
+		key, _, err := runTicketCmd(t, sshCmd, on.url, "", strings.NewReader(""), testRunID, mode, "--key")
+		want, _, werr := runTicketCmd(t, sshCmd, off.url, "", strings.NewReader(""), testRunID, mode)
+		if err != nil || werr != nil || key != want {
+			t.Errorf("%s --key with tickets = %q (%v), want %q (%v) as without", mode, key, err, want, werr)
+		}
+	}
+
+	exe, _ := os.Executable()
+	line, err := proxyCommandLine(runtime.GOOS, exe, testRunID, "ssh", on.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := runTicketCmd(t, sshCmd, on.url, "", strings.NewReader(""), testRunID, "--config")
+	if want := ticketConfigBlock(on.url, testRunID, line); err != nil || cfg != want {
+		t.Errorf("--config = %q (%v), want %q", cfg, err, want)
+	}
+	printed, _, err := runTicketCmd(t, sshCmd, on.url, "", strings.NewReader(""), testRunID, "--print")
+	if err != nil || !strings.HasPrefix(printed, "ssh -o 'ProxyCommand=") || !strings.Contains(printed, "ssh-proxy") ||
+		!strings.Contains(printed, "-o StrictHostKeyChecking=yes") || !strings.HasSuffix(printed, " "+testRunID+"@wardyn-"+testRunID+"\n") {
+		t.Errorf("--print = %q (%v), want an ssh command through ssh-proxy with the pinned host key", printed, err)
+	}
+	if strings.Contains(cfg+printed, "tkt-") || strings.Contains(cfg+printed, "IdentityFile") || strings.Contains(printed, " -i ") {
+		t.Errorf("--config and --print show a ticket or a key:\n%s%s", cfg, printed)
+	}
 	if on.mints.Load() != 0 {
 		t.Errorf("mints = %d, want none", on.mints.Load())
+	}
+	kh, _ := os.ReadFile(filepath.Join(home, ".wardyn", "known_hosts"))
+	if !strings.HasPrefix(string(kh), gatewayHostKeyAlias(on.url)+" ") {
+		t.Errorf("known_hosts = %q, want the gateway's key pinned under %s", kh, gatewayHostKeyAlias(on.url))
 	}
 }
 

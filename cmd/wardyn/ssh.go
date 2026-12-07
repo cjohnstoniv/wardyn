@@ -78,8 +78,8 @@ no registered key: this command takes a 30-second single-use ticket for the one
 connection, and ssh reaches the run through 'wardyn run ssh-proxy' over the
 HTTPS API, with the gateway's host key pinned in ~/.wardyn/known_hosts. The
 ticket is never on the command line, in a URL or in a file, and an advertised
-ProxyCommand is not run. --print, --config and --json still print the key form.
---key connects with your registered key instead.
+ProxyCommand is not run. --print and --config show that connection's ssh-proxy
+form, pinning the host key the same way; --json still prints the key form. --key connects with your registered key instead.
 `,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -229,12 +229,26 @@ func runSSH(cmd *cobra.Command, c *sdk.Client, runID string, m sshModes) error {
 		printed += " -p " + port
 	}
 
+	// On the ticket path --config and --print show the ssh-proxy form the connection itself uses, with the gateway's
+	// host key pinned for it; --key shows the key form.
+	onTicket := gw.tickets && !m.key
 	if m.config {
-		fmt.Fprint(cmd.OutOrStdout(), sshConfigBlock(gw, runID, ""))
+		block := sshConfigBlock(gw, runID, "")
+		if onTicket {
+			if block, err = ticketHostBlock("ssh", c.BaseURL, gw, runID); err != nil {
+				return err
+			}
+		}
+		fmt.Fprint(cmd.OutOrStdout(), block)
 		return nil
 	}
 
 	if m.print {
+		if onTicket {
+			if printed, err = ticketPrintCommand(c.BaseURL, gw, runID); err != nil {
+				return err
+			}
+		}
 		fmt.Fprintln(cmd.OutOrStdout(), printed)
 		return nil
 	}
@@ -260,7 +274,7 @@ func runSSH(cmd *cobra.Command, c *sdk.Client, runID string, m sshModes) error {
 	if err := refuseSSHChannelsOff("ssh", gw); err != nil {
 		return err
 	}
-	if gw.tickets && !m.key {
+	if onTicket {
 		// The ticket path reaches the door over the HTTPS API: no key, and the advertised ProxyCommand is not run.
 		return runTicketSSH(cmd.Context(), c, gw, "ssh", runID, url.Values{"purpose": {sshTicketPurposes["ssh"]}}, nil, nil)
 	}
