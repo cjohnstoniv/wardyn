@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -216,6 +217,27 @@ func TestProtocolMismatchIsAProviderError(t *testing.T) {
 	p.refuseH2Mismatch(rec, shapePlain, mm, ruleSourceUpstreamProtocolMismatch, nil, "git.example", "git upstream error")
 	if rec.Code != http.StatusBadRequest || !strings.HasPrefix(rec.Body.String(), "git upstream error: peer answered HTTP/2") {
 		t.Errorf("plain: status %d body %q", rec.Code, rec.Body.String())
+	}
+}
+
+// A plain host's untrusted upstream certificate is still a 502, and says so in
+// X-Wardyn-Reason; any other failed upstream leg carries no reason header.
+func TestFailUpstreamMarksUntrustedCertificate(t *testing.T) {
+	p := newProxy(Options{RunID: uuid.New(), Policy: CompilePolicy(types.RunPolicySpec{})})
+	for name, c := range map[string]struct {
+		err  error
+		want string
+	}{
+		"unknown authority": {fmt.Errorf("x: %w", x509.UnknownAuthorityError{}), reasonTLSUntrusted},
+		"hostname":          {fmt.Errorf("x: %w", x509.HostnameError{Certificate: &x509.Certificate{DNSNames: []string{"other.example"}}, Host: "plain.example"}), reasonTLSUntrusted},
+		"expired":           {fmt.Errorf("x: %w", x509.CertificateInvalidError{Reason: x509.Expired}), reasonTLSUntrusted},
+		"refused":           {errors.New("connection refused"), ""},
+	} {
+		rec := httptest.NewRecorder()
+		p.failUpstream(rec, c.err, nil, "plain.example", "upstream error")
+		if got := rec.Header().Get("X-Wardyn-Reason"); rec.Code != http.StatusBadGateway || got != c.want {
+			t.Errorf("%s: status %d reason %q, want 502 and %q", name, rec.Code, got, c.want)
+		}
 	}
 }
 
