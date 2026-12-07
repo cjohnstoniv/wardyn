@@ -18,7 +18,7 @@ const running: AgentRun = {
   created_at: "now",
   updated_at: "now",
   created_by: "me",
-  agent: "claude-code",
+  agent: "codex-cli",
   repo: "acme/widgets",
   task: "",
   confinement_class: "CC2",
