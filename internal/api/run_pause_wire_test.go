@@ -43,7 +43,7 @@ func TestWireRunState(t *testing.T) {
 // TestRunReadsAnswerPaused: once a run's pause is stored, GET /runs/{id} and every form of GET /runs answer PAUSED
 // for it, while the store still holds RUNNING.
 func TestRunReadsAnswerPaused(t *testing.T) {
-	srv, ast, _ := meAttentionFixture(t)
+	srv, ast, aap := meAttentionFixture(t)
 	id := uuid.New()
 	now := time.Now().UTC()
 	ast.mu.Lock()
@@ -71,6 +71,14 @@ func TestRunReadsAnswerPaused(t *testing.T) {
 	member := ssoSession(t, "sub-member", "member@corp.example", oidc.RoleUser)
 	if runs := decodeRuns(t, doSSO(t, srv, http.MethodGet, "/api/v1/runs", member, "")); len(runs) != 1 || runs[0].State != types.RunPaused {
 		t.Errorf("a member's GET /runs = %d runs, first state %q, want one PAUSED run", len(runs), firstState(runs))
+	}
+	// status=needs reads the live set, projects attention, then windows it: a paused run held on an approval
+	// its owner can decide is in it, and reads PAUSED.
+	aap.mu.Lock()
+	aap.byID[uuid.UUID{14: 1}] = pendingRow(id, types.ApprovalEgressDomain, `{"host":"h1","mode":"wait_for_review"}`, nil)
+	aap.mu.Unlock()
+	if runs := decodeRuns(t, doSSO(t, srv, http.MethodGet, "/api/v1/runs?view=user&status=needs", member, "")); len(runs) != 1 || runs[0].State != types.RunPaused {
+		t.Errorf("GET /runs?status=needs = %d runs, first state %q, want one PAUSED run", len(runs), firstState(runs))
 	}
 
 	stored, err := ast.GetRun(context.Background(), id)

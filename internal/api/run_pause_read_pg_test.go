@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -42,6 +44,30 @@ func TestPG_PausedRunReadShowsThePauseAtOnce(t *testing.T) {
 	w := do(t, srv, http.MethodGet, "/api/v1/runs/"+created.ID.String(), adminToken, "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("GET run = %d %s, want 200", w.Code, w.Body.String())
+	}
+	// The plain list takes the store's page read, a path no in-memory fixture reaches.
+	lw := do(t, srv, http.MethodGet, "/api/v1/runs", adminToken, "")
+	if lw.Code != http.StatusOK {
+		t.Fatalf("GET runs = %d %s, want 200", lw.Code, lw.Body.String())
+	}
+	var listed []struct {
+		ID    uuid.UUID      `json:"id"`
+		State types.RunState `json:"state"`
+	}
+	if err := json.Unmarshal(lw.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	seen := false
+	for _, r := range listed {
+		if r.ID == created.ID {
+			seen = true
+			if r.State != types.RunPaused {
+				t.Errorf("GET /runs reads the paused run as %s, want PAUSED", r.State)
+			}
+		}
+	}
+	if !seen {
+		t.Errorf("GET /runs did not list run %s among %d runs", created.ID, len(listed))
 	}
 	var got struct {
 		State        types.RunState    `json:"state"`
