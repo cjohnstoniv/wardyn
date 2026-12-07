@@ -53,8 +53,15 @@ exit 0
 func baseRunIdle(t *testing.T, home, binDir, tmuxLog string, hold string, extraEnv ...string) (code int, out string) {
 	t.Helper()
 	cmd := exec.Command("timeout", hold, "bash", filepath.Join(binDir, "agent-run"), "--idle")
+	root := filepath.Dir(home) // baseBootEnv's own temp root
 	cmd.Env = append(os.Environ(), append([]string{
 		"HOME=" + home,
+		// Each run keeps its trust staging under its own root (no shared /tmp/wardyn, no mounted CA file) and
+		// skips the proxy wait (a numeric address, no DNS, zero seconds), so parallel runs share nothing and the
+		// hold is spent on boot, not on a proxy that is never there. agent_run_proxy_wait_test.go covers the wait.
+		"WARDYN_MITM_CA_DIR=" + filepath.Join(root, "ca"),
+		"WARDYN_TRUSTED_CA_PATH=" + filepath.Join(root, "no-trusted-ca.pem"),
+		"WARDYN_PROXY_URL=http://127.0.0.1:1", "WARDYN_PROXY_WAIT_SECS=0",
 		"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"TMUX_LOG=" + tmuxLog,
 		"WARDYN_REPOS=", "WARDYN_REPO_URL=", "WARDYN_MITM_CA_PEM=", "WARDYN_GITHUB_GRANT_ID=",
@@ -123,8 +130,8 @@ func TestAgentBaseIdle_NoSeedStartsNothing(t *testing.T) {
 func TestAgentBaseIdle_StartingPromptIsNotRunAsACommand(t *testing.T) {
 	t.Parallel()
 	home, binDir, tmuxLog := baseBootEnv(t)
-	// A roomy budget: the warning prints after prep, and a loaded -race runner
-	// must reach it before the timeout kills the script.
+	// A roomy budget: the warning prints after the proxy and trust setup, before
+	// workspace prep, and a loaded -race runner must reach it before the timeout.
 	code, out := baseRunIdle(t, home, binDir, tmuxLog, "8s",
 		"WARDYN_INTERACTIVE_START=agent", `WARDYN_INTERACTIVE_SEED=touch "$HOME/ran"`)
 	if code != 124 {
