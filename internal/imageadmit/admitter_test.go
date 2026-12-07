@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -243,6 +244,36 @@ func TestAdmitUnavailableSentences(t *testing.T) {
 				t.Fatalf("detail = %q (error %v), want %q", v.Detail, err, tc.want)
 			}
 		})
+	}
+}
+
+// A read made with wardynd's workload identity names the identity and the role it needs, never the auth file; an
+// Entra failure is its own cause.
+func TestUnavailableDetailNamesWorkloadIdentity(t *testing.T) {
+	const h = "registry.corp.example"
+	refused := &imageadmit.Unavailable{Cause: imageadmit.CauseUnauthorized, Host: h, Registry: h, HasCredential: true, Identity: true}
+	entraDown := &imageadmit.Unavailable{Cause: imageadmit.CauseIdentity, Host: h, Registry: h, Identity: true, Err: errors.New("Entra answered 400 (invalid_request)")}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"401 for the identity", refused, h + " refused wardynd's workload identity: grant it AcrPull on the registry (Container Registry Repository Reader in ABAC mode)"},
+		{"Entra failure", entraDown, "wardynd's workload identity could not get an Entra token: Entra answered 400 (invalid_request)"},
+		{"Entra failure without text", &imageadmit.Unavailable{Cause: imageadmit.CauseIdentity, Registry: h}, "wardynd's workload identity could not get an Entra token: no detail"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, a, _ := signedImage(t)
+			f.setErr("Manifest:1.4", tc.err)
+			v, err := admit(t, a, compile(t, s, corpCI()), ref)
+			wantReason(t, v, imageadmit.AdmissionUnavailable)
+			if err == nil || v.Detail != tc.want || strings.Contains(v.Detail, "WARDYN_REGISTRY_AUTH_FILE") {
+				t.Fatalf("detail = %q (error %v), want %q", v.Detail, err, tc.want)
+			}
+		})
+	}
+	if got := imageadmit.LogCause(entraDown); got != "identity" {
+		t.Errorf("LogCause = %q, want identity", got)
 	}
 }
 
