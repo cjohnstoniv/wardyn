@@ -187,7 +187,10 @@ describe("AppShell route announcement", () => {
       const real = globalThis[name];
       vi.spyOn(globalThis, name).mockImplementation(((...args: Parameters<typeof real>) => {
         const stack = new Error().stack ?? "";
-        if (name === "setInterval" && stack.includes("/jsdom/")) {
+        // Only the frame that called setInterval decides: a shell interval set during a jsdom-dispatched click
+        // has jsdom frames further down.
+        const caller = stack.split("\n").slice(1).find((l) => !l.includes("@vitest/spy") && !l.includes("app-shell-route-announce.test")) ?? "";
+        if (name === "setInterval" && caller.includes("/jsdom/")) {
           const id = (native.setInterval as (...a: unknown[]) => unknown)(...args);
           jsdomIntervals.add(id);
           return id;
