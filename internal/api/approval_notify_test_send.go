@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -97,13 +98,23 @@ func (s *Server) recordNotifyTestAudit(ctx context.Context, ev types.AuditEvent,
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), approvalNotifyAuditBound)
 	defer cancel()
 	done := make(chan bool, 1)
+	var panicked atomic.Bool
 	s.goBackground(func() {
 		defer func() { <-approvalNotifyAuditSlots }()
+		// goBackground does not recover, so a recorder that panics here would end the process. Only the class is
+		// logged: a panic value can carry anything the recorder held.
+		defer func() {
+			if recover() != nil {
+				panicked.Store(true)
+				warn("approval notify test: audit row not written, the recorder panicked")
+				done <- false
+			}
+		}()
 		done <- s.recordAuditDurably(actx, ev)
 	})
 	select {
 	case ok := <-done:
-		if !ok {
+		if !ok && !panicked.Load() {
 			warn("approval notify test: audit row not written")
 		}
 	case <-actx.Done():

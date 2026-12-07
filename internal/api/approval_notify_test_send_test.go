@@ -407,8 +407,46 @@ func TestApprovalNotifyTestSend_OutstandingAuditWritesAreBounded(t *testing.T) {
 			t.Fatalf("%s = %d; body=%s", id, w.Code, w.Body.String())
 		}
 	}
-	// Each answer waited out its bound, so every started write has reached the recorder by now.
+	// The writes start in goroutines, so wait for them to reach the recorder. No fifth goroutine exists to overshoot.
+	deadline := time.Now().Add(5 * time.Second)
+	for int(rec.calls.Load()) < cap(approvalNotifyAuditSlots) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
 	if n := int(rec.calls.Load()); n != cap(approvalNotifyAuditSlots) {
 		t.Errorf("recorder saw %d writes behind %d slots, want %d", n, cap(approvalNotifyAuditSlots), cap(approvalNotifyAuditSlots))
+	}
+}
+
+// panickingRecorder panics on every write.
+type panickingRecorder struct{ calls atomic.Int32 }
+
+func (r *panickingRecorder) Record(context.Context, types.AuditEvent) error {
+	r.calls.Add(1)
+	panic("recorder state that must not be logged")
+}
+
+// A recorder that panics in the post-delivery write does not end the process: the answer is still returned, the
+// write's slot is released, and the next test still reaches the recorder.
+func TestApprovalNotifyTestSend_PanickingRecorderIsContained(t *testing.T) {
+	rec := &panickingRecorder{}
+	url, got := notifyReceiver(t, http.StatusOK)
+	now := time.Now()
+	srv, _ := notifyTestServerWith(t, map[string]string{"ops": url}, &now, rec)
+	for i := 1; i <= 2; i++ {
+		w := doSSO(t, srv, http.MethodPost, notifyTestPath, secAdmin(t), "")
+		var resp approvalNotifyTestResponse
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &resp) != nil || !resp.Accepted {
+			t.Fatalf("test %d = %d %s, want 200 with the delivery outcome", i, w.Code, w.Body.String())
+		}
+		srv.WaitBackground()
+		if n := len(approvalNotifyAuditSlots); n != 0 {
+			t.Fatalf("after test %d %d audit slots are still held, want 0", i, n)
+		}
+		if n := int(rec.calls.Load()); n != i {
+			t.Fatalf("after test %d the recorder was called %d times, want %d", i, n, i)
+		}
+	}
+	if len(got()) != 2 {
+		t.Errorf("receiver saw %d posts, want 2", len(got()))
 	}
 }
