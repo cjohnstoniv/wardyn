@@ -38,7 +38,7 @@ None.
 
 ### Security
 
-- The agent-base image, agent-codex-cli and the third Node.js-based agent image now build on Node.js 24.23.0 (`node:24-trixie-slim`), which carries the fixes for seven HIGH Node.js CVEs present in 24.22.1, and on the base image's newer Debian trixie packages.
+- The agent-base, agent-codex-cli and agent-claude-code images now build on Node.js 24.23.0 (`node:24-trixie-slim`), which carries the fixes for seven HIGH Node.js CVEs present in 24.22.1, and on the base image's newer Debian trixie packages.
 
 ### Added
 
