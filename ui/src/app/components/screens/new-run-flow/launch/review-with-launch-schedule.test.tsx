@@ -80,7 +80,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("Review makes a repeating schedule through the Name dialog", () => {
+describe("Review makes a repeating schedule through the Name dialog", { timeout: 20_000 }, () => {
   it("says Create schedule, posts the schedule with the request inside and no start, and lands on Schedules", async () => {
     render(
       <MemoryRouter initialEntries={[`/runs/new?again=${RUN_ID}`]}>

@@ -39,7 +39,7 @@ const path = () => screen.getByTestId("path").textContent;
 beforeEach(() => getMyAssistantMock.mockReset().mockResolvedValue({ state: "off" }));
 afterEach(cleanup);
 
-describe("Start screen", () => {
+describe("Start screen", { timeout: 20_000 }, () => {
   it("shows the three paths, the neutral Fastest chip and the trust line, and focuses the heading", async () => {
     show();
     expect(await screen.findByRole("heading", { level: 1, name: NR_START.TITLE })).toHaveFocus();

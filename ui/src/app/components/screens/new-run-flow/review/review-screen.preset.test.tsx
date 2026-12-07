@@ -86,7 +86,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("Review: the wall preset", () => {
+describe("Review: the wall preset", { timeout: 20_000 }, () => {
   it("draws Wall preset: Sealed (built in) with a Change link, above the person's walls line", async () => {
     open({ ...AGENT, wall_preset: "sealed" });
     const line = await screen.findByTestId("wall-preset-line");

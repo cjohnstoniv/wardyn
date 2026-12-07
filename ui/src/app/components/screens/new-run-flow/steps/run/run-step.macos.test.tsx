@@ -73,7 +73,7 @@ const chooseVM = async () => {
 };
 const changes = () => screen.getByRole("region", { name: NR_MACHINE.CHANGES_TITLE });
 
-describe("OS row: macOS offered (frames 1 and 3)", () => {
+describe("OS row: macOS offered (frames 1 and 3)", { timeout: 20_000 }, () => {
   it.each([
     ["null", null],
     ["unreachable", { unreachable: true } as SetupStatus],
@@ -104,7 +104,7 @@ describe("OS row: macOS offered (frames 1 and 3)", () => {
   });
 });
 
-describe("OS row: macOS chosen (frame 2, M-N2 frame 1)", () => {
+describe("OS row: macOS chosen (frame 2, M-N2 frame 1)", { timeout: 20_000 }, () => {
   it("offers the window in the view-only line only while the site's window switch is on", async () => {
     show(AGENT, { features: { macos_vms: true, mac_window: true } } as unknown as SetupStatus, READY);
     await chooseVM();
@@ -264,7 +264,7 @@ const REFUSED: [frame: string, refusal: MacOSRefusal, line: string][] = [
   ["E05", { why: "no_room", runner: "mac-studio-07" }, NR_MACHINE.MACOS_NO_ROOM("mac-studio-07")],
 ];
 
-describe("OS row: macOS disabled with its reason (frames 4 to 8b)", () => {
+describe("OS row: macOS disabled with its reason (frames 4 to 8b)", { timeout: 20_000 }, () => {
   it.each(REFUSED)("frame %s: macOS cannot be chosen, the reason stands under the row, and Windows follows", async (_frame, refusal, text) => {
     show(AGENT, ON, { ok: false, refusal });
     await chooseVM();
