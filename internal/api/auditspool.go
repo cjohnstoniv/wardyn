@@ -463,7 +463,8 @@ func (a *AuditSpool) Drain(ctx context.Context, rec audit.Recorder, batch int) (
 			slog.String("event_id", suspect.ID.String()),
 			slog.String("action", suspect.Action),
 			slog.Int("attempts", a.poisonHits),
-			slog.Any("err", replayErr))
+			slog.String("store_error_class", storeErrorClass(replayErr)),
+			slog.String("sqlstate", storeErrorSQLState(replayErr)))
 	}
 	if suspectIdx >= 0 && (provenUp || a.poisonProven) {
 		// Only ever reached when something was actually blocked behind it. A
@@ -831,7 +832,8 @@ func (a *AuditSpool) quarantineLine(ctx context.Context, line []byte, ev types.A
 		slog.String("event_id", ev.ID.String()),
 		slog.String("action", ev.Action),
 		slog.Int("attempts", a.poisonHits),
-		slog.Any("err", cause))
+		slog.String("store_error_class", storeErrorClass(cause)),
+		slog.String("sqlstate", storeErrorSQLState(cause)))
 	return nil
 }
 
