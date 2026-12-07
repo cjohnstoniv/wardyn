@@ -154,8 +154,7 @@ func componentEnvNames(def types.ComponentDefinition) []string {
 // and dispatch's follow after a space: the JVM keeps the last -D of a property, so Wardyn's proxy properties stay
 // authoritative on a conflict while the component's heap and other options still apply. Both apply only over
 // dispatch's own value and only for an organisation's component: a person's own saved or inline component never
-// changes a value dispatch set. A later component never writes over a name an earlier one wrote (the run's admission
-// refuses two components that both set a name). The proxy and trust variables are in neither list, and GOPROXY and
+// changes a value dispatch set. A later component never writes over a name an earlier one wrote. The proxy and trust variables are in neither list, and GOPROXY and
 // GOSUMDB are not either: a value already set for them is never replaced, only the site's artifact redirect sets
 // them. The proxy and trust names are refused when a component is written (types.ValidComponentEnvName).
 var (
