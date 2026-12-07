@@ -9,6 +9,7 @@ import type { ApprovalRequest, ApprovalScope } from "../../lib/types";
 import { REAUTH_ROW, oidcHoldProvider, reauthAudience, reauthRowHint } from "./model-access-copy";
 import { OIDC_SIGN_IN } from "./copy/oidc-signin";
 import { DECIDERS_INBOX } from "./copy/deciders-inbox";
+import { RULES_UNREADABLE } from "./copy/approvals";
 import { aboveCap } from "./reason-dialog";
 import { useModelAccessDoor, useClaimModelAccessDoor, useShellSetupStatus } from "./model-access-context";
 import { resolveDoor } from "../../lib/model-access";
@@ -57,6 +58,8 @@ export function ScopeMenu({
   maxScope,
   latestCap,
   triggerClassName,
+  triggerRef,
+  rulesUnreadable = false,
   disabled,
   onMenuLost,
   onPick,
@@ -73,6 +76,10 @@ export function ScopeMenu({
   // The cap as of the newest answer received, which a pick is checked against instead of the last render's.
   latestCap: () => ApprovalScope | undefined;
   triggerClassName?: string;
+  // The approval rules cannot be read: the cap is Once, and the hints say so rather than blaming a unit's rule.
+  rulesUnreadable?: boolean;
+  // The caret's own element, for a caller that returns focus to it.
+  triggerRef?: React.Ref<HTMLButtonElement>;
   // The row's own button state (who may act, walls, a decision outstanding): the caret follows it and an open menu closes.
   disabled: boolean;
   // Called when an open menu is taken away (its row turned off, or left the strip), so the strip can place focus.
@@ -103,8 +110,14 @@ export function ScopeMenu({
   const alwaysDisabled = !hasWorkspace || !securityOperator;
   const alwaysReason = !securityOperator ? SECURITY_ONLY_REASON : ALWAYS_NEEDS_WORKSPACE;
 
-  const capReason = maxScope ? DECIDERS_INBOX.SCOPE_CAP(APPROVAL_SCOPE_LABEL[maxScope].replace(/…$/, "")) : "";
-  const hintFor = (s: ApprovalScope) => (aboveCap(s, maxScope) ? capReason : hints[s]);
+  const capReason = rulesUnreadable
+    ? RULES_UNREADABLE.SCOPE_HINT
+    : maxScope
+      ? DECIDERS_INBOX.SCOPE_CAP(APPROVAL_SCOPE_LABEL[maxScope].replace(/…$/, ""))
+      : "";
+  // Deny keeps its own words for Once: "Allows this one request" is a statement about approving.
+  const hintFor = (s: ApprovalScope) =>
+    aboveCap(s, maxScope) ? capReason : rulesUnreadable && verb === "approve" && s === "once" ? RULES_UNREADABLE.ONCE_HINT : hints[s];
 
   // A cap that tightens under an open Until picker takes the picker away, with any half-typed time.
   const untilCapped = aboveCap("until", maxScope);
@@ -172,7 +185,7 @@ export function ScopeMenu({
       <PopoverTrigger asChild>
         {/* Deliberately not named "…approve…"/"…deny…" — see the row comment
             above this component's two mount sites. */}
-        <Button size="sm" variant={verb === "approve" ? "info" : "outline"} className={cn("h-7 w-6 p-0", triggerClassName)} aria-label="More options" disabled={disabled}>
+        <Button ref={triggerRef} size="sm" variant={verb === "approve" ? "info" : "outline"} className={cn("h-7 w-6 p-0", triggerClassName)} aria-label="More options" disabled={disabled}>
           <ChevronDown className="size-3.5" />
         </Button>
       </PopoverTrigger>

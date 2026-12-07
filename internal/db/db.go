@@ -192,8 +192,7 @@ func migrateOn(ctx context.Context, db migrationExecutor, allowUnknown bool, fsy
 
 	// Before anything is written: check whether a newer wardynd migrated this database, or it was
 	// migrated under a retired name (retiredMigrations), which is not a downgrade at all.
-	shipped := append(slices.Clone(names), slices.Sorted(maps.Keys(retiredMigrations))...)
-	unknown, err := unknownAppliedMigrations(ctx, db, shipped)
+	unknown, err := unknownAppliedMigrations(ctx, db, withRetiredNames(names))
 	if err != nil {
 		return err
 	}
@@ -773,6 +772,60 @@ func triggerMigrationFiles(trigger string) ([]string, error) {
 			return nil, fmt.Errorf("db: read migration %s: %w", e.Name(), err)
 		}
 		if strings.Contains(string(body), "TRIGGER "+trigger) {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+// withRetiredNames is the names a database may record without being newer than this binary: the shipped
+// filenames and the retired ones (retiredMigrations).
+func withRetiredNames(shipped []string) []string {
+	return append(slices.Clone(shipped), slices.Sorted(maps.Keys(retiredMigrations))...)
+}
+
+// missingMigrations returns, in shipped's order, the shipped names applied does not record. The names are
+// literal: wardynd's startup applies a shipped migration its ledger does not name, so a database that records only
+// a retired alias of one would run it again. A retired alias is an allowed extra name, not a stand-in.
+func missingMigrations(shipped, applied []string) []string {
+	var missing []string
+	for _, name := range shipped {
+		if !slices.Contains(applied, name) {
+			missing = append(missing, name)
+		}
+	}
+	return missing
+}
+
+// AppliedMigrationProblems compares the migrations conn's database records with this binary's: unknown are
+// the recorded names this binary does not ship, retired names excepted, by the very check wardynd refuses to
+// start on (unknownAppliedMigrations), and missing are the shipped names the database lacks, literally. Both
+// empty means the database holds every name this binary ships and none it refuses.
+func AppliedMigrationProblems(ctx context.Context, conn *pgxpool.Conn) (missing, unknown []string, err error) {
+	shipped, err := ShippedMigrations()
+	if err != nil {
+		return nil, nil, err
+	}
+	if unknown, err = unknownAppliedMigrations(ctx, conn, withRetiredNames(shipped)); err != nil {
+		return nil, nil, err
+	}
+	var applied []string
+	if err := conn.QueryRow(ctx, `SELECT COALESCE(array_agg(filename), ARRAY[]::text[]) FROM schema_migrations`).Scan(&applied); err != nil {
+		return nil, nil, fmt.Errorf("db: list applied migrations: %w", err)
+	}
+	return missingMigrations(shipped, applied), unknown, nil
+}
+
+// ShippedMigrations is the filenames of every migration this binary ships, in byte order.
+func ShippedMigrations() ([]string, error) {
+	entries, err := migrationFS.ReadDir("migrations")
+	if err != nil {
+		return nil, fmt.Errorf("db: read migrations dir: %w", err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".sql") {
 			names = append(names, e.Name())
 		}
 	}

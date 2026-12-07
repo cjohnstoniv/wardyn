@@ -96,3 +96,52 @@ func TestAgentRunPrepareTwoHarnessesLayersOnce(t *testing.T) {
 		t.Errorf("state file = %s (%v), want run1's drive loaded with 2 installed", b, err)
 	}
 }
+
+// A drive's skill installs on a macOS guest whose ~/.wardyn an older guest agent left unwritable to the agent with
+// its CA files in it: Init gives the folder to the agent (agentWardynDir), and the installer stages there, takes
+// the skill into ~/.claude/skills and records the run's outcome, which the server reads as reported.
+func TestAgentConfigInstallsAfterInitGivesTheAgentWardyn(t *testing.T) {
+	uid, gid := uint32(os.Getuid()), uint32(os.Getgid())
+	setVar(t, &trustedOwnerUID, uid)
+	r := newLaunchRig(t, map[string]string{"WARDYN_TASK_MODE": "exec", "WARDYN_RUN_ID": "run1"})
+	drive := filepath.Join(r.home, "drive")
+	r.a.Env["WARDYN_AGENT_CONFIG_DIRS"] = drive
+	skill := drive + "/.claude/skills/hello/SKILL.md"
+	if err := os.MkdirAll(filepath.Dir(skill), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skill, []byte("drive hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wardyn := filepath.Join(r.home, ".wardyn")
+	if err := os.Mkdir(wardyn, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wardyn, "ca.pem"), []byte("CA"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(wardyn, 0o555); err != nil { // root's 0755 to the agent: it cannot make a stage there
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(wardyn, 0o700) })
+	if err := agentWardynDir(r.home, "/", uid, gid); err != nil {
+		t.Fatal(err)
+	}
+	if code := r.a.Main([]string{"make test"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, r.stderr.String())
+	}
+	if b, err := os.ReadFile(r.home + "/.claude/skills/hello/SKILL.md"); err != nil || string(b) != "drive hello" {
+		t.Fatalf("skill = %q, %v\n%s", b, err, r.stderr.String())
+	}
+	b, err := os.ReadFile(filepath.Join(wardyn, agentconfig.StateFile))
+	if err != nil {
+		t.Fatalf("no outcome recorded: %v\n%s", err, r.stderr.String())
+	}
+	var st agentconfig.State
+	if err := json.Unmarshal(b, &st); err != nil || st.Run != "run1" || len(st.Drives) != 1 || st.Drives[0].Outcome != agentconfig.OutcomeLoaded {
+		t.Errorf("state file = %s (%v), want run1's drive loaded", b, err)
+	}
+	if _, err := os.Lstat(filepath.Join(wardyn, "ca.pem")); !os.IsNotExist(err) {
+		t.Errorf("the older agent's CA file is left: %v", err)
+	}
+}

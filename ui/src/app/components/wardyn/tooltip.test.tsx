@@ -23,13 +23,15 @@ const sleep = (ms: number) => act(() => new Promise<void>((r) => setTimeout(r, m
 const SLOW = { timeout: 3000 };
 // jsdom's :focus-visible heuristic keeps state between tests in a file, so a Tab in a later
 // test may not count as keyboard focus. Tests that are about what happens after keyboard
-// focus say so explicitly; the click test below uses jsdom's own answer.
-function keyboardFocus() {
+// focus say so explicitly. jsdom 31 matches :focus-visible on any focus, so the click test
+// gives the browser's answer for a mouse click (not focus-visible) the same way.
+function focusVisible(visible: boolean) {
   const real = Element.prototype.matches;
   return vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, sel: string) {
-    return sel === ":focus-visible" ? true : real.call(this, sel);
+    return sel === ":focus-visible" ? visible : real.call(this, sel);
   });
 }
+const keyboardFocus = () => focusVisible(true);
 
 describe("Tooltip", () => {
   afterEach(() => vi.restoreAllMocks());
@@ -124,6 +126,7 @@ describe("Tooltip", () => {
   });
 
   it("a mouse click that focuses the trigger does not open it (focus-visible only)", async () => {
+    focusVisible(false);
     const { user, trigger } = setup();
     await user.click(trigger);
     // The pointer also hovers; take it off so only the focus path could still open it.

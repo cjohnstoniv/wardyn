@@ -32,7 +32,7 @@ export interface CustomComponentProps {
 
 const hostsOf = (text: string): string[] => text.split(/[\s,]+/).filter(Boolean);
 
-export function CustomComponentDialog({ names, namesFailure, residentAllowed, secretsPath, onAttach, onClose }: CustomComponentProps) {
+export function CustomComponentShortForm({ names, namesFailure, residentAllowed, secretsPath, onAttach, onClose }: CustomComponentProps) {
   const id = React.useId();
   const [name, setName] = React.useState("");
   const [hostText, setHostText] = React.useState("");

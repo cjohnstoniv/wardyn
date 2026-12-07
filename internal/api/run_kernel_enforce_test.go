@@ -208,3 +208,27 @@ func TestDispatch_KernelEnforceRefusedForRunInputs(t *testing.T) {
 		})
 	}
 }
+
+// The two refusals about the deployment name the substrate, never an "executor", and are pinned word for word.
+func TestKernelEnforceRefusal_SubstrateSentences(t *testing.T) {
+	on := types.RunPolicySpec{Kernel: &types.KernelControls{Enforce: types.KernelEnforceOn}}
+	run := types.AgentRun{ConfinementClass: types.CC1, MachineKind: types.MachineContainer}
+	cases := []struct {
+		name string
+		edit func(*Server)
+		want string
+	}{
+		{"switches", func(s *Server) { s.cfg.KernelEnforceK8s = false },
+			"kernel.enforce: on needs the Kubernetes substrate's switch (WARDYN_K8S_KERNEL_ENFORCE) and the Kubernetes ground-truth sensor, and this deployment has not both."},
+		{"substrate", func(s *Server) { s.cfg.RunnerTarget = "docker" },
+			"kernel.enforce: on runs only on the Kubernetes substrate, and this server's substrate is not one."},
+	}
+	for _, tc := range cases {
+		s := &Server{}
+		s.cfg.RunnerTarget, s.cfg.KernelEnforceK8s, s.cfg.GroundtruthK8sSensor = "k8s", true, true
+		tc.edit(s)
+		if got := s.kernelEnforceRefusal(run, on); got != tc.want {
+			t.Errorf("%s: refusal %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

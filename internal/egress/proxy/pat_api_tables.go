@@ -9,27 +9,22 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/cjohnstoniv/wardyn/internal/patscope"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// The closed operation tables of the git_pat forge API door (pat_api.go). A
-// request is admitted only when its method and path equal a row of its forge's
-// table, under a repository path the grant names. Nothing is matched by prefix,
-// so a path the table does not list is refused, never guessed at.
-//
-// What a table never lists, by design: merge and auto-merge, writes to
-// repository files and commits (they bypass the receive-pack content and branch
-// checks), GraphQL and search, project metadata (GitLab returns runner tokens to
-// a maintainer), variables, hooks, keys, tokens, members and exports, and any
-// endpoint that does not sit under one repository's own path.
+// The closed operation tables of the git_pat forge API door (pat_api.go) are internal/patscope's: a
+// request is admitted only when its method and path equal a row of its forge's table, under a repository
+// path the grant names. Nothing is matched by prefix, so a path the table does not list is refused, never
+// guessed at.
 
 // patAPIKind is what a row does, which is what access: read judges.
-type patAPIKind int
+type patAPIKind = patscope.Kind
 
 const (
-	patAPIRead    patAPIKind = iota // GET of the repository's own data
-	patAPICreate                    // open a merge or pull request
-	patAPIComment                   // comment on a merge or pull request, or on an issue
+	patAPIRead    = patscope.Read    // GET of the repository's own data
+	patAPICreate  = patscope.Create  // open a merge or pull request
+	patAPIComment = patscope.Comment // comment on a merge or pull request, or on an issue
 )
 
 type patAPIRow struct {
@@ -57,23 +52,15 @@ type patAPIForge struct {
 	check func(row patAPIRow, tail []patAPISeg, repo string, f *patAPIFields) string
 }
 
-func patAPIReads(tails ...string) []patAPIRow {
-	rows := make([]patAPIRow, len(tails))
-	for i, t := range tails {
-		rows[i] = patAPIRow{http.MethodGet, t, patAPIRead}
+// patAPIRowsOf is forge's patscope table as the door reads it.
+func patAPIRowsOf(forge string) []patAPIRow {
+	rows := patscope.Rows(forge)
+	out := make([]patAPIRow, len(rows))
+	for i, r := range rows {
+		out[i] = patAPIRow{r.Method, r.Tail, r.Kind}
 	}
-	return rows
+	return out
 }
-
-func patAPIWrites(kind patAPIKind, tails ...string) []patAPIRow {
-	rows := make([]patAPIRow, len(tails))
-	for i, t := range tails {
-		rows[i] = patAPIRow{http.MethodPost, t, kind}
-	}
-	return rows
-}
-
-func patAPIRowsOf(groups ...[]patAPIRow) []patAPIRow { return slices.Concat(groups...) }
 
 // patAPIForges is keyed by the grant's forge. generic has no table: a forge the
 // proxy knows no API shape for is refused whole.
@@ -82,53 +69,19 @@ var patAPIForges = map[string]*patAPIForge{
 		repo:   gitlabRepo,
 		header: func(tok string) (string, string) { return "Private-Token", tok },
 		check:  gitlabCheck,
-		rows: patAPIRowsOf(
-			patAPIReads(
-				"merge_requests", "merge_requests/{n}", "merge_requests/{n}/changes", "merge_requests/{n}/diffs",
-				"merge_requests/{n}/commits", "merge_requests/{n}/notes", "merge_requests/{n}/notes/{n}",
-				"issues", "issues/{n}", "issues/{n}/notes", "issues/{n}/notes/{n}",
-				"repository/branches", "repository/branches/*", "repository/tags", "repository/tags/*",
-				"repository/commits", "repository/commits/*", "repository/commits/*/diff", "repository/compare",
-				"repository/tree", "repository/files/{f}", "repository/files/{f}/raw",
-				"repository/blobs/*", "repository/blobs/*/raw", "repository/{archive}",
-				"pipelines", "pipelines/{n}", "pipelines/{n}/jobs", "jobs", "jobs/{n}",
-			),
-			patAPIWrites(patAPICreate, "merge_requests"),
-			patAPIWrites(patAPIComment, "merge_requests/{n}/notes", "issues/{n}/notes"),
-		),
+		rows:   patAPIRowsOf(types.PATForgeGitLab),
 	},
 	types.PATForgeGitea: {
 		repo:   giteaRepo,
 		header: func(tok string) (string, string) { return "Authorization", "token " + tok },
 		check:  giteaCheck,
-		rows: patAPIRowsOf(
-			patAPIReads(
-				"pulls", "pulls/{n}", "pulls/{n}.diff", "pulls/{n}.patch", "pulls/{n}/files", "pulls/{n}/commits",
-				"issues", "issues/{n}", "issues/{n}/comments", "issues/comments", "issues/comments/{n}",
-				"branches", "branches/**", "tags", "tags/*", "commits", "commits/*/status", "commits/*/statuses",
-				"git/commits/*", "git/trees/*", "git/blobs/*", "compare/**", "statuses/*",
-				"actions/runs", "actions/runs/{n}", "actions/runs/{n}/jobs", "actions/jobs",
-				"contents", "contents/**", "raw/**", "media/**", "archive/**",
-			),
-			patAPIWrites(patAPICreate, "pulls"),
-			patAPIWrites(patAPIComment, "issues/{n}/comments"),
-		),
+		rows:   patAPIRowsOf(types.PATForgeGitea),
 	},
 	types.PATForgeBitbucketServer: {
 		repo:   bitbucketRepo,
 		header: func(tok string) (string, string) { return "Authorization", "Bearer " + tok },
 		check:  bitbucketCheck,
-		rows: patAPIRowsOf(
-			patAPIReads(
-				"pull-requests", "pull-requests/{n}", "pull-requests/{n}/changes", "pull-requests/{n}/diff",
-				"pull-requests/{n}/commits", "pull-requests/{n}/activities", "pull-requests/{n}/comments",
-				"pull-requests/{n}/comments/{n}",
-				"branches", "tags", "commits", "commits/*", "commits/*/changes",
-				"compare/changes", "compare/commits", "browse", "browse/**", "raw/**", "files", "files/**", "archive",
-			),
-			patAPIWrites(patAPICreate, "pull-requests"),
-			patAPIWrites(patAPIComment, "pull-requests/{n}/comments"),
-		),
+		rows:   patAPIRowsOf(types.PATForgeBitbucketServer),
 	},
 }
 

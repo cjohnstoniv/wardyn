@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 
@@ -193,6 +194,36 @@ func TestProxyMAC_AnEngineThatRefusesItStillGetsAProxy(t *testing.T) {
 				t.Fatalf("log = %q, want both warnings to begin %q", out, "docker: "+c.step)
 			}
 		})
+	}
+}
+
+// TestProxyMAC_ARefusedCreateOnARunnerSettlesItsOwnKeyOnce: a create that names the MAC and is refused settles the
+// key it was handed, once and by that key, before the second attempt takes a key of its own. A settlement of
+// whatever producer the run has (the zero hash) could reach a proxy another revive started in between.
+func TestProxyMAC_ARefusedCreateOnARunnerSettlesItsOwnKeyOnce(t *testing.T) {
+	f := newFakeDocker()
+	f.images["busybox:latest"] = true
+	refused := 0
+	m := macRefusingDocker{fakeDocker: f, refused: &refused, named: map[string]bool{}}
+	sink := newFakeSink()
+	d := newWithClient(m, Config{ProxyImage: "wardyn-proxy:dev", InternalNetwork: "wardyn-internal",
+		RunnerID: "runner-1", DecisionSink: sink, Evidence: &memEvidence{m: map[uuid.UUID][]byte{}}})
+	ctx := context.Background()
+	spec := testSpec()
+	sb, err := d.CreateSandbox(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.ReplaceProxy(ctx, sb.Ref, renderedTestConfig(t, "fresh")); err != nil {
+		t.Fatal(err)
+	}
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	// In order: the create's refused key, the replaced proxy's, and the replace's refused key.
+	keys := sink.succeeded[spec.RunID]
+	if refused != 2 || len(keys) != 4 || !slices.Equal(sink.gone, keys[:3]) || !sink.live[spec.RunID] {
+		t.Fatalf("%d refusals, %d keys, settled %x, live %v; want each refused create's key and the replaced proxy's settled once by key, and the last key live",
+			refused, len(keys), sink.gone, sink.live[spec.RunID])
 	}
 }
 

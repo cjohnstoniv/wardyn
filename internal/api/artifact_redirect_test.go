@@ -167,7 +167,7 @@ func TestAppendNetworkRedirectDenials(t *testing.T) {
 		{From: "ghcr.io", To: "registry.corp.internal"},                                  // network-only -> deny ghcr.io
 		{From: "https://registry.npmjs.org/", To: "https://corp/npm/", Ecosystem: "npm"}, // ecosystem -> no deny
 	}}
-	got := appendNetworkRedirectDenials([]string{"existing.example"}, sc)
+	got := appendNetworkRedirectDenials([]string{"existing.example"}, sc, nil)
 	set := map[string]bool{}
 	for _, d := range got {
 		set[d] = true

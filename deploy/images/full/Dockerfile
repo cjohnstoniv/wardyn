@@ -20,8 +20,8 @@
 # go >= 1.26 (running go 1.23.5; GOTOOLCHAIN=local)". Keep this at or above the
 # `toolchain` line of the repos you build (this digest is go1.27.4, the toolchain
 # wardyn itself pins). Bump the pin rather than relaxing GOTOOLCHAIN.
-FROM golang:1.27.4@sha256:5e8afd493a7124a8586e134d9b532731161d4b9becf9dee5a5956b107426f93d AS goroot
-FROM rust:1.99.0-slim-trixie@sha256:2752b332db73fdbb7dc576f06c82ed1f312005784ef913d7e04a28f5f55dc581 AS rustroot
+FROM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS goroot
+FROM rust:1.100.1-slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS rustroot
 
 # Not digest-pinned: this is a locally-built image tag (produced by
 # deploy/images/claude-code/Dockerfile), not a registry image — it has no
@@ -191,7 +191,10 @@ RUN install -d -o agent -g agent /home/agent/go /home/agent/.cache /home/agent/.
 # expected. The user's ~/.m2/settings.xml stays theirs: Maven merges it over
 # this file by proxy id, so a run's own default there
 # (hostrules.MavenProxySettings, same ids) wins where the sandbox proxy URL is
-# not wardyn-proxy:3128. A Maven that mvnw or SDKMAN brings has its own conf
+# not wardyn-proxy:3128. The host, port and nonProxyHosts baked here are the ones
+# hostrules.MavenProxySettings gives the default proxy (javatrust.NonProxyHostsFor
+# for wardyn-proxy); TestMavenSettings_FullImageKeepsPackagedGlobalSettings fails
+# when they differ. A Maven that mvnw or SDKMAN brings has its own conf
 # and reads only the user file. Loopback stays direct so jsoup's local
 # integration-test server isn't proxied.
 RUN install -d -o agent -g agent /home/agent/.m2

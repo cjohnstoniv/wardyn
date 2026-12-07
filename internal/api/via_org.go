@@ -415,7 +415,7 @@ func viaOrgSlotNewer(a, b store.PolicySlot) bool {
 func (s *Server) viaOrgEngineOptions(run *viaOrgRun) proxy.ViaOrgEngineOptions {
 	return proxy.ViaOrgEngineOptions{
 		Client: &http.Client{Transport: viaOrgTransport{s: s, run: run}},
-		Dial:   s.viaOrgDial, LookupIP: s.viaOrgLookupIP,
+		Dial:   s.viaOrgDial, LookupIP: s.viaOrgLookupIP, DialBudget: viaOrgDialTimeout,
 		HoldCeiling: viaOrgHoldCeiling,
 	}
 }

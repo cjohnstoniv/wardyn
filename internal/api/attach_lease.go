@@ -40,6 +40,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/livebus"
@@ -385,7 +386,7 @@ func (s *Server) attachLeaseLost(runID uuid.UUID, h *attachHolder, reason string
 	if h.lease != nil {
 		h.lease.drop()
 	}
-	prev, _ := s.evictAttachWriter(runID, "", h)
+	prev, _ := s.evictAttachWriterAs(runID, "", h, &attachClose{code: websocket.StatusPolicyViolation, reason: reason})
 	if prev == nil {
 		return
 	}

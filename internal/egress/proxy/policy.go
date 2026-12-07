@@ -356,6 +356,13 @@ func (p *Policy) evalHost(host string, port int) hostDecision {
 	return hostUnknown
 }
 
+// AllowsHostPort reports whether the policy ALONE lets a CONNECT to host:port through: the verdict the proxy reads
+// first for it (evalHost), wildcard and allow-all entries and every deny, port-qualified ones included. It says
+// nothing of a credential, which binds only to an exact entry (AllowedExactHost).
+func (p *Policy) AllowsHostPort(host string, port int) bool {
+	return p != nil && p.evalHost(host, port) == hostAllow
+}
+
 // deniesHost is evalHost's deny half for one spelling: the live list, then denied_domains.
 func (p *Policy) deniesHost(host string, port int) bool {
 	if p.live.denies(host, port) {
@@ -548,8 +555,10 @@ var neverLiftableClass = map[blockKind]string{
 
 // IPGuardResult records the outcome of resolving + vetting a target host.
 type IPGuardResult struct {
-	// IP is the single vetted address to dial (no further DNS resolution).
+	// IP is the first vetted address to dial (no further DNS resolution).
 	IP net.IP
+	// IPs is every address the host resolved to, all vetted, IP first. The dial tries them in order.
+	IPs []net.IP
 	// Denied is true when no usable, policy-safe address exists.
 	Denied bool
 	// Reason explains a denial (for the decision log rule_source).
@@ -605,10 +614,10 @@ func (n netResolver) LookupIP(host string) ([]net.IP, error) {
 	return r.LookupIP(ctx, "ip", host)
 }
 
-// VetHost resolves host and returns the first address that is NOT in a
-// blocked range. If host is already a literal IP, it is vetted directly.
+// VetHost resolves host and returns its addresses, every one of them outside the
+// blocked ranges. If host is already a literal IP, it is vetted directly.
 // On any failure or if every address is blocked, the result is Denied
-// (fail closed). The returned IP MUST be the one dialed — callers must not
+// (fail closed). The returned IPs MUST be the ones dialed — callers must not
 // re-resolve the hostname (TOCTOU / DNS-rebinding guard).
 //
 // VetHost is vetHostLift with no lift predicate — nothing in blockPrivate is
@@ -646,7 +655,7 @@ func vetHostLift(host string, res resolver, lift func(net.IP) bool) IPGuardResul
 		if !ok {
 			return IPGuardResult{Denied: true, Reason: why, kind: kind}
 		}
-		return IPGuardResult{IP: ip, Lifted: lifted}
+		return IPGuardResult{IP: ip, IPs: []net.IP{ip}, Lifted: lifted}
 	}
 	if res == nil {
 		res = netResolver{}
@@ -669,7 +678,7 @@ func vetHostLift(host string, res resolver, lift func(net.IP) bool) IPGuardResul
 		}
 		anyLifted = anyLifted || lifted
 	}
-	return IPGuardResult{IP: ips[0], Lifted: anyLifted}
+	return IPGuardResult{IP: ips[0], IPs: ips, Lifted: anyLifted}
 }
 
 // blockKind classifies why isBlockedIP denies an address. Only blockPrivate is

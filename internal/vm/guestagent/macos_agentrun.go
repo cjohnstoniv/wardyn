@@ -311,7 +311,11 @@ func (a *AgentRun) prepare(harness string) (string, error) {
 	_ = a.git("", "config", "--global", "--add", "safe.directory", "*")
 	a.gitBrokerRoutes()
 	a.clones(workdir)
-	return a.resolveWorkdir(workdir)
+	dir, err := a.resolveWorkdir(workdir)
+	// After every other launcher write to git's global config (safe.directory, the broker routes, the clones'
+	// push.default, the start folder's safe.directory), so its size check sees the file as the run leaves it.
+	a.gitIdentity()
+	return dir, err
 }
 
 func cmpOr(a, b string) string {
@@ -429,51 +433,6 @@ var (
 	ghSlug   = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
 	hostLike = regexp.MustCompile(`^([A-Za-z0-9-]+@)?[A-Za-z0-9.-]+$`)
 )
-
-// gitBrokerRoutes points git at the run proxy's brokers (configure_git_broker_insteadof and
-// configure_git_pat_broker_insteadof): a GitHub repo of the run's github_token grant, and each host of
-// the never-resident git_pat lane. The guest has no credential helper, so the brokers are its only route.
-func (a *AgentRun) gitBrokerRoutes() {
-	base := strings.TrimSuffix(cmpOr(a.Env["WARDYN_PROXY_URL"], "http://wardyn-proxy:3128"), "/")
-	if a.Env["WARDYN_GITHUB_GRANT_ID"] != "" {
-		records := a.Env["WARDYN_REPOS"]
-		if records == "" && a.Env["WARDYN_REPO_SLUG"] != "" {
-			records = "\t\t" + a.Env["WARDYN_REPO_SLUG"]
-		}
-		ssh := a.Env["WARDYN_SSH_GRANTS"] != "" && a.Env["WARDYN_SSH_GRANTS"] != "{}"
-		for _, rec := range strings.Split(records, "\n") {
-			slug := strings.TrimSuffix(repoField(rec, 2), ".git")
-			for _, p := range []string{"https://github.com/", "http://github.com/"} {
-				slug = strings.TrimPrefix(slug, p)
-			}
-			if !ghSlug.MatchString(slug) {
-				continue
-			}
-			broker := base + "/wardyn/gh/" + slug
-			_ = a.git("", "config", "--global", "url."+broker+".insteadOf", "https://github.com/"+slug)
-			if !ssh {
-				_ = a.git("", "config", "--global", "--add", "url."+broker+".insteadOf", "git@github.com:"+slug)
-				_ = a.git("", "config", "--global", "--add", "url."+broker+".insteadOf", "ssh://git@github.com/"+slug)
-			}
-		}
-	}
-	for _, entry := range strings.Fields(a.Env["WARDYN_GIT_PAT_BROKER_HOSTS"]) {
-		if !hostLike.MatchString(entry) {
-			continue
-		}
-		host := entry[strings.Index(entry, "@")+1:]
-		_ = a.git("", "config", "--global", "--add", "url."+base+"/wardyn/git/"+host+"/.insteadOf", "https://"+entry+"/")
-	}
-}
-
-// repoField is field i (url, dest, slug, ref) of a WARDYN_REPOS record.
-func repoField(rec string, i int) string {
-	f := strings.Split(rec, "\t")
-	if i < len(f) {
-		return f[i]
-	}
-	return ""
-}
 
 // clones clones the run's repos (dispatch_repo_clones): each WARDYN_REPOS record into its folder, or
 // WARDYN_REPO_URL into the work folder when no checkout is there yet.

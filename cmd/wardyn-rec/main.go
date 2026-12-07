@@ -47,6 +47,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -85,17 +87,26 @@ func uploadTimeout(n int) time.Duration {
 // errReported is a failure run has already written to stderr, so main exits without printing it again.
 var errReported = errors.New("reported")
 
-func main() {
-	if err := run(os.Args[1:]); err != nil {
-		if !errors.Is(err, errReported) {
-			fmt.Fprintln(os.Stderr, "wardyn-rec:", err)
-		}
-		os.Exit(1)
+func main() { exit(run(os.Args[1:])) }
+
+// exit ends the process on run's error with status 1, saying the error on stderr best effort unless run already has:
+// a stderr nobody reads cannot keep the status from its caller. It returns on nil, and the process ends with 0.
+func exit(err error) {
+	if err == nil {
+		return
 	}
+	if !errors.Is(err, errReported) {
+		warnBestEffort("wardyn-rec: " + err.Error())
+	}
+	os.Exit(1)
 }
 
 func run(args []string) error {
 	fs := flag.NewFlagSet("wardyn-rec", flag.ContinueOnError)
+	// The parser's diagnostic and usage text are collected, then said on stderr best effort, as every other
+	// diagnostic is: a stderr nobody reads cannot hold a recorder that was given a bad argument or -help.
+	var usage bytes.Buffer
+	fs.SetOutput(&usage)
 	castDir := fs.String("cast-dir", "/var/log/wardyn", "directory for in-progress recordings")
 	runID := fs.String("run", "", "run id (required)")
 	// asciinemaBin lets tests point at a stub; defaults to PATH lookup.
@@ -119,6 +130,9 @@ func run(args []string) error {
 	recordingOnly := fs.Bool("recording-only", false, "keep the agent's terminal output in the recording alone: none of it reaches stdout or stderr, whatever "+types.RecorderStdoutEnv+" asks")
 
 	if err := fs.Parse(args); err != nil {
+		if usage.Len() > 0 {
+			warnBestEffort(strings.TrimSuffix(usage.String(), "\n"))
+		}
 		return err
 	}
 	if *contract {
@@ -139,12 +153,13 @@ func run(args []string) error {
 
 	// Read once and removed from the environment, so the agent and a wardyn-rec it starts do not inherit the request.
 	copyOut := takeStdoutAsk() && !*recordingOnly
-	if copyOut {
-		// A stdout whose reader has gone makes a write fail with EPIPE instead of killing wardyn-rec with SIGPIPE, so a
-		// lost log consumer ends only the copy, never the task, its recording or the delivery. Notify, not Ignore: a
-		// caught signal is reset to its default when the agent starts, so the agent's own SIGPIPE behaviour is unchanged.
-		signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
-	}
+	// The frame of the terminal copy: on the plain-log path only, where this process copies the agent's output to its
+	// own stdout and stderr itself and that copy can drop output (types.RecorderTerminalEnv).
+	frame := takeTerminalAsk() && !copyOut && !*recordingOnly
+	// A stdout whose reader has gone makes a write fail with EPIPE instead of killing wardyn-rec with SIGPIPE, so a
+	// lost log consumer ends only its copy, never the task, its recording or the delivery: in every mode, as the recorder
+	// writes stdout and stderr itself in all of them.
+	catchSIGPIPE()
 
 	// Determine recording mode and output path.
 	if path, err := exec.LookPath(*asciinemaBin); err == nil {
@@ -176,45 +191,94 @@ func run(args []string) error {
 		}
 		exitCode, err := runAsciinema(path, cast, agentArgv, recStdout)
 		if err != nil {
-			// Reported here, ahead of the closing line finishCopy writes, so that line is the last thing in the log.
-			fmt.Fprintln(os.Stderr, "wardyn-rec:", err)
+			// Reported before finishCopy, so it is written ahead of any closing line, best effort: one stderr has not
+			// taken within diagWait may still land after that line, and a reader then takes the output as incomplete.
+			warnBestEffort("wardyn-rec: " + err.Error())
 			finishCopy()
 			return errReported
 		}
-		// Delivery first, so its diagnostics land ahead of the closing line; the copy has been streaming the output
-		// all along and only its last lines wait for delivery. finishCopy's join is bounded.
+		// Delivery first, so its diagnostics are written ahead of the closing line (best effort, as above); the copy has
+		// been streaming the output all along and only its last lines wait for delivery. finishCopy's join is bounded.
 		return deliverThenExit(cast, *outDir, upload, exitCode, finishCopy)
 	}
 
 	// Fallback: plain log capture. A .log has no header to re-prefix, so it
 	// uploads in one PUT at exit rather than in parts (uploadLog).
-	log := logFile(*castDir, *runID)
+	return recordPlainLog(logFile(*castDir, *runID), plainLogOpts{
+		agentArgv: agentArgv, outDir: *outDir, uploadURL: *uploadURL, runToken: *runToken,
+		copyOut: copyOut, frame: frame, recordingOnly: *recordingOnly,
+	})
+}
+
+// plainLogOpts is what run settled before it chose the plain-log path: the agent's argv, where the recording goes
+// and whether its output is copied to the terminal, framed, or kept in the recording alone.
+type plainLogOpts struct {
+	agentArgv                     []string
+	outDir, uploadURL, runToken   string
+	copyOut, frame, recordingOnly bool
+}
+
+// recordPlainLog records the agent to the plain log at log, with the copy and the closing line the options ask for,
+// then delivers it and returns the agent's exit as deliverThenExit does.
+func recordPlainLog(log string, o plainLogOpts) error {
 	agentOut, agentErr, finishCopy := io.Writer(os.Stdout), io.Writer(os.Stderr), func() {}
-	if *recordingOnly {
+	var cut atomic.Bool // set when the log lacks output the agent's left-running processes wrote late
+	if o.recordingOnly {
 		agentOut, agentErr = nil, nil // the log alone
 	}
-	if copyOut {
+	if o.copyOut {
 		// In copy mode the agent writes only to the log and the copy's own goroutine moves the log to stdout
 		// (startLogCopy), so a stdout nobody reads holds back neither the recording nor its delivery. A previous call's
 		// log is removed first, so the copy cannot start reading it before recordToLog empties it.
 		if err := os.Remove(log); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove stale recording file: %w", err)
 		}
-		agentOut, agentErr, finishCopy = nil, nil, startLogCopy(log, os.Stdout)
+		agentOut, agentErr, finishCopy = nil, nil, startLogCopy(log, os.Stdout, &cut)
 	}
-	exitCode, err := recordToLog(log, agentArgv, agentOut, agentErr)
+	if o.frame {
+		// Written before the agent starts, so it is the first thing on the terminal; one the terminal did not take in
+		// time is not followed by the closing line.
+		o.frame = writeMarkerLine(types.RecorderStdoutLine)
+	}
+	res, err := recordToLog(log, o.agentArgv, agentOut, agentErr)
+	if o.frame && err == nil && !res.cut && !res.mirrorLost {
+		// The terminal was given every byte the log holds, and the log holds all of the agent's output: the closing line
+		// says so, written after delivery and its diagnostics (deliverThenExit). A diagnostic stderr was slow to take can
+		// still land after it, and the output then reads as incomplete.
+		finishCopy = func() { _ = writeMarkerLine(types.RecorderStdoutEndLine) }
+	}
+	exitCode := res.code
+	if res.cut {
+		cut.Store(true)
+	}
+	var lost *logCopyError
+	switch {
+	case errors.As(err, &lost):
+		// The log lacks output: reported here, ahead of the closing line (not written now), with the agent's own status
+		// kept when it failed, as a copy error was when the agent ran to its end, which is a failed recording.
+		warnBestEffort("wardyn-rec: " + err.Error())
+		if exitCode == 0 {
+			finishCopy()
+			return errReported
+		}
+		err = nil
+	case res.cut && err == nil:
+		warnBestEffort("wardyn-rec: a process the agent left running kept its output open after the agent exited; " +
+			"output it wrote later is not in the recording or the copy, which is incomplete")
+	}
 	if err != nil {
-		// Reported here, ahead of the closing line finishCopy writes, as on the asciinema path.
-		fmt.Fprintln(os.Stderr, "wardyn-rec:", err)
+		// Reported before finishCopy, best effort, as on the asciinema path.
+		warnBestEffort("wardyn-rec: " + err.Error())
 		finishCopy()
 		return errReported
 	}
 	var upload func() error
-	if *uploadURL != "" {
-		upload = func() error { return retryFinal(func() error { return uploadLog(log, *uploadURL, *runToken) }) }
+	if o.uploadURL != "" {
+		upload = func() error { return retryFinal(func() error { return uploadLog(log, o.uploadURL, o.runToken) }) }
 	}
-	// Delivery first, so its diagnostics land ahead of the closing line; finishCopy's join is bounded.
-	return deliverThenExit(log, *outDir, upload, exitCode, finishCopy)
+	// Delivery first, so its diagnostics are written ahead of the closing line (best effort); finishCopy's join is
+	// bounded.
+	return deliverThenExit(log, o.outDir, upload, exitCode, finishCopy)
 }
 
 // deliverAndExit runs best-effort delivery of the finished recording, then
@@ -229,11 +293,12 @@ func deliverAndExit(srcPath, outDir string, upload func() error, exitCode int) e
 	return deliverThenExit(srcPath, outDir, upload, exitCode, func() {})
 }
 
-// deliverThenExit is deliverAndExit with closeCopy run after delivery and before the exit: the closing line of the
-// stdout copy is the last thing the process writes, so the diagnostics of delivery cannot follow it.
+// deliverThenExit is deliverAndExit with closeCopy run after delivery and before the exit, so the diagnostics of
+// delivery are written ahead of the closing line of the stdout copy. They are best effort: one stderr has not taken
+// within diagWait may still land after that line, and a reader then takes the output as incomplete.
 func deliverThenExit(srcPath, outDir string, upload func() error, exitCode int, closeCopy func()) error {
 	if derr := deliver(srcPath, outDir, upload); derr != nil {
-		fmt.Fprintln(os.Stderr, "wardyn-rec: recording delivery failed (non-fatal):", derr)
+		warnBestEffort("wardyn-rec: recording delivery failed (non-fatal): " + derr.Error())
 	}
 	closeCopy()
 	if exitCode != 0 {
@@ -379,40 +444,349 @@ func buildAsciinemaArgv(asciinemaPath, cast string, agentArgv []string) []string
 	}
 }
 
+// agentPipeWait is how long recordToLog waits, once the agent has exited, for a process it left running to close the
+// agent's output: past it the log is as far as the pipe got, and the copy is incomplete. A var so tests can shorten it.
+var agentPipeWait = 10 * time.Second
+
+// mirrorDrainCap is the most recordToLog waits, from the agent's exit, for the stdout and stderr the output is mirrored
+// to: a mirror that is still taking output then, however steadily, is given up. A var so tests can shorten it.
+var mirrorDrainCap = time.Minute
+
+// diagWait bounds how long a best-effort diagnostic on stderr may hold the recorder: stderr may be a pipe nobody reads.
+var diagWait = time.Second
+
+// logCopyError is a failure to write the agent's output into the log (a full disk, say): the log lacks bytes the agent
+// wrote, whatever the agent's own exit status was.
+type logCopyError struct{ err error }
+
+func (e *logCopyError) Error() string {
+	return "writing the agent's output to the recording log failed, so the recording is incomplete: " + e.err.Error()
+}
+func (e *logCopyError) Unwrap() error { return e.err }
+
+// logRun is how recordToLog's run of the agent ended: its exit code, and what the recording and the mirror lack.
+type logRun struct {
+	code int
+	// cut is whether the log lacks output the agent's processes wrote: a process the agent left running held the pipe
+	// open past agentPipeWait, or the log could not be written. The recording is incomplete.
+	cut bool
+	// mirrorLost is whether the stdout or stderr it was mirrored to was handed less than the log holds: a reader that
+	// stalled, went away, or was still taking output at mirrorDrainCap. Only that terminal copy lacks it; run then does
+	// not close the terminal's frame (types.RecorderTerminalEnv), so the runner reads the copy as incomplete.
+	mirrorLost bool
+}
+
 // recordToLog runs the agent argv directly, tee-ing combined output to a log
 // file and to stdout/stderr; a nil stdout or stderr is not tee'd, and the agent
 // writes that stream to the log alone. Used when asciinema is unavailable.
-// The returned int is the agent's exit code (0 on success); see runAsciinema
+// The code is the agent's exit code (0 on success); see runAsciinema
 // for why a non-zero exit is returned rather than exited directly here.
-func recordToLog(logPath string, agentArgv []string, stdout, stderr io.Writer) (int, error) {
+// The agent gets a pipe per stream, read until every holder of its write end has
+// closed it, so output from a process the agent left running is captured. One that
+// holds the pipe open longer than agentPipeWait after the agent exits is not waited
+// for: cut reports that the log may lack output, and it then lacks whatever that
+// process writes later. Each chunk is written to the log first; the mirror has a
+// goroutine and a queue of its own (logPipe). While the agent runs, a mirror whose
+// queue is full holds the agent's pipe for up to mirrorStallWait per chunk; once the
+// agent has exited, the log takes the rest of the pipe at disk speed and the mirror's
+// backlog waits in memory. The mirror is then waited for as long as it completes a
+// write within mirrorStallWait of the last one, and never past mirrorDrainCap from the
+// agent's exit; mirrorLost says output was dropped. A failure to write the log is a
+// *logCopyError, returned with the agent's exit code and cut set.
+func recordToLog(logPath string, agentArgv []string, stdout, stderr io.Writer) (logRun, error) {
+	catchSIGPIPE() // the mirror's writes to a closed stdout or stderr fail, never end the recorder
 	f, err := os.Create(logPath)
 	if err != nil {
-		return 0, fmt.Errorf("create log: %w", err)
+		return logRun{}, fmt.Errorf("create log: %w", err)
 	}
 	defer f.Close()
 
+	exited := make(chan struct{})
+	outPipe, err := startLogPipe(f, stdout, exited)
+	if err != nil {
+		return logRun{}, fmt.Errorf("run agent: %w", err)
+	}
+	errPipe := outPipe
+	if stdout != nil || stderr != nil { // with neither mirrored, the streams share one pipe and keep their order
+		if errPipe, err = startLogPipe(f, stderr, exited); err != nil {
+			outPipe.closeBoth()
+			return logRun{}, fmt.Errorf("run agent: %w", err)
+		}
+	}
 	cmd := exec.Command(agentArgv[0], agentArgv[1:]...) //nolint:gosec
 	cmd.Stdin = os.Stdin
-	cmd.Stdout, cmd.Stderr = teeToLog(stdout, f), teeToLog(stderr, f)
-	if err := cmd.Run(); err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			return exitCodeOf(exitErr), nil
-		}
-		return 0, fmt.Errorf("run agent: %w", err)
+	cmd.Stdout, cmd.Stderr = outPipe.w, errPipe.w
+	runErr := cmd.Start()
+	// The agent holds its own copies of the write ends; ours must go for the pipes to reach their end.
+	_ = outPipe.w.Close()
+	if errPipe != outPipe {
+		_ = errPipe.w.Close()
 	}
-	return 0, nil
+	if runErr == nil {
+		runErr = cmd.Wait()
+	}
+	close(exited) // no hand-over to a mirror waits from here on: the log takes the rest of the pipe at disk speed
+	pipeBound, cancelPipe := context.WithTimeout(context.Background(), agentPipeWait)
+	defer cancelPipe()
+	drainCap, cancelDrain := context.WithTimeout(context.Background(), mirrorDrainCap)
+	defer cancelDrain()
+	res := logRun{}
+	// Both logs end before either mirror is waited for, so a slow mirror never runs the pipe's bound down.
+	res.cut = outPipe.endCopy(pipeBound)
+	copyErr := outPipe.logErr
+	if errPipe != outPipe {
+		res.cut = errPipe.endCopy(pipeBound) || res.cut
+		if copyErr == nil {
+			copyErr = errPipe.logErr
+		}
+	}
+	res.mirrorLost = outPipe.drainMirror(drainCap)
+	if errPipe != outPipe {
+		res.mirrorLost = errPipe.drainMirror(drainCap) || res.mirrorLost
+	}
+	var logErr error
+	if copyErr != nil {
+		res.cut, logErr = true, &logCopyError{copyErr}
+	}
+	if res.mirrorLost && !res.cut {
+		warnBestEffort("wardyn-rec: the agent's output could not all be copied to stdout or stderr (a reader that stalled or went away); " +
+			"the recording holds all of it")
+	}
+	if runErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(runErr, &exitErr) {
+			res.code = exitCodeOf(exitErr)
+			return res, logErr
+		}
+		return res, fmt.Errorf("run agent: %w", runErr)
+	}
+	return res, logErr
 }
 
-// teeToLog is w and the log together, or the log alone when w is nil. The log alone is wrapped so it is not an
-// *os.File: exec then gives the agent a pipe and Wait reads it to EOF, so output from a process the agent left
-// running is in the log before the copy's closing line. The two wrappers compare equal, so stdout and stderr share
-// one pipe and one writer.
-func teeToLog(w io.Writer, log *os.File) io.Writer {
-	if w == nil {
-		return struct{ io.Writer }{log}
+// mirrorQueue is how many chunks of the agent's output wait for a stdout or stderr that is slow to take them while the
+// agent runs; mirrorExitQueue is how many more may wait once it has exited, when nothing waits for the mirror (32 KiB
+// each at most, so 4 MiB a stream).
+const (
+	mirrorQueue     = 16
+	mirrorExitQueue = 128
+)
+
+// mirrorStallWait is how long a mirror may go without completing a write before it is stalled, not slow: while the agent
+// runs, the copy waits this long for room in a full queue before it drops the chunk; once the agent has exited, the
+// mirror is given up when this long passes with no write completed. A variable so tests can shorten it.
+var mirrorStallWait = 5 * time.Second
+
+// logPipe is a pipe given to the agent for one of its streams. Its copy goroutine writes what the agent writes into
+// the log first and unconditionally, then hands it to the mirror, the stdout or stderr that gets it too, which has a
+// goroutine of its own. While the agent runs a slow mirror is waited for, so it loses nothing; one whose queue frees no
+// room for mirrorStallWait is stalled: the chunk is dropped, mirrorLost is set, and further chunks are dropped without
+// waiting until it completes a write again. Once the agent has exited the copy never waits for the mirror: what the
+// queue has no room for goes to the exit queue behind it, or is dropped when that is full too, and drainMirror decides
+// how long the mirror is waited for.
+type logPipe struct {
+	r, w       *os.File
+	exited     <-chan struct{} // closed when the agent has exited
+	queue      chan []byte     // the mirror's queue while the agent runs; nil without a mirror
+	exitQueue  chan []byte     // the mirror's queue once the agent has exited, read after queue
+	exitQueued bool            // queue is closed and chunks go to exitQueue; the copy goroutine's alone
+	copied     chan struct{}   // closed when the copy goroutine has ended
+	mirrored   chan struct{}   // closed when the mirror has been given everything it was handed, or there is none
+	progress   chan struct{}   // takes a signal each time the mirror completes a write
+	abandon    chan struct{}   // closed by drainMirror when it gives the mirror up: the mirror writes nothing more
+	abandonOne sync.Once
+	stalled    atomic.Bool // the mirror freed no room for mirrorStallWait; cleared when it completes a write
+	mirrorLost atomic.Bool // the mirror was not handed, or did not take, some of what the log holds
+	logErr     error       // the first failure to write the log; read after copied is closed
+}
+
+func startLogPipe(log io.Writer, mirror io.Writer, exited <-chan struct{}) (*logPipe, error) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil, err
 	}
-	return io.MultiWriter(w, log)
+	p := &logPipe{r: r, w: w, exited: exited, copied: make(chan struct{}), mirrored: make(chan struct{}),
+		progress: make(chan struct{}, 1), abandon: make(chan struct{})}
+	if mirror != nil {
+		p.queue, p.exitQueue = make(chan []byte, mirrorQueue), make(chan []byte, mirrorExitQueue)
+		go func() {
+			defer close(p.mirrored)
+			failed := false
+			give := func(chunk []byte) {
+				select {
+				case <-p.abandon:
+					failed = true
+				default:
+				}
+				// A mirror that fails, or was given up, ends only its own copy; the log is not its to lose.
+				if failed {
+					p.mirrorLost.Store(true)
+					return
+				}
+				if _, err := mirror.Write(chunk); err != nil {
+					failed = true
+					p.mirrorLost.Store(true)
+					return
+				}
+				p.stalled.Store(false)
+				select {
+				case p.progress <- struct{}{}:
+				default:
+				}
+			}
+			for chunk := range p.queue {
+				give(chunk)
+			}
+			for chunk := range p.exitQueue {
+				give(chunk)
+			}
+		}()
+	}
+	go func() {
+		defer close(p.copied)
+		if p.queue != nil {
+			defer func() { // the mirror's goroutine ends, and closes mirrored, when it has taken everything queued
+				if !p.exitQueued {
+					close(p.queue)
+				}
+				close(p.exitQueue)
+			}()
+		} else {
+			defer close(p.mirrored) // no mirror: the copy is all there is to wait for
+		}
+		// Whatever ends this goroutine closes the read end: an agent that goes on writing meets a closed pipe, not a full one.
+		defer r.Close()
+		buf := make([]byte, 32<<10)
+		for {
+			n, rerr := r.Read(buf)
+			if n > 0 {
+				if _, werr := log.Write(buf[:n]); werr != nil {
+					p.logErr = werr
+					return
+				}
+				if p.queue != nil {
+					p.hand(append([]byte(nil), buf[:n]...))
+				}
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+	return p, nil
+}
+
+// hand gives chunk to the mirror. While the agent runs it goes into the queue: at once when there is room, else after
+// waiting for room for at most mirrorStallWait, and not at all while the mirror is stalled; a chunk not queued is
+// dropped and the mirror is lost. Once the agent has exited nothing waits: the queue is closed, and this and every later
+// chunk goes to the exit queue behind it, or is dropped when that is full.
+func (p *logPipe) hand(chunk []byte) {
+	if !p.exitQueued {
+		select {
+		case p.queue <- chunk:
+			return
+		case <-p.exited:
+		default:
+			if p.stalled.Load() {
+				p.mirrorLost.Store(true)
+				return
+			}
+			t := time.NewTimer(mirrorStallWait)
+			defer t.Stop()
+			select {
+			case p.queue <- chunk:
+				return
+			case <-t.C:
+				p.stalled.Store(true)
+				p.mirrorLost.Store(true)
+				return
+			case <-p.exited:
+			}
+		}
+		close(p.queue)
+		p.exitQueued = true
+	}
+	select {
+	case p.exitQueue <- chunk:
+	default:
+		p.mirrorLost.Store(true)
+	}
+}
+
+func (p *logPipe) closeBoth() {
+	_ = p.w.Close()
+	_ = p.r.Close()
+}
+
+// endCopy waits for the copy to reach the pipe's end, or for ctx (the bound on a process the agent left running) to
+// end: the pipe is then closed from the reading side, which ends the copy goroutine (it reads a pipe that is closed and
+// writes a file), and cut is true: the recording may lack output. A copy that has completed is never called cut,
+// whichever of the two a select would have chosen. It is called once the agent has exited, when the copy never waits
+// for the mirror, so a slow mirror cannot make it cut.
+func (p *logPipe) endCopy(ctx context.Context) (cut bool) {
+	select {
+	case <-p.copied:
+		return false
+	case <-ctx.Done():
+		select {
+		case <-p.copied: // both were ready: the copy wins
+			return false
+		default:
+		}
+	}
+	_ = p.r.Close()
+	<-p.copied
+	return true
+}
+
+// drainMirror waits, after endCopy, for the mirror to take what it was handed. It waits as long as the mirror completes
+// a write within mirrorStallWait of the last one (or of the wait's start), and never past hardCap: a mirror that has not
+// taken everything by then is given up (abandon), and what it still holds is dropped. A mirror that has taken
+// everything is never given up, whichever a select would have chosen. lost is true for a mirror given up, or one that
+// dropped or failed any output.
+func (p *logPipe) drainMirror(hardCap context.Context) (lost bool) {
+	idle := time.NewTimer(mirrorStallWait)
+	defer idle.Stop()
+	for waiting := true; waiting; {
+		select {
+		case <-p.mirrored:
+			return p.mirrorLost.Load()
+		case <-p.progress:
+			idle.Reset(mirrorStallWait)
+		case <-idle.C:
+			waiting = false
+		case <-hardCap.Done():
+			waiting = false
+		}
+	}
+	select {
+	case <-p.mirrored: // both were ready: the mirror wins
+		return p.mirrorLost.Load()
+	default:
+	}
+	p.abandonOne.Do(func() { close(p.abandon) })
+	p.mirrorLost.Store(true)
+	return true
+}
+
+// catchSIGPIPE makes a write by this process to a closed stdout or stderr fail with EPIPE instead of ending it with
+// SIGPIPE: the recorder's own writes (the mirror, its diagnostics, the copy) must never take the task's recording or its
+// delivery down with a reader that went away. Notify, not Ignore: a caught signal is reset to its default when the agent
+// starts, so the agent's own SIGPIPE behaviour is unchanged (an ignored one would be inherited).
+func catchSIGPIPE() { signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE) }
+
+// warnBestEffort writes a diagnostic to stderr without letting stderr hold the recorder: from a goroutine, waited for
+// at most diagWait, with SIGPIPE caught so a closed stderr fails the write instead of ending the process.
+func warnBestEffort(msg string) {
+	catchSIGPIPE()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fmt.Fprintln(os.Stderr, msg)
+	}()
+	select {
+	case <-done:
+	case <-time.After(diagWait):
+	}
 }
 
 // deliver copies/uploads the finished recording file. Both modes may be active;
@@ -597,52 +971,4 @@ func retryFinal(put func() error) error {
 		}
 		time.Sleep(wait)
 	}
-}
-
-// quoteArgs shell-quotes each arg so the joined `-c` command string that
-// asciinema runs via `$SHELL -c` both preserves argument boundaries AND can
-// never be interpreted as shell syntax. This is security-critical: agentArgv
-// can contain untrusted run-task/command data, so any byte with shell meaning
-// ($(), backticks, ;, |, &, >, <, *, whitespace, newlines, ...) MUST be
-// neutralized. A token is emitted verbatim only when it is composed solely of
-// known shell-safe characters; otherwise it is single-quoted with embedded
-// single quotes escaped via the `'\”` idiom. Inside single quotes a POSIX
-// shell treats every other byte literally, so quoted tokens cannot inject.
-func quoteArgs(args []string) []string {
-	out := make([]string, len(args))
-	for i, a := range args {
-		out[i] = shellQuote(a)
-	}
-	return out
-}
-
-// shellQuote returns a single POSIX-shell token that expands back to exactly s.
-// Fully shell-safe (and non-empty) strings are returned unquoted for
-// readability; everything else — including the empty string and anything with
-// shell metacharacters — is wrapped in single quotes with embedded single
-// quotes escaped as '\”.
-func shellQuote(s string) string {
-	if s != "" && isShellSafe(s) {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-// isShellSafe reports whether every rune of s is drawn from a conservative set
-// of characters that carry no special meaning to a POSIX shell and therefore
-// need no quoting. Anything outside this set (including all shell
-// metacharacters and whitespace) forces quoting.
-func isShellSafe(s string) bool {
-	for _, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
-			// alphanumeric: safe
-		case r == '@' || r == '%' || r == '+' || r == '=' || r == ':' ||
-			r == ',' || r == '.' || r == '/' || r == '-' || r == '_':
-			// safe punctuation
-		default:
-			return false
-		}
-	}
-	return true
 }

@@ -924,3 +924,27 @@ describe("PolicyTab — folders from your computer", () => {
     expect(summary.queryByText("Wardyn boundary")).toBeNull();
   });
 });
+
+describe("PolicyTab: an agent's rules sit under their own heading", () => {
+  const rules = view({
+    changes: [
+      change({ cause: "walls", field: "allowed_domains", removed: ["pypi.org"] }),
+      change({ cause: "agent_rules", agent: "claude-code", field: "denied_domains", added: ["pastebin.com"] }),
+      change({ cause: "agent_rules", agent: "codex", field: "allowed_domains", removed: ["npm.example"] }),
+    ],
+  });
+
+  it("names each agent, apart from the person's walls", async () => {
+    shell.harnesses = [{ id: "claude-code", display: "Claude Code" }];
+    try {
+      show(rules);
+      await ready();
+      const entriesOf = (name: string) => within(screen.getByRole("heading", { name }).parentElement as HTMLElement);
+      expect(entriesOf("Your organisation's rules for Claude Code").getByText("pastebin.com")).toBeInTheDocument();
+      expect(entriesOf("Your organisation's rules for codex").getByText("npm.example")).toBeInTheDocument();
+      expect(entriesOf("Your walls").queryByText("pastebin.com")).toBeNull();
+    } finally {
+      shell.harnesses = null;
+    }
+  });
+});

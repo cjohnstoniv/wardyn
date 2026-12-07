@@ -34,12 +34,25 @@ export function launchStart(draft: Draft, on: boolean | undefined, now: number):
 
 /**
  * The line a repeating start reads as: "Repeats every weekday at 09:00 Europe/London; first start Mon 30 Nov". null
- * for a one-time start, or until a time is typed.
+ * for a one-time start, or until a time is typed. `serverFirst` is the first start the server named for a weekly start
+ * when it refused the weekday confirmed: the line then names that start's weekday, and its date only when this clock
+ * finds the same first start. A clock that disagrees cannot say which date the server will book, so it names none.
  */
-export function repeatLine(choice: StartChoice, now: number): string | null {
+export function repeatLine(choice: StartChoice, now: number, serverFirst?: number): string | null {
   const first = choice.repeat ? firstRepeatStart(choice, now) : null;
   if (!choice.repeat || first === null) return null;
-  return RUN_SCHEDULE.REPEATS(choice.repeat, choice.time, weekdayName(zoneWeekday(first, choice.zone)), choice.zone, dayText(first, choice.zone));
+  const shown = choice.repeat === "weekly" && serverFirst !== undefined ? serverFirst : first;
+  const date = shown === first ? dayText(first, choice.zone) : undefined;
+  return RUN_SCHEDULE.REPEATS(choice.repeat, choice.time, weekdayName(zoneWeekday(shown, choice.zone)), choice.zone, date);
+}
+
+/**
+ * The weekday (0 is Sunday) a weekly start's line names at `now`: the one the person confirms, which the create sends so
+ * the server refuses a schedule whose first start has since fallen on another day. undefined for any other start.
+ */
+export function repeatWeekday(choice: StartChoice, now: number): number | undefined {
+  const first = choice.repeat === "weekly" ? firstRepeatStart(choice, now) : null;
+  return first === null ? undefined : zoneWeekday(first, choice.zone);
 }
 
 /** Why a Later start is held: the switch is off, or the server has not said whether it is on. */

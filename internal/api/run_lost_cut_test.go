@@ -5,12 +5,16 @@ package api
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -67,4 +71,44 @@ func TestLoseRun_ASupersededStopConfirmsNoCut(t *testing.T) {
 			t.Fatalf("a stop that happened wrote cut confirmations %v, want [7]", got)
 		}
 	})
+}
+
+// The lease sweep confirms a lost run's network cut only when its own stop of that loss succeeded. A stop that
+// fails, or one queued for an offline runner (runner.ErrPendingOnRunner), leaves the cut pending, however many
+// passes repeat it; the first pass whose stop succeeds confirms the generation the loss opened.
+func TestRunLease_ALostRunsCutIsConfirmedOnlyByASuccessfulStop(t *testing.T) {
+	for name, stopErr := range map[string]error{
+		"a stop queued for an offline runner": fmt.Errorf("remote: %w", runner.ErrPendingOnRunner),
+		"a stop that failed":                  errors.New("docker: stop proxy: context deadline exceeded"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newLostFixture(t)
+			cs := &lostCutStore{genLostStore: &genLostStore{lostStore: f.ls}, cutGen: 7}
+			f.srv.cfg.Store = cs
+			f.lr.proxyErr = stopErr
+			f.ls.lapsed = true
+			f.sweepTokens(t) // the loss itself: its stop does not happen
+			if lostAt, _ := f.st.lost(); lostAt == nil {
+				t.Fatal("the run was not marked lost")
+			}
+			for range 3 {
+				f.sweep(t) // the lease sweep re-asserts the stop, and it still does not happen
+			}
+			if got := cs.confirms(); len(got) != 0 {
+				t.Fatalf("lease passes whose stop did not succeed confirmed the cut %v, want none", got)
+			}
+			if pending, _ := cs.RunLostCutPending(context.Background(), f.run.ID); !pending {
+				t.Fatal("the cut is no longer pending after stops that did not succeed")
+			}
+
+			f.lr.proxyErr = nil
+			f.sweep(t)
+			if got := cs.confirms(); !slices.Equal(got, []int64{7}) {
+				t.Fatalf("the first lease pass whose stop succeeded confirmed %v, want [7]", got)
+			}
+			if pending, _ := cs.RunLostCutPending(context.Background(), f.run.ID); pending {
+				t.Error("the cut is still pending after a successful stop")
+			}
+		})
+	}
 }

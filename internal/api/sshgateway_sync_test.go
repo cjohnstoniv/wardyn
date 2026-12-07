@@ -140,6 +140,52 @@ func (f *sshSyncFixture) openSync(t *testing.T, env map[string]string) (*ssh.Ses
 	return sess, in, out, sess.RequestSubsystem(sshSyncSubsystem)
 }
 
+// syncExitStatus opens a wardyn-sync channel as a raw session channel, offers env, requests the subsystem and
+// reports the exit-status the server sent. It is not an ssh.Session: a Session started by RequestSubsystem alone is
+// never marked started, so its Wait returns the local "session not started" error at once, whatever the server
+// sends. A channel that ends with no exit-status fails the test.
+func (f *sshSyncFixture) syncExitStatus(t *testing.T, env map[string]string) int {
+	t.Helper()
+	ch, reqs, err := f.client.OpenChannel("session", nil)
+	if err != nil {
+		t.Fatalf("open the sync channel: %v", err)
+	}
+	t.Cleanup(func() { _ = ch.Close() })
+	status := make(chan int, 1)
+	go func() {
+		got := -1
+		for r := range reqs {
+			if r.Type == "exit-status" {
+				var m struct{ Status uint32 }
+				if ssh.Unmarshal(r.Payload, &m) == nil {
+					got = int(m.Status)
+				}
+			}
+			if r.WantReply {
+				_ = r.Reply(false, nil)
+			}
+		}
+		status <- got
+	}()
+	for k, v := range env {
+		_, _ = ch.SendRequest("env", true, ssh.Marshal(struct{ Name, Value string }{k, v}))
+	}
+	if ok, err := ch.SendRequest("subsystem", true, ssh.Marshal(struct{ Name string }{sshSyncSubsystem})); err != nil || !ok {
+		t.Fatalf("the subsystem request is accepted and the channel then ends with the reason: %v %v", ok, err)
+	}
+	_ = ch.CloseWrite()
+	select {
+	case got := <-status:
+		if got < 0 {
+			t.Fatal("the sync channel ended with no exit-status")
+		}
+		return got
+	case <-time.After(10 * time.Second):
+		t.Fatal("the sync channel never ended")
+		return -1
+	}
+}
+
 func syncEcho(t *testing.T, in io.WriteCloser, out io.Reader, payload string) {
 	t.Helper()
 	if _, err := io.WriteString(in, payload); err != nil {
@@ -209,13 +255,8 @@ func TestSSHGateway_SyncDefaultsAndRefusals(t *testing.T) {
 	for _, dir := range []string{"/etc", "/home/agent/../../etc", "relative", "/home/agent/work/%d"} {
 		t.Run("refuses "+dir, func(t *testing.T) {
 			f := newSSHSyncFixture(t)
-			sess, in, _, err := f.openSync(t, map[string]string{"WARDYN_SYNC_DIR": dir, "WARDYN_SYNC_DIRECTION": "pull"})
-			if err != nil {
-				t.Fatalf("the request is accepted and the channel then ends with the reason: %v", err)
-			}
-			_ = in.Close()
-			if err := sess.Wait(); err == nil {
-				t.Error("session ended 0, want a nonzero exit")
+			if got := f.syncExitStatus(t, map[string]string{"WARDYN_SYNC_DIR": dir, "WARDYN_SYNC_DIRECTION": "pull"}); got != 1 {
+				t.Errorf("exit status = %d, want 1", got)
 			}
 			if argv, _ := f.fr.lastCall(); argv != nil {
 				t.Errorf("sftp-server was launched with %v for a refused directory", argv)
@@ -433,13 +474,8 @@ func TestSSHGateway_SyncFailureRowsAreAlwaysWritten(t *testing.T) {
 		stopped := f.run
 		stopped.State = types.RunStopped
 		f.st.putRun(stopped)
-		sess, in, _, err := f.openSync(t, map[string]string{"WARDYN_SYNC_DIRECTION": "push"})
-		if err != nil {
-			t.Fatalf("subsystem request: %v", err)
-		}
-		_ = in.Close()
-		if sess.Wait() == nil {
-			t.Error("want a nonzero exit")
+		if got := f.syncExitStatus(t, map[string]string{"WARDYN_SYNC_DIRECTION": "push"}); got != 1 {
+			t.Errorf("exit status = %d, want 1", got)
 		}
 		ev := waitForAudit(t, f.h.audit, f.run.ID, "ssh.sync.transfer", "failure")
 		if ev == nil || !strings.Contains(string(ev.Data), "not RUNNING") {

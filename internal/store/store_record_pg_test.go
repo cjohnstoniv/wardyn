@@ -52,10 +52,10 @@ func TestPG_RecordResultUpsertAndStatusCAS(t *testing.T) {
 
 	// Unconditional upsert creates the entry; a second task's upsert must not
 	// disturb the first (per-key merge, not whole-map replace).
-	if _, applied, err := store.NewPG(pool).SetWorkspaceRecordResult(ctx, ws.ID, "build", entry("recording"), ""); err != nil || !applied {
+	if _, applied, err := store.NewPG(pool).SetWorkspaceRecordResult(ctx, ws.ID, "build", entry("recording"), "", uuid.Nil); err != nil || !applied {
 		t.Fatalf("initial upsert: applied=%v err=%v", applied, err)
 	}
-	got, applied, err := store.NewPG(pool).SetWorkspaceRecordResult(ctx, ws.ID, "test", entry("recording"), "")
+	got, applied, err := store.NewPG(pool).SetWorkspaceRecordResult(ctx, ws.ID, "test", entry("recording"), "", uuid.Nil)
 	if err != nil || !applied {
 		t.Fatalf("second-task upsert: applied=%v err=%v", applied, err)
 	}
@@ -65,10 +65,10 @@ func TestPG_RecordResultUpsertAndStatusCAS(t *testing.T) {
 
 	// CAS: recording→recorded applies; a stale write guarded on `recording`
 	// must then no-op (the late-upload / double-capture protection).
-	if _, applied, err = store.NewPG(pool).SetWorkspaceRecordResult(ctx, ws.ID, "build", entry("recorded"), "recording"); err != nil || !applied {
+	if _, applied, err = store.NewPG(pool).SetWorkspaceRecordResult(ctx, ws.ID, "build", entry("recorded"), "recording", uuid.Nil); err != nil || !applied {
 		t.Fatalf("recording→recorded CAS: applied=%v err=%v", applied, err)
 	}
-	got, applied, err = store.NewPG(pool).SetWorkspaceRecordResult(ctx, ws.ID, "build", entry("recording"), "recording")
+	got, applied, err = store.NewPG(pool).SetWorkspaceRecordResult(ctx, ws.ID, "build", entry("recording"), "recording", uuid.Nil)
 	if err != nil {
 		t.Fatalf("guarded stale write: %v", err)
 	}
@@ -79,8 +79,30 @@ func TestPG_RecordResultUpsertAndStatusCAS(t *testing.T) {
 		t.Fatalf("completed capture reverted: %s", got.RecordResults)
 	}
 
+	// Run fence: a write conditional on a run id and `recording` applies only to
+	// the entry that still names that run, so a failed earlier launch's late write
+	// cannot overwrite the later launch recorded under the same task key.
+	runA, runB := uuid.New(), uuid.New()
+	withRun := func(run uuid.UUID, status string) json.RawMessage {
+		b, _ := json.Marshal(map[string]any{"run_id": run, "mode": "auto", "status": status})
+		return b
+	}
+	if _, applied, err = store.NewPG(pool).SetWorkspaceRecordResult(ctx, ws.ID, "fence", withRun(runB, "recording"), "", uuid.Nil); err != nil || !applied {
+		t.Fatalf("fence setup: applied=%v err=%v", applied, err)
+	}
+	got, applied, err = store.NewPG(pool).SetWorkspaceRecordResult(ctx, ws.ID, "fence", withRun(runA, "record_failed"), "recording", runA)
+	if err != nil || applied {
+		t.Fatalf("a write fenced on another run's id applied over the entry: applied=%v err=%v", applied, err)
+	}
+	if statusOf(got.RecordResults, "fence") != "recording" {
+		t.Fatalf("the later launch's entry was overwritten: %s", got.RecordResults)
+	}
+	if _, applied, err = store.NewPG(pool).SetWorkspaceRecordResult(ctx, ws.ID, "fence", withRun(runB, "recorded"), "recording", runB); err != nil || !applied {
+		t.Fatalf("a write fenced on the entry's own run id must apply: applied=%v err=%v", applied, err)
+	}
+
 	// Missing workspace is ErrNotFound, not a silent guard-miss.
-	if _, _, err := store.NewPG(pool).SetWorkspaceRecordResult(ctx, uuid.New(), "build", entry("recording"), "recording"); err == nil {
+	if _, _, err := store.NewPG(pool).SetWorkspaceRecordResult(ctx, uuid.New(), "build", entry("recording"), "recording", uuid.Nil); err == nil {
 		t.Fatal("guarded write against a missing workspace must error")
 	}
 }

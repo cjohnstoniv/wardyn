@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { SCHEDULE_REFUSAL } from "../../../../lib/schedule-refusals";
 import { NR_RUN } from "../../../wardyn/copy/new-run/run";
 import { firstRepeatStart, zoneWeekday } from "../../../../lib/schedule";
-import { launchStart, repeatLine, startHeld, startHeldText } from "./launch-start";
+import { launchStart, repeatLine, repeatWeekday, startHeld, startHeldText } from "./launch-start";
 import type { RunIntent } from "./run-intent";
 
 const NOW = Date.UTC(2026, 9, 20, 14, 0);
@@ -63,6 +63,35 @@ describe("a repeating start", () => {
     expect(repeatLine({ ...repeat, repeat: "weekdays" }, NOW)).toBe("Repeats every weekday at 09:00 Europe/London; first start Wed 21 Oct");
     expect(repeatLine({ ...repeat, repeat: "daily" }, NOW)).toBe("Repeats every day at 09:00 Europe/London; first start Wed 21 Oct");
     expect(repeatLine({ ...repeat, repeat: "weekly" }, NOW)).toBe("Repeats every week on Wednesday at 09:00 Europe/London; first start Wed 21 Oct");
+  });
+
+  it("reads the weekday of the server's first start for a weekly start, and its date only when this clock agrees", () => {
+    // NOW is Tue 20 Oct, 15:00 in London: this clock's first weekly start is Wed 21 Oct, 09:00 London (08:00 UTC).
+    const weekly = { ...repeat, repeat: "weekly" as const };
+    expect(repeatLine(weekly, NOW, Date.UTC(2026, 9, 21, 8, 0))).toBe("Repeats every week on Wednesday at 09:00 Europe/London; first start Wed 21 Oct");
+    // A server one day ahead names Thu 22 Oct: the line names Thursday and no date, which this clock cannot vouch for.
+    expect(repeatLine(weekly, NOW, Date.UTC(2026, 9, 22, 8, 0))).toBe("Repeats every week on Thursday at 09:00 Europe/London");
+    expect(repeatLine({ ...repeat, repeat: "daily" }, NOW, Date.UTC(2026, 9, 22, 8, 0))).toBe("Repeats every day at 09:00 Europe/London; first start Wed 21 Oct");
+  });
+
+  it("names the server's day, and no date, when this clock is ahead of the server's across the start time", () => {
+    // This clock reads Tue 20 Oct 09:00:30 London, so its first start is Wednesday; the server's, 40 seconds behind, still
+    // has Tuesday 09:00 to come and names it. Searching on from this clock would promise Tue 27 Oct, a week late.
+    const ahead = Date.UTC(2026, 9, 20, 8, 0, 30);
+    const serverFirst = Date.UTC(2026, 9, 20, 8, 0);
+    expect(repeatLine({ ...repeat, repeat: "weekly" }, ahead, serverFirst)).toBe("Repeats every week on Tuesday at 09:00 Europe/London");
+    expect(zoneWeekday(serverFirst, "Europe/London")).toBe(2);
+  });
+
+  it("confirms the weekday its line names, for a weekly start only", () => {
+    // NOW is Tue 20 Oct, 15:00 in London: 09:00 has passed, so a weekly start is Wednesday (3).
+    expect(repeatWeekday({ ...repeat, repeat: "weekly" }, NOW)).toBe(3);
+    // One minute before 09:00 London it is still Tuesday (2): the person who confirmed Tuesday was right then.
+    expect(repeatWeekday({ ...repeat, repeat: "weekly" }, Date.UTC(2026, 9, 20, 7, 59))).toBe(2);
+    expect(repeatWeekday({ ...repeat, repeat: "daily" }, NOW)).toBeUndefined();
+    expect(repeatWeekday({ ...repeat, repeat: "weekdays" }, NOW)).toBeUndefined();
+    expect(repeatWeekday({ ...repeat, time: "", repeat: "weekly" }, NOW)).toBeUndefined();
+    expect(repeatWeekday(schedule, NOW)).toBeUndefined();
   });
 
   it("skips the weekend for a weekdays rule", () => {

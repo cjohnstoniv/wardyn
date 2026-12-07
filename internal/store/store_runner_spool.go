@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	macosguest "github.com/cjohnstoniv/wardyn/deploy/macos-guest"
 	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/egress"
@@ -64,7 +65,7 @@ func (s PG) IngestRunnerDecisionUsage(ctx context.Context, runnerID uuid.UUID, r
 	if duplicate {
 		return false, false, tx.Commit(ctx)
 	}
-	events, usageStored, err := runnerRowEvents(ctx, tx, runnerID, run.ID, tracectx.RunSpanID(run.TraceID, run.ID), row, s.ModelUsageOff)
+	events, usageStored, err := runnerRowEvents(ctx, tx, runnerID, run.ID, tracectx.RunSpanID(run.TraceID, run.ID), runnerSystemHosts(run.MachineKind), row, s.ModelUsageOff)
 	if err != nil {
 		return false, false, err
 	}
@@ -253,11 +254,23 @@ func (c *spoolReceipt) accept(r runnerspool.Record) (bool, error) {
 	return false, nil
 }
 
+// runnerSystemHosts is the hosts a runner-hosted run's refused egress rows name as Apple's own services
+// (egress.DecisionLog.DestCategoryFields), as the live decision door names them: a macOS VM run's boot and tag-only
+// hosts (deploy/macos-guest/boot-hosts.json and system-service-hosts.json), and none for any other kind or while the list cannot be read.
+func runnerSystemHosts(kind types.MachineKind) []string {
+	if !kind.IsMacOSVM() {
+		return nil
+	}
+	hosts, _ := macosguest.SystemServiceHosts()
+	return hosts
+}
+
 // runnerDecisionEvents is the audit events a replayed record that is not a usage row becomes. drop is the server's
 // model-usage opt-out (WARDYN_MODEL_USAGE=off): a call record then keeps no usage and no request model. runSpan is
 // the run span's own id, "" for an untraced run: a call span is never the run span, so a row naming it gets no
 // span_id, and a call record naming it is call_invalid, as the sandbox's own spans are refused for it.
-func runnerDecisionEvents(ctx context.Context, tx pgx.Tx, runnerID, runID uuid.UUID, runSpan string, r runnerspool.Record, drop bool) ([]types.AuditEvent, error) {
+// systemHosts is runnerSystemHosts of the run's kind.
+func runnerDecisionEvents(ctx context.Context, tx pgx.Tx, runnerID, runID uuid.UUID, runSpan string, systemHosts []string, r runnerspool.Record, drop bool) ([]types.AuditEvent, error) {
 	var at time.Time
 	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&at); err != nil {
 		return nil, err
@@ -315,6 +328,7 @@ func runnerDecisionEvents(ctx context.Context, tx pgx.Tx, runnerID, runID uuid.U
 		data["gateway_request_id"] = d.GatewayRequestID
 	}
 	d.Refusal.AuditFields(data)
+	d.DestCategoryFields(data, systemHosts)
 	b, err := json.Marshal(data)
 	if err != nil {
 		return nil, err

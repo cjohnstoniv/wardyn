@@ -118,6 +118,12 @@ const freshTimeout = 5 * time.Second
 // False means the caller cannot vouch for its masking and must fail closed: a
 // placeholder for a chunk, a 503 for an upload, a refused attach.
 func (r *Registry) Fresh(arrived time.Time) bool {
+	return r.FreshContext(context.Background(), arrived)
+}
+
+// FreshContext is Fresh with the read bounded by ctx as well as freshTimeout, for a caller whose work ends with ctx: a
+// read that ctx ends is "not fresh", as one Postgres does not answer is.
+func (r *Registry) FreshContext(ctx context.Context, arrived time.Time) bool {
 	if r == nil {
 		return true
 	}
@@ -127,7 +133,7 @@ func (r *Registry) Fresh(arrived time.Time) bool {
 	if b == nil {
 		return true
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), freshTimeout)
+	ctx, cancel := context.WithTimeout(ctx, freshTimeout)
 	defer cancel()
 	return b.Fresh(ctx, arrived) == nil
 }
@@ -297,9 +303,10 @@ func (r *Registry) DropGlobalValue(id uuid.UUID) {
 	}
 	defer r.guardDrop(uuid.Nil)()
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	delete(r.rows, id)
 	r.reflattenLocked()
+	r.mu.Unlock()
+	r.dropped(uuid.Nil)
 }
 
 // DropRunValue forgets one value of runID's per-run corpus.
@@ -309,6 +316,7 @@ func (r *Registry) DropRunValue(runID uuid.UUID, value []byte) {
 	}
 	defer r.guardDrop(runID)()
 	r.RemoveLocal(runID, value)
+	r.dropped(runID)
 }
 
 // RemoveLocal takes one value out of runID's per-run corpus in this process, as DropRunValue does but

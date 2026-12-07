@@ -145,6 +145,10 @@ type fakeDocker struct {
 	// is recorded, so a test can have another network take a subnet first.
 	// Called without f.mu held.
 	onNetworkCreate func(name string, opts client.NetworkCreateOptions)
+	// onNetworkRemove, when set, runs INSIDE NetworkRemove with the caller's context, before the network is
+	// removed, and a non-nil error it returns is the removal's answer: a test can hold a removal until its
+	// context ends, as a daemon that never answers does. Called without f.mu held.
+	onNetworkRemove func(ctx context.Context, networkID string) error
 
 	containers map[string]*createdContainer // id (== name) -> record
 
@@ -770,6 +774,14 @@ func (f *fakeDocker) NetworkDisconnect(ctx context.Context, networkID string, op
 }
 
 func (f *fakeDocker) NetworkRemove(ctx context.Context, networkID string, _ client.NetworkRemoveOptions) (client.NetworkRemoveResult, error) {
+	f.mu.Lock()
+	hook := f.onNetworkRemove
+	f.mu.Unlock()
+	if hook != nil {
+		if err := hook(ctx, networkID); err != nil {
+			return client.NetworkRemoveResult{}, err
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, ok := f.networks[networkID]; !ok {

@@ -154,16 +154,21 @@ type Loss struct {
 const settledInstance = "00000000000000000000000000000000"
 
 // SettleLoss writes off the remote producer's liability once it is proven gone
-// (completion evidence; never a NotFound alone): exact when drained answered at
-// the current generation with every sequence committed, else the upper bound
-// Grant.Through - Producer.Seq. One write adds it to pending_loss and clears
-// the grant; a settled producer is never accepted again. A spool with no
-// producer settles with no loss: a proxy whose decisions go to this spool
-// (an egress proxy image of this release or later) writes no row before a
-// session has accepted it, and listens only once that session has granted
-// it credit (the egress proxy's Server.awaitOpen). The session's Accept named
-// it the producer first, so a proxy that never had one wrote nothing.
-func (s *Spool) SettleLoss(ctx context.Context, drained *Drained) (loss Loss, err error) {
+// (completion evidence; never a NotFound alone). drained is the producer's
+// latest drained reply, nil for none, and proven says the stream it came on was
+// read to its normal end, so no later correction of it can exist. The loss is
+// exact for a proven reply at the current generation with every sequence
+// committed. Otherwise it is an estimate: the credit still held,
+// Grant.Through - Producer.Seq, raised to the loss a reply with every sequence
+// committed reported, so it is never less than a loss runnerd received. One
+// write adds it to pending_loss and clears the grant; a settled producer is
+// never accepted again. A spool with no producer settles with no loss: a proxy
+// whose decisions go to this spool (an egress proxy image of this release or
+// later) writes no row before a session has accepted it, and listens only once
+// that session has granted it credit (the egress proxy's Server.awaitOpen). The
+// session's Accept named it the producer first, so a proxy that never had one
+// wrote nothing.
+func (s *Spool) SettleLoss(ctx context.Context, drained *Drained, proven bool) (loss Loss, err error) {
 	err = s.locked(ctx, func() error {
 		m, err := s.readManifest()
 		if err != nil {
@@ -176,9 +181,14 @@ func (s *Spool) SettleLoss(ctx context.Context, drained *Drained) (loss Loss, er
 			m.Producer = &Producer{Instance: settledInstance}
 			return s.writeManifest(m)
 		}
-		loss = Loss{Count: uint64(m.Grant.Through - m.Producer.Seq), Basis: LossUpperBound}
-		if d := drained; d != nil && d.Gen == m.Gen && d.FinalSeq == m.Producer.Seq && d.Consumed >= uint64(d.FinalSeq) {
-			loss = Loss{Count: d.Consumed - uint64(d.FinalSeq), Basis: LossExact}
+		loss = Loss{Count: uint64(m.Grant.Through - m.Producer.Seq), Basis: LossEstimate}
+		if d := drained; d != nil && d.FinalSeq == m.Producer.Seq && d.Consumed >= uint64(d.FinalSeq) {
+			switch n := d.Consumed - uint64(d.FinalSeq); {
+			case proven && d.Gen == m.Gen:
+				loss = Loss{Count: n, Basis: LossExact}
+			case n > loss.Count:
+				loss.Count = n
+			}
 		}
 		if loss.Count > 0 {
 			m.PendingLoss = addLoss(m.PendingLoss, loss.Count, loss.Basis)
@@ -228,11 +238,14 @@ func (s *Spool) EmitLoss(ctx context.Context) (emitted bool, err error) {
 		if m.Sealed || m.PendingLoss == nil {
 			return nil
 		}
-		l := m.PendingLoss
+		l, basis := m.PendingLoss, "exact"
+		if l.Basis == LossEstimate {
+			basis = "estimate" // a row earlier releases emitted keeps the upper_bound it was hashed with
+		}
 		r := Record{SpoolID: m.SpoolID, Seq: m.Last + 1, Decision: egress.DecisionLog{
 			Request:  egress.Request{RunID: s.runID, Time: time.Now().UTC()},
 			Decision: egress.Deny, RuleSource: "builtin:spool-lost",
-			Cause: fmt.Sprintf("%d egress decisions were not recorded (%s)", l.Count, l.Basis),
+			Cause: fmt.Sprintf("%d egress decisions were not recorded (%s)", l.Count, basis),
 		}}
 		r.Hash = r.digest()
 		b, err := json.Marshal(r)

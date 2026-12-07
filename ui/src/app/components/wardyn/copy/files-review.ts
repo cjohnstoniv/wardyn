@@ -65,6 +65,8 @@ export const HOST_CALL_CARD = {
   APPROVE_ONCE: "Just this request",
   ONCE_NOTE: "Just this request lets one request through, the one waiting or else the next one sent. The same host, method and path then asks again.",
   DENY_NOTE: "Refuses this method and path on this host in this proxy; a new proxy asks again.",
+  // A row whose proxy accepts once while its approval rules cannot be read: Deny refuses only the waiting request.
+  DENY_ONE_NOTE: "Deny refuses only this request. Sending it again asks again.",
   // A row whose proxy accepts once, under a unit deciders rule whose max_scope is below run.
   CAP_NOTE: "This unit's deciders rule allows one request at most, so Approve for this run is off and Deny refuses only the waiting request.",
   HELD_NOTE: "If the request is still waiting, approving lets it proceed when all other rules allow it.",

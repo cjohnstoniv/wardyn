@@ -59,7 +59,7 @@ func TestGvisorMonitorLive(t *testing.T) {
 	)
 	r := &gvisorReceiver{corr: corr, unmapped: &unmapped, running: dockerRunning,
 		tick: gvisorTick, grace: gvisorLostGrace,
-		emit: func(ev types.AuditEvent) { mu.Lock(); rows = append(rows, ev); mu.Unlock() }}
+		emit: func(ev types.AuditEvent) bool { mu.Lock(); rows = append(rows, ev); mu.Unlock(); return true }}
 	ln, err := listenGvisor(socket)
 	if err != nil {
 		t.Fatal(err)

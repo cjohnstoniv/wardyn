@@ -479,8 +479,9 @@ func TestPortalOutputRecording_FailedRecordingPendingRowIsUnavailable(t *testing
 	}
 }
 
-// A gap row stored beside a live stdout tail this process holds is withheld without a refusal: the tail is served
-// and neither a refusal nor a run.output.refuse row is written.
+// A live stdout tail this process holds is served ahead of a gap row stored beside it, and neither a refusal nor a
+// run.output.refuse row is written. This reads the tail first, so it passes whether or not sourceWithheld hides
+// the gap row on its own: that withholding is the gap-row cases' to pin, with no live tail.
 func TestPortalOutputRecording_GapRowFallsThroughToStdout(t *testing.T) {
 	f := newIssuerOutputFixture(t, true)
 	run := f.seed(func(r *types.AgentRun) { r.State = types.RunRunning })

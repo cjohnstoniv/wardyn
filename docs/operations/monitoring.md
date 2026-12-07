@@ -17,7 +17,7 @@
 | `wardyn_audit_partitions_ahead` | Gauge. Months past the current one with an attached audit partition, counted up to the first missing month. A write into a month with none fails and waits in the spool; `/setup/status` warns (`audit_partitions`) below 3. See [Audit retention](../OPERATIONS.md#audit-retention-the-attested-partition-drop). |
 | `wardyn_audit_spool_lines` | Gauge. Audit events waiting in the local JSONL fallback spool. A value that never returns to 0 means the drain loop isn't working; mid-drain it can read lower than the file's line count. |
 | `wardyn_portal_issuer_refresh_failures_total{issuer_key,portal,source,cause}` | Counter. A failed refresh of an issuer portal's discovery document or keys. `portal` is the live portals' delegate id (empty if none), `source` is `scheduled` or `unknown_kid`; `cause` is the coarse cause. Meanwhile its exchanges answer 503. |
-| `wardyn_audit_spool_quarantined_total` | Events the store permanently refused, moved aside by the drain. Non-zero means the trail is missing those events even though the spool drained. |
+| `wardyn_audit_spool_quarantined_total` | Gauge. Events the store permanently refused, still in the quarantine file. Non-zero means the trail is missing them. It falls when a start re-feeds lines (a counter before 0.11.1: read the value, not a rate). |
 | `wardyn_audit_spool_torn_total` | Spool lines dropped as unparseable, such as a torn tail from an ENOSPC or a partial write. Distinct from a store refusal: these never parsed far enough to be replayed, so they are not in the quarantine count. |
 | `wardyn_audit_outcome_refused_total` | Audit events refused before the store because their `outcome` was not `success`, `failure` or `denied`, each also logged at error level with its action. Non-zero is a code defect: report the logged action. |
 | `wardyn_lock_holds_over_limit_total` | Counter, per replica. Holds of a run's lock past their 10-minute limit, each counted once and logged at WARN with the functions that took it. The watchdog never frees the lock or cancels the holder's work. |
@@ -45,7 +45,7 @@
 | `wardyn_run_usage_unmeasured_total{confinement_class}`, `wardyn_run_usage_partial_total{confinement_class}` | Counters. Ended runs with no reading, and runs that hit the 64-instance cap. |
 | `wardyn_run_usage_tick_seconds` | Histogram. How long the leader's usage ticks take, readings and observations together. It is the leader's own, in process, so it is zero on a replica that is not the leader. |
 | `wardyn_http_request_seconds{route}` | Histogram. Time to answer a request, by the route pattern it matched, or `unmatched`. An attach or stream counts its whole session, so read those routes apart. Per replica. |
-| `wardyn_egress_decision_record_seconds{decision}` | Histogram. From a proxy taking a request to wardynd saving its `allow`, `deny` or `hold` decision row, for proxies that post directly. Unsaved rows and runners' spooled rows are not counted. Includes any approval wait. Clock skew reads as 0. |
+| `wardyn_egress_decision_record_seconds{decision}` | Histogram. From a proxy taking a request to wardynd saving its decision row, for proxies that post directly. Stored rows only: see below. Includes any approval wait. A negative time reads as 0; a proxy clock behind wardynd's inflates it. |
 | `wardyn_run_start_wait_seconds{reason}` | Summary (sum and count). Time a sandbox still being created spent waiting on each substrate reason, such as pulling an image, waiting for a node, or a reference that will not pull. See [Start deadlines](../OPERATIONS.md#the-start-deadlines). |
 | `wardyn_sso_refresh_total{outcome}` | Control-plane AWS SSO `CreateToken` renewal attempts (`awssso_refresh.go`), by `success`, `spent`, `transport_error` or `unavailable`. It graphs the same distinction the `harness.credential.refresh` audit row's `spent` field and expiry check make. |
 | `wardyn_credential_reauth_total{outcome}` | Counter. Mid-run model-credential re-auth workflows, by outcome: `requested`, `resolved`, `expired`, `cancelled` or `timeout`. The timeout series is the one to watch for a sign-in nobody answered; the egress deny counter does not count it. |
@@ -72,6 +72,8 @@
 - `wardyn_sso_refresh_total{outcome="spent"}` increments once per refresh token AWS retires, at the `CreateToken` call that discovers it. Later dispatches on that token short-circuit uncounted, so the series reads how many sessions AWS retired, not how many times people hit a dead one.
 - A climbing `transport_error` or `unavailable` series means the SSO-OIDC endpoint itself is in trouble.
 - `wardyn_egress_decision_record_seconds` counts a decision once its row is saved: written to the audit log, or kept in the audit spool to be written later. A decision whose row could not be saved is not counted.
+  - It covers stored decision rows only. A DNS query's row and a scan bypass's row are best-effort: a failure to store one is not itself answered 503, and it is not timed.
+  - A batch that holds one of them beside a durable decision row that was not stored is answered 503 as a whole.
 - `wardyn_audit_partitions_ahead` is left out when wardynd cannot read it (`/setup/status` then warns that it could not be checked), so alert on its absence while `wardyn_store_up` is 1, as well as on a value below 3.
 
 ## Model token usage
@@ -128,8 +130,18 @@ processors:
 - The run's root span is `wardyn.run`. Every span Wardyn exports for the run is in its trace.
 - The root span starts at dispatch, once the run's masking is complete, not at create. A run that ends before then
   gets its root span when it ends, with no caller link.
-- `run.create`, `run.ceiling.reassert` and `run.upstream_proxy.resolve` carry no `correlation_id` (a known limit): it is caller-chosen text (up to 128 characters of letters, digits and `. _ : / -`), kept
-  off rows labelled `mask_scope: globals_only` ([`correlation_id`](../sdk.md#scheduled-runs)).
+- `run.create`, `run.ceiling.reassert` and `run.upstream_proxy.resolve` are written before the run's masking is
+  complete. When the run's `correlation_id` is a W3C `traceparent`, every configured audit sink gets it on those three
+  rows, with run tracing on or off.
+  - It is caller-supplied and copied unmasked while the exporting replica lacks the run's complete masking: put only
+    trace context in it, never a secret.
+  - The choice is made when the row is exported, from whether that replica then holds the run's complete masking, not
+    from the stored `mask_scope: globals_only` label. A row held for re-sealing can be exported after the run is
+    covered, and then gets an ordinary, masked id.
+  - `run.create` is also written for some failures after the sandbox was created.
+  - Any other correlation id is caller-chosen text (up to 128 characters of letters, digits and `. _ : / -`).
+    It stays off while the exporting replica lacks the run's complete masking, and goes out masked once it holds it
+    ([`correlation_id`](../sdk.md#scheduled-runs)).
 - Every traced run's sandbox gets `TRACEPARENT`, naming the run span, and `OTEL_RESOURCE_ATTRIBUTES` with
   `wardyn.run_id`. Most SDKs do not read `TRACEPARENT` on their own: extract it once at start with the SDK's
   propagator (the OpenTelemetry "Environment Variables as Context Propagation Carriers" specification) and start
@@ -183,6 +195,7 @@ processors:
 - With `WARDYN_MODEL_USAGE=off` the call row keeps its times, status and ending but not the model or the counts, so a metered call's span has no GenAI usage attributes.
 - Prompts, answers, tool arguments and results, headers, paths and query strings are never on a call span.
 - Times are the run proxy's clock; a decision row's span uses wardynd's, so the two can differ by the hosts' skew.
+- A runner's call record whose end time is more than 5 minutes ahead of the database's clock at ingest is rejected: its row is written as `call_invalid` and has no call span. Keep each runner's clock within 5 minutes of the organisation's.
 - Each call span says who saw it in `wardyn.evidence_source`: `wardyn` when the organisation's own proxy or engine did, `runner_asserted` when a runner reported it.
 - A row whose run's trace id could not be read at that moment keeps its log record, with no trace or span id, and gets no span; it is never placed in the caller's trace.
 - Runs on runners get call spans when the runner, its proxy image and the organisation are all this release or newer. Their call spans and rows say `evidence_source` `runner_asserted`: the runner reported them, and nobody else can check them. A runner that cannot take them runs the call unchanged, with no call span.
@@ -223,7 +236,7 @@ processors:
 | summary (`_sum`, `_count`, any `quantile` samples) | summary |
 | histogram (`_bucket`, `_sum`, `_count`) | cumulative histogram with the same bucket bounds |
 
-- Six counters carry counts that outlive a wardynd restart, so they are sent with no start time: the four `wardyn_groundtruth_*_total` series, `wardyn_audit_delivery_resets_total` and `wardyn_audit_spool_quarantined_total`. The four run usage families that come from the database are sent the same way, with no start time.
+- Five counters carry counts that outlive a wardynd restart, so they are sent with no start time: the four `wardyn_groundtruth_*_total` series and `wardyn_audit_delivery_resets_total`. `wardyn_audit_spool_quarantined_total` is a gauge, so it is sent as one. The four run usage families that come from the database are sent the same way, with no start time.
 - The resource is `service.name=wardynd` and `service.instance.id`: the host name, or `<WARDYN_AUDIT_SOURCE>/<host name>` when the source is set. Each replica pushes its own totals under its own id.
 - A sample whose value is NaN or infinite, or a line that does not parse, is left out of the push.
 - A failed push is logged, counted in `wardyn_otlp_metrics_push_failures_total` and not retried; the next push carries the same running totals. Changes after the last push are not sent at shutdown.
@@ -244,6 +257,11 @@ Each run records the CPU time and the peak memory its sandbox used, on the run (
   - Readings are taken every 30 seconds, or slower when a tick runs long (`wardyn_run_usage_tick_seconds`), and once at teardown when the sandbox is stopped normally.
   - A spike between readings is missed, so read the peak as a floor.
   - A run that ended before its first complete reading has no peak: it reads `usage.memory_unmeasured`, and the memory histogram leaves it out.
+  - A run that reached `RUNNING` and ended with no reading at all counts once as unmeasured and reads `usage.memory_unmeasured` with no figures.
+  - The usage observation, and so `wardyn_run_usage_unmeasured_total` and the histograms, counts runs that reached `RUNNING`. A run that ended before it ran (a held start that failed after it acquired its sandbox) can read `memory_unmeasured` but is not counted.
+  - The `run_usage` sweep marks an ended run that holds no reading. It does so once the server has seen that run's substrate answer a read since it started, and has not since heard it cannot report. A read at a run's end counts as much as the tick's.
+  - A run observed before then stays without `usage` for good. A later successful read does not backfill it, and it is still counted once as unmeasured.
+  - A remote runner's run is marked only by its own end read. If that read failed (offline, unregistered, transport error, timeout), the run keeps no `usage` beyond any earlier reading, and the local substrates' state does not apply to it.
   - CPU between the last reading and the end is missed when no teardown reading was taken: a lost lock, a failed read, or a stop outside the normal end.
   - A run with more than 64 container or pod instances counts the first 64 and reads `usage.partial`.
 - **Kata (CC3) on Docker:** the figures are what the runtime reports to the engine; whether they include the VM monitor is not verified.

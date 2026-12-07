@@ -44,7 +44,7 @@ jobs:
           # cannot resolve.
           fetch-depth: 0
           fetch-tags: true
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -98,7 +98,18 @@ jobs:
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures). The step
           # that reuses this build sets the same GOFLAGS; with any other value it compiles the package again.
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
-        run: scripts/ci-api-prebuild.sh 2
+        # Only the internal/api tests of the guard list below are compiled, read from the same discovery: about 0.48 of
+        # the test lines, so 9-10 GB against 15.6 GB for all of them (expected from the line counts, not yet measured).
+        # With no such test the overlay is empty and nothing is blanked.
+        run: |
+          set -o pipefail
+          R="^($(python3 -I scripts/lib/candidate-tests.py guards | awk -F'\t' '$1=="internal/api"{print $2}'))\$"
+          if [ "$R" != '^()$' ]; then
+            scripts/ci-api-prebuild.sh 2 --run "$R"
+          else
+            mkdir -p "$RUNNER_TEMP/api-overlay"
+            echo '{"Replace":{}}' > "$RUNNER_TEMP/api-overlay/overlay.json"
+          fi
       # The whole-tree guard list is built by scripts/lib/candidate-tests.py, the
       # same discovery scripts/lane-preflight.sh --candidate runs, so a guard
       # added anywhere is picked up with no list to edit. Unraced and uncached,
@@ -111,8 +122,8 @@ jobs:
       - name: Whole-tree guard tests (every Go test that reads the repository)
         timeout-minutes: 20
         env:
-          # The same GOFLAGS as the prebuild above, so this step reuses its internal/api build.
-          GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
+          # The same GOFLAGS as the prebuild above, and its overlay, so this step reuses its internal/api build.
+          GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w -overlay=${{ runner.temp }}/api-overlay/overlay.json"
         run: |
           set -euo pipefail
           vmstat -t 15 &
@@ -132,7 +143,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 9
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           cache: pnpm
@@ -187,7 +198,7 @@ jobs:
           # cannot resolve.
           fetch-depth: 0
           fetch-tags: true
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -248,17 +259,20 @@ jobs:
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures). The step
           # that reuses this build sets the same GOFLAGS; with any other value it compiles the package again.
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
-          # Kept for the next step, which runs internal/api's tests as three slices of it (scripts/test-report.sh).
-          WARDYN_TEST_REPORT_SPLIT_BIN: ${{ runner.temp }}/api.test
-        run: scripts/ci-api-prebuild.sh 2 ${{ matrix.build }}
+          # Four binaries, compiled one after another, each with only one slice's tests: about 0.6 of internal/api's
+          # test lines at a time, so 12.7 GB at most under race and coverage, against the 15.3-15.7 GB of the one binary
+          # of every test (expected from the line counts, not yet measured; this step's notices and vmstat lines are what
+          # will show it). The next step runs them as four slices beside the other packages (scripts/test-report.sh).
+          WARDYN_TEST_REPORT_SPLIT_DIR: ${{ runner.temp }}/api-slices
+        run: mkdir -p "$WARDYN_TEST_REPORT_SPLIT_DIR" && scripts/ci-api-prebuild.sh 2 --slices 4 ${{ matrix.build }}
       - name: make ${{ matrix.target }}
         run: make ${{ matrix.target }}
         env:
           PUPPETEER_SKIP_DOWNLOAD: '1'
           # The same GOFLAGS as the prebuild above, so this step reuses its internal/api build.
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
-          # internal/api runs as three slices of the prebuilt binary beside the other packages (scripts/test-report.sh).
-          WARDYN_TEST_REPORT_SPLIT_BIN: ${{ runner.temp }}/api.test
+          # internal/api runs as four slices of the prebuilt binaries beside the other packages (scripts/test-report.sh).
+          WARDYN_TEST_REPORT_SPLIT_DIR: ${{ runner.temp }}/api-slices
           WARDYN_TEST_REPORT_SPLIT_PKG: github.com/cjohnstoniv/wardyn/internal/api
       # Each v0.10.* tag merge on a train head has the two version tests run at the merge itself, in a
       # worktree at that commit. The step ends on `go test -json`'s exit status and on a `pass` event for
@@ -385,7 +399,7 @@ jobs:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -443,7 +457,15 @@ jobs:
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures). The step
           # that reuses this build sets the same GOFLAGS; with any other value it compiles the package again.
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
-        run: scripts/ci-api-prebuild.sh 2 ${{ matrix.prebuild == 'race' && '-race' || '' }}
+          # The shard's own command, whose -run is the selector of the compile below (scripts/lib/make_run.py).
+          MATRIX_RUN: ${{ matrix.run }}
+        # Only the internal/api tests that command selects are compiled: about 0.48 of the test lines, so 9-10 GB against
+        # 15.5 GB for all of them (expected from the line counts, not yet measured).
+        run: |
+          set -o pipefail
+          # shellcheck disable=SC2086 # the matrix command splits into make's arguments
+          R="$(make -n ${MATRIX_RUN#make } | python3 -I scripts/lib/make_run.py ./internal/api)"
+          scripts/ci-api-prebuild.sh 2 --run "$R" ${{ matrix.prebuild == 'race' && '-race' || '' }}
       - name: Postgres-gated suite (${{ matrix.shard }})
         env:
           WARDYN_TEST_PG: postgres://postgres:wardyn@localhost:5432/wardyn?sslmode=disable
@@ -452,13 +474,19 @@ jobs:
           # No gate reads a PG shard's coverage (the floor and cover-union take unit,
           # docker and k8s); atomic -coverpkg=./... instrumentation is pure cost here.
           WARDYN_TEST_REPORT_COVER: '0'
-          # The same GOFLAGS as the prebuild above, so the api and race shards reuse its internal/api build.
-          GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
+          # The same GOFLAGS as the prebuild above, and its overlay, so the api and race shards reuse its internal/api build.
+          GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w${{ matrix.prebuild != '' && format(' -overlay={0}/api-overlay/overlay.json', runner.temp) || '' }}"
         run: |
           vmstat -t 15 &
           vm=$!
           trap 'kill "$vm" 2>/dev/null || true' EXIT
           ${{ matrix.run }}
+      # The prebuild blanked every internal/api test its selector would not run. Every one it chose must have an outcome
+      # in this shard's own report (scripts/ci-api-pg-outcomes.sh), or a test went missing between the two. The api shards
+      # only: the race shard writes no report.
+      - name: Every selected internal/api test has an outcome (${{ matrix.shard }})
+        if: matrix.suite != '' && matrix.prebuild != ''
+        run: scripts/ci-api-pg-outcomes.sh "test/reports/go/${{ matrix.suite }}" "$RUNNER_TEMP/api-overlay"
       - name: Upload PG test reports
         id: upload_pg_test_reports
         if: always() && matrix.suite != ''
@@ -653,7 +681,7 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(alpine:3\.24|debian:trixie-slim)@'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false

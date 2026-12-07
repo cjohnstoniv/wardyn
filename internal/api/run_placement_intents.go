@@ -156,10 +156,11 @@ func (s *Server) localRedirectIntents(r *http.Request, spec types.RunPolicySpec,
 	}
 	have := artifactRunHostSet(spec.AllowedDomains)
 	seen := map[string]bool{}
+	decisions := decideRedirects(sc, have) // the verdicts dispatch takes: a row it refuses carries no credential here
 	var out []placement.CredentialIntent
 	for i, row := range sc.EgressRedirects {
 		host := strings.ToLower(hostrules.HostOf(row.To))
-		if host == "" || seen[host] || unsafeRedirectReason(row) != "" || !artifactRedirectApplies(row, have) || s.modelServingHosts(sc)(host) || laneCarriesHost(laneHosts, host) {
+		if decisions[i].verdict != redirectUsed || host == "" || seen[host] || !artifactRedirectApplies(row, have) || s.modelServingHosts(sc)(host) || laneCarriesHost(laneHosts, host) {
 			continue
 		}
 		token, why := s.resolveRedirectToken(r.Context(), row, present)

@@ -379,7 +379,13 @@ copy is permanent.
 - Restore the matching files at `WARDYN_AUDIT_SPOOL` before wardynd starts.
 - `NewAuditSpool` resumes from the valid `.consumed` cursor, restores the backlog
   and quarantine counters, and the drain retries pending events.
-- Quarantine is not replayed automatically.
+- At each start wardynd tries each quarantined line once more, in order. A line the store now takes is recorded and
+  leaves the quarantine file, and the quarantine gauge falls with it; a line still refused stays. The pass runs
+  once per start and nothing retries it sooner. If the store is unavailable, or a timeout, a deferred seal or a lock
+  wait stops the pass, the remaining lines wait for the next start, and wardynd logs one warning with the counts, the
+  reason and the class of the store's last refusal (never its text). Repeated deferrals at the same head can keep
+  later rows waiting. A record over 64 MiB is copied back unread, and the warning counts it: recover it by hand (see
+  the quarantine paragraph below).
 - A missing or mismatched cursor restarts replay from
   the beginning and can duplicate events; replay is at-least-once.
 
@@ -634,6 +640,14 @@ M="$PWD/.wardyn-restore-mark-$(printf '%s' "$id" | cksum | cut -d' ' -f1)"
 mkdir "$M.lock" || { echo "STOP: another restore of this installation holds $M.lock (remove it only if none runs)"; exit 1; }
 trap 'rmdir "$M.lock"' EXIT
 docker compose -f deploy/compose/docker-compose.yaml stop wardynd
+#    Right after a host reboot postgres may still be starting, and a read made
+#    too early would be taken for a lost mark. Wait up to 60 attempts a second
+#    apart for it to answer; if it never does, the reads below stop as they do.
+i=0
+until docker compose -f deploy/compose/docker-compose.yaml exec -T postgres \
+  pg_isready -h 127.0.0.1 -U wardyn -d wardyn >/dev/null 2>&1 || [ "$i" -ge 59 ]; do
+  i=$((i + 1)); sleep 1
+done
 if [ -f "$M" ]; then
   { IFS= read -r stored && IFS= read -r hwm; } < "$M" || { echo "STOP: $M cannot be read: see \"Revocation order\""; exit 1; }
   [ "$stored" = "$id" ] || { echo "STOP: $M belongs to another installation"; exit 1; }
@@ -980,7 +994,6 @@ commands are the ones in "Back them up" and "Restore them", and in
     same effects again. One denial can count twice, the clocks can be refreshed again after their debounce, and an old
     fault hint can come back after the upstream recovered. Each of several spooled posts of one decision can do the
     same. A retry the database already holds applies none. Rows are still stored once, and the drain applies no effects.
-    Tracked for 0.11.1: the spooled decision's effects will be applied once.
 
 > [!IMPORTANT]
 > **What the drain does not restore: the off-box hash series.**
@@ -1008,17 +1021,35 @@ commands are the ones in "Back them up" and "Restore them", and in
   - After three consecutive rejections of the same line the drain now tries the lines *behind* it,
     - and **only if the store accepts one** (proving it is up, and that the problem is that line) moves the rejected
       line to `<spool>.quarantine` —
-    - fsync'd there before it leaves the spool, verbatim, so the file is a valid JSONL spool you can move back onto
-      the spool path once the cause is fixed.
+    - fsync'd there before it leaves the spool, verbatim, so each line is a valid JSONL record: once the cause is
+      fixed, wardynd re-feeds them itself at the next start, and a line it cannot (see below) is recovered by the
+      stopped, append-only steps below, never by moving the whole file over the spool.
+    - At each start wardynd tries each quarantined line once more: a line the store now takes is recorded and
+      leaves the quarantine file, and the gauge falls with it; a line still refused stays, byte for byte. The pass
+      runs once per start. If the store is unavailable, or a timeout, a deferred seal or a lock wait stops it, the
+      rest wait for the next start and a warning says so (counts, reason and the class of the store's last refusal,
+      never its text), because the drain's ticker reads only the main spool. A recovered decision row is stored once
+      only if it arrives within 24 hours of its first append.
+    - A record up to 64 MiB is read and tried one at a time, however long. A longer one is copied back unread and the
+      warning counts it. To recover it, stop wardynd and keep the original file. Append exactly one complete,
+      newline-terminated record to the spool, adding a newline first if the spool's last byte is not one, or the
+      record joins a torn tail and the drain discards both. Sync the file, then start wardynd; a pure append keeps the
+      cursor. First confirm the underlying refusal is fixed: a still-refused head over 64 MiB fills the drain's whole
+      read window and delays the rows behind it. Confirm the event id in the queryable trail before deleting its line
+      from `<spool>.quarantine`, again with wardynd stopped. With Helm HA both files live in the pod's own emptyDir:
+      copy the owning replica's recovery files off before deleting or replacing that pod.
   - A store that is simply down accepts nothing, so nothing is ever quarantined during an outage.
   - Before the move, the drain writes an `audit.spool.quarantine` row on the event's run, if any, so a confined
     workspace replay of that run ends as failed, not clean; if the store refuses that row too, the line stays.
+    The row stays when a later start re-feeds the event (the trail is append-only) and the failed verdict is not
+    rewritten: find the recovered event on that run's audit pages by comparing event ids with the row's target (a
+    filter on target finds the note, not necessarily the event), and replay again for a fresh verdict.
     A row that carries an MCP server's key (`mcp_sandbox`, for an event that server's proxy wrote) does not fail
     the agent's replay, and one written again without data still does.
-  - Each move logs at ERROR with the event's id and action and increments `wardyn_audit_spool_quarantined_total`:
-    alert on it, because a spool that has drained back to 0 no longer implies the queryable trail is complete.
-  - The counter is **re-read from the sidecar at startup**, so it survives a restart the way the condition it reports
-    does.
+  - Each move logs at ERROR with the event's id and action and raises the `wardyn_audit_spool_quarantined_total` gauge:
+    alert on a non-zero value, because a spool that has drained back to 0 no longer implies the queryable trail is complete.
+  - The gauge is **re-read from the sidecar at startup** (and falls when a start re-feeds lines), so it survives a
+    restart the way the condition it reports does.
   - A restart in place does not clear the alert while the events are still sitting in `<spool>.quarantine`.
 
 > [!WARNING]
@@ -1049,8 +1080,15 @@ commands are the ones in "Back them up" and "Restore them", and in
   - A run like that is exactly what "an event shape from another binary version" produces.
   - It is not silent: the held-back line is logged at WARN by event id every tick, which reads differently from the
     drain-deferred line an outage produces, and the spool gauge stays flat.
-  - With the store demonstrably up and that WARN repeating, triage the spool by hand — move the head lines to
-    `<spool>.quarantine` yourself and let the rest drain.
+  - With the store demonstrably up and that WARN repeating, triage the spool by hand. Do not hand-move a run's
+    events into `<spool>.quarantine`: that skips the `audit.spool.quarantine` row wardynd writes first, so a confined
+    replay of the run can look clean despite the missing event. Leave a permanently refused run-scoped row in the
+    main spool until the underlying cause is corrected. For a run already
+    triaged by hand, treat its earlier verdict as unverified: recover the event, then replay again for a fresh one;
+    a byte backup is no substitute for the row. For events of no run, stop wardynd, move the head lines yourself,
+    delete `<spool>.consumed` (the cursor names byte offsets, which the edit moved; replay then restarts from the
+    beginning, at least once) and start it again. Never edit either file while wardynd runs: its lock cannot cover
+    your edit.
   - Second, one drain pass is deadline-bounded (15s, half the tick).
   - The spool lock is held across the store call, so a call that never returns would otherwise stall every request
     whose own audit write falls back to the spool.
@@ -1922,7 +1960,7 @@ erases one person's retained records by explicit scope, in one audited act
 - It is off until `WARDYN_SCIM_TOKEN` is set, and it mounts only on a single-tenant, commercial-cloud Entra issuer.
 - A SCIM request naming a user by id answers not found for a user of another issuer or tenant; group requests ignore such a user named as a member.
 - A group `DELETE` is the one exception: before the group goes, it cuts the browser sessions and revokes the group-holding API tokens of every member it removes, a user of another issuer or tenant included. Until every cut is recorded the group stays, and the answer is a 5xx the identity provider retries. After the group is deleted, the sweeper also finishes the owed removal audit row of such a member; it cuts no session and revokes no token.
-- `GET /scim/status` lists only the people of its own SCIM issuer and tenant, and never a person an issuer portal introduced: that person's stuck steps are on [the portal's own status view](operations/api-tokens.md#suspend-reactivate-and-purge-a-portals-person).
+- `GET /scim/status` lists only the people of its own SCIM issuer and tenant, and never a person an issuer portal introduced: that person's stuck steps are on [the portal's own status view](operations/api-tokens.md#suspend-reactivate-and-purge-a-portals-person). The same scope holds for a group removal: when the sweeper retries the owed audit row of a member of another issuer or tenant, after the group is gone, a failure it records is not listed here.
 - A group lookup by `displayName` compares the whole name, spaces included, ignoring case. One that matches more than 100 groups answers 400 `tooMany` rather than a list that claims to be complete; narrow it by `externalId`.
 - A group `PATCH` whose earlier member operation failed answers that failure first, as a 5xx the identity provider retries. A member add that reaches a group being deleted answers 404 only when nothing earlier failed.
 
@@ -2104,6 +2142,8 @@ A pending approval waits in the console until someone opens the Approvals page. 
     {"id": "sec-hook", "type": "webhook", "url": "https://hooks.example.com/wardyn",
      "hmac_secret": "<shared secret>", "bearer_token": "<optional>"},
     {"id": "sec-teams", "type": "teams", "url": "<Teams Workflows trigger URL>"},
+    {"id": "locked-teams", "type": "teams", "url": "<authenticated Teams Workflows trigger URL>",
+     "entra": {"tenant_id": "<tenant id>", "client_id": "<application id>", "client_secret": "<client secret>"}},
     {"id": "sec-slack", "type": "slack", "url": "<Slack incoming-webhook URL>", "redact_requester": true},
     {"id": "mail", "type": "smtp", "host": "smtp.example.com", "port": 587, "from": "wardyn@example.com",
      "to": ["secops@example.com"], "username": "<optional>", "password": "<optional>"}
@@ -2128,7 +2168,7 @@ and, with `hmac_secret` set, `X-Wardyn-Signature`. Only these fields are ever se
 |---|---|
 | `schema` | the literal `wardyn.approval.v1` |
 | `delivery_id` | the outbox row's id, stable across retries |
-| `event`, `tier` | `raised` at tier 0, `escalated` above it |
+| `event`, `tier` | `raised` at tier 0, `escalated` above it, or `test` for a test send, which carries only `schema`, `delivery_id` and `event` |
 | `approval.id`, `approval.kind`, `approval.requested_at` | the approval |
 | `approval.sla_due_at` | when the next tier is due; omitted when no later tier is scheduled |
 | `run.id` | the run that raised it |
@@ -2159,6 +2199,45 @@ and, with `hmac_secret` set, `X-Wardyn-Signature`. Only these fields are ever se
     in `plain_text` objects only, and the Adaptive Card escapes `&`, `<`, `>` and every Markdown character.
   - Any 2xx answer is success and the reply body is never read (a Teams workflow may answer 202 with none).
   - `hmac_secret` and `bearer_token` are webhook options; these two types are not signed.
+  - A `teams` channel can instead authenticate with an Entra app, below.
+- **Teams where anonymous workflows are blocked.**
+  - Some tenants allow only workflows whose "Who can trigger the flow" is "Specific users in my tenant".
+  - A `teams` channel with an `entra` object then sends an Entra app-only access token, from the client-credentials grant, with each message.
+  - Set it up in this order:
+    1. Register a single-tenant Entra app and add a client secret.
+    2. Take its *service principal* object ID: Enterprise applications, then Object ID.
+       This is not the object ID shown under App registrations.
+    3. Create the workflow from the "Send webhook alerts from specific people to a channel" template.
+       Alternatively, set the trigger's "Who can trigger the flow" to "Specific users in my tenant".
+       Either way, add that object ID.
+       Microsoft names service principals only under "Specific users", so use that mode.
+    4. Copy the trigger URL.
+    5. Add the channel with `url` and `entra` (`tenant_id`, `client_id`, `client_secret`).
+    6. Deliver the value through `WARDYN_APPROVAL_NOTIFY_FILE` and restart.
+    7. Check it with Send test, or with the next approval.
+       Read `http_status:401` as "refused: check the object ID and the audience".
+       Read `token_error:invalid_client` as "the client secret is wrong or expired".
+       Confirm that the card actually appears in the channel: an accepted request is not proof that it was posted.
+    8. A secret rotation needs a restart, like every other value here.
+  - `tenant_id` and `client_id` are UUIDs; `client_secret` is not empty.
+  - `authority` is optional: `https://login.microsoftonline.com` by default, and wardynd posts to `<authority>/<tenant_id>/oauth2/v2.0/token`.
+  - `audience` is optional: `https://service.flow.microsoft.com/` by default, with its trailing slash, and the requested scope is `<audience>/.default`.
+  - For a government cloud, set `authority` and `audience` from Microsoft's tables: [national cloud authentication endpoints](https://learn.microsoft.com/en-us/entra/identity-platform/authentication-national-cloud) and the Power Automate service audience table in [Add OAuth authentication for HTTP request triggers](https://learn.microsoft.com/en-us/power-automate/oauth-authentication).
+    - GCC keeps the default `authority` and sets `audience` to `https://gov.service.flow.microsoft.us/`.
+    - GCC High sets `authority` to `https://login.microsoftonline.us` and `audience` to `https://high.service.flow.microsoft.us/`.
+    - DoD sets `authority` to `https://login.microsoftonline.us` and `audience` to `https://service.flow.appsplatform.us/`.
+    - The audience is matched exactly, trailing slash included.
+    - The Teams connector for Power Automate is not available in 21Vianet (China), even though Entra has an authority there. There is no Teams workflow to send to there, so do not use `entra` there.
+    - In GCC, GCC High and DoD the workflow's post action must post as User, not Flow bot, per [the Teams connector reference](https://learn.microsoft.com/en-us/connectors/teams/). A webhook that answers 2xx can still fail downstream.
+  - `entra` is refused on any other type and together with `bearer_token`; the error names the channel and the field, never a value.
+  - Wardynd keeps the token in memory only, until five minutes (or half its life, if shorter) before it expires, and makes one token request however many messages are waiting.
+  - A failed token request is remembered for 30 seconds, so a wrong secret costs one request per half minute.
+    - A send that is cancelled by its own caller is not remembered. A send that runs out of time waiting on the token endpoint is, as `token_timeout`.
+  - A 401 from the trigger drops the token held by that replica only; nothing is stored.
+    - The retry may be claimed by another replica, which then uses its own cached token until it expires or the trigger refuses it too.
+    - A refused token therefore costs at most the existing five attempts, however many replicas share the queue.
+  - The secret and the token are never logged, stored, put in a class or an audit row, or sent to a run.
+  - Whether a tenant's data policy allows this trigger at all, and what its authenticated URL looks like, is for you to check in step 7.
 - **SMTP mail.**
   - An `smtp` channel takes `host`, `port`, `from`, an optional static `to` (a list of addresses) and optional
     `username` and `password`, which are set together; it takes no `url`.
@@ -2239,6 +2318,12 @@ drops duplicates on `delivery_id`. A row that is retried keeps its `delivery_id`
   - Both carry an error class (`http_status:503`, `timeout`, `tls_verify`, `dial`, `redirect_refused`, `expired`, and
     for mail `smtp_reply:<code>`, `starttls_missing`, `auth_unsupported`, `no_recipient`), never a URL, a response
     body or a relay's reply text.
+  - A `teams` channel with `entra` adds the token classes, which never touch the trigger:
+    - `token_timeout`, `token_tls_verify` and `token_dial` (retried),
+    - `token_error:<code>` for a recognised OAuth code such as `invalid_client`, and `token_http_status:<code>` for any other answer (retried only on 408, 429 and 5xx),
+    - `token_redirect_refused` (not retried), and `token_malformed` for an answer with no usable token (retried).
+  - A 401 from the trigger on an `entra` channel is retried as `http_status:401`, after that replica drops its token; a 403 is final.
+    - Another replica may claim the retry and use its own cached token, so a new token on the next attempt is not guaranteed.
   - Terminal rows older than 30 days are deleted, 500 per tick.
 
 **A per-run budget.** One run creates at most 25 tier-0 outbox rows per hour per route, or one raise's
@@ -2260,12 +2345,34 @@ per run per hour (per replica).
       userinfo), `last_success_at`, the last error class and time, and `failed_last_hour` (rows dead in the last hour).
   - `GET /api/v1/setup/status` adds a non-blocking `approval_notify` row, present only when the setting is on: `warn`
     when any row went dead in the last hour, otherwise `ok`.
+  - The card's "Send test" button calls `POST /api/v1/approval-notify/channels/{id}/test` (security tier, the tier of
+    the status read) and shows at once whether the endpoint took the message:
+    - The path id is the only input. No body is read, so no URL, host, recipient or text can be supplied and a
+      destination stays writable only through the boot config. An unknown id, or notifications off, answers `404`
+      (`approval_notify_channel_not_found`).
+    - Each channel takes two tests at once, then one every five minutes (`429`, `approval_notify_test_rate_limited`).
+      The limit is per channel and per replica, so a deployment with several replicas allows each of them its own.
+    - A `webhook` channel gets `{"schema":"wardyn.approval.v1","delivery_id":...,"event":"test"}`, signed like any
+      delivery. A `teams` or `slack` channel gets a card titled "Test message: approval notifications" with the
+      channel id, the time and a note that it requests no approval, and no link. An `smtp` channel gets the same text
+      as mail with the subject `[Wardyn] Test message: approval notifications`, to its fixed `to` only; with none it
+      answers `no_recipient` without dialling, even where approvals with dynamic recipients can be delivered.
+    - The answer is `200 {channel, accepted, error?, at}` for every attempt. `accepted` means the HTTP endpoint
+      answered `2xx` or the SMTP relay accepted the message; `error` is a class from the list above. A Teams workflow answers before it
+      posts, so check the channel itself.
+    - A test is one attempt and is never retried. It writes no outbox row, so it changes neither the last delivery
+      nor the failure count above. The only record is an `approval.notify.test` audit row per attempt. It is written after the send and the
+      answer waits at most five seconds for it. A row not confirmed by then may still be written or spooled afterwards;
+      it is lost only if the store and the spool both fail, or if four earlier writes are still outstanding. In both
+      cases wardynd logs a warning with the channel and the class, and the answer is unchanged.
 - **Network policy.**
   - On Kubernetes wardynd's NetworkPolicy is default-deny for egress.
   - Add a rule for each notification endpoint, and for a corporate proxy if one fronts them, through
     `networkPolicy.egress.extra`, exactly as for SIEM sinks.
   - An `smtp` channel needs a rule for its relay's `host` and `port` too; it dials the relay directly, not through a
     proxy.
+  - A `teams` channel with `entra` needs one for the Entra authority host too: `login.microsoftonline.com` by default
+    (GCC too), `login.microsoftonline.us` for GCC High and DoD.
   - The delivery client uses the same transport as the rest of wardynd, so `WARDYN_TRUSTED_CA_FILE` applies to every
     channel (and the daemon proxy setting to the HTTP ones).
 
@@ -3117,10 +3224,11 @@ What you get depends on whether `ecosystem` is set:
 - An ecosystem row gets the per-tool config file `EmitArtifactConfig` ([`internal/hostrules/hostrules.go`](../internal/hostrules/hostrules.go)) writes at dispatch — `.npmrc`, `.config/pip/pip.conf`, `.cargo/config.toml`, `.m2/settings.xml`, `GOPROXY`/`GOSUMDB`, or `.nuget/NuGet/NuGet.Config` — on top of the egress substitution and token injection every redirect gets.
 - A `maven` row's `.m2/settings.xml` also names the run's proxy for `http` and `https` (in the reported case, Maven 3.9's native transport did not use the proxy properties in `MAVEN_OPTS`), replacing the image's own. Without one, a run that found Maven or Gradle, or has no scan, gets a proxies-only file where none exists. The full image's global settings name `wardyn-proxy:3128`; with another proxy URL, a user's own proxy-less `settings.xml` needs its own `<proxy>`. A Maven from `mvnw` or SDKMAN reads only the user file.
 - The env-as-code export carries the same settings in the form a project opened outside Wardyn reads: `.npmrc`, `.cargo/config.toml` and `NuGet.Config` in the project, `GOPROXY`/`GOSUMDB` and `PIP_INDEX_URL` in `devcontainer.json`, and `.m2/settings.xml` for the user to pass to Maven (the exported `AGENTS.md` says how).
-- Several rows can share one `ecosystem` (pip, go and maven name two public hosts, cargo three): the row whose `from` is the first public host (`registry.npmjs.org`, `pypi.org`, `crates.io`, `repo.maven.apache.org`, `proxy.golang.org`, `api.nuget.org`) names the mirror in the config. With none, the last row does.
+- Several rows can share one `ecosystem` (pip, go and maven name two public hosts, cargo three). Each public host has a role: the first (`registry.npmjs.org`, `pypi.org`, `repo.maven.apache.org`, `proxy.golang.org`, `api.nuget.org`) is the **index**, and a row whose `from` is the index names the mirror in the config; the others are download or checksum hosts and never do. Cargo's index is `index.crates.io`; `crates.io` still names the mirror when no row for `index.crates.io` is configured. With no index row configured at all, the last row does. If the index row is refused (see the credential rule below, or a second port on that run), that ecosystem gets no tool config and no `GOPROXY`/`GOSUMDB`; an earlier download-only row keeps its egress entry and token but is not made the index. A row refused for a second port on a run adds no entry for it, and its ecosystem's public hosts are denied on that run, whatever the run's egress policy, unless another row gives the ecosystem a mirror on it.
 - A `go` redirect keeps Go's checksum database on, reached through the mirror: `GOSUMDB` is `sum.golang.org <to>/sumdb/sum.golang.org`, so the mirror must proxy that path.
-- A mirror that cannot proxy it sets `go_checksum_db_off` on its redirect, which writes `GOSUMDB=off` for runs through it: modules it serves are then trusted without a check against `sum.golang.org`, and only `go.sum` still protects. Keep each repository's `go.sum` committed. With several `go` rows, the last one's `go_checksum_db_off` decides.
-- Setting `go_checksum_db_off` shows a warning on the `artifact_repo` setup check and is recorded in `site_config.write`; it is accepted only on a `go` row.
+- A mirror that cannot proxy it sets `go_checksum_db_off` on its redirect, which writes `GOSUMDB=off` for runs through it: modules it serves are then trusted without a check against `sum.golang.org`, and only `go.sum` still protects. Keep each repository's `go.sum` committed. With several `go` rows, the last one that is used decides: a row that is inert, refused for a credential that conflicts with an earlier row's on the same host and port, or refused on a run for a second port decides nothing, and a run with no go mirror writes no `GOSUMDB` at all.
+- Setting `go_checksum_db_off` is accepted only on a `go` row and is recorded in `site_config.write` as configured. The `artifact_repo` setup check warns when verification is off, or may be off, for some run: it is in effect off for some kind of run (no run, as in the workspace export; a run that reaches only the Go registries; a run that reaches every redirected registry), and names the `go` redirect that sets the flag and the mirror it affects, which can be different rows. Which rows a run uses can depend on the registries it reaches (a second port of a host), so a `go` row that sets the flag and that none of those kinds of run reports is listed as "may be off depending on run egress" and names that redirect, not a mirror. The check states this beside an unusable redirect (userinfo, query string or fragment) when both apply. The fix is to ensure the mirror proxies `/sumdb/sum.golang.org`, then clear `go_checksum_db_off` on the redirect the check names.
+- Two token-bearing redirects to one host and port with different `token_secret_ref` or `token_integration_ref` values are not both applied: the later one is refused with a denied `run.artifact.redirect` audit row (`reason: credential_conflict`). It gets no mirror entry, no tool config and no token; its public hosts stay off the run's allowlist and, under allow-all egress, are denied unless an earlier row gives that ecosystem a mirror on the run. Give each feed its own host, or the same token.
 - A network-only row (empty `ecosystem`: a container registry, an internal appliance, a bare host or IP) gets the network half only: host substituted into the run's egress allowlist, token injected proxy-side.
 - **No config file is written**: there is no `.npmrc` equivalent for an arbitrary host, so the workspace still needs telling to pull from the mirror.
 - Examples: `docker login` against the internal registry, an appliance client's own config.
@@ -4335,12 +4443,19 @@ docker compose -f deploy/compose/docker-compose.yaml up -d wardynd
   plan the window.
 - `--wait` (below) is what keeps it short.
 
+### Upgrading to 0.11.1: repeating schedules
+
+- Do not let a 0.11.0 replica serve a schedule's resume once a 0.11.1 one runs: stop every older replica first. The chart's `Recreate` strategy does this; on Compose, `docker compose up -d` replaces the single `wardynd` container.
+- An older replica's resume picks the next start from its own clock, so it can move a schedule past a start the new sweep booked but has not recorded, which then stays unrecorded. The new sweep's authority checks narrow that window but do not close it.
+- A start an older server booked but never recorded can be skipped once by a resume after it.
+
 ### Upgrading to 0.11.0: audit row hashes
 
 - There is no rolling upgrade across 0.11.0: stop every older replica before the first 0.11.0 one starts. The chart's `Recreate` strategy does this; on Compose, `docker compose up -d` replaces the single `wardynd` container.
 - An older replica still running after the upgrade writes format 2 rows too, because the database makes the row's hash. What breaks is that replica's verify sweep and checkpoint signer: they recompute every row with the old formula, report a chain break at the first format 2 row, and the signer stops until it restarts. The rows themselves are not damaged.
 - Upgrade the organisation before its devices. A device that has not upgraded keeps sending format 1 rows, which the organisation still accepts.
 - Update the CLI before you verify a new export: an older `wardyn audit verify` ignores the format and the salt, so it reports every format 2 row as altered and exits 1.
+- The minimum reader of format 2 is the first stable 0.11.0, or 0.11.0-rc.4 (rc.3 does not read the format): the `wardyn audit verify` CLI, every organisation replica and every device. Upgrade the verifying clients and the organisation replicas first, then the devices. Format 1 rows still verify on 0.11.0 and later. A release that adds another audit format names its minimum reader in its notes, and says from which release the writer uses it.
 
 ### Upgrading to 0.10.2: drives from before the upgrade
 
@@ -4633,6 +4748,7 @@ image digests in `wardyn.env`, not a re-run of anything
 - `0401` (`0401_assistant_sessions`) creates `assistant_sessions`, a row for each assistant session with the person it acts as, its target, provider and model, state and draft, and `assistant_session_events`, its transcript. Both are granted to the roles that write `run_attach_leases`.
 - `0402` (`0402_attach_ticket_purpose`) adds `attach_tickets.purpose` (not null, default empty) and the nullable `attach_tickets.ports` (`0026`'s table): the one door a ticket opens, and the ports a forwarding ticket may reach. No grant changes.
 - `0403` (`0403_outage_windows`) creates `cp_heartbeat`, the row each replica beats every 10 seconds, and `outage_windows`, the recorded outage windows. The migration grants `SELECT, INSERT, UPDATE` on `cp_heartbeat` and `SELECT, INSERT, UPDATE, DELETE` on `outage_windows` to every role granted `UPDATE` on `agent_runs`, other than that table's owner. The window id is an identity column, so no sequence grant is needed. A split-role install whose app role is not one of those roles, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants it by hand. Until then the server records no outage window and logs a warning, and refuses a remote runner's fresh session when the runner connects; a session that resumes in its window with no actions pending skips that write and stays up.
+- `0404` (`0404_runner_device_cert`) adds the nullable `runners.device_cert` and `runners.device_cert_reported_at` (`0139`'s table): the device certificate a runner last reported, and when. Existing rows stay NULL. No grant changes.
 - `0405` (`0405_agent_rules`) creates `agent_rules`: one row per agent harness holding the organisation's walls spec and optional inner walls for it, with a version. The migration grants `SELECT, INSERT, UPDATE, DELETE` on it to every role that was granted `UPDATE` on `delegates`, other than that table's owner; an app role outside those needs the same grant by hand on a split-role install. Without it a run that includes a harness is refused.
 - `0406` (`0406_identity_token_bindings`) creates `identity_token_bindings`: the subject, sponsor and operator flag of each run token the spire identity provider mints, keyed by the token's digest. Every mint and revoke deletes up to 1000 rows past their token's lapse, and erasing a person deletes the rows that name them. It grants `SELECT, INSERT, DELETE` to every role that holds `DELETE` on `run_attach_leases`, other than its owner.
 - `0407` (`0407_member_team_drives`) adds `user_drives.team_unit_id` (a unit, set NULL when the unit is deleted) and `user_drives.team_members_can_write` (false by default), and widens 0205's team check to a person's own Docker volume drive. Existing rows are unchanged.
@@ -4641,13 +4757,20 @@ image digests in `wardyn.env`, not a re-run of anything
 - `0410` (`0410_audit_hash_v2`) adds `hash_format`, `hash_salt` and `claim_salt` to `audit_events` (`0001`'s table), and replaces `audit_append`, which `0111` last created, so a new row takes format 2 and its own salt; it also creates `audit_row_hash_v2` and `audit_row_hash_any`, and replaces the chain function (`0214` last created it) so a row is hashed by its format from this migration on. The ten arguments of `audit_append` and its grants do not change. The verify sweep, the checkpoint signer and device ingest, which run as the app role, now call `audit_row_hash_any`, so that role needs `EXECUTE` on it and on `audit_row_hash_v2`; it has it from the default function privileges in step 4, and an install that removed those must grant it by hand.
 - `0411` (`0411_run_history_tombstones`) creates `run_history_tombstones`: one row per run the run-history retention sweep deleted, keeping its unit for unit admins' audit view and its id for the device audit check. It also keeps the run's creator until erasing that person deletes the run's recordings, then blanks it on the tombstones that exist then. It grants `SELECT, INSERT, UPDATE` on it to every role granted `UPDATE` on `agent_runs`, other than its owner.
 - `0412` (`0412_audit_chain_v2`) holds the same chain function body as `0410` and creates its trigger on `audit_events` again. It holds the trigger text so that it sorts last among the files the boot replay reads. No grant changes.
+- `0413` (`0413_run_previews`) creates `run_previews`: each preview link of a port on a run, its visibility (`private`, `org` or `public`), the hash of a public link, its expiry and when and by whom it was revoked; it is deleted with its run. It grants `SELECT, INSERT, UPDATE, DELETE` on it to every role granted `DELETE` on `run_attach_leases`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants `run_previews` by hand.
+- `0414` (`0414_org_sites`) creates `org_sites`, `org_site_pools` and `org_site_drives`: an organisation's sites, the runner pools assigned to each, and the drives assigned to each. It grants `SELECT, INSERT, UPDATE, DELETE` on all three to every role granted `UPDATE` on `runner_pools`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants the three tables by hand.
 - `0415` (`0415_run_site`) adds the nullable `agent_runs.site_id` (`0001`'s table): the site whose pool a run was placed in, a reference to `org_sites`, which `0414_org_sites` creates. It also admits `site_default` in `agent_runs.runner_pool_selection`'s CHECK. Existing rows keep no site. No grant changes for the column; `0414_org_sites` grants its own tables. Going back to an earlier release needs a database restore, as after any migration.
+- `0416` (`0416_machine_snapshots`) creates `machine_snapshots` (a Linux VM snapshot, its state, owner and image), `machine_snapshot_holds` (the runs that hold one), `run_fork_sources` (the snapshot or run a forked run came from) and `run_dispatch_secret_facts` (whether a run's Bedrock and git credentials were resident at dispatch). It first takes back every grant on the last three but their owner's, then grants `SELECT, INSERT, UPDATE, DELETE` on `machine_snapshots`, `SELECT, INSERT, DELETE` on `machine_snapshot_holds`, `SELECT, INSERT` on `run_fork_sources` and `SELECT, INSERT, UPDATE` on `run_dispatch_secret_facts` to every role granted `DELETE` on `run_attach_leases`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, grants the last three tables by hand with the verbs above, since step 4's `ALTER DEFAULT PRIVILEGES` no longer covers them; `machine_snapshots` keeps its default grants, so grant it only if they are missing.
+- `0417` (`0417_run_containers`) creates `run_containers`: the extra run containers (one to four) of a run, deleted with it. It grants `SELECT, INSERT, UPDATE, DELETE` on it to every role granted `UPDATE` on `agent_runs`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants `run_containers` by hand.
 - `0418` (`0418_drive_reclaim_fence`) creates `drive_reclaims`, the reclaim fence on one storage object of an organisation's drive (while a row exists no run attaches the object), and `drive_object_holds`, each run dispatched with a Docker volume or a provisioned claim. The migration grants `SELECT, INSERT, UPDATE, DELETE` on `drive_reclaims` and `SELECT, INSERT` on `drive_object_holds` to every role granted `UPDATE` on `user_drives`, other than that table's owner. A split-role install whose app role is not one of those roles, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants it by hand; until then a drive reclaim is refused, and so is a run that names a Docker volume or claim drive.
 - `0419` (`0419_sweeper_families`) creates `sweeper_families`: one row for each sweep family (runs, credentials, audit and records) with its fencing epoch and the replica that leads it. The migration grants `SELECT, UPDATE` on it to every role granted `UPDATE` on `sweeper_leader`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants it by hand; until then no replica leads the sweeps that run once.
 - `0420` (`0420_run_schedules`) creates `run_schedules`; alters no table; grants `SELECT, INSERT, UPDATE, DELETE` to every role granted `UPDATE` on `run_queue`, other than its owner.
 - `0421` (`0421_run_outage_terms`) creates `run_outage_terms`: each run's outage terms (the allowance in seconds, strict, and whether a long outage ends it when unattended), written once at dispatch and removed with the run. The migration grants `SELECT, INSERT` on it to every role granted `UPDATE` on `agent_runs`, other than that table's owner. A split-role install whose app role is not one of those roles, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants it by hand. Until then a run whose terms are not the default ones is refused at start, a default run starts with a warning in the log, and a run on a connected runner cannot be leased: it does not start, or it stops when its current lease runs out.
 - `0422` (`0422_run_clone_status`) creates `run_clone_status`, one row per run, deleted with the run; alters no table; grants `SELECT, INSERT, UPDATE, DELETE` to every role granted `UPDATE` on `agent_runs`, other than its owner.
 - `0423` (`0423_agent_runs_local_folder_walls`) adds the nullable `agent_runs.local_folder_walls` (`0001`'s table): a run's walls for folders from a person's computer, written at dispatch and kept when audit retention removes the run's policy records. NULL is no walls; existing runs stay NULL.
+- `0424` (`0424_run_outage_proxy_pauses`) adds `run_outage_terms.proxy_pauses` (not null, default false; `0421`'s table): whether the run's active proxy pauses at its allowance and asks to recover, written on each proxy start. It grants `UPDATE` on that column to every role granted `UPDATE` on `agent_runs`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants the column by hand.
+- `0425` (`0425_revocation_outage`) creates `run_github_token_seals` (each GitHub token a run held, sealed, with the time its revocation is due and how it ended) and `run_local_containment` (a containment a runner reported for a run). It grants `SELECT, INSERT, UPDATE, DELETE` on the first and `SELECT, INSERT` on the second to every role granted `UPDATE` on `agent_runs`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants both tables by hand.
+- `0426` (`0426_run_moves`) creates `run_moves` (each move of a run between placements, its state and what it still owes), `run_placements` (every placement a run has had) and `run_sandbox_specs` (a run's sealed sandbox spec). It first takes back every grant on the three but their owner's, then grants `SELECT, INSERT, UPDATE` on `run_moves`, `SELECT, INSERT` on `run_placements` and `SELECT, INSERT, DELETE` on `run_sandbox_specs` to every role granted `DELETE` on `run_attach_leases`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, grants the three tables by hand, since step 4's `ALTER DEFAULT PRIVILEGES` no longer covers these tables.
 - `0427` (`0427_windows_licences`) creates `windows_licence_pools`, `windows_licence_holders`, `windows_images` and `windows_licence_leases` for Windows VM sandboxes. Each lease names its run in `agent_runs` (`0001`'s table), and a run that holds a lease cannot be deleted. The migration first takes back every grant on `windows_licence_leases` but its owner's, one from step 4's `ALTER DEFAULT PRIVILEGES` included. It then grants `SELECT, INSERT, UPDATE, DELETE` on the first three, and `SELECT` only on `windows_licence_leases`, to every role granted `DELETE` on `run_attach_leases`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, grants it by hand, since step 4 covers only the first three.
 - `0428` (`0428_windows_vm_kind`) drops and re-adds the CHECK on `agent_runs.machine_kind` (`0001`'s table) to admit `windows_vm`. It runs `CREATE OR REPLACE FUNCTION` for three triggers on `agent_runs`. One takes a Windows licence seat in the statement that inserts a `windows_vm` run, and refuses the run unless site config turns Windows VMs on. One frees the seat when the run ends. One refuses an update that changes such a run's kind, creator or image, or brings an ended one back. The functions run as the migrator, so the app role never writes a seat. No grant changes.
 - `0429` (`0429_run_mcp_sandboxes`) creates `run_mcp_sandboxes`: one row per MCP server of a run that starts from a command, which runs in a sandbox of its own. It holds the server's state, the cause of its last stop, its restart window, its policy digest, the CPU and memory it holds, its proxy's sealed config, its relay address and the SHA-256 of its relay token (never the token), and the jti of its proxy's control-plane token. A run's rows are deleted with the run. The migration grants `SELECT, INSERT, UPDATE, DELETE` on it to every role granted `UPDATE` on `agent_runs`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants it by hand; until then no run with an MCP server that starts from a command can start.
@@ -4667,6 +4790,7 @@ image digests in `wardyn.env`, not a re-run of anything
 - `0447` (`0447_run_launch_governed`) adds the nullable `agent_runs.launch_governed` (`0001`'s table): whether a run's launch was governed, written by the launch and again by a queued run's start. NULL on every run created before it, which the owner checks read as a launch outside governance only for an operator-owned run or one with no unit. No grant changes.
 - `0448` (`0448_assistant_token_kind`) admits `assistant` in `api_tokens.kind`'s CHECK (`0239`'s list) and lets an `assistant` token, like an `api` one, carry no CLI session (`api_tokens_cli_session_kind`); no row or grant changes.
 - `0449` (`0449_egress_list_sources`) creates `egress_list_credentials`, `egress_list_sources` and `egress_list_bindings`: the list sources Wardyn fetches an allowlist or denylist from, the knob of each unit or of the boundary each one keeps, and the credential versions an Azure DevOps source reads with. It adds `list_stamps` (JSONB, not null, default `{}`) to `governance_units` and `governance_boundary`: the source and revision each bound knob holds. The migration grants `SELECT, INSERT, UPDATE, DELETE` on the three tables to every role that was granted `UPDATE` on `governance_units`, other than its owner; an app role outside those needs the same grant by hand on a split-role install, and until then the `/governance/list-sources` routes fail, `GET /governance` answers 500, the credential mask pass logs a warning each minute, and `wardyn_egress_list_sources_failing` is absent from `/metrics`. A source's `created_by` and `updated_by`, and a credential version's `created_by` kept as history, are not in the person-erasure scope, as `governance_units.created_by` is not. The task page is [operations/egress-list-sources.md](operations/egress-list-sources.md).
+- `0450` (`0450_egress_list_source_writes`) adds `put` to the `op` CHECK of `governance_changes` (`0126`'s table), which no existing row can fail, and creates a trigger on `governance_units` and one on `governance_boundary` that refuses a write changing a knob an egress list source keeps (a `check_violation` named `egress_list_bound_knob`). The list's own commit passes. It catches a writer that does not know about list sources, such as a replica of an older release during a rolling upgrade or after a rollback. No table is new and no grant changes.
 - `0451` (`0451_runner_labels`) creates `runner_labels`: each runner's labels by source, `runner_asserted` (proposed at registration) or `operator` (confirmed by a security operator). It grants `SELECT, INSERT, UPDATE, DELETE` on it to every role that holds `UPDATE` on `runners`, other than that table's owner. A downgrade stops reading it.
 - `0452` (`0452_runner_drains`) creates `runner_drains`: one row for each registered runner an administrator drained (who, when and why). A drained runner takes no new sandbox; its running runs go on. The migration grants `SELECT, INSERT, DELETE` on it to every role granted `UPDATE` on `runners`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants it by hand; until then no run can be placed on a registered runner, the runner lists and a runner's detail answer 500, a lost run's revive answers 503, and a drain cannot be set. A downgrade stops reading the table.
 - `0453` (`0453_drive_runner_places`) creates `drive_runner_places`: the organisation runner and runs namespace an administrator's pre-provisioned claim (`k8s_pvc_static`) is kept on, one row per drive, deleted with the drive (`user_drives`, `0054`'s table) and referencing `runners` (`0139`'s table) with no delete rule; alters no table; grants `SELECT, INSERT, DELETE` on it to every role that holds `UPDATE` on `runners`, other than its owner.
@@ -4674,6 +4798,8 @@ image digests in `wardyn.env`, not a re-run of anything
 - `0455` (`0455_approval_policy_fence`) adds the trigger `approvals_policy_fence` on `approvals` (`0001`'s table): approving or denying an approval raised under a policy no longer in force fails with SQLSTATE `WA001`, an older binary's decision included. This release's server closes the approval as `policy_changed` when it is the one deciding. The dedup index `approvals_pending_noncred_stamp_hash_uniq`, whose key adds the stamp, replaces `approvals_pending_noncred_hash_uniq`; the new index is built first, holding a lock on the table for its duration. Approvals pending at the upgrade carry no stamp, so none of them, a `credential_reauth`, `human_takeover` or `file_download` request apart, can be approved or denied afterwards: decide them before you upgrade. They still show as pending, with decisions off. This release's server closes one as `policy_changed` when an authorised person tries to decide it, or when a current proxy for the same run or MCP server, acting for the same subject, polls it, rejoins it or retries a credential for it and passes the policy check, and the agent asks again. Otherwise it may expire or be cancelled when the run ends; nothing sweeps at boot. An older binary's decision on one fails with `WA001` and closes nothing. No grant changes.
 - `0456` (`0456_agent_runs_model`) adds `agent_runs.model` (`0001`'s table), text, not null, default `''`: the model a run picked from its model provider's list, written once at create. Every existing run gets `''`, which uses the harness's model as before. No row is rewritten and no grant changes.
 - `0457` (`0457_agent_runs_usage`) adds nine columns to `agent_runs` (`0001`'s table): six nullable (`usage_cpu_seconds`, `usage_peak_memory_bytes`, `usage_source`, `usage_sampled_at`, `usage_counters` and `usage_observed_at`), `usage_final` and `usage_unobserved` as `NOT NULL DEFAULT false`, and `usage_overflow` as `NOT NULL DEFAULT 0`. It also adds the check `agent_runs_usage_check` (added `NOT VALID`, then validated), the table `run_usage_aggregates` (the fleet's cumulative run-usage histograms, at most 2 x 16 + 2 x 4 rows) and the partial index `agent_runs_usage_unobserved_idx`. Existing runs get NULLs, `false` and 0, and no row is rewritten. It grants `SELECT, INSERT, UPDATE` on `run_usage_aggregates` to every role that holds `UPDATE` on `agent_runs`, other than its owner, and nothing else. The index can be built `CONCURRENTLY` under that name before upgrading.
+- `0458` (`0458_run_model_usage_url_template`) adds `run_model_usage.url_template` (not null, default empty): the path shape of a brokered model call whose answer no meter parser read, with every other segment `{id}` and no query. Rows from before stay empty. A new column on a table the app role already writes, so no grant changes.
+- `0459` (`0459_run_output_offsets`) creates `run_output_captures` (each run's current capture generation) and adds nullable `capture_gen` and `start_off` to `run_output_chunks` and `capture_gen` and `total_bytes` to `run_outputs`, so a stream reader on any replica resumes at the same byte; rows an older release wrote stay NULL and serve no offsets. It creates `run_output_chunks_run_gen_idx`. It grants `SELECT, INSERT, UPDATE` on `run_output_captures` to every role granted `UPDATE` on `agent_runs`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants it by hand.
 - `0460` (`0460_run_inputs`) adds `agent_runs.input_count` and `agent_runs.inputs_staged_at` (`0001`'s table), both defaulted, so no existing run changes, and creates `run_inputs`. It grants that table to every role holding `UPDATE` on `agent_runs`, other than its owner.
 - `0461` (`0461_agent_runs_trace_id`) adds `agent_runs.trace_id` (`0001`'s table), text, not null, default `''`: a traced run's trace id, minted once at create while `features.run_tracing` is on. Every existing run gets `''`, which is an untraced run. No row is rewritten and no grant changes.
 - `0462` (`0462_agent_runs_token_recovery_seal`) adds `agent_runs.token_recovery_seal` (`0001`'s table), bytea, nullable: the run token recovery's last answer, sealed under a key only the asking proxy holds, so a proxy whose answer was lost can take the same token back. Every existing run gets `NULL`. No row is rewritten and no grant changes.
@@ -4685,6 +4811,7 @@ image digests in `wardyn.env`, not a re-run of anything
 - `0468` (`0468_run_outputs_fills_stdout`) adds `run_outputs.fills_stdout` (`0122`'s table), boolean, not null, default false: true on a recording row that filled a run's incomplete direct stdout, or replaced one that did. A complete stdout capture that lands later replaces only such a row. Every existing row reads false, and no row is rewritten. No grant changes.
 - `0436` (`0436_user_type_incarnation`) adds `user_types.incarnation` (`0071`'s table), not null with a fresh `gen_random_uuid()` default, so every existing row gets its own value as the column is added: it marks one making of a type, which an edit never changes, so a token exchange can tell a type deleted and made again at the same id from the one it chose. No grant changes.
 - `0441` (`0441_retired_governance_units`) creates `retired_governance_units` (`unit_id` primary key, `retired_at`): a unit delete records the id there in its own transaction, under the profile graph lock, and no unit is made at a recorded id again, so a run, a saved schedule's request or a pool use policy that still names a deleted unit is never governed by a new one. Ids of units deleted before it are still refused while something names them. Every role that was granted `DELETE` on the governance profiles table, other than its owner, gets `SELECT` and `INSERT` on the new table. Additive and idempotent.
+- `0442` (`0442_run_pause_revoke`) creates `run_pause_revokes` (one row for each stopped pause of a run whose credentials were revoked: when the run token lineage was cut, how it was revoked, how many run-scoped approvals the pause ended), `run_pause_revoked_jtis` (each credential id the pause revoked, with its kind and target-side revoke state) and `run_pause_owed_events` (the `approval.expire` audit event owed for each approval the pause ended). No credential value is stored. Each is deleted with its run. It grants `SELECT, INSERT, UPDATE` on all three to every role granted `UPDATE` on `agent_runs`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants the three tables by hand.
 - `0443` (`0443_runner_session_holders`) creates `runner_session_holders`, the replica that holds each registered runner's session (deleted with the runner in `runners`, `0139`'s table), `runner_peer_replicas`, each server process's replica and internal address, and `run_output_repair_audits`, the audit events owed for complete output rows that replaced incomplete ones; alters no table; grants `SELECT, INSERT, UPDATE, DELETE` on all three to every role granted `UPDATE` on `runner_inventories`, other than its owner.
 - `0085` is named for its `CREATE OR REPLACE FUNCTION push_content_paths_immutable()`,
   but it is not an instance of the hazard: it creates that function and the
@@ -5265,7 +5392,7 @@ $ kubectl -n wardyn exec deploy/postgres -- dropdb -U wardyn wardyn_restorecheck
 - A
   key that does not match the restored ciphertext is a failed rollout, not a
   surprise at first use — the next section.
-- With signing on (the default) `secrets` also holds `wardyn-audit-receipt-key`. A restore that lacks it mints a new key, and the signer then stops with `foreign_row`, because the newest stored checkpoint is signed by a key it does not hold. Restore the row from the backup ([Signed checkpoints and receipts](#signed-checkpoints-and-receipts)).
+- With signing on (the default) `secrets` also holds `wardyn-audit-receipt-key`. A restore that lacks it mints a new key, and the signer then stops with `foreign_row`, because the newest stored checkpoint is signed by a key it does not hold. Restore the row from the backup ([Signed checkpoints and receipts](#signed-checkpoints-and-receipts)). `wardyn-audit-receipt-hybrid-key` needs the same care, but the outcome depends on the head. A restore that lacks it mints a new pair for the same Ed25519 key under a new key id. A signer reads only the newest stored checkpoint, and a `/2` may follow a `/3`. If that newest one is a `/3` signed under the lost key id, the signer stops with `foreign_row`, and it stays stopped until it restarts. A pin that holds the lost pair refuses a file with the new pair ("pinned key ... is missing"); an Ed25519-only pin may accept a new pair the old key endorsed. Restore both original rows before any signer starts, where you can. A signer already stopped on the unchanged head needs the row restored and a restart. Once a replacement pair has written a `/3` head, check the head and your pins before you restart anything.
 
 ### The age key is a Secret, and the default loses your secrets on boot 2
 

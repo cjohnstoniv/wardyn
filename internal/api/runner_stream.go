@@ -293,17 +293,18 @@ func (s *Server) runnerLocalWindow(ctx context.Context, rn types.Runner) bool {
 	return err == nil && localWindowOn(sc)
 }
 
-// runnerDeviceCertWanted is the hub's DeviceCert answer: whether an MDM device CA is stored, read as the macOS
-// placement gate reads it (mdmDeviceVerdictFor). A Mac runner reads its keychain only while this is true.
-func (s *Server) runnerDeviceCertWanted(ctx context.Context) (bool, error) {
+// runnerDeviceCertWanted is the hub's DeviceCert answer: the hash of the stored MDM device CA's PEM, empty when none
+// is stored, read as the macOS placement gate reads it (mdmDeviceVerdictFor). A Mac runner reads its keychain only
+// while a CA is stored, and its session ends when the CA is set, cleared or replaced.
+func (s *Server) runnerDeviceCertWanted(ctx context.Context) (string, error) {
 	if s.cfg.Store == nil {
-		return false, errRunnersConfigUnavailable
+		return "", errRunnersConfigUnavailable
 	}
 	cfg, err := s.cfg.Store.GetSiteConfig(ctx)
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	return runnerSettingsOf(cfg).MDMDeviceCAPEM != "", nil
+	return remote.DeviceCertHash(runnerSettingsOf(cfg).MDMDeviceCAPEM), nil
 }
 
 // runnerHub builds the one Hub lazily. Callbacks not injected are the durable

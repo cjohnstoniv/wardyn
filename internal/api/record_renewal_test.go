@@ -35,7 +35,7 @@ func (s recordSessionStore) ClearWorkspaceActiveRun(context.Context, uuid.UUID, 
 	return true, nil
 }
 
-func (s recordSessionStore) SetWorkspaceRecordResult(_ context.Context, id uuid.UUID, _ string, _ json.RawMessage, _ string) (types.Workspace, bool, error) {
+func (s recordSessionStore) SetWorkspaceRecordResult(_ context.Context, id uuid.UUID, _ string, _ json.RawMessage, _ string, _ uuid.UUID) (types.Workspace, bool, error) {
 	return types.Workspace{ID: id, Status: types.WorkspaceScanned}, true, nil
 }
 

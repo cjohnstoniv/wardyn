@@ -81,7 +81,7 @@ describe("Change review and impact wire (diff.review, GET /governance/changes/{i
     expectParity(review, "changeReview", "GovernanceChangeReview", ts, "ChangeReview");
     expectParity(review, "riskGrade", "GovernanceRiskGrade", ts, "ChangeRiskSide");
     expectParity(read("internal/composer/leq_explain.go"), "Widening", "GovernanceChangeWidening", ts, "ChangeWidening");
-    expectParity(read("internal/composer/risk.go"), "RiskItem", "GovernanceRiskItem", read("ui/src/app/lib/types/runs.ts"), "RiskItem");
+    expectParity(read("internal/composer/risk.go"), "RiskItem", "GovernanceRiskItem", read("ui/src/app/lib/types/run-risk.ts"), "RiskItem");
     // The risk pair is an inline object on the TS review.
     expect(goJSONTags(review, "changeRisk")).toEqual(["after", "before"]);
     expect(goJSONTags(read("pkg/client/governance_review.go"), "GovernanceChangeRisk")).toEqual(["after", "before"]);

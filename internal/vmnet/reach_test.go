@@ -6,6 +6,7 @@ package vmnet
 import (
 	"context"
 	"fmt"
+	"github.com/cjohnstoniv/wardyn/internal/vmnet/vmnettest"
 	"io"
 	"log/slog"
 	"net"
@@ -51,6 +52,7 @@ var reachUDP = []reachTarget{
 }
 
 func dialTCP(gs *stack.Stack, ip [4]byte, port uint16) (net.Conn, error) {
+	// Short on purpose: the negatives it serves are refused by reset, and a dial still waiting after a second is reachable.
 	return dialTCPWithin(gs, ip, port, time.Second)
 }
 
@@ -84,7 +86,7 @@ func dnsQuery(t *testing.T, gs *stack.Stack, label, tld string) [4]byte {
 	q = append(q, 0, 0, 1, 0, 1)
 	_, _ = c.Write(q)
 	// A bound for a hung relay, not a latency budget: see vmnettest.Query.
-	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = c.SetReadDeadline(time.Now().Add(vmnettest.HangGuard))
 	buf := make([]byte, 512)
 	n, err := c.Read(buf)
 	if err != nil || n < 4+len(q) {
@@ -120,6 +122,7 @@ func TestStdioRelayReach(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, _ = c.Write([]byte{0x12, 0x34, 0x01, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1})
+		// Short on purpose: no reply may come, so this wait ends by timeout.
 		_ = c.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
 		if n, err := c.Read(make([]byte, 512)); err == nil {
 			t.Errorf("REACH: guest UDP got %d bytes back from %s (%s)", n, ipPort(tg), tg.name)
@@ -136,7 +139,7 @@ func TestStdioRelayReach(t *testing.T) {
 	// The one positive dial gets a generous deadline: under -race on a hosted
 	// runner the first connect through the relay can outlast the negatives'
 	// one second. Every negative above keeps dialTCP's short deadline.
-	c, err := dialTCPWithin(gs, addr, 443, 10*time.Second)
+	c, err := dialTCPWithin(gs, addr, 443, vmnettest.HangGuard)
 	if err != nil {
 		t.Fatalf("a proxy-allowed name is unreachable: %v", err)
 	}
@@ -172,6 +175,7 @@ func TestPrepRelayReach(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, _ = c.Write([]byte{1, 2, 3})
+		// Short on purpose: no reply may come, so this wait ends by timeout.
 		_ = c.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
 		if n, err := c.Read(make([]byte, 512)); err == nil {
 			t.Errorf("REACH: prep guest UDP got %d bytes back from %s", n, ipPort(tg))

@@ -29,6 +29,7 @@ if [[ "${1:-}" == "--boot-seed" ]]; then
     [[ -n "${WARDYN_INTERACTIVE_SEED:-}" ]] || exec bash
     boot_seed_wait_for_prep
     recover_git_helper_secret
+    configure_git_identity  # the tmux server kept the run's author env; prep wrote it to git's config
     workdir="$(cat "$HOME/.wardyn/workdir" 2>/dev/null || true)"
     [[ -n "$workdir" && -d "$workdir" ]] || workdir="${HOME}/work"
     cd "$workdir" || cd "$HOME"
@@ -76,7 +77,7 @@ if [[ "${1:-}" == "--idle" ]]; then
     provision_git_helper_secret
     workdir="${HOME}/work"
     mkdir -p "$workdir"
-    make_ephemeral_dirs; make_toolchain_dirs; trust_mounted_repos
+    make_ephemeral_dirs; make_toolchain_dirs; trust_mounted_repos; configure_git_identity
     dispatch_repo_clones
     close_ssh_agent  # this image signs in over SSH for nothing; close the proxy's agent
     resolve_workdir
@@ -113,6 +114,7 @@ elif [[ "${WARDYN_TASK_MODE:-}" == "exec" && -n "${WARDYN_AGENT_CONFIG_DIRS:-}" 
     : "${HOME:=/home/agent}"; export HOME
     layer_agent_config
 fi
+configure_git_identity  # after any prep above (its artifact config lands first)
 maybe_exec_task_mode "${1:-}"
 cat >&2 <<'MSG'
 agent-run: this is wardyn/agent-base, which ships no coding agent.

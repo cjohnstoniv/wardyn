@@ -41,6 +41,7 @@ import (
 // nil *AuditSpool disables spooling (a failed primary write is then only logged).
 type AuditSpool struct {
 	mu   sync.Mutex
+	qmu  sync.Mutex // the quarantine sidecar: quarantineLine's append and RetryQuarantine's pass; taken after mu, never before
 	f    *os.File
 	path string
 	// tornDrops counts spool lines Drain could not unmarshal — a torn tail from
@@ -168,7 +169,7 @@ func NewAuditSpool(path string) (*AuditSpool, error) {
 	// batch (a crash between rec.Record succeeding and the on-disk trim).
 	a.consumed = seedSpoolCursor(a.consumedPath(), path, spoolFileSize(path))
 	a.lines.Store(countSpoolLinesFrom(path, a.consumed))
-	a.quarantined.Store(countSpoolLines(a.quarantinePath()))
+	a.quarantined.Store(bootQuarantineDepth(a.quarantinePath()))
 	// Said once, at boot, where an operator reads it — not left to be inferred
 	// from a quarantine counter that came back 0 after a deploy. WARN rather
 	// than a refusal: an ephemeral spool is still better than no spool (it
@@ -797,8 +798,10 @@ func (a *AuditSpool) strikeLine(line []byte) int {
 // does write first is the run's note (noteRunEventSetAside), and Drain keeps the
 // line when the store refuses that too.
 //
-// Caller must hold a.mu (Drain does).
+// Caller must hold a.mu (Drain does); it takes a.qmu for the sidecar.
 func (a *AuditSpool) quarantineLine(ctx context.Context, line []byte, ev types.AuditEvent, cause error) error {
+	a.qmu.Lock()
+	defer a.qmu.Unlock()
 	qf, err := os.OpenFile(a.quarantinePath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return fmt.Errorf("open audit spool quarantine: %w", err)
@@ -835,17 +838,6 @@ func (a *AuditSpool) quarantineLine(ctx context.Context, line []byte, ev types.A
 // quarantinePath is the sidecar the spool moves rejected lines to. Beside the
 // spool on purpose: same directory, same 0600, same operator.
 func (a *AuditSpool) quarantinePath() string { return a.path + ".quarantine" }
-
-// Quarantined reports how many lines have been moved aside as permanently
-// rejected. A nil spool reports 0. Served as the
-// wardyn_audit_spool_quarantined_total counter on /metrics — the signal that
-// "the spool drained" no longer implies "the trail is complete".
-func (a *AuditSpool) Quarantined() int64 {
-	if a == nil {
-		return 0
-	}
-	return a.quarantined.Load()
-}
 
 // Lines reports how many events are sitting in the spool right now — the audit
 // backlog a store outage builds up, and the count that has to drain back before
@@ -925,6 +917,7 @@ func (a *AuditSpool) drainUntilIdle(ctx context.Context, rec audit.Recorder, bat
 // the lock between batches so Append is not starved) until the backlog clears or a
 // replay error defers the rest to the next tick. It blocks; run it in a goroutine.
 func (a *AuditSpool) StartDrain(ctx context.Context, rec audit.Recorder, interval time.Duration, batch int) {
+	a.retryQuarantineOnStart(ctx, rec)
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {

@@ -15,14 +15,18 @@
 #
 #   - types.LostReason has exactly three values (internal/types/lost_reason.go):
 #     ended, reboot, outage. There is no "node".
-#   - internal/api/run_lost.go's own doc comment is explicit: "Everything that
-#     cannot be kept fails closed and is torn down as before: ... a substrate
-#     that cannot keep a sandbox (Kubernetes)." lostRunKeepable's stop path
-#     returns runner.ErrEndUnsupported for the k8s runner, which loseRun reads
-#     as `kept=false` and tears the run down as terminal — never as a lost-
-#     but-kept run at all. A Kubernetes Pod deletion is unlike a Docker
-#     container exit: nothing is left "stopped but still there" for a later
-#     revive to resume, so k8s cannot offer the reboot/outage shape either.
+#   - internal/api/run_lost.go's own doc comment says what cannot be kept
+#     fails closed and is torn down as before, including "a substrate that
+#     cannot keep a sandbox (Kubernetes, except a server-cluster run on a
+#     namespace whose NetworkPolicy check passed)". So a server-cluster run
+#     on a proven namespace IS kept after a long outage, and
+#     scripts/kind-server-outage-walk.sh proves that. A run on a namespace
+#     whose check is not proven, and a run started before the keep shipped, go
+#     the other way: lostRunKeepable's stop path
+#     returns runner.ErrEndUnsupported, which loseRun reads as `kept=false`,
+#     and the run is torn down as terminal, never as a lost-but-kept run.
+#     Scenario B below is that shape, a run's pod deleted by hand, not an
+#     outage: nothing is left "stopped but still there" for a revive.
 #
 # So what this script actually proves, against real code, corrected the same
 # way scripts/survival-walk.sh's own header corrects its issue's assumptions

@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -123,14 +124,22 @@ func (s *Server) reclaimReuseImages(ctx context.Context, rc ReuseImageReclaimer,
 	failed := 0
 	for _, ref := range old {
 		u, recorded := use[ref]
-		if !recorded || u.InUse || !u.LastCreated.Before(cutoff) ||
-			slices.ContainsFunc(wss, func(ws types.Workspace) bool { return ws.ImageRef == ref }) {
+		if !reuseImageReclaimable(u, recorded, ref, wss, cutoff) {
 			continue
 		}
-		held, rerr := runner.RemoveUnlessHeld(ctx, ref, rc.RemoveReuseImage)
+		// The holds are this process's; a launch on another replica sharing the database is seen only by its run,
+		// so the use is read again at the removal, where the holds are locked, and a tag a run took meanwhile stays.
+		held, rerr := runner.RemoveUnlessHeld(ctx, ref, func(rmctx context.Context, ref string) error {
+			if err := s.reuseImageStillFree(rmctx, uses, ref, cutoff); err != nil {
+				return err
+			}
+			return rc.RemoveReuseImage(rmctx, ref)
+		})
 		switch {
 		case held:
 			slog.InfoContext(ctx, "wardynd: kept a reuse image a run launch is using", slog.String("image", ref))
+		case errors.Is(rerr, errReuseImageTaken):
+			slog.InfoContext(ctx, "wardynd: kept a reuse image a run or workspace took during the pass", slog.String("image", ref))
 		case rerr != nil:
 			failed++
 			slog.WarnContext(ctx, "wardynd: could not remove a reuse image", slog.String("image", ref), slog.Any("err", rerr))
@@ -143,4 +152,44 @@ func (s *Server) reclaimReuseImages(ctx context.Context, rc ReuseImageReclaimer,
 			mustJSON(map[string]any{"removed": removed, "failed": failed, "max_age_days": int(reuseImageMaxAge / (24 * time.Hour))})))
 	}
 	return nil
+}
+
+// reuseImageReclaimable is whether ref may be removed on the reads of this pass: a run recorded it, none of its
+// runs is in use, the newest was created before cutoff, and no workspace records it.
+func reuseImageReclaimable(u store.RunImageUse, recorded bool, ref string, wss []types.Workspace, cutoff time.Time) bool {
+	return recorded && !u.InUse && u.LastCreated.Before(cutoff) &&
+		!slices.ContainsFunc(wss, func(ws types.Workspace) bool { return ws.ImageRef == ref })
+}
+
+// errReuseImageTaken is why a removal was not made: the image's use, read again at the removal, no longer allows it.
+var errReuseImageTaken = errors.New("a run or workspace now uses the reuse image")
+
+// reuseImageStillFree reads ref's use again, with no state of the pass's earlier reads, and returns
+// errReuseImageTaken when the image may no longer be removed (a launch on another replica recorded it since the
+// pass read), or the read's error. It runs with the process's image holds locked, so it reads only what it must: the
+// runs that record ref, and whether any workspace does (a store that cannot answer that alone lists them all). It
+// removes nothing.
+func (s *Server) reuseImageStillFree(ctx context.Context, uses store.RunImageUseReader, ref string, cutoff time.Time) error {
+	rows, err := uses.RunImageUse(ctx, []string{ref})
+	if err != nil {
+		return fmt.Errorf("read the runs that used a reuse image again: %w", err)
+	}
+	var wss []types.Workspace
+	if r, ok := s.cfg.Store.(store.WorkspaceImageRefReader); ok {
+		used, err := r.WorkspaceImageRefUsed(ctx, ref)
+		if err != nil {
+			return fmt.Errorf("read the workspaces that record a reuse image again: %w", err)
+		}
+		if used {
+			wss = []types.Workspace{{ImageRef: ref}}
+		}
+	} else if wss, err = s.cfg.Store.ListWorkspaces(ctx); err != nil {
+		return fmt.Errorf("list workspaces again: %w", err)
+	}
+	for _, u := range rows {
+		if u.Ref == ref && reuseImageReclaimable(u, true, ref, wss, cutoff) {
+			return nil
+		}
+	}
+	return errReuseImageTaken
 }

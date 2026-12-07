@@ -109,7 +109,12 @@ func TestMacOSVMInstallListChangeStartsAToolsUpdate(t *testing.T) {
 	m := r.open(t)
 	base := m.layout.BaseDir(0)
 	var asked int
-	m.toolsUpdate = func(macvm.Manifest) { asked++ }
+	m.toolsUpdate = func(_ macvm.Manifest, cltRetry bool) {
+		if cltRetry {
+			t.Error("the install list's update was marked as the Command Line Tools retry")
+		}
+		asked++
+	}
 	man, err := macvm.ReadManifest(base)
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +155,12 @@ func TestMacOSVMInstallListUpdateWaitsUntilServing(t *testing.T) {
 	r := newMacLedgerRig(t)
 	m := r.open(t)
 	var asked int
-	m.toolsUpdate = func(macvm.Manifest) { asked++ }
+	m.toolsUpdate = func(_ macvm.Manifest, cltRetry bool) {
+		if cltRetry {
+			t.Error("the install list's update was marked as the Command Line Tools retry")
+		}
+		asked++
+	}
 	man, err := macvm.ReadManifest(m.layout.BaseDir(0))
 	if err != nil {
 		t.Fatal(err)
@@ -179,7 +189,7 @@ func TestMacOSVMInstallListUpdateRetriedAfterARefusedStart(t *testing.T) {
 	driftNow = func() time.Time { return now }
 	t.Cleanup(func() { driftNow = prevNow })
 	var asked int
-	m.toolsUpdate = func(macvm.Manifest) { asked++ } // a refused start records nothing
+	m.toolsUpdate = func(macvm.Manifest, bool) { asked++ } // a refused start records nothing
 	man, err := macvm.ReadManifest(m.layout.BaseDir(0))
 	if err != nil {
 		t.Fatal(err)

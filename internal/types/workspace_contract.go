@@ -117,15 +117,23 @@ const ImageContractLine = "wardyn image contract 1"
 // writes nothing to a stdout that is not one.
 const RecorderStdoutEnv = "WARDYN_REC_STDOUT"
 
-// RecorderStdoutLine is the first line wardyn-rec writes to stdout when RecorderStdoutEnv asks for the copy. A reader
-// drops it and takes what follows as the run's output; a recorded exec's log that does not open with it came from a
-// wardyn-rec that makes no copy.
+// RecorderStdoutLine is the first line wardyn-rec writes to stdout when RecorderStdoutEnv asks for the copy, or when
+// RecorderTerminalEnv asks it to frame its terminal copy. A reader drops it and takes what follows as the run's output;
+// a recorded exec's log that does not open with it came from a wardyn-rec that makes no copy.
 const RecorderStdoutLine = "wardyn-rec: terminal output follows"
 
-// RecorderStdoutEndLine is the last line wardyn-rec writes to stdout, after the copy, and only when the copy read the
-// recorded cast to its end without error. A reader drops it; a log that opened with RecorderStdoutLine but does not end
-// with this line was cut short (a cast that did not decode, or a recorder that stopped), so its output is incomplete.
+// RecorderStdoutEndLine is the last line wardyn-rec writes to stdout, after the copy, and only when the copy is whole:
+// it read the recorded cast to its end without error, or, framing its terminal copy, the copy holds every byte of the
+// agent's output the log does. A reader drops it; a stream that opened with RecorderStdoutLine but does not end with
+// this line was cut short or lost output, so its output is incomplete.
 const RecorderStdoutEndLine = "wardyn-rec: terminal output ends"
+
+// RecorderTerminalEnv, set to "1" on a recorded exec whose terminal stream is the run's output, asks wardyn-rec to frame
+// the copy of the agent's output it passes to that terminal: RecorderStdoutLine before the agent starts, and
+// RecorderStdoutEndLine after the agent's output, only when that copy holds all of the agent's output. Only the
+// plain-log path frames: with asciinema, asciinema writes that terminal itself, and wardyn-rec keeps no copy of its own
+// that could drop output. The Docker runner sets it and reads the frame (internal/recording/termframe).
+const RecorderTerminalEnv = "WARDYN_REC_FRAME"
 
 // ImageContractTools are the runner tools an image must carry in /usr/local/bin for the runner to exec,
 // record, verify and broker git into it: the wrap COPYs them in (envbuild's requiredTools), and a prewrapped

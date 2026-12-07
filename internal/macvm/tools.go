@@ -4,10 +4,8 @@
 package macvm
 
 import (
-	"archive/tar"
 	"bytes"
 	"cmp"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -20,9 +18,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
-	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -488,246 +485,6 @@ func pushAgent(ctx context.Context, g ToolsGuest, path, dest string) error {
 	return g.Push(ctx, dest, 0o755, f, fi.Size())
 }
 
-// installCLT installs the Command Line Tools through softwareupdate, the
-// non-interactive route Homebrew's installer takes, and checks git runs. Every
-// command it issues is one the guest agent's tools mode allows as root
-// (guestagent.ToolsExecAllowed); the trigger file is the one softwareupdate
-// looks for before it offers the Tools to a non-interactive caller, which Apple
-// does not document (P2b).
-func installCLT(ctx context.Context, g ToolsGuest) error {
-	run := func(argv ...string) (string, error) {
-		out, exit, err := g.Run(ctx, argv)
-		if err == nil && exit != 0 {
-			err = fmt.Errorf("%s exited %d", argv[0], exit)
-		}
-		return out, err
-	}
-	if _, err := run("/usr/bin/touch", guestagent.MacCLTTrigger); err != nil {
-		return err
-	}
-	defer func() {
-		_, _, _ = g.Run(context.WithoutCancel(ctx), []string{"/bin/rm", "-f", guestagent.MacCLTTrigger})
-	}()
-	list, err := run("/usr/sbin/softwareupdate", "-l")
-	if err != nil {
-		return err
-	}
-	label := pickCLTLabel(list)
-	if label == "" {
-		return errors.New("softwareupdate offered no Command Line Tools")
-	}
-	if _, err := run("/usr/sbin/softwareupdate", "-i", label); err != nil {
-		return err
-	}
-	_, err = run(guestagent.CLTGitArgv...)
-	return err
-}
-
-// pickCLTLabel is the newest Command Line Tools label in `softwareupdate -l`.
-func pickCLTLabel(list string) string {
-	var labels []string
-	for _, line := range strings.Split(list, "\n") {
-		l, ok := strings.CutPrefix(strings.TrimSpace(line), "* ")
-		if !ok {
-			continue
-		}
-		l = strings.TrimSpace(strings.TrimPrefix(l, "Label:"))
-		if strings.Contains(l, "Command Line Tools") {
-			labels = append(labels, l)
-		}
-	}
-	if len(labels) == 0 {
-		return ""
-	}
-	slices.SortStableFunc(labels, cmpVersionLabel)
-	return labels[len(labels)-1]
-}
-
-var digits = regexp.MustCompile(`[0-9]+`)
-
-// cmpVersionLabel orders labels by the numbers in them, so 16.10 > 16.4.
-func cmpVersionLabel(a, b string) int {
-	x, y := digits.FindAllString(a, -1), digits.FindAllString(b, -1)
-	for i := 0; i < len(x) && i < len(y); i++ {
-		m, _ := strconv.Atoi(x[i])
-		n, _ := strconv.Atoi(y[i])
-		if m != n {
-			return m - n
-		}
-	}
-	return len(x) - len(y)
-}
-
-// installPin downloads and checks one CLI, pushes it and runs its version check.
-func installPin(ctx context.Context, g ToolsGuest, o ToolsOptions, p ToolPin) error {
-	f, err := fetchPinned(ctx, o.HTTP, p, o.Cache)
-	if err != nil {
-		return err
-	}
-	r, size, err := pinnedBytes(f, p) // closes f on error
-	if err == nil {
-		err = g.Push(ctx, p.Dest, 0o755, r, size)
-		_ = r.Close()
-	}
-	if err != nil {
-		return fmt.Errorf("pushing %s: %w", p.ID, err)
-	}
-	out, exit, err := g.Run(ctx, p.VersionArgv)
-	switch {
-	case err != nil:
-		return err
-	case exit != 0:
-		return fmt.Errorf("%s version check exited %d", p.ID, exit)
-	case !strings.Contains(out, p.Version):
-		return fmt.Errorf("%s version check printed %q, not %s", p.ID, strings.TrimSpace(out), p.Version)
-	}
-	return nil
-}
-
-// httpsOnly is a client that refuses a redirect to anything but https.
-func httpsOnly(c *http.Client) *http.Client {
-	cc := *c
-	prev := c.CheckRedirect
-	cc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if req.URL.Scheme != "https" {
-			return fmt.Errorf("refusing a redirect to %s", req.URL.Redacted())
-		}
-		if prev != nil {
-			return prev(req, via)
-		}
-		if len(via) >= 10 {
-			return errors.New("stopped after 10 redirects")
-		}
-		return nil
-	}
-	return &cc
-}
-
-// fetchPinned returns p's download in dir as an open file at offset 0, checked
-// against its SHA-256 through that same handle, so what is pushed is what was
-// checked. A file already in the cache is reused only if it still matches. A
-// download that does not match is deleted and refused. The caller closes it.
-//
-// Updates of different bases and kept machines share dir, so the download runs
-// under the pin's own lock: a second writer of the staging file would truncate
-// the inode the first checked and pushes, and the first's clean-up would delete
-// the second's staging file. Once renamed, the file is never written again.
-func fetchPinned(ctx context.Context, c *http.Client, p ToolPin, dir string) (*os.File, error) {
-	if err := mkdirPrivate(dir); err != nil {
-		return nil, err
-	}
-	final := filepath.Join(dir, p.ID+"-"+p.Version+".download")
-	unlock, err := lockFile(ctx, final+".lock", true)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-	if f, err := os.Open(final); err == nil {
-		if ok, herr := hasSHA256(f, p.SHA256); herr == nil && ok {
-			return f, nil
-		}
-		_ = f.Close()
-		_ = os.Remove(final)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.URL, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := httpsOnly(c).Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("downloading %s: %w", p.ID, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("downloading %s: %s", p.ID, resp.Status)
-	}
-	part := final + ".part"
-	f, err := os.OpenFile(part, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	defer os.Remove(part)
-	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, p.Size+1))
-	if err == nil && (n > p.Size || hex.EncodeToString(h.Sum(nil)) != p.SHA256) {
-		err = fmt.Errorf("%w: %s %s", ErrPinMismatch, p.ID, p.Version)
-	} else if err != nil {
-		err = fmt.Errorf("downloading %s: %w", p.ID, err)
-	}
-	if err == nil {
-		err = os.Rename(part, final) // f still names the checked inode
-	}
-	if err == nil {
-		_, err = f.Seek(0, io.SeekStart)
-	}
-	if err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	return f, nil
-}
-
-// hasSHA256 hashes f from the start and leaves it at offset 0.
-func hasSHA256(f *os.File, want string) (bool, error) {
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return false, err
-	}
-	_, err := f.Seek(0, io.SeekStart)
-	return hex.EncodeToString(h.Sum(nil)) == want, err
-}
-
-type pinnedReader struct {
-	io.Reader
-	closers []io.Closer
-}
-
-func (r pinnedReader) Close() error {
-	var first error
-	for _, c := range r.closers {
-		if err := c.Close(); err != nil && first == nil {
-			first = err
-		}
-	}
-	return first
-}
-
-// pinnedBytes is the bytes to push from the checked file f: the file itself,
-// or the one tar.gz member p names. Closing the result closes f.
-func pinnedBytes(f *os.File, p ToolPin) (io.ReadCloser, int64, error) {
-	if p.Extract == "" {
-		fi, err := f.Stat()
-		if err != nil {
-			_ = f.Close()
-			return nil, 0, err
-		}
-		return f, fi.Size(), nil
-	}
-	zr, err := gzip.NewReader(f)
-	if err != nil {
-		_ = f.Close()
-		return nil, 0, fmt.Errorf("%s archive: %w", p.ID, err)
-	}
-	tr := tar.NewReader(zr)
-	for {
-		h, err := tr.Next()
-		if err != nil {
-			_ = f.Close()
-			if errors.Is(err, io.EOF) {
-				return nil, 0, fmt.Errorf("%s archive has no %s", p.ID, p.Extract)
-			}
-			return nil, 0, fmt.Errorf("%s archive: %w", p.ID, err)
-		}
-		if h.Typeflag == tar.TypeReg && h.Name == p.Extract {
-			if h.Size <= 0 || h.Size > maxToolBytes {
-				_ = f.Close()
-				return nil, 0, fmt.Errorf("%s member %s has size %d", p.ID, p.Extract, h.Size)
-			}
-			return pinnedReader{tr, []io.Closer{zr, f}}, h.Size, nil
-		}
-	}
-}
-
 // ToolsRetryAfter is how long an automatic tools update waits before trying a
 // harness again that stage 2 withheld. Any update that does run tries every
 // pin again.
@@ -776,6 +533,11 @@ func ReadToolsRecord(baseDir string) (ToolsRecord, error) {
 }
 
 func writeToolsRecord(dir string, r ToolsResult, agentVersion string, at time.Time) error {
+	return writeJSONAtomic(filepath.Join(dir, ToolsRecordFile), toolsRecordOf(r, agentVersion, at), 0o600)
+}
+
+// toolsRecordOf is the tools.json stage 2's result r makes.
+func toolsRecordOf(r ToolsResult, agentVersion string, at time.Time) ToolsRecord {
 	rec := ToolsRecord{AgentVersion: agentVersion, AgentRun: r.AgentRun, Pins: r.Pins, Harnesses: r.Harnesses, TriedAt: at.UTC(),
 		ItemsDigest: r.ItemsDigest, Items: r.Items, Guest: r.Guest, AgentSignature: r.AgentSignature,
 		AgentSigningCertSHA256: r.AgentSigningCertSHA256, AgentSignRecord: r.AgentSignRecord}
@@ -786,7 +548,81 @@ func writeToolsRecord(dir string, r ToolsResult, agentVersion string, at time.Ti
 		}
 		rec.Withheld[id] = WithheldRecord{PinRecord: r.Tried[id], Reason: err.Error()}
 	}
-	return writeJSONAtomic(filepath.Join(dir, ToolsRecordFile), rec, 0o600)
+	return rec
+}
+
+// sameToolsTry says the tools records a and b differ at most in when they were tried and in how the Command Line
+// Tools failed: a harness the Tools withheld in both, at the same pin, counts as the same.
+func sameToolsTry(a, b ToolsRecord) bool {
+	norm := func(r ToolsRecord) ToolsRecord {
+		r.TriedAt = time.Time{}
+		w := make(map[string]WithheldRecord, len(r.Withheld))
+		for id, x := range r.Withheld {
+			if strings.HasPrefix(x.Reason, CLTFailurePrefix) {
+				x.Reason = CLTFailurePrefix
+			}
+			w[id] = x
+		}
+		r.Withheld = w
+		return r
+	}
+	return sameJSON(norm(a), norm(b))
+}
+
+// sameJSON says a and b encode to the same JSON, as a file holds them, once null, an empty list or object and an
+// absent key count as one: a nil and an empty list mean the same in a manifest or a tools record.
+func sameJSON(a, b any) bool {
+	ca, okA := canonJSON(a)
+	cb, okB := canonJSON(b)
+	return okA && okB && reflect.DeepEqual(ca, cb)
+}
+
+// canonJSON is v's JSON read back as plain values, numbers as json.Number so they compare exactly, with every
+// key whose value is null or empty dropped.
+func canonJSON(v any) (any, bool) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var t any
+	if dec.Decode(&t) != nil {
+		return nil, false
+	}
+	return dropEmpty(t), true
+}
+
+// dropEmpty drops, in v and below, every object key whose value is null, [] or {} once its own are dropped.
+func dropEmpty(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, e := range x {
+			if e = dropEmpty(e); emptyJSON(e) {
+				delete(x, k)
+			} else {
+				x[k] = e
+			}
+		}
+	case []any:
+		for i := range x {
+			x[i] = dropEmpty(x[i])
+		}
+	}
+	return v
+}
+
+// emptyJSON says the plain JSON value v is null, [] or {}.
+func emptyJSON(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return true
+	case map[string]any:
+		return len(x) == 0
+	case []any:
+		return len(x) == 0
+	}
+	return false
 }
 
 // NeedsToolsUpdate says whether the base in baseDir lacks the pins in t or
@@ -794,8 +630,19 @@ func writeToolsRecord(dir string, r ToolsResult, agentVersion string, at time.Ti
 // checks: a base without the launcher cannot start a run). A harness
 // withheld at the current pin does not count for ToolsRetryAfter after the
 // attempt; a new pin counts at once. baseDir may as well be a kept machine's
-// folder, which holds its own tools.json: it is judged by that record alone.
+// folder, which holds its own tools.json: it is judged by that record alone,
+// and a resume reads it, so even the Command Line Tools' hold is waited out.
 func NeedsToolsUpdate(baseDir string, t Tooling, agentVersion string, now time.Time) bool {
+	return needsToolsUpdate(baseDir, t, agentVersion, now, false)
+}
+
+// NeedsBaseToolsUpdate is NeedsToolsUpdate for a base, whose Command Line Tools retry the runner paces itself:
+// a harness the Tools withheld (CLTFailurePrefix) counts at once.
+func NeedsBaseToolsUpdate(baseDir string, t Tooling, agentVersion string, now time.Time) bool {
+	return needsToolsUpdate(baseDir, t, agentVersion, now, true)
+}
+
+func needsToolsUpdate(baseDir string, t Tooling, agentVersion string, now time.Time, cltAtOnce bool) bool {
 	rec, err := ReadToolsRecord(baseDir)
 	if err != nil {
 		return true
@@ -808,7 +655,9 @@ func NeedsToolsUpdate(baseDir string, t Tooling, agentVersion string, now time.T
 		if rec.Pins[p.ID] == want {
 			continue
 		}
-		if w, ok := rec.Withheld[p.ID]; ok && w.PinRecord == want && now.Sub(rec.TriedAt) < ToolsRetryAfter {
+		w, ok := rec.Withheld[p.ID]
+		held := ok && w.PinRecord == want && now.Sub(rec.TriedAt) < ToolsRetryAfter
+		if held && !(cltAtOnce && strings.HasPrefix(w.Reason, CLTFailurePrefix)) {
 			continue
 		}
 		return true
@@ -847,6 +696,9 @@ type UpdateOptions struct {
 	// Force runs the update even when the base looks current or a withheld
 	// harness is inside its retry delay: an update someone asked for.
 	Force bool
+	// CLTRetry says the runner's Command Line Tools retry asked for this update (EnvCLTRetry): a try that again
+	// found no Tools, and changed nothing else, leaves the base as it was (stage).
+	CLTRetry bool
 	// CPUs and MemoryMiB are the runner's per-run limits, never raised.
 	CPUs          int
 	MemoryMiB     uint64
@@ -895,7 +747,8 @@ func UpdateTools(ctx context.Context, o UpdateOptions) (Manifest, bool, error) {
 	if err != nil {
 		return m, false, err
 	}
-	if !o.Force && !NeedsToolsUpdate(base, o.Tooling, o.AgentVersion, o.Now()) && !ItemsChanged(base, o.ItemsDigest) {
+	// A kept machine's resume runs this update, so it waits out even the Tools' hold (NeedsToolsUpdate).
+	if !o.Force && !needsToolsUpdate(base, o.Tooling, o.AgentVersion, o.Now(), o.KeptDir == "") && !ItemsChanged(base, o.ItemsDigest) {
 		return m, false, nil
 	}
 	drifted := o.AgentVersion != "" && m.AgentVersion != o.AgentVersion
@@ -935,7 +788,7 @@ func UpdateTools(ctx context.Context, o UpdateOptions) (Manifest, bool, error) {
 		HardwareModel: m.HardwareModel, MachineIdentifier: id.MachineIdentifier,
 		DiskPath: filepath.Join(nb, DiskFile), AuxPath: filepath.Join(nb, AuxFile),
 	}
-	prev, _ := ReadToolsRecord(base)
+	prev, prevErr := ReadToolsRecord(base)
 	res, err := o.Stage.Run(ctx, Stage2Input{Spec: spec, Dir: nb, Previous: prev.Items, AgentSignature: prev.AgentSignature,
 		AgentSigningCertSHA256: prev.AgentSigningCertSHA256})
 	if res.ToolsDial != "" {
@@ -951,18 +804,46 @@ func UpdateTools(ctx context.Context, o UpdateOptions) (Manifest, bool, error) {
 	if res.AgentVersion != "" {
 		agent = res.AgentVersion
 	}
+	old := m
 	m.AgentVersion, m.Harnesses, m.HelperVersion = agent, res.Harnesses, o.HelperVersion
-	if err := writeToolsRecord(nb, res, agent, o.Now()); err != nil {
-		return m, false, err
-	}
-	if err := writeJSONAtomic(filepath.Join(nb, ManifestFile), m, 0o600); err != nil {
-		return m, false, err
+	if out, same, err := o.stage(nb, old, m, prev, prevErr, toolsRecordOf(res, agent, o.Now())); same || err != nil {
+		return out, false, err
 	}
 	if err := site.swap(ctx, nb); err != nil {
 		return m, false, err
 	}
 	o.Progress(PrepareEvent{Phase: PhaseReady, Fraction: 1})
 	return m, true, nil
+}
+
+// stage writes the manifest m and the tools record rec into the staging dir nb, or says the try installed
+// nothing new and writes nothing. Only the runner's Command Line Tools retry (CLTRetry) of a base, not forced, can
+// be such a try: the base's record prev read (prevErr nil), it and rec withhold harnesses only because the Tools did
+// not install, rec differs from prev at most as sameToolsTry allows, and m from the base's manifest old not at all.
+// That try (the Tools still not offered) leaves the base and its tools.json as they were, so BaseStamp holds and no
+// derived base is derived again; the runner keeps the retry's wait itself. Every other update swaps in what stage 2
+// did, a repair of the guest agent or the base settings included, and records TriedAt.
+func (o *UpdateOptions) stage(nb string, old, m Manifest, prev ToolsRecord, prevErr error, rec ToolsRecord) (Manifest, bool, error) {
+	cltAgain := o.CLTRetry && !o.Force && o.KeptDir == "" && prevErr == nil && cltOnly(prev) && cltOnly(rec)
+	if cltAgain && sameJSON(old, m) && sameToolsTry(prev, rec) {
+		o.Progress(PrepareEvent{Phase: PhaseReady, Fraction: 1})
+		return old, true, nil
+	}
+	if err := writeJSONAtomic(filepath.Join(nb, ToolsRecordFile), rec, 0o600); err != nil {
+		return m, false, err
+	}
+	return m, false, writeJSONAtomic(filepath.Join(nb, ManifestFile), m, 0o600)
+}
+
+// cltOnly says the tools record r withholds harnesses, and every one because the Command Line Tools did not
+// install.
+func cltOnly(r ToolsRecord) bool {
+	for _, w := range r.Withheld {
+		if !strings.HasPrefix(w.Reason, CLTFailurePrefix) {
+			return false
+		}
+	}
+	return len(r.Withheld) > 0
 }
 
 // setDefaults fills UpdateTools' unset progress, power poll, clock and log.

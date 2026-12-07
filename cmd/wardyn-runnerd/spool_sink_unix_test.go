@@ -45,3 +45,33 @@ func TestSpoolSinkAcceptIsBounded(t *testing.T) {
 	}
 	mustRead(t, h.dial(h.key, inst), proxy.FrameAccept)
 }
+
+// A settlement whose manifest write fails, which its caller retries, leaves its retry no proof: the stream it
+// abandoned had not reached the proxy's normal end, so the drained reply it held may yet have been revised.
+func TestSpoolSinkRetryAfterAFailedManifestWrite(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only directory")
+	}
+	ln := &stallListener{}
+	h := newSinkHarnessOn(t, ln.wrap)
+	h.drainedOnce(ln)
+	want := h.estimate()
+	dir := filepath.Join(h.dir, "spools", h.id.String())
+	fi, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, fi.Mode().Perm()) })
+	if _, err := h.gone(t.Context()); err == nil {
+		t.Fatal("the settlement wrote into a read-only spool")
+	}
+	if err := os.Chmod(dir, fi.Mode().Perm()); err != nil {
+		t.Fatal(err)
+	}
+	if loss, err := h.gone(t.Context()); err != nil || loss != want {
+		t.Fatalf("the retry's loss = %+v, %v; want %+v", loss, err, want)
+	}
+}

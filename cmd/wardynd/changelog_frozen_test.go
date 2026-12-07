@@ -94,6 +94,11 @@ var changelogPreexistingCorrections = map[string]string{
 	// 0.10.2 said only that an empty or unknown reply holds a drive delete; the held cases, what the owner then sees
 	// and who finishes the delete were missing, so the line now says them.
 	"0.10.2": "1255b0d2a9e0e8b382d2f3b3e360f8e179cd3378", // changelog: correct the 0.10.2 line on held drive deletes
+	// 0.11.0-rc.2 named the MDM device certificate's migration 0400_runner_device_cert; the file is 0404_runner_device_cert.
+	"0.11.0-rc.2": "cd3d9591690a3e68475ed8fff815c5d44e45f16d", // docs: the 0.11.0-rc.2 MDM note names migration 0404_runner_device_cert
+	// 0.11.0-rc.13 said multi-node user-namespace probing was planned for 0.11.1; no release schedules it. Its Key Vault
+	// write note also said a failed write leaves the value alone; it now says what an unanswered attempt can still do.
+	"0.11.0-rc.13": "328c14a72f605a4706d6808cf2a9d5e5b7d4cf22", // docs: the 0.11.0-rc.13 Key Vault write note says what an unanswered attempt can still do
 }
 
 // changelogKnownGaps matches the spellings the #466 move unified into one
@@ -354,6 +359,12 @@ func TestChangelogEveryTaggedReleaseHasASection(t *testing.T) {
 	merged, err := exec.Command("git", "-C", root, "tag", "--merged", "HEAD", "-l", "v*").Output()
 	if err != nil {
 		t.Fatalf("git tag --merged HEAD: %v", err)
+	}
+	// Tags without any merged into HEAD is a shallow clone that fetched tags: the watermark below would be empty and the
+	// guard would check no own-line tag at all (a clone with no tags checks nothing, and says so above).
+	if len(strings.Fields(string(all))) > 0 && len(strings.Fields(string(merged))) == 0 {
+		t.Fatal("this checkout has release tags but HEAD has merged none of them: a shallow clone with tags fetched. " +
+			"Fetch the full history (git fetch --unshallow) so the tag guard can run")
 	}
 	own, maintained, err := changelogLines(shippedversion.Version, changelogMaintainedLines)
 	if err != nil {

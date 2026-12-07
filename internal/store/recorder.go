@@ -36,11 +36,19 @@ const AuditTargetTruncatedMarker = "…[truncated]"
 func CapAuditTarget(target string) string {
 	// The column is UTF-8 text, so Postgres refuses (22021) a target with a bad
 	// byte, and a refused row is replayed from the spool and refused again.
-	// Valid text passes through untouched.
+	// Valid text passes through untouched. A NUL is left for SanitizeAuditEvent, which runs first and records
+	// where it was: this cap only bounds the length.
 	if !utf8.ValidString(target) {
 		target = strings.ToValidUTF8(target, "\uFFFD")
 	}
 	if len(target) <= MaxAuditTargetLen {
+		return target
+	}
+	// A target this function already cut is left as it is, so a second cap (a replay of a stored or refused row)
+	// changes nothing. Only what a cut can produce counts: a valid UTF-8 prefix of the cap, or up to utf8.UTFMax-1
+	// bytes short of it where the cut fell back to a rune boundary, then the marker. Anything else over the cap is cut.
+	if prefix, ok := strings.CutSuffix(target, AuditTargetTruncatedMarker); ok &&
+		len(prefix) >= MaxAuditTargetLen-(utf8.UTFMax-1) && len(prefix) <= MaxAuditTargetLen && utf8.ValidString(prefix) {
 		return target
 	}
 	// Cut at a rune boundary: the length is in bytes, but a cut inside a

@@ -41,9 +41,10 @@ vi.mock("../../../lib/api/access", () => ({
 vi.mock("../../../lib/api/scim", () => ({
   scim: { getStatus: () => Promise.resolve({ configured: false, last_token_slot: "", purge_after_seconds: 0, keep_workspaces: false, deactivated: [], pending: [], drives: [] }) },
 }));
-vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock("sonner", () => ({ toast: { success: vi.fn(() => "toast-ok"), error: vi.fn(() => "toast-err"), dismiss: vi.fn() } }));
 
 import { toast } from "sonner";
+import { clearAccountToasts } from "../../../lib/account-toasts";
 import { HttpError } from "../../../lib/api/core";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { PeopleScreen } from "./people-screen";
@@ -493,5 +494,63 @@ describe("Add a person", () => {
     setField(within(dialog).getByLabelText("Sign-in subject"), "sub-zed");
     await user.click(within(dialog).getByRole("button", { name: "Add a person" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(/already known by this email/);
+  });
+});
+
+// A notification that names a person belongs to the sign-in that posted it (lib/account-toasts.ts). These pin that
+// both People call sites post through that helper, not through sonner directly: a direct call would still show a
+// toast here, so the only difference a test can see is what sign-out does to it.
+describe("notifications that name a person belong to the sign-in that posted them", () => {
+  beforeEach(() => {
+    for (const m of [toast.success, toast.error, toast.dismiss]) vi.mocked(m).mockClear();
+  });
+  async function openAna() {
+    const user = userEvent.setup();
+    renderScreen({ operator: false });
+    await user.click(await screen.findByRole("button", { name: "ana@example.com" }));
+    return { user, drawer: await screen.findByRole("dialog") };
+  }
+  async function confirmSignOut() {
+    const { user, drawer } = await openAna();
+    await user.click(within(drawer).getByRole("button", { name: "Sign out everywhere" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Sign out everywhere" }));
+  }
+
+  it("the drawer's toast is dismissed when the sign-in ends", async () => {
+    await confirmSignOut();
+    await waitFor(() => expect(toast.success).toHaveBeenCalled());
+    clearAccountToasts();
+    expect(toast.dismiss).toHaveBeenCalledWith("toast-ok");
+  });
+
+  it("a drawer action that finishes after sign-out posts nothing", async () => {
+    let finish: () => void = () => {};
+    signOutMock.mockReturnValue(new Promise<void>((resolve) => (finish = resolve)));
+    await confirmSignOut();
+    await waitFor(() => expect(signOutMock).toHaveBeenCalled());
+    clearAccountToasts();
+    finish();
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("an add that finishes after sign-out posts nothing", async () => {
+    let finish: (created: boolean) => void = () => {};
+    createMock.mockReturnValue(new Promise<boolean>((resolve) => (finish = resolve)));
+    const user = userEvent.setup();
+    renderScreen();
+    await screen.findByText("ana@example.com");
+    await user.click(screen.getByRole("button", { name: "Add a person" }));
+    const dialog = await screen.findByRole("dialog");
+    setField(within(dialog).getByLabelText("Sign-in subject"), "sub-zed");
+    setField(within(dialog).getByLabelText("Email (optional)"), "zed@example.com");
+    await user.click(within(dialog).getByRole("button", { name: "Add a person" }));
+    await waitFor(() => expect(createMock).toHaveBeenCalled());
+    clearAccountToasts();
+    const before = listMock.mock.calls.length;
+    finish(true);
+    await waitFor(() => expect(listMock.mock.calls.length).toBeGreaterThan(before));
+    expect(toast.success).not.toHaveBeenCalled();
   });
 });

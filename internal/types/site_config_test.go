@@ -26,3 +26,17 @@ func TestSiteSessions_UnconfirmedBudget(t *testing.T) {
 		}
 	}
 }
+
+// EgressPostQuantum is require only for a stored value that is exactly require: report, a stray value or a
+// differently cased one reads as the default.
+func TestEgressPostQuantum_RequireOnlyOnExactMatch(t *testing.T) {
+	for stored, want := range map[string]string{"require": "require", "": "", "report": "", "Require": "", "require ": "", "on": ""} {
+		sc := SiteConfig{Egress: &SiteEgress{TLS: &SiteEgressTLS{PostQuantum: stored}}}
+		if got := sc.EgressPostQuantum(); got != want {
+			t.Errorf("stored %q: got %q, want %q", stored, got, want)
+		}
+	}
+	if got := (SiteConfig{}).EgressPostQuantum(); got != "" {
+		t.Errorf("unset: got %q", got)
+	}
+}

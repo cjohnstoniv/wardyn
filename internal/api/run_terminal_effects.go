@@ -68,8 +68,9 @@ func (s *Server) finalizeRunEffects(ctx context.Context, runID uuid.UUID, ref, a
 	// say no; the lines from lockLost to StopSandbox stay adjacent. The usage write waits for the stop decision
 	// (settleRunUsage).
 	var endUsage *runner.SandboxUsage
+	readable := false
 	if stops && s.usageOn() {
-		endUsage = s.teardownUsageSample(tctx, ref)
+		endUsage, readable = s.teardownUsageSample(tctx, ref)
 	}
 	if stops {
 		s.readAgentConfigBeforeTeardown(tctx, runID, ref) // bounded, as the usage read is
@@ -103,8 +104,12 @@ func (s *Server) finalizeRunEffects(ctx context.Context, runID uuid.UUID, ref, a
 			teardownOK = true
 		}
 	}
-	if endUsage != nil && !lost {
-		s.settleRunUsage(ctx, runID, ref, *endUsage)
+	if readable && !lost {
+		// A run whose end found no usable reading and holds none is marked as ended with none, so its `usage` reads
+		// memory_unmeasured instead of staying absent for good. The store leaves a run that has a reading alone.
+		if endUsage == nil || !s.settleRunUsage(ctx, runID, ref, *endUsage) {
+			s.markRunUsageNoReading(ctx, runID, ref)
+		}
 	}
 	if finishAfterStop {
 		settleAfterTeardown(ctx, func(sctx context.Context) { s.FinishRunOutput(sctx, runID) })

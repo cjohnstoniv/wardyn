@@ -21,7 +21,7 @@ import (
 const exposition = `# HELP wardyn_runs_total Runs that reached a terminal state, by state.
 # TYPE wardyn_runs_total counter
 wardyn_runs_total{state="succeeded"} 3
-# TYPE wardyn_audit_spool_quarantined_total counter
+# TYPE wardyn_audit_spool_quarantined_total gauge
 wardyn_audit_spool_quarantined_total 2
 # HELP wardyn_store_up 1 when Postgres answers.
 # TYPE wardyn_store_up gauge
@@ -179,8 +179,8 @@ func TestOTLPMetrics_PushesTheExpositionToV1Metrics(t *testing.T) {
 	if errS != nil || errT != nil || start <= 0 || start >= now {
 		t.Errorf("counter start %q, time %q: want a start before the point's time", p.StartTimeUnixNano, p.TimeUnixNano)
 	}
-	if q := got["wardyn_audit_spool_quarantined_total"].Sum; q == nil || len(q.DataPoints) != 1 || q.DataPoints[0].StartTimeUnixNano != "" {
-		t.Errorf("carried counter = %+v, want one point with no start time", q)
+	if q := got["wardyn_audit_spool_quarantined_total"]; q.Gauge == nil || q.Sum != nil || len(q.Gauge.DataPoints) != 1 || q.Gauge.DataPoints[0].AsDouble != 2 || q.Gauge.DataPoints[0].StartTimeUnixNano != "" {
+		t.Errorf("quarantine depth = %+v, want a gauge of one point, 2, with no start time", q)
 	}
 
 	if g := got["wardyn_store_up"].Gauge; g == nil || len(g.DataPoints) != 1 || g.DataPoints[0].AsDouble != 1 || g.DataPoints[0].StartTimeUnixNano != "" {

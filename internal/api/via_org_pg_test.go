@@ -510,8 +510,27 @@ func TestViaOrg_RelayedVMFlowIsNotActivity(t *testing.T) {
 			if w.Code != http.StatusOK || w.Body.String() != "upstream-ok" {
 				t.Fatalf("via_org = %d %s", w.Code, w.Body)
 			}
-			// The decision rows flush with the engine; the touch is made before the row's audit write.
-			f.srv.endViaOrgRunner(f.rn.ID)
+			// Retire the run's engine and drain it: its decision posts are answered only after the row is stored and
+			// the run touched (or not), so once Close returns both are done and the clock is read once.
+			f.srv.viaOrg.mu.Lock()
+			vr := f.srv.viaOrg.runs[f.run.ID]
+			f.srv.viaOrg.mu.Unlock()
+			if vr == nil {
+				t.Fatal("no via_org state for the run")
+			}
+			vr.mu.Lock()
+			gen := vr.engine
+			vr.engine = nil
+			vr.mu.Unlock()
+			if gen == nil {
+				t.Fatal("no via_org engine for the run")
+			}
+			gen.active.Wait()
+			ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
+			defer cancel()
+			if err := gen.engine.Close(ctx); err != nil {
+				t.Fatalf("drain the via_org engine: %v", err)
+			}
 			waitFor(t, "the org-side allow row", func() bool {
 				_, ok := relayAudit(f.srv, f.run.ID, "egress.allow")
 				return ok

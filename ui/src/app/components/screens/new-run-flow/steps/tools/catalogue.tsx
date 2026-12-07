@@ -35,7 +35,7 @@ import { addedMark, CARD_ICON, CLI_CARD } from "./catalogue-pending";
 import { IconTile } from "./icon-tile";
 import { githubAccess, kubectlAccess, kubectlSwitchOn, localMcpAccess, MODE_DELIVERY, mcpAccess, type RunFacts } from "./tool-access";
 import { NOTHING, ToolCard, type ToolAccess } from "./tool-card";
-import { CustomComponentDialog } from "./custom-component-dialog";
+import { CustomComponentShortForm } from "./custom-component-dialog";
 import { isLocalMcp, useLocalMcpMode } from "./local-mcp";
 import { StepSection } from "../../../../wardyn/step-section";
 
@@ -414,7 +414,7 @@ export function AddTools({ access, answered, intent, answeredFor, githubRepos = 
       {door === "mcp" && names && (
         <AddMcpDialog names={names} namesFailure={namesFailure} localMode={localMcp} residentAllowed={residentAllowed} residentOffReason={residentOff} onAdd={attach} onClose={close} />
       )}
-      {door === "custom" && names && <CustomComponentDialog names={names} namesFailure={namesFailure} residentAllowed={residentAllowed} secretsPath={SECRETS_PATH} onAttach={attach} onClose={close} />}
+      {door === "custom" && names && <CustomComponentShortForm names={names} namesFailure={namesFailure} residentAllowed={residentAllowed} secretsPath={SECRETS_PATH} onAttach={attach} onClose={close} />}
     </StepSection>
   );
 }

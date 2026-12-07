@@ -283,12 +283,12 @@ var classifyWriterPairs = classifyJoin(
 	classifyPairs("egress.allow", wallsControl,
 		"brokered:mint", "brokered:approvals", "brokered:recording", "brokered:scan-result",
 		"brokered:sso-token", "brokered:mcp:list-filtered", "brokered:assistant", "brokered:otlp", "brokered:run-input"),
-	classifyPairs("egress.allow", wallsConfig, "builtin:upstream-proxy"),
+	classifyPairs("egress.allow", wallsConfig, "builtin:upstream-proxy", "brokered:git:forge-ruleset"),
 	classifyPairs("egress.allow", wallsToolRule, "policy:tool-allow", "policy:tool-approve-each"),
 	classifyPairs("egress.allow", wallsAllowed,
 		"policy:allowed", "approval:<id>", "site-config:internal-host", "site-config:egress-redirect",
 		"policy:host-rule:approval-approved", "scan:mitm", "scan:opaque-tunnel", "artifact:mitm", "llm:usage",
-		"brokered:git", "brokered:git:branch-ns-off", "brokered:git:forge-read", "brokered:git:forge-ruleset", "brokered:git-pat",
+		"brokered:git", "brokered:git:branch-ns-off", "brokered:git:forge-read", "brokered:git-pat",
 		"brokered:git-pat:api", "brokered:github-api", "brokered:azure-arm", "brokered:azure-arm:tenant-discovery",
 		"brokered:kube-api", "brokered:aws-sigv4", "brokered:azure", "brokered:llm", "brokered:mcp",
 		"brokered:mcp:approved", "brokered:ado", "brokered:ado-git", "brokered:ado:reresolved",
@@ -314,7 +314,7 @@ var classifyWriterPairs = classifyJoin(
 		"policy:tool-deny", "policy:tool-approve-each-unroutable", "policy:tool-approve-each-declined",
 		"brokered:mcp:tool-deny"),
 	classifyPairs("egress.deny", wallsRefused,
-		"vmnet:<reason>",
+		"vmnet:<reason>", "vmnet:not-http", "vmnet:first-flight-timeout", "vmnet:tunnel-limit",
 		"policy:denied", "policy:default-deny", "policy:method", "policy:port", "policy:require-tls",
 		"policy:post-quantum", "policy:no-network", "policy:ip-literal", "policy:host-rule", "policy:host-rule-needs-inspection",
 		"policy:host-rule:approval-denied", "policy:host-rule:approval-closed",
@@ -325,7 +325,7 @@ var classifyWriterPairs = classifyJoin(
 		"brokered:git", "brokered:git:branch-ns", "brokered:git:branch-ns-encoding",
 		"brokered:git:push-rules", "brokered:git:push-too-large", "brokered:git:push-uninspectable",
 		"brokered:git:push-entry-underivable", "brokered:git:push-deny-all", "brokered:git:push-deny-all-forge",
-		"brokered:git:push-held", "brokered:git:push-held-unattended", "brokered:git:push-capability",
+		"brokered:git:push-held", "brokered:git:push-held-unattended", "brokered:git:push-held-resend", "brokered:git:push-capability",
 		"brokered:git-pat", "brokered:git-pat:denied", "brokered:git-pat:repo", "brokered:git-pat:read-only",
 		"brokered:git-pat:api:denied", "brokered:ado:denied", "brokered:ado-git:denied",
 		"brokered:github-api:refused", "brokered:azure-arm:refused", "brokered:kube-api:refused",
@@ -577,5 +577,16 @@ func TestWallsClassifyAllowHoldAndLate(t *testing.T) {
 	}
 	if v := wallsClassify(classifyRow("egress.deny", "policy:denied", "")); v.Late {
 		t.Errorf("a row recorded at once is flagged late")
+	}
+}
+
+// The push ruleset evidence row is not a request, like the configuration rows, while the forge read the same push
+// made is an allowed request.
+func TestWallsClassifyPushRulesetEvidenceIsNotARequest(t *testing.T) {
+	if got := wallsClassify(classifyRow("egress.allow", "brokered:git:forge-ruleset", "")).Class; got != wallsConfig {
+		t.Errorf("forge-ruleset is %q, want config", got)
+	}
+	if got := wallsClassify(classifyRow("egress.allow", "brokered:git:forge-read", "")).Class; got != wallsAllowed {
+		t.Errorf("forge-read is %q, want allowed", got)
 	}
 }

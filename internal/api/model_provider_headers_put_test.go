@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -25,6 +26,17 @@ type lockAwareSiteStore struct {
 func (s lockAwareSiteStore) GetSiteConfig(ctx context.Context) (types.SiteConfig, error) {
 	if len(db.HeldLocks(ctx)) == 0 {
 		return s.before, nil
+	}
+	return s.fakeSiteConfigStore.GetSiteConfig(ctx)
+}
+
+// lockedReadFailsStore reads the stored document outside a held lock and fails the read under one: the read the
+// extra-header rule is decided on.
+type lockedReadFailsStore struct{ *fakeSiteConfigStore }
+
+func (s lockedReadFailsStore) GetSiteConfig(ctx context.Context) (types.SiteConfig, error) {
+	if len(db.HeldLocks(ctx)) > 0 {
+		return types.SiteConfig{}, errors.New("read under the write lock failed")
 	}
 	return s.fakeSiteConfigStore.GetSiteConfig(ctx)
 }
@@ -98,6 +110,23 @@ func TestPutDecidesStoredExtraHeadersUnderTheWriteLock(t *testing.T) {
 			w := do(t, putServer(t, fake), http.MethodPut, route.path, adminToken, body)
 			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "Content_type") {
 				t.Fatalf("a save carrying a legacy extra the store no longer holds = %d, want 400 naming it; body=%s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+// When the read under the write lock fails, the save answers 500 and writes nothing, on both doors: the header
+// decision is never made on an older read, even for a body that leaves a stored legacy header as it is.
+func TestPutRefusesWhenTheLockedReadFails(t *testing.T) {
+	for _, route := range extraHeaderPutRoutes {
+		t.Run(route.path, func(t *testing.T) {
+			inner := &fakeSiteConfigStore{cfg: types.SiteConfig{ModelProviders: legacyHeaderBlock("Content_Type", "text/plain")}}
+			w := do(t, putServer(t, lockedReadFailsStore{inner}), http.MethodPut, route.path, adminToken, route.body(t, legacyHeaderBlock("Content_Type", "text/plain")))
+			if w.Code != http.StatusInternalServerError {
+				t.Fatalf("a failed read under the write lock = %d, want 500; body=%s", w.Code, w.Body.String())
+			}
+			if inner.putSeen != nil {
+				t.Errorf("a save whose locked read failed reached the store: %+v", inner.putSeen)
 			}
 		})
 	}

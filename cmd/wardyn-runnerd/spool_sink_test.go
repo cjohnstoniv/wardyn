@@ -34,6 +34,7 @@ type sinkHarness struct {
 	dir    string
 	id     uuid.UUID
 	key    string
+	hash   [32]byte // the key's hash, the run's producer in the sink
 	pin    string
 	mu     sync.Mutex
 	ended  int
@@ -41,6 +42,12 @@ type sinkHarness struct {
 }
 
 func newSinkHarness(t *testing.T) *sinkHarness {
+	t.Helper()
+	return newSinkHarnessOn(t, nil)
+}
+
+// newSinkHarnessOn serves the sink on wrap's listener when wrap is set.
+func newSinkHarnessOn(t *testing.T, wrap func(net.Listener) net.Listener) *sinkHarness {
 	t.Helper()
 	h := &sinkHarness{t: t, dir: t.TempDir(), id: uuid.New()}
 	cert, pin, err := loadOrCreateSinkCert(filepath.Join(h.dir, "sink.key"))
@@ -62,13 +69,16 @@ func newSinkHarness(t *testing.T) *sinkHarness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.key = key
+	h.key, h.hash = key, hash
 	if err := h.sink.Register(h.id, hash); err != nil {
 		t.Fatal(err)
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if wrap != nil {
+		ln = wrap(ln)
 	}
 	h.addr = ln.Addr().String()
 	served := make(chan struct{})
@@ -83,6 +93,11 @@ func newSinkHarness(t *testing.T) *sinkHarness {
 		h.sink.handlers.Wait()
 	})
 	return h
+}
+
+// gone settles the harness's own producer (ProducerGone).
+func (h *sinkHarness) gone(ctx context.Context) (runnerspool.Loss, error) {
+	return h.sink.ProducerGone(ctx, h.id, h.hash)
 }
 
 func (h *sinkHarness) dial(key, instance string) *tls.Conn {
@@ -115,12 +130,16 @@ func mustRead(t *testing.T, c net.Conn, want string) proxy.SinkFrame {
 
 func (h *sinkHarness) record(c net.Conn, gen uint64, seq int64, admitted bool) proxy.SinkFrame {
 	h.t.Helper()
-	body, _ := json.Marshal(proxy.RecordBody{Admitted: admitted, Decision: egress.DecisionLog{
-		Request: egress.Request{RunID: h.id, Host: "example.test", Time: time.Unix(int64(seq), 0).UTC()}, Decision: egress.Allow, RuleSource: "policy:allowed"}})
-	if err := proxy.WriteSinkFrame(c, proxy.SinkFrame{T: proxy.FrameRecord, Gen: gen, Seq: seq, Body: body}); err != nil {
+	if err := proxy.WriteSinkFrame(c, proxy.SinkFrame{T: proxy.FrameRecord, Gen: gen, Seq: seq, Body: h.recordBody(seq, admitted)}); err != nil {
 		h.t.Fatal(err)
 	}
 	return mustRead(h.t, c, proxy.FrameAck)
+}
+
+func (h *sinkHarness) recordBody(seq int64, admitted bool) json.RawMessage {
+	body, _ := json.Marshal(proxy.RecordBody{Admitted: admitted, Decision: egress.DecisionLog{
+		Request: egress.Request{RunID: h.id, Host: "example.test", Time: time.Unix(seq, 0).UTC()}, Decision: egress.Allow, RuleSource: "policy:allowed"}})
+	return body
 }
 
 func (h *sinkHarness) spool() *runnerspool.Spool {
@@ -147,6 +166,21 @@ func (h *sinkHarness) waitEnded(n int) {
 		}
 	}
 	h.t.Fatalf("sink saw fewer than %d session ends", n)
+}
+
+// waitReady waits until the run's session is ready: a proxy has its accept and first grant just before then, and
+// Tick skips a session that is not.
+func (h *sinkHarness) waitReady() {
+	h.t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		h.sink.mu.Lock()
+		ss := h.sink.runs[h.id].sess
+		h.sink.mu.Unlock()
+		if ss != nil && ss.ready.Load() {
+			return
+		}
+	}
+	h.t.Fatal("the run's session did not become ready")
 }
 
 // TestSpoolSinkHandshake: a wrong key gets no reply (the compare is constant
@@ -233,6 +267,78 @@ func TestSpoolSinkDisconnectIsNotAnExit(t *testing.T) {
 	}
 }
 
+// TestSpoolSinkDrainWaitsForAReconnect: a stop that lands while the proxy is between sessions, as when the sink
+// ended its session over a version change, waits for the reconnect inside Drain's bound and drains the new session,
+// after its accept and first grant.
+func TestSpoolSinkDrainWaitsForAReconnect(t *testing.T) {
+	h := newSinkHarness(t)
+	done := make(chan error, 1)
+	var got runnerspool.Drained
+	go func() {
+		d, err := h.sink.Drain(t.Context(), h.id, h.hash)
+		got = d
+		done <- err
+	}()
+	time.Sleep(200 * time.Millisecond) // the drain is waiting: the proxy has not reconnected
+	select {
+	case err := <-done:
+		t.Fatalf("drain returned before the proxy reconnected: %v", err)
+	default:
+	}
+	c := h.dial(h.key, inst)
+	gen := proxyAccept(t, c).Gen
+	mustRead(t, c, proxy.FrameDrain)
+	if err := proxy.WriteSinkFrame(c, proxy.SinkFrame{T: proxy.FrameDrained, Gen: gen, FinalSeq: 0, Consumed: 0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil || got.Gen != gen {
+		t.Fatalf("drain = %+v, %v; want the reconnected session's reply at gen %d", got, err, gen)
+	}
+}
+
+// With no reconnect, Drain gives up at its bound with the no-session error, and a run the sink does not hold does
+// not wait at all.
+func TestSpoolSinkDrainNoReconnectEndsAtTheBound(t *testing.T) {
+	old := sinkDrainTimeout
+	sinkDrainTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { sinkDrainTimeout = old })
+	h := newSinkHarness(t)
+	start := time.Now()
+	if _, err := h.sink.Drain(t.Context(), h.id, h.hash); !errors.Is(err, errNoSinkSession) || errors.Is(err, errNothingToDrain) || time.Since(start) < 250*time.Millisecond {
+		t.Fatalf("drain with no session = %v after %v; want errNoSinkSession at the bound", err, time.Since(start))
+	}
+	start = time.Now()
+	if _, err := h.sink.Drain(t.Context(), uuid.New(), anyProducer); !errors.Is(err, errNothingToDrain) || time.Since(start) > 200*time.Millisecond {
+		t.Fatalf("drain of an unknown run = %v after %v; want errNothingToDrain at once", err, time.Since(start))
+	}
+}
+
+// A drain after the settlement, as a later teardown of a stopped run makes, has nothing to drain and says so at once,
+// as distinct from a drain whose bound ended with no session.
+func TestSpoolSinkDrainAfterTheSettlement(t *testing.T) {
+	ctx := t.Context()
+	h := newSinkHarness(t)
+	c := h.dial(h.key, inst)
+	gen := proxyAccept(t, c).Gen
+	res := h.drainAsync(ctx)
+	mustRead(t, c, proxy.FrameDrain)
+	if err := proxy.WriteSinkFrame(c, proxy.SinkFrame{T: proxy.FrameDrained, Gen: gen}); err != nil {
+		t.Fatal(err)
+	}
+	if r := waitDrain(t, res, 5*time.Second); r.err != nil {
+		t.Fatal(r.err)
+	}
+	c.Close()
+	if _, err := h.gone(ctx); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err := h.sink.Drain(ctx, h.id, h.hash)
+	if !errors.Is(err, errNothingToDrain) || errors.Is(err, errNoSinkSession) || time.Since(start) > 200*time.Millisecond {
+		t.Fatalf("a drain after the settlement = %v after %v; want errNothingToDrain at once", err, time.Since(start))
+	}
+}
+
 // TestSpoolSinkDrainExactLossAckedBeforeSeal (R6): drained with one held
 // reservation gives an exact loss of 1, emitted as a durable row; Seal waits
 // for the writer lock, then for the org's ack of the loss row.
@@ -249,7 +355,7 @@ func TestSpoolSinkDrainExactLossAckedBeforeSeal(t *testing.T) {
 			_ = proxy.WriteSinkFrame(c, proxy.SinkFrame{T: proxy.FrameDrained, Gen: acc.Gen, FinalSeq: 1, Consumed: 2})
 		}
 	}()
-	d, err := h.sink.Drain(ctx, h.id)
+	d, err := h.sink.Drain(ctx, h.id, h.hash)
 	if err != nil || d.FinalSeq != 1 || d.Consumed != 2 {
 		t.Fatalf("drain = %+v, %v", d, err)
 	}
@@ -269,7 +375,9 @@ func TestSpoolSinkDrainExactLossAckedBeforeSeal(t *testing.T) {
 	if ackAndSeal() {
 		t.Fatal("sealed while the sink holds the writer lock")
 	}
-	loss, err := h.sink.ProducerGone(ctx, h.id)
+	c.Close() // the producer is gone, and the sink reads its stream to the end
+	h.waitEnded(1)
+	loss, err := h.gone(ctx)
 	if err != nil || loss.Count != 1 || loss.Basis != runnerspool.LossExact {
 		t.Fatalf("loss = %+v, %v", loss, err)
 	}
@@ -293,7 +401,7 @@ func TestSpoolSinkDrainExactLossAckedBeforeSeal(t *testing.T) {
 
 // TestSpoolSinkRestartKeepsGrantAndWriter (P3): after a runnerd restart the
 // re-registered run holds the writer lock again and its outstanding grant is
-// known; ProducerGone without a drained reply writes off the upper bound.
+// known; ProducerGone without a drained reply writes off an estimate, the credit.
 func TestSpoolSinkRestartKeepsGrantAndWriter(t *testing.T) {
 	ctx := t.Context()
 	h := newSinkHarness(t)
@@ -326,8 +434,8 @@ func TestSpoolSinkRestartKeepsGrantAndWriter(t *testing.T) {
 	if _, err := s.HoldWriter(); !errors.Is(err, runnerspool.ErrWriterHeld) {
 		t.Fatalf("writer lock not re-held: %v", err)
 	}
-	loss, err := sink.ProducerGone(ctx, h.id)
-	if err != nil || loss.Basis != runnerspool.LossUpperBound || loss.Count != uint64(g.Through-1) {
+	loss, err := sink.ProducerGone(ctx, h.id, hash)
+	if err != nil || loss.Basis != runnerspool.LossEstimate || loss.Count != uint64(g.Through-1) {
 		t.Fatalf("loss = %+v, %v", loss, err)
 	}
 }
@@ -395,10 +503,12 @@ func TestSpoolSinkSucceedHandsTheRunToANewProxy(t *testing.T) {
 			_ = proxy.WriteSinkFrame(c, proxy.SinkFrame{T: proxy.FrameDrained, Gen: acc.Gen, FinalSeq: 1, Consumed: 1})
 		}
 	}()
-	if _, err := h.sink.Drain(ctx, h.id); err != nil {
+	if _, err := h.sink.Drain(ctx, h.id, h.hash); err != nil {
 		t.Fatal(err)
 	}
-	if loss, err := h.sink.ProducerGone(ctx, h.id); err != nil || loss.Count != 0 {
+	c.Close() // removed: the sink reads its stream to the end
+	h.waitEnded(1)
+	if loss, err := h.gone(ctx); err != nil || loss.Count != 0 {
 		t.Fatalf("settle = %+v, %v; want exact and nothing lost", loss, err)
 	}
 	if err := h.sink.Succeed(h.id, hash); err != nil {
@@ -414,6 +524,14 @@ func TestSpoolSinkSucceedHandsTheRunToANewProxy(t *testing.T) {
 	mustRead(t, c, proxy.FrameGrant)
 	if acc.Seq != 0 {
 		t.Fatalf("new proxy accept %+v, want seq 0", acc)
+	}
+	// A late stop of the old proxy drains by the old key: the new proxy is never asked, and goes on admitting.
+	if _, err := h.sink.Drain(ctx, h.id, h.hash); !errors.Is(err, errNothingToDrain) {
+		t.Fatalf("a drain for the old key = %v, want %v", err, errNothingToDrain)
+	}
+	_ = c.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	if f, err := proxy.ReadSinkFrame(c); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the new proxy read %+v (%v): the old key's drain reached it", f, err)
 	}
 	if a := h.record(c, acc.Gen, 1, true); a.Disposition != string(runnerspool.Appended) {
 		t.Fatalf("new proxy ack %+v", a)
@@ -480,14 +598,14 @@ func TestSpoolSinkTickForgetsErasedAndSealedRuns(t *testing.T) {
 		if registered(h) || strings.Contains(logs.String(), "loss row not written") {
 			t.Fatalf("after its spool was erased the run is still registered (%v), or Tick warned:\n%s", registered(h), logs.String())
 		}
-		if _, err := h.sink.ProducerGone(ctx, h.id); !errors.Is(err, errSinkRunUnknown) {
+		if _, err := h.gone(ctx); !errors.Is(err, errSinkRunUnknown) {
 			t.Fatalf("settling a forgotten run = %v, want %v", err, errSinkRunUnknown)
 		}
 	})
 	t.Run("sealed", func(t *testing.T) {
 		ctx := t.Context()
 		h := newSinkHarness(t)
-		if _, err := h.sink.ProducerGone(ctx, h.id); err != nil {
+		if _, err := h.gone(ctx); err != nil {
 			t.Fatal(err)
 		}
 		h.sink.Tick(ctx)

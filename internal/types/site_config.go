@@ -284,12 +284,16 @@ type SiteEgressTLS struct {
 	PostQuantum string `json:"post_quantum,omitempty"`
 }
 
-// EgressPostQuantum is sc's egress.tls.post_quantum, "" for the default (report).
+// EgressPostQuantum is sc's egress.tls.post_quantum: "require" only when the stored value is exactly require,
+// else "" (the default, report). It is the one reader every gate calls, so a stray stored value is never read as require.
 func (sc SiteConfig) EgressPostQuantum() string {
 	if sc.Egress == nil || sc.Egress.TLS == nil {
 		return ""
 	}
-	return sc.Egress.TLS.PostQuantum
+	if sc.Egress.TLS.PostQuantum != "require" {
+		return ""
+	}
+	return "require"
 }
 
 // SiteBranding is SiteConfig.Branding. LogoPath is an absolute path on the

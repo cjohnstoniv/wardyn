@@ -17,6 +17,8 @@ export const VIEWER_APPROVAL_BLOCKS_NOTE =
 // The run page's Approvals tab: what needs a decision, apart from what is already decided.
 export const APPROVALS_TAB = {
   WAITING: "Waiting on you",
+  /** Every decision waits on approval rules that cannot be read. */
+  WAITING_RETRY: "You can’t decide this right now",
   HISTORY: "History",
 } as const;
 
@@ -400,4 +402,17 @@ export const APPROVAL_HOST_EXACT = {
   CHECKED: "Checked before sending: scheme, host, port, method, path, query, body, Content-Type, Content-Encoding, and the proxy that sends it.",
   WAIT_NOTE: (seconds: number) => `The proxy waits up to ${seconds} seconds for this attempt. After that, approval cannot resume this attempt.`,
   DENY_NOTE: "Deny blocks matching requests in this proxy instance for the rest of the run. Another instance can ask again.",
+} as const;
+
+// The approval rules for a request cannot be read (the row's rules_unreadable): the decision is capped at Once, and a
+// second person decides. Shown with an egress request or a host request that takes Once; the Deny hints stay their own.
+export const RULES_UNREADABLE = {
+  NOTICE_TITLE: "Wardyn can’t read the approval rules for this request right now.",
+  NOTICE_BODY: "Only this request can be approved. Ask someone with approval access who didn’t start the run to decide it, or try again later.",
+  SCOPE_HINT: "Choose Once while the approval rules are unavailable.",
+  ONCE_HINT: "Allows this one request. The next one asks again.",
+  AFTER_REFUSAL: "That choice is unavailable. Choose Once or try again later.",
+  DEFAULT_ONCE_NOTE: "Approve allows this request once.",
+  // A hold that takes no one-request answer: nothing on it can be decided until the rules can be read.
+  RETRY_ONLY: "The approval rules can’t be read right now. Try again later.",
 } as const;

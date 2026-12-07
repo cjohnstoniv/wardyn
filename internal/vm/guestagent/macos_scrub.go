@@ -8,6 +8,8 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io/fs"
 	"log/slog"
@@ -81,6 +83,7 @@ const (
 	ScrubPlaceholderFiles = "placeholder_files"
 	ScrubAWSCaches        = "aws_caches"
 	ScrubGitRoutes        = "git_routes"
+	ScrubGitAuthor        = "git_author"
 	ScrubRunDirs          = "run_dirs"
 	ScrubDesktopPassword  = "desktop_password"
 	ScrubAWSProfiles      = "aws_profiles"
@@ -167,6 +170,10 @@ func (m MacScrub) Scrub(ctx context.Context, when string) ScrubReport {
 		s.remove(ScrubMCPTables, m.path(p))
 	}
 	m.scrubRunDirs(s, when)
+	// The run's CA files are in MacTrustDir, outside the home: removed whether or not the home opens.
+	for _, p := range []string{MacCABundlePath, MacCAFullPath} {
+		s.remove(ScrubCAFiles, m.path(p))
+	}
 	m.scrubHome(s)
 	u, err := m.Keychain.UntrustRecorded(ctx)
 	s.fail("run CA records", err)
@@ -229,13 +236,14 @@ func (m MacScrub) scrubHome(s *scrubbing) {
 		return
 	}
 	defer home.Close()
-	for _, p := range []string{MacCABundlePath, MacCAFullPath} {
-		rel := strings.TrimPrefix(p, MacAgentHome+"/")
-		err := home.Remove(rel)
+	// A guest agent that predates MacTrustDir wrote the run's CA files in ~/.wardyn, where a kept machine may still
+	// hold them.
+	for _, n := range macLegacyCAFiles {
+		err := home.Remove(filepath.Join(".wardyn", n))
 		if err == nil {
 			s.add(ScrubCAFiles, 1)
 		}
-		s.fail(p, err)
+		s.fail("~/.wardyn/"+n, err)
 	}
 	m.scrubAWSConfig(home, s)
 	for _, rel := range MacScrubHomeFiles {
@@ -264,11 +272,9 @@ func (m MacScrub) scrubHome(s *scrubbing) {
 		}
 		s.fail(rel, err)
 	}
-	n, err := m.rewrite(home, ".gitconfig", func(sec []string) bool { return brokerRoute(sec[0]) })
-	s.add(ScrubGitRoutes, n)
-	s.fail(".gitconfig", err)
+	m.scrubGit(home, s)
 	recorded := m.recordedMCPTables(s)
-	n, err = m.rewrite(home, ".codex/config.toml", func(sec []string) bool { return wardynMCPTable(sec, recorded) })
+	n, err := m.rewrite(home, ".codex/config.toml", func(sec []string) bool { return wardynMCPTable(sec, recorded) })
 	s.add(ScrubMCPTables, n)
 	s.fail(".codex/config.toml", err)
 	if err == nil || errors.Is(err, fs.ErrNotExist) {
@@ -462,6 +468,58 @@ func dropSections(conf string, drop func(section []string) bool) (string, int) {
 		}
 	}
 	return out.String(), n
+}
+
+// MacGitXDGConfig is git's XDG global file in the agent's home. `git config --global` writes there when the home
+// has it and no ~/.gitconfig, so the launcher's broker routes and the run's author can be in either file.
+const MacGitXDGConfig = ".config/git/config"
+
+// gitAuthorMarker opens a [user] section gitAuthorSection writes; the digest after it covers the line that
+// follows, so a section anyone changed no longer matches and the scrub leaves it.
+const gitAuthorMarker = "# wardyn-run-author "
+
+// gitAuthorSection is a [user] section that sets key (name or email) to the run's author's value.
+func gitAuthorSection(key, value string) string {
+	line := "\t" + key + " = \"" + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(value) + "\"\n"
+	return "[user]\n\t" + gitAuthorMarker + gitAuthorDigest(line) + "\n" + line
+}
+
+func gitAuthorDigest(lines string) string {
+	sum := sha256.Sum256([]byte(lines))
+	return hex.EncodeToString(sum[:8])
+}
+
+// wardynGitAuthor is a section gitAuthorSection wrote that nobody has changed since.
+func wardynGitAuthor(sec []string) bool {
+	if len(sec) < 3 || strings.TrimSpace(sec[0]) != "[user]" {
+		return false
+	}
+	digest, ok := strings.CutPrefix(strings.TrimSpace(sec[1]), gitAuthorMarker)
+	return ok && digest == gitAuthorDigest(strings.Join(sec[2:], ""))
+}
+
+// scrubGit drops the broker routes and the unchanged run's author sections from both of git's global files,
+// whichever one git wrote them to, and the XDG file when that leaves nothing in it. Every other setting stays,
+// a run's author section someone changed included.
+func (m MacScrub) scrubGit(home *os.Root, s *scrubbing) {
+	dropped := 0
+	for _, rel := range []string{".gitconfig", MacGitXDGConfig} {
+		n, err := m.rewrite(home, rel, func(sec []string) bool { return brokerRoute(sec[0]) })
+		s.add(ScrubGitRoutes, n)
+		s.fail(rel, err)
+		a, err := m.rewrite(home, rel, wardynGitAuthor)
+		s.add(ScrubGitAuthor, a)
+		s.fail(rel, err)
+		if rel == MacGitXDGConfig {
+			dropped = n + a
+		}
+	}
+	if dropped == 0 {
+		return
+	}
+	if b, err := readHomeFile(home, MacGitXDGConfig); err == nil && b != nil && strings.TrimSpace(string(b)) == "" {
+		s.fail(MacGitXDGConfig, home.Remove(MacGitXDGConfig))
+	}
 }
 
 // brokerRoute is a git [url "<base>/wardyn/gh/..."] or [url "<base>/wardyn/git/..."] header, the

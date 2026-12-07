@@ -167,7 +167,10 @@ function useCitadelKeys(nav: OrgNav, search: React.RefObject<HTMLInputElement | 
       if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
       if (e.key === "Escape") latest.current.back();
       else if (editable(e.target)) return;
-      else if (e.key === "h" || e.key === "H") latest.current.home();
+      // H flies the camera home, so it does nothing where no canvas is drawn.
+      else if (e.key === "h" || e.key === "H") {
+        if (latest.current.canvasOn) latest.current.home();
+      }
       else if (e.key === "/") {
         e.preventDefault();
         search.current?.focus();
@@ -330,7 +333,7 @@ export function CitadelHud({ model, nav, prefs, live, baseCurrent, children }: C
             ))}
           </div>
         )}
-        <p className="text-meta text-muted-foreground">{hover || C.KEYS_HINT}</p>
+        <p className="text-meta text-muted-foreground">{hover || (nav.canvasOn ? C.KEYS_HINT : C.KEYS_HINT_FLAT)}</p>
       </header>
       <div className="grid gap-4 px-4 py-3 lg:grid-cols-[minmax(0,1fr)_18rem]">
         <div className="min-w-0">{children}</div>

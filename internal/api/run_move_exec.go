@@ -638,7 +638,7 @@ func (x *moveExec) commit(ctx context.Context) *moveEnd {
 			return failMove(reasonMovePolicyChanged, "The destination pool no longer holds the runner the run was moved to.")
 		}
 	}
-	again, ref, err := s.judgeMoveDestination(ctx, cur, x.rec, dest, x.caps, sc)
+	again, ref, err := s.judgeMoveDestination(ctx, x.actorType, x.principal, cur, x.rec, dest, x.caps, sc)
 	switch {
 	case err != nil:
 		return failMove(reasonMovePolicyChanged, "The destination could not be judged again before commit.")

@@ -192,7 +192,8 @@ type runPolicyChange struct {
 	// Detail is the clamp_warnings lines, verbatim (cause limits only).
 	Detail []string   `json:"detail,omitempty"`
 	Unit   string     `json:"unit,omitempty"`
-	At     *time.Time `json:"at,omitempty"` // restart time
+	Agent  string     `json:"agent,omitempty"` // the harness whose rules made the change (cause agent_rules only)
+	At     *time.Time `json:"at,omitempty"`    // restart time
 }
 
 type storedPolicyNow struct {

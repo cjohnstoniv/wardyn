@@ -374,6 +374,8 @@ func (s PG) IngestDeviceAudit(ctx context.Context, deviceID uuid.UUID, peer stri
 		return DeviceIngestResult{}, fmt.Errorf("store: lock audit chain (waited up to %s; another transaction that inserted into audit_events may still be open): %w",
 			db.AuditChainLockTimeout, err)
 	}
+	// Not SanitizeAuditEvent: a federated row is stored as the device claimed it, so the claim re-checks from the
+	// stored row (FederatedRowProblem); replacing a NUL here would make the stored row differ from its claim.
 	const insertQ = `SELECT seq FROM audit_append($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`
 	for _, r := range toIngest {
 		data, err := mergeDeviceOrigin(deviceID, r, audit.ProxyPeer(ctx))

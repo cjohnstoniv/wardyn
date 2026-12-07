@@ -36,6 +36,11 @@ var (
 	Gateway = [4]byte{10, 0, 2, 2}
 )
 
+// HangGuard bounds the positive-path waits in the guest, DHCP, DNS-audit, first-flight, prep, proxy-direct, reach and
+// relay tests: a dial or read that must succeed, or an event that must arrive. It only stops a hang, never measures latency, so it is long enough for a stalled hosted runner. A
+// wait that must stay short (nothing may arrive, or a product timer is under test) is not bounded by it, and says why.
+const HangGuard = 10 * time.Second
+
 // Guest is one attached guest.
 type Guest struct {
 	s    *stack.Stack
@@ -126,7 +131,7 @@ func (g *Guest) Query(labels []string, qtype dnsmessage.Type) (*dnsmessage.Messa
 	if _, err := c.Write(q); err != nil {
 		return nil, err
 	}
-	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = c.SetReadDeadline(time.Now().Add(HangGuard))
 	buf := make([]byte, 1500)
 	n, err := c.Read(buf)
 	if err != nil {

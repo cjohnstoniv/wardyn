@@ -53,10 +53,14 @@ import type { AgentRun, ApprovalRequest, DecisionOptions, RunDetail } from "../.
 import {
   canDecideAdoCapability,
   isAdoConsentRequest,
+  rowCap,
+  rulesUnreadableOff,
   type AdoCapabilityScope,
   type AdoConsentScope,
 } from "../../lib/types/approvals";
 import { isTerminalRunState } from "../../lib/types";
+import { aboveCap } from "./reason-dialog";
+import { RULES_UNREADABLE } from "./copy/approvals";
 import { ADO } from "../../lib/ado-entra-copy";
 import { clockTime } from "../../lib/format";
 import { ADO_CAP_COPY } from "../../lib/workspace-providers-copy";
@@ -169,6 +173,7 @@ export function AdoCapabilityCard({
   run,
   ownershipScopedList = false,
   tokenWidens = false,
+  decideOff = false,
   busy,
   onApprove,
   onDeny,
@@ -206,6 +211,9 @@ export function AdoCapabilityCard({
   // The run holds an Azure DevOps token Wardyn creates: approving replaces it
   // with one carrying the added access, even on "Once" (#1428).
   tokenWidens?: boolean;
+  // The viewer's decision on this row is known to be refused (the strip's remembered refusal, or the list's own verdict):
+  // both buttons stay off.
+  decideOff?: boolean;
   // "approve" | "deny" while THAT decision is in flight, else null (#458):
   // the old single boolean correctly disabled BOTH buttons but ALSO spun
   // BOTH of them, so a reader couldn't tell which action their click had
@@ -215,7 +223,16 @@ export function AdoCapabilityCard({
   onApprove: (opts: [DecisionOptions]) => void;
   onDeny: (opts: [DecisionOptions]) => void;
 }) {
-  const [scope, setScope] = React.useState<"once" | "run">("run");
+  const [picked, setPicked] = React.useState<"once" | "run">("run");
+  // The scopes on offer come from the row's own cap: a rule capped below This run, or rules that cannot be read (a marked
+  // row is decided at Once at most), leaves Once. Both verbs send the staged scope, which is Once whenever This run is off,
+  // and stays Once if the cap lifts later, so the readout never flips back by itself.
+  const onceOnly = aboveCap("run", rowCap(item));
+  React.useEffect(() => {
+    if (onceOnly) setPicked("once");
+  }, [onceOnly]);
+  const scope = onceOnly ? "once" : picked;
+  const buttonsOff = decideOff || rulesUnreadableOff(item);
   const [menuOpen, setMenuOpen] = React.useState(false);
   // The hold window's own timer (#458, #1197): `held`/`held_until` are
   // now server fields (internal/approval.Hold's projection) — reading
@@ -335,12 +352,12 @@ export function AdoCapabilityCard({
               size="sm"
               variant={destructive ? "outline" : "info"}
               className="rounded-r-none"
-              disabled={busy !== null}
+              disabled={busy !== null || buttonsOff}
               onClick={() => onApprove(adoDecisionArgs(scope))}
             >
               {busy === "approve" ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />} Approve
             </Button>
-            <AdoScopeMenu scope={scope} thing={thing} onPick={(s) => setScope(s)} open={menuOpen} onOpenChange={setMenuOpen} />
+            <AdoScopeMenu scope={scope} thing={thing} onceOnly={onceOnly} onPick={(s) => setPicked(s)} open={menuOpen} onOpenChange={setMenuOpen} />
             {/* The scope readout sits directly after Approve's own group,
                 BEFORE Deny (F7/round-2): a deny sticks for the rest of the
                 run regardless of which scope was staged (#414), so a reader
@@ -351,11 +368,12 @@ export function AdoCapabilityCard({
               size="sm"
               variant={destructive ? "destructive" : "outline"}
               className="ml-1"
-              disabled={busy !== null}
+              disabled={busy !== null || buttonsOff}
               onClick={() => onDeny(adoDecisionArgs(scope))}
             >
               {busy === "deny" ? <Loader2 className="size-3.5 animate-spin" /> : <X className="size-3.5" />} Deny
             </Button>
+            {rulesUnreadableOff(item) && <Chip tone="neutral">{RULES_UNREADABLE.RETRY_ONLY}</Chip>}
           </div>
           <p className="mt-2.5 text-meta text-muted-foreground">
             {boldFirstWord(scope === "once" ? ADO.REQ_APPROVING_ONCE(thing) : ADO.REQ_APPROVING_RUN(thing))}
@@ -401,6 +419,7 @@ const SCOPE_ITEM_CLS =
 function AdoScopeMenu({
   scope,
   thing,
+  onceOnly,
   onPick,
   open,
   onOpenChange,
@@ -410,6 +429,8 @@ function AdoScopeMenu({
   // noun the consequence sentences do ("push", not "request"); the mock
   // (State 5, Q2's "drawn open" variant) shows it there too.
   thing: string;
+  // The approval rules cannot be read: This run is not offered.
+  onceOnly: boolean;
   onPick: (s: "once" | "run") => void;
   open: boolean;
   onOpenChange: (o: boolean) => void;
@@ -429,6 +450,7 @@ function AdoScopeMenu({
           <button
             key={s}
             type="button"
+            disabled={onceOnly && s === "run"}
             onClick={() => {
               onPick(s);
               onOpenChange(false);

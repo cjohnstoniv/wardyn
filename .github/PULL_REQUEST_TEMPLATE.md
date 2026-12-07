@@ -13,6 +13,7 @@ Closes #<!-- issue --> <!-- or: Refs #N when a later PR finishes the issue; Depe
 - [ ] Released CHANGELOG sections are unchanged (new entries go under `[Unreleased]`)
 - [ ] CHANGELOG entry or `no user-visible change` stated above
 - [ ] Console change: mock/canon round approved or waived on the issue; a Playwright pin covers the new path
+- [ ] Console request-body change: the `ui/e2e` request expectations for that call are updated in this PR
 - [ ] Conformance impact considered — new behaviour covered by or explicitly exempt from `test/conformance` on both substrates
 - [ ] Security invariants preserved ([ARCHITECTURE.md](../ARCHITECTURE.md) §Security invariants); `security-review` label if in doubt
 - [ ] Every commit is DCO-signed (`git commit -s`)

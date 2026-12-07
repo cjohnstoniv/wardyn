@@ -5,10 +5,12 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -76,5 +78,30 @@ func TestMaskCovered_NoManifestsGatesNothing(t *testing.T) {
 	}
 	if srv.openExecOutput(types.AgentRun{ID: uuid.New()}, false) == nil {
 		t.Error("a server keeping no manifests refused the exec relay")
+	}
+}
+
+// The freshness check keeps its own bound inside the caller's context: it never runs on what the coverage read left of
+// maskCheckTimeout, which a slow coverage read would spend.
+func TestCoveredAndFresh_FreshRunsUnderTheCallersContext(t *testing.T) {
+	caller, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	want, _ := caller.Deadline()
+	var coveredBy, freshBy time.Time
+	ok := coveredAndFresh(caller, func(c context.Context) bool {
+		coveredBy, _ = c.Deadline()
+		return true
+	}, func(c context.Context, _ time.Time) bool {
+		freshBy, _ = c.Deadline()
+		return true
+	})
+	if !ok {
+		t.Fatal("coveredAndFresh = false, want true when both checks pass")
+	}
+	if !freshBy.Equal(want) {
+		t.Errorf("fresh ran under deadline %v, want the caller's %v", freshBy, want)
+	}
+	if coveredBy.IsZero() || time.Until(coveredBy) > maskCheckTimeout {
+		t.Errorf("covered ran under deadline %v, want maskCheckTimeout from now", coveredBy)
 	}
 }

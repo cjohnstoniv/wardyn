@@ -31,11 +31,15 @@ func TestRunToken_NeverPrintedInUsage(t *testing.T) {
 		if strings.Contains(stderr, secret) {
 			t.Errorf("run(%v) printed the run token to stderr:\n%s", args, stderr)
 		}
+		// The usage is still said in full on a stderr that takes it.
+		if !strings.Contains(stderr, "Usage of wardyn-rec") || !strings.Contains(stderr, "-run-token") {
+			t.Errorf("run(%v) said no usage on stderr:\n%s", args, stderr)
+		}
 	}
 }
 
 // captureStderr runs fn with os.Stderr redirected and returns what it wrote.
-// The FlagSet in run() uses flag's default output, which resolves os.Stderr at
+// run() says the FlagSet's usage block on os.Stderr best effort, resolved at
 // write time, so swapping it here captures the usage block.
 func captureStderr(t *testing.T, fn func()) string {
 	t.Helper()

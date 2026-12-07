@@ -30,11 +30,17 @@ import (
 // value is what it is.
 const controlPlaneCallTimeout = 130 * time.Second
 
+// dialTimeout bounds one dial of the default dialer, and is the budget for all of one host's addresses together (dialVetted).
+const dialTimeout = 15 * time.Second
+
 //nolint:funlen // one linear wiring of each Options field into the Proxy; splitting it would scatter the wiring
 func newProxy(opts Options) *Proxy {
 	dial := opts.Dial
+	var dialBudget time.Duration
 	if dial == nil {
-		nd := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+		dialBudget = dialTimeout
+		// Its own Resolver, so a test that swaps net.DefaultResolver cannot race a dial in flight.
+		nd := &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second, Resolver: &net.Resolver{}}
 		dial = nd.DialContext
 	}
 	now := opts.Now
@@ -135,6 +141,7 @@ func newProxy(opts Options) *Proxy {
 		aliasOrigin:          opts.AliasOrigins,
 		gatewayRoutes:        opts.GatewayIdentity,
 		dial:                 dial,
+		dialBudget:           dialBudget,
 		now:                  now,
 		viaOrgRoutes:         opts.ViaOrgRoutes,
 		maxTunnels:           maxOpenTunnels,

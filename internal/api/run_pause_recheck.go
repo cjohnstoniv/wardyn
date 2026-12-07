@@ -85,9 +85,17 @@ func (s *Server) resumeRecheck(ctx context.Context, run types.AgentRun) (bool, *
 // and a resume is mostly not theirs: an approver's decision, the sweep, a gateway's wake-up or a super
 // admin's Resume. Without it the capabilities are not asked, since rows the owner holds through a group
 // would refuse a run they may still run; the profile, the run's organisation components and the model
-// provider, which read no capability rows, are asked of every resume. An operator-owned run is never the owner's session (created_by can
+// provider, which read no capability rows, and the run's runner pool membership are asked of every resume. An operator-owned run is never the owner's session (created_by can
 // be spelled alike by an IdP sub).
 func (s *Server) resumeAuthorityRefusal(ctx context.Context, run types.AgentRun) *ownerRefusal {
+	// Before the owner's authority: a runner that left the run's pool is refused whoever resumes, and nothing is thawed.
+	switch ref, err := s.runnerPoolMemberRefusal(ctx, run); {
+	case err != nil:
+		return &ownerRefusal{status: http.StatusServiceUnavailable, reason: reasonOwnerUnverifiable,
+			msg: loggedMsg(ctx, "re-check the run's runner pool membership", err)}
+	case ref != nil:
+		return ref
+	}
 	if !run.OperatorOwned && run.CreatedBy != "" && oidcHumanFromContext(ctx) == run.CreatedBy {
 		return s.extendRefusal(ctx, run, true)
 	}

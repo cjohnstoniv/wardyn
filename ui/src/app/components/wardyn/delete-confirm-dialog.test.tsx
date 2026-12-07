@@ -11,6 +11,7 @@ const toastSuccess = vi.fn();
 const toastError = vi.fn();
 vi.mock("sonner", () => ({ toast: { success: (...a: unknown[]) => toastSuccess(...a), error: (...a: unknown[]) => toastError(...a) } }));
 
+import { clearAccountToasts } from "../../lib/account-toasts";
 import { DeleteConfirmDialog } from "./delete-confirm-dialog";
 import { OperatorProvider } from "./operator-context";
 import { OPERATOR_ONLY_REASON } from "./copy";
@@ -247,5 +248,28 @@ describe("DeleteConfirmDialog — a very long name", () => {
     const confirm = screen.getByRole("button", { name: /delete secret/i });
     expect(confirm).toHaveClass("bg-destructive");
     expect(confirm).not.toHaveClass("bg-danger");
+  });
+});
+
+// Its notices name what was deleted, so a delete that finishes after sign-out posts nothing.
+describe("DeleteConfirmDialog — a delete that finishes after sign-out", () => {
+  it.each([["succeeds"], ["fails"]])("posts no notice when it %s", async (how) => {
+    toastSuccess.mockClear();
+    toastError.mockClear();
+    let finish: () => void = () => {};
+    let fail: (e: unknown) => void = () => {};
+    const onDelete = vi.fn(() => new Promise<void>((res, rej) => ((finish = res), (fail = rej))));
+    const user = userEvent.setup();
+    render(<DeleteConfirmDialog name="payments" entity="workspace" description="test" onOpenChange={() => {}} onDelete={onDelete} onDeleted={() => {}} />);
+    await user.click(screen.getByRole("button", { name: /delete workspace/i }));
+    expect(onDelete).toHaveBeenCalled();
+    clearAccountToasts();
+    await act(async () => {
+      if (how === "succeeds") finish();
+      else fail(new Error("refused for payments"));
+      await Promise.resolve();
+    });
+    expect(toastSuccess).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
   });
 });

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -334,11 +335,21 @@ func TestExecLogStream_EndsOnlyAtTheLogsEnd(t *testing.T) {
 		{"an exited log read again whole", []logRead{{"early output\nthe answer\n", nil}, {"early output\nthe answer\n", nil}},
 			[]string{"exited"}, "early output\nthe answer\n", nil, []bool{false}},
 		{"a rotated exited log that ends as the copy did", []logRead{{"early output\nthe answer\n", nil}, {"the answer\n", nil}},
-			[]string{"exited"}, "early output\nthe answer\n", errExecLogMoved, []bool{false}},
+			[]string{"exited"}, "early output\nthe answer\n", errExecLogMoved, []bool{false, false}},
+		{"an exited log read again and cut once during the skip", []logRead{{"early output\nthe answer\n", nil}, {"early out", nil}, {"early output\nthe answer\n", nil}},
+			[]string{"exited"}, "early output\nthe answer\n", nil, []bool{false, false}},
+		{"an exited log read again and cut twice in a row", []logRead{{"early output\nthe answer\n", nil}, {"early out", nil}, {"early output\n", nil}},
+			[]string{"exited"}, "early output\nthe answer\n", errExecLogMoved, []bool{false, false}},
 		{"a repeated footer after other output", []logRead{{"early output\nthe answer\n", nil}, {"new output\nthe answer\n", nil}},
-			[]string{"exited"}, "early output\nthe answer\n", errExecLogMoved, []bool{false}},
+			[]string{"exited"}, "early output\nthe answer\n", errExecLogMoved, []bool{false, false}},
 		{"other early bytes before the same last window", []logRead{{"AAAA" + window, nil}, {"BBBB" + window + "after\n", nil}},
 			[]string{"running"}, "AAAA" + window, errExecLogMoved, []bool{true}},
+		{"a cut during the skip after four failed opens", []logRead{{"early output\nthe answer\n", nil}, cut("early"), cut("early"), cut("early"), cut("early"),
+			{"early out", nil}, {"early output\nthe answer\n", nil}},
+			[]string{"exited"}, "early output\nthe answer\n", nil, []bool{false, false, false, false, false, false}},
+		{"two short reads with a failed open between", []logRead{{"early output\nthe answer\n", nil}, {"early out", nil}, cut("early"), {"early out", nil},
+			{"early output\nthe answer\n", nil}},
+			[]string{"exited"}, "early output\nthe answer\n", nil, []bool{false, false, false, false}},
 		{"a pod gone after the follow ended", []logRead{{"before\n", nil}}, []string{"gone"}, "before\n", errExecPodGone, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -383,6 +394,41 @@ func TestExecLogStream_BacksOffReadsThatEndAtOnce(t *testing.T) {
 				t.Errorf("wait %v, want %v", s.wait, tc.wantWait)
 			}
 		})
+	}
+}
+
+// Pod reads that fail while the log is resumed are retried once a second, whatever rings the pod's bell: a burst of
+// pod changes must not spend the error budget (execWaitMaxProbeErrors) in a moment.
+func TestExecLogStream_FailedPodReadsAreRetriedOnAFixedInterval(t *testing.T) {
+	s, _ := scriptedLog(t, []logRead{{"before\n", nil}}, "running")
+	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+	defer cancel()
+	var reads atomic.Int32
+	s.ctx = ctx
+	s.pod = func() (*corev1.Pod, error) {
+		reads.Add(1)
+		return nil, errors.New("test: the API server failed")
+	}
+	if _, err := io.ReadAll(s); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("read ended with %v, want the context's end: the budget outlasts it", err)
+	}
+	if n := reads.Load(); n > 3 {
+		t.Errorf("pod reads in 1.5s with a ring always pending = %d, want at most 3 (one a second)", n)
+	}
+}
+
+// The read that confirms a cut re-read waits no longer than a first read, whatever back-off earlier reads had built
+// up, so it starts inside the 5 s its owner waits for the copy to end.
+func TestExecLogStream_AConfirmingReadDoesNotInheritBackOff(t *testing.T) {
+	const log = "early output\nthe answer\n"
+	s, _ := scriptedLog(t, []logRead{{log, nil}, {log, nil}, {log, nil}, {log, nil}, {log, nil}, {"early out", nil}, {log, nil}},
+		"running", "running", "running", "running", "exited")
+	out, err := io.ReadAll(s)
+	if err != nil || string(out) != log {
+		t.Fatalf("read %q, %v; want the whole log, nil", out, err)
+	}
+	if s.wait != execWaitPollInterval {
+		t.Errorf("wait %v after the confirming read, want %v", s.wait, execWaitPollInterval)
 	}
 }
 

@@ -15,18 +15,20 @@ import (
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 )
+
+// makesRunService is whether this driver makes a Service for each run: in server mode with WARDYN_K8S_RUN_SERVICE on.
+func (d *Driver) makesRunService() bool { return !d.runnerMode() && !d.cfg.RunServiceOff }
 
 // runService makes the run's Service, with no selector, and its EndpointSlice, empty, in server mode: the agent pins
 // the Service's ClusterIP from its create, and the slice names the proxy pod once that pod has its IP
 // (pointRunService). Runner mode, and a server with WARDYN_K8S_RUN_SERVICE off, make neither and return nil: the agent
 // then pins the proxy pod's IP once that pod is Ready, after a runner's relay fence has passed it.
 func (d *Driver) runService(ctx context.Context, ns string, runID uuid.UUID, labels map[string]string) (*corev1.Service, error) {
-	if d.runnerMode() || d.cfg.RunServiceOff {
+	if !d.makesRunService() {
 		return nil, nil
 	}
 	svc, err := d.createKeepService(ctx, ns, runID, labels)
@@ -105,9 +107,9 @@ func (d *Driver) proxyWaitEnv(spec runner.SandboxSpec) map[string]string {
 	return env
 }
 
-// runServiceRemains reports whether the run's Service may still exist: false only when a read of it answers not found
-// or forbidden.
+// runServiceRemains reports whether the run's Service may still exist: false only when a read of it answers not found.
+// A read the Role refuses says nothing about the Service, so it may remain.
 func (d *Driver) runServiceRemains(ctx context.Context, ns string, runID uuid.UUID) bool {
 	_, err := d.clientset.CoreV1().Services(ns).Get(ctx, keepServiceName(runID), metav1.GetOptions{})
-	return !isNotFound(err) && !apierrors.IsForbidden(err)
+	return !isNotFound(err)
 }

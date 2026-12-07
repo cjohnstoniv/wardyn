@@ -5,6 +5,7 @@ package vmnet
 
 import (
 	"bytes"
+	"github.com/cjohnstoniv/wardyn/internal/vmnet/vmnettest"
 	"net"
 	"testing"
 	"time"
@@ -177,7 +178,7 @@ func TestServeAnswersDHCPOnlyWhenEnabled(t *testing.T) {
 		if err := writeFrame(c, discover); err != nil {
 			t.Fatal(err)
 		}
-		fr, err := readReply(c, 3*time.Second)
+		fr, err := readReply(c, vmnettest.HangGuard)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -190,6 +191,7 @@ func TestServeAnswersDHCPOnlyWhenEnabled(t *testing.T) {
 		if err := writeFrame(c, discover); err != nil {
 			t.Fatal(err)
 		}
+		// Short on purpose: no answer is expected, so this wait ends by timeout.
 		if fr, err := readReply(c, 300*time.Millisecond); err == nil {
 			t.Fatalf("unexpected frame back: % x", fr[:20])
 		}

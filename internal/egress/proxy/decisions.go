@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -54,6 +55,10 @@ type decisionSink struct {
 	// reported is the drop count already summarized. The worker owns it; close reads and advances it only
 	// once the worker has exited (wg), for the drops counted after the worker's last summary.
 	reported uint64
+	// pending is the summary of the drops after reported that has been built and not yet acknowledged: it keeps
+	// its id, queue time and count through every retry, so a control plane that stored it and lost the answer
+	// holds it again instead of counting it twice. Owned like reported.
+	pending *droppedSummary
 
 	// layer and layerName are the policy layer a Wardyn refusal names (Proxy attribution);
 	// set once before the proxy serves.
@@ -238,7 +243,7 @@ func (s *decisionSink) run() {
 			s.reportDropped(&s.reported) // piggyback on the next successful flush
 			// A decision the control plane REFUSED (e.g. 413 over maxJSONBody)
 			// counts as dropped too, so it isn't silently lost from the audit trail.
-			if err := s.post(q.log); err != nil {
+			if err := s.postQueued(q); err != nil {
 				s.dropped.Add(1)
 			}
 		case <-ticker.C:
@@ -247,23 +252,66 @@ func (s *decisionSink) run() {
 	}
 }
 
+// droppedSummary is the one summary of dropped decisions the sink is delivering: the decisions dropped from
+// the count already summarized up to upto, as one row with a fixed id and queue time.
+type droppedSummary struct {
+	id   uuid.UUID
+	at   time.Time
+	upto uint64
+	log  egress.DecisionLog
+}
+
+// pendingSummary is the summary of the drops after reported, built once and kept until it is acknowledged
+// (summaryAcked). Drops counted after it was built go into the summary built after it.
+func (s *decisionSink) pendingSummary(reported uint64) *droppedSummary {
+	if p := s.pending; p != nil && p.upto > reported {
+		return p
+	}
+	s.pending = nil
+	cur := s.dropped.Load()
+	if cur <= reported {
+		return nil
+	}
+	at := time.Now()
+	log := droppedSummaryLog(cur - reported)
+	log.Request.Time = at
+	s.pending = &droppedSummary{id: uuid.New(), at: at, upto: cur, log: log}
+	return s.pending
+}
+
+// summaryAcked records that the control plane acknowledged the summary of the drops up to upto.
+func (s *decisionSink) summaryAcked(upto uint64) {
+	s.reported = upto
+	if s.pending != nil && s.pending.upto <= upto {
+		s.pending = nil
+	}
+}
+
 // reportDropped posts a synthetic egress.deny summary when the drop counter
 // has advanced since *reported, so drops surface as they happen rather than
-// only at shutdown. Runs on the worker goroutine, reusing post(), so it adds
+// only at shutdown. Runs on the worker goroutine, reusing postRecord(), so it adds
 // no request-path latency. *reported only advances once the post lands, so a
-// CP outage retries rather than losing the count.
+// CP outage retries rather than losing the count. The summary goes with the id and
+// time it was first built with, so a retry of one the control plane already stored
+// is held there, never counted again.
 func (s *decisionSink) reportDropped(reported *uint64) {
-	cur := s.dropped.Load()
-	if cur <= *reported {
-		return
+	// At most two summaries a pass: the pending one, and one catch-up for the drops counted after it. Under a
+	// sustained overload the counter grows while a summary is in flight, so a loop that ran until it caught up
+	// would never return to the decision the worker holds; the drops past the catch-up are in the next pass's,
+	// which the next decision, the idle tick and close each run.
+	for range 2 {
+		p := s.pendingSummary(*reported)
+		if p == nil {
+			return
+		}
+		// postRecord only, never mirror(): mirroring here would race emit()'s stdout
+		// writes and break the "one mirrored line per real decision" invariant.
+		if err := s.postRecord(p.log, &recordIdentity{id: p.id, at: p.at}); err != nil {
+			return
+		}
+		*reported = p.upto
+		s.pending = nil
 	}
-	n := cur - *reported
-	// post() only, never mirror(): mirroring here would race emit()'s stdout
-	// writes and break the "one mirrored line per real decision" invariant.
-	if err := s.post(droppedSummaryLog(n)); err != nil {
-		return
-	}
-	*reported = cur
 }
 
 // droppedSummaryLog builds the synthetic DecisionLog summarizing dropped
@@ -286,14 +334,28 @@ func (s *decisionSink) post(log egress.DecisionLog) error {
 	return s.postRecord(log, nil)
 }
 
-// recordIdentity is a batch record's id and decided time, which its single post carries in headers.
+// postQueued posts a decision from the queue alone, carrying the id, queue time and outage marker it was stamped
+// with (queued), so the control plane stores it once and with its marker whichever way it was delivered. A usage
+// record goes as it always has, with no identity: the door ingests it as a count before it reads one.
+func (s *decisionSink) postQueued(q queuedDecision) error {
+	if q.log.Usage != nil {
+		return s.post(q.log)
+	}
+	return s.postRecord(q.log, &recordIdentity{id: q.id, at: q.at, lost: q.lost, ageS: q.ageS})
+}
+
+// recordIdentity is a batch record's id and decided time, which its single post carries in headers, and,
+// for a record decided while the control plane could not be reached (lost), for how many seconds it had not been.
 type recordIdentity struct {
-	id uuid.UUID
-	at time.Time
+	id   uuid.UUID
+	at   time.Time
+	lost bool
+	ageS int64
 }
 
 // postRecord is post that, given the identity of a record that was queued for a batch, sends it in
-// DecisionIDHeader and DecisionTimeHeader. The body is the flat decision either way.
+// DecisionIDHeader and DecisionTimeHeader, and DecisionContactHeader and DecisionContactAgeHeader when the
+// record was decided with the control plane out of reach. The body is the flat decision either way.
 func (s *decisionSink) postRecord(log egress.DecisionLog, ident *recordIdentity) error {
 	body, err := json.Marshal(log)
 	if err != nil {
@@ -314,6 +376,10 @@ func (s *decisionSink) postRecord(log egress.DecisionLog, ident *recordIdentity)
 	if ident != nil {
 		req.Header.Set(DecisionIDHeader, ident.id.String())
 		req.Header.Set(DecisionTimeHeader, ident.at.UTC().Format(time.RFC3339Nano))
+		if ident.lost {
+			req.Header.Set(DecisionContactHeader, DecisionContactLost)
+			req.Header.Set(DecisionContactAgeHeader, strconv.FormatInt(ident.ageS, 10))
+		}
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
@@ -330,26 +396,91 @@ func (s *decisionSink) postRecord(log egress.DecisionLog, ident *recordIdentity)
 }
 
 // maskDecisionBytes applies the process-global secret mask to the serialised
-// decision log bytes, taking a fresh snapshot each call so secrets registered
-// after startup are visible immediately. Package-level, not a method, so
-// tests can exercise it standalone.
+// decision log bytes. Package-level, not a method, so tests can exercise it
+// standalone.
 func maskDecisionBytes(b []byte) []byte {
-	// Every key: uuid.Nil is a sidecar's (the whole process), and each
-	// ViaOrgEngine embedded in wardynd files its own until it closes. Masking
-	// with all of them only ever masks more.
-	var snap [][]byte
-	for _, key := range procRegistry.RunIDs() {
-		snap = append(snap, procRegistry.Snapshot(key)...)
-	}
-	if len(snap) == 0 {
+	m := decisionMasker()
+	if len(m.Secrets()) == 0 {
 		return b
 	}
-	// SECURITY: both callers hand this JSON, not plain text — json.Marshal
-	// escapes \n, \", \\ and HTML-escapes & < >, so a raw-value masker would
-	// miss a registered secret carrying those bytes. JSONEscapedVariants
-	// covers that expansion (shared with internal/api/recording.go and
-	// cmd/wardynd's audit maskingRecorder).
-	return secretmask.NewMasker(secretmask.JSONEscapedVariants(snap)).Mask(b)
+	return m.Mask(b)
+}
+
+// decisionMasks is the masker every decision shares, kept until a corpus it was built from moves: gens is, for
+// each key the registry held, the generation of the corpus the masker covers. epoch counts the removals the
+// registry has told it of; a masker is kept only if none came while it was being built.
+var decisionMasks struct {
+	mu    sync.Mutex
+	gens  map[uuid.UUID]uint64
+	m     secretmask.Masker
+	epoch uint64
+}
+
+func init() {
+	// A run's secrets must not outlive their removal in a copy kept here: the merged masker goes at once, while the
+	// process sits idle, and a masker being built from the registry as it stood before is not kept.
+	procRegistry.OnDrop(func(uuid.UUID) { resetDecisionMasker() })
+}
+
+// resetDecisionMasker drops the shared masker and the epoch it was built in.
+func resetDecisionMasker() {
+	decisionMasks.mu.Lock()
+	decisionMasks.epoch++
+	decisionMasks.gens, decisionMasks.m = nil, secretmask.Masker{}
+	decisionMasks.mu.Unlock()
+}
+
+// decisionMasker is the masker over every secret the registry holds, JSON-escaped variants included, built when a
+// corpus changes (a secret registered or dropped, a key added or evicted) and shared by every decision until it
+// does again, so a decision pays for one read of each key's generation, not for building a masker.
+//
+// Every key: uuid.Nil is a sidecar's (the whole process), and each ViaOrgEngine embedded in wardynd files its own
+// until it closes. Masking with all of them only ever masks more. The keys and their maskers are read from the
+// registry at one moment (JSONVariantMaskers), so a key that has left is never read back in.
+//
+// SECURITY: the callers hand the masker JSON, not plain text — json.Marshal escapes \n, \", \\ and HTML-escapes
+// & < >, so a raw-value masker would miss a registered secret carrying those bytes. The registry's JSON variant
+// masker covers that expansion (secretmask.JSONEscapedVariants, shared with internal/api/recording.go and
+// cmd/wardynd's audit maskingRecorder).
+func decisionMasker() secretmask.Masker {
+	decisionMasks.mu.Lock()
+	epoch := decisionMasks.epoch
+	decisionMasks.mu.Unlock()
+	keyed := procRegistry.JSONVariantMaskers()
+	decisionMasks.mu.Lock()
+	defer decisionMasks.mu.Unlock()
+	if decisionMasks.gens != nil && len(decisionMasks.gens) == len(keyed) {
+		same := true
+		for _, k := range keyed {
+			if g, ok := decisionMasks.gens[k.ID]; !ok || g != k.Gen {
+				same = false
+				break
+			}
+		}
+		if same {
+			return decisionMasks.m
+		}
+	}
+	seen := map[string]struct{}{}
+	var all [][]byte
+	for _, k := range keyed {
+		for _, v := range k.Secrets() {
+			if _, dup := seen[string(v)]; !dup {
+				seen[string(v)] = struct{}{}
+				all = append(all, v)
+			}
+		}
+	}
+	m := secretmask.NewMasker(all)
+	if decisionMasks.epoch != epoch {
+		return m // a run was evicted meanwhile: this one is for this decision only
+	}
+	gens := make(map[uuid.UUID]uint64, len(keyed))
+	for _, k := range keyed {
+		gens[k.ID] = k.Gen
+	}
+	decisionMasks.gens, decisionMasks.m = gens, m
+	return m
 }
 
 // droppedCount reports how many decision logs were dropped on backpressure.

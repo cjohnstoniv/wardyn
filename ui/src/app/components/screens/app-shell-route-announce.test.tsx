@@ -174,19 +174,34 @@ describe("AppShell route announcement", () => {
 
   // The cold-load probe asserts no timer is pending once the console is entered. The title and focus work uses
   // observers only. jsdom queues its own setImmediate on every element.focus() (its selection task), which is
-  // not the shell's, so only setTimeout and setInterval are faked here.
+  // not the shell's, so only the timeout and interval functions are faked here. jsdom 31 also runs its focus fixup on
+  // its own setInterval, re-armed by every DOM change; that one runs on the real clock so the count is the page's.
   it("schedules no timer from the shell on a navigation", async () => {
     renderShell();
     await screen.findByRole("heading", { name: "Screen A" });
-    vi.useFakeTimers({ toFake: ["setTimeout", "setInterval"] });
+    const native = { setInterval: globalThis.setInterval, clearInterval: globalThis.clearInterval };
+    vi.useFakeTimers({ toFake: ["setTimeout", "setInterval", "clearTimeout", "clearInterval"] });
     const scheduled: string[] = [];
+    const jsdomIntervals = new Set<unknown>();
     for (const name of ["setTimeout", "setInterval"] as const) {
       const real = globalThis[name];
       vi.spyOn(globalThis, name).mockImplementation(((...args: Parameters<typeof real>) => {
-        if (fromShell(new Error().stack)) scheduled.push(name);
+        const stack = new Error().stack ?? "";
+        // Only the frame that called setInterval decides: a shell interval set during a jsdom-dispatched click
+        // has jsdom frames further down.
+        const caller = stack.split("\n").slice(1).find((l) => !l.includes("@vitest/spy") && !l.includes("app-shell-route-announce.test")) ?? "";
+        if (name === "setInterval" && caller.includes("/jsdom/")) {
+          const id = (native.setInterval as (...a: unknown[]) => unknown)(...args);
+          jsdomIntervals.add(id);
+          return id;
+        }
+        if (fromShell(stack)) scheduled.push(name);
         return (real as (...a: unknown[]) => unknown)(...args);
       }) as never);
     }
+    const fakeClear = globalThis.clearInterval;
+    vi.spyOn(globalThis, "clearInterval").mockImplementation(((id: Parameters<typeof fakeClear>[0]) =>
+      jsdomIntervals.delete(id) ? native.clearInterval(id) : fakeClear(id)) as never);
     const settle = () =>
       act(async () => {
         await vi.advanceTimersByTimeAsync(100);

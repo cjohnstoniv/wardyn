@@ -331,10 +331,27 @@ func TestRecHelper(t *testing.T) {
 	if raw == "" {
 		t.Skip("child process only")
 	}
-	if err := run(strings.Split(raw, "\x1f")); err != nil {
-		os.Stderr.WriteString("wardyn-rec: " + err.Error() + "\n")
-		os.Exit(1)
+	if v := os.Getenv("WARDYN_REC_TEST_PIPE_WAIT"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		agentPipeWait = d
 	}
+	for env, knob := range map[string]*time.Duration{
+		"WARDYN_REC_TEST_STALL_WAIT":  &mirrorStallWait,
+		"WARDYN_REC_TEST_MARKER_WAIT": &stdoutMarkerWait,
+		"WARDYN_REC_TEST_JOIN_WAIT":   &stdoutJoinWait,
+	} {
+		if v := os.Getenv(env); v != "" {
+			d, err := time.ParseDuration(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			*knob = d
+		}
+	}
+	exit(run(strings.Split(raw, "\x1f"))) // main's own ending
 	os.Exit(0)
 }
 
@@ -458,12 +475,12 @@ func TestRunAsciinemaForwardsTermination(t *testing.T) {
 
 // The no-asciinema fallback reports a signal-killed agent the same way: 128+signal, never -1 (255 at exit).
 func TestRecordToLogReportsASignalKilledAgentAs128PlusSignal(t *testing.T) {
-	code, err := recordToLog(filepath.Join(t.TempDir(), "r.log"), []string{"sh", "-c", "kill -TERM $$"}, os.Stdout, os.Stderr)
+	res, err := recordToLog(filepath.Join(t.TempDir(), "r.log"), []string{"sh", "-c", "kill -TERM $$"}, os.Stdout, os.Stderr)
 	if err != nil {
 		t.Fatalf("recordToLog: %v", err)
 	}
-	if want := 128 + int(syscall.SIGTERM); code != want {
-		t.Fatalf("exit code = %d, want %d", code, want)
+	if want := 128 + int(syscall.SIGTERM); res.code != want {
+		t.Fatalf("exit code = %d, want %d", res.code, want)
 	}
 }
 

@@ -47,7 +47,8 @@ type DecisionRow struct {
 	Flow          string    // data.flow, a desktop VM relay flow id (egress.DecisionLog.Flow)
 	UpstreamFault string    // data.upstream_fault, the destination's error class (egress.DecisionLog.UpstreamFault)
 	Via           string    // data.via, the hop class: "upstream-proxy" or "direct", never an address (egress.DecisionLog.Via)
-	// ContactLost, ContactAge and Owner have no writer yet, so they decode to their zero values.
+	// Owner has no writer yet, so it decodes to its zero value. ContactLost and ContactAge are the proxy's outage
+	// marker, written by the decision door (withContactLost).
 	ContactLost bool          // data.cp_contact == "lost"
 	ContactAge  time.Duration // data.contact_age_s, in seconds
 	Owner       string        // data.run_owner, never a bare data.owner
@@ -92,6 +93,7 @@ func DecodeDecisionRow(ev types.AuditEvent, recordedAt time.Time, seq int64) (De
 		Reason: d.RefusalReason, LayerName: d.LayerName, MatchedRule: d.MatchedRule, DecidedAt: d.ObservedAt,
 		Cause: d.Cause, Flow: d.Flow, UpstreamFault: d.UpstreamFault, Via: d.Via, Sponsor: d.Sponsor,
 		Workload: d.RunWorkload, Format: 1,
+		ContactLost: d.CPContact == "lost", ContactAge: time.Duration(min(max(0, d.ContactAgeS), auditWallsMaxContactAgeS)) * time.Second,
 	}
 	if ev.RunID != nil {
 		r.RunID = *ev.RunID
@@ -124,6 +126,9 @@ const (
 	auditWallsPending = "egress.pending"
 )
 
+// auditWallsMaxContactAgeS is the most seconds a time.Duration holds; a longer stored age reads as that.
+const auditWallsMaxContactAgeS = (1<<63 - 1) / int64(time.Second)
+
 // auditWallsDroppedPrefix is the rule_source of the proxy's summary of decisions it could not post; the
 // count follows it (decisionSink.reportDropped).
 const auditWallsDroppedPrefix = "egress:dropped-decisions-"
@@ -132,8 +137,8 @@ const auditWallsDroppedPrefix = "egress:dropped-decisions-"
 // of decisions it lost (runnerspool.Spool.EmitLoss).
 const auditWallsSpoolLost = "builtin:spool-lost"
 
-// auditWallsData is the data keys DecodeDecisionRow reads. Every other key is ignored. The contact and
-// owner keys are not here: no writer sets them yet, so they decode to their zero values.
+// auditWallsData is the data keys DecodeDecisionRow reads. Every other key is ignored. The owner key is not
+// here: no writer sets it yet, so it decodes to its zero value.
 type auditWallsData struct {
 	Host          string    `json:"host"`
 	Port          int       `json:"port"`
@@ -152,6 +157,8 @@ type auditWallsData struct {
 	Via           string    `json:"via"`
 	Sponsor       string    `json:"sponsor"`
 	RunWorkload   string    `json:"run_workload"`
+	CPContact     string    `json:"cp_contact"`
+	ContactAgeS   int64     `json:"contact_age_s"`
 
 	CandidateRev     string `json:"candidate_rev"`
 	CandidateVerdict string `json:"candidate_verdict"`

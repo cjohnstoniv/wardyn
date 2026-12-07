@@ -873,10 +873,11 @@ type sizeCause struct {
 }
 
 // sizeLow is one field under the minimum: what the run gets of it, and the two settings its sentence
-// names (the ceiling's size and the profile's maximum).
+// names (the ceiling's size and the profile's maximum), and the least that setting takes, in its own units.
 type sizeLow struct {
 	cause              sizeCause
 	got, resource, max string
+	least              int
 }
 
 // macOSSizeLow is the refusal of a size under the base's minimum when no runner limit is why (MAC-Z01 to
@@ -886,11 +887,11 @@ func macOSSizeLow(mc *runnerwire.MacVMCaps, ask macOSVMAsk, cpuLow, memLow bool)
 	var lows []sizeLow
 	if cpuLow {
 		lows = append(lows, sizeLow{cause: ask.CPU.cause(ask, mc.MinCPUs, 1000), got: fmt.Sprintf("%g CPU", float64(ask.CPUMillis)/1000),
-			resource: "`resources.cpu_millis`", max: "`limits.max_cpu_millis`"})
+			resource: "`resources.cpu_millis`", max: "`limits.max_cpu_millis`", least: mc.MinCPUs * 1000})
 	}
 	if memLow {
 		lows = append(lows, sizeLow{cause: ask.Memory.cause(ask, mc.MinMemoryMiB, 1), got: fmt.Sprintf("%d MiB", ask.MemoryMiB),
-			resource: "`resources.memory_mib`", max: "`limits.max_memory_mib`"})
+			resource: "`resources.memory_mib`", max: "`limits.max_memory_mib`", least: mc.MinMemoryMiB})
 	}
 	need := fmt.Sprintf("A macOS VM needs at least %d CPU and %d MiB.", mc.MinCPUs, mc.MinMemoryMiB)
 	var sentences []string
@@ -958,9 +959,9 @@ func (w macOSSizeWhy) cause(ask macOSVMAsk, least, unit int) sizeCause {
 // sentence is the rest of the refusal for the fields of one cause: what the run gets, what lowered it
 // and the setting that raises it.
 func (c sizeCause) sentence(group []sizeLow) string {
-	var got, resources, maxes []string
+	var got, resources, maxes, atLeast []string
 	for _, l := range group {
-		got, resources, maxes = append(got, l.got), append(resources, l.resource), append(maxes, l.max)
+		got, resources, maxes, atLeast = append(got, l.got), append(resources, l.resource), append(maxes, l.max), append(atLeast, fmt.Sprintf("%s to at least %d", l.resource, l.least))
 	}
 	gets := "This run gets " + strings.Join(got, " and ")
 	that, only := "that", "lowers it"
@@ -984,7 +985,7 @@ func (c sizeCause) sentence(group []sizeLow) string {
 		return gets + ": the Default governance unit, which holds everyone in no governance profile, caps it at this server's default size. " +
 			"Assign the person a governance profile that allows at least the CPUs and memory the refusal names."
 	}
-	return fmt.Sprintf("%s, the default size %s. Ask for at least the minimum in the run's `resources`, or set it on Review.", gets, c.name)
+	return fmt.Sprintf("%s, the default size %s. Set %s on the run request, or set the size on Review.", gets, c.name, strings.Join(atLeast, " and "))
 }
 
 // daysText is "1 day" for one and "<n> days" for every other count.

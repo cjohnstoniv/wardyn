@@ -70,6 +70,19 @@ describe("rowPresentation — held approval (design.md §2.2 row 1)", () => {
     expect(rowPresentation(r, false).subword).toBe("1 waiting · sandbox held");
     expect(rowPresentation(r, true).subword).toBe("1 waiting · sandbox held");
   });
+
+  it("by=none: a hold no one can decide says so, never Waiting for an admin, and needs no one", () => {
+    const r = run({ attention: { kind: "approval", by: "none", pending: 1 } });
+    for (const adminView of [false, true]) {
+      expect(rowPresentation(r, adminView)).toMatchObject({
+        hue: "amber",
+        word: "Held, no one can decide it now",
+        subword: "1 waiting · sandbox held",
+        action: null,
+        needsYou: false,
+      });
+    }
+  });
 });
 
 describe("rowPresentation — reauth / ado_consent (design.md §2.2 rows 2-3)", () => {
@@ -203,6 +216,12 @@ describe("rowPresentation — a paused run (UXR-24)", () => {
     expect(p.word).toBe("Paused");
     expect(p.action).toBeNull();
     expect(p.needsYou).toBe(false);
+  });
+
+  it.each(["waiting", "idle", "manual", "stopped", "resuming"] as const)("reads Paused for paused_reason %s too", (paused_reason) => {
+    const r = run({ state: "RUNNING", paused_at: aheadByHours(-1), paused_reason });
+    expect(isPausedRun(r)).toBe(true);
+    expect(rowPresentation(r).word).toBe("Paused");
   });
 
   it("a lost run (reboot, outage or gone) is never Paused, even with paused_at set", () => {

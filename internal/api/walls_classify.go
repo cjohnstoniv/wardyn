@@ -16,7 +16,8 @@ type wallsClass string
 const (
 	// wallsControl is the run calling Wardyn's own control plane: no exit, no host.
 	wallsControl wallsClass = "control"
-	// wallsConfig is a start-up configuration row, not a request.
+	// wallsConfig is a configuration or evidence row, not a request: the upstream hop's start-up row, and the push
+	// ruleset evidence on a GitHub push (docs/AUDIT-ACTIONS.md says it is not a request).
 	wallsConfig wallsClass = "config"
 	// wallsToolRule is a tool call answered by the run's own tool rules.
 	wallsToolRule wallsClass = "tool_rule"
@@ -97,7 +98,7 @@ var wallsClassifyRefusal = wallsClassifySet(
 	"brokered:git", "brokered:git:branch-ns", "brokered:git:branch-ns-encoding",
 	"brokered:git:push-rules", "brokered:git:push-too-large", "brokered:git:push-uninspectable",
 	"brokered:git:push-entry-underivable", "brokered:git:push-deny-all", "brokered:git:push-deny-all-forge",
-	"brokered:git:push-held", "brokered:git:push-held-unattended", "brokered:git:push-capability",
+	"brokered:git:push-held", "brokered:git:push-held-unattended", "brokered:git:push-held-resend", "brokered:git:push-capability",
 	"brokered:git-pat", "brokered:git-pat:denied", "brokered:git-pat:repo", "brokered:git-pat:read-only",
 	"brokered:git-pat:api:denied", "brokered:ado:denied", "brokered:ado-git:denied",
 	// Doors.
@@ -152,7 +153,7 @@ func wallsClassify(r store.DecisionRow) wallsVerdict {
 
 func wallsClassifyAllow(src string) wallsClass {
 	switch {
-	case src == "builtin:upstream-proxy":
+	case src == "builtin:upstream-proxy" || src == "brokered:git:forge-ruleset":
 		return wallsConfig
 	case wallsClassifyIn(wallsClassifyToolAllow, src):
 		return wallsToolRule

@@ -180,16 +180,53 @@ func TestPortalPinContext_OtherCallersUnchanged(t *testing.T) {
 	}
 }
 
-// An unreadable portal row is never read as "no pin": the helper fails, and the launch answers 503.
+// unreadableUnitsFake is the pin fixture's store with a unit list that fails to read.
+type unreadableUnitsFake struct{ *pinPortalStore }
+
+func (unreadableUnitsFake) ListGovernanceUnits(context.Context) ([]types.GovernanceUnit, error) {
+	return nil, errors.New("unit list unreadable")
+}
+
+// Nothing unreadable about the portal is ever read as "no pin": a portal row that fails to read, a store with no
+// portal read at all, and a unit list that fails to read each fail the helper, and the launch answers 503.
 func TestPortalPinContext_UnreadablePortal503(t *testing.T) {
-	f := newPinFixture(t)
-	f.srv.cfg.Store = unreadablePortalFake{f.ps}
-	_, err := f.srv.portalPinMemberships(f.personCtx(f.person), nil, contextChoice{})
-	if !errors.Is(err, errPortalUnitUnavailable) {
-		t.Fatalf("an unreadable portal = %v, want errPortalUnitUnavailable", err)
+	for name, broken := range map[string]func(*portalPinFixture) store.Store{
+		"portal row unreadable":     func(f *portalPinFixture) store.Store { return unreadablePortalFake{f.ps} },
+		"store with no portal read": func(*portalPinFixture) store.Store { return noPortalReader{} },
+		"unit list unreadable":      func(f *portalPinFixture) store.Store { return unreadableUnitsFake{f.ps} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPinFixture(t)
+			f.srv.cfg.Store = broken(f)
+			_, err := f.srv.portalPinMemberships(f.personCtx(f.person), nil, contextChoice{})
+			if !errors.Is(err, errPortalUnitUnavailable) {
+				t.Fatalf("%s = %v, want errPortalUnitUnavailable", name, err)
+			}
+			if r := ceilingRunRefusal(err); r.status != http.StatusServiceUnavailable || r.body.Reason != reasonPortalUnitUnavailable {
+				t.Errorf("the refusal = %d %q, want 503 %s", r.status, r.body.Reason, reasonPortalUnitUnavailable)
+			}
+		})
 	}
-	if r := ceilingRunRefusal(err); r.status != http.StatusServiceUnavailable || r.body.Reason != reasonPortalUnitUnavailable {
-		t.Errorf("the refusal = %d %q, want 503 %s", r.status, r.body.Reason, reasonPortalUnitUnavailable)
+}
+
+// A launch through a portal pinned to the Default unit resolves to the Default context, whose ceiling carries no
+// unit, and the pin's own check passes it; the same launch through a portal pinned to the child is refused, so the
+// pass is the Default pin's and not an open check.
+func TestPortalPinContext_LaunchPinnedToDefault(t *testing.T) {
+	f := newPinFixture(t)
+	ctx := f.personCtx(f.person)
+	q := contextQuery{users: []string{f.person}, own: true}
+	f.setPortal(func(d *types.Delegate) { d.RunInUnder = &store.DefaultUnitID })
+	ceiling, err := f.srv.contextCeilingBelowRestrictions(ctx, q, contextChoice{}, governanceCeiling{})
+	if err != nil || ceiling.Unit != nil {
+		t.Fatalf("a launch pinned to Default = %+v %v, want the Default context with no unit", ceiling.Unit, err)
+	}
+	if r := f.srv.portalUnitRefusal(ctx, ceiling, false); r != nil {
+		t.Errorf("the pin check for a Default-pinned launch = %+v, want none", r)
+	}
+	f.setPortal(func(d *types.Delegate) { d.RunInUnder = &f.child.ID })
+	if r := f.srv.portalUnitRefusal(ctx, ceiling, false); r == nil || r.status != http.StatusForbidden || r.body.Reason != reasonPortalUnitScope {
+		t.Errorf("a Default launch through a portal pinned to the child = %+v, want 403 %s", r, reasonPortalUnitScope)
 	}
 }
 

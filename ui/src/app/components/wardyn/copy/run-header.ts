@@ -13,6 +13,8 @@ export const RUN_HEADER = {
   /** The Runs list's wording for a decision this viewer cannot make. */
   WAITING_FOR_ADMIN: `${RUNS_ROW_WORD.WAITING_FOR_ADMIN}.`,
   WAITING: "Waiting on you to decide.",
+  /** Every decision waits on approval rules that cannot be read. */
+  WAITING_RETRY: "Waiting. The approval rules can’t be read right now; try again later.",
   FINISHED: "Finished.",
   STOPPED: "Stopped. Nothing is running.",
   FAILED: "Did not finish.",

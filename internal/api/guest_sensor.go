@@ -30,17 +30,15 @@ const headerGuestSensorProxy = "X-Wardyn-Guest-Sensor-Proxy"
 const maxGuestSensorSilenceBody = 4 << 10
 
 // guestSensorSecrets mints a Linux VM run's two guest-sensor secrets at dispatch, each 32 random bytes,
-// base64url without padding, while features.guest_kernel_sensor is on; both are "" otherwise.
+// base64url without padding, while features.guest_kernel_sensor is on in the dispatch's site configuration
+// snapshot (sc, err: siteConfigForDispatch's one retried read); both are "" otherwise, and for an unread snapshot.
 //   - token authenticates the sensor in the guest to the run's proxy. It reaches the proxy
 //     (proxy.Config.GuestSensorToken) and the guest agent's memory (guestagent.Init.GuestSensor), never an
 //     exec's environment.
 //   - proxyKey authenticates that proxy to wardynd's guest-sensor doors. It reaches only the proxy
 //     (proxy.Config.GuestSensorProxyKey), never the guest, so root in the guest cannot present it.
-func (s *Server) guestSensorSecrets(ctx context.Context, run types.AgentRun) (token, proxyKey string) {
-	if run.MachineKind != types.MachineLinuxVM || s.cfg.Store == nil {
-		return "", ""
-	}
-	if sc, err := s.cfg.Store.GetSiteConfig(ctx); err != nil || !siteFeatureOn(sc, featureGuestKernelSensor) {
+func (s *Server) guestSensorSecrets(run types.AgentRun, sc types.SiteConfig, err error) (token, proxyKey string) {
+	if run.MachineKind != types.MachineLinuxVM || s.cfg.Store == nil || err != nil || !siteFeatureOn(sc, featureGuestKernelSensor) {
 		return "", ""
 	}
 	token, proxyKey = guestSensorSecret(), guestSensorSecret()

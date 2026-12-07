@@ -97,6 +97,7 @@ func (r *capsRig) connect(t *testing.T, s *capsClient) (*runnerwire.Peer, bool) 
 	p := awaitValue(t, r.ctx, s.online)
 	resumed := awaitValue(t, r.ctx, s.resumed)
 	waitOnline(t, r.ctx, r.link)
+	waitHubOnline(t, r.ctx, r.hub, r.row.ID)
 	return p, resumed
 }
 

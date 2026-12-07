@@ -4,9 +4,10 @@
  */
 
 import { STATES } from "../../wardyn/states";
-import { HttpError } from "../../../lib/api/core";
+import { HttpError, TIMEOUT_STATUS } from "../../../lib/api/core";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ApprovalNotifyStatus } from "../../../lib/api/approval-notify";
 import { APPROVAL_NOTIFY as COPY } from "../../wardyn/copy/approval-notify";
 import { expandCard } from "../../../lib/test-dom";
@@ -14,8 +15,12 @@ import { expandCard } from "../../../lib/test-dom";
 // notify-e4 (packet M6 S3): the read-only Approval notifications card.
 
 const getStatusMock = vi.fn();
+const sendTestMock = vi.fn();
 vi.mock("../../../lib/api/approval-notify", () => ({
-  approvalNotify: { getStatus: (...a: unknown[]) => getStatusMock(...a) },
+  approvalNotify: {
+    getStatus: (...a: unknown[]) => getStatusMock(...a),
+    sendTest: (...a: unknown[]) => sendTestMock(...a),
+  },
 }));
 
 import { ApprovalNotifyCard } from "./approval-notify-card";
@@ -34,6 +39,7 @@ const status: ApprovalNotifyStatus = {
 
 beforeEach(() => {
   getStatusMock.mockReset();
+  sendTestMock.mockReset();
 });
 
 describe("ApprovalNotifyCard", () => {
@@ -61,7 +67,140 @@ describe("ApprovalNotifyCard", () => {
     expect(bad.getByText("4")).toBeInTheDocument();
 
     expect(screen.getByText(COPY.AUDIT_ACTION)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /save|add|test|send/i })).not.toBeInTheDocument();
+    // The destinations stay read-only: no save, add or edit button, and one Send test per channel.
+    expect(screen.queryByRole("button", { name: /save|add|edit/i })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /^Send test to / })).toHaveLength(status.channels.length);
+    expect(screen.getByText(COPY.TEST.NOTE)).toBeInTheDocument();
+  });
+
+  async function openCard() {
+    getStatusMock.mockResolvedValue(status);
+    render(<ApprovalNotifyCard />);
+    await screen.findByText(COPY.SUMMARY_FAILED(2, 1));
+    await expandCard(COPY.TITLE);
+  }
+
+  it("names the channel in each Send test button and keeps a live region on each row", async () => {
+    await openCard();
+    for (const c of status.channels) {
+      const button = screen.getByRole("button", { name: COPY.TEST.BUTTON_LABEL(c.id) });
+      expect(button).toHaveTextContent(COPY.TEST.BUTTON);
+      const live = within(button.closest("tr")!).getByRole("status");
+      expect(live).toHaveAttribute("aria-live", "polite");
+      expect(live).toBeEmptyDOMElement();
+    }
+  });
+
+  it("a click POSTs that channel's id and shows Test accepted on that row, leaving the health columns alone", async () => {
+    await openCard();
+    sendTestMock.mockResolvedValue({ channel: "platform", accepted: true, at: new Date().toISOString() });
+    const row = within(screen.getByText("platform").closest("tr")!);
+    await userEvent.click(row.getByRole("button", { name: COPY.TEST.BUTTON_LABEL("platform") }));
+    expect(sendTestMock).toHaveBeenCalledExactlyOnceWith("platform");
+    await waitFor(() => expect(row.getByRole("status")).toHaveTextContent(`${COPY.TEST.ACCEPTED}just now`));
+    expect(within(screen.getByText("sec-oncall").closest("tr")!).getByRole("status")).toBeEmptyDOMElement();
+    // Last delivered and Failed (1h) are the status read's, so a test moves neither.
+    expect(row.getByText(COPY.NEVER)).toBeInTheDocument();
+    expect(row.getByText("4")).toBeInTheDocument();
+    expect(getStatusMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables only its own row's button while the send is out", async () => {
+    await openCard();
+    let finish: (v: unknown) => void = () => {};
+    sendTestMock.mockReturnValue(new Promise((r) => (finish = r)));
+    await userEvent.click(screen.getByRole("button", { name: COPY.TEST.BUTTON_LABEL("platform") }));
+    const busy = screen.getByRole("button", { name: COPY.TEST.BUTTON_LABEL("platform") });
+    expect(busy).toBeDisabled();
+    expect(busy).toHaveTextContent(COPY.TEST.BUSY);
+    expect(screen.getByRole("button", { name: COPY.TEST.BUTTON_LABEL("sec-oncall") })).toBeEnabled();
+    finish({ channel: "platform", accepted: true, at: new Date().toISOString() });
+    await waitFor(() => expect(screen.getByRole("button", { name: COPY.TEST.BUTTON_LABEL("platform") })).toBeEnabled());
+  });
+
+  it("shows Test failed with the class in mono when the endpoint refused it", async () => {
+    await openCard();
+    sendTestMock.mockResolvedValue({ channel: "platform", accepted: false, error: "http_status:503", at: new Date().toISOString() });
+    const row = within(screen.getByText("platform").closest("tr")!);
+    await userEvent.click(row.getByRole("button", { name: COPY.TEST.BUTTON_LABEL("platform") }));
+    const line = await waitFor(() => {
+      const el = row.getByRole("status");
+      expect(el).toHaveTextContent(`${COPY.TEST.FAILED[0]}http_status:503${COPY.TEST.FAILED[1]}just now`);
+      return el;
+    });
+    expect(within(line).getByText("http_status:503")).toHaveClass("font-mono");
+  });
+
+  it("shows the server's own sentence for a 429, with no Test failed prefix", async () => {
+    await openCard();
+    sendTestMock.mockRejectedValue(
+      new HttpError(429, "This channel was tested a moment ago. Try again in a few minutes.", "approval_notify_test_rate_limited"),
+    );
+    const row = within(screen.getByText("sec-oncall").closest("tr")!);
+    await userEvent.click(row.getByRole("button", { name: COPY.TEST.BUTTON_LABEL("sec-oncall") }));
+    await waitFor(() =>
+      expect(row.getByRole("status")).toHaveTextContent("This channel was tested a moment ago. Try again in a few minutes."),
+    );
+    expect(row.getByRole("status")).not.toHaveTextContent("Test failed");
+  });
+
+  it("says Wardyn did not return a result when nothing answered, and never retries", async () => {
+    await openCard();
+    sendTestMock.mockRejectedValue(new Error("Failed to fetch"));
+    const row = within(screen.getByText("sec-oncall").closest("tr")!);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await userEvent.click(row.getByRole("button", { name: COPY.TEST.BUTTON_LABEL("sec-oncall") }));
+      await waitFor(() => expect(row.getByRole("status")).toHaveTextContent(COPY.TEST.NO_RESULT));
+      await vi.advanceTimersByTimeAsync(30_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(row.getByRole("status")).not.toHaveTextContent(STATES.ERROR_DEFAULT);
+    expect(sendTestMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["a 502 with no reason", new HttpError(502, "Bad gateway")],
+    ["a 500 internal_error", new HttpError(500, "Something broke", "internal_error")],
+    ["a 500 with a reason", new HttpError(500, "Your sentence from the server.", "approval_notify_failed")],
+    ["a 401 with no reason", new HttpError(401, "Unauthorized")],
+    ["a timeout", new HttpError(TIMEOUT_STATUS, "Timed out")],
+  ])("says Wardyn did not return a result for %s, since the server may have sent", async (_name, err) => {
+    await openCard();
+    sendTestMock.mockRejectedValue(err);
+    const row = within(screen.getByText("sec-oncall").closest("tr")!);
+    await userEvent.click(row.getByRole("button", { name: COPY.TEST.BUTTON_LABEL("sec-oncall") }));
+    await waitFor(() => expect(row.getByRole("status")).toHaveTextContent(COPY.TEST.NO_RESULT));
+    expect(row.getByRole("status")).not.toHaveTextContent("Your sentence from the server.");
+  });
+
+  it("keeps the server's sentence for a refused id", async () => {
+    await openCard();
+    sendTestMock.mockRejectedValue(new HttpError(404, "No approval notification channel has that id.", "approval_notify_channel_not_found"));
+    const row = within(screen.getByText("sec-oncall").closest("tr")!);
+    await userEvent.click(row.getByRole("button", { name: COPY.TEST.BUTTON_LABEL("sec-oncall") }));
+    await waitFor(() => expect(row.getByRole("status")).toHaveTextContent("No approval notification channel has that id."));
+  });
+
+  it.each(["constructor", "__proto__"])("a channel named %s starts empty and then shows its own result", async (id) => {
+    getStatusMock.mockResolvedValue({ channels: [{ id, type: "webhook", destination_host: "hooks.example.com", failed_last_hour: 0 }] });
+    render(<ApprovalNotifyCard />);
+    await screen.findByText(COPY.SUMMARY_OK(1));
+    await expandCard(COPY.TITLE);
+    const row = within(screen.getByText(id).closest("tr")!);
+    expect(row.getByRole("status")).toBeEmptyDOMElement();
+    sendTestMock.mockResolvedValue({ channel: id, accepted: true, at: new Date().toISOString() });
+    await userEvent.click(row.getByRole("button", { name: COPY.TEST.BUTTON_LABEL(id) }));
+    await waitFor(() => expect(row.getByRole("status")).toHaveTextContent(`${COPY.TEST.ACCEPTED}just now`));
+  });
+
+  it("says the same when the answer could not be read", async () => {
+    await openCard();
+    sendTestMock.mockRejectedValue(new SyntaxError("Unexpected end of JSON input"));
+    const row = within(screen.getByText("sec-oncall").closest("tr")!);
+    await userEvent.click(row.getByRole("button", { name: COPY.TEST.BUTTON_LABEL("sec-oncall") }));
+    await waitFor(() => expect(row.getByRole("status")).toHaveTextContent(COPY.TEST.NO_RESULT));
   });
 
   it("says no delivery is marked failed, not that all are delivering, when nothing failed", async () => {

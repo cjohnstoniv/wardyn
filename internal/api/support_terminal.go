@@ -14,6 +14,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
@@ -121,7 +122,8 @@ func nextObserver(ra *runAttach) int {
 // written before displace so it is never lost to the teardown it describes. Nothing happens when helper already
 // left. The helper may attach again, and then observes: the registry seats a helper only behind no owner client.
 func (s *Server) evictSupportWriter(runID uuid.UUID, owner, helper *attachHolder) {
-	prev, promote := s.evictAttachWriter(runID, owner.principal, helper)
+	prev, promote := s.evictAttachWriterAs(runID, owner.principal, helper,
+		&attachClose{code: websocket.StatusPolicyViolation, reason: supportOwnerJoinedReason})
 	if prev == nil {
 		return // it left, or was replaced, while the owner was registering
 	}

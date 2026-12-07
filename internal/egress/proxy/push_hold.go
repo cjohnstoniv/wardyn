@@ -72,6 +72,9 @@ const (
 	// ruleSourceGitPushHeldUnattended marks a push a review rule matched on a
 	// run nobody is driving, refused without raising an approval.
 	ruleSourceGitPushHeldUnattended = "brokered:git:push-held-unattended"
+	// ruleSourceGitPushHeldResend marks a push an admin approved whose bytes were given back
+	// before the approval came, so it is refused to be sent again: no one said no.
+	ruleSourceGitPushHeldResend = "brokered:git:push-held-resend"
 	// defaultPushHold is hold_seconds unset, matching defaultGitApprovalTimeout.
 	defaultPushHold = 120 * time.Second
 	// maxPushHoldsActive bounds pushes parked at once; each holds a goroutine,
@@ -317,7 +320,7 @@ func (p *Proxy) holdPush(w http.ResponseWriter, r *http.Request, rules *pushRule
 	}
 	// Approved after its bytes were given back: said where git prints it, since the push must be sent again.
 	resent := func() bool {
-		return refuseTo(true, ruleSourceGitPushHeld, rv.resentHeadline(), "push the same commits again; the approval lets them through")
+		return refuseTo(true, ruleSourceGitPushHeldResend, rv.resentHeadline(), "push the same commits again; the approval lets them through")
 	}
 	if p.pushHolds.unattended && !rules.holdUnattended {
 		remedy := rv.fix() + ", or run the task interactively so an admin can approve it"

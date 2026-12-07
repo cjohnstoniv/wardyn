@@ -210,7 +210,7 @@ func TestSubstituteArtifactEgress_LegacyNetworkRowKeepsFromDenied(t *testing.T) 
 			t.Errorf("allowed = %v", got)
 		}
 	}
-	if denied := appendNetworkRedirectDenials(nil, sc); len(denied) != 1 || denied[0] != "ghcr.io" {
+	if denied := appendNetworkRedirectDenials(nil, sc, nil); len(denied) != 1 || denied[0] != "ghcr.io" {
 		t.Errorf("denied = %v, want ghcr.io", denied)
 	}
 }
@@ -310,7 +310,7 @@ func TestPlanArtifactRedirection_InertEcosystemRowDeniedUnderAllowAll(t *testing
 	if got := verdict(valid, allowAll(), "registry.npmjs.org"); got != egress.VerdictAllow {
 		t.Errorf("valid row, allow_all_egress: registry.npmjs.org = %s, want allow (ecosystem rows stay subtraction-only)", got)
 	}
-	if denied := appendNetworkRedirectDenials(nil, valid); len(denied) != 0 {
+	if denied := appendNetworkRedirectDenials(nil, valid, nil); len(denied) != 0 {
 		t.Errorf("valid ecosystem row denied %v, want none", denied)
 	}
 }

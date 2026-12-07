@@ -63,6 +63,11 @@ func (rec Recorder) RecordBatch(ctx context.Context, evs []types.AuditEvent) err
 		ptrs[i] = &cp[i]
 	}
 	held, err := InsertAuditEvents(ctx, rec.Pool, ptrs)
+	// What the store holds is what the caller's events say from here on: the text SanitizeAuditEvent
+	// replaced, not the original, goes to a spool that keeps the batch and to the sinks.
+	for i := range cp {
+		evs[i].Target, evs[i].Actor, evs[i].SourceIP, evs[i].Data = cp[i].Target, cp[i].Actor, cp[i].SourceIP, cp[i].Data
+	}
 	if err != nil {
 		return err
 	}
@@ -112,6 +117,7 @@ func InsertAuditEvents(ctx context.Context, pool *pgxpool.Pool, evs []*types.Aud
 	data := make([][]byte, len(evs))
 	replay, _ := ctx.Value(auditReplayKey{}).(bool)
 	for i, ev := range evs {
+		SanitizeAuditEvent(ev)
 		ev.Target = CapAuditTarget(ev.Target)
 		if data[i], err = json.Marshal(ev.Data); err != nil {
 			return nil, fmt.Errorf("store: marshal audit data: %w", err)

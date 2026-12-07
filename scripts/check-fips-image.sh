@@ -21,7 +21,17 @@ for platform in linux/amd64 linux/arm64; do
   # The local image store keeps one platform per digest: drop the one the last
   # pass pulled, or the next platform's pull fails with "cannot overwrite digest".
   docker image rm "$REF" >/dev/null 2>&1 || true
-  cid="$(docker create --platform "$platform" "$REF" /wardynd)"
+  # A registry can answer "not found" for a digest buildx pushed under a second ago (it showed up 0.7 s after a push, #4191).
+  # Retry only that answer, a few times with a growing pause, then fail as before.
+  cid=""
+  for attempt in 1 2 3 4 5; do
+    if cid="$(docker create --platform "$platform" "$REF" /wardynd 2>"$work/create.err")"; then break; fi
+    cat "$work/create.err" >&2
+    if [ "$attempt" -eq 5 ] || ! grep -qi 'not found' "$work/create.err"; then exit 1; fi
+    echo "docker create: ${REF} is not served yet (attempt ${attempt} of 5), retrying in $((attempt * 3)) s" >&2
+    docker image rm "$REF" >/dev/null 2>&1 || true
+    sleep $((attempt * 3))
+  done
   docker cp "$cid:/wardynd" "$work/wardynd"
   docker rm "$cid" >/dev/null
   go version -m "$work/wardynd" > "$work/info"

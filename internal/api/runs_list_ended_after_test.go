@@ -121,6 +121,46 @@ func TestListRunsFiltered_NeedsIgnoresEndedAfter(t *testing.T) {
 	}
 }
 
+// A malformed cut is refused in every view, status=needs included, where a valid one is ignored, and the list is
+// never read for it.
+func TestListRunsFiltered_NeedsRefusesAMalformedEndedAfter(t *testing.T) {
+	srv, rec := endedAfterFixture(t)
+	sess := ssoSession(t, "sub-cut", "cut@corp.example", oidc.RoleUser)
+	for _, v := range []string{"yesterday", time.Now().Format(time.DateOnly)} {
+		w := doSSO(t, srv, http.MethodGet, "/api/v1/runs?view=user&status=needs&ended_after="+v, sess, "")
+		if w.Code != http.StatusBadRequest || errorReason(w) != reasonInvalidEndedAfterParam {
+			t.Errorf("status=needs with ended_after=%s = %d %q, want 400 %s; body=%s", v, w.Code, errorReason(w), reasonInvalidEndedAfterParam, w.Body.String())
+		}
+	}
+	if listed := rec.seen(); len(listed) != 0 {
+		t.Errorf("a refused cut still read the list: %+v", listed)
+	}
+}
+
+// When a request carries both an over-long q and a malformed ended_after, the q refusal comes first: both answer
+// 400, and the reason says which parameter was judged.
+func TestListRunsFiltered_LongQueryIsRefusedBeforeMalformedEndedAfter(t *testing.T) {
+	srv, rec := endedAfterFixture(t)
+	sess := ssoSession(t, "sub-cut", "cut@corp.example", oidc.RoleUser)
+	long := strings.Repeat("a", maxRunsListQueryLen+1)
+	for name, path := range map[string]string{
+		"both bad":                "/api/v1/runs?view=user&q=" + long + "&ended_after=yesterday",
+		"both bad, q after":       "/api/v1/runs?view=user&ended_after=yesterday&q=" + long,
+		"both bad, status=needs":  "/api/v1/runs?view=user&status=needs&q=" + long + "&ended_after=yesterday",
+		"only q bad, valid after": "/api/v1/runs?view=user&q=" + long + "&ended_after=" + time.Now().UTC().Add(-time.Hour).Format(time.RFC3339),
+	} {
+		if w := doSSO(t, srv, http.MethodGet, path, sess, ""); w.Code != http.StatusBadRequest || errorReason(w) != reasonRunsSearchQueryTooLong {
+			t.Errorf("%s = %d %q, want 400 %s; body=%s", name, w.Code, errorReason(w), reasonRunsSearchQueryTooLong, w.Body.String())
+		}
+	}
+	if w := doSSO(t, srv, http.MethodGet, "/api/v1/runs?view=user&q=ok&ended_after=yesterday", sess, ""); errorReason(w) != reasonInvalidEndedAfterParam {
+		t.Errorf("a short q with a malformed cut = %d %q, want %s", w.Code, errorReason(w), reasonInvalidEndedAfterParam)
+	}
+	if listed := rec.seen(); len(listed) != 0 {
+		t.Errorf("a refused request still read the list: %+v", listed)
+	}
+}
+
 // ended_after on its own, with no view, still takes the filtered route: it is validated and echoed.
 func TestListRunsFiltered_EndedAfterAloneTakesTheFilteredRoute(t *testing.T) {
 	srv, rec := endedAfterFixture(t)

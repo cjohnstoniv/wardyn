@@ -262,10 +262,55 @@ type RunnerPoolFullError struct {
 func (e *RunnerPoolFullError) Error() string { return ErrRunnerPoolFull.Error() }
 func (e *RunnerPoolFullError) Unwrap() error { return ErrRunnerPoolFull }
 
-// lockPoolForRevive locks the run's pool row FOR NO KEY UPDATE and refuses when the pool has a
+// ErrRunnerLeftPool is a revive's refusal when the run's runner is no longer a member of the pool the run was
+// placed in; RunnerLeftPoolError names the pool for the sentence.
+var ErrRunnerLeftPool = errors.New("store: the run's runner left its pool")
+
+type RunnerLeftPoolError struct{ Pool string }
+
+func (e *RunnerLeftPoolError) Error() string { return ErrRunnerLeftPool.Error() }
+func (e *RunnerLeftPoolError) Unwrap() error { return ErrRunnerLeftPool }
+
+// ErrRunnerPoolGone is a revive claim's refusal when the run's pool is deleted (a tombstone with no members) or gone.
+var ErrRunnerPoolGone = errors.New("store: the run's runner pool is deleted")
+
+// ErrPoolMembershipUnreadable wraps a failure to read the run's pool membership inside the revive claim, so the caller
+// can answer it as an unverifiable check and not as a claim that could not be made.
+var ErrPoolMembershipUnreadable = errors.New("store: the run's pool membership could not be read")
+
+// requireRunnerInPool refuses with a RunnerLeftPoolError when run runID is bound to a pool and to a runner (a
+// claimed one, or a remote-hosted one by its id) that is not among the pool's members, with ErrRunnerPoolGone when the
+// pool is deleted, and with ErrPoolMembershipUnreadable when the read fails. A run on no pool, or on neither kind of
+// runner, passes. The caller holds the pool's lock (lockPoolForRevive), which a member removal takes too.
+func requireRunnerInPool(ctx context.Context, q Querier, runID uuid.UUID) error {
+	var name string
+	var state string
+	var member bool
+	err := q.QueryRow(ctx, `
+		SELECT p.name, p.state, (r.runner_id IS NULL AND r.runner_pool_executor = '') OR EXISTS (
+			SELECT 1 FROM runner_pool_members m WHERE m.pool_id = p.id
+			  AND ((r.runner_id IS NOT NULL AND m.runner_id = r.runner_id)
+			    OR (r.runner_id IS NULL AND m.remote_runner_id = r.runner_pool_executor)))
+		FROM agent_runs r JOIN runner_pools p ON p.id = r.runner_pool_id WHERE r.id = $1`, runID).Scan(&name, &state, &member)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("%w: %w", ErrPoolMembershipUnreadable, err)
+	case types.RunnerPoolState(state) == types.RunnerPoolDeleted:
+		return ErrRunnerPoolGone
+	case !member:
+		return &RunnerLeftPoolError{Pool: name}
+	}
+	return nil
+}
+
+// lockPoolForRevive locks the run's pool row FOR NO KEY UPDATE, refuses a run whose runner left the pool or
+// whose pool was deleted (requireRunnerInPool), and then refuses when the pool has a
 // concurrent-run cap that its other slot-holders have reached or that has runs waiting. A scheduled run
 // whose start time is still ahead of now is not waiting yet, as the promotion's page (queuePage) leaves
-// it out. A run with no pool, or a pool with no cap, passes without a lock.
+// it out. A run with no pool passes without a lock; a pool with no cap is still locked and checked for
+// membership, and only skips the capacity refusal.
 func lockPoolForRevive(ctx context.Context, q Querier, runID uuid.UUID, now time.Time) error {
 	var poolID uuid.UUID
 	var name string
@@ -278,6 +323,11 @@ func lockPoolForRevive(ctx context.Context, q Querier, runID uuid.UUID, now time
 	}
 	if err != nil {
 		return fmt.Errorf("store: lock revive pool: %w", err)
+	}
+	// Under the pool's lock and before the capacity decision, so a removal that commits first is seen and
+	// one that waits for it follows the claim, and a deleted pool answers as gone, never as full.
+	if err := requireRunnerInPool(ctx, q, runID); err != nil {
+		return err
 	}
 	limits, err := unmarshalPoolLimits(limitsRaw)
 	if err != nil {

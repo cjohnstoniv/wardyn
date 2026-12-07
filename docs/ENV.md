@@ -160,7 +160,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_AZURE_CLIENT_ID_PREVIOUS` | string | (unset) | client id of the Entra identity that reaches the previous pair (flag `-azure-client-id-previous`, chart `secretStore.azure.clientIdPrevious`); empty = `WARDYN_AZURE_CLIENT_ID`. [Details](#wardyn_azure_client_id_previous) |
 | `WARDYN_AZURE_KV_URL` | string | (unset) | Azure Key Vault base URL for the `azurekv` store, `https://<vault>.vault.azure.net` (flag `-azure-kv-url`); `http://` is refused except to a loopback host. [Details](#wardyn_azure_kv_url) |
 | `WARDYN_AZURE_AUTH` | string | `workload-identity` | how wardynd gets its Entra token (flag `-azure-auth`): `workload-identity` exchanges a projected Kubernetes token for one (a federated credential, no client secret); `managed-identity` asks a VM's instance metadata service, never through a proxy. There is no client-secret option, by design |
-| `WARDYN_AZURE_TENANT_ID` | string | (unset) | Entra tenant id (flag `-azure-tenant-id`); required with `workload-identity` |
+| `WARDYN_AZURE_TENANT_ID` | string | (unset) | Entra tenant id (flag `-azure-tenant-id`); required with `workload-identity`. With the client id and the federated token file, it also lets the proxy image proof read an Azure Container Registry image, whatever the secret store; the authority host applies too |
 | `WARDYN_AZURE_CLIENT_ID` | string | (unset) | client id of the app registration or user-assigned managed identity wardynd runs as (flag `-azure-client-id`); required with `workload-identity`, optional with `managed-identity` (unset: the VM's system-assigned identity) |
 | `WARDYN_AZURE_FEDERATED_TOKEN_FILE` | string | the value of `AZURE_FEDERATED_TOKEN_FILE` | the projected token exchanged for an Entra token (flag `-azure-federated-token-file`). Unset, the path the AKS workload identity webhook sets in `AZURE_FEDERATED_TOKEN_FILE` is used. [Details](#wardyn_azure_federated_token_file) |
 | `WARDYN_AZURE_AUTHORITY_HOST` | string | `https://login.microsoftonline.com` | Entra authority host (flag `-azure-authority-host`). The Key Vault client always asks for the public cloud's `vault.azure.net` resource, so this does not make a sovereign-cloud vault work |
@@ -201,6 +201,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_RUNNERD_ARCH` | `amd64` or `arm64` | (required for k8s) | **`register`, `serve --substrate k8s`**, `--arch`'s twin, chart `sandbox.arch`: run pods get this `kubernetes.io/arch` node selector and the runner reports it. Another selector arch refuses boot; Docker refuses it. Mixed clusters install one release per arch |
 | `WARDYN_RUNNERD_WORKLOAD_NAMESPACES` | namespace list | (unset) | **`serve --substrate k8s`**, chart-set from `workloads.namespaces`: comma-separated namespaces whose `WardynWorkload` resources runnerd watches and reports. Unset, it watches none. See [Workloads](operations/workloads.md) |
 | `WARDYN_RUNNERD_DRIVES` | `1` | (unset, **off**) | **`serve --substrate k8s`**, chart-set from `drives.enabled`: `1` mounts only a claim kept on this runner, in the run's namespace, named by Wardyn; boot then needs `persistentvolumeclaims: get`. Unset refuses every drive; other values refuse boot |
+| `WARDYN_MACVM_CLT_RETRY` | `1` | (unset) | **`wardyn-macvm update-tools`, set by `wardyn-runnerd`, never by an operator.** `1` marks the Command Line Tools retry, so a try that still finds no Tools offer leaves the base unchanged. runnerd strips an inherited value first (`EnvCLTRetry`, [`internal/macvm/commands.go`](../internal/macvm/commands.go)) |
 | `WARDYN_DOCKER_PROXY_SANDBOX_PEERS_ONLY` | bool | on | **`wardynd` and `wardyn-runnerd`, Docker substrate**: each run's proxy serves only callers on the run's own network; others are closed before a byte is read. Proven on Docker; not tested on Podman. [Details](#wardyn_docker_proxy_sandbox_peers_only) |
 | `WARDYN_DOCKER_RUN_SUBNET_POOL` | IPv4 CIDR | (unset) | **`wardynd` and `wardyn-runnerd`, Docker substrate**: the range each run's network takes its own small subnet from, so runs stop using up the daemon's `default-address-pools`. Unset, the daemon picks each subnet. A full range refuses the run, naming this setting. [Details](OPERATIONS.md#docker-host-one-subnet-per-run) |
 | `WARDYN_DOCKER_RUN_SUBNET_SIZE` | int | `28` | **same**: the prefix length of each run's subnet in `WARDYN_DOCKER_RUN_SUBNET_POOL`, from the range's own length to `29`. Set without the pool, it refuses boot |
@@ -1074,6 +1075,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - And boot refuses an unknown channel or kind, bad tiers, or `run_owner` on a redacting channel.
 - `hmac_secret` and `bearer_token` are optional and, like a URL carrying userinfo or a query, require `https://`.
 - And a `teams` or `slack` URL must always be `https://`.
+- A `teams` channel may carry an `entra` object (`tenant_id`, `client_id`, `client_secret`, optional `authority` and `audience`) to send an Entra app-only token to a workflow limited to the tenant; see OPERATIONS.
 - An `smtp` channel takes `host`, `port`, `from`, optional `to`, optional `helo` and optional `username` with `password`.
 - It sends plain text only over verified STARTTLS (no plaintext fallback, no skip-verify, trust from the system roots plus `WARDYN_TRUSTED_CA_FILE`), and refuses boot on a CR or LF in any field.
 - Its password has the same custody as the `WARDYN_AUDIT_SINKS` bearer token.
@@ -2686,7 +2688,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 #### OpenTelemetry logs (`otlp`)
 
 - Each audit row becomes one OTLP/HTTP JSON log record, POSTed in batches to `<endpoint>/v1/logs` (the path is added unless `endpoint` already ends in it). Stdlib only, no SDK.
-- Best-effort, like the webhook sink: a full queue or a batch that fails every retry is shed and counted in `wardyn_audit_sink_drops_total{sink="otlp"}`. It is not lossless; use the acknowledged webhook for that.
+- Best-effort, like the webhook sink: a full queue or a batch that fails every retry is shed and counted in `wardyn_audit_sink_drops_total{sink="otlp"}`. A batch refused with a status no retry changes (anything but 408, 429, 502, 503 or 504) is shed at once. It is not lossless; use the acknowledged webhook for that.
 - Spans are off unless `traces` is `true`; see [monitoring](operations/monitoring.md#opentelemetry-logs).
 - With `traces` on, `features.run_tracing` gives each run its own trace; see [monitoring](operations/monitoring.md#run-tracing).
 
@@ -2828,7 +2830,7 @@ Other changes:
 - The first enable starts at the current head: only new events are sent. History comes from the existing audit export.
 - The checkpoint advances only on an HTTP 2xx, which means accepted, not durable. Delivery is at-least-once: collectors deduplicate on `id`, or on `seq` + `row_hash`.
 - Each NDJSON line is the stored event (`id`, ..., `prev_hash`, `row_hash`, `seq`), plus `source` when `WARDYN_AUDIT_SOURCE` is set.
-- `buffer_size` and `max_retries` do not apply. A 408, a 429, a 5xx or a network error retries with backoff from `retry_base_delay`, doubling to 5 minutes and honouring `Retry-After` in seconds.
+- `buffer_size` and `max_retries` do not apply. A 408, a 429, a 5xx or a network error retries with backoff from `retry_base_delay`, doubling to 5 minutes and honouring `Retry-After` in seconds or as an HTTP date.
 - A redirect (never followed) or any other 4xx halts delivery until wardynd restarts or another replica takes over delivery (`wardyn_audit_delivery_halted`).
 - When retention removes rows past the checkpoint, retention is not blocked. Delivery records an `audit.delivery.reset` event, counts it in `wardyn_audit_delivery_resets_total` and resends from the oldest retained row.
 - At that ceiling you can lengthen retention, restore the collector before the drop, or accept the reported gap.
@@ -2877,7 +2879,7 @@ Other changes:
 | `WARDYN_PROXY_CONFIG_JSON` 🔒 | string (JSON) | (unset) | full proxy config incl. run egress policy, for a proxy started by hand or run on the host. No Wardyn runner sets it. [Details](#wardyn_proxy_config_json) |
 | `WARDYN_LLM_SCAN` | enum | (unset = per policy) | per-proxy kill-switch for outbound content inspection; `off`/`0`/`false`/`no`/`disable`/`disabled`/`none` disable, `on`/`1`/`true`/`yes`/`enable`/`enabled` (or unset) leave as policy, garbage exits 2 |
 | `WARDYN_MODEL_USAGE` | enum | `on` | counts model tokens per call. `off` stops it: wardynd stores no count and passes `off` to its proxies. Set it on a remote or hybrid laptop runner too; wardynd drops their records meanwhile. Other values stop startup. |
-| `WARDYN_PROXY_DNS_LISTEN` | host:port | (unset) | the proxy's DNS listener, UDP and TCP. It answers every query `REFUSED` and writes a `run.dns.query` row, except `AAAA` for its own name, `wardyn-proxy`: empty answer, no row. Kubernetes and Docker set `:53`; the proxy exits if it cannot bind.
+| `WARDYN_PROXY_DNS_LISTEN` | host:port | (unset) | the proxy's DNS listener (UDP, TCP; `:53` on Kubernetes and Docker; fatal if unbound). Every query gets `REFUSED` and a `run.dns.query` row, except `AAAA` for its own name (`wardyn-proxy`, or `wardyn-mcp-proxy` on an MCP server's proxy): empty answer, no row.
 | `WARDYN_PROXY_FIRST_RENEW_GATE` | `1` | (unset) | Set by the runner when it replaces a run's proxy, never by an operator. The proxy serves only after its first token renewal lands, and exits if that renewal fails. |
 | `WARDYN_PROXY_LIVE_DENY_DIR` | path | (unset) | Set by wardynd or a runner on a Kubernetes proxy pod, never by an operator. The proxy keeps live edit denies in `live-denies.json` here, reapplies them at start and takes new ones on `narrow.sock`. An invalid list stops the proxy. |
 | `WARDYN_GIT_BROKER_ENFORCE_BRANCH_NS` | enum, optionally scoped | (unset = **App on, PAT off**) | push branch-namespace confinement on BOTH brokered git lanes: a `git-receive-pack` may update only refs under `refs/heads/wardyn/<run-id>/` (403 otherwise). A bare value sets the App lane only; mixed or unrecognized values fail CLOSED. [Details](#wardyn_git_broker_enforce_branch_ns) |
@@ -3027,7 +3029,26 @@ Other changes:
 | Variable | Type | Default | Notes |
 |---|---|---|---|
 | `WARDYN_RUN_TOKEN` 🔒 | string | (unset) | bearer for `-upload-url` auth (flag `-run-token`) |
-| `WARDYN_REC_STDOUT` | 1 or 0 | (unset) | set by the Kubernetes runner on a recorded task exec: `1` copies the terminal output to the container's log after the line "wardyn-rec: terminal output follows"; a [`recording-only`](POLICIES.md#recording_output) run gets `0` and `-recording-only`. Not operator configuration |
+| `WARDYN_REC_STDOUT` | 1 or 0 | (unset) | set by the Kubernetes runner on a recorded task exec, to copy the terminal output to the container's log; not operator configuration. [Details](#wardyn_rec_stdout) |
+| `WARDYN_REC_FRAME` | 1 | (unset) | set by the Docker runner on a recorded task exec, to frame the terminal copy so the runner can tell whole output from lossy; not operator configuration. [Details](#wardyn_rec_frame) |
+
+### `WARDYN_REC_STDOUT`
+
+- Set by the Kubernetes runner on a recorded task exec. It is not operator configuration.
+- `1` copies the terminal output to the container's log after the line "wardyn-rec: terminal output follows".
+- A [`recording-only`](POLICIES.md#recording_output) run gets `0` and `-recording-only`.
+- The recorder's own diagnostics on stderr are best effort. With asciinema, asciinema's own diagnostics go to stderr unbounded.
+
+### `WARDYN_REC_FRAME`
+
+- Set by the Docker runner on a recorded task exec. It is not operator configuration.
+- `1` makes a `wardyn-rec` recording without asciinema write "wardyn-rec: terminal output follows" to its terminal before the agent starts.
+- It writes "wardyn-rec: terminal output ends" last, and only when its terminal copy holds all of the agent's output.
+- The runner drops both lines. Output that opened with the first line and lacks the last is stored incomplete, ending with a line that points to the run's recording.
+- The separate recording may be unavailable if delivery failed.
+- Output whose first line never arrives whole is stored as from an older recorder, unframed.
+- The recorder waits 2 seconds for the first line. One the terminal takes later can make whole output read incomplete.
+- The task shares the terminal, so the lines are no evidence about the task.
 
 ## `internal/envbuild` (devcontainer builder, invoked by `wardynd`)
 

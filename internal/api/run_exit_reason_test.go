@@ -111,6 +111,61 @@ func codeIs(got *int, want *int) bool {
 	return (got == nil && want == nil) || (got != nil && want != nil && *got == *want)
 }
 
+// probeFailsRunner is agentStatusRunner whose first fails probes status probes answer an error, as a probe that
+// timed out does. calls counts every probe.
+type probeFailsRunner struct {
+	*agentStatusRunner
+	fails int
+	mu    sync.Mutex
+	calls int
+}
+
+func (r *probeFailsRunner) AgentStatus(ctx context.Context, ref, execID string) (runner.Status, error) {
+	r.mu.Lock()
+	r.calls++
+	failing := r.calls <= r.fails
+	r.mu.Unlock()
+	if failing {
+		return runner.Status{}, context.DeadlineExceeded
+	}
+	return r.agentStatusRunner.AgentStatus(ctx, ref, execID)
+}
+
+func (r *probeFailsRunner) probes() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls
+}
+
+// A probe of the agent that fails or times out once is asked again, so the run still carries the driver's reason; one
+// that fails twice leaves it with none, after two probes and no more.
+func TestStampAgentExitHint_RetriesAFailedProbeOnce(t *testing.T) {
+	status := runner.Status{State: types.RunFailed, ExitCode: intp(137), FailureHint: "OOM killed"}
+	for _, tc := range []struct {
+		name  string
+		fails int
+		want  string
+		calls int
+	}{
+		{"the first probe fails", 1, "OOM killed", 2},
+		{"both probes fail", 2, "", 2},
+		{"no probe fails", 0, "OOM killed", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := newExitReasonRun(t, 137, status, "")
+			pr := &probeFailsRunner{agentStatusRunner: f.srv.cfg.Runner.(*agentStatusRunner), fails: tc.fails}
+			f.srv.cfg.Runner = pr
+			f.end(types.RunFailed)
+			if got := f.hint(); got != tc.want {
+				t.Errorf("failure hint = %q, want %q", got, tc.want)
+			}
+			if got := pr.probes(); got != tc.calls {
+				t.Errorf("probes = %d, want %d", got, tc.calls)
+			}
+		})
+	}
+}
+
 // A Kubernetes run whose agent was killed carries the driver's reason as its failure hint, as the run read serves it.
 func TestStampAgentExitHint_FailedRunCarriesTheDriversReason(t *testing.T) {
 	for _, tc := range []struct {
@@ -223,8 +278,8 @@ func TestAgentExitOf_ClassifiesExit99ByThePolicyRecord(t *testing.T) {
 				t.Errorf("reconciler stored exit code = %v, want %v", g, tc.want)
 			}
 			wantHint := "exit code 99"
-			if tc.lost {
-				wantHint = "reconciled exit" // the sweep's own reason, not the generic exit code
+			if tc.want == nil {
+				wantHint = "reconciled exit" // the sweep's own reason, not the generic exit code: lost and unknown alike
 			}
 			if h := f.hint(); h != wantHint {
 				t.Errorf("failure hint = %q, want %q", h, wantHint)

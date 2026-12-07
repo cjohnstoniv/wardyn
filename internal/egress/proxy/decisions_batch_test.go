@@ -521,7 +521,7 @@ func TestDecisionSinkBatch_BodyNeverPassesCap(t *testing.T) {
 	}
 }
 
-func TestDecisionSinkBatch_HeaderlessAfterCommitDoublesNeverLoses(t *testing.T) {
+func TestDecisionSinkBatch_HeaderlessAfterCommitPostsEachRecordAgainNeverLoses(t *testing.T) {
 	c := newStubCP(t, func(i int, p cpPost) (int, bool) {
 		switch {
 		case i == 0:
@@ -710,8 +710,17 @@ func TestDecisionSinkBatch_SummaryNeverHoldsBackARecord(t *testing.T) {
 	s.emit(hostLog(2))
 	start()
 	closeSink(t, s)
-	if got := shape(refusing.got()); got != "b2 s" {
-		t.Fatalf("posts %q, want the refused batch with the summary, then close's summary", got)
+	// The refused batch leaves the summary of 2 pending under its id; the record it dropped is the next summary's.
+	if got := shape(refusing.got()); got != "b2 s s" {
+		t.Fatalf("posts %q, want the refused batch with the summary, then close's summary of it, then one of the dropped record", got)
+	}
+	var counts []string
+	for _, p := range refusing.got()[1:] {
+		_, n, _ := summaryOf(p)
+		counts = append(counts, n)
+	}
+	if strings.Join(counts, ",") != "2,1" {
+		t.Fatalf("close's summaries count %v, want the pending 2 and then the 1 dropped since", counts)
 	}
 	if gap := at[1].Sub(at[0]); gap < 100*time.Millisecond {
 		t.Fatalf("the next post came %v after a refused summary batch, want a wait of the first backoff", gap)

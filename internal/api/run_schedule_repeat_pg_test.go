@@ -15,6 +15,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -254,6 +255,38 @@ func TestRunSchedule_PausesOnDeactivation_PG(t *testing.T) {
 	}
 	if rows := e.scheduleAudits(v.ID, "run.schedule.pause"); len(rows) != 1 || queueAuditData(t, rows[0])["reason"] != schedulePausedIdentity {
 		t.Errorf("run.schedule.pause rows = %+v", rows)
+	}
+}
+
+// A booking the schedule does not record (a write after it failed) is found under its slot's key when the owner is
+// found deactivated: the tick cancels that run, records it cancelled identity_inactive and pauses the schedule, rather
+// than pausing the schedule over a run still waiting to start.
+func TestRunSchedule_UnrecordedBookingIsCancelledOnDeactivation_PG(t *testing.T) {
+	e := newSchedEnv(t)
+	v := e.createAs(e.person, "")
+	if _, err := e.pg.IssueLoginIdentity(context.Background(), store.LoginIdentity{Principal: e.personP, Issuer: "https://idp.example",
+		TenantID: "t", ObjectID: "o-1", Email: "person@corp.example"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	due := e.dueIn(v.ID, time.Minute)
+	e.tick()
+	runs := e.bookedRuns()
+	if len(runs) != 1 {
+		t.Fatalf("booked runs = %d, want 1", len(runs))
+	}
+	// The booking stays bound to the slot's key; the schedule is put back as if its record had never been written.
+	e.exec(`UPDATE run_schedules SET next_at = $2, last_due_at = NULL, last_run_id = NULL, last_outcome = '' WHERE id = $1`, v.ID, due)
+	e.exec(`UPDATE principal_identities SET deactivated_at = now() WHERE principal = $1`, e.personP)
+	e.tick()
+	sc := e.wantPaused(v.ID, schedulePausedIdentity)
+	if sc.LastOutcome != scheduleOutcomeCancelled+schedulePausedIdentity || sc.LastRunID == nil || *sc.LastRunID != runs[0] {
+		t.Errorf("the schedule after the tick = %+v; want run %s recorded %s%s", sc, runs[0], scheduleOutcomeCancelled, schedulePausedIdentity)
+	}
+	if r := e.run(runs[0]); r.State == types.RunQueued {
+		t.Errorf("the unrecorded booking is still QUEUED; want it cancelled")
+	}
+	if again := e.bookedRuns(); len(again) != 1 {
+		t.Errorf("the tick booked %d runs in all; want the one", len(again))
 	}
 }
 
@@ -758,18 +791,18 @@ func TestRunSchedule_ErasureDuringTickLeavesNoRun_PG(t *testing.T) {
 	})
 }
 
-// flakyEraseStore fails the next marks, blanks and answer clears it is asked for, then does them.
+// flakyEraseStore fails the next erasure mark reads, blanks and answer clears it is asked for, then does them.
 type flakyEraseStore struct {
 	store.PG
-	markFails, blankFails, clearFails int
+	readFails, blankFails, clearFails int
 }
 
-func (f *flakyEraseStore) MarkQueuedRunTasksErased(ctx context.Context, runID uuid.UUID) (bool, error) {
-	if f.markFails > 0 {
-		f.markFails--
-		return false, errors.New("flaky: mark failed")
+func (f *flakyEraseStore) RunTasksErased(ctx context.Context, runID uuid.UUID) (bool, error) {
+	if f.readFails > 0 {
+		f.readFails--
+		return false, errors.New("flaky: mark read failed")
 	}
-	return f.PG.MarkQueuedRunTasksErased(ctx, runID)
+	return f.PG.RunTasksErased(ctx, runID)
 }
 
 func (f *flakyEraseStore) ClearRunCreateResponseOfRun(ctx context.Context, runID uuid.UUID) error {
@@ -833,8 +866,8 @@ func TestRunSchedule_ErasedBookingSurvivesAFailedStep_PG(t *testing.T) {
 					return e.srv.cancelBookedRun(ctx, id, reason)
 				}
 			}
-			if err := sw.run(ctx); err != nil {
-				t.Fatal(err)
+			if err := sw.run(ctx); err == nil {
+				t.Fatal("a tick with a failed erasure step answered clean")
 			}
 			runs := e.bookedRuns()
 			if !erased || len(runs) != 1 {
@@ -911,8 +944,8 @@ func (e *schedEnv) settledAfterRestart(t *testing.T, runID uuid.UUID) {
 	if n := e.count(`SELECT count(*) FROM run_create_keys WHERE run_id = $1 AND NOT (response_erased AND response_body IS NULL)`, runID); n != 0 {
 		t.Errorf("the run's keys with an answer left = %d, want 0", n)
 	}
-	owing, err := e.pg.RunsOwingErasure(context.Background(), 100)
-	if err != nil || slices.Contains(owing, runID) {
+	owing, err := e.pg.RunsOwingErasure(context.Background(), time.Time{}, uuid.Nil, 100)
+	if err != nil || slices.ContainsFunc(owing, func(o store.RunOwingErasure) bool { return o.ID == runID }) {
 		t.Errorf("runs owing their erasure = %v, %v; want the run settled", owing, err)
 	}
 }
@@ -1034,27 +1067,27 @@ func TestRunSchedule_OwedErasureSettlesWhateverHappens_PG(t *testing.T) {
 		}
 		e.settledAfterRestart(t, runs[0])
 	})
-	t.Run("the sweep's mark and blank fail", func(t *testing.T) {
+	t.Run("the sweep's mark read and blank fail", func(t *testing.T) {
 		e := newSchedEnv(t)
 		ctx := context.Background()
 		v := e.createAs(e.person, "")
 		erased := e.eraseInBooking(t)
 		e.dueIn(v.ID, time.Minute)
-		sw := e.srv.newScheduleSweep(&flakyEraseStore{PG: e.pg, markFails: 1, blankFails: 1})
+		sw := e.srv.newScheduleSweep(&flakyEraseStore{PG: e.pg, readFails: 1, blankFails: 1})
 		cancels := 0
 		sw.cancel = func(ctx context.Context, id uuid.UUID, reason string) (bool, error) {
 			cancels++
 			return e.srv.cancelBookedRun(ctx, id, reason)
 		}
-		if err := sw.run(ctx); err != nil {
-			t.Fatal(err)
+		if err := sw.run(ctx); err == nil {
+			t.Fatal("a tick with a failed mark read and blank answered clean")
 		}
 		runs := e.bookedRuns()
 		if !*erased || len(runs) != 1 {
 			t.Fatalf("erased in the window %v, booked runs %d", *erased, len(runs))
 		}
 		if r := e.run(runs[0]); r.State != types.RunQueued || cancels != 0 {
-			t.Fatalf("after a failed mark and blank the booking is %s after %d cancels; want QUEUED, the cancel held", r.State, cancels)
+			t.Fatalf("after a failed mark read and blank the booking is %s after %d cancels; want QUEUED, the cancel held", r.State, cancels)
 		}
 		e.settledAfterRestart(t, runs[0])
 	})
@@ -1064,8 +1097,8 @@ func TestRunSchedule_OwedErasureSettlesWhateverHappens_PG(t *testing.T) {
 		v := e.createAs(e.person, "")
 		erased := e.eraseInBooking(t)
 		e.dueIn(v.ID, time.Minute)
-		if err := e.srv.newScheduleSweep(&flakyEraseStore{PG: e.pg, blankFails: 1, clearFails: 1}).run(ctx); err != nil {
-			t.Fatal(err)
+		if err := e.srv.newScheduleSweep(&flakyEraseStore{PG: e.pg, blankFails: 1, clearFails: 1}).run(ctx); err == nil {
+			t.Fatal("a tick with a failed blank and clear answered clean")
 		}
 		runs := e.bookedRuns()
 		if !*erased || len(runs) != 1 {
@@ -1463,5 +1496,43 @@ func TestRunSchedule_OccurrenceCarriesNoDraftMark_PG(t *testing.T) {
 	row := e.createRow(runs[len(runs)-1])
 	if _, has := row["drafted_with_ai"]; has {
 		t.Errorf("a schedule's occurrence carries the draft mark: %v", row)
+	}
+}
+
+// A weekly create whose confirmed weekday is its first start's is created (201) with that weekday, one that names another
+// day is refused 409 run_schedule_weekday_moved and stores nothing, and a body with no weekday is created as before.
+func TestRunScheduleCreate_ConfirmedWeekday_PG(t *testing.T) {
+	e := newSchedEnv(t)
+	t0 := time.Now()
+	e.srv.cfg.Now = func() time.Time { return t0 }
+	rule, ok := parseScheduleRule(scheduleEveryWeekly, "09:00", "Europe/London")
+	if !ok {
+		t.Fatal("rule refused")
+	}
+	rule.firstSlot(t0)
+	first := int(rule.Weekday)
+	weekly := func(weekday string) string {
+		body := e.scheduleBody(scheduleEveryWeekly, "")
+		if weekday == "" {
+			return body
+		}
+		return strings.Replace(body, `"every":"weekly",`, `"every":"weekly","weekday":`+weekday+`,`, 1)
+	}
+	other := (first + 1) % 7
+	if w := e.call(e.person, http.MethodPost, "/api/v1/run-schedules", weekly(strconv.Itoa(other))); w.Code != http.StatusConflict || errorReason(w) != reasonRunScheduleWeekdayMoved {
+		t.Fatalf("a weekday that is not the first start's = %d %s; want 409 %s", w.Code, w.Body, reasonRunScheduleWeekdayMoved)
+	}
+	if n := e.count(`SELECT count(*) FROM run_schedules`); n != 0 {
+		t.Fatalf("a refused create stored %d schedules", n)
+	}
+	w := e.call(e.person, http.MethodPost, "/api/v1/run-schedules", weekly(strconv.Itoa(first)))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("the first start's weekday = %d %s; want 201", w.Code, w.Body)
+	}
+	if v := decodeJSON[runScheduleView](t, w); v.Weekday == nil || *v.Weekday != first {
+		t.Errorf("the schedule's weekday = %v; want %d", v.Weekday, first)
+	}
+	if w := e.call(e.person, http.MethodPost, "/api/v1/run-schedules", weekly("")); w.Code != http.StatusCreated {
+		t.Errorf("a weekly create with no weekday = %d %s; want 201 as before", w.Code, w.Body)
 	}
 }

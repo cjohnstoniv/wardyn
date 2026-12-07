@@ -48,8 +48,8 @@ func (m MacShares) Mount(ctx context.Context, s Mount) error {
 }
 
 // checkMacShareTarget refuses a target that is not a clean path strictly inside home, or that is
-// home's .wardyn folder or below it: the run's CA lands there (MacCABundlePath). The volume is case
-// insensitive, so .WARDYN is the same folder.
+// home's .wardyn folder or below it: the agent config installer stages there and records the run's outcome
+// (an older guest agent also put the run's CA there). The volume is case insensitive, so .WARDYN is the same folder.
 func checkMacShareTarget(home, target string) error {
 	if !filepath.IsAbs(target) || filepath.Clean(target) != target {
 		return fmt.Errorf("share target %q is not a clean absolute path", target)

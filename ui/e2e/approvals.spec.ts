@@ -634,6 +634,43 @@ test.describe("Approvals — decision-scope split button (run cockpit)", () => {
   });
 });
 
+test.describe("Approvals — keyboard focus stays in the live strip (run cockpit)", () => {
+  test("a decided middle row hands focus to the next row, and cancelling a Deny confirmation returns it to the caret", async ({ page }) => {
+    clearPending();
+    const runId = runningRunId();
+    const markers = [uniqueMarker("focus-a"), uniqueMarker("focus-b"), uniqueMarker("focus-c")];
+    const ids = markers.map((host) => seedPending({ kind: "egress_domain", scope: { host, port: 443 } }));
+    try {
+      await page.goto(`/runs/${runId}`);
+      // The strip shows two rows until it is opened out.
+      await page.getByTestId("live-approvals-show-all").click();
+      const rows = page.getByTestId("live-approval-row");
+      await expect(rows).toHaveCount(3);
+      // The strip's order is the server's, so the middle and last rows are read from the page, not assumed.
+      const texts = await rows.allTextContents();
+      const nameOf = (i: number) => markers.find((m) => texts[i].includes(m)) as string;
+      const [middle, last] = [nameOf(1), nameOf(2)];
+
+      // Approve the middle row with the keyboard's own focus on its button: the row that follows it gets focus, not the first.
+      await rows.nth(1).getByRole("button", { name: "Approve" }).focus();
+      await page.keyboard.press("Enter");
+      await expect(page.getByTestId("live-approval-row").filter({ hasText: markerRe(middle) })).toHaveCount(0, { timeout: 10_000 });
+      await expect(page.getByTestId("live-approval-row").filter({ hasText: markerRe(last) })).toBeFocused();
+
+      // Deny, from the caret beside it: Cancel returns focus to that caret.
+      const first = page.getByTestId("live-approval-row").first();
+      const denyCaret = first.getByRole("button", { name: "More options" }).last();
+      await denyCaret.click();
+      await page.locator('[data-slot="popover-content"]').getByRole("button", { name: /^Deny once\b/ }).click();
+      await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
+      await expect(page.getByRole("alertdialog")).toHaveCount(0);
+      await expect(denyCaret).toBeFocused();
+    } finally {
+      for (const id of ids) deleteApproval(id);
+    }
+  });
+});
+
 test.describe("Approvals — a deny confirmation whose request vanishes (run cockpit)", () => {
   test("the dialog does not come back for the vanished request when the next row arrives", async ({ page }) => {
     clearPending();

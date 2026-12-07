@@ -14,6 +14,10 @@
 # Needs NS and RUNNER_TEMP (the job's env), docker, kubectl on the kind cluster, curl, jq, openssl and go.
 set -euo pipefail
 
+TESTS=(TestMixedVersion_OldServerSaveKeepsServiceGrant TestMixedVersion_ReleasedCLIGetSetKeepsServiceGrant)
+# --run-pattern prints the `-test.run` selector of TESTS and exits, before any cluster precondition: the workflow's prebuild
+# compiles only these two tests (scripts/ci-api-prebuild.sh --run), so it reads the pattern from here.
+[ "${1:-}" = --run-pattern ] && { (IFS='|'; printf '^(%s)$\n' "${TESTS[*]}"); exit 0; }
 : "${NS:?}" "${RUNNER_TEMP:?}"
 # API_TEST_BIN names internal/api's test binary, built from this checkout before the cluster (the workflow sets
 # it); it must exist. Without it the script compiles this checkout's tests itself.
@@ -23,7 +27,6 @@ if [ -n "${API_TEST_BIN:-}" ] && [ ! -x "$API_TEST_BIN" ]; then
 fi
 # ghcr.io/cjohnstoniv/wardynd:0.10.1, the multi-platform index the v0.10.1 release published.
 IMAGE=ghcr.io/cjohnstoniv/wardynd@sha256:4435df7c2f2aca67f161b085fcb7b4db54bae8ea6dbb0ffadcf15df92354c079
-TESTS=(TestMixedVersion_OldServerSaveKeepsServiceGrant TestMixedVersion_ReleasedCLIGetSetKeepsServiceGrant)
 BIN="$RUNNER_TEMP/v0101"
 POLICY="$BIN/default-policy.json"
 LOG="$RUNNER_TEMP/released-service-grant-tests.log"

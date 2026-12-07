@@ -37,8 +37,9 @@ var ErrClassicalPeer = errors.New("tls peer refused: Wardyn-to-Wardyn links requ
 
 // RequireHybrid makes cfg one end of a Wardyn-to-Wardyn hop and returns it. Both ends offer the
 // hybrid groups first; the classical groups after them are offered only so a peer that has nothing
-// else completes the handshake far enough to be refused by name, in VerifyConnection, before any
-// application byte. crypto/tls picks a hybrid whenever both ends offer one. An existing
+// else completes the handshake far enough to be refused by name, in VerifyConnection, before this
+// side reads or writes an application byte; a classical-only client may already have sent its first
+// record under classical keys, since a TLS 1.3 server runs VerifyConnection after its Finished. crypto/tls picks a hybrid whenever both ends offer one. An existing
 // VerifyConnection runs after the group check.
 func RequireHybrid(cfg *tls.Config) *tls.Config {
 	allowed := HybridGroups()

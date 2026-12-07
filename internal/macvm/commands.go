@@ -32,6 +32,11 @@ const (
 	FlagDriveLabel  = "drive-label"  // drive-open only: the name of the drive's volume
 )
 
+// EnvCLTRetry, set to "1" in update-tools' environment, says the runner's Command Line Tools retry asked for the
+// update (UpdateOptions.CLTRetry). runnerd sets it on that one start only, never passing its own on; a helper that
+// predates it ignores it, where an unknown flag would fail the job.
+const EnvCLTRetry = "WARDYN_MACVM_CLT_RETRY"
+
 // JobControlSock is the ctl.sock of a prepare's or a tools update's stage-2
 // boot holding ledger entry entryID: runnerd connects there and sends the
 // NIC's descriptor (net_fd) once the helper listens.

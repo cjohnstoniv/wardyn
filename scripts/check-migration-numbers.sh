@@ -182,6 +182,24 @@ while IFS= read -r -d '' f; do
   fi
 done < <(find "$MIGRATIONS_DIR" -maxdepth 1 -name '*.sql' -print0)
 
+# A migration the base held where this branch left it must still be here: Migrate never re-runs or forgets a recorded
+# name, so a removed file is a gap in every database that already applied it, and the loop above never visits a file
+# that is gone. The merge base, not the base's tip: a file the base removed after the branch left it is not the
+# branch's to keep.
+mb="$(git merge-base HEAD "$ref" 2>/dev/null || true)"
+if [ -z "$mb" ]; then
+  echo "check-migration-numbers: no merge base with origin/$base in this checkout; the deleted-migration check is skipped" >&2
+else
+  mb_names="$(git ls-tree --name-only -r "$mb" -- "$MIGRATIONS_DIR")"
+  while IFS= read -r name; do
+    [[ "$(basename "$name")" =~ ^[0-9]{4}_.*\.sql$ ]] || continue
+    if [ ! -f "$name" ]; then
+      printf 'check-migration-numbers: %s is missing. origin/%s had it when this branch left it, and a migration that was released is never removed.\n' "$name" "$base" >&2
+      status=1
+    fi
+  done <<<"$mb_names"
+fi
+
 # The table-overlap pass, against the base and each other line's own branch (each row's first branch) as this
 # checkout has it. CI's checkout carries every branch; a line this checkout lacks is not read, and says so.
 if ((${#band_new[@]})); then

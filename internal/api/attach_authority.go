@@ -297,7 +297,10 @@ func (s *Server) attachEnders(ctx context.Context, r *http.Request, runID uuid.U
 	maskFenced := s.endAttachOnMaskFence(ctx, runID, c, cancel)
 	var authEnded func() string
 	if cut != nil {
-		cut.addCloser(func() { holder.evicted.Store(true) })
+		cut.addCloser(func() {
+			holder.noteEvictClose(attachAuthEndedCode, attachAuthEndedReason)
+			holder.evicted.Store(true)
+		})
 		cut.setFence(holder.unconfirmed.Store)
 		authEnded = func() string {
 			if cut.isCut() {
@@ -338,6 +341,11 @@ func attachWatchID(r *http.Request, runID uuid.UUID) sessionWatchID {
 // session budget ran out rather than a check refusing: the close is 1013 with sessionUnconfirmedReason, which
 // the console reconnects on.
 func endAttachAuthority(c wsCloser, holder *attachHolder, cancel context.CancelFunc, spent bool) {
+	if spent {
+		holder.noteEvictClose(websocket.StatusTryAgainLater, sessionUnconfirmedReason)
+	} else {
+		holder.noteEvictClose(attachAuthEndedCode, attachAuthEndedReason)
+	}
 	holder.evicted.Store(true)
 	go func() {
 		if spent {

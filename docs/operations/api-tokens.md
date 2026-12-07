@@ -528,10 +528,10 @@ A service identity is automation that runs under its own name. It is not a perso
 
 - The portal acts only for people in its `group`, matched against the group claim of the person's own token (canonicalized the way a sign-in snapshot is).
 - `idp_client_id` cannot be Wardyn's own client id.
-- **Pin a portal to one unit** with `"run_in_under":"<unit id or exact name>"` at registration. The default is no pin.
+- **Pin a portal to one unit** with `"run_in_under":"<unit id or exact name>"` at registration. The default for a console portal is no pin; an issuer portal needs one.
   - A run through a pinned portal must resolve to that unit or one below it, or `POST /runs` and `POST /runs/preflight` answer `403` `portal_unit_scope`. A default context outside the unit is refused too.
   - The person's restrictions still apply after the pick.
-  - The pin is set at registration only; register a new portal to change it. A deleted unit leaves a portal that refuses every launch. An unreadable portal record answers `503` `portal_unit_unavailable`.
+  - The pin is set at registration only; register a new portal to change it. A deleted unit leaves a portal that refuses every launch. At launch, a portal record that cannot be read answers `503` `portal_unit_unavailable`, and so does an unreadable unit list for any pinned portal, console or issuer. On later run access (a run read, extend and an attach ticket's mint), an unreadable record answers the same whatever the kind, but the unit list is read for an issuer portal only: a console portal returns after its record. An issuer portal's attach ticket is checked again when it is redeemed, and a console portal's is not. None of these reads as an unpinned portal.
   - The pin is not checked against any other setting: a super admin may pin any unit.
   - A platform's tools can travel as inline `components` on the portal's `POST /runs`. Anything naming a secret stays an organisation component.
 

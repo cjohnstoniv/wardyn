@@ -286,7 +286,7 @@ func TestRunnerDrain_MoveDestinationPassesOverOrRefuses(t *testing.T) {
 		t.Fatalf("laptop with both drained = %+v %+v %v, want the first runner %s for the judgement to refuse", d.RunnerID, ref, err, first)
 	}
 	for _, dest := range []moveDest{d, {Placement: types.PlacementLocal, RunnerID: &other}} {
-		_, ref, err := f.srv.judgeMoveDestination(ctx, f.run, runSandboxSpecRecord{}, dest, runner.Capabilities{}, sc)
+		_, ref, err := f.srv.judgeMoveDestination(ctx, types.ActorHuman, f.run.CreatedBy, f.run, runSandboxSpecRecord{}, dest, runner.Capabilities{}, sc)
 		if err != nil || ref == nil || ref.status != http.StatusForbidden || ref.reason != reasonMoveDestinationRefused || ref.layer != string(placement.ReasonRunnerDraining) {
 			t.Errorf("judgement of drained %s = %+v %v, want 403 move_destination_refused layer runner_draining", *dest.RunnerID, ref, err)
 		}

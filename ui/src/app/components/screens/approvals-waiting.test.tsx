@@ -81,6 +81,7 @@ vi.mock("../../lib/api/governance", async (importOriginal) => ({
 import { ApprovalsScreen } from "./approvals";
 import { OperatorProvider, RoleProvider } from "../wardyn/operator-context";
 import { HttpError } from "../../lib/api/core";
+import { RULES_UNREADABLE } from "../wardyn/copy/approvals";
 
 const NOW = new Date().toISOString();
 const egress = (id: string, extra: Partial<ApprovalRequest> = {}): ApprovalRequest => ({
@@ -435,6 +436,12 @@ describe("Pending cards — who decides", () => {
       expect(within(dialog).getByRole("radio", { name: /^This run/ })).toHaveAttribute("aria-checked", "true");
       return dialog;
     }
+const expectGone = () => {
+      const dialog = within(screen.getByRole("dialog"));
+      expect(dialog.getByTestId("decide-off-note")).toHaveTextContent(DECIDERS_INBOX.REQUEST_GONE);
+      expect(dialog.getByRole("button", { name: /^approve$/i })).toBeDisabled();
+      expect(approveMock).not.toHaveBeenCalled();
+    };
     const expectOnceKeptReason = async () => {
       const dialog = screen.getByRole("dialog");
       expect(within(dialog).getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
@@ -528,7 +535,7 @@ describe("Pending cards — who decides", () => {
       expect(within(dialog).getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
     });
 
-    it("keeps the old cap when the request is in neither list any more", async () => {
+    it("cannot be submitted when the request is in neither list any more", async () => {
       mockKnows = false;
       mockPending = [egress("p1", { deciders: ["owner"], max_scope: "once" }), egress("p2", { deciders: ["owner"] })];
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -538,11 +545,11 @@ describe("Pending cards — who decides", () => {
       const dialog = await screen.findByRole("dialog");
       mockPending = [egress("p2", { deciders: ["owner"] })];
       await pollOnce();
-      expect(within(screen.getByRole("dialog")).getByRole("radio", { name: /^This run/ })).toBeDisabled();
-      expect(within(dialog).getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+      expect(dialog).toBeInTheDocument();
+      expectGone();
     });
 
-    it("sends nothing wider than the opening cap on a click in the same turn as the request leaving both lists", async () => {
+    it("sends nothing on a click in the same turn as the request leaving both lists", async () => {
       mockKnows = false;
       mockPending = [egress("p1", { deciders: ["owner"], max_scope: "once" }), egress("p2", { deciders: ["owner"] })];
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -568,12 +575,11 @@ describe("Pending cards — who decides", () => {
         fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^approve$/i }));
       });
       expect(approveMock).not.toHaveBeenCalled();
-      const now = within(screen.getByRole("dialog"));
-      expect(now.getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
-      expect((now.getByRole("textbox") as HTMLTextAreaElement).value).toBe("checked it");
+      expectGone();
+      expect((within(screen.getByRole("dialog")).getByRole("textbox") as HTMLTextAreaElement).value).toBe("checked it");
     });
 
-    it("opens under the tighter cap when the clicked card is looser than the other list, and keeps it when both rows go", async () => {
+    it("opens under the tighter cap when the clicked card is looser than the other list, and cannot be submitted when both rows go", async () => {
       mockPending = [others("b1", { max_scope: "run" })];
       mockWaiting = [others("b1", { max_scope: "once" })];
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -585,12 +591,10 @@ describe("Pending cards — who decides", () => {
       mockPending = [];
       mockWaiting = [];
       await pollOnce();
-      const now = within(screen.getByRole("dialog"));
-      expect(now.getByRole("radio", { name: /^This run/ })).toBeDisabled();
-      expect(now.getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+      expectGone();
     });
 
-    it("opens under the newest answer's cap when the old Run card is clicked in the same turn it arrives, and keeps it when the row goes", async () => {
+    it("opens under the newest answer's cap when the old Run card is clicked in the same turn it arrives, and cannot be submitted when the row goes", async () => {
       mockKnows = false;
       mockPending = [egress("p1", { deciders: ["owner"], max_scope: "run" })];
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -610,12 +614,10 @@ describe("Pending cards — who decides", () => {
       expect(within(dialog).getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
       mockPending = [];
       await pollOnce();
-      const now = within(screen.getByRole("dialog"));
-      expect(now.getByRole("radio", { name: /^This run/ })).toBeDisabled();
-      expect(now.getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+      expectGone();
     });
 
-    it("keeps a cap narrowed while open when the request then drops out of both lists", async () => {
+    it("keeps a cap narrowed while open, and cannot be submitted once the request drops out of both lists", async () => {
       mockKnows = false;
       mockPending = [egress("p1", { deciders: ["owner"], max_scope: "run" }), egress("p2", { deciders: ["owner"] })];
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -630,13 +632,75 @@ describe("Pending cards — who decides", () => {
       expect(within(screen.getByRole("dialog")).getByRole("radio", { name: /^This run/ })).toBeDisabled();
       mockPending = [egress("p2", { deciders: ["owner"] })];
       await pollOnce();
-      const now = within(screen.getByRole("dialog"));
-      expect(now.getByRole("radio", { name: /^This run/ })).toBeDisabled();
-      expect(now.getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
-      expect((now.getByRole("textbox") as HTMLTextAreaElement).value).toBe("checked it");
-      await userEvent.click(now.getByRole("button", { name: /^approve$/i }));
-      await waitFor(() => expect(approveMock).toHaveBeenCalledTimes(1));
-      expect(approveMock).toHaveBeenCalledWith("p1", "checked it", { scope: "once", until: undefined });
+      expectGone();
+      expect((within(screen.getByRole("dialog")).getByRole("textbox") as HTMLTextAreaElement).value).toBe("checked it");
+    });
+
+    it("cannot be submitted after a Waiting on you read lands without the request, and stays usable when that read fails", async () => {
+      mockWaiting = [others("w1", {})];
+      const dialog0 = await openFor("w1", "/approvals?tab=waiting");
+      expect(dialog0).toBeInTheDocument();
+      waitingMock.mockRejectedValueOnce(new Error("503"));
+      await pollOnce();
+      expect(within(screen.getByRole("dialog")).queryByTestId("decide-off-note")).toBeNull();
+      expect(within(screen.getByRole("dialog")).getByRole("button", { name: /^approve$/i })).toBeEnabled();
+      mockWaiting = [];
+      await pollOnce();
+      expectGone();
+    });
+
+    it("judges a dialog opened from Waiting on you by that list's row, not by an older copy in Pending", async () => {
+      mockPending = [others("w1", {})];
+      mockWaiting = [others("w1", { decidable: true })];
+      await openFor("w1", "/approvals?tab=waiting");
+      // The Waiting on you list now marks the request with no yes; Pending still holds the old, unmarked copy.
+      mockWaiting = [others("w1", { rules_unreadable: true })];
+      await pollOnce();
+      const dialog = within(screen.getByRole("dialog"));
+      expect(dialog.getByTestId("decide-off-note")).toHaveTextContent(RULES_UNREADABLE.RETRY_ONLY);
+      expect(dialog.getByRole("button", { name: /^approve$/i })).toBeDisabled();
+      expect(approveMock).not.toHaveBeenCalled();
+    });
+
+    it("sends nothing from an old Waiting on you kubectl card once that list has dropped the body, whatever Pending holds", async () => {
+      const kube = (over: Partial<ApprovalRequest> = {}) =>
+        others("k1", {
+          kind: "tool_call",
+          requested_scope: { cluster: "k8s.example", namespace: "staging", method: "PATCH", path: "/apis/apps/v1/namespaces/staging/deployments/web", call_sha256: "5be1c09f7a2d".padEnd(64, "0"), hold_seconds: 90 },
+          held: true,
+          decidable: true,
+          call_text: { arguments: "{}" },
+          ...over,
+        });
+      mockPending = [kube()];
+      mockWaiting = [kube()];
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      renderScreen({ url: "/approvals?tab=waiting" });
+      await screen.findByRole("button", { name: /^approve once/i });
+      // The Waiting on you answer without the body is taken, and the click lands before the card has re-rendered.
+      let release: () => void = () => {};
+      waitingMock.mockImplementationOnce(() => new Promise((res) => (release = () => res({ rows: [kube({ call_text: undefined })], truncated: false }))));
+      await pollOnce();
+      const button = screen.getByRole("button", { name: /^approve once/i });
+      await act(async () => {
+        release();
+        await new Promise((r) => setTimeout(r, 0));
+        fireEvent.click(button);
+      });
+      expect(approveMock).not.toHaveBeenCalled();
+    });
+
+    it("explains a refusal from the origin list's own read even while the other list's read fails", async () => {
+      mockKnows = true;
+      mockPending = [egress("p1", { deciders: ["owner"], decidable: true })];
+      await openFor("p1");
+      approveMock.mockRejectedValueOnce(new HttpError(403, "above the rule", "decision_scope_above_rule"));
+      mockPending = [egress("p1", { deciders: ["owner"], decidable: true, rules_unreadable: true })];
+      waitingMock.mockRejectedValue(new Error("503"));
+      await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^approve$/i }));
+      await waitFor(() => expect(toastError).toHaveBeenCalled());
+      expect(toastError.mock.calls[0][1]).toEqual({ description: RULES_UNREADABLE.AFTER_REFUSAL });
+      waitingMock.mockImplementation(async () => ({ rows: mockWaiting, truncated: mockTruncated }));
     });
 
     it("keeps the narrowing when an older read comes back late", async () => {

@@ -123,6 +123,12 @@ func workspaceSourcesOfType(ws types.Workspace, typ types.WorkspaceSourceType) [
 func (s *Server) claimImportStep(ctx context.Context, ws types.Workspace, runID uuid.UUID) (types.Workspace, func(error) error, error) {
 	claimed, ok, err := s.cfg.Store.ClaimWorkspaceActiveRun(ctx, ws.ID, runID, ws.ActiveRunID)
 	if err != nil {
+		// An error does not say the claim did not land: the store hydrates the row after its update, and a failure
+		// there leaves active_run_id naming a run that is never created, which every later start reads as busy. The
+		// clear is fenced on this run's id, so a launch that won the slot meanwhile is untouched.
+		cctx, cancel := detachedBounded(ctx)
+		defer cancel()
+		_, _ = s.cfg.Store.ClearWorkspaceActiveRun(cctx, ws.ID, runID)
 		return types.Workspace{}, nil, fmt.Errorf("claim import-step slot: %w", err)
 	}
 	if !ok {
@@ -133,10 +139,29 @@ func (s *Server) claimImportStep(ctx context.Context, ws types.Workspace, runID 
 		// port, SQLSTATE), so the hint is fixed and e goes to the log.
 		slog.ErrorContext(ctx, "wardynd: the workspace import step could not start",
 			slog.String("run_id", runID.String()), slog.Any("err", e))
-		s.failAndRevoke(ctx, runID, types.RunPending, "the workspace import step could not start")
-		_, _ = s.cfg.Store.ClearWorkspaceActiveRun(ctx, ws.ID, runID)
+		// Each write under its own bound, so one that hangs does not take the other's time.
+		fctx, cancelFail := detachedBounded(ctx)
+		defer cancelFail()
+		s.failAndRevoke(fctx, runID, types.RunPending, "the workspace import step could not start")
+		cctx, cancelClear := detachedBounded(ctx)
+		defer cancelClear()
+		_, _ = s.cfg.Store.ClearWorkspaceActiveRun(cctx, ws.ID, runID)
 		return e
 	}, nil
+}
+
+// failRecordEntry writes a record session's failed entry with its specific hint, and comes BEFORE the run is made
+// terminal: a read repair reads a `recording` entry whose run has ended and finalizes it with the generic hint. It runs
+// under its own bound, and is fenced on the run's id as well as `recording`: once the slot is freed a later launch can
+// hold the same key as `recording`, and a status guard alone would overwrite its entry.
+func (s *Server) failRecordEntry(ctx context.Context, wsID uuid.UUID, sessionKey, label string, confined bool, runID uuid.UUID, reason error) {
+	now := s.cfg.Now().UTC()
+	dctx, cancel := detachedBounded(ctx)
+	defer cancel()
+	_, _, _ = s.putRecordResult(dctx, wsID, sessionKey, RecordTaskResult{
+		RunID: runID, Label: label, Mode: recordModeInteractive, Confined: confined, Status: recordStatusFailed, StartedAt: now, FinishedAt: &now,
+		FailureHint: recordLaunchFailureHint(reason),
+	}, recordStatusRecording, runID)
 }
 
 // stepRunAgent is the agent EVERY server-launched step/probe/login run comes up
@@ -649,20 +674,21 @@ func (s *Server) launchRecordRun(ctx context.Context, actor string, ws types.Wor
 		return types.AgentRun{}, false, err
 	}
 	startedAt := s.cfg.Now().UTC()
+	failEntry := func(reason error) { s.failRecordEntry(ctx, ws.ID, sessionKey, sessionLabel, confined, runID, reason) }
 	if _, _, perr := s.putRecordResult(ctx, ws.ID, sessionKey, RecordTaskResult{
 		RunID: runID, Label: sessionLabel, Mode: recordModeInteractive, Confined: confined, Status: recordStatusRecording, StartedAt: startedAt,
-	}, ""); perr != nil {
-		return types.AgentRun{}, false, release(fmt.Errorf("persist record state: %w", perr))
+	}, "", uuid.Nil); perr != nil {
+		// An error does not say the entry was not stored (a hydration failure follows the update), so the entry
+		// is failed too; where the write did not land, the fenced write finds no entry of this run and changes nothing.
+		reason := fmt.Errorf("persist record state: %w", perr)
+		failEntry(reason)
+		return types.AgentRun{}, false, release(reason)
 	}
 	// A CreateGrant failure AFTER CreateRun (below) would otherwise orphan the
 	// persisted RunPending run + leave its minted run token / eligible grants
 	// un-revoked, so every failure path from here on returns through abort.
 	abort := func(reason error) error {
-		now := s.cfg.Now().UTC()
-		_, _, _ = s.putRecordResult(ctx, ws.ID, sessionKey, RecordTaskResult{
-			RunID: runID, Label: sessionLabel, Mode: recordModeInteractive, Confined: confined, Status: recordStatusFailed, StartedAt: now, FinishedAt: &now,
-			FailureHint: recordLaunchFailureHint(reason),
-		}, recordStatusRecording)
+		failEntry(reason)
 		return release(reason)
 	}
 
@@ -714,9 +740,14 @@ func (s *Server) launchRecordRun(ctx context.Context, actor string, ws types.Wor
 	}
 	created, err := s.createRun(ctx, run)
 	if err != nil {
-		// An insert that stored no row leaves the release's cascade nothing to run; with a row, the second revoke is harmless.
-		s.cfg.Identity.RevokeRun(ctx, runID) //nolint:errcheck // best-effort cleanup of the minted-but-unused token
-		return types.AgentRun{}, false, abort(fmt.Errorf("create record run: %w", s.stepRunInsertRefusal(ctx, ceiling, err)))
+		// A row the insert stored, its commit landed with the reply lost, is failed here so its slot is freed; with no
+		// row the identity minted for the run is revoked.
+		// The entry first, then the settle that ends the run: a read repair between the two would otherwise finalize
+		// it with the generic hint.
+		reason := fmt.Errorf("create record run: %w", s.stepRunInsertRefusal(ctx, ceiling, err))
+		failEntry(reason)
+		s.settleRefusedInsert(ctx, runID, err, "the recording session could not start")
+		return types.AgentRun{}, false, release(reason)
 	}
 	// Clone grants only AFTER the run row exists — credential_grants.run_id has an
 	// immediate FK to agent_runs(id). Only the FIRST repo source's clone gets an
@@ -770,7 +801,7 @@ func (s *Server) launchRecordRun(ctx context.Context, actor string, ws types.Wor
 		Status: recordStatusRecording, StartedAt: startedAt,
 		LLMMode: llmMode,
 		Caveats: repoDevcontainerImageCaveats(ws, image == agentImage("claude-code", s.cfg.AgentImages)),
-	}, recordStatusRecording)
+	}, recordStatusRecording, runID)
 
 	// Sessions are interactive (the operator drives the activity in the attach
 	// shell); no auto command plan. The `--idle` path clones the repo + attaches.

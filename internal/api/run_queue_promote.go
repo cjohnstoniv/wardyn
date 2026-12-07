@@ -192,7 +192,7 @@ func (s *Server) keptRunnerWithdrawn(ctx context.Context, poolID uuid.UUID, laun
 	if err != nil {
 		return false, fmt.Errorf("list the pool's members: %w", err)
 	}
-	return !slices.ContainsFunc(members, func(m types.RunnerPoolMember) bool { return m.RunnerID != nil && *m.RunnerID == rn.ID }), nil
+	return !poolHasRunner(members, rn.ID), nil
 }
 
 // queueRoom is queueRunnerFree's answer: why the run cannot start now ("" when it can), whether it names

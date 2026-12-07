@@ -103,6 +103,22 @@ WARDYN_TEST_PG=postgres://... make release-check   # runs `make ci`, plus the Po
   - a local commit-timestamp test could not tell the difference, and could not be cleared once `make screenshots` re-renders the PNGs byte-identically.
 - Re-shoot with `make screenshots` when a shot shows the change.
 
+- Run the Claude subscription sign-in check by hand whenever a release changes the sign-in (the sandbox, its image, the capture or the injection).
+  - It needs a real Claude subscription, so it never runs in CI. It is not part of `make release-check`.
+  - Start from an install that has built the Claude sign-in image ([build-images](docs/operations/build-images.md#claude-sign-in-image)) and an `anthropic_subscription` model provider that serves `claude-code`.
+  - Steps, as a person who may use that provider (the console's sign-in action does the same):
+    1. `POST /api/v1/model-providers/{id}/sign-in` answers `run_id` and state `PENDING` before the sign-in sandbox is dispatched.
+    2. Poll `GET /api/v1/runs/{run_id}` until the state is `RUNNING`.
+    3. `wardyn attach <run_id>` opens the sandbox's terminal, where the Claude login runs. Open the address it prints, approve the subscription and copy the setup-token it prints.
+    4. `PUT /api/v1/model-providers/{id}/sign-in` with `{"run_id": "<run_id>", "token": "<setup-token>"}` stores it. `GET /api/v1/setup/status` then shows that provider's `provider_access` state as `live`.
+    5. Launch a `claude-code` run on the provider with one prompt. The run answers, so the subscription served the call.
+    6. In that run's terminal, compare the materialized file with the public sentinel and print only PASS or FAIL. The file is `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json` ([`materialize_managed_claude_config`](deploy/images/common/agent-run-lib.sh)), and the expected text is what [`managedSentinelCredsB64`](internal/api/harnesscred.go) builds: the sentinel access token, an empty refresh token and a far-future expiry. Real token material never enters the check.
+       ```sh
+       [ "$(cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json")" = '{"claudeAiOauth":{"accessToken":"sk-ant-oat01-wardyn-inert-sentinel-proxy-injects-the-live-token","expiresAt":4102444800000,"refreshToken":"","scopes":["user:inference"],"subscriptionType":"max"}}' ] && echo PASS || echo FAIL
+       ```
+    7. As a second person who may use the provider, repeat steps 1 to 5 with their own subscription. Then launch another run as the first person: it must still answer, and the first person's `provider_access` state must still be `live`. A successful prompt after each sign-in shows each person is served, not that the two upstream subscriptions are distinct.
+  - Record the commit, the date and the result in the release notes. Any failed step stops the tag.
+
 - `release-check` pushes nothing and tags nothing.
 - A green local run means "no local reason not to tag", not "CI is green" — check the actual CI run on the commit before step 3.
 
@@ -297,6 +313,10 @@ crash or a usage limit resumes with the same command:
      [`scripts/test-claims-match-code.sh`](scripts/test-claims-match-code.sh) to the first migration number this
      release does not ship, and keep this release's `Split-role installs` bullet in its own section; the next release
      starts a new bullet.
+   - **At a final release, move each band's anchor too.** Set every row of
+     [`scripts/lib/split-role-anchors.tsv`](scripts/lib/split-role-anchors.tsv) to the first migration of that band this
+     release does not ship, read from the migrations in this release's own tree, never from a maintenance line's
+     highest tag.
    - **At the first final release of a new minor, move the older minors out.** Cut every `## [X.Y.…]` section of the
      previous minor, release candidates (`X.Y.Z-rc.N`) included, from `CHANGELOG.md` into `docs/releases/<minor>.md`
      (see [0.8.md](docs/releases/0.8.md)), newest first, and link the new file from the CHANGELOG header.

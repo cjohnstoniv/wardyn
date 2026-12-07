@@ -349,7 +349,7 @@ func (s *Server) reviveBelowBoundaryFloor(ctx context.Context, run types.AgentRu
 		return nil
 	}
 	s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.revive", run.ID.String(), "denied",
-		mustJSON(map[string]any{"subject": run.CreatedBy, "reason": reasonConfinementClassConflict})))
+		reviveDeniedData(ctx, map[string]any{"subject": run.CreatedBy, "reason": reasonConfinementClassConflict})))
 	return reviveRefused(http.StatusConflict, reasonConfinementClassConflict,
 		"this run's confinement class "+string(run.ConfinementClass)+" is below the Wardyn boundary's floor "+
 			string(*b.Spec.MinConfinementClass)+"; start a new run")

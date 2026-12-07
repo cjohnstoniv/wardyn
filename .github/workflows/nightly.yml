@@ -107,7 +107,7 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(golang:[0-9.]+-alpine|node:[0-9]+-bookworm-slim|alpine:3\.24|golang:[0-9.]+)@'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -176,7 +176,7 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(golang:[0-9.]+-alpine|node:[0-9]+-bookworm-slim|alpine:3\.24|golang:[0-9.]+)@'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -193,7 +193,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 9
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           cache: pnpm
@@ -248,7 +248,7 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(golang:[0-9.]+-alpine|golang:[0-9.]+|node:[0-9]+-trixie-slim|busybox:1\.38|busybox:latest|node:[0-9]+-bookworm-slim|alpine:3\.24)@'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -265,7 +265,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 9
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           cache: pnpm
@@ -319,13 +319,19 @@ jobs:
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures). The step
           # that reuses this build sets the same GOFLAGS; with any other value it compiles the package again.
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
-        run: scripts/ci-api-prebuild.sh 1 -tags docker
+        # Only the internal/api tests the make target runs are compiled (read from its own -run: the internal_hosts test):
+        # about 0.48 of the test lines, so 9-10 GB against 15.3-15.6 GB for all of them (expected from the line counts,
+        # not yet measured). See ci.yml's conformance job.
+        run: |
+          set -o pipefail
+          R="$(make -n test-conformance-docker | python3 -I scripts/lib/make_run.py ./internal/api)"
+          scripts/ci-api-prebuild.sh 1 --run "$R" -tags docker
       - name: Docker conformance at CC2 (runsc)
         env:
           WARDYN_TEST_DOCKER: "1"
           WARDYN_TEST_REQUIRE_CLASS: CC2
-          # The same GOFLAGS as the prebuild above, so this step reuses its internal/api build.
-          GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
+          # The same GOFLAGS as the prebuild above, and its overlay, so this step reuses its internal/api build.
+          GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w -overlay=${{ runner.temp }}/api-overlay/overlay.json"
         shell: bash # pipefail — see the e2e-live job above
         # vmstat writes to the step log itself, every 15 s, so a runner lost mid-step still leaves its last numbers.
         run: |
@@ -415,7 +421,7 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(golang:[0-9.]+-alpine|node:[0-9]+-bookworm-slim|alpine:3\.24|golang:[0-9.]+|node:[0-9]+-trixie-slim)@'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -467,7 +473,7 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(golang:[0-9.]+-alpine|node:[0-9]+-bookworm-slim|alpine:3\.24|golang:[0-9.]+|node:[0-9]+-trixie-slim)@'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -599,7 +605,7 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(golang:[0-9.]+-alpine|node:[0-9]+-bookworm-slim|alpine:3\.24|golang:[0-9.]+|node:[0-9]+-trixie-slim|debian:trixie-slim)@'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -672,7 +678,7 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(golang:[0-9.]+-alpine|node:[0-9]+-bookworm-slim|alpine:3\.24|golang:[0-9.]+|node:[0-9]+-trixie-slim|debian:trixie-slim)@'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -749,7 +755,7 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(alpine:3\.24|debian:trixie-slim)@'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -810,7 +816,7 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(golang:[0-9.]+-alpine|golang:[0-9.]+|node:[0-9]+-trixie-slim|busybox:1\.38|debian:trixie-slim)@'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -990,13 +996,16 @@ jobs:
           --health-interval 10s --health-timeout 5s --health-retries 5
     env:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      # The one selector of this job's tests: the prebuild compiles only what it selects and the test step runs it, so the
+      # two cannot drift apart.
+      API_RUN: '^TestProviderSubscriptionDocker_'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Serve Docker Hub base-image pins from the GHCR copy (docs/REPO-CI.md)
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(busybox:latest)@'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -1038,6 +1047,8 @@ jobs:
           GOMEMLIMIT: "8GiB"
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures).
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
+        # Only the tests API_RUN selects are compiled: about 0.48 of internal/api's test lines, so 9-10 GB against 15.3-15.6 GB
+        # for all of them (expected from the line counts, not yet measured).
         # The report file is made here and the prebuild's output goes into it from the first line, so a prebuild that
         # fails or times out still leaves its vmstat and compile output for the upload step below. pipefail keeps the
         # script's exit status through tee.
@@ -1045,7 +1056,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p test/reports/go
-          scripts/ci-api-prebuild.sh 1 -tags docker 2>&1 | tee test/reports/go/provider-subscription-docker-pg.log
+          scripts/ci-api-prebuild.sh 1 --run "$API_RUN" -tags docker 2>&1 | tee test/reports/go/provider-subscription-docker-pg.log
       # timeout-minutes 14 and go test -timeout 5m (it was 300s already; it covers the test binary only, not the
       # compile or link). The prebuild above leaves the compile in the cache, so this step is a link
       # (2.5 GB peak without DWARF, per the script) plus the test: the margin is 14 - 5 = 9 minutes. It does not
@@ -1063,13 +1074,19 @@ jobs:
           # A soft limit for each process: a compile collects harder near it, and with it set the compiler skips
           # its starting-heap boost. It cannot hold a compile below its live heap.
           GOMEMLIMIT: "8GiB"
-          # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures).
-          GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
+          # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures), from the prebuild's overlay.
+          GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w -overlay=${{ runner.temp }}/api-overlay/overlay.json"
         shell: bash
         run: |
           set -o pipefail
           mkdir -p test/reports/go
-          timeout -s QUIT -k 30s 12m go test -tags docker -count=1 -v -timeout 5m ./internal/api -run '^TestProviderSubscriptionDocker_' 2>&1 | tee -a test/reports/go/provider-subscription-docker-pg.log
+          timeout -s QUIT -k 30s 12m go test -tags docker -count=1 -v -timeout 5m ./internal/api -run "$API_RUN" 2>&1 | tee -a test/reports/go/provider-subscription-docker-pg.log
+      # A `go test` that skips exits 0, and the live test skips without Docker or PG. Every test API_RUN selected must
+      # have PASSed in this log (scripts/ci-api-provider-ran.sh), so a skip or a test that never ran fails here; the
+      # names and outcomes it checked go into the uploaded log.
+      - name: The selected provider-subscription tests ran and passed
+        shell: bash
+        run: scripts/ci-api-provider-ran.sh test/reports/go/provider-subscription-docker-pg.log "$RUNNER_TEMP/api-overlay" "$RUNNER_TEMP"
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -1192,7 +1209,7 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(golang:[0-9.]+-alpine|node:[0-9]+-bookworm-slim|alpine:3\.24|golang:[0-9.]+|node:[0-9]+-trixie-slim)@'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -1240,7 +1257,7 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(golang:[0-9.]+-alpine|node:[0-9]+-bookworm-slim|alpine:3\.24|golang:[0-9.]+|node:[0-9]+-trixie-slim)@'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -1340,6 +1357,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     outputs:
+      publish: ${{ steps.stage.outputs.publish }}
       proxy_digests: ${{ steps.digests.outputs.proxy_digests }}
       proxy_config_digests: ${{ steps.digests.outputs.proxy_config_digests }}
     permissions:
@@ -1370,6 +1388,22 @@ jobs:
           [ -z "$running" ] || docker start $running >/dev/null
           docker info --format '{{.RegistryConfig.Mirrors}}' | grep -q mirror.gcr.io
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # A dispatch from train-suites names its run (dispatch_id) and stages only when its own head carries the candidate
+      # marker: `gh workflow run --ref` runs on the branch tip, which can be newer than the head whose marker the dispatcher
+      # read. A hand dispatch (no dispatch_id) keeps its publish input.
+      - id: stage
+        name: Decide whether this run stages images
+        env:
+          WANT_PUBLISH: ${{ github.event_name == 'workflow_dispatch' && inputs.publish }}
+          DISPATCH_ID: ${{ inputs.dispatch_id }}
+        run: |
+          set -euo pipefail
+          publish=false
+          if [ "$WANT_PUBLISH" = true ]; then
+            if [ -n "$DISPATCH_ID" ]; then publish="$(./scripts/ci-candidate-marker.sh)"; else publish=true; fi
+          fi
+          echo "stage images: $publish"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
@@ -1377,7 +1411,7 @@ jobs:
             [registry."docker.io"]
               mirrors = ["mirror.gcr.io"]
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        if: github.event_name == 'workflow_dispatch' && inputs.publish
+        if: steps.stage.outputs.publish == 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -1388,7 +1422,7 @@ jobs:
       # (#3469). The cache is this job's own fresh `go mod download` of the checked-out
       # go.mod/go.sum, so it carries nothing the tree did not ask for, and each build runs
       # `go mod verify` over it. release.yml keeps its cold fetch (DECISIONS-010.md:1137).
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: matrix.gomod == 'true'
         with:
           go-version-file: go.mod
@@ -1406,7 +1440,7 @@ jobs:
         with:
           context: .
           file: ${{ matrix.dockerfile }}
-          push: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && matrix.stage == 'true' }}
+          push: ${{ steps.stage.outputs.publish == 'true' && matrix.stage == 'true' }}
           platforms: linux/amd64,linux/arm64
           provenance: false
           build-args: ${{ matrix.build-args }}
@@ -1420,12 +1454,12 @@ jobs:
       # A scheduled run pushes nothing, so those builds carry none.
       - id: digests
         name: List the staged proxy image's digests
-        if: github.event_name == 'workflow_dispatch' && inputs.publish && matrix.stage == 'true'
+        if: steps.stage.outputs.publish == 'true' && matrix.stage == 'true'
         env:
           INDEX: ${{ steps.build.outputs.digest }}
         run: bash scripts/proxy-image-digests.sh ghcr.io/cjohnstoniv/staging/wardyn-proxy "$INDEX" >> "$GITHUB_OUTPUT"
       - name: Attest the staged digest's build provenance
-        if: github.event_name == 'workflow_dispatch' && inputs.publish && matrix.stage == 'true'
+        if: steps.stage.outputs.publish == 'true' && matrix.stage == 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/cjohnstoniv/staging/${{ matrix.name }}
@@ -1513,7 +1547,7 @@ jobs:
             [registry."docker.io"]
               mirrors = ["mirror.gcr.io"]
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        if: github.event_name == 'workflow_dispatch' && inputs.publish
+        if: needs.proxy-image.outputs.publish == 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -1524,7 +1558,7 @@ jobs:
       # (#3469). The cache is this job's own fresh `go mod download` of the checked-out
       # go.mod/go.sum, so it carries nothing the tree did not ask for, and each build runs
       # `go mod verify` over it. release.yml keeps its cold fetch (DECISIONS-010.md:1137).
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: matrix.gomod == 'true'
         with:
           go-version-file: go.mod
@@ -1542,7 +1576,7 @@ jobs:
         with:
           context: .
           file: ${{ matrix.dockerfile }}
-          push: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && matrix.stage == 'true' }}
+          push: ${{ needs.proxy-image.outputs.publish == 'true' && matrix.stage == 'true' }}
           platforms: linux/amd64,linux/arm64
           provenance: false
           build-args: ${{ matrix.build-args }}
@@ -1555,7 +1589,7 @@ jobs:
       # line at build time (which also covers a scheduled run that pushes
       # nothing); this reads it back out of what was pushed. Gated on the exit code.
       - name: Assert the staged digest carries the pinned GOFIPS140 snapshot
-        if: github.event_name == 'workflow_dispatch' && inputs.publish && matrix.stage == 'true' && contains(matrix.build-args, 'GOFIPS140=')
+        if: needs.proxy-image.outputs.publish == 'true' && matrix.stage == 'true' && contains(matrix.build-args, 'GOFIPS140=')
         env:
           BUILD_ARGS: ${{ matrix.build-args }}
           IMAGE_REF: ghcr.io/cjohnstoniv/staging/${{ matrix.name }}@${{ steps.build.outputs.digest }}
@@ -1565,7 +1599,7 @@ jobs:
           test -n "$pin"
           ./scripts/check-fips-image.sh "$IMAGE_REF" "$pin"
       - name: Attest the staged digest's build provenance
-        if: github.event_name == 'workflow_dispatch' && inputs.publish && matrix.stage == 'true'
+        if: needs.proxy-image.outputs.publish == 'true' && matrix.stage == 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/cjohnstoniv/staging/${{ matrix.name }}
@@ -1612,7 +1646,7 @@ jobs:
             [registry."docker.io"]
               mirrors = ["mirror.gcr.io"]
       # The same job-filled module cache as buildx-smoke (#3469); the Dockerfile verifies it.
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -1652,8 +1686,8 @@ jobs:
   # them on when a scheduled run pushes no agent-base.
   buildx-smoke-ui-sandbox:
     name: multi-arch build (${{ matrix.name }})
-    needs: buildx-smoke
-    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    needs: [buildx-smoke, proxy-image]
+    if: needs.proxy-image.outputs.publish == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     permissions:
@@ -1735,8 +1769,8 @@ jobs:
   # agent-base: so its own job, after that one, with the same steps.
   buildx-smoke-ui-sandbox-signin:
     name: multi-arch build (${{ matrix.name }})
-    needs: buildx-smoke-ui-sandbox
-    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    needs: [buildx-smoke-ui-sandbox, proxy-image]
+    if: needs.proxy-image.outputs.publish == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     permissions:
@@ -1859,7 +1893,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 9
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           cache: pnpm
@@ -1971,10 +2005,11 @@ jobs:
           # by scripts/lib/kind-sso-walk-image-provenance.sh before any spec runs): the
           # kind node holds exactly the digest the host daemon holds, for the four
           # `kind load`ed images. agent-aws-sso reaches the node through the walk's
-          # registry under a fresh tag, so it has no row to compare.
+          # registry under a fresh tag, so it has no row to compare. The agree column reads "NO" on every image when the
+          # runner's daemon uses the classic graphdriver image store (the caveat in the provenance script's header).
           for img in wardyn/wardynd:quickstart wardyn/wardyn-proxy:quickstart wardyn/agent-claude-code:local wardyn/awsssofake:local; do
             if ! awk -v i="$img" '$1==i && $NF=="yes" {f=1} END {exit !f}' "$evidence/images.txt"; then
-              echo "::error::$evidence/images.txt: the node does not hold the host daemon's $img — see the uploaded images.txt"
+              echo "::error::$evidence/images.txt: the node does not hold the host daemon's $img — see the uploaded images.txt (a NO on every row means the runner's daemon is on the graphdriver image store: scripts/lib/kind-sso-walk-image-provenance.sh, header of host_digest)"
               exit 1
             fi
           done
@@ -2043,7 +2078,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 9
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           cache: pnpm
@@ -2122,7 +2157,7 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(golang:[0-9.]+-alpine|node:[0-9]+-bookworm-slim|alpine:3\.24)@'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -2139,7 +2174,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 9
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           cache: pnpm
@@ -2215,7 +2250,7 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(golang:[0-9.]+-alpine|node:[0-9]+-bookworm-slim|alpine:3\.24|golang:[0-9.]+|node:[0-9]+-trixie-slim|debian:trixie-slim)@'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -2370,7 +2405,7 @@ jobs:
           [ -z "$running" ] || docker start $running >/dev/null
           docker info --format '{{.RegistryConfig.Mirrors}}' | grep -q mirror.gcr.io
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -2446,7 +2481,7 @@ jobs:
           [ -z "$running" ] || docker start $running >/dev/null
           docker info --format '{{.RegistryConfig.Mirrors}}' | grep -q mirror.gcr.io
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -2554,7 +2589,7 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(golang:[0-9.]+-alpine|node:[0-9]+-bookworm-slim|alpine:3\.24|golang:[0-9.]+|node:[0-9]+-trixie-slim|debian:trixie-slim)@'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -2628,7 +2663,7 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(golang:[0-9.]+-alpine|node:[0-9]+-bookworm-slim|alpine:3\.24|golang:[0-9.]+|node:[0-9]+-trixie-slim|debian:trixie-slim|alpine:3\.20)@'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -2783,7 +2818,7 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(golang:[0-9.]+-alpine|node:[0-9]+-bookworm-slim|alpine:3\.24|postgres:17|registry:3)@'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -2849,7 +2884,7 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(postgres:17)@'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -2904,7 +2939,7 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(golang:[0-9.]+-alpine|node:[0-9]+-bookworm-slim|alpine:3\.24)@'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -2939,7 +2974,7 @@ jobs:
           [ -z "$running" ] || docker start $running >/dev/null
           docker info --format '{{.RegistryConfig.Mirrors}}' | grep -q mirror.gcr.io
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -3021,7 +3056,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -3064,7 +3099,7 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: ''
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24' # the agent image's base is node:24
       # The probe runs a third-party CLI on this host: pull the base image it starts while
@@ -3129,8 +3164,9 @@ jobs:
           set -euo pipefail
           # gh lists releases newest first, so the first tag of a line is that line's newest release. `--limit 1`
           # alone named whichever line published last, so a patch line went unscanned beside a newer one.
-          tags="$(gh release list --exclude-drafts --limit 200 --json tagName --jq '.[].tagName' \
-            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' || true)"
+          # gh runs on its own line, so a gh failure stops the step with gh's error; only the grep may match nothing.
+          all="$(gh release list --exclude-drafts --limit 200 --json tagName --jq '.[].tagName')"
+          tags="$(printf '%s\n' "$all" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' || true)"
           line="$(printf '%s\n' "$tags" | sed -nE 's/^v([0-9]+)\.([0-9]+)\..*/\1.\2/p' | sort -u -t. -k1,1nr -k2,2nr | sed -n "${LINE}p")"
           [ -n "$line" ] || { echo "::error::no published release on the minor line ${LINE} places from the newest"; exit 1; }
           tag="$(printf '%s\n' "$tags" | grep -E "^v${line//./\\.}\." | head -1)"
@@ -3235,7 +3271,7 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(golang:[0-9.]+-alpine|busybox:1\.38)@'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -3334,15 +3370,15 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(golang:[0-9.]+-alpine|node:[0-9]+-bookworm-slim|alpine:3\.24|golang:[0-9.]+|node:[0-9]+-trixie-slim|debian:trixie-slim)@'
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 9
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           cache: pnpm
           cache-dependency-path: ui/pnpm-lock.yaml
-      - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
           version: latest
       - name: Docker available
@@ -3365,7 +3401,7 @@ jobs:
       - uses: ./.github/actions/kind-binary
         with:
           version: v0.23.0
-      - uses: helm/kind-action@1544676c07bb3570fcb70166beaa07c4528fd4aa # v1.15.1
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
           version: v0.23.0
           node_image: kindest/node:v1.30.0@sha256:047357ac0cfea04663786a612ba1eaba9702bef25227a794b52890dd8bcd692e
@@ -3457,7 +3493,7 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(golang:[0-9.]+-alpine|node:[0-9]+-bookworm-slim|alpine:3\.24|golang:[0-9.]+|node:[0-9]+-trixie-slim|debian:trixie-slim)@'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -3546,7 +3582,7 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(golang:[0-9.]+-alpine|node:[0-9]+-bookworm-slim|alpine:3\.24|golang:[0-9.]+|node:[0-9]+-trixie-slim|debian:trixie-slim)@'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -3627,7 +3663,7 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(golang:[0-9.]+-alpine|node:[0-9]+-bookworm-slim|alpine:3\.24|golang:[0-9.]+|node:[0-9]+-trixie-slim|debian:trixie-slim)@'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -3700,7 +3736,7 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(golang:[0-9.]+-alpine|node:[0-9]+-bookworm-slim|alpine:3\.24|postgres:17|registry:3|golang:[0-9.]+|node:[0-9]+-trixie-slim)@'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -3773,7 +3809,7 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(golang:[0-9.]+-alpine|node:[0-9]+-bookworm-slim|alpine:3\.24|postgres:17|registry:3|golang:[0-9.]+|node:[0-9]+-trixie-slim)@'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: steps.day.outputs.run == '1'
         with:
           go-version-file: go.mod
@@ -3854,7 +3890,7 @@ jobs:
         uses: ./.github/actions/base-image-mirror
         with:
           prime: '/library/(busybox:1\.38|postgres:17)@'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: steps.day.outputs.run == '1'
         with:
           go-version-file: go.mod

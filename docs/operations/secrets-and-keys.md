@@ -307,11 +307,11 @@ fi
 - A terminated origin that negotiates a classical group is refused in its handshake, before any request byte or credential. A plain-HTTP origin is refused before its dial. Each is answered with a 403 and a `policy:post-quantum` row whose `origin_tls_group` is the origin's group (`plaintext` for plain HTTP), never a retryable 502.
 - The cluster API door (a `kubectl` row) is covered: its own transport, with the cluster's CA, is refused or recorded the same way.
 - A runner older than this release, or one whose proxy image it cannot prove, is refused such a run.
-- The server's own proxy image must be a release tag of this release or later, or a proxy digest its release build was stamped with (`post_quantum_proxy_unproven`). A mirror's copy is proven only by such a digest ([A proxy image mirror](../runner-registration.md#a-proxy-image-mirror)).
+- The server's own proxy image must be a release tag of this release or later, or a proxy digest its release build was stamped with (`post_quantum_proxy_unproven`). A copy pinned by digest also counts when its image config is one the build was stamped with. A mirror's copy named by tag is never proven ([A proxy image mirror](../runner-registration.md#a-proxy-image-mirror)).
 - A revive, a move or an MCP restart raises a run stored under `report` to `require` when the organisation requires it now; it never lowers one. A live egress edit that remakes the run's proxy is a revive, refused the same way.
 - An MCP server's own sandbox has its own proxy, and the setting binds it too; a proxy older than this release refuses that config, so the sandbox does not start.
 
-**The SSH gateway** offers `mlkem768x25519-sha256` first; under `GODEBUG=fips140=only` it leaves out both X25519 exchanges. `WARDYN_SSH_POST_QUANTUM=require` offers the hybrid alone; a FIPS build refuses to start with it. The default list drops `diffie-hellman-group14-sha1`. The hybrid exchange is tested against the x/crypto client; the OpenSSH interop test runs where ssh(1) 9.9 or later is installed.
+**The SSH gateway** offers `mlkem768x25519-sha256` first; under `GODEBUG=fips140=on` it also leaves out the plain `curve25519-sha256` exchanges and `diffie-hellman-group14-sha256`, and under `GODEBUG=fips140=only` it leaves out both X25519 exchanges. `WARDYN_SSH_POST_QUANTUM=require` offers the hybrid alone; a FIPS build refuses to start with it. The default list drops `diffie-hellman-group14-sha1`. The hybrid exchange is tested against the x/crypto client; the OpenSSH interop test runs where ssh(1) 9.9 or later is installed.
 
 **Where each link stands.** `GET /post-quantum/posture` (administrator or `security_admin`) lists every link above, then the audit checkpoints and the Azure key wrap. Each entry gives its configured policy, how its group is observed, its certificate or signature algorithm and whether that algorithm is classical, and the response adds the group this replica saw on the request itself.
 
@@ -407,6 +407,9 @@ The Ed25519 key that signs audit checkpoints, so a rewrite of the log by someone
   - It is made on the first start of a replica that can sign hybrid, endorsed by the current Ed25519 key, and never by a FIPS replica.
   - A row that cannot be read, or whose pair names a replaced Ed25519 key, is never replaced, and that replica logs one ERROR. In the default mode it signs `/2`. With `WARDYN_AUDIT_REQUIRE_HYBRID` it signs nothing, waits, and counts `hybrid_unavailable`.
   - The two causes recover differently. A row that cannot be read must be made readable again (restore it) before a rotation can run, because the rotation refuses and writes nothing. A readable row whose pair names a replaced Ed25519 key is replaced by the next rotation, which makes a new pair.
+  - A row that is absent is made again at boot, as a new pair under a new key id. The signer reads only the newest checkpoint, and a `/2` may follow a `/3`. If the newest is a `/3` under the lost key id, that signer stops with `foreign_row` until it restarts.
+  - A pin that holds the lost pair refuses the new file; an Ed25519-only pin may accept a new pair the old key endorsed.
+  - Restore both original rows before any signer starts. A signer already stopped on the unchanged head needs the row restored and a restart. If a replacement pair has already written a `/3` head, check the head and your pins first.
   - Back it up with the other boot keys, since a row that cannot be read stops hybrid signing until it is restored.
   - [Hybrid checkpoints](../OPERATIONS.md#signed-checkpoints-and-receipts) covers when `/3` is written.
 
@@ -420,7 +423,7 @@ The Ed25519 key that signs audit checkpoints, so a rewrite of the log by someone
    - The pair is endorsed by the outgoing key and by the outgoing pair's ML-DSA-87 half, and the mode keeps the replaced pair's public halves.
    - A hybrid row that cannot be read is a refusal, and nothing is written. Restore the row, then run the mode again.
    - If the hybrid row's write fails after the Ed25519 row's, the mode says so, and the stored pair names the replaced key. Until the next rotation makes a new pair, the default mode signs `/2`, and `WARDYN_AUDIT_REQUIRE_HYBRID` signs nothing and counts `hybrid_unavailable`.
-3. Start `wardynd`, then run `wardyn audit keys --pinned <the file you saved before> -o <new file>`. It writes the new file only if it extends the old one.
+3. Start `wardynd`, then run `wardyn audit keys --pinned <the file you saved before> -o <new file>`. It writes the new file only if it extends the old one. Save the new file after every rotation: a file two rotations ahead of the pinned one is refused.
    - It refuses every rotation that made no hybrid pair, which is every rotation on a FIPS install (`-fips` image, or `GODEBUG=fips140=on`), since no pair endorsed by the outgoing key vouches for the new key.
    - There, run `wardyn audit keys -o <new file>`, and compare the new key's fingerprint with the `fingerprint` the rotation logged, out of band, before you save the file.
 
@@ -1196,7 +1199,8 @@ Leave out `purge/action` to withhold purge (see "Removing a credential" below).
 | Failure | Treatment |
 | --- | --- |
 | A 429, a 5xx, a timeout, or any token endpoint failure | Transient — each call retried three times first, honouring `Retry-After` |
-| A token endpoint refusal | Transient too: Entra answers `invalid_client` for passing conditions (`AADSTS700024`, a projected token outside its valid time while the kubelet refreshes it), so it rides the 15-minute grace. A 401 fetches a new token at most once every 30 s |
+| A token endpoint refusal | Transient too: Entra answers `invalid_client` for passing conditions (`AADSTS700024`, a projected token outside its valid time while the kubelet refreshes it), so it rides the 15-minute grace. |
+| A 401 | A new token is fetched at most once every 30 s, failed attempts included; a 401 that cannot get one answers with that token failure |
 | A 403, a secret that is gone or disabled, or a binding that does not match | Definitive. Revoking wardynd's role at the vault bites at once; removing its federated credential bites when its cached token expires (within the hour) and the vault then refuses the call |
 
 A write, the wait for the credential's lock included, gives up after six times `WARDYN_SECRET_STORE_TIMEOUT` (30 s by default), so an outage never holds a database connection longer.

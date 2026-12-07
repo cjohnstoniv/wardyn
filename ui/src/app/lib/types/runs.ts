@@ -125,11 +125,12 @@ export interface ExtraContainer {
 
 // What a run's sandbox has used, read from outside it (internal/types/run_usage.go).
 export interface RunUsage {
-  cpu_seconds: number;
+  /** Absent for a run that ended with no reading at all: only `final` and `memory_unmeasured` are served then. */
+  cpu_seconds?: number;
   /** Absent when memory_unmeasured: no complete reading had any working set, so there is no peak to show. */
   peak_memory_bytes?: number;
-  source: string;
-  sampled_at: string;
+  source?: string;
+  sampled_at?: string;
   final: boolean;
   partial?: boolean;
   memory_unmeasured?: boolean;
@@ -397,11 +398,15 @@ export interface AgentRun {
   end_tightened_at?: string;
   // Set while the run's agent is frozen because nobody is there (migration
   // 0097, #572): "waiting" = parked on an open request, "idle" = unused past
-  // its profile's pause_idle_after_sec. The run stays RUNNING; typing, an
-  // exec, the request closing or POST /runs/{id}/resume thaws it. active_at is
-  // the presence clock (absent = nothing stamped since create).
+  // its profile's pause_idle_after_sec. A person's pause is "manual" (frozen in
+  // place) or "stopped" (agent stopped, sandbox kept), and "resuming" is a
+  // stopped pause whose Resume is starting the agent again (types.PauseReasons).
+  // The run stays RUNNING for every reason, and paused_at is set before the
+  // pause answers; typing, an exec, the request closing or POST
+  // /runs/{id}/resume thaws it. active_at is the presence clock (absent =
+  // nothing stamped since create).
   paused_at?: string;
-  paused_reason?: "waiting" | "idle";
+  paused_reason?: "waiting" | "idle" | "manual" | "stopped" | "resuming";
   active_at?: string;
   // internal/types/types.go's AgentRun.ModelProviderID (migration 0076, #527) —
   // the id of the model provider chooseModelProvider (#526) resolved this run
@@ -477,7 +482,7 @@ export interface VMMachine {
 
 export interface RunAttention {
   kind: "approval" | "reauth" | "ado_consent" | "lost" | "takeover";
-  by: "you" | "owner" | "admin";
+  by: "you" | "owner" | "admin" | "none";
   pending: number;
 }
 
@@ -733,6 +738,7 @@ export type RunPolicyCause =
   | "overlay"
   | "unit"
   | "walls" | "wall_preset"
+  | "agent_rules"
   | "org_disk"
   | "pool_disk"
   | "restart"
@@ -748,6 +754,8 @@ export interface RunPolicyChange {
   // clamp_warnings lines, verbatim (cause "limits" only).
   detail?: string[];
   unit?: string;
+  // The harness whose rules made the change (cause "agent_rules" only).
+  agent?: string;
   // Restart time (cause "restart" only).
   at?: string;
 }
@@ -948,46 +956,4 @@ export function runHasWorkspace(run: Pick<AgentRun, "workspace_ids" | "workspace
   return (run.workspace_ids?.length ?? 0) > 0 || !!run.workspace_id;
 }
 
-// Deterministic risk grade + setup-readiness checklist — mirror
-// internal/composer's RiskItem/SetupItem and internal/api's PreflightResult.
-// Moved here from the (now-deleted) AI Run Composer's own types/compose.ts:
-// the composer UI is gone (stage-1 refactor), but the grader/checklist these
-// describe still runs server-side for the manual wizard's own preflight (POST
-// /runs/preflight, wizard.tsx) and Record Mode's profile synthesis
-// (types/profile.ts) — both of which survive it.
-
-// The graded risk level for one config choice / the overall proposal.
-export type RiskLevel = "low" | "medium" | "high";
-
-// One DETERMINISTICALLY graded config choice. risk_level is Wardyn's grade —
-// never the LLM's self-assessment.
-export interface RiskItem {
-  field: string;
-  value: string;
-  risk_level: RiskLevel;
-  rationale: string;
-  invariant_ref?: string;
-}
-
-// POST /api/v1/policies/grade response — composer.Grade of a bare spec with no
-// run attached (the policy panel's live safety meter). Same wire fields as
-// PreflightResult's risk pair, but NON-optional: the grade endpoint is new, so
-// there is no older-server tolerance to preserve — it always returns both.
-export interface PolicyGrade {
-  risk_assessment: RiskItem[];
-  overall_risk: RiskLevel;
-}
-
-// The proposed run scalars shared by the run-preview surfaces that echo them
-// back for a human to review before anything launches: the (retired) AI Run
-// Composer's proposal and Record Mode's profile synthesis (ProfileProposal,
-// types/profile.ts). devcontainer_repo is composer-only, kept for that
-// proposal shape's sake.
-export interface ComposeRunProposal {
-  agent: Agent;
-  repo: string;
-  task: string;
-  confinement_class?: ConfinementClass;
-  interactive?: boolean;
-  devcontainer_repo?: string;
-}
+export type { RiskLevel, RiskItem, PolicyGrade, ComposeRunProposal } from "./run-risk";

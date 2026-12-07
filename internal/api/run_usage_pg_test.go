@@ -127,7 +127,8 @@ func TestRunUsage_TeardownSampleHoldExpiresDuringSample(t *testing.T) {
 	srv.WaitBackground()
 }
 
-// A read that never returns delays the stop by no more than the 3 s bound, and the run is stopped with no reading.
+// A read that never returns delays the stop by no more than the 3 s bound, and the run is stopped with no usage: a read
+// that timed out is not an answer, so nothing says the substrate could report and found nothing.
 func TestRunUsage_TeardownReadIsBounded(t *testing.T) {
 	var remaining time.Duration
 	_, cfg, run, ur := usageFixture(t, func(ctx context.Context, _ []string) (map[string]runner.SandboxUsage, error) {
@@ -150,7 +151,7 @@ func TestRunUsage_TeardownReadIsBounded(t *testing.T) {
 		t.Errorf("StopSandbox reached %d times, want 1", n)
 	}
 	if u := usageOf(t, cfg, run.ID); u != nil {
-		t.Errorf("usage %+v written from a read that failed", u)
+		t.Errorf("usage %+v after a read that timed out, want none: it was not an answer", u)
 	}
 	srv.WaitBackground()
 }
@@ -181,6 +182,9 @@ func TestRunUsage_OffStartsNothing(t *testing.T) {
 	aggs, _ := cfg.Store.(store.PG).RunUsageAggregates(t.Context())
 	if len(aggs) != 1 || aggs[0].Metric != types.RunUsageMetricUnmeasured || aggs[0].Count != 1 {
 		t.Errorf("aggregates %+v, want the one run counted unmeasured", aggs)
+	}
+	if u := usageOf(t, cfg, run.ID); u != nil {
+		t.Errorf("usage %+v with WARDYN_RUN_USAGE=off, want none", u)
 	}
 	srv.WaitBackground()
 }
@@ -247,9 +251,11 @@ func TestRunUsage_ObserveSweep(t *testing.T) {
 }
 
 // A Mac runner that does not know the call gives no reading, and the run it held is counted as unmeasured. The stand-in
-// answers as the remote substrate does for an older runner (no reading, no error).
+// answers as the remote substrate does for an older runner: no reading and ErrActivityUnavailable.
 func TestRunUsage_OldMacRunnerNoReading(t *testing.T) {
-	pool, cfg, run, ur := usageFixture(t, func(context.Context, []string) (map[string]runner.SandboxUsage, error) { return nil, nil })
+	pool, cfg, run, ur := usageFixture(t, func(context.Context, []string) (map[string]runner.SandboxUsage, error) {
+		return nil, fmt.Errorf("%w: runner does not answer sandbox_usage", runner.ErrActivityUnavailable)
+	})
 	ctx := t.Context()
 	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET machine_kind = 'macos_vm' WHERE id = $1`, run.ID); err != nil {
 		t.Fatal(err)

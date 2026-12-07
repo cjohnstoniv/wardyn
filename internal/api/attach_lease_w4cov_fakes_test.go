@@ -46,6 +46,8 @@ type leaseCovLeases struct {
 	latency time.Duration
 	// beforeHolds runs, with no lock held, ahead of each HoldsAttachLease is evaluated.
 	beforeHolds func()
+	// beforeRelease runs, with no lock held, ahead of each ReleaseAttachLease is evaluated.
+	beforeRelease func()
 }
 
 type leaseCovAcquire struct {
@@ -250,6 +252,12 @@ func (l *leaseCovLeases) HoldsAttachLease(_ context.Context, run, holder uuid.UU
 }
 
 func (l *leaseCovLeases) ReleaseAttachLease(_ context.Context, run, holder uuid.UUID) (bool, error) {
+	l.mu.Lock()
+	hook := l.beforeRelease
+	l.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.releases = append(l.releases, holder)

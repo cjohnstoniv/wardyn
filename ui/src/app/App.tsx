@@ -9,7 +9,7 @@ import { NotFoundPage } from "./components/wardyn/not-found-page";
 import { RouteFallback } from "./components/wardyn/route-fallback";
 import { Navigate, Route, Routes, useLocation, useNavigate, Outlet } from "react-router-dom";
 import { toast } from "sonner";
-import { clearAccountToasts } from "./lib/account-toasts";
+import { beginSignOut, endSignOut } from "./lib/account-toasts";
 import { Toaster } from "./components/ui/sonner";
 import { SHELL } from "./components/wardyn/copy";
 import { ThemeProvider } from "./components/wardyn/theme-provider";
@@ -653,11 +653,11 @@ export default function App() {
                 //
                 // The signed-out hold stays up through the logout (which alone passes it,
                 // core.ts WfetchInit.endsSession) and drops with resetReauth below, once the logout has settled.
-                clearAccountToasts(); // a notification naming a person must not outlive this sign-in
+                beginSignOut(); // a notification naming a person must not outlive this sign-in, nor one started while this waits
                 signingOutRef.current = true;
                 signedOutHereRef.current = true;
                 setSignedOutHold(true);
-                const confirmed = await health.logout();
+                const confirmed = await health.logout().finally(endSignOut);
                 if (!confirmed) {
                   toast.error(SHELL.SIGN_OUT_FAILED_TITLE, {
                     description: SHELL.SIGN_OUT_FAILED_BODY,

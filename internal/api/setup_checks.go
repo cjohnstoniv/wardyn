@@ -889,19 +889,35 @@ func artifactRepoCheck(sc types.SiteConfig) SetupCheck {
 			inert++
 		}
 	}
+	// Two independent findings, each of which makes the check a warning: an unusable redirect, and a checksum
+	// database that is, or may be, off. Both are stated when both apply.
+	var fixes []string
 	if inert > 0 {
-		return SetupCheck{
-			ID: "artifact_repo", Label: "Egress redirection", Status: "warn",
-			Detail: detail + fmt.Sprintf(" %d stored redirect(s) have userinfo, a query string or a fragment in a URL, so they are not used and their public registry hosts are denied on every run.", inert),
-			Fix:    "Save each such redirect again with a URL that has no userinfo, query string or fragment; a registry token goes in token_secret_ref or token_integration_ref.",
-		}
+		detail += fmt.Sprintf(" %d stored redirect(s) have userinfo, a query string or a fragment in a URL, so they are not used and their public registry hosts are denied on every run.", inert)
+		fixes = append(fixes, "Save each such redirect again with a URL that has no userinfo, query string or fragment; a registry token goes in token_secret_ref or token_integration_ref.")
 	}
-	if off := goChecksumDBOffHosts(sc.EgressRedirects); len(off) > 0 {
-		return SetupCheck{
-			ID: "artifact_repo", Label: "Egress redirection", Status: "warn",
-			Detail: detail + " Go checksum-database verification is OFF for " + strings.Join(off, ", ") + " (go_checksum_db_off): modules that mirror serves are not checked against sum.golang.org.",
-			Fix:    "Make the mirror proxy /sumdb/sum.golang.org and clear go_checksum_db_off on that redirect.",
+	if off := effectiveGoSumDBOffSettings(sc); len(off) > 0 {
+		var what, unresolved, froms []string
+		for _, o := range off {
+			if o.Unresolved {
+				unresolved = append(unresolved, o.From)
+			} else {
+				what = append(what, "for "+o.Mirror+" ("+strings.Join(o.Scopes, " and ")+"), set by the go redirect from "+o.From)
+			}
+			if !slices.Contains(froms, o.From) {
+				froms = append(froms, o.From)
+			}
 		}
+		if len(what) > 0 {
+			detail += " Go checksum-database verification is OFF (go_checksum_db_off) " + strings.Join(what, "; ") + ": modules that mirror serves while it is off are not checked against sum.golang.org."
+		}
+		if len(unresolved) > 0 {
+			detail += " Go checksum-database verification may be off depending on run egress; check go_checksum_db_off on the redirect from " + strings.Join(unresolved, " and from ") + "."
+		}
+		fixes = append(fixes, "Ensure the mirror proxies /sumdb/sum.golang.org, then clear go_checksum_db_off on the go redirect from "+strings.Join(froms, " and from ")+".")
+	}
+	if len(fixes) > 0 {
+		return SetupCheck{ID: "artifact_repo", Label: "Egress redirection", Status: "warn", Detail: detail, Fix: strings.Join(fixes, " ")}
 	}
 	return SetupCheck{ID: "artifact_repo", Label: "Egress redirection", Status: "info", Detail: detail}
 }

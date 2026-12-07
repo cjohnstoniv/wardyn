@@ -9,181 +9,95 @@
 // exists apart from the member's own. The server validates the whole definition
 // (types.ComponentDefinition.Validate), so a refusal is shown as sent.
 import * as React from "react";
-import { Loader2, Plus, X } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { components as api } from "../../../lib/api/components";
 import { modelProviders } from "../../../lib/api/model-providers";
 import { PROVIDER_EDITOR } from "../../../lib/model-providers-copy";
 import { getErrorMessage } from "../../../lib/format";
 import { useUnsavedGuard } from "../../../lib/use-unsaved-guard";
-import type { Component, ComponentDeliveryMode } from "../../../lib/types";
+import type { Component } from "../../../lib/types";
 import { Button } from "../../ui/button";
-import { Checkbox } from "../../ui/checkbox";
 import { CopyButton } from "../../wardyn/copy-button";
 import { Chip } from "../../wardyn/primitives";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "../../ui/dialog";
 import { Input } from "../../ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../ui/select";
-import { Textarea } from "../../ui/textarea";
 import { COMPONENTS_ADMIN as T } from "../../wardyn/copy/components-admin";
 import { Field } from "../../wardyn/form-primitives";
 import { useShellSetupStatus } from "../../wardyn/model-access-context";
-import { Segmented } from "../../wardyn/segmented";
 import { NR_TOOLS } from "../../wardyn/copy/new-run/tools";
 import { McpSandboxPolicy, noMethods, policyDraftOf, policyEdit, widens } from "../new-run-flow/steps/tools/mcp-sandbox-policy";
 import {
   audienceEditable,
   sandboxEditable,
-  blankSecret,
-  blankSetting,
   draftOf,
-  headerHostChoices,
   hostLines,
   newUuid,
   requestOf,
   requestRulesRefusal,
   withStored,
   type ComponentDraft,
-  type SecretDraft,
 } from "./component-editor-model";
-import { RequestRulesField } from "./request-rules-field";
+import { ComponentForm, type ComponentFormCopy, type ComponentFormIds } from "../new-run-flow/checks/component-form";
+import type { SecretRowOrgCopy } from "../new-run-flow/checks/custom-component-secret-row";
 
 // A save refused for the audience: a duplicate, no provider with identity on, or a value the server won't take.
 const AUDIENCE_REFUSAL = /gateway[_ ]audience/i;
 
-const MODES: { value: ComponentDeliveryMode; label: string }[] = [
-  { value: "header", label: T.DEL_HEADER },
-  { value: "env", label: T.DEL_ENV },
-  { value: "file", label: T.DEL_FILE },
-];
-
-function SecretRow({
-  n,
-  secret,
-  hostChoices,
-  onChange,
-  onRemove,
-}: {
-  n: number;
-  secret: SecretDraft;
-  hostChoices: string[];
-  onChange: (s: SecretDraft) => void;
-  onRemove: () => void;
-}) {
-  const id = `component-secret-${secret.key}`;
-  const header = secret.mode === "header";
-  const set = (patch: Partial<SecretDraft>) => onChange({ ...secret, ...patch });
-  const host = secret.host || (hostChoices.length === 1 ? hostChoices[0] : "");
-  return (
-    <div className="space-y-3 rounded-lg border border-border p-3" data-testid="component-secret-row">
-      <div className="flex items-end gap-2">
-        <Field label={T.SECRET_NAME} htmlFor={`${id}-name`} className="flex-1">
-          <Input
-            id={`${id}-name`}
-            value={secret.secret_name}
-            onChange={(e) => set({ secret_name: e.target.value })}
-            className="font-mono"
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </Field>
-        <Button type="button" variant="ghost" size="icon" aria-label={T.REMOVE_SECRET(n)} onClick={onRemove}>
-          <X className="size-4" />
-        </Button>
-      </div>
-
-      <Field label={T.DELIVERY} className="@container">
-        <Segmented
-          value={secret.mode}
-          options={MODES}
-          onChange={(mode) => set({ mode, ...(mode !== "header" && { shared: false }) })}
-          stackOnPhone
-        />
-      </Field>
-      <p className="-mt-1 text-xs text-muted-foreground">{header ? T.DEL_HEADER_HINT : T.DEL_RESIDENT_HINT}</p>
-
-      {header && (
-        <div className="space-y-3">
-          <Field label={T.HEADER_HOST} htmlFor={`${id}-host`} hint={hostChoices.length > 0 ? T.HEADER_HOST_HINT : T.HEADER_HOST_NONE}>
-            <Select value={host} onValueChange={(v) => set({ host: v })} disabled={hostChoices.length === 0}>
-              <SelectTrigger id={`${id}-host`} aria-describedby={`${id}-host-hint`}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {hostChoices.map((h) => (
-                  <SelectItem key={h} value={h}>
-                    {h}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </Field>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label={T.HEADER_NAME} htmlFor={`${id}-header`}>
-              <Input
-                id={`${id}-header`}
-                value={secret.header}
-                placeholder={T.HEADER_NAME_PLACEHOLDER}
-                onChange={(e) => set({ header: e.target.value })}
-                className="font-mono"
-                autoComplete="off"
-              />
-            </Field>
-            <Field label={T.HEADER_FORMAT} htmlFor={`${id}-format`}>
-              <Input
-                id={`${id}-format`}
-                value={secret.format}
-                placeholder={T.HEADER_FORMAT_PLACEHOLDER}
-                onChange={(e) => set({ format: e.target.value })}
-                className="font-mono"
-                autoComplete="off"
-              />
-            </Field>
-          </div>
-          <p className="-mt-1 text-xs text-muted-foreground">{T.HEADER_FORMAT_HINT}</p>
-          <div className="flex items-start gap-2.5">
-            <Checkbox
-              id={`${id}-plain`}
-              className="mt-0.5"
-              checked={secret.plain_http}
-              onCheckedChange={(v) => set({ plain_http: v === true })}
-            />
-            <label htmlFor={`${id}-plain`} className="cursor-pointer">
-              <span className="block text-sm text-foreground">{T.PLAIN_HTTP}</span>
-              <span className="block text-xs text-muted-foreground">{T.PLAIN_HTTP_HINT}</span>
-            </label>
-          </div>
-        </div>
-      )}
-
-      {secret.mode === "env" && (
-        <Field label={T.VAR} htmlFor={`${id}-var`} hint={T.VAR_HINT}>
-          <Input id={`${id}-var`} value={secret.var} onChange={(e) => set({ var: e.target.value })} className="font-mono" autoComplete="off" />
-        </Field>
-      )}
-      {secret.mode === "file" && (
-        <Field label={T.FILE} htmlFor={`${id}-file`} hint={T.FILE_HINT}>
-          <Input id={`${id}-file`} value={secret.file} onChange={(e) => set({ file: e.target.value })} className="font-mono" autoComplete="off" />
-        </Field>
-      )}
-
-      <Field label={T.WHOSE} className="@container">
-        <Segmented
-          value={secret.shared ? "shared" : "own"}
-          options={[
-            { value: "own", label: T.WHOSE_OWN },
-            { value: "shared", label: T.WHOSE_SHARED },
-          ]}
-          onChange={(v) => set({ shared: v === "shared" })}
-          disabled={!header}
-          stackOnPhone
-        />
-      </Field>
-      <p className="-mt-1 text-xs text-muted-foreground">
-        {!header ? T.WHOSE_SHARED_HEADER_ONLY : secret.shared ? T.WHOSE_SHARED_HINT : T.WHOSE_OWN_HINT}
-      </p>
-    </div>
-  );
-}
+// What the shared form says, and the ids its controls take, in this editor.
+const FORM_COPY: ComponentFormCopy = {
+  hosts: T.HOSTS,
+  hostsHint: T.HOSTS_HINT,
+  image: T.IMAGE,
+  imageHint: T.IMAGE_HINT,
+  imagePlaceholder: T.IMAGE_PLACEHOLDER,
+  secrets: T.SECRETS_LABEL,
+  secretsHint: T.SECRETS_HINT,
+  addSecret: T.ADD_SECRET,
+  settings: T.CONFIG_LABEL,
+  settingsHint: T.CONFIG_HINT,
+  settingName: T.SETTING_NAME,
+  settingValue: T.SETTING_VALUE,
+  addSetting: T.ADD_SETTING,
+  removeSetting: T.REMOVE_SETTING,
+  secretName: T.SECRET_NAME,
+  removeSecret: T.REMOVE_SECRET,
+  delivery: T.DELIVERY,
+  mode: {
+    header: { label: T.DEL_HEADER, hint: T.DEL_HEADER_HINT },
+    env: { label: T.DEL_ENV, hint: T.DEL_RESIDENT_HINT },
+    file: { label: T.DEL_FILE, hint: T.DEL_RESIDENT_HINT },
+  },
+  headerHost: T.HEADER_HOST,
+  headerHostHint: T.HEADER_HOST_HINT,
+  headerHostNone: T.HEADER_HOST_NONE,
+  headerName: T.HEADER_NAME,
+  headerNamePlaceholder: T.HEADER_NAME_PLACEHOLDER,
+  headerFormat: T.HEADER_FORMAT,
+  headerFormatPlaceholder: T.HEADER_FORMAT_PLACEHOLDER,
+  headerFormatHint: T.HEADER_FORMAT_HINT,
+  varLabel: T.VAR,
+  varHint: T.VAR_HINT,
+  fileLabel: T.FILE,
+  fileHint: T.FILE_HINT,
+};
+const FORM_ORG: SecretRowOrgCopy = {
+  plainHttp: T.PLAIN_HTTP,
+  plainHttpHint: T.PLAIN_HTTP_HINT,
+  whose: T.WHOSE,
+  whoseOwn: T.WHOSE_OWN,
+  whoseShared: T.WHOSE_SHARED,
+  whoseSharedHint: T.WHOSE_SHARED_HINT,
+  whoseOwnHint: T.WHOSE_OWN_HINT,
+  whoseSharedHeaderOnly: T.WHOSE_SHARED_HEADER_ONLY,
+};
+const FORM_IDS: ComponentFormIds = {
+  hosts: "component-hosts",
+  image: "component-image",
+  rules: "component-rules",
+  secret: (s, field) => `component-secret-${s.key}-${field === "secret_name" ? "name" : field}`,
+  setting: (s, field) => `component-setting-${s.key}-${field}`,
+  secretTestId: "component-secret-row",
+};
 
 // What an admin copies into their gateway, shown whole beside a Copy control (as the model provider editor does).
 function CopyRow({ text, label }: { text: string; label: string }) {
@@ -298,7 +212,6 @@ export function ComponentEditor({
   const [policy, setPolicy] = React.useState(() => policyDraftOf(storedPolicy, hostLines(draft.hosts)));
   // What the policy editor opened with: a save sends only the policy fields changed since.
   const [openedPolicy] = React.useState(() => ({ draft: policy, hosts: hostLines(draft.hosts) }));
-  const hostChoices = headerHostChoices(hostLines(draft.hosts));
   const canSave = draft.name.trim() !== "" && !saving && !widens(policy) && !(sandboxEditable(component) && noMethods(policy));
 
   // Leaving with edits that were not saved asks first; a save closes this dialog (onSaved). Row keys are random, so they are left out.
@@ -332,139 +245,57 @@ export function ComponentEditor({
           <DialogTitle>{component ? T.EDITOR_EDIT : T.EDITOR_NEW}</DialogTitle>
         </DialogHeader>
 
-        <Field label={T.NAME} htmlFor="component-name" hint={T.NAME_HINT} required>
-          <Input
-            id="component-name"
-            autoFocus
-            required
-            value={draft.name}
-            onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-            autoComplete="off"
-          />
-        </Field>
+        <ComponentForm
+          draft={draft}
+          onDraft={setDraft}
+          copy={FORM_COPY}
+          ids={FORM_IDS}
+          org={FORM_ORG}
+          saving={saving}
+          rules={{ on: rulesOn, hadRules: (component?.definition.request_rules ?? []).length > 0, refusal: rulesRefusal ? error : null, failing: rulesRefusal }}
+          lead={
+            <>
+              <Field label={T.NAME} htmlFor="component-name" hint={T.NAME_HINT} required>
+                <Input
+                  id="component-name"
+                  autoFocus
+                  required
+                  value={draft.name}
+                  onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                  autoComplete="off"
+                />
+              </Field>
 
-        <Field label={T.DESCRIPTION} htmlFor="component-description" hint={T.DESCRIPTION_HINT}>
-          <Input
-            id="component-description"
-            value={draft.description ?? ""}
-            maxLength={500}
-            onChange={(e) => setDraft({ ...draft, description: e.target.value })}
-            autoComplete="off"
-          />
-        </Field>
-
-        <Field label={T.HOSTS} htmlFor="component-hosts" hint={T.HOSTS_HINT}>
-          <Textarea
-            id="component-hosts"
-            rows={3}
-            value={draft.hosts}
-            onChange={(e) => setDraft({ ...draft, hosts: e.target.value })}
-            className="font-mono"
-            spellCheck={false}
-          />
-        </Field>
-
-        <Field label={T.IMAGE} htmlFor="component-image" hint={T.IMAGE_HINT}>
-          <Input
-            id="component-image"
-            value={draft.image ?? ""}
-            maxLength={255}
-            placeholder={T.IMAGE_PLACEHOLDER}
-            onChange={(e) => setDraft({ ...draft, image: e.target.value })}
-            className="font-mono placeholder:font-sans"
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </Field>
-        <RequestRulesField
-          on={rulesOn}
-          rules={draft.requestRules ?? []}
-          hadRules={(component?.definition.request_rules ?? []).length > 0}
-          hosts={hostChoices}
-          onChange={(requestRules) => setDraft({ ...draft, requestRules })}
-          idPrefix="component-rules"
-          refusal={rulesRefusal ? error : null}
-          failing={rulesRefusal}
-          disabled={saving}
+              <Field label={T.DESCRIPTION} htmlFor="component-description" hint={T.DESCRIPTION_HINT}>
+                <Input
+                  id="component-description"
+                  value={draft.description ?? ""}
+                  maxLength={500}
+                  onChange={(e) => setDraft({ ...draft, description: e.target.value })}
+                  autoComplete="off"
+                />
+              </Field>
+            </>
+          }
+          afterRules={
+            <>
+              {sandboxEditable(component) && (
+                <fieldset className="space-y-3">
+                  <legend className="text-sm font-medium text-foreground">{T.MCP_GROUP}</legend>
+                  <div className="flex flex-col gap-1">
+                    <p className="text-sm font-medium">{NR_TOOLS.DETAIL_WHERE}</p>
+                    <p className="text-sm">{NR_TOOLS.MCP_WHERE_OWN}</p>
+                    <p className="text-sm text-muted-foreground">{NR_TOOLS.MCP_WHERE_OWN_HINT}</p>
+                  </div>
+                  <McpSandboxPolicy idPrefix="component-sandbox" value={policy} onChange={setPolicy} hosts={hostLines(draft.hosts)} />
+                </fieldset>
+              )}
+              {audienceEditable(component) && (
+                <AudienceField value={audience} onChange={setAudience} saved={savedAudience !== ""} refusal={audienceRefused ? error : null} />
+              )}
+            </>
+          }
         />
-
-        {sandboxEditable(component) && (
-          <fieldset className="space-y-3">
-            <legend className="text-sm font-medium text-foreground">{T.MCP_GROUP}</legend>
-            <div className="flex flex-col gap-1">
-              <p className="text-sm font-medium">{NR_TOOLS.DETAIL_WHERE}</p>
-              <p className="text-sm">{NR_TOOLS.MCP_WHERE_OWN}</p>
-              <p className="text-sm text-muted-foreground">{NR_TOOLS.MCP_WHERE_OWN_HINT}</p>
-            </div>
-            <McpSandboxPolicy idPrefix="component-sandbox" value={policy} onChange={setPolicy} hosts={hostLines(draft.hosts)} />
-          </fieldset>
-        )}
-        {audienceEditable(component) && (
-          <AudienceField value={audience} onChange={setAudience} saved={savedAudience !== ""} refusal={audienceRefused ? error : null} />
-        )}
-
-        <fieldset className="min-w-0 space-y-3">
-          <legend className="text-sm font-medium text-foreground">{T.SECRETS_LABEL}</legend>
-          <p className="text-xs text-muted-foreground">{T.SECRETS_HINT}</p>
-          {draft.secrets.map((s, i) => (
-            <SecretRow
-              key={s.key}
-              n={i + 1}
-              secret={s}
-              hostChoices={hostChoices}
-              onChange={(next) => setDraft({ ...draft, secrets: draft.secrets.map((x) => (x.key === s.key ? next : x)) })}
-              onRemove={() => setDraft({ ...draft, secrets: draft.secrets.filter((x) => x.key !== s.key) })}
-            />
-          ))}
-          <Button type="button" variant="outline" size="sm" onClick={() => setDraft({ ...draft, secrets: [...draft.secrets, blankSecret()] })}>
-            <Plus className="size-3.5" />
-            {T.ADD_SECRET}
-          </Button>
-        </fieldset>
-
-        <fieldset className="space-y-3">
-          <legend className="text-sm font-medium text-foreground">{T.CONFIG_LABEL}</legend>
-          <p className="text-xs text-muted-foreground">{T.CONFIG_HINT}</p>
-          {draft.settings.map((s, i) => (
-            <div key={s.key} className="flex items-end gap-2">
-              <Field label={T.SETTING_NAME} htmlFor={`component-setting-${s.key}-name`} className="flex-1">
-                <Input
-                  id={`component-setting-${s.key}-name`}
-                  value={s.name}
-                  className="font-mono"
-                  autoComplete="off"
-                  onChange={(e) =>
-                    setDraft({ ...draft, settings: draft.settings.map((x) => (x.key === s.key ? { ...x, name: e.target.value } : x)) })
-                  }
-                />
-              </Field>
-              <Field label={T.SETTING_VALUE} htmlFor={`component-setting-${s.key}-value`} className="flex-1">
-                <Input
-                  id={`component-setting-${s.key}-value`}
-                  value={s.value}
-                  className="font-mono"
-                  autoComplete="off"
-                  onChange={(e) =>
-                    setDraft({ ...draft, settings: draft.settings.map((x) => (x.key === s.key ? { ...x, value: e.target.value } : x)) })
-                  }
-                />
-              </Field>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                aria-label={T.REMOVE_SETTING(i + 1)}
-                onClick={() => setDraft({ ...draft, settings: draft.settings.filter((x) => x.key !== s.key) })}
-              >
-                <X className="size-4" />
-              </Button>
-            </div>
-          ))}
-          <Button type="button" variant="outline" size="sm" onClick={() => setDraft({ ...draft, settings: [...draft.settings, blankSetting()] })}>
-            <Plus className="size-3.5" />
-            {T.ADD_SETTING}
-          </Button>
-        </fieldset>
 
         {error && !audienceRefused && !rulesRefusal && (
           <p role="alert" className="text-body text-danger">

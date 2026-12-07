@@ -177,7 +177,7 @@ func TestUsage_SubMillisecondDeltasKept(t *testing.T) {
 		st = apply(st, rd(ctr("a", 0.0004*float64(i), t0.Add(time.Duration(i)*time.Second), 1)))
 	}
 	near(t, "cpu", st.CPUSeconds, 0.4)
-	b, _ := json.Marshal(types.RunUsage{CPUSeconds: math.Round(st.CPUSeconds*1000) / 1000})
+	b, _ := json.Marshal(types.RunUsage{CPUSeconds: math.Round(st.CPUSeconds*1000) / 1000, Source: types.RunUsageSourceCgroup})
 	if !strings.Contains(string(b), `"cpu_seconds":0.4,`) {
 		t.Errorf("json %s", b)
 	}

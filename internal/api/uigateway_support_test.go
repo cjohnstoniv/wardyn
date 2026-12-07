@@ -546,7 +546,7 @@ func TestSupportUI_WatchRidesTheBudget(t *testing.T) {
 		}
 		requireStreamOpen(t, ended)
 	})
-	t.Run("a revoke found after the ride ends the stream", func(t *testing.T) {
+	t.Run("a revoke found inside the window ends the stream", func(t *testing.T) {
 		setSupportWatch(t, 20*time.Millisecond, 2*time.Second)
 		rig := newSupportUIRig(t, "web_apps")
 		rig.srv.sessionBudgets.test, rig.srv.sessionBudgets.retry = ptr(time.Hour), 10*time.Millisecond
@@ -562,6 +562,43 @@ func TestSupportUI_WatchRidesTheBudget(t *testing.T) {
 		_, data := wantUnconfirmedRows(t, rig.audit, 1)
 		if data[0]["result"] != "refused" {
 			t.Fatalf("row %v, want refused", data[0])
+		}
+	})
+	t.Run("a revoke after the ride closed ends the stream at an ordinary check", func(t *testing.T) {
+		setSupportWatch(t, 20*time.Millisecond, 2*time.Second)
+		rig := newSupportUIRig(t, "web_apps")
+		rig.srv.sessionBudgets.test, rig.srv.sessionBudgets.retry = ptr(time.Hour), 10*time.Millisecond
+		ended := rig.openStream("events", rig.helperSession("code"))
+		requireStreamOpen(t, ended)
+		rig.grants.failOn("SupportGrantLive", errors.New("db down"))
+		waitFor(t, "the window to open", func() bool { return rig.grants.failedLives() >= 1 })
+		rig.grants.failOn("SupportGrantLive", nil)
+		// The rode_through row is written when the first answered read closes the window, so once it is there the ride
+		// is over and the revoke below can only be found by an ordinary check.
+		_, data := wantUnconfirmedRows(t, rig.audit, 1)
+		if data[0]["result"] != "rode_through" {
+			t.Fatalf("row %v, want rode_through", data[0])
+		}
+		requireStreamOpen(t, ended)
+		// Left unaudited, so the sweep writes the grant's one support.end row, as it does for a revoke no route audited.
+		if _, err := rig.grants.EndSupportGrant(context.Background(), rig.run.ID, rig.grant.ID, "revoked", false); err != nil {
+			t.Fatal(err)
+		}
+		_ = wantStreamEnded(t, ended)
+		if err := rig.srv.sweepSupportGrants(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if _, data := unconfirmedRows(rig.audit); len(data) != 1 {
+			t.Fatalf("session.unconfirmed rows = %v, want the one rode_through row and no second window", data)
+		}
+		ends := 0
+		for _, ev := range rig.audit.snapshot() {
+			if ev.Action == "support.end" {
+				ends++
+			}
+		}
+		if ends != 1 {
+			t.Fatalf("support.end rows = %d, want 1", ends)
 		}
 	})
 	t.Run("a grant read that keeps failing ends the stream past the budget", func(t *testing.T) {

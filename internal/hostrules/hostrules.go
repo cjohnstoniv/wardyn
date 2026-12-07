@@ -72,6 +72,58 @@ func PublicRegistryHosts(ecosystem string) []string {
 	return ecosystemPublicHosts[ecosystem]
 }
 
+// RegistryRole is what one public-registry host does for its ecosystem's tool. A stored redirect row carries no
+// role: it is read from the row's From host here, so a row saved before roles existed has the role it always had.
+type RegistryRole int
+
+const (
+	// RoleCompanion is a download, checksum or file host. Its redirect never names the mirror's index; it wins
+	// only when its ecosystem has no row for a host with a better role, and then the last such row wins.
+	RoleCompanion RegistryRole = iota
+	// RoleFallbackIndex is a host that was taken as the index before roles were explicit and is not the tool's
+	// real one. It wins over a companion and loses to an index.
+	RoleFallbackIndex
+	// RoleIndex is the host the tool's own package index lives on: the first of the ecosystem's public hosts,
+	// except where registryRoles says otherwise.
+	RoleIndex
+)
+
+// registryRoles lists the hosts whose role is not "the first public host is the index, every other is a
+// companion". Cargo's first host, crates.io, is its web and API host; its sparse index is index.crates.io, and
+// crates.io stays a fallback so a cargo redirect configured for it alone keeps naming the mirror, as it did.
+var registryRoles = map[string]map[string]RegistryRole{
+	"cargo": {"index.crates.io": RoleIndex, "crates.io": RoleFallbackIndex, "static.crates.io": RoleCompanion},
+}
+
+// RoleOfRegistryHost is the role host has for ecosystem's tool: RoleCompanion for a host the ecosystem does not
+// list. A From URL is read to its host, so a stored row's From is passed as it is.
+func RoleOfRegistryHost(ecosystem, host string) RegistryRole {
+	h := strings.ToLower(HostOf(host))
+	if h == "" {
+		return RoleCompanion
+	}
+	if r, ok := registryRoles[ecosystem][h]; ok {
+		return r
+	}
+	if hosts := ecosystemPublicHosts[ecosystem]; len(hosts) > 0 && h == hosts[0] {
+		return RoleIndex
+	}
+	return RoleCompanion
+}
+
+// MirrorRowIndex picks, among one ecosystem's redirect rows (their From values, in stored order), the row whose
+// To becomes that ecosystem's tool config: the best role wins, and among equal roles the last row, as it always
+// did. -1 for no rows.
+func MirrorRowIndex(ecosystem string, froms []string) int {
+	best, win := RegistryRole(-1), -1
+	for i, f := range froms {
+		if r := RoleOfRegistryHost(ecosystem, f); r >= best {
+			best, win = r, i
+		}
+	}
+	return win
+}
+
 // artifactEcosystems is EmitArtifactConfig's deterministic emit order and closed set
 // (mirrors api.validArtifactEcosystems).
 var artifactEcosystems = []string{"npm", "pip", "cargo", "maven", "go", "nuget"}
@@ -157,7 +209,7 @@ func mavenSettings(base, proxyURL string) string {
       <port>%s</port>
       <nonProxyHosts>%s</nonProxyHosts>
     </proxy>
-`, protocol, protocol, host, port, javatrust.NonProxyHosts)
+`, protocol, protocol, host, port, javatrust.NonProxyHostsFor(host))
 		}
 		b.WriteString("  </proxies>\n")
 	}

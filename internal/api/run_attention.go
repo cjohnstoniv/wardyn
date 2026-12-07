@@ -72,7 +72,10 @@ func (s *Server) heldCandidates(r *http.Request, run types.AgentRun, pending []t
 			rule7 = append(rule7, attentionCandidate{types.AttentionReauth, ownerBy})
 		default:
 			by := types.AttentionAdmin
-			if s.mayDecide(r, ap, run) {
+			switch {
+			case !s.scopeAvailable(r, ap, run):
+				by = types.AttentionNone // no scope is open to anyone, so naming an admin would promise what none can do
+			case s.mayDecide(r, ap, run):
 				by = types.AttentionYou
 			}
 			rule8 = append(rule8, attentionCandidate{types.AttentionApproval, by})
@@ -120,6 +123,9 @@ func (s *Server) attention(r *http.Request, run types.AgentRun, pending []types.
 		if c.by == types.AttentionYou {
 			pick = c
 			break
+		}
+		if pick.by == types.AttentionNone && c.by != types.AttentionNone {
+			pick = c // a hold someone can clear says more than one nobody can
 		}
 	}
 	return &types.RunAttention{Kind: pick.kind, By: pick.by, Pending: len(pending)}
@@ -169,7 +175,9 @@ func (s *Server) projectAttention(r *http.Request, runs []types.AgentRun, adminV
 	// egress row per poll. Installed once here, at the top of the one
 	// resolution every held row in this page is projected under.
 	ctx := withCapBatch(r.Context())
-	req := r.WithContext(ctx)
+	// The unit deciders are read once for the page, not once per held approval; two reads in one request could
+	// disagree (withDeciderMemo).
+	req := withDeciderMemo(r.WithContext(ctx))
 	for i := range runs {
 		runs[i].Attention = s.attention(req, runs[i], byRun[runs[i].ID], adminView)
 	}

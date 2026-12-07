@@ -10,6 +10,7 @@ package recordingtest
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"testing"
 
@@ -98,6 +99,41 @@ func RunConformance(t *testing.T, newStore func(t *testing.T) recording.Store) {
 		_ = attach.Close()
 		if string(b) != "batch" || string(a) != "attach" {
 			t.Fatalf("named isolation broken: batch=%q attach=%q", b, a)
+		}
+	})
+
+	t.Run("erases_a_run_and_repeats_after_a_cancelled_attempt", func(t *testing.T) {
+		// Erasure is part of the contract: a store that cannot do it is refused before it records (recording.New).
+		// An attempt whose context is already done either fails or completes; repeating it must finish the erasure. This
+		// is not a store's own partial failure, which a conformance suite cannot make a store have.
+		s := newStore(t)
+		if err := recording.RequireRunDeleter(s); err != nil {
+			t.Fatalf("the store is not a RunDeleter: %v", err)
+		}
+		del := s.(recording.RunDeleter)
+		runID := uniq("run")
+		if err := s.SaveCast(ctx, runID, bytes.NewReader([]byte("batch"))); err != nil {
+			t.Fatalf("SaveCast: %v", err)
+		}
+		if err := s.SaveCastNamed(ctx, runID, "sess-a", bytes.NewReader([]byte("attach"))); err != nil {
+			t.Fatalf("SaveCastNamed: %v", err)
+		}
+		cut, cancel := context.WithCancel(ctx)
+		cancel()
+		_, _ = del.DeleteRun(cut, runID) // either answer is fine; the store must still be able to finish
+		if _, err := del.DeleteRun(ctx, runID); err != nil {
+			t.Fatalf("DeleteRun after a cut attempt: %v", err)
+		}
+		if _, err := del.DeleteRun(ctx, runID); err != nil {
+			t.Fatalf("DeleteRun repeated: %v", err)
+		}
+		for _, key := range []string{runID, recording.CastKey(runID, "sess-a")} {
+			if _, err := s.OpenCast(ctx, key); !errors.Is(err, recording.ErrErased) {
+				t.Errorf("OpenCast(%q) after erasure = %v, want ErrErased", key, err)
+			}
+		}
+		if err := s.SaveCast(ctx, runID, bytes.NewReader([]byte("late"))); !errors.Is(err, recording.ErrErased) {
+			t.Errorf("SaveCast after erasure = %v, want ErrErased", err)
 		}
 	})
 

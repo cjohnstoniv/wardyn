@@ -99,6 +99,20 @@ type Channel struct {
 	// Helo is the name EHLO announces; empty announces "localhost". A relay that rejects a non-FQDN
 	// HELO needs this set to a name it accepts.
 	Helo string `json:"helo"`
+
+	// Entra makes a teams channel send an Entra app-only access token to a Workflows trigger whose callers are
+	// limited to the tenant. Absent, the channel is unauthenticated, as before.
+	Entra *EntraAuth   `json:"entra"`
+	entra *entraSource // built by validate; shared by every copy of this Channel
+}
+
+// EntraAuth is the client-credentials identity of a teams channel.
+type EntraAuth struct {
+	TenantID     string `json:"tenant_id"`
+	ClientID     string `json:"client_id"`
+	ClientSecret string `json:"client_secret"`
+	Authority    string `json:"authority"` // optional, default https://login.microsoftonline.com
+	Audience     string `json:"audience"`  // optional, default https://service.flow.microsoft.com/
 }
 
 // Parse validates raw and returns the config. An empty value means notifications are off and returns
@@ -281,6 +295,9 @@ func (ch *Channel) validate() error {
 			shown = ch.Type
 		}
 		return fmt.Errorf("approval notify config: channel %q: type %q is not one this build implements (%s)", ch.ID, shown, strings.Join(implementedTypes, ", "))
+	}
+	if err := ch.validateEntra(); err != nil {
+		return err
 	}
 	if ch.Type == TypeSMTP {
 		return ch.validateSMTP()

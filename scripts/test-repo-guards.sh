@@ -161,7 +161,7 @@ NOTIFY_EXEMPT="e2e-live notify-new-lanes migration-merge-check test-e2e-concurre
 # (the e2e quarantine's rule, #3219). Past it this guard fails until the job joins notify-new-lanes.needs
 # and release.yml's watched= (green-by-tree.sh matches a matrix job's "name (leg)" rows, #3439), or the
 # date is renewed in a reviewed change. Empty while no job is waiting.
-NOTIFY_EXEMPT_UNTIL="kind-node-restart=2026-12-06 kind-agent-sandbox-keep-walk=2026-12-06 released-agent-base-run=2026-12-06 cp-outage-kind=2026-12-08 cp-outage-compose=2026-12-08 cp-outage-weekly=2026-12-08 kind-outage-recover-walk=2026-12-08 kind-server-outage-walk=2026-12-10 outage-recover-docker-weekly=2026-12-08 kind-tetragon-enforce-qual=2026-12-17"
+NOTIFY_EXEMPT_UNTIL="kind-node-restart=2026-12-20 kind-agent-sandbox-keep-walk=2026-12-20 released-agent-base-run=2026-12-20 cp-outage-kind=2026-12-20 cp-outage-compose=2026-12-20 cp-outage-weekly=2026-12-20 kind-outage-recover-walk=2026-12-20 kind-server-outage-walk=2026-12-20 outage-recover-docker-weekly=2026-12-20 kind-tetragon-enforce-qual=2026-12-17"
 # notify_exempt_until_problems "<job=date ...>" "<exempt jobs>" <today>: one line per bad entry.
 notify_exempt_until_problems() {
     local pair job until max
@@ -729,7 +729,7 @@ else
     promote_copy="$(yq -r '.jobs.promote.steps[] | select(.name | test("^Promote, sign and attest each image")) | .run' "$REL" | nocomment)"
     printf '%s' "$promote_copy" | grep -E '^[[:space:]]*cosign copy --force ' >/dev/null \
         && printf '%s' "$promote_copy" | grep -F 'test "$got" = "$DIGEST"' >/dev/null \
-        || { bad "$REL: the promote job's copy step must run cosign copy --force (a final tag's :latest already exists, and cosign refuses to move it without) and then check the tag's digest equals \$DIGEST"; stage_fail=1; }
+        || { bad "$REL: the promote job's copy step must run cosign copy --force (cosign copy refuses to move a tag that already holds a different digest, as a re-run of the job finds on its versioned tags; see the comment above the step) and then check the tag's digest equals \$DIGEST"; stage_fail=1; }
     for pat in '^[[:space:]]*cosign sign --yes ' '^[[:space:]]*cosign attest --yes --type cyclonedx ' '^[[:space:]]*syft "registry:' 'refusing to attest it' 'set -euo pipefail; promote_one'; do
         printf '%s' "$promote_copy" | grep -E -- "$pat" >/dev/null \
             || { bad "$REL: the promote job's loop no longer has a command matching '$pat' — a promoted image would lose its signature, SBOM attestation, or its per-image failure isolation"; stage_fail=1; }

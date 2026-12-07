@@ -38,7 +38,7 @@ func (s *Server) reviveBelowRecordingOutput(ctx context.Context, run types.Agent
 		return nil
 	}
 	s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.revive", run.ID.String(), "denied",
-		mustJSON(map[string]any{"subject": run.CreatedBy, "reason": reasonRecordingOnlyRefused})))
+		reviveDeniedData(ctx, map[string]any{"subject": run.CreatedBy, "reason": reasonRecordingOnlyRefused})))
 	return reviveRefused(http.StatusConflict, reasonRecordingOnlyRefused, recordingOnlyReviveMsg)
 }
 

@@ -23,11 +23,12 @@
 # skips with `go test -skip`; the file is validated first and an expired or malformed entry exits 1.
 # Its format and rules are the ones in ui/e2e/quarantine.txt (scripts/lib/e2e-quarantine.sh).
 # Exit code mirrors the test run (non-zero if any test failed).
-# WARDYN_TEST_REPORT_SPLIT_BIN=<test binary> and WARDYN_TEST_REPORT_SPLIT_PKG=<its import path> run that package as
-# WARDYN_TEST_REPORT_SPLIT_N (3) concurrent slices of the binary, beside `go test` over every other package; only
-# -race, -tags and ./... may be passed then. The binary must be built with this run's build and coverage flags
-# (ci.yml's go job builds it in scripts/ci-api-prebuild.sh). Every top-level test the binary lists must be selected
-# by exactly one slice and must report an outcome there (scripts/lib/test_slices.py), or the suite fails.
+# WARDYN_TEST_REPORT_SPLIT_DIR=<dir> and WARDYN_TEST_REPORT_SPLIT_PKG=<an import path> run that package as concurrent
+# slices of prebuilt test binaries, beside `go test` over every other package; only -race, -tags and ./... may be passed
+# then. The directory holds what `scripts/ci-api-prebuild.sh --slices N` writes (ci.yml's go job): slices.re (one
+# `-test.run` pattern per line, so N is its line count), all.list (every top-level test) and slice-<i>.test, each binary
+# built with this run's build and coverage flags and holding only slice i's tests. Every name in all.list must be
+# selected by exactly one slice and must report an outcome there (scripts/lib/test_slices.py), or the suite fails.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -36,14 +37,18 @@ shift
 PKGS=("$@")
 if [ ${#PKGS[@]} -eq 0 ]; then PKGS=("./..."); fi
 
-SPLIT_BIN="${WARDYN_TEST_REPORT_SPLIT_BIN:-}"
+SPLIT_DIR="${WARDYN_TEST_REPORT_SPLIT_DIR:-}"
 SPLIT_PKG="${WARDYN_TEST_REPORT_SPLIT_PKG:-}"
-SPLIT_N="${WARDYN_TEST_REPORT_SPLIT_N:-3}"
-if [ -n "$SPLIT_BIN" ]; then
+if [ -n "$SPLIT_DIR" ]; then
   split_die() { echo ">> SPLIT: $*" >&2; exit 2; }
-  [ -n "$SPLIT_PKG" ] || split_die "WARDYN_TEST_REPORT_SPLIT_BIN is set without WARDYN_TEST_REPORT_SPLIT_PKG"
-  [ -x "$SPLIT_BIN" ] || split_die "$SPLIT_BIN is not an executable test binary (did the prebuild run?)"
-  [[ "$SPLIT_N" =~ ^[1-9][0-9]*$ ]] || split_die "WARDYN_TEST_REPORT_SPLIT_N must be a positive integer, not '$SPLIT_N'"
+  [ -n "$SPLIT_PKG" ] || split_die "WARDYN_TEST_REPORT_SPLIT_DIR is set without WARDYN_TEST_REPORT_SPLIT_PKG"
+  [ -d "$SPLIT_DIR" ] || split_die "$SPLIT_DIR is not a directory (did the prebuild run?)"
+  SPLIT_DIR="$(cd "$SPLIT_DIR" && pwd)"
+  [ -s "$SPLIT_DIR/slices.re" ] && [ -s "$SPLIT_DIR/all.list" ] || split_die "$SPLIT_DIR has no slices.re or all.list (did the prebuild run?)"
+  SPLIT_N="$(wc -l < "$SPLIT_DIR/slices.re")"
+  for i in $(seq 1 "$SPLIT_N"); do
+    [ -x "$SPLIT_DIR/slice-$i.test" ] || split_die "$SPLIT_DIR/slice-$i.test is not an executable test binary (did the prebuild run?)"
+  done
   command -v python3 >/dev/null 2>&1 || split_die "python3 is needed to split $SPLIT_PKG"
   split_tags="" split_args=() split_want=0 split_all=0
   for a in "${PKGS[@]}"; do
@@ -62,7 +67,7 @@ if [ -n "$SPLIT_BIN" ]; then
   mapfile -t split_rest < <(grep -vxF "$SPLIT_PKG" <<<"$split_pkgs")
   [ "${#split_rest[@]}" -gt 0 ] || split_die "no package is left to run beside $SPLIT_PKG"
   PKGS=("${split_args[@]}" "${split_rest[@]}")
-  SPLIT_DIR="$(go list -f '{{.Dir}}' ${split_tags:+-tags "$split_tags"} "$SPLIT_PKG")" || split_die "go list $SPLIT_PKG failed"
+  SPLIT_PKGDIR="$(go list -f '{{.Dir}}' ${split_tags:+-tags "$split_tags"} "$SPLIT_PKG")" || split_die "go list $SPLIT_PKG failed"
 fi
 
 OUT="$ROOT/test/reports/go/${WARDYN_TEST_REPORT_NAME:-$SUITE}"
@@ -117,7 +122,7 @@ echo ">> running suite '$SUITE': go test -json $(echo "${PKGS[*]}" | cut -c1-300
 # -timeout 40m, not go's 10m per-package default: internal/api's PG suite alone runs about 10 minutes
 # on a hosted runner, and a -timeout expiry is a panic that discards every verdict already produced.
 # The job's timeout-minutes is the real bound; a suite's own -timeout in PKGS comes later and wins.
-if [ -z "$SPLIT_BIN" ]; then
+if [ -z "$SPLIT_DIR" ]; then
 if [ "${WARDYN_TEST_REPORT_COVER:-1}" = "0" ]; then
   rm -f "$OUT/cover.out" "$OUT/coverage.html" "$OUT/coverage-func.txt"
   go test -json -timeout 40m ${SKIP_ARGS[@]+"${SKIP_ARGS[@]}"} "${PKGS[@]}" > "$OUT/test-output.json"
@@ -126,16 +131,15 @@ else
 fi
 GO_EXIT=$?
 else
-  # The slices run the prebuilt binary as cmd/go would: from the package directory, through test2json, with
+  # The slices run each prebuilt binary as cmd/go would: from the package directory, through test2json, with
   # -test.paniconexit0, its own coverage directory and GOROOT/bin first on PATH (go1.27 cmd/go/internal/test).
   rm -f "$OUT"/split-*
-  (cd "$SPLIT_DIR" && "$SPLIT_BIN" -test.list='.*') > "$OUT/split-all.list" \
-    || { echo ">> SPLIT: $SPLIT_BIN -test.list failed" >&2; exit 1; }
-  mapfile -t split_re < <(python3 -I "$ROOT/scripts/lib/test_slices.py" split "$SPLIT_N" < "$OUT/split-all.list")
+  cp "$SPLIT_DIR/all.list" "$OUT/split-all.list"
+  mapfile -t split_re < "$SPLIT_DIR/slices.re"
   [ "${#split_re[@]}" = "$SPLIT_N" ] || { echo ">> SPLIT: wanted $SPLIT_N slice patterns, got ${#split_re[@]}" >&2; exit 1; }
   for i in $(seq 1 "$SPLIT_N"); do
-    (cd "$SPLIT_DIR" && "$SPLIT_BIN" -test.list="${split_re[$((i - 1))]}") > "$OUT/split-$i.list" \
-      || { echo ">> SPLIT: $SPLIT_BIN -test.list for slice $i failed" >&2; exit 1; }
+    (cd "$SPLIT_PKGDIR" && "$SPLIT_DIR/slice-$i.test" -test.list="${split_re[$((i - 1))]}") > "$OUT/split-$i.list" \
+      || { echo ">> SPLIT: $SPLIT_DIR/slice-$i.test -test.list failed" >&2; exit 1; }
   done
   if [ "${WARDYN_TEST_REPORT_COVER:-1}" = "0" ]; then
     rm -f "$OUT/cover.out" "$OUT/coverage.html" "$OUT/coverage-func.txt"
@@ -152,7 +156,7 @@ else
     flags=(-test.v=test2json -test.paniconexit0 -test.timeout=40m -test.run="${split_re[$((i - 1))]}")
     [ "${#SKIP_ARGS[@]}" -eq 0 ] || flags+=(-test.skip="${SKIP_ARGS[1]}")
     [ "${WARDYN_TEST_REPORT_COVER:-1}" = "0" ] || flags+=(-test.gocoverdir="$gcd" -test.coverprofile="$OUT/split-$i.cover.out")
-    (cd "$SPLIT_DIR" && PATH="$split_path" GOCOVERDIR="$gcd" go tool test2json -t -p "$SPLIT_PKG" "$SPLIT_BIN" "${flags[@]}") \
+    (cd "$SPLIT_PKGDIR" && PATH="$split_path" GOCOVERDIR="$gcd" go tool test2json -t -p "$SPLIT_PKG" "$SPLIT_DIR/slice-$i.test" "${flags[@]}") \
       > "$OUT/split-$i.json" &
     split_pids+=("$!")
   done
@@ -181,7 +185,7 @@ else
   done
   split_pairs=()
   for i in $(seq 1 "$SPLIT_N"); do split_pairs+=("$OUT/split-$i.list,$OUT/split-$i.json"); done
-  echo ">> $SPLIT_PKG as $SPLIT_N slices of $(basename "$SPLIT_BIN")"
+  echo ">> $SPLIT_PKG as $SPLIT_N slices of the binaries in $SPLIT_DIR"
   python3 -I "$ROOT/scripts/lib/test_slices.py" check "$OUT/split-all.list" "$OUT/split-skipped.list" "${split_pairs[@]}" \
     || GO_EXIT=1
   rm -f "$OUT"/split-*.json

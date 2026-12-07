@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import type { RecordResult, SetupModelProvider, SetupStatus, Workspace } from "../../../lib/types";
@@ -57,6 +57,7 @@ vi.mock("../../../lib/api/permissions", async () => {
 });
 
 import { toast } from "sonner";
+import { clearAccountToasts } from "../../../lib/account-toasts";
 import { WorkspaceDetailScreen } from "./workspace-detail";
 import { WORKSPACE_HOSTS } from "../../wardyn/copy/workspace-hosts";
 import { HttpError, setExpectedPrincipal } from "../../../lib/api/core";
@@ -433,5 +434,40 @@ describe("WorkspaceDetailScreen — Allowed hosts, removable means the remove pa
     const parked = await screen.findByRole("button", { name: "Remove evil.example.com" });
     expect(parked).toBeDisabled();
     expect(parked).toHaveAccessibleDescription(SECURITY_ONLY_REASON);
+  });
+});
+
+// The page stays mounted while a sign-out waits and the sign-in gate shares the notice store, so a removal's notice
+// (it names a host) belongs to the sign-in that asked for it.
+describe("a host removal that finishes after sign-out", () => {
+  const confirmRemove = async (user: ReturnType<typeof userEvent.setup>, host: string) => {
+    await user.click(await screen.findByRole("button", { name: `Remove ${host}` }));
+    const dialog = await screen.findByRole("alertdialog");
+    await user.click(within(dialog).getByRole("button", { name: WORKSPACE_HOSTS.CONFIRM }));
+  };
+
+  it.each([
+    ["allowed", "registry.npmjs.org", () => setApprovedEgressMock, { approved_egress: ["registry.npmjs.org"] }],
+    ["denied", "evil.example.com", () => setDeniedEgressMock, { denied_egress: ["evil.example.com"] }],
+  ])("posts no %s-host notice, success or failure", async (_name, host, mock, over) => {
+    for (const settle of ["resolve", "reject"] as const) {
+      vi.mocked(toast.success).mockClear();
+      vi.mocked(toast.error).mockClear();
+      cleanup();
+      getWorkspaceMock.mockResolvedValue(ws(over));
+      let land: (v: unknown) => void = () => {};
+      let fail: (e: unknown) => void = () => {};
+      mock().mockReturnValue(new Promise((res, rej) => ((land = res), (fail = rej))));
+      const user = userEvent.setup({ pointerEventsCheck: 0 });
+      renderDetail();
+      await confirmRemove(user, host);
+      await waitFor(() => expect(mock()).toHaveBeenCalled());
+      clearAccountToasts();
+      if (settle === "resolve") land(ws({}));
+      else fail(new Error("refused"));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
+    }
   });
 });

@@ -439,13 +439,14 @@ func TestMacOSVMRemoveDeletesBasesAndCacheOnly(t *testing.T) {
 }
 
 // fakeHelper is a wardyn-macvm that appends each call's arguments to a file and answers probe with
-// probeExit; it claims no entry. It answers the args file.
+// probeExit; it claims no entry. It answers the args file. Beside it, env gets "<command> clt=<value>" a call,
+// the value of macvm.EnvCLTRetry it was given, or unset.
 func fakeHelper(t *testing.T, probeExit int) (helper, args string) {
 	t.Helper()
 	bin := t.TempDir()
 	args = filepath.Join(bin, "args")
 	helper = filepath.Join(bin, "wardyn-macvm")
-	script := "#!/bin/sh\necho \"$@\" >>" + args + "\nif [ \"$1\" = probe ]; then echo '{\"host\":\"ok\",\"provisioning\":\"this build has no guest provisioning\",\"thermal\":\"nominal\"}'; exit " +
+	script := "#!/bin/sh\necho \"$@\" >>" + args + "\necho \"$1 clt=${" + macvm.EnvCLTRetry + "-unset}\" >>" + filepath.Join(bin, "env") + "\nif [ \"$1\" = probe ]; then echo '{\"host\":\"ok\",\"provisioning\":\"this build has no guest provisioning\",\"thermal\":\"nominal\"}'; exit " +
 		strconv.Itoa(probeExit) + "; fi\n"
 	if err := os.WriteFile(helper, []byte(script), 0o700); err != nil {
 		t.Fatal(err)

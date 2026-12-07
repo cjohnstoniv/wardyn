@@ -86,6 +86,37 @@ func TestSpoolSink_RenegotiatesOrgRecordVersionBothWays(t *testing.T) {
 	}
 }
 
+// A session accepted before the runner's first connect has version 1's grant. The first version the organisation names
+// ends it only when that version's grant differs, as a proxy reads its grant only at its accept; the reconnect gets the
+// new grant and stays open when a later connect names the same version. A first version of 1 leaves the session open.
+func TestSpoolSink_FirstVersionReconcilesProvisionalSessions(t *testing.T) {
+	for _, first := range []int{1, 2, 3} {
+		h := newSinkHarness(t)
+		c := h.dial(h.key, inst)
+		if acc := mustRead(t, c, proxy.FrameAccept); acc.Trace || acc.OrgRecordVersion != 1 {
+			t.Fatalf("an accept before any connect = %+v, want version 1's grant", acc)
+		}
+		mustRead(t, c, proxy.FrameGrant)
+		h.sink.org.Set(first)
+		if first > 1 {
+			if f, err := read(t, c); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("first version %d: the session with version 1's grant stayed open: %+v (%v)", first, f, err)
+			}
+			h.waitEnded(1)
+			c = h.dial(h.key, inst)
+			if acc := mustRead(t, c, proxy.FrameAccept); !acc.Trace || acc.OrgRecordVersion != first {
+				t.Fatalf("first version %d: the reconnect's accept = %+v, want trace and org_record_version %d", first, acc, first)
+			}
+			mustRead(t, c, proxy.FrameGrant)
+			h.sink.org.Set(first) // a later connect naming the same version
+		}
+		_ = c.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		if f, err := proxy.ReadSinkFrame(c); !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("first version %d: a session whose grant matches was touched: %+v (%v)", first, f, err)
+		}
+	}
+}
+
 func TestSpoolSink_StartsOffline(t *testing.T) {
 	h := newSinkHarness(t)
 	if acc := h.acceptAt(0); acc.Trace {

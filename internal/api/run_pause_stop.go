@@ -391,11 +391,19 @@ func (s *Server) claimStoppedResume(ctx context.Context, sp store.RunStopPauser,
 	if err = s.refuseLocalContained(ctx, cur); err != nil {
 		return cur, resumeAt, false, err
 	}
-	if err = s.reconcileStoppedResume(ctx, cur); err != nil {
-		return cur, resumeAt, false, err
-	}
+	// Whether the start is still owed is read ahead of the reconcile (which leaves it as it was), so a Resume that
+	// owes a start is refused for a runner that left its pool before it settles, thaws or claims anything. One
+	// that owes none only clears a completed transition, and is not asked.
 	owed, err := s.agentStartOwed(ctx, id)
 	if err != nil {
+		return cur, resumeAt, false, err
+	}
+	if owed {
+		if err = s.stoppedResumePoolRefusal(ctx, cur, actorType, principal); err != nil {
+			return cur, resumeAt, false, err
+		}
+	}
+	if err = s.reconcileStoppedResume(ctx, cur); err != nil {
 		return cur, resumeAt, false, err
 	}
 	if owed && cur.PausedReason == types.PauseStopped {

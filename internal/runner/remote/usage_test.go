@@ -6,6 +6,7 @@ package remote
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -50,8 +51,8 @@ func TestRemoteUsage_OldRunnerNoReading(t *testing.T) {
 	s := New("r1", tr, Options{})
 	for i := 0; i < 2; i++ {
 		got, err := s.SampleUsage(context.Background(), []string{"runner:r1/a"})
-		if err != nil || len(got) != 0 {
-			t.Fatalf("got %v err %v, want no reading and no error", got, err)
+		if !errors.Is(err, runner.ErrActivityUnavailable) || len(got) != 0 {
+			t.Fatalf("got %v err %v, want no reading and ErrActivityUnavailable: an older runner cannot report", got, err)
 		}
 	}
 	tr.err = &runnerwire.Error{Code: runnerwire.CodeInternal, Message: "boom"}
@@ -101,8 +102,15 @@ func TestRemoteUsage_InnerRefMapping(t *testing.T) {
 		t.Errorf("asked %v, want only the runner's own ref", tr.asked)
 	}
 	tr.offline = true
-	if got, err := s.SampleUsage(context.Background(), []string{"runner:r1/a"}); err != nil || got != nil || len(tr.asked) != 1 {
-		t.Errorf("offline: %v %v asked %d", got, err, len(tr.asked))
+	if got, err := s.SampleUsage(context.Background(), []string{"runner:r1/a"}); !errors.Is(err, runner.ErrActivityUnavailable) || got != nil || len(tr.asked) != 1 {
+		t.Errorf("offline: %v %v asked %d, want nothing sent and ErrActivityUnavailable: an offline runner cannot report", got, err, len(tr.asked))
+	}
+	// Refs none of which is this runner's were never asked of it: that is not an empty answer.
+	if got, err := s.SampleUsage(context.Background(), []string{"runner:r2/b", "plain"}); !errors.Is(err, runner.ErrActivityUnavailable) || got != nil || len(tr.asked) != 1 {
+		t.Errorf("no ref of this runner: %v %v asked %d, want no reading, nothing sent and ErrActivityUnavailable", got, err, len(tr.asked))
+	}
+	if got, err := s.SampleUsage(context.Background(), nil); err != nil || got != nil {
+		t.Errorf("no refs: %v %v, want no reading and no error", got, err)
 	}
 }
 

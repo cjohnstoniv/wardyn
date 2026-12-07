@@ -20,7 +20,7 @@ import (
 // kind for a run that is not waiting.
 func TestRunGetCmd_QueuedShowsPositionAndDeadline(t *testing.T) {
 	runID, poolID := uuid.New(), uuid.New()
-	queuedAt := time.Date(2026, 10, 12, 9, 0, 0, 0, time.UTC)
+	queuedAt := time.Now().UTC().Truncate(time.Second)
 	for _, tc := range []struct {
 		name  string
 		queue *types.RunQueue
@@ -175,5 +175,47 @@ func TestServiceLine(t *testing.T) {
 		if got := serviceLine(tc.run, now); got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// `run get` on a RUNNING run with a recorded pause prints the time and reason, worded as Wardyn's record; a
+// run with no recorded pause, and a terminal run, print none.
+func TestRunGetCmd_PrintsTheRecordedPause(t *testing.T) {
+	runID := uuid.New()
+	pausedAt := time.Now().UTC().Truncate(time.Second)
+	for _, tc := range []struct {
+		name   string
+		state  types.RunState
+		paused *time.Time
+		want   string
+	}{
+		{"recorded", types.RunRunning, &pausedAt, "paused since " + pausedAt.Format(time.RFC3339) + " (manual), as Wardyn's record has it"},
+		{"none recorded", types.RunRunning, nil, ""},
+		{"terminal", types.RunCompleted, &pausedAt, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				run := types.AgentRun{ID: runID, Agent: "claude-code", State: tc.state, CreatedAt: pausedAt}
+				if tc.paused != nil {
+					run.PausedAt, run.PausedReason = tc.paused, types.PauseManual
+				}
+				_ = json.NewEncoder(w).Encode(run)
+			}))
+			defer srv.Close()
+			out := &strings.Builder{}
+			root := rootCmd()
+			root.SetArgs([]string{"run", "get", runID.String(), "--url", srv.URL, "--token", "tok"})
+			root.SetOut(out)
+			root.SetErr(&strings.Builder{})
+			if err := root.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if tc.want != "" && !strings.Contains(out.String(), tc.want) {
+				t.Errorf("run get output lacks %q:\n%s", tc.want, out)
+			}
+			if tc.want == "" && strings.Contains(out.String(), "paused since") {
+				t.Errorf("run get printed a pause it should not have:\n%s", out)
+			}
+		})
 	}
 }

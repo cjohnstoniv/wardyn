@@ -33,6 +33,9 @@ const (
 	MaxManifestBytes = 4 << 20 // a manifest or index
 	MaxBlobBytes     = 1 << 20 // one signature or bundle blob
 	MaxReferrers     = 64      // referrer descriptors returned
+	MaxReferrerPages = 8       // pages of one referrers listing that are read
+	// MaxReferrerBytes bounds all pages of one referrers listing together.
+	MaxReferrerBytes = 8 << 20
 	MaxRedirects     = 3
 	maxTokenBytes    = 64 << 10
 	defaultTimeout   = 20 * time.Second
@@ -52,6 +55,11 @@ var (
 	ErrDigestMismatch = errors.New("content does not match its digest")
 	// ErrMalformed means the registry answered a referrers index that does not parse: its content, not an outage.
 	ErrMalformed = errors.New("not a valid referrers index")
+	// ErrIncomplete accompanies the descriptors Referrers did read when it could not read the listing to its end:
+	// a later page did not parse or was missing, a Link led off the registry's origin, a page, byte or descriptor
+	// limit was reached with another page named, or matching descriptors were left out for the descriptor limit.
+	// What was read is still returned; an absence of a signature among it is not proof of one.
+	ErrIncomplete = errors.New("the referrers listing was not read to its end")
 	// ErrTooLarge means a response exceeded its bound.
 	ErrTooLarge = errors.New("response larger than its bound")
 
@@ -261,6 +269,9 @@ func (c *RegistryClient) checkRedirect(req *http.Request, via []*http.Request) e
 	if req.URL.Scheme != "https" {
 		return fmt.Errorf("%w: a redirect to an address that is not https", ErrRefusedTarget)
 	}
+	if req.Context().Value(identityReadKey{}) != nil {
+		return fmt.Errorf("%w: the registry redirected a read made with the workload identity", ErrRefusedTarget)
+	}
 	if req.Context().Value(tokenRequestKey{}) != nil && originOf(req.URL) != originOf(via[len(via)-1].URL) {
 		// A token request carries the registry's credential (a Basic header or a refresh token in the body,
 		// which a 307 or 308 replays). It is never followed to another origin.
@@ -297,6 +308,11 @@ type authzGrantKey struct{}
 
 // tokenRequestKey marks a request to a token realm in its context, which redirects inherit.
 type tokenRequestKey struct{}
+
+// identityReadKey marks a read of the repository a workload identity serves (repositoryTokenSource). Such a read
+// follows no redirect: a same-origin redirect keeps the identity's bearer, and could carry it to another
+// repository.
+type identityReadKey struct{}
 
 func originOf(u *url.URL) string {
 	p := u.Port()
@@ -363,7 +379,11 @@ func parseManifest(body []byte, hdr http.Header, wantDigest string) (*Manifest, 
 
 // Referrers lists the manifests that name subject, through the referrers API and, when the registry answers
 // 404, the tag schema (sha256-<hex>). A non-empty artifactType filters, client-side as well, because the
-// fallback and some registries ignore the query. At most MaxReferrers descriptors are returned.
+// fallback and some registries ignore the query. A referrers listing is followed through its Link (rel="next")
+// pages, resolved against the URL that answered the last page and followed only while the answer and the next page
+// stay on the origin the registry was asked at; at most MaxReferrerPages and MaxReferrerBytes in all, and at most
+// MaxReferrers descriptors are returned. When the listing cannot be read to its end (see ErrIncomplete) the
+// descriptors read so far are returned with that error.
 func (c *RegistryClient) Referrers(ctx context.Context, ref Ref, subject, artifactType string) ([]Descriptor, error) {
 	if !sha256Re.MatchString(subject) {
 		return nil, fmt.Errorf("subject %q is not a sha256 digest", subject)
@@ -372,27 +392,91 @@ func (c *RegistryClient) Referrers(ctx context.Context, ref Ref, subject, artifa
 	if artifactType != "" {
 		q = url.Values{"artifactType": {artifactType}}
 	}
-	body, hdr, err := c.fetch(ctx, ref, "referrers/"+subject, q, ociIndex, MaxManifestBytes)
+	origin := c.registryURL(ref, "referrers/"+subject, q)
+	body, hdr, final, err := c.fetchURL(ctx, ref, origin, ociIndex, MaxManifestBytes)
 	if errors.Is(err, ErrNotFound) {
 		body, hdr, err = c.fetch(ctx, ref, "manifests/"+tagOf(subject), nil, ociIndex, MaxManifestBytes)
 		if errors.Is(err, ErrNotFound) {
 			return nil, nil
 		}
+		final = nil // the tag schema has no pages
 	}
-	if err != nil {
-		return nil, err
-	}
-	m, err := parseManifest(body, hdr, "")
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrMalformed, err)
-	}
-	out := make([]Descriptor, 0, min(len(m.Manifests), MaxReferrers))
-	for _, d := range m.Manifests {
-		if (artifactType == "" || d.ArtifactType == artifactType) && len(out) < MaxReferrers {
-			out = append(out, d)
+	var out []Descriptor
+	read := int64(0)
+	cut := false // a matching descriptor was left out for MaxReferrers
+	for page := 1; ; page++ {
+		if err != nil {
+			if page > 1 && errors.Is(err, ErrNotFound) { // a page the registry named is missing
+				return out, fmt.Errorf("%w: page %d is missing", ErrIncomplete, page)
+			}
+			if page > 1 && errors.Is(err, ErrTooLarge) {
+				return out, fmt.Errorf("%w: page %d is over the byte bound", ErrIncomplete, page)
+			}
+			return nil, err
 		}
+		read += int64(len(body))
+		m, perr := parseManifest(body, hdr, "")
+		if perr != nil {
+			if page > 1 { // the descriptors of the pages before it still count
+				return out, fmt.Errorf("%w: page %d: %w", ErrIncomplete, page, ErrMalformed)
+			}
+			return nil, fmt.Errorf("%w: %w", ErrMalformed, perr)
+		}
+		for _, d := range m.Manifests {
+			if artifactType != "" && d.ArtifactType != artifactType {
+				continue
+			}
+			if len(out) < MaxReferrers {
+				out = append(out, d)
+			} else {
+				cut = true
+			}
+		}
+		next, named := nextPage(origin, final, hdr)
+		switch {
+		case !named && cut:
+			return out, fmt.Errorf("%w: more than %d referrers named", ErrIncomplete, MaxReferrers)
+		case !named:
+			return out, nil
+		case next == nil:
+			return out, fmt.Errorf("%w: the next page is not on the registry's origin", ErrIncomplete)
+		case len(out) >= MaxReferrers || page >= MaxReferrerPages || read >= MaxReferrerBytes:
+			return out, fmt.Errorf("%w: a limit was reached with another page named", ErrIncomplete)
+		}
+		body, hdr, final, err = c.fetchURL(ctx, ref, next, ociIndex, min(MaxManifestBytes, MaxReferrerBytes-read))
 	}
-	return out, nil
+}
+
+// nextPage is the page the response's Link header names as rel="next", and whether it names one. The link is
+// resolved against final, the URL that answered (after any redirect), and is returned only while both final and the
+// page stay on the origin of first, the URL the registry was asked at: the registry's credential is not another
+// origin's, and a link must not steer the check to a host the registry did not choose. A link that does not parse,
+// or leads off that origin, is named and nil.
+func nextPage(first, final *url.URL, hdr http.Header) (*url.URL, bool) {
+	if first == nil || final == nil {
+		return nil, false
+	}
+	for _, h := range hdr.Values("Link") {
+		target, found, malformed := linkNext(h)
+		if malformed {
+			return nil, true // a Link that cannot be read may hide the next page: the listing is not known to end
+		}
+		if !found {
+			continue
+		}
+		if originOf(final) != originOf(first) {
+			return nil, true
+		}
+		t, err := url.Parse(strings.TrimSpace(target))
+		if err != nil {
+			return nil, true
+		}
+		if t = final.ResolveReference(t); originOf(t) != originOf(first) {
+			return nil, true
+		}
+		return t, true
+	}
+	return nil, false
 }
 
 // LegacyTag fetches the cosign tag manifest sha256-<hex><suffix> for subject; suffix is ".sig" or ".att".
@@ -435,12 +519,29 @@ func sum256(b []byte) string { h := sha256.Sum256(b); return "sha256:" + hex.Enc
 
 // fetch GETs https://<registry>/v2/<repo>/<path>, answering a 401 challenge once.
 func (c *RegistryClient) fetch(ctx context.Context, ref Ref, path string, q url.Values, accept string, limit int64) ([]byte, http.Header, error) {
+	body, hdr, _, err := c.fetchURL(ctx, ref, c.registryURL(ref, path, q), accept, limit)
+	return body, hdr, err
+}
+
+func (c *RegistryClient) registryURL(ref Ref, path string, q url.Values) *url.URL {
 	u := &url.URL{Scheme: "https", Host: ref.Registry, Path: "/v2/" + ref.Repo + "/" + path}
 	if q != nil {
 		u.RawQuery = q.Encode()
 	}
+	return u
+}
+
+// fetchURL GETs u, answering a 401 challenge once. It also returns the URL that answered, after any redirect.
+func (c *RegistryClient) fetchURL(ctx context.Context, ref Ref, u *url.URL, accept string, limit int64) ([]byte, http.Header, *url.URL, error) {
 	scope := "repository:" + ref.Repo + ":pull"
-	authz := c.cachedToken(ref.Registry, scope)
+	// One choice of credential per read: a reload of the auth file during it takes effect on the next read.
+	ch := c.choose(ref)
+	src := ch.src
+	key := tokenKey(src, ref.Registry, scope)
+	authz := c.cachedToken(key)
+	if src != nil {
+		ctx = context.WithValue(ctx, identityReadKey{}, true)
+	}
 	for attempt := 0; ; attempt++ {
 		rctx := ctx
 		if authz != "" {
@@ -448,7 +549,7 @@ func (c *RegistryClient) fetch(ctx context.Context, ref Ref, path string, q url.
 		}
 		req, err := http.NewRequestWithContext(rctx, http.MethodGet, u.String(), nil)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if accept != "" {
 			req.Header.Set("Accept", accept)
@@ -458,34 +559,48 @@ func (c *RegistryClient) fetch(ctx context.Context, ref Ref, path string, q url.
 		}
 		resp, err := c.hc.Do(req)
 		if err != nil {
-			return nil, nil, classify(err, ref.Registry, ref.Registry)
+			return nil, nil, nil, classify(err, ref.Registry, ref.Registry)
 		}
 		if resp.StatusCode == http.StatusUnauthorized && originOf(resp.Request.URL) != originOf(u) {
 			// A redirect led to another origin and it sent the challenge, on the first request or after the
 			// registry accepted its credential. The registry's credential is not that origin's and was not sent
 			// there: answering would hand it to a realm the registry never chose.
 			resp.Body.Close()
-			un := c.unavailable(CauseUnauthorized, resp.Request.URL.Host, ref.Registry, nil)
+			un := ch.unavailable(CauseUnauthorized, resp.Request.URL.Host, ref, nil)
 			un.Withheld = true
-			return nil, nil, un
+			return nil, nil, nil, un
 		}
 		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
+			if src != nil && authz != "" {
+				// The registry rejected the identity's token before its expiry: forget it, so the one retry
+				// below mints another.
+				c.dropToken(key, authz)
+				src.invalidate(strings.TrimPrefix(authz, "Bearer "), false)
+			}
 			challenge := resp.Header.Values("Www-Authenticate")
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
 			resp.Body.Close()
-			if authz, err = c.authorize(ctx, ref, challenge, scope); err != nil {
-				return nil, nil, err
+			if authz, err = c.authorize(ctx, ref, challenge, scope, ch); err != nil {
+				return nil, nil, nil, err
 			}
 			if authz != "" {
 				continue
 			}
-			return nil, nil, c.unavailable(CauseUnauthorized, ref.Registry, ref.Registry, nil)
+			return nil, nil, nil, ch.unavailable(CauseUnauthorized, ref.Registry, ref, nil)
 		}
-		return c.finish(resp, ref, limit)
+		if resp.StatusCode == http.StatusUnauthorized && src != nil && authz != "" {
+			// The token just minted for the retry was refused too: forget it and its refresh token, so the next
+			// read exchanges the identity again and a role granted since is used without a restart.
+			c.dropToken(key, authz)
+			src.invalidate(strings.TrimPrefix(authz, "Bearer "), true)
+		}
+		final := resp.Request.URL
+		body, hdr, err := c.finish(resp, ref, limit, ch)
+		return body, hdr, final, err
 	}
 }
 
-func (c *RegistryClient) finish(resp *http.Response, ref Ref, limit int64) ([]byte, http.Header, error) {
+func (c *RegistryClient) finish(resp *http.Response, ref Ref, limit int64, ch credChoice) ([]byte, http.Header, error) {
 	defer resp.Body.Close()
 	answered := resp.Request.URL.Host
 	switch {
@@ -501,20 +616,52 @@ func (c *RegistryClient) finish(resp *http.Response, ref Ref, limit int64) ([]by
 	case resp.StatusCode == http.StatusNotFound:
 		return nil, nil, ErrNotFound
 	case resp.StatusCode == http.StatusUnauthorized:
-		return nil, nil, c.unavailable(CauseUnauthorized, answered, ref.Registry, nil)
+		return nil, nil, ch.unavailable(CauseUnauthorized, answered, ref, nil)
 	case resp.StatusCode == http.StatusForbidden:
-		return nil, nil, c.unavailable(CauseForbidden, answered, ref.Registry, nil)
+		return nil, nil, ch.unavailable(CauseForbidden, answered, ref, nil)
 	}
-	return nil, nil, c.unavailable(CauseServer, answered, ref.Registry, fmt.Errorf("status %d", resp.StatusCode))
+	return nil, nil, ch.unavailable(CauseServer, answered, ref, fmt.Errorf("status %d", resp.StatusCode))
 }
 
-func (c *RegistryClient) unavailable(cause Cause, host, registry string, err error) *Unavailable {
-	has := false
-	if c.auth != nil {
-		a, ok, _ := c.auth.Lookup(normalizeHost(registry))
-		has = ok && (a.Username != "" || a.IdentityToken != "")
+// unavailable is the read's failure, its HasCredential from the read's own credential choice.
+func (ch credChoice) unavailable(cause Cause, host string, ref Ref, err error) *Unavailable {
+	has := ch.src != nil || (ch.have && (ch.cred.Username != "" || ch.cred.IdentityToken != ""))
+	return &Unavailable{Cause: cause, Host: host, Registry: ref.Registry, HasCredential: has, Err: err}
+}
+
+// credChoice is the credential one read uses, chosen once at its start: the auth file's entry for the registry
+// (or the error looking it up), and src, the source that mints the token with a workload identity (ACRIdentity)
+// when the read is one of the repository it serves and the file has no static credential (basic or
+// identitytoken) for the host and could be read. With src the read is an identity read; else an ordinary one.
+type credChoice struct {
+	cred RegistryAuth
+	have bool
+	err  error
+	src  repositoryTokenSource
+}
+
+func (c *RegistryClient) choose(ref Ref) credChoice {
+	var ch credChoice
+	if c.auth == nil {
+		return ch
 	}
-	return &Unavailable{Cause: cause, Host: host, Registry: registry, HasCredential: has, Err: err}
+	host := normalizeHost(ref.Registry)
+	ch.cred, ch.have, ch.err = c.auth.Lookup(host)
+	src, ok := c.auth.(repositoryTokenSource)
+	static := ch.have && (ch.cred.Username != "" || ch.cred.IdentityToken != "")
+	if ok && ch.err == nil && !static && src.serves(host, ref.Repo) {
+		ch.src = src
+	}
+	return ch
+}
+
+// tokenKey is the token cache's key for a read of registry with scope: an identity read's tokens are kept apart
+// from a static credential's, so neither is ever sent for the other.
+func tokenKey(identity repositoryTokenSource, registry, scope string) string {
+	if identity != nil {
+		return "identity|" + registry + "|" + scope
+	}
+	return registry + "|" + scope
 }
 
 // classify maps a transport error to an Unavailable for registry, the one the image ref names. A caller's
@@ -548,10 +695,10 @@ func classify(err error, fallbackHost, registry string) error {
 	return u
 }
 
-func (c *RegistryClient) cachedToken(registry, scope string) string {
+func (c *RegistryClient) cachedToken(key string) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	t, ok := c.tokens[registry+"|"+scope]
+	t, ok := c.tokens[key]
 	if !ok || time.Now().After(t.expires) {
 		return ""
 	}
@@ -561,16 +708,12 @@ func (c *RegistryClient) cachedToken(registry, scope string) string {
 // authorize answers a 401 challenge and returns the Authorization header value, "" when there is nothing
 // to send (no credential for a Basic challenge). A Bearer realm must be https; the credential configured for
 // the registry goes to it only over https, and every realm is dialled through the same guard.
-func (c *RegistryClient) authorize(ctx context.Context, ref Ref, challenges []string, scope string) (string, error) {
+func (c *RegistryClient) authorize(ctx context.Context, ref Ref, challenges []string, scope string, ch credChoice) (string, error) {
 	scheme, params := pickChallenge(challenges)
-	var cred RegistryAuth
-	var have bool
-	if c.auth != nil {
-		var err error
-		if cred, have, err = c.auth.Lookup(normalizeHost(ref.Registry)); err != nil {
-			// A local fault, not the image's content: the check fails as unavailable and is never kept.
-			return "", &Unavailable{Cause: CauseAuthFile, Host: ref.Registry, Registry: ref.Registry, Err: err}
-		}
+	cred, have := ch.cred, ch.have
+	if ch.err != nil {
+		// A local fault, not the image's content: the check fails as unavailable and is never kept.
+		return "", &Unavailable{Cause: CauseAuthFile, Host: ref.Registry, Registry: ref.Registry, Err: ch.err}
 	}
 	switch scheme {
 	case "basic":
@@ -589,37 +732,15 @@ func (c *RegistryClient) authorize(ctx context.Context, ref Ref, challenges []st
 	if realm.Scheme != "https" {
 		return "", &Unavailable{Cause: CauseRefused, Host: realm.Host, Registry: ref.Registry, Err: fmt.Errorf("%w: the token realm is not https", ErrRefusedTarget)}
 	}
+	if ch.src != nil {
+		return c.identityToken(ctx, ch.src, ref, realm, scope)
+	}
 	// The token is cached under the scope fetch computed, whatever spelling the challenge asks for.
 	cacheScope := scope
 	if s := params["scope"]; s != "" {
 		scope = s
 	}
-	q := realm.Query()
-	if s := params["service"]; s != "" {
-		q.Set("service", s)
-	}
-	q.Set("scope", scope)
-	ctx = context.WithValue(ctx, tokenRequestKey{}, true)
-	var req *http.Request
-	if have && cred.IdentityToken != "" {
-		form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {cred.IdentityToken}, "service": {params["service"]}, "scope": {scope}, "client_id": {"wardyn"}}
-		req, err = http.NewRequestWithContext(ctx, http.MethodPost, realm.String(), strings.NewReader(form.Encode()))
-		if req != nil {
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		}
-	} else {
-		realm.RawQuery = q.Encode()
-		rctx := ctx
-		basic := ""
-		if have && cred.Username != "" {
-			basic = "Basic " + base64.StdEncoding.EncodeToString([]byte(cred.Username+":"+cred.Password))
-			rctx = context.WithValue(ctx, authzGrantKey{}, authzGrant{origin: originOf(realm), header: basic})
-		}
-		req, err = http.NewRequestWithContext(rctx, http.MethodGet, realm.String(), nil)
-		if req != nil && basic != "" {
-			req.Header.Set("Authorization", basic)
-		}
-	}
+	req, err := staticTokenRequest(ctx, realm, params["service"], scope, cred, have)
 	if err != nil {
 		return "", err
 	}
@@ -631,11 +752,11 @@ func (c *RegistryClient) authorize(ctx context.Context, ref Ref, challenges []st
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized:
-		return "", c.unavailable(CauseUnauthorized, realm.Host, ref.Registry, nil)
+		return "", ch.unavailable(CauseUnauthorized, realm.Host, ref, nil)
 	case http.StatusForbidden:
-		return "", c.unavailable(CauseForbidden, realm.Host, ref.Registry, nil)
+		return "", ch.unavailable(CauseForbidden, realm.Host, ref, nil)
 	default:
-		return "", c.unavailable(CauseServer, realm.Host, ref.Registry, fmt.Errorf("token request: status %d", resp.StatusCode))
+		return "", ch.unavailable(CauseServer, realm.Host, ref, fmt.Errorf("token request: status %d", resp.StatusCode))
 	}
 	var tok struct {
 		Token       string `json:"token"`
@@ -643,18 +764,87 @@ func (c *RegistryClient) authorize(ctx context.Context, ref Ref, challenges []st
 		ExpiresIn   int    `json:"expires_in"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxTokenBytes)).Decode(&tok); err != nil {
-		return "", c.unavailable(CauseServer, realm.Host, ref.Registry, errors.New("token response is not JSON"))
+		return "", ch.unavailable(CauseServer, realm.Host, ref, errors.New("token response is not JSON"))
 	}
 	if tok.Token == "" {
 		tok.Token = tok.AccessToken
 	}
 	if tok.Token == "" {
-		return "", c.unavailable(CauseServer, realm.Host, ref.Registry, errors.New("token response has no token"))
+		return "", ch.unavailable(CauseServer, realm.Host, ref, errors.New("token response has no token"))
 	}
 	header := "Bearer " + tok.Token
 	ttl := time.Duration(min(max(tok.ExpiresIn, 30), 300)) * time.Second
 	c.keepToken(ref.Registry+"|"+cacheScope, header, time.Now().Add(ttl))
 	return header, nil
+}
+
+// staticTokenRequest asks realm for a token for scope with the auth file's credential: an identitytoken as a
+// refresh token in a POST body, else a GET with the Basic credential, if any, approved for realm's origin alone.
+// Its context marks it a token request, which redirects inherit.
+func staticTokenRequest(ctx context.Context, realm *url.URL, service, scope string, cred RegistryAuth, have bool) (*http.Request, error) {
+	ctx = context.WithValue(ctx, tokenRequestKey{}, true)
+	if have && cred.IdentityToken != "" {
+		form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {cred.IdentityToken}, "service": {service}, "scope": {scope}, "client_id": {"wardyn"}}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, realm.String(), strings.NewReader(form.Encode()))
+		if req != nil {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		return req, err
+	}
+	q := realm.Query()
+	if service != "" {
+		q.Set("service", service)
+	}
+	q.Set("scope", scope)
+	realm.RawQuery = q.Encode()
+	basic := ""
+	if have && cred.Username != "" {
+		basic = "Basic " + base64.StdEncoding.EncodeToString([]byte(cred.Username+":"+cred.Password))
+		ctx = context.WithValue(ctx, authzGrantKey{}, authzGrant{origin: originOf(realm), header: basic})
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, realm.String(), nil)
+	if req != nil && basic != "" {
+		req.Header.Set("Authorization", basic)
+	}
+	return req, err
+}
+
+// identityToken answers a Bearer challenge for a repository src serves, with a token src mints at the registry
+// itself. A realm on another host is refused: the identity's token goes only to the registry, and neither the
+// realm nor the scope the challenge names is used. Its requests follow no redirect.
+func (c *RegistryClient) identityToken(ctx context.Context, src repositoryTokenSource, ref Ref, realm *url.URL, scope string) (string, error) {
+	if normalizeHost(realm.Host) != normalizeHost(ref.Registry) {
+		return "", &Unavailable{Cause: CauseRefused, Host: realm.Host, Registry: ref.Registry, Err: fmt.Errorf("%w: the token realm is not the registry, so the workload identity is not used", ErrRefusedTarget)}
+	}
+	hc := *c.hc
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	tok, expires, err := src.repositoryToken(ctx, &hc, ref.Registry)
+	if err != nil {
+		return "", err
+	}
+	header := "Bearer " + tok
+	if limit := time.Now().Add(300 * time.Second); expires.After(limit) {
+		expires = limit
+	}
+	c.keepToken(tokenKey(src, ref.Registry, scope), header, expires)
+	return header, nil
+}
+
+// repositoryTokenSource mints a repository's pull token itself (ACRIdentity), for the repositories it serves
+// when the auth file has no entry for their host.
+type repositoryTokenSource interface {
+	serves(host, repo string) bool
+	repositoryToken(ctx context.Context, hc *http.Client, registry string) (string, time.Time, error)
+	invalidate(tok string, refresh bool)
+}
+
+// dropToken forgets the cached Bearer header for key when it is header.
+func (c *RegistryClient) dropToken(key, header string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.tokens[key].header == header {
+		delete(c.tokens, key)
+	}
 }
 
 // keepToken caches a Bearer header until expires. One client serves the daemon's life and every repository

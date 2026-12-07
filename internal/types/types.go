@@ -657,10 +657,19 @@ type ApprovalRequest struct {
 	// unit_admins, group:<name>, then security), projected at response time and never stored. Nil when no rule
 	// governs the row.
 	Deciders []string `json:"deciders,omitempty"`
-	// MaxScope and SecondHuman are that rule's own max_scope and second_human, projected beside Deciders and
-	// never stored. A deployment's four-eyes switch can require a second person where the rule does not.
+	// MaxScope is the widest scope a decision on this row may take, as POST /approvals/{id}/approve would cap it:
+	// the rule's own max_scope, else run on an egress row (a decision on one host never reaches the workspace's
+	// allowlist through a rule's decider), else once while the rules cannot be read. SecondHuman is that rule's
+	// second_human. Both are projected beside Deciders and never stored. A deployment's four-eyes switch can
+	// require a second person where the rule does not.
 	MaxScope    ApprovalScope `json:"max_scope,omitempty"`
 	SecondHuman bool          `json:"second_human,omitempty"`
+	// RulesUnreadable is true on a PENDING row a deciders rule could govern (an egress, credential, push, file
+	// download, Azure DevOps, MCP or Kubernetes hold) when the rules, the unit tree or the run could not be read
+	// for this response: a security caller then decides it under the narrowest rule (once, with a second person) and
+	// anyone else's decision is refused. Projected at response time, never stored; absent (an older server) reads as
+	// false, and is absent on a row whose rules were read, whether or not any governs it.
+	RulesUnreadable bool `json:"rules_unreadable,omitempty"`
 	// RequestedBy is the run's creator, projected at response time and never stored, on a PENDING row served to
 	// a decider who is not that creator (GET /approvals?decidable_by=me). Absent on the creator's own row.
 	RequestedBy string `json:"requested_by,omitempty"`
@@ -853,10 +862,10 @@ type APIToken struct {
 	// that existed their order once. 0 only for a token written by a replica that predates it, which a
 	// revocation cutoff orders on CreatedAt. Never on the wire.
 	RevSeq int64 `json:"-"`
-	// Kind is APITokenKindAPI for a personal token, APITokenKindInbound for an inbound one, or a CLI kind
-	// (cli_sign_in.go). Never on the wire (Inbound says the one kind a list needs): the name says which
-	// computer a CLI token belongs to.
-	Kind string `json:"-"`
+	// Kind is APITokenKindAPI for a personal token, APITokenKindInbound for an inbound one, APITokenKindAssistant
+	// for an assistant's, or a CLI kind (cli_sign_in.go). A list reads it to tell an assistant token from an api
+	// token; empty from a server that does not send it.
+	Kind string `json:"kind,omitempty"`
 	// CLISessionID is the CLI session a CLI token belongs to; the token stops authenticating when the
 	// session ends. Nil on a personal token. Never on the wire.
 	CLISessionID *uuid.UUID `json:"-"`

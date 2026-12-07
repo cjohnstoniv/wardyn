@@ -203,7 +203,7 @@ func TestPG_RecordingOutputFillsIncompleteStdoutOnlyWithMore(t *testing.T) {
 		}
 	})
 	t.Run("a complete capture after a recording read again", func(t *testing.T) {
-		for _, before := range []string{"a fill", "no row", "a stdout gap"} {
+		for _, before := range []string{"a fill", "no row", "a stdout gap", "a pending row"} {
 			id := persistRun(t, t.Context(), pool, newRun(types.RunCompleted)).ID
 			claim := queuedRecordingClaim(t, pg, id)
 			switch before {
@@ -218,6 +218,11 @@ func TestPG_RecordingOutputFillsIncompleteStdoutOnlyWithMore(t *testing.T) {
 			case "a stdout gap":
 				if gap, err := pg.SaveGapRunOutput(t.Context(), id, "stdout", "", "", 1<<20); err != nil || gap != store.GapRowEmpty {
 					t.Fatalf("gap: %v %v", gap, err)
+				}
+			case "a pending row":
+				// The recording is written over a row that was never captured: it filled no stdout, so no mark.
+				if err := pg.InsertPendingRunOutput(t.Context(), id); err != nil {
+					t.Fatal(err)
 				}
 			}
 			if saved, err := savedRecording(pg.SaveRecordingRunOutput(t.Context(), claim, recordingRow(id, "read again\n"), 0, "run", 1<<20)); err != nil || !saved {

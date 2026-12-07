@@ -67,6 +67,7 @@ func (h *sinkHarness) tightenBytes() (*tls.Conn, uint64) {
 	h.editManifest(func(m map[string]any) {
 		m["last"], m["bytes"] = 10, runnerspool.MaxBytes-runnerspool.LossReserveBytes-runnerspool.GrantRecords*512-(runnerspool.MinRequestReservation+100)
 	})
+	h.waitReady()
 	h.sink.Tick(h.t.Context())
 	mustRead(h.t, c, proxy.FrameGrant)
 	return c, acc.Gen

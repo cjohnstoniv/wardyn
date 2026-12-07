@@ -255,6 +255,9 @@ type liveMaskWriter struct {
 	// capture is the run-output capture's seal and marks (run_output_final.go);
 	// the zero value, which an attach's recording keeps, seals nothing.
 	capture outputCapture
+	// ctx, when set, bounds the corpus reads of a writer whose work ends with
+	// it (a recording read on a budget); nil bounds them by their own timeouts.
+	ctx context.Context
 }
 
 func (w *liveMaskWriter) Write(p []byte) (int, error) {

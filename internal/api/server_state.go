@@ -48,6 +48,8 @@ type Server struct {
 	// buy" is a claim that has to be assertable rather than asserted — capability_batch_test.go's growth law
 	// reads it. One atomic add per row already being compared. Zero value is ready to use.
 	capRowsScanned atomic.Int64
+	// scheduleLanes is where the repeating schedules' sweep resumes each of its queues (run_schedule_repeat.go). Zero value is ready to use.
+	scheduleLanes scheduleLanes
 	// siteConfigSeed is the boot-time WARDYN_SITE_CONFIG_SEED_FILE (nil when
 	// unset), kept for the /setup/status row (site_config_seed.go).
 	siteConfigSeed *SiteConfigSeed
@@ -99,6 +101,10 @@ type Server struct {
 	runOutputDrainWaitOverride, runOutputRetryBaseOverride time.Duration
 	// runOutputRecoverWaitOverride shrinks runOutputRecoverWait for a test.
 	runOutputRecoverWaitOverride time.Duration
+	// runOutputFinishFillWaitOverride shrinks runOutputFinishFillWait for a test.
+	runOutputFinishFillWaitOverride time.Duration
+	// noFill remembers which stdout rows this replica found their recording unable to fill (run_output_recording.go).
+	noFill verdictSet
 	// paneSnapshotTimeoutOverride shrinks the pane snapshot's bound for a test;
 	// zero uses paneSnapshotTimeout (run_output_snapshot.go).
 	paneSnapshotTimeoutOverride time.Duration

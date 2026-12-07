@@ -52,7 +52,12 @@ func TestMacOSVMAgentDriftWaitsUntilServing(t *testing.T) {
 	r := newMacLedgerRig(t)
 	m := r.open(t)
 	var asked int
-	m.toolsUpdate = func(macvm.Manifest) { asked++ }
+	m.toolsUpdate = func(_ macvm.Manifest, cltRetry bool) {
+		if cltRetry {
+			t.Error("the drift update was marked as the Command Line Tools retry")
+		}
+		asked++
+	}
 	driftBase(t, m)
 	m.recompute()
 	m.recompute()
@@ -106,7 +111,7 @@ func TestMacOSVMToolsUpdateRetriedAfterARefusedStart(t *testing.T) {
 	driftNow = func() time.Time { return now }
 	t.Cleanup(func() { driftNow = prevNow })
 	errs := make(chan error, 4)
-	m.toolsUpdate = func(man macvm.Manifest) { errs <- m.startToolsUpdate(context.Background(), man) }
+	m.toolsUpdate = func(man macvm.Manifest, _ bool) { errs <- m.startToolsUpdate(context.Background(), man) }
 	driftBase(t, m)
 	defer serving(m)()
 

@@ -310,6 +310,21 @@ func (s *movePoolStore) ListRunnerPoolCatalogue(context.Context, string, bool) (
 	return slices.Clone(s.rows), nil
 }
 
+// ListRunnerPoolMembers is the catalogue row's executors as members, as the run's pool membership check reads them.
+func (s *movePoolStore) ListRunnerPoolMembers(_ context.Context, id uuid.UUID) ([]types.RunnerPoolMember, error) {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	var out []types.RunnerPoolMember
+	for _, row := range s.rows {
+		if row.Pool.ID == id {
+			for _, e := range row.ExecutorIDs {
+				out = append(out, types.RunnerPoolMember{PoolID: id, RemoteRunnerID: e})
+			}
+		}
+	}
+	return out, nil
+}
+
 // reassign raises the pool's revision, as moving it to another site does, and leaves its members as they were.
 func (s *movePoolStore) reassign() {
 	s.pmu.Lock()

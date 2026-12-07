@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "hosts": [
+    "*.ls.apple.com",
+    "albert.apple.com",
+    "api.apple-cloudkit.com",
+    "api.smoot.apple.com",
+    "bag.itunes.apple.com",
+    "c.apple.news",
+    "gdmf-ados.apple.com",
+    "gsa.apple.com",
+    "iadsdk.apple.com",
+    "init-p01md.apple.com",
+    "init.ess.apple.com",
+    "init.itunes.apple.com",
+    "init.push.apple.com",
+    "ocsp2.apple.com",
+    "pds-init.ess.apple.com",
+    "sas.pcms.apple.com",
+    "stocks-edge.apple.com",
+    "swscan.apple.com",
+    "weather-edge.apple.com",
+    "xp.apple.com"
+  ]
+}

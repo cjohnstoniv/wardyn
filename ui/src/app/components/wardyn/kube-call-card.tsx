@@ -16,10 +16,10 @@
 import * as React from "react";
 import { Check, Loader2, X } from "lucide-react";
 import type { AgentRun, ApprovalRequest, KubeCallScope } from "../../lib/types";
-import { isHeld, isTerminalRunState } from "../../lib/types";
+import { isHeld, isTerminalRunState, rulesUnreadableOff } from "../../lib/types";
 import { relativeTime, absoluteTime } from "../../lib/format";
 import { APPROVAL, APPROVAL_BANNER_LABEL } from "./copy";
-import { APPROVAL_MCP_CALL as MCP } from "./copy/approvals";
+import { APPROVAL_MCP_CALL as MCP, RULES_UNREADABLE } from "./copy/approvals";
 import { KUBE_CALL_CARD as C } from "./copy/files-review";
 import { Button } from "../ui/button";
 import { ApprovalKindChip, Chip } from "./primitives";
@@ -132,7 +132,7 @@ export function KubeCallCard({
             </Button>
           </>
         ) : (
-          <Chip tone="neutral">{MCP.CANNOT_DECIDE}</Chip>
+          <Chip tone="neutral">{rulesUnreadableOff(item) ? RULES_UNREADABLE.RETRY_ONLY : MCP.CANNOT_DECIDE}</Chip>
         )}
         <span className="ml-auto text-xs text-muted-foreground" title={absoluteTime(item.requested_at)}>
           requested {relativeTime(item.requested_at)}

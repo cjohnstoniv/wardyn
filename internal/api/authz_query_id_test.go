@@ -62,7 +62,7 @@ var queryIDMatrix = map[string]queryIDRoute{
 	// filter on what the caller decides (listDecidableByMe), so a foreign run is the same empty 200 an
 	// unknown one gets (TestDecidersNonDecider404Identical).
 	"GET /api/v1/approvals?run_id": {
-		entity: entityRun, readers: []string{"handleListApprovals", "listDecidableByMe"},
+		entity: entityRun, readers: []string{"handleListApprovals", "decidableByRunFilter"},
 		foreign: 404, ownAdmitted: true, pinnedBy: "TestMemberApprovalListByRun",
 	},
 	// A collection endpoint: a foreign run collapses to the same empty 200 an
@@ -257,6 +257,7 @@ var queryParamNotAnID = map[string]string{
 	"actor_type":                "audit filter; narrows an already-scoped feed",
 	"outcome":                   "audit filter; narrows an already-scoped feed",
 	"origin":                    "audit filter, enum device|organisation (parseAuditFilter 400s anything else); narrows an already-scoped feed",
+	"exclude_dest_category":     "audit filter, enum apple_system_service (parseAuditFilter 400s anything else); leaves rows out of an already-scoped feed",
 	"partition":                 "GET /audit/export (security tier): the name of one audit partition. Not a principal's entity: a session below the security tier gets the empty export before the value is read, so it names nothing a member can reach",
 	"form":                      "GET /audit/export?partition=: readable|raw projection of that partition (the same security-tier gate)",
 	"force":                     "operator confirmation flag",

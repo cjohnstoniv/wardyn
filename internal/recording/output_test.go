@@ -10,6 +10,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/cjohnstoniv/wardyn/internal/recording"
 )
@@ -104,5 +105,23 @@ func TestCopyOutput_AndJoinBoundUnterminatedLines(t *testing.T) {
 	err := recording.CopyOutput(t.Context(), io.Discard, io.MultiReader(strings.NewReader(partHeader+`[0,"o","`), event))
 	if !errors.Is(err, recording.ErrInvalidCast) || event.read > (64<<20)+(32<<10) {
 		t.Fatalf("unbounded event: read=%d err=%v", event.read, err)
+	}
+}
+
+// A read that fails inside a line is the read's error, not invalid content: the scanner hands over the line cut short,
+// and a later read of the same bytes may succeed. Only bytes the source gave whole, to a clean end, are invalid.
+func TestCopyOutput_AReadErrorInsideALineIsNotInvalidContent(t *testing.T) {
+	reset := errors.New("connection reset by peer")
+	for name, head := range map[string]string{
+		"inside an event":   partHeader + `[0,"o","first\n"]` + "\n" + `[1,"o","sec`,
+		"inside the header": partHeader[:len(partHeader)/2],
+	} {
+		err := recording.CopyOutput(context.Background(), io.Discard, io.MultiReader(strings.NewReader(head), iotest.ErrReader(reset)))
+		if !errors.Is(err, reset) || errors.Is(err, recording.ErrInvalidCast) {
+			t.Errorf("%s, then a read error: CopyOutput = %v, want the read's error", name, err)
+		}
+		if err := recording.CopyOutput(context.Background(), io.Discard, strings.NewReader(head)); !errors.Is(err, recording.ErrInvalidCast) {
+			t.Errorf("%s, then the end: CopyOutput = %v, want ErrInvalidCast", name, err)
+		}
 	}
 }

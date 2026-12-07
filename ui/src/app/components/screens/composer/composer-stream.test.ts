@@ -73,6 +73,20 @@ describe("resuming", () => {
     vi.useRealTimers();
   });
 
+  it("keeps the connection open for a stored error event and delivers the text that follows it", async () => {
+    vi.useFakeTimers();
+    const seen: string[] = [];
+    const stop = openComposerStream({ sessionId: ID, onEvents: (e) => seen.push(...e.map((x) => `${x.seq}:${x.kind}`)), delayMs: () => 0 });
+    FakeSource.all[0].emit(ev(1, "error", { code: "provider_unreachable", message: "The model did not answer." }));
+    FakeSource.all[0].emit(ev(2, "text", { text: "back again" }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(seen).toEqual(["1:error", "2:text"]);
+    expect(FakeSource.all).toHaveLength(1);
+    expect(FakeSource.all[0].closed).toBe(false);
+    stop();
+    vi.useRealTimers();
+  });
+
   it("falls back to the poll when a stream opens and drops at once twice, as an ended session's does, and the poll tells it ended", async () => {
     const poll = vi.spyOn(assistant, "pollEvents").mockResolvedValue({ events: [], state: "ended", letters: {} });
     const ended = vi.fn();

@@ -131,6 +131,36 @@ func TestMethodAllowed(t *testing.T) {
 	}
 }
 
+// AllowsHostPort is the policy-only verdict for a CONNECT to host:port: a wildcard and allow-all mode allow, a deny of that
+// port refuses, and a deny of another port does not.
+func TestAllowsHostPort(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		spec types.RunPolicySpec
+		host string
+		port int
+		want bool
+	}{
+		{"exact bare allow", types.RunPolicySpec{AllowedDomains: []string{"gw.example.com"}}, "gw.example.com", 443, true},
+		{"covered by a wildcard", types.RunPolicySpec{AllowedDomains: []string{"*.example.com"}}, "gw.example.com", 443, true},
+		{"allowed only on another port", types.RunPolicySpec{AllowedDomains: []string{"gw.example.com:8443"}}, "gw.example.com", 443, false},
+		{"allowed on its own port", types.RunPolicySpec{AllowedDomains: []string{"gw.example.com:8443"}}, "gw.example.com", 8443, true},
+		{"bare allow, that port denied", types.RunPolicySpec{AllowedDomains: []string{"gw.example.com"}, DeniedDomains: []string{"gw.example.com:8443"}}, "gw.example.com", 8443, false},
+		{"bare allow, another port denied", types.RunPolicySpec{AllowedDomains: []string{"gw.example.com"}, DeniedDomains: []string{"gw.example.com:443"}}, "gw.example.com", 8443, true},
+		{"wildcard, host denied", types.RunPolicySpec{AllowedDomains: []string{"*.example.com"}, DeniedDomains: []string{"gw.example.com"}}, "gw.example.com", 443, false},
+		{"allow-all", types.RunPolicySpec{AllowAllEgress: true}, "gw.example.com", 443, true},
+		{"allow-all, that port denied", types.RunPolicySpec{AllowAllEgress: true, DeniedDomains: []string{"gw.example.com:443"}}, "gw.example.com", 443, false},
+		{"nothing allowed", types.RunPolicySpec{}, "gw.example.com", 443, false},
+	} {
+		if got := CompilePolicy(tc.spec).AllowsHostPort(tc.host, tc.port); got != tc.want {
+			t.Errorf("%s: AllowsHostPort(%s, %d) = %v, want %v", tc.name, tc.host, tc.port, got, tc.want)
+		}
+	}
+	if (*Policy)(nil).AllowsHostPort("gw.example.com", 443) {
+		t.Error("a nil policy allowed a host")
+	}
+}
+
 func TestAllowedExactHostExcludesWildcard(t *testing.T) {
 	p := CompilePolicy(types.RunPolicySpec{
 		AllowedDomains: []string{"exact.example.com", "*.wild.example.com"},

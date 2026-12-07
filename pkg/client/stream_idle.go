@@ -47,16 +47,20 @@ var errReconnect = errors.New("client: the stream connection ended")
 
 // progressDeadline closes body once d passes with no call to its progress func, and reports whether it fired.
 // It is reset only by progress, never by a read: a stream of comments or of an event never completed does not
-// hold it off.
+// hold it off. It does not run while the caller's own handler does (pause and resume), so a slow sink is not
+// counted as a silent peer.
 type progressDeadline struct {
-	t     *time.Timer
-	d     time.Duration
-	hit   atomic.Bool
-	bodyC io.Closer
+	t      *time.Timer
+	d      time.Duration
+	hit    atomic.Bool
+	bodyC  io.Closer
+	due    time.Time     // when the timer is due; read and written by the reading goroutine only
+	left   time.Duration // what pause left of the wait
+	paused bool          // pause stopped the timer before it fired
 }
 
 func newProgressDeadline(body io.Closer, d time.Duration) *progressDeadline {
-	p := &progressDeadline{d: d, bodyC: body}
+	p := &progressDeadline{d: d, bodyC: body, due: time.Now().Add(d)}
 	p.t = time.AfterFunc(d, func() {
 		p.hit.Store(true)
 		_ = body.Close()
@@ -66,8 +70,25 @@ func newProgressDeadline(body io.Closer, d time.Duration) *progressDeadline {
 
 func (p *progressDeadline) progress() {
 	if !p.hit.Load() {
+		p.due = time.Now().Add(p.d)
 		p.t.Reset(p.d)
 	}
+}
+
+// pause holds the deadline while the caller's handler runs. resume restarts it with what pause left of the wait, for a
+// frame that was no progress; progress restarts it for a full interval. A deadline that had already fired stays fired.
+func (p *progressDeadline) pause() {
+	if p.paused = p.t.Stop(); p.paused {
+		p.left = max(time.Until(p.due), 0)
+	}
+}
+
+func (p *progressDeadline) resume() {
+	if p.paused && !p.hit.Load() {
+		p.due = time.Now().Add(p.left)
+		p.t.Reset(p.left)
+	}
+	p.paused = false
 }
 func (p *progressDeadline) fired() bool { return p.hit.Load() }
 func (p *progressDeadline) stop()       { p.t.Stop() }
@@ -75,7 +96,7 @@ func (p *progressDeadline) stop()       { p.t.Stop() }
 // sseFrame is one event of a text/event-stream, as dispatched on its blank line.
 type sseFrame struct{ event, id, data string }
 
-// readFrames reads one connection's frames. dispatch returns done to end the stream, known to say it delivered a frame of a type it handles, or an error to
+// readFrames reads one connection's frames. The idle cut is paused while dispatch runs, so a slow handler never ends a healthy stream. dispatch returns done to end the stream, known to say it delivered a frame of a type it handles, or an error to
 // abandon it; only a delivered known frame counts as progress, with the exact line ": keepalive". A frame of any
 // other type is dropped and never resets the idle cut. A deadline cut or a read error
 // comes back wrapping errReconnect.
@@ -91,15 +112,17 @@ func readFrames(sc *bufio.Scanner, pd *progressDeadline, dispatch func(sseFrame)
 				continue
 			}
 			f.data = strings.Join(data, "\n")
+			pd.pause()
 			d, known, err := dispatch(f)
 			f, data = sseFrame{}, nil
 			if err != nil {
 				return false, progressed, err
 			}
 			if !known {
+				pd.resume() // a dropped frame is no progress: the cut resumes with what was left of its wait
 				continue
 			}
-			pd.progress()
+			pd.progress() // a known frame restarts the stopped timer for a full interval, never for the old remainder
 			progressed = true
 			if d {
 				return true, true, nil

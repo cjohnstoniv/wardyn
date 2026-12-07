@@ -160,7 +160,7 @@ func (s *recordAbortStore) ClaimWorkspaceActiveRun(_ context.Context, _ uuid.UUI
 	ws.ActiveRunID = &runID
 	return ws, true, nil
 }
-func (s *recordAbortStore) SetWorkspaceRecordResult(_ context.Context, _ uuid.UUID, _ string, _ json.RawMessage, _ string) (types.Workspace, bool, error) {
+func (s *recordAbortStore) SetWorkspaceRecordResult(_ context.Context, _ uuid.UUID, _ string, _ json.RawMessage, _ string, _ uuid.UUID) (types.Workspace, bool, error) {
 	return s.ws, true, nil
 }
 func (s *recordAbortStore) CreateRun(_ context.Context, run types.AgentRun) (types.AgentRun, error) {

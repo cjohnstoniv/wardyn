@@ -17,6 +17,7 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { scheduledBadgeWord } from "./runs/scheduled-state";
 import { isPausedRun } from "./runs/runs-model";
+import { RUN_PAUSED } from "../wardyn/copy/run-paused";
 import { RUNS_ROW_WORD } from "../wardyn/copy/runs-landing";
 import { AutonomyChip, Chip, ConfinementChip, RunStateBadge } from "../wardyn/primitives";
 import { RUN, RUN_COCKPIT } from "../wardyn/copy";
@@ -65,12 +66,15 @@ function RunProviderChip({ run }: { run: RunDetail }) {
 
 // What the run is doing, as one sentence. A starting run says what it waits on; a run
 // with a decision pending says it is waiting on you; every other state says its own fact.
-function statusSentence(run: RunDetail, terminal: boolean, pendingApprovalCount: number, viewerBlocked: boolean): string {
+function statusSentence(run: RunDetail, terminal: boolean, pendingApprovalCount: number, viewerBlocked: boolean, retryOnly: boolean): string {
   if (run.state === "PENDING" && !run.status_detail?.trim()) return PENDING_NO_DETAIL;
   if (run.state === "STARTING" || run.state === "PENDING") {
     return statusDetailSentence(run.status_detail, run.status_reason) || RUN_HEADER.STARTING;
   }
-  if (!terminal && pendingApprovalCount > 0) return viewerBlocked ? RUN_HEADER.WAITING_FOR_ADMIN : RUN_HEADER.WAITING;
+  if (!terminal && pendingApprovalCount > 0) return viewerBlocked ? (retryOnly ? RUN_HEADER.WAITING_RETRY : RUN_HEADER.WAITING_FOR_ADMIN) : RUN_HEADER.WAITING;
+  // The same pause signal as the state pill and the list: a paused run never says it is working. The sentence
+  // states only what is recorded, never what is executing: a resume may have started the agent already.
+  if (isPausedRun(run)) return run.paused_reason === "resuming" ? RUN_PAUSED.HEADER_RESUMING_SENTENCE : RUN_PAUSED.HEADER_SENTENCE;
   switch (run.state) {
     case "RUNNING":
       return RUN_HEADER.WORKING;
@@ -97,6 +101,7 @@ export function SummaryHeader({
   exitCode,
   pendingApprovalCount = 0,
   viewerBlocked = false,
+  retryOnly = false,
   sandboxHeld = false,
   awaitingReauth = false,
   awaitingAdoConsent = false,
@@ -119,6 +124,8 @@ export function SummaryHeader({
   pendingApprovalCount?: number;
   /** The pending decision is one this viewer cannot make (viewerBlockedOnDecision). */
   viewerBlocked?: boolean;
+  /** The blocked decisions all wait on approval rules that cannot be read (viewerRetryOnly). */
+  retryOnly?: boolean;
   // At least one of those pending approvals is HOLDING the sandbox right now
   // (a wait_for_review first-use gate — the connection is parked until someone
   // decides). Computed by the parent with live-approvals.tsx's own exported
@@ -188,8 +195,13 @@ export function SummaryHeader({
   const supportHelper = useSupportHelper();
   const resolved = useOperatorResolved();
   const canAttach = supportHelper || mayEnterRunOrUnknown(run, principal, operator, resolved);
-  const elapsed = useElapsed(run.created_at, run.ended_at ?? run.updated_at, terminal);
-  const sentence = statusSentence(run, terminal, pendingApprovalCount, viewerBlocked);
+  // A run whose lease ended (a kept run stays RUNNING with no ended_at) ran until lost_at, so its clock stops there:
+  // it does not keep growing while the files are kept, and it does not jump to the cleanup time (ended_at) when the
+  // grace ends. Any other terminal run keeps its own ended_at.
+  const keptEnd = run.lost_reason === "ended" ? run.lost_at : undefined;
+  const endedAt = keptEnd ?? run.ended_at ?? run.updated_at;
+  const elapsed = useElapsed(run.created_at, endedAt, terminal || !!keptEnd);
+  const sentence = statusSentence(run, terminal, pendingApprovalCount, viewerBlocked, retryOnly);
   // The list's chip, so a row and its page say the same thing: a live service's health in place of "Running".
   const paused = isPausedRun(run);
   const health = run.lost_reason === "ended" ? undefined : serviceBadge(run);
@@ -332,8 +344,9 @@ export function SummaryHeader({
         )}
         {/* D9: the pre-agent-start failure class (mount failure, etc.) never gets an exit code at all.
             Independent of the exit chip: a run can show one, the other, both, or neither. Bare server text,
-            no prefix — the state badge already says "Failed". */}
-        {run.failure_hint && (
+            no prefix — the state badge already says "Failed". The bare "exit code N" hint is the exit chip's own
+            number again, so it is left out when the chip shows it. */}
+        {run.failure_hint && run.failure_hint !== `exit code ${exitCode}` && (
           <Chip tone="danger" className="min-w-0 max-w-full" title={run.failure_hint}>
             <span className="block min-w-0 truncate">{run.failure_hint}</span>
           </Chip>
@@ -372,8 +385,8 @@ export function SummaryHeader({
             {run.state === "RUNNING" && canAttach ? "Interactive — attachable" : "Interactive"}
           </Chip>
         )}
-        <span className="text-muted-foreground" aria-label={`${terminal ? "Total run time" : "Running for"} ${elapsed}`}>
-          {terminal ? RUN_HEADER.RAN(elapsed, shortTime(run.ended_at ?? run.updated_at)) : elapsed}
+        <span className="text-muted-foreground" aria-label={`${terminal || keptEnd ? "Total run time" : "Running for"} ${elapsed}`}>
+          {terminal || keptEnd ? RUN_HEADER.RAN(elapsed, shortTime(endedAt)) : elapsed}
         </span>
         {/* #3034: the run's lifetime is two pill menus on the facts row, not a band under the header. */}
         {onLifetimeChanged && <RunEndsControls run={run} onChanged={onLifetimeChanged} />}

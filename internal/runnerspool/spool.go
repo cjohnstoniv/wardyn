@@ -103,12 +103,17 @@ const (
 	Lost     Disposition = "lost"
 )
 
-// LossBasis says whether a pending loss count is exact or an upper bound.
+// LossBasis says how a pending loss count is known.
 type LossBasis string
 
 const (
-	LossExact      LossBasis = "exact"
-	LossUpperBound LossBasis = "upper_bound"
+	// LossExact is the count the stopped proxy reported last, on a stream runnerd read to its end.
+	LossExact LossBasis = "exact"
+	// LossEstimate is the larger of the loss the proxy reported last and the credit it still held: no bound either
+	// way, for that credit may be unused, and a decision the proxy dropped after its last report, which takes no
+	// credit, is not in it. pending_loss keeps the name earlier releases gave it, so their runnerd still opens the
+	// spool; the builtin:spool-lost row calls it estimate.
+	LossEstimate LossBasis = "upper_bound"
 )
 
 // Producer is the remote proxy's durable position: the last sequence with a
@@ -646,7 +651,7 @@ func (m manifest) validRemote() error {
 	if g := m.Grant; g != nil && (m.Producer == nil || g.Gen > m.Gen || g.Base < 0 || g.Base > g.Through || g.Through < m.Producer.Seq || g.Bytes < 0) {
 		return errors.New("invalid spool grant")
 	}
-	if l := m.PendingLoss; l != nil && (l.Count == 0 || (l.Basis != LossExact && l.Basis != LossUpperBound)) {
+	if l := m.PendingLoss; l != nil && (l.Count == 0 || (l.Basis != LossExact && l.Basis != LossEstimate)) {
 		return errors.New("invalid spool pending loss")
 	}
 	return nil
@@ -855,8 +860,8 @@ func addLoss(l *PendingLoss, n uint64, basis LossBasis) *PendingLoss {
 	}
 	out := *l
 	out.Count += n
-	if basis == LossUpperBound {
-		out.Basis = LossUpperBound
+	if basis == LossEstimate {
+		out.Basis = LossEstimate
 	}
 	return &out
 }

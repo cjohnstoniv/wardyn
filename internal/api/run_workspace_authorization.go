@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -67,15 +68,35 @@ func (s *Server) workspaceProvidersRefusal(r *http.Request, target string, repos
 	return nil
 }
 
+// workspaceSavedImage names the image a workspace's base image chose, for a run whose request named none. That
+// reference is the workspace owner's registry coordinate, which a member who may launch the workspace is not
+// served, so a refusal never carries it, whatever its length or characters.
+const workspaceSavedImage = "The workspace's saved base image"
+
 // workspaceBaseImageNoBuilderMsg refuses a run whose image a workspace's base
 // image chose, on a control plane with no image builder. No kind is used as-is:
 // every run's work starts through agent-run, which only the wrap puts in the image
 // (FinalizeBase). It names what works instead.
-const workspaceBaseImageNoBuilderMsg = "The workspace's base image %s needs Wardyn's runner tools added by the image builder " +
+const workspaceBaseImageNoBuilderMsg = workspaceSavedImage + " needs Wardyn's runner tools added by the image builder " +
 	"before a run can use it, and this control plane has no image builder wired, so no run was created. " +
 	"An admin wires the builder (Docker substrate only), or sets the workspace's base image to recommended. " +
 	"A command that needs no model then runs on the stock agent image " +
 	"(or the workspace's convention image where a builder is wired) and needs no model provider."
+
+// workspacePrewrappedTail follows a prewrapped hint on the workspace door: a ready registered digest runs as is, so
+// no wrap or builder is asked for, and the workspace is pointed at the digest.
+const workspacePrewrappedTail = "For a workspace, select the checked digest as its saved base image, or run that digest explicitly, " +
+	"then retry; no run was created."
+
+// workspaceNoBuilderMsg is workspaceBaseImageNoBuilderMsg for the image a workspace chose, or, when msg,
+// validateImageBuildRequest's refusal, starts with the prewrappedHint for it, that hint (naming the saved base
+// image, not its reference) and workspacePrewrappedTail alone.
+func workspaceNoBuilderMsg(msg, image string) string {
+	if strings.HasPrefix(msg, prewrappedHint(image)) {
+		return prewrappedHintFor(workspaceSavedImage, image) + " " + workspacePrewrappedTail
+	}
+	return workspaceBaseImageNoBuilderMsg
+}
 
 func (s *Server) seedAuthorizedWorkspace(ctx context.Context, r *http.Request, spec *types.RunPolicySpec, req *createRunRequest) (workspaceSeed, *runRefusal) {
 	// First, before a single source is folded: authorize EVERY selection against
@@ -103,7 +124,10 @@ func (s *Server) seedAuthorizedWorkspace(ctx context.Context, r *http.Request, s
 	}
 	if msg, reason := s.validateImageBuildRequest(ctx, *req); msg != "" {
 		if reason == reasonImageBuilderUnavailable && seed.imageOpen {
-			msg = fmt.Sprintf(workspaceBaseImageNoBuilderMsg, req.Image)
+			msg = workspaceNoBuilderMsg(msg, req.Image)
+		}
+		if reason == reasonPrewrappedImageNotRegistered && seed.imageOpen {
+			msg = prewrappedNotReadyMsg(workspaceSavedImage)
 		}
 		return workspaceSeed{}, runError(http.StatusBadRequest, reason, msg)
 	}

@@ -205,7 +205,20 @@ func (p *Proxy) egressTarget(host string, port int) (target, ruleSource string, 
 	if guard.Lifted {
 		ruleSource = ruleSourceInternalHost
 	}
-	return net.JoinHostPort(guard.IP.String(), strconv.Itoa(port)), ruleSource, nil
+	return dialTarget(guard.IPs, port), ruleSource, nil
+}
+
+// dialTargetSep separates the "ip:port" addresses of one host in a dial target. No address spelling holds it.
+const dialTargetSep = ","
+
+// dialTarget is the dial target for ips, every one of them vetted: their "ip:port" forms in order, joined by
+// dialTargetSep. dialVetted tries them in that order.
+func dialTarget(ips []net.IP, port int) string {
+	addrs := make([]string, len(ips))
+	for i, ip := range ips {
+		addrs[i] = net.JoinHostPort(ip.String(), strconv.Itoa(port))
+	}
+	return strings.Join(addrs, dialTargetSep)
 }
 
 // trustsExactLiteralIP reports whether ip — a bare literal an agent or a

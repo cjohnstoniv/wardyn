@@ -42,6 +42,13 @@ func (m *memRunOutputs) recordingFence(id uuid.UUID) error {
 }
 
 func (m *memRunOutputs) QueueRecordingRunOutput(ctx context.Context, id uuid.UUID, retention, retryAfter time.Duration, newRecording bool) error {
+	if d := m.queueDelay; d > 0 { // a slow store: the write waits, and gives up with its context
+		select {
+		case <-time.After(d):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.recordingFence(id); err != nil {
@@ -171,6 +178,7 @@ func (m *memRunOutputs) EraseRecordingRunOutputs(_ context.Context, ids []uuid.U
 		m.recording[id] = p
 		if r, found := m.rows[id]; found && r.Source == recordingOutputSource {
 			delete(m.rows, id)
+			delete(m.fills, id)
 			n++
 		}
 	}

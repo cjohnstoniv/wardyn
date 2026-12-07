@@ -77,23 +77,87 @@ func (c *cachedResolver) cached(key string) ([]net.IP, bool) {
 	return slices.Clone(a.ips), true
 }
 
-// forget drops host's answer, so the next lookup asks the resolver again.
-func (c *cachedResolver) forget(host string) {
+// forgetDialed drops host's answer, so the next lookup asks the resolver again, but only while the cached answer
+// is still the one that was dialed: a lookup that refreshed it since, to other addresses, is not this dial's to undo.
+func (c *cachedResolver) forgetDialed(host string, dialed []net.IP) {
 	key := strings.TrimSuffix(strings.ToLower(host), ".")
 	c.mu.Lock()
-	delete(c.answers, key)
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	if a, ok := c.answers[key]; ok && slices.EqualFunc(a.ips, dialed, net.IP.Equal) {
+		delete(c.answers, key)
+	}
 }
 
-// dialVetted dials target, the address vetted for host. If the dial fails, it drops host's cached
-// answer, so the next request looks host up again instead of reusing a dead address until
-// dnsCacheTTL ends.
+// dialVetted dials target, the addresses vetted for host (dialTarget), in order, and returns the first
+// connection that opens.
+//
+// The overall budget, for one address as for several, is the caller's context deadline or, when the dial is the
+// proxy's own, its dialBudget, whichever ends first; none when neither is known, and then each attempt has only its
+// dialer's own timeout. Each attempt gets what remains of the budget divided by the addresses left, so an address
+// that never answers cannot use the budget the others need.
+//
+// When every address was tried and failed, host's cached answer is dropped (if it is still the one dialed), so the
+// next request looks host up again instead of reusing dead addresses until dnsCacheTTL ends. That includes an
+// attempt that ran into the dialer's own limit, its per-attempt timeout or dialBudget. A cancel, a disconnect or the
+// caller's own deadline running out is no evidence about the addresses, so the answer stays. The error is the last one.
 func (p *Proxy) dialVetted(ctx context.Context, network, target, host string) (net.Conn, error) {
-	conn, err := p.dial(ctx, network, target)
-	if err != nil {
-		if c, ok := p.res.(*cachedResolver); ok {
-			c.forget(host)
+	addrs := strings.Split(target, dialTargetSep)
+	caller := ctx
+	var deadline time.Time
+	bounded := false
+	deadline, bounded = ctx.Deadline()
+	if p.dialBudget > 0 {
+		if end := time.Now().Add(p.dialBudget); !bounded || end.Before(deadline) {
+			deadline, bounded = end, true
 		}
 	}
-	return conn, err
+	if bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	}
+	var conn net.Conn
+	var err error
+	tried := 0
+	for i, addr := range addrs {
+		actx, cancel := ctx, context.CancelFunc(func() {})
+		if bounded {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				break
+			}
+			actx, cancel = context.WithTimeout(ctx, remaining/time.Duration(len(addrs)-i))
+		}
+		conn, err = p.dial(actx, network, addr)
+		cancel()
+		tried++
+		if err == nil {
+			return conn, nil
+		}
+		if ctx.Err() != nil {
+			break // the budget or the caller ended it: the next address would fail the same way
+		}
+	}
+	callerDeadline, callerBounded := caller.Deadline()
+	callerEnded := caller.Err() != nil || (callerBounded && !time.Now().Before(callerDeadline))
+	if c, ok := p.res.(*cachedResolver); ok && tried == len(addrs) && !callerEnded {
+		c.forgetDialed(host, dialedIPs(addrs))
+	}
+	if err == nil { // the budget was spent before an address was tried
+		if err = ctx.Err(); err == nil {
+			err = context.DeadlineExceeded
+		}
+	}
+	return nil, err
+}
+
+// dialedIPs is the addresses of a dial target's "ip:port" forms.
+func dialedIPs(addrs []string) []net.IP {
+	ips := make([]net.IP, 0, len(addrs))
+	for _, a := range addrs {
+		if h, _, err := net.SplitHostPort(a); err == nil {
+			ips = append(ips, net.ParseIP(h))
+		}
+	}
+	return ips
 }

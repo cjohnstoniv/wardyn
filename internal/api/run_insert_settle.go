@@ -26,6 +26,7 @@ var insertRefusals = []error{
 	store.ErrRunCreateKeySuperseded, // the Idempotency-Key bind, in the insert's transaction
 	store.ErrRunQueueFull,           // the queue insert's count of the owner's waiting runs, in its transaction
 	store.ErrRunInputUnavailable,    // a named run input, bound in the insert's transaction
+	store.ErrScheduleBookingStale,   // a booking's schedule, read under its row lock in the queue insert's transaction
 }
 
 // insertRefusedBeforeCommit reports whether err is a run insert's refusal answered before anything commits: the
@@ -42,6 +43,12 @@ func insertRefusedBeforeCommit(err error) bool {
 		}
 	}
 	return false
+}
+
+// detachedBounded is ctx without its cancellation, bounded by heldStoreCallBound: the context a launcher's failure
+// writes run on, each under its own bound, so a store that stops answering cannot hold the launch past it.
+func detachedBounded(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), heldStoreCallBound)
 }
 
 // settleRefusedInsert settles the PENDING run runID, whose identity was minted before its insert answered err. A

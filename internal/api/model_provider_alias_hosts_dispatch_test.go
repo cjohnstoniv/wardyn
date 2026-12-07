@@ -207,6 +207,95 @@ func TestRevive_AliasInterceptionKept(t *testing.T) {
 	}
 }
 
+// A revive keeps the gateway entry of a run held to a model list when the gateway's grant is gone, and still drops
+// the alias entry and every other unpaired one; a run with no list drops the gateway's too.
+func TestRevive_ModelLimitedGatewayInterceptionKept(t *testing.T) {
+	models := []string{"claude-sonnet"}
+	for name, tc := range map[string]struct {
+		limit *[]string
+		want  []string
+	}{
+		"model-limited": {&models, []string{adGW + ":443"}},
+		"no list":       {nil, nil},
+	} {
+		cfg := &proxy.Config{AllowedModels: tc.limit, LLMUpstreams: map[string]string{"claude-code": "https://" + adGW},
+			MITMHosts: []string{adGW + ":443", adAlias + ":443", "other.example:443"}}
+		(&Server{}).pruneUnpairedInterception(cfg)
+		if !slices.Equal(cfg.MITMHosts, tc.want) {
+			t.Errorf("%s: MITM hosts = %v, want %v", name, cfg.MITMHosts, tc.want)
+		}
+	}
+}
+
+// A run stored before dispatch kept the gateway's entry has none in its config, and a revive builds it from the run's
+// model list and routes, for a gateway the revived policy allows: the alias entry and the credential stay withheld.
+// A policy that excludes the gateway (not allowed, or denied) leaves it out.
+func TestRevive_RebuildsAMissingModelLimitedGatewayEntry(t *testing.T) {
+	models := []string{"claude-sonnet"}
+	for name, tc := range map[string]struct {
+		policy types.RunPolicySpec
+		want   []string
+	}{
+		"allowed":        {types.RunPolicySpec{AllowedDomains: []string{adGW}}, []string{adGW + ":443"}},
+		"not allowed":    {types.RunPolicySpec{AllowedDomains: []string{"other.example"}}, nil},
+		"denied":         {types.RunPolicySpec{AllowedDomains: []string{adGW}, DeniedDomains: []string{adGW}}, nil},
+		"no policy rows": {types.RunPolicySpec{}, nil},
+	} {
+		cfg := &proxy.Config{AllowedModels: &models, LLMUpstreams: map[string]string{"claude-code": "https://" + adGW},
+			Policy: tc.policy, MITMHosts: []string{adAlias + ":443"}}
+		(&Server{}).pruneUnpairedInterception(cfg)
+		if !slices.Equal(cfg.MITMHosts, tc.want) {
+			t.Errorf("%s: MITM hosts = %v, want %v", name, cfg.MITMHosts, tc.want)
+		}
+		if len(cfg.Injection) != 0 {
+			t.Errorf("%s: a rebuilt entry brought back %d credential rules", name, len(cfg.Injection))
+		}
+	}
+}
+
+// The rebuild judges the route as the proxy judges a connection to it: a wildcard that covers the host rebuilds it
+// (the grant is withheld, and no credential comes back), a deny of the route's port keeps it out. A bare allow of the host beside an explicit deny of the route's port stays out
+// (the ceiling removed that entry), an exact allow of a non-default port is rebuilt for a route on it, and one authored
+// for another port rebuilds nothing.
+func TestRevive_RebuildJudgesTheRoutesPort(t *testing.T) {
+	models := []string{"claude-sonnet"}
+	for name, tc := range map[string]struct {
+		route  string
+		policy types.RunPolicySpec
+		want   []string
+	}{
+		"bare allow, route port denied": {"https://" + adGW + ":8443", types.RunPolicySpec{AllowedDomains: []string{adGW}, DeniedDomains: []string{adGW + ":8443"}}, nil},
+		"bare allow, other port denied": {"https://" + adGW + ":8443", types.RunPolicySpec{AllowedDomains: []string{adGW}, DeniedDomains: []string{adGW + ":443"}}, []string{adGW + ":8443"}},
+		"exact allow of the route port": {"https://" + adGW + ":8443", types.RunPolicySpec{AllowedDomains: []string{adGW + ":8443"}}, []string{adGW + ":8443"}},
+		"exact allow of another port":   {"https://" + adGW, types.RunPolicySpec{AllowedDomains: []string{adGW + ":8443"}}, nil},
+		"allow-all":                     {"https://" + adGW, types.RunPolicySpec{AllowAllEgress: true}, []string{adGW + ":443"}},
+		"allow-all, route port denied":  {"https://" + adGW + ":8443", types.RunPolicySpec{AllowAllEgress: true, DeniedDomains: []string{adGW + ":8443"}}, nil},
+		"covered by a wildcard":         {"https://" + adGW, types.RunPolicySpec{AllowedDomains: []string{"*.corp.example"}}, []string{adGW + ":443"}},
+		"wildcard, route port denied":   {"https://" + adGW + ":8443", types.RunPolicySpec{AllowedDomains: []string{"*.corp.example"}, DeniedDomains: []string{adGW + ":8443"}}, nil},
+	} {
+		cfg := &proxy.Config{AllowedModels: &models, LLMUpstreams: map[string]string{"claude-code": tc.route}, Policy: tc.policy}
+		(&Server{}).pruneUnpairedInterception(cfg)
+		if !slices.Equal(cfg.MITMHosts, tc.want) {
+			t.Errorf("%s: MITM hosts = %v, want %v", name, cfg.MITMHosts, tc.want)
+		}
+		if len(cfg.Injection) != 0 {
+			t.Errorf("%s: the rebuild left %d credential rules", name, len(cfg.Injection))
+		}
+	}
+}
+
+// The rebuilt entry is added once: a config that already holds the gateway's entry, spelled with a scheme, keeps it
+// alone.
+func TestRevive_RebuildAddsTheGatewayEntryOnce(t *testing.T) {
+	models := []string{"claude-sonnet"}
+	cfg := &proxy.Config{AllowedModels: &models, LLMUpstreams: map[string]string{"claude-code": "https://" + adGW},
+		Policy: types.RunPolicySpec{AllowedDomains: []string{adGW}}, MITMHosts: []string{"https://" + adGW}}
+	(&Server{}).pruneUnpairedInterception(cfg)
+	if !slices.Equal(cfg.MITMHosts, []string{"https://" + adGW}) {
+		t.Errorf("MITM hosts = %v, want the one stored entry", cfg.MITMHosts)
+	}
+}
+
 func TestRevive_UnboundAliasWithholdsTheGrant(t *testing.T) {
 	cfg := &proxy.Config{Policy: types.RunPolicySpec{AllowedDomains: []string{adGW}}, MITMHosts: []string{adGW + ":443", adAlias + ":443"},
 		Injection: []proxy.InjectionConfig{{InjectionRule: aliasGrant().Rule}}}
@@ -229,5 +318,28 @@ func TestRevive_WithheldAliasWithholdsTheGrant(t *testing.T) {
 	}
 	if len(cfg.Injection) != 0 || !slices.Contains(re.droppedInjection, adGW) {
 		t.Errorf("kept %d rules, dropped %v: a layer withholding the alias must drop the grant", len(cfg.Injection), re.droppedInjection)
+	}
+}
+
+// A model-limited run keeps its gateway's interception entry when the gateway's grant is withheld, so a direct call
+// is read and checked against the model list; the alias entry goes with the grant. A run with no model list loses
+// both, as before.
+func TestDispatch_WithheldGatewayGrantKeepsTheModelLimitedGatewayEntry(t *testing.T) {
+	before := []runner.InjectionGrant{aliasGrant()}
+	pruned := pruneWithheldGatewayInterception(before, nil, []string{adGW + ":443", adAlias + ":443", "other.example:443"})
+	plan := dispatchLLMPlan{llmUpstreams: map[string]string{"claude-code": "https://" + adGW}}
+	if got := keepModelGatewayInterception(true, plan, slices.Clone(pruned)); !slices.Equal(got, []string{"other.example:443", adGW + ":443"}) {
+		t.Errorf("model-limited run, MITM hosts = %v, want the other entry and the gateway's, not the alias", got)
+	}
+	if got := keepModelGatewayInterception(false, plan, slices.Clone(pruned)); !slices.Equal(got, []string{"other.example:443"}) {
+		t.Errorf("run with no model list, MITM hosts = %v, want only the other entry", got)
+	}
+	if got := keepModelGatewayInterception(true, plan, []string{adGW + ":443"}); !slices.Equal(got, []string{adGW + ":443"}) {
+		t.Errorf("a gateway entry already kept, MITM hosts = %v, want it once", got)
+	}
+	withAzure := plan
+	withAzure.azure.mitmHosts = []string{adGW + ":443"}
+	if got := keepModelGatewayInterception(true, withAzure, slices.Clone(pruned)); !slices.Equal(got, []string{"other.example:443"}) {
+		t.Errorf("a gateway the Azure lane already intercepts, MITM hosts = %v, want it not added again", got)
 	}
 }

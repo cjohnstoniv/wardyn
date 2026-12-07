@@ -448,15 +448,16 @@ func TestRunService_ForbiddenServiceDelete(t *testing.T) {
 	}
 }
 
-// With keep off, a 403 is tolerated only where the Service reads as gone or cannot be read at all: a Role of an older
-// release with no per-run Service verb, or a slice delete refused after the Service went.
+// With keep off, a 403 on the delete is tolerated only where the Service reads as gone. A Service the Role will not
+// let Wardyn read may still exist, so the teardown reports the 403 and the NetworkPolicies stay for the sweep.
 func TestRunService_ForbiddenDeleteToleratedOnlyWithNoServiceLeft(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		refuse [][2]string // verb, resource answered 403
+		name    string
+		refuse  [][2]string // verb, resource answered 403
+		wantErr bool
 	}{
-		{"role without service verbs", [][2]string{{"delete", "services"}, {"get", "services"}}},
-		{"slice delete after the service went", [][2]string{{"delete-collection", "endpointslices"}}},
+		{"role without service verbs", [][2]string{{"delete", "services"}, {"get", "services"}}, true},
+		{"slice delete after the service went", [][2]string{{"delete-collection", "endpointslices"}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d, cs, _, ref := createForTeardown(t, false)
@@ -465,6 +466,12 @@ func TestRunService_ForbiddenDeleteToleratedOnlyWithNoServiceLeft(t *testing.T) 
 			}
 			err := d.KillSandbox(context.Background(), ref)
 			secrets, policies := teardownVerbs(cs)
+			if tc.wantErr {
+				if err == nil || !apierrors.IsForbidden(err) || !secrets || policies {
+					t.Errorf("KillSandbox = %v, Secret deleted %v, NetworkPolicies deleted %v; want the 403, the Secret deleted and the policies kept", err, secrets, policies)
+				}
+				return
+			}
 			if err != nil || !secrets || !policies {
 				t.Errorf("KillSandbox = %v, Secret deleted %v, NetworkPolicies deleted %v; want nil and both deleted", err, secrets, policies)
 			}

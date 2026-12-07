@@ -39,10 +39,28 @@ import (
 func (s *Server) applyRunRecording(ctx context.Context, run *types.AgentRun, spec *runner.SandboxSpec, choice types.RecordingChoice) bool {
 	orgOn := s.cfg.RecordingStore != nil
 	macOS := run.MachineKind.IsMacOSVM()
+	var readErr error
 	if run.RecordingLevel = choice.Resolve(); run.RecordingLevel == types.RecordingOff {
-		// Required (the organisation's or the pool's) is read only for a run that would go unrecorded.
-		if _, choice.Required, _ = s.recordingRequired(ctx, *run); choice.Required {
+		// Required (the organisation's or the pool's) is read only for a run that would go unrecorded. A setting
+		// that cannot be read counts as required, and readErr keeps that the cause for the Windows refusal below.
+		if _, choice.Required, readErr = s.recordingRequired(ctx, *run); choice.Required {
 			run.RecordingLevel = choice.Resolve()
+		}
+	}
+	// A Windows VM run cannot be recorded. While the organisation keeps recordings, one whose resolved level is above
+	// off, or whose requirement holds, is failed here, with a run.create failure row and the sentence create gives
+	// (windowsRecordingChoiceRefusal). Dispatch has by then held its create lease and kept the proxy config; the
+	// resident delivery and CreateSandbox come after this step, so neither is reached.
+	if run.MachineKind == types.MachineWindowsVM && orgOn {
+		if rf := windowsRecordingChoiceRefusal(choice); rf != nil {
+			held := rf.body.Error
+			if readErr != nil {
+				held = runnerpool.RecordingSettingUnreadableMsg() // not a requirement that was read, as recordingHold says
+			}
+			s.failAndRevoke(ctx, run.ID, types.RunStarting, held)
+			s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
+				run.ID.String(), "failure", mustJSON(map[string]any{"reason": reasonWindowsVMFeatureRefused})))
+			return false
 		}
 	}
 	if orgOn && run.RecordingLevel == types.RecordingOff {

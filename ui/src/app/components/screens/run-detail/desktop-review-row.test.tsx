@@ -84,6 +84,65 @@ describe("DesktopReviewRow", () => {
     expect(onRefused).toHaveBeenCalled();
   });
 
+  it("a file changed since its review replaces Download approved with Request another review, focused, which asks again", async () => {
+    const sentence = "the file changed after it was reviewed: its bytes are not the ones approved. Nothing was sent; ask for another review.";
+    downloadMock.mockRejectedValue(new HttpError(409, sentence, "file_changed_since_review"));
+    reviewMock.mockResolvedValue(row({ id: "ap_2" }));
+    const { onAsked } = renderRow(row({ state: "APPROVED", decided_by: "sam@acme.example", decided_at: aheadByHours(-1) }));
+    await userEvent.click(screen.getByRole("button", { name: C.downloadApproved }));
+    expect(await screen.findByText(`${C.downloadFailed}: ${sentence}`)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: C.downloadApproved })).toBeNull();
+    const again = screen.getByRole("button", { name: C.requestAnother });
+    expect(document.activeElement).toBe(again);
+    await userEvent.click(again);
+    expect(reviewMock).toHaveBeenCalledWith("r1", file.name);
+    expect(onAsked).toHaveBeenCalledTimes(1);
+  });
+
+  it("a changed-file refusal leaves focus alone when the person moved it while the download was out", async () => {
+    let fail: (e: Error) => void = () => {};
+    downloadMock.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+    renderRow(row({ state: "APPROVED", decided_by: "sam@acme.example", decided_at: aheadByHours(-1) }));
+    const elsewhere = document.createElement("button");
+    document.body.append(elsewhere);
+    await userEvent.click(screen.getByRole("button", { name: C.downloadApproved }));
+    elsewhere.focus();
+    fail(new HttpError(409, "changed", "file_changed_since_review"));
+    expect(await screen.findByRole("button", { name: C.requestAnother })).toBeTruthy();
+    expect(document.activeElement).toBe(elsewhere);
+    elsewhere.remove();
+  });
+
+  it("a download failure is dropped when a newer request for the file arrives from elsewhere", async () => {
+    downloadMock.mockRejectedValue(new Error("gone"));
+    const old = row({ state: "APPROVED", decided_by: "sam@acme.example", decided_at: aheadByHours(-1) });
+    const onAsked = vi.fn();
+    const onRefused = vi.fn();
+    const view = render(
+      <ul>
+        <DesktopReviewRow runId="r1" file={file} latest={old} onAsked={onAsked} onRefused={onRefused} />
+      </ul>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: C.downloadApproved }));
+    expect(await screen.findByText(`${C.downloadFailed}: gone`)).toBeTruthy();
+    view.rerender(
+      <ul>
+        <DesktopReviewRow runId="r1" file={file} latest={row({ id: "ap_2" })} onAsked={onAsked} onRefused={onRefused} />
+      </ul>,
+    );
+    expect(screen.getByText(C.stateWaiting)).toBeTruthy();
+    expect(screen.queryByText(`${C.downloadFailed}: gone`)).toBeNull();
+  });
+
+  it("any other refusal of Download approved keeps the Download approved button", async () => {
+    downloadMock.mockRejectedValue(new HttpError(409, "spent", "desktop_review_spent"));
+    renderRow(row({ state: "APPROVED", decided_by: "sam@acme.example", decided_at: aheadByHours(-1) }));
+    await userEvent.click(screen.getByRole("button", { name: C.downloadApproved }));
+    expect(await screen.findByText(`${C.downloadFailed}: spent`)).toBeTruthy();
+    expect(screen.getByRole("button", { name: C.downloadApproved })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: C.requestAnother })).toBeNull();
+  });
+
   it("Download approved asks for the file once while a download is in flight, and offers it again after a failure", async () => {
     let fail: (e: Error) => void = () => {};
     downloadMock.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));

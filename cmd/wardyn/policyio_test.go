@@ -6,7 +6,10 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -58,13 +61,13 @@ func TestReadPolicyFile_RejectsUnknownSpecField(t *testing.T) {
 
 	bareSpec := dir + "/bare.json"
 	writeFile(t, bareSpec, `{"allowed_domains":["example.com"],"min_confinement_klass":"CC1"}`)
-	if _, err := readPolicyFile(bareSpec, "my-policy"); err == nil {
+	if _, err := readPolicyFile(nil, bareSpec, "my-policy"); err == nil {
 		t.Fatal("bare spec with unknown field: expected an error, got nil")
 	}
 
 	fullBody := dir + "/full.json"
 	writeFile(t, fullBody, `{"name":"my-policy","spec":{"allowed_domains":["example.com"],"min_confinement_klass":"CC1"}}`)
-	if _, err := readPolicyFile(fullBody, ""); err == nil {
+	if _, err := readPolicyFile(nil, fullBody, ""); err == nil {
 		t.Fatal("full body with unknown spec field: expected an error, got nil")
 	}
 }
@@ -80,7 +83,7 @@ func TestReadPolicyFile_ToleratesStrayTopLevelKeys(t *testing.T) {
 		`"spec":{"allowed_domains":["example.com"],"min_confinement_class":"CC1"},`+
 		`"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}`)
 
-	body, err := readPolicyFile(file, "")
+	body, err := readPolicyFile(nil, file, "")
 	if err != nil {
 		t.Fatalf("readPolicyFile: %v", err)
 	}
@@ -102,7 +105,7 @@ func TestPolicyReadersRefuseAFieldInTwoCases(t *testing.T) {
 	writeFile(t, body, `{"name":"p","spec":{"denied_domains":["evil.example"]},"ſpec":{}}`)
 	const specTwice = `parse policy body: the policy has the key "spec" twice, written "spec" and "ſpec"`
 	for path, want := range map[string]string{spec: "parse policy JSON: " + twice, specYAML: "parse policy JSON: " + twice, body: specTwice} {
-		if _, err := readPolicyFile(path, "p"); err == nil || err.Error() != want {
+		if _, err := readPolicyFile(nil, path, "p"); err == nil || err.Error() != want {
 			t.Errorf("policy set -f %s: %v, want %q", path, err, want)
 		}
 	}
@@ -137,4 +140,26 @@ func decodeSpec(t *testing.T, doc string) types.RunPolicySpec {
 		t.Fatalf("unmarshal spec: %v", err)
 	}
 	return spec
+}
+
+// TestPolicySet_DashReadsTheCommandsInput: `policy set -f -` reads what the command was given with SetIn, not the
+// process's stdin, so a test that feeds input does not hang.
+func TestPolicySet_DashReadsTheCommandsInput(t *testing.T) {
+	var sent string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		raw, _ := json.Marshal(req)
+		sent = string(raw)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"11111111-1111-1111-1111-111111111111","name":"from-input"}`))
+	}))
+	defer srv.Close()
+	if _, _, err := runCLI(t, `{"name":"from-input","spec":{"allowed_domains":["example.com"]}}`,
+		"policy", "set", "-f", "-", "--url", srv.URL, "--token", "tok"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(sent, `"from-input"`) || !strings.Contains(sent, "example.com") {
+		t.Errorf("the policy sent does not carry the input: %s", sent)
+	}
 }

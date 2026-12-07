@@ -336,7 +336,7 @@ func (f *forgeRepo) vouchOnce(ctx context.Context, base string, cmds []gitpack.C
 // name, so a branch that moves meanwhile changes nothing.
 func (f *forgeRepo) updatedTip(ctx context.Context, c gitpack.Command) (string, error) {
 	branch, ok := strings.CutPrefix(c.Ref, "refs/heads/")
-	if !ok || !isHex(c.Old) || strings.Trim(c.Old, "0") == "" || c.New == c.Old || adoscope.CheckRefName(c.Ref) != nil {
+	if !ok || !gitpack.IsHex(c.Old) || strings.Trim(c.Old, "0") == "" || c.New == c.Old || adoscope.CheckRefName(c.Ref) != nil {
 		return "", nil
 	}
 	tip, seen := f.tips[c.Ref]
@@ -366,7 +366,7 @@ func (f *forgeRepo) updatedTip(ctx context.Context, c gitpack.Command) (string, 
 			return "", err
 		case status != http.StatusOK:
 			return "", fmt.Errorf("reading branch %s answered %d", branch, status)
-		case !isHex(ref.Object.SHA):
+		case !gitpack.IsHex(ref.Object.SHA):
 			return "", fmt.Errorf("reading branch %s named no commit", branch)
 		default:
 			tip = ref.Object.SHA
@@ -414,7 +414,7 @@ func (f *forgeRepo) contains(ctx context.Context, branch, base string) (string, 
 		return "", fmt.Errorf("comparing %s with %s answered %d", branch, base, status)
 	case cmp.MergeBase.SHA != base:
 		return "", nil
-	case !isHex(cmp.MergeBase.Commit.Tree.SHA):
+	case !gitpack.IsHex(cmp.MergeBase.Commit.Tree.SHA):
 		return "", fmt.Errorf("comparing %s with %s named no tree", branch, base)
 	}
 	return cmp.MergeBase.Commit.Tree.SHA, nil
@@ -490,7 +490,7 @@ func (f *forgeRepo) listing(ctx context.Context, tree string) (map[string]ghTree
 	}
 	l := make(map[string]ghTreeEntry, len(entries))
 	for _, e := range entries {
-		if !isHex(e.SHA) {
+		if !gitpack.IsHex(e.SHA) {
 			return nil, fmt.Errorf("tree %s lists %q with no object id", tree, e.Path)
 		}
 		l[e.Path] = e
@@ -601,10 +601,4 @@ func (f *forgeRepo) read(ctx context.Context, host, path string, authorize func(
 		return http.StatusOK, resp.Header, errForgeTooLarge
 	}
 	return http.StatusOK, resp.Header, json.Unmarshal(body, v)
-}
-
-// isHex reports a non-empty lowercase hex string: an object id as the forge
-// spells one, safe to put in a request path.
-func isHex(s string) bool {
-	return s != "" && strings.Trim(s, "0123456789abcdef") == ""
 }

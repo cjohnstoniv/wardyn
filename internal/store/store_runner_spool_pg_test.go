@@ -505,3 +505,76 @@ func TestPG_RunnerSpoolAPrepareFailureWritesNothing(t *testing.T) {
 		t.Fatalf("the row was not accepted on its retry: %v %v", ok, err)
 	}
 }
+
+// A macOS VM run's spooled refusal of one of Apple's service hosts (deploy/macos-guest/boot-hosts.json and system-service-hosts.json) carries
+// dest_category as the live door writes it (decisionEvents), and so does a vmnet relay drop that refuses a flow to a
+// listed name for what it is. The tag is by destination and refusal class even for a covered name: an explicit deny
+// of a listed host the operator also allows (policy:denied) and a default-deny on a port the allow does not cover
+// are tagged. A vmnet drop naming only an address, an SNI mismatch on a listed name and a host off the list carry
+// none, and neither does any refusal of a run of another kind.
+func TestPG_RunnerSpoolMacOSRefusalCarriesTheDestCategory(t *testing.T) {
+	for _, macOS := range []bool{true, false} {
+		pool, st, rn, run, row := spoolPGFixture(t)
+		ctx := context.Background()
+		if macOS {
+			if _, err := pool.Exec(ctx, `UPDATE agent_runs SET machine_kind = $2 WHERE id = $1`, run.ID, string(types.MachineMacOSVM)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cases := []struct {
+			host, rule string
+			port       int
+			tagged     bool
+		}{
+			{"gdmf.apple.com", egress.RuleSourcePolicyDenied, 443, true}, // allow plus explicit deny of the same name
+			{"gdmf.apple.com", egress.RuleSourceDefaultDeny, 8443, true}, // a port the allow "gdmf.apple.com:443" misses
+			{"mesu.apple.com", egress.RuleSourceDefaultDeny, 443, true},
+			{"bag.itunes.apple.com", egress.RuleSourceDefaultDeny, 443, true}, // system-service-hosts.json, tag only
+			{"gspe35-ssl.ls.apple.com", egress.RuleSourceDefaultDeny, 443, true},
+			{"developer.apple.com", egress.RuleSourceDefaultDeny, 443, false},
+			{"gdmf.apple.com", "vmnet:first-flight-timeout", 443, true},
+			{"gdmf.apple.com", "vmnet:sni-mismatch", 443, false},
+			{"17.253.144.10", "vmnet:udp", 443, false},
+			{"example.com", egress.RuleSourceDefaultDeny, 443, false},
+		}
+		for i, c := range cases {
+			if i > 0 {
+				row.Seq++
+			}
+			row.Decision.Decision, row.Decision.RuleSource = egress.Deny, c.rule
+			row.Decision.Request.Host, row.Decision.Request.Port = c.host, c.port
+			row = rehashSpoolRow(t, row)
+			if _, err := st.IngestRunnerDecision(ctx, rn.ID, row, prepareSpoolTest); err != nil {
+				t.Fatalf("macOS %v, row %d: %v", macOS, i, err)
+			}
+		}
+		rows, err := pool.Query(ctx, `SELECT COALESCE(data->>'dest_category', '') FROM audit_events
+			WHERE run_id = $1 AND action = 'egress.deny' ORDER BY seq`, run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for rows.Next() {
+			var c string
+			if err := rows.Scan(&c); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, c)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != len(cases) {
+			t.Fatalf("macOS %v: %d deny rows, want %d", macOS, len(got), len(cases))
+		}
+		for i, c := range cases {
+			want := ""
+			if macOS && c.tagged {
+				want = egress.DestCategoryAppleSystemService
+			}
+			if got[i] != want {
+				t.Errorf("macOS %v, %q:%d (%s): dest_category %q, want %q", macOS, c.host, c.port, c.rule, got[i], want)
+			}
+		}
+	}
+}

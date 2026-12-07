@@ -18,6 +18,8 @@
 #     create/get/update/deletecollection) whatever the backend;
 #   - keep off (k8s.agentSandbox.keep absent, null, false) renders the same bytes as on without it; keep on adds only
 #     WARDYN_K8S_AGENT_SANDBOX_KEEP, and the rest of the render is on's, document for document; keep on without the backend is refused;
+#   - keep with k8s.runService.enabled=false is refused, set by the value or by WARDYN_K8S_AGENT_SANDBOX_KEEP in env or extraEnv
+#     (padded, upper case, a valueFrom and a non-boolean included), with or without the backend value; off spellings render;
 #   - keep's two ValidatingAdmissionPolicies and two bindings, <fullname>-keep-service (Services only) and
 #     <fullname>-keep-endpoints (EndpointSlices only), selected on wardynd's identity and bounding create, update and
 #     delete, render with k8s.enabled whatever the backend; a k8s.enabled=false render has none;
@@ -310,6 +312,36 @@ refused "controller identity is wardynd's own ServiceAccount" "is wardynd's own 
 refused "controller identity with a quote in it" "must be Kubernetes names" -f "$ALLON" --set k8s.agentSandbox.enabled=true --set "k8s.agentSandbox.controller.serviceAccount=x' || true || '"
 refused "keep without the backend" "k8s.agentSandbox.keep.enabled needs k8s.agentSandbox.enabled=true" -f "$ALLON" --set k8s.agentSandbox.keep.enabled=true
 refused "template without the backend" "k8s.agentSandbox.template needs k8s.agentSandbox.enabled=true" -f "$ALLON" --set k8s.agentSandbox.template=platform
+
+# Keep needs the run Service: wardynd refuses to start with keep on and the run Service off. The chart's own
+# WARDYN_K8S_RUN_SERVICE is written last, so only k8s.runService.enabled decides the Service, and keep can be turned on by
+# the value, or by WARDYN_K8S_AGENT_SANDBOX_KEEP in env or extraEnv, with or without the backend value (all-on's extraEnv[0] is taken).
+refused "keep value with the run Service off" "k8s.agentSandbox.keep.enabled needs k8s.runService.enabled=true" -f "$ALLON" \
+  --set k8s.agentSandbox.enabled=true --set k8s.agentSandbox.keep.enabled=true --set k8s.runService.enabled=false
+KEEPENV=WARDYN_K8S_AGENT_SANDBOX_KEEP
+KEEPON="WARDYN_K8S_AGENT_SANDBOX_KEEP is on in env or extraEnv"
+refused "keep in extraEnv with the run Service off" "$KEEPON" -f "$ALLON" --set k8s.agentSandbox.enabled=true --set k8s.runService.enabled=false \
+  --set "extraEnv[1].name=$KEEPENV" --set-string 'extraEnv[1].value=true'
+refused "keep in env with the run Service off" "$KEEPON" -f "$ALLON" --set k8s.agentSandbox.enabled=true --set k8s.runService.enabled=false \
+  --set-string "env.$KEEPENV=true"
+refused "keep in env with the run Service off, backend by env only" "$KEEPON" -f "$ALLON" --set k8s.runService.enabled=false \
+  --set-string "env.$KEEPENV=true" --set-string env.WARDYN_K8S_AGENT_SANDBOX=true
+refused "keep in extraEnv, padded and upper case, with the run Service off" "$KEEPON" -f "$ALLON" --set k8s.runService.enabled=false \
+  --set "extraEnv[1].name=$KEEPENV" --set-string 'extraEnv[1].value= TRUE '
+refused "keep in extraEnv valueFrom with the run Service off" "set through extraEnv valueFrom" -f "$ALLON" --set k8s.agentSandbox.enabled=true --set k8s.runService.enabled=false \
+  --set "extraEnv[1].name=$KEEPENV" --set 'extraEnv[1].valueFrom.configMapKeyRef.name=cm' --set 'extraEnv[1].valueFrom.configMapKeyRef.key=k'
+refused "keep in extraEnv that is no boolean, run Service off" "which wardynd refuses to start with" -f "$ALLON" --set k8s.runService.enabled=false \
+  --set "extraEnv[1].name=$KEEPENV" --set-string 'extraEnv[1].value=banana'
+for v in 0 off ' off' ' False '; do
+  render -f "$ALLON" --set k8s.agentSandbox.enabled=true --set k8s.runService.enabled=false \
+    --set "extraEnv[1].name=$KEEPENV" --set-string "extraEnv[1].value=$v" >/dev/null \
+    || die "keep in extraEnv set to '$v' with the run Service off: refused, want a render"
+done
+render -f "$ALLON" --set k8s.agentSandbox.enabled=true --set k8s.runService.enabled=false --set-string "env.$KEEPENV= off" >/dev/null \
+  || die "keep in env set to ' off' with the run Service off: refused, want a render"
+render -f "$ALLON" --set k8s.agentSandbox.enabled=true --set k8s.agentSandbox.keep.enabled=true >/dev/null \
+  || die "keep on with the run Service on: refused, want a render"
+ok "keep with the run Service off is refused whether set by value, env or extraEnv (padded, valueFrom, not a boolean); off spellings render"
 
 # A second render in the release namespace (no runsNamespace) binds that namespace.
 render -f "$ALLON" --set k8s.agentSandbox.enabled=true --set k8s.runsNamespace= --set k8s.allowRunsInReleaseNamespace=true -n relns >"$TMP/rel.out"

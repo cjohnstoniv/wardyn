@@ -1,6 +1,6 @@
 # Wardyn Published Threat Model
 
-**Version:** v2 (tracks the shipped codebase; last reviewed at v0.11.0-rc.13). Published alongside the codebase.
+**Version:** v2 (tracks the shipped codebase; last reviewed at v0.11.1). Published alongside the codebase.
 
 This document states what Wardyn defends, what it does not, and for each load-bearing control the bypass class that defeats it. Report a claim the code does not support under [SECURITY.md](../SECURITY.md).
 
@@ -445,6 +445,7 @@ A run gets what every layer allows. The run's policy record names the layer that
 - **Boot refusals** (`k8sRunnerHooks` in [`cmd/wardyn-runnerd/production_k8s.go`](../cmd/wardyn-runnerd/production_k8s.go)).
   - runnerd boots only on an `enforced` egress-canary verdict. `WARDYN_K8S_ALLOW_UNENFORCED_NETPOL` and `WARDYN_K8S_ACK_AMBIENT_DEFAULT_DENY` are refused on a runner (`errRunnerNetPolOverride`).
   - A SelfSubjectAccessReview that finds a missing verb refuses boot (`CheckRunnerAccess`), and so do another runner's objects in the runs namespace (`CheckForeignObjects`). `pods: watch` is the one granted verb the review does not ask for: without it the pod waits poll and runnerd starts.
+  - **`pods: watch`** (runnerd's own role, and the server's role for runs it places itself). One watch per runs namespace, label-selected to Wardyn's own pods, rings a pod wait when one of them changes; the wait then reads the pod with `get` or `list` and decides on that read. The label selector is the client's, not RBAC's, so the verb reaches every pod in the runs namespace, as `pods: list` already does: it adds a live stream of the same pod specs and statuses and no new object kind. It is a doorbell only, so a missed or refused watch makes the waits poll on their own interval and never changes an answer. A Role written by hand without it loses only that promptness (wardynd logs one warning per namespace), and the refusal is retried until the Role is fixed.
   - A schedulable node of the runner's architecture whose kubelet is below 1.31 refuses boot, named (`kubelet_below_floor`, `CheckKubeletFloor`).
   - A cluster that rewrites a pod's source address toward the relay Service refuses boot (`relay_source_rewritten`, `ProbeRelaySource`).
 - **Hard deny.** Every run's proxy refuses `svc`, the cluster domain, the relay address, runnerd's pod IP, the API server addresses the chart reads at `helm install` and `helm upgrade` (a `helm template` render adds none), and any CIDRs in `egress.hardDenyCIDRs`, which is empty by default: set it to the cluster's pod and service CIDRs. It checks the name and every resolved address before `internal_hosts` lifts anything (`NewHardDeny`, [`internal/runner/k8s/hard_deny.go`](../internal/runner/k8s/hard_deny.go)). A run on an organisation runner reaches no in-cluster service inside that denied set. With the runner's own `--upstream-proxy`, a name the run's proxy cannot resolve gets only the name and suffix check and goes to that proxy by name, so keep that proxy outside the cluster ([k8s-runners.md](../docs/operations/k8s-runners.md#in-cluster-services-are-unreachable)).
@@ -588,7 +589,7 @@ is not the deployment described above.**
 | | But the relay is cooperative, so for a tool that is not an attached remote MCP server the class stays open below L2. | |
 | Sandbox writing into the control plane through the brokered approvals route | An inbound write surface from inside B1, bounded in shape but not in volume: [detail](#sandbox-writing-into-the-control-plane-through-the-brokered-approvals-route). | B1, B5, AU |
 | Container-runtime escape via known runc/containerd CVE classes | Hardened-runc floor on Docker (cap-drop ALL, no-new-privileges, tmpfs, RuntimeDefault seccomp — never `unconfined` — host-gated AppArmor) and container-level PSS hardening on every Kubernetes pod (`baseSecurityContext`, [`internal/runner/k8s/naming.go`](../internal/runner/k8s/naming.go)) **[shipped]**. | CC2, L0 |
-| | No hostPath is shipped by construction; userns (`hostUsers:false`) is **[planned]** — [§7](#7-confinement-class-claims) CC1 states the full posture. | |
+| | No hostPath is shipped by construction; userns (`hostUsers:false`) is an opt-in (`k8s.userNamespaces.enabled`, CC1 only, boot-probed) the project has not live-qualified — [section 7](#7-confinement-class-claims) CC1 states the full posture. | |
 | | CC2 (gVisor) interposes a userspace kernel where `runsc` is present. | |
 | | The shipped policy floor is CC1 (`min_confinement_class` in [`examples/policies/default.json`](../examples/policies/default.json)); an unspecified run resolves to the strongest class the runner advertises at or above it (`strongestAdvertisedAtOrAbove`, [`internal/api/runs_policy.go`](../internal/api/runs_policy.go); residual 47). | |
 | | On a CC1-only host, the hardened-runc floor plus L0 is the only shipped mitigation. | |
@@ -2557,7 +2558,7 @@ These risks are **not closed by v1 Wardyn**.
     - `WARDYN_AGE_KEY` (or `WARDYN_AGE_KEY_FILE`) is the root of all Postgres secret-store encryption (`internal/secretstore/pg`): the age identity rows are encrypted under, or, with envelope encryption, the input the local KEK is HKDF-derived from.
     - Two things are stored under it in the same table.
     - First, every credential kept in the secret store: model API keys, forge tokens, SSH keys, captured AWS SSO sessions.
-    - Second, up to five process-global keys that `loadOrCreateSecret` ([`cmd/wardynd/boot_keys.go`](../cmd/wardynd/boot_keys.go)) mints on first use:
+    - Second, process-global keys that `loadOrCreateSecret` ([`cmd/wardynd/boot_keys.go`](../cmd/wardynd/boot_keys.go)) mints on first use, among them:
       - the embedded-identity ES256 signing key (`wardyn-signing-key`), always present, which signs every run-identity token (SVID) and the ground-truth sensor token;
       - the OIDC session-cookie HMAC key (`wardyn-session-key`), only when an OIDC issuer is configured;
       - the SSH gateway host key (`wardyn-ssh-host-key`), only when `WARDYN_SSH_LISTEN` is set;
@@ -2565,6 +2566,7 @@ These risks are **not closed by v1 Wardyn**.
       - the AI gateway identity key (`wardyn-gateway-identity-key`), only after the first save that turns identity on;
       - the AI gateway client certificate CA (`wardyn-gateway-client-ca`), beside that key. An attacker who holds it can sign a certificate naming any run; a gateway that also checks the token still refuses a call with no valid token;
       - the audit checkpoint signing key (`wardyn-audit-receipt-key`), unless `WARDYN_AUDIT_CHECKPOINT_INTERVAL` is `0`. An attacker who holds it can forge checkpoints; those already sent to your sinks stay as signed.
+      - the audit checkpoint hybrid key (`wardyn-audit-receipt-hybrid-key`), beside it, on a replica that can sign hybrid. An attacker who holds it can forge the ML-DSA half of a `/3` checkpoint. A restore that lacks the row mints a new pair; if the newest stored checkpoint is a `/3` signed under the lost pair, a signer stops until the row is restored and it restarts.
     - An attacker who holds the age key and a read of that table (the DSN, a backup or a replica) therefore holds all of it at once.
     - That means every stored credential in cleartext and run-identity tokens the broker accepts.
     - Wherever those features are on, it also means a console session forged for any human (admin included), forged UI relay cookies, the SSH gateway's identity and gateway tokens naming anyone.
@@ -2942,7 +2944,7 @@ These risks are **not closed by v1 Wardyn**.
       - **Token.** The server's proxy holds its own token, with its own audience (`mcpSandboxAudience`, [`internal/api/internal_mcp_auth.go`](../internal/api/internal_mcp_auth.go)). It is served on five routes, and its credential lookups answer only that server's grants. It cannot mint the run's other credentials.
       - **Secrets.** A header secret goes only to the server's proxy, and an env or file secret only to the server's container. The agent's sandbox holds none, and the run's own credentials never enter the server's. A deny on env and file delivery still applies.
       - **Data reach.** What the agent sends a server, the server can send on to any host its own egress policy admits. It gets none of the run's files.
-      - **Lookups.** The server's container resolves names only through its own proxy's DNS listener, which never resolves a name and never forwards a query. It answers REFUSED and records a `run.dns.query` row labelled with the server, with three bounds. A standard Internet-class `AAAA` query for `wardyn-proxy` gets an empty successful answer and no row. That exemption is fixed to that one name: the server's container reaches its own proxy as `wardyn-mcp-proxy`, and a lookup of that name gets no exemption, so it is refused and recorded like any other. The same name and type asked again within a second is counted into the next row's repeat count, not recorded one by one. The listener writes at most 64 rows a second across all names and drops the rest, logging only that it did. A message that does not parse, is flagged as a response, or does not carry exactly one question gets no answer and no row. The server's audit can therefore hold fewer rows than the lookups it made.
+      - **Lookups.** The server's container resolves names only through its own proxy's DNS listener, which never resolves a name and never forwards a query. It answers REFUSED and records a `run.dns.query` row labelled with the server, with three bounds. A standard Internet-class `AAAA` query for `wardyn-proxy` or `wardyn-mcp-proxy` gets an empty successful answer and no row; any other type for either name is refused and recorded. The same name and type asked again within a second is counted into the next row's repeat count, not recorded one by one. The listener writes at most 64 rows a second across all names and drops the rest, logging only that it did. A message that does not parse, is flagged as a response, or does not carry exactly one question gets no answer and no row. The server's audit can therefore hold fewer rows than the lookups it made.
       - **Echo.** The server's proxy masks every value of the server's own secrets from the answers it relays. A server can still return one encoded or transformed, which then reaches the agent, as for a remote server in item (p).
       - **Shared uid and held tools.** As in item (p): any process in the agent's sandbox can use any included harness's address and token, and a tool set to `hold` relies on the harness having asked.
       - **No shell.** Attach, exec and a shell refuse the server's container and its proxy (`refuseMCPRef`, [`internal/runner/docker/mcp_sandbox.go`](../internal/runner/docker/mcp_sandbox.go)), so a person cannot read the server's secrets that way.
@@ -3117,7 +3119,7 @@ These risks are **not closed by v1 Wardyn**.
     - The laptop proxy enforces its cached policy and raises nothing, so a first-use host is denied. Every decision goes to a durable per-run spool ([design §5.3](../docs/design/0.9/PLAN.md#53-spool-bound)).
     - Past `runTokenLapseAfter` (`1h5m`), timed on the runner's monotonic clock from the last lease, the runner stops the proxy and keeps the agent and its files. It never grants, approves or mints offline.
     - The proxy shares no directory with the runner. It sends each decision over TLS pinned to runnerd's key, under a key of its own, to runnerd's decision sink on the relay address, and runnerd alone writes the spool (`dockerSink`, [`cmd/wardyn-runnerd/production_docker.go`](../cmd/wardyn-runnerd/production_docker.go)). Something on the host that reaches the sink's port still needs a run's key to write that run's decisions.
-    - A decision a stopped or crashed proxy never delivered is written off as one `egress.deny` (`builtin:spool-lost`) carrying the count, exact after a drain and an upper bound otherwise.
+    - Decisions a stopped or crashed proxy never delivered are counted in one `egress.deny` (`builtin:spool-lost`): exactly after a drain read to its end, else as an estimate.
     - The spool holds `50,000` records or `32 MiB` per run. On overflow the proxy refuses new egress until it drains, and replay starts with an `egress.deny` (`builtin:spool-full`) carrying the count.
     - After pending actions, retained audit history replays before READY, chained in arrival order with `data.observed_at` and `data.spooled`; its content is self-reported (#73).
     - A verified owning, claimed, non-revoked runner may replay a killed run's retained audit history (`IngestRunnerDecision`). This is audit only: it cannot revive the run or restore credentials.
@@ -4072,7 +4074,7 @@ What the pack can and cannot show, and why every gap is closed toward refusal:
   - A forge other than GitHub, a push that builds on no counted commit, a read that fails, answers other than `200` or comes back truncated,
     - and a comparison needing more than 64 reads or 20 seconds all refuse the push,
     - and the refusal names the reason.
-  - The reads happen only for a push the pack alone would refuse, while it holds the sidecar's inspection slot.
+  - The reads happen only for a push the pack alone would refuse, while it holds the sidecar's inspection budget.
 - **A symlink or submodule is opaque the same way.**
   - It is a leaf in the pushed tree, but a checkout resolves paths beneath it to content no tree entry names — `infra -> stage` makes `stage/prod/main.tf` readable as `infra/prod/main.tf`, and a submodule's contents come from another repository.
   - One at or above a path a deny pattern could match refuses the push.
@@ -4095,8 +4097,8 @@ What the pack can and cannot show, and why every gap is closed toward refusal:
   - A push is a small body the agent chooses that inflates to what `internal/gitpack`'s ceilings allow.
     - Four compressed 31 MiB blobs are a 34 KB request.
     - And the proxy sidecar has a hard 256 MiB cap.
-  - Inspection takes the same process-wide slot and retained-bytes budget as LLM request scanning, and a push that cannot get them in time is refused, never forwarded unread.
-  - A push takes the whole slot (`internal/egress/proxy`'s `inspectPush`), so it is inspected alone.
+  - Inspection takes the same process-wide scan and retained-bytes budgets as LLM request scanning, and a push that cannot get them in time is refused, never forwarded unread.
+  - A push takes the whole budget (`internal/egress/proxy`'s `inspectPush`), so it is inspected alone.
   - One inspection is bounded beyond its body at about 296 MiB, as `internal/gitpack`'s package comment breaks down:
     - `maxInflatedBytes` (128 MiB) of inflated objects,
     - per-object bookkeeping held under 160 bytes an object by `maxObjects` (200,000; about 30 MiB),
@@ -4639,8 +4641,12 @@ injected script whatever the CSP says.
   - **Shipped by construction:** no hostPath volume, pinned by
     `TestCreateSandbox_DriveShapesTheAgentPod`
     ([`internal/runner/k8s/sandbox_test.go`](../internal/runner/k8s/sandbox_test.go)).
-  - 🟡 **Planned / operator-side:** userns (`hostUsers:false`), and namespace Pod
-    Security Standards labels (the chart sets none).
+  - 🟡 **Opt-in, not live-qualified by the project:** user namespaces. A Kubernetes run (CC1 only) gets
+    `hostUsers: false` when `k8s.userNamespaces.enabled` is set; a boot probe in each runs namespace must
+    pass first, and a pod is held to the nodes whose probe passed. The project has not qualified it on a
+    live cluster, so the operator qualifies it on their own nodes
+    ([Pod hardening](../docs/operations/k8s-pod-hardening.md)).
+  - 🟡 **Planned / operator-side:** namespace Pod Security Standards labels (the chart sets none).
 - Raises the bar for container-escape via known runc/containerd CVE classes.
 - L0/L1/L2/L3 egress controls (tier-independent) carry the real network defense;
   isolation here is the thinnest layer.
@@ -4871,7 +4877,7 @@ production deployments. Requires a registered KVM microVM runtime — `kata*` (p
   - Audit checkpoints name their algorithm set inside the signed bytes (`wardyn-audit-checkpoint/3`). A hybrid key never validates an Ed25519-only `/2`, and `wardyn audit verify --require-hybrid-from` fails a `/2` written after a `/3`, from the file alone.
   - The Azure key wrap is a versioned envelope (`v1` RSA, `v2` A256KW) with its own signature label, and a build that does not know a version refuses the row.
   - Links between Wardyn components take their key-exchange groups from one helper, and refuse a peer that negotiates none of the hybrid groups, by name.
-- **What does not move with it:** certificates stay classical, the Azure row binding stays ES256 or HS256, and an ingress, an opaque CONNECT tunnel and the agent's own TLS stack are outside Wardyn's key exchange.
+- **What does not move with it:** certificates stay classical, the Azure row binding stays ES256, and an ingress, an opaque CONNECT tunnel and the agent's own TLS stack are outside Wardyn's key exchange.
 - A FIPS build cannot sign ML-DSA, because the pinned Go module snapshot has none, so it writes Ed25519-only checkpoints.
 - The per-link table, the policy knobs and the FIPS limits are in [POST-QUANTUM.md](../docs/POST-QUANTUM.md).
 

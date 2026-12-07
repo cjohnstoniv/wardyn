@@ -43,11 +43,12 @@ func (e *proxyStepError) Unwrap() error { return e.err }
 // start that names the address fails, what that attempt made is already removed, and the proxy is made once more
 // with an address the engine chooses. If the name is still held then, the first failure is the answer. The run
 // keeps its egress; its agent waits again after a replace, which the warning says. A name conflict is the
-// caller's to handle, a done ctx is not tried again, and a failure at any other step is returned as it is.
+// caller's to handle, a create whose key is not settled (errKeyUnsettled) and a done ctx are not tried again, and a
+// failure at any other step is returned as it is.
 func (d *Driver) startProxyOn(ctx context.Context, image string, runID uuid.UUID, labels map[string]string, env []string, prep proxyPrep, ip netip.Addr) (string, string, error) {
 	id, sum, err := d.startProxyWithMAC(ctx, image, runID, labels, env, prep, ip, proxyMAC(runID))
 	var failed *proxyStepError
-	if !errors.As(err, &failed) || isNameConflict(err) || ctx.Err() != nil {
+	if !errors.As(err, &failed) || isNameConflict(err) || errors.Is(err, errKeyUnsettled) || ctx.Err() != nil {
 		return id, sum, err
 	}
 	msg := "docker: creating the run's proxy with its MAC address on the run network failed, so it is created again"
@@ -56,10 +57,12 @@ func (d *Driver) startProxyOn(ctx context.Context, image string, runID uuid.UUID
 	}
 	slog.Warn(msg+" with one the engine chooses; after a replace, a gVisor agent can wait up to a minute before it reaches the new proxy",
 		"run", runID, "err", err)
-	// What the first attempt made is gone, or never was: settle its producer, as every other second start does, so a
-	// runner's sink takes the second attempt's key.
-	if gerr := d.proxyGone(ctx, runID); gerr != nil {
-		return id, sum, err
+	// A refused create settled its own key (startProxyWithMAC). What a refused start made is gone, or never was:
+	// settle its producer, as every other second start does, so a runner's sink takes the second attempt's key.
+	if failed.step == "start" {
+		if gerr := d.proxyGone(ctx, runID, ""); gerr != nil {
+			return id, sum, err
+		}
 	}
 	id2, sum2, err2 := d.startProxyWithMAC(ctx, image, runID, labels, env, prep, ip, nil)
 	if failed.step == "start" && isNameConflict(err2) {

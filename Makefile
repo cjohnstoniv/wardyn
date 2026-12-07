@@ -770,6 +770,7 @@ test-scripts: ## Daemon-free shell regression tests (scripts/test-*.sh)
 	./scripts/lib/walk_api_test.sh
 	./scripts/test-agent-sandbox-class-check.sh
 	./scripts/test-check-managed-settings-drift.sh
+	./scripts/test-ci-api-prebuild.sh
 	./scripts/test-ci-cache-prune.sh
 	./scripts/test-ci-candidate-marker.sh
 	./scripts/test-ci-classify.sh
@@ -793,6 +794,7 @@ test-scripts: ## Daemon-free shell regression tests (scripts/test-*.sh)
 	./scripts/test-service-supervisor.sh
 	./scripts/test-clone-state.sh
 	./scripts/test-agent-config-layer.sh
+	./scripts/test-git-identity.sh
 	./scripts/test-stage-agent-binary.sh
 	./scripts/test-doc-form.sh
 	./scripts/test-doc-links.sh
@@ -931,6 +933,7 @@ helm-lint: ## Lint + template-render both Helm charts (default + all-on values +
 	./scripts/test-helm-pod-hardening.sh
 	./scripts/test-helm-env-once.sh
 	./scripts/test-helm-ingress-ports.sh
+	./scripts/test-helm-acr-identity.sh
 	helm lint ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true
 	@out=$$(helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true); \
 	echo "$$out" | grep -q "kind: Deployment" || { echo "chart rendered no Deployment"; exit 1; }; \

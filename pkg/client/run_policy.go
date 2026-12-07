@@ -144,7 +144,8 @@ type RunPolicyChange struct {
 	// Detail is the launch-time narrowing sentences, verbatim (Cause "limits" only).
 	Detail []string   `json:"detail,omitempty"`
 	Unit   string     `json:"unit,omitempty"`
-	At     *time.Time `json:"at,omitempty"` // when the run was restarted (Cause "restart")
+	Agent  string     `json:"agent,omitempty"` // the harness whose rules made the change (Cause "agent_rules" only)
+	At     *time.Time `json:"at,omitempty"`    // when the run was restarted (Cause "restart")
 }
 
 // StoredPolicyNow compares the saved policy a run started from with what it

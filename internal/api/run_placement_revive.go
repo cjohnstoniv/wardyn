@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -128,6 +129,22 @@ func (s *Server) lockRevive(ctx context.Context, run types.AgentRun) (context.Co
 	}, nil
 }
 
+type moveRefusalKey struct{}
+
+// withMoveRefusal marks ctx as a move's judgement of a destination, which reads the owner's ceiling as a revive does:
+// the run.revive denied rows it writes then say a move was refused (reviveDeniedData).
+func withMoveRefusal(ctx context.Context) context.Context {
+	return context.WithValue(ctx, moveRefusalKey{}, true)
+}
+
+// reviveDeniedData is the data of a run.revive denied row, with move_refused when a move's judgement wrote it.
+func reviveDeniedData(ctx context.Context, data map[string]any) json.RawMessage {
+	if moved, _ := ctx.Value(moveRefusalKey{}).(bool); moved {
+		data["move_refused"] = true
+	}
+	return mustJSON(data)
+}
+
 // reviveCeilingAdmitting is the owner's ceiling, once it still admits the run where it is.
 func (s *Server) reviveCeilingAdmitting(ctx context.Context, run types.AgentRun, actorType types.ActorType, actor string) (ownerCeiling, *reviveError) {
 	c, rerr := s.reviveCeiling(ctx, run, actorType, actor)
@@ -158,7 +175,7 @@ func (s *Server) revivePlacementDenied(ctx context.Context, run types.AgentRun, 
 		}
 	}
 	s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.revive", run.ID.String(), "denied",
-		mustJSON(map[string]any{"subject": run.CreatedBy, "reason": placement.ReasonPlacementDenied})))
+		reviveDeniedData(ctx, map[string]any{"subject": run.CreatedBy, "reason": placement.ReasonPlacementDenied})))
 	return reviveRefused(placement.ReasonPlacementDenied.Status(), string(placement.ReasonPlacementDenied), msg)
 }
 
@@ -215,7 +232,7 @@ func (s *Server) reviveCeiling(ctx context.Context, run types.AgentRun, actorTyp
 	}
 	if gone != nil {
 		s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.revive", run.ID.String(), "denied",
-			mustJSON(map[string]any{"subject": run.CreatedBy, "reason": gone.reason})))
+			reviveDeniedData(ctx, map[string]any{"subject": run.CreatedBy, "reason": gone.reason})))
 		return ownerCeiling{}, reviveRefused(gone.status, gone.reason, gone.msg)
 	}
 	p, ref := s.ownerUnit(ctx, run)
@@ -225,7 +242,7 @@ func (s *Server) reviveCeiling(ctx context.Context, run types.AgentRun, actorTyp
 	}
 	if ref != nil && (ref.reason == reasonUnitMembershipGone || ref.reason == reasonOwnerComponentGone) {
 		s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.revive", run.ID.String(), "denied",
-			mustJSON(map[string]any{"subject": run.CreatedBy, "reason": ref.reason, "unit_id": run.UnitID, "arm": ref.arm})))
+			reviveDeniedData(ctx, map[string]any{"subject": run.CreatedBy, "reason": ref.reason, "unit_id": run.UnitID, "arm": ref.arm})))
 	}
 	switch {
 	case ref != nil:

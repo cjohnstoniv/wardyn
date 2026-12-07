@@ -217,3 +217,71 @@ func TestPostQuantumPage_ObservedGroupIsTheImmediateConnection(t *testing.T) {
 		}
 	}
 }
+
+// The page's FIPS-mode and hop wording follows the code: the peers row narrows its groups under both
+// fips140=on and only; the SSH row gives each FIPS mode its own list; the connection row says the observed
+// group may be an ingress's hop, as the posture's own source for that group does; and the knob table's require
+// cell offers exactly the one exchange require configures.
+func TestPostQuantumPage_FIPSModesHopQualifierAndRequireCell(t *testing.T) {
+	rows, page := tableRows(t)
+
+	if peers := norm(rows["wardyn-peers"].configured); !strings.Contains(peers, "fips mode (fips140=on or only) only the two secp groups") {
+		t.Errorf("the peers row does not narrow its groups under fips140=on or only: %q", rows["wardyn-peers"].configured)
+	}
+
+	ssh := rows["ssh-gateway"].configured
+	_, onOnly, ok := strings.Cut(ssh, "Under GODEBUG=fips140=on:")
+	if !ok {
+		t.Fatalf("the SSH row has no fips140=on list: %q", ssh)
+	}
+	on, only, ok := strings.Cut(onOnly, "Under GODEBUG=fips140=only:")
+	if !ok {
+		t.Fatalf("the SSH row has no fips140=only list: %q", ssh)
+	}
+	only, _, _ = strings.Cut(only, ". ")
+	fipsKex := SSHKeyExchanges(true, false)
+	if len(fipsKex) != 3 {
+		t.Fatalf("SSHKeyExchanges(true, false) = %v, want the three ecdh-sha2 exchanges", fipsKex)
+	}
+	for _, k := range fipsKex {
+		if !strings.HasPrefix(k, "ecdh-sha2-") {
+			t.Errorf("SSHKeyExchanges(true, false) offers %s, not an ecdh-sha2 exchange", k)
+		}
+	}
+	for name, seg := range map[string]string{"on": on, "only": only} {
+		if !strings.Contains(seg, "three ecdh-sha2 exchanges") {
+			t.Errorf("the fips140=%s SSH list does not name the three ecdh-sha2 exchanges: %q", name, seg)
+		}
+	}
+	if strings.Contains(only, "mlkem768x25519-sha256") {
+		t.Errorf("the fips140=only SSH list offers the X25519 hybrid: %q", only)
+	}
+	if !strings.Contains(on, "mlkem768x25519-sha256") {
+		t.Errorf("the fips140=on SSH list does not offer the hybrid: %q", on)
+	}
+
+	const hop = "may be an ingress's hop"
+	posture := NewPosture(Links(Deployment{HybridGroups: standardGroups, SSHEnabled: true, Request: Request{TLS: true, Group: "X25519MLKEM768"}}),
+		Request{TLS: true, Group: "X25519MLKEM768"})
+	if len(posture.Observed) != 1 || !strings.Contains(posture.Observed[0].Source, hop) {
+		t.Errorf("the observed group's source lacks %q: %+v", hop, posture.Observed)
+	}
+	if !strings.Contains(norm(rows["wardynd-connection"].observed), hop) {
+		t.Errorf("the wardynd-connection observed cell lacks %q: %q", hop, rows["wardynd-connection"].observed)
+	}
+
+	var knob string
+	for _, line := range strings.Split(page, "\n") {
+		if strings.HasPrefix(line, "| `WARDYN_SSH_POST_QUANTUM`") {
+			cells := strings.Split(strings.Trim(line, "| "), " | ")
+			_, knob, _ = strings.Cut(cells[len(cells)-1], "offers")
+		}
+	}
+	var onPage []string
+	for _, m := range regexp.MustCompile("`([^`]+)`").FindAllStringSubmatch(knob, -1) {
+		onPage = append(onPage, m[1])
+	}
+	if want := SSHKeyExchanges(false, true); !slices.Equal(onPage, want) {
+		t.Errorf("the require knob cell names %v, require offers %v", onPage, want)
+	}
+}

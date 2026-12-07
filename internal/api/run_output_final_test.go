@@ -6,17 +6,22 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/recording"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -39,8 +44,9 @@ type memRunOutputs struct {
 	recording map[uuid.UUID]memRecordingOutput
 	fills     map[uuid.UUID]bool // the run's recording row stands in for its incomplete direct stdout (fills_stdout)
 
-	recordingGapChunks []byte // the run's ordinary live chunks, which a recording row without bytes gives way to
-	recordingUncovered bool   // a recording row with bytes answers ErrRecordingOutputUncovered
+	recordingGapChunks []byte        // the run's ordinary live chunks, which a recording row without bytes gives way to
+	recordingUncovered bool          // a recording row with bytes answers ErrRecordingOutputUncovered
+	queueDelay         time.Duration // QueueRecordingRunOutput takes this long, or until its context ends
 }
 
 func newMemRunOutputs(inner store.Store) *memRunOutputs {
@@ -82,7 +88,9 @@ func (m *memRunOutputs) SaveFinalRunOutput(_ context.Context, o store.RunOutput)
 		m.failSave--
 		return false, errors.New("postgres is down")
 	}
+	complete := o.Source == "stdout" && !o.Incomplete && !o.CaptureGap
 	if r, ok := m.rows[o.RunID]; ok && r.CapturedAt != nil && !(r.Source == "stdout" && r.CaptureGap) &&
+		!(complete && r.Source == "stdout" && r.Incomplete && !r.CaptureGap && o.MaskScope == r.MaskScope) &&
 		!(r.Source == recordingOutputSource && m.fills[o.RunID] && !r.CaptureGap && o.Source == "stdout" && !o.Incomplete && !o.CaptureGap && o.MaskScope == r.MaskScope) {
 		return false, nil
 	}
@@ -149,6 +157,7 @@ func (m *memRunOutputs) EraseRunOutputs(_ context.Context, ids []uuid.UUID) erro
 	for _, id := range ids {
 		m.erased[id] = true
 		delete(m.rows, id)
+		delete(m.fills, id)
 		p := m.recording[id]
 		p.completed, p.token = p.requested, uuid.Nil
 		m.recording[id] = p
@@ -163,6 +172,7 @@ func (m *memRunOutputs) DeleteRunOutputsOlderThan(_ context.Context, age time.Du
 	for id, r := range m.rows {
 		if r.CapturedAt != nil && time.Since(*r.CapturedAt) > age {
 			delete(m.rows, id)
+			delete(m.fills, id)
 			n++
 		}
 	}
@@ -864,5 +874,438 @@ func TestFinalOutputAuditsOnlyAStoredIncompleteRow(t *testing.T) {
 		if f.srv.tailFor(f.run.ID) != nil {
 			t.Fatal("the tail outlived the final row")
 		}
+	}
+}
+
+// The double keeps PG's fills_stdout rules: the mark goes with the row it was on, so after a fill, a retention delete, a
+// recording gap and a recording a complete stdout replaces nothing; and a complete stdout replaces incomplete stdout of
+// its own mask scope, and only that.
+func TestMemRunOutputs_FillMarkGoesWithItsRowAndCompleteStdoutReplacesIncompleteStdout(t *testing.T) {
+	f := newOutputFixture(t)
+	f.st.mu.Lock()
+	f.st.state = types.RunCompleted
+	f.st.mu.Unlock()
+	ctx, mem, id := t.Context(), f.mem, f.run.ID
+	record := func(o store.RunOutput) store.RecordingSaved {
+		t.Helper()
+		if err := mem.QueueRecordingRunOutput(ctx, id, 0, 0, true); err != nil {
+			t.Fatal(err)
+		}
+		claim, ok, err := mem.ClaimRecordingRunOutput(ctx, id, 0, time.Hour)
+		if err != nil || !ok {
+			t.Fatalf("claim: %v %v", ok, err)
+		}
+		saved, err := mem.SaveRecordingRunOutput(ctx, claim, o, 0, "", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return saved
+	}
+	complete := func() bool {
+		t.Helper()
+		stored, err := mem.SaveFinalRunOutput(ctx, store.RunOutput{RunID: id, Source: "stdout", Output: []byte("whole\n")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stored
+	}
+	before := []byte("before\n")
+	sum := sha256.Sum256(before)
+	if _, err := mem.SaveFinalRunOutput(ctx, store.RunOutput{RunID: id, Source: "stdout", Output: before, Incomplete: true}); err != nil {
+		t.Fatal(err)
+	}
+	// A recording that continues the incomplete stdout is a fill.
+	if saved := record(store.RunOutput{RunID: id, Source: recordingOutputSource, Output: []byte("before\nmore\n"), Continues: sum[:]}); saved != store.RecordingSavedRow || !mem.fills[id] {
+		t.Fatalf("fill: saved %v, fills %v", saved, mem.fills[id])
+	}
+	// Its retention delete takes the mark with it: the recording gap and recording after it are no fill.
+	if n, err := mem.DeleteRunOutputsOlderThan(ctx, 0); err != nil || n != 1 || mem.fills[id] {
+		t.Fatalf("retention delete: %d %v, fills %v", n, err, mem.fills[id])
+	}
+	if gap, err := mem.SaveGapRunOutput(ctx, id, recordingOutputSource, "", "", 0); err != nil || gap != store.GapRowEmpty {
+		t.Fatalf("gap: %v %v", gap, err)
+	}
+	if saved := record(store.RunOutput{RunID: id, Source: recordingOutputSource, Output: []byte("read again\n")}); saved != store.RecordingSavedRow {
+		t.Fatalf("recording: saved %v", saved)
+	}
+	if complete() {
+		t.Fatal("a complete stdout replaced a recording row that filled nothing")
+	}
+	// A complete stdout replaces incomplete stdout of its own mask scope, and only that.
+	for _, scope := range []string{"", "run"} {
+		inc := newOutputFixture(t)
+		if _, err := inc.mem.SaveFinalRunOutput(ctx, store.RunOutput{RunID: inc.run.ID, Source: "stdout", Output: before, Incomplete: true}); err != nil {
+			t.Fatal(err)
+		}
+		stored, err := inc.mem.SaveFinalRunOutput(ctx, store.RunOutput{RunID: inc.run.ID, Source: "stdout", Output: []byte("whole\n"), MaskScope: scope})
+		if replaces := scope == ""; err != nil || stored != replaces {
+			t.Fatalf("scope %q: complete stdout over incomplete stdout stored=%v err=%v, want %v", scope, stored, err, replaces)
+		}
+	}
+}
+
+const cutStdout = "before the agent\n"
+
+// revisionedOutputStore is outputRecordingStore with cast revisions, which the file store under it has none of: the
+// digest of the joined cast's bytes, so a recording written again with other bytes has another revision, as the
+// Postgres store's xmin gives it (recording.RevisionedStore). revision, when set, stands in for the digest.
+type revisionedOutputStore struct {
+	*outputRecordingStore
+	fs       *recording.FSStore
+	revision func(ctx context.Context, runID string) (string, error)
+}
+
+func (r *revisionedOutputStore) JoinedRevision(ctx context.Context, runID string) (string, error) {
+	if r.revision != nil {
+		return r.revision(ctx, runID)
+	}
+	rc, err := recording.OpenJoined(ctx, r.fs, runID)
+	if err != nil {
+		return "", err
+	}
+	defer rc.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, rc); err != nil {
+		return "", err
+	}
+	return string(h.Sum(nil)), nil
+}
+
+// newCutStdoutFixture is a finished run whose captured stdout came out incomplete (its copy was cut short), in front of
+// a recording store whose cast is cast, or none when cast is empty. The run's output is not finalised yet.
+func newCutStdoutFixture(t *testing.T, cast string, shape ...func(*Config)) (*outputFixture, *revisionedOutputStore) {
+	t.Helper()
+	fs, err := recording.NewFSStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs := &revisionedOutputStore{outputRecordingStore: &outputRecordingStore{Store: fs}, fs: fs}
+	f := newOutputFixture(t, append([]func(*Config){func(c *Config) { c.RecordingStore = rs }}, shape...)...)
+	w := f.open(t)
+	w.BeginDrain()
+	writeExecOutput(t, w, cutStdout)
+	w.EndDrain(errors.New("the agent's log follow ended early"))
+	f.st.mu.Lock()
+	f.st.state = types.RunCompleted
+	f.st.mu.Unlock()
+	f.run.State = types.RunCompleted
+	if cast != "" {
+		saveOutputCast(t, rs, f.run.ID, cast)
+	}
+	return f, rs
+}
+
+// A part the recorder commits after its recording filled the run's row is read into the row too: the recorder uploads
+// before it exits, so the fill is often of a recording that is not complete yet.
+func TestRecordingOutput_ACommitAfterTheFillExtendsTheRow(t *testing.T) {
+	const answered = partsHeader + `[0,"o","before the agent\n"]` + "\n" + `[880.3,"o","the answer\n"]` + "\n"
+	f, rs := newCutStdoutFixture(t, answered)
+	f.srv.FinishRunOutput(t.Context(), f.run.ID)
+	if r := f.finalRow(t); string(r.Output) != cutStdout+"the answer\n" || r.Source != recordingOutputSource {
+		t.Fatalf("filled row = %q from %s, want the recording's", r.Output, r.Source)
+	}
+	saveOutputCast(t, rs, f.run.ID, answered+`[881,"o","a late line\n"]`+"\n")
+	if err := f.srv.uploadedRecordingOutput(t.Context(), f.run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := f.mem.row(f.run.ID); string(r.Output) != cutStdout+"the answer\na late line\n" || r.Source != recordingOutputSource || !r.Incomplete {
+		t.Fatalf("row after the late commit = %q from %s incomplete=%v, want the whole recording, incomplete", r.Output, r.Source, r.Incomplete)
+	}
+}
+
+// A recording that was read against a run's incomplete stdout and could not fill it is not read again for that row
+// while the recording keeps its revision: the row stays what it was, and the recording is opened again when it is saved
+// again, whether it grew or not.
+func TestRecordingOutput_ARecordingThatCannotFillIsNotReadAgain(t *testing.T) {
+	const other = partsHeader + `[0,"o","other bytes, and more of them than the stdout holds\n"]` + "\n"
+	f, rs := newCutStdoutFixture(t, other)
+	f.srv.FinishRunOutput(t.Context(), f.run.ID)
+	opened := rs.opens.Load()
+	if opened == 0 {
+		t.Fatal("the run's end did not read the recording")
+	}
+	upload := func() {
+		t.Helper()
+		if err := f.srv.uploadedRecordingOutput(t.Context(), f.run.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(what string) {
+		t.Helper()
+		if n := rs.opens.Load(); n == opened {
+			t.Fatalf("%s: the recording was not read again", what)
+		} else {
+			opened = n
+		}
+	}
+	upload() // the same recording, committed again
+	if n := rs.opens.Load(); n != opened {
+		t.Fatalf("an unchanged recording was opened %d more times, want none", n-opened)
+	}
+	// Equal length, other bytes: a new revision, which a length would not tell from the one judged.
+	saveOutputCast(t, rs, f.run.ID, strings.Replace(other, "other bytes", "OTHER BYTES", 1))
+	upload()
+	read("an equal-length recording of other bytes")
+	upload()
+	if n := rs.opens.Load(); n != opened {
+		t.Fatalf("the second recording was opened %d more times, want none", n-opened)
+	}
+	saveOutputCast(t, rs, f.run.ID, other+`[1,"o","and a line more\n"]`+"\n")
+	upload() // a longer recording is a new question
+	read("a recording that grew")
+	if r, _ := f.mem.row(f.run.ID); string(r.Output) != cutStdout || r.Source != "stdout" {
+		t.Fatalf("row = %q from %s, want the stdout as it was", r.Output, r.Source)
+	}
+}
+
+// A recording that is not a cast at all, as the plain log a recorder without asciinema uploads is not, is judged as one
+// that cannot fill the row is: it is not opened again while it keeps its revision, and it is read again once it is saved
+// again. A cast saved later that continues the row still fills it.
+func TestRecordingOutput_APlainLogRecordingIsNotDecodedAgain(t *testing.T) {
+	const plain = cutStdout + "a plain log, not a cast\n"
+	f, rs := newCutStdoutFixture(t, plain)
+	f.srv.FinishRunOutput(t.Context(), f.run.ID)
+	opened := rs.opens.Load()
+	if opened == 0 {
+		t.Fatal("the run's end did not read the recording")
+	}
+	upload := func() {
+		t.Helper()
+		if err := f.srv.uploadedRecordingOutput(t.Context(), f.run.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 3 { // repeated recovery triggers on one revision
+		upload()
+	}
+	if n := rs.opens.Load(); n != opened {
+		t.Fatalf("an unchanged plain log was opened %d more times, want none", n-opened)
+	}
+	saveOutputCast(t, rs, f.run.ID, strings.Replace(plain, "plain", "PLAIN", 1))
+	upload()
+	if n := rs.opens.Load(); n == opened {
+		t.Fatal("a plain log saved again with other bytes was not read again")
+	}
+	const answered = partsHeader + `[0,"o","before the agent\n"]` + "\n" + `[1,"o","the answer\n"]` + "\n"
+	saveOutputCast(t, rs, f.run.ID, answered)
+	upload()
+	if r, _ := f.mem.row(f.run.ID); string(r.Output) != cutStdout+"the answer\n" || r.Source != recordingOutputSource {
+		t.Fatalf("row = %q from %s, want the cast that continues the stdout", r.Output, r.Source)
+	}
+}
+
+// A read that fails inside an event leaves the bytes unjudged: the recovery stays pending as unavailable, and its retry
+// at the same revision reads the recording again and fills the row. A verdict made on the cut-short event would have
+// kept the retry from reading at all.
+func TestRecordingOutput_ATransientErrorInsideAnEventIsRetriedAtTheSameRevision(t *testing.T) {
+	const answered = partsHeader + `[0,"o","before the agent\n"]` + "\n" + `[1,"o","the answer\n"]` + "\n"
+	f, rs := newCutStdoutFixture(t, answered)
+	var cut atomic.Bool
+	rs.open = func(ctx context.Context, key string) (io.ReadCloser, error) {
+		if key == recording.CastKey(f.run.ID.String(), "") && cut.CompareAndSwap(false, true) {
+			head := answered[:len(answered)-12] // the second event, cut short by the read's error
+			return io.NopCloser(io.MultiReader(strings.NewReader(head), iotest.ErrReader(errors.New("connection reset by peer")))), nil
+		}
+		return rs.Store.OpenCast(ctx, key)
+	}
+	rev, err := rs.JoinedRevision(t.Context(), f.run.ID.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.srv.FinishRunOutput(t.Context(), f.run.ID)
+	if !cut.Load() {
+		t.Fatal("the run's end did not read the recording")
+	}
+	if r, _ := f.mem.row(f.run.ID); string(r.Output) != cutStdout || r.Source != "stdout" {
+		t.Fatalf("row after the cut read = %q from %s, want the stdout as it was", r.Output, r.Source)
+	}
+	f.mem.mu.Lock()
+	p := f.mem.recording[f.run.ID]
+	pending := p.requested > p.completed
+	p.claimedAt = time.Now().Add(-2 * runOutputPendingStale)
+	f.mem.recording[f.run.ID] = p
+	f.mem.mu.Unlock()
+	if !pending {
+		t.Fatal("a read error inside an event settled the recovery, want it pending")
+	}
+	if again, err := rs.JoinedRevision(t.Context(), f.run.ID.String()); err != nil || again != rev {
+		t.Fatalf("the recording's revision moved (%v), want the retry at the same one", err)
+	}
+	if err := f.srv.SweepRunOutputs(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := f.mem.row(f.run.ID); string(r.Output) != cutStdout+"the answer\n" || r.Source != recordingOutputSource {
+		t.Fatalf("row after the retry = %q from %s, want the recording's", r.Output, r.Source)
+	}
+}
+
+// What one server learned of a recording is its own: another server, with the same run and the same row, asks again.
+// The set is bounded, and a full one keeps the newest verdict.
+func TestNoFillVerdicts_AreOneServersAndBounded(t *testing.T) {
+	a, b := &Server{}, &Server{}
+	id, at := uuid.New(), time.Now()
+	a.noFill.remember(id, at, "rev-1")
+	if !a.noFill.holds(id, at, "rev-1") || b.noFill.holds(id, at, "rev-1") {
+		t.Fatal("a verdict is held by the server that made it and by no other")
+	}
+	if a.noFill.holds(id, at, "rev-2") || a.noFill.holds(id, at.Add(time.Second), "rev-1") {
+		t.Fatal("a verdict outlived the revision or the row it was made for")
+	}
+	// A verdict expires, so a transaction id that recurs after a wraparound misleads it for a bounded time.
+	oldClock := noFillClock
+	t.Cleanup(func() { noFillClock = oldClock })
+	made := time.Now()
+	noFillClock = func() time.Time { return made }
+	exp := uuid.New()
+	a.noFill.remember(exp, at, "rev-1")
+	noFillClock = func() time.Time { return made.Add(noFillVerdictTTL - time.Second) }
+	if !a.noFill.holds(exp, at, "rev-1") {
+		t.Fatal("a verdict expired before its time")
+	}
+	noFillClock = func() time.Time { return made.Add(noFillVerdictTTL) }
+	if a.noFill.holds(exp, at, "rev-1") {
+		t.Fatal("a verdict outlived noFillVerdictTTL")
+	}
+	noFillClock = oldClock
+	for range 2 * maxNoFillVerdicts {
+		a.noFill.remember(uuid.New(), at, "rev")
+	}
+	last := uuid.New()
+	a.noFill.remember(last, at, "rev")
+	if n := len(a.noFill.m); n > maxNoFillVerdicts || !a.noFill.holds(last, at, "rev") {
+		t.Fatalf("%d verdicts held, want at most %d with the newest among them", n, maxNoFillVerdicts)
+	}
+}
+
+// The retry is made durable on the persistence's own budget, and only the recording read has the short one: a store
+// that is slow to take the write, and a recording that is slow to read, still leave the work queued for the sweep.
+func TestRecordingOutput_AFinishTimeFillQueuesOnTheOuterBudget(t *testing.T) {
+	f, rs := newCutStdoutFixture(t, partsHeader+`[0,"o","before the agent\n"]`+"\n")
+	f.srv.runOutputFinishFillWaitOverride = 100 * time.Millisecond
+	f.mem.queueDelay = 400 * time.Millisecond // four times the read's budget
+	rs.open = func(ctx context.Context, _ string) (io.ReadCloser, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	f.srv.FinishRunOutput(t.Context(), f.run.ID)
+	f.mem.mu.Lock()
+	p := f.mem.recording[f.run.ID]
+	f.mem.mu.Unlock()
+	if p.requested == 0 || p.requested == p.completed {
+		t.Fatalf("recording work = %+v, want it queued and still pending", p)
+	}
+	if r, _ := f.mem.row(f.run.ID); string(r.Output) != cutStdout || r.Source != "stdout" {
+		t.Fatalf("row = %q from %s, want the stdout as it was", r.Output, r.Source)
+	}
+}
+
+// A recording whose revision is slow to learn is under the same deadline as its content: the finish-time fill gives up
+// at its budget without opening the recording, and leaves the work queued for the sweep.
+func TestRecordingOutput_ASlowRevisionIsUnderTheRecordingDeadline(t *testing.T) {
+	f, rs := newCutStdoutFixture(t, partsHeader+`[0,"o","before the agent\n"]`+"\n")
+	f.srv.runOutputFinishFillWaitOverride = 100 * time.Millisecond
+	rs.revision = func(ctx context.Context, _ string) (string, error) {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	start := time.Now()
+	f.srv.FinishRunOutput(t.Context(), f.run.ID)
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("a slow revision held the run's end for %v", took)
+	}
+	if n := rs.opens.Load(); n != 0 {
+		t.Fatalf("the recording was opened %d times after its revision ran out of time", n)
+	}
+	f.mem.mu.Lock()
+	p := f.mem.recording[f.run.ID]
+	f.mem.mu.Unlock()
+	if p.requested == 0 || p.requested == p.completed {
+		t.Fatalf("recording work = %+v, want it queued and still pending", p)
+	}
+	if r, _ := f.mem.row(f.run.ID); string(r.Output) != cutStdout || r.Source != "stdout" {
+		t.Fatalf("row = %q from %s, want the stdout as it was", r.Output, r.Source)
+	}
+}
+
+// The recording read that follows the run's end, which teardown waits for, runs on a short budget; the same read from an
+// upload keeps the full one.
+func TestRecordingOutput_TheFinishTimeFillHasAShortBudget(t *testing.T) {
+	const answered = partsHeader + `[0,"o","before the agent\n"]` + "\n" + `[880.3,"o","the answer\n"]` + "\n"
+	f, rs := newCutStdoutFixture(t, partsHeader+`[0,"o","other bytes\n"]`+"\n")
+	var left []time.Duration
+	var mu sync.Mutex
+	rs.open = func(ctx context.Context, key string) (io.ReadCloser, error) {
+		if dl, ok := ctx.Deadline(); ok && key == f.run.ID.String() {
+			mu.Lock()
+			left = append(left, time.Until(dl))
+			mu.Unlock()
+		}
+		return rs.Store.OpenCast(ctx, key)
+	}
+	f.srv.FinishRunOutput(t.Context(), f.run.ID)
+	saveOutputCast(t, rs, f.run.ID, answered)
+	if err := f.srv.uploadedRecordingOutput(t.Context(), f.run.ID); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(left) < 2 || left[0] > runOutputFinishFillWait || left[len(left)-1] <= runOutputFinishFillWait {
+		t.Fatalf("time left to read at the run's end and at an upload = %v, want the first within %v and the second beyond it", left, runOutputFinishFillWait)
+	}
+}
+
+// stuckCorpus is a shared masking corpus that, once stuck is set, never answers a freshness read: Fresh returns only
+// when the caller's context ends. Its other methods do nothing.
+type stuckCorpus struct{ stuck atomic.Bool }
+
+func (*stuckCorpus) PutRun(uuid.UUID, []byte) error                  { return nil }
+func (*stuckCorpus) GlobalGeneration(context.Context) (int64, error) { return 0, nil }
+func (*stuckCorpus) EvictGlobal(string, string, time.Time) error     { return nil }
+func (*stuckCorpus) RetireOwnerGlobals(context.Context, string, time.Time) error {
+	return nil
+}
+func (*stuckCorpus) SweepGlobals(context.Context, time.Time) (int, error) { return 0, nil }
+func (*stuckCorpus) PersistedRuns(context.Context) ([]uuid.UUID, error)   { return nil, nil }
+func (*stuckCorpus) PurgeRuns(context.Context, []uuid.UUID) error         { return nil }
+func (*stuckCorpus) EraseOwner(context.Context, string) (int, error)      { return 0, nil }
+func (*stuckCorpus) PutGlobal(int64, string, string, []secretmask.GlobalPut, bool, time.Time) error {
+	return nil
+}
+
+func (c *stuckCorpus) Fresh(ctx context.Context, _ time.Time) error {
+	if !c.stuck.Load() {
+		return nil
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// A shared masking corpus that does not answer is read under the recording read's deadline, chunk by chunk: the
+// finish-time fill gives up at its budget, not at the corpus's own 5 second bound, keeps none of the recording's bytes,
+// and leaves the work pending as a read over its budget, not settled as uncovered data.
+func TestRecordingOutput_AStuckCorpusIsUnderTheRecordingDeadline(t *testing.T) {
+	corpus := &stuckCorpus{}
+	reg := secretmask.NewRegistry()
+	reg.SetBackend(corpus)
+	f, _ := newCutStdoutFixture(t, partsHeader+`[0,"o","before the agent\n"]`+"\n"+`[1,"o","the answer\n"]`+"\n",
+		func(c *Config) { c.MaskRegistry = reg })
+	if open, _ := f.srv.tailFor(f.run.ID).awaitDrainsState(t.Context(), 5*time.Second); open {
+		t.Fatal("the captured stdout's drain did not end")
+	}
+	f.srv.runOutputFinishFillWaitOverride = 100 * time.Millisecond
+	corpus.stuck.Store(true)
+	start := time.Now()
+	f.srv.FinishRunOutput(t.Context(), f.run.ID)
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("a corpus that does not answer held the run's end for %v", took)
+	}
+	f.mem.mu.Lock()
+	p := f.mem.recording[f.run.ID]
+	f.mem.mu.Unlock()
+	if p.requested == 0 || p.requested == p.completed {
+		t.Fatalf("recording work = %+v, want it queued and still pending", p)
+	}
+	if r, _ := f.mem.row(f.run.ID); string(r.Output) != cutStdout || r.Source != "stdout" {
+		t.Fatalf("row = %q from %s, want the stdout as it was", r.Output, r.Source)
 	}
 }

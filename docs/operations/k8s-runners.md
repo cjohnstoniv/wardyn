@@ -259,6 +259,32 @@
 - runnerd checks only a claim name's drive or portal prefix. Wardyn names drive claims `wardyn-drive-<drive-id-hex>-<home>` or `wardyn-drive-<drive-slug>-<home>`, and portal claims `wardyn-portal-…`.
 - Linux VM sandboxes refuse drives. PVC drives under Kata are untested: a cluster that advertises a Kata runtime class is not a tested combination.
 
+## Sizing
+
+A run reserves an agent pod and a proxy pod. Which settings size them depends on where the runner runs:
+
+| Where the runner runs | Agent size | Proxy size | Request ratio |
+|---|---|---|---|
+| This page: an installed `wardyn-runnerd` | The run's applied limits, which the control plane sends as explicit limits | `500m` and `256Mi` (`400Mi` for a run with an Azure route) | None: requests equal limits |
+| The control-plane chart's own substrate (`k8s.enabled`) | As above | `WARDYN_PROXY_CPU_MILLIS` and `WARDYN_PROXY_MEMORY_MIB` | `WARDYN_SANDBOX_REQUEST_RATIO` |
+
+- The control plane sends the run's applied CPU and memory, including a pool's default and any cap that applies ([`resources_applied`](runner-pools.md)). With no pool default or tighter cap, a run without limits of its own gets `WARDYN_SANDBOX_DEFAULT_CPU_MILLIS` and `WARDYN_SANDBOX_DEFAULT_MEMORY_MIB`, else the compiled-in `2000m` and `4096Mi`; the chart sets `1000m` and `2048Mi`.
+- The proxy size and the ratio are the daemon's own, process-local. They never reach an installed `wardyn-runnerd`, which has no ratio or size setting of its own.
+- With no ratio, an agent pod requests its whole limit. That keeps its pod in the Guaranteed class; it does not make a pod immune to node-pressure eviction or to the kernel's out-of-memory kill.
+- A run with the compiled-in `2000m` and `4096Mi` agent reserves `2500m` and 4352Mi of requests with no ratio. The control-plane chart's `1000m` and `2048Mi` agent reserves `1500m` and 2304Mi.
+
+Runs that fit a node by CPU requests alone, before the node's own reservations and other pods. Each column states its agent size:
+
+| Node | Installed runnerd, `2000m` agent | Control plane, `2000m` agent, ratio unset / `0.5` | Control plane, chart `1000m` agent, ratio unset / `0.5` |
+|---|---|---|---|
+| 4 vCPU | 1 | 1 / 2 | 2 / 4 |
+| 8 vCPU | 3 | 3 / 5 | 5 / 8 |
+| 16 vCPU | 6 | 6 / 10 | 10 / 16 |
+
+- The ratio scales the agent's requests only. The proxy pod stays at its full `500m`, so `0.5` gives `1500m` per run at a `2000m` agent and `1000m` at a `1000m` agent.
+- Memory is a second bound. Its per-run requests are the sums above.
+- The cost is overcommit. Pods that run at their limits use more than the scheduler counted, so CPU is throttled and memory pressure evicts or OOM-kills them. Start near `1` and lower it only while real usage sits well below limits: [`WARDYN_SANDBOX_REQUEST_RATIO`](../ENV.md#wardyn_sandbox_request_ratio).
+
 ## Upgrade
 
 1. Read the release notes for a verb added to the Roles. Apply that RBAC first when `rbac.create` is `false`.

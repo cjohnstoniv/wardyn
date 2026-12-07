@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"net"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -20,9 +21,12 @@ import (
 // TestSSHKeyExchanges_OpenSSHClient runs the system ssh(1) against an x/crypto server with the gateway's lists.
 // With OpenSSH 10 (which offers mlkem768x25519-sha256 first) the standard list negotiates the hybrid; under
 // require a client limited to a classical exchange is refused. Skipped where ssh(1) is absent; the hybrid half
-// is skipped where it predates mlkem768x25519-sha256.
+// is skipped where it predates mlkem768x25519-sha256. With WARDYN_REQUIRE_INTEROP=1 (hosted CI) either is a failure.
 func TestSSHKeyExchanges_OpenSSHClient(t *testing.T) {
 	if _, err := exec.LookPath("ssh"); err != nil {
+		if os.Getenv("WARDYN_REQUIRE_INTEROP") != "" {
+			t.Fatal("WARDYN_REQUIRE_INTEROP is set and there is no ssh(1) on this host")
+		}
 		t.Skip("no ssh(1) on this host")
 	}
 	kexes, _ := exec.Command("ssh", "-Q", "kex").Output()
@@ -31,6 +35,9 @@ func TestSSHKeyExchanges_OpenSSHClient(t *testing.T) {
 			t.Fatalf("OpenSSH did not negotiate the hybrid with the standard list:\n%s", out)
 		}
 	} else {
+		if os.Getenv("WARDYN_REQUIRE_INTEROP") != "" {
+			t.Fatal("WARDYN_REQUIRE_INTEROP is set and this ssh(1) predates mlkem768x25519-sha256")
+		}
 		t.Log("this ssh(1) predates mlkem768x25519-sha256; only the require refusal is checked")
 	}
 	if out := openSSHAgainst(t, SSHKeyExchanges(false, true), "-o", "KexAlgorithms=curve25519-sha256"); !strings.Contains(out, "no matching key exchange method") {

@@ -103,7 +103,7 @@ func (s *recordLLMModeStore) ClaimWorkspaceActiveRun(_ context.Context, _ uuid.U
 func (s *recordLLMModeStore) ClearWorkspaceActiveRun(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
 	return true, nil
 }
-func (s *recordLLMModeStore) SetWorkspaceRecordResult(_ context.Context, _ uuid.UUID, _ string, result json.RawMessage, _ string) (types.Workspace, bool, error) {
+func (s *recordLLMModeStore) SetWorkspaceRecordResult(_ context.Context, _ uuid.UUID, _ string, result json.RawMessage, _ string, _ uuid.UUID) (types.Workspace, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var res RecordTaskResult

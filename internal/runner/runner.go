@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -586,37 +585,6 @@ type KindCoverer interface {
 // whose substrate for ref cannot keep a stopped (or lost) sandbox.
 var ErrEndUnsupported = errors.New("runner: this substrate cannot keep an ended sandbox")
 
-// ErrAWSCacheWipeFailed is EndSandbox's answer when the sandbox was kept, its proxy stopped and
-// all, but the AWS credential caches could not be wiped first: the end itself succeeded, and the
-// kept layer may still hold them. A caller treats it as a successful end and records the reason.
-var ErrAWSCacheWipeFailed = errors.New("runner: the AWS credential caches could not be wiped before the sandbox was kept")
-
-// KeptDespiteAWSCacheWipe is a runner's own answer for an end it serves: an ErrAWSCacheWipeFailed
-// end succeeded, so it is logged here and answered as nil. The wire has no code for it, and an
-// error the control plane cannot read would leave the run's containment unresolved for good.
-func KeptDespiteAWSCacheWipe(ctx context.Context, ref string, err error) error {
-	if errors.Is(err, ErrAWSCacheWipeFailed) {
-		slog.WarnContext(ctx, "runner: kept an ended sandbox whose AWS credential caches could not be wiped",
-			slog.String("ref", ref), slog.Any("err", err))
-		return nil
-	}
-	return err
-}
-
-// SplitAWSCacheWipe is the control plane's reading of an end it asked for: an ErrAWSCacheWipeFailed end
-// succeeded, so its words come back as wipeFailed (for the run.ended row) and the error as nil; any other
-// answer comes back as it was.
-func SplitAWSCacheWipe(err error) (wipeFailed string, _ error) {
-	if errors.Is(err, ErrAWSCacheWipeFailed) {
-		return err.Error(), nil
-	}
-	return "", err
-}
-
-// AWSProfileRecordEnv is the sandbox env var carrying the ~/.aws files Wardyn stages for an AWS
-// sign-in lane; a sandbox that has it is one whose AWS caches a kept end wipes.
-const AWSProfileRecordEnv = "WARDYN_AWS_SSO_CONFIG_B64"
-
 // DesktopDialer is an OPTIONAL Runner capability: open a byte stream to a VM sandbox's display, the
 // RFB server QEMU keeps on a unix socket outside the guest, so the guest cannot tamper with it. The
 // UI gateway relays it to the person's browser; nothing inside the sandbox is reached.
@@ -883,6 +851,13 @@ type ActivitySampler interface {
 // ErrActivityUnavailable is ActivitySampler's answer when the substrate has no
 // CPU signal to give.
 var ErrActivityUnavailable = errors.New("runner: this substrate cannot report sandbox CPU use")
+
+// ErrUsageNotAnswered marks the part of a UsageSampler's answer for refs that were not read because the call was cut
+// off (an interrupt or a deadline) after other refs of the same call had readings. It says nothing about whether the
+// substrate can report, so it is never ErrActivityUnavailable; a caller that takes the readings that arrived drops it,
+// and the refs are read next time. A call cut off with no reading at all is not this: it is an error of its own that
+// wraps the context error.
+var ErrUsageNotAnswered = errors.New("runner: a usage read was cut off before this ref was read")
 
 // ImageChecker is an OPTIONAL Runner capability: a substrate whose local image
 // cache can go stale (the docker driver) implements this so a stale cache can
