@@ -185,6 +185,9 @@ None.
 
 - The setup rail's Providers step reads "Unavailable · re-check" when the provider list cannot be read and no read has worked yet, instead of "Skipped". A failed refresh after a good read still keeps the last count.
 - A unit admin's Walls search results list is labelled with the filters unit search accepts, not the security admin's `runner:` filter.
+### Changed
+
+- `wardyn workspace set-unit` and the runner commands that hold a write for a second approver now print the held change's id in the `pending approval` line, as `wardyn governance changes approve <id>`, so the command can be copied. `wardyn governance set` already lists each held change's id under its own line and keeps the `<id>` placeholder in the first.
 
 ## [0.11.1-rc.1] — 2026-12-07
 
