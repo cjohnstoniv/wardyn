@@ -329,15 +329,26 @@ until_true() {
   return 1
 }
 # fetch_log RUN: copy the run's fetch log into the evidence and print its path. A log that cannot be read is
-# empty, so no count can pass on it.
+# empty, so no count can pass on it, and a "<path>.unreadable" marker beside it says the copy failed.
 fetch_log() {
-  docker exec "wardyn-agent-$1" cat /tmp/outage-fetch.log >"${EVIDENCE_DIR}/fetch-$1.log" 2>"${EVIDENCE_DIR}/fetch-$1.err" || : >"${EVIDENCE_DIR}/fetch-$1.log"
+  rm -f "${EVIDENCE_DIR}/fetch-$1.log.unreadable"
+  docker exec "wardyn-agent-$1" cat /tmp/outage-fetch.log >"${EVIDENCE_DIR}/fetch-$1.log" 2>"${EVIDENCE_DIR}/fetch-$1.err" || { : >"${EVIDENCE_DIR}/fetch-$1.log"; : >"${EVIDENCE_DIR}/fetch-$1.log.unreadable"; }
   echo "${EVIDENCE_DIR}/fetch-$1.log"
 }
-# fetch_after LOG T: "<attempts> <successes>" among the log's lines stamped after T. An empty, stale or
-# truncated log has no attempt after T, so the caller can tell it from one that shows none succeeded.
+# fetch_after LOG FROM TO: "<attempts> <successes> <covered>" for the well-formed probe lines (epoch, CONNECT answer, HTTP
+# status, curl exit) stamped after FROM up to TO. covered is 1 only when the first attempt is within PROBE_SLACK of FROM,
+# the last within PROBE_SLACK of TO, and no two attempts are more than PROBE_SLACK apart, so a log that stops early or
+# has a hole cannot show that nothing got through. A probe takes at most 6 s (curl -m 5, then sleep 1); the slack is
+# three of those.
+PROBE_SLACK=18
 fetch_after() {
-  awk -v t="$2" '$1 > t { n++; if ('"${FETCH_OK}"') ok++ } END { printf "%d %d\n", n, ok }' "$1"
+  awk -v from="$2" -v to="$3" -v slack="${PROBE_SLACK}" '
+    NF == 4 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9][0-9][0-9]$/ && $3 ~ /^[0-9][0-9][0-9]$/ && $4 ~ /^[0-9]+$/ && $1 > from && $1 <= to {
+      if (n == 0) { first = $1; if ($1 - from > slack) hole = 1 } else if ($1 - prev > slack) hole = 1
+      prev = $1; n++
+      if ('"${FETCH_OK}"') ok++
+    }
+    END { if (n == 0 || hole || to - prev > slack) cov = 0; else cov = 1; printf "%d %d %d\n", n, ok, cov }' "$1"
 }
 # wait_out SECONDS WHAT RUN...: sleep through an outage, checking every 30 s that each RUN's agent container is
 # still running; one FAIL per run that stops.
@@ -576,11 +587,13 @@ t5() {
     [[ -n "${ok}" ]] && pass "T5 (70 min): run ${rid}, lapsed during the cut, had no proxy in the 120 s after reconnect" \
       || fail "T5 (70 min): run ${rid}, lapsed during the cut, has a proxy again after reconnect"
     log_r="$(fetch_log "${rid}")"
-    read -r tries oks < <(fetch_after "${log_r}" "${t_up}")
-    if [[ "${tries}" -lt 10 ]]; then
-      fail "T5 (70 min): run ${rid}'s fetch log holds ${tries} attempts after reconnect (want at least 10), so it cannot show that none succeeded"
+    read -r tries oks covered < <(fetch_after "${log_r}" "${t_up}" "$(date +%s)")
+    if [[ -e "${log_r}.unreadable" ]]; then
+      fail "T5 (70 min): run ${rid}'s fetch log could not be collected, so it cannot show that none succeeded"
+    elif [[ "${tries}" -lt 10 || "${covered}" -ne 1 ]]; then
+      fail "T5 (70 min): run ${rid}'s fetch log holds ${tries} attempts after reconnect (want at least 10 spanning the whole window), so it cannot show that none succeeded"
     elif [[ "${oks}" -eq 0 ]]; then
-      pass "T5 (70 min): run ${rid} made ${tries} fetch attempts after reconnect and none succeeded"
+      pass "T5 (70 min): run ${rid} made ${tries} fetch attempts across the window after reconnect and none succeeded"
     else
       fail "T5 (70 min): run ${rid} made ${oks} successful fetches after reconnect"
     fi

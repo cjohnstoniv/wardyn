@@ -13,7 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Changed
 
-- A write the server holds for a second approver now names its change id in the `pending approval` line, as `wardyn governance changes approve <id>`, so the approver's command can be copied; with several held changes the ids are listed.
+- `wardyn workspace set-unit` and the runner commands that hold a write for a second approver now print the held change's id in the `pending approval` line, as `wardyn governance changes approve <id>`, so the command can be copied. `wardyn governance set` already lists each held change's id under its own line and keeps the `<id>` placeholder in the first.
 
 ## [0.11.1-rc.1] — 2026-12-07
 
