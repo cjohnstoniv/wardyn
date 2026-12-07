@@ -81,6 +81,14 @@ export function envNameError(name: string): string | null {
   return null;
 }
 
+/** The one lower-case name a component's config accepts: npm reads its cache directory from this spelling only. */
+export const NPM_CACHE_ENV = "npm_config_cache";
+
+/** Why `name` cannot be a config key, or null: envNameError, except that NPM_CACHE_ENV is allowed. A delivery variable never is. */
+export function configKeyError(name: string): string | null {
+  return name === NPM_CACHE_ENV ? null : envNameError(name);
+}
+
 // A resolver may read a name whose last label is a number as an address
 // (127.1, 2130706433, 0x7f.1): decimal, or hex after "0x".
 function numericLabel(s: string): boolean {
@@ -206,7 +214,7 @@ export function validateDraft(d: ComponentDraft, opts: { named: boolean; residen
   const keys = new Set<string>();
   for (const s of filled) {
     const key = s.name.trim();
-    const err = envNameError(key);
+    const err = configKeyError(key);
     if (err) out[settingField(s, "name")] = err;
     else if (keys.has(key)) out[settingField(s, "name")] = T.ERR.SETTING_TWICE(key);
     keys.add(key);
