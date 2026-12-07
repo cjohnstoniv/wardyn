@@ -156,6 +156,12 @@ None.
 ### Known issues
 
 - On Docker runners, a stop or cleanup that does not read the proxy's key still settles the run's current proxy, whichever it is: a stop for no policy generation, which also drains it, a removal by name, and a stop that finds no proxy while a revive is starting the next, or a proxy started by an earlier release. If a revive's replacement is already serving by then, it is cut off from `wardyn-runnerd`, and the credit it holds is counted in a `builtin:spool-lost` row (#4656).
+### Fixed
+
+- `wardyn run get` no longer prints a "paused since" line for a lost run, so it agrees with the STATE column of `wardyn run list`, which already shows a lost run as not paused.
+- `wardyn run resume --json` now reports the server's own answer for `paused`, so a pause that landed after the resume shows as `paused: true` instead of a made-up `false`. When the answer does not say, the command says the paused state could not be confirmed and `--json` gives `null`. The client library has `ResumeRunResult` for the same answer.
+- When pausing or resuming a repeating schedule changes no row, Wardyn reads the schedule again and returns its current state, or 404 if it was deleted.
+- The audit spool quarantine retry's warning now says when its count of lines left is a lower bound because reading the sidecar failed, and logs the read error; a staging file that could not be removed is logged even when there is no sidecar.
 
 ## [0.11.1-rc.1] — 2026-12-07
 
