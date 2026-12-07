@@ -506,7 +506,8 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
   // possible, the Waiting on you read both did, since an approval can be drawn in either.
   const fetchAll = React.useCallback((): Promise<ListsLanded & { pending: boolean; waiting: boolean }> => {
     const read = begin();
-    const waitingRead = waitingOnRef.current ? fetchWaiting().catch(() => false) : Promise.resolve(true);
+    const waitingSkipped = !waitingOnRef.current;
+    const waitingRead = waitingSkipped ? Promise.resolve(true) : fetchWaiting().catch(() => false);
     const pendingRead = fetchPending();
     const main =
       filterRef.current === "decided"
@@ -525,7 +526,8 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
     const lists = Promise.all([pendingRead.catch(() => false), waitingRead, elevationRead]).then(([p, w, e]) => {
       const l: ListsLanded = { approvals: p && w, elevation: e };
       landedAt(read, l);
-      return { ...l, pending: p, waiting: w };
+      // A skipped Waiting read never landed, so it is not reported as landed; the combined flag above still counts it as no failure.
+      return { ...l, pending: p, waiting: w && !waitingSkipped };
     });
     return Promise.all([main, lists]).then(([, l]) => l);
   }, [fetchPending, fetchDecided, fetchWaiting, fetchElevation, view, begin, landedAt]);
