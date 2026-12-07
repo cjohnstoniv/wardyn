@@ -62,7 +62,7 @@ var queryIDMatrix = map[string]queryIDRoute{
 	// filter on what the caller decides (listDecidableByMe), so a foreign run is the same empty 200 an
 	// unknown one gets (TestDecidersNonDecider404Identical).
 	"GET /api/v1/approvals?run_id": {
-		entity: entityRun, readers: []string{"handleListApprovals", "listDecidableByMe"},
+		entity: entityRun, readers: []string{"handleListApprovals", "decidableByRunFilter"},
 		foreign: 404, ownAdmitted: true, pinnedBy: "TestMemberApprovalListByRun",
 	},
 	// A collection endpoint: a foreign run collapses to the same empty 200 an
