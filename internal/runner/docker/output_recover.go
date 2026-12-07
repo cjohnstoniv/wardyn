@@ -64,8 +64,9 @@ func (d *Driver) RecoverOutput(ctx context.Context, ref string, w io.Writer) err
 }
 
 // mainProcFramed reports whether runAsMainProcess asked the agent's recorder to frame its terminal copy, which is
-// this container's log: labelRecFrame says, never the container's env, which an image's ENV can fill. A container an
-// older runner created has no label, and its log is read as it is.
+// this container's log: labelRecFrame says, never the container's env, which an image's ENV can fill. A missing label
+// selects raw recovery; earlier drivers did not set this label, so on an older container an image's own
+// wardyn.rec-frame=true label also selects framed recovery.
 func mainProcFramed(cfg *container.Config) bool {
 	if cfg == nil {
 		return false
