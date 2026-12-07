@@ -1426,6 +1426,9 @@ func TestGvisorReceiver_SweepStoppedWithOwedLossIsLogged(t *testing.T) {
 			return []tracedContainer{{ID: gvContainer, Runtime: "runsc-trace", Running: true, StartedAt: time.Now().Add(-time.Hour)}}, nil
 		}}
 	r.sweep(ctx, time.Now())
+	if err := ctx.Err(); err != context.Canceled {
+		t.Fatalf("ctx.Err() = %v, want Canceled from emit, not the fixture's own deadline", err)
+	}
 	if out := logs.String(); !strings.Contains(out, run.String()) || !strings.Contains(out, gvContainer) || !strings.Contains(out, "stopped before its lost row") {
 		t.Errorf("the owed loss is not in the log:\n%s", out)
 	}
