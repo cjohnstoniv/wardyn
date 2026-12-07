@@ -55,6 +55,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Added
 
 - Image signature checks can read run images from Azure Container Registries with wardynd's own workload identity: list the registries in `WARDYN_REGISTRY_ACR_IDENTITY_HOSTS` (chart `imageAdmission.azureWorkloadIdentityRegistries`). A registry the registry auth file has an entry for still uses that entry.
+- A run preview and `POST /runs` now check the run's confinement floor and placement before refusing an image that is not registered or cannot be built. That refusal from a preview names the class the run would get (`enforced_confinement_class`), why it was raised and whether the target offers it (`confinement_class_offered`).
 
 ## [0.11.1] — 2026-12-07
 

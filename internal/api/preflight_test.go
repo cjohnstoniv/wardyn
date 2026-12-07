@@ -135,10 +135,10 @@ func TestPreflight_WorkspaceIDSeeded(t *testing.T) {
 	wsID := uuid.New()
 	// A migrated container-kind workspace is now an ephemeral source + a custom
 	// BaseImage (0029). seedRequestWorkspace seeds req.Image from BaseImage (no
-	// refusal by itself), but the SAME validateImageBuildRequest gate
-	// handlePreflightRun runs immediately after still refuses it because no
-	// ImageBuilder is wired here — so the end-to-end 400 survives (see the
-	// identical restructuring in TestSeedRequestWorkspace/runs_workspace_id_test.go).
+	// refusal by itself), but the SAME image check (imageBuildRefusal, which the
+	// fold's stepImageBuild answers after the floor and placement) still refuses
+	// it because no ImageBuilder is wired here — so the end-to-end 400 survives
+	// (see the identical restructuring in TestSeedRequestWorkspace/runs_workspace_id_test.go).
 	h.srv.cfg.Store = &workspaceStoreFake{
 		Store: h.srv.cfg.Store,
 		ws: types.Workspace{
