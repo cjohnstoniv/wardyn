@@ -76,21 +76,37 @@ func (s *Server) handleApprovalNotifyTestSend(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// approvalNotifyAuditSlots bounds the post-delivery audit writes still outstanding: a recorder that stalls must not
+// pile up one waiting goroutine per test. When every slot is taken a test skips its write and logs it.
+var approvalNotifyAuditSlots = make(chan struct{}, 4)
+
 // recordNotifyTestAudit writes the attempt's audit row on its own bounded, detached context and never lets the write
-// change the answer: the endpoint has already been tried, so a recorder outage must not make the caller resend. A row
-// that is not written is logged with the delivery class.
+// change the answer: the endpoint has already been tried, so a recorder outage must not make the caller resend. The
+// answer waits at most approvalNotifyAuditBound. A row not confirmed by then may still be written or spooled afterwards
+// and is lost only if the store and the spool both fail; either way it is logged with the delivery class.
 func (s *Server) recordNotifyTestAudit(ctx context.Context, ev types.AuditEvent, resp approvalNotifyTestResponse) {
+	warn := func(msg string) {
+		slog.WarnContext(ctx, msg, slog.String("channel", resp.Channel), slog.Bool("accepted", resp.Accepted), slog.String("error", resp.Error))
+	}
+	select {
+	case approvalNotifyAuditSlots <- struct{}{}:
+	default:
+		warn("approval notify test: audit row not written, too many audit writes outstanding")
+		return
+	}
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), approvalNotifyAuditBound)
 	defer cancel()
 	done := make(chan bool, 1)
-	s.goBackground(func() { done <- s.recordAuditDurably(actx, ev) })
+	s.goBackground(func() {
+		defer func() { <-approvalNotifyAuditSlots }()
+		done <- s.recordAuditDurably(actx, ev)
+	})
 	select {
 	case ok := <-done:
-		if ok {
-			return
+		if !ok {
+			warn("approval notify test: audit row not written")
 		}
 	case <-actx.Done():
+		warn("approval notify test: audit row not confirmed within 5s")
 	}
-	slog.WarnContext(ctx, "approval notify test: audit row not written",
-		slog.String("channel", resp.Channel), slog.Bool("accepted", resp.Accepted), slog.String("error", resp.Error))
 }

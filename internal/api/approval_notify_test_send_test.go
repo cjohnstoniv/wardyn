@@ -12,8 +12,10 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -314,9 +316,13 @@ func TestApprovalNotifyTestSend_BodyIsIgnored(t *testing.T) {
 }
 
 // stalledRecorder blocks every write until released, and ignores its context: the worst recorder the bound must cover.
-type stalledRecorder struct{ release chan struct{} }
+type stalledRecorder struct {
+	release chan struct{}
+	calls   atomic.Int32
+}
 
 func (r *stalledRecorder) Record(context.Context, types.AuditEvent) error {
+	r.calls.Add(1)
 	<-r.release
 	return nil
 }
@@ -372,5 +378,37 @@ func TestApprovalNotifyTestSend_LimiterKeepsOneBucketPerChannel(t *testing.T) {
 	}
 	if code := send("d"); code != http.StatusOK {
 		t.Errorf("channel d after c spent its burst = %d, want 200 (its own bucket, not a shared overflow)", code)
+	}
+}
+
+// At most cap(approvalNotifyAuditSlots) post-delivery audit writes are outstanding behind a stalled recorder: the
+// next test still sends and answers, but starts no further write.
+func TestApprovalNotifyTestSend_OutstandingAuditWritesAreBounded(t *testing.T) {
+	old := approvalNotifyAuditBound
+	approvalNotifyAuditBound = 20 * time.Millisecond
+	rec := &stalledRecorder{release: make(chan struct{})}
+	urls := map[string]string{}
+	var ids []string
+	for i := 0; i < cap(approvalNotifyAuditSlots)+1; i++ {
+		id := "c" + strconv.Itoa(i)
+		u, _ := notifyReceiver(t, http.StatusOK)
+		urls[id], ids = u, append(ids, id)
+	}
+	now := time.Now()
+	srv, _ := notifyTestServerWith(t, urls, &now, rec)
+	t.Cleanup(func() {
+		close(rec.release)
+		srv.WaitBackground()
+		approvalNotifyAuditBound = old
+	})
+	for _, id := range ids {
+		w := doSSO(t, srv, http.MethodPost, "/api/v1/approval-notify/channels/"+id+"/test", secAdmin(t), "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s = %d; body=%s", id, w.Code, w.Body.String())
+		}
+	}
+	// Each answer waited out its bound, so every started write has reached the recorder by now.
+	if n := int(rec.calls.Load()); n != cap(approvalNotifyAuditSlots) {
+		t.Errorf("recorder saw %d writes behind %d slots, want %d", n, cap(approvalNotifyAuditSlots), cap(approvalNotifyAuditSlots))
 	}
 }

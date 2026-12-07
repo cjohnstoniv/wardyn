@@ -2276,9 +2276,10 @@ per run per hour (per replica).
       answered `2xx` or the SMTP relay accepted the message; `error` is a class from the list above. A Teams workflow answers before it
       posts, so check the channel itself.
     - A test is one attempt and is never retried. It writes no outbox row, so it changes neither the last delivery
-      nor the failure count above. The only record is an `approval.notify.test` audit row per attempt, written
-      after the send within five seconds. If the store and the audit spool both fail, or the write is slower, the row
-      is lost, wardynd logs a warning with the channel and the class, and the answer is unchanged.
+      nor the failure count above. The only record is an `approval.notify.test` audit row per attempt. It is written after the send and the
+      answer waits at most five seconds for it. A row not confirmed by then may still be written or spooled afterwards;
+      it is lost only if the store and the spool both fail, or if four earlier writes are still outstanding. In both
+      cases wardynd logs a warning with the channel and the class, and the answer is unchanged.
 - **Network policy.**
   - On Kubernetes wardynd's NetworkPolicy is default-deny for egress.
   - Add a rule for each notification endpoint, and for a corporate proxy if one fronts them, through
