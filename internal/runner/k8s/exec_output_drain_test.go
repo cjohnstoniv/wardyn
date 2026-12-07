@@ -368,6 +368,35 @@ func TestExecLogStream_EndsOnlyAtTheLogsEnd(t *testing.T) {
 	}
 }
 
+// An exited container's log whose suffix always errors: each read opens, replays the copied prefix with a matching
+// digest and fails at once with nothing new. Replaying the prefix is no progress, so the failed reads add up and the
+// copy gives up inside execLogMaxFailedReads further reads, instead of replaying the prefix without end. A followed
+// read of a running container keeps ending its count when it opens (see "six error cuts in a silence").
+func TestExecLogStream_AnExitedLogWhoseSuffixAlwaysErrorsGivesUp(t *testing.T) {
+	reset := errors.New("stream reset")
+	s, follows := scriptedLog(t, []logRead{{"before\n", nil}, {"before\n", reset}}, "exited")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s.ctx = ctx
+	open := s.logs
+	s.logs = func(follow bool) (io.ReadCloser, error) {
+		if len(follows()) >= 4*execLogMaxFailedReads { // the bug: the copy never ends, so end the test's wait instead
+			cancel()
+		}
+		return open(follow)
+	}
+	out, err := io.ReadAll(s)
+	if !errors.Is(err, reset) {
+		t.Fatalf("read ended with %v, want the suffix's error %v", err, reset)
+	}
+	if string(out) != "before\n" {
+		t.Errorf("read %q, want the prefix once", out)
+	}
+	if got := len(follows()); got != execLogMaxFailedReads {
+		t.Errorf("later reads = %d, want %d: the copy gives up once failed reads reach the bound", got, execLogMaxFailedReads)
+	}
+}
+
 // Reads that end at once with nothing new double the wait before the next, up to podWatchLongResync, so a hop that
 // ends every follow is not read, and the log hashed again, every second; a read that stayed open podWatchLongResync
 // or longer, as a follow through a silence does, starts the wait again.

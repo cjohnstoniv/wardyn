@@ -438,7 +438,9 @@ func (s *execLogStream) ended(progress, clean bool) {
 }
 
 // open starts a read of the log, following it or not, and skips the bytes already read once their digest matches
-// what was copied; a read that opens ends the failed reads. The kubelet keeps only a log's newest file after it
+// what was copied; a followed read that opens ends the failed reads, but a read of an exited container's log does
+// not: replaying the prefix is no progress, so only bytes beyond it (ended) reset the count and an exited log whose
+// suffix always errors gives up after execLogMaxFailedReads. The kubelet keeps only a log's newest file after it
 // rotates it, so an exited container's log shorter than what was copied has moved: nothing shows whether the copy
 // reached its end. A read that ended during the skip may only have been cut, so the first such read is read again
 // (errExecLogCut, which is not a failed read) and the second in a row is the log having moved.
@@ -465,7 +467,10 @@ func (s *execLogStream) open(follow bool) error {
 		_ = rc.Close()
 		return err
 	}
-	s.rc, s.follow, s.cut, s.from, s.failed, s.opened = rc, follow, nil, s.read, 0, time.Now()
+	s.rc, s.follow, s.cut, s.from, s.opened = rc, follow, nil, s.read, time.Now()
+	if follow {
+		s.failed = 0
+	}
 	return nil
 }
 
