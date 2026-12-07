@@ -90,10 +90,10 @@
 # docs/POLICIES.md 23919 = ours 23500 + theirs 23338 - base 22919 at the 0.10 merge of the 0.10 merge of the batch D work into the rc.16 batch D train.
 # docs/POLICIES.md 24614 measured at the rc.17 w4a merge of the data-out policy editors (ours 24576).
 # docs/POLICIES.md 24935 = ours 24792 + theirs 24884 - base 24741 at the 0.10 W7 merge of zero-egress.
-# docs/POLICIES.md 25782 = ours 25757 + theirs 25355 - base 25330 at the 0.10 W7 merge of an earlier lane.
-# docs/POLICIES.md 25820 = ours 25782 + theirs 25393 - base 25355 at the 0.10 W7 merge of an earlier lane.
-# docs/POLICIES.md 25871 = ours 25820 + theirs 24792 - base 24741 at the 0.10 W7 merge of an earlier lane.
-# docs/POLICIES.md 26141 = ours 25917 + theirs 25617 - base 25393 at the 0.10 W7 merge of an earlier lane.
+# docs/POLICIES.md 25782 = ours 25757 + theirs 25355 - base 25330 at a 0.10 merge of an earlier lane.
+# docs/POLICIES.md 25820 = ours 25782 + theirs 25393 - base 25355 at a 0.10 merge of an earlier lane.
+# docs/POLICIES.md 25871 = ours 25820 + theirs 24792 - base 24741 at a 0.10 merge of an earlier lane.
+# docs/POLICIES.md 26141 = ours 25917 + theirs 25617 - base 25393 at a 0.10 merge of an earlier lane.
 # docs/POLICIES.md 26369 = ours 24935 + theirs 26226 - base 24792 at the 0.10 W7 merge of host-rule-holds.
 # docs/POLICIES.md 26444 = ours 26369 + theirs 26301 - base 26226 at the 0.10 W7 merge of host-rule-holds.
 # docs/POLICIES.md 26480 = ours 26444 + theirs 26337 - base 26301 at the 0.10 W7 merge of host-rule-holds.
