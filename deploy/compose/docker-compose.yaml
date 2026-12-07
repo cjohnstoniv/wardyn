@@ -45,7 +45,7 @@ services:
   # admin API (see the `networks:` block at the bottom of this file). Still
   # not reachable off-host either way.
   registry:
-    image: registry:3@sha256:d4032d4cc323c1731c707931ecada07a53076eac38e3b61ae57533f170f2c6c3
+    image: registry:3@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469
     container_name: ${WARDYN_NS:-wardyn}-registry
     # No raw sockets: local mode trusts the published port's source address on this network.
     cap_drop: [NET_RAW]
@@ -73,7 +73,7 @@ services:
   postgres:
     # Digest-pinned (tag kept for readability). postgres:17 is a FLOATING major,
     # so the digest freezes the exact image; bump both together on a version move.
-    image: postgres:17@sha256:a426e44bac0b759c95894d68e1a0ac03ecc20b619f498a91aae373bf06d8508d
+    image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
     container_name: ${WARDYN_NS:-wardyn}-postgres
     # No raw sockets: local mode trusts the published port's source address on this network.
     cap_drop: [NET_RAW]
