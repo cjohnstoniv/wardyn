@@ -64,10 +64,7 @@ func (a *AuditSpool) RetryQuarantine(ctx context.Context, rec audit.Recorder) (l
 	path := a.quarantinePath()
 	// A crash after the rewrite began leaves its temporary file behind, with the sidecar still whole; nothing
 	// durable depends on it, so it goes before anything else, whether or not there is a sidecar.
-	var cleanupErr error
-	if fi, lerr := os.Lstat(path + ".tmp"); lerr == nil && fi.Mode().IsRegular() {
-		cleanupErr = os.Remove(path + ".tmp")
-	}
+	cleanupErr := removeAbandonedQuarantineTmp(path + ".tmp")
 	src, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, 0, nil
@@ -77,15 +74,8 @@ func (a *AuditSpool) RetryQuarantine(ctx context.Context, rec audit.Recorder) (l
 	}
 	defer src.Close()
 	tmp := path + ".tmp"
-	if _, lerr := os.Lstat(tmp); lerr == nil {
-		// Something is still at the staging name after the cleanup above (not a regular file, or it would not go):
-		// it is never opened for writing, a symlink could point anywhere and a FIFO would block. No line is tried,
-		// since none could be retired; the sidecar and the gauge stay as they are.
-		n, _ := countQuarantineRecords(src)
-		slog.WarnContext(ctx, "wardynd: quarantined audit spool lines not all re-fed; the rest wait for the next start",
-			slog.Int("landed", 0), slog.Int("left", int(n)), slog.String("stopped", "temp_blocked"),
-			slog.Any("cleanup_error", cleanupErr)) // set when the removal of an abandoned regular file failed
-		return 0, int(n), nil
+	if n, blocked := quarantineTempBlocked(ctx, src, tmp, cleanupErr); blocked {
+		return 0, n, nil
 	}
 	var dst *os.File
 	var out *bufio.Writer
@@ -122,10 +112,8 @@ func (a *AuditSpool) RetryQuarantine(ctx context.Context, rec audit.Recorder) (l
 		if over {
 			oversize++
 			left++
-			if out != nil && !terminated {
-				if err := out.WriteByte('\n'); err != nil {
-					return 0, 0, fmt.Errorf("write audit spool quarantine rewrite: %w", err)
-				}
+			if err := terminateQuarantineRecord(out, terminated); err != nil {
+				return 0, 0, err
 			}
 		} else if body := bytes.TrimRight(buf, "\n"); !quarantineBlank(body) {
 			if stopReason == "" && passCtx.Err() != nil {
@@ -140,13 +128,8 @@ func (a *AuditSpool) RetryQuarantine(ctx context.Context, rec audit.Recorder) (l
 				}
 			} else {
 				left++
-				if out != nil {
-					if _, err := out.Write(body); err != nil {
-						return 0, 0, fmt.Errorf("write audit spool quarantine rewrite: %w", err)
-					}
-					if err := out.WriteByte('\n'); err != nil {
-						return 0, 0, fmt.Errorf("write audit spool quarantine rewrite: %w", err)
-					}
+				if err := keepQuarantineLine(out, body); err != nil {
+					return 0, 0, err
 				}
 			}
 		}
@@ -164,6 +147,66 @@ func (a *AuditSpool) RetryQuarantine(ctx context.Context, rec audit.Recorder) (l
 			break
 		}
 	}
+	logQuarantineRetry(ctx, landed, left, oversize, stopReason, lastErr)
+	if landed == 0 {
+		a.quarantined.Store(int64(left)) // the whole file was read: the gauge is the depth observed, not what boot counted
+		return 0, left, nil
+	}
+	return a.commitQuarantineRewrite(path, tmp, landed, left, out, dst, &replaced)
+}
+
+// removeAbandonedQuarantineTmp removes the temporary file a crashed rewrite left at tmp, when it is a regular file,
+// and returns the error of the removal.
+func removeAbandonedQuarantineTmp(tmp string) error {
+	if fi, lerr := os.Lstat(tmp); lerr == nil && fi.Mode().IsRegular() {
+		return os.Remove(tmp)
+	}
+	return nil
+}
+
+// quarantineTempBlocked reports whether something is still at the staging name tmp after the cleanup, and how many
+// records the sidecar src holds then; it logs the one warning for that pass.
+func quarantineTempBlocked(ctx context.Context, src *os.File, tmp string, cleanupErr error) (left int, blocked bool) {
+	if _, lerr := os.Lstat(tmp); lerr != nil {
+		return 0, false
+	}
+	// Something is still at the staging name after the cleanup above (not a regular file, or it would not go):
+	// it is never opened for writing, a symlink could point anywhere and a FIFO would block. No line is tried,
+	// since none could be retired; the sidecar and the gauge stay as they are.
+	n, _ := countQuarantineRecords(src)
+	slog.WarnContext(ctx, "wardynd: quarantined audit spool lines not all re-fed; the rest wait for the next start",
+		slog.Int("landed", 0), slog.Int("left", int(n)), slog.String("stopped", "temp_blocked"),
+		slog.Any("cleanup_error", cleanupErr)) // set when the removal of an abandoned regular file failed
+	return int(n), true
+}
+
+// terminateQuarantineRecord ends a record that was copied through unread, when its own newline was not read; with
+// no rewrite open there is nothing to end.
+func terminateQuarantineRecord(out *bufio.Writer, terminated bool) error {
+	if out != nil && !terminated {
+		if err := out.WriteByte('\n'); err != nil {
+			return fmt.Errorf("write audit spool quarantine rewrite: %w", err)
+		}
+	}
+	return nil
+}
+
+// keepQuarantineLine writes a line that stays in the sidecar to the rewrite, when one is open.
+func keepQuarantineLine(out *bufio.Writer, body []byte) error {
+	if out == nil {
+		return nil
+	}
+	if _, err := out.Write(body); err != nil {
+		return fmt.Errorf("write audit spool quarantine rewrite: %w", err)
+	}
+	if err := out.WriteByte('\n'); err != nil {
+		return fmt.Errorf("write audit spool quarantine rewrite: %w", err)
+	}
+	return nil
+}
+
+// logQuarantineRetry warns, once, when a pass stopped early, copied a record through or landed nothing.
+func logQuarantineRetry(ctx context.Context, landed, left, oversize int, stopReason string, lastErr error) {
 	if stopReason != "" || oversize > 0 || (landed == 0 && left > 0) {
 		// Counts and the reason only: never a line. The next start tries what is left; nothing retries sooner.
 		slog.WarnContext(ctx, "wardynd: quarantined audit spool lines not all re-fed; the rest wait for the next start",
@@ -171,10 +214,12 @@ func (a *AuditSpool) RetryQuarantine(ctx context.Context, rec audit.Recorder) (l
 			slog.String("stopped", stopReason), slog.String("store_error_class", storeErrorClass(lastErr)),
 			slog.String("sqlstate", storeErrorSQLState(lastErr)))
 	}
-	if landed == 0 {
-		a.quarantined.Store(int64(left)) // the whole file was read: the gauge is the depth observed, not what boot counted
-		return 0, left, nil
-	}
+}
+
+// commitQuarantineRewrite replaces the sidecar with the rewrite once a line has landed: it flushes the rewrite and
+// removes the sidecar when no line is left, or syncs, closes and renames the rewrite over it. *replaced is set once
+// the rename went through, so the caller's cleanup leaves the new file alone.
+func (a *AuditSpool) commitQuarantineRewrite(path, tmp string, landed, left int, out *bufio.Writer, dst *os.File, replaced *bool) (int, int, error) {
 	if err := out.Flush(); err != nil {
 		return 0, 0, fmt.Errorf("write audit spool quarantine rewrite: %w", err)
 	}
@@ -188,7 +233,7 @@ func (a *AuditSpool) RetryQuarantine(ctx context.Context, rec audit.Recorder) (l
 		return 0, 0, fmt.Errorf("close audit spool quarantine rewrite: %w", err)
 	}
 	renamed := os.Rename(tmp, path)
-	replaced = renamed == nil
+	*replaced = renamed == nil
 	return a.finishQuarantine(path, landed, left, renamed, "replace audit spool quarantine")
 }
 
