@@ -370,7 +370,8 @@ func TestRunCmd_WaitReasonLookupHasItsOwnBudgetBoundedByTimeout(t *testing.T) {
 
 // exitOf reads the run again while the completion row is absent. A read that carries a hint and no exit code is taken
 // as the run (the server stamps the hint after it commits FAILED), and a read that carries neither never replaces a
-// hint the wait already holds.
+// hint the wait already holds. The completion listing is empty until a read of the run has been answered, then carries a
+// terminal row, so the wait ends only after the re-read it is checking; the deadline is a guard against a hang.
 func TestExitOf_ARereadWithAHintAndNoExitIsKeptAndOneWithNeitherIsNot(t *testing.T) {
 	setWaitPollInterval(t, time.Millisecond)
 	runID := uuid.New()
@@ -385,21 +386,30 @@ func TestExitOf_ARereadWithAHintAndNoExitIsKeptAndOneWithNeitherIsNot(t *testing
 		{"a read with no hint leaves the hint held", hint, "", hint},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var runReads atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				if r.URL.Path == "/api/v1/audit" {
-					_, _ = w.Write([]byte("[]"))
+					if runReads.Load() == 0 {
+						_, _ = w.Write([]byte("[]"))
+						return
+					}
+					completionRow(`{"exit_code":3,"state":"FAILED"}`)(0, w, r)
 					return
 				}
+				runReads.Add(1) // counted before the answer leaves, so the next completion read cannot beat it
 				_ = json.NewEncoder(w).Encode(types.AgentRun{ID: runID, State: types.RunFailed, FailureHint: tc.reread})
 			}))
 			t.Cleanup(srv.Close)
-			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			snapshot := types.AgentRun{ID: runID, State: types.RunFailed, FailureHint: tc.snapshot}
-			_, kind, run := exitOf(ctx, &sdk.Client{BaseURL: srv.URL}, runID, snapshot)
-			if kind != completionAbsent || run.ExitCode != nil || run.FailureHint != tc.want {
-				t.Errorf("exitOf = kind %v, exit %v, hint %q; want absent, no exit, hint %q", kind, run.ExitCode, run.FailureHint, tc.want)
+			code, kind, run := exitOf(ctx, &sdk.Client{BaseURL: srv.URL}, runID, snapshot)
+			if runReads.Load() == 0 {
+				t.Fatal("the run was never read again")
+			}
+			if code != 3 || kind != completionCode || run.ExitCode != nil || run.FailureHint != tc.want {
+				t.Errorf("exitOf = code %d, kind %v, exit %v, hint %q; want 3, the row's code, no exit on the run, hint %q", code, kind, run.ExitCode, run.FailureHint, tc.want)
 			}
 		})
 	}
