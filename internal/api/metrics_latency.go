@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -63,6 +64,18 @@ var (
 		label2:  "confinement_class",
 		values2: startClasses,
 	}
+	warmStartSeconds = histogramSpec{
+		name: "wardyn_run_start_warm_seconds",
+		help: "Time a run that reached RUNNING on a driver with warm pools spent in the runner's create and in its whole " +
+			"start (creation to RUNNING), by what the start made of the pools: claimed (it took a Ready placeholder), " +
+			"no_ready (it fit a pool with no placeholder to take) or no_fit (it fit no pool). Runs of a driver with no " +
+			"pools are not counted.",
+		label:   "phase",
+		buckets: []float64{0.25, 0.5, 1, 2, 4, 8, 15, 30, 60, 300},
+		values:  []string{startPhaseCreate, startPhaseTotal},
+		label2:  "warm_pool",
+		values2: []string{runner.WarmPoolClaimed, runner.WarmPoolNoReady, runner.WarmPoolNoFit},
+	}
 	decisionRecordSeconds = histogramSpec{
 		name: "wardyn_egress_decision_record_seconds",
 		help: "Time from a run's proxy taking a request to wardynd saving its egress decision row (written to the " +
@@ -84,8 +97,8 @@ type latencyHist struct {
 	n      map[string]int64
 }
 
-// latencyHists are the three histograms on metrics.
-type latencyHists struct{ route, startPhase, decisionRecord latencyHist }
+// latencyHists are the four histograms on metrics.
+type latencyHists struct{ route, startPhase, warmStart, decisionRecord latencyHist }
 
 // histKey is the map key of one series: value alone, or value and value2 when the spec has a second label.
 func histKey(spec *histogramSpec, value, value2 string) string {
@@ -171,6 +184,18 @@ func (m *metrics) runStarted(class types.ConfinementClass, created, dispatched, 
 	h.observe2(s, startPhaseTotal, c, running.Sub(created))
 }
 
+// warmStarted records the create and total time of a run that reached RUNNING on a driver with warm pools, under what
+// the start made of them (runner.Sandbox.WarmPool). An empty or unknown outcome is not counted, so a driver with no
+// pools adds nothing.
+func (m *metrics) warmStarted(outcome string, created, createStart, createEnd, running time.Time) {
+	if !slices.Contains(warmStartSeconds.values2, outcome) {
+		return
+	}
+	h, s := &m.latency.warmStart, &warmStartSeconds
+	h.observe2(s, startPhaseCreate, outcome, createEnd.Sub(createStart))
+	h.observe2(s, startPhaseTotal, outcome, running.Sub(created))
+}
+
 // decisionRecorded records one egress decision row's time from the proxy's request stamp to its record. A row that
 // was not kept, a row with no stamp, or a decision outside the closed set, is not counted.
 func (m *metrics) decisionRecorded(kept bool, d egress.Decision, taken, recorded time.Time) {
@@ -180,10 +205,11 @@ func (m *metrics) decisionRecorded(kept bool, d egress.Decision, taken, recorded
 	m.latency.decisionRecord.observe(&decisionRecordSeconds, string(d), recorded.Sub(taken))
 }
 
-// writeLatency appends the three histograms.
+// writeLatency appends the four histograms.
 func (m *metrics) writeLatency(w io.Writer) {
 	m.latency.route.write(w, &routeSeconds)
 	m.latency.startPhase.write(w, &startPhaseSeconds)
+	m.latency.warmStart.write(w, &warmStartSeconds)
 	m.latency.decisionRecord.write(w, &decisionRecordSeconds)
 }
 

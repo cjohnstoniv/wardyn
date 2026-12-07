@@ -11,6 +11,11 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- `/metrics` has `wardyn_service_token_soonest_expiry_seconds`: the seconds until the earliest expiry among live service-identity API tokens, one value for the deployment with no per-identity label. It is left out when no live service token expires or the read fails, never written as zero. Alert on `min(...) < N * 86400`.
+- `/metrics` has `wardyn_run_start_warm_seconds{phase,warm_pool}`, the `create` and `total` time of runs that reached RUNNING on a Kubernetes runner with warm pools, by whether the start claimed a placeholder (`claimed`), found none Ready (`no_ready`) or fit no pool (`no_fit`).
+
 ## [0.11.2-rc.1] — 2026-12-07
 
 ### Fixed
