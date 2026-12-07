@@ -439,6 +439,7 @@ helm install wardyn oci://ghcr.io/cjohnstoniv/charts/wardyn --version "$WARDYN_V
 - `runner.sandbox.defaultResources.cpuMillis` / `.memoryMiB`: the size of a run whose policy sets no resources (`WARDYN_SANDBOX_DEFAULT_CPU_MILLIS` / `WARDYN_SANDBOX_DEFAULT_MEMORY_MIB`).
   - Ships at 1000m/2048Mi so a run fits a shared node; set 2000/4096 to keep the pre-0.8.6 size.
   - `runner.sandbox.proxyResources` sizes each run's `wardyn-proxy` sidecar (500m/256Mi).
+- `runner.ignoreVMBoundary` (`WARDYN_CONFINEMENT_IGNORE_VM_BOUNDARY`): `true` stops a virtual machine run's own boundary meeting a confinement class, for every run; a VM run is then held to its runner's container classes. `false` (default) lets it count.
 - `runner.sandbox.requestRatio` (`WARDYN_SANDBOX_REQUEST_RATIO`): agent pod requests as a fraction of limits, in (0, 1]; empty (default) keeps requests equal to limits.
   - Below 1 the pod is Burstable and a pod over its memory request is an eviction and OOM-kill candidate under node pressure.
   - The proxy pod stays Guaranteed.

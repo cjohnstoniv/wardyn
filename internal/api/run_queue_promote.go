@@ -298,7 +298,7 @@ func (s *Server) queueRunnerFree(ctx context.Context, pool types.RunnerPool, lau
 	}
 	demand := placementDemand{reqCC: in.reqCC, reqCCOK: in.reqCCOK, orgBarrier: org.Barrier, fits: fits, inputs: len(req.Inputs) > 0,
 		requireRecording: runnerRecordingDemand(requireRecording, types.MachineKind(req.MachineKind)), recordingOnly: recordingOnly,
-		vm: vmBoundaryCounts(req.MachineKind, in.ceiling)}
+		vm: vmBoundaryCounts(req.MachineKind, in.ceiling, s.cfg.IgnoreVMBoundary)}
 	out.needs = map[string]types.RunnerAmounts{}
 	out.pool, out.fits = row.Pool.Name, fits
 	online := out.addCandidates(slices.Concat(kinds[types.PlacementLocal], kinds[types.PlacementRemote]), demand, req.RunnerID, launch.Unbound)

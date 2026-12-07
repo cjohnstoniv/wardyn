@@ -4,6 +4,8 @@
 package api
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/composer"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -80,19 +83,24 @@ func TestLaunchClass(t *testing.T) {
 	}
 }
 
-// TestVMBoundaryCounts: a VM's boundary counts unless its profile sets ignore_vm_boundary; a container's never does.
+// TestVMBoundaryCounts: a VM's boundary counts unless its profile sets ignore_vm_boundary or the deployment sets
+// WARDYN_CONFINEMENT_IGNORE_VM_BOUNDARY, which also covers a run no profile governs; a container's never does.
 func TestVMBoundaryCounts(t *testing.T) {
 	ignore := governanceCeiling{Limits: types.GovernanceLimits{ConfinementFloors: &types.ConfinementFloors{IgnoreVMBoundary: true}}}
 	for _, tc := range []struct {
 		kind    string
 		ceiling governanceCeiling
+		deploy  bool
 		want    bool
 	}{
-		{"macos_vm", governanceCeiling{}, true}, {"linux_vm", governanceCeiling{}, true}, {"windows_vm", governanceCeiling{}, true},
-		{"", governanceCeiling{}, false}, {"container", governanceCeiling{}, false}, {"macos_vm", ignore, false},
+		{"macos_vm", governanceCeiling{}, false, true}, {"linux_vm", governanceCeiling{}, false, true},
+		{"windows_vm", governanceCeiling{}, false, true},
+		{"", governanceCeiling{}, false, false}, {"container", governanceCeiling{}, false, false}, {"macos_vm", ignore, false, false},
+		{"macos_vm", governanceCeiling{}, true, false}, {"linux_vm", ignore, true, false},
 	} {
-		if got := vmBoundaryCounts(tc.kind, tc.ceiling); got != tc.want {
-			t.Errorf("vmBoundaryCounts(%q, ignore=%v) = %v, want %v", tc.kind, tc.ceiling.Limits.ConfinementFloors != nil, got, tc.want)
+		if got := vmBoundaryCounts(tc.kind, tc.ceiling, tc.deploy); got != tc.want {
+			t.Errorf("vmBoundaryCounts(%q, profile ignore=%v, deployment ignore=%v) = %v, want %v", tc.kind,
+				tc.ceiling.Limits.ConfinementFloors != nil, tc.deploy, got, tc.want)
 		}
 	}
 	if confinementBoundary(types.MachineMacOSVM) != "vm" || confinementBoundary("") != "container" {
@@ -138,21 +146,26 @@ func TestMacOSVMMeetsCC3Floor(t *testing.T) {
 }
 
 // TestContainerStillRefusedCC3: the same pooled launch as a container run is refused placement_capability, as is a
-// VM under a profile that sets ignore_vm_boundary; unpooled, a container is refused confinement_class_unsupported
-// while a VM on the same runner is recorded CC3.
+// VM under a profile that sets ignore_vm_boundary or on a deployment that sets WARDYN_CONFINEMENT_IGNORE_VM_BOUNDARY;
+// unpooled, a container is refused confinement_class_unsupported while a VM on the same runner is recorded CC3.
 func TestContainerStillRefusedCC3(t *testing.T) {
-	s := capsServer(nil)
-	for name, f := range map[string]*runFold{
-		"a container":                   vmFloorFold("", types.ConfinementFloors{}),
-		"a VM under ignore_vm_boundary": vmFloorFold("macos_vm", types.ConfinementFloors{IgnoreVMBoundary: true}),
+	ignoring := capsServer(nil)
+	ignoring.cfg.IgnoreVMBoundary = true
+	for name, tc := range map[string]struct {
+		s *Server
+		f *runFold
+	}{
+		"a container":                    {capsServer(nil), vmFloorFold("", types.ConfinementFloors{})},
+		"a VM under ignore_vm_boundary":  {capsServer(nil), vmFloorFold("macos_vm", types.ConfinementFloors{IgnoreVMBoundary: true})},
+		"a VM on an ignoring deployment": {ignoring, vmFloorFold("macos_vm", types.ConfinementFloors{})},
 	} {
-		w := f.w.(*httptest.ResponseRecorder)
-		if s.stepConfinement(f, &foldRecorder{}) || !strings.Contains(w.Body.String(), "placement_capability") {
+		w := tc.f.w.(*httptest.ResponseRecorder)
+		if tc.s.stepConfinement(tc.f, &foldRecorder{}) || !strings.Contains(w.Body.String(), "placement_capability") {
 			t.Errorf("%s: %d %s, want a placement_capability refusal", name, w.Code, w.Body.String())
 		}
 	}
 
-	s = capsServer(&fakeRunner{})
+	s := capsServer(&fakeRunner{})
 	id := installRunner(t, s, true, laptopCaps(types.CC1))
 	floor := types.RunPolicySpec{MinConfinementClass: types.CC3}
 	w := httptest.NewRecorder()
@@ -167,7 +180,7 @@ func TestContainerStillRefusedCC3(t *testing.T) {
 }
 
 // TestPreflightNamesBoundary: Review's backend row is satisfied for a VM asked CC3 on a pool offering only CC1 and
-// missing for a container, and confinement_boundary names each.
+// missing for a container.
 func TestPreflightNamesBoundary(t *testing.T) {
 	s := capsServer(nil)
 	place := runPlacement{
@@ -182,10 +195,97 @@ func TestPreflightNamesBoundary(t *testing.T) {
 	if it := foldedBackendRow(t, s, createRunRequest{ConfinementClass: "CC3"}, place, types.CC3); it.Status != "missing" {
 		t.Errorf("a container's CC3 row = %+v, want missing", it)
 	}
-	for kind, want := range map[string]string{"linux_vm": "vm", "macos_vm": "vm", "": "container", "container": "container"} {
-		if got := (preflightResponse{ConfinementBoundary: confinementBoundary(types.MachineKind(kind))}).ConfinementBoundary; got != want {
-			t.Errorf("machine_kind %q: confinement_boundary %q, want %q", kind, got, want)
+}
+
+// TestPreflightHandlerNamesBoundary: POST /runs/preflight answers confinement_boundary for the run it checks, read
+// from the handler's own response.
+func TestPreflightHandlerNamesBoundary(t *testing.T) {
+	srv := pgHarnessConfinement(t, &fakeRunner{capsClasses: []types.ConfinementClass{types.CC1}}, types.CC1)
+	pre := do(t, srv, http.MethodPost, "/api/v1/runs/preflight", adminToken, `{"agent":"codex-cli","repo":"acme/widgets","task":"t"}`)
+	if pre.Code != http.StatusOK {
+		t.Fatalf("preflight: code = %d, want 200; body=%s", pre.Code, pre.Body.String())
+	}
+	var got map[string]any
+	if err := json.Unmarshal(pre.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode preflight: %v", err)
+	}
+	if got["confinement_boundary"] != "container" {
+		t.Errorf("confinement_boundary = %v, want container", got["confinement_boundary"])
+	}
+}
+
+// launchRunner is a deployment runner offering only CC1 that records the class a sign-in route and an exec-output
+// question are asked for (runner.SigninTargeter, runner.ExecOutputReporter).
+type launchRunner struct {
+	*fakeRunner
+	signinClass, outputClass types.ConfinementClass
+}
+
+func (r *launchRunner) SigninsFor(_ context.Context, class types.ConfinementClass) bool {
+	r.signinClass = class
+	return true
+}
+
+func (r *launchRunner) ExecOutputUncapturedFor(_ context.Context, _ string, class types.ConfinementClass) (bool, bool) {
+	r.outputClass = class
+	return false, true
+}
+
+// TestRunLaunchClassTargets: a VM recorded CC3 by its own boundary launches at CC1 on a [CC1] target, whichever the
+// row names: a registered runner, a pool's executor or the deployment's runner. A container run keeps CC3.
+func TestRunLaunchClassTargets(t *testing.T) {
+	cc1 := &fakeRunner{capsClasses: []types.ConfinementClass{types.CC1}}
+	id := uuid.New()
+	byRunner := capsServer(runnerFactsRunner{facts: map[uuid.UUID]runner.TargetFacts{id: {Classes: []types.ConfinementClass{types.CC1}}}})
+	vm := types.AgentRun{MachineKind: types.MachineLinuxVM, ConfinementClass: types.CC3}
+	onRunner, onExecutor := vm, vm
+	onRunner.RunnerID, onExecutor.RunnerPoolExecutor = &id, "fake"
+	for name, tc := range map[string]struct {
+		s    *Server
+		run  types.AgentRun
+		want types.ConfinementClass
+	}{
+		"a registered runner":   {byRunner, onRunner, types.CC1},
+		"a pool's executor":     {capsServer(cc1), onExecutor, types.CC1},
+		"the deployment":        {capsServer(cc1), vm, types.CC1},
+		"a container at CC3":    {capsServer(cc1), types.AgentRun{ConfinementClass: types.CC3}, types.CC3},
+		"a VM its target meets": {capsServer(&fakeRunner{}), vm, types.CC3},
+	} {
+		if got := tc.s.runLaunchClass(capsCtx, tc.run); got != tc.want {
+			t.Errorf("%s: runLaunchClass = %q, want %q", name, got, tc.want)
 		}
+	}
+}
+
+// TestLaunchClassRoutesSigninAndOutput: a VM recorded CC3 on a [CC1] deployment asks its sign-in route and its
+// exec-output capture for CC1, the class its sandbox is created at.
+func TestLaunchClassRoutesSigninAndOutput(t *testing.T) {
+	rn := &launchRunner{fakeRunner: &fakeRunner{capsClasses: []types.ConfinementClass{types.CC1}}}
+	s := capsServer(rn)
+	run := types.AgentRun{MachineKind: types.MachineLinuxVM, ConfinementClass: types.CC3, SandboxRef: "sb"}
+	if !s.signinTarget(capsCtx, run) || rn.signinClass != types.CC1 {
+		t.Errorf("sign-in routed for %q, want CC1", rn.signinClass)
+	}
+	if _, known := s.execOutputCapture(capsCtx, run); !known || rn.outputClass != types.CC1 {
+		t.Errorf("exec output asked for %q (known %v), want CC1", rn.outputClass, known)
+	}
+}
+
+// TestDispatchVMLaunchesAtTargetClass: dispatch creates a VM recorded CC3 on a deployment offering only CC1 with
+// SandboxSpec.ConfinementClass CC1, the class the runner accepts; the VM's boundary is what met CC3.
+func TestDispatchVMLaunchesAtTargetClass(t *testing.T) {
+	rn := &fakeRunner{capsClasses: []types.ConfinementClass{types.CC1}}
+	srv, st, audit, run := dispatchTeardownFixture(t, rn, types.RunPending)
+	run.MachineKind, run.ConfinementClass = types.MachineLinuxVM, types.CC3
+	st.run = run
+	srv.dispatchRun(context.Background(), run, ceilingForDispatch(governanceCeiling{}, adoEntraUngraded(), bedrockCredUngraded()), dispatchParams{
+		RunToken: "run-token", Image: "img", Policy: types.RunPolicySpec{MinConfinementClass: types.CC1},
+	})
+	if rn.createCalls != 1 {
+		t.Fatalf("the sandbox was not created; events: %s", auditDump(audit.events, run.ID))
+	}
+	if got := rn.lastSpec.ConfinementClass; got != types.CC1 {
+		t.Errorf("SandboxSpec.ConfinementClass = %q, want CC1", got)
 	}
 }
 

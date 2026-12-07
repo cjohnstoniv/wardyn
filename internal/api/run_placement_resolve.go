@@ -81,6 +81,8 @@ type runPlacement struct {
 	vm bool
 	// strongest: the profile sets confinement_floors.strongest_offered (raiseToStrongest).
 	strongest bool
+	// interactive: the run opens a shell, so strongest_offered raises it onto no exec-less class.
+	interactive bool
 }
 
 // placementInput is what the fold knows of the run when it resolves where it goes.
@@ -171,7 +173,7 @@ func (s *Server) resolvePlacement(ctx context.Context, in placementInput) (_ run
 		return runPlacement{}, refusal
 	}
 	demand.holdRunnerCapacity = !capped && !f.promoted
-	demand.orgBarrier = org.Barrier
+	demand.orgBarrier, demand.raise.limits = org.Barrier, row.Pool.Limits
 	if demand.requireRecording, refusal = s.poolRecordingDemand(org, row.Pool); refusal != nil {
 		return runPlacement{}, refusal
 	}
@@ -725,6 +727,30 @@ func (p runPlacement) candidateClasses() []types.ConfinementClass {
 	return out
 }
 
+// execLessClasses is every class some eligible target runs exec-less: strongest_offered raises an interactive pooled
+// run onto none of them, whichever target bind then picks.
+func (p runPlacement) execLessClasses() []types.ConfinementClass {
+	var out []types.ConfinementClass
+	for _, t := range p.eligible {
+		for _, c := range t.facts.ExecLessClasses {
+			if !slices.Contains(out, c) {
+				out = append(out, c)
+			}
+		}
+	}
+	return out
+}
+
+// strongestRaise is how the profile's strongest_offered raises this run: within its pool's allowed barriers, and
+// with vm saying whether its VM boundary counts at this door.
+func (p runPlacement) strongestRaise(vm bool) strongestRaise {
+	r := strongestRaise{on: p.strongest, vm: vm, interactive: p.interactive}
+	if p.pooled {
+		r.limits = p.row.Limits
+	}
+	return r
+}
+
 // barrierRefusal holds the barrier the run ended up at to the pool's allowed barriers. The class is
 // known only after the confinement step, so that step asks.
 func (p runPlacement) barrierRefusal(enforced types.ConfinementClass) *runRefusal {
@@ -903,9 +929,9 @@ type placementDemand struct {
 	fits map[string]runnerFit
 	// vm: the run is a virtual machine whose own boundary meets a CC3 class (vmBoundaryCounts).
 	vm bool
-	// strongest: the profile sets confinement_floors.strongest_offered, so each target is judged at the strongest
-	// class it offers (raiseToStrongest).
-	strongest bool
+	// raise is the profile's strongest_offered, so each target is judged at the class it raises the run to there
+	// (raiseToStrongest).
+	raise strongestRaise
 }
 
 // eligibleTargets keeps the candidates that meet EVERY demand on their OWN facts and answers the first
@@ -954,7 +980,7 @@ func (d placementDemand) refusal(t poolTarget) placement.Reason {
 		// exec requirement below is judged on.
 		var err error
 		enforced, _, err = enforcedConfinement(d.floor, d.reqCC, t.facts.Classes, d.orgBarrier, d.baseline)
-		enforced, _ = raiseToStrongest(enforced, t.facts.Classes, d.vm, d.strongest)
+		enforced, _ = raiseToStrongest(enforced, t.facts.Classes, t.facts.ExecLessClasses, d.raise)
 		enforced = vmClass(t.facts.Classes, enforced, d.vm)
 		if err != nil || (enforced != "" && !classEnforced(t.facts.Classes, enforced, d.vm)) {
 			return placement.ReasonPlacementCapability

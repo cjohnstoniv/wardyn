@@ -89,6 +89,12 @@ The dry run calls the same function the resolve calls in `hard_limits`, so its r
 - The run record carries `break_glass: true`. The `run.break_glass.open` audit row and the `run.create` row record the reason.
 - In `hard_limits`, a run whose confinement class is below the boundary's floor is not dispatched, and a paused one is not revived (`409 confinement_class_conflict`). The run-limit sweep holds every live run to `limits.max_end_ahead_sec`, profiled or not, a break-glass run's included, and a later change to a run's end is held to the maximum as it stands then.
 
+## A virtual machine's own boundary
+
+- A virtual machine run's own kernel boundary meets a `CC2` or `CC3` floor its runner's container runtimes cannot, and the run is recorded `CC3`, the class the boundary's `min_confinement_class` sees ([POLICIES.md](../POLICIES.md#confinement_floors)).
+- `WARDYN_CONFINEMENT_IGNORE_VM_BOUNDARY=true` (chart value `runner.ignoreVMBoundary`) turns this off for every run, runs no governance profile governs included. A VM run is then recorded at the class it launches at, and the boundary's floor is held against that class.
+- A profile's `confinement_floors.ignore_vm_boundary` turns it off for that profile's runs. Either switch alone is enough.
+
 ## Not bound yet
 
 | Gap | Follow-up |

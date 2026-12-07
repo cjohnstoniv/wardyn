@@ -330,6 +330,8 @@ type bootFlags struct {
 	// runnerSecretPlaceholders keeps a runner_resident env or file secret's
 	// value at the organisation (on by default since 0.11.0).
 	runnerSecretPlaceholders *bool
+	// ignoreVMBoundary stops a VM run's own boundary meeting a confinement class, for every run.
+	ignoreVMBoundary *bool
 
 	// awsSSOEndpointOverride / allowTestEndpoints are the TEST hatch that makes
 	// "a member signs in on Kubernetes and their Bedrock run gets per-user
@@ -690,6 +692,7 @@ func parseBootFlags() *bootFlags {
 		envSecretPlaceholders:    flagBool("env-secret-placeholders", "WARDYN_ENV_SECRET_PLACEHOLDERS", true, "an env_secret grant whose scope names a host gets a placeholder in the sandbox, which the run's proxy replaces with the value on requests to that host (default true)"),
 		fileSecretPlaceholders:   flagBool("file-secret-placeholders", "WARDYN_FILE_SECRET_PLACEHOLDERS", true, "a file_secret grant whose scope names a host gets a placeholder file in the sandbox, which the run's proxy replaces with the value on requests to that host (default true)"),
 		runnerSecretPlaceholders: flagBool("runner-secret-placeholders", "WARDYN_RUNNER_SECRET_PLACEHOLDERS", true, "a runner_resident env_secret or file_secret grant whose scope names a host gets a placeholder on the runner, which the organisation's egress replaces with the value on requests to that host (default true)"),
+		ignoreVMBoundary:         flagBool("confinement-ignore-vm-boundary", "WARDYN_CONFINEMENT_IGNORE_VM_BOUNDARY", false, "a virtual machine run's own boundary never meets a confinement class: every VM run, governed by a profile or not, is held to its runner's container classes and recorded at the class it launches at (default false)"),
 		attachLocal:              flagEnv("attach-local", "WARDYN_ATTACH_LOCAL", "on", `"on" (the default): a person's CLI on their own runner's computer attaches to their run there, the terminal staying on that computer while the organisation keeps the admission, the writer lease, the recording and the audit; "off" (or any other value) keeps every attach on the relay`),
 		pushHoldCanonicalRepos:   flagBool("push-hold-canonical-repos", "WARDYN_PUSH_HOLD_CANONICAL_REPOS", false, "have each run's egress proxy name a held git_pat push to github.com by its repository lowercased and without .git, so one admin decision covers every spelling; off names the path as git spelled it"),
 		sandboxJavaTrust:         flagBool("sandbox-java-trust", "WARDYN_SANDBOX_JAVA_TRUST", true, "give JVMs in a sandbox a trust store holding this run's CA, through JAVA_TOOL_OPTIONS (default true)"),
