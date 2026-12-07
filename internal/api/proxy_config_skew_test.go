@@ -150,12 +150,27 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 	inferencePaths := base
 	inferencePaths.InferencePaths = map[string][]types.ProviderInferencePath{"https://gw.corp.example": {{Path: "/inference/deployments/{d}/infer", Shape: "anthropic_messages"}}}
 
+	// Only a run whose outage terms differ from the default carries the key (proxyOutage).
+	outageTerms := base
+	outageTerms.Outage = &proxy.OutageConfig{AllowanceS: 1800, Strict: true}
+	// The control plane's own policy keys (outage, local folders, kernel, recording and data_out) never reach the
+	// proxy: sidecarPolicy leaves each off, so a policy that sets all of them still loads.
+	controlPlaneKeys := base
+	controlPlaneKeys.Policy = sidecarPolicy(types.RunPolicySpec{
+		Outage:       &types.OutageControls{AllowanceMinutes: 30, Strict: true},
+		LocalFolders: &types.LocalFolderRules{DenyPull: true},
+		Kernel:       &types.KernelControls{Enforce: types.KernelEnforceOn},
+		Recording:    types.RecordingTerminal, RecordingOutput: types.RecordingOutputOnly, DataOut: types.TransferBlocked,
+	}, dispatchParams{})
+
 	for _, tc := range []struct {
 		name string
 		pc   runner.ProxyConfig
 		want string
 	}{
 		{"required fields only", base, ""},
+		{"outage terms that differ from the default", outageTerms, "outage"},
+		{"the policy keys the control plane keeps", controlPlaneKeys, ""},
 		{"push rules", pushRules, ""},
 		{"review hold on an unattended run", reviewHold, ""},
 		{"unattended", unattended, ""},
@@ -192,6 +207,21 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 				t.Fatalf("the %s proxy refuses key %q, want %q (\"\" = it loads):\n%s", previousProxyTag, got, tc.want, raw)
 			}
 		})
+	}
+}
+
+// TestPreviousProxyKeySetRefusesAnUnknownKey is the walker's own control: a key the release's set lacks is named,
+// at the top level and under a nested object, so a case that wants "" proves the key is known and not that nothing
+// is checked.
+func TestPreviousProxyKeySetRefusesAnUnknownKey(t *testing.T) {
+	for raw, want := range map[string]string{
+		`{"run_token":"t","not_a_key":1}`:                   "not_a_key",
+		`{"run_token":"t","policy":{"not_a_policy_key":1}}`: "policy.not_a_policy_key",
+		`{"run_token":"t","policy":{}}`:                     "",
+	} {
+		if got := refusedByPreviousProxy(t, []byte(raw)); got != want {
+			t.Errorf("%s: refused %q, want %q", raw, got, want)
+		}
 	}
 }
 
