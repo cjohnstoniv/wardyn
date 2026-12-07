@@ -153,7 +153,7 @@ func TestTestSend_ChatBodiesAreMarkedAndCarryNothingElse(t *testing.T) {
 				t.Fatalf("receiver saw %d posts, want 1", len(got))
 			}
 			s := string(got[0].body)
-			for _, want := range []string{"Test message: approval notifications", "Channel: chat", "Sent: " + now.Format("2006-01-02 15:04") + " UTC", "Note: No approval is waiting"} {
+			for _, want := range []string{"Test message: approval notifications", "Channel: chat", "Sent: " + now.Format("2006-01-02 15:04") + " UTC", "Note: This message does not request approval"} {
 				if !strings.Contains(strings.NewReplacer(`\`, "").Replace(s), want) {
 					t.Errorf("body lacks %q: %s", want, s)
 				}

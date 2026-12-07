@@ -2269,7 +2269,7 @@ per run per hour (per replica).
       The limit is per channel and per replica, so a deployment with several replicas allows each of them its own.
     - A `webhook` channel gets `{"schema":"wardyn.approval.v1","delivery_id":...,"event":"test"}`, signed like any
       delivery. A `teams` or `slack` channel gets a card titled "Test message: approval notifications" with the
-      channel id, the time and a note that no approval is waiting, and no link. An `smtp` channel gets the same text
+      channel id, the time and a note that it requests no approval, and no link. An `smtp` channel gets the same text
       as mail with the subject `[Wardyn] Test message: approval notifications`, to its fixed `to` only; with none it
       answers `no_recipient` without dialling.
     - The answer is `200 {channel, accepted, error?, at}` for every attempt. `accepted` means the endpoint answered

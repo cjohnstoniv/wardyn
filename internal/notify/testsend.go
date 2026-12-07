@@ -17,7 +17,7 @@ import (
 const testTitle = "Test message: approval notifications"
 
 // testNote is the last row of a chat or mail test message.
-const testNote = "No approval is waiting. An administrator sent this from Wardyn to check this channel."
+const testNote = "This message does not request approval. An administrator sent it from Wardyn to check this channel."
 
 // TestResult is one test send. An empty Class means the endpoint accepted it.
 type TestResult struct{ Channel, Type, Class, DeliveryID string }
