@@ -137,13 +137,7 @@ func (s *Server) projectDecidable(r *http.Request, rows []types.ApprovalRequest)
 		var run types.AgentRun
 		runUnread := false
 		if needRun {
-			got, seen := runs[ap.RunID]
-			if !seen && s.cfg.Store != nil {
-				if loaded, err := s.cfg.Store.GetRun(r.Context(), ap.RunID); err == nil {
-					got = &loaded
-				}
-				runs[ap.RunID] = got
-			}
+			got := s.projectedRun(r.Context(), runs, ap.RunID)
 			if got == nil && !operator {
 				if rows[i].RulesUnreadable = deciderKindOf(ap) != "" && (tree != nil || terr != nil); rows[i].RulesUnreadable {
 					rows[i].SecondHuman = true // as for a security caller: the fallback rule asks for a second person
@@ -162,41 +156,68 @@ func (s *Server) projectDecidable(r *http.Request, rows []types.ApprovalRequest)
 			rows[i].RulesUnreadable, rows[i].SecondHuman = true, true
 			continue
 		}
-		v, err := s.governingRule(r.Context(), ap, run)
-		if err != nil && !operator {
-			rows[i].RulesUnreadable, rows[i].SecondHuman = true, true // governingRule fails only for a kind a rule could govern
-			continue
-		}
-		may := ap.Kind != types.ApprovalCredentialReauth && !ap.PolicyChanged && s.decidableKindAndOwner(r, ap, run)
-		rows[i].Deciders = v.deciderList()
-		// The cap decide enforces, so the console offers only scopes it accepts: a security caller whose rules or run
-		// cannot be read decides once at most (deciderForDecide).
-		unreadable := v.kind != "" && (err != nil || terr != nil || runUnread && tree != nil)
-		rows[i].RulesUnreadable = unreadable // deciderForDecide's fallback: the narrowest rule for a security caller
-		if v.kind == types.DeciderKindEgressDomain && operator && unreadable {
-			v.unreadable = true
-		}
-		rows[i].SecondHuman = v.secondHuman() || unreadable // the rules that cannot be read are read as asking for a second person
-		var scopeCap types.ApprovalScope
-		if v.kind == types.DeciderKindEgressDomain {
-			widest, ok := decisionScope(ap, v)
-			if !ok {
-				may = false // no scope this kind takes is one the cap lets through, whichever verb: nothing to offer
-			}
-			if v.effectiveMaxScope() != "" || hostCallExact(ap) {
-				scopeCap = widest
-			}
-		} else if v.rule != nil {
-			scopeCap = v.rule.MaxScope
-		}
-		if runUnread && unreadable && operator && !isAdminTokenCaller(r) {
-			// A second person cannot be verified without the run, so decide refuses a security caller (503), the
-			// admin token's break-glass aside; the row reads as the unreadable rules it is, and offers nothing.
-			scopeCap, may = "", false
-		}
-		rows[i].MaxScope = scopeCap
-		rows[i].Decidable = &may
+		s.projectDecidableRow(r, decidableRead{operator: operator, tree: tree, terr: terr}, ap, &rows[i], run, runUnread)
 	}
+}
+
+// projectedRun is the run behind one projected row, read once per run id into runs; nil when it cannot be read.
+func (s *Server) projectedRun(ctx context.Context, runs map[uuid.UUID]*types.AgentRun, id uuid.UUID) *types.AgentRun {
+	got, seen := runs[id]
+	if !seen && s.cfg.Store != nil {
+		if loaded, err := s.cfg.Store.GetRun(ctx, id); err == nil {
+			got = &loaded
+		}
+		runs[id] = got
+	}
+	return got
+}
+
+// decidableRead is what projectDecidable reads once for the whole page: the caller's tier and the deciders tree
+// with the error from reading it.
+type decidableRead struct {
+	operator bool
+	tree     *deciderTree
+	terr     error
+}
+
+// projectDecidableRow sets the verdict fields of one pending row: ap is the row as read, row the one written, and
+// runUnread says the run behind it could not be read.
+func (s *Server) projectDecidableRow(r *http.Request, rd decidableRead, ap types.ApprovalRequest, row *types.ApprovalRequest, run types.AgentRun, runUnread bool) {
+	operator, tree, terr := rd.operator, rd.tree, rd.terr
+	v, err := s.governingRule(r.Context(), ap, run)
+	if err != nil && !operator {
+		row.RulesUnreadable, row.SecondHuman = true, true // governingRule fails only for a kind a rule could govern
+		return
+	}
+	may := ap.Kind != types.ApprovalCredentialReauth && !ap.PolicyChanged && s.decidableKindAndOwner(r, ap, run)
+	row.Deciders = v.deciderList()
+	// The cap decide enforces, so the console offers only scopes it accepts: a security caller whose rules or run
+	// cannot be read decides once at most (deciderForDecide).
+	unreadable := v.kind != "" && (err != nil || terr != nil || runUnread && tree != nil)
+	row.RulesUnreadable = unreadable // deciderForDecide's fallback: the narrowest rule for a security caller
+	if v.kind == types.DeciderKindEgressDomain && operator && unreadable {
+		v.unreadable = true
+	}
+	row.SecondHuman = v.secondHuman() || unreadable // the rules that cannot be read are read as asking for a second person
+	var scopeCap types.ApprovalScope
+	if v.kind == types.DeciderKindEgressDomain {
+		widest, ok := decisionScope(ap, v)
+		if !ok {
+			may = false // no scope this kind takes is one the cap lets through, whichever verb: nothing to offer
+		}
+		if v.effectiveMaxScope() != "" || hostCallExact(ap) {
+			scopeCap = widest
+		}
+	} else if v.rule != nil {
+		scopeCap = v.rule.MaxScope
+	}
+	if runUnread && unreadable && operator && !isAdminTokenCaller(r) {
+		// A second person cannot be verified without the run, so decide refuses a security caller (503), the
+		// admin token's break-glass aside; the row reads as the unreadable rules it is, and offers nothing.
+		scopeCap, may = "", false
+	}
+	row.MaxScope = scopeCap
+	row.Decidable = &may
 }
 
 // mayDecide reports whether the caller may ACT on ap — approve or at least
