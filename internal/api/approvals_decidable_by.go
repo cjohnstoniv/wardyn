@@ -10,6 +10,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -46,21 +47,9 @@ func (s *Server) listDecidableByMe(w http.ResponseWriter, r *http.Request) bool 
 	if !q.Has("decidable_by") {
 		return false
 	}
-	if q.Get("decidable_by") != "me" {
-		writeErrorReason(w, http.StatusBadRequest, reasonInvalidDecidableBy, "invalid decidable_by")
+	runID, ok := decidableByRunFilter(w, q)
+	if !ok {
 		return true
-	}
-	if st := types.ApprovalState(q.Get("state")); st != "" && st != types.ApprovalPending {
-		writeErrorReason(w, http.StatusBadRequest, reasonInvalidApprovalState, "decidable_by lists PENDING approvals only")
-		return true
-	}
-	var runID uuid.UUID
-	if raw := q.Get("run_id"); raw != "" {
-		var err error
-		if runID, err = uuid.Parse(raw); err != nil || runID == uuid.Nil { // the nil id is no run, and an unset one means every run
-			writeErrorReason(w, http.StatusBadRequest, reasonInvalidRunIDParam, "invalid run_id")
-			return true
-		}
 	}
 	r = withDeciderMemo(r)
 	next, ok := s.decidablePages(w, r, runID)
@@ -86,15 +75,7 @@ pages:
 			if ap.State != types.ApprovalPending || ap.Kind == types.ApprovalHumanTakeover || (runID != uuid.Nil && ap.RunID != runID) {
 				continue // a takeover is answered by taking over or declining, never decided
 			}
-			rd, seen := runs[ap.RunID]
-			if !seen {
-				rd.run, rd.err = s.cfg.Store.GetRun(r.Context(), ap.RunID)
-				if rd.err != nil && !errors.Is(rd.err, store.ErrNotFound) {
-					slog.ErrorContext(r.Context(), "api: read a run for the decidable approvals",
-						slog.String("run_id", ap.RunID.String()), slog.Any("err", rd.err))
-				}
-				runs[ap.RunID] = rd
-			}
+			rd := s.decidableRunRead(r, runs, ap.RunID)
 			if errors.Is(rd.err, store.ErrNotFound) {
 				continue // a run that is gone decides nothing
 			}
@@ -140,6 +121,42 @@ pages:
 	}
 	writeJSON(w, http.StatusOK, rows)
 	return true
+}
+
+// decidableByRunFilter checks the query of GET /approvals?decidable_by=... after decidable_by is known to be set:
+// it must be "me", state (if any) must be pending and run_id (if any) a run id. It returns the run to narrow to,
+// uuid.Nil for every run; ok is false once it has answered 400.
+func decidableByRunFilter(w http.ResponseWriter, q url.Values) (runID uuid.UUID, ok bool) {
+	if q.Get("decidable_by") != "me" {
+		writeErrorReason(w, http.StatusBadRequest, reasonInvalidDecidableBy, "invalid decidable_by")
+		return uuid.Nil, false
+	}
+	if st := types.ApprovalState(q.Get("state")); st != "" && st != types.ApprovalPending {
+		writeErrorReason(w, http.StatusBadRequest, reasonInvalidApprovalState, "decidable_by lists PENDING approvals only")
+		return uuid.Nil, false
+	}
+	if raw := q.Get("run_id"); raw != "" {
+		var err error
+		if runID, err = uuid.Parse(raw); err != nil || runID == uuid.Nil { // the nil id is no run, and an unset one means every run
+			writeErrorReason(w, http.StatusBadRequest, reasonInvalidRunIDParam, "invalid run_id")
+			return uuid.Nil, false
+		}
+	}
+	return runID, true
+}
+
+// decidableRunRead is the run's read for a listing, made once per run id and kept in runs, a failed read too.
+func (s *Server) decidableRunRead(r *http.Request, runs map[uuid.UUID]runRead, id uuid.UUID) runRead {
+	rd, seen := runs[id]
+	if !seen {
+		rd.run, rd.err = s.cfg.Store.GetRun(r.Context(), id)
+		if rd.err != nil && !errors.Is(rd.err, store.ErrNotFound) {
+			slog.ErrorContext(r.Context(), "api: read a run for the decidable approvals",
+				slog.String("run_id", id.String()), slog.Any("err", rd.err))
+		}
+		runs[id] = rd
+	}
+	return rd
 }
 
 // decidablePages is the candidates of a decidable_by listing, newest first by request and by id ascending within one
