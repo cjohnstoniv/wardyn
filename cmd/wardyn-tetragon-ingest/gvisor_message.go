@@ -23,13 +23,14 @@ func (c *gvisorConn) receive(ctx context.Context, msg []byte) {
 	if m.decoded {
 		run, found = c.lookup(ctx, m.point.ContainerID)
 	}
-	c.dropUnadmitted(c.step(func() {
+	admitted := c.step(func() {
 		c.message(m, run, found)
 		c.reportDrop(false)
-	}))
+	})
+	c.dropUnadmitted(admitted || !m.counted())
 }
 
-// dropUnadmitted counts a message read after the receiver stopped (step did not admit it) in the heartbeat's
+// dropUnadmitted counts a message read after the receiver stopped (step did not admit it) in the receiver's
 // dropped_unmapped: the run's lost row is already taken, so it is in no run's totals and is not written.
 func (c *gvisorConn) dropUnadmitted(admitted bool) {
 	if !admitted {
@@ -44,6 +45,12 @@ type gvisorMessage struct {
 	unknown bool   // a point kind this receiver does not read: neither written nor lost
 	point   groundtruth.GvisorPoint
 	decoded bool // point decoded; with header and not unknown, false means it is lost
+}
+
+// counted reports whether message would write or lose m: a point kind it reads that names a container, or one it
+// cannot decode. A kind it does not read, and a point that maps to no container, it neither writes nor counts.
+func (m gvisorMessage) counted() bool {
+	return !m.unknown && (!m.decoded || m.point.Maps())
 }
 
 func decodeGvisorMessage(msg []byte) gvisorMessage {

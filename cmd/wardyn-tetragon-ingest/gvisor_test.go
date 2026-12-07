@@ -961,7 +961,8 @@ func TestGvisorReceiver_ShutdownCountsAPointBeingAccountedFor(t *testing.T) {
 	h.corr.set(gvContainer, uuid.New())
 	var gate atomic.Bool
 	entered, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
+	var once, released sync.Once
+	t.Cleanup(func() { released.Do(func() { close(release) }) })
 	emit := h.r.emit
 	h.r.emit = func(ev types.AuditEvent) bool {
 		if gate.Load() && !strings.HasPrefix(ev.Action, "kernel.gvisor_monitor.") {
@@ -980,7 +981,7 @@ func TestGvisorReceiver_ShutdownCountsAPointBeingAccountedFor(t *testing.T) {
 	assertInAccountingStep(t, h.r, "the point's forwarding")
 	stopped := make(chan struct{})
 	go func() { h.r.shutdown(); close(stopped) }()
-	close(release)
+	released.Do(func() { close(release) })
 	awaitGv(t, stopped, "shutdown never returned")
 	evs := h.waitFor(t, "lost", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorDisconnect) == 1 })
 	if n := unattributedOf(t, evs[len(evs)-1]); n != 1 {
@@ -1104,6 +1105,14 @@ func TestGvisorReceiver_WorkReachingTheBoundaryDuringShutdownChangesNoTotal(t *t
 	}
 	once.Do(func() { close(release) })
 	awaitGv(t, stopped, "shutdown never returned")
+	// The handler reads one packet at a time, so once the second is counted the first's accounting has ended too.
+	if _, err := conn.Write(make([]byte, gvisorMaxMessage+16)); err != nil {
+		t.Fatal(err)
+	}
+	waitGv(t, "the packet read after shutdown was never counted", func() bool { return h.unmapped.Load() == 2 })
+	if n := held.unattributed.Load(); n != 0 {
+		t.Errorf("the stopped connection's unattributed total is %d after two packets read past the stop, want 0", n)
+	}
 	evs := h.waitFor(t, "lost", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorDisconnect) == 1 })
 	if n := unattributedOf(t, evs[len(evs)-1]); n != 0 {
 		t.Errorf("lost row carries unattributed_total %d, want 0", n)
