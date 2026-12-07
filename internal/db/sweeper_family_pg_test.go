@@ -428,6 +428,30 @@ func TestFamilyRetakeRefusedWhileSweepAlive_PG(t *testing.T) {
 	}
 }
 
+// shareFamiliesTwoByTwo runs two replicas until each leads two of the four families. A 1/3 split never moves (the
+// replica with three would have to give one up), and in it the second replica can already be past its spreading wait
+// when it finds the first's family held, so the takeover below would not need the claim it pins; such a split is
+// stopped and run again from the start.
+func shareFamiliesTwoByTwo(t *testing.T, retry time.Duration) (n1, n2 *SweeperLeader, stop1 func()) {
+	t.Helper()
+	for range 5 {
+		n1, n2 = famLeader(t, "replica-n1", retry), famLeader(t, "replica-n2", retry)
+		stop1 = runLeader(t, n1)
+		stop2 := runLeader(t, n2)
+		waitFor(t, "the two to share the four families", 15*time.Second, func() bool {
+			return len(ledFamilies(n1)) > 0 && len(ledFamilies(n1))+len(ledFamilies(n2)) == len(SweeperFamilies)
+		})
+		if len(ledFamilies(n1)) == 2 && len(ledFamilies(n2)) == 2 {
+			return n1, n2, stop1
+		}
+		t.Logf("split %d/%d; running the two replicas again for 2/2", len(ledFamilies(n1)), len(ledFamilies(n2)))
+		stop1()
+		stop2()
+	}
+	t.Fatal("no 2/2 split of the four families in five tries")
+	return n1, n2, stop1
+}
+
 // TestFamilyFreedTakenWithoutSpreadingWait_PG: every family freed by a lost leader is taken at the next round,
 // whatever the taker already leads, and a replica whose own election session is lost (a Postgres restart drops every session
 // at once) retakes every family it held in its first round after redialling, not one per spreading wait.
@@ -436,12 +460,7 @@ func TestFamilyFreedTakenWithoutSpreadingWait_PG(t *testing.T) {
 	// until 6*retry; each bound stays under those and leaves a second or more for a loaded runner.
 	const retry = time.Second
 	probe := pgPool(t)
-	n1, n2 := famLeader(t, "replica-n1", retry), famLeader(t, "replica-n2", retry)
-	stop1 := runLeader(t, n1)
-	runLeader(t, n2)
-	waitFor(t, "the two to share the four families", 15*time.Second, func() bool {
-		return len(ledFamilies(n1)) > 0 && len(ledFamilies(n1))+len(ledFamilies(n2)) == len(SweeperFamilies)
-	})
+	n1, n2, stop1 := shareFamiliesTwoByTwo(t, retry)
 	// n2 tries n1's families only past its spreading wait (k retries after its last take, on retry-long rounds),
 	// so a fixed sleep could end before that try. Wait until it has found each held: only then is the next
 	// round's take of a freed family the claim under test.

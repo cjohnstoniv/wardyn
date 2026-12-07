@@ -272,17 +272,37 @@ func thisProxyCommand(verb, base, runID string) (string, error) {
 	return proxyCommandLine(runtime.GOOS, exe, runID, verb, base)
 }
 
-// editorTicketBlock pins the gateway's host key and returns `run editor`'s Host block on the ticket path.
-func editorTicketBlock(base string, gw sshGateway, runID string) (string, error) {
-	runID = uuid.MustParse(runID).String() // resolveSSHAccess checked it
-	if err := refreshGatewayHostKey("editor", base, gw); err != nil {
+// ticketHostBlock pins the gateway's host key and returns verb's Host block on the ticket path: `run editor` writes
+// it and `run ssh --config` prints it.
+func ticketHostBlock(verb, base string, gw sshGateway, runID string) (string, error) {
+	runID = uuid.MustParse(runID).String() // resolveSSHAccess or runSSH checked it
+	if err := refreshGatewayHostKey(verb, base, gw); err != nil {
 		return "", err
 	}
-	line, err := thisProxyCommand("editor", base, runID)
+	line, err := thisProxyCommand(verb, base, runID)
 	if err != nil {
-		return "", fmt.Errorf("editor: %w", err)
+		return "", fmt.Errorf("%s: %w", verb, err)
 	}
 	return ticketConfigBlock(base, runID, line), nil
+}
+
+// ticketPrintCommand pins the gateway's host key and returns the ssh command `run ssh --print` shows on the ticket
+// path: the same options a connection runs with, so the ProxyCommand mints a ticket for each connection and the
+// command holds no ticket and no key.
+func ticketPrintCommand(base string, gw sshGateway, runID string) (string, error) {
+	runID = uuid.MustParse(runID).String() // runSSH checked it
+	if err := refreshGatewayHostKey("ssh", base, gw); err != nil {
+		return "", err
+	}
+	args, err := ticketSSHArgs("ssh", base, runID)
+	if err != nil {
+		return "", fmt.Errorf("ssh: %w", err)
+	}
+	words := []string{"ssh"}
+	for _, a := range args {
+		words = append(words, remoteWord(a))
+	}
+	return strings.Join(words, " "), nil
 }
 
 // ticketConfigBlock is `run editor`'s Host block on the ticket path: the proxy mints for each connection, so the
