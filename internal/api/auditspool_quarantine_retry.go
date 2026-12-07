@@ -67,6 +67,10 @@ func (a *AuditSpool) RetryQuarantine(ctx context.Context, rec audit.Recorder) (l
 	cleanupErr := removeAbandonedQuarantineTmp(path + ".tmp")
 	src, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
+		if cleanupErr != nil {
+			slog.WarnContext(ctx, "wardynd: could not remove an abandoned audit spool quarantine staging file",
+				slog.Any("cleanup_error", cleanupErr))
+		}
 		return 0, 0, nil
 	}
 	if err != nil {
@@ -165,7 +169,8 @@ func removeAbandonedQuarantineTmp(tmp string) error {
 }
 
 // quarantineTempBlocked reports whether something is still at the staging name tmp after the cleanup, and how many
-// records the sidecar src holds then; it logs the one warning for that pass.
+// records the sidecar src holds then (a lower bound when reading it failed, which the warning says); it logs the
+// one warning for that pass.
 func quarantineTempBlocked(ctx context.Context, src *os.File, tmp string, cleanupErr error) (left int, blocked bool) {
 	if _, lerr := os.Lstat(tmp); lerr != nil {
 		return 0, false
@@ -173,9 +178,11 @@ func quarantineTempBlocked(ctx context.Context, src *os.File, tmp string, cleanu
 	// Something is still at the staging name after the cleanup above (not a regular file, or it would not go):
 	// it is never opened for writing, a symlink could point anywhere and a FIFO would block. No line is tried,
 	// since none could be retired; the sidecar and the gauge stay as they are.
-	n, _ := countQuarantineRecords(src)
+	n, countErr := countQuarantineRecords(src)
 	slog.WarnContext(ctx, "wardynd: quarantined audit spool lines not all re-fed; the rest wait for the next start",
 		slog.Int("landed", 0), slog.Int("left", int(n)), slog.String("stopped", "temp_blocked"),
+		slog.Bool("left_is_lower_bound", countErr != nil), // a failed read leaves the count short
+		slog.Any("count_error", countErr),
 		slog.Any("cleanup_error", cleanupErr)) // set when the removal of an abandoned regular file failed
 	return int(n), true
 }

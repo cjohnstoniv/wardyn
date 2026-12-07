@@ -118,7 +118,7 @@ func runGetCmd(client clientFn) *cobra.Command {
 // has it", and "" when none is recorded. A paused run keeps state RUNNING, and a resume that fails before it clears
 // the flag leaves the record behind, so the state column alone cannot tell the two apart.
 func pauseLine(run types.AgentRun) string {
-	if run.State != types.RunRunning || run.PausedAt == nil {
+	if run.State != types.RunRunning || run.PausedAt == nil || run.LostReason != "" {
 		return ""
 	}
 	line := "paused since " + run.PausedAt.Format(time.RFC3339)
