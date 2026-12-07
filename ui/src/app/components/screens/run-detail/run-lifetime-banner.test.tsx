@@ -415,8 +415,8 @@ describe("RunLifetimeBanner — paused", () => {
   it.each([
     ["manual", "Paused by a person", true],
     ["stopped", "Paused by a person, agent stopped", true],
-    ["resuming", "Resuming", false],
-  ] as const)("a RUNNING run paused for reason %s reads as paused, never as idle time", (reason, title, resumable) => {
+    ["resuming", "Resuming", true], // a resume that ended before the agent started leaves this row, for the owner to retry
+  ] as const)("a RUNNING run paused for reason %s reads as paused, never as idle time, with Resume offered", (reason, title, resumable) => {
     renderBanner(detail({ paused_at: new Date(NOW - 60_000).toISOString(), paused_reason: reason }));
     expect(screen.getByTestId("run-lifetime-paused")).toBeInTheDocument();
     expect(screen.getByText(title)).toBeInTheDocument();

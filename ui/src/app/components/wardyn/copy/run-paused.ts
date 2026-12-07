@@ -14,7 +14,9 @@ export const RUN_PAUSED = {
   /** paused_reason "stopped": a person paused it and the agent was stopped; the sandbox, drive and harness state are kept. */
   STOPPED_TITLE: "Paused by a person, agent stopped",
   STOPPED_BODY: "The sandbox and its files are kept. Press Resume to start the agent again.",
-  /** paused_reason "resuming": a Resume is starting the stopped agent again. */
+  /** paused_reason "resuming": a Resume claimed the stopped pause. A resume that ended before the agent started leaves it so, for a retry. */
   RESUMING_TITLE: "Resuming",
-  RESUMING_BODY: "The agent is starting again. This page updates when it is back.",
+  RESUMING_BODY: "A resume was started. If the agent has not come back, resume again.",
+  /** The run header's sentence for a RUNNING run with a pause on record, in place of "working". */
+  HEADER_SENTENCE: "Paused. Nothing is running until it is resumed.",
 } as const;

@@ -385,7 +385,7 @@ export function RunLifetimeBanner({
       if (byPerson) {
         return (
           <Banner data-testid="run-lifetime-paused" tone="plain" title={byPerson.title} body={byPerson.body}>
-            {canAct && run.paused_reason !== "resuming" && (
+            {canAct && (
               <div className="mt-2.5">
                 <Button size="sm" onClick={() => void resume()} disabled={busy}>
                   {RL.RESUME_NOW}
