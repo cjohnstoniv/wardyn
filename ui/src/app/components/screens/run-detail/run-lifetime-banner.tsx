@@ -105,7 +105,9 @@ export function RunLifetimeBanner({
   // holds that pause: the run has resumed, or been paused again. Every other action's failure carries none.
   const [failureState, setFailureState] = React.useState<{ text: string; pause?: string } | null>(null);
   const setFailure = React.useCallback((text: string | null) => setFailureState(text === null ? null : { text }), []);
-  const pauseKey = run.paused_at ? `${run.paused_at}|${run.paused_reason ?? ""}` : "";
+  // Only an active pause counts: a run that was lost keeps its paused_at, but its banner offers Revive, not Resume.
+  const activePause = run.state === "RUNNING" && !!run.paused_at && !run.lost_at && !run.lost_reason;
+  const pauseKey = activePause ? `${run.paused_at}|${run.paused_reason ?? ""}` : "";
   const failure = failureState === null || (failureState.pause !== undefined && failureState.pause !== pauseKey) ? null : failureState.text;
   React.useEffect(() => {
     setFailureState((f) => (f?.pause !== undefined && f.pause !== pauseKey ? null : f));

@@ -488,6 +488,13 @@ describe("RunLifetimeBanner — paused", () => {
       expect(screen.queryByTestId("run-lifetime-failure")).toBeNull();
     });
 
+    it("goes when the run is lost, though its pause markers stay", async () => {
+      const run = detail({ paused_at: pausedAt, paused_reason: "manual" });
+      const again = await failed(run);
+      again({ ...run, lost_at: new Date(NOW - 1_000).toISOString(), lost_reason: "outage" });
+      expect(screen.queryByTestId("run-lifetime-failure")).toBeNull();
+    });
+
     it("does not come back for a later pause, and goes for it", async () => {
       const run = detail({ paused_at: pausedAt, paused_reason: "idle" });
       const again = await failed(run);
