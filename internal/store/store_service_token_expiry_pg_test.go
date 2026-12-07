@@ -1,0 +1,117 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package store_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+// TestPG_WarnExpiringServiceTokens pins the expiry sweep's rule on the database clock: a service identity's API
+// token that expires within the window gets one service_identity.token.expiring row, however many passes run; a
+// revoked one, one past the window's edge, one already expired and a person's token get none.
+func TestPG_WarnExpiringServiceTokens(t *testing.T) {
+	pool := runsPGPoolIsolated(t) // the sweep reads every token in the database
+	ctx := context.Background()
+	st := store.NewPG(pool)
+	const sponsor = "sub-sponsor"
+	const window = 14 * 24 * time.Hour
+	if _, err := st.CreateServiceIdentity(ctx, types.ServiceIdentity{Name: "expiry-bot", Sponsor: sponsor, UserType: types.UserTypeStandard, CreatedBy: "admin"}); err != nil {
+		t.Fatal(err)
+	}
+	// mint makes a token of the identity, then moves its expiry to the SQL expression, on the database clock.
+	mint := func(principal, expiresSQL string) uuid.UUID {
+		t.Helper()
+		exp := time.Now().UTC().Add(80 * 24 * time.Hour)
+		tok := types.APIToken{ID: uuid.New(), Principal: principal, Role: "user", UserType: types.UserTypeStandard, Name: "ci", ExpiresAt: &exp}
+		var err error
+		if principal == types.ServicePrincipalPrefix+"expiry-bot" {
+			_, err = st.CreateServiceToken(ctx, "expiry-bot", sponsor, 20, tok, "wdn_"+uuid.NewString())
+		} else {
+			tok.GroupsTruncated = new(bool)
+			_, err = st.CreateAPIToken(ctx, tok, "wdn_"+uuid.NewString())
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE api_tokens SET expires_at = `+expiresSQL+` WHERE id = $1`, tok.ID); err != nil {
+			t.Fatal(err)
+		}
+		return tok.ID
+	}
+	rows := func(id uuid.UUID) int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE action = 'service_identity.token.expiring' AND target = $1`, id.String()).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	svc := types.ServicePrincipalPrefix + "expiry-bot"
+	soon := mint(svc, `now() + interval '1 day'`)
+	inside := mint(svc, `now() + interval '14 days' - interval '1 minute'`)
+	outside := mint(svc, `now() + interval '14 days' + interval '1 minute'`)
+	expired := mint(svc, `now() - interval '1 minute'`)
+	revoked := mint(svc, `now() + interval '1 day'`)
+	if _, err := pool.Exec(ctx, `UPDATE api_tokens SET revoked_at = now() WHERE id = $1`, revoked); err != nil {
+		t.Fatal(err)
+	}
+	person := mint("person-"+uuid.NewString(), `now() + interval '1 day'`)
+
+	for pass := range 2 {
+		n, err := st.WarnExpiringServiceTokens(ctx, window, 100, nil)
+		if err != nil {
+			t.Fatalf("pass %d: %v", pass, err)
+		}
+		if want := []int{2, 0}[pass]; n != want {
+			t.Errorf("pass %d warned %d tokens, want %d", pass, n, want)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		id   uuid.UUID
+		want int
+	}{
+		{"a day from expiry", soon, 1},
+		{"a minute inside the window", inside, 1},
+		{"a minute past the window", outside, 0},
+		{"already expired", expired, 0},
+		{"revoked", revoked, 0},
+		{"a person's token", person, 0},
+	} {
+		if got := rows(c.id); got != c.want {
+			t.Errorf("%s: %d service_identity.token.expiring rows after two passes, want %d", c.name, got, c.want)
+		}
+	}
+
+	var identity, rowSponsor, actor string
+	var warnedAt *time.Time
+	if err := pool.QueryRow(ctx, `SELECT e.data->>'service_identity', e.data->>'sponsor', e.actor, t.expiry_warned_at
+		FROM audit_events e JOIN api_tokens t ON t.id::text = e.target
+		WHERE e.action = 'service_identity.token.expiring' AND e.target = $1`, soon.String()).Scan(&identity, &rowSponsor, &actor, &warnedAt); err != nil {
+		t.Fatal(err)
+	}
+	if identity != "expiry-bot" || rowSponsor != sponsor || actor != "wardyn/service-token-expiry" || warnedAt == nil {
+		t.Errorf("row = identity %q sponsor %q actor %q, token warned at %v; want expiry-bot, %s, wardyn/service-token-expiry and a stamp",
+			identity, rowSponsor, actor, warnedAt, sponsor)
+	}
+
+	// A token revoked before it enters the window is never warned once it does.
+	later := mint(svc, `now() + interval '20 days'`)
+	if _, err := pool.Exec(ctx, `UPDATE api_tokens SET revoked_at = now(), expires_at = now() + interval '1 day' WHERE id = $1`, later); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.WarnExpiringServiceTokens(ctx, window, 100, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := rows(later); got != 0 {
+		t.Errorf("a token revoked before it entered the window has %d rows, want 0", got)
+	}
+}

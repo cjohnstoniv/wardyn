@@ -11,6 +11,11 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- A service identity's API token now gets one `service_identity.token.expiring` audit row `WARDYN_SERVICE_TOKEN_EXPIRY_WARN_DAYS` days before it expires (default `14`, flag `-service-token-expiry-warn-days`; `0` turns it off, and boot refuses a value outside 0 to 90). The row names the identity, its sponsor and the expiry, and its target is the token id. An hourly sweep on the sweeper leader writes it once per token and never for a revoked or expired token. Wardyn sends the sponsor no message itself: route the row from your audit sinks.
+- Migration `0470_service_token_expiry_notice` adds one nullable column, `api_tokens.expiry_warned_at`. It is additive: rolling back to 0.11.1 leaves it in place, and an older server ignores it.
+
 ## [0.11.2-rc.1] — 2026-12-07
 
 ### Fixed

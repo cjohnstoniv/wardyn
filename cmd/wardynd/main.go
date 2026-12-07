@@ -688,6 +688,10 @@ func run() error {
 	// Periodic goroutines (lifecycle reaper, groundtruth token rotator, approval
 	// expiry sweeper) + the boot-time reconciliation pass (C3).
 	startBackgroundWorkers(rootCtx, f, srv, run, pool, st, idp, brk, maskedRec, feats.recStore, leader, ticks, health, gtWrite)
+	// Its rows are written past the recorder chain, so each is masked and sealed here as a runner's is.
+	startServiceTokenExpirySweeper(rootCtx, leader, st, orZero(f.serviceTokenWarnDays), func(ctx context.Context, ev types.AuditEvent) (types.AuditEvent, error) {
+		return prepareRunnerAudit(ctx, ev, maskingRecorder{reg: maskReg, scope: maskScopes}, sealSrc)
+	}, serviceTokenExpirySweepInterval)
 	// OTLP metrics, off unless the sinks config has an otlp_metrics block; on every replica.
 	startOTLPMetrics(rootCtx, otlpMetrics, srv.MetricsText)
 
