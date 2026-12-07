@@ -11,7 +11,7 @@ import { secrets as secretsApi, type SecretScope } from "../../lib/api/secrets";
 import { SECRET_EXISTS_REASON } from "../../lib/secret-refusals";
 import { providers as providersApi } from "../../lib/api/providers";
 import { getErrorMessage } from "../../lib/format";
-import { toast } from "sonner";
+import { toast } from "../../lib/account-toasts";
 import { useMyCapabilities } from "../../lib/capabilities";
 import { DENIED } from "../../lib/permissions-copy";
 import { LANE_META, laneOfName, patLaneMeta, type Lane } from "../../lib/scm-provider";

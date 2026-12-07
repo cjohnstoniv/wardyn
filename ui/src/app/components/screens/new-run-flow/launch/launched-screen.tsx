@@ -11,7 +11,7 @@
 import * as React from "react";
 import { Check } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
-import { toast } from "sonner";
+import { toast } from "../../../../lib/account-toasts";
 import { isKillStartedRefusal } from "../../../../lib/api/kill-started";
 import { runs } from "../../../../lib/api/runs";
 import { getErrorMessage } from "../../../../lib/format";

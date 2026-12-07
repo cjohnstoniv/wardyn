@@ -9,7 +9,7 @@
 // policy is set ("clear the use policy first"); that sentence is the server's and shows here when it comes.
 import * as React from "react";
 import { Loader2 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../../../lib/account-toasts";
 import { runnerPools } from "../../../../lib/api/runner-pools";
 import { getErrorMessage } from "../../../../lib/format";
 import type { RunnerPool } from "../../../../lib/types/runner-pools";

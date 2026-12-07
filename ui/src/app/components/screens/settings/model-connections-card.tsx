@@ -33,7 +33,7 @@
 // this reason — mounted only while open, so it claims and releases with the
 // same visibility the button itself has.
 import * as React from "react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { modelProviderCredentials } from "../../../lib/api/model-provider-credentials";
 import { getErrorMessage } from "../../../lib/format";
 import {

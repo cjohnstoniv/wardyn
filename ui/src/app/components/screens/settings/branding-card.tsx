@@ -10,7 +10,7 @@
 // no brand can touch (B-3).
 import * as React from "react";
 import { AlertCircle } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { Button } from "../../ui/button";
 import { Checkbox } from "../../ui/checkbox";
 import { Input } from "../../ui/input";

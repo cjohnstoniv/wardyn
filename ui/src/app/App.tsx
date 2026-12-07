@@ -8,8 +8,7 @@ import { Loader2 } from "lucide-react";
 import { NotFoundPage } from "./components/wardyn/not-found-page";
 import { RouteFallback } from "./components/wardyn/route-fallback";
 import { Navigate, Route, Routes, useLocation, useNavigate, Outlet } from "react-router-dom";
-import { toast } from "sonner";
-import { beginSignOut, endSignOut } from "./lib/account-toasts";
+import { beginSignOut, endSignOut, gateNotice, setSignInGate } from "./lib/account-toasts";
 import { Toaster } from "./components/ui/sonner";
 import { SHELL } from "./components/wardyn/copy";
 import { ThemeProvider } from "./components/wardyn/theme-provider";
@@ -447,6 +446,9 @@ export default function App() {
   // …and released only when the lapse ends: the same person resumed, or the
   // console was signed out and reset.
   React.useEffect(() => setSignedOutHold(lapsed), [lapsed, auth]);
+  // The sign-in gate takes no notification from a signed-in screen's late work (lib/account-toasts.ts); a sign-out starts
+  // that hold itself, before the gate shows.
+  React.useLayoutEffect(() => setSignInGate(auth === "unauthed"), [auth]);
   React.useEffect(() => {
     if (reloadTo !== null) window.location.assign(appURL(safeReturnPath(reloadTo)));
   }, [reloadTo]);
@@ -653,13 +655,14 @@ export default function App() {
                 //
                 // The signed-out hold stays up through the logout (which alone passes it,
                 // core.ts WfetchInit.endsSession) and drops with resetReauth below, once the logout has settled.
+                if (signingOutRef.current) return; // a second click while the first logout is in flight must not reopen the posting window
                 beginSignOut(); // a notification naming a person must not outlive this sign-in, nor one started while this waits
                 signingOutRef.current = true;
                 signedOutHereRef.current = true;
                 setSignedOutHold(true);
                 const confirmed = await health.logout().finally(endSignOut);
                 if (!confirmed) {
-                  toast.error(SHELL.SIGN_OUT_FAILED_TITLE, {
+                  gateNotice(SHELL.SIGN_OUT_FAILED_TITLE, {
                     description: SHELL.SIGN_OUT_FAILED_BODY,
                   });
                 }

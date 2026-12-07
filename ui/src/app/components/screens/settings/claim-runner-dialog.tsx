@@ -10,7 +10,7 @@
 // same step, and may become their default: a claimed runner in no pool runs nothing.
 import * as React from "react";
 import { Loader2 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { HttpError } from "../../../lib/api/core";
 import { runnerPools } from "../../../lib/api/runner-pools";
 import { runners as runnersApi } from "../../../lib/api/runners";

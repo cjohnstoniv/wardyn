@@ -28,7 +28,7 @@ import * as React from "react";
 import { flushSync } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { AlertTriangle } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { HttpError } from "../../../lib/api/core";
 import { providers as api, type WorkspaceProviders } from "../../../lib/api/providers";
 import { setup as setupApi } from "../../../lib/api/setup";

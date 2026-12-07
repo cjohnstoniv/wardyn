@@ -10,7 +10,7 @@
 // from the screen. The list is the server's own scope (a member sees their runs only).
 import * as React from "react";
 import { useNavigate } from "react-router-dom";
-import { toast } from "sonner";
+import { toast } from "../../lib/account-toasts";
 import { approvals as approvalsApi } from "../../lib/api/approvals";
 import { getAuthGeneration } from "../../lib/api/core";
 import { runs as runsApi } from "../../lib/api/runs";

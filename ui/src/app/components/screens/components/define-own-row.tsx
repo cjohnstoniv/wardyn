@@ -10,7 +10,7 @@
 // it back on deletes that row. Where the `feature` kind is enforced, a person
 // also needs an allow for the value; the row says so rather than drawing "on".
 import * as React from "react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { PendingChangeError } from "../../../lib/api/core";
 import { permissions as api } from "../../../lib/api/permissions";
 import { getErrorMessage } from "../../../lib/format";

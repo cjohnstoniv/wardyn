@@ -8,7 +8,7 @@
 // and lists and revokes them. Creating, suspending and retiring one stay the API's and the CLI's. The card
 // renders nothing when the person sponsors none, and where there is no person to sponsor (local mode).
 import * as React from "react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { HttpError } from "../../../lib/api/core";
 import { serviceIdentities } from "../../../lib/api/service-identities";
 import { getErrorMessage } from "../../../lib/format";

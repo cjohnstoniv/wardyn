@@ -72,6 +72,7 @@ Frozen as shipped, with no marker at the definition sites (`copy/push.ts`,
 | rule_source `brokered:git:push-too-large` | Push refused — too large to inspect |
 | rule_source `brokered:git:push-held` | Push refused — not approved |
 | rule_source `brokered:git:push-held-unattended` | Push refused — needs a review nobody can give |
+| rule_source `brokered:git:push-held-resend` | Push refused — resend it |
 
 ## The three mock questions (packet 7)
 
