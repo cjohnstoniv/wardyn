@@ -46,6 +46,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - The sponsor of an expiring service identity token can now be told directly. A `WARDYN_APPROVAL_NOTIFY` channel that sets the new `service_token_expiring` flag (off by default, so existing installs send nothing new) gets one notice per token, enqueued on the same transaction as the audit row and delivered with the channel's usual retries. A webhook channel gets the new `wardyn.service_token.v1` body (identity, token id prefix, expiry, days left, sponsor; never the token); Teams and Slack get a card; mail goes to the sponsor's email from the people list, and a sponsor with no email is skipped and recorded on the outbox row. A notice that cannot be delivered writes `service_identity.token_notice.fail`.
 - Migration `0470_service_token_expiry_notice` adds one nullable column, `api_tokens.expiry_warned_at`, and the `service_token_notifications` outbox table. It is additive and rewrites no row. A rollback to 0.11.1 leaves both in place unread, but 0.11.1 refuses to start on a database that records a migration it does not ship, unless `WARDYN_ALLOW_UNKNOWN_MIGRATIONS=true` is set.
 
+### Changed
+
+- On Kubernetes, the NetworkPolicy canary now also runs for each confinement class pinned to a RuntimeClass (CC2 gVisor, CC3 Kata), under that RuntimeClass on the class's own nodes, right after boot and then every 10 minutes. A class it does not prove is withdrawn: it is no longer offered, and a create of it is refused with the class and the reason, while the other classes keep starting. Only the general canary still refuses boot. A create of a class not yet checked waits for its first check. The setup status has one `k8s_class_egress_containment:<class>` row per class. A runner from this release still works with an older control plane, which simply sees the withdrawn class as not offered; an older runner shows no class rows. CI checks the gVisor class on kind; the project has not checked a Kata pool.
+
 ## [0.11.2-rc.1] — 2026-12-07
 
 ### Fixed

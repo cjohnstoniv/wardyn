@@ -321,8 +321,8 @@ func (s *Server) resolveEnforcedConfinement(ctx context.Context, w http.Response
 			return "", "", false, false
 		}
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonConfinementClassUnsupported, fmt.Sprintf(
-			"runner %q cannot enforce confinement_class %s (available: %s)",
-			caps.Driver, enforced, classesOrNone(caps.ConfinementClasses)))
+			"runner %q cannot enforce confinement_class %s (available: %s)%s",
+			caps.Driver, enforced, classesOrNone(caps.ConfinementClasses), classWithdrawnNote(caps.ClassNetworkPolicyChecks, enforced)))
 		return "", "", false, false
 	}
 

@@ -55,8 +55,10 @@ type Capabilities struct {
 	ExecOutputUncaptured bool                     `json:"-"`
 	NetworkPolicyCheck   NetPolCheck              `json:"network_policy_check,omitzero"` // the k8s canary's live verdict and the time of the check that produced it; the worst across substrates
 	UntaintedPools       []types.ConfinementClass `json:"-"`                             // k8s: pinned classes whose RuntimeClass nodes the runner's own placement may also use, read at boot
-	Hardening            PodHardening             `json:"-"`                             // the substrates' host-level hardening state (userns, Pod Security), for the setup status; never on the wire
-	AnyNodeClasses       []types.ConfinementClass `json:"-"`                             // k8s: pinned classes whose RuntimeClass sets no scheduling, so their pods run on any node with the runtime, read at boot
+	// ClassNetworkPolicyChecks are the k8s canary verdicts on each pinned class's own nodes, from every substrate.
+	ClassNetworkPolicyChecks []ClassNetPolCheck       `json:"-"`
+	Hardening                PodHardening             `json:"-"` // the substrates' host-level hardening state (userns, Pod Security), for the setup status; never on the wire
+	AnyNodeClasses           []types.ConfinementClass `json:"-"` // k8s: pinned classes whose RuntimeClass sets no scheduling, so their pods run on any node with the runtime, read at boot
 
 	// RecordingOnly: every substrate keeps a recorded run's terminal output out of its container log when
 	// SandboxSpec.RecordingOnly asks (substrate.ClassSupport.RecordingOnly). AND-aggregated, false fail-closed.

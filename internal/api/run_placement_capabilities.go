@@ -124,6 +124,7 @@ func (s *Server) runnerStreamCapabilities(ctx context.Context, id uuid.UUID) (pl
 			UserDrives: cs.UserDrives, ManagedFiles: cs.ManagedFiles, ExtraContainers: cs.ExtraContainers, GatedStart: cs.GatedStart,
 			EphemeralDiskEnforcement: cs.EphemeralDiskEnforcement, Freeze: cs.Freeze,
 			ExecOutputUncaptured: cs.ExecOutputUncaptured, NetworkPolicyCheck: cs.NetworkPolicyCheck, RecordingOnly: cs.SessionRecording && cs.RecordPerRun && cs.RecordingOnly,
+			ClassNetworkPolicyChecks: cs.ClassNetworkPolicyChecks,
 		},
 		Source: types.RunEvidenceRunnerAsserted, Capacity: reported.Capacity, AllowedRoots: reported.AllowedRoots, impl: ep.sub,
 	}, nil
@@ -214,6 +215,7 @@ func intersectCapabilities(sets ...placementCaps) placementCaps {
 		out.NetworkPolicy = out.NetworkPolicy && s.NetworkPolicy
 		out.NetworkPolicyAcknowledged = out.NetworkPolicyAcknowledged && s.NetworkPolicyAcknowledged
 		out.NetworkPolicyCheck = runner.WorseNetPolCheck(out.NetworkPolicyCheck, s.NetworkPolicyCheck) // the worst verdict, with its own time
+		out.ClassNetworkPolicyChecks = append(out.ClassNetworkPolicyChecks, s.ClassNetworkPolicyChecks...)
 		out.SessionRecording = out.SessionRecording && s.SessionRecording
 		out.UserDrives = out.UserDrives && s.UserDrives
 		out.ManagedFiles = out.ManagedFiles && s.ManagedFiles

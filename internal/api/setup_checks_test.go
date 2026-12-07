@@ -807,6 +807,8 @@ var setupCheckNeverBlocks = map[string]bool{
 	"runner_arch_images":  true,
 	"k8s_isolated_pool":   true,
 	"k8s_class_any_node":  true,
+	// classCanaryCheck's k8s_class_egress_containment:<class>: the other classes keep starting.
+	"k8s_class_egress_containment:CC2": true, "k8s_class_egress_containment:CC3": true,
 	"k8s_gated_start":     true,
 	"private_ip_refusals": true,
 	"recording":           true,

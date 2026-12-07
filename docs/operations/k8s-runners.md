@@ -191,7 +191,7 @@
 - A class meant for every node needs no `scheduling`, or a selector every node carries, such as `kubernetes.io/os: linux`. Wardyn reads the RuntimeClasses when the runner starts: restart it after you create or change one.
 - `sandbox.arch` adds `kubernetes.io/arch` to every pod. A RuntimeClass that selects another architecture is refused at boot. Runner affinity and a run's own architecture are not judged at boot; a pod they exclude fails at the start-time limit.
 - The fit warning and the start-time limit judge the agent pod with the RuntimeClass's selector, tolerations and overhead. A CC3 pod that no pool node can take fails at the start limit. It is never placed elsewhere. A queued run is judged on the general nodes when it is promoted.
-- The NetworkPolicy canary runs on the general nodes. It does not prove enforcement inside a Kata guest, so check egress from a CC3 run on the pool yourself.
+- The NetworkPolicy canary also runs under the CC3 RuntimeClass on the pool's nodes. If it does not prove enforcement there, CC3 is withdrawn and the other classes keep starting ([each pinned class](kubernetes-known-gaps.md#each-pinned-class)).
 
 ## Several runs namespaces
 

@@ -207,6 +207,9 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if err != nil {
 		return runner.Sandbox{}, err
 	}
+	if err := d.classNetPolRefusal(ctx, ns, enforced); err != nil { // the class canary's verdict on that class's own nodes
+		return runner.Sandbox{}, err
+	}
 	if spec.MachineKind.Normalize() != "" {
 		spec.ConfinementClass = enforced // a VM's pods are the CC3 pods, so they carry the class they run under
 	}

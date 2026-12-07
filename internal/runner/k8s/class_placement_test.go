@@ -58,6 +58,9 @@ func bootWith(t *testing.T, cfg Config, objs ...runtime.Object) (*Driver, *fake.
 	}
 	cfg.Namespaces, cfg.ProxyImage = []string{testNamespace}, "wardyn/wardyn-proxy:test"
 	d, err := newWithClient(context.Background(), cs, testRestConfig(), cfg)
+	if err == nil {
+		proveClasses(d)
+	}
 	return d, cs, err
 }
 
