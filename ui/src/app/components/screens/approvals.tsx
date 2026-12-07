@@ -53,6 +53,7 @@ import { PUSH } from "../wardyn/copy/push";
 import { APPROVALS_TAB, APPROVAL_MCP_CALL, APPROVAL_POLICY } from "../wardyn/copy/approvals";
 import { afterScopeRefusal, kubeApproveBlocked, rulesUnreadableNow, sendBlocked } from "../../lib/rules-unreadable";
 import { promptOffReason, usePromptCap } from "./approvals-prompt-cap";
+import { useWaitingReads, WaitingStaleNote } from "./approvals-waiting-stale";
 import { FILE_DOWNLOAD_CARD, HOST_CALL_CARD, KUBE_CALL_CARD } from "../wardyn/copy/files-review";
 import { DECIDERS_INBOX } from "../wardyn/copy/deciders-inbox";
 import { escapeUnsafeRunes } from "../../lib/escape-runes";
@@ -63,7 +64,7 @@ import {
   credentialKind,
   egressBlastRadius,
 } from "../wardyn/copy";
-import { ApprovalCard, DecidedRow, WaitingStaleNote } from "./approvals-cards";
+import { ApprovalCard, DecidedRow } from "./approvals-cards";
 import { ElevationDeciderCard } from "./elevation/elevation-decider-card";
 import { ImageDeciderCard } from "./elevation/image-decider-card";
 import { MyElevationRequests } from "./elevation/my-elevation-requests";
@@ -394,7 +395,6 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
   );
   const [waitingTruncated, setWaitingTruncated] = React.useState(false);
   const [waitingStatus, setWaitingStatus] = React.useState<"idle" | "loading" | "error" | "ready">("idle");
-  const [waitingStale, setWaitingStale] = React.useState(false); // a read failed after one landed: the cards are the last good ones
   const [latched, setLatched] = React.useState(false);
   // The held elevation requests: the person's own ("Your requests") and the ones they may decide. A failed read
   // after a good one keeps the last good list.
@@ -443,22 +443,21 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
       return true;
     });
   }, [view, pendingRowsRef, noteSeenRef]);
-  const waitingAsked = React.useRef(0);
-  const waitingLanded = React.useRef(0);
+  const { waitingAsked, waitingLanded, waitingStale, watchWaiting } = useWaitingReads();
   const fetchWaiting = React.useCallback(() => {
     const read = ++waitingAsked.current;
-    return api.listDecidableByMe().then(({ rows, truncated }) => {
+    return watchWaiting(read, api.listDecidableByMe().then(({ rows, truncated }) => {
       if (read < waitingLanded.current) return false;
       waitingLanded.current = read;
       waitingRowsRef.current = rows;
       noteSeenRef.current();
       setWaitingRows(rows);
       setWaitingTruncated(truncated);
-      setWaitingStatus("ready"), setWaitingStale(false);
+      setWaitingStatus("ready");
       if (rows.some((r) => !!r.requested_by)) setLatched(true);
       return true;
-    });
-  }, [waitingRowsRef, noteSeenRef]);
+    }));
+  }, [waitingAsked, waitingLanded, watchWaiting, waitingRowsRef, noteSeenRef]);
   // Every caller (mount, poll, a withdraw's reload) bumps this; only the newest read may land, so a slower read that
   // still saw a request pending cannot put it back after the reload that shows it withdrawn.
   const elevationRead = React.useRef(0);
@@ -507,7 +506,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
   // possible, the Waiting on you read both did, since an approval can be drawn in either.
   const fetchAll = React.useCallback((): Promise<ListsLanded & { pending: boolean; waiting: boolean }> => {
     const read = begin();
-    const waitingRead = waitingOnRef.current ? fetchWaiting().catch(() => (setWaitingStale(true), false)) : Promise.resolve(true);
+    const waitingRead = waitingOnRef.current ? fetchWaiting().catch(() => false) : Promise.resolve(true);
     const pendingRead = fetchPending();
     const main =
       filterRef.current === "decided"
