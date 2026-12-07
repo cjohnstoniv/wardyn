@@ -452,7 +452,7 @@ func TestQuarantineTempBlocked_CountErrorIsALowerBound(t *testing.T) {
 	if left, blocked := quarantineTempBlocked(context.Background(), good, tmp, nil); !blocked || left != 1 {
 		t.Fatalf("readable sidecar = %d, %v; want 1, blocked", left, blocked)
 	}
-	if out := logs.String(); !strings.Contains(out, "left_is_lower_bound=false") {
+	if out := logs.String(); !strings.Contains(out, "left_is_lower_bound=false") || !strings.Contains(out, "count_error=<nil>") {
 		t.Errorf("an exact count is not marked exact: %s", out)
 	}
 	bad, err := os.Open(filepath.Join(dir, "q"))
@@ -465,7 +465,7 @@ func TestQuarantineTempBlocked_CountErrorIsALowerBound(t *testing.T) {
 	if _, blocked := quarantineTempBlocked(context.Background(), bad, tmp, nil); !blocked {
 		t.Fatal("a directory at the staging name is not reported as blocking")
 	}
-	if out := badLogs.String(); !strings.Contains(out, "left_is_lower_bound=true") || !strings.Contains(out, "count_error=") {
+	if out := badLogs.String(); !strings.Contains(out, "left_is_lower_bound=true") || !strings.Contains(out, "count_error=") || strings.Contains(out, "count_error=<nil>") {
 		t.Errorf("the failed count is not logged as a lower bound: %s", out)
 	}
 }
