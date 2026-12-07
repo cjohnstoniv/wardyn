@@ -2,7 +2,7 @@
 # the agent user with its home folder) on Alpine, whose busybox carries sha256sum and stat and which gains curl. The staging
 # script (internal/runner/stage_inputs.go) needs /bin/sh, curl and sha256sum, and the busybox of Dockerfile.conformance-agent
 # has no curl. wardyn-rec is staged into the build context by the caller (make build-conformance-inputs-image).
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 RUN apk add --no-cache curl
 COPY wardyn-rec /usr/local/bin/wardyn-rec
 RUN printf '%s\n' '#!/bin/sh' '[ "$1" = --idle ] || exit 2' 'trap "exit 143" TERM' 'while :; do sleep 3600 & wait $!; done' > /usr/local/bin/agent-run && chmod 0755 /usr/local/bin/agent-run
