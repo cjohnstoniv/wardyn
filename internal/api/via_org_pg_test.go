@@ -510,18 +510,29 @@ func TestViaOrg_RelayedVMFlowIsNotActivity(t *testing.T) {
 			if w.Code != http.StatusOK || w.Body.String() != "upstream-ok" {
 				t.Fatalf("via_org = %d %s", w.Code, w.Body)
 			}
-			// The decision rows flush with the engine; the touch is made before the row's audit write.
+			// The decision rows flush with the engine.
 			f.srv.endViaOrgRunner(f.rn.ID)
 			waitFor(t, "the org-side allow row", func() bool {
 				_, ok := relayAudit(f.srv, f.run.ID, "egress.allow")
 				return ok
 			})
-			var touched bool
-			if err := f.pool.QueryRow(f.ctx, `SELECT updated_at > now() - interval '30 minutes' FROM agent_runs WHERE id = $1`, f.run.ID).Scan(&touched); err != nil {
-				t.Fatal(err)
+			touched := func() bool {
+				var moved bool
+				if err := f.pool.QueryRow(f.ctx, `SELECT updated_at > now() - interval '30 minutes' FROM agent_runs WHERE id = $1`, f.run.ID).Scan(&moved); err != nil {
+					t.Fatal(err)
+				}
+				return moved
 			}
-			if touched == marked {
-				t.Fatalf("marked=%v: the idle clock moved=%v, want %v", marked, touched, !marked)
+			// A post that carries its record's identity touches the run right after its row is stored, in the same
+			// post, so the row can be read before the touch is made: wait for the touch, or long enough for it.
+			if !marked {
+				waitFor(t, "the unmarked flow to move the idle clock", touched)
+				return
+			}
+			for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+				if touched() {
+					t.Fatal("marked=true: the idle clock moved, want it unmoved")
+				}
 			}
 		})
 	}
