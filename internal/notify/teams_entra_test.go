@@ -461,6 +461,16 @@ func newExpiringCtx() *expiringCtx {
 
 func (c *expiringCtx) Done() <-chan struct{} { return c.done }
 func (c *expiringCtx) Err() error            { c.mu.Lock(); defer c.mu.Unlock(); return c.err }
+
+// Deadline agrees with Err: none while the context is live, and a moment already past once it has expired.
+func (c *expiringCtx) Deadline() (time.Time, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.err == nil {
+		return time.Time{}, false
+	}
+	return time.Now().Add(-time.Nanosecond), true
+}
 func (c *expiringCtx) expire() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
