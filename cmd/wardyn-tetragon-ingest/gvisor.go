@@ -91,8 +91,16 @@ type gvisorReceiver struct {
 
 	handlers sync.WaitGroup // the connection handlers serve started, so a test can await the last one
 
-	mu      sync.Mutex
-	live    map[string]*gvisorLive // container id -> its bound connection, until the connection ends
+	// acct is read-held by a handler for each step that changes a connection's totals (a message, its binding, a
+	// runsc count), and taken by shutdown, with nothing else held, to close admission: a step already admitted ends
+	// before shutdown takes the totals for the lost rows, and none is admitted after (step). No step waits on Docker
+	// or the socket while it holds acct: the run is looked up before it. Lock order: acct, then mu, then
+	// gvisorLive.mu.
+	acct sync.RWMutex
+
+	mu   sync.Mutex
+	live map[string]*gvisorLive // container id -> its bound connection, until the connection ends
+	// stopped is set once, by shutdown, with both acct and mu held, so either lock reads it.
 	stopped bool
 }
 
@@ -244,6 +252,10 @@ func (r *gvisorReceiver) finish(l *gvisorLive) {
 // again, a tick apart, up to gvisorLostAttempts times; each connection still unwritten after that is named in the
 // log, since its last recorded status stays as it was.
 func (r *gvisorReceiver) shutdown() {
+	// Stop under acct: the handler steps already admitted (each is short, never waits on the sink, Docker or the
+	// socket) end first, and step admits none after, so the totals the lost rows below take are final while they are
+	// written, however long the sink's retries take.
+	r.acct.Lock()
 	r.mu.Lock()
 	r.stopped = true
 	held := make([]*gvisorLive, 0, len(r.live))
@@ -251,6 +263,7 @@ func (r *gvisorReceiver) shutdown() {
 		held = append(held, l)
 	}
 	r.mu.Unlock()
+	r.acct.Unlock()
 	for attempt := 1; len(held) > 0; attempt++ {
 		owed := held[:0]
 		for _, l := range held {
@@ -519,12 +532,13 @@ func (r *gvisorReceiver) handle(ctx context.Context, conn *net.UnixConn) {
 			break // the sink closed the connection (or the receiver is stopping)
 		}
 		if n == len(buf) {
-			c.lose() // possibly cut short: never decoded
-			c.reportDrop(false)
+			c.dropUnadmitted(c.step(func() {
+				c.lose() // possibly cut short: never decoded
+				c.reportDrop(false)
+			}))
 			continue
 		}
-		c.message(buf[:n])
-		c.reportDrop(false)
+		c.receive(ctx, buf[:n])
 	}
 	// On a stop the connection stays registered: shutdown writes its lost.
 	if ctx.Err() == nil {
@@ -532,22 +546,36 @@ func (r *gvisorReceiver) handle(ctx context.Context, conn *net.UnixConn) {
 	}
 }
 
-// message decodes one sink message and emits its row, or holds it until the connection is bound.
-func (c *gvisorConn) message(msg []byte) {
-	hdr, payload, err := groundtruth.ParseGvisorMessage(msg)
-	if err != nil {
+// step runs f, a handler step that changes the connection's totals, unless the receiver has stopped, and reports
+// whether it ran. It holds acct while f runs, so shutdown, which closes admission under acct, waits for a step admitted
+// before the stop and takes the totals it leaves; a step that reaches acct after the stop changes nothing, so no total
+// moves after the lost row is taken. f never waits on Docker, the socket or a full sink.
+func (c *gvisorConn) step(f func()) bool {
+	c.r.acct.RLock()
+	defer c.r.acct.RUnlock()
+	if c.r.stopped {
+		return false
+	}
+	f()
+	return true
+}
+
+// message accounts for one decoded sink message and emits its row, or holds it until the connection is bound; run
+// and found are the candidate's run as lookup found it.
+func (c *gvisorConn) message(m gvisorMessage, run uuid.UUID, found bool) {
+	if !m.header {
 		c.lose()
 		return
 	}
-	c.noteDropped(uint64(hdr.Dropped))
-	p, err := groundtruth.DecodeGvisorPoint(hdr.MessageType, payload)
-	if groundtruth.IsGvisorUnknown(err) {
+	c.noteDropped(m.dropped)
+	if m.unknown {
 		return
 	}
-	if err != nil {
+	if !m.decoded {
 		c.lose()
 		return
 	}
+	p := m.point
 	if c.refused {
 		if p.Maps() {
 			c.lose()
@@ -555,10 +583,7 @@ func (c *gvisorConn) message(msg []byte) {
 		return
 	}
 	if !c.bound {
-		if c.candidate == "" && dockerContainerID.MatchString(p.ContainerID) {
-			c.candidate = p.ContainerID
-		}
-		c.bind()
+		c.bind(run, found)
 	}
 	if !c.bound {
 		if p.Maps() {
@@ -603,13 +628,11 @@ func (c *gvisorConn) lose() {
 	c.early++
 }
 
-// bind maps the candidate container to its run, after Docker announced it ("mapped after start"), and writes live.
-func (c *gvisorConn) bind() {
-	if c.bound || c.refused || c.candidate == "" {
-		return
-	}
-	run, ok := c.r.corr.RunForContainer(c.candidate)
-	if !ok {
+// bind maps the candidate container to run, which lookup found once Docker announced it ("mapped after start"),
+// writes live and forwards the points held. It runs inside a step, so registering the binding and counting the held
+// points' fate are one step to shutdown.
+func (c *gvisorConn) bind(run uuid.UUID, found bool) {
+	if c.bound || c.refused || !found {
 		return
 	}
 	live := &gvisorLive{run: run, container: c.candidate}
@@ -642,13 +665,17 @@ func (c *gvisorConn) bind() {
 	c.reportDrop(false)
 }
 
-// idle runs on a read timeout: retry the binding, and poll runsc's dropped count when configured.
+// idle runs on a read timeout: retry the binding, and poll runsc's dropped count when configured. The run lookup and
+// the runsc poll run outside the accounting steps.
 func (c *gvisorConn) idle(ctx context.Context) {
-	c.bind()
+	run, found := c.lookup(ctx, "")
+	if !c.step(func() { c.bind(run, found) }) {
+		return
+	}
 	if c.bound && c.r.dropped != nil && time.Since(c.lastPoll) >= gvisorPollEvery {
 		c.lastPoll = time.Now()
 		if n, ok := c.r.dropped(ctx, c.container); ok {
-			c.noteDropped(n)
+			c.step(func() { c.noteDropped(n) })
 		}
 	}
 	c.reportDrop(false)
