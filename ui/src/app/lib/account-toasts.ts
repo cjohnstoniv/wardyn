@@ -50,7 +50,7 @@ export const signInGeneration = (): number => generation;
 
 /** Posts an account-scoped notification, unless the sign-in the action started under has ended. */
 export function accountToast(kind: "success" | "error" | "info" | "warning", message: string, startedUnder: number, options?: { description?: string }): void {
-  if (signingOut || gateUp || startedUnder !== generation) return;
+  if (signingOut || startedUnder !== generation) return;
   const id = options ? sonnerToast[kind](message, options) : sonnerToast[kind](message);
   if (id !== undefined) shown.add(id);
 }
