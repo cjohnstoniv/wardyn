@@ -927,14 +927,7 @@ func (a *AuditSpool) StartDrain(ctx context.Context, rec audit.Recorder, interva
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			total, err := a.drainUntilIdle(ctx, rec, batch)
-			if err != nil {
-				slog.WarnContext(ctx, "wardynd: audit spool drain deferred (store still failing)",
-					slog.Int("drained", total), slog.Any("err", err))
-			}
-			if total > 0 {
-				slog.InfoContext(ctx, "wardynd: drained audit spool into durable store", slog.Int("events", total))
-			}
+			a.drainTick(ctx, rec, batch)
 		}
 	}
 }

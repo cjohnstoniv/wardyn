@@ -34,8 +34,8 @@ func (r *outcomeRejectingRecorder) Record(ctx context.Context, ev types.AuditEve
 	return r.fakeRecorder.Record(ctx, ev)
 }
 
-// The drain's held-back warning and quarantine error name the error's class and SQLSTATE, never its text: a store
-// error can quote an archived event's action and outcome, or a value a driver echoes.
+// The drain's held-back warning, quarantine error and deferred-tick warning name the error's class and SQLSTATE,
+// never its text: a store error can quote an archived event's action and outcome, or a value a driver echoes.
 func TestAuditSpoolDrainLogsCarryNoStoreErrorText(t *testing.T) {
 	const secret = "archived-value-5c2e81"
 	for _, tc := range []struct {
@@ -45,6 +45,7 @@ func TestAuditSpoolDrainLogsCarryNoStoreErrorText(t *testing.T) {
 	}{
 		{"held back", []string{"poison"}, "held back after repeated store rejection"},
 		{"quarantined", []string{"good.one", "poison", "good.two"}, "quarantined after repeated store rejection"},
+		{"deferred", []string{"poison"}, "drain deferred (store still failing)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := captureSlog(t)
@@ -59,7 +60,7 @@ func TestAuditSpoolDrainLogsCarryNoStoreErrorText(t *testing.T) {
 			}
 			rec := &outcomeRejectingRecorder{reject: "poison", secret: secret}
 			for i := 0; i < spoolPoisonAttempts+2; i++ {
-				_, _ = sp.Drain(context.Background(), rec, 100)
+				sp.drainTick(context.Background(), rec, 100) // the tick StartDrain runs, through drainUntilIdle
 			}
 			out := logs.String()
 			if !strings.Contains(out, tc.want) {
