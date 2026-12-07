@@ -1073,6 +1073,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Read once at boot.
 - A channel needs `id`, `type` (`webhook`, `teams`, `slack` or `smtp`) and, except for `smtp`, `url`.
 - `redact_requester` is an optional per-channel flag that omits the run owner from its messages.
+- `service_token_expiring` is an optional per-channel flag, default off, that also sends the channel the notice that a service identity's API token is about to expire; see [`WARDYN_SERVICE_TOKEN_EXPIRY_WARN_DAYS`](#wardyn_service_token_expiry_warn_days).
 - Optional `routes` choose channels by approval `kinds` and leaf governance unit `units` ids (never names) through up to 5 ascending escalation `tiers` (`after`, `channels`, `notify` of `run_owner`, `profile_contact` or `unit_admins`).
 - `unit_admins` notifies user-subject unit-admin grants on the run's unit chain only; see OPERATIONS.
 - And boot refuses an unknown channel or kind, bad tiers, or `run_owner` on a redacting channel.
@@ -2282,7 +2283,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 ### `WARDYN_SERVICE_TOKEN_EXPIRY_WARN_DAYS`
 
 - How many days before a service identity's API token expires the expiry sweep warns of it (flag `-service-token-expiry-warn-days`). Default `14`.
-- The warning is one `service_identity.token.expiring` audit row per token, naming the identity, its sponsor and the expiry; `target` is the token id. Route it from your audit sinks to the sponsor.
+- The warning is one `service_identity.token.expiring` audit row per token, naming the identity, its sponsor and the expiry; `target` is the token id. Route it from your audit sinks, or set `service_token_expiring` on a `WARDYN_APPROVAL_NOTIFY` channel to tell the sponsor.
 - The sweep runs hourly on the sweeper leader. A revoked or already expired token is never warned, and a token is warned once.
 - `0` turns the warning off. Boot refuses a negative value or one above `90`, the most a service token can live.
 - Inbound tokens, tokens exchanged under an inbound trust and a person's tokens are not warned.

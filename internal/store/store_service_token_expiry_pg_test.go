@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/notify"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -113,5 +114,57 @@ func TestPG_WarnExpiringServiceTokens(t *testing.T) {
 	}
 	if got := rows(later); got != 0 {
 		t.Errorf("a token revoked before it entered the window has %d rows, want 0", got)
+	}
+}
+
+// TestPG_WarnExpiringServiceTokens_EnqueuesTheNotice: the warn transaction writes one sponsor notice row per channel
+// that sets service_token_expiring, none for a channel that does not, and no second row on a later pass.
+func TestPG_WarnExpiringServiceTokens_EnqueuesTheNotice(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	ctx := context.Background()
+	st := store.NewPG(pool)
+	cfg, err := notify.Parse(`{"channels":[
+		{"id":"approvers","type":"webhook","url":"http://127.0.0.1:9/a"},
+		{"id":"owners","type":"webhook","url":"http://127.0.0.1:9/b","service_token_expiring":true}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notify.SetActive(cfg, nil)
+	t.Cleanup(func() { notify.SetActive(nil, nil) })
+	if _, err := st.CreateServiceIdentity(ctx, types.ServiceIdentity{Name: "notice-bot", Sponsor: "sub-sponsor", UserType: types.UserTypeStandard, CreatedBy: "admin"}); err != nil {
+		t.Fatal(err)
+	}
+	exp := time.Now().UTC().Add(24 * time.Hour)
+	tok := types.APIToken{ID: uuid.New(), Principal: types.ServicePrincipalPrefix + "notice-bot", Role: "user", UserType: types.UserTypeStandard, Name: "ci", ExpiresAt: &exp}
+	if _, err := st.CreateServiceToken(ctx, "notice-bot", "sub-sponsor", 20, tok, "wdn_"+uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	for pass := range 2 {
+		if _, err := st.WarnExpiringServiceTokens(ctx, 14*24*time.Hour, 100, nil); err != nil {
+			t.Fatalf("pass %d: %v", pass, err)
+		}
+	}
+	rows, err := pool.Query(ctx, `SELECT channel, identity, sponsor, state, expires_at FROM service_token_notifications WHERE token_id = $1`, tok.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var n int
+	for rows.Next() {
+		var channel, identity, sponsor, state string
+		var expiresAt time.Time
+		if err := rows.Scan(&channel, &identity, &sponsor, &state, &expiresAt); err != nil {
+			t.Fatal(err)
+		}
+		n++
+		if channel != "owners" || identity != "notice-bot" || sponsor != "sub-sponsor" || state != "pending" || expiresAt.Sub(exp).Abs() > time.Second {
+			t.Errorf("notice row = %s %s %s %s %v; want owners notice-bot sub-sponsor pending %v", channel, identity, sponsor, state, expiresAt, exp)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Errorf("%d notice rows after two passes, want 1 (the opted-in channel's)", n)
 	}
 }

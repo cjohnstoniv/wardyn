@@ -2262,7 +2262,34 @@ and, with `hmac_secret` set, `X-Wardyn-Signature`. Only these fields are ever se
   - Boot refuses a CR or LF in any smtp field and an address that is not a bare mailbox.
   - Boot refuses an smtp channel with no `to` unless a route tier that lists it names a notify target: without one every row for it would end dead as `no_recipient`.
 
-**Verifying the signature.** `X-Wardyn-Signature: t=<unix seconds>,v1=<hex>`, where `v1` is the
+**The service token notice, `wardyn.service_token.v1`.** A channel that sets `service_token_expiring` (optional,
+default false) is also told when a service identity's API token is about to expire, on the same pass that writes its
+`service_identity.token.expiring` audit row (`WARDYN_SERVICE_TOKEN_EXPIRY_WARN_DAYS`).
+
+- The sweep writes one outbox row per opted-in channel on the transaction that marks the token warned, so each token's
+  sponsor is told once per channel. A token warned before a channel opted in is not told again.
+- A worker on every replica delivers it with the channel's sender, retries and signature. A row for a token revoked
+  or deleted since is cancelled unsent; one whose token has expired is dead as `expired`.
+- A dead row writes `service_identity.token_notice.fail`. A sent one is not audited.
+- A `webhook` channel gets this body, signed like the approval body:
+
+| Field | Meaning |
+|---|---|
+| `schema` | the literal `wardyn.service_token.v1` |
+| `delivery_id` | the outbox row's id, stable across retries |
+| `event` | `service_token.expiring` |
+| `service_identity` | the identity's name |
+| `token_id_prefix` | the first eight characters of the token id; never the token |
+| `expires_at` | when the token expires |
+| `days_left` | whole days left at send time |
+| `sponsor` | the identity's sponsor |
+
+- A `teams` or `slack` channel gets a card titled `Service identity token expires soon` with the same facts and no
+  console link.
+- An `smtp` channel writes to the sponsor's email from the people list, never to its static `to`. A sponsor with no
+  valid email is skipped: the row ends `cancelled` with `no_recipient` and is not retried.
+
+: t=<unix seconds>,v1=<hex>`, where `v1` is the
 HMAC-SHA256 of `<t>.<body>` (the timestamp, a dot, the exact bytes received) keyed with `hmac_secret`.
 Reject a `t` more than five minutes old. Test vector: key `whsec_test_vector`, `t` 1700000000, body
 `{"schema":"wardyn.approval.v1","delivery_id":"d"}` gives

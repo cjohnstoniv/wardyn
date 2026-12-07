@@ -14,6 +14,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/db"
+	"github.com/cjohnstoniv/wardyn/internal/notify"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -35,6 +36,14 @@ UPDATE api_tokens SET expiry_warned_at = now()
  WHERE id = $1 AND kind = 'api' AND revoked_at IS NULL AND expiry_warned_at IS NULL
    AND expires_at > now() AND expires_at <= now() + make_interval(secs => $2)`
 
+// enqueueServiceTokenNoticeSQL writes the sponsor notice's outbox rows, one per channel in $5, due now. A row the
+// token already has for a channel is kept.
+const enqueueServiceTokenNoticeSQL = `
+INSERT INTO service_token_notifications (id, token_id, identity, sponsor, expires_at, channel, next_attempt_at)
+SELECT gen_random_uuid(), $1, $2, $3, $4, c, now()
+  FROM unnest($5::text[]) AS c
+ON CONFLICT (token_id, channel) DO NOTHING`
+
 // expiringServiceToken is one row of expiringServiceTokensSQL.
 type expiringServiceToken struct {
 	id        uuid.UUID
@@ -45,7 +54,8 @@ type expiringServiceToken struct {
 
 // WarnExpiringServiceTokens writes one service_identity.token.expiring audit row for each of at most limit service
 // identity API tokens that are not revoked, expire within window and are not yet warned, and stamps the token warned
-// on the row's own transaction, so each token gets one row. prepare does for the row what the recorder chain would
+// on the row's own transaction, so each token gets one row. On that transaction it also enqueues the sponsor notice for
+// each channel that opts in (notify.ServiceTokenChannels); with none, it enqueues nothing. prepare does for the row what the recorder chain would
 // (mask, seal), before its transaction opens. A token whose row cannot be prepared or written is left unwarned for
 // the next pass. It returns how many tokens it warned.
 func (s PG) WarnExpiringServiceTokens(ctx context.Context, window time.Duration, limit int, prepare func(context.Context, types.AuditEvent) (types.AuditEvent, error)) (int, error) {
@@ -76,7 +86,7 @@ func (s PG) WarnExpiringServiceTokens(ctx context.Context, window time.Duration,
 				continue
 			}
 		}
-		ok, err := s.warnServiceToken(ctx, t.id, window, &ev)
+		ok, err := s.warnServiceToken(ctx, t, window, &ev, notify.ServiceTokenChannels())
 		if err != nil {
 			audit.LogWriteFailure(ctx, ev, err)
 			continue
@@ -93,20 +103,26 @@ func (s PG) WarnExpiringServiceTokens(ctx context.Context, window time.Duration,
 	return warned, nil
 }
 
-// warnServiceToken stamps the token warned and appends ev on one transaction: the token's row lock first, the audit
-// chain lock last, held only to the commit. It reports false, writing nothing, when the token no longer qualifies.
-func (s PG) warnServiceToken(ctx context.Context, id uuid.UUID, window time.Duration, ev *types.AuditEvent) (bool, error) {
+// warnServiceToken stamps the token warned, enqueues its notice on channels and appends ev on one transaction: the
+// token's row lock first, the audit chain lock last, held only to the commit. It reports false, writing nothing, when
+// the token no longer qualifies.
+func (s PG) warnServiceToken(ctx context.Context, t expiringServiceToken, window time.Duration, ev *types.AuditEvent, channels []string) (bool, error) {
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return false, fmt.Errorf("store: warn service token: %w", err)
 	}
 	defer db.Rollback(ctx, tx) // no-op after commit
-	tag, err := tx.Exec(ctx, markServiceTokenWarnedSQL, id, window.Seconds())
+	tag, err := tx.Exec(ctx, markServiceTokenWarnedSQL, t.id, window.Seconds())
 	if err != nil {
 		return false, fmt.Errorf("store: mark service token warned: %w", err)
 	}
 	if tag.RowsAffected() != 1 {
 		return false, nil
+	}
+	if len(channels) > 0 {
+		if _, err := tx.Exec(ctx, enqueueServiceTokenNoticeSQL, t.id, t.identity, t.sponsor, t.expiresAt, channels); err != nil {
+			return false, fmt.Errorf("store: enqueue service token notice: %w", err)
+		}
 	}
 	if err := InsertAuditEventTx(ctx, tx, ev); err != nil {
 		return false, err
