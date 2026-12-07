@@ -241,6 +241,8 @@ func TestPG_QueueAFullPoolWaitsHoldingNothing(t *testing.T) {
 	startRows := e.audits(started.ID, "run.queue.start")
 	if len(startRows) != 1 || startRows[0].Outcome != "success" || queueAuditData(t, startRows[0])["jti"] == "" {
 		t.Errorf("run.queue.start rows = %+v; want one success carrying the jti", startRows)
+	} else if b := queueAuditData(t, startRows[0])["confinement_boundary"]; b != "container" {
+		t.Errorf("run.queue.start confinement_boundary = %v, want container", b)
 	}
 }
 

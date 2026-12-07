@@ -850,6 +850,10 @@ spec:
             - name: WARDYN_PROXY_MEMORY_MIB
               value: {{ $pr.memoryMiB | quote }}
             {{- end }}
+            {{- if and (.Values.runner | default dict).ignoreVMBoundary (not (hasKey $eff "WARDYN_CONFINEMENT_IGNORE_VM_BOUNDARY")) }}
+            - name: WARDYN_CONFINEMENT_IGNORE_VM_BOUNDARY
+              value: "true"
+            {{- end }}
             {{- if and (gt (int .Values.maxConcurrentRuns) 0) (not (hasKey $eff "WARDYN_MAX_CONCURRENT_RUNS")) }}
             - name: WARDYN_MAX_CONCURRENT_RUNS
               value: {{ .Values.maxConcurrentRuns | int | quote }}

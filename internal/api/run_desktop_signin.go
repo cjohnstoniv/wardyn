@@ -222,7 +222,7 @@ func (s *Server) signinTarget(ctx context.Context, run types.AgentRun) bool {
 		return false
 	}
 	if t, ok := s.cfg.Runner.(runner.SigninTargeter); ok {
-		return t.SigninsFor(ctx, run.ConfinementClass)
+		return t.SigninsFor(ctx, s.runLaunchClass(ctx, run)) // routed as the create is
 	}
 	_, ok := s.cfg.Runner.(runner.SigninExecer)
 	return ok

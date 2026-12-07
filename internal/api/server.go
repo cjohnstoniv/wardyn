@@ -646,6 +646,10 @@ type Config struct {
 	// local run's runner_resident env_secret or file_secret grant keeps its value at the organisation;
 	// the runner gets a placeholder and a via_org route, filled by its egress (placeResidentSecrets).
 	RunnerSecretPlaceholders bool
+	// IgnoreVMBoundary (WARDYN_CONFINEMENT_IGNORE_VM_BOUNDARY, off by default): a virtual machine run's
+	// own boundary never meets a confinement class, for every run, those no governance profile governs included;
+	// a VM run is held to its target's container classes (vmBoundaryCounts).
+	IgnoreVMBoundary bool
 	// OIDCRoleMapConfigured reports whether WARDYN_OIDC_ROLE_MAP is non-empty —
 	// the sso_rbac /setup/status check's gate. Only the presence, never the
 	// mapping itself: the API layer has no use for individual entries, only

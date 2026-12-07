@@ -34,6 +34,9 @@ type preflightResponse struct {
 	// ConfinementRaiseCause says the blast-radius floor lifted that class to CC3. Closed vocabulary, one value
 	// today: blast_radius_floor. Absent when it did not (the class the request named or the default stood).
 	ConfinementRaiseCause string `json:"confinement_raise_cause,omitempty"`
+	// ConfinementBoundary is what enforces EnforcedConfinementClass: "vm" for a virtual machine run, whose own
+	// boundary can meet CC3, else "container".
+	ConfinementBoundary string `json:"confinement_boundary,omitempty"`
 	// RiskAssessment/OverallRisk are composer.Grade/OverallLevel run on this run's
 	// resolved spec — the IDENTICAL grader compose.go runs for the AI Run
 	// Composer's Review (composeResponse carries the same two fields under the
@@ -159,7 +162,7 @@ func (s *Server) refusePreflightRate(w http.ResponseWriter, r *http.Request) boo
 // answer (a runner that is offline included), is nil — the default then stays
 // at the policy minimum and Review never refuses on it (handlePreflightRun).
 func (s *Server) advertisedConfinement(ctx context.Context, req createRunRequest) []types.ConfinementClass {
-	classes, _ := s.advertisedConfinementRead(ctx, req)
+	classes, _, _ := s.advertisedConfinementRead(ctx, req)
 	return classes
 }
 
@@ -410,7 +413,7 @@ func (s *Server) handlePreflightRun(w http.ResponseWriter, r *http.Request) {
 	// The autonomy gate's own sentences, as create carries them (runs.go), so Review shows a derived hold, then the
 	// sentence naming the confinement floors that raised the run's minimum class (one statement: the handler is at
 	// the function-length gate).
-	warnings = append(append(warnings, f.autonomyWarns...), confinementRaisedWarning(traitFloor(*f.req, f.carriedImage, f.wsRefs, f.comps, f.spec, f.ceiling))...)
+	warnings = append(append(warnings, f.autonomyWarns...), confinementRaisedWarning(f.raisedWarning(traitFloor(*f.req, f.carriedImage, f.wsRefs, f.comps, f.spec, f.ceiling)))...)
 	// …and create's managed-settings sentence. A pooled run is read as the queued path reads it, against
 	// every runner it could take; otherwise against the runner create would bind: the named one, or the
 	// deployment's executor.
@@ -431,6 +434,7 @@ func (s *Server) handlePreflightRun(w http.ResponseWriter, r *http.Request) {
 	resp := preflightResponse{
 		SetupItems:               items,
 		EnforcedConfinementClass: enforced,
+		ConfinementBoundary:      confinementBoundary(types.MachineKind(f.req.MachineKind)),
 		RiskAssessment:           riskItems,
 		OverallRisk:              overallRisk,
 		Warnings:                 warnings,

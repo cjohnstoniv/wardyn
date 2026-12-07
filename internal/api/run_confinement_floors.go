@@ -47,6 +47,13 @@ func traitFloor(req createRunRequest, carried string, wsRefs []types.Workspace, 
 	return composer.TraitFloor(spec.MinConfinementClass, ceiling.Limits.ConfinementFloors, confinementTraits(req, carried, wsRefs, comps, spec))
 }
 
+// strongestOffered reports whether the caller's profile sets confinement_floors.strongest_offered
+// (raiseToStrongest), read from the resolved profile as traitFloor reads the floors.
+func strongestOffered(ceiling governanceCeiling) bool {
+	f := ceiling.Limits.ConfinementFloors
+	return f != nil && f.StrongestOffered
+}
+
 // confinementFloor is the spec a run's confinement floor is computed on (confinementFloorSpec), its minimum
 // class raised by traitFloor. stepPlacement and stepConfinement both read it and nothing else builds a floor
 // spec, so the class a run is placed for and the class it is held to are one at every door and at a queued
@@ -72,11 +79,14 @@ func stampConfinementRaisedBy(data map[string]any, by []string) {
 	}
 }
 
-// confinementRaisedWarning is Review's sentence for a minimum class the profile's confinement floors raised,
-// naming the traits that did; none when they raised nothing.
+// confinementRaisedWarning is Review's sentence for a class the profile's confinement floors raised, naming the
+// floors that did; none when they raised nothing. strongest_offered raises the class itself, for every run.
 func confinementRaisedWarning(class types.ConfinementClass, by []string) []string {
 	if len(by) == 0 {
 		return nil
+	}
+	if slices.Contains(by, "strongest_offered") {
+		return []string{fmt.Sprintf("Your governance profile raises this run's confinement class to %s, the strongest class its placement allows for it, as it does for every run (confinement_floors: %s).", class, strings.Join(by, ", "))}
 	}
 	return []string{fmt.Sprintf("Your governance profile raises this run's minimum confinement class to %s because of what the run does (confinement_floors: %s).", class, strings.Join(by, ", "))}
 }
