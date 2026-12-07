@@ -353,8 +353,8 @@ func (a *AuditSpool) retryQuarantineOnStart(ctx context.Context, rec audit.Recor
 	}
 }
 
-// storeErrorClass is the closed class of a store refusal for the startup warning: never the error's text, which can
-// repeat an archived event's action, outcome or data. One of none, deferred, timeout, lock_wait, outcome_rejected,
+// storeErrorClass is the closed class of a store refusal for the spool's warnings and errors: never the error's text,
+// which can repeat an archived event's action, outcome or data. One of none, deferred, timeout, lock_wait, outcome_rejected,
 // store_unavailable or other.
 func storeErrorClass(err error) string {
 	state := storeErrorSQLState(err)

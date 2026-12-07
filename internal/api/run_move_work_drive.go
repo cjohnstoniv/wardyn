@@ -31,7 +31,7 @@ var moveWorkDriveNS = uuid.MustParse("8c3e2f61-4d0a-4b7e-9f25-6a1d3c9e5b70")
 // moveWorkDriveID is the work drive a move makes, derived from the run and the move, so a failed move's cleanup and
 // the move sweep find the row the move made.
 func moveWorkDriveID(runID, moveID uuid.UUID) uuid.UUID {
-	return uuid.NewSHA1(moveWorkDriveNS, append(runID[:], moveID[:]...))
+	return sha1ID(moveWorkDriveNS, append(runID[:], moveID[:]...))
 }
 
 // moveWorkDriveName names that drive "Moved <run> <move> <title>", the ids' first blocks leading: a drive's

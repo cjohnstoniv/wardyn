@@ -191,6 +191,14 @@ None.
 ### Changed
 
 - `wardyn workspace set-unit` and the runner commands that hold a write for a second approver now print the held change's id in the `pending approval` line, as `wardyn governance changes approve <id>`, so the command can be copied. `wardyn governance set` already lists each held change's id under its own line and keeps the `<id>` placeholder in the first.
+### Fixed
+
+- The run page's header shows the run's own recorded exit code, zero included, when the audit slice it holds has no `run.complete` row; the audit row is the fallback for an older run, and a driver's negative stand-in, the code of a row marked `kernel_enforce_lost`, a diagnostic row and a row for an agent that never started are not shown as the agent's exit.
+- `wardyn session list` shows an unrevoked token past its expiry as `expired`, not `active`.
+- `wardyn run --wait` follows a truncated page of a failed run's `run.complete` rows, so a row on a later page is no longer missed.
+- `wardyn run get` and the run page's Credentials card show why a run's `az` sign-in was skipped (the `run.ado_cli.skip` row), as they do for a declined Azure DevOps lane. The console reads the audit rows it already loads, so on a run with a very long trail the row can be missing from its view; `wardyn run get` reads the row itself.
+- The audit spool drain's held-back warning, quarantine error and deferred-tick warning log a fixed error class and the SQLSTATE (and an I/O error's errno words), not the store's error text, which can carry an archived event's action and outcome.
+- Under `GODEBUG=fips140=only`, the ids of an assistant suggestion row, an `llm.scan` row, a `run.agent_config.load` row and a move's work drive are derived as in every other mode, as the kept work folder's drive id already was.
 
 ## [0.11.1-rc.1] — 2026-12-07
 

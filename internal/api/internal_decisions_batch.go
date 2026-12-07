@@ -95,7 +95,7 @@ func (s *Server) identifySingleDecision(r *http.Request, primary *types.AuditEve
 		primary.Data = withContactLost(primary.Data, ageS)
 	}
 	for i := range extra {
-		extra[i].ID, extra[i].Time = uuid.NewSHA1(id, []byte("llm.scan")), at
+		extra[i].ID, extra[i].Time = llmScanEventID(id), at
 	}
 	return true
 }
@@ -450,7 +450,7 @@ func (s *Server) handlePostDecisionBatch(w http.ResponseWriter, r *http.Request,
 		}
 		evs = append(evs, s.stampAuditEvent(ctx, *primary))
 		for _, ev := range extra {
-			ev.ID, ev.Time = uuid.NewSHA1(rec.ID, []byte("llm.scan")), at
+			ev.ID, ev.Time = llmScanEventID(rec.ID), at
 			evs = append(evs, s.stampAuditEvent(ctx, ev))
 		}
 		recs = append(recs, decisionRow{rec.ID, dl, decisionDurable(dl)})
