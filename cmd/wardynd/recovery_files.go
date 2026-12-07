@@ -444,10 +444,10 @@ func (s *rehearseSession) restoredVMSnapshots(ctx context.Context) *int {
 }
 
 // vmSnapshotsCheck is incomplete while the manifest or the restored database has a ready VM snapshot, or either count
-// is unknown or negative. A snapshot's converted base and layer file stay on the runner that made it and are in no tree of the
-// set, so restoring the database alone keeps the row ready while the files it names may be gone. The restored count
-// matters apart from the manifest's: the manifest's is the source's when it was taken, and the restored database may
-// hold a row it did not. The check never reads a runner.
+// is unknown or negative. It counts rows and proves nothing about files: a ready snapshot's converted base and layer file
+// live on the runner that made it, and the check reads neither that runner nor the set's trees for them, so a ready row
+// is never counted as covered. The restored count matters apart from the manifest's: the manifest's is the source's when
+// it was taken, and the restored database may hold a row it did not.
 func vmSnapshotsCheck(set rehearseSet, restored *int) rehearseCheck {
 	c := rehearseCheck{Name: "vm_snapshots", Result: resultPass}
 	switch {
