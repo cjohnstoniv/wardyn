@@ -59,3 +59,21 @@ func TestPG_ReviveClaimRefusesARunnerRemovedFromItsPool(t *testing.T) {
 		t.Errorf("the refused claim changed the run: lost %v %q", got.LostAt, got.LostReason)
 	}
 }
+
+// A pool deleted between the request's check and the claim is told apart from a runner that left a live pool: the
+// claim answers ErrRunnerPoolGone, not the add-it-back refusal, and the run stays lost.
+func TestPG_ReviveClaimRefusesADeletedPool(t *testing.T) {
+	e := newQueueEnv(t)
+	ctx := context.Background()
+	pool := e.cappedPool("Dev machines", 3)
+	run := e.occupy(pool)
+	e.exec(`UPDATE agent_runs SET runner_pool_executor = 'alpha', lost_at = now(), lost_reason = 'reboot' WHERE id = $1`, run.ID)
+	e.exec(`UPDATE runner_pools SET state = 'deleted' WHERE id = $1`, pool.ID)
+	_, claimed, err := e.pg.MarkRunRevivedOwingStart(ctx, run.ID, types.LostReboot, nil, 0, store.PolicySlot{})
+	if !errors.Is(err, store.ErrRunnerPoolGone) || claimed {
+		t.Fatalf("claim on a deleted pool = %v, %v; want ErrRunnerPoolGone and no claim", claimed, err)
+	}
+	if got := e.run(run.ID); got.LostAt == nil || got.LostReason != types.LostReboot {
+		t.Errorf("the refused claim changed the run: lost %v %q", got.LostAt, got.LostReason)
+	}
+}

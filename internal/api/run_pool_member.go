@@ -71,10 +71,14 @@ func (s *Server) runnerPoolMemberRefusal(ctx context.Context, run types.AgentRun
 // frozen pause: a run.resume denied row, one per pause, and a check that cannot be answered refuses with 503 and no
 // row. The revive's own check (reviveOwnerRecheck) stays as the later guard.
 func (s *Server) stoppedResumePoolRefusal(ctx context.Context, run types.AgentRun, actorType types.ActorType, principal string) error {
-	ref, err := s.runnerPoolMemberRefusal(ctx, run)
+	// The run's lock is held and ctx may have no deadline: the whole membership decision, its pool read included, is
+	// on one heldStoreCallBound, so a stalled read answers 503 and releases the lock as a frozen resume's does.
+	rctx, cancel := context.WithTimeout(ctx, heldStoreCallBound)
+	defer cancel()
+	ref, err := s.runnerPoolMemberRefusal(rctx, run)
 	if err != nil {
 		return &errResumeRefused{&ownerRefusal{status: http.StatusServiceUnavailable, reason: reasonOwnerUnverifiable,
-			msg: loggedMsg(ctx, "re-check the run's runner pool membership", err)}}
+			msg: loggedMsg(rctx, "re-check the run's runner pool membership", err)}}
 	}
 	if ref == nil {
 		return nil
@@ -87,15 +91,26 @@ func (s *Server) stoppedResumePoolRefusal(ctx context.Context, run types.AgentRu
 	return &errResumeRefused{ref}
 }
 
-// reviveClaimError is the refusal for a revive's claim that failed with err: a runner that left the run's pool, which
-// the claim reads again under the pool's lock (the same refusal as reviveOwnerRecheck's, for a removal that raced
-// the revive), else a claim that could not be made.
+// reviveClaimError is the refusal for a revive's claim that failed with err. The claim reads the run's pool
+// membership again under the pool's lock (the same check as reviveOwnerRecheck's, for a removal that raced the
+// revive) and tells three causes apart: a runner that left the pool (run_runner_left_pool), a pool that is deleted or
+// gone (the pool refusals' runner_pool_not_found) and a membership that could not be read (owner_unverifiable, as
+// the early check answers it). Any other failure is a claim that could not be made.
 func (s *Server) reviveClaimError(ctx context.Context, run types.AgentRun, err error, actorType types.ActorType, actor string) *reviveError {
 	var left *store.RunnerLeftPoolError
-	if !errors.As(err, &left) {
-		return reviveRefused(http.StatusServiceUnavailable, reasonReviveClaimFailed, loggedMsg(ctx, "claim the run for revive", err))
+	denied := func(reason string) {
+		s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.revive", run.ID.String(), "denied",
+			mustJSON(map[string]any{"subject": run.CreatedBy, "reason": reason, "pool_id": run.RunnerPoolID})))
 	}
-	s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.revive", run.ID.String(), "denied",
-		mustJSON(map[string]any{"subject": run.CreatedBy, "reason": reasonRunnerLeftPool, "pool_id": run.RunnerPoolID})))
-	return reviveRefused(http.StatusConflict, reasonRunnerLeftPool, runnerLeftPoolMsg(left.Pool))
+	switch {
+	case errors.As(err, &left):
+		denied(reasonRunnerLeftPool)
+		return reviveRefused(http.StatusConflict, reasonRunnerLeftPool, runnerLeftPoolMsg(left.Pool))
+	case errors.Is(err, store.ErrRunnerPoolGone):
+		denied(string(runnerpool.ReasonNotFound))
+		return reviveRefused(runnerpool.ReasonNotFound.Status(), string(runnerpool.ReasonNotFound), runnerpool.NotFoundMsg())
+	case errors.Is(err, store.ErrPoolMembershipUnreadable):
+		return reviveRefused(http.StatusServiceUnavailable, reasonOwnerUnverifiable, loggedMsg(ctx, "re-check the run's runner pool membership", err))
+	}
+	return reviveRefused(http.StatusServiceUnavailable, reasonReviveClaimFailed, loggedMsg(ctx, "claim the run for revive", err))
 }

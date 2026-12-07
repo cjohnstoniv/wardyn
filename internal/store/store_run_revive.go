@@ -275,25 +275,35 @@ type RunnerLeftPoolError struct{ Pool string }
 func (e *RunnerLeftPoolError) Error() string { return ErrRunnerLeftPool.Error() }
 func (e *RunnerLeftPoolError) Unwrap() error { return ErrRunnerLeftPool }
 
+// ErrRunnerPoolGone is a revive claim's refusal when the run's pool is deleted (a tombstone with no members) or gone.
+var ErrRunnerPoolGone = errors.New("store: the run's runner pool is deleted")
+
+// ErrPoolMembershipUnreadable wraps a failure to read the run's pool membership inside the revive claim, so the caller
+// can answer it as an unverifiable check and not as a claim that could not be made.
+var ErrPoolMembershipUnreadable = errors.New("store: the run's pool membership could not be read")
+
 // requireRunnerInPool refuses with a RunnerLeftPoolError when run runID is bound to a pool and to a runner (a
-// claimed one, or a remote-hosted one by its id) that is not among the pool's members. A run on no pool, or on neither
-// kind of runner, passes. The caller holds the pool's lock (lockPoolForRevive), which a member removal takes too.
+// claimed one, or a remote-hosted one by its id) that is not among the pool's members, with ErrRunnerPoolGone when the
+// pool is deleted, and with ErrPoolMembershipUnreadable when the read fails. A run on no pool, or on neither kind of
+// runner, passes. The caller holds the pool's lock (lockPoolForRevive), which a member removal takes too.
 func requireRunnerInPool(ctx context.Context, q Querier, runID uuid.UUID) error {
 	var name string
+	var state string
 	var member bool
 	err := q.QueryRow(ctx, `
-		SELECT p.name, (r.runner_id IS NULL AND r.runner_pool_executor = '') OR EXISTS (
+		SELECT p.name, p.state, (r.runner_id IS NULL AND r.runner_pool_executor = '') OR EXISTS (
 			SELECT 1 FROM runner_pool_members m WHERE m.pool_id = p.id
 			  AND ((r.runner_id IS NOT NULL AND m.runner_id = r.runner_id)
 			    OR (r.runner_id IS NULL AND m.remote_runner_id = r.runner_pool_executor)))
-		FROM agent_runs r JOIN runner_pools p ON p.id = r.runner_pool_id WHERE r.id = $1`, runID).Scan(&name, &member)
-	if errors.Is(err, pgx.ErrNoRows) {
+		FROM agent_runs r JOIN runner_pools p ON p.id = r.runner_pool_id WHERE r.id = $1`, runID).Scan(&name, &state, &member)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
 		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("store: read revive pool membership: %w", err)
-	}
-	if !member {
+	case err != nil:
+		return fmt.Errorf("%w: %w", ErrPoolMembershipUnreadable, err)
+	case types.RunnerPoolState(state) == types.RunnerPoolDeleted:
+		return ErrRunnerPoolGone
+	case !member:
 		return &RunnerLeftPoolError{Pool: name}
 	}
 	return nil

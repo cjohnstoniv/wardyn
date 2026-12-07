@@ -138,8 +138,8 @@ A launch waits, stored `QUEUED`, when its pool is running its Runs at once or wh
 - A waiting run also ends when its pool is deleted (`runner_pool_removed`) or its owner's sessions are revoked.
 - It ends too when, while it waited, its owner's governance profile changed (`queue_profile_changed`), its policy changed (`queue_policy_changed`) or the portal that launched it was removed (`queue_portal_revoked`). A custom resource's run ends `workload_binding_inactive` when its namespace binding was deleted, unless it was queued before the upgrade to this version finished.
 - One person may have `100` runs waiting for one pool; the next launch is refused `runner_pool_queue_full`. A revive into a pool at its limit, or with others waiting, is refused `runner_pool_full`.
-- A resume, a revive or a live egress edit of a run whose runner has since been removed from its pool is refused `run_runner_left_pool`, naming the pool. The run is left as it was. Add the runner back, then retry the request.
-- A removal that commits before the request is refused. One that races a resume already admitted may let it finish.
+- A resume, a revive or an egress edit that replaces the proxy, for a run whose runner has since been removed from its pool, is refused `run_runner_left_pool`, naming the pool. The run's lost or live state and its proxy policy are left as they were, and an in-place egress narrowing stays available. Add the runner back, then retry.
+- A removal that commits before the request is refused. One that races a resume already admitted may let it finish. Only a lost run's revive that starts the agent checks again under the pool's lock. A proxy-only revive, a live proxy replacement and a frozen or stopped resume use the check made at the start of the request.
 - A pool with no runner online that can take the run does not queue the launch. It is refused: `runner_offline` in a user pool, `runner_pool_no_eligible_member` in an organization pool.
 
 ### Scheduled runs
