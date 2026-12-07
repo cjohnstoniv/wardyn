@@ -21,14 +21,6 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 )
 
-// acceptingOrg connects server to an org peer that accepts every output OPEN and hands the stream over, without
-// reading it: the org's sink took the OPEN and may reset the stream afterwards.
-func acceptingOrg(t *testing.T, server *Server) (*runnerwire.Peer, <-chan *runnerwire.Stream) {
-	t.Helper()
-	org, opened, _ := linkedOrg(t, server)
-	return org, opened
-}
-
 // runnerEnd is the runner's end of a test link. Once holdResets is called, a RESET the runner writes waits in
 // WriteFrame, keeping the runner's writer, until the link ends; what the org writes still arrives.
 type runnerEnd struct {
@@ -49,7 +41,9 @@ func (c *runnerEnd) WriteFrame(ctx context.Context, f runnerwire.Frame) error {
 	return c.LoopConn.WriteFrame(ctx, f)
 }
 
-// linkedOrg is acceptingOrg that also returns the runner's end of the link, whose writes a test may stall.
+// linkedOrg connects server to an org peer that accepts every output OPEN and hands the stream over, without
+// reading it: the org's sink took the OPEN and may reset the stream afterwards. It also returns the runner's end of
+// the link, whose writes a test may stall.
 func linkedOrg(t *testing.T, server *Server) (*runnerwire.Peer, <-chan *runnerwire.Stream, *runnerEnd) {
 	t.Helper()
 	opened := make(chan *runnerwire.Stream, 4)

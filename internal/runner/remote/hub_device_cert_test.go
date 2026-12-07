@@ -187,7 +187,8 @@ func TestHubRecheckAllEndsAMacSessionWhoseDeviceCAWasReplaced(t *testing.T) {
 func TestDeviceCertHashIsTheSHA256OfThePEM(t *testing.T) {
 	check(t, DeviceCertHash("") == "", "no CA must hash to the empty string")
 	check(t, DeviceCertHash("ca-a") != DeviceCertHash("ca-b"), "two CAs must hash apart")
-	check(t, DeviceCertHash("ca-a") == DeviceCertHash("ca-a"), "one CA must hash alike")
+	first := DeviceCertHash("ca-a")
+	check(t, first == DeviceCertHash("ca-a"), "one CA must hash alike")
 	// sha256("abc")
 	check(t, DeviceCertHash("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "not SHA-256 hex")
 }
