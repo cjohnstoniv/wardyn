@@ -184,8 +184,9 @@ func TestConfinementFloorIsOneAtEveryDoor(t *testing.T) {
 	// launch reads its own request, q.req, which handleCreateRun copies from the request the fold read once the
 	// fold is done: the same value, and a queuedCreate need not carry the fold's request pointer.
 	const own = "*f.req, f.carriedImage, f.wsRefs, f.comps, f.spec, f.ceiling"
-	want := map[string]string{"stepPlacement": own, "stepConfinement": own, "runCreateAuditData": own, "handlePreflightRun": own,
-		"auditQueuedCreate": strings.Replace(strings.ReplaceAll(own, "f.", "q.f."), "*q.f.req", "q.req", 1)}
+	want := map[string]string{"stepPlacement": own, "stepConfinement": own, "stepImageBuild": own, "runCreateAuditData": own,
+		"handlePreflightRun": own,
+		"auditQueuedCreate":  strings.Replace(strings.ReplaceAll(own, "f.", "q.f."), "*q.f.req", "q.req", 1)}
 	if !maps.Equal(foldArgs, want) {
 		t.Errorf("the confinement floor is read with %v; want %v", foldArgs, want)
 	}
