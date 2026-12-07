@@ -115,10 +115,10 @@ func TestSystemServiceHostsTagOnly(t *testing.T) {
 	want := []string{
 		"*.ls.apple.com",
 		"albert.apple.com", "api.apple-cloudkit.com", "api.smoot.apple.com", "bag.itunes.apple.com",
-		"c.apple.news", "gdmf-ados.apple.com", "gsa.apple.com", "iadsdk.apple.com", "init-p01md.apple.com",
-		"init.ess.apple.com", "init.itunes.apple.com", "init.push.apple.com", "ocsp2.apple.com",
-		"pds-init.ess.apple.com", "sas.pcms.apple.com", "stocks-edge.apple.com", "swscan.apple.com",
-		"weather-edge.apple.com", "xp.apple.com",
+		"c.apple.news", "configuration.apple.com", "gdmf-ados.apple.com", "gsa.apple.com", "iadsdk.apple.com",
+		"init-p01md.apple.com", "init.ess.apple.com", "init.itunes.apple.com", "init.push.apple.com", "ocsp2.apple.com",
+		"pancake.apple.com", "pds-init.ess.apple.com", "sas.pcms.apple.com", "stocks-edge.apple.com", "swscan.apple.com",
+		"updates-http.cdn-apple.com", "weather-edge.apple.com", "xp.apple.com",
 	}
 	if !slices.Equal(doc.Hosts, want) {
 		t.Fatalf("hosts = %q, want %q", doc.Hosts, want)
