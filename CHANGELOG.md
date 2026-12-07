@@ -201,6 +201,8 @@ None since 0.11.1-rc.1. From 0.11.0, one default outcome changes: a revived task
 ### Known issues
 
 - On Docker runners, a stop or cleanup that does not read the proxy's key still settles the run's current proxy, whichever it is: a stop for no policy generation, which also drains it, a removal by name, and a stop that finds no proxy while a revive is starting the next, or a proxy without the sink-key label, for example one started before 0.11.1-rc.1. If a revive's replacement is already serving by then, it is cut off from `wardyn-runnerd`, and the credit it holds is counted in a `builtin:spool-lost` row (#4656).
+- On the Approvals screen, a Waiting on you list that was not read (the tab is off) is no longer treated as a landed read when deciding whether to explain a refused scope.
+- On a Docker runner, a proxy stop that finishes after a revive replaced the proxy it stopped now leaves the revived proxy alone. Its decisions keep reaching the runner, it can still reach a laptop local model, and the runner no longer records it as stopped to the organisation or in a local containment receipt.
 
 ## [0.11.1-rc.1] — 2026-12-07
 

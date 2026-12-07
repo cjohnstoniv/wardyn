@@ -32,8 +32,9 @@ func proxyMAC(runID uuid.UUID) network.HardwareAddr {
 // refuses the MAC address the create names. Docker checks the address only for its format at the create and applies
 // it at the start. Its text is the wrapped error's own.
 type proxyStepError struct {
-	step string // "create" or "start"
-	err  error
+	step     string // "create" or "start"
+	err      error
+	producer string // a failed start's sink key hash, "" off a runner (startProxyWithMAC)
 }
 
 func (e *proxyStepError) Error() string { return e.err.Error() }
@@ -58,9 +59,10 @@ func (d *Driver) startProxyOn(ctx context.Context, image string, runID uuid.UUID
 	slog.Warn(msg+" with one the engine chooses; after a replace, a gVisor agent can wait up to a minute before it reaches the new proxy",
 		"run", runID, "err", err)
 	// A refused create settled its own key (startProxyWithMAC). What a refused start made is gone, or never was:
-	// settle its producer, as every other second start does, so a runner's sink takes the second attempt's key.
+	// settle its producer, by the key it was handed, as every other second start does, so a runner's sink takes
+	// the second attempt's key and no proxy another revive started in between is settled.
 	if failed.step == "start" {
-		if gerr := d.proxyGone(ctx, runID, ""); gerr != nil {
+		if gerr := d.proxyGone(ctx, runID, failed.producer); gerr != nil {
 			return id, sum, err
 		}
 	}

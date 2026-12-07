@@ -103,5 +103,21 @@ func (m *Manager) finishMutation(key mutationKey) {
 	m.inflight[key]--
 	if m.inflight[key] == 0 {
 		delete(m.inflight, key)
+		delete(m.overtaken, key)
+	}
+}
+
+// overtakeStops marks every stop, end or kill of ref still in flight as overtaken by the proxy replace whose
+// success AfterRefCall is recording: such a stop may have acted only on the proxy the replace removed, so its
+// success records no ProxyStoppedAt over the new proxy's (#4656). A stop admitted later under the same key
+// while one is still in flight is marked too, which records nothing a lapse check would not. Callers hold m.mu.
+func (m *Manager) overtakeStops(ref string) {
+	for key := range m.inflight {
+		if key.ref == ref && isContainmentMethod(key.method) {
+			if m.overtaken == nil {
+				m.overtaken = map[mutationKey]bool{}
+			}
+			m.overtaken[key] = true
+		}
 	}
 }
