@@ -206,6 +206,7 @@
   (`audit_record_too_large`, `audit_spool_unavailable`) reads
   `wardyn: <reason>: <sentence>`.
 - `X-Wardyn-Reason` carries the reason; so does the OpenAI `error.code`.
+- Any other plain host whose upstream certificate the proxy does not trust stays a plain-text `502`, with `X-Wardyn-Reason: tls_untrusted`; other failed upstream legs carry no such header.
 - A brokered route answers in its own vendor's shape; an AWS host in the AWS one.
   A tunnel to a gateway both vendors share answers in plain text.
   A POST, PUT or PATCH sent straight to that gateway (plain or through a tunnel)
