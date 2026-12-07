@@ -104,7 +104,7 @@ func TestAgentBaseIdle_RunsTheStartupCommandOnceAfterPrep(t *testing.T) {
 // Control: no seed is the plain environment run — no session, prepared, held.
 func TestAgentBaseIdle_NoSeedStartsNothing(t *testing.T) {
 	home, binDir, tmuxLog := baseBootEnv(t)
-	code, out := baseRunIdle(t, home, binDir, tmuxLog, "2s")
+	code, out := baseRunIdle(t, home, binDir, tmuxLog, "8s") // roomy: prep must finish before the timeout under -race
 	if code != 124 {
 		t.Fatalf("agent-run --idle exited %d, want 124\noutput: %s", code, out)
 	}
@@ -120,7 +120,9 @@ func TestAgentBaseIdle_NoSeedStartsNothing(t *testing.T) {
 // it, so it is still only warned about, never run as a command.
 func TestAgentBaseIdle_StartingPromptIsNotRunAsACommand(t *testing.T) {
 	home, binDir, tmuxLog := baseBootEnv(t)
-	code, out := baseRunIdle(t, home, binDir, tmuxLog, "2s",
+	// A roomy budget: the warning prints after prep, and a loaded -race runner
+	// must reach it before the timeout kills the script.
+	code, out := baseRunIdle(t, home, binDir, tmuxLog, "8s",
 		"WARDYN_INTERACTIVE_START=agent", `WARDYN_INTERACTIVE_SEED=touch "$HOME/ran"`)
 	if code != 124 {
 		t.Fatalf("agent-run --idle exited %d, want 124\noutput: %s", code, out)
