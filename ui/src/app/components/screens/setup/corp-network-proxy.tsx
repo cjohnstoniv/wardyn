@@ -12,7 +12,7 @@
 // step's own tests) keeps working unchanged.
 import * as React from "react";
 import { ChevronDown, Loader2, RotateCw } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import type { HostProxyDetection, HostProxySetting, SetupCheck, SiteConfig } from "../../../lib/types";
 import { secrets as secretsApi } from "../../../lib/api/secrets";
 import { SECRET_EXISTS_REASON } from "../../../lib/secret-refusals";

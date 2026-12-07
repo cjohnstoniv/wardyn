@@ -23,7 +23,7 @@ import { HARNESS_LOGIN_TASK } from "../screens/run-detail/sign-in-run";
 import { useOperator, useOperatorResolved, usePrincipal } from "./operator-context";
 import { RUN_SSH } from "./copy";
 import { NEEDS_YOU, askedAgo, heldClock, type TakeoverSurface } from "./copy/needs-you";
-import { toast } from "sonner";
+import { toast } from "../../lib/account-toasts";
 
 /** The run's open takeover request: the newest human_takeover still waiting or still held. */
 export function activeTakeover(approvals: ApprovalRequest[]): ApprovalRequest | undefined {

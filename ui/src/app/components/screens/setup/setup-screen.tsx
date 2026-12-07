@@ -21,7 +21,7 @@
 // is per-browser cosmetic state and does not lift the gate.
 import * as React from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import type {
   ConfinementClass,
   SetupStatus,

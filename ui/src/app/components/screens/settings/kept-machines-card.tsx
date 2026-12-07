@@ -10,7 +10,7 @@
 // listed and deletable.
 import * as React from "react";
 import { useLocation } from "react-router-dom";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { HttpError } from "../../../lib/api/core";
 import { deleteMyMachine, myMachines } from "../../../lib/api/me-machines";
 import { mediumDate } from "../../../lib/format";

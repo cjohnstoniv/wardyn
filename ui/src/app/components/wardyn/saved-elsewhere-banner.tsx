@@ -13,7 +13,7 @@
 // server's version only once the admin has a copy of their own.
 import * as React from "react";
 import { Copy } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../lib/account-toasts";
 import { Button } from "../ui/button";
 import { useCopyToClipboard } from "../../lib/use-copy-to-clipboard";
 import { PROVIDERS, PROVIDERS_EXTRA } from "../../lib/workspace-providers-copy";

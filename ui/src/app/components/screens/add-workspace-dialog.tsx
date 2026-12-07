@@ -13,7 +13,7 @@
 // progress state.
 import * as React from "react";
 import { ChevronDown } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../lib/account-toasts";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Checkbox } from "../ui/checkbox";

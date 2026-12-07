@@ -9,7 +9,7 @@
 // Everything shown is the server's: the bound, whether it passed, and whether a record needs two people.
 
 import * as React from "react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { runners as runnersApi } from "../../../lib/api/runners";
 import { PendingChangeError } from "../../../lib/api/core";
 import { absoluteTime, getErrorMessage } from "../../../lib/format";

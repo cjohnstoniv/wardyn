@@ -13,7 +13,7 @@
 // see renderPrimary below, which the terminal guard and the tightened note
 // both wrap, rather than joining the same if/else chain.
 import * as React from "react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import type { ApprovalRequest, RunDetail } from "../../../lib/types";
 import { isTerminalRunState } from "../../../lib/types";
 import { audit as auditApi } from "../../../lib/api/audit";
@@ -101,7 +101,17 @@ export function RunLifetimeBanner({
   const [action, setAction] = React.useState<Action>(null);
   // The last action's failure, under the banner until the next action: a toast alone was gone before it could be
   // read, and the banner's buttons stay to try again.
-  const [failure, setFailure] = React.useState<string | null>(null);
+  // A failed resume belongs to the pause it was sent for (pause), and is not shown once the fetched record no longer
+  // holds that pause: the run has resumed, or been paused again. Every other action's failure carries none.
+  const [failureState, setFailureState] = React.useState<{ text: string; pause?: string } | null>(null);
+  const setFailure = React.useCallback((text: string | null) => setFailureState(text === null ? null : { text }), []);
+  // Only an active pause counts: a run that was lost keeps its paused_at, but its banner offers Revive, not Resume.
+  const activePause = run.state === "RUNNING" && !!run.paused_at && !run.lost_at && !run.lost_reason;
+  const pauseKey = activePause ? `${run.paused_at}|${run.paused_reason ?? ""}` : "";
+  const failure = failureState === null || (failureState.pause !== undefined && failureState.pause !== pauseKey) ? null : failureState.text;
+  React.useEffect(() => {
+    setFailureState((f) => (f?.pause !== undefined && f.pause !== pauseKey ? null : f));
+  }, [pauseKey]);
   // The stage and end it was dismissed at: a later stage or an extended end warns again.
   const [dismissed, setDismissed] = React.useState<string | null>(null);
   const [changeOpen, setChangeOpen] = React.useState(false);
@@ -192,11 +202,13 @@ export function RunLifetimeBanner({
   const resume = async () => {
     setAction("resume");
     setFailure(null);
+    // The pause this resume is for, taken now: the record may move on while the request is out.
+    const pause = pauseKey;
     try {
       await runsApi.resumeRun(run.id);
       onChanged();
     } catch (err) {
-      setFailure(`Couldn't resume this run: ${getErrorMessage(err)}`);
+      setFailureState({ text: `Couldn't resume this run: ${getErrorMessage(err)}`, pause });
     } finally {
       setAction(null);
     }

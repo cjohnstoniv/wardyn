@@ -8,7 +8,7 @@
 // fields; the server's sentence says why a note it refuses is refused.
 import * as React from "react";
 import { Loader2 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { HttpError } from "../../../lib/api/core";
 import { governance as api } from "../../../lib/api/governance";
 import { getErrorMessage } from "../../../lib/format";

@@ -9,6 +9,7 @@ import { isHostCallRequest, isKubeCallRequest, rowCap, rulesUnreadableOff, type 
 import { HttpError } from "./api/core";
 import { RULES_UNREADABLE } from "../components/wardyn/copy/approvals";
 import { aboveCap } from "../components/wardyn/reason-dialog";
+import { policyStale } from "../components/wardyn/policy-changed-banner";
 
 // The newest row's own mark leads once the request is listed; the mark it opened with holds until then.
 export const rulesUnreadableNow = (id: string, opening: boolean | undefined, ...lists: ApprovalRequest[][]): boolean => {
@@ -25,6 +26,15 @@ export const runOnlyHost = (r: ApprovalRequest): boolean =>
 // under unreadable rules. No row (not listed yet) is left to the server's own check.
 export const sendBlocked = (row: ApprovalRequest | undefined, scope?: ApprovalScope): boolean =>
   !!row && (row.state !== "PENDING" || rulesUnreadableOff(row) || (!!scope && aboveCap(scope, rowCap(row))) || (!!row.rules_unreadable && runOnlyHost(row)));
+
+// The newest row says its viewer cannot decide it. A row whose policy changed is marked for everyone, so its mark says
+// nothing of the viewer and the stale-policy banner speaks for it instead (as on the live strip).
+export const undecidableNow = (row: ApprovalRequest | undefined): boolean => !!row && row.decidable === false && !policyStale(row);
+
+// At the moment of a direct send: nothing goes for a row the newest read marks undecidable or whose policy changed (the
+// stale-policy banner closes the card's form; a handler drawn before it must not send either), as the strip's
+// cardActableNow.
+export const directSendOff = (row: ApprovalRequest | undefined): boolean => !!row && (row.decidable === false || policyStale(row));
 
 // An approval of a held kubectl write is sent only while the newest row still names the same held call and carries its
 // exact projection; a deny needs neither. A projection with empty arguments is a valid one.

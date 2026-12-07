@@ -29,7 +29,7 @@
 import * as React from "react";
 import { AlertTriangle, Clock } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
-import { toast } from "sonner";
+import { toast } from "../../lib/account-toasts";
 
 import { relativeTime, absoluteTime } from "../../lib/format";
 import { harnessDisplayNames, isTokenKind, providerAttention, type ProviderAttention } from "../../lib/model-access";
