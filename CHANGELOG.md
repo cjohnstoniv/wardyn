@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Changed
+
+- A write the server holds for a second approver now names its change id in the `pending approval` line, as `wardyn governance changes approve <id>`, so the approver's command can be copied; with several held changes the ids are listed.
+
 ## [0.11.1-rc.1] — 2026-12-07
 
 ### Before you upgrade
