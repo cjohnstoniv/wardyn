@@ -293,6 +293,24 @@ describe("exitCodeFromAudit", () => {
     ).toBe(4);
   });
 
+  it("skips a diagnostic row, a never-started row, and keeps a bare legacy code", () => {
+    // error and a code but no state: written without ending the run, so not the agent's exit.
+    expect(exitCodeFromAudit([ev({ action: "run.complete", data: { exit_code: 99, error: "state write failed" } })])).toBeUndefined();
+    expect(exitCodeFromAudit([ev({ action: "run.complete", data: { exit_code: 3, panic: "boom" } })])).toBeUndefined();
+    expect(exitCodeFromAudit([ev({ action: "run.complete", data: { exit_code: 0, exec_started: false } })])).toBeUndefined();
+    // a real code followed by a diagnostic row keeps the real one.
+    expect(
+      exitCodeFromAudit([
+        ev({ action: "run.complete", data: { exit_code: 2, state: "FAILED" } }),
+        ev({ action: "run.complete", data: { exit_code: 99, error: "state write failed" } }),
+      ]),
+    ).toBe(2);
+    // an older writer's bare numeric code (no state) is still the agent's exit.
+    expect(exitCodeFromAudit([ev({ action: "run.complete", data: { exit_code: 4 } })])).toBe(4);
+    // a row with a state and an error is the run's end, not a diagnostic.
+    expect(exitCodeFromAudit([ev({ action: "run.complete", data: { exit_code: 5, state: "FAILED", error: "x" } })])).toBe(5);
+  });
+
   // The forensics variants (Wait error / panic recover) emit run.complete with
   // NO exit_code, and the deferred one fires LAST — taking "the last
   // run.complete" would blank a code that was actually recorded.

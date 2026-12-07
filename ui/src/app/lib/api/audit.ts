@@ -159,19 +159,26 @@ export function demoAuditRows(events: AuditEvent[]): DemoAuditRow[] {
 // first by the screen; this is the fallback for a run that record never carried
 // it for (one an older writer ended), read off run.complete's data.exit_code on
 // the audit trail the run-detail screen already holds. Mirrors the CLI's
-// agentExitCode fold (cmd/wardyn/commands.go): keep the LAST event that
-// actually carries a numeric code, because a later run.complete can be pure
+// completionOf fold (cmd/wardyn/run_wait_completion.go): keep the LAST row that
+// carries the agent's own numeric code, because a later run.complete can be pure
 // forensics ({"error":…}/{"panic":…}) with no code, and "the last run.complete"
-// would then hide a code that WAS recorded. A driver's negative stand-in and the
-// code of a lost kernel policy (reason kernel_enforce_lost) are not the agent's
-// exit and are skipped. undefined = never recorded (killed, or finalized by the
-// boot reconciler, which emits run.reconcile instead).
+// would then hide a code that WAS recorded. Not the agent's exit, so skipped: a
+// diagnostic row (an error or panic and no state: written without ending the
+// run), a row that says the agent never started (exec_started false), a driver's
+// negative stand-in, and the code of a lost kernel policy (reason
+// kernel_enforce_lost). A bare numeric code from an older writer still counts.
+// undefined = never recorded (killed, or finalized by the boot reconciler, which
+// emits run.reconcile instead).
 export function exitCodeFromAudit(events: AuditEvent[]): number | undefined {
   let code: number | undefined;
   for (const e of events) {
     if (e.action !== "run.complete") continue;
-    const c = num(e.data?.exit_code);
-    if (c !== undefined && c >= 0 && e.data?.reason !== "kernel_enforce_lost") code = c;
+    const d = e.data;
+    const neverStarted = d?.exec_started === false;
+    const diagnostic = !d?.state && (d?.error != null || d?.panic != null) && !neverStarted;
+    if (neverStarted || diagnostic || d?.reason === "kernel_enforce_lost") continue;
+    const c = num(d?.exit_code);
+    if (c !== undefined && c >= 0) code = c;
   }
   return code;
 }
