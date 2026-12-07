@@ -187,6 +187,8 @@ export function SetupScreen({
   // hosts") — feeds the `providers` step's own badge/done rule, the same
   // shape `integrationsCount` feeds `integrations`'s.
   const [providerCount, setProviderCount] = React.useState(0);
+  // The last provider read failed: a count of zero then means "not known", so the rail says so instead of "Skipped".
+  const [providersUnavailable, setProvidersUnavailable] = React.useState(false);
   const {
     workspaces,
     loading: wsLoading,
@@ -440,8 +442,11 @@ export function SetupScreen({
     if (!adminReads) return Promise.resolve();
     return providersApi
       .getWorkspaceProviders()
-      .then(({ providers }) => setProviderCount((providers.git ?? []).filter((r) => !r.disabled).length))
-      .catch(() => {}); // a failed read keeps the last count: unknown is not zero
+      .then(({ providers }) => {
+        setProviderCount((providers.git ?? []).filter((r) => !r.disabled).length);
+        setProvidersUnavailable(false);
+      })
+      .catch(() => setProvidersUnavailable(true)); // a failed read keeps the last count: unknown is not zero
   }, [adminReads]);
 
   // R-09: the last host_proxy payload this screen has seen, serialized. The
@@ -735,6 +740,8 @@ export function SetupScreen({
     done.integrations = true;
     badges.integrations = { text: "Skipped", tone: "neutral" };
   }
+  // A failed provider read before any good one: the step's state is not known, which is not the same as "Skipped".
+  if (providersUnavailable && providerCount === 0) badges.providers = { text: "Unavailable · re-check", tone: "warning" };
   // Corporate network has no skip override any more: it's mandatory, and
   // stepDone/stepBadges already read the real gate (corpNetworkGate)
   // above — no_runner / not_run are the only honest bypasses, folded into that ladder.

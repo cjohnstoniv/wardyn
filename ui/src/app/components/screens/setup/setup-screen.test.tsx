@@ -585,4 +585,21 @@ describe("SetupScreen", { timeout: 20_000 }, () => {
     await waitFor(() => expect(getSetupStatusMock).toHaveBeenCalledTimes(2));
     expect(within(btn).getByText(PROVIDERS.STEP_BADGE_READY(1))).toBeInTheDocument();
   });
+
+  it("the Providers badge says unavailable, not Skipped, when no read has worked yet, and clears when one does", async () => {
+    getWorkspaceProvidersMock
+      .mockReset()
+      .mockRejectedValueOnce(new Error("boom"))
+      .mockResolvedValue({ providers: { git: [{ id: "git-1", host: "git.example.com", disabled: false }] }, etag: null });
+    renderScreen(<SetupScreen onDone={() => {}} />);
+    await screen.findByText("Fence");
+    const navs = screen.getAllByRole("navigation", { name: /setup steps/i });
+    const rail = within(navs[navs.length - 1]);
+    const btn = rail.getByRole("button", { name: new RegExp(`^${PROVIDERS.STEP_LABEL}`) });
+    expect(await within(btn).findByText("Unavailable · re-check")).toBeInTheDocument();
+    expect(within(btn).queryByText("Skipped")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /^re-check$/i }));
+    expect(await within(btn).findByText(PROVIDERS.STEP_BADGE_READY(1))).toBeInTheDocument();
+  });
 });
