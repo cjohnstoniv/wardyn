@@ -211,7 +211,18 @@ func heldForApproval(cmd *cobra.Command, err error) (bool, error) {
 	if !errors.As(err, &pending) {
 		return false, err
 	}
-	_, werr := fmt.Fprintf(cmd.OutOrStdout(), "pending approval: %d change(s) stored, not applied; a second approver runs `wardyn governance changes approve <id>`\n", len(pending.Changes))
+	// One held change names its id, so the approver's command is ready to run; several keep the placeholder and list theirs.
+	ref, ids := "<id>", ""
+	if len(pending.Changes) == 1 {
+		ref = pending.Changes[0].ID.String()
+	} else {
+		names := make([]string, len(pending.Changes))
+		for i, ch := range pending.Changes {
+			names[i] = ch.ID.String()
+		}
+		ids = " (" + strings.Join(names, ", ") + ")"
+	}
+	_, werr := fmt.Fprintf(cmd.OutOrStdout(), "pending approval: %d change(s) stored, not applied%s; a second approver runs `wardyn governance changes approve %s`\n", len(pending.Changes), ids, ref)
 	return true, werr
 }
 
