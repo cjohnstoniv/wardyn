@@ -204,13 +204,29 @@ func run(args []string) error {
 
 	// Fallback: plain log capture. A .log has no header to re-prefix, so it
 	// uploads in one PUT at exit rather than in parts (uploadLog).
-	log := logFile(*castDir, *runID)
+	return recordPlainLog(logFile(*castDir, *runID), plainLogOpts{
+		agentArgv: agentArgv, outDir: *outDir, uploadURL: *uploadURL, runToken: *runToken,
+		copyOut: copyOut, frame: frame, recordingOnly: *recordingOnly,
+	})
+}
+
+// plainLogOpts is what run settled before it chose the plain-log path: the agent's argv, where the recording goes
+// and whether its output is copied to the terminal, framed, or kept in the recording alone.
+type plainLogOpts struct {
+	agentArgv                     []string
+	outDir, uploadURL, runToken   string
+	copyOut, frame, recordingOnly bool
+}
+
+// recordPlainLog records the agent to the plain log at log, with the copy and the closing line the options ask for,
+// then delivers it and returns the agent's exit as deliverThenExit does.
+func recordPlainLog(log string, o plainLogOpts) error {
 	agentOut, agentErr, finishCopy := io.Writer(os.Stdout), io.Writer(os.Stderr), func() {}
 	var cut atomic.Bool // set when the log lacks output the agent's left-running processes wrote late
-	if *recordingOnly {
+	if o.recordingOnly {
 		agentOut, agentErr = nil, nil // the log alone
 	}
-	if copyOut {
+	if o.copyOut {
 		// In copy mode the agent writes only to the log and the copy's own goroutine moves the log to stdout
 		// (startLogCopy), so a stdout nobody reads holds back neither the recording nor its delivery. A previous call's
 		// log is removed first, so the copy cannot start reading it before recordToLog empties it.
@@ -219,13 +235,13 @@ func run(args []string) error {
 		}
 		agentOut, agentErr, finishCopy = nil, nil, startLogCopy(log, os.Stdout, &cut)
 	}
-	if frame {
+	if o.frame {
 		// Written before the agent starts, so it is the first thing on the terminal; one the terminal did not take in
 		// time is not followed by the closing line.
-		frame = writeMarkerLine(types.RecorderStdoutLine)
+		o.frame = writeMarkerLine(types.RecorderStdoutLine)
 	}
-	res, err := recordToLog(log, agentArgv, agentOut, agentErr)
-	if frame && err == nil && !res.cut && !res.mirrorLost {
+	res, err := recordToLog(log, o.agentArgv, agentOut, agentErr)
+	if o.frame && err == nil && !res.cut && !res.mirrorLost {
 		// The terminal was given every byte the log holds, and the log holds all of the agent's output: the closing line
 		// says so, written after delivery and its diagnostics (deliverThenExit). A diagnostic stderr was slow to take can
 		// still land after it, and the output then reads as incomplete.
@@ -257,12 +273,12 @@ func run(args []string) error {
 		return errReported
 	}
 	var upload func() error
-	if *uploadURL != "" {
-		upload = func() error { return retryFinal(func() error { return uploadLog(log, *uploadURL, *runToken) }) }
+	if o.uploadURL != "" {
+		upload = func() error { return retryFinal(func() error { return uploadLog(log, o.uploadURL, o.runToken) }) }
 	}
 	// Delivery first, so its diagnostics are written ahead of the closing line (best effort); finishCopy's join is
 	// bounded.
-	return deliverThenExit(log, *outDir, upload, exitCode, finishCopy)
+	return deliverThenExit(log, o.outDir, upload, exitCode, finishCopy)
 }
 
 // deliverAndExit runs best-effort delivery of the finished recording, then
