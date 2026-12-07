@@ -581,3 +581,67 @@ func TestDispatch_ARunOffTheLaneKeepsTheRedirectsToken(t *testing.T) {
 		t.Error("want the redirect's token injection audited as a success, and no lane row")
 	}
 }
+
+// An organisation component's plain config replaces dispatch's temp and cache directories and extends its JVM
+// options: the component's options come first and dispatch's proxy -D options follow, so Wardyn's proxy properties
+// win a conflict (the JVM keeps the last -D) with no JAVA_TOOL_OPTIONS export to fall back on. It never touches the proxy or trust variables, GOPROXY (only the site's artifact redirect sets it) or a
+// name another component already wrote, and a name dispatch left unset is filled. A person's own saved or inline
+// component changes none of dispatch's values.
+func TestDispatch_ComponentConfigOverDispatchToolDefaults(t *testing.T) {
+	const proxyOpts = "-Dhttps.proxyHost=wardyn-proxy -Dhttps.proxyPort=3128"
+	dispatchEnv := func() map[string]string {
+		return map[string]string{
+			"GOCACHE": "/home/agent/.cache/go-build", "MAVEN_OPTS": proxyOpts, "GRADLE_OPTS": proxyOpts,
+			"GOPROXY": "https://mirror.corp.example/go", "HTTPS_PROXY": "http://wardyn-proxy:3128",
+		}
+	}
+	cfg := map[string]string{
+		"GOCACHE": "/data/go-build", "MAVEN_OPTS": "-Xmx2g", "GRADLE_OPTS": "-Dhttps.proxyHost=other", "GOPROXY": "https://elsewhere.example/go",
+		"HTTPS_PROXY": "http://elsewhere.example:1", "GOTMPDIR": "/data/tmp",
+	}
+	for _, c := range []struct {
+		name    string
+		configs []componentConfig
+		want    map[string]string
+	}{
+		{"an organisation's component", []componentConfig{
+			{ordinal: 0, source: componentSourceOrg, env: cfg},
+			{ordinal: 1, source: componentSourceOrg, env: map[string]string{"GOCACHE": "/second", "MAVEN_OPTS": "-Xmx9g", "GOTMPDIR": "/second"}},
+		}, map[string]string{
+			"GOCACHE": "/data/go-build", "MAVEN_OPTS": "-Xmx2g " + proxyOpts, "GRADLE_OPTS": "-Dhttps.proxyHost=other " + proxyOpts,
+			"GOPROXY": "https://mirror.corp.example/go", "HTTPS_PROXY": "http://wardyn-proxy:3128", "GOTMPDIR": "/data/tmp",
+		}},
+		{"a person's own saved component", []componentConfig{{ordinal: 0, source: componentSourceSelf, selfDefined: true, env: cfg}}, map[string]string{
+			"GOCACHE": "/home/agent/.cache/go-build", "MAVEN_OPTS": proxyOpts, "GRADLE_OPTS": proxyOpts,
+			"GOPROXY": "https://mirror.corp.example/go", "HTTPS_PROXY": "http://wardyn-proxy:3128", "GOTMPDIR": "/data/tmp",
+		}},
+		{"an inline component", []componentConfig{{ordinal: 0, source: componentSourceInline, selfDefined: true, env: cfg}}, map[string]string{
+			"GOCACHE": "/home/agent/.cache/go-build", "MAVEN_OPTS": proxyOpts, "GRADLE_OPTS": proxyOpts,
+			"GOPROXY": "https://mirror.corp.example/go", "HTTPS_PROXY": "http://wardyn-proxy:3128", "GOTMPDIR": "/data/tmp",
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			srv, _, _, run := dispatchTeardownFixture(t, &fakeRunner{}, types.RunPending)
+			env := dispatchEnv()
+			srv.applyComponentConfigEnv(context.Background(), run, c.configs, env)
+			if len(env) != len(c.want) {
+				t.Fatalf("env = %v, want %v", env, c.want)
+			}
+			for k, v := range c.want {
+				if env[k] != v {
+					t.Errorf("env[%s] = %q, want %q", k, env[k], v)
+				}
+			}
+		})
+	}
+}
+
+// With no JVM options from dispatch (a run whose scans found no JVM tools), a component's MAVEN_OPTS is the value.
+func TestDispatch_ComponentConfigFillsAJVMOptionDispatchLeftUnset(t *testing.T) {
+	srv, _, _, run := dispatchTeardownFixture(t, &fakeRunner{}, types.RunPending)
+	env := map[string]string{}
+	srv.applyComponentConfigEnv(context.Background(), run, []componentConfig{{source: componentSourceOrg, env: map[string]string{"MAVEN_OPTS": "-Xmx2g"}}}, env)
+	if env["MAVEN_OPTS"] != "-Xmx2g" {
+		t.Errorf("MAVEN_OPTS = %q, want the component's value alone", env["MAVEN_OPTS"])
+	}
+}
