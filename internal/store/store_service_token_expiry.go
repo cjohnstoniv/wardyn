@@ -18,23 +18,41 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// expiringServiceTokensSQL lists the service identities' API tokens that are not revoked, expire within the window
-// ($2 seconds) and are not yet warned, soonest first. A token already past its expiry is not listed.
+// warnableServiceTokenSQL is the rule a token t of service identity si must meet to be warned, with $2 the window in
+// seconds: an API token that is not revoked, not yet warned and expires within the window, whose whole lifetime is
+// longer than the window (a deployment whose tokens live shorter than it is not warned on every mint), and that
+// authentication still accepts. That last part is verifyServiceToken's check, mirrored: the identity is neither
+// suspended nor retired (ServiceIdentity.Usable), the token was minted after sponsor_since, the sponsor has no
+// deactivated or purged identity row, and no revocation cut of the sponsor or the global one ends it
+// (pgSessionRevocations.sessionStatus with no email and epoch -1: ordered by rev_seq when the token recorded one,
+// else by time). A token already past its expiry is not warnable.
+const warnableServiceTokenSQL = `
+t.kind = 'api' AND t.revoked_at IS NULL AND t.expiry_warned_at IS NULL
+   AND t.expires_at > now() AND t.expires_at <= now() + make_interval(secs => $2)
+   AND t.created_at < t.expires_at - make_interval(secs => $2)
+   AND si.suspended_at IS NULL AND si.retired_at IS NULL AND t.created_at > si.sponsor_since
+   AND NOT EXISTS (SELECT 1 FROM principal_identities pi WHERE pi.principal = si.sponsor
+                    AND (pi.deactivated_at IS NOT NULL OR pi.purged_at IS NOT NULL))
+   AND NOT EXISTS (SELECT 1 FROM oidc_session_revocations r WHERE (r.sub = si.sponsor OR r.sub = '')
+                    AND CASE WHEN t.rev_seq > 0 THEN r.seq > t.rev_seq ELSE r.revoked_at >= t.created_at END)`
+
+// expiringServiceTokensSQL lists the warnable service identity tokens, soonest expiry first.
 const expiringServiceTokensSQL = `
 SELECT t.id, si.name, si.sponsor, t.expires_at
   FROM api_tokens t
   JOIN service_identities si ON t.principal = $1 || si.name
- WHERE t.kind = 'api' AND t.revoked_at IS NULL AND t.expiry_warned_at IS NULL
-   AND t.expires_at > now() AND t.expires_at <= now() + make_interval(secs => $2)
+ WHERE ` + warnableServiceTokenSQL + `
  ORDER BY t.expires_at
  LIMIT $3`
 
-// markServiceTokenWarnedSQL stamps one listed token warned, re-checking the list's rule on the row, so a token revoked
-// or warned since the list was read changes nothing.
+// markServiceTokenWarnedSQL stamps one listed token warned, re-checking the list's rule on the row, so a token revoked,
+// cut off or warned since the list was read changes nothing.
 const markServiceTokenWarnedSQL = `
 UPDATE api_tokens SET expiry_warned_at = now()
- WHERE id = $1 AND kind = 'api' AND revoked_at IS NULL AND expiry_warned_at IS NULL
-   AND expires_at > now() AND expires_at <= now() + make_interval(secs => $2)`
+ WHERE id = $1 AND id IN (
+	SELECT t.id FROM api_tokens t
+	  JOIN service_identities si ON t.principal = $3 || si.name
+	 WHERE t.id = $1 AND ` + warnableServiceTokenSQL + `)`
 
 // enqueueServiceTokenNoticeSQL writes the sponsor notice's outbox rows, one per channel in $5, due now. A row the
 // token already has for a channel is kept.
@@ -52,11 +70,11 @@ type expiringServiceToken struct {
 	expiresAt time.Time
 }
 
-// WarnExpiringServiceTokens writes one service_identity.token.expiring audit row for each of at most limit service
-// identity API tokens that are not revoked, expire within window and are not yet warned, and stamps the token warned
+// WarnExpiringServiceTokens writes one service_identity.token.expiring audit row for each of at most limit warnable
+// service identity API tokens (warnableServiceTokenSQL) that expire within window, and stamps the token warned
 // on the row's own transaction, so each token gets one row. On that transaction it also enqueues the sponsor notice for
-// each channel that opts in (notify.ServiceTokenChannels); with none, it enqueues nothing. prepare does for the row what the recorder chain would
-// (mask, seal), before its transaction opens. A token whose row cannot be prepared or written is left unwarned for
+// each channel that opts in (notify.ServiceTokenChannels); with none, it enqueues nothing. prepare does for the row
+// what the recorder chain would (mask, seal), before its transaction opens. A token whose row cannot be prepared or written is left unwarned for
 // the next pass. It returns how many tokens it warned.
 func (s PG) WarnExpiringServiceTokens(ctx context.Context, window time.Duration, limit int, prepare func(context.Context, types.AuditEvent) (types.AuditEvent, error)) (int, error) {
 	rows, err := s.Pool.Query(ctx, expiringServiceTokensSQL, types.ServicePrincipalPrefix, window.Seconds(), limit)
@@ -112,7 +130,7 @@ func (s PG) warnServiceToken(ctx context.Context, t expiringServiceToken, window
 		return false, fmt.Errorf("store: warn service token: %w", err)
 	}
 	defer db.Rollback(ctx, tx) // no-op after commit
-	tag, err := tx.Exec(ctx, markServiceTokenWarnedSQL, t.id, window.Seconds())
+	tag, err := tx.Exec(ctx, markServiceTokenWarnedSQL, t.id, window.Seconds(), types.ServicePrincipalPrefix)
 	if err != nil {
 		return false, fmt.Errorf("store: mark service token warned: %w", err)
 	}

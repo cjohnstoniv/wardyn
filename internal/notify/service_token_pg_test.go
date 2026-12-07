@@ -23,7 +23,7 @@ import (
 )
 
 // tokenNoticeFixture is an isolated database with notifications configured from channelsJSON, and one service
-// identity, sponsored by sponsor, holding an API token that expires in a day.
+// identity, sponsored by sponsor, holding an API token minted 30 days ago that expires in a day, warned once.
 func tokenNoticeFixture(t *testing.T, channelsJSON, sponsor string) (*pgxpool.Pool, *notify.Config, uuid.UUID) {
 	t.Helper()
 	pool := isolatedPool(t)
@@ -41,6 +41,14 @@ func tokenNoticeFixture(t *testing.T, channelsJSON, sponsor string) (*pgxpool.Po
 	exp := time.Now().UTC().Add(24 * time.Hour)
 	tok := types.APIToken{ID: uuid.New(), Principal: types.ServicePrincipalPrefix + "notice-bot", Role: "user", UserType: types.UserTypeStandard, Name: "ci", ExpiresAt: &exp}
 	if _, err := st.CreateServiceToken(ctx, "notice-bot", sponsor, 20, tok, "wdn_"+uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	// The sweep warns only a token that has lived longer than its window: date the mint 30 days back, under a
+	// sponsor of 60.
+	if _, err := pool.Exec(ctx, `UPDATE service_identities SET sponsor_since = now() - interval '60 days' WHERE name = 'notice-bot'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE api_tokens SET created_at = now() - interval '30 days' WHERE id = $1`, tok.ID); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := st.WarnExpiringServiceTokens(ctx, 14*24*time.Hour, 100, nil); err != nil || n != 1 {
