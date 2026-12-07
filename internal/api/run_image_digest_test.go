@@ -342,8 +342,9 @@ func TestImageDigestRule_Revive(t *testing.T) {
 					!strings.Contains(body, "images.require_digest") || !strings.Contains(body, "Start a new run to use an allowed image") {
 					t.Fatalf("revive = %d %s; want 403 %s with the revive sentence", code, body, reasonImageDigestRequired)
 				}
-				if tc.input != nil && !strings.Contains(body, *tc.input) {
-					t.Errorf("refusal %s does not name the image %q", body, *tc.input)
+				// The refusal names the run's saved image, never the stored reference (imageDigestReviveSubject).
+				if !strings.Contains(body, imageDigestReviveSubject) || tc.input != nil && strings.Contains(body, *tc.input) {
+					t.Errorf("refusal %s, want it to name %q, not the run's stored reference", body, imageDigestReviveSubject)
 				}
 				f.assertReviveRefused(t, reasonImageDigestRequired)
 				return
