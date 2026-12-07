@@ -21,7 +21,7 @@ export function rowLabel(a: ApprovalRequest): string {
   return parts.join(": ") || "a tool call";
 }
 
-// D7 — the agent CLI's own known telemetry endpoints (DATA-FLOW.md:27,
+// The agent CLI's own known telemetry endpoints (DATA-FLOW.md:27,
 // DEMO-SCRIPT.md:701). Client-side recognition only — this is identification
 // for the tag, not a policy; the row still decides through the normal
 // Approve/Deny controls.

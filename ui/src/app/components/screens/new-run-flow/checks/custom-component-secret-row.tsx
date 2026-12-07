@@ -4,7 +4,7 @@
  */
 
 // One secret of the component form: which stored secret, and how it reaches the
-// run. The member's row has no "shared" choice and no plain-HTTP control (D6): a
+// run. The member's row has no "shared" choice and no plain-HTTP control: a
 // header secret a person defines is only ever sent over TLS. The organisation
 // editor passes `org`, which adds both. One row serves both dialogs; each
 // brings its own words (`copy`) and its own control ids (`idOf`).
