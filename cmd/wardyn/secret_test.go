@@ -304,7 +304,11 @@ func TestSecretSharedValidUntil(t *testing.T) {
 	var body map[string]string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
-			_, _ = w.Write([]byte(`{"names":["a-key","b-key"],"items":[{"name":"a-key"},{"name":"b-key","valid_until":"2027-03-01T00:00:00Z"}]}`))
+			demo := `{"name":"demo"}`
+			if body["valid_until"] != "" {
+				demo = `{"name":"demo","valid_until":"` + body["valid_until"] + `"}`
+			}
+			_, _ = w.Write([]byte(`{"names":["a-key","b-key","demo"],"items":[{"name":"a-key"},{"name":"b-key","valid_until":"2027-03-01T00:00:00Z"},` + demo + `]}`))
 			return
 		}
 		body = map[string]string{}
@@ -333,8 +337,33 @@ func TestSecretSharedValidUntil(t *testing.T) {
 		}
 	}
 	out, err := operatorCommand(t, srv.URL, "", "secret", "list", "--shared")
-	if err != nil || out != "a-key\nb-key\t(valid until 2027-03-01T00:00:00Z)\n" {
+	if err != nil || out != "a-key\nb-key\t(valid until 2027-03-01T00:00:00Z)\ndemo\n" {
 		t.Errorf("list --shared = %q, %v", out, err)
+	}
+}
+
+// A server older than 0.11.2 ignores the date and answers 204, so `secret set --shared --valid-until` reads the
+// secret back, finds no date, and fails; a set that names no date is not read back.
+func TestSecretSharedValidUntilOlderServerFails(t *testing.T) {
+	var gets int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			gets++
+			_, _ = w.Write([]byte(`{"names":["demo"]}`))
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	_, err := operatorCommand(t, srv.URL, "synthetic-secret\n", "secret", "set", "demo", "--shared", "--valid-until", "2027-03-01")
+	if err == nil || !strings.Contains(err.Error(), "stored the value but not --valid-until") || !strings.Contains(err.Error(), "older than 0.11.2") {
+		t.Errorf("set against a server that ignores the date = %v, want the older-server refusal", err)
+	}
+	if gets != 1 {
+		t.Errorf("the secret was read back %d times, want once", gets)
+	}
+	if _, err := operatorCommand(t, srv.URL, "synthetic-secret\n", "secret", "set", "demo", "--shared"); err != nil || gets != 1 {
+		t.Errorf("a set with no date = %v after %d reads, want no error and no read back", err, gets)
 	}
 }
 

@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -63,7 +64,10 @@ func secretCmd(client clientFn) *cobra.Command {
 				put = client().SetSharedSecret
 				if !until.IsZero() {
 					put = func(ctx context.Context, name, value string) error {
-						return client().SetSharedSecretUntil(ctx, name, value, until)
+						if err := client().SetSharedSecretUntil(ctx, name, value, until); err != nil {
+							return err
+						}
+						return confirmSharedUntil(ctx, client(), name)
 					}
 				}
 			}
@@ -229,6 +233,32 @@ func parseValidUntilFlag(v string, shared bool) (time.Time, error) {
 	}
 	return time.Time{}, fmt.Errorf("--valid-until %q is not an RFC 3339 time or a YYYY-MM-DD date", v)
 }
+
+// confirmSharedUntil reads the shared secret back after a set that named a date. A server older than 0.11.2 ignores
+// the date and answers success, so a secret that comes back with no date was stored without it.
+func confirmSharedUntil(ctx context.Context, c *sdk.Client, name string) error {
+	const page = 1000
+	for offset := 0; ; {
+		items, err := c.ListSharedSecretItems(ctx, sdk.ListOpts{Limit: page, Offset: offset})
+		if err != nil {
+			return fmt.Errorf("read back the stored date: %w", err)
+		}
+		for _, it := range items {
+			if it.Name == name && it.ValidUntil != nil {
+				return nil
+			}
+			if it.Name == name {
+				return errValidUntilNotStored
+			}
+		}
+		if len(items) < page {
+			return errValidUntilNotStored
+		}
+		offset += len(items)
+	}
+}
+
+var errValidUntilNotStored = errors.New("the server stored the value but not --valid-until; it is older than 0.11.2")
 
 // printSharedItems is `secret list --shared`: each shared secret's name, then its valid-until date when it has one.
 func printSharedItems(cmd *cobra.Command, list func(context.Context, ...sdk.ListOpts) ([]sdk.SharedSecretItem, error), asJSON bool) error {
