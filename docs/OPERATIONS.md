@@ -1173,6 +1173,19 @@ commands are the ones in "Back them up" and "Restore them", and in
   its action as `refused`; at most 32 such rows an hour are written per runner, whichever replicas take its events
   and across a restart, before one `suppressed` row stands for the rest.
 
+### Rotating a service grant's client secret
+
+1. Ask the identity provider for a second secret on the same client.
+2. Send `PUT /api/v1/model-providers/{id}/service-grant/secret` with the destination fields, the new `value` and `"stage": true`. Add `client_secret_valid_until` (RFC 3339) if the secret has an end date.
+3. Send `POST /api/v1/model-providers/{id}/service-grant/secret/promote`. The next token request uses the new secret.
+4. Retire the old secret at the identity provider.
+
+- Until the promotion, token requests use the current secret only, and a refused request never falls back to the staged one.
+- `DELETE /api/v1/model-providers/{id}/service-grant/secret/staged` drops a staged secret. A plain write also drops it.
+- `GET /model-providers` shows each grant's end date, `client_secret_expiry` and staged secret. Operator setup warns 14 days before the date and fails once it has passed. Tokens are still requested.
+- A server older than 0.11.2 answers `400` to `stage` or `client_secret_valid_until` and does not know the promote and discard routes. Retry once every server is upgraded.
+- An older server's plain write leaves the replaced secret's dates and staged listing behind. Write the secret again from an upgraded server.
+
 ### A service grant's token request: timing, recording and limits
 
 A model provider's service grant asks its identity provider for a token. These are the bounds an operator can rely on, and what each one leaves out. The bounds come from the design and the code; they are not measured times.

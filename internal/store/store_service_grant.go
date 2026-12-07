@@ -29,6 +29,9 @@ const (
 	ServiceGrantsKey = "provider_service_grants"
 	// ServiceGrantCleanupsKey holds the claims on the uids whose secret record is still to be deleted.
 	ServiceGrantCleanupsKey = "provider_service_grant_cleanups"
+	// ServiceGrantSecretMetaKey holds each grant secret's dates, an object keyed by the provider's uid. It is
+	// kept outside the secret record so a listing or a status read never reads a secret.
+	ServiceGrantSecretMetaKey = "provider_service_grant_secret_meta"
 	// ServiceGrantLiveWindow is how recent a replica's seen_at must be for the replica to count as running.
 	ServiceGrantLiveWindow = 3 * time.Minute
 	// ServiceGrantStatusKeep is how long a replica's row survives without being seen.
@@ -65,6 +68,15 @@ type ServiceGrantCleanup struct {
 	Since      time.Time `json:"since"`
 }
 
+// ServiceGrantSecretMeta is what Wardyn keeps beside a grant's secret record, never inside it: the operator's
+// advisory end date for the current client secret, and when a second secret was staged with its own end date.
+// The dates are advisory: nothing refuses a token over them. The zero value is "nothing kept".
+type ServiceGrantSecretMeta struct {
+	ValidUntil       *time.Time `json:"client_secret_valid_until,omitempty"`
+	StagedAt         *time.Time `json:"staged_at,omitempty"`
+	StagedValidUntil *time.Time `json:"staged_valid_until,omitempty"`
+}
+
 // ServiceGrantChange is what a provider write adds to the stored grant keys: the uids whose grant is dropped,
 // and the clean-up claims written in the same statement. Claims are only ever added by a write.
 type ServiceGrantChange struct {
@@ -73,11 +85,12 @@ type ServiceGrantChange struct {
 }
 
 // ServiceGrantDoc is the stored document's service-grant state as the document holds it, inert entries
-// included: the grants by uid, the claims by uid, and whether the activation mark is set.
+// included: the grants by uid, the claims by uid, the secret dates by uid, and whether the activation mark is set.
 type ServiceGrantDoc struct {
-	Grants    map[string]types.ProviderServiceGrant
-	Cleanups  map[string]ServiceGrantCleanup
-	Activated bool
+	Grants     map[string]types.ProviderServiceGrant
+	Cleanups   map[string]ServiceGrantCleanup
+	SecretMeta map[string]ServiceGrantSecretMeta
+	Activated  bool
 }
 
 // ServiceGrantStatusRow is one replica's row of provider_service_grant_status. Live is the database's
@@ -104,6 +117,9 @@ type ServiceGrantStore interface {
 	// removed it, so only the attempt that did writes the settlement's audit row. A replacement claim on the
 	// same uid, or an absent one, is left alone. The caller holds the site-config document lock.
 	SettleServiceGrantCleanup(ctx context.Context, uid, claimID string) (bool, error)
+	// PutServiceGrantSecretMeta replaces the dates kept beside uid's secret record; the zero value removes them.
+	// The secret routes call it under the site-config document lock, after the record's own write.
+	PutServiceGrantSecretMeta(ctx context.Context, uid string, meta ServiceGrantSecretMeta) error
 	UpsertServiceGrantStatus(ctx context.Context, row ServiceGrantStatusRow) error
 	TouchServiceGrantReplica(ctx context.Context, replicaID string) error
 	ServiceGrantStatuses(ctx context.Context, uids []string) ([]ServiceGrantStatusRow, error)
@@ -262,7 +278,7 @@ func (s PG) ServiceGrantDoc(ctx context.Context) (ServiceGrantDoc, error) {
 	return ServiceGrantDocQ(ctx, s.Pool)
 }
 
-// ServiceGrantDocQ is ServiceGrantDoc on q. A deployment with no stored document has none of the three.
+// ServiceGrantDocQ is ServiceGrantDoc on q. A deployment with no stored document has none of the four.
 func ServiceGrantDocQ(ctx context.Context, q Querier) (ServiceGrantDoc, error) {
 	var raw []byte
 	err := q.QueryRow(ctx, `SELECT config FROM site_config WHERE singleton`).Scan(&raw)
@@ -287,8 +303,45 @@ func ServiceGrantDocQ(ctx context.Context, q Querier) (ServiceGrantDoc, error) {
 			return ServiceGrantDoc{}, fmt.Errorf("store: unmarshal %s: %w", ServiceGrantCleanupsKey, err)
 		}
 	}
+	if v, ok := keys[ServiceGrantSecretMetaKey]; ok {
+		if err := json.Unmarshal(v, &doc.SecretMeta); err != nil {
+			return ServiceGrantDoc{}, fmt.Errorf("store: unmarshal %s: %w", ServiceGrantSecretMetaKey, err)
+		}
+	}
 	_, doc.Activated = keys[PortalIssuersActivatedKey]
 	return doc, nil
+}
+
+// PutServiceGrantSecretMeta replaces one uid's secret dates (ServiceGrantStore).
+func (s PG) PutServiceGrantSecretMeta(ctx context.Context, uid string, meta ServiceGrantSecretMeta) error {
+	return PutServiceGrantSecretMetaQ(ctx, s.Pool, uid, meta)
+}
+
+// PutServiceGrantSecretMetaQ sets uid's entry under ServiceGrantSecretMetaKey, or removes it for the zero value,
+// and leaves every other uid's entry and every other key as stored. An entry already as asked writes nothing, so
+// a secret write that gives no date leaves the document alone. The key is not declared by types.SiteConfig,
+// so a site settings write, an older server's included, keeps it.
+func PutServiceGrantSecretMetaQ(ctx context.Context, q Querier, uid string, meta ServiceGrantSecretMeta) error {
+	entry := []byte(`{}`)
+	if meta != (ServiceGrantSecretMeta{}) {
+		var err error
+		if entry, err = json.Marshal(meta); err != nil {
+			return fmt.Errorf("store: marshal service grant secret dates: %w", err)
+		}
+	}
+	_, err := q.Exec(ctx, `
+		UPDATE site_config
+		   SET config = config || jsonb_build_object($1::text,
+		           (COALESCE(config -> $1::text, '{}'::jsonb) - $2::text)
+		           || CASE WHEN $3::jsonb = '{}'::jsonb THEN '{}'::jsonb ELSE jsonb_build_object($2::text, $3::jsonb) END),
+		       updated_at = now()
+		 WHERE singleton
+		   AND config -> $1::text -> $2::text IS DISTINCT FROM (CASE WHEN $3::jsonb = '{}'::jsonb THEN NULL ELSE $3::jsonb END)`,
+		ServiceGrantSecretMetaKey, uid, entry)
+	if err != nil {
+		return fmt.Errorf("store: put service grant secret dates: %w", err)
+	}
+	return nil
 }
 
 // SettleServiceGrantCleanup removes the claim on uid (ServiceGrantStore).

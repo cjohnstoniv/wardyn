@@ -961,6 +961,17 @@ The run's `machine` request field is `RunMachine`:
 
 `GatewayIdentityBedrockSSO` (`gateway_identity_bedrock_sso`) is true when a `bedrock_sso` provider can send run identity on this install, which needs `WARDYN_AWS_SIGV4_AT_PROXY` on.
 
+A service grant's client secret has its own admin routes and status fields:
+
+| Route or field | Meaning |
+|---|---|
+| `PUT /model-providers/{id}/service-grant/secret` | Writes the current secret and drops any staged one. With `"stage": true` it stores a staged second secret and keeps the current one in use. |
+| `client_secret_valid_until` | Optional RFC 3339 end date in that body. Advisory, never enforced. A write without it clears the date. |
+| `POST /model-providers/{id}/service-grant/secret/promote` | Makes the staged secret current, with its own end date, and drops the old one. |
+| `DELETE /model-providers/{id}/service-grant/secret/staged` | Drops the staged secret. |
+| `service_grants[id].client_secret_expiry` | `expiring` within 14 days of the end date, `expired` once it has passed. |
+| `service_grants[id].staged` | A staged secret's `staged_at` and `client_secret_valid_until`. Token requests never use it before promotion. |
+
 ## A service token's own expiry
 
 `Client.Me` (`GET /api/v1/me`) returns raw JSON. For a service identity's token it carries a `service` block, and that
@@ -1952,6 +1963,8 @@ run's model access through a grant) answers with its own reasons:
 | `service_grant_cleanup_revision_changed` | (409): the secret record was written outside Wardyn after the removal, so it needs reconciling. |
 | `service_grant_cleanup_unsupported` | (409): the secret store keeps no revision, so nothing is deleted. |
 | `service_grant_secret_changed` | (409): the secret record changed while its delete ran, so it is kept. |
+| `service_grant_secret_missing` | A staged secret write (409): no current secret is stored for the provider's token URL, client id and gateway address. |
+| `service_grant_nothing_staged` | A promotion or a discard (409): no staged secret is stored. |
 
 A portal with its own identity issuer is refused at registration (`POST /admin/delegates`), at activation and
 retirement (`/admin/portal-issuers`), and at an admission change (`PUT /admin/delegates/{id}/admission`) with these

@@ -8,6 +8,7 @@ package api
 // to refuse a run the grant cannot serve. Nothing here holds a token, a secret or the identity provider's words.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -30,6 +31,11 @@ const (
 	serviceGrantStateNotYet = "not_yet"
 
 	auditServiceGrantMintAction = "model_provider.service_grant.mint"
+
+	// serviceGrantSecretExpiryWarn is how long before a client secret's advisory end date status and setup warn.
+	serviceGrantSecretExpiryWarn = 14 * 24 * time.Hour
+	serviceGrantSecretExpiring   = "expiring"
+	serviceGrantSecretExpired    = "expired"
 
 	// serviceGrantStatusWriteBound bounds the detached status write of one attempt.
 	serviceGrantStatusWriteBound = 5 * time.Second
@@ -357,9 +363,9 @@ func (s *Server) thisReplicaServiceGrantFailure(ctx context.Context, p types.Mod
 }
 
 // serviceGrantStatuses builds GET /model-providers' service_grants: for each provider holding a grant, the
-// client, the derived secret name and what every replica last saw. State reads the live replicas' rows under
-// the live digest only.
-func (s *Server) serviceGrantStatuses(ctx context.Context, block *types.ModelProviders) (map[string]types.ServiceGrantStatus, error) {
+// client, the derived secret name, what every replica last saw, and the secret dates kept beside the record
+// (meta, by uid). State reads the live replicas' rows under the live digest only.
+func (s *Server) serviceGrantStatuses(ctx context.Context, block *types.ModelProviders, meta map[string]store.ServiceGrantSecretMeta) (map[string]types.ServiceGrantStatus, error) {
 	if block == nil {
 		return nil, nil
 	}
@@ -384,9 +390,78 @@ func (s *Server) serviceGrantStatuses(ctx context.Context, block *types.ModelPro
 		if p.OIDC == nil || p.OIDC.ServiceGrant == nil {
 			continue
 		}
-		out[p.ID] = serviceGrantStatusOf(p, rows)
+		st := serviceGrantStatusOf(p, rows)
+		withServiceGrantSecretDates(&st, meta[p.UID], s.cfg.Now())
+		out[p.ID] = st
 	}
 	return out, nil
+}
+
+// withServiceGrantSecretDates adds the dates kept beside a grant's record to its status: the current secret's
+// end date and how near it is, and the staged secret when one is recorded.
+func withServiceGrantSecretDates(st *types.ServiceGrantStatus, m store.ServiceGrantSecretMeta, now time.Time) {
+	st.ClientSecretValidUntil = m.ValidUntil
+	st.ClientSecretExpiry = serviceGrantSecretExpiry(m.ValidUntil, now)
+	if m.StagedAt != nil {
+		st.Staged = &types.ServiceGrantStagedSecret{StagedAt: *m.StagedAt, ClientSecretValidUntil: m.StagedValidUntil}
+	}
+}
+
+// serviceGrantSecretExpiry grades an advisory end date: expired once now has reached it, expiring within
+// serviceGrantSecretExpiryWarn of it, "" otherwise or with no date. Nothing refuses a token over it.
+func serviceGrantSecretExpiry(until *time.Time, now time.Time) string {
+	switch {
+	case until == nil:
+		return ""
+	case !now.Before(*until):
+		return serviceGrantSecretExpired
+	case until.Sub(now) <= serviceGrantSecretExpiryWarn:
+		return serviceGrantSecretExpiring
+	}
+	return ""
+}
+
+// serviceGrantSecretExpiryChecks are operator setup rows for each service grant in mp whose client secret's
+// end date is near (warn) or past (fail). Advisory, like the token is: Wardyn still requests tokens with the
+// secret. A grant store that cannot be read leaves the rows out.
+func (s *Server) serviceGrantSecretExpiryChecks(ctx context.Context, sc types.SiteConfig, mp []SetupModelProvider) []SetupCheck {
+	gs, ok := s.serviceGrantStore()
+	if !ok {
+		return nil
+	}
+	var doc *store.ServiceGrantDoc
+	var checks []SetupCheck
+	now := s.cfg.Now()
+	for _, sp := range mp {
+		p, found := modelProviderByID(sc.ModelProviders, sp.ID)
+		if !found || p.OIDC == nil || p.OIDC.ServiceGrant == nil {
+			continue
+		}
+		if doc == nil {
+			d, err := gs.ServiceGrantDoc(ctx)
+			if err != nil {
+				return nil
+			}
+			doc = &d
+		}
+		until := doc.SecretMeta[p.UID].ValidUntil
+		chk := SetupCheck{ID: "service_grant_secret_expiry:" + sp.ID, Label: "Service grant client secret: " + cmp.Or(p.Name, sp.ID),
+			Fix: "Stage the new client secret (PUT /model-providers/" + sp.ID + "/service-grant/secret with stage true), then promote it (POST /model-providers/" + sp.ID + "/service-grant/secret/promote)."}
+		switch serviceGrantSecretExpiry(until, now) {
+		case serviceGrantSecretExpiring:
+			chk.Status = "warn"
+			chk.Detail = "The client secret's end date, given when it was written, is " + until.UTC().Format(time.DateOnly) +
+				". Wardyn keeps using it until it is replaced."
+		case serviceGrantSecretExpired:
+			chk.Status = "fail"
+			chk.Detail = "The client secret's end date, given when it was written, was " + until.UTC().Format(time.DateOnly) +
+				". Wardyn still uses it; the identity provider may refuse it."
+		default:
+			continue
+		}
+		checks = append(checks, chk)
+	}
+	return checks
 }
 
 // serviceGrantStatusOf aggregates one provider's rows: failing if any live replica's latest attempt failed, ok
