@@ -1632,6 +1632,12 @@ func TestPG_ServicePrewrapped_ReaperWaitsCreationFence(t *testing.T) {
 			return true
 		}
 		if !e.workExists(t, a) {
+			// The reaper records the reap and then releases the row, so a release
+			// seen here may follow a reap the first read missed: read again.
+			if cs := e.rn.callsFor("reap", a); len(cs) > 0 {
+				reap = cs[0]
+				return true
+			}
 			t.Fatal("the work row was released before any reap")
 		}
 		return false
