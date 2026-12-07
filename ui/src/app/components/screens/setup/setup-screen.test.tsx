@@ -593,13 +593,50 @@ describe("SetupScreen", { timeout: 20_000 }, () => {
       .mockResolvedValue({ providers: { git: [{ id: "git-1", host: "git.example.com", disabled: false }] }, etag: null });
     renderScreen(<SetupScreen onDone={() => {}} />);
     await screen.findByText("Fence");
+    await user.click(screen.getByRole("button", { name: /^next:/i })); // -> people
+    await screen.findAllByText("Single-user");
+    await user.click(screen.getByRole("button", { name: /^next:/i })); // -> corp_network
+    await clearCorpNetworkGate();
     const navs = screen.getAllByRole("navigation", { name: /setup steps/i });
     const rail = within(navs[navs.length - 1]);
     const btn = rail.getByRole("button", { name: new RegExp(`^${PROVIDERS.STEP_LABEL}`) });
+    // Visit Providers and move on with the first read failed: a visited, unconfigured step would read "Skipped".
+    await user.click(btn);
+    await screen.findByRole("heading", { name: PROVIDERS.STEP_HEADING });
+    await user.click(rail.getByRole("button", { name: /^secrets/i }));
+    await screen.findByRole("heading", { name: /^secrets$/i });
     expect(await within(btn).findByText("Unavailable · re-check")).toBeInTheDocument();
     expect(within(btn).queryByText("Skipped")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /^re-check$/i }));
     expect(await within(btn).findByText(PROVIDERS.STEP_BADGE_READY(1))).toBeInTheDocument();
+  });
+
+  it("the Providers badge keeps Skipped when a read confirmed an empty list and a later refresh fails", async () => {
+    getWorkspaceProvidersMock
+      .mockReset()
+      .mockResolvedValueOnce({ providers: {}, etag: null })
+      .mockRejectedValue(new Error("boom"));
+    renderScreen(<SetupScreen onDone={() => {}} />);
+    await screen.findByText("Fence");
+    await user.click(screen.getByRole("button", { name: /^next:/i })); // -> people
+    await screen.findAllByText("Single-user");
+    await user.click(screen.getByRole("button", { name: /^next:/i })); // -> corp_network
+    await clearCorpNetworkGate();
+    const navs = screen.getAllByRole("navigation", { name: /setup steps/i });
+    const rail = within(navs[navs.length - 1]);
+    const btn = rail.getByRole("button", { name: new RegExp(`^${PROVIDERS.STEP_LABEL}`) });
+    await user.click(btn);
+    await screen.findByRole("heading", { name: PROVIDERS.STEP_HEADING });
+    await user.click(rail.getByRole("button", { name: /^secrets/i }));
+    await screen.findByRole("heading", { name: /^secrets$/i });
+    expect(await within(btn).findByText("Skipped")).toBeInTheDocument();
+
+    const readsBefore = getWorkspaceProvidersMock.mock.calls.length;
+    await user.click(screen.getByRole("button", { name: /^re-check$/i }));
+    await waitFor(() => expect(getWorkspaceProvidersMock.mock.calls.length).toBeGreaterThan(readsBefore));
+    await waitFor(() => expect(getSetupStatusMock).toHaveBeenCalledTimes(2));
+    expect(within(btn).getByText("Skipped")).toBeInTheDocument();
+    expect(within(btn).queryByText("Unavailable · re-check")).not.toBeInTheDocument();
   });
 });
