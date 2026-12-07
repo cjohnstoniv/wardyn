@@ -1417,10 +1417,11 @@ func TestGvisorReceiver_SweepStoppedWithOwedLossIsLogged(t *testing.T) {
 	corr := &gvCorr{known: map[string]uuid.UUID{gvContainer: run}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	// The container is looked up and its lost row refused, so it is owed; the receiver then stops while the sweep
+	// waits to look again. Stopping before the lookup would leave the container not looked up, with no run to name.
 	r := &gvisorReceiver{corr: corr, tick: time.Hour,
-		emit: func(types.AuditEvent) bool { return false },
+		emit: func(types.AuditEvent) bool { cancel(); return false },
 		traced: func(context.Context) ([]tracedContainer, error) {
-			cancel() // the receiver stops while the sweep waits to look again
 			return []tracedContainer{{ID: gvContainer, Runtime: "runsc-trace", Running: true, StartedAt: time.Now().Add(-time.Hour)}}, nil
 		}}
 	r.sweep(ctx, time.Now())
