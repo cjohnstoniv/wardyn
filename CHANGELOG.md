@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Security
+
+- The agent-base, agent-codex-cli and agent-claude-code images now build on Node.js 24.23.0 (`node:24-trixie-slim`), which carries the fixes for seven HIGH Node.js CVEs present in 24.22.1, and on the base image's newer Debian trixie packages.
+
 ## [0.11.0-rc.14] — 2026-12-06
 
 ### Added
