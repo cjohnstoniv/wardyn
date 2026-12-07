@@ -200,6 +200,28 @@ func TestComponentDefinitionValidate_RefusesAndNamesTheField(t *testing.T) {
 	}
 }
 
+// npm_config_cache is the one lower-case name a component's config may set: npm reads its cache directory from that
+// spelling only. Other lower-case names, a lower-case spelling of a reserved name and a secret's delivery variable keep
+// the upper-case rule.
+func TestComponentDefinitionValidate_NpmCacheIsTheOneLowerCaseConfigKey(t *testing.T) {
+	for _, personDefined := range []bool{false, true} {
+		ok := types.ComponentDefinition{Config: map[string]string{types.NpmCacheEnv: "/data/npm"}}
+		if err := ok.Validate(proxy.ValidDomainEntry, personDefined); err != nil {
+			t.Errorf("config npm_config_cache (person-defined %v): %v, want nil", personDefined, err)
+		}
+		for name, d := range map[string]types.ComponentDefinition{
+			"another npm_config key":  {Config: map[string]string{"npm_config_registry": "x"}},
+			"a different spelling":    {Config: map[string]string{"npm_config_Cache": "x"}},
+			"a lower-case proxy name": {Config: map[string]string{"https_proxy": "x"}},
+			"as a secret's variable":  {Secrets: []types.ComponentSecret{env("k", types.NpmCacheEnv)}},
+		} {
+			if err := d.Validate(proxy.ValidDomainEntry, personDefined); err == nil {
+				t.Errorf("%s (person-defined %v): Validate = nil, want a refusal", name, personDefined)
+			}
+		}
+	}
+}
+
 func TestComponentDefinitionValidate_SharedAndPlainHTTPAreOrgOnly(t *testing.T) {
 	hosts := []string{"api.example.com"}
 	shared := types.ComponentDefinition{Hosts: hosts, Secrets: []types.ComponentSecret{{

@@ -53,8 +53,15 @@ exit 0
 func baseRunIdle(t *testing.T, home, binDir, tmuxLog string, hold string, extraEnv ...string) (code int, out string) {
 	t.Helper()
 	cmd := exec.Command("timeout", hold, "bash", filepath.Join(binDir, "agent-run"), "--idle")
+	root := filepath.Dir(home) // baseBootEnv's own temp root
 	cmd.Env = append(os.Environ(), append([]string{
 		"HOME=" + home,
+		// Each run keeps its trust staging under its own root (no shared /tmp/wardyn, no mounted CA file) and
+		// skips the proxy wait (a numeric address, no DNS, zero seconds), so parallel runs share nothing and the
+		// hold is spent on boot, not on a proxy that is never there. agent_run_proxy_wait_test.go covers the wait.
+		"WARDYN_MITM_CA_DIR=" + filepath.Join(root, "ca"),
+		"WARDYN_TRUSTED_CA_PATH=" + filepath.Join(root, "no-trusted-ca.pem"),
+		"WARDYN_PROXY_URL=http://127.0.0.1:1", "WARDYN_PROXY_WAIT_SECS=0",
 		"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"TMUX_LOG=" + tmuxLog,
 		"WARDYN_REPOS=", "WARDYN_REPO_URL=", "WARDYN_MITM_CA_PEM=", "WARDYN_GITHUB_GRANT_ID=",
@@ -72,9 +79,10 @@ func baseRunIdle(t *testing.T, home, binDir, tmuxLog string, hold string, extraE
 
 // The startup command runs once, in the prepared workspace, after prep-done.
 func TestAgentBaseIdle_RunsTheStartupCommandOnceAfterPrep(t *testing.T) {
+	t.Parallel()
 	home, binDir, tmuxLog := baseBootEnv(t)
 	seed := `WARDYN_INTERACTIVE_SEED={ test -e "$HOME/.wardyn/prep-done" && echo prepped || echo unprepped; pwd; } >> "$HOME/seed.log"`
-	code, out := baseRunIdle(t, home, binDir, tmuxLog, "4s", seed)
+	code, out := baseRunIdle(t, home, binDir, tmuxLog, "8s", seed)
 	if code != 124 {
 		t.Fatalf("agent-run --idle exited %d, want 124 (held open)\noutput: %s", code, out)
 	}
@@ -103,8 +111,9 @@ func TestAgentBaseIdle_RunsTheStartupCommandOnceAfterPrep(t *testing.T) {
 
 // Control: no seed is the plain environment run — no session, prepared, held.
 func TestAgentBaseIdle_NoSeedStartsNothing(t *testing.T) {
+	t.Parallel()
 	home, binDir, tmuxLog := baseBootEnv(t)
-	code, out := baseRunIdle(t, home, binDir, tmuxLog, "2s")
+	code, out := baseRunIdle(t, home, binDir, tmuxLog, "8s") // roomy: prep must finish before the timeout under -race
 	if code != 124 {
 		t.Fatalf("agent-run --idle exited %d, want 124\noutput: %s", code, out)
 	}
@@ -119,8 +128,11 @@ func TestAgentBaseIdle_NoSeedStartsNothing(t *testing.T) {
 // Control: a starting prompt (interactive_start=agent) has no agent here to take
 // it, so it is still only warned about, never run as a command.
 func TestAgentBaseIdle_StartingPromptIsNotRunAsACommand(t *testing.T) {
+	t.Parallel()
 	home, binDir, tmuxLog := baseBootEnv(t)
-	code, out := baseRunIdle(t, home, binDir, tmuxLog, "2s",
+	// A roomy budget: the warning prints after the proxy and trust setup, before
+	// workspace prep, and a loaded -race runner must reach it before the timeout.
+	code, out := baseRunIdle(t, home, binDir, tmuxLog, "8s",
 		"WARDYN_INTERACTIVE_START=agent", `WARDYN_INTERACTIVE_SEED=touch "$HOME/ran"`)
 	if code != 124 {
 		t.Fatalf("agent-run --idle exited %d, want 124\noutput: %s", code, out)
@@ -139,10 +151,11 @@ func TestAgentBaseIdle_StartingPromptIsNotRunAsACommand(t *testing.T) {
 // A revive (docker start over the kept writable layer) runs --idle again: the
 // application's startup command starts again, once more, after this boot's prep.
 func TestAgentBaseIdle_ReviveStartsTheStartupCommandAgain(t *testing.T) {
+	t.Parallel()
 	home, binDir, tmuxLog := baseBootEnv(t)
 	seed := `WARDYN_INTERACTIVE_SEED={ test -e "$HOME/.wardyn/prep-done" && echo prepped || echo unprepped; } >> "$HOME/seed.log"`
 	for i := range 2 {
-		if code, out := baseRunIdle(t, home, binDir, tmuxLog, "3s", seed, "WARDYN_APPLICATION_RUN=1"); code != 124 {
+		if code, out := baseRunIdle(t, home, binDir, tmuxLog, "8s", seed, "WARDYN_APPLICATION_RUN=1"); code != 124 {
 			t.Fatalf("boot %d exited %d, want 124\noutput: %s", i+1, code, out)
 		}
 		time.Sleep(1200 * time.Millisecond) // the pane's start, if any, lands here
@@ -158,10 +171,11 @@ func TestAgentBaseIdle_ReviveStartsTheStartupCommandAgain(t *testing.T) {
 // A shell run that is not an application (no WARDYN_APPLICATION_RUN) has already
 // run its startup command: a revive does not start it again, as on the harness images.
 func TestAgentBaseIdle_ReviveOfAShellRunDoesNotRestartTheCommand(t *testing.T) {
+	t.Parallel()
 	home, binDir, tmuxLog := baseBootEnv(t)
 	seed := `WARDYN_INTERACTIVE_SEED=echo ran >> "$HOME/seed.log"`
 	for i := range 2 {
-		if code, out := baseRunIdle(t, home, binDir, tmuxLog, "3s", seed); code != 124 {
+		if code, out := baseRunIdle(t, home, binDir, tmuxLog, "8s", seed); code != 124 {
 			t.Fatalf("boot %d exited %d, want 124\noutput: %s", i+1, code, out)
 		}
 		time.Sleep(1200 * time.Millisecond)
@@ -177,9 +191,10 @@ func TestAgentBaseIdle_ReviveOfAShellRunDoesNotRestartTheCommand(t *testing.T) {
 // The stub runs the startup command in a login shell, as the claude-code and codex
 // images do, so one command sees the same environment on every image.
 func TestAgentBaseIdle_StartupCommandRunsInALoginShell(t *testing.T) {
+	t.Parallel()
 	home, binDir, tmuxLog := baseBootEnv(t)
 	seed := `WARDYN_INTERACTIVE_SEED=shopt -q login_shell && echo login >> "$HOME/seed.log" || echo plain >> "$HOME/seed.log"`
-	if code, out := baseRunIdle(t, home, binDir, tmuxLog, "4s", seed); code != 124 {
+	if code, out := baseRunIdle(t, home, binDir, tmuxLog, "8s", seed); code != 124 {
 		t.Fatalf("agent-run --idle exited %d, want 124\noutput: %s", code, out)
 	}
 	time.Sleep(1200 * time.Millisecond)

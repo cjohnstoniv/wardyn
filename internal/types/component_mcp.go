@@ -85,6 +85,11 @@ func (d ComponentDefinition) validateMCP(personDefined bool) error {
 		if m.GatewayAudience != "" {
 			return errors.New("mcp.gateway_audience: only a remote server is sent the run's identity")
 		}
+		// A local server's sandbox takes its config as plain env under the upper-case rule, so the one lower-case
+		// name a component's config otherwise accepts is refused here, at save, instead of dropped at run time.
+		if _, has := d.Config[NpmCacheEnv]; has {
+			return fmt.Errorf("config: key %w", validComponentEnvName(NpmCacheEnv))
+		}
 		if err := m.validateLocal(); err != nil {
 			return err
 		}
