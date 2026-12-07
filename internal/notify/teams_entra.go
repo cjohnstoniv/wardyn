@@ -108,7 +108,7 @@ type entraSource struct {
 // token returns the cached token while it is fresh, and otherwise fetches one. now is the caller's clock; the
 // time spent waiting and fetching is added to it, so every decision is made against the time it is made at. A
 // failed fetch is remembered for entraRetryEvery from its completion, so a failing identity does not cost a
-// request per send. A caller's own cancellation is never remembered, and stops its wait.
+// request per send. A caller's own cancellation is never remembered, and stops its wait; a deadline that ends a fetch is a provider timeout and is.
 func (s *entraSource) token(ctx context.Context, client *http.Client, now time.Time) (string, result) {
 	start := s.clock()
 	if tok, r, ok := s.cached(now); ok {
@@ -131,7 +131,7 @@ func (s *entraSource) token(ctx context.Context, client *http.Client, now time.T
 	defer s.mu.Unlock()
 	if err != nil {
 		r := classifyToken(err)
-		if ctx.Err() == nil { // the caller's own cancellation says nothing about the provider
+		if !errors.Is(ctx.Err(), context.Canceled) { // a caller's own cancellation says nothing about the provider; a deadline does
 			s.tok, s.failed, s.failedUntil = "", r, done.Add(entraRetryEvery)
 		}
 		return "", r

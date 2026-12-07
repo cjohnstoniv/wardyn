@@ -2190,10 +2190,11 @@ and, with `hmac_secret` set, `X-Wardyn-Signature`. Only these fields are ever se
     - DoD sets `authority` to `https://login.microsoftonline.us` and `audience` to `https://service.flow.appsplatform.us/`.
     - The audience is matched exactly, trailing slash included.
     - The Teams connector for Power Automate is not available in 21Vianet (China), even though Entra has an authority there. There is no Teams workflow to send to there, so do not use `entra` there.
-    - In GCC, GCC High and DoD the connector's card actions need the "User" posting option, per [the Teams connector reference](https://learn.microsoft.com/en-us/connectors/teams/). A webhook that answers 2xx can still fail downstream.
+    - In GCC, GCC High and DoD the workflow's post action must post as User, not Flow bot, per [the Teams connector reference](https://learn.microsoft.com/en-us/connectors/teams/). A webhook that answers 2xx can still fail downstream.
   - `entra` is refused on any other type and together with `bearer_token`; the error names the channel and the field, never a value.
   - Wardynd keeps the token in memory only, until five minutes (or half its life, if shorter) before it expires, and makes one token request however many messages are waiting.
   - A failed token request is remembered for 30 seconds, so a wrong secret costs one request per half minute.
+    - A send that is cancelled by its own caller is not remembered. A send that runs out of time waiting on the token endpoint is, as `token_timeout`.
   - A 401 from the trigger drops the token held by that replica only; nothing is stored.
     - The retry may be claimed by another replica, which then uses its own cached token until it expires or the trigger refuses it too.
     - A refused token therefore costs at most the existing five attempts, however many replicas share the queue.
@@ -2283,7 +2284,8 @@ drops duplicates on `delivery_id`. A row that is retried keeps its `delivery_id`
     - `token_timeout`, `token_tls_verify` and `token_dial` (retried),
     - `token_error:<code>` for a recognised OAuth code such as `invalid_client`, and `token_http_status:<code>` for any other answer (retried only on 408, 429 and 5xx),
     - `token_redirect_refused` (not retried), and `token_malformed` for an answer with no usable token (retried).
-  - A 401 from the trigger on an `entra` channel is retried with a new token as `http_status:401`; a 403 is final.
+  - A 401 from the trigger on an `entra` channel is retried as `http_status:401`, after that replica drops its token; a 403 is final.
+    - Another replica may claim the retry and use its own cached token, so a new token on the next attempt is not guaranteed.
   - Terminal rows older than 30 days are deleted, 500 per tick.
 
 **A per-run budget.** One run creates at most 25 tier-0 outbox rows per hour per route, or one raise's

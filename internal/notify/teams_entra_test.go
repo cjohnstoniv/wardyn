@@ -445,9 +445,31 @@ func TestEntraBodyReadTimeoutIsATimeout(t *testing.T) {
 	if _, triggers := f.counts(); triggers != 0 {
 		t.Fatalf("the trigger was contacted %d times", triggers)
 	}
+}
+
+// A caller whose deadline ran out waiting on the endpoint leaves a memo: the next caller inside the window gets
+// token_timeout without a request, and one after it fetches again.
+func TestEntraDeadlineExpiryIsRemembered(t *testing.T) {
+	f := newFakeEntra(t)
+	f.set(func(f *fakeEntra) { f.stall = true })
+	ch := f.channel(t, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if class, _ := notify.SendForEntraTest(ctx, ch, f.srv.Client(), cardBody, entraT0); class != "token_timeout" {
+		t.Fatalf("class %q, want token_timeout", class)
+	}
 	f.set(func(f *fakeEntra) { f.stall = false })
-	if class, _ := send(t, f, ch, entraT0.Add(time.Second)); class != "" {
-		t.Fatalf("a send after a caller's own deadline got class %q, want success", class)
+	if class, retry := send(t, f, ch, entraT0.Add(5*time.Second)); class != "token_timeout" || !retry {
+		t.Fatalf("inside the window: class %q retry %v, want the remembered token_timeout", class, retry)
+	}
+	if tokens, _ := f.counts(); tokens != 1 {
+		t.Fatalf("%d token requests inside the window, want 1", tokens)
+	}
+	if class, _ := send(t, f, ch, entraT0.Add(time.Minute)); class != "" {
+		t.Fatalf("after the window: class %q", class)
+	}
+	if tokens, _ := f.counts(); tokens != 2 {
+		t.Fatalf("%d token requests after the window, want 2", tokens)
 	}
 }
 
