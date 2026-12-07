@@ -387,6 +387,7 @@ type svcStore struct {
 	gmu       sync.Mutex
 	activated bool
 	cleanups  map[string]store.ServiceGrantCleanup
+	meta      map[string]store.ServiceGrantSecretMeta
 	status    map[string]store.ServiceGrantStatusRow
 	seen      map[string]time.Time
 	now       func() time.Time
@@ -704,7 +705,25 @@ func (s *svcStore) ServiceGrantDoc(ctx context.Context) (store.ServiceGrantDoc, 
 	for uid, c := range s.cleanups {
 		doc.Cleanups[uid] = c
 	}
+	doc.SecretMeta = map[string]store.ServiceGrantSecretMeta{}
+	for uid, m := range s.meta {
+		doc.SecretMeta[uid] = m
+	}
 	return doc, nil
+}
+
+func (s *svcStore) PutServiceGrantSecretMeta(_ context.Context, uid string, meta store.ServiceGrantSecretMeta) error {
+	s.gmu.Lock()
+	defer s.gmu.Unlock()
+	if s.meta == nil {
+		s.meta = map[string]store.ServiceGrantSecretMeta{}
+	}
+	if meta == (store.ServiceGrantSecretMeta{}) {
+		delete(s.meta, uid)
+	} else {
+		s.meta[uid] = meta
+	}
+	return nil
 }
 
 func (s *svcStore) SettleServiceGrantCleanup(_ context.Context, uid, claimID string) (bool, error) {

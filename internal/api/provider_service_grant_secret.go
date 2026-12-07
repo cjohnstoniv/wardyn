@@ -15,6 +15,7 @@ import (
 	"sort"
 
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 )
 
 // serviceGrantMaskGeneration is the masking registry's generation snapshot, taken before a credential is read.
@@ -35,10 +36,10 @@ func (s *Server) noteServiceGrantMasked(name string) {
 	s.svcGrant.masked[name] = true
 }
 
-// applyServiceGrantSecretMask makes value the one current mask of the record's name, retiring any other. The
-// caller holds the name's lock.
-func (s *Server) applyServiceGrantSecretMask(gen int64, name, value string) error {
-	if err := s.cfg.MaskRegistry.AddGlobal(gen, "", name, s.cfg.Now(), []byte(value)); err != nil {
+// applyServiceGrantSecretMask makes the record's secrets, the current one and any staged one, the current masks
+// of the record's name, retiring any other. The caller holds the name's lock.
+func (s *Server) applyServiceGrantSecretMask(gen int64, name string, rec serviceGrantRecord) error {
+	if err := s.cfg.MaskRegistry.AddGlobal(gen, "", name, s.cfg.Now(), rec.maskValues()...); err != nil {
 		return err
 	}
 	s.noteServiceGrantMasked(name)
@@ -86,7 +87,7 @@ func (s *Server) readServiceGrantRecord(ctx context.Context, name string) (servi
 	if !maskableServiceSecret(rec.ClientSecret) {
 		return serviceGrantRecord{}, svcFail(svcReasonSecretUnmaskable, true)
 	}
-	if err := s.applyServiceGrantSecretMask(gen, name, rec.ClientSecret); err != nil {
+	if err := s.applyServiceGrantSecretMask(gen, name, rec); err != nil {
 		return serviceGrantRecord{}, svcFail(svcReasonUnavailable, false)
 	}
 	return rec, nil
@@ -105,7 +106,12 @@ func (s *Server) putServiceGrantRecord(ctx context.Context, name string, rec ser
 		return ctx.Err()
 	}
 	defer unlock()
-	gen := s.serviceGrantMaskGeneration(ctx)
+	return s.putServiceGrantRecordLocked(ctx, st, name, s.serviceGrantMaskGeneration(ctx), rec)
+}
+
+// putServiceGrantRecordLocked is putServiceGrantRecord's write; the caller holds the name's lock and took gen
+// before it read anything.
+func (s *Server) putServiceGrantRecordLocked(ctx context.Context, st secretstore.Store, name string, gen int64, rec serviceGrantRecord) error {
 	raw, err := json.Marshal(rec)
 	if err != nil {
 		return err
@@ -116,7 +122,47 @@ func (s *Server) putServiceGrantRecord(ctx context.Context, name string, rec ser
 		s.applyLiveServiceGrantRecord(ctx, st, name, gen)
 		return perr
 	}
-	return s.applyServiceGrantSecretMask(gen, name, rec.ClientSecret)
+	return s.applyServiceGrantSecretMask(gen, name, rec)
+}
+
+// errServiceGrantNoRecord and errServiceGrantNothingStaged are editServiceGrantRecord's refusals: no usable
+// record is stored, or the edit needs a staged secret and the record holds none. Nothing is written.
+var (
+	errServiceGrantNoRecord      = errors.New("no usable service grant secret record")
+	errServiceGrantNothingStaged = errors.New("no staged service grant secret")
+)
+
+// editServiceGrantRecord reads the record, applies edit and stores the result whole, all under the name's lock,
+// so a stage, a promotion or a discard never loses another writer's record. A record that is gone or not this
+// shape is errServiceGrantNoRecord; edit's own error is returned as it is. The caller holds the site-config
+// document lock.
+func (s *Server) editServiceGrantRecord(ctx context.Context, name string, edit func(serviceGrantRecord) (serviceGrantRecord, error)) error {
+	st, ok := s.serviceGrantOperatorSecrets()
+	if !ok {
+		return errors.New("no secret store")
+	}
+	unlock, locked := s.svcGrant.lockName(ctx, name)
+	if !locked {
+		return ctx.Err()
+	}
+	defer unlock()
+	gen := s.serviceGrantMaskGeneration(ctx)
+	raw, err := st.Get(secretstore.WithPurpose(ctx, secretstore.PurposeServiceGrant), name)
+	if errors.Is(err, secretstore.ErrNotFound) {
+		return errServiceGrantNoRecord
+	}
+	if err != nil {
+		return err
+	}
+	rec, ok := parseServiceGrantRecord(raw)
+	if !ok {
+		return errServiceGrantNoRecord
+	}
+	next, err := edit(rec)
+	if err != nil {
+		return err
+	}
+	return s.putServiceGrantRecordLocked(ctx, st, name, gen, next)
 }
 
 // applyLiveServiceGrantRecord reads what the store holds and applies it, or retires every value when it holds none.
@@ -127,12 +173,13 @@ func (s *Server) applyLiveServiceGrantRecord(ctx context.Context, st secretstore
 		s.evictServiceGrantSecretMask(name)
 	case err == nil:
 		if rec, ok := parseServiceGrantRecord(raw); ok && maskableServiceSecret(rec.ClientSecret) {
-			_ = s.applyServiceGrantSecretMask(gen, name, rec.ClientSecret)
+			_ = s.applyServiceGrantSecretMask(gen, name, rec)
 		}
 	}
 }
 
-// deleteServiceGrantRecord deletes the record, with the revision when ifRev is set, and retires its masks.
+// deleteServiceGrantRecord deletes the record, with the revision when ifRev is set, retires its masks and clears
+// the dates kept beside it.
 // A delete that fails leaves the masks as they are: the value may still be stored.
 func (s *Server) deleteServiceGrantRecord(ctx context.Context, name string, ifRev *string) error {
 	st, ok := s.serviceGrantOperatorSecrets()
@@ -154,6 +201,10 @@ func (s *Server) deleteServiceGrantRecord(ctx context.Context, name string, ifRe
 	s.evictServiceGrantSecretMask(name)
 	if uid, ok := serviceGrantSecretUID(name); ok {
 		s.dropServiceGrantCache(uid)
+		// The dates kept beside the record go with it; a failure leaves them inert until the next write.
+		if err := s.putServiceGrantSecretMeta(ctx, uid, store.ServiceGrantSecretMeta{}); err != nil {
+			slog.WarnContext(ctx, "wardynd: could not clear a deleted service grant secret's dates", slog.Any("err", err))
+		}
 	}
 	return nil
 }

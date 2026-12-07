@@ -11,6 +11,11 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- A model provider's service grant can now rotate its client secret with an overlap. `PUT /model-providers/{id}/service-grant/secret` with `"stage": true` stores a second secret beside the current one, which stays in use. `POST /model-providers/{id}/service-grant/secret/promote` makes it current, and `DELETE /model-providers/{id}/service-grant/secret/staged` drops it. Token requests never fall back to the staged secret.
+- The same secret write takes an optional `client_secret_valid_until` (RFC 3339). `GET /model-providers` shows the date, and operator setup warns within 14 days of it and shows an error once it has passed. The date is advisory: Wardyn keeps using the secret. A write without the date clears it, and a promotion carries the staged secret's own date.
+
 ## [0.11.2-rc.1] — 2026-12-07
 
 ### Fixed

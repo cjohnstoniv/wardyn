@@ -100,6 +100,7 @@ func (s *Server) setupModelProviderState(ctx context.Context, sc types.SiteConfi
 	}
 	checks = append(checks, s.awsSigV4FallbackChecks(sc, mp)...)
 	checks = append(checks, s.awsSigV4RefusedRunnerChecks(ctx, sc, mp)...)
+	checks = append(checks, s.serviceGrantSecretExpiryChecks(ctx, sc, mp)...)
 	return mp, access, append(checks, s.scrubRefusedRunnerChecks(ctx)...)
 }
 

@@ -351,9 +351,11 @@ var docTierRows = []struct{ route, token string }{
 	{"PUT /api/v1/admin/delegates/{id}/admission", "`PUT /admin/delegates/{id}/admission`"},
 	{"POST /api/v1/admin/portal-issuers/activate", "`POST /admin/portal-issuers/activate`"},
 	{"DELETE /api/v1/admin/portal-issuers/{k}", "`DELETE /admin/portal-issuers/{k}`"},
-	// A model provider's service grant: the four routes share one doc row, each named by its own token.
+	// A model provider's service grant: the six routes share one doc row, each named by its own token.
 	{"PUT /api/v1/model-providers/{id}/service-grant/secret", "`PUT /model-providers/{id}/service-grant/secret`"},
 	{"DELETE /api/v1/model-providers/{id}/service-grant/secret", "`DELETE /model-providers/{id}/service-grant/secret`"},
+	{"POST /api/v1/model-providers/{id}/service-grant/secret/promote", "`POST /model-providers/{id}/service-grant/secret/promote`"},
+	{"DELETE /api/v1/model-providers/{id}/service-grant/secret/staged", "`DELETE /model-providers/{id}/service-grant/secret/staged`"},
 	{"DELETE /api/v1/model-providers/{id}/service-grant", "`DELETE /model-providers/{id}/service-grant`"},
 	{"POST /api/v1/service-grant-cleanups/{uid}/retry", "`POST /service-grant-cleanups/{uid}/retry`"},
 	{"DELETE /api/v1/people/{principal}/credentials", "`DELETE /people/{principal}/credentials`"},
