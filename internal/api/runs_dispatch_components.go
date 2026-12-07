@@ -149,12 +149,21 @@ func componentEnvNames(def types.ComponentDefinition) []string {
 	return append(names, slices.Sorted(maps.Keys(def.Config))...)
 }
 
+// componentMayOverrideEnv is the tool variables dispatch sets as defaults (a toolchain's cache and temp
+// directories, the JVM options, the Go module proxy and checksum database) and a component's value replaces. A
+// component that sets MAVEN_OPTS or GRADLE_OPTS takes the JVM proxy options out of them too. The proxy and trust
+// variables are not here: they are refused by name when a component is written (types.ValidComponentEnvName).
+var componentMayOverrideEnv = map[string]bool{
+	"MAVEN_OPTS": true, "GRADLE_OPTS": true, "GOPROXY": true, "GOSUMDB": true,
+	"GOTMPDIR": true, "GOCACHE": true, "GOMODCACHE": true,
+}
+
 // applyComponentConfigEnv writes the components' plain config into the sandbox
 // environment. It runs after every platform writer and immediately before
 // resolveEnvSecretGrants, and holds a key to that lane's rules: it never
 // replaces a variable dispatch already set to a non-empty value (the proxy
-// variables, the trust bundle, a toolchain's), and never sets a WARDYN_* or
-// model-provider variable. The gate refused the names it could at all three
+// variables, the trust bundle) unless it is a tool variable in componentMayOverrideEnv, and never sets a
+// WARDYN_* or model-provider variable. The gate refused the names it could at all three
 // doors; this is the same question asked where the value is written, where
 // the platform's own variables are known.
 //
@@ -165,7 +174,7 @@ func (s *Server) applyComponentConfigEnv(ctx context.Context, run types.AgentRun
 	for _, c := range config {
 		var dropped []string
 		for _, k := range slices.Sorted(maps.Keys(c.env)) {
-			if !validEnvVarName(k) || strings.HasPrefix(k, "WARDYN_") || modelEnvNames[k] || sandboxEnv[k] != "" {
+			if !validEnvVarName(k) || strings.HasPrefix(k, "WARDYN_") || modelEnvNames[k] || (sandboxEnv[k] != "" && !componentMayOverrideEnv[k]) {
 				dropped = append(dropped, k)
 				continue
 			}

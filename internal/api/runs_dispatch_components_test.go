@@ -581,3 +581,24 @@ func TestDispatch_ARunOffTheLaneKeepsTheRedirectsToken(t *testing.T) {
 		t.Error("want the redirect's token injection audited as a success, and no lane row")
 	}
 }
+
+// A component's plain config replaces the tool variables dispatch sets as defaults (componentMayOverrideEnv), and
+// still never the proxy or trust variables: the operator's GOCACHE and MAVEN_OPTS win, an unset default is filled.
+func TestDispatch_ComponentConfigReplacesAToolDefault(t *testing.T) {
+	srv, _, _, run := dispatchTeardownFixture(t, &fakeRunner{}, types.RunPending)
+	env := map[string]string{"GOCACHE": "/home/agent/.cache/go-build", "MAVEN_OPTS": "-Dhttp.proxyHost=wardyn-proxy", "HTTPS_PROXY": "http://wardyn-proxy:3128"}
+	srv.applyComponentConfigEnv(context.Background(), run, []componentConfig{
+		{ordinal: 0, source: componentSourceOrg, env: map[string]string{
+			"GOCACHE": "/data/go-build", "MAVEN_OPTS": "-Xmx2g", "GOPROXY": "https://goproxy.corp.example", "HTTPS_PROXY": "http://elsewhere.example:1",
+		}},
+	}, env)
+	want := map[string]string{"GOCACHE": "/data/go-build", "MAVEN_OPTS": "-Xmx2g", "GOPROXY": "https://goproxy.corp.example", "HTTPS_PROXY": "http://wardyn-proxy:3128"}
+	if len(env) != len(want) {
+		t.Fatalf("env = %v, want %v", env, want)
+	}
+	for k, v := range want {
+		if env[k] != v {
+			t.Errorf("env[%s] = %q, want %q", k, env[k], v)
+		}
+	}
+}
