@@ -62,48 +62,98 @@ func (k completionKind) missing() string {
 // run.complete is the newest there is. A row with the agent's own code wins over one without; a row that says the
 // agent never started wins over one that is merely without an exit. The Action re-check stays, to keep this correct
 // against a wardynd too old to know the filter.
-func completionOf(ctx context.Context, c *sdk.Client, runID uuid.UUID) (code int, kind completionKind) {
-	events, _, err := c.AuditEventsPage(ctx, runID, sdk.AuditFilter{ActionPrefix: "run.complete"})
-	if err != nil {
-		return 0, completionUnreadable
+//
+// partial is set when a later page failed (or the window ended) after only a row that says the agent never started or
+// has no exit of its own: that is weaker evidence than a read of every page could give, so the caller reads again and
+// keeps it as the fallback. An exit already read stands whatever a later page does.
+func completionOf(ctx context.Context, c *sdk.Client, runID uuid.UUID) (code int, kind completionKind, partial bool) {
+	f := completionFold{kind: completionAbsent}
+	err := completionPages(ctx, c, runID, func(e types.AuditEvent) {
+		if e.Action == "run.complete" {
+			f.add(e)
+		}
+	})
+	switch {
+	case err == nil, f.kind == completionCode:
+		return f.code, f.kind, false
+	case f.kind == completionAbsent || f.kind == completionUnreadable:
+		return 0, completionUnreadable, false
 	}
-	kind = completionAbsent
-	for _, e := range events {
-		if e.Action != "run.complete" {
-			continue
-		}
-		var d struct {
-			ExitCode    *int   `json:"exit_code"`
-			ExecStarted *bool  `json:"exec_started"`
-			Reason      string `json:"reason"`
-			State       string `json:"state"`
-			Error       any    `json:"error"`
-			Panic       any    `json:"panic"`
-		}
-		if json.Unmarshal(e.Data, &d) != nil { // a payload that does not decode is not a row that says there was no exit
-			if kind == completionAbsent {
-				kind = completionUnreadable
-			}
-			continue
-		}
-		switch {
-		case d.State == "" && (d.Error != nil || d.Panic != nil) && (d.ExecStarted == nil || *d.ExecStarted):
-			// A diagnostic row (a watcher panic, a probe failure, a failed state write) is written without ending the
-			// run, and the real completion can follow: it is unresolved, as an absent row is. Only a row that carries
-			// the run's end (its state) or says the agent never started resolves the wait.
-		case d.ExecStarted != nil && !*d.ExecStarted:
-			if kind != completionCode {
-				kind = completionNoAgent
-			}
-		case d.ExitCode == nil || *d.ExitCode < 0 || d.Reason == kernelEnforceLostReason:
-			if kind == completionAbsent || kind == completionUnreadable {
-				kind = completionNoExit
-			}
-		default:
-			code, kind = *d.ExitCode, completionCode
-		}
+	return f.code, f.kind, true
+}
+
+// completionFold is what the run.complete rows read so far say, folded one row at a time.
+type completionFold struct {
+	code int
+	kind completionKind
+}
+
+// add folds one run.complete row in: see completionOf for the precedence among the kinds.
+func (f *completionFold) add(e types.AuditEvent) {
+	var d struct {
+		ExitCode    *int   `json:"exit_code"`
+		ExecStarted *bool  `json:"exec_started"`
+		Reason      string `json:"reason"`
+		State       string `json:"state"`
+		Error       any    `json:"error"`
+		Panic       any    `json:"panic"`
 	}
-	return code, kind
+	if json.Unmarshal(e.Data, &d) != nil { // a payload that does not decode is not a row that says there was no exit
+		if f.kind == completionAbsent {
+			f.kind = completionUnreadable
+		}
+		return
+	}
+	switch {
+	case d.State == "" && (d.Error != nil || d.Panic != nil) && (d.ExecStarted == nil || *d.ExecStarted):
+		// A diagnostic row (a watcher panic, a probe failure, a failed state write) is written without ending the
+		// run, and the real completion can follow: it is unresolved, as an absent row is. Only a row that carries
+		// the run's end (its state) or says the agent never started resolves the wait.
+	case d.ExecStarted != nil && !*d.ExecStarted:
+		if f.kind != completionCode {
+			f.kind = completionNoAgent
+		}
+	case d.ExitCode == nil || *d.ExitCode < 0 || d.Reason == kernelEnforceLostReason:
+		if f.kind == completionAbsent || f.kind == completionUnreadable {
+			f.kind = completionNoExit
+		}
+	default:
+		f.code, f.kind = *d.ExitCode, completionCode
+	}
+}
+
+// completionPages hands each run.complete row to each, page by page: a page the server marks truncated is followed,
+// under the same context, so a row on a later page (a server that pages, or one that ignores the filter) is seen. It
+// stops at a page that adds no row it has not seen (an empty page, or the same page again); pages that keep advancing
+// are read until ctx ends, and a read that ctx cuts short while the server still has more is an error, not an end. A
+// page that fails returns its error; the rows of the pages before it were already handed over.
+func completionPages(ctx context.Context, c *sdk.Client, runID uuid.UUID, each func(types.AuditEvent)) error {
+	seen := map[uuid.UUID]struct{}{}
+	offset := 0
+	for {
+		page, truncated, err := c.AuditEventsPage(ctx, runID, sdk.AuditFilter{ActionPrefix: "run.complete"}, sdk.ListOpts{Offset: offset})
+		if err != nil {
+			return err
+		}
+		fresh := 0
+		for _, e := range page {
+			if e.ID != uuid.Nil { // a row with no id cannot be told from another: it counts as new
+				if _, dup := seen[e.ID]; dup {
+					continue
+				}
+				seen[e.ID] = struct{}{}
+			}
+			fresh++
+			each(e)
+		}
+		if !truncated || fresh == 0 {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		offset += len(page)
+	}
 }
 
 // reasonBudget bounds the lookup of a failed run's reason after the completion window, from the wait's context: the
@@ -127,12 +177,20 @@ func exitOf(ctx context.Context, c *sdk.Client, runID uuid.UUID, run types.Agent
 		return *run.ExitCode, completionCode, run
 	}
 	if run.State != types.RunFailed {
-		code, kind := completionOf(ctx, c, runID)
+		code, kind, _ := completionOf(ctx, c, runID)
 		return code, kind, run
 	}
 	last := completionUnreadable // nothing has completed yet
+	// weak is the weaker evidence of a read a later page cut: read again, and the fallback if the window ends.
+	var weak struct {
+		code int
+		kind completionKind
+	}
 	for {
-		code, kind := completionOf(ctx, c, runID)
+		code, kind, partial := completionOf(ctx, c, runID)
+		if partial {
+			weak.code, weak.kind, kind = code, kind, completionUnreadable
+		}
 		if kind == completionUnreadable && ctx.Err() != nil {
 			kind = last // cut by the window, not unreadable in itself
 		}
@@ -156,6 +214,9 @@ func exitOf(ctx context.Context, c *sdk.Client, runID uuid.UUID, run types.Agent
 		}
 		select {
 		case <-ctx.Done():
+			if weak.kind != completionAbsent && (kind == completionAbsent || kind == completionUnreadable) {
+				return weak.code, weak.kind, run
+			}
 			return code, kind, run
 		case <-time.After(waitPollInterval):
 		}

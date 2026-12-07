@@ -2081,10 +2081,15 @@ func (livePeerConn) SendRequest(string, bool, []byte) (bool, []byte, error) { re
 func (c livePeerConn) Close() error                                         { close(c.closed); return nil }
 
 // The keepalive recheck tells "unknown" from "gone": a failed store read keeps an idle connection for the session
-// budget (an hour here), every other reason closes it. One case per arm.
+// budget (an hour here), every other reason closes it. One case per arm. The test waits on events, never a time
+// window: a closing arm on the close, a keeping arm on keepChecks rechecks having run with the connection still open.
+// The liveness is marked on every recheck and an unanswered keepalive never trips, so a loaded runner cannot make the
+// liveness checks, which this test does not cover, close the connection.
 func TestSSHProbeConnRecheckArms(t *testing.T) {
+	const keepChecks = 5
 	prev := setSSHKeepaliveEvery(20 * time.Millisecond)
-	t.Cleanup(func() { setSSHKeepaliveEvery(prev) })
+	prevN := sshUnansweredNS.Swap(1000)
+	t.Cleanup(func() { setSSHKeepaliveEvery(prev); sshUnansweredNS.Store(prevN) })
 	srv := newHarness(t).srv
 	for _, tc := range []struct {
 		name, reason string
@@ -2100,21 +2105,38 @@ func TestSSHProbeConnRecheckArms(t *testing.T) {
 			c := livePeerConn{closed: make(chan struct{})}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
+			live := newSSHLiveness()
 			var checks atomic.Int32
+			enough := make(chan struct{})
 			b := testBudget(srv, time.Hour, 5*time.Millisecond)
-			go sshProbeConn(ctx, c, b, func() (string, bool) { checks.Add(1); return tc.reason, sshRecheckUnread(nil, tc.reason) }, nil)
+			go sshProbeConn(ctx, c, b, func() (string, bool) {
+				live.mark()
+				if checks.Add(1) == keepChecks {
+					close(enough)
+				}
+				return tc.reason, sshRecheckUnread(nil, tc.reason)
+			}, live)
 			select {
 			case <-c.closed:
 				if !tc.wantClosed {
 					t.Fatalf("%q closed an idle connection", tc.reason)
 				}
-			case <-time.After(400 * time.Millisecond):
+			case <-enough:
 				if tc.wantClosed {
-					t.Fatalf("%q did not close the connection", tc.reason)
+					select {
+					case <-c.closed:
+					case <-time.After(5 * time.Second):
+						t.Fatalf("%q did not close the connection", tc.reason)
+					}
+					return
 				}
-				if checks.Load() < 3 {
-					t.Fatalf("only %d rechecks in 400ms; the keep arm proved nothing", checks.Load())
+				select {
+				case <-c.closed:
+					t.Fatalf("%q closed an idle connection after %d rechecks", tc.reason, keepChecks)
+				default:
 				}
+			case <-time.After(30 * time.Second):
+				t.Fatalf("%q: neither a close nor %d rechecks in 30s", tc.reason, keepChecks)
 			}
 		})
 	}

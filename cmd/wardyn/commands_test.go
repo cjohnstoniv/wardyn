@@ -3092,6 +3092,34 @@ func TestSessionsListCmd(t *testing.T) {
 	}
 }
 
+// An unrevoked token past its expiry lists as expired, not active; a revoked one stays revoked whatever its expiry.
+func TestSessionsListCmd_ExpiredToken(t *testing.T) {
+	past, future := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	srv := newCmdServer(t, http.StatusOK, []types.APIToken{
+		{ID: uuid.New(), Principal: "alice", Role: "member", Name: "lapsed", CreatedAt: time.Now(), ExpiresAt: &past},
+		{ID: uuid.New(), Principal: "bob", Role: "member", Name: "current", CreatedAt: time.Now(), ExpiresAt: &future},
+		{ID: uuid.New(), Principal: "carol", Role: "member", Name: "both", CreatedAt: time.Now(), ExpiresAt: &past, RevokedAt: &past},
+	})
+	root := rootCmd()
+	out := &strings.Builder{}
+	root.SetArgs([]string{"session", "list", "--url", srv.URL, "--token", "tok"})
+	root.SetOut(out)
+	root.SetErr(&strings.Builder{})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("session list returned error: %v", err)
+	}
+	want := map[string]string{"alice": "expired", "bob": "active", "carol": "revoked"}
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n")[1:] {
+		f := strings.Fields(line)
+		if len(f) < 8 {
+			t.Fatalf("short row %q", line)
+		}
+		if got := f[len(f)-2]; got != want[f[1]] {
+			t.Errorf("%s state = %q, want %q (row %q)", f[1], got, want[f[1]], line)
+		}
+	}
+}
+
 func TestSessionsListCmd_JSON(t *testing.T) {
 	srv := newCmdServer(t, http.StatusOK, []types.APIToken{
 		{Principal: "alice", Role: "member", Name: "laptop", CreatedAt: time.Now()},

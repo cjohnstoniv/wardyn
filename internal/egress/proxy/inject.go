@@ -208,6 +208,9 @@ func transientResolveFailure(err error) bool {
 // whose host fails the exact allowlist is rejected — injection must never widen egress or leak a
 // secret to a wildcard/approved host — and so is a second rule for a host that already has one.
 // Any mint failure fails the whole startup closed.
+//
+// Kept without a production caller: the engine builds through buildInjectorFor with its mask key, and the injection
+// tests (inject_test.go, placeholder_test.go and the rest) use this form with the default one.
 func buildInjector(ctx context.Context, base string, token *tokenSource, pol *Policy, rules []InjectionConfig, client *http.Client) (*injector, error) {
 	return buildInjectorFor(ctx, uuid.Nil, false, base, token, pol, rules, client)
 }

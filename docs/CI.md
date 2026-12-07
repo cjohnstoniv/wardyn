@@ -107,7 +107,7 @@ A run's model credential is its owner's, and CI is no exception. So `ci-run.sh` 
 | `5` | network — couldn't reach the control plane at all (DNS, connection refused, TLS) |
 | `124` | `run --wait` and `run wait-ready`: the wait timed out (the run is not ended); see [below](#exit-124) |
 | `1` | the invocation failed **locally**: a usage error, an unreadable `--policy-file`, and more; see [below](#exit-1) |
-| _task's own code_ | `run --wait`: the run ended `FAILED`. The exit is the task's own code from the `run.complete` audit event. When none was recorded, or it was `0`, the CLI says so and exits `1` (never `0` on `FAILED`) |
+| _task's own code_ | `run --wait`: the run ended `FAILED`. The exit is the task's own code, from `exit_code` or `run.complete`. When none was recorded, or it was `0`, the CLI says so and exits `1` (never `0` on `FAILED`) |
 | _ssh's own remote status_ | `wardyn run ssh` (once connected): ssh(1)'s own remote exit status; see [below](#sshs-own-remote-status) |
 | _clean detach = `0`_ | `wardyn attach`: a clean detach is `0`; see [below](#clean-detach) |
 - Commands with codes of their own:

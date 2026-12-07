@@ -624,6 +624,9 @@ func (n netResolver) LookupIP(host string) ([]net.IP, error) {
 // ever admitted. Kept as the exported, unconditional guard so every existing
 // caller/test keeps today's behavior; see vetHostLift for the internal-host
 // exception (Proxy.vetHost).
+//
+// Kept without a production caller: the proxy vets through vetHostLift, and the guard tests (policy_test.go,
+// noncanonical_literal_ip_test.go) pin the unconditional form, the one that never lifts a block.
 func VetHost(host string, res resolver) IPGuardResult {
 	return vetHostLift(host, res, nil)
 }

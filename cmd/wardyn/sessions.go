@@ -105,10 +105,7 @@ func sessionListCmd(client clientFn) *cobra.Command {
 			// flow the same way short()'s own doc warns against for run/policy ids.
 			fmt.Fprintln(tw, "ID\tPRINCIPAL\tROLE\tNAME\tCREATED\tLAST_USED\tSTATE\tKIND")
 			for _, t := range toks {
-				state := "active"
-				if t.RevokedAt != nil {
-					state = "revoked"
-				}
+				state := tokenState(t, time.Now())
 				lastUsed := "-"
 				if t.LastUsedAt != nil {
 					lastUsed = t.LastUsedAt.Format(time.RFC3339)
@@ -121,6 +118,18 @@ func sessionListCmd(client clientFn) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit raw JSON")
 	return cmd
+}
+
+// tokenState is a token's state in the listing: revoked first, then expired (the server refuses an expired token at
+// authentication, so it is not active), else active.
+func tokenState(t types.APIToken, now time.Time) string {
+	switch {
+	case t.RevokedAt != nil:
+		return "revoked"
+	case t.ExpiresAt != nil && !t.ExpiresAt.After(now):
+		return "expired"
+	}
+	return "active"
 }
 
 // listAllAPITokens fetches GET /api/v1/tokens directly — see sessionListCmd's
