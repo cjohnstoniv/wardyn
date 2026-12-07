@@ -958,10 +958,12 @@ func (s *Server) handleResumeRun(w http.ResponseWriter, r *http.Request) {
 		writeErrorReason(w, http.StatusBadGateway, reasonRunResumeFailed, "resuming the run failed; try again")
 		return
 	}
-	// The pause a newer person or sweep landed after the thaw is the answer, as for a stopped pause.
+	// The pause a newer person or sweep landed after the thaw is the answer, as for a stopped pause. The thaw is done
+	// either way, so a re-read that fails leaves paused out (unknown) rather than refusing a resume that happened.
 	paused, err := s.pausedAfterThaw(r.Context(), run.ID)
 	if err != nil {
-		writeErrorReason(w, http.StatusBadGateway, reasonRunResumeFailed, "resuming the run failed; try again")
+		slog.WarnContext(r.Context(), "wardynd: a resumed run's pause state could not be read back", slog.String("run_id", run.ID.String()), slog.Any("err", err))
+		writeJSON(w, http.StatusOK, map[string]any{"id": run.ID})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": run.ID, "paused": paused})

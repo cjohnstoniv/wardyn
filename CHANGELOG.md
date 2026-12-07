@@ -13,7 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
-- `POST /api/v1/runs/{id}/resume` on a frozen run now answers the run's own `paused` flag, read after the thaw, instead of a fixed `false`: a pause that lands once the thaw is done is reported as paused, as a stopped run's resume already did.
+- `POST /api/v1/runs/{id}/resume` on a frozen run now answers the run's own `paused` flag, read after the thaw, instead of a fixed `false`: a pause that lands once the thaw is done is reported as paused, as a stopped run's resume already did. If the run cannot be read back after the thaw, the answer leaves `paused` out.
 
 ## [0.11.1-rc.1] — 2026-12-07
 
