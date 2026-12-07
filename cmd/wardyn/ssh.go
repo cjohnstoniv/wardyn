@@ -177,7 +177,8 @@ var gatewayDNSName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])
 // sshTarget is `wardyn run ssh --json`'s output: everything an external tool needs
 // to dial a sandbox over the gateway. Port is always populated (22 when the
 // advertised address names none) so a consumer never has to apply ssh's
-// default itself; Command is the exact `ssh` invocation --print would show.
+// default itself; Command is the key-form `ssh` invocation (on the ticket
+// path --print shows the ssh-proxy form instead).
 type sshTarget struct {
 	Host               string `json:"host"`
 	Port               int    `json:"port"`
