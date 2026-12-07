@@ -4,7 +4,6 @@
 package imageadmit
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -197,14 +196,6 @@ func registryDown(err error) bool {
 	return errors.As(err, &u) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 }
 
-// errText is err's text, "" for nil.
-func errText(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
-}
-
 func unavailable(ref Ref, digest string, err error) Verdict {
 	return Verdict{Reason: AdmissionUnavailable, Digest: digest, Detail: unavailableDetail(ref, err)}
 }
@@ -230,6 +221,9 @@ func unavailableDetail(ref Ref, err error) string {
 			}
 			return "checking images from " + ref.Registry + " got 401 — no credential for it in WARDYN_REGISTRY_AUTH_FILE"
 		case CauseForbidden:
+			if u.Identity {
+				return ref.Registry + " answered 403 to wardynd's workload identity: it needs AcrPull on the registry, and the registry's network rules must allow wardynd"
+			}
 			return "checking images from " + ref.Registry + " got 403"
 		case CauseTLS:
 			return "a TLS certificate met while checking images from " + ref.Registry + " is not trusted (WARDYN_TRUSTED_CA_FILE)"
@@ -242,7 +236,7 @@ func unavailableDetail(ref Ref, err error) string {
 		case CauseAuthFile:
 			return "WARDYN_REGISTRY_AUTH_FILE could not be read"
 		case CauseIdentity:
-			return "wardynd's workload identity could not get an Entra token: " + cmp.Or(errText(u.Err), "no detail")
+			return "wardynd's workload identity could not get an Entra token for " + ref.Registry + ": the operator must check the workload identity setup"
 		}
 		return "a host met while checking images from " + ref.Registry + " could not be reached"
 	}
@@ -309,6 +303,16 @@ func LogCause(err error) string {
 		return "too_large"
 	}
 	return "other"
+}
+
+// LogDetail is the underlying error of an Entra failure of the workload identity, for wardynd's log beside LogCause,
+// where the operator reads it; the member's sentence (unavailableDetail) never carries it. "" for any other error.
+func LogDetail(err error) string {
+	var u *Unavailable
+	if errors.As(err, &u) && u.Cause == CauseIdentity && u.Err != nil {
+		return u.Err.Error()
+	}
+	return ""
 }
 
 // LogRegistry is the registry the image ref names, for wardynd's log beside LogCause; "" when the error is
