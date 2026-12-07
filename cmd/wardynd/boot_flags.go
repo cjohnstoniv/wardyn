@@ -475,6 +475,9 @@ type bootFlags struct {
 	// serviceTokenMaxTTL caps a service identity's newly minted tokens in place of apiTokenMaxTTL when
 	// set — see api.Config.ServiceTokenMaxTTL. Zero is off.
 	serviceTokenMaxTTL *time.Duration
+	// serviceTokenWarnDays is how many days before a service identity's API token expires its expiry sweep
+	// writes the token's service_identity.token.expiring row (startServiceTokenExpirySweeper). Zero is off.
+	serviceTokenWarnDays *int
 	// roleStampTTL bounds how old an API token's or console session's role
 	// stamp may be — see api.Config.RoleStampTTL. Zero is off.
 	roleStampTTL *time.Duration
@@ -826,6 +829,7 @@ func parseBootFlags() *bootFlags {
 		sshRoleTTL:             flagDuration("ssh-role-ttl", "WARDYN_SSH_ROLE_TTL", 24*time.Hour, "how stale a registered SSH key's admin-override stamp may be before the gateway refuses it (duration)"),
 		apiTokenMaxTTL:         flagDuration("api-token-max-ttl", "WARDYN_API_TOKEN_MAX_TTL", 0, "longest lifetime a newly minted API token may have; a mint that asks for none gets this, one that asks for more is clamped to it (duration; 0 = no cap)"),
 		serviceTokenMaxTTL:     flagDuration("service-token-max-ttl", "WARDYN_SERVICE_TOKEN_MAX_TTL", 0, "longest lifetime a token minted for a service identity may have, in place of -api-token-max-ttl, which it may exceed (duration; 0 = off; at most 2160h, 90 days)"),
+		serviceTokenWarnDays:   flagIntEnv("service-token-expiry-warn-days", "WARDYN_SERVICE_TOKEN_EXPIRY_WARN_DAYS", 14, "how many days before a service identity's API token expires an audit row warns of it, once per token (integer; 0 = off; at most 90)"),
 		allowUnknownMigrations: flagBool("allow-unknown-migrations", "WARDYN_ALLOW_UNKNOWN_MIGRATIONS", false, "BREAK-GLASS: boot even though the database records migrations this wardynd does not ship (a newer wardynd migrated it). Normally refused — a downgrade is unsupported; restore the pre-upgrade dump instead"),
 	}
 	flag.Parse()
@@ -863,6 +867,7 @@ func finalizeBootFlags(f *bootFlags) {
 	exitOnBadStartAfterReadback(f)
 	exitOnBadRunUsage(f)
 	exitOnBadServiceTokenMaxTTL(f)
+	exitOnBadServiceTokenExpiryWarnDays(f)
 }
 
 // exitOnBadServiceTokenMaxTTL exits on a WARDYN_SERVICE_TOKEN_MAX_TTL validateServiceTokenMaxTTL refuses.

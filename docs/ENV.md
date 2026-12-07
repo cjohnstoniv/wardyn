@@ -420,6 +420,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_SSH_ROLE_TTL` | duration | `24h` | how stale a registered SSH key's admin-override stamp may be before `sshAuth` refuses the override (flag `-ssh-role-ttl`); since 0.8.5 it bounds only runs with no personal owner. [Details](#wardyn_ssh_role_ttl) |
 | `WARDYN_API_TOKEN_MAX_TTL` | duration | (unset: no cap) | longest lifetime a newly minted per-user API token may have (flag `-api-token-max-ttl`); with no cap set, an omitted TTL means the token never expires. [Details](#wardyn_api_token_max_ttl) |
 | `WARDYN_SERVICE_TOKEN_MAX_TTL` | duration | (unset: off) | longest lifetime a newly minted service identity token may have, in place of `WARDYN_API_TOKEN_MAX_TTL` and possibly above it, at most 90 days (flag `-service-token-max-ttl`). [Details](#wardyn_service_token_max_ttl) |
+| `WARDYN_SERVICE_TOKEN_EXPIRY_WARN_DAYS` | int | `14` | days before a service identity's API token expires that an audit row warns of it, once per token; `0` turns it off (flag `-service-token-expiry-warn-days`). [Details](#wardyn_service_token_expiry_warn_days) |
 | `WARDYN_CLI_SIGN_IN` | bool | `false` | lets `wardyn login` sign a CLI in through the console (flag `-cli-sign-in`); needs SSO. [Details](#wardyn_cli_sign_in) |
 | `WARDYN_CLI_PASTE_SIGN_IN` | bool | `false` | lets `wardyn login --no-browser` sign in by pasting a code from the console, for a computer with no browser (flag `-cli-paste-sign-in`). [Details](#wardyn_cli_paste_sign_in) |
 | `WARDYN_CLI_FILE_STORE` | bool | `true` | lets a computer with no keychain keep its CLI sign-in in a file only its owner can read, capped at 7 days; `false` refuses those sign-ins (flag `-cli-file-store`). [Details](#wardyn_cli_file_store) |
@@ -1073,6 +1074,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Read once at boot.
 - A channel needs `id`, `type` (`webhook`, `teams`, `slack` or `smtp`) and, except for `smtp`, `url`.
 - `redact_requester` is an optional per-channel flag that omits the run owner from its messages.
+- `service_token_expiring` is an optional per-channel flag, default off, that also sends the channel the notice that a service identity's API token is about to expire; see [`WARDYN_SERVICE_TOKEN_EXPIRY_WARN_DAYS`](#wardyn_service_token_expiry_warn_days).
 - Optional `routes` choose channels by approval `kinds` and leaf governance unit `units` ids (never names) through up to 5 ascending escalation `tiers` (`after`, `channels`, `notify` of `run_owner`, `profile_contact` or `unit_admins`).
 - `unit_admins` notifies user-subject unit-admin grants on the run's unit chain only; see OPERATIONS.
 - And boot refuses an unknown channel or kind, bad tiers, or `run_owner` on a redacting channel.
@@ -2287,6 +2289,14 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Boot refuses a negative value or one above `2160h` (90 days), the most a service token can live.
 - A service token is a bearer, bound to no workload or network: a longer lifetime than your people's tokens is a deliberate widening.
 - A person's tokens, inbound ones included, and tokens exchanged under an inbound trust do not read it. It never changes a token already minted.
+
+### `WARDYN_SERVICE_TOKEN_EXPIRY_WARN_DAYS`
+
+- How many days before a service identity's API token expires the expiry sweep warns of it (flag `-service-token-expiry-warn-days`). Default `14`.
+- The warning is one `service_identity.token.expiring` audit row per token, naming the identity, its sponsor and the expiry; `target` is the token id. Route it from your audit sinks, or set `service_token_expiring` on a `WARDYN_APPROVAL_NOTIFY` channel to tell the sponsor.
+- The sweep runs hourly on the sweeper leader. A revoked or already expired token is never warned, and a token is warned once.
+- `0` turns the warning off. Boot refuses a negative value or one above `90`, the most a service token can live.
+- Inbound tokens, tokens exchanged under an inbound trust and a person's tokens are not warned.
 
 ### `WARDYN_CLI_SIGN_IN`
 
