@@ -583,8 +583,8 @@ func TestDispatch_ARunOffTheLaneKeepsTheRedirectsToken(t *testing.T) {
 }
 
 // An organisation component's plain config replaces dispatch's temp and cache directories and extends its JVM
-// options (so the proxy -D options stay, with no JAVA_TOOL_OPTIONS export to fall back on, and the component's later
-// -D wins). It never touches the proxy or trust variables, GOPROXY (only the site's artifact redirect sets it) or a
+// options: the component's options come first and dispatch's proxy -D options follow, so Wardyn's proxy properties
+// win a conflict (the JVM keeps the last -D) with no JAVA_TOOL_OPTIONS export to fall back on. It never touches the proxy or trust variables, GOPROXY (only the site's artifact redirect sets it) or a
 // name another component already wrote, and a name dispatch left unset is filled. A person's own saved or inline
 // component changes none of dispatch's values.
 func TestDispatch_ComponentConfigOverDispatchToolDefaults(t *testing.T) {
@@ -608,7 +608,7 @@ func TestDispatch_ComponentConfigOverDispatchToolDefaults(t *testing.T) {
 			{ordinal: 0, source: componentSourceOrg, env: cfg},
 			{ordinal: 1, source: componentSourceOrg, env: map[string]string{"GOCACHE": "/second", "MAVEN_OPTS": "-Xmx9g", "GOTMPDIR": "/second"}},
 		}, map[string]string{
-			"GOCACHE": "/data/go-build", "MAVEN_OPTS": proxyOpts + " -Xmx2g", "GRADLE_OPTS": proxyOpts + " -Dhttps.proxyHost=other",
+			"GOCACHE": "/data/go-build", "MAVEN_OPTS": "-Xmx2g " + proxyOpts, "GRADLE_OPTS": "-Dhttps.proxyHost=other " + proxyOpts,
 			"GOPROXY": "https://mirror.corp.example/go", "HTTPS_PROXY": "http://wardyn-proxy:3128", "GOTMPDIR": "/data/tmp",
 		}},
 		{"a person's own saved component", []componentConfig{{ordinal: 0, source: componentSourceSelf, selfDefined: true, env: cfg}}, map[string]string{

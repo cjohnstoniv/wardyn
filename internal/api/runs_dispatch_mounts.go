@@ -344,11 +344,13 @@ func buildBaseSandboxEnv(run types.AgentRun, proxyURL string, needs *toolchainNe
 		// its test binaries in $TMPDIR → "permission denied". Point it at the
 		// agent's exec-allowed HOME cache root. NOT a plain-env-only fix: the
 		// full image's login profile (/etc/profile.d/toolchains.sh) sources on
-		// every login shell (exec task mode's `/bin/sh -lc`) and unconditionally
-		// re-exports GOTMPDIR/GOCACHE/GOMODCACHE, which would undo an env-only
-		// relocation the moment a task ran that way — so the profile was moved to
-		// the SAME paths this dispatch env sets (deploy/images/full/Dockerfile),
-		// and the two now agree instead of racing.
+		// every login shell (exec task mode's `/bin/sh -lc`) and re-exports
+		// GOTMPDIR/GOCACHE/GOMODCACHE after this env lands, which would undo an
+		// env-only relocation the moment a task ran that way — so the profile
+		// names the SAME paths this dispatch env sets (deploy/images/full/Dockerfile)
+		// and keeps a value already in the environment (`${GOCACHE:-path}`), so an
+		// organisation component's own value also survives a login shell.
+		// TestFullImageToolchainEnvMatchesDispatch pins both.
 		env["GOTMPDIR"] = "/home/agent/.cache/gotmp"
 		env["GOCACHE"] = "/home/agent/.cache/go-build" // already inside the cache volume
 		// GOMODCACHE, not GOPATH: moving GOPATH itself would relocate

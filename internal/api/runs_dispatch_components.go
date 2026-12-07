@@ -150,12 +150,14 @@ func componentEnvNames(def types.ComponentDefinition) []string {
 }
 
 // componentReplacesEnv is the tool variables dispatch sets as defaults (a toolchain's temp and cache directories)
-// whose value a component's replaces. componentMergesEnv are the JVM options, which keep dispatch's proxy -D options:
-// the component's value follows dispatch's after a space, and the JVM keeps the last -D of a property. Both apply only
-// over dispatch's own value and only for an organisation's component: a person's own saved or inline component never
-// changes a value dispatch set. Between components the first to set a name keeps it, as for every other name. The
-// proxy and trust variables are in neither list, and GOPROXY and GOSUMDB are not either: only the site's artifact
-// redirect sets them. The proxy and trust names are refused when a component is written (types.ValidComponentEnvName).
+// whose value a component's replaces. componentMergesEnv are the JVM options, where the component's options come first
+// and dispatch's follow after a space: the JVM keeps the last -D of a property, so Wardyn's proxy properties stay
+// authoritative on a conflict while the component's heap and other options still apply. Both apply only over
+// dispatch's own value and only for an organisation's component: a person's own saved or inline component never
+// changes a value dispatch set. A later component never writes over a name an earlier one wrote (the run's admission
+// refuses two components that both set a name). The proxy and trust variables are in neither list, and GOPROXY and
+// GOSUMDB are not either: a value already set for them is never replaced, only the site's artifact redirect sets
+// them. The proxy and trust names are refused when a component is written (types.ValidComponentEnvName).
 var (
 	componentReplacesEnv = map[string]bool{"GOTMPDIR": true, "GOCACHE": true, "GOMODCACHE": true}
 	componentMergesEnv   = map[string]bool{"MAVEN_OPTS": true, "GRADLE_OPTS": true}
@@ -173,7 +175,7 @@ func componentEnvValue(k, cur, v string, written, org bool) (value string, ok bo
 	case componentReplacesEnv[k]:
 		return v, true
 	case componentMergesEnv[k]:
-		return cur + " " + v, true
+		return v + " " + cur, true
 	}
 	return "", false
 }
