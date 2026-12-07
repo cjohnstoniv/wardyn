@@ -22,7 +22,7 @@ import {
   Sparkles,
   TerminalSquare,
 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../lib/account-toasts";
 import type { ProfileProposal, RiskItem, RunPolicy, RunPolicySpec } from "../../lib/types";
 import { firstUseLabel } from "../../lib/types";
 import { getExpectedPrincipal } from "../../lib/api/core";

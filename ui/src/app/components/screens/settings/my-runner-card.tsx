@@ -12,7 +12,7 @@
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "react-router-dom";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { HttpError } from "../../../lib/api/core";
 import { RUNNERS_DISABLED, runners as runnersApi } from "../../../lib/api/runners";
 import { useMyCapabilities } from "../../../lib/capabilities";

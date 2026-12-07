@@ -9,7 +9,7 @@
 // (decider-rule-editor.tsx); a refusal that gets through names its rule and opens it.
 import * as React from "react";
 import { Layers, Lock, Plus, ScrollText, User, Users } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { HttpError, PendingChangeError } from "../../../lib/api/core";
 import { putUnitDeciders, type DeciderKind, type DeciderRule, type GovernanceDeciders } from "../../../lib/api/deciders";
 import type { GovernanceUnit } from "../../../lib/api/governance";

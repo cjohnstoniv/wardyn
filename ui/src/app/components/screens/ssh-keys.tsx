@@ -18,7 +18,7 @@
 // removed.
 import * as React from "react";
 import { KeyRound, Plus, Trash2 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../lib/account-toasts";
 import { sshKeys as sshKeysApi } from "../../lib/api/ssh-keys";
 import { getErrorMessage } from "../../lib/format";
 import type { SSHPublicKey } from "../../lib/types";

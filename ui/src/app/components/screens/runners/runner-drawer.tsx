@@ -10,7 +10,7 @@
 // console. An unclaimed runner has reported nothing that matters and relays nothing, so it shows the
 // wait, the fingerprint and Revoke; a revoked one shows who revoked it and no Revoke.
 import * as React from "react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { runners as runnersApi } from "../../../lib/api/runners";
 import { absoluteTime, relativeTime, shortDate } from "../../../lib/format";
 import type { RunnerView } from "../../../lib/types/runners";

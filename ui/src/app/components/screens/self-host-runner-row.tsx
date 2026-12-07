@@ -8,7 +8,7 @@
 // names it and the switch is the one row {all, feature, self_host_runner, allow}; turning it off deletes
 // that row. Allows for a person or a group are written in the grant table below and are left alone.
 import * as React from "react";
-import { toast } from "sonner";
+import { toast } from "../../lib/account-toasts";
 import { PendingChangeError } from "../../lib/api/core";
 import { permissions as api } from "../../lib/api/permissions";
 import { getErrorMessage } from "../../lib/format";

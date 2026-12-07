@@ -11,7 +11,7 @@
 // flow one way, step -> egress, and the two files cannot cycle.
 import * as React from "react";
 import { ChevronsUpDown, Check, Loader2 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import type { EgressRedirect, SiteConfig } from "../../../lib/types";
 import { health as healthApi, type ProxyTestResult } from "../../../lib/api/health";
 import { getErrorMessage } from "../../../lib/format";

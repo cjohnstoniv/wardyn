@@ -10,7 +10,7 @@
 // edit mode. Any other refusal is the server's sentence under the editor. A unit is named by its profile: the
 // profiles are read once, the first time a unit is chosen or listed, and the uuid is what the policy stores.
 import * as React from "react";
-import { toast } from "sonner";
+import { toast } from "../../../../lib/account-toasts";
 import { PendingChangeError } from "../../../../lib/api/core";
 import { governance, type GovernanceUnit } from "../../../../lib/api/governance";
 import { runnerPools } from "../../../../lib/api/runner-pools";

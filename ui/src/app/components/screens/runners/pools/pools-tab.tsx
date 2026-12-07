@@ -11,7 +11,7 @@
 import * as React from "react";
 import { Server } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
-import { toast } from "sonner";
+import { toast } from "../../../../lib/account-toasts";
 import { runnerPools } from "../../../../lib/api/runner-pools";
 import { getErrorMessage } from "../../../../lib/format";
 import type { RemoteRunnerView, RunnerKind, RunnerPool, RunnerPoolMemberView } from "../../../../lib/types/runner-pools";

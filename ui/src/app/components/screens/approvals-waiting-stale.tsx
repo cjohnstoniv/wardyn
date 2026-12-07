@@ -6,14 +6,16 @@
 import * as React from "react";
 import { DECIDERS_INBOX } from "../wardyn/copy/deciders-inbox";
 
-// useWaitingReads is the numbering of the Waiting on you reads and whether the list on screen is stale: a read failed
-// after the last one that landed, so the cards are the last good ones. Only a read newer than the newest that landed
-// can mark the list stale (a late older failure says nothing about a list a newer read just refreshed), and only a
-// read that lands clears it. watch wraps one read's answer, which resolves true when it landed.
+// useWaitingReads is the state of the Waiting on you reads: their numbering, whether the server cut the list, and
+// whether the list on screen is stale, meaning a read failed after the last one that landed, so the cards are the last
+// good ones. Only a read newer than the newest that landed can mark the list stale (a late older failure says nothing
+// about a list a newer read just refreshed), and only a read that lands clears it. watch wraps one read's answer,
+// which resolves true when it landed.
 export function useWaitingReads() {
   const waitingAsked = React.useRef(0);
   const waitingLanded = React.useRef(0);
   const [waitingStale, setStale] = React.useState(false);
+  const [waitingTruncated, setWaitingTruncated] = React.useState(false); // the server cut the list at its cap
   const watchWaiting = React.useCallback((read: number, answer: Promise<boolean>) => {
     return answer.then(
       (landed) => {
@@ -26,7 +28,7 @@ export function useWaitingReads() {
       },
     );
   }, []);
-  return { waitingAsked, waitingLanded, waitingStale, watchWaiting };
+  return { waitingAsked, waitingLanded, waitingStale, waitingTruncated, setWaitingTruncated, watchWaiting };
 }
 
 // Over the Waiting cards while the list is stale.

@@ -31,7 +31,7 @@
 import * as React from "react";
 import { Link } from "react-router-dom";
 import { Loader2, Play, ScrollText, ShieldAlert, Sparkles, Square } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { runs as api } from "../../../lib/api/runs";
 import { HttpError } from "../../../lib/api/core";
 import { audit, demoAuditRows, egressFromAudit, type DemoAuditRow } from "../../../lib/api/audit";

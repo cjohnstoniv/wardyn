@@ -20,7 +20,7 @@ import {
   Sparkles,
   SquareTerminal,
 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../lib/account-toasts";
 import {
   decisionArgs,
   isAdoConsentRequest,

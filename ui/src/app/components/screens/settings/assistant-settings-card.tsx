@@ -13,7 +13,7 @@
 // AdminSettingsScreen alone.
 import * as React from "react";
 import { Loader2, X } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { assistant, type AssistantSettingsSnapshot } from "../../../lib/api/assistant";
 import { HttpError } from "../../../lib/api/core";
 import { modelProviders, type ModelProvider } from "../../../lib/api/model-providers";

@@ -10,7 +10,7 @@
 import * as React from "react";
 import { LayoutTemplate, SearchX } from "lucide-react";
 import { Link } from "react-router-dom";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { composerHref, useAssistantDoor } from "../../../lib/composer-url";
 import { getErrorMessage } from "../../../lib/format";
 import type { TemplateList, TemplateSummary } from "../../../lib/types/templates";

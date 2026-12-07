@@ -19,7 +19,7 @@
 // scope caret — see decide().
 import * as React from "react";
 import { AlertTriangle, ShieldAlert, Clock, Check, Loader2, X } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../lib/account-toasts";
 import {
   canDecideApproval,
   rowCap,

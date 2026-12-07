@@ -10,7 +10,7 @@
 // where CLI sign-in is not served (the routes are mounted only when the operator turned it on) and where there is
 // no person (a token, local mode).
 import * as React from "react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { basePath } from "../../../lib/base-path";
 import { HttpError } from "../../../lib/api/core";
 import { cliSignIn } from "../../../lib/api/cli-sign-in";

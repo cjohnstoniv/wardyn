@@ -15,7 +15,7 @@
 // and nothing more: inviting the owner and moving the token are the CLI's (`wardyn person invite`,
 // `wardyn token move`).
 import * as React from "react";
-import { toast } from "sonner";
+import { toast } from "../../lib/account-toasts";
 import { KeyRound } from "lucide-react";
 import { credentials as credentialsApi, type AdminMintedToken } from "../../lib/api/credentials";
 import { absoluteTime, getErrorMessage, relativeTime } from "../../lib/format";
