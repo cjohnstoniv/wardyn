@@ -248,7 +248,8 @@ func (d *Driver) wakeExecCopy(ref string) {
 const execLogUnwatchedWait = 2 * time.Second
 
 // execLogMaxFailedReads bounds the log reads in a row that cannot be opened, or that end in an error with nothing new
-// read, before a read opens again.
+// read, before a read brings bytes beyond those already read or a followed read opens or stays open
+// podWatchLongResync. Opening a read of an exited container's log, and replaying the bytes already read, ends none.
 const execLogMaxFailedReads = 5
 
 // errExecLogMoved is a log read again that no longer holds what was read from it before: the kubelet rotated it.
@@ -282,7 +283,8 @@ type execLogStream struct {
 	read, from int64
 	sum        hash.Hash
 	// failed counts the reads in a row that failed with nothing new read; wait is the pause before the next read,
-	// doubled while reads bring nothing new and end before podWatchLongResync, and opened is when rc opened.
+	// doubled while reads bring nothing new and are not follows that stayed open podWatchLongResync, and opened is
+	// when rc opened.
 	failed int
 	wait   time.Duration
 	opened time.Time
@@ -342,7 +344,7 @@ func (s *execLogStream) resume() error {
 	if s.closed != nil && s.closed() || clean && !s.follow {
 		return io.EOF
 	}
-	s.ended(s.read > s.from || time.Since(s.opened) >= podWatchLongResync, clean)
+	s.ended(s.read > s.from || s.follow && time.Since(s.opened) >= podWatchLongResync, clean)
 	for errs := 0; ; {
 		if s.failed >= execLogMaxFailedReads {
 			return s.cut
@@ -423,9 +425,10 @@ func (s *execLogStream) pause() error {
 	return nil
 }
 
-// ended counts a read that ended: one that brought bytes, or stayed open podWatchLongResync or longer, resets the
-// failed reads and the wait; any other doubles the wait, up to podWatchLongResync, and is a failed read when it ended
-// in an error.
+// ended counts a read that ended: one that brought bytes, or a followed read that stayed open podWatchLongResync or
+// longer, resets the failed reads and the wait; any other doubles the wait, up to podWatchLongResync, and is a failed
+// read when it ended in an error. Time spent open is progress only for a follow, which waits in silence for a
+// running container's output: a read of an exited container's log that took as long and brought nothing new did not.
 func (s *execLogStream) ended(progress, clean bool) {
 	if progress {
 		s.failed, s.wait = 0, execWaitPollInterval
@@ -438,10 +441,13 @@ func (s *execLogStream) ended(progress, clean bool) {
 }
 
 // open starts a read of the log, following it or not, and skips the bytes already read once their digest matches
-// what was copied; a read that opens ends the failed reads. The kubelet keeps only a log's newest file after it
-// rotates it, so an exited container's log shorter than what was copied has moved: nothing shows whether the copy
-// reached its end. A read that ended during the skip may only have been cut, so the first such read is read again
-// (errExecLogCut, which is not a failed read) and the second in a row is the log having moved.
+// what was copied; a followed read that opens ends the failed reads, but a read of an exited container's log does
+// not: replaying the prefix is no progress, so only bytes beyond it (ended) reset the count, however long the read
+// stayed open, and an exited log whose suffix always errors gives up after execLogMaxFailedReads. The kubelet keeps
+// only a log's newest file after it rotates it, so an exited container's log shorter than what was copied has moved:
+// nothing shows whether the copy reached its end. A read that ended during the skip may only have been cut, so the
+// first such read is read again (errExecLogCut, which is not a failed read) and the second in a row is the log having
+// moved.
 func (s *execLogStream) open(follow bool) error {
 	wasShort := s.short
 	s.short = false // only a short read directly after a short read counts: any other outcome starts over
@@ -465,7 +471,10 @@ func (s *execLogStream) open(follow bool) error {
 		_ = rc.Close()
 		return err
 	}
-	s.rc, s.follow, s.cut, s.from, s.failed, s.opened = rc, follow, nil, s.read, 0, time.Now()
+	s.rc, s.follow, s.cut, s.from, s.opened = rc, follow, nil, s.read, time.Now()
+	if follow {
+		s.failed = 0
+	}
 	return nil
 }
 

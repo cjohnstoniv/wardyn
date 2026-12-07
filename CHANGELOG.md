@@ -162,6 +162,11 @@ None.
 - `wardyn run resume --json` now reports the server's own answer for `paused`, so a pause that landed after the resume shows as `paused: true` instead of a made-up `false`. When the answer does not say, the command says the paused state could not be confirmed and `--json` gives `null`. The client library has `ResumeRunResult` for the same answer.
 - When pausing or resuming a repeating schedule changes no row, Wardyn reads the schedule again and returns its current state, or 404 if it was deleted.
 - The audit spool quarantine retry's warning now says when its count of lines left is a lower bound because reading the sidecar failed, and logs the read error; a staging file that could not be removed is logged even when there is no sidecar.
+### Fixed
+
+- A Kubernetes run whose agent exec container had exited and whose log read kept failing after the bytes already copied no longer re-reads that log without end. The copy now counts each such read as failed, however long it stayed open, and gives up after five in a row.
+- In `wardyn-tetragon-ingest`, the gVisor receiver's final lost-coverage row includes changes accepted before shutdown. Packets reaching accounting later increment the receiver's `dropped_unmapped` counter.
+- The macOS guest's scrub of an agent-home config file (such as `~/.aws/config`) now stages its rewrite in a new file with a random name and removes only that file. It no longer deletes a file you keep at `<file>.wardyn-scrub`.
 
 ## [0.11.1-rc.1] — 2026-12-07
 

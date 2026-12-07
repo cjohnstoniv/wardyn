@@ -954,6 +954,200 @@ func TestGvisorReceiver_FullSinkLostRowLeftToShutdown(t *testing.T) {
 	h.waitFor(t, "lost written at shutdown", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorDisconnect) == 1 })
 }
 
+// A packet handler still accounting for a point it read when the receiver stops is counted in the lost row: shutdown
+// waits for the step in flight before it takes the totals, instead of publishing totals one point short.
+func TestGvisorReceiver_ShutdownCountsAPointBeingAccountedFor(t *testing.T) {
+	h := newGvHarness(t)
+	h.corr.set(gvContainer, uuid.New())
+	var gate atomic.Bool
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once, released sync.Once
+	t.Cleanup(func() { released.Do(func() { close(release) }) })
+	emit := h.r.emit
+	h.r.emit = func(ev types.AuditEvent) bool {
+		if gate.Load() && !strings.HasPrefix(ev.Action, "kernel.gvisor_monitor.") {
+			once.Do(func() { close(entered) })
+			<-release
+			return false // the sink's buffer is full: the point is counted as one the run did not get
+		}
+		return emit(ev)
+	}
+	conn := h.dial(t)
+	send(t, conn, pb.MessageType_MESSAGE_CONTAINER_START, 0, startOf(gvContainer))
+	h.waitFor(t, "live", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorConnect) == 1 })
+	gate.Store(true)
+	send(t, conn, pb.MessageType_MESSAGE_SENTRY_EXEC, 0, execOf(gvContainer, "/bin/ls"))
+	awaitGv(t, entered, "the handler never reached the point's emit")
+	assertInAccountingStep(t, h.r, "the point's forwarding")
+	stopped := make(chan struct{})
+	go func() { h.r.shutdown(); close(stopped) }()
+	released.Do(func() { close(release) })
+	awaitGv(t, stopped, "shutdown never returned")
+	evs := h.waitFor(t, "lost", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorDisconnect) == 1 })
+	if n := unattributedOf(t, evs[len(evs)-1]); n != 1 {
+		t.Errorf("lost row carries unattributed_total %d, want 1: the point the handler was accounting for", n)
+	}
+}
+
+// awaitGv waits for ch to close; what names the step that never came.
+func awaitGv(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(5 * time.Second):
+		t.Fatal(what)
+	}
+}
+
+// assertInAccountingStep fails unless a handler holds r's accounting lock, as a step admitted before a stop does:
+// shutdown cannot take the totals until what is named has been counted.
+func assertInAccountingStep(t *testing.T, r *gvisorReceiver, what string) {
+	t.Helper()
+	if r.acct.TryLock() {
+		r.acct.Unlock()
+		t.Fatalf("%s runs outside an accounting step: a stop now would take the totals before it is counted", what)
+	}
+}
+
+// waitGv polls cond until it holds or a deadline passes.
+func waitGv(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !cond(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal(what)
+		}
+	}
+}
+
+// corrFunc is a correlator answered by a function.
+type corrFunc func(id string) (uuid.UUID, bool)
+
+func (f corrFunc) RunForContainer(id string) (uuid.UUID, bool) { return f(id) }
+
+// An idle tick that binds a connection registers it, writes live and forwards the points it held in one accounting
+// step: a stop between the registration and the forwarding waits for it, so the lost row counts the held point the
+// full sink refused.
+func TestGvisorReceiver_IdleBindForwardsHeldPointsInOneAccountingStep(t *testing.T) {
+	h := newGvHarness(t)
+	run := uuid.New()
+	var lookups atomic.Int32
+	h.r.corr = corrFunc(func(string) (uuid.UUID, bool) {
+		if lookups.Add(1) == 1 {
+			return uuid.Nil, false // the message's own lookup: Docker has not announced the container, so the point is held
+		}
+		return run, true // the idle tick's
+	})
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	emit := h.r.emit
+	h.r.emit = func(ev types.AuditEvent) bool {
+		if !strings.HasPrefix(ev.Action, "kernel.gvisor_monitor.") { // the one held point, forwarded by the bind
+			close(entered)
+			<-release
+			return false // the sink's buffer is full: the run did not get the point
+		}
+		return emit(ev)
+	}
+	conn := h.dial(t)
+	send(t, conn, pb.MessageType_MESSAGE_SENTRY_EXEC, 0, execOf(gvContainer, "/bin/ls"))
+	awaitGv(t, entered, "the idle bind never forwarded the held point")
+	if n := lookups.Load(); n != 2 {
+		t.Fatalf("run lookups = %d, want 2: the message's, then the idle tick's that bound", n)
+	}
+	assertInAccountingStep(t, h.r, "the idle bind's forwarding of its held points")
+	stopped := make(chan struct{})
+	go func() { h.r.shutdown(); close(stopped) }()
+	once.Do(func() { close(release) })
+	awaitGv(t, stopped, "shutdown never returned")
+	evs := h.waitFor(t, "live, then lost", func(evs []types.AuditEvent) bool {
+		return count(evs, groundtruth.ActionGvisorMonitorConnect) == 1 && count(evs, groundtruth.ActionGvisorMonitorDisconnect) == 1
+	})
+	if n := unattributedOf(t, evs[len(evs)-1]); n != 1 {
+		t.Errorf("lost row carries unattributed_total %d, want 1: the held point the sink refused", n)
+	}
+}
+
+// A packet that reaches the accounting boundary while shutdown is writing the lost row changes no total of the
+// connection it holds: admission closed with the stop, so the row's totals stay final, and the packet is counted only
+// in dropped_unmapped.
+func TestGvisorReceiver_WorkReachingTheBoundaryDuringShutdownChangesNoTotal(t *testing.T) {
+	h := newGvHarness(t)
+	h.corr.set(gvContainer, uuid.New())
+	var gate atomic.Bool
+	writing, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	emit := h.r.emit
+	h.r.emit = func(ev types.AuditEvent) bool {
+		if gate.Load() && ev.Action == groundtruth.ActionGvisorMonitorDisconnect { // the one lost row
+			close(writing)
+			<-release
+		}
+		return emit(ev)
+	}
+	conn := h.dial(t)
+	send(t, conn, pb.MessageType_MESSAGE_CONTAINER_START, 0, startOf(gvContainer))
+	h.waitFor(t, "live", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorConnect) == 1 })
+	h.r.mu.Lock()
+	held := h.r.live[gvContainer]
+	h.r.mu.Unlock()
+	gate.Store(true)
+	stopped := make(chan struct{})
+	go func() { h.r.shutdown(); close(stopped) }()
+	awaitGv(t, writing, "shutdown never wrote the lost row")
+	if _, err := conn.Write(make([]byte, gvisorMaxMessage+16)); err != nil { // read as an oversize packet: one lost point
+		t.Fatal(err)
+	}
+	waitGv(t, "the packet read during shutdown was never counted", func() bool { return h.unmapped.Load() == 1 })
+	if n := held.unattributed.Load(); n != 0 {
+		t.Errorf("the stopped connection's unattributed total rose to %d after the stop, want 0: work admitted after the lost row's totals were taken", n)
+	}
+	once.Do(func() { close(release) })
+	awaitGv(t, stopped, "shutdown never returned")
+	// The handler reads one packet at a time, so once the second is counted the first's accounting has ended too.
+	if _, err := conn.Write(make([]byte, gvisorMaxMessage+16)); err != nil {
+		t.Fatal(err)
+	}
+	waitGv(t, "the packet read after shutdown was never counted", func() bool { return h.unmapped.Load() == 2 })
+	if n := held.unattributed.Load(); n != 0 {
+		t.Errorf("the stopped connection's unattributed total is %d after two packets read past the stop, want 0", n)
+	}
+	evs := h.waitFor(t, "lost", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorDisconnect) == 1 })
+	if n := unattributedOf(t, evs[len(evs)-1]); n != 0 {
+		t.Errorf("lost row carries unattributed_total %d, want 0", n)
+	}
+}
+
+// A run lookup that waits on Docker (the correlator's on-miss refresh may take dockerRefreshTimeout) runs outside the
+// accounting step, so a stop does not wait for it; the message it was for, accounted after the stop, binds nothing
+// and is counted only in dropped_unmapped.
+func TestGvisorReceiver_SlowRunLookupDoesNotDelayShutdown(t *testing.T) {
+	h := newGvHarness(t)
+	looking, release := make(chan struct{}), make(chan struct{})
+	var asked, released sync.Once
+	t.Cleanup(func() { released.Do(func() { close(release) }) })
+	h.r.corr = corrFunc(func(string) (uuid.UUID, bool) {
+		asked.Do(func() { close(looking) })
+		<-release
+		return uuid.New(), true
+	})
+	conn := h.dial(t)
+	send(t, conn, pb.MessageType_MESSAGE_SENTRY_EXEC, 0, execOf(gvContainer, "/bin/ls"))
+	awaitGv(t, looking, "the message's run lookup never started")
+	stopped := make(chan struct{})
+	go func() { h.r.shutdown(); close(stopped) }()
+	awaitGv(t, stopped, "shutdown waited for a run lookup in flight")
+	released.Do(func() { close(release) })
+	waitGv(t, "the message looked up during shutdown was never counted", func() bool { return h.unmapped.Load() == 1 })
+	h.mu.Lock()
+	evs := append([]types.AuditEvent(nil), h.events...)
+	h.mu.Unlock()
+	if got := actionsOf(evs); got != "" {
+		t.Errorf("rows %s after the stop, want none: a connection that looked its run up across a stop does not bind", got)
+	}
+}
+
 // Shutdown writes a lost row the sink refuses again, a tick apart, and does not lose it to the first refusal.
 func TestGvisorReceiver_ShutdownRetriesARefusedLost(t *testing.T) {
 	h := newGvHarness(t)
