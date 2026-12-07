@@ -12,30 +12,31 @@ Scope: reachable from `./cmd/...` under the production build tags `docker,k8s`, 
 
 | module | licence | source |
 |---|---|---|
-| `filippo.io/age` | BSD-3-Clause | https://github.com/FiloSottile/age/blob/v1.3.2/LICENSE |
+| `filippo.io/age` | BSD-3-Clause | https://github.com/FiloSottile/age/blob/v1.4.0/LICENSE |
+| `filippo.io/edwards25519` | BSD-3-Clause | https://github.com/FiloSottile/edwards25519/blob/v1.2.0/LICENSE |
 | `filippo.io/hpke` | BSD-3-Clause | https://github.com/FiloSottile/hpke/blob/v0.4.0/LICENSE |
 | `github.com/Code-Hex/go-infinity-channel` | MIT | https://github.com/Code-Hex/go-infinity-channel/blob/v1.0.0/LICENSE |
 | `github.com/Code-Hex/vz/v3` | MIT | https://github.com/Code-Hex/vz/blob/v3.8.0/LICENSE |
 | `github.com/agnivade/levenshtein` | MIT | https://github.com/agnivade/levenshtein/blob/v1.2.2/License.txt |
 | `github.com/asaskevich/govalidator` | MIT | https://github.com/asaskevich/govalidator/blob/a9d515a09cc2/LICENSE |
-| `github.com/aws/aws-sdk-go-v2` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/v1.47.8/LICENSE.txt |
-| `github.com/aws/aws-sdk-go-v2/config` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/config/v1.33.16/config/LICENSE.txt |
-| `github.com/aws/aws-sdk-go-v2/credentials` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/credentials/v1.20.16/credentials/LICENSE.txt |
-| `github.com/aws/aws-sdk-go-v2/feature/ec2/imds` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/feature/ec2/imds/v1.20.8/feature/ec2/imds/LICENSE.txt |
-| `github.com/aws/aws-sdk-go-v2/internal/configsources` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/internal/configsources/v1.5.11/internal/configsources/LICENSE.txt |
-| `github.com/aws/aws-sdk-go-v2/internal/endpoints/v2` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/internal/endpoints/v2.8.11/internal/endpoints/v2/LICENSE.txt |
-| `github.com/aws/aws-sdk-go-v2/internal/sync/singleflight` | BSD-3-Clause | https://github.com/aws/aws-sdk-go-v2/blob/v1.47.8/internal/sync/singleflight/LICENSE |
-| `github.com/aws/aws-sdk-go-v2/internal/v4a` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/internal/v4a/v1.5.11/internal/v4a/LICENSE.txt |
-| `github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/service/internal/accept-encoding/v1.13.24/service/internal/accept-encoding/LICENSE.txt |
-| `github.com/aws/aws-sdk-go-v2/service/internal/presigned-url` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/service/internal/presigned-url/v1.14.11/service/internal/presigned-url/LICENSE.txt |
-| `github.com/aws/aws-sdk-go-v2/service/kms` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/service/kms/v1.62.5/service/kms/LICENSE.txt |
-| `github.com/aws/aws-sdk-go-v2/service/signin` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/service/signin/v1.12.4/service/signin/LICENSE.txt |
-| `github.com/aws/aws-sdk-go-v2/service/sso` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/service/sso/v1.39.4/service/sso/LICENSE.txt |
-| `github.com/aws/aws-sdk-go-v2/service/ssooidc` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/service/ssooidc/v1.44.4/service/ssooidc/LICENSE.txt |
-| `github.com/aws/aws-sdk-go-v2/service/sts` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/service/sts/v1.51.9/service/sts/LICENSE.txt |
-| `github.com/aws/smithy-go` | Apache-2.0 | https://github.com/aws/smithy-go/blob/v1.28.8/LICENSE |
-| `github.com/aws/smithy-go/internal/sync/singleflight` | BSD-3-Clause | https://github.com/aws/smithy-go/blob/v1.28.8/internal/sync/singleflight/LICENSE |
-| `github.com/aws/smithy-go/transport/http/protocol/internal/json/internal/stdlib` | BSD-3-Clause | https://github.com/aws/smithy-go/blob/v1.28.8/transport/http/protocol/internal/json/internal/stdlib/LICENSE |
+| `github.com/aws/aws-sdk-go-v2` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/v1.49.0/LICENSE.txt |
+| `github.com/aws/aws-sdk-go-v2/config` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/config/v1.33.26/config/LICENSE.txt |
+| `github.com/aws/aws-sdk-go-v2/credentials` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/credentials/v1.21.7/credentials/LICENSE.txt |
+| `github.com/aws/aws-sdk-go-v2/feature/ec2/imds` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/feature/ec2/imds/v1.20.12/feature/ec2/imds/LICENSE.txt |
+| `github.com/aws/aws-sdk-go-v2/internal/configsources` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/internal/configsources/v1.5.15/internal/configsources/LICENSE.txt |
+| `github.com/aws/aws-sdk-go-v2/internal/endpoints/v2` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/internal/endpoints/v2.8.15/internal/endpoints/v2/LICENSE.txt |
+| `github.com/aws/aws-sdk-go-v2/internal/sync/singleflight` | BSD-3-Clause | https://github.com/aws/aws-sdk-go-v2/blob/v1.49.0/internal/sync/singleflight/LICENSE |
+| `github.com/aws/aws-sdk-go-v2/internal/v4a` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/internal/v4a/v1.5.15/internal/v4a/LICENSE.txt |
+| `github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/service/internal/accept-encoding/v1.13.27/service/internal/accept-encoding/LICENSE.txt |
+| `github.com/aws/aws-sdk-go-v2/service/internal/presigned-url` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/service/internal/presigned-url/v1.14.15/service/internal/presigned-url/LICENSE.txt |
+| `github.com/aws/aws-sdk-go-v2/service/kms` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/service/kms/v1.63.3/service/kms/LICENSE.txt |
+| `github.com/aws/aws-sdk-go-v2/service/signin` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/service/signin/v1.14.3/service/signin/LICENSE.txt |
+| `github.com/aws/aws-sdk-go-v2/service/sso` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/service/sso/v1.39.8/service/sso/LICENSE.txt |
+| `github.com/aws/aws-sdk-go-v2/service/ssooidc` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/service/ssooidc/v1.44.8/service/ssooidc/LICENSE.txt |
+| `github.com/aws/aws-sdk-go-v2/service/sts` | Apache-2.0 | https://github.com/aws/aws-sdk-go-v2/blob/service/sts/v1.54.0/service/sts/LICENSE.txt |
+| `github.com/aws/smithy-go` | Apache-2.0 | https://github.com/aws/smithy-go/blob/v1.28.11/LICENSE |
+| `github.com/aws/smithy-go/internal/sync/singleflight` | BSD-3-Clause | https://github.com/aws/smithy-go/blob/v1.28.11/internal/sync/singleflight/LICENSE |
+| `github.com/aws/smithy-go/transport/http/protocol/internal/json/internal/stdlib` | BSD-3-Clause | https://github.com/aws/smithy-go/blob/v1.28.11/transport/http/protocol/internal/json/internal/stdlib/LICENSE |
 | `github.com/bradleyfalzon/ghinstallation/v2` | Apache-2.0 | https://github.com/bradleyfalzon/ghinstallation/blob/v2.19.0/LICENSE |
 | `github.com/cenkalti/backoff/v5` | MIT | https://github.com/cenkalti/backoff/blob/v5.0.3/LICENSE |
 | `github.com/cespare/xxhash/v2` | MIT | https://github.com/cespare/xxhash/blob/v2.3.0/LICENSE.txt |
@@ -58,14 +59,14 @@ Scope: reachable from `./cmd/...` under the production build tags `docker,k8s`, 
 | `github.com/go-jose/go-jose/v4/json` | BSD-3-Clause | https://github.com/go-jose/go-jose/blob/v4.1.9/json/LICENSE |
 | `github.com/go-logr/logr` | Apache-2.0 | https://github.com/go-logr/logr/blob/v1.4.4/LICENSE |
 | `github.com/go-logr/stdr` | Apache-2.0 | https://github.com/go-logr/stdr/blob/v1.2.2/LICENSE |
-| `github.com/go-openapi/analysis` | Apache-2.0 | https://github.com/go-openapi/analysis/blob/v1.0.0/LICENSE |
+| `github.com/go-openapi/analysis` | Apache-2.0 | https://github.com/go-openapi/analysis/blob/v1.0.1/LICENSE |
 | `github.com/go-openapi/errors` | Apache-2.0 | https://github.com/go-openapi/errors/blob/v0.22.9/LICENSE |
-| `github.com/go-openapi/jsonpointer` | Apache-2.0 | https://github.com/go-openapi/jsonpointer/blob/v1.0.1/LICENSE |
-| `github.com/go-openapi/jsonreference` | Apache-2.0 | https://github.com/go-openapi/jsonreference/blob/v1.0.2/LICENSE |
+| `github.com/go-openapi/jsonpointer` | Apache-2.0 | https://github.com/go-openapi/jsonpointer/blob/v1.0.2/LICENSE |
+| `github.com/go-openapi/jsonreference` | Apache-2.0 | https://github.com/go-openapi/jsonreference/blob/v1.0.3/LICENSE |
 | `github.com/go-openapi/loads` | Apache-2.0 | https://github.com/go-openapi/loads/blob/v0.25.3/LICENSE |
-| `github.com/go-openapi/runtime` | Apache-2.0 | https://github.com/go-openapi/runtime/blob/v0.33.3/LICENSE |
-| `github.com/go-openapi/runtime/middleware/denco` | MIT | https://github.com/go-openapi/runtime/blob/v0.33.3/middleware/denco/LICENSE |
-| `github.com/go-openapi/runtime/server-middleware` | Apache-2.0 | https://github.com/go-openapi/runtime/blob/server-middleware/v0.33.3/server-middleware/LICENSE |
+| `github.com/go-openapi/runtime` | Apache-2.0 | https://github.com/go-openapi/runtime/blob/v0.33.4/LICENSE |
+| `github.com/go-openapi/runtime/middleware/denco` | MIT | https://github.com/go-openapi/runtime/blob/v0.33.4/middleware/denco/LICENSE |
+| `github.com/go-openapi/runtime/server-middleware` | Apache-2.0 | https://github.com/go-openapi/runtime/blob/server-middleware/v0.33.4/server-middleware/LICENSE |
 | `github.com/go-openapi/spec` | Apache-2.0 | https://github.com/go-openapi/spec/blob/v1.0.1/LICENSE |
 | `github.com/go-openapi/strfmt` | Apache-2.0 | https://github.com/go-openapi/strfmt/blob/v0.27.4/LICENSE |
 | `github.com/go-openapi/swag` | Apache-2.0 | https://github.com/go-openapi/swag/blob/v0.29.2/LICENSE |
@@ -80,7 +81,7 @@ Scope: reachable from `./cmd/...` under the production build tags `docker,k8s`, 
 | `github.com/go-openapi/swag/stringutils` | Apache-2.0 | https://github.com/go-openapi/swag/blob/stringutils/v0.29.2/stringutils/LICENSE |
 | `github.com/go-openapi/swag/typeutils` | Apache-2.0 | https://github.com/go-openapi/swag/blob/typeutils/v0.29.2/typeutils/LICENSE |
 | `github.com/go-openapi/swag/yamlutils` | Apache-2.0 | https://github.com/go-openapi/swag/blob/yamlutils/v0.29.2/yamlutils/LICENSE |
-| `github.com/go-openapi/validate` | Apache-2.0 | https://github.com/go-openapi/validate/blob/v1.0.0/LICENSE |
+| `github.com/go-openapi/validate` | Apache-2.0 | https://github.com/go-openapi/validate/blob/v1.0.1/LICENSE |
 | `github.com/go-viper/mapstructure/v2` | MIT | https://github.com/go-viper/mapstructure/blob/v2.5.0/LICENSE |
 | `github.com/gobwas/glob` | MIT | https://github.com/gobwas/glob/blob/v1.1.0/LICENSE |
 | `github.com/godbus/dbus/v5` | BSD-2-Clause | https://github.com/godbus/dbus/blob/v5.2.4/LICENSE |
@@ -93,12 +94,12 @@ Scope: reachable from `./cmd/...` under the production build tags `docker,k8s`, 
 | `github.com/google/go-querystring/query` | BSD-3-Clause | https://github.com/google/go-querystring/blob/v1.2.0/LICENSE |
 | `github.com/google/uuid` | BSD-3-Clause | https://github.com/google/uuid/blob/v1.6.0/LICENSE |
 | `github.com/gorilla/websocket` | BSD-2-Clause | https://github.com/gorilla/websocket/blob/e064f32e3674/LICENSE |
-| `github.com/grpc-ecosystem/grpc-gateway/v2` | BSD-3-Clause | https://github.com/grpc-ecosystem/grpc-gateway/blob/v2.32.0/LICENSE |
+| `github.com/grpc-ecosystem/grpc-gateway/v2` | BSD-3-Clause | https://github.com/grpc-ecosystem/grpc-gateway/blob/v2.33.0/LICENSE |
 | `github.com/in-toto/attestation/go/v1` | Apache-2.0 | https://github.com/in-toto/attestation/blob/v1.2.0/LICENSE |
 | `github.com/in-toto/in-toto-golang/in_toto` | Apache-2.0 | https://github.com/in-toto/in-toto-golang/blob/v0.11.0/LICENSE |
 | `github.com/jackc/pgpassfile` | MIT | https://github.com/jackc/pgpassfile/blob/v1.0.0/LICENSE |
 | `github.com/jackc/pgservicefile` | MIT | https://github.com/jackc/pgservicefile/blob/5a60cdf6a761/LICENSE |
-| `github.com/jackc/pgx/v5` | MIT | https://github.com/jackc/pgx/blob/v5.12.0/LICENSE |
+| `github.com/jackc/pgx/v5` | MIT | https://github.com/jackc/pgx/blob/v5.13.0/LICENSE |
 | `github.com/jackc/puddle/v2` | MIT | https://github.com/jackc/puddle/blob/v2.2.3/LICENSE |
 | `github.com/jezek/xgb` | BSD-3-Clause | https://github.com/jezek/xgb/blob/v1.3.1/LICENSE |
 | `github.com/json-iterator/go` | MIT | https://github.com/json-iterator/go/blob/v1.1.12/LICENSE |
@@ -110,36 +111,36 @@ Scope: reachable from `./cmd/...` under the production build tags `docker,k8s`, 
 | `github.com/lestrrat-go/jwx/v3` | MIT | https://github.com/lestrrat-go/jwx/blob/v3.4.0/LICENSE |
 | `github.com/lestrrat-go/option/v2` | MIT | https://github.com/lestrrat-go/option/blob/v2.0.0/LICENSE |
 | `github.com/moby/docker-image-spec/specs-go/v1` | Apache-2.0 | https://github.com/moby/docker-image-spec/blob/v1.3.1/LICENSE |
-| `github.com/moby/moby/api` | Apache-2.0 | https://github.com/moby/moby/blob/api/v1.56.1/api/LICENSE |
-| `github.com/moby/moby/client` | Apache-2.0 | https://github.com/moby/moby/blob/client/v0.6.2/client/LICENSE |
+| `github.com/moby/moby/api` | Apache-2.0 | https://github.com/moby/moby/blob/api/v1.57.0/api/LICENSE |
+| `github.com/moby/moby/client` | Apache-2.0 | https://github.com/moby/moby/blob/client/v0.6.3/client/LICENSE |
 | `github.com/moby/spdystream` | Apache-2.0 | https://github.com/moby/spdystream/blob/v0.5.1/LICENSE |
 | `github.com/moby/spdystream/spdy` | BSD-3-Clause | https://github.com/moby/spdystream/blob/v0.5.1/spdy/LICENSE |
 | `github.com/modern-go/concurrent` | Apache-2.0 | https://github.com/modern-go/concurrent/blob/bacd9c7ef1dd/LICENSE |
 | `github.com/modern-go/reflect2` | Apache-2.0 | https://github.com/modern-go/reflect2/blob/35a7c28c31ee/LICENSE |
 | `github.com/munnerz/goautoneg` | BSD-3-Clause | https://github.com/munnerz/goautoneg/blob/a7dc8b61c822/LICENSE |
 | `github.com/oklog/ulid/v2` | Apache-2.0 | https://github.com/oklog/ulid/blob/v2.1.2/LICENSE |
-| `github.com/open-policy-agent/opa` | Apache-2.0 | https://github.com/open-policy-agent/opa/blob/v1.22.4/LICENSE |
-| `github.com/open-policy-agent/opa/internal/edittree/bitvector` | BSD-3-Clause | https://github.com/open-policy-agent/opa/blob/v1.22.4/internal/edittree/bitvector/license.txt |
-| `github.com/open-policy-agent/opa/internal/gojsonschema` | Apache-2.0 | https://github.com/open-policy-agent/opa/blob/v1.22.4/internal/gojsonschema/LICENSE-APACHE-2.0.txt |
-| `github.com/open-policy-agent/opa/internal/methodlesstemplate` | BSD-3-Clause | https://github.com/open-policy-agent/opa/blob/v1.22.4/internal/methodlesstemplate/LICENSE |
-| `github.com/open-policy-agent/opa/internal/semver` | Apache-2.0 | https://github.com/open-policy-agent/opa/blob/v1.22.4/internal/semver/LICENSE |
+| `github.com/open-policy-agent/opa` | Apache-2.0 | https://github.com/open-policy-agent/opa/blob/v1.23.0/LICENSE |
+| `github.com/open-policy-agent/opa/internal/edittree/bitvector` | BSD-3-Clause | https://github.com/open-policy-agent/opa/blob/v1.23.0/internal/edittree/bitvector/license.txt |
+| `github.com/open-policy-agent/opa/internal/gojsonschema` | Apache-2.0 | https://github.com/open-policy-agent/opa/blob/v1.23.0/internal/gojsonschema/LICENSE-APACHE-2.0.txt |
+| `github.com/open-policy-agent/opa/internal/methodlesstemplate` | BSD-3-Clause | https://github.com/open-policy-agent/opa/blob/v1.23.0/internal/methodlesstemplate/LICENSE |
+| `github.com/open-policy-agent/opa/internal/semver` | Apache-2.0 | https://github.com/open-policy-agent/opa/blob/v1.23.0/internal/semver/LICENSE |
 | `github.com/opencontainers/go-digest` | Apache-2.0 | https://github.com/opencontainers/go-digest/blob/v1.0.0/LICENSE |
 | `github.com/opencontainers/image-spec/specs-go` | Apache-2.0 | https://github.com/opencontainers/image-spec/blob/v1.1.1/LICENSE |
 | `github.com/pkg/errors` | BSD-2-Clause | https://github.com/pkg/errors/blob/v0.9.1/LICENSE |
-| `github.com/pkg/sftp` | BSD-2-Clause | https://github.com/pkg/sftp/blob/v1.13.12/LICENSE |
+| `github.com/pkg/sftp` | BSD-2-Clause | https://github.com/pkg/sftp/blob/v1.13.13/LICENSE |
 | `github.com/pmezard/go-difflib/difflib` | BSD-3-Clause | https://github.com/pmezard/go-difflib/blob/5d4384ee4fb2/LICENSE |
 | `github.com/secure-systems-lab/go-securesystemslib` | MIT | https://github.com/secure-systems-lab/go-securesystemslib/blob/v0.11.1/LICENSE |
 | `github.com/shibumi/go-pathspec` | Apache-2.0 | https://github.com/shibumi/go-pathspec/blob/v1.3.0/LICENSE |
-| `github.com/sigstore/protobuf-specs/gen/pb-go` | Apache-2.0 | https://github.com/sigstore/protobuf-specs/blob/v0.5.2/LICENSE |
-| `github.com/sigstore/rekor-tiles/v2` | Apache-2.0 | https://github.com/sigstore/rekor-tiles/blob/v2.4.0/LICENSE |
-| `github.com/sigstore/rekor/pkg` | Apache-2.0 | https://github.com/sigstore/rekor/blob/v1.5.5/LICENSE |
-| `github.com/sigstore/sigstore-go` | Apache-2.0 | https://github.com/sigstore/sigstore-go/blob/v1.4.0/LICENSE |
-| `github.com/sigstore/sigstore/pkg` | Apache-2.0 | https://github.com/sigstore/sigstore/blob/v1.11.1/LICENSE |
+| `github.com/sigstore/protobuf-specs/gen/pb-go` | Apache-2.0 | https://github.com/sigstore/protobuf-specs/blob/a84bc5ff572a/LICENSE |
+| `github.com/sigstore/rekor-tiles/v2` | Apache-2.0 | https://github.com/sigstore/rekor-tiles/blob/v2.4.2/LICENSE |
+| `github.com/sigstore/rekor/pkg` | Apache-2.0 | https://github.com/sigstore/rekor/blob/v1.6.5/LICENSE |
+| `github.com/sigstore/sigstore-go` | Apache-2.0 | https://github.com/sigstore/sigstore-go/blob/v1.4.1/LICENSE |
+| `github.com/sigstore/sigstore/pkg` | Apache-2.0 | https://github.com/sigstore/sigstore/blob/v1.11.4/LICENSE |
 | `github.com/sigstore/timestamp-authority/v2/pkg` | Apache-2.0 | https://github.com/sigstore/timestamp-authority/blob/v2.2.0/LICENSE |
 | `github.com/sirupsen/logrus` | MIT | https://github.com/sirupsen/logrus/blob/v1.10.2/LICENSE |
 | `github.com/spf13/cobra` | Apache-2.0 | https://github.com/spf13/cobra/blob/v1.10.2/LICENSE.txt |
 | `github.com/spf13/pflag` | BSD-3-Clause | https://github.com/spf13/pflag/blob/v1.1.0/LICENSE |
-| `github.com/spiffe/go-spiffe/v2` | Apache-2.0 | https://github.com/spiffe/go-spiffe/blob/v2.9.0/LICENSE |
+| `github.com/spiffe/go-spiffe/v2` | Apache-2.0 | https://github.com/spiffe/go-spiffe/blob/v2.10.0/LICENSE |
 | `github.com/spiffe/spire-api-sdk/proto/spire/api` | Apache-2.0 | https://github.com/spiffe/spire-api-sdk/blob/v1.16.0/LICENSE |
 | `github.com/theupdateframework/go-tuf/v2/metadata` | Apache-2.0 | https://github.com/theupdateframework/go-tuf/blob/v2.4.2/LICENSE |
 | `github.com/transparency-dev/formats/log` | Apache-2.0 | https://github.com/transparency-dev/formats/blob/v0.1.1/LICENSE |
@@ -161,33 +162,33 @@ Scope: reachable from `./cmd/...` under the production build tags `docker,k8s`, 
 | `go.opentelemetry.io/proto/otlp` | Apache-2.0 | https://github.com/open-telemetry/opentelemetry-proto-go/blob/otlp/v1.11.1/otlp/LICENSE |
 | `go.yaml.in/yaml/v2` | Apache-2.0 | https://github.com/yaml/go-yaml/blob/v2.4.4/LICENSE |
 | `go.yaml.in/yaml/v3` | MIT | https://github.com/yaml/go-yaml/blob/v3.0.6/LICENSE |
-| `golang.org/x/crypto` | BSD-3-Clause | https://cs.opensource.google/go/x/crypto/+/v0.58.0:LICENSE |
+| `golang.org/x/crypto` | BSD-3-Clause | https://cs.opensource.google/go/x/crypto/+/v0.59.0:LICENSE |
 | `golang.org/x/exp/constraints` | BSD-3-Clause | https://cs.opensource.google/go/x/exp/+/f0251eb4:LICENSE |
-| `golang.org/x/mod` | BSD-3-Clause | https://cs.opensource.google/go/x/mod/+/v0.42.0:LICENSE |
-| `golang.org/x/net` | BSD-3-Clause | https://cs.opensource.google/go/x/net/+/v0.62.0:LICENSE |
+| `golang.org/x/mod` | BSD-3-Clause | https://cs.opensource.google/go/x/mod/+/v0.43.0:LICENSE |
+| `golang.org/x/net` | BSD-3-Clause | https://cs.opensource.google/go/x/net/+/v0.63.0:LICENSE |
 | `golang.org/x/oauth2` | BSD-3-Clause | https://cs.opensource.google/go/x/oauth2/+/v0.38.0:LICENSE |
 | `golang.org/x/sync` | BSD-3-Clause | https://cs.opensource.google/go/x/sync/+/v0.25.0:LICENSE |
 | `golang.org/x/sys` | BSD-3-Clause | https://cs.opensource.google/go/x/sys/+/v0.50.0:LICENSE |
-| `golang.org/x/term` | BSD-3-Clause | https://cs.opensource.google/go/x/term/+/v0.47.0:LICENSE |
-| `golang.org/x/text` | BSD-3-Clause | https://cs.opensource.google/go/x/text/+/v0.43.0:LICENSE |
+| `golang.org/x/term` | BSD-3-Clause | https://cs.opensource.google/go/x/term/+/v0.48.0:LICENSE |
+| `golang.org/x/text` | BSD-3-Clause | https://cs.opensource.google/go/x/text/+/v0.44.0:LICENSE |
 | `golang.org/x/time/rate` | BSD-3-Clause | https://cs.opensource.google/go/x/time/+/v0.16.0:LICENSE |
-| `google.golang.org/genproto/googleapis/api` | Apache-2.0 | https://github.com/googleapis/go-genproto/blob/4341edf3f941/googleapis/api/LICENSE |
-| `google.golang.org/genproto/googleapis/rpc/status` | Apache-2.0 | https://github.com/googleapis/go-genproto/blob/fad411399dd8/googleapis/rpc/LICENSE |
+| `google.golang.org/genproto/googleapis/api` | Apache-2.0 | https://github.com/googleapis/go-genproto/blob/2ffab32bce7e/googleapis/api/LICENSE |
+| `google.golang.org/genproto/googleapis/rpc/status` | Apache-2.0 | https://github.com/googleapis/go-genproto/blob/ce908d29299b/googleapis/rpc/LICENSE |
 | `google.golang.org/grpc` | Apache-2.0 | https://github.com/grpc/grpc-go/blob/v1.85.0/LICENSE |
 | `google.golang.org/protobuf` | BSD-3-Clause | https://github.com/protocolbuffers/protobuf-go/blob/v1.36.12/LICENSE |
 | `gopkg.in/evanphx/json-patch.v4` | BSD-3-Clause | https://github.com/evanphx/json-patch/blob/v4.13.0/LICENSE |
 | `gopkg.in/inf.v0` | BSD-3-Clause | https://github.com/go-inf/inf/blob/v0.9.1/LICENSE |
 | `gopkg.in/yaml.v3` | MIT | https://github.com/go-yaml/yaml/blob/v3.0.1/LICENSE |
 | `gvisor.dev/gvisor/pkg` | Apache-2.0 | https://github.com/gvisor/gvisor/blob/9680d69bf798/LICENSE |
-| `k8s.io/api` | Apache-2.0 | https://github.com/kubernetes/api/blob/v0.37.2/LICENSE |
-| `k8s.io/apimachinery/pkg` | Apache-2.0 | https://github.com/kubernetes/apimachinery/blob/v0.37.2/LICENSE |
-| `k8s.io/apimachinery/third_party/forked/golang` | BSD-3-Clause | https://github.com/kubernetes/apimachinery/blob/v0.37.2/third_party/forked/golang/LICENSE |
-| `k8s.io/client-go` | Apache-2.0 | https://github.com/kubernetes/client-go/blob/v0.37.2/LICENSE |
+| `k8s.io/api` | Apache-2.0 | https://github.com/kubernetes/api/blob/v0.37.3/LICENSE |
+| `k8s.io/apimachinery/pkg` | Apache-2.0 | https://github.com/kubernetes/apimachinery/blob/v0.37.3/LICENSE |
+| `k8s.io/apimachinery/third_party/forked/golang` | BSD-3-Clause | https://github.com/kubernetes/apimachinery/blob/v0.37.3/third_party/forked/golang/LICENSE |
+| `k8s.io/client-go` | Apache-2.0 | https://github.com/kubernetes/client-go/blob/v0.37.3/LICENSE |
 | `k8s.io/klog/v2` | Apache-2.0 | https://github.com/kubernetes/klog/blob/v2.140.0/LICENSE |
 | `k8s.io/kube-openapi/pkg` | Apache-2.0 | https://github.com/kubernetes/kube-openapi/blob/d427ff9ee9ad/LICENSE |
 | `k8s.io/kube-openapi/pkg/internal/third_party/go-json-experiment/json` | BSD-3-Clause | https://github.com/kubernetes/kube-openapi/blob/d427ff9ee9ad/pkg/internal/third_party/go-json-experiment/json/LICENSE |
 | `k8s.io/kube-openapi/pkg/validation/spec` | Apache-2.0 | https://github.com/kubernetes/kube-openapi/blob/d427ff9ee9ad/pkg/validation/spec/LICENSE |
-| `k8s.io/streaming/pkg` | Apache-2.0 | https://github.com/kubernetes/streaming/blob/v0.37.2/LICENSE |
+| `k8s.io/streaming/pkg` | Apache-2.0 | https://github.com/kubernetes/streaming/blob/v0.37.3/LICENSE |
 | `k8s.io/utils` | Apache-2.0 | https://github.com/kubernetes/utils/blob/be93311217bd/LICENSE |
 | `k8s.io/utils/internal/third_party/forked/golang/net` | BSD-3-Clause | https://github.com/kubernetes/utils/blob/be93311217bd/internal/third_party/forked/golang/LICENSE |
 | `sigs.k8s.io/json` | Apache-2.0 | https://github.com/kubernetes-sigs/json/blob/2d320260d730/LICENSE |
@@ -199,7 +200,7 @@ Scope: reachable from `./cmd/...` under the production build tags `docker,k8s`, 
 
 | package | version | licence |
 |---|---|---|
-| `@babel/runtime` | 7.29.7, 7.29.10 | MIT |
+| `@babel/runtime` | 7.29.10 | MIT |
 | `@floating-ui/core` | 1.8.0 | MIT |
 | `@floating-ui/dom` | 1.8.0 | MIT |
 | `@floating-ui/react-dom` | 2.1.9 | MIT |
@@ -244,12 +245,9 @@ Scope: reachable from `./cmd/...` under the production build tags `docker,k8s`, 
 | `@radix-ui/react-visually-hidden` | 1.2.13 | MIT |
 | `@radix-ui/rect` | 1.1.3 | MIT |
 | `@react-three/fiber` | 9.8.2 | MIT |
-| `@solid-primitives/refs` | 1.1.3 | MIT |
-| `@solid-primitives/transition-group` | 1.1.2 | MIT |
-| `@solid-primitives/utils` | 6.4.0 | MIT |
-| `@tanstack/query-core` | 5.107.1 | MIT |
-| `@tanstack/react-query` | 5.107.1 | MIT |
-| `@types/react` | 19.3.0 | MIT |
+| `@tanstack/query-core` | 5.108.4 | MIT |
+| `@tanstack/react-query` | 5.108.4 | MIT |
+| `@types/react` | 19.3.3 | MIT |
 | `@types/react-dom` | 19.3.0 | MIT |
 | `@types/react-reconciler` | 0.28.9 | MIT |
 | `@types/webxr` | 0.5.24 | MIT |
@@ -260,7 +258,7 @@ Scope: reachable from `./cmd/...` under the production build tags `docker,k8s`, 
 | `@xterm/addon-webgl` | 0.19.0 | MIT |
 | `@xterm/xterm` | 6.0.0 | MIT |
 | `aria-hidden` | 1.2.6 | MIT |
-| `asciinema-player` | 3.17.0 | Apache-2.0 |
+| `asciinema-player` | 3.19.0 | Apache-2.0 |
 | `base64-js` | 1.5.1 | MIT |
 | `buffer` | 6.0.3 | MIT |
 | `camera-controls` | 3.1.2 | MIT |
@@ -268,7 +266,7 @@ Scope: reachable from `./cmd/...` under the production build tags `docker,k8s`, 
 | `clsx` | 2.1.1 | MIT |
 | `cmdk` | 1.1.1 | MIT |
 | `cookie` | 1.1.1 | MIT |
-| `csstype` | 3.2.3 | MIT |
+| `csstype` | 3.2.4 | MIT |
 | `detect-node-es` | 1.1.0 | MIT |
 | `fast-equals` | 4.0.3 | MIT |
 | `get-nonce` | 1.0.1 | MIT |
@@ -278,31 +276,29 @@ Scope: reachable from `./cmd/...` under the production build tags `docker,k8s`, 
 | `js-base64` | 3.9.4 | BSD-3-Clause |
 | `js-tokens` | 4.0.0 | MIT |
 | `loose-envify` | 1.4.0 | MIT |
-| `lucide-react` | 1.61.0 | ISC |
+| `lucide-react` | 1.86.0 | ISC |
 | `object-assign` | 4.1.1 | MIT |
 | `prop-types` | 15.8.1 | MIT |
 | `react` | 19.3.1 | MIT |
 | `react-dom` | 19.3.1 | MIT |
 | `react-draggable` | 4.7.2 | MIT |
-| `react-grid-layout` | 2.3.0 | MIT |
+| `react-grid-layout` | 2.4.0 | MIT |
 | `react-is` | 16.13.1 | MIT |
 | `react-remove-scroll` | 2.7.2 | MIT |
 | `react-remove-scroll-bar` | 2.3.8 | MIT |
 | `react-resizable` | 3.2.0 | MIT |
-| `react-router` | 7.18.5 | MIT |
-| `react-router-dom` | 7.18.5 | MIT |
+| `react-router` | 7.18.7 | MIT |
+| `react-router-dom` | 7.18.7 | MIT |
 | `react-style-singleton` | 2.2.3 | MIT |
 | `react-use-measure` | 2.1.7 | MIT |
-| `resize-observer-polyfill` | 1.5.1 | MIT |
 | `scheduler` | 0.28.0 | MIT |
 | `seroval` | 1.6.12 | MIT |
 | `seroval-plugins` | 1.6.12 | MIT |
-| `set-cookie-parser` | 2.7.2 | MIT |
-| `solid-js` | 1.9.13 | MIT |
-| `solid-transition-group` | 0.2.3 | MIT |
+| `set-cookie-parser` | 2.7.3 | MIT |
+| `solid-js` | 1.9.20 | MIT |
 | `sonner` | 2.0.8 | MIT |
 | `suspend-react` | 0.1.3 | MIT |
-| `tailwind-merge` | 3.7.0 | MIT |
+| `tailwind-merge` | 3.7.3 | MIT |
 | `three` | 0.187.0 | MIT |
 | `tslib` | 2.8.1 | 0BSD |
 | `tw-animate-css` | 1.4.0 | MIT |
@@ -353,7 +349,7 @@ carrying that upstream project's notice-retention obligation into every build.
 | path | upstream | licence |
 |---|---|---|
 | `ui/src/app/components/ui/` | shadcn/ui — https://ui.shadcn.com | MIT, Copyright (c) 2023 shadcn |
-| `ui/e2e/demo/assets/player/` | asciinema-player 3.16.0 | Apache-2.0 |
+| `ui/e2e/demo/assets/player/` | asciinema-player 3.16.0 | Apache-2.0; it bundles MIT code from Solid Primitives and solid-transition-group, with their texts in the NOTICE file beside it |
 | `internal/contentscan/gitleaks/` | gitleaks v8.30.1 rule data (`config/gitleaks.toml`, unmodified) — https://github.com/gitleaks/gitleaks | MIT, Copyright (c) 2019 Zachary Rice; text in `licenses/texts/in-tree/gitleaks/LICENSE` |
 
 ## Components invoked as separate processes, not linked
@@ -363,7 +359,7 @@ executes as a subprocess and never links. Publishing those images nonetheless
 conveys that binary; see `deploy/images/THIRD-PARTY-GPL.md` for the corresponding
 source offer covering it and every other GPL/LGPL package in the base images.
 
-The reference Linux VM guest image (`deploy/images/vm-linux`, not published) copies Tetragon v1.7.1
+The reference Linux VM guest image (`deploy/images/vm-linux`, not published) copies Tetragon v1.8.0
 unmodified when you build it: the binary under Apache-2.0, the BPF objects under the terms in Tetragon's
 `bpf/COPYING`. The licence texts and the source link are in the built image at
 `/usr/share/doc/wardyn-sensor/tetragon/`. Whoever publishes an image built from it conveys Tetragon.

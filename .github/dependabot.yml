@@ -95,3 +95,11 @@ updates:
     groups:
       docker-base-images:
         patterns: ["*"]
+    ignore:
+      # Postgres 18 and later are major versions: a compose stack's existing
+      # data volume cannot be opened by a newer major without a dump and
+      # restore, and the CI service containers and the mirror list follow 17.
+      # Remove this when the repo moves to a newer major on purpose.
+      # Same range syntax as the node ignore above.
+      - dependency-name: postgres
+        versions: [">= 18"]

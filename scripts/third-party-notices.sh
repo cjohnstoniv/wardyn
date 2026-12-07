@@ -253,7 +253,7 @@ done < <( { cut -d, -f3 "$tmp/go.csv"; jq -r '.[][] | .license // empty' "$tmp/u
   echo "| path | upstream | licence |"
   echo "|---|---|---|"
   echo "| \`ui/src/app/components/ui/\` | shadcn/ui — https://ui.shadcn.com | MIT, Copyright (c) 2023 shadcn |"
-  echo "| \`ui/e2e/demo/assets/player/\` | asciinema-player 3.16.0 | Apache-2.0 |"
+  echo "| \`ui/e2e/demo/assets/player/\` | asciinema-player 3.16.0 | Apache-2.0; it bundles MIT code from Solid Primitives and solid-transition-group, with their texts in the NOTICE file beside it |"
   echo "| \`internal/contentscan/gitleaks/\` | gitleaks v8.30.1 rule data (\`config/gitleaks.toml\`, unmodified) — https://github.com/gitleaks/gitleaks | MIT, Copyright (c) 2019 Zachary Rice; text in \`licenses/texts/in-tree/gitleaks/LICENSE\` |"
   echo
   echo "## Components invoked as separate processes, not linked"
@@ -263,7 +263,7 @@ done < <( { cut -d, -f3 "$tmp/go.csv"; jq -r '.[][] | .license // empty' "$tmp/u
   echo "conveys that binary; see \`deploy/images/THIRD-PARTY-GPL.md\` for the corresponding"
   echo "source offer covering it and every other GPL/LGPL package in the base images."
   echo
-  echo "The reference Linux VM guest image (\`deploy/images/vm-linux\`, not published) copies Tetragon v1.7.1"
+  echo "The reference Linux VM guest image (\`deploy/images/vm-linux\`, not published) copies Tetragon v1.8.0"
   echo "unmodified when you build it: the binary under Apache-2.0, the BPF objects under the terms in Tetragon's"
   echo "\`bpf/COPYING\`. The licence texts and the source link are in the built image at"
   echo "\`/usr/share/doc/wardyn-sensor/tetragon/\`. Whoever publishes an image built from it conveys Tetragon."
