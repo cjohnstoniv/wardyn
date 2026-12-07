@@ -63,7 +63,7 @@ func (k completionKind) missing() string {
 // agent never started wins over one that is merely without an exit. The Action re-check stays, to keep this correct
 // against a wardynd too old to know the filter.
 func completionOf(ctx context.Context, c *sdk.Client, runID uuid.UUID) (code int, kind completionKind) {
-	events, _, err := c.AuditEventsPage(ctx, runID, sdk.AuditFilter{ActionPrefix: "run.complete"})
+	events, err := completionPages(ctx, c, runID)
 	if err != nil {
 		return 0, completionUnreadable
 	}
@@ -104,6 +104,23 @@ func completionOf(ctx context.Context, c *sdk.Client, runID uuid.UUID) (code int
 		}
 	}
 	return code, kind
+}
+
+// completionPages reads every page of the run.complete rows: a page the server marks truncated is followed, under the
+// same context, so a row on a later page (a server that pages, or one that ignores the filter) is seen. It stops at a
+// page that adds nothing.
+func completionPages(ctx context.Context, c *sdk.Client, runID uuid.UUID) ([]types.AuditEvent, error) {
+	var all []types.AuditEvent
+	for {
+		page, truncated, err := c.AuditEventsPage(ctx, runID, sdk.AuditFilter{ActionPrefix: "run.complete"}, sdk.ListOpts{Offset: len(all)})
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, page...)
+		if !truncated || len(page) == 0 {
+			return all, nil
+		}
+	}
 }
 
 // reasonBudget bounds the lookup of a failed run's reason after the completion window, from the wait's context: the

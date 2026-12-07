@@ -100,6 +100,53 @@ func TestRunCmd_WaitKeepsReadingForADelayedCompletionRow(t *testing.T) {
 	}
 }
 
+// A server that pages the run.complete read (or ignores the filter) can hold the row on page two: the wait follows the
+// truncation and reads the code there. A server that keeps saying truncated while a page adds nothing is not followed
+// for ever.
+func TestRunCmd_WaitFollowsATruncatedCompletionRead(t *testing.T) {
+	setWaitPollInterval(t, time.Millisecond)
+	completionWait = 10 * time.Second
+	var empty atomic.Int32
+	srv, _ := completionServer(t, func(n int32, w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Wardyn-Truncated", "true")
+		switch r.URL.Query().Get("offset") {
+		case "":
+			_ = json.NewEncoder(w).Encode([]types.AuditEvent{{Action: "run.start", Data: json.RawMessage(`{}`)}})
+		case "1":
+			w.Header().Set("X-Wardyn-Truncated", "false")
+			completionRow(`{"exit_code":7,"state":"FAILED"}`)(n, w, r)
+		default:
+			empty.Add(1)
+			_, _ = w.Write([]byte("[]"))
+		}
+	})
+	if _, ee, err := waitOnFailed(t, srv); ee == nil || ee.code != 7 {
+		t.Fatalf("err = %v, want exit 7, the row on page two", err)
+	}
+	if empty.Load() != 0 {
+		t.Errorf("%d reads past the last page", empty.Load())
+	}
+}
+
+// A page that adds nothing ends the paging even when the server still says truncated.
+func TestRunCmd_WaitStopsPagingWhenAPageAddsNothing(t *testing.T) {
+	setWaitPollInterval(t, time.Millisecond)
+	completionWait = 200 * time.Millisecond
+	var pages atomic.Int32
+	srv, _ := completionServer(t, thenHold(func(_ int32, w http.ResponseWriter, _ *http.Request) {
+		pages.Add(1)
+		w.Header().Set("X-Wardyn-Truncated", "true")
+		_, _ = w.Write([]byte("[]"))
+	}))
+	_, ee, _ := waitOnFailed(t, srv)
+	if ee == nil || ee.code != 1 {
+		t.Fatalf("ee = %+v, want exit 1 once the window ends with no row", ee)
+	}
+	if got := pages.Load(); got != 3 {
+		t.Errorf("%d page reads, want 3 (one per poll, no paging on an empty page)", got)
+	}
+}
+
 // Each kind of run.complete evidence ends the wait as it should: a row that says the agent never started, or has no
 // exit of its own, ends it at once; an absent row is read until the window ends; an unreadable trail is not reported as
 // an absent row; and a genuine recorded code, 99 included, is the task's own.
