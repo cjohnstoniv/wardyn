@@ -111,14 +111,16 @@ export interface GovernanceLimits extends RunLimits {
   // still marshals `limits: {}`. Resolution/enforcement land in #97; this
   // mirror exists so the type is in step from the day the field appears.
   autonomy_rubric?: AutonomyRubric;
-  // types.GovernanceLimits.ConfinementFloors: the minimum confinement class per run trait, and ignore_vm_boundary,
-  // which holds a virtual machine run to its runner's container classes. The console has no editor for it;
-  // seedOverlayLimits moves it whole and limitsBoundNothing counts it.
+  // types.GovernanceLimits.ConfinementFloors: the minimum confinement class per run trait, ignore_vm_boundary,
+  // which holds a virtual machine run to its runner's container classes, and strongest_offered, which raises every
+  // run to the strongest class its placement offers. The console has no editor for it; seedOverlayLimits moves it
+  // whole and limitsBoundNothing counts it.
   confinement_floors?: {
     own_image?: ConfinementClass;
     self_defined_component?: ConfinementClass;
     data_out_open?: ConfinementClass;
     ignore_vm_boundary?: boolean;
+    strongest_offered?: boolean;
   };
 }
 

@@ -22,6 +22,10 @@ type ConfinementFloors struct {
 	// before 0.11.2. Left false, a VM run's own kernel boundary meets a CC2 or CC3 floor or request those
 	// runtimes cannot, and the run is recorded CC3. true is the stricter value.
 	IgnoreVMBoundary bool `json:"ignore_vm_boundary,omitempty"`
+	// StrongestOffered: every run under the profile takes the strongest class its placement offers at or above its
+	// minimum; an organisation default barrier and a weaker requested class are raised to it. true is the stricter
+	// value.
+	StrongestOffered bool `json:"strongest_offered,omitempty"`
 }
 
 // Validate reports the first field set to anything but CC1, CC2 or CC3, naming it, so a 400 says which floor to

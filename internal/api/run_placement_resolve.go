@@ -79,6 +79,8 @@ type runPlacement struct {
 	runnersOffered bool
 	// vm: the run is a virtual machine whose own boundary meets a CC3 class (vmBoundaryCounts).
 	vm bool
+	// strongest: the profile sets confinement_floors.strongest_offered (raiseToStrongest).
+	strongest bool
 }
 
 // placementInput is what the fold knows of the run when it resolves where it goes.
@@ -901,6 +903,9 @@ type placementDemand struct {
 	fits map[string]runnerFit
 	// vm: the run is a virtual machine whose own boundary meets a CC3 class (vmBoundaryCounts).
 	vm bool
+	// strongest: the profile sets confinement_floors.strongest_offered, so each target is judged at the strongest
+	// class it offers (raiseToStrongest).
+	strongest bool
 }
 
 // eligibleTargets keeps the candidates that meet EVERY demand on their OWN facts and answers the first
@@ -949,6 +954,7 @@ func (d placementDemand) refusal(t poolTarget) placement.Reason {
 		// exec requirement below is judged on.
 		var err error
 		enforced, _, err = enforcedConfinement(d.floor, d.reqCC, t.facts.Classes, d.orgBarrier, d.baseline)
+		enforced, _ = raiseToStrongest(enforced, t.facts.Classes, d.vm, d.strongest)
 		enforced = vmClass(t.facts.Classes, enforced, d.vm)
 		if err != nil || (enforced != "" && !classEnforced(t.facts.Classes, enforced, d.vm)) {
 			return placement.ReasonPlacementCapability

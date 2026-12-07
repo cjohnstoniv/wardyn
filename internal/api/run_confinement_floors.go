@@ -47,6 +47,13 @@ func traitFloor(req createRunRequest, carried string, wsRefs []types.Workspace, 
 	return composer.TraitFloor(spec.MinConfinementClass, ceiling.Limits.ConfinementFloors, confinementTraits(req, carried, wsRefs, comps, spec))
 }
 
+// strongestOffered reports whether the caller's profile sets confinement_floors.strongest_offered
+// (raiseToStrongest), read from the resolved profile as traitFloor reads the floors.
+func strongestOffered(ceiling governanceCeiling) bool {
+	f := ceiling.Limits.ConfinementFloors
+	return f != nil && f.StrongestOffered
+}
+
 // confinementFloor is the spec a run's confinement floor is computed on (confinementFloorSpec), its minimum
 // class raised by traitFloor. stepPlacement and stepConfinement both read it and nothing else builds a floor
 // spec, so the class a run is placed for and the class it is held to are one at every door and at a queued
