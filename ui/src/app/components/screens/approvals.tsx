@@ -456,7 +456,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
       if (rows.some((r) => !!r.requested_by)) setLatched(true);
       return true;
     }));
-  }, [waitingAsked, waitingLanded, watchWaiting, waitingRowsRef, noteSeenRef]);
+  }, [waitingAsked, waitingLanded, setWaitingTruncated, watchWaiting, waitingRowsRef, noteSeenRef]);
   // Every caller (mount, poll, a withdraw's reload) bumps this; only the newest read may land, so a slower read that
   // still saw a request pending cannot put it back after the reload that shows it withdrawn.
   const elevationRead = React.useRef(0);
