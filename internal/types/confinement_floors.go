@@ -18,6 +18,10 @@ type ConfinementFloors struct {
 	SelfDefinedComponent ConfinementClass `json:"self_defined_component,omitempty"`
 	// DataOutOpen floors a run whose data_out rule lets content leave: allowed, or unset.
 	DataOutOpen ConfinementClass `json:"data_out_open,omitempty"`
+	// IgnoreVMBoundary holds a virtual machine run to the classes its runner's container runtimes offer, as
+	// before 0.11.2. Left false, a VM run's own kernel boundary meets a CC2 or CC3 floor or request those
+	// runtimes cannot, and the run is recorded CC3. true is the stricter value.
+	IgnoreVMBoundary bool `json:"ignore_vm_boundary,omitempty"`
 }
 
 // Validate reports the first field set to anything but CC1, CC2 or CC3, naming it, so a 400 says which floor to

@@ -702,7 +702,7 @@ func (s *Server) execOutputCapture(ctx context.Context, run types.AgentRun) (unc
 		}
 	default:
 		if r, ok := s.cfg.Runner.(runner.ExecOutputReporter); ok {
-			if u, known := r.ExecOutputUncapturedFor(ctx, run.SandboxRef, run.ConfinementClass); known {
+			if u, known := r.ExecOutputUncapturedFor(ctx, run.SandboxRef, s.runLaunchClass(ctx, run)); known {
 				return u && run.NotRecorded == "", true
 			}
 		}

@@ -710,7 +710,10 @@ func createRunAuditData(req createRunRequest, policyID *uuid.UUID, enforced type
 	data := map[string]any{
 		"agent": req.Agent, "repo": redactRepoURL(req.Repo), "policy_id": policyID,
 		"confinement_class": enforced, "confinement_source": confinementSource, "jti": jti,
-		"inline_policy": req.InlinePolicy != nil,
+		"inline_policy": req.InlinePolicy != nil, "confinement_boundary": confinementBoundary(types.MachineKind(req.MachineKind)),
+	}
+	if req.MachineKind != "" {
+		data["machine_kind"] = req.MachineKind
 	}
 	if keys := policyOverlayKeys(req.PolicyOverlay); len(keys) > 0 {
 		// The keys the run's policy_overlay laid onto its default, never their

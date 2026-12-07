@@ -428,7 +428,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	spec := runner.SandboxSpec{
 		RunID:            run.ID,
 		Image:            p.Image,
-		ConfinementClass: run.ConfinementClass,
+		ConfinementClass: s.runLaunchClass(ctx, run), // a VM recorded CC3 by its own boundary launches at its target's class
 		MachineKind:      run.MachineKind,
 		MacOSBase:        macOSBaseOf(run),
 		// "Sign-ins in a desktop" for the run's agent (run_desktop_vm_signin.go); only a VM reads it.

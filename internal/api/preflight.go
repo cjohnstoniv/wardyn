@@ -33,6 +33,9 @@ type preflightResponse struct {
 	// ConfinementRaiseCause says the blast-radius floor lifted that class to CC3. Closed vocabulary, one value
 	// today: blast_radius_floor. Absent when it did not (the class the request named or the default stood).
 	ConfinementRaiseCause string `json:"confinement_raise_cause,omitempty"`
+	// ConfinementBoundary is what enforces EnforcedConfinementClass: "vm" for a virtual machine run, whose own
+	// boundary can meet CC3, else "container".
+	ConfinementBoundary string `json:"confinement_boundary,omitempty"`
 	// RiskAssessment/OverallRisk are composer.Grade/OverallLevel run on this run's
 	// resolved spec — the IDENTICAL grader compose.go runs for the AI Run
 	// Composer's Review (composeResponse carries the same two fields under the
@@ -430,6 +433,7 @@ func (s *Server) handlePreflightRun(w http.ResponseWriter, r *http.Request) {
 	resp := preflightResponse{
 		SetupItems:               items,
 		EnforcedConfinementClass: enforced,
+		ConfinementBoundary:      confinementBoundary(types.MachineKind(f.req.MachineKind)),
 		RiskAssessment:           riskItems,
 		OverallRisk:              overallRisk,
 		Warnings:                 warnings,

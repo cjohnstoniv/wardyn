@@ -6,7 +6,6 @@ package api
 import (
 	"context"
 	"errors"
-	"slices"
 
 	"github.com/cjohnstoniv/wardyn/internal/setup"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -19,6 +18,8 @@ import (
 type backendPlacement struct {
 	classes []types.ConfinementClass
 	read    bool
+	// vm: the run is a virtual machine whose own boundary meets a CC3 class (vmBoundaryCounts).
+	vm bool
 }
 
 // advertisedConfinementRead is advertisedConfinement that also says whether the placement could be read:
@@ -43,7 +44,7 @@ func placedBackendItem(it SetupItem, final types.ConfinementClass, placed backen
 	case !placed.read:
 		it.Status = "unverified"
 		it.Detail = "Checked at the runner when the run starts."
-	case slices.Contains(placed.classes, final):
+	case classEnforced(placed.classes, final, placed.vm):
 		it.Status = "satisfied"
 	default:
 		return backendMissingItem(it, final)

@@ -68,7 +68,7 @@ func (s *Server) runInputsPlaceable(ctx context.Context, run *types.AgentRun) bo
 		if facts, known := s.runnerFacts(*run.RunnerID); known && facts.StagesInputs {
 			return true
 		}
-	} else if name, err := s.substrateName(ctx, run.RunnerPoolExecutor, run.ConfinementClass); err == nil && runner.SubstrateStagesInputs(name) {
+	} else if name, err := s.substrateName(ctx, run.RunnerPoolExecutor, s.runLaunchClass(ctx, *run)); err == nil && runner.SubstrateStagesInputs(name) {
 		run.InputSubstrate = name // the screen's answer, carried to staging
 		return true
 	}
@@ -187,19 +187,20 @@ func (s *Server) stagesOnItsSubstrate(ctx context.Context, run types.AgentRun, r
 // the one its class routes to), never the deployment's aggregate, whose first answer for a class can be another
 // substrate's. A lookup that fails answers true: where the runtime cannot be established, nothing is staged.
 func (s *Server) inputsExecLess(ctx context.Context, run types.AgentRun) bool {
+	class := s.runLaunchClass(ctx, run) // the runtime the sandbox is created on
 	if run.RunnerID != nil {
 		facts, known := s.runnerFacts(*run.RunnerID)
-		return !known || slices.Contains(facts.ExecLessClasses, run.ConfinementClass)
+		return !known || slices.Contains(facts.ExecLessClasses, class)
 	}
 	name := run.InputSubstrate
 	if name == "" {
 		var err error
-		if name, err = s.substrateName(ctx, run.RunnerPoolExecutor, run.ConfinementClass); err != nil {
+		if name, err = s.substrateName(ctx, run.RunnerPoolExecutor, class); err != nil {
 			return true
 		}
 	}
 	facts, known := s.executorFacts(ctx, name)
-	return !known || slices.Contains(facts.ExecLessClasses, run.ConfinementClass)
+	return !known || slices.Contains(facts.ExecLessClasses, class)
 }
 
 // stageInputsCall stages through the wired runner's own call when it has one (the orchestrator's, which forwards a
