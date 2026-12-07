@@ -16,8 +16,9 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// A paused run keeps state RUNNING, and the pause is paused_at and paused_reason: GET /runs/{id} shows both as soon as
-// the stop pause has answered, because the stopped mark is written ahead of the agent's stop and its answer.
+// A paused run is stored RUNNING and read PAUSED, and the pause is paused_at and paused_reason: GET /runs/{id} shows
+// all three as soon as the stop pause has answered, because the stopped mark is written ahead of the agent's stop and
+// its answer.
 func TestPG_PausedRunReadShowsThePauseAtOnce(t *testing.T) {
 	rn := &pgStopRunner{pauseRunner: &pauseRunner{fakeRunner: &fakeRunner{}, freeze: map[types.ConfinementClass]bool{types.CC1: true}}}
 	srv, pool := pgHarnessWithRunner(t, rn)
@@ -50,7 +51,7 @@ func TestPG_PausedRunReadShowsThePauseAtOnce(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.State != types.RunRunning || got.PausedAt == nil || got.PausedReason != types.PauseStopped {
-		t.Fatalf("GET right after the pause = state %s paused_at %v paused_reason %q; want RUNNING, set, %q", got.State, got.PausedAt, got.PausedReason, types.PauseStopped)
+	if got.State != types.RunPaused || got.PausedAt == nil || got.PausedReason != types.PauseStopped {
+		t.Fatalf("GET right after the pause = state %s paused_at %v paused_reason %q; want PAUSED, set, %q", got.State, got.PausedAt, got.PausedReason, types.PauseStopped)
 	}
 }

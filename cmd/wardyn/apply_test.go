@@ -439,6 +439,9 @@ func TestApplyWaitFollowsTheRunToWhereItBelongs(t *testing.T) {
 	if _, err := run(serviceYAML, types.RunRunning); err != nil {
 		t.Errorf("service running: %v", err)
 	}
+	if _, err := run(serviceYAML, types.RunPaused); err != nil {
+		t.Errorf("service paused: %v, want the wait to return", err)
+	}
 	if _, err := run(workerCR, types.RunCompleted); err != nil {
 		t.Errorf("task completed: %v", err)
 	}

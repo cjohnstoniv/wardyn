@@ -196,6 +196,7 @@ func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 			s.projectStatusDetailFor(r, runs)
 			s.projectRunnerFacts(r, runs)
 			redactRunRepos(runs)
+			projectPauseState(runs)
 			return runs, nil
 		}, nil)
 		return
@@ -211,6 +212,7 @@ func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 			s.projectStatusDetailFor(r, runs)
 			s.projectRunnerFacts(r, runs)
 			redactRunRepos(runs)
+			projectPauseState(runs)
 			return runs, nil
 		}
 	}
@@ -223,6 +225,7 @@ func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 		s.projectStatusDetailFor(r, runs)
 		s.projectRunnerFacts(r, runs)
 		redactRunRepos(runs)
+		projectPauseState(runs)
 		return runs, nil
 	})
 }
@@ -270,7 +273,7 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 		slog.ErrorContext(r.Context(), "wardynd: effective ui_apps lookup failed", "run_id", id, "err", err)
 	}
 	providerName, providerDeleted := s.runModelProviderFacts(r.Context(), run)
-	writeJSON(w, http.StatusOK, struct {
+	body := struct {
 		types.AgentRun
 		UIApps               []types.UIApp `json:"ui_apps,omitempty"`
 		UserTypeName         string        `json:"user_type_name,omitempty"`
@@ -355,7 +358,10 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 		KeptCopyOut:      s.keptCopyOutOpen(r.Context(), run, principalFromRequest(r)),
 		DesktopWatermark: s.runDesktopWatermark(r, run),
 		AgentConfigLoad:  s.runAgentConfigLoad(r.Context(), run.ID),
-	})
+	}
+	// Last: every helper above reads the stored state, which stays RUNNING for a paused run.
+	body.AgentRun.State = wireRunState(run)
+	writeJSON(w, http.StatusOK, body)
 }
 
 // endedRunKeptUntil is when a run its own end stopped, and kept, is torn down:
