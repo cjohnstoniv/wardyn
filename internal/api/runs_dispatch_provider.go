@@ -411,6 +411,10 @@ func (s *Server) resolveProviderLane(ctx context.Context, run types.AgentRun, p 
 			s.refuseProviderDispatch(ctx, lr, lane.chosen.provider.Kind, providerDenial{msg: fmt.Sprintf(mpBRMaskFailed, lane.chosen.provider.ID)}, nil)
 			return nil, nil, injections, providerDispatch{}, false
 		}
+		if msg := s.awsSigV4RequiredRefusal(lr, llm.bedrock.sigv4Why); msg != "" {
+			s.refuseProviderDispatch(ctx, lr, lane.chosen.provider.Kind, providerDenial{msg: msg}, awsSigV4RequiredAudit(llm.bedrock.sigv4Why))
+			return nil, nil, injections, providerDispatch{}, false
+		}
 		llms, lanePairs = append(llms, llm), append(lanePairs, pairs[i])
 		if lane.chosen != nil && !s.takeProviderGatewayRoute(ctx, lr, &prov, lane.chosen.provider, llm) {
 			return nil, nil, injections, providerDispatch{}, false

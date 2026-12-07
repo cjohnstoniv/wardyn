@@ -364,7 +364,8 @@ func run() error {
 
 	// The gated AWS SSO endpoint test hatch — see resolveAWSSSOEndpointOverride.
 	awsSSOEndpointOverride, err := resolveAWSSSOEndpointOverride(f)
-	if err = errors.Join(mtlsErr, err); err != nil {
+	awsSigV4Required, sigV4Err := resolveAWSSigV4Required(f)
+	if err = errors.Join(mtlsErr, err, sigV4Err); err != nil {
 		return err
 	}
 
@@ -543,6 +544,7 @@ func run() error {
 		AllowTestEndpoints:            *f.allowTestEndpoints,
 		AWSSSOProxyInject:             api.ResolveAWSSSOProxyInject(*f.awsSSOProxyInject),
 		AWSSigV4AtProxy:               api.ResolveAWSSigV4AtProxy(*f.awsSigV4AtProxy),
+		AWSSigV4Required:              awsSigV4Required,
 		AWSSSORefresh:                 f.ssoRefresh.tuning(),
 		HarnessLoginCPUMillis:         *f.harnessLoginCPUMillis,
 		HarnessLoginMemoryMiB:         *f.harnessLoginMemoryMiB,

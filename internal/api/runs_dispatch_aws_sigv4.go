@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // AWS SigV4 re-signing at the proxy (WARDYN_AWS_SIGV4_AT_PROXY, on by default since 0.11.0).
@@ -49,6 +50,54 @@ func AWSSigV4AtProxyKnown(raw string) bool {
 
 // AWSSigV4AtProxyFlagDefault is the default the boot flag advertises, and what an unrecognised value takes.
 const AWSSigV4AtProxyFlagDefault = "on"
+
+// ParseAWSSigV4Required reads WARDYN_AWS_SIGV4_REQUIRED: a comma list of placements, remote and local (trimmed,
+// any case, blank items skipped), whose AWS lanes must be re-signed at the proxy. Empty is none. An item that is
+// neither placement is an error naming it, so a mistyped list never boots as no list.
+func ParseAWSSigV4Required(raw string) ([]types.Placement, error) {
+	var out []types.Placement
+	for item := range strings.SplitSeq(raw, ",") {
+		item = strings.ToLower(strings.TrimSpace(item))
+		if item == "" {
+			continue
+		}
+		p := types.Placement(item)
+		if !p.Valid() {
+			return nil, fmt.Errorf("WARDYN_AWS_SIGV4_REQUIRED names %q, which is not a placement: use remote, local or remote,local", item)
+		}
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+// awsSigV4RequiredReason is the reason a run's refusal under WARDYN_AWS_SIGV4_REQUIRED carries on its run.create row.
+const awsSigV4RequiredReason = "aws_sigv4_required"
+
+// awsSigV4RequiredRefusal is the sentence refusing a run whose placement WARDYN_AWS_SIGV4_REQUIRED lists and
+// whose AWS lane the proxy does not re-sign (why), or "" when the run may go on: the lane is re-signed, or the
+// placement is not listed. A run with no placement is a remote one, as remotePlacement reads it.
+func (s *Server) awsSigV4RequiredRefusal(run types.AgentRun, why awsSigV4Why) string {
+	placement := run.Placement
+	if placement == "" {
+		placement = types.PlacementRemote
+	}
+	if why.Code == "" || !slices.Contains(s.cfg.AWSSigV4Required, placement) {
+		return ""
+	}
+	return fmt.Sprintf("Runs on the %s placement must have their AWS requests signed at the proxy (WARDYN_AWS_SIGV4_REQUIRED), "+
+		"and this run's AWS lane cannot be: %s. Nothing was started.", placement, why)
+}
+
+// awsSigV4RequiredAudit is the fields a refusal's run.create row carries beside its error.
+func awsSigV4RequiredAudit(why awsSigV4Why) map[string]any {
+	data := map[string]any{"reason": awsSigV4RequiredReason, "aws_signing_reason": why.Code}
+	if why.Host != "" {
+		data["aws_signing_host"] = why.Host
+	}
+	return data
+}
 
 // awsSigV4Hosts is the lane's hosts as the proxy re-signs them, and whether re-signing applies:
 // the switch is on (with the proxy-side session it builds on, and no test endpoint), and every

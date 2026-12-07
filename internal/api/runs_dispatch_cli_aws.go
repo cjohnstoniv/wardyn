@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"maps"
 	"slices"
 
 	"github.com/google/uuid"
@@ -131,10 +132,14 @@ func (s *Server) authorAWSCLI(ctx context.Context, run types.AgentRun, cli *awsC
 	if cli == nil {
 		return injections, nil, nil, nil, true
 	}
-	refuse := func(msg string) ([]runner.InjectionGrant, []string, *proxy.AWSSigV4Config, *awsSigV4Why, bool) {
+	refuse := func(msg string, extra ...map[string]any) ([]runner.InjectionGrant, []string, *proxy.AWSSigV4Config, *awsSigV4Why, bool) {
 		s.failAndRevoke(ctx, run.ID, types.RunStarting, msg)
+		data := map[string]any{"error": msg, "component_id": cli.ComponentID}
+		for _, e := range extra {
+			maps.Copy(data, e)
+		}
 		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
-			run.ID.String(), "failure", mustJSON(map[string]any{"error": msg, "component_id": cli.ComponentID})))
+			run.ID.String(), "failure", mustJSON(data)))
 		return injections, nil, nil, nil, false
 	}
 	switch {
@@ -147,6 +152,9 @@ func (s *Server) authorAWSCLI(ctx context.Context, run types.AgentRun, cli *awsC
 	// Re-signing: the placeholder profile with the row's Region, and no token
 	// cache or portal route; otherwise the profile, the inert cache and the portal.
 	sigv4Hosts, lane := s.awsSigV4Lane(cli.Hosts)
+	if msg := s.awsSigV4RequiredRefusal(run, lane); msg != "" {
+		return refuse(msg, awsSigV4RequiredAudit(lane))
+	}
 	if lane.Code == "" {
 		stageAWSSigV4Files(sandboxEnv, a.Region)
 	} else {
