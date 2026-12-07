@@ -11,6 +11,41 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- `wardyn run get` no longer prints a "paused since" line for a lost run, so it agrees with the STATE column of `wardyn run list`, which already shows a lost run as not paused.
+- `wardyn run resume --json` now reports the server's own answer for `paused`, so a pause recorded before the server reads the run back shows as `paused: true` instead of a made-up `false`. After a successful resume response that it cannot confirm for the run, the command says the paused state could not be confirmed and `--json` gives `null`. The client library has `ResumeRunResult` for the same answer.
+- If a pause or resume update finds no matching schedule row, Wardyn reads the repeating schedule again and returns its current state, or 404 if it was deleted.
+- When a staging file blocks the audit quarantine retry, the warning marks a partial count of the remaining lines as a lower bound and logs the read error. A failure to remove an abandoned staging file is logged even when the sidecar is absent.
+- A Kubernetes run whose agent exec container had exited and whose log read kept failing after the bytes already copied no longer re-reads that log without end. The copy now counts each such read as failed, however long it stayed open, and gives up after five in a row.
+- When the gVisor receiver in `wardyn-tetragon-ingest` shuts down, the final lost-coverage row includes changes it had already accepted. Packets reaching accounting after that cutoff increment `dropped_unmapped` only if the receiver would normally record them or count them as lost.
+- The macOS guest's scrub of an agent-home config file (such as `~/.aws/config`) now stages its rewrite in a new file with a random name and removes only that file. It no longer deletes a file you keep at `<file>.wardyn-scrub`.
+- **Wardyn checks the recorder's closing marker for recorded Docker krun terminal output.** The Docker driver now asks the krun agent's recorder for the same terminal frame it requests for a task exec (`WARDYN_REC_FRAME`). During live capture or log recovery, a framed copy that starts with the recorder's opening marker and ends without its closing marker is marked incomplete. A line in the output points to the run's separate recording, if it was delivered. If the opening marker is missing, partial, or preceded by other bytes, the reader preserves the stream as it arrived. This covers older recorders, Docker's usual asciinema path, and output written first by an image `ENTRYPOINT` or the runtime. On recovery, the driver also preserves the raw log whenever the container's effective `wardyn.rec-frame` label is not `true`, even if the log contains marker text. (#4681)
+- `POST /api/v1/runs/{id}/resume` on a frozen run now answers the run's own `paused` flag, read after the thaw, instead of a fixed `false`: a pause recorded before the server reads the run back is reported as paused, as a stopped run's resume already did. If the run cannot be read back after the thaw, the answer leaves `paused` out.
+- On the Approvals screen, Approve and Deny turn off when the server says you are outside the request's deciders, as the live approvals strip on a run page already did. Held host and MCP call cards explain the deciders rule instead of naming the admin role. Azure DevOps and held-push cards also block both decisions when their latest list says you cannot decide.
+- The run page's lifetime banner no longer keeps a failed Resume (for example `run_resume_in_progress`) after the run has resumed, been paused again or been lost; the failure is shown only while the pause it was sent for is still the run's current one. The run lifetime doc now says which pauses wake by themselves and which need an explicit Resume.
+- After you sign out, a notification posted late by something the signed-in console had started (a save finishing, a request failing) no longer appears on the sign-in screen, where it could name the account that was just signed out. If Wardyn cannot confirm sign-out on the server, the sign-in screen still warns that your server session may be active.
+- A second click on Sign out while the first sign-out is still being confirmed is now ignored, so it can no longer reopen the window in which notices naming a person can post.
+- The audit view now labels the `brokered:git:push-held-resend` decision "Push refused — resend it" instead of the generic "Brokered" label.
+- On the Approvals screen, a Waiting on you list that was not read is no longer treated as a landed read when deciding whether to explain a refused scope.
+- When `GET /api/v1/approvals?decidable_by=me` needs the decider rules to list a caller's approvals and cannot read them, it now returns a retryable `503` `deciders_unreadable` with `Retry-After`, where it returned `500`. The console keeps the last Waiting cards and says the list may be out of date until a read succeeds.
+- A command over the SSH exec channel (`wardyn run exec`, `rsync`) into a Kubernetes task run whose agent has not started is refused, as `POST /runs/{id}/exec` already refuses it, instead of running in a container the agent does not share.
+- An organisation component's plain config now replaces `GOTMPDIR`, `GOCACHE` and `GOMODCACHE` where dispatch set them, and puts its `MAVEN_OPTS` and `GRADLE_OPTS` options before dispatch's, so Wardyn's JVM proxy properties still win a conflict. A person's own saved or inline component still never changes a value dispatch set, and no component changes the proxy and trust variables, or a value already set for `GOPROXY` or `GOSUMDB` (an unset `GOPROXY` or `GOSUMDB` can still be supplied). The full agent image's login profile now keeps a Go cache path already set, so the three paths need the refreshed image; an older image's login shell still resets them.
+- The setup rail's Providers step reads "Unavailable · re-check" when the provider list cannot be read and no read has worked yet, instead of "Skipped". A failed refresh after a good read still keeps the last count.
+- The accessible label of a unit admin's Walls search results list now names the filters unit search accepts, not the security admin's `runner:` filter.
+- An organisation component's plain config may now set `npm_config_cache`, the one lower-case name a component's config accepts, and replaces the value dispatch set, as it does for the Go cache paths; a person's own saved or inline component still never does. The name applies to the run's agent, not to a local MCP server's sandbox, which refuses it when the component is saved. The custom component form in the console accepts it as a setting too. The full agent image's login profile keeps a value already set, so this needs the refreshed image too.
+- On a macOS VM run, refusals of three more of Apple's background service hosts (`pancake.apple.com`, `configuration.apple.com` and `updates-http.cdn-apple.com`) carry `dest_category: apple_system_service`, so `exclude_dest_category=apple_system_service` drops them as it does the others.
+
+### Changed
+
+- `wardyn workspace set-unit` and the runner commands that hold a write for a second approver now name the held change's id in the `pending approval` line's `wardyn governance changes approve <id>` command, so it can be copied; when a write holds several changes, the line lists their ids and keeps the placeholder. `wardyn governance set` already lists each held change's id under its own line and keeps the `<id>` placeholder in the first.
+- The run page's header now reads the run's own recorded exit code first, zero included, so it shows the code even when the audit rows it holds have no `run.complete` row. For a run with no recorded code (for example one an older release ended) it falls back to the audit row, and a driver's negative stand-in, the code of a row marked `kernel_enforce_lost`, a diagnostic row and a row for an agent that never started are not shown as the agent's exit.
+- `wardyn session list` shows an unrevoked token past its expiry as `expired`, not `active`.
+- When `wardyn run --wait` looks up a terminal run's exit in the audit trail, it now follows additional pages of `run.complete` rows within the completion window, so a row on a later page is no longer missed.
+- When there is no declined Azure DevOps lane to explain, `wardyn run get` and the run page's Credentials card now show why a run's `az` sign-in was skipped (the `run.ado_cli.skip` row). `wardyn run get` queries the row directly; the console reads the audit rows it already loads, so on a run with a very long trail the row can be missing from its view.
+- The audit spool drain's held-back warning, quarantine error and deferred-tick warning log a fixed error class and the SQLSTATE, not the store's error text, which can carry an archived event's action and outcome; the deferred-tick warning also logs an I/O error's errno words.
+- Under `GODEBUG=fips140=only`, the ids of an assistant suggestion row, an `llm.scan` row, a `run.agent_config.load` row and a move's work drive are derived as in every other mode, as the kept work folder's drive id already was.
+
 ## [0.11.1] — 2026-12-07
 
 The 0.11.x patch release. It ships 0.11.1-rc.1's code unchanged. The agent images now build on Node.js 24.23.0, which
@@ -156,53 +191,6 @@ None.
 ### Known issues
 
 - On Docker runners, a stop or cleanup that does not read the proxy's key still settles the run's current proxy, whichever it is: a stop for no policy generation, which also drains it, a removal by name, and a stop that finds no proxy while a revive is starting the next, or a proxy started by an earlier release. If a revive's replacement is already serving by then, it is cut off from `wardyn-runnerd`, and the credit it holds is counted in a `builtin:spool-lost` row (#4656).
-### Fixed
-
-- `wardyn run get` no longer prints a "paused since" line for a lost run, so it agrees with the STATE column of `wardyn run list`, which already shows a lost run as not paused.
-- `wardyn run resume --json` now reports the server's own answer for `paused`, so a pause that landed after the resume shows as `paused: true` instead of a made-up `false`. When the answer does not say, the command says the paused state could not be confirmed and `--json` gives `null`. The client library has `ResumeRunResult` for the same answer.
-- When pausing or resuming a repeating schedule changes no row, Wardyn reads the schedule again and returns its current state, or 404 if it was deleted.
-- The audit spool quarantine retry's warning now says when its count of lines left is a lower bound because reading the sidecar failed, and logs the read error; a staging file that could not be removed is logged even when there is no sidecar.
-### Fixed
-
-- A Kubernetes run whose agent exec container had exited and whose log read kept failing after the bytes already copied no longer re-reads that log without end. The copy now counts each such read as failed, however long it stayed open, and gives up after five in a row.
-- In `wardyn-tetragon-ingest`, the gVisor receiver's final lost-coverage row includes changes accepted before shutdown. Packets reaching accounting later increment the receiver's `dropped_unmapped` counter.
-- The macOS guest's scrub of an agent-home config file (such as `~/.aws/config`) now stages its rewrite in a new file with a random name and removes only that file. It no longer deletes a file you keep at `<file>.wardyn-scrub`.
-### Fixed
-
-- **A krun agent's output that the recorder did not copy whole is now stored as incomplete.** On Docker, an agent run as the container's main process (krun) now gets the same terminal frame as a task exec (`WARDYN_REC_FRAME`): output that opens with the recorder's first line and lacks its last is stored incomplete, ending with a line that points to the run's recording, both when it is followed live and when a restarted `wardynd` reads it back from the container's log. Output from an image whose `wardyn-rec` predates the frame, from an asciinema recorder, from a container without the framing label (`wardynd` before this release did not set it), and with bytes ahead of the recorder's first line (an image `ENTRYPOINT`'s or the runtime's console) is stored as before, unframed. An older `wardynd` that reads back a container this release created copies the frame lines into the output as they are, with no incomplete mark. (#4681)
-### Fixed
-
-- `POST /api/v1/runs/{id}/resume` on a frozen run now answers the run's own `paused` flag, read after the thaw, instead of a fixed `false`: a pause that lands once the thaw is done is reported as paused, as a stopped run's resume already did. If the run cannot be read back after the thaw, the answer leaves `paused` out.
-### Fixed
-
-- `GET /approvals?decidable_by=me` answers a retryable `503` `deciders_unreadable` (with `Retry-After`) when the rules that say who decides cannot be read, where it answered `500`. The console keeps the last Waiting cards and says the list may be out of date until a read succeeds.
-- A command over the SSH exec channel (`wardyn run exec`, `rsync`) into a Kubernetes task run whose agent has not started is refused, as `POST /runs/{id}/exec` already refuses it, instead of running in a container the agent does not share.
-- An organisation component's plain config now replaces `GOTMPDIR`, `GOCACHE` and `GOMODCACHE` where dispatch set them, and puts its `MAVEN_OPTS` and `GRADLE_OPTS` options before dispatch's, so Wardyn's JVM proxy properties still win a conflict. A person's own saved or inline component still never changes a value dispatch set, and no component changes the proxy and trust variables, or a value already set for `GOPROXY` or `GOSUMDB` (an unset `GOPROXY` or `GOSUMDB` can still be supplied). The full agent image's login profile now keeps a Go cache path already set, so the three paths need the refreshed image; an older image's login shell still resets them.
-- An organisation component's plain config may now set `npm_config_cache`, the one lower-case name a component's config accepts, and replaces the value dispatch set, as it does for the Go cache paths; a person's own saved or inline component still never does. The name applies to the run's agent, not to a local MCP server's sandbox, which refuses it when the component is saved. The custom component form in the console accepts it as a setting too. The full agent image's login profile keeps a value already set, so this needs the refreshed image too.
-- On the Approvals screen, a request you were refused as not being one of its deciders now turns its Approve and Deny off and says so on the card, as the live approvals strip on a run page already did; the cards for held host calls and MCP calls name the deciders rule instead of the admin role. The Azure DevOps and held-push cards also turn their controls off, and send nothing, when the newest list marks a request as one you cannot decide.
-- The run page's lifetime banner no longer keeps a failed Resume (for example `run_resume_in_progress`) after the run has resumed, been paused again or been lost; the failure is shown only while the pause it was sent for is still the run's current one. The run lifetime doc now says which pauses wake by themselves and which need an explicit Resume.
-- After you sign out, a notification posted late by something the signed-in console had started (a save finishing, a request failing) no longer appears on the sign-in screen, where it could name the account that was just signed out. Notifications post nothing from the start of a sign-out until the next sign-in.
-- A second click on Sign out while the first sign-out is still being confirmed is now ignored, so it can no longer reopen the window in which notices naming a person can post.
-- The audit view now labels the `brokered:git:push-held-resend` decision "Push refused — resend it" instead of the generic "Brokered" label.
-- On the Approvals screen, a Waiting on you list that was not read (the tab is off) is no longer treated as a landed read when deciding whether to explain a refused scope.
-### Fixed
-
-- The setup rail's Providers step reads "Unavailable · re-check" when the provider list cannot be read and no read has worked yet, instead of "Skipped". A failed refresh after a good read still keeps the last count.
-- A unit admin's Walls search results list is labelled with the filters unit search accepts, not the security admin's `runner:` filter.
-### Changed
-
-- `wardyn workspace set-unit` and the runner commands that hold a write for a second approver now print the held change's id in the `pending approval` line, as `wardyn governance changes approve <id>`, so the command can be copied. `wardyn governance set` already lists each held change's id under its own line and keeps the `<id>` placeholder in the first.
-### Fixed
-
-- The run page's header shows the run's own recorded exit code, zero included, when the audit slice it holds has no `run.complete` row; the audit row is the fallback for an older run, and a driver's negative stand-in, the code of a row marked `kernel_enforce_lost`, a diagnostic row and a row for an agent that never started are not shown as the agent's exit.
-- `wardyn session list` shows an unrevoked token past its expiry as `expired`, not `active`.
-- `wardyn run --wait` follows a truncated page of a failed run's `run.complete` rows, so a row on a later page is no longer missed.
-- `wardyn run get` and the run page's Credentials card show why a run's `az` sign-in was skipped (the `run.ado_cli.skip` row), as they do for a declined Azure DevOps lane. The console reads the audit rows it already loads, so on a run with a very long trail the row can be missing from its view; `wardyn run get` reads the row itself.
-- The audit spool drain's held-back warning, quarantine error and deferred-tick warning log a fixed error class and the SQLSTATE (and an I/O error's errno words), not the store's error text, which can carry an archived event's action and outcome.
-- Under `GODEBUG=fips140=only`, the ids of an assistant suggestion row, an `llm.scan` row, a `run.agent_config.load` row and a move's work drive are derived as in every other mode, as the kept work folder's drive id already was.
-### Fixed
-
-- On a macOS VM run, refusals of three more of Apple's background service hosts (`pancake.apple.com`, `configuration.apple.com` and `updates-http.cdn-apple.com`) carry `dest_category: apple_system_service`, so `exclude_dest_category=apple_system_service` drops them as it does the others.
 
 ## [0.11.1-rc.1] — 2026-12-07
 
