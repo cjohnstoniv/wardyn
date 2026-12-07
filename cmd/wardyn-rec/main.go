@@ -356,7 +356,9 @@ func runAsciinema(asciinemaPath, cast string, agentArgv []string, stdout io.Writ
 	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = stdout
-	cmd.Stderr = os.Stderr
+	var finishStderr func()
+	cmd.Stderr, finishStderr = childStderr(os.Stderr)
+	defer finishStderr()
 	// A termination aimed at wardyn-rec reaches asciinema too, so the recorder ends and the cast is
 	// delivered below; without this wardyn-rec dies first and nothing is flushed.
 	forward := make(chan os.Signal, 1)
