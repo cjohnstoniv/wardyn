@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- On a macOS VM run, refusals of three more of Apple's background service hosts (`pancake.apple.com`, `configuration.apple.com` and `updates-http.cdn-apple.com`) carry `dest_category: apple_system_service`, so `exclude_dest_category=apple_system_service` drops them as it does the others.
+
 ## [0.11.1-rc.1] — 2026-12-07
 
 ### Before you upgrade
