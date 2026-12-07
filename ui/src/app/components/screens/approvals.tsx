@@ -53,6 +53,7 @@ import { PUSH } from "../wardyn/copy/push";
 import { APPROVALS_TAB, APPROVAL_MCP_CALL } from "../wardyn/copy/approvals";
 import { afterScopeRefusal, kubeApproveBlocked, directSendOff, rulesUnreadableNow, sendBlocked } from "../../lib/rules-unreadable";
 import { promptOffReason, usePromptCap } from "./approvals-prompt-cap";
+import { useWaitingReads, WaitingStaleNote } from "./approvals-waiting-stale";
 import { FILE_DOWNLOAD_CARD, HOST_CALL_CARD, KUBE_CALL_CARD } from "../wardyn/copy/files-review";
 import { DECIDERS_INBOX } from "../wardyn/copy/deciders-inbox";
 import { escapeUnsafeRunes } from "../../lib/escape-runes";
@@ -392,7 +393,6 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
     () => (prompt ? { ...prompt, maxScope: promptMax, rulesUnreadable: promptUnreadable, decideOff: promptOff } : null),
     [prompt, promptMax, promptUnreadable, promptOff],
   );
-  const [waitingTruncated, setWaitingTruncated] = React.useState(false);
   const [waitingStatus, setWaitingStatus] = React.useState<"idle" | "loading" | "error" | "ready">("idle");
   const [latched, setLatched] = React.useState(false);
   // The held elevation requests: the person's own ("Your requests") and the ones they may decide. A failed read
@@ -442,11 +442,10 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
       return true;
     });
   }, [view, pendingRowsRef, noteSeenRef]);
-  const waitingAsked = React.useRef(0);
-  const waitingLanded = React.useRef(0);
+  const { waitingAsked, waitingLanded, waitingStale, waitingTruncated, setWaitingTruncated, watchWaiting } = useWaitingReads();
   const fetchWaiting = React.useCallback(() => {
     const read = ++waitingAsked.current;
-    return api.listDecidableByMe().then(({ rows, truncated }) => {
+    return watchWaiting(read, api.listDecidableByMe().then(({ rows, truncated }) => {
       if (read < waitingLanded.current) return false;
       waitingLanded.current = read;
       waitingRowsRef.current = rows;
@@ -456,8 +455,8 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
       setWaitingStatus("ready");
       if (rows.some((r) => !!r.requested_by)) setLatched(true);
       return true;
-    });
-  }, [waitingRowsRef, noteSeenRef]);
+    }));
+  }, [waitingAsked, waitingLanded, setWaitingTruncated, watchWaiting, waitingRowsRef, noteSeenRef]);
   // Every caller (mount, poll, a withdraw's reload) bumps this; only the newest read may land, so a slower read that
   // still saw a request pending cannot put it back after the reload that shows it withdrawn.
   const elevationRead = React.useRef(0);
@@ -903,6 +902,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
       {tabDrawn && <p className="-mt-2 mb-4 text-xs text-muted-foreground">{DECIDERS_INBOX.HELP}</p>}
 
       {/* The tab is drawn only after a read has succeeded, so this body never shows a first-read loading or error state. */}
+      {shown === "waiting" && waitingStale && <WaitingStaleNote />}
       {shown === "waiting" ? (
         waitingRows.length === 0 && deciderRequests.length === 0 ? (
           <div className="rounded-xl border border-border bg-card">
