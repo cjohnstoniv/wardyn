@@ -111,19 +111,31 @@ var ErrNoUsableToken = errors.New("the Entra token endpoint returned no usable a
 // maxLifetimeSeconds is the longest expires_in a time.Duration can hold.
 const maxLifetimeSeconds = int64(math.MaxInt64 / int64(time.Second))
 
+// transportError is a failure to reach, or to finish reading, the token endpoint. Its text is fixed, because the
+// wrapped error can carry text the remote chose; Unwrap keeps errors.Is and errors.As (a timeout, a certificate
+// failure) working for a caller that classifies it.
+type transportError struct{ err error }
+
+func (*transportError) Error() string   { return "the Entra token endpoint could not be reached or read" }
+func (e *transportError) Unwrap() error { return e.err }
+
 func do(hc *http.Client, req *http.Request) (string, time.Duration, error) {
 	c := *hc
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := c.Do(req)
 	if err != nil {
-		return "", 0, fmt.Errorf("the Entra token endpoint: %w", err)
+		return "", 0, &transportError{err}
 	}
 	defer resp.Body.Close()
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1)) // one byte over the cap shows an oversize answer
 	var r struct {
 		AccessToken string          `json:"access_token"`
 		ExpiresIn   json.RawMessage `json:"expires_in"`
 		Error       string          `json:"error"`
+	}
+	oversize := len(body) > maxResponseBytes
+	if oversize {
+		body = body[:maxResponseBytes]
 	}
 	decodeErr := json.Unmarshal(body, &r)
 	if resp.StatusCode != http.StatusOK {
@@ -135,10 +147,10 @@ func do(hc *http.Client, req *http.Request) (string, time.Duration, error) {
 	}
 	if readErr != nil {
 		// The headers said 200 but the body did not arrive: a transport failure, such as a deadline, not a bad answer.
-		return "", 0, fmt.Errorf("the Entra token endpoint: %w", readErr)
+		return "", 0, &transportError{readErr}
 	}
 	secs, err := strconv.ParseInt(strings.Trim(string(r.ExpiresIn), `"`), 10, 64)
-	if decodeErr != nil || !headerSafe(r.AccessToken) || err != nil || secs <= 0 || secs > maxLifetimeSeconds {
+	if oversize || decodeErr != nil || !headerSafe(r.AccessToken) || err != nil || secs <= 0 || secs > maxLifetimeSeconds {
 		return "", 0, ErrNoUsableToken
 	}
 	return r.AccessToken, time.Duration(secs) * time.Second, nil
