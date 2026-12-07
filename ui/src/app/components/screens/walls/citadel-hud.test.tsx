@@ -192,6 +192,19 @@ describe("citadel hud", () => {
     expect(document.querySelectorAll("[data-hit]")).toHaveLength(0);
   });
 
+  it("citadel hud 6b: the hit list is labelled with the filters the viewer's search accepts", () => {
+    const security = build("security");
+    mount(security);
+    fireEvent.change(screen.getByPlaceholderText(C.SEARCH_PLACEHOLDER), { target: { value: `run:${firstRoom(security).runId}` } });
+    expect(screen.getByRole("list", { name: C.SEARCH_PLACEHOLDER })).toBeTruthy();
+    cleanup();
+    const unit = build("unit");
+    mount(unit);
+    fireEvent.change(screen.getByPlaceholderText(C.SEARCH_PLACEHOLDER_UNIT), { target: { value: `run:${firstRoom(unit).runId}` } });
+    expect(screen.getByRole("list", { name: C.SEARCH_PLACEHOLDER_UNIT })).toBeTruthy();
+    expect(screen.queryByRole("list", { name: C.SEARCH_PLACEHOLDER })).toBeNull();
+  });
+
   it("citadel hud 7: a security room can be flown in to or opened; a unit room can only be flown in to, and Fly in with no canvas goes to the run", () => {
     const security = build("security");
     const { container } = mount(security);
