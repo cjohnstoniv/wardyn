@@ -525,6 +525,12 @@ func TestOutputCopyFailingOnAStalledLinkLeavesARefusalStanding(t *testing.T) {
 		t.Fatalf("%d copies before the stall, want the run's own and the recovery", n)
 	}
 	link.holdResets()
+	// The run's own copy has sent a whole stream window and waits for credit; only then does the read below give it some.
+	for deadline := time.Now().Add(20 * time.Second); link.sentOn(own.ID()) < runnerwire.StreamWindow; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the run's own copy sent %d bytes, want a full window of %d before it stalls", link.sentOn(own.ID()), runnerwire.StreamWindow)
+		}
+	}
 	readChunk(t, own, make([]byte, outputChunk)) // credit for the own copy, which sends its chunk and reads below the start
 	awaitClosed(t, link.held, "the run's own copy never failed")
 	waitCopying(t, server, id, 1) // within 20 s, while its RESET still waits on the link

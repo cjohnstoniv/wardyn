@@ -28,9 +28,18 @@ type runnerEnd struct {
 	holding atomic.Bool
 	held    chan struct{} // closed when the first RESET is held
 	once    sync.Once
+	mu      sync.Mutex
+	data    map[uint32]int64 // DATA payload bytes the runner has written, by stream
 }
 
 func (c *runnerEnd) holdResets() { c.holding.Store(true) }
+
+// sentOn is the DATA payload bytes the runner has written on stream id so far.
+func (c *runnerEnd) sentOn(id uint32) int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.data[id]
+}
 
 func (c *runnerEnd) WriteFrame(ctx context.Context, f runnerwire.Frame) error {
 	if f.Type == runnerwire.TypeReset && c.holding.Load() {
@@ -38,7 +47,16 @@ func (c *runnerEnd) WriteFrame(ctx context.Context, f runnerwire.Frame) error {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	return c.LoopConn.WriteFrame(ctx, f)
+	err := c.LoopConn.WriteFrame(ctx, f)
+	if err == nil && f.Type == runnerwire.TypeData {
+		c.mu.Lock()
+		if c.data == nil {
+			c.data = map[uint32]int64{}
+		}
+		c.data[f.Stream] += int64(len(f.Payload))
+		c.mu.Unlock()
+	}
+	return err
 }
 
 // linkedOrg connects server to an org peer that accepts every output OPEN and hands the stream over, without
