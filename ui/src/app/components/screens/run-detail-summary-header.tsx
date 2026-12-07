@@ -342,7 +342,7 @@ export function SummaryHeader({
             exit {exitCode}
           </Chip>
         )}
-        {/* D9: the operator-facing reason a run failed: a start failure (a mount failure, etc.) that never gets an exit code, or why its agent ended.
+        {/* The operator-facing reason a run failed: a start failure (a mount failure, etc.) that never gets an exit code, or why its agent ended.
             Independent of the exit chip: a run can show one, the other, both, or neither. Bare server text,
             no prefix — the state badge already says "Failed". The bare "exit code N" hint is the exit chip's own
             number again, so it is left out when the chip shows it. */}

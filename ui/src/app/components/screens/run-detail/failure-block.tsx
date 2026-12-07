@@ -18,7 +18,7 @@
 //
 // The honesty rule this block is built around: a cause this build does not
 // recognise renders the state and the audit link ALONE, unless the run ROW
-// itself carries a real reason (run.failure_hint, D9's operator-facing reason: a
+// itself carries a real reason (run.failure_hint, the operator-facing reason: a
 // start failure such as a mount failure that never reaches the audit trail, or why its agent ended). No
 // INVENTED reason either way, and the "What to do" list is dropped rather
 // than filled with generic advice — a wrong instruction costs an operator
