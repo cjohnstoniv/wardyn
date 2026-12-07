@@ -121,6 +121,18 @@ describe("validateDraft", () => {
       expect(at("")).toMatch(/Name the variable/);
     });
 
+    it("accepts npm_config_cache as a config key only, never as a delivery variable", () => {
+      const key = (name: string) => {
+        const st = { ...blankSetting(), name, value: "/data/npm" };
+        return validateDraft(base({ settings: [st] }), OPTS)[settingField(st, "name")];
+      };
+      expect(key("npm_config_cache")).toBeUndefined();
+      expect(key("npm_config_registry")).toMatch(/upper-case letters/);
+      expect(key("npm_config_Cache")).toMatch(/upper-case letters/);
+      const s = { ...blankSecret(), secret_name: "k", mode: "env" as const, var: "npm_config_cache" };
+      expect(validateDraft(base({ secrets: [s] }), OPTS)[secretField(s, "var")]).toMatch(/upper-case letters/);
+    });
+
     it("checks a file name, not a path", () => {
       const s = { ...blankSecret(), secret_name: "k", mode: "file" as const, file: "../etc/passwd" };
       expect(validateDraft(base({ secrets: [s] }), OPTS)[secretField(s, "file")]).toMatch(/file name/);

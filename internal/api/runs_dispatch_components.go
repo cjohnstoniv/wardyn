@@ -149,7 +149,7 @@ func componentEnvNames(def types.ComponentDefinition) []string {
 	return append(names, slices.Sorted(maps.Keys(def.Config))...)
 }
 
-// componentReplacesEnv is the tool variables dispatch sets as defaults (a toolchain's temp and cache directories)
+// componentReplacesEnv is the tool variables dispatch sets as defaults (a toolchain's temp and cache directories, npm's included)
 // whose value a component's replaces. componentMergesEnv are the JVM options, where the component's options come first
 // and dispatch's follow after a space: the JVM keeps the last -D of a property, so Wardyn's proxy properties stay
 // authoritative on a conflict while the component's heap and other options still apply. Both apply only over
@@ -158,7 +158,7 @@ func componentEnvNames(def types.ComponentDefinition) []string {
 // GOSUMDB are not either: a value already set for them is never replaced, only the site's artifact redirect sets
 // them. The proxy and trust names are refused when a component is written (types.ValidComponentEnvName).
 var (
-	componentReplacesEnv = map[string]bool{"GOTMPDIR": true, "GOCACHE": true, "GOMODCACHE": true}
+	componentReplacesEnv = map[string]bool{"GOTMPDIR": true, "GOCACHE": true, "GOMODCACHE": true, types.NpmCacheEnv: true}
 	componentMergesEnv   = map[string]bool{"MAVEN_OPTS": true, "GRADLE_OPTS": true}
 )
 
@@ -198,7 +198,7 @@ func (s *Server) applyComponentConfigEnv(ctx context.Context, run types.AgentRun
 		var dropped []string
 		for _, k := range slices.Sorted(maps.Keys(c.env)) {
 			v, ok := componentEnvValue(k, sandboxEnv[k], c.env[k], written[k], c.source == componentSourceOrg)
-			if !validEnvVarName(k) || strings.HasPrefix(k, "WARDYN_") || modelEnvNames[k] || !ok {
+			if !(validEnvVarName(k) || k == types.NpmCacheEnv) || strings.HasPrefix(k, "WARDYN_") || modelEnvNames[k] || !ok {
 				dropped = append(dropped, k)
 				continue
 			}

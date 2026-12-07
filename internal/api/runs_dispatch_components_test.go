@@ -593,11 +593,13 @@ func TestDispatch_ComponentConfigOverDispatchToolDefaults(t *testing.T) {
 		return map[string]string{
 			"GOCACHE": "/home/agent/.cache/go-build", "MAVEN_OPTS": proxyOpts, "GRADLE_OPTS": proxyOpts,
 			"GOPROXY": "https://mirror.corp.example/go", "HTTPS_PROXY": "http://wardyn-proxy:3128",
+			"npm_config_cache": "/home/agent/.cache/npm",
 		}
 	}
 	cfg := map[string]string{
 		"GOCACHE": "/data/go-build", "MAVEN_OPTS": "-Xmx2g", "GRADLE_OPTS": "-Dhttps.proxyHost=other", "GOPROXY": "https://elsewhere.example/go",
 		"HTTPS_PROXY": "http://elsewhere.example:1", "GOTMPDIR": "/data/tmp",
+		"npm_config_cache": "/data/npm", "other_lower": "x", // the one lower-case name a component may set is npm's cache
 	}
 	for _, c := range []struct {
 		name    string
@@ -606,18 +608,21 @@ func TestDispatch_ComponentConfigOverDispatchToolDefaults(t *testing.T) {
 	}{
 		{"an organisation's component", []componentConfig{
 			{ordinal: 0, source: componentSourceOrg, env: cfg},
-			{ordinal: 1, source: componentSourceOrg, env: map[string]string{"GOCACHE": "/second", "MAVEN_OPTS": "-Xmx9g", "GOTMPDIR": "/second"}},
+			{ordinal: 1, source: componentSourceOrg, env: map[string]string{"GOCACHE": "/second", "MAVEN_OPTS": "-Xmx9g", "GOTMPDIR": "/second", "npm_config_cache": "/second"}},
 		}, map[string]string{
 			"GOCACHE": "/data/go-build", "MAVEN_OPTS": "-Xmx2g " + proxyOpts, "GRADLE_OPTS": "-Dhttps.proxyHost=other " + proxyOpts,
 			"GOPROXY": "https://mirror.corp.example/go", "HTTPS_PROXY": "http://wardyn-proxy:3128", "GOTMPDIR": "/data/tmp",
+			"npm_config_cache": "/data/npm",
 		}},
 		{"a person's own saved component", []componentConfig{{ordinal: 0, source: componentSourceSelf, selfDefined: true, env: cfg}}, map[string]string{
 			"GOCACHE": "/home/agent/.cache/go-build", "MAVEN_OPTS": proxyOpts, "GRADLE_OPTS": proxyOpts,
 			"GOPROXY": "https://mirror.corp.example/go", "HTTPS_PROXY": "http://wardyn-proxy:3128", "GOTMPDIR": "/data/tmp",
+			"npm_config_cache": "/home/agent/.cache/npm",
 		}},
 		{"an inline component", []componentConfig{{ordinal: 0, source: componentSourceInline, selfDefined: true, env: cfg}}, map[string]string{
 			"GOCACHE": "/home/agent/.cache/go-build", "MAVEN_OPTS": proxyOpts, "GRADLE_OPTS": proxyOpts,
 			"GOPROXY": "https://mirror.corp.example/go", "HTTPS_PROXY": "http://wardyn-proxy:3128", "GOTMPDIR": "/data/tmp",
+			"npm_config_cache": "/home/agent/.cache/npm",
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

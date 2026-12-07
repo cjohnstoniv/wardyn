@@ -316,3 +316,27 @@ func TestValidComponentEnvName(t *testing.T) {
 		}
 	}
 }
+
+// A local server's sandbox reads its config under the upper-case rule, so npm_config_cache, which any other
+// component's config may set, is refused for it when the definition is saved; the same config is fine without the
+// local server, and other config keys are fine with it.
+func TestComponentMCP_LocalServerRefusesNpmCacheConfig(t *testing.T) {
+	local := func(cfg map[string]string) types.ComponentDefinition {
+		d := localMCP("npx", "@example/mcp-server@1.4.2")
+		d.Config = cfg
+		return d
+	}
+	for _, personDefined := range []bool{false, true} {
+		err := local(map[string]string{types.NpmCacheEnv: "/data/npm"}).Validate(proxy.ValidDomainEntry, personDefined)
+		if err == nil || !strings.Contains(err.Error(), `config: key "npm_config_cache" must match`) {
+			t.Errorf("local server with npm_config_cache (person-defined %v): %v, want the must-match refusal", personDefined, err)
+		}
+		if err := local(map[string]string{"FILES_ROOT": "/data"}).Validate(proxy.ValidDomainEntry, personDefined); err != nil {
+			t.Errorf("local server with FILES_ROOT (person-defined %v): %v, want nil", personDefined, err)
+		}
+		plain := types.ComponentDefinition{Config: map[string]string{types.NpmCacheEnv: "/data/npm"}}
+		if err := plain.Validate(proxy.ValidDomainEntry, personDefined); err != nil {
+			t.Errorf("non-MCP component with npm_config_cache (person-defined %v): %v, want nil", personDefined, err)
+		}
+	}
+}
