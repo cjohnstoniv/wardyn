@@ -192,6 +192,10 @@ func (r *pairResolver) LookupIP(string) ([]net.IP, error) {
 	return ips("93.184.216.40", "93.184.216.41"), nil
 }
 
+// dualTimeoutBudget is the two-address dial budget of the all-timeout case. It is long enough that a slow scheduler
+// cannot let the budget lapse before the first address's share starts, which would change the lookup count.
+const dualTimeoutBudget = 400 * time.Millisecond
+
 // A dial drops the cached answer when every address was tried and failed on its own, including at the dialer's own
 // timeout, and only while that answer is still the one dialed. The caller's cancel or deadline never drops it.
 func TestDialVetted_ForgetsTheCachedAnswerOnlyWhenEveryAddressFailed(t *testing.T) {
@@ -209,7 +213,7 @@ func TestDialVetted_ForgetsTheCachedAnswerOnlyWhenEveryAddressFailed(t *testing.
 		{name: "every address refused", dial: refused, wantLookup: 2},
 		{name: "one address refused", dial: refused, one: true, wantLookup: 2},
 		{name: "one address timed out at the dialer's own limit", dial: blockUntilDone, one: true, wantLookup: 2},
-		{name: "every address timed out at the dialer's own limit", dial: blockUntilDone, wantLookup: 2, budget: 80 * time.Millisecond},
+		{name: "every address timed out at the dialer's own limit", dial: blockUntilDone, wantLookup: 2, budget: dualTimeoutBudget},
 		{name: "the caller's deadline ended the attempt", dial: blockUntilDone, one: true, ctx: func() (context.Context, context.CancelFunc) {
 			return context.WithTimeout(context.Background(), 20*time.Millisecond)
 		}, wantLookup: 1},

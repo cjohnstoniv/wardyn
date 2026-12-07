@@ -447,7 +447,8 @@ func TestEntraBodyReadTimeoutIsATimeout(t *testing.T) {
 	}
 }
 
-// expiringCtx is a context its test ends with DeadlineExceeded at a moment of its choosing.
+// expiringCtx is a context its test ends with DeadlineExceeded at a moment of its choosing. It simulates only Done and
+// Err; Deadline is deliberately unavailable (it inherits none from Background), because the moment is the test's own.
 type expiringCtx struct {
 	context.Context
 	mu   sync.Mutex

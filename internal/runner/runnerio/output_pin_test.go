@@ -515,7 +515,18 @@ func outputSecondWriterWaitsAfterAnotherMakesRoom(t *testing.T) {
 func TestOutputCopyFailingOnAStalledLinkLeavesARefusalStanding(t *testing.T) {
 	server := outputServer(t)
 	id := uuid.New()
-	org, own, written, link := linkedProducer(t, server, id, 2*outputLimit+outputLimit/8)
+	// A window one byte over a whole number of chunks: the last byte on the wire shows the copier is inside a write
+	// of its next chunk with no credit left, so it is stalled, not merely between reads.
+	const window = runnerwire.StreamWindow + 1
+	org, own, written, link := linkedProducerWindow(t, server, id, 2*outputLimit+outputLimit/8, window)
+	link.holdResets()
+	// The run's own copy starts at 0 and has no ACK to move it: it can only fill the window and stall, before the
+	// recovery's ACK moves the start past it.
+	for deadline := time.Now().Add(20 * time.Second); link.sentOn(own.ID()) < window; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the run's own copy sent %d bytes, want %d before it stalls", link.sentOn(own.ID()), window)
+		}
+	}
 	recovery := recoverFrom(t, org, id)
 	takeFrom(t, recovery, outputLimit)
 	ackOutput(t, org, id, outputLimit)
@@ -524,7 +535,6 @@ func TestOutputCopyFailingOnAStalledLinkLeavesARefusalStanding(t *testing.T) {
 	if n := bufferCopying(server, id); n != 2 {
 		t.Fatalf("%d copies before the stall, want the run's own and the recovery", n)
 	}
-	link.holdResets()
 	readChunk(t, own, make([]byte, outputChunk)) // credit for the own copy, which sends its chunk and reads below the start
 	awaitClosed(t, link.held, "the run's own copy never failed")
 	waitCopying(t, server, id, 1) // within 20 s, while its RESET still waits on the link

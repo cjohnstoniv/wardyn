@@ -1415,7 +1415,8 @@ func TestGvisorReceiver_SweepStoppedWithOwedLossIsLogged(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	run := uuid.New()
 	corr := &gvCorr{known: map[string]uuid.UUID{gvContainer: run}}
-	ctx, cancel := context.WithCancel(context.Background())
+	// The deadline is the test's own, so a sweep that never emits fails here in seconds instead of waiting out tick.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	// The container is looked up and its lost row refused, so it is owed; the receiver then stops while the sweep
 	// waits to look again. Stopping before the lookup would leave the container not looked up, with no run to name.
@@ -1425,6 +1426,9 @@ func TestGvisorReceiver_SweepStoppedWithOwedLossIsLogged(t *testing.T) {
 			return []tracedContainer{{ID: gvContainer, Runtime: "runsc-trace", Running: true, StartedAt: time.Now().Add(-time.Hour)}}, nil
 		}}
 	r.sweep(ctx, time.Now())
+	if err := ctx.Err(); err != context.Canceled {
+		t.Fatalf("ctx.Err() = %v, want Canceled from emit, not the fixture's own deadline", err)
+	}
 	if out := logs.String(); !strings.Contains(out, run.String()) || !strings.Contains(out, gvContainer) || !strings.Contains(out, "stopped before its lost row") {
 		t.Errorf("the owed loss is not in the log:\n%s", out)
 	}
