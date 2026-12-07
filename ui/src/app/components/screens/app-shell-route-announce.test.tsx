@@ -174,19 +174,31 @@ describe("AppShell route announcement", () => {
 
   // The cold-load probe asserts no timer is pending once the console is entered. The title and focus work uses
   // observers only. jsdom queues its own setImmediate on every element.focus() (its selection task), which is
-  // not the shell's, so only setTimeout and setInterval are faked here.
+  // not the shell's, so only setTimeout and setInterval are faked here. jsdom 31 also runs its focus fixup on
+  // its own setInterval, re-armed by every DOM change; that one runs on the real clock so the count is the page's.
   it("schedules no timer from the shell on a navigation", async () => {
     renderShell();
     await screen.findByRole("heading", { name: "Screen A" });
+    const native = { setInterval: globalThis.setInterval, clearInterval: globalThis.clearInterval };
     vi.useFakeTimers({ toFake: ["setTimeout", "setInterval"] });
     const scheduled: string[] = [];
+    const jsdomIntervals = new Set<unknown>();
     for (const name of ["setTimeout", "setInterval"] as const) {
       const real = globalThis[name];
       vi.spyOn(globalThis, name).mockImplementation(((...args: Parameters<typeof real>) => {
-        if (fromShell(new Error().stack)) scheduled.push(name);
+        const stack = new Error().stack ?? "";
+        if (name === "setInterval" && stack.includes("/jsdom/")) {
+          const id = (native.setInterval as (...a: unknown[]) => unknown)(...args);
+          jsdomIntervals.add(id);
+          return id;
+        }
+        if (fromShell(stack)) scheduled.push(name);
         return (real as (...a: unknown[]) => unknown)(...args);
       }) as never);
     }
+    const fakeClear = globalThis.clearInterval;
+    vi.spyOn(globalThis, "clearInterval").mockImplementation(((id: Parameters<typeof fakeClear>[0]) =>
+      jsdomIntervals.delete(id) ? native.clearInterval(id) : fakeClear(id)) as never);
     const settle = () =>
       act(async () => {
         await vi.advanceTimersByTimeAsync(100);
