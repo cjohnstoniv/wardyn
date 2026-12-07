@@ -81,7 +81,7 @@ export function envNameError(name: string): string | null {
   return null;
 }
 
-/** The one lower-case name a component's config accepts: npm reads its cache directory from this spelling only. */
+/** The one lower-case name a component's config accepts: the spelling dispatch sets and the image profile re-exports, so a component replaces that exact key. */
 export const NPM_CACHE_ENV = "npm_config_cache";
 
 /** Why `name` cannot be a config key, or null: envNameError, except that NPM_CACHE_ENV is allowed. A delivery variable never is. */

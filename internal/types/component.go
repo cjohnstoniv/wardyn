@@ -425,8 +425,9 @@ func validHeaderHost(host string, hosts []string) error {
 // sandbox's own variables are held to the same rule.
 func ValidComponentEnvName(name string) error { return validComponentEnvName(name) }
 
-// NpmCacheEnv is the one lower-case variable a component's config may set: npm reads its cache directory from this
-// spelling only, and an organisation moves it the way it moves GOCACHE. Every other name keeps the upper-case rule.
+// NpmCacheEnv is the one lower-case variable a component's config may set. It is the spelling Wardyn's dispatch sets
+// and the image's login profile re-exports, so a component replaces that exact key, the way it replaces GOCACHE.
+// Every other name keeps the upper-case rule, so other lower-case names are refused.
 const NpmCacheEnv = "npm_config_cache"
 
 // ValidComponentConfigKey is validComponentEnvName for a config key, which also admits NpmCacheEnv. A secret's
