@@ -4,8 +4,9 @@
 package client
 
 import (
+	"bytes"
 	"context"
-	"errors"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -134,9 +135,10 @@ func (c *Client) PauseRun(ctx context.Context, id uuid.UUID, stop bool) (PauseRe
 	return out, err
 }
 
-// ResumeResult is what POST /api/v1/runs/{id}/resume's answer established. Paused is the run's pause after the
-// resume, and stays nil when the answer did not say (an empty, null or malformed body, no paused field, or another
-// run's id): a nil Paused is not a false. A true Paused means a newer pause landed.
+// ResumeResult is what POST /api/v1/runs/{id}/resume's answer established. ID is always the run asked about. Paused is
+// the run's pause after the resume, and stays nil when the answer did not establish it: an empty, null, malformed or
+// non-object body, a body with anything after its one JSON value, no paused field or a null one, or another run's id.
+// A nil Paused is not a false. A true Paused means a newer pause landed.
 type ResumeResult struct {
 	ID     uuid.UUID `json:"id"`
 	Paused *bool     `json:"paused"`
@@ -147,22 +149,53 @@ func (c *Client) ResumeRun(ctx context.Context, id uuid.UUID) error {
 	return c.do(ctx, http.MethodPost, "/api/v1/runs/"+id.String()+"/resume", nil, nil)
 }
 
+// maxResumeAnswer bounds the answer ResumeRunResult reads; the real one is a few dozen bytes.
+const maxResumeAnswer = 1 << 20
+
 // ResumeRunResult is ResumeRun that also reads the server's answer, so a caller can tell a run that is running from
-// one a newer pause holds. A 2xx answer whose body is malformed, or names another run, is a success with a nil
-// Paused, since the resume was accepted. The request is sent once.
+// one a newer pause holds. A 2xx answer is a success whose body is read strictly: exactly one JSON object, with
+// whitespace allowed after it, naming the run asked about and carrying a paused flag. Any other body, or one that
+// cannot be read, gives ResumeResult{ID: id} with a nil Paused, since the resume was accepted but its state is not
+// known. Only an error status or a failed request is an error. The request is sent once.
 func (c *Client) ResumeRunResult(ctx context.Context, id uuid.UUID) (ResumeResult, error) {
-	var out ResumeResult
-	err := c.do(ctx, http.MethodPost, "/api/v1/runs/"+id.String()+"/resume", nil, &out)
-	if errors.Is(err, errDecodeResponse) {
-		return ResumeResult{}, nil
-	}
+	unknown := ResumeResult{ID: id}
+	req, err := c.newRequest(ctx, http.MethodPost, "/api/v1/runs/"+id.String()+"/resume", nil, false)
 	if err != nil {
-		return ResumeResult{}, err
+		return unknown, err
 	}
-	if out.ID != id {
-		out.Paused = nil
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return unknown, fmt.Errorf("http: %w", err)
 	}
-	return out, nil
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrBody))
+		return unknown, NewAPIError(resp.StatusCode, raw)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResumeAnswer))
+	if err != nil {
+		return unknown, nil
+	}
+	return resumeAnswer(id, raw), nil
+}
+
+// resumeAnswer is a resume's answer body read strictly: one complete JSON object and nothing after it but
+// whitespace. Anything else, or an id that is not the run's, is unknown (a nil Paused).
+func resumeAnswer(id uuid.UUID, raw []byte) ResumeResult {
+	unknown := ResumeResult{ID: id}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	var out ResumeResult
+	if err := dec.Decode(&out); err != nil {
+		return unknown
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return unknown
+	}
+	if out.ID != id || out.Paused == nil {
+		return unknown
+	}
+	return out
 }
 
 // EditRunEgressRequest is PATCH /api/v1/runs/{id}/egress's body: allowlist entries to remove and

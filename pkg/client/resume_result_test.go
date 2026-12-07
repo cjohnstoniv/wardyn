@@ -34,6 +34,11 @@ func TestResumeRunResult_OnlyAnEstablishedFlagIsReported(t *testing.T) {
 		{"not an object", `[1]`, nil},
 		{"another run's id", `{"id":"` + uuid.New().String() + `","paused":false}`, nil},
 		{"no id", `{"paused":false}`, nil},
+		{"null id", `{"id":null,"paused":false}`, nil},
+		{"trailing junk", `{"id":"` + id.String() + `","paused":false} x`, nil},
+		{"two concatenated objects", `{"id":"` + id.String() + `","paused":false}{"id":"` + id.String() + `","paused":true}`, nil},
+		{"object then an empty one", `{"id":"` + id.String() + `","paused":true} {}`, nil},
+		{"trailing whitespace stays definitive", `{"id":"` + id.String() + `","paused":true}` + " \n\t\r\n", &tr},
 	} {
 		var posts atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -46,6 +51,9 @@ func TestResumeRunResult_OnlyAnEstablishedFlagIsReported(t *testing.T) {
 		if err != nil {
 			t.Errorf("%s: error %v, want a success", tc.name, err)
 			continue
+		}
+		if got.ID != id {
+			t.Errorf("%s: ID = %s, want the requested %s", tc.name, got.ID, id)
 		}
 		if (got.Paused == nil) != (tc.want == nil) || (tc.want != nil && *got.Paused != *tc.want) {
 			t.Errorf("%s: Paused = %v, want %v", tc.name, got.Paused, tc.want)
@@ -62,8 +70,13 @@ func TestResumeRunResult_RefusalIsAnError(t *testing.T) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "run is not running"})
 	}))
 	defer srv.Close()
-	if _, err := newTestClient(srv).ResumeRunResult(context.Background(), uuid.New()); err == nil {
+	id := uuid.New()
+	got, err := newTestClient(srv).ResumeRunResult(context.Background(), id)
+	if err == nil {
 		t.Fatal("a 409 answered without an error")
+	}
+	if got.ID != id || got.Paused != nil {
+		t.Errorf("a refusal answered %+v, want only the requested id", got)
 	}
 }
 
