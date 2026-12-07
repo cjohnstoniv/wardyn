@@ -8,6 +8,7 @@ package docker
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strconv"
 
 	"github.com/moby/moby/client"
@@ -49,6 +50,22 @@ func (d *Driver) recordsAgent(ctx context.Context, ref string) (bool, error) {
 		return d.cfg.Record, nil
 	}
 	return d.recordsLabels(insp.Container.Config.Labels), nil
+}
+
+// labelRecFrame stamps a krun agent's container with whether the driver asked its recorder to frame the terminal copy
+// (types.RecorderTerminalEnv), "true" or "false". It is set on every such container, so neither an image's own label
+// nor its ENV decides how RecoverOutput reads the log back; a container without it, which an older runner created, is
+// read as it is.
+const labelRecFrame = "wardyn.rec-frame"
+
+// withFrameLabel is labels, copied, with labelRecFrame set to framed.
+func withFrameLabel(labels map[string]string, framed bool) map[string]string {
+	out := maps.Clone(labels)
+	if out == nil {
+		out = map[string]string{}
+	}
+	out[labelRecFrame] = strconv.FormatBool(framed)
+	return out
 }
 
 // withRecordLabel stamps labelRecord on an agent's labels, after any caller-supplied entry.

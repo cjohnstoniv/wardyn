@@ -309,10 +309,13 @@ func (d *Driver) runAsMainProcess(ctx context.Context, ref string, p *pendingAge
 		// instead (mainProcCastDir) — recordCmd's upload-vs-shared-mount mutual
 		// exclusion is otherwise identical to Exec's.
 		cmd, framed = d.recordCmd(runID, mainProcCastDir, argv), true
-		// The main process's terminal is the run's output, as an exec's is, so the recorder is asked to frame it; the
-		// ask stays in the container's env, where RecoverOutput reads it after a restart (mainProcFramed).
+		// The main process's terminal is the run's output, as an exec's is, so the recorder is asked to frame it. Bytes
+		// that reach the log ahead of its first line (an image ENTRYPOINT's, the runtime's console) leave the stream
+		// unframed: stored whole, and a loss goes undetected.
 		p.cfg.Env = append(slices.Clone(p.cfg.Env), types.RecorderTerminalEnv+"=1")
 	}
+	// The choice is kept on the container either way, for RecoverOutput after a restart (mainProcFramed).
+	p.cfg.Labels = withFrameLabel(p.cfg.Labels, framed)
 	p.cfg.Cmd = cmd
 	created, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Config:           p.cfg,

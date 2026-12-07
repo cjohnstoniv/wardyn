@@ -65,10 +65,10 @@ func TestExecLess_ARecordedMainProcessReadsTheRecordersFrame(t *testing.T) {
 			t.Fatalf("%s: Exec (main process): %v", tc.name, err)
 		}
 		f.mu.Lock()
-		env := f.containers[sb.Ref].cfg.Env
+		cfg := f.containers[sb.Ref].cfg
 		f.mu.Unlock()
-		if !slices.Contains(env, types.RecorderTerminalEnv+"=1") {
-			t.Errorf("%s: main-process env = %v, want the frame asked for", tc.name, env)
+		if !slices.Contains(cfg.Env, types.RecorderTerminalEnv+"=1") || cfg.Labels[labelRecFrame] != "true" {
+			t.Errorf("%s: main-process env %v, frame label %q; want the frame asked for and kept", tc.name, cfg.Env, cfg.Labels[labelRecFrame])
 		}
 		if endErr := waitDrainEnd(t, tc.name, out); !errors.Is(endErr, tc.err) || (tc.err == nil) != (endErr == nil) {
 			t.Errorf("%s: the drain ended with %v, want %v", tc.name, endErr, tc.err)
@@ -77,11 +77,13 @@ func TestExecLess_ARecordedMainProcessReadsTheRecordersFrame(t *testing.T) {
 	}
 }
 
-// An unrecorded exec-less agent is neither asked to frame nor read as framed: its log is the agent's own.
+// An unrecorded exec-less agent is neither asked to frame nor read as framed, live or read back, even when its image's
+// ENV holds the ask and its own output holds lines shaped like the frame's: its log is the agent's own, stored whole.
 func TestExecLess_AnUnrecordedMainProcessIsNotFramed(t *testing.T) {
 	f := newFakeDocker()
 	f.info = infoWithRuntimes("krun")
 	f.images["busybox:latest"] = true
+	f.imageEnv = map[string][]string{"busybox:latest": {types.RecorderTerminalEnv + "=1"}}
 	d := newTestDriver(f)
 	out := &drainSpyBuffer{}
 	spec := testSpec()
@@ -99,19 +101,28 @@ func TestExecLess_AnUnrecordedMainProcessIsNotFramed(t *testing.T) {
 		t.Fatalf("Exec (main process): %v", err)
 	}
 	f.mu.Lock()
-	env := f.containers[sb.Ref].cfg.Env
+	cfg := f.containers[sb.Ref].cfg
 	f.mu.Unlock()
-	if slices.Contains(env, types.RecorderTerminalEnv+"=1") {
-		t.Errorf("main-process env = %v, want no frame asked for", env)
+	if !slices.Contains(cfg.Env, types.RecorderTerminalEnv+"=1") {
+		t.Fatalf("main-process env = %v, want the image's ENV merged in", cfg.Env)
+	}
+	if cfg.Labels[labelRecFrame] != "false" {
+		t.Errorf("frame label = %q, want \"false\" kept on the container", cfg.Labels[labelRecFrame])
 	}
 	if endErr := waitDrainEnd(t, "unrecorded", out); endErr != nil {
 		t.Errorf("the drain ended with %v, want a clean EOF", endErr)
 	}
 	out.waitFor(t, stream)
+
+	rec := &bytes.Buffer{}
+	if err := newTestDriver(f).RecoverOutput(context.Background(), sb.Ref, rec); err != nil || rec.String() != stream {
+		t.Errorf("recovered %q, %v; want the log as it is", rec.String(), err)
+	}
 }
 
-// A restarted driver reads the frame of a log whose container asked for it, so recovered output is judged as the
-// followed output was; a container an older runner created asked for none, and its log is read as it is.
+// A restarted driver reads the frame of a log whose container is labelled framed, so recovered output is judged as the
+// followed output was; a container an older runner created has no label, and its log is read as it is, whatever its
+// env holds.
 func TestRecoverOutput_ReadsTheFrameTheContainerAskedFor(t *testing.T) {
 	for _, tc := range frameCases {
 		f := newFakeDocker()
@@ -136,10 +147,9 @@ func TestRecoverOutput_ReadsTheFrameTheContainerAskedFor(t *testing.T) {
 			t.Errorf("%s: recovered %q, %v; want %q, %v", tc.name, out.String(), err, tc.want, tc.err)
 		}
 
-		// The same log in a container that never asked: an older runner created it.
+		// The same log in a container with the ask in its env but no label: an older runner created it.
 		f.mu.Lock()
-		f.containers[sb.Ref].cfg.Env = slices.DeleteFunc(slices.Clone(f.containers[sb.Ref].cfg.Env),
-			func(e string) bool { return e == types.RecorderTerminalEnv+"=1" })
+		delete(f.containers[sb.Ref].cfg.Labels, labelRecFrame)
 		f.mu.Unlock()
 		out = &bytes.Buffer{}
 		if err := newTestDriver(f).RecoverOutput(context.Background(), sb.Ref, out); err != nil || out.String() != tc.stream {

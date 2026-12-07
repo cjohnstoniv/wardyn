@@ -9,13 +9,12 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"slices"
+	"strconv"
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
-	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 var _ runner.OutputRecoverer = (*Driver)(nil)
@@ -65,8 +64,12 @@ func (d *Driver) RecoverOutput(ctx context.Context, ref string, w io.Writer) err
 }
 
 // mainProcFramed reports whether runAsMainProcess asked the agent's recorder to frame its terminal copy, which is
-// this container's log: the ask is in the container's env. A container an older runner created has none, and its log is
-// read as it is.
+// this container's log: labelRecFrame says, never the container's env, which an image's ENV can fill. A container an
+// older runner created has no label, and its log is read as it is.
 func mainProcFramed(cfg *container.Config) bool {
-	return cfg != nil && slices.Contains(cfg.Env, types.RecorderTerminalEnv+"=1")
+	if cfg == nil {
+		return false
+	}
+	framed, err := strconv.ParseBool(cfg.Labels[labelRecFrame])
+	return err == nil && framed
 }

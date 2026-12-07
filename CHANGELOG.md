@@ -13,7 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
-- **A krun agent's output that the recorder did not copy whole is now stored as incomplete.** On Docker, an agent run as the container's main process (krun) now gets the same terminal frame as a task exec (`WARDYN_REC_FRAME`): output that opens with the recorder's first line and lacks its last is stored incomplete, ending with a line that points to the run's recording, both when it is followed live and when a restarted `wardynd` reads it back from the container's log. Output from an image whose `wardyn-rec` predates the frame, from an asciinema recorder, and from a container an older `wardynd` created is stored as before. (#4681)
+- **A krun agent's output that the recorder did not copy whole is now stored as incomplete.** On Docker, an agent run as the container's main process (krun) now gets the same terminal frame as a task exec (`WARDYN_REC_FRAME`): output that opens with the recorder's first line and lacks its last is stored incomplete, ending with a line that points to the run's recording, both when it is followed live and when a restarted `wardynd` reads it back from the container's log. Output from an image whose `wardyn-rec` predates the frame, from an asciinema recorder, from a container an older `wardynd` created, and with bytes ahead of the recorder's first line (an image `ENTRYPOINT`'s or the runtime's console) is stored as before, unframed. An older `wardynd` that reads back a container this release created copies the frame lines into the output as they are, with no incomplete mark. (#4681)
 
 ## [0.11.1-rc.1] — 2026-12-07
 
