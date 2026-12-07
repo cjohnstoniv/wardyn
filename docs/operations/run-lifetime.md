@@ -301,7 +301,8 @@ Four clocks can end a run or freeze its agent. They are independent; the first o
 - A run waiting on a decision is frozen after 15 minutes whatever the profile says.
 - A paused run, for every reason (`waiting`, `idle`, `manual`, `stopped`, `resuming`), keeps `state: RUNNING`. `paused_at` and `paused_reason` are the pause signal, written before the pause answers, so a read right after it shows both.
 - The console and `wardyn run get` show the run as paused from them. A desktop sign-in's pause of the agent process is a separate pause, not a run pause, and sets neither.
-- The proxy keeps running and the run stays `RUNNING`. Typing into the run, attaching, opening an SSH channel or an in-sandbox UI connection thaws it, as does `POST /runs/{id}/resume`.
+- The proxy keeps running and the run stays `RUNNING`. An `idle` or `waiting` pause wakes by itself: typing into the run, attaching, opening an SSH channel or an in-sandbox UI connection thaws it, as does `POST /runs/{id}/resume`.
+- A pause a person made (`manual`, `stopped`, and `resuming` while a stopped agent starts again) is not woken by any of those. It stays until someone sends an explicit Resume. While another Resume of a stopped pause is starting it, a second one answers `409 run_resume_in_progress`; the console shows that failure only for as long as that pause is the run's current one.
 - Every resume checks the owner again first. An owner deactivated or suspended since, or a suspended or retired service identity, ends the run (`identity_deactivated`, `service_identity_inactive`).
 - Authority the owner no longer holds keeps the run paused, with the reason an extension would get (such as `placement_denied`). Capabilities are checked only when the owner resumes it themselves (`capability_agent`). Start a new run under the current rules.
 - The run's token keeps renewing while paused: the proxy uses it to wait on a decision.
