@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- **Settings → Approval notifications can send a marked test message to a configured channel** (`POST /api/v1/approval-notify/channels/{id}/test`, security tier, rate-limited per channel) and shows whether the endpoint accepted it. No destination becomes writable over the API; the test is audited as `approval.notify.test`.
+
 ### Fixed
 
 - **Teams approval cards now follow Microsoft's documented webhook trigger schema:** every attachment carries `contentUrl`, explicitly `null`, beside its `contentType`.

@@ -4,13 +4,17 @@
  */
 
 // notify-e4 (packet M6 S3, approved 2026-10-03) — "Approval notifications": the
-// seventh Admin Settings card. Read-only, no buttons: the channels are set by
-// WARDYN_APPROVAL_NOTIFY at boot, so this card only says whether each one is
-// delivering. It reads GET /approval-notify/status, which carries a destination
-// HOST and a failure class and never a URL. Mounted only from
+// seventh Admin Settings card. The destinations are read-only: the channels are
+// set by WARDYN_APPROVAL_NOTIFY at boot. The card says whether each one is
+// delivering, and (#4675) each row's "Send test" button sends one marked test
+// message to that channel and says whether the endpoint took it. It reads
+// GET /approval-notify/status, which carries a destination HOST and a failure
+// class and never a URL. A test result lives in this component's state only: a
+// reload clears it, and the audit trail keeps it. Mounted only from
 // AdminSettingsScreen, which a super admin alone can open.
 import * as React from "react";
 import { approvalNotify, type ApprovalNotifyStatus } from "../../../lib/api/approval-notify";
+import { Button } from "../../ui/button";
 import { absoluteTime, relativeTime } from "../../../lib/format";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../ui/table";
 import { Mono } from "../../wardyn/code-block";
@@ -18,6 +22,12 @@ import { CollapsibleCard } from "../../wardyn/collapsible-card";
 import { APPROVAL_NOTIFY as COPY } from "../../wardyn/copy/approval-notify";
 import { ErrorState, failureSentence, TableSkeleton } from "../../wardyn/states";
 import { CARD_STATUS } from "../../wardyn/copy/card-status";
+
+/** One row's latest test: what the endpoint answered, or the sentence the server (or the default) gave. */
+type TestOutcome =
+  | { kind: "accepted"; at: string }
+  | { kind: "failed"; at: string; error: string }
+  | { kind: "refused"; message: string };
 
 export function ApprovalNotifyCard() {
   const [data, setData] = React.useState<ApprovalNotifyStatus | null>(null);
@@ -38,6 +48,35 @@ export function ApprovalNotifyCard() {
       });
   }, []);
   React.useEffect(load, [load]);
+
+  const [sending, setSending] = React.useState<ReadonlySet<string>>(new Set());
+  const [outcomes, setOutcomes] = React.useState<Record<string, TestOutcome>>({});
+  const sendTest = (id: string) => {
+    setSending((s) => new Set(s).add(id));
+    approvalNotify
+      .sendTest(id)
+      .then((r) =>
+        setOutcomes((o) => ({
+          ...o,
+          [id]: r.accepted ? { kind: "accepted", at: r.at } : { kind: "failed", at: r.at, error: r.error ?? "" },
+        })),
+      )
+      .catch((e) =>
+        setOutcomes((o) => ({
+          ...o,
+          // A failure with no HTTP answer (network, timeout, an unreadable body) does not say the server did not
+          // send, so it is never worded as one. The server's own sentences are for answers known not to have sent.
+          [id]: { kind: "refused", message: e instanceof SyntaxError ? COPY.TEST.NO_RESULT : (failureSentence(e) ?? COPY.TEST.NO_RESULT) },
+        })),
+      )
+      .finally(() =>
+        setSending((s) => {
+          const next = new Set(s);
+          next.delete(id);
+          return next;
+        }),
+      );
+  };
 
   const channels = data?.channels ?? [];
   // "N failed" counts channels with a dead row in the last hour (M6: 3 channels · 1 failed), not rows.
@@ -87,6 +126,7 @@ export function ApprovalNotifyCard() {
                   <TableHead>{COPY.COLS.DELIVERED}</TableHead>
                   <TableHead>{COPY.COLS.ERROR}</TableHead>
                   <TableHead className="text-right">{COPY.COLS.FAILED}</TableHead>
+                  <TableHead className="text-right">{COPY.COLS.TEST}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -121,11 +161,27 @@ export function ApprovalNotifyCard() {
                       )}
                     </TableCell>
                     <TableCell className="text-right">{c.failed_last_hour}</TableCell>
+                    <TableCell className="text-right">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        aria-label={COPY.TEST.BUTTON_LABEL(c.id)}
+                        disabled={sending.has(c.id)}
+                        onClick={() => sendTest(c.id)}
+                      >
+                        {sending.has(c.id) ? COPY.TEST.BUSY : COPY.TEST.BUTTON}
+                      </Button>
+                      {/* Always rendered, so a screen reader announces the line when it appears or changes. */}
+                      <div role="status" aria-live="polite" className="mt-1 text-meta text-muted-foreground">
+                        <TestResultLine outcome={outcomes[c.id]} />
+                      </div>
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
             </Table>
           </div>
+          <p className="mt-3 text-meta text-muted-foreground">{COPY.TEST.NOTE}</p>
           <p className="mt-3 text-meta text-muted-foreground">
             {COPY.AUDIT_NOTE[0]}
             <Mono>{COPY.AUDIT_ACTION}</Mono>
@@ -134,5 +190,22 @@ export function ApprovalNotifyCard() {
         </>
       )}
     </CollapsibleCard>
+  );
+}
+
+function TestResultLine({ outcome }: { outcome: TestOutcome | undefined }) {
+  if (!outcome) return null;
+  if (outcome.kind === "refused") return <>{outcome.message}</>;
+  const when = (
+    <span title={absoluteTime(outcome.at)}>{relativeTime(outcome.at)}</span>
+  );
+  if (outcome.kind === "accepted") return <>{COPY.TEST.ACCEPTED}{when}</>;
+  return (
+    <>
+      {COPY.TEST.FAILED[0]}
+      <Mono>{outcome.error}</Mono>
+      {COPY.TEST.FAILED[1]}
+      {when}
+    </>
   );
 }

@@ -25,9 +25,22 @@ export interface ApprovalNotifyStatus {
   channels: ApprovalNotifyChannelStatus[];
 }
 
+/** POST /approval-notify/channels/{id}/test: one marked test message to a configured channel. `error` is a failure
+ *  class and is absent when the endpoint accepted it. A 404 or 429 rejects with the server's own sentence. */
+export interface ApprovalNotifyTestResult {
+  channel: string;
+  accepted: boolean;
+  error?: string;
+  at: string;
+}
+
 export const approvalNotify = {
   async getStatus(): Promise<ApprovalNotifyStatus> {
     const res = await wfetch("/approval-notify/status", { method: "GET" });
     return asJson<ApprovalNotifyStatus>(res);
+  },
+  async sendTest(id: string): Promise<ApprovalNotifyTestResult> {
+    const res = await wfetch(`/approval-notify/channels/${encodeURIComponent(id)}/test`, { method: "POST" });
+    return asJson<ApprovalNotifyTestResult>(res);
   },
 };

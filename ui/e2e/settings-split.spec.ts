@@ -118,7 +118,7 @@ test.describe("Admin Settings — Approval notifications (notify-e4)", () => {
     await expect(card.getByRole("table")).toHaveCount(0);
   });
 
-  test("with channels, it shows each one's health and no buttons", async ({ page }) => {
+  test("with channels, it shows each one's health and no save, add or edit button", async ({ page }) => {
     const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
     await page.route("**/api/v1/approval-notify/status", (route) =>
       route.fulfill({
@@ -151,6 +151,9 @@ test.describe("Admin Settings — Approval notifications (notify-e4)", () => {
     await expect(bad.getByText("http_status:503")).toBeVisible();
     await expect(bad.getByText("6m ago")).toBeVisible();
     await expect(card.getByText("approval.notify.failed")).toBeVisible();
-    await expect(card.getByRole("button")).toHaveCount(1); // the card's own expand toggle only
+    // The card's own expand toggle, plus one "Send test" per stubbed channel (#4675). The destinations stay read-only:
+    // there is still no save, add or edit button (approval-notify-test-send.spec.ts runs the test itself).
+    await expect(card.getByRole("button")).toHaveCount(3);
+    await expect(card.getByRole("button", { name: /^Send test to / })).toHaveCount(2);
   });
 });
