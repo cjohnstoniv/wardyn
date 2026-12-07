@@ -55,4 +55,20 @@ describe("useWaitingReads", () => {
     await act(() => watch(older, Promise.resolve(false))); // the screen answers false for a superseded read
     expect(view.result.current.waitingStale).toBe(true);
   });
+
+  it("a read older than the newest failure may update the data but leaves the warning until a newer success", async () => {
+    const { view, ask, land, watch } = setup();
+    land(ask()); // list 1 is shown
+    const two = ask();
+    const three = ask();
+    await act(() => watch(three, Promise.reject(new Error("503"))));
+    expect(view.result.current.waitingStale).toBe(true);
+    land(two); // read 2 lands its rows: newer than list 1
+    await act(() => watch(two, Promise.resolve(true)));
+    expect(view.result.current.waitingStale).toBe(true);
+    const four = ask();
+    land(four);
+    await act(() => watch(four, Promise.resolve(true)));
+    expect(view.result.current.waitingStale).toBe(false);
+  });
 });
