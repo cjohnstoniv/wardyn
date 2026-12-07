@@ -6,6 +6,7 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -44,27 +45,48 @@ func TestRunPauseCmd(t *testing.T) {
 	}
 }
 
-// run resume --json reports the pause the server answered with, so a newer pause is not hidden behind a false.
+// run resume reports the pause the server answered with. An answer that does not establish it (no body, no flag,
+// a null, a malformed body or another run's id) is "could not be confirmed", never "resumed", and --json says null.
 func TestRunResumeReportsServerPausedFlag(t *testing.T) {
 	runID := uuid.New()
-	for _, paused := range []bool{false, true} {
-		srv := newCmdServer(t, http.StatusOK, map[string]any{"id": runID, "paused": paused})
+	other := uuid.New().String()
+	for _, tc := range []struct {
+		name, body string
+		jsonWant   string // the --json "paused" value
+		textWant   string
+	}{
+		{"false", `{"id":"` + runID.String() + `","paused":false}`, "false", "Resumed run " + runID.String() + "\n"},
+		{"true", `{"id":"` + runID.String() + `","paused":true}`, "true", "paused again"},
+		{"absent", `{"id":"` + runID.String() + `"}`, "null", "could not be confirmed"},
+		{"null", `{"id":"` + runID.String() + `","paused":null}`, "null", "could not be confirmed"},
+		{"empty body", ``, "null", "could not be confirmed"},
+		{"empty object", `{}`, "null", "could not be confirmed"},
+		{"malformed", `{"id":`, "null", "could not be confirmed"},
+		{"another run", `{"id":"` + other + `","paused":false}`, "null", "could not be confirmed"},
+	} {
+		posts := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			posts++
+			_, _ = w.Write([]byte(tc.body))
+		}))
 		out, err := execCmdCapture(t, "run", "resume", runID.String(), "--json", "--url", srv.URL, "--token", "tok")
 		if err != nil {
-			t.Fatalf("paused=%v: %v", paused, err)
+			t.Fatalf("%s: %v", tc.name, err)
 		}
-		var got struct {
-			Paused bool `json:"paused"`
-		}
-		if err := json.Unmarshal([]byte(out), &got); err != nil || got.Paused != paused {
-			t.Errorf("server paused=%v: --json = %s", paused, out)
+		var got map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(out), &got); err != nil || string(got["paused"]) != tc.jsonWant {
+			t.Errorf("%s: --json = %s, want paused %s", tc.name, out, tc.jsonWant)
 		}
 		text, err := execCmdCapture(t, "run", "resume", runID.String(), "--url", srv.URL, "--token", "tok")
+		srv.Close()
 		if err != nil {
-			t.Fatalf("paused=%v: %v", paused, err)
+			t.Fatalf("%s: %v", tc.name, err)
 		}
-		if again := strings.Contains(text, "paused again"); again != paused {
-			t.Errorf("server paused=%v: human line %q", paused, text)
+		if !strings.Contains(text, tc.textWant) || (tc.jsonWant != "false" && strings.HasPrefix(text, "Resumed run "+runID.String()+"\n")) {
+			t.Errorf("%s: human line %q, want it to contain %q", tc.name, text, tc.textWant)
+		}
+		if posts != 2 {
+			t.Errorf("%s: %d resume posts for two commands, want 2 (never retried)", tc.name, posts)
 		}
 	}
 }

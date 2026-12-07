@@ -5,6 +5,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -133,25 +134,35 @@ func (c *Client) PauseRun(ctx context.Context, id uuid.UUID, stop bool) (PauseRe
 	return out, err
 }
 
-// ResumeResult is the body returned by POST /api/v1/runs/{id}/resume. Paused is the run's pause after the resume,
-// which stays true when a newer pause landed.
+// ResumeResult is what POST /api/v1/runs/{id}/resume's answer established. Paused is the run's pause after the
+// resume, and stays nil when the answer did not say (an empty, null or malformed body, no paused field, or another
+// run's id): a nil Paused is not a false. A true Paused means a newer pause landed.
 type ResumeResult struct {
 	ID     uuid.UUID `json:"id"`
-	Paused bool      `json:"paused"`
+	Paused *bool     `json:"paused"`
 }
 
-// ResumeRun resumes a paused run.
+// ResumeRun resumes a paused run. It reads only the status and never the body.
 func (c *Client) ResumeRun(ctx context.Context, id uuid.UUID) error {
-	_, err := c.ResumeRunResult(ctx, id)
-	return err
+	return c.do(ctx, http.MethodPost, "/api/v1/runs/"+id.String()+"/resume", nil, nil)
 }
 
-// ResumeRunResult is ResumeRun that also returns the server's answer, so a caller can tell a run that is running
-// from one a newer pause holds.
+// ResumeRunResult is ResumeRun that also reads the server's answer, so a caller can tell a run that is running from
+// one a newer pause holds. A 2xx answer whose body is malformed, or names another run, is a success with a nil
+// Paused, since the resume was accepted. The request is sent once.
 func (c *Client) ResumeRunResult(ctx context.Context, id uuid.UUID) (ResumeResult, error) {
 	var out ResumeResult
 	err := c.do(ctx, http.MethodPost, "/api/v1/runs/"+id.String()+"/resume", nil, &out)
-	return out, err
+	if errors.Is(err, errDecodeResponse) {
+		return ResumeResult{}, nil
+	}
+	if err != nil {
+		return ResumeResult{}, err
+	}
+	if out.ID != id {
+		out.Paused = nil
+	}
+	return out, nil
 }
 
 // EditRunEgressRequest is PATCH /api/v1/runs/{id}/egress's body: allowlist entries to remove and

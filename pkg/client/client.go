@@ -218,6 +218,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -694,6 +695,9 @@ func (c *Client) streamClient() *http.Client {
 	return &cp
 }
 
+// errDecodeResponse marks an error from decoding the body of a 2xx answer: the request itself went through.
+var errDecodeResponse = errors.New("decode response")
+
 // do executes one HTTP request against the control plane.
 //
 // body (if non-nil) is JSON-encoded as the request body.
@@ -798,7 +802,7 @@ func (c *Client) doPending(ctx context.Context, method, path string, body, out a
 	}
 	if out != nil {
 		if err := json.NewDecoder(src).Decode(out); err != nil && err != io.EOF {
-			return nil, fmt.Errorf("decode response: %w", err)
+			return nil, fmt.Errorf("%w: %w", errDecodeResponse, err)
 		}
 	}
 	return nil, nil
