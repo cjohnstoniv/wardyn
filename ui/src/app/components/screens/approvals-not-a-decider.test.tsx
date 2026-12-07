@@ -123,3 +123,28 @@ describe("the Approvals screen after a not_a_decider refusal", () => {
     await waitFor(() => expect(within(screen.getByTestId("push-content-card")).getByRole("button", { name: /^Approve$/ })).toBeEnabled());
   });
 });
+
+describe("the Approvals screen when the newest row says the viewer cannot decide", () => {
+  it("draws a held push's controls off from the first read, and sends nothing, with no refusal before", async () => {
+    rows = [pushRow({ decidable: false })];
+    await mount();
+    const card = await screen.findByTestId("push-content-card");
+    const approve = within(card).getByRole("button", { name: /^Approve$/ });
+    expect(approve).toBeDisabled();
+    expect(within(card).getByRole("button", { name: /^Deny$/ })).toBeDisabled();
+    await act(async () => handlerOf(approve)());
+    expect(approveMock).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing from a handler drawn before a read that marks the row undecidable", async () => {
+    rows = [pushRow()];
+    await mount();
+    const stale = handlerOf(within(await screen.findByTestId("push-content-card")).getByRole("button", { name: /^Deny$/ }));
+    rows = [pushRow({ decidable: false })];
+    await poll();
+    await act(async () => stale());
+    expect(denyMock).not.toHaveBeenCalled();
+    expect(approveMock).not.toHaveBeenCalled();
+  });
+});
+

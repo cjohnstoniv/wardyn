@@ -18,6 +18,9 @@ import * as React from "react";
 import { HttpError } from "../api/core";
 import { WALL_PRESET_REASON } from "../api/wall-presets";
 import type { ApprovalRequest, WallsBlockLayer } from "../types";
+import { toast } from "../account-toasts";
+import { APPROVAL_POLICY } from "../../components/wardyn/copy/approvals";
+import { DECIDERS_INBOX } from "../../components/wardyn/copy/deciders-inbox";
 
 // Each walls refusal's reason and the layer it names, paired as Go's types.WallsBlock* consts pair them. The live strip
 // reads it too: any of these turns a row's Approve off.
@@ -44,6 +47,8 @@ export function useRefusedApprovals(): {
   /** Lifts the not_a_decider refusals of rows that a read numbered `readNo` shows decidable. */
   liftRefusals: (rows: readonly ApprovalRequest[], readNo: number) => void;
   withWallsRefusal: (a: ApprovalRequest) => ApprovalRequest;
+  /** The deciders refusals each get their own toast; true when err was one, false for any other failure (the caller's generic one). */
+  refusalToast: (err: unknown) => boolean;
 } {
   const [refused, setRefused] = React.useState<ReadonlySet<string>>(new Set());
   const [wallsRefused, setWallsRefused] = React.useState<ReadonlySet<string>>(new Set());
@@ -96,5 +101,16 @@ export function useRefusedApprovals(): {
     () => new Set([...wallsRefused, ...presetRefused, ...runnerRefused, ...layerRefused.keys()]),
     [wallsRefused, presetRefused, runnerRefused, layerRefused],
   );
-  return { refused, wallsRefused, presetRefused, runnerRefused, wallsHeld, decidersRefused, noteRefusal, refusedNow, liftRefusals, withWallsRefusal };
+  return { refused, wallsRefused, presetRefused, runnerRefused, wallsHeld, decidersRefused, noteRefusal, refusedNow, liftRefusals, refusalToast, withWallsRefusal };
+}
+
+// The deciders refusals each get their own toast; any other failure keeps the generic one.
+function refusalToast(err: unknown): boolean {
+  if (!(err instanceof HttpError)) return false;
+  if (err.reason === "not_a_decider") toast.error(DECIDERS_INBOX.TOAST_NOT_A_DECIDER, { description: err.message });
+  else if (err.reason === "decision_scope_above_rule") toast.error(DECIDERS_INBOX.TOAST_SCOPE_ABOVE_RULE, { description: err.message });
+  else if (err.reason === "deciders_unreadable") toast.error(DECIDERS_INBOX.TOAST_UNREADABLE, { description: DECIDERS_INBOX.TOAST_UNREADABLE_BODY });
+  else if (err.reason === "approval_policy_changed") toast.error(APPROVAL_POLICY.TOAST_CHANGED);
+  else return false;
+  return true;
 }

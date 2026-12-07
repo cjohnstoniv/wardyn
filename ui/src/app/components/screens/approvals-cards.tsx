@@ -23,6 +23,7 @@ import {
 import { capabilityAllowed } from "../../lib/capabilities";
 import { DENIED } from "../../lib/permissions-copy";
 import type { MeCapabilities } from "../../lib/types";
+import { undecidableNow } from "../../lib/rules-unreadable";
 import { absoluteTime, relativeTime } from "../../lib/format";
 import { Button } from "../ui/button";
 import { ApprovalKindChip, ApprovalStateBadge, Chip } from "../wardyn/primitives";
@@ -293,7 +294,7 @@ export function ApprovalCard({
           listed={waiting}
           viewerPrincipal={principal}
           run={run}
-          decideOff={decidersRefused}
+          decideOff={decidersRefused || undecidableNow(item)}
           tokenWidens={tokenWidens}
           busy={adoBusy}
           onApprove={async (opts) => {
@@ -456,7 +457,7 @@ export function ApprovalCard({
           securityOperator={securityOperator}
           listed={waiting}
           run={run}
-          decideOff={decidersRefused}
+          decideOff={decidersRefused || undecidableNow(item)}
           busy={pushBusy}
           onApprove={async () => {
             setPushBusy("approve");

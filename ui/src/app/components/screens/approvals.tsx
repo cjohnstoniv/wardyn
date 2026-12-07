@@ -50,8 +50,8 @@ import { ADO } from "../../lib/ado-entra-copy";
 import { NEEDS_YOU } from "../wardyn/copy/needs-you";
 import { APPROVALS } from "../../lib/approvals-copy";
 import { PUSH } from "../wardyn/copy/push";
-import { APPROVALS_TAB, APPROVAL_MCP_CALL, APPROVAL_POLICY } from "../wardyn/copy/approvals";
-import { afterScopeRefusal, kubeApproveBlocked, rulesUnreadableNow, sendBlocked } from "../../lib/rules-unreadable";
+import { APPROVALS_TAB, APPROVAL_MCP_CALL } from "../wardyn/copy/approvals";
+import { afterScopeRefusal, kubeApproveBlocked, rulesUnreadableNow, sendBlocked, undecidableNow } from "../../lib/rules-unreadable";
 import { promptOffReason, usePromptCap } from "./approvals-prompt-cap";
 import { FILE_DOWNLOAD_CARD, HOST_CALL_CARD, KUBE_CALL_CARD } from "../wardyn/copy/files-review";
 import { DECIDERS_INBOX } from "../wardyn/copy/deciders-inbox";
@@ -366,7 +366,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
     },
     [setSearchParams],
   );
-  const { refused, presetRefused, decidersRefused, noteRefusal, refusedNow, liftRefusals, withWallsRefusal } = useRefusedApprovals();
+  const { refused, presetRefused, decidersRefused, noteRefusal, refusedNow, liftRefusals, refusalToast, withWallsRefusal } = useRefusedApprovals();
   const [prompt, setPrompt] = React.useState<{
     id: string; action: "approve" | "deny"; kind: ApprovalRequest["kind"]; runId: string;
     maxScope?: ApprovalScope; hideAlways?: boolean; rulesUnreadable?: boolean;
@@ -654,16 +654,6 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
   // success/failure back to the dialog so it can reset its busy state and
   // only close on success. Returns true on success so ReasonDialog knows
   // whether to close.
-  // The deciders refusals each get their own toast; any other failure keeps the generic one.
-  const refusalToast = (err: unknown): boolean => {
-    if (!(err instanceof HttpError)) return false;
-    if (err.reason === "not_a_decider") toast.error(DECIDERS_INBOX.TOAST_NOT_A_DECIDER, { description: err.message });
-    else if (err.reason === "decision_scope_above_rule") toast.error(DECIDERS_INBOX.TOAST_SCOPE_ABOVE_RULE, { description: err.message });
-    else if (err.reason === "deciders_unreadable") toast.error(DECIDERS_INBOX.TOAST_UNREADABLE, { description: DECIDERS_INBOX.TOAST_UNREADABLE_BODY });
-    else if (err.reason === "approval_policy_changed") toast.error(APPROVAL_POLICY.TOAST_CHANGED);
-    else return false;
-    return true;
-  };
   // The read after a decision that went through: the request stays held until a read of its list that began after the
   // decision has landed, or for READ_HOLD_MS (useReadHold). A read that fails or is superseded frees nothing, so the
   // request is never drawn with live buttons from the list shown before the decision.
@@ -737,8 +727,6 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
       return true;
     } catch (err) {
       noteRefusal(prompt.id, err, newestRead());
-      // The card is off for this viewer now, so the dialog that decides for it closes with it.
-      if (err instanceof HttpError && err.reason === "not_a_decider") setPrompt((cur) => (cur?.id === id ? null : cur));
       const afterRefusal = await afterScopeRefusal(err, id, rereadRows(prompt.list));
       if (afterRefusal) {
         toast.error(prompt.action === "approve" ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, { description: afterRefusal });
@@ -748,8 +736,8 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
           { description: getErrorMessage(err) },
         );
       }
-      // The dialog is for a request that is decided, so it closes with the card, which stays held (refreshIfDecided).
-      if (err instanceof HttpError && err.reason === "approval_policy_changed") setPrompt((cur) => (cur?.id === id ? null : cur));
+      // The dialog is for a request that is decided (it stays held, refreshIfDecided) or whose card is now off for this viewer (not_a_decider), so it closes with the card.
+      if (err instanceof HttpError && (err.reason === "approval_policy_changed" || err.reason === "not_a_decider")) setPrompt((cur) => (cur?.id === id ? null : cur));
       if (await refreshIfDecided(id, err)) setPrompt((cur) => (cur?.id === id ? null : cur));
       else releaseDeciding(id);
       return false;
@@ -766,7 +754,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
     // The origin list's row must still be there and still pending, for an approval or a deny alike; only a kubectl approval
     // also needs its body.
     const newest = originRow(list, id);
-    if (newest?.state !== "PENDING" || refusedNow(id) || sendBlocked(newest, opts[0]?.scope)) return;
+    if (newest?.state !== "PENDING" || refusedNow(id) || undecidableNow(newest) || sendBlocked(newest, opts[0]?.scope)) return;
     // An approval of a held kubectl write goes only while the newest row still shows that call and its exact body.
     if (approve && callSha256 !== undefined && kubeApproveBlocked(newest, callSha256)) {
       if (newest) toast.error(KUBE_CALL_CARD.NO_TEXT);
