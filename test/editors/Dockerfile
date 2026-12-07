@@ -5,7 +5,7 @@
 # test-e2e-ssh-editors): they run here, never on the host. Each client is
 # pinned by exact version and sha256; a bump changes both lines together.
 # The base is the digest the agent images already use, so it is no new pull.
-FROM node:24-trixie-slim@sha256:43b9ba1142b8dcf33fa8f922ca1be85714adc444e0586c7cf7726daaeabc1bea
+FROM node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl openssh-client openssl \
