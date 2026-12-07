@@ -170,6 +170,9 @@ None.
 ### Fixed
 
 - **A krun agent's output that the recorder did not copy whole is now stored as incomplete.** On Docker, an agent run as the container's main process (krun) now gets the same terminal frame as a task exec (`WARDYN_REC_FRAME`): output that opens with the recorder's first line and lacks its last is stored incomplete, ending with a line that points to the run's recording, both when it is followed live and when a restarted `wardynd` reads it back from the container's log. Output from an image whose `wardyn-rec` predates the frame, from an asciinema recorder, from a container without the framing label (`wardynd` before this release did not set it), and with bytes ahead of the recorder's first line (an image `ENTRYPOINT`'s or the runtime's console) is stored as before, unframed. An older `wardynd` that reads back a container this release created copies the frame lines into the output as they are, with no incomplete mark. (#4681)
+### Fixed
+
+- `POST /api/v1/runs/{id}/resume` on a frozen run now answers the run's own `paused` flag, read after the thaw, instead of a fixed `false`: a pause that lands once the thaw is done is reported as paused, as a stopped run's resume already did. If the run cannot be read back after the thaw, the answer leaves `paused` out.
 
 ## [0.11.1-rc.1] — 2026-12-07
 
