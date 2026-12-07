@@ -130,11 +130,12 @@ export function ruleSourceLabel(source: string): RuleSourceLabel | null {
   // distinctly rather than falling into the generic "Brokered" label every
   // OTHER brokered:* source gets below.
   //
-  // These five labels are frozen as shipped (held-push canon).
+  // These labels are frozen as shipped (held-push canon).
   if (source === "brokered:git:push-rules") return { label: "Push refused — a denied path", tone: "danger" };
   if (source === "brokered:git:push-held-unattended") {
     return { label: "Push refused — needs a review nobody can give", tone: "danger" };
   }
+  if (source === "brokered:git:push-held-resend") return { label: "Push refused — resend it", tone: "danger" };
   if (source === "brokered:git:push-held") return { label: "Push refused — not approved", tone: "danger" };
   if (source === "brokered:git:push-too-large") return { label: "Push refused — too large to inspect", tone: "danger" };
   if (source === "brokered:git:push-uninspectable") {

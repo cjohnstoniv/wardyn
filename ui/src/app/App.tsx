@@ -655,6 +655,7 @@ export default function App() {
                 //
                 // The signed-out hold stays up through the logout (which alone passes it,
                 // core.ts WfetchInit.endsSession) and drops with resetReauth below, once the logout has settled.
+                if (signingOutRef.current) return; // a second click while the first logout is in flight must not reopen the posting window
                 beginSignOut(); // a notification naming a person must not outlive this sign-in, nor one started while this waits
                 signingOutRef.current = true;
                 signedOutHereRef.current = true;
