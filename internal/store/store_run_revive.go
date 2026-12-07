@@ -309,7 +309,8 @@ func requireRunnerInPool(ctx context.Context, q Querier, runID uuid.UUID) error 
 // whose pool was deleted (requireRunnerInPool), and then refuses when the pool has a
 // concurrent-run cap that its other slot-holders have reached or that has runs waiting. A scheduled run
 // whose start time is still ahead of now is not waiting yet, as the promotion's page (queuePage) leaves
-// it out. A run with no pool, or a pool with no cap, passes without a lock.
+// it out. A run with no pool passes without a lock; a pool with no cap is still locked and checked for
+// membership, and only skips the capacity refusal.
 func lockPoolForRevive(ctx context.Context, q Querier, runID uuid.UUID, now time.Time) error {
 	var poolID uuid.UUID
 	var name string
