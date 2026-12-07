@@ -20,7 +20,7 @@ import (
 // kind for a run that is not waiting.
 func TestRunGetCmd_QueuedShowsPositionAndDeadline(t *testing.T) {
 	runID, poolID := uuid.New(), uuid.New()
-	queuedAt := time.Date(2026, 10, 12, 9, 0, 0, 0, time.UTC)
+	queuedAt := time.Now().UTC().Truncate(time.Second)
 	for _, tc := range []struct {
 		name  string
 		queue *types.RunQueue
@@ -182,14 +182,14 @@ func TestServiceLine(t *testing.T) {
 // run with no recorded pause, and a terminal run, print none.
 func TestRunGetCmd_PrintsTheRecordedPause(t *testing.T) {
 	runID := uuid.New()
-	pausedAt := time.Date(2026, 11, 3, 8, 30, 0, 0, time.UTC)
+	pausedAt := time.Now().UTC().Truncate(time.Second)
 	for _, tc := range []struct {
 		name   string
 		state  types.RunState
 		paused *time.Time
 		want   string
 	}{
-		{"recorded", types.RunRunning, &pausedAt, "paused since 2026-11-03T08:30:00Z (manual), as Wardyn's record has it"},
+		{"recorded", types.RunRunning, &pausedAt, "paused since " + pausedAt.Format(time.RFC3339) + " (manual), as Wardyn's record has it"},
 		{"none recorded", types.RunRunning, nil, ""},
 		{"terminal", types.RunCompleted, &pausedAt, ""},
 	} {

@@ -5,13 +5,14 @@ package retryafter
 
 import (
 	"math"
+	"net/http"
 	"testing"
 	"time"
 )
 
 func TestParse(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, time.October, 21, 7, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	for _, tc := range []struct {
 		name string
 		in   string
@@ -24,9 +25,9 @@ func TestParse(t *testing.T) {
 		{"negative", "-5", 0},
 		{"huge saturates", "99999999999999999", time.Duration(math.MaxInt64)},
 		{"too large for int64", "99999999999999999999", 0},
-		{"future HTTP date", "Wed, 21 Oct 2026 07:28:00 GMT", 28 * time.Minute},
-		{"past HTTP date", "Wed, 21 Oct 2026 06:00:00 GMT", 0},
-		{"date at now", "Wed, 21 Oct 2026 07:00:00 GMT", 0},
+		{"future HTTP date", now.Add(28 * time.Minute).Format(http.TimeFormat), 28 * time.Minute},
+		{"past HTTP date", now.Add(-time.Hour).Format(http.TimeFormat), 0},
+		{"date at now", now.Format(http.TimeFormat), 0},
 		{"garbage", "soon", 0},
 		{"fractional seconds", "1.5", 0},
 	} {
