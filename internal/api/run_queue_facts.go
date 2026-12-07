@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -176,6 +177,12 @@ func queuePoolMembers(ctx context.Context, ps store.RunnerPoolStore, poolID uuid
 		j.members[poolID] = got
 	}
 	return got.members, got.err
+}
+
+// poolHasRunner reports whether members lists the claimed runner id: the one membership predicate a queued run's
+// kept-runner check and a resume's pool check (runnerPoolMemberRefusal) share.
+func poolHasRunner(members []types.RunnerPoolMember, id uuid.UUID) bool {
+	return slices.ContainsFunc(members, func(m types.RunnerPoolMember) bool { return m.RunnerID != nil && *m.RunnerID == id })
 }
 
 type queueJudgingKey struct{}

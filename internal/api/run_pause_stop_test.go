@@ -1125,3 +1125,52 @@ func TestPauseSettle_CrashNoFlushConfirmationStaysPending(t *testing.T) {
 		}
 	}
 }
+
+// stopPoolStore is the stop fixture's store with a runner pool's members and name, as a Resume's membership check reads them.
+type stopPoolStore struct {
+	*stopStore
+	store.RunnerPoolStore
+	pool    types.RunnerPool
+	members []types.RunnerPoolMember
+}
+
+func (s *stopPoolStore) ListRunnerPoolMembers(context.Context, uuid.UUID) ([]types.RunnerPoolMember, error) {
+	return s.members, nil
+}
+
+func (s *stopPoolStore) GetRunnerPool(context.Context, uuid.UUID) (types.RunnerPool, error) {
+	return s.pool, nil
+}
+
+// TestResumeStopped_RefusedForARunnerRemovedFromItsPool: a Resume of a stopped pause that owes an agent start, whose
+// runner was removed from the run's pool since, is refused before it reconciles, thaws, claims or revives anything:
+// 409 run_runner_left_pool naming the pool, one run.resume denied row and no run.revive one, the row's pause (time,
+// reason and owed start) exactly as the stop left it, and no runtime call.
+func TestResumeStopped_RefusedForARunnerRemovedFromItsPool(t *testing.T) {
+	f := newStopFixture(t)
+	f.stop(t)
+	at, reason, owed := f.ss.row()
+	before := f.log.snapshot()
+
+	pool := types.RunnerPool{ID: uuid.New(), Name: "Dev machines", Scope: types.RunnerPoolUser}
+	f.srv.cfg.Store = &stopPoolStore{stopStore: f.ss, pool: pool} // the runner is in no member row
+	f.st.run.RunnerPoolID, f.st.run.RunnerPoolExecutor = &pool.ID, "laptop-farm"
+
+	w := f.post(t, "resume", "")
+	if w.Code != http.StatusConflict || errorReason(w) != reasonRunnerLeftPool || !strings.Contains(w.Body.String(), runnerLeftPoolMsg("Dev machines")) {
+		t.Fatalf("resume = %d %s, want 409 %s naming the pool", w.Code, w.Body.String(), reasonRunnerLeftPool)
+	}
+	gotAt, gotReason, gotOwed := f.ss.row()
+	if gotAt == nil || at == nil || !gotAt.Equal(*at) || gotReason != reason || gotOwed != owed {
+		t.Errorf("pause after the refusal = %v %q owed %v; want %v %q owed %v unchanged", gotAt, gotReason, gotOwed, at, reason, owed)
+	}
+	if after := f.log.snapshot(); !slices.Equal(after, before) {
+		t.Errorf("runtime and store calls after the refusal = %v; want none beyond %v (no thaw, claim or start)", after, before)
+	}
+	if rows := f.audit.eventsFor(f.run.ID, "run.resume"); len(rows) != 1 || rows[0].Outcome != "denied" || leaseAuditData(t, rows[0])["refusal"] != reasonRunnerLeftPool {
+		t.Errorf("run.resume rows = %+v; want one denied with refusal %s", rows, reasonRunnerLeftPool)
+	}
+	if rows := f.audit.eventsFor(f.run.ID, "run.revive"); len(rows) != 0 {
+		t.Errorf("run.revive rows = %+v; want none: the refusal came before the revive", rows)
+	}
+}

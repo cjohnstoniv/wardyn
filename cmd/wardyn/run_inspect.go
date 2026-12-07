@@ -41,7 +41,7 @@ func runListCmd(client clientFn) *cobra.Command {
 			fmt.Fprintln(tw, "ID\tAGENT\tREPO\tCC\tSTATE\tCREATED_BY\tCREATED")
 			for _, r := range runs {
 				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-					r.ID, r.Agent, r.Repo, r.ConfinementClass, r.State,
+					r.ID, r.Agent, r.Repo, r.ConfinementClass, runStateCell(r),
 					r.CreatedBy, r.CreatedAt.Format(time.RFC3339))
 			}
 			return tw.Flush()

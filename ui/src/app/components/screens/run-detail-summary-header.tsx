@@ -17,6 +17,7 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { scheduledBadgeWord } from "./runs/scheduled-state";
 import { isPausedRun } from "./runs/runs-model";
+import { RUN_PAUSED } from "../wardyn/copy/run-paused";
 import { RUNS_ROW_WORD } from "../wardyn/copy/runs-landing";
 import { AutonomyChip, Chip, ConfinementChip, RunStateBadge } from "../wardyn/primitives";
 import { RUN, RUN_COCKPIT } from "../wardyn/copy";
@@ -71,6 +72,9 @@ function statusSentence(run: RunDetail, terminal: boolean, pendingApprovalCount:
     return statusDetailSentence(run.status_detail, run.status_reason) || RUN_HEADER.STARTING;
   }
   if (!terminal && pendingApprovalCount > 0) return viewerBlocked ? (retryOnly ? RUN_HEADER.WAITING_RETRY : RUN_HEADER.WAITING_FOR_ADMIN) : RUN_HEADER.WAITING;
+  // The same pause signal as the state pill and the list: a paused run never says it is working. The sentence
+  // states only what is recorded, never what is executing: a resume may have started the agent already.
+  if (isPausedRun(run)) return run.paused_reason === "resuming" ? RUN_PAUSED.HEADER_RESUMING_SENTENCE : RUN_PAUSED.HEADER_SENTENCE;
   switch (run.state) {
     case "RUNNING":
       return RUN_HEADER.WORKING;

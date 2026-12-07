@@ -24,6 +24,7 @@ import { useOperator, usePrincipal } from "../../wardyn/operator-context";
 import { Button } from "../../ui/button";
 import { KillRunDialog } from "../../wardyn/kill-run-dialog";
 import * as RL from "../../wardyn/copy/run-lifetime";
+import { RUN_PAUSED } from "../../wardyn/copy/run-paused";
 import { LOCAL_RUN, runnerLabel } from "../../wardyn/copy/runners";
 import { elevationCapAt, keptUntilText, weekdayClock } from "./run-ends-row";
 import { ChangeEndDialog } from "./change-end-dialog";
@@ -365,6 +366,25 @@ export function RunLifetimeBanner({
           .sort()[0];
         return (
           <Banner data-testid="run-lifetime-paused" tone="plain" title={RL.PAUSED_WAITING_TITLE} body={until ? RL.pausedWaitingBody(weekdayClock(until)) : undefined}>
+            {canAct && (
+              <div className="mt-2.5">
+                <Button size="sm" onClick={() => void resume()} disabled={busy}>
+                  {RL.RESUME_NOW}
+                </Button>
+              </div>
+            )}
+          </Banner>
+        );
+      }
+      // A person's pause, and the Resume that is starting a stopped agent again: none of them is idle time.
+      const byPerson = {
+        manual: { title: RUN_PAUSED.MANUAL_TITLE, body: RUN_PAUSED.MANUAL_BODY },
+        stopped: { title: RUN_PAUSED.STOPPED_TITLE, body: RUN_PAUSED.STOPPED_BODY },
+        resuming: { title: RUN_PAUSED.RESUMING_TITLE, body: RUN_PAUSED.RESUMING_BODY },
+      }[run.paused_reason as "manual" | "stopped" | "resuming"];
+      if (byPerson) {
+        return (
+          <Banner data-testid="run-lifetime-paused" tone="plain" title={byPerson.title} body={byPerson.body}>
             {canAct && (
               <div className="mt-2.5">
                 <Button size="sm" onClick={() => void resume()} disabled={busy}>
