@@ -187,6 +187,10 @@ func TestPG_ReviveOntoAFullRunnerIsRefused(t *testing.T) {
 	pg := store.NewPG(pool)
 	p := queuePool(t, pg)
 	runner := capacityRunner(t, pg, 1)
+	// A pooled run's revive also needs its runner still in the pool; this one is.
+	if _, err := pool.Exec(ctx, `INSERT INTO runner_pool_members (pool_id, runner_id) VALUES ($1, $2)`, p.ID, runner.ID); err != nil {
+		t.Fatal(err)
+	}
 	kept, err := pg.CreateRun(ctx, onRunner(p, runner, types.RunRunning))
 	if err != nil {
 		t.Fatal(err)
@@ -412,6 +416,10 @@ func TestPG_ServerRunReviveIsExemptFromRunnerLimits(t *testing.T) {
 	p := queuePool(t, pg)
 	remote := "rp3-server"
 	remoteRunner(t, pg, remote, sizedLimits(1, 1))
+	// A pooled run's revive also needs its runner still in the pool; this one is.
+	if _, err := pool.Exec(ctx, `INSERT INTO runner_pool_members (pool_id, remote_runner_id) VALUES ($1, $2)`, p.ID, remote); err != nil {
+		t.Fatal(err)
+	}
 	server, err := pg.CreateRun(ctx, newRun(types.RunRunning))
 	if err != nil {
 		t.Fatal(err)
