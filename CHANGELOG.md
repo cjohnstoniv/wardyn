@@ -11,6 +11,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+## [0.11.2-rc.1] — 2026-12-07
+
 ### Fixed
 
 - With SSH tickets on, `wardyn run ssh --print` and `--config` now show the `wardyn run ssh-proxy` form the connection itself uses (the ProxyCommand, the pinned gateway host key and no key or ticket) instead of the key form, so the printed command and the generated Host block work through `HTTPS_PROXY` and the CLI's trust anchors. `--json` and `--key` are unchanged.
