@@ -207,3 +207,22 @@ func TestUICaches_PastTheBoundLiveEntriesStay(t *testing.T) {
 		t.Error("a session re-checked exactly a window ago is not due")
 	}
 }
+
+// Past the soft bound an inbound token's cached session survives the next remember when it is still within
+// inboundResolveTTL; only the expired ones go. The old code cleared the map, so every live caller looked it up again.
+func TestInboundRemember_PastTheBoundKeepsLiveSessions(t *testing.T) {
+	var st uiInboundState
+	now := time.Now()
+	st.sessions = make(map[string]inboundCached)
+	for i := 0; i < debounceMapSoft+1; i++ {
+		st.sessions[uuid.NewString()] = inboundCached{at: now.Add(-inboundResolveTTL)}
+	}
+	st.sessions["live"] = inboundCached{at: now}
+	st.remember("new", uiSession{}, now, st.drops.Load())
+	if got := len(st.sessions); got != 2 {
+		t.Errorf("%d sessions after the sweep, want 2 (the live one and the new one)", got)
+	}
+	if _, ok := st.cached("live", now); !ok {
+		t.Error("a session still inside the resolve window was dropped")
+	}
+}

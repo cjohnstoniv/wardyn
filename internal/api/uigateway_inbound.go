@@ -60,8 +60,8 @@ const (
 	inboundRunBurst         = 2 * inboundRunRatePerSec
 	inboundCallerRatePerSec = 50.0
 	inboundCallerBurst      = 100.0
-	// maxInboundEntries bounds each of uiInboundState's maps; past it a map is pruned wholesale, like
-	// uiReady's. The worst case is one extra token lookup, or one fresh bucket, per live caller.
+	// maxInboundEntries bounds each of uiInboundState's two bucket maps; past it a map is pruned wholesale. The
+	// worst case is one fresh bucket per live caller. The sessions map sheds only its expired entries (pruneStale).
 	maxInboundEntries = 1024
 	// inboundReadmitTimeout bounds one re-admission of an inbound-token stream, and the refusal row its close
 	// writes after (watchInboundStream).
@@ -106,6 +106,8 @@ type uiInboundState struct {
 	mu sync.Mutex
 	// sessions is each verified token's session for one run and app, by inboundSessionKey.
 	sessions map[string]inboundCached
+	// sessionsSwept is when pruneStale last swept sessions.
+	sessionsSwept time.Time
 	// buckets is each run's request bucket, with the sandbox reference its rows carry (recordStreamAudit).
 	buckets map[uuid.UUID]*inboundBucket
 	// callers is each caller's request bucket, by principal, over all the runs they call.
@@ -236,9 +238,8 @@ func (st *uiInboundState) remember(key string, sess uiSession, now time.Time, ge
 	}
 	if st.sessions == nil {
 		st.sessions = map[string]inboundCached{}
-	} else if len(st.sessions) > maxInboundEntries {
-		clear(st.sessions)
 	}
+	pruneStale(st.sessions, func(c inboundCached) time.Time { return c.at }, inboundResolveTTL, now, &st.sessionsSwept)
 	st.sessions[key] = inboundCached{sess: sess, at: now}
 }
 
