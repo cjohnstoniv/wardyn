@@ -175,6 +175,7 @@ The layers of the code, and the interface each extension implements, are mapped 
   - Any other run is `STOPPED` and torn down at once ([Run lifetime](docs/operations/run-lifetime.md)).
 - An idle stop, `WARDYN_RUN_MAX_AGE` and a computer folder brought back to its own computer also end a run `STOPPED`.
 - `COMPLETED`, `FAILED`, `STOPPED`, and `KILLED` are terminal.
+- `PAUSED` is what a run read answers for a `RUNNING` run whose pause has answered; it is never stored.
 - `WAITING_FOR_CONFIRMATION` and `ARCHIVED` exist in the state enum as reserved
   forward-compatibility values; no transition produces them today.
 
