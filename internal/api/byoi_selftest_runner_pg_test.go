@@ -176,9 +176,10 @@ func TestPG_RunnerBYOI_OldRunnerFailsClosed(t *testing.T) {
 	f.oldRunner.Store(true)
 	f.disconnect()
 	f.disconnect = f.connect(t)
-	// connect returns while the first session's caps are still in place; wait for the new session's.
+	// connect returns while the first session's caps are still in place, and a session that has not yet advertised
+	// has none; wait for the new session's.
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if c, _ := f.srv.runnerEndpoint(f.rn.ID).sub.Caps(); !c.BYOISelftest {
+		if c, ok := f.srv.runnerEndpoint(f.rn.ID).sub.Caps(); ok && !c.BYOISelftest {
 			break
 		}
 		if time.Now().After(deadline) {
