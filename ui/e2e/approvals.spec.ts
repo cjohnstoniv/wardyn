@@ -642,6 +642,8 @@ test.describe("Approvals — keyboard focus stays in the live strip (run cockpit
     const ids = markers.map((host) => seedPending({ kind: "egress_domain", scope: { host, port: 443 } }));
     try {
       await page.goto(`/runs/${runId}`);
+      // The strip shows two rows until it is opened out.
+      await page.getByTestId("live-approvals-show-all").click();
       const rows = page.getByTestId("live-approval-row");
       await expect(rows).toHaveCount(3);
       // The strip's order is the server's, so the middle and last rows are read from the page, not assumed.
