@@ -95,6 +95,12 @@ func TestMetricsLatencyHistograms(t *testing.T) {
 		`wardyn_http_request_seconds_count{route="unmatched"} 1`,
 		"# TYPE wardyn_run_start_phase_seconds histogram",
 		`wardyn_run_start_phase_seconds_count{phase="total",confinement_class="unknown"} 0`,
+		"# TYPE wardyn_run_exec_overhead_seconds histogram",
+		`wardyn_run_exec_overhead_seconds_count{phase="start"} 0`,
+		`wardyn_run_exec_overhead_seconds_count{phase="reply"} 0`,
+		`wardyn_run_exec_overhead_seconds_count{phase="total"} 0`,
+		"# TYPE wardyn_revocation_seconds histogram",
+		`wardyn_revocation_seconds_count{kind="narrowing_readback"} 0`,
 	} {
 		if !strings.Contains(w.Body.String(), want) {
 			t.Errorf("/metrics missing %q", want)

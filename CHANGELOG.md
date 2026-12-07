@@ -11,6 +11,11 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- `/metrics` now has `wardyn_run_exec_overhead_seconds{phase}`, a histogram of the time Wardyn itself spends on a `POST /runs/{id}/exec`, apart from the command: `start` (the request to the runner starting the command, which on Kubernetes includes the exec container's start), `reply` (the command's end to the answer) and `total`. Only a command that ran and was answered counts.
+- `/metrics` now has `wardyn_revocation_seconds{kind="narrowing_readback"}`, a histogram of how long a live egress edit that narrowed a running proxy in place took to be confirmed. The edit's `run.egress.edit` success row says the same time as `readback_ms`. An edit that replaced the proxy instead, and one that was refused or undone, is not counted.
+
 ## [0.11.2-rc.1] — 2026-12-07
 
 ### Fixed
