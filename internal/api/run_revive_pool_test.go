@@ -232,6 +232,8 @@ func TestRevive_RefusesARunnerRemovedFromItsPool(t *testing.T) {
 	ps := f.srv.cfg.Store.(*poolReviveStore)
 	joined := ps.members
 	ps.members = nil // the runner was removed from the pool
+	// The fixture's own sweep already stopped the lost run's proxy once; the refusal must add no stop or replace.
+	stops := f.rr.proxyStopCount()
 
 	code, body := f.reviveAs(t, false)
 	if code != http.StatusConflict || !strings.Contains(body, runnerLeftPoolMsg("Mine")) {
@@ -239,8 +241,8 @@ func TestRevive_RefusesARunnerRemovedFromItsPool(t *testing.T) {
 	}
 	f.assertReviveRefused(t, reasonRunnerLeftPool)
 	// The lost run stays lost: still RUNNING with its lost mark, its proxy neither replaced nor stopped.
-	if got := f.st.State(); got != types.RunRunning || f.rr.proxyStopCount() != 0 {
-		t.Errorf("after the refusal: state %s, proxy stops %d; want RUNNING and 0", got, f.rr.proxyStopCount())
+	if got, n := f.st.State(), f.rr.proxyStopCount()-stops; got != types.RunRunning || n != 0 || len(f.rr.replaced) != 0 {
+		t.Errorf("after the refusal: state %s, proxy stops %d, replaces %d; want RUNNING, 0 and 0", got, n, len(f.rr.replaced))
 	}
 
 	ps.members = joined // added back
@@ -292,6 +294,8 @@ func TestEgressEdit_RefusesARunnerRemovedFromItsPool(t *testing.T) {
 	f.srv.cfg.Store = ps
 	f.st.run.UserType = types.UserTypeStandard
 	f.st.run.RunnerPoolID, f.st.run.RunnerPoolExecutor = &pool.ID, rid
+	// The fixture's run was lost before it was made live again, and that sweep stopped its proxy once.
+	stops := f.lr.proxyStopCount()
 
 	w := f.editEgress(t, `{"deny_hosts":["evil.example"]}`)
 	if w.Code != http.StatusConflict || errorReason(w) != reasonRunnerLeftPool || !strings.Contains(w.Body.String(), runnerLeftPoolMsg("Mine")) {
@@ -300,7 +304,7 @@ func TestEgressEdit_RefusesARunnerRemovedFromItsPool(t *testing.T) {
 	if lostAt, _ := f.st.lost(); lostAt != nil || f.st.State() != types.RunRunning {
 		t.Errorf("after the refusal: lost at %v, state %s; want a live RUNNING run", lostAt, f.st.State())
 	}
-	if n, stops := len(f.rr.replaced), f.rr.proxyStopCount(); n != 0 || stops != 0 {
-		t.Errorf("proxy replaces = %d, stops = %d; want 0 and 0: the live proxy was not touched", n, stops)
+	if n, stopped := len(f.rr.replaced), f.lr.proxyStopCount()-stops; n != 0 || stopped != 0 {
+		t.Errorf("proxy replaces = %d, stops = %d; want 0 and 0: the live proxy was not touched", n, stopped)
 	}
 }
