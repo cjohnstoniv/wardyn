@@ -37,6 +37,11 @@ func mustSchema(t *testing.T, src string) ComponentConfigSchema {
 
 func TestComponentConfigSchemaAcceptsAGoodSchema(t *testing.T) { mustSchema(t, goodSchema) }
 
+// A config field may feed npm's cache directory, the one lower-case name a component's config accepts.
+func TestComponentConfigSchemaAcceptsTheNpmCacheKey(t *testing.T) {
+	mustSchema(t, `{"schema_version":1,"fields":[{"id":"a","kind":"string","label":"A","bind":{"target":"config","key":"npm_config_cache"}}]}`)
+}
+
 func TestComponentConfigSchemaRefusals(t *testing.T) {
 	field := func(extra string) string {
 		return `{"schema_version":1,"fields":[{"id":"a","kind":"string","label":"A","bind":{"target":"config","key":"A_KEY"}` + extra + `}]}`
@@ -59,6 +64,7 @@ func TestComponentConfigSchemaRefusals(t *testing.T) {
 		{"reserved env name", strings.Replace(field(""), `A_KEY`, `LD_PRELOAD`, 1), "reserved"},
 		{"sandbox harness env name", strings.Replace(field(""), `A_KEY`, `WARDYN_X`, 1), "reserved"},
 		{"lowercase env name", strings.Replace(field(""), `A_KEY`, `a_key`, 1), "must match"},
+		{"npm cache as a secret target", `{"schema_version":1,"fields":[{"id":"a","kind":"secret_ref","label":"A","bind":{"target":"secret","key":"npm_config_cache"}}]}`, "must match"},
 		{"secret-named config key", strings.Replace(field(""), `A_KEY`, `GITHUB_TOKEN`, 1), "plain text"},
 		{"secret into config", `{"schema_version":1,"fields":[{"id":"a","kind":"secret_ref","label":"A","bind":{"target":"config","key":"A_KEY"}}]}`, "secret target"},
 		{"secret default", `{"schema_version":1,"fields":[{"id":"a","kind":"secret_ref","label":"A","default":"token","bind":{"target":"secret","key":"A_KEY"}}]}`, "no default"},

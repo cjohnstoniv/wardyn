@@ -329,7 +329,7 @@ func validateComponentConfig(config map[string]string) error {
 		return fmt.Errorf("config: %d keys exceeds the %d-key limit", len(config), MaxComponentConfigKeys)
 	}
 	for k, v := range config {
-		if err := validComponentEnvName(k); err != nil {
+		if err := ValidComponentConfigKey(k); err != nil {
 			return fmt.Errorf("config: key %w", err)
 		}
 		if len(v) > MaxComponentConfigValueBytes {
@@ -424,6 +424,19 @@ func validHeaderHost(host string, hosts []string) error {
 // ValidComponentEnvName is validComponentEnvName for other packages: an MCP
 // sandbox's own variables are held to the same rule.
 func ValidComponentEnvName(name string) error { return validComponentEnvName(name) }
+
+// NpmCacheEnv is the one lower-case variable a component's config may set: npm reads its cache directory from this
+// spelling only, and an organisation moves it the way it moves GOCACHE. Every other name keeps the upper-case rule.
+const NpmCacheEnv = "npm_config_cache"
+
+// ValidComponentConfigKey is validComponentEnvName for a config key, which also admits NpmCacheEnv. A secret's
+// delivery variable is held to the stricter rule.
+func ValidComponentConfigKey(name string) error {
+	if name == NpmCacheEnv {
+		return nil
+	}
+	return validComponentEnvName(name)
+}
 
 // validComponentEnvName is the rule for a name written into the sandbox's
 // environment, as a delivered secret's variable or as a config key.

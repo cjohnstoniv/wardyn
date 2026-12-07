@@ -320,8 +320,9 @@ func buildBaseSandboxEnv(run types.AgentRun, proxyURL string, needs *toolchainNe
 		// disk_mib too (issue #164) instead of on the ephemeral container's
 		// unmetered writable layer. Unconditional (unlike the Go/JVM env
 		// below): npm ships in every agent image, not just workspaces a scan
-		// detected as needing it.
-		"npm_config_cache": "/home/agent/.cache/npm",
+		// detected as needing it. An organisation's component may replace it,
+		// as it may the Go cache paths (componentReplacesEnv).
+		types.NpmCacheEnv: "/home/agent/.cache/npm",
 	}
 	// Agent-CLI telemetry, suppressed by default. Claude Code phones home to a
 	// Datadog host on first run; in a Confined run that host is the FIRST pending

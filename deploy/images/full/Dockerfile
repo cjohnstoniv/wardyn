@@ -218,11 +218,11 @@ RUN set -eu; \
     [ "$(wc -l < "$f")" = "$((before + 10))" ] || { echo "$f did not grow by exactly the two proxy entries" >&2; exit 1; }; \
     [ "$(grep -c '<id>maven-default-http-blocker</id>' "$f")" = 1 ] || { echo "$f lacks the maven-default-http-blocker mirror" >&2; exit 1; }; \
     [ "$(grep -cE '<id>wardyn-https?</id>' "$f")" = 2 ] || { echo "$f does not hold the two wardyn proxy entries" >&2; exit 1; }
-# The Go cache paths are defaults: they match dispatch's own toolchain env (buildBaseSandboxEnv,
+# The Go cache paths and npm's cache path are defaults: they match dispatch's own toolchain env (buildBaseSandboxEnv,
 # internal/api/runs_dispatch_mounts.go) byte-for-byte, and a value already in the environment is kept. A login shell
 # (exec task mode's `/bin/sh -lc`, sourced above) runs this after dispatch's env lands, so an unconditional export
 # would undo both the k8s cache-volume relocation (issue #164) and an organisation component's own GOCACHE,
-# GOTMPDIR or GOMODCACHE. GOPATH itself is unchanged (only GOMODCACHE moves) so the installed tool binaries under
+# GOTMPDIR, GOMODCACHE or npm_config_cache. GOPATH itself is unchanged (only GOMODCACHE moves) so the installed tool binaries under
 # its bin/ stay reachable.
 RUN printf '%s\n' \
       'export PATH=/usr/local/go/bin:/opt/rust/bin:/home/agent/go/bin:$PATH' \
@@ -234,7 +234,7 @@ RUN printf '%s\n' \
       'export CARGO_HOME=/opt/rust' \
       'export RUSTUP_HOME=/opt/rust' \
       'export JAVA_HOME=/usr/lib/jvm/temurin-21-jdk' \
-      'export npm_config_cache=/home/agent/.cache/npm' \
+      'export npm_config_cache="${npm_config_cache:-/home/agent/.cache/npm}"' \
       > /etc/profile.d/toolchains.sh
 
 # Sanity: every toolchain resolves under BOTH a plain and a LOGIN shell (the
