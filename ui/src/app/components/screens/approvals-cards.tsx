@@ -643,6 +643,15 @@ export function ApprovalCard({
   );
 }
 
+/** Over the Waiting cards when a read failed after one landed: they are the last good ones. */
+export function WaitingStaleNote() {
+  return (
+    <div role="status" className="mb-4 flex items-center gap-2 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2 text-xs text-warning">
+      {DECIDERS_INBOX.UNAVAILABLE}
+    </div>
+  );
+}
+
 // `showRun` is false on a run's own page, where the run is the context and a link back to it is noise.
 export function DecidedRow({
   item,

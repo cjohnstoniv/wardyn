@@ -63,7 +63,7 @@ import {
   credentialKind,
   egressBlastRadius,
 } from "../wardyn/copy";
-import { ApprovalCard, DecidedRow } from "./approvals-cards";
+import { ApprovalCard, DecidedRow, WaitingStaleNote } from "./approvals-cards";
 import { ElevationDeciderCard } from "./elevation/elevation-decider-card";
 import { ImageDeciderCard } from "./elevation/image-decider-card";
 import { MyElevationRequests } from "./elevation/my-elevation-requests";
@@ -394,6 +394,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
   );
   const [waitingTruncated, setWaitingTruncated] = React.useState(false);
   const [waitingStatus, setWaitingStatus] = React.useState<"idle" | "loading" | "error" | "ready">("idle");
+  const [waitingStale, setWaitingStale] = React.useState(false); // a read failed after one landed: the cards are the last good ones
   const [latched, setLatched] = React.useState(false);
   // The held elevation requests: the person's own ("Your requests") and the ones they may decide. A failed read
   // after a good one keeps the last good list.
@@ -453,7 +454,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
       noteSeenRef.current();
       setWaitingRows(rows);
       setWaitingTruncated(truncated);
-      setWaitingStatus("ready");
+      setWaitingStatus("ready"), setWaitingStale(false);
       if (rows.some((r) => !!r.requested_by)) setLatched(true);
       return true;
     });
@@ -506,7 +507,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
   // possible, the Waiting on you read both did, since an approval can be drawn in either.
   const fetchAll = React.useCallback((): Promise<ListsLanded & { pending: boolean; waiting: boolean }> => {
     const read = begin();
-    const waitingRead = waitingOnRef.current ? fetchWaiting().catch(() => false) : Promise.resolve(true);
+    const waitingRead = waitingOnRef.current ? fetchWaiting().catch(() => (setWaitingStale(true), false)) : Promise.resolve(true);
     const pendingRead = fetchPending();
     const main =
       filterRef.current === "decided"
@@ -901,6 +902,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
       {tabDrawn && <p className="-mt-2 mb-4 text-xs text-muted-foreground">{DECIDERS_INBOX.HELP}</p>}
 
       {/* The tab is drawn only after a read has succeeded, so this body never shows a first-read loading or error state. */}
+      {shown === "waiting" && waitingStale && <WaitingStaleNote />}
       {shown === "waiting" ? (
         waitingRows.length === 0 && deciderRequests.length === 0 ? (
           <div className="rounded-xl border border-border bg-card">

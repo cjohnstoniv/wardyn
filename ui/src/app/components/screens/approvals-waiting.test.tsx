@@ -360,6 +360,13 @@ describe("Waiting on you — the tab's body", () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });
     expect(screen.getByText("Reach w1.example.com")).toBeInTheDocument();
+    expect(screen.getByText(DECIDERS_INBOX.UNAVAILABLE)).toBeInTheDocument();
+    // The next read that lands takes the notice away.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(screen.queryByText(DECIDERS_INBOX.UNAVAILABLE)).not.toBeInTheDocument();
+    expect(screen.getByText("Reach w1.example.com")).toBeInTheDocument();
   });
 });
 

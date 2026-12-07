@@ -25,6 +25,7 @@ export const DECIDERS_INBOX = {
   EMPTY_TITLE: "Nothing is waiting on you",
   EMPTY_BODY: "Requests you can decide appear here, including ones from other people's runs.",
   EMPTY_ACTION: "See decided",
+  UNAVAILABLE: "Wardyn could not refresh this list, so it may be out of date. It will try again.",
   TRUNCATED: "Showing the 500 newest requests you can decide. Older ones aren't listed here.",
   BASIS_OWNER: "Decided as the run's owner",
   BASIS_UNIT_ADMIN_OF: (name: string) => `Decided as an admin of ${name}`,
