@@ -218,19 +218,18 @@ RUN set -eu; \
     [ "$(wc -l < "$f")" = "$((before + 10))" ] || { echo "$f did not grow by exactly the two proxy entries" >&2; exit 1; }; \
     [ "$(grep -c '<id>maven-default-http-blocker</id>' "$f")" = 1 ] || { echo "$f lacks the maven-default-http-blocker mirror" >&2; exit 1; }; \
     [ "$(grep -cE '<id>wardyn-https?</id>' "$f")" = 2 ] || { echo "$f does not hold the two wardyn proxy entries" >&2; exit 1; }
-# These MUST match dispatch's own toolchain env (buildBaseSandboxEnv,
-# internal/api/runs_dispatch_mounts.go) byte-for-byte: a login shell (exec task
-# mode's `/bin/sh -lc`, sourced above) re-exports every one of these AFTER
-# dispatch's env lands, so a path named here that disagreed with dispatch would
-# silently win and undo the k8s cache-volume relocation (issue #164) the moment
-# a task ran in a login shell. GOPATH itself is unchanged (only GOMODCACHE
-# moves) so the installed tool binaries under its bin/ stay reachable.
+# The Go cache paths are defaults: they match dispatch's own toolchain env (buildBaseSandboxEnv,
+# internal/api/runs_dispatch_mounts.go) byte-for-byte, and a value already in the environment is kept. A login shell
+# (exec task mode's `/bin/sh -lc`, sourced above) runs this after dispatch's env lands, so an unconditional export
+# would undo both the k8s cache-volume relocation (issue #164) and an organisation component's own GOCACHE,
+# GOTMPDIR or GOMODCACHE. GOPATH itself is unchanged (only GOMODCACHE moves) so the installed tool binaries under
+# its bin/ stay reachable.
 RUN printf '%s\n' \
       'export PATH=/usr/local/go/bin:/opt/rust/bin:/home/agent/go/bin:$PATH' \
       'export GOPATH=/home/agent/go' \
-      'export GOCACHE=/home/agent/.cache/go-build' \
-      'export GOTMPDIR=/home/agent/.cache/gotmp' \
-      'export GOMODCACHE=/home/agent/.cache/go/mod' \
+      'export GOCACHE="${GOCACHE:-/home/agent/.cache/go-build}"' \
+      'export GOTMPDIR="${GOTMPDIR:-/home/agent/.cache/gotmp}"' \
+      'export GOMODCACHE="${GOMODCACHE:-/home/agent/.cache/go/mod}"' \
       'export GOTOOLCHAIN=local' \
       'export CARGO_HOME=/opt/rust' \
       'export RUSTUP_HOME=/opt/rust' \
