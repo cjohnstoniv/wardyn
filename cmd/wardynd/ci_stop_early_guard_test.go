@@ -165,7 +165,8 @@ func TestCIGoLintRunsGuardsFirstAndGatesBuild(t *testing.T) {
 	}
 	guard, mk := -1, -1
 	for i, st := range lint.Steps {
-		if strings.Contains(st.Run, "candidate-tests.py guards") {
+		// The internal/api prebuild step reads the same list for its -run filter; the guard step is the one that tests.
+		if strings.Contains(st.Run, "candidate-tests.py guards") && strings.Contains(st.Run, "go test") {
 			guard = i
 			if !strings.Contains(st.Run, "go test -count=1 -timeout 8m -run") || !strings.Contains(st.Run, "exit \"$rc\"") ||
 				!strings.Contains(st.Run, "|| rc=1") {

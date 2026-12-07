@@ -646,11 +646,13 @@ func TestLiteralIPRedirectDocsNameThePortScope(t *testing.T) {
 // two-tier table and prose described only the two scoped effects.
 func TestOperationsDocNamesTheUnscopedNetworkRedirectDeny(t *testing.T) {
 	src := readSrc(t, "internal", "api", "workspace_egress.go")
-	if !strings.Contains(src, "func appendNetworkRedirectDenials(denied []string, sc types.SiteConfig) []string {") {
+	// preDomains is the run's own egress, read only for an ecosystem row's second-port refusal; a network-only row's
+	// From host is still denied in every run.
+	if !strings.Contains(src, "func appendNetworkRedirectDenials(denied []string, sc types.SiteConfig, preDomains []string) []string {") {
 		t.Fatal("appendNetworkRedirectDenials's signature changed — it may now take a run-scope input, which would close this residual; re-derive the doc claim before trusting this guard")
 	}
 	dispatch := readSrc(t, "internal", "api", "runs_dispatch.go")
-	if !strings.Contains(dispatch, "policy.DeniedDomains = appendNetworkRedirectDenials(policy.DeniedDomains, siteCfg)") {
+	if !strings.Contains(dispatch, "policy.DeniedDomains = appendNetworkRedirectDenials(policy.DeniedDomains, siteCfg, preDomains)") {
 		t.Fatal("runs_dispatch.go no longer calls appendNetworkRedirectDenials this way — re-derive the doc claim before trusting this guard")
 	}
 	if strings.Contains(src, "// A run that names none of a redirect's public hosts is left\n// entirely untouched by it.\n") {
