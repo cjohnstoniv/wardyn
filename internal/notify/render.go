@@ -36,6 +36,9 @@ type message struct {
 	Requester  string
 	Requested  string
 	ConsoleURL string
+	// Rows, when set, replace the approval rows under the title (a test message has no run). Each
+	// text is passed through the renderer's escape.
+	Rows [][2]string
 }
 
 func newMessage(tier int16, f approvalFacts, consoleURL string, m secretmask.Masker) message {
@@ -94,6 +97,13 @@ func (ch Channel) render(deliveryID uuid.UUID, tier int16, f approvalFacts, cons
 // lines are the body rows under the title, each as label and text. escape is applied to the two
 // sandbox-adjacent rows only.
 func (msg message) lines(escape func(string) string) [][2]string {
+	if msg.Rows != nil {
+		rows := make([][2]string, len(msg.Rows))
+		for i, r := range msg.Rows {
+			rows[i] = [2]string{r[0], escape(r[1])}
+		}
+		return rows
+	}
 	rows := [][2]string{{"Run", msg.RunShort}}
 	if msg.Unit != "" {
 		rows = append(rows, [2]string{"Profile", escape(msg.Unit)})

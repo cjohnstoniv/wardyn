@@ -18,10 +18,12 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// mountApprovalNotifyRoutes registers GET /approval-notify/status. Called with securityOps: the
-// security tier decides approvals, so it is the tier that must learn an announcement is not arriving.
+// mountApprovalNotifyRoutes registers GET /approval-notify/status and POST /approval-notify/channels/{id}/test.
+// Called with securityOps: the security tier decides approvals, so it is the tier that must learn an
+// announcement is not arriving.
 func (s *Server) mountApprovalNotifyRoutes(securityOps chi.Router) {
 	securityOps.Get("/approval-notify/status", s.handleApprovalNotifyStatus)
+	securityOps.Post("/approval-notify/channels/{id}/test", s.handleApprovalNotifyTestSend)
 }
 
 // errClassRe is the shape of a stored failure class ("http_status:503", "timeout"). The worker only
