@@ -308,3 +308,22 @@ func TestAddRunnerPoolRunnerSendsTheRunsNamespace(t *testing.T) {
 		t.Errorf("add without a namespace = %v, sent %q", err, body)
 	}
 }
+
+// confinement_boundary survives a decode and an encode, and is left out when the server sent none.
+func TestPreflightResultCarriesTheConfinementBoundary(t *testing.T) {
+	var res client.PreflightResult
+	if err := json.Unmarshal([]byte(`{"enforced_confinement_class":"CC3","confinement_boundary":"vm"}`), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.ConfinementBoundary != "vm" {
+		t.Fatalf("ConfinementBoundary = %q, want vm", res.ConfinementBoundary)
+	}
+	out, err := json.Marshal(res)
+	if err != nil || !strings.Contains(string(out), `"confinement_boundary":"vm"`) {
+		t.Fatalf("re-encoded = %s (%v)", out, err)
+	}
+	out, _ = json.Marshal(client.PreflightResult{})
+	if strings.Contains(string(out), "confinement_boundary") {
+		t.Fatalf("empty boundary was encoded: %s", out)
+	}
+}

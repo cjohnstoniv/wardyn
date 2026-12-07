@@ -338,6 +338,37 @@ func TestRunCmd_DryRunPrintsSetupItemLabel(t *testing.T) {
 	}
 }
 
+// A dry run that is told the boundary names it in the text and keeps it in --json; one that is not
+// told keeps the line it always had.
+func TestRunCmd_DryRunNamesTheBoundary(t *testing.T) {
+	dry := func(t *testing.T, reply map[string]any, extra ...string) string {
+		t.Helper()
+		srv := newCmdServer(t, http.StatusOK, reply)
+		out := &strings.Builder{}
+		root := rootCmd()
+		root.SetArgs(append([]string{"run", "--url", srv.URL, "--token", "tok", "--agent", "claude-code", "--dry-run"}, extra...))
+		root.SetOut(out)
+		root.SetErr(&strings.Builder{})
+		if err := root.Execute(); err != nil {
+			t.Fatalf("run --dry-run: %v", err)
+		}
+		return out.String()
+	}
+	vm := map[string]any{"enforced_confinement_class": "CC3", "confinement_boundary": "vm", "setup_items": []map[string]string{}}
+
+	if got := dry(t, vm); !strings.Contains(got, "dry run: not launched (enforced confinement CC3, vm boundary)") {
+		t.Errorf("text dry run lacks the boundary:\n%s", got)
+	}
+	var pf map[string]any
+	if err := json.Unmarshal([]byte(dry(t, vm, "--json")), &pf); err != nil || pf["confinement_boundary"] != "vm" {
+		t.Errorf("--dry-run --json confinement_boundary = %v (%v), want vm", pf["confinement_boundary"], err)
+	}
+	plain := map[string]any{"enforced_confinement_class": "CC3", "setup_items": []map[string]string{}}
+	if got := dry(t, plain); !strings.Contains(got, "dry run: not launched (enforced confinement CC3)\n") || strings.Contains(got, "boundary") {
+		t.Errorf("a dry run with no boundary changed its line:\n%s", got)
+	}
+}
+
 // run grants reaches the SDK's ListGrants route (the eligibility records the
 // console shows).
 func TestRunCmd_Grants(t *testing.T) {

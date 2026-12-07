@@ -480,7 +480,7 @@ func workloadDryRun(cmd *cobra.Command, c *sdk.Client, docs []sdk.WorkloadDocume
 
 // printPreflightResult is the setup checklist printPreflight prints, for a result already in hand.
 func printPreflightResult(w io.Writer, pf sdk.PreflightResult) error {
-	fmt.Fprintf(w, "dry run: not launched (enforced confinement %s)\n", pf.EnforcedConfinementClass)
+	fmt.Fprintln(w, dryRunLine(pf))
 	for _, warn := range pf.Warnings {
 		fmt.Fprintf(w, "warning: %s\n", warn)
 	}
