@@ -447,14 +447,40 @@ func TestEntraBodyReadTimeoutIsATimeout(t *testing.T) {
 	}
 }
 
+// expiringCtx is a context its test ends with DeadlineExceeded at a moment of its choosing.
+type expiringCtx struct {
+	context.Context
+	mu   sync.Mutex
+	done chan struct{}
+	err  error
+}
+
+func newExpiringCtx() *expiringCtx {
+	return &expiringCtx{Context: context.Background(), done: make(chan struct{})}
+}
+
+func (c *expiringCtx) Done() <-chan struct{} { return c.done }
+func (c *expiringCtx) Err() error            { c.mu.Lock(); defer c.mu.Unlock(); return c.err }
+func (c *expiringCtx) expire() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.err == nil {
+		c.err = context.DeadlineExceeded
+		close(c.done)
+	}
+}
+
 // A caller whose deadline ran out waiting on the endpoint leaves a memo: the next caller inside the window gets
-// token_timeout without a request, and one after it fetches again.
+// token_timeout without a request, and one after it fetches again. The deadline ends only after the request
+// reached the endpoint.
 func TestEntraDeadlineExpiryIsRemembered(t *testing.T) {
 	f := newFakeEntra(t)
-	f.set(func(f *fakeEntra) { f.stall = true })
+	arrived := make(chan struct{})
+	var once sync.Once
+	f.set(func(f *fakeEntra) { f.stall, f.onToken = true, func() { once.Do(func() { close(arrived) }) } })
 	ch := f.channel(t, "")
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
+	ctx := newExpiringCtx()
+	go func() { <-arrived; ctx.expire() }()
 	if class, _ := notify.SendForEntraTest(ctx, ch, f.srv.Client(), cardBody, entraT0); class != "token_timeout" {
 		t.Fatalf("class %q, want token_timeout", class)
 	}
@@ -470,6 +496,29 @@ func TestEntraDeadlineExpiryIsRemembered(t *testing.T) {
 	}
 	if tokens, _ := f.counts(); tokens != 2 {
 		t.Fatalf("%d token requests after the window, want 2", tokens)
+	}
+}
+
+// A caller that is already out of time when it gets the free slot asks the provider nothing and leaves no memo.
+func TestEntraExpiredCallerGetsNoMemo(t *testing.T) {
+	for range 20 { // the slot and the context end are both ready, and select picks either: both must leave no memo
+		f := newFakeEntra(t)
+		ch := f.channel(t, "")
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		class, retry := notify.SendForEntraTest(ctx, ch, f.srv.Client(), cardBody, entraT0)
+		cancel()
+		if class != "token_timeout" || !retry {
+			t.Fatalf("expired caller: class %q retry %v, want token_timeout retryable", class, retry)
+		}
+		if tokens, _ := f.counts(); tokens != 0 {
+			t.Fatalf("an expired caller made %d token requests", tokens)
+		}
+		if class, _ := send(t, f, ch, entraT0.Add(time.Second)); class != "" {
+			t.Fatalf("the next live caller got class %q, want success", class)
+		}
+		if tokens, _ := f.counts(); tokens != 1 {
+			t.Fatalf("%d token requests, want 1", tokens)
+		}
 	}
 }
 

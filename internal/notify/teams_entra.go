@@ -123,6 +123,9 @@ func (s *entraSource) token(ctx context.Context, client *http.Client, now time.T
 	if tok, r, ok := s.cached(now.Add(s.clock().Sub(start))); ok {
 		return tok, r // another caller fetched, or failed, while this one waited
 	}
+	if ctx.Err() != nil { // the caller ended while it waited for the slot: nothing was asked of the provider
+		return "", classifyToken(ctx.Err())
+	}
 	fetchCtx, cancel := context.WithTimeout(ctx, sendTimeout) // a caller with no deadline cannot hold the fetch slot
 	defer cancel()
 	tok, ttl, err := entra.ExchangeSecret(fetchCtx, client, s.authority, s.tenant, s.clientID, s.scope, s.secret)
