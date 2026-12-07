@@ -202,7 +202,7 @@ expect_fail "pg oracle: a projected run whose expected.list is missing fails" "e
 : > "${ov2}/expected.list"
 expect_fail "pg oracle: an empty expected.list fails" "expected.list missing or empty" pgo "${ov2}"
 printf 'TestOne|TestTwo' > "${ov2}/full-source"
-pgo "${ov2}" 2>&1 | grep -q 'compiled in full' || fail "pg oracle: the full-source branch does not say so"
+o=$(pgo "${ov2}" 2>&1) && grep -q 'compiled in full' <<<"${o}" || fail "pg oracle: the full-source branch does not say so"
 : > "${tmp}/rep/test-output.json"
 expect_fail "pg oracle: with the full-source marker, an empty report fails" "missing or empty" pgo "${ov2}"
 rm "${ov2}/full-source"

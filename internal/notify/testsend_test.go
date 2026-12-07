@@ -123,13 +123,7 @@ func TestTestSend_FailureClassesAreNotRetried(t *testing.T) {
 		})
 	}
 	t.Run("refused connection", func(t *testing.T) {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		url := "http://" + l.Addr().String()
-		_ = l.Close()
-		activate(t, plainClient(), Channel{ID: "ops", Type: TypeWebhook, URL: url})
+		activate(t, plainClient(), Channel{ID: "ops", Type: TypeWebhook, URL: "http://127.0.0.1:1"}) // nothing listens on port 1
 		if res, ok := TestSend(context.Background(), "ops", time.Now()); !ok || res.Class != "dial" {
 			t.Fatalf("class = %q ok=%v, want dial", res.Class, ok)
 		}

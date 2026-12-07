@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -221,12 +220,7 @@ func TestApprovalNotifyTestSend_NotFoundSendsAndAuditsNothing(t *testing.T) {
 // F4: a receiver failure is a 200 with accepted false and the class, one attempt, one failure row, and the
 // counters do not move.
 func TestApprovalNotifyTestSend_ReceiverFailuresAreClasses(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	closed := "http://" + l.Addr().String()
-	_ = l.Close()
+	closed := "http://127.0.0.1:1" // nothing listens on port 1
 	for _, tc := range []struct{ name, want string }{
 		{"503", "http_status:503"}, {"302", "redirect_refused"}, {"dial", "dial"},
 	} {

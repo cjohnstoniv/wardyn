@@ -100,11 +100,8 @@ func TestExchangeSecretRefusalIsATokenError(t *testing.T) {
 
 // A transport error stays inspectable through %w.
 func TestExchangeSecretTransportErrorIsWrapped(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	authority, _ := url.Parse(srv.URL)
-	hc := srv.Client()
-	srv.Close()
-	_, _, err := ExchangeSecret(context.Background(), hc, authority, "t", "c", "s", "secret-1")
+	authority, _ := url.Parse("http://127.0.0.1:1") // nothing listens on port 1
+	_, _, err := ExchangeSecret(context.Background(), &http.Client{}, authority, "t", "c", "s", "secret-1")
 	var ue *url.Error
 	if !errors.As(err, &ue) {
 		t.Fatalf("error %v does not wrap a *url.Error", err)
