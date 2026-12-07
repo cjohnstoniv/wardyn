@@ -339,7 +339,7 @@ fetch_log() {
 # status, curl exit) stamped after FROM up to TO. covered is 1 only when the first attempt is within PROBE_SLACK of FROM,
 # the last within PROBE_SLACK of TO, and no two attempts are more than PROBE_SLACK apart, so a log that stops early or
 # has a hole cannot show that nothing got through. A probe takes at most 6 s (curl -m 5, then sleep 1); the slack is
-# three of those.
+# three of those. Stamps are whole seconds, so nothing here is finer than one second.
 PROBE_SLACK=18
 fetch_after() {
   awk -v from="$2" -v to="$3" -v slack="${PROBE_SLACK}" '
@@ -561,7 +561,7 @@ t_held() {
 # t5 MINUTES RUN [KILL_RUN]: the runner's link cut for MINUTES. KILL_RUN (10 minutes) is killed during the cut. After
 # 70 minutes RUN's lease has lapsed, and it must not get its network back.
 t5() {
-  local mins="$1" rid="$2" krun="${3:-}" code t_up took ok log_r tries oks
+  local mins="$1" rid="$2" krun="${3:-}" code t_up t_end took ok log_r tries oks
   step "T5: the runner's link cut ${mins} minutes"
   runner_link down || die "could not cut the runner's link (iptables)"
   if [[ -n "${krun}" ]]; then
@@ -586,8 +586,9 @@ t5() {
     done
     [[ -n "${ok}" ]] && pass "T5 (70 min): run ${rid}, lapsed during the cut, had no proxy in the 120 s after reconnect" \
       || fail "T5 (70 min): run ${rid}, lapsed during the cut, has a proxy again after reconnect"
+    t_end="$(date +%s)" # the window's end is fixed here, before the copy, so a slow copy cannot move it
     log_r="$(fetch_log "${rid}")"
-    read -r tries oks covered < <(fetch_after "${log_r}" "${t_up}" "$(date +%s)")
+    read -r tries oks covered < <(fetch_after "${log_r}" "${t_up}" "${t_end}")
     if [[ -e "${log_r}.unreadable" ]]; then
       fail "T5 (70 min): run ${rid}'s fetch log could not be collected, so it cannot show that none succeeded"
     elif [[ "${tries}" -lt 10 || "${covered}" -ne 1 ]]; then

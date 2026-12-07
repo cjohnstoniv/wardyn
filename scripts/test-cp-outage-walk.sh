@@ -51,6 +51,11 @@ got="$(fetch_after "$WORK/nosuccess" 1000 1060)"
 got="$(fetch_after "$WORK/success" 1000 1060)"
 [ "$got" = "60 30 1" ] || fail "a full window with fetches succeeding: want '60 30 1', got '$got'"
 
+# Lines stamped after TO are not in the window: probes that go on after the window's end change nothing.
+{ gen 1001 1060 "200 000 28"; gen 1061 1200 "200 200 0"; } >"$WORK/after"
+got="$(fetch_after "$WORK/after" 1000 1060)"
+[ "$got" = "60 0 1" ] || fail "lines after the window's end: want '60 0 1', got '$got'"
+
 # A probe that starts inside the limit and ends past it is too late.
 slow() { sleep 2; }
 if until_true 1 slow >/dev/null; then fail "until_true 1 slow: a probe that ended after the limit still counted as success"; fi
