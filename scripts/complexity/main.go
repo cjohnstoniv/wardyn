@@ -28,8 +28,16 @@ func complexity(fn *ast.FuncDecl) int {
 	n := 1
 	ast.Inspect(fn, func(node ast.Node) bool {
 		switch x := node.(type) {
-		case *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt, *ast.CaseClause, *ast.CommClause:
+		case *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt:
 			n++
+		case *ast.CaseClause:
+			if x.List != nil { // a default clause does not count, as in gocyclo
+				n++
+			}
+		case *ast.CommClause:
+			if x.Comm != nil { // nor does a select's default
+				n++
+			}
 		case *ast.BinaryExpr:
 			if x.Op == token.LAND || x.Op == token.LOR {
 				n++

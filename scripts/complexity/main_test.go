@@ -37,12 +37,13 @@ func f(a, b int, c chan int) {
 	}
 	for range c { // range +1
 	}
-	switch a { // case +1 and default +1
+	switch a { // case +1; default does not count
 	case 1:
 	default:
 	}
-	select { // comm +1
+	select { // comm +1; default does not count
 	case <-c:
+	default:
 	}
 	_ = func() { if a > 0 {} } // literal's if +1
 }
@@ -51,8 +52,8 @@ func f(a, b int, c chan int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || got[0].score != 10 {
-		t.Fatalf("want complexity 10, got %+v", got)
+	if len(got) != 1 || got[0].score != 9 {
+		t.Fatalf("want complexity 9, got %+v", got)
 	}
 }
 
