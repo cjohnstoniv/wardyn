@@ -9,7 +9,7 @@
 // it leaves when the server's configuration drops it. Making it available to people is a covered write,
 // so where a second person must approve, the sheet says the change is held and changes nothing.
 import * as React from "react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { PendingChangeError } from "../../../lib/api/core";
 import { remoteRunners } from "../../../lib/api/runner-pools";
 import { getErrorMessage } from "../../../lib/format";

@@ -10,7 +10,7 @@
 // refusal shows as written.
 import * as React from "react";
 import { Loader2 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { HttpError } from "../../../lib/api/core";
 import { getErrorMessage } from "../../../lib/format";
 import type { RunnerAmounts, RunnerLimits } from "../../../lib/types/runners";

@@ -21,7 +21,7 @@
 //      "Advisory until enforced".
 import * as React from "react";
 import { Info, Loader2, ShieldCheck } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../lib/account-toasts";
 import { HttpError, PendingChangeError } from "../../lib/api/core";
 import { permissions as api } from "../../lib/api/permissions";
 import { people as peopleApi } from "../../lib/api/people";

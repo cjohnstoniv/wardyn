@@ -32,7 +32,7 @@
 // defers to. This file adds none.
 import * as React from "react";
 import { Loader2, Users } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { useUserTypeName } from "../../../lib/use-user-types";
 import { HttpError, LIST_LIMIT } from "../../../lib/api/core";
 import { previewClaims } from "../../../lib/api/governance";

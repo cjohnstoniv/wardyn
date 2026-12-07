@@ -9,7 +9,7 @@
 // api_token feature it hides Mint, the server's wall at mint, and keeps any tokens listed with Revoke: listing and
 // revoking a person's own tokens need no feature. With neither the feature nor a token to list, it renders nothing.
 import * as React from "react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { HttpError } from "../../../lib/api/core";
 import { serviceIdentities } from "../../../lib/api/service-identities";
 import { capabilityAllowed, useMyCapabilities } from "../../../lib/capabilities";

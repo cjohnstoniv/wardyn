@@ -25,7 +25,7 @@ import * as React from "react";
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router-dom";
 import { AlertTriangle, Building2, Copy, KeyRound, Loader2 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../lib/account-toasts";
 import { Button } from "../ui/button";
 import {
   Dialog,

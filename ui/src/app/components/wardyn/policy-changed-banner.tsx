@@ -9,7 +9,7 @@
 // stamp and never change, so they show neither the line nor the banner.
 import * as React from "react";
 import { CircleAlert } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../lib/account-toasts";
 import type { ApprovalKind, ApprovalRequest } from "../../lib/types";
 import { HttpError, isAlreadyDecided } from "../../lib/api/core";
 import { approvals as approvalsApi } from "../../lib/api/approvals";

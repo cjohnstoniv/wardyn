@@ -14,7 +14,7 @@
 // shares the word).
 import * as React from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import type { AgentRun } from "../../../lib/types";
 import { isTerminalRunState } from "../../../lib/types/runs";
 import { formatDuration, relativeTime } from "../../../lib/format";

@@ -14,7 +14,7 @@
 // nobodyYet). Strings: copy/components-admin.ts.
 import * as React from "react";
 import { Blocks, ChevronDown, Loader2 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { components as api } from "../../../lib/api/components";
 import { permissions } from "../../../lib/api/permissions";
 import { getErrorMessage } from "../../../lib/format";

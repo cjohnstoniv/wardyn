@@ -4,7 +4,7 @@
  */
 
 import * as React from "react";
-import { toast } from "sonner";
+import { toast } from "./account-toasts";
 
 const COPY_FAILED_TOAST = "Copy failed — your browser blocked clipboard access.";
 

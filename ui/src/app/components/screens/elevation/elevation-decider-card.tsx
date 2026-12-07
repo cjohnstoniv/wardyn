@@ -8,7 +8,7 @@
 
 import * as React from "react";
 import { Check, Clock, X } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { requests } from "../../../lib/api/governance-requests";
 import { APPROVALS } from "../../../lib/approvals-copy";
 import { absoluteTime, getErrorMessage, relativeTime } from "../../../lib/format";

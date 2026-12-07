@@ -11,7 +11,7 @@
 // stale document over a newer one. Super-admin only, by being mounted from AdminSettingsScreen.
 import * as React from "react";
 import { Loader2, RotateCw } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { HttpError } from "../../../lib/api/core";
 import { health } from "../../../lib/api/health";
 import { getErrorMessage } from "../../../lib/format";

@@ -22,7 +22,7 @@ import { Mono } from "../wardyn/code-block";
 import { DROP, RETENTION, reasonKey } from "../wardyn/copy/audit-retention";
 import { AuditRetentionDropDialog } from "./audit-retention-drop-dialog";
 import { coversLabel, dayLabel, downloadPartition } from "./audit-retention-util";
-import { toast } from "sonner";
+import { toast } from "../../lib/account-toasts";
 
 function ExportMenu({ partition }: { partition: string }) {
   const [busy, setBusy] = React.useState(false);

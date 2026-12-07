@@ -10,7 +10,7 @@
 // runner_pool_stale) shows the server's sentence and a Reload that re-reads the pool into the form.
 import * as React from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { toast } from "sonner";
+import { toast } from "../../../../lib/account-toasts";
 import { HttpError } from "../../../../lib/api/core";
 import { runnerPools } from "../../../../lib/api/runner-pools";
 import { getErrorMessage } from "../../../../lib/format";

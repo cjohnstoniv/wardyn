@@ -9,7 +9,7 @@
 // says what the server said (a row that is off or unsaved, a missing client
 // secret, a browser session it needs) rather than a guess.
 import * as React from "react";
-import { toast } from "sonner";
+import { toast } from "../account-toasts";
 import { adoPat } from "../api/ado-pat";
 import { getErrorMessage } from "../format";
 import type { ADOOrgCheck } from "../types/ado-pat";

@@ -13,7 +13,7 @@
 // see renderPrimary below, which the terminal guard and the tightened note
 // both wrap, rather than joining the same if/else chain.
 import * as React from "react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import type { ApprovalRequest, RunDetail } from "../../../lib/types";
 import { isTerminalRunState } from "../../../lib/types";
 import { audit as auditApi } from "../../../lib/api/audit";

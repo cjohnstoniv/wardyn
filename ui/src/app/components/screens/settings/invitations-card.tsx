@@ -10,7 +10,7 @@
 // to invite (local mode, the admin token).
 import * as React from "react";
 import { useLocation } from "react-router-dom";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { HttpError } from "../../../lib/api/core";
 import { serviceIdentities } from "../../../lib/api/service-identities";
 import { absoluteTime } from "../../../lib/format";

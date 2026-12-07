@@ -17,7 +17,7 @@
 // model access is a model provider (Admin Settings' Model providers list,
 // each person's own connection on Your account), so the card is retired.
 import * as React from "react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { Check, Loader2 } from "lucide-react";
 import { HttpError } from "../../../lib/api/core";
 import { secrets as secretsApi } from "../../../lib/api/secrets";

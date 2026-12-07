@@ -13,7 +13,7 @@ import {
   ShieldCheck,
   SquareTerminal,
 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../lib/account-toasts";
 import {
   decisionArgs,
   type ApprovalKind,

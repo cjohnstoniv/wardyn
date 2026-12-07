@@ -15,6 +15,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 - On the Approvals screen, a request you were refused as not being one of its deciders now turns its Approve and Deny off and says so on the card, as the live approvals strip on a run page already did; the cards for held host calls and MCP calls name the deciders rule instead of the admin role.
 - The run page's lifetime banner no longer keeps a failed Resume (for example `run_resume_in_progress`) after the run has resumed or been paused again; the failure is shown only while the pause it was sent for is still the run's current one. The run lifetime doc now says which pauses wake by themselves and which need an explicit Resume.
+- After you sign out, a notification posted late by something the signed-in console had started (a save finishing, a request failing) no longer appears on the sign-in screen, where it could name the account that was just signed out. Notifications post nothing from the start of a sign-out until the next sign-in.
 
 ## [0.11.1-rc.1] — 2026-12-07
 

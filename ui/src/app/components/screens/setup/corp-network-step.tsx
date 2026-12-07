@@ -32,7 +32,7 @@
 // component unmounts on navigation and the proof must survive leaving and
 // re-entering the step.
 import * as React from "react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import type { SetupStatus, SiteConfig } from "../../../lib/types";
 import { health as healthApi } from "../../../lib/api/health";
 import { HttpError } from "../../../lib/api/core";
