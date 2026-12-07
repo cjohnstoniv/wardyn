@@ -305,6 +305,8 @@
   - `git-upload-pack` (clone and fetch) is unaffected.
   - Decision-log `rule_source` `brokered:git-pat:read-only`.
 
+- **Git LFS is not supported on the brokered git routes.** The proxy answers `403` `unsupported git request` to any path other than `info/refs`, `git-upload-pack` and `git-receive-pack`, so `git lfs fetch` and `git lfs push` fail. Fetch LFS objects outside the run.
+
 **Narrowing needs the broker.** A narrowed grant is enforced only on the broker route, so the run is refused rather than started with a narrowing that cannot bind:
 
 | Refusal (`reason`) | When |

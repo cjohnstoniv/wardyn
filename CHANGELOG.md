@@ -11,6 +11,12 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Documentation
+
+- `docs/operations/ai-gateway.md` now says how to hold usage budgets at the gateway: Wardyn sets no token, cost or rate budget, a gateway can key one on `sub`, `wardyn_run` or `wardyn_workload`, it applies only to a provider routed through the gateway with run identity on, and a killed run's token stays spendable until it expires.
+- `docs/POLICIES.md` now says Git LFS is not supported on the brokered git routes: the proxy answers `403` `unsupported git request` to any other path, so fetch LFS objects outside the run.
+- `docs/operations/monitoring.md` now says that in server mode the proxy forwards a request without waiting for its decision row to be stored, that a full queue drops rows and records a dropped-decisions count row, and that only runs on a registered runner reserve the row before forwarding.
+
 ## [0.11.2-rc.1] — 2026-12-07
 
 ### Fixed
