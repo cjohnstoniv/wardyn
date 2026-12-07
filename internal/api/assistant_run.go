@@ -606,6 +606,11 @@ func (s *Server) assistantSettleSuggestions(ctx context.Context, ss store.Assist
 	return first
 }
 
+// assistantSuggestionEventID is the id of the suggestion row for the turn that ended at seq.
+func assistantSuggestionEventID(sessID uuid.UUID, seq int64) uuid.UUID {
+	return sha1ID(assistantSuggestionNS, []byte(fmt.Sprintf("%s/%d", sessID, seq)))
+}
+
 // assistantSuggestion is the audit row of a completed turn, then the suggestion event that marks it written. No
 // row carries prompt or output text, only digests; the person is the row's actor. The row is keyed by the turn and
 // recorded as a replay, so a retry after the event failed adds no second row; an ended session takes no event, and
@@ -619,7 +624,7 @@ func (s *Server) assistantSuggestion(ctx context.Context, ss store.AssistantSess
 	ev := s.auditEvent(sess.RunID, at, actor, assistantSuggestionAction, sess.ID.String(), "success",
 		mustJSON(map[string]any{"purpose": sess.Purpose, "provider_id": sess.Binding.ProviderID, "model": sess.Binding.Model,
 			"prompt_digest": promptDigest, "output_digest": outputDigest, "tools": tools, "target_kind": sess.TargetKind, "target_key": sess.TargetKey}))
-	ev.ID = uuid.NewSHA1(assistantSuggestionNS, []byte(fmt.Sprintf("%s/%d", sess.ID, turnEnd.Seq)))
+	ev.ID = assistantSuggestionEventID(sess.ID, turnEnd.Seq)
 	if !turnEnd.CreatedAt.IsZero() {
 		ev.Time = turnEnd.CreatedAt
 	}

@@ -586,7 +586,7 @@ func (s *Server) auditAgentConfigLoad(ctx context.Context, runID uuid.UUID, at t
 // agentConfigLoadEventID is the id of runID's run.agent_config.load: one per run, so a row recorded again is the same
 // event.
 func agentConfigLoadEventID(runID uuid.UUID) uuid.UUID {
-	return uuid.NewSHA1(runID, []byte("run.agent_config.load"))
+	return sha1ID(runID, []byte("run.agent_config.load"))
 }
 
 // agentConfigPending is a drive's state on GET /runs/{id} while its run's file has not been read.

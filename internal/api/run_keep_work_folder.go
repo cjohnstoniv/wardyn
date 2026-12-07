@@ -57,12 +57,20 @@ var keptWorkFolderNS = uuid.MustParse("5d0f6f3e-8f3b-4f38-9a8e-2b6c1f4a7e10")
 // keptWorkFolderDriveID is the drive a run keeps its work folder in, derived
 // from the run id so the queue's start and dispatch find the row create made.
 func keptWorkFolderDriveID(runID uuid.UUID) uuid.UUID {
+	return sha1ID(keptWorkFolderNS, runID[:])
+}
+
+// sha1ID is uuid.NewSHA1 in every FIPS mode. The id is a name, not a protection: the same id in every mode, so a
+// row made before a restart into GODEBUG=fips140=only is still found (fips140.WithoutEnforcement runs it as a plain
+// call otherwise). Every id derived this way goes through it.
+func sha1ID(ns uuid.UUID, name []byte) uuid.UUID {
 	var id uuid.UUID
-	// A name, not a protection: the same id in every mode, so a run created before a restart into
-	// GODEBUG=fips140=only still finds its drive (fips140.WithoutEnforcement runs it as a plain call otherwise).
-	fips140.WithoutEnforcement(func() { id = uuid.NewSHA1(keptWorkFolderNS, runID[:]) })
+	fips140.WithoutEnforcement(func() { id = uuid.NewSHA1(ns, name) })
 	return id
 }
+
+// llmScanEventID is the id of the llm.scan row that rides with the decision row id.
+func llmScanEventID(id uuid.UUID) uuid.UUID { return sha1ID(id, []byte("llm.scan")) }
 
 // keptWorkFolder is what the fold decided for keep_work_folder: the row create
 // inserts once the run id exists, its owner, and the switch's limit.
