@@ -13,7 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [0.11.1] — 2026-12-07
 
-The 0.11.x patch release. It ships 0.11.1-rc.1's code unchanged. The agent images now build on Node.js 24.23.0, which
+The 0.11.x patch release. It ships 0.11.1-rc.1's code unchanged. The Node-based agent images now build on Node.js 24.23.0, which
 carries the fixes for seven HIGH Node.js CVEs present in 24.22.1. A Teams approval channel can authenticate with an
 Entra app, Settings can send a marked test message to an approval notification channel, tokens show their kind, and
 `wardyn run get` prints a recorded pause. The release also fixes runs, runners, recordings, audit, approvals, Kubernetes
@@ -27,7 +27,7 @@ first.
 
 ### Defaults changed by this upgrade
 
-None.
+None since 0.11.1-rc.1. From 0.11.0, one default outcome changes: a revived task run that gains review paths from a restriction is now marked unattended, so with `push_rules.hold_unattended` unset the proxy refuses a push that would need review instead of holding it for an approval nobody is there to give. An organisation that sets `hold_unattended` to `hold` keeps the hold.
 
 ### Before you upgrade
 
@@ -94,7 +94,7 @@ None.
 - **The proxy builds its decision-masking set once per change to the registered secrets**, not once per decision.
 - **The recovery rehearsal says how to fix a manifest taken without `SELECT` on `drive_object_holds`.** Its detail for such a manifest now says to grant that role the privilege before taking the manifest again, as well as to take it again.
 - **A held drive object is attributed to the drive with the longest matching name prefix.** Two drives created before object names carried the drive id, such as `data` and `data-archive`, no longer give `data` a home that does not exist for an object held on `data-archive`, which left the rehearsal `incomplete`.
-- **A recovery manifest records how many VM snapshots were `ready`, and the rehearsal ends `incomplete` when there are any, in the manifest or in the restored database.** A snapshot's converted base and layer file stay on the runner that made it and are in no tree of the set, so a restored database can hold a `ready` row whose files are gone. The new `vm_snapshots` check names both counts and does not read the runner; a count it cannot read is `incomplete` too. A manifest taken by an earlier release is `incomplete`: take the manifest again with this release.
+- **A recovery manifest records how many VM snapshots were `ready`, and the rehearsal ends `incomplete` when there are any, in the manifest or in the restored database.** A snapshot's converted base and layer file stay on the runner that made it and are in no tree of the set, so a restored database can hold a `ready` row whose files are gone. The new `vm_snapshots` check names both counts and does not read the runner; a count it cannot read is `incomplete` too. If a manifest lacks the ready-VM-snapshot count, as a 0.11.0 manifest does, it is `incomplete`: take it again after upgrading.
 - **The recovery rehearsal's version check (T7) compares the target's whole migration set, as wardynd's own startup check does.** It now refuses a target with a migration gap, a lower migration name this release does not know, or a retired migration name without the name that replaced it; before, it compared only the newest name.
 - **Image admission reads every page of a referrers listing.** A signature on a later page no longer leaves a signed image refused. Pages are followed only through a same-origin `Link` header, at most 8 pages and 8 MiB in all; a link to another origin is not followed. A listing that could not be read to its end (a later page that is missing or does not parse, a `Link` header that cannot be read, or more referrers than the 64 read) keeps the referrers it did read: if they satisfy the signer the image is admitted, and if not the check is `image_admission_unavailable`, not a missing-signature refusal, and it is not cached. (#4604)
 - **A refusal for an image at one registry no longer denies the same image at another.** Image admission keeps a refusal, and shares an in-flight check, per repository the signatures were read from; an admission still holds for the digest wherever it is pulled. (#4605)
@@ -155,7 +155,7 @@ None.
 
 ### Known issues
 
-- On Docker runners, a stop or cleanup that does not read the proxy's key still settles the run's current proxy, whichever it is: a stop for no policy generation, which also drains it, a removal by name, and a stop that finds no proxy while a revive is starting the next, or a proxy started by an earlier release. If a revive's replacement is already serving by then, it is cut off from `wardyn-runnerd`, and the credit it holds is counted in a `builtin:spool-lost` row (#4656).
+- On Docker runners, a stop or cleanup that does not read the proxy's key still settles the run's current proxy, whichever it is: a stop for no policy generation, which also drains it, a removal by name, and a stop that finds no proxy while a revive is starting the next, or a proxy without the sink-key label, for example one started before 0.11.1-rc.1. If a revive's replacement is already serving by then, it is cut off from `wardyn-runnerd`, and the credit it holds is counted in a `builtin:spool-lost` row (#4656).
 
 ## [0.11.1-rc.1] — 2026-12-07
 
