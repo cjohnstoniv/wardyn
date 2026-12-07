@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -232,20 +233,25 @@ func (d *Driver) exec(ctx context.Context, ref string, argv []string, out io.Wri
 		w = d.execOutput(ref)
 	}
 	endDrain := runner.BeginOutputDrain(w)
-	// A recorded exec's stream is the recorder's terminal copy: its frame lines are dropped, and a framed copy that does
-	// not end with the closing line ends the drain in termframe.ErrUnconfirmed, so the run's output is stored incomplete,
-	// with termframe.Note at its end. An older recorder frames nothing, and its stream is passed as it is.
-	copyTo, end := w, func(err error) error { return err }
-	if framed {
-		tf := termframe.New(w)
-		copyTo, end = tf, tf.End
-	}
+	copyTo, end := readFrame(w, framed)
 	go func() {
 		defer resp.Close()
 		_, err := io.Copy(copyTo, resp.Reader)
 		endDrain(end(err))
 	}()
 	return created.ID, nil
+}
+
+// readFrame is where a copy of a recorded agent's terminal into w writes, and end, which turns the copy's error into its
+// drain's. A recorded agent's stream is the recorder's terminal copy (framed): its frame lines are dropped, and a framed
+// copy that does not end with the closing line ends the drain in termframe.ErrUnconfirmed, so the run's output is
+// stored incomplete, with termframe.Note at its end. An older recorder frames nothing, and its stream is passed as it is.
+func readFrame(w io.Writer, framed bool) (copyTo io.Writer, end func(error) error) {
+	if !framed {
+		return w, func(err error) error { return err }
+	}
+	tf := termframe.New(w)
+	return tf, tf.End
 }
 
 // keepExecOutput remembers w (SandboxSpec.ExecOutput) for ref's agent execs.
@@ -265,13 +271,14 @@ func (d *Driver) execOutput(ref string) io.Writer {
 
 // followMainProcessOutput copies an exec-less agent's output — dockerd's log
 // of its TTY main process, so raw, not stdcopy-framed — into ref's output
-// tail until the container exits or is removed. No-op without one.
-func (d *Driver) followMainProcessOutput(ref string) {
+// tail until the container exits or is removed, reading the recorder's frame when framed. No-op without one.
+func (d *Driver) followMainProcessOutput(ref string, framed bool) {
 	w, ok := d.execOutputs.Load(ref)
 	if !ok {
 		return
 	}
 	endDrain := runner.BeginOutputDrain(w.(io.Writer))
+	copyTo, end := readFrame(w.(io.Writer), framed)
 	go func() {
 		rc, err := d.cli.ContainerLogs(context.Background(), ref, client.ContainerLogsOptions{ShowStdout: true, ShowStderr: true, Follow: true})
 		if err != nil {
@@ -280,8 +287,8 @@ func (d *Driver) followMainProcessOutput(ref string) {
 			return
 		}
 		defer rc.Close()
-		_, cerr := io.Copy(w.(io.Writer), rc)
-		endDrain(cerr)
+		_, cerr := io.Copy(copyTo, rc)
+		endDrain(end(cerr))
 	}()
 }
 
@@ -291,7 +298,7 @@ func (d *Driver) followMainProcessOutput(ref string) {
 // attach — dockerd drains the main-process PTY into its log driver, and Wait
 // blocks on the CONTAINER's exit. Returns once the container is started.
 func (d *Driver) runAsMainProcess(ctx context.Context, ref string, p *pendingAgent, argv []string) error {
-	cmd := argv
+	cmd, framed := argv, false
 	if d.recordsLabels(p.cfg.Labels) {
 		runID := uuid.Nil
 		if id, perr := parseRunID(p.cfg.Labels[labelRun]); perr == nil {
@@ -301,8 +308,14 @@ func (d *Driver) runAsMainProcess(ctx context.Context, ref string, p *pendingAge
 		// the root-owned default cast dir; record into an agent-writable tmpfs dir
 		// instead (mainProcCastDir) — recordCmd's upload-vs-shared-mount mutual
 		// exclusion is otherwise identical to Exec's.
-		cmd = d.recordCmd(runID, mainProcCastDir, argv)
+		cmd, framed = d.recordCmd(runID, mainProcCastDir, argv), true
+		// The main process's terminal is the run's output, as an exec's is, so the recorder is asked to frame it. Bytes
+		// that reach the log ahead of its first line (an image ENTRYPOINT's, the runtime's console) leave the stream
+		// unframed: stored whole, and a loss goes undetected.
+		p.cfg.Env = append(slices.Clone(p.cfg.Env), types.RecorderTerminalEnv+"=1")
 	}
+	// The choice is kept on the container either way, for RecoverOutput after a restart (mainProcFramed).
+	p.cfg.Labels = withFrameLabel(p.cfg.Labels, framed)
 	p.cfg.Cmd = cmd
 	created, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Config:           p.cfg,
@@ -366,7 +379,7 @@ func (d *Driver) runAsMainProcess(ctx context.Context, ref string, p *pendingAge
 	if startErr != nil {
 		return fmt.Errorf("docker: start main-process agent: %w", startErr)
 	}
-	d.followMainProcessOutput(ref)
+	d.followMainProcessOutput(ref, framed)
 	return nil
 }
 
