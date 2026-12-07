@@ -64,15 +64,21 @@ func (c *runnerEnd) WriteFrame(ctx context.Context, f runnerwire.Frame) error {
 // the link, whose writes a test may stall.
 func linkedOrg(t *testing.T, server *Server) (*runnerwire.Peer, <-chan *runnerwire.Stream, *runnerEnd) {
 	t.Helper()
+	return linkedOrgWindow(t, server, 0)
+}
+
+// linkedOrgWindow is linkedOrg with both peers' stream window set to window bytes (0 for the default).
+func linkedOrgWindow(t *testing.T, server *Server, window int64) (*runnerwire.Peer, <-chan *runnerwire.Stream, *runnerEnd) {
+	t.Helper()
 	opened := make(chan *runnerwire.Stream, 4)
 	o, loop := runnerwire.Loopback()
 	r := &runnerEnd{LoopConn: loop, held: make(chan struct{})}
-	org := runnerwire.NewPeer(o, runnerwire.PeerConfig{Org: true, OnOpen: func(st *runnerwire.Stream, _ runnerwire.Open) error {
+	org := runnerwire.NewPeer(o, runnerwire.PeerConfig{Org: true, StreamWindow: window, OnOpen: func(st *runnerwire.Stream, _ runnerwire.Open) error {
 		opened <- st
 		return nil
 	}})
 	var rp *runnerwire.Peer
-	rp = runnerwire.NewPeer(r, runnerwire.PeerConfig{OnCall: func(ctx context.Context, id uint32, method string, raw json.RawMessage) (any, error) {
+	rp = runnerwire.NewPeer(r, runnerwire.PeerConfig{StreamWindow: window, OnCall: func(ctx context.Context, id uint32, method string, raw json.RawMessage) (any, error) {
 		return server.Call(ctx, rp, id, method, raw)
 	}})
 	go org.Run(t.Context())
@@ -94,6 +100,12 @@ func parkedProducer(t *testing.T, server *Server, id uuid.UUID, size int) (*runn
 // linkedProducer is parkedProducer that also returns the runner's end of the link.
 func linkedProducer(t *testing.T, server *Server, id uuid.UUID, size int) (*runnerwire.Peer, *runnerwire.Stream, <-chan error, *runnerEnd) {
 	t.Helper()
+	return linkedProducerWindow(t, server, id, size, 0)
+}
+
+// linkedProducerWindow is linkedProducer over a link whose stream window is window bytes (0 for the default).
+func linkedProducerWindow(t *testing.T, server *Server, id uuid.UUID, size int, window int64) (*runnerwire.Peer, *runnerwire.Stream, <-chan error, *runnerEnd) {
+	t.Helper()
 	w, err := server.Output(id)
 	if err != nil {
 		t.Fatal(err)
@@ -102,7 +114,7 @@ func linkedProducer(t *testing.T, server *Server, id uuid.UUID, size int) (*runn
 		t.Fatal(err)
 	}
 	end := runner.BeginOutputDrain(w)
-	org, opened, link := linkedOrg(t, server)
+	org, opened, link := linkedOrgWindow(t, server, window)
 	var st *runnerwire.Stream
 	select {
 	case st = <-opened:
