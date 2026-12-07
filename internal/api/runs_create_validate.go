@@ -160,7 +160,7 @@ func (s *Server) decodeAndValidateCreateRun(w http.ResponseWriter, r *http.Reque
 	// all are operators — members are refused it by denyUserRequest above. So
 	// the check belongs HERE, after that return and UNCONDITIONAL on req.Image,
 	// not beside the member refusal (unreachable for the field's only callers) and
-	// not in validateImageBuildRequest (gated on req.Image != "").
+	// not in validateImageShape (gated on req.Image != "").
 	// One call for both provider questions over both fields (see
 	// requestRepoProviderRefusals): this function is at the gocyclo ratchet, and a
 	// second branch here is what tipped it over.
@@ -169,13 +169,14 @@ func (s *Server) decodeAndValidateCreateRun(w http.ResponseWriter, r *http.Reque
 	}
 
 	// BYOI validation (fail closed before any store write): a user-supplied image
-	// is mutually exclusive with a devcontainer build, and — unlike DevcontainerRepo,
-	// which degrades to the convention image — an explicitly chosen image with no
-	// ImageBuilder wired is a hard error (never silently swap a chosen image for the
-	// convention one). seedRequestWorkspace's caller re-runs this SAME check after
-	// workspace_id is resolved — a workspace's base_image can ALSO set req.Image,
-	// after this ran, and must clear the identical gate (see validateImageBuildRequest).
-	if msg, reason := s.validateImageBuildRequest(r.Context(), req); msg != "" {
+	// is mutually exclusive with a devcontainer build. seedAuthorizedWorkspace re-runs
+	// this SAME shape check after workspace_id is resolved — a workspace's base_image
+	// can ALSO set req.Image, after this ran, and must clear the identical gate (see
+	// validateImageShape). The other half — unlike DevcontainerRepo, which degrades to
+	// the convention image, an explicitly chosen image with no ImageBuilder wired is a
+	// hard error (never silently swap a chosen image for the convention one) — is
+	// imageBuildRefusal's, answered by stepImageBuild after the floor and placement.
+	if msg, reason := validateImageShape(req); msg != "" {
 		writeErrorReason(w, http.StatusBadRequest, reason, msg)
 		return req, noCeiling, "", "", false
 	}
@@ -509,29 +510,43 @@ func (s *Server) denyUserRunQuota(w http.ResponseWriter, r *http.Request, ceilin
 	return s.runQuotaRefusal(r, ceiling).write(s, w, r)
 }
 
-// validateImageBuildRequest enforces the image/devcontainer_repo XOR + the
-// image-builder-wired requirement. Shared by decodeAndValidateCreateRun (the
-// request's own --image) and seedRequestWorkspace's caller: a workspace's
-// base_image can ALSO set req.Image, AFTER decodeAndValidateCreateRun has
-// already run — so the identical check must run again once that seed lands,
-// or a workspace's base_image would bypass a check an explicit --image must
-// pass (e.g. silently pairing with a --devcontainer-repo the user set, or
-// reaching FinalizeBase with no ImageBuilder wired).
-// The two refusals are different causes (#656 M1) — the first is the
-// caller's own request shape, the second a deployment capability the caller
-// cannot fix by changing the request — so each gets its own reason.
+// validateImageShape enforces the image/devcontainer_repo XOR: the caller's own request shape, which no
+// deployment state changes. Shared by decodeAndValidateCreateRun (the request's own --image), the policy
+// preview and seedAuthorizedWorkspace: a workspace's base_image can ALSO set req.Image, AFTER
+// decodeAndValidateCreateRun has already run, so the identical check must run again once that seed lands,
+// or a workspace's base_image would silently pair with a --devcontainer-repo the user set.
+func validateImageShape(req createRunRequest) (msg, reason string) {
+	if req.Image != "" && req.DevcontainerRepo != "" {
+		return "image and devcontainer_repo are mutually exclusive", reasonImageDevcontainerExclusive
+	}
+	return "", ""
+}
+
+// validateImageBuildRequest is the whole image check for a caller that holds the finished request: the
+// shape, then imageBuildRefusal.
+func (s *Server) validateImageBuildRequest(ctx context.Context, req createRunRequest) (msg, reason string) {
+	if msg, reason = validateImageShape(req); msg != "" {
+		return msg, reason
+	}
+	return s.imageBuildRefusal(ctx, req)
+}
+
+// imageBuildRefusal is the image-builder-wired requirement, and the prewrapped row check an image with no
+// builder falls back to. It is not a gate of its own at any door: seedAuthorizedWorkspace computes it on the
+// seeded request and stepImageBuild answers it after the confinement floor and the placement gates, so a
+// floor the pool does not allow, or a placement that cannot run the request, is answered before it at every
+// door, and create also answers a class the runner lacks before it. The refusals are different causes
+// (#656 M1) from the shape's: this one is a deployment capability the caller cannot fix by changing the
+// request, so each gets its own reason.
 //
 // A prewrapped image needs no builder: it runs as is once its check made it ready, and one that is
 // not ready is refused for that. A store that cannot be read leaves the builder refusal standing. A
 // image that no row names, on a control plane that can check a prewrapped image, leads with
 // prewrappedHint (a digest is told to register it, a tag to pin it by digest first) and then the builder
 // clause: registering it is the way to run it.
-func (s *Server) validateImageBuildRequest(ctx context.Context, req createRunRequest) (msg, reason string) {
+func (s *Server) imageBuildRefusal(ctx context.Context, req createRunRequest) (msg, reason string) {
 	if req.Image == "" {
 		return "", ""
-	}
-	if req.DevcontainerRepo != "" {
-		return "image and devcontainer_repo are mutually exclusive", reasonImageDevcontainerExclusive
 	}
 	if s.cfg.ImageBuilder == nil {
 		pw, refusal := s.prewrappedRunImage(ctx, req.Image)

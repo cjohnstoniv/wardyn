@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -506,6 +507,43 @@ type credentialSetupWriter struct {
 type preflightCredentialRefusal struct {
 	errorBody
 	SetupItems []SetupItem `json:"setup_items,omitempty"`
+}
+
+// preflightImageRefusal is preflight's 400 for an image that is not registered or cannot be built: the
+// envelope, and the facts a caller needs to act on the floor the image would then have to meet. They say the
+// class the run would get (enforced_confinement_class), why it was raised (confinement_raise_cause,
+// confinement_raised_by), and whether the target's advertised classes hold it (confinement_class_offered):
+// create refuses a class the runner lacks before the image, but a dry run only reports it, so a caller
+// that reads the 400 alone would otherwise register the image and meet that refusal at launch. The keys are
+// additive; a console or CLI that does not read them shows the envelope.
+type preflightImageRefusal struct {
+	errorBody
+	EnforcedConfinementClass types.ConfinementClass `json:"enforced_confinement_class"`
+	ConfinementRaiseCause    string                 `json:"confinement_raise_cause,omitempty"`
+	ConfinementRaisedBy      []string               `json:"confinement_raised_by,omitempty"`
+	// ConfinementClassOffered is nil when the fold did not read the target's classes, or the target
+	// advertises none (a control plane with no executor, which create does not hold to a class either).
+	ConfinementClassOffered *bool `json:"confinement_class_offered,omitempty"`
+}
+
+// confinementClassOffered reports whether the classes the fold read for the target hold enforced; nil when
+// nothing was read or the target advertises no class.
+func confinementClassOffered(read bool, classes []types.ConfinementClass, enforced types.ConfinementClass) *bool {
+	if !read || len(classes) == 0 {
+		return nil
+	}
+	offered := slices.Contains(classes, enforced)
+	return &offered
+}
+
+// writePreflightImageRefusal answers refusal with preflightImageRefusal and reports whether it wrote; nil
+// writes nothing.
+func writePreflightImageRefusal(w http.ResponseWriter, refusal *runRefusal, enforced types.ConfinementClass, cause string, by []string, offered *bool) bool {
+	if refusal == nil {
+		return false
+	}
+	writeJSON(w, refusal.status, preflightImageRefusal{refusal.body, enforced, cause, by, offered})
+	return true
 }
 
 // withRenewWarning is warns with the note of an expired but renewable session added, when the check did not renew it.

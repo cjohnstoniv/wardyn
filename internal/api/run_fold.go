@@ -72,6 +72,9 @@ type runFold struct {
 	// off at dispatch (signinVariantUngranted), decided here with the caller's
 	// identity, which the detached launch does not hold.
 	signinImageUngranted bool
+	// imageBuildRefusal is the image's registration or builder refusal, found by stepSeedWorkspace and answered
+	// by stepImageBuild once the floor and the placement gates have answered. nil when the image passed.
+	imageBuildRefusal *runRefusal
 	// attachments is the run's mount map and startFolder its one working
 	// directory (WARDYN_START_FOLDER), both from stepWorkspaces.
 	attachments        []client.RunAttachment
@@ -199,6 +202,10 @@ type runFoldStep struct {
 //   - Azure DevOps standing and PAT narrowing read autonomy's site snapshot.
 //   - The run's end reads the resolved pool, the governance ceiling and the deployment,
 //     so it sits after placement and refuses before capacity.
+//   - The image's registration and builder refusal right after the run's placement capability: a floor the
+//     pool does not allow and a placement that cannot run the request are answered first at every door, and
+//     create answers a class its runner lacks first too. The dry doors only read that class, so Review's
+//     refusal carries confinement_class_offered.
 //   - Image admission after every cheaper gate, since it is the one step that reads a registry,
 //     and before capacity, so its refusal also leaves no identity and no run row.
 //   - The extras' budget right after the resources it reads, their placement right after the run's placement
@@ -236,6 +243,7 @@ var runFoldSteps = []runFoldStep{
 	{(*Server).stepLocalEligibility, foldAll},
 	{(*Server).stepConfinement, foldAll},
 	{(*Server).stepPlacementCapability, foldAll},
+	{(*Server).stepImageBuild, foldAll},
 	{(*Server).stepGPU, foldAll},
 	{(*Server).stepContainersPlacement, foldAll},
 	{(*Server).stepMCPSandbox, foldAll},
