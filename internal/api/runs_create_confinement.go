@@ -136,22 +136,34 @@ func raiseResolved(class types.ConfinementClass, source runnerpool.BarrierDefaul
 	return class, source, raised
 }
 
-// raisedBy is the confinement_floors names behind the run's class for run.create's confinement_raised_by: the traits
-// by, and strongest_offered when that raised the class (confinementStrongest).
-func (f *runFold) raisedBy(by []string) []string {
-	if f.confinementStrongest {
+// strongestRaised is the class a profile's strongest_offered raised a run to (raiseToStrongest), "" when it raised
+// nothing.
+type strongestRaised types.ConfinementClass
+
+// raisedTo is the strongestRaised of a run whose class ended at class: class when strongest_offered raised it.
+func raisedTo(class types.ConfinementClass, raised bool) strongestRaised {
+	if raised {
+		return strongestRaised(class)
+	}
+	return ""
+}
+
+// by is the confinement_floors names behind the run's class for run.create's confinement_raised_by: the traits by,
+// and strongest_offered when that raised the class.
+func (r strongestRaised) by(by []string) []string {
+	if r != "" {
 		return append(by, "strongest_offered")
 	}
 	return by
 }
 
-// raisedWarning is raisedBy for Review's confinementRaisedWarning: when strongest_offered raised the class, the
-// sentence names the class it raised the run to.
-func (f *runFold) raisedWarning(class types.ConfinementClass, by []string) (types.ConfinementClass, []string) {
-	if f.confinementStrongest {
-		class = f.enforced
+// warning is by for Review's confinementRaisedWarning: when strongest_offered raised the class, the sentence names
+// the class it raised the run to.
+func (r strongestRaised) warning(class types.ConfinementClass, by []string) (types.ConfinementClass, []string) {
+	if r != "" {
+		class = types.ConfinementClass(r)
 	}
-	return class, f.raisedBy(by)
+	return class, r.by(by)
 }
 
 // stampConfinementDefault records on run.create who chose the class of a launch that named none: the
@@ -234,15 +246,9 @@ func appendCredentialConfinementAdvisory(warnings []string, spec types.RunPolicy
 // self-hosted run is held to its own eligible runners' classes (bind then picks one that enforces the
 // class), and a remote-provided one to the deployment's executor. p and runnerID are an unpooled
 // request's placement and runner. place.orgBarrier is the organisation's default barrier (defaultBarrier);
-// source says who chose a defaulted class.
-func (s *Server) resolveEnforcedConfinement(ctx context.Context, w http.ResponseWriter, p types.Placement, runnerID uuid.UUID, spec types.RunPolicySpec, reqCC types.ConfinementClass, baseline composer.Baseline, place runPlacement) (types.ConfinementClass, runnerpool.BarrierDefaultSource, bool) {
-	enforced, source, _, ok := s.enforceConfinement(ctx, w, p, runnerID, spec, reqCC, baseline, place)
-	return enforced, source, ok
-}
-
-// enforceConfinement is resolveEnforcedConfinement's body; strongest says the profile's strongest_offered raised the
-// class (raiseToStrongest), which run.create names in confinement_raised_by.
-func (s *Server) enforceConfinement(ctx context.Context, w http.ResponseWriter, p types.Placement, runnerID uuid.UUID, spec types.RunPolicySpec, reqCC types.ConfinementClass, baseline composer.Baseline, place runPlacement) (enforced types.ConfinementClass, source runnerpool.BarrierDefaultSource, strongest, ok bool) {
+// source says who chose a defaulted class. strongest says the profile's strongest_offered raised the class
+// (raiseToStrongest), which run.create names in confinement_raised_by.
+func (s *Server) resolveEnforcedConfinement(ctx context.Context, w http.ResponseWriter, p types.Placement, runnerID uuid.UUID, spec types.RunPolicySpec, reqCC types.ConfinementClass, baseline composer.Baseline, place runPlacement) (enforced types.ConfinementClass, source runnerpool.BarrierDefaultSource, strongest, ok bool) {
 	if place.pooled {
 		p = place.placement
 	}
