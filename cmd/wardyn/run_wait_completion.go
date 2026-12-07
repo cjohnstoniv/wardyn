@@ -63,64 +63,92 @@ func (k completionKind) missing() string {
 // agent never started wins over one that is merely without an exit. The Action re-check stays, to keep this correct
 // against a wardynd too old to know the filter.
 func completionOf(ctx context.Context, c *sdk.Client, runID uuid.UUID) (code int, kind completionKind) {
-	events, err := completionPages(ctx, c, runID)
-	if err != nil {
+	f := completionFold{kind: completionAbsent}
+	err := completionPages(ctx, c, runID, func(e types.AuditEvent) {
+		if e.Action == "run.complete" {
+			f.add(e)
+		}
+	})
+	if err != nil && (f.kind == completionAbsent || f.kind == completionUnreadable) {
 		return 0, completionUnreadable
 	}
-	kind = completionAbsent
-	for _, e := range events {
-		if e.Action != "run.complete" {
-			continue
-		}
-		var d struct {
-			ExitCode    *int   `json:"exit_code"`
-			ExecStarted *bool  `json:"exec_started"`
-			Reason      string `json:"reason"`
-			State       string `json:"state"`
-			Error       any    `json:"error"`
-			Panic       any    `json:"panic"`
-		}
-		if json.Unmarshal(e.Data, &d) != nil { // a payload that does not decode is not a row that says there was no exit
-			if kind == completionAbsent {
-				kind = completionUnreadable
-			}
-			continue
-		}
-		switch {
-		case d.State == "" && (d.Error != nil || d.Panic != nil) && (d.ExecStarted == nil || *d.ExecStarted):
-			// A diagnostic row (a watcher panic, a probe failure, a failed state write) is written without ending the
-			// run, and the real completion can follow: it is unresolved, as an absent row is. Only a row that carries
-			// the run's end (its state) or says the agent never started resolves the wait.
-		case d.ExecStarted != nil && !*d.ExecStarted:
-			if kind != completionCode {
-				kind = completionNoAgent
-			}
-		case d.ExitCode == nil || *d.ExitCode < 0 || d.Reason == kernelEnforceLostReason:
-			if kind == completionAbsent || kind == completionUnreadable {
-				kind = completionNoExit
-			}
-		default:
-			code, kind = *d.ExitCode, completionCode
-		}
-	}
-	return code, kind
+	// A later page that failed or ran out of time leaves what the earlier pages settled: an exit already seen stands.
+	return f.code, f.kind
 }
 
-// completionPages reads every page of the run.complete rows: a page the server marks truncated is followed, under the
-// same context, so a row on a later page (a server that pages, or one that ignores the filter) is seen. It stops at a
-// page that adds nothing.
-func completionPages(ctx context.Context, c *sdk.Client, runID uuid.UUID) ([]types.AuditEvent, error) {
-	var all []types.AuditEvent
-	for {
-		page, truncated, err := c.AuditEventsPage(ctx, runID, sdk.AuditFilter{ActionPrefix: "run.complete"}, sdk.ListOpts{Offset: len(all)})
-		if err != nil {
-			return nil, err
-		}
-		all = append(all, page...)
-		if !truncated || len(page) == 0 {
-			return all, nil
-		}
+// completionFold is what the run.complete rows read so far say, folded one row at a time.
+type completionFold struct {
+	code int
+	kind completionKind
+}
+
+// add folds one run.complete row in: see completionOf for the precedence among the kinds.
+func (f *completionFold) add(e types.AuditEvent) {
+	var d struct {
+		ExitCode    *int   `json:"exit_code"`
+		ExecStarted *bool  `json:"exec_started"`
+		Reason      string `json:"reason"`
+		State       string `json:"state"`
+		Error       any    `json:"error"`
+		Panic       any    `json:"panic"`
 	}
+	if json.Unmarshal(e.Data, &d) != nil { // a payload that does not decode is not a row that says there was no exit
+		if f.kind == completionAbsent {
+			f.kind = completionUnreadable
+		}
+		return
+	}
+	switch {
+	case d.State == "" && (d.Error != nil || d.Panic != nil) && (d.ExecStarted == nil || *d.ExecStarted):
+		// A diagnostic row (a watcher panic, a probe failure, a failed state write) is written without ending the
+		// run, and the real completion can follow: it is unresolved, as an absent row is. Only a row that carries
+		// the run's end (its state) or says the agent never started resolves the wait.
+	case d.ExecStarted != nil && !*d.ExecStarted:
+		if f.kind != completionCode {
+			f.kind = completionNoAgent
+		}
+	case d.ExitCode == nil || *d.ExitCode < 0 || d.Reason == kernelEnforceLostReason:
+		if f.kind == completionAbsent || f.kind == completionUnreadable {
+			f.kind = completionNoExit
+		}
+	default:
+		f.code, f.kind = *d.ExitCode, completionCode
+	}
+}
+
+// maxCompletionPages caps the pages completionPages reads, so a server that never stops saying truncated cannot hold
+// the wait to its window on one poll.
+const maxCompletionPages = 100
+
+// completionPages hands each run.complete row to each, page by page: a page the server marks truncated is followed,
+// under the same context, so a row on a later page (a server that pages, or one that ignores the filter) is seen. It
+// stops at a page that adds no row it has not seen (an empty page, or the same page again), and after
+// maxCompletionPages. A page that fails returns its error; the rows of the pages before it were already handed over.
+func completionPages(ctx context.Context, c *sdk.Client, runID uuid.UUID, each func(types.AuditEvent)) error {
+	seen := map[uuid.UUID]struct{}{}
+	offset := 0
+	for range maxCompletionPages {
+		page, truncated, err := c.AuditEventsPage(ctx, runID, sdk.AuditFilter{ActionPrefix: "run.complete"}, sdk.ListOpts{Offset: offset})
+		if err != nil {
+			return err
+		}
+		fresh := 0
+		for _, e := range page {
+			if e.ID != uuid.Nil { // a row with no id cannot be told from another: it counts as new
+				if _, dup := seen[e.ID]; dup {
+					continue
+				}
+				seen[e.ID] = struct{}{}
+			}
+			fresh++
+			each(e)
+		}
+		if !truncated || fresh == 0 {
+			return nil
+		}
+		offset += len(page)
+	}
+	return nil
 }
 
 // reasonBudget bounds the lookup of a failed run's reason after the completion window, from the wait's context: the

@@ -111,7 +111,7 @@ func TestRunCmd_WaitFollowsATruncatedCompletionRead(t *testing.T) {
 		w.Header().Set("X-Wardyn-Truncated", "true")
 		switch r.URL.Query().Get("offset") {
 		case "":
-			_ = json.NewEncoder(w).Encode([]types.AuditEvent{{Action: "run.start", Data: json.RawMessage(`{}`)}})
+			_ = json.NewEncoder(w).Encode([]types.AuditEvent{{ID: uuid.New(), Action: "run.start", Data: json.RawMessage(`{}`)}})
 		case "1":
 			w.Header().Set("X-Wardyn-Truncated", "false")
 			completionRow(`{"exit_code":7,"state":"FAILED"}`)(n, w, r)
@@ -128,7 +128,8 @@ func TestRunCmd_WaitFollowsATruncatedCompletionRead(t *testing.T) {
 	}
 }
 
-// A page that adds nothing ends the paging even when the server still says truncated.
+// A page that adds nothing ends the paging even when the server still says truncated: an empty page is one read per
+// poll, and the poll ends as an absent row, not as an unreadable trail cut by the window.
 func TestRunCmd_WaitStopsPagingWhenAPageAddsNothing(t *testing.T) {
 	setWaitPollInterval(t, time.Millisecond)
 	completionWait = 200 * time.Millisecond
@@ -138,12 +139,62 @@ func TestRunCmd_WaitStopsPagingWhenAPageAddsNothing(t *testing.T) {
 		w.Header().Set("X-Wardyn-Truncated", "true")
 		_, _ = w.Write([]byte("[]"))
 	}))
-	_, ee, _ := waitOnFailed(t, srv)
-	if ee == nil || ee.code != 1 {
-		t.Fatalf("ee = %+v, want exit 1 once the window ends with no row", ee)
+	_, ee, err := waitOnFailed(t, srv)
+	if ee == nil || ee.code != 1 || !strings.Contains(err.Error(), "no terminal run.complete record arrived") {
+		t.Fatalf("err = %v, want exit 1 with no terminal record once the window ends", err)
 	}
 	if got := pages.Load(); got != 3 {
 		t.Errorf("%d page reads, want 3 (one per poll, no paging on an empty page)", got)
+	}
+}
+
+// The same populated page served again is no progress: each poll reads the first page and one more, and the wait ends
+// as an absent row, however long the server keeps saying truncated.
+func TestRunCmd_WaitStopsPagingOnARepeatedPage(t *testing.T) {
+	setWaitPollInterval(t, time.Millisecond)
+	completionWait = 200 * time.Millisecond
+	same := []types.AuditEvent{{ID: uuid.New(), Action: "run.complete", Data: json.RawMessage(`{"error":"probe failed"}`)}}
+	var first, later atomic.Int32
+	srv, _ := completionServer(t, func(n int32, w http.ResponseWriter, r *http.Request) {
+		if n > 6 {
+			<-r.Context().Done()
+			return
+		}
+		if r.URL.Query().Get("offset") == "" {
+			first.Add(1)
+		} else {
+			later.Add(1)
+		}
+		w.Header().Set("X-Wardyn-Truncated", "true")
+		_ = json.NewEncoder(w).Encode(same)
+	})
+	_, ee, err := waitOnFailed(t, srv)
+	if ee == nil || ee.code != 1 || !strings.Contains(err.Error(), "no terminal run.complete record arrived") {
+		t.Fatalf("err = %v, want exit 1 with no terminal record once the window ends", err)
+	}
+	if first.Load() != 3 || later.Load() != 3 {
+		t.Errorf("%d first-page and %d later-page reads, want 3 and 3 (one repeated page per poll)", first.Load(), later.Load())
+	}
+}
+
+// An exit read on an earlier page stands when a later page fails: the wait ends with that code.
+func TestRunCmd_WaitKeepsAnExitWhenALaterPageFails(t *testing.T) {
+	setWaitPollInterval(t, time.Millisecond)
+	completionWait = 10 * time.Second
+	row := types.AuditEvent{ID: uuid.New(), Action: "run.complete", Data: json.RawMessage(`{"exit_code":7,"state":"FAILED"}`)}
+	srv, reads := completionServer(t, func(_ int32, w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("offset") != "" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("X-Wardyn-Truncated", "true")
+		_ = json.NewEncoder(w).Encode([]types.AuditEvent{row})
+	})
+	if _, ee, err := waitOnFailed(t, srv); ee == nil || ee.code != 7 {
+		t.Fatalf("err = %v, want exit 7, the code read on page one", err)
+	}
+	if reads.Load() != 2 {
+		t.Errorf("%d reads, want 2 (the wait ends on the first poll)", reads.Load())
 	}
 }
 
