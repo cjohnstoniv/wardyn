@@ -68,6 +68,7 @@ It amends the lane brief where the code disagrees with it ([§1.2](#12-amendment
 | `recordings` | Store kind; under `fs`, entry count and tree digest | Recording contents |
 | `drives` | Per object: drive id, home, backend, object name, `staged` or `not_in_set`, entry count, tree digest. Each home the database names in its allocations and run holds (allocations, a member drive's own home, objects runs held) is listed, `not_in_set` when it has no directory | Subject, file contents |
 | `drive_homes_named` | `true` when `drives` lists every home its allocations and run holds name; absent, with `drive_homes_unread` saying why, when the holds or the team drives switch could not be read. Not a claim that every home is known | |
+| `vm_snapshots_ready` | The count of VM snapshots in state `ready` when the set was taken. Each one's converted base and layer file stay on the runner that made it, in no tree of the set, so a count above zero leaves the restore coverage incomplete. Absent when the count could not be read; a manifest taken by an earlier release has no such field | |
 
 ### 2.3 Tree digest
 
@@ -216,7 +217,7 @@ The report is JSON on stdout: `set_id`, `verdict`, `backend_coverage`, and one e
 | `1` | | Could not run: bad flags, unreadable manifest, target unreachable or its connection dropped |
 | `3` | `refused` | A target, pairing, version or audit refusal; nothing was decrypted |
 | `4` | `fail` | At least one check failed |
-| `5` | `incomplete` | Every check that ran passed, and some item was `not_in_set` ([OD-R5](#11-owner-rulings-2026-10-10)), or the manifest has no `drive_homes_named` |
+| `5` | `incomplete` | Every check that ran passed, and some item was `not_in_set` ([OD-R5](#11-owner-rulings-2026-10-10)), or the manifest has no `drive_homes_named`, or the `vm_snapshots` check found a `ready` VM snapshot in the manifest or the restored database, a count it could not read, or a manifest with no `vm_snapshots_ready`: an earlier set rehearses incomplete until retaken |
 
 - Exit `2` is Go's `flag` parse error. Verify uses `0`, `1` and `3`.
 

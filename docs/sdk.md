@@ -2251,14 +2251,14 @@ curl -sN -H 'Authorization: Bearer demo-admin-token' \
   is left out whether it exists or not, so `run_id=` on it answers the same empty list for a run the caller
   may not decide on as for one that does not exist. A portal's delegated token gets `403 delegation_scope`.
 - An approval row a unit deciders rule governs names how it is decided. A `PENDING` row carries the rule's
-  `max_scope` and `second_human` beside `deciders`; an egress row's `max_scope` is the widest scope the server accepts for it: the rule's, `run` when the rule sets none, `once` while a security caller's rules cannot be read, and a pending row that a rule could govern (egress, credential, push, file download, Azure DevOps, MCP or Kubernetes) also carries `rules_unreadable: true` when the approval rules, the unit tree or the run could not be read for that response; it is absent otherwise, and a member's row then has no `decidable`. A decided row carries `decision_basis` (`owner`,
+  `max_scope` and `second_human` beside `deciders`; an egress row's `max_scope` is the widest scope the server accepts for it: the widest scope its kind takes (`once`, `until` or `run` for a plain egress request; `once` or `run` for a host hold from a proxy that accepts `once`; `run` for one from an older proxy; `once` for one approved by its exact bytes) that the cap allows, the cap being the rule's `max_scope`, `run` when the rule sets none, or `once` while a security caller's rules cannot be read (absent when the cap leaves no scope open), and a pending row that a rule could govern (egress, credential, push, file download, Azure DevOps, MCP or Kubernetes) also carries `rules_unreadable: true` when the approval rules, the unit tree or the run could not be read for that response; it is absent otherwise, and a member's row then has no `decidable`. A decided row carries `decision_basis` (`owner`,
   `unit_admin:<unit id>`, `group:<name>`, `security`, `policy` or `admin_token`) and `decision_rule_unit`. Each is
   absent when no rule governs the row.
 
 - `view=user`/`view=admin` on `GET /api/v1/runs` also projects `attention:
   {kind, by, pending}` onto each LIVE run (#1197) — what it is waiting on
   (`approval`/`reauth`/`ado_consent`/`lost`/`takeover`) and who, in the caller's own view,
-  can clear it (`you`/`owner`/`admin`).
+  can clear it (`you`/`owner`/`admin`, or `none`: a held approval no one can decide under the cap that governs it).
 - `status=needs` (requires `view=`) narrows
   the list to runs where `attention.by=="you"`.
 - Every PENDING row on

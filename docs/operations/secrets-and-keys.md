@@ -1199,7 +1199,8 @@ Leave out `purge/action` to withhold purge (see "Removing a credential" below).
 | Failure | Treatment |
 | --- | --- |
 | A 429, a 5xx, a timeout, or any token endpoint failure | Transient — each call retried three times first, honouring `Retry-After` |
-| A token endpoint refusal | Transient too: Entra answers `invalid_client` for passing conditions (`AADSTS700024`, a projected token outside its valid time while the kubelet refreshes it), so it rides the 15-minute grace. A 401 fetches a new token at most once every 30 s |
+| A token endpoint refusal | Transient too: Entra answers `invalid_client` for passing conditions (`AADSTS700024`, a projected token outside its valid time while the kubelet refreshes it), so it rides the 15-minute grace. |
+| A 401 | A new token is fetched at most once every 30 s, failed attempts included; a 401 that cannot get one answers with that token failure |
 | A 403, a secret that is gone or disabled, or a binding that does not match | Definitive. Revoking wardynd's role at the vault bites at once; removing its federated credential bites when its cached token expires (within the hour) and the vault then refuses the call |
 
 A write, the wait for the credential's lock included, gives up after six times `WARDYN_SECRET_STORE_TIMEOUT` (30 s by default), so an outage never holds a database connection longer.

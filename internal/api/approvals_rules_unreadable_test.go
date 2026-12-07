@@ -292,5 +292,9 @@ func TestApprovalRowsSayWhenTheRulesCouldNotBeRead(t *testing.T) {
 		if got := f.srv.attention(member, f.run, []types.ApprovalRequest{legacy}, false); got == nil || got.By != types.AttentionNone {
 			t.Errorf("member view: attention = %+v, want by none", got)
 		}
+		// A hold someone can clear says more than one nobody can: the member cannot decide the plain hold, an admin can.
+		if got := f.srv.attention(member, f.run, []types.ApprovalRequest{legacy, plain}, false); got == nil || got.By != types.AttentionAdmin {
+			t.Errorf("member view of the legacy and plain holds: attention = %+v, want by admin", got)
+		}
 	})
 }
