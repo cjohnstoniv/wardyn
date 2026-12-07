@@ -74,6 +74,7 @@
 - `wardyn_egress_decision_record_seconds` counts a decision once its row is saved: written to the audit log, or kept in the audit spool to be written later. A decision whose row could not be saved is not counted.
   - It covers stored decision rows only. A DNS query's row and a scan bypass's row are best-effort: a failure to store one is not itself answered 503, and it is not timed.
   - A batch that holds one of them beside a durable decision row that was not stored is answered 503 as a whole.
+  - In server mode (wardynd's own Docker or Kubernetes driver), the proxy forwards a request without waiting for its decision row to be stored. A full queue drops rows and records a dropped-decisions count row. Only runs on a registered runner reserve the row before forwarding.
 - `wardyn_audit_partitions_ahead` is left out when wardynd cannot read it (`/setup/status` then warns that it could not be checked), so alert on its absence while `wardyn_store_up` is 1, as well as on a value below 3.
 
 ## Model token usage
