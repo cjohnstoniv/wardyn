@@ -174,6 +174,12 @@ export function isGitCredentialRefusal(e: unknown): boolean {
 // offset gets the wider { runs, truncated } shape carrying the header.
 export type PagedRuns = { runs: AgentRun[]; truncated: boolean };
 
+// A 0.11.2 server answers state PAUSED for a paused RUNNING run; paused_at and paused_reason carry the pause as
+// before. The console's run model keys on RUNNING with paused_at (runs-model.ts isPausedRun), so reads map it back.
+function fromWireState<T extends { state?: string }>(run: T): T {
+  return run.state === "PAUSED" ? { ...run, state: "RUNNING" } : run;
+}
+
 async function listRuns(opts: {
   includeRecordingMeta?: boolean;
   limit: number;
@@ -187,7 +193,7 @@ async function listRuns(
   let path = paging ? `/runs?limit=${opts.limit}&offset=${opts.offset}` : withLimit("/runs");
   if (opts?.includeRecordingMeta) path += "&include=recording_meta";
   const res = await wfetch(path, { method: "GET" });
-  const rows = unwrapList<AgentRun>(await asJson<unknown>(res));
+  const rows = unwrapList<AgentRun>(await asJson<unknown>(res)).map(fromWireState);
   return paging ? { runs: rows, truncated: res.headers.get("X-Wardyn-Truncated") === "true" } : rows;
 }
 
@@ -257,7 +263,7 @@ async function listRunsFiltered(filter: RunsListFilter): Promise<RunsListFiltere
   q.set("limit", String(filter.limit ?? LIST_LIMIT));
   q.set("offset", String(filter.offset ?? 0));
   const res = await wfetch(`/runs?${q.toString()}`, { method: "GET" });
-  const rows = unwrapList<AgentRun>(await asJson<unknown>(res));
+  const rows = unwrapList<AgentRun>(await asJson<unknown>(res)).map(fromWireState);
   const older = res.headers.get("X-Wardyn-Hidden-Older");
   return {
     runs: rows,
@@ -292,7 +298,7 @@ export const runs = {
   async getRun(id: string): Promise<RunDetail | undefined> {
     const res = await wfetch(`/runs/${encodeURIComponent(id)}`, { method: "GET" });
     if (res.status === 404) return undefined;
-    return asJson<RunDetail>(res);
+    return fromWireState(await asJson<RunDetail>(res));
   },
 
   // GET /api/v1/runs/{id}/events — the run's changes as they happen, for a screen that reads the run

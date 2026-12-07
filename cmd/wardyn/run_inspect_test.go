@@ -233,7 +233,7 @@ func TestServiceLine(t *testing.T) {
 	}
 }
 
-// `run get` on a RUNNING run with a recorded pause prints the time and reason, worded as Wardyn's record; a
+// `run get` on a RUNNING or PAUSED run with a recorded pause prints the time and reason, worded as Wardyn's record; a
 // run with no recorded pause, and a terminal run, print none.
 func TestRunGetCmd_PrintsTheRecordedPause(t *testing.T) {
 	runID := uuid.New()
@@ -245,6 +245,7 @@ func TestRunGetCmd_PrintsTheRecordedPause(t *testing.T) {
 		want   string
 	}{
 		{"recorded", types.RunRunning, &pausedAt, "paused since " + pausedAt.Format(time.RFC3339) + " (manual), as Wardyn's record has it"},
+		{"read as PAUSED", types.RunPaused, &pausedAt, "paused since " + pausedAt.Format(time.RFC3339) + " (manual), as Wardyn's record has it"},
 		{"none recorded", types.RunRunning, nil, ""},
 		{"terminal", types.RunCompleted, &pausedAt, ""},
 	} {

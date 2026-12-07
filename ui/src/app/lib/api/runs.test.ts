@@ -276,3 +276,41 @@ describe("runs.createRunWire — the optional headers", () => {
     expect(h.get("X-Wardyn-Expected-Principal")).toBe(encodeURIComponent("alice@example.com"));
   });
 });
+
+// A 0.11.2 server answers state PAUSED for a paused RUNNING run. The console's run model keys on RUNNING with
+// paused_at, so every run read maps PAUSED back and keeps the pause; any other state passes through unchanged.
+describe("runs reads — a PAUSED answer reads as the stored RUNNING", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const stubJSON = (body: unknown) =>
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } })));
+  const rows = [
+    { id: "a", state: "PAUSED", paused_at: "2026-12-07T10:00:00Z", paused_reason: "stopped" },
+    { id: "b", state: "RUNNING" },
+    { id: "c", state: "COMPLETED", paused_at: "2026-12-07T09:00:00Z" },
+  ];
+  const wantRows = [
+    { id: "a", state: "RUNNING", paused_at: "2026-12-07T10:00:00Z", paused_reason: "stopped" },
+    { id: "b", state: "RUNNING" },
+    { id: "c", state: "COMPLETED", paused_at: "2026-12-07T09:00:00Z" },
+  ];
+
+  it("listRuns maps PAUSED to RUNNING and keeps paused_at, plain and paged", async () => {
+    stubJSON(rows);
+    expect(await runs.listRuns()).toEqual(wantRows);
+    const paged = await runs.listRuns({ limit: 10, offset: 0 });
+    expect(paged.runs).toEqual(wantRows);
+  });
+
+  it("listRunsFiltered maps PAUSED to RUNNING and keeps paused_at", async () => {
+    stubJSON(rows);
+    const got = await runs.listRunsFiltered({ view: "user" });
+    expect(got.runs).toEqual(wantRows);
+  });
+
+  it("getRun maps PAUSED to RUNNING and keeps the pause; another state passes through", async () => {
+    stubJSON(rows[0]);
+    expect(await runs.getRun("a")).toEqual(wantRows[0]);
+    stubJSON(rows[2]);
+    expect(await runs.getRun("c")).toEqual(wantRows[2]);
+  });
+});

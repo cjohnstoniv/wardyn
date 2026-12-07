@@ -74,7 +74,7 @@ func runGetCmd(client clientFn) *cobra.Command {
 			tw := newTab(cmd.OutOrStdout())
 			fmt.Fprintln(tw, "ID\tAGENT\tREPO\tCC\tSTATE\tIMAGE\tCREATED")
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-				run.ID, run.Agent, run.Repo, run.ConfinementClass, run.State,
+				run.ID, run.Agent, run.Repo, run.ConfinementClass, runStateCell(run),
 				run.Image, run.CreatedAt.Format(time.RFC3339))
 			if err := tw.Flush(); err != nil {
 				return err
@@ -114,11 +114,11 @@ func runGetCmd(client clientFn) *cobra.Command {
 	return get
 }
 
-// pauseLine is the pause Wardyn has on record for a RUNNING run, "paused since <time> (manual), as Wardyn's record
-// has it", and "" when none is recorded. A paused run keeps state RUNNING, and a resume that fails before it clears
-// the flag leaves the record behind, so the state column alone cannot tell the two apart.
+// pauseLine is the pause Wardyn has on record for a RUNNING or PAUSED run, "paused since <time> (manual), as Wardyn's
+// record has it", and "" when none is recorded. A resume that fails before it clears the flag leaves the record
+// behind, so the state column alone cannot tell the two apart.
 func pauseLine(run types.AgentRun) string {
-	if run.State != types.RunRunning || run.PausedAt == nil || run.LostReason != "" {
+	if !pausedRun(run) {
 		return ""
 	}
 	line := "paused since " + run.PausedAt.Format(time.RFC3339)
