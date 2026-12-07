@@ -28,6 +28,7 @@ const (
 	CodeFolderPassBusy       Code = "folder_pass_busy"
 	CodeProxyFenced          Code = "proxy_fenced"
 	CodeProxyGenerationNewer Code = "proxy_generation_newer"
+	CodeProxyReplaceFailed   Code = "proxy_replace_failed"
 	CodeNarrowUnsupported    Code = "narrow_unsupported"
 	CodeNarrowRefused        Code = "narrow_refused"
 	CodeNarrowNotListening   Code = "narrow_not_listening"
@@ -53,6 +54,10 @@ var codeSentinels = []struct {
 	code Code
 	err  error
 }{
+	// First, so a chain that also holds another sentinel keeps this code: the organisation reads it as "the old proxy is,
+	// or may be, gone" (runner.ErrProxyReplaceFailed), and a chain it was lost from must never read as an untouched proxy.
+	// An organisation older than this code reads it as internal (Err), the answer it had before.
+	{CodeProxyReplaceFailed, runner.ErrProxyReplaceFailed},
 	{CodeRunnerOffline, runner.ErrRunnerOffline},
 	{CodePendingOnRunner, runner.ErrPendingOnRunner},
 	{CodeSandboxGone, runner.ErrSandboxGone},

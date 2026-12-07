@@ -13,6 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
+- When a registered Docker runner's proxy replace fails after the old proxy was removed, the runner now says so over the wire, so a live run is marked lost instead of being treated as still behind its old proxy. A runner or organisation older than this release reports the failure as an internal error, as before. (#4667)
 - A plain host whose upstream certificate the proxy does not trust is still answered `502`, and the answer now carries `X-Wardyn-Reason: tls_untrusted`, so a tool can tell it from other proxy `502`s. (#3852)
 - `wardyn run get` no longer prints a "paused since" line for a lost run, so it agrees with the STATE column of `wardyn run list`, which already shows a lost run as not paused.
 - `wardyn run resume --json` now reports the server's own answer for `paused`, so a pause recorded before the server reads the run back shows as `paused: true` instead of a made-up `false`. After a successful resume response that it cannot confirm for the run, the command says the paused state could not be confirmed and `--json` gives `null`. The client library has `ResumeRunResult` for the same answer.
