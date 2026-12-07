@@ -151,13 +151,10 @@ ok()  { echo "ok: $*"; }
 # k6-rerun-rate (#3538) only writes a job-summary table from the job history and is continue-on-error:
 # no release waits on it and a red one would say nothing about the code.
 NIGHTLY=.github/workflows/nightly.yml
-# ai-gateway-kind (#3862): the pinned agentgateway image in front of test/gatewayfake on a kind cluster. It was exempt
-# here until a scheduled green (45036863985); it is in notify-new-lanes.needs and release.yml's watched= now
-# (guard 13), and runs under scope=candidate. Its own notify job went with the exemption.
-# kind-tetragon-enforce-qual, kind-node-restart, kind-agent-sandbox-keep-walk, released-agent-base-run and cp-outage-kind
-# went green on the 2026-12-06 scheduled run (47671935003) and are in notify-new-lanes.needs and release.yml's watched= now (guard 13).
-# kind-server-outage-walk is green too, but its walk takes about 112 minutes, twice a candidate nightly's longest job, so it
-# stays exempt (and off scope=candidate) until that cost is decided; date below.
+# Promoted after scheduled greens, now in notify-new-lanes.needs and watched= (guard 13) and run under scope=candidate:
+# ai-gateway-kind (#3862, 45036863985); kind-tetragon-enforce-qual, kind-node-restart, kind-agent-sandbox-keep-walk,
+# released-agent-base-run, cp-outage-kind (47671935003). kind-server-outage-walk is green too but its ~112-minute walk
+# would double a candidate nightly, so it stays exempt and off scope=candidate until that cost is decided; date below.
 # outage-recover-docker-weekly: the 70-minute docker outage walk, on Sundays and dispatches like cp-outage-weekly; same promotion rule, date below.
 NOTIFY_EXEMPT="e2e-live notify-new-lanes migration-merge-check test-e2e-concurrent ci-mode-dogfood-model-fake published-image-scan notify-published-image-scan k6-rerun-rate kind-server-outage-walk cp-outage-compose cp-outage-weekly kind-outage-recover-walk outage-recover-docker-weekly"
 # A job waiting on the promotion rule above carries a date here, job=YYYY-MM-DD, at most 14 days out
