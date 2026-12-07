@@ -139,6 +139,21 @@ describe("CredentialsWidget — the Azure DevOps decline", () => {
     data: { reason: "row_not_admitted", detail },
   } as AuditEvent;
 
+  it("renders a skipped az sign-in's detail the same way", async () => {
+    runTokensMock.mockResolvedValue([]);
+    const cliDetail = "The run's Azure CLI was not signed in to Azure DevOps: the run's policy allows all egress.";
+    const cliSkip = {
+      ...skip,
+      id: "ev-2",
+      action: "run.ado_cli.skip",
+      outcome: "success",
+      data: { reason: "policy_reaches_entra", detail: cliDetail },
+    } as AuditEvent;
+    render(<CredentialsWidget grants={[]} audit={[cliSkip]} />);
+    expect(screen.getByTestId("ado-lane-declined")).toHaveTextContent(ADO_PAT.RUN_TOKEN_TITLE);
+    expect(screen.getByRole("alert")).toHaveTextContent(cliDetail);
+  });
+
   it("renders the decline's detail under the Azure DevOps heading", async () => {
     runTokensMock.mockResolvedValue([]);
     render(<CredentialsWidget grants={[]} audit={[skip]} />);

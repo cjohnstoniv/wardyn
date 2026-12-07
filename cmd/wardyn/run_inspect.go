@@ -89,7 +89,7 @@ func runGetCmd(client clientFn) *cobra.Command {
 			if line := serviceLine(run, time.Now()); line != "" {
 				fmt.Fprintf(cmd.OutOrStdout(), "\n%s\n", line)
 			}
-			// A run the per-person Azure DevOps lane declined says why (run.ado_lane.skip).
+			// A run the per-person Azure DevOps lane declined, or whose Azure CLI sign-in was skipped, says why (run.ado_lane.skip, run.ado_cli.skip).
 			if detail := adoLaneDeclineDetail(cmd.Context(), client(), run.ID); detail != "" {
 				fmt.Fprintf(cmd.OutOrStdout(), "\nazure devops: %s\n", detail)
 			}
@@ -189,19 +189,22 @@ func agoText(d time.Duration) string {
 	return fmt.Sprintf("%ds", max(int(d/time.Second), 0))
 }
 
-// adoLaneDeclineDetail is the sentence of the run's run.ado_lane.skip row, "" when
-// it has none or the trail could not be read.
+// adoLaneDeclineDetail is the sentence of the run's run.ado_lane.skip row (the per-person lane declined the run), else
+// of its run.ado_cli.skip row (the run's Azure CLI was not signed in), "" when it has neither or the trail could not
+// be read.
 func adoLaneDeclineDetail(ctx context.Context, c *sdk.Client, runID uuid.UUID) string {
-	events, _, err := c.AuditEventsPage(ctx, runID, sdk.AuditFilter{ActionPrefix: "run.ado_lane.skip"})
-	if err != nil {
-		return ""
-	}
-	for _, e := range events {
-		var d struct {
-			Detail string `json:"detail"`
+	for _, action := range []string{"run.ado_lane.skip", "run.ado_cli.skip"} {
+		events, _, err := c.AuditEventsPage(ctx, runID, sdk.AuditFilter{ActionPrefix: action})
+		if err != nil {
+			continue
 		}
-		if e.Action == "run.ado_lane.skip" && json.Unmarshal(e.Data, &d) == nil && d.Detail != "" {
-			return d.Detail
+		for _, e := range events {
+			var d struct {
+				Detail string `json:"detail"`
+			}
+			if e.Action == action && json.Unmarshal(e.Data, &d) == nil && d.Detail != "" {
+				return d.Detail
+			}
 		}
 	}
 	return ""
