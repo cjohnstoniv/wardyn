@@ -200,6 +200,9 @@ None.
 - `wardyn run get` and the run page's Credentials card show why a run's `az` sign-in was skipped (the `run.ado_cli.skip` row), as they do for a declined Azure DevOps lane. The console reads the audit rows it already loads, so on a run with a very long trail the row can be missing from its view; `wardyn run get` reads the row itself.
 - The audit spool drain's held-back warning, quarantine error and deferred-tick warning log a fixed error class and the SQLSTATE (and an I/O error's errno words), not the store's error text, which can carry an archived event's action and outcome.
 - Under `GODEBUG=fips140=only`, the ids of an assistant suggestion row, an `llm.scan` row, a `run.agent_config.load` row and a move's work drive are derived as in every other mode, as the kept work folder's drive id already was.
+### Fixed
+
+- On a macOS VM run, refusals of three more of Apple's background service hosts (`pancake.apple.com`, `configuration.apple.com` and `updates-http.cdn-apple.com`) carry `dest_category: apple_system_service`, so `exclude_dest_category=apple_system_service` drops them as it does the others.
 
 ## [0.11.1-rc.1] — 2026-12-07
 
