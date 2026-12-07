@@ -508,6 +508,26 @@ type preflightCredentialRefusal struct {
 	SetupItems []SetupItem `json:"setup_items,omitempty"`
 }
 
+// preflightImageRefusal is preflight's 400 for an image that is not registered or cannot be built: the
+// envelope, and the class the run would get, with why it was raised, so Review shows the floor the image
+// would then have to meet. The keys are additive; a console or CLI that does not read them shows the envelope.
+type preflightImageRefusal struct {
+	errorBody
+	EnforcedConfinementClass types.ConfinementClass `json:"enforced_confinement_class"`
+	ConfinementRaiseCause    string                 `json:"confinement_raise_cause,omitempty"`
+	ConfinementRaisedBy      []string               `json:"confinement_raised_by,omitempty"`
+}
+
+// writePreflightImageRefusal answers refusal with preflightImageRefusal and reports whether it wrote; nil
+// writes nothing.
+func writePreflightImageRefusal(w http.ResponseWriter, refusal *runRefusal, enforced types.ConfinementClass, cause string, by []string) bool {
+	if refusal == nil {
+		return false
+	}
+	writeJSON(w, refusal.status, preflightImageRefusal{refusal.body, enforced, cause, by})
+	return true
+}
+
 // withRenewWarning is warns with the note of an expired but renewable session added, when the check did not renew it.
 func (c runProviderChoice) withRenewWarning(warns []string) []string {
 	if c.renewAtLaunch {

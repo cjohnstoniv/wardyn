@@ -69,21 +69,22 @@ func (s *Server) stepPolicy(f *runFold, rec *foldRecorder) bool {
 // Only create gates on git_credential there (review finding F2); the preview
 // reads no credential at all. ephemeralDirs is create's (WARDYN_EPHEMERAL_DIRS).
 // Every door decides signinImageUngranted from the seeded image; it refuses
-// nothing, and only create's dispatch reads it.
+// nothing, and only create's dispatch reads it. The image's registration or
+// builder refusal is not answered here: it rides the seed to stepImageBuild.
 func (s *Server) stepSeedWorkspace(f *runFold, rec *foldRecorder) bool {
 	ctx := f.r.Context()
 	var seed workspaceSeed
 	if f.mode == foldPreview {
 		var refusal *runRefusal
 		seed, refusal = s.seedAuthorizedWorkspace(ctx, f.r, &f.spec, f.req)
-		f.ephemeralDirs, f.seed = seed.ephemeralDirs, seed
-		f.signinImageUngranted = refusal == nil && s.signinVariantUngranted(ctx, *f.req, seed)
+		f.ephemeralDirs, f.seed, f.imageBuildRefusal = seed.ephemeralDirs, seed, seed.buildRefusal
+		f.signinImageUngranted = refusal == nil && seed.buildRefusal == nil && s.signinVariantUngranted(ctx, *f.req, seed)
 		return !refusal.write(s, f.w, f.r)
 	}
 	var ok bool
 	seed, ok = s.seedAndAdmitWorkspace(ctx, f.w, f.r, &f.spec, f.req, f.mode == foldCreate)
-	f.ephemeralDirs, f.seed = seed.ephemeralDirs, seed
-	f.signinImageUngranted = ok && s.signinVariantUngranted(ctx, *f.req, seed)
+	f.ephemeralDirs, f.seed, f.imageBuildRefusal = seed.ephemeralDirs, seed, seed.buildRefusal
+	f.signinImageUngranted = ok && seed.buildRefusal == nil && s.signinVariantUngranted(ctx, *f.req, seed)
 	return ok
 }
 

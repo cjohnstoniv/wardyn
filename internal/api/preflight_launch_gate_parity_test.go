@@ -88,11 +88,6 @@ var preflightInlinedWrappers = map[string]string{
 }
 
 var preflightGateExceptions = map[string]string{
-	// Inside decodeAndValidateCreateRun. Preflight reaches the identical check
-	// through seedAndAdmitWorkspace, which re-runs it on the POST-SEED request —
-	// a workspace's base_image can set req.Image after the wrapper ran, so that
-	// is the stricter of the two calls and the one Review must make.
-	"validateImageBuildRequest": "preflight runs the same check post-seed inside seedAndAdmitWorkspace (runs.go), which is the stricter call",
 	// Preflight runs the shared enforcedConfinement math directly in
 	// stepConfinement and deliberately skips this wrapper's TAIL gates (runner
 	// capability, the cloud_sts grantChecker): deriveSetupItems' backend row
@@ -107,7 +102,7 @@ var preflightGateExceptions = map[string]string{
 // preflightGateExceptionsMax caps preflightGateExceptions, which may only
 // shrink or stay (authorization-kernel design G3). Lower it when an entry
 // goes; raising it needs a reviewed reason.
-const preflightGateExceptionsMax = 3 // 3: runTraceID fills a run row's trace id and refuses nothing; 2: validateImageBuildRequest, resolveEnforcedConfinement
+const preflightGateExceptionsMax = 2 // 2: runTraceID fills a run row's trace id and refuses nothing; 1: resolveEnforcedConfinement
 
 var policyPreviewGateExceptions = map[string]string{
 	"runQuotaRefusal":            "preview does not count this member's runs",
@@ -161,6 +156,7 @@ var wantRunFoldSteps = []pinnedStep{
 	{"stepLocalEligibility", foldCreate | foldPreflight | foldPreview},
 	{"stepConfinement", foldCreate | foldPreflight | foldPreview},
 	{"stepPlacementCapability", foldCreate | foldPreflight | foldPreview},
+	{"stepImageBuild", foldCreate | foldPreflight | foldPreview},
 	{"stepGPU", foldCreate | foldPreflight | foldPreview},
 	{"stepContainersPlacement", foldCreate | foldPreflight | foldPreview},
 	{"stepMCPSandbox", foldCreate | foldPreflight | foldPreview},
