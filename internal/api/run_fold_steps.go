@@ -343,8 +343,9 @@ func (s *Server) stepConfinement(f *runFold, rec *foldRecorder) bool {
 	f.placed.vm = f.place.vm
 	floor := confinementFloor(*f.req, f.carriedImage, f.wsRefs, f.comps, f.spec, f.ceiling)
 	if f.mode == foldCreate {
-		var ok bool
-		f.enforced, f.confinementDefault, f.confinementStrongest, ok = s.enforceConfinement(f.r.Context(), f.w, requestPlacement(*f.req), requestRunnerID(*f.req), floor, f.reqCC, f.baseline, f.place)
+		var strongest, ok bool
+		f.enforced, f.confinementDefault, strongest, ok = s.resolveEnforcedConfinement(f.r.Context(), f.w, requestPlacement(*f.req), requestRunnerID(*f.req), floor, f.reqCC, f.baseline, f.place)
+		f.confinementStrongest = raisedTo(f.enforced, strongest)
 		return ok && !f.place.barrierRefusal(f.enforced).write(s, f.w, f.r)
 	}
 	var advertised, execLess []types.ConfinementClass
@@ -370,8 +371,9 @@ func (s *Server) stepConfinement(f *runFold, rec *foldRecorder) bool {
 	}
 	// An unread placement is checked at the runner, as Review's backend row says: no VM boundary is counted there.
 	vm := f.place.vm && f.placed.read
-	enforced, source, f.confinementStrongest = raiseResolved(enforced, source, advertised, execLess, f.place.strongestRaise(vm))
+	enforced, source, strongest := raiseResolved(enforced, source, advertised, execLess, f.place.strongestRaise(vm))
 	enforced = vmClass(advertised, enforced, vm)
+	f.confinementStrongest = raisedTo(enforced, strongest)
 	f.enforced, f.confinementDefault, f.confinementRaised = enforced, source, raised
 	if f.mode == foldPreflight {
 		f.barrierOptions = draftBarrierOptions(f.place, f.ceiling, floor, f.baseline)

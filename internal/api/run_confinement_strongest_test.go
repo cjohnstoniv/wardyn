@@ -43,7 +43,7 @@ func confinedStrongest(t *testing.T, f *runFold) (types.ConfinementClass, runner
 		t.Fatalf("refused: %s", f.w.(*httptest.ResponseRecorder).Body.String())
 	}
 	data := map[string]any{}
-	stampConfinementRaisedBy(data, f.raisedBy(nil))
+	stampConfinementRaisedBy(data, f.confinementStrongest.by(nil))
 	return f.enforced, f.confinementDefault, data["confinement_raised_by"]
 }
 
@@ -87,7 +87,7 @@ func TestStrongestOfferedPerTarget(t *testing.T) {
 	place := runPlacement{pooled: true, placement: types.PlacementLocal, orgBarrier: types.CC1, strongest: true, eligible: got,
 		row: types.RunnerPool{Name: "Mixed", Scope: types.RunnerPoolOrganization}}
 	w := httptest.NewRecorder()
-	class, _, strongest, ok := capsServer(nil).enforceConfinement(capsCtx, w, types.PlacementLocal, uuid.Nil,
+	class, _, strongest, ok := capsServer(nil).resolveEnforcedConfinement(capsCtx, w, types.PlacementLocal, uuid.Nil,
 		types.RunPolicySpec{MinConfinementClass: types.CC1}, "", composer.Baseline{}, place)
 	if !ok || class != types.CC3 || !strongest {
 		t.Fatalf("class %q raised %v ok %v (%s); want CC3 raised by strongest_offered", class, strongest, ok, w.Body.String())
