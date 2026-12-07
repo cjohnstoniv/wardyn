@@ -225,3 +225,27 @@ func TestHostedBuildMatch(t *testing.T) {
 		}
 	}
 }
+
+func TestEditedDocDirectiveTouchesFunction(t *testing.T) {
+	// Line 2 is the directive, the over-limit function follows; an edit of line 2 is "@@ -2 +2 @@".
+	hunk := diffFor("f.go", "@@ -2 +2 @@\n-//nolint:funlen,gocyclo\n+//nolint:funlen\n")
+	src := "package p\n" + funcWith("big", 40, "//nolint:funlen\n")
+	if got, _ := scan("f.go", []byte(src), parseDiff(hunk)["f.go"], 30); len(got) != 1 || got[0].name != "big" {
+		t.Fatalf("narrowed directive not checked: %+v", got)
+	}
+	// The reverse edit keeps the function exempt.
+	src = "package p\n" + funcWith("big", 40, "//nolint:funlen,gocyclo\n")
+	hunk = diffFor("f.go", "@@ -2 +2 @@\n-//nolint:funlen\n+//nolint:funlen,gocyclo\n")
+	if got, _ := scan("f.go", []byte(src), parseDiff(hunk)["f.go"], 30); len(got) != 0 {
+		t.Fatalf("widened directive reported: %+v", got)
+	}
+}
+
+func TestPreviousFunctionLastLineEditDoesNotTouchNext(t *testing.T) {
+	src := "package p\n" + funcWith("prev", 3, "") + "\n" + funcWith("next", 40, "// next is long.\n")
+	prevEnd := 2 + 3*2 + 1 + 1 // header, two ifs, return, closing brace
+	hunk := diffFor("f.go", fmt.Sprintf("@@ -%d +%d @@\n-}\n+}\n", prevEnd, prevEnd))
+	if got, _ := scan("f.go", []byte(src), parseDiff(hunk)["f.go"], 30); len(got) != 0 {
+		t.Fatalf("edit to the previous function touched the next: %+v", got)
+	}
+}

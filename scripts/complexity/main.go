@@ -147,7 +147,7 @@ func touched(docStart, start, end int, changed []span) bool {
 	for _, s := range changed {
 		switch {
 		case !s.del:
-			if s.from <= end && s.to >= start {
+			if s.from <= end && s.to >= docStart {
 				return true
 			}
 		case s.from >= start && s.from < end:
