@@ -56,14 +56,15 @@ func (ch *Channel) validateEntra() error {
 	if e.ClientSecret == "" || strings.IndexFunc(e.ClientSecret, unicode.IsControl) >= 0 {
 		return bad("client_secret must be non-empty with no control character (value withheld)")
 	}
-	authority := defaultEntraAuthority
+	au, _ := url.Parse(defaultEntraAuthority)
 	if e.Authority != "" {
 		u, ok := httpsURL(e.Authority)
 		if !ok || (u.Path != "" && u.Path != "/") {
 			return bad("authority must be an https URL with a host and no userinfo, path, query or fragment (value withheld)")
 		}
-		authority = u.Scheme + "://" + u.Host
-		e.Authority = authority
+		u.Path, u.RawPath = "", "" // the root path is dropped; the parsed URL is kept, so no host is re-parsed
+		au = u
+		e.Authority = u.String()
 	}
 	audience := defaultEntraAudience
 	if e.Audience != "" {
@@ -73,8 +74,7 @@ func (ch *Channel) validateEntra() error {
 		audience = e.Audience
 	}
 	e.TenantID, e.ClientID = tenant.String(), client.String()
-	au, _ := url.Parse(authority)
-	ch.entra = &entraSource{authority: au, tenant: e.TenantID, clientID: e.ClientID, secret: e.ClientSecret, scope: audience + "/.default"}
+	ch.entra = &entraSource{clock: time.Now, fetching: make(chan struct{}, 1), authority: au, tenant: e.TenantID, clientID: e.ClientID, secret: e.ClientSecret, scope: audience + "/.default"}
 	return nil
 }
 
@@ -95,35 +95,64 @@ type entraSource struct {
 	clientID  string
 	secret    string
 	scope     string
+	clock     func() time.Time // time.Now; a test replaces it
 
-	mu          sync.Mutex // held across a fetch, so concurrent sends make one
+	fetching    chan struct{} // holds one value while a fetch runs, so concurrent sends make one request
+	mu          sync.Mutex    // guards what follows, and is never held across a request
 	tok         string
 	refreshAt   time.Time
 	failedUntil time.Time
 	failed      result
 }
 
-// token returns the cached token while now is before its refresh time, and otherwise fetches one. A failed
-// fetch is remembered for entraRetryEvery, so a failing identity does not cost a request per send.
+// token returns the cached token while it is fresh, and otherwise fetches one. now is the caller's clock; the
+// time spent waiting and fetching is added to it, so every decision is made against the time it is made at. A
+// failed fetch is remembered for entraRetryEvery from its completion, so a failing identity does not cost a
+// request per send. A caller's own cancellation is never remembered, and stops its wait.
 func (s *entraSource) token(ctx context.Context, client *http.Client, now time.Time) (string, result) {
+	start := s.clock()
+	if tok, r, ok := s.cached(now); ok {
+		return tok, r
+	}
+	select {
+	case s.fetching <- struct{}{}:
+		defer func() { <-s.fetching }()
+	case <-ctx.Done():
+		return "", classifyToken(ctx.Err())
+	}
+	if tok, r, ok := s.cached(now.Add(s.clock().Sub(start))); ok {
+		return tok, r // another caller fetched, or failed, while this one waited
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, sendTimeout) // a caller with no deadline cannot hold the fetch slot
+	defer cancel()
+	tok, ttl, err := entra.ExchangeSecret(fetchCtx, client, s.authority, s.tenant, s.clientID, s.scope, s.secret)
+	done := now.Add(s.clock().Sub(start))
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.tok != "" && now.Before(s.refreshAt) {
-		return s.tok, result{}
-	}
-	if now.Before(s.failedUntil) {
-		return "", s.failed
-	}
-	tok, ttl, err := entra.ExchangeSecret(ctx, client, s.authority, s.tenant, s.clientID, s.scope, s.secret)
 	if err != nil {
-		s.tok = ""
-		s.failed, s.failedUntil = classifyToken(err), now.Add(entraRetryEvery)
-		return "", s.failed
+		r := classifyToken(err)
+		if ctx.Err() == nil { // the caller's own cancellation says nothing about the provider
+			s.tok, s.failed, s.failedUntil = "", r, done.Add(entraRetryEvery)
+		}
+		return "", r
 	}
 	s.failed, s.failedUntil = result{}, time.Time{}
 	s.tok = tok
-	s.refreshAt = now.Add(ttl - min(entraMaxMargin, ttl/2))
+	s.refreshAt = done.Add(ttl - min(entraMaxMargin, ttl/2))
 	return tok, result{}
+}
+
+// cached answers from the cache or the failure memo as of at; ok is false when a fetch is due.
+func (s *entraSource) cached(at time.Time) (string, result, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.tok != "" && at.Before(s.refreshAt) {
+		return s.tok, result{}, true
+	}
+	if at.Before(s.failedUntil) {
+		return "", s.failed, true
+	}
+	return "", result{}, false
 }
 
 // drop forgets the token a trigger refused, unless a newer one has replaced it.
@@ -150,11 +179,10 @@ func classifyToken(err error) result {
 		}
 		return result{class: "token_http_status:" + strconv.Itoa(te.Status), retryable: retry}
 	}
-	var ue *url.Error
-	if errors.As(err, &ue) {
-		r := classify(err)
-		r.class = "token_" + r.class
-		return r
+	if errors.Is(err, entra.ErrNoUsableToken) {
+		return result{class: "token_malformed", retryable: true}
 	}
-	return result{class: "token_malformed", retryable: true}
+	r := classify(err)
+	r.class = "token_" + r.class
+	return r
 }

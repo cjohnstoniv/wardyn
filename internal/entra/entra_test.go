@@ -6,6 +6,7 @@ package entra
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -104,5 +105,39 @@ func TestExchangeSecretTransportErrorIsWrapped(t *testing.T) {
 	var ue *url.Error
 	if !errors.As(err, &ue) {
 		t.Fatalf("error %v does not wrap a *url.Error", err)
+	}
+}
+
+// A 200 answer that is not a usable token is ErrNoUsableToken with the text it always had, and never echoes the
+// answer.
+func TestExchangeSecretRefusesAnUnusableAnswer(t *testing.T) {
+	for _, body := range []string{`not json secret-remote-text`, `{"access_token":"a b","expires_in":3600}`, `{"access_token":"ab\r\nX: y","expires_in":3600}`,
+		`{"access_token":"ab\u0001","expires_in":3600}`, `{"access_token":"tok","expires_in":0}`, `{"access_token":"tok","expires_in":-5}`,
+		`{"access_token":"tok","expires_in":9223372036854775807}`, `{"access_token":"tok","expires_in":"9223372036854775807"}`, `{"access_token":"","expires_in":3600}`} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }))
+		authority, _ := url.Parse(srv.URL)
+		_, _, err := ExchangeSecret(context.Background(), srv.Client(), authority, "t", "c", "s", "secret-1")
+		srv.Close()
+		if !errors.Is(err, ErrNoUsableToken) || err.Error() != "the Entra token endpoint returned no usable access token" {
+			t.Errorf("body %q: error %v, want ErrNoUsableToken", body, err)
+		}
+	}
+}
+
+// A body that stops after the headers is a transport error, not ErrNoUsableToken.
+func TestExchangeSecretBodyTimeoutIsATransportError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	authority, _ := url.Parse(srv.URL)
+	hc := srv.Client()
+	hc.Timeout = 100 * time.Millisecond
+	_, _, err := ExchangeSecret(context.Background(), hc, authority, "t", "c", "s", "secret-1")
+	var ne net.Error
+	if err == nil || errors.Is(err, ErrNoUsableToken) || !errors.As(err, &ne) || !ne.Timeout() {
+		t.Fatalf("error %v, want a wrapped timeout that is not ErrNoUsableToken", err)
 	}
 }

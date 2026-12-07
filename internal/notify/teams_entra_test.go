@@ -26,7 +26,7 @@ const (
 	entraSecret = "fake-secret-value-for-test"
 )
 
-var entraT0 = time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+var entraT0 = time.Now().UTC().Truncate(time.Second)
 
 type tokenCall struct {
 	method, path, rawQuery, contentType string
@@ -51,6 +51,8 @@ type fakeEntra struct {
 	expiresIn    int
 	triggerCode  int
 	gate         chan struct{} // when set, a token answer waits for it to close
+	stall        bool          // a token answer sends its headers, then nothing
+	onToken      func()        // runs inside each token request, before the answer
 }
 
 func newFakeEntra(t *testing.T) *fakeEntra {
@@ -61,10 +63,19 @@ func newFakeEntra(t *testing.T) *fakeEntra {
 		_ = r.ParseForm()
 		f.mu.Lock()
 		f.tokenCalls = append(f.tokenCalls, tokenCall{r.Method, r.URL.Path, r.URL.RawQuery, r.Header.Get("Content-Type"), r.PostForm})
-		n, status, body, exp, gate := len(f.tokenCalls), f.tokenStatus, f.tokenBody, f.expiresIn, f.gate
+		n, status, body, exp, gate, stall, onToken := len(f.tokenCalls), f.tokenStatus, f.tokenBody, f.expiresIn, f.gate, f.stall, f.onToken
 		f.mu.Unlock()
+		if onToken != nil {
+			onToken()
+		}
 		if gate != nil {
 			<-gate
+		}
+		if stall {
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			return
 		}
 		switch {
 		case status >= 300 && status < 400:
@@ -230,22 +241,21 @@ func TestEntraCustomAudienceAndAuthority(t *testing.T) {
 func TestEntraConcurrentSendsMakeOneTokenRequest(t *testing.T) {
 	f := newFakeEntra(t)
 	ch := f.channel(t, "")
-	gate := make(chan struct{})
-	f.set(func(f *fakeEntra) { f.gate = gate })
+	gate, arrived := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	f.set(func(f *fakeEntra) { f.gate, f.onToken = gate, func() { once.Do(func() { close(arrived) }) } })
 	const n = 20
-	var started, done sync.WaitGroup
-	started.Add(n)
+	var done sync.WaitGroup
 	done.Add(n)
 	for range n {
 		go func() {
 			defer done.Done()
-			started.Done()
 			if class, _ := send(t, f, ch, entraT0); class != "" {
 				t.Errorf("class %q", class)
 			}
 		}()
 	}
-	started.Wait()
+	<-arrived // the first fetch is in the endpoint; the gate holds it there while the others reach the source
 	close(gate)
 	done.Wait()
 	if tokens, triggers := f.counts(); tokens != 1 || triggers != n {
@@ -337,6 +347,12 @@ func TestEntraTokenFailureClasses(t *testing.T) {
 		{"unrecognised code", 400, `{"error":"something_else"}`, "token_http_status:400", false},
 		{"redirect", 302, ``, "token_redirect_refused", false},
 		{"no token", 200, `{}`, "token_malformed", true},
+		{"invalid json", 200, `not json`, "token_malformed", true},
+		{"token with a space", 200, `{"access_token":"a b","expires_in":3600}`, "token_malformed", true},
+		{"token with a line break", 200, `{"access_token":"ab\r\nX: y","expires_in":3600}`, "token_malformed", true},
+		{"token with a control character", 200, `{"access_token":"ab\u0001","expires_in":3600}`, "token_malformed", true},
+		{"expires_in overflows", 200, `{"access_token":"tok","expires_in":9223372036854775807}`, "token_malformed", true},
+		{"expires_in is zero", 200, `{"access_token":"tok","expires_in":0}`, "token_malformed", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeEntra(t)
@@ -412,5 +428,123 @@ func TestEntraCopiesShareOneSource(t *testing.T) {
 	send(t, f, b, entraT0)
 	if tokens, _ := f.counts(); tokens != 1 {
 		t.Fatalf("%d token requests for two copies, want 1", tokens)
+	}
+}
+
+// A body that stops after a 200 header is a transport failure, not a bad answer, and the trigger is not contacted.
+func TestEntraBodyReadTimeoutIsATimeout(t *testing.T) {
+	f := newFakeEntra(t)
+	f.set(func(f *fakeEntra) { f.stall = true })
+	ch := f.channel(t, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	class, retry := notify.SendForEntraTest(ctx, ch, f.srv.Client(), cardBody, entraT0)
+	if class != "token_timeout" || !retry {
+		t.Fatalf("class %q retry %v, want token_timeout retryable", class, retry)
+	}
+	if _, triggers := f.counts(); triggers != 0 {
+		t.Fatalf("the trigger was contacted %d times", triggers)
+	}
+	f.set(func(f *fakeEntra) { f.stall = false })
+	if class, _ := send(t, f, ch, entraT0.Add(time.Second)); class != "" {
+		t.Fatalf("a send after a caller's own deadline got class %q, want success", class)
+	}
+}
+
+// A caller's own cancellation is not a provider failure: the next send fetches at once.
+func TestEntraCallerCancellationIsNotRemembered(t *testing.T) {
+	f := newFakeEntra(t)
+	ch := f.channel(t, "")
+	gate := make(chan struct{})
+	f.set(func(f *fakeEntra) { f.gate = gate })
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan string)
+	go func() {
+		class, _ := notify.SendForEntraTest(ctx, ch, f.srv.Client(), cardBody, entraT0)
+		done <- class
+	}()
+	waitFor(t, func() bool { n, _ := f.counts(); return n == 1 })
+	cancel()
+	if class := <-done; class == "" {
+		t.Fatal("a cancelled send succeeded")
+	}
+	close(gate)
+	if class, _ := send(t, f, ch, entraT0.Add(time.Second)); class != "" {
+		t.Fatalf("the next send got class %q, want success", class)
+	}
+	if tokens, _ := f.counts(); tokens != 2 {
+		t.Fatalf("%d token requests, want 2 (the cancellation must not be remembered)", tokens)
+	}
+}
+
+// A waiter whose context ends stops waiting for another caller's fetch.
+func TestEntraCancelledWaiterStopsWaiting(t *testing.T) {
+	f := newFakeEntra(t)
+	ch := f.channel(t, "")
+	gate := make(chan struct{})
+	f.set(func(f *fakeEntra) { f.gate = gate })
+	first := make(chan string)
+	go func() {
+		class, _ := send(t, f, ch, entraT0)
+		first <- class
+	}()
+	waitFor(t, func() bool { n, _ := f.counts(); return n == 1 })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if class, retry := notify.SendForEntraTest(ctx, ch, f.srv.Client(), cardBody, entraT0); class != "token_dial" || !retry {
+		t.Fatalf("waiter: class %q retry %v, want token_dial retryable", class, retry)
+	}
+	close(gate)
+	if class := <-first; class != "" {
+		t.Fatalf("first send: class %q", class)
+	}
+	if tokens, _ := f.counts(); tokens != 1 {
+		t.Fatalf("%d token requests, want 1", tokens)
+	}
+}
+
+// The refresh time and the failure window run from the time the exchange completed, not from the caller's
+// timestamp taken before it.
+func TestEntraWindowsRunFromTheExchangeCompletion(t *testing.T) {
+	var mu sync.Mutex
+	clock := entraT0
+	advance := func(d time.Duration) { mu.Lock(); clock = clock.Add(d); mu.Unlock() }
+	read := func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
+
+	f := newFakeEntra(t)
+	ch := f.channel(t, "")
+	notify.SetEntraClockForTest(ch, read)
+	f.set(func(f *fakeEntra) { f.onToken = func() { advance(40 * time.Second) } })
+	send(t, f, ch, entraT0) // the token is issued at t0+40s
+	f.set(func(f *fakeEntra) { f.onToken = nil })
+	send(t, f, ch, entraT0.Add(55*time.Minute+10*time.Second))
+	if tokens, _ := f.counts(); tokens != 1 {
+		t.Fatalf("%d token requests, want 1: the token lives to t0+55m40s", tokens)
+	}
+
+	g := newFakeEntra(t)
+	gh := g.channel(t, "")
+	mu.Lock()
+	clock = entraT0
+	mu.Unlock()
+	notify.SetEntraClockForTest(gh, read)
+	g.set(func(g *fakeEntra) { g.tokenStatus = 503; g.onToken = func() { advance(20 * time.Second) } })
+	send(t, g, gh, entraT0) // the failure completes at t0+20s, so it is remembered to t0+50s
+	g.set(func(g *fakeEntra) { g.onToken = nil })
+	if class, _ := send(t, g, gh, entraT0.Add(40*time.Second)); class != "token_http_status:503" {
+		t.Fatalf("class %q, want the remembered token_http_status:503", class)
+	}
+	if tokens, _ := g.counts(); tokens != 1 {
+		t.Fatalf("%d token requests, want 1", tokens)
+	}
+}
+
+func waitFor(t *testing.T, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); !ok(); {
+		if time.Now().After(end) {
+			t.Fatal("timed out waiting")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }

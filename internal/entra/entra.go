@@ -9,8 +9,10 @@ package entra
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -102,6 +104,13 @@ func ExchangeSecret(ctx context.Context, hc *http.Client, authority *url.URL, te
 	return do(hc, req)
 }
 
+// ErrNoUsableToken is a 200 answer that holds no access token this package will hand on: its body is not the
+// expected JSON, or the token is not a valid HTTP header value, or expires_in is not a lifetime.
+var ErrNoUsableToken = errors.New("the Entra token endpoint returned no usable access token")
+
+// maxLifetimeSeconds is the longest expires_in a time.Duration can hold.
+const maxLifetimeSeconds = int64(math.MaxInt64 / int64(time.Second))
+
 func do(hc *http.Client, req *http.Request) (string, time.Duration, error) {
 	c := *hc
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -110,12 +119,13 @@ func do(hc *http.Client, req *http.Request) (string, time.Duration, error) {
 		return "", 0, fmt.Errorf("the Entra token endpoint: %w", err)
 	}
 	defer resp.Body.Close()
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	var r struct {
 		AccessToken string          `json:"access_token"`
 		ExpiresIn   json.RawMessage `json:"expires_in"`
 		Error       string          `json:"error"`
 	}
-	_ = json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(&r)
+	decodeErr := json.Unmarshal(body, &r)
 	if resp.StatusCode != http.StatusOK {
 		code := r.Error
 		if !knownErrors[code] {
@@ -123,9 +133,26 @@ func do(hc *http.Client, req *http.Request) (string, time.Duration, error) {
 		}
 		return "", 0, &TokenError{Status: resp.StatusCode, Code: code}
 	}
-	secs, err := strconv.Atoi(strings.Trim(string(r.ExpiresIn), `"`))
-	if r.AccessToken == "" || err != nil || secs <= 0 {
-		return "", 0, fmt.Errorf("the Entra token endpoint returned no usable access token")
+	if readErr != nil {
+		// The headers said 200 but the body did not arrive: a transport failure, such as a deadline, not a bad answer.
+		return "", 0, fmt.Errorf("the Entra token endpoint: %w", readErr)
+	}
+	secs, err := strconv.ParseInt(strings.Trim(string(r.ExpiresIn), `"`), 10, 64)
+	if decodeErr != nil || !headerSafe(r.AccessToken) || err != nil || secs <= 0 || secs > maxLifetimeSeconds {
+		return "", 0, ErrNoUsableToken
 	}
 	return r.AccessToken, time.Duration(secs) * time.Second, nil
+}
+
+// headerSafe reports whether tok is non-empty printable ASCII with no space, so it can be an HTTP header value.
+func headerSafe(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	for i := 0; i < len(tok); i++ {
+		if tok[i] <= ' ' || tok[i] > '~' {
+			return false
+		}
+	}
+	return true
 }

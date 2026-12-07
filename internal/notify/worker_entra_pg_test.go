@@ -4,8 +4,10 @@
 package notify_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -34,8 +36,16 @@ func TestWorker_ATokenRefusalEndsDeadWithItsClass(t *testing.T) {
 		`"client_id":"00000000-0000-4000-8000-000000000002","client_secret":"`+secret+`","authority":`+strconv.Quote(srv.URL)+`}}`)
 	a := h.raise(t, h.run(t), `{"host":"x.example"}`, "")
 	h.makeDue(t, a.ID)
-	if _, err := h.worker(srv.Client(), nil).Tick(context.Background()); err != nil {
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	_, err := h.worker(srv.Client(), nil).Tick(context.Background())
+	slog.SetDefault(old)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if out := logs.String(); !strings.Contains(out, "delivery did not succeed") || !strings.Contains(out, "error=token_error:invalid_client") || strings.Contains(out, secret) {
+		t.Fatalf("slog output = %q, want the failure line with the class and without the secret", out)
 	}
 	if r := h.row(t, a.ID); r.State != "dead" || r.LastError != "token_error:invalid_client" {
 		t.Fatalf("row = %+v, want dead/token_error:invalid_client", r)

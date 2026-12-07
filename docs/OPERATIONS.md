@@ -2179,14 +2179,24 @@ and, with `hmac_secret` set, `X-Wardyn-Signature`. Only these fields are ever se
     7. Check it with Send test, or with the next approval.
        Read `http_status:401` as "refused: check the object ID and the audience".
        Read `token_error:invalid_client` as "the client secret is wrong or expired".
+       Confirm that the card actually appears in the channel: an accepted request is not proof that it was posted.
     8. A secret rotation needs a restart, like every other value here.
   - `tenant_id` and `client_id` are UUIDs; `client_secret` is not empty.
   - `authority` is optional: `https://login.microsoftonline.com` by default, and wardynd posts to `<authority>/<tenant_id>/oauth2/v2.0/token`.
   - `audience` is optional: `https://service.flow.microsoft.com/` by default, with its trailing slash, and the requested scope is `<audience>/.default`.
-  - For a national cloud, set both from Microsoft's tables: [national cloud authentication endpoints](https://learn.microsoft.com/en-us/entra/identity-platform/authentication-national-cloud) and the Power Automate service audience table in [Add OAuth authentication for HTTP request triggers](https://learn.microsoft.com/en-us/power-automate/oauth-authentication).
+  - For a government cloud, set `authority` and `audience` from Microsoft's tables: [national cloud authentication endpoints](https://learn.microsoft.com/en-us/entra/identity-platform/authentication-national-cloud) and the Power Automate service audience table in [Add OAuth authentication for HTTP request triggers](https://learn.microsoft.com/en-us/power-automate/oauth-authentication).
+    - GCC keeps the default `authority` and sets `audience` to `https://gov.service.flow.microsoft.us/`.
+    - GCC High sets `authority` to `https://login.microsoftonline.us` and `audience` to `https://high.service.flow.microsoft.us/`.
+    - DoD sets `authority` to `https://login.microsoftonline.us` and `audience` to `https://service.flow.appsplatform.us/`.
+    - The audience is matched exactly, trailing slash included.
+    - The Teams connector for Power Automate is not available in 21Vianet (China), even though Entra has an authority there. There is no Teams workflow to send to there, so do not use `entra` there.
+    - In GCC, GCC High and DoD the connector's card actions need the "User" posting option, per [the Teams connector reference](https://learn.microsoft.com/en-us/connectors/teams/). A webhook that answers 2xx can still fail downstream.
   - `entra` is refused on any other type and together with `bearer_token`; the error names the channel and the field, never a value.
-  - Wardynd keeps the token in memory only, until five minutes before it expires, and makes one token request however many messages are waiting.
+  - Wardynd keeps the token in memory only, until five minutes (or half its life, if shorter) before it expires, and makes one token request however many messages are waiting.
   - A failed token request is remembered for 30 seconds, so a wrong secret costs one request per half minute.
+  - A 401 from the trigger drops the token held by that replica only; nothing is stored.
+    - The retry may be claimed by another replica, which then uses its own cached token until it expires or the trigger refuses it too.
+    - A refused token therefore costs at most the existing five attempts, however many replicas share the queue.
   - The secret and the token are never logged, stored, put in a class or an audit row, or sent to a run.
   - Whether a tenant's data policy allows this trigger at all, and what its authenticated URL looks like, is for you to check in step 7.
 - **SMTP mail.**
@@ -2301,8 +2311,8 @@ per run per hour (per replica).
     `networkPolicy.egress.extra`, exactly as for SIEM sinks.
   - An `smtp` channel needs a rule for its relay's `host` and `port` too; it dials the relay directly, not through a
     proxy.
-  - A `teams` channel with `entra` needs one for the Entra authority host too: `login.microsoftonline.com` by default,
-    `login.microsoftonline.us` or `login.partner.microsoftonline.cn` in the national clouds.
+  - A `teams` channel with `entra` needs one for the Entra authority host too: `login.microsoftonline.com` by default
+    (GCC too), `login.microsoftonline.us` for GCC High and DoD.
   - The delivery client uses the same transport as the rest of wardynd, so `WARDYN_TRUSTED_CA_FILE` applies to every
     channel (and the daemon proxy setting to the HTTP ones).
 

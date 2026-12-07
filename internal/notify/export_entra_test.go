@@ -15,3 +15,6 @@ func SendForEntraTest(ctx context.Context, ch Channel, client *http.Client, body
 	r := ch.send(ctx, client, "delivery-1", body, now)
 	return r.class, r.retryable
 }
+
+// SetEntraClockForTest replaces the clock of ch's token source.
+func SetEntraClockForTest(ch Channel, now func() time.Time) { ch.entra.clock = now }

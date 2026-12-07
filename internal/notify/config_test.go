@@ -4,6 +4,7 @@
 package notify
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -167,5 +168,33 @@ func TestParse_EntraAcceptsAndNormalises(t *testing.T) {
 	}
 	if plain, err := Parse(`{"channels":[{"id":"c1","type":"teams","url":"https://hooks.example.com/x"}]}`); err != nil || plain.Channels[0].entra != nil {
 		t.Errorf("a channel without entra built a source: %v", err)
+	}
+}
+
+// An authority is kept as parsed, so a scoped address is stored usable or refused with a field-only error.
+func TestParse_EntraAuthorityIsAlwaysUsableOrRefused(t *testing.T) {
+	for _, authority := range []string{
+		"https://login.microsoftonline.com/", "https://login.microsoftonline.com", "https://localhost:8443/",
+		"https://[fe80::1%25eth0]", "https://[fe80::1%25eth0]:8443/", "https://[2001:db8::1]/", "https://[fe80::1%eth0]/", "https://[fe80::1%]",
+		"https://[fe80::1%25]", "https://[fe80::1", "https://:443", "https://%zz.example.com",
+	} {
+		c, err := Parse(entraRaw("teams", "", entraOK+`,"authority":`+strconv.Quote(authority)))
+		if err != nil {
+			if !strings.Contains(err.Error(), `channel "c1"`) || !strings.Contains(err.Error(), "authority") || strings.Contains(err.Error(), "fe80") {
+				t.Errorf("%q: error %q is not field-only", authority, err)
+			}
+			continue
+		}
+		u := c.Channels[0].entra.authority
+		if u == nil || u.Scheme != "https" || u.Hostname() == "" || u.Path != "" {
+			t.Errorf("%q: stored authority %v is not usable", authority, u)
+			continue
+		}
+		if got := u.JoinPath("tenant", "oauth2", "v2.0", "token").String(); !strings.HasPrefix(got, u.String()+"/tenant/") {
+			t.Errorf("%q: token URL %q", authority, got)
+		}
+		if _, err := Parse(entraRaw("teams", "", entraOK+`,"authority":`+strconv.Quote(c.Channels[0].Entra.Authority))); err != nil {
+			t.Errorf("%q: the stored form %q does not parse again: %v", authority, c.Channels[0].Entra.Authority, err)
+		}
 	}
 }
