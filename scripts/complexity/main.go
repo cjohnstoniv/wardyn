@@ -8,9 +8,11 @@
 //	go run ./scripts/complexity [-base origin/main] [-max N]
 //
 // Counting matches gocyclo: 1 per function, plus 1 for each if, for, range,
-// case clause (default included), select comm clause, && and ||. Function
-// literals count toward the enclosing declaration. A declaration whose doc
-// comment or first line carries a nolint naming gocyclo is skipped, as lint does.
+// non-default case clause, non-default select clause, && and ||. Function
+// literals count toward the enclosing declaration; a package-scope variable
+// assigned a function literal is scored on its own, and _test.go files are
+// skipped, as .golangci.yml excludes them. A declaration whose doc comment or
+// first line carries a nolint directive naming gocyclo is skipped, as lint does.
 package main
 
 import (
@@ -26,10 +28,10 @@ import (
 	"strings"
 )
 
-// complexity returns the gocyclo-style cyclomatic complexity of fn.
-func complexity(fn *ast.FuncDecl) int {
+// complexity returns the gocyclo-style cyclomatic complexity of node.
+func complexity(node ast.Node) int {
 	n := 1
-	ast.Inspect(fn, func(node ast.Node) bool {
+	ast.Inspect(node, func(node ast.Node) bool {
 		switch x := node.(type) {
 		case *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt:
 			n++
@@ -51,8 +53,12 @@ func complexity(fn *ast.FuncDecl) int {
 	return n
 }
 
-// span is an inclusive line range.
-type span struct{ from, to int }
+// span is an inclusive line range. del marks a deletion-only hunk: lines were
+// removed between line from and from+1 of the new file.
+type span struct {
+	from, to int
+	del      bool
+}
 
 // over describes one function above the limit.
 type over struct {
@@ -61,57 +67,140 @@ type over struct {
 	score int
 }
 
+// unit is one thing gocyclo scores: a function declaration, or a package-scope
+// variable assigned a function literal.
+type unit struct {
+	node ast.Node
+	name string
+	doc  *ast.CommentGroup
+}
+
+// units lists what gocyclo's AnalyzeASTFile visits in f.
+func units(f *ast.File) []unit {
+	var out []unit
+	for _, d := range f.Decls {
+		switch decl := d.(type) {
+		case *ast.FuncDecl:
+			if decl.Body != nil {
+				out = append(out, unit{decl, funcName(decl), decl.Doc})
+			}
+		case *ast.GenDecl:
+			for _, sp := range decl.Specs {
+				vs, ok := sp.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				for _, v := range vs.Values {
+					if lit, ok := v.(*ast.FuncLit); ok {
+						out = append(out, unit{lit, vs.Names[0].Name, decl.Doc})
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
 // scan parses src and returns the functions over max that overlap a changed
-// span. A nil changed slice means every function counts as touched.
+// span. A nil changed slice means every function counts as touched. Test files
+// are skipped, as .golangci.yml excludes gocyclo there.
 func scan(filename string, src []byte, changed []span, max int) ([]over, error) {
+	if strings.HasSuffix(filename, "_test.go") {
+		return nil, nil
+	}
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, filename, src, parser.ParseComments)
 	if err != nil {
 		return nil, err
 	}
+	lines := strings.Split(string(src), "\n")
 	var out []over
-	for _, d := range f.Decls {
-		fn, ok := d.(*ast.FuncDecl)
-		if !ok || fn.Body == nil {
+	for _, u := range units(f) {
+		start, end := fset.Position(u.node.Pos()).Line, fset.Position(u.node.End()).Line
+		if !touched(start, end, lines, changed) || nolintGocyclo(u, f, fset) {
 			continue
 		}
-		start, end := fset.Position(fn.Pos()).Line, fset.Position(fn.End()).Line
-		if !touched(start, end, changed) || nolintGocyclo(fn, fset, src) {
-			continue
-		}
-		if c := complexity(fn); c > max {
-			out = append(out, over{funcName(fn), start, c})
+		if c := complexity(u.node); c > max {
+			out = append(out, over{u.name, start, c})
 		}
 	}
 	return out, nil
 }
 
-func touched(start, end int, changed []span) bool {
+// touched reports whether a changed span lands on the unit at lines
+// start..end. A deletion lands inside the unit, or directly above it when the
+// line above is not blank (a removed doc comment or directive); a deletion
+// next to a blank line is a removed neighbour, not an edit of this unit.
+func touched(start, end int, lines []string, changed []span) bool {
 	if changed == nil {
 		return true
 	}
 	for _, s := range changed {
-		if s.from <= end && s.to >= start {
+		switch {
+		case !s.del:
+			if s.from <= end && s.to >= start {
+				return true
+			}
+		case s.from >= start && s.from < end:
+			return true
+		case s.from == start-1 && s.from >= 1 && s.from <= len(lines) && strings.TrimSpace(lines[s.from-1]) != "":
 			return true
 		}
 	}
 	return false
 }
 
-var nolintRE = regexp.MustCompile(`//\s*nolint:[^\n]*\bgocyclo\b`)
-
-func nolintGocyclo(fn *ast.FuncDecl, fset *token.FileSet, src []byte) bool {
-	if fn.Doc != nil && nolintRE.MatchString(fn.Doc.Text()) {
-		return true
+// nolintDirective reports whether one comment is a real nolint directive that
+// covers gocyclo: "nolint" alone or with "all", or a comma-separated linter
+// list right after "nolint:" that names it. Text after the first whitespace is
+// explanation and is never read.
+func nolintDirective(text string) bool {
+	t, ok := strings.CutPrefix(text, "//")
+	if !ok {
+		return false
 	}
-	for _, c := range docList(fn) {
-		if nolintRE.MatchString(c.Text) {
+	t = strings.TrimLeft(t, " \t")
+	rest, ok := strings.CutPrefix(t, "nolint")
+	if !ok {
+		return false
+	}
+	if rest == "" || rest[0] == ' ' || rest[0] == '\t' {
+		return true // bare nolint covers every linter
+	}
+	list, ok := strings.CutPrefix(rest, ":")
+	if !ok {
+		return false
+	}
+	if i := strings.IndexAny(list, " \t"); i >= 0 {
+		list = list[:i]
+	}
+	for _, name := range strings.Split(list, ",") {
+		if name = strings.TrimSpace(name); name == "gocyclo" || name == "all" {
 			return true
 		}
 	}
-	line := fset.Position(fn.Pos()).Line
-	lines := strings.Split(string(src), "\n")
-	return line-1 < len(lines) && nolintRE.MatchString(lines[line-1])
+	return false
+}
+
+// nolintGocyclo reports whether u carries a real directive in its doc comment
+// or in a comment on its first line.
+func nolintGocyclo(u unit, f *ast.File, fset *token.FileSet) bool {
+	if u.doc != nil {
+		for _, c := range u.doc.List {
+			if nolintDirective(c.Text) {
+				return true
+			}
+		}
+	}
+	line := fset.Position(u.node.Pos()).Line
+	for _, g := range f.Comments {
+		for _, c := range g.List {
+			if fset.Position(c.Pos()).Line == line && nolintDirective(c.Text) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func funcName(fn *ast.FuncDecl) string {
@@ -143,7 +232,7 @@ func limitFrom(yml string) (int, error) {
 }
 
 // parseDiff maps each changed .go file to its changed new-side line spans,
-// from `git diff -U0` output. A pure deletion yields no span.
+// from `git diff -U0` output. A deletion-only hunk yields a del span at its new-side line.
 func parseDiff(diff string) map[string][]span {
 	out := map[string][]span{}
 	var file string
@@ -167,7 +256,9 @@ func parseDiff(diff string) map[string][]span {
 				count, _ = strconv.Atoi(m[2])
 			}
 			if count > 0 {
-				out[file] = append(out[file], span{from, from + count - 1})
+				out[file] = append(out[file], span{from: from, to: from + count - 1})
+			} else {
+				out[file] = append(out[file], span{from: from, to: from, del: true})
 			}
 		}
 	}
@@ -226,11 +317,4 @@ func run(base string, max int) error {
 		return fmt.Errorf("%d function(s) over the limit", failed)
 	}
 	return nil
-}
-
-func docList(fn *ast.FuncDecl) []*ast.Comment {
-	if fn.Doc == nil {
-		return nil
-	}
-	return fn.Doc.List
 }

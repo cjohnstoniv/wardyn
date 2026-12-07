@@ -64,7 +64,7 @@ func TestScanOnlyTouchedFunctions(t *testing.T) {
 	src := "package p\n" + funcWith("first", 31, "") + funcWith("second", 31, "")
 	// "first" spans lines 2..(2+3*30+2); touch only a line inside "second".
 	second := 2 + 3*30 + 3
-	got, err := scan("f.go", []byte(src), []span{{second + 1, second + 1}}, 30)
+	got, err := scan("f.go", []byte(src), []span{{from: second + 1, to: second + 1}}, 30)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,71 @@ func TestLimitFrom(t *testing.T) {
 func TestParseDiff(t *testing.T) {
 	d := "+++ b/a.go\n@@ -1,2 +10,3 @@ x\n@@ -9 +20 @@\n@@ -30,2 +40,0 @@\n+++ b/b.txt\n@@ -1 +1 @@\n"
 	got := parseDiff(d)
-	if len(got) != 1 || len(got["a.go"]) != 2 || got["a.go"][0] != (span{10, 12}) || got["a.go"][1] != (span{20, 20}) {
+	if len(got) != 1 || len(got["a.go"]) != 3 || got["a.go"][0] != (span{from: 10, to: 12}) || got["a.go"][1] != (span{from: 20, to: 20}) {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestNolintDirectiveParsing(t *testing.T) {
+	// internal/api/runs_dispatch.go's pattern: funlen only, gocyclo only in the explanation.
+	prose := "//nolint:funlen // linear dispatch, passes gocyclo/gocognit"
+	real := "//nolint:funlen,gocyclo // long and branchy"
+	for text, want := range map[string]bool{
+		prose:                     false,
+		real:                      true,
+		"//nolint:gocyclo":        true,
+		"// nolint:all":           true,
+		"//nolint":                true,
+		"//nolint:funlen":         false,
+		"// about nolint:gocyclo": false,
+	} {
+		if got := nolintDirective(text); got != want {
+			t.Errorf("%q: got %v want %v", text, got, want)
+		}
+	}
+	src := "package p\n" + funcWith("a", 40, prose+"\n") + funcWith("b", 40, real+"\n")
+	got, err := scan("f.go", []byte(src), nil, 30)
+	if err != nil || len(got) != 1 || got[0].name != "a" {
+		t.Fatalf("want only a reported, got %+v, %v", got, err)
+	}
+	trailing := "package p\nfunc c(x int) int { //nolint:gocyclo\n" + strings.Repeat("\tif x == 1 {\n\t}\n", 40) + "\treturn 0\n}\n"
+	if got, _ := scan("f.go", []byte(trailing), nil, 30); len(got) != 0 {
+		t.Fatalf("first-line directive ignored: %+v", got)
+	}
+}
+
+func TestPackageScopeFuncLiteral(t *testing.T) {
+	body := strings.Repeat("\t\tif x == 1 {\n\t\t}\n", 35)
+	src := "package p\nvar big = func(x int) {\n" + body + "}\n"
+	got, err := scan("f.go", []byte(src), nil, 30)
+	if err != nil || len(got) != 1 || got[0].name != "big" || got[0].score != 36 {
+		t.Fatalf("want big at 36, got %+v, %v", got, err)
+	}
+}
+
+func TestTestFilesSkipped(t *testing.T) {
+	src := "package p\n" + funcWith("big", 40, "")
+	got, err := scan("f_test.go", []byte(src), nil, 30)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("test file reported: %+v, %v", got, err)
+	}
+}
+
+func TestDeletionOnlyHunk(t *testing.T) {
+	// "big" spans lines 2..(2+3*39+2); a deletion between two lines inside it still counts.
+	src := "package p\n" + funcWith("big", 40, "") + "\n" + funcWith("next", 40, "")
+	inside := []span{{from: 10, to: 10, del: true}}
+	if got, _ := scan("f.go", []byte(src), inside, 30); len(got) != 1 || got[0].name != "big" {
+		t.Fatalf("interior deletion missed: %+v", got)
+	}
+	// A deleted neighbour leaves a deletion at the blank line above "next": not an edit of next.
+	blank := 2 + 3*39 + 3 // the blank line between the functions
+	if got, _ := scan("f.go", []byte(src), []span{{from: blank, to: blank, del: true}}, 30); len(got) != 0 {
+		t.Fatalf("removed neighbour flagged an unrelated function: %+v", got)
+	}
+	// A removed exemption comment directly above a function exposes it.
+	bare := "package p\nvar x = 1\n" + funcWith("big", 40, "")
+	if got, _ := scan("f.go", []byte(bare), []span{{from: 3, to: 3, del: true}}, 30); len(got) != 1 {
+		t.Fatalf("removed directive not caught: %+v", got)
 	}
 }
