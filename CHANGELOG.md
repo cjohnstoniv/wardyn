@@ -167,6 +167,9 @@ None.
 - A Kubernetes run whose agent exec container had exited and whose log read kept failing after the bytes already copied no longer re-reads that log without end. The copy now counts each such read as failed, however long it stayed open, and gives up after five in a row.
 - In `wardyn-tetragon-ingest`, the gVisor receiver's final lost-coverage row includes changes accepted before shutdown. Packets reaching accounting later increment the receiver's `dropped_unmapped` counter.
 - The macOS guest's scrub of an agent-home config file (such as `~/.aws/config`) now stages its rewrite in a new file with a random name and removes only that file. It no longer deletes a file you keep at `<file>.wardyn-scrub`.
+### Fixed
+
+- **A krun agent's output that the recorder did not copy whole is now stored as incomplete.** On Docker, an agent run as the container's main process (krun) now gets the same terminal frame as a task exec (`WARDYN_REC_FRAME`): output that opens with the recorder's first line and lacks its last is stored incomplete, ending with a line that points to the run's recording, both when it is followed live and when a restarted `wardynd` reads it back from the container's log. Output from an image whose `wardyn-rec` predates the frame, from an asciinema recorder, from a container without the framing label (`wardynd` before this release did not set it), and with bytes ahead of the recorder's first line (an image `ENTRYPOINT`'s or the runtime's console) is stored as before, unframed. An older `wardynd` that reads back a container this release created copies the frame lines into the output as they are, with no incomplete mark. (#4681)
 
 ## [0.11.1-rc.1] — 2026-12-07
 

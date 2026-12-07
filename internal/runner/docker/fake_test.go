@@ -203,6 +203,9 @@ type fakeDocker struct {
 	// container's Config.Volumes and reported in its Mounts, as the daemon
 	// does when it backs each with an anonymous volume.
 	imageVolumes map[string][]string
+	// imageEnv is each image's ENV, merged ahead of a created container's own
+	// env, as the daemon does.
+	imageEnv map[string][]string
 
 	// failpoints
 	failCreateContainer string   // name prefix that should fail on create
@@ -854,6 +857,11 @@ func (f *fakeDocker) ContainerCreate(ctx context.Context, opts client.ContainerC
 	if u := f.imageUsers[cfg.Image]; u != "" && cfg.User == "" {
 		merged := *cfg
 		merged.User = u
+		cfg = &merged
+	}
+	if env := f.imageEnv[cfg.Image]; len(env) > 0 {
+		merged := *cfg
+		merged.Env = append(slices.Clone(env), cfg.Env...)
 		cfg = &merged
 	}
 	if vols := f.imageVolumes[cfg.Image]; len(vols) > 0 {
