@@ -134,7 +134,7 @@ func (s *ACRIdentity) repositoryToken(ctx context.Context, hc *http.Client, regi
 			tok, ttl, err := s.entra(ctx)
 			if err != nil {
 				return "", time.Time{}, &Unavailable{Cause: CauseIdentity, Host: s.host, Registry: registry, Identity: true,
-					Err: fmt.Errorf("the workload identity's Entra token: %w", err)}
+					Err: err}
 			}
 			s.aad = newExpiring(tok, now, now.Add(ttl))
 		}

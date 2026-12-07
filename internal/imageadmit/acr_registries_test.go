@@ -174,3 +174,24 @@ func TestACRRegistriesRefusalIsAnIdentityRefusal(t *testing.T) {
 	}
 	f.noSecret(t, "refused identity", err)
 }
+
+// An Entra failure through the real read path: the member's sentence is fixed and carries nothing of the error,
+// which the operator's log (LogDetail) has once, unwrapped.
+func TestACRRegistriesEntraFailureStaysOutOfTheMemberSentence(t *testing.T) {
+	f := newACRFake(t)
+	s := newACRRegistries(mapAuth{}, map[string]bool{host(f.acr): true}, "tenant-1", func(context.Context) (string, time.Duration, error) {
+		return "", 0, errors.New("open /var/run/secrets/azure/tokens/token: no such file (tenant tenant-secret-1)")
+	})
+	err := f.manifest(t, s, acrRepo)
+	var un *Unavailable
+	if !errors.As(err, &un) || un.Cause != CauseIdentity || !un.Identity {
+		t.Fatalf("an Entra failure: %v, want CauseIdentity", err)
+	}
+	detail := unavailableDetail(mustRef(t, host(f.acr)+"/"+acrRepo+"@"+sum(imageBody)), err)
+	if strings.Contains(detail, "/var/run") || strings.Contains(detail, "tenant-secret-1") {
+		t.Errorf("the member's detail carries the error: %q", detail)
+	}
+	if got := LogDetail(err); got != "open /var/run/secrets/azure/tokens/token: no such file (tenant tenant-secret-1)" {
+		t.Errorf("LogDetail = %q, want the error as the identity returned it (no second wrapper)", got)
+	}
+}

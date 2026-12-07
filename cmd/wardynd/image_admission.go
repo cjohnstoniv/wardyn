@@ -38,13 +38,23 @@ const acrIdentityHostsEnv = "WARDYN_REGISTRY_ACR_IDENTITY_HOSTS"
 // When WARDYN_REGISTRY_ACR_IDENTITY_HOSTS lists Azure Container Registries, a repository on one that the auth file
 // has no entry for is read with the pod's workload identity; the Azure settings are then required at start.
 func newImageRegistry(getenv func(string) string) (*imageadmit.RegistryClient, error) {
+	auth, err := imageRegistryAuth(getenv)
+	if err != nil {
+		return nil, err
+	}
+	return registryClient(auth), nil
+}
+
+// imageRegistryAuth is the credential source image admission reads through: the auth file alone, or, when
+// WARDYN_REGISTRY_ACR_IDENTITY_HOSTS lists registries, the auth file with the workload identity for those hosts.
+func imageRegistryAuth(getenv func(string) string) (imageadmit.CredentialSource, error) {
 	auth, err := registryAuthFile(getenv)
 	if err != nil {
 		return nil, err
 	}
 	hosts := acrIdentityHosts(getenv(acrIdentityHostsEnv))
 	if len(hosts) == 0 {
-		return registryClient(auth), nil
+		return auth, nil
 	}
 	entraToken, tenant, ok := azureEntraToken(getenv)
 	if !ok {
@@ -55,7 +65,7 @@ func newImageRegistry(getenv func(string) string) (*imageadmit.RegistryClient, e
 		return nil, fmt.Errorf("%s: %w", acrIdentityHostsEnv, err)
 	}
 	slog.Info("wardynd: image signature checks read these Azure Container Registries with the pod's workload identity when the registry auth file has no entry for them", slog.Any("hosts", hosts))
-	return registryClient(ids), nil
+	return ids, nil
 }
 
 // acrIdentityHosts is the comma list in s, each entry trimmed and empty ones dropped.
