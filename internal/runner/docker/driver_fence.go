@@ -190,9 +190,12 @@ func (d *Driver) proxyAt(ctx context.Context, id uuid.UUID) (containerID string,
 }
 
 // removeProxyAt is removeProxy by the container id and the producer proxyAt answered. cid "" is no proxy:
-// nothing to remove and no relay admission to end, and the producer is settled.
+// nothing to remove, the run's relay admission ends only once its own proxy is gone too, and the producer is
+// settled.
 func (d *Driver) removeProxyAt(ctx context.Context, runID uuid.UUID, cid, producer string) error {
-	if cid != "" {
+	if cid == "" {
+		d.closeGoneLocalModels(ctx, runID)
+	} else {
 		d.closeLocalModels(runID, cid) // before the remove frees the proxy's addresses
 		if _, err := d.cli.ContainerRemove(ctx, cid, client.ContainerRemoveOptions{Force: true}); err != nil && !isNotFound(err) {
 			return fmt.Errorf("docker: remove proxy: %w", err)

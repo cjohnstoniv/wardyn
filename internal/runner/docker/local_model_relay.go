@@ -123,3 +123,21 @@ func (d *Driver) closeLocalModels(runID uuid.UUID, cid string) {
 	d.cfg.LocalModelRelay.CloseLocalModel(runID)
 	delete(d.relayed, runID)
 }
+
+// closeGoneLocalModels ends runID's admission when the proxy container it was opened for is gone, whose addresses
+// another container can get. It leaves an admission whose container is still there, or cannot be read: a stop that
+// found no proxy may finish after a revive opened one for its own (#4656).
+func (d *Driver) closeGoneLocalModels(ctx context.Context, runID uuid.UUID) {
+	if d.cfg.LocalModelRelay == nil {
+		return
+	}
+	d.relayMu.Lock()
+	cid := d.relayed[runID]
+	d.relayMu.Unlock()
+	if cid == "" {
+		return
+	}
+	if _, err := d.cli.ContainerInspect(ctx, cid, client.ContainerInspectOptions{}); isNotFound(err) {
+		d.closeLocalModels(runID, cid) // a revive that opened one since holds the run's admission under its own id
+	}
+}

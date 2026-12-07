@@ -85,6 +85,57 @@ func TestALateStopLeavesTheRevivedProxy(t *testing.T) {
 	}
 }
 
+// A stop that finds no proxy ends the run's local model admission when the proxy container it was opened for is
+// gone, whose addresses another container can get. It leaves the admission while that container is there: the
+// proxy a revive started, and opened it for, after the stop's inspect (#4656).
+func TestAStopThatFindsNoProxyEndsOnlyAGoneProxysAdmission(t *testing.T) {
+	for _, recorded := range []string{"gone", "present"} {
+		t.Run(recorded, func(t *testing.T) {
+			f := newFakeDocker()
+			f.images["busybox:latest"] = true
+			relay := &fakeModelRelay{}
+			d := newWithClient(f, Config{ProxyImage: "wardyn-proxy:dev", InternalNetwork: "wardyn-internal", RunnerID: "runner-1",
+				DecisionSink: newFakeSink(), Evidence: &memEvidence{m: map[uuid.UUID][]byte{}}, LocalModelRelay: relay})
+			ctx := context.Background()
+			spec := testSpec()
+			sb, err := d.CreateSandbox(ctx, spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			name := proxyContainerName(spec.RunID)
+			f.mu.Lock()
+			old := f.containers[name]
+			old.id = "old-proxy"
+			f.containers[old.id] = old
+			f.mu.Unlock()
+			if err := d.openLocalModels(ctx, spec.RunID, old.id, laptopPorts); err != nil {
+				t.Fatal(err)
+			}
+			f.mu.Lock()
+			old.removed = true // removed out of band, its admission still open
+			f.mu.Unlock()
+			runID, cid, producer, err := d.checkStopGeneration(ctx, sb.Ref, 1) // the stop's inspect finds no proxy
+			if err != nil || cid != "" {
+				t.Fatalf("the stop's inspect = %q, %v; want no proxy", cid, err)
+			}
+			if recorded == "present" {
+				if _, err := d.ReplaceProxyHashedAt(ctx, sb.Ref, renderedTestConfig(t, "fresh"), 2); err != nil {
+					t.Fatalf("the revive: %v", err)
+				}
+				if err := d.openLocalModels(ctx, spec.RunID, name, laptopPorts); err != nil { // the revive's admission
+					t.Fatal(err)
+				}
+			}
+			if err := d.stopProxyAt(ctx, runID, cid, producer); err != nil {
+				t.Fatal(err)
+			}
+			if _, open := relay.open[spec.RunID]; open != (recorded == "present") {
+				t.Errorf("the relay admits the run %v after a stop that found no proxy; want %v", open, recorded == "present")
+			}
+		})
+	}
+}
+
 // reviveAfterRemoveDocker runs revive once, right after the first removal of a container by the name it watches: a
 // revive that lands between a stop's removal by name and that stop's settlement.
 type reviveAfterRemoveDocker struct {
