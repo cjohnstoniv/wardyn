@@ -2104,6 +2104,8 @@ A pending approval waits in the console until someone opens the Approvals page. 
     {"id": "sec-hook", "type": "webhook", "url": "https://hooks.example.com/wardyn",
      "hmac_secret": "<shared secret>", "bearer_token": "<optional>"},
     {"id": "sec-teams", "type": "teams", "url": "<Teams Workflows trigger URL>"},
+    {"id": "locked-teams", "type": "teams", "url": "<authenticated Teams Workflows trigger URL>",
+     "entra": {"tenant_id": "<tenant id>", "client_id": "<application id>", "client_secret": "<client secret>"}},
     {"id": "sec-slack", "type": "slack", "url": "<Slack incoming-webhook URL>", "redact_requester": true},
     {"id": "mail", "type": "smtp", "host": "smtp.example.com", "port": 587, "from": "wardyn@example.com",
      "to": ["secops@example.com"], "username": "<optional>", "password": "<optional>"}
@@ -2159,6 +2161,34 @@ and, with `hmac_secret` set, `X-Wardyn-Signature`. Only these fields are ever se
     in `plain_text` objects only, and the Adaptive Card escapes `&`, `<`, `>` and every Markdown character.
   - Any 2xx answer is success and the reply body is never read (a Teams workflow may answer 202 with none).
   - `hmac_secret` and `bearer_token` are webhook options; these two types are not signed.
+  - A `teams` channel can instead authenticate with an Entra app, below.
+- **Teams where anonymous workflows are blocked.**
+  - Some tenants allow only workflows whose "Who can trigger the flow" is "Specific users in my tenant".
+  - A `teams` channel with an `entra` object then sends an Entra app-only access token, from the client-credentials grant, with each message.
+  - Set it up in this order:
+    1. Register a single-tenant Entra app and add a client secret.
+    2. Take its *service principal* object ID: Enterprise applications, then Object ID.
+       This is not the object ID shown under App registrations.
+    3. Create the workflow from the "Send webhook alerts from specific people to a channel" template.
+       Alternatively, set the trigger's "Who can trigger the flow" to "Specific users in my tenant".
+       Either way, add that object ID.
+       Microsoft names service principals only under "Specific users", so use that mode.
+    4. Copy the trigger URL.
+    5. Add the channel with `url` and `entra` (`tenant_id`, `client_id`, `client_secret`).
+    6. Deliver the value through `WARDYN_APPROVAL_NOTIFY_FILE` and restart.
+    7. Check it with Send test, or with the next approval.
+       Read `http_status:401` as "refused: check the object ID and the audience".
+       Read `token_error:invalid_client` as "the client secret is wrong or expired".
+    8. A secret rotation needs a restart, like every other value here.
+  - `tenant_id` and `client_id` are UUIDs; `client_secret` is not empty.
+  - `authority` is optional: `https://login.microsoftonline.com` by default, and wardynd posts to `<authority>/<tenant_id>/oauth2/v2.0/token`.
+  - `audience` is optional: `https://service.flow.microsoft.com/` by default, with its trailing slash, and the requested scope is `<audience>/.default`.
+  - For a national cloud, set both from Microsoft's tables: [national cloud authentication endpoints](https://learn.microsoft.com/en-us/entra/identity-platform/authentication-national-cloud) and the Power Automate service audience table in [Add OAuth authentication for HTTP request triggers](https://learn.microsoft.com/en-us/power-automate/oauth-authentication).
+  - `entra` is refused on any other type and together with `bearer_token`; the error names the channel and the field, never a value.
+  - Wardynd keeps the token in memory only, until five minutes before it expires, and makes one token request however many messages are waiting.
+  - A failed token request is remembered for 30 seconds, so a wrong secret costs one request per half minute.
+  - The secret and the token are never logged, stored, put in a class or an audit row, or sent to a run.
+  - Whether a tenant's data policy allows this trigger at all, and what its authenticated URL looks like, is for you to check in step 7.
 - **SMTP mail.**
   - An `smtp` channel takes `host`, `port`, `from`, an optional static `to` (a list of addresses) and optional
     `username` and `password`, which are set together; it takes no `url`.
@@ -2239,6 +2269,11 @@ drops duplicates on `delivery_id`. A row that is retried keeps its `delivery_id`
   - Both carry an error class (`http_status:503`, `timeout`, `tls_verify`, `dial`, `redirect_refused`, `expired`, and
     for mail `smtp_reply:<code>`, `starttls_missing`, `auth_unsupported`, `no_recipient`), never a URL, a response
     body or a relay's reply text.
+  - A `teams` channel with `entra` adds the token classes, which never touch the trigger:
+    - `token_timeout`, `token_tls_verify` and `token_dial` (retried),
+    - `token_error:<code>` for a recognised OAuth code such as `invalid_client`, and `token_http_status:<code>` for any other answer (retried only on 408, 429 and 5xx),
+    - `token_redirect_refused` (not retried), and `token_malformed` for an answer with no usable token (retried).
+  - A 401 from the trigger on an `entra` channel is retried with a new token as `http_status:401`; a 403 is final.
   - Terminal rows older than 30 days are deleted, 500 per tick.
 
 **A per-run budget.** One run creates at most 25 tier-0 outbox rows per hour per route, or one raise's
@@ -2266,6 +2301,8 @@ per run per hour (per replica).
     `networkPolicy.egress.extra`, exactly as for SIEM sinks.
   - An `smtp` channel needs a rule for its relay's `host` and `port` too; it dials the relay directly, not through a
     proxy.
+  - A `teams` channel with `entra` needs one for the Entra authority host too: `login.microsoftonline.com` by default,
+    `login.microsoftonline.us` or `login.partner.microsoftonline.cn` in the national clouds.
   - The delivery client uses the same transport as the rest of wardynd, so `WARDYN_TRUSTED_CA_FILE` applies to every
     channel (and the daemon proxy setting to the HTTP ones).
 

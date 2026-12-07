@@ -53,6 +53,34 @@ func TokenRequest(ctx context.Context, authority *url.URL, tenant, clientID, sco
 var knownErrors = map[string]bool{"invalid_request": true, "invalid_client": true, "invalid_grant": true,
 	"unauthorized_client": true, "unsupported_grant_type": true, "invalid_scope": true}
 
+// SecretTokenRequest is the documented client-credentials request with a client secret. The secret travels in
+// the form body, never in the URL.
+func SecretTokenRequest(ctx context.Context, authority *url.URL, tenant, clientID, scope, secret string) (*http.Request, error) {
+	form := url.Values{
+		"client_id":     {clientID},
+		"scope":         {scope},
+		"grant_type":    {"client_credentials"},
+		"client_secret": {secret},
+	}
+	u := authority.JoinPath(tenant, "oauth2", "v2.0", "token").String()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, strings.NewReader(form.Encode()))
+	if err == nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	return req, err
+}
+
+// TokenError is a token endpoint's non-200 answer: its status and a recognised OAuth error code, or
+// "unrecognised". It never holds the remote's own text.
+type TokenError struct {
+	Status int
+	Code   string
+}
+
+func (e *TokenError) Error() string {
+	return fmt.Sprintf("the Entra token endpoint answered %d (%s)", e.Status, e.Code)
+}
+
 // Exchange makes one TokenRequest through hc, following no redirect, and returns the access token and how long
 // it lives. An error names the answer's status and a recognised OAuth error code, never a token or the
 // remote's text.
@@ -61,6 +89,20 @@ func Exchange(ctx context.Context, hc *http.Client, authority *url.URL, tenant, 
 	if err != nil {
 		return "", 0, err
 	}
+	return do(hc, req)
+}
+
+// ExchangeSecret makes one SecretTokenRequest through hc, following no redirect. A non-200 answer is a
+// *TokenError; a transport error is wrapped with %w so a caller can classify it.
+func ExchangeSecret(ctx context.Context, hc *http.Client, authority *url.URL, tenant, clientID, scope, secret string) (string, time.Duration, error) {
+	req, err := SecretTokenRequest(ctx, authority, tenant, clientID, scope, secret)
+	if err != nil {
+		return "", 0, err
+	}
+	return do(hc, req)
+}
+
+func do(hc *http.Client, req *http.Request) (string, time.Duration, error) {
 	c := *hc
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := c.Do(req)
@@ -79,7 +121,7 @@ func Exchange(ctx context.Context, hc *http.Client, authority *url.URL, tenant, 
 		if !knownErrors[code] {
 			code = "unrecognised"
 		}
-		return "", 0, fmt.Errorf("the Entra token endpoint answered %d (%s)", resp.StatusCode, code)
+		return "", 0, &TokenError{Status: resp.StatusCode, Code: code}
 	}
 	secs, err := strconv.Atoi(strings.Trim(string(r.ExpiresIn), `"`))
 	if r.AccessToken == "" || err != nil || secs <= 0 {

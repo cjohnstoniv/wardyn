@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- **A `teams` approval-notification channel can authenticate with an Entra app (client credentials) to a Teams workflow limited to people in the organization**, for tenants that block anonymous workflows. Add an `entra` object (`tenant_id`, `client_id`, `client_secret`) to the channel; see [OPERATIONS § Approval notifications](docs/OPERATIONS.md#approval-notifications). A channel without `entra` sends what it sent before.
+
 ## [0.11.0-rc.14] — 2026-12-06
 
 ### Added
