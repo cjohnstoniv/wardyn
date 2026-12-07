@@ -161,7 +161,7 @@ func (s *Server) refusePreflightRate(w http.ResponseWriter, r *http.Request) boo
 // answer (a runner that is offline included), is nil — the default then stays
 // at the policy minimum and Review never refuses on it (handlePreflightRun).
 func (s *Server) advertisedConfinement(ctx context.Context, req createRunRequest) []types.ConfinementClass {
-	classes, _ := s.advertisedConfinementRead(ctx, req)
+	classes, _, _ := s.advertisedConfinementRead(ctx, req)
 	return classes
 }
 

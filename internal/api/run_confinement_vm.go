@@ -35,16 +35,18 @@ func confinementBoundary(k types.MachineKind) string {
 }
 
 // vmBoundaryCounts reports whether a run of machine kind kind meets its class with its own VM boundary: it is a
-// virtual machine and its profile does not set confinement_floors.ignore_vm_boundary.
-func vmBoundaryCounts(kind string, ceiling governanceCeiling) bool {
+// virtual machine, the deployment does not set WARDYN_CONFINEMENT_IGNORE_VM_BOUNDARY (ignore), and its profile does
+// not set confinement_floors.ignore_vm_boundary. Either switch alone turns it off, for runs no profile governs too.
+func vmBoundaryCounts(kind string, ceiling governanceCeiling, ignore bool) bool {
 	f := ceiling.Limits.ConfinementFloors
-	return types.MachineKind(kind).IsVM() && (f == nil || !f.IgnoreVMBoundary)
+	return !ignore && types.MachineKind(kind).IsVM() && (f == nil || !f.IgnoreVMBoundary)
 }
 
 // launchClass is the class a run's sandbox is created at on a target offering classes: the recorded class, unless
 // the run is a virtual machine whose recorded class its target does not offer (vmClass raised it), when it is the
-// strongest class the target offers. That is the runtime of the container that hosts the VM, the class a VM run
-// reached its driver with before its own boundary counted, so the drivers and runners see no change.
+// strongest class the target offers. It is the class the runner is asked to accept and routes the create; it does
+// not pick the VM's isolation (no VM driver reads it), and it is what a VM run reached its runner with before its
+// own boundary counted, so the drivers and runners see no change.
 func launchClass(classes []types.ConfinementClass, class types.ConfinementClass, vm bool) types.ConfinementClass {
 	if !vm || class == "" || slices.Contains(classes, class) {
 		return class

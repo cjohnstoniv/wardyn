@@ -79,11 +79,14 @@ func stampConfinementRaisedBy(data map[string]any, by []string) {
 	}
 }
 
-// confinementRaisedWarning is Review's sentence for a minimum class the profile's confinement floors raised,
-// naming the traits that did; none when they raised nothing.
+// confinementRaisedWarning is Review's sentence for a class the profile's confinement floors raised, naming the
+// floors that did; none when they raised nothing. strongest_offered raises the class itself, for every run.
 func confinementRaisedWarning(class types.ConfinementClass, by []string) []string {
 	if len(by) == 0 {
 		return nil
+	}
+	if slices.Contains(by, "strongest_offered") {
+		return []string{fmt.Sprintf("Your governance profile raises this run's confinement class to %s, the strongest its placement offers, as it does for every run (confinement_floors: %s).", class, strings.Join(by, ", "))}
 	}
 	return []string{fmt.Sprintf("Your governance profile raises this run's minimum confinement class to %s because of what the run does (confinement_floors: %s).", class, strings.Join(by, ", "))}
 }
