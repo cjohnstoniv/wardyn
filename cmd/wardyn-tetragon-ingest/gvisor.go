@@ -91,6 +91,11 @@ type gvisorReceiver struct {
 
 	handlers sync.WaitGroup // the connection handlers serve started, so a test can await the last one
 
+	// acct is read-held by a handler for each step that changes a bound connection's totals (a message, a runsc
+	// count), and taken by shutdown, with nothing else held, before it reads them: a step already begun is counted in
+	// the lost row, and one that begins later follows the stop. Lock order: acct, then mu, then gvisorLive.mu.
+	acct sync.RWMutex
+
 	mu      sync.Mutex
 	live    map[string]*gvisorLive // container id -> its bound connection, until the connection ends
 	stopped bool
@@ -244,6 +249,9 @@ func (r *gvisorReceiver) finish(l *gvisorLive) {
 // again, a tick apart, up to gvisorLostAttempts times; each connection still unwritten after that is named in the
 // log, since its last recorded status stays as it was.
 func (r *gvisorReceiver) shutdown() {
+	// Stop under acct, so the handler steps in flight (each is short and never waits on the sink) end first and the
+	// lost rows below take the totals they leave.
+	r.acct.Lock()
 	r.mu.Lock()
 	r.stopped = true
 	held := make([]*gvisorLive, 0, len(r.live))
@@ -251,6 +259,7 @@ func (r *gvisorReceiver) shutdown() {
 		held = append(held, l)
 	}
 	r.mu.Unlock()
+	r.acct.Unlock()
 	for attempt := 1; len(held) > 0; attempt++ {
 		owed := held[:0]
 		for _, l := range held {
@@ -519,17 +528,29 @@ func (r *gvisorReceiver) handle(ctx context.Context, conn *net.UnixConn) {
 			break // the sink closed the connection (or the receiver is stopping)
 		}
 		if n == len(buf) {
-			c.lose() // possibly cut short: never decoded
-			c.reportDrop(false)
+			c.step(func() {
+				c.lose() // possibly cut short: never decoded
+				c.reportDrop(false)
+			})
 			continue
 		}
-		c.message(buf[:n])
-		c.reportDrop(false)
+		c.step(func() {
+			c.message(buf[:n])
+			c.reportDrop(false)
+		})
 	}
 	// On a stop the connection stays registered: shutdown writes its lost.
 	if ctx.Err() == nil {
 		c.closed(ctx)
 	}
+}
+
+// step runs f, a handler step that changes the connection's totals, so that the receiver's shutdown waits for it
+// before it takes them for the lost row.
+func (c *gvisorConn) step(f func()) {
+	c.r.acct.RLock()
+	defer c.r.acct.RUnlock()
+	f()
 }
 
 // message decodes one sink message and emits its row, or holds it until the connection is bound.
@@ -648,7 +669,7 @@ func (c *gvisorConn) idle(ctx context.Context) {
 	if c.bound && c.r.dropped != nil && time.Since(c.lastPoll) >= gvisorPollEvery {
 		c.lastPoll = time.Now()
 		if n, ok := c.r.dropped(ctx, c.container); ok {
-			c.noteDropped(n)
+			c.step(func() { c.noteDropped(n) })
 		}
 	}
 	c.reportDrop(false)

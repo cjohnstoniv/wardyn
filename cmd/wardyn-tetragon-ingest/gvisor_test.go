@@ -954,6 +954,51 @@ func TestGvisorReceiver_FullSinkLostRowLeftToShutdown(t *testing.T) {
 	h.waitFor(t, "lost written at shutdown", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorDisconnect) == 1 })
 }
 
+// A packet handler still accounting for a point it read when the receiver stops is counted in the lost row: shutdown
+// waits for the step in flight before it takes the totals, instead of publishing totals one point short.
+func TestGvisorReceiver_ShutdownCountsAPointBeingAccountedFor(t *testing.T) {
+	h := newGvHarness(t)
+	h.corr.set(gvContainer, uuid.New())
+	var gate atomic.Bool
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	emit := h.r.emit
+	h.r.emit = func(ev types.AuditEvent) bool {
+		if gate.Load() && !strings.HasPrefix(ev.Action, "kernel.gvisor_monitor.") {
+			once.Do(func() { close(entered) })
+			<-release
+			return false // the sink's buffer is full: the point is counted as one the run did not get
+		}
+		return emit(ev)
+	}
+	conn := h.dial(t)
+	send(t, conn, pb.MessageType_MESSAGE_CONTAINER_START, 0, startOf(gvContainer))
+	h.waitFor(t, "live", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorConnect) == 1 })
+	gate.Store(true)
+	send(t, conn, pb.MessageType_MESSAGE_SENTRY_EXEC, 0, execOf(gvContainer, "/bin/ls"))
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the handler never reached the point's emit")
+	}
+	stopped := make(chan struct{})
+	go func() { h.r.shutdown(); close(stopped) }()
+	select {
+	case <-stopped: // the bug: shutdown took the totals while the handler was still accounting
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("shutdown never returned")
+	}
+	evs := h.waitFor(t, "lost", func(evs []types.AuditEvent) bool { return count(evs, groundtruth.ActionGvisorMonitorDisconnect) == 1 })
+	if n := unattributedOf(t, evs[len(evs)-1]); n != 1 {
+		t.Errorf("lost row carries unattributed_total %d, want 1: the point the handler was accounting for", n)
+	}
+}
+
 // Shutdown writes a lost row the sink refuses again, a tick apart, and does not lose it to the first refusal.
 func TestGvisorReceiver_ShutdownRetriesARefusedLost(t *testing.T) {
 	h := newGvHarness(t)
