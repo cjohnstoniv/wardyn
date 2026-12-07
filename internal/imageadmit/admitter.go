@@ -4,6 +4,7 @@
 package imageadmit
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -196,6 +197,14 @@ func registryDown(err error) bool {
 	return errors.As(err, &u) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 }
 
+// errText is err's text, "" for nil.
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
 func unavailable(ref Ref, digest string, err error) Verdict {
 	return Verdict{Reason: AdmissionUnavailable, Digest: digest, Detail: unavailableDetail(ref, err)}
 }
@@ -213,6 +222,9 @@ func unavailableDetail(ref Ref, err error) string {
 			if u.Withheld {
 				return "checking images from " + ref.Registry + " got 401 from an address it redirected to, where its credential is not sent"
 			}
+			if u.Identity {
+				return ref.Registry + " refused wardynd's workload identity: grant it AcrPull on the registry (Container Registry Repository Reader in ABAC mode)"
+			}
 			if u.HasCredential {
 				return "checking images from " + ref.Registry + " got 401 for its credential in WARDYN_REGISTRY_AUTH_FILE"
 			}
@@ -229,6 +241,8 @@ func unavailableDetail(ref Ref, err error) string {
 			return ref.Registry + " or an address it named is not one Wardyn contacts"
 		case CauseAuthFile:
 			return "WARDYN_REGISTRY_AUTH_FILE could not be read"
+		case CauseIdentity:
+			return "wardynd's workload identity could not get an Entra token: " + cmp.Or(errText(u.Err), "no detail")
 		}
 		return "a host met while checking images from " + ref.Registry + " could not be reached"
 	}
@@ -275,6 +289,8 @@ func LogCause(err error) string {
 			return "refused"
 		case CauseAuthFile:
 			return "auth_file"
+		case CauseIdentity:
+			return "identity"
 		}
 		return "unavailable"
 	}
