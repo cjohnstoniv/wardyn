@@ -79,6 +79,9 @@ func runGetCmd(client clientFn) *cobra.Command {
 			if err := tw.Flush(); err != nil {
 				return err
 			}
+			if run.MachineKind.IsVM() {
+				fmt.Fprintf(cmd.OutOrStdout(), "\nboundary: vm (%s)\n", run.MachineKind)
+			}
 			if q := run.Queue; q != nil {
 				fmt.Fprintf(cmd.OutOrStdout(), "\nwaiting: %d ahead in pool %s; queued %s, gives up %s (%s)\n",
 					q.Position, q.PoolID, q.QueuedAt.Format(time.RFC3339), q.DeadlineAt.Format(time.RFC3339), q.Reason)

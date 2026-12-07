@@ -275,3 +275,39 @@ func TestRunGetCmd_PrintsTheRecordedPause(t *testing.T) {
 		})
 	}
 }
+
+// `run get` says when a virtual machine is the run's boundary, and prints no such line for a container run.
+func TestRunGetCmd_PrintsTheVMBoundary(t *testing.T) {
+	runID := uuid.New()
+	for _, tc := range []struct {
+		name string
+		kind types.MachineKind
+		want string
+	}{
+		{"macos vm", types.MachineMacOSVM, "boundary: vm (macos_vm)"},
+		{"linux vm", types.MachineLinuxVM, "boundary: vm (linux_vm)"},
+		{"container", types.MachineContainer, ""},
+		{"unset", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(types.AgentRun{ID: runID, Agent: "claude-code", State: types.RunRunning, MachineKind: tc.kind, CreatedAt: time.Now().UTC()})
+			}))
+			defer srv.Close()
+			out := &strings.Builder{}
+			root := rootCmd()
+			root.SetArgs([]string{"run", "get", runID.String(), "--url", srv.URL, "--token", "tok"})
+			root.SetOut(out)
+			root.SetErr(&strings.Builder{})
+			if err := root.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if tc.want != "" && !strings.Contains(out.String(), tc.want) {
+				t.Errorf("run get output lacks %q:\n%s", tc.want, out)
+			}
+			if tc.want == "" && strings.Contains(out.String(), "boundary:") {
+				t.Errorf("run get printed a boundary line for a container run:\n%s", out)
+			}
+		})
+	}
+}

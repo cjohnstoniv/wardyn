@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- `wardyn run --dry-run --json` now includes `confinement_boundary`, and the text dry run and `wardyn run get` say when a virtual machine enforces the class.
+
 ## [0.11.2-rc.1] — 2026-12-07
 
 ### Fixed
