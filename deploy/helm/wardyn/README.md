@@ -1110,7 +1110,7 @@ uiSandbox:
   - **The chart default records nothing** until you set `env.WARDYN_RECORDING_STORE=pg` or turn on `persistence`; `wardyn setup status` shows it in the "Session recording" row.
   - With the store off, the console's Recordings screen shows "Session recording is disabled on this deployment".
   - wardynd's own default directory writes to the read-only root FS and would crash-loop the pod (it did, on 0.7.0's empty-dir spelling).
-  - The chart pins the store itself — not because `pg` is unsafe here (its casts are already readable from any replica), but because one replica, the default, needs no shared store (see `replicas` below and [High availability](../../../docs/OPERATIONS.md#high-availability); `ha.enabled` requires `pg`),
+  - The chart pins the store itself — not because `pg` is unsafe here (its casts are already readable from any replica), but because one replica, the default, needs no shared store (see [High availability](../../../docs/OPERATIONS.md#high-availability); `ha.enabled` requires `pg`),
     - so there is no HA reason to force the unbounded-by-default `pg` store on every install.
   - Without the pin, wardynd's own process default (`pg`) would win instead, ignoring `WARDYN_RECORDING_DIR` and persisting every PTY asciicast into the control-plane database with `WARDYN_RECORDING_RETENTION_DAYS` defaulting to keep-forever.
   - An operator who wants that anyway can opt in with one key: `env.WARDYN_RECORDING_STORE=pg` (leave `persistence` off — the `pg` store needs no PVC).
