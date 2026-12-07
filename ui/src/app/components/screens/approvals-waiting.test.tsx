@@ -727,8 +727,8 @@ const expectGone = () => {
         </OperatorProvider>,
       );
       await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^approve$/i }));
-      await waitFor(() => expect(approveMock).toHaveBeenCalled());
-      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      // The ordinary refusal toast marks the end of the error path; the hint must not have been shown by then.
+      await waitFor(() => expect(toastError).toHaveBeenCalledWith(DECIDERS_INBOX.TOAST_SCOPE_ABOVE_RULE, { description: "above the rule" }));
       expect(toastError.mock.calls.some((c) => (c[1] as { description?: string } | undefined)?.description === RULES_UNREADABLE.AFTER_REFUSAL)).toBe(false);
     });
 
