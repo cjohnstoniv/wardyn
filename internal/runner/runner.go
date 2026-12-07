@@ -514,7 +514,18 @@ type Sandbox struct {
 	NoNetworkProxyOnly string        `json:",omitempty"`
 	Where              *SandboxWhere `json:",omitempty"` // where it runs (sandbox_where.go); nil from other drivers and older runners
 	GateUID            string        `json:",omitempty"` // the held agent pod's UID from the create; non-empty means the pod is held until ReleaseGate
+	// WarmPool is what the start made of the warm pools (WarmPoolClaimed and its siblings); empty when the
+	// driver keeps no pools, the run is not one a pool serves, or the driver or runner predates it.
+	WarmPool string `json:",omitempty"`
 }
+
+// Sandbox.WarmPool values: a placeholder was claimed, the run fit a pool whose placeholders were none Ready or
+// all taken first, or the run fit no pool.
+const (
+	WarmPoolClaimed = "claimed"
+	WarmPoolNoReady = "no_ready"
+	WarmPoolNoFit   = "no_fit"
+)
 
 // ErrRunnerOffline is the answer for a call to a registered runner whose link
 // is down. It is transient: the caller retries or refuses, and never falls back

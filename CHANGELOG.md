@@ -26,6 +26,11 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - `/metrics` now has `wardyn_run_exec_overhead_seconds{phase}`, a histogram of the time Wardyn itself spends on a `POST /runs/{id}/exec`, apart from the command: `start` (the request to the runner starting the command, which on Kubernetes includes the exec container's start), `reply` (the command's end to the answer) and `total`. Only a command that ran and was answered counts.
 - `/metrics` now has `wardyn_revocation_seconds{kind="narrowing_readback"}`, a histogram of how long a live egress edit that narrowed a running proxy in place took to be confirmed. The edit's `run.egress.edit` success row says the same time as `readback_ms`. An edit that replaced the proxy instead, and one that was refused or undone, is not counted.
 
+### Added
+
+- `/metrics` has `wardyn_service_token_soonest_expiry_seconds`: the seconds until the earliest expiry among live service-identity API tokens, one value for the deployment with no per-identity label. It is left out when no live service token expires or the read fails, never written as zero. Alert on `min(...) < N * 86400`.
+- `/metrics` has `wardyn_run_start_warm_seconds{phase,warm_pool}`, the `create` and `total` time of runs that reached RUNNING on a Kubernetes runner with warm pools, by whether the start claimed a placeholder (`claimed`), found none Ready (`no_ready`) or fit no pool (`no_fit`).
+
 ## [0.11.2-rc.1] — 2026-12-07
 
 ### Fixed
