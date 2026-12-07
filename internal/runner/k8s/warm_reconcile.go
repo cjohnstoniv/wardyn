@@ -382,7 +382,7 @@ func (d *Driver) reconcileWarmPools(ctx context.Context) {
 				own = append(own, pod)
 			}
 		}
-		d.reconcilePool(ctx, ns, p, own, refuse == nil)
+		d.reconcilePool(ctx, ns, p, own, refuse == nil && d.classReady(ns, types.ConfinementClass(p.Class)))
 	}
 }
 

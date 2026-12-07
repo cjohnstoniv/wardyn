@@ -290,6 +290,9 @@ func (d *Driver) CreateMCPSandbox(ctx context.Context, spec runner.MCPSandboxSpe
 	if err := d.mcpNetPolRefusal(ns); err != nil {
 		return runner.MCPSandbox{}, err
 	}
+	if err := d.classNetPolRefusal(ctx, ns, id.Class); err != nil {
+		return runner.MCPSandbox{}, err
+	}
 	d.noteNamespace(id.RunID, ns)
 	// An earlier Create of the ordinal that was never started, or whose Start is still waiting, ends here: the
 	// pods its Start made go, and the check below refuses while any is still stopping.

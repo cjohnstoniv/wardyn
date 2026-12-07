@@ -195,6 +195,7 @@ func newSandboxRig(t *testing.T, cfg Config, answer sandboxAnswer) (*Driver, *fa
 	if err != nil {
 		t.Fatalf("newWithClient: %v", err)
 	}
+	proveClasses(d)
 	installProxyIPReactor(t, cs, "10.244.0.7")
 	cs.PrependReactor("create", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
 		pod, ok := a.(clienttesting.CreateAction).GetObject().(*corev1.Pod)

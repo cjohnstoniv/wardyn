@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Changed
+
+- On Kubernetes, the NetworkPolicy canary now also runs for each confinement class pinned to a RuntimeClass (CC2 gVisor, CC3 Kata), under that RuntimeClass on the class's own nodes, right after boot and then every 10 minutes. A class it does not prove is withdrawn: it is no longer offered, and a create of it is refused with the class and the reason, while the other classes keep starting. Only the general canary still refuses boot. A create of a class not yet checked waits for its first check. The setup status has one `k8s_class_egress_containment:<class>` row per class. A runner from this release still works with an older control plane, which simply sees the withdrawn class as not offered; an older runner shows no class rows. CI checks the gVisor class on kind; the project has not checked a Kata pool.
+
 ## [0.11.2-rc.1] — 2026-12-07
 
 ### Fixed
