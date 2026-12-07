@@ -11,7 +11,8 @@
 // non-default case clause, non-default select clause, && and ||. Function
 // literals count toward the enclosing declaration; a package-scope variable
 // assigned a function literal is scored on its own, and _test.go files are
-// skipped, as .golangci.yml excludes them. A declaration whose doc comment or
+// skipped, as .golangci.yml excludes them, as are generated files and files
+// the hosted lint does not build (linux, tags docker and k8s). `//gocyclo:ignore` is honoured. A declaration whose doc comment or
 // first line carries a nolint directive naming gocyclo is skipped, as lint does.
 package main
 
@@ -19,10 +20,12 @@ import (
 	"flag"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -56,8 +59,9 @@ func complexity(node ast.Node) int {
 // span is an inclusive line range. del marks a deletion-only hunk: lines were
 // removed between line from and from+1 of the new file.
 type span struct {
-	from, to int
-	del      bool
+	from, to  int
+	del       bool
+	directive bool // a deletion that removed a gocyclo exemption line
 }
 
 // over describes one function above the limit.
@@ -101,23 +105,28 @@ func units(f *ast.File) []unit {
 	return out
 }
 
+var generatedRE = regexp.MustCompile(`(?m)^// Code generated .* DO NOT EDIT\.$`)
+
 // scan parses src and returns the functions over max that overlap a changed
 // span. A nil changed slice means every function counts as touched. Test files
 // are skipped, as .golangci.yml excludes gocyclo there.
 func scan(filename string, src []byte, changed []span, max int) ([]over, error) {
-	if strings.HasSuffix(filename, "_test.go") {
-		return nil, nil
+	if strings.HasSuffix(filename, "_test.go") || generatedRE.Match(src) {
+		return nil, nil // .golangci.yml excludes tests; exclusions.generated is lax
 	}
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, filename, src, parser.ParseComments)
 	if err != nil {
 		return nil, err
 	}
-	lines := strings.Split(string(src), "\n")
 	var out []over
 	for _, u := range units(f) {
 		start, end := fset.Position(u.node.Pos()).Line, fset.Position(u.node.End()).Line
-		if !touched(start, end, lines, changed) || nolintGocyclo(u, f, fset) {
+		docStart := start
+		if u.doc != nil {
+			docStart = fset.Position(u.doc.Pos()).Line
+		}
+		if !touched(docStart, start, end, changed) || ignored(u) || nolintGocyclo(u, f, fset) {
 			continue
 		}
 		if c := complexity(u.node); c > max {
@@ -127,11 +136,11 @@ func scan(filename string, src []byte, changed []span, max int) ([]over, error) 
 	return out, nil
 }
 
-// touched reports whether a changed span lands on the unit at lines
-// start..end. A deletion lands inside the unit, or directly above it when the
-// line above is not blank (a removed doc comment or directive); a deletion
-// next to a blank line is a removed neighbour, not an edit of this unit.
-func touched(start, end int, lines []string, changed []span) bool {
+// touched reports whether a changed span lands on the unit whose doc comment
+// starts at docStart and whose declaration spans start..end. A deletion lands
+// inside the unit, or, when it removed a gocyclo exemption, at its doc comment
+// or declaration line (hosted lint now sees the unit unexempted).
+func touched(docStart, start, end int, changed []span) bool {
 	if changed == nil {
 		return true
 	}
@@ -143,11 +152,34 @@ func touched(start, end int, lines []string, changed []span) bool {
 			}
 		case s.from >= start && s.from < end:
 			return true
-		case s.from == start-1 && s.from >= 1 && s.from <= len(lines) && strings.TrimSpace(lines[s.from-1]) != "":
+		case s.directive && s.from+1 >= docStart && s.from+1 <= start:
 			return true
 		}
 	}
 	return false
+}
+
+// ignored reports gocyclo's own `//gocyclo:ignore` directive on u's doc comment.
+func ignored(u unit) bool {
+	if u.doc == nil {
+		return false
+	}
+	for _, c := range u.doc.List {
+		if strings.HasPrefix(c.Text, "//gocyclo:") && strings.TrimSpace(strings.TrimPrefix(c.Text, "//gocyclo:")) == "ignore" {
+			return true
+		}
+	}
+	return false
+}
+
+// hostedBuild reports whether the hosted lint compiles file: linux with the
+// docker and k8s build tags (Makefile lint target).
+func hostedBuild(file string) bool {
+	ctx := build.Default
+	ctx.GOOS, ctx.GOARCH = "linux", "amd64"
+	ctx.BuildTags = []string{"docker", "k8s"}
+	ok, err := ctx.MatchFile(filepath.Dir(file), filepath.Base(file))
+	return err == nil && ok
 }
 
 // nolintDirective reports whether one comment is a real nolint directive that
@@ -236,9 +268,16 @@ func limitFrom(yml string) (int, error) {
 func parseDiff(diff string) map[string][]span {
 	out := map[string][]span{}
 	var file string
+	cur := -1 // index of the open deletion-only span, or -1
 	for _, l := range strings.Split(diff, "\n") {
 		switch {
+		case cur >= 0 && strings.HasPrefix(l, "-") && !strings.HasPrefix(l, "--- "):
+			t := strings.TrimSpace(l[1:])
+			if nolintDirective(t) || strings.HasPrefix(t, "//gocyclo:") {
+				out[file][cur].directive = true
+			}
 		case strings.HasPrefix(l, "+++ b/"):
+			cur = -1
 			file = strings.TrimPrefix(l, "+++ b/")
 			if strings.HasSuffix(file, ".go") {
 				out[file] = []span{}
@@ -255,10 +294,12 @@ func parseDiff(diff string) map[string][]span {
 			if m[2] != "" {
 				count, _ = strconv.Atoi(m[2])
 			}
+			cur = -1
 			if count > 0 {
 				out[file] = append(out[file], span{from: from, to: from + count - 1})
 			} else {
 				out[file] = append(out[file], span{from: from, to: from, del: true})
+				cur = len(out[file]) - 1
 			}
 		}
 	}
@@ -301,8 +342,8 @@ func run(base string, max int) error {
 	failed := 0
 	for file, spans := range parseDiff(diff) {
 		src, err := os.ReadFile(file)
-		if err != nil {
-			continue // deleted or renamed away
+		if err != nil || !hostedBuild(file) {
+			continue // deleted or renamed away, or not built by the hosted lint
 		}
 		bad, err := scan(file, src, spans, max)
 		if err != nil {
