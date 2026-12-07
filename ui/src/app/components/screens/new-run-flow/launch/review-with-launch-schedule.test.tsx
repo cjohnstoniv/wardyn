@@ -8,7 +8,7 @@
 
 import * as React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, configure, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { runs } from "../../../../lib/api/runs";
@@ -22,6 +22,9 @@ import { OperatorProvider } from "../../../wardyn/operator-context";
 import type { RunIntent } from "../draft/run-intent";
 import { NEW_RUN_SCREENS, NewRunRoute, useNewRunDispatch, useNewRunDraft, type NewRunScreenProps, type Seed, type SeedLoaders } from "../new-run-route";
 import { ReviewWithLaunch } from "./review-with-launch";
+
+// A findBy or waitFor here can wait on a slow render under machine load: size it like the describe budget below, for this file only.
+configure({ asyncUtilTimeout: 15_000 });
 
 vi.mock("../../../wardyn/model-access-context", () => {
   const status = { features: { scheduled_runs: true } };

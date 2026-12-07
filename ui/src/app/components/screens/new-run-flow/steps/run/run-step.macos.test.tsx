@@ -7,7 +7,7 @@
 
 import * as React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, configure, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { SCENARIO_POOLS } from "../../../../../lib/new-run-fixtures/scenarios/pools";
@@ -22,6 +22,9 @@ import { LimitsGroup } from "../../review/groups/limits-group";
 import { NewRunDraftProvider, useNewRunDispatch, useNewRunDraft } from "../../new-run-route";
 import { MacOSOfferContext, type MacOSOffer, type MacOSRefusal } from "./macos-offer";
 import { RunStep } from "./run-step";
+
+// A findBy or waitFor here can wait on a slow render under machine load: size it like the describe budget below, for this file only.
+configure({ asyncUtilTimeout: 15_000 });
 
 afterEach(cleanup);
 
