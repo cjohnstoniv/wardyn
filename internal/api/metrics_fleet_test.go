@@ -145,13 +145,15 @@ func TestMetricsServiceTokenSoonestExpiry(t *testing.T) {
 	}
 }
 
-// With no live service token that expires, or a failing read, the family is omitted and never written as zero.
+// With no live service token that expires, a failing read, or under a second left, the family is omitted and never written as zero.
 func TestMetricsServiceTokenSoonestExpiryOmitted(t *testing.T) {
 	past := time.Now().Add(-time.Minute)
+	underASecond := time.Now().Add(500 * time.Millisecond)
 	for name, st := range map[string]*fleetTokenStore{
-		"no live token": {},
-		"read failure":  {err: errors.New("boom")},
-		"already past":  {soonest: &past},
+		"no live token":  {},
+		"read failure":   {err: errors.New("boom")},
+		"already past":   {soonest: &past},
+		"under a second": {soonest: &underASecond},
 	} {
 		t.Run(name, func(t *testing.T) {
 			body := scrapeBody(t, New(baseTestConfig(newHarness(t), st)))

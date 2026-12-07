@@ -119,8 +119,8 @@ func (s *Server) writeFleetGauges(ctx context.Context, w io.Writer) {
 			"# TYPE wardyn_egress_list_sources_failing gauge\nwardyn_egress_list_sources_failing %d\n", lists)
 	}
 	// The snapshot holds the expiry, not the seconds, so a cached read still counts down. A token that expired since the
-	// snapshot is omitted rather than written as zero or below.
-	if remaining := time.Until(tokenSoonest); tokenOK && remaining > 0 {
+	// snapshot, or has under a second left, is omitted rather than written as zero or below.
+	if remaining := time.Until(tokenSoonest); tokenOK && remaining >= time.Second {
 		fmt.Fprintf(w, "# HELP wardyn_service_token_soonest_expiry_seconds Seconds until the earliest expiry among live service-identity API tokens, from the same 15-second snapshot. One value for the deployment, no per-identity label. Aggregate across replicas with min(). Omitted when no live service token has an expiry or the read failed.\n"+
 			"# TYPE wardyn_service_token_soonest_expiry_seconds gauge\nwardyn_service_token_soonest_expiry_seconds %d\n", int64(remaining.Seconds()))
 	}
