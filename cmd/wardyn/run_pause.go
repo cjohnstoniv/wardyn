@@ -51,11 +51,16 @@ func runResumeCmd(client clientFn) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := client().ResumeRun(cmd.Context(), id); err != nil {
+			res, err := client().ResumeRunResult(cmd.Context(), id)
+			if err != nil {
 				return err
 			}
 			if asJSON {
-				return emitJSON(cmd.OutOrStdout(), map[string]any{"id": id, "paused": false})
+				return emitJSON(cmd.OutOrStdout(), map[string]any{"id": id, "paused": res.Paused})
+			}
+			if res.Paused {
+				fmt.Fprintf(cmd.OutOrStdout(), "Resumed run %s, but it is paused again\n", id)
+				return nil
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Resumed run %s\n", id)
 			return nil

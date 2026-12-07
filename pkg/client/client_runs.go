@@ -133,9 +133,25 @@ func (c *Client) PauseRun(ctx context.Context, id uuid.UUID, stop bool) (PauseRe
 	return out, err
 }
 
+// ResumeResult is the body returned by POST /api/v1/runs/{id}/resume. Paused is the run's pause after the resume,
+// which stays true when a newer pause landed.
+type ResumeResult struct {
+	ID     uuid.UUID `json:"id"`
+	Paused bool      `json:"paused"`
+}
+
 // ResumeRun resumes a paused run.
 func (c *Client) ResumeRun(ctx context.Context, id uuid.UUID) error {
-	return c.do(ctx, http.MethodPost, "/api/v1/runs/"+id.String()+"/resume", nil, nil)
+	_, err := c.ResumeRunResult(ctx, id)
+	return err
+}
+
+// ResumeRunResult is ResumeRun that also returns the server's answer, so a caller can tell a run that is running
+// from one a newer pause holds.
+func (c *Client) ResumeRunResult(ctx context.Context, id uuid.UUID) (ResumeResult, error) {
+	var out ResumeResult
+	err := c.do(ctx, http.MethodPost, "/api/v1/runs/"+id.String()+"/resume", nil, &out)
+	return out, err
 }
 
 // EditRunEgressRequest is PATCH /api/v1/runs/{id}/egress's body: allowlist entries to remove and
