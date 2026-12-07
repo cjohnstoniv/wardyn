@@ -426,6 +426,79 @@ func TestAuditSpool_RetryQuarantine_BlockedStagingNameKeepsTheOriginal(t *testin
 	}
 }
 
+// A count that fails part-way is logged and the reported left is marked a lower bound; a count that read the whole
+// sidecar says it is exact.
+func TestQuarantineTempBlocked_CountErrorIsALowerBound(t *testing.T) {
+	var logs lockedBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	dir := t.TempDir()
+	tmp := filepath.Join(dir, "q.tmp")
+	if err := os.Mkdir(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	good, err := os.Create(filepath.Join(dir, "q"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer good.Close()
+	if _, err := good.WriteString("{\"a\":1}\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := good.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if left, blocked := quarantineTempBlocked(context.Background(), good, tmp, nil); !blocked || left != 1 {
+		t.Fatalf("readable sidecar = %d, %v; want 1, blocked", left, blocked)
+	}
+	if out := logs.String(); !strings.Contains(out, "left_is_lower_bound=false") {
+		t.Errorf("an exact count is not marked exact: %s", out)
+	}
+	bad, err := os.Open(filepath.Join(dir, "q"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad.Close() // every read of it now fails
+	var badLogs lockedBuffer
+	slog.SetDefault(slog.New(slog.NewTextHandler(&badLogs, nil)))
+	if _, blocked := quarantineTempBlocked(context.Background(), bad, tmp, nil); !blocked {
+		t.Fatal("a directory at the staging name is not reported as blocking")
+	}
+	if out := badLogs.String(); !strings.Contains(out, "left_is_lower_bound=true") || !strings.Contains(out, "count_error=") {
+		t.Errorf("the failed count is not logged as a lower bound: %s", out)
+	}
+}
+
+// A staging file that cannot be removed is logged even when no sidecar exists to retry.
+func TestAuditSpool_RetryQuarantine_NoSidecarLogsAFailedCleanup(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can remove a file in a read-only directory")
+	}
+	var logs lockedBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	dir := t.TempDir()
+	sp, err := NewAuditSpool(filepath.Join(dir, "audit-spool.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sp.quarantinePath()+".tmp", []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if landed, left, err := sp.RetryQuarantine(context.Background(), &quarantineTestRecorder{}); err != nil || landed != 0 || left != 0 {
+		t.Fatalf("no sidecar = %d, %d, %v; want 0, 0, nil", landed, left, err)
+	}
+	if out := logs.String(); !strings.Contains(out, "cleanup_error=") {
+		t.Errorf("the failed cleanup is not logged: %s", out)
+	}
+}
+
 // A symlink at the staging name is not followed: the file it points to is untouched, the link stays, the sidecar and
 // the gauge are as they were, and no line that could have landed is sent.
 func TestAuditSpool_RetryQuarantine_SymlinkAtTheStagingNameIsNotFollowed(t *testing.T) {
