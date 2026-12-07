@@ -33,6 +33,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A second click on Sign out while the first sign-out is still being confirmed is now ignored, so it can no longer reopen the window in which notices naming a person can post.
 - The audit view now labels the `brokered:git:push-held-resend` decision "Push refused — resend it" instead of the generic "Brokered" label.
 - On the Approvals screen, a Waiting on you list that was not read is no longer treated as a landed read when deciding whether to explain a refused scope.
+- On a Docker runner, a proxy stop that finishes after a revive replaced the proxy it stopped now leaves the revived proxy alone. Its decisions keep reaching the runner, it can still reach a laptop local model, and the runner no longer records it as stopped to the organisation or in a local containment receipt.
 - When `GET /api/v1/approvals?decidable_by=me` needs the decider rules to list a caller's approvals and cannot read them, it now returns a retryable `503` `deciders_unreadable` with `Retry-After`, where it returned `500`. The console keeps the last Waiting cards and says the list may be out of date until a read succeeds.
 - A command over the SSH exec channel (`wardyn run exec`, `rsync`) into a Kubernetes task run whose agent has not started is refused, as `POST /runs/{id}/exec` already refuses it, instead of running in a container the agent does not share.
 - An organisation component's plain config now replaces `GOTMPDIR`, `GOCACHE` and `GOMODCACHE` where dispatch set them, and puts its `MAVEN_OPTS` and `GRADLE_OPTS` options before dispatch's, so Wardyn's JVM proxy properties still win a conflict. A person's own saved or inline component still never changes a value dispatch set, and no component changes the proxy and trust variables, or a value already set for `GOPROXY` or `GOSUMDB` (an unset `GOPROXY` or `GOSUMDB` can still be supplied). The full agent image's login profile now keeps a Go cache path already set, so the three paths need the refreshed image; an older image's login shell still resets them.
@@ -207,8 +208,6 @@ None since 0.11.1-rc.1. From 0.11.0, one default outcome changes: a revived task
 ### Known issues
 
 - On Docker runners, a stop or cleanup that does not read the proxy's key still settles the run's current proxy, whichever it is: a stop for no policy generation, which also drains it, a removal by name, and a stop that finds no proxy while a revive is starting the next, or a proxy without the sink-key label, for example one started before 0.11.1-rc.1. If a revive's replacement is already serving by then, it is cut off from `wardyn-runnerd`, and the credit it holds is counted in a `builtin:spool-lost` row (#4656).
-- On the Approvals screen, a Waiting on you list that was not read (the tab is off) is no longer treated as a landed read when deciding whether to explain a refused scope.
-- On a Docker runner, a proxy stop that finishes after a revive replaced the proxy it stopped now leaves the revived proxy alone. Its decisions keep reaching the runner, it can still reach a laptop local model, and the runner no longer records it as stopped to the organisation or in a local containment receipt.
 
 ## [0.11.1-rc.1] — 2026-12-07
 
