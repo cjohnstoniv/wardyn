@@ -13,7 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
-- A Kubernetes run whose agent exec container had exited and whose log read kept failing after the bytes already copied no longer re-reads that log without end. The copy now counts each such read as failed, and gives up after five in a row.
+- A Kubernetes run whose agent exec container had exited and whose log read kept failing after the bytes already copied no longer re-reads that log without end. The copy now counts each such read as failed, however long it stayed open, and gives up after five in a row.
 - The gVisor receiver in `wardyn-tetragon-ingest` now waits for a packet it is still counting when it stops, so the final lost-coverage row for a run no longer reports fewer dropped or unattributed events than were seen.
 - The macOS guest's scrub of an agent-home config file (such as `~/.aws/config`) now stages its rewrite in a new file with a random name and removes only that file. It no longer deletes a file you keep at `<file>.wardyn-scrub`.
 
