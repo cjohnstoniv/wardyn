@@ -697,6 +697,13 @@ func (s *Server) bridgeSSHExec(ctx context.Context, runID uuid.UUID, principal s
 		sendChannelError(channel, msg)
 		return
 	}
+	// A command names no folder, so on Kubernetes it is refused until the agent has started, as POST /runs/{id}/exec
+	// refuses it (execFreshRun): before then it runs in a container the agent does not share, which rsync and scp
+	// reach through this channel. The sync subsystem names its folder and is checked by the runner.
+	if agentNotStarted(run) && s.runOnKubernetes(run) {
+		sendChannelError(channel, runExecAgentNotStartedMsg)
+		return
+	}
 	sess, err := s.execFresh(ctx, runID, sshLiveRunWords.copyOutFor(principal), runner.ExecSpec{
 		Argv: sshExecArgv(command),
 		Env:  env,
