@@ -114,8 +114,16 @@ func (s *Server) awsSigV4FallbackChecks(sc types.SiteConfig, mp []SetupModelProv
 			continue
 		}
 		if _, why := s.awsSigV4Lane(providerBedrockHosts(p)); why.Code != "" && why.Code != awsSigV4WhyOff {
+			detail := "Runs on this provider are not signed at the proxy, so their AWS role credentials enter the sandbox: " + why.String() + "."
+			if len(s.cfg.AWSSigV4Required) > 0 {
+				placements := make([]string, len(s.cfg.AWSSigV4Required))
+				for i, pl := range s.cfg.AWSSigV4Required {
+					placements[i] = string(pl)
+				}
+				detail = "Runs on this provider are REFUSED on the placements " + strings.Join(placements, ", ") + " (WARDYN_AWS_SIGV4_REQUIRED), because they are not signed at the proxy: " + why.String() + "."
+			}
 			checks = append(checks, SetupCheck{ID: "aws_sigv4_fallback:" + sp.ID, Label: "AWS signing at the proxy: " + cmp.Or(p.Name, sp.ID),
-				Status: "warn", Detail: "Runs on this provider are not signed at the proxy, so their AWS role credentials enter the sandbox: " + why.String() + "."})
+				Status: "warn", Detail: detail})
 		}
 	}
 	return checks

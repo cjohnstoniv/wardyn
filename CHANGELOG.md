@@ -31,6 +31,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - `/metrics` has `wardyn_service_token_soonest_expiry_seconds`: the seconds until the earliest expiry among live service-identity API tokens, one value for the deployment with no per-identity label. It is left out when no live service token expires or the read fails, never written as zero. Alert on `min(...) < N * 86400`.
 - `/metrics` has `wardyn_run_start_warm_seconds{phase,warm_pool}`, the `create` and `total` time of runs that reached RUNNING on a Kubernetes runner with warm pools, by whether the start claimed a placeholder (`claimed`), found none Ready (`no_ready`) or fit no pool (`no_fit`).
 
+### Added
+
+- New `WARDYN_AWS_SIGV4_REQUIRED` setting (flag `-aws-sigv4-required`): a comma list of `remote` and `local`. A run on a listed placement whose AWS lane the proxy does not re-sign is now refused at dispatch, with the reason, instead of getting role credentials in its sandbox. Empty, the default, changes nothing. Boot refuses a value that is not a placement, and a list while `WARDYN_AWS_SIGV4_AT_PROXY` is off.
+
 ## [0.11.2-rc.1] — 2026-12-07
 
 ### Fixed
