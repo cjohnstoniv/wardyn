@@ -3030,7 +3030,7 @@ Other changes:
 |---|---|---|---|
 | `WARDYN_RUN_TOKEN` 🔒 | string | (unset) | bearer for `-upload-url` auth (flag `-run-token`) |
 | `WARDYN_REC_STDOUT` | 1 or 0 | (unset) | set by the Kubernetes runner on a recorded task exec, to copy the terminal output to the container's log; not operator configuration. [Details](#wardyn_rec_stdout) |
-| `WARDYN_REC_FRAME` | 1 | (unset) | set by the Docker runner on a recorded task exec, to frame the terminal copy so the runner can tell whole output from lossy; not operator configuration. [Details](#wardyn_rec_frame) |
+| `WARDYN_REC_FRAME` | 1 | (unset) | set by the Docker runner on a recorded task exec or krun main process, to frame the terminal copy so the runner can tell whole output from lossy; not operator configuration. [Details](#wardyn_rec_frame) |
 
 ### `WARDYN_REC_STDOUT`
 
@@ -3041,7 +3041,7 @@ Other changes:
 
 ### `WARDYN_REC_FRAME`
 
-- Set by the Docker runner on a recorded task exec. It is not operator configuration.
+- Set by the Docker runner on a recorded task exec, and in a recorded krun agent's container env. It is not operator configuration.
 - `1` makes a `wardyn-rec` recording without asciinema write "wardyn-rec: terminal output follows" to its terminal before the agent starts.
 - It writes "wardyn-rec: terminal output ends" last, and only when its terminal copy holds all of the agent's output.
 - The runner drops both lines. Output that opened with the first line and lacks the last is stored incomplete, ending with a line that points to the run's recording.

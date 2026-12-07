@@ -9,10 +9,13 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 var _ runner.OutputRecoverer = (*Driver)(nil)
@@ -56,6 +59,14 @@ func (d *Driver) RecoverOutput(ctx context.Context, ref string, w io.Writer) err
 		return fmt.Errorf("docker: recover output: logs: %w", err)
 	}
 	defer rc.Close()
-	_, err = io.Copy(w, rc)
-	return err
+	copyTo, end := readFrame(w, mainProcFramed(c.Config))
+	_, err = io.Copy(copyTo, rc)
+	return end(err)
+}
+
+// mainProcFramed reports whether runAsMainProcess asked the agent's recorder to frame its terminal copy, which is
+// this container's log: the ask is in the container's env. A container an older runner created has none, and its log is
+// read as it is.
+func mainProcFramed(cfg *container.Config) bool {
+	return cfg != nil && slices.Contains(cfg.Env, types.RecorderTerminalEnv+"=1")
 }
