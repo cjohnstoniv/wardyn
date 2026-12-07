@@ -8,11 +8,14 @@ package entra
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -111,13 +114,33 @@ var ErrNoUsableToken = errors.New("the Entra token endpoint returned no usable a
 // maxLifetimeSeconds is the longest expires_in a time.Duration can hold.
 const maxLifetimeSeconds = int64(math.MaxInt64 / int64(time.Second))
 
-// transportError is a failure to reach, or to finish reading, the token endpoint. Its text is fixed, because the
-// wrapped error can carry text the remote chose; Unwrap keeps errors.Is and errors.As (a timeout, a certificate
-// failure) working for a caller that classifies it.
+// transportError is a failure to reach, or to finish reading, the token endpoint. Its text is fixed apart from a
+// kind word, because the wrapped error can carry text the remote chose; Unwrap keeps errors.Is and errors.As (a
+// timeout, a certificate failure) working for a caller that classifies it.
 type transportError struct{ err error }
 
-func (*transportError) Error() string   { return "the Entra token endpoint could not be reached or read" }
+func (e *transportError) Error() string {
+	return "the Entra token endpoint could not be reached or read (" + e.kind() + ")"
+}
 func (e *transportError) Unwrap() error { return e.err }
+
+// kind names what failed in words fixed here, derived from the wrapped error's type and never its text.
+func (e *transportError) kind() string {
+	var (
+		netErr      net.Error
+		unknownAuth x509.UnknownAuthorityError
+		hostname    x509.HostnameError
+		invalid     x509.CertificateInvalidError
+		verify      *tls.CertificateVerificationError
+	)
+	switch {
+	case errors.Is(e.err, context.DeadlineExceeded), errors.As(e.err, &netErr) && netErr.Timeout():
+		return "timed out"
+	case errors.As(e.err, &unknownAuth), errors.As(e.err, &hostname), errors.As(e.err, &invalid), errors.As(e.err, &verify):
+		return "certificate not trusted"
+	}
+	return "connection failed"
+}
 
 func do(hc *http.Client, req *http.Request) (string, time.Duration, error) {
 	c := *hc

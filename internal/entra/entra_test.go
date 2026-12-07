@@ -5,7 +5,10 @@ package entra
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -211,5 +214,52 @@ func TestExchangeSecretRefusesAnOversizeAnswer(t *testing.T) {
 		if tc.ok != (err == nil) || (!tc.ok && !errors.Is(err, ErrNoUsableToken)) || (tc.ok && tok != "tok") {
 			t.Errorf("%s: token %q error %v", tc.name, tok, err)
 		}
+	}
+}
+
+type sentinelTimeout struct{}
+
+func (sentinelTimeout) Error() string   { return "SENTINEL-REMOTE-TEXT timeout" }
+func (sentinelTimeout) Timeout() bool   { return true }
+func (sentinelTimeout) Temporary() bool { return false }
+
+// The message names what failed in fixed words and never the cause's own text.
+func TestExchangeTransportErrorNamesItsKind(t *testing.T) {
+	authority, _ := url.Parse("https://login.example.test")
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"refused", errSentinel, "(connection failed)"},
+		{"net timeout", sentinelTimeout{}, "(timed out)"},
+		{"deadline", fmt.Errorf("SENTINEL-REMOTE-TEXT: %w", context.DeadlineExceeded), "(timed out)"},
+		{"unknown authority", x509.UnknownAuthorityError{}, "(certificate not trusted)"},
+		{"hostname", x509.HostnameError{Host: "SENTINEL-REMOTE-TEXT"}, "(certificate not trusted)"},
+		{"verification", &tls.CertificateVerificationError{Err: errSentinel}, "(certificate not trusted)"},
+	} {
+		hc := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, tc.err })}
+		for caller, call := range map[string]func() error{
+			"assertion": func() error {
+				_, _, err := Exchange(context.Background(), hc, authority, "t", "c", "s", "a")
+				return err
+			},
+			"secret": func() error {
+				_, _, err := ExchangeSecret(context.Background(), hc, authority, "t", "c", "s", "s")
+				return err
+			},
+		} {
+			err := call()
+			if err == nil || !strings.HasSuffix(err.Error(), tc.want) || strings.Contains(err.Error(), "SENTINEL") || strings.Contains(err.Error(), "secret-looking") {
+				t.Errorf("%s/%s: message %q, want it to end %q with no cause text", tc.name, caller, err, tc.want)
+			}
+		}
+	}
+	// A body that fails after the headers names its kind too.
+	bodyFail := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: &sentinelBody{}}, nil
+	})}
+	if _, _, err := Exchange(context.Background(), bodyFail, authority, "t", "c", "s", "a"); err == nil || !strings.HasSuffix(err.Error(), "(connection failed)") {
+		t.Errorf("body read: message %v", err)
 	}
 }
