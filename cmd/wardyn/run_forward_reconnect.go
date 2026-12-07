@@ -263,12 +263,20 @@ var forwardTimer = func(d time.Duration) (<-chan time.Time, func() bool) {
 // attempt not yet up by then is cancelled the same way, report or not: a report whose settle would end at or after
 // stopAt can never count, so a late report does not stretch the give-up deadline. judgeForwardReport decides on
 // instants, and a report already waiting when a deadline fires is judged first, so a report that waited behind an
-// expired timer is judged by when it arrived.
+// expired timer is judged by when it arrived. The attempt's end is judged the same way: the attempt came up when it
+// ended at or after its settle instant, whichever of the end and the settle timer the loop reads first.
 func forwardAttempt(ctx context.Context, startBy, stopAt time.Time, ready <-chan time.Time, attempt func(context.Context) error) (bool, error) {
 	actx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- attempt(actx) }()
+	type attemptEnd struct {
+		err error
+		at  time.Time
+	}
+	done := make(chan attemptEnd, 1)
+	go func() {
+		err := attempt(actx)
+		done <- attemptEnd{err, time.Now()}
+	}()
 	notUp := func() (bool, error) {
 		cancel()
 		<-done
@@ -285,7 +293,7 @@ func forwardAttempt(ctx context.Context, startBy, stopAt time.Time, ready <-chan
 		defer stop()
 		stopC = c
 	}
-	up := false
+	var settleAt time.Time // when a report's settle ends; zero until one counts
 	stopSettle := func() bool { return false }
 	defer func() { stopSettle() }()
 	// report judges a report that arrived at readyAt; false means the attempt is not up.
@@ -295,7 +303,8 @@ func forwardAttempt(ctx context.Context, startBy, stopAt time.Time, ready <-chan
 		case forwardReportLate:
 			return false
 		case forwardReportSettles:
-			settleC, stopSettle = forwardTimer(time.Until(readyAt.Add(forwardSettle)))
+			settleAt = readyAt.Add(forwardSettle)
+			settleC, stopSettle = forwardTimer(time.Until(settleAt))
 		} // forwardReportPastGiveUp: no settle; stopC ends it
 		return true
 	}
@@ -310,14 +319,15 @@ func forwardAttempt(ctx context.Context, startBy, stopAt time.Time, ready <-chan
 	}
 	for {
 		select {
-		case err := <-done:
-			return up, err
+		case end := <-done:
+			pending()
+			return !settleAt.IsZero() && !end.at.Before(settleAt), end.err
 		case readyAt := <-ready:
 			if !report(readyAt) {
 				return notUp()
 			}
 		case <-settleC:
-			up, settleC, stopC = true, nil, nil
+			settleC, stopC = nil, nil
 		case <-startC:
 			if !pending() {
 				return notUp()
@@ -328,7 +338,7 @@ func forwardAttempt(ctx context.Context, startBy, stopAt time.Time, ready <-chan
 			if settleC == nil && !pending() {
 				return notUp()
 			}
-			up, settleC, stopC = true, nil, nil
+			settleC, stopC = nil, nil
 		}
 	}
 }
