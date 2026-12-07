@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -133,9 +134,13 @@ func TestRunCmd_WaitFollowsATruncatedCompletionRead(t *testing.T) {
 func TestRunCmd_WaitStopsPagingWhenAPageAddsNothing(t *testing.T) {
 	setWaitPollInterval(t, time.Millisecond)
 	completionWait = 200 * time.Millisecond
-	var pages atomic.Int32
-	srv, _ := completionServer(t, thenHold(func(_ int32, w http.ResponseWriter, _ *http.Request) {
-		pages.Add(1)
+	var first, later atomic.Int32
+	srv, _ := completionServer(t, thenHold(func(_ int32, w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("offset") == "" {
+			first.Add(1)
+		} else {
+			later.Add(1)
+		}
 		w.Header().Set("X-Wardyn-Truncated", "true")
 		_, _ = w.Write([]byte("[]"))
 	}))
@@ -143,8 +148,8 @@ func TestRunCmd_WaitStopsPagingWhenAPageAddsNothing(t *testing.T) {
 	if ee == nil || ee.code != 1 || !strings.Contains(err.Error(), "no terminal run.complete record arrived") {
 		t.Fatalf("err = %v, want exit 1 with no terminal record once the window ends", err)
 	}
-	if got := pages.Load(); got != 3 {
-		t.Errorf("%d page reads, want 3 (one per poll, no paging on an empty page)", got)
+	if first.Load() < 1 || later.Load() != 0 {
+		t.Errorf("%d first-page and %d later-page reads, want the first page only (no paging on an empty page)", first.Load(), later.Load())
 	}
 }
 
@@ -172,8 +177,9 @@ func TestRunCmd_WaitStopsPagingOnARepeatedPage(t *testing.T) {
 	if ee == nil || ee.code != 1 || !strings.Contains(err.Error(), "no terminal run.complete record arrived") {
 		t.Fatalf("err = %v, want exit 1 with no terminal record once the window ends", err)
 	}
-	if first.Load() != 3 || later.Load() != 3 {
-		t.Errorf("%d first-page and %d later-page reads, want 3 and 3 (one repeated page per poll)", first.Load(), later.Load())
+	// Each poll reads the page and the repeat of it once; the poll the window cuts may have read only the first.
+	if f, l := first.Load(), later.Load(); f < 1 || l > f || f-l > 1 {
+		t.Errorf("%d first-page and %d later-page reads, want one repeated page per poll", f, l)
 	}
 }
 
@@ -195,6 +201,87 @@ func TestRunCmd_WaitKeepsAnExitWhenALaterPageFails(t *testing.T) {
 	}
 	if reads.Load() != 2 {
 		t.Errorf("%d reads, want 2 (the wait ends on the first poll)", reads.Load())
+	}
+}
+
+// A row with no exit on page one and a page two that fails is a read that is not complete: the wait reads again, and a
+// genuine exit on page two of the retry is the task's code, not the weaker row's exit 1.
+func TestRunCmd_WaitRetriesAfterAPageFailsBehindAWeakerRow(t *testing.T) {
+	setWaitPollInterval(t, time.Millisecond)
+	completionWait = 10 * time.Second
+	weak := types.AuditEvent{ID: uuid.New(), Action: "run.complete", Data: json.RawMessage(`{"state":"FAILED"}`)}
+	real := types.AuditEvent{ID: uuid.New(), Action: "run.complete", Data: json.RawMessage(`{"exit_code":6,"state":"FAILED"}`)}
+	var failed atomic.Bool
+	srv, _ := completionServer(t, func(_ int32, w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("offset") == "" {
+			w.Header().Set("X-Wardyn-Truncated", "true")
+			_ = json.NewEncoder(w).Encode([]types.AuditEvent{weak})
+			return
+		}
+		if failed.CompareAndSwap(false, true) {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]types.AuditEvent{real})
+	})
+	if _, ee, err := waitOnFailed(t, srv); ee == nil || ee.code != 6 {
+		t.Fatalf("err = %v, want exit 6, the code on page two of the retry", err)
+	}
+}
+
+// The weaker row stays the answer when the window ends before a page two can be read.
+func TestRunCmd_WaitKeepsAWeakerRowWhenTheWindowEnds(t *testing.T) {
+	setWaitPollInterval(t, time.Millisecond)
+	completionWait = 200 * time.Millisecond
+	weak := types.AuditEvent{ID: uuid.New(), Action: "run.complete", Data: json.RawMessage(`{"state":"FAILED"}`)}
+	srv, _ := completionServer(t, func(_ int32, w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("offset") == "" {
+			w.Header().Set("X-Wardyn-Truncated", "true")
+			_ = json.NewEncoder(w).Encode([]types.AuditEvent{weak})
+			return
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	_, ee, err := waitOnFailed(t, srv)
+	if ee == nil || ee.code != 1 || !strings.Contains(err.Error(), "no agent exit code recorded") || strings.Contains(err.Error(), "could not be read") {
+		t.Fatalf("err = %v, want exit 1 for a row with no exit, not an unreadable trail", err)
+	}
+}
+
+// advancingPages serves one-row pages by offset: row i is a run.start, the row at offset last is the completion row
+// (with data), and every page but the last says truncated.
+func advancingPages(last int, data string) func(int32, http.ResponseWriter, *http.Request) {
+	return func(_ int32, w http.ResponseWriter, r *http.Request) {
+		idx, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		id := uuid.UUID{1, byte(idx), byte(idx >> 8), byte(idx >> 16)}
+		ev := types.AuditEvent{ID: id, Action: "run.start", Data: json.RawMessage(`{}`)}
+		if idx == last {
+			ev.Action, ev.Data = "run.complete", json.RawMessage(data)
+		} else {
+			w.Header().Set("X-Wardyn-Truncated", "true")
+		}
+		_ = json.NewEncoder(w).Encode([]types.AuditEvent{ev})
+	}
+}
+
+// Pages that keep advancing are read until the exit turns up, however many there are.
+func TestRunCmd_WaitReadsAdvancingPagesPastOneHundred(t *testing.T) {
+	setWaitPollInterval(t, time.Millisecond)
+	completionWait = 20 * time.Second
+	srv, _ := completionServer(t, advancingPages(150, `{"exit_code":8,"state":"FAILED"}`))
+	if _, ee, err := waitOnFailed(t, srv); ee == nil || ee.code != 8 {
+		t.Fatalf("err = %v, want exit 8, the row on page 151", err)
+	}
+}
+
+// A window that ends while the pages still advance leaves the trail unread, not "no terminal record arrived".
+func TestRunCmd_WaitReportsAnUnfinishedPagingAsUnreadable(t *testing.T) {
+	setWaitPollInterval(t, time.Millisecond)
+	completionWait = 200 * time.Millisecond
+	srv, _ := completionServer(t, advancingPages(1<<30, `{}`))
+	_, ee, err := waitOnFailed(t, srv)
+	if ee == nil || ee.code != 1 || !strings.Contains(err.Error(), "could not be read") {
+		t.Fatalf("err = %v, want exit 1 with the trail unread", err)
 	}
 }
 
