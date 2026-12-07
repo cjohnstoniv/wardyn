@@ -726,10 +726,9 @@ jobs:
 
   # The kernel.enforce qualification (scripts/kind-tetragon-enforce-qual.sh; lane-check.yml tetragon-qual runs the same
   # script): a one-node kind cluster with Tetragon v1.8.0 on this runner's kernel, the driver's own policy, attach check
-  # and agent wrapper, a neighbouring pod unaffected. Not judged by a release yet (scripts/test-repo-guards.sh
-  # NOTIFY_EXEMPT, with its date), so it skips under scope=candidate.
+  # and agent wrapper, a neighbouring pod unaffected. Watched since its 2026-12-06 scheduled green (47671935003), so it
+  # runs under scope=candidate (guard 18).
   kind-tetragon-enforce-qual:
-    if: inputs.scope != 'candidate'
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
@@ -1237,10 +1236,9 @@ jobs:
   # (#3801). ui-sandbox-e2e-live maps `base` to its local build, because a candidate's version has no published tag
   # until the release is cut; this job runs the same script with the background command run started from the newest
   # release's agent-base instead. That run's only door is an inbound app answered by socat inside the image. This
-  # tree's wardynd starts it. Not watched yet: it skips under scope=candidate (guard 18) and is in NOTIFY_EXEMPT
-  # (guard 1) until a scheduled run is green.
+  # tree's wardynd starts it. Watched since its scheduled greens (2026-12-03, 12-04, 12-06), so it runs under
+  # scope=candidate (guard 18).
   released-agent-base-run:
-    if: inputs.scope != 'candidate'
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:
@@ -3252,10 +3250,9 @@ jobs:
   # policy it was launched with; the test logs which. Its own job, on conformance-k8s's setup, because
   # conformance-k8s gates releases and a node reboot is slow.
   #
-  # NEVER RUN BEFORE on a hosted runner: NOTIFY_EXEMPT (scripts/test-repo-guards.sh), kept out of
-  # notify-new-lanes' needs and release.yml's watched= until two scheduled runs in a row are green.
+  # Watched since three scheduled greens in a row (2026-12-03, 12-04, 12-06): in notify-new-lanes' needs and
+  # release.yml's watched=, and it runs under scope=candidate (guard 18).
   kind-node-restart:
-    if: inputs.scope != 'candidate'
     runs-on: ubuntu-26.04
     # The test's go test -timeout 41m, plus the 25 minutes of cluster setup the job kept beside its old 15m.
     timeout-minutes: 66
@@ -3350,11 +3347,9 @@ jobs:
   # and ports; `make kind-quickstart` reuses a cluster that already exists. Then the same Dex overlay as
   # kind-sso-walk. The script installs the controller by its pins and upgrades the release itself.
   #
-  # NEVER RUN BEFORE on a hosted runner: NOTIFY_EXEMPT (scripts/test-repo-guards.sh), kept out of
-  # notify-new-lanes' needs and release.yml's watched= until two scheduled runs in a row are green.
-  # `if: inputs.scope != 'candidate'` keeps train-gate's candidate dispatch from running it.
+  # Watched since three scheduled greens in a row (2026-12-03, 12-04, 12-06): in notify-new-lanes' needs and
+  # release.yml's watched=, and it runs under scope=candidate (guard 18).
   kind-agent-sandbox-keep-walk:
-    if: inputs.scope != 'candidate'
     runs-on: ubuntu-26.04
     # 60 before the kept run lived 600 s instead of 240 s: its end wait grows by 360 s, so 60 + 6 = 66.
     timeout-minutes: 66
@@ -3641,13 +3636,12 @@ jobs:
           if-no-files-found: error
 
   # scripts/cp-outage-walk.sh (#4080): live runs ride out a database freeze (kind leg: T1, T2) and a Docker
-  # runner's restart while its organisation is down (compose leg: T8, T6, and 10-minute T4 and T5). Not in
-  # notify-new-lanes or release.yml's watched= until a scheduled green (scripts/test-repo-guards.sh, NOTIFY_EXEMPT),
-  # so a release candidate never runs them. The kind leg holds the database frozen for about seven minutes and then
+  # runner's restart while its organisation is down (compose leg: T8, T6, and 10-minute T4 and T5). The kind leg is
+  # watched since its scheduled greens (2026-12-03, 12-04, 12-06) and runs under scope=candidate; the compose leg stays
+  # in NOTIFY_EXEMPT (scripts/test-repo-guards.sh) until a scheduled green, so a release candidate never runs it. The kind leg holds the database frozen for about seven minutes and then
   # watches 24 more.
   # cp-outage-weekly runs the 70-minute tests (T3, T12, T4, T5) on Sundays (UTC) and on every dispatch.
   cp-outage-kind:
-    if: inputs.scope != 'candidate'
     runs-on: ubuntu-26.04
     # Not yet measured: about 20 minutes of cluster setup plus a 40-minute walk, doubled. Re-set from the first runs.
     timeout-minutes: 120
@@ -3948,7 +3942,7 @@ jobs:
           if-no-files-found: error
 
   notify-new-lanes:
-    needs: [task-e2e-live, ssh-e2e-live, test-drive, ci-mode-dogfood, docker-tagged-live, byoi-e2e-live, ui-sandbox-e2e-live, proxy-image, buildx-smoke, agent-claude-code-native, buildx-smoke-ui-sandbox, buildx-smoke-ui-sandbox-signin, kind-sso-walk, kek-conformance, fuzz, gvisor-cc2-live, kind-sso-ado-walk, compose-sso-roles, daemon-proxy-secret-kind, provider-subscription-docker-pg, managed-settings-drift, runner-compat-walk, kind-survival-walk, k6-kind-conformance, k6-workload-e2e, kind-acceptance-walks, hybrid-walk, kind-upgrade-walk, ssh-editors-live, ai-gateway-kind]
+    needs: [task-e2e-live, ssh-e2e-live, test-drive, ci-mode-dogfood, docker-tagged-live, byoi-e2e-live, ui-sandbox-e2e-live, proxy-image, buildx-smoke, agent-claude-code-native, buildx-smoke-ui-sandbox, buildx-smoke-ui-sandbox-signin, kind-sso-walk, kek-conformance, fuzz, gvisor-cc2-live, kind-sso-ado-walk, compose-sso-roles, daemon-proxy-secret-kind, provider-subscription-docker-pg, managed-settings-drift, runner-compat-walk, kind-survival-walk, k6-kind-conformance, k6-workload-e2e, kind-acceptance-walks, hybrid-walk, kind-upgrade-walk, ssh-editors-live, ai-gateway-kind, kind-node-restart, kind-agent-sandbox-keep-walk, released-agent-base-run, cp-outage-kind, kind-tetragon-enforce-qual]
     # main only: a workflow_dispatch on any other branch must not post to the main-health issue.
     if: failure() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04

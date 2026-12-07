@@ -62,6 +62,12 @@ updates:
       - /test/awsssofake/cmd
       - /test/gatewayfake
       - /test/hybrid-walk
+      # The VM runner image, the VM conformance fixture and the editor-client
+      # image each pin a base digest; `/deploy/*` does not reach a directory
+      # below deploy/runner.
+      - /deploy/runner/*
+      - /test/vmconformance/testdata
+      - /test/editors
     schedule:
       interval: weekly
     groups:
