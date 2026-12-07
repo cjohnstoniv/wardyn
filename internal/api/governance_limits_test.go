@@ -373,8 +373,8 @@ func seedImageFixture(t *testing.T, cs *capStore, ws types.Workspace) (*Server, 
 	cfg.Audit = audit
 	cfg.Broker = h.broker
 	cfg.Runner = &fakeRunner{}
-	// A builder must be wired or validateImageBuildRequest 400s every seeded
-	// image before the capability question is even asked.
+	// A builder must be wired or stepImageBuild 400s every seeded
+	// image once the floor and placement have answered.
 	cfg.ImageBuilder = fakeImageBuilder{}
 	cfg.Secrets = &memSecrets{m: map[string][]byte{}}
 	cfg.OIDC = &oidc.Authenticator{}

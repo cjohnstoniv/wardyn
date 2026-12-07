@@ -344,7 +344,7 @@ func (s *Server) resolveWorkspaceImageWith(ctx context.Context, runID uuid.UUID,
 	if b := primary.BaseImage; b != nil && b.Kind != "recommended" && strings.TrimSpace(b.Image) != "" {
 		if s.cfg.ImageBuilder == nil {
 			// The workspace_id door hard-400s a base_image with no builder
-			// wired (validateImageBuildRequest, re-run after the seed); the UI door has
+			// wired (imageBuildRefusal, run after the seed); the UI door has
 			// no such gate, so at minimum AUDIT that the operator's chosen base image
 			// was DROPPED for the convention image rather than swapping it silently.
 			// (Fully closing the door = the UI sending workspace_id — later UI batch.)

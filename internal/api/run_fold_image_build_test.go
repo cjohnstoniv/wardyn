@@ -22,7 +22,7 @@ const imageFloorRef = "ghcr.io/acme/agent@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 // stepSeedWorkspace leaves it for an image no prewrapped row names). It returns what the first step to answer wrote.
 func foldImageFloor(t *testing.T, s *Server, mode foldMode, place runPlacement) *httptest.ResponseRecorder {
 	t.Helper()
-	req := createRunRequest{Agent: "claude-code", Image: imageFloorRef}
+	req := createRunRequest{Image: imageFloorRef}
 	w := httptest.NewRecorder()
 	f := &runFold{
 		mode: mode, w: w,
@@ -63,7 +63,10 @@ func TestPreflightImageRefusalNamesFloor(t *testing.T) {
 	if body.EnforcedConfinementClass != types.CC3 || !slices.Equal(body.ConfinementRaisedBy, []string{"own_image"}) {
 		t.Errorf("preflight body = %+v, want enforced CC3 raised by [own_image]", body)
 	}
-	for _, key := range []string{`"enforced_confinement_class":"CC3"`, `"confinement_raised_by":["own_image"]`} {
+	if body.ConfinementClassOffered == nil || !*body.ConfinementClassOffered {
+		t.Errorf("preflight body = %s, want confinement_class_offered true on a runner that offers CC3", w.Body.String())
+	}
+	for _, key := range []string{`"enforced_confinement_class":"CC3"`, `"confinement_raised_by":["own_image"]`, `"confinement_class_offered":true`} {
 		if !strings.Contains(w.Body.String(), key) {
 			t.Errorf("preflight body %s lacks %s", w.Body.String(), key)
 		}
@@ -86,6 +89,50 @@ func TestPreflightFloorBeforeImage(t *testing.T) {
 	noVault := capsServer(&fakeRunner{capsClasses: []types.ConfinementClass{types.CC1, types.CC2}})
 	if w := foldImageFloor(t, noVault, foldCreate, runPlacement{}); w.Code != http.StatusUnprocessableEntity || reasonOfBody(w) != reasonConfinementClassUnsupported {
 		t.Errorf("create on a runner with no CC3 = %d %s, want 422 %s", w.Code, w.Body.String(), reasonConfinementClassUnsupported)
+	}
+}
+
+// An unpooled runner that offers no CC3, a CC3 floor and an unregistered image: create refuses the class the
+// runner lacks, as it always did. The dry doors only read it, so Review's image 400 says so itself, and the
+// preview, which reads no runner, answers the plain image 400.
+func TestPreflightImageRefusalSaysTheClassIsNotOffered(t *testing.T) {
+	s := capsServer(&fakeRunner{capsClasses: []types.ConfinementClass{types.CC1, types.CC2}})
+	if w := foldImageFloor(t, s, foldCreate, runPlacement{}); w.Code != http.StatusUnprocessableEntity || reasonOfBody(w) != reasonConfinementClassUnsupported {
+		t.Errorf("create = %d %s, want 422 %s", w.Code, w.Body.String(), reasonConfinementClassUnsupported)
+	}
+	w := foldImageFloor(t, s, foldPreflight, runPlacement{})
+	if w.Code != http.StatusBadRequest || reasonOfBody(w) != reasonPrewrappedImageNotRegistered {
+		t.Fatalf("preflight = %d %s, want 400 %s", w.Code, w.Body.String(), reasonPrewrappedImageNotRegistered)
+	}
+	var body preflightImageRefusal
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.EnforcedConfinementClass != types.CC3 || body.ConfinementClassOffered == nil || *body.ConfinementClassOffered {
+		t.Errorf("preflight body = %s, want enforced CC3 with confinement_class_offered false", w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"confinement_class_offered":false`) {
+		t.Errorf("preflight body %s lacks the key a caller reads", w.Body.String())
+	}
+	if w := foldImageFloor(t, s, foldPreview, runPlacement{}); strings.Contains(w.Body.String(), "confinement_class_offered") {
+		t.Errorf("preview body %s carries Review's keys", w.Body.String())
+	}
+}
+
+// The three doors, end to end through the real fold: an image no prewrapped row names, with no builder wired,
+// is 400 image_builder_unavailable at create, at Review and at the policy preview, which carries the refusal
+// out of its seed step (the preview seeds through seedAuthorizedWorkspace directly).
+func TestImageBuildRefusalAnswersAtEveryDoor(t *testing.T) {
+	h := newHarness(t)
+	body := `{"agent":"codex-cli","repo":"ephemeral","image":"` + imageFloorRef + `"}`
+	for _, path := range []string{policyPreviewPath, "/api/v1/runs/preflight", "/api/v1/runs"} {
+		w := do(t, h.srv, http.MethodPost, path, adminToken, body)
+		if w.Code != http.StatusBadRequest || errorReason(w) != reasonImageBuilderUnavailable {
+			t.Errorf("%s = %d %s, want 400 %s", path, w.Code, w.Body.String(), reasonImageBuilderUnavailable)
+		}
+	}
+	if w := do(t, h.srv, http.MethodPost, "/api/v1/runs/preflight", adminToken, body); !strings.Contains(w.Body.String(), `"enforced_confinement_class"`) {
+		t.Errorf("Review's refusal %s does not name the class", w.Body.String())
 	}
 }
 

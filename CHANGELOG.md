@@ -45,7 +45,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - When there is no declined Azure DevOps lane to explain, `wardyn run get` and the run page's Credentials card now show why a run's `az` sign-in was skipped (the `run.ado_cli.skip` row). `wardyn run get` queries the row directly; the console reads the audit rows it already loads, so on a run with a very long trail the row can be missing from its view.
 - The audit spool drain's held-back warning, quarantine error and deferred-tick warning log a fixed error class and the SQLSTATE, not the store's error text, which can carry an archived event's action and outcome; the deferred-tick warning also logs an I/O error's errno words.
 - Under `GODEBUG=fips140=only`, the ids of an assistant suggestion row, an `llm.scan` row, a `run.agent_config.load` row and a move's work drive are derived as in every other mode, as the kept work folder's drive id already was.
-- A run preview and `POST /runs` now check the run's confinement floor and placement before refusing an image that is not registered or cannot be built. That refusal from a preview names the class the run would get (`enforced_confinement_class`) and why it was raised.
+- A run preview and `POST /runs` now check the run's confinement floor and placement before refusing an image that is not registered or cannot be built. That refusal from a preview names the class the run would get (`enforced_confinement_class`), why it was raised and whether the target offers it (`confinement_class_offered`).
 
 ## [0.11.1] — 2026-12-07
 
