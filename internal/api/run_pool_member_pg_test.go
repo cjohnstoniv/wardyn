@@ -77,3 +77,25 @@ func TestPG_ReviveClaimRefusesADeletedPool(t *testing.T) {
 		t.Errorf("the refused claim changed the run: lost %v %q", got.LostAt, got.LostReason)
 	}
 }
+
+// TestPG_ReviveClaimOnAFullDeletedPoolAnswersGone: deleting a pool keeps its occupants and its cap, so a pool at its
+// cap that is deleted after the preflight must answer as gone, not as full. A member of a live pool at its cap still
+// gets the capacity answer.
+func TestPG_ReviveClaimOnAFullDeletedPoolAnswersGone(t *testing.T) {
+	e := newQueueEnv(t)
+	ctx := context.Background()
+	pool := e.cappedPool("Dev machines", 1)
+	e.occupy(pool)
+	run := e.occupy(pool)
+	e.exec(`UPDATE agent_runs SET runner_pool_executor = 'alpha', lost_at = now(), lost_reason = 'reboot' WHERE id = $1`, run.ID)
+	_, claimed, err := e.pg.MarkRunRevivedOwingStart(ctx, run.ID, types.LostReboot, nil, 0, store.PolicySlot{})
+	var full *store.RunnerPoolFullError
+	if !errors.As(err, &full) || claimed {
+		t.Fatalf("claim on a live pool at its cap = %v, %v; want a RunnerPoolFullError and no claim", claimed, err)
+	}
+	e.exec(`UPDATE runner_pools SET state = 'deleted' WHERE id = $1`, pool.ID)
+	_, claimed, err = e.pg.MarkRunRevivedOwingStart(ctx, run.ID, types.LostReboot, nil, 0, store.PolicySlot{})
+	if !errors.Is(err, store.ErrRunnerPoolGone) || claimed {
+		t.Fatalf("claim on a full deleted pool = %v, %v; want ErrRunnerPoolGone and no claim", claimed, err)
+	}
+}

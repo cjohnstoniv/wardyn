@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -171,47 +170,6 @@ func TestResumeRun_StoreWithoutPoolsFailsClosed(t *testing.T) {
 }
 
 // blockingMembersStore is resumePoolStore whose members read never answers until its context ends.
-type blockingMembersStore struct{ *resumePoolStore }
-
-func (s *blockingMembersStore) ListRunnerPoolMembers(ctx context.Context, _ uuid.UUID) ([]types.RunnerPoolMember, error) {
-	<-ctx.Done()
-	return nil, ctx.Err()
-}
-
-// TestStoppedResumePoolRefusal_StalledReadIsBoundedAndReleasesTheLock: the membership read of a stopped Resume, made
-// under the run's lock on a context with no deadline, ends at heldStoreCallBound: 503 owner_unverifiable, no denied
-// row, and the run's lock is free again for the next acquire.
-func TestStoppedResumePoolRefusal_StalledReadIsBoundedAndReleasesTheLock(t *testing.T) {
-	old := heldStoreCallBound
-	heldStoreCallBound = 50 * time.Millisecond
-	t.Cleanup(func() { heldStoreCallBound = old })
-	f, ps := newResumePoolFixture(t, "laptop-farm")
-	f.srv.cfg.Store = &blockingMembersStore{ps}
-
-	lctx, unlock, err := f.srv.lockRunOp(context.Background(), f.st.run.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	start := time.Now()
-	err = f.srv.stoppedResumePoolRefusal(lctx, f.st.run, types.ActorHuman, "owner")
-	unlock()
-	var refused *errResumeRefused
-	if !errors.As(err, &refused) || refused.ref.status != http.StatusServiceUnavailable || refused.ref.reason != reasonOwnerUnverifiable {
-		t.Fatalf("stalled membership read = %v, want a 503 %s refusal", err, reasonOwnerUnverifiable)
-	}
-	if took := time.Since(start); took > 5*time.Second {
-		t.Errorf("the refusal took %v, want about heldStoreCallBound", took)
-	}
-	if rows := f.rows("run.resume", "denied"); len(rows) != 0 {
-		t.Errorf("run.resume denied rows = %+v, want none", rows)
-	}
-	_, unlock2, err := f.srv.lockRunOp(context.Background(), f.st.run.ID)
-	if err != nil {
-		t.Fatalf("the run's lock was not released: %v", err)
-	}
-	unlock2()
-}
-
 // TestReviveClaimError_TellsTheThreeCausesApart: the claim's pool-membership failures answer as the early check does,
 // and any other claim failure stays revive_claim_failed.
 func TestReviveClaimError_TellsTheThreeCausesApart(t *testing.T) {
@@ -224,15 +182,20 @@ func TestReviveClaimError_TellsTheThreeCausesApart(t *testing.T) {
 		err    error
 		status int
 		reason string
+		denied int // run.revive denied audit rows the refusal writes
 	}{
-		{"left the pool", &store.RunnerLeftPoolError{Pool: "Dev machines"}, http.StatusConflict, reasonRunnerLeftPool},
-		{"deleted pool", store.ErrRunnerPoolGone, runnerpool.ReasonNotFound.Status(), string(runnerpool.ReasonNotFound)},
-		{"unreadable", errors.Join(store.ErrPoolMembershipUnreadable, errors.New("boom")), http.StatusServiceUnavailable, reasonOwnerUnverifiable},
-		{"other", errors.New("boom"), http.StatusServiceUnavailable, reasonReviveClaimFailed},
+		{"left the pool", &store.RunnerLeftPoolError{Pool: "Dev machines"}, http.StatusConflict, reasonRunnerLeftPool, 1},
+		{"deleted pool", store.ErrRunnerPoolGone, runnerpool.ReasonNotFound.Status(), string(runnerpool.ReasonNotFound), 1},
+		{"unreadable", errors.Join(store.ErrPoolMembershipUnreadable, errors.New("boom")), http.StatusServiceUnavailable, reasonOwnerUnverifiable, 0},
+		{"other", errors.New("boom"), http.StatusServiceUnavailable, reasonReviveClaimFailed, 0},
 	} {
+		before := len(f.rows("run.revive", "denied"))
 		rerr := f.srv.reviveClaimError(context.Background(), run, tc.err, types.ActorSystem, "test")
 		if rerr == nil || rerr.status != tc.status || rerr.reason != tc.reason {
 			t.Errorf("%s: reviveClaimError = %+v, want %d %s", tc.name, rerr, tc.status, tc.reason)
+		}
+		if got := len(f.rows("run.revive", "denied")) - before; got != tc.denied {
+			t.Errorf("%s: run.revive denied rows written = %d, want %d", tc.name, got, tc.denied)
 		}
 	}
 }

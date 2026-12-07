@@ -147,10 +147,6 @@ func (s PG) markRunRevivedUnderCap(ctx context.Context, id uuid.UUID, from types
 		if err := lockPoolForRevive(ctx, q, id, s.now()); err != nil {
 			return err
 		}
-		// Under the pool's lock, so a removal that commits first is seen and one that waits for it follows the claim.
-		if err := requireRunnerInPool(ctx, q, id); err != nil {
-			return err
-		}
 		if limit > 0 {
 			others, err := lockAndCountActiveRuns(ctx, q, id)
 			if err != nil {
@@ -309,7 +305,8 @@ func requireRunnerInPool(ctx context.Context, q Querier, runID uuid.UUID) error 
 	return nil
 }
 
-// lockPoolForRevive locks the run's pool row FOR NO KEY UPDATE and refuses when the pool has a
+// lockPoolForRevive locks the run's pool row FOR NO KEY UPDATE, refuses a run whose runner left the pool or
+// whose pool was deleted (requireRunnerInPool), and then refuses when the pool has a
 // concurrent-run cap that its other slot-holders have reached or that has runs waiting. A scheduled run
 // whose start time is still ahead of now is not waiting yet, as the promotion's page (queuePage) leaves
 // it out. A run with no pool, or a pool with no cap, passes without a lock.
@@ -325,6 +322,11 @@ func lockPoolForRevive(ctx context.Context, q Querier, runID uuid.UUID, now time
 	}
 	if err != nil {
 		return fmt.Errorf("store: lock revive pool: %w", err)
+	}
+	// Under the pool's lock and before the capacity decision, so a removal that commits first is seen and
+	// one that waits for it follows the claim, and a deleted pool answers as gone, never as full.
+	if err := requireRunnerInPool(ctx, q, runID); err != nil {
+		return err
 	}
 	limits, err := unmarshalPoolLimits(limitsRaw)
 	if err != nil {
