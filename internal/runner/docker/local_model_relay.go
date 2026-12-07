@@ -70,7 +70,8 @@ func (d *Driver) withRunnerLocalModels(cfgJSON []byte) ([]byte, []uint16, error)
 }
 
 // openLocalModels has the relay serve ports to the started proxy id alone: every address it holds on
-// any network, the only sources the relay admits for runID.
+// any network, the only sources the relay admits for runID. It records id as the proxy the run's admission
+// is for, so a removal of another proxy of the run leaves it (closeLocalModels).
 func (d *Driver) openLocalModels(ctx context.Context, runID uuid.UUID, id string, ports []uint16) error {
 	if len(ports) == 0 {
 		return nil
@@ -95,15 +96,30 @@ func (d *Driver) openLocalModels(ctx context.Context, runID uuid.UUID, id string
 	if len(peers) == 0 {
 		return fmt.Errorf("docker: the proxy has no address for the local model relay to admit")
 	}
+	d.relayMu.Lock()
+	defer d.relayMu.Unlock()
 	if err := d.cfg.LocalModelRelay.OpenLocalModel(runID, ports, peers); err != nil {
 		return fmt.Errorf("docker: local model relay: %w", err)
 	}
+	if d.relayed == nil {
+		d.relayed = map[uuid.UUID]string{}
+	}
+	d.relayed[runID] = id
 	return nil
 }
 
-// closeLocalModels ends runID's admission at the relay; its last run closes a port's listener.
-func (d *Driver) closeLocalModels(runID uuid.UUID) {
-	if d.cfg.LocalModelRelay != nil {
-		d.cfg.LocalModelRelay.CloseLocalModel(runID)
+// closeLocalModels ends runID's admission at the relay; its last run closes a port's listener. cid "" is a
+// removal by name, which ends whatever admission the run has. Otherwise only an admission opened for the proxy
+// container cid ends: a stop that finishes after a revive leaves the one the revive opened for its proxy (#4656).
+func (d *Driver) closeLocalModels(runID uuid.UUID, cid string) {
+	if d.cfg.LocalModelRelay == nil {
+		return
 	}
+	d.relayMu.Lock()
+	defer d.relayMu.Unlock()
+	if cid != "" && d.relayed[runID] != cid {
+		return
+	}
+	d.cfg.LocalModelRelay.CloseLocalModel(runID)
+	delete(d.relayed, runID)
 }

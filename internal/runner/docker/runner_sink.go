@@ -50,6 +50,11 @@ type EvidenceStore interface {
 // in the sink. A completion of that container settles that producer and no later one (proxyAt, proxyGone).
 const labelSinkKey = "wardyn.proxy.sink-key-hash"
 
+// noProducer is a producer the driver could not tie to the proxy container it acts on: no container was found, or
+// one without labelSinkKey while the run's record named no key. A drain or a settlement of it reaches nothing. ""
+// is the run's producer, whatever its key, which only a teardown of the whole run or a revive's own start settles.
+const noProducer = "none"
+
 // sinkEvidence is the driver's part of a run's record: the hash of its current proxy's sink key.
 type sinkEvidence struct {
 	SinkKeyHash string `json:"sink_key_hash,omitempty"`
@@ -123,11 +128,11 @@ func (d *Driver) sinkKeyHash(runID uuid.UUID) (string, error) {
 }
 
 // drainSink asks the run's proxy, in runner mode, to stop admitting and deliver what it holds before the
-// driver stops or removes it. producer is the proxy's key hash as proxyAt read it ("" for a stop that saw no
-// key: the run's producer, whatever its key). Whatever it answers, the stop goes on; a failed drain is
-// logged, because the records the proxy still held are then settled as an estimated loss.
+// driver stops or removes it. producer is the proxy's key hash as proxyAt read it (noProducer drains nothing;
+// "", the run's teardown, drains the run's producer, whatever its key). Whatever it answers, the stop goes on;
+// a failed drain is logged, because the records the proxy still held are then settled as an estimated loss.
 func (d *Driver) drainSink(ctx context.Context, runID uuid.UUID, producer string) {
-	if d.runnerMode() && d.cfg.DecisionSink != nil {
+	if producer != noProducer && d.runnerMode() && d.cfg.DecisionSink != nil {
 		h, err := sinkProducer(runID, producer)
 		if err == nil {
 			err = d.cfg.DecisionSink.Drain(ctx, runID, h)
@@ -139,28 +144,43 @@ func (d *Driver) drainSink(ctx context.Context, runID uuid.UUID, producer string
 	}
 }
 
-// removeProxy force-removes the run's proxy container, if there is one, then settles its producer: a
+// removeProxy force-removes the run's proxy container by its name, if there is one, then settles producer: a
 // removed container's process has ended, which is completion evidence. A failed remove is an error to
-// retry, and settles nothing. It removes by name, so it settles the run's producer, whatever its key.
-func (d *Driver) removeProxy(ctx context.Context, runID uuid.UUID) error {
-	d.closeLocalModels(runID) // before the remove frees the proxy's addresses
+// retry, and settles nothing. producer is what the caller read before its stop (namedProducer), or "" for the
+// run's teardown and a failed create, which end the whole run and settle its producer, whatever its key.
+func (d *Driver) removeProxy(ctx context.Context, runID uuid.UUID, producer string) error {
+	d.closeLocalModels(runID, "") // before the remove frees the proxy's addresses
 	if _, err := d.cli.ContainerRemove(ctx, proxyContainerName(runID), client.ContainerRemoveOptions{Force: true}); err != nil && !isNotFound(err) {
 		return fmt.Errorf("docker: remove proxy: %w", err)
 	}
-	return d.proxyGone(ctx, runID, "")
+	return d.proxyGone(ctx, runID, producer)
+}
+
+// namedProducer is the producer of the proxy the run's name holds now (proxyAt), for a stop by name, which drains
+// and settles that one and never a key a revive hands the run after it (#4656). Off a runner it is noProducer, as
+// it is when the inspect fails: the stop goes on, and a later revive or the run's teardown settles the key.
+func (d *Driver) namedProducer(ctx context.Context, runID uuid.UUID) string {
+	if !d.runnerMode() {
+		return noProducer
+	}
+	_, _, producer, err := d.proxyAt(ctx, runID)
+	if err != nil {
+		slog.WarnContext(ctx, "docker: the stop could not read which proxy it stops, so it drains and settles none",
+			slog.String("run_id", runID.String()), slog.Any("err", err))
+		return noProducer
+	}
+	return producer
 }
 
 // proxyGone settles a producer of the run in the sink once its proxy container is confirmed gone: what it
 // left unacknowledged is written off as loss (exact after a drain), and the spool's writer is released.
-// producer is the hex key hash the gone proxy was started with, as proxyAt read it from the container's
-// label at the operation's start. The sink settles it only while it is the run's producer, so a completion
-// that comes after a revive handed the run to a new proxy leaves that proxy alone. "" is a removal that saw
-// no proxy's own key (by name, of no proxy, or of one started before the label): it settles the run's
-// producer, whatever its key, when the run's record names one. When a revive has started the run's next
-// proxy by then, that settles the next proxy while it serves: it is cut off from the sink, and the credit it
-// holds is counted as loss (#4656).
+// producer is the hex key hash the gone proxy was started with, as proxyAt read it at the operation's start,
+// or the key a failed start attempt was handed. The sink settles it only while it is the run's producer, so a
+// completion that comes after a revive handed the run to a new proxy leaves that proxy alone. noProducer
+// settles nothing. "" settles the run's producer, whatever its key, when the run's record names one: only a
+// teardown of the whole run, a failed create and a revive that found no proxy pass it.
 func (d *Driver) proxyGone(ctx context.Context, runID uuid.UUID, producer string) error {
-	if !d.runnerMode() || d.cfg.DecisionSink == nil || d.cfg.Evidence == nil {
+	if producer == noProducer || !d.runnerMode() || d.cfg.DecisionSink == nil || d.cfg.Evidence == nil {
 		return nil
 	}
 	if producer == "" {

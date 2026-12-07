@@ -23,6 +23,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A second click on Sign out while the first sign-out is still being confirmed is now ignored, so it can no longer reopen the window in which notices naming a person can post.
 - The audit view now labels the `brokered:git:push-held-resend` decision "Push refused — resend it" instead of the generic "Brokered" label.
 - On the Approvals screen, a Waiting on you list that was not read (the tab is off) is no longer treated as a landed read when deciding whether to explain a refused scope.
+- On a Docker runner, a proxy stop that finishes after a revive replaced the proxy it stopped now leaves the revived proxy alone. Its decisions keep reaching the runner, it can still reach a laptop local model, and the runner no longer records it as stopped to the organisation or in a local containment receipt.
 
 ## [0.11.1-rc.1] — 2026-12-07
 

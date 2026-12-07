@@ -6,6 +6,7 @@
 package docker
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -155,13 +156,20 @@ var errKeyUnsettled = errors.New("docker: the sink key of a proxy whose create f
 
 // proxyAt inspects the run's proxy by its name and answers the container id it found ("" for none), the
 // policy generation its label names (0 for none, or one that is not a non-negative number) and, on a runner,
-// its producer in the decision sink: the key hash its labelSinkKey names ("" for none). Every removal and
-// settlement that follows names the id and the producer it answered, so a proxy started under the same name
-// in between is never the one removed or settled.
+// its producer in the decision sink: the key hash its labelSinkKey names. A proxy started before that label
+// (by an older runnerd) answers the key the run's record held before the inspect: a revive saves its own key
+// only once it has removed the proxy it found, so that key is this proxy's. No proxy, or no key either way,
+// answers noProducer. Every removal and settlement that follows names the id and the producer it answered, so
+// a proxy started under the same name in between is never the one removed, drained or settled (#4656).
 func (d *Driver) proxyAt(ctx context.Context, id uuid.UUID) (containerID string, gen int, producer string, err error) {
+	var kept string
+	var keptErr error
+	if d.runnerMode() && d.cfg.Evidence != nil {
+		kept, keptErr = d.sinkKeyHash(id)
+	}
 	res, err := d.cli.ContainerInspect(ctx, proxyContainerName(id), client.ContainerInspectOptions{})
 	if isNotFound(err) {
-		return "", 0, "", nil
+		return "", 0, noProducer, nil
 	}
 	if err != nil {
 		return "", 0, "", fmt.Errorf("docker: inspect proxy: %w", err)
@@ -170,18 +178,22 @@ func (d *Driver) proxyAt(ctx context.Context, id uuid.UUID) (containerID string,
 		if n, perr := strconv.Atoi(res.Container.Config.Labels[labelProxyGeneration]); perr == nil && n > 0 {
 			gen = n
 		}
-		if h := res.Container.Config.Labels[labelSinkKey]; h != "" {
-			producer = h
+		producer = res.Container.Config.Labels[labelSinkKey]
+	}
+	if producer == "" {
+		if keptErr != nil {
+			return "", 0, "", keptErr
 		}
+		producer = cmp.Or(kept, noProducer)
 	}
 	return res.Container.ID, gen, producer, nil
 }
 
 // removeProxyAt is removeProxy by the container id and the producer proxyAt answered. cid "" is no proxy:
-// nothing to remove, and the producer is settled.
+// nothing to remove and no relay admission to end, and the producer is settled.
 func (d *Driver) removeProxyAt(ctx context.Context, runID uuid.UUID, cid, producer string) error {
-	d.closeLocalModels(runID) // before the remove frees the proxy's addresses
 	if cid != "" {
+		d.closeLocalModels(runID, cid) // before the remove frees the proxy's addresses
 		if _, err := d.cli.ContainerRemove(ctx, cid, client.ContainerRemoveOptions{Force: true}); err != nil && !isNotFound(err) {
 			return fmt.Errorf("docker: remove proxy: %w", err)
 		}
@@ -291,6 +303,14 @@ func (d *Driver) removeProxyForReplace(ctx context.Context, id uuid.UUID, gen in
 		return fmt.Errorf("%w: it is for generation %d, this replace is for %d", runner.ErrProxyGenerationNewer, have, gen)
 	}
 	d.drainSink(ctx, id, producer)
+	if cid == "" {
+		// No proxy runs under a key the run's record may still hold (a start that failed after it was handed
+		// over), and the sink hands the run to this revive's key only once that one is settled.
+		producer = ""
+	}
+	// The run's local model admission goes whatever proxy it was opened for: this revive starts the run's only
+	// proxy, so that one is the proxy it removes or one already gone, whose addresses another container can get.
+	d.closeLocalModels(id, "")
 	// A failed remove may still have removed it.
 	if err := d.removeProxyAt(ctx, id, cid, producer); err != nil {
 		return fmt.Errorf("%w: %w", runner.ErrProxyReplaceFailed, err)
