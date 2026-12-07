@@ -76,6 +76,7 @@ export function ApprovalCard({
   onTakeOver,
   onDecline,
   refused = false,
+  decidersRefused = false,
   presetBlocked = false,
   waiting = false,
   onStaleClosed,
@@ -106,6 +107,9 @@ export function ApprovalCard({
   // The server refused this viewer's decision with capability_egress_host: the caps read cannot see it
   // (the run page passes none), so the refusal itself turns the buttons off.
   refused?: boolean;
+  // The server refused this viewer's decision with not_a_decider (a unit's deciders rule leaves them out): the row's
+  // controls go off and the card says so, as on the live strip.
+  decidersRefused?: boolean;
   // A row whose policy changed gets a Close for a viewer who could have decided it; this reads the caller's list and
   // count again once it is closed.
   onStaleClosed?: (id: string) => void | Promise<void>;
@@ -210,8 +214,8 @@ export function ApprovalCard({
   // the owner out is not the owner's to decide, unless the viewer is the security tier.
   const ownerLeftOut = !waiting && !securityOperator && !item.requested_by && !!item.deciders && !item.deciders.includes("owner");
   // A row marked rules_unreadable is actionable only with the server's own yes, on either tab (rulesUnreadableOff).
-  const mayDecide = waiting ? !rulesUnreadableOff(item) : kindDecidable;
-  const canDecide = waiting ? mayDecide && !runEnded : kindDecidable && !hostUngranted && !runEnded && !ownerLeftOut;
+  const mayDecide = !decidersRefused && (waiting ? !rulesUnreadableOff(item) : kindDecidable);
+  const canDecide = waiting ? mayDecide && !runEnded : mayDecide && !hostUngranted && !runEnded && !ownerLeftOut;
   // A row whose policy changed cannot be decided by anyone: the banner says so and the buttons stay drawn, off.
   const stale = policyStale(item);
   // Approve and Deny stay off on a stale row; Close ends it with a deny the server answers by closing it (409).
@@ -289,6 +293,7 @@ export function ApprovalCard({
           listed={waiting}
           viewerPrincipal={principal}
           run={run}
+          decideOff={decidersRefused}
           tokenWidens={tokenWidens}
           busy={adoBusy}
           onApprove={async (opts) => {
@@ -342,6 +347,7 @@ export function ApprovalCard({
         <McpCallCard
           item={item}
           canDecide={mayDecide && !runEnded}
+          rulesRefused={decidersRefused}
           run={run}
           busy={pushBusy}
           onApprove={async () => {
@@ -419,6 +425,7 @@ export function ApprovalCard({
         <HostCallCard
           item={item}
           canDecide={mayDecide && !runEnded}
+          rulesRefused={decidersRefused}
           run={run}
           busy={pushBusy}
           onStaleClosed={stale && (mayDecide && !runEnded) ? onStaleClosed : undefined}
@@ -449,6 +456,7 @@ export function ApprovalCard({
           securityOperator={securityOperator}
           listed={waiting}
           run={run}
+          decideOff={decidersRefused}
           busy={pushBusy}
           onApprove={async () => {
             setPushBusy("approve");
@@ -592,7 +600,7 @@ export function ApprovalCard({
                 a role the caller may not need. */}
             {!canDecide && (
               <Chip tone="neutral">
-                {rulesUnreadableOff(item) ? RULES_UNREADABLE.RETRY_ONLY : ownerLeftOut ? DECIDERS_INBOX.SOMEONE_ELSE : hostUngranted ? DENIED.APPROVE_CHIP : SECURITY_ONLY_REASON}
+                {rulesUnreadableOff(item) ? RULES_UNREADABLE.RETRY_ONLY : decidersRefused ? DECIDERS_INBOX.NOT_ONE_OF_DECIDERS : ownerLeftOut ? DECIDERS_INBOX.SOMEONE_ELSE : hostUngranted ? DENIED.APPROVE_CHIP : SECURITY_ONLY_REASON}
               </Chip>
             )}
           </>

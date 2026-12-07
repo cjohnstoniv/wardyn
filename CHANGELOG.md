@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- On the Approvals screen, a request you were refused as not being one of its deciders now turns its Approve and Deny off and says so on the card, as the live approvals strip on a run page already did; the cards for held host calls and MCP calls name the deciders rule instead of the admin role.
+
 ## [0.11.1-rc.1] — 2026-12-07
 
 ### Before you upgrade

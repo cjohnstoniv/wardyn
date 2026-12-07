@@ -366,7 +366,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
     },
     [setSearchParams],
   );
-  const { refused, presetRefused, noteRefusal, withWallsRefusal } = useRefusedApprovals();
+  const { refused, presetRefused, decidersRefused, noteRefusal, refusedNow, liftRefusals, withWallsRefusal } = useRefusedApprovals();
   const [prompt, setPrompt] = React.useState<{
     id: string; action: "approve" | "deny"; kind: ApprovalRequest["kind"]; runId: string;
     maxScope?: ApprovalScope; hideAlways?: boolean; rulesUnreadable?: boolean;
@@ -525,10 +525,13 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
     const lists = Promise.all([pendingRead.catch(() => false), waitingRead, elevationRead]).then(([p, w, e]) => {
       const l: ListsLanded = { approvals: p && w, elevation: e };
       landedAt(read, l);
+      // A refused row that a read started after the refusal stamps decidable is live again; the server still checks the click.
+      if (p) liftRefusals(pendingRowsRef.current, read);
+      if (w) liftRefusals(waitingRowsRef.current, read);
       return { ...l, pending: p, waiting: w };
     });
     return Promise.all([main, lists]).then(([, l]) => l);
-  }, [fetchPending, fetchDecided, fetchWaiting, fetchElevation, view, begin, landedAt]);
+  }, [fetchPending, fetchDecided, fetchWaiting, fetchElevation, view, begin, landedAt, liftRefusals, pendingRowsRef, waitingRowsRef]);
   // A decision's answer can land after a view switch: its refresh asks in the view shown then, not the one it was sent in.
   const fetchAllRef = React.useRef(fetchAll);
   fetchAllRef.current = fetchAll;
@@ -706,6 +709,11 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
     }
     if (sendBlocked(origin, prompt.kind === "egress_domain" ? decisionScope : undefined)) return false;
     const id = prompt.id;
+    // A refusal seen since the dialog opened (read from the ref, not the last render) sends nothing.
+    if (refusedNow(id)) {
+      setPrompt((cur) => (cur?.id === id ? null : cur));
+      return false;
+    }
     markDeciding(id);
     try {
       const args = decisionArgs(decisionScope, until);
@@ -726,7 +734,9 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
       setPrompt((cur) => (cur?.id === id ? null : cur));
       return true;
     } catch (err) {
-      noteRefusal(prompt.id, err);
+      noteRefusal(prompt.id, err, newestRead());
+      // The card is off for this viewer now, so the dialog that decides for it closes with it.
+      if (err instanceof HttpError && err.reason === "not_a_decider") setPrompt((cur) => (cur?.id === id ? null : cur));
       const afterRefusal = await afterScopeRefusal(err, id, rereadRows(prompt.list));
       if (afterRefusal) {
         toast.error(prompt.action === "approve" ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, { description: afterRefusal });
@@ -754,7 +764,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
     // The origin list's row must still be there and still pending, for an approval or a deny alike; only a kubectl approval
     // also needs its body.
     const newest = originRow(list, id);
-    if (newest?.state !== "PENDING" || sendBlocked(newest, opts[0]?.scope)) return;
+    if (newest?.state !== "PENDING" || refusedNow(id) || sendBlocked(newest, opts[0]?.scope)) return;
     // An approval of a held kubectl write goes only while the newest row still shows that call and its exact body.
     if (approve && callSha256 !== undefined && kubeApproveBlocked(newest, callSha256)) {
       if (newest) toast.error(KUBE_CALL_CARD.NO_TEXT);
@@ -768,6 +778,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
       void readAfterDecision(id);
       onChanged?.();
     } catch (err) {
+      noteRefusal(id, err, newestRead());
       const afterRefusal = await afterScopeRefusal(err, id, rereadRows(list));
       if (afterRefusal) {
         toast.error(approve ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, { description: afterRefusal });
@@ -840,6 +851,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
         onPushDecide={(id, approve, callSha256) => decidePushDirect(id, approve, callSha256, waiting ? "waiting" : "pending")}
         onDecline={declineTakeover}
         refused={refused.has(a.id)}
+        decidersRefused={decidersRefused.has(a.id)}
         onStaleClosed={(id) => { onChanged?.(); return readAfterDecision(id); }}
       />
     </fieldset>

@@ -10,6 +10,10 @@
 // run's wall preset, kept in presetRefused so a row can say which, and a runner_walls_host refusal is the block of
 // the walls of the run's runner (runnerRefused). The boundary, a restriction and an agent's rules refuse with reasons
 // of their own. withWallsRefusal marks a refused row with the layer its refusal named.
+// A not_a_decider refusal (a unit's deciders rule leaves the viewer out) is kept in decidersRefused, as the live strip
+// keeps it: the row's controls go off and its card says so. It is lifted when a read that began after the refusal
+// stamps the row decidable (liftRefusals). refusedNow answers from a ref written at the refusal, so a send that runs
+// before the next render still sees it.
 import * as React from "react";
 import { HttpError } from "../api/core";
 import { WALL_PRESET_REASON } from "../api/wall-presets";
@@ -32,7 +36,13 @@ export function useRefusedApprovals(): {
   presetRefused: ReadonlySet<string>;
   runnerRefused: ReadonlySet<string>;
   wallsHeld: ReadonlySet<string>;
-  noteRefusal: (id: string, e: unknown) => void;
+  decidersRefused: ReadonlySet<string>;
+  /** `readNo` is the number of the newest read started at the refusal (only a later read may lift a not_a_decider refusal). */
+  noteRefusal: (id: string, e: unknown, readNo?: number) => void;
+  /** True for a row refused with capability_egress_host or not_a_decider, read from a ref, not the last render. */
+  refusedNow: (id: string) => boolean;
+  /** Lifts the not_a_decider refusals of rows that a read numbered `readNo` shows decidable. */
+  liftRefusals: (rows: readonly ApprovalRequest[], readNo: number) => void;
   withWallsRefusal: (a: ApprovalRequest) => ApprovalRequest;
 } {
   const [refused, setRefused] = React.useState<ReadonlySet<string>>(new Set());
@@ -40,16 +50,36 @@ export function useRefusedApprovals(): {
   const [presetRefused, setPresetRefused] = React.useState<ReadonlySet<string>>(new Set());
   const [runnerRefused, setRunnerRefused] = React.useState<ReadonlySet<string>>(new Set());
   const [layerRefused, setLayerRefused] = React.useState<ReadonlyMap<string, WallsBlockLayer>>(new Map());
-  const noteRefusal = React.useCallback((id: string, e: unknown) => {
+  const [decidersRefused, setDecidersRefused] = React.useState<ReadonlySet<string>>(new Set());
+  const decidersAt = React.useRef(new Map<string, number>());
+  const refusedIds = React.useRef(new Set<string>());
+  const refusedNow = React.useCallback((id: string) => refusedIds.current.has(id) || decidersAt.current.has(id), []);
+  const noteRefusal = React.useCallback((id: string, e: unknown, readNo = 0) => {
     if (!(e instanceof HttpError) || e.status !== 403) return;
-    if (e.reason === "capability_egress_host") setRefused((cur) => new Set(cur).add(id));
-    else if (e.reason === "personal_walls_host") setWallsRefused((cur) => new Set(cur).add(id));
+    if (e.reason === "not_a_decider") {
+      decidersAt.current.set(id, readNo);
+      setDecidersRefused(new Set(decidersAt.current.keys()));
+    } else if (e.reason === "capability_egress_host") {
+      refusedIds.current.add(id);
+      setRefused((cur) => new Set(cur).add(id));
+    } else if (e.reason === "personal_walls_host") setWallsRefused((cur) => new Set(cur).add(id));
     else if (e.reason === WALL_PRESET_REASON.HOST) setPresetRefused((cur) => new Set(cur).add(id));
     else if (e.reason === "runner_walls_host") setRunnerRefused((cur) => new Set(cur).add(id));
     else {
       const layer = WALLS_REFUSAL_LAYER.get(e.reason);
       if (layer) setLayerRefused((cur) => new Map(cur).set(id, layer));
     }
+  }, []);
+  const liftRefusals = React.useCallback((rows: readonly ApprovalRequest[], readNo: number) => {
+    let lifted = false;
+    for (const r of rows) {
+      const at = decidersAt.current.get(r.id);
+      if (r.decidable === true && at !== undefined && at < readNo) {
+        decidersAt.current.delete(r.id);
+        lifted = true;
+      }
+    }
+    if (lifted) setDecidersRefused(new Set(decidersAt.current.keys()));
   }, []);
   // A row the server already marked keeps the server's layer: the list read is fresher than a remembered refusal.
   // A runner refusal carries no runner, so the card names one only when the list row did.
@@ -66,5 +96,5 @@ export function useRefusedApprovals(): {
     () => new Set([...wallsRefused, ...presetRefused, ...runnerRefused, ...layerRefused.keys()]),
     [wallsRefused, presetRefused, runnerRefused, layerRefused],
   );
-  return { refused, wallsRefused, presetRefused, runnerRefused, wallsHeld, noteRefusal, withWallsRefusal };
+  return { refused, wallsRefused, presetRefused, runnerRefused, wallsHeld, decidersRefused, noteRefusal, refusedNow, liftRefusals, withWallsRefusal };
 }
