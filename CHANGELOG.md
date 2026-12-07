@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- **Teams approval cards now follow Microsoft's documented webhook trigger schema:** every attachment carries `contentUrl`, explicitly `null`, beside its `contentType`.
+
 ## [0.11.0-rc.14] — 2026-12-06
 
 ### Added

@@ -164,6 +164,7 @@ func renderTeams(msg message) ([]byte, error) {
 		"type": "message",
 		"attachments": []any{map[string]any{
 			"contentType": "application/vnd.microsoft.card.adaptive",
+			"contentUrl":  nil, // required by the trigger's schema, and null
 			"content":     card,
 		}},
 	})
