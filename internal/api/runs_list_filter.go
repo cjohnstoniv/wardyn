@@ -305,6 +305,7 @@ func (s *Server) handleListRunsFiltered(w http.ResponseWriter, r *http.Request, 
 		s.projectStatusDetailFor(r, needs)
 		s.projectRunnerFacts(r, needs)
 		redactRunRepos(needs)
+		projectPauseState(needs)
 		w.Header().Set("X-Wardyn-Hidden-Older", "0")
 		w.Header().Set("X-Wardyn-Hidden-Killed", "0")
 		windowed, truncated := pageWindow(needs, page.Offset, page.Limit)
@@ -351,6 +352,7 @@ func (s *Server) handleListRunsFiltered(w http.ResponseWriter, r *http.Request, 
 		s.projectStatusDetailFor(r, runs)
 		s.projectRunnerFacts(r, runs)
 		redactRunRepos(runs)
+		projectPauseState(runs)
 		return runs, nil
 	}, nil)
 }

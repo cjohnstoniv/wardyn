@@ -403,6 +403,7 @@ const (
 	RunPending   = types.RunPending
 	RunStarting  = types.RunStarting
 	RunRunning   = types.RunRunning
+	RunPaused    = types.RunPaused // a run read's state for a paused RUNNING run; never stored, not terminal (docs/sdk.md)
 	RunWaiting   = types.RunWaiting
 	RunStopped   = types.RunStopped
 	RunArchived  = types.RunArchived

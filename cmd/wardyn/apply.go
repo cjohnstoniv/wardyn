@@ -232,7 +232,8 @@ func followWorkloadRun(cmd *cobra.Command, c *sdk.Client, d sdk.WorkloadDocument
 	return waitForRunRunning(cmd.Context(), cmd.ErrOrStderr(), c, id, timeout)
 }
 
-// waitForRunRunning polls until the run is RUNNING. A run that ends first exits as waitForRun
+// waitForRunRunning polls until the run is RUNNING, or PAUSED, which a 0.11.2 server answers for a RUNNING run whose
+// pause has answered. A run that ends first exits as waitForRun
 // would (FAILED→1, KILLED/STOPPED/ARCHIVED→2); one that completes before a poll saw it running
 // is a success. The timeout bounds every request, as in waitForRun (124).
 func waitForRunRunning(ctx context.Context, errW io.Writer, c *sdk.Client, runID uuid.UUID, timeout time.Duration) error {
@@ -267,7 +268,7 @@ func waitForRunRunning(ctx context.Context, errW io.Writer, c *sdk.Client, runID
 			last = run.State
 			lastAhead = reportQueuePlace(errW, run, lastAhead)
 			switch {
-			case run.State == types.RunRunning, run.State == types.RunCompleted:
+			case run.State == types.RunRunning, run.State == types.RunPaused, run.State == types.RunCompleted:
 				fmt.Fprintf(errW, "run %s is %s\n", runID, strings.ToLower(string(run.State)))
 				return nil
 			case run.State.IsTerminal():
