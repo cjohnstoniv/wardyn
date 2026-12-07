@@ -80,7 +80,7 @@ describe("importers of sonner", () => {
       for (const e of readdirSync(dir, { withFileTypes: true })) {
         const p = join(dir, e.name);
         if (e.isDirectory()) walk(p);
-        else if (/\.tsx?$/.test(e.name) && !/\.test\.tsx?$/.test(e.name) && /from "sonner"/.test(readFileSync(p, "utf8"))) importers.push(p.slice(src.length + 1));
+        else if (/\.tsx?$/.test(e.name) && !/\.test\.tsx?$/.test(e.name) && /\bfrom\s*["']sonner["']/.test(readFileSync(p, "utf8"))) importers.push(p.slice(src.length + 1).replace(/\\/g, "/"));
       }
     };
     walk(src);

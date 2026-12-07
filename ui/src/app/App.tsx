@@ -448,7 +448,7 @@ export default function App() {
   React.useEffect(() => setSignedOutHold(lapsed), [lapsed, auth]);
   // The sign-in gate takes no notification from a signed-in screen's late work (lib/account-toasts.ts); a sign-out starts
   // that hold itself, before the gate shows.
-  React.useEffect(() => setSignInGate(auth === "unauthed"), [auth]);
+  React.useLayoutEffect(() => setSignInGate(auth === "unauthed"), [auth]);
   React.useEffect(() => {
     if (reloadTo !== null) window.location.assign(appURL(safeReturnPath(reloadTo)));
   }, [reloadTo]);

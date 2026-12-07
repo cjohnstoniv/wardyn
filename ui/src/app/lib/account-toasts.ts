@@ -10,7 +10,7 @@
 //
 // Every other notification goes through `toast` below, which is sonner's own with one guard: from the start of a
 // sign-out until the next sign-in nothing posts, so a late completion of the old account's action cannot land on the
-// sign-in gate. Importing sonner's `toast` anywhere else skips that guard (toast-import.test.ts keeps the importers to
+// sign-in gate. Importing sonner's `toast` anywhere else skips that guard (the importer scan in account-toasts.test.ts keeps the importers to
 // this file and the Toaster).
 import { toast as sonnerToast } from "sonner";
 

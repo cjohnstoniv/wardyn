@@ -1855,7 +1855,7 @@ npm-audit: ## Fail closed on a high/critical advisory in a SHIPPED (prod) UI dep
 
 # --prod above is deliberately blind to dev-only advisories, and ui/package.json's
 # pnpm.overrides pins several of them FORWARD (brace-expansion, browserslist,
-# undici, postcss, mermaid, dompurify) — a pin is an exact version, not a floor,
+# undici, dompurify) — a pin is an exact version, not a floor,
 # so once a newer GHSA lands below a pinned version the override is itself what
 # holds the tree on the vulnerable release, and --prod never sees it (F065: two
 # overrides rotted below the patched floor, six high advisories, npm-audit green
