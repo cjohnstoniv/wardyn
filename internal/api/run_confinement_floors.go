@@ -86,7 +86,7 @@ func confinementRaisedWarning(class types.ConfinementClass, by []string) []strin
 		return nil
 	}
 	if slices.Contains(by, "strongest_offered") {
-		return []string{fmt.Sprintf("Your governance profile raises this run's confinement class to %s, the strongest its placement offers, as it does for every run (confinement_floors: %s).", class, strings.Join(by, ", "))}
+		return []string{fmt.Sprintf("Your governance profile raises this run's confinement class to %s, the strongest class its placement allows for it, as it does for every run (confinement_floors: %s).", class, strings.Join(by, ", "))}
 	}
 	return []string{fmt.Sprintf("Your governance profile raises this run's minimum confinement class to %s because of what the run does (confinement_floors: %s).", class, strings.Join(by, ", "))}
 }
