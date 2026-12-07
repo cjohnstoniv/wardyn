@@ -373,6 +373,9 @@ jobs:
           # internal/api runs as four slices of the prebuilt binaries beside the other packages (scripts/test-report.sh).
           WARDYN_TEST_REPORT_SPLIT_DIR: ${{ runner.temp }}/api-slices
           WARDYN_TEST_REPORT_SPLIT_PKG: github.com/cjohnstoniv/wardyn/internal/api
+          # The OpenSSH and curl interop tests fail, not skip, where their tool is missing or too old: the ubuntu-26.04
+          # image lists openssh-client 10.2 (mlkem768x25519-sha256 since 9.9) and curl 8.18.
+          WARDYN_REQUIRE_INTEROP: '1'
       # Each v0.10.* tag merge on a train head has the two version tests run at the merge itself, in a
       # worktree at that commit. The step ends on `go test -json`'s exit status and on a `pass` event for
       # each exact test, matched as a fixed string: test2json writes an event's fields in the order Time,

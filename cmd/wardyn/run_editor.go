@@ -75,7 +75,7 @@ An advertised ProxyCommand is not written. --key writes the key form instead.
 			}
 			block := sshConfigBlock(acc.gw, args[0], identity)
 			if acc.ticket {
-				if block, err = editorTicketBlock(api.BaseURL, acc.gw, args[0]); err != nil {
+				if block, err = ticketHostBlock("editor", api.BaseURL, acc.gw, args[0]); err != nil {
 					return err
 				}
 			}

@@ -1027,7 +1027,7 @@ func TestForwardAttemptCountsAReportWaitingBesideTheStartTimer(t *testing.T) {
 		}
 		startBy := time.Now().Add(time.Second)
 		ready := make(chan time.Time, 1)
-		ready <- startBy.Add(-time.Millisecond)
+		ready <- startBy.Add(-time.Hour) // before the start deadline, and its settle long over when the attempt ends
 		up, err := forwardAttempt(context.Background(), startBy, time.Time{}, ready, func(ctx context.Context) error {
 			select {
 			case <-settled:
@@ -1057,13 +1057,49 @@ func TestForwardAttemptCountsAnArmedSettleWhenTheGiveUpTimerIsRead(t *testing.T)
 	for round := range 64 {
 		stopAt := time.Now().Add(time.Hour)
 		ready := make(chan time.Time, 1)
-		ready <- time.Now()
+		ready <- time.Now().Add(-forwardSettle - time.Second) // its settle is over when the attempt ends
 		up, err := forwardAttempt(context.Background(), time.Time{}, stopAt, ready, func(context.Context) error {
 			time.Sleep(20 * time.Millisecond) // the loop reads both timers meanwhile
 			return nil
 		})
 		if !up || err != nil {
 			t.Fatalf("round %d: up %v, err %v; want the attempt counted up", round, up, err)
+		}
+	}
+}
+
+// An attempt is judged by when it ended against its settle instant, not by which of the end and the settle timer
+// select reads first. Every timer fires at once here (settle ends an hour on), so the end and the settle timer are
+// both readable when the loop reaches them, and a revert to reading the timer as "up" fails about half the rounds;
+// 64 rounds make that a failure in all but 2^-64 of runs.
+func TestForwardAttemptEndedBeforeSettleIsNotUp(t *testing.T) {
+	prev := forwardSettle
+	t.Cleanup(func() { forwardSettle = prev })
+	forwardSettle = time.Hour
+	heldTimers(t, 0)
+	for round := range 64 {
+		ready := make(chan time.Time, 1)
+		ready <- time.Now()
+		up, err := forwardAttempt(context.Background(), time.Time{}, time.Time{}, ready, func(context.Context) error { return nil })
+		if up || err != nil {
+			t.Fatalf("round %d: up %v, err %v; want an attempt that ended before its settle counted down", round, up, err)
+		}
+	}
+}
+
+// The other side: an attempt that ended after its settle instant is up even when the settle timer was never read,
+// because the timers here never fire. A revert to counting the timer alone fails every round.
+func TestForwardAttemptEndedAfterSettleIsUp(t *testing.T) {
+	heldTimers(t, 10)
+	for round := range 64 {
+		ready := make(chan time.Time, 1)
+		ready <- time.Now().Add(-forwardSettle - time.Second)
+		up, err := forwardAttempt(context.Background(), time.Time{}, time.Time{}, ready, func(context.Context) error {
+			time.Sleep(time.Millisecond)
+			return nil
+		})
+		if !up || err != nil {
+			t.Fatalf("round %d: up %v, err %v; want an attempt that ended after its settle counted up", round, up, err)
 		}
 	}
 }

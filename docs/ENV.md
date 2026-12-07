@@ -3037,7 +3037,7 @@ Other changes:
 - Set by the Kubernetes runner on a recorded task exec. It is not operator configuration.
 - `1` copies the terminal output to the container's log after the line "wardyn-rec: terminal output follows".
 - A [`recording-only`](POLICIES.md#recording_output) run gets `0` and `-recording-only`.
-- The recorder's own diagnostics on stderr are best effort. With asciinema, asciinema's own diagnostics go to stderr unbounded.
+- The recorder's own diagnostics on stderr are best effort. With asciinema, the recorder drains its diagnostics.
 
 ### `WARDYN_REC_FRAME`
 

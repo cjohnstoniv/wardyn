@@ -13,6 +13,9 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
+- With SSH tickets on, `wardyn run ssh --print` and `--config` now show the `wardyn run ssh-proxy` form the connection itself uses (the ProxyCommand, the pinned gateway host key and no key or ticket) instead of the key form, so the printed command and the generated Host block work through `HTTPS_PROXY` and the CLI's trust anchors. `--json` and `--key` are unchanged.
+- `wardyn run forward --reconnect` now judges whether a forward came up by when its `ssh` child ended against the settle instant, not by which timer the loop read first, so a child that ended just before settling is no longer counted as up and one that served past it is no longer counted as down.
+- When asciinema writes to a recorder stderr that nobody reads, `wardyn-rec` is no longer held: asciinema's diagnostics now go through a pipe the recorder drains and forwards to its own stderr, and what a full stderr cannot take is dropped. Delivery and exit follow the agent's own status as before.
 - `wardyn run get` no longer prints a "paused since" line for a lost run, so it agrees with the STATE column of `wardyn run list`, which already shows a lost run as not paused.
 - `wardyn run resume --json` now reports the server's own answer for `paused`, so a pause recorded before the server reads the run back shows as `paused: true` instead of a made-up `false`. After a successful resume response that it cannot confirm for the run, the command says the paused state could not be confirmed and `--json` gives `null`. The client library has `ResumeRunResult` for the same answer.
 - If a pause or resume update finds no matching schedule row, Wardyn reads the repeating schedule again and returns its current state, or 404 if it was deleted.
