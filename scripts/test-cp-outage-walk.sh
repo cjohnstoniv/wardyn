@@ -10,8 +10,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-eval "$(sed -n '/^FETCH_OK=/p; /^fetch_window() {/,/^}/p; /^until_true() {/,/^}/p' "$ROOT/scripts/cp-outage-walk.sh")"
+eval "$(sed -n '/^FETCH_OK=/p; /^fetch_window() {/,/^}/p; /^until_true() {/,/^}/p; /^fetch_after() {/,/^}/p' "$ROOT/scripts/cp-outage-walk.sh")"
 declare -F fetch_window >/dev/null || fail "scripts/cp-outage-walk.sh has no fetch_window"
+declare -F fetch_after >/dev/null || fail "scripts/cp-outage-walk.sh has no fetch_after"
 declare -F until_true >/dev/null || fail "scripts/cp-outage-walk.sh has no until_true"
 [ -n "${FETCH_OK:-}" ] || fail "scripts/cp-outage-walk.sh has no FETCH_OK"
 
@@ -27,6 +28,18 @@ case "$got" in "2 1 "*) ;; *) fail "a tunnel that opened and a transfer that fai
 printf '%s\n' '102 200 503 0' >"$WORK/log"
 got="$(fetch_window "$WORK/log" 102 102)"
 case "$got" in "1 1 "*) ;; *) fail "a 503 behind an open tunnel: want '1 1 ...', got '$got'" ;; esac
+
+# A log that could not be collected (empty) or is stale (every line before the reconnect) shows no attempt after
+# it, so the walk's "at least 10 attempts" bar fails it; a fresh log counts its attempts and successes.
+: >"$WORK/missing"
+got="$(fetch_after "$WORK/missing" 500)"
+[ "$got" = "0 0" ] || fail "an unreadable (empty) log: want '0 0', got '$got'"
+printf '%s\n' '100 200 200 0' '200 200 200 0' '500 200 200 0' >"$WORK/stale"
+got="$(fetch_after "$WORK/stale" 500)"
+[ "$got" = "0 0" ] || fail "a stale log: want '0 0', got '$got'"
+printf '%s\n' '501 200 000 28' '502 200 200 0' '503 000 000 7' >"$WORK/fresh"
+got="$(fetch_after "$WORK/fresh" 500)"
+[ "$got" = "3 1" ] || fail "a fresh log: want '3 1', got '$got'"
 
 # A probe that starts inside the limit and ends past it is too late.
 slow() { sleep 2; }

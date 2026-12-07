@@ -334,6 +334,11 @@ fetch_log() {
   docker exec "wardyn-agent-$1" cat /tmp/outage-fetch.log >"${EVIDENCE_DIR}/fetch-$1.log" 2>"${EVIDENCE_DIR}/fetch-$1.err" || : >"${EVIDENCE_DIR}/fetch-$1.log"
   echo "${EVIDENCE_DIR}/fetch-$1.log"
 }
+# fetch_after LOG T: "<attempts> <successes>" among the log's lines stamped after T. An empty, stale or
+# truncated log has no attempt after T, so the caller can tell it from one that shows none succeeded.
+fetch_after() {
+  awk -v t="$2" '$1 > t { n++; if ('"${FETCH_OK}"') ok++ } END { printf "%d %d\n", n, ok }' "$1"
+}
 # wait_out SECONDS WHAT RUN...: sleep through an outage, checking every 30 s that each RUN's agent container is
 # still running; one FAIL per run that stops.
 wait_out() {
@@ -571,8 +576,7 @@ t5() {
     [[ -n "${ok}" ]] && pass "T5 (70 min): run ${rid}, lapsed during the cut, had no proxy in the 120 s after reconnect" \
       || fail "T5 (70 min): run ${rid}, lapsed during the cut, has a proxy again after reconnect"
     log_r="$(fetch_log "${rid}")"
-    tries="$(awk -v t="${t_up}" '$1 > t' "${log_r}" | wc -l)"
-    oks="$(awk -v t="${t_up}" '$1 > t && '"${FETCH_OK}" "${log_r}" | wc -l)"
+    read -r tries oks < <(fetch_after "${log_r}" "${t_up}")
     if [[ "${tries}" -lt 10 ]]; then
       fail "T5 (70 min): run ${rid}'s fetch log holds ${tries} attempts after reconnect (want at least 10), so it cannot show that none succeeded"
     elif [[ "${oks}" -eq 0 ]]; then
