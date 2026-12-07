@@ -280,6 +280,11 @@ func (s *Server) editRunEgress(r *http.Request, run types.AgentRun, edit liveEgr
 		data["policy_generation"] = res.PolicyGeneration
 		if res.inPlace != nil {
 			data["applied"] = "in_place"
+			if !res.inPlace.began.IsZero() {
+				readback := time.Since(res.inPlace.began)
+				data["readback_ms"] = readback.Milliseconds()
+				s.metrics.narrowingConfirmed(readback)
+			}
 			if res.inPlace.proxyWasBehind {
 				data["proxy_was_behind"] = true
 			}

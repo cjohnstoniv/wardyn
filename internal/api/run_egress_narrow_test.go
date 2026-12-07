@@ -4,6 +4,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1089,6 +1090,30 @@ func TestEgressEdit_AuditRowApplied(t *testing.T) {
 	if row := b.editRow(t); row["applied"] != "in_place" || row["proxy_was_behind"] != true {
 		t.Errorf("behind row = %v", row)
 	}
+	w := newNarrowFixture(t)
+	w.nr.wrongHash = true
+	w.edit(t, `{"deny_hosts":["evil.example"]}`, http.StatusServiceUnavailable, "")
+	if n := narrowingReadbackCount(t, w.srv); n != 0 {
+		t.Errorf("narrowing_readback count = %v after a failed start, want 0", n)
+	}
+	if _, has := w.editRow(t)["readback_ms"]; has {
+		t.Errorf("a failed start's row says readback_ms: %v", w.editRow(t))
+	}
+
+	// The proxy took the narrowing and never reported: the start stays pending until the wait runs out.
+	o := newNarrowFixture(t)
+	o.nr.report = nil
+	egressEditWait = 100 * time.Millisecond
+	if code := o.editEgress(t, `{"deny_hosts":["evil.example"]}`).Code; code == http.StatusOK {
+		t.Errorf("an edit whose readback never came answered %d", code)
+	}
+	if n := narrowingReadbackCount(t, o.srv); n != 0 {
+		t.Errorf("narrowing_readback count = %v after a readback timeout, want 0", n)
+	}
+	if _, has := o.editRow(t)["readback_ms"]; has {
+		t.Errorf("a timed-out edit's row says readback_ms: %v", o.editRow(t))
+	}
+
 	d := newNarrowFixture(t)
 	d.nr.notOffered = true
 	d.confirmEachReplace(t)
@@ -1388,5 +1413,69 @@ func TestNarrowEdit_RunnerStoredBaseIsStable(t *testing.T) {
 		if p := f.active(t); p.Generation != i+2 || p.State != types.ProxyStartEnforced {
 			t.Errorf("edit %d: start = %+v, want generation %d enforced", i+1, p, i+2)
 		}
+	}
+}
+
+// narrowingReadbackCount is the count of wardyn_revocation_seconds{kind="narrowing_readback"} on /metrics' histograms.
+func narrowingReadbackCount(t *testing.T, srv *Server) float64 {
+	t.Helper()
+	var buf bytes.Buffer
+	srv.metrics.writeLatency(&buf)
+	return histSeries(t, buf.String(), `wardyn_revocation_seconds_count{kind="narrowing_readback"}`)
+}
+
+// A confirmed in-place edit adds one observation to wardyn_revocation_seconds and its success row says how many
+// milliseconds the readback took; an edit the proxy refused (undone), whose start failed, or whose readback timed
+// out adds none and its row has no readback_ms; an edit on the revive path (Docker) adds none either.
+func TestNarrowEdit_ReadbackIsTimedWhenConfirmed(t *testing.T) {
+	f := newNarrowFixture(t)
+	f.edit(t, `{"deny_hosts":["evil.example"]}`, http.StatusOK, "")
+	if n := narrowingReadbackCount(t, f.srv); n != 1 {
+		t.Errorf("narrowing_readback count = %v after a confirmed edit, want 1", n)
+	}
+	if ms, ok := f.editRow(t)["readback_ms"].(float64); !ok || ms < 0 {
+		t.Errorf("run.egress.edit row = %v, want readback_ms", f.editRow(t))
+	}
+
+	u := newNarrowFixture(t)
+	u.nr.narrowErr = fmt.Errorf("%w: bad entry", runner.ErrNarrowRefused)
+	u.edit(t, `{"deny_hosts":["evil.example"]}`, http.StatusBadGateway, reasonReviveProxyKeptCurrent)
+	if n := narrowingReadbackCount(t, u.srv); n != 0 {
+		t.Errorf("narrowing_readback count = %v after an undone edit, want 0", n)
+	}
+
+	w := newNarrowFixture(t)
+	w.nr.wrongHash = true
+	w.edit(t, `{"deny_hosts":["evil.example"]}`, http.StatusServiceUnavailable, "")
+	if n := narrowingReadbackCount(t, w.srv); n != 0 {
+		t.Errorf("narrowing_readback count = %v after a failed start, want 0", n)
+	}
+	if _, has := w.editRow(t)["readback_ms"]; has {
+		t.Errorf("a failed start's row says readback_ms: %v", w.editRow(t))
+	}
+
+	// The proxy took the narrowing and never reported: the start stays pending until the wait runs out.
+	o := newNarrowFixture(t)
+	o.nr.report = nil
+	egressEditWait = 100 * time.Millisecond
+	if code := o.editEgress(t, `{"deny_hosts":["evil.example"]}`).Code; code == http.StatusOK {
+		t.Errorf("an edit whose readback never came answered %d", code)
+	}
+	if n := narrowingReadbackCount(t, o.srv); n != 0 {
+		t.Errorf("narrowing_readback count = %v after a readback timeout, want 0", n)
+	}
+	if _, has := o.editRow(t)["readback_ms"]; has {
+		t.Errorf("a timed-out edit's row says readback_ms: %v", o.editRow(t))
+	}
+
+	d := newNarrowFixture(t)
+	d.nr.notOffered = true
+	d.confirmEachReplace(t)
+	d.edit(t, `{"deny_hosts":["evil.example"]}`, http.StatusOK, "")
+	if n := narrowingReadbackCount(t, d.srv); n != 0 {
+		t.Errorf("narrowing_readback count = %v after a revive-path edit, want 0", n)
+	}
+	if _, has := d.editRow(t)["readback_ms"]; has {
+		t.Errorf("a revive-path edit's row says readback_ms: %v", d.editRow(t))
 	}
 }
