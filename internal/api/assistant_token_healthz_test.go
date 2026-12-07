@@ -4,14 +4,22 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 	"net/http"
 	"slices"
 	"testing"
 
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
+
+// LatestOrganisationAuditEvent is the sensor beat read /healthz makes (latestSensorBeat), which the assistant fake's
+// embedded store does not answer: no beat is on record.
+func (*assistantTokenStore) LatestOrganisationAuditEvent(context.Context, string, types.ActorType, string) (types.AuditEvent, error) {
+	return types.AuditEvent{}, store.ErrNotFound
+}
 
 // A health probe that carries an assistant token gets the anonymous body and writes no authz.denied row, however
 // often it probes; the same token on a route outside its allow-list still records its refusal.
