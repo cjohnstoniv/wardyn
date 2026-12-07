@@ -36,7 +36,7 @@ func (r *Registry) JSONVariantMaskers() []KeyedMasker {
 		return nil
 	}
 	r.mu.RLock()
-	out := make([]KeyedMasker, 0, len(r.perRun)+len(r.cached))
+	out := make([]KeyedMasker, 0, len(r.perRun))
 	fresh := true
 	each := func(id uuid.UUID) {
 		if c := r.cached[id]; c != nil && c.gen == r.runGen(id) && c.haveVariant {
@@ -64,7 +64,7 @@ func (r *Registry) JSONVariantMaskers() []KeyedMasker {
 		c := r.rebuildLocked(id, true)
 		out = append(out, KeyedMasker{ID: id, Gen: c.gen, Masker: c.variant})
 	}
-	ids := make([]uuid.UUID, 0, len(r.perRun)+len(r.cached))
+	ids := make([]uuid.UUID, 0, len(r.perRun))
 	for id := range r.perRun {
 		ids = append(ids, id)
 	}
