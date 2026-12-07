@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -287,9 +286,6 @@ func ticketHostBlock(verb, base string, gw sshGateway, runID string) (string, er
 	return ticketConfigBlock(base, runID, line), nil
 }
 
-// plainShellWord is a word a POSIX shell reads back as itself.
-var plainShellWord = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./~-]+$`)
-
 // ticketPrintCommand pins the gateway's host key and returns the ssh command `run ssh --print` shows on the ticket
 // path: the same options a connection runs with, so the ProxyCommand mints a ticket for each connection and the
 // command holds no ticket and no key.
@@ -304,10 +300,7 @@ func ticketPrintCommand(base string, gw sshGateway, runID string) (string, error
 	}
 	words := []string{"ssh"}
 	for _, a := range args {
-		if !plainShellWord.MatchString(a) {
-			a = shellQuote(a)
-		}
-		words = append(words, a)
+		words = append(words, remoteWord(a))
 	}
 	return strings.Join(words, " "), nil
 }
