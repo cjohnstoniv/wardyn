@@ -2271,12 +2271,14 @@ per run per hour (per replica).
       delivery. A `teams` or `slack` channel gets a card titled "Test message: approval notifications" with the
       channel id, the time and a note that it requests no approval, and no link. An `smtp` channel gets the same text
       as mail with the subject `[Wardyn] Test message: approval notifications`, to its fixed `to` only; with none it
-      answers `no_recipient` without dialling.
-    - The answer is `200 {channel, accepted, error?, at}` for every attempt. `accepted` means the endpoint answered
-      `2xx` or the relay took the mail; `error` is a class from the list above. A Teams workflow answers before it
+      answers `no_recipient` without dialling, even where approvals with dynamic recipients can be delivered.
+    - The answer is `200 {channel, accepted, error?, at}` for every attempt. `accepted` means the HTTP endpoint
+      answered `2xx` or the SMTP relay accepted the message; `error` is a class from the list above. A Teams workflow answers before it
       posts, so check the channel itself.
     - A test is one attempt and is never retried. It writes no outbox row, so it changes neither the last delivery
-      nor the failure count above; the only record is one `approval.notify.test` audit row per attempt.
+      nor the failure count above. The only record is an `approval.notify.test` audit row per attempt, written
+      after the send within five seconds. If the store and the audit spool both fail, or the write is slower, the row
+      is lost, wardynd logs a warning with the channel and the class, and the answer is unchanged.
 - **Network policy.**
   - On Kubernetes wardynd's NetworkPolicy is default-deny for egress.
   - Add a rule for each notification endpoint, and for a corporate proxy if one fronts them, through

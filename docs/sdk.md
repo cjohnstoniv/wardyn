@@ -2278,7 +2278,8 @@ curl -sN -H 'Authorization: Bearer demo-admin-token' \
   approval-notification channel and returns `{channel, accepted, error?, at}`; no body is read. `404`
   `approval_notify_channel_not_found` for an unknown id or notifications off, `429`
   `approval_notify_test_rate_limited` when the channel was tested too recently (two at once, then one every five minutes). `accepted` means the
-  endpoint answered `2xx`.
+  HTTP endpoint answered `2xx` or the SMTP relay accepted the message. The limit is per replica. An SMTP channel with no
+  static recipients answers `no_recipient`, even where approvals with dynamic recipients can be delivered.
 - `GET /api/v1/post-quantum/posture` (security tier) returns `{links: [{id, link, configured, observed,
   cert_auth, classical, hybrid_capable, disabled}], observed_groups: [{link, group, source}]}`: each Wardyn link's
   configured policy, how its key-exchange group is observed and its certificate algorithm (`classical` is null

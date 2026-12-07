@@ -4,6 +4,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/notify"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -54,6 +56,12 @@ func notifyReceiver(t *testing.T, status int) (url string, got func() []notifyRe
 // notifyTestServer serves with a clock the test moves, and starts every test with empty buckets.
 func notifyTestServer(t *testing.T, urls map[string]string, now *time.Time) (*Server, *harness) {
 	t.Helper()
+	return notifyTestServerWith(t, urls, now, nil)
+}
+
+// notifyTestServerWith is notifyTestServer with rec, when set, as the server's audit recorder.
+func notifyTestServerWith(t *testing.T, urls map[string]string, now *time.Time, rec audit.Recorder) (*Server, *harness) {
+	t.Helper()
 	var chans []string
 	for id, u := range urls {
 		chans = append(chans, `{"id":"`+id+`","type":"webhook","url":"`+u+`"}`)
@@ -68,12 +76,20 @@ func notifyTestServer(t *testing.T, urls map[string]string, now *time.Time) (*Se
 	approvalNotifyTestLimiter.mu.Lock()
 	approvalNotifyTestLimiter.buckets = nil
 	approvalNotifyTestLimiter.mu.Unlock()
+	t.Cleanup(func() {
+		approvalNotifyTestLimiter.mu.Lock()
+		approvalNotifyTestLimiter.max = 0
+		approvalNotifyTestLimiter.mu.Unlock()
+	})
 
 	h := newHarness(t)
 	c := baseTestConfig(h, r3PlainStore{})
 	c.OIDC = &oidc.Authenticator{}
 	c.Approvals = newNotifyApprovals()
 	c.Now = func() time.Time { return *now }
+	if rec != nil {
+		c.Audit = rec
+	}
 	return New(c), h
 }
 
@@ -294,5 +310,67 @@ func TestApprovalNotifyTestSend_BodyIsIgnored(t *testing.T) {
 	}
 	if len(got()) != 1 || len(elsewhereGot()) != 0 {
 		t.Errorf("configured saw %d, named-in-body saw %d; want 1 and 0", len(got()), len(elsewhereGot()))
+	}
+}
+
+// stalledRecorder blocks every write until released, and ignores its context: the worst recorder the bound must cover.
+type stalledRecorder struct{ release chan struct{} }
+
+func (r *stalledRecorder) Record(context.Context, types.AuditEvent) error {
+	<-r.release
+	return nil
+}
+
+// A recorder that stalls after the send holds the answer for the bound at most, and the answer still carries the
+// delivery outcome: the endpoint was tried, so the caller must not be told to send again.
+func TestApprovalNotifyTestSend_StalledRecorderDoesNotHoldTheAnswer(t *testing.T) {
+	old := approvalNotifyAuditBound
+	approvalNotifyAuditBound = 100 * time.Millisecond
+	rec := &stalledRecorder{release: make(chan struct{})}
+	url, got := notifyReceiver(t, http.StatusOK)
+	now := time.Now()
+	srv, _ := notifyTestServerWith(t, map[string]string{"ops": url}, &now, rec)
+	t.Cleanup(func() {
+		close(rec.release)
+		srv.WaitBackground()
+		approvalNotifyAuditBound = old
+	})
+	start := time.Now()
+	w := doSSO(t, srv, http.MethodPost, notifyTestPath, secAdmin(t), "")
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("the answer took %v behind a stalled recorder, want about the bound", took)
+	}
+	var resp approvalNotifyTestResponse
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &resp) != nil || !resp.Accepted || resp.Channel != "ops" {
+		t.Fatalf("answer = %d %s, want 200 with the delivery outcome", w.Code, w.Body.String())
+	}
+	if len(got()) != 1 {
+		t.Fatalf("receiver saw %d posts, want 1", len(got()))
+	}
+}
+
+// Past the limiter's table size, every configured channel still has its own bucket: an exhausted one does not
+// drain another's.
+func TestApprovalNotifyTestSend_LimiterKeepsOneBucketPerChannel(t *testing.T) {
+	urls := map[string]string{}
+	for _, id := range []string{"a", "b", "c", "d"} {
+		u, _ := notifyReceiver(t, http.StatusOK)
+		urls[id] = u
+	}
+	now := time.Now()
+	srv, _ := notifyTestServer(t, urls, &now)
+	approvalNotifyTestLimiter.mu.Lock()
+	approvalNotifyTestLimiter.max = 2 // a and b fill the table with spent buckets
+	approvalNotifyTestLimiter.mu.Unlock()
+	send := func(id string) int {
+		return doSSO(t, srv, http.MethodPost, "/api/v1/approval-notify/channels/"+id+"/test", secAdmin(t), "").Code
+	}
+	for _, id := range []string{"a", "b", "c", "c"} {
+		if code := send(id); code != http.StatusOK {
+			t.Fatalf("send %s = %d, want 200", id, code)
+		}
+	}
+	if code := send("d"); code != http.StatusOK {
+		t.Errorf("channel d after c spent its burst = %d, want 200 (its own bucket, not a shared overflow)", code)
 	}
 }
