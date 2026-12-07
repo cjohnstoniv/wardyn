@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,23 +26,33 @@ type capturedPost struct {
 }
 
 // receiver is a fake endpoint that answers status and records each POST. It returns the posts it saw.
-func receiver(t *testing.T, tls bool, status int) (*httptest.Server, func() []capturedPost) {
+func receiver(t *testing.T, useTLS bool, status int) (*httptest.Server, func() []capturedPost) {
 	t.Helper()
-	var posts []capturedPost
+	var (
+		mu    sync.Mutex
+		posts []capturedPost
+	)
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
 		posts = append(posts, capturedPost{header: r.Header.Clone(), body: b})
+		mu.Unlock()
 		if status >= 300 && status < 400 {
 			w.Header().Set("Location", "https://elsewhere.invalid/")
 		}
 		w.WriteHeader(status)
 	})
-	srv := httptest.NewServer(h)
-	if tls {
-		srv = httptest.NewTLSServer(h)
+	start := httptest.NewServer
+	if useTLS {
+		start = httptest.NewTLSServer
 	}
+	srv := start(h)
 	t.Cleanup(srv.Close)
-	return srv, func() []capturedPost { return posts }
+	return srv, func() []capturedPost {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]capturedPost(nil), posts...)
+	}
 }
 
 // activate installs a config of chs and swaps the test client for c until the test ends.
