@@ -783,10 +783,13 @@ With `WARDYN_GOVERNANCE_SECOND_HUMAN` on, every PUT and DELETE is held for a sec
 - `own_image`: the run uses an image its launcher chose: `image`, an attached workspace's base image, a policy-carried workspace's image, `devcontainer_repo`, or a workspace built from its repository's own devcontainer. It counts a workspace that builds its repository's devcontainer even when no image builder is configured and the run uses the convention image.
 - `self_defined_component`: the run carries a component its launcher defined.
 - `data_out_open`: the run's `data_out` is `allowed` or unset.
+- `strongest_offered`: `true` makes every run under the profile take the strongest class its placement offers at or above its minimum (CC3 for a virtual machine run). An organisation default barrier and a requested class below it are raised to it, never refused, and `run.create` names `strongest_offered` in `confinement_raised_by`. A composed profile keeps `true` when either side sets it.
 
 Each is `CC1`, `CC2` or `CC3`, or absent; an absent trait raises nothing. A run that has several traits takes the strongest class. A requested `confinement_class` below the raised floor is refused (422 `confinement_class_conflict`).
 
 A virtual machine run's own kernel boundary meets a `CC2` or `CC3` floor or request that the runner's container runtimes cannot, and the run is recorded `CC3`. Its hosting container starts at the runner's strongest class. `ignore_vm_boundary: true` turns this off: a VM run is held to its runner's container classes, and a floor they cannot meet refuses it (422 `confinement_class_unsupported`, or `placement_capability` in a pool). Give the runner a CC3 runtime, or remove the setting.
+
+A server older than 0.11.2 ignores `strongest_offered` and `ignore_vm_boundary` in a stored profile, so after a downgrade its runs take the classes they took before.
 
 A composed profile takes the higher class per trait, and keeps `ignore_vm_boundary` when either side sets it. An overlay floor below its base's is refused. A restriction does not carry it. Set it with `POST /governance/units` or `PUT /governance/units/{id}` (`limits.confinement_floors`, or `overlay_limits.confinement_floors` on a composed profile), or with `wardyn governance set`; the console shows it in no editor.
 

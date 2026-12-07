@@ -337,12 +337,12 @@ func (s *Server) stepBaseline(f *runFold, rec *foldRecorder) bool {
 // Review reads the advertised classes best-effort for the default class; the
 // preview probes no runner.
 func (s *Server) stepConfinement(f *runFold, rec *foldRecorder) bool {
-	f.place.vm = vmBoundaryCounts(f.req.MachineKind, f.ceiling)
+	f.place.vm, f.place.strongest = vmBoundaryCounts(f.req.MachineKind, f.ceiling), strongestOffered(f.ceiling)
 	f.placed.vm = f.place.vm
 	floor := confinementFloor(*f.req, f.carriedImage, f.wsRefs, f.comps, f.spec, f.ceiling)
 	if f.mode == foldCreate {
 		var ok bool
-		f.enforced, f.confinementDefault, ok = s.resolveEnforcedConfinement(f.r.Context(), f.w, requestPlacement(*f.req), requestRunnerID(*f.req), floor, f.reqCC, f.baseline, f.place)
+		f.enforced, f.confinementDefault, f.confinementStrongest, ok = s.enforceConfinement(f.r.Context(), f.w, requestPlacement(*f.req), requestRunnerID(*f.req), floor, f.reqCC, f.baseline, f.place)
 		return ok && !f.place.barrierRefusal(f.enforced).write(s, f.w, f.r)
 	}
 	var advertised []types.ConfinementClass
@@ -366,9 +366,10 @@ func (s *Server) stepConfinement(f *runFold, rec *foldRecorder) bool {
 		writeErrorReason(f.w, http.StatusUnprocessableEntity, reasonConfinementClassConflict, err.Error())
 		return false
 	}
-	if f.placed.read { // an unread placement is checked at the runner, as Review's backend row says
-		enforced = vmClass(advertised, enforced, f.place.vm)
-	}
+	// An unread placement is checked at the runner, as Review's backend row says: no VM boundary is counted there.
+	vm := f.place.vm && f.placed.read
+	enforced, source, f.confinementStrongest = raiseResolved(enforced, source, advertised, vm, f.place.strongest)
+	enforced = vmClass(advertised, enforced, vm)
 	f.enforced, f.confinementDefault, f.confinementRaised = enforced, source, raised
 	if f.mode == foldPreflight {
 		f.barrierOptions = draftBarrierOptions(f.place, f.ceiling, floor, f.baseline)

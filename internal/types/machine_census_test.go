@@ -50,6 +50,9 @@ var isVMCensus = map[string]censusSite{
 	"api/run_agent_cut.go:keepable":                             {1, isVMAnyVM, "a VM is never kept with its agent cut off"},
 	"api/run_agent_cut.go:copyBackCut":                          {1, isVMGuest, "a computer folder's copy back; a Windows run has no computer folder"},
 	"api/run_computer_folder.go:quiesceKeptSandbox":             {2, isVMGuest, "a kept computer folder; a Windows run has none"},
+	"api/run_confinement_vm.go:confinementBoundary":             {1, isVMAnyVM, "any VM's class is enforced by its own boundary, named vm"},
+	"api/run_confinement_vm.go:runLaunchClass":                  {1, isVMAnyVM, "any VM's hosting container launches at a class its target offers"},
+	"api/run_confinement_vm.go:vmBoundaryCounts":                {1, isVMAnyVM, "any VM's own boundary meets a CC3 class, a Windows guest's too"},
 	"api/run_containers.go:containersShapeRefusal":              {1, isVMAnyVM, "extra containers are refused on any VM, a Windows one too"},
 	"api/run_contain_d1.go:d1ServerMode":                        {1, isVMAnyVM, "false: a VM is never a hosted Kubernetes run"},
 	"api/run_contain_dispatch.go:containDispatch":               {1, isVMAnyVM, "a VM is not cut from the server"},
@@ -334,7 +337,7 @@ func selectorCall(n ast.Node, names ...string) bool {
 // a guest-agent feature that a Windows run is refused before it reaches.
 func TestIsVMCensus(t *testing.T) {
 	got := censusScan(t, []string{"../api", "../runner"}, nil, func(n ast.Node) bool { return selectorCall(n, "IsVM") })
-	censusCompare(t, "IsVM", got, isVMCensus, 38)
+	censusCompare(t, "IsVM", got, isVMCensus, 41)
 }
 
 // Every kind test outside the .IsVM() census is classified for windows_vm.

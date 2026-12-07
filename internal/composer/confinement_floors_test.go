@@ -224,3 +224,55 @@ func TestLeqConfinementFloorsIgnoreVMBoundary(t *testing.T) {
 		}
 	}
 }
+
+// TestMeetConfinementFloorsStrongestOffered: strongest_offered is kept when either side sets it, and an overlay's
+// false never drops the base's true.
+func TestMeetConfinementFloorsStrongestOffered(t *testing.T) {
+	on := types.ConfinementFloors{StrongestOffered: true}
+	for _, tc := range []struct {
+		name string
+		base *types.ConfinementFloors
+		ov   types.ConfinementFloors
+		want *types.ConfinementFloors
+	}{
+		{"set on the base only", &on, types.ConfinementFloors{}, &on},
+		{"set on the overlay only", nil, on, &on},
+		{"beside an overlay floor", &on, types.ConfinementFloors{DataOutOpen: types.CC2},
+			&types.ConfinementFloors{DataOutOpen: types.CC2, StrongestOffered: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := Authority{Limits: types.GovernanceLimits{ConfinementFloors: tc.base}}
+			got := mustApply(t, base, limitsOverlay(types.LimitsOverlay{ConfinementFloors: &tc.ov}))
+			if !reflect.DeepEqual(got.Limits.ConfinementFloors, tc.want) {
+				t.Errorf("floors = %+v, want %+v", got.Limits.ConfinementFloors, tc.want)
+			}
+			if !Leq(got.Ceiling, base.Ceiling, got.Limits, base.Limits) {
+				t.Errorf("the result %+v is wider than its base %+v", got.Limits.ConfinementFloors, tc.base)
+			}
+		})
+	}
+}
+
+// TestLeqConfinementFloorsStrongestOffered: dropping the base's strongest_offered is a widening; adding it is a
+// narrowing.
+func TestLeqConfinementFloorsStrongestOffered(t *testing.T) {
+	var spec types.RunPolicySpec
+	limits := func(f *types.ConfinementFloors) types.GovernanceLimits {
+		return types.GovernanceLimits{ConfinementFloors: f}
+	}
+	on := &types.ConfinementFloors{StrongestOffered: true}
+	for _, tc := range []struct {
+		name string
+		a, b *types.ConfinementFloors
+		want bool
+	}{
+		{"dropped is wider", &types.ConfinementFloors{OwnImage: types.CC3}, on, false},
+		{"removed with the floors is wider", nil, on, false},
+		{"kept is within", on, on, true},
+		{"added is narrower", on, nil, true},
+	} {
+		if got := Leq(spec, spec, limits(tc.a), limits(tc.b)); got != tc.want {
+			t.Errorf("%s: Leq = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
