@@ -541,6 +541,9 @@ func (p *Proxy) failUpstream(w http.ResponseWriter, err error, seen *egress.Deci
 		dl.GatewayCallID = seen.GatewayCallID
 		p.sink.emit(dl)
 	}
+	if classifyUpstreamErr(err) == reasonTLSUntrusted {
+		w.Header().Set(egressHeaderWardynReason, reasonTLSUntrusted) // the 502 stays; a client can tell a certificate the proxy does not trust from any other 502
+	}
 	p.httpError(w, msg, err, http.StatusBadGateway)
 }
 
