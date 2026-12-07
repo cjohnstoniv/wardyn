@@ -29,8 +29,8 @@ const running: AgentRun = {
   interactive: true,
 };
 
-describe("SummaryHeader: a paused run never says it is working", () => {
-  it.each(["waiting", "idle", "manual", "stopped", "resuming"] as const)("paused_reason %s: the sentence reads paused, not working", (paused_reason) => {
+describe("SummaryHeader: a paused run never says it is working or claims what is executing", () => {
+  it.each(["waiting", "idle", "manual", "stopped", "resuming"] as const)("paused_reason %s: the sentence states the record only", (paused_reason) => {
     render(
       <MemoryRouter>
         <OperatorProvider operator={true} principal="me">
@@ -39,7 +39,8 @@ describe("SummaryHeader: a paused run never says it is working", () => {
       </MemoryRouter>,
     );
     const sentence = screen.getByTestId("run-status-sentence");
-    expect(sentence).toHaveTextContent("Paused");
-    expect(sentence).not.toHaveTextContent(/working/i);
+    // State only: a resume that was interrupted before it cleared the pause keeps "resuming" and reads as a requested resume.
+    expect(sentence).toHaveTextContent(paused_reason === "resuming" ? "A resume was requested." : "A pause is recorded for this run.");
+    expect(sentence).not.toHaveTextContent(/working|nothing is running|frozen|stopped/i);
   });
 });

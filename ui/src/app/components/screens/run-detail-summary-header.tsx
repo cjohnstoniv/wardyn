@@ -72,8 +72,9 @@ function statusSentence(run: RunDetail, terminal: boolean, pendingApprovalCount:
     return statusDetailSentence(run.status_detail, run.status_reason) || RUN_HEADER.STARTING;
   }
   if (!terminal && pendingApprovalCount > 0) return viewerBlocked ? RUN_HEADER.WAITING_FOR_ADMIN : RUN_HEADER.WAITING;
-  // The same pause signal as the state pill and the list: a paused run never says it is working.
-  if (isPausedRun(run)) return RUN_PAUSED.HEADER_SENTENCE;
+  // The same pause signal as the state pill and the list: a paused run never says it is working. The sentence
+  // states only what is recorded, never what is executing: a resume may have started the agent already.
+  if (isPausedRun(run)) return run.paused_reason === "resuming" ? RUN_PAUSED.HEADER_RESUMING_SENTENCE : RUN_PAUSED.HEADER_SENTENCE;
   switch (run.state) {
     case "RUNNING":
       return RUN_HEADER.WORKING;
