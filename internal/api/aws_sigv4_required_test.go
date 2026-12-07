@@ -179,7 +179,8 @@ func TestAWSSigV4FallbackCheckSaysRefused(t *testing.T) {
 	mp := []SetupModelProvider{{ID: private.ID, Kind: string(private.Kind)}}
 	s := &Server{cfg: Config{AWSSigV4AtProxy: true, AWSSSOProxyInject: true, AWSSigV4Required: []types.Placement{types.PlacementRemote}}}
 	got := s.awsSigV4FallbackChecks(sc, mp)
-	if len(got) != 1 || !strings.Contains(got[0].Detail, "REFUSED") || !strings.Contains(got[0].Detail, "WARDYN_AWS_SIGV4_REQUIRED") {
-		t.Fatalf("checks = %+v, want one that says the runs are refused", got)
+	if len(got) != 1 || !strings.Contains(got[0].Detail, "REFUSED") || !strings.Contains(got[0].Detail, "WARDYN_AWS_SIGV4_REQUIRED") ||
+		!strings.Contains(got[0].Detail, "REFUSED on the placements remote (") {
+		t.Fatalf("checks = %+v, want one that says the runs are refused on the placement remote", got)
 	}
 }
