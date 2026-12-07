@@ -35,6 +35,11 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 - New `WARDYN_AWS_SIGV4_REQUIRED` setting (flag `-aws-sigv4-required`): a comma list of `remote` and `local`. A run on a listed placement whose AWS lane the proxy does not re-sign is now refused at dispatch, with the reason, instead of getting role credentials in its sandbox. Empty, the default, changes nothing. Boot refuses a value that is not a placement, and a list while `WARDYN_AWS_SIGV4_AT_PROXY` is off.
 
+### Added
+
+- **A shared secret can carry an advisory valid-until date.** `PUT /shared-secrets/{name}` takes an optional `valid_until` (RFC 3339), and `wardyn secret set <name> --shared --valid-until <date>` sends it (a bare `YYYY-MM-DD` is midnight UTC). `GET /shared-secrets` now answers `items` (each `name` with its `valid_until`) beside the unchanged `names`, `wardyn secret list --shared` prints the date, and the SDK adds `SetSharedSecretUntil` and `ListSharedSecretItems`. For an operator, `GET /setup/status` adds a `shared_secret_valid_until:<name>` row for each shared secret: a warning within 14 days of its date and an error once it has passed. The date is advice only: the secret stays usable and nothing deletes it, and it is not the expiry the daily sweep enforces. A `PUT` without `valid_until` clears the date. The date is kept on the secret's own row, so it works the same for a value held in an external store such as `vaultkv` or `azurekv`. `valid_until` on `/me/secrets/{name}` or `/secrets/{name}` is refused with `400` `secret_body_invalid`, where an unknown body field was dropped before.
+- Migration `0469_shared_secret_valid_until` adds the nullable column `secrets.advisory_valid_until`. It is additive and rewrites no row. A rollback to 0.11.1 ignores the column, but 0.11.1 refuses to start on a database that records a migration it does not ship, unless `WARDYN_ALLOW_UNKNOWN_MIGRATIONS=true` is set.
+
 ## [0.11.2-rc.1] — 2026-12-07
 
 ### Fixed

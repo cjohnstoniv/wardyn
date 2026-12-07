@@ -33,7 +33,7 @@
 //     ListSecretsScopedPage, SetSecret, DeleteSecret, ListMySecrets, ListMySecretsPage,
 //     SetMySecret, DeleteMySecret
 //   - shared-secrets (/api/v1/shared-secrets): ListSharedSecrets, ListSharedSecretsPage,
-//     SetSharedSecret, DeleteSharedSecret
+//     ListSharedSecretItems, SetSharedSecret, SetSharedSecretUntil, DeleteSharedSecret
 //   - site-config (/api/v1/site-config): GetSiteConfig, PutSiteConfig, PutSiteConfigResult, PutSiteConfigClearing
 //   - model-providers (/api/v1/model-providers): GetModelProviders — the read only (admin); the PUT and the per-provider
 //     sign-in, credential and service-grant doors are NOT wrapped
@@ -594,6 +594,40 @@ func (c *Client) DeleteMySecret(ctx context.Context, name string) error {
 // fall back to: PUT /api/v1/shared-secrets/{name}. Operator tier only (403 otherwise).
 func (c *Client) SetSharedSecret(ctx context.Context, name, value string) error {
 	return c.do(ctx, http.MethodPut, "/api/v1/shared-secrets/"+url.PathEscape(name), map[string]string{"value": value}, nil)
+}
+
+// SetSharedSecretUntil is SetSharedSecret with an advisory valid-until date: the time the credential stops being
+// good at its issuer. The date is advice only. The list shows it and /setup/status warns within 14 days of it and
+// fails once it has passed, and the secret stays usable. A SetSharedSecret that names no date clears it.
+func (c *Client) SetSharedSecretUntil(ctx context.Context, name, value string, validUntil time.Time) error {
+	body := map[string]string{"value": value, "valid_until": validUntil.UTC().Format(time.RFC3339)}
+	return c.do(ctx, http.MethodPut, "/api/v1/shared-secrets/"+url.PathEscape(name), body, nil)
+}
+
+// SharedSecretItem is one shared secret in GET /api/v1/shared-secrets' items: its name and the advisory
+// valid-until date it was stored with, nil if none. Never the value.
+type SharedSecretItem struct {
+	Name       string     `json:"name"`
+	ValidUntil *time.Time `json:"valid_until,omitempty"`
+}
+
+// ListSharedSecretItems lists the shared service secrets with each one's advisory valid-until date:
+// GET /api/v1/shared-secrets, items. Operator tier only (403 otherwise). A server older than 0.11.2 sends no items,
+// and each name then comes back with no date.
+func (c *Client) ListSharedSecretItems(ctx context.Context, opts ...ListOpts) ([]SharedSecretItem, error) {
+	var out struct {
+		Names []string           `json:"names"`
+		Items []SharedSecretItem `json:"items"`
+	}
+	if err := c.do(ctx, http.MethodGet, appendListOpts("/api/v1/shared-secrets", opts), nil, &out); err != nil {
+		return nil, err
+	}
+	if out.Items == nil {
+		for _, n := range out.Names {
+			out.Items = append(out.Items, SharedSecretItem{Name: n})
+		}
+	}
+	return out.Items, nil
 }
 
 // DeleteSharedSecret removes a shared service secret. DELETE /api/v1/shared-secrets/{name}.

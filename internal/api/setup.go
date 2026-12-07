@@ -320,6 +320,8 @@ func (s *Server) operatorSetupRows(ctx context.Context, rnr SetupRunner, siteCfg
 	// runner_limits (runners that take no run until limits are set) and credential_delivery (stored
 	// delivery rows the server cannot build), and default_barrier_unset. Never Blocking.
 	checks = append(checks, s.runnerPolicyRows(ctx, rnr)...)
+	// shared_secret_valid_until: shared secrets near or past the advisory date given for them. Never Blocking.
+	checks = append(checks, s.sharedSecretValidUntilRows(ctx)...)
 	// recording: whether session recording is on, and how to turn it on. Never Blocking.
 	checks = append(checks, s.recordingRows()...)
 	// runner_arch_images: image keys with no image for a registered runner's architecture. Never Blocking.
