@@ -107,7 +107,7 @@ describe("OS row: macOS offered (frames 1 and 3)", { timeout: 20_000 }, () => {
   });
 });
 
-describe("OS row: macOS chosen (frame 2, M-N2 frame 1)", { timeout: 20_000 }, () => {
+describe("OS row: macOS chosen (frame 2)", { timeout: 20_000 }, () => {
   it("offers the window in the view-only line only while the site's window switch is on", async () => {
     show(AGENT, { features: { macos_vms: true, mac_window: true } } as unknown as SetupStatus, READY);
     await chooseVM();

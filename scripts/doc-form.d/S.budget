@@ -334,10 +334,10 @@
 # docs/sdk.md 29592 measured at the rc.17 w4a merge of the data-out run page: 29566 plus its +26 (29577 over 29551).
 # docs/sdk.md 30105 = ours 30088 + theirs 29609 - base 29592 at the 0.10 merge of the zero egress work.
 # docs/sdk.md 30135 = ours 30105 + theirs 29622 - base 29592 at the 0.10 W7 merge of surface.
-# docs/sdk.md 30129 = ours 29633 + theirs 30088 - base 29592 at the 0.10 W7 merge of an earlier lane.
-# docs/sdk.md 30625 = ours 30129 + theirs 30127 - base 29631 at the 0.10 W7 merge of an earlier lane.
+# docs/sdk.md 30129 = ours 29633 + theirs 30088 - base 29592 at a 0.10 merge of an earlier lane.
+# docs/sdk.md 30625 = ours 30129 + theirs 30127 - base 29631 at a 0.10 merge of an earlier lane.
 # docs/sdk.md 30672 = ours 30135 + theirs 30625 - base 30088 at the 0.10 W7 merge of host-rule-holds.
-# docs/sdk.md 30215 = ours 29719 + theirs 30088 - base 29592 at the 0.10 W7 merge of an earlier lane.
+# docs/sdk.md 30215 = ours 29719 + theirs 30088 - base 29592 at a 0.10 merge of an earlier lane.
 # docs/sdk.md 31212 = ours 30672 + theirs 30628 - base 30088 at the 0.10 W7 merge of egress-edit.
 # docs/sdk.md 31262 = ours 31212 + theirs 30678 - base 30628 at the 0.10 W7 merge of egress-edit.
 # docs/sdk.md 31284 = ours 31262 + theirs 30700 - base 30678 at the 0.10 W7 merge of egress-edit.
