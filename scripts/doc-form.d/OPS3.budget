@@ -204,7 +204,7 @@ docs/operations/custom-components.md=1761 share=35 # 1761 measured (+37: the con
 # docs/operations/api-tokens.md 6529 adds 4 over 6525, measured (rc.8 cumulative review: only an upgraded connection an inbound token opened is re-checked).
 # docs/operations/api-tokens.md 6704 = ours 6691 + theirs 6561 - base 6548 at the 0.10 W7 merge of the workload preview change.
 # docs/operations/api-tokens.md 6598 in the identity batch: +50 (rc.14, measured 6598: the portal revoke's cut_in_flight option in the table and the Revocation list); earlier: a which-credential table added, offset by release narration and two internal details cut (-2)
-# docs/operations/api-tokens.md 6928 = ours 6911 + theirs 6800 - base 6783 at the 0.10 W7 merge of the 0.10 W7 merge of lane/016-approvers-docs into the rc.16 w3 batch D train.
+# docs/operations/api-tokens.md 6928 = ours 6911 + theirs 6800 - base 6783 at the 0.10 W7 merge of the 0.10 W7 merge into the rc.16 w3 batch D train.
 # docs/operations/api-tokens.md 11335 measured at the rc.5 train merge of inbound-1d.
 # docs/operations/api-tokens.md 11241 measured at the rc.5 train merge of id-model-wu5.
 # docs/operations/api-tokens.md 11347 measured at the rc.5 join merge of the G5 sub-train (ours 11335, theirs 11241).
