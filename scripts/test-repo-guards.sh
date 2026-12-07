@@ -161,7 +161,7 @@ NOTIFY_EXEMPT="e2e-live notify-new-lanes migration-merge-check test-e2e-concurre
 # (the e2e quarantine's rule, #3219). Past it this guard fails until the job joins notify-new-lanes.needs
 # and release.yml's watched= (green-by-tree.sh matches a matrix job's "name (leg)" rows, #3439), or the
 # date is renewed in a reviewed change. Empty while no job is waiting.
-NOTIFY_EXEMPT_UNTIL="kind-node-restart=2026-12-06 kind-agent-sandbox-keep-walk=2026-12-06 released-agent-base-run=2026-12-06 cp-outage-kind=2026-12-08 cp-outage-compose=2026-12-08 cp-outage-weekly=2026-12-08 kind-outage-recover-walk=2026-12-08 kind-server-outage-walk=2026-12-10 outage-recover-docker-weekly=2026-12-08 kind-tetragon-enforce-qual=2026-12-17"
+NOTIFY_EXEMPT_UNTIL="kind-node-restart=2026-12-20 kind-agent-sandbox-keep-walk=2026-12-20 released-agent-base-run=2026-12-20 cp-outage-kind=2026-12-20 cp-outage-compose=2026-12-20 cp-outage-weekly=2026-12-20 kind-outage-recover-walk=2026-12-20 kind-server-outage-walk=2026-12-20 outage-recover-docker-weekly=2026-12-20 kind-tetragon-enforce-qual=2026-12-17"
 # notify_exempt_until_problems "<job=date ...>" "<exempt jobs>" <today>: one line per bad entry.
 notify_exempt_until_problems() {
     local pair job until max
