@@ -640,10 +640,11 @@ func TestLiteralIPRedirectDocsNameThePortScope(t *testing.T) {
 // actual scope — or rather its absence.
 //
 // The substitution and the token plan are both scoped to a run that reaches
-// one of the redirect's public hosts; appendNetworkRedirectDenials takes no
-// such scope input at all (just the running deny-list and the site config),
-// so it denies a network-only row's From host in every run regardless. The
-// two-tier table and prose described only the two scoped effects.
+// one of the redirect's public hosts; appendNetworkRedirectDenials' network-only
+// branch reads no such scope (its preDomains input is read only for an
+// ecosystem row's second-port refusal), so it denies a network-only row's From
+// host in every run regardless. The two-tier table and prose described only the
+// two scoped effects.
 func TestOperationsDocNamesTheUnscopedNetworkRedirectDeny(t *testing.T) {
 	src := readSrc(t, "internal", "api", "workspace_egress.go")
 	// preDomains is the run's own egress, read only for an ecosystem row's second-port refusal; a network-only row's

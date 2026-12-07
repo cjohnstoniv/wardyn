@@ -174,13 +174,13 @@ describe("AppShell route announcement", () => {
 
   // The cold-load probe asserts no timer is pending once the console is entered. The title and focus work uses
   // observers only. jsdom queues its own setImmediate on every element.focus() (its selection task), which is
-  // not the shell's, so only setTimeout and setInterval are faked here. jsdom 31 also runs its focus fixup on
+  // not the shell's, so only the timeout and interval functions are faked here. jsdom 31 also runs its focus fixup on
   // its own setInterval, re-armed by every DOM change; that one runs on the real clock so the count is the page's.
   it("schedules no timer from the shell on a navigation", async () => {
     renderShell();
     await screen.findByRole("heading", { name: "Screen A" });
     const native = { setInterval: globalThis.setInterval, clearInterval: globalThis.clearInterval };
-    vi.useFakeTimers({ toFake: ["setTimeout", "setInterval"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "setInterval", "clearTimeout", "clearInterval"] });
     const scheduled: string[] = [];
     const jsdomIntervals = new Set<unknown>();
     for (const name of ["setTimeout", "setInterval"] as const) {
