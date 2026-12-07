@@ -623,8 +623,8 @@ func (s *Server) auditQueueStart(st *queuedStart, started, anchor types.AgentRun
 		"waited_sec": int(started.AdmittedAt.Sub(st.entry.QueuedAt).Seconds()), "pool_id": st.entry.PoolID, "jti": jti,
 		"limits":            map[string]any{"ends_at": anchor.EndsAt, "lifetime_cap_at": anchor.LifetimeCapAt, "run_limits": anchor.RunLimits},
 		"resources_applied": st.f.place.applied,
-		// The class the run started under: the one its create resolved, whoever chose it then.
-		"confinement_class": started.ConfinementClass,
+		// The class the run started under: the one its create resolved, whoever chose it then, and what enforces it.
+		"confinement_class": started.ConfinementClass, "confinement_boundary": confinementBoundary(started.MachineKind),
 	}
 	// The service advisory as the start left the run: the 201's was read before its limits were captured,
 	// and a profile can change while the run waits.

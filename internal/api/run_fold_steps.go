@@ -338,13 +338,16 @@ func (s *Server) stepBaseline(f *runFold, rec *foldRecorder) bool {
 // Review reads the advertised classes best-effort for the default class; the
 // preview probes no runner.
 func (s *Server) stepConfinement(f *runFold, rec *foldRecorder) bool {
+	f.place.vm = vmBoundaryCounts(f.req.MachineKind, f.ceiling, s.cfg.IgnoreVMBoundary)
+	f.place.strongest, f.place.interactive = strongestOffered(f.ceiling), f.req.Interactive
+	f.placed.vm = f.place.vm
 	floor := confinementFloor(*f.req, f.carriedImage, f.wsRefs, f.comps, f.spec, f.ceiling)
 	if f.mode == foldCreate {
 		var ok bool
-		f.enforced, f.confinementDefault, ok = s.resolveEnforcedConfinement(f.r.Context(), f.w, requestPlacement(*f.req), requestRunnerID(*f.req), floor, f.reqCC, f.baseline, f.place)
+		f.enforced, f.confinementDefault, f.confinementStrongest, ok = s.enforceConfinement(f.r.Context(), f.w, requestPlacement(*f.req), requestRunnerID(*f.req), floor, f.reqCC, f.baseline, f.place)
 		return ok && !f.place.barrierRefusal(f.enforced).write(s, f.w, f.r)
 	}
-	var advertised []types.ConfinementClass
+	var advertised, execLess []types.ConfinementClass
 	if f.mode == foldPreflight {
 		reqCC, ok := parseConfinementClass(f.req.ConfinementClass)
 		if !ok {
@@ -352,12 +355,12 @@ func (s *Server) stepConfinement(f *runFold, rec *foldRecorder) bool {
 			return false
 		}
 		f.reqCC = reqCC
-		advertised, f.placed.read = s.advertisedConfinementRead(f.r.Context(), *f.req)
+		advertised, execLess, f.placed.read = s.advertisedConfinementRead(f.r.Context(), *f.req)
 	}
 	// A pooled run's default class comes from its candidates at every door, the preview included, so the
 	// three doors promise one barrier.
 	if offered := f.place.offeredClasses(); offered != nil {
-		advertised, f.placed.read = offered, true
+		advertised, execLess, f.placed.read = offered, f.place.execLessClasses(), true
 	}
 	f.placed.classes = advertised
 	enforced, source, raised, err := resolveConfinement(floor, f.reqCC, advertised, f.place.orgBarrier, f.baseline)
@@ -365,6 +368,10 @@ func (s *Server) stepConfinement(f *runFold, rec *foldRecorder) bool {
 		writeErrorReason(f.w, http.StatusUnprocessableEntity, reasonConfinementClassConflict, err.Error())
 		return false
 	}
+	// An unread placement is checked at the runner, as Review's backend row says: no VM boundary is counted there.
+	vm := f.place.vm && f.placed.read
+	enforced, source, f.confinementStrongest = raiseResolved(enforced, source, advertised, execLess, f.place.strongestRaise(vm))
+	enforced = vmClass(advertised, enforced, vm)
 	f.enforced, f.confinementDefault, f.confinementRaised = enforced, source, raised
 	if f.mode == foldPreflight {
 		f.barrierOptions = draftBarrierOptions(f.place, f.ceiling, floor, f.baseline)

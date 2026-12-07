@@ -40,6 +40,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - The accessible label of a unit admin's Walls search results list now names the filters unit search accepts, not the security admin's `runner:` filter.
 - An organisation component's plain config may now set `npm_config_cache`, the one lower-case name a component's config accepts, and replaces the value dispatch set, as it does for the Go cache paths; a person's own saved or inline component still never does. The name applies to the run's agent, not to a local MCP server's sandbox, which refuses it when the component is saved. The custom component form in the console accepts it as a setting too. The full agent image's login profile keeps a value already set, so this needs the refreshed image too.
 - On a macOS VM run, refusals of three more of Apple's background service hosts (`pancake.apple.com`, `configuration.apple.com` and `updates-http.cdn-apple.com`) carry `dest_category: apple_system_service`, so `exclude_dest_category=apple_system_service` drops them as it does the others.
+- A virtual machine run now meets a CC3 confinement floor or request with its own VM boundary, so a macOS VM run on a Mac runner is no longer refused for one; the run is recorded `CC3`, and the runner is still asked to accept it at the strongest class the runner offers, which routes the run and does not change the VM's isolation. A governance profile that sets `confinement_floors.ignore_vm_boundary`, or a deployment that sets `WARDYN_CONFINEMENT_IGNORE_VM_BOUNDARY` (chart `runner.ignoreVMBoundary`), keeps the old rule, holding a VM run to its runner's container classes. The `run.create` and `run.queue.start` audit rows and a run preview's answer now carry `confinement_boundary` (`vm` or `container`), so a VM run can be told from a container run with the same class. A 0.11.1 server ignores `ignore_vm_boundary` in a stored profile, and saving the profile there drops it; set it again after upgrading back.
 
 ### Changed
 
@@ -56,6 +57,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 - Image signature checks can read run images from Azure Container Registries with wardynd's own workload identity: list the registries in `WARDYN_REGISTRY_ACR_IDENTITY_HOSTS` (chart `imageAdmission.azureWorkloadIdentityRegistries`). A registry the registry auth file has an entry for still uses that entry.
 - A run preview and `POST /runs` now check the run's confinement floor and placement before refusing an image that is not registered or cannot be built. That refusal from a preview names the class the run would get (`enforced_confinement_class`), why it was raised and whether the target offers it (`confinement_class_offered`).
+
+### Added
+
+- A governance profile's `confinement_floors` can set `strongest_offered`: every run under it takes the strongest confinement class its placement offers at or above its minimum, raising an organisation default or a weaker requested class, and `run.create` says so in `confinement_raised_by`. A 0.11.1 server ignores the setting in a stored profile, so after a downgrade runs take the classes they took before; saving the profile there drops it, so set it again after upgrading back.
 
 ## [0.11.1] — 2026-12-07
 

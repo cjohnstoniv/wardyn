@@ -6,8 +6,8 @@ package api
 import (
 	"context"
 	"errors"
-	"slices"
 
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/setup"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -19,20 +19,22 @@ import (
 type backendPlacement struct {
 	classes []types.ConfinementClass
 	read    bool
+	// vm: the run is a virtual machine whose own boundary meets a CC3 class (vmBoundaryCounts).
+	vm bool
 }
 
-// advertisedConfinementRead is advertisedConfinement that also says whether the placement could be read:
-// an offline runner is read=false. A deployment with no executor at all is read, with no class: nothing will
-// answer at launch, so the row is missing, not left to a runner that does not exist.
-func (s *Server) advertisedConfinementRead(ctx context.Context, req createRunRequest) ([]types.ConfinementClass, bool) {
+// advertisedConfinementRead is advertisedConfinement with the classes the placement runs exec-less, and whether
+// the placement could be read: an offline runner is read=false. A deployment with no executor at all is read, with
+// no class: nothing will answer at launch, so the row is missing, not left to a runner that does not exist.
+func (s *Server) advertisedConfinementRead(ctx context.Context, req createRunRequest) (classes, execLess []types.ConfinementClass, read bool) {
 	pc, err := s.requestCapabilities(ctx, req)
 	if errors.Is(err, errNoRemoteExecutor) {
-		return nil, true
+		return nil, nil, true
 	}
 	if err != nil {
-		return nil, false
+		return nil, nil, false
 	}
-	return pc.ConfinementClasses, true
+	return pc.ConfinementClasses, runner.ExecLessOf(pc.Resolved), true
 }
 
 // placedBackendItem completes the "backend" row from the placement's own barriers, by the same membership
@@ -43,7 +45,7 @@ func placedBackendItem(it SetupItem, final types.ConfinementClass, placed backen
 	case !placed.read:
 		it.Status = "unverified"
 		it.Detail = "Checked at the runner when the run starts."
-	case slices.Contains(placed.classes, final):
+	case classEnforced(placed.classes, final, placed.vm):
 		it.Status = "satisfied"
 	default:
 		return backendMissingItem(it, final)

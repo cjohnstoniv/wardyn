@@ -653,7 +653,12 @@ awsSSOProxyInject: ""
 # request is evicted or OOM-killed first under node pressure. The proxy pod stays Guaranteed.
 # This block sizes a run; where a sandbox pod is placed (nodeSelector, tolerations, affinity,
 # priorityClassName, podAnnotations, podLabels) is k8s.sandbox.*, not runner.sandbox.*.
+#
+# ignoreVMBoundary (WARDYN_CONFINEMENT_IGNORE_VM_BOUNDARY): true stops a virtual machine run's own
+# boundary meeting a confinement class for every run, runs no governance profile governs included;
+# a VM run is then held to its runner's container classes. false (the default) lets it count.
 runner:
+  ignoreVMBoundary: false
   sandbox:
     requestRatio: ""
     defaultResources:

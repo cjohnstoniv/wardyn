@@ -133,6 +133,9 @@ type runFold struct {
 	containers []types.RunExtraContainer // the run's extras with their verdicts (stepContainerAdmission); nil for none
 	// windowsFold is stepWindowsImage's: a windows_vm run's registered image and the seat it takes.
 	windowsFold
+
+	// confinementStrongest: the profile's strongest_offered raised enforced (raiseToStrongest).
+	confinementStrongest bool
 }
 
 // runFoldStep is one gate or fold of the shared sequence. run writes its own
