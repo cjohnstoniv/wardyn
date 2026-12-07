@@ -68,6 +68,9 @@ func TestCheckSSHMode(t *testing.T) {
 // A real x/crypto handshake: a client offering only the hybrid connects to the standard list, and a client
 // without it is refused under require.
 func TestSSHKeyExchanges_NegotiatesTheHybrid(t *testing.T) {
+	if fips140.Enforced() {
+		t.Skip("in fips140=only the hybrid's X25519 half and x/crypto's GCM transport are refused, so no handshake can run; TestSSHKeyExchanges_PerFIPSMode checks the list")
+	}
 	if err := sshHandshake(t, SSHKeyExchanges(false, false), []string{ssh.KeyExchangeMLKEM768X25519}); err != nil {
 		t.Fatalf("standard list vs hybrid-only client: %v", err)
 	}

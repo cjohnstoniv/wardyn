@@ -169,8 +169,8 @@ func TestPostQuantumPage_CellsCarryPostureText(t *testing.T) {
 			if v.fips && l.ID != "audit-checkpoints" {
 				continue // the FIPS group and exchange lists are checked by the peers and SSH rows' own tests
 			}
-			if l.ID == "ssh-gateway" && fips140.Enabled() {
-				continue // x/crypto filters the list by this process's own FIPS mode; TestSSHKeyExchanges_PerFIPSMode checks each mode
+			if l.ID == "ssh-gateway" && fips140.Enabled() && !v.sshOff {
+				continue // x/crypto filters the list by this process's own FIPS mode; TestSSHKeyExchanges_PerFIPSMode checks each mode; the off row does not depend on it
 			}
 			for col, pair := range map[string][2]string{"configured": {row.configured, l.Configured}, "observed": {row.observed, l.Observed}, "classical": {row.classical, l.CertAuth}} {
 				if !strings.Contains(norm(pair[0]), norm(pair[1])) {
