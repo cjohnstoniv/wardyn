@@ -27,6 +27,9 @@ type Meta struct {
 	// ExpiresAt is the latest time a stored sign-in can still be used or
 	// renewed; nil for a key or token.
 	ExpiresAt *time.Time
+	// ValidUntil is the advisory date an operator gave for the value (WithValidUntil); nil if none.
+	// Nothing acts on it: it is not ExpiresAt, and the sweep never reads it.
+	ValidUntil *time.Time
 }
 
 // MetaStore is the row metadata a store keeps beside its values (the pg store,

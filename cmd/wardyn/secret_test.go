@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -294,6 +295,46 @@ func TestSecretListChoosesItsRoute(t *testing.T) {
 	defer srv.Close()
 	if _, err := operatorCommand(t, srv.URL, "", "secret", "list", "--personal", "--shared"); err == nil {
 		t.Error("--personal with --shared was accepted")
+	}
+}
+
+// `secret set --shared --valid-until` sends the date, a set without it sends none, and `--valid-until` without
+// --shared is refused before stdin is read; `secret list --shared` prints a date beside its name.
+func TestSecretSharedValidUntil(t *testing.T) {
+	var body map[string]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"names":["a-key","b-key"],"items":[{"name":"a-key"},{"name":"b-key","valid_until":"2027-03-01T00:00:00Z"}]}`))
+			return
+		}
+		body = map[string]string{}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	for _, c := range []struct{ arg, want string }{{"2027-03-01", "2027-03-01T00:00:00Z"}, {"2027-03-01T10:00:00+02:00", "2027-03-01T08:00:00Z"}, {"", ""}} {
+		args := []string{"secret", "set", "demo", "--shared"}
+		if c.arg != "" {
+			args = append(args, "--valid-until", c.arg)
+		}
+		if _, err := operatorCommand(t, srv.URL, "synthetic-secret\n", args...); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		if body["valid_until"] != c.want {
+			t.Errorf("%v sent valid_until %q, want %q", args, body["valid_until"], c.want)
+		}
+	}
+	for _, args := range [][]string{
+		{"secret", "set", "demo", "--valid-until", "2027-03-01"},
+		{"secret", "set", "demo", "--shared", "--valid-until", "next spring"},
+	} {
+		if _, err := operatorCommand(t, srv.URL, "", args...); err == nil || !strings.Contains(err.Error(), "--valid-until") {
+			t.Errorf("%v = %v, want a --valid-until refusal before stdin is read", args, err)
+		}
+	}
+	out, err := operatorCommand(t, srv.URL, "", "secret", "list", "--shared")
+	if err != nil || out != "a-key\nb-key\t(valid until 2027-03-01T00:00:00Z)\n" {
+		t.Errorf("list --shared = %q, %v", out, err)
 	}
 }
 
