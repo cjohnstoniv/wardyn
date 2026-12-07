@@ -15,6 +15,7 @@
 import * as React from "react";
 import { approvalNotify, type ApprovalNotifyStatus } from "../../../lib/api/approval-notify";
 import { Button } from "../../ui/button";
+import { HttpError, TIMEOUT_STATUS } from "../../../lib/api/core";
 import { absoluteTime, relativeTime } from "../../../lib/format";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../ui/table";
 import { Mono } from "../../wardyn/code-block";
@@ -22,6 +23,24 @@ import { CollapsibleCard } from "../../wardyn/collapsible-card";
 import { APPROVAL_NOTIFY as COPY } from "../../wardyn/copy/approval-notify";
 import { ErrorState, failureSentence, TableSkeleton } from "../../wardyn/states";
 import { CARD_STATUS } from "../../wardyn/copy/card-status";
+
+/** The sentence for a test that did not report a result. The server's own sentence is for an answer that says it did not
+ *  send: a 4xx that carries a reason (a refused id, the rate limit, a tier refusal). Everything else leaves the outcome
+ *  unknown, because the server may still have sent: no HTTP answer, a timeout, a 5xx, an answer with no reason or
+ *  "internal_error", and a 2xx the client could not read as a result. */
+function refusalSentence(e: unknown): string {
+  if (
+    e instanceof HttpError &&
+    e.status !== TIMEOUT_STATUS &&
+    e.status >= 400 &&
+    e.status < 500 &&
+    e.reason &&
+    e.reason !== "internal_error"
+  ) {
+    return failureSentence(e) ?? COPY.TEST.NO_RESULT;
+  }
+  return COPY.TEST.NO_RESULT;
+}
 
 /** One row's latest test: what the endpoint answered, or the sentence the server (or the default) gave. */
 type TestOutcome =
@@ -50,25 +69,15 @@ export function ApprovalNotifyCard() {
   React.useEffect(load, [load]);
 
   const [sending, setSending] = React.useState<ReadonlySet<string>>(new Set());
-  const [outcomes, setOutcomes] = React.useState<Record<string, TestOutcome>>({});
+  // A Map, not a plain object: "constructor" and "__proto__" are valid channel ids.
+  const [outcomes, setOutcomes] = React.useState<ReadonlyMap<string, TestOutcome>>(new Map());
+  const setOutcome = (id: string, o: TestOutcome) => setOutcomes((m) => new Map(m).set(id, o));
   const sendTest = (id: string) => {
     setSending((s) => new Set(s).add(id));
     approvalNotify
       .sendTest(id)
-      .then((r) =>
-        setOutcomes((o) => ({
-          ...o,
-          [id]: r.accepted ? { kind: "accepted", at: r.at } : { kind: "failed", at: r.at, error: r.error ?? "" },
-        })),
-      )
-      .catch((e) =>
-        setOutcomes((o) => ({
-          ...o,
-          // A failure with no HTTP answer (network, timeout, an unreadable body) does not say the server did not
-          // send, so it is never worded as one. The server's own sentences are for answers known not to have sent.
-          [id]: { kind: "refused", message: e instanceof SyntaxError ? COPY.TEST.NO_RESULT : (failureSentence(e) ?? COPY.TEST.NO_RESULT) },
-        })),
-      )
+      .then((r) => setOutcome(id, r.accepted ? { kind: "accepted", at: r.at } : { kind: "failed", at: r.at, error: r.error ?? "" }))
+      .catch((e) => setOutcome(id, { kind: "refused", message: refusalSentence(e) }))
       .finally(() =>
         setSending((s) => {
           const next = new Set(s);
@@ -173,7 +182,7 @@ export function ApprovalNotifyCard() {
                       </Button>
                       {/* Always rendered, so a screen reader announces the line when it appears or changes. */}
                       <div role="status" aria-live="polite" className="mt-1 text-meta text-muted-foreground">
-                        <TestResultLine outcome={outcomes[c.id]} />
+                        <TestResultLine outcome={outcomes.get(c.id)} />
                       </div>
                     </TableCell>
                   </TableRow>

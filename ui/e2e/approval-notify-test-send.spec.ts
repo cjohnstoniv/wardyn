@@ -48,7 +48,7 @@ test.describe("Admin Settings — Approval notifications: Send test (#4675)", ()
     await expect(first.getByText(/^Test accepted · /)).toBeVisible();
     expect(posted).toEqual(["/api/v1/approval-notify/channels/sec-oncall/test"]);
     // The health columns are the status read's, so a test moves neither, and the other row stays quiet.
-    await expect(first.getByText("4m ago")).toBeVisible();
+    await expect(first.getByText(/^\dm ago$/)).toBeVisible();
     await expect(second.getByText(/Test (accepted|failed)/)).toHaveCount(0);
 
     await second.getByRole("button", { name: "Send test to platform" }).click();

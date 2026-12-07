@@ -39,8 +39,22 @@ export const approvalNotify = {
     const res = await wfetch("/approval-notify/status", { method: "GET" });
     return asJson<ApprovalNotifyStatus>(res);
   },
+  /** A write, so it names the person this tab confirmed (asPerson): a cookie another tab switched to someone else is
+   *  refused by the server, and nothing is sent. The answer is validated, not just cast: an answer that does not read
+   *  as a test result rejects with a SyntaxError, which the card words as "no result", since the server may have sent. */
   async sendTest(id: string): Promise<ApprovalNotifyTestResult> {
-    const res = await wfetch(`/approval-notify/channels/${encodeURIComponent(id)}/test`, { method: "POST" });
-    return asJson<ApprovalNotifyTestResult>(res);
+    const res = await wfetch(`/approval-notify/channels/${encodeURIComponent(id)}/test`, { method: "POST", asPerson: true });
+    const body = await asJson<Partial<ApprovalNotifyTestResult> | null>(res);
+    if (
+      !body ||
+      typeof body.accepted !== "boolean" ||
+      typeof body.at !== "string" ||
+      Number.isNaN(Date.parse(body.at)) ||
+      body.channel !== id ||
+      (body.error !== undefined && typeof body.error !== "string")
+    ) {
+      throw new SyntaxError("approval notify test answer is not a test result");
+    }
+    return body as ApprovalNotifyTestResult;
   },
 };
