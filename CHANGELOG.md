@@ -13,7 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
-- The run page's header shows the run's own recorded exit code, zero included, when the audit slice it holds has no `run.complete` row; the audit row is the fallback for an older run, and a driver's negative stand-in, a lost kernel policy's code, a diagnostic row and a row for an agent that never started are not shown as the agent's exit.
+- The run page's header shows the run's own recorded exit code, zero included, when the audit slice it holds has no `run.complete` row; the audit row is the fallback for an older run, and a driver's negative stand-in, the code of a row marked `kernel_enforce_lost`, a diagnostic row and a row for an agent that never started are not shown as the agent's exit.
 - `wardyn session list` shows an unrevoked token past its expiry as `expired`, not `active`.
 - `wardyn run --wait` follows a truncated page of a failed run's `run.complete` rows, so a row on a later page is no longer missed.
 - `wardyn run get` and the run page's Credentials card show why a run's `az` sign-in was skipped (the `run.ado_cli.skip` row), as they do for a declined Azure DevOps lane. The console reads the audit rows it already loads, so on a run with a very long trail the row can be missing from its view; `wardyn run get` reads the row itself.
