@@ -82,7 +82,7 @@ func (s *Server) handleInternalKillChildRun(w http.ResponseWriter, r *http.Reque
 	defer cancel()
 	cascadeCtx = withKillConfirm(cascadeCtx, child.State == types.RunKilled)
 
-	applied, killData, serr := s.killLiveRun(cascadeCtx, child, types.ActorAgent, claims.SPIFFEID, false)
+	applied, killData, serr := s.killLiveRun(cascadeCtx, child, types.ActorAgent, claims.SPIFFEID, false, nil)
 	if serr != nil {
 		writeServerError(w, r, "update run state", serr)
 		return
