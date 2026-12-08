@@ -4,6 +4,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/secretstore/kek"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -222,6 +224,7 @@ func TestPodAdoptionRefusalHints(t *testing.T) {
 		{"a contested ticket", &runner.AdoptionRefusal{Field: "metadata.annotations[wardyn.dev/run-ticket]"}, "more than one pod carries this run's ticket"},
 		{"a namespace or network policy not ready", &runner.AdoptionRefusal{Pod: "app-pod"}, "network policy in it, was not ready"},
 		{"a mismatch", &runner.AdoptionRefusal{Field: "spec.containers[0].image", Pod: "app-pod"}, "did not match it: spec.containers[0].image"},
+		{"a pod whose ticket changed", &runner.AdoptionRefusal{Field: "metadata.annotations[wardyn.dev/run-ticket]", Pod: "app-pod"}, "did not match it: metadata.annotations[wardyn.dev/run-ticket]"},
 	} {
 		if got := podAdoptionRefusalHint(tc.ar, adoptNamespace); !strings.Contains(got, tc.want) {
 			t.Errorf("%s: hint = %q, want it to contain %q", tc.name, got, tc.want)
@@ -263,6 +266,50 @@ func TestAdoptedRunWithStoredGrantFailsDispatch(t *testing.T) {
 	}
 	if ev := findAudit(audit.snapshot(), run.ID, "run.pod_adoption", "failure"); ev == nil || !strings.Contains(string(ev.Data), `"namespace":"`+adoptNamespace+`"`) {
 		t.Errorf("run.pod_adoption failure row = %v, want the namespace", ev)
+	}
+}
+
+// dispatchAdopted runs dispatchRun for a pending adopted background run that has no stored grant rows, with p, and
+// returns the runner, the store, the audit recorder and the run.
+func dispatchAdopted(t *testing.T, p dispatchParams) (*fakeRunner, *dispatchTestStore, *recRecorder, types.AgentRun) {
+	t.Helper()
+	fr := &fakeRunner{}
+	srv, base, audit, run := dispatchTeardownFixture(t, fr, types.RunPending)
+	run.Experience = types.ExperienceBackground
+	srv.cfg.Store = &grantAdoptStore{dispatchTestStore: base, row: &types.RunPodAdoption{Namespace: adoptNamespace, TicketSHA256: make([]byte, 32),
+		Containers: []types.RunAdoptedContainer{{Name: "app", Image: adoptedImage, CPUMillis: 100, MemoryMiB: 128}}}}
+	p.RunToken, p.Image = "run-token", "wardyn/claude-code:latest"
+	p.Policy.MinConfinementClass = types.CC1
+	srv.dispatchRun(context.Background(), run, ceilingForDispatch(governanceCeiling{}, adoEntraUngraded(), bedrockCredUngraded()), p)
+	return fr, base, audit, run
+}
+
+// TestAdoptedRunWithAProxyCredentialFailsDispatch: with no grant row, a credential that joins the run's proxy during
+// dispatch (here an injection, as a component authors) fails the run at applyPodAdoption with the credential sentence
+// and the run.create failure row naming it; no sandbox is created. The backstop is not the grant-row check's.
+func TestAdoptedRunWithAProxyCredentialFailsDispatch(t *testing.T) {
+	fr, st, audit, run := dispatchAdopted(t, dispatchParams{
+		Policy:     types.RunPolicySpec{AllowedDomains: []string{"kept.example"}},
+		Injections: []runner.InjectionGrant{componentRule("kept.example")},
+		Components: componentDispatch{MITMHosts: []string{"kept.example:443"}},
+	})
+	if fr.createCalls != 0 || st.State() != types.RunFailed || st.FailureHint() != adoptedCredentialsHint {
+		t.Errorf("creates = %d, state %s, hint %q; want no create, FAILED and the credential sentence", fr.createCalls, st.State(), st.FailureHint())
+	}
+	if ev := findAudit(audit.snapshot(), run.ID, "run.create", "failure"); ev == nil || !strings.Contains(string(ev.Data), reasonPodAdoptionRefused) || !strings.Contains(string(ev.Data), `"Injection"`) {
+		t.Errorf("run.create failure row = %v, want reason %s and the Injection field named", ev, reasonPodAdoptionRefused)
+	}
+}
+
+// TestAdoptedRunCleanDispatchCreatesOnce: an adopted run that carries no credential goes through every step of dispatch
+// to its one CreateSandbox, with the adoption terms on the spec. A step that always set a checked field would fail it.
+func TestAdoptedRunCleanDispatchCreatesOnce(t *testing.T) {
+	fr, st, _, _ := dispatchAdopted(t, dispatchParams{})
+	if fr.createCalls != 1 {
+		t.Fatalf("CreateSandbox calls = %d (state %s, hint %q), want 1", fr.createCalls, st.State(), st.FailureHint())
+	}
+	if pa := fr.lastSpec.PodAdoption; pa == nil || pa.Namespace != adoptNamespace || fr.lastSpec.GateAgent {
+		t.Errorf("the created spec's adoption = %+v, gate agent %v; want the namespace and no agent gate", pa, fr.lastSpec.GateAgent)
 	}
 }
 
@@ -313,6 +360,31 @@ func TestAdoptedRecordingOffResolvesTheChoice(t *testing.T) {
 			t.Errorf("run.create failure row = %v, want recording_floor walls", ev)
 		}
 	})
+	t.Run("a level the policy or the organisation chooses fails the run", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			policy types.RunPolicySpec
+			site   types.SiteConfig
+			want   string
+		}{
+			{"the policy's own level", types.RunPolicySpec{Recording: types.RecordingTerminal}, types.SiteConfig{}, "this run's policy sets a session recording level"},
+			{"the organisation's unlocked default", types.RunPolicySpec{}, types.SiteConfig{Recording: &types.SiteRecording{Level: types.RecordingTerminal}}, "your organisation's default session recording level"},
+		} {
+			srv, st, audit, run := dispatchTeardownFixture(t, &fakeRunner{}, types.RunStarting)
+			srv.cfg.RecordingStore = fsRecordingStore(t)
+			var spec runner.SandboxSpec
+			if srv.adoptedRecordingOff(context.Background(), &run, &spec, tc.policy, dispatchCeiling{}, tc.site, nil) {
+				t.Fatalf("%s: adoptedRecordingOff = true, want the run failed", tc.name)
+			}
+			if st.State() != types.RunFailed || !strings.Contains(st.FailureHint(), tc.want) || spec.Record != nil || run.NotRecorded != "" {
+				t.Errorf("%s: state %s, hint %q, record %v, not_recorded %q; want FAILED naming %q and no recording decision", tc.name, st.State(), st.FailureHint(), spec.Record, run.NotRecorded, tc.want)
+			}
+			if ev := findAudit(audit.snapshot(), run.ID, "run.create", "failure"); ev == nil || !strings.Contains(string(ev.Data), `"recording_level":"terminal"`) ||
+				!strings.Contains(string(ev.Data), reasonPodAdoptionRefused) {
+				t.Errorf("%s: run.create failure row = %v, want reason %s and recording_level terminal", tc.name, ev, reasonPodAdoptionRefused)
+			}
+		}
+	})
 	t.Run("nothing requires it", func(t *testing.T) {
 		for _, tc := range []struct {
 			name   string
@@ -332,6 +404,30 @@ func TestAdoptedRecordingOffResolvesTheChoice(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestAdoptedRecordingLevelRefusal: a level the policy or the organisation's default chooses above off is refused, whoever
+// chose it; off chosen, or nothing chosen (the level an organisation that chose none gives is nobody's choice), is not.
+func TestAdoptedRecordingLevelRefusal(t *testing.T) {
+	terminal, off := types.RecordingTerminal, types.RecordingOff
+	for _, tc := range []struct {
+		name   string
+		choice types.RecordingChoice
+		want   string // "" passes
+	}{
+		{"nothing chosen", types.RecordingChoice{}, ""},
+		{"an organisation that chose none, a member's own policy", types.RecordingChoice{MemberAuthored: true, Org: &types.SiteRecording{}}, ""},
+		{"the policy chooses off", types.RecordingChoice{Policy: off}, ""},
+		{"the organisation chooses off", types.RecordingChoice{Org: &types.SiteRecording{Level: off}}, ""},
+		{"the policy chooses terminal", types.RecordingChoice{Policy: terminal}, "this run's policy sets a session recording level"},
+		{"the organisation's default is terminal", types.RecordingChoice{Org: &types.SiteRecording{Level: terminal}}, "your organisation's default session recording level"},
+		{"a member cannot opt out of the organisation's default", types.RecordingChoice{Policy: off, MemberAuthored: true, Org: &types.SiteRecording{Level: terminal}}, "your organisation's default session recording level"},
+	} {
+		got := adoptedRecordingLevelRefusal(tc.choice)
+		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%s: refusal %q, want %q", tc.name, got, tc.want)
+		}
+	}
 }
 
 // TestGateHonouredAdoption: an adopted run asks for a hold, so a pod held under a gate is honoured and one with no gate
@@ -375,7 +471,8 @@ func (a *adoptCapsRunner) Capabilities(ctx context.Context) (runner.Capabilities
 }
 
 func adoptSupport(ready bool, refusal string) *runner.PodAdoptionSupport {
-	return &runner.PodAdoptionSupport{Namespaces: []runner.PodAdoptionNamespace{{Name: adoptNamespace, Ready: ready, Refusal: refusal}}}
+	return &runner.PodAdoptionSupport{Namespaces: []runner.PodAdoptionNamespace{{Name: adoptNamespace, Ready: ready, Refusal: refusal}},
+		RuntimeClassNames: map[types.ConfinementClass]string{types.CC1: ""}}
 }
 
 // TestAdoptedCreateLiveWhenNamespaceReady_PG: with the capability listing a ready namespace the create answers 201; a
@@ -444,6 +541,16 @@ func TestAdoptedRunDoorRefusals_PG(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Seed the stored policy the egress door would edit, so that comparing it is not comparing two empty reads.
+	srv.cfg.RunConfigKey = make([]byte, kek.DEKSize)
+	if err := srv.keepRunProxyConfig(context.Background(), id, runner.ProxyConfig{Policy: types.RunPolicySpec{
+		AllowedDomains: []string{"example.com", "kept.example"}, DeniedDomains: []string{"denied.example"}}}); err != nil {
+		t.Fatal(err)
+	}
+	policyBefore, err := srv.loadRunProxyConfig(context.Background(), id)
+	if err != nil || !strings.Contains(string(policyBefore), "example.com") || !strings.Contains(string(policyBefore), "denied.example") {
+		t.Fatalf("seeded policy read back as %s (%v), want the allowed and denied domains", policyBefore, err)
+	}
 	for _, c := range []struct{ method, path, body string }{
 		{http.MethodPost, "/pause", ""},
 		{http.MethodPost, "/resume", ""},
@@ -469,12 +576,16 @@ func TestAdoptedRunDoorRefusals_PG(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if runAfter.State != runBefore.State || runAfter.SandboxRef != runBefore.SandboxRef || runAfter.PolicyID != runBefore.PolicyID ||
+	if runAfter.State != runBefore.State || runAfter.SandboxRef != runBefore.SandboxRef ||
 		!reflect.DeepEqual(runAfter.PausedReason, runBefore.PausedReason) || !reflect.DeepEqual(runAfter.LostAt, runBefore.LostAt) ||
 		runAfter.RunnerTarget != runBefore.RunnerTarget {
-		t.Errorf("a refused door changed the run: state %s -> %s, sandbox %q -> %q, policy %v -> %v, paused %v -> %v, lost %v -> %v",
-			runBefore.State, runAfter.State, runBefore.SandboxRef, runAfter.SandboxRef, runBefore.PolicyID, runAfter.PolicyID,
+		t.Errorf("a refused door changed the run: state %s -> %s, sandbox %q -> %q, paused %v -> %v, lost %v -> %v",
+			runBefore.State, runAfter.State, runBefore.SandboxRef, runAfter.SandboxRef,
 			runBefore.PausedReason, runAfter.PausedReason, runBefore.LostAt, runAfter.LostAt)
+	}
+	// The stored policy (its allowed and denied domains) is as it was: the egress door's edit never reached it.
+	if after, err := srv.loadRunProxyConfig(context.Background(), id); err != nil || !bytes.Equal(after, policyBefore) {
+		t.Errorf("a refused door changed the run's stored policy (read: %v):\nbefore %s\nafter  %s", err, policyBefore, after)
 	}
 }
 

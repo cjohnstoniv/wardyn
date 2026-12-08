@@ -184,10 +184,7 @@ func (s *Server) reviveSupported(ctx context.Context, run types.AgentRun, startA
 func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorType types.ActorType, actor string, startAgent bool, edits ...liveEgressEdit) (reviveResult, *reviveError) {
 	// The one function that replaces a run's proxy, so a pod the platform created never reaches it, whatever door
 	// called (reviveFromRequest refuses it first, with the local-mode rule's order).
-	if rf := s.adoptedRunDoorRefusal(ctx, run, "revive"); rf != nil {
-		return reviveResult{}, reviveRefused(rf.status, rf.body.Reason, rf.body.Error)
-	}
-	if rerr := s.adoptedReviveRefusal(ctx, run); rerr != nil { // the one function that replaces a run's proxy, whatever door called
+	if rerr := s.adoptedReviveRefusal(ctx, run); rerr != nil {
 		return reviveResult{}, rerr
 	}
 	reviver, rv, starter, rebooted, rerr := s.reviveSupported(ctx, run, startAgent)

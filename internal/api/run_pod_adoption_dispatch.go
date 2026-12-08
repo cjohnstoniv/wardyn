@@ -147,24 +147,45 @@ func (s *Server) failAdoptedCredentials(ctx context.Context, run types.AgentRun,
 // adoptedRecordingRefusalMsg is the sentence of an adopted run refused because a layer makes its recording a minimum,
 // at create and again at dispatch (src is that layer, types.RecordingChoice.FloorSource).
 func adoptedRecordingRefusalMsg(src types.RecordingFloorSource) string {
-	const cannot = ", which Wardyn cannot do inside a pod it did not create"
 	switch src {
 	case types.RecordingFloorOrgLocked:
-		return "your organisation sets a session recording level and does not let a run turn it off" + cannot
+		return "your organisation sets a session recording level and does not let a run turn it off" + adoptedRecordingCannot
 	case types.RecordingFloorCeiling:
-		return "your governance profile sets a minimum session recording level for this run" + cannot
+		return "your governance profile sets a minimum session recording level for this run" + adoptedRecordingCannot
 	case types.RecordingFloorWalls:
-		return "your walls set a minimum session recording level for this run" + cannot
+		return "your walls set a minimum session recording level for this run" + adoptedRecordingCannot
 	}
-	return "your organisation requires session recording" + cannot
+	return "your organisation requires session recording" + adoptedRecordingCannot
+}
+
+// adoptedRecordingCannot ends every sentence that refuses an adopted run for its recording.
+const adoptedRecordingCannot = ", which Wardyn cannot do inside a pod it did not create"
+
+// adoptedRecordingLevelRefusal is the sentence of an adopted run whose recording level resolves above off with no
+// floor behind it: its policy's own level, or the level the organisation chose as the default for runs that choose
+// none. The run cannot be recorded, so it is refused rather than started unrecorded under a row that reads as if its
+// level were off. "" when the level is off. The level an organisation that chose none gives (terminal) is nobody's
+// choice, so it is read as off here: otherwise no adopted run could start without saying so.
+func adoptedRecordingLevelRefusal(choice types.RecordingChoice) string {
+	if choice.Org == nil || choice.Org.Level == "" {
+		choice.Org = &types.SiteRecording{Level: types.RecordingOff}
+	}
+	if choice.Resolve().Rank() <= types.RecordingOff.Rank() {
+		return ""
+	}
+	if choice.Policy.Rank() > types.RecordingOff.Rank() {
+		return "this run's policy sets a session recording level above off" + adoptedRecordingCannot + ". Set recording to off in the policy."
+	}
+	return "your organisation's default session recording level is above off" + adoptedRecordingCannot + ". Set recording to off in the policy, or ask your organisation to change its default."
 }
 
 // adoptedRecordingOff settles recording for an adopted run: its pod is not one Wardyn starts, so no recorder runs in
 // it and no output tail is opened. The run's recording choice is resolved as any run's is (recordingChoice, with the
 // owner's walls' floor and the requirement read now, not as the create read it): a run something makes a minimum
-// level of recording for cannot be recorded, so it fails here as the create refuses it. Otherwise the run is marked
+// level of recording for cannot be recorded, so it fails here as the create refuses it, and so does a run whose
+// policy or organisation default chooses a level above off (adoptedRecordingLevelRefusal). Otherwise the run is marked
 // as not recorded for the reason that fits, rather than left reading as a recorded run that has no recording:
-// org_off when the organisation keeps no recordings, policy_off when it does and nothing requires them. False when
+// org_off when the organisation keeps no recordings, policy_off when it does and nothing chose a level. False when
 // the run failed.
 func (s *Server) adoptedRecordingOff(ctx context.Context, run *types.AgentRun, spec *runner.SandboxSpec, policy types.RunPolicySpec,
 	c dispatchCeiling, site types.SiteConfig, siteErr error) bool {
@@ -185,6 +206,12 @@ func (s *Server) adoptedRecordingOff(ctx context.Context, run *types.AgentRun, s
 			mustJSON(map[string]any{"reason": reasonPodAdoptionRefused, "recording_floor": string(src)})))
 		return false
 	}
+	if msg := adoptedRecordingLevelRefusal(choice); msg != "" {
+		s.failAndRevoke(ctx, run.ID, types.RunStarting, msg)
+		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create", run.ID.String(), "failure",
+			mustJSON(map[string]any{"reason": reasonPodAdoptionRefused, "recording_level": string(choice.Resolve())})))
+		return false
+	}
 	off := false
 	spec.Record = &off
 	if s.cfg.RecordingStore == nil {
@@ -201,8 +228,9 @@ func (s *Server) adoptedRecordingOff(ctx context.Context, run *types.AgentRun, s
 
 // podAdoptionRefusalHint is the failure hint of a refused governed pod. namespace is where the run's pod was to
 // appear, "" when the caller does not know it. Four refusals read differently: no pod appeared; more than one carried
-// the run's ticket; the governed namespace, or the run's own NetworkPolicy in it, was not ready (the refusal names a
-// pod and no field); and the pod did not match the run (it names the field).
+// the run's ticket (no pod named: a pod that names the ticket's field is one whose ticket changed, a mismatch); the
+// governed namespace, or the run's own NetworkPolicy in it, was not ready (the refusal names a pod and no field); and
+// the pod did not match the run (it names the field).
 func podAdoptionRefusalHint(ar *runner.AdoptionRefusal, namespace string) string {
 	switch {
 	case ar == nil || (ar.Field == "" && ar.Pod == ""):
@@ -210,7 +238,7 @@ func podAdoptionRefusalHint(ar *runner.AdoptionRefusal, namespace string) string
 			namespace = "its governed namespace"
 		}
 		return fmt.Sprintf("no pod carrying this run's ticket appeared in %s before the start deadline", namespace)
-	case ar.Field == podAdoptionContestedField:
+	case ar.Field == podAdoptionContestedField && ar.Pod == "":
 		return "more than one pod carries this run's ticket, so Wardyn did not choose one. Wardyn did not start any of them."
 	case ar.Field == "":
 		return "the governed namespace, or this run's network policy in it, was not ready for the pod your platform created for this run. Wardyn did not start it."

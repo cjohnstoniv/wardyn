@@ -338,10 +338,10 @@ func TestAdoptedStepPodAdoption(t *testing.T) {
 	})
 }
 
-// TestAdoptedGrantsRefusal: a policy the request did not spell out (the organisation's default) that carries a
-// credential grant refuses an adopted run, naming inline_policy; an inline policy with grants names
-// inline_policy.eligible_grants; a policy with none passes. The step answers it before any other check, and a run
-// that is not adopted is not asked.
+// TestAdoptedGrantsRefusal: a resolved policy that carries a credential grant refuses an adopted run, naming policy
+// (whatever put the grants there) and one neutral sentence; it names inline_policy only when the request's own inline
+// policy holds them; a policy with none passes. The step answers it before any other check, and a run that is not
+// adopted is not asked.
 func TestAdoptedGrantsRefusal(t *testing.T) {
 	grants := types.RunPolicySpec{EligibleGrants: []types.GrantSpec{{Kind: types.GrantAPIKey}}}
 	for _, tc := range []struct {
@@ -351,12 +351,17 @@ func TestAdoptedGrantsRefusal(t *testing.T) {
 		field string // "" passes
 	}{
 		{"no grants", adoptedRequest(), types.RunPolicySpec{}, ""},
-		{"the default policy carries grants", adoptedRequest(), grants, "inline_policy"},
-		{"an inline policy that kept grants", func() createRunRequest {
+		{"the default policy carries grants", adoptedRequest(), grants, "policy"},
+		{"an inline policy whose grants came from elsewhere", func() createRunRequest {
 			r := adoptedRequest()
 			r.InlinePolicy = &client.RunPolicySpec{}
 			return r
-		}(), grants, "inline_policy.eligible_grants"},
+		}(), grants, "policy"},
+		{"an inline policy that holds grants", func() createRunRequest {
+			r := adoptedRequest()
+			r.InlinePolicy = &client.RunPolicySpec{EligibleGrants: []types.GrantSpec{{Kind: types.GrantAPIKey}}}
+			return r
+		}(), grants, "inline_policy"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ref := adoptedGrantsRefusal(tc.req, tc.spec)
@@ -369,6 +374,9 @@ func TestAdoptedGrantsRefusal(t *testing.T) {
 			if ref == nil || ref.status != http.StatusUnprocessableEntity || ref.body.Reason != reasonRequestFieldUnavailable || ref.body.Field != tc.field {
 				t.Fatalf("refusal = %+v, want 422 %s naming %s", ref, reasonRequestFieldUnavailable, tc.field)
 			}
+			if !strings.Contains(ref.body.Error, "the policy this run resolves to carries 1 credential grant(s)") {
+				t.Errorf("sentence = %q, want the neutral one", ref.body.Error)
+			}
 		})
 	}
 	s := capsServer(&fakeRunner{})
@@ -376,8 +384,8 @@ func TestAdoptedGrantsRefusal(t *testing.T) {
 	w := httptest.NewRecorder()
 	req := adoptedRequest()
 	f := &runFold{mode: foldCreate, w: w, r: httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil).WithContext(capsCtx), req: &req, spec: grants}
-	if s.stepPodAdoption(f, nil) || w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), `"field":"inline_policy"`) {
-		t.Errorf("stepPodAdoption with a granting default policy: %d %s, want 422 naming inline_policy", w.Code, w.Body.String())
+	if s.stepPodAdoption(f, nil) || w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), `"field":"policy"`) {
+		t.Errorf("stepPodAdoption with a granting default policy: %d %s, want 422 naming policy", w.Code, w.Body.String())
 	}
 }
 
@@ -400,6 +408,54 @@ func TestAdoptedRecordingRefusalMsg(t *testing.T) {
 	}
 }
 
+// TestAdoptedRecordingLevelRefusedAtCreate: an adopted run whose policy chooses a recording level above off, whose
+// organisation's default is above off, or whose wall preset sets a recording floor, is refused at create (422, the
+// sentence names the source); a policy that chooses off, or none, passes. The same levels are refused at dispatch
+// (TestAdoptedRecordingOffResolvesTheChoice).
+func TestAdoptedRecordingLevelRefusedAtCreate(t *testing.T) {
+	terminal := types.RecordingTerminal
+	for _, tc := range []struct {
+		name   string
+		level  types.RecordingLevel
+		site   types.SiteConfig
+		preset *types.WallPresetOnRun
+		field  string // "" passes
+		want   string
+	}{
+		{"no level chosen", "", types.SiteConfig{}, nil, "", ""},
+		{"the policy chooses off", types.RecordingOff, types.SiteConfig{}, nil, "", ""},
+		{"the policy chooses terminal", terminal, types.SiteConfig{}, nil, "recording", "this run's policy sets a session recording level"},
+		{"the organisation's unlocked default is terminal", "", types.SiteConfig{Recording: &types.SiteRecording{Level: terminal}}, nil,
+			"recording", "your organisation's default session recording level"},
+		{"a wall preset sets a floor", "", types.SiteConfig{}, &types.WallPresetOnRun{Spec: types.PersonalWallsSpec{Recording: &terminal}},
+			"workload.namespace", "your walls set a minimum session recording level"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := capsServer(&fakeRunner{})
+			s.cfg.Store = &macRecordingStore{ownedRunners: s.cfg.Store.(ownedRunners), site: tc.site}
+			s.cfg.StartAfterReadback = true
+			s.adoptionReady = func(context.Context, runPlacement, string) (bool, string) { return true, "" }
+			w := httptest.NewRecorder()
+			req := adoptedRequest()
+			f := &runFold{mode: foldCreate, w: w, r: httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil).WithContext(capsCtx), req: &req,
+				ceiling: governanceCeiling{Unit: &ResolvedUnit{Name: "Platform"}}, source: policySourceRecord{wallPreset: tc.preset},
+				spec: types.RunPolicySpec{Recording: tc.level, Resources: &types.ResourceLimits{CPUMillis: 2000, MemoryMiB: 4096}}}
+			ok := s.stepPodAdoption(f, nil)
+			if tc.field == "" {
+				if !ok {
+					t.Fatalf("refused: %d %s", w.Code, w.Body.String())
+				}
+				return
+			}
+			var b errorBody
+			if ok || w.Code != http.StatusUnprocessableEntity || json.Unmarshal(w.Body.Bytes(), &b) != nil ||
+				b.Reason != reasonRequestFieldUnavailable || b.Field != tc.field || !strings.Contains(b.Error, tc.want) {
+				t.Fatalf("ok=%v %d %s, want 422 %s naming %s and %q", ok, w.Code, w.Body.String(), reasonRequestFieldUnavailable, tc.field, tc.want)
+			}
+		})
+	}
+}
+
 // TestAdoptedClassNotServedRefusedAtCreate: a run whose enforced class the governed substrate does not serve (another
 // substrate, Docker for CC2, takes it, so the orchestrator left it out of the RuntimeClass names) is refused at create,
 // naming the class; CC1, whose name is "", is served when it is listed; a served class passes.
@@ -413,6 +469,15 @@ func TestAdoptedClassNotServedRefusedAtCreate(t *testing.T) {
 	}
 	if ok, why := srv.podAdoptionReady(ctx, runPlacement{}, adoptNamespace, types.CC1); !ok {
 		t.Errorf("CC1 listed with the empty name: refused (%q), want ready", why)
+	}
+	if ok, why := srv.podAdoptionReady(ctx, runPlacement{}, adoptNamespace, ""); !ok {
+		t.Errorf("an empty class with CC1 listed: refused (%q), want it read as CC1 and ready", why)
+	}
+	onlyCC2 := adoptSupport(true, "")
+	onlyCC2.RuntimeClassNames = map[types.ConfinementClass]string{types.CC2: "gvisor"}
+	other := capsServer(&adoptCapsRunner{fakeRunner: &fakeRunner{}, support: onlyCC2})
+	if ok, why := other.podAdoptionReady(ctx, runPlacement{}, adoptNamespace, ""); ok || !strings.Contains(why, "confinement class CC1") {
+		t.Errorf("an empty class when only CC2 is served: ready = %v (%q), want a refusal naming CC1", ok, why)
 	}
 	sup.RuntimeClassNames[types.CC2] = "gvisor"
 	if ok, why := srv.podAdoptionReady(ctx, runPlacement{}, adoptNamespace, types.CC2); !ok {
