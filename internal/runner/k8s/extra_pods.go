@@ -300,11 +300,12 @@ func (d *Driver) releaseExtraPod(ctx context.Context, runID uuid.UUID, e *heldPo
 		return false, false, notReleased("build the patch: %w", err)
 	}
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.ending { // a teardown began since the read: nothing of this extra was sent
+		e.mu.Unlock()
 		return false, false, notReleased("a teardown of the held run has begun")
 	}
 	_, perr := d.clientset.CoreV1().Pods(e.ns).Patch(ctx, x.name, k8stypes.JSONPatchType, patch, metav1.PatchOptions{})
+	e.mu.Unlock()
 	switch {
 	case perr == nil:
 		return false, true, nil

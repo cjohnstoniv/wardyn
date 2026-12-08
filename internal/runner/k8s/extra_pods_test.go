@@ -20,6 +20,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
@@ -633,6 +634,29 @@ func TestReleaseGateReleasesExtrasFirst(t *testing.T) {
 		}
 		if got := podPatchNames(r.cs); slices.Contains(got, r.sb.Ref) {
 			t.Errorf("pod patches %v: the agent was patched", got)
+		}
+	})
+	t.Run("a forbidden extra patch is not released and ends the driver's gated start", func(t *testing.T) {
+		r := newHeldExtraRig(t)
+		if held, _, _ := gateAnswer(t, r.d); !held {
+			t.Fatal("the driver does not hold a start before the release")
+		}
+		r.cs.PrependReactor("patch", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+			if a.(clienttesting.PatchAction).GetName() == r.extra {
+				return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, r.extra, errors.New("no patch verb"))
+			}
+			return false, nil, nil
+		})
+		r.cs.ClearActions()
+		err := r.d.ReleaseGate(context.Background(), r.rel)
+		if !gateRelNotReleased(err) {
+			t.Fatalf("ReleaseGate = %v, want ErrGateNotReleased", err)
+		}
+		if got := podPatchNames(r.cs); slices.Contains(got, r.sb.Ref) {
+			t.Errorf("pod patches %v: the agent was patched", got)
+		}
+		if held, reason, refuses := gateAnswer(t, r.d); held || reason == "" || !refuses {
+			t.Errorf("after the refusal: held = %v, reason %q, preflight refuses = %v; want an unsupported gated start", held, reason, refuses)
 		}
 	})
 	t.Run("the extra released and the agent's patch refused is not released", func(t *testing.T) {
