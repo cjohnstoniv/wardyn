@@ -183,6 +183,8 @@ export const LIMIT_FIELDS: Field[] = [
   ceilingField("local_self_defined_components", "false"),
   ceilingField("max_cpu_millis", "number"),
   ceilingField("max_memory_mib", "number"),
+  ceilingField("max_run_model_tokens", "number"),
+  ceilingField("max_run_model_requests_per_minute", "number"),
   ceilingField("max_end_ahead_sec", "number"),
   ceilingField("default_end_sec", "number"),
   ceilingField("allow_no_end", "false"),

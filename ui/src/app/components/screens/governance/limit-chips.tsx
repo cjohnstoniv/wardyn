@@ -64,7 +64,11 @@ export function limitChips(limits: GovernanceLimits) {
 // chips, the run-limit fields and the confinement floors (one chip for any of them)
 // together, never from one list alone.
 export const limitsBoundNothing = (limits: GovernanceLimits) =>
-  limitChips(limits).length === 0 && !setsRunLimits(limits) && !Object.values(limits.confinement_floors ?? {}).some(Boolean);
+  limitChips(limits).length === 0 &&
+  !setsRunLimits(limits) &&
+  !Object.values(limits.confinement_floors ?? {}).some(Boolean) &&
+  (limits.max_run_model_tokens ?? 0) <= 0 &&
+  (limits.max_run_model_requests_per_minute ?? 0) <= 0;
 
 // What a profile's Limits cell shows: its effective limits (a profile with a base stores `{}` and states
 // what binds in `effective`), or the reason they could not be worked out, never a "None" it did not earn.

@@ -61,6 +61,8 @@ func (m *meeter) meetLimits(o types.LimitsOverlay) {
 		{"max_memory_mib", &l.MaxMemoryMiB, o.MaxMemoryMiB},
 		{"max_ephemeral_disk_mib", &l.MaxEphemeralDiskMiB, o.MaxEphemeralDiskMiB},
 		{"max_drive_size_mib", &l.MaxDriveSizeMiB, o.MaxDriveSizeMiB},
+		{"max_run_model_tokens", &l.MaxRunModelTokens, o.MaxRunModelTokens},
+		{"max_run_model_requests_per_minute", &l.MaxRunModelRequestsPerMinute, o.MaxRunModelRequestsPerMinute},
 	} {
 		if f.ov == nil {
 			continue

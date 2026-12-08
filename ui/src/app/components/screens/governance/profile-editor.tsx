@@ -581,6 +581,22 @@ export function ProfileEditor({
           disabled={disabled}
           onChange={(v) => setLimits((l) => ({ ...l, max_drive_size_mib: v }))}
         />
+        <LimitNumberRow
+          id="governance-limit-model-tokens"
+          label={GOV.LIMIT_MODEL_TOKENS_LABEL}
+          hint={GOV.LIMIT_MODEL_TOKENS_HINT}
+          value={limits.max_run_model_tokens}
+          disabled={disabled}
+          onChange={(v) => setLimits((l) => ({ ...l, max_run_model_tokens: v }))}
+        />
+        <LimitNumberRow
+          id="governance-limit-model-rpm"
+          label={GOV.LIMIT_MODEL_RPM_LABEL}
+          hint={GOV.LIMIT_MODEL_RPM_HINT}
+          value={limits.max_run_model_requests_per_minute}
+          disabled={disabled}
+          onChange={(v) => setLimits((l) => ({ ...l, max_run_model_requests_per_minute: v }))}
+        />
         {/* A blank box is no limit and there is no deny-all, so the key is left out rather than sent empty. */}
         <AllowedModelsRow
           value={limits.allowed_models ?? []}

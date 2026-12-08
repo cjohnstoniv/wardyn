@@ -52,6 +52,7 @@ func withoutLimitRules(l types.GovernanceLimits) types.GovernanceLimits {
 	l.DenyComponents, l.DenyModelProviders = nil, nil
 	l.MaxConcurrentRuns, l.MaxCPUMillis, l.MaxMemoryMiB = 0, 0, 0
 	l.MaxEphemeralDiskMiB, l.MaxDriveSizeMiB, l.AutonomyRubric, l.ConfinementFloors = 0, 0, nil, nil
+	l.MaxRunModelTokens, l.MaxRunModelRequestsPerMinute = 0, 0
 	l.MaxEndAheadSec, l.DefaultEndSec, l.AllowNoEnd = 0, 0, false
 	l.MaxWaitSec, l.DefaultWaitSec, l.UserChangesLimits, l.PauseIdleAfterSec = 0, 0, false, 0
 	return l

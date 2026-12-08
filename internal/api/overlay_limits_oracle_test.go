@@ -22,6 +22,7 @@ func randomLimits(r *rand.Rand) types.GovernanceLimits {
 	maxEnd, maxWait := n(0, 600, 7200), n(0, 300, 900)
 	l := types.GovernanceLimits{
 		MaxConcurrentRuns: n(0, 2, 8), MaxCPUMillis: n(0, 1000, 4000), MaxMemoryMiB: n(0, 512), MaxEphemeralDiskMiB: n(0, 100), MaxDriveSizeMiB: n(0, 100),
+		MaxRunModelTokens: n(0, 1000, 8000), MaxRunModelRequestsPerMinute: n(0, 10, 60),
 		RunLimits: types.RunLimits{
 			MaxEndAheadSec: maxEnd, MaxWaitSec: maxWait, AllowNoEnd: r.Intn(2) == 0, UserChangesLimits: r.Intn(2) == 0, PauseIdleAfterSec: n(0, 60, 600),
 		},
@@ -54,7 +55,7 @@ func randomLimitsOverlay(r *rand.Rand) types.LimitsOverlay {
 		MaxConcurrentRuns: n(0, 1, 4, 9), MaxCPUMillis: n(0, 500, 2000), MaxMemoryMiB: n(0, 256),
 		MaxEndAheadSec: n(0, 300, 3600), DefaultEndSec: n(0, 100, 5000), AllowNoEnd: b(),
 		MaxWaitSec: n(0, 100, 600), DefaultWaitSec: n(0, 50, 800), UserChangesLimits: b(), PauseIdleAfterSec: n(0, 30, 900),
-		DenyInteractive: b(),
+		DenyInteractive: b(), MaxRunModelTokens: n(0, 500, 4000), MaxRunModelRequestsPerMinute: n(0, 5, 30),
 	}
 }
 

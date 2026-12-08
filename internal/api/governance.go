@@ -279,6 +279,12 @@ func governanceLimitsRefusal(l types.GovernanceLimits) string {
 	if l.MaxDriveSizeMiB < 0 {
 		return fmt.Sprintf(providers400Negative, "limits.max_drive_size_mib", l.MaxDriveSizeMiB)
 	}
+	if l.MaxRunModelTokens < 0 {
+		return fmt.Sprintf(providers400Negative, "limits.max_run_model_tokens", l.MaxRunModelTokens)
+	}
+	if l.MaxRunModelRequestsPerMinute < 0 {
+		return fmt.Sprintf(providers400Negative, "limits.max_run_model_requests_per_minute", l.MaxRunModelRequestsPerMinute)
+	}
 	for _, p := range l.DenyPlacements {
 		if !p.Valid() {
 			return fmt.Sprintf("limits.deny_placements: %q is not a placement — use remote or local", p)

@@ -202,6 +202,11 @@ export const GOVERNANCE = {
   LIMIT_DRIVE_SIZE_LABEL: "Largest drive (MiB)",
   LIMIT_DRIVE_SIZE_HINT:
     "Clamps the drive size a person under this profile resolves to. On a share it bounds the number shown, not the share. Leave blank for no limit.",
+  LIMIT_MODEL_TOKENS_LABEL: "Model tokens per run",
+  LIMIT_MODEL_TOKENS_HINT:
+    "The most tokens one run under this profile may spend on model calls; its proxy refuses model calls once they are used. Leave blank for no limit.",
+  LIMIT_MODEL_RPM_LABEL: "Model calls per minute, per run",
+  LIMIT_MODEL_RPM_HINT: "How many model calls one run under this profile may make in a minute. Leave blank for no limit.",
   SAVE_ERROR: "Couldn't save this profile.",
   // ---- deny-f4 (mock packet M3): the profile's contact, shown to the people it refuses ----
   CONTACT_TITLE: "Access requests",

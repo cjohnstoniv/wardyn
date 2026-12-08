@@ -105,6 +105,10 @@ export interface GovernanceLimits extends RunLimits {
   // drive ceiling, folded with the deployment's own in one min(). 0/absent is
   // unlimited.
   max_drive_size_mib?: number;
+  // types.GovernanceLimits.MaxRunModelTokens / MaxRunModelRequestsPerMinute — a per-run budget on model
+  // calls, refused by the run's proxy past it. 0/absent is unlimited.
+  max_run_model_tokens?: number;
+  max_run_model_requests_per_minute?: number;
   // types.GovernanceLimits.AutonomyRubric (0.8, #77/#99) — maps a run's
   // posture to a permitted autonomy level. Absent means no rubric, same as
   // every field above: the Go side is a pointer so an unrestricted profile
