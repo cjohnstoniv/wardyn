@@ -65,6 +65,7 @@
 | `workspace_repos` | `[]WorkspaceRepo` | `[]` | Additional git repos cloned into the run — the clone counterpart of `workspace_mounts`. |
 | `ui_apps` | `[]UIApp` | `[]` | In-sandbox loopback HTTP apps the UI gateway may relay to a browser. Operator-authored, never agent-chosen, and never a command string. |
 | `tool_rules` | `[]ToolRule` | `[]` | Per-tool effects for an autonomous run's tool calls: `allow`, `hold` or `deny`. A `hold` or `deny` rule routes a background Claude Code run through the tool gate. Operator-authored, evaluated proxy-side. |
+| `tool_arg_rules` | `[]ToolArgRule` | `[]` | Refuses an MCP tool call by its arguments: each rule names one tool and the conditions its arguments must meet. Only ever refuses more; evaluated proxy-side. See [`tool_arg_rules`](#tool_arg_rules--toolargrule). |
 | `desktop` | `DesktopControls` | omitted = paste in and upload allowed, copy out and download blocked | The desktop's clipboard and file-transfer rules by direction. See [below](#desktop--desktopcontrols). |
 | `outage` | `OutageControls` | omitted = the site's allowance (one hour unless an admin raised it), not strict, unattended runs kept | How long a run's network keeps serving while Wardyn cannot be reached, and what happens then. A policy can only shorten the site's allowance. See [below](#outage--outagecontrols). |
 | `harness_inner_walls` | `HarnessInnerWalls` | omitted = what the harness and lane give | The harness's own walls inside Wardyn's: its `sandbox_mode` and where its `approvals` happen. Only adds walls; a looser choice refuses the run. See [below](#harness_inner_walls--harnessinnerwalls). |
@@ -1665,6 +1666,48 @@ A second identical call that waits at the same time as the first, under the same
 5. Start a background Claude Code run, or a Codex CLI run, and ask it to call `echo`. The call waits for a person to approve it with its exact arguments.
 6. `GET /_seen` on the fake lists every request it received. `tool_calls` stays `0` until you approve and becomes `1` after.
 
+
+## `tool_arg_rules` — `[]ToolArgRule`
+
+A rule names one MCP tool by its exact name, `mcp__<server>__<tool>`, and lists conditions on its arguments. Each condition picks one argument with a JSON pointer (`/repo`, `/labels/0`) and tests it with `eq`, `in`, `prefix`, `min` or `max`.
+
+```json
+{
+  "tool_arg_rules": [
+    {
+      "tool": "mcp__github__create_issue",
+      "when": [
+        {"arg": "/repo", "op": "in", "value": ["org/a", "org/b"]},
+        {"arg": "/labels/0", "op": "prefix", "value": "triage-"}
+      ]
+    }
+  ]
+}
+```
+
+| Field | Type | Default | What it does |
+|---|---|---|---|
+| `tool` | `string` | — (required) | One MCP tool's exact name, `mcp__<server>__<tool>`. No `*` and no pattern. |
+| `when` | `[]ArgPredicate` | — (required) | 1 to 8 conditions; every one must hold. |
+| `arg` | `string` | — (required) | An RFC 6901 JSON pointer into the call's `arguments`. It starts with `/`; `~0` and `~1` stand for `~` and `/`. An array element is its index without a leading zero. At most 256 bytes and 16 tokens. |
+| `op` | `string` | — (required) | `eq`, `in`, `prefix`, `min` or `max`. Any other op is a 400. |
+| `value` | JSON | — (required) | The operand, at most 1 KiB. `eq`: a string, number, `true`, `false` or `null`. `in`: a list of 1 to 64 of those. `prefix`: a string. `min` and `max`: a number. Another type is a 400. |
+
+How a call is decided:
+
+- A call to a named tool runs only when every condition of every rule for that tool holds.
+- `eq` and `in` need the argument to have the same type as the value: `1` never equals `"1"`.
+- `prefix` needs a string argument that starts with the value.
+- `min` and `max` need a number at least, or at most, the value. Numbers compare exactly, so `9007199254740993` is not `9007199254740992`.
+- A missing argument, an argument of another type, or arguments that are not an object is refused.
+- A request with a repeated key is refused.
+- So is one with two keys that differ only in letter case on a condition's path (`repo` and `Repo` for `/repo`): a server that ignores case might act on the other key.
+- A call that passes is then decided by `tool_rules` as before, so these rules never allow anything.
+- A refusal names the tool, the pointer and the test, never the value.
+
+Rules from every layer (the policy, a profile and a ceiling) all apply: they are appended, never merged, so a layer can add a rule and never remove one. A policy holds at most 64 rules, the other layers' included.
+
+**Limits.** The rules test the arguments as sent. A server that reads an argument under a differently named key is outside what they can see.
 
 ## `host_rules` — `[]HostRuleSet`
 

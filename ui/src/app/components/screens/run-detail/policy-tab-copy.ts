@@ -281,6 +281,7 @@ export const CAPTION_LABEL: Record<string, string> = {
   ui_apps: POLICY_UI_APPS.label,
   resources: SUMMARY.resources,
   tool_rules: SUMMARY.toolRules,
+  tool_arg_rules: "tool_arg_rules",
   git_push_any_branch: SUMMARY.anyBranch,
   push_rules: PUSH.RAIL_TITLE,
   azure_devops_capabilities: SUMMARY.ado,

@@ -187,6 +187,13 @@ export const FIELD_HELP = {
       { tool: "Bash", effect: "hold" },
     ],
   },
+  tool_arg_rules: {
+    what: "Refuses an MCP tool call by its arguments. Each rule names one tool and the conditions its arguments must meet. Only ever refuses more.",
+    values:
+      "tool (one MCP tool's exact name, mcp__<server>__<tool>) + when (1 to 8 conditions, all must hold): arg (a JSON pointer such as /repo or /labels/0) + op: eq | in | prefix | min | max + value (a scalar for eq, 1 to 64 scalars for in, a string for prefix, a number for min and max). A missing argument, one of another type, or a repeated key is refused. At most 64 rules. Empty imposes nothing.",
+    doc: "tool_arg_rules--toolargrule",
+    snippet: [{ tool: "mcp__github__create_issue", when: [{ arg: "/repo", op: "in", value: ["org/a", "org/b"] }] }],
+  },
   git_push_any_branch: {
     what: "Turns OFF branch-namespace confinement (default ON) for this run's brokered GitHub and Azure DevOps pushes.",
     values:
