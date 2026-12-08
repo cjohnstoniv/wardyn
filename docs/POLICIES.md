@@ -1418,7 +1418,7 @@ An admin can pin tools when attaching the server: `mcp.tool_pins` maps each tool
 } } }
 ```
 
-- At most 512 pins, and at most 512 tools per server are pinned per run. A tool past that is left out of the list.
+- At most 512 pins, and at most 512 tools per server are pinned per run. A tool past that is left out of the list, and a call to it is refused.
 - Pinning detects a changed description; it does not detect a server that behaves differently under the same description.
 - A tool's `_meta` is not pinned: a client that shows `_meta` to the model shows text that is not pinned.
 - It covers servers Wardyn brokers (remote servers and servers in a sandbox of their own), not an MCP server running inside the agent's sandbox.
