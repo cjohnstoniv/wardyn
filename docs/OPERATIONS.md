@@ -2269,7 +2269,10 @@ default false) is also told when a service identity's API token is about to expi
 - The sweep writes one outbox row per opted-in channel on the transaction that marks the token warned, so each token's
   sponsor is told once per channel. A token warned before a channel opted in is not told again.
 - A worker on every replica delivers it with the channel's sender, retries and signature. A row for a token revoked
-  or deleted since is cancelled unsent; one whose token has expired is dead as `expired`.
+  or deleted since is cancelled unsent; one whose token has expired is dead as `expired`. A row is also cancelled
+  unsent, as `not_warnable`, when the identity was suspended or retired, the sponsor changed or lost access, or a
+  revocation cut off the token since the sweep, and as `channel_opted_out` when its channel no longer sets
+  `service_token_expiring` or is no longer configured.
 - A dead row writes `service_identity.token_notice.fail`. A sent one is not audited.
 - A `webhook` channel gets this body, signed like the approval body:
 
@@ -2288,6 +2291,8 @@ default false) is also told when a service identity's API token is about to expi
   console link.
 - An `smtp` channel writes to the sponsor's email from the people list, never to its static `to`. A sponsor with no
   valid email is skipped: the row ends `cancelled` with `no_recipient` and is not retried.
+- `redact_requester` does not apply to this notice: the sponsor is the recipient, so the sponsor is named whatever the
+  channel sets. An `smtp` channel's `to` is ignored for it, but boot validation still requires `to` (or a route tier that names a notify target).
 
 : t=<unix seconds>,v1=<hex>`, where `v1` is the
 HMAC-SHA256 of `<t>.<body>` (the timestamp, a dot, the exact bytes received) keyed with `hmac_secret`.
