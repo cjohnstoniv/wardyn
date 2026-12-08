@@ -91,6 +91,8 @@ var proxySettingOfField = map[string]string{
 	"TLSPostQuantum": ProxySettingTLSPostQuantum,
 	// Dropped, a ref-scoped repository is fetched unscoped: every ref of it is readable.
 	"GitReadRefs": ProxySettingGitReadRefs,
+	// Dropped, the run's proxy sends model calls past the run's token and request-rate budget.
+	"ModelBudget": ProxySettingModelBudget,
 }
 
 // proxyNestedSettings maps each setting that gates a field inside a top-level one to that field.

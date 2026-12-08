@@ -356,6 +356,9 @@ const (
 	// ref-scoped repository would be fetched unscoped, so such a runner is refused the run. An older proxy image
 	// refuses the config at start.
 	ProxySettingGitReadRefs = "git_read_refs"
+	// ProxySettingModelBudget is model_budget, the run's model token and request-rate budget. Dropped, an older
+	// proxy sends model calls past the run's budget, so such a runner is refused the run.
+	ProxySettingModelBudget = "model_budget"
 )
 
 // ProxySettingLocalModelRelay is no proxy.Config field: a Docker runner names it when it relays a

@@ -101,6 +101,9 @@ var proxySettingCases = map[string]func(*runner.ProxyConfig){
 	runnerwire.ProxySettingGitReadRefs: func(pc *runner.ProxyConfig) {
 		pc.GitReadRefs = map[string][]string{"acme/app": {"refs/heads/main"}}
 	},
+	runnerwire.ProxySettingModelBudget: func(pc *runner.ProxyConfig) {
+		pc.ModelBudget = &proxy.ModelBudgetConfig{MaxTokens: 1000, RequestsPerMinute: 60}
+	},
 }
 
 // proxySettingsOf is what ProxySettingsSet names for the case name sets: that setting alone, but for
