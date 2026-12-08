@@ -163,3 +163,22 @@ func TestSharedExtrasRecordingRefusedAtDispatch(t *testing.T) {
 		})
 	}
 }
+
+// TestApplyDispatchRecordingRefusesSharedExtras: applyDispatchRecording itself refuses a run with a shared extra under a
+// required recording, so dropping the call from the dispatch path fails here.
+func TestApplyDispatchRecordingRefusesSharedExtras(t *testing.T) {
+	srv, st, audit, run := dispatchTeardownFixture(t, &fakeRunner{}, types.RunStarting)
+	srv.cfg.Store = requirementStore{dispatchTestStore: st, org: types.RunnerPoolDefaults{Recording: types.RecordingRequired}}
+	srv.cfg.RecordingStore = fsRecordingStore(t)
+	spec := runner.SandboxSpec{Containers: []runner.ExtraContainer{{Name: "kernel", Image: kernelImage}}}
+	if srv.applyDispatchRecording(context.Background(), &run, &spec, types.RunPolicySpec{}, dispatchCeiling{}, types.SiteConfig{}, nil) {
+		t.Fatal("the dispatch went on with a shared extra under a required recording")
+	}
+	if st.State() != types.RunFailed || !strings.Contains(st.FailureHint(), "Extra containers") {
+		t.Errorf("state %s, hint %q; want FAILED with the shared-extras sentence", st.State(), st.FailureHint())
+	}
+	ev := findAudit(audit.snapshot(), run.ID, "run.create", "failure")
+	if ev == nil || !strings.Contains(string(ev.Data), `"recording_floor":"required"`) {
+		t.Errorf("run.create failure row %v lacks the required floor", ev)
+	}
+}
