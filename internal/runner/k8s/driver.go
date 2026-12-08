@@ -157,6 +157,10 @@ type Config struct {
 	// release verified, pinned by digest in any registry, gets readOnlyRootFilesystem, that image's writable mounts and
 	// a home copied from the image. Any other image is unchanged (readonly_root.go).
 	ReadOnlyRoot bool
+	// ReadOnlyRootImages is WARDYN_K8S_READONLY_ROOT_IMAGES: the digests of agent-claude-code or agent-full images the
+	// operator built from this release's recipe, each "<name>@sha256:<64 hex>". A listed digest gets that name's recipe,
+	// in any registry; the writable paths always come from the recipe (readonly_root.go).
+	ReadOnlyRootImages []string
 	// ReadOnlyRootTestImages is a test seam, never read from the environment or the chart: exact image references (a
 	// kind-loaded tag has no digest) that the conformance suite has run read-only, each with its writable paths. The
 	// release's own images match by digest alone, and a tag never matches outside this seam.
@@ -382,6 +386,8 @@ type Driver struct {
 	podWatch *podWatch
 	// hardDeny is Config.HardDeny with the substrate's own apiserver added (runner mode).
 	hardDeny *HardDeny
+	// readOnlyRootListed is Config.ReadOnlyRootImages parsed once at start: digest -> recipe name (readonly_root.go).
+	readOnlyRootListed map[string]string
 	// now is the wall clock evidence bounds and stamps read; a test seam.
 	now func() time.Time
 }
@@ -395,6 +401,9 @@ var _ runner.ActivitySampler = (*Driver)(nil)
 // one proving NetworkPolicy unenforced without AllowUnenforcedNetPol, refuses
 // construction entirely (see canary.go).
 func New(cfg Config) (*Driver, error) {
+	if _, err := parseReadOnlyRootImages(cfg.ReadOnlyRootImages); err != nil {
+		return nil, err
+	}
 	restCfg, err := loadRestConfig()
 	if err != nil {
 		return nil, err
@@ -470,7 +479,11 @@ func newWithClient(ctx context.Context, cs kubernetes.Interface, restCfg *rest.C
 			return nil, err
 		}
 	}
-	d := &Driver{clientset: cs, restConfig: restCfg, cfg: cfg, dynamic: dyn, placement: placement, apiserverHostPort: hostPort, now: time.Now}
+	listed, err := parseReadOnlyRootImages(cfg.ReadOnlyRootImages)
+	if err != nil {
+		return nil, err
+	}
+	d := &Driver{clientset: cs, restConfig: restCfg, cfg: cfg, dynamic: dyn, placement: placement, apiserverHostPort: hostPort, now: time.Now, readOnlyRootListed: listed}
 	if cfg.KernelEnforce {
 		if err := bootKernelEnforce(ctx, cs, d); err != nil {
 			return nil, err

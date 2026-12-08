@@ -222,6 +222,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_K8S_READ_NODES` | bool | off | list the cluster's nodes so preflight and create can warn that no node a run may be placed on is large enough for one of its pods (`-tags k8s`); boot measures the cluster from them. Needs `list` on `nodes`. [Details](#wardyn_k8s_read_nodes) |
 | `WARDYN_K8S_USER_NAMESPACES` | bool | off | CC1 agent and proxy pods run with `hostUsers: false` after a boot probe; a failed probe refuses to boot (`-tags k8s`). Chart: `k8s.userNamespaces.enabled`. [Details](#wardyn_k8s_user_namespaces) |
 | `WARDYN_K8S_READONLY_ROOT` | bool | off | a read-only root filesystem on the agent images this release verified, matched by digest in any registry (`-tags k8s`). Chart: `k8s.readOnlyRoot.enabled`. [Details](#wardyn_k8s_readonly_root) |
+| `WARDYN_K8S_READONLY_ROOT_IMAGES` | list | empty | comma list of `<name>@sha256:<64 hex>`: digests of agent-claude-code or agent-full images you built from this release's recipe, so they get the read-only root too (`-tags k8s`). Chart: `k8s.readOnlyRoot.images`. [Details](#wardyn_k8s_readonly_root_images) |
 | `WARDYN_K8S_READ_NAMESPACE_LABELS` | bool | off | read the runs namespace's Pod Security labels for the setup status (`-tags k8s`). Chart: `k8s.readNamespaceLabels`. [Details](#wardyn_k8s_read_namespace_labels) |
 | `WARDYN_K8S_CONTROL_PLANE_NAMESPACE` | string | (unset) | the namespace of wardynd's own pods: with the labels below, the only peer a No network run's proxy pod may reach (`-tags k8s`). The chart sets it. [Details](#wardyn_k8s_control_plane_namespace) |
 | `WARDYN_K8S_CONTROL_PLANE_POD_LABELS` | `k=v,k=v` | (unset) | wardynd's pod labels for that peer. The chart sets its selector labels and `app.kubernetes.io/component=control-plane`. Set both or neither. |
@@ -977,6 +978,12 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 ### `WARDYN_K8S_READONLY_ROOT`
 
 - Off by default (`-tags k8s`). Applies only to the release's verified agent images, by digest in any registry; any other image is unchanged. Details: [Pod hardening](operations/k8s-pod-hardening.md#read-only-root-filesystem).
+
+### `WARDYN_K8S_READONLY_ROOT_IMAGES`
+
+- Empty by default (`-tags k8s`). Used only with `WARDYN_K8S_READONLY_ROOT`. A comma list of `<name>@sha256:<64 hex digits>`, where the name is `agent-claude-code` or `agent-full`.
+- A listed digest, in any registry, gets that name's recipe: the same writable paths and home copy as the release's own images. The list never sets a path.
+- An entry with another name or a malformed digest stops the start. Listing a digest says you built that image from this release's recipe. Details: [Pod hardening](operations/k8s-pod-hardening.md#read-only-root-filesystem).
 
 ### `WARDYN_K8S_READ_NAMESPACE_LABELS`
 

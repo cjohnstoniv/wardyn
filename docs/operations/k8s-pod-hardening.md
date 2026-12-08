@@ -6,6 +6,7 @@ Three opt-in settings harden the pods Wardyn creates, and the setup status repor
 |---|---|---|
 | `WARDYN_K8S_USER_NAMESPACES` | `k8s.userNamespaces.enabled` | CC1 agent and proxy pods run with `hostUsers: false` |
 | `WARDYN_K8S_READONLY_ROOT` | `k8s.readOnlyRoot.enabled` | a read-only root filesystem on the release's agent images, matched by digest |
+| `WARDYN_K8S_READONLY_ROOT_IMAGES` | `k8s.readOnlyRoot.images` | digests of agent-claude-code or agent-full images you build from this release's recipe, listed as `<name>@sha256:...` |
 | `WARDYN_K8S_READ_NAMESPACE_LABELS` | `k8s.readNamespaceLabels` | the setup status names the runs namespace's Pod Security level |
 
 ## User namespaces
@@ -64,6 +65,8 @@ An agent writes well outside the three scratch mounts a disk budget adds (`/tmp`
 An image qualifies by its digest, in any registry: a mirror that serves the same digest gets the same treatment, because a digest names the content. A tag alone never applies, nor does a digest the release did not list. The run's image carries a digest when [image admission](image-signature-checks.md) pins it at run create, or when `WARDYN_AGENT_IMAGES` names the image with one.
 
 A qualifying agent container, and the exec container that copies its mounts, set `readOnlyRootFilesystem`. `/tmp`, `/var/tmp` and the home stay writable, each an emptyDir of the pod's own. The home starts as a copy of the image's own home, made by an init container from the same image (`wardyn-home-seed`) at each pod start, so the files the image ships there are present. Changes to it are lost when the pod ends, as they were with an empty home. The proxy pod is not changed.
+
+The release publishes agent-base, agent-codex-cli and agent-aws-sso, and lists their digests itself. It does not publish agent-claude-code or agent-full. To run one of those read-only, build it from this release's recipe (`make agent-image-full` builds both), push it to a registry your cluster pulls from, and list its digest under its name in `WARDYN_K8S_READONLY_ROOT_IMAGES` (chart `k8s.readOnlyRoot.images`), for example `agent-full@sha256:...`. Wardyn then applies that image's recipe: the same writable paths and home copy as above. The list never sets a path, and an entry with another name or a malformed digest stops the start. A digest you list is your statement that the image was built from this release's recipe; an image built from other sources may write outside the recipe's paths and have those writes refused. In agent-full, cargo's registry and installed binaries live under `/home/agent/.cargo`, in the writable home.
 
 `test/conformance/readonly_root_k8s_test.go` runs the writable mounts and the read-only flag on a real node, with the conformance agent image, which is kind-loaded with no digest and so is qualified through a test-only setting of the driver, never an operator setting.
 

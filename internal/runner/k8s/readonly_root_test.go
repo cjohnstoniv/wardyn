@@ -114,6 +114,72 @@ func TestReadOnlyRootMatchesStampedDigestInAnyRepository(t *testing.T) {
 	}
 }
 
+// A digest the operator lists under agent-full gets agent-full's recipe, in any repository, with no release digest
+// stamped. A digest they did not list, and a tag beside none, do not.
+func TestReadOnlyRootOperatorListedDigest(t *testing.T) {
+	stampReadOnlyDigests(t, nil)
+	d, _ := newTestDriver(t, Config{ReadOnlyRoot: true, ReadOnlyRootImages: []string{"agent-full@" + readOnlyDigest}})
+	want := readOnlyRootRecipes["agent-full"]
+	for _, image := range []string{
+		"registry.example/team/full@" + readOnlyDigest,
+		"registry.example/team/full:v1@" + readOnlyDigest,
+	} {
+		got, ok := d.readOnlyRootFor(image)
+		if !ok || !slices.Equal(got.writable, want.writable) || got.seed != want.seed {
+			t.Errorf("readOnlyRootFor(%q) = %+v, %v; want the agent-full recipe %+v", image, got, ok, want)
+		}
+	}
+	for _, image := range []string{"registry.example/team/full@" + readOnlyOtherDigest, "registry.example/team/full:v1"} {
+		if r, ok := d.readOnlyRootFor(image); ok {
+			t.Errorf("readOnlyRootFor(%q) matched %+v, but it is not a listed digest", image, r)
+		}
+	}
+	pod := readOnlyRootPod(t, Config{ReadOnlyRoot: true, ReadOnlyRootImages: []string{"agent-full@" + readOnlyDigest}}, "registry.example/team/full@"+readOnlyDigest, testSandboxSpec())
+	if ro := pod.Spec.Containers[0].SecurityContext.ReadOnlyRootFilesystem; ro == nil || !*ro {
+		t.Errorf("a listed agent-full digest did not get readOnlyRootFilesystem")
+	}
+	// Off, the list changes nothing.
+	assertPodNotReadOnly(t, readOnlyRootPod(t, Config{ReadOnlyRootImages: []string{"agent-full@" + readOnlyDigest}}, "registry.example/team/full@"+readOnlyDigest, testSandboxSpec()), "off")
+}
+
+// An entry that names no image an operator can list, or whose digest is malformed, is an error at startup, and so is
+// a list that tries to name a path.
+func TestReadOnlyRootOperatorListRefusesUnknownName(t *testing.T) {
+	for _, entry := range []string{
+		"agent-base@" + readOnlyDigest,       // released: its digest is stamped, not listed
+		"agent-x@" + readOnlyDigest,          // no recipe
+		"agent-full@sha256:abc",              // short digest
+		"agent-full@" + readOnlyDigest + "x", // trailing text
+		"agent-full",                         // no digest
+		"@" + readOnlyDigest,                 // no name
+	} {
+		if _, err := parseReadOnlyRootImages([]string{entry}); err == nil {
+			t.Errorf("parseReadOnlyRootImages(%q) = nil error, want a refusal", entry)
+		}
+		if _, err := New(Config{ReadOnlyRoot: true, ReadOnlyRootImages: []string{entry}}); err == nil || !strings.Contains(err.Error(), "WARDYN_K8S_READONLY_ROOT_IMAGES") {
+			t.Errorf("New with %q = %v, want an error naming WARDYN_K8S_READONLY_ROOT_IMAGES", entry, err)
+		}
+	}
+	got, err := parseReadOnlyRootImages([]string{"agent-claude-code@" + readOnlyDigest, "agent-full@" + readOnlyOtherDigest})
+	if err != nil || got[readOnlyDigest] != "agent-claude-code" || got[readOnlyOtherDigest] != "agent-full" {
+		t.Errorf("parseReadOnlyRootImages = %v, %v", got, err)
+	}
+}
+
+// The list carries a name and a digest and nothing else: a path in an entry is refused, and a listed image's writable
+// paths are its recipe's, whatever the list says.
+func TestReadOnlyRootOperatorListNeverSetsPaths(t *testing.T) {
+	if _, err := parseReadOnlyRootImages([]string{"agent-full=/etc@" + readOnlyDigest}); err == nil {
+		t.Error("an entry with a path in its name was accepted")
+	}
+	stampReadOnlyDigests(t, nil)
+	d, _ := newTestDriver(t, Config{ReadOnlyRoot: true, ReadOnlyRootImages: []string{"agent-full@" + readOnlyDigest}})
+	got, ok := d.readOnlyRootFor("registry.example/full@" + readOnlyDigest)
+	if !ok || !slices.Equal(got.writable, readOnlyRootRecipes["agent-full"].writable) {
+		t.Errorf("writable = %v, %v; want the recipe's %v", got.writable, ok, readOnlyRootRecipes["agent-full"].writable)
+	}
+}
+
 // An unstamped digest and a tag alone leave the pod as it was: no flag, no mounts of its own, no init container.
 func TestReadOnlyRootIgnoresUnstampedDigestAndTag(t *testing.T) {
 	stampReadOnlyDigests(t, map[string]string{readOnlyDigest: "agent-base"})

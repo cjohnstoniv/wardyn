@@ -810,8 +810,12 @@ k8s:
   # A read-only root filesystem (WARDYN_K8S_READONLY_ROOT), applied only to the release's agent images, matched by
   # digest in any registry, with that image's writable mounts and a home copied from the image. Off by default, and any
   # other image is unchanged either way.
+  # images lists the digests of agent-claude-code or agent-full images you build from this release's recipe, each
+  # "<name>@sha256:<64 hex>" (WARDYN_K8S_READONLY_ROOT_IMAGES), so they get the read-only root too. The writable paths
+  # always come from the recipe. An entry with another name or a malformed digest stops the start.
   readOnlyRoot:
     enabled: false
+    images: []
   # Create each run's agent pod through a kubernetes-sigs/agent-sandbox `Sandbox`
   # object instead of directly (WARDYN_K8S_AGENT_SANDBOX). Off by default, and off renders exactly what the
   # chart rendered before this key existed: no extra RBAC, no extra policy, no extra env. On adds a

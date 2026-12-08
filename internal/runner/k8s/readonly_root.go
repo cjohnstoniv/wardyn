@@ -7,6 +7,7 @@ package k8s
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -78,6 +79,37 @@ func imageIdentity(ref string) string {
 	return repo + "@" + digest
 }
 
+// operatorReadOnlyNames are the recipe names an operator may list a digest under: the images the release builds in CI
+// to verify the recipe but never publishes, so an operator builds them.
+var operatorReadOnlyNames = []string{"agent-claude-code", "agent-full"}
+
+// readOnlyRootDigestRE is the digest of a listed image, as an engine checks a pull against it.
+var readOnlyRootDigestRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// parseReadOnlyRootImages reads the operator's list ("<name>@sha256:<64 hex>" each) into digest -> name. A name that is
+// not an operator-listable recipe, or a digest that is malformed, is an error, so a typo stops the start and does not
+// leave an image quietly writable. The first entry of a digest wins.
+func parseReadOnlyRootImages(list []string) (map[string]string, error) {
+	var out map[string]string
+	for _, e := range list {
+		name, digest, ok := strings.Cut(e, "@")
+		if !ok || !readOnlyRootDigestRE.MatchString(digest) {
+			return nil, fmt.Errorf("k8s: WARDYN_K8S_READONLY_ROOT_IMAGES entry %q is not <name>@sha256:<64 hex digits>", e)
+		}
+		if !slices.Contains(operatorReadOnlyNames, name) {
+			return nil, fmt.Errorf("k8s: WARDYN_K8S_READONLY_ROOT_IMAGES entry %q names no image you can list (one of %s)", e, strings.Join(operatorReadOnlyNames, ", "))
+		}
+		if _, dup := out[digest]; dup {
+			continue
+		}
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[digest] = name
+	}
+	return out, nil
+}
+
 // readOnlyRootFor is the recipe for image: the image must be pinned to a digest this release stamped, in any
 // repository, whatever its tag says. A digest names the content, so a mirror cannot serve other bytes under it, which
 // is why runner.ProxyImageRelease accepts the proxy image the same way. A tag alone never matches, nor does a digest
@@ -91,7 +123,13 @@ func (d *Driver) readOnlyRootFor(image string) (readOnlyRecipe, bool) {
 			}
 		}
 	}
-	// An operator's own digest list will go here, after the release's; the test seam follows.
+	// The operator's own digests, each under a recipe name, are matched after the release's. The list was parsed once
+	// at startup (a bad entry stopped it there).
+	if _, digest, pinned := strings.Cut(id, "@"); pinned {
+		if name, ok := d.readOnlyRootListed[digest]; ok {
+			return readOnlyRootRecipes[name], true
+		}
+	}
 	if w, ok := d.cfg.ReadOnlyRootTestImages[id]; ok {
 		return readOnlyRecipe{writable: w, seed: d.cfg.ReadOnlyRootTestSeed[id]}, true
 	}

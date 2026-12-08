@@ -57,6 +57,7 @@ func buildConfig(d substrate.Deps) Config {
 		RunServiceOff:        !cliutil.EnvBool("WARDYN_K8S_RUN_SERVICE", true),
 		UserNamespaces:       cliutil.EnvBool("WARDYN_K8S_USER_NAMESPACES", false),
 		ReadOnlyRoot:         cliutil.EnvBool("WARDYN_K8S_READONLY_ROOT", false),
+		ReadOnlyRootImages:   cliutil.SplitCSV(os.Getenv("WARDYN_K8S_READONLY_ROOT_IMAGES")),
 		ReadNamespaceLabels:  cliutil.EnvBool("WARDYN_K8S_READ_NAMESPACE_LABELS", false),
 		KernelEnforce:        cliutil.EnvBool("WARDYN_K8S_KERNEL_ENFORCE", false),
 	}
