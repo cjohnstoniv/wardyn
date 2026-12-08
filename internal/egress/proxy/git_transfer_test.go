@@ -138,6 +138,28 @@ func TestGitTransferOnPATAndADOLanes(t *testing.T) {
 	}
 }
 
+// Azure DevOps refuses the injected header and the credential refresh then fails: the run got the proxy's refusal,
+// not the answer the proxy drained, so the row is not complete.
+func TestGitTransferADOFailedRefreshIsNotComplete(t *testing.T) {
+	h, front, cp, old := newReresolveGitHarness(t, true, adoscope.CapProjectRead, adoscope.CapCodeRead, adoscope.CapWorkRead)
+	front.setRefuse(refuseToken(old.value, http.StatusUnauthorized))
+	cp.lockNext(1) // the refresh answers 423 and no hold is wired, so it fails
+	resp, err := http.Get(h.proxy + "/wardyn/git/dev.azure.com/acme/proj/_git/app/info/refs?service=git-upload-pack")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("status = %d, want the proxy's refusal", resp.StatusCode)
+	}
+	h.finish(t)
+	rows := transferRows(t, h.sink)
+	if len(rows) != 1 || rows[0].GitTransfer.Ending != egress.GitTransferCut || rows[0].GitTransfer.AuditOutcome() != "failure" {
+		t.Fatalf("transfer rows = %+v, want one cut row", rows)
+	}
+}
+
 // One counter passed through a retried send counts both sends' request bodies and both answers' bytes, and the
 // ending is the later answer's.
 func TestGitTransferCountsEverySend(t *testing.T) {

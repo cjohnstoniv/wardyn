@@ -85,6 +85,7 @@ func (c *countedBody) Read(b []byte) (int, error) {
 // sends counts the request body req sends upstream, and the copy of it GetBody hands out for a resend. A request
 // with no body is left as it is.
 func (t *gitTransfer) sends(req *http.Request) {
+	t.eof.Store(false) // a new send has no answer read to its end yet, so a failed resend does not read as complete
 	if req.Body != nil && req.Body != http.NoBody {
 		req.Body = &countedBody{ReadCloser: req.Body, n: &t.out}
 	}

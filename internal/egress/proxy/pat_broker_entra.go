@@ -178,6 +178,7 @@ func (p *Proxy) serveADOGit(w http.ResponseWriter, r *http.Request, host, rest, 
 		fresh, retry, err := p.healADOHeader(r.Context(), host, hdr, replay != nil)
 		if err != nil {
 			drainClose(resp)
+			xfer.eof.Store(false) // the drained refusal was not the answer the run got
 			refuseCredential(err)
 			return
 		}
