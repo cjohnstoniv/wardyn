@@ -1457,7 +1457,7 @@ start.
 | `child_run_parent_ended` | `409`: the run or one of the runs above it has ended, or the run is not running. |
 | `child_run_parent_setup_unknown` | `409`: the run kept no launch setup to copy. |
 | `child_run_runner_unavailable` | `409`: the child cannot run on the parent's runner and pool now. |
-| `child_run_owner_unresolved` | `409`: The parent's owner is no person with a sign-in on record, can no longer act, or launched it through a portal since revoked. |
+| `child_run_owner_unresolved` | `409`: The parent's owner is no person with a sign-in on record, can no longer act, or its first run was launched through a portal since revoked. |
 | `child_run_budget_unsupported` | `409`: the tree's model token budget cannot be held on this runner. |
 | `child_run_budget_unavailable` | `503`: the proxy of the first run or the parent could not be asked whether it holds model calls now. Try again. |
 | `budget_exhausted` | `403`: a run's model call is over the run's `max_run_model_tokens` or `max_run_model_requests_per_minute`; on a child run's start, the tree has used its first run's token budget. |
