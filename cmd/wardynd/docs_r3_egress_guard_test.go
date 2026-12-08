@@ -122,7 +122,7 @@ func TestUpstreamGuardResidualIsDocumented(t *testing.T) {
 		"guard := p.vetHost(host); guard.Denied && !guard.Unresolved",
 	} {
 		if !strings.Contains(tgt, want) {
-			t.Errorf("vetEgressTarget's upstream branch no longer contains %q — the documented residual has changed shape; re-read THREAT-MODEL.md §4.2 before trusting this guard", want)
+			t.Errorf("egressTarget's upstream branch no longer contains %q — the documented residual has changed shape; re-read THREAT-MODEL.md §4.2 before trusting this guard", want)
 		}
 	}
 	// Unresolved must stay the "we could not learn the addresses" signal, not a
@@ -434,7 +434,7 @@ func TestAllowAllPublicOnlyClaimNamesTheUpstreamResidual(t *testing.T) {
 	}
 	if !strings.Contains(funcBody(t, readSrc(t, "internal", "egress", "proxy", "egress_target.go"), "(p *Proxy) vetEgressTarget"),
 		"guard := p.vetHost(host); guard.Denied && !guard.Unresolved") {
-		t.Error("vetEgressTarget's upstream branch no longer excuses only the unresolvable denial — evalHost's residual sentence is stale")
+		t.Error("egressTarget's upstream branch no longer excuses only the unresolvable denial — evalHost's residual sentence is stale")
 	}
 
 	// (2) What the comment must now carry.
