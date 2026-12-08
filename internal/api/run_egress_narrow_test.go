@@ -91,7 +91,8 @@ func (r *narrowRunner) ProxyNarrowState(ctx context.Context, _ string) (runner.P
 	return st, nil
 }
 
-func (r *narrowRunner) NarrowProxy(ctx context.Context, _ string, denies []string) (runner.ProxyNarrowState, error) {
+func (r *narrowRunner) NarrowProxy(ctx context.Context, _ string, n runner.ProxyNarrowing) (runner.ProxyNarrowState, error) {
+	denies := n.Denies
 	r.mu.Lock()
 	r.narrows++
 	r.narrowLeft = append(r.narrowLeft, timeLeft(ctx))

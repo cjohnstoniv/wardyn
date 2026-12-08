@@ -31,6 +31,9 @@ const (
 	reasonChildRunBudgetUnsupported = "child_run_budget_unsupported" // 409: the tree's token budget cannot be held on this runner
 	childRunBudgetUnsupportedMsg    = "A child run cannot start: the tree's model token budget cannot be held on this runner."
 
+	reasonChildRunBudgetUnavailable = "child_run_budget_unavailable" // 503: the first run's or the parent's proxy could not be asked whether it takes a hold now
+	childRunBudgetUnavailableMsg    = "A child run cannot start now: the proxy of the first run or the parent could not be asked whether it holds model calls. Try again."
+
 	reasonChildRunBudgetExhausted = "budget_exhausted" // 403: the tree has used its first run's token budget
 	childRunBudgetExhaustedMsg    = "A child run cannot start: the tree has used its first run's model token budget."
 

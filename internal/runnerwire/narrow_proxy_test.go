@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 )
 
 // The largest list an edit can send, 1,024 hosts of 261 bytes, fits one control frame as narrow_proxy's args.
@@ -50,5 +53,35 @@ func TestNarrowProxyResultAndCapsRoundTrip(t *testing.T) {
 	caps = Caps{}
 	if err := Unmarshal([]byte(`{"proxy_fence":true}`), &caps); err != nil || caps.ProxyNarrow {
 		t.Errorf("caps without proxy_narrow = %+v, %v; want ProxyNarrow off", caps, err)
+	}
+}
+
+// A budget hold crosses the wire both ways; an args value with no deny and no hold marshals with neither key, so an
+// older runner reads it as before.
+func TestNarrowProxyArgsCarryBudgetHold(t *testing.T) {
+	until := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	hold := &proxy.BudgetHold{Cause: proxy.BudgetHoldTree, Until: until}
+	b, err := json.Marshal(NarrowProxyArgs{Ref: "r", BudgetHold: hold})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var args NarrowProxyArgs
+	if err := Unmarshal(b, &args); err != nil || args.BudgetHold == nil || args.BudgetHold.Cause != proxy.BudgetHoldTree || !args.BudgetHold.Until.Equal(until) {
+		t.Errorf("args round trip = %+v, %v; want the hold", args, err)
+	}
+	b, err = json.Marshal(NarrowProxyResult{Holds: true, BudgetHold: hold})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res NarrowProxyResult
+	if err := Unmarshal(b, &res); err != nil || !res.Holds || res.BudgetHold == nil || !res.BudgetHold.Until.Equal(until) {
+		t.Errorf("result round trip = %+v, %v; want Holds and the hold", res, err)
+	}
+	b, err = json.Marshal(NarrowProxyArgs{Ref: "r"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "deny") || strings.Contains(string(b), "budget_hold") {
+		t.Errorf("args with no deny and no hold = %s; want neither key", b)
 	}
 }

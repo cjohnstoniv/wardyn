@@ -6,6 +6,8 @@ package runner
 import (
 	"context"
 	"errors"
+
+	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 )
 
 // ProxyNarrowState is what a running proxy reports about its live deny list.
@@ -15,6 +17,16 @@ type ProxyNarrowState struct {
 	LiveDenies   []string // the list it enforces now, normalized
 	Changed      bool     // NarrowProxy only: the call added a host
 	BaseChecked  bool     // runner mode: the runner matched BaseSHA256 to the base it recorded at create
+
+	Holds      bool              // the proxy applies a budget hold
+	BudgetHold *proxy.BudgetHold // the hold it enforces now
+}
+
+// ProxyNarrowing is one in-place narrowing of a live proxy: hosts for its deny list and a model budget hold.
+// Both only narrow.
+type ProxyNarrowing struct {
+	Denies     []string
+	BudgetHold *proxy.BudgetHold
 }
 
 // ProxyNarrower narrows a live sandbox's proxy in place: hosts join its deny list, which never shrinks.
@@ -22,8 +34,8 @@ type ProxyNarrowState struct {
 type ProxyNarrower interface {
 	// ProxyNarrowState reads the proxy's list without changing it.
 	ProxyNarrowState(ctx context.Context, ref string) (ProxyNarrowState, error)
-	// NarrowProxy adds denies to the proxy's list and answers the state it holds afterwards.
-	NarrowProxy(ctx context.Context, ref string, denies []string) (ProxyNarrowState, error)
+	// NarrowProxy adds n's denies and its hold, and answers the state it holds afterwards.
+	NarrowProxy(ctx context.Context, ref string, n ProxyNarrowing) (ProxyNarrowState, error)
 }
 
 var (

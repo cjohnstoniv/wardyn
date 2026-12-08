@@ -796,6 +796,7 @@ A `wardyn/v1` document with `kind: Run` is a draft of one run. Its `intent` hold
 - Its policy is the parent's current policy, with the parent's live denies and data_out rule, met with the owner's current ceiling. Its own `policy_overlay` may only narrow.
 - A tree is its first run and at most three generations below it.
 - Under the first run's `max_run_model_tokens`, every run in the tree spends from that one budget.
+- Under a token budget on the first run, a child run starts only where the runner can hold a live run's model calls in place (Kubernetes); elsewhere it is refused `409` `child_run_budget_unsupported`. When the tree has used the budget, every run in it is held, and a run whose proxy does not confirm the hold, or that has no sandbox yet, is killed.
 - The child's model token budget, call rate and allowed models are never wider than the parent's own.
 - The child's ceiling is refused, never clamped: when the parent's current authority is wider anywhere than the owner's current ceiling, the create answers `403` `child_run_widens` and names the field.
 - The owner must still be able to act when the child starts: a deactivated owner, or a revoked portal the parent was launched through, answers `409` `child_run_owner_unresolved`.
@@ -1438,6 +1439,7 @@ start.
 | `child_run_runner_unavailable` | `409`: the child cannot run on the parent's runner and pool now. |
 | `child_run_owner_unresolved` | `409`: The parent's owner is no person with a sign-in on record, can no longer act, or launched it through a portal since revoked. |
 | `child_run_budget_unsupported` | `409`: the tree's model token budget cannot be held on this runner. |
+| `child_run_budget_unavailable` | `503`: the proxy of the first run or the parent could not be asked whether it holds model calls now. Try again. |
 | `budget_exhausted` | `403`: a run's model call is over the run's `max_run_model_tokens` or `max_run_model_requests_per_minute`; on a child run's start, the tree has used its first run's token budget. |
 | `child_run_widens` | `403`: The child's `policy_overlay`, or the parent's current authority, asks for more than the owner's current ceiling and the parent allow, or the parent runs a command or adopted workload. |
 | `child_run_ceiling_conflict` | `403`: the parent's authority and the owner's current ceiling leave nothing in common, or the parent's allowed models and the owner's share none. |

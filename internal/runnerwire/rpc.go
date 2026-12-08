@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -111,7 +112,8 @@ const (
 	// reply). Sent only to a runner whose caps carry ProxyFence.
 	MethodFenceProxy = "fence_proxy"
 	// MethodNarrowProxy adds hosts to a Kubernetes sandbox's proxy deny list in place (NarrowProxyArgs, answered with
-	// NarrowProxyResult); an empty Deny reads the list. Sent only to a runner whose caps carry ProxyNarrow.
+	// NarrowProxyResult); a model budget hold rides the same method. An empty Deny and no hold reads the list.
+	// Sent only to a runner whose caps carry ProxyNarrow.
 	MethodNarrowProxy = "narrow_proxy"
 	// The snapshot calls (runner.Snapshotter, SnapshotArgs answered with SnapshotReply) are sent only to a
 	// runner whose caps carry Snapshots: a cut that returns while its copy runs, then exactly one of
@@ -424,10 +426,12 @@ type ReplaceProxyResult struct {
 }
 
 // NarrowProxyArgs is narrow_proxy's input. PolicyGeneration is for the runner's log only: the list only grows.
+// BudgetHold is a model budget hold for the proxy to take; it only narrows.
 type NarrowProxyArgs struct {
-	Ref              string   `json:"ref"`
-	Deny             []string `json:"deny,omitempty"`
-	PolicyGeneration int      `json:"policy_generation,omitempty"`
+	Ref              string            `json:"ref"`
+	Deny             []string          `json:"deny,omitempty"`
+	BudgetHold       *proxy.BudgetHold `json:"budget_hold,omitempty"`
+	PolicyGeneration int               `json:"policy_generation,omitempty"`
 }
 
 // NarrowProxyResult is narrow_proxy's answer: runner.ProxyNarrowState on the wire.
@@ -437,6 +441,10 @@ type NarrowProxyResult struct {
 	LiveDenies   []string `json:"live_denies"`
 	Changed      bool     `json:"changed,omitempty"`
 	BaseChecked  bool     `json:"base_checked,omitempty"`
+
+	// Holds says the proxy applies a budget hold; BudgetHold is the hold it enforces now.
+	Holds      bool              `json:"holds,omitempty"`
+	BudgetHold *proxy.BudgetHold `json:"budget_hold,omitempty"`
 }
 
 // SweepArgs is the crash-orphan sweep. A func cannot cross the wire, so it runs

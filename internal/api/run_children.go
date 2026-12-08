@@ -461,7 +461,8 @@ func childRunMeet(oc governanceCeiling, spec types.RunPolicySpec, limits types.G
 
 // childRunTreeBudget refuses a child under a first run with a token budget: the tree's ledger, and the first
 // run's own usage from before the ledger existed, say how much of it is left, and a tree with none left starts
-// no child. A tree that still has some is refused too, until the proxy can hold a child to what is left.
+// no child. A tree that still has some starts one only where both proxies take a hold (probeTreeHolds), and the
+// child's own token ceiling is then held to what is left.
 func (s *Server) childRunTreeBudget(ctx context.Context, rt store.RunTrees, c *childRunCreate, pc childRunParentConfig) *runRefusal {
 	root := c.root()
 	rootCfg := pc
@@ -498,7 +499,12 @@ func (s *Server) childRunTreeBudget(ctx context.Context, rt store.RunTrees, c *c
 	if exhausted || rootMax-tokens <= 0 {
 		return runError(http.StatusForbidden, reasonChildRunBudgetExhausted, childRunBudgetExhaustedMsg)
 	}
-	return unsupported
+	if st, reason, msg := s.probeTreeHolds(ctx, root, c.parent); st != 0 {
+		return runError(st, reason, msg)
+	}
+	rem := int(min(rootMax-tokens, int64(math.MaxInt)))
+	c.ceiling.Limits.MaxRunModelTokens = tighterPositive(c.ceiling.Limits.MaxRunModelTokens, rem)
+	return nil
 }
 
 // startChildRun starts a child run under parent for its agent (agentAsked) or its owner. Every refusal is written

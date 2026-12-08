@@ -66,7 +66,7 @@ func (narrowingHost) ProxyNarrowState(context.Context, string) (runner.ProxyNarr
 	return runner.ProxyNarrowState{}, nil
 }
 
-func (narrowingHost) NarrowProxy(context.Context, string, []string) (runner.ProxyNarrowState, error) {
+func (narrowingHost) NarrowProxy(context.Context, string, runner.ProxyNarrowing) (runner.ProxyNarrowState, error) {
 	return runner.ProxyNarrowState{}, nil
 }
 

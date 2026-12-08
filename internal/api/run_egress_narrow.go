@@ -538,7 +538,7 @@ func narrowLost(gen int, why error) (reviveResult, *reviveError) {
 // deliver tells the proxy and answers the start by what it said.
 func (ne *narrowEdit) deliver(ctx context.Context) (reviveResult, *reviveError) {
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), narrowBound(ne.run, narrowDeliverTimeout, narrowRunnerDeliverTimeout))
-	after, nerr := ne.n.NarrowProxy(dctx, ne.run.SandboxRef, ne.denies)
+	after, nerr := ne.n.NarrowProxy(dctx, ne.run.SandboxRef, runner.ProxyNarrowing{Denies: ne.denies})
 	cancel()
 	// The answer takes a bound of its own, so a slow earlier step cannot leave it unwritable.
 	actx, cancelAnswer := context.WithTimeout(context.WithoutCancel(ctx), killCascadeTimeout)
