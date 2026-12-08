@@ -227,6 +227,13 @@ func TestOrphanChildRuns(t *testing.T) {
 	live := persistRun(t, ctx, pool, newRun(types.RunRunning))
 	liveChild := persistRun(t, ctx, pool, childOf(live, types.RunRunning))
 
+	// kept -> keptChild: kept reached its own end and is still RUNNING (lost_reason 'ended').
+	kept := persistRun(t, ctx, pool, newRun(types.RunRunning))
+	keptChild := persistRun(t, ctx, pool, childOf(kept, types.RunRunning))
+	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET lost_at = now(), lost_reason = $2 WHERE id = $1`, kept.ID, string(types.LostEnded)); err != nil {
+		t.Fatal(err)
+	}
+
 	got, err := st.OrphanChildRuns(ctx, 10)
 	if err != nil {
 		t.Fatal(err)
@@ -243,6 +250,9 @@ func TestOrphanChildRuns(t *testing.T) {
 	}
 	if seen[liveChild.ID] {
 		t.Error("a RUNNING child of a RUNNING parent is listed")
+	}
+	if !seen[keptChild.ID] {
+		t.Errorf("a RUNNING child of a RUNNING parent that reached its own end is not listed: %v", runIDs(got))
 	}
 	if got, err = st.OrphanChildRuns(ctx, 1); err != nil || len(got) != 1 {
 		t.Fatalf("limit 1: %d rows, %v", len(got), err)

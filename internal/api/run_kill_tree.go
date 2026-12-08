@@ -35,7 +35,10 @@ func (s *Server) killDescendants(ctx context.Context, run types.AgentRun, killDa
 	if !ok {
 		return killData
 	}
-	kids, err := rt.RunLiveDescendants(ctx, run.ID)
+	// The run's own tail has spent part of ctx's deadline; the read gets a bound of its own.
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killCascadeTimeout)
+	defer cancel()
+	kids, err := rt.RunLiveDescendants(rctx, run.ID)
 	if err != nil {
 		return withChildRunsStep(killData, "read the child runs")
 	}
@@ -62,36 +65,60 @@ func withChildRunsStep(killData map[string]any, step string) map[string]any {
 	return killData
 }
 
-// killDescendant kills one descendant of parent and reports whether its kill failed. A kill that lost its race
-// is not a failure. parentKC is the parent's kill confirm, nil when the parent's kill is not a person's.
+// killDescendant kills one descendant of parent and reports whether its kill failed. A descendant that moved
+// between live states under the kill is read again and claimed from where it is (killLiveRun); one that ended
+// or that another kill took is not a failure. parentKC is the parent's kill confirm, nil when the parent's kill
+// is not a person's.
 func (s *Server) killDescendant(tctx context.Context, parentKC *killConfirm, parent, kid types.AgentRun) bool {
 	if kid.State == types.RunKilled {
-		// Already KILLED: only its sandbox is held, so its stop is confirmed again; a kill that asked for no
-		// confirm has nothing to wait with.
-		if parentKC == nil {
-			return true
-		}
-		s.startKillConfirm(kid, time.Now(), false)
-		parentKC.confirming.Store(true)
-		return false
+		return s.confirmKilledDescendant(parentKC, kid)
 	}
 	kctx := tctx
 	if parentKC != nil {
 		kctx = withKillConfirm(tctx, false)
 	}
-	applied, data, err := s.killRunCascade(kctx, kid, types.ActorSystem, "wardynd",
+	applied, data, err := s.killLiveRun(kctx, kid, types.ActorSystem, "wardynd", false,
 		map[string]any{"cause": "parent_killed", "parent_run_id": parent.ID})
 	if err != nil || len(data) > 0 {
 		return true
 	}
 	if !applied {
-		return false
+		return s.unappliedDescendantFailed(tctx, parentKC, kid)
 	}
 	if kc, ok := kctx.Value(killConfirmKey{}).(*killConfirm); ok && kc.confirming.Load() {
 		parentKC.confirming.Store(true)
 		s.startKillConfirm(kid, kc.start, false)
 	}
 	return false
+}
+
+// confirmKilledDescendant is the already KILLED descendant: only its sandbox is held, so its stop is confirmed
+// again; a kill that asked for no confirm has nothing to wait with, and that is a failed step.
+func (s *Server) confirmKilledDescendant(parentKC *killConfirm, kid types.AgentRun) bool {
+	if parentKC == nil {
+		return true
+	}
+	s.startKillConfirm(kid, time.Now(), false)
+	parentKC.confirming.Store(true)
+	return false
+}
+
+// unappliedDescendantFailed decides a descendant whose kill claimed nothing: one that ended, or that another kill
+// took (KILLED, its stop then confirmed as a person's kill waits for it), is not a failure; one still live after the
+// retries, or that cannot be read, is.
+func (s *Server) unappliedDescendantFailed(ctx context.Context, parentKC *killConfirm, kid types.AgentRun) bool {
+	cur, err := s.cfg.Store.GetRun(ctx, kid.ID)
+	switch {
+	case err != nil:
+		return !errors.Is(err, store.ErrNotFound)
+	case cur.State == types.RunKilled:
+		// The kill that took it owns its teardown; a person's kill waits for that stop, any other has no confirm to wait with.
+		if parentKC != nil && cur.SandboxRef != "" {
+			s.confirmKilledDescendant(parentKC, cur)
+		}
+		return false
+	}
+	return !isTerminalRunState(cur.State)
 }
 
 // confirmDescendantsGone is nil once run has no live descendant. A descendant still live, or a read that
@@ -135,6 +162,12 @@ func (s *Server) sweepOrphanChildRuns(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// runPastItsEnd is a run that is in a terminal state, or that is still RUNNING after reaching its own end (held for its
+// files): neither takes a child run's work any more.
+func runPastItsEnd(run types.AgentRun) bool {
+	return isTerminalRunState(run.State) || (run.LostAt != nil && run.LostReason == types.LostEnded)
+}
+
 // reviveUnderEndedAncestor refuses the revive of a child run whose parent, or a run above it, has ended.
 func (s *Server) reviveUnderEndedAncestor(ctx context.Context, run types.AgentRun) *reviveError {
 	if run.ParentRunID == nil {
@@ -149,7 +182,7 @@ func (s *Server) reviveUnderEndedAncestor(ctx context.Context, run types.AgentRu
 		return reviveRefused(http.StatusInternalServerError, reasonInternalError, "could not read the run's parent runs")
 	}
 	for _, a := range ancestors {
-		if isTerminalRunState(a.State) {
+		if runPastItsEnd(a) {
 			return reviveRefused(http.StatusConflict, reasonReviveParentEnded, "the run's parent run has ended; a child run is not revived after it")
 		}
 	}

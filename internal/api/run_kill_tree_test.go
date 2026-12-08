@@ -98,12 +98,18 @@ func (s *treeStore) OrphanChildRuns(_ context.Context, limit int) ([]types.Agent
 		if r.ParentRunID == nil || r.State.IsTerminal() {
 			continue
 		}
-		if p := s.runs[*r.ParentRunID]; p != nil && p.State.IsTerminal() && len(out) < limit {
+		if p := s.runs[*r.ParentRunID]; p != nil && runPastItsEnd(*p) && len(out) < limit {
 			out = append(out, *r)
 		}
 	}
 	return out, nil
 }
+
+func (s *treeStore) RunTreeLedger(context.Context, uuid.UUID) (int64, bool, error) {
+	return 0, false, nil
+}
+
+var _ store.RunTrees = (*treeStore)(nil)
 
 func (s *treeStore) state(id uuid.UUID) types.RunState {
 	s.mu.Lock()
@@ -264,10 +270,11 @@ func TestKillTreeConfirmWaitsForDescendants(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	g.srv.WaitBackground()
-	rootAt := g.auditIndex("run.kill.confirm", g.root, "success")
-	childAt := g.auditIndex("run.kill.confirm", g.child, "success")
-	if rootAt < 0 || childAt < 0 || childAt > rootAt {
-		t.Errorf("run.kill.confirm success rows: child at %d, root at %d; want both, the child's first", childAt, rootAt)
+	// The child's confirm clears its sandbox ref (which frees the root's confirm) before it writes its own row, so
+	// the two rows carry no order; the check above holds the root's row back until the child's stop is confirmed.
+	if g.auditIndex("run.kill.confirm", g.root, "success") < 0 || g.auditIndex("run.kill.confirm", g.child, "success") < 0 {
+		t.Errorf("run.kill.confirm success rows: root %d, child %d; want both written",
+			g.auditIndex("run.kill.confirm", g.root, "success"), g.auditIndex("run.kill.confirm", g.child, "success"))
 	}
 }
 
@@ -302,7 +309,8 @@ func TestKillTreeFailedChildIsAFailedStep(t *testing.T) {
 	}
 }
 
-// A kill that is not a person's (a lifetime cap, a sweep) cascades too.
+// A kill through killRunCascade that asks for no confirm (a system kill, not a person's) cascades too. The lifetime-cap,
+// runner-revoke and sign-in supersede paths call the teardown tail directly and do not: the orphan sweep ends their children.
 func TestSystemKillCascades(t *testing.T) {
 	g := newTreeRig(t, nil)
 	root, _ := g.st.GetRun(context.Background(), g.root)
@@ -371,4 +379,63 @@ type readFailsTreeStore struct{ *treeStore }
 
 func (s *readFailsTreeStore) RunLiveDescendants(context.Context, uuid.UUID) ([]types.AgentRun, error) {
 	return nil, fmt.Errorf("the store is down")
+}
+
+// A parent that reached its own end stays RUNNING with lost_reason ended; its child is orphaned all the same.
+func TestOrphanSweepEndsChildOfParentThatReachedItsEnd(t *testing.T) {
+	g := newTreeRig(t, nil)
+	at := time.Now()
+	g.st.runs[g.root].LostAt, g.st.runs[g.root].LostReason = &at, types.LostEnded
+
+	if err := g.srv.sweepOrphanChildRuns(context.Background()); err != nil {
+		t.Fatalf("sweepOrphanChildRuns: %v", err)
+	}
+	if st := g.st.state(g.child); st != types.RunKilled {
+		t.Errorf("the child is %s, want KILLED", st)
+	}
+	g.wantCause(t, g.child, "parent_ended", g.root)
+}
+
+// A child run is not revived under an ancestor that reached its own end though it is still RUNNING.
+func TestReviveRefusedUnderAncestorThatReachedItsEnd(t *testing.T) {
+	g := newTreeRig(t, nil)
+	at := time.Now()
+	g.st.runs[g.child].LostAt, g.st.runs[g.child].LostReason = &at, types.LostEnded
+	grand, _ := g.st.GetRun(context.Background(), g.grand)
+
+	refused := g.srv.reviveUnderEndedAncestor(context.Background(), grand)
+	if refused == nil || refused.status != http.StatusConflict || refused.reason != reasonReviveParentEnded {
+		t.Fatalf("a child under an ancestor that reached its end = %+v, want 409 %s", refused, reasonReviveParentEnded)
+	}
+}
+
+// staleKidsTreeStore lists every live descendant as PENDING while it has moved on, as a read that a dispatch claim
+// overtakes does.
+type staleKidsTreeStore struct{ *treeStore }
+
+func (s *staleKidsTreeStore) RunLiveDescendants(ctx context.Context, id uuid.UUID) ([]types.AgentRun, error) {
+	kids, err := s.treeStore.RunLiveDescendants(ctx, id)
+	for i := range kids {
+		kids[i].State = types.RunPending
+	}
+	return kids, err
+}
+
+// A descendant that moved between the descendants read and its claim is read again and killed, not left live under a
+// kill that answered 202.
+func TestKillTreeDescendantThatMovedIsKilled(t *testing.T) {
+	g := newTreeRig(t, nil)
+	cfg := baseTestConfig(g.h, &staleKidsTreeStore{treeStore: g.st})
+	cfg.Runner = g.rr
+	g.srv = New(cfg)
+
+	code, body := g.killRoot(t)
+	if code != http.StatusAccepted {
+		t.Fatalf("kill = %d %v, want 202", code, body)
+	}
+	for _, id := range []uuid.UUID{g.child, g.grand} {
+		if st := g.st.state(id); st != types.RunKilled {
+			t.Errorf("state of %s = %s, want KILLED though the read listed it PENDING", id, st)
+		}
+	}
 }
