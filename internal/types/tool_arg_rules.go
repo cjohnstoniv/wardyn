@@ -261,7 +261,7 @@ func argRuleKey(r ToolArgRule) string {
 	return string(b)
 }
 
-// AppendToolArgRules is the one way layers' argument rules combine (compose, clamp and the seal): every
+// AppendToolArgRules is the one way layers' argument rules combine (compose and clamp): every
 // operand's rules appended unchanged, never merged, then de-duplicated and sorted by their normal form, so
 // the result is the same whichever order the layers come in. No rule at all is nil.
 func AppendToolArgRules(lists ...[]ToolArgRule) []ToolArgRule {

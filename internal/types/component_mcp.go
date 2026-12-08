@@ -233,6 +233,7 @@ func mcpSandboxSpecSetKnob(spec *RunPolicySpec) string {
 		{"llm_inspection", spec.LLMInspection != nil},
 		{"ui_apps", len(spec.UIApps) > 0},
 		{"tool_rules", len(spec.ToolRules) > 0},
+		{"tool_arg_rules", len(spec.ToolArgRules) > 0},
 		{"git_push_any_branch", spec.GitPushAnyBranch},
 		{"push_rules", spec.PushRules != nil},
 		{"azure_devops_capabilities", len(spec.AzureDevOpsCapabilities) > 0},

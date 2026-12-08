@@ -54,4 +54,10 @@ func TestPolicyWriteRefusesBadToolArgRules(t *testing.T) {
 	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "tool_arg_rules") {
 		t.Fatalf("POST /policies = %d %s, want 400 naming tool_arg_rules", w.Code, w.Body.String())
 	}
+	// The inline run policy door answers 400 and names the field.
+	w = do(t, h.srv, http.MethodPost, "/api/v1/runs", adminToken,
+		`{"agent":"claude-code","inline_policy":{"min_confinement_class":"CC2","tool_arg_rules":[{"tool":"Bash","when":[{"arg":"/cmd","op":"eq","value":"ls"}]}]}}`)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "tool_arg_rules") {
+		t.Fatalf("POST /runs inline_policy = %d %s, want 400 naming tool_arg_rules", w.Code, w.Body.String())
+	}
 }
