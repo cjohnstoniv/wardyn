@@ -135,7 +135,8 @@ type svidClaims struct {
 }
 
 type actClaim struct {
-	Sub string `json:"sub"` // the run's SPIFFE ID, in either form (identity.RunPath)
+	Sub string    `json:"sub"`           // the run's SPIFFE ID, in either form (identity.RunPath)
+	Act *actClaim `json:"act,omitempty"` // the actor before this one: a child run's parent, then its ancestors
 }
 
 // CheckGrants returns ErrRequiresSPIRE if any grant requires the spire provider
@@ -160,6 +161,13 @@ func (p *Provider) MintRunIdentity(ctx context.Context, runID uuid.UUID, humanSu
 // MintWorkloadRunIdentity is MintRunIdentity for a run w launched: the token's
 // SPIFFE ID is identity.RunPath's for w and runID. A zero w is MintRunIdentity.
 func (p *Provider) MintWorkloadRunIdentity(ctx context.Context, runID uuid.UUID, w identity.Workload, humanSub, sponsor, audience string, operatorOwned bool) (identity.RunIdentity, error) {
+	return p.MintLineageRunIdentity(ctx, runID, w, humanSub, sponsor, audience, operatorOwned, nil)
+}
+
+// MintLineageRunIdentity is MintWorkloadRunIdentity for a child run: ancestors are its parent's SPIFFE ID, then each
+// further ancestor's, nearest first, and the act claim nests them under the run's own. Verify reads act.sub, which
+// stays the run's.
+func (p *Provider) MintLineageRunIdentity(ctx context.Context, runID uuid.UUID, w identity.Workload, humanSub, sponsor, audience string, operatorOwned bool, ancestors []string) (identity.RunIdentity, error) {
 	if humanSub == "" {
 		return identity.RunIdentity{}, errors.New("embedded identity: humanSub is required")
 	}
@@ -190,7 +198,7 @@ func (p *Provider) MintWorkloadRunIdentity(ctx context.Context, runID uuid.UUID,
 			Expiry:    jwt.NewNumericDate(exp),
 			NotBefore: jwt.NewNumericDate(now),
 		},
-		Act:           actClaim{Sub: spiffeID},
+		Act:           actClaim{Sub: spiffeID, Act: ancestorChain(ancestors)},
 		Sponsor:       sponsor,
 		OperatorOwned: operatorOwned,
 	}
@@ -209,6 +217,15 @@ func (p *Provider) MintWorkloadRunIdentity(ctx context.Context, runID uuid.UUID,
 		JTI:      jti,
 		Expiry:   exp,
 	}, nil
+}
+
+// ancestorChain nests ids as actors, ids[0] outermost; nil for none.
+func ancestorChain(ids []string) *actClaim {
+	var chain *actClaim
+	for i := len(ids) - 1; i >= 0; i-- {
+		chain = &actClaim{Sub: ids[i], Act: chain}
+	}
+	return chain
 }
 
 // Verify authenticates a presented token and returns its claims. It validates,

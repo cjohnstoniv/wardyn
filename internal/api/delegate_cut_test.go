@@ -272,6 +272,45 @@ func TestGatewayReviveRefusesACutRun(t *testing.T) {
 	}
 }
 
+// A child run's portal is its tree's first run's: that portal's cut refuses the child's mint and its revive, the
+// denied row names that portal, and a child whose ancestors read as none fails closed rather than minting as a run no
+// portal launched.
+func TestGatewayCutOfRootPortalCutsChild(t *testing.T) {
+	f := newGatewayFixture(t)
+	d := f.delegatedRun(t)
+	root := lineageRun(t, nil, true)
+	root.CreatedVia = f.run.CreatedVia
+	child := f.run
+	child.CreatedVia = nil
+	child.ParentRunID, child.ChildDepth = &root.ID, 1
+	f.st.set(func(s *gatewayStore) { s.run = child })
+	trees := &gatewayLineageStore{gatewayStore: f.st, ancestors: []types.AgentRun{root}}
+	f.srv.cfg.Store = trees
+	if w := f.mint(t); w.Code != http.StatusOK {
+		t.Fatalf("child's mint under a standing portal = %d %s", w.Code, w.Body)
+	}
+	if w := f.revokeDelegate(t, d.ID, "?cut_in_flight=true"); w.Code != http.StatusNoContent {
+		t.Fatalf("cut = %d %s", w.Code, w.Body)
+	}
+	wantCut(t, "child's mint", f.mint(t))
+	if rows := f.cutRows(t); len(rows) != 1 || rows[0]["delegate"] != d.ID.String() {
+		t.Errorf("cut rows = %v, want one naming the first run's portal %s", rows, d.ID)
+	}
+	rt, _ := gatewayRouteOf(testGatewayProvider())
+	cfg := &proxy.Config{RunID: child.ID, GatewayIdentity: []proxy.GatewayIdentityRoute{rt}}
+	ref, err := f.srv.gatewayIdentityRefusal(context.Background(), cfg)
+	if err != nil || ref == nil || ref.status != http.StatusConflict || ref.reason != reasonGatewayAccessCut {
+		t.Errorf("revive of a child under a cut first run = %+v %v, want 409 %s", ref, err, reasonGatewayAccessCut)
+	}
+	trees.ancestors = nil
+	if w := f.mint(t); w.Code != http.StatusServiceUnavailable || reasonOf(t, w) != reasonGatewayIdentityUnavailable {
+		t.Errorf("mint of a child with no ancestors = %d %s, want 503 %s", w.Code, w.Body, reasonGatewayIdentityUnavailable)
+	}
+	if _, err := f.srv.gatewayIdentityRefusal(context.Background(), cfg); err == nil {
+		t.Error("a child with no ancestors passed the revive")
+	}
+}
+
 // The sponsor rows of the "when a run's gateway access ends" table: a sponsor's full revocation
 // refuses a service run's mint; a handover keeps minting, naming the new sponsor.
 func TestGatewayMintSponsorEvents(t *testing.T) {

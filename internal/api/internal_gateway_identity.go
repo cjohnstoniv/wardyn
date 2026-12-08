@@ -203,7 +203,7 @@ func (s *Server) handleInternalGatewayIdentity(w http.ResponseWriter, r *http.Re
 	}
 	dest, sponsor, ref := s.gatewayMintAdmit(ctx, claims, run, body.ProviderID, body.MCPServer)
 	if ref != nil && ref.reason == reasonGatewayAccessCut {
-		s.refuseGatewayCut(w, run, kind, target, ref, record)
+		s.refuseGatewayCut(ctx, w, run, kind, target, ref, record)
 		return
 	}
 	if ref != nil {
@@ -263,13 +263,59 @@ func (s *Server) signGatewayToken(ctx context.Context, claims *identity.Claims, 
 	}
 	// The portal and the agent it named come from the stored run, never the request, so a revived or
 	// restarted run keeps them. On by default: it grants no reach, the agent is provenance only.
-	if run.CreatedVia != nil {
+	if run.ParentRunID != nil {
+		if err := s.nameGatewayLineage(ctx, &c, run); err != nil {
+			return "", gatewayidentity.Claims{}, err
+		}
+	} else if run.CreatedVia != nil {
 		c.Delegate = run.CreatedVia.String()
 		if a := run.CreatedViaActor; a != nil {
 			c.NamePriorActor(a.Sub, a.Iss)
 		}
 	}
 	return signer.Sign(c, dest.lifetime)
+}
+
+// nameGatewayLineage names a child run's ancestors, nearest first, as the actors before it, each in the form Sign gives
+// a run as its own actor, then the portal's agent that launched the tree's root; the portal is the root's. A token is
+// never signed without the lineage.
+func (s *Server) nameGatewayLineage(ctx context.Context, c *gatewayidentity.Claims, run types.AgentRun) error {
+	rt, ok := s.cfg.Store.(store.RunTrees)
+	if !ok {
+		return errors.New("the store does not read run trees")
+	}
+	ancestors, err := rt.RunAncestors(ctx, run.ID)
+	if err != nil {
+		return err
+	}
+	if len(ancestors) == 0 {
+		return errChildRunNoAncestors
+	}
+	actors := make([]gatewayidentity.PriorActor, 0, len(ancestors)+1)
+	for _, a := range ancestors {
+		id, err := spiffeid.FromString(a.SPIFFEID)
+		if err != nil {
+			return err
+		}
+		wl, runID, err := identity.ParseRunPath(id.Path())
+		if err != nil || runID != a.ID {
+			return errors.New("an ancestor's identity names no run of its own")
+		}
+		sub, err := gatewayidentity.RunActorSub(c.Issuer, wl.String(), a.ID.String())
+		if err != nil {
+			return err
+		}
+		actors = append(actors, gatewayidentity.PriorActor{Sub: sub})
+	}
+	root := ancestors[len(ancestors)-1]
+	if root.CreatedVia != nil {
+		c.Delegate = root.CreatedVia.String()
+		if a := root.CreatedViaActor; a != nil {
+			actors = append(actors, gatewayidentity.PriorActor{Sub: a.Sub, Iss: a.Iss})
+		}
+	}
+	c.NamePriorActors(actors)
+	return nil
 }
 
 // gatewayFirstMint reports whether this replica has not yet recorded a first mint

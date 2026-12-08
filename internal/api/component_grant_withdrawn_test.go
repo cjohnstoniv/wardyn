@@ -173,6 +173,80 @@ func TestComponentWithdrawnReadsTheRecordOfTheLaunchingDoor(t *testing.T) {
 	wantWithdrawn(t, srv, portal, comps, "a portal's run, eng still exchanged", "")
 }
 
+// withdrawnTreeStore is a withdrawnStore that also reads run trees: every run's ancestors, nearest first.
+type withdrawnTreeStore struct {
+	*withdrawnStore
+	ancestors    []types.AgentRun
+	ancestorsErr error
+}
+
+var _ store.RunTrees = (*withdrawnTreeStore)(nil)
+
+func (s *withdrawnTreeStore) RunAncestors(context.Context, uuid.UUID) ([]types.AgentRun, error) {
+	return s.ancestors, s.ancestorsErr
+}
+
+func (*withdrawnTreeStore) RunLiveDescendants(context.Context, uuid.UUID) ([]types.AgentRun, error) {
+	return nil, nil
+}
+func (*withdrawnTreeStore) OrphanChildRuns(context.Context, int) ([]types.AgentRun, error) {
+	return nil, nil
+}
+func (*withdrawnTreeStore) RunTreeLedger(context.Context, uuid.UUID) (int64, bool, error) {
+	return 0, false, nil
+}
+
+// A child run is judged through its first run's door, since its parent, not a portal, started it: a grant the owner
+// lost only on the portal's exchange withdraws the child's component as it does the first run's, whatever their own
+// sign-in holds, an admin sign-in spares the child of a portal's run no more than that run, and the first run's user
+// type is the one asked. A child whose
+// ancestors cannot be read is the error, never an answer.
+func TestComponentWithdrawnChildJudgedByItsFirstRunsPortal(t *testing.T) {
+	srv, st, run, comps := withdrawnFixture(t)
+	st.grants = []types.CapabilityGrant{componentRow(types.CapabilitySubjectGroup, "eng", comps[0], types.CapabilityAllow)}
+	via := uuid.New()
+	root := run
+	root.CreatedVia = &via
+	child := types.AgentRun{ID: uuid.New(), CreatedBy: capSub, ParentRunID: &root.ID, RootRunID: &root.ID, ChildDepth: 1}
+	trees := &withdrawnTreeStore{withdrawnStore: st, ancestors: []types.AgentRun{root}}
+	srv.cfg.Store = trees
+	st.records[capSub] = store.PrincipalGroups{Email: capEmail, Groups: []string{"eng"}}
+	st.viaPortal[[2]string{capSub, via.String()}] = store.PrincipalGroups{Email: capEmail, Groups: []string{"eng"}}
+	wantWithdrawn(t, srv, root, comps, "the first run, eng exchanged", "")
+	wantWithdrawn(t, srv, child, comps, "its child, eng exchanged", "")
+	st.viaPortal[[2]string{capSub, via.String()}] = store.PrincipalGroups{Email: capEmail, Groups: []string{"ops"}}
+	wantWithdrawn(t, srv, root, comps, "the first run, eng lost on the exchange", reasonOwnerCapabilityComponent)
+	wantWithdrawn(t, srv, child, comps, "its child, eng lost only on the exchange", reasonOwnerCapabilityComponent)
+
+	srv.cfg.OIDC = newAccessAuth(t, map[string]string{"wardyn-admins": oidc.RoleAdmin}, oidc.RoleUser, nil, nil)
+	st.records[capSub] = store.PrincipalGroups{Email: capEmail, Groups: []string{"wardyn-admins"}}
+	wantWithdrawn(t, srv, child, comps, "an admin's child of a portal's run", reasonOwnerCapabilityComponent)
+	trees.ancestors = []types.AgentRun{run}
+	wantWithdrawn(t, srv, child, comps, "an admin's child of their own run", "")
+
+	// The user type is the first run's too: a type deleted since that run's launch withholds from its child, with or
+	// without a record of the owner's sign-in.
+	srv.cfg.OIDC = nil
+	st.grants = append(st.grants, componentRow(types.CapabilitySubjectUser, capSub, comps[0], types.CapabilityAllow))
+	wantWithdrawn(t, srv, child, comps, "a grant to the person, the first run's type standing", "")
+	gone := run
+	gone.UserType = "contractor"
+	trees.ancestors = []types.AgentRun{gone}
+	wantWithdrawn(t, srv, child, comps, "the first run's user type deleted", reasonOwnerCapabilityComponent)
+	delete(st.records, capSub)
+	wantWithdrawn(t, srv, child, comps, "the first run's user type deleted, no record", reasonOwnerCapabilityComponent)
+
+	trees.ancestors = nil
+	if got, err := srv.componentWithdrawn(t.Context(), child, comps); !errors.Is(err, errChildRunNoAncestors) || got != "" {
+		t.Errorf("a child with no ancestors = %q, %v; want the error", got, err)
+	}
+	boom := errors.New("down")
+	trees.ancestorsErr = boom
+	if got, err := srv.componentWithdrawn(t.Context(), child, comps); !errors.Is(err, boom) || got != "" {
+		t.Errorf("unread ancestors = %q, %v; want the read error", got, err)
+	}
+}
+
 // A service identity resolves with its complete, empty group snapshot and a device as itself: neither
 // reads a sign-in record, and a group deny cannot reach a service.
 func TestComponentWithdrawnServiceAndDeviceOwners(t *testing.T) {

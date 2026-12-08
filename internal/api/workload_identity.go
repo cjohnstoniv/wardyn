@@ -12,6 +12,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/identity"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 type launchWorkloadKey struct{}
@@ -48,6 +49,13 @@ func (s *Server) mintRunIdentity(ctx context.Context, runID uuid.UUID, w identit
 // mintRunIdentityAs is mintRunIdentity for the audience aud, under the same SPIFFE ID: an MCP sandbox's proxy
 // token is the run's identity for mcpSandboxAudience.
 func (s *Server) mintRunIdentityAs(ctx context.Context, runID uuid.UUID, w identity.Workload, humanSub, sponsor string, operatorOwned bool, aud string) (identity.RunIdentity, error) {
+	ancestors, err := s.runLineage(ctx, runID)
+	if err != nil {
+		return identity.RunIdentity{}, err
+	}
+	if lm, ok := s.cfg.Identity.(identity.LineageRunMinter); ok && len(ancestors) > 0 {
+		return lm.MintLineageRunIdentity(ctx, runID, w, humanSub, sponsor, aud, operatorOwned, ancestors)
+	}
 	if w == (identity.Workload{}) {
 		return s.cfg.Identity.MintRunIdentity(ctx, runID, humanSub, sponsor, aud, operatorOwned)
 	}
@@ -56,6 +64,50 @@ func (s *Server) mintRunIdentityAs(ctx context.Context, runID uuid.UUID, w ident
 		return identity.RunIdentity{}, errNoWorkloadMint
 	}
 	return m.MintWorkloadRunIdentity(ctx, runID, w, humanSub, sponsor, aud, operatorOwned)
+}
+
+// errParentNoIdentity is a child run whose lineage names a run with no SPIFFE ID.
+var errParentNoIdentity = errors.New("a parent run has no identity")
+
+// errChildRunNoAncestors is a stored child run whose ancestors read as none: nothing it is minted, judged or started
+// with may then stand in for its tree.
+var errChildRunNoAncestors = errors.New("a child run has no ancestors")
+
+// runLineage is the SPIFFE IDs of runID's ancestors, nearest first, for its token's act chain; nil for a run with no
+// parent. While a child run is being created (its row is not stored yet) the chain is its parent's ID, then each of the
+// parent's ancestors'; any other mint (a revive, a renewal, an MCP sandbox's) reads it from the stored run. A run with
+// no row yet is an ordinary create's, and has no lineage. A stored child run whose ancestors read as none is an error,
+// as on the gateway path: its token is never minted without its lineage.
+func (s *Server) runLineage(ctx context.Context, runID uuid.UUID) ([]string, error) {
+	var runs []types.AgentRun
+	if c := childRunFrom(ctx); c != nil {
+		runs = append([]types.AgentRun{c.parent}, c.ancestors...)
+	} else if rt, ok := s.cfg.Store.(store.RunTrees); ok {
+		run, err := s.cfg.Store.GetRun(ctx, runID)
+		if errors.Is(err, store.ErrNotFound) || (err == nil && run.ParentRunID == nil) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if runs, err = rt.RunAncestors(ctx, runID); err != nil {
+			return nil, err
+		}
+		if len(runs) == 0 {
+			return nil, errChildRunNoAncestors
+		}
+	}
+	ids := make([]string, 0, len(runs))
+	for _, r := range runs {
+		if r.SPIFFEID == "" {
+			return nil, errParentNoIdentity
+		}
+		ids = append(ids, r.SPIFFEID)
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	return ids, nil
 }
 
 // runWorkloadOf is the workload a run's SPIFFE ID names, read back so a revive or a renewal mints the

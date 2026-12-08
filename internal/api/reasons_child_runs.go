@@ -25,8 +25,8 @@ const (
 	reasonChildRunRunnerUnavailable = "child_run_runner_unavailable" // 409: the child cannot run on the parent's runner and pool now
 	childRunRunnerUnavailableMsg    = "A child run cannot start: it cannot run on the parent's runner and pool now."
 
-	reasonChildRunOwnerUnresolved = "child_run_owner_unresolved" // 409: the parent's owner is no person with a sign-in on record, can no longer act, or launched it through a portal since revoked
-	childRunOwnerUnresolvedMsg    = "A child run cannot start: the run's owner can no longer act, or the portal the run was launched through was revoked."
+	reasonChildRunOwnerUnresolved = "child_run_owner_unresolved" // 409: the parent's owner is no person with a sign-in on record, can no longer act, or its first run was launched through a portal since revoked
+	childRunOwnerUnresolvedMsg    = "A child run cannot start: the run's owner can no longer act, or the portal its first run was launched through was revoked."
 
 	reasonChildRunBudgetUnsupported = "child_run_budget_unsupported" // 409: the tree's token budget cannot be held on this runner
 	childRunBudgetUnsupportedMsg    = "A child run cannot start: the tree's model token budget cannot be held on this runner."
