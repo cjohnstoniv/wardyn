@@ -120,9 +120,9 @@ type dispatchCeiling struct {
 	// agentGuardrailLocks is the rubric's agent_guardrail_locks term, which
 	// selects the locked L2 managed-settings document (agentPolicyFor).
 	agentGuardrailLocks bool
-	// modelLimit is the assigned profile's effective allowed_models list and the profile that set it
-	// (run_allowed_models.go); the zero value, no limit, for an operator and a member with no profile.
-	modelLimit allowedModelsLimit
+	// modelLimit and modelBudget are the assigned profile's model list (run_allowed_models.go) and budget (run_model_budget.go); zero for no profile.
+	modelLimit  allowedModelsLimit
+	modelBudget modelBudgetLimit
 	// reasonLayers are the governance layers' stored domain reasons, for run.policy.resolve (dispatchDomainReasons).
 	reasonLayers []domainReasonLayer
 	// listRevisions are the list-source stamps of the layers, for run.policy.resolve (listRevisionsOf).
@@ -164,7 +164,7 @@ func ceilingForDispatch(c governanceCeiling, ado adoEntraGrade, bedrock bedrockC
 		maxMemoryMiB: memberBound(c.Limits.MaxMemoryMiB, c.memberSize().MemoryMiB), adoEntra: ado, bedrock: bedrock, adoStanding: standing,
 		agentGuardrailLocks: c.Limits.AutonomyRubric != nil && c.Limits.AutonomyRubric.AgentGuardrailLocks,
 		recording:           c.Spec.Recording, recordingOutput: c.Spec.RecordingOutput, recordingBound: !c.Operator,
-		modelLimit: modelLimitOf(c), reasonLayers: domainReasonLayersOf(c), listRevisions: listRevisionsOf(c),
+		modelLimit: modelLimitOf(c), modelBudget: modelBudgetOf(c), reasonLayers: domainReasonLayersOf(c), listRevisions: listRevisionsOf(c),
 	}
 }
 

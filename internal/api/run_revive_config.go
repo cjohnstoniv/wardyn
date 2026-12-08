@@ -183,7 +183,7 @@ func withholdUnboundInjections(cfg *proxy.Config) (hosts []string) {
 // gateway entry comes back, never a withheld grant's alias entry or its credential.
 func (s *Server) pruneUnpairedInterception(cfg *proxy.Config) {
 	var gateways, gatewayEntries []string
-	if cfg.AllowedModels != nil && len(*cfg.AllowedModels) > 0 {
+	if (cfg.AllowedModels != nil && len(*cfg.AllowedModels) > 0) || cfg.ModelBudget != nil {
 		gatewayEntries = modelGatewayMITMHosts(cfg.LLMUpstreams, cfg.LocalModels, nil)
 		for _, e := range gatewayEntries {
 			gateways = append(gateways, interceptionEntryHost(e))

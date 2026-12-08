@@ -784,6 +784,8 @@ const reasonHostCapacityRefused = "host_capacity_refused"
 // the run failed at dispatch for the same lane.
 const reasonAllowedModelsUnchecked = "allowed_models_unchecked"
 
+const reasonModelBudgetUnmetered = "model_budget_unmetered" // a model budget the run's proxy could not count the chosen provider's calls under (run_model_budget.go)
+
 // PUT /workspaces/{id}/approved-egress naming a host on the workspace's denied list (handleSetApprovedEgress):
 // deny beats allow, so the approval would change nothing.
 const reasonWorkspaceApprovedEgressDenied = "workspace_approved_egress_denied"

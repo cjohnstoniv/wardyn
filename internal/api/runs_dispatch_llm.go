@@ -461,8 +461,11 @@ func (s *Server) resolveLLMInjections(ctx context.Context, run types.AgentRun, p
 	}
 	// A run held to an allowed-models list never starts on a lane its proxy could not check
 	// (run_allowed_models.go); the doors refused it already, this is the run that got here another way.
-	limited := p.modelLimit.set()
+	limited := p.modelLimit.set() || p.modelBudget.set()
 	if s.refuseUncheckedModelLane(ctx, run, p.modelLimit, llms) {
+		return dispatchLLMPlan{}, false
+	}
+	if s.refuseUnmeteredBudgetLane(ctx, run, p.modelBudget, p.modelLimit.set(), llms) {
 		return dispatchLLMPlan{}, false
 	}
 	// Bedrock serves claude-code alone, so a run has one Bedrock lane at most:
