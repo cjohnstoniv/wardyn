@@ -172,6 +172,7 @@ derives its role.
 - A run keeps the budget it started with, also on a revive or a move, which carries the tokens already spent, and keeps a budget an uncounted answer ended. A revive that cannot read the run's model usage is refused `503 revive_model_budget_unread`.
 - A deployment that does not count model tokens (`WARDYN_MODEL_USAGE=off`) refuses runs with a token budget.
 - An admin run that stands outside governance is not bound by it.
+- `limits.allow_child_runs` lets an agent start child runs; a composed profile can only turn it off.
 
 ### Worked example
 
