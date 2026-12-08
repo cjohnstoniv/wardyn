@@ -131,6 +131,11 @@ type runFold struct {
 	// and the run.create row carry; nil when no check applied.
 	admission  *types.ImageAdmissionVerdict
 	containers []types.RunExtraContainer // the run's extras with their verdicts (stepContainerAdmission); nil for none
+	// adopted is an adopted run's terms (stepPodAdoption), its containers' images pinned by admission
+	// (stepContainerAdmission); nil for any other run. adoptionTicket is its plain ticket, read at create only: it
+	// rides the 201 once and is never stored, audited or logged.
+	adopted        *types.RunPodAdoption
+	adoptionTicket string
 	// windowsFold is stepWindowsImage's: a windows_vm run's registered image and the seat it takes.
 	windowsFold
 
@@ -211,6 +216,8 @@ type runFoldStep struct {
 //     refusal carries confinement_class_offered.
 //   - Image admission after every cheaper gate, since it is the one step that reads a registry,
 //     and before capacity, so its refusal also leaves no identity and no run row.
+//   - An adopted pod's terms right after the run's placement capability: the placement, the recording rule, the
+//     start-after-readback switch and the containers' size, before the gates that read what an adopted run lacks.
 //   - The extras' budget right after the resources it reads, their placement right after the run's placement
 //     capability, and their image admission right after the run's, for the same reason.
 //   - Host capacity, the run cap and the quota fit last, so a refusal leaves
@@ -246,6 +253,7 @@ var runFoldSteps = []runFoldStep{
 	{(*Server).stepLocalEligibility, foldAll},
 	{(*Server).stepConfinement, foldAll},
 	{(*Server).stepPlacementCapability, foldAll},
+	{(*Server).stepPodAdoption, foldAll},
 	{(*Server).stepImageBuild, foldAll},
 	{(*Server).stepGPU, foldAll},
 	{(*Server).stepContainersPlacement, foldAll},

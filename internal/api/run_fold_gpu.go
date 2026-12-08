@@ -31,6 +31,9 @@ const (
 // refusal: the run waits as any full pool does. It reads the plan's own target facts and no runner or mode, so every
 // door answers alike. The driver refuses again at create.
 func (s *Server) stepGPU(f *runFold, _ *foldRecorder) bool {
+	if isAdoptedRun(*f.req) {
+		return true // a GPU is a sandbox choice, refused as a field
+	}
 	kind := types.GPUKind(f.req.GPU)
 	if kind == types.GPUNone {
 		return true

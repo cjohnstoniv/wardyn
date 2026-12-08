@@ -189,6 +189,9 @@ func createDigestInput(req createRunRequest, carried string) string {
 // capability, the org roster and the installed gate, and resolves the image
 // that carries the set (run_harness_set.go). Older clients pass untouched.
 func (s *Server) stepHarnessSet(f *runFold, rec *foldRecorder) bool {
+	if isAdoptedRun(*f.req) {
+		return true // the pod starts no harness of Wardyn's
+	}
 	set, image, refusal := s.harnessSetRefusalFor(f.r, *f.req, f.wsRefs)
 	if refusal.write(s, f.w, f.r) {
 		return false
@@ -431,6 +434,9 @@ func (s *Server) stepPlacementCapability(f *runFold, rec *foldRecorder) bool {
 // (harnessProvidersConflict). modelCred is the most resident choice, so
 // autonomy grades the deepest credential the sandbox gets.
 func (s *Server) stepModelProvider(f *runFold, rec *foldRecorder) bool {
+	if isAdoptedRun(*f.req) {
+		return true // the pod makes no model call through a credential Wardyn delivers
+	}
 	var ok bool
 	if f.mode == foldPreview {
 		choice, refusal := s.authorizeRunModelProvider(f.r, *f.req, f.wsRefs, true)
@@ -485,6 +491,9 @@ func (s *Server) stepModelProvider(f *runFold, rec *foldRecorder) bool {
 // included harness's, comes through an AWS sign-in: a sandbox holds one AWS
 // profile. Dispatch refuses it too (authorAWSCLI); this is the doors' answer.
 func (s *Server) stepAWSCLIProfile(f *runFold, _ *foldRecorder) bool {
+	if isAdoptedRun(*f.req) {
+		return true // no component and no model sign-in: nothing to cross-check
+	}
 	if f.comps.awsCLI() == nil || !runUsesAWSSignIn(f.mpChoice, f.harnessChoices) {
 		return true
 	}
@@ -913,6 +922,9 @@ func (s *Server) stepPlacement(f *runFold, rec *foldRecorder) bool {
 // number into their answered spec, so spec.resources.disk_mib keeps showing what the run gets;
 // create writes nothing into the launch spec and hands dispatch the decision instead.
 func (s *Server) stepMainDrive(f *runFold, rec *foldRecorder) bool {
+	if isAdoptedRun(*f.req) {
+		return true // no sandbox of Wardyn's, so no main drive
+	}
 	policyMiB, requestMiB := 0, 0
 	if f.spec.Resources != nil {
 		policyMiB = f.spec.Resources.DiskMiB

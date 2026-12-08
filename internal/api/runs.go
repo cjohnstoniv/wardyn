@@ -426,8 +426,13 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	// Nothing below can become a 4xx, so the caller gets its run now and the
 	// image build + dispatch continue server-side (runs_create_launch.go).
 	w.Header().Set("Location", s.cfg.BasePath+"/api/v1/runs/"+runID.String())
-	writeJSON(w, http.StatusCreated, createRunResponse{AgentRun: created, Warnings: warnings,
-		WarningContext: s.warningContexts(r.Context(), ceiling, warnings), ResourcesApplied: &f.place.applied})
+	resp := createRunResponse{AgentRun: created, Warnings: warnings,
+		WarningContext: s.warningContexts(r.Context(), ceiling, warnings), ResourcesApplied: &f.place.applied}
+	if f.adopted != nil {
+		// The ticket is shown here and nowhere else: not in the audit row, a log line, a kept answer or a later read.
+		resp.AdoptionTicket, resp.Adoption = f.adoptionTicket, s.adoptionView(ctx, runID, enforced, *f.adopted)
+	}
+	writeJSON(w, http.StatusCreated, resp)
 	launch := f.launch(req, spec, ceiling, gw, id.Token, created)
 	launchCtx := context.WithoutCancel(ctx)
 	s.goBackground(func() { s.finishCreateRunLaunch(launchCtx, launch) })
@@ -512,6 +517,7 @@ func newRunRow(ctx context.Context, in runRowInput) types.AgentRun {
 		ImageInput:       &imageInput,
 		ImageAdmission:   f.admission,
 		Containers:       f.containers,
+		PodAdoption:      f.adopted,
 		Shape:            storedRunShape(req),
 		CorrelationID:    correlationID(req.CorrelationID),
 		TraceID:          in.traceID,
@@ -661,6 +667,7 @@ func (s *Server) runCreateAuditData(ctx context.Context, a runCreateAudit) map[s
 	s.markRunCreateExempt(ctx, createDigestInput(a.req, f.carriedImage), createData)
 	stampImageAdmission(createData, f.admission)
 	s.stampRunContainers(ctx, createData, f.containers)
+	stampPodAdoption(createData, f.adopted)
 	stampWindowsLicence(createData, f.windowsLaunch)
 	s.stampBreakGlass(ctx, a.runID, a.createdByType, a.createdBy, createData)
 	stampIdempotencyKey(ctx, createData)
@@ -820,6 +827,11 @@ type createRunResponse struct {
 	WarningContext []warningContext `json:"warning_context,omitempty"`
 	// ResourcesApplied is the CPU, memory and PIDs the run asked for and got (stepResources).
 	ResourcesApplied *client.AppliedResources `json:"resources_applied,omitempty"`
+	// AdoptionTicket is an adopted run's ticket, which releases the pod the platform creates. It is in this answer
+	// only: the store keeps its hash, never the ticket, and a kept or replayed answer has none.
+	AdoptionTicket string `json:"adoption_ticket,omitempty"`
+	// Adoption is an adopted run's view (GET /runs/{id} reads the same).
+	Adoption *client.RunAdoption `json:"adoption,omitempty"`
 }
 
 // runLLMAccess is the deterministic model-access verdict for a run request —

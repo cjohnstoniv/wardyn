@@ -335,6 +335,9 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 		DesktopWatermark *desktopWatermarkView `json:"desktop_watermark,omitempty"`
 		// AgentConfigLoad is each drive the run asked agent config of and what the sandbox reported (run_agent_config_status.go).
 		AgentConfigLoad []client.RunAgentConfigLoad `json:"agent_config_load,omitempty"`
+		// Adoption is an adopted run's pod: where it stands and what the platform's pod must carry (run_pod_adoption.go).
+		// Never the ticket or its hash; absent on every other run.
+		Adoption *client.RunAdoption `json:"adoption,omitempty"`
 	}{
 		AgentRun: run, UIApps: apps, UserTypeName: s.runUserTypeName(r, run.UserType),
 		ModelProviderName: providerName, ModelProviderDeleted: providerDeleted,
@@ -358,6 +361,7 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 		KeptCopyOut:      s.keptCopyOutOpen(r.Context(), run, principalFromRequest(r)),
 		DesktopWatermark: s.runDesktopWatermark(r, run),
 		AgentConfigLoad:  s.runAgentConfigLoad(r.Context(), run.ID),
+		Adoption:         s.runAdoptionOf(r.Context(), run),
 	}
 	// Last: every helper above reads the stored state, which stays RUNNING for a paused run.
 	body.AgentRun.State = wireRunState(run)

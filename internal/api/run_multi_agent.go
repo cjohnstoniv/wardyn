@@ -50,6 +50,9 @@ func isMultiAgentTask(req createRunRequest) bool {
 // included harness with its own task. A single-agent run's is its agent alone, so a
 // door that reads it reads exactly what it read before.
 func taskAgents(req createRunRequest) []string {
+	if isAdoptedRun(req) {
+		return nil // the pod runs no agent of Wardyn's
+	}
 	agents := []string{req.Agent}
 	if !isMultiAgentTask(req) {
 		return agents

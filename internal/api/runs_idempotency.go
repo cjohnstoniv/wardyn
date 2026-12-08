@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
+	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
 // POST /runs Idempotency-Key. A client whose 201 was lost retries with the same key and body and gets the
@@ -48,11 +50,7 @@ func (s *Server) handleCreateRunRoute(w http.ResponseWriter, r *http.Request) {
 			"Idempotency-Key must be one value of 1 to 255 visible ASCII characters.")
 		return
 	}
-	keys, ok := s.cfg.Store.(store.RunCreateKeyStore)
-	if !ok { // /healthz says idempotent_run_create false
-		s.handleCreateRun(w, r)
-		return
-	}
+	keys, haveKeys := s.cfg.Store.(store.RunCreateKeyStore)
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxJSONBody+1))
 	if err != nil || len(body) > maxJSONBody {
 		// The create path reads the rest and refuses the body before any insert.
@@ -61,6 +59,18 @@ func (s *Server) handleCreateRunRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
+	if adoptedBody(body) {
+		// An adopted run's answer carries a ticket that is shown once, and a kept answer would hold it at rest.
+		ref := runError(http.StatusUnprocessableEntity, reasonRequestFieldUnavailable,
+			"an adopted run's answer carries a one-time ticket, so it cannot be kept for a replay; create it without an Idempotency-Key")
+		ref.body.Field = idempotencyKeyHeader
+		ref.write(s, w, r)
+		return
+	}
+	if !haveKeys { // /healthz says idempotent_run_create false
+		s.handleCreateRun(w, r)
+		return
+	}
 	id := runCreateKeyIDOf(r, key)
 	k := store.RunCreateKey{RunCreateKeyID: id, RequestSHA256: runCreateFingerprint(body, r.Header.Get(breakGlassReasonHeader))}
 	claim, err := keys.ClaimRunCreateKey(r.Context(), k, runCreateKeyLease)
@@ -82,6 +92,22 @@ func (s *Server) handleCreateRunRoute(w http.ResponseWriter, r *http.Request) {
 	default:
 		s.createRunUnderKey(w, r, keys, id, claim)
 	}
+}
+
+// adoptedBody reports whether a create body asks for an adopted run, by a minimal read of its workload kind. A body
+// that does not decode is not one: the create path refuses it as it always has.
+func adoptedBody(body []byte) bool {
+	var peek struct {
+		Workload *struct {
+			Kind client.WorkloadKind `json:"kind"`
+		} `json:"workload"`
+	}
+	return json.Unmarshal(body, &peek) == nil && peek.Workload != nil && peek.Workload.Kind == client.WorkloadAdopted
+}
+
+// carriesAdoptionTicket reports whether a create answer holds an adoption ticket, which no kept answer may.
+func carriesAdoptionTicket(answer []byte) bool {
+	return bytes.Contains(answer, []byte(`"adoption_ticket"`))
 }
 
 // keepsRunCreateKeys is whether the store keeps Idempotency-Keys (/healthz idempotent_run_create).
@@ -155,6 +181,11 @@ func (s *Server) createRunUnderKey(w http.ResponseWriter, r *http.Request, keys 
 	s.handleCreateRun(held, r.WithContext(ctx))
 	// The answer is kept even when the caller has gone: that is the retry this exists for.
 	keep := context.WithoutCancel(ctx)
+	if carriesAdoptionTicket(held.body.Bytes()) {
+		// Never kept: the run is bound to the key by its insert, and a replay answers from the run without the ticket.
+		held.send()
+		return
+	}
 	bound, err := keys.SaveRunCreateResponse(keep, id, claim.Token, held.status, w.Header().Get("Location"), held.body.Bytes())
 	if err != nil {
 		slog.ErrorContext(ctx, "wardynd: keep the idempotency key's answer", "err", err)
