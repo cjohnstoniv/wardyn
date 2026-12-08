@@ -97,11 +97,17 @@ type refScopeHarness struct {
 // newRefScopeHarness builds a proxy granted refScopeRepo with the given ref scoping (nil: not ref-scoped).
 func newRefScopeHarness(t *testing.T, scoped map[string][]string, answer func(r forgeReq) (int, string)) *refScopeHarness {
 	t.Helper()
+	return newRefScopeHarnessSpec(t, scoped, types.RunPolicySpec{}, answer)
+}
+
+// newRefScopeHarnessSpec is newRefScopeHarness for a run with the given policy.
+func newRefScopeHarnessSpec(t *testing.T, scoped map[string][]string, spec types.RunPolicySpec, answer func(r forgeReq) (int, string)) *refScopeHarness {
+	t.Helper()
 	forge := newRefScopeForge(t, answer)
 	buf := &bytes.Buffer{}
 	p := newProxy(Options{
 		RunID:           uuid.New(),
-		Policy:          CompilePolicy(types.RunPolicySpec{}),
+		Policy:          CompilePolicy(spec),
 		Sink:            &decisionSink{out: buf, ch: make(chan queuedDecision, 64)},
 		Resolver:        publicResolver{},
 		Dial:            redirectDial(upstreamAddr(forge.srv)),
@@ -342,7 +348,7 @@ func TestRefScopeFetchTipAllowed(t *testing.T) {
 func TestRefScopeFetchNonTipRefused(t *testing.T) {
 	h := newRefScopeHarness(t, scopeMainRelease, listingAnswer(lsRefsLines(tipMain+" refs/heads/main")))
 	h.post(v2Request("ls-refs", v2Caps, nil), "version=2", nil)
-	mints, seen := h.forge.mintCount(), len(h.forge.seen())
+	seen := len(h.forge.seen())
 	for _, want := range []string{tipSecret, tipParent} {
 		rec := h.post(fetchBody("want "+tipMain, "want "+want, "done"), "version=2", nil)
 		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "not the tip of a branch or tag") {
@@ -352,8 +358,15 @@ func TestRefScopeFetchNonTipRefused(t *testing.T) {
 	if h.refScopeRows() != 2 {
 		t.Errorf("ref-scope rows = %d, want 2", h.refScopeRows())
 	}
-	if h.forge.mintCount() != mints || len(h.forge.seen()) != seen {
-		t.Error("a refused fetch spent a mint or reached the forge")
+	// Each refused fetch cost one re-read of the readable refs and was never forwarded.
+	reqs := h.forge.seen()
+	if len(reqs) != seen+2 {
+		t.Fatalf("forge saw %d requests after the listing, want 2 re-reads", len(reqs)-seen)
+	}
+	for _, r := range reqs[seen:] {
+		if !strings.Contains(string(r.body), "command=ls-refs") {
+			t.Errorf("a refused fetch reached the forge: %q", r.body)
+		}
 	}
 }
 

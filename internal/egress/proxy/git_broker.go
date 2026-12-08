@@ -248,6 +248,9 @@ func (p *Proxy) handleGitBroker(w http.ResponseWriter, r *http.Request) {
 		p.httpError(w, "git credential unavailable", err, http.StatusBadGateway)
 		return
 	}
+	if scope != nil && !p.refScopeReread(w, r, scope, orgRepo, target, token) {
+		return
+	}
 
 	// Build the upstream URL from the MATCHED key + validated rest, never the
 	// raw request path, so nothing attacker-controlled beyond it flows outbound.

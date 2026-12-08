@@ -48,6 +48,8 @@ const (
 	refScopeAdvert refScopeKind = iota + 1
 	refScopeLsRefs
 	refScopeFetch
+	// refScopeReceiveAdvert is the receive-pack (push) reference advertisement, which lists every ref.
+	refScopeReceiveAdvert
 )
 
 // refScopeReq is a request the ref-scope gate cleared: its kind and, for a POST, the body to send on, re-encoded
@@ -56,6 +58,12 @@ type refScopeReq struct {
 	kind refScopeKind
 	r    *http.Request
 	body []byte
+	// wants is a fetch's object ids; reread is set when one of them is not a tip the proxy has seen, so the
+	// readable refs are read from the forge once before the fetch is judged (refScopeReread).
+	wants  []string
+	reread bool
+	// noThin is whether the push advertisement must carry no-thin (the run has push content rules).
+	noThin bool
 }
 
 // refScopeRefusal is a refused request: the status and the sentence the sandbox is shown.
@@ -87,8 +95,9 @@ func canonicalGitReadRefs(in map[string][]string) map[string][]string {
 }
 
 // refScope gates one brokered request to a ref-scoped repository. It returns nil, true for a repository that is
-// not ref-scoped and for a receive-pack request. Otherwise a refusal is answered here (and false returned), before
-// any token is minted.
+// not ref-scoped and for a receive-pack POST (confinePush holds every pushed ref to the run's own branches).
+// Otherwise a refusal is answered here (and false returned), before any token is minted. A fetch that asks for an
+// object the proxy has not seen as a tip is not refused here: refScopeReread reads the readable refs first.
 func (p *Proxy) refScope(w http.ResponseWriter, r *http.Request, orgRepo, rest string) (*refScopeReq, bool) {
 	if _, scoped := p.gitReadRefs[orgRepo]; !scoped {
 		return nil, true
@@ -98,6 +107,8 @@ func (p *Proxy) refScope(w http.ResponseWriter, r *http.Request, orgRepo, rest s
 	case rest == "info/refs" && r.URL.Query().Get("service") == "git-upload-pack":
 		kind = refScopeAdvert
 	case rest == "git-upload-pack":
+	case rest == "git-receive-pack", rest == "info/refs" && r.URL.Query().Get("service") == "git-receive-pack":
+		kind = refScopeReceiveAdvert // the advertisement, or the push itself (below)
 	default:
 		return nil, true
 	}
@@ -106,6 +117,19 @@ func (p *Proxy) refScope(w http.ResponseWriter, r *http.Request, orgRepo, rest s
 		p.emitGitDecision(r, egress.Deny, ruleSourceGitRefScope)
 		p.denyAttributed(w, e.msg, e.status)
 		return nil, false
+	}
+	if kind == refScopeReceiveAdvert {
+		// A push can set any ref to an object id the forge already holds without sending that object, so an
+		// unconfined push could point a readable ref at a commit the run may not read and then fetch it.
+		if !BranchNSEnforced() || p.policy.GitPushAnyBranch() {
+			return deny(refusal(http.StatusForbidden, "%s is ref-scoped, and this run's pushes are not confined to its own "+
+				"branches, so pushing to it is refused", orgRepo))
+		}
+		if rest == "git-receive-pack" {
+			return nil, true
+		}
+		s.noThin = p.noThinAdvert(r, rest)
+		return s, true
 	}
 	if !gitProtocolV2(r.Header) {
 		return deny(refusal(http.StatusForbidden,
@@ -128,13 +152,24 @@ func (p *Proxy) refScope(w http.ResponseWriter, r *http.Request, orgRepo, rest s
 		return s, true
 	}
 	s.kind = refScopeFetch
+	s.wants = wants
 	for _, oid := range wants {
-		if !p.refTips.has(orgRepo, oid) {
-			return deny(refusal(http.StatusForbidden, "this fetch asks for an object that is not the tip of a branch or tag "+
-				"this run may read. Fetch a branch or tag by name; fetching a commit by id is refused."))
+		if p.refTips.has(orgRepo, oid) {
+			continue
 		}
+		if len(p.gitReadRefs[orgRepo]) == 0 {
+			return deny(refScopeNonTip()) // nothing is readable, so a re-read cannot find a tip
+		}
+		s.reread = true
+		break
 	}
 	return s, true
+}
+
+// refScopeNonTip is the refusal of a fetch that asks for an object that is not the tip of a readable ref.
+func refScopeNonTip() *refScopeRefusal {
+	return refusal(http.StatusForbidden, "this fetch asks for an object that is not the tip of a branch or tag "+
+		"this run may read. Fetch a branch or tag by name; fetching a commit by id is refused.")
 }
 
 // gitProtocolV2 reports whether the Git-Protocol header carries the element version=2.
@@ -394,10 +429,16 @@ func refScopeArg(cmd, line string) (keep bool, want string, _ *refScopeRefusal) 
 	return false, "", unavailable("")
 }
 
-// outbound sets the headers the forge sees: protocol version 2, an identity-coded answer and, for a POST, the
-// length of the re-encoded body (which is sent identity-coded).
+// outbound sets the headers the forge sees: protocol version 2 (none for the push advertisement), an
+// identity-coded answer and, for a POST, the length of the re-encoded body (which is sent identity-coded).
 func (s *refScopeReq) outbound(out *http.Request) {
-	out.Header.Set("Git-Protocol", "version=2")
+	if s.kind == refScopeReceiveAdvert {
+		// git pushes over the original protocol even when version 2 is configured, so the forge answers with
+		// the plain ref list the proxy filters.
+		out.Header.Del("Git-Protocol")
+	} else {
+		out.Header.Set("Git-Protocol", "version=2")
+	}
 	out.Header.Set("Accept-Encoding", "identity")
 	if s.body != nil {
 		out.ContentLength = int64(len(s.body))
@@ -415,6 +456,10 @@ func (p *Proxy) relayRefScoped(w http.ResponseWriter, resp *http.Response, s *re
 	}
 	if _, coded := nonIdentityEncoding(resp.Header); coded {
 		p.refScopeBadAnswer(w, s)
+		return true
+	}
+	if s.kind == refScopeReceiveAdvert {
+		p.relayReceiveAdvert(w, resp, s, orgRepo)
 		return true
 	}
 	if s.kind == refScopeLsRefs {
@@ -445,8 +490,11 @@ func (p *Proxy) relayRefScoped(w http.ResponseWriter, resp *http.Response, s *re
 // refScopeBadAnswer refuses a forge answer a ref-scoped repository cannot use.
 func (p *Proxy) refScopeBadAnswer(w http.ResponseWriter, s *refScopeReq) {
 	p.emitGitDecision(s.r, egress.Deny, ruleSourceGitRefScope)
-	p.denyAttributed(w, "wardyn: the forge did not answer with git protocol version 2, which a ref-scoped repository needs",
-		http.StatusBadGateway)
+	msg := "wardyn: the forge did not answer with git protocol version 2, which a ref-scoped repository needs"
+	if s.kind == refScopeReceiveAdvert {
+		msg = "wardyn: could not read the forge's list of refs for a push to a ref-scoped repository"
+	}
+	p.denyAttributed(w, msg, http.StatusBadGateway)
 }
 
 // rewriteV2Advert keeps a version 2 capability advertisement to the safe subset: version, agent, object-format,
@@ -524,7 +572,6 @@ func keepAdvertLine(line string) (string, bool) {
 // relayLsRefs streams the forge's ls-refs answer, keeping only the refs the run may read and recording their
 // object ids as tips before the answer ends.
 func (p *Proxy) relayLsRefs(w http.ResponseWriter, resp *http.Response, orgRepo string) {
-	refs := p.gitReadRefs[orgRepo]
 	w, done := p.scrubbed(w, resp)
 	defer done()
 	dst := w.Header()
@@ -532,26 +579,33 @@ func (p *Proxy) relayLsRefs(w http.ResponseWriter, resp *http.Response, orgRepo 
 	removeHopByHop(dst)
 	dst.Del("Content-Length")
 	w.WriteHeader(http.StatusOK)
+	p.filterLsRefs(w, resp.Body, orgRepo)
+}
+
+// filterLsRefs copies an ls-refs answer from src to dst, keeping only the refs the run may read, and records
+// their object ids as tips. It reports whether the answer ended with its flush.
+func (p *Proxy) filterLsRefs(dst io.Writer, src io.Reader, orgRepo string) (complete bool) {
+	refs := p.gitReadRefs[orgRepo]
 	var tips []string
 	defer func() { p.refTips.add(orgRepo, tips) }()
 	for {
-		kind, payload, err := readPktV2(resp.Body)
+		kind, payload, err := readPktV2(src)
 		if err != nil {
-			return
+			return false
 		}
 		switch kind {
 		case pktFlush:
 			p.refTips.add(orgRepo, tips)
 			tips = nil
-			_, _ = w.Write([]byte("0000"))
-			return
+			_, _ = dst.Write([]byte("0000"))
+			return true
 		case pktDelim:
-			_, _ = w.Write([]byte("0001"))
+			_, _ = dst.Write([]byte("0001"))
 		case pktEnd:
-			_, _ = w.Write([]byte("0002"))
+			_, _ = dst.Write([]byte("0002"))
 		default:
 			if bytes.HasPrefix(payload, []byte("ERR ")) {
-				_, _ = w.Write(refScopePkt(payload))
+				_, _ = dst.Write(refScopePkt(payload))
 				continue
 			}
 			oids, keep := refScopeLsRefsLine(refs, payload)
@@ -559,7 +613,7 @@ func (p *Proxy) relayLsRefs(w http.ResponseWriter, resp *http.Response, orgRepo 
 				continue
 			}
 			tips = append(tips, oids...)
-			_, _ = w.Write(refScopePkt(payload))
+			_, _ = dst.Write(refScopePkt(payload))
 		}
 	}
 }
