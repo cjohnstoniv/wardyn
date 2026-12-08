@@ -147,10 +147,21 @@ func bedrockSSOSecretEnvOrigin(own bool) placement.CredentialOrigin {
 	return placement.CredentialOrigin{Class: placement.ClassOwn, Delivery: placement.ClassBedrockRoleCreds, Stored: true, OwnNamespace: own, OwnerOnly: own}
 }
 
-func (s *Server) localRedirectIntents(r *http.Request, spec types.RunPolicySpec, sc types.SiteConfig, laneHosts []string) []placement.CredentialIntent {
+// tokenedRedirect is one redirect row of the site config whose credential dispatch injects for a run: its index in
+// the row list and the host it injects for.
+type tokenedRedirect struct {
+	index int
+	host  string
+}
+
+// tokenedRedirects is the rows whose token dispatch's planArtifactRedirect injects for a run whose policy is spec:
+// each in scope for the run, used (not refused), not on a model-serving or lane-credentialed host, and with a token
+// that resolves, one per host. Placement reads it as intents (localRedirectIntents) and an adopted run's create reads
+// it to refuse, so neither can answer apart from dispatch.
+func (s *Server) tokenedRedirects(ctx context.Context, spec types.RunPolicySpec, sc types.SiteConfig, laneHosts []string) []tokenedRedirect {
 	present := map[string]bool{}
 	if s.cfg.Secrets != nil {
-		if names, err := s.cfg.Secrets.List(r.Context()); err == nil {
+		if names, err := s.cfg.Secrets.List(ctx); err == nil {
 			for _, name := range names {
 				present[name] = true
 			}
@@ -159,18 +170,26 @@ func (s *Server) localRedirectIntents(r *http.Request, spec types.RunPolicySpec,
 	have := artifactRunHostSet(spec.AllowedDomains)
 	seen := map[string]bool{}
 	decisions := decideRedirects(sc, have) // the verdicts dispatch takes: a row it refuses carries no credential here
-	var out []placement.CredentialIntent
+	var out []tokenedRedirect
 	for i, row := range sc.EgressRedirects {
 		host := strings.ToLower(hostrules.HostOf(row.To))
 		if decisions[i].verdict != redirectUsed || host == "" || seen[host] || !artifactRedirectApplies(row, have) || s.modelServingHosts(sc)(host) || laneCarriesHost(laneHosts, host) {
 			continue
 		}
-		token, why := s.resolveRedirectToken(r.Context(), row, present)
+		token, why := s.resolveRedirectToken(ctx, row, present)
 		if why != "" || token.secretName == "" {
 			continue
 		}
 		seen[host] = true
-		out = append(out, placement.CredentialIntent{Field: "ProxyConfig.Injection[egress_redirect:" + strconv.Itoa(i) + "]", Origin: placement.CredentialOrigin{Class: placement.ClassOperator, Stored: true, Delivery: placement.ClassAPIKey}})
+		out = append(out, tokenedRedirect{index: i, host: host})
+	}
+	return out
+}
+
+func (s *Server) localRedirectIntents(r *http.Request, spec types.RunPolicySpec, sc types.SiteConfig, laneHosts []string) []placement.CredentialIntent {
+	var out []placement.CredentialIntent
+	for _, t := range s.tokenedRedirects(r.Context(), spec, sc, laneHosts) {
+		out = append(out, placement.CredentialIntent{Field: "ProxyConfig.Injection[egress_redirect:" + strconv.Itoa(t.index) + "]", Origin: placement.CredentialOrigin{Class: placement.ClassOperator, Stored: true, Delivery: placement.ClassAPIKey}})
 	}
 	return out
 }
