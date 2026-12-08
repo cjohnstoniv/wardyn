@@ -301,16 +301,19 @@ func TestAdoptedRunWithAProxyCredentialFailsDispatch(t *testing.T) {
 	}
 }
 
-// TestAdoptedCredentialsHintFor: a proxy injection alone is a credential the organisation's settings add, and the hint says
-// so rather than telling the person to remove grants they never chose; a stored grant, or an injection beside one, keeps
-// the grants sentence.
+// TestAdoptedCredentialsHintFor: a proxy injection or an Azure DevOps gate alone is a credential the organisation adds, and
+// the hint says so rather than telling the person to remove grants they never chose; a stored grant, a secret
+// environment, or either of those beside an organisation's credential, keeps the grants sentence.
 func TestAdoptedCredentialsHintFor(t *testing.T) {
 	for _, tc := range []struct {
 		what []string
 		want string
 	}{
 		{[]string{"Injection"}, adoptedSettingsCredentialHint},
-		{[]string{"SecretEnv", "Injection"}, adoptedSettingsCredentialHint},
+		{[]string{"ADOGrant"}, adoptedSettingsCredentialHint},
+		{[]string{"Injection", "ADOGrant"}, adoptedSettingsCredentialHint},
+		{[]string{"SecretEnv", "Injection"}, adoptedCredentialsHint},
+		{[]string{"ADOGrant", "GitGrants"}, adoptedCredentialsHint},
 		{[]string{"grants"}, adoptedCredentialsHint},
 		{[]string{"grants", "Injection"}, adoptedCredentialsHint},
 		{[]string{"SecretEnv"}, adoptedCredentialsHint},
