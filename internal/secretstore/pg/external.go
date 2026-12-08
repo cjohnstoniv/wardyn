@@ -134,17 +134,13 @@ func (s *Store) putExternal(ctx context.Context, name string, value []byte) erro
 	// Detached, with the store's own bound (the pattern of :248).
 	wctx, wcancel := s.bounded(context.WithoutCancel(ctx))
 	defer wcancel()
-	args := []any{s.owner, name, extVersion, s.ext.Name() + ":" + loc, expiresAt(ctx)}
-	col, val, set, args, err := s.validUntilSQL(wctx, tx, args)
-	if err == nil {
-		_, err = tx.Exec(wctx, `
-			INSERT INTO secrets (owned_by, name, enc_version, kek_id, wrapped_dek, ciphertext, expires_at`+col+`)
-			VALUES ($1, $2, $3, $4, ''::bytea, ''::bytea, $5`+val+`)
-			ON CONFLICT (owned_by, name) DO UPDATE
-				SET enc_version=$3, kek_id=$4, wrapped_dek=''::bytea, ciphertext=''::bytea, expires_at=$5`+set+`, updated_at=now(), value_rev=DEFAULT`,
-			args...,
-		)
-	}
+	_, err = tx.Exec(wctx, `
+		INSERT INTO secrets (owned_by, name, enc_version, kek_id, wrapped_dek, ciphertext, expires_at, advisory_valid_until)
+		VALUES ($1, $2, $3, $4, ''::bytea, ''::bytea, $5, $6)
+		ON CONFLICT (owned_by, name) DO UPDATE
+			SET enc_version=$3, kek_id=$4, wrapped_dek=''::bytea, ciphertext=''::bytea, expires_at=$5, advisory_valid_until=$6, updated_at=now(), value_rev=DEFAULT`,
+		s.owner, name, extVersion, s.ext.Name()+":"+loc, expiresAt(ctx), validUntil(ctx),
+	)
 	commitFailed := false
 	if err == nil {
 		err = tx.Commit(wctx)
