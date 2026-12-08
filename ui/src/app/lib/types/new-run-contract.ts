@@ -286,14 +286,28 @@ export interface AllowedImage {
 /** The canonical run mode (Go: types.RunExperience), stored on the run as `AgentRun.experience`. */
 export type Experience = "background" | "interactive";
 
-export type WorkloadKind = "agent_task" | "command";
+export type WorkloadKind = "agent_task" | "command" | "adopted";
 
-/** What a Background run executes: an agent task (agent and task) or a command (command). */
+/** One container of the pod an adopted run releases: pinned to an image digest, with the CPU and memory the pod requests for it. */
+export interface AdoptedContainer {
+  name: string;
+  image: string;
+  cpu_millis: number;
+  memory_mib: number;
+}
+
+/**
+ * What a Background run executes: an agent task (agent and task), a command
+ * (command) or a pod your platform creates in a governed namespace (namespace
+ * and containers).
+ */
 export interface RunWorkload {
   kind: WorkloadKind;
   agent?: string;
   task?: string;
   command?: string;
+  namespace?: string;
+  containers?: AdoptedContainer[];
 }
 
 export type IncludedToolKind = "harness" | "component";

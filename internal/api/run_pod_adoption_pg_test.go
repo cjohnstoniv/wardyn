@@ -15,7 +15,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -221,5 +223,72 @@ func assertNoTicket(t *testing.T, where string, body []byte, ticket string, hash
 		if strings.Contains(s, bad) {
 			t.Errorf("%s holds %q: %s", where, bad, s)
 		}
+	}
+}
+
+// TestAdoptedCreateRefusedBelowL3Autonomy_PG: a member whose profile bounds the run's posture at L1 or L2 is refused
+// an adopted workload, as a command run is, and the refusal leaves no run; at L3 the same request is created.
+func TestAdoptedCreateRefusedBelowL3Autonomy_PG(t *testing.T) {
+	for _, tc := range []struct {
+		level types.AutonomyLevel
+		want  int
+	}{
+		{types.AutonomyL1, http.StatusForbidden},
+		{types.AutonomyL2, http.StatusForbidden},
+		{types.AutonomyL3, http.StatusCreated},
+	} {
+		t.Run(string(tc.level), func(t *testing.T) {
+			pool := throwawayPGPool(t)
+			testutil.SetBoundaryNoLimits(t, pool)
+			pg := store.NewPG(pool)
+			ctx := context.Background()
+			profile, err := pg.UpsertGovernanceUnit(ctx, types.GovernanceUnit{
+				Name:      "adopted-autonomy",
+				Ceiling:   types.RunPolicySpec{MinConfinementClass: types.CC2},
+				Limits:    types.GovernanceLimits{AutonomyRubric: autonomyRubric(tc.level)},
+				CreatedBy: "seed",
+			})
+			if err != nil {
+				t.Fatalf("seed profile: %v", err)
+			}
+			if _, err := pg.UpsertGovernanceMembership(ctx, types.GovernanceMembership{
+				SubjectType: types.CapabilitySubjectUserType, Subject: types.UserTypeStandard, UnitID: profile.ID,
+			}); err != nil {
+				t.Fatalf("seed assignment: %v", err)
+			}
+			h := newHarness(t)
+			cfg := baseTestConfig(h, pg)
+			audit := &recRecorder{}
+			cfg.Audit = audit
+			cfg.Broker = h.broker
+			cfg.Runner = &fakeRunner{}
+			cfg.OIDC = &oidc.Authenticator{}
+			cfg.StartAfterReadback = true
+			cfg.DefaultPolicy = types.RunPolicySpec{MinConfinementClass: types.CC2}
+			srv := New(cfg)
+			srv.adoptionReady = func(context.Context, runPlacement, string) (bool, string) { return true, "" }
+			member := ssoSession(t, "sub-adopted-member", "member@corp.example", oidc.RoleUser)
+
+			before := runCount(t, pg)
+			w := doSSO(t, srv, http.MethodPost, "/api/v1/runs", member, adoptedRunBody)
+			if w.Code != tc.want {
+				t.Fatalf("create at %s = %d %s, want %d", tc.level, w.Code, w.Body.String(), tc.want)
+			}
+			after := runCount(t, pg)
+			if tc.want == http.StatusForbidden {
+				var b errorBody
+				if json.Unmarshal(w.Body.Bytes(), &b) != nil || !strings.Contains(b.Error, "an adopted workload is not allowed") {
+					t.Errorf("refusal %s, want it to name the adopted workload", w.Body.String())
+				}
+				if got := lastAuthzDenied(audit.snapshot()); got != "runs.workload" {
+					t.Errorf("refusal target = %q, want runs.workload", got)
+				}
+				if after != before {
+					t.Errorf("runs went from %d to %d: a refused create left a row", before, after)
+				}
+			} else if after != before+1 {
+				t.Errorf("runs went from %d to %d, want one new run", before, after)
+			}
+		})
 	}
 }
