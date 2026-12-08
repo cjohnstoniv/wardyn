@@ -165,6 +165,7 @@ func (m *meeter) run(ov Overlay) {
 	m.meetPosture(ov.Ceiling)
 	m.meetPush(ov.Ceiling.PushRules)
 	m.meetHostRules(ov.Ceiling.HostRules)
+	m.meetToolArgRules(ov.Ceiling.ToolArgRules)
 	m.meetLimits(ov.Limits)
 	m.impliedByDataOut()
 	m.checkResult()

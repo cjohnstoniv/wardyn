@@ -27,6 +27,7 @@ var ProxySettings = []string{
 	ProxySettingTrace,
 	ProxySettingADOCLITenant,
 	ProxySettingTLSPostQuantum,
+	ProxySettingToolArgRules,
 }
 
 // ProxySettingsSet names each of ProxySettings that pc sets, in that order; none for an unset config.
@@ -53,7 +54,8 @@ func ProxySettingsSet(pc runner.ProxyConfig) []string {
 		pc.RunInputs,
 		pc.Trace != nil,
 		pc.ADOGrant.CLITenant() != "",
-		pc.TLSPostQuantum != ""} {
+		pc.TLSPostQuantum != "",
+		len(pc.Policy.ToolArgRules) != 0} {
 		if on {
 			out = append(out, ProxySettings[i])
 		}

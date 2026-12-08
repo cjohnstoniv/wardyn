@@ -46,6 +46,7 @@ var meetRules = map[string]meetRule{
 	"first_use_hold_seconds":           {"30 s, cut to 600 s", "smaller after normalising"},
 	"max_holds":                        {"16, cut to 256", "smaller after normalising"},
 	"host_rules":                       {"no rules: nothing imposed", "each side's sets appended, never merged; de-duplicated and sorted (meetHostRules)"},
+	"tool_arg_rules":                   {"no rules: nothing imposed", "each side's rules appended, never merged; de-duplicated and sorted (meetToolArgRules)"},
 	"allowed_methods":                  {"all methods", "intersection; empty on one side yields the other; disjoint is unsatisfiable; empty overlay refused"},
 	"min_confinement_class":            {"lowest rank", "higher by confinementRank"},
 	"eligible_grants":                  {"none", "the overlay's pass through; the resolver re-intersects against the resolved base"},
@@ -145,6 +146,7 @@ var atomicMeetTypes = map[reflect.Type]bool{
 	reflect.TypeOf(types.UIApp{}):             true,
 	reflect.TypeOf(types.ToolRule{}):          true,
 	reflect.TypeOf(types.HostRuleSet{}):       true,
+	reflect.TypeOf(types.ToolArgRule{}):       true,
 	reflect.TypeOf(types.LocalFolderRules{}):  true,
 }
 

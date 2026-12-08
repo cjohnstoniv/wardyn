@@ -25,6 +25,10 @@ import (
 // raises a human approval unchanged. `approve_each` on a remote MCP tool is answered by
 // gateApproveEach, which raises the call's own approval from the tool's input.
 func (p *Proxy) decideByToolRules(w http.ResponseWriter, r *http.Request, tool string, input json.RawMessage) bool {
+	// tool_arg_rules only refuse, so they come first: a call they refuse is never allowed, held or asked about.
+	if p.gateToolArgs(w, r, tool, input) {
+		return true
+	}
 	eff, matched, ok := p.toolEffect(r, tool)
 	if !ok {
 		return false

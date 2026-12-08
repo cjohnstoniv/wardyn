@@ -103,6 +103,8 @@ var proxyNestedSettings = map[string]string{
 	ProxySettingRefuseIPLiterals: "Policy",
 	// Dropped, an older proxy forwards what the rules deny, with no row.
 	ProxySettingHostRules: "Policy",
+	// Dropped, an older proxy sends an MCP call the rules refuse, with no row.
+	ProxySettingToolArgRules: "Policy",
 	// Dropped, an older proxy adds the credential on every path of a host it terminates TLS for.
 	ProxySettingInjectionPathPrefixes: "Injection",
 	// Dropped, an older proxy refuses the rule's port without prefixes, or gives the alias hosts no credential.
@@ -295,6 +297,10 @@ func TestProxySettingsSurviveTheStoredConfig(t *testing.T) {
 	hostRules := reflect.ValueOf(&rules.Policy).Elem().FieldByName("HostRules")
 	hostRules.Set(nonZero(hostRules.Type()))
 	fixtures[ProxySettingHostRules] = rules
+	var argRules runner.ProxyConfig
+	toolArgRules := reflect.ValueOf(&argRules.Policy).Elem().FieldByName("ToolArgRules")
+	toolArgRules.Set(nonZero(toolArgRules.Type()))
+	fixtures[ProxySettingToolArgRules] = argRules
 	fixtures[ProxySettingInjectionPathPrefixes] = runner.ProxyConfig{Injection: []runner.InjectionGrant{{GrantID: uuid.New(),
 		Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k", PathPrefixes: []string{"/inference", "/deployments"}}}}}
 	fixtures[ProxySettingInjectionAliasHosts] = runner.ProxyConfig{Injection: []runner.InjectionGrant{{GrantID: uuid.New(),

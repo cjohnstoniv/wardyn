@@ -63,6 +63,8 @@ const (
 	ruleSourceToolAllow = "policy:tool-allow"
 	ruleSourceToolDeny  = "policy:tool-deny"
 	ruleSourceSSOToken  = "brokered:sso-token"
+	// A tool call refused because its arguments fail a tool_arg_rules rule (tool_arg_rules.go).
+	ruleSourceToolArgDeny = "policy:tool-arg-deny"
 	// ruleSourceArtifactMITM marks a corp artifact-registry request TLS-MITM'd
 	// only to inject the operator's registry token — not an inspection path.
 	ruleSourceArtifactMITM = "artifact:mitm"

@@ -79,7 +79,7 @@ var wallsClassifyFault = wallsClassifySet(
 // wallsClassifyToolDeny are the deny sources of a tool call refused by tool rules.
 var wallsClassifyToolDeny = wallsClassifySet(
 	"policy:tool-deny", "policy:tool-approve-each-unroutable", "policy:tool-approve-each-declined",
-	"brokered:mcp:tool-deny",
+	"brokered:mcp:tool-deny", "policy:tool-arg-deny", "brokered:mcp:tool-arg-deny",
 )
 
 // wallsClassifyRefusal are the deny sources that are a refusal by Wardyn, every one a guard or a rule.

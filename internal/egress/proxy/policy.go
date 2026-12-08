@@ -80,6 +80,9 @@ type Policy struct {
 	// Nil/empty means "no rules": every gated call raises an approval. "*" is
 	// the default for unmatched tools.
 	toolRules map[string]types.ToolEffect
+	// toolArgRules is RunPolicySpec.ToolArgRules: rules that refuse an MCP tool call by its arguments
+	// (tool_arg_rules.go). Empty imposes nothing.
+	toolArgRules []types.ToolArgRule
 	// allowAll switches evalHost from default-deny to "allow all (deny-list
 	// only)": a non-denied host resolves to hostAllow even outside the
 	// allowlist. Deny still beats allow, the unconditional private-IP guard is
@@ -115,6 +118,7 @@ func CompilePolicy(spec types.RunPolicySpec) *Policy {
 		firstUse:            spec.FirstUseApproval.Normalize(),
 		allowAll:            spec.AllowAllEgress,
 		hostRules:           types.CloneHostRuleSets(spec.HostRules),
+		toolArgRules:        types.CloneToolArgRules(spec.ToolArgRules),
 		refuseIPLiterals:    spec.RefuseIPLiterals,
 		gitPushAnyBranch:    spec.GitPushAnyBranch,
 		pushRules:           compilePushRules(spec.PushRules),

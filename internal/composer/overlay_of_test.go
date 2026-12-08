@@ -89,7 +89,7 @@ func TestOverlayOf_NoBoundStaysUnbounded(t *testing.T) {
 	for name, isNil := range map[string]bool{
 		"allowed_methods": c.AllowedMethods == nil, "allowed_domains": c.AllowedDomains == nil, "allow_all_egress": c.AllowAllEgress == nil,
 		"denied_domains": c.DeniedDomains == nil, "refuse_ip_literals": c.RefuseIPLiterals == nil, "auto_stop_after_sec": c.AutoStopAfterSec == nil,
-		"git_push_any_branch": c.GitPushAnyBranch == nil, "host_rules": c.HostRules == nil,
+		"git_push_any_branch": c.GitPushAnyBranch == nil, "host_rules": c.HostRules == nil, "tool_arg_rules": c.ToolArgRules == nil,
 		"azure_devops_capabilities": c.AzureDevOpsCapabilities == nil, "github_capabilities": c.GitHubCapabilities == nil,
 		"min_confinement_class": c.MinConfinementClass == nil, "llm_inspection": c.LLMInspection == nil, "recording": c.Recording == nil,
 		"recording_output": c.RecordingOutput == nil, "data_out": c.DataOut == nil, "desktop": c.Desktop == nil, "outage": c.Outage == nil, "local_folders": c.LocalFolders == nil,

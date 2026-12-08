@@ -249,6 +249,12 @@ policy.resources.cpu_millis
 policy.resources.disk_mib
 policy.resources.memory_mib
 policy.resources.pids_limit
+policy.tool_arg_rules
+policy.tool_arg_rules.tool
+policy.tool_arg_rules.when
+policy.tool_arg_rules.when.arg
+policy.tool_arg_rules.when.op
+policy.tool_arg_rules.when.value
 policy.tool_rules
 policy.tool_rules.effect
 policy.tool_rules.tool

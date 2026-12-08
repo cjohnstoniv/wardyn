@@ -295,6 +295,10 @@ const (
 	// decodes the policy without it, and its proxy then forwards what the rules deny with no row, so
 	// such a runner is refused a run that has rules.
 	ProxySettingHostRules = "host_rules"
+	// ProxySettingToolArgRules is policy.tool_arg_rules, a field inside policy: a runner that predates it
+	// decodes the policy without it, and its proxy then sends an MCP call the rules refuse, so such a runner
+	// is refused a run that has rules.
+	ProxySettingToolArgRules = "tool_arg_rules"
 	// ProxySettingPushHoldRemovals is push_hold_removals. Dropped, the run's proxy would forward a push
 	// that removes a review path, so such a runner is refused a run that sets it.
 	ProxySettingPushHoldRemovals = "push_hold_removals"

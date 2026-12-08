@@ -43,6 +43,7 @@ type CeilingOverlay struct {
 	UIApps                  *[]UIApp               `json:"ui_apps,omitempty"`
 	Resources               *ResourcesOverlay      `json:"resources,omitempty"`
 	ToolRules               *[]ToolRule            `json:"tool_rules,omitempty"`
+	ToolArgRules            *[]ToolArgRule         `json:"tool_arg_rules,omitempty"`
 	GitPushAnyBranch        *bool                  `json:"git_push_any_branch,omitempty"`
 	PushRules               *PushRulesOverlay      `json:"push_rules,omitempty"`
 	AzureDevOpsCapabilities *[]adoscope.Capability `json:"azure_devops_capabilities,omitempty"`
