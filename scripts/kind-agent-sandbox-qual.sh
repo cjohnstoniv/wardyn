@@ -419,8 +419,19 @@ CHART_VALUES=(--set auth.adminToken.secretRef.name=wardyn-auth --set secrets.age
   --set "${RUNS_NS_SET}" --set "${AS_ENABLED_SET}" --set "${KEEP_ENABLED_SET}")
 # Rendered here, before anything is built or created, so a render the chart refuses costs nothing.
 # MUST MATCH ci.yml conformance-k8s-agent-sandbox, step "Install the chart's agent-sandbox admission policies".
+# The adoption policies render with the same release and ServiceAccount, bound to the governed test namespace.
+GOV_NS="wardyn-governed-test"
 policies="$(helm_run render template wardyn deploy/helm/wardyn -n wardyn "${CHART_VALUES[@]}" --set serviceAccount.name=wardynd \
-  --show-only templates/agent-sandbox-policy.yaml --show-only templates/agent-sandbox-keep-policy.yaml)" || refuse "helm template of the policies failed"
+  --set "k8s.adoption.namespaces={${GOV_NS}}" --kube-version 1.30.0 --api-versions admissionregistration.k8s.io/v1 \
+  --show-only templates/agent-sandbox-policy.yaml --show-only templates/agent-sandbox-keep-policy.yaml \
+  --show-only templates/pod-adoption-policy.yaml)" || refuse "helm template of the policies failed"
+# The Role and RoleBinding of the governed namespace come from the same chart render, the rest of rbac.yaml dropped.
+adoption_rbac="$(helm_run render template wardyn deploy/helm/wardyn -n wardyn "${CHART_VALUES[@]}" --set serviceAccount.name=wardynd \
+  --set "k8s.adoption.namespaces={${GOV_NS}}" --kube-version 1.30.0 --api-versions admissionregistration.k8s.io/v1 --show-only templates/rbac.yaml \
+  | "${PYJ}" -I -c 'import re, sys
+gov = sys.argv[1]
+docs = re.split(r"(?m)^---[ \t]*$", sys.stdin.read())
+sys.stdout.write("".join("---" + d for d in docs if re.search(r"(?m)^  namespace: \"?" + re.escape(gov) + r"\"?$", d)))' "${GOV_NS}")" || refuse "helm template of the governed namespace's Role failed"
 grep -qF "system:serviceaccount:wardyn:wardynd" <<<"${policies}" || refuse "the rendered policies do not name wardyn/wardynd"
 grep -qF "system:serviceaccount:agent-sandbox-system:agent-sandbox-controller" <<<"${policies}" || refuse "the rendered policies do not name the controller"
 {
@@ -718,6 +729,18 @@ while IFS=$'\t' read -r kind _ pname _; do
   [[ -z "${warn}" ]] || refuse "policy ${pname} is not type-checked clean: ${warn}"
 done < <(tail -n +2 "${BUNDLE}/created.tsv")
 # MUST MATCH ci.yml conformance-k8s-agent-sandbox, step "Authenticate the suite as wardyn/wardynd".
+# MUST MATCH ci.yml conformance-k8s-agent-sandbox, step "Create the governed test namespace": a dedicated namespace that
+# enforces Pod Security restricted (no pinned version, which readiness refuses), with the chart's Role and RoleBinding for it.
+create_obj "namespace ${GOV_NS}" -f - <<YAML
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${GOV_NS}
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+YAML
+[[ -n "${adoption_rbac}" ]] || refuse "the chart rendered no Role for the governed namespace ${GOV_NS}"
+create_obj "governed namespace Role and RoleBinding" -f - <<<"${adoption_rbac}"
 create_obj "namespace wardyn" namespace wardyn
 create_obj "serviceaccount wardynd" serviceaccount wardynd -n wardyn
 create_obj "clusterrolebinding wardyn-conformance-wardynd" clusterrolebinding wardyn-conformance-wardynd --clusterrole=cluster-admin --serviceaccount=wardyn:wardynd
@@ -889,7 +912,8 @@ verify_pass() { # <CLASS> <runtimeclass> <class label>
 # ── 11. passes ───────────────────────────────────────────────────────────────
 pass_base() { # <CLASS> <runtimeclass>: the env of all three invocations, one word per line
   printf '%s\n' WARDYN_TEST_K8S=1 WARDYN_TEST_K8S_AGENT_SANDBOX=1 "WARDYN_K8S_NAMESPACE=${NS}" "WARDYN_PROXY_IMAGE=${PROXY_IMG}" \
-    "WARDYN_TEST_K8S_AGENT_IMAGE=${CONF_IMG}" "WARDYN_TEST_REQUIRE_CLASS=$1" "WARDYN_TEST_K8S_RUNTIMECLASS=$2" "KUBECONFIG=${SUITE_KC}"
+    "WARDYN_TEST_K8S_AGENT_IMAGE=${CONF_IMG}" "WARDYN_TEST_REQUIRE_CLASS=$1" "WARDYN_TEST_K8S_RUNTIMECLASS=$2" "KUBECONFIG=${SUITE_KC}" \
+    "WARDYN_TEST_ADOPTION_NS=${GOV_NS}"
   [[ "$1" != CC3 ]] || echo "WARDYN_TEST_K8S_ISOLATED_NODE=${NAME}-worker2"
 }
 do_pass() { # <CLASS> <runtimeclass>

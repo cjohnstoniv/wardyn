@@ -94,6 +94,9 @@ do_helm() {
     *) echo "Error: the agent-sandbox policies are not rendered without k8s.agentSandbox.enabled and keep.enabled" >&2; exit 1 ;;
     esac
     if scen helm-render-fails; then echo "Error: render failed" >&2; exit 1; fi
+    case " $* " in # the governed namespace's Role and RoleBinding, the one part of rbac.yaml the script keeps
+    *" templates/rbac.yaml "*) printf -- '---\nkind: Role\nmetadata:\n  name: wardyn-k8s-adoption\n  namespace: "wardyn-governed-test"\n---\nkind: RoleBinding\nmetadata:\n  name: wardyn-k8s-adoption\n  namespace: "wardyn-governed-test"\n'; return 0 ;;
+    esac
     pols=(sandbox-pod-gate sandbox-pod-ungate keep-service keep-endpoints); ! scen vap-two || pols=(sandbox-pod-gate sandbox-pod-ungate)
     for p in "${pols[@]}"; do
       printf -- '---\nkind: ValidatingAdmissionPolicy\nmetadata:\n  name: wardyn-%s\n' "${p}"

@@ -1915,7 +1915,7 @@ jobs:
           set -euo pipefail
           # shellcheck disable=SC2086 # WARDYN_CHART_VALUES is a list of --set flags
           helm template wardyn deploy/helm/wardyn -n wardyn $WARDYN_CHART_VALUES --set serviceAccount.name=wardynd \
-            --set 'k8s.adoption.namespaces={wardyn-governed-test}' \
+            --set 'k8s.adoption.namespaces={wardyn-governed-test}' --kube-version 1.30.0 --api-versions admissionregistration.k8s.io/v1 \
             --show-only templates/agent-sandbox-policy.yaml \
             --show-only templates/agent-sandbox-keep-policy.yaml \
             --show-only templates/pod-adoption-policy.yaml > "$RUNNER_TEMP/agent-sandbox-policy.yaml"
@@ -1998,11 +1998,53 @@ jobs:
           done
           echo "$n rendered verbs asked"
           [ "$n" -gt 0 ] && [ "$fail" = 0 ]
+      # The governed namespace the adoption cases (podadoption_k8s_test.go) run in: a dedicated namespace that enforces Pod
+      # Security restricted, with the chart's Role and RoleBinding for it. The four adoption policies were applied and
+      # type-checked by the policy step above, bound to this namespace by name; here the namespace is made and wardynd's
+      # verbs in it are checked, as for the runs namespace: the Role's own verbs, then the ones it must not hold.
+      - name: Create the governed test namespace, apply its Role, and check wardynd's verbs there (kubectl auth can-i)
+        run: |
+          set -euo pipefail
+          gov=wardyn-governed-test
+          sa=wardynd-adoption-check
+          as=system:serviceaccount:wardyn:$sa
+          kubectl create namespace "$gov"
+          kubectl label namespace "$gov" pod-security.kubernetes.io/enforce=restricted
+          # shellcheck disable=SC2086 # WARDYN_CHART_VALUES is a list of --set flags
+          helm template wardyn deploy/helm/wardyn -n wardyn $WARDYN_CHART_VALUES --set serviceAccount.name=$sa \
+            --set "k8s.adoption.namespaces={$gov}" --kube-version 1.30.0 --api-versions admissionregistration.k8s.io/v1 \
+            --show-only templates/rbac.yaml > "$RUNNER_TEMP/rbac-adoption.yaml"
+          # Only the objects in the governed namespace: the rest of the render is the runs namespace's, checked above.
+          python3 -I - "$gov" "$RUNNER_TEMP/rbac-adoption.yaml" > "$RUNNER_TEMP/rbac-governed.yaml" <<'PY'
+          import re, sys
+          gov, path = sys.argv[1], sys.argv[2]
+          docs = re.split(r"(?m)^---[ \t]*$", open(path).read())
+          keep = [d for d in docs if re.search(r'(?m)^  namespace: "?' + re.escape(gov) + r'"?$', d)]
+          sys.stdout.write("".join("---" + d for d in keep))
+          PY
+          [ "$(grep -c '^kind: Role$' "$RUNNER_TEMP/rbac-governed.yaml")" = 1 ] || { echo "::error::the render holds no single Role for $gov"; exit 1; }
+          [ "$(grep -c '^kind: RoleBinding$' "$RUNNER_TEMP/rbac-governed.yaml")" = 1 ] || { echo "::error::the render holds no single RoleBinding for $gov"; exit 1; }
+          kubectl apply -f "$RUNNER_TEMP/rbac-governed.yaml"
+          ask() { kubectl auth can-i "$@" -n "$gov" --as "$as" 2>/dev/null || true; }
+          fail=0
+          for q in "patch pods" "create pods" "get pods" "delete pods" "create configmaps" "create networkpolicies" "delete networkpolicies"; do
+            got=$(ask $q)
+            echo "can-i $q: $got"
+            [ "$got" = yes ] || fail=1
+          done
+          for q in "create pods --subresource exec" "create pods --subresource attach" "get secrets" "create services" "update pods" "patch networkpolicies" "create pods --subresource ephemeralcontainers"; do
+            got=$(ask $q)
+            echo "must not hold: can-i $q: $got"
+            [ "$got" = no ] || fail=1
+          done
+          [ "$fail" = 0 ]
       - name: Run k8s conformance with the agent-sandbox backend (make target)
         env:
           KUBECONFIG: ${{ runner.temp }}/kubeconfig-wardynd.yaml
           WARDYN_TEST_K8S: "1"
           WARDYN_TEST_K8S_AGENT_SANDBOX: "1"
+          # The governed namespace the adoption cases run in; a case fails, never skips, when it is unset.
+          WARDYN_TEST_ADOPTION_NS: wardyn-governed-test
           WARDYN_K8S_NAMESPACE: wardyn-conformance
           WARDYN_PROXY_IMAGE: wardyn/wardyn-proxy:kind-test
           WARDYN_TEST_K8S_AGENT_IMAGE: wardyn/conformance-agent:kind-test
@@ -2021,6 +2063,23 @@ jobs:
                    TestAgentSandboxKeepProxyThroughService TestAgentSandboxKeepEndpointSliceElsewhereIsDropped TestAgentSandboxKeepLiveReplaceProxy TestAgentSandboxKeepAPISequence \
                    TestWarmPoolPlaceholderHoldsNothing TestWarmPoolPlaceholderClaimedAndRefilled \
                    TestAgentSandboxKeepAdmissionBoundsServices TestAgentSandboxRuntimeIsReal; do
+            if grep -qF "\"Action\":\"pass\",\"Package\":\"github.com/cjohnstoniv/wardyn/test/conformance\",\"Test\":\"$t\"" "$out"; then
+              echo "passed: $t"
+            else
+              echo "::error::$t did not pass (skipped, renamed or absent)"; fail=1
+            fi
+          done
+          exit "$fail"
+      # The adoption cases fail, not skip, without WARDYN_TEST_ADOPTION_NS, so a missing variable is a red suite; this holds
+      # that none was renamed or dropped. They make no run of the suite's own, so they leave no class evidence line.
+      - name: The adoption cases ran and passed (a skip fails here)
+        run: |
+          set -euo pipefail
+          out=test/reports/go/conformance-k8s/test-output.json
+          fail=0
+          for t in TestAdoptionVAPRefusesUngatedPod TestAdoptionVAPRefusesDryRunUngated TestAdoptionVAPGateRemoval \
+                   TestAdoptionVAPReleasedPodFrozen TestAdoptionVAPNetworkPolicyOwner TestAdoptionReadinessOnKind \
+                   TestAdoptedPodEndToEnd TestAdoptedPodRefusedNeverRuns; do
             if grep -qF "\"Action\":\"pass\",\"Package\":\"github.com/cjohnstoniv/wardyn/test/conformance\",\"Test\":\"$t\"" "$out"; then
               echo "passed: $t"
             else
