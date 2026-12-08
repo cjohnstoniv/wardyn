@@ -87,10 +87,11 @@ func (d *Driver) adoptedNamespaceOrSkip(ctx context.Context, runID uuid.UUID, op
 	return ns, ok
 }
 
-// adoptedPodMayHaveRun reports whether the pod is ungated or has a node. A gated pod with no node never ran (a
-// controller makes a deleted pod again, gated) and the namespace default-deny covers it, so teardown does not wait on it.
+// adoptedPodMayHaveRun reports whether the pod has a node or no longer carries Wardyn's gate. A pod that Wardyn still
+// holds, with no node, never ran (a controller makes a deleted pod again, gated) and the namespace default-deny covers
+// it, so teardown does not wait on it. A pod that only another controller's gate holds was released, so it is waited on.
 func adoptedPodMayHaveRun(p *corev1.Pod) bool {
-	return p.Spec.NodeName != "" || len(p.Spec.SchedulingGates) == 0
+	return p.Spec.NodeName != "" || !hasAdoptionGate(p)
 }
 
 // teardownAdoptedPods ends runID's governed pods in every governed namespace, in order. In each: the pods go and

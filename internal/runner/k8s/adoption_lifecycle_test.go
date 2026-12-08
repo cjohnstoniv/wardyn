@@ -456,8 +456,8 @@ func TestSweepFindsAdoptedLeftovers(t *testing.T) {
 }
 
 // TestTeardownAdoptedGatedReplacement: a controller makes a deleted pod again at once, gated and with no node. Such
-// a pod never ran, so teardown does not wait on it; a replacement that is ungated, or has a node, may have run and
-// does block, and the NetworkPolicy stays.
+// a pod never ran, so teardown does not wait on it; a replacement that is ungated, has a node, or has lost Wardyn's
+// gate to another controller's, may have run and does block, and the NetworkPolicy stays.
 func TestTeardownAdoptedGatedReplacement(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -468,6 +468,9 @@ func TestTeardownAdoptedGatedReplacement(t *testing.T) {
 			p.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: adoptionGate}}
 		}, false},
 		{"released", func(p *corev1.Pod) { p.Status.Phase = corev1.PodRunning }, true},
+		{"released, held only by another controller's gate", func(p *corev1.Pod) {
+			p.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: "other.example/gate"}}
+		}, true},
 		{"gated with a node", func(p *corev1.Pod) {
 			p.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: adoptionGate}}
 			p.Spec.NodeName = "node-1"
