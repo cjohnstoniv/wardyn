@@ -557,11 +557,11 @@ func (f inboundStoreFaults) MatchInboundTrust(ctx context.Context, issuer, audie
 	return f.PG.MatchInboundTrust(ctx, issuer, audience, subject)
 }
 
-func (f inboundStoreFaults) CreateExchangedToken(ctx context.Context, trust types.InboundTrust, t types.APIToken, raw string) (types.APIToken, error) {
+func (f inboundStoreFaults) CreateExchangedToken(ctx context.Context, trust types.InboundTrust, t types.APIToken, raw string, replay *store.ExchangeReplay) (types.APIToken, error) {
 	if f.failMint {
 		return types.APIToken{}, errors.New("mint unavailable")
 	}
-	return f.PG.CreateExchangedToken(ctx, trust, t, raw)
+	return f.PG.CreateExchangedToken(ctx, trust, t, raw, replay)
 }
 
 // TestPG_InboundExchange_StoreDownFailsClosed: a match that cannot be read is a 503 and no token.

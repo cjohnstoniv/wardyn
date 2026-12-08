@@ -21,6 +21,9 @@ type InboundTrust struct {
 	RequiredClaim      string    `json:"required_claim,omitempty"`
 	RequiredClaimValue string    `json:"required_claim_value,omitempty"`
 	ServiceIdentity    string    `json:"service_identity"`
+	// Scope is what an exchange under this trust yields: an inbound token (InboundTrustScopeInbound) or a token that
+	// creates runs and reads its own trust's runs (InboundTrustScopeAPIRuns). Set at create, never changed.
+	Scope              string    `json:"scope"`
 	TokenTTLSeconds    int       `json:"token_ttl_seconds"`
 	MaxTokenAgeSeconds int       `json:"max_token_age_seconds"`
 	MaxLive            int       `json:"max_live"`
@@ -32,6 +35,15 @@ type InboundTrust struct {
 	ConfirmedBy  string    `json:"confirmed_by"`
 	ConfirmedSeq int64     `json:"-"`
 }
+
+// Inbound trust scopes (inbound_trusts.scope).
+const (
+	InboundTrustScopeInbound = "inbound"
+	InboundTrustScopeAPIRuns = "api_runs"
+)
+
+// InboundTrustScopes is the closed set inbound_trusts.scope admits.
+var InboundTrustScopes = []string{InboundTrustScopeInbound, InboundTrustScopeAPIRuns}
 
 // GovernanceTargetInboundFederation is the governance change kind that holds turning inbound federation on and
 // adding a trust under WARDYN_GOVERNANCE_SECOND_HUMAN, beside the kinds in governance_change.go.
