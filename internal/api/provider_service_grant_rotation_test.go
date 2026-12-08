@@ -11,7 +11,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -309,5 +311,120 @@ func TestServiceGrant_RewriteClearsValidUntilAndStaged(t *testing.T) {
 	f.mustServe(http.MethodDelete, f.secretPath(), nil, http.StatusNoContent)
 	if m := f.secretMeta(); m != (store.ServiceGrantSecretMeta{}) {
 		t.Fatalf("a deleted record left its dates %+v", m)
+	}
+}
+
+// secretWriteRows is the data of every secret_write row for op, whatever its outcome, with its outcome under "outcome".
+func (f *svcFix) secretWriteRows(op string) []map[string]any {
+	f.audit.mu.Lock()
+	defer f.audit.mu.Unlock()
+	var rows []map[string]any
+	for _, ev := range f.audit.rows {
+		if ev.Action != "model_provider.service_grant.secret_write" {
+			continue
+		}
+		var d map[string]any
+		_ = json.Unmarshal(ev.Data, &d)
+		if d["operation"] == op {
+			d["outcome"] = ev.Outcome
+			rows = append(rows, d)
+		}
+	}
+	return rows
+}
+
+func TestServiceGrant_DatesWriteFailureStillAudits(t *testing.T) {
+	errDates := errors.New("dates store down")
+	cases := []struct {
+		op      string
+		prep    func(f *svcFix)
+		act     func(f *svcFix) *httptest.ResponseRecorder
+		outcome string
+		dates   string
+	}{
+		{"write", func(f *svcFix) {}, func(f *svcFix) *httptest.ResponseRecorder {
+			return f.serve(http.MethodPut, f.secretPath(), f.putSecretBody(svcClientSecret))
+		}, "success", "failed"},
+		{"stage", func(f *svcFix) {
+			f.mustServe(http.MethodPut, f.secretPath(), f.putSecretBody(svcClientSecret), http.StatusNoContent)
+		}, func(f *svcFix) *httptest.ResponseRecorder {
+			return f.serve(http.MethodPut, f.secretPath(), f.stageBody(svcSecretTwo, nil))
+		}, "success", "failed"},
+		{"discard", func(f *svcFix) {
+			f.mustServe(http.MethodPut, f.secretPath(), f.putSecretBody(svcClientSecret), http.StatusNoContent)
+			f.mustServe(http.MethodPut, f.secretPath(), f.stageBody(svcSecretTwo, nil), http.StatusNoContent)
+		}, func(f *svcFix) *httptest.ResponseRecorder {
+			return f.serve(http.MethodDelete, f.secretPath()+"/staged", nil)
+		}, "success", "failed"},
+		// A promotion writes the dates first, so a dates failure leaves the record untouched.
+		{"promote", func(f *svcFix) {
+			f.mustServe(http.MethodPut, f.secretPath(), f.putSecretBody(svcClientSecret), http.StatusNoContent)
+			f.mustServe(http.MethodPut, f.secretPath(), f.stageBody(svcSecretTwo, nil), http.StatusNoContent)
+		}, func(f *svcFix) *httptest.ResponseRecorder {
+			return f.serve(http.MethodPost, f.secretPath()+"/promote", nil)
+		}, "failure", "failed"},
+	}
+	for _, c := range cases {
+		t.Run(c.op, func(t *testing.T) {
+			f := newSvcFix(t)
+			c.prep(f)
+			f.st.metaErr = func() error { return errDates }
+			before := len(f.secretWriteRows(c.op))
+			w := c.act(f)
+			if w.Code != http.StatusInternalServerError {
+				t.Fatalf("%s with a failing dates write = %d %s, want 500", c.op, w.Code, w.Body.String())
+			}
+			rows := f.secretWriteRows(c.op)
+			if len(rows) != before+1 {
+				t.Fatalf("%s left %d rows, want exactly one more than %d", c.op, len(rows), before)
+			}
+			got := rows[len(rows)-1]
+			if got["outcome"] != c.outcome || got["dates"] != c.dates {
+				t.Fatalf("%s row = %+v, want outcome %s and dates %s", c.op, got, c.outcome, c.dates)
+			}
+			for _, secret := range []string{svcClientSecret, svcSecretTwo} {
+				if strings.Contains(f.auditAll(), secret) {
+					t.Fatalf("an audit row carries a secret value")
+				}
+			}
+		})
+	}
+}
+
+func TestServiceGrant_PromoteMovesDatesBeforeRecord(t *testing.T) {
+	f := newSvcFix(t)
+	f.mustServe(http.MethodPut, f.secretPath(), f.putSecretBody(svcClientSecret), http.StatusNoContent)
+	until := f.clock.Now().Add(90 * 24 * time.Hour)
+	f.mustServe(http.MethodPut, f.secretPath(), f.stageBody(svcSecretTwo, &until), http.StatusNoContent)
+
+	f.sec.putErr = errors.New("secret store down")
+	w := f.serve(http.MethodPost, f.secretPath()+"/promote", nil)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("a promotion with a failing record write = %d %s, want 500", w.Code, w.Body.String())
+	}
+	// The dates moved first and are not restored; the record still holds the staged secret.
+	m := f.secretMeta()
+	if m.ValidUntil == nil || !m.ValidUntil.Equal(until) || m.StagedAt != nil || m.StagedValidUntil != nil {
+		t.Fatalf("after a failed record write the dates are %+v, want the staged end date moved to current", m)
+	}
+	rec, _ := f.storedRecord()
+	if rec.ClientSecret != svcClientSecret || rec.StagedClientSecret != svcSecretTwo {
+		t.Fatalf("after a failed record write the record is %+v", rec)
+	}
+	rows := f.secretWriteRows("promote")
+	if len(rows) != 1 || rows[0]["outcome"] != "failure" || rows[0]["dates"] != "moved" {
+		t.Fatalf("promote rows after a failed record write: %+v", rows)
+	}
+
+	// The retry finds the dates in place and keeps them.
+	f.sec.putErr = nil
+	f.mustServe(http.MethodPost, f.secretPath()+"/promote", nil, http.StatusNoContent)
+	m = f.secretMeta()
+	if m.ValidUntil == nil || !m.ValidUntil.Equal(until) || m.StagedAt != nil {
+		t.Fatalf("after the retry the dates are %+v, want the moved end date kept", m)
+	}
+	rec, _ = f.storedRecord()
+	if rec.ClientSecret != svcSecretTwo || rec.StagedClientSecret != "" {
+		t.Fatalf("after the retry the record is %+v", rec)
 	}
 }
