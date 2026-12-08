@@ -72,6 +72,10 @@
 - Setups that meet these needs: a managed Postgres with a synchronous standby and automatic failover, or CloudNativePG or Patroni with at least one synchronous replica.
 - The project's own tests do not yet fail a database over to a standby. One Postgres with no standby suits an evaluation: its outage is an outage of Wardyn.
 
+## A suspension
+
+- A suspension tells every replica at once; each drops its reused app sessions. An open terminal re-checks its credential every 30 seconds.
+
 ## Before turning on AI gateway identity
 
 - Identity is off by default, so nothing in this section applies until an admin turns it on for a provider ([what it is](secrets-and-keys.md#the-ai-gateway-identity-key)).

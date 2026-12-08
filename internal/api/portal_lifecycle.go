@@ -116,6 +116,7 @@ func warnNotPortalOwned(ctx context.Context, id uuid.UUID) {
 // (0 on a resume, so a stored deadline is kept); with resumeOf, the deactivated_at a sweep's resume was listed
 // with, a person reactivated or suspended again since is not suspended again (store.ErrSuperseded).
 func (s *Server) runPortalSuspension(ctx context.Context, st portalLifecycleStore, id uuid.UUID, o leaverOrigin, purgeAfter time.Duration, resumeOf *time.Time) error {
+	start := time.Now()
 	ctx = withActor(ctx, o.actorType, o.actor)
 	ident, forms, keys, err := s.portalSuspendStepOne(ctx, st, id, o, purgeAfter, resumeOf)
 	if errors.Is(err, errNotPortalOwned) {
@@ -127,6 +128,10 @@ func (s *Server) runPortalSuspension(ctx context.Context, st portalLifecycleStor
 	}
 	if err != nil {
 		return err
+	}
+	// A resumed suspension's start is the job's, not the request's, so it is not timed and tells no one.
+	if resumeOf == nil {
+		s.suspensionCut(start)
 	}
 	if err := st.EnsureDeprovisionJobs(ctx, id, store.JobKindSuspend, keys); err != nil {
 		return err

@@ -60,6 +60,9 @@ const (
 	// its readers of the session and of its run, which then read the store. The Run field carries the
 	// session's run (uuid.Nil before it has one), and the data the session's id.
 	KindAssistantEvent = "assistant_event"
+	// KindSuspension: a person was suspended; every replica drops the sessions it reuses without a store read.
+	// The data is the suspension's start time; it names no one.
+	KindSuspension = "suspension"
 )
 
 // Message is one notice.

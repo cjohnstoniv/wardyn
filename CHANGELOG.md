@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Changed
+
+- A person's suspension now ends the app sessions each server replica was reusing at once, instead of within 30 seconds, and `wardyn_revocation_seconds` times it on each replica (kind `suspend`).
+
 ## [0.11.2-rc.2] — 2026-12-08
 
 ### Fixed

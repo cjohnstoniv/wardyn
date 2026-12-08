@@ -502,6 +502,7 @@ func finishStep(ctx context.Context, st scimStore, id uuid.UUID, key store.JobKe
 // runSuspension is suspendIdentity, and with resumeOf (the deactivated_at a sweeper's resume was listed with)
 // resumeSuspension: a resume whose identity no longer has it does nothing (store.ErrSuperseded).
 func (s *Server) runSuspension(ctx context.Context, st scimStore, id uuid.UUID, slot string, resumeOf *time.Time) error {
+	start := time.Now()
 	ctx = withActor(ctx, types.ActorSystem, scimActor)
 	ident, forms, keys, err := s.suspendStepOne(ctx, st, id, resumeOf)
 	if errors.Is(err, errNotSCIMOwned) {
@@ -519,6 +520,10 @@ func (s *Server) runSuspension(ctx context.Context, st scimStore, id uuid.UUID, 
 	}
 	if err != nil {
 		return err
+	}
+	// A resumed suspension's start is the job's, not the request's, so it is not timed and tells no one.
+	if resumeOf == nil {
+		s.suspensionCut(start)
 	}
 	if err := st.EnsureDeprovisionJobs(ctx, id, store.JobKindSuspend, keys); err != nil {
 		return err
