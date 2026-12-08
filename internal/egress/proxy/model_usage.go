@@ -223,6 +223,47 @@ func (p *Proxy) meterUsage(r *http.Request, host string, port int, upstreamPath 
 	resp.Body = m
 }
 
+// sentBody is a request body that notes when it has been read to its end: the transport reads the whole
+// body only to write it, so an end reached means the request was written out to the upstream.
+type sentBody struct {
+	rc   io.ReadCloser
+	done atomic.Bool
+}
+
+// markSent wraps out's body, if it has one, and returns the wrapper (nil when there is no body to watch).
+// The request's length and GetBody stay as they were.
+func markSent(out *http.Request) *sentBody {
+	if out.Body == nil || out.Body == http.NoBody {
+		return nil
+	}
+	b := &sentBody{rc: out.Body}
+	out.Body = b
+	return b
+}
+
+func (b *sentBody) Read(p []byte) (int, error) {
+	n, err := b.rc.Read(p)
+	if err == io.EOF {
+		b.done.Store(true)
+	}
+	return n, err
+}
+
+func (b *sentBody) Close() error { return b.rc.Close() }
+
+// chargeUnanswered ends the token budget for an admitted model call whose request went out in full but
+// that got no answer to meter (the client gave up before the headers, the connection was reset, or the
+// upstream failed after the write): the provider may have run it, and nothing charged what it used.
+// A call that never left (a dial or a refusal before the body was written) charges nothing.
+func (p *Proxy) chargeUnanswered(r *http.Request, host string, port int, upstreamPath string, brokered bool, sent *sentBody) {
+	if p.budget == nil || sent == nil || !sent.done.Load() {
+		return
+	}
+	if _, _, class := p.usageClass(r, host, port, upstreamPath, brokered); class != usageNone {
+		p.budget.charge("", modelusage.Usage{State: modelusage.StateUncounted, Reason: modelusage.ReasonMeterError})
+	}
+}
+
 // usageRouteVendor is the provider a brokered route's answer comes from, for a call the meter cannot read
 // (the OpenTelemetry gen_ai.provider.name): the route's own, or other.
 func usageRouteVendor(s errShape) string {
