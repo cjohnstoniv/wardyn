@@ -668,7 +668,7 @@ func (s *Server) handleKillRun(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	cascadeCtx = withKillConfirm(cascadeCtx, run.State == types.RunKilled)
 
-	applied, killData, serr := s.killLiveRun(cascadeCtx, run, killerType, killer, notStarted)
+	applied, killData, serr := s.killLiveRun(cascadeCtx, run, killerType, killer, notStarted, nil)
 	if errors.Is(serr, errKillRunStarted) {
 		writeErrorReason(w, http.StatusConflict, reasonRunKillStarted, "run has started; a cancel of a run that has not started does not end it")
 		return
@@ -712,13 +712,13 @@ const killCASAttempts = 4
 // under the kill, or that another kill took, is left as it is: applied is false and nothing is revoked.
 // With notStarted, a run read in any state but QUEUED (or KILLED, a cancel already done) is refused with
 // errKillRunStarted, before its first claim and after each lost one: a promotion that wins the CAS is never
-// followed into the run it started.
-func (s *Server) killLiveRun(ctx context.Context, run types.AgentRun, killerType types.ActorType, killer string, notStarted bool) (bool, map[string]any, error) {
+// followed into the run it started. extra is the cause data the kill row carries (killRunCascade's), nil for none.
+func (s *Server) killLiveRun(ctx context.Context, run types.AgentRun, killerType types.ActorType, killer string, notStarted bool, extra map[string]any) (bool, map[string]any, error) {
 	for attempt := 1; ; attempt++ {
 		if notStarted && run.State != types.RunQueued && run.State != types.RunKilled {
 			return false, nil, errKillRunStarted
 		}
-		applied, killData, err := s.killRunCascade(ctx, run, killerType, killer, nil)
+		applied, killData, err := s.killRunCascade(ctx, run, killerType, killer, extra)
 		if err != nil || applied || attempt == killCASAttempts {
 			return applied, killData, err
 		}

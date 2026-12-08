@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +20,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/runnerspool"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -29,6 +32,7 @@ type holdRunner struct {
 	mu     sync.Mutex
 	answer func(ref string, n *runner.ProxyNarrowing) (runner.ProxyNarrowState, error)
 	pushed map[string][]runner.ProxyNarrowing
+	block  bool // a push waits for its context to end, as a runner that does not answer does
 }
 
 var _ runner.ProxyNarrower = (*holdRunner)(nil)
@@ -37,13 +41,17 @@ func (r *holdRunner) ProxyNarrowState(_ context.Context, ref string) (runner.Pro
 	return r.answer(ref, nil)
 }
 
-func (r *holdRunner) NarrowProxy(_ context.Context, ref string, n runner.ProxyNarrowing) (runner.ProxyNarrowState, error) {
+func (r *holdRunner) NarrowProxy(ctx context.Context, ref string, n runner.ProxyNarrowing) (runner.ProxyNarrowState, error) {
 	r.mu.Lock()
 	if r.pushed == nil {
 		r.pushed = map[string][]runner.ProxyNarrowing{}
 	}
 	r.pushed[ref] = append(r.pushed[ref], n)
 	r.mu.Unlock()
+	if r.block {
+		<-ctx.Done()
+		return runner.ProxyNarrowState{}, ctx.Err()
+	}
 	return r.answer(ref, &n)
 }
 
@@ -139,6 +147,28 @@ func TestProbeTreeHolds(t *testing.T) {
 	if status, _, _ := s.probeTreeHolds(context.Background(), root, root); status != 0 {
 		t.Errorf("a root that takes a hold, as its own parent = %d, want 0", status)
 	}
+	// A root that has ended has no proxy to ask: the live parent is asked in its place, and only it.
+	asked := map[string]int{}
+	s = serve(func(ref string, n *runner.ProxyNarrowing) (runner.ProxyNarrowState, error) {
+		asked[ref]++
+		if ref == "ref-root" {
+			return runner.ProxyNarrowState{}, runner.ErrNarrowNotListening
+		}
+		return echoHold(ref, n)
+	})
+	ended := root
+	ended.State = types.RunKilled
+	if status, reason, _ := s.probeTreeHolds(context.Background(), ended, parent); status != 0 {
+		t.Errorf("a child under an ended root with a live parent = %d %q, want 0", status, reason)
+	}
+	if asked["ref-root"] != 0 || asked["ref-parent"] != 1 {
+		t.Errorf("an ended root's probe asked %v, want the parent once and the root never", asked)
+	}
+	// The parent that cannot hold still refuses it.
+	s = failing(runner.ErrNarrowNotOffered)
+	if status, reason, _ := s.probeTreeHolds(context.Background(), ended, parent); status != http.StatusConflict || reason != reasonChildRunBudgetUnsupported {
+		t.Errorf("an ended root and a parent that cannot hold = %d %q, want 409 %s", status, reason, reasonChildRunBudgetUnsupported)
+	}
 }
 
 // A child under a root with a remainder starts only where both proxies hold, and its own token ceiling is the
@@ -163,6 +193,12 @@ func TestChildRunUnderRootBudgetGetsRemainder(t *testing.T) {
 		if got := cc.ceiling.Limits.MaxRunModelTokens; got != tc.want {
 			t.Errorf("%s: the child's token ceiling = %d, want %d", name, got, tc.want)
 		}
+		// The ceiling reaches the dispatch: the proxy config the child's run is given carries the same max_tokens.
+		cc.ceiling.Unit = &ResolvedUnit{ID: uuid.New(), Name: "Contractors"}
+		d := ceilingForDispatch(cc.ceiling, adoEntraUngraded(), bedrockCredUngraded())
+		if got := d.modelBudget.proxyConfig(); got == nil || got.MaxTokens != int64(tc.want) {
+			t.Errorf("%s: the dispatch's proxy config budget = %+v, want max_tokens %d", name, got, tc.want)
+		}
 	}
 	// A proxy that does not take a hold refuses the child, and leaves the ceiling as it was.
 	s.cfg.Runner = &holdRunner{fakeRunner: &fakeRunner{}, answer: func(string, *runner.ProxyNarrowing) (runner.ProxyNarrowState, error) {
@@ -182,18 +218,29 @@ type treeHoldRig struct {
 	pg   store.PG
 	rn   *holdRunner
 	root types.AgentRun
+	// owner, when set, is the runner every run of the tree is on.
+	owner *types.Runner
 }
 
 func newTreeHoldRig(t *testing.T, rootBudget int64) *treeHoldRig {
 	t.Helper()
+	return newTreeHoldRigOn(t, store.NewPG(throwawayPGPool(t)), rootBudget, nil, nil)
+}
+
+// newTreeHoldRigOn is newTreeHoldRig on pg. With owner set, every run it stores is that runner's, so the runner can
+// spool rows for it (tweak edits the server's config).
+func newTreeHoldRigOn(t *testing.T, pg store.PG, rootBudget int64, owner *types.Runner, tweak func(*Config)) *treeHoldRig {
+	t.Helper()
 	h := newHarness(t)
-	pg := store.NewPG(throwawayPGPool(t))
 	cfg := baseTestConfig(h, pg)
 	cfg.RunConfigKey = make([]byte, 32)
 	rn := &holdRunner{fakeRunner: &fakeRunner{}, answer: echoHold}
 	cfg.Runner = rn
+	if tweak != nil {
+		tweak(&cfg)
+	}
 	srv := New(cfg)
-	r := &treeHoldRig{h: h, srv: srv, pg: pg, rn: rn}
+	r := &treeHoldRig{h: h, srv: srv, pg: pg, rn: rn, owner: owner}
 	r.root = r.run(t, nil, true)
 	cfgJSON, err := json.Marshal(map[string]any{"model_budget": map[string]any{"max_tokens": rootBudget}})
 	if err != nil {
@@ -213,6 +260,9 @@ func (r *treeHoldRig) run(t *testing.T, parent *types.AgentRun, sandbox bool) ty
 	now := time.Now().UTC()
 	run := types.AgentRun{ID: uuid.New(), State: types.RunRunning, CreatedBy: "sub-owner", Agent: "claude-code",
 		ConfinementClass: types.CC2, CreatedAt: now, UpdatedAt: now}
+	if r.owner != nil {
+		run.RunnerID, run.CreatedBy, run.Placement, run.EvidenceSource = &r.owner.ID, r.owner.Owner, types.PlacementLocal, types.RunEvidenceRunnerAsserted
+	}
 	if parent != nil {
 		(&childRunCreate{parent: *parent, ancestors: nil}).stamp(&run)
 		if !sandbox {
@@ -284,8 +334,8 @@ func TestHoldTreeIfSpentPushesEveryLiveRun(t *testing.T) {
 			t.Errorf("%s: state = %s, want it still RUNNING", name, got)
 		}
 	}
-	if ev := findAudit(r.h.audit.snapshot(), b.ID, "run.budget_hold", "success"); ev == nil {
-		t.Error("no run.budget_hold success row for a held child")
+	if ev := findAudit(r.h.audit.snapshot(), b.ID, "run.budget.hold", "success"); ev == nil {
+		t.Error("no run.budget.hold success row for a held child")
 	}
 
 	// A proxy that echoes nothing, and one that echoes an earlier until, are killed.
@@ -307,8 +357,8 @@ func TestHoldTreeIfSpentPushesEveryLiveRun(t *testing.T) {
 	if got := r.state(t, held.ID); got != types.RunRunning {
 		t.Errorf("a proxy that echoes: state = %s, want RUNNING", got)
 	}
-	if ev := findAudit(r.h.audit.snapshot(), silent.ID, "run.budget_hold", "failure"); ev == nil {
-		t.Error("no run.budget_hold failure row for the run that did not confirm")
+	if ev := findAudit(r.h.audit.snapshot(), silent.ID, "run.budget.hold", "failure"); ev == nil {
+		t.Error("no run.budget.hold failure row for the run that did not confirm")
 	}
 }
 
@@ -329,7 +379,7 @@ func TestHoldTreeKillsRunWithoutSandbox(t *testing.T) {
 	r.spend(t, started, 1000)
 	r.srv.holdTree(context.Background(), started.ID)
 	r.wantKilledUnconfirmed(t, "a pending child with no sandbox", pending)
-	if ev := findAudit(r.h.audit.snapshot(), pending.ID, "run.budget_hold", "failure"); ev == nil || !strings.Contains(string(ev.Data), "no sandbox to hold") {
+	if ev := findAudit(r.h.audit.snapshot(), pending.ID, "run.budget.hold", "failure"); ev == nil || !strings.Contains(string(ev.Data), "no sandbox to hold") {
 		t.Errorf("the pending child's failure row = %+v, want the reason no sandbox to hold", ev)
 	}
 	if n := len(r.rn.pushed); n != 2 || r.pushes(started.SandboxRef) != 1 || r.pushes(r.root.SandboxRef) != 1 {
@@ -351,14 +401,140 @@ func TestHoldTreeLeavesASoloRunAtItsOwnBudget(t *testing.T) {
 	}
 }
 
-// A spooled usage row that crosses the budget when a runner replays it holds the tree like a direct one.
+// A tree's runs are on a runner that spools their usage, and the first run has a token budget. The fixture is the
+// replay tests' (a claimed runner, a spool for the run it holds): its run is swapped for a child of the first run.
+func newSpoolTreeRig(t *testing.T, rootBudget int64) (*treeHoldRig, *replayFixture, types.AgentRun) {
+	t.Helper()
+	f := newReplayFixture(t, false)
+	r := newTreeHoldRigOn(t, f.pg, rootBudget, &f.runner, func(c *Config) {
+		c.RunnerAuditPrepare = func(_ context.Context, ev types.AuditEvent) (types.AuditEvent, error) { return ev, nil }
+	})
+	child := r.run(t, &r.root, true)
+	spool, err := runnerspool.Open(filepath.Join(t.TempDir(), "spool"), child.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { spool.Close() })
+	f.srv, f.run, f.spool = r.srv, child, spool
+	return r, f, child
+}
+
+func (r *treeHoldRig) wantHeld(t *testing.T, what string, runs ...types.AgentRun) {
+	t.Helper()
+	for _, run := range runs {
+		if n := r.pushes(run.SandboxRef); n != 1 {
+			t.Errorf("%s: %s was pushed %d times, want once", what, run.ID, n)
+		}
+		if got := r.state(t, run.ID); got != types.RunRunning {
+			t.Errorf("%s: %s state = %s, want RUNNING", what, run.ID, got)
+		}
+	}
+}
+
+// A spooled usage row that crosses the budget when a runner replays it holds the tree like a direct one: the row
+// goes through the replay path itself, and the hold follows.
 func TestHoldTreeAfterSpoolReplay(t *testing.T) {
+	r, f, child := newSpoolTreeRig(t, 1000)
+	ctx := context.Background()
+	if err := f.srv.DecisionIngestFromRunner(ctx, f.runner.ID, f.usageEvent(t, anthropicCall(400, 0))); err != nil {
+		t.Fatal(err)
+	}
+	r.srv.WaitBackground()
+	if len(r.rn.pushed) != 0 {
+		t.Fatalf("a replayed row under the budget pushed %v, want nothing", r.rn.pushed)
+	}
+	if err := f.srv.DecisionIngestFromRunner(ctx, f.runner.ID, f.usageEvent(t, anthropicCall(600, 0))); err != nil {
+		t.Fatal(err)
+	}
+	r.srv.WaitBackground()
+	r.wantHeld(t, "after a replayed row", child, r.root)
+}
+
+// A usage row a run's proxy posts directly holds the tree the same way.
+func TestHoldTreeAfterDirectUsageRow(t *testing.T) {
 	r := newTreeHoldRig(t, 1000)
 	child := r.run(t, &r.root, true)
-	r.spend(t, child, 1000)
-	r.srv.holdTreeIfSpent(child.ID)
+	u := anthropicCall(1000, 0)
+	w := httptest.NewRecorder()
+	r.srv.ingestModelUsage(w, httptest.NewRequest(http.MethodPost, "/", nil), child.ID, &u, "")
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("the usage row answered %d, want 202", w.Code)
+	}
 	r.srv.WaitBackground()
-	if r.pushes(child.SandboxRef) != 1 || r.pushes(r.root.SandboxRef) != 1 {
-		t.Errorf("after a replayed row the pushes were %d and %d, want one each", r.pushes(child.SandboxRef), r.pushes(r.root.SandboxRef))
+	r.wantHeld(t, "after a posted row", child, r.root)
+}
+
+// A push that outlasts its time is not left to the runs behind it: the first run waits for an answer that never
+// comes, and every run in the tree is then killed rather than pushed to, on a context the expired one cannot cut.
+func TestHoldTreeKillsEveryRunWhenThePushRunsOut(t *testing.T) {
+	old := treeHoldTimeout
+	treeHoldTimeout = 2 * time.Second
+	t.Cleanup(func() { treeHoldTimeout = old })
+	r := newTreeHoldRig(t, 1000)
+	a, b := r.run(t, &r.root, true), r.run(t, &r.root, true)
+	r.rn.block = true
+	r.spend(t, a, 1000)
+	r.srv.holdTreeIfSpent(a.ID)
+	r.srv.WaitBackground()
+	for name, run := range map[string]types.AgentRun{"a child": a, "another child": b, "the first run": r.root} {
+		r.wantKilledUnconfirmed(t, name, run)
+		if ev := findAudit(r.h.audit.snapshot(), run.ID, "run.budget.hold", "failure"); ev == nil {
+			t.Errorf("%s: no run.budget.hold failure row", name)
+		}
+	}
+	if n := len(r.rn.pushed); n != 1 {
+		t.Errorf("pushes = %v, want only the first run's push, before the time ran out", r.rn.pushed)
+	}
+}
+
+// A child read as PENDING that starts before the kill lands is still killed: the kill follows it into STARTING.
+func TestHoldTreeKillFollowsAStartAfterTheRead(t *testing.T) {
+	r := newTreeHoldRig(t, 1000)
+	read := r.run(t, &r.root, false)
+	if ok, err := r.pg.UpdateRunStateIf(context.Background(), read.ID, types.RunPending, types.RunStarting); err != nil || !ok {
+		t.Fatalf("start the child: %v %v", ok, err)
+	}
+	r.srv.holdTreeFailed(context.Background(), read, r.root.ID, "no sandbox to hold")
+	r.wantKilledUnconfirmed(t, "a child that started after it was read", read)
+}
+
+// A first run whose children have all ended, with its own usage under its budget and the tree's ledger at it, is
+// not a solo run at its own budget: its hold cannot be confirmed on a substrate that cannot hold, so it is killed.
+func TestHoldTreeKillsAFirstRunWhoseChildrenEnded(t *testing.T) {
+	r := newTreeHoldRig(t, 1000)
+	r.rn.answer = func(string, *runner.ProxyNarrowing) (runner.ProxyNarrowState, error) {
+		return runner.ProxyNarrowState{}, runner.ErrNarrowNotOffered
+	}
+	child := r.run(t, &r.root, true)
+	r.spend(t, child, 1000)
+	if ok, err := r.pg.UpdateRunStateIf(context.Background(), child.ID, types.RunRunning, types.RunCompleted); err != nil || !ok {
+		t.Fatalf("end the child: %v %v", ok, err)
+	}
+	r.srv.holdTree(context.Background(), r.root.ID)
+	r.wantKilledUnconfirmed(t, "a first run with only ended children", r.root)
+}
+
+// The first run's own usage from before the ledger existed counts, as a child's create counts it.
+func TestHoldTreeCountsTheFirstRunsOwnUsage(t *testing.T) {
+	r := newTreeHoldRig(t, 1000)
+	child := r.run(t, &r.root, true)
+	r.spend(t, r.root, 1000)
+	if _, err := r.pg.Pool.Exec(context.Background(), `DELETE FROM run_tree_model_tokens WHERE root_run_id = $1`, r.root.ID); err != nil {
+		t.Fatal(err)
+	}
+	r.srv.holdTree(context.Background(), child.ID)
+	r.wantHeld(t, "a ledger behind the first run's own usage", child, r.root)
+}
+
+// A runner that cannot narrow a proxy kills the run for that, and not for having no sandbox.
+func TestHoldTreeKillsRunOnARunnerThatCannotHold(t *testing.T) {
+	r := newTreeHoldRig(t, 1000)
+	child := r.run(t, &r.root, true)
+	r.srv.cfg.Runner = &fakeRunner{}
+	r.spend(t, child, 1000)
+	r.srv.holdTree(context.Background(), child.ID)
+	r.wantKilledUnconfirmed(t, "a run on a runner that cannot hold", child)
+	if ev := findAudit(r.h.audit.snapshot(), child.ID, "run.budget.hold", "failure"); ev == nil || !strings.Contains(string(ev.Data), "the runner cannot hold") {
+		t.Errorf("the failure row = %+v, want the reason the runner cannot hold", ev)
 	}
 }

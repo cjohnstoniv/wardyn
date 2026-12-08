@@ -31,16 +31,19 @@ var treeHolds sync.Map
 const causeBudgetHoldUnconfirmed = "budget_hold_unconfirmed"
 
 // probeTreeHolds proves the root's and the parent's proxies take a budget hold, before a child starts under a
-// root token budget. It answers 0 when both do.
+// root token budget. It answers 0 when both do; an ended root is not asked.
 func (s *Server) probeTreeHolds(ctx context.Context, root, parent types.AgentRun) (status int, reason, msg string) {
 	n, ok := s.cfg.Runner.(runner.ProxyNarrower)
 	if !ok {
 		return http.StatusConflict, reasonChildRunBudgetUnsupported, childRunBudgetUnsupportedMsg
 	}
-	runs := []types.AgentRun{root}
-	if parent.ID != root.ID {
-		runs = append(runs, parent)
+	// A first run that has ended has no proxy to ask, so the parent is asked in its place: it is live, since only a
+	// live parent starts children, and it is on the same pool.
+	var runs []types.AgentRun
+	if parent.ID != root.ID && !isTerminalRunState(root.State) {
+		runs = append(runs, root)
 	}
+	runs = append(runs, parent)
 	for _, run := range runs {
 		if run.SandboxRef == "" {
 			return http.StatusServiceUnavailable, reasonChildRunBudgetUnavailable, childRunBudgetUnavailableMsg
@@ -131,6 +134,11 @@ func (s *Server) holdTree(ctx context.Context, runID uuid.UUID) {
 		log("read the tree's ledger", err)
 		return
 	}
+	// The ledger starts at 0 for a first run that spent tokens before it existed, so its own usage counts too, as a
+	// child's create counts it (childRunTreeBudget). A read that fails leaves the ledger alone.
+	if own, ok := s.rootUsageTokens(ctx, root.ID, rootMax); ok {
+		tokens = max(tokens, own)
+	}
 	if !exhausted && tokens < rootMax {
 		return
 	}
@@ -159,16 +167,28 @@ func (s *Server) holdTree(ctx context.Context, runID uuid.UUID) {
 	if len(targets) == 0 {
 		return
 	}
-	// A first run with no live child is held by its own proxy's count once its own usage has reached the budget:
-	// a hold it cannot confirm there is no tree's hold, so it is not killed for it.
+	// A first run with no live child is held by its own proxy's count once its own usage has reached the budget, so
+	// the hold is skipped, and no kill follows a hold it could not confirm, only when all three hold:
+	//   (a) no descendant of the first run is non-terminal,
+	//   (b) the first run is the only target, and
+	//   (c) its own usage, from its own stored rows, has reached the first run's own stored token budget.
+	// A usage read that fails is no proof of (c): the hold is pushed, and a run that cannot confirm it is killed.
 	if len(targets) == 1 && targets[0].ID == root.ID && s.ownUsageReached(ctx, root.ID, rootMax) {
 		return
 	}
 	n, ok := s.cfg.Runner.(runner.ProxyNarrower)
 	for _, t := range targets {
-		if t.SandboxRef == "" || !ok {
+		switch {
+		case t.SandboxRef == "":
 			// A run with no sandbox yet cannot confirm a hold, so it is not left to start unheld.
 			s.holdTreeFailed(ctx, t, root.ID, "no sandbox to hold")
+			continue
+		case !ok:
+			s.holdTreeFailed(ctx, t, root.ID, "the runner cannot hold")
+			continue
+		case ctx.Err() != nil:
+			// The push ran out of time: a run not yet confirmed is killed, not pushed to.
+			s.holdTreeFailed(ctx, t, root.ID, "the hold push ran out of time")
 			continue
 		}
 		pushed := proxy.BudgetHold{Cause: proxy.BudgetHoldTree}
@@ -181,29 +201,52 @@ func (s *Server) holdTree(ctx context.Context, runID uuid.UUID) {
 		case !holdConfirmed(st, pushed):
 			s.holdTreeFailed(ctx, t, root.ID, "the proxy did not echo the hold")
 		default:
-			s.recordAudit(ctx, s.auditEvent(&t.ID, types.ActorSystem, "wardynd", "run.budget_hold", t.ID.String(), "success",
+			s.recordAudit(ctx, s.auditEvent(&t.ID, types.ActorSystem, "wardynd", "run.budget.hold", t.ID.String(), "success",
 				mustJSON(map[string]any{"root_run_id": root.ID.String(), "outcome": "success"})))
 		}
 	}
 }
 
-// ownUsageReached reports whether a run's own stored usage has reached its token budget.
-func (s *Server) ownUsageReached(ctx context.Context, runID uuid.UUID, maxTokens int64) bool {
-	us, ok := s.cfg.Store.(store.ModelUsageStore)
-	if !ok {
-		return false
+// rootUsageTokens is the tokens a first run's own stored usage has spent against maxTokens, as a child's create
+// counts them (spentModelTokens); ok is false when the store keeps no usage or the read fails.
+func (s *Server) rootUsageTokens(ctx context.Context, runID uuid.UUID, maxTokens int64) (spent int64, ok bool) {
+	us, has := s.cfg.Store.(store.ModelUsageStore)
+	if !has {
+		return 0, false
 	}
 	sum, err := us.RunModelUsage(ctx, runID)
-	return err == nil && spentModelTokens(sum, maxTokens) >= maxTokens
+	if err != nil {
+		return 0, false
+	}
+	return spentModelTokens(sum, maxTokens), true
 }
 
-// holdTreeFailed records a hold that did not take, then kills the run.
+// ownUsageReached reports whether a run's own stored usage has reached its token budget.
+func (s *Server) ownUsageReached(ctx context.Context, runID uuid.UUID, maxTokens int64) bool {
+	spent, ok := s.rootUsageTokens(ctx, runID, maxTokens)
+	return ok && spent >= maxTokens
+}
+
+// holdTreeFailed records a hold that did not take, then kills the run. Both run on a context cut loose from ctx and
+// bounded by the kill's own budget: ctx is the push's, and may be spent by the time a run is given up on. The kill
+// follows the run through moves between live states (a start that began after the run was read), as a person's does.
 func (s *Server) holdTreeFailed(ctx context.Context, run types.AgentRun, root uuid.UUID, reason string) {
-	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.budget_hold", run.ID.String(), "failure",
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killCascadeTimeout)
+	defer cancel()
+	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.budget.hold", run.ID.String(), "failure",
 		mustJSON(map[string]any{"root_run_id": root.String(), "outcome": "failure", "reason": reason})))
-	if _, _, err := s.killRunCascade(ctx, run, types.ActorSystem, "wardynd",
-		map[string]any{"cause": causeBudgetHoldUnconfirmed, "root_run_id": root.String()}); err != nil {
+	applied, _, err := s.killLiveRun(ctx, run, types.ActorSystem, "wardynd", false,
+		map[string]any{"cause": causeBudgetHoldUnconfirmed, "root_run_id": root.String()})
+	if err != nil {
 		slog.WarnContext(ctx, "wardynd: killing a run whose tree hold was not confirmed failed",
 			slog.String("run_id", run.ID.String()), slog.Any("err", err))
+		return
+	}
+	if applied {
+		return
+	}
+	if cur, gerr := s.cfg.Store.GetRun(ctx, run.ID); gerr == nil && !isTerminalRunState(cur.State) {
+		slog.WarnContext(ctx, "wardynd: a run whose tree hold was not confirmed is still live: the kill did not apply",
+			slog.String("run_id", run.ID.String()), slog.String("state", string(cur.State)))
 	}
 }

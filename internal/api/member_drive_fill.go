@@ -201,7 +201,7 @@ func (s *Server) driveFillEndRun(w http.ResponseWriter, r *http.Request, d *type
 	defer cancel()
 	cascadeCtx = withKillConfirm(cascadeCtx, false)
 	killerType, killer := actorFromRequest(r)
-	applied, killData, err := s.killLiveRun(cascadeCtx, run.AgentRun, killerType, killer, false)
+	applied, killData, err := s.killLiveRun(cascadeCtx, run.AgentRun, killerType, killer, false, nil)
 	switch {
 	case err != nil || !applied:
 		if err == nil {
