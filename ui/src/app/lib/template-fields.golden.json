@@ -3,6 +3,12 @@
     "ADOOverrides": [
       "capabilities"
     ],
+    "AdoptedContainer": [
+      "name",
+      "image",
+      "cpu_millis",
+      "memory_mib"
+    ],
     "AgentOverrides": [
       "add_hosts",
       "remove_hosts",
@@ -60,6 +66,7 @@
       "ui_apps",
       "resources",
       "tool_rules",
+      "tool_arg_rules",
       "git_push_any_branch",
       "push_rules",
       "azure_devops_capabilities",
@@ -309,7 +316,9 @@
       "kind",
       "agent",
       "task",
-      "command"
+      "command",
+      "namespace",
+      "containers"
     ],
     "SecretOverride": [
       "secret_name",

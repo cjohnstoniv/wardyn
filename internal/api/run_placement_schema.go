@@ -35,7 +35,8 @@ var localDispatchFields = map[reflect.Type][]string{
 	// componentMCP Launch/EnvNames: a self-defined row's command is the person's own; an org row's MCP server that runs in the sandbox is refused on a local runner (localMCPOrgServerMsg); values are judged as componentConfig env
 	// GatewayAudience/GatewayUID name the org MCP server's gateway destination, never a token.
 	// Headers names a local server's header hosts and secrets, as EnvNames names its variables; never a value.
-	reflect.TypeFor[componentMCP]():       strings.Fields("Ordinal Key URL Host Harnesses Credentialed Launch EnvNames Headers GatewayAudience GatewayUID"),
+	// ToolPins maps each tool name to the SHA-256 digest of its pinned descriptor: names and digests, no credential.
+	reflect.TypeFor[componentMCP]():       strings.Fields("Ordinal Key URL Host Harnesses Credentialed Launch EnvNames Headers GatewayAudience GatewayUID ToolPins"),
 	reflect.TypeFor[mcpHeaderSecret]():    strings.Fields("Host SecretName"),
 	reflect.TypeFor[componentDispatch]():  strings.Fields("HeaderHosts MITMHosts Config GitHubAPI AWSCLI AzureCLI KubectlCLI MCP"),
 	reflect.TypeFor[awsCLIDispatch]():     strings.Fields("ComponentID AWS Hosts"),

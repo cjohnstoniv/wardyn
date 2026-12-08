@@ -157,7 +157,7 @@
   {
     "reason": "byoi_user",
     "target": "\"runs.image\"",
-    "sentence": "fmt.Sprintf(\"containers[%d]: image %s is not granted to you — ask an admin for an image grant that covers it\", i, c.Image)"
+    "sentence": "fmt.Sprintf(\"%s: image %s is not granted to you — ask an admin for an image grant that covers it\", at(i), image)"
   },
   {
     "reason": "capKinds[capAgent].reason",
@@ -550,6 +550,11 @@
     "sentence": "fmt.Sprintf(\"UI apps are not allowed under the governance profile %q this run was launched under.\", p.Name)"
   },
   {
+    "reason": "governance_unit",
+    "target": "\"runs.workload\"",
+    "sentence": "fmt.Sprintf(\"adopted pods are not allowed by your governance profile %q: a pod your platform creates runs what its image runs, unattended, the way exec does\", name)"
+  },
+  {
     "reason": "groups_snapshot_stale",
     "target": "\"governance.ceiling\"",
     "sentence": "(audit only)"
@@ -843,6 +848,11 @@
     "reason": "src.reason",
     "target": "\"runs.task_mode\"",
     "sentence": "fmt.Sprintf(\"`task_mode=exec` is not allowed by %s at this run's posture: it permits autonomy level %s (bound by %s), \" + \"and an exec run carries no agent and no tool approvals, so nothing supervises it. Launch with an agent instead.\", src.phrase, level, bound)"
+  },
+  {
+    "reason": "src.reason",
+    "target": "\"runs.workload\"",
+    "sentence": "fmt.Sprintf(\"an adopted workload is not allowed by %s at this run's posture: it permits autonomy level %s (bound by %s), \" + \"and an adopted pod runs what its image runs, with no agent and no tool approvals, so nothing supervises it. Launch with an agent instead.\", src.phrase, level, bound)"
   },
   {
     "reason": "support_door_not_granted",

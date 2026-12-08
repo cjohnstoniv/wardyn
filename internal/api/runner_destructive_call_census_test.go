@@ -140,6 +140,7 @@ var destructiveCallCensus = map[destructiveSite]destructiveRow{
 	{"internal/api/runs_dispatch_mounts.go", "Server.abortUnrecordedSandbox", "stopSandboxOrAudit"}: {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
 	{"internal/api/runs_dispatch_start.go", "Server.prepareMacOSInteractive", "stopSandboxOrAudit"}: {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
 	{"internal/api/runs_dispatch_start.go", "Server.startAgentsOrIdle", "stopSandboxOrAudit"}:       {3, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
+	{"internal/api/run_pod_adoption_dispatch.go", "Server.startAdopted", "stopSandboxOrAudit"}:      {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
 	{"internal/api/run_lease.go", "Server.leaseRun", "stopLostSandbox"}:                             {1, "unguarded: a slower attempt after a lost lock, a stop after an unwritten lost mark"},
 	{"internal/api/run_lost_at_gen.go", "Server.stopLostSandboxAtSuperseded", "stopLostSandbox"}:    {2, "unguarded: a slower attempt after a lost lock, a stop after an unwritten lost mark"},
 	{"internal/api/run_lease.go", "Server.endRun", "endSandbox"}:                                    {1, "unguarded: a slower attempt after a lost lock"},
