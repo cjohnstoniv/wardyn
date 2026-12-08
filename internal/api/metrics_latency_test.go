@@ -82,8 +82,8 @@ func TestWarmStartedRecordsUnderTheOutcome(t *testing.T) {
 	m.writeLatency(&buf)
 	for _, want := range []string{
 		"# TYPE wardyn_run_start_warm_seconds histogram",
-		`wardyn_run_start_warm_seconds_bucket{phase="create",warm_pool="claimed",le="2"} 0`,
-		`wardyn_run_start_warm_seconds_bucket{phase="create",warm_pool="claimed",le="4"} 1`,
+		`wardyn_run_start_warm_seconds_bucket{phase="create",warm_pool="claimed",le="1"} 0`,
+		`wardyn_run_start_warm_seconds_bucket{phase="create",warm_pool="claimed",le="2"} 1`,
 		`wardyn_run_start_warm_seconds_sum{phase="total",warm_pool="claimed"} 4`,
 		`wardyn_run_start_warm_seconds_count{phase="total",warm_pool="claimed"} 1`,
 		`wardyn_run_start_warm_seconds_sum{phase="create",warm_pool="no_fit"} 19`,
