@@ -307,11 +307,11 @@ func childRunBody(raw []byte) (client.CreateRunRequest, *runRefusal) {
 	return body, nil
 }
 
-// childRunParentRefusal refuses a parent that cannot have a child: not running, too deep, or not on a pooled runner
+// childRunParentRefusal refuses a parent that cannot have a child: not running (or past its own end), too deep, or not on a pooled runner
 // the child can share.
 func childRunParentRefusal(parent types.AgentRun) *runRefusal {
 	switch {
-	case parent.State != types.RunRunning && parent.State != types.RunWaiting:
+	case (parent.State != types.RunRunning && parent.State != types.RunWaiting) || runPastItsEnd(parent):
 		return runError(http.StatusConflict, reasonChildRunParentEnded, childRunParentEndedMsg)
 	case parent.ChildDepth >= childRunMaxDepth:
 		return runError(http.StatusConflict, reasonChildRunDepthExceeded, childRunDepthExceededMsg)
@@ -332,7 +332,7 @@ func (s *Server) childRunTree(ctx context.Context, parent types.AgentRun) (store
 		return nil, nil, childRunUnreadable("the run's ancestors", err)
 	}
 	for _, a := range ancestors {
-		if isTerminalRunState(a.State) {
+		if runPastItsEnd(a) {
 			return nil, nil, runError(http.StatusConflict, reasonChildRunParentEnded, childRunParentEndedMsg)
 		}
 	}
@@ -586,7 +586,7 @@ func (s *Server) childRunTreeBudget(ctx context.Context, rt store.RunTrees, c *c
 		if errors.Is(err, store.ErrNotFound) {
 			// The config goes when the first run ends, so a first run that ended after the ancestors were read has
 			// none. No retry brings it back, so the child is refused as under an ended run, not told to try again.
-			if cur, gerr := s.cfg.Store.GetRun(ctx, root.ID); gerr == nil && isTerminalRunState(cur.State) {
+			if cur, gerr := s.cfg.Store.GetRun(ctx, root.ID); gerr == nil && runPastItsEnd(cur) {
 				return runError(http.StatusConflict, reasonChildRunParentEnded, childRunParentEndedMsg)
 			}
 		}

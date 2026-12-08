@@ -35,14 +35,14 @@ func (s *Server) killDescendants(ctx context.Context, run types.AgentRun, killDa
 	if !ok {
 		return killData
 	}
-	// The run's own tail has spent part of ctx's deadline; the read gets a bound of its own.
+	// The run's own tail has spent part of ctx's deadline; the read and the descendants' re-reads get a bound of their own.
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killCascadeTimeout)
 	defer cancel()
 	kids, err := rt.RunLiveDescendants(rctx, run.ID)
 	if err != nil {
 		return withChildRunsStep(killData, "read the child runs")
 	}
-	tctx := context.WithValue(ctx, killTreeKey{}, true)
+	tctx := context.WithValue(rctx, killTreeKey{}, true) // the descendants' re-reads share the read's own bound too
 	parentKC, _ := ctx.Value(killConfirmKey{}).(*killConfirm)
 	var failed []string
 	for _, kid := range kids {

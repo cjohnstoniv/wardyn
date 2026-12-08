@@ -804,7 +804,7 @@ A `wardyn/v1` document with `kind: Run` is a draft of one run. Its `intent` hold
 - The owner must still be able to act when the child starts: a deactivated owner, or a revoked portal the parent was launched through, answers `409` `child_run_owner_unresolved`.
 - A parent that runs a command or adopted workload, or a task in `exec` mode, cannot start child runs; an agent task's child names its own `task`.
 - Set `limits.max_concurrent_runs` with `allow_child_runs`: it bounds how many runs a tree holds at once.
-- Killing a run kills every run below it, and a person's kill answers `teardown: confirming` until every one of them has stopped. A run's own teardown runs first, then its descendants', deepest first; its kill already stops new child runs under it. A child run whose parent ends any other way (its own end or lifetime cap do not walk the tree), is ended within one watcher tick (`cause: parent_ended`), and is not revived after it.
+- Killing a run kills every run below it, and a person's kill answers `teardown: confirming` until every one of them has stopped. A run's own teardown runs first, then its descendants', deepest first; its kill already stops new child runs under it. A child run whose parent ends any other way (a run's own end and its lifetime cap do not kill its child runs) is ended within one watcher tick (`cause: parent_ended`), and is not revived after it.
 
 ### Several harnesses in one run
 

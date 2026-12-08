@@ -190,6 +190,10 @@ func TestChildRunParentRefusal(t *testing.T) {
 	waiting.State = types.RunWaiting
 	second := childLiveParent()
 	second.ChildDepth = 2
+	// Still RUNNING after reaching its own end, then given a later end: the state alone does not say it ended.
+	lostAt, laterEnd := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	pastEnd := childLiveParent()
+	pastEnd.LostAt, pastEnd.LostReason, pastEnd.EndsAt = &lostAt, types.LostEnded, &laterEnd
 	for name, tc := range map[string]struct {
 		run    types.AgentRun
 		status int
@@ -198,6 +202,7 @@ func TestChildRunParentRefusal(t *testing.T) {
 		"depth 3":   {deep, http.StatusConflict, reasonChildRunDepthExceeded},
 		"ended":     {ended, http.StatusConflict, reasonChildRunParentEnded},
 		"pending":   {pending, http.StatusConflict, reasonChildRunParentEnded},
+		"past end":  {pastEnd, http.StatusConflict, reasonChildRunParentEnded},
 		"unpooled":  {unpooled, http.StatusConflict, reasonChildRunRunnerUnavailable},
 		"a VM":      {vm, http.StatusConflict, reasonChildRunRunnerUnavailable},
 		"running":   {childLiveParent(), 0, ""},
@@ -450,11 +455,16 @@ func TestChildRunUnderRootWithNoConfig(t *testing.T) {
 		status int
 		reason string
 	}{
-		"an ended first run": {types.RunKilled, http.StatusConflict, reasonChildRunParentEnded},
-		"a live first run":   {types.RunRunning, http.StatusServiceUnavailable, reasonChildRunParentUnreadable},
+		"an ended first run":       {types.RunKilled, http.StatusConflict, reasonChildRunParentEnded},
+		"a live first run":         {types.RunRunning, http.StatusServiceUnavailable, reasonChildRunParentUnreadable},
+		"a first run past its end": {types.RunRunning, http.StatusConflict, reasonChildRunParentEnded},
 	} {
 		ended := root
 		ended.State = tc.state
+		if name == "a first run past its end" {
+			at := time.Now().Add(-time.Hour)
+			ended.LostAt, ended.LostReason = &at, types.LostEnded
+		}
 		st := &noRootConfigStore{childFakeStore: &childFakeStore{}, run: ended}
 		s := &Server{cfg: Config{Store: st, RunConfigKey: make([]byte, kek.DEKSize)}}
 		wantChildRefusal(t, name, s.childRunTreeBudget(context.Background(), st, cc, childRunParentConfig{}), tc.status, tc.reason)
@@ -894,5 +904,36 @@ func TestChildRunOrdinaryParentMeetsClean(t *testing.T) {
 	}
 	if _, refusal := childRunMeet(oc, env.RunPolicySpec, oc.Limits); refusal != nil && refusal.body.Reason != reasonChildRunsOff {
 		t.Errorf("an ordinary parent was refused %d %s: %s", refusal.status, refusal.body.Reason, refusal.body.Error)
+	}
+}
+
+// ancestorsChildStore answers a fixed list of ancestors.
+type ancestorsChildStore struct {
+	*childFakeStore
+	ancestors []types.AgentRun
+}
+
+func (f *ancestorsChildStore) RunAncestors(context.Context, uuid.UUID) ([]types.AgentRun, error) {
+	return f.ancestors, nil
+}
+
+// An ancestor that is still RUNNING after reaching its own end, and has a later end set, refuses the child.
+func TestChildRunTreeRefusesAnAncestorPastItsEnd(t *testing.T) {
+	lostAt, laterEnd := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	live := childLiveParent()
+	past := childLiveParent()
+	past.LostAt, past.LostReason, past.EndsAt = &lostAt, types.LostEnded, &laterEnd
+	for name, tc := range map[string]struct {
+		ancestor types.AgentRun
+		status   int
+		reason   string
+	}{
+		"a live ancestor":          {live, 0, ""},
+		"an ancestor past its end": {past, http.StatusConflict, reasonChildRunParentEnded},
+	} {
+		s := childServer(&childFakeStore{})
+		s.cfg.Store = &ancestorsChildStore{childFakeStore: &childFakeStore{}, ancestors: []types.AgentRun{tc.ancestor}}
+		_, _, refusal := s.childRunTree(context.Background(), childLiveParent())
+		wantChildRefusal(t, name, refusal, tc.status, tc.reason)
 	}
 }
