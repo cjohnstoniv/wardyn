@@ -126,6 +126,7 @@ listen
 live_denies
 llm_channel_hosts
 llm_headers
+llm_laptop_gateways
 llm_unavailable_detail
 llm_upstreams
 local_models

@@ -255,7 +255,7 @@ var (
 		"MCPServers", "LLMHeaders", "GatewayIdentity", "DesktopSignins"}
 	proxyOtherFields = []string{"RunToken", "ControlPlaneURL", "ControlPlaneCAPEM", "ControlPlanePeerID", "MITMCACertPEM",
 		"MITMCAKeyPEM", "MITMHosts", "MITMLLM", "GitPushWithheld", "TrustedCAPEM", "InternalHosts", "UpstreamProxyNoProxy",
-		"LLMUpstreams", "LLMChannelHosts", "LLMUnavailableDetail", "Unattended", "ScrubResponses", "CanonicalPushRepos",
+		"LLMUpstreams", "LLMChannelHosts", "LLMLaptopGateways", "LLMUnavailableDetail", "Unattended", "ScrubResponses", "CanonicalPushRepos",
 		"PushHoldRemovals", "Attribution", "PushRuleSets", "PushRuleBase", "HarnessToolRules", "MCPBindings", "VM", "PortRule",
 		"EgressCandidate", "ForgeHosts", "LocalModels", "ModelLimit", "ProviderModels", "AliasOrigins", "ProviderDeployments", "ProviderNames", "MCPApproveEach", "ActivityIgnoreHosts", "NoNetwork", "Outage", "RunInputs",
 		"Trace", "InferencePaths", "GuestSensorToken", "GuestSensorProxyKey", "TLSPostQuantum"}

@@ -451,6 +451,9 @@ export interface ModelProvider {
   // naming the person, the run and the runner. custom_endpoint, or an Anthropic
   // or OpenAI key kind with a base_url.
   gateway_identity?: ModelProviderGatewayIdentity;
+  // A run on a person's managed-device runner may reach this gateway (base_url) with the person's own
+  // credential. Admin-set; false (the default) refuses such a run on every person's runner.
+  allow_person_credential_on_laptop_runners?: boolean;
   // custom_endpoint, or local_model when its server wants a token: how each
   // person's token is sent. The server fills Authorization / "Bearer %s" when
   // absent; a local_model with no auth has no token at all.

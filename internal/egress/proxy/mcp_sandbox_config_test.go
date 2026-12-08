@@ -18,7 +18,7 @@ import (
 // TestMCPSandboxConfigAllowlist until it is put in one of the two.
 var mcpSandboxRefusedFields = strings.Fields("SigninListen AllowedPeers SelfLapse DecisionSink GitGrants GitPushWithheld PATGrants " +
 	"BrokeredPATGrantIDs ResidentMints ADOGrant AzureGates GitHubAPI AzureARM AWSSigV4 KubeAPI MITMLLM UpstreamProxyURL " +
-	"UpstreamProxyNoProxy InternalHosts LLMUpstreams LLMChannelHosts LLMHeaders LLMUnavailableDetail LocalModels " +
+	"UpstreamProxyNoProxy InternalHosts LLMUpstreams LLMChannelHosts LLMHeaders LLMLaptopGateways LLMUnavailableDetail LocalModels " +
 	"AllowedModels ModelBudget BedrockRoutes ProviderModels InferencePaths ProviderDeployments ProviderNames AliasOrigins GatewayIdentity RunnerLocalModels Unattended CanonicalPushRepos PushHoldRemovals VM " +
 	"PortRule EgressCandidate Attribution PushRuleSets PushRuleBase ForgeHosts ActivityIgnoreHosts HarnessToolRules HarnessCredentials " +
 	"ViaOrgRoutes MCPServers MCPBindings MCPApproveEach DisableModelUsage NoNetwork Outage GuestSensorToken GuestSensorProxyKey RunInputs Trace GitReadRefs")

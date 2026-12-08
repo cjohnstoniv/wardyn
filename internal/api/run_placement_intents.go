@@ -51,6 +51,8 @@ func (s *Server) localCredentialIntents(r *http.Request, req createRunRequest, s
 			}
 			upstreams[l.vendorHost] = l.upstream
 			lanes.addLocalModel(l)
+			l.owner = owner
+			lanes.addLaptopGateway(l)
 		}
 		lanes.addGatewayRoute(choice.provider) // a route no address can hold is dispatch's refusal
 		return nil

@@ -260,6 +260,8 @@ type providerDispatch struct {
 	gatewayRoutes []proxy.GatewayIdentityRoute
 	// extraHeaders is ProxyConfig.LLMHeaders: {gateway host → the non-secret headers its provider sets}.
 	extraHeaders map[string]map[string]string
+	// laptopGateways is ProxyConfig.LLMLaptopGateways: the upstreams whose provider an admin allowed on a person's managed runner.
+	laptopGateways []string
 	// providerModels is ProxyConfig.ProviderModels: {lane address → the models its provider lists} (provider_models.go).
 	providerModels map[string][]string
 	// inferencePaths is ProxyConfig.InferencePaths: {lane address → the model routes its provider declares}.
@@ -289,6 +291,21 @@ func (d *providerDispatch) addLocalModel(l providerKeyLane) {
 		d.localAllowlists = map[string][]string{}
 	}
 	d.localAllowlists[l.provider.ID] = slices.Clone(l.provider.Local.Models)
+}
+
+// addLaptopGateway records a lane's upstream as a gateway an admin allowed on a person's managed runner
+// (ModelProvider.AllowPersonCredentialOnLaptopRunners). Only a gateway that serves the person's own credential
+// counts: not a local model, not a provider that sends the run identity, and not a lane the person's own
+// credential does not serve (a service grant).
+func (d *providerDispatch) addLaptopGateway(l providerKeyLane) {
+	p := l.provider
+	if !p.AllowPersonCredentialOnLaptopRunners || l.upstream == "" || !providerKeyKind(p.Kind) || p.Kind == types.ModelProviderLocalModel ||
+		p.GatewayIdentity != nil || providerTakesNoCredential(p) || serviceGrantAppliesTo(p, l.owner) {
+		return
+	}
+	if !slices.Contains(d.laptopGateways, l.upstream) {
+		d.laptopGateways = append(d.laptopGateways, l.upstream)
+	}
 }
 
 // providerLane is what the chosen provider's arm resolved for one run before
@@ -441,6 +458,7 @@ func (s *Server) resolveProviderLane(ctx context.Context, run types.AgentRun, p 
 			prov.upstreams[lane.key.vendorHost] = lane.key.upstream
 		}
 		prov.addExtraHeaders(lane.key)
+		prov.addLaptopGateway(lane.key)
 		prov.addPathPrefixMITM(lane.key)
 		prov.addAliasHosts(lane.key)
 	}

@@ -152,6 +152,9 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 	// Only a run whose MCP server an admin pinned carries the key.
 	mcpToolPins := base
 	mcpToolPins.MCPServers = []proxy.MCPServerConfig{{Key: "k", URL: "https://mcp.example/", ToolPins: map[string]string{"t": "sha256:" + strings.Repeat("0", 64)}}}
+	// Only a run with a provider an admin allowed on a person's managed runner carries the key.
+	laptopGateways := base
+	laptopGateways.LLMLaptopGateways = []string{"https://gw.corp.example"}
 
 	// Only a run whose outage terms differ from the default carries the key (proxyOutage).
 	outageTerms := base
@@ -201,6 +204,7 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 		{"a provider's model list", providerModels, "provider_models"},
 		{"a provider's inference paths", inferencePaths, "inference_paths"},
 		{"an MCP server's tool pins", mcpToolPins, "mcp_servers.tool_pins"},
+		{"a gateway allowed on a person's managed runner", laptopGateways, "llm_laptop_gateways"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw, err := runner.BuildProxyConfig(uuid.New(), tc.pc, runner.ProxyListenPort)

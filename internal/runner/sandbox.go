@@ -290,6 +290,7 @@ func ProxyConfigOf(runID uuid.UUID, pc ProxyConfig, port int) proxy.Config {
 		LLMUpstreams:         pc.LLMUpstreams,
 		LLMChannelHosts:      pc.LLMChannelHosts,
 		LLMHeaders:           pc.LLMHeaders,
+		LLMLaptopGateways:    pc.LLMLaptopGateways,
 		ProviderModels:       pc.ProviderModels,
 		InferencePaths:       pc.InferencePaths,
 		ProviderDeployments:  proxyProviderDeployments(pc.ProviderDeployments),

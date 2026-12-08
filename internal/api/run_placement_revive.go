@@ -81,7 +81,7 @@ func localStoredSpec(c proxy.Config) runner.SandboxSpec {
 		BrokeredPATGrantIDs: c.BrokeredPATGrantIDs, ResidentMints: c.ResidentMints, ADOGrant: c.ADOGrant, AzureGates: c.AzureGates, GitHubAPI: c.GitHubAPI, AzureARM: c.AzureARM, AWSSigV4: c.AWSSigV4, KubeAPI: c.KubeAPI,
 		UpstreamProxyURL: c.UpstreamProxyURL, TrustedCAPEM: c.TrustedCAPEM, InternalHosts: c.InternalHosts,
 		UpstreamProxyNoProxy: c.UpstreamProxyNoProxy, LLMUpstreams: c.LLMUpstreams,
-		LLMHeaders: c.LLMHeaders, LLMChannelHosts: c.LLMChannelHosts, LLMUnavailableDetail: c.LLMUnavailableDetail, LocalModels: c.LocalModels, GatewayIdentity: c.GatewayIdentity,
+		LLMHeaders: c.LLMHeaders, LLMLaptopGateways: c.LLMLaptopGateways, LLMChannelHosts: c.LLMChannelHosts, LLMUnavailableDetail: c.LLMUnavailableDetail, LocalModels: c.LocalModels, GatewayIdentity: c.GatewayIdentity,
 		ModelLimit: runner.ModelLimitOf(c.AllowedModels, c.BedrockRoutes), ProviderModels: c.ProviderModels, InferencePaths: c.InferencePaths, ProviderDeployments: runner.ProviderDeploymentsOf(c.ProviderDeployments), ProviderNames: runner.ProviderNamesFor(c.ProviderNames, runner.ProviderDeploymentsOf(c.ProviderDeployments)), Unattended: c.Unattended,
 		AliasOrigins: c.AliasOrigins, ScrubResponses: c.ScrubResponses, CanonicalPushRepos: c.CanonicalPushRepos, PushHoldRemovals: c.PushHoldRemovals, RunInputs: c.RunInputs, Attribution: c.Attribution,
 		PushRuleSets: c.PushRuleSets, PushRuleBase: c.PushRuleBase, ForgeHosts: c.ForgeHosts, HarnessToolRules: c.HarnessToolRules, HarnessCredentials: c.HarnessCredentials, ViaOrgRoutes: c.ViaOrgRoutes,
