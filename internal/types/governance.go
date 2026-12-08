@@ -41,6 +41,8 @@ import (
 //     more names is tighter.
 //   - AllowedModels: the hosted models their runs may ask for; an allow list,
 //     so absent means no limit. The run's proxy holds every model request to it.
+//   - MaxRunModelTokens/MaxRunModelRequestsPerMinute are a BUDGET, not a door or a clamp: the run's
+//     proxy refuses model calls past them. 0 is unlimited.
 //   - MaxConcurrentRuns is a QUOTA, not a door: 422 with no authz.denied,
 //     not 403.
 //   - MaxCPUMillis/MaxMemoryMiB/MaxEphemeralDiskMiB/MaxDriveSizeMiB are neither: they CLAMP — capped
@@ -156,6 +158,11 @@ type GovernanceLimits struct {
 	// subject is claims-resolved and unreadable from the row. Folds with
 	// storage.user_drive.max_size_mib in one min(), so launch, /me and preview can't disagree.
 	MaxDriveSizeMiB int `json:"max_drive_size_mib,omitempty"`
+	// MaxRunModelTokens is the tokens one run may spend across all its model calls, and
+	// MaxRunModelRequestsPerMinute is how many model calls one run may make per minute. 0 is
+	// unlimited. A budget, not a door or a clamp: the run's proxy refuses model calls past it.
+	MaxRunModelTokens            int `json:"max_run_model_tokens,omitempty"`
+	MaxRunModelRequestsPerMinute int `json:"max_run_model_requests_per_minute,omitempty"`
 	// AutonomyRubric maps a run's posture to a permitted AutonomyLevel
 	// (0.8, #77). A POINTER so an unset rubric doesn't put
 	// `"autonomy_rubric":{}` on every profile's wire body. Nil means "no

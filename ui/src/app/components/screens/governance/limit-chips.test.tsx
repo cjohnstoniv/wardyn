@@ -35,6 +35,13 @@ describe("limitChips and limitsBoundNothing", () => {
     expect(limitsBoundNothing(limits)).toBe(false);
   });
 
+  it.each([
+    ["max_run_model_tokens", { max_run_model_tokens: 1000 }],
+    ["max_run_model_requests_per_minute", { max_run_model_requests_per_minute: 60 }],
+  ] as [string, GovernanceLimits][])("a profile whose only limit is %s is not 'None'", (_field, limits) => {
+    expect(limitsBoundNothing(limits)).toBe(false);
+  });
+
   it("a run limit the summary chip does not name still counts, and no limits at all is None", () => {
     expect(limitsBoundNothing({ default_end_sec: 86400 } as GovernanceLimits)).toBe(false);
     expect(limitsBoundNothing({})).toBe(true);

@@ -85,6 +85,8 @@ var leqRules = map[string]string{
 	"max_memory_mib":                        "a is no looser bound than b",
 	"max_ephemeral_disk_mib":                "a is no looser bound than b",
 	"max_drive_size_mib":                    "a is no looser bound than b",
+	"max_run_model_tokens":                  "a is no looser bound than b",
+	"max_run_model_requests_per_minute":     "a is no looser bound than b",
 	"autonomy_rubric.egress_open":           "b caps nothing: any a; else a caps at a level <= b's",
 	"autonomy_rubric.egress_reviewed":       "b caps nothing: any a; else a caps at a level <= b's",
 	"autonomy_rubric.egress_sealed":         "b caps nothing: any a; else a caps at a level <= b's",
