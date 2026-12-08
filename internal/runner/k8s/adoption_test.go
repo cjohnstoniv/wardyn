@@ -41,6 +41,12 @@ func TestCheckAdoptionConfigRefusals(t *testing.T) {
 		{"not a label: too long", func(c *Config) { c.AdoptionNamespaces = []string{strings.Repeat("a", 64)} }, "is not a namespace name"},
 		{"duplicate", func(c *Config) { c.AdoptionNamespaces = []string{"team-a", "team-b", "team-a"} }, "twice"},
 		{"also a runs namespace", func(c *Config) { c.AdoptionNamespaces = []string{"team-a", "runs"} }, "also a runs namespace"},
+		{"also wardynd's own namespace", func(c *Config) {
+			c.ControlPlanePeer = &ControlPlanePeer{Namespace: "team-b", PodLabels: map[string]string{"app": "wardynd"}}
+		}, "wardynd's own namespace"},
+		{"wardynd's own namespace is not a governed one", func(c *Config) {
+			c.ControlPlanePeer = &ControlPlanePeer{Namespace: "wardyn", PodLabels: map[string]string{"app": "wardynd"}}
+		}, ""},
 		{"no policy prefix", func(c *Config) { c.AdoptionPolicyPrefix = "" }, "WARDYN_K8S_ADOPTION_POLICY_PREFIX"},
 		{"unenforced netpol allowed", func(c *Config) { c.AllowUnenforcedNetPol = true }, "WARDYN_K8S_ALLOW_UNENFORCED_NETPOL"},
 		{"ambient default deny acknowledged", func(c *Config) { c.AckAmbientDefaultDeny = true }, "WARDYN_K8S_ACK_AMBIENT_DEFAULT_DENY"},
@@ -303,7 +309,7 @@ func TestCheckAdoptionNamespace(t *testing.T) {
 		if err != nil {
 			t.Fatalf("default-deny was not created: %v", err)
 		}
-		if np.Labels[labelManaged] != "true" || np.Labels[labelComponent] != componentAdopted || !isAdoptionDefaultDeny(np.Spec) {
+		if np.Labels[labelManaged] != "true" || np.Labels[labelComponent] != componentAdoption || !isAdoptionDefaultDeny(np.Spec) {
 			t.Fatalf("default-deny is wrong: labels %v spec %+v", np.Labels, np.Spec)
 		}
 		if got := r.d.checkAdoptionNamespace(ctx, adoptionTestNS); got != "" {
