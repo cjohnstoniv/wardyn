@@ -15,6 +15,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 - `wardyn_revocation_seconds` now times a person's kill (kind `kill`), from the request until the run's credentials were revoked and its sandbox was confirmed stopped. The `run.kill` audit row carries the same time as `elapsed_ms`.
 
+### Changed
+
+- A person's suspension now ends the app sessions each server replica was reusing at once, instead of within 30 seconds, and `wardyn_revocation_seconds` times it on each replica (kind `suspend`).
+
 ## [0.11.2-rc.2] — 2026-12-08
 
 ### Fixed

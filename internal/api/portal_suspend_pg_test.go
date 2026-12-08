@@ -308,7 +308,7 @@ func TestPortalSuspend_AuditStepsRecordOnce_PG(t *testing.T) {
 	id := l.ident(t, principal).ID
 	admin := portalOrigin(types.ActorHuman, "root")
 	sweep := portalSweepOrigin()
-	if _, _, _, err := l.h.srv.portalSuspendStepOne(withActor(ctx, admin.actorType, admin.actor), l.st, id, admin, 0, nil); err != nil {
+	if _, _, _, _, err := l.h.srv.portalSuspendStepOne(withActor(ctx, admin.actorType, admin.actor), l.st, id, admin, 0, nil); err != nil {
 		t.Fatalf("step one: %v", err)
 	}
 	rows := func(action string) (n int) {
@@ -537,7 +537,7 @@ func TestPortalSuspend_CrashResumedWithSCIMOff_PG(t *testing.T) {
 	principal, _ := l.signIn(t, "u1")
 	run := l.seedRun(t, principal, types.RunRunning)
 	id := l.ident(t, principal).ID
-	if _, _, _, err := l.h.srv.portalSuspendStepOne(ctx, l.st, id, portalOrigin(types.ActorHuman, "admin"), 0, nil); err != nil {
+	if _, _, _, _, err := l.h.srv.portalSuspendStepOne(ctx, l.st, id, portalOrigin(types.ActorHuman, "admin"), 0, nil); err != nil {
 		t.Fatalf("step one: %v", err)
 	}
 	if l.runState(t, run) != types.RunRunning || len(l.rows("identity.deactivate")) != 0 || l.allDone(t, id) {
@@ -638,7 +638,7 @@ func TestPortalSuspend_ReactivatedBeforeStepOneSuperseded_PG(t *testing.T) {
 	}
 	deactivations, snapshot := len(l.rows("identity.deactivate")), ledgerText(t, l.pool, id)
 	o := portalSweepOrigin()
-	if _, _, _, err := l.h.srv.portalSuspendStepOne(ctx, l.st, id, o, 0, stale); !errors.Is(err, store.ErrSuperseded) {
+	if _, _, _, _, err := l.h.srv.portalSuspendStepOne(ctx, l.st, id, o, 0, stale); !errors.Is(err, store.ErrSuperseded) {
 		t.Fatalf("step one of a stale resume = %v, want ErrSuperseded", err)
 	}
 	if err := l.h.srv.runPortalSuspension(ctx, l.st, id, o, 0, stale); err != nil {
@@ -662,7 +662,7 @@ func TestPortalSuspend_ReactivatedBeforeTailSparesNewRun_PG(t *testing.T) {
 	principal, _ := l.signIn(t, "u1")
 	id := l.ident(t, principal).ID
 	o := portalOrigin(types.ActorHuman, "admin")
-	ident, forms, _, err := l.h.srv.portalSuspendStepOne(ctx, l.st, id, o, 0, nil)
+	ident, forms, _, _, err := l.h.srv.portalSuspendStepOne(ctx, l.st, id, o, 0, nil)
 	if err != nil || ident.DeactivatedAt == nil {
 		t.Fatalf("step one: %v (deactivated %v)", err, ident.DeactivatedAt)
 	}
@@ -688,7 +688,7 @@ func TestPortalSuspend_SecondSuspensionOwnsLedger_PG(t *testing.T) {
 	principal, _ := l.signIn(t, "u1")
 	id := l.ident(t, principal).ID
 	o := portalOrigin(types.ActorHuman, "admin")
-	first, _, _, err := l.h.srv.portalSuspendStepOne(ctx, l.st, id, o, 0, nil)
+	first, _, _, _, err := l.h.srv.portalSuspendStepOne(ctx, l.st, id, o, 0, nil)
 	if err != nil || first.DeactivatedAt == nil {
 		t.Fatalf("first step one: %v", err)
 	}

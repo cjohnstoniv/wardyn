@@ -139,7 +139,7 @@ func TestPortalSuspend_ReplacementBetweenSnapshotAndPinWritesNothing_PG(t *testi
 
 	// The first suspension: step one and its kill step (one run), with its audit steps still to write.
 	fctx := withActor(ctx, first.actorType, first.actor)
-	ident, forms, _, err := l.h.srv.portalSuspendStepOne(fctx, l.st, id, first, 0, nil)
+	ident, forms, _, _, err := l.h.srv.portalSuspendStepOne(fctx, l.st, id, first, 0, nil)
 	if err != nil {
 		t.Fatalf("first step one: %v", err)
 	}
@@ -159,7 +159,7 @@ func TestPortalSuspend_ReplacementBetweenSnapshotAndPinWritesNothing_PG(t *testi
 		l.seedRun(t, principal, types.RunRunning)
 		l.seedRun(t, principal, types.RunRunning)
 		sctx := withActor(ctx, second.actorType, second.actor)
-		if _, _, _, err := l.h.srv.portalSuspendStepOne(sctx, l.st, id, second, 0, nil); err != nil {
+		if _, _, _, _, err := l.h.srv.portalSuspendStepOne(sctx, l.st, id, second, 0, nil); err != nil {
 			t.Errorf("second step one: %v", err)
 		}
 	}}

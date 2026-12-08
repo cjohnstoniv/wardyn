@@ -502,8 +502,9 @@ func finishStep(ctx context.Context, st scimStore, id uuid.UUID, key store.JobKe
 // runSuspension is suspendIdentity, and with resumeOf (the deactivated_at a sweeper's resume was listed with)
 // resumeSuspension: a resume whose identity no longer has it does nothing (store.ErrSuperseded).
 func (s *Server) runSuspension(ctx context.Context, st scimStore, id uuid.UUID, slot string, resumeOf *time.Time) error {
+	start := time.Now()
 	ctx = withActor(ctx, types.ActorSystem, scimActor)
-	ident, forms, keys, err := s.suspendStepOne(ctx, st, id, resumeOf)
+	ident, forms, keys, cut, err := s.suspendStepOne(ctx, st, id, resumeOf)
 	if errors.Is(err, errNotSCIMOwned) {
 		s.warnNotSCIMOwned(ctx, id)
 		return nil
@@ -512,13 +513,18 @@ func (s *Server) runSuspension(ctx context.Context, st scimStore, id uuid.UUID, 
 	// the newly bound principal is cut, swept and has its runs killed. A binding never changes once made,
 	// so the second plan is the last one.
 	if errors.Is(err, store.ErrIdentityRebound) {
-		ident, forms, keys, err = s.suspendStepOne(ctx, st, id, resumeOf)
+		ident, forms, keys, cut, err = s.suspendStepOne(ctx, st, id, resumeOf)
 	}
 	if superseded(ctx, err, id) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	// A resumed suspension's start is the job's, not the request's, and a suspension of a person already
+	// suspended cut nothing: neither is timed, and neither tells anyone.
+	if resumeOf == nil && cut {
+		s.suspensionCut(start)
 	}
 	if err := st.EnsureDeprovisionJobs(ctx, id, store.JobKindSuspend, keys); err != nil {
 		return err
@@ -547,22 +553,22 @@ func (s *Server) runSuspension(ctx context.Context, st scimStore, id uuid.UUID, 
 }
 
 // suspendStepOne reads the identity and its forms and, unless a finished suspension already covers it,
-// runs step 1 with them. It returns what steps 2 and 3 run under. With resumeOf it is store.ErrSuperseded,
-// and nothing is written, once the identity is no longer deactivated at that instant.
-func (s *Server) suspendStepOne(ctx context.Context, st scimStore, id uuid.UUID, resumeOf *time.Time) (store.PrincipalIdentity, leaverForms, []store.JobKey, error) {
+// runs step 1 with them. It returns what steps 2 and 3 run under, and whether step 1 ran (a cut). With resumeOf
+// it is store.ErrSuperseded, and nothing is written, once the identity is no longer deactivated at that instant.
+func (s *Server) suspendStepOne(ctx context.Context, st scimStore, id uuid.UUID, resumeOf *time.Time) (store.PrincipalIdentity, leaverForms, []store.JobKey, bool, error) {
 	ident, err := st.GetIdentity(ctx, id)
 	if err != nil {
-		return ident, leaverForms{}, nil, err
+		return ident, leaverForms{}, nil, false, err
 	}
 	if err := s.scimAuthority(ident); err != nil {
-		return ident, leaverForms{}, nil, err
+		return ident, leaverForms{}, nil, false, err
 	}
 	if resumeOf != nil && (ident.DeactivatedAt == nil || !ident.DeactivatedAt.Equal(*resumeOf)) {
-		return ident, leaverForms{}, nil, store.ErrSuperseded
+		return ident, leaverForms{}, nil, false, store.ErrSuperseded
 	}
 	forms, err := s.leaverForms(ctx, st, ident)
 	if err != nil && forms.refusal == "" {
-		return ident, forms, nil, err
+		return ident, forms, nil, false, err
 	}
 	o := s.scimOrigin()
 	jobs, jobsErr := st.ListDeprovisionJobs(ctx, id, store.JobKindSuspend)
@@ -570,7 +576,7 @@ func (s *Server) suspendStepOne(ctx context.Context, st scimStore, id uuid.UUID,
 		if forms.refusal != "" {
 			_, err = s.refuseDeprovision(ctx, o, ident, store.JobKindSuspend, forms.refusal, err, false)
 		}
-		return ident, forms, nil, errors.Join(err, jobsErr)
+		return ident, forms, nil, false, errors.Join(err, jobsErr)
 	}
 	// The owed rows are durable on the ledger, so a drain that cannot finish never holds the cut.
 	if err := s.drainRefusalAudits(ctx, o, st, ident, store.JobKindSuspend, jobs); err != nil {
@@ -599,7 +605,7 @@ func (s *Server) suspendStepOne(ctx context.Context, st scimStore, id uuid.UUID,
 		}
 		if again {
 			key := store.JobKey{Step: store.JobStepCutoff}
-			return ident, forms, nil, errors.Join(err, st.FailDeprovisionJob(ctx, id, store.JobKindSuspend, key, errors.New(forms.refusal)))
+			return ident, forms, nil, false, errors.Join(err, st.FailDeprovisionJob(ctx, id, store.JobKindSuspend, key, errors.New(forms.refusal)))
 		}
 		if stepOne {
 			// The owed row rides in the cut's own transaction: if the owe above failed, the marker that makes a
@@ -612,8 +618,9 @@ func (s *Server) suspendStepOne(ctx context.Context, st scimStore, id uuid.UUID,
 			_, partialErr := st.SuspendIdentity(ctx, plan)
 			err = errors.Join(err, partialErr)
 		}
-		return ident, forms, nil, err
+		return ident, forms, nil, false, err
 	}
+	cut := false
 	keys := []store.JobKey{{Step: jobStepAuditDeact}, {Step: jobStepAuditDeprov}}
 	for _, t := range forms.targets {
 		keys = append(keys, store.JobKey{Step: jobStepSweep, Target: t})
@@ -627,14 +634,15 @@ func (s *Server) suspendStepOne(ctx context.Context, st scimStore, id uuid.UUID,
 		}
 		res, err := st.SuspendIdentity(ctx, plan)
 		if err != nil {
-			return ident, forms, nil, err
+			return ident, forms, nil, false, err
 		}
+		cut = true
 		// The tail is bound to the deactivation this step left on the row under its lock (withSuspensionBound).
 		if !res.DeactivatedAt.IsZero() {
 			ident.DeactivatedAt = &res.DeactivatedAt
 		}
 	}
-	return ident, forms, keys, nil
+	return ident, forms, keys, cut, nil
 }
 
 // sweepStep is step 2: every pending target's tokens revoked and keys deleted.

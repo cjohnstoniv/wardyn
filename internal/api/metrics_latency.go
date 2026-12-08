@@ -41,6 +41,7 @@ const (
 const (
 	revocationNarrowingReadback = "narrowing_readback"
 	revocationKill              = "kill"
+	revocationSuspend           = "suspend"
 )
 
 // The start's phases, in order (metrics.runStarted).
@@ -93,10 +94,14 @@ var (
 			"An edit that replaced the proxy instead (the revive path), and one that was refused or undone, is not counted. " +
 			"kill is a person's kill: from the request until the run's credentials were revoked and its sandbox and that " +
 			"sandbox's proxy was confirmed stopped (MCP sandboxes are ended but not confirmed); a kill queued for an " +
-			"offline runner, one that failed a step, and one whose stop was not confirmed in time are not counted.",
+			"offline runner, one that failed a step, and one whose stop was not confirmed in time are not counted. " +
+			"suspend is a person's suspension: from its start until this replica dropped the sessions it reuses without a " +
+			"store read. Each replica records its own, so the slowest replica's is the bound. It includes the replicas' " +
+			"clock difference. A replica that missed the notice records nothing and stops reusing such a session within " +
+			"30 seconds.",
 		label:   "kind",
 		buckets: []float64{0.1, 0.5, 1, 2, 5, 15, 60},
-		values:  []string{revocationNarrowingReadback, revocationKill},
+		values:  []string{revocationNarrowingReadback, revocationKill, revocationSuspend},
 	}
 	warmStartSeconds = histogramSpec{
 		name: "wardyn_run_start_warm_seconds",
@@ -261,6 +266,12 @@ func (m *metrics) narrowingConfirmed(d time.Duration) {
 // proxy, is stopped, the revokes having finished first.
 func (m *metrics) killConfirmed(d time.Duration) {
 	m.latency.revocation.observe(&revocationSeconds, revocationKill, d)
+}
+
+// suspendObserved records the time from a person's suspension's start to this replica dropping the sessions it
+// reuses without a store read. A replica's clock behind the start's reads as zero.
+func (m *metrics) suspendObserved(d time.Duration) {
+	m.latency.revocation.observe(&revocationSeconds, revocationSuspend, max(d, 0))
 }
 
 // writeLatency appends the histograms.
