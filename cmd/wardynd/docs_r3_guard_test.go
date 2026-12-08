@@ -1015,9 +1015,9 @@ func TestThreatModelDocLiteralIPBoundNamesNonCanonicalResidual(t *testing.T) {
 
 	// (2) The corp-upstream branch re-runs the block check on the same reading
 	// before it forwards the name.
-	target := methodBody(t, readSrc(t, "internal", "egress", "proxy", "egress_target.go"), "egressTarget")
+	target := methodBody(t, readSrc(t, "internal", "egress", "proxy", "egress_target.go"), "vetEgressTarget")
 	if !strings.Contains(target, "nonCanonicalLiteralIP(host)") {
-		t.Fatalf("egressTarget's upstream branch no longer re-checks non-canonical literals — re-derive the doc's bound before trusting this guard")
+		t.Fatalf("vetEgressTarget's upstream branch no longer re-checks non-canonical literals — re-derive the doc's bound before trusting this guard")
 	}
 
 	// (3) The doc states the coverage, the correct PAIRINGS, the deny-only

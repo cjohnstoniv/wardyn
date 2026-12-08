@@ -116,13 +116,13 @@ func TestApprovalScopeIsDocumentedAsPortWide(t *testing.T) {
 func TestUpstreamGuardResidualIsDocumented(t *testing.T) {
 	// (1) The premise, read off the branch itself: it vets, and it excuses
 	// exactly one denial — the unresolvable one.
-	tgt := funcBody(t, readSrc(t, "internal", "egress", "proxy", "egress_target.go"), "(p *Proxy) egressTarget")
+	tgt := funcBody(t, readSrc(t, "internal", "egress", "proxy", "egress_target.go"), "(p *Proxy) vetEgressTarget")
 	for _, want := range []string{
 		"if p.upstream != nil && !p.bypassUpstream(host) {",
 		"guard := p.vetHost(host); guard.Denied && !guard.Unresolved",
 	} {
 		if !strings.Contains(tgt, want) {
-			t.Errorf("egressTarget's upstream branch no longer contains %q — the documented residual has changed shape; re-read THREAT-MODEL.md §4.2 before trusting this guard", want)
+			t.Errorf("vetEgressTarget's upstream branch no longer contains %q — the documented residual has changed shape; re-read THREAT-MODEL.md §4.2 before trusting this guard", want)
 		}
 	}
 	// Unresolved must stay the "we could not learn the addresses" signal, not a
@@ -432,9 +432,9 @@ func TestAllowAllPublicOnlyClaimNamesTheUpstreamResidual(t *testing.T) {
 	if !strings.Contains(funcBody(t, pol, "(p *Policy) evalHost"), "if p.allowAll {") {
 		t.Fatal("evalHost no longer has an allowAll branch — this guard is asserting nothing")
 	}
-	if !strings.Contains(funcBody(t, readSrc(t, "internal", "egress", "proxy", "egress_target.go"), "(p *Proxy) egressTarget"),
+	if !strings.Contains(funcBody(t, readSrc(t, "internal", "egress", "proxy", "egress_target.go"), "(p *Proxy) vetEgressTarget"),
 		"guard := p.vetHost(host); guard.Denied && !guard.Unresolved") {
-		t.Error("egressTarget's upstream branch no longer excuses only the unresolvable denial — evalHost's residual sentence is stale")
+		t.Error("vetEgressTarget's upstream branch no longer excuses only the unresolvable denial — evalHost's residual sentence is stale")
 	}
 
 	// (2) What the comment must now carry.
