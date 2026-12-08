@@ -105,6 +105,8 @@ var meetRules = map[string]meetRule{
 	"max_memory_mib":                        {"0 unlimited", "smaller positive"},
 	"max_ephemeral_disk_mib":                {"0 unlimited", "smaller positive"},
 	"max_drive_size_mib":                    {"0 unlimited", "smaller positive"},
+	"max_run_model_tokens":                  {"0 unlimited", "smaller positive"},
+	"max_run_model_requests_per_minute":     {"0 unlimited", "smaller positive"},
 	"autonomy_rubric.egress_open":           {"caps nothing", "the lower level"},
 	"autonomy_rubric.egress_reviewed":       {"caps nothing", "the lower level"},
 	"autonomy_rubric.egress_sealed":         {"caps nothing", "the lower level"},

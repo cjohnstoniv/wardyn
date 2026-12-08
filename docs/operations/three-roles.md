@@ -138,7 +138,7 @@ derives its role.
 | `local_self_defined_components` | false | AND |
 | `deny_placements` | none denied: every placement is permitted | union of the denied placements |
 | `allowed_models` | none listed: no limit | intersection; an empty list on one side yields the other; disjoint is unsatisfiable |
-| `max_concurrent_runs`, `max_ephemeral_disk_mib`, `max_drive_size_mib`, `max_cpu_millis`, `max_memory_mib` | 0 is unlimited | smaller positive |
+| `max_concurrent_runs`, `max_ephemeral_disk_mib`, `max_drive_size_mib`, `max_cpu_millis`, `max_memory_mib`, `max_run_model_tokens`, `max_run_model_requests_per_minute` | 0 is unlimited | smaller positive |
 | `autonomy_rubric` | caps nothing | per field, the lower level; a field set on one side only takes that side |
 | `max_end_ahead_sec` | 0 is no limit | smaller positive |
 | `default_end_sec` | 0 is `max_end_ahead_sec` | smaller, then clamped to the resulting maximum |

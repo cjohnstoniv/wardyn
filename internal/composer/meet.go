@@ -310,6 +310,7 @@ func (m *meeter) validateNonNegative(ov Overlay) {
 		{"max_concurrent_runs", l.MaxConcurrentRuns}, {"max_cpu_millis", l.MaxCPUMillis},
 		{"max_memory_mib", l.MaxMemoryMiB}, {"max_ephemeral_disk_mib", l.MaxEphemeralDiskMiB},
 		{"max_drive_size_mib", l.MaxDriveSizeMiB}, {"max_end_ahead_sec", l.MaxEndAheadSec},
+		{"max_run_model_tokens", l.MaxRunModelTokens}, {"max_run_model_requests_per_minute", l.MaxRunModelRequestsPerMinute},
 		{"default_end_sec", l.DefaultEndSec}, {"max_wait_sec", l.MaxWaitSec},
 		{"default_wait_sec", l.DefaultWaitSec}, {"pause_idle_after_sec", l.PauseIdleAfterSec},
 	}
@@ -340,7 +341,8 @@ func (m *meeter) validateNonNegative(ov Overlay) {
 func (m *meeter) checkResult() {
 	l := m.out.Limits
 	if l.DefaultEndSec < 0 || l.DefaultWaitSec < 0 || l.MaxEndAheadSec < 0 || l.MaxWaitSec < 0 || l.PauseIdleAfterSec < 0 ||
-		l.MaxConcurrentRuns < 0 || l.MaxCPUMillis < 0 || l.MaxMemoryMiB < 0 || l.MaxEphemeralDiskMiB < 0 || l.MaxDriveSizeMiB < 0 {
+		l.MaxConcurrentRuns < 0 || l.MaxCPUMillis < 0 || l.MaxMemoryMiB < 0 || l.MaxEphemeralDiskMiB < 0 || l.MaxDriveSizeMiB < 0 ||
+		l.MaxRunModelTokens < 0 || l.MaxRunModelRequestsPerMinute < 0 {
 		m.fail(ReasonOverlayUnsatisfiable, "limits", "the composed limits carry a negative value")
 	}
 	if l.MaxEndAheadSec > 0 && l.DefaultEndSec > l.MaxEndAheadSec {

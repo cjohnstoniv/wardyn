@@ -434,6 +434,8 @@ func TestLeqIsFalseForEveryWidening(t *testing.T) {
 		{name: "a raised memory cap", base: func(_ *types.RunPolicySpec, l *types.GovernanceLimits) { l.MaxMemoryMiB = 512 }, wide: func(_ *types.RunPolicySpec, l *types.GovernanceLimits) { l.MaxMemoryMiB = 8192 }},
 		{name: "a raised disk cap", base: func(_ *types.RunPolicySpec, l *types.GovernanceLimits) { l.MaxEphemeralDiskMiB = 512 }, wide: func(_ *types.RunPolicySpec, l *types.GovernanceLimits) { l.MaxEphemeralDiskMiB = 8192 }},
 		{name: "a raised drive cap", base: func(_ *types.RunPolicySpec, l *types.GovernanceLimits) { l.MaxDriveSizeMiB = 512 }, wide: func(_ *types.RunPolicySpec, l *types.GovernanceLimits) { l.MaxDriveSizeMiB = 8192 }},
+		{name: "a raised model token budget", base: func(_ *types.RunPolicySpec, l *types.GovernanceLimits) { l.MaxRunModelTokens = 1000 }, wide: func(_ *types.RunPolicySpec, l *types.GovernanceLimits) { l.MaxRunModelTokens = 8000 }},
+		{name: "a raised model request rate", base: func(_ *types.RunPolicySpec, l *types.GovernanceLimits) { l.MaxRunModelRequestsPerMinute = 10 }, wide: func(_ *types.RunPolicySpec, l *types.GovernanceLimits) { l.MaxRunModelRequestsPerMinute = 600 }},
 		{name: "a raised rubric cap", wide: func(_ *types.RunPolicySpec, l *types.GovernanceLimits) {
 			l.AutonomyRubric = &types.AutonomyRubric{EgressOpen: types.AutonomyL3}
 		}},
