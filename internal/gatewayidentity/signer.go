@@ -85,13 +85,28 @@ type actClaim struct {
 	Act *actClaim `json:"act,omitempty"`
 }
 
+// PriorActor is one actor before this run.
+type PriorActor struct{ Sub, Iss string }
+
 // NamePriorActor records the agent that asked for this run, as the actor before it. Sign keeps it and
 // sets the run's own subject over it. An empty sub names no one.
 func (c *Claims) NamePriorActor(sub, iss string) {
-	if sub == "" {
-		return
+	c.NamePriorActors([]PriorActor{{Sub: sub, Iss: iss}})
+}
+
+// NamePriorActors records the actors before this run, nearest first; Sign keeps them under the run's own. An empty
+// Sub is skipped; with none left, the actors already named stay.
+func (c *Claims) NamePriorActors(actors []PriorActor) {
+	var chain *actClaim
+	for i := len(actors) - 1; i >= 0; i-- {
+		if actors[i].Sub == "" {
+			continue
+		}
+		chain = &actClaim{Sub: actors[i].Sub, Iss: actors[i].Iss, Act: chain}
 	}
-	c.Actor.Act = &actClaim{Sub: sub, Iss: iss}
+	if chain != nil {
+		c.Actor.Act = chain
+	}
 }
 
 // storedKeys is the secret-store row. The previous key is kept as its public
@@ -199,19 +214,25 @@ func (s *Signer) Sign(c Claims, lifetime time.Duration) (string, Claims, error) 
 	c.IssuedAt = now.Unix()
 	c.ExpiresAt = now.Add(lifetime).Unix()
 	c.Format = tokenFormat
-	c.Actor = actClaim{Sub: c.Issuer + "/agent-run/" + c.Run, Act: c.Actor.Act}
-	if c.Workload != "" {
-		sub, err := workloadRunActor(c.Issuer, c.Workload, c.Run)
-		if err != nil {
-			return "", Claims{}, err
-		}
-		c.Actor.Sub = sub
+	sub, err := RunActorSub(c.Issuer, c.Workload, c.Run)
+	if err != nil {
+		return "", Claims{}, err
 	}
+	c.Actor = actClaim{Sub: sub, Act: c.Actor.Act}
 	token, err := jwt.Signed(s.signer).Claims(c).Serialize()
 	if err != nil {
 		return "", Claims{}, fmt.Errorf("gateway identity: sign: %w", err)
 	}
 	return token, c, nil
+}
+
+// RunActorSub is act.sub for a run: issuer + "/agent-run/" + run, or workloadRunActor's form when workload
+// ("<owner>/<name>") is set. Sign names the run by it, and a child run's ancestors are named in the same form.
+func RunActorSub(issuer, workload, run string) (string, error) {
+	if workload != "" {
+		return workloadRunActor(issuer, workload, run)
+	}
+	return issuer + "/agent-run/" + run, nil
 }
 
 // workloadRunActor is act.sub for a run the workload "<owner>/<name>" launched: the issuer, then the run's

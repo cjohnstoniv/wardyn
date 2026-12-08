@@ -41,6 +41,13 @@ type WorkloadRunMinter interface {
 	MintWorkloadRunIdentity(ctx context.Context, runID uuid.UUID, w Workload, humanSub, sponsor, audience string, operatorOwned bool) (RunIdentity, error)
 }
 
+// LineageRunMinter is a Provider that also names a child run's ancestors in its token: the act claim nests each
+// ancestor's SPIFFE ID under the run's own, nearest first (RFC 8693 4.1). SPIRE does not implement it; a child run
+// there carries its lineage in the store and the audit only.
+type LineageRunMinter interface {
+	MintLineageRunIdentity(ctx context.Context, runID uuid.UUID, w Workload, humanSub, sponsor, audience string, operatorOwned bool, ancestors []string) (RunIdentity, error)
+}
+
 // workloadName is the workload name rule, the workloads table's CHECK on its name column.
 var workloadName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 
