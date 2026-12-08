@@ -397,6 +397,7 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 	p.budget = newModelBudget(cfg.ModelBudget, time.Now)
 	p.setCandidate(cfg.EgressCandidate)
 	p.pushSets, p.pushBase, p.harnessRules, p.harnessCreds, p.mcp = cfg.PushRuleSets, compilePushRules(cfg.PushRuleBase), cfg.HarnessToolRules, cfg.HarnessCredentials, newMCPBroker(cfg.MCPServers, cfg.MCPBindings)
+	p.extras = compileExtraRoutes(cfg.ExtraRoutes)
 	p.mcp.setApproveEach(cfg.MCPApproveEach)
 	p.forgeHosts = forgeHostSet(cfg.ForgeHosts)
 	p.setTrace(cfg.Trace)

@@ -470,6 +470,8 @@ type Config struct {
 	// MCPApproveEach is set exactly when a dispatched tool rule is approve_each; see
 	// MCPApproveEachConfig. An older proxy refuses the key, so the run does not start on it.
 	MCPApproveEach *MCPApproveEachConfig `json:"mcp_approve_each,omitempty"`
+	// ExtraRoutes are the run's extra containers in pods of their own (extra_routes.go); the control plane's alone.
+	ExtraRoutes []ExtraRoute `json:"extra_routes,omitempty"`
 	// MCPRelayInbound is an MCP sandbox proxy's relay listener (mcp_relay_inbound.go); required with, and
 	// only with, the MCP sandbox audience.
 	MCPRelayInbound *MCPRelayInboundConfig `json:"mcp_relay_inbound,omitempty"`
@@ -850,7 +852,7 @@ func (c *Config) applyDefaultsAndValidate() error {
 	if err := c.validateHardDeny(); err != nil {
 		return err
 	}
-	if err := cmp.Or(c.validateMCP(), c.validateMCPSandboxConfig()); err != nil {
+	if err := cmp.Or(c.validateMCP(), c.validateMCPSandboxConfig(), c.validateExtraRoutes()); err != nil {
 		return err
 	}
 	// Parse-check (but do not retain a compiled form) each configured LLM

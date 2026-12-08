@@ -113,6 +113,8 @@ var wallsClassifyRefusal = wallsClassifySet(
 	"brokered:mcp:approval-denied", "brokered:mcp:approval-closed", "brokered:mcp:approval-refused",
 	"brokered:mcp:approval-sent", "brokered:mcp:list-unreadable", "brokered:mcp:descriptor-changed", "brokered:mcp:header-mismatch",
 	"brokered:mcp:relay-refused", "relay:mcp:unbound",
+	// An extra container: its name or address anywhere but its route.
+	"brokered:extra:direct",
 )
 
 func wallsClassifySet(sources ...string) map[string]struct{} {

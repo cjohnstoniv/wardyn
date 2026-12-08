@@ -382,6 +382,12 @@ func (p *Proxy) evaluate(ctx context.Context, host string, port int, method stri
 		log := decisionLog(req, egress.Deny, ruleSourceMCPDirect)
 		return egress.Deny, "", &log
 	}
+	// An extra container's name and address are its route's alone, at any port and on any lane.
+	if p.extraHost(host) {
+		log := decisionLog(req, egress.Deny, ruleSourceExtraDirect)
+		log.Cause = extraDirectCause
+		return egress.Deny, "", &log
+	}
 	// So is a local model server's: its gate is on the brokered LLM route.
 	if p.localModelHost(host) {
 		log := decisionLog(req, egress.Deny, ruleSourceLocalModel)
@@ -530,6 +536,12 @@ func (p *Proxy) evaluate(ctx context.Context, host string, port int, method stri
 		log := decisionLog(req, egress.Deny, "builtin:private-ip")
 		log.Cause = liftHintOf(terr) // a refused CONNECT shows curl no body: the row is where the remedy is sure to land
 		p.privateIPRefused(req, blockKindOf(terr), log.Cause)
+		return egress.Deny, "", &log
+	}
+	// A name that resolves to an extra container's address reaches it as surely as the address does.
+	if p.extraAddrIn(target) {
+		log := decisionLog(req, egress.Deny, ruleSourceExtraDirect)
+		log.Cause = extraDirectCause
 		return egress.Deny, "", &log
 	}
 	log := p.allowLog(req, approvalID, givenBack)
