@@ -39,8 +39,25 @@ func TestLaptopGatewayRefusedOnPersonalRunner(t *testing.T) {
 	if r == nil || r.Reason != ReasonPlacementCredential || r.Field != "ProxyConfig.LLMUpstreams" {
 		t.Fatalf("refusal %+v, want placement_credential on ProxyConfig.LLMUpstreams", r)
 	}
-	if !strings.Contains(r.Sentence(), "company-managed device") || strings.Contains(r.Sentence(), "turn on") {
-		t.Errorf("sentence %q, want the managed-device remedy", r.Sentence())
+	s := r.Sentence()
+	if !strings.Contains(s, "company-managed device") || strings.Contains(s, "allow_person_credential_on_laptop_runners") ||
+		strings.Count(s, "remote-hosted runner") != 2 {
+		t.Errorf("sentence %q, want only the managed-device remedy and no repeated remote-hosted clause", s)
+	}
+}
+
+// A base no admin flagged is told to ask for the provider to be allowed, and never also to mark the runner.
+func TestLaptopGatewayUnflaggedBaseOnPersonalRunner(t *testing.T) {
+	p := laptopGatewayPlan(types.RunnerOwnerPerson, types.RunnerTrustPersonal)
+	p.Spec.ProxyConfig.LLMLaptopGateways = nil
+	_, r := LocalEligibility(p)
+	if r == nil || r.Field != "ProxyConfig.LLMUpstreams" {
+		t.Fatalf("refusal %+v, want one on ProxyConfig.LLMUpstreams", r)
+	}
+	s := r.Sentence()
+	if !strings.Contains(s, "allow_person_credential_on_laptop_runners") || strings.Contains(s, "company-managed") ||
+		strings.Count(s, "remote-hosted runner") != 2 {
+		t.Errorf("sentence %q, want only the allow-the-provider remedy and no repeated remote-hosted clause", s)
 	}
 }
 
@@ -66,8 +83,9 @@ func TestLaptopGatewayUnflaggedBaseRefused(t *testing.T) {
 		t.Fatalf("refusal %+v, want one on ProxyConfig.LLMUpstreams", r)
 	}
 	s := r.Sentence()
-	if !strings.Contains(s, "(api.openai.com)") || strings.Contains(s, "api.anthropic.com") || !strings.Contains(s, "allow_person_credential_on_laptop_runners") {
-		t.Errorf("sentence %q, want it to name only api.openai.com and the flag", s)
+	if !strings.Contains(s, "(api.openai.com)") || strings.Contains(s, "api.anthropic.com") || !strings.Contains(s, "allow_person_credential_on_laptop_runners") ||
+		strings.Contains(s, "company-managed") || strings.Count(s, "remote-hosted runner") != 2 {
+		t.Errorf("sentence %q, want it to name only api.openai.com and the flag, with no managed-device remedy", s)
 	}
 }
 
