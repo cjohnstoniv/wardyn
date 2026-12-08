@@ -18,6 +18,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Changed
 
+- `wardynd -rotate-gateway-identity-key` now refuses on a database that has not applied every migration its binary ships, naming the first one missing, instead of failing on a column the database lacks. Start the release's `wardynd` once to migrate first.
 - On Kubernetes, the NetworkPolicy canary now also runs for each confinement class pinned to a RuntimeClass (CC2 gVisor, CC3 Kata), under that RuntimeClass on the class's own nodes, right after boot and then every 10 minutes. A class it does not prove is withdrawn: it is no longer offered, and a create of it is refused with the class and the reason, while the other classes keep starting. Only the general canary still refuses boot. A create of a class not yet checked waits for its first check. The setup status has one `k8s_class_egress_containment:<class>` row per class. A runner from this release still works with an older control plane, which simply sees the withdrawn class as not offered; an older runner shows no class rows. CI checks the gVisor class on kind; the project has not checked a Kata pool.
 
 ### Added
