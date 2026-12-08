@@ -731,7 +731,9 @@ func TestChildRunOverlayWorkspaceMountRefused(t *testing.T) {
 func TestChildRunReseededFolderSourceRefused(t *testing.T) {
 	srv, st := ovOverlayFixture(t)
 	body := `{"agent":"claude-code","task":"t","workspace_id":"` + st.workspaces[0].ID.String() + `"}`
-	w := childCreateBody(t, srv, body, func(c *childRunCreate) { c.parentSpec.WorkspaceMounts = nil })
+	// A parent without the folder leaves none in the child's ceiling either (the meet keeps only mounts both hold), so
+	// the folder reaches the child's policy only through the seed.
+	w := childCreateBody(t, srv, body, func(c *childRunCreate) { c.parentSpec.WorkspaceMounts, c.ceiling.Spec.WorkspaceMounts = nil, nil })
 	if w.Code != http.StatusForbidden || childReason(t, w) != reasonChildRunWidens || !strings.Contains(w.Body.String(), "workspace_mounts") {
 		t.Errorf("a re-seeded folder the parent lacks = %d %s, want 403 %s naming workspace_mounts", w.Code, w.Body.String(), reasonChildRunWidens)
 	}
