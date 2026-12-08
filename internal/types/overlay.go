@@ -104,6 +104,7 @@ type LimitsOverlay struct {
 	MaxDriveSizeMiB              *int            `json:"max_drive_size_mib,omitempty"`
 	MaxRunModelTokens            *int            `json:"max_run_model_tokens,omitempty"`
 	MaxRunModelRequestsPerMinute *int            `json:"max_run_model_requests_per_minute,omitempty"`
+	AllowChildRuns               *bool           `json:"allow_child_runs,omitempty"`
 	AutonomyRubric               *AutonomyRubric `json:"autonomy_rubric,omitempty"`
 	MaxEndAheadSec               *int            `json:"max_end_ahead_sec,omitempty"`
 	DefaultEndSec                *int            `json:"default_end_sec,omitempty"`

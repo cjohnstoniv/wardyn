@@ -68,6 +68,7 @@ var leqRules = map[string]string{
 
 	// GovernanceLimits
 	"local_self_defined_components":         "a implies b",
+	"allow_child_runs":                      "a implies b",
 	"deny_task_mode_exec":                   "b implies a",
 	"deny_interactive":                      "b implies a",
 	"deny_ui_apps":                          "b implies a",

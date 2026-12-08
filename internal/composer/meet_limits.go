@@ -20,6 +20,10 @@ func (m *meeter) meetLimits(o types.LimitsOverlay) {
 		m.widenIf("local_self_defined_components", *o.LocalSelfDefinedComponents && !l.LocalSelfDefinedComponents)
 		l.LocalSelfDefinedComponents = l.LocalSelfDefinedComponents && *o.LocalSelfDefinedComponents
 	}
+	if o.AllowChildRuns != nil {
+		m.widenIf("allow_child_runs", *o.AllowChildRuns && !l.AllowChildRuns)
+		l.AllowChildRuns = l.AllowChildRuns && *o.AllowChildRuns
+	}
 	// A denial is only ever added: one the overlay leaves off stays the base's.
 	for _, f := range []struct {
 		base *bool

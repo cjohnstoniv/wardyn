@@ -78,7 +78,8 @@ func governanceOmissionWarnings(ceiling, deployment types.RunPolicySpec, limits 
 // composed profile (an overlay cannot turn local_self_defined_components on, and every other row
 // inherits).
 //
-// local_self_defined_components is the one GovernanceLimits zero value that means deny. The rest
+// local_self_defined_components is the one GovernanceLimits zero value that means deny and draws a write warning
+// (allow_child_runs, the other, draws none). The rest
 // compare the profile with the deployment default: desktop directions the default blocks, a
 // recording level below the default's (or none, which drops the minimum), tool rules and an idle auto-stop the default carries,
 // and a weaker llm_inspection mode.

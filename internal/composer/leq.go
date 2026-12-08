@@ -333,6 +333,9 @@ func leqLimits(a, b types.GovernanceLimits) bool {
 	if a.LocalSelfDefinedComponents && !b.LocalSelfDefinedComponents {
 		return false
 	}
+	if a.AllowChildRuns && !b.AllowChildRuns {
+		return false
+	}
 	for _, p := range [][2]bool{
 		{a.DenyTaskModeExec, b.DenyTaskModeExec}, {a.DenyInteractive, b.DenyInteractive},
 		{a.DenyUIApps, b.DenyUIApps}, {a.DenyUserDrive, b.DenyUserDrive},

@@ -45,7 +45,7 @@ func withoutCeilingRules(s types.RunPolicySpec) types.RunPolicySpec {
 
 // withoutLimitRules clears every GovernanceLimits field Leq has a rule for.
 func withoutLimitRules(l types.GovernanceLimits) types.GovernanceLimits {
-	l.LocalSelfDefinedComponents = false
+	l.LocalSelfDefinedComponents, l.AllowChildRuns = false, false
 	l.DenyTaskModeExec, l.DenyInteractive, l.DenyUIApps, l.DenyUserDrive, l.DenyMemberDrives = false, false, false, false, false
 	l.DenyBackgroundDesktopWatch, l.DenyKeptMachines, l.DenyScheduledRuns = false, false, false
 	l.DenyPlacements, l.AllowedMacOSBases, l.AllowedModels, l.RequiredImageSigners = nil, nil, nil, nil

@@ -109,6 +109,7 @@ export interface GovernanceLimits extends RunLimits {
   // calls, refused by the run's proxy past it. 0/absent is unlimited.
   max_run_model_tokens?: number;
   max_run_model_requests_per_minute?: number;
+  allow_child_runs?: boolean;
   // types.GovernanceLimits.AutonomyRubric (0.8, #77/#99) — maps a run's
   // posture to a permitted autonomy level. Absent means no rubric, same as
   // every field above: the Go side is a pointer so an unrestricted profile
