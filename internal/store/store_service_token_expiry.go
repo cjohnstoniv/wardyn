@@ -21,7 +21,8 @@ import (
 // warnableServiceTokenSQL is the rule a token t of service identity si must meet to be warned, with $2 the window in
 // seconds: an API token that is not revoked, not yet warned and expires within the window, whose whole lifetime is
 // longer than the window (a deployment whose tokens live shorter than it is not warned on every mint), and that
-// authentication still accepts. That last part is verifyServiceToken's check, mirrored: the identity is neither
+// authentication still accepts. That last part is verifyServiceToken's check, mirrored in db.ServiceTokenAcceptedSQL (the
+// notice worker rechecks it at send time): the identity is neither
 // suspended nor retired (ServiceIdentity.Usable), the token was minted after sponsor_since, the sponsor has no
 // deactivated or purged identity row, and no revocation cut of the sponsor or the global one ends it
 // (pgSessionRevocations.sessionStatus with no email and epoch -1: ordered by rev_seq when the token recorded one,
@@ -30,11 +31,7 @@ const warnableServiceTokenSQL = `
 t.kind = 'api' AND t.revoked_at IS NULL AND t.expiry_warned_at IS NULL
    AND t.expires_at > now() AND t.expires_at <= now() + make_interval(secs => $2)
    AND t.created_at < t.expires_at - make_interval(secs => $2)
-   AND si.suspended_at IS NULL AND si.retired_at IS NULL AND t.created_at > si.sponsor_since
-   AND NOT EXISTS (SELECT 1 FROM principal_identities pi WHERE pi.principal = si.sponsor
-                    AND (pi.deactivated_at IS NOT NULL OR pi.purged_at IS NOT NULL))
-   AND NOT EXISTS (SELECT 1 FROM oidc_session_revocations r WHERE (r.sub = si.sponsor OR r.sub = '')
-                    AND CASE WHEN t.rev_seq > 0 THEN r.seq > t.rev_seq ELSE r.revoked_at >= t.created_at END)`
+   AND ` + db.ServiceTokenAcceptedSQL
 
 // expiringServiceTokensSQL lists the warnable service identity tokens, soonest expiry first.
 const expiringServiceTokensSQL = `

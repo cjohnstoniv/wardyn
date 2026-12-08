@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
+	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -30,6 +31,12 @@ const ServiceTokenSchemaV1 = "wardyn.service_token.v1"
 
 // serviceTokenEvent is the body's event.
 const serviceTokenEvent = "service_token.expiring"
+
+// Error classes the notice worker records on a cancelled row.
+const (
+	classChannelOptedOut = "channel_opted_out"
+	classNotWarnable     = "not_warnable"
+)
 
 // serviceTokenActor is the component name on the rows the notice worker writes.
 const serviceTokenActor = "wardyn/service-token-notify"
@@ -178,12 +185,14 @@ type claimedNotice struct {
 }
 
 // serviceTokenClaimSQL takes at most claimBatch due rows (pending, or sending with a lapsed lease) in one statement,
-// as claimSQL does for approvals. A row whose token has expired is flagged, never sent.
+// as claimSQL does for approvals, from the channels in $3 (those that still set service_token_expiring). A row whose
+// token has expired is flagged, never sent.
 const serviceTokenClaimSQL = `
 WITH due AS (
 	SELECT id FROM service_token_notifications
 	 WHERE next_attempt_at <= now()
 	   AND (state = 'pending' OR (state = 'sending' AND lease_until < now()))
+	   AND channel = ANY($3::text[])
 	 ORDER BY next_attempt_at
 	 LIMIT $1
 	 FOR UPDATE SKIP LOCKED
@@ -195,12 +204,26 @@ UPDATE service_token_notifications n
 RETURNING n.id, n.token_id, n.identity, n.sponsor, n.expires_at, n.channel, n.attempts, n.lease_until,
           now() >= n.expires_at`
 
-// serviceTokenFactsSQL reads, at send time, whether the token is still live and the sponsor's email.
+// serviceTokenFactsSQL reads, at send time, whether the token is still live, whether it is still warnable by the
+// sweep's rule for the identity and its sponsor (db.ServiceTokenAcceptedSQL, and the identity's sponsor is still the
+// row's), and the sponsor's email. $1 is the token, $2 the row's sponsor, $3 its identity and $4 the service
+// principal prefix.
 const serviceTokenFactsSQL = `
-SELECT t.revoked_at IS NULL, COALESCE(p.email, '')
+SELECT t.revoked_at IS NULL,
+       COALESCE(si.name IS NOT NULL AND si.sponsor = $2 AND (` + db.ServiceTokenAcceptedSQL + `), false),
+       COALESCE(p.email, '')
   FROM api_tokens t
+  LEFT JOIN service_identities si ON si.name = $3 AND t.principal = $4 || si.name
   LEFT JOIN people p ON p.principal = $2
  WHERE t.id = $1`
+
+// serviceTokenCancelOptedOutSQL cancels the rows still to be sent on a channel that no longer sets
+// service_token_expiring or no longer exists; $1 is the channels that do. A row another replica holds sending is
+// cancelled too: its finalize then changes nothing.
+const serviceTokenCancelOptedOutSQL = `
+UPDATE service_token_notifications
+   SET state = 'cancelled', last_error = $2, last_attempt_at = now(), lease_until = NULL
+ WHERE state IN ('pending','sending') AND NOT (channel = ANY($1::text[]))`
 
 // serviceTokenFinalizeSQL is finalizeSQL on this table: a compare-and-set on (id, lease_until).
 const serviceTokenFinalizeSQL = `
@@ -210,9 +233,19 @@ UPDATE service_token_notifications
        next_attempt_at = CASE WHEN $3::text = 'pending' THEN now() + make_interval(secs => $5) ELSE next_attempt_at END
  WHERE id = $1 AND lease_until = $2 AND state = 'sending'`
 
-// Tick claims and delivers one batch, then purges old terminal rows. It returns how many rows it claimed.
+// Tick cancels the rows of channels that no longer opt in, claims and delivers one batch, then purges old terminal
+// rows. It does all three whether or not any channel opts in, so rows outlive neither an opt-out nor the retention. It returns how many rows it claimed.
 func (w *ServiceTokenWorker) Tick(ctx context.Context) (int, error) {
-	rows, err := w.pool.Query(ctx, serviceTokenClaimSQL, claimBatch, leaseFor.Seconds())
+	optedIn := make([]string, 0, len(w.channels))
+	for id, ch := range w.channels {
+		if ch.ServiceTokenExpiring {
+			optedIn = append(optedIn, id)
+		}
+	}
+	if _, err := w.pool.Exec(ctx, serviceTokenCancelOptedOutSQL, optedIn, classChannelOptedOut); err != nil {
+		return 0, err
+	}
+	rows, err := w.pool.Query(ctx, serviceTokenClaimSQL, claimBatch, leaseFor.Seconds(), optedIn)
 	if err != nil {
 		return 0, err
 	}
@@ -241,11 +274,16 @@ func (w *ServiceTokenWorker) Tick(ctx context.Context) (int, error) {
 }
 
 func (w *ServiceTokenWorker) process(ctx context.Context, c claimedNotice) {
-	var live bool
-	err := w.pool.QueryRow(ctx, serviceTokenFactsSQL, c.facts.TokenID, c.facts.Sponsor).Scan(&live, &c.facts.SponsorEmail)
+	var live, warnable bool
+	err := w.pool.QueryRow(ctx, serviceTokenFactsSQL, c.facts.TokenID, c.facts.Sponsor, c.facts.Identity, types.ServicePrincipalPrefix).
+		Scan(&live, &warnable, &c.facts.SponsorEmail)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows), err == nil && !live:
 		w.finalize(ctx, c, outcome{state: types.NotifyCancelled}) // deleted or revoked since: nothing to warn of
+		return
+	case err == nil && !warnable:
+		// Suspended, retired, handed to another sponsor, or cut off since: authentication no longer accepts it.
+		w.finalize(ctx, c, outcome{state: types.NotifyCancelled, class: classNotWarnable})
 		return
 	case err != nil:
 		w.finalize(ctx, c, retryOrDead(c.attempts, result{class: classStore, retryable: true}))

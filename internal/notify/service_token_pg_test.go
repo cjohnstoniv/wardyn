@@ -140,3 +140,111 @@ func TestServiceTokenNotice_OptInOffEnqueuesNothing(t *testing.T) {
 		t.Errorf("tick = %d, %v with %d sends; want nothing", claimed, err, hits)
 	}
 }
+
+// optedOutWorker is a notice worker whose config no longer sets service_token_expiring on the channel the fixture
+// enqueued for (channelsJSON), or no longer has that channel.
+func optedOutWorker(t *testing.T, pool *pgxpool.Pool, channelsJSON string) *notify.ServiceTokenWorker {
+	t.Helper()
+	cfg, err := notify.Parse(`{"channels":[` + channelsJSON + `]}`)
+	if err != nil {
+		t.Fatalf("parse config: %v", err)
+	}
+	return notify.NewServiceTokenWorker(notify.Deps{Pool: pool, Config: cfg})
+}
+
+// TestServiceTokenWorker_OptedOutChannelRowIsCancelledNotSent: a pending row whose channel stopped setting
+// service_token_expiring, or was removed from the config, is cancelled with channel_opted_out and never sent.
+func TestServiceTokenWorker_OptedOutChannelRowIsCancelledNotSent(t *testing.T) {
+	for name, channels := range map[string]func(url string) string{
+		"opt-in removed": func(url string) string { return `{"id":"owners","type":"webhook","url":` + strconv.Quote(url) + `}` },
+		"channel removed": func(url string) string {
+			return `{"id":"other","type":"webhook","url":` + strconv.Quote(url) + `,"service_token_expiring":true}`
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			hits := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				mu.Lock()
+				hits++
+				mu.Unlock()
+			}))
+			defer srv.Close()
+			pool, _, tokenID := tokenNoticeFixture(t, `{"id":"owners","type":"webhook","url":`+strconv.Quote(srv.URL)+`,"service_token_expiring":true}`, "sub-sponsor")
+			if state, _ := noticeRow(t, pool, tokenID, "owners"); state != "pending" {
+				t.Fatalf("row state before the opt-out = %q, want pending", state)
+			}
+			w := optedOutWorker(t, pool, channels(srv.URL))
+			if n, err := w.Tick(context.Background()); err != nil || n != 0 {
+				t.Fatalf("tick = %d, %v; want nothing claimed", n, err)
+			}
+			if state, class := noticeRow(t, pool, tokenID, "owners"); state != "cancelled" || class != "channel_opted_out" {
+				t.Errorf("row = %q %q, want cancelled channel_opted_out", state, class)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if hits != 0 {
+				t.Errorf("%d sends for an opted-out channel, want 0", hits)
+			}
+		})
+	}
+}
+
+// TestServiceTokenWorker_PurgesWithNoChannelOptedIn: the worker's tick deletes terminal rows past the retention
+// even when no channel sets service_token_expiring.
+func TestServiceTokenWorker_PurgesWithNoChannelOptedIn(t *testing.T) {
+	pool, _, tokenID := tokenNoticeFixture(t, `{"id":"owners","type":"webhook","url":"https://hooks.example.com/x","service_token_expiring":true}`, "sub-sponsor")
+	if _, err := pool.Exec(context.Background(),
+		`UPDATE service_token_notifications SET state = 'sent', last_attempt_at = now() - interval '90 days' WHERE token_id = $1`, tokenID); err != nil {
+		t.Fatal(err)
+	}
+	w := optedOutWorker(t, pool, `{"id":"owners","type":"webhook","url":"https://hooks.example.com/x"}`)
+	if _, err := w.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM service_token_notifications WHERE token_id = $1`, tokenID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("%d old rows left with no channel opted in, want 0", n)
+	}
+}
+
+// TestServiceTokenWorker_NoLongerWarnableIsCancelled: a notice whose identity was suspended, retired or handed to
+// another sponsor since the sweep is cancelled with not_warnable at send time, never sent.
+func TestServiceTokenWorker_NoLongerWarnableIsCancelled(t *testing.T) {
+	for name, stmt := range map[string]string{
+		"suspended":           `UPDATE service_identities SET suspended_at = clock_timestamp(), suspended_by = 'admin' WHERE name = 'notice-bot'`,
+		"retired":             `UPDATE service_identities SET retired_at = clock_timestamp(), retired_by = 'admin' WHERE name = 'notice-bot'`,
+		"sponsor differs":     `UPDATE service_identities SET sponsor = 'sub-other' WHERE name = 'notice-bot'`,
+		"sponsor handed over": `UPDATE service_identities SET sponsor = 'sub-other', sponsor_since = clock_timestamp() WHERE name = 'notice-bot'`,
+		"sponsor deactivated": `INSERT INTO principal_identities (principal, issuer, deactivated_at) VALUES ('sub-sponsor', 'https://issuer.example.com', now())`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			hits := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				mu.Lock()
+				hits++
+				mu.Unlock()
+			}))
+			defer srv.Close()
+			pool, cfg, tokenID := tokenNoticeFixture(t, `{"id":"owners","type":"webhook","url":`+strconv.Quote(srv.URL)+`,"service_token_expiring":true}`, "sub-sponsor")
+			if _, err := pool.Exec(context.Background(), stmt); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := notify.NewServiceTokenWorker(notify.Deps{Pool: pool, Config: cfg}).Tick(context.Background()); err != nil || n != 1 {
+				t.Fatalf("tick = %d, %v; want 1 row claimed", n, err)
+			}
+			if state, class := noticeRow(t, pool, tokenID, "owners"); state != "cancelled" || class != "not_warnable" {
+				t.Errorf("row = %q %q, want cancelled not_warnable", state, class)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if hits != 0 {
+				t.Errorf("%d sends for a token that is no longer warnable, want 0", hits)
+			}
+		})
+	}
+}

@@ -113,6 +113,7 @@ var namespaceCensusColumns = []censusColumn{
 	{"secrets", "owned_by", false, ""},
 	{"service_identities", "created_by", false, ""},
 	{"service_identities", "sponsor", false, ""},
+	{"service_token_notifications", "sponsor", false, ""},
 	{"ssh_public_keys", "principal", false, ""},
 	{"template_group_admins", "person", false, ""},
 	{"ui_run_layouts", "principal", false, ""},
