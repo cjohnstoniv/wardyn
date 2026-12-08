@@ -8,8 +8,11 @@ package proxy
 // exact-held send and the Bedrock re-sign door.
 
 import (
+	"bufio"
 	"context"
+	"crypto/tls"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +20,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/net/http2"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -121,19 +126,21 @@ func wantUntouchedBudget(t *testing.T, g *budgetRig) {
 	}
 }
 
-// An exact-held model call reads its body to hold it. One a person declines, one the client walks away from and
-// one whose dial fails after approval were never sent, so none is charged.
+// An exact-held model call reads its body to hold it. One a person declines, one the client walks away from, one
+// that waited out the hold window and one whose dial fails after approval were never sent, so none is charged.
 func TestModelBudgetExactHeldCallNeverSent(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		state types.ApprovalState
-		abort bool // the client gives up while the call is held
+		abort bool // the client gives up while the call is held, well inside the hold window
 		down  bool // the upstream is gone when the approved call dials
 		code  int
+		said  string // what the refusal's detail header says, when it is the answer to a held call
 	}{
-		{"declined", types.ApprovalDenied, false, false, http.StatusForbidden},
-		{"abandoned", types.ApprovalPending, true, false, 0},
-		{"the dial fails after approval", types.ApprovalApproved, false, true, http.StatusBadGateway},
+		{"declined", types.ApprovalDenied, false, false, http.StatusForbidden, ""},
+		{"the client went away", types.ApprovalPending, true, false, http.StatusForbidden, "the client went away"},
+		{"the hold timed out", types.ApprovalPending, false, false, http.StatusForbidden, "until a person decides"},
+		{"the dial fails after approval", types.ApprovalApproved, false, true, http.StatusBadGateway, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newBudgetRigWith(t, &ModelBudgetConfig{MaxTokens: 1000}, answer(budgetAnthropic), func(o *Options) {
@@ -147,15 +154,19 @@ func TestModelBudgetExactHeldCallNeverSent(t *testing.T) {
 			}
 			ctx := t.Context()
 			if tc.abort {
+				hostCallSecond = time.Second // a 90 s window: the client's 100 ms deadline is what ends the wait
 				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, 300*time.Millisecond)
+				ctx, cancel = context.WithTimeout(ctx, 100*time.Millisecond)
 				defer cancel()
 			}
 			rec := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodPost, "https://"+anthropicHost+"/v1/messages", strings.NewReader(budgetMsgBody)).WithContext(ctx)
 			g.p.serveMITMRequest(rec, req, anthropicHost, 443)
-			if tc.code != 0 && rec.Code != tc.code {
+			if rec.Code != tc.code {
 				t.Fatalf("status %d body %s, want %d", rec.Code, rec.Body, tc.code)
+			}
+			if got := rec.Header().Get(egressHeaderDetail); !strings.Contains(got, tc.said) {
+				t.Fatalf("detail %q, want it to say %q", got, tc.said)
 			}
 			if g.hits.Load() != 0 {
 				t.Fatalf("upstream hits = %d, want 0", g.hits.Load())
@@ -228,5 +239,154 @@ func TestModelBudgetBedrockDoorSent(t *testing.T) {
 				t.Fatalf("exhausted = %v (%q) spent %d, want an untouched budget", done, cause, h.p.budget.spent)
 			}
 		})
+	}
+}
+
+// bufferedConn reads through br, which has already read ahead of the connection.
+type bufferedConn struct {
+	net.Conn
+	br *bufio.Reader
+}
+
+func (c bufferedConn) Read(b []byte) (int, error) { return c.br.Read(b) }
+
+// serveFramesThenReset answers an HTTP/1 request with HTTP/2 frames, as a peer that speaks only HTTP/2 does, and
+// an HTTP/2 request by reading all of it and resetting the stream.
+func serveFramesThenReset(tc *tls.Conn) {
+	br := bufio.NewReader(tc)
+	if pre, err := br.Peek(len(http2.ClientPreface)); err != nil || string(pre) != http2.ClientPreface {
+		if awaitRequest(br) {
+			_, _ = tc.Write([]byte(fieldReportFrames))
+			drain(tc, br)
+		}
+		return
+	}
+	//lint:ignore SA1019 net/http's server, like its client, speaks HTTP/2 over TLS only after ALPN selected h2
+	(&http2.Server{}).ServeConn(bufferedConn{tc, br}, &http2.ServeConnOpts{Handler: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		panic(http.ErrAbortHandler)
+	})})
+}
+
+// A request written as HTTP/1 to a peer that speaks only HTTP/2 was not run, so its refusal is not charged. Only
+// the HTTP/2 resend's own write counts: one written in full and then reset ends the budget.
+func TestModelBudgetH2MismatchCharge(t *testing.T) {
+	// A scanned body is sent from a buffer, so the HTTP/2 resend can rebuild it.
+	scan := func(o *Options) { o.Scanner = scanEngine(t, "alert", scanTestSecret) }
+	t.Run("an HTTP/1 request to a peer that speaks only HTTP/2, resent and reset", func(t *testing.T) {
+		peer := startTLSPeer(t, noALPNConfig(t), serveFramesThenReset)
+		g := newBudgetRigWith(t, &ModelBudgetConfig{MaxTokens: 1000}, answer(budgetAnthropic), func(o *Options) {
+			o.Dial = redirectDial(peer)
+			scan(o)
+		})
+		g.post(anthropicHost, "/v1/messages", budgetMsgBody)
+		if done, cause := g.p.budget.exhausted(); !done || cause != budgetUncountedEarlierCause {
+			t.Fatalf("exhausted = %v (%q), want an ended budget: the resend was written in full", done, cause)
+		}
+	})
+	t.Run("an exact send that meets HTTP/2 frames", func(t *testing.T) {
+		peer := startTLSPeer(t, noALPNConfig(t), serveFramesThenReset)
+		g := newBudgetRigWith(t, &ModelBudgetConfig{MaxTokens: 1000}, answer(budgetAnthropic), func(o *Options) {
+			o.Dial = redirectDial(peer)
+			o.Policy = CompilePolicy(types.RunPolicySpec{AllowedDomains: []string{anthropicHost},
+				HostRules: exactModelRules(anthropicHost, "/v1/messages")})
+		})
+		newHCCP(t, g.p).newState = types.ApprovalApproved
+		g.post(anthropicHost, "/v1/messages", budgetMsgBody)
+		wantUntouchedBudget(t, g)
+	})
+	t.Run("plain http to a peer that speaks only HTTP/2", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func() {
+					defer c.Close()
+					br := bufio.NewReader(c)
+					if awaitRequest(br) {
+						_, _ = c.Write([]byte(fieldReportFrames))
+						_ = c.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+						_, _ = io.Copy(io.Discard, br)
+					}
+				}()
+			}
+		}()
+		p, _ := localModelProxy(t, ln.Addr().String(), nil, types.LocalModelSettings{})
+		p.budget = newModelBudget(&ModelBudgetConfig{MaxTokens: 1000}, time.Now)
+		req := mustLocalReq(t, http.MethodPost, llmAnthropicPrefix+"v1/messages", strings.NewReader(`{"model":"`+localModelName+`","messages":[]}`))
+		req.Header.Set("X-Api-Key", "wardyn-proxy-injected")
+		rec := httptest.NewRecorder()
+		p.ServeHTTP(rec, req)
+		if rec.Code == http.StatusOK {
+			t.Fatalf("status %d body %s, want a refusal", rec.Code, rec.Body)
+		}
+		if done, cause := p.budget.exhausted(); done || p.budget.spent != 0 {
+			t.Fatalf("exhausted = %v (%q) spent %d, want an untouched budget", done, cause, p.budget.spent)
+		}
+	})
+}
+
+// A request with no body that fails at the flush with nothing written has already reported its write to the
+// trace: net/http reports the write before it flushes. If the retry then fails before it writes, nothing left the
+// proxy, so the call is not charged. A body the proxy wraps makes net/http flush the
+// headers first, so a failed flush there is already a failed write.
+func TestModelBudgetSmallRequestRetryFailsBeforeWriting(t *testing.T) {
+	var d staleDialer
+	var noDial atomic.Bool
+	g := newBudgetRigWith(t, &ModelBudgetConfig{MaxTokens: 1_000_000}, answer(budgetAnthropic), func(o *Options) {
+		next := o.Dial
+		d.next = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if noDial.Load() {
+				return nil, errors.New("dial: refused")
+			}
+			return next(ctx, network, addr)
+		}
+		o.Dial = d.dial
+		o.Scanner = scanEngine(t, "alert", scanTestSecret) // a scanned body is sent from a buffer, which the transport can replay
+	})
+	if rec := g.post(anthropicHost, "/v1/messages", ""); rec.Code != http.StatusOK {
+		t.Fatalf("the first call: status %d, want 200", rec.Code)
+	}
+	spent := g.p.budget.spent // the answered call's tokens
+	d.goStale()
+	noDial.Store(true)
+	if rec := g.post(anthropicHost, "/v1/messages", ""); rec.Code != http.StatusBadGateway {
+		t.Fatalf("the second call: status %d, want 502", rec.Code)
+	}
+	if g.hits.Load() != 1 {
+		t.Fatalf("upstream hits = %d, want 1", g.hits.Load())
+	}
+	if done, cause := g.p.budget.exhausted(); done || g.p.budget.spent != spent {
+		t.Fatalf("exhausted = %v (%q) spent %d, want the budget as the first call left it (%d)", done, cause, g.p.budget.spent, spent)
+	}
+}
+
+// A request net/http may send again after writing all of it keeps what an earlier attempt set.
+func TestResentAfterWrite(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		header string
+		want   bool
+	}{
+		{http.MethodPost, "", false},
+		{http.MethodPost, "Idempotency-Key", true},
+		{http.MethodPost, "X-Idempotency-Key", true},
+		{http.MethodGet, "", true},
+		{http.MethodPut, "", false},
+	} {
+		req := httptest.NewRequest(tc.method, "https://"+anthropicHost+"/v1/messages", nil)
+		if tc.header != "" {
+			req.Header[tc.header] = nil
+		}
+		if got := resentAfterWrite(req); got != tc.want {
+			t.Errorf("%s with %q: %v, want %v", tc.method, tc.header, got, tc.want)
+		}
 	}
 }

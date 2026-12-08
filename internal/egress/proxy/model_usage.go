@@ -238,20 +238,51 @@ func markSent(out *http.Request) (*http.Request, *sentSignal) {
 	return out.WithContext(context.WithValue(out.Context(), sentSignalKey{}, s)), s
 }
 
-// withSentTrace is req with a trace that sets its signal when an attempt has written the request in full. It
-// is applied at the send, after any hold or reserve: a trace on the request's context from the start would also
-// fire for the control-plane calls those make on that context.
+// withSentTrace is req with a trace that sets its signal when an attempt has written the request in full, and
+// clears it as each new attempt begins: net/http reports a write before it flushes, so an attempt that fails at
+// the flush has already set it. A request net/http may send again after a full write (an idempotent method, or
+// one with an idempotency key) keeps what an earlier attempt set. It is applied at the send, after any hold or
+// reserve: a trace on the request's context from the start would also fire for the control-plane calls those
+// make on that context.
 func withSentTrace(req *http.Request) *http.Request {
 	s, _ := req.Context().Value(sentSignalKey{}).(*sentSignal)
 	if s == nil {
 		return req
 	}
-	trace := &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
-		if info.Err == nil {
-			s.wrote.Store(true)
-		}
-	}}
+	again := resentAfterWrite(req)
+	trace := &httptrace.ClientTrace{
+		GetConn: func(string) {
+			if !again {
+				s.wrote.Store(false)
+			}
+		},
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				s.wrote.Store(true)
+			}
+		},
+	}
 	return req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+}
+
+// resentAfterWrite reports whether net/http may send req again after writing all of it: its replay rule for
+// an idempotent method or an idempotency key.
+func resentAfterWrite(req *http.Request) bool {
+	switch req.Method {
+	case "", http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+		return true
+	}
+	_, key := req.Header["Idempotency-Key"]
+	_, xkey := req.Header["X-Idempotency-Key"]
+	return key || xkey
+}
+
+// forgetSent clears req's signal. A request the peer answered with HTTP/2 frames was written as HTTP/1 to a
+// server that cannot run it, so only the HTTP/2 resend's own write counts.
+func forgetSent(req *http.Request) {
+	if s, _ := req.Context().Value(sentSignalKey{}).(*sentSignal); s != nil {
+		s.wrote.Store(false)
+	}
 }
 
 // chargeUnanswered ends the token budget for an admitted model call whose request was written in full to the
