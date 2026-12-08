@@ -46,6 +46,11 @@ func TestModelBudgetDispatchRunHandsTheRunnerTheBudget(t *testing.T) {
 			if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
 				t.Errorf("the sandbox's proxy config budget = %+v, want %+v", got, tc.want)
 			}
+			// A run with a budget, a rate alone included, has its model hosts read: without interception the proxy
+			// would refuse every terminated model call.
+			if tc.want != nil && !spec.ProxyConfig.MITMLLM {
+				t.Errorf("the sandbox's proxy config has LLM interception off for a run with a model budget")
+			}
 		})
 	}
 }
