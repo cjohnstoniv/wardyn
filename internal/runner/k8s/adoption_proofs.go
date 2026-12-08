@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -52,13 +53,39 @@ func emptyLabelSelector(s *metav1.LabelSelector) bool {
 	return s == nil || (len(s.MatchLabels) == 0 && len(s.MatchExpressions) == 0)
 }
 
+// adoptionRule is one rule a chart policy matches: the operations on each resource of one group and version.
+type adoptionRule struct {
+	group     string
+	version   string
+	resources []string
+	ops       []admissionv1.OperationType
+}
+
+// adoptionPolicyRules are the resourceRules each chart policy matches, in adoptionPolicyNames order. They are
+// the matchConstraints.resourceRules of deploy/helm/wardyn/templates/pod-adoption-policy.yaml. A live policy must
+// cover every one: it may match more, never less.
+var adoptionPolicyRules = [][]adoptionRule{
+	{{group: "", version: "v1", resources: []string{"pods"}, ops: []admissionv1.OperationType{admissionv1.Create}}},
+	{{group: "", version: "v1", resources: []string{"pods"}, ops: []admissionv1.OperationType{admissionv1.Update}}},
+	{{group: "", version: "v1", resources: []string{"pods", "pods/status", "pods/ephemeralcontainers", "pods/resize"}, ops: []admissionv1.OperationType{admissionv1.Update}}},
+	{
+		{group: "networking.k8s.io", version: "v1", resources: []string{"networkpolicies"}, ops: []admissionv1.OperationType{admissionv1.Create, admissionv1.Update, admissionv1.Delete}},
+		{group: "cilium.io", version: "v2", resources: []string{"ciliumnetworkpolicies"}, ops: []admissionv1.OperationType{admissionv1.Create, admissionv1.Update, admissionv1.Delete}},
+		{group: "crd.projectcalico.org", version: "v1", resources: []string{"networkpolicies"}, ops: []admissionv1.OperationType{admissionv1.Create, admissionv1.Update, admissionv1.Delete}},
+	},
+}
+
 // adoptionPolicies is why the chart's four admission policies and their bindings do not cover governed namespace
 // ns, naming the first object that is missing or wrong, or "". It reads what the objects declare about where they
 // apply and how they fail: it does not compare their expressions, which a chart change rewrites and a cluster
 // admin can edit whatever this reads.
 func (d *Driver) adoptionPolicies(ctx context.Context, ns string) string {
+	nsObj, err := d.clientset.CoreV1().Namespaces().Get(ctx, ns, metav1.GetOptions{})
+	if err != nil {
+		return "could not read the namespace: " + err.Error()
+	}
 	reg := d.clientset.AdmissionregistrationV1()
-	for _, name := range adoptionPolicyNames(d.cfg.AdoptionPolicyPrefix) {
+	for i, name := range adoptionPolicyNames(d.cfg.AdoptionPolicyPrefix) {
 		pol, err := reg.ValidatingAdmissionPolicies().Get(ctx, name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			return fmt.Sprintf("admission policy %s is missing", name)
@@ -66,7 +93,7 @@ func (d *Driver) adoptionPolicies(ctx context.Context, ns string) string {
 		if err != nil {
 			return fmt.Sprintf("could not read admission policy %s: %v", name, err)
 		}
-		if why := wrongAdoptionPolicy(pol); why != "" {
+		if why := wrongAdoptionPolicy(pol, adoptionPolicyRules[i]); why != "" {
 			return fmt.Sprintf("admission policy %s %s", name, why)
 		}
 		bind, err := reg.ValidatingAdmissionPolicyBindings().Get(ctx, name, metav1.GetOptions{})
@@ -76,32 +103,90 @@ func (d *Driver) adoptionPolicies(ctx context.Context, ns string) string {
 		if err != nil {
 			return fmt.Sprintf("could not read admission policy binding %s: %v", name, err)
 		}
-		if why := wrongAdoptionBinding(bind, name, ns); why != "" {
+		if why := wrongAdoptionBinding(bind, name, ns, nsObj.Labels); why != "" {
 			return fmt.Sprintf("admission policy binding %s %s", name, why)
 		}
 	}
 	return ""
 }
 
+// equivalentMatchPolicy reports whether p is Equivalent, which the API server also defaults an unset one to.
+func equivalentMatchPolicy(p *admissionv1.MatchPolicyType) bool {
+	return p == nil || *p == admissionv1.Equivalent
+}
+
 // wrongAdoptionPolicy says why pol could let a pod through unchecked, or "": it must fail closed, take no
-// parameters, and match through no namespace or object selector.
-func wrongAdoptionPolicy(pol *admissionv1.ValidatingAdmissionPolicy) string {
+// parameters, match through no namespace or object selector, exclude nothing, match equivalent versions and groups,
+// and match every rule the chart's policy of that name does.
+func wrongAdoptionPolicy(pol *admissionv1.ValidatingAdmissionPolicy, rules []adoptionRule) string {
+	mc := pol.Spec.MatchConstraints
 	switch {
 	case pol.Spec.FailurePolicy == nil || *pol.Spec.FailurePolicy != admissionv1.Fail:
 		return "does not have failurePolicy Fail"
 	case pol.Spec.ParamKind != nil:
 		return "takes parameters (paramKind is set)"
-	case pol.Spec.MatchConstraints != nil && !emptyLabelSelector(pol.Spec.MatchConstraints.NamespaceSelector):
+	case mc == nil:
+		return "has no matchConstraints"
+	case !emptyLabelSelector(mc.NamespaceSelector):
 		return "narrows the namespaces it matches (matchConstraints.namespaceSelector is set)"
-	case pol.Spec.MatchConstraints != nil && !emptyLabelSelector(pol.Spec.MatchConstraints.ObjectSelector):
+	case !emptyLabelSelector(mc.ObjectSelector):
 		return "narrows the objects it matches (matchConstraints.objectSelector is set)"
+	case len(mc.ExcludeResourceRules) != 0:
+		return "excludes resources (matchConstraints.excludeResourceRules is set)"
+	case !equivalentMatchPolicy(mc.MatchPolicy):
+		return "does not have matchPolicy Equivalent"
+	}
+	return uncoveredRule(mc.ResourceRules, rules)
+}
+
+// uncoveredRule says which operation on which resource of rules no rule of live matches, or "".
+func uncoveredRule(live []admissionv1.NamedRuleWithOperations, rules []adoptionRule) string {
+	for _, want := range rules {
+		for _, resource := range want.resources {
+			for _, op := range want.ops {
+				if !slices.ContainsFunc(live, func(r admissionv1.NamedRuleWithOperations) bool { return ruleCovers(r, want, resource, op) }) {
+					name := resource
+					if want.group != "" {
+						name += "." + want.group
+					}
+					return fmt.Sprintf("does not match %s of %s (matchConstraints.resourceRules)", op, name)
+				}
+			}
+		}
 	}
 	return ""
 }
 
-// wrongAdoptionBinding says why bind does not hold governed namespace ns to policy, or "": it must name the policy,
-// deny rather than warn or audit, select the namespace, and exclude nothing.
-func wrongAdoptionBinding(bind *admissionv1.ValidatingAdmissionPolicyBinding, policy, ns string) string {
+// ruleCovers reports whether r matches op on resource of want's group and version, for every object name in any scope
+// a namespaced resource can have.
+func ruleCovers(r admissionv1.NamedRuleWithOperations, want adoptionRule, resource string, op admissionv1.OperationType) bool {
+	if len(r.ResourceNames) != 0 || r.Scope != nil && *r.Scope != admissionv1.AllScopes && *r.Scope != admissionv1.NamespacedScope {
+		return false
+	}
+	return (slices.Contains(r.APIGroups, want.group) || slices.Contains(r.APIGroups, "*")) &&
+		(slices.Contains(r.APIVersions, want.version) || slices.Contains(r.APIVersions, "*")) &&
+		(slices.Contains(r.Operations, op) || slices.Contains(r.Operations, admissionv1.OperationAll)) &&
+		slices.ContainsFunc(r.Resources, func(have string) bool { return resourceCovers(have, resource) })
+}
+
+// resourceCovers reports whether a rule's resource entry matches want, a resource or a "resource/subresource". "*"
+// matches every resource but no subresource, "pods/*" every subresource of pods, and "*/*" everything.
+func resourceCovers(have, want string) bool {
+	if have == "*/*" {
+		return true
+	}
+	haveRes, haveSub, _ := strings.Cut(have, "/")
+	wantRes, wantSub, _ := strings.Cut(want, "/")
+	if haveRes != "*" && haveRes != wantRes {
+		return false
+	}
+	return haveSub == wantSub || haveSub == "*" && wantSub != ""
+}
+
+// wrongAdoptionBinding says why bind does not hold governed namespace ns, which carries nsLabels, to policy, or "":
+// it must name the policy, deny rather than warn or audit, select the namespace by its labels, restrict no
+// resources, exclude nothing and match equivalent versions and groups.
+func wrongAdoptionBinding(bind *admissionv1.ValidatingAdmissionPolicyBinding, policy, ns string, nsLabels map[string]string) string {
 	spec := bind.Spec
 	switch {
 	case spec.PolicyName != policy:
@@ -116,9 +201,15 @@ func wrongAdoptionBinding(bind *admissionv1.ValidatingAdmissionPolicyBinding, po
 		return "narrows the objects it matches (objectSelector is set)"
 	case len(spec.MatchResources.ExcludeResourceRules) != 0:
 		return "excludes resources (excludeResourceRules is set)"
+	case len(spec.MatchResources.ResourceRules) != 0:
+		return "narrows the resources it matches (resourceRules is set)"
+	case !equivalentMatchPolicy(spec.MatchResources.MatchPolicy):
+		return "does not have matchPolicy Equivalent"
 	}
 	sel, err := metav1.LabelSelectorAsSelector(spec.MatchResources.NamespaceSelector)
-	if err != nil || !sel.Matches(labels.Set{labelNamespaceName: ns}) {
+	// The API server sets the name label itself; the selector sees every label the namespace has, not that one alone.
+	live := labels.Merge(nsLabels, labels.Set{labelNamespaceName: ns})
+	if err != nil || !sel.Matches(live) {
 		return fmt.Sprintf("does not select namespace %s", ns)
 	}
 	return ""

@@ -25,12 +25,14 @@ import (
 
 func failurePolicy(p admissionv1.FailurePolicyType) *admissionv1.FailurePolicyType { return &p }
 
+func matchPolicy(p admissionv1.MatchPolicyType) *admissionv1.MatchPolicyType { return &p }
+
 // adoptionPolicyObjects is the four policies and four bindings the chart renders for namespace ns, in
 // adoptionPolicyNames order, as the proofs read them.
 func adoptionPolicyObjects(prefix, ns string) ([]*admissionv1.ValidatingAdmissionPolicy, []*admissionv1.ValidatingAdmissionPolicyBinding) {
 	var pols []*admissionv1.ValidatingAdmissionPolicy
 	var binds []*admissionv1.ValidatingAdmissionPolicyBinding
-	for _, name := range adoptionPolicyNames(prefix) {
+	for i, name := range adoptionPolicyNames(prefix) {
 		pols = append(pols, &admissionv1.ValidatingAdmissionPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: name},
 			Spec: admissionv1.ValidatingAdmissionPolicySpec{
@@ -38,6 +40,7 @@ func adoptionPolicyObjects(prefix, ns string) ([]*admissionv1.ValidatingAdmissio
 				MatchConstraints: &admissionv1.MatchResources{
 					NamespaceSelector: &metav1.LabelSelector{},
 					ObjectSelector:    &metav1.LabelSelector{},
+					ResourceRules:     namedRulesOf(adoptionPolicyRules[i]),
 				},
 			},
 		})
@@ -53,6 +56,18 @@ func adoptionPolicyObjects(prefix, ns string) ([]*admissionv1.ValidatingAdmissio
 		})
 	}
 	return pols, binds
+}
+
+// namedRulesOf is the live form of rules: one rule each, on the group, version, resources and operations it names.
+func namedRulesOf(rules []adoptionRule) []admissionv1.NamedRuleWithOperations {
+	var out []admissionv1.NamedRuleWithOperations
+	for _, r := range rules {
+		out = append(out, admissionv1.NamedRuleWithOperations{RuleWithOperations: admissionv1.RuleWithOperations{
+			Operations: r.ops,
+			Rule:       admissionv1.Rule{APIGroups: []string{r.group}, APIVersions: []string{r.version}, Resources: r.resources},
+		}})
+	}
+	return out
 }
 
 // createAdoptionPolicies stores the objects; a nil entry is left out.
@@ -181,6 +196,71 @@ func TestAdoptionPolicies(t *testing.T) {
 		{"a policy with paramKind", func(p []*admissionv1.ValidatingAdmissionPolicy, _ []*admissionv1.ValidatingAdmissionPolicyBinding) {
 			p[0].Spec.ParamKind = &admissionv1.ParamKind{APIVersion: "v1", Kind: "ConfigMap"}
 		}, "admission policy wardyn-adoption-pod-create takes parameters (paramKind is set)"},
+		{"a policy that matches more than the chart's rules passes", func(p []*admissionv1.ValidatingAdmissionPolicy, _ []*admissionv1.ValidatingAdmissionPolicyBinding) {
+			p[0].Spec.MatchConstraints.ResourceRules = []admissionv1.NamedRuleWithOperations{{RuleWithOperations: admissionv1.RuleWithOperations{
+				Operations: []admissionv1.OperationType{admissionv1.OperationAll},
+				Rule:       admissionv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}},
+			}}}
+			p[2].Spec.MatchConstraints.ResourceRules = []admissionv1.NamedRuleWithOperations{{RuleWithOperations: admissionv1.RuleWithOperations{
+				Operations: []admissionv1.OperationType{admissionv1.Update, admissionv1.Create},
+				Rule:       admissionv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"pods", "pods/*"}},
+			}}}
+		}, ""},
+		{"a policy with no matchConstraints", func(p []*admissionv1.ValidatingAdmissionPolicy, _ []*admissionv1.ValidatingAdmissionPolicyBinding) {
+			p[0].Spec.MatchConstraints = nil
+		}, "admission policy wardyn-adoption-pod-create has no matchConstraints"},
+		{"a policy with no rule for CREATE of pods", func(p []*admissionv1.ValidatingAdmissionPolicy, _ []*admissionv1.ValidatingAdmissionPolicyBinding) {
+			p[0].Spec.MatchConstraints.ResourceRules[0].Operations = []admissionv1.OperationType{admissionv1.Update}
+		}, "admission policy wardyn-adoption-pod-create does not match CREATE of pods"},
+		{"a policy that drops pods/ephemeralcontainers", func(p []*admissionv1.ValidatingAdmissionPolicy, _ []*admissionv1.ValidatingAdmissionPolicyBinding) {
+			p[2].Spec.MatchConstraints.ResourceRules[0].Resources = []string{"pods", "pods/status", "pods/resize"}
+		}, "does not match UPDATE of pods/ephemeralcontainers"},
+		{"a policy whose rule names objects", func(p []*admissionv1.ValidatingAdmissionPolicy, _ []*admissionv1.ValidatingAdmissionPolicyBinding) {
+			p[1].Spec.MatchConstraints.ResourceRules[0].ResourceNames = []string{"one"}
+		}, "does not match UPDATE of pods"},
+		{"a policy that drops DELETE of the Cilium policy", func(p []*admissionv1.ValidatingAdmissionPolicy, _ []*admissionv1.ValidatingAdmissionPolicyBinding) {
+			p[3].Spec.MatchConstraints.ResourceRules[1].Operations = []admissionv1.OperationType{admissionv1.Create, admissionv1.Update}
+		}, "does not match DELETE of ciliumnetworkpolicies.cilium.io"},
+		{"a policy that drops the Calico rule", func(p []*admissionv1.ValidatingAdmissionPolicy, _ []*admissionv1.ValidatingAdmissionPolicyBinding) {
+			p[3].Spec.MatchConstraints.ResourceRules = p[3].Spec.MatchConstraints.ResourceRules[:2]
+		}, "does not match CREATE of networkpolicies.crd.projectcalico.org"},
+		{"a policy that matches a cluster-scoped rule only", func(p []*admissionv1.ValidatingAdmissionPolicy, _ []*admissionv1.ValidatingAdmissionPolicyBinding) {
+			scope := admissionv1.ClusterScope
+			p[0].Spec.MatchConstraints.ResourceRules[0].Scope = &scope
+		}, "does not match CREATE of pods"},
+		{"a policy with excludeResourceRules", func(p []*admissionv1.ValidatingAdmissionPolicy, _ []*admissionv1.ValidatingAdmissionPolicyBinding) {
+			p[0].Spec.MatchConstraints.ExcludeResourceRules = []admissionv1.NamedRuleWithOperations{{}}
+		}, "admission policy wardyn-adoption-pod-create excludes resources"},
+		{"a policy with matchPolicy Exact", func(p []*admissionv1.ValidatingAdmissionPolicy, _ []*admissionv1.ValidatingAdmissionPolicyBinding) {
+			p[0].Spec.MatchConstraints.MatchPolicy = matchPolicy(admissionv1.Exact)
+		}, "admission policy wardyn-adoption-pod-create does not have matchPolicy Equivalent"},
+		{"a policy with matchPolicy Equivalent passes", func(p []*admissionv1.ValidatingAdmissionPolicy, _ []*admissionv1.ValidatingAdmissionPolicyBinding) {
+			p[0].Spec.MatchConstraints.MatchPolicy = matchPolicy(admissionv1.Equivalent)
+		}, ""},
+		{"a binding with resourceRules", func(_ []*admissionv1.ValidatingAdmissionPolicy, b []*admissionv1.ValidatingAdmissionPolicyBinding) {
+			b[2].Spec.MatchResources.ResourceRules = []admissionv1.NamedRuleWithOperations{{RuleWithOperations: admissionv1.RuleWithOperations{
+				Operations: []admissionv1.OperationType{admissionv1.Delete},
+				Rule:       admissionv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"pods"}},
+			}}}
+		}, "admission policy binding wardyn-adoption-pod-released narrows the resources it matches"},
+		{"a binding with matchPolicy Exact", func(_ []*admissionv1.ValidatingAdmissionPolicy, b []*admissionv1.ValidatingAdmissionPolicyBinding) {
+			b[3].Spec.MatchResources.MatchPolicy = matchPolicy(admissionv1.Exact)
+		}, "admission policy binding wardyn-adoption-netpol does not have matchPolicy Equivalent"},
+		{"a binding selector with a term the namespace's labels fail", func(_ []*admissionv1.ValidatingAdmissionPolicy, b []*admissionv1.ValidatingAdmissionPolicyBinding) {
+			b[0].Spec.MatchResources.NamespaceSelector = &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+				{Key: labelNamespaceName, Operator: metav1.LabelSelectorOpIn, Values: []string{adoptionTestNS}},
+				{Key: "team", Operator: metav1.LabelSelectorOpDoesNotExist}}}
+		}, "admission policy binding wardyn-adoption-pod-create does not select namespace " + adoptionTestNS},
+		{"a binding selector with a NotIn term that excludes the namespace", func(_ []*admissionv1.ValidatingAdmissionPolicy, b []*admissionv1.ValidatingAdmissionPolicyBinding) {
+			b[1].Spec.MatchResources.NamespaceSelector = &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+				{Key: "team", Operator: metav1.LabelSelectorOpNotIn, Values: []string{"payments"}}}}
+		}, "admission policy binding wardyn-adoption-pod-ungate does not select namespace " + adoptionTestNS},
+		{"a binding selector on a label the namespace carries passes", func(_ []*admissionv1.ValidatingAdmissionPolicy, b []*admissionv1.ValidatingAdmissionPolicyBinding) {
+			b[1].Spec.MatchResources.NamespaceSelector = &metav1.LabelSelector{
+				MatchLabels:      map[string]string{"team": "payments"},
+				MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "env", Operator: metav1.LabelSelectorOpDoesNotExist}},
+			}
+		}, ""},
 		{"the first wrong object is named", func(p []*admissionv1.ValidatingAdmissionPolicy, b []*admissionv1.ValidatingAdmissionPolicyBinding) {
 			p[3].Spec.FailurePolicy = failurePolicy(admissionv1.Ignore)
 			b[1].Spec.ValidationActions = []admissionv1.ValidationAction{admissionv1.Audit}
@@ -190,6 +270,10 @@ func TestAdoptionPolicies(t *testing.T) {
 			c := newRecheckCluster(t)
 			installAccessReactor(c.cs, "", nil)
 			d, _ := c.boot(t, Config{AdoptionNamespaces: []string{adoptionTestNS}, AdoptionPolicyPrefix: "wardyn"})
+			if _, err := c.cs.CoreV1().Namespaces().Create(context.Background(), &corev1.Namespace{
+				ObjectMeta: metav1.ObjectMeta{Name: adoptionTestNS, Labels: map[string]string{"team": "payments"}}}, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
 			pols, binds := adoptionPolicyObjects("wardyn", adoptionTestNS)
 			tc.mutate(pols, binds)
 			createAdoptionPolicies(t, c.cs, pols, binds)
