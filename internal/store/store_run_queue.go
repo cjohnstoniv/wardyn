@@ -194,6 +194,7 @@ func (s PG) CreateQueuedRun(ctx context.Context, r types.AgentRun, e RunQueueEnt
 		return types.AgentRun{}, err
 	}
 	created.Containers = containers
+	created.PodAdoption = r.PodAdoption
 	if keep {
 		if created, err = insertLaunchIntent(ctx, tx, created, r.LaunchIntent); err != nil {
 			return types.AgentRun{}, err
