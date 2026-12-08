@@ -122,6 +122,7 @@ func (s PG) CreateRun(ctx context.Context, r types.AgentRun) (types.AgentRun, er
 			return e
 		}
 		out.Containers = r.Containers
+		out.PodAdoption = r.PodAdoption
 		if !keep {
 			return nil
 		}
@@ -130,7 +131,7 @@ func (s PG) CreateRun(ctx context.Context, r types.AgentRun) (types.AgentRun, er
 	}
 	// A run with an Idempotency-Key or extra containers takes the transaction path too, so the key and the
 	// containers bind with the insert.
-	if r.LaunchIntent != nil || len(r.Containers) > 0 || len(r.InputIDs) > 0 || hasRunCreateKey(ctx) {
+	if r.LaunchIntent != nil || len(r.Containers) > 0 || len(r.InputIDs) > 0 || r.PodAdoption != nil || hasRunCreateKey(ctx) {
 		err = s.createRunWithIntent(ctx, write)
 	} else {
 		err = s.guarded(ctx, write)
@@ -231,6 +232,7 @@ func (s PG) CreateRunUnderCap(ctx context.Context, r types.AgentRun, limit int) 
 		return types.AgentRun{}, err
 	}
 	created.Containers = r.Containers
+	created.PodAdoption = r.PodAdoption
 	if keep {
 		if created, err = insertLaunchIntent(ctx, tx, created, r.LaunchIntent); err != nil {
 			return types.AgentRun{}, err

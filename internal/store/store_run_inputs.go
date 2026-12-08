@@ -178,10 +178,15 @@ func (s PG) DeleteRunInputsOf(ctx context.Context, owner string) (int64, error) 
 }
 
 // insertRunChildren writes what hangs off the run just inserted on q, the same transaction: its extra containers
-// and the run inputs it binds.
+// the pod adoption it carries, and the run inputs it binds.
 func insertRunChildren(ctx context.Context, q queryRower, runID uuid.UUID, r types.AgentRun, containers []types.RunExtraContainer) error {
 	if err := insertRunContainers(ctx, q, runID, containers); err != nil {
 		return err
+	}
+	if r.PodAdoption != nil {
+		if err := insertRunPodAdoption(ctx, q, runID, *r.PodAdoption); err != nil {
+			return err
+		}
 	}
 	return bindRunInputs(ctx, q, runID, r.CreatedBy, r.InputIDs)
 }
