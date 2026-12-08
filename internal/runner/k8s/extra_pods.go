@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
@@ -100,8 +101,7 @@ func (d *Driver) proxiedExtrasHostRefusal(spec runner.SandboxSpec) error {
 	return nil
 }
 
-// proxiedExtrasPreflight refuses, before anything exists, what ReserveExtraRoutes refuses and a proxied extra that
-// declares no port.
+// proxiedExtrasPreflight refuses, before anything exists, what ReserveExtraRoutes refuses.
 func (d *Driver) proxiedExtrasPreflight(spec runner.SandboxSpec) error {
 	extras := proxiedExtras(spec)
 	if len(extras) == 0 {
@@ -110,15 +110,7 @@ func (d *Driver) proxiedExtrasPreflight(spec runner.SandboxSpec) error {
 	if err := d.proxiedExtrasHostRefusal(spec); err != nil {
 		return err
 	}
-	if len(extras) > extraServiceMax {
-		return fmt.Errorf("%w: %d, at most %d", errProxiedExtrasTooMany, len(extras), extraServiceMax)
-	}
-	for _, e := range extras {
-		if len(e.c.Ports) == 0 {
-			return fmt.Errorf("%w: %q declares no port", errProxiedExtrasUnsupported, e.c.Name)
-		}
-	}
-	return nil
+	return proxiedExtrasShapeRefusal(extras)
 }
 
 // createExtraPods creates each proxied extra's pod, owned by proxyPod, and returns them with their Services. A held start
@@ -126,8 +118,22 @@ func (d *Driver) proxiedExtrasPreflight(spec runner.SandboxSpec) error {
 // whose address is not the route the run's proxy config holds, is refused: the proxy enforces the config that was stored.
 func (d *Driver) createExtraPods(ctx context.Context, ns string, spec runner.SandboxSpec, agent, proxyPod *corev1.Pod) ([]extraPod, error) {
 	extras := proxiedExtras(spec)
+	if len(spec.ProxyConfig.ExtraRoutes) != len(extras) { // a route no proxied extra is behind is refused as one without a route is
+		return nil, fmt.Errorf("%w: the proxy config holds %d routes for %d proxied extra containers", errExtraRouteMismatch, len(spec.ProxyConfig.ExtraRoutes), len(extras))
+	}
 	if len(extras) == 0 {
 		return nil, nil
+	}
+	// The reserve proved NetworkPolicy and made the two policies, but a recheck since may have found the namespace
+	// unenforced (CreateSandbox's own check lets that pass under AllowUnenforcedNetPol), and a policy may be gone: no
+	// extra pod is made without its wall.
+	if err := d.proxiedNetPolRefusal(ns); err != nil {
+		return nil, err
+	}
+	for _, np := range []*networkingv1.NetworkPolicy{extraNetPol(ns, spec), extraLinkNetPol(ns, spec)} {
+		if err := d.ensureExtraNetPol(ctx, ns, np); err != nil {
+			return nil, err
+		}
 	}
 	env := d.withRunnerTrustedCA(spec.Env)
 	out := make([]extraPod, 0, len(extras))

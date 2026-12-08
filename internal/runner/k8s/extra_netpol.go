@@ -138,9 +138,34 @@ func (d *Driver) proxiedNetPolRefusal(ns string) error {
 	return fmt.Errorf("k8s: refusing a proxied extra container in namespace %q: %w (%s); a proxied extra container runs only where NetworkPolicy is proven enforced", ns, errNetPolNotProven, state)
 }
 
+// proxiedExtrasShapeRefusal refuses extras the objects cannot name or expose: more than extraServiceMax, one whose index
+// in the spec's list is extraServiceMax or more (its objects would be named past the ones teardown deletes), one that
+// declares no port (a policy rule with no port admits every port), or a port outside 1-65535.
+func proxiedExtrasShapeRefusal(extras []indexedExtra) error {
+	if len(extras) > extraServiceMax {
+		return fmt.Errorf("%w: %d, at most %d", errProxiedExtrasTooMany, len(extras), extraServiceMax)
+	}
+	for _, e := range extras {
+		if e.index >= extraServiceMax {
+			return fmt.Errorf("%w: %q is container %d of the run's list, at most %d", errProxiedExtrasTooMany, e.c.Name, e.index+1, extraServiceMax)
+		}
+		if len(e.c.Ports) == 0 {
+			return fmt.Errorf("%w: %q declares no port", errProxiedExtrasUnsupported, e.c.Name)
+		}
+		for _, p := range e.c.Ports {
+			if p < 1 || p > 65535 {
+				return fmt.Errorf("%w: %q declares port %d, outside 1-65535", errProxiedExtrasUnsupported, e.c.Name, p)
+			}
+		}
+	}
+	return nil
+}
+
 // ReserveExtraRoutes makes the objects the spec's proxied extras are reached through, and returns their routes in
 // order: the run's two policies, then a Service per extra. It creates no pod. Policies come before Services, so a
-// surviving Service always has a policy the sweep finds. A run's teardown removes what it made.
+// surviving Service always has a policy the sweep finds. A run's teardown removes what it made. Objects from a failed
+// reserve, or from a dispatch that fails before CreateSandbox, stay until the orphan sweep: no pod exists, so nothing
+// is reachable.
 func (d *Driver) ReserveExtraRoutes(ctx context.Context, _ string, spec runner.SandboxSpec) ([]proxy.ExtraRoute, error) {
 	extras := proxiedExtras(spec)
 	if len(extras) == 0 {
@@ -157,8 +182,8 @@ func (d *Driver) ReserveExtraRoutes(ctx context.Context, _ string, spec runner.S
 	if err := d.proxiedNetPolRefusal(ns); err != nil {
 		return nil, err
 	}
-	if len(extras) > extraServiceMax {
-		return nil, fmt.Errorf("%w: %d, at most %d", errProxiedExtrasTooMany, len(extras), extraServiceMax)
+	if err := proxiedExtrasShapeRefusal(extras); err != nil {
+		return nil, err
 	}
 	for _, np := range []*networkingv1.NetworkPolicy{extraNetPol(ns, spec), extraLinkNetPol(ns, spec)} {
 		if err := d.ensureExtraNetPol(ctx, ns, np); err != nil {

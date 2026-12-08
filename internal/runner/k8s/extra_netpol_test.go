@@ -222,6 +222,16 @@ func TestReserveExtraRoutesRefuses(t *testing.T) {
 				e.spec.Containers = append(e.spec.Containers, runner.ExtraContainer{Name: "x" + string(rune('a'+i)), Ports: []int{8000 + i}, Network: types.ExtraNetworkProxied})
 			}
 		}, false},
+		"a proxied extra with no port": {errProxiedExtrasUnsupported, func(t *testing.T, e *env) { e.spec.Containers[0].Ports = nil }, false},
+		"a port of zero":               {errProxiedExtrasUnsupported, func(t *testing.T, e *env) { e.spec.Containers[0].Ports = []int{0} }, false},
+		"a port above 65535":           {errProxiedExtrasUnsupported, func(t *testing.T, e *env) { e.spec.Containers[2].Ports = []int{8080, 65536} }, false},
+		"an extra at index four": {errProxiedExtrasTooMany, func(t *testing.T, e *env) {
+			e.spec.Containers = nil
+			for i := range 4 {
+				e.spec.Containers = append(e.spec.Containers, runner.ExtraContainer{Name: "s" + string(rune('a'+i)), Image: "x:1", Ports: []int{7000 + i}})
+			}
+			e.spec.Containers = append(e.spec.Containers, runner.ExtraContainer{Name: "late", Image: "x:1", Ports: []int{9000}, Network: types.ExtraNetworkProxied})
+		}, false},
 		"a foreign Service of the name": {errExtraServiceNotOurs, func(t *testing.T, e *env) {
 			svc := extraService(testNamespace, e.spec, indexedExtra{0, e.spec.Containers[0]})
 			svc.Spec.ClusterIP = "10.96.40.9"

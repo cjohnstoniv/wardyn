@@ -31,7 +31,9 @@ func (s *Server) reserveExtraRoutes(ctx context.Context, run types.AgentRun, spe
 	}
 	var routes []proxy.ExtraRoute
 	var err error
-	if rr, ok := s.cfg.Runner.(runner.ExtraRouteReserver); !ok {
+	if run.RunnerID != nil { // placed on a registered runner: it never hosts a proxied extra
+		err = runner.ErrExtraContainersUnsupported
+	} else if rr, ok := s.cfg.Runner.(runner.ExtraRouteReserver); !ok {
 		err = errors.New("the runner reserves no extra container routes")
 	} else if routes, err = rr.ReserveExtraRoutes(ctx, run.RunnerPoolExecutor, *spec); err == nil && !extraRoutesMatch(proxied, routes) {
 		err = errors.New("the reserved routes do not match the run's proxied extra containers")

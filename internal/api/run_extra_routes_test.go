@@ -180,3 +180,35 @@ func TestReserveExtraRoutesFailsClosed(t *testing.T) {
 		})
 	}
 }
+
+// TestReserveExtraRoutesRefusesRegisteredRunner: a run placed on a registered runner never hosts a proxied extra, so
+// the reserver is not asked and the run fails with its row.
+func TestReserveExtraRoutesRefusesRegisteredRunner(t *testing.T) {
+	spec, routes := extraRoutesSpec(uuid.Nil)
+	rr := &reserverRunner{fakeRunner: &fakeRunner{}, routes: routes}
+	srv, pcs, audit, run := extraRoutesFixture(t, rr)
+	id := uuid.New()
+	run.RunnerID = &id
+	spec.RunID = run.ID
+	stopped := 0
+	if srv.reserveExtraRoutes(context.Background(), run, &spec, func() { stopped++ }) {
+		t.Fatal("the reserve passed for a run on a registered runner")
+	}
+	if rr.calls != 0 {
+		t.Errorf("the reserver was called %d times, want none", rr.calls)
+	}
+	if stopped != 1 || pcs.State() != types.RunFailed || spec.ProxyConfig.ExtraRoutes != nil {
+		t.Errorf("lease stopped %d times, state %s, routes %v: want the lease stopped once, the run failed and no routes pinned", stopped, pcs.State(), spec.ProxyConfig.ExtraRoutes)
+	}
+	ev := findAudit(audit.snapshot(), run.ID, "run.create", "failure")
+	if ev == nil {
+		t.Fatal("no run.create failure row")
+	}
+	var data map[string]any
+	if err := json.Unmarshal(ev.Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	if data["error"] != extraRoutesNotPrepared || data["reason"] != "sandbox_create" || data["step"] != auditStepReserveExtraRoutes {
+		t.Errorf("row %s, want the sentence, reason sandbox_create and the step", ev.Data)
+	}
+}

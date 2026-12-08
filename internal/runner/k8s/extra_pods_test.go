@@ -19,6 +19,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 
@@ -227,6 +228,12 @@ func TestBuildExtraPodTakesThePlacement(t *testing.T) {
 // agent runs; the agent pod has no container for it.
 func TestCreateSandbox_ProxiedExtraInItsOwnPod(t *testing.T) {
 	d, cs, f := newMCPTestDriver(t, Config{})
+	cs.PrependReactor("create", "services", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		if svc, ok := a.(clienttesting.CreateAction).GetObject().(*corev1.Service); ok && svc.UID == "" {
+			svc.UID = k8stypes.UID("uid-" + svc.Name)
+		}
+		return false, nil, nil
+	})
 	spec := proxiedExtraSpec()
 	sb := createProxiedRun(t, d, cs, f, &spec)
 
@@ -253,6 +260,13 @@ func TestCreateSandbox_ProxiedExtraInItsOwnPod(t *testing.T) {
 	}
 	if len(slice.Endpoints) != 1 || !slices.Equal(slice.Endpoints[0].Addresses, []string{extraPodTestIP}) {
 		t.Errorf("endpoints %+v, want the extra pod's address %s", slice.Endpoints, extraPodTestIP)
+	}
+	svc, err := cs.CoreV1().Services(testNamespace).Get(context.Background(), extraSvcName(spec.RunID, 0), metav1.GetOptions{})
+	if err != nil || svc.UID == "" {
+		t.Fatalf("the extra's Service %+v: %v; want one with a UID", svc, err)
+	}
+	if len(slice.OwnerReferences) != 1 || slice.OwnerReferences[0].Kind != "Service" || slice.OwnerReferences[0].UID != svc.UID {
+		t.Errorf("slice owner references %+v, want the Service %s", slice.OwnerReferences, svc.UID)
 	}
 
 	acts := mcpActions(cs)
@@ -640,5 +654,112 @@ func TestStopConfirmingCoversExtraPods(t *testing.T) {
 	}
 	if _, policies := gateRunObjects(t, r.cs, r.spec.RunID); policies == 0 {
 		t.Error("the NetworkPolicies went while an extra pod was still terminating")
+	}
+}
+
+// The reserve proved NetworkPolicy, but a recheck between it and the create may have found the namespace unenforced, which
+// CreateSandbox lets pass under AllowUnenforcedNetPol: an untrusted extra image gets no pod without its wall.
+func TestCreateSandbox_ProxiedExtraRefusedWhenNetPolUnenforced(t *testing.T) {
+	d, cs, f := newMCPTestDriver(t, Config{AllowUnenforcedNetPol: true})
+	spec := proxiedExtraSpec()
+	installProxyIPReactor(t, cs, "10.244.0.21")
+	reserveProxiedExtras(t, d, f, &spec)
+	setMCPNetPol(d, netPolUnenforced)
+	cs.ClearActions()
+	_, err := d.CreateSandbox(context.Background(), spec)
+	if !errors.Is(err, errNetPolNotProven) {
+		t.Fatalf("CreateSandbox: %v, want errNetPolNotProven", err)
+	}
+	for _, a := range mcpActions(cs) {
+		if a.verb == "create" && a.res == "pods" && strings.HasPrefix(a.name, "wardyn-extra-") {
+			t.Errorf("an unenforced namespace still got the extra pod %s", a.name)
+		}
+	}
+}
+
+// A policy of the run's extras deleted after the reserve is made again before the extra's pod, each of the two.
+func TestCreateSandbox_ProxiedExtraRecreatesDeletedPolicy(t *testing.T) {
+	for name, polName := range map[string]func(uuid.UUID) string{"the extra pods' policy": extraNetPolName, "the proxy pod's policy": extraLinkNetPolName} {
+		t.Run(name, func(t *testing.T) {
+			d, cs, f := newMCPTestDriver(t, Config{})
+			spec := proxiedExtraSpec()
+			installProxyIPReactor(t, cs, "10.244.0.21")
+			installPodContainersReactor(t, cs, nil)
+			installExtraPodReactor(cs)
+			reserveProxiedExtras(t, d, f, &spec)
+			nps := cs.NetworkingV1().NetworkPolicies(testNamespace)
+			if err := nps.Delete(context.Background(), polName(spec.RunID), metav1.DeleteOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := d.CreateSandbox(context.Background(), spec); err != nil {
+				t.Fatalf("CreateSandbox: %v", err)
+			}
+			if _, err := nps.Get(context.Background(), polName(spec.RunID), metav1.GetOptions{}); err != nil {
+				t.Errorf("the policy %s was not made again: %v", polName(spec.RunID), err)
+			}
+		})
+	}
+}
+
+// The routes in the run's proxy config and its proxied extras must match both ways: a route no proxied extra is behind is
+// refused as an extra with no route is, even for a run with no proxied extra at all, and no pod is made.
+func TestCreateSandbox_ExtraRoutesWithoutProxiedExtraRefused(t *testing.T) {
+	stray := proxy.ExtraRoute{Name: "ghost", Addr: "10.96.40.77", Ports: []int{9999}}
+	for name, mutate := range map[string]func(spec *runner.SandboxSpec){
+		"a run with no extra": func(s *runner.SandboxSpec) { s.Containers = nil; s.ProxyConfig.ExtraRoutes = []proxy.ExtraRoute{stray} },
+		"a run with only a shared one": func(s *runner.SandboxSpec) {
+			s.Containers[0].Network = ""
+			s.ProxyConfig.ExtraRoutes = []proxy.ExtraRoute{stray}
+		},
+		"a proxied extra and one more": func(s *runner.SandboxSpec) { s.ProxyConfig.ExtraRoutes = append(s.ProxyConfig.ExtraRoutes, stray) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, cs, f := newMCPTestDriver(t, Config{})
+			spec := proxiedExtraSpec()
+			installProxyIPReactor(t, cs, "10.244.0.21")
+			reserveProxiedExtras(t, d, f, &spec)
+			mutate(&spec)
+			cs.ClearActions()
+			_, err := d.CreateSandbox(context.Background(), spec)
+			if !errors.Is(err, errExtraRouteMismatch) {
+				t.Fatalf("CreateSandbox: %v, want errExtraRouteMismatch", err)
+			}
+			for _, a := range mcpActions(cs) {
+				if a.verb == "create" && a.res == "pods" && (strings.HasPrefix(a.name, "wardyn-extra-") || strings.HasPrefix(a.name, agentPodNamePrefix)) {
+					t.Errorf("a refused run created %s", a.name)
+				}
+			}
+		})
+	}
+}
+
+// The agent pod gets the work folder's emptyDir for a shared extra even with no disk size, and not for a proxied one,
+// which has a pod of its own and mounts nothing.
+func TestCreateSandbox_WorkFolderOnlyForSharedExtra(t *testing.T) {
+	for name, c := range map[string]struct {
+		network string
+		want    bool
+	}{"a proxied extra alone": {types.ExtraNetworkProxied, false}, "a shared extra alone": {"", true}} {
+		t.Run(name, func(t *testing.T) {
+			d, cs, f := newMCPTestDriver(t, Config{})
+			spec := proxiedExtraSpec()
+			spec.Resources.DiskMiB = 0
+			spec.Drives = nil
+			spec.Containers[0].Network = c.network
+			installProxyIPReactor(t, cs, "10.244.0.21")
+			installPodContainersReactor(t, cs, nil)
+			installExtraPodReactor(cs)
+			if c.network != "" {
+				reserveProxiedExtras(t, d, f, &spec)
+			}
+			sb, err := d.CreateSandbox(context.Background(), spec)
+			if err != nil {
+				t.Fatalf("CreateSandbox: %v", err)
+			}
+			got := slices.ContainsFunc(getTestPod(t, cs, sb.Ref).Spec.Volumes, func(v corev1.Volume) bool { return v.Name == scratchWorkVolumeName })
+			if got != c.want {
+				t.Errorf("agent pod has the %s volume: %v, want %v", scratchWorkVolumeName, got, c.want)
+			}
+		})
 	}
 }
