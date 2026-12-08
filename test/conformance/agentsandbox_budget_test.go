@@ -88,7 +88,7 @@ func TestAgentSandboxCaseBudgetsFitTheJobTimeout(t *testing.T) {
 		t.Fatalf("parse timeout-minutes: %v", err)
 	}
 	total, measured, listed := ASMeasuredSuite, 0, map[string]bool{}
-	for _, name := range regexp.MustCompile(`Test\w+`).FindAllString(find(`(?s)for t in (.*?); do`)[1], -1) {
+	for _, name := range regexp.MustCompile(`Test\w+`).FindAllString(find(`(?s)The agent-sandbox cases ran and passed.*?for t in (.*?); do`)[1], -1) {
 		listed[name] = true
 		if w, ok := agentSandboxWorstCase[name]; ok {
 			total += w
