@@ -150,7 +150,12 @@ func sandboxSpecChanged(sb *unstructured.Unstructured) bool { return sb.GetGener
 
 // hasAgentLabels reports whether labels carry every label runID's NetworkPolicies select its agent by.
 func hasAgentLabels(labels map[string]string, runID uuid.UUID) bool {
-	for k, v := range wardynLabels(runID, componentAgent, nil) {
+	return hasRunLabels(labels, runID, componentAgent)
+}
+
+// hasRunLabels reports whether labels carry every label runID's pod of the component is made with.
+func hasRunLabels(labels map[string]string, runID uuid.UUID, component string) bool {
+	for k, v := range wardynLabels(runID, component, nil) {
 		if labels[k] != v {
 			return false
 		}

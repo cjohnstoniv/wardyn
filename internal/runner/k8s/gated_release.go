@@ -223,7 +223,8 @@ func (d *Driver) ReleaseGate(ctx context.Context, rel runner.GateRelease) error 
 	case ending:
 		return d.failHeld(ctx, runID, e, notReleased("a teardown of %q has begun", rel.Ref), time.Time{})
 	}
-	if err := d.releaseExtraPods(ctx, runID, e, rel.PolicyGeneration); err != nil { // the extras go first
+	sent, err := d.releaseExtraPods(ctx, runID, e, rel.PolicyGeneration) // the extras go first
+	if err != nil {
 		return d.failHeld(ctx, runID, e, err, time.Time{})
 	}
 	var limit time.Time
@@ -231,7 +232,7 @@ func (d *Driver) ReleaseGate(ctx context.Context, rel runner.GateRelease) error 
 		retry, err := d.releaseAttempt(ctx, runID, e, rel, attempt, &limit)
 		switch {
 		case err != nil:
-			return d.failHeld(ctx, runID, e, err, limit)
+			return d.failHeld(ctx, runID, e, afterExtraSent(sent, err), limit)
 		case !retry:
 			return nil
 		}

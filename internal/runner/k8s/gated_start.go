@@ -419,7 +419,10 @@ func (d *Driver) heldSandbox(spec runner.SandboxSpec, e *heldPod, enforced types
 // annotation and no node; for the real create also a UID and a phase not past Pending. A container
 // admission added is accepted: it is held with the rest, and the entry records it. A dry run that fails
 // made no pod, so that run did not start; a real create that fails may have, before Wardyn read it.
-func gateHeldAt(pod *corev1.Pod, created bool) error {
+func gateHeldAt(pod *corev1.Pod, created bool) error { return gateHeldOf(pod, created, "agent pod") }
+
+// gateHeldOf is gateHeldAt for the pod that subject names in the failure's text.
+func gateHeldOf(pod *corev1.Pod, created bool, subject string) error {
 	var what string
 	switch {
 	case len(pod.Spec.SchedulingGates) != 1 || pod.Spec.SchedulingGates[0].Name != readbackGate:
@@ -436,9 +439,9 @@ func gateHeldAt(pod *corev1.Pod, created bool) error {
 		return nil
 	}
 	if !created {
-		return fmt.Errorf("k8s: agent pod: this run did not start: the cluster's admission would not keep its pod held for Wardyn's policy check (%s), so Wardyn did not create it. Ask your administrator", what)
+		return fmt.Errorf("k8s: %s: this run did not start: the cluster's admission would not keep its pod held for Wardyn's policy check (%s), so Wardyn did not create it. Ask your administrator", subject, what)
 	}
-	return fmt.Errorf("k8s: agent pod: the cluster did not keep this run's pod held for Wardyn's policy check (%s), so it may have started before Wardyn checked it. Wardyn tried to remove it. Ask your administrator", what)
+	return fmt.Errorf("k8s: %s: the cluster did not keep this run's pod held for Wardyn's policy check (%s), so it may have started before Wardyn checked it. Wardyn tried to remove it. Ask your administrator", subject, what)
 }
 
 // gateStateOf is Status's GateState: "held" or "released" from the pod's gate annotation, else "".

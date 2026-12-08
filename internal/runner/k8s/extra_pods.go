@@ -34,11 +34,12 @@ import (
 
 var errExtraRouteMismatch = errors.New("k8s: a proxied extra container's Service is not the route the run's proxy holds")
 
-// extraPod is one proxied extra container's pod as created: its name, uid, its container's name, the images the create
-// answered (a held pod's release checks them) and the Service it is reached through.
+// extraPod is one proxied extra container's pod as created: its name, uid, its container's name, the images of its
+// containers and init containers the create answered (a held pod's release checks them) and the Service it is reached
+// through.
 type extraPod struct {
 	name, uid, container string
-	images               []string
+	images, initImages   []string
 	svc                  *corev1.Service
 }
 
@@ -136,8 +137,8 @@ func (d *Driver) createExtraPods(ctx context.Context, ns string, spec runner.San
 		}
 	}
 	env := d.withRunnerTrustedCA(spec.Env)
-	out := make([]extraPod, 0, len(extras))
-	for _, e := range extras {
+	pods, svcs := make([]*corev1.Pod, len(extras)), make([]*corev1.Service, len(extras))
+	for i, e := range extras {
 		svc, err := d.clientset.CoreV1().Services(ns).Get(ctx, extraSvcName(spec.RunID, e.index), metav1.GetOptions{})
 		if err != nil {
 			return nil, fmt.Errorf("k8s: read the Service of proxied extra container %q: %w", e.c.Name, err)
@@ -148,22 +149,42 @@ func (d *Driver) createExtraPods(ctx context.Context, ns string, spec runner.San
 		if !extraRouteHeld(spec.ProxyConfig.ExtraRoutes, e.c, svc.Spec.ClusterIP) {
 			return nil, fmt.Errorf("%w: %q", errExtraRouteMismatch, e.c.Name)
 		}
-		pod := d.buildExtraPod(agent, proxyPod, spec, e.index, env)
+		pods[i], svcs[i] = d.buildExtraPod(agent, proxyPod, spec, e.index, env), svc
 		if spec.GateAgent { // held with the agent: released only when the agent's release is
-			holdPod(pod)
+			holdPod(pods[i])
 		}
-		created, err := d.createPod(ctx, spec.RunID, componentExtra, pod)
+	}
+	if spec.GateAgent { // every held pod's admission is read before any is made, as the agent's is
+		for i, e := range extras {
+			dry, err := d.clientset.CoreV1().Pods(ns).Create(ctx, pods[i], metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
+			if err == nil {
+				err = gateHeldOf(dry, false, extraSubject(e.c.Name))
+			}
+			if err != nil {
+				return nil, fmt.Errorf("k8s: create the pod of proxied extra container %q held (dry run): %w", e.c.Name, err)
+			}
+		}
+	}
+	out := make([]extraPod, 0, len(extras))
+	for i, e := range extras {
+		created, err := d.createPod(ctx, spec.RunID, componentExtra, pods[i])
 		if err != nil {
 			return nil, fmt.Errorf("k8s: create the pod of proxied extra container %q: %w", e.c.Name, err)
 		}
 		if spec.GateAgent {
-			if err := gateHeldAt(created, true); err != nil {
-				return nil, fmt.Errorf("k8s: proxied extra container %q: %w", e.c.Name, err)
+			if err := gateHeldOf(created, true, extraSubject(e.c.Name)); err != nil {
+				return nil, err
 			}
 		}
-		out = append(out, extraPod{name: created.Name, uid: string(created.UID), container: e.c.Name, images: containerImages(created.Spec.Containers), svc: svc})
+		out = append(out, extraPod{name: created.Name, uid: string(created.UID), container: e.c.Name,
+			images: containerImages(created.Spec.Containers), initImages: containerImages(created.Spec.InitContainers), svc: svcs[i]})
 	}
 	return out, nil
+}
+
+// extraSubject names an extra's pod in a gate failure.
+func extraSubject(container string) string {
+	return fmt.Sprintf("the pod of proxied extra container %q", container)
 }
 
 // extraRouteHeld reports whether routes hold the extra at addr (its Service's address) with its declared ports.
@@ -186,6 +207,9 @@ func (d *Driver) startExtraPods(ctx context.Context, clock *startClock, ns strin
 		if err != nil {
 			return fmt.Errorf("k8s: read the pod of proxied extra container %q: %w", p.container, err)
 		}
+		if string(pod.UID) != p.uid {
+			return fmt.Errorf("k8s: proxied extra container %q is not the pod this run created (metadata.uid)", p.container)
+		}
 		if pod.Status.PodIP == "" {
 			return fmt.Errorf("k8s: proxied extra container %q is running with no pod address", p.container)
 		}
@@ -199,7 +223,7 @@ func (d *Driver) startExtraPods(ctx context.Context, clock *startClock, ns strin
 // extraGateReleasable reports the first field that shows a held extra pod is not the pod this process created and still
 // holds, or "" when its release may go on. The checks are those of gateReleasable for the agent pod: the entry's UID, not
 // being deleted, held by exactly the readback gate, hold not lost, Pending, the run's extra labels, the images the
-// create recorded and the hold's time bound.
+// create recorded (init containers and containers) and the hold's time bound.
 func (d *Driver) extraGateReleasable(pod *corev1.Pod, x extraPod, runID uuid.UUID, now time.Time) string {
 	bound := pod.CreationTimestamp.Add(d.cfg.StartTimeout + d.cfg.CapacityWait + gateHoldSlack)
 	switch {
@@ -216,8 +240,10 @@ func (d *Driver) extraGateReleasable(pod *corev1.Pod, x extraPod, runID uuid.UUI
 	switch {
 	case pod.Status.Phase != corev1.PodPending:
 		return "status.phase"
-	case !hasLabels(pod.Labels, wardynLabels(runID, componentExtra, nil)):
+	case !hasRunLabels(pod.Labels, runID, componentExtra):
 		return "metadata.labels"
+	case !slices.Equal(containerImages(pod.Spec.InitContainers), x.initImages):
+		return "spec.initContainers"
 	case !slices.Equal(containerImages(pod.Spec.Containers), x.images):
 		return "spec.containers"
 	case now.After(bound):
@@ -228,52 +254,72 @@ func (d *Driver) extraGateReleasable(pod *corev1.Pod, x extraPod, runID uuid.UUI
 
 // releaseExtraPods removes the readback gate of each of the held run's extra pods, in order, before the agent's own
 // release. One that is not as it was created, or whose patch is refused or unanswered, fails the release: the agent
-// stays held, and the run's teardown removes every pod.
-func (d *Driver) releaseExtraPods(ctx context.Context, runID uuid.UUID, e *heldPod, gen int) error {
+// stays held, and the run's teardown removes every pod. sent is true once an extra's patch applied or went unanswered:
+// from then on no error says the release did not apply (afterExtraSent).
+func (d *Driver) releaseExtraPods(ctx context.Context, runID uuid.UUID, e *heldPod, gen int) (sent bool, err error) {
 	for _, x := range e.extraPods {
 		for attempt := 1; ; attempt++ {
-			retry, err := d.releaseExtraPod(ctx, runID, e, x, gen, attempt)
+			retry, patched, err := d.releaseExtraPod(ctx, runID, e, x, gen, attempt)
+			sent = sent || patched
 			if err != nil {
-				return err
+				return sent, afterExtraSent(sent, err)
 			}
 			if !retry {
 				break
 			}
 		}
 	}
-	return nil
+	return sent, nil
 }
 
-// releaseExtraPod reads extra pod x, checks it (extraGateReleasable) and sends one release patch. retry is a definite
-// refusal of the patch with attempts left.
-func (d *Driver) releaseExtraPod(ctx context.Context, runID uuid.UUID, e *heldPod, x extraPod, gen, attempt int) (retry bool, err error) {
+// afterExtraSent is err once an extra's patch has applied or gone unanswered: the extra may be running, so a release
+// failure no longer reads as one that provably did not apply.
+func afterExtraSent(sent bool, err error) error {
+	if !sent || !errors.Is(err, runner.ErrGateNotReleased) {
+		return err
+	}
+	return fmt.Errorf("k8s: release gate: an extra pod's gate was removed, so the run may have started: %v", err)
+}
+
+// releaseExtraPod reads extra pod x, checks it (extraGateReleasable) and sends one release patch, under the entry's
+// mutex from the check of ending until the patch answers. retry is a definite refusal of the patch with attempts left;
+// patched is true when the patch applied or its answer is unknown.
+func (d *Driver) releaseExtraPod(ctx context.Context, runID uuid.UUID, e *heldPod, x extraPod, gen, attempt int) (retry, patched bool, err error) {
 	pod, err := d.readPod(ctx, e.ns, x.name)
 	if err != nil {
-		return false, notReleased("read the held extra pod %s: %w", x.name, err)
+		return false, false, notReleased("read the held extra pod %s: %w", x.name, err)
 	}
 	if field := d.extraGateReleasable(pod, x, runID, e.clock.now()); field != "" {
 		if lost := gateHoldLost(pod); lost != "" && string(pod.UID) == x.uid {
-			return false, holdLost(lost)
+			return false, false, holdLost(lost)
 		}
-		return false, notReleased("the held extra pod %s is not as it was created (%s)", x.name, field)
+		return false, false, notReleased("the held extra pod %s is not as it was created (%s)", x.name, field)
 	}
 	patch, err := releasePatch(x.uid, pod.ResourceVersion, gen)
 	if err != nil {
-		return false, notReleased("build the patch: %w", err)
+		return false, false, notReleased("build the patch: %w", err)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.ending { // a teardown began since the read: nothing of this extra was sent
+		return false, false, notReleased("a teardown of the held run has begun")
 	}
 	_, perr := d.clientset.CoreV1().Pods(e.ns).Patch(ctx, x.name, k8stypes.JSONPatchType, patch, metav1.PatchOptions{})
 	switch {
 	case perr == nil:
-		return false, nil
+		return false, true, nil
 	case apierrors.IsInvalid(perr) || apierrors.IsConflict(perr):
 		if attempt < ungateAttempts {
-			return true, nil
+			return true, false, nil
 		}
-		return false, notReleased("the extra pod %s changed under every patch: %w", x.name, perr)
-	case apierrors.IsForbidden(perr):
-		d.invalidateGatedStart(fmt.Sprintf("the API server refused to patch pods in %q (a missing pods: patch grant or an admission policy)", e.ns))
+		return false, false, notReleased("the extra pod %s changed under every patch: %w", x.name, perr)
+	case ungateRefused(perr):
+		if apierrors.IsForbidden(perr) {
+			d.invalidateGatedStart(fmt.Sprintf("the API server refused to patch pods in %q (a missing pods: patch grant or an admission policy)", e.ns))
+		}
+		return false, false, notReleased("the API server refused the release of the extra pod %s: %w", x.name, perr)
 	}
-	return false, notReleased("the release of the extra pod %s did not complete: %w", x.name, perr)
+	return false, true, fmt.Errorf("k8s: release gate: the release of the extra pod %s did not complete, so it may have applied: %w", x.name, perr)
 }
 
 // releasePatch is the JSON patch that releases a held pod: it tests the pod's uid, resourceVersion, gate and annotation,
@@ -287,14 +333,4 @@ func releasePatch(uid, resourceVersion string, gen int) ([]byte, error) {
 		{Op: "replace", Path: "/metadata/annotations/wardyn.dev~1readback-gate", Value: gateReleasedPrefix + strconv.Itoa(gen)},
 		{Op: "remove", Path: "/spec/schedulingGates"},
 	})
-}
-
-// hasLabels reports whether have carries every label of want.
-func hasLabels(have, want map[string]string) bool {
-	for k, v := range want {
-		if have[k] != v {
-			return false
-		}
-	}
-	return true
 }
