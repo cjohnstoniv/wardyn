@@ -213,7 +213,7 @@ func (p *Proxy) handleMCPBroker(w http.ResponseWriter, r *http.Request) {
 	if s := p.mcp.server(key); s != nil {
 		x.server, host, port = s, s.host, s.port
 	}
-	x.req = egress.Request{AuditReservation: spoolTicket(r.Context()), Call: callOf(r.Context()), RunID: p.runID, Host: host, Port: port,
+	x.req = egress.Request{AuditReservation: spoolTicket(r.Context()), Reserved: reservationOf(r.Context()), Call: callOf(r.Context()), RunID: p.runID, Host: host, Port: port,
 		Method: strings.ToUpper(r.Method), Path: mcpRedactedPath(harness, key), Time: p.now(), Relayed: p.relayLane(r.Context())}
 	switch {
 	case harness == "":

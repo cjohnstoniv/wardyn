@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -61,6 +62,32 @@ type Request struct {
 	// TLS is the key-exchange evidence of the connections this request crossed, proxy-local and never sent:
 	// the sink lifts it into DecisionLog.AgentTLSGroup and OriginTLSGroup. Nil outside a terminated tunnel.
 	TLS *TLSEvidence `json:"-"`
+	// Reserved is where the control-plane record kept for this request before it was sent is noted, shared by every
+	// row the request writes, proxy-local and never sent: the sink lifts its id into DecisionLog.Reservation when
+	// it emits the row. Nil when the run reserves nothing.
+	Reserved *Reservation `json:"-"`
+}
+
+// Reservation holds the id of the record the control plane kept for a request before the proxy sent it. A row is
+// built before the send and emitted after it, so the id is read when the row is emitted.
+type Reservation struct{ id atomic.Pointer[uuid.UUID] }
+
+// Set records id as the latest reservation of the request.
+func (r *Reservation) Set(id uuid.UUID) {
+	if r != nil {
+		r.id.Store(&id)
+	}
+}
+
+// ID is the latest reservation recorded, uuid.Nil when there is none or r is nil.
+func (r *Reservation) ID() uuid.UUID {
+	if r == nil {
+		return uuid.Nil
+	}
+	if id := r.id.Load(); id != nil {
+		return *id
+	}
+	return uuid.Nil
 }
 
 // DecisionLog is the structured record streamed to the control plane for

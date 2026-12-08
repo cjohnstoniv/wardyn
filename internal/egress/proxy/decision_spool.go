@@ -285,6 +285,9 @@ func (p *Proxy) admitSpoolHTTP(w http.ResponseWriter, r *http.Request, mitmHost 
 		return nil, nil
 	}
 	if p.sink == nil || (p.sink.local == nil && p.sink.remote == nil) {
+		if p.reserve != nil {
+			r = r.WithContext(withReservationHolder(r.Context()))
+		}
 		return r, func() {}
 	}
 	// JSON can expand one control byte into six. Refuse an oversized target
@@ -554,7 +557,11 @@ func configuredDecisionSink(cfg *Config, token *tokenSource, client *http.Client
 		}
 		return s, err
 	}
-	return newRunDecisionSink(cfg.RunID, cfg.ControlPlaneURL, token, cfg.DecisionBufferSize, client, out), nil
+	s := newRunDecisionSink(cfg.RunID, cfg.ControlPlaneURL, token, cfg.DecisionBufferSize, client, out)
+	if cfg.ReserveMustRecord {
+		s.reserveAt = newReserver(cfg.ControlPlaneURL, token, client)
+	}
+	return s, nil
 }
 
 // preparedSpool refuses a spool directory wardyn-runnerd did not prepare. Only a wardyn-runnerd from 0.9.3-rc.2

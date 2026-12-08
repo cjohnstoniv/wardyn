@@ -89,6 +89,10 @@ type decisionSink struct {
 
 	// activityIgnore is Config.ActivityIgnoreHosts: an allowed request to one of these does not move the marker.
 	activityIgnore []string
+
+	// reserveAt is set by configuredDecisionSink on the control-plane sink only, when Config.ReserveMustRecord is on;
+	// the proxy takes it (newProxy). It is never set beside a remote or a local sink.
+	reserveAt *reserver
 }
 
 func newDecisionSink(controlPlaneURL string, token *tokenSource, bufferSize int, client *http.Client, out io.Writer) *decisionSink {
@@ -168,6 +172,9 @@ func (s *decisionSink) emit(log egress.DecisionLog) {
 		log.SpanID = ""
 	}
 	s.stampTLS(&log)
+	if id := log.Request.Reserved.ID(); id != uuid.Nil && s.remote == nil && s.local == nil { // only the control-plane sink: a runner's spool record never carries it
+		log.Reservation = &id
+	}
 	s.stampRefusal(&log)
 	s.stampCandidate(&log)
 	s.stampPolicyVersion(&log)

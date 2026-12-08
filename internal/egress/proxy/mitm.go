@@ -427,6 +427,10 @@ func (p *Proxy) mitmConnect(w http.ResponseWriter, r *http.Request, host string,
 	connDone := make(chan struct{})
 	var connOnce sync.Once
 	base := vmnetLaneOnly(r.Context())
+	if seen != nil && seen.ApprovalID != nil {
+		// An approval opened this tunnel: its inner requests are released by it.
+		base = withApprovalReleased(base, seen.ApprovalID)
+	}
 	srv := &http.Server{
 		// Every inner request's context derives from this, so a relayed CONNECT's inner requests are Relayed too.
 		BaseContext: func(net.Listener) context.Context { return base },

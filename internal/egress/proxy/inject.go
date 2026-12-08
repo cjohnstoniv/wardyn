@@ -704,10 +704,11 @@ var tlsConventionalPorts = map[int]bool{443: true, 8443: true, 9443: true}
 
 // applyInjection is the plain forward lane's credential injection, split deliberately: the proxy
 // decides whether the transport may carry a brokered credential (needs policy/vendor table), the
-// injector decides whether a rule matches the host. A host with no rule is left untouched either way.
-func (p *Proxy) applyInjection(req *http.Request, host string, port int) {
+// injector decides whether a rule matches the host. A host with no rule is left untouched either way. It reports
+// whether it put a credential on req, or a header of a configured gateway's that may carry one.
+func (p *Proxy) applyInjection(req *http.Request, host string, port int) bool {
 	if req.URL == nil || !p.injectableTransport(req.URL.Scheme, host, port) {
-		return
+		return false
 	}
 	// The same routing-header strip the brokered and terminated-tunnel lanes run, before the
 	// rule's credential attaches: the rule's own header is the one it keeps.
@@ -716,33 +717,37 @@ func (p *Proxy) applyInjection(req *http.Request, host string, port int) {
 		owned = h.name
 	}
 	p.stripGatewayRoutingHeaders(req.Header, host, owned)
-	p.inject.apply(req, host, port)
+	injected := p.inject.apply(req, host, port)
+	extra := p.extraHeadersApply(host, port, req.URL.Scheme == "https")
 	p.applyExtraHeaders(req.Header, host, port, req.URL.Scheme == "https", owned)
+	return injected || extra
 }
 
 // apply strips the sandbox's own credential headers and sets the injected one if an exactly-allowed
 // rule matches req's host (plain-HTTP path; a dynamic entry failing re-resolve just isn't injected —
-// dynamic credentials target the TLS-MITM path, which fails closed via resolve).
-func (i *injector) apply(req *http.Request, host string, port int) {
+// dynamic credentials target the TLS-MITM path, which fails closed via resolve). It reports whether it injected.
+func (i *injector) apply(req *http.Request, host string, port int) bool {
 	h, ok, err := i.resolve(host)
 	if err != nil || !ok {
-		return
+		return false
 	}
 	tls := strings.EqualFold(req.URL.Scheme, "https")
 	if h.placeholder != "" {
 		if i.allowsInjection(host, port, tls, req.Method, req.URL.Path, req.URL.EscapedPath(), req.URL.RawQuery) {
 			fillPlaceholder(req.Header, h)
+			return true
 		}
-		return
+		return false
 	}
 	// A host-owned rule: strip always, inject only where the rule's PIN allows — same two decisions the
 	// MITM lane makes, or the pin is bypassable by skipping TLS. A placeholder replacement (above)
 	// deliberately keeps the scheme and the other headers.
 	stripSandboxCredentials(req.Header, h.name)
 	if !i.allowsInjection(host, port, tls, req.Method, req.URL.Path, req.URL.EscapedPath(), req.URL.RawQuery) {
-		return
+		return false
 	}
 	req.Header.Set(h.name, h.value)
+	return true
 }
 
 // fillPlaceholder swaps a placeholder rule's bytes for its secret in the rule's own header

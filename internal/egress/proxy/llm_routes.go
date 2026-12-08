@@ -327,6 +327,9 @@ func (p *Proxy) forwardInspectedLLM(w http.ResponseWriter, r *http.Request, host
 		gatewayToken = outReq.Header.Get(gatewayIdentityHeader)
 		outReq.Host = hostport
 		outReq.Header.Del("Host")
+		if hdr == nil && gatewayRoute == nil && !p.extraHeadersApply(host, port, upstreamURL.Scheme == "https") {
+			outReq = outReq.WithContext(withBareSend(outReq.Context())) // the agent's own credential, if any, goes as it is
+		}
 
 		// Emitted only AFTER a successful round-trip: a failed dial must NOT
 		// over-report an allow.

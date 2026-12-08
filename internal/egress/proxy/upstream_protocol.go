@@ -323,6 +323,10 @@ func (p *Proxy) roundTripUpstream(req *http.Request) (resp *http.Response, err e
 		p.noteOwnSendPQRefusal(req, err)
 		return nil, err
 	}
+	// After every check that can refuse without sending, before the trace is stamped and the call counts as sent.
+	if err = p.reserveOutbound(req); err != nil {
+		return nil, err
+	}
 	p.stampTrace(req, false)
 	callOf(req.Context()).Sent(p.now())
 	defer func() {

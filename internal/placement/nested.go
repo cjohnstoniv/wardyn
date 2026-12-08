@@ -30,7 +30,8 @@ var nestedFields = map[reflect.Type][]string{
 		// same proxy's list of its MCP server's own secret values, to scrub from answers; a run's proxy is refused it.
 		// EgressCandidate is the unit's candidate allowlist: it labels allowed requests and carries no credential.
 		// TLSPostQuantum is the organisation's egress.tls.post_quantum: it only refuses origins and carries no credential.
-		// ReserveMustRecord has the proxy reserve its must-record sends at the control plane first: it sets no credential.
+		// ReserveMustRecord has the proxy keep the control plane's record of a must-record send before it sends: it only
+		// refuses sends and carries no credential. wardynd sets it only for a run this server starts.
 		"VM PortRule SigninListen NoNetwork LiveDenies Outage ControlPlaneAudience MCPRelayInbound RelayScrubValues EgressCandidate RunInputs Trace TLSPostQuantum"),
 	reflect.TypeFor[proxy.OutageConfig]():              strings.Fields("AllowanceS Strict"),
 	reflect.TypeFor[proxy.TraceConfig]():               strings.Fields("TraceID ExportSpans SpoolCalls"),

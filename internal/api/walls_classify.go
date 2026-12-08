@@ -64,7 +64,8 @@ var wallsClassifyHoldRefused = wallsClassifySet("approval:expired", "approval:re
 
 // wallsClassifyFidelityDeny are the deny sources that report lost decisions. The marker
 // egress:dropped-decisions-<n> carries its count in the source, so it is matched by prefix.
-var wallsClassifyFidelityDeny = wallsClassifySet("builtin:spool-lost", "builtin:spool-full")
+// builtin:reserve-unavailable is a send the control plane kept no audit record for in time, so it was not made.
+var wallsClassifyFidelityDeny = wallsClassifySet("builtin:spool-lost", "builtin:spool-full", "builtin:reserve-unavailable")
 
 const wallsClassifyDroppedPrefix = "egress:dropped-decisions-"
 

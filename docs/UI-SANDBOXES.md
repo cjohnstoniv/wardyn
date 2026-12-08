@@ -205,6 +205,7 @@
   masked cause. The destination is `host:port`, `model provider "<name>"` where the run's providers map deployments, or `the configured model gateway`; an address is never shown; `rule_source` matches the audit row. An audit refusal
   (`audit_record_too_large`, `audit_spool_unavailable`) reads
   `wardyn: <reason>: <sentence>`.
+- On a run this server started, `audit_spool_unavailable` also answers a `503` with `Retry-After: 1` when Wardyn did not keep a request's record. This holds for an added credential, a method other than GET, HEAD or OPTIONS, an approval release, or a tunnel the proxy cannot read. Other rows stay best-effort.
 - `X-Wardyn-Reason` carries the reason; so does the OpenAI `error.code`.
 - Any other plain host whose upstream certificate the proxy does not trust stays a plain-text `502`, with `X-Wardyn-Reason: tls_untrusted`; other failed upstream legs carry no such header.
 - A brokered route answers in its own vendor's shape; an AWS host in the AWS one.
