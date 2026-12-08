@@ -331,6 +331,27 @@ func TestMCPStartWithoutCreateRefused(t *testing.T) {
 	}
 }
 
+// TestMCPStartRefusedWhenClassWithdrawn: a class withdrawn between Create and Start refuses the Start, and no
+// pod of the server is made.
+func TestMCPStartRefusedWhenClassWithdrawn(t *testing.T) {
+	d, cs, _ := newMCPTestDriver(t, Config{ConfinementRuntimes: map[types.ConfinementClass]string{types.CC2: "gvisor"}})
+	mustCreateRuntimeClass(t, cs, "gvisor", "runsc")
+	spec := cc2Spec(uuid.New())
+	if _, err := d.CreateMCPSandbox(context.Background(), spec); err != nil {
+		t.Fatal(err)
+	}
+	d.classNetPol.Store(&classVerdicts{byKey: map[classKey]classVerdict{
+		{class: types.CC2, ns: d.defaultNamespace()}: {nsVerdict: nsVerdict{state: netPolNotProven, verdictAt: d.now()}, reason: "test: withdrawn"},
+	}})
+	cs.ClearActions()
+	if err := d.StartMCPSandbox(context.Background(), spec.ID); !errors.Is(err, errNetPolNotProven) {
+		t.Fatalf("Start after the class was withdrawn: %v, want errNetPolNotProven", err)
+	}
+	if n := mcpCount(mcpActions(cs), "create", "pods", ""); n != 0 {
+		t.Errorf("%d pods created by a refused Start", n)
+	}
+}
+
 func TestMCPStartAfterKillRefused(t *testing.T) {
 	bg := context.Background()
 	for name, end := range map[string]func(*testing.T, *Driver, *fake.Clientset, runner.MCPSandboxID) error{

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -368,5 +369,36 @@ func TestClassCanary_FirstCreateWaitsForTheCheck(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestClassCanary_CreateWaitIsBoundedByItsContext: a create of a class whose check is running elsewhere waits
+// for that check no longer than its own ctx, and is refused when it cannot get to run the check.
+func TestClassCanary_CreateWaitIsBoundedByItsContext(t *testing.T) {
+	d, cs := newTestDriver(t, Config{ConfinementRuntimes: map[types.ConfinementClass]string{types.CC2: "gvisor"}})
+	mustCreateRuntimeClass(t, cs, "gvisor", "runsc")
+	d.classNetPol.Store(nil)
+	installProxyIPReactor(t, cs, "10.244.0.32")
+	installAgentRunningReactor(t, cs)
+	s := installClassCanaryScript(cs)
+	if !d.classLocks.acquire(context.Background(), types.CC2) { // a check of CC2 that is still running
+		t.Fatal("could not take the CC2 slot")
+	}
+	defer d.classLocks.release(types.CC2)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	spec := testSandboxSpec()
+	spec.ConfinementClass = types.CC2
+	start := time.Now()
+	_, err := d.CreateSandbox(ctx, spec)
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("the create waited %v on another check, want about its 50ms ctx", took)
+	}
+	if !errors.Is(err, errNetPolNotProven) || !strings.Contains(err.Error(), "did not finish") {
+		t.Fatalf("CreateSandbox(CC2) with the check unable to run = %v, want an errNetPolNotProven refusal saying the check did not finish", err)
+	}
+	if n := s.podsOf("gvisor"); n != 0 {
+		t.Errorf("%d class canary pods ran without the slot", n)
 	}
 }

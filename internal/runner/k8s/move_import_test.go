@@ -31,6 +31,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/movepack"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 var (
@@ -66,7 +67,13 @@ func (h *helperExec) Stream(opts remotecommand.StreamOptions) error {
 // importRig is a keep-on rig whose move helper pod runs at once and whose exec is helperExec.
 func importRig(t *testing.T) (*keepDriver, *fake.Clientset, *dynamicfake.FakeDynamicClient, *helperExec) {
 	t.Helper()
-	d, cs, dyn := keepRig(t, Config{AgentSandboxKeep: true})
+	return importRigWith(t, Config{AgentSandboxKeep: true})
+}
+
+// importRigWith is importRig with cfg.
+func importRigWith(t *testing.T, cfg Config) (*keepDriver, *fake.Clientset, *dynamicfake.FakeDynamicClient, *helperExec) {
+	t.Helper()
+	d, cs, dyn := keepRig(t, cfg)
 	he := &helperExec{}
 	d.execFactory = he.factory
 	cs.PrependReactor("get", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
@@ -230,6 +237,19 @@ func TestMoveImport_ReattachesDrive(t *testing.T) {
 	if !strings.Contains(string(raw), `"claimName":"`+other.ObjectName+`"`) {
 		t.Errorf("the Sandbox does not mount the re-attached claim %q", other.ObjectName)
 	}
+}
+
+// TestMoveImport_RefusesWithdrawnClass: an import of a run whose class is withdrawn is refused before anything is
+// created, as a create of that class is.
+func TestMoveImport_RefusesWithdrawnClass(t *testing.T) {
+	k, cs, dyn, _ := importRigWith(t, Config{AgentSandboxKeep: true, ConfinementRuntimes: map[types.ConfinementClass]string{types.CC2: "gvisor"}})
+	mustCreateRuntimeClass(t, cs, "gvisor", "runsc")
+	k.classNetPol.Store(&classVerdicts{byKey: map[classKey]classVerdict{
+		{class: types.CC2, ns: testNamespace}: {nsVerdict: nsVerdict{state: netPolNotProven, verdictAt: k.now()}, reason: "test: withdrawn"},
+	}})
+	spec := importSpec()
+	spec.ConfinementClass = types.CC2
+	importRefused(t, k, cs, dyn, spec, runner.CarriedSet{Roots: []string{runner.ScratchWorkPath}}, errNetPolNotProven)
 }
 
 func TestMoveImport_RefusesRunAlreadyInNamespace(t *testing.T) {
