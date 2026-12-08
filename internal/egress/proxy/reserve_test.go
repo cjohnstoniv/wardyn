@@ -72,6 +72,10 @@ func newReserveCP(t *testing.T, events *reserveEvents) *reserveCP {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		if strings.Contains(b.Path, "?") { // the control plane refuses a path that holds a query
+			http.Error(w, "path with a query", http.StatusBadRequest)
+			return
+		}
 		c.mu.Lock()
 		c.bodies = append(c.bodies, b)
 		c.raw = append(c.raw, string(raw))
@@ -474,6 +478,20 @@ func TestReserveBodyBoundsThePath(t *testing.T) {
 	}
 	if got := cp.posted(); len(got) != 1 || len(got[0].Path) != reservePathBytes || len(cp.raw[0]) > 2048 {
 		t.Fatalf("path %d bytes, body %d bytes", len(got[0].Path), len(cp.raw[0]))
+	}
+}
+
+// An encoded question mark in the path stays encoded in the reserve: the control plane refuses a path that holds a
+// raw one, and the send must be kept, not retried for ever.
+func TestReserveBodyKeepsAnEncodedQuestionMarkEncoded(t *testing.T) {
+	events := &reserveEvents{}
+	p, _, cp, hits := reservingProxy(t, events)
+	if rec := serve(p, http.MethodPost, "http://allowed.test/a%3Fb/c?q=1"); rec.Code != http.StatusOK || hits.Load() != 1 {
+		t.Fatalf("status %d, %d sends", rec.Code, hits.Load())
+	}
+	got := cp.posted()
+	if len(got) != 1 || got[0].Path != "/a%3Fb/c" || strings.Contains(got[0].Path, "?") {
+		t.Fatalf("reserved paths = %+v, want /a%%3Fb/c with no raw question mark", got)
 	}
 }
 

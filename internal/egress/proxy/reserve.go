@@ -83,7 +83,6 @@ type reserveBody struct {
 	Path          string     `json:"path,omitempty"`
 	Cause         string     `json:"cause"`
 	ApprovalID    *uuid.UUID `json:"approval_id,omitempty"`
-	SpanID        string     `json:"span_id,omitempty"`
 	GatewayCallID string     `json:"gateway_call_id,omitempty"`
 }
 
@@ -204,14 +203,11 @@ func (p *Proxy) reserveSend(req *http.Request, cause string) (uuid.UUID, error) 
 		Host:          clipUTF8(strings.ToLower(host), reserveHostBytes),
 		Port:          port,
 		Method:        clipUTF8(strings.ToUpper(req.Method), 16),
-		Path:          clipUTF8(req.URL.Path, reservePathBytes),
+		Path:          clipUTF8(req.URL.EscapedPath(), reservePathBytes), // escaped: a decoded %3F would read as a query
 		Cause:         cause,
 		GatewayCallID: clipUTF8(req.Header.Get(gatewayCallIDHeader), 64),
 	}
 	b.ApprovalID, _ = approvalReleased(req.Context())
-	if c := callOf(req.Context()); c != nil {
-		b.SpanID = c.ID()
-	}
 	return b.ID, p.reservePost(req.Context(), b)
 }
 
