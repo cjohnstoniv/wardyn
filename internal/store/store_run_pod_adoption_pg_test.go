@@ -150,6 +150,15 @@ func TestRunPodAdoptionChecks_PG(t *testing.T) {
 		if _, err := store.NewPG(pool).CreateRun(ctx, r); err == nil {
 			t.Errorf("%s: create succeeded; want the database to refuse it", name)
 			_, _ = pool.Exec(ctx, `DELETE FROM agent_runs WHERE id=$1`, r.ID)
+			continue
+		}
+		// The run row and the adoption row are written together: a refused adoption row leaves no run behind.
+		var rows int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM agent_runs WHERE id=$1`, r.ID).Scan(&rows); err != nil {
+			t.Fatalf("%s: counting run rows: %v", name, err)
+		}
+		if rows != 0 {
+			t.Errorf("%s: %d agent_runs rows survive the refused create; want 0", name, rows)
 		}
 	}
 }
