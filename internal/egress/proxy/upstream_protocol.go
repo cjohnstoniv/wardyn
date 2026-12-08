@@ -329,6 +329,7 @@ func (p *Proxy) roundTripUpstream(req *http.Request) (resp *http.Response, err e
 	}
 	p.stampTrace(req, false)
 	callOf(req.Context()).Sent(p.now())
+	req = withSentTrace(req)
 	defer func() {
 		noteOriginTLS(req, resp)
 		p.noteOwnSendPQRefusal(req, err)
@@ -369,6 +370,7 @@ func (p *Proxy) roundTripUpstream(req *http.Request) (resp *http.Response, err e
 	// hadTLS comes from the request, not the trace: net/http records the
 	// handshake only for a conn that reports its TLS state, and sniffH2 may have wrapped one in a conn that does not.
 	mm := &h2MismatchError{err: err, hadTLS: tlsLane}
+	forgetSent(req) // the HTTP/1 attempt reached a peer that speaks only HTTP/2
 	if !sniffed {
 		mm.alpn, _ = alpnState()
 	}

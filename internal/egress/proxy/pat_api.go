@@ -242,6 +242,7 @@ func (p *Proxy) sendAPIDoor(d apiDoor, out *http.Request) (*http.Response, error
 	}
 	p.stampTrace(out, false)
 	callOf(out.Context()).Sent(p.now())
+	out = withSentTrace(out)
 	var resp *http.Response
 	if exact {
 		resp, err = sendExactOn(d.exactRT, out)
@@ -365,7 +366,7 @@ func (p *Proxy) forwardAPIDoor(w http.ResponseWriter, r *http.Request, host stri
 		}
 	}
 
-	sent := markSent(out)
+	out, sent := markSent(out)
 	resp, err := p.sendAPIDoor(d, out)
 	if err != nil {
 		if d.sign != nil && bedrockServiceLabel(p.sigv4.scopes[hostKey(host)].service) {

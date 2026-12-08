@@ -12,6 +12,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"sync"
@@ -223,40 +224,76 @@ func (p *Proxy) meterUsage(r *http.Request, host string, port int, upstreamPath 
 	resp.Body = m
 }
 
-// sentBody is a request body that notes when it has been read to its end: the transport reads the whole
-// body only to write it, so an end reached means the request was written out to the upstream.
-type sentBody struct {
-	rc   io.ReadCloser
-	done atomic.Bool
+// sentSignal notes that the transport wrote a whole request to the upstream. It is set per attempt by the
+// transport's own trace, so a request the transport sent again on a new connection counts once it was written
+// in full, and a request held, declined, or never dialled counts never.
+type sentSignal struct{ wrote atomic.Bool }
+
+type sentSignalKey struct{}
+
+// markSent returns out carrying a signal that withSentTrace later turns into a trace on the send itself, and
+// the signal. Use the returned request for the send.
+func markSent(out *http.Request) (*http.Request, *sentSignal) {
+	s := &sentSignal{}
+	return out.WithContext(context.WithValue(out.Context(), sentSignalKey{}, s)), s
 }
 
-// markSent wraps out's body, if it has one, and returns the wrapper (nil when there is no body to watch).
-// The request's length and GetBody stay as they were.
-func markSent(out *http.Request) *sentBody {
-	if out.Body == nil || out.Body == http.NoBody {
-		return nil
+// withSentTrace is req with a trace that sets its signal when an attempt has written the request in full, and
+// clears it as each new attempt begins: net/http reports a write before it flushes, so an attempt that fails at
+// the flush has already set it. A request net/http may send again after a full write (an idempotent method, or
+// one with an idempotency key) keeps what an earlier attempt set. It is applied at the send, after any hold or
+// reserve: a trace on the request's context from the start would also fire for the control-plane calls those
+// make on that context.
+func withSentTrace(req *http.Request) *http.Request {
+	s, _ := req.Context().Value(sentSignalKey{}).(*sentSignal)
+	if s == nil {
+		return req
 	}
-	b := &sentBody{rc: out.Body}
-	out.Body = b
-	return b
-}
-
-func (b *sentBody) Read(p []byte) (int, error) {
-	n, err := b.rc.Read(p)
-	if err == io.EOF {
-		b.done.Store(true)
+	again := resentAfterWrite(req)
+	trace := &httptrace.ClientTrace{
+		GetConn: func(string) {
+			if !again {
+				s.wrote.Store(false)
+			}
+		},
+		// Two edges are accepted. An HTTP/1 transport reports the write before its final flush, so a failed final
+		// flush is still charged: an over-charge, which fails closed. An HTTP/2 client that cancels in the instant
+		// between the last frame and this callback is not charged.
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				s.wrote.Store(true)
+			}
+		},
 	}
-	return n, err
+	return req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 }
 
-func (b *sentBody) Close() error { return b.rc.Close() }
+// resentAfterWrite reports whether net/http may send req again after writing all of it: its replay rule for
+// an idempotent method or an idempotency key.
+func resentAfterWrite(req *http.Request) bool {
+	switch req.Method {
+	case "", http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+		return true
+	}
+	_, key := req.Header["Idempotency-Key"]
+	_, xkey := req.Header["X-Idempotency-Key"]
+	return key || xkey
+}
 
-// chargeUnanswered ends the token budget for an admitted model call whose request went out in full but
-// that got no answer to meter (the client gave up before the headers, the connection was reset, or the
-// upstream failed after the write): the provider may have run it, and nothing charged what it used.
-// A call that never left (a dial or a refusal before the body was written) charges nothing.
-func (p *Proxy) chargeUnanswered(r *http.Request, host string, port int, upstreamPath string, brokered bool, sent *sentBody) {
-	if p.budget == nil || sent == nil || !sent.done.Load() {
+// forgetSent clears req's signal. A request the peer answered with HTTP/2 frames was written as HTTP/1 to a
+// server that cannot run it, so only the HTTP/2 resend's own write counts.
+func forgetSent(req *http.Request) {
+	if s, _ := req.Context().Value(sentSignalKey{}).(*sentSignal); s != nil {
+		s.wrote.Store(false)
+	}
+}
+
+// chargeUnanswered ends the token budget for an admitted model call whose request was written in full to the
+// upstream on some attempt and that got no answer to meter (the client gave up before the headers, the
+// connection was reset, or the upstream failed after the write): the provider may have run it, and nothing
+// charged what it used. A call that never left (declined, abandoned, refused, or a dial that failed) charges nothing.
+func (p *Proxy) chargeUnanswered(r *http.Request, host string, port int, upstreamPath string, brokered bool, sent *sentSignal) {
+	if p.budget == nil || sent == nil || !sent.wrote.Load() {
 		return
 	}
 	if _, _, class := p.usageClass(r, host, port, upstreamPath, brokered); class != usageNone {
