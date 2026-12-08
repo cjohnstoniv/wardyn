@@ -1418,7 +1418,7 @@ An admin can pin tools when attaching the server: `mcp.tool_pins` maps each tool
 } } }
 ```
 
-- At most 512 pins, and at most 512 tools per server are pinned per run. A tool past that is left out of the list, and a call to it is refused.
+- At most 512 tools per server, and 4096 in all, are pinned per run. A tool past that is left out of the list, and a call to it is refused.
 - Past 4096 pinned tools in a run, a new tool's first description is kept only in that run's proxy, so after a revive or move a changed description of that tool is not caught.
 - Pinning detects a changed description; it does not detect a server that behaves differently under the same description.
 - A tool's `_meta` is not pinned: a client that shows `_meta` to the model shows text that is not pinned.
