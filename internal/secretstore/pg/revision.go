@@ -49,20 +49,30 @@ func (s *Store) RevisionRowOwner() (string, bool) { return s.owner, true }
 func (s *Store) putIfRevision(ctx context.Context, q execer, name, rev string, r sealedRow) error {
 	var n int64
 	if rev == "" {
+		args := []any{s.owner, name, r.version, r.kekID, r.wrapped, r.ct, expiresAt(ctx)}
+		col, val, _, args, err := s.validUntilSQL(ctx, q, args)
+		if err != nil {
+			return fmt.Errorf("pg secretstore: put %s: %w", rowRef(s.owner, name), err)
+		}
 		tag, err := q.Exec(ctx, `
-			INSERT INTO secrets (owned_by, name, enc_version, kek_id, wrapped_dek, ciphertext, expires_at, advisory_valid_until)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			INSERT INTO secrets (owned_by, name, enc_version, kek_id, wrapped_dek, ciphertext, expires_at`+col+`)
+			VALUES ($1, $2, $3, $4, $5, $6, $7`+val+`)
 			ON CONFLICT (owned_by, name) DO NOTHING`,
-			s.owner, name, r.version, r.kekID, r.wrapped, r.ct, expiresAt(ctx), validUntil(ctx))
+			args...)
 		if err != nil {
 			return fmt.Errorf("pg secretstore: put %s: %w", rowRef(s.owner, name), err)
 		}
 		n = tag.RowsAffected()
 	} else {
+		args := []any{s.owner, name, r.version, r.kekID, r.wrapped, r.ct, expiresAt(ctx), rev}
+		_, _, set, args, err := s.validUntilSQL(ctx, q, args)
+		if err != nil {
+			return fmt.Errorf("pg secretstore: put %s: %w", rowRef(s.owner, name), err)
+		}
 		tag, err := q.Exec(ctx, `
-			UPDATE secrets SET enc_version=$3, kek_id=$4, wrapped_dek=$5, ciphertext=$6, expires_at=$7, advisory_valid_until=$8, updated_at=now(), value_rev=DEFAULT
-			WHERE owned_by=$1 AND name=$2 AND `+revisionExpr+` = $9`,
-			s.owner, name, r.version, r.kekID, r.wrapped, r.ct, expiresAt(ctx), validUntil(ctx), rev)
+			UPDATE secrets SET enc_version=$3, kek_id=$4, wrapped_dek=$5, ciphertext=$6, expires_at=$7`+set+`, updated_at=now(), value_rev=DEFAULT
+			WHERE owned_by=$1 AND name=$2 AND `+revisionExpr+` = $8`,
+			args...)
 		if err != nil {
 			return fmt.Errorf("pg secretstore: put %s: %w", rowRef(s.owner, name), err)
 		}

@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"filippo.io/age"
@@ -114,6 +115,9 @@ type Store struct {
 	// domains are the declared key domains (Deps.KeyDomains): the KEK a
 	// principal key in each is wrapped and opened under.
 	domains secretstore.KeyDomains
+	// validUntilSeen is set, for every view, once secrets.advisory_valid_until
+	// was found (writesValidUntil); nil probes on each Put.
+	validUntilSeen *atomic.Bool
 }
 
 // New constructs a Store whose KEKs are the local ones derived from identity
@@ -121,7 +125,7 @@ type Store struct {
 // purpose split). identity must be an *age.X25519Identity; it is used for that
 // derivation only — the one other use of the age key is ConvertV0.
 func New(pool *pgxpool.Pool, identity age.Identity) (*Store, error) {
-	s := &Store{pool: pool}
+	s := &Store{pool: pool, validUntilSeen: new(atomic.Bool)}
 	if err := s.setLocalKeys(identity, nil); err != nil {
 		return nil, err
 	}
@@ -376,12 +380,17 @@ func (s *Store) putRow(ctx context.Context, q execer, name string, r sealedRow) 
 	if rev, guarded := secretstore.IfRevisionFrom(ctx); guarded {
 		return s.putIfRevision(ctx, q, name, rev, r)
 	}
-	_, err := q.Exec(ctx, `
-		INSERT INTO secrets (owned_by, name, enc_version, kek_id, wrapped_dek, ciphertext, expires_at, advisory_valid_until)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+	args := []any{s.owner, name, r.version, r.kekID, r.wrapped, r.ct, expiresAt(ctx)}
+	col, val, set, args, err := s.validUntilSQL(ctx, q, args)
+	if err != nil {
+		return fmt.Errorf("pg secretstore: put %s: %w", rowRef(s.owner, name), err)
+	}
+	_, err = q.Exec(ctx, `
+		INSERT INTO secrets (owned_by, name, enc_version, kek_id, wrapped_dek, ciphertext, expires_at`+col+`)
+		VALUES ($1, $2, $3, $4, $5, $6, $7`+val+`)
 		ON CONFLICT (owned_by, name) DO UPDATE
-			SET enc_version=$3, kek_id=$4, wrapped_dek=$5, ciphertext=$6, expires_at=$7, advisory_valid_until=$8, updated_at=now(), value_rev=DEFAULT`,
-		s.owner, name, r.version, r.kekID, r.wrapped, r.ct, expiresAt(ctx), validUntil(ctx),
+			SET enc_version=$3, kek_id=$4, wrapped_dek=$5, ciphertext=$6, expires_at=$7`+set+`, updated_at=now(), value_rev=DEFAULT`,
+		args...,
 	)
 	if err != nil {
 		return fmt.Errorf("pg secretstore: put %s: %w", rowRef(s.owner, name), err)
@@ -389,9 +398,11 @@ func (s *Store) putRow(ctx context.Context, q execer, name string, r sealedRow) 
 	return nil
 }
 
-// execer is what pgxpool.Pool and pgx.Tx share for a write.
+// execer is what pgxpool.Pool and pgx.Tx share for a write, and for the
+// catalog read before it (writesValidUntil).
 type execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 // expiresAt is the row's expires_at for a Put under ctx: the time
@@ -411,6 +422,47 @@ func validUntil(ctx context.Context) *time.Time {
 		return &at
 	}
 	return nil
+}
+
+// writesValidUntil reports whether a Put under ctx, on q, names
+// secrets.advisory_valid_until. One that names a date always does. One that
+// names none does when the column exists, so its NULL clears a date an earlier
+// write gave and the date always describes the value beside it. On a schema
+// before migration 0469 (this binary before its own migration, as in a
+// maintenance mode, which connects without migrating) there is no date to
+// clear: the Put leaves the column out, as a release before 0469 wrote it.
+// Only the column's presence is cached; a migration adds it while a process
+// may run, and nothing drops it.
+func (s *Store) writesValidUntil(ctx context.Context, q execer) (bool, error) {
+	if _, ok := secretstore.ValidUntilFrom(ctx); ok {
+		return true, nil
+	}
+	if s.validUntilSeen != nil && s.validUntilSeen.Load() {
+		return true, nil
+	}
+	var present bool
+	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_attribute
+		WHERE attrelid = 'secrets'::regclass AND attname = 'advisory_valid_until' AND NOT attisdropped)`).Scan(&present); err != nil {
+		return false, fmt.Errorf("read the secrets columns: %w", err)
+	}
+	if present && s.validUntilSeen != nil {
+		s.validUntilSeen.Store(true)
+	}
+	return present, nil
+}
+
+// validUntilSQL is a Put's advisory_valid_until clause, as the next
+// placeholder after args: the column for the INSERT's list, its value, and
+// the update's assignment, each with a leading comma, and args with the value
+// appended. All three are "" and args is unchanged when writesValidUntil says
+// the Put leaves the column out.
+func (s *Store) validUntilSQL(ctx context.Context, q execer, args []any) (col, val, set string, out []any, err error) {
+	named, err := s.writesValidUntil(ctx, q)
+	if err != nil || !named {
+		return "", "", "", args, err
+	}
+	n := len(args) + 1
+	return ", advisory_valid_until", fmt.Sprintf(", $%d", n), fmt.Sprintf(", advisory_valid_until=$%d", n), append(args, validUntil(ctx)), nil
 }
 
 // seal builds one v1 envelope: a fresh DEK seals value under AAD_secret, then
