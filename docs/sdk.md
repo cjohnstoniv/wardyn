@@ -1439,7 +1439,7 @@ start.
 | `child_run_owner_unresolved` | `409`: The parent's owner is no person with a sign-in on record, can no longer act, or launched it through a portal since revoked. |
 | `child_run_budget_unsupported` | `409`: the tree's model token budget cannot be held on this runner. |
 | `budget_exhausted` | `403`: a run's model call is over the run's `max_run_model_tokens` or `max_run_model_requests_per_minute`; on a child run's start, the tree has used its first run's token budget. |
-| `child_run_widens` | `403`: The child's `policy_overlay`, or the parent's current authority, asks for more than the owner's current ceiling and the parent allow, or the parent runs a command or adopted workload. |
+| `child_run_widens` | `403`: The child's `policy_overlay`, or the parent's current authority, asks for more than the owner's current ceiling and the parent allow, or the child's resolved policy is wider than its parent's, or the parent runs a command or adopted workload or a task_mode of exec. |
 | `child_run_ceiling_conflict` | `403`: the parent's authority and the owner's current ceiling leave nothing in common, or the parent's allowed models and the owner's share none. |
 | `child_run_parent_unreadable` | `503`: the parent's policy, proxy config, setup or tree could not be read. |
 | `desktop_sign_ins_off` / `desktop_sign_ins_unavailable` / `desktop_sign_ins_pause_failed` / `desktop_sign_ins_resume_failed` | The `/runs/{id}/desktop/sign-ins` routes of a Linux VM run. `403`: sign-ins are Not allowed for the run's agent, or its desktop keeps none. `409`, `501` or `503`: the run has no sign-in store, or it could not be read. `502`: the pause or resume did not reach the agent. |
