@@ -858,7 +858,7 @@ An adopted create refuses these, each `422` `request_field_unavailable` unless n
 
 ### Extra containers
 
-`containers` on `POST /runs` runs up to 4 containers beside the agent, in the same sandbox. Kubernetes only, in
+`containers` on `POST /runs` runs up to 4 containers beside the agent, in the agent's sandbox, or with `network: proxied` in a pod of its own. Kubernetes only, in
 server mode and on a Kubernetes runner.
 
 | Field | Rule |
@@ -870,7 +870,7 @@ server mode and on a Kubernetes runner.
 | `network` | Optional. `proxied` runs the container in a pod of its own, reached only through the run's proxy (Kubernetes server deployments whose runs namespace proves NetworkPolicy enforced). Left out, it shares the agent's sandbox. A run with no network still reaches its proxied extras: the route is not the internet |
 | `resources.cpu_millis`, `resources.memory_mib` | Required: 1 to 1048576 millicores and 1 to 16777216 MiB. Taken out of the run's own size; the agent keeps at least 250 millicores and 256 MiB |
 
-What each extra container gets:
+What a shared extra container gets:
 - The agent's network: its only route out is the run's proxy, under the run's egress policy, and the proxy adds the
   run's credentials to its requests exactly as to the agent's. It shares `127.0.0.1` with the agent, both ways.
 - No inbound connection. To open one of its ports in the console or to callers, list it in `ui_apps` with that port:
@@ -884,7 +884,7 @@ What each extra container gets:
   for a host the run inspects; other hosts need nothing.
 - Its own `disk_mib` limit when the run sets one: each container's writes are bounded by it.
 
-Have it listen on `127.0.0.1`: the agent and the gateway reach it there, and a port bound to every address can be
+Have a shared one listen on `127.0.0.1`: the agent and the gateway reach it there, and a port bound to every address can be
 reachable from the node the pod runs on.
 
 What an extra container changes in a run:
@@ -930,7 +930,7 @@ HTTP only, never a CONNECT or an upgrade. Each request is an egress row of the r
 container's name, and path; no body). The proxy injects nothing, and the agent's own `Authorization` and `Cookie`
 headers reach it as sent.
 
-- It gets no work folder, no drives and no run credential.
+- It gets no work folder, no drives, no Secret and no service account token. The proxy adds the run's credentials to its requests out exactly as to the agent's, and it can reach the run's other proxied extras through the proxy.
 - It listens on all its addresses: its pod admits only the run's proxy.
 - Its own requests out go through the run's proxy, as the agent's do.
 - With a held start (`WARDYN_START_AFTER_READBACK=on`) its pod is held with the agent's and released with it: it starts only after the policy check.
