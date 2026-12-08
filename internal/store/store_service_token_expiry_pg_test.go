@@ -27,10 +27,13 @@ func TestPG_WarnExpiringServiceTokens(t *testing.T) {
 	const sponsor = "sub-sponsor"
 	const window = 14 * 24 * time.Hour
 	sponsors := map[string]string{}
-	// newIdentity creates a service identity whose sponsor has held it for 60 days, so the tokens below, minted 30 days
-	// ago, are after its sponsor_since.
+	// newIdentity creates a service identity whose sponsor, a bound login identity, has held it for 60 days, so the
+	// tokens below, minted 30 days ago, are after its sponsor_since.
 	newIdentity := func(name, sponsor string) {
 		t.Helper()
+		if _, err := st.UpsertLoginIdentity(ctx, store.LoginIdentity{Principal: sponsor, Issuer: "https://issuer.test", Email: sponsor + "@corp.example"}, time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := st.CreateServiceIdentity(ctx, types.ServiceIdentity{Name: name, Sponsor: sponsor, UserType: types.UserTypeStandard, CreatedBy: "admin"}); err != nil {
 			t.Fatal(err)
 		}
@@ -164,6 +167,9 @@ func TestPG_WarnExpiringServiceTokens_EnqueuesTheNotice(t *testing.T) {
 	}
 	notify.SetActive(cfg, nil)
 	t.Cleanup(func() { notify.SetActive(nil, nil) })
+	if _, err := st.UpsertLoginIdentity(ctx, store.LoginIdentity{Principal: "sub-sponsor", Issuer: "https://issuer.test", Email: "sponsor@corp.example"}, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := st.CreateServiceIdentity(ctx, types.ServiceIdentity{Name: "notice-bot", Sponsor: "sub-sponsor", UserType: types.UserTypeStandard, CreatedBy: "admin"}); err != nil {
 		t.Fatal(err)
 	}

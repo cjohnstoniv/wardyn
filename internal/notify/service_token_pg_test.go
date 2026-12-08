@@ -23,7 +23,8 @@ import (
 )
 
 // tokenNoticeFixture is an isolated database with notifications configured from channelsJSON, and one service
-// identity, sponsored by sponsor, holding an API token minted 30 days ago that expires in a day, warned once.
+// identity, sponsored by sponsor (a bound login identity with no email in people), holding an API token minted 30
+// days ago that expires in a day, warned once.
 func tokenNoticeFixture(t *testing.T, channelsJSON, sponsor string) (*pgxpool.Pool, *notify.Config, uuid.UUID) {
 	t.Helper()
 	pool := isolatedPool(t)
@@ -35,6 +36,9 @@ func tokenNoticeFixture(t *testing.T, channelsJSON, sponsor string) (*pgxpool.Po
 	notify.SetActive(cfg, &recorder{})
 	t.Cleanup(func() { notify.SetActive(nil, nil) })
 	st := store.NewPG(pool)
+	if _, err := st.UpsertLoginIdentity(ctx, store.LoginIdentity{Principal: sponsor, Issuer: "https://issuer.example.com"}, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := st.CreateServiceIdentity(ctx, types.ServiceIdentity{Name: "notice-bot", Sponsor: sponsor, UserType: types.UserTypeStandard, CreatedBy: "admin"}); err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +223,7 @@ func TestServiceTokenWorker_NoLongerWarnableIsCancelled(t *testing.T) {
 		"retired":             `UPDATE service_identities SET retired_at = clock_timestamp(), retired_by = 'admin' WHERE name = 'notice-bot'`,
 		"sponsor differs":     `UPDATE service_identities SET sponsor = 'sub-other' WHERE name = 'notice-bot'`,
 		"sponsor handed over": `UPDATE service_identities SET sponsor = 'sub-other', sponsor_since = clock_timestamp() WHERE name = 'notice-bot'`,
-		"sponsor deactivated": `INSERT INTO principal_identities (principal, issuer, deactivated_at) VALUES ('sub-sponsor', 'https://issuer.example.com', now())`,
+		"sponsor deactivated": `UPDATE principal_identities SET deactivated_at = now() WHERE principal = 'sub-sponsor'`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			var mu sync.Mutex
