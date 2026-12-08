@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Changed
+
+- Dependency updates: `golang.org/x/crypto` 0.60.0, the console's Radix UI packages and the other minor and patch updates in its lockfile, and newer digests for the Go, Debian trixie-slim and Alpine 3.25 base images in the agent, signin and VM runner Dockerfiles. The third-party notices follow: `@radix-ui/env-check` is new in the console's packages and `aria-hidden` no longer ships.
+
 ## [0.11.2-rc.3] — 2026-12-08
 
 rc.3 carries every change of rc.2. `v0.11.2-rc.2` was tagged but not published: Apple's notarization of the macOS runner package outlasted the release job.
