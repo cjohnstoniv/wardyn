@@ -450,18 +450,18 @@ func (s *Server) childRunOwnerStanding(ctx context.Context, parent types.AgentRu
 	return nil
 }
 
-// childRunParentSide is the parent's own current authority: its policy envelope with its live denies and data_out
-// rule, and the owner's limits held to the parent's own model limits, so the child's budget, rate and models are
-// never wider than the parent's whatever the owner's profile allows now. pc is the parent's proxy config.
+// childRunParentSide is the parent's own current authority: its policy in full (childRunParentPolicy) with its live
+// denies and data_out rule, and the owner's limits held to the parent's own model limits, so the child's budget, rate
+// and models are never wider than the parent's whatever the owner's profile allows now. pc is the parent's proxy config.
 func (s *Server) childRunParentSide(ctx context.Context, parent types.AgentRun, oc governanceCeiling) (spec types.RunPolicySpec, limits types.GovernanceLimits, pc childRunParentConfig, refusal *runRefusal) {
-	env, _, ok, _, err := s.runEffectivePolicyGen(ctx, parent.ID)
+	env, gen, _, ok, _, err := s.runRecordedPolicies(ctx, parent.ID)
 	if err != nil {
 		return spec, limits, pc, childRunUnreadable("the run's policy", err)
 	}
 	if !ok {
 		return spec, limits, pc, childRunUnreadable("the run's policy", errors.New("no policy envelope"))
 	}
-	spec = env.RunPolicySpec
+	spec = childRunParentPolicy(env.RunPolicySpec, gen)
 	cfgJSON, err := s.loadRunProxyConfig(ctx, parent.ID)
 	if err != nil {
 		return spec, limits, pc, childRunUnreadable("the run's proxy config", err)
@@ -483,6 +483,35 @@ func (s *Server) childRunParentSide(ctx context.Context, parent types.AgentRun, 
 	}
 	limits.RunLimits = parent.RunLimits
 	return spec, limits, pc, nil
+}
+
+// childRunParentPolicy is a parent's current policy in full. first is its dispatch envelope (generation 1); gen is the
+// current generation a revive or a live egress edit recorded, nil at generation 1. gen is in the proxy's form, which
+// leaves off what the proxy does not enforce, and a generation only narrows the policy it starts from, so:
+//   - from gen: allowed_domains, allow_all_egress, denied_domains, host_rules and desktop (the seal, the ceiling's
+//     re-assertion and an edit narrow these; the proxy's form keeps them);
+//   - from gen when it carries them, else from generation 1: tool_rules and push_rules (left off when per-entry);
+//   - the stricter of the two: recording and data_out;
+//   - from generation 1: every other field, among them recording_output, outage, local_folders, kernel and the grants'
+//     owner_only_refs.
+func childRunParentPolicy(first types.RunPolicySpec, gen *types.RunPolicySpec) types.RunPolicySpec {
+	if gen == nil {
+		return first
+	}
+	p := first
+	p.AllowedDomains, p.AllowAllEgress, p.DeniedDomains = gen.AllowedDomains, gen.AllowAllEgress, gen.DeniedDomains
+	p.HostRules, p.Desktop = gen.HostRules, gen.Desktop
+	if gen.ToolRules != nil {
+		p.ToolRules = gen.ToolRules
+	}
+	if gen.PushRules != nil {
+		p.PushRules = gen.PushRules
+	}
+	p.Recording = first.Recording.AtLeast(gen.Recording)
+	if v := types.StricterTransfer(first.DataOut.DataOut(), gen.DataOut.DataOut()); v != p.DataOut.DataOut() {
+		p.DataOut = v
+	}
+	return p
 }
 
 // childRunModelLimits is the owner's limits held to the parent's own model limits, so the child's token budget, call

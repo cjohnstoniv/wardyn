@@ -46,44 +46,56 @@ func (s *Server) runEffectivePolicy(ctx context.Context, runID uuid.UUID) (envel
 // without filtered reads (store.Pager; Postgres has them) is read as before, from the run's first
 // effectivePolicyAuditScan rows.
 func (s *Server) runEffectivePolicyGen(ctx context.Context, runID uuid.UUID) (envelope effectivePolicyDatum, at time.Time, ok bool, unread int, err error) {
-	if s.cfg.Store == nil {
-		return envelope, at, false, 0, nil
+	envelope, g, at, ok, unread, err := s.runRecordedPolicies(ctx, runID)
+	if g != nil {
+		resolved := envelope.DataOut
+		envelope.RunPolicySpec = *g
+		// A generation only tightens data_out (the seal), and an in-place Kubernetes edit records its proxy's policy, which never carries the rule.
+		if v := types.StricterTransfer(resolved.DataOut(), g.DataOut.DataOut()); v != envelope.DataOut.DataOut() {
+			envelope.DataOut = v
+		}
 	}
-	gen := 1
+	return envelope, at, ok, unread, err
+}
+
+// runRecordedPolicies is runEffectivePolicyGen's read with its two policies kept apart: envelope is the
+// run.policy.resolve envelope dispatch recorded (generation 1), and gen is the current generation's recorded
+// policy when that generation is 2 or later, else nil. gen is in the proxy's form (sidecarPolicy): the keys
+// stripControlPlanePolicy clears are empty, and per-entry tool and push rules are left off. at is gen's row
+// time when gen is set, else the envelope's; ok and unread are runEffectivePolicyGen's.
+func (s *Server) runRecordedPolicies(ctx context.Context, runID uuid.UUID) (envelope effectivePolicyDatum, gen *types.RunPolicySpec, at time.Time, ok bool, unread int, err error) {
+	if s.cfg.Store == nil {
+		return envelope, nil, at, false, 0, nil
+	}
+	current := 1
 	if gs, isGen := s.cfg.Store.(store.RunPolicyGenerations); isGen {
 		st, _, serr := gs.RunPolicyState(ctx, runID)
 		if serr != nil {
-			return envelope, at, false, 0, serr
+			return envelope, nil, at, false, 0, serr
 		}
-		gen = st.CurrentGeneration()
+		current = st.CurrentGeneration()
 	}
 	resolve, err := s.runPolicyRows(ctx, runID, spellingsOf("run.policy.resolve"), "")
 	if err != nil {
-		return envelope, at, false, 0, err
+		return envelope, nil, at, false, 0, err
 	}
 	envelope, at, ok = latestPolicyResolve(resolve)
-	if !ok || gen <= 1 {
-		return envelope, at, ok, 0, nil
+	if !ok || current <= 1 {
+		return envelope, nil, at, ok, 0, nil
 	}
-	rows, err := s.runPolicyRows(ctx, runID, []string{"run.policy.generation"}, fmt.Sprintf(`{"generation":%d}`, gen))
+	rows, err := s.runPolicyRows(ctx, runID, []string{"run.policy.generation"}, fmt.Sprintf(`{"generation":%d}`, current))
 	if err != nil {
-		return effectivePolicyDatum{}, time.Time{}, false, 0, err
+		return effectivePolicyDatum{}, nil, time.Time{}, false, 0, err
 	}
 	for _, ev := range slices.Backward(rows) {
 		var g struct {
 			Policy *types.RunPolicySpec `json:"policy"`
 		}
 		if json.Unmarshal(ev.Data, &g) == nil && g.Policy != nil {
-			resolved := envelope.DataOut
-			envelope.RunPolicySpec = *g.Policy
-			// A generation only tightens data_out (the seal), and an in-place Kubernetes edit records its proxy's policy, which never carries the rule.
-			if v := types.StricterTransfer(resolved.DataOut(), g.Policy.DataOut.DataOut()); v != envelope.DataOut.DataOut() {
-				envelope.DataOut = v
-			}
-			return envelope, ev.Time, true, 0, nil
+			return envelope, g.Policy, ev.Time, true, 0, nil
 		}
 	}
-	return effectivePolicyDatum{}, time.Time{}, false, gen, nil
+	return effectivePolicyDatum{}, nil, time.Time{}, false, current, nil
 }
 
 // runPolicyRows is the run's newest rows under the first of actions that has any, whose data contains

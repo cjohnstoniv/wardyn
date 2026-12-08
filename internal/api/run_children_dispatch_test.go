@@ -6,11 +6,14 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -80,6 +83,25 @@ type childHandlerStore struct {
 	row     store.RunnerPoolCatalogueRow
 	proxyMu sync.Mutex
 	proxy   map[uuid.UUID][]byte
+	hintMu  sync.Mutex
+	hints   map[uuid.UUID]string
+}
+
+func (s *childHandlerStore) SetRunFailureHint(_ context.Context, id uuid.UUID, hint string) error {
+	s.hintMu.Lock()
+	defer s.hintMu.Unlock()
+	if s.hints == nil {
+		s.hints = map[uuid.UUID]string{}
+	}
+	s.hints[id] = hint
+	return nil
+}
+
+// hint is the status hint a failed run id was given.
+func (s *childHandlerStore) hint(id uuid.UUID) string {
+	s.hintMu.Lock()
+	defer s.hintMu.Unlock()
+	return s.hints[id]
 }
 
 func (s *childHandlerStore) ListRunnerPoolCatalogue(context.Context, string, bool) ([]store.RunnerPoolCatalogueRow, error) {
@@ -204,6 +226,7 @@ var (
 	_ store.RunDataOuts       = (*childHandlerStore)(nil)
 	_ signInRecordReader      = (*childHandlerStore)(nil)
 	_ identityBlocker         = (*childHandlerStore)(nil)
+	_ runFailureHintSetter    = (*childHandlerStore)(nil)
 )
 
 // childHandlerRig is a server whose member has started a parent run on a pool runner, in-process: the parent holds a
@@ -430,6 +453,10 @@ func TestChildRunDispatchRefusesAHostAddedSinceTheParent(t *testing.T) {
 		t.Errorf("the run.create failure = %s, want reason %s at allowed_domains under the parent", failure.Data, reasonChildRunWidens)
 	}
 	rig.waitState(t, got.ID, types.RunFailed)
+	// The hint is written before the failure row, which was awaited above.
+	if hint := rig.st.hint(got.ID); !strings.Contains(hint, "allowed_domains") {
+		t.Errorf("the refused child's status hint = %q, want it to name allowed_domains", hint)
+	}
 	if len(rig.rows(got.ID, "run.policy.resolve", "success")) != 0 || len(rig.rows(got.ID, "run.policy.resolve", "failure")) != 0 {
 		t.Errorf("the refused child has a run.policy.resolve row: %s", auditDump(rig.audit.snapshot(), got.ID))
 	}
@@ -468,5 +495,91 @@ func TestChildRunCreateRefusesARepoAddedSinceTheParent(t *testing.T) {
 		if ev.Action == "run.create" && (ev.RunID == nil || *ev.RunID != rig.parent) {
 			t.Errorf("the refused child wrote a run.create row: %+v", ev)
 		}
+	}
+}
+
+// childGenStore is the rig's store with the parent revived once: its generation 2 is current.
+type childGenStore struct {
+	*childHandlerStore
+	parent uuid.UUID
+}
+
+func (s *childGenStore) RunPolicyState(_ context.Context, id uuid.UUID) (types.RunPolicyState, bool, error) {
+	if id != s.parent {
+		return types.RunPolicyState{}, false, nil
+	}
+	return types.RunPolicyState{Generations: []types.PolicyGeneration{{Generation: 1}, {Generation: 2}}}, true, nil
+}
+
+func (s *childGenStore) AdvanceRunPolicyGeneration(context.Context, uuid.UUID, store.PolicySlot, string, []string, string, []byte) (int, error) {
+	return 0, errors.New("no revive in this test")
+}
+
+func (s *childGenStore) AbandonRunPolicyGeneration(context.Context, uuid.UUID, int, []byte) error {
+	return errors.New("no revive in this test")
+}
+
+var _ store.RunPolicyGenerations = (*childGenStore)(nil)
+
+// A revived parent's current generation is recorded in its proxy's form, which leaves off what the proxy does not enforce.
+// The parent's side reads those from its dispatch envelope and the generation's egress over it, so a child that drops one
+// (in-kernel enforcement here) is refused at dispatch, and a child that keeps the parent's local folder walls is not.
+func TestChildRunRevivedParentReadInFull(t *testing.T) {
+	rig := newChildHandlerRig(t)
+	ctx := context.Background()
+	id := rig.parent
+	// The parent's dispatch envelope, as a profile that requires in-kernel enforcement and local folder walls resolves it.
+	var env effectivePolicyDatum
+	if err := json.Unmarshal(waitForRecAudit(t, rig.audit, id, "run.policy.resolve", "success").Data, &env); err != nil {
+		t.Fatalf("read the parent's envelope: %v", err)
+	}
+	env.Kernel = &types.KernelControls{Enforce: types.KernelEnforceOn}
+	env.LocalFolders = &types.LocalFolderRules{DenyRemote: true, Deny: []string{"secrets/"}}
+	// Generation 2, as a revive records it: the same policy in the proxy's form, with one more host denied.
+	gen := sidecarPolicy(env.RunPolicySpec, dispatchParams{})
+	gen.DeniedDomains = append(slices.Clone(gen.DeniedDomains), "revived.example")
+	for _, ev := range []types.AuditEvent{
+		{ID: uuid.New(), Time: time.Now(), RunID: &id, Action: "run.policy.resolve", Outcome: "success", Data: mustJSON(env)},
+		{ID: uuid.New(), Time: time.Now(), RunID: &id, Action: "run.policy.generation", Outcome: "success",
+			Data: mustJSON(map[string]any{"generation": 2, "policy": auditablePolicy(gen)})},
+	} {
+		if err := rig.audit.Record(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	side := &Server{cfg: Config{Store: &childGenStore{childHandlerStore: rig.st, parent: id}, RunConfigKey: rig.srv.cfg.RunConfigKey}}
+	enforced, _, ok, _, err := side.runEffectivePolicyGen(ctx, id)
+	if err != nil || !ok || enforced.Kernel != nil || enforced.LocalFolders != nil || !slices.Contains(enforced.DeniedDomains, "revived.example") {
+		t.Fatalf("the effective policy = %v %v %+v, want generation 2 in the proxy's form", ok, err, enforced.RunPolicySpec)
+	}
+	parent, err := rig.st.GetRun(ctx, id)
+	if err != nil {
+		t.Fatalf("read the parent's row: %v", err)
+	}
+	spec, _, _, refusal := side.childRunParentSide(ctx, parent, governanceCeiling{})
+	if refusal != nil {
+		t.Fatalf("the parent's side was refused: %d %s", refusal.status, refusal.body.Error)
+	}
+	if !spec.Kernel.EnforceOn() || !reflect.DeepEqual(spec.LocalFolders, env.LocalFolders) {
+		t.Errorf("the parent's side has kernel %+v and local folders %+v, want generation 1's", spec.Kernel, spec.LocalFolders)
+	}
+	if !slices.Contains(spec.DeniedDomains, "revived.example") {
+		t.Errorf("the parent's side denies %v, want generation 2's deny too", spec.DeniedDomains)
+	}
+
+	cctx := withChildRunCreate(ctx, &childRunCreate{parent: parent, parentSpec: spec})
+	dropped := rig.st.seedRun(govMemberSub, types.RunStarting)
+	child := spec
+	child.Kernel = nil
+	if !rig.srv.refuseChildRunWidening(cctx, dropped, child) {
+		t.Fatal("a child without its parent's in-kernel enforcement was not refused")
+	}
+	rig.waitState(t, dropped.ID, types.RunFailed)
+	if hint := rig.st.hint(dropped.ID); !strings.Contains(hint, "kernel") {
+		t.Errorf("the refused child's status hint = %q, want it to name kernel", hint)
+	}
+	kept := rig.st.seedRun(govMemberSub, types.RunStarting)
+	if rig.srv.refuseChildRunWidening(cctx, kept, spec) {
+		t.Errorf("a child that keeps its parent's local folder walls was refused: %q", rig.st.hint(kept.ID))
 	}
 }
