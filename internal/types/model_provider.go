@@ -276,6 +276,20 @@ type ServiceGrantStatus struct {
 	// State is ok, failing or not_yet, read from the live replicas' rows with the live digest only.
 	State    string                      `json:"state"`
 	Replicas []ServiceGrantReplicaStatus `json:"replicas"`
+	// ClientSecretValidUntil is the end date the operator gave with the current client secret, when one was
+	// given. ClientSecretExpiry is expiring within 14 days of it and expired once it has passed, "" otherwise.
+	// The date is advisory: Wardyn keeps requesting tokens with the secret after it.
+	ClientSecretValidUntil *time.Time `json:"client_secret_valid_until,omitempty"`
+	ClientSecretExpiry     string     `json:"client_secret_expiry,omitempty"`
+	// Staged is the second secret written ahead of a rotation, when one is stored. Nil when there is none.
+	Staged *ServiceGrantStagedSecret `json:"staged,omitempty"`
+}
+
+// ServiceGrantStagedSecret is a staged client secret as GET /model-providers shows it: when it was staged, and
+// the end date given with it, which becomes the current secret's when it is promoted. Never the value.
+type ServiceGrantStagedSecret struct {
+	StagedAt               time.Time  `json:"staged_at"`
+	ClientSecretValidUntil *time.Time `json:"client_secret_valid_until,omitempty"`
 }
 
 // ServiceGrantReplicaStatus is one replica's last outcome for a service grant.

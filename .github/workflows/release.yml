@@ -1555,7 +1555,7 @@ jobs:
     runs-on: macos-26
     needs: [preflight-green, binaries]
     if: ${{ !cancelled() && !failure() }}
-    timeout-minutes: 30
+    timeout-minutes: 90
     permissions:
       contents: read
     steps:

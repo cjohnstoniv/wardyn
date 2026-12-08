@@ -5,11 +5,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -27,6 +29,7 @@ func secretCmd(client clientFn) *cobra.Command {
 	}
 
 	var personal, shared bool
+	var validUntil string
 	set := &cobra.Command{
 		Use:   "set <name>",
 		Short: "Store a secret (value read from stdin)",
@@ -34,6 +37,10 @@ func secretCmd(client clientFn) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if personal && shared {
 				return fmt.Errorf("--personal and --shared are exclusive")
+			}
+			until, err := parseValidUntilFlag(validUntil, shared)
+			if err != nil {
+				return err
 			}
 			// Stdin is the ONLY input: piped, redirected from a file, or a
 			// prompted line. There is deliberately no --value flag — argv is
@@ -55,6 +62,14 @@ func secretCmd(client clientFn) *cobra.Command {
 				put = client().SetMySecret
 			case shared:
 				put = client().SetSharedSecret
+				if !until.IsZero() {
+					put = func(ctx context.Context, name, value string) error {
+						if err := client().SetSharedSecretUntil(ctx, name, value, until); err != nil {
+							return err
+						}
+						return confirmSharedUntil(ctx, client(), name)
+					}
+				}
 			}
 			if err := put(cmd.Context(), args[0], v); err != nil {
 				return err
@@ -65,6 +80,7 @@ func secretCmd(client clientFn) *cobra.Command {
 	}
 	set.Flags().BoolVar(&personal, "personal", false, "store it in your own namespace, whatever your role")
 	set.Flags().BoolVar(&shared, "shared", false, "store it as a shared service secret (operator tier)")
+	set.Flags().StringVar(&validUntil, "valid-until", "", "with --shared: the date the credential stops being good at its issuer (RFC 3339, or YYYY-MM-DD for midnight UTC); shown in the list and the setup status, advice only. A set without it clears the date")
 
 	var asJSON, listPersonal, listShared bool
 	list := &cobra.Command{
@@ -77,11 +93,10 @@ func secretCmd(client clientFn) *cobra.Command {
 				if listPersonal && listShared {
 					return fmt.Errorf("--personal and --shared are exclusive")
 				}
-				list := client().ListSharedSecrets
-				if listPersonal {
-					list = client().ListMySecrets
+				if listShared {
+					return printSharedItems(cmd, client().ListSharedSecretItems, asJSON)
 				}
-				return printNamespaceNames(cmd, list, asJSON)
+				return printNamespaceNames(cmd, client().ListMySecrets, asJSON)
 			}
 			names, mine, err := client().ListSecretsScoped(cmd.Context())
 			if err != nil {
@@ -198,6 +213,72 @@ func printNamespaceNames(cmd *cobra.Command, list func(context.Context, ...sdk.L
 	}
 	for _, n := range names {
 		fmt.Fprintln(cmd.OutOrStdout(), n)
+	}
+	return nil
+}
+
+// parseValidUntilFlag is `secret set --valid-until`: an RFC 3339 time, or a date taken as midnight UTC. Empty is
+// the zero time (no date). Only a shared secret takes one, as the server's route does.
+func parseValidUntilFlag(v string, shared bool) (time.Time, error) {
+	if v == "" {
+		return time.Time{}, nil
+	}
+	if !shared {
+		return time.Time{}, fmt.Errorf("--valid-until applies to a shared secret: add --shared")
+	}
+	for _, layout := range []string{time.RFC3339, "2006-01-02"} {
+		if at, err := time.Parse(layout, v); err == nil {
+			return at, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("--valid-until %q is not an RFC 3339 time or a YYYY-MM-DD date", v)
+}
+
+// confirmSharedUntil reads the shared secret back after a set that named a date. A server older than 0.11.2 ignores
+// the date and answers success, so a secret that comes back with no date was stored without it.
+func confirmSharedUntil(ctx context.Context, c *sdk.Client, name string) error {
+	const page = 1000
+	for offset := 0; ; {
+		items, err := c.ListSharedSecretItems(ctx, sdk.ListOpts{Limit: page, Offset: offset})
+		if err != nil {
+			return fmt.Errorf("read back the stored date: %w", err)
+		}
+		for _, it := range items {
+			if it.Name == name && it.ValidUntil != nil {
+				return nil
+			}
+			if it.Name == name {
+				return errValidUntilNotStored
+			}
+		}
+		if len(items) < page {
+			return errValidUntilNotStored
+		}
+		offset += len(items)
+	}
+}
+
+var errValidUntilNotStored = errors.New("the server stored the value but not --valid-until; it is older than 0.11.2")
+
+// printSharedItems is `secret list --shared`: each shared secret's name, then its valid-until date when it has one.
+func printSharedItems(cmd *cobra.Command, list func(context.Context, ...sdk.ListOpts) ([]sdk.SharedSecretItem, error), asJSON bool) error {
+	items, err := list(cmd.Context())
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		names := make([]string, len(items))
+		for i, it := range items {
+			names[i] = it.Name
+		}
+		return emitJSON(cmd.OutOrStdout(), map[string]any{"names": names, "items": items})
+	}
+	for _, it := range items {
+		if it.ValidUntil == nil {
+			fmt.Fprintln(cmd.OutOrStdout(), it.Name)
+			continue
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "%s\t(valid until %s)\n", it.Name, it.ValidUntil.UTC().Format(time.RFC3339))
 	}
 	return nil
 }

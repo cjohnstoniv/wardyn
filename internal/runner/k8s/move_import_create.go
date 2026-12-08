@@ -98,6 +98,9 @@ func (k *keepDriver) importPlan(ctx context.Context, spec runner.SandboxSpec, se
 	if err != nil {
 		return importPlan{}, err
 	}
+	if err := k.classNetPolRefusal(ctx, ns, enforced); err != nil { // the class canary's verdict, as a create's
+		return importPlan{}, err
+	}
 	userNS, err := k.userNSFor(ctx, ns, enforced, rcName, spec)
 	if err != nil {
 		return importPlan{}, err

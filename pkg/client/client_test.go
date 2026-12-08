@@ -726,6 +726,47 @@ func TestListMyAndSharedSecrets_HitTheirRoute(t *testing.T) {
 	}
 }
 
+func TestSetSharedSecretUntil_SendsTheDateAndListItemsReadIt(t *testing.T) {
+	at := time.Date(2027, 3, 1, 9, 30, 0, 0, time.FixedZone("x", 3600))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		checkAuth(t, r)
+		if r.URL.Path != "/api/v1/shared-secrets/svc-token" && r.URL.Path != "/api/v1/shared-secrets" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		if r.Method == http.MethodPut {
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["value"] != "tok-123" || body["valid_until"] != "2027-03-01T08:30:00Z" {
+				t.Errorf("body = %v, want the value and valid_until in UTC", body)
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"names": []string{"a-key", "svc-token"},
+			"items": []map[string]any{{"name": "a-key"}, {"name": "svc-token", "valid_until": "2027-03-01T08:30:00Z"}}})
+	}))
+	defer srv.Close()
+	c := newTestClient(srv)
+	if err := c.SetSharedSecretUntil(context.Background(), "svc-token", "tok-123", at); err != nil {
+		t.Fatal(err)
+	}
+	items, err := c.ListSharedSecretItems(context.Background())
+	if err != nil || len(items) != 2 || items[0].ValidUntil != nil || items[1].ValidUntil == nil || !items[1].ValidUntil.Equal(at) {
+		t.Fatalf("items = %+v, %v", items, err)
+	}
+}
+
+func TestListSharedSecretItems_OlderServerAnswersNamesOnly(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"names": []string{"a-key", "b-key"}})
+	}))
+	defer srv.Close()
+	items, err := newTestClient(srv).ListSharedSecretItems(context.Background())
+	if err != nil || len(items) != 2 || items[1].Name != "b-key" || items[1].ValidUntil != nil {
+		t.Fatalf("items = %+v, %v; want each name with no date", items, err)
+	}
+}
+
 func TestSetSecret_Success(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPut || r.URL.Path != "/api/v1/secrets/anthropic-api-key" {

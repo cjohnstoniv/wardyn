@@ -235,6 +235,22 @@ func ExpiryFrom(ctx context.Context) (time.Time, bool) {
 	return at, ok && !at.IsZero()
 }
 
+type validUntilKey struct{}
+
+// WithValidUntil returns a context under which a Put records at as the row's advisory valid-until date: the
+// time an operator says the credential stops being good at its issuer. It is advice only. No sweep reads it, it
+// is not WithExpiry's delete date, and the secret stays usable after it. A Put without it records none, so a
+// replace always describes the value it wrote.
+func WithValidUntil(ctx context.Context, at time.Time) context.Context {
+	return context.WithValue(ctx, validUntilKey{}, at)
+}
+
+// ValidUntilFrom is the date WithValidUntil put on ctx, if any.
+func ValidUntilFrom(ctx context.Context) (time.Time, bool) {
+	at, ok := ctx.Value(validUntilKey{}).(time.Time)
+	return at, ok && !at.IsZero()
+}
+
 // Expired names one row a sweep deleted because its expiry had passed.
 type Expired struct {
 	Owner, Name string

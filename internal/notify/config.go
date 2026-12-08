@@ -87,6 +87,9 @@ type Channel struct {
 	BearerToken string `json:"bearer_token"`
 	// RedactRequester drops the run owner's principal and email from this channel's messages.
 	RedactRequester bool `json:"redact_requester"`
+	// ServiceTokenExpiring opts this channel in to the notice that a service identity's API token is about to expire
+	// (ServiceTokenChannels). Off by default, so a channel sends approval notifications only.
+	ServiceTokenExpiring bool `json:"service_token_expiring"`
 
 	// The smtp type's settings. It has no url: Host and Port name the relay, which must offer
 	// STARTTLS. To is a static recipient list; the tier's notify targets are added to it.

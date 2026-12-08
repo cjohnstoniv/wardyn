@@ -81,6 +81,7 @@ const (
 )
 
 func (s *Server) handleRunExec(w http.ResponseWriter, r *http.Request) {
+	entered := time.Now()
 	id, ok := parseIDParam(w, r, "id", "run")
 	if !ok {
 		return
@@ -190,7 +191,7 @@ func (s *Server) handleRunExec(w http.ResponseWriter, r *http.Request) {
 		s.holdAttachAuthority(hctx, b, check, func(bool) { hcancel(cause) })
 		r = r.WithContext(hctx)
 	}
-	s.runExec(w, r, fresh, req.Command, timeout, start)
+	s.runExec(w, r, fresh, req.Command, timeout, start, entered)
 }
 
 // execLiveRunWords are this route's refusals for a run that cannot take a command now, written for a pipeline
@@ -288,8 +289,9 @@ var execStartBudget = 10 * time.Second
 // collectExec's timeout and Close are in place. While it runs, the run's idle clock is kept reset (TouchRun and
 // attachKeepalive), as for an SSH exec, so auto_stop does not end a long command. A background run has no idle stop,
 // so the touch changes nothing for it: it still ends when its task exits, at its end or when killed, and a command
-// running then loses its sandbox.
-func (s *Server) runExec(w http.ResponseWriter, r *http.Request, fresh types.AgentRun, command string, timeout time.Duration, start startHold) {
+// running then loses its sandbox. entered is when the request came in: an answer of 200 records wardynd's own time
+// before the command started and after it ended (metrics.execOverhead).
+func (s *Server) runExec(w http.ResponseWriter, r *http.Request, fresh types.AgentRun, command string, timeout time.Duration, start startHold, entered time.Time) {
 	ctx := r.Context()
 	at, actor := actorFromRequest(r)
 	execCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -300,6 +302,7 @@ func (s *Server) runExec(w http.ResponseWriter, r *http.Request, fresh types.Age
 		writeExecStartError(w, r, err)
 		return
 	}
+	started := time.Now()
 	keepCtx, stopKeep := context.WithCancel(ctx)
 	defer stopKeep()
 	// The first touch runs beside the command, never before collectExec: a touch that waits (a row another
@@ -309,6 +312,7 @@ func (s *Server) runExec(w http.ResponseWriter, r *http.Request, fresh types.Age
 		s.attachKeepalive(keepCtx, fresh.ID)
 	}()
 	res, err := collectExec(execCtx, sess)
+	ended := time.Now()
 	if err != nil {
 		s.auditRunExec(ctx, fresh, at, actor, "failure", map[string]any{"command": command, "error": auditStepCollectExec}) // writeExecStartError logs the cause
 		writeExecStartError(w, r, err)
@@ -324,6 +328,7 @@ func (s *Server) runExec(w http.ResponseWriter, r *http.Request, fresh types.Age
 	}
 	s.auditRunExec(ctx, fresh, at, actor, outcome, data)
 	writeJSON(w, http.StatusOK, res)
+	s.metrics.execOverhead(entered, started, ended, time.Now())
 }
 
 // errRunExecSupportEnded and errRunExecSupportUnverified are the causes a helper's command's context is

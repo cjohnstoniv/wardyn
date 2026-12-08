@@ -791,6 +791,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	running := s.cfg.Now()
 	s.metrics.sandboxLaunched(running.Sub(run.CreatedAt))
 	s.metrics.runStarted(run.ConfinementClass, run.CreatedAt, dispatchedAt, createStart, createEnd, running)
+	s.metrics.warmStarted(sb.WarmPool, run.CreatedAt, createStart, createEnd, running)
 
 	// A boot seed held for the readback starts now, after it (run_held_seed.go).
 	if !s.releaseHeldSeed(ctx, run, sb.Ref, spec) {

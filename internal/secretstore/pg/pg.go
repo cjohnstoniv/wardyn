@@ -377,11 +377,11 @@ func (s *Store) putRow(ctx context.Context, q execer, name string, r sealedRow) 
 		return s.putIfRevision(ctx, q, name, rev, r)
 	}
 	_, err := q.Exec(ctx, `
-		INSERT INTO secrets (owned_by, name, enc_version, kek_id, wrapped_dek, ciphertext, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		INSERT INTO secrets (owned_by, name, enc_version, kek_id, wrapped_dek, ciphertext, expires_at, advisory_valid_until)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		ON CONFLICT (owned_by, name) DO UPDATE
-			SET enc_version=$3, kek_id=$4, wrapped_dek=$5, ciphertext=$6, expires_at=$7, updated_at=now(), value_rev=DEFAULT`,
-		s.owner, name, r.version, r.kekID, r.wrapped, r.ct, expiresAt(ctx),
+			SET enc_version=$3, kek_id=$4, wrapped_dek=$5, ciphertext=$6, expires_at=$7, advisory_valid_until=$8, updated_at=now(), value_rev=DEFAULT`,
+		s.owner, name, r.version, r.kekID, r.wrapped, r.ct, expiresAt(ctx), validUntil(ctx),
 	)
 	if err != nil {
 		return fmt.Errorf("pg secretstore: put %s: %w", rowRef(s.owner, name), err)
@@ -398,6 +398,16 @@ type execer interface {
 // secretstore.WithExpiry named, or NULL.
 func expiresAt(ctx context.Context) *time.Time {
 	if at, ok := secretstore.ExpiryFrom(ctx); ok {
+		return &at
+	}
+	return nil
+}
+
+// validUntil is the row's advisory_valid_until for a Put under ctx: the time
+// secretstore.WithValidUntil named, or NULL. Nothing in the expiry sweep reads
+// the column.
+func validUntil(ctx context.Context) *time.Time {
+	if at, ok := secretstore.ValidUntilFrom(ctx); ok {
 		return &at
 	}
 	return nil

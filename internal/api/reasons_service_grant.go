@@ -19,4 +19,6 @@ const (
 	reasonServiceGrantCleanupRevisionChanged = "service_grant_cleanup_revision_changed" // the record was written outside Wardyn after the removal; it needs reconciling
 	reasonServiceGrantCleanupUnsupported     = "service_grant_cleanup_unsupported"      // the secret store keeps no revision, so nothing is deleted
 	reasonServiceGrantSecretChanged          = "service_grant_secret_changed"           // the secret record changed while its delete ran; it is kept
+	reasonServiceGrantSecretMissing          = "service_grant_secret_missing"           // a stage needs a current secret stored for the grant's present destination
+	reasonServiceGrantNothingStaged          = "service_grant_nothing_staged"           // a promotion or a discard found no staged secret
 )

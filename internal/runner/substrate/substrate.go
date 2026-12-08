@@ -37,6 +37,10 @@ type ClassSupport struct {
 	// NetworkPolicyCheck is the NetworkPolicy canary's live verdict (the worst across runs namespaces)
 	// and the time of the check that produced it; zero on a substrate with no canary.
 	NetworkPolicyCheck runner.NetPolCheck
+	// ClassNetworkPolicyChecks are the canary verdicts on each pinned class's own nodes (k8s). A class whose
+	// verdict refuses new sandboxes is also left out of Classes. Absent on an older runner, which checks no
+	// class, and ignored by an older control plane.
+	ClassNetworkPolicyChecks []runner.ClassNetPolCheck
 	// RecordPerRun says the substrate records each run as its SandboxSpec.Record says, within
 	// SessionRecording. A runner that predates it records by its own setting whatever the org asks,
 	// so the org treats it as one that does not record on its word (TargetFacts.Records).

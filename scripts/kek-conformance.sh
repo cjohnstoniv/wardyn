@@ -20,7 +20,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT/scripts/lib/common.sh"
 cd "$ROOT"
 
-VAULT_IMAGE="${VAULT_IMAGE:-hashicorp/vault:2.1.1}"
+# Pinned by digest: the 2.1.1 image Docker Hub served before the December 2026 HashiCorp CI breach
+# (pushed 2026-09-16), so a re-pushed tag cannot change what CI runs.
+VAULT_IMAGE="${VAULT_IMAGE:-hashicorp/vault:2.1.1@sha256:47f14a6acb98f48d798a07df7c83f23a6e636e1cf724c5f8ff165cb32667a1e2}"
 OPENBAO_IMAGE="${OPENBAO_IMAGE:-openbao/openbao:2.6.2}"
 PG_IMAGE="${PG_IMAGE:-postgres:17}"
 TAG="kekconf-$$"

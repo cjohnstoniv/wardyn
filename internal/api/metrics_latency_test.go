@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -68,6 +69,36 @@ func TestRunStartedRecordsEachPhase(t *testing.T) {
 	}
 }
 
+// TestWarmStartedRecordsUnderTheOutcome: create and total are counted under the pool outcome, and a run with no outcome
+// (no pools) or one outside the closed set adds nothing.
+func TestWarmStartedRecordsUnderTheOutcome(t *testing.T) {
+	var m metrics
+	t0 := time.Unix(1_700_000_000, 0)
+	m.warmStarted(runner.WarmPoolClaimed, t0, t0.Add(time.Second), t0.Add(3*time.Second), t0.Add(4*time.Second))
+	m.warmStarted(runner.WarmPoolNoFit, t0, t0.Add(time.Second), t0.Add(20*time.Second), t0.Add(21*time.Second))
+	m.warmStarted("", t0, t0, t0, t0.Add(time.Second))
+	m.warmStarted("other", t0, t0, t0, t0.Add(time.Second))
+	var buf bytes.Buffer
+	m.writeLatency(&buf)
+	for _, want := range []string{
+		"# TYPE wardyn_run_start_warm_seconds histogram",
+		`wardyn_run_start_warm_seconds_bucket{phase="create",warm_pool="claimed",le="1"} 0`,
+		`wardyn_run_start_warm_seconds_bucket{phase="create",warm_pool="claimed",le="2"} 1`,
+		`wardyn_run_start_warm_seconds_sum{phase="total",warm_pool="claimed"} 4`,
+		`wardyn_run_start_warm_seconds_count{phase="total",warm_pool="claimed"} 1`,
+		`wardyn_run_start_warm_seconds_sum{phase="create",warm_pool="no_fit"} 19`,
+		`wardyn_run_start_warm_seconds_count{phase="total",warm_pool="no_fit"} 1`,
+		`wardyn_run_start_warm_seconds_count{phase="total",warm_pool="no_ready"} 0`,
+	} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("missing %q in:\n%s", want, buf.String())
+		}
+	}
+	if got, want := strings.Count(buf.String(), "wardyn_run_start_warm_seconds_count{"), 6; got != want {
+		t.Errorf("%d warm-start series, want %d (two phases by three outcomes)", got, want)
+	}
+}
+
 // TestMetricsLatencyHistograms: a decision posted 1.5 s after its proxy took the request lands in the decision
 // histogram's 5-second bucket and not its 1-second one, the post is counted under its route pattern, a path no
 // route matches is counted as unmatched, and the start phases are on /metrics before any run has started.
@@ -95,6 +126,12 @@ func TestMetricsLatencyHistograms(t *testing.T) {
 		`wardyn_http_request_seconds_count{route="unmatched"} 1`,
 		"# TYPE wardyn_run_start_phase_seconds histogram",
 		`wardyn_run_start_phase_seconds_count{phase="total",confinement_class="unknown"} 0`,
+		"# TYPE wardyn_run_exec_overhead_seconds histogram",
+		`wardyn_run_exec_overhead_seconds_count{phase="start"} 0`,
+		`wardyn_run_exec_overhead_seconds_count{phase="reply"} 0`,
+		`wardyn_run_exec_overhead_seconds_count{phase="total"} 0`,
+		"# TYPE wardyn_revocation_seconds histogram",
+		`wardyn_revocation_seconds_count{kind="narrowing_readback"} 0`,
 	} {
 		if !strings.Contains(w.Body.String(), want) {
 			t.Errorf("/metrics missing %q", want)

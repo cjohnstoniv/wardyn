@@ -55,8 +55,10 @@ type Capabilities struct {
 	ExecOutputUncaptured bool                     `json:"-"`
 	NetworkPolicyCheck   NetPolCheck              `json:"network_policy_check,omitzero"` // the k8s canary's live verdict and the time of the check that produced it; the worst across substrates
 	UntaintedPools       []types.ConfinementClass `json:"-"`                             // k8s: pinned classes whose RuntimeClass nodes the runner's own placement may also use, read at boot
-	Hardening            PodHardening             `json:"-"`                             // the substrates' host-level hardening state (userns, Pod Security), for the setup status; never on the wire
-	AnyNodeClasses       []types.ConfinementClass `json:"-"`                             // k8s: pinned classes whose RuntimeClass sets no scheduling, so their pods run on any node with the runtime, read at boot
+	// ClassNetworkPolicyChecks are the k8s canary verdicts on each pinned class's own nodes, from every substrate.
+	ClassNetworkPolicyChecks []ClassNetPolCheck       `json:"-"`
+	Hardening                PodHardening             `json:"-"` // the substrates' host-level hardening state (userns, Pod Security), for the setup status; never on the wire
+	AnyNodeClasses           []types.ConfinementClass `json:"-"` // k8s: pinned classes whose RuntimeClass sets no scheduling, so their pods run on any node with the runtime, read at boot
 
 	// RecordingOnly: every substrate keeps a recorded run's terminal output out of its container log when
 	// SandboxSpec.RecordingOnly asks (substrate.ClassSupport.RecordingOnly). AND-aggregated, false fail-closed.
@@ -514,7 +516,18 @@ type Sandbox struct {
 	NoNetworkProxyOnly string        `json:",omitempty"`
 	Where              *SandboxWhere `json:",omitempty"` // where it runs (sandbox_where.go); nil from other drivers and older runners
 	GateUID            string        `json:",omitempty"` // the held agent pod's UID from the create; non-empty means the pod is held until ReleaseGate
+	// WarmPool is what the start made of the warm pools (WarmPoolClaimed and its siblings); empty when the
+	// driver keeps no pools, the run is not one a pool serves, or the driver or runner predates it.
+	WarmPool string `json:",omitempty"`
 }
+
+// Sandbox.WarmPool values: a placeholder was claimed, the run fit a pool whose placeholders were none Ready or
+// all taken first, or the run fit no pool.
+const (
+	WarmPoolClaimed = "claimed"
+	WarmPoolNoReady = "no_ready"
+	WarmPoolNoFit   = "no_fit"
+)
 
 // ErrRunnerOffline is the answer for a call to a registered runner whose link
 // is down. It is transient: the caller retries or refuses, and never falls back

@@ -413,6 +413,7 @@ func (o *Orchestrator) Capabilities(ctx context.Context) (runner.Capabilities, e
 		caps.SessionRecording = caps.SessionRecording || cs.SessionRecording
 		caps.ExecOutputUncaptured = caps.ExecOutputUncaptured || cs.ExecOutputUncaptured
 		caps.UntaintedPools = append(caps.UntaintedPools, cs.UntaintedPools...)
+		caps.ClassNetworkPolicyChecks = append(caps.ClassNetworkPolicyChecks, cs.ClassNetworkPolicyChecks...)
 		caps.AnyNodeClasses = append(caps.AnyNodeClasses, cs.AnyNodeClasses...)
 		caps.Hardening = mergeHardening(caps.Hardening, cs.Hardening)
 		drives = drives && cs.UserDrives

@@ -207,6 +207,9 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if err != nil {
 		return runner.Sandbox{}, err
 	}
+	if err := d.classNetPolRefusal(ctx, ns, enforced); err != nil { // the class canary's verdict on that class's own nodes
+		return runner.Sandbox{}, err
+	}
 	if spec.MachineKind.Normalize() != "" {
 		spec.ConfinementClass = enforced // a VM's pods are the CC3 pods, so they carry the class they run under
 	}
@@ -240,7 +243,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 			return runner.Sandbox{}, err
 		}
 	}
-	warmNode := d.claimWarm(ctx, spec, enforced)
+	warmNode, warmOutcome := d.claimWarm(ctx, spec, enforced)
 
 	// SECURITY: fail tears down via teardownByRunID, the same
 	// wait-before-netpol-drop guard Stop/KillSandbox use — a bare LIFO delete
@@ -496,7 +499,9 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	}
 	if spec.GateAgent {
 		keepAgentBracket = true
-		return d.heldSandbox(spec, held, enforced, runtimeHandler, proxy.ConfigSHA256(proxyJSON), proxyIP, proxyOnly)
+		sb, err := d.heldSandbox(spec, held, enforced, runtimeHandler, proxy.ConfigSHA256(proxyJSON), proxyIP, proxyOnly)
+		sb.WarmPool = warmOutcome
+		return sb, err
 	}
 
 	// (6) Wait for the main container to actually be Running before handing
@@ -518,6 +523,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 		sb.NoNetworkProxyOnly = cmp.Or(proxyOnly, noNetworkPodEnforced)
 	}
 	sb.Where = d.agentPodWhere(ctx, ns, spec.RunID, runtimeClassName, runtimeHandler)
+	sb.WarmPool = warmOutcome
 	return sb, nil
 }
 

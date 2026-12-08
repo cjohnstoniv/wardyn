@@ -57,6 +57,8 @@
 | **v0.11.1-rc.1** | rc.1: agent images on Node.js 24.23.0, a Teams approval channel that signs in with an Entra app, a test message for approval notifications, and fixes across runs, runners, audit and the console. | **Shipped (pre-alpha)** — `v0.11.1-rc.1`, 2026-12-07 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.11.1** | Agent images on Node.js 24.23.0, a Teams approval channel that signs in with an Entra app, a test message for approval notifications, and fixes across runs, runners, audit and the console. | **Shipped (pre-alpha)** — `v0.11.1`, 2026-12-07 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.11.2-rc.1** | rc.1: VM runs meet confinement floors with their own boundary, profiles can raise runs to the strongest class offered, paused runs read PAUSED, and ACR image checks can use workload identity | **Shipped (pre-alpha)** — `v0.11.2-rc.1`, 2026-12-07 (see [CHANGELOG.md](CHANGELOG.md)) |
+| **v0.11.2-rc.2** | rc.2: a NetworkPolicy canary per confinement class, warm-start, exec and revocation timings on /metrics, service token expiry notices, and secret end dates | **Tagged, not published** — `v0.11.2-rc.2`: Apple's notarization of the macOS runner package outlasted the release job; rc.3 ships the same changes |
+| **v0.11.2-rc.3** | rc.3: rc.2's changes, with a longer notarization wait for the macOS runner package | **Shipped (pre-alpha)** — `v0.11.2-rc.3`, 2026-12-08 (see [CHANGELOG.md](CHANGELOG.md)) |
 
 ## Planned
 

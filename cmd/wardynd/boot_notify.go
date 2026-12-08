@@ -18,7 +18,7 @@ import (
 )
 
 // startApprovalNotify parses WARDYN_APPROVAL_NOTIFY, installs it for the two approval insertion seams
-// and starts this replica's delivery worker. Unset or empty means off: no rows are written and no
+// and starts this replica's delivery worker and its service token notice worker. Unset or empty means off: no rows are written and no
 // worker runs. A bad config refuses boot with an error that names a channel id and a rule, never a
 // URL or secret; the config itself is never logged. It must run after installBootTransport, so the
 // worker's client clones a transport that already carries the trusted CA. dead is the worker's write for
@@ -34,6 +34,12 @@ func startApprovalNotify(ctx context.Context, raw string, pool *pgxpool.Pool, re
 	notify.SetActive(cfg, rec)
 	go notify.NewWorker(notify.Deps{Pool: pool, Config: cfg, Masks: masks, DeadAudit: dead}).Run(ctx)
 	slog.Info("wardynd: approval notifications enabled (WARDYN_APPROVAL_NOTIFY)", slog.Int("channels", len(cfg.Channels)))
+	// The service token notice worker runs whenever notify is configured, so it also cancels the rows of a channel
+	// that has stopped opting in and purges old rows; it sends only for channels that set service_token_expiring.
+	go notify.NewServiceTokenWorker(notify.Deps{Pool: pool, Config: cfg, Masks: masks, DeadAudit: dead}).Run(ctx)
+	if ids := notify.ServiceTokenChannels(); len(ids) > 0 {
+		slog.Info("wardynd: service token expiry notices enabled (WARDYN_APPROVAL_NOTIFY)", slog.Int("channels", len(ids)))
+	}
 	return nil
 }
 

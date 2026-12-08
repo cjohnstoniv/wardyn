@@ -167,7 +167,7 @@ if [ "${DRY_RUN:-}" = true ]; then
   echo "build-runner-pkg: notarization skipped: DRY_RUN=true, nothing is submitted to Apple"
 elif [ "$PKG_SIGNED" = 1 ] && [ "$BIN_SIGNED" = 1 ] && secret_set "${NOTARY_SECRETS[@]}"; then
   xcrun notarytool submit "$OUT" --apple-id "$APPLE_NOTARY_APPLE_ID" --team-id "$APPLE_NOTARY_TEAM_ID" \
-    --password "$APPLE_NOTARY_PASSWORD" --wait
+    --password "$APPLE_NOTARY_PASSWORD" --wait --timeout 75m
   xcrun stapler staple "$OUT"
   echo "build-runner-pkg: notarized and stapled"
 else

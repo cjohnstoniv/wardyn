@@ -179,6 +179,25 @@ func (s PG) ListAPITokensByIdentity(ctx context.Context, name string) ([]types.A
 	return queryAPITokens(ctx, s, q, name)
 }
 
+// ServiceTokenSoonestExpiry is the earliest expiry among the live API tokens of service identities, or nil when
+// none has one. A token with no expiry never counts. Retiring an identity revokes its tokens, so a retired
+// identity's tokens are already outside revoked_at IS NULL.
+func (s PG) ServiceTokenSoonestExpiry(ctx context.Context) (*time.Time, error) {
+	var soonest *time.Time
+	err := s.Pool.QueryRow(ctx, `
+		SELECT min(expires_at) FROM api_tokens
+		WHERE kind = $1 AND starts_with(principal, $2) AND revoked_at IS NULL AND expires_at > now()`,
+		types.APITokenKindAPI, types.ServicePrincipalPrefix).Scan(&soonest)
+	if err != nil {
+		return nil, fmt.Errorf("store: soonest service token expiry: %w", err)
+	}
+	return soonest, nil
+}
+
+var _ interface {
+	ServiceTokenSoonestExpiry(ctx context.Context) (*time.Time, error)
+} = PG{}
+
 // ListAPITokens returns every token in the deployment, newest first (admin
 // GET /tokens); revoked rows included, same reason as the self-service list.
 func (s PG) ListAPITokens(ctx context.Context) ([]types.APIToken, error) {

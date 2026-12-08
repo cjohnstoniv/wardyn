@@ -406,9 +406,7 @@ func (s *Server) resolveProviderLane(ctx context.Context, run types.AgentRun, p 
 		lr := laneRun(run, pairs[i])
 		llm := s.applyProviderEnv(ctx, lr, lane, policy, sandboxEnv, proxyURL)
 		llmBase.note(lane, lr.Agent, proxyURL)
-		if err := llm.bedrock.maskErr; err != nil {
-			slog.WarnContext(ctx, "wardynd: the AWS SSO credential could not be recorded for masking", slog.String("run", run.ID.String()), slog.Any("err", err))
-			s.refuseProviderDispatch(ctx, lr, lane.chosen.provider.Kind, providerDenial{msg: fmt.Sprintf(mpBRMaskFailed, lane.chosen.provider.ID)}, nil)
+		if s.refuseBedrockLane(ctx, run, lr, lane, llm) {
 			return nil, nil, injections, providerDispatch{}, false
 		}
 		llms, lanePairs = append(llms, llm), append(lanePairs, pairs[i])
@@ -555,6 +553,21 @@ func providerLanePairs(run types.AgentRun, harnesses []types.RunHarness) []types
 		}
 	}
 	return pairs
+}
+
+// refuseBedrockLane refuses the dispatch, and reports true, when a lane's AWS SSO credential could not be recorded
+// for masking or when WARDYN_AWS_SIGV4_REQUIRED requires the re-signing the lane falls back from.
+func (s *Server) refuseBedrockLane(ctx context.Context, run, lr types.AgentRun, lane providerLane, llm llmTransport) bool {
+	if err := llm.bedrock.maskErr; err != nil {
+		slog.WarnContext(ctx, "wardynd: the AWS SSO credential could not be recorded for masking", slog.String("run", run.ID.String()), slog.Any("err", err))
+		s.refuseProviderDispatch(ctx, lr, lane.chosen.provider.Kind, providerDenial{msg: fmt.Sprintf(mpBRMaskFailed, lane.chosen.provider.ID)}, nil)
+		return true
+	}
+	if msg := s.awsSigV4RequiredRefusal(lr, llm.bedrock.sigv4Why); msg != "" {
+		s.refuseProviderDispatch(ctx, lr, lane.chosen.provider.Kind, providerDenial{msg: msg}, awsSigV4RequiredAudit(llm.bedrock.sigv4Why))
+		return true
+	}
+	return false
 }
 
 // laneRun is run as the lane of harness h sees it: h's harness as its agent and

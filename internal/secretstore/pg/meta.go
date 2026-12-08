@@ -45,7 +45,7 @@ func (s *Store) MetadataEverywhere(ctx context.Context, names []string) ([]secre
 // its ref are never selected. everyone widens the view's own rows to every
 // person's.
 func (s *Store) metadata(ctx context.Context, names []string, everyone bool) ([]secretstore.Meta, error) {
-	rows, err := s.pool.Query(ctx, `SELECT owned_by, name, enc_version, split_part(kek_id, ':', 1), created_at, last_used_at, expires_at
+	rows, err := s.pool.Query(ctx, `SELECT owned_by, name, enc_version, split_part(kek_id, ':', 1), created_at, last_used_at, expires_at, advisory_valid_until
 		FROM secrets WHERE name = ANY($1) AND CASE WHEN $3 THEN owned_by <> '' ELSE owned_by = $2 END ORDER BY owned_by, name`,
 		names, s.owner, everyone)
 	if err != nil {
@@ -55,7 +55,7 @@ func (s *Store) metadata(ctx context.Context, names []string, everyone bool) ([]
 		var m secretstore.Meta
 		var version int16
 		var store string
-		err := r.Scan(&m.Owner, &m.Name, &version, &store, &m.AddedAt, &m.LastUsedAt, &m.ExpiresAt)
+		err := r.Scan(&m.Owner, &m.Name, &version, &store, &m.AddedAt, &m.LastUsedAt, &m.ExpiresAt, &m.ValidUntil)
 		m.Store = "pg"
 		switch version {
 		case extVersion:

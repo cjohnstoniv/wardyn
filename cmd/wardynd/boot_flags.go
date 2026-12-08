@@ -347,7 +347,10 @@ type bootFlags struct {
 	awsSSOProxyInject *string
 	// awsSigV4AtProxy is AWS re-signing at the proxy, on by default since 0.11.0
 	// (api.ResolveAWSSigV4AtProxy): only off, false, 0 or no turns it off.
-	awsSigV4AtProxy    *string
+	awsSigV4AtProxy *string
+	// awsSigV4Required is WARDYN_AWS_SIGV4_REQUIRED, the placements whose AWS lanes must be re-signed at the
+	// proxy (api.ParseAWSSigV4Required, resolveAWSSigV4Required).
+	awsSigV4Required   *string
 	allowTestEndpoints *bool
 	// ssoRefresh is the AWS SSO renewal tuning, validated at boot.
 	ssoRefresh awsSSORefreshFlags
@@ -472,6 +475,9 @@ type bootFlags struct {
 	// serviceTokenMaxTTL caps a service identity's newly minted tokens in place of apiTokenMaxTTL when
 	// set — see api.Config.ServiceTokenMaxTTL. Zero is off.
 	serviceTokenMaxTTL *time.Duration
+	// serviceTokenWarnDays is how many days before a service identity's API token expires its expiry sweep
+	// writes the token's service_identity.token.expiring row (startServiceTokenExpirySweeper). Zero is off.
+	serviceTokenWarnDays *int
 	// roleStampTTL bounds how old an API token's or console session's role
 	// stamp may be — see api.Config.RoleStampTTL. Zero is off.
 	roleStampTTL *time.Duration
@@ -704,6 +710,7 @@ func parseBootFlags() *bootFlags {
 		awsSSOEndpointOverride: flagEnv("aws-sso-endpoint-override", "WARDYN_AWS_SSO_ENDPOINT_OVERRIDE", "", "TEST ONLY: re-point both AWS IAM Identity Center services (sso-oidc and the sso portal) at this base URL, so an AWS SSO walk can run with no real AWS tenant. Requires -allow-test-endpoints; warns at every boot. Empty (default) uses the real AWS endpoints"),
 		awsSSOProxyInject:      flagEnv("aws-sso-proxy-inject", "WARDYN_AWS_SSO_PROXY_INJECT", api.AWSSSOProxyInjectFlagDefault(), `"on": inject a captured AWS SSO session proxy-side, leaving only a placeholder in the sandbox. "off" was removed in 0.10.0 and refuses boot; an unrecognised value takes the default`),
 		awsSigV4AtProxy:        flagEnv("aws-sigv4-at-proxy", "WARDYN_AWS_SIGV4_AT_PROXY", api.AWSSigV4AtProxyFlagDefault, `"on" or "off": on, an AWS sign-in lane's sandbox holds a placeholder key pair and the proxy re-signs each AWS request with role credentials the sandbox never holds; a lane with a host the proxy cannot re-sign stays as it was. Applies to new dispatches only; anything but off, false, 0 or no is on`),
+		awsSigV4Required:       flagEnv("aws-sigv4-required", "WARDYN_AWS_SIGV4_REQUIRED", "", `a comma list of placements, remote and local: a run on a listed placement whose AWS lane the proxy cannot re-sign is refused at dispatch instead of getting role credentials in its sandbox. Needs -aws-sigv4-at-proxy on. Empty (default) refuses nothing`),
 		ssoRefresh:             registerAWSSSORefreshFlags(),
 		allowTestEndpoints:     flagBool("allow-test-endpoints", "WARDYN_ALLOW_TEST_ENDPOINTS", false, "acknowledge this is a TEST deployment; unlocks -aws-sso-endpoint-override and a model provider's unencrypted http:// bedrock.base_url, both refused otherwise. Never set on a deployment holding a real credential (default false)"),
 		// harnessLoginCPUMillis/harnessLoginMemoryMiB (#1100): see api.Config.HarnessLoginCPUMillis/HarnessLoginMemoryMiB.
@@ -822,6 +829,7 @@ func parseBootFlags() *bootFlags {
 		sshRoleTTL:             flagDuration("ssh-role-ttl", "WARDYN_SSH_ROLE_TTL", 24*time.Hour, "how stale a registered SSH key's admin-override stamp may be before the gateway refuses it (duration)"),
 		apiTokenMaxTTL:         flagDuration("api-token-max-ttl", "WARDYN_API_TOKEN_MAX_TTL", 0, "longest lifetime a newly minted API token may have; a mint that asks for none gets this, one that asks for more is clamped to it (duration; 0 = no cap)"),
 		serviceTokenMaxTTL:     flagDuration("service-token-max-ttl", "WARDYN_SERVICE_TOKEN_MAX_TTL", 0, "longest lifetime a token minted for a service identity may have, in place of -api-token-max-ttl, which it may exceed (duration; 0 = off; at most 2160h, 90 days)"),
+		serviceTokenWarnDays:   flagIntEnv("service-token-expiry-warn-days", "WARDYN_SERVICE_TOKEN_EXPIRY_WARN_DAYS", 14, "how many days before a service identity's API token expires an audit row warns of it, once per token (integer; 0 = off; at most 90)"),
 		allowUnknownMigrations: flagBool("allow-unknown-migrations", "WARDYN_ALLOW_UNKNOWN_MIGRATIONS", false, "BREAK-GLASS: boot even though the database records migrations this wardynd does not ship (a newer wardynd migrated it). Normally refused — a downgrade is unsupported; restore the pre-upgrade dump instead"),
 	}
 	flag.Parse()
@@ -859,6 +867,7 @@ func finalizeBootFlags(f *bootFlags) {
 	exitOnBadStartAfterReadback(f)
 	exitOnBadRunUsage(f)
 	exitOnBadServiceTokenMaxTTL(f)
+	exitOnBadServiceTokenExpiryWarnDays(f)
 }
 
 // exitOnBadServiceTokenMaxTTL exits on a WARDYN_SERVICE_TOKEN_MAX_TTL validateServiceTokenMaxTTL refuses.

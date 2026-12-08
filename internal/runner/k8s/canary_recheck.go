@@ -173,7 +173,8 @@ func (d *Driver) netPolRefusal(ns string) error {
 }
 
 // startCanaryRecheck starts the loop that re-runs the canary in every runs namespace each
-// canaryRecheckInterval. Close ends it.
+// canaryRecheckInterval, and each pinned class's canary on that class's nodes: first at once, then on the
+// same tick (recheckClasses). Close ends it.
 func (d *Driver) startCanaryRecheck() {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -184,6 +185,7 @@ func (d *Driver) startCanaryRecheck() {
 	interval := canaryRecheckInterval
 	go func() {
 		defer close(done)
+		d.recheckClasses(ctx, true)
 		t := time.NewTicker(interval)
 		defer t.Stop()
 		for {
@@ -192,6 +194,7 @@ func (d *Driver) startCanaryRecheck() {
 				return
 			case <-t.C:
 				d.recheckOnce(ctx)
+				d.recheckClasses(ctx, false)
 			}
 		}
 	}()
@@ -258,6 +261,26 @@ func (d *Driver) recheckOnce(ctx context.Context) {
 // escape is kept on record (escaped) until proof of enforcement, the only result that lifts it.
 func (d *Driver) advance(ns string, prev nsVerdict, verdict canaryVerdict, err error) nsVerdict {
 	got, now := stateOf(verdict), d.now()
+	next := advanceVerdict(prev, verdict, now)
+	attrs := []any{slog.String("namespace", ns), slog.String("result", got.String()), slog.String("verdict", next.state.String()),
+		slog.Time("checked_at", now)}
+	if err != nil {
+		attrs = append(attrs, slog.String("error", err.Error()))
+	}
+	switch {
+	case next.state != prev.state && d.refuses(next.state):
+		slog.Error("wardynd: k8s egress canary re-check changed the NetworkPolicy verdict; new sandboxes in this namespace are refused, running ones keep running", attrs...)
+	case next.state != prev.state:
+		slog.Warn("wardynd: k8s egress canary re-check changed the NetworkPolicy verdict", attrs...)
+	case next.strikes > 0:
+		attrs = append(attrs, slog.Int("failed_checks", next.strikes), slog.Int("of", canaryRecheckStrikes))
+		slog.Warn("wardynd: k8s egress canary re-check proved nothing either way; the verdict moves only after repeated such checks", attrs...)
+	}
+	return next
+}
+
+// advanceVerdict is advance's rule without its log: prev moved by one check's result, finished at now.
+func advanceVerdict(prev nsVerdict, verdict canaryVerdict, now time.Time) nsVerdict {
 	// An escape stays on record through every result but proof of enforcement.
 	escaped := prev.escaped || prev.state == netPolUnenforced
 	next := nsVerdict{state: prev.state, verdictAt: prev.verdictAt, escaped: escaped}
@@ -278,20 +301,6 @@ func (d *Driver) advance(ns string, prev nsVerdict, verdict canaryVerdict, err e
 				next.state = netPolAcknowledged
 			}
 		}
-	}
-	attrs := []any{slog.String("namespace", ns), slog.String("result", got.String()), slog.String("verdict", next.state.String()),
-		slog.Time("checked_at", now)}
-	if err != nil {
-		attrs = append(attrs, slog.String("error", err.Error()))
-	}
-	switch {
-	case next.state != prev.state && d.refuses(next.state):
-		slog.Error("wardynd: k8s egress canary re-check changed the NetworkPolicy verdict; new sandboxes in this namespace are refused, running ones keep running", attrs...)
-	case next.state != prev.state:
-		slog.Warn("wardynd: k8s egress canary re-check changed the NetworkPolicy verdict", attrs...)
-	case next.strikes > 0:
-		attrs = append(attrs, slog.Int("failed_checks", next.strikes), slog.Int("of", canaryRecheckStrikes))
-		slog.Warn("wardynd: k8s egress canary re-check proved nothing either way; the verdict moves only after repeated such checks", attrs...)
 	}
 	return next
 }

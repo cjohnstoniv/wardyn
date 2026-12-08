@@ -18,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 const k8sPollInterval = 200 * time.Millisecond
@@ -78,11 +79,24 @@ type canaryPhaseResult struct {
 	err            error
 }
 
+// canaryTarget is where a canary's pod runs within its namespace. The zero value is the general canary, on
+// the nodes the proxy and CC1 runs use. A pinned class's names the class and its RuntimeClass: the pod runs
+// under that runtime with the class's scheduling, so it lands on the class's own nodes as its runs do.
+type canaryTarget struct {
+	class        types.ConfinementClass
+	runtimeClass string
+}
+
 // runEgressCanary runs the two-phase boot-time canary in ns: phase A (no NetworkPolicy) proves the cluster is
 // reachable; phase B (deny-all scoped to the canary pod) proves whether that policy takes effect. Only a
 // Running pod's connect outcome is evidence either way — anything else is indeterminate and boot refuses.
 func (d *Driver) runEgressCanary(ctx context.Context, ns string) (canaryVerdict, error) {
-	a := d.runCanaryPhase(ctx, ns, "phase A (no NetworkPolicy)", false)
+	return d.runEgressCanaryOn(ctx, ns, canaryTarget{})
+}
+
+// runEgressCanaryOn is runEgressCanary with its pods placed by t.
+func (d *Driver) runEgressCanaryOn(ctx context.Context, ns string, t canaryTarget) (canaryVerdict, error) {
+	a := d.runCanaryPhase(ctx, ns, "phase A (no NetworkPolicy)", false, t)
 	if a.err != nil {
 		return canaryIndeterminate, fmt.Errorf("egress canary: %w: %w", a.err, errCanaryIndeterminate)
 	}
@@ -108,7 +122,7 @@ func (d *Driver) runEgressCanary(ctx context.Context, ns string) (canaryVerdict,
 			a.reachedRunning, a.exitCode, errCanaryIndeterminate)
 	}
 
-	b := d.runCanaryPhase(ctx, ns, "phase B (deny-all NetworkPolicy)", true)
+	b := d.runCanaryPhase(ctx, ns, "phase B (deny-all NetworkPolicy)", true, t)
 	if b.err != nil {
 		return canaryIndeterminate, fmt.Errorf("egress canary: %w: %w", b.err, errCanaryIndeterminate)
 	}
@@ -127,8 +141,9 @@ func (d *Driver) runEgressCanary(ctx context.Context, ns string) (canaryVerdict,
 }
 
 // runCanaryPhase launches one canary pod (optionally behind a deny-all NetworkPolicy scoped to it), waits
-// for a terminal verdict, and cleans up the pod + netpol in every path (defer). denyAll selects phase B.
-func (d *Driver) runCanaryPhase(ctx context.Context, ns, phaseName string, denyAll bool) canaryPhaseResult {
+// for a terminal verdict, and cleans up the pod + netpol in every path (defer). denyAll selects phase B; t
+// places the pod.
+func (d *Driver) runCanaryPhase(ctx context.Context, ns, phaseName string, denyAll bool, t canaryTarget) canaryPhaseResult {
 	runID := uuid.New()
 	suffix := runID.String()
 	podName := "wardyn-egress-canary-" + suffix
@@ -181,6 +196,19 @@ func (d *Driver) runCanaryPhase(ctx context.Context, ns, phaseName string, denyA
 	// Same placement as the run pods: the canary must prove enforcement on the nodes runs use.
 	d.placement.apply(pod, runID, componentCanary, nil)
 	pod.Labels = d.stampRunner(pod.Labels)
+	wait := canaryWaitTimeout
+	if t.runtimeClass != "" {
+		// A class's runs take its RuntimeClass, and with it the class's node selector and tolerations. The
+		// API server's RuntimeClass admission adds those to the pod; they are set here as it sets them too, so
+		// the pod's spec names the class's nodes itself.
+		pod.Spec.RuntimeClassName = &t.runtimeClass
+		admitted, err := d.runtimeClassAdmitted(ctx, pod)
+		if err != nil {
+			return canaryPhaseResult{err: fmt.Errorf("%s: %w", phaseName, err)}
+		}
+		pod.Spec.NodeSelector, pod.Spec.Tolerations = admitted.Spec.NodeSelector, admitted.Spec.Tolerations
+		wait = classCanaryWaitTimeout
+	}
 	defer deleteCanaryObject(func(ctx context.Context) error { // before the create, as for the policy
 		return d.clientset.CoreV1().Pods(ns).Delete(ctx, podName, metav1.DeleteOptions{})
 	})
@@ -191,7 +219,7 @@ func (d *Driver) runCanaryPhase(ctx context.Context, ns, phaseName string, denyA
 		return canaryPhaseResult{err: fmt.Errorf("%s: create canary pod: %w", phaseName, err)}
 	}
 
-	reached, code, err := d.waitCanaryTerminal(ctx, ns, podName)
+	reached, code, err := d.waitCanaryTerminal(ctx, ns, podName, wait)
 	if err != nil {
 		return canaryPhaseResult{reachedRunning: reached, err: fmt.Errorf("%s: %w", phaseName, err)}
 	}
@@ -199,11 +227,11 @@ func (d *Driver) runCanaryPhase(ctx context.Context, ns, phaseName string, denyA
 }
 
 // waitCanaryTerminal polls until the canary container Terminates (returns its exit code) or hits a
-// fast-path terminal Waiting reason (returns an error), bounded by canaryWaitTimeout.
-func (d *Driver) waitCanaryTerminal(ctx context.Context, ns, podName string) (reachedRunning bool, exitCode int32, err error) {
+// fast-path terminal Waiting reason (returns an error), bounded by timeout.
+func (d *Driver) waitCanaryTerminal(ctx context.Context, ns, podName string, timeout time.Duration) (reachedRunning bool, exitCode int32, err error) {
 	b := d.podBell(ns, podName)
 	defer b.stop()
-	pollErr := pollUntil(ctx, b, k8sPollInterval, canaryWaitTimeout, func(pollCtx context.Context) (bool, error) {
+	pollErr := pollUntil(ctx, b, k8sPollInterval, timeout, func(pollCtx context.Context) (bool, error) {
 		pod, gerr := d.clientset.CoreV1().Pods(ns).Get(pollCtx, podName, metav1.GetOptions{})
 		if gerr != nil {
 			return false, gerr
@@ -232,7 +260,7 @@ func (d *Driver) waitCanaryTerminal(ctx context.Context, ns, podName string) (re
 		if errors.Is(pollErr, context.DeadlineExceeded) {
 			return reachedRunning, 0, fmt.Errorf("timed out after %s waiting for the canary pod to reach a terminal state (reached_running=%v) — "+
 				"pre-pull the wardyn-proxy image onto this cluster's nodes, or check scheduling capacity (node resources, taints/tolerations), or a node selector or required node affinity that no node satisfies (a runner pins kubernetes.io/arch to its --arch; an affinity naming the other arch leaves every pod Pending): %w",
-				canaryWaitTimeout, reachedRunning, pollErr)
+				timeout, reachedRunning, pollErr)
 		}
 		return reachedRunning, 0, pollErr
 	}

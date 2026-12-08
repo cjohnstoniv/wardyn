@@ -366,6 +366,21 @@ func TestDiffReportsTheDoorsDiagnostics(t *testing.T) {
 	}
 }
 
+// apply --dry-run names the boundary on its dry run line when the preflight reports one.
+func TestApplyDryRunNamesTheBoundary(t *testing.T) {
+	rig := newRouteRig(t, doorRoutes(t, map[string]func(http.ResponseWriter, []byte){
+		getWeb:    replyJSON(http.StatusNotFound, map[string]string{"error": "workload_not_found"}),
+		preflight: replyJSON(http.StatusOK, sdk.PreflightResult{EnforcedConfinementClass: types.CC3, ConfinementBoundary: "vm", SetupItems: []sdk.PreflightItem{}}),
+	}))
+	out, err := rig.run(t, "apply", "-f", writeTemplateFile(t, "w.yaml", webYAML), "--dry-run")
+	if err != nil {
+		t.Fatalf("apply --dry-run: %v", err)
+	}
+	if want := "dry run: not launched (enforced confinement CC3, vm boundary)"; !strings.Contains(out, want) {
+		t.Errorf("output lacks %q:\n%s", want, out)
+	}
+}
+
 // TestApplyDryRunWritesNothing: --dry-run prints the diff and the run's setup checklist, with the
 // workload's name as the run's title, and never PUTs.
 func TestApplyDryRunWritesNothing(t *testing.T) {

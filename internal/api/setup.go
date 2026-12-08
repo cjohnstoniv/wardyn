@@ -265,6 +265,8 @@ type SetupRunner struct {
 	untaintedPools []types.ConfinementClass
 	// anyNodeClasses are the in-process substrate's classes whose RuntimeClass sets no scheduling. Never on the wire.
 	anyNodeClasses []types.ConfinementClass
+	// classNetPol are the in-process substrate's canary verdicts on each pinned class's own nodes. Never on the wire.
+	classNetPol []runner.ClassNetPolCheck
 	// gatedStartRefusal is why the in-process substrate cannot hold an agent pod; never on the wire.
 	gatedStartRefusal string
 	// hardening is the substrates' user namespace and Pod Security state; never on the wire.
@@ -320,6 +322,8 @@ func (s *Server) operatorSetupRows(ctx context.Context, rnr SetupRunner, siteCfg
 	// runner_limits (runners that take no run until limits are set) and credential_delivery (stored
 	// delivery rows the server cannot build), and default_barrier_unset. Never Blocking.
 	checks = append(checks, s.runnerPolicyRows(ctx, rnr)...)
+	// shared_secret_valid_until: shared secrets near or past the advisory date given for them. Never Blocking.
+	checks = append(checks, s.sharedSecretValidUntilRows(ctx)...)
 	// recording: whether session recording is on, and how to turn it on. Never Blocking.
 	checks = append(checks, s.recordingRows()...)
 	// runner_arch_images: image keys with no image for a registered runner's architecture. Never Blocking.
@@ -328,6 +332,8 @@ func (s *Server) operatorSetupRows(ctx context.Context, rnr SetupRunner, siteCfg
 	}
 	// k8s_isolated_pool and k8s_class_any_node: where barrier pods and general pods can share nodes. Never Blocking.
 	checks = append(checks, s.classPoolRows(ctx, rnr.untaintedPools, rnr.anyNodeClasses)...)
+	// k8s_class_egress_containment:<class>: the canary on each pinned class's own nodes. Never Blocking.
+	checks = append(checks, s.classCanaryRows(ctx, rnr.classNetPol)...)
 	// k8s_pod_security, k8s_user_namespaces and docker_userns_remap: the host-level hardening the substrate reports. Never Blocking.
 	checks = append(checks, podHardeningRows(rnr.hardening)...)
 	// k8s_gated_start: extras refused at create while the readback hold is on. Never Blocking.
@@ -757,6 +763,7 @@ func setupRunnerInfo(ctx context.Context, rn runner.Runner) (SetupRunner, string
 	}
 	out.untaintedPools = c.UntaintedPools
 	out.anyNodeClasses = c.AnyNodeClasses
+	out.classNetPol = c.ClassNetworkPolicyChecks
 	out.gatedStartRefusal = c.GatedStartRefusal
 	out.hardening = c.Hardening
 	return out, k8sNetpolVerdict(out.Driver, c)

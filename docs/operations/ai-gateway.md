@@ -216,6 +216,20 @@ The gateway image is the operator's own choice to trust. This setup uses `agentg
 - A token already issued stays valid at the gateway until `exp`, but only the run's proxy holds it. A 60-second `token_lifetime_seconds` cuts within about 30 seconds.
 - A revive of a cut run is refused `409` `gateway_access_cut`.
 
+## Usage budgets at the gateway
+
+Wardyn sets no token, cost or request-rate budget on a model call. Keep that limit at the gateway, and key it on the claims the token carries.
+
+- Key a budget on a claim from [the table above](#the-claims-a-gateway-receives).
+  - `sub` is the person, or the service identity on a service run, so it is the per-person or per-service key. A service run also carries `sponsor`.
+  - `wardyn_run` limits one run.
+  - `wardyn_workload` limits every run a workload launches. It is present only on a run a workload launched.
+- A budget covers only a provider whose `base_url` is the gateway (for a Bedrock provider, its `bedrock.base_url`) and which has `gateway_identity` on. A provider that goes straight to the model host, or that has no run identity, sends the gateway no token to key on.
+- A killed run's token is still good at the gateway until `exp`, so a budget counts calls a killed run makes with it. A shorter `token_lifetime_seconds` shortens that window.
+- Wardyn relays the gateway's answer to the agent with its status, headers and body, apart from masking the run's own token and secrets. It writes no refusal message of its own, so the agent sees the gateway's.
+- The one exception is a compressed answer. The proxy cannot mask it, so it refuses it with its own 502, "the gateway's answer was not relayed". The proxy removes `Accept-Encoding` from the call, so a gateway that follows it does not compress.
+- To check a refusal against the run's record, use `data.gateway_call_id` as in the section below.
+
 ## The key set's address
 
 - The key set is the anonymous `GET /.well-known/wardyn-experimental/gateway-jwks.json` on wardynd, under `WARDYN_BASE_PATH` when that is set.

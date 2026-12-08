@@ -24,6 +24,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/pqposture"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	_ "github.com/cjohnstoniv/wardyn/internal/secretstore/pg" // register "pg" secret store
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // Boot-time posture validators — refusals and warnings wardynd raises before
@@ -584,6 +585,25 @@ func warnUnknownAWSSigV4AtProxy(raw *string) {
 		slog.Warn("wardynd: WARDYN_AWS_SIGV4_AT_PROXY=" + strings.TrimSpace(*raw) + " is not on, true, 1, yes, off, false, 0 or no, so it is read as on: " +
 			"AWS requests are signed at the proxy. Set it to off to turn that off.")
 	}
+}
+
+// resolveAWSSigV4Required reads WARDYN_AWS_SIGV4_REQUIRED (api.ParseAWSSigV4Required) and refuses boot for a value
+// naming no placement, and for a list while re-signing at the proxy is off: every AWS run on a listed placement
+// would then be refused.
+func resolveAWSSigV4Required(f *bootFlags) ([]types.Placement, error) {
+	if f.awsSigV4Required == nil {
+		return nil, nil
+	}
+	placements, err := api.ParseAWSSigV4Required(*f.awsSigV4Required)
+	if err != nil {
+		return nil, fmt.Errorf("refusing to start: %w", err)
+	}
+	if len(placements) > 0 && f.awsSigV4AtProxy != nil && !api.ResolveAWSSigV4AtProxy(*f.awsSigV4AtProxy) {
+		return nil, fmt.Errorf("refusing to start: WARDYN_AWS_SIGV4_REQUIRED=%s needs WARDYN_AWS_SIGV4_AT_PROXY on, and it is off: "+
+			"every AWS run on a listed placement would be refused. Turn WARDYN_AWS_SIGV4_AT_PROXY on or empty WARDYN_AWS_SIGV4_REQUIRED before starting",
+			strings.TrimSpace(*f.awsSigV4Required))
+	}
+	return placements, nil
 }
 
 // refuseAWSSSOProxyInjectOff refuses the retired WARDYN_AWS_SSO_PROXY_INJECT=off, which wrote the AWS

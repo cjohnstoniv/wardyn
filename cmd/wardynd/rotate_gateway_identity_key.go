@@ -111,6 +111,20 @@ func withRotationStore(f *bootFlags, mode string, other bool, rotate func(ctx co
 		return errors.New("refusing to rotate: another maintenance mode holds the rekey advisory lock on this database; wait for it to finish")
 	}
 	defer releaseRekey()
+	// wardynd migrates when it starts and this mode does not: a binary newer than the database writes
+	// columns the database lacks, so the rotation runs only once this release has migrated it.
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("connect: %w", err)
+	}
+	missing, _, err := db.AppliedMigrationProblems(ctx, conn)
+	conn.Release()
+	if err != nil {
+		return fmt.Errorf("compare the database's applied migrations: %w", err)
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("refusing to rotate: the database has not applied %d migration(s) this binary ships, the first %q; start this release's wardynd once to migrate it, stop it, then rotate", len(missing), missing[0])
+	}
 
 	rec, fan, _, _, err := buildAuditChain(ctx, *f.auditSinks, *f.auditSpool, *f.auditSource, pool, secretmask.NewRegistry(), newAuditSealSource(audit.SealOff))
 	if err != nil {

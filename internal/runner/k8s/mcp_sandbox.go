@@ -97,6 +97,16 @@ func (d *Driver) mcpNetPolRefusal(ns string) error {
 	return fmt.Errorf("k8s: refusing an MCP server's sandbox in namespace %q: %w (%s); an MCP server runs only where NetworkPolicy is proven enforced", ns, errNetPolNotProven, state)
 }
 
+// mcpClassRefusal is the class check at a Start, which never waits for a check: a pod of a pinned class is created
+// only while that class's check in ns has proven it, as the warm pools' test reads it (classReady).
+func (d *Driver) mcpClassRefusal(ns string, class types.ConfinementClass) error {
+	if d.classReady(ns, class) {
+		return nil
+	}
+	return fmt.Errorf("k8s: refusing an MCP server's sandbox in namespace %q: %w on the %s class's own nodes (RuntimeClass %q): that class is withdrawn or its check has not proven it",
+		ns, errNetPolNotProven, class, d.cfg.ConfinementRuntimes[class])
+}
+
 // mcpKey is one MCP sandbox in mcpPending.
 type mcpKey struct {
 	RunID   uuid.UUID
@@ -290,6 +300,9 @@ func (d *Driver) CreateMCPSandbox(ctx context.Context, spec runner.MCPSandboxSpe
 	if err := d.mcpNetPolRefusal(ns); err != nil {
 		return runner.MCPSandbox{}, err
 	}
+	if err := d.classNetPolRefusal(ctx, ns, id.Class); err != nil {
+		return runner.MCPSandbox{}, err
+	}
 	d.noteNamespace(id.RunID, ns)
 	// An earlier Create of the ordinal that was never started, or whose Start is still waiting, ends here: the
 	// pods its Start made go, and the check below refuses while any is still stopping.
@@ -464,7 +477,7 @@ func (d *Driver) StartMCPSandbox(ctx context.Context, id runner.MCPSandboxID) er
 	}
 	e := v.(*mcpPending)
 	defer d.mcpPending.CompareAndDelete(key, e)
-	if err := d.mcpNetPolRefusal(e.ns); err != nil {
+	if err := cmp.Or(d.mcpNetPolRefusal(e.ns), d.mcpClassRefusal(e.ns, e.id.Class)); err != nil {
 		return err
 	}
 	clock := d.newStartClock()
@@ -508,7 +521,7 @@ func (d *Driver) createMCPPodOf(ctx context.Context, e *mcpPending, pod *corev1.
 	if e.ended {
 		return mcpNotCreated(e.id)
 	}
-	if err := d.mcpNetPolRefusal(e.ns); err != nil {
+	if err := cmp.Or(d.mcpNetPolRefusal(e.ns), d.mcpClassRefusal(e.ns, e.id.Class)); err != nil {
 		return d.cleanupLocked(ctx, e, err)
 	}
 	if _, err := d.clientset.NetworkingV1().NetworkPolicies(e.ns).Create(ctx, e.deny, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {

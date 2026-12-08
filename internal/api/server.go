@@ -408,6 +408,10 @@ type Config struct {
 	// key pair and the proxy re-signs its requests with role credentials the sandbox never
 	// holds (runs_dispatch_aws_sigv4.go). Read at dispatch; a running sandbox keeps its lane.
 	AWSSigV4AtProxy bool
+	// AWSSigV4Required is WARDYN_AWS_SIGV4_REQUIRED (ParseAWSSigV4Required): the placements whose run is
+	// refused at dispatch when its AWS lane is not re-signed, rather than falling back to role credentials
+	// in the sandbox. Empty, the default, refuses nothing.
+	AWSSigV4Required []types.Placement
 	// AWSSSORefresh is the operator's tuning of the AWS SSO renewal; a zero
 	// field keeps its default (AWSSSORefreshTuning, awssso_refresh.go).
 	AWSSSORefresh AWSSSORefreshTuning

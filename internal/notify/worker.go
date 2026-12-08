@@ -288,10 +288,16 @@ func (w *Worker) process(ctx context.Context, c claimed) {
 
 // failed turns a failed send into a retry or a dead row.
 func (w *Worker) failed(c claimed, res result) outcome {
-	if !res.retryable || int(c.attempts) >= maxAttempts {
+	return retryOrDead(c.attempts, res)
+}
+
+// retryOrDead is the retry rule both outboxes share: a non-retryable failure, or the maxAttempts-th, is dead; any
+// other waits its jittered backoff.
+func retryOrDead(attempts int16, res result) outcome {
+	if !res.retryable || int(attempts) >= maxAttempts {
 		return outcome{state: types.NotifyDead, class: res.class}
 	}
-	return outcome{state: types.NotifyPending, class: res.class, wait: jitter(retryBackoff[c.attempts-1])}
+	return outcome{state: types.NotifyPending, class: res.class, wait: jitter(retryBackoff[attempts-1])}
 }
 
 // finalizeSQL is a compare-and-set on (id, lease_until): a replica whose lease was reclaimed cannot

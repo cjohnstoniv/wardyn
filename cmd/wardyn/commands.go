@@ -306,6 +306,14 @@ func runCmd(client clientFn) *cobra.Command {
 	return cmd
 }
 
+// dryRunLine is the first line of a text dry run; it names the boundary when the server reported one.
+func dryRunLine(pf sdk.PreflightResult) string {
+	if pf.ConfinementBoundary == "" {
+		return fmt.Sprintf("dry run: not launched (enforced confinement %s)", pf.EnforcedConfinementClass)
+	}
+	return fmt.Sprintf("dry run: not launched (enforced confinement %s, %s boundary)", pf.EnforcedConfinementClass, pf.ConfinementBoundary)
+}
+
 // printPreflight renders the --dry-run checklist: one row per setup item plus
 // the confinement class the run would actually enforce.
 func printPreflight(ctx context.Context, w io.Writer, c *sdk.Client, body sdk.CreateRunRequest, asJSON bool) error {
@@ -316,7 +324,7 @@ func printPreflight(ctx context.Context, w io.Writer, c *sdk.Client, body sdk.Cr
 	if asJSON {
 		return emitJSON(w, pf)
 	}
-	fmt.Fprintf(w, "dry run: not launched (enforced confinement %s)\n", pf.EnforcedConfinementClass)
+	fmt.Fprintln(w, dryRunLine(pf))
 	for _, warn := range pf.Warnings {
 		fmt.Fprintf(w, "warning: %s\n", warn)
 	}

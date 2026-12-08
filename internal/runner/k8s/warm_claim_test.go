@@ -48,8 +48,8 @@ func TestClaimWarmTakesAReadyPlaceholderAndReturnsItsNode(t *testing.T) {
 	seedReady(t, d, cs, p, 1, "n2", "u1", "5")
 	seedReady(t, d, cs, p, 0, "n1", "u0", "4")
 	cs.ClearActions()
-	if got := d.claimWarm(context.Background(), warmClaimSpec(), types.CC1); got != "n1" {
-		t.Fatalf("claimWarm = %q, want n1 (the first by name)", got)
+	if got, outcome := d.claimWarm(context.Background(), warmClaimSpec(), types.CC1); got != "n1" || outcome != runner.WarmPoolClaimed {
+		t.Fatalf("claimWarm = %q, %q, want n1, claimed (the first by name)", got, outcome)
 	}
 	dels := deletesOf(cs, "pods")
 	if len(dels) != 1 || dels[0].GetName() != "wardyn-warm-a-0" {
@@ -94,8 +94,8 @@ func TestClaimWarmSkipsAPlaceholderThatIsNotReady(t *testing.T) {
 	seedPlaceholder(t, d, cs, p, 0, nil) // Running, on no node and not Ready
 	seedReady(t, d, cs, p, 1, "n2", "u1", "5")
 	cs.ClearActions()
-	if got := d.claimWarm(context.Background(), warmClaimSpec(), types.CC1); got != "n2" {
-		t.Fatalf("claimWarm = %q, want n2 (the first by name is not Ready)", got)
+	if got, outcome := d.claimWarm(context.Background(), warmClaimSpec(), types.CC1); got != "n2" || outcome != runner.WarmPoolClaimed {
+		t.Fatalf("claimWarm = %q, %q, want n2, claimed (the first by name is not Ready)", got, outcome)
 	}
 	if dels := deletesOf(cs, "pods"); len(dels) != 1 || dels[0].GetName() != "wardyn-warm-a-1" {
 		t.Fatalf("pod deletes %v, want wardyn-warm-a-1 alone", dels)
@@ -120,8 +120,8 @@ func TestClaimWarmMissesOnImageClassOrSize(t *testing.T) {
 			cs.ClearActions()
 			spec := warmClaimSpec()
 			tc.edit(&spec)
-			if got := d.claimWarm(context.Background(), spec, tc.class); got != "" {
-				t.Fatalf("claimWarm = %q, want a miss", got)
+			if got, outcome := d.claimWarm(context.Background(), spec, tc.class); got != "" || outcome != runner.WarmPoolNoFit {
+				t.Fatalf("claimWarm = %q, %q, want a miss that fits no pool", got, outcome)
 			}
 			if n := len(deletesOf(cs, "pods")); n != 0 {
 				t.Fatalf("%d pod deletes on a miss", n)
@@ -142,8 +142,8 @@ func TestClaimWarmSkipsAPlaceholderOfAnOlderSize(t *testing.T) {
 		c.Resources.Requests[corev1.ResourceCPU], c.Resources.Limits[corev1.ResourceCPU] = old, old
 	})
 	cs.ClearActions()
-	if got := d.claimWarm(context.Background(), warmClaimSpec(), types.CC1); got != "" {
-		t.Fatalf("claimWarm = %q, want a miss (the placeholder was made for 250m)", got)
+	if got, outcome := d.claimWarm(context.Background(), warmClaimSpec(), types.CC1); got != "" || outcome != runner.WarmPoolNoReady {
+		t.Fatalf("claimWarm = %q, %q, want a miss with no usable placeholder (the placeholder was made for 250m)", got, outcome)
 	}
 	if n := len(deletesOf(cs, "pods")); n != 0 {
 		t.Fatalf("%d pod deletes on a miss", n)
@@ -164,8 +164,8 @@ func TestClaimWarmSkipsAPlaceholderLostToAnotherRun(t *testing.T) {
 		lost = true
 		return true, nil, apierrors.NewConflict(podsGVR.GroupResource(), a.(clienttesting.DeleteAction).GetName(), errors.New("taken"))
 	})
-	if got := d.claimWarm(context.Background(), warmClaimSpec(), types.CC1); got != "n2" {
-		t.Fatalf("claimWarm = %q, want n2 (the first was lost)", got)
+	if got, outcome := d.claimWarm(context.Background(), warmClaimSpec(), types.CC1); got != "n2" || outcome != runner.WarmPoolClaimed {
+		t.Fatalf("claimWarm = %q, %q, want n2, claimed (the first was lost)", got, outcome)
 	}
 }
 
@@ -174,10 +174,31 @@ func TestClaimWarmWaitsForThePlaceholderToGo(t *testing.T) {
 	d, cs := warmTestDriver(t, p)
 	seedReady(t, d, cs, p, 0, "n1", "u0", "4")
 	cs.ClearActions()
-	if got := d.claimWarm(context.Background(), warmClaimSpec(), types.CC1); got != "n1" {
-		t.Fatalf("claimWarm = %q, want n1", got)
+	if got, outcome := d.claimWarm(context.Background(), warmClaimSpec(), types.CC1); got != "n1" || outcome != runner.WarmPoolClaimed {
+		t.Fatalf("claimWarm = %q, %q, want n1, claimed", got, outcome)
 	}
 	requireInOrder(t, warmSeq(cs), "delete pods", "get pods")
+}
+
+func TestClaimWarmWithNoPoolsHasNoOutcome(t *testing.T) {
+	d, cs := warmTestDriver(t)
+	cs.ClearActions()
+	if got, outcome := d.claimWarm(context.Background(), warmClaimSpec(), types.CC1); got != "" || outcome != "" {
+		t.Fatalf("claimWarm = %q, %q with no pools, want neither", got, outcome)
+	}
+	if n := len(cs.Actions()); n != 0 {
+		t.Fatalf("%d actions with no pools, want none", n)
+	}
+}
+
+func TestClaimWarmWithNoReadyPlaceholderSaysSo(t *testing.T) {
+	p := warmTestPool("a", 1)
+	d, cs := warmTestDriver(t, p)
+	seedPlaceholder(t, d, cs, p, 0, nil) // Running, on no node and not Ready
+	cs.ClearActions()
+	if got, outcome := d.claimWarm(context.Background(), warmClaimSpec(), types.CC1); got != "" || outcome != runner.WarmPoolNoReady {
+		t.Fatalf("claimWarm = %q, %q, want a miss, no_ready", got, outcome)
+	}
 }
 
 func TestClaimWarmVMRunNeverClaims(t *testing.T) {
@@ -187,8 +208,8 @@ func TestClaimWarmVMRunNeverClaims(t *testing.T) {
 	cs.ClearActions()
 	spec := warmClaimSpec()
 	spec.MachineKind = types.MachineLinuxVM
-	if got := d.claimWarm(context.Background(), spec, types.CC1); got != "" {
-		t.Fatalf("claimWarm = %q for a VM run, want none", got)
+	if got, outcome := d.claimWarm(context.Background(), spec, types.CC1); got != "" || outcome != "" {
+		t.Fatalf("claimWarm = %q, %q for a VM run, want none", got, outcome)
 	}
 	if n := len(cs.Actions()); n != 0 {
 		t.Fatalf("%d actions for a VM run, want none", n)
@@ -247,5 +268,38 @@ func TestCreateSandboxNoPoolUnchanged(t *testing.T) {
 		if a := pod.Spec.Affinity; a != nil && a.NodeAffinity != nil && len(a.NodeAffinity.PreferredDuringSchedulingIgnoredDuringExecution) != 0 {
 			t.Errorf("%s pod has preferred terms %+v with no pool", name, a.NodeAffinity.PreferredDuringSchedulingIgnoredDuringExecution)
 		}
+	}
+}
+
+// The sandbox handed back says what the start made of the pools: claimed when it took a placeholder, empty with none configured.
+func TestCreateSandboxReportsTheWarmOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		pools bool
+		want  string
+	}{
+		{"claimed", true, runner.WarmPoolClaimed},
+		{"no pools", false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cfg Config
+			p := warmTestPool("a", 1)
+			if tc.pools {
+				cfg.WarmPools = []WarmPool{p}
+			}
+			d, cs := newTestDriver(t, cfg)
+			if tc.pools {
+				seedReady(t, d, cs, p, 0, "n7", "u0", "4")
+			}
+			installProxyIPReactor(t, cs, "10.244.0.7")
+			installAgentRunningReactor(t, cs)
+			sb, err := d.CreateSandbox(context.Background(), warmClaimSpec())
+			if err != nil {
+				t.Fatalf("CreateSandbox: %v", err)
+			}
+			if sb.WarmPool != tc.want {
+				t.Errorf("Sandbox.WarmPool = %q, want %q", sb.WarmPool, tc.want)
+			}
+		})
 	}
 }

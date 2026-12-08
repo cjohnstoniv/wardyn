@@ -11,6 +11,48 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+## [0.11.2-rc.3] — 2026-12-08
+
+rc.3 carries every change of rc.2. `v0.11.2-rc.2` was tagged but not published: Apple's notarization of the macOS runner package outlasted the release job.
+
+### Fixed
+
+- The release job for the macOS runner package waits up to 75 minutes for Apple's notarization, up from 30.
+
+## [0.11.2-rc.2] — 2026-12-08
+
+### Fixed
+
+- `wardyn run --dry-run --json` now includes `confinement_boundary`, and the text dry run and `wardyn run get` say when a virtual machine enforces the class.
+- The console's build and test tooling now resolves `dompurify` 3.5.0 (GHSA-hrxw-jjj6-2g2j, GHSA-qm7q-q8h9-jg8q) and `cross-spawn` 7.1.1 (GHSA-w3gc-668g-rf8f), and the `agent-vscode` image replaces code-server's bundled `cross-spawn` with 7.1.1.
+
+### Changed
+
+- `wardynd -rotate-gateway-identity-key` now refuses on a database that has not applied every migration its binary ships, naming the first one missing, instead of failing on a column the database lacks. Start the release's `wardynd` once to migrate first.
+- On Kubernetes, the NetworkPolicy canary now also runs for each confinement class pinned to a RuntimeClass (CC2 gVisor, CC3 Kata), under that RuntimeClass on the class's own nodes, right after boot and then every 10 minutes. A class it does not prove is withdrawn: it is no longer offered, and a create of it is refused with the class and the reason, while the other classes keep starting. Only the general canary still refuses boot. A create of a class not yet checked waits for its first check. The setup status has one `k8s_class_egress_containment:<class>` row per class. A runner from this release still works with an older control plane, which simply sees the withdrawn class as not offered; an older runner shows no class rows. CI checks the gVisor class on kind; the project has not checked a Kata pool.
+
+### Added
+
+- `/metrics` now has `wardyn_run_exec_overhead_seconds{phase}`, a histogram of the time Wardyn itself spends on a `POST /runs/{id}/exec`, apart from the command: `start` (the request to the runner starting the command, which on Kubernetes includes the exec container's start), `reply` (the command's end to the answer) and `total`. Only a command that ran and was answered counts.
+- `/metrics` now has `wardyn_revocation_seconds{kind="narrowing_readback"}`, a histogram of how long a live egress edit that narrowed a running proxy in place took to be confirmed. The edit's `run.egress.edit` success row says the same time as `readback_ms`. An edit that replaced the proxy instead, and one that was refused or undone, is not counted.
+- `/metrics` has `wardyn_service_token_soonest_expiry_seconds`: the seconds until the earliest expiry among live service-identity API tokens, one value for the deployment with no per-identity label. It is left out when no live service token expires or the read fails, never written as zero. Alert on `min(...) < N * 86400`.
+- `/metrics` has `wardyn_run_start_warm_seconds{phase,warm_pool}`, the `create` and `total` time of runs that reached RUNNING on a Kubernetes runner with warm pools, by whether the start claimed a placeholder (`claimed`), found none Ready (`no_ready`) or fit no pool (`no_fit`).
+- New `WARDYN_AWS_SIGV4_REQUIRED` setting (flag `-aws-sigv4-required`): a comma list of `remote` and `local`. A run on a listed placement whose AWS lane the proxy does not re-sign is now refused at dispatch, with the reason, instead of getting role credentials in its sandbox. Empty, the default, changes nothing. Boot refuses a value that is not a placement, and a list while `WARDYN_AWS_SIGV4_AT_PROXY` is off.
+- **A shared secret can carry an advisory valid-until date.** `PUT /shared-secrets/{name}` takes an optional `valid_until` (RFC 3339), and `wardyn secret set <name> --shared --valid-until <date>` sends it (a bare `YYYY-MM-DD` is midnight UTC). `GET /shared-secrets` now answers `items` (each `name` with its `valid_until`) beside the unchanged `names`, `wardyn secret list --shared` prints the date, and the SDK adds `SetSharedSecretUntil` and `ListSharedSecretItems`. For an operator, `GET /setup/status` adds a `shared_secret_valid_until:<name>` row for each shared secret: a warning within 14 days of its date and an error once it has passed. The date is advice only: the secret stays usable and nothing deletes it, and it is not the expiry the daily sweep enforces. A `PUT` without `valid_until` clears the date. The date is kept on the secret's own row, so it works the same for a value held in an external store such as `vaultkv` or `azurekv`. `valid_until` on `/me/secrets/{name}` or `/secrets/{name}` is refused with `400` `secret_body_invalid`, where an unknown body field was dropped before.
+- Migration `0469_shared_secret_valid_until` adds the nullable column `secrets.advisory_valid_until`. It is additive and rewrites no row. A rollback to 0.11.1 ignores the column, but 0.11.1 refuses to start on a database that records a migration it does not ship, unless `WARDYN_ALLOW_UNKNOWN_MIGRATIONS=true` is set.
+- A service identity's API token now gets one `service_identity.token.expiring` audit row `WARDYN_SERVICE_TOKEN_EXPIRY_WARN_DAYS` days before it expires (default `14`, flag `-service-token-expiry-warn-days`; `0` turns it off, and boot refuses a value outside 0 to 90). The row names the identity, its sponsor and the expiry, and its target is the token id. An hourly sweep on the sweeper leader writes it once per token and never for a revoked or expired token, one whose identity is suspended or retired or whose sponsor's sign-in was revoked after the mint, or one whose whole lifetime is shorter than the window.
+- The sponsor of an expiring service identity token can now be told directly. A `WARDYN_APPROVAL_NOTIFY` channel that sets the new `service_token_expiring` flag (off by default, so existing installs send nothing new) gets one notice per token, enqueued on the same transaction as the audit row and delivered with the channel's usual retries. A webhook channel gets the new `wardyn.service_token.v1` body (identity, token id prefix, expiry, days left, sponsor; never the token); Teams and Slack get a card; mail goes to the sponsor's email from the people list, and a sponsor with no email is skipped and recorded on the outbox row. A notice that cannot be delivered writes `service_identity.token_notice.fail`.
+- Migration `0470_service_token_expiry_notice` adds one nullable column, `api_tokens.expiry_warned_at`, and the `service_token_notifications` outbox table. It is additive and rewrites no row. A rollback to 0.11.1 leaves both in place unread, but 0.11.1 refuses to start on a database that records a migration it does not ship, unless `WARDYN_ALLOW_UNKNOWN_MIGRATIONS=true` is set.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0470_service_token_expiry_notice` grants `SELECT, INSERT, UPDATE, DELETE` on `service_token_notifications` to every role granted `UPDATE` on `api_tokens`, other than its owner. Without it, once a channel sets `service_token_expiring` the expiry sweep cannot queue the sponsor notice, so no token is warned.
+- A model provider's service grant can now rotate its client secret with an overlap. `PUT /model-providers/{id}/service-grant/secret` with `"stage": true` stores a second secret beside the current one, which stays in use. `POST /model-providers/{id}/service-grant/secret/promote` makes it current, and `DELETE /model-providers/{id}/service-grant/secret/staged` drops it. Token requests never fall back to the staged secret.
+- The same secret write takes an optional `client_secret_valid_until` (RFC 3339). `GET /model-providers` shows the date, and operator setup warns within 14 days of it and shows an error once it has passed. The date is advisory: Wardyn keeps using the secret. A write without the date clears it, and a promotion carries the staged secret's own date.
+
+### Documentation
+
+- `docs/operations/ai-gateway.md` now says how to hold usage budgets at the gateway: Wardyn sets no token, cost or rate budget, a gateway can key one on `sub`, `wardyn_run` or `wardyn_workload`, it applies only to a provider routed through the gateway with run identity on, and a killed run's token stays spendable until it expires.
+- `docs/POLICIES.md` now says Git LFS is not supported on the brokered git routes: the proxy answers `403` `unsupported git request` to any other path, so fetch LFS objects outside the run.
+- `docs/operations/monitoring.md` now says that in server mode the proxy forwards a request without waiting for its decision row to be stored, that a full queue drops rows and records a dropped-decisions count row, and that only runs on a registered runner reserve the row before forwarding.
+
 ## [0.11.2-rc.1] — 2026-12-07
 
 ### Fixed

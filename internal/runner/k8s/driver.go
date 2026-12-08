@@ -316,6 +316,11 @@ type Driver struct {
 	// netPol is the live NetworkPolicy verdict per runs namespace, seeded by
 	// the boot canary and replaced whole by each re-check (canary_recheck.go).
 	netPol atomic.Pointer[netPolVerdict]
+	// classNetPol is each pinned class's live verdict per runs namespace, from the class canary on that
+	// class's own nodes (canary_class.go); nil until the first class check finishes. classLocks keeps the
+	// checks of one class from overlapping.
+	classNetPol atomic.Pointer[classVerdicts]
+	classLocks  classCheckLocks
 	// netPolChanged is OnNetPolChange's hook, called when the NetworkPolicy verdict or the gated-start answer
 	// changes; nil until one is set.
 	netPolChanged atomic.Pointer[func()]
@@ -572,11 +577,13 @@ func (d *Driver) Name() string { return driverName }
 // (netPolRefusal) and reads here as NetworkPolicy false. CC2/CC3 each require an explicit
 // WARDYN_CONFINEMENT_MAP pin resolving to a RuntimeClass that exists, whose
 // .Handler passes the class's floor guard and whose scheduling passes
-// classPlacementRule, as create requires (pinnedRuntimeClass). A tier that
-// fails either is omitted; the others are still advertised.
+// classPlacementRule, as create requires (pinnedRuntimeClass), and the class's own
+// canary must not have failed to prove NetworkPolicy enforced on its nodes
+// (classOffered). A tier that fails any is omitted; the others are still advertised.
 func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 	classes := []types.ConfinementClass{types.CC1}
 	resolved := map[types.ConfinementClass]string{types.CC1: "k8s/(default)"}
+	var pinned []types.ConfinementClass // resolved pins, offered or not, for the per-class verdicts
 
 	if name := d.cfg.ConfinementRuntimes[types.CC2]; name != "" {
 		handler, err := d.advertisedHandler(ctx, types.CC2, name)
@@ -584,8 +591,11 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 		case err != nil:
 			return substrate.ClassSupport{}, err
 		case handler != "" && strings.HasPrefix(handler, handlerRunscPrefix):
-			classes = append(classes, types.CC2)
-			resolved[types.CC2] = "k8s/" + handler
+			pinned = append(pinned, types.CC2)
+			if d.classOffered(types.CC2) {
+				classes = append(classes, types.CC2)
+				resolved[types.CC2] = "k8s/" + handler
+			}
 		}
 	}
 	if name := d.cfg.ConfinementRuntimes[types.CC3]; name != "" {
@@ -594,8 +604,11 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 		case err != nil:
 			return substrate.ClassSupport{}, err
 		case handler != "" && !runner.IsKnownNonVaultRuntime(handler):
-			classes = append(classes, types.CC3)
-			resolved[types.CC3] = "k8s/" + handler
+			pinned = append(pinned, types.CC3)
+			if d.classOffered(types.CC3) {
+				classes = append(classes, types.CC3)
+				resolved[types.CC3] = "k8s/" + handler
+			}
 		}
 	}
 
@@ -612,6 +625,8 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 		NetworkPolicyAcknowledged: netPol.acknowledged(),
 		// The live verdict for health, with the time of the check that produced it.
 		NetworkPolicyCheck: d.netPolCheck(),
+		// Each pinned class's verdict on its own nodes; a class it withdraws is left out of Classes above.
+		ClassNetworkPolicyChecks: d.classNetPolChecks(pinned),
 		// MCP servers in sandboxes of their own, only where NetworkPolicy, their one wall, is proven (mcp_sandbox.go).
 		MCPSandboxKinds: d.mcpSandboxKinds(netPol),
 		UntaintedPools:  d.untaintedPools,

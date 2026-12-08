@@ -468,7 +468,8 @@ helm install wardyn oci://ghcr.io/cjohnstoniv/charts/wardyn --version "$WARDYN_V
     - Not proven: CI does not run Kata, because the conformance test skips where none is installed.
     - A field report shows CC3 runs and `k8s_pvc` drives (a block-storage CSI disk, ReadWriteOnce) working on a managed Kata pool at 0.10.3.
     - The unit tests use a fake clientset with class `kata` and handler `kata-qemu`, plus a `kata-vm-isolation` / `kata` row, so this pairing has never run on a real cluster.
-    - Unknown: shared (ReadWriteMany) drives under Kata, NetworkPolicy behaviour inside a Kata guest on your CNI (the canary runs on the general nodes), and how a `requestRatio` below 1 interacts with a VM sized from limits.
+    - Unknown: shared (ReadWriteMany) drives under Kata, and how a `requestRatio` below 1 interacts with a VM sized from limits.
+    - The canary runs on the CC3 pool and withdraws CC3 unless it proves NetworkPolicy there.
     - Nothing here states what your cloud's node pools support (sizes, hardening modes, scanners); check your provider's documentation.
 - `k8s.apiServer.ports`: port(s) the control-plane NetworkPolicy opens so wardynd can reach the API server.
   - Defaults to `[443, 6443]` — `kubernetes.default.svc`'s Service port (443, what client-go's in-cluster config always targets) PLUS the typical kubeadm/kind apiserver backend port (6443):

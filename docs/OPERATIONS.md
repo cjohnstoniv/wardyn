@@ -1173,6 +1173,19 @@ commands are the ones in "Back them up" and "Restore them", and in
   its action as `refused`; at most 32 such rows an hour are written per runner, whichever replicas take its events
   and across a restart, before one `suppressed` row stands for the rest.
 
+### Rotating a service grant's client secret
+
+1. Ask the identity provider for a second secret on the same client.
+2. Send `PUT /api/v1/model-providers/{id}/service-grant/secret` with the destination fields, the new `value` and `"stage": true`. Add `client_secret_valid_until` (RFC 3339) if the secret has an end date.
+3. Send `POST /api/v1/model-providers/{id}/service-grant/secret/promote`. The next token request uses the new secret.
+4. Retire the old secret at the identity provider.
+
+- Until the promotion, token requests use the current secret only, and a refused request never falls back to the staged one.
+- `DELETE /api/v1/model-providers/{id}/service-grant/secret/staged` drops a staged secret. A plain write also drops it.
+- `GET /model-providers` shows each grant's end date, `client_secret_expiry` and staged secret. Operator setup warns 14 days before the date and fails once it has passed. Tokens are still requested.
+- A server older than 0.11.2 answers `400` to `stage` or `client_secret_valid_until` and does not know the promote and discard routes. Retry once every server is upgraded.
+- An older server's plain write leaves the replaced secret's dates and staged listing behind. Write the secret again from an upgraded server.
+
 ### A service grant's token request: timing, recording and limits
 
 A model provider's service grant asks its identity provider for a token. These are the bounds an operator can rely on, and what each one leaves out. The bounds come from the design and the code; they are not measured times.
@@ -2262,7 +2275,39 @@ and, with `hmac_secret` set, `X-Wardyn-Signature`. Only these fields are ever se
   - Boot refuses a CR or LF in any smtp field and an address that is not a bare mailbox.
   - Boot refuses an smtp channel with no `to` unless a route tier that lists it names a notify target: without one every row for it would end dead as `no_recipient`.
 
-**Verifying the signature.** `X-Wardyn-Signature: t=<unix seconds>,v1=<hex>`, where `v1` is the
+**The service token notice, `wardyn.service_token.v1`.** A channel that sets `service_token_expiring` (optional,
+default false) is also told when a service identity's API token is about to expire, on the same pass that writes its
+`service_identity.token.expiring` audit row (`WARDYN_SERVICE_TOKEN_EXPIRY_WARN_DAYS`).
+
+- The sweep writes one outbox row per opted-in channel on the transaction that marks the token warned, so each token's
+  sponsor is told once per channel. A token warned before a channel opted in is not told again.
+- A worker on every replica delivers it with the channel's sender, retries and signature. A row for a token revoked
+  or deleted since is cancelled unsent; one whose token has expired is dead as `expired`. A row is also cancelled
+  unsent, as `not_warnable`, when the identity was suspended or retired, the sponsor changed or lost access, or a
+  revocation cut off the token since the sweep, and as `channel_opted_out` when its channel no longer sets
+  `service_token_expiring` or is no longer configured.
+- A dead row writes `service_identity.token_notice.fail`. A sent one is not audited.
+- A `webhook` channel gets this body, signed like the approval body:
+
+| Field | Meaning |
+|---|---|
+| `schema` | the literal `wardyn.service_token.v1` |
+| `delivery_id` | the outbox row's id, stable across retries |
+| `event` | `service_token.expiring` |
+| `service_identity` | the identity's name |
+| `token_id_prefix` | the first eight characters of the token id; never the token |
+| `expires_at` | when the token expires |
+| `days_left` | whole days left at send time |
+| `sponsor` | the identity's sponsor |
+
+- A `teams` or `slack` channel gets a card titled `Service identity token expires soon` with the same facts and no
+  console link.
+- An `smtp` channel writes to the sponsor's email from the people list, never to its static `to`. A sponsor with no
+  valid email is skipped: the row ends `cancelled` with `no_recipient` and is not retried.
+- `redact_requester` does not apply to this notice: the sponsor is the recipient, so the sponsor is named whatever the
+  channel sets. An `smtp` channel's `to` is ignored for it, but boot validation still requires `to` (or a route tier that names a notify target).
+
+: t=<unix seconds>,v1=<hex>`, where `v1` is the
 HMAC-SHA256 of `<t>.<body>` (the timestamp, a dot, the exact bytes received) keyed with `hmac_secret`.
 Reject a `t` more than five minutes old. Test vector: key `whsec_test_vector`, `t` 1700000000, body
 `{"schema":"wardyn.approval.v1","delivery_id":"d"}` gives
@@ -4809,6 +4854,8 @@ image digests in `wardyn.env`, not a re-run of anything
 - `0466` (`0466_agent_runs_exit_code`) adds `agent_runs.exit_code` (`0001`'s table), integer, nullable: the agent's exit, written by the same statement that moves the run to its terminal state. Existing runs get NULL, and no row is rewritten.
 - `0467` (`0467_run_recording_output`) adds `agent_runs.recording_output` (`0001`'s table), text, not null, default `''`, with a CHECK that it is `''` or `recording-only`: where a run's terminal output is kept, resolved once at dispatch. Every existing run reads `''`, which is stream. No grant changes.
 - `0468` (`0468_run_outputs_fills_stdout`) adds `run_outputs.fills_stdout` (`0122`'s table), boolean, not null, default false: true on a recording row that filled a run's incomplete direct stdout, or replaced one that did. A complete stdout capture that lands later replaces only such a row. Every existing row reads false, and no row is rewritten. No grant changes.
+- `0469` (`0469_shared_secret_valid_until`) adds the nullable `secrets.advisory_valid_until`, which the expiry sweep never reads; no grant changes. Task page: [operations/shared-secret-valid-until.md](operations/shared-secret-valid-until.md).
+- `0470` (`0470_service_token_expiry_notice`) adds `api_tokens.expiry_warned_at` (`0045`'s table), nullable, and creates `service_token_notifications`, the sponsor notice outbox; grants `SELECT, INSERT, UPDATE, DELETE` on it to every role granted `UPDATE` on `api_tokens`, other than its owner. Without the grant, once a channel sets `service_token_expiring` the expiry sweep cannot queue the sponsor notice, so its transaction fails and no token is warned. No row is rewritten.
 - `0436` (`0436_user_type_incarnation`) adds `user_types.incarnation` (`0071`'s table), not null with a fresh `gen_random_uuid()` default, so every existing row gets its own value as the column is added: it marks one making of a type, which an edit never changes, so a token exchange can tell a type deleted and made again at the same id from the one it chose. No grant changes.
 - `0441` (`0441_retired_governance_units`) creates `retired_governance_units` (`unit_id` primary key, `retired_at`): a unit delete records the id there in its own transaction, under the profile graph lock, and no unit is made at a recorded id again, so a run, a saved schedule's request or a pool use policy that still names a deleted unit is never governed by a new one. Ids of units deleted before it are still refused while something names them. Every role that was granted `DELETE` on the governance profiles table, other than its owner, gets `SELECT` and `INSERT` on the new table. Additive and idempotent.
 - `0442` (`0442_run_pause_revoke`) creates `run_pause_revokes` (one row for each stopped pause of a run whose credentials were revoked: when the run token lineage was cut, how it was revoked, how many run-scoped approvals the pause ended), `run_pause_revoked_jtis` (each credential id the pause revoked, with its kind and target-side revoke state) and `run_pause_owed_events` (the `approval.expire` audit event owed for each approval the pause ended). No credential value is stored. Each is deleted with its run. It grants `SELECT, INSERT, UPDATE` on all three to every role granted `UPDATE` on `agent_runs`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants the three tables by hand.

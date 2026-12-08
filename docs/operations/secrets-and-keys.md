@@ -360,7 +360,7 @@ Read from agentgateway v1.7.0's source, not run:
 `wardynd -rotate-gateway-identity-key` is a **maintenance mode, not a server start**, with no environment pair.
 
 1. Stop every replica. Without `WARDYN_HA` the mode refuses while a daemon holds the single-instance lock. With it no lock can tell, so this step is yours: a replica left serving keeps signing with the key it loaded.
-2. Run the mode. It writes the new key, then rotates the client certificate CA when one exists, writes a `secret.rekey` audit row for each and exits. With no key row it refuses, and it never makes a first key.
+2. Run the mode. It refuses until its own release's `wardynd` has migrated the database. It writes the new key, then rotates the client certificate CA when one exists, writes a `secret.rekey` audit row for each and exits. With no key row it refuses, and it never makes a first key.
 3. Start `wardynd`, then restart each gateway.
 
 The old key stays published until 15 minutes after the rotation: the longest token lifetime, 10 minutes, plus a 5-minute overlap for refetches and clock skew. The key set stops publishing it then, restart or not.

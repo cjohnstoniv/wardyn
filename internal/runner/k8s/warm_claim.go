@@ -20,24 +20,26 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// claimWarm removes one Ready placeholder of the pool the run fits and returns its node, which the run's pods prefer.
+// claimWarm removes one Ready placeholder of the pool the run fits and returns its node, which the run's pods prefer,
+// and what came of it (runner.WarmPoolClaimed, WarmPoolNoReady or WarmPoolNoFit). The outcome is empty when no pool
+// serves the run at all: none is configured, the driver runs for a runner, or the run is a VM.
 // The run's pods are still built and checked as always: the placeholder only held room on a node with the image pulled.
 // The delete carries the UID and resourceVersion just read, so two runs never both take one placeholder.
 // It waits briefly for the placeholder to go, so the room it held is free when the run's pods schedule.
-func (d *Driver) claimWarm(ctx context.Context, spec runner.SandboxSpec, class types.ConfinementClass) string {
+func (d *Driver) claimWarm(ctx context.Context, spec runner.SandboxSpec, class types.ConfinementClass) (string, string) {
 	if len(d.cfg.WarmPools) == 0 || d.runnerMode() || spec.MachineKind.Normalize() != "" {
-		return ""
+		return "", ""
 	}
 	req := resourceRequirements(spec.Resources).Requests
 	p, ok := matchWarmPool(d.cfg.WarmPools, spec.Image, class, *req.Cpu(), *req.Memory())
 	if !ok {
-		return ""
+		return "", runner.WarmPoolNoFit
 	}
 	ns := d.defaultNamespace()
 	list, err := d.clientset.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: labelComponent + "=" + componentWarm + "," + labelWarmPool + "=" + p.Name})
 	if err != nil {
 		slog.Warn("k8s: warm pools: list the placeholders to claim", slog.String("pool", p.Name), slog.String("error", err.Error()))
-		return ""
+		return "", runner.WarmPoolNoReady
 	}
 	var ready []*corev1.Pod
 	for i := range list.Items {
@@ -54,15 +56,15 @@ func (d *Driver) claimWarm(ctx context.Context, spec runner.SandboxSpec, class t
 			if err := d.waitPodGone(ctx, ns, pod, 15*time.Second); err != nil {
 				slog.Info("k8s: warm pool placeholder still stopping", "pool", p.Name, "node", node)
 			}
-			return node
+			return node, runner.WarmPoolClaimed
 		}
 		if isNotFound(err) || apierrors.IsConflict(err) {
 			continue // another run took it first
 		}
 		slog.Warn("k8s: warm pools: could not claim a placeholder", slog.String("pool", p.Name), slog.String("error", err.Error()))
-		return ""
+		return "", runner.WarmPoolNoReady
 	}
-	return ""
+	return "", runner.WarmPoolNoReady
 }
 
 // warmPodReady reports whether pod is a placeholder of pool that is bound to a node, Ready and not being deleted.

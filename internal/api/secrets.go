@@ -207,10 +207,6 @@ const RetiredModelCredentialRefusal = "model access is configured under Settings
 const secretPutOwnerRefusal = "?owner= is not accepted when setting a secret: a credential is set only by the person it belongs to. " +
 	"An admin may remove a person's credentials (DELETE with ?owner=, or DELETE /people/{principal}/credentials), never set them"
 
-type putSecretRequest struct {
-	Value string `json:"value"`
-}
-
 // writableSecretName validates a secret name is well-formed and not a
 // reserved platform-internal key, writing the appropriate 400/403 and
 // returning ok=false on failure. Shared by Put and Delete.
@@ -308,10 +304,14 @@ func (s *Server) putSecretFor(w http.ResponseWriter, r *http.Request, name, owne
 			fmt.Sprintf("secret too short: must be at least %d bytes, not counting a trailing line break, to be masked and scanned", secretmask.MinLen))
 		return
 	}
+	putCtx, ok := putValidUntil(secretCreateOnly(r.Context(), r), w, body, scope)
+	if !ok {
+		return
+	}
 	if !s.admitSecretCount(w, r, owner, name) {
 		return
 	}
-	if err := s.putOwned(secretCreateOnly(r.Context(), r), owner, func(ctx context.Context) error {
+	if err := s.putOwned(putCtx, owner, func(ctx context.Context) error {
 		return s.cfg.Secrets.For(owner).Put(ctx, name, []byte(body.Value))
 	}); err != nil {
 		if refuseSecretExists(w, err) {

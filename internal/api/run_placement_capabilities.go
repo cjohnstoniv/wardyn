@@ -124,15 +124,16 @@ func (s *Server) runnerStreamCapabilities(ctx context.Context, id uuid.UUID) (pl
 			UserDrives: cs.UserDrives, ManagedFiles: cs.ManagedFiles, ExtraContainers: cs.ExtraContainers, GatedStart: cs.GatedStart,
 			EphemeralDiskEnforcement: cs.EphemeralDiskEnforcement, Freeze: cs.Freeze,
 			ExecOutputUncaptured: cs.ExecOutputUncaptured, NetworkPolicyCheck: cs.NetworkPolicyCheck, RecordingOnly: cs.SessionRecording && cs.RecordPerRun && cs.RecordingOnly,
+			ClassNetworkPolicyChecks: cs.ClassNetworkPolicyChecks,
 		},
 		Source: types.RunEvidenceRunnerAsserted, Capacity: reported.Capacity, AllowedRoots: reported.AllowedRoots, impl: ep.sub,
 	}, nil
 }
 
 // callerOwnsRunner is nil when id is a claimed runner of the signed-in person, or a claimed organization
-// runner in an organization pool they may use (orgRunnerPermitted), else runner_not_found:
-// another person's runner, a revoked or unclaimed one and an unknown id answer alike, before anything is
-// read from its stream, so no answer says whether it exists or is online.
+// runner in an organization pool they may use (orgRunnerPermitted), else runner_not_found: another person's
+// runner, a revoked or unclaimed one and an unknown id answer alike, before anything is read from its
+// stream, so no answer says whether it exists or is online.
 func (s *Server) callerOwnsRunner(ctx context.Context, id uuid.UUID) error {
 	notFound := &placement.Refusal{Reason: placement.ReasonRunnerNotFound, Field: "runner_id", Detail: "you have no runner with that id"}
 	owner := poolOwner(ctx)
@@ -188,11 +189,10 @@ func (s *Server) orgRunnerPermitted(ctx context.Context, id uuid.UUID) (bool, er
 	return false, nil
 }
 
-// intersectCapabilities is what a run can count on while its placement is still
-// unresolved (the preview, the profile editor's advisory): only what every
-// eligible placement enforces. Classes and capability flags must hold on all of
-// them, ephemeral-disk enforcement keeps the weakest word, and a placement a
-// runner vouches for makes the whole answer runner-asserted.
+// intersectCapabilities is what a run can count on while its placement is still unresolved (the preview, the
+// profile editor's advisory): only what every eligible placement enforces. Classes and capability flags must
+// hold on all of them, ephemeral-disk enforcement keeps the weakest word, and a placement a runner vouches
+// for makes the whole answer runner-asserted.
 func intersectCapabilities(sets ...placementCaps) placementCaps {
 	if len(sets) == 0 {
 		return placementCaps{}
@@ -214,6 +214,7 @@ func intersectCapabilities(sets ...placementCaps) placementCaps {
 		out.NetworkPolicy = out.NetworkPolicy && s.NetworkPolicy
 		out.NetworkPolicyAcknowledged = out.NetworkPolicyAcknowledged && s.NetworkPolicyAcknowledged
 		out.NetworkPolicyCheck = runner.WorseNetPolCheck(out.NetworkPolicyCheck, s.NetworkPolicyCheck) // the worst verdict, with its own time
+		out.ClassNetworkPolicyChecks = append(out.ClassNetworkPolicyChecks, s.ClassNetworkPolicyChecks...)
 		out.SessionRecording = out.SessionRecording && s.SessionRecording
 		out.UserDrives = out.UserDrives && s.UserDrives
 		out.ManagedFiles = out.ManagedFiles && s.ManagedFiles
@@ -322,10 +323,9 @@ func (c placementCaps) unsupportedDemand(d placementDemands) *placement.Refusal 
 		Detail: fmt.Sprintf("your governance profile pauses idle runs, and %s cannot pause one", c.Driver)}
 }
 
-// placementCapabilityRefusal is stepPlacementCapability's answer: nil unless the
-// run lands on a runner that cannot answer or cannot meet a demand. A pooled run
-// lands on the placement its pool decided and on one of its eligible runners, so
-// every one of them must meet the demand; an unpooled one on the runner it names.
+// placementCapabilityRefusal is stepPlacementCapability's answer: nil unless the run lands on a runner that
+// cannot answer or cannot meet a demand. A pooled run lands on the placement its pool decided and on one of
+// its eligible runners, so every one of them must meet the demand; an unpooled one on the runner it names.
 func (s *Server) placementCapabilityRefusal(ctx context.Context, req createRunRequest, place runPlacement, ceiling governanceCeiling, mounts int) *runRefusal {
 	return s.placementCapabilityRefusalFor(ctx, req, place, ceiling, mounts, macOSVMAsk{})
 }

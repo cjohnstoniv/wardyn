@@ -29,6 +29,7 @@ var sweepFamilies = map[string]string{
 	"aws_sso.renewer":          db.SweeperFamilyCredentials,
 	"service.grant.cleanup":    db.SweeperFamilyCredentials,
 	"scim.purge.sweeper":       db.SweeperFamilyCredentials,
+	"service.token.expiry":     db.SweeperFamilyCredentials,
 	"audit.retention":          db.SweeperFamilyAudit,
 	"audit.delivery":           db.SweeperFamilyAudit,
 	"approval.sweeper":         db.SweeperFamilyRecords,

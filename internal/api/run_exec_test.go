@@ -12,9 +12,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1039,5 +1041,74 @@ func TestRunExecAuditsTheCommandCapped(t *testing.T) {
 	if len(data.Command) > runExecAuditCommandCap+len(store.AuditTargetTruncatedMarker) || !strings.HasPrefix(data.Command, "echo yyy") ||
 		!strings.HasSuffix(data.Command, store.AuditTargetTruncatedMarker) {
 		t.Errorf("audited command is %d bytes (%.20q…), want at most %d and marked cut", len(data.Command), data.Command, runExecAuditCommandCap)
+	}
+}
+
+// sleepingExecSession is a command that writes nothing and ends with exit 0 after d.
+func sleepingExecSession(d time.Duration) *runner.ExecSession {
+	outR, outW := io.Pipe()
+	errR, errW := io.Pipe()
+	go func() {
+		time.Sleep(d)
+		_ = outW.Close()
+		_ = errW.Close()
+	}()
+	return &runner.ExecSession{Stdout: outR, Stderr: errR, Wait: func() (int, error) { return 0, nil }}
+}
+
+// histSeries reads one series' value (a _sum or _count line) from the histograms' exposition: the line starting with prefix.
+func histSeries(t *testing.T, out, prefix string) float64 {
+	t.Helper()
+	for _, line := range strings.Split(out, "\n") {
+		if rest, ok := strings.CutPrefix(line, prefix+" "); ok {
+			v, err := strconv.ParseFloat(rest, 64)
+			if err != nil {
+				t.Fatalf("series %q: %v", line, err)
+			}
+			return v
+		}
+	}
+	t.Fatalf("no series %q in:\n%s", prefix, out)
+	return 0
+}
+
+// TestRunExecOverheadExcludesTheCommand: a command that runs for 2 s is in the route's time but not in
+// wardyn_run_exec_overhead_seconds, whose three phases each count the one command.
+func TestRunExecOverheadExcludesTheCommand(t *testing.T) {
+	e := newExecHarness(t, func(runner.ExecSpec) (*runner.ExecSession, error) { return sleepingExecSession(2 * time.Second), nil })
+	if res := execResult(t, e.execWithin(t, `{"command":"sleep 2"}`, 20*time.Second)); res.ExitCode != 0 || res.TimedOut {
+		t.Fatalf("result = %+v, want exit 0", res)
+	}
+	var buf bytes.Buffer
+	e.srv.metrics.writeLatency(&buf)
+	out := buf.String()
+	for _, phase := range []string{"start", "reply", "total"} {
+		if n := histSeries(t, out, `wardyn_run_exec_overhead_seconds_count{phase="`+phase+`"}`); n != 1 {
+			t.Errorf("phase %s count = %v, want 1", phase, n)
+		}
+	}
+	total := histSeries(t, out, `wardyn_run_exec_overhead_seconds_sum{phase="total"}`)
+	route := histSeries(t, out, `wardyn_http_request_seconds_sum{route="/api/v1/runs/{id}/exec"}`)
+	if total >= 1 || route < 2 {
+		t.Errorf("overhead total = %vs and route = %vs, want the overhead under 1 s and the route at least 2 s", total, route)
+	}
+	start := histSeries(t, out, `wardyn_run_exec_overhead_seconds_sum{phase="start"}`)
+	reply := histSeries(t, out, `wardyn_run_exec_overhead_seconds_sum{phase="reply"}`)
+	if math.Abs(start+reply-total) > 1e-6 {
+		t.Errorf("start %v + reply %v != total %v", start, reply, total)
+	}
+}
+
+// TestRunExecOverheadCountsOnlyAnsweredCommands: a command the runner refuses to start answers an error and
+// adds nothing to wardyn_run_exec_overhead_seconds.
+func TestRunExecOverheadCountsOnlyAnsweredCommands(t *testing.T) {
+	e := newExecHarness(t, func(runner.ExecSpec) (*runner.ExecSession, error) { return nil, errors.New("no exec here") })
+	if w := e.exec(t, `{"command":"true"}`); w.Code == http.StatusOK {
+		t.Fatalf("POST /exec = %d, want a refusal", w.Code)
+	}
+	var buf bytes.Buffer
+	e.srv.metrics.writeLatency(&buf)
+	if n := histSeries(t, buf.String(), `wardyn_run_exec_overhead_seconds_count{phase="total"}`); n != 0 {
+		t.Errorf("total count = %v after a refused command, want 0", n)
 	}
 }

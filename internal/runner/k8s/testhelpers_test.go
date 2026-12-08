@@ -267,5 +267,6 @@ func newTestDriver(t *testing.T, cfg Config) (*Driver, *fake.Clientset) {
 	if err != nil {
 		t.Fatalf("newWithClient: %v", err)
 	}
+	proveClasses(d)
 	return d, cs
 }

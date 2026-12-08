@@ -167,12 +167,18 @@ func serviceGrantDigest(p types.ModelProvider) string {
 
 // serviceGrantRecord is the one stored value of a grant's secret: the client secret beside the destination
 // it was written for, so the bytes sent and the destination they were written for come from one read.
+//
+// StagedClientSecret is a second secret for the same destination, written ahead of a rotation and never sent
+// until it is promoted to ClientSecret. V stays 1 and the current secret keeps its field: an older server
+// refuses a record whose v is not 1 (parseServiceGrantRecord) and ignores a field it does not know, so it
+// keeps reading the current secret from a record that also holds a staged one.
 type serviceGrantRecord struct {
-	V            int    `json:"v"`
-	TokenURL     string `json:"token_url"`
-	ClientID     string `json:"client_id"`
-	BaseURL      string `json:"base_url"`
-	ClientSecret string `json:"client_secret"`
+	V                  int    `json:"v"`
+	TokenURL           string `json:"token_url"`
+	ClientID           string `json:"client_id"`
+	BaseURL            string `json:"base_url"`
+	ClientSecret       string `json:"client_secret"`
+	StagedClientSecret string `json:"staged_client_secret,omitempty"`
 }
 
 // parseServiceGrantRecord reads a stored record; ok is false for anything that is not this shape.
@@ -183,6 +189,15 @@ func parseServiceGrantRecord(raw []byte) (serviceGrantRecord, bool) {
 		return serviceGrantRecord{}, false
 	}
 	return rec, true
+}
+
+// maskValues are the record's secrets to mask: the current one and, when maskable, the staged one.
+func (r serviceGrantRecord) maskValues() [][]byte {
+	values := [][]byte{[]byte(r.ClientSecret)}
+	if r.StagedClientSecret != "" && maskableServiceSecret(r.StagedClientSecret) {
+		values = append(values, []byte(r.StagedClientSecret))
+	}
+	return values
 }
 
 // maskableServiceSecret: the masker would not silently drop the value.
