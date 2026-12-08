@@ -144,7 +144,7 @@
   - it is already running when claimed, and the read-back checks a held pod;
   - the v1.0.9 `SandboxClaim` carries no scheduling gate, Secret reference or `hostAliases`;
   - its controller's ClusterRole adds NetworkPolicy write rights in every namespace.
-- No time saving from a warm pool has been measured. `wardyn_run_start_phase_seconds` ([Monitoring](monitoring.md)) counts only runs that reached RUNNING and cannot tell a warm start: see [what it saves](kubernetes-warm-pools.md#what-it-saves-and-when-it-does-not).
+- The project has measured no time saving from a warm pool. `wardyn_run_start_warm_seconds` ([Monitoring](monitoring.md)) times a run's create and whole start by whether it claimed a Ready placeholder, so a deployment with pools can measure its own: see [what it saves](kubernetes-warm-pools.md#what-it-saves-and-when-it-does-not).
 
 ## What turning it on widens
 
