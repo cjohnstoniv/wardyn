@@ -558,8 +558,9 @@ func (s *Server) handleCreateInboundTrust(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if t.Scope == types.InboundTrustScopeAPIRuns {
-		// Only a held create makes one: an admin token (govBypass) gets the 409 too, by design, because the second
-		// person is the point. The peer guard runs before the hold so a mixed-version install is told at once.
+		// Only a held create makes one, because the second person is the point: with the switch off the create is
+		// refused here (the admin token never gets this far, needsPerson refuses it first). The peer guard runs
+		// before the hold so a mixed-version install is told at once.
 		if mode != govQueue {
 			writeErrorReason(w, http.StatusConflict, reasonInboundTrustScopeNeedsSecondHuman, inboundTrustScopeNeedsSecondHumanMsg)
 			return
