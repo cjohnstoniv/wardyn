@@ -534,6 +534,8 @@ type MCPServerConfig struct {
 	// Relay is set for a server in its own sandbox, reached on the run's relay link (mcp_relay.go); URL
 	// and GrantID are then empty.
 	Relay *MCPRelayTarget `json:"relay,omitempty"`
+	// ToolPins is the admin's pin of each tool's descriptor digest, either kind of server's.
+	ToolPins map[string]string `json:"tool_pins,omitempty"`
 }
 
 // MCPBinding is one harness's MCP token, as its digest, and the servers it may

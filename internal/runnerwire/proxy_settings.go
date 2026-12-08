@@ -6,6 +6,7 @@ package runnerwire
 import (
 	"slices"
 
+	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 )
 
@@ -28,7 +29,7 @@ var ProxySettings = []string{
 	ProxySettingADOCLITenant,
 	ProxySettingTLSPostQuantum,
 	ProxySettingToolArgRules,
-	ProxySettingGitReadRefs,
+	ProxySettingGitReadRefs, ProxySettingMCPToolPins,
 }
 
 // ProxySettingsSet names each of ProxySettings that pc sets, in that order; none for an unset config.
@@ -57,7 +58,8 @@ func ProxySettingsSet(pc runner.ProxyConfig) []string {
 		pc.ADOGrant.CLITenant() != "",
 		pc.TLSPostQuantum != "",
 		len(pc.Policy.ToolArgRules) != 0,
-		len(pc.GitReadRefs) != 0} {
+		len(pc.GitReadRefs) != 0,
+		slices.ContainsFunc(pc.MCPServers, func(s proxy.MCPServerConfig) bool { return len(s.ToolPins) != 0 })} {
 		if on {
 			out = append(out, ProxySettings[i])
 		}

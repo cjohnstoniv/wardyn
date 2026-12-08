@@ -356,6 +356,9 @@ const (
 	// ref-scoped repository would be fetched unscoped, so such a runner is refused the run. An older proxy image
 	// refuses the config at start.
 	ProxySettingGitReadRefs = "git_read_refs"
+	// ProxySettingMCPToolPins is mcp_servers[].tool_pins, a field inside a top-level one: a run whose MCP servers
+	// carry tool pins. Dropped by an older runner, its proxy pins nothing, so such a runner is refused the run.
+	ProxySettingMCPToolPins = "mcp_tool_pins"
 )
 
 // ProxySettingLocalModelRelay is no proxy.Config field: a Docker runner names it when it relays a

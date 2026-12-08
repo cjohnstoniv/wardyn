@@ -900,6 +900,9 @@ type ComponentMCP struct {
 	// It is valid on an organisation's remote server alone: a person's own server
 	// could name a real gateway's audience and be handed a token good at that gateway.
 	GatewayAudience string `json:"gateway_audience,omitempty"`
+	// ToolPins is the admin's pin of each tool's descriptor digest (MCPToolDescriptorDigest); a tool whose
+	// entry no longer matches is hidden and its calls refused.
+	ToolPins map[string]string `json:"tool_pins,omitempty"`
 	// Sandbox is a stdio server's own sandbox policy; absent reads "same".
 	Sandbox *ComponentMCPSandbox `json:"sandbox,omitempty"`
 }

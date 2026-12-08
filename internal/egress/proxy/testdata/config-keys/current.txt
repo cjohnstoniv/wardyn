@@ -152,6 +152,7 @@ mcp_servers.ordinal
 mcp_servers.relay
 mcp_servers.relay.addr
 mcp_servers.relay.token
+mcp_servers.tool_pins
 mcp_servers.url
 mitm_ca_cert_pem
 mitm_ca_key_pem

@@ -745,6 +745,9 @@ func (c *Config) validateMCP() error {
 		if !mcpServerKeyRE.MatchString(s.Key) || slices.ContainsFunc(c.MCPServers[:i], func(o MCPServerConfig) bool { return o.Key == s.Key }) {
 			return fmt.Errorf("config: mcp_servers[%d].key: %q is not a unique server key", i, s.Key)
 		}
+		if err := types.ValidateMCPToolPins(s.ToolPins); err != nil {
+			return fmt.Errorf("config: mcp_servers[%d].tool_pins: %w", i, err)
+		}
 		if s.Relay != nil {
 			if err := s.validateRelay(); err != nil {
 				return fmt.Errorf("config: mcp_servers[%d]: %w", i, err)

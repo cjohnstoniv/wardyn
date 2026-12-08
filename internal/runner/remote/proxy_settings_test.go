@@ -101,6 +101,10 @@ var proxySettingCases = map[string]func(*runner.ProxyConfig){
 	runnerwire.ProxySettingGitReadRefs: func(pc *runner.ProxyConfig) {
 		pc.GitReadRefs = map[string][]string{"acme/app": {"refs/heads/main"}}
 	},
+	runnerwire.ProxySettingMCPToolPins: func(pc *runner.ProxyConfig) {
+		pc.MCPServers = []proxy.MCPServerConfig{{Key: "k", URL: "https://mcp.example/",
+			ToolPins: map[string]string{"t": "sha256:" + strings.Repeat("0", 64)}}}
+	},
 }
 
 // proxySettingsOf is what ProxySettingsSet names for the case name sets: that setting alone, but for
@@ -311,6 +315,33 @@ func TestCreateSandboxRefusesToolArgRulesOnARunnerWithoutThem(t *testing.T) {
 	spec.RunID, spec.ProxyConfig.Policy.ToolArgRules = uuid.New(), nil
 	if _, err := rig.Sub.CreateSandbox(ctxT(t), spec); err != nil {
 		t.Fatalf("a run without tool_arg_rules was refused: %v", err)
+	}
+}
+
+// A runner that names every other setting but predates mcp_tool_pins would rebuild the run's proxy without the
+// pins and call a tool whose description changed: a run with pinned servers is refused before anything is sent,
+// and one without pins is admitted.
+func TestCreateSandboxRefusesMCPToolPinsOnARunnerWithoutThem(t *testing.T) {
+	rig := runnertest.NewRig(t, rid)
+	older := slices.DeleteFunc(slices.Clone(runnerwire.ProxySettings), func(s string) bool { return s == runnerwire.ProxySettingMCPToolPins })
+	named, err := json.Marshal(older)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishCaps(t, rig, `{"support":{"Classes":["CC1","CC2"]},"cpu_millis_max":4000,"memory_mib_max":8192,"version":"0.11.2","proxy_settings":`+string(named)+`}`)
+	spec := runner.SandboxSpec{RunID: uuid.New(), Image: "img", ConfinementClass: types.CC1}
+	proxySettingCases[runnerwire.ProxySettingMCPToolPins](&spec.ProxyConfig)
+	_, err = rig.Sub.CreateSandbox(ctxT(t), spec)
+	var pe *remote.ProxySettingError
+	if !errors.As(err, &pe) || pe.Setting != runnerwire.ProxySettingMCPToolPins {
+		t.Fatalf("create = %v, want a ProxySettingError naming %s", err, runnerwire.ProxySettingMCPToolPins)
+	}
+	if len(rig.Fake.Created) != 0 {
+		t.Fatal("the refused create reached the runner")
+	}
+	spec.RunID, spec.ProxyConfig.MCPServers[0].ToolPins = uuid.New(), nil
+	if _, err := rig.Sub.CreateSandbox(ctxT(t), spec); err != nil {
+		t.Fatalf("a run without tool pins was refused: %v", err)
 	}
 }
 
