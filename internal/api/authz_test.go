@@ -2201,9 +2201,10 @@ func TestSecurityAdminRouteTier(t *testing.T) {
 		// /runs/{id}/mcp-servers and POST .../{key}/restart (tierSuper) and .../{key}/stop; 68 since 0.11 added POST
 		// /runs/{id}/pause (tierSuper, as resume); 69 since rc.10 added POST
 		// /approvals/{id}/close-stale (tierSecurity, as deny); 70 since rc.11 added
-		// GET /runs/{id}/output/stream (tierSecurity, as output).
-		if probed != 70 {
-			t.Errorf("probed %d classOwner routes, want 70 — a route that left classOwner takes its tier "+
+		// GET /runs/{id}/output/stream (tierSecurity, as output); 71 since 0.12 added
+		// POST /runs/{id}/children (tierEntry: the owner only, a super admin gets the 403).
+		if probed != 71 {
+			t.Errorf("probed %d classOwner routes, want 71 — a route that left classOwner takes its tier "+
 				"assertion with it", probed)
 		}
 	})
