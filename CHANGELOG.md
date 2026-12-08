@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- Inbound federation can give a CI job a run-only API token. A trust with scope `api_runs`, added only with a second person's approval, exchanges each provider token once for a token of its service identity that lives at most 15 minutes and can create runs and read their status and output, and nothing else. It reads only runs created through the same trust, and cannot list, change or stop runs. Delete `api_runs` trusts and wait 15 minutes before rolling a server back to an earlier release.
+
 ## [0.11.2-rc.2] — 2026-12-08
 
 ### Fixed

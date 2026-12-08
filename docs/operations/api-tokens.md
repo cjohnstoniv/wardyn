@@ -178,6 +178,8 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/jso
 - Revoking a person's sessions revokes their inbound tokens with the rest. Changing a service identity's sponsor revokes its tokens, inbound ones included. Deleting a trust, or turning [inbound federation](inbound-federation.md) off, revokes the tokens exchanged under it.
 - The token never reaches the sandbox, which sees the caller as `X-Wardyn-Caller`. Wardyn does not bind it to a network.
 
+A trust with scope `api_runs` exchanges for a token of kind `api_runs` instead: it creates runs and reads them, lives at most 15 minutes, and is never minted from a token door. See [Exchange a token](inbound-federation.md#exchange-a-token).
+
 ## Assistant tokens
 
 - An **assistant token** is a `wdn_` token of kind `assistant`. It lets your own agent list and run the assistant's read-only tools as you and read whether the assistant is available to you, and reaches nothing else. [The assistant](../ASSISTANT.md#your-own-agent) says how it is used.

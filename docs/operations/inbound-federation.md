@@ -58,6 +58,7 @@ A trust matches one exact issuer, audience and subject, and names the one servic
 | `token_ttl_seconds` | no | 60 to 3600, default 900: the longest an exchanged token lives |
 | `max_token_age_seconds` | no | 60 to 3600, default 300: how old the provider token's `iat` may be, less 5 seconds |
 | `max_live` | no | 1 to 1000, default 100: live exchanged tokens this trust may hold |
+| `scope` | no | `inbound` (the default) or `api_runs` |
 
 **The audience is this Wardyn's own address.**
 - It is the origin of `WARDYN_OIDC_REDIRECT_URL` or `WARDYN_RUNNER_ORG_URL`: `scheme://host`, plus `:port` when it is not the default. The scheme and host are lower-case, with no path and no trailing slash.
@@ -85,7 +86,8 @@ From your signed-in console session, `POST /api/v1/inbound-trusts` with:
 - The answer is `201` with the trust, or `202` under four-eyes. An API token or the admin token is refused `403` `inbound_federation_needs_person`.
 - `GET /api/v1/inbound-trusts` lists every trust and `GET /api/v1/inbound-trusts/{id}` reads one.
 - `DELETE /api/v1/inbound-trusts/{id}` removes one and revokes the tokens exchanged under it.
-- A trust cannot be edited: delete it and add a new one.
+- A trust cannot be edited: delete it and add a new one. That includes `scope`.
+- An `api_runs` trust's exchange gives a token that creates runs and reads them, for a CI job. It is added only with `WARDYN_GOVERNANCE_SECOND_HUMAN` on, held until a second person on the security tier approves. With the switch off, the create is `409` `inbound_trust_scope_needs_second_human`. An API token or the admin token is refused `403` `inbound_federation_needs_person`, as for any trust.
 
 ## Exchange a token
 
@@ -98,11 +100,23 @@ curl -X POST -H 'Content-Type: application/json' \
 - The answer is `201` with `token`, `expires_at` and `service_identity`. The token is shown once.
 - `ttl_seconds` is optional. It is lowered to the trust's `token_ttl_seconds` and to `WARDYN_API_TOKEN_MAX_TTL`. A negative value, or one past the API token bound, is `400`.
 - The token never outlives the provider token: `expires_at` is at most the provider token's `exp`.
-- The token is an [inbound token](api-tokens.md#inbound-tokens) of `service:<name>`. It calls the inbound ports of runs that name the identity ([Call it with a token](../UI-SANDBOXES.md#call-it-with-a-token)), and nothing on this API.
+- Under an `inbound` trust the token is an [inbound token](api-tokens.md#inbound-tokens) of `service:<name>`. It calls the inbound ports of runs that name the identity ([Call it with a token](../UI-SANDBOXES.md#call-it-with-a-token)), and nothing on this API.
 - There is no refresh: exchange a fresh provider token before `expires_at`.
 - The provider token is checked with RS256 only. It must have exactly one audience and an `iat`, and it must not be expired.
 - A trust holds at most `max_live` live exchanged tokens. They do not count against the identity's cap of `20`.
-- The same provider token can be exchanged again while its age allows, and each swap counts against `max_live`.
+- Under an `inbound` trust the same provider token can be exchanged again while its age allows, and each swap counts against `max_live`.
+- Under an `api_runs` trust the token is of kind `api_runs` and lives at most 15 minutes, whatever `token_ttl_seconds` says.
+- An `api_runs` token reaches `POST /runs`, `POST /runs/preflight`, `POST /run-inputs`, `GET /runs/{id}` and its `events`, `output` and `output/stream`, `GET /audit` and `GET /me`, and nothing else (`403` `service_scope`): it cannot list, change or stop runs. It reads only runs created with a token of the same trust.
+- Under an `api_runs` trust each provider token is exchanged once. A second exchange of the same token, or of the token written another way (a line break added, a part re-encoded), gets the `401` every refused token gets.
+- A CI job swaps its provider token for an `api_runs` token and runs the CLI with it (the CLI reads `WARDYN_TOKEN`):
+
+```sh
+TOKEN=$(curl -fsS -X POST -H 'Content-Type: application/json' \
+  -d "{\"subject_token\":\"$PROVIDER_TOKEN\"}" "$WARDYN/api/v1/inbound/exchange" | jq -r .token)
+WARDYN_TOKEN=$TOKEN wardyn run --wait --task "..."
+```
+
+- The token lasts 15 minutes, so `wardyn run --wait` answers `401` on a run that outlasts it. Exchange again, which needs a fresh provider token, or poll the run with one.
 - Each client address gets 10 attempts, then one every 10 seconds. A successful exchange is refunded.
 
 ## The sponsor's view
@@ -139,9 +153,12 @@ replica, within 30 seconds.
 | `404` | `inbound_federation_off` | the switch is off, the server runs in local mode, or the store keeps no trusts |
 | `409` | `service_identity_inactive` | the identity is suspended or retired, its sponsor is deactivated, or the deployment has no revocation store |
 | `409` | `inbound_trust_unconfirmed` | the sponsor's sessions were revoked in full, or everyone's were, after the trust was last confirmed |
+| `409` | `inbound_trust_scope_needs_second_human` | a trust create with `scope` `api_runs` that is not held for a second person (trust route, not the exchange) |
 | `422` | `api_token_cap_reached` | the trust holds `max_live` live tokens |
 | `429` | `inbound_exchange_rate_limited` | this address spent its attempts; `Retry-After: 10` |
 | `503` | `inbound_issuer_unavailable` | the trusted provider cannot be reached; `Retry-After` |
+| `503` | `inbound_api_runs_peer_too_old` | an `api_runs` exchange or trust create while a server older than `0.12.0-rc.1`, or one whose release is unknown, is connected to the database; `Retry-After: 60` |
+| `503` | `inbound_api_runs_peers_unreadable` | an `api_runs` exchange or trust create while the releases of the connected servers cannot be read |
 | `503` | `token_lookup_unavailable` | Wardyn's own store cannot be read |
 
 On the trust and switch routes, `403` `inbound_federation_needs_person` answers an API token, the admin token or a
@@ -153,8 +170,9 @@ revocation sequence, one count for the whole deployment, reads below zero: that 
 
 | Action | Recorded |
 |---|---|
-| `inbound.exchange` | each swap, as the service identity, with the trust, issuer, subject, sponsor, expiry and the caller's address. A refusal is `denied` with its reason, written at most as often as `auth.fail` |
-| `inbound_trust.create` | the trust's fields and the identity's sponsor |
+| `inbound.exchange` | each swap, as the service identity, with the trust, issuer, subject, `scope`, sponsor, expiry and the caller's address. A refusal is `denied` with its reason (`replayed` and `subject_token_noncanonical` for an `api_runs` trust), written at most as often as `auth.fail` |
+| `inbound_trust.create` | the trust's fields, `scope` among them, and the identity's sponsor |
+| `run.create` | a run made with an `api_runs` token carries `inbound_trust`, the trust whose exchange gave the token |
 | `inbound_trust.confirm` | the sponsor's confirm of a trust |
 | `inbound_trust.delete` | the trust, the tokens revoked, and `by_sponsor` |
 | `inbound_federation.update` | the switch and the tokens revoked |
@@ -165,6 +183,7 @@ later exchange under the same trust, at the earliest a day after it expires, or,
 
 ## Limits
 
+- No `api_runs` token is exchanged, and no `api_runs` trust is added, while the database shows a server older than 0.12.0-rc.1 (`503` `inbound_api_runs_peer_too_old`). Before rolling a server back below 0.12.0-rc.1, delete the `api_runs` trusts and wait 15 minutes before any server older than 0.12.0-rc.1 serves requests: an older server takes their tokens as ordinary service tokens.
 - RS256 only: a provider that signs with ES256 or anything else is refused.
 - One trust per exact subject. A workload whose subject changes per run (a per-job id) cannot be trusted by name.
 - While a trusted provider is down, the exchange answers `503` only for a token whose issuer, audience and subject match a trust. At any time, a matching token also takes longer to answer, since its signature is checked. A caller who knows those three values can learn that the trust exists, and gets no token ([residual](../../threatmodel/THREAT-MODEL.md#5-out-of-scope--published-residual-risks)).
