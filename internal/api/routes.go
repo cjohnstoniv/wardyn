@@ -885,6 +885,8 @@ func (s *Server) mountInternalRoutes(r chi.Router) {
 	// The proxy's "bytes moved" presence signal (#572), run from the token.
 	r.Post("/internal/activity", s.handleInternalActivity)
 	r.Post("/internal/proxy/loaded", s.handleInternalProxyLoaded)
+	// A run proxy's first-seen MCP tool digests, from the run's token (internal_mcp_tool_digests.go).
+	r.Post("/internal/mcp/tool-digests", s.handleInternalMCPToolDigests)
 	// The in-guest kernel sensor's events and silence notices, from the run's own proxy (guest_sensor.go).
 	r.Post("/internal/guest-sensor", s.handleGuestSensorEvents)
 	r.Post("/internal/guest-sensor/silence", s.handleGuestSensorSilence)
