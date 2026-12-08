@@ -398,6 +398,8 @@ type svcStore struct {
 	settles    int
 	// getErr, when set, is asked before each configuration read; an error fails the read.
 	getErr func() error
+	// metaErr, when set, is asked before each write of a secret's dates; an error fails the write.
+	metaErr func() error
 	// docErr, when set, is asked before each read of the grant keys and claims; an error fails the read.
 	docErr func() error
 	// rows is the double's audit_events, appended by a publication or a settle; pubSeq is its last seq. Both are
@@ -715,6 +717,11 @@ func (s *svcStore) ServiceGrantDoc(ctx context.Context) (store.ServiceGrantDoc, 
 func (s *svcStore) PutServiceGrantSecretMeta(_ context.Context, uid string, meta store.ServiceGrantSecretMeta) error {
 	s.gmu.Lock()
 	defer s.gmu.Unlock()
+	if s.metaErr != nil {
+		if err := s.metaErr(); err != nil {
+			return err
+		}
+	}
 	if s.meta == nil {
 		s.meta = map[string]store.ServiceGrantSecretMeta{}
 	}
