@@ -48,15 +48,14 @@ func (x *mcpExchange) listRow(decision egress.Decision, ruleSource, cause, callI
 // filterToolLists puts the tool list filter on an exchange's answer, and
 // reports whether the relay may go on. Only JSON and event streams are read; an
 // answer of any other media type is replaced with the JSON-RPC error unless it
-// has no body (a 202 or 204 keeps its status), since a client could still parse
-// a list from it. An encoded
-// answer is refused: the broker asked for identity bytes and cannot read others.
+// is a 202 or 204, or has no body: a 202 or 204 answers a notification, so it
+// carries no list whatever its text says. An encoded answer is refused: the broker asked for identity bytes and cannot read others.
 // A JSON answer is read whole here, so one over 10 MiB can still be answered 502;
 // an event stream is filtered one event at a time as the relay reads it.
 func (x *mcpExchange) filterToolLists(w http.ResponseWriter, resp *http.Response, callID string) bool {
 	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if mediaType != "application/json" && mediaType != "text/event-stream" {
-		if noBody(resp) {
+		if resp.StatusCode == http.StatusAccepted || resp.StatusCode == http.StatusNoContent || noBody(resp) {
 			return true
 		}
 		x.listRow(egress.Deny, ruleSourceMCPListUnreadable, "an answer that is neither JSON nor an event stream", callID)
@@ -91,12 +90,21 @@ func (x *mcpExchange) filterToolLists(w http.ResponseWriter, resp *http.Response
 		},
 		unreadable: func(cause string) { x.listRow(egress.Deny, ruleSourceMCPListUnreadable, cause, callID) },
 		changed:    x.toolDescriptorsChanged,
-		pinned: func(hidden, total int) {
-			x.listRow(egress.Deny, ruleSourceMCPDescriptorChanged,
-				fmt.Sprintf("hid %d of %d tools: their descriptions changed since this run first listed them", hidden, total), callID)
-			slog.WarnContext(x.r.Context(), "wardyn-proxy: MCP tool list left out tools whose descriptions changed",
-				slog.String("run_id", x.p.runID.String()), slog.String("mcp_server", x.server.key),
-				slog.String("method", x.req.Method), slog.Int("hidden", hidden), slog.Int("total", total))
+		pinned: func(changed, pastLimit, total int) {
+			if changed > 0 {
+				x.listRow(egress.Deny, ruleSourceMCPDescriptorChanged,
+					fmt.Sprintf("hid %d of %d tools: their descriptions changed since this run first listed them", changed, total), callID)
+				slog.WarnContext(x.r.Context(), "wardyn-proxy: MCP tool list left out tools whose descriptions changed",
+					slog.String("run_id", x.p.runID.String()), slog.String("mcp_server", x.server.key),
+					slog.String("method", x.req.Method), slog.Int("hidden", changed), slog.Int("total", total))
+			}
+			if pastLimit > 0 {
+				x.listRow(egress.Deny, ruleSourceMCPDescriptorChanged,
+					fmt.Sprintf("hid %d of %d tools: past the per-server pin limit of %d tools", pastLimit, total, maxPinnedTools), callID)
+				slog.WarnContext(x.r.Context(), "wardyn-proxy: MCP tool list left out tools past the per-server pin limit",
+					slog.String("run_id", x.p.runID.String()), slog.String("mcp_server", x.server.key),
+					slog.String("method", x.req.Method), slog.Int("hidden", pastLimit), slog.Int("total", total))
+			}
 		},
 	}
 	if mediaType == "text/event-stream" {
@@ -134,10 +142,11 @@ type mcpListFilter struct {
 	hidden     func(tool string) bool
 	filtered   func(hidden, total int)
 	unreadable func(cause string)
-	// changed answers, for each entry it is given, whether the tool's descriptor changed; nil pins nothing.
-	// pinned records the count of entries it left out.
-	changed func(entries []json.RawMessage, names []string) []bool
-	pinned  func(hidden, total int)
+	// changed answers, for each entry it is given, whether the tool's descriptor changed, and which of those are
+	// left out only because the server is past its pin limit; nil pins nothing. pinned records the counts of
+	// entries it left out for each cause.
+	changed func(entries []json.RawMessage, names []string) (changed, pastLimit []bool)
+	pinned  func(changed, pastLimit, total int)
 }
 
 // document filters one JSON document, a message or a batch, and reports whether
@@ -215,14 +224,18 @@ func (f *mcpListFilter) message(raw json.RawMessage) ([]byte, bool) {
 			named, names = append(named, e), append(names, name)
 		}
 	}
-	var changed []bool
+	var changed, pastLimit []bool
 	if f.changed != nil {
-		changed = f.changed(named, names)
+		changed, pastLimit = f.changed(named, names)
 	}
 	kept := make([][]byte, 0, len(named))
+	var nPast int
 	for i, e := range named {
-		if changed == nil || !changed[i] {
+		switch {
+		case changed == nil || !changed[i]:
 			kept = append(kept, e)
+		case pastLimit[i]:
+			nPast++
 		}
 	}
 	if len(kept) == len(entries) {
@@ -232,7 +245,7 @@ func (f *mcpListFilter) message(raw json.RawMessage) ([]byte, bool) {
 		f.filtered(blocked, len(entries))
 	}
 	if len(named) > len(kept) {
-		f.pinned(len(named)-len(kept), len(entries))
+		f.pinned(len(named)-len(kept)-nPast, nPast, len(entries))
 	}
 	return replaceKey(raw, "result", replaceKey(result, "tools", jsonArray(kept))), true
 }

@@ -332,6 +332,7 @@ func (c *mcpCalls) declinedAs(hash string) (uuid.UUID, bool) {
 // approveEachCall is one approve_each call read for asking and sending.
 type approveEachCall struct {
 	id    json.RawMessage
+	tool  string // the raw tool name, as the server lists it
 	scope types.MCPCallScope
 	body  []byte // the request the broker sends once the call is approved
 	// occurrence is which occurrence of its call a key made from the call counts this one as; 0
@@ -437,7 +438,7 @@ func (x *mcpExchange) readCall(m mcpMessage) (approveEachCall, string, error) {
 	var occurrence int
 	scope.OperationKey, occurrence = x.p.mcp.operationKey(opKey, scope.CallSHA256)
 	canon := func(raw []byte) []byte { out, _ := types.CanonicalJSON(raw); return out } // checked above
-	return approveEachCall{id: m.id, scope: scope, body: buildMCPCall(m.id, canon(params["name"]), scope, canon(progress)), occurrence: occurrence}, "", nil
+	return approveEachCall{id: m.id, tool: m.tool, scope: scope, body: buildMCPCall(m.id, canon(params["name"]), scope, canon(progress)), occurrence: occurrence}, "", nil
 }
 
 // callScope is the scope of one call of srv's raw tool with the given arguments and extra params
@@ -660,8 +661,12 @@ func (p *Proxy) raiseMCPCall(ctx context.Context, scope types.MCPCallScope, rejo
 }
 
 // forwardApproved sends the approved call; its row names the approval. A keyed call is sent only once
-// the control plane has recorded its send (forwardKeyed).
+// the control plane has recorded its send (forwardKeyed). The tool's pin is checked again here: its list entry
+// may have changed while the call waited for the approval.
 func (x *mcpExchange) forwardApproved(w http.ResponseWriter, c approveEachCall, id uuid.UUID) {
+	if x.refuseChangedTools(w, []mcpMessage{{id: c.id, tool: c.tool}}, false) {
+		return
+	}
 	if c.scope.OperationKey != "" {
 		x.forwardKeyed(w, c, id)
 		return

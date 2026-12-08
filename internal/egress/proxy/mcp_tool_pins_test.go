@@ -313,8 +313,25 @@ func TestMCPDescriptorPinCapHidesNew(t *testing.T) {
 	if len(got) != maxPinnedTools || slices.Contains(got, fmt.Sprintf("t%03d", maxPinnedTools)) {
 		t.Fatalf("%d tools listed; want the first %d and the next hidden", len(got), maxPinnedTools)
 	}
-	if d := findDecision(t, f.buf, descriptorChangedSource); !strings.HasPrefix(d.Cause, "hid 1 of 513 tools") {
-		t.Fatalf("row %q", d.Cause)
+	d := findDecision(t, f.buf, descriptorChangedSource)
+	if want := fmt.Sprintf("hid 1 of 513 tools: past the per-server pin limit of %d tools", maxPinnedTools); d.Cause != want {
+		t.Fatalf("row %q; want %q, not a changed-description cause", d.Cause, want)
+	}
+	// A call naming the hidden tool is refused as a changed one is, and says why in its row.
+	before := s.callCount()
+	if body := callTool(f, t, fmt.Sprintf("t%03d", maxPinnedTools)); !strings.Contains(body, mcpPastPinLimitMessage) {
+		t.Fatalf("call to a tool past the limit answered %q", body)
+	}
+	if s.callCount() != before {
+		t.Fatal("a call to a tool past the pin limit reached the server")
+	}
+	if d := lastDecision(t, f.buf); d.Decision != egress.Deny || d.RuleSource != descriptorChangedSource ||
+		!strings.HasPrefix(d.Cause, "the tool is past the per-server pin limit") {
+		t.Fatalf("call row %+v", d)
+	}
+	// A pinned tool is still called.
+	if body := callTool(f, t, "t000"); strings.Contains(body, mcpPastPinLimitMessage) || s.callCount() != before+1 {
+		t.Fatalf("a pinned tool's call answered %q (server calls %d)", body, s.callCount())
 	}
 }
 

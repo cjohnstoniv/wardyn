@@ -1408,6 +1408,7 @@ What `approve_each` does not cover or costs:
 
 - If a later list shows the tool with a different entry, the tool is left out of the list and calls to it are refused with `brokered:mcp:descriptor-changed`, until the entry matches again.
 - If a list names one tool twice, the first entry counts and the second is left out.
+- A tool whose schema nests deeper than 64 levels or repeats a key has no digest, so it is hidden in every pinned run and `wardyn mcp pin` refuses it.
 
 An admin can pin tools when attaching the server: `mcp.tool_pins` maps each tool name to its digest, and a pinned tool is checked against that pin on every run. `wardyn mcp pin tools.json` prints `{"tool_pins": {...}}` for the component's `mcp` block; it computes the map from a saved `tools/list` answer.
 

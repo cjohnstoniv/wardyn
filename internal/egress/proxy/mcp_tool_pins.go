@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -31,6 +32,7 @@ const (
 	maxPinnedTools = 512
 
 	mcpDescriptorChangedMessage = "Wardyn refused this call: the tool's description changed since this run first listed it"
+	mcpPastPinLimitMessage      = "Wardyn refused this call: the tool is past the limit of tools this run pins for the server"
 
 	// maxToolDigestsAnswer bounds what the proxy reads of the control plane's answer to a record call.
 	maxToolDigestsAnswer = 256 << 10
@@ -74,12 +76,14 @@ func digestLabel(d string) string {
 }
 
 // toolDescriptorsChanged is the verdict for one tool list message: changed[i] is true when entries[i], named
-// names[i], must not reach the model. The first entry of a name decides the name's verdict and its recorded
-// digest; every later entry of that name is changed whatever it holds. An admin's pin wins; otherwise the run's
-// first-seen digest does, asked of the control plane once for all names not yet recorded.
-func (x *mcpExchange) toolDescriptorsChanged(entries []json.RawMessage, names []string) []bool {
+// names[i], must not reach the model, and pastLimit[i] is true when that is only because the server already has
+// maxPinnedTools names pinned and this one is not among them. The first entry of a name decides the name's verdict
+// and its recorded digest; every later entry of that name is changed whatever it holds. An admin's pin wins;
+// otherwise the run's first-seen digest does, asked of the control plane once for all names not yet recorded.
+func (x *mcpExchange) toolDescriptorsChanged(entries []json.RawMessage, names []string) (changed, pastLimit []bool) {
 	s := x.server
-	changed := make([]bool, len(entries))
+	changed = make([]bool, len(entries))
+	pastLimit = make([]bool, len(entries))
 	digests := make([]string, len(entries))
 	firstOf := make(map[string]int, len(entries))
 	var send []toolDigest
@@ -103,7 +107,7 @@ func (x *mcpExchange) toolDescriptorsChanged(entries []json.RawMessage, names []
 		tp := s.seen.byName[name]
 		if tp == nil {
 			if !pinned && s.seen.owned >= maxPinnedTools {
-				changed[i] = true // past the cap: fail closed, with no entry to keep
+				changed[i], pastLimit[i] = true, true // past the cap: fail closed, with no entry to keep
 				continue
 			}
 			tp = &toolPin{}
@@ -142,17 +146,23 @@ func (x *mcpExchange) toolDescriptorsChanged(entries []json.RawMessage, names []
 		tp.changed = digests[i] == "" || digests[i] != tp.first
 		changed[i] = tp.changed
 	}
-	return changed
+	return changed, pastLimit
 }
 
 // changedTool is the first and the newest digest of the tool named, and whether its newest list entry changed.
-func (s *mcpServer) changedTool(name string) (first, now string, changed bool) {
+// A name with no entry while the server's cache is full is treated as changed, with pastLimit set: a list past
+// the cap hides such names, and keeps no entry for them.
+func (s *mcpServer) changedTool(name string) (first, now string, changed, pastLimit bool) {
 	s.seen.mu.Lock()
 	defer s.seen.mu.Unlock()
-	if tp := s.seen.byName[name]; tp != nil && tp.changed {
-		return tp.first, tp.lastDigest, true
+	tp := s.seen.byName[name]
+	switch {
+	case tp != nil && tp.changed:
+		return tp.first, tp.lastDigest, true, false
+	case tp == nil && s.seen.owned >= maxPinnedTools:
+		return "", "", true, true
 	}
-	return "", "", false
+	return "", "", false, false
 }
 
 // refuseChangedTools answers a body carrying a tools/call to a tool whose newest list entry changed, and reports
@@ -163,7 +173,16 @@ func (x *mcpExchange) refuseChangedTools(w http.ResponseWriter, msgs []mcpMessag
 		if m.tool == "" {
 			continue
 		}
-		if first, now, changed := x.server.changedTool(m.tool); changed {
+		first, now, changed, pastLimit := x.server.changedTool(m.tool)
+		switch {
+		case pastLimit:
+			x.record(egress.Deny, ruleSourceMCPDescriptorChanged, uuid.Nil,
+				fmt.Sprintf("the tool is past the per-server pin limit of %d tools, so this run never listed it", maxPinnedTools))
+			slog.WarnContext(x.r.Context(), "wardyn-proxy: MCP call refused, the tool is past the per-server pin limit",
+				slog.String("run_id", x.p.runID.String()), slog.String("mcp_server", x.server.key))
+			answerMCPRefused(w, msgs, batch, mcpPastPinLimitMessage)
+			return true
+		case changed:
 			x.record(egress.Deny, ruleSourceMCPDescriptorChanged, uuid.Nil,
 				fmt.Sprintf("the tool's description changed since this run first listed it: first %s, now %s",
 					digestLabel(first), digestLabel(now)))

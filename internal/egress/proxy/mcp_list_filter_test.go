@@ -490,6 +490,41 @@ func TestMCPListFilterOtherMediaTypeFailsClosed(t *testing.T) {
 	wantListError(t, bytes.TrimSpace(rec.Body.Bytes()), "null")
 }
 
+// TestMCPListFilterNoListBodiesPassUnread: an answer that cannot carry a tool list, a 202 or 204 whatever its
+// text says and a 200 with no body, reaches the agent as sent and writes no row.
+func TestMCPListFilterNoListBodiesPassUnread(t *testing.T) {
+	notify := `{"jsonrpc":"2.0","method":"notifications/initialized"}`
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"202 with a text body", http.StatusAccepted, "Accepted"},
+		{"204", http.StatusNoContent, ""},
+		{"200 with an empty body", http.StatusOK, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := newListFixture(t, types.RunPolicySpec{}, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/plain")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			})
+			rec := f.post(t, mcpToken("codex-cli"), "linear", notify)
+			if rec.Code != tc.status || rec.Body.String() != tc.body {
+				t.Fatalf("status %d body %q; want %d and %q as sent", rec.Code, rec.Body, tc.status, tc.body)
+			}
+			if strings.Contains(f.buf.String(), "brokered:mcp:list-") {
+				t.Fatalf("a row was written for an answer that carries no list: %s", f.buf)
+			}
+		})
+	}
+	// A 200 text body still fails closed.
+	f, _ := newListFixture(t, types.RunPolicySpec{}, replyWith("text/plain", "Accepted"))
+	rec := f.post(t, mcpToken("codex-cli"), "linear", mcpListReq)
+	wantListError(t, bytes.TrimSpace(rec.Body.Bytes()), "null")
+	wantDecision(t, f.buf, egress.Deny, listUnreadableSource)
+}
+
 // TestMCPListFilterLogNamesNoTool: the proxy's log of a filtered list carries counts
 // only. A server that echoes a credential as a hidden tool's name gets nothing into
 // the log, which is written before the relay's masking.
