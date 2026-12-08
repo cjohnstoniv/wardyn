@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- `wardyn_revocation_seconds` now times a person's kill (kind `kill`), from the request until the run's credentials were revoked and its sandbox was confirmed stopped. The `run.kill` audit row carries the same time as `elapsed_ms`.
+
 ## [0.11.2-rc.2] — 2026-12-08
 
 ### Fixed
