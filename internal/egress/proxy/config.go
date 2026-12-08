@@ -119,6 +119,11 @@ type Config struct {
 	// stays proxy-side. Compiled at dispatch from the run's github grants. Empty =>
 	// the git-broker route always 403s (no repo brokered).
 	GitGrants map[string]uuid.UUID `json:"git_grants,omitempty"`
+	// GitReadRefs is the ref-scoped repositories among GitGrants: canonical "<org>/<repo>" -> the refs a fetch
+	// may start from (types.GitHubReadRefAllowed). A key present makes the repository ref-scoped, whatever its
+	// list; an empty list reads nothing. Empty map: no repository is ref-scoped. An older proxy refuses the key
+	// at start (strict decode), so a ref-scoped run never starts unscoped.
+	GitReadRefs map[string][]string `json:"git_read_refs,omitempty"`
 	// GitPushWithheld names the broker hosts whose pushes this run's effective
 	// capabilities withhold (no code_write), each with the forge's name for the
 	// refusal: "github.com" -> "GitHub" on the /wardyn/gh/ route, an Azure DevOps

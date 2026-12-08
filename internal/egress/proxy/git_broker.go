@@ -182,6 +182,12 @@ func (p *Proxy) handleGitBroker(w http.ResponseWriter, r *http.Request) {
 	if p.refuseWithheldPush(w, r, githubHost, rest, func(src string) { p.emitGitDecision(r, egress.Deny, src) }) {
 		return
 	}
+	// A ref-scoped repository is read only over protocol version 2 and only from readable tips; every refusal
+	// comes before a token is minted (git_refscope.go).
+	scope, ok := p.refScope(w, r, orgRepo, rest)
+	if !ok {
+		return
+	}
 
 	// Push confinement (ON by default; =false opts out). A receive-pack POST
 	// carries its ref updates in a small pkt-line command section AHEAD of the
@@ -251,6 +257,9 @@ func (p *Proxy) handleGitBroker(w http.ResponseWriter, r *http.Request) {
 	if rest == "info/refs" {
 		upstreamURL += "?" + url.Values{"service": {r.URL.Query().Get("service")}}.Encode()
 	}
+	if scope != nil && scope.body != nil {
+		reqBody = bytes.NewReader(scope.body) // what was validated, not what arrived
+	}
 	outReq, err := http.NewRequestWithContext(
 		context.WithValue(r.Context(), vettedIPKey{}, target),
 		r.Method, upstreamURL, reqBody)
@@ -275,6 +284,9 @@ func (p *Proxy) handleGitBroker(w http.ResponseWriter, r *http.Request) {
 	if noThin {
 		outReq.Header.Set("Accept-Encoding", "identity")
 	}
+	if scope != nil {
+		scope.outbound(outReq)
+	}
 	outReq.SetBasicAuth(gitBrokerUsername, token) // GitHub App installation-token auth
 	outReq.Host = githubHost
 	outReq.Header.Del("Host")
@@ -289,6 +301,9 @@ func (p *Proxy) handleGitBroker(w http.ResponseWriter, r *http.Request) {
 	p.emitDialledAllow(decisionLog(p.reqOf(r, githubHost, 443), egress.Allow, allowSrc), githubHost)
 	defer func() { _ = resp.Body.Close() }()
 
+	if scope != nil && p.relayRefScoped(w, resp, scope, orgRepo) {
+		return
+	}
 	if noThin {
 		p.relayNoThinAdvert(w, resp) // relay(), with no-thin added to the advertisement
 		return
@@ -743,7 +758,7 @@ func validGitRest(method, rest, service string) bool {
 // internal/broker.branchNamespaceFormat (TestBranchNamespaceLockstepWithProxy
 // fails on drift, the reason this is exported).
 func BranchNSPrefix(runID uuid.UUID) string {
-	return "refs/heads/wardyn/" + runID.String() + "/"
+	return types.GitRunBranchRoot + runID.String() + "/"
 }
 
 // BranchNSEnforced reports whether push branch-namespace confinement is ON for

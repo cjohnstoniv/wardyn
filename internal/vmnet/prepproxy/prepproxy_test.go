@@ -81,7 +81,7 @@ func TestConfigIsAllowlistOnly(t *testing.T) {
 	if err := json.Unmarshal(raw, &keys); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"injection", "mitm_ca_cert_pem", "mitm_ca_key_pem", "mitm_hosts", "mitm_llm", "git_grants",
+	for _, k := range []string{"injection", "mitm_ca_cert_pem", "mitm_ca_key_pem", "mitm_hosts", "mitm_llm", "git_grants", "git_read_refs",
 		"pat_grants", "resident_mints", "ado_grant", "azure_gates", "github_api", "azure_arm", "aws_sigv4", "kube_api",
 		"upstream_proxy_url", "trusted_ca_pem", "internal_hosts", "llm_upstreams", "local_models", "mcp_servers",
 		"harness_credentials", "decision_sink", "decision_spool_dir", "signin_listen", "control_plane_ca_pem"} {

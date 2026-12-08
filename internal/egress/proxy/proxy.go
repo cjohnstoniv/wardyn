@@ -60,6 +60,7 @@ func newProxy(opts Options) *Proxy {
 		evaluator = builtinEvaluator{p: opts.Policy} // default: builtin RunPolicySpec verdict
 	}
 	gitGrants := canonicalGitGrants(opts.GitGrants)
+	gitReadRefs := canonicalGitReadRefs(opts.GitReadRefs)
 	// Same canonicalisation as the repo keys above: a host is matched
 	// case-insensitively, so the map key is lowercased once here rather than at
 	// every lookup.
@@ -104,6 +105,7 @@ func newProxy(opts Options) *Proxy {
 		mitmPlaintext:        mitm.plaintext,
 		mitmLLM:              opts.MITMLLM,
 		gitGrants:            gitGrants,
+		gitReadRefs:          gitReadRefs,
 		gitPushWithheld:      canonicalHostKeys(opts.GitPushWithheld),
 		patGrants:            patGrants,
 		brokeredPATGrantIDs:  opts.BrokeredPATGrantIDs,
