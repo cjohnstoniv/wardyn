@@ -132,7 +132,7 @@ func toolLaneDefault(req createRunRequest) types.ToolEffect {
 
 // applyToolPosture puts a background run of a harness with Wardyn's gate on the
 // gated lane when the person sets any tool rule or default, or the policy (any
-// layer, after the ceiling) holds or blocks a tool: only that lane consults the
+// layer, after the ceiling) holds or blocks a tool or sets argument rules: only that lane consults the
 // rules (holdLane), so off it a rule would be shown and never read.
 // "*: allow" laid under the person's layer (provenance posture) keeps every tool
 // nobody names running as it did ungated, so the run is never looser than
@@ -142,7 +142,7 @@ func (s *Server) applyToolPosture(req *createRunRequest, spec *types.RunPolicySp
 	if requestIsInteractive(*req) || req.TaskMode == "exec" || !slices.ContainsFunc(taskAgents(*req), agentHasHoldLane) || req.ToolApprovals == "hold" {
 		return
 	}
-	if !slices.ContainsFunc(req.Tools, hasPersonalToolRules) && !slices.ContainsFunc(spec.ToolRules, func(r types.ToolRule) bool {
+	if !slices.ContainsFunc(req.Tools, hasPersonalToolRules) && len(spec.ToolArgRules) == 0 && !slices.ContainsFunc(spec.ToolRules, func(r types.ToolRule) bool {
 		return r.Effect == types.ToolHold || r.Effect == types.ToolApproveEach || r.Effect == types.ToolDeny
 	}) {
 		return
