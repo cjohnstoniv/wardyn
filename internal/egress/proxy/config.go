@@ -22,7 +22,6 @@ import (
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 
 	"github.com/cjohnstoniv/wardyn/internal/ghscope"
-	"github.com/cjohnstoniv/wardyn/internal/hoptls"
 	"github.com/cjohnstoniv/wardyn/internal/ipguard"
 	"github.com/cjohnstoniv/wardyn/internal/policyref"
 	"github.com/cjohnstoniv/wardyn/internal/tracectx"
@@ -770,14 +769,8 @@ func (c *Config) applyDefaultsAndValidate() error {
 	if err := errors.Join(c.validateSigninListen(), c.validateControlPlanePeerID()); err != nil {
 		return err
 	}
-	if err := hoptls.CheckURL(c.ControlPlaneURL); err != nil {
-		return fmt.Errorf("config: %w", err)
-	}
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(c.ControlPlaneURL)), "https://") && c.ControlPlaneCAPEM == "" {
-		return fmt.Errorf("config: an https control_plane_url needs control_plane_ca_pem — control-plane calls trust wardynd's internal CA only, never the system roots")
-	}
-	if _, err := hoptls.ClientConfig(c.ControlPlaneCAPEM); err != nil {
-		return fmt.Errorf("config: %w", err)
+	if err := c.validateControlPlaneTLS(); err != nil {
+		return err
 	}
 	// Validate (but do not retain) the upstream proxy URL: fail fast on a bad
 	// scheme/host/port. The live proxy re-parses it in NewServer.

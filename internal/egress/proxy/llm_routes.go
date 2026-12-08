@@ -379,30 +379,12 @@ func (p *Proxy) forwardInspectedLLM(w http.ResponseWriter, r *http.Request, host
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	// Azure DevOps refused the injected header itself: it may be stale (the per-host cache outlived
-	// it). Heal once, before anything is relayed; a second refusal takes the ordinary path below.
-	if ruleSource == ruleSourceADO && hdr != nil && adoCredentialRefused(resp) {
-		replay := adoReplayBody(r)
-		fresh, retry, err := p.healADOHeader(r.Context(), host, *hdr, replay != nil)
-		if err != nil {
-			drainClose(resp)
-			if r.Context().Err() == nil { // a caller that hung up was never refused
-				p.refuseADOCredential(w, r, host, port, err)
-			}
-			return
-		}
-		if retry {
-			drainClose(resp)
-			if p.sink != nil {
-				p.sink.emit(decisionLog(p.reqOf(r, host, port), egress.Allow, ruleSourceADOReresolved))
-			}
-			again, ok := send(replay(), &fresh)
-			if !ok {
-				return
-			}
-			resp = again
-		}
+	// A second refusal after a heal takes the ordinary path below.
+	healed, ok := p.healADORefusal(w, r, host, port, ruleSource, hdr, resp, send)
+	if !ok {
+		return
 	}
+	resp = healed
 	if lm := p.localModelAt(host, port); lm != nil && ruleSource == ruleSourceLLM {
 		if err := filterLocalInventory(resp, rest, lm); err != nil {
 			p.refuseLocalModel(w, r, host, port, http.StatusBadGateway, reasonUpstreamError, err.Error())
@@ -414,6 +396,36 @@ func (p *Proxy) forwardInspectedLLM(w http.ResponseWriter, r *http.Request, host
 		return
 	}
 	p.relayUpstream(w, r, host, port, resp, ruleSource)
+}
+
+// healADORefusal answers an Azure DevOps refusal of the injected header: it may be stale (the per-host cache
+// outlived it), so it re-resolves once and sends again before anything is relayed. It returns the response to
+// relay; false: it has answered, or the send did.
+func (p *Proxy) healADORefusal(w http.ResponseWriter, r *http.Request, host string, port int, ruleSource string, hdr *injectedHeader, resp *http.Response,
+	send func(io.Reader, *injectedHeader) (*http.Response, bool)) (*http.Response, bool) {
+	if ruleSource == ruleSourceADO && hdr != nil && adoCredentialRefused(resp) {
+		replay := adoReplayBody(r)
+		fresh, retry, err := p.healADOHeader(r.Context(), host, *hdr, replay != nil)
+		if err != nil {
+			drainClose(resp)
+			if r.Context().Err() == nil { // a caller that hung up was never refused
+				p.refuseADOCredential(w, r, host, port, err)
+			}
+			return nil, false
+		}
+		if retry {
+			drainClose(resp)
+			if p.sink != nil {
+				p.sink.emit(decisionLog(p.reqOf(r, host, port), egress.Allow, ruleSourceADOReresolved))
+			}
+			again, ok := send(replay(), &fresh)
+			if !ok {
+				return nil, false
+			}
+			return again, true
+		}
+	}
+	return resp, true
 }
 
 // adoReplayBody is how an Azure DevOps REST request's body is sent a second time, or nil when it
