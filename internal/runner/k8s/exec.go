@@ -561,6 +561,12 @@ func recordCmd(runID uuid.UUID, argv []string, recordingOnly bool) []string {
 // When it returns, the log copy of ref starts its final read at once (wakeExecCopy).
 func (d *Driver) Wait(ctx context.Context, ref string) (int, error) {
 	defer d.wakeExecCopy(ref)
+	// A governed run has no agent pod: its end is its governed pod's.
+	if runID, perr := runIDFromAgentPodName(ref); perr == nil {
+		if gns, adopted := d.adoptedNamespaceOrSkip(ctx, runID, "wait"); adopted {
+			return d.waitAdopted(ctx, gns, runID)
+		}
+	}
 	// Each read is live from the apiserver. Between reads it sleeps on the pod's bell: a change of the pod wakes it at
 	// once, and while the pod watch is live the timer is podWatchLongResync.
 	ns, err := d.refNamespace(ctx, ref)

@@ -156,7 +156,7 @@ func installStuckCanaryReactor(t *testing.T, cs *fake.Clientset) {
 }
 
 // deleteCollectionGVKs maps the resource kinds this package's teardown
-// sweeps (pods, Secrets, NetworkPolicies, and the keep path's EndpointSlices) to their (singular, per-item) Kind, for installDeleteCollectionSupport.
+// sweeps (pods, Secrets, ConfigMaps, NetworkPolicies, and the keep path's EndpointSlices) to their (singular, per-item) Kind, for installDeleteCollectionSupport.
 // The tracker derives the LIST kind itself (Kind+"List" — see
 // testing/fixture.go's tracker.List), so this must be the item kind ("Pod"),
 // not "PodList" — passing the list kind double-suffixes to "PodListList" and
@@ -164,6 +164,7 @@ func installStuckCanaryReactor(t *testing.T, cs *fake.Clientset) {
 var deleteCollectionGVKs = map[string]schema.GroupVersionKind{
 	"pods":            {Version: "v1", Kind: "Pod"},
 	"secrets":         {Version: "v1", Kind: "Secret"},
+	"configmaps":      {Version: "v1", Kind: "ConfigMap"},
 	"networkpolicies": {Group: "networking.k8s.io", Version: "v1", Kind: "NetworkPolicy"},
 	"endpointslices":  {Group: "discovery.k8s.io", Version: "v1", Kind: "EndpointSlice"},
 }
