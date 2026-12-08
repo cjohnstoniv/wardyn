@@ -344,14 +344,8 @@ func (s *Substrate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) 
 	if err := refuseRecordingOnly(c, spec); err != nil {
 		return runner.Sandbox{}, err
 	}
-	if len(spec.Containers) > 0 && !c.Support.ExtraContainers {
-		return runner.Sandbox{}, runner.ErrExtraContainersUnsupported
-	}
-	if slices.ContainsFunc(spec.Containers, runner.ExtraContainer.Proxied) {
-		return runner.Sandbox{}, runner.ErrExtraContainersUnsupported
-	}
-	if spec.GateAgent && !c.Support.GatedStart {
-		return runner.Sandbox{}, runner.ErrGatedStartUnsupported
+	if err := checkContainersAndGate(c, spec); err != nil {
+		return runner.Sandbox{}, err
 	}
 	guestSensorDropped := false
 	if spec.ProxyConfig.GuestSensorToken != "" {
