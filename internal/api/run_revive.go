@@ -792,6 +792,9 @@ func (s *Server) reviveEligible(ctx context.Context, run types.AgentRun, startAg
 	default:
 		return reviveRefused(http.StatusConflict, reasonReviveUnknownLostReason, "run was lost ("+string(run.LostReason)+") and cannot be revived")
 	}
+	if refused := s.reviveUnderEndedAncestor(ctx, run); refused != nil {
+		return refused
+	}
 	return s.reviveStrictSpent(ctx, run)
 }
 

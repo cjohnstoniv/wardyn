@@ -766,7 +766,7 @@ func (s *Server) killRunCascade(ctx context.Context, run types.AgentRun, killerT
 	if !applied {
 		return false, nil, nil
 	}
-	killData := s.killTeardownTail(ctx, run, killerType, killer, extra, true)
+	killData := s.killDescendants(ctx, run, s.killTeardownTail(ctx, run, killerType, killer, extra, true))
 	s.finishKeptMachineKill(ctx, intent)
 	return true, killData, nil
 }

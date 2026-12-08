@@ -125,12 +125,14 @@ func (s PG) RunLiveDescendants(ctx context.Context, id uuid.UUID) ([]types.Agent
 		ORDER BY child_depth DESC, created_at`, []any{id}, scanRun)
 }
 
-// OrphanChildRuns is up to limit child runs that are not ended while their own parent has.
+// OrphanChildRuns is up to limit child runs that are not ended while their own parent has: a parent in a terminal
+// state, or one still RUNNING that reached its own end (lost_reason 'ended', held for its files).
 func (s PG) OrphanChildRuns(ctx context.Context, limit int) ([]types.AgentRun, error) {
 	return collect(ctx, s.Pool, "list", "orphan child runs", `
 		SELECT `+runCols+` FROM agent_runs WHERE id IN (
 			SELECT c.id FROM agent_runs c JOIN agent_runs p ON p.id = c.parent_run_id
-			WHERE c.parent_run_id IS NOT NULL AND c.state IN (`+nonTerminalRunStates+`) AND p.state NOT IN (`+nonTerminalRunStates+`))
+			WHERE c.parent_run_id IS NOT NULL AND c.state IN (`+nonTerminalRunStates+`) AND (p.state NOT IN (`+nonTerminalRunStates+`)
+				OR (p.lost_at IS NOT NULL AND p.lost_reason = '`+string(types.LostEnded)+`')))
 		ORDER BY created_at LIMIT $1`, []any{limit}, scanRun)
 }
 

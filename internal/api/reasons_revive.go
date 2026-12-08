@@ -63,6 +63,7 @@ const (
 	reasonReviveProxyWindowStoreUnavailable = "revive_proxy_window_store_unavailable" // this store cannot list run proxy releases
 	reasonRunCapacityStoreUnavailable       = "run_capacity_store_unavailable"        // this store cannot report fleet capacity
 	reasonRevivePausedByPerson              = "revive_run_paused"                     // a person paused the run with its agent stopped; only Resume starts it
+	reasonReviveParentEnded                 = "revive_parent_ended"                   // a child run whose parent or an ancestor has ended
 )
 
 // reasonReviveRunnerUpdateNeeded: a container run on a connected Docker runner older than 0.10.0-rc.20
