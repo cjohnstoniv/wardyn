@@ -314,3 +314,24 @@ func TestLoadConfigRefusesRulesCarriedTwoWays(t *testing.T) {
 		}
 	}
 }
+
+// A ref-scoped repository's read_refs list is held to the control plane's rule when the proxy loads its config:
+// a bad entry fails the load and names the repository and the entry.
+func TestLoadConfigRefusesBadGitReadRefs(t *testing.T) {
+	for name, tc := range map[string]struct {
+		refs    []string
+		wantErr string
+	}{
+		"exact and prefix": {[]string{"refs/heads/main", "refs/heads/release/*", "refs/tags/v1"}, ""},
+		"nothing readable": {[]string{}, ""},
+		"all refs":         {[]string{"refs/*"}, `"refs/*"`},
+		"pull requests":    {[]string{"refs/pull/*"}, `"refs/pull/*"`},
+		"run branches":     {[]string{"refs/heads/wardyn/*"}, `"refs/heads/wardyn/*"`},
+		"mid wildcard":     {[]string{"refs/heads/*/x"}, `"refs/heads/*/x"`},
+	} {
+		_, err := LoadConfigBytes(baseConfigJSON(t, map[string]any{"git_read_refs": map[string][]string{"octocat/hello-world": tc.refs}}))
+		if (tc.wantErr == "") != (err == nil) || (tc.wantErr != "" && (!strings.Contains(err.Error(), tc.wantErr) || !strings.Contains(err.Error(), "git_read_refs"))) {
+			t.Errorf("%s: err = %v, want one naming git_read_refs and %s", name, err, tc.wantErr)
+		}
+	}
+}

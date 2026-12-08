@@ -579,7 +579,14 @@ func (p *Proxy) relayLsRefs(w http.ResponseWriter, resp *http.Response, orgRepo 
 	removeHopByHop(dst)
 	dst.Del("Content-Length")
 	w.WriteHeader(http.StatusOK)
-	p.filterLsRefs(w, resp.Body, orgRepo)
+	if p.filterLsRefs(w, resp.Body, orgRepo) {
+		drainRest(resp.Body) // read on to the end, so the transfer count sees a complete answer
+	}
+}
+
+// drainRest reads what is left of an answer body the filter has already finished with, up to 64 KiB.
+func drainRest(body io.Reader) {
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, 64<<10))
 }
 
 // filterLsRefs copies an ls-refs answer from src to dst, keeping only the refs the run may read, and records

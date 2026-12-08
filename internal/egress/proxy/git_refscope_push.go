@@ -91,6 +91,7 @@ func (p *Proxy) relayReceiveAdvert(w http.ResponseWriter, resp *http.Response, s
 		return
 	}
 	h.commit()
+	drainRest(resp.Body) // read on to the end, so the transfer count sees a complete answer
 }
 
 // filterReceiveAdvert copies a receive-pack advertisement to out, keeping a ref that is readable (refs) or under
@@ -105,7 +106,7 @@ func filterReceiveAdvert(src io.Reader, out func([]byte), refs []string, ownNS s
 			return false
 		}
 		out(raw) // the flush after the service line
-		_, payload, err = readPkt(src)
+		raw, payload, err = readPkt(src)
 	}
 	if err == nil && payload != nil && string(payload) == "version 1\n" {
 		out(raw)

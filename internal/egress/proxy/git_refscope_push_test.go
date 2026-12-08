@@ -5,6 +5,7 @@ package proxy
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -377,5 +378,52 @@ func TestRefScopedAPIRefusalNamesNoRepo(t *testing.T) {
 	p, _ = ghRefScopeProxy(t, nil, up)
 	if why := p.refScopedAPIRefusal(ghscope.Verdict{Capability: ghscope.CapCodeRead, Repo: "acme/app"}); why != "" {
 		t.Errorf("a run with nothing ref-scoped was refused: %q", why)
+	}
+}
+
+// A `version 1` line after the service line is passed on as itself, not replaced by the flush read before it.
+func TestRefScopeReceiveAdvertKeepsVersionLine(t *testing.T) {
+	src := pkt(pushServiceLine) + "0000" + pkt("version 1\n") + pkt(tipMain+" refs/heads/main\x00"+pushCaps+"\n") + "0000"
+	var out bytes.Buffer
+	ok := filterReceiveAdvert(strings.NewReader(src), func(b []byte) { out.Write(b) }, []string{"refs/heads/main"}, "refs/heads/wardyn/x/", false)
+	want := pkt(pushServiceLine) + "0000" + pkt("version 1\n") + pkt(tipMain+" refs/heads/main\x00"+pushCaps+"\n") + "0000"
+	if !ok || out.String() != want {
+		t.Fatalf("filterReceiveAdvert = %v\n%q\nwant\n%q", ok, out.String(), want)
+	}
+}
+
+// eofProbe records whether its reader was read to the end.
+type eofProbe struct {
+	io.Reader
+	eof bool
+}
+
+func (e *eofProbe) Read(b []byte) (int, error) {
+	n, err := e.Reader.Read(b)
+	if err == io.EOF {
+		e.eof = true
+	}
+	return n, err
+}
+
+func (e *eofProbe) Close() error { return nil }
+
+// A filtered answer that ends with its flush is read on to the end of the body, so a byte count that waits for the
+// end sees a complete answer even when the body reports its end on a read of its own.
+func TestRefScopeFilteredAnswerReadsToEnd(t *testing.T) {
+	h := newRefScopeHarness(t, scopeMainRelease, nil)
+	answer := func(s string) (*eofProbe, *http.Response) {
+		probe := &eofProbe{Reader: bytes.NewReader([]byte(s))}
+		return probe, &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: probe}
+	}
+	probe, resp := answer(lsRefsLines(tipMain + " refs/heads/main"))
+	h.p.relayLsRefs(httptest.NewRecorder(), resp, refScopeRepo)
+	if !probe.eof {
+		t.Error("ls-refs: the answer was not read to its end")
+	}
+	probe, resp = answer(pushAdvert(tipMain + " refs/heads/main"))
+	h.p.relayReceiveAdvert(httptest.NewRecorder(), resp, &refScopeReq{kind: refScopeReceiveAdvert, r: mustLocalReq(t, http.MethodGet, "/", nil)}, refScopeRepo)
+	if !probe.eof {
+		t.Error("push advert: the answer was not read to its end")
 	}
 }
