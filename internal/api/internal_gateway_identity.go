@@ -203,7 +203,7 @@ func (s *Server) handleInternalGatewayIdentity(w http.ResponseWriter, r *http.Re
 	}
 	dest, sponsor, ref := s.gatewayMintAdmit(ctx, claims, run, body.ProviderID, body.MCPServer)
 	if ref != nil && ref.reason == reasonGatewayAccessCut {
-		s.refuseGatewayCut(w, run, kind, target, ref, record)
+		s.refuseGatewayCut(ctx, w, run, kind, target, ref, record)
 		return
 	}
 	if ref != nil {
@@ -289,7 +289,7 @@ func (s *Server) nameGatewayLineage(ctx context.Context, c *gatewayidentity.Clai
 		return err
 	}
 	if len(ancestors) == 0 {
-		return errors.New("a child run has no ancestors")
+		return errChildRunNoAncestors
 	}
 	actors := make([]gatewayidentity.PriorActor, 0, len(ancestors)+1)
 	for _, a := range ancestors {

@@ -34,6 +34,8 @@ type childFakeStore struct {
 	blockedErr  error
 	delegate    types.Delegate
 	delegateErr error
+	asked       []uuid.UUID // the portals GetDelegateByID was asked for
+	ancestors   []types.AgentRun
 	usage       store.ModelUsageSummary
 	usageErr    error
 	tokens      int64
@@ -57,7 +59,8 @@ func (f *childFakeStore) IdentityBlocked(context.Context, string, int64) (bool, 
 	return f.blocked, f.blockedErr
 }
 
-func (f *childFakeStore) GetDelegateByID(context.Context, uuid.UUID) (types.Delegate, error) {
+func (f *childFakeStore) GetDelegateByID(_ context.Context, id uuid.UUID) (types.Delegate, error) {
+	f.asked = append(f.asked, id)
 	return f.delegate, f.delegateErr
 }
 
@@ -66,7 +69,7 @@ func (f *childFakeStore) RunModelUsage(context.Context, uuid.UUID) (store.ModelU
 }
 
 func (f *childFakeStore) RunAncestors(context.Context, uuid.UUID) ([]types.AgentRun, error) {
-	return nil, nil
+	return f.ancestors, nil
 }
 
 func (f *childFakeStore) RunLiveDescendants(context.Context, uuid.UUID) ([]types.AgentRun, error) {
@@ -266,8 +269,37 @@ func TestChildRunRefusedForRevokedOwner(t *testing.T) {
 		"portal read fails":   {&childFakeStore{delegateErr: errors.New("down")}, via, http.StatusServiceUnavailable, reasonChildRunParentUnreadable},
 		"a standing portal":   {&childFakeStore{}, via, 0, ""},
 	} {
-		wantChildRefusal(t, name, childServer(tc.store).childRunOwnerStanding(context.Background(), tc.parent, auth), tc.status, tc.reason)
+		wantChildRefusal(t, name, childServer(tc.store).childRunOwnerStanding(context.Background(), tc.parent, tc.parent, auth), tc.status, tc.reason)
 	}
+}
+
+// A grandchild's create answers to the portal that launched its tree's first run: the parent, a child run, has no
+// portal of its own, so the root's revoke refuses the grandchild and the root's portal is the one read. A parent that
+// is a child with no ancestors on record refuses as unreadable rather than as a first run with no portal.
+func TestChildRunGrandchildJudgedByRootPortal(t *testing.T) {
+	portal := uuid.New()
+	root := childLiveParent()
+	root.CreatedVia = &portal
+	parent := childLiveParent()
+	parent.ParentRunID, parent.RootRunID, parent.ChildDepth = &root.ID, &root.ID, 1
+	auth := queueAuthority{Sub: "sub-owner"}
+	revoked := time.Now()
+	f := &childFakeStore{ancestors: []types.AgentRun{root}, delegate: types.Delegate{ID: portal, RevokedAt: &revoked}}
+	srv := childServer(f)
+	_, ancestors, refusal := srv.childRunTree(context.Background(), parent)
+	wantChildRefusal(t, "the parent's tree", refusal, 0, "")
+	got := srv.childRunOwnerStanding(context.Background(), parent, treeRoot(parent, ancestors), auth)
+	wantChildRefusal(t, "a grandchild under a revoked root portal", got, http.StatusConflict, reasonChildRunOwnerUnresolved)
+	if !slices.Equal(f.asked, []uuid.UUID{portal}) {
+		t.Errorf("portals read = %v, want the root's %s", f.asked, portal)
+	}
+	f.delegate = types.Delegate{ID: portal}
+	got = srv.childRunOwnerStanding(context.Background(), parent, treeRoot(parent, ancestors), auth)
+	wantChildRefusal(t, "a grandchild under a standing root portal", got, 0, "")
+
+	f.ancestors = nil
+	_, _, refusal = srv.childRunTree(context.Background(), parent)
+	wantChildRefusal(t, "a child parent with no ancestors", refusal, http.StatusServiceUnavailable, reasonChildRunParentUnreadable)
 }
 
 func TestChildRunDepth(t *testing.T) {
@@ -828,9 +860,9 @@ func TestChildRunRefusedForSessionRevokedSinceTheParentStarted(t *testing.T) {
 	parent.CreatedAt = time.Now().Add(-time.Hour)
 	auth := queueAuthority{Sub: "sub-owner", Email: "owner@corp.example"}
 	srv := &Server{cfg: Config{Store: &childFakeStore{}, SessionRevocations: childRevoked{cut: time.Now().Add(-time.Minute)}}}
-	wantChildRefusal(t, "a revoke after the parent's create", srv.childRunOwnerStanding(context.Background(), parent, auth), http.StatusConflict, reasonChildRunOwnerUnresolved)
+	wantChildRefusal(t, "a revoke after the parent's create", srv.childRunOwnerStanding(context.Background(), parent, parent, auth), http.StatusConflict, reasonChildRunOwnerUnresolved)
 	srv.cfg.SessionRevocations = childRevoked{cut: time.Now().Add(-2 * time.Hour)}
-	wantChildRefusal(t, "a revoke before the parent's create", srv.childRunOwnerStanding(context.Background(), parent, auth), 0, "")
+	wantChildRefusal(t, "a revoke before the parent's create", srv.childRunOwnerStanding(context.Background(), parent, parent, auth), 0, "")
 }
 
 // The public route is the run owner's alone: a super admin on a foreign run is refused, a member who does not own it gets the not-found answer.

@@ -69,10 +69,15 @@ func (s *Server) mintRunIdentityAs(ctx context.Context, runID uuid.UUID, w ident
 // errParentNoIdentity is a child run whose lineage names a run with no SPIFFE ID.
 var errParentNoIdentity = errors.New("a parent run has no identity")
 
+// errChildRunNoAncestors is a stored child run whose ancestors read as none: nothing it is minted, judged or started
+// with may then stand in for its tree.
+var errChildRunNoAncestors = errors.New("a child run has no ancestors")
+
 // runLineage is the SPIFFE IDs of runID's ancestors, nearest first, for its token's act chain; nil for a run with no
 // parent. While a child run is being created (its row is not stored yet) the chain is its parent's ID, then each of the
 // parent's ancestors'; any other mint (a revive, a renewal, an MCP sandbox's) reads it from the stored run. A run with
-// no row yet is an ordinary create's, and has no lineage.
+// no row yet is an ordinary create's, and has no lineage. A stored child run whose ancestors read as none is an error,
+// as on the gateway path: its token is never minted without its lineage.
 func (s *Server) runLineage(ctx context.Context, runID uuid.UUID) ([]string, error) {
 	var runs []types.AgentRun
 	if c := childRunFrom(ctx); c != nil {
@@ -87,6 +92,9 @@ func (s *Server) runLineage(ctx context.Context, runID uuid.UUID) ([]string, err
 		}
 		if runs, err = rt.RunAncestors(ctx, runID); err != nil {
 			return nil, err
+		}
+		if len(runs) == 0 {
+			return nil, errChildRunNoAncestors
 		}
 	}
 	ids := make([]string, 0, len(runs))

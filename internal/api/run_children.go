@@ -142,11 +142,14 @@ func childRunFrom(ctx context.Context) *childRunCreate {
 }
 
 // root is the tree's first run: the last ancestor, or the parent when it has none.
-func (c *childRunCreate) root() types.AgentRun {
-	if n := len(c.ancestors); n > 0 {
-		return c.ancestors[n-1]
+func (c *childRunCreate) root() types.AgentRun { return treeRoot(c.parent, c.ancestors) }
+
+// treeRoot is run's tree's first run: the last of its ancestors (nearest first), or run itself when it has none.
+func treeRoot(run types.AgentRun, ancestors []types.AgentRun) types.AgentRun {
+	if n := len(ancestors); n > 0 {
+		return ancestors[n-1]
 	}
-	return c.parent
+	return run
 }
 
 // preferRunner puts the parent's runner on placed, so the pool binding keeps it (runPlacement.apply's prefer).
@@ -321,13 +324,17 @@ func childRunParentRefusal(parent types.AgentRun) *runRefusal {
 	return nil
 }
 
-// childRunTree reads the parent's ancestors; any that has ended refuses the child.
+// childRunTree reads the parent's ancestors; any that has ended refuses the child. A parent that is itself a child
+// with no ancestors on record is unreadable: its tree's first run, whose portal the child answers to, is unknown.
 func (s *Server) childRunTree(ctx context.Context, parent types.AgentRun) (store.RunTrees, []types.AgentRun, *runRefusal) {
 	rt, ok := s.cfg.Store.(store.RunTrees)
 	if !ok {
 		return nil, nil, runError(http.StatusForbidden, reasonChildRunsOff, childRunsOffMsg)
 	}
 	ancestors, err := rt.RunAncestors(ctx, parent.ID)
+	if err == nil && parent.ParentRunID != nil && len(ancestors) == 0 {
+		err = errChildRunNoAncestors
+	}
 	if err != nil {
 		return nil, nil, childRunUnreadable("the run's ancestors", err)
 	}
@@ -424,7 +431,9 @@ func childRunResourcesRefusal(body client.CreateRunRequest, spec types.RunPolicy
 
 // childRunOwnerStanding is the owner's standing a queued start checks, judged from the parent's creation: the
 // owner is not deactivated, no session revocation since cuts them off, and a portal launch's portal still stands.
-func (s *Server) childRunOwnerStanding(ctx context.Context, parent types.AgentRun, auth queueAuthority) *runRefusal {
+// The portal is root's, the tree's first run's: a child run is never launched through one, so a grandchild answers to
+// the portal that launched its tree.
+func (s *Server) childRunOwnerStanding(ctx context.Context, parent, root types.AgentRun, auth queueAuthority) *runRefusal {
 	unresolved := runError(http.StatusConflict, reasonChildRunOwnerUnresolved, childRunOwnerUnresolvedMsg)
 	live, err := s.queueOwnerLive(ctx, auth, parent.CreatedAt)
 	if err != nil {
@@ -433,14 +442,14 @@ func (s *Server) childRunOwnerStanding(ctx context.Context, parent types.AgentRu
 	if !live {
 		return unresolved
 	}
-	if parent.CreatedVia == nil {
+	if root.CreatedVia == nil {
 		return nil
 	}
 	dr, ok := s.cfg.Store.(store.DelegateReader)
 	if !ok {
 		return unresolved
 	}
-	d, err := dr.GetDelegateByID(ctx, *parent.CreatedVia)
+	d, err := dr.GetDelegateByID(ctx, *root.CreatedVia)
 	switch {
 	case errors.Is(err, store.ErrNotFound), err == nil && d.RevokedAt != nil:
 		return unresolved
@@ -672,7 +681,7 @@ func (s *Server) startChildRun(w http.ResponseWriter, r *http.Request, parent ty
 	defer func() { stopAfter(); cancel() }()
 	base, cancelTimeout := context.WithTimeout(base, queueStartPrepTimeout)
 	defer cancelTimeout()
-	if refusal = s.childRunOwnerStanding(base, parent, auth); refusal.write(s, w, r) {
+	if refusal = s.childRunOwnerStanding(base, parent, treeRoot(parent, ancestors), auth); refusal.write(s, w, r) {
 		return
 	}
 

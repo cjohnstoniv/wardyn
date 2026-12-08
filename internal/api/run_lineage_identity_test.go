@@ -146,6 +146,17 @@ func TestReviveKeepsLineage(t *testing.T) {
 	}
 }
 
+// A stored child run whose ancestors read as none is not minted: its token never leaves out its lineage, as its
+// gateway token does not.
+func TestChildRunMintRefusedWithoutAncestors(t *testing.T) {
+	root := lineageRun(t, nil, false)
+	child := lineageRun(t, &root, false)
+	srv, _ := lineageServer(t, &lineageStore{runs: map[uuid.UUID]types.AgentRun{child.ID: child}})
+	if _, err := srv.mintRunIdentity(context.Background(), child.ID, identity.Workload{}, "alice@example.com", "", false); !errors.Is(err, errChildRunNoAncestors) {
+		t.Errorf("mint of a child with no ancestors = %v, want %v", err, errChildRunNoAncestors)
+	}
+}
+
 // An ordinary create mints before its row is inserted: the read finds no run, which is no lineage, and the token has
 // no nested act.
 func TestOrdinaryCreateMintsWithoutLineage(t *testing.T) {
