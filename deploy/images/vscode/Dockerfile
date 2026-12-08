@@ -65,16 +65,17 @@ ARG SHELL_QUOTE_VERSION=1.11.0
 ARG SHELL_QUOTE_SHA256=028be526afacb2bf5c6c008a95d5435b5d205135f68bb48afd0bb947610393f1
 # cross-spawn inside code-server, replaced the same way. code-server 4.141.1
 # bundles cross-spawn 7.0.6 in node_modules (CVE-2026-137199, CRITICAL, a
-# command injection on Windows when spawning batch files; fixed in 7.1.0).
-# 7.1.0 is plain JavaScript with no install script and the same dependency
-# ranges as 7.0.6 (which, path-key, shebang-command), which code-server's own
-# node_modules already holds, so the registry tarball unpacked in place of the
-# bundled copy is the whole install. Its sha256 was computed from the registry
-# tarball on 2026-12-01 (its sha512 matched the registry's integrity). The
+# command injection on Windows when spawning batch files; fixed in 7.1.0, and
+# GHSA-w3gc-668g-rf8f, fixed in 7.1.1). 7.1.1 is plain JavaScript with no
+# install script and the same dependency ranges as 7.0.6 (which, path-key,
+# shebang-command), which code-server's own node_modules already holds, so the
+# registry tarball unpacked in place of the bundled copy is the whole install.
+# Its sha256 was computed from the registry tarball on 2026-12-07 (its sha512
+# matched the registry's integrity). The
 # lines refuse any bundled version other than 7.0.6, and a bundled copy with
 # its own node_modules, so a changed bundle is re-inspected first.
-ARG CROSS_SPAWN_VERSION=7.1.0
-ARG CROSS_SPAWN_SHA256=45f2ecc5c1000c8043132b2b69fede0148a67d90ff07ce3eac8da7c74c2d3aa2
+ARG CROSS_SPAWN_VERSION=7.1.1
+ARG CROSS_SPAWN_SHA256=362828f7bf26b4140738209c146c9ba65aa9e1ffa9005a289ac9e24b26fc7c05
 RUN set -eu; \
 	case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
 		amd64) plat=amd64; sum=45fd3cfbff9fd0c36fe37105859b0f4f7a0544341ca4e322657f5b3caeca1cbe;; \
