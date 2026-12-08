@@ -124,6 +124,7 @@ var proxyNestedSettings = map[string]string{
 var proxyFieldExemptions = map[string]string{
 	"ActivityIgnoreHosts": "advisory: an older runner keeps counting boot-host traffic as activity",
 	"ControlPlanePeerID":  "a run's SPIFFE ID; an older runner drops the field, so its proxy presents no SVID and, with the switch on, is refused internal_peer_required: fail closed",
+	"ExtraRoutes":         "set only on a run this server's substrate starts (a proxied extra runs only there; remote.Substrate refuses one); a wardyn-runnerd never receives it set",
 	"ReserveMustRecord":   "set only on a run this server's substrate starts (serverProxyRun); a wardyn-runnerd never receives it set",
 	"LLMLaptopGateways":   "a placement marker the proxy never reads; dropped by an older runner, nothing changes on the runner (the address rides in LLMUpstreams, which the org admits only with it)",
 	"ProviderNames":       "a refusal's label and header; dropped, the run's proxy names a gateway by the vendor it fronts, as before",

@@ -317,6 +317,7 @@ func ProxyConfigOf(runID uuid.UUID, pc ProxyConfig, port int) proxy.Config {
 		ViaOrgRoutes:         pc.ViaOrgRoutes,
 		HarnessCredentials:   pc.HarnessCredentials,
 		MCPServers:           pc.MCPServers,
+		ExtraRoutes:          pc.ExtraRoutes,
 		MCPBindings:          pc.MCPBindings,
 		MCPApproveEach:       pc.MCPApproveEach,
 		ActivityIgnoreHosts:  pc.ActivityIgnoreHosts,

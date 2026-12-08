@@ -382,6 +382,12 @@ func (p *Proxy) evaluate(ctx context.Context, host string, port int, method stri
 		log := decisionLog(req, egress.Deny, ruleSourceMCPDirect)
 		return egress.Deny, "", &log
 	}
+	// An extra container's name and address are its route's alone, at any port and on any lane.
+	if p.extraHost(host) {
+		log := decisionLog(req, egress.Deny, ruleSourceExtraDirect)
+		log.Cause = "an extra container is reached only as http://<name>:<port> through the proxy"
+		return egress.Deny, "", &log
+	}
 	// So is a local model server's: its gate is on the brokered LLM route.
 	if p.localModelHost(host) {
 		log := decisionLog(req, egress.Deny, ruleSourceLocalModel)
