@@ -8,6 +8,7 @@ package store_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -89,6 +90,45 @@ func TestRecordRunMCPToolDigestsServerCap(t *testing.T) {
 	var n int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM run_mcp_tool_digests WHERE run_id = $1 AND server_key = 'files'`, run.ID).Scan(&n); err != nil || n != store.MaxRunMCPToolDigestsPerServer {
 		t.Fatalf("rows of the full server = %d, %v; want %d", n, err, store.MaxRunMCPToolDigestsPerServer)
+	}
+}
+
+// A run's servers together are capped too: names past the run's room are left out, and a run that holds the most
+// is refused.
+func TestRecordRunMCPToolDigestsRunCap(t *testing.T) {
+	pool := runsPGPool(t)
+	ctx := context.Background()
+	pg := store.NewPG(pool)
+	run := persistRun(t, ctx, pool, newRun(types.RunRunning))
+
+	names := func(n int) []store.MCPToolDigest {
+		out := make([]store.MCPToolDigest, n)
+		for i := range out {
+			out[i] = store.MCPToolDigest{NameSHA256: toolHash(i + 1), Digest: toolDigest("a")}
+		}
+		return out
+	}
+	full := store.MaxRunMCPToolDigestsPerRun / store.MaxRunMCPToolDigestsPerServer
+	for i := range full - 1 {
+		if got, err := pg.RecordRunMCPToolDigests(ctx, run.ID, fmt.Sprintf("s%d", i), names(store.MaxRunMCPToolDigestsPerServer)); err != nil || len(got) != store.MaxRunMCPToolDigestsPerServer {
+			t.Fatalf("server %d = %d answers, %v; want %d", i, len(got), err, store.MaxRunMCPToolDigestsPerServer)
+		}
+	}
+	// The last server asks for more than the run has room for: only the room is kept.
+	room := store.MaxRunMCPToolDigestsPerRun - (full-1)*store.MaxRunMCPToolDigestsPerServer
+	if got, err := pg.RecordRunMCPToolDigests(ctx, run.ID, "last", names(room-12)); err != nil || len(got) != room-12 {
+		t.Fatalf("a server short of the run's room = %d answers, %v; want %d", len(got), err, room-12)
+	}
+	if got, err := pg.RecordRunMCPToolDigests(ctx, run.ID, "more", names(100)); err != nil || len(got) != 12 {
+		t.Fatalf("a server past the run's room = %d answers, %v; want the 12 that fit", len(got), err)
+	}
+	// Now the run holds the most: any further record is refused, even for a new server key.
+	if _, err := pg.RecordRunMCPToolDigests(ctx, run.ID, "invented", names(1)); !errors.Is(err, store.ErrRunMCPToolDigestsFull) {
+		t.Fatalf("a full run = %v; want ErrRunMCPToolDigestsFull", err)
+	}
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM run_mcp_tool_digests WHERE run_id = $1`, run.ID).Scan(&n); err != nil || n != store.MaxRunMCPToolDigestsPerRun {
+		t.Fatalf("rows of the run = %d, %v; want %d", n, err, store.MaxRunMCPToolDigestsPerRun)
 	}
 }
 
