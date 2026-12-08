@@ -342,7 +342,7 @@ var templateNestedCarried = map[string]string{
 	"ComponentCLI":        "kind azure aws github kubectl",
 	"ComponentDefinition": "description hosts secrets config cli mcp image request_rules",
 	"ComponentDelivery":   "mode host header format plain_http var file",
-	"ComponentMCP":        "url transport launch gateway_audience sandbox",
+	"ComponentMCP":        "url transport launch gateway_audience tool_pins sandbox",
 	"ComponentMCPLaunch":  "command args",
 	"ComponentRef":        "id inline name builtin org repos access mcp_harnesses",
 	"ComponentSecret":     "secret_name shared delivery",

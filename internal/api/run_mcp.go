@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -242,6 +243,8 @@ type componentMCP struct {
 	// GatewayAudience and GatewayUID are an organisation's remote server's: the audience of the
 	// identity token its route sends, and the component and version that route is sealed against.
 	GatewayAudience, GatewayUID string
+	// ToolPins is the component's pin of each tool's descriptor digest, either kind of server's.
+	ToolPins map[string]string
 }
 
 // mcpHeaderSecret is one header secret of a server that starts from a command: its host and its secret's name,
@@ -278,7 +281,7 @@ func dispatchMCP(servers []componentMCP, w withholding, injections *[]runner.Inj
 		if m.Launch == nil && w.withheld(m.Host) {
 			continue
 		}
-		cfg := proxy.MCPServerConfig{Key: m.Key, URL: m.URL, Ordinal: m.Ordinal}
+		cfg := proxy.MCPServerConfig{Key: m.Key, URL: m.URL, Ordinal: m.Ordinal, ToolPins: maps.Clone(m.ToolPins)}
 		if m.Credentialed {
 			j := slices.IndexFunc(*injections, func(in runner.InjectionGrant) bool { return hostEqual(in.Rule.Host, m.Host) })
 			if j < 0 {

@@ -104,14 +104,14 @@ func (c runComponents) dispatch() componentDispatch {
 		case def.RemoteMCP():
 			server, _ := types.MCPURLDestination(def.MCP.URL)
 			m := componentMCP{Ordinal: row, Key: keys[i], URL: def.MCP.URL, Host: server.Host,
-				Harnesses: a.snapshot.MCPHarnesses, Credentialed: len(def.Secrets) > 0}
+				Harnesses: a.snapshot.MCPHarnesses, Credentialed: len(def.Secrets) > 0, ToolPins: def.MCP.ToolPins}
 			if snap := a.snapshot; def.MCP.GatewayAudience != "" && !snap.SelfDefined && snap.Owner == "" && snap.ComponentID != nil {
 				m.GatewayAudience, m.GatewayUID = def.MCP.GatewayAudience, gatewayMCPUID(*snap.ComponentID, snap.Version)
 			}
 			d.MCP = append(d.MCP, m)
 		case def.LocalMCP():
 			m := componentMCP{Ordinal: row, Key: keys[i], Harnesses: a.snapshot.MCPHarnesses,
-				Launch: def.MCP.Launch, EnvNames: componentEnvNames(def)}
+				Launch: def.MCP.Launch, EnvNames: componentEnvNames(def), ToolPins: def.MCP.ToolPins}
 			for _, sec := range def.Secrets {
 				if sec.Delivery.Mode == types.ComponentDeliveryHeader {
 					m.Headers = append(m.Headers, mcpHeaderSecret{Host: sec.Delivery.Host, SecretName: sec.SecretName})

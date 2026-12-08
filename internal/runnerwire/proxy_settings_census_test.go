@@ -107,6 +107,8 @@ var proxyNestedSettings = map[string]string{
 	ProxySettingHostRules: "Policy",
 	// Dropped, an older proxy sends an MCP call the rules refuse, with no row.
 	ProxySettingToolArgRules: "Policy",
+	// Dropped, an older proxy pins no admin-pinned tool and calls a changed one.
+	ProxySettingMCPToolPins: "MCPServers",
 	// Dropped, an older proxy adds the credential on every path of a host it terminates TLS for.
 	ProxySettingInjectionPathPrefixes: "Injection",
 	// Dropped, an older proxy refuses the rule's port without prefixes, or gives the alias hosts no credential.
@@ -277,6 +279,17 @@ func TestProxySettingsSet_HostRules(t *testing.T) {
 	}
 }
 
+func TestProxySettingsSet_MCPToolPins(t *testing.T) {
+	pc := runner.ProxyConfig{MCPServers: []proxy.MCPServerConfig{{Key: "a", URL: "https://a.example/"}, {Key: "b", URL: "https://b.example/"}}}
+	if got := ProxySettingsSet(pc); len(got) != 0 {
+		t.Errorf("servers without pins name %v, want none", got)
+	}
+	pc.MCPServers[1].ToolPins = map[string]string{"t": "sha256:" + strings.Repeat("0", 64)}
+	if got := ProxySettingsSet(pc); !slices.Equal(got, []string{ProxySettingMCPToolPins}) {
+		t.Errorf("a pinned server names %v, want [%s]", got, ProxySettingMCPToolPins)
+	}
+}
+
 // A revive reads its runner's caps against runner.ProxySettingsOf of the config it stored. Each run proxy
 // setting, set alone, must come back from that config as the same setting, so a setting the revive check
 // cannot see is a setting a runner that dropped it would not be refused for.
@@ -304,6 +317,8 @@ func TestProxySettingsSurviveTheStoredConfig(t *testing.T) {
 	toolArgRules := reflect.ValueOf(&argRules.Policy).Elem().FieldByName("ToolArgRules")
 	toolArgRules.Set(nonZero(toolArgRules.Type()))
 	fixtures[ProxySettingToolArgRules] = argRules
+	fixtures[ProxySettingMCPToolPins] = runner.ProxyConfig{MCPServers: []proxy.MCPServerConfig{{Key: "k", URL: "https://mcp.example/",
+		ToolPins: map[string]string{"t": "sha256:" + strings.Repeat("0", 64)}}}}
 	fixtures[ProxySettingInjectionPathPrefixes] = runner.ProxyConfig{Injection: []runner.InjectionGrant{{GrantID: uuid.New(),
 		Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k", PathPrefixes: []string{"/inference", "/deployments"}}}}}
 	fixtures[ProxySettingInjectionAliasHosts] = runner.ProxyConfig{Injection: []runner.InjectionGrant{{GrantID: uuid.New(),

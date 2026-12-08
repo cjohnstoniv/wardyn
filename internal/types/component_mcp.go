@@ -76,6 +76,9 @@ func (d ComponentDefinition) validateMCP(personDefined bool) error {
 	if d.CLI != nil {
 		return errors.New("mcp: a component is an MCP server or a CLI credential, not both")
 	}
+	if err := m.validateToolPins(); err != nil {
+		return err
+	}
 	switch m.Transport {
 	case ComponentMCPTransportHTTP:
 		if m.Sandbox != nil {

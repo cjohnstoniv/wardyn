@@ -360,6 +360,7 @@ func ProxySettingsOf(c proxy.Config) ProxyConfig {
 		ForgeHosts:          c.ForgeHosts,
 		ModelLimit:          ModelLimitOf(c.AllowedModels, c.BedrockRoutes),
 		MCPApproveEach:      c.MCPApproveEach,
+		MCPServers:          c.MCPServers,
 		LLMHeaders:          c.LLMHeaders,
 		ProviderModels:      c.ProviderModels,
 		InferencePaths:      c.InferencePaths,

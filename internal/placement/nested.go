@@ -43,7 +43,7 @@ var nestedFields = map[reflect.Type][]string{
 	reflect.TypeFor[proxy.MCPApproveEachConfig]():      strings.Fields("Windows SendOnce"),
 	reflect.TypeFor[proxy.GatewayIdentityRoute]():      strings.Fields("Host Port PathPrefix ProviderID MCPKey Audience ProviderUID InspectionDeferred"),
 	reflect.TypeFor[proxy.ResidentMint]():              strings.Fields("GrantID Kind Username KnownHosts Token ExpiresAt Host"),
-	reflect.TypeFor[proxy.MCPServerConfig]():           strings.Fields("Key URL GrantID Ordinal Relay"),
+	reflect.TypeFor[proxy.MCPServerConfig]():           strings.Fields("Key URL GrantID Ordinal Relay ToolPins"),
 	reflect.TypeFor[proxy.MCPRelayTarget]():            strings.Fields("Addr Token"),
 	reflect.TypeFor[proxy.MCPRelayInboundConfig]():     strings.Fields("Listen TokenSHA256 Upstream"),
 	reflect.TypeFor[proxy.MCPBinding]():                strings.Fields("Harness SHA256 Servers"),

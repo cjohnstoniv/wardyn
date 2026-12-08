@@ -79,6 +79,11 @@ export interface ComponentMCP {
    * The org component editor's "Token audience" field.
    */
   gateway_audience?: string;
+  /**
+   * The admin's pin of each tool's descriptor digest, by the tool's own name. A tool whose entry no longer
+   * matches is hidden and its calls refused. Set outside the console; a console save keeps it.
+   */
+  tool_pins?: Record<string, string>;
   /** A server that starts from a command only: the policy of the sandbox of its own it runs in. */
   sandbox?: ComponentMCPSandbox;
 }

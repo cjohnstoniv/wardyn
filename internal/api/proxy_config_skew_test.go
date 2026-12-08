@@ -149,6 +149,9 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 	// Only a run with a provider that declares inference paths carries the key.
 	inferencePaths := base
 	inferencePaths.InferencePaths = map[string][]types.ProviderInferencePath{"https://gw.corp.example": {{Path: "/inference/deployments/{d}/infer", Shape: "anthropic_messages"}}}
+	// Only a run whose MCP server an admin pinned carries the key.
+	mcpToolPins := base
+	mcpToolPins.MCPServers = []proxy.MCPServerConfig{{Key: "k", URL: "https://mcp.example/", ToolPins: map[string]string{"t": "sha256:" + strings.Repeat("0", 64)}}}
 
 	// Only a run whose outage terms differ from the default carries the key (proxyOutage).
 	outageTerms := base
@@ -197,6 +200,7 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 		{"a withheld provider grant's alias origins", aliasOrigins, "alias_origins"},
 		{"a provider's model list", providerModels, "provider_models"},
 		{"a provider's inference paths", inferencePaths, "inference_paths"},
+		{"an MCP server's tool pins", mcpToolPins, "mcp_servers.tool_pins"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw, err := runner.BuildProxyConfig(uuid.New(), tc.pc, runner.ProxyListenPort)
