@@ -385,7 +385,7 @@ var templateNestedCarried = map[string]string{
 	"WorkspaceRepo":      "repo target ref",
 	"WorkspaceSelection": "workspace_id enabled_optional read_only target repos",
 	// A run's extra containers (CreateRunRequest.Containers).
-	"RunContainer":          "name image command ports resources",
+	"RunContainer":          "name image command ports network resources",
 	"RunContainerResources": "cpu_millis memory_mib",
 	"CeilingOverlay": "allowed_domains denied_domains allow_all_egress refuse_ip_literals first_use_approval first_use_hold_seconds max_holds " +
 		"allowed_methods host_rules min_confinement_class eligible_grants auto_stop_after_sec workspace_mounts workspace_repos llm_inspection " +

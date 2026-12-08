@@ -103,6 +103,9 @@ func TestContainersShapeRefusal(t *testing.T) {
 		{"port 70000", set(0, func(c *client.RunContainer) { c.Ports = []int{70000} }), http.StatusBadRequest, invalid, "containers[0].ports"},
 		{"a port in two containers", set(1, func(c *client.RunContainer) { c.Ports = []int{8888} }), http.StatusBadRequest, invalid, "containers[1].ports"},
 		{"nine ports", set(0, func(c *client.RunContainer) { c.Ports = ninePorts }), http.StatusBadRequest, invalid, "containers[0].ports"},
+		{"network tcp", set(0, func(c *client.RunContainer) { c.Network = "tcp" }), http.StatusBadRequest, invalid, "containers[0].network"},
+		{"proxied with no ports", set(0, func(c *client.RunContainer) { c.Network, c.Ports = types.ExtraNetworkProxied, nil }), http.StatusBadRequest, invalid, "containers[0].ports"},
+		{"proxied with a port", set(0, func(c *client.RunContainer) { c.Network = types.ExtraNetworkProxied }), 0, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			refusal := containersShapeRefusal(tc.req)
@@ -357,6 +360,19 @@ func TestIntersectCapabilitiesExtraContainers(t *testing.T) {
 	if err != nil || !pc.ExtraContainers {
 		t.Errorf("a runner reporting extra containers: caps %+v, err %v", pc.Capabilities, err)
 	}
+	// A registered runner never hosts a proxied extra, whatever it reports.
+	reported.Support.ProxiedExtraContainers = true
+	pc, err = s.placementCapabilities(capsCtx, types.PlacementLocal, installRunner(t, s, true, reported))
+	if err != nil || pc.ProxiedExtraContainers {
+		t.Errorf("a runner reporting proxied extra containers: caps %+v, err %v", pc.Capabilities, err)
+	}
+	proxied := placementCaps{Capabilities: runner.Capabilities{Driver: "k8s", ExtraContainers: true, ProxiedExtraContainers: true}}
+	if !intersectCapabilities(proxied).ProxiedExtraContainers || !intersectCapabilities(proxied, proxied).ProxiedExtraContainers {
+		t.Error("placements that all run proxied extras lost the flag")
+	}
+	if intersectCapabilities(proxied, with).ProxiedExtraContainers || intersectCapabilities(with, proxied).ProxiedExtraContainers {
+		t.Error("a placement that cannot run proxied extras kept the flag")
+	}
 }
 
 // TestContainersPlacementRefusal: a placement that cannot run extras is 422 placement_capability naming
@@ -376,6 +392,17 @@ func TestContainersPlacementRefusal(t *testing.T) {
 		t.Errorf("wardynd's substrate with them: refused %+v", ref)
 	}
 	wantRefused(t, "no executor wired", capsServer(nil).containersPlacementRefusal(capsCtx, ask, runPlacement{}))
+
+	proxied := createRunRequest{Placement: types.PlacementRemote, Containers: twoExtras()}
+	proxied.Containers[1].Network = types.ExtraNetworkProxied
+	ref := capsServer(extrasRunner{&fakeRunner{}}).containersPlacementRefusal(capsCtx, proxied, runPlacement{})
+	wantRefused(t, "extras without the proxied mode", ref)
+	if ref != nil && !strings.Contains(ref.body.Error, "proxied extra container") {
+		t.Errorf("extras without the proxied mode: sentence %q, want it to name the proxied extra", ref.body.Error)
+	}
+	if ref := capsServer(extrasRunner{&fakeRunner{}}).containersPlacementRefusal(capsCtx, ask, runPlacement{}); ref != nil {
+		t.Errorf("shared extras where only the shared mode is offered: refused %+v", ref)
+	}
 
 	s := capsServer(&fakeRunner{})
 	runs := laptopCaps(types.CC1)
@@ -435,49 +462,112 @@ func TestContainersRefusedUnderDenyTaskModeExec(t *testing.T) {
 	}
 }
 
-// TestStepContainersRecording: extras are refused where the organisation requires recording (its own or the
-// pool's required setting, or a level locked above off), never for a profile's own level; a failed read is a 500.
+// wallsPrefStore keeps one recording level as the signed-in person's walls.
+type wallsPrefStore struct {
+	*macRecordingStore
+	level types.RecordingLevel
+}
+
+func (w wallsPrefStore) GetPrincipalPref(context.Context, string, string) (json.RawMessage, error) {
+	return json.Marshal(types.PersonalWalls{Spec: types.PersonalWallsSpec{Recording: &w.level}})
+}
+
+func (wallsPrefStore) PutPrincipalPref(context.Context, string, string, json.RawMessage) error {
+	return errors.New("unused")
+}
+
+// TestStepContainersRecording: shared extras are refused where recording is required (the organisation's or the
+// pool's setting, or a level locked above off), where the governance profile or the owner's walls (or the launch's
+// wall preset) set a level above off, and, on a server that keeps recordings, where the run's own policy or the
+// organisation's chosen default resolves above off; proxied extras pass; a failed read is a 500.
 func TestStepContainersRecording(t *testing.T) {
 	profile := governanceCeiling{Unit: &ResolvedUnit{Name: "Platform"}}
 	terminalProfile := profile
 	terminalProfile.Spec.Recording = types.RecordingTerminal
 	pooled := runPlacement{pooled: true, placement: types.PlacementRemote, row: types.RunnerPool{Name: "Cluster", Recording: types.RecordingRequired}}
 	site := func(r *types.SiteRecording) types.SiteConfig { return types.SiteConfig{Recording: r} }
+	terminal := types.RecordingTerminal
+	required := sharedExtrasRecordingMsg(types.RecordingFloorRequired)
+	proxiedOne := func() []client.RunContainer {
+		cs := twoExtras()
+		cs[0].Network, cs[1].Network = types.ExtraNetworkProxied, types.ExtraNetworkProxied
+		return cs
+	}
+	oneEach := func() []client.RunContainer {
+		cs := twoExtras()
+		cs[1].Network = types.ExtraNetworkProxied
+		return cs
+	}
 	for _, tc := range []struct {
-		name    string
-		extras  bool
-		org     types.RunnerPoolDefaults
-		site    types.SiteConfig
-		siteErr error
-		ceiling governanceCeiling
-		place   runPlacement
-		noStore bool
-		status  int // 0: passes
+		name     string
+		extras   []client.RunContainer // nil: none
+		org      types.RunnerPoolDefaults
+		site     types.SiteConfig
+		siteErr  error
+		ceiling  governanceCeiling
+		place    runPlacement
+		policy   types.RecordingLevel // the request policy's own level
+		stored   bool                 // a stored policy, so a member does not author it
+		preset   *types.RecordingLevel
+		walls    types.RecordingLevel
+		noStore  bool
+		noRecord bool   // the server keeps no recordings
+		status   int    // 0: passes
+		msg      string // the sentence of a 422
 	}{
-		{name: "locked with no level", extras: true, site: site(&types.SiteRecording{Locked: true}), ceiling: profile, status: http.StatusUnprocessableEntity},
-		{name: "locked at off", extras: true, site: site(&types.SiteRecording{Level: types.RecordingOff, Locked: true}), ceiling: profile},
-		{name: "unlocked at screen and actions", extras: true, site: site(&types.SiteRecording{Level: types.RecordingScreenActions}), ceiling: profile},
-		{name: "the organisation requires recording", extras: true, org: types.RunnerPoolDefaults{Recording: types.RecordingRequired}, ceiling: profile,
-			status: http.StatusUnprocessableEntity},
-		{name: "the pool requires recording", extras: true, place: pooled, ceiling: profile, status: http.StatusUnprocessableEntity},
-		{name: "a profile level of terminal", extras: true, ceiling: terminalProfile},
-		{name: "no store", extras: true, org: types.RunnerPoolDefaults{Recording: types.RecordingRequired}, ceiling: profile, noStore: true},
-		{name: "a site read that fails", extras: true, siteErr: errors.New("db down"), ceiling: profile, status: http.StatusInternalServerError},
+		{name: "locked with no level", extras: twoExtras(), site: site(&types.SiteRecording{Locked: true}), ceiling: profile,
+			status: http.StatusUnprocessableEntity, msg: required},
+		{name: "locked at off", extras: twoExtras(), site: site(&types.SiteRecording{Level: types.RecordingOff, Locked: true}), ceiling: profile},
+		{name: "unlocked at screen and actions", extras: twoExtras(), site: site(&types.SiteRecording{Level: types.RecordingScreenActions}), ceiling: profile,
+			stored: true, status: http.StatusUnprocessableEntity, msg: sharedExtrasLevelMsg(chosenLevelOrgDefault)},
+		{name: "the organisation requires recording", extras: twoExtras(), org: types.RunnerPoolDefaults{Recording: types.RecordingRequired}, ceiling: profile,
+			status: http.StatusUnprocessableEntity, msg: required},
+		{name: "the pool requires recording", extras: twoExtras(), place: pooled, ceiling: profile, status: http.StatusUnprocessableEntity, msg: required},
+		{name: "a profile level of terminal", extras: twoExtras(), ceiling: terminalProfile, status: http.StatusUnprocessableEntity,
+			msg: sharedExtrasRecordingMsg(types.RecordingFloorCeiling)},
+		{name: "the walls floor is terminal", extras: twoExtras(), ceiling: profile, walls: terminal, status: http.StatusUnprocessableEntity,
+			msg: sharedExtrasRecordingMsg(types.RecordingFloorWalls)},
+		{name: "a wall preset records at terminal", extras: twoExtras(), ceiling: profile, preset: &terminal, status: http.StatusUnprocessableEntity,
+			msg: sharedExtrasRecordingMsg(types.RecordingFloorWalls)},
+		{name: "required, two proxied extras", extras: proxiedOne(), org: types.RunnerPoolDefaults{Recording: types.RecordingRequired}, ceiling: profile},
+		{name: "required, one shared and one proxied", extras: oneEach(), org: types.RunnerPoolDefaults{Recording: types.RecordingRequired}, ceiling: profile,
+			status: http.StatusUnprocessableEntity, msg: required},
+		{name: "a profile level and the walls, proxied extras", extras: proxiedOne(), ceiling: terminalProfile, walls: terminal, preset: &terminal},
+		{name: "a policy level of terminal", extras: twoExtras(), ceiling: profile, policy: terminal, stored: true, status: http.StatusUnprocessableEntity,
+			msg: sharedExtrasLevelMsg(chosenLevelPolicy)},
+		{name: "an implicit organisation default", extras: twoExtras(), site: site(&types.SiteRecording{}), ceiling: profile, stored: true},
+		{name: "a member's policy under a default of terminal", extras: twoExtras(), site: site(&types.SiteRecording{Level: terminal}), ceiling: profile,
+			status: http.StatusUnprocessableEntity, msg: sharedExtrasLevelMsg(chosenLevelOrgDefaultMember)},
+		{name: "no recording store, a policy level of terminal", extras: twoExtras(), ceiling: profile, policy: terminal, stored: true, noRecord: true},
+		{name: "no store", extras: twoExtras(), org: types.RunnerPoolDefaults{Recording: types.RecordingRequired}, ceiling: profile, noStore: true},
+		{name: "a site read that fails", extras: twoExtras(), siteErr: errors.New("db down"), ceiling: profile, status: http.StatusInternalServerError},
 		{name: "no extras reads nothing", siteErr: errors.New("db down"), org: types.RunnerPoolDefaults{Recording: types.RecordingRequired}, ceiling: profile},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := capsServer(&fakeRunner{})
-			s.cfg.Store = &macRecordingStore{ownedRunners: s.cfg.Store.(ownedRunners), org: tc.org, site: tc.site, siteErr: tc.siteErr}
+			base := &macRecordingStore{ownedRunners: s.cfg.Store.(ownedRunners), org: tc.org, site: tc.site, siteErr: tc.siteErr}
+			s.cfg.Store = base
+			if tc.walls != "" {
+				s.cfg.Store = wallsPrefStore{macRecordingStore: base, level: tc.walls}
+			}
 			if tc.noStore {
 				s.cfg.Store = nil
 			}
-			req := createRunRequest{}
-			if tc.extras {
-				req.Containers = twoExtras()
+			if !tc.noRecord {
+				s.cfg.RecordingStore = fsRecordingStore(t)
 			}
+			req := createRunRequest{Containers: tc.extras}
 			w := httptest.NewRecorder()
 			f := &runFold{w: w, r: httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil).WithContext(capsCtx), req: &req,
 				ceiling: tc.ceiling, place: tc.place}
+			f.spec.Recording = tc.policy
+			if tc.stored {
+				id := uuid.New()
+				f.policyID = &id
+			}
+			if tc.preset != nil {
+				f.source.wallPreset = &types.WallPresetOnRun{Spec: types.PersonalWallsSpec{Recording: tc.preset}}
+			}
 			ok := s.stepContainersRecording(f, nil)
 			if tc.status == 0 {
 				if !ok {
@@ -490,8 +580,8 @@ func TestStepContainersRecording(t *testing.T) {
 			}
 			if tc.status == http.StatusUnprocessableEntity {
 				var b errorBody
-				if err := json.Unmarshal(w.Body.Bytes(), &b); err != nil || b.Reason != reasonRequestFieldUnavailable || b.Field != "containers" {
-					t.Errorf("body %s (%v), want %s field containers", w.Body.String(), err, reasonRequestFieldUnavailable)
+				if err := json.Unmarshal(w.Body.Bytes(), &b); err != nil || b.Reason != reasonRequestFieldUnavailable || b.Field != "containers" || b.Error != tc.msg {
+					t.Errorf("body %s (%v), want %s field containers and %q", w.Body.String(), err, reasonRequestFieldUnavailable, tc.msg)
 				}
 			}
 		})
@@ -512,11 +602,12 @@ func (c containersStore) RunContainers(context.Context, uuid.UUID) ([]types.RunE
 // TestDispatchContainers: the stored extras reach the runner's spec as they were admitted; a failed read is an
 // error, which dispatch answers by failing the run; a store that keeps none answers none.
 func TestDispatchContainers(t *testing.T) {
-	stored := []types.RunExtraContainer{{Name: "kernel", Image: kernelImage, Command: []string{"serve"}, Ports: []int{8888},
+	stored := []types.RunExtraContainer{{Name: "kernel", Image: kernelImage, Command: []string{"serve"}, Ports: []int{8888}, Network: types.ExtraNetworkProxied,
 		CPUMillis: 500, MemoryMiB: 512, ImageAdmission: &types.ImageAdmissionVerdict{Verdict: types.ImageAdmissionAdmitted}}}
 	s := &Server{cfg: Config{Store: containersStore{cs: stored}}}
 	got, err := s.dispatchContainers(context.Background(), uuid.New())
-	want := []runner.ExtraContainer{{Name: "kernel", Image: kernelImage, Command: []string{"serve"}, Ports: []int{8888}, CPUMillis: 500, MemoryMiB: 512}}
+	want := []runner.ExtraContainer{{Name: "kernel", Image: kernelImage, Command: []string{"serve"}, Ports: []int{8888}, CPUMillis: 500, MemoryMiB: 512,
+		Network: types.ExtraNetworkProxied}}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("extras %+v, %v; want %+v", got, err, want)
 	}
@@ -533,15 +624,18 @@ func TestDispatchContainers(t *testing.T) {
 // its verdict, and never the command, which can carry a pasted secret.
 func TestRunCreateAuditContainersHaveNoCommand(t *testing.T) {
 	cs := []types.RunExtraContainer{{Name: "kernel", Image: kernelImage, Command: []string{"serve", "--token=x"}, Ports: []int{8888},
-		CPUMillis: 500, MemoryMiB: 512}}
+		Network: types.ExtraNetworkProxied, CPUMillis: 500, MemoryMiB: 512}}
 	rows := auditContainers(cs)
 	if len(rows) != 1 {
 		t.Fatalf("rows %+v", rows)
 	}
-	for _, k := range []string{"name", "image", "cpu_millis", "memory_mib", "ports", "image_admission"} {
+	for _, k := range []string{"name", "image", "cpu_millis", "memory_mib", "ports", "network", "image_admission"} {
 		if _, ok := rows[0][k]; !ok {
 			t.Errorf("the row has no %q: %+v", k, rows[0])
 		}
+	}
+	if rows[0]["network"] != types.ExtraNetworkProxied {
+		t.Errorf("the row's network = %v, want %q", rows[0]["network"], types.ExtraNetworkProxied)
 	}
 	if _, ok := rows[0]["command"]; ok || strings.Contains(string(mustJSON(rows)), "--token=x") {
 		t.Errorf("the row carries the command: %s", mustJSON(rows))

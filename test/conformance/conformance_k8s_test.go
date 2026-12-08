@@ -176,6 +176,10 @@ func TestConformanceK8s(t *testing.T) {
 		testExtraContainerReachesOnlyTheProxy(t, r, agentImage)
 	})
 
+	t.Run("ProxiedExtraContainer", func(t *testing.T) {
+		testProxiedExtraContainer(t, r, agentImage)
+	})
+
 	t.Run("KilledExecSaysWhy", func(t *testing.T) {
 		testKilledExecSaysWhy(t, r, agentImage)
 	})

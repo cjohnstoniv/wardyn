@@ -250,6 +250,7 @@ var runFoldSteps = []runFoldStep{
 	{(*Server).stepResources, foldAll},
 	{(*Server).stepContainersBudget, foldAll},
 	{(*Server).stepContainersRecording, foldAll},
+	{(*Server).stepContainersNetwork, foldAll},
 	{(*Server).stepLocalEligibility, foldAll},
 	{(*Server).stepConfinement, foldAll},
 	{(*Server).stepPlacementCapability, foldAll},

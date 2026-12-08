@@ -27,7 +27,7 @@ const driverName = "k8s"
 // a run identically on either substrate.
 const (
 	labelRun       = "wardyn.run-id"
-	labelComponent = "wardyn.component" // "agent" | "proxy" | "canary" | "imagecheck" | "mcp" | "mcp-proxy" | "mcp-relay" | "mcp-deny" | "adopted" | "adoption"
+	labelComponent = "wardyn.component" // "agent" | "proxy" | "canary" | "imagecheck" | "mcp" | "mcp-proxy" | "mcp-relay" | "mcp-deny" | "extra" | "adopted" | "adoption"
 	labelManaged   = "wardyn.managed"   // "true"
 	// labelConfinementClass is the run's class (CC1, CC2 or CC3) on its pods, for an operator's own kube-state-metrics
 	// join by class. Informational: no selector, teardown or policy uses it.
@@ -47,6 +47,7 @@ const (
 	componentMCPProxy = "mcp-proxy"
 	componentMCPRelay = "mcp-relay"
 	componentMCPDeny  = "mcp-deny"
+	componentExtra    = "extra" // a run's proxied extra container pod, its Service and its policies
 )
 
 // In-pod container names (static; distinct from the pod-level names below, which embed the run id

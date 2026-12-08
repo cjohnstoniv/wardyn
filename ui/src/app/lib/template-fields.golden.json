@@ -272,6 +272,7 @@
       "image",
       "command",
       "ports",
+      "network",
       "resources"
     ],
     "RunContainerResources": [

@@ -153,6 +153,7 @@ var wantRunFoldSteps = []pinnedStep{
 	{"stepResources", foldCreate | foldPreflight | foldPreview},
 	{"stepContainersBudget", foldCreate | foldPreflight | foldPreview},
 	{"stepContainersRecording", foldCreate | foldPreflight | foldPreview},
+	{"stepContainersNetwork", foldCreate | foldPreflight | foldPreview},
 	{"stepLocalEligibility", foldCreate | foldPreflight | foldPreview},
 	{"stepConfinement", foldCreate | foldPreflight | foldPreview},
 	{"stepPlacementCapability", foldCreate | foldPreflight | foldPreview},

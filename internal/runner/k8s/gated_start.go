@@ -63,6 +63,7 @@ type heldPod struct {
 	runtimeClassName   string
 	runtimeHandler     string
 	extras             []string
+	extraPods          []extraPod // proxied extras' pods, held with this one
 
 	mu sync.Mutex
 	// released: a patch of this process applied. patchUnknown: a patch was sent whose outcome is
@@ -167,6 +168,7 @@ type heldCreate struct {
 	claims           []k8stypes.UID
 	runtimeClassName string
 	runtimeHandler   string
+	extraPods        []extraPod
 }
 
 // newHeldPod is the entry of pod, the held agent pod as the API server answered it.
@@ -175,15 +177,17 @@ func newHeldPod(hc heldCreate, pod *corev1.Pod) *heldPod {
 		ns: cmp.Or(pod.Namespace, hc.ns), name: cmp.Or(pod.Name, hc.pod.Name), uid: string(pod.UID),
 		initImages: containerImages(pod.Spec.InitContainers), images: containerImages(pod.Spec.Containers),
 		claims: hc.claims, clock: hc.clock, runtimeClassName: hc.runtimeClassName, runtimeHandler: hc.runtimeHandler,
-		extras: extraNames(hc.spec.Containers),
+		extras: extraNames(hc.spec.Containers), extraPods: hc.extraPods,
 	}
 }
 
-// extraNames lists the extra containers' names, in order.
+// extraNames lists the names of the extra containers in the agent's pod, in order: a proxied extra has a pod of its own.
 func extraNames(extras []runner.ExtraContainer) []string {
 	out := make([]string, 0, len(extras))
 	for _, c := range extras {
-		out = append(out, c.Name)
+		if !c.Proxied() {
+			out = append(out, c.Name)
+		}
 	}
 	return out
 }
@@ -325,17 +329,22 @@ func (d *Driver) gatedStartRefusal(ctx context.Context) string {
 	return ""
 }
 
+// holdPod makes pod a held pod: the readback gate and the hold annotation, as the agent's and its extras' create sets them.
+func holdPod(pod *corev1.Pod) {
+	pod.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: readbackGate}}
+	if pod.Annotations == nil {
+		pod.Annotations = map[string]string{}
+	}
+	pod.Annotations[gateAnnotation] = gateHeld
+}
+
 // createHeldAgent creates hc.pod held. A dry run comes first, so admission's answer is checked before any
 // agent pod exists; then the real create, whose entry is stored from the answer before the answer is
 // checked, so every teardown in this process finds it. fail is the create's closure for a held start
 // (gatedHoldName), for a failure before the entry exists. Every error is returned after its cleanup.
 func (d *Driver) createHeldAgent(ctx context.Context, hc heldCreate, fail func(error) (runner.Sandbox, error)) (*heldPod, error) {
 	pod := hc.pod
-	pod.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: readbackGate}}
-	if pod.Annotations == nil {
-		pod.Annotations = map[string]string{}
-	}
-	pod.Annotations[gateAnnotation] = gateHeld
+	holdPod(pod)
 	dry, err := d.clientset.CoreV1().Pods(pod.Namespace).Create(ctx, pod, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
 	if err == nil {
 		err = gateHeldAt(dry, false)
@@ -410,7 +419,10 @@ func (d *Driver) heldSandbox(spec runner.SandboxSpec, e *heldPod, enforced types
 // annotation and no node; for the real create also a UID and a phase not past Pending. A container
 // admission added is accepted: it is held with the rest, and the entry records it. A dry run that fails
 // made no pod, so that run did not start; a real create that fails may have, before Wardyn read it.
-func gateHeldAt(pod *corev1.Pod, created bool) error {
+func gateHeldAt(pod *corev1.Pod, created bool) error { return gateHeldOf(pod, created, "agent pod") }
+
+// gateHeldOf is gateHeldAt for the pod that subject names in the failure's text.
+func gateHeldOf(pod *corev1.Pod, created bool, subject string) error {
 	var what string
 	switch {
 	case len(pod.Spec.SchedulingGates) != 1 || pod.Spec.SchedulingGates[0].Name != readbackGate:
@@ -427,9 +439,9 @@ func gateHeldAt(pod *corev1.Pod, created bool) error {
 		return nil
 	}
 	if !created {
-		return fmt.Errorf("k8s: agent pod: this run did not start: the cluster's admission would not keep its pod held for Wardyn's policy check (%s), so Wardyn did not create it. Ask your administrator", what)
+		return fmt.Errorf("k8s: %s: this run did not start: the cluster's admission would not keep its pod held for Wardyn's policy check (%s), so Wardyn did not create it. Ask your administrator", subject, what)
 	}
-	return fmt.Errorf("k8s: agent pod: the cluster did not keep this run's pod held for Wardyn's policy check (%s), so it may have started before Wardyn checked it. Wardyn tried to remove it. Ask your administrator", what)
+	return fmt.Errorf("k8s: %s: the cluster did not keep this run's pod held for Wardyn's policy check (%s), so it may have started before Wardyn checked it. Wardyn tried to remove it. Ask your administrator", subject, what)
 }
 
 // gateStateOf is Status's GateState: "held" or "released" from the pod's gate annotation, else "".

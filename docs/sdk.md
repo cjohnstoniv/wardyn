@@ -858,7 +858,7 @@ An adopted create refuses these, each `422` `request_field_unavailable` unless n
 
 ### Extra containers
 
-`containers` on `POST /runs` runs up to 4 containers beside the agent, in the same sandbox. Kubernetes only, in
+`containers` on `POST /runs` runs up to 4 containers beside the agent, in the agent's sandbox, or with `network: proxied` in a pod of its own. Kubernetes only, in
 server mode and on a Kubernetes runner.
 
 | Field | Rule |
@@ -867,9 +867,10 @@ server mode and on a Kubernetes runner.
 | `image` | Pinned by digest: `<repository>@sha256:<64 hex>`, at most 256 bytes |
 | `command` | Optional. Replaces the image's entrypoint; at most 32 arguments. Stored with the run and its presets: never put a secret in it |
 | `ports` | Optional. The ports it listens on, 1024 to 65535, each used by one container. A declaration only: nothing is opened |
+| `network` | Optional. `proxied` runs the container in a pod of its own, reached only through the run's proxy (Kubernetes server deployments whose runs namespace proves NetworkPolicy enforced). Left out, it shares the agent's sandbox. A run with no network still reaches its proxied extras: the route is not the internet |
 | `resources.cpu_millis`, `resources.memory_mib` | Required: 1 to 1048576 millicores and 1 to 16777216 MiB. Taken out of the run's own size; the agent keeps at least 250 millicores and 256 MiB |
 
-What each extra container gets:
+What a shared extra container gets:
 - The agent's network: its only route out is the run's proxy, under the run's egress policy, and the proxy adds the
   run's credentials to its requests exactly as to the agent's. It shares `127.0.0.1` with the agent, both ways.
 - No inbound connection. To open one of its ports in the console or to callers, list it in `ui_apps` with that port:
@@ -883,15 +884,17 @@ What each extra container gets:
   for a host the run inspects; other hosts need nothing.
 - Its own `disk_mib` limit when the run sets one: each container's writes are bounded by it.
 
-Have it listen on `127.0.0.1`: the agent and the gateway reach it there, and a port bound to every address can be
+Have a shared one listen on `127.0.0.1`: the agent and the gateway reach it there, and a port bound to every address can be
 reachable from the node the pod runs on.
 
 What an extra container changes in a run:
 - It runs what the agent sends it. Tool rules, the autonomy level and the harness's own walls bind the agent, not
   what an extra container does for it over `127.0.0.1`, so an image grant for one is a grant of what that image
   will run.
-- What the agent and an extra container exchange over `127.0.0.1` is in neither the run's recording nor the proxy's
-  audit; their traffic out through the proxy is in the audit as the agent's is.
+- What the agent and a shared extra container exchange over `127.0.0.1` is in neither the run's recording nor the
+  proxy's audit, so shared extra containers are refused where recording is required, the organisation's level is
+  locked above `off`, or the run's governance profile, the owner's walls, the run's own policy or the organisation's
+  chosen default recording level is above `off`. Their traffic out through the proxy is in the audit as the agent's is.
 - Its `command` is stored with the run and its presets and is shown to whoever can read them. The `run.create` row
   leaves it out.
 
@@ -912,12 +915,26 @@ With `WARDYN_START_AFTER_READBACK=on`, Wardyn holds the run's pod unscheduled un
 | `422` `request_field_unavailable` | A VM `machine_kind` |
 | `403`, as an ungranted `image` is | A member's image is not granted |
 | `403` `governance_unit` | Your governance profile refuses commands nobody supervises (`deny_task_mode_exec`) |
-| `422` `request_field_unavailable`, `field` `containers` | Your organisation requires recording: `recording: required` on the organisation or the run's pool, or a recording level locked on. A governance profile's own recording level does not refuse them |
+| `422` `request_field_unavailable`, `field` `containers` | A shared extra container is refused where recording is required: `recording: required` on the organisation or the run's pool, or a recording level locked on; and where the run's governance profile, the owner's walls, the run's own policy or the organisation's chosen default sets a recording level above `off` |
 | `422` `request_field_unavailable`, `field` `containers` | The deployment starts an agent only after the run's proxy confirms its policy ([`WARDYN_START_AFTER_READBACK=on`](ENV.md#wardyn_start_after_readback)), and the placement supports extra containers but cannot hold the pod: the agent-sandbox backend, a cluster older than 1.30, a service account without `pods: patch`, or a runner that has extra containers but not the held start. A queued run is checked again at dispatch, under the setting and capabilities then current, and only one that cannot be held fails there, before any sandbox is created |
 
 Presets, run documents and a workload's `intent` carry `containers` like every other field. The New Run screens have
 no control for them: set them in the run document. A copy of a run that did not keep its setup is made from its
 `run.create` row and does not carry them, as it does not carry `image`.
+
+#### Proxied extra containers
+
+An extra container with `network` set to `proxied` runs in a pod of its own, with the agent pod's restrictions. The
+agent reaches it at `http://<name>:<port>` through the run's proxy, which its proxy variables already send it to: plain
+HTTP only, never a CONNECT or an upgrade. Each request is an egress row of the run (method, host, which is the
+container's name, and path; no body). The proxy injects nothing, and the agent's own `Authorization` and `Cookie`
+headers reach it as sent.
+
+- It gets no work folder, no drives, no Secret and no service account token. The proxy adds the run's credentials to its requests out exactly as to the agent's, and it can reach the run's other proxied extras through the proxy.
+- It listens on all its addresses: its pod admits only the run's proxy.
+- Its own requests out go through the run's proxy, as the agent's do.
+- With a held start (`WARDYN_START_AFTER_READBACK=on`) its pod is held with the agent's and released with it: it starts only after the policy check.
+- `ui_apps` cannot name its port.
 
 ## Runners
 

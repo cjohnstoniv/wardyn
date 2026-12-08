@@ -596,6 +596,7 @@ type RunContainer struct {
 	Image     string                `json:"image"`
 	Command   []string              `json:"command,omitempty"`
 	Ports     []int                 `json:"ports,omitempty"`
+	Network   string                `json:"network,omitempty"` // "" shares the agent's sandbox; "proxied" runs in a pod of its own behind the run's proxy
 	Resources RunContainerResources `json:"resources"`
 }
 

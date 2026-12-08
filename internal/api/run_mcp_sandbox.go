@@ -744,6 +744,7 @@ func (s *Server) mcpPolicyBaseAt(ctx context.Context, d *mcpSandboxDispatch, pRu
 func (s *Server) keepFinalWithMCPSandboxes(ctx, createCtx context.Context, run types.AgentRun, spec *runner.SandboxSpec, d *mcpSandboxDispatch, layers []sealLayer,
 	ceiling dispatchCeiling, site types.SiteConfig, siteErr error, stopCreateLease func()) bool {
 	return s.createRunMCPSandboxesAt(ctx, createCtx, run, spec, d, layers, ceiling, site, siteErr, stopCreateLease) &&
+		s.reserveExtraRoutes(ctx, run, spec, stopCreateLease) &&
 		s.keepFinalRunProxyConfig(ctx, run, spec.ProxyConfig, stopCreateLease)
 }
 

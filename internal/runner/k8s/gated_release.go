@@ -14,7 +14,6 @@ package k8s
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -224,12 +223,16 @@ func (d *Driver) ReleaseGate(ctx context.Context, rel runner.GateRelease) error 
 	case ending:
 		return d.failHeld(ctx, runID, e, notReleased("a teardown of %q has begun", rel.Ref), time.Time{})
 	}
+	sent, err := d.releaseExtraPods(ctx, runID, e, rel.PolicyGeneration) // the extras go first
+	if err != nil {
+		return d.failHeld(ctx, runID, e, err, time.Time{})
+	}
 	var limit time.Time
 	for attempt := 1; ; attempt++ {
 		retry, err := d.releaseAttempt(ctx, runID, e, rel, attempt, &limit)
 		switch {
 		case err != nil:
-			return d.failHeld(ctx, runID, e, err, limit)
+			return d.failHeld(ctx, runID, e, afterExtraSent(sent, err), limit)
 		case !retry:
 			return nil
 		}
@@ -251,14 +254,7 @@ func (d *Driver) releaseAttempt(ctx context.Context, runID uuid.UUID, e *heldPod
 		}
 		return false, notReleased("the held pod is not as it was created (%s)", field)
 	}
-	patch, err := json.Marshal([]jsonPatchOp{
-		{Op: "test", Path: "/metadata/uid", Value: rel.PodUID},
-		{Op: "test", Path: "/metadata/resourceVersion", Value: pod.ResourceVersion},
-		{Op: "test", Path: "/spec/schedulingGates", Value: []corev1.PodSchedulingGate{{Name: readbackGate}}},
-		{Op: "test", Path: "/metadata/annotations/wardyn.dev~1readback-gate", Value: gateHeld},
-		{Op: "replace", Path: "/metadata/annotations/wardyn.dev~1readback-gate", Value: gateReleasedPrefix + strconv.Itoa(rel.PolicyGeneration)},
-		{Op: "remove", Path: "/spec/schedulingGates"},
-	})
+	patch, err := releasePatch(rel.PodUID, pod.ResourceVersion, rel.PolicyGeneration)
 	if err != nil {
 		return false, notReleased("build the patch: %w", err)
 	}
@@ -358,6 +354,9 @@ func (d *Driver) AwaitGatedStart(ctx context.Context, rel runner.GateRelease, on
 	// The hold does not consume the start budget: one clock is used for both ends of the wait.
 	e.clock.begin = e.clock.begin.Add(e.clock.now().Sub(e.pausedAt))
 	if err := d.waitAgentContainers(ctx, e.clock, e.ns, runID, e.extras, onWaiting); err != nil {
+		return nil, d.failHeld(ctx, runID, e, err, time.Time{})
+	}
+	if err := d.startExtraPods(ctx, e.clock, e.ns, e.extraPods, onWaiting); err != nil {
 		return nil, d.failHeld(ctx, runID, e, err, time.Time{})
 	}
 	if err := d.recheckHeldDrives(ctx, e); err != nil {
