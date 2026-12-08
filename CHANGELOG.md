@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- A `github_token` grant can limit the branches and tags a run reads with `read_refs`. The run's proxy serves such a repository only over git protocol version 2, shows the run only the allowed branches and tags, refuses a fetch that does not start from one of them, and refuses pushes when the run's pushes are not confined to its own branches; the GitHub CLI cannot read the repository's files, pull request contents or Actions. It narrows the run, not the GitHub App token, and history reachable from an allowed ref stays readable: see [Limit which branches and tags a run can read](docs/POLICIES.md#limit-which-branches-and-tags-a-run-can-read).
+
 ## [0.11.2-rc.2] — 2026-12-08
 
 ### Fixed
