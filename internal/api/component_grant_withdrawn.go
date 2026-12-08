@@ -63,12 +63,12 @@ func (s *Server) componentWithdrawn(ctx context.Context, run types.AgentRun, com
 		return "", nil
 	}
 	// A child run answers to its first run's door: its parent started it, never a portal, so it is judged by the
-	// portal that launched its tree and is never wider than that run. Unread ancestors are the error.
+	// portal and user type that run launched with and is never wider than that run. Unread ancestors are the error.
 	root, err := s.runPortalRun(ctx, run)
 	if err != nil {
 		return "", err
 	}
-	run.CreatedVia = root.CreatedVia
+	run.CreatedVia, run.UserType = root.CreatedVia, root.UserType
 	a, known, err := runOwnerAuthority(ctx, rs, run)
 	if err != nil {
 		return "", err

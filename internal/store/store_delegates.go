@@ -208,9 +208,9 @@ func (s PG) ListDelegates(ctx context.Context) ([]types.Delegate, error) {
 // portal launched gets a gateway token (api.gatewayMintVia reads it at every mint). A cut of a
 // portal already revoked but not yet cut stamps the cut alone. Unknown, already revoked without a
 // cut, or already cut is ErrNotFound, so a repeat writes no second audit row. One statement, so a
-// revoke and a cut racing each land once. inFlight counts the portal's non-terminal runs, for the
-// audit row. Outstanding delegated tokens need no write of their own: GetDelegatedTokenByRaw joins
-// on revoked_at.
+// revoke and a cut racing each land once. inFlight counts the portal's non-terminal runs and their
+// child runs (a cut reaches those too), for the audit row. Outstanding delegated tokens need no write
+// of their own: GetDelegatedTokenByRaw joins on revoked_at.
 func (s PG) RevokeDelegate(ctx context.Context, id uuid.UUID, now time.Time, cut bool) (_ types.Delegate, inFlight int, _ error) {
 	states := make([]string, 0, len(types.NonTerminalRunStates))
 	for _, st := range types.NonTerminalRunStates {
@@ -224,7 +224,8 @@ func (s PG) RevokeDelegate(ctx context.Context, id uuid.UUID, now time.Time, cut
 			RETURNING ` + delegateCols + `
 		)
 		SELECT ` + delegateCols + `,
-			(SELECT count(*) FROM agent_runs r WHERE r.created_via = d.id AND r.state = ANY($4))
+			(SELECT count(*) FROM agent_runs r WHERE (r.created_via = d.id
+				OR r.root_run_id IN (SELECT a.id FROM agent_runs a WHERE a.created_via = d.id)) AND r.state = ANY($4))
 		FROM d`
 	d, err := scanDelegateWith(s.Pool.QueryRow(ctx, q, id, now, cut, states), &inFlight)
 	return d, inFlight, err

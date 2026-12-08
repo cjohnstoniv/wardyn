@@ -198,7 +198,8 @@ func (*withdrawnTreeStore) RunTreeLedger(context.Context, uuid.UUID) (int64, boo
 
 // A child run is judged through its first run's door, since its parent, not a portal, started it: a grant the owner
 // lost only on the portal's exchange withdraws the child's component as it does the first run's, whatever their own
-// sign-in holds, and an admin sign-in spares the child of a portal's run no more than that run. A child whose
+// sign-in holds, an admin sign-in spares the child of a portal's run no more than that run, and the first run's user
+// type is the one asked. A child whose
 // ancestors cannot be read is the error, never an answer.
 func TestComponentWithdrawnChildJudgedByItsFirstRunsPortal(t *testing.T) {
 	srv, st, run, comps := withdrawnFixture(t)
@@ -222,6 +223,18 @@ func TestComponentWithdrawnChildJudgedByItsFirstRunsPortal(t *testing.T) {
 	wantWithdrawn(t, srv, child, comps, "an admin's child of a portal's run", reasonOwnerCapabilityComponent)
 	trees.ancestors = []types.AgentRun{run}
 	wantWithdrawn(t, srv, child, comps, "an admin's child of their own run", "")
+
+	// The user type is the first run's too: a type deleted since that run's launch withholds from its child, with or
+	// without a record of the owner's sign-in.
+	srv.cfg.OIDC = nil
+	st.grants = append(st.grants, componentRow(types.CapabilitySubjectUser, capSub, comps[0], types.CapabilityAllow))
+	wantWithdrawn(t, srv, child, comps, "a grant to the person, the first run's type standing", "")
+	gone := run
+	gone.UserType = "contractor"
+	trees.ancestors = []types.AgentRun{gone}
+	wantWithdrawn(t, srv, child, comps, "the first run's user type deleted", reasonOwnerCapabilityComponent)
+	delete(st.records, capSub)
+	wantWithdrawn(t, srv, child, comps, "the first run's user type deleted, no record", reasonOwnerCapabilityComponent)
 
 	trees.ancestors = nil
 	if got, err := srv.componentWithdrawn(t.Context(), child, comps); !errors.Is(err, errChildRunNoAncestors) || got != "" {
