@@ -19,13 +19,12 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// The tool list filter: on an exchange where the harness's rules could block one
-// of the server's tools, every tool list the server answers (a JSON-RPC message
-// with a result holding a tools array, alone, in a batch, or as an event of a
-// stream) leaves out the tools whose calls refuseBlockedCalls refuses. It is on
-// by default with no switch: it hides only tools the broker already refuses to
-// call, and an exchange with no rule that could block a tool of the server
-// relays the server's bytes untouched.
+// The tool list filter: every tool list a brokered server answers (a JSON-RPC
+// message with a result holding a tools array, alone, in a batch, or as an event
+// of a stream) leaves out the tools whose calls refuseBlockedCalls refuses, and
+// the tools whose descriptor changed since the run first listed them
+// (mcp_tool_pins.go). It is on by default with no switch, on every answer of
+// the server. A JSON answer that holds no list keeps the server's bytes.
 
 const (
 	// mcpListUnreadableCode and mcpListUnreadableMessage replace a tool list the
@@ -35,49 +34,6 @@ const (
 	mcpListUnreadableMessage = "Wardyn could not check this tool list against this run's tool rules"
 	mcpListTooLargeMessage   = "Wardyn ended this response: one message from this MCP server is larger than 10 MiB"
 )
-
-// mcpListFilterActive reports whether harness's rules could block some tool of
-// the server key names: its set's default blocks, or the run-wide "*" does, or a
-// blocking rule names a tool under one of the server's prefixes. Not active, the
-// exchange is relayed exactly as before.
-func (p *Proxy) mcpListFilterActive(harness, key string) bool {
-	blocks := func(e types.ToolEffect) bool {
-		return types.ToolEffectStrictness(e) >= types.ToolEffectStrictness(types.ToolDeny)
-	}
-	onServer := func(tool string) bool {
-		for _, prefix := range MCPToolPrefixes(key) {
-			if strings.HasPrefix(tool, prefix) {
-				return true
-			}
-		}
-		return false
-	}
-	if len(p.harnessRules) > 0 {
-		for _, s := range p.harnessRules {
-			if s.Harness != harness {
-				continue
-			}
-			if blocks(s.Default) {
-				return true
-			}
-			for _, r := range s.Rules {
-				if blocks(r.Effect) && onServer(r.Tool) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	if p.policy == nil {
-		return false
-	}
-	for tool, e := range p.policy.toolRules {
-		if blocks(e) && (tool == "*" || onServer(tool)) {
-			return true
-		}
-	}
-	return false
-}
 
 // listRow records one tool list decision on the exchange.
 func (x *mcpExchange) listRow(decision egress.Decision, ruleSource, cause, callID string) {
@@ -89,7 +45,7 @@ func (x *mcpExchange) listRow(decision egress.Decision, ruleSource, cause, callI
 	x.p.sink.emit(log)
 }
 
-// filterToolLists puts the tool list filter on an active exchange's answer, and
+// filterToolLists puts the tool list filter on an exchange's answer, and
 // reports whether the relay may go on. Only JSON and event streams are read; an
 // answer of any other media type is replaced with the JSON-RPC error unless it
 // has no body (a 202 or 204 keeps its status), since a client could still parse
@@ -134,6 +90,14 @@ func (x *mcpExchange) filterToolLists(w http.ResponseWriter, resp *http.Response
 				slog.String("method", x.req.Method), slog.Int("hidden", hidden), slog.Int("total", total))
 		},
 		unreadable: func(cause string) { x.listRow(egress.Deny, ruleSourceMCPListUnreadable, cause, callID) },
+		changed:    x.toolDescriptorsChanged,
+		pinned: func(hidden, total int) {
+			x.listRow(egress.Deny, ruleSourceMCPDescriptorChanged,
+				fmt.Sprintf("hid %d of %d tools: their descriptions changed since this run first listed them", hidden, total), callID)
+			slog.WarnContext(x.r.Context(), "wardyn-proxy: MCP tool list left out tools whose descriptions changed",
+				slog.String("run_id", x.p.runID.String()), slog.String("mcp_server", x.server.key),
+				slog.String("method", x.req.Method), slog.Int("hidden", hidden), slog.Int("total", total))
+		},
 	}
 	if mediaType == "text/event-stream" {
 		resp.Body = &mcpSSEFilter{src: resp.Body, br: bufio.NewReader(resp.Body), f: f, start: true}
@@ -170,6 +134,10 @@ type mcpListFilter struct {
 	hidden     func(tool string) bool
 	filtered   func(hidden, total int)
 	unreadable func(cause string)
+	// changed answers, for each entry it is given, whether the tool's descriptor changed; nil pins nothing.
+	// pinned records the count of entries it left out.
+	changed func(entries []json.RawMessage, names []string) []bool
+	pinned  func(hidden, total int)
 }
 
 // document filters one JSON document, a message or a batch, and reports whether
@@ -240,16 +208,32 @@ func (f *mcpListFilter) message(raw json.RawMessage) ([]byte, bool) {
 	if t := bytes.TrimSpace(tools); len(t) == 0 || t[0] != '[' || json.Unmarshal(t, &entries) != nil {
 		return f.refuse(raw, "a tool list whose tools are not an array"), true
 	}
-	kept := make([][]byte, 0, len(entries))
+	var named []json.RawMessage
+	var names []string
 	for _, e := range entries {
 		if name, ok := toolEntryName(e); ok && !f.hidden(name) {
+			named, names = append(named, e), append(names, name)
+		}
+	}
+	var changed []bool
+	if f.changed != nil {
+		changed = f.changed(named, names)
+	}
+	kept := make([][]byte, 0, len(named))
+	for i, e := range named {
+		if changed == nil || !changed[i] {
 			kept = append(kept, e)
 		}
 	}
 	if len(kept) == len(entries) {
 		return nil, false
 	}
-	f.filtered(len(entries)-len(kept), len(entries))
+	if blocked := len(entries) - len(named); blocked > 0 {
+		f.filtered(blocked, len(entries))
+	}
+	if len(named) > len(kept) {
+		f.pinned(len(named)-len(kept), len(entries))
+	}
 	return replaceKey(raw, "result", replaceKey(result, "tools", jsonArray(kept))), true
 }
 

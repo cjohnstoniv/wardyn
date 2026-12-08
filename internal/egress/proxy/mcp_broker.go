@@ -70,6 +70,10 @@ const (
 	ruleSourceMCPListFiltered   = "brokered:mcp:list-filtered"
 	ruleSourceMCPListUnreadable = "brokered:mcp:list-unreadable"
 
+	// ruleSourceMCPDescriptorChanged records a tool list the broker left changed tools out of (counts only),
+	// and a tools/call it refused because the tool changed (mcp_tool_pins.go).
+	ruleSourceMCPDescriptorChanged = "brokered:mcp:descriptor-changed"
+
 	// An approve_each call (mcp_approve_each.go): forwarded once approved, still waiting when its
 	// window ended, declined, closed undecided, refused before anyone was asked, or already sent
 	// under its operation key (mcp_operation_key.go).
@@ -106,6 +110,9 @@ type mcpServer struct {
 	grantID *uuid.UUID
 	relay   *MCPRelayTarget // a server in its own sandbox (mcp_relay.go); nil for a remote one
 
+	pins map[string]string // the admin's pin of each tool's descriptor digest (mcp_tool_pins.go)
+	seen toolPinCache      // the run's first-seen descriptors and the newest verdict of each tool
+
 	mu        sync.Mutex
 	header    injectedHeader
 	expiresAt int64 // unix ms; 0 is a credential that never expires
@@ -128,7 +135,7 @@ func newMCPBroker(servers []MCPServerConfig, bindings []MCPBinding) *mcpBroker {
 			port, _ = strconv.Atoi(u.Port())
 		}
 		host := strings.ToLower(strings.TrimRight(u.Hostname(), "."))
-		b.servers[s.Key] = &mcpServer{key: s.Key, url: s.URL, host: host, port: port, path: u.Path, grantID: s.GrantID}
+		b.servers[s.Key] = &mcpServer{key: s.Key, url: s.URL, host: host, port: port, path: u.Path, grantID: s.GrantID, pins: s.ToolPins}
 	}
 	return b
 }
@@ -404,7 +411,7 @@ func (x *mcpExchange) refuseBlockedCalls(w http.ResponseWriter, body []byte) boo
 	if !slices.ContainsFunc(msgs, func(m mcpMessage) bool {
 		return m.tool != "" && x.p.mcpCallEffect(x.harness, x.server.key, m.tool) == types.ToolDeny
 	}) {
-		return x.refuseToolArgs(w, msgs, batch)
+		return x.refuseChangedTools(w, msgs, batch) || x.refuseToolArgs(w, msgs, batch)
 	}
 	x.emit(egress.Deny, ruleSourceMCPToolDeny)
 	answerMCPRefused(w, msgs, batch, mcpBlockedMessage)
@@ -596,11 +603,8 @@ func (x *mcpExchange) forward(w http.ResponseWriter, body []byte) {
 	if route != nil && !p.attachGatewayIdentity(w, x.r, out.Header, route, s.host, s.port, ruleSourceMCP, callID) {
 		return
 	}
-	// The tool list filter reads the answer, so it asks for identity bytes.
-	listActive := p.mcpListFilterActive(x.harness, s.key)
-	if listActive {
-		out.Header.Set("Accept-Encoding", "identity")
-	}
+	// The tool list filter reads every answer, so it asks for identity bytes.
+	out.Header.Set("Accept-Encoding", "identity")
 	resp, err := p.roundTripUpstream(out)
 	if err != nil {
 		p.failUpstream(w, err, &egress.DecisionLog{Request: x.req, GatewayCallID: callID, Scan: scan}, s.host, "MCP upstream error")
@@ -626,7 +630,7 @@ func (x *mcpExchange) forward(w http.ResponseWriter, body []byte) {
 	allow.GatewayCallID, allow.Cause, allow.Scan = callID, mcpToolCause(body), scan
 	stampGatewayRequestID(&allow, x.r, resp)
 	p.emitDialledAllow(allow, s.host)
-	if listActive && !x.filterToolLists(w, resp, callID) {
+	if !x.filterToolLists(w, resp, callID) {
 		return
 	}
 	if route != nil {

@@ -161,34 +161,6 @@ func TestMCPListFilterJSONHidesBlockedTools(t *testing.T) {
 	}
 }
 
-// TestMCPListFilterInactivePassesBytes: a run with no deny rule that could touch the
-// server gets the server's bytes, its Content-Length and its own Accept-Encoding.
-func TestMCPListFilterInactivePassesBytes(t *testing.T) {
-	for name, spec := range map[string]types.RunPolicySpec{
-		"no rules":              {},
-		"hold only":             {ToolRules: []types.ToolRule{{Tool: "mcp__linear__delete_issue", Effect: types.ToolHold}}},
-		"deny on another serve": {ToolRules: []types.ToolRule{{Tool: "mcp__github__delete_issue", Effect: types.ToolDeny}}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f, u := newListFixture(t, spec, func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				w.Header().Set("Content-Length", "200")
-				_, _ = io.WriteString(w, listPage+strings.Repeat(" ", 200-len(listPage)))
-			})
-			rec := f.post(t, mcpToken("codex-cli"), "linear", mcpListReq, "Accept-Encoding", "br")
-			if want := listPage + strings.Repeat(" ", 200-len(listPage)); rec.Body.String() != want {
-				t.Fatalf("body %q, want the server's bytes", rec.Body)
-			}
-			if rec.Header().Get("Content-Length") != "200" || u.lastAcceptEncoding() != "br" {
-				t.Fatalf("Content-Length %q, upstream Accept-Encoding %q; want 200 and br", rec.Header().Get("Content-Length"), u.lastAcceptEncoding())
-			}
-			if strings.Contains(f.buf.String(), "brokered:mcp:list-") {
-				t.Fatalf("a list row was written on an inactive exchange: %s", f.buf)
-			}
-		})
-	}
-}
-
 // flushRec records what was written between flushes.
 type flushRec struct {
 	*httptest.ResponseRecorder
@@ -498,7 +470,7 @@ func TestMCPListFilterHybridMessageFailsClosed(t *testing.T) {
 
 // TestMCPListFilterOtherMediaTypeFailsClosed: on a filtered exchange, an answer that
 // is neither JSON nor an event stream is replaced with the error; an answer with no
-// body keeps its status; an exchange that is not filtered passes any media type.
+// body keeps its status; a run with no rule that could block a tool is checked the same way.
 func TestMCPListFilterOtherMediaTypeFailsClosed(t *testing.T) {
 	f, _ := newListFixture(t, denyDelete, replyWith("text/plain", listPage))
 	rec := f.post(t, mcpToken("codex-cli"), "linear", mcpListReq)
@@ -514,9 +486,8 @@ func TestMCPListFilterOtherMediaTypeFailsClosed(t *testing.T) {
 	}
 
 	f, _ = newListFixture(t, types.RunPolicySpec{}, replyWith("text/plain", listPage))
-	if rec := f.post(t, mcpToken("codex-cli"), "linear", mcpListReq); rec.Body.String() != listPage {
-		t.Fatalf("body %q; want the bytes on an exchange that is not filtered", rec.Body)
-	}
+	rec = f.post(t, mcpToken("codex-cli"), "linear", mcpListReq)
+	wantListError(t, bytes.TrimSpace(rec.Body.Bytes()), "null")
 }
 
 // TestMCPListFilterLogNamesNoTool: the proxy's log of a filtered list carries counts

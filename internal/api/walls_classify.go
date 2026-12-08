@@ -111,7 +111,7 @@ var wallsClassifyRefusal = wallsClassifySet(
 	"brokered:mcp:unbound", "brokered:mcp:not-enabled", "brokered:mcp:encoding", "brokered:mcp:request",
 	"brokered:mcp:credential", "brokered:mcp:redirect", "brokered:mcp:direct",
 	"brokered:mcp:approval-denied", "brokered:mcp:approval-closed", "brokered:mcp:approval-refused",
-	"brokered:mcp:approval-sent", "brokered:mcp:list-unreadable", "brokered:mcp:header-mismatch",
+	"brokered:mcp:approval-sent", "brokered:mcp:list-unreadable", "brokered:mcp:descriptor-changed", "brokered:mcp:header-mismatch",
 	"brokered:mcp:relay-refused", "relay:mcp:unbound",
 )
 
