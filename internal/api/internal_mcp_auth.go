@@ -27,16 +27,17 @@ import (
 
 // An MCP server that starts from a command runs behind an MCP proxy of its own, whose control-plane token is
 // the run's identity for mcpSandboxAudience. mcpSandboxAuth, ahead of internalAuth on the internal group,
-// serves that token on five routes and nothing else; on any other route, and for any other token, it steps
+// serves that token on six routes and nothing else; on any other route, and for any other token, it steps
 // aside and internalAuth refuses the MCP audience. It does not read the feature switch: a token exists only
 // for a row made while the switch was on, and a sandbox still running when it is turned off keeps its
 // trail and its renewal until the run ends it.
 
-// mcpSandboxRoutes are the five routes an MCP proxy's token is served on, keyed by method and chi route
+// mcpSandboxRoutes are the six routes an MCP proxy's token is served on, keyed by method and chi route
 // pattern (chi has resolved the route before a group's middleware runs, as auditStrictIntent relies on).
 // wardyn-toolgate's give-up and the agent's MCP call keys (/expire, /sent) are not the MCP proxy's.
 var mcpSandboxRoutes = map[string]func(*Server, http.ResponseWriter, *http.Request){
 	"POST /api/v1/internal/decisions":          (*Server).handlePostDecision,
+	"POST /api/v1/internal/egress/reserve":     (*Server).handleEgressReserve,
 	"GET /api/v1/internal/injection/{grantID}": (*Server).handleMCPSandboxInjection,
 	"POST /api/v1/internal/token/renew":        (*Server).handleInternalMCPTokenRenew,
 	"POST /api/v1/internal/approvals":          (*Server).handleInternalRequestApproval,
@@ -144,7 +145,7 @@ func mcpSandboxKeyOfRows(rows []store.RunMCPSandbox, jti string) string {
 	return ""
 }
 
-// mcpSandboxAuth serves an MCP proxy's token on its five routes. For that token on one of them it never calls
+// mcpSandboxAuth serves an MCP proxy's token on its routes. For that token on one of them it never calls
 // next: it verifies the token for the MCP audience, refuses a relayed request (no run reached through a
 // runner has an MCP sandbox), holds the run to internalAuth's liveness, relay and certificate gates in its
 // order, then to the stopped pause's epoch gate (refuseStoppedPauseMCPToken), matches the token to

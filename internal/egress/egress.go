@@ -70,6 +70,9 @@ type DecisionLog struct {
 	Decision   Decision   `json:"decision"`
 	RuleSource string     `json:"rule_source"` // "policy" | "approval:<id>" | "builtin:private-ip" | "builtin:resolve-failed" | ...
 	ApprovalID *uuid.UUID `json:"approval_id,omitempty"`
+	// Reservation is the id of the egress.reserve row the send was reserved under; absent on a send that was not
+	// must-record, and on a run whose proxy does not reserve.
+	Reservation *uuid.UUID `json:"reservation,omitempty"`
 	// GivenBackUse marks an allow released by a once approval the proxy had given back (refundOnce): the request
 	// it describes is the second use of that approval, and the failure rows it leaves name the approval. It stays
 	// inside the proxy process and is never on the wire.

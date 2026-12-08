@@ -116,6 +116,7 @@ var proxyNestedSettings = map[string]string{
 var proxyFieldExemptions = map[string]string{
 	"ActivityIgnoreHosts": "advisory: an older runner keeps counting boot-host traffic as activity",
 	"ControlPlanePeerID":  "a run's SPIFFE ID; an older runner drops the field, so its proxy presents no SVID and, with the switch on, is refused internal_peer_required: fail closed",
+	"ReserveMustRecord":   "set only on a run this server's substrate starts (serverProxyRun); a wardyn-runnerd never receives it set",
 	"ProviderNames":       "a refusal's label and header; dropped, the run's proxy names a gateway by the vendor it fronts, as before",
 	"GuestSensorProxyKey": "set and cleared with GuestSensorToken, by the same two gates; never sent to the guest",
 	"GuestSensorToken": "a Linux VM run only, sent only where the runner's linux_vm caps name guest_sensor (remote.Substrate drops it otherwise) " +

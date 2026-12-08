@@ -591,6 +591,9 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			// The organisation's egress.tls.post_quantum when require; "", so no key is written, for report: an
 			// older proxy refuses the key, and an older runner is refused the run (ProxySettingTLSPostQuantum).
 			TLSPostQuantum: siteCfg.EgressPostQuantum(),
+			// Set only for a run this server's substrate starts, from a proxy image proven to load it: the proxy then
+			// reserves its must-record sends here before it sends them. An older proxy refuses the key.
+			ReserveMustRecord: s.reserveMustRecordFor(run),
 			// The person's sign-in listener; false, so no key is written,
 			// unless `signins` above.
 			DesktopSignins: signins,

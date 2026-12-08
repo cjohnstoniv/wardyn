@@ -65,6 +65,8 @@ func internalDoors(runID, grantID uuid.UUID) []struct {
 	return []struct{ name, method, path, body string }{
 		{"decisions", http.MethodPost, "/api/v1/internal/decisions",
 			`{"request":{"host":"api.anthropic.com","method":"POST"},"decision":"allow"}`},
+		{"egress reserve", http.MethodPost, "/api/v1/internal/egress/reserve",
+			`{"id":"6f1d2a52-0f1c-4b0e-9a55-3c1c1f6a7b10","host":"api.example.com","port":443,"method":"POST","path":"/v1/x","cause":"mutating"}`},
 		{"approvals request", http.MethodPost, "/api/v1/internal/approvals",
 			`{"kind":"egress_domain","host":"evil.example"}`},
 		{"approvals get", http.MethodGet, "/api/v1/internal/approvals/" + uuid.New().String(), ""},
