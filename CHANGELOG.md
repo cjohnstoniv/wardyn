@@ -11,6 +11,14 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+## [0.11.2-rc.3] — 2026-12-08
+
+rc.3 carries every change of rc.2. `v0.11.2-rc.2` was tagged but not published: Apple's notarization of the macOS runner package outlasted the release job.
+
+### Fixed
+
+- The release job for the macOS runner package waits up to 75 minutes for Apple's notarization, up from 30.
+
 ## [0.11.2-rc.2] — 2026-12-08
 
 ### Fixed
