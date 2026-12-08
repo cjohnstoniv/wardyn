@@ -120,6 +120,7 @@
   - A `tools/call` for a blocked tool is refused.
   - A tool set to `approve_each` waits for a person, who sees the exact arguments.
   - Blocked tools are left out of the tool lists the server returns.
+  - A tool whose description changes after the run first listed it is left out of the list and its calls are refused ([POLICIES.md](POLICIES.md), MCP tool pins).
   - The server's credential is added by the proxy.
 - There is no seam to replace the broker.
 - It is per run and does not federate servers.

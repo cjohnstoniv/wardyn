@@ -1404,6 +1404,26 @@ What `approve_each` does not cover or costs:
 - A template keeps a component's `request_rules` as written. A run from it meets the same checks at create.
 - A run carries at most 16 host rule sets: its policy's, those other layers add, and one per component with rules. A run past that is refused `component_request_rules_limit` at create; nothing is trimmed.
 
+**MCP tool pins.** Wardyn pins each MCP tool a run lists. The first time a run's proxy sees a tool, it records a digest of the tool's whole entry (its description, input and output schemas, title and annotations; not `_meta`).
+
+- If a later list shows the tool with a different entry, the tool is left out of the list and calls to it are refused with `brokered:mcp:descriptor-changed`, until the entry matches again.
+- If a list names one tool twice, the first entry counts and the second is left out.
+- A tool whose schema nests deeper than 64 levels or repeats a key has no digest, so it is hidden in every pinned run and `wardyn mcp pin` refuses it.
+
+An admin can pin tools when attaching the server: `mcp.tool_pins` maps each tool name to its digest, and a pinned tool is checked against that pin on every run. `wardyn mcp pin tools.json` prints `{"tool_pins": {...}}` for the component's `mcp` block; it computes the map from a saved `tools/list` answer.
+
+```json
+{ "mcp": { "transport": "http", "url": "https://mcp.example.com/mcp", "tool_pins": {
+  "list_issues": "sha256:1f2e3d4c5b6a79880123456789abcdef0123456789abcdef0123456789abcdef"
+} } }
+```
+
+- At most 512 pins, and at most 512 tools per server are pinned per run. A tool past that is left out of the list.
+- Pinning detects a changed description; it does not detect a server that behaves differently under the same description.
+- A tool's `_meta` is not pinned: a client that shows `_meta` to the model shows text that is not pinned.
+- It covers servers Wardyn brokers (remote servers and servers in a sandbox of their own), not an MCP server running inside the agent's sandbox.
+- Every answer from a brokered MCP server is now read: a JSON answer over 10 MiB is refused; use an event stream for larger results.
+
 ## `workspace_mounts[]` — `WorkspaceMount`
 
 | Field | Type | Default | What it does |

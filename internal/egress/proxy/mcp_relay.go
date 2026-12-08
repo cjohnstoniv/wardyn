@@ -66,7 +66,7 @@ var mcpRelayTokenRE = regexp.MustCompile(`^[A-Za-z0-9_-]{43,}$`)
 func newMCPRelayServer(s MCPServerConfig) *mcpServer {
 	ap, _ := netip.ParseAddrPort(s.Relay.Addr)
 	relay := *s.Relay
-	return &mcpServer{key: s.Key, host: ap.Addr().Unmap().String(), port: int(ap.Port()), relay: &relay}
+	return &mcpServer{key: s.Key, host: ap.Addr().Unmap().String(), port: int(ap.Port()), relay: &relay, pins: s.ToolPins}
 }
 
 // validateRelay checks a relay server: no URL and no grant, its address a
@@ -131,10 +131,7 @@ func (x *mcpExchange) forwardRelay(w http.ResponseWriter, body []byte) {
 	callID := uuid.NewString()
 	out.Header.Set(gatewayCallIDHeader, callID)
 	stripSandboxRequestIDs(out.Header)
-	listActive := p.mcpListFilterActive(x.harness, s.key)
-	if listActive {
-		out.Header.Set("Accept-Encoding", "identity")
-	}
+	out.Header.Set("Accept-Encoding", "identity") // the tool list filter reads every answer
 	p.stampTrace(out, false)
 	callOf(out.Context()).Sent(p.now())
 	resp, err := p.controlTransport.RoundTrip(out)
@@ -172,7 +169,7 @@ func (x *mcpExchange) forwardRelay(w http.ResponseWriter, body []byte) {
 		http.Error(w, "the MCP server's sandbox refused this call", http.StatusBadGateway)
 		return
 	}
-	if listActive && !x.filterToolLists(w, resp, callID) {
+	if !x.filterToolLists(w, resp, callID) {
 		return
 	}
 	p.relayStreaming(w, resp)
