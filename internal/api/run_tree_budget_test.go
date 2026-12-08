@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -536,5 +537,45 @@ func TestHoldTreeKillsRunOnARunnerThatCannotHold(t *testing.T) {
 	r.wantKilledUnconfirmed(t, "a run on a runner that cannot hold", child)
 	if ev := findAudit(r.h.audit.snapshot(), child.ID, "run.budget.hold", "failure"); ev == nil || !strings.Contains(string(ev.Data), "the runner cannot hold") {
 		t.Errorf("the failure row = %+v, want the reason the runner cannot hold", ev)
+	}
+}
+
+// ctxAudit refuses a row written on a context that has ended, as a store write does.
+type ctxAudit struct{ audit.Recorder }
+
+func (a ctxAudit) Record(ctx context.Context, ev types.AuditEvent) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return a.Recorder.Record(ctx, ev)
+}
+
+// A hold confirmed as the push's time runs out still writes its success row: the row is written on a context the
+// push's end cannot cut. This does not prove the row survives a real store write that outlasts the kill's own bound.
+func TestHoldTreeWritesItsSuccessRowAsThePushRunsOut(t *testing.T) {
+	r := newTreeHoldRig(t, 1000)
+	child := r.run(t, &r.root, true)
+	r.srv.cfg.Audit = ctxAudit{r.srv.cfg.Audit}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// The first run is pushed last, after its children: its confirm is the one that lands as the time ends.
+	r.rn.answer = func(ref string, n *runner.ProxyNarrowing) (runner.ProxyNarrowState, error) {
+		if ref == r.root.SandboxRef {
+			cancel()
+		}
+		return echoHold(ref, n)
+	}
+	r.spend(t, child, 1000)
+	r.srv.holdTree(ctx, child.ID)
+	if ctx.Err() == nil {
+		t.Fatal("the first run was never pushed to, so the push's time never ended")
+	}
+	for name, run := range map[string]types.AgentRun{"a child": child, "the first run": r.root} {
+		if ev := findAudit(r.h.audit.snapshot(), run.ID, "run.budget.hold", "success"); ev == nil {
+			t.Errorf("%s: no run.budget.hold success row", name)
+		}
+		if got := r.state(t, run.ID); got != types.RunRunning {
+			t.Errorf("%s: state = %s, want it still RUNNING", name, got)
+		}
 	}
 }

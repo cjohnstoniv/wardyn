@@ -201,8 +201,11 @@ func (s *Server) holdTree(ctx context.Context, runID uuid.UUID) {
 		case !holdConfirmed(st, pushed):
 			s.holdTreeFailed(ctx, t, root.ID, "the proxy did not echo the hold")
 		default:
-			s.recordAudit(ctx, s.auditEvent(&t.ID, types.ActorSystem, "wardynd", "run.budget.hold", t.ID.String(), "success",
+			// A confirm that lands as the push's time runs out still leaves its row, on a context the push's cannot cut.
+			actx, acancel := holdDetached(ctx)
+			s.recordAudit(actx, s.auditEvent(&t.ID, types.ActorSystem, "wardynd", "run.budget.hold", t.ID.String(), "success",
 				mustJSON(map[string]any{"root_run_id": root.ID.String(), "outcome": "success"})))
+			acancel()
 		}
 	}
 }
@@ -227,11 +230,17 @@ func (s *Server) ownUsageReached(ctx context.Context, runID uuid.UUID, maxTokens
 	return ok && spent >= maxTokens
 }
 
+// holdDetached is ctx's values on a context the push's end cannot cut, bounded by the kill's own budget: what a
+// hold writes after the push, its audit rows and the kill, must not be lost to a push that ran out of time.
+func holdDetached(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), killCascadeTimeout)
+}
+
 // holdTreeFailed records a hold that did not take, then kills the run. Both run on a context cut loose from ctx and
 // bounded by the kill's own budget: ctx is the push's, and may be spent by the time a run is given up on. The kill
 // follows the run through moves between live states (a start that began after the run was read), as a person's does.
 func (s *Server) holdTreeFailed(ctx context.Context, run types.AgentRun, root uuid.UUID, reason string) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killCascadeTimeout)
+	ctx, cancel := holdDetached(ctx)
 	defer cancel()
 	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.budget.hold", run.ID.String(), "failure",
 		mustJSON(map[string]any{"root_run_id": root.String(), "outcome": "failure", "reason": reason})))

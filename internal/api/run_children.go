@@ -468,6 +468,13 @@ func (s *Server) childRunTreeBudget(ctx context.Context, rt store.RunTrees, c *c
 	rootCfg := pc
 	if root.ID != c.parent.ID {
 		cfgJSON, err := s.loadRunProxyConfig(ctx, root.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			// The config goes when the first run ends, so a first run that ended after the ancestors were read has
+			// none. No retry brings it back, so the child is refused as under an ended run, not told to try again.
+			if cur, gerr := s.cfg.Store.GetRun(ctx, root.ID); gerr == nil && isTerminalRunState(cur.State) {
+				return runError(http.StatusConflict, reasonChildRunParentEnded, childRunParentEndedMsg)
+			}
+		}
 		if err != nil {
 			return childRunUnreadable("the first run's proxy config", err)
 		}
