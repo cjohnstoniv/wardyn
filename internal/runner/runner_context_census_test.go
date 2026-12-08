@@ -56,6 +56,7 @@ var runnerContextCensus = map[runnerContextSite]runnerContextRow{
 	{"docker/winvm.go", "Driver.ProbeWindowsVM", "Background"}:                {1, ctxProbe},
 	{"docker/winvm.go", "Driver.createWinVM", "Background"}:                   {2, ctxCreate},
 	{"docker/winvm.go", "Driver.newWinVMRun", "Background"}:                   {1, ctxOwnHandle},
+	{"k8s/adoption.go", "Driver.startAdoptionRecheck", "Background"}:          {1, ctxOwnLoop},
 	{"k8s/canary_recheck.go", "Driver.startCanaryRecheck", "Background"}:      {1, ctxOwnLoop},
 	{"k8s/driver.go", "New", "Background"}:                                    {1, ctxBoot},
 	{"k8s/exec.go", "Driver.followExecOutput", "Background"}:                  {1, ctxOwnLoop},
