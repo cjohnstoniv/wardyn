@@ -38,6 +38,7 @@ type budgetRig struct {
 	buf   *bytes.Buffer
 	hits  *atomic.Int32
 	clock *budgetClock
+	up    *httptest.Server
 }
 
 func newBudgetRig(t *testing.T, b *ModelBudgetConfig, h http.HandlerFunc) *budgetRig {
@@ -56,7 +57,7 @@ func newBudgetRig(t *testing.T, b *ModelBudgetConfig, h http.HandlerFunc) *budge
 		Policy: CompilePolicy(types.RunPolicySpec{AllowedDomains: []string{anthropicHost, openaiHost}})})
 	clock := &budgetClock{t: time.Unix(1_000_000, 0)}
 	p.budget = newModelBudget(b, clock.now)
-	return &budgetRig{p: p, buf: buf, hits: hits, clock: clock}
+	return &budgetRig{p: p, buf: buf, hits: hits, clock: clock, up: up}
 }
 
 func answer(body string) http.HandlerFunc {
@@ -537,4 +538,39 @@ func TestModelBudgetClientCutExhausts(t *testing.T) {
 		t.Fatalf("usage rows %+v, want one partial stream_cut row", rows)
 	}
 	g.wantRefused(t, g.post(anthropicHost, "/v1/messages", budgetMsgBody), http.StatusForbidden, reasonBudgetExhausted, "permission_error", budgetUncountedEarlierCause)
+}
+
+// A call the gate admitted whose request went out in full and that never got an answer to meter ends the token
+// budget: the provider may have run it and nothing charged its tokens. A call that never left charges nothing.
+func TestModelBudgetUnansweredCall(t *testing.T) {
+	t.Run("the upstream resets the connection after reading the body", func(t *testing.T) {
+		g := newBudgetRig(t, &ModelBudgetConfig{MaxTokens: 1000}, func(w http.ResponseWriter, _ *http.Request) {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Errorf("hijack: %v", err)
+				return
+			}
+			_ = conn.Close()
+		})
+		if rec := g.post(anthropicHost, "/v1/messages", budgetMsgBody); rec.Code != http.StatusBadGateway {
+			t.Fatalf("status %d, want 502", rec.Code)
+		}
+		if done, cause := g.p.budget.exhausted(); !done || cause != budgetUncountedEarlierCause {
+			t.Fatalf("exhausted = %v (%q), want an ended budget", done, cause)
+		}
+		g.wantRefused(t, g.post(anthropicHost, "/v1/messages", budgetMsgBody), http.StatusForbidden, reasonBudgetExhausted, "permission_error", budgetUncountedEarlierCause)
+	})
+	t.Run("the dial fails before anything is sent", func(t *testing.T) {
+		g := newBudgetRig(t, &ModelBudgetConfig{MaxTokens: 1000}, answer(budgetAnthropic))
+		g.up.Close()
+		if rec := g.post(anthropicHost, "/v1/messages", budgetMsgBody); rec.Code != http.StatusBadGateway {
+			t.Fatalf("status %d, want 502", rec.Code)
+		}
+		if done, cause := g.p.budget.exhausted(); done || g.p.budget.spent != 0 {
+			t.Fatalf("exhausted = %v (%q) spent %d, want an untouched budget", done, cause, g.p.budget.spent)
+		}
+		if g.hits.Load() != 0 {
+			t.Fatalf("upstream hits = %d, want 0", g.hits.Load())
+		}
+	})
 }

@@ -333,6 +333,7 @@ func (p *Proxy) forwardInspectedLLM(w http.ResponseWriter, r *http.Request, host
 		gatewayToken = outReq.Header.Get(gatewayIdentityHeader)
 		outReq.Host = hostport
 		outReq.Header.Del("Host")
+		sent := markSent(outReq)
 		if hdr == nil && gatewayRoute == nil && !p.extraHeadersApply(host, port, upstreamURL.Scheme == "https") {
 			outReq = outReq.WithContext(withBareSend(outReq.Context())) // the agent's own credential, if any, goes as it is
 		}
@@ -348,6 +349,9 @@ func (p *Proxy) forwardInspectedLLM(w http.ResponseWriter, r *http.Request, host
 			if p.refuseH2Mismatch(w, p.shapeOf(r, host), err, ruleSourceUpstreamProtocolMismatch, seen, host, "llm upstream error") ||
 				p.answerPQRefusal(w, p.shapeOf(r, host), err, seen, host, port) {
 				return nil, false
+			}
+			if meteredSource(ruleSource) {
+				p.chargeUnanswered(r, host, port, "/"+rest, ruleSource == ruleSourceLLM || ruleSource == ruleSourceAzure, sent)
 			}
 			if p.sink != nil {
 				dl := p.denyDialFailed("builtin:dial-failed", p.reqOf(r, host, port), host, err, scanSummary)

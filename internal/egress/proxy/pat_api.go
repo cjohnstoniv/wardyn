@@ -365,8 +365,12 @@ func (p *Proxy) forwardAPIDoor(w http.ResponseWriter, r *http.Request, host stri
 		}
 	}
 
+	sent := markSent(out)
 	resp, err := p.sendAPIDoor(d, out)
 	if err != nil {
+		if d.sign != nil && bedrockServiceLabel(p.sigv4.scopes[hostKey(host)].service) {
+			p.chargeUnanswered(r, host, port, out.URL.Path, false, sent) // the same call meterUsage reads below
+		}
 		p.failUpstream(w, err, &egress.DecisionLog{Request: p.reqOf(r, host, port), GatewayCallID: callID}, host, far+" api upstream error")
 		return
 	}
