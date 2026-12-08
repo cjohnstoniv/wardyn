@@ -16,7 +16,7 @@
 #   - the first message of -adoption-pod-create equals the Go constant msgAdoptionCreateRefused once
 #     internal/runner/k8s/adoption.go exists, and the literal below until then;
 #   - -adoption-pod-released matches the pod subresources and has no policy-level match condition, so the ephemeral
-#     container and resize refusals hold for a held pod too;
+#     container and resize refusals hold for a held pod too; it freezes labels whole and annotations only under wardyn.dev/;
 #   - each refusal names its fix: not a DNS-1123 label, a duplicate, the runs namespace, the release namespace,
 #     Kubernetes 1.29, k8s.rbac.create=false.
 # `make helm-lint` runs it. Needs helm and yq (mikefarah v4).
@@ -148,6 +148,14 @@ fi
 pol='select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "r-wardyn-adoption-pod-released")'
 [[ "$(y "$pol | .spec.matchConstraints.resourceRules[0].resources | join(\",\")" "$TMP/on.out")" == "pods,pods/status,pods/ephemeralcontainers,pods/resize" ]] \
   || die "released: the policy does not match pods, pods/status, pods/ephemeralcontainers and pods/resize"
+# Labels are frozen whole; annotations only under wardyn.dev/, so a network plugin's pod-start patch is not refused.
+[[ "$(y "$pol | .spec.validations[2].expression" "$TMP/on.out")" == "!variables.released || (has(oldObject.metadata.labels) == has(object.metadata.labels) && (!has(object.metadata.labels) || oldObject.metadata.labels == object.metadata.labels))" ]] \
+  || die "released: the labels are not frozen whole after release"
+ann="$(y "$pol | .spec.validations[3].expression" "$TMP/on.out")"
+[[ "$ann" == '!variables.released || (('* && "$ann" == *"filter(k, k.startsWith('wardyn.dev/'))"* && "$ann" != *"metadata.annotations == "* ]] \
+  || die "released: the annotation freeze is not limited to keys under wardyn.dev/"
+[[ "$(grep -o "startsWith('wardyn.dev/')" <<<"$ann" | wc -l)" == 2 ]] \
+  || die "released: the annotation freeze does not check both the removed or changed keys and the added keys"
 [[ "$(y "$pol | .spec.matchConditions | length" "$TMP/on.out")" == 0 ]] \
   || die "released: the policy has a match condition, so the subresource refusals would not hold on a held pod"
 [[ "$(y "$pol | .spec.validations[0].expression + \" | \" + .spec.validations[1].expression" "$TMP/on.out")" == "request.subResource != 'ephemeralcontainers' | request.subResource != 'resize'" ]] \

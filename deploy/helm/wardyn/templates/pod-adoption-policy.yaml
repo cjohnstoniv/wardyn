@@ -19,9 +19,10 @@ kubernetes.io/metadata.name:
    anything else a pod update can still change (the same hand list as the agent-sandbox policy: CEL cannot express "spec
    equal apart from schedulingGates"). While the gate is held, anyone may still update the pod; wardynd checks the pod
    again at release. There is no owner check: an adopted pod may have any owner.
-3. -adoption-pod-released closes the pod after release. Once the gate is gone, labels, annotations and the images of
-   containers and init containers may not change, on the pod or through its status subresource: the run's labels select
-   the run's NetworkPolicy and the proxy's ingress peer, so a relabelled pod would borrow another run's network path.
+3. -adoption-pod-released closes the pod after release. Once the gate is gone, labels, the annotations under
+   wardyn.dev/ and the images of containers and init containers may not change, on the pod or through its status
+   subresource: the run's labels select the run's NetworkPolicy and the proxy's ingress peer, so a relabelled pod would
+   borrow another run's network path, and the wardyn.dev/ annotations carry the run's ticket and Wardyn's own marks.
    An ephemeral container and a resize are refused for EVERY pod in the namespace, held or released, since either adds
    or changes a process the check did not see.
 4. -adoption-netpol closes the network. NetworkPolicy allows are additive, so a policy anyone else adds in a governed
@@ -166,8 +167,11 @@ spec:
       message: "a pod in a Wardyn governed namespace may not be resized in place"
     - expression: "!variables.released || (has(oldObject.metadata.labels) == has(object.metadata.labels) && (!has(object.metadata.labels) || oldObject.metadata.labels == object.metadata.labels))"
       message: "a pod Wardyn has released may not change its labels"
-    - expression: "!variables.released || (has(oldObject.metadata.annotations) == has(object.metadata.annotations) && (!has(object.metadata.annotations) || oldObject.metadata.annotations == object.metadata.annotations))"
-      message: "a pod Wardyn has released may not change its annotations"
+    # The annotation freeze is narrow on purpose: a network plugin or a service mesh patches a pod's annotations as the
+    # pod starts (a pod IP, a network status), and a freeze on every key would refuse those writes and break the pod.
+    # Only keys under wardyn.dev/, the prefix Wardyn writes, are frozen: none may be added, changed or removed.
+    - expression: "!variables.released || ((!has(oldObject.metadata.annotations) || oldObject.metadata.annotations.filter(k, k.startsWith('wardyn.dev/')).all(k, has(object.metadata.annotations) && k in object.metadata.annotations && object.metadata.annotations[k] == oldObject.metadata.annotations[k])) && (!has(object.metadata.annotations) || object.metadata.annotations.filter(k, k.startsWith('wardyn.dev/')).all(k, has(oldObject.metadata.annotations) && k in oldObject.metadata.annotations)))"
+      message: "a pod Wardyn has released may not add, change or remove an annotation under wardyn.dev/"
     - expression: "!variables.released || (oldObject.spec.containers.map(c, c.image) == object.spec.containers.map(c, c.image) && (has(oldObject.spec.initContainers) == has(object.spec.initContainers) && (!has(object.spec.initContainers) || oldObject.spec.initContainers.map(c, c.image) == object.spec.initContainers.map(c, c.image))))"
       message: "a pod Wardyn has released may not change the image of a container or init container"
 ---
