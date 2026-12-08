@@ -60,7 +60,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	}
 	// The start's phases are timed from here (metrics_latency.go).
 	dispatchedAt := s.cfg.Now()
-	p.modelLimit = ceiling.modelLimit // from the ceiling alone, whatever the lane passed
+	p.modelLimit, p.modelBudget = ceiling.modelLimit, ceiling.modelBudget // from the ceiling alone, whatever the lane passed
 	// Only the values a phase below REBINDS get a local alias; everything else is
 	// read straight off p (the named-field struct is already self-documenting).
 	policy := p.Policy // local copy; the phases below mutate policy.AllowedDomains
@@ -328,7 +328,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	withheldFrom := slices.Clone(injections) // the rules before the ceiling, for the gateway entries it leaves unpaired
 	allGrantRows := grantRows                // before the ceiling drops any: a withheld grant's read_refs still narrow
 	grantRows, unboundInjections := s.reassertCeilingDenies(ctx, run, &policy, &injections, ceiling, layers, grantRows, &p, sandboxEnv, &llm, &plan.bedrockMITMHosts, &p.Components.MITMHosts)
-	plan.bedrockMITMHosts = keepModelGatewayInterception(p.modelLimit.set(), plan, pruneWithheldGatewayInterception(withheldFrom, injections, plan.bedrockMITMHosts))
+	plan.bedrockMITMHosts = keepModelGatewayInterception(p.modelLimit.set() || p.modelBudget.set(), plan, pruneWithheldGatewayInterception(withheldFrom, injections, plan.bedrockMITMHosts))
 	withdrawADOLane(withholding{deny: ceiling.deny, layers: layers}, &ado, &policy, p.Policy.AllowedDomains) // no gate or interception entry ships for a withdrawn lane
 	plan.withdrawSigV4(signsBedrock, llm)
 	azureARM := plan.azureCLI.closeWithheld(&policy, injections) // the door, decided once; one the ceiling withheld takes its hosts with it
@@ -547,9 +547,9 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			ProviderDeployments: plan.providerDeployments,
 			ProviderNames:       plan.providerNames,
 			AliasOrigins:        plan.aliasOrigins, // each provider alias's gateway; nil without aliases
-			// The governed allowed-models list every hosted model request is held to; nil, so no key is
-			// written, when no limit binds the run. Never an empty list.
-			ModelLimit: plan.modelLimit,
+			// The governed allowed-models list every hosted model request is held to, and the governed model budget;
+			// nil, so no key is written, when none binds the run. Never an empty list.
+			ModelLimit: plan.modelLimit, ModelBudget: p.modelBudget.proxyConfig(),
 			// The routes that carry the run's signed identity; nil, so no key is written, with identity off.
 			GatewayIdentity: gatewayRoutes,
 			// What the brokered-LLM 404 says when this run reaches that route

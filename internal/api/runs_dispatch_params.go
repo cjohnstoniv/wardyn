@@ -154,4 +154,6 @@ type dispatchParams struct {
 	// modelLimit is the run's governed allowed-models limit. Never set by a caller: dispatchRun copies it
 	// from the required ceiling before any phase reads it, so a lane cannot leave it out.
 	modelLimit allowedModelsLimit
+	// modelBudget is the run's governed model budget, copied from the ceiling beside modelLimit.
+	modelBudget modelBudgetLimit
 }

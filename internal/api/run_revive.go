@@ -242,7 +242,7 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 	sealPerEntryRules(cfg, layers) // the restriction's push and tool rules, in the form the config carries
 	// A restriction can add review paths to a run stored without any, so the removal hold is raised here and
 	// the runner's settings are checked again for it, before the claim. It is never lowered.
-	if rerr := s.reviveRaisedHoldRefusal(run, cfg); rerr != nil {
+	if rerr := s.reviveHoldOrBudgetRefusal(ctx, run, cfg, actorType, actor); rerr != nil {
 		return reviveResult{}, rerr
 	}
 	reassertDenyAllPushes(cfg, layers) // before revivePATNarrowing reads it

@@ -265,6 +265,7 @@ var runFoldSteps = []runFoldStep{
 	{(*Server).stepDenyLists, foldAll},
 	{(*Server).stepAWSCLIProfile, foldAll},
 	{(*Server).stepAllowedModelsChecked, foldAll},
+	{(*Server).stepModelBudgetMetered, foldAll},
 	{(*Server).stepAutonomy, foldAll},
 	{(*Server).stepToolPolicy, foldAll},
 	{(*Server).stepNoNetwork, foldAll},
