@@ -353,8 +353,8 @@ const (
 	// refused the run. A runner names it only when its run proxies' image knows the key, by trace's rule.
 	ProxySettingTLSPostQuantum = "tls_post_quantum"
 	// ProxySettingGitReadRefs is git_read_refs, the ref-scoped repositories of the run's GitHub git route. Dropped, a
-	// ref-scoped repository would be fetched unscoped, so such a runner is refused the run. A runner names it only
-	// when its run proxies' image knows the key, by trace's rule.
+	// ref-scoped repository would be fetched unscoped, so such a runner is refused the run. An older proxy image
+	// refuses the config at start.
 	ProxySettingGitReadRefs = "git_read_refs"
 )
 

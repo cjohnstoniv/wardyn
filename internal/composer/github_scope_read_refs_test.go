@@ -37,6 +37,7 @@ func TestClampGitHubScopeMeetsReadRefs(t *testing.T) {
 		{"none under a scoped ceiling takes the ceiling's", ``, `["refs/heads/main"]`, &[]string{"refs/heads/main"}, true},
 		{"wider proposal is cut to the ceiling's", `["refs/heads/*"]`, `["refs/heads/main"]`, &[]string{"refs/heads/main"}, true},
 		{"narrower proposal stands", `["refs/heads/main"]`, `["refs/heads/*"]`, &[]string{"refs/heads/main"}, false},
+		{"unsorted proposal within the ceiling is sorted without a warning", `["refs/heads/b","refs/heads/a"]`, `["refs/heads/*"]`, &[]string{"refs/heads/a", "refs/heads/b"}, false},
 		{"both none stay none", ``, ``, nil, false},
 		{"proposal under no ceiling stands", `["refs/heads/main"]`, ``, &[]string{"refs/heads/main"}, false},
 	} {

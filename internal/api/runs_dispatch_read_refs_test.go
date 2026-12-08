@@ -50,6 +50,18 @@ func TestGitReadRefs(t *testing.T) {
 			t.Fatalf("gitReadRefs = %v, want only refs/heads/main", got)
 		}
 	})
+	t.Run("a grant the ceiling withholds still narrows", func(t *testing.T) {
+		kept := readRefsGrantRow(a, `{"repos":["acme/app"]}`)
+		withheld := readRefsGrantRow(b, `{"repos":["acme/app"],"read_refs":["refs/heads/main"]}`)
+		grants := map[string]uuid.UUID{"acme/app": a}
+		if got := gitReadRefs([]types.CredentialGrant{kept}, grants); got != nil {
+			t.Fatalf("gitReadRefs over the kept rows = %v, want nil (the premise: no narrowing left)", got)
+		}
+		got := gitReadRefs([]types.CredentialGrant{kept, withheld}, grants)
+		if !slices.Equal(got["acme/app"], []string{"refs/heads/main"}) {
+			t.Fatalf("gitReadRefs over every stored row = %v, want only refs/heads/main", got)
+		}
+	})
 	t.Run("an undecodable scope reads nothing", func(t *testing.T) {
 		got := gitReadRefs([]types.CredentialGrant{readRefsGrantRow(a, `{"repos":["acme/app"],"read_refs":"main"}`)}, map[string]uuid.UUID{"acme/app": a})
 		refs, ok := got["acme/app"]

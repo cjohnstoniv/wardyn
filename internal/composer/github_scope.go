@@ -6,7 +6,6 @@ package composer
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -49,7 +48,7 @@ func clampGitHubScope(proposed, ceiling json.RawMessage, warns *[]string) json.R
 		}
 	}
 	met := types.MeetGitHubReadRefs(p.ReadRefs, c.ReadRefs)
-	if c.ReadRefs != nil && (p.ReadRefs == nil || !slices.Equal(*p.ReadRefs, *met)) {
+	if c.ReadRefs != nil && types.GitHubReadRefsWithin(p.ReadRefs, c.ReadRefs) != nil {
 		*warns = append(*warns, "github grant: read_refs narrowed to the operator's")
 	}
 	p.ReadRefs = met
