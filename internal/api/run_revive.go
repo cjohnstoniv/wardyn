@@ -146,7 +146,7 @@ func (s *Server) handleReviveRun(w http.ResponseWriter, r *http.Request) {
 // reviveFromRequest refuses a Windows VM run and applies the local-mode rule, then revives run. startAgent
 // allows a run lost to a reboot, whose agent must be started again. edits are an egress edit's (run_egress_edit.go).
 func (s *Server) reviveFromRequest(r *http.Request, run types.AgentRun, startAgent bool, edits ...liveEgressEdit) (reviveResult, *reviveError) {
-	if rf := windowsVMDoorRefusal(run, "revive"); rf != nil {
+	if rf := firstRefusal(windowsVMDoorRefusal(run, "revive"), s.adoptedRunDoorRefusal(r.Context(), run, "revive")); rf != nil {
 		return reviveResult{}, reviveRefused(rf.status, rf.body.Reason, rf.body.Error)
 	}
 	actorType, actor := actorFromRequest(r)

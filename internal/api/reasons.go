@@ -771,6 +771,10 @@ const reasonRunnerLocalModelPort = "runner_local_model_port_not_allowed"
 // runtime (sandboxCreateFailure, runner.ErrGvisorMonitorUnavailable): the run.create failure row's reason.
 const reasonGvisorMonitorUnavailable = "gvisor_monitor_unavailable"
 
+// A run that adopts a pod, failed because the pod its platform created did not match the run, a second pod carried its
+// ticket, or none appeared before the start deadline (sandboxCreateFailure, runner.ErrAdoptionRefused).
+const reasonPodAdoptionRefused = "pod_adoption_refused"
+
 // A request with no session and no bearer on a deployment with single sign-on and no admin token
 // (sessionRejectionResponse): the caller has to sign in.
 const reasonSignInRequired = "sign_in_required"

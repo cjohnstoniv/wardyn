@@ -938,7 +938,7 @@ func (s *Server) handleResumeRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrSuperAdmin)
-	if !ok {
+	if !ok || s.adoptedRunDoorRefusal(r.Context(), run, "resume").write(s, w, r) {
 		return
 	}
 	if run.State != types.RunRunning || runIsKept(run) || run.SandboxRef == "" {

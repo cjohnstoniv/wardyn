@@ -274,7 +274,7 @@ func TestAdoptedStepPodAdoption(t *testing.T) {
 		w := httptest.NewRecorder()
 		req := adoptedRequest()
 		f := &runFold{mode: foldCreate, w: w, r: httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil).WithContext(capsCtx), req: &req}
-		refused(t, w, s.stepPodAdoption(f, nil), "this server does not run adopted pods yet")
+		refused(t, w, s.stepPodAdoption(f, nil), "no governed namespace for adopted pods")
 	})
 	t.Run("a pool", func(t *testing.T) {
 		_, w, ok := stepAdopted(t, newServer(types.RunnerPoolDefaults{}, true), adoptedRequest(), foldCreate, runPlacement{pooled: true}, true)

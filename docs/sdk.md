@@ -823,7 +823,7 @@ A `wardyn/v1` document with `kind: Run` is a draft of one run. Its `intent` hold
 - The images follow the same grants and image admission as any image you name; an ungranted one is `403` naming `workload.containers[i]`, and the admitted pin replaces the image the run keeps.
 - Wardyn creates, mounts and starts nothing for an adopted run, so a request that also names `interactive`, `startup`, `tools`, a repository, workspace, drive, local folder, `start_folder`, `containers`, `image`, `devcontainer_repo`, `machine_kind`, `gpu`, `shape`, `components`, `inputs`, `service`, a schedule (`start_at`) or a runner or pool (`placement`, `runner_id`, `runner_pool_id`) is `422` `request_field_unavailable` naming the field.
 - A governance profile with `deny_task_mode_exec` refuses it: a pod your platform creates runs what its image runs, unattended, the way exec does.
-- The run is a background run, so its interactive doors (terminal, exec, pause, resume, revive, move) refuse.
+- A run that adopts a pod answers `422` `request_field_unavailable` on the routes that would act inside the pod or replace its proxy while the pod's network policy still names the old one: pause, resume, move, revive, exec, computer-folder bring-back and `PATCH` egress. This is a refusal of each route for these runs, not the background setting; the background setting closes the terminal, SSH and desktop doors.
 
 The `201` carries `adoption_ticket` once, and `adoption`. The ticket is 32 random bytes, base64url without padding (43 characters); Wardyn keeps only its SHA-256. Read it from the `201` and put it in the pod's `wardyn.dev/run-ticket` annotation. It is not in `GET /runs/{id}`, the audit or any kept answer. A lost ticket cannot be read again: create a new run.
 
@@ -839,7 +839,7 @@ An adopted create refuses these, each `422` `request_field_unavailable` unless n
 
 | `field` | Why |
 |---|---|
-| `workload.namespace` | The server does not run adopted pods yet, or does not list the namespace as ready, or the run's placement is a runner pool |
+| `workload.namespace` | This server's Kubernetes cluster has no governed namespace, or does not list this one, or lists it as not ready (the answer carries the refusal), or the run's placement is a runner pool |
 | `workload.namespace` | "your organisation requires session recording, which Wardyn cannot do inside a pod it did not create" |
 | `workload.namespace` | "adopted pods need WARDYN_START_AFTER_READBACK on, so the run's proxy is proven before the pod starts" |
 | `Idempotency-Key` | "an adopted run's answer carries a one-time ticket, so it cannot be kept for a replay; create it without an Idempotency-Key" |
@@ -1198,6 +1198,7 @@ start.
 | `invalid_cut_in_flight_param` | `DELETE /admin/delegates/{id}`, `400`: `cut_in_flight` is not `true` or `false`, is given twice, or the query does not parse. Nothing was revoked. |
 | `runner_local_model_port_not_allowed` | The `reason` on a run's `run.create` failure row: the run's local model server is on a port the runner's person has not allowed with `--local-model-port`. A revive of such a run is refused `409` with it. |
 | `gvisor_monitor_unavailable` | The `reason` on a run's `run.create` failure row: the run asks for gVisor runtime monitoring and where it was placed has no `runsc-trace` runtime ([gVisor runtime monitoring](operations/gvisor-runtime-monitoring.md)). |
+| `pod_adoption_refused` | The `reason` on an adopted run's `run.create` failure row, and its failure hint: the pod your platform created for the run did not match it ("the pod your platform created for this run did not match it: <field>. Wardyn did not start it."), or no pod carrying the run's ticket appeared before the start deadline ("no pod carrying this run's ticket appeared in <namespace> before the start deadline"). The pod was not started; `GET /runs/{id}` shows `adoption.state` `refused`. |
 | `node_record_invalid` | `POST /runs/{id}/node-record`, `400`: `attestation` is not `node_powered_off` or `no_prior_holder`, `source` is not `provider_console`, `management_controller` or `other`, `source_id` is missing, longer than 256 characters or holds control characters, or `tuple` is missing. |
 | `node_record_refused` | `POST /runs/{id}/node-record`, `409`: the run is not held as containment pending, the runner's record (`tuple`) changed since the form was loaded, `no_prior_holder` was sent after a recorded name reuse or for a run with a causal node association, or another stop for the run already waits for its runner. A held record whose run moved before its approval is refused at the approval the same way. |
 | `node_record_human_only` | `POST /runs/{id}/node-record`, `403`: the admin token or an API token made it, or approved a held one (a node record is made and approved from a signed-in session), or the record needs two people and the server runs in local mode, which cannot show who they are. |

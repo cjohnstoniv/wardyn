@@ -115,6 +115,9 @@ func (s *Server) handleRunExec(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if s.adoptedRunDoorRefusal(r.Context(), run, "exec").write(s, w, r) { // a pod the platform created takes no command from here
+		return
+	}
 	// The governance door, exempt for a super admin as sshAuth's deny_interactive door is: a super admin is
 	// past getRunForEntry only on their own run or an operator-owned one, so the exemption cannot reach a
 	// person's run. A helper under a support grant is never exempt, whatever the profile or GovernAdminRuns

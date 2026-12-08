@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
@@ -41,19 +42,54 @@ const (
 // adoptionTicketBytes is the ticket's size before encoding.
 const adoptionTicketBytes = 32
 
-// podAdoptionReady says whether a pod in namespace can be adopted on the run's placement: the control-plane
-// Kubernetes substrate publishes the capability with this namespace ready. It is a seam: no substrate publishes
-// the capability yet, so it answers no, and a test sets adoptionReady to reach the checks behind it.
+// podAdoptionSupport is the pod-adoption capability this server's own substrate publishes: nil when it publishes none,
+// when no substrate is wired or when its capabilities cannot be read now, each of which is no governed namespace.
+func (s *Server) podAdoptionSupport(ctx context.Context) *runner.PodAdoptionSupport {
+	if s.cfg.Runner == nil {
+		return nil
+	}
+	caps, err := s.cfg.Runner.Capabilities(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "api: could not read the substrate's pod adoption capability", "error", err)
+		return nil
+	}
+	return caps.PodAdoption
+}
+
+// podAdoptionReady says whether a pod in namespace can be adopted on the run's placement. It is true only when the
+// placement is this server's own Kubernetes substrate (not a runner pool, whose runners cannot hold a pod in a
+// governed namespace), that substrate lists namespace as governed, and the namespace is ready. Otherwise the sentence
+// names which of those failed, and for a namespace that is not ready it carries the refusal. A test sets
+// adoptionReady to answer in its place.
 func (s *Server) podAdoptionReady(ctx context.Context, place runPlacement, namespace string) (bool, string) {
 	if s.adoptionReady != nil {
 		return s.adoptionReady(ctx, place, namespace)
 	}
-	return false, "this server does not run adopted pods yet"
+	if place.pooled {
+		return false, "an adopted run runs on this server's own Kubernetes cluster, not on a runner"
+	}
+	sup := s.podAdoptionSupport(ctx)
+	if sup == nil || len(sup.Namespaces) == 0 {
+		return false, "this server's Kubernetes cluster has no governed namespace for adopted pods (set k8s.adoption.namespaces)"
+	}
+	for _, n := range sup.Namespaces {
+		if n.Name != namespace {
+			continue
+		}
+		if n.Ready {
+			return true, ""
+		}
+		return false, fmt.Sprintf("governed namespace %q is not ready for adopted pods: %s", namespace, n.Refusal)
+	}
+	return false, fmt.Sprintf("%q is not a governed namespace of this server; its governed namespaces are: %s", namespace, podAdoptionNamespaces(sup))
 }
 
-// podAdoptionRuntimeClass is the runtime class the platform names in the pod for the run's enforced class, from
-// the same published capability as podAdoptionReady; "" while none is published.
-func (s *Server) podAdoptionRuntimeClass(_ context.Context, _ types.ConfinementClass) string {
+// podAdoptionRuntimeClass is the RuntimeClass name the platform puts in the pod for the run's enforced class, from the
+// capability podAdoptionReady reads; "" while none is published or the class has none.
+func (s *Server) podAdoptionRuntimeClass(ctx context.Context, class types.ConfinementClass) string {
+	if sup := s.podAdoptionSupport(ctx); sup != nil {
+		return sup.RuntimeClassNames[class]
+	}
 	return ""
 }
 

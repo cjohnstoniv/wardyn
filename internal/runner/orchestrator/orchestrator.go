@@ -427,8 +427,8 @@ func (o *Orchestrator) Capabilities(ctx context.Context) (runner.Capabilities, e
 			enforcement = cs.EphemeralDiskEnforcement
 		}
 	}
-	caps.UserDrives = drives
-	caps.ManagedFiles = managed
+	caps.UserDrives, caps.ManagedFiles = drives, managed
+	caps.PodAdoption = o.podAdoption(ctx, locals) // the routing substrate's alone, never merged
 	caps.ExtraContainers, caps.GatedStart, caps.RecordingOnly = extras, gated, recOnly
 	caps.GatedStartRefusal = strings.Join(gatedRefusals, "; ")
 	caps.MCPSandboxKinds = mcpKinds

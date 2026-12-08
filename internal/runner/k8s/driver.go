@@ -664,6 +664,8 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 		UntaintedPools:  d.untaintedPools,
 		AnyNodeClasses:  d.anyNodeClasses,
 		Hardening:       d.hardening(ctx),
+		// The governed namespaces and each one's readiness, read from the cached answers: no call to the cluster.
+		PodAdoption: d.podAdoptionSupport(classes),
 		// Exec (exec.go's recordCmd) wraps the ephemeral-container argv with
 		// wardyn-rec via the masked brokered proxy upload — the only path
 		// this substrate supports, since mounts (and shared-volume delivery)

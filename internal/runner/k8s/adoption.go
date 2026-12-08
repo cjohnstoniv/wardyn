@@ -26,6 +26,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes"
+
+	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // Governed namespaces (Config.AdoptionNamespaces): pods a platform's own controller creates there are held at
@@ -314,6 +317,32 @@ func (d *Driver) adoptionReady(ns string) (bool, string) {
 		return false, adoptionNotChecked
 	}
 	return st.ready, st.refusal
+}
+
+// podAdoptionSupport is what Classes publishes for pods a platform creates: each governed namespace with its cached
+// readiness answer, and the RuntimeClass name the platform's controller puts in the pod for each class offered. The
+// names are the pins Classes has just read the cluster for (a class that failed that read is not in classes), so
+// nothing here calls the cluster. Nil when no namespace is governed.
+func (d *Driver) podAdoptionSupport(classes []types.ConfinementClass) *runner.PodAdoptionSupport {
+	if len(d.cfg.AdoptionNamespaces) == 0 {
+		return nil
+	}
+	out := &runner.PodAdoptionSupport{RuntimeClassNames: make(map[types.ConfinementClass]string, len(classes))}
+	for _, ns := range d.cfg.AdoptionNamespaces {
+		ready, why := d.adoptionReady(ns)
+		n := runner.PodAdoptionNamespace{Name: ns, Ready: ready}
+		if !ready {
+			n.Refusal = why
+		}
+		out.Namespaces = append(out.Namespaces, n)
+	}
+	for _, c := range classes {
+		out.RuntimeClassNames[c] = "" // the default class names none
+		if c != types.CC1 {
+			out.RuntimeClassNames[c] = d.cfg.ConfinementRuntimes[c]
+		}
+	}
+	return out
 }
 
 // refreshAdoptionNamespace reads ns once and stores the answer, logging a change of readiness once. A read cut

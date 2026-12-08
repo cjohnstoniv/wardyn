@@ -39,7 +39,7 @@ func (s *Server) handleMoveRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrSuperAdmin)
-	if !ok {
+	if !ok || s.adoptedRunDoorRefusal(r.Context(), run, "move").write(s, w, r) {
 		return
 	}
 	if !s.moveOn(r.Context()) {

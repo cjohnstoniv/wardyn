@@ -40,6 +40,7 @@ const (
 	auditStepAWSSSORedeem       = "Redeem AWS SSO refresh token"
 	auditStepBedrockInjectGrant = "Record Bedrock bearer inject grant"
 	auditStepBuildRunImage      = "Build run image"
+	auditStepReadPodAdoption    = "Read pod adoption"
 	auditStepCollectExec        = "Collect exec result"
 	auditStepContainEndedRun    = "Cut ended run's agent"
 	auditStepCreateSandbox      = "Create sandbox"

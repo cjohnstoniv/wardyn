@@ -97,6 +97,9 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	if !s.claimDispatch(ctx, run) {
 		return
 	}
+	if !s.loadPodAdoption(ctx, &run) { // an adopted run's terms, read once; a failed read fails the run
+		return
+	}
 
 	// The run's masking manifest opens before any value is resolved and completes
 	// before the sandbox exists (mask_manifest.go); a resident value needs a runner that holds one.
@@ -702,6 +705,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	if !s.completeSpecKeepFinal(ctx, createCtx, run, policy, grantRows, p.PATBroker, &spec, &resident, mcpd, layers, ceiling, siteCfg, siteCfgErr, stopCreateLease) {
 		return
 	}
+	applyPodAdoption(&spec, run) // after every writer of the spec: the platform's pod takes none of their additions
 	s.keepRunSandboxSpec(ctx, run.ID, spec, resident, orgConfigKeys, agentPolicy)
 	if !s.admitAndStampPolicy(ctx, run, ceiling, siteCfg, siteCfgErr, &spec, orgConfigKeys, llm, p, &envelope, stopCreateLease) {
 		return
@@ -970,10 +974,11 @@ func (s *Server) createRunSandbox(ctx, createCtx context.Context, run types.Agen
 		// Conditional: only mark FAILED if still STARTING. A kill landing between the
 		// entry claim and this failure moved the run to KILLED — don't clobber that
 		// terminal state (mirrors the STARTING->RUNNING guard in dispatchRun).
-		hint, reason := sandboxCreateFailure(err)
+		hint, reason := createFailureHint(run, err)
 		s.failAndRevoke(ctx, run.ID, types.RunStarting, hint)
 		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
 			run.ID.String(), "failure", mustJSON(map[string]any{"error": auditStep(ctx, auditStepCreateSandbox, err, slog.String("run_id", run.ID.String())), "reason": reason})))
+		s.recordPodAdoptionFailure(ctx, run, err)
 		s.unoweAgentCast(ctx, run)
 		return execution, sb, start, false
 	}

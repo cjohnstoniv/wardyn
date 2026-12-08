@@ -159,7 +159,7 @@ func (s *Server) handleEditRunEgress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrSuperAdmin)
-	if !ok || windowsVMDoorRefusal(run, "egress edit").write(s, w, r) { // before an in-place narrow, which never revives
+	if !ok || firstRefusal(windowsVMDoorRefusal(run, "egress edit"), s.adoptedRunDoorRefusal(r.Context(), run, "egress edit")).write(s, w, r) { // before an in-place narrow, which never revives
 		return
 	}
 	var req egressEditRequest
