@@ -73,6 +73,9 @@ var errImageAdmissionSiteUnreadable = errors.New("read the site config for image
 // stepImageAdmission holds a governed member's image to image admission (images.admission and the
 // profile's required_image_signers), at create and Review. The preview makes no registry read.
 func (s *Server) stepImageAdmission(f *runFold, rec *foldRecorder) bool {
+	if isAdoptedRun(*f.req) {
+		return true // the pod runs its own images, admitted per container (stepContainerAdmission); no agent image
+	}
 	v, warning, refusal := s.imageAdmission(f.r, *f.req, f.carriedImage, f.ceiling.Limits.RequiredImageSigners, f.mode == foldCreate)
 	if refusal.write(s, f.w, f.r) {
 		return false

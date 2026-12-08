@@ -265,6 +265,9 @@ type AgentRun struct {
 	// Containers are the run's extra containers (run_containers). Set on the row create returns and on the
 	// 201; a read of the run does not load them (store.RunContainers does).
 	Containers []RunExtraContainer `json:"containers,omitempty"`
+	// PodAdoption is the terms of a run that adopts a pod Wardyn released (run_pod_adoptions). Set on the row
+	// create returns; a read of the run does not load it (store.RunPodAdoption does).
+	PodAdoption *RunPodAdoption `json:"-"`
 	// Interactive marks a human-driven run: sandbox comes up RUNNING, no task exec'd, no completion watcher.
 	Interactive bool `json:"interactive"`
 	// Experience is the canonical run mode chosen at launch (0.9 New Run), frozen at create and never re-derived. Empty for a run from an older client or before 0.9;
