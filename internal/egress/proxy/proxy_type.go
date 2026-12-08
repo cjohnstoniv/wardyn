@@ -106,6 +106,10 @@ type Proxy struct {
 	// trust for the /wardyn/gh/ route — a repo absent here is 403. Empty/nil ==
 	// no repo brokered (the route always 403s). See git_broker.go.
 	gitGrants map[string]uuid.UUID
+	// gitReadRefs is Options.GitReadRefs, keys lowercased: a key present makes that repository ref-scoped
+	// (git_refscope.go). refTips holds the object ids the proxy has let through as tips of readable refs.
+	gitReadRefs map[string][]string
+	refTips     refTipCache
 	// gitPushWithheld is Options.GitPushWithheld, keys lowercased (refuseWithheldPush).
 	gitPushWithheld map[string]string
 	// viaOrgRoutes are the destinations forwarded to the organisation (via_org.go).

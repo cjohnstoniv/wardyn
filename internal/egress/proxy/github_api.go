@@ -148,6 +148,10 @@ func (p *Proxy) serveGitHubAPI(w http.ResponseWriter, r *http.Request, host stri
 		p.refuseGitHubAPI(w, r, host, port, why)
 		return
 	}
+	if why := p.refScopedAPIRefusal(v); why != "" {
+		p.refuseGitHubAPI(w, r, host, port, why)
+		return
+	}
 	grantID, ok := p.ghAPI.grantFor(v)
 	if !ok {
 		p.refuseGitHubAPI(w, r, host, port, gitHubAPIRefusedPrefix+"no grant of this run covers "+v.Owner+".")

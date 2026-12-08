@@ -123,6 +123,11 @@ type Config struct {
 	// stays proxy-side. Compiled at dispatch from the run's github grants. Empty =>
 	// the git-broker route always 403s (no repo brokered).
 	GitGrants map[string]uuid.UUID `json:"git_grants,omitempty"`
+	// GitReadRefs is the ref-scoped repositories among GitGrants: canonical "<org>/<repo>" -> the refs a fetch
+	// may start from (types.GitHubReadRefAllowed). A key present makes the repository ref-scoped, whatever its
+	// list; an empty list reads nothing. Empty map: no repository is ref-scoped. An older proxy refuses the key
+	// at start (strict decode), so a ref-scoped run never starts unscoped.
+	GitReadRefs map[string][]string `json:"git_read_refs,omitempty"`
 	// GitPushWithheld names the broker hosts whose pushes this run's effective
 	// capabilities withhold (no code_write), each with the forge's name for the
 	// refusal: "github.com" -> "GitHub" on the /wardyn/gh/ route, an Azure DevOps
@@ -769,6 +774,13 @@ func (c *Config) applyDefaultsAndValidate() error {
 	}
 	if !ValidPortRule(c.PortRule) {
 		return fmt.Errorf("config: port_rule %q is not one of off, dry_run, on", c.PortRule)
+	}
+	// Each ref-scoped repository's list is held to the rule the control plane applies when a grant is written, so a
+	// config authored outside that path cannot widen what a fetch may read (refs/pull/*, for one).
+	for repo, refs := range c.GitReadRefs {
+		if err := types.ValidateGitHubReadRefs(refs); err != nil {
+			return fmt.Errorf("config: git_read_refs[%q]: %w", repo, err)
+		}
 	}
 	// Parse-check each bypass entry, same "validate at load, build for real in
 	// NewServer" split as the upstream proxy URL above. compileNoProxy DROPS an
