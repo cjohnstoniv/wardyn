@@ -49,7 +49,7 @@
 - A replica that cannot reach the holder still lists the runner online in `GET /api/v1/runners`, with no capacity, classes or `network_policy`. Its calls for that runner fail as offline.
 - If so, check that the replica reaches the holder's `WARDYN_PEER_URL` and that both trust the same internal CA.
 - A request refused at the other replica's door logs `wardynd: runner peer request refused` there, with a class: `expired` for clocks, `bad_mac` for the peer key. A TLS or connection failure logs no class.
-- Tests with two replicas cover a launch and its lease, exec, attach and a capabilities read from a replica that does not hold the session. The other doors are checked by reading the code only.
+- Tests with two replicas show that a replica reaches the runner through the replica that holds its session. They cover a launch and its lease, exec, attach, SSH, an app gateway connection, a desktop, a computer's folders, a revive and a capabilities read.
 - A kept Mac machine's delete and a Mac disk drive's delete, asked of any replica, reach the Mac through the replica that holds its session. A run that ends on any replica has its runner erase the run's resident secrets at once, through that replica.
 - The sweeps that retry these, push workload statuses and take runner retirement steps run only on the replica that holds the runner's session, so one replica does each. They run as often as with one replica: workload statuses every 30 seconds, the rest every minute.
 - A Mac or local window holds the run's input on every replica. The replica that opens it records it in Postgres and tells the others: every browser desktop with control of the run ends, and one opened while the window is open only watches.
