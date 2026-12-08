@@ -146,15 +146,8 @@ func (d *Driver) ReserveExtraRoutes(ctx context.Context, _ string, spec runner.S
 	if len(extras) == 0 {
 		return nil, nil
 	}
-	switch {
-	case d.runnerMode():
-		return nil, errProxiedExtrasServerOnly
-	case d.cfg.AgentSandbox:
-		return nil, fmt.Errorf("%w: the agent-sandbox backend is on", errProxiedExtrasUnsupported)
-	case spec.KernelEnforce:
-		return nil, fmt.Errorf("%w: the run is kernel-enforced", errProxiedExtrasUnsupported)
-	case !d.makesRunService():
-		return nil, fmt.Errorf("%w: this server makes no Service for a run", errProxiedExtrasUnsupported)
+	if err := d.proxiedExtrasHostRefusal(spec); err != nil {
+		return nil, err
 	}
 	ns, err := d.createNamespace(spec)
 	if err != nil {

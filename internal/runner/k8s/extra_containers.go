@@ -81,10 +81,15 @@ func agentResources(spec runner.SandboxSpec) (runner.Resources, error) {
 	return agent, nil
 }
 
-// shareWorkFolder gives a pod with extras a work volume the extras can mount: every disk_mib run has one
+// hasSharedExtra reports whether any extra runs in the agent's pod: a proxied extra has a pod of its own (extra_pods.go).
+func hasSharedExtra(extras []runner.ExtraContainer) bool {
+	return slices.ContainsFunc(extras, func(c runner.ExtraContainer) bool { return !c.Proxied() })
+}
+
+// shareWorkFolder gives a pod with shared extras a work volume the extras can mount: every disk_mib run has one
 // (ephemeralScratchVolumes); a run without one, and without a kept work folder, gets an unbounded emptyDir there.
 func shareWorkFolder(pod *corev1.Pod, spec runner.SandboxSpec, keptWork bool) {
-	if len(spec.Containers) == 0 || keptWork ||
+	if !hasSharedExtra(spec.Containers) || keptWork ||
 		slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == scratchWorkVolumeName }) {
 		return
 	}
@@ -93,10 +98,10 @@ func shareWorkFolder(pod *corev1.Pod, spec runner.SandboxSpec, keptWork bool) {
 		[]corev1.VolumeMount{{Name: scratchWorkVolumeName, MountPath: scratchWorkPath}})
 }
 
-// addExtraContainers appends each extra after the agent container. Call it after the drives are applied:
+// addExtraContainers appends each shared extra after the agent container. Call it after the drives are applied:
 // it copies the agent container's work-folder and drive mounts, and no other.
 func addExtraContainers(pod *corev1.Pod, spec runner.SandboxSpec, env map[string]string) {
-	if len(spec.Containers) == 0 {
+	if !hasSharedExtra(spec.Containers) {
 		return
 	}
 	shared := map[string]bool{scratchWorkVolumeName: true}
@@ -116,6 +121,9 @@ func addExtraContainers(pod *corev1.Pod, spec runner.SandboxSpec, env map[string
 		}
 	}
 	for _, c := range spec.Containers {
+		if c.Proxied() {
+			continue
+		}
 		pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{
 			Name:            c.Name,
 			Image:           c.Image,

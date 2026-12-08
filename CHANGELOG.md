@@ -13,6 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Added
 
+- `network: "proxied"` on a run's extra container runs it in a pod of its own, reached only through the run's proxy over HTTP, so it is allowed where recording is required (Kubernetes server deployments whose runs namespace proves NetworkPolicy enforced).
 - MCP tools are pinned. A run records each tool's description the first time it lists it; a tool whose description or schema later changes is left out of the tool list and its calls are refused. Admins can pin tools on an MCP server's component with `mcp.tool_pins`, and `wardyn mcp pin` computes the pins. A registered runner from an earlier release is refused a run whose servers carry pins. Every answer from a brokered MCP server is now read: a JSON answer over 10 MiB is refused; use an event stream for larger results.
 - A model provider that goes through your organisation's gateway with each person's own credential can be allowed on people's own runners: set `allow_person_credential_on_laptop_runners` on the provider. Such a run is placed only on a runner a security admin marked as a managed device, and the runner is sent that provider's gateway address alone. A proxy image from an earlier release refuses such a run's configuration.
 - Governance profiles can cap each run's model use: `max_run_model_tokens` and `max_run_model_requests_per_minute`. The run's proxy checks before each model call and answers `budget_exhausted` (403) or `budget_rate_limited` (429, with `Retry-After`). An answer that cannot be counted, such as a stream cut before its usage, ends the run's token budget.
@@ -36,7 +37,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - On a run this server starts, the egress proxy now has the audit record of a request kept before it sends one that carries an added credential, uses a method other than GET, HEAD or OPTIONS, was released by an approval, or opens a tunnel the proxy cannot read. When the record cannot be kept within 5 seconds, the proxy answers 503 with Retry-After and sends nothing. Needs the proxy image of this release or later; an older or unrecognised proxy image runs as before.
 - With `WARDYN_K8S_READONLY_ROOT` on, runs on this release's agent images (agent-base, agent-codex-cli and agent-aws-sso), pinned by digest in any registry, get a read-only root filesystem. Their home is copied from the image at pod start, and `/tmp` and `/var/tmp` stay writable.
 - agent-full now keeps cargo's registry and installed binaries under `/home/agent/.cargo`.
-- Extra containers that share the agent's sandbox are now also refused where the run's governance profile, the owner's walls, the run's own policy or the organisation's chosen default set a recording level above off.
+- Extra containers that share the agent's sandbox are now also refused where the run's governance profile, the owner's walls, the run's own policy or the organisation's chosen default set a recording level above off. Set an extra's `network` to `proxied` to run it in its own pod behind the run's proxy, where its HTTP requests are in the run's egress audit.
 
 ### Fixed
 

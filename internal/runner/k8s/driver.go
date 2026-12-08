@@ -708,6 +708,8 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 		// Runs SandboxSpec.Containers in the agent pod (extra_containers.go). True only while that path
 		// exists; TestCreateSandbox_ExtraContainersShape pins the two together.
 		ExtraContainers: true,
+		// Runs a proxied extra in a pod of its own (extra_pods.go); TestClassesProxiedExtraContainers pins it.
+		ProxiedExtraContainers: !d.runnerMode() && netPol.enforced() && !d.cfg.AgentSandbox && d.makesRunService(),
 		// Holds an extra-container run's agent pod until its release (gated_start.go), from the gated-start loop's last read.
 		GatedStart:        reason == "",
 		GatedStartRefusal: reason,

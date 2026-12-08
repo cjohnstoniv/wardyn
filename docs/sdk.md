@@ -867,7 +867,7 @@ server mode and on a Kubernetes runner.
 | `image` | Pinned by digest: `<repository>@sha256:<64 hex>`, at most 256 bytes |
 | `command` | Optional. Replaces the image's entrypoint; at most 32 arguments. Stored with the run and its presets: never put a secret in it |
 | `ports` | Optional. The ports it listens on, 1024 to 65535, each used by one container. A declaration only: nothing is opened |
-| `network` | Optional. `proxied` asks for the container in a pod of its own, reached only through the run's proxy; no sandbox offers it yet, so a run that sets it is refused (`placement_capability`). Left out, it shares the agent's sandbox. A run with no network still reaches its proxied extras: the route is not the internet |
+| `network` | Optional. `proxied` runs the container in a pod of its own, reached only through the run's proxy (Kubernetes server deployments whose runs namespace proves NetworkPolicy enforced). Left out, it shares the agent's sandbox. A run with no network still reaches its proxied extras: the route is not the internet |
 | `resources.cpu_millis`, `resources.memory_mib` | Required: 1 to 1048576 millicores and 1 to 16777216 MiB. Taken out of the run's own size; the agent keeps at least 250 millicores and 256 MiB |
 
 What each extra container gets:
@@ -921,6 +921,19 @@ With `WARDYN_START_AFTER_READBACK=on`, Wardyn holds the run's pod unscheduled un
 Presets, run documents and a workload's `intent` carry `containers` like every other field. The New Run screens have
 no control for them: set them in the run document. A copy of a run that did not keep its setup is made from its
 `run.create` row and does not carry them, as it does not carry `image`.
+
+#### Proxied extra containers
+
+An extra container with `network` set to `proxied` runs in a pod of its own, with the agent pod's restrictions. The
+agent reaches it at `http://<name>:<port>` through the run's proxy, which its proxy variables already send it to: plain
+HTTP only, never a CONNECT or an upgrade. Each request is an egress row of the run (method, host, which is the
+container's name, and path; no body). The proxy injects nothing, and the agent's own `Authorization` and `Cookie`
+headers reach it as sent.
+
+- It gets no work folder, no drives and no run credential.
+- It listens on all its addresses: its pod admits only the run's proxy.
+- Its own requests out go through the run's proxy, as the agent's do.
+- `ui_apps` cannot name its port.
 
 ## Runners
 

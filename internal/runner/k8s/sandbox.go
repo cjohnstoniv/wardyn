@@ -138,7 +138,7 @@ func (d *Driver) createPreflight(ctx context.Context, spec runner.SandboxSpec) (
 	if err := validateDriveSet(spec.Drives); err != nil {
 		return "", "", "", err
 	}
-	if err := extraContainerNames(spec.Containers); err != nil {
+	if err := cmp.Or(extraContainerNames(spec.Containers), d.proxiedExtrasPreflight(spec)); err != nil {
 		return "", "", "", err
 	}
 	if _, err := agentResources(spec); err != nil {
@@ -477,6 +477,10 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if err := d.runnerPodSpec(agentPod, componentAgent, ""); err != nil {
 		return fail(err)
 	}
+	extras, err := d.createExtraPods(ctx, ns, spec, agentPod, createdProxy)
+	if err != nil {
+		return fail(err)
+	}
 	if err := recheckDriveClaims(ctx, d.clientset, ns, spec.Drives, claims); err != nil {
 		return fail(err)
 	}
@@ -516,6 +520,9 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	// docker's ContainerStart, so a caller racing straight into
 	// Attach/ExecStream would hit "container not found" against a pod still Pending.
 	if err := d.waitAgentContainers(ctx, clock, ns, spec.RunID, extraNames(spec.Containers), spec.NotifyWaiting); err != nil {
+		return fail(err)
+	}
+	if err := d.startExtraPods(ctx, clock, ns, extras, spec.NotifyWaiting); err != nil {
 		return fail(err)
 	}
 	if err := recheckDriveClaims(ctx, d.clientset, ns, spec.Drives, claims); err != nil {

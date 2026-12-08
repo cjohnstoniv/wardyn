@@ -179,11 +179,13 @@ func newHeldPod(hc heldCreate, pod *corev1.Pod) *heldPod {
 	}
 }
 
-// extraNames lists the extra containers' names, in order.
+// extraNames lists the names of the extra containers in the agent's pod, in order: a proxied extra has a pod of its own.
 func extraNames(extras []runner.ExtraContainer) []string {
 	out := make([]string, 0, len(extras))
 	for _, c := range extras {
-		out = append(out, c.Name)
+		if !c.Proxied() {
+			out = append(out, c.Name)
+		}
 	}
 	return out
 }
