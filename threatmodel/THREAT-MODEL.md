@@ -475,6 +475,27 @@ A run gets what every layer allows. The run's policy record names the layer that
 | Anyone with write on `sandboxes` → run confinement (widening 3) | wardynd holds no patch or update on Sandboxes; the admission policies; nobody else may write `sandboxes` in the runs namespace | A label edit on a Sandbox is copied onto the live pod and un-selects it from its NetworkPolicy. Status checks the labels at each read, not continuously |
 | Read-back vs. later change | The read-back proves the pod at start; the Status read catches a replaced pod, a returned gate, a missing label or a changed image at its next read | Nothing proves the pod between reads. A real controller rewrite, Kata, other versions and the chart's Role end to end are untested |
 
+### B13b — Platform-created pod vs. run
+
+- **[0.12, off by default]** With `k8s.adoption.namespaces`, a pod a platform's own controller creates in a governed namespace is held at admission, checked against a run the caller created first, and released only if it matches ([setup and limits](../docs/operations/kubernetes-adopted-pods.md)). Off by default; off renders no policy, Role or env for it.
+- **Four admission policies** bind to each governed namespace by name, with `failurePolicy` Fail. They name two identities: wardynd's ServiceAccount, which alone may remove the gate and change a NetworkPolicy, and, for the namespace canary only, wardynd creating a pod labelled `wardyn.component=canary`. They hold only as far as those identities are configured right.
+  - **Create:** a pod needs the gate `wardyn.dev/adopt`, the three run labels, a ticket annotation and no node.
+  - **Gate removal:** only wardynd, and in an update that changes nothing else and keeps every other gate.
+  - **Released pod:** labels, `wardyn.dev/` annotations, network attachment annotations and images are frozen; an ephemeral container or a resize is refused for every pod.
+  - **NetworkPolicy:** only wardynd writes one, so a policy another party adds cannot open egress past the run's proxy.
+- **The ticket.** The run's one-time ticket is 32 random bytes, answered once at create. Wardyn keeps its SHA-256 only, compared in constant time. It binds one pod to one run, and a second pod with the same ticket fails the run.
+- **The checks.** Wardyn reads the pod's own fields against the run's declared containers, images and sizes, and refuses host namespaces, Secrets, device claims, secondary networks, volume kinds beyond a short list and privilege. It reads the namespace's Pod Security level, policies, NetworkPolicies and canary again at release.
+- **Release by wardynd only.** The release is one patch that removes only the adoption gate, and tests the pod's UID, resourceVersion and gate list. Wardyn writes nothing into the pod, and puts no credential in it: a run with a credential grant is refused.
+- **Teardown order.** The run's pods are deleted and waited on first, then its ConfigMaps, then its NetworkPolicy, so no pod is left without the policy that selects it. A kill reaches the same teardown.
+- What backs these claims is the cases of the `conformance-k8s-agent-sandbox` CI job named in [What is claimed](../docs/operations/kubernetes-adopted-pods.md#what-is-claimed): the admission decisions, readiness, an end-to-end run and a refused pod, against a real API server and CNI. The job is not a required check. Treat the claims as true only while it is green on the release you run.
+
+| Crossing | Guard | Residual |
+|---|---|---|
+| Platform's controller → the pod it creates | The create policy holds every pod at the gate until Wardyn has checked it against the run | While wardynd is down or the namespace is not ready, no new pod there can start. This is accepted. A running pod keeps running |
+| Platform → the released pod | The released-pod policy freezes labels, annotations and images; the ephemeral container and resize are refused | Anyone with `pods/exec`, `pods/attach` or `pods/portforward` there acts inside the pod. Wardyn does not see or record it |
+| Anyone → the pod's egress | A default-deny NetworkPolicy plus the run's own, written and kept by wardynd alone | Cluster-wide allow policies (Cilium, Calico, AdminNetworkPolicy `Allow`) are not checked. A policy of another network plugin is unknown |
+| Cluster admin → the policies | Readiness re-reads the four policies and bindings every 30 seconds and takes the namespace out of service on a gap | A cluster administrator can edit or delete them. Narrowing `matchConditions` are not read |
+
 ### B14 — macOS VM guest vs. the Mac that runs it
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="../docs/img/macos-vm-run-dark.svg"><img src="../docs/img/macos-vm-run.svg" alt="A macOS VM run: the runner, one helper per VM, the run's socket folder, and Docker's relay and proxy as the guest's only way out."></picture>
@@ -1629,6 +1650,22 @@ ADMIN pre-authorized** —
 ## 5. Out of Scope — Published Residual Risks
 
 These risks are **not closed by v1 Wardyn**.
+
+### Adopted pods (B13b)
+
+These hold for a pod a platform creates in a governed namespace ([B13b](#b13b--platform-created-pod-vs-run)). Each links to the page that says it plainly.
+
+- Anyone with `pods/exec`, `pods/attach` or `pods/portforward` in the namespace acts inside the released pod; Wardyn does not see or record those sessions ([What Wardyn does not do](../docs/operations/kubernetes-adopted-pods.md#what-wardyn-does-not-do)).
+- While wardynd is down, or its readiness says not ready, no new pod in the namespace can start; a failed or indeterminate canary does the same for up to 10 minutes ([the page](../docs/operations/kubernetes-adopted-pods.md#what-wardyn-does-not-do)).
+- Data on a PersistentVolumeClaim the pod mounts is outside Wardyn's audit ([the page](../docs/operations/kubernetes-adopted-pods.md#what-wardyn-does-not-do)).
+- An API server PodSecurity exemption, by user, RuntimeClass or namespace, is invisible to Wardyn; the verifier's own checks still apply ([the page](../docs/operations/kubernetes-adopted-pods.md#what-wardyn-does-not-do)).
+- The policies hold only as far as the configured identities are right. A cluster administrator can edit or delete them, and a deletion takes the namespace out of service within 30 seconds ([the page](../docs/operations/kubernetes-adopted-pods.md#what-wardyn-does-not-do)).
+- Readiness does not read the policies' `matchConditions`: narrowing ones narrow enforcement ([the page](../docs/operations/kubernetes-adopted-pods.md#what-wardyn-does-not-do)).
+- Cluster-wide allow policies (CiliumClusterwideNetworkPolicy, Calico GlobalNetworkPolicy, AdminNetworkPolicy with `Allow`) are not checked by readiness or by the NetworkPolicy policy; do not grant such allows to a governed namespace ([the page](../docs/operations/kubernetes-adopted-pods.md#what-wardyn-does-not-do)).
+- A CNI-specific extra-interface annotation other than Multus's is unknown to the verifier ([the page](../docs/operations/kubernetes-adopted-pods.md#what-wardyn-does-not-do)).
+- Node placement is the platform's choice, within the run's RuntimeClass, and the egress canary in the namespace runs on one node ([the page](../docs/operations/kubernetes-adopted-pods.md#what-wardyn-does-not-do)).
+- A Deployment that recreates its pod gets a new pod that stays gated forever: one run binds one pod ([the page](../docs/operations/kubernetes-adopted-pods.md#what-wardyn-does-not-do)).
+- The pod's own DNS lookups are denied, so clients must use the proxy variables, and no session is recorded, so an organisation that requires recording cannot use this ([the page](../docs/operations/kubernetes-adopted-pods.md#what-wardyn-does-not-do)).
 
 ### Residuals by area
 

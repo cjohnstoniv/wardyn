@@ -158,7 +158,12 @@ A Kubernetes organisation runner can watch namespaces for `WardynWorkload` resou
 A platform that can hand pod construction to Wardyn governs a workload by rendering a `WardynWorkload` in place of its
 own Deployment. Wardyn builds the pod, so every container in it is held by the run's walls. A workload made of
 several containers puts them in `intent.containers` ([Extra containers](../sdk.md#extra-containers)); the
-namespace's service identity needs an image grant for each image. Wardyn does not take over pods it did not create.
+namespace's service identity needs an image grant for each image.
+
+Wardyn does not take over pods it did not create, with one exception: a namespace the operator names as governed. There it
+holds each new pod at admission and checks it against a run created for it. It releases the pod only if it matches ([Adopted
+pods](kubernetes-adopted-pods.md)).
+
 What the platform gives up:
 
 - Its pod spec. An extra container takes a name, an image, a command, ports and a size: no env, probes, init
