@@ -849,6 +849,15 @@ k8s:
     # Drain kept runs before turning it off. docs/operations/kubernetes-agent-sandbox.md#keep-and-revive
     keep:
       enabled: false
+  # Adopted pods (docs/operations/kubernetes-adopted-pods.md). Namespaces whose pods Wardyn holds at admission and
+  # checks against a run before they start. A pod created there by a controller of your own (a Deployment, a Job, an
+  # operator) must carry the wardyn.dev/adopt scheduling gate and a run's labels and ticket; wardynd releases it only
+  # when it matches. Each namespace must be DEDICATED to governed pods and must already exist: once the chart's four
+  # admission policies bind to it, no pod without the gate can be created there, and nobody but wardynd may change a
+  # NetworkPolicy there. Empty (default) renders no policy, no Role and no env. A name must be a DNS-1123 label, listed
+  # once, and not the runs namespace or the release namespace. Needs Kubernetes 1.30+ and k8s.rbac.create=true.
+  adoption:
+    namespaces: []   # governed namespaces whose pods Wardyn holds and checks before they start
   # Experimental: idle placeholder pods per pool that hold room on a node with the pool's image pulled; a run that fits a
   # pool prefers that node. Each placeholder reserves cpu + memory plus a proxy's share, all the time.
   # Entries: {name, image, class: CC1|CC2|CC3, cpu, memory, size (0-20; 50 in all)}. docs/operations/kubernetes-warm-pools.md

@@ -399,6 +399,54 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "wardyn.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
+{{- $adoptNs := (.Values.k8s.adoption | default dict).namespaces | default list }}
+{{- range $adoptNs }}
+{{- /* One Role and RoleBinding in each governed namespace (k8s.adoption.namespaces; pod-adoption-policy.yaml renders the
+admission policies). The pods rule reads and releases a held pod, deletes the pods of an ended run, and creates the
+dry-run probe and the namespace canary; patch is the gate's removal. configmaps: the run's env and CA ConfigMaps.
+networkpolicies: the namespace default-deny and each run's own policy; list on the Cilium and Calico policy kinds is the
+readiness check for a policy made before the netpol policy was bound. No exec, attach, Secrets, Services or Events. */}}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "wardyn.fullname" $ }}-k8s-adoption
+  namespace: {{ . | toString | quote }}
+  labels:
+    {{- include "wardyn.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "create", "patch", "delete", "deletecollection"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "create", "delete", "deletecollection"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "create", "delete", "deletecollection"]
+  - apiGroups: ["cilium.io"]
+    resources: ["ciliumnetworkpolicies"]
+    verbs: ["list"]
+  - apiGroups: ["crd.projectcalico.org"]
+    resources: ["networkpolicies"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "wardyn.fullname" $ }}-k8s-adoption
+  namespace: {{ . | toString | quote }}
+  labels:
+    {{- include "wardyn.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "wardyn.fullname" $ }}-k8s-adoption
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "wardyn.serviceAccountName" $ }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
 {{- if include "wardyn.groundtruthEnabled" . }}
 {{- /* The ground-truth sensor's credential Secret (groundtruth.yaml). wardynd patches `token` and
 control-plane-ca.pem into it. One verb, one resourceName, in the sensor's namespace: no get (it never
@@ -471,6 +519,19 @@ rules:
   - apiGroups: [""]
     resources: ["namespaces"]
     resourceNames: [{{ .Values.k8s.runsNamespace | default .Release.Namespace | quote }}]
+    verbs: ["get"]
+{{- end }}
+{{- if $adoptNs }}
+  # Adopted pods (k8s.adoption.namespaces), read whether or not k8s.readNamespaceLabels is on, or every governed
+  # namespace would read not ready: each governed namespace's Pod Security labels, by name, and the four admission
+  # policies and bindings pod-adoption-policy.yaml renders, by name, which readiness re-reads. get only.
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    resourceNames: [{{ range $i, $n := $adoptNs }}{{ if $i }}, {{ end }}{{ $n | toString | quote }}{{ end }}]
+    verbs: ["get"]
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources: ["validatingadmissionpolicies", "validatingadmissionpolicybindings"]
+    resourceNames: [{{ range $i, $s := list "adoption-pod-create" "adoption-pod-ungate" "adoption-pod-released" "adoption-netpol" }}{{ if $i }}, {{ end }}{{ printf "%s-%s" (include "wardyn.fullname" $) $s | quote }}{{ end }}]
     verbs: ["get"]
 {{- end }}
 ---

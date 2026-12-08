@@ -1274,6 +1274,14 @@ $ is the root here too.
               value: "true"
             {{- end }}
             {{- end }}
+            {{- with (.Values.k8s.adoption | default dict).namespaces }}
+            # Adopted pods (internal/runner/k8s/adoption.go): the governed namespaces, and the prefix of the four
+            # admission policies pod-adoption-policy.yaml renders, which readiness reads back by name.
+            - name: WARDYN_K8S_ADOPTION_NAMESPACES
+              value: {{ join "," . | quote }}
+            - name: WARDYN_K8S_ADOPTION_POLICY_PREFIX
+              value: {{ include "wardyn.fullname" $ | quote }}
+            {{- end }}
             {{- with .Values.k8s.warmPools }}
             - name: WARDYN_K8S_WARM_POOLS
               value: {{ toJson . | quote }}

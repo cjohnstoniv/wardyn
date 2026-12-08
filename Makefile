@@ -927,6 +927,7 @@ helm-lint: ## Lint + template-render both Helm charts (default + all-on values +
 	./scripts/check-helm-templates.sh
 	./scripts/test-helm-runnerd.sh
 	./scripts/test-helm-agent-sandbox.sh
+	./scripts/test-helm-pod-adoption.sh
 	./scripts/test-helm-warm-pools.sh
 	./scripts/test-helm-groundtruth.sh
 	./scripts/test-helm-spire.sh

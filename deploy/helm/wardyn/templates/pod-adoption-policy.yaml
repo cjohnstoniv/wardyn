@@ -1,0 +1,288 @@
+{{- /*
+Adopted pods. Rendered ONLY when k8s.enabled is on and k8s.adoption.namespaces names at least one namespace; the
+default render has no object from this file.
+
+A pod that a platform team's own controller creates in a governed namespace is held at admission, checked by wardynd
+against a run the caller created first, and released only when it matches. Wardyn never edits the pod; the one change it
+makes is removing its own scheduling gate (wardyn.dev/adopt, distinct from the agent-sandbox gate wardyn.dev/verify so
+the two sets of policies can never both match one pod). Four policies, each bound to the governed namespaces by
+kubernetes.io/metadata.name:
+
+1. -adoption-pod-create closes the ungated create. Every pod created in a governed namespace must carry the gate, the
+   labels wardyn.managed=true, wardyn.component=adopted and wardyn.run-id=<a UUID>, a non-empty wardyn.dev/run-ticket
+   annotation and an empty spec.nodeName (a pod bound to a node at create skips the scheduler and its gates). Without
+   it a pod with no gate would start at once, outside any check. One exemption: wardynd's own ServiceAccount creating a
+   pod labelled wardyn.component=canary, the namespace's egress canary. The exemption selects on the authenticated
+   requester, which no admission hook can rewrite.
+2. -adoption-pod-ungate closes the release. It selects on stored state, oldObject still holding the gate, which a hook
+   cannot rewrite. Only wardynd may remove the gate, every other gate must stay, and the same write may not change
+   anything else a pod update can still change (the same hand list as the agent-sandbox policy: CEL cannot express "spec
+   equal apart from schedulingGates"). While the gate is held, anyone may still update the pod; wardynd checks the pod
+   again at release. There is no owner check: an adopted pod may have any owner.
+3. -adoption-pod-released closes the pod after release. Once the gate is gone, labels, the annotations under
+   wardyn.dev/ and the images of containers and init containers may not change, on the pod or through its status
+   subresource: the run's labels select the run's NetworkPolicy and the proxy's ingress peer, so a relabelled pod would
+   borrow another run's network path, and the wardyn.dev/ annotations carry the run's ticket and Wardyn's own marks.
+   No annotation under k8s.v1.cni.cncf.io/ or v1.multus-cni.io/ may be added or changed either, apart from the two
+   status keys Multus writes itself, because Multus reads those keys when it sets up the pod's network, after release.
+   An ephemeral container and a resize are refused for EVERY pod in the namespace, held or released, since either adds
+   or changes a process the check did not see.
+4. -adoption-netpol closes the network. NetworkPolicy allows are additive, so a policy anyone else adds in a governed
+   namespace that selects the pod opens egress past the run's proxy. Only wardynd may create, update or delete one
+   (the namespace controller's delete while the namespace is terminating is the one exception). The Cilium and Calico
+   namespaced policy kinds are covered the same way. Cluster-scoped allows (AdminNetworkPolicy,
+   CiliumClusterwideNetworkPolicy, Calico GlobalNetworkPolicy) are not: a namespaced policy cannot reach them.
+
+The cost is deliberate. A governed namespace cannot start a pod without the gate while wardynd is down or its policies
+are gone, so it must be dedicated to governed pods. A cluster administrator can edit or delete these policies; wardynd
+reads them back every 30 seconds and takes the namespace out of service when they are missing.
+
+failurePolicy Fail, so an unavailable policy engine refuses the request too. ValidatingAdmissionPolicy is GA in
+Kubernetes 1.30. The names carry the release fullname because the objects are cluster-scoped. The first message of
+-adoption-pod-create is also a constant in internal/runner/k8s/adoption.go (msgAdoptionCreateRefused); keep the two
+byte for byte.
+*/ -}}
+{{- $adoptNs := (.Values.k8s.adoption | default dict).namespaces | default list -}}
+{{- if and .Values.k8s.enabled $adoptNs }}
+{{- $runsNS := .Values.k8s.runsNamespace | default .Release.Namespace | toString -}}
+{{- $seen := dict -}}
+{{- range $adoptNs -}}
+{{- $n := . | toString -}}
+{{- if not (and (le (len $n) 63) (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $n)) -}}
+{{- fail (printf "wardyn: k8s.adoption.namespaces entry %q is not a namespace name (a DNS-1123 label: lowercase letters, digits and '-', at most 63 characters, starting and ending with a letter or digit). Fix the entry." $n) -}}
+{{- end -}}
+{{- if hasKey $seen $n -}}
+{{- fail (printf "wardyn: k8s.adoption.namespaces lists %q more than once. List each governed namespace once." $n) -}}
+{{- end -}}
+{{- $_ := set $seen $n true -}}
+{{- if eq $n $runsNS -}}
+{{- fail (printf "wardyn: k8s.adoption.namespaces names the runs namespace (%s). The chart's policies would hold wardynd's own proxy and agent pods to the adoption gate. Name a separate namespace dedicated to governed pods." $n) -}}
+{{- end -}}
+{{- if eq $n $.Release.Namespace -}}
+{{- fail (printf "wardyn: k8s.adoption.namespaces names the release namespace (%s). The chart's policies would hold wardynd's own pods to the adoption gate. Name a separate namespace dedicated to governed pods." $n) -}}
+{{- end -}}
+{{- end -}}
+{{- $rbac := .Values.k8s.rbac | default dict -}}
+{{- if and (hasKey $rbac "create") (not $rbac.create) -}}
+{{- fail "wardyn: k8s.adoption.namespaces needs k8s.rbac.create=true. Without the chart's Role in each governed namespace wardynd could not read or release a held pod, and the admission policies would name an identity with no rights. Set k8s.rbac.create=true, or leave k8s.adoption.namespaces empty." -}}
+{{- end -}}
+{{- if or (semverCompare "<1.30-0" .Capabilities.KubeVersion.Version) (not (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1")) }}
+{{- fail "wardyn: k8s.adoption.namespaces needs Kubernetes 1.30 or later serving admissionregistration.k8s.io/v1: the chart renders four admission policies that hold every pod and NetworkPolicy change in a governed namespace to what Wardyn checked. Upgrade the cluster first. An offline render (helm template) passes --kube-version and --api-versions admissionregistration.k8s.io/v1." }}
+{{- end }}
+{{- $wardynUser := printf "system:serviceaccount:%s:%s" .Release.Namespace (include "wardyn.serviceAccountName" .) -}}
+{{- $full := include "wardyn.fullname" . }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $full }}-adoption-pod-create
+  labels:
+    {{- include "wardyn.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: not-wardynd-canary
+      expression: {{ printf "!(request.userInfo.username == '%s' && has(object.metadata.labels) && 'wardyn.component' in object.metadata.labels && object.metadata.labels['wardyn.component'] == 'canary')" $wardynUser | quote }}
+  validations:
+    # The first message is internal/runner/k8s/adoption.go's msgAdoptionCreateRefused, byte for byte.
+    - expression: "has(object.spec.schedulingGates) && object.spec.schedulingGates.exists(g, g.name == 'wardyn.dev/adopt')"
+      message: "a pod created in a Wardyn governed namespace must carry the wardyn.dev/adopt scheduling gate"
+    - expression: "has(object.metadata.labels) && 'wardyn.managed' in object.metadata.labels && object.metadata.labels['wardyn.managed'] == 'true'"
+      message: "a pod created in a Wardyn governed namespace must carry the label wardyn.managed=true"
+    - expression: "has(object.metadata.labels) && 'wardyn.component' in object.metadata.labels && object.metadata.labels['wardyn.component'] == 'adopted'"
+      message: "a pod created in a Wardyn governed namespace must carry the label wardyn.component=adopted"
+    - expression: "has(object.metadata.labels) && 'wardyn.run-id' in object.metadata.labels && object.metadata.labels['wardyn.run-id'].matches('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')"
+      message: "a pod created in a Wardyn governed namespace must carry the label wardyn.run-id set to a run's lowercase UUID"
+    - expression: "has(object.metadata.annotations) && 'wardyn.dev/run-ticket' in object.metadata.annotations && object.metadata.annotations['wardyn.dev/run-ticket'] != ''"
+      message: "a pod created in a Wardyn governed namespace must carry a non-empty wardyn.dev/run-ticket annotation"
+    - expression: "!has(object.spec.nodeName) || object.spec.nodeName == ''"
+      message: "a pod created in a Wardyn governed namespace must not name a node at create"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $full }}-adoption-pod-ungate
+  labels:
+    {{- include "wardyn.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: pod-held-by-the-adoption-gate
+      expression: "has(oldObject.spec.schedulingGates) && oldObject.spec.schedulingGates.exists(g, g.name == 'wardyn.dev/adopt')"
+  variables:
+    - name: gateHeld
+      expression: "has(object.spec.schedulingGates) && object.spec.schedulingGates.exists(g, g.name == 'wardyn.dev/adopt')"
+    - name: unchanged
+      expression: >-
+        (has(oldObject.metadata.labels) == has(object.metadata.labels) && (!has(object.metadata.labels) || oldObject.metadata.labels == object.metadata.labels)) &&
+        (has(oldObject.metadata.annotations) == has(object.metadata.annotations) && (!has(object.metadata.annotations) || oldObject.metadata.annotations == object.metadata.annotations)) &&
+        (has(oldObject.spec.nodeSelector) == has(object.spec.nodeSelector) && (!has(object.spec.nodeSelector) || oldObject.spec.nodeSelector == object.spec.nodeSelector)) &&
+        (has(oldObject.spec.affinity) == has(object.spec.affinity) && (!has(object.spec.affinity) || oldObject.spec.affinity == object.spec.affinity)) &&
+        (has(oldObject.metadata.ownerReferences) == has(object.metadata.ownerReferences) && (!has(object.metadata.ownerReferences) || oldObject.metadata.ownerReferences == object.metadata.ownerReferences)) &&
+        oldObject.spec.containers.map(c, c.image) == object.spec.containers.map(c, c.image) &&
+        (has(oldObject.spec.initContainers) == has(object.spec.initContainers) && (!has(object.spec.initContainers) || oldObject.spec.initContainers.map(c, c.image) == object.spec.initContainers.map(c, c.image))) &&
+        (has(oldObject.spec.tolerations) == has(object.spec.tolerations) && (!has(object.spec.tolerations) || oldObject.spec.tolerations == object.spec.tolerations)) &&
+        (has(oldObject.spec.activeDeadlineSeconds) == has(object.spec.activeDeadlineSeconds) && (!has(object.spec.activeDeadlineSeconds) || oldObject.spec.activeDeadlineSeconds == object.spec.activeDeadlineSeconds)) &&
+        (!has(object.spec.nodeName) || object.spec.nodeName == '') &&
+        (!has(object.spec.ephemeralContainers) || size(object.spec.ephemeralContainers) == 0) &&
+        oldObject.spec.schedulingGates.filter(g, g.name != 'wardyn.dev/adopt').all(o, has(object.spec.schedulingGates) && object.spec.schedulingGates.exists(n, n.name == o.name))
+  validations:
+    - expression: {{ printf "variables.gateHeld || request.userInfo.username == '%s'" $wardynUser | quote }}
+      message: "only wardynd may remove the wardyn.dev/adopt scheduling gate from a pod"
+    - expression: "variables.gateHeld || variables.unchanged"
+      message: "removing the wardyn.dev/adopt scheduling gate must not also change the pod's labels, owner references, images, tolerations, nodeSelector, affinity, annotations, activeDeadlineSeconds or node, remove another scheduling gate, or add an ephemeral container"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $full }}-adoption-pod-released
+  labels:
+    {{- include "wardyn.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["pods", "pods/status", "pods/ephemeralcontainers", "pods/resize"]
+  # No matchCondition: the two subresource refusals hold for every pod in the namespace, held or released. The
+  # released test is a variable, read only by the validations that apply after the gate is gone.
+  variables:
+    - name: released
+      expression: "!(has(oldObject.spec.schedulingGates) && oldObject.spec.schedulingGates.exists(g, g.name == 'wardyn.dev/adopt'))"
+  validations:
+    - expression: "request.subResource != 'ephemeralcontainers'"
+      message: "a pod in a Wardyn governed namespace may not take an ephemeral container"
+    - expression: "request.subResource != 'resize'"
+      message: "a pod in a Wardyn governed namespace may not be resized in place"
+    - expression: "!variables.released || (has(oldObject.metadata.labels) == has(object.metadata.labels) && (!has(object.metadata.labels) || oldObject.metadata.labels == object.metadata.labels))"
+      message: "a pod Wardyn has released may not change its labels"
+    # The annotation freeze is narrow on purpose: a network plugin or a service mesh patches a pod's annotations as the
+    # pod starts (a pod IP, a network status), and a freeze on every key would refuse those writes and break the pod.
+    # Only keys under wardyn.dev/, the prefix Wardyn writes, are frozen here: none may be added, changed or removed.
+    # The next rule adds the keys Multus reads at the pod's network setup, which runs after release.
+    - expression: "!variables.released || ((!has(oldObject.metadata.annotations) || oldObject.metadata.annotations.filter(k, k.startsWith('wardyn.dev/')).all(k, has(object.metadata.annotations) && k in object.metadata.annotations && object.metadata.annotations[k] == oldObject.metadata.annotations[k])) && (!has(object.metadata.annotations) || object.metadata.annotations.filter(k, k.startsWith('wardyn.dev/')).all(k, has(oldObject.metadata.annotations) && k in oldObject.metadata.annotations)))"
+      message: "a pod Wardyn has released may not add, change or remove an annotation under wardyn.dev/"
+    # Multus reads these keys from the API when the kubelet sets up the pod's network, which is after the gate is gone, so
+    # a key added then would attach a secondary network that no NetworkPolicy governs. network-status and
+    # networks-status are what Multus writes back, so they stay open. The prefixes equal adoptionNetworkAnnotationPrefixes
+    # in internal/runner/k8s/adoption_verify.go.
+    - expression: "!variables.released || !has(object.metadata.annotations) || object.metadata.annotations.filter(k, (k.startsWith('k8s.v1.cni.cncf.io/') || k.startsWith('v1.multus-cni.io/')) && !(k in ['k8s.v1.cni.cncf.io/network-status', 'k8s.v1.cni.cncf.io/networks-status'])).all(k, has(oldObject.metadata.annotations) && k in oldObject.metadata.annotations && oldObject.metadata.annotations[k] == object.metadata.annotations[k])"
+      message: "a pod Wardyn has released may not add or change a network attachment annotation under k8s.v1.cni.cncf.io/ or v1.multus-cni.io/"
+    - expression: "!variables.released || (oldObject.spec.containers.map(c, c.image) == object.spec.containers.map(c, c.image) && (has(oldObject.spec.initContainers) == has(object.spec.initContainers) && (!has(object.spec.initContainers) || oldObject.spec.initContainers.map(c, c.image) == object.spec.initContainers.map(c, c.image))))"
+      message: "a pod Wardyn has released may not change the image of a container or init container"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $full }}-adoption-netpol
+  labels:
+    {{- include "wardyn.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["networking.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["networkpolicies"]
+      - apiGroups: ["cilium.io"]
+        apiVersions: ["v2"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["ciliumnetworkpolicies"]
+      - apiGroups: ["crd.projectcalico.org"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["networkpolicies"]
+  validations:
+    - expression: {{ printf "request.userInfo.username == '%s' || (request.operation == 'DELETE' && has(namespaceObject.metadata.deletionTimestamp))" $wardynUser | quote }}
+      message: "only wardynd may create, change or delete a NetworkPolicy in a Wardyn governed namespace"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $full }}-adoption-pod-create
+  labels:
+    {{- include "wardyn.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $full }}-adoption-pod-create
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values:
+            {{- range $adoptNs }}
+            - {{ . | toString | quote }}
+            {{- end }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $full }}-adoption-pod-ungate
+  labels:
+    {{- include "wardyn.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $full }}-adoption-pod-ungate
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values:
+            {{- range $adoptNs }}
+            - {{ . | toString | quote }}
+            {{- end }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $full }}-adoption-pod-released
+  labels:
+    {{- include "wardyn.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $full }}-adoption-pod-released
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values:
+            {{- range $adoptNs }}
+            - {{ . | toString | quote }}
+            {{- end }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $full }}-adoption-netpol
+  labels:
+    {{- include "wardyn.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $full }}-adoption-netpol
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values:
+            {{- range $adoptNs }}
+            - {{ . | toString | quote }}
+            {{- end }}
+{{- end }}

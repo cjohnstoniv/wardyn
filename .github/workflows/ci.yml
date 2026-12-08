@@ -1908,15 +1908,21 @@ jobs:
           [ "$got" = "$AGENT_SANDBOX_CONTROLLER_IMAGE" ] || { echo "::error::controller runs $got"; exit 1; }
       # The chart's own render, with wardynd's ServiceAccount named wardyn/wardynd: the ungate policy
       # admits a gate removal only from that requester, and the suite authenticates as it (next step).
+      # The adopted-pod policies render with it and are applied and type-checked the same way.
       # A policy whose CEL does not type-check reports it in status.typeChecking; that fails here.
       - name: Install the chart's agent-sandbox admission policies (wardynd = wardyn/wardynd)
         run: |
           set -euo pipefail
           # shellcheck disable=SC2086 # WARDYN_CHART_VALUES is a list of --set flags
           helm template wardyn deploy/helm/wardyn -n wardyn $WARDYN_CHART_VALUES --set serviceAccount.name=wardynd \
+            --set 'k8s.adoption.namespaces={wardyn-governed-test}' \
             --show-only templates/agent-sandbox-policy.yaml \
-            --show-only templates/agent-sandbox-keep-policy.yaml > "$RUNNER_TEMP/agent-sandbox-policy.yaml"
+            --show-only templates/agent-sandbox-keep-policy.yaml \
+            --show-only templates/pod-adoption-policy.yaml > "$RUNNER_TEMP/agent-sandbox-policy.yaml"
           grep -F "system:serviceaccount:wardyn:wardynd" "$RUNNER_TEMP/agent-sandbox-policy.yaml"
+          # The four adopted-pod policies and their bindings, bound to the governed test namespace.
+          [ "$(grep -c '^  name: wardyn-adoption-' "$RUNNER_TEMP/agent-sandbox-policy.yaml")" = 8 ]
+          grep -F "wardyn-governed-test" "$RUNNER_TEMP/agent-sandbox-policy.yaml"
           grep -F "system:serviceaccount:agent-sandbox-system:agent-sandbox-controller" "$RUNNER_TEMP/agent-sandbox-policy.yaml"
           kubectl apply -f "$RUNNER_TEMP/agent-sandbox-policy.yaml"
           for p in $(kubectl get -f "$RUNNER_TEMP/agent-sandbox-policy.yaml" -o jsonpath='{range .items[?(@.kind=="ValidatingAdmissionPolicy")]}{.metadata.name}{" "}{end}'); do
