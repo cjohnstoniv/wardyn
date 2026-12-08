@@ -38,7 +38,8 @@ func (s *childTreeStore) GetRun(ctx context.Context, id uuid.UUID) (types.AgentR
 	return types.AgentRun{}, store.ErrNotFound
 }
 
-// childTree is a parent and its child, plus a grandchild and a sibling run, behind one server.
+// childTree is a parent and its child, plus a grandchild and the grandchild's sibling, behind one server: the sibling
+// is in the parent's tree but is the child's child, not the parent's.
 type childTree struct {
 	srv                           *Server
 	st                            *childTreeStore
@@ -59,7 +60,7 @@ func newChildTree(t *testing.T, childState types.RunState) *childTree {
 	ct.st = &childTreeStore{dispatchTestStore: ds, others: map[uuid.UUID]types.AgentRun{
 		ct.parent:  {ID: ct.parent, State: types.RunRunning, CreatedBy: "t@example.com", RootRunID: &root},
 		ct.grand:   {ID: ct.grand, State: types.RunRunning, CreatedBy: "t@example.com", ParentRunID: &ct.child, RootRunID: &root, ChildDepth: 2},
-		ct.sibling: {ID: ct.sibling, State: types.RunRunning, CreatedBy: "t@example.com", ParentRunID: &ct.parent, RootRunID: &root, ChildDepth: 1},
+		ct.sibling: {ID: ct.sibling, State: types.RunRunning, CreatedBy: "t@example.com", ParentRunID: &ct.child, RootRunID: &root, ChildDepth: 2},
 	}}
 	cfg := baseTestConfig(h, ct.st)
 	cfg.Runner = &fakeRunner{}
