@@ -21,6 +21,7 @@ import (
 	gh "github.com/google/go-github/v88/github"
 
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // GitHubMinterConfig names the secrets holding the GitHub App credentials.
@@ -535,6 +536,11 @@ func ValidateGitHubScopeShape(scope json.RawMessage) error {
 	}
 	if _, _, err := splitRepos(sc.Repos); err != nil {
 		return err
+	}
+	if sc.ReadRefs != nil {
+		if err := types.ValidateGitHubReadRefs(*sc.ReadRefs); err != nil {
+			return fmt.Errorf("broker: github scope read_refs: %w", err)
+		}
 	}
 	_, err := toInstallationPermissions(sc.Permissions)
 	return err

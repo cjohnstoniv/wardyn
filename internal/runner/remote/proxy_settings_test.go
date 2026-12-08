@@ -98,6 +98,9 @@ var proxySettingCases = map[string]func(*runner.ProxyConfig){
 			SigningHost: "bedrock-runtime.us-east-1.amazonaws.com"}}}
 	},
 	runnerwire.ProxySettingTLSPostQuantum: func(pc *runner.ProxyConfig) { pc.TLSPostQuantum = proxy.PostQuantumRequire },
+	runnerwire.ProxySettingGitReadRefs: func(pc *runner.ProxyConfig) {
+		pc.GitReadRefs = map[string][]string{"acme/app": {"refs/heads/main"}}
+	},
 }
 
 // proxySettingsOf is what ProxySettingsSet names for the case name sets: that setting alone, but for

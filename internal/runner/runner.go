@@ -239,6 +239,10 @@ type ProxyConfig struct {
 	AzureGates []proxy.AzureGateConfig
 	// GitPushWithheld is the broker hosts whose pushes the run's capabilities withhold (proxy.Config.GitPushWithheld); omitempty, so an older runner gets unchanged bytes while none is.
 	GitPushWithheld map[string]string `json:"git_push_withheld,omitempty"`
+	// GitReadRefs is the ref-scoped repositories among GitGrants (proxy.Config.GitReadRefs); omitempty, so an older
+	// runner gets unchanged bytes while none is, and a runner that does not name the git_read_refs proxy setting is
+	// refused a run that has one.
+	GitReadRefs map[string][]string `json:"git_read_refs,omitempty"`
 	// GitHubAPI is the run's GitHub CLI grant for the proxy's api.github.com door; nil == off.
 	GitHubAPI *proxy.GitHubAPIGrant
 	// AzureARM is the run's Azure CLI grant for the proxy's management.azure.com door; nil == off.

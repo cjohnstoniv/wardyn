@@ -3436,6 +3436,30 @@ These risks are **not closed by v1 Wardyn**.
 
     </details>
 
+105. **A ref-scoped GitHub repository narrows the run's reads, not the token, and six things stay outside it [0.12].**
+    <details><summary>Details</summary>
+
+    - With `read_refs` on a `github_token` grant, the run's proxy shows the run only the allowed branches and tags, refuses a fetch that does not start from one of their tips, and serves the repository only over git protocol version 2 (see [`docs/POLICIES.md`](../docs/POLICIES.md)). The code is in [`git_refscope.go`](../internal/egress/proxy/git_refscope.go) and [`git_refscope_push.go`](../internal/egress/proxy/git_refscope_push.go).
+    - The residuals:
+      - **The pack is not read.**
+        - A fetch is limited in where it starts, not in what arrives. GitHub sends what is reachable from the allowed tips.
+        - Everything reachable from an allowed ref is readable: history merged in from other branches, and a tag that points into another branch's history.
+      - **The `have` and `shallow` oracle.**
+        - These lines go to GitHub, and its answer tells the run whether an object id it already knows exists in the repository.
+        - A `shallow <id>` line also tells it whether the object is a commit.
+      - **Whoever moves an allowed ref.**
+        - People, other tools, other runs without `read_refs` and the repository's workflows change what the run can read.
+        - A workflow that runs on pushes to any branch runs the run's pushed code with GitHub's own token, outside the proxy.
+      - **Public repositories.** A public repository stays readable wherever the run's egress reaches it.
+      - **The token and the CLI's metadata reads.**
+        - The GitHub App installation token can still read every ref; Wardyn narrows the run, and the token never enters the sandbox. A ruleset bounds the token.
+        - The GitHub CLI still shows a repository's tag list with commit ids, its license file and the owner's packages.
+      - **The fork network.**
+        - If the run also holds an unscoped grant on a repository in the same GitHub fork network, a fetch by commit id there, or a compare through the GitHub CLI, may serve the scoped repository's other branches, because GitHub shares objects across the network.
+        - The project has not verified this GitHub behaviour. Do not grant unscoped access to a fork-network sibling of a ref-scoped repository.
+
+    </details>
+
 ### The injected call is pinned on the wire [shipped]
 
 - Residual #46 above named what the proxy injects; this narrows WHICH requests it injects onto.

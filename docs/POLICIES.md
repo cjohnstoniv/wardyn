@@ -413,6 +413,34 @@ What the table admits, under a repository the grant's `repos` names (an absent `
 - Authored domains and deny priority keep their existing semantics.
 - Preview, preflight and create share this rule; saved/default policies, SSH, GitHub Enterprise and other forges gain no automatic GitHub allowance from it.
 
+### Limit which branches and tags a run can read
+
+- A `github_token` grant can name the branches and tags a run may read from the repositories it covers, with `read_refs`:
+  `"scope": {"repos": ["acme/app"], "permissions": {"contents": "write"}, "read_refs": ["refs/heads/main", "refs/heads/release/*", "refs/tags/*"]}`
+- Each entry is a full ref name under `refs/heads/` or `refs/tags/`, exact or ending in `/*` (every ref below that prefix). At most 64. An empty list reads nothing. Run branches (`refs/heads/wardyn/…`) are never readable and cannot be listed.
+- Leaving `read_refs` out keeps today's behaviour: every ref is readable.
+- A policy's list is met with the operator ceiling's, so a run never reads a ref either one leaves out. A policy without the key under a ceiling that has it gets the ceiling's.
+- The run's proxy enforces it on the GitHub App git route:
+  - git must use protocol version 2. Recent git uses it by default; otherwise set `protocol.version` to 2. An older protocol is refused with a message that says so.
+  - The run sees only the allowed branches and tags, plus its own branches when it pushes.
+  - A fetch may start only from a commit or tag that is, or was earlier in the run, the tip of an allowed branch or tag. Fetching any other commit by id is refused, so starting a run at a commit id that is not such a tip fails.
+  - Also refused: `--shallow-exclude`, `--deepen`, `--unshallow` (use `--depth`), a partial clone (`--filter`), and fetching by ref name with `want-ref`.
+  - Tags are not fetched along with branches automatically; fetch an allowed tag by name.
+  - Pushes still go only to the run's own branches. With `git_push_any_branch`, or branch confinement turned off by the operator, every push to the repository is refused.
+  - The GitHub CLI cannot read the repository's files, commits or pull request contents, or its Actions runs, logs and artifacts, and cannot dispatch or re-run its workflows.
+- What it does not do:
+  - It limits where a fetch starts, not what arrives. The proxy does not read the pack; GitHub sends what is reachable from the allowed tips. Everything reachable from an allowed ref is readable: history merged in from other branches, and a tag that points into another branch's history.
+  - A fetch's `have` and `shallow` lines go to GitHub. Its answer tells the run whether a commit id it already knows exists in the repository, and a `shallow <id>` line tells it whether an object exists and whether it is a commit.
+  - Anyone who can move an allowed ref changes what the run can read: people, other tools, other runs without `read_refs`, and the repository's workflows. A workflow that runs on pushes to any branch runs the run's pushed code with GitHub's own token, outside the proxy.
+  - A public repository stays readable wherever the run's egress reaches it.
+  - The GitHub App installation token can still read every ref. Wardyn narrows the run, not the token; the token never enters the sandbox. To bound the token, use a ruleset (next section).
+  - The GitHub CLI still shows the repository's description, topics and tag list with commit ids (names and ids, not contents), and the owner's packages.
+  - It also shows the repository's license file: the default branch's LICENSE content, read through the `license` metadata area.
+  - Another repository in the same GitHub fork network is a side door. With an unscoped grant on a fork-network sibling, a fetch by commit id there, or a compare through the GitHub CLI, may serve the scoped repository's other branches.
+  - Do not grant unscoped access to a fork-network sibling of a ref-scoped repository. The project has not verified this GitHub behaviour.
+  - Only the GitHub App lane. A `git_pat` grant refuses `read_refs` (400 at write), and the Azure DevOps lanes have no such setting.
+  - A runner older than this release is refused a run with a ref-scoped repository.
+
 ### Bound the token itself: a GitHub ruleset
 
 - Everything above bounds the **route**. None of it bounds the **token**.
@@ -1216,6 +1244,7 @@ What `approve_each` does not cover or costs:
 ### `github_token`
 
 - Validated with the broker's own mint-time predicate, so a malformed permission is a 400 at policy write, not a mint failure mid-run.
+- `read_refs` (optional) limits which branches and tags the run may read from the grant's repositories; see [Limit which branches and tags a run can read](#limit-which-branches-and-tags-a-run-can-read).
 - **Once any repo is covered the run is brokered and unconditionally loses `github.com`, `api.github.com`, `codeload.github.com`, `*.githubusercontent.com`, and the forge's `ssh.<forge>` endpoint** — see "Brokered GitHub" above.
 - Also refuses a co-declared `ssh_key` or `git_pat` grant for the same forge at write time (see "The `ssh_key` and `git_pat` lanes are closed too").
 - Drop the grant if the run needs direct GitHub fetches.

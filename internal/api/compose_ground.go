@@ -37,6 +37,7 @@ func widenCeilingRepoAllowlist(ceiling types.RunPolicySpec, repos []string) type
 		var sc struct {
 			Repos       []string          `json:"repos"`
 			Permissions map[string]string `json:"permissions"`
+			ReadRefs    *[]string         `json:"read_refs,omitempty"`
 		}
 		_ = json.Unmarshal(g.Scope, &sc)
 		sc.Repos = repos
