@@ -132,12 +132,13 @@ func limitsOverlayOf(l types.GovernanceLimits) types.LimitsOverlay {
 		p := slices.Clone(l.DenyPlacements)
 		o.DenyPlacements = &p
 	}
-	// The meet ANDs these three, so only an off flag bounds the other side.
+	// The meet ANDs these four, so only an off flag bounds the other side.
 	for _, f := range []struct {
 		on  bool
 		set **bool
 	}{
 		{l.LocalSelfDefinedComponents, &o.LocalSelfDefinedComponents},
+		{l.AllowChildRuns, &o.AllowChildRuns},
 		{l.AllowNoEnd, &o.AllowNoEnd},
 		{l.UserChangesLimits, &o.UserChangesLimits},
 	} {

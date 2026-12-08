@@ -51,7 +51,7 @@ import (
 //
 // A CLOSED struct with `omitempty` on every field, not a map: small,
 // complete, validated by the Go type itself, no DB CHECK needed. Every zero
-// value means "unrestricted" except LocalSelfDefinedComponents (default deny), so an omitted limits object behaves exactly
+// value means "unrestricted" except LocalSelfDefinedComponents and AllowChildRuns (default deny), so an omitted limits object behaves exactly
 // as before this struct existed.
 type GovernanceLimits struct {
 	// LocalSelfDefinedComponents permits a local run to carry a component its launcher defined.
@@ -163,6 +163,8 @@ type GovernanceLimits struct {
 	// unlimited. A budget, not a door or a clamp: the run's proxy refuses model calls past it.
 	MaxRunModelTokens            int `json:"max_run_model_tokens,omitempty"`
 	MaxRunModelRequestsPerMinute int `json:"max_run_model_requests_per_minute,omitempty"`
+	// AllowChildRuns lets an agent in a run start child runs under it (default deny, like LocalSelfDefinedComponents).
+	AllowChildRuns bool `json:"allow_child_runs,omitempty"`
 	// AutonomyRubric maps a run's posture to a permitted AutonomyLevel
 	// (0.8, #77). A POINTER so an unset rubric doesn't put
 	// `"autonomy_rubric":{}` on every profile's wire body. Nil means "no
