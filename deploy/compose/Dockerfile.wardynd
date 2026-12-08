@@ -180,7 +180,11 @@ ARG GOFIPS140=
 # Empty by default, so every build that is not the release's proves nothing by them.
 ARG PROXY_DIGESTS=
 ARG PROXY_CONFIG_DIGESTS=
-RUN GOFIPS140=${GOFIPS140} CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -tags "${GO_BUILD_TAGS}" -ldflags "-X github.com/cjohnstoniv/wardyn/internal/version.releaseBuild=${RELEASE_BUILD} -X github.com/cjohnstoniv/wardyn/internal/version.buildRevision=${REVISION} -X github.com/cjohnstoniv/wardyn/internal/runner.releaseProxyDigests=${PROXY_DIGESTS} -X github.com/cjohnstoniv/wardyn/internal/runner.releaseProxyConfigDigests=${PROXY_CONFIG_DIGESTS}" -o /out/wardynd ./cmd/wardynd \
+# AGENT_RO_DIGESTS lists the agent images this release ran with a read-only root filesystem, as `<name>=sha256:<digest>`
+# pairs (internal/runner releaseReadOnlyRootImages): the index and each linux platform's manifest, per image. Empty by
+# default, so a build that is not the release's makes no image read-only by digest.
+ARG AGENT_RO_DIGESTS=
+RUN GOFIPS140=${GOFIPS140} CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -tags "${GO_BUILD_TAGS}" -ldflags "-X github.com/cjohnstoniv/wardyn/internal/version.releaseBuild=${RELEASE_BUILD} -X github.com/cjohnstoniv/wardyn/internal/version.buildRevision=${REVISION} -X github.com/cjohnstoniv/wardyn/internal/runner.releaseProxyDigests=${PROXY_DIGESTS} -X github.com/cjohnstoniv/wardyn/internal/runner.releaseProxyConfigDigests=${PROXY_CONFIG_DIGESTS} -X github.com/cjohnstoniv/wardyn/internal/runner.releaseReadOnlyRootImages=${AGENT_RO_DIGESTS}" -o /out/wardynd ./cmd/wardynd \
  && { [ -z "${GOFIPS140}" ] || go version -m /out/wardynd | awk -v want="GOFIPS140=${GOFIPS140}" '$1 == "build" && $2 == want { found = 1 } END { exit !found }'; } \
  && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -ldflags "-X github.com/cjohnstoniv/wardyn/internal/version.releaseBuild=${RELEASE_BUILD} -X github.com/cjohnstoniv/wardyn/internal/version.buildRevision=${REVISION}" -o /out/wardyn ./cmd/wardyn \
  && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -o /out/tools/wardyn-rec ./cmd/wardyn-rec \
