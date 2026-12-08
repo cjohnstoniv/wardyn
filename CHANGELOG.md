@@ -41,6 +41,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - `docs/POLICIES.md` now says Git LFS is not supported on the brokered git routes: the proxy answers `403` `unsupported git request` to any other path, so fetch LFS objects outside the run.
 - `docs/operations/monitoring.md` now says that in server mode the proxy forwards a request without waiting for its decision row to be stored, that a full queue drops rows and records a dropped-decisions count row, and that only runs on a registered runner reserve the row before forwarding.
 
+- The console's build and test tooling now resolves `dompurify` 3.5.0 (GHSA-hrxw-jjj6-2g2j, GHSA-qm7q-q8h9-jg8q) and `cross-spawn` 7.1.1 (GHSA-w3gc-668g-rf8f), and the `agent-vscode` image replaces code-server's bundled `cross-spawn` with 7.1.1.
+
 ## [0.11.2-rc.1] — 2026-12-07
 
 ### Fixed
