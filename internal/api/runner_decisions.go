@@ -80,7 +80,7 @@ func (s *Server) DecisionIngestFromRunner(ctx context.Context, runnerID uuid.UUI
 		}
 		return nil
 	}
-	if row.Decision.Decision == egress.CallEnded { // a call record is no decision: no metric, no deny count
+	if row.Decision.Decision == egress.CallEnded || row.Decision.GitTransfer != nil { // a call record or a git transfer's counts are no decision: no metric, no deny count
 		return nil
 	}
 	// The post-audit hooks handlePostDecision runs, once per first-time row, so a spooled

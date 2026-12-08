@@ -19,7 +19,8 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// decisionRows is the sink's rows as "decision rule_source", in order.
+// decisionRows is the sink's decision rows as "decision rule_source", in order. A git transfer row is a request's
+// byte counts, not a decision, so it is left out.
 func decisionRows(t *testing.T, buf *bytes.Buffer) []string {
 	t.Helper()
 	var rows []string
@@ -30,6 +31,9 @@ func decisionRows(t *testing.T, buf *bytes.Buffer) []string {
 		var d egress.DecisionLog
 		if err := json.Unmarshal([]byte(line), &d); err != nil {
 			t.Fatalf("decode decision %q: %v", line, err)
+		}
+		if d.GitTransfer != nil {
+			continue
 		}
 		rows = append(rows, string(d.Decision)+" "+d.RuleSource)
 	}

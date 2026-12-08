@@ -9,10 +9,10 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runnerspool"
 )
 
-// A claimed runner's AUTH_OK names the spool record version this organisation stores: 3, this build's.
+// A claimed runner's AUTH_OK names the spool record version this organisation stores: 4, this build's.
 func TestHub_AuthOKSpoolVersion(t *testing.T) {
-	if runnerspool.RecordVersion != 3 {
-		t.Fatalf("this build's record version is %d, want 3", runnerspool.RecordVersion)
+	if runnerspool.RecordVersion != 4 {
+		t.Fatalf("this build's record version is %d, want 4", runnerspool.RecordVersion)
 	}
 	eachTransport(t, func(t *testing.T, realWire bool) {
 		f := newInventoryFixture(t, realWire)

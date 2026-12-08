@@ -259,6 +259,8 @@ func (p *Proxy) handleGitBroker(w http.ResponseWriter, r *http.Request) {
 		p.httpError(w, "build git request", err, http.StatusBadGateway)
 		return
 	}
+	xfer := newGitTransfer(githubHost)
+	xfer.sends(outReq)
 	// Stream the body straight through (only the validated receive-pack command
 	// section was buffered above). Preserve declared length; unknown => chunked.
 	outReq.ContentLength = r.ContentLength
@@ -287,6 +289,8 @@ func (p *Proxy) handleGitBroker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.emitDialledAllow(decisionLog(p.reqOf(r, githubHost, 443), egress.Allow, allowSrc), githubHost)
+	xfer.answer(resp)
+	defer p.endGitTransfer(r, xfer, allowSrc) // after the relay, the byte counts
 	defer func() { _ = resp.Body.Close() }()
 
 	if noThin {

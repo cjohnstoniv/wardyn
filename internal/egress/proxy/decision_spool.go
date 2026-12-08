@@ -306,10 +306,17 @@ func (p *Proxy) admitSpoolHTTP(w http.ResponseWriter, r *http.Request, mitmHost 
 	ctx, cancel := context.WithTimeout(r.Context(), spoolAdmitTimeout)
 	defer cancel()
 	id, err := p.sink.reserve(ctx, p.spoolReservationBytes(r))
-	usageID, callID := uuid.Nil, uuid.Nil
+	usageID, callID, gitID := uuid.Nil, uuid.Nil, uuid.Nil
 	if err == nil {
 		if usageID, err = p.reserveUsageRow(ctx, r, mitmHost, mitmPort); err != nil {
 			p.sink.release(id)
+		}
+	}
+	// A brokered git request's byte counts are a row of their own, written after the answer: its room is held now.
+	if err == nil && p.reservesGitTransfer(r, mitmHost) {
+		if gitID, err = p.sink.reserve(ctx, gitTransferRecordBytes(r)); err != nil {
+			p.sink.release(id)
+			p.releaseUsageRow(usageID)
 		}
 	}
 	// The call record's room is held before the send, whatever the policy then decides, so the record never meets
@@ -318,6 +325,7 @@ func (p *Proxy) admitSpoolHTTP(w http.ResponseWriter, r *http.Request, mitmHost 
 		if callID, err = p.sink.reserve(ctx, spoolCallRecordBytes); err != nil {
 			p.sink.release(id)
 			p.releaseUsageRow(usageID)
+			p.releaseGitTransfer(gitID)
 		}
 	}
 	if err != nil {
@@ -343,9 +351,13 @@ func (p *Proxy) admitSpoolHTTP(w http.ResponseWriter, r *http.Request, mitmHost 
 	if callID != uuid.Nil {
 		ctx = context.WithValue(ctx, callTicketKey{}, callID)
 	}
+	if gitID != uuid.Nil {
+		ctx = context.WithValue(ctx, gitTransferTicketKey{}, gitID)
+	}
 	return r.WithContext(ctx), func() {
 		p.sink.release(id)
 		p.releaseUsageRow(usageID)
+		p.releaseGitTransfer(gitID)
 		if callID != uuid.Nil { // a call record that went spent it already; one that did not is given back
 			p.sink.release(callID)
 		}

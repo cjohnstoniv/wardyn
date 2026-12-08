@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- Each brokered git request the forge answers now writes an `egress.git.transfer` audit row with the bytes sent to the forge and read back (`bytes_out`, `bytes_in`). A run on a registered runner writes it once the runner and the organisation both run this release.
+
 ## [0.11.2-rc.2] — 2026-12-08
 
 ### Fixed

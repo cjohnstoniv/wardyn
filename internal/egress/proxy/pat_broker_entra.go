@@ -165,10 +165,12 @@ func (p *Proxy) serveADOGit(w http.ResponseWriter, r *http.Request, host, rest, 
 		return nil
 	}
 	body, replay := adoGitReplayBody(r, verb, body)
-	resp, ok := p.forwardBrokeredGit(w, r, host, rest, body, allowSrc, ruleSourceADOGitDenied, authorize)
+	xfer := newGitTransfer(host)
+	resp, ok := p.forwardBrokeredGit(w, r, host, rest, body, allowSrc, ruleSourceADOGitDenied, xfer, authorize)
 	if !ok {
 		return
 	}
+	defer p.endGitTransfer(r, xfer, allowSrc) // after the relay, the byte counts; a retried send counts into the same row
 	defer func() { _ = resp.Body.Close() }()
 	// Azure DevOps refused the injected header itself: heal once before answering git, as the REST
 	// door does (forwardInspectedLLM). A second refusal takes the ordinary path below.
@@ -184,7 +186,7 @@ func (p *Proxy) serveADOGit(w http.ResponseWriter, r *http.Request, host, rest, 
 			hdr = fresh
 			registerHeaderCredentialFor(p.maskKey, hdr.value)
 			p.emitDialledAllow(decisionLog(p.reqOf(r, host, 443), egress.Allow, ruleSourceADOGitReresolved), host)
-			again, ok := p.forwardBrokeredGit(w, r, host, rest, replay(), allowSrc, ruleSourceADOGitDenied, authorize)
+			again, ok := p.forwardBrokeredGit(w, r, host, rest, replay(), allowSrc, ruleSourceADOGitDenied, xfer, authorize)
 			if !ok {
 				return
 			}

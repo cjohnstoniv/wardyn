@@ -143,6 +143,19 @@ func (s *decisionSink) takesV3() bool {
 	return true
 }
 
+// takesV4 reports whether the sink's reader keeps a version-4 record, the one that carries a git transfer's byte
+// counts. It answers as takesV3 does, one version up: a runner's reader must keep version 4 and its organisation
+// must store it, and the local spool never does.
+func (s *decisionSink) takesV4() bool {
+	switch {
+	case s == nil || s.local != nil:
+		return false
+	case s.remote != nil:
+		return s.remote.readerV.Load() >= 4 && s.remote.orgV.Load() >= 4
+	}
+	return true
+}
+
 // stampTLS gives a row the control plane reads its TLS groups, and one a runner spools when the reader takes
 // version 3. Below that, and on the local spool, they come off the record: it would need a version the reader does
 // not keep.
@@ -166,6 +179,9 @@ func (s *decisionSink) emit(log egress.DecisionLog) {
 			return
 		}
 		log.SpanID = ""
+	}
+	if log.GitTransfer != nil && !s.takesV4() {
+		return // the reader cannot keep its byte counts: the row goes, and its reservation is freed by the request's release
 	}
 	s.stampTLS(&log)
 	s.stampRefusal(&log)
