@@ -68,7 +68,8 @@ func runInsertFor(r types.AgentRun, plain string) string {
 const runnerPoolFence = `(SELECT id FROM runner_pools WHERE id = $43 AND revision = $44 AND state = 'active' FOR SHARE)`
 
 // runInsertErr names a pool-fence failure (ErrRunnerPoolStale, store_runner_pools.go), a portal-fence failure
-// (ErrPortalRevoked) and a Windows licence fence failure (windowsInsertErr); any other error passes through unchanged.
+// (ErrPortalRevoked), a child run's lineage CHECK failure (ErrRunChildDepth) and a Windows licence fence failure
+// (windowsInsertErr); any other error passes through unchanged.
 func runInsertErr(err error) error {
 	var pe *pgconn.PgError
 	if errors.As(err, &pe) && pe.Code == "23514" {
@@ -77,6 +78,8 @@ func runInsertErr(err error) error {
 			return ErrRunnerPoolStale
 		case cn == "agent_runs_portal_drive_fence":
 			return ErrPortalRevoked
+		case cn == "agent_runs_child_lineage_check":
+			return ErrRunChildDepth
 		case strings.HasPrefix(cn, "windows_"):
 			return windowsInsertErr(cn)
 		}

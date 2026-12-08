@@ -134,8 +134,13 @@ func (s *Server) applyPolicyOverlay(ctx context.Context, r *http.Request, base t
 		spec = withPolicyKeys(base, bounded, keys)
 		src.knobs.setBy(ceiling.provenance(), merged, spec)
 		warns = slices.DeleteFunc(mergedWarns, func(w string) bool { return slices.Contains(baseWarns, w) })
+		own := slices.DeleteFunc(drops, func(d capDrop) bool { return !slices.Contains(keys, capDropField(d)) })
 		if !dryRun {
-			s.auditPolicyDrops(ctx, r, "runs.policy_overlay", slices.DeleteFunc(drops, func(d capDrop) bool { return !slices.Contains(keys, capDropField(d)) }))
+			s.auditPolicyDrops(ctx, r, "runs.policy_overlay", own)
+		}
+		// A child's own overlay is held to its ceiling, never clamped to it.
+		if childRunFrom(ctx) != nil && (len(warns) > 0 || len(own) > 0) {
+			return base, nil, runError(http.StatusForbidden, reasonChildRunWidens, childRunWidensMsg)
 		}
 	}
 	if err := validateRunPolicyBeforeSeed(*req, spec); err != nil {

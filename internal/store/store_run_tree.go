@@ -18,6 +18,10 @@ import (
 // not follow its parent's.
 var ErrRunParentEnded = errors.New("store: the run's parent or an ancestor has ended")
 
+// ErrRunChildDepth refuses a child run's insert that the lineage CHECK of 0704 refused: it is deeper than a tree goes,
+// or its lineage columns disagree. The create checks the depth before the insert, so this is a race or a bug.
+var ErrRunChildDepth = errors.New("store: the run is deeper than a tree goes")
+
 // RunTrees reads child runs' trees. PG implements it.
 type RunTrees interface {
 	// RunAncestors is id's ancestors, nearest first (at most three).

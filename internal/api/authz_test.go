@@ -1094,6 +1094,7 @@ var routeMatrix = map[string]classifiedRoute{
 	// rows required so chi.Walk's discovery of BOTH registrations stays pinned.
 	"POST /api/v1/runs/{id}/attach/ticket": {class: classOwner, entity: entityRun, ownerTier: tierEntry},
 	"POST /api/v1/runs/{id}/kill":          {class: classOwner, entity: entityRun, ownerTier: tierSecurity},
+	"POST /api/v1/runs/{id}/children":      {class: classOwner, entity: entityRun, ownerTier: tierEntry},
 	// A run's MCP servers that start from a command (run_mcp_sandbox_routes.go): the list and the Stop as the
 	// kill (a security admin too), the Restart as revive (the owner or a super admin).
 	"GET /api/v1/runs/{id}/mcp-servers":                {class: classOwner, entity: entityRun, ownerTier: tierSecurity},
@@ -1226,6 +1227,7 @@ var routeMatrix = map[string]classifiedRoute{
 	"POST /api/v1/internal/activity":                       {class: classInternal},
 	"POST /api/v1/internal/proxy/loaded":                   {class: classInternal},
 	"POST /api/v1/internal/mcp/tool-digests":               {class: classInternal}, // a run proxy's first-seen MCP tool digests, on its run token
+	"POST /api/v1/internal/runs/children":                  {class: classInternal},
 	"POST /api/v1/internal/groundtruth":                    {class: classInternal},
 	"POST /api/v1/internal/guest-sensor":                   {class: classInternal},
 	"POST /api/v1/internal/guest-sensor/silence":           {class: classInternal},

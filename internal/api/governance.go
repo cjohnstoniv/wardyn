@@ -527,6 +527,10 @@ func (s *Server) effectiveCeiling(ctx context.Context) (governanceCeiling, error
 // (boundaryCeiling), the outermost layer, operators included. Split out so the memo
 // above wraps it exactly once and no call site can reach the raw resolve by accident.
 func (s *Server) resolveEffectiveCeiling(ctx context.Context) (governanceCeiling, error) {
+	// A child run's create is held to the ceiling its start resolved: the parent's current authority met with the owner's.
+	if c := childRunFrom(ctx); c != nil {
+		return c.ceiling, nil
+	}
 	c, err := s.resolveChainCeiling(ctx)
 	if err != nil {
 		return c, err

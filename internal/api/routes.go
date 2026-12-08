@@ -726,6 +726,8 @@ func (s *Server) mountRunLeaseRoutes(r chi.Router) {
 	// title (ownsRun, no admin bypass), any run state (launch_intent.go).
 	r.Get("/runs/{id}/launch-intent", s.handleGetLaunchIntent)
 	r.Post("/runs/{id}/kill", s.handleKillRun)
+	// A child run under this run: its owner only, never an admin (run_children.go).
+	r.Post("/runs/{id}/children", s.handleStartChildRun)
 	s.mountRunReviveRoutes(r) // revive and the live egress edit, owner or super admin (run_egress_edit.go)
 	s.mountRunMCPRoutes(r)    // the run page's MCP servers: list, restart and stop (run_mcp_sandbox_routes.go)
 	// Desktop sign-ins (#2972): the run's creator only, off unless
@@ -898,6 +900,8 @@ func (s *Server) mountInternalRoutes(r chi.Router) {
 	// The run's own inputs, fetched by its proxy and staged by the server before the task starts (run_inputs_internal.go).
 	r.Get("/internal/run-inputs/{runID}", s.handleInternalRunInputs)
 	r.Get("/internal/run-inputs/{runID}/{inputID}", s.handleInternalRunInput)
+	// A run starts a child run under itself (run_children.go); the token names the parent.
+	r.Post("/internal/runs/children", s.handleInternalStartChildRun)
 	// The run proxy's sign-in lane asks whether a credential is the run's
 	// open sign-in's (run_desktop_signin.go).
 	r.Post("/internal/desktop-signin/check", s.handleInternalDesktopSigninCheck)
