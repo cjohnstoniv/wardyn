@@ -364,6 +364,9 @@ type AgentRun struct {
 	// CreatedViaActor is the agent that portal named when it launched the run (the subject and issuer of the
 	// identity provider token the portal held for it); nil when it named none. It is recorded, never authorised.
 	CreatedViaActor *DelegationActor `json:"created_via_actor,omitempty"`
+	// CreatedViaTrust is the inbound trust whose api_runs token created this run; set at create, never changed, never on
+	// the wire. Read by the own-trust rule.
+	CreatedViaTrust *uuid.UUID `json:"-"`
 	// PortalDrives marks a run that mounted a drive allocated to the portal in CreatedVia. Set at create, never
 	// changed, and not part of the wire: a run that carries it is reachable only through that portal.
 	PortalDrives bool `json:"-"`

@@ -30,10 +30,13 @@ const (
 	// APITokenKindAssistant reaches only the assistant's read-only tools: the tool list, one tool call and the
 	// person's own availability. A person mints it from a console session; it carries no CLI session.
 	APITokenKindAssistant = "assistant"
+	// APITokenKindAPIRuns is a service identity's token from an api_runs trust's exchange: run create and its own
+	// trust's runs' reads only.
+	APITokenKindAPIRuns = "api_runs"
 )
 
 // APITokenKinds is the closed set api_tokens.kind admits.
-var APITokenKinds = []string{APITokenKindAPI, APITokenKindCLIAccess, APITokenKindCLIAdmin, APITokenKindInbound, APITokenKindAssistant}
+var APITokenKinds = []string{APITokenKindAPI, APITokenKindCLIAccess, APITokenKindCLIAdmin, APITokenKindInbound, APITokenKindAssistant, APITokenKindAPIRuns}
 
 // CLI sign-in modes (cli_sign_ins.mode).
 const (

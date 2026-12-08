@@ -93,7 +93,7 @@ func (s *Server) handleInboundExchange(w http.ResponseWriter, r *http.Request) {
 	}
 	plaintext := newBearer(apiTokenPrefix)
 	// No admission cap on this context: the store caps an exchange per trust.
-	created, err := its.CreateExchangedToken(r.Context(), trust, row, plaintext)
+	created, err := its.CreateExchangedToken(r.Context(), trust, row, plaintext, nil)
 	if err != nil {
 		s.inboundExchangeStoreRefusal(w, r, &trust, si, err)
 		return

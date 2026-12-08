@@ -500,6 +500,7 @@ func closedEnumChecks() []closedEnumCheck {
 		// cli_sign_in.go), so a kind, mode, store, decision or end reason added on one side only fails here.
 		{"api_tokens", "kind", stringSet(types.APITokenKinds...)},
 		{"cli_sessions", "store", stringSet(types.CLIStores...)},
+		{"inbound_trusts", "scope", stringSet(types.InboundTrustScopes...)},
 		{"cli_sessions", "end_reason", stringSet(types.CLISessionEndReasons...)},
 		{"cli_sign_ins", "mode", stringSet(types.CLISignInModes...)},
 		{"cli_sign_ins", "store", stringSet(types.CLIStores...)},
