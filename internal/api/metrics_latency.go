@@ -38,7 +38,10 @@ const (
 )
 
 // The kinds of revocation wardyn_revocation_seconds times.
-const revocationNarrowingReadback = "narrowing_readback"
+const (
+	revocationNarrowingReadback = "narrowing_readback"
+	revocationKill              = "kill"
+)
 
 // The start's phases, in order (metrics.runStarted).
 const (
@@ -87,10 +90,13 @@ var (
 		name: "wardyn_revocation_seconds",
 		help: "Time a change that takes access away took to be confirmed, by kind. narrowing_readback is a live egress " +
 			"edit that narrowed a running proxy in place: from the edit's start until the proxy's answer was confirmed. " +
-			"An edit that replaced the proxy instead (the revive path), and one that was refused or undone, is not counted.",
+			"An edit that replaced the proxy instead (the revive path), and one that was refused or undone, is not counted. " +
+			"kill is a person's kill: from the request until the run's credentials were revoked and its sandbox and that " +
+			"sandbox's proxy was confirmed stopped (MCP sandboxes are ended but not confirmed); a kill queued for an " +
+			"offline runner, one that failed a step, and one whose stop was not confirmed in time are not counted.",
 		label:   "kind",
 		buckets: []float64{0.1, 0.5, 1, 2, 5, 15, 60},
-		values:  []string{revocationNarrowingReadback},
+		values:  []string{revocationNarrowingReadback, revocationKill},
 	}
 	warmStartSeconds = histogramSpec{
 		name: "wardyn_run_start_warm_seconds",
@@ -249,6 +255,12 @@ func (m *metrics) execOverhead(entered, started, ended, answered time.Time) {
 // narrowingConfirmed records the time from an in-place egress edit's start to the confirmation of its readback.
 func (m *metrics) narrowingConfirmed(d time.Duration) {
 	m.latency.revocation.observe(&revocationSeconds, revocationNarrowingReadback, d)
+}
+
+// killConfirmed records the time from a person's kill request to the confirmation that the run's sandbox, and so its
+// proxy, is stopped, the revokes having finished first.
+func (m *metrics) killConfirmed(d time.Duration) {
+	m.latency.revocation.observe(&revocationSeconds, revocationKill, d)
 }
 
 // writeLatency appends the histograms.
