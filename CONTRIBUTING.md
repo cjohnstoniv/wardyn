@@ -121,8 +121,8 @@ request, and reviewed before it reaches `main`.
   `Depends on #N` in the PR body, retarget to `main` after #N merges.
 - A database migration takes the next free number at rebase time, never a
   number reserved in advance, from the band of the branch it targets
-  (`internal/db/migration_bands.tsv`: 0300-0399 on release/0.10, 0400-0599
-  on main). A forward-ported migration keeps its number.
+  (`internal/db/migration_bands.tsv`: 0300-0399 on release/0.10, 0600-0699
+  on release/0.11, 0700 and up on main). A forward-ported migration keeps its number.
 
 ### Pull requests
 

@@ -114,7 +114,8 @@ mkdir -p "$SEED/$MIG"
 for n in 0001 0002 0003; do
   echo "-- migration $n" >"$SEED/$MIG/${n}_seed.sql"
 done
-cp "$ROOT/$TSV" "$SEED/$TSV"
+# The table as it stood before the 0.12 commit (0400 open, 0700 closed); flip gives the state after it, so the cases test both.
+awk -F'\t' -v OFS='\t' '$1 == "0400" { $3 = "yes" } $1 == "0700" { $3 = "no" } { print }' "$ROOT/$TSV" >"$SEED/$TSV"
 seed_commit legacy main
 
 # release/0.10: a late pre-band file and a band-0300 patch, released as v0.10.9.

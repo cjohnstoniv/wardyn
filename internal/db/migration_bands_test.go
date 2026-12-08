@@ -329,13 +329,14 @@ func TestLegalBandOrders(t *testing.T) {
 	}
 
 	bands := readMigrationBands(t)
-	// The real table, with the 0400 row open: both follows are void, so every permutation is legal.
-	if !bands[1].open {
-		t.Fatalf("the 0400 row is closed; the 0.12 commit that closes it must change this test to expect 8 orders on the real table")
+	// The real table since the 0.12 commit closed the 0400 row: 0400 comes before 0600 and 0700, which follow it, and
+	// 0300 may sit anywhere. 0703 alters band-0400 tables (0409, 0448), so the row must stay closed.
+	if bands[1].open {
+		t.Fatalf("the 0400 row is open; 0.12 closed it and band-0700 files use band-0400 tables, so it must stay closed")
 	}
 	orders := legalBandOrders(bands)
-	if len(orders) != 24 || distinct(orders) != 24 {
-		t.Errorf("with 0400 open: %d orders (%d distinct), want 24", len(orders), distinct(orders))
+	if len(orders) != 8 || distinct(orders) != 8 {
+		t.Errorf("with 0400 closed: %d orders (%d distinct), want 8", len(orders), distinct(orders))
 	}
 	if got, want := bandOrderName(orders[0]), "pre-band>0300>0400>0600>0700"; got != want {
 		t.Errorf("first order is %s, want the ascending %s", got, want)
@@ -343,24 +344,21 @@ func TestLegalBandOrders(t *testing.T) {
 	if !slices.ContainsFunc(orders, func(o []migrationBand) bool { return position(o, 400) < position(o, 300) }) {
 		t.Errorf("no order puts 0400 before 0300, which the control subtest needs")
 	}
-	if !slices.ContainsFunc(orders, func(o []migrationBand) bool { return position(o, 600) < position(o, 400) }) {
-		t.Errorf("no order puts 0600 before 0400 while 0400 is open")
-	}
-
-	// The same table once the 0.12 commit closes the 0400 row: 0400 comes before 0600 and 0700.
-	closed := slices.Clone(bands)
-	closed[1].open = false
-	closedOrders := legalBandOrders(closed)
-	if len(closedOrders) != 8 || distinct(closedOrders) != 8 {
-		t.Errorf("with 0400 closed: %d orders (%d distinct), want 8", len(closedOrders), distinct(closedOrders))
-	}
-	if got, want := bandOrderName(closedOrders[0]), "pre-band>0300>0400>0600>0700"; got != want {
-		t.Errorf("first closed order is %s, want the ascending %s", got, want)
-	}
-	for _, o := range closedOrders {
+	for _, o := range orders {
 		if position(o, 400) > position(o, 600) || position(o, 400) > position(o, 700) {
 			t.Errorf("%s runs 0400 after 0600 or 0700 although both follow the closed 0400", bandOrderName(o))
 		}
+	}
+
+	// The same table with the 0400 row open, as before 0.12: both follows are void, so every permutation is legal.
+	opened := slices.Clone(bands)
+	opened[1].open = true
+	openOrders := legalBandOrders(opened)
+	if len(openOrders) != 24 || distinct(openOrders) != 24 {
+		t.Errorf("with 0400 open: %d orders (%d distinct), want 24", len(openOrders), distinct(openOrders))
+	}
+	if !slices.ContainsFunc(openOrders, func(o []migrationBand) bool { return position(o, 600) < position(o, 400) }) {
+		t.Errorf("no order puts 0600 before 0400 while 0400 is open")
 	}
 
 	// A chain where each band follows the one before: one order once every band but the last is closed.
