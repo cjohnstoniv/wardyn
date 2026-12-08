@@ -43,6 +43,12 @@ type budgetRig struct {
 
 func newBudgetRig(t *testing.T, b *ModelBudgetConfig, h http.HandlerFunc) *budgetRig {
 	t.Helper()
+	return newBudgetRigWith(t, b, h, nil)
+}
+
+// newBudgetRigWith is newBudgetRig with mut applied to the proxy's options first.
+func newBudgetRigWith(t *testing.T, b *ModelBudgetConfig, h http.HandlerFunc, mut func(*Options)) *budgetRig {
+	t.Helper()
 	hits := &atomic.Int32{}
 	up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
@@ -51,10 +57,14 @@ func newBudgetRig(t *testing.T, b *ModelBudgetConfig, h http.HandlerFunc) *budge
 	}))
 	t.Cleanup(up.Close)
 	buf := &bytes.Buffer{}
-	p := newProxy(Options{RunID: uuid.New(), MITMLLM: true, CA: fakeCA(t), Resolver: publicResolver{},
+	o := Options{RunID: uuid.New(), MITMLLM: true, CA: fakeCA(t), Resolver: publicResolver{},
 		Dial: redirectDial(upstreamAddr(up)), TLSClientConfig: testInsecureTLSConfig,
 		Sink:   &decisionSink{out: buf, ch: make(chan queuedDecision, 64)},
-		Policy: CompilePolicy(types.RunPolicySpec{AllowedDomains: []string{anthropicHost, openaiHost}})})
+		Policy: CompilePolicy(types.RunPolicySpec{AllowedDomains: []string{anthropicHost, openaiHost}})}
+	if mut != nil {
+		mut(&o)
+	}
+	p := newProxy(o)
 	clock := &budgetClock{t: time.Unix(1_000_000, 0)}
 	p.budget = newModelBudget(b, clock.now)
 	return &budgetRig{p: p, buf: buf, hits: hits, clock: clock, up: up}

@@ -329,6 +329,7 @@ func (p *Proxy) roundTripUpstream(req *http.Request) (resp *http.Response, err e
 	}
 	p.stampTrace(req, false)
 	callOf(req.Context()).Sent(p.now())
+	req = withSentTrace(req)
 	defer func() {
 		noteOriginTLS(req, resp)
 		p.noteOwnSendPQRefusal(req, err)
