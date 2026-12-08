@@ -122,12 +122,17 @@ func TestChildRunRefusesBadPaths(t *testing.T) {
 }
 
 func TestChildRunBodyCap(t *testing.T) {
-	p, cp, closeCP := newChildRunProxy(t)
-	defer closeCP()
+	cp := &childRunCP{}
+	srv := httptest.NewServer(http.HandlerFunc(cp.handler))
+	defer srv.Close()
+	p, buf := newLocalRouteProxy(t, "http://wardynd.test:8080", "RUNTOK", upstreamAddr(srv), nil, nil)
 	rec := httptest.NewRecorder()
 	p.ServeHTTP(rec, mustLocalReq(t, http.MethodPost, routeChildRuns, strings.NewReader(strings.Repeat("a", maxChildRunBody+1))))
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("answer = %d, want 413", rec.Code)
+	}
+	if d := lastDecision(t, buf); d.RuleSource != ruleSourceChildRun || d.Decision != egress.Deny {
+		t.Fatalf("decision = %+v, want %s deny", d, ruleSourceChildRun)
 	}
 	if got := cp.seen(); len(got) != 0 {
 		t.Errorf("an oversize body was forwarded: %+v", got)

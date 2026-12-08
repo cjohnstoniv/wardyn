@@ -902,6 +902,9 @@ func (s *Server) mountInternalRoutes(r chi.Router) {
 	r.Get("/internal/run-inputs/{runID}/{inputID}", s.handleInternalRunInput)
 	// A run starts a child run under itself (run_children.go); the token names the parent.
 	r.Post("/internal/runs/children", s.handleInternalStartChildRun)
+	// It reads and kills only its own children (run_children_internal.go).
+	r.Get("/internal/runs/children/{id}", s.handleInternalGetChildRun)
+	r.Post("/internal/runs/children/{id}/kill", s.handleInternalKillChildRun)
 	// The run proxy's sign-in lane asks whether a credential is the run's
 	// open sign-in's (run_desktop_signin.go).
 	r.Post("/internal/desktop-signin/check", s.handleInternalDesktopSigninCheck)

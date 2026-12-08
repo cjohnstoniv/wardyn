@@ -84,6 +84,8 @@ func internalDoors(runID, grantID uuid.UUID) []struct {
 		{"otlp traces", http.MethodPost, "/api/v1/internal/otlp/v1/traces", ""},
 		{"run-input bytes", http.MethodGet, "/api/v1/internal/run-inputs/" + runID.String() + "/" + grantID.String(), ""},
 		{"child run start", http.MethodPost, "/api/v1/internal/runs/children", `{"task":"t"}`},
+		{"child run status", http.MethodGet, "/api/v1/internal/runs/children/" + runID.String(), ""},
+		{"child run kill", http.MethodPost, "/api/v1/internal/runs/children/" + runID.String() + "/kill", ""},
 		{"guest-sensor events", http.MethodPost, "/api/v1/internal/guest-sensor", `{"events":[]}`},
 		{"mcp tool digests", http.MethodPost, "/api/v1/internal/mcp/tool-digests",
 			`{"server":"files","tools":[{"name_sha256":"` + strings.Repeat("a", 64) + `","digest":"sha256:` + strings.Repeat("b", 64) + `"}]}`},

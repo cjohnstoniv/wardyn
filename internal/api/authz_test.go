@@ -1228,6 +1228,8 @@ var routeMatrix = map[string]classifiedRoute{
 	"POST /api/v1/internal/proxy/loaded":                   {class: classInternal},
 	"POST /api/v1/internal/mcp/tool-digests":               {class: classInternal}, // a run proxy's first-seen MCP tool digests, on its run token
 	"POST /api/v1/internal/runs/children":                  {class: classInternal},
+	"GET /api/v1/internal/runs/children/{id}":              {class: classInternal},
+	"POST /api/v1/internal/runs/children/{id}/kill":        {class: classInternal},
 	"POST /api/v1/internal/groundtruth":                    {class: classInternal},
 	"POST /api/v1/internal/guest-sensor":                   {class: classInternal},
 	"POST /api/v1/internal/guest-sensor/silence":           {class: classInternal},

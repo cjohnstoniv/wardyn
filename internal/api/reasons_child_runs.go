@@ -43,4 +43,7 @@ const (
 
 	reasonChildRunParentUnreadable = "child_run_parent_unreadable" // 503: the parent's policy, proxy config, setup or tree could not be read
 	childRunParentUnreadableMsg    = "A child run cannot start: the parent's policy, setup or tree could not be read."
+
+	reasonChildRunNotFound = "child_run_not_found" // 404: the id is no child of the token's run (a missing run, a grandchild, a sibling and an ancestor all look alike)
+	childRunNotFoundMsg    = "Child run not found."
 )

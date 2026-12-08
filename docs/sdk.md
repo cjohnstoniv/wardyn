@@ -792,6 +792,7 @@ A `wardyn/v1` document with `kind: Run` is a draft of one run. Its `intent` hold
 
 - Inside a run, the agent calls `POST /wardyn/v1/runs/children` on its proxy with the same body, `GET /wardyn/v1/runs/children/{id}` for a child's `state`, `exit_code`, `status_reason` and `ended_at`, and `POST /wardyn/v1/runs/children/{id}/kill`.
 - A profile allows this only with `limits.allow_child_runs`.
+- A run reads and kills only its own children; any other id answers `404` `child_run_not_found`.
 - The child has the parent's owner, agent, image, repositories, model provider, components, runner and pool.
 - Its policy is the parent's current policy, with the parent's live denies and data_out rule, met with the owner's current ceiling. Its own `policy_overlay` may only narrow.
 - A tree is its first run and at most three generations below it.
@@ -1442,6 +1443,7 @@ start.
 | `child_run_widens` | `403`: The child's `policy_overlay`, or the parent's current authority, asks for more than the owner's current ceiling and the parent allow, or the parent runs a command or adopted workload. |
 | `child_run_ceiling_conflict` | `403`: the parent's authority and the owner's current ceiling leave nothing in common, or the parent's allowed models and the owner's share none. |
 | `child_run_parent_unreadable` | `503`: the parent's policy, proxy config, setup or tree could not be read. |
+| `child_run_not_found` | `404`: the id is no child of the calling run: it names no run, or a grandchild, a sibling or an ancestor. |
 | `desktop_sign_ins_off` / `desktop_sign_ins_unavailable` / `desktop_sign_ins_pause_failed` / `desktop_sign_ins_resume_failed` | The `/runs/{id}/desktop/sign-ins` routes of a Linux VM run. `403`: sign-ins are Not allowed for the run's agent, or its desktop keeps none. `409`, `501` or `503`: the run has no sign-in store, or it could not be read. `502`: the pause or resume did not reach the agent. |
 | `desktop_signins_off` / `desktop_signin_runner_unsupported` / `desktop_signin_not_running` / `desktop_signin_no_desktop` | `501`, `409`, `409`, `409` on the `/runs/{id}/desktop-signin` routes: sign-ins are off on this deployment; the run started without sign-ins: its runner is not this deployment's own Docker one (a self-hosted runner, a remote-hosted runner or Kubernetes), its desktop image is not the sign-in image, or it started while sign-ins were off; the run is not running; its policy declares no `novnc` app. |
 | `desktop_signin_image_not_granted` | `409` on `POST /runs/{id}/desktop-signin`: the run's image was your own choice and no grant of yours names its sign-in variant (`agent-novnc-signin` at the same registry and tag), so the run kept its image and started without sign-ins. |
