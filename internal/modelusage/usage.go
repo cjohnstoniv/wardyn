@@ -15,6 +15,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -63,6 +64,28 @@ type Usage struct {
 	Reasoning  int64  `json:"reasoning"`
 	State      State  `json:"state"`
 	Reason     Reason `json:"reason,omitempty"`
+}
+
+// BudgetTokens is the tokens a model budget charges for one call. vendor is the dialect the answer came in
+// (the Vendor a usage row carries). Anthropic and Bedrock report cache reads and writes apart from Input, so
+// they are added; any other vendor's Input already holds its cached tokens and its Output its reasoning
+// tokens. The sum saturates at math.MaxInt64, and a negative count counts as 0.
+func BudgetTokens(vendor string, u Usage) int64 {
+	counts := []int64{u.Input, u.Output}
+	if vendor == "anthropic" || vendor == "bedrock" {
+		counts = append(counts, u.CacheRead, u.CacheWrite)
+	}
+	var sum int64
+	for _, n := range counts {
+		if n <= 0 {
+			continue
+		}
+		if sum > math.MaxInt64-n {
+			return math.MaxInt64
+		}
+		sum += n
+	}
+	return sum
 }
 
 // Shape is a metered response format. Stream-ness of the Anthropic, OpenAI and Ollama shapes comes from

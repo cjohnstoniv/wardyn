@@ -331,7 +331,7 @@ var classifyWriterPairs = classifyJoin(
 		"brokered:github-api:refused", "brokered:azure-arm:refused", "brokered:kube-api:refused",
 		"brokered:kube-api:approval-denied", "brokered:kube-api:approval-closed",
 		"brokered:kube-api:approval-refused", "brokered:aws-sigv4:refused", "brokered:azure:denied",
-		"brokered:local-model", "brokered:llm", "brokered:allowed-models", "brokered:provider-models",
+		"brokered:local-model", "brokered:llm", "brokered:allowed-models", "brokered:provider-models", "brokered:model-budget",
 		"brokered:mcp:unbound", "brokered:mcp:not-enabled", "brokered:mcp:encoding", "brokered:mcp:request",
 		"brokered:mcp:credential", "brokered:mcp:redirect", "brokered:mcp:direct",
 		"brokered:mcp:approval-denied", "brokered:mcp:approval-closed", "brokered:mcp:approval-refused",
