@@ -40,8 +40,13 @@ func (d *Driver) Status(ctx context.Context, ref string) (runner.Status, error) 
 	pod, err := d.clientset.CoreV1().Pods(ns).Get(ctx, ref, metav1.GetOptions{})
 	if err != nil {
 		if isNotFound(err) {
-			if runID, perr := runIDFromAgentPodName(ref); perr == nil {
-				if gns, adopted := d.adoptedNamespaceOrSkip(ctx, runID, "status"); adopted {
+			// A governed run has no agent pod. A failed read of the governed namespaces is an error, never "not found".
+			if runID, perr := runIDFromAgentPodName(ref); perr == nil && len(d.cfg.AdoptionNamespaces) > 0 {
+				gns, adopted, lerr := d.adoptedNamespace(ctx, runID)
+				if lerr != nil {
+					return runner.Status{}, fmt.Errorf("k8s: status: %w", lerr)
+				}
+				if adopted {
 					return d.adoptedStatus(ctx, gns, runID)
 				}
 			}
@@ -600,6 +605,11 @@ var teardownWaitFor = teardownWaitBound
 // without this proof reopens the open-egress window. teardown is idempotent, so a retry completes the
 // sweep once the pod actually terminates.
 func (d *Driver) waitPodsGone(ctx context.Context, ns string, listOpts metav1.ListOptions, timeout time.Duration) error {
+	return d.waitPodsGoneWhere(ctx, ns, listOpts, timeout, func(*corev1.Pod) bool { return true })
+}
+
+// waitPodsGoneWhere is waitPodsGone counting only the listed pods that counts says may still matter.
+func (d *Driver) waitPodsGoneWhere(ctx context.Context, ns string, listOpts metav1.ListOptions, timeout time.Duration, counts func(*corev1.Pod) bool) error {
 	sel, err := labels.Parse(listOpts.LabelSelector)
 	if err != nil {
 		return fmt.Errorf("k8s: pod selector %q: %w", listOpts.LabelSelector, err)
@@ -611,7 +621,12 @@ func (d *Driver) waitPodsGone(ctx context.Context, ns string, listOpts metav1.Li
 		if err != nil {
 			return false, err
 		}
-		return len(pods.Items) == 0, nil
+		for i := range pods.Items {
+			if counts(&pods.Items[i]) {
+				return false, nil
+			}
+		}
+		return true, nil
 	})
 }
 

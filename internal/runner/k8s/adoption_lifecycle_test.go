@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -451,5 +452,128 @@ func TestSweepFindsAdoptedLeftovers(t *testing.T) {
 		if _, err := r.cs.NetworkingV1().NetworkPolicies(adoptionTestNS).Get(context.Background(), name, metav1.GetOptions{}); err != nil {
 			t.Fatalf("default-deny policy %s did not survive the sweep: %v", name, err)
 		}
+	}
+}
+
+// TestTeardownAdoptedGatedReplacement: a controller makes a deleted pod again at once, gated and with no node. Such
+// a pod never ran, so teardown does not wait on it; a replacement that is ungated, or has a node, may have run and
+// does block, and the NetworkPolicy stays.
+func TestTeardownAdoptedGatedReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		mutate  func(p *corev1.Pod)
+		wantErr bool
+	}{
+		{"gated, no node", func(p *corev1.Pod) {
+			p.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: adoptionGate}}
+		}, false},
+		{"released", func(p *corev1.Pod) { p.Status.Phase = corev1.PodRunning }, true},
+		{"gated with a node", func(p *corev1.Pod) {
+			p.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: adoptionGate}}
+			p.Spec.NodeName = "node-1"
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newGovernedRig(t)
+			prev := teardownWaitFor
+			teardownWaitFor = func(*int64) time.Duration { return 300 * time.Millisecond }
+			t.Cleanup(func() { teardownWaitFor = prev })
+			id := uuid.New()
+			r.governedPod(t, id, "platform-pod", false, corev1.PodRunning)
+			r.governedObjects(t, id)
+			// A delete of the run's pods removes them and makes the replacement. It works on the tracker, as a call
+			// through the clientset from inside a reactor would wait on the fake's own lock.
+			r.cs.PrependReactor("delete-collection", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+				if a.GetNamespace() != adoptionTestNS {
+					return false, nil, nil
+				}
+				if err := r.cs.Tracker().Delete(podsGVR, adoptionTestNS, "platform-pod"); err != nil && !apierrors.IsNotFound(err) {
+					t.Error(err)
+				}
+				repl := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "replacement", Namespace: adoptionTestNS, Labels: wardynLabels(id, componentAdopted, nil)}}
+				tc.mutate(repl)
+				if err := r.cs.Tracker().Add(repl); err != nil && !apierrors.IsAlreadyExists(err) {
+					t.Error(err)
+				}
+				return true, nil, nil
+			})
+
+			zero := int64(0)
+			err := r.d.teardownByRunID(context.Background(), id, &zero)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("teardown succeeded with a replacement pod that may have run")
+				}
+				if !r.netPolExists(t, id) {
+					t.Fatal("the governed NetworkPolicy was deleted while a pod that may have run was still there")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("teardownByRunID: %v", err)
+			}
+			if r.netPolExists(t, id) || r.count(t, configMapsGVR, "ConfigMap") != 0 {
+				t.Fatal("governed objects left after teardown")
+			}
+		})
+	}
+}
+
+// failNetPolGetOnce makes the first read of any NetworkPolicy in the governed namespace answer a server error.
+func failNetPolGetOnce(cs *fake.Clientset) *atomic.Int32 {
+	var calls atomic.Int32
+	cs.PrependReactor("get", "networkpolicies", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		if a.GetNamespace() == adoptionTestNS && calls.Add(1) == 1 {
+			return true, nil, apierrors.NewInternalError(errors.New("boom"))
+		}
+		return false, nil, nil
+	})
+	return &calls
+}
+
+// TestWaitAdoptedSurvivesFailedNamespaceRead: one failed read of the governed namespace is retried, not read as a
+// run with no pod: Wait answers the governed pod's own end, and nothing was deleted.
+func TestWaitAdoptedSurvivesFailedNamespaceRead(t *testing.T) {
+	r := newGovernedRig(t)
+	id := uuid.New()
+	r.governedObjects(t, id)
+	r.governedPod(t, id, "platform-pod", false, corev1.PodSucceeded)
+	calls := failNetPolGetOnce(r.cs)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	got, err := r.d.Wait(ctx, agentPodName(id))
+	if err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if got != 0 {
+		t.Fatalf("Wait = %d, want 0 (the released pod succeeded)", got)
+	}
+	if n := calls.Load(); n < 2 {
+		t.Fatalf("the namespace was read %d times, want a retry after the failed read", n)
+	}
+	if r.podsIn(t, id) != 1 || !r.netPolExists(t, id) {
+		t.Fatal("a failed namespace read deleted the governed pod or its NetworkPolicy")
+	}
+}
+
+// TestStatusAdoptedFailedNamespaceRead: a failed read of the governed namespace is an error, not "sandbox not
+// found", and the next read answers the governed pod's state.
+func TestStatusAdoptedFailedNamespaceRead(t *testing.T) {
+	r := newGovernedRig(t)
+	id := uuid.New()
+	r.governedObjects(t, id)
+	r.governedPod(t, id, "platform-pod", false, corev1.PodRunning)
+	failNetPolGetOnce(r.cs)
+
+	if st, err := r.d.Status(context.Background(), agentPodName(id)); err == nil {
+		t.Fatalf("Status answered %+v on a failed namespace read, want an error", st)
+	}
+	st, err := r.d.Status(context.Background(), agentPodName(id))
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if st.State != types.RunRunning || st.GateState != "released" {
+		t.Fatalf("Status = %+v, want running and released", st)
 	}
 }

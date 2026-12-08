@@ -87,6 +87,12 @@ func (d *Driver) adoptedNamespaceOrSkip(ctx context.Context, runID uuid.UUID, op
 	return ns, ok
 }
 
+// adoptedPodMayHaveRun reports whether the pod is ungated or has a node. A gated pod with no node never ran (a
+// controller makes a deleted pod again, gated) and the namespace default-deny covers it, so teardown does not wait on it.
+func adoptedPodMayHaveRun(p *corev1.Pod) bool {
+	return p.Spec.NodeName != "" || len(p.Spec.SchedulingGates) == 0
+}
+
 // teardownAdoptedPods ends runID's governed pods in every governed namespace, in order. In each: the pods go and
 // are waited on until none is left, then the run's ConfigMaps, then its NetworkPolicy. The NetworkPolicy is never
 // deleted while a pod of the run may still exist in that namespace: an unselected pod is default-allow, so it would
@@ -102,13 +108,13 @@ func (d *Driver) teardownAdoptedPods(ctx context.Context, runID uuid.UUID, grace
 		if err := d.clientset.CoreV1().Pods(ns).DeleteCollection(ctx, metav1.DeleteOptions{GracePeriodSeconds: grace}, podOpts); err != nil && !isNotFound(err) {
 			return fmt.Errorf("k8s: teardown: delete governed pods in %q: %w", ns, err)
 		}
-		if err := d.waitPodsGone(ctx, ns, podOpts, waitBound); err != nil {
+		if err := d.waitPodsGoneWhere(ctx, ns, podOpts, waitBound, adoptedPodMayHaveRun); err != nil {
 			if cerr := d.stopConfirming(ctx, err, func() ([]corev1.Pod, error) {
 				pods, lerr := d.clientset.CoreV1().Pods(ns).List(ctx, podOpts)
 				if lerr != nil {
 					return nil, lerr
 				}
-				return pods.Items, nil
+				return slices.DeleteFunc(pods.Items, func(p corev1.Pod) bool { return !adoptedPodMayHaveRun(&p) }), nil
 			}); cerr != nil {
 				return cerr
 			}
