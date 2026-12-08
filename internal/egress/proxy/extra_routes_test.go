@@ -6,6 +6,7 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -273,21 +274,132 @@ func TestExtraRouteReservesMustRecord(t *testing.T) {
 	cp := newReserveCP(t, events)
 	f.p.reserve = cp.reserver(spoolAdmitTimeout)
 	f.onHit = func() { events.add("upstream") }
+	// The agent's own credential goes as it is, so a read is not reserved, whatever it carries.
 	if rec := f.do(http.MethodGet, "http://web:8080/x", map[string]string{"Authorization": "Bearer t"}); rec.Code != http.StatusOK {
 		t.Fatalf("status %d", rec.Code)
 	}
-	if got := events.list(); len(got) != 2 || got[0] != "reserve" || got[1] != "upstream" {
-		t.Fatalf("order = %v, want the reserve before the send", got)
+	if got := events.list(); len(got) != 1 || got[0] != "upstream" {
+		t.Fatalf("a GET: events = %v, want the send alone", got)
 	}
-	// A refused reserve sends nothing and answers 503.
+	// A mutating send is reserved first, with the plain lane's cause.
+	if rec := f.do(http.MethodPost, "http://web:8080/x", nil); rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
+	}
+	if got := events.list(); len(got) != 3 || got[1] != "reserve" || got[2] != "upstream" {
+		t.Fatalf("a POST: events = %v, want the reserve before the send", got)
+	}
+	// A refused reserve sends nothing and answers 503, and its row names the container, not its address.
 	cp.status.Store(http.StatusServiceUnavailable)
 	before := len(events.list())
-	if rec := f.do(http.MethodGet, "http://web:8080/y", nil); rec.Code != http.StatusServiceUnavailable {
+	if rec := f.do(http.MethodPost, "http://web:8080/y", nil); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("refused reserve: status %d, want 503", rec.Code)
 	}
 	for _, e := range events.list()[before:] {
 		if e == "upstream" {
 			t.Fatalf("a send after a refused reserve: %v", events.list())
 		}
+	}
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	last := cp.bodies[len(cp.bodies)-1]
+	if last.Host != "web" || last.Port != 8080 || last.Method != http.MethodPost || last.Cause != reserveCauseMutating {
+		t.Errorf("reserve row = %+v, want host web, port 8080, a POST, cause %s", last, reserveCauseMutating)
+	}
+}
+
+// A host the policy allows that resolves to an extra's address is refused as the address is, and never dialled.
+func TestExtraRouteRefusesNameResolvingToAddr(t *testing.T) {
+	var hits atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
+	t.Cleanup(up.Close)
+	res := fakeResolver{m: map[string][]net.IP{"svc.cluster.local": ips(extraTestAddr), "other.cluster.local": ips("10.9.0.5")}}
+	p, buf := newInternalHostsProxy(t,
+		types.RunPolicySpec{AllowedDomains: []string{"svc.cluster.local", "other.cluster.local"}}, res,
+		[]types.InternalHost{{HostSuffix: "cluster.local", CIDRs: []string{"10.9.0.0/16"}}}, nil, nil, upstreamAddr(up))
+	p.extras = compileExtraRoutes([]ExtraRoute{goodExtraRoute()})
+
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, mustProxyReq(t, http.MethodGet, "http://other.cluster.local:8080/"))
+	if rec.Code != http.StatusOK || hits.Load() != 1 {
+		t.Fatalf("a name resolving elsewhere: status %d, %d requests, want it served", rec.Code, hits.Load())
+	}
+	for _, req := range []*http.Request{
+		mustProxyReq(t, http.MethodGet, "http://svc.cluster.local:8080/"),
+		connectReq(t, "svc.cluster.local:8080"),
+	} {
+		rec := httptest.NewRecorder()
+		p.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("%s: status %d, want 403", req.Method, rec.Code)
+		}
+		if d := lastDecision(t, buf); d.Decision != egress.Deny || d.RuleSource != ruleSourceExtraDirect {
+			t.Errorf("%s: row = %+v, want a deny by %s", req.Method, d, ruleSourceExtraDirect)
+		}
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("the name that resolves to the extra was dialled: %d requests", hits.Load())
+	}
+}
+
+// The extra's address spelled as an AllowedDomains entry is trusted by the literal guard; the route still refuses it.
+func TestExtraRouteRefusesTrustedAddrLiteral(t *testing.T) {
+	f := newExtraFixture(t)
+	f.p.policy = CompilePolicy(types.RunPolicySpec{AllowedDomains: []string{extraTestAddr}})
+	for _, u := range []string{"http://" + extraTestAddr + ":8080/", "http://" + extraTestAddr + ":9999/"} {
+		if rec := f.do(http.MethodGet, u, nil); rec.Code != http.StatusForbidden {
+			t.Errorf("%s: status %d, want 403", u, rec.Code)
+		}
+		if d := lastDecision(t, f.buf); d.Decision != egress.Deny || d.RuleSource != ruleSourceExtraDirect {
+			t.Errorf("%s: row = %+v, want a deny by %s", u, d, ruleSourceExtraDirect)
+		}
+	}
+	if f.hits.Load() != 0 || len(f.targets) != 0 {
+		t.Fatalf("the extra was reached: %d requests, dials %v", f.hits.Load(), f.targets)
+	}
+}
+
+// The gateway's identity and call id headers are the proxy's to set, so a forged one never reaches the extra.
+func TestExtraRouteStripsGatewayHeaders(t *testing.T) {
+	f := newExtraFixture(t)
+	f.p.gatewayRoutes = gwidRoutes()
+	rec := f.do(http.MethodGet, "http://web:8080/", map[string]string{gatewayIdentityHeader: gwidForged, gatewayCallIDHeader: gwidCallID, "X-Other": "kept"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.got) != 1 {
+		t.Fatalf("%d requests reached the extra", len(f.got))
+	}
+	h := f.got[0].Header
+	if h.Get(gatewayIdentityHeader) != "" || h.Get(gatewayCallIDHeader) != "" || h.Get("X-Other") != "kept" {
+		t.Errorf("the extra saw %v, want the gateway headers gone and the rest kept", h)
+	}
+}
+
+// A proxy built through the server's wiring routes the config's extra routes.
+func TestExtraRouteWiredThroughServer(t *testing.T) {
+	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	t.Cleanup(cp.Close)
+	var seen atomic.Value
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen.Store(r.Host)
+		_, _ = io.WriteString(w, "from the extra")
+	}))
+	t.Cleanup(up.Close)
+	cfg, err := LoadConfigBytes(fmt.Appendf(nil, `{"run_id":%q,"control_plane_url":%q,"run_token":"t","extra_routes":[{"name":"web","addr":%q,"ports":[8080]}]}`,
+		uuid.New(), cp.URL, extraTestAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := newServer(context.Background(), cfg, cp.Client(), &bytes.Buffer{}, serverHooks{dial: redirectDial(upstreamAddr(up)), res: publicResolver{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+	rec := httptest.NewRecorder()
+	srv.http.Handler.ServeHTTP(rec, mustProxyReq(t, http.MethodGet, "http://web:8080/"))
+	if rec.Code != http.StatusOK || rec.Body.String() != "from the extra" || seen.Load() != "web:8080" {
+		t.Fatalf("status %d body %q, extra saw host %v; want it served by the extra as web:8080", rec.Code, rec.Body.String(), seen.Load())
 	}
 }

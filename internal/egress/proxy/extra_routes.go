@@ -36,6 +36,7 @@ type ExtraRoute struct {
 const (
 	ruleSourceExtra       = "brokered:extra"        // an allowed request to an extra container's route
 	ruleSourceExtraDirect = "brokered:extra:direct" // an extra container's name or address on any other lane or port
+	extraDirectCause      = "an extra container is reached only as http://<name>:<port> through the proxy"
 	maxExtraRoutes        = 4
 	maxExtraRoutePorts    = 8
 )
@@ -147,6 +148,27 @@ func (p *Proxy) extraHost(host string) bool {
 	return false
 }
 
+// extraAddrIn reports whether any address of a vetted dial target (the "ip:port" list egressTarget returns) is an
+// extra container's. A target that names a host, as an upstream proxy's does, holds no address to compare.
+func (p *Proxy) extraAddrIn(target string) bool {
+	if len(p.extras) == 0 {
+		return false
+	}
+	for addr := range strings.SplitSeq(target, dialTargetSep) {
+		h, _, err := net.SplitHostPort(addr)
+		ip := net.ParseIP(h)
+		if err != nil || ip == nil {
+			continue
+		}
+		for _, rt := range p.extras {
+			if want := net.ParseIP(rt.Addr); want != nil && want.Equal(ip) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // extraDeny records and answers a refusal of a request to an extra container's route.
 func (p *Proxy) extraDeny(w http.ResponseWriter, r *http.Request, host string, port int, cause string) {
 	log := decisionLog(p.reqOf(r, host, port), egress.Deny, ruleSourceExtraDirect)
@@ -198,10 +220,13 @@ func (p *Proxy) serveExtraRoute(w http.ResponseWriter, r *http.Request) bool {
 // container, so the agent's own Authorization, Cookie and API-key headers go as sent and nothing is injected.
 func (p *Proxy) forwardExtra(w http.ResponseWriter, r *http.Request, rt ExtraRoute, port int) {
 	dial := net.JoinHostPort(rt.Addr, strconv.Itoa(port))
-	u := url.URL{Scheme: "http", Host: dial, Path: r.URL.Path, RawPath: r.URL.RawPath, RawQuery: r.URL.RawQuery}
+	// The request names the container, so a refused reserve's row does too; the vetted key is what is dialled.
+	u := url.URL{Scheme: "http", Host: net.JoinHostPort(rt.Name, strconv.Itoa(port)), Path: r.URL.Path, RawPath: r.URL.RawPath, RawQuery: r.URL.RawQuery}
 	// The control-plane transport dials the address on the context and nothing else, and never chains through an
-	// upstream proxy: the route is not the internet.
-	out, err := http.NewRequestWithContext(context.WithValue(r.Context(), vettedIPKey{}, dial), r.Method, u.String(), r.Body)
+	// upstream proxy: the route is not the internet. The agent's own credential, if any, goes as it is, so only a
+	// mutating send is reserved.
+	ctx := withBareSend(context.WithValue(r.Context(), vettedIPKey{}, dial))
+	out, err := http.NewRequestWithContext(ctx, r.Method, u.String(), r.Body)
 	log := decisionLog(p.reqOf(r, rt.Name, port), egress.Allow, ruleSourceExtra)
 	if err != nil {
 		p.failUpstream(w, err, &log, rt.Name, "build the extra container request")
@@ -225,6 +250,10 @@ func (p *Proxy) forwardExtra(w http.ResponseWriter, r *http.Request, rt ExtraRou
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
-	p.emitDialledAllow(log, rt.Name)
+	// emitDialledAllow would stamp the hop from the upstream setting; the control-plane transport always dials direct.
+	log.Via = viaDirect
+	if p.sink != nil {
+		p.sink.emit(log)
+	}
 	p.relay(w, resp)
 }
