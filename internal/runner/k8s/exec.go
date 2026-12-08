@@ -554,6 +554,28 @@ func recordCmd(runID uuid.UUID, argv []string, recordingOnly bool) []string {
 	return cmd
 }
 
+// waitNoAgentPod is Wait's answer when the agent pod is not found. A governed run has no agent pod: its end is its
+// governed pod's. Only a failed read of the governed namespaces is not an answer: it counts against errs like any
+// probe error and done is false, so a read that failed once can never end a run that is still there.
+func (d *Driver) waitNoAgentPod(ctx context.Context, ref string, errs *int) (code int, done bool, err error) {
+	runID, perr := runIDFromAgentPodName(ref)
+	if perr != nil || len(d.cfg.AdoptionNamespaces) == 0 {
+		return notFoundExitCode, true, nil
+	}
+	gns, adopted, lerr := d.adoptedNamespace(ctx, runID)
+	switch {
+	case lerr != nil:
+		if *errs++; *errs >= execWaitMaxProbeErrors {
+			return 0, false, fmt.Errorf("k8s: exec wait: read governed namespaces (%d consecutive errors): %w", *errs, lerr)
+		}
+		return 0, false, nil
+	case adopted:
+		code, err = d.waitAdopted(ctx, gns, runID)
+		return code, true, err
+	}
+	return notFoundExitCode, true, nil
+}
+
 // Wait blocks until the ephemeral exec Exec added terminates and returns its
 // exit code. Restart-safe by construction: every poll reads live from the
 // apiserver, carrying no in-memory exec-id map to lose across a wardynd
@@ -621,7 +643,10 @@ func (d *Driver) Wait(ctx context.Context, ref string) (int, error) {
 			}
 			// Added but not yet terminated (Waiting/Running/no status yet): keep polling.
 		case isNotFound(err):
-			return notFoundExitCode, nil
+			code, done, lerr := d.waitNoAgentPod(ctx, ref, &errs)
+			if done || lerr != nil {
+				return code, lerr
+			}
 		default:
 			if errs++; errs >= execWaitMaxProbeErrors {
 				return 0, fmt.Errorf("k8s: exec wait: get pod (%d consecutive errors): %w", errs, err)

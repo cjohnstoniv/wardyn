@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,6 +40,16 @@ func (d *Driver) Status(ctx context.Context, ref string) (runner.Status, error) 
 	pod, err := d.clientset.CoreV1().Pods(ns).Get(ctx, ref, metav1.GetOptions{})
 	if err != nil {
 		if isNotFound(err) {
+			// A governed run has no agent pod. A failed read of the governed namespaces is an error, never "not found".
+			if runID, perr := runIDFromAgentPodName(ref); perr == nil && len(d.cfg.AdoptionNamespaces) > 0 {
+				gns, adopted, lerr := d.adoptedNamespace(ctx, runID)
+				if lerr != nil {
+					return runner.Status{}, fmt.Errorf("k8s: status: %w", lerr)
+				}
+				if adopted {
+					return d.adoptedStatus(ctx, gns, runID)
+				}
+			}
 			return runner.Status{State: types.RunStopped, Message: "sandbox not found"}, nil
 		}
 		return runner.Status{}, fmt.Errorf("k8s: status: get pod: %w", err)
@@ -383,6 +394,15 @@ func (d *Driver) teardownRunHeld(ctx context.Context, runID uuid.UUID, drifted *
 		podOpts.LabelSelector += "," + labelComponent + "!=" + componentAgent
 		podOpts.FieldSelector = "metadata.name!=" + held.name
 	}
+	// A governed run's pods go first, and are waited on, before any NetworkPolicy goes. Only a run that holds a
+	// governed NetworkPolicy takes this step, so a governed namespace that cannot be read never fails the end of
+	// any other run. An error from a run that does hold one is returned, with its NetworkPolicy kept.
+	// An entry for the governed pod, once one exists, is marked ending here, before anything is deleted.
+	if _, adopted := d.adoptedNamespaceOrSkip(ctx, runID, "teardown"); adopted {
+		if err := d.teardownAdoptedPods(ctx, runID, gracePeriodSeconds); err != nil {
+			return err
+		}
+	}
 	if d.runnerMode() {
 		if held != nil && held.uid == "" { // a held start that made no agent pod keeps whatever holds the name
 			return d.teardownRunnerKeepingName(ctx, runID, held, gracePeriodSeconds)
@@ -585,6 +605,11 @@ var teardownWaitFor = teardownWaitBound
 // without this proof reopens the open-egress window. teardown is idempotent, so a retry completes the
 // sweep once the pod actually terminates.
 func (d *Driver) waitPodsGone(ctx context.Context, ns string, listOpts metav1.ListOptions, timeout time.Duration) error {
+	return d.waitPodsGoneWhere(ctx, ns, listOpts, timeout, func(*corev1.Pod) bool { return true })
+}
+
+// waitPodsGoneWhere is waitPodsGone counting only the listed pods that counts says may still matter.
+func (d *Driver) waitPodsGoneWhere(ctx context.Context, ns string, listOpts metav1.ListOptions, timeout time.Duration, counts func(*corev1.Pod) bool) error {
 	sel, err := labels.Parse(listOpts.LabelSelector)
 	if err != nil {
 		return fmt.Errorf("k8s: pod selector %q: %w", listOpts.LabelSelector, err)
@@ -596,7 +621,12 @@ func (d *Driver) waitPodsGone(ctx context.Context, ns string, listOpts metav1.Li
 		if err != nil {
 			return false, err
 		}
-		return len(pods.Items) == 0, nil
+		for i := range pods.Items {
+			if counts(&pods.Items[i]) {
+				return false, nil
+			}
+		}
+		return true, nil
 	})
 }
 
@@ -789,6 +819,27 @@ func (d *Driver) sweepCandidates(ctx context.Context) ([]sweepCandidate, map[uui
 		}
 		for i := range pods.Items {
 			add(pods.Items[i].ObjectMeta, true)
+		}
+	}
+	// A governed run's NetworkPolicy outlives its pods, ConfigMaps and proxy, so a run whose proxy pod is gone is
+	// still found by it. The namespace is not noted: it is not the run's runs namespace, where teardown looks next.
+	for _, ns := range d.cfg.AdoptionNamespaces {
+		netpols, err := d.clientset.NetworkingV1().NetworkPolicies(ns).List(ctx, metav1.ListOptions{LabelSelector: labelComponent + "=" + componentAdopted})
+		if err != nil {
+			return nil, nil, fmt.Errorf("k8s: list governed network policies for orphan sweep in %q: %w", ns, err)
+		}
+		for i := range netpols.Items {
+			meta := netpols.Items[i].ObjectMeta
+			// Only a run's own policy names a run. The namespace's default-deny policy is never a candidate,
+			// whatever labels it carries.
+			if !strings.HasPrefix(meta.Name, adoptedNetPolPrefix) {
+				continue
+			}
+			runID, perr := uuid.Parse(meta.Labels[labelRun])
+			if perr != nil {
+				continue // not an object whose run id we can key teardown on
+			}
+			candidates = append(candidates, sweepCandidate{runID: runID, createdAt: meta.CreationTimestamp.Time})
 		}
 	}
 	return candidates, hasPod, nil
