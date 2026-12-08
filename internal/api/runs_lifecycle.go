@@ -666,7 +666,7 @@ func (s *Server) handleKillRun(w http.ResponseWriter, r *http.Request) {
 	killerType, killer := actorFromRequest(r)
 	cascadeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killCascadeTimeout)
 	defer cancel()
-	cascadeCtx = withKillConfirm(cascadeCtx)
+	cascadeCtx = withKillConfirm(cascadeCtx, run.State == types.RunKilled)
 
 	applied, killData, serr := s.killLiveRun(cascadeCtx, run, killerType, killer, notStarted)
 	if errors.Is(serr, errKillRunStarted) {
@@ -878,7 +878,10 @@ func (s *Server) killTeardownTail(ctx context.Context, run types.AgentRun, kille
 	// (2) Runner teardown (immediate). Idempotent on a gone sandbox.
 	var kerr error
 	if s.cfg.Runner != nil && run.SandboxRef != "" {
-		if kerr = s.cfg.Runner.KillSandbox(ctx, run.SandboxRef); kerr != nil {
+		kerr = s.cfg.Runner.KillSandbox(ctx, run.SandboxRef)
+		if kerr == nil {
+			markKillStopped(ctx) // a person's kill: the sandbox and its proxy are confirmed stopped
+		} else {
 			if queuedOK && errors.Is(kerr, runner.ErrPendingOnRunner) {
 				queued = true
 			} else if queuedOK && errors.Is(kerr, runner.ErrTeardownConfirming) && markKillConfirming(ctx) {
@@ -949,6 +952,7 @@ func (s *Server) killTeardownTail(ctx context.Context, run types.AgentRun, kille
 	} else if confirming {
 		data["sandbox_stop"] = "confirming"
 	}
+	killElapsedInto(ctx, data)
 	// On revokeCtx, not ctx: a slow kill leaves ctx expired, and the audit row and the reconciles below
 	// would then write and read nothing. It is detached and already bounded, and it shares the
 	// revokes' window so the tail's worst case stays killCascadeTimeout + killRevokeTimeout.

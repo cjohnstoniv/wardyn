@@ -199,7 +199,7 @@ func (s *Server) driveFillEndRun(w http.ResponseWriter, r *http.Request, d *type
 	ctx, id := r.Context(), run.ID
 	cascadeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killCascadeTimeout)
 	defer cancel()
-	cascadeCtx = withKillConfirm(cascadeCtx)
+	cascadeCtx = withKillConfirm(cascadeCtx, false)
 	killerType, killer := actorFromRequest(r)
 	applied, killData, err := s.killLiveRun(cascadeCtx, run.AgentRun, killerType, killer, false)
 	switch {
