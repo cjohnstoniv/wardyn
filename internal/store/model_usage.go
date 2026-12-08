@@ -90,11 +90,30 @@ type ModelUsageSummary struct {
 	UpdatedAt *time.Time
 }
 
-const insertModelUsageSQL = `INSERT INTO run_model_usage
+const insertModelUsageSQL = `WITH ins AS (
+	INSERT INTO run_model_usage
 	(call_id, run_id, at, vendor, host, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
 	 reasoning_tokens, state, reason, evidence_source, url_template)
 	VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
-	ON CONFLICT (call_id) DO NOTHING`
+	ON CONFLICT (call_id) DO NOTHING
+	RETURNING run_id
+), tree AS (
+	INSERT INTO run_tree_model_tokens (root_run_id, tokens, exhausted)
+	SELECT COALESCE(r.root_run_id, r.id), $16, $17 FROM ins JOIN agent_runs r ON r.id = ins.run_id
+	ON CONFLICT (root_run_id) DO UPDATE SET
+		tokens = CASE WHEN run_tree_model_tokens.tokens > 9223372036854775807 - EXCLUDED.tokens
+			THEN 9223372036854775807 ELSE run_tree_model_tokens.tokens + EXCLUDED.tokens END,
+		exhausted = run_tree_model_tokens.exhausted OR EXCLUDED.exhausted
+)
+SELECT count(*) FROM ins`
+
+// treeCharge is what a stored usage row adds to its tree's ledger: the tokens a model budget charges for it,
+// and whether it ends the tree's token budget, by the rule the control plane charges a run's budget with: an
+// answer that could not be counted or was counted only in part.
+func treeCharge(u egress.ModelUsage) (int64, bool) {
+	n := modelusage.BudgetTokens(u.Vendor, modelusage.Usage{Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite})
+	return n, u.State == string(modelusage.StateUncounted) || u.State == string(modelusage.StatePartial)
+}
 
 // ValidModelUsage is the stored shape's floor: a call id to key on, a state the parser's closed set
 // names, text within the lengths the proxy cuts to, and no negative count.
@@ -127,12 +146,14 @@ func insertModelUsageTx(ctx context.Context, tx pgx.Tx, runID uuid.UUID, u egres
 	if !ValidModelUsage(u) {
 		return false, ErrRunnerSpoolRefused
 	}
-	tag, err := tx.Exec(ctx, insertModelUsageSQL, u.CallID, runID, at, u.Vendor, u.Host, u.Model, u.Input, u.Output,
-		u.CacheRead, u.CacheWrite, u.Reasoning, u.State, u.Reason, string(evidence), usageURLTemplate(u, requestPath))
-	if err != nil {
+	tokens, exhausts := treeCharge(u)
+	var n int
+	if err := tx.QueryRow(ctx, insertModelUsageSQL, u.CallID, runID, at, u.Vendor, u.Host, u.Model, u.Input, u.Output,
+		u.CacheRead, u.CacheWrite, u.Reasoning, u.State, u.Reason, string(evidence), usageURLTemplate(u, requestPath),
+		tokens, exhausts).Scan(&n); err != nil {
 		return false, fmt.Errorf("store: insert model usage: %w", err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return n == 1, nil
 }
 
 // runnerRowEvents is the audit events a replayed spool row becomes, and whether the row stored a new model
@@ -163,12 +184,14 @@ func (s PG) InsertModelUsage(ctx context.Context, runID uuid.UUID, u egress.Mode
 	if !ValidModelUsage(u) {
 		return false, fmt.Errorf("store: model usage record is not valid")
 	}
-	tag, err := s.Pool.Exec(ctx, insertModelUsageSQL, u.CallID, runID, at, u.Vendor, u.Host, u.Model, u.Input, u.Output,
-		u.CacheRead, u.CacheWrite, u.Reasoning, u.State, u.Reason, evidence, usageURLTemplate(u, requestPath))
-	if err != nil {
+	tokens, exhausts := treeCharge(u)
+	var n int
+	if err := s.Pool.QueryRow(ctx, insertModelUsageSQL, u.CallID, runID, at, u.Vendor, u.Host, u.Model, u.Input, u.Output,
+		u.CacheRead, u.CacheWrite, u.Reasoning, u.State, u.Reason, evidence, usageURLTemplate(u, requestPath),
+		tokens, exhausts).Scan(&n); err != nil {
 		return false, fmt.Errorf("store: insert model usage: %w", err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return n == 1, nil
 }
 
 // modelUsageBetweenReads runs inside RunModelUsage's snapshot, between its reasons and templates reads; a no-op

@@ -33,6 +33,7 @@ var retentionTerminalStates = []string{
 // deleted with no proof that the processes stopped, and 0244's owed end that waits for this run to be running).
 // The last arm is 0426's run_moves row with move sweep work left (ListRunMovesDue's predicate): it cascades with
 // the run, and the sweep keys a source cleanup, a second revoke or a held move by that row alone.
+// A run with a child run is held until its children are purged, so the child's parent_run_id never blocks the delete.
 const runRetentionHeldSQL = `(
 	EXISTS (SELECT 1 FROM runner_output_watermarks x WHERE x.run_id = r.id) OR
 	EXISTS (SELECT 1 FROM runner_retirements x WHERE x.run_id = r.id) OR
@@ -48,6 +49,7 @@ const runRetentionHeldSQL = `(
 	EXISTS (SELECT 1 FROM run_teardown_holds x WHERE x.run_id = r.id) OR
 	EXISTS (SELECT 1 FROM run_containment_pending x WHERE x.run_id = r.id) OR
 	EXISTS (SELECT 1 FROM workload_run_ends x WHERE x.after_run_id = r.id) OR
+	EXISTS (SELECT 1 FROM agent_runs x WHERE x.parent_run_id = r.id) OR
 	EXISTS (SELECT 1 FROM run_moves x WHERE x.run_id = r.id AND (x.state IN ('admitted','exporting','importing')
 		OR (x.state = 'committed' AND x.released_at IS NULL) OR x.cleanup = 'pending' OR x.source_revoke = 'pending')))`
 
