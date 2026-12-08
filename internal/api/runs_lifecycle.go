@@ -666,10 +666,7 @@ func (s *Server) handleKillRun(w http.ResponseWriter, r *http.Request) {
 	killerType, killer := actorFromRequest(r)
 	cascadeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killCascadeTimeout)
 	defer cancel()
-	cascadeCtx = withKillConfirm(cascadeCtx)
-	if run.State == types.RunKilled {
-		markKillRepeat(cascadeCtx)
-	}
+	cascadeCtx = withKillConfirm(cascadeCtx, run.State == types.RunKilled)
 
 	applied, killData, serr := s.killLiveRun(cascadeCtx, run, killerType, killer, notStarted)
 	if errors.Is(serr, errKillRunStarted) {
@@ -955,9 +952,7 @@ func (s *Server) killTeardownTail(ctx context.Context, run types.AgentRun, kille
 	} else if confirming {
 		data["sandbox_stop"] = "confirming"
 	}
-	if kc, ok := ctx.Value(killConfirmKey{}).(*killConfirm); ok {
-		data["elapsed_ms"] = time.Since(kc.start).Milliseconds() // a person's kill: the request to this row
-	}
+	killElapsedInto(ctx, data)
 	// On revokeCtx, not ctx: a slow kill leaves ctx expired, and the audit row and the reconciles below
 	// would then write and read nothing. It is detached and already bounded, and it shares the
 	// revokes' window so the tail's worst case stays killCascadeTimeout + killRevokeTimeout.

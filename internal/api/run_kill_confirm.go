@@ -55,9 +55,19 @@ type killConfirm struct {
 
 type killConfirmKey struct{}
 
-// withKillConfirm marks the kill as starting now, for handleKillRun.
-func withKillConfirm(ctx context.Context) context.Context {
-	return context.WithValue(ctx, killConfirmKey{}, &killConfirm{start: time.Now()})
+// withKillConfirm marks the kill as starting now, for handleKillRun. repeat says the run was already KILLED
+// when the request arrived: a repeat of a kill takes no access away that the first did not, so its time is
+// not recorded.
+func withKillConfirm(ctx context.Context, repeat bool) context.Context {
+	return context.WithValue(ctx, killConfirmKey{}, &killConfirm{start: time.Now(), repeat: repeat})
+}
+
+// killElapsedInto adds the kill's elapsed_ms, from the request to this row, to a run.kill row's data when the
+// cascade's caller asked for a confirm (withKillConfirm).
+func killElapsedInto(ctx context.Context, data map[string]any) {
+	if kc, ok := ctx.Value(killConfirmKey{}).(*killConfirm); ok {
+		data["elapsed_ms"] = time.Since(kc.start).Milliseconds()
+	}
 }
 
 // markKillConfirming is killTeardownTail's note that the sandbox stop is not yet confirmed. It reports
@@ -79,14 +89,6 @@ func markKillStopped(ctx context.Context) bool {
 		kc.stopped.Store(true)
 	}
 	return ok
-}
-
-// markKillRepeat is handleKillRun's note that the run was already KILLED when the request arrived: a repeat of
-// a kill takes no access away that the first did not, so its time is not recorded.
-func markKillRepeat(ctx context.Context) {
-	if kc, ok := ctx.Value(killConfirmKey{}).(*killConfirm); ok {
-		kc.repeat = true
-	}
 }
 
 // writeKillAccepted is handleKillRun's 202: a kill whose sandbox stop is still being confirmed says so and
