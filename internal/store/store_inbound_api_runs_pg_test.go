@@ -86,6 +86,26 @@ func TestCreateExchangedTokenAPIRunsCapRefusalKeepsReplayUnspent(t *testing.T) {
 	}
 }
 
+func TestCreateExchangedTokenAPIRunsRefusesLongLife(t *testing.T) {
+	f := newInboundFix(t)
+	tr := f.apiRunsTrust(t, "ci-trust", func(in *types.InboundTrust) { in.TokenTTLSeconds = types.InboundTrustTTLMaxSeconds })
+	soon := time.Now().UTC().Add(5 * time.Minute)
+	long := apiRunsToken(tr)
+	exp := time.Now().UTC().Add(20 * time.Minute)
+	long.ExpiresAt = &exp
+	_, err := f.st.CreateExchangedToken(f.ctx, tr, long, "wdn_"+uuid.NewString(), &store.ExchangeReplay{SubjectSHA256: replayKey('a'), ExpiresAt: soon})
+	if !errors.Is(err, store.ErrInboundTokenTooLong) {
+		t.Fatalf("a twenty-minute api_runs token = %v; want ErrInboundTokenTooLong", err)
+	}
+	if n := f.replayRows(t); n != 0 {
+		t.Errorf("a refused exchange left %d replay rows; want 0", n)
+	}
+	exp = time.Now().UTC().Add(15 * time.Minute)
+	if _, err = f.st.CreateExchangedToken(f.ctx, tr, long, "wdn_"+uuid.NewString(), &store.ExchangeReplay{SubjectSHA256: replayKey('a'), ExpiresAt: soon}); err != nil {
+		t.Fatalf("a fifteen-minute api_runs token = %v; want stored", err)
+	}
+}
+
 func TestCreateExchangedTokenAPIRunsPrunesOldReplays(t *testing.T) {
 	f := newInboundFix(t)
 	tr := f.apiRunsTrust(t, "ci-trust", nil)

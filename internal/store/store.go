@@ -558,9 +558,9 @@ const runCols = runInsertCols + `, failure_hint, status_detail, lost_at, lost_re
 	`COALESCE(proxy_addr, '') AS proxy_addr, data_out, portal_drives, launch_governed, ` +
 	`usage_cpu_seconds, usage_peak_memory_bytes, usage_source, usage_sampled_at, usage_final, usage_overflow, exit_code, recording_output`
 
-// scanRun is the ONE reader for runCols. A new column is appended to
-// runInsertCols/runCols and to the end of this Scan — appending is the one edit
-// that can't silently transpose two same-typed columns past the compiler.
+// scanRun is the ONE reader for runCols. A new column is appended to runInsertCols/runCols
+// and to the Scan at the same position (runInsertCols' columns first, then the runCols-only
+// ones), so the Scan's order is runCols' order.
 func scanRun(row pgx.Row) (types.AgentRun, error) {
 	var r types.AgentRun
 	var cc, state, autonomyLevel, lostReason, pausedReason, placement, evidenceSource, experience, capSource, poolSelection, notRecorded, machineKind, recordingLevel, shape, gpu string

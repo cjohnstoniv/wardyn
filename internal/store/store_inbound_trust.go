@@ -24,6 +24,7 @@ var (
 	ErrInboundTrustCap              = errors.New("store: the inbound trust holds the most live exchanged tokens")
 	ErrInboundTrustInvalid          = errors.New("store: an inbound trust field is out of its bounds")
 	ErrInboundTokenReplayed         = errors.New("store: the provider token was already exchanged")
+	ErrInboundTokenTooLong          = errors.New("store: an api_runs token lives no longer than fifteen minutes")
 )
 
 // InboundTrustStore holds inbound federation: the switch, the trusts, and the tokens exchanged under them.
@@ -408,10 +409,10 @@ func (s PG) CreateExchangedToken(ctx context.Context, trust types.InboundTrust, 
 	}
 	// No row: the trust was deleted, or its identity's sponsor changed, since the API matched it.
 	var maxLive int
-	var tooLong bool
+	var tooLong, runsTooLong bool
 	var scope string
-	err = tx.QueryRow(ctx, `SELECT max_live, $3::timestamptz > now() + (token_ttl_seconds + 60) * interval '1 second', scope FROM inbound_trusts WHERE id = $1 AND service_name = $2 FOR SHARE`,
-		trust.ID, trust.ServiceIdentity, *t.ExpiresAt).Scan(&maxLive, &tooLong, &scope)
+	err = tx.QueryRow(ctx, `SELECT max_live, $3::timestamptz > now() + (token_ttl_seconds + 60) * interval '1 second', $3::timestamptz > now() + interval '15 minutes 60 seconds', scope FROM inbound_trusts WHERE id = $1 AND service_name = $2 FOR SHARE`,
+		trust.ID, trust.ServiceIdentity, *t.ExpiresAt).Scan(&maxLive, &tooLong, &runsTooLong, &scope)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return types.APIToken{}, ErrNotFound
 	}
@@ -423,6 +424,11 @@ func (s PG) CreateExchangedToken(ctx context.Context, trust types.InboundTrust, 
 	}
 	if tooLong {
 		return types.APIToken{}, errors.New("store: an exchanged token lives no longer than its trust's token_ttl_seconds")
+	}
+	// The API clamps an api_runs token to fifteen minutes; the store holds the same bound, because an older server
+	// takes such a token as an ordinary one and a rollback waits out at most this long.
+	if runsTooLong && t.Kind == types.APITokenKindAPIRuns {
+		return types.APIToken{}, ErrInboundTokenTooLong
 	}
 	// The identity's row lock above makes this count exact for this transaction.
 	var live int
@@ -440,8 +446,9 @@ func (s PG) CreateExchangedToken(ctx context.Context, trust types.InboundTrust, 
 	}
 	if replay != nil {
 		// The API accepts a provider token on its own clock with no leeway, so a row expired an hour ago can never
-		// match a token it would still accept. Pruned by the database's clock, 100 at a time.
-		if _, err = tx.Exec(ctx, `DELETE FROM inbound_exchange_replays WHERE subject_sha256 IN (SELECT subject_sha256 FROM inbound_exchange_replays WHERE expires_at < now() - interval '1 hour' ORDER BY expires_at LIMIT 100)`); err != nil {
+		// match a token it would still accept. Pruned by the database's clock, 100 at a time, skipping rows another
+		// exchange's prune holds so concurrent exchanges never wait on each other.
+		if _, err = tx.Exec(ctx, `DELETE FROM inbound_exchange_replays WHERE subject_sha256 IN (SELECT subject_sha256 FROM inbound_exchange_replays WHERE expires_at < now() - interval '1 hour' ORDER BY expires_at LIMIT 100 FOR UPDATE SKIP LOCKED)`); err != nil {
 			return types.APIToken{}, fmt.Errorf("store: prune exchange replays: %w", err)
 		}
 		tag, rerr := tx.Exec(ctx, `INSERT INTO inbound_exchange_replays (subject_sha256, expires_at) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
