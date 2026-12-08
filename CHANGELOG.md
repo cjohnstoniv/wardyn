@@ -36,6 +36,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - On a run this server starts, the egress proxy now has the audit record of a request kept before it sends one that carries an added credential, uses a method other than GET, HEAD or OPTIONS, was released by an approval, or opens a tunnel the proxy cannot read. When the record cannot be kept within 5 seconds, the proxy answers 503 with Retry-After and sends nothing. Needs the proxy image of this release or later; an older or unrecognised proxy image runs as before.
 - With `WARDYN_K8S_READONLY_ROOT` on, runs on this release's agent images (agent-base, agent-codex-cli and agent-aws-sso), pinned by digest in any registry, get a read-only root filesystem. Their home is copied from the image at pod start, and `/tmp` and `/var/tmp` stay writable.
 - agent-full now keeps cargo's registry and installed binaries under `/home/agent/.cargo`.
+- Extra containers that share the agent's sandbox are now also refused where the run's governance profile, the owner's walls, the run's own policy or the organisation's chosen default set a recording level above off.
 
 ### Fixed
 

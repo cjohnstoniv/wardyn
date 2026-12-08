@@ -378,7 +378,7 @@ func (o *Orchestrator) Capabilities(ctx context.Context) (runner.Capabilities, e
 	locals := o.locals()
 	drives := len(locals) > 0
 	managed := len(locals) > 0
-	extras, gated, recOnly := len(locals) > 0, len(locals) > 0, len(locals) > 0
+	extras, gated, recOnly, proxied := len(locals) > 0, len(locals) > 0, len(locals) > 0, len(locals) > 0
 	var gatedRefusals []string // each substrate's reason it cannot hold, prefixed with its name
 	var enforcement types.StorageEnforcement
 	var mcpKinds []types.MachineKind // intersected: one executor without a kind takes it from all (mcp_sandbox.go)
@@ -418,7 +418,7 @@ func (o *Orchestrator) Capabilities(ctx context.Context) (runner.Capabilities, e
 		caps.Hardening = mergeHardening(caps.Hardening, cs.Hardening)
 		drives = drives && cs.UserDrives
 		managed = managed && cs.ManagedFiles
-		extras, gated, recOnly = extras && cs.ExtraContainers, gated && cs.GatedStart, recOnly && cs.RecordingOnly && cs.SessionRecording
+		extras, gated, recOnly, proxied = extras && cs.ExtraContainers, gated && cs.GatedStart, recOnly && cs.RecordingOnly && cs.SessionRecording, proxied && cs.ProxiedExtraContainers
 		if cs.GatedStartRefusal != "" {
 			gatedRefusals = append(gatedRefusals, s.Name()+": "+cs.GatedStartRefusal)
 		}
@@ -429,7 +429,7 @@ func (o *Orchestrator) Capabilities(ctx context.Context) (runner.Capabilities, e
 	}
 	caps.UserDrives, caps.ManagedFiles = drives, managed
 	caps.PodAdoption = o.podAdoption(ctx, locals) // the routing substrate's alone, never merged
-	caps.ExtraContainers, caps.GatedStart, caps.RecordingOnly = extras, gated, recOnly
+	caps.ExtraContainers, caps.GatedStart, caps.RecordingOnly, caps.ProxiedExtraContainers = extras, gated, recOnly, proxied
 	caps.GatedStartRefusal = strings.Join(gatedRefusals, "; ")
 	caps.MCPSandboxKinds = mcpKinds
 	caps.EphemeralDiskEnforcement = enforcement

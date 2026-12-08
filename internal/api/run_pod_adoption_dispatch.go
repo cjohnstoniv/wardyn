@@ -177,12 +177,18 @@ func adoptedRecordingRefusalMsg(src types.RecordingFloorSource) string {
 // adoptedRecordingCannot ends every sentence that refuses an adopted run for its recording.
 const adoptedRecordingCannot = ", which Wardyn cannot do inside a pod it did not create"
 
-// adoptedRecordingLevelRefusal is the sentence of an adopted run whose recording level resolves above off with no
-// floor behind it: its policy's own level, or the level the organisation chose as the default for runs that choose
-// none. The run cannot be recorded, so it is refused rather than started unrecorded under a row that reads as if its
-// level were off. "" when the level is off. The level an organisation that chose none gives (terminal) is nobody's
-// choice, so it is read as off here: otherwise no adopted run could start without saying so.
-func adoptedRecordingLevelRefusal(choice types.RecordingChoice) string {
+// Why a run's recording level resolves above off with no floor behind it (chosenRecordingLevel).
+const (
+	chosenLevelPolicy           = "policy"
+	chosenLevelOrgDefaultMember = "org_default_member"
+	chosenLevelOrgDefault       = "org_default"
+)
+
+// chosenRecordingLevel is why choice's level resolves above off with no floor behind it: the run's own policy
+// level ("policy"), or the level the organisation chose as the default, under a member's own policy that may not
+// go under it ("org_default_member") or not ("org_default"). "" when the level is off. The level an organisation
+// that chose none gives is nobody's choice and reads as off.
+func chosenRecordingLevel(choice types.RecordingChoice) string {
 	if choice.Org == nil || choice.Org.Level == "" {
 		choice.Org = &types.SiteRecording{Level: types.RecordingOff}
 	}
@@ -190,12 +196,29 @@ func adoptedRecordingLevelRefusal(choice types.RecordingChoice) string {
 		return ""
 	}
 	if choice.Policy.Rank() > types.RecordingOff.Rank() {
-		return "this run's policy sets a session recording level above off" + adoptedRecordingCannot + ". Set recording to off in the policy."
+		return chosenLevelPolicy
 	}
 	if choice.MemberAuthored && choice.Ceiling == "" {
-		return "your organisation's default session recording level is above off, and a member's own policy cannot go under it" + adoptedRecordingCannot + ". Ask your organisation to change its default, or use a governance profile that chooses a level."
+		return chosenLevelOrgDefaultMember
 	}
-	return "your organisation's default session recording level is above off" + adoptedRecordingCannot + ". Set recording to off in the policy, or ask your organisation to change its default."
+	return chosenLevelOrgDefault
+}
+
+// adoptedRecordingLevelRefusal is the sentence of an adopted run whose recording level resolves above off with no
+// floor behind it: its policy's own level, or the level the organisation chose as the default for runs that choose
+// none. The run cannot be recorded, so it is refused rather than started unrecorded under a row that reads as if its
+// level were off. "" when the level is off. The level an organisation that chose none gives (terminal) is nobody's
+// choice, so it is read as off here: otherwise no adopted run could start without saying so.
+func adoptedRecordingLevelRefusal(choice types.RecordingChoice) string {
+	switch chosenRecordingLevel(choice) {
+	case chosenLevelPolicy:
+		return "this run's policy sets a session recording level above off" + adoptedRecordingCannot + ". Set recording to off in the policy."
+	case chosenLevelOrgDefaultMember:
+		return "your organisation's default session recording level is above off, and a member's own policy cannot go under it" + adoptedRecordingCannot + ". Ask your organisation to change its default, or use a governance profile that chooses a level."
+	case chosenLevelOrgDefault:
+		return "your organisation's default session recording level is above off" + adoptedRecordingCannot + ". Set recording to off in the policy, or ask your organisation to change its default."
+	}
+	return ""
 }
 
 // adoptedRecordingOff settles recording for an adopted run: its pod is not one Wardyn starts, so no recorder runs in
