@@ -23,6 +23,7 @@ import (
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes"
 )
@@ -193,17 +194,74 @@ func bootAdoption(ctx context.Context, cs kubernetes.Interface, cfg Config) erro
 		if ra.Namespace == "" {
 			where = fmt.Sprintf("cluster-wide (name %q)", ra.Name)
 		}
-		review := &authzv1.SelfSubjectAccessReview{Spec: authzv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &ra}}
-		got, err := cs.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, review, metav1.CreateOptions{})
-		if err != nil {
-			return fmt.Errorf("k8s: refusing to boot: could not review the governed-namespace permissions %s: %w", where, err)
+		if err := reviewAdoptionAccess(ctx, cs, ra, where); err != nil {
+			return err
 		}
-		if !got.Status.Allowed {
-			return fmt.Errorf("k8s: refusing to boot: WARDYN_K8S_ADOPTION_NAMESPACES needs %s on %s %s, which this service account does not hold",
-				ra.Verb, strings.TrimSuffix(ra.Resource+"."+ra.Group, "."), where)
+	}
+	// list on a Cilium or Calico policy kind is held only where the API server serves the kind: the readiness check
+	// reads those policies only then.
+	for _, k := range adoptionExtraPolicyKinds {
+		served, err := adoptionPolicyKindServed(cs, k)
+		if err != nil {
+			return fmt.Errorf("k8s: refusing to boot: could not tell whether the API server serves %s: %w", k.name, err)
+		}
+		if !served {
+			continue
+		}
+		for _, ns := range cfg.AdoptionNamespaces {
+			ra := authzv1.ResourceAttributes{Namespace: ns, Group: k.gvr.Group, Resource: k.gvr.Resource, Verb: "list"}
+			if err := reviewAdoptionAccess(ctx, cs, ra, fmt.Sprintf("in %q", ns)); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
+}
+
+// reviewAdoptionAccess asks the API server whether this service account holds ra, and refuses when it does not or
+// the review cannot run. where says in which namespace or at which name, for the refusal.
+func reviewAdoptionAccess(ctx context.Context, cs kubernetes.Interface, ra authzv1.ResourceAttributes, where string) error {
+	review := &authzv1.SelfSubjectAccessReview{Spec: authzv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &ra}}
+	got, err := cs.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, review, metav1.CreateOptions{})
+	if err != nil {
+		return fmt.Errorf("k8s: refusing to boot: could not review the governed-namespace permissions %s: %w", where, err)
+	}
+	if !got.Status.Allowed {
+		return fmt.Errorf("k8s: refusing to boot: WARDYN_K8S_ADOPTION_NAMESPACES needs %s on %s %s, which this service account does not hold",
+			ra.Verb, strings.TrimSuffix(ra.Resource+"."+ra.Group, "."), where)
+	}
+	return nil
+}
+
+// adoptionPolicyKind is a namespaced policy kind of a network plugin that adds allows the way a NetworkPolicy does.
+type adoptionPolicyKind struct {
+	name string // for a message
+	gvr  schema.GroupVersionResource
+}
+
+// adoptionExtraPolicyKinds are the plugin policy kinds the chart's netpol policy also holds to wardynd in a governed
+// namespace. Wardyn writes none of them, so any object of one is foreign.
+var adoptionExtraPolicyKinds = []adoptionPolicyKind{
+	{"CiliumNetworkPolicy", schema.GroupVersionResource{Group: "cilium.io", Version: "v2", Resource: "ciliumnetworkpolicies"}},
+	{"Calico NetworkPolicy", schema.GroupVersionResource{Group: "crd.projectcalico.org", Version: "v1", Resource: "networkpolicies"}},
+}
+
+// adoptionPolicyKindServed reports whether the API server serves kind k. A group version it does not know is not
+// served; any other discovery failure is an error, so a namespace is never read as clear on a failed lookup.
+func adoptionPolicyKindServed(cs kubernetes.Interface, k adoptionPolicyKind) (bool, error) {
+	list, err := cs.Discovery().ServerResourcesForGroupVersion(k.gvr.GroupVersion().String())
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, r := range list.APIResources {
+		if r.Name == k.gvr.Resource {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // splitAdoptionNamespaces reads WARDYN_K8S_ADOPTION_NAMESPACES: comma-separated, each entry trimmed, empties
@@ -402,7 +460,8 @@ func (d *Driver) ensureAdoptionDefaultDeny(ctx context.Context, ns string) strin
 
 // adoptionNetPols fails on the first NetworkPolicy in the namespace that Wardyn did not write: any but the
 // default-deny and the run policies named adoptedNetPolPrefix, and any run policy that is not exactly what Wardyn
-// writes (a policy made before the chart's admission policy was bound could open egress).
+// writes (a policy made before the chart's admission policy was bound could open egress). The Cilium and Calico
+// policy kinds follow the same rule.
 func (d *Driver) adoptionNetPols(ctx context.Context, ns string) string {
 	list, err := d.clientset.NetworkingV1().NetworkPolicies(ns).List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -418,6 +477,38 @@ func (d *Driver) adoptionNetPols(ctx context.Context, ns string) string {
 		if !strings.HasPrefix(np.Name, adoptedNetPolPrefix) || !d.isAdoptedNetPol(np) {
 			return fmt.Sprintf("NetworkPolicy %s is not one Wardyn wrote", np.Name)
 		}
+	}
+	return d.adoptionPluginPolicies(ctx, ns)
+}
+
+// adoptionPluginPolicies fails on the first Cilium or Calico namespaced policy in the namespace, wherever the API
+// server serves the kind. Wardyn writes none, and the chart's netpol policy holds new ones to wardynd, so one found
+// was made before that policy was bound and could open egress past the run's proxy.
+func (d *Driver) adoptionPluginPolicies(ctx context.Context, ns string) string {
+	for _, k := range adoptionExtraPolicyKinds {
+		served, err := adoptionPolicyKindServed(d.clientset, k)
+		if err != nil {
+			return fmt.Sprintf("could not tell whether the API server serves %s: %v", k.name, err)
+		}
+		if !served {
+			continue
+		}
+		dyn, err := newDynamicClient(d.restConfig)
+		if err != nil {
+			return fmt.Sprintf("could not list %s: %v", k.name, err)
+		}
+		list, err := dyn.Resource(k.gvr).Namespace(ns).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return fmt.Sprintf("could not list %s: %v", k.name, err)
+		}
+		if len(list.Items) == 0 {
+			continue
+		}
+		first := list.Items[0].GetName()
+		for _, it := range list.Items[1:] {
+			first = min(first, it.GetName())
+		}
+		return fmt.Sprintf("%s %s is not one Wardyn wrote", k.name, first)
 	}
 	return ""
 }
