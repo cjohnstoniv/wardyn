@@ -200,6 +200,9 @@ func holdLost(field string) error {
 // (the error is logged, and the entry stays for the next stop), and it is not attempted at all when the
 // call found no entry or another call owns it.
 func (d *Driver) ReleaseGate(ctx context.Context, rel runner.GateRelease) error {
+	if runID, ae := d.adoptedEntryFor(rel); ae != nil { // a governed pod: adoption_release.go
+		return d.releaseAdopted(ctx, runID, ae, rel)
+	}
 	runID, e := d.heldEntry(rel)
 	if e == nil {
 		return fmt.Errorf("k8s: release gate: no sandbox held under %q with this pod UID is recorded here", rel.Ref)
@@ -327,6 +330,9 @@ func gateEarlier(a, b time.Time) time.Time {
 // so the clock resumes once and only the owner hands off or cleans up. A teardown may still run at any
 // time: it meets the owner at the entry's mutex.
 func (d *Driver) AwaitGatedStart(ctx context.Context, rel runner.GateRelease, onWaiting func(detail string)) (*runner.SandboxWhere, error) {
+	if runID, ae := d.adoptedEntryFor(rel); ae != nil { // a governed pod: adoption_release.go
+		return d.awaitAdopted(ctx, runID, ae, onWaiting)
+	}
 	runID, e := d.heldEntry(rel)
 	if e == nil {
 		return nil, fmt.Errorf("%w: no sandbox held under %q with this pod UID is recorded here", runner.ErrGateGone, rel.Ref)

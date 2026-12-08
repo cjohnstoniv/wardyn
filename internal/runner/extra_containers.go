@@ -3,7 +3,10 @@
 
 package runner
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // ExtraContainer is one container a sandbox runs beside the agent (SandboxSpec.Containers): in the agent's
 // network, with its work folder and drives. The substrate sets everything else: the security context, an
@@ -29,6 +32,30 @@ var ErrGatedStartUnsupported = errors.New("this sandbox cannot hold its agent un
 
 // ErrGateNotReleased: the release provably did not apply (GateReleaser). Any other release error is an unknown outcome.
 var ErrGateNotReleased = errors.New("the held sandbox was not released")
+
+// ErrAdoptionRefused is what an AdoptionRefusal unwraps to: a pod a platform's controller created in a governed
+// namespace did not meet the run's terms, or none that did appeared.
+var ErrAdoptionRefused = errors.New("the platform's pod was refused")
+
+// AdoptionRefusal is a substrate's refusal of a governed pod. Field names what did not match, as a path into the
+// pod ("spec.containers[0].image"); Pod is the pod's name. Either may be empty: a refusal for a namespace that is
+// not ready names no pod field, and one for a ticket held by several pods or by none names no single pod.
+type AdoptionRefusal struct {
+	Field, Pod string
+}
+
+func (e *AdoptionRefusal) Error() string {
+	switch {
+	case e.Pod != "" && e.Field != "":
+		return fmt.Sprintf("pod %q was refused: %s does not match the run", e.Pod, e.Field)
+	case e.Field != "":
+		return fmt.Sprintf("the pod was refused: %s does not match the run", e.Field)
+	}
+	return ErrAdoptionRefused.Error()
+}
+
+// Unwrap answers ErrAdoptionRefused.
+func (e *AdoptionRefusal) Unwrap() error { return ErrAdoptionRefused }
 
 // ErrGateGone is AwaitGatedStart's answer when no released pod is held under the reference and pod UID.
 var ErrGateGone = errors.New("no released sandbox is held under this reference and pod")
