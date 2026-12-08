@@ -138,8 +138,10 @@ func (s *Server) applyPolicyOverlay(ctx context.Context, r *http.Request, base t
 		if !dryRun {
 			s.auditPolicyDrops(ctx, r, "runs.policy_overlay", own)
 		}
-		// A child's own overlay is held to its ceiling, never clamped to it.
-		if childRunFrom(ctx) != nil && (len(warns) > 0 || len(own) > 0) {
+		// A child's own overlay is held to its ceiling, never clamped to it. The bound drops every mount the overlay
+		// names (host mounts are operator-authored), and that warning reads the same as the default's own when both
+		// carry as many mounts, so a mount the bound dropped is counted here as well.
+		if childRunFrom(ctx) != nil && (len(warns) > 0 || len(own) > 0 || len(spec.WorkspaceMounts) < len(merged.WorkspaceMounts)) {
 			return base, nil, runError(http.StatusForbidden, reasonChildRunWidens, childRunWidensMsg)
 		}
 	}
