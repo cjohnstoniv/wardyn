@@ -434,6 +434,7 @@ func TestAdoptedRecordingLevelRefusedAtCreate(t *testing.T) {
 			s := capsServer(&fakeRunner{})
 			s.cfg.Store = &macRecordingStore{ownedRunners: s.cfg.Store.(ownedRunners), site: tc.site}
 			s.cfg.StartAfterReadback = true
+			s.cfg.RecordingStore = fsRecordingStore(t)
 			s.adoptionReady = func(context.Context, runPlacement, string) (bool, string) { return true, "" }
 			w := httptest.NewRecorder()
 			req := adoptedRequest()
@@ -453,6 +454,90 @@ func TestAdoptedRecordingLevelRefusedAtCreate(t *testing.T) {
 				t.Fatalf("ok=%v %d %s, want 422 %s naming %s and %q", ok, w.Code, w.Body.String(), reasonRequestFieldUnavailable, tc.field, tc.want)
 			}
 		})
+	}
+}
+
+// adoptedCreateFold runs stepPodAdoption at create for an adopted run whose policy allows domains, on a server whose
+// site config is site and whose secret store holds secrets, and returns whether it passed and the response.
+func adoptedCreateFold(t *testing.T, site types.SiteConfig, secrets []string, domains ...string) (bool, *httptest.ResponseRecorder) {
+	t.Helper()
+	s := capsServer(&fakeRunner{})
+	s.cfg.Store = &macRecordingStore{ownedRunners: s.cfg.Store.(ownedRunners), site: site}
+	s.cfg.StartAfterReadback = true
+	m := map[string][]byte{}
+	for _, n := range secrets {
+		m[n] = []byte("token")
+	}
+	s.cfg.Secrets = &memSecrets{m: m}
+	s.adoptionReady = func(context.Context, runPlacement, string) (bool, string) { return true, "" }
+	w := httptest.NewRecorder()
+	req := adoptedRequest()
+	f := &runFold{mode: foldCreate, w: w, r: httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil).WithContext(capsCtx), req: &req,
+		ceiling: governanceCeiling{Unit: &ResolvedUnit{Name: "Platform"}},
+		spec:    types.RunPolicySpec{AllowedDomains: domains, Resources: &types.ResourceLimits{CPUMillis: 2000, MemoryMiB: 4096}}}
+	return s.stepPodAdoption(f, nil), w
+}
+
+// TestAdoptedRedirectCredentialRefusedAtCreate: an adopted run whose policy reaches a public host that a redirect of the
+// organisation fronts with a token is refused at create (422, field policy, naming the host and the credential), since
+// dispatch would add that token to the proxy of a pod that cannot take it. A redirect with no token, a token whose secret
+// is missing, or a redirect that fronts no allowed host does not refuse it.
+func TestAdoptedRedirectCredentialRefusedAtCreate(t *testing.T) {
+	redirect := func(token string) types.SiteConfig {
+		return types.SiteConfig{EgressRedirects: []types.EgressRedirect{
+			{From: "https://registry.npmjs.org", To: "https://art.corp/api/npm/", TokenSecretRef: token, Ecosystem: "npm"}}}
+	}
+	for _, tc := range []struct {
+		name    string
+		site    types.SiteConfig
+		secrets []string
+		domains []string
+		want    string // "" passes
+	}{
+		{"a tokened redirect fronts an allowed host", redirect("art-token"), []string{"art-token"}, []string{"registry.npmjs.org"}, "registry.npmjs.org"},
+		{"a tokened redirect fronts a host a wildcard entry allows", redirect("art-token"), []string{"art-token"}, []string{"*.npmjs.org"}, "registry.npmjs.org"},
+		{"the redirect has no token", redirect(""), nil, []string{"registry.npmjs.org"}, ""},
+		{"the token's secret is not stored", redirect("art-token"), nil, []string{"registry.npmjs.org"}, ""},
+		{"the redirect fronts no allowed host", redirect("art-token"), []string{"art-token"}, []string{"github.com"}, ""},
+		{"no redirect", types.SiteConfig{}, nil, []string{"registry.npmjs.org"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ok, w := adoptedCreateFold(t, tc.site, tc.secrets, tc.domains...)
+			if tc.want == "" {
+				if !ok {
+					t.Fatalf("refused: %d %s", w.Code, w.Body.String())
+				}
+				return
+			}
+			var b errorBody
+			if ok || w.Code != http.StatusUnprocessableEntity || json.Unmarshal(w.Body.Bytes(), &b) != nil ||
+				b.Reason != reasonRequestFieldUnavailable || b.Field != "policy" || !strings.Contains(b.Error, tc.want) ||
+				!strings.Contains(b.Error, "cannot be given that credential") {
+				t.Fatalf("ok=%v %d %s, want 422 %s naming policy, %q and the credential", ok, w.Code, w.Body.String(), reasonRequestFieldUnavailable, tc.want)
+			}
+		})
+	}
+}
+
+// TestAdoptedRecordingLevelNotRefusedAtCreateWithoutAStore: a server that keeps no recordings records no run, so a level
+// does not refuse an adopted run at create; the same policy with a store is refused.
+func TestAdoptedRecordingLevelNotRefusedAtCreateWithoutAStore(t *testing.T) {
+	for _, store := range []bool{false, true} {
+		s := capsServer(&fakeRunner{})
+		s.cfg.Store = &macRecordingStore{ownedRunners: s.cfg.Store.(ownedRunners)}
+		s.cfg.StartAfterReadback = true
+		if store {
+			s.cfg.RecordingStore = fsRecordingStore(t)
+		}
+		s.adoptionReady = func(context.Context, runPlacement, string) (bool, string) { return true, "" }
+		w := httptest.NewRecorder()
+		req := adoptedRequest()
+		f := &runFold{mode: foldCreate, w: w, r: httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil).WithContext(capsCtx), req: &req,
+			ceiling: governanceCeiling{Unit: &ResolvedUnit{Name: "Platform"}},
+			spec:    types.RunPolicySpec{Recording: types.RecordingTerminal, Resources: &types.ResourceLimits{CPUMillis: 2000, MemoryMiB: 4096}}}
+		if ok := s.stepPodAdoption(f, nil); ok == store {
+			t.Errorf("store %v: stepPodAdoption = %v (%d %s), want refused only with a store", store, ok, w.Code, w.Body.String())
+		}
 	}
 }
 

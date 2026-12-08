@@ -293,11 +293,34 @@ func TestAdoptedRunWithAProxyCredentialFailsDispatch(t *testing.T) {
 		Injections: []runner.InjectionGrant{componentRule("kept.example")},
 		Components: componentDispatch{MITMHosts: []string{"kept.example:443"}},
 	})
-	if fr.createCalls != 0 || st.State() != types.RunFailed || st.FailureHint() != adoptedCredentialsHint {
-		t.Errorf("creates = %d, state %s, hint %q; want no create, FAILED and the credential sentence", fr.createCalls, st.State(), st.FailureHint())
+	if fr.createCalls != 0 || st.State() != types.RunFailed || st.FailureHint() != adoptedSettingsCredentialHint {
+		t.Errorf("creates = %d, state %s, hint %q; want no create, FAILED and the settings credential sentence", fr.createCalls, st.State(), st.FailureHint())
 	}
 	if ev := findAudit(audit.snapshot(), run.ID, "run.create", "failure"); ev == nil || !strings.Contains(string(ev.Data), reasonPodAdoptionRefused) || !strings.Contains(string(ev.Data), `"Injection"`) {
 		t.Errorf("run.create failure row = %v, want reason %s and the Injection field named", ev, reasonPodAdoptionRefused)
+	}
+}
+
+// TestAdoptedCredentialsHintFor: a proxy injection alone is a credential the organisation's settings add, and the hint says
+// so rather than telling the person to remove grants they never chose; a stored grant, or an injection beside one, keeps
+// the grants sentence.
+func TestAdoptedCredentialsHintFor(t *testing.T) {
+	for _, tc := range []struct {
+		what []string
+		want string
+	}{
+		{[]string{"Injection"}, adoptedSettingsCredentialHint},
+		{[]string{"SecretEnv", "Injection"}, adoptedSettingsCredentialHint},
+		{[]string{"grants"}, adoptedCredentialsHint},
+		{[]string{"grants", "Injection"}, adoptedCredentialsHint},
+		{[]string{"SecretEnv"}, adoptedCredentialsHint},
+	} {
+		if got := adoptedCredentialsHintFor(tc.what); got != tc.want {
+			t.Errorf("%v: hint %q, want %q", tc.what, got, tc.want)
+		}
+	}
+	if !strings.Contains(adoptedSettingsCredentialHint, "your organisation's settings add a credential") || strings.Contains(adoptedSettingsCredentialHint, "no credential grants") {
+		t.Errorf("the settings hint %q must name the organisation's settings and not tell the person to remove grants", adoptedSettingsCredentialHint)
 	}
 }
 
@@ -421,12 +444,39 @@ func TestAdoptedRecordingLevelRefusal(t *testing.T) {
 		{"the organisation chooses off", types.RecordingChoice{Org: &types.SiteRecording{Level: off}}, ""},
 		{"the policy chooses terminal", types.RecordingChoice{Policy: terminal}, "this run's policy sets a session recording level"},
 		{"the organisation's default is terminal", types.RecordingChoice{Org: &types.SiteRecording{Level: terminal}}, "your organisation's default session recording level"},
-		{"a member cannot opt out of the organisation's default", types.RecordingChoice{Policy: off, MemberAuthored: true, Org: &types.SiteRecording{Level: terminal}}, "your organisation's default session recording level"},
+		{"a member cannot opt out of the organisation's default", types.RecordingChoice{Policy: off, MemberAuthored: true, Org: &types.SiteRecording{Level: terminal}}, "a member's own policy cannot go under it"},
 	} {
 		got := adoptedRecordingLevelRefusal(tc.choice)
 		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
 			t.Errorf("%s: refusal %q, want %q", tc.name, got, tc.want)
 		}
+	}
+	// Policy off is what the member already has: the sentence must not ask for it, and the other source keeps its advice.
+	member := adoptedRecordingLevelRefusal(types.RecordingChoice{Policy: off, MemberAuthored: true, Org: &types.SiteRecording{Level: terminal}})
+	if strings.Contains(member, "Set recording to off") {
+		t.Errorf("a member whose policy is already off was told %q", member)
+	}
+	if org := adoptedRecordingLevelRefusal(types.RecordingChoice{Org: &types.SiteRecording{Level: terminal}}); !strings.Contains(org, "Set recording to off in the policy") {
+		t.Errorf("an organisation default that a policy can opt out of lost its advice: %q", org)
+	}
+}
+
+// TestAdoptedRecordingLevelNeedsAStore: a server that keeps no recordings records no run, so no level refuses at dispatch;
+// a floor still does.
+func TestAdoptedRecordingLevelNeedsAStore(t *testing.T) {
+	srv, st, _, run := dispatchTeardownFixture(t, &fakeRunner{}, types.RunStarting)
+	var spec runner.SandboxSpec
+	site := types.SiteConfig{Recording: &types.SiteRecording{Level: types.RecordingTerminal}}
+	if !srv.adoptedRecordingOff(context.Background(), &run, &spec, types.RunPolicySpec{Recording: types.RecordingTerminal}, dispatchCeiling{}, site, nil) {
+		t.Fatalf("adoptedRecordingOff = false with no recording store (state %s, hint %q), want the run to go on", st.State(), st.FailureHint())
+	}
+	if run.NotRecorded != types.NotRecordedOrgOff || spec.Record == nil || *spec.Record {
+		t.Errorf("not_recorded %q, record %v; want org_off and the runner asked not to record", run.NotRecorded, spec.Record)
+	}
+	srv, st, _, run = dispatchTeardownFixture(t, &fakeRunner{}, types.RunStarting)
+	locked := types.SiteConfig{Recording: &types.SiteRecording{Level: types.RecordingTerminal, Locked: true}}
+	if srv.adoptedRecordingOff(context.Background(), &run, &spec, types.RunPolicySpec{}, dispatchCeiling{}, locked, nil) || st.State() != types.RunFailed {
+		t.Errorf("a locked organisation level with no store: state %s, want the run failed by its floor", st.State())
 	}
 }
 

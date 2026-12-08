@@ -115,6 +115,19 @@ func adoptedCredentials(spec runner.SandboxSpec) []string {
 // adoptedCredentialsHint is the failure hint of an adopted run that carried a credential into its dispatch.
 const adoptedCredentialsHint = "This run was not launched: it adopts a pod your platform created, and Wardyn puts no credential where it cannot see, but this run carried credential grants. Launch it again with no credential grants in its policy."
 
+// adoptedSettingsCredentialHint is the hint when what the run carried is a credential the organisation's settings add to
+// its proxy (an artifact repository redirect with a token), which the person did not grant and cannot remove.
+const adoptedSettingsCredentialHint = "This run was not launched: it adopts a pod your platform created, and Wardyn puts no credential where it cannot see, but your organisation's settings add a credential to a host this run's policy reaches. Ask an administrator to change that setting, or launch the run again with a policy that does not reach that host."
+
+// adoptedCredentialsHintFor is the failure hint for an adopted run that carried what (adoptedCredentials names it): the
+// settings sentence when a proxy injection is the only credential, the grants sentence otherwise.
+func adoptedCredentialsHintFor(what []string) string {
+	if slices.Contains(what, "Injection") && !slices.Contains(what, "grants") {
+		return adoptedSettingsCredentialHint
+	}
+	return adoptedCredentialsHint
+}
+
 // dispatchGrantRows reads the run's stored credential grants, once, for dispatch. A run that adopts a pod holds none:
 // one found (a row written by another path than the create door, which refuses them) fails the run before anything
 // is built from it. False when the run failed.
@@ -137,11 +150,12 @@ func (s *Server) dispatchGrantRows(ctx context.Context, run types.AgentRun) ([]t
 // row, and the run.pod_adoption failure row and the adoption row's refusal the person's view reads. No sandbox
 // exists yet, so none is stopped.
 func (s *Server) failAdoptedCredentials(ctx context.Context, run types.AgentRun, what []string) {
-	s.failAndRevoke(ctx, run.ID, types.RunStarting, adoptedCredentialsHint)
+	hint := adoptedCredentialsHintFor(what)
+	s.failAndRevoke(ctx, run.ID, types.RunStarting, hint)
 	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create", run.ID.String(), "failure", mustJSON(map[string]any{
 		"error":  auditStep(ctx, auditStepAdoptedCredentials, errors.New("an adopted run carries credentials: "+strings.Join(what, ", ")), slog.String("run_id", run.ID.String())),
 		"reason": reasonPodAdoptionRefused, "credentials": what})))
-	s.keepPodAdoptionFailure(ctx, run, map[string]any{"namespace": run.PodAdoption.Namespace, "credentials": what}, adoptedCredentialsHint)
+	s.keepPodAdoptionFailure(ctx, run, map[string]any{"namespace": run.PodAdoption.Namespace, "credentials": what}, hint)
 }
 
 // adoptedRecordingRefusalMsg is the sentence of an adopted run refused because a layer makes its recording a minimum,
@@ -176,6 +190,9 @@ func adoptedRecordingLevelRefusal(choice types.RecordingChoice) string {
 	if choice.Policy.Rank() > types.RecordingOff.Rank() {
 		return "this run's policy sets a session recording level above off" + adoptedRecordingCannot + ". Set recording to off in the policy."
 	}
+	if choice.MemberAuthored && choice.Ceiling == "" {
+		return "your organisation's default session recording level is above off, and a member's own policy cannot go under it" + adoptedRecordingCannot + ". Ask your organisation to change its default, or use a governance profile that chooses a level."
+	}
 	return "your organisation's default session recording level is above off" + adoptedRecordingCannot + ". Set recording to off in the policy, or ask your organisation to change its default."
 }
 
@@ -206,7 +223,7 @@ func (s *Server) adoptedRecordingOff(ctx context.Context, run *types.AgentRun, s
 			mustJSON(map[string]any{"reason": reasonPodAdoptionRefused, "recording_floor": string(src)})))
 		return false
 	}
-	if msg := adoptedRecordingLevelRefusal(choice); msg != "" {
+	if msg := adoptedRecordingLevelRefusal(choice); msg != "" && s.cfg.RecordingStore != nil { // a server that keeps no recordings records no run, whatever the level
 		s.failAndRevoke(ctx, run.ID, types.RunStarting, msg)
 		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create", run.ID.String(), "failure",
 			mustJSON(map[string]any{"reason": reasonPodAdoptionRefused, "recording_level": string(choice.Resolve())})))

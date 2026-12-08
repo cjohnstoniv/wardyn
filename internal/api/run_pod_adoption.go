@@ -157,6 +157,42 @@ func adoptedGrantsRefusal(req createRunRequest, spec types.RunPolicySpec) *runRe
 	return ref
 }
 
+// adoptedRedirectRefusal refuses an adopted run whose policy reaches a host that a redirect of the organisation fronts
+// with a credential: dispatch adds that credential to the run's proxy (planArtifactRedirect), and a pod the platform
+// created cannot be given one, so the run would fail at dispatch with nothing the person could act on. It reads the
+// rows tokenedRedirects reads for dispatch. nil when the organisation has no such redirect or the policy reaches none
+// of the hosts.
+func (s *Server) adoptedRedirectRefusal(r *http.Request, req createRunRequest, spec types.RunPolicySpec) *runRefusal {
+	if s.cfg.Store == nil {
+		return nil
+	}
+	sc, err := s.cfg.Store.GetSiteConfig(r.Context())
+	if err != nil {
+		return runServerError("read site config", err)
+	}
+	if len(sc.EgressRedirects) == 0 {
+		return nil
+	}
+	lane, on := resolveADOEntraRun(sc, spec.WorkspaceRepos, req.Repo, adoLaneOwnerOf(r))
+	tokened := s.tokenedRedirects(r.Context(), spec, sc, resolvedLaneHosts(lane, on))
+	if len(tokened) == 0 {
+		return nil
+	}
+	have := artifactRunHostSet(spec.AllowedDomains)
+	reached := tokened[0].host
+	for _, h := range redirectPublicHosts(sc.EgressRedirects[tokened[0].index]) {
+		if runReachesAny(have, []string{h}) {
+			reached = h
+			break
+		}
+	}
+	ref := runError(http.StatusUnprocessableEntity, reasonRequestFieldUnavailable, fmt.Sprintf(
+		"policy is not available on an adopted run as it stands: it reaches %s, which your organisation redirects through a mirror that needs a credential, and a pod your platform created cannot be given that credential; ask an administrator to change the redirect, or drop %s from the policy.",
+		reached, reached))
+	ref.body.Field = "policy"
+	return ref
+}
+
 // stepPodAdoption checks an adopted run's terms and keeps them on the fold: the placement can hold the pod, the
 // organisation and the run's own layers ask for no recording, the proxy is proven before the pod starts, and the containers fit the
 // run's size. At create it also reads the ticket, whose hash the run row stores and whose plain form rides the 201
@@ -192,8 +228,11 @@ func (s *Server) stepPodAdoption(f *runFold, _ *foldRecorder) bool {
 	if src := choice.FloorSource(); src != "" {
 		return refuse(adoptedRecordingRefusalMsg(src))
 	}
-	if msg := adoptedRecordingLevelRefusal(choice); msg != "" {
+	if msg := adoptedRecordingLevelRefusal(choice); msg != "" && s.cfg.RecordingStore != nil { // a server that keeps no recordings records no run, whatever the level
 		return refuseAt("recording", msg)
+	}
+	if s.adoptedRedirectRefusal(f.r, *f.req, f.spec).write(s, f.w, f.r) {
+		return false
 	}
 	if !s.cfg.StartAfterReadback {
 		return refuse("adopted pods need WARDYN_START_AFTER_READBACK on, so the run's proxy is proven before the pod starts")
