@@ -256,6 +256,9 @@ func withSentTrace(req *http.Request) *http.Request {
 				s.wrote.Store(false)
 			}
 		},
+		// Two edges are accepted. An HTTP/1 transport reports the write before its final flush, so a failed final
+		// flush is still charged: an over-charge, which fails closed. An HTTP/2 client that cancels in the instant
+		// between the last frame and this callback is not charged.
 		WroteRequest: func(info httptrace.WroteRequestInfo) {
 			if info.Err == nil {
 				s.wrote.Store(true)

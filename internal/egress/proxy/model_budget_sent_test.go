@@ -368,6 +368,56 @@ func TestModelBudgetSmallRequestRetryFailsBeforeWriting(t *testing.T) {
 	}
 }
 
+// A request with an idempotency key is written in full on a reused connection, the server closes that connection
+// without answering, and net/http sends the request again; the new dial is refused. The first attempt's write
+// still counts, so the budget ends.
+func TestModelBudgetKeyedRequestWrittenThenReplayRefused(t *testing.T) {
+	var d staleDialer
+	var noDial atomic.Bool
+	var g *budgetRig
+	drop := resetsAfterBody(t)
+	g = newBudgetRigWith(t, &ModelBudgetConfig{MaxTokens: 1_000_000}, func(w http.ResponseWriter, r *http.Request) {
+		if g.hits.Load() == 1 { // the rig counted this call before it got here
+			_, _ = w.Write([]byte(budgetAnthropic))
+			return
+		}
+		noDial.Store(true) // the connection closes with this call, so the replay's dial finds the door shut
+		drop(w, r)
+	}, func(o *Options) {
+		next := o.Dial
+		d.next = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if noDial.Load() {
+				return nil, errors.New("dial: refused")
+			}
+			return next(ctx, network, addr)
+		}
+		o.Dial = d.dial
+		o.Scanner = scanEngine(t, "alert", scanTestSecret) // a scanned body is sent from a buffer, which the transport can replay
+	})
+	if rec := g.post(anthropicHost, "/v1/messages", ""); rec.Code != http.StatusOK {
+		t.Fatalf("the first call: status %d, want 200", rec.Code)
+	}
+	if done, _ := g.p.budget.exhausted(); done {
+		t.Fatal("the answered call ended the budget")
+	}
+	req := httptest.NewRequest(http.MethodPost, "https://"+anthropicHost+"/v1/messages", strings.NewReader(`{"model":"claude-x","messages":[]}`))
+	req.Header.Set("Idempotency-Key", "k-1")
+	rec := httptest.NewRecorder()
+	g.p.serveMITMRequest(rec, req, anthropicHost, 443)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("the keyed call: status %d, want 502", rec.Code)
+	}
+	if n := d.dials.Load(); n != 1 {
+		t.Fatalf("dials = %d, want 1: the keyed call did not reuse a connection", n)
+	}
+	if g.hits.Load() != 2 {
+		t.Fatalf("upstream hits = %d, want 2", g.hits.Load())
+	}
+	if done, cause := g.p.budget.exhausted(); !done || cause != budgetUncountedEarlierCause {
+		t.Fatalf("exhausted = %v (%q), want an ended budget", done, cause)
+	}
+}
+
 // A request net/http may send again after writing all of it keeps what an earlier attempt set.
 func TestResentAfterWrite(t *testing.T) {
 	for _, tc := range []struct {
