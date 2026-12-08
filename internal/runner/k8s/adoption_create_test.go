@@ -670,11 +670,16 @@ func TestReleaseAdoptedOverlap(t *testing.T) {
 	}
 }
 
-// TestReleaseAdoptedForbiddenInvalidates: a 403 on the release patch is a refusal that is remembered, as the held
-// path does, so a missing grant or a policy is not found again run by run.
+// TestReleaseAdoptedForbiddenInvalidates: a 403 on the release patch is a refusal that is remembered for the pod's
+// governed namespace, as a failed readiness check leaves it, so no later run is accepted there until the namespace is
+// read again; it does not turn off the held start of runs with extra containers, which patch pods elsewhere.
 func TestReleaseAdoptedForbiddenInvalidates(t *testing.T) {
 	r := newCreateRig(t)
 	sb := r.bind(t, nil)
+	if ready, why := r.d.adoptionReady(adoptionTestNS); !ready {
+		t.Fatalf("namespace before the release: not ready (%q), want ready", why)
+	}
+	heldBefore := r.d.gatedStartReason()
 	r.c.cs.PrependReactor("patch", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
 		if a.GetNamespace() != adoptionTestNS {
 			return false, nil, nil
@@ -685,8 +690,11 @@ func TestReleaseAdoptedForbiddenInvalidates(t *testing.T) {
 	if !errors.Is(err, runner.ErrGateNotReleased) {
 		t.Fatalf("ReleaseGate = %v, want ErrGateNotReleased", err)
 	}
-	if why := r.d.gatedStartReason(); !strings.Contains(why, "refused to patch pods") {
-		t.Errorf("gated start reason = %q, want the refusal remembered", why)
+	if ready, why := r.d.adoptionReady(adoptionTestNS); ready || !strings.Contains(why, "refused to patch pods") {
+		t.Errorf("namespace after the 403: ready = %v (%q), want not ready with the refusal", ready, why)
+	}
+	if why := r.d.gatedStartReason(); why != heldBefore {
+		t.Errorf("gated start reason = %q, want it left as it was (%q): the held start of runs with extra containers is not this namespace's", why, heldBefore)
 	}
 }
 

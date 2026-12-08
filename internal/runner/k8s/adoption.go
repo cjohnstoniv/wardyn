@@ -323,6 +323,13 @@ func (d *Driver) refreshAdoptionNamespace(ctx context.Context, ns string) {
 	if ctx.Err() != nil {
 		return
 	}
+	d.storeAdoptionNamespace(ns, refusal)
+}
+
+// storeAdoptionNamespace keeps the answer for ns now: ready for an empty refusal, otherwise not ready with it, as a
+// readiness pass that found the refusal would. A change of readiness is logged once. A release the API server refused
+// stores one too, so no later run is accepted into a namespace that cannot release its pods until the next pass reads it.
+func (d *Driver) storeAdoptionNamespace(ns, refusal string) {
 	next := adoptionNSState{ready: refusal == "", refusal: refusal, checkedAt: d.now()}
 	d.adoption.mu.Lock()
 	if d.adoption.byNS == nil {
