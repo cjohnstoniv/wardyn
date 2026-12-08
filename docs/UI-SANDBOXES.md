@@ -228,9 +228,13 @@
 | `audit_spool_unavailable` | 503 `api_error` | 503 `ServiceUnavailableException` |
 | `gateway_access_cut` | 403 `permission_error` | 403 `AccessDeniedException` |
 | `gateway_component_cut` | 403 `permission_error` | 403 `AccessDeniedException` |
+| `budget_exhausted` | 403 `permission_error` | 403 `AccessDeniedException` |
+| `budget_rate_limited` | 429 `rate_limit_error`, with `Retry-After` | 429 `ThrottlingException` |
 
 - `gateway_access_cut`: the portal that started the run was revoked with `cut_in_flight=true`, so the run's gateway calls stop for good. The cut lands within half the token lifetime while the control plane is reachable, and up to the token's expiry if it is not. Requests already forwarded and open streams run to completion. Start a new run.
 - `gateway_component_cut`: a component the run carries was withdrawn from its owner, deleted, or pinned to a unit the run is not in, so the run's MCP servers get no gateway token. It holds until that changes; the proxy asks again on its own.
+- `budget_exhausted`: the run has spent the model tokens its governance profile allows, or an earlier answer could not be counted (for example a stream cut before its usage arrived). Calls already sent finish; every later model call is refused. Start a new run.
+- `budget_rate_limited`: the run is over the model calls per minute its governance profile allows. SDKs wait for `Retry-After` and retry.
 
 ## Extensions are not installable by default
 

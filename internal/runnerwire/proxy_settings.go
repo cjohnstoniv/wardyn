@@ -30,6 +30,7 @@ var ProxySettings = []string{
 	ProxySettingTLSPostQuantum,
 	ProxySettingToolArgRules,
 	ProxySettingGitReadRefs, ProxySettingMCPToolPins,
+	ProxySettingModelBudget,
 }
 
 // ProxySettingsSet names each of ProxySettings that pc sets, in that order; none for an unset config.
@@ -59,7 +60,8 @@ func ProxySettingsSet(pc runner.ProxyConfig) []string {
 		pc.TLSPostQuantum != "",
 		len(pc.Policy.ToolArgRules) != 0,
 		len(pc.GitReadRefs) != 0,
-		slices.ContainsFunc(pc.MCPServers, func(s proxy.MCPServerConfig) bool { return len(s.ToolPins) != 0 })} {
+		slices.ContainsFunc(pc.MCPServers, func(s proxy.MCPServerConfig) bool { return len(s.ToolPins) != 0 }),
+		pc.ModelBudget != nil} {
 		if on {
 			out = append(out, ProxySettings[i])
 		}

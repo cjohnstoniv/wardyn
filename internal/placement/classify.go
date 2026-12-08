@@ -243,6 +243,7 @@ var Table = []Entry{
 	{Struct: StructProxyConfig, Field: "HarnessCredentials", Class: ClassExempt, Rule: RuleExempt, Variant: "SHA-256 of each harness's approval credential; a digest, never the plaintext, which goes to that harness as an agent-owned file its own launch reads into that one process"},
 	{Struct: StructProxyConfig, Field: "HarnessToolRules", Class: ClassExempt, Rule: RuleExempt, Variant: "tool rules per included harness; policy content, no credential"},
 	{Struct: StructProxyConfig, Field: "ModelLimit", Class: ClassExempt, Rule: RuleExempt, Variant: "the run's governed model list and its Bedrock gateway routes; policy content, no credential"},
+	{Struct: StructProxyConfig, Field: "ModelBudget", Class: ClassExempt, Rule: RuleExempt, Variant: "the run's model token and request-rate budget and the tokens it had spent; policy content, no credential"},
 	{Struct: StructProxyConfig, Field: "InferencePaths", Class: ClassExempt, Rule: RuleExempt, Variant: "the model routes each of the run's providers declares, by its address; policy content, no credential"},
 	{Struct: StructProxyConfig, Field: "ProviderDeployments", Class: ClassExempt, Rule: RuleExempt, Variant: "each of the run's providers' deployment ids, the listed model each serves and its deployment routes, by its address; policy content, no credential"},
 	{Struct: StructProxyConfig, Field: "AliasOrigins", Class: ClassExempt, Rule: RuleExempt, Variant: "each provider alias host's gateway host and port, so the alias meets its gateway's model limits; no credential"},

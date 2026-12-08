@@ -359,6 +359,9 @@ const (
 	// ProxySettingMCPToolPins is mcp_servers[].tool_pins, a field inside a top-level one: a run whose MCP servers
 	// carry tool pins. Dropped by an older runner, its proxy pins nothing, so such a runner is refused the run.
 	ProxySettingMCPToolPins = "mcp_tool_pins"
+	// ProxySettingModelBudget is model_budget, the run's model token and request-rate budget. Dropped, an older
+	// proxy sends model calls past the run's budget, so such a runner is refused the run.
+	ProxySettingModelBudget = "model_budget"
 )
 
 // ProxySettingLocalModelRelay is no proxy.Config field: a Docker runner names it when it relays a
