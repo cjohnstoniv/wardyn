@@ -4,7 +4,6 @@
 package api
 
 import (
-	"errors"
 	"net/http"
 	"regexp"
 
@@ -64,7 +63,7 @@ func (q mcpToolDigestsRequest) valid() bool {
 // server and answers the first digest of each name, so a tool whose entry later differs can be hidden and its
 // calls refused. The run is the token's, as at the decision door; the body names none. A name repeated in the body
 // is kept once, at its first entry. The answer leaves out a name a cap left unrecorded; the proxy sends it again on
-// its next list. A run already holding the most digests it may keep is answered 400.
+// its next list. A run at its cap still gets every digest it holds back.
 func (s *Server) handleInternalMCPToolDigests(w http.ResponseWriter, r *http.Request) {
 	claims, err := claimsFromContext(r)
 	if err != nil {
@@ -91,10 +90,6 @@ func (s *Server) handleInternalMCPToolDigests(w http.ResponseWriter, r *http.Req
 		seen = append(seen, store.MCPToolDigest{NameSHA256: t.NameSHA256, Digest: t.Digest})
 	}
 	first, err := st.RecordRunMCPToolDigests(r.Context(), claims.RunID, q.Server, seen)
-	if errors.Is(err, store.ErrRunMCPToolDigestsFull) {
-		writeErrorReason(w, http.StatusBadRequest, reasonInvalidRequestBody, "this run already holds the most MCP tool digests")
-		return
-	}
 	if err != nil {
 		writeServerError(w, r, "record mcp tool digests", err)
 		return

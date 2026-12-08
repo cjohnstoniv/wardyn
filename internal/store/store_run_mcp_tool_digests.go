@@ -5,7 +5,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"hash/crc32"
 
@@ -21,11 +20,9 @@ const MaxRunMCPToolDigestsPerServer = 512
 
 // MaxRunMCPToolDigestsPerRun is the most first-seen digests the store keeps for one run across all its MCP
 // servers. The per-server cap alone lets a holder of the run's token write rows under any number of invented
-// server keys; this one bounds the run. A run's own servers, at most a few dozen, stay far below it.
+// server keys; this one bounds the run. A run's own servers, at most a few dozen, stay far below it. It limits
+// only the writing of new rows: the rows a run holds are always answered.
 const MaxRunMCPToolDigestsPerRun = 4096
-
-// ErrRunMCPToolDigestsFull is answered once a run already holds MaxRunMCPToolDigestsPerRun digests.
-var ErrRunMCPToolDigestsFull = errors.New("store: the run already holds the most MCP tool digests")
 
 // MCPToolDigest is one tool of an MCP server as its run's proxy saw it: the SHA-256 of the tool's name (a
 // tool name is server text, so the store never keeps it) and the digest of its list entry.
@@ -39,11 +36,10 @@ type MCPToolDigest struct {
 // store keeps the digests.
 type RunMCPToolDigestStore interface {
 	// RecordRunMCPToolDigests keeps the digest of each name of seen that the run has none for yet, in the
-	// order given and while the server holds fewer than MaxRunMCPToolDigestsPerServer, and answers the
-	// first digest of every asked name the run now has one for, keyed by name_sha256. A name past the cap is
-	// absent from the answer. A name repeated in seen counts once, at its first entry. A run that already
-	// holds MaxRunMCPToolDigestsPerRun digests, across all servers, is refused with ErrRunMCPToolDigestsFull;
-	// a call that would take it past that keeps only the names that fit.
+	// order given and while the server holds fewer than MaxRunMCPToolDigestsPerServer and the run fewer than
+	// MaxRunMCPToolDigestsPerRun across all its servers, and answers the first digest of every asked name the run
+	// now has one for, keyed by name_sha256. A name past a cap is absent from the answer; a name the run already
+	// holds is always answered, even when the run is full. A name repeated in seen counts once, at its first entry.
 	RecordRunMCPToolDigests(ctx context.Context, runID uuid.UUID, server string, seen []MCPToolDigest) (map[string]string, error)
 }
 
@@ -91,13 +87,6 @@ func (s PG) RecordRunMCPToolDigests(ctx context.Context, runID uuid.UUID, server
 		key := int32(crc32.ChecksumIEEE(runID[:]))
 		if _, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock($1, $2)`, db.RunMCPToolDigestLockClass, key); err != nil {
 			return fmt.Errorf("store: lock a run's MCP tool digests: %w", err)
-		}
-		var held int
-		if err := q.QueryRow(ctx, `SELECT count(*) FROM run_mcp_tool_digests WHERE run_id = $1`, runID).Scan(&held); err != nil {
-			return fmt.Errorf("store: count a run's MCP tool digests: %w", err)
-		}
-		if held >= MaxRunMCPToolDigestsPerRun {
-			return ErrRunMCPToolDigestsFull
 		}
 		rows, err := q.Query(ctx, recordRunMCPToolDigestsSQL, runID, server, names, digests,
 			MaxRunMCPToolDigestsPerServer, MaxRunMCPToolDigestsPerRun)
