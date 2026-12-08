@@ -65,7 +65,8 @@ func lastDecision(t *testing.T, buf *bytes.Buffer) egress.DecisionLog {
 	t.Helper()
 	var lines []string
 	for _, l := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
-		if !strings.Contains(l, `"rule_source":"`+ruleSourceLLMUsage+`"`) { // a model call's token counts, sent after its decision
+		// a model call's token counts, or a git request's byte counts, sent after its decision
+		if !strings.Contains(l, `"rule_source":"`+ruleSourceLLMUsage+`"`) && !strings.Contains(l, `"git_transfer":`) {
 			lines = append(lines, l)
 		}
 	}

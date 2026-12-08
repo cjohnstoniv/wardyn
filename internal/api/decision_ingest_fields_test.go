@@ -28,8 +28,9 @@ import (
 // DNS query) is its own run.dns.query row and writes no egress row
 // (TestPostDecision_DNSQueryIsItsOwnRow); and Candidate, which is written flat as candidate_rev and
 // candidate_verdict (TestDecisionIngest_CandidateLandsInTheAuditRow); and Call (a call-end record), which is its
-// own egress.call.end row (TestDecisionEvents_CallEndRow) and rides no decision row.
-var decisionLogFieldsNotIngested = map[string]bool{"request": true, "decision": true, "scan": true, "usage": true, "dns": true, "candidate": true, "call": true}
+// own egress.call.end row (TestDecisionEvents_CallEndRow) and rides no decision row; and GitTransfer (a brokered
+// git request's byte counts), which is its own egress.git.transfer row (TestDecisionEventsGitTransferRow).
+var decisionLogFieldsNotIngested = map[string]bool{"request": true, "decision": true, "scan": true, "usage": true, "dns": true, "candidate": true, "call": true, "git_transfer": true}
 
 // decisionLogFieldsFromHelper are the JSON fields decisionEvents writes by calling a DecisionLog method that sets the
 // keys itself, so the key's name is not spelled in decisionEvents: the tag maps to the call the guard requires there.

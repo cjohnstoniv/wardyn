@@ -65,11 +65,11 @@ func overwrite(t *testing.T, s *Spool, seq int64, b []byte) {
 	}
 }
 
-// laterRecord is record seq as a later release would write it: version 4, a top-level field and a decision field
+// laterRecord is record seq as a later release would write it: the version after this build's, a top-level field and a decision field
 // this build does not know, and a hash over those bytes, which this build's digest cannot reproduce.
 func laterRecord(t *testing.T, spoolID, runID uuid.UUID, seq int64) []byte {
 	t.Helper()
-	rec := map[string]any{"spool_id": spoolID, "seq": seq, "hash": "", "v": 4, "future": map[string]any{"x": 1},
+	rec := map[string]any{"spool_id": spoolID, "seq": seq, "hash": "", "v": RecordVersion + 1, "future": map[string]any{"x": 1},
 		"decision": map[string]any{"request": map[string]any{"RunID": runID, "Host": "example.test", "Time": time.Now().UTC().Format(time.RFC3339)},
 			"decision": "allow", "rule_source": "policy:allowed", "future_field": "FUTUREMARKER"}}
 	return rehash(t, rec)
@@ -202,12 +202,33 @@ func TestSpool_RecordVersion(t *testing.T) {
 	}
 }
 
+// A git transfer's byte counts make a record version 4, written with its v and held from an organisation that stores less.
+func TestRecordVersionOfGitTransfer(t *testing.T) {
+	s, dir, id := testSpool(t)
+	d := decision(id)
+	d.GitTransfer = &egress.GitTransfer{BytesOut: 12, BytesIn: 3456, Ending: egress.GitTransferComplete}
+	if RecordVersionOf(d) != 4 || RecordVersion != 4 {
+		t.Fatalf("RecordVersionOf = %d, RecordVersion = %d, want 4", RecordVersionOf(d), RecordVersion)
+	}
+	appendAll(t, s, decision(id), d)
+	if v, err := RecordVersionOfBytes(files(t, dir)[recordName(2)]); err != nil || v != 4 {
+		t.Fatalf("seq 2 is version %d %v, want 4", v, err)
+	}
+	seqs, err := replaySeqs(s, 3)
+	if !errors.Is(err, ErrRecordAhead) || !slices.Equal(seqs, []int64{1}) {
+		t.Fatalf("ReplayVersion(3) = %v %v, want row 1 and ErrRecordAhead: an organisation at 3 is not sent it", seqs, err)
+	}
+	if seqs, err := replaySeqs(s, 4); err != nil || !slices.Equal(seqs, []int64{2}) {
+		t.Fatalf("ReplayVersion(4) = %v %v, want row 2", seqs, err)
+	}
+}
+
 // A policy version makes a record version 3, written with its v and held from an organisation that stores less.
 func TestSpool_PolicyVersionIsRecordVersion3(t *testing.T) {
 	s, dir, id := testSpool(t)
 	d := decision(id)
 	d.PolicyVersion = "opa:wardyn-egress/1+0123456789ab"
-	if RecordVersionOf(d) != 3 || RecordVersion != 3 {
+	if RecordVersionOf(d) != 3 || RecordVersion < 3 {
 		t.Fatalf("RecordVersionOf = %d, RecordVersion = %d, want 3", RecordVersionOf(d), RecordVersion)
 	}
 	appendAll(t, s, decision(id), d)
@@ -554,15 +575,15 @@ func TestSpool_UnderDeclaredVersionFails(t *testing.T) {
 	}
 }
 
-// ReplayVersion never reads above this build's own version, whatever its caller asks: a version-4 record is held.
+// ReplayVersion never reads above this build's own version, whatever its caller asks: a record of the version after it is held.
 func TestSpool_ReplayVersionBoundedByBuild(t *testing.T) {
 	s, dir, id := testSpool(t)
 	appendAll(t, s, decision(id), decision(id))
 	b := laterRecord(t, manifestOf(t, s).SpoolID, id, 2)
 	overwrite(t, s, 2, b)
-	seqs, err := replaySeqs(s, 4)
+	seqs, err := replaySeqs(s, RecordVersion+1)
 	if !errors.Is(err, ErrRecordAhead) || !slices.Equal(seqs, []int64{1}) {
-		t.Fatalf("replay at 4 = %v %v, want seq 1 then the hold", seqs, err)
+		t.Fatalf("replay above this build's version = %v %v, want seq 1 then the hold", seqs, err)
 	}
 	if got := files(t, dir)[recordName(2)]; !bytes.Equal(got, b) {
 		t.Fatal("the held record changed or went")

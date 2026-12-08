@@ -208,7 +208,8 @@ func (p *Proxy) handlePATBroker(w http.ResponseWriter, r *http.Request) {
 	// lane's does, under the same condition (push_advert.go): the advertisement
 	// must be PARSEABLE to be rewritten, so identity is requested explicitly.
 	noThin := p.noThinAdvert(r, verb)
-	resp, ok := p.forwardBrokeredGit(w, r, host, rest, reqBody, allowSrc, ruleSourcePATDenied,
+	xfer := newGitTransfer(host)
+	resp, ok := p.forwardBrokeredGit(w, r, host, rest, reqBody, allowSrc, ruleSourcePATDenied, xfer,
 		func(out *http.Request) error {
 			// The vet in forwardBrokeredGit can wait on DNS: the credential goes on only while the bound holds.
 			if err := p.brokerOfflineErr(); err != nil {
@@ -223,6 +224,7 @@ func (p *Proxy) handlePATBroker(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	defer p.endGitTransfer(r, xfer, allowSrc) // after the relay, the byte counts
 	defer func() { _ = resp.Body.Close() }()
 
 	if noThin {
@@ -236,8 +238,9 @@ func (p *Proxy) handlePATBroker(w http.ResponseWriter, r *http.Request) {
 // re-originates the validated request to the granted forge over HTTPS with
 // the sandbox's own credential headers stripped and the lane's credential
 // set by authorize, whose error refuses the request (502). On ok=false it has already answered the sandbox.
+// xfer counts the bytes sent and read back; the caller writes its row once the answer has been relayed.
 func (p *Proxy) forwardBrokeredGit(w http.ResponseWriter, r *http.Request, host, rest string, reqBody io.Reader,
-	allowSrc, denySrc string, authorize func(*http.Request) error,
+	allowSrc, denySrc string, xfer *gitTransfer, authorize func(*http.Request) error,
 ) (*http.Response, bool) {
 	// Build the upstream URL from the MATCHED allowlist key + the validated
 	// rest and let net/url do the escaping — never a raw concatenation of the
@@ -272,6 +275,7 @@ func (p *Proxy) forwardBrokeredGit(w http.ResponseWriter, r *http.Request, host,
 		p.httpError(w, "build git request", err, http.StatusBadGateway)
 		return nil, false
 	}
+	xfer.sends(outReq)
 	outReq.ContentLength = r.ContentLength
 	copyHeader(outReq.Header, r.Header)
 	removeHopByHop(outReq.Header)
@@ -298,6 +302,7 @@ func (p *Proxy) forwardBrokeredGit(w http.ResponseWriter, r *http.Request, host,
 		return nil, false
 	}
 	p.emitDialledAllow(decisionLog(p.reqOf(r, host, 443), egress.Allow, allowSrc), host)
+	xfer.answer(resp)
 	return resp, true
 }
 

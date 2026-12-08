@@ -232,6 +232,25 @@ func (s *Server) decisionEvents(ctx context.Context, claims *identity.Claims, so
 		ev.SourceIP = sourceIP
 		return &ev, nil
 	}
+	// A brokered git request's byte counts (egress.GitTransfer) are its own row, written once the answer was
+	// relayed: never a decision, and the request's allow row came before it.
+	if dl.GitTransfer != nil {
+		fields := map[string]any{
+			"host":        dl.Request.Host,
+			"port":        dl.Request.Port,
+			"method":      dl.Request.Method,
+			"path":        dl.Request.Path,
+			"rule_source": dl.RuleSource,
+		}
+		dl.GitTransfer.AuditFields(fields)
+		if tracectx.ValidSpanID(dl.SpanID) {
+			fields["span_id"], fields["evidence_source"] = dl.SpanID, decisionOrigin(ctx)
+		}
+		data, _ := json.Marshal(fields)
+		ev := s.auditEvent(&runID, types.ActorAgent, claims.SPIFFEID, egress.GitTransferAction, dl.Request.Host, dl.GitTransfer.AuditOutcome(), data)
+		ev.SourceIP = sourceIP
+		return &ev, nil
+	}
 	// A call-end record (egress.CallEnd) is its own row: how a call the proxy sent went, never a decision.
 	if dl.Decision == egress.CallEnded {
 		call := dl.Call
@@ -375,7 +394,7 @@ func (s *Server) llmScanAuditEvent(runID uuid.UUID, actor, sourceIP string, sc *
 // only the counter is scoped. llm_routes.go's gatewayTarget GUARD refusal
 // has its own rule_source, so it counts here like any other guard denial.
 func (s *Server) decisionAfter(ctx context.Context, dl egress.DecisionLog, kept bool) {
-	if dl.Decision == egress.CallEnded { // a call record is no decision: no metric, no deny count
+	if dl.Decision == egress.CallEnded || dl.GitTransfer != nil { // a call record or a git transfer's counts are no decision: no metric, no deny count
 		return
 	}
 	if dl.Decision == egress.Deny && isPolicyDeny(dl.RuleSource) {
@@ -387,12 +406,18 @@ func (s *Server) decisionAfter(ctx context.Context, dl egress.DecisionLog, kept 
 	s.countReauthTimeout(ctx, dl)
 }
 
-// consistentDecision is false for a call-end record that carries anything a decision carries beyond what the proxy
+// consistentDecision is false for a git transfer row that is not an allow or that also carries a call, usage, DNS or
+// scan, and for a call-end record that carries anything a decision carries beyond what the proxy
 // writes into one (the decision "call.end", the request's run, host, port, method and time, the rule source, the span
 // id and the call), and for a call on any other decision. A call-end post then has one route, one durability and no side effect, whichever
 // door (single, identified single or batch) it comes through: the sibling fields that would route it elsewhere (usage,
 // DNS, scan, upstream fault) are refused, as is any field a later release adds to the record.
 func consistentDecision(dl egress.DecisionLog) bool {
+	if dl.GitTransfer != nil {
+		// A git transfer is an allow with its counts and nothing a DNS, usage, scan or call row carries, or
+		// the DNS branch of decisionEvents would route it as another row.
+		return dl.Decision == egress.Allow && dl.Call == nil && dl.Usage == nil && dl.DNS == nil && dl.Scan == nil
+	}
 	if dl.Decision != egress.CallEnded {
 		return dl.Call == nil
 	}

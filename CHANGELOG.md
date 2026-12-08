@@ -15,6 +15,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 - `wardyn_revocation_seconds` now times a person's kill (kind `kill`), from the request until the run's credentials were revoked and its sandbox was confirmed stopped. The `run.kill` audit row carries the same time as `elapsed_ms`.
 - Policies can refuse an MCP tool call by its arguments with `tool_arg_rules`: each rule names one tool and tests arguments by JSON pointer with `eq`, `in`, `prefix`, `min` or `max`. The rules only refuse, and rules from every policy layer all apply. A registered runner from an earlier release is refused a run that has them. An unattended run in a macOS VM is refused when its policy has `tool_arg_rules`, because that runtime cannot use the gated lane. On an interactive run, an exec run, or a run of a harness with no hold lane, a tool of an MCP server inside the sandbox is not argument-checked.
+- Each brokered git request the forge answers now writes an `egress.git.transfer` audit row with the bytes sent to the forge and read back (`bytes_out`, `bytes_in`). A run on a registered runner writes it once the runner and the organisation both run this release.
 
 ### Changed
 

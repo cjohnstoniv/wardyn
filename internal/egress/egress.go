@@ -196,6 +196,10 @@ type DecisionLog struct {
 	// DNS, when non-nil, makes this row one DNS query from the run's sandbox,
 	// written as run.dns.query and never as an egress decision.
 	DNS *DNSQuery `json:"dns,omitempty"`
+	// GitTransfer, when non-nil, makes this row the byte counts of one brokered git request the forge answered,
+	// written as egress.git.transfer once the answer's relay ended. It is not a decision: the request's allow row
+	// was written before the answer.
+	GitTransfer *GitTransfer `json:"git_transfer,omitempty"`
 	// AgentTLSGroup and OriginTLSGroup are the key-exchange groups negotiated on the two legs of this request's
 	// connections, each as crypto/tls names it (X25519MLKEM768, X25519, ...), TLSGroupPlaintext for a leg without
 	// TLS, or TLSGroupUnknown for a leg the proxy did not observe (a tunnel it did not terminate, an https response with
@@ -259,6 +263,38 @@ func (q *DNSQuery) AuditOutcome() string {
 		return "success"
 	}
 	return "denied"
+}
+
+// GitTransfer is the byte counts of one brokered git request the forge answered. BytesOut is the request-body
+// bytes the proxy sent the forge, every attempt of the request included. BytesIn is the answer-body bytes the
+// proxy read from the forge, which a later filter may shrink before the run sees them. Ending is
+// GitTransferComplete when the answer was read to its end, else GitTransferCut.
+type GitTransfer struct {
+	BytesOut int64  `json:"bytes_out"`
+	BytesIn  int64  `json:"bytes_in"`
+	Ending   string `json:"ending"`
+}
+
+// The endings of a git transfer.
+const (
+	GitTransferComplete = "complete"
+	GitTransferCut      = "cut"
+)
+
+// GitTransferAction is the audit action of a git transfer row.
+const GitTransferAction = "egress.git.transfer"
+
+// AuditFields adds t's fields to an egress.git.transfer row's data.
+func (t *GitTransfer) AuditFields(data map[string]any) {
+	data["bytes_out"], data["bytes_in"], data["ending"] = t.BytesOut, t.BytesIn, t.Ending
+}
+
+// AuditOutcome is the row's outcome: success for an answer read to its end, failure for a relay that stopped early.
+func (t *GitTransfer) AuditOutcome() string {
+	if t.Ending == GitTransferComplete {
+		return "success"
+	}
+	return "failure"
 }
 
 // ModelUsage is one model call's token counts, read from the provider's own
