@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -61,7 +62,7 @@ func (publicResolver) LookupIP(host string) ([]net.IP, error) {
 }
 
 // drainSink reads emitted decision logs from a buffer (one JSON object/line).
-func lastDecision(t *testing.T, buf *bytes.Buffer) egress.DecisionLog {
+func lastDecision(t *testing.T, buf fmt.Stringer) egress.DecisionLog {
 	t.Helper()
 	var lines []string
 	for _, l := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
@@ -83,7 +84,7 @@ func lastDecision(t *testing.T, buf *bytes.Buffer) egress.DecisionLog {
 // findDecision returns the last logged decision whose RuleSource == ruleSource.
 // Use it when a specific decision (not merely the final one) must be asserted —
 // e.g. a coverage signal emitted before the trailing allow.
-func findDecision(t *testing.T, buf *bytes.Buffer, ruleSource string) egress.DecisionLog {
+func findDecision(t *testing.T, buf fmt.Stringer, ruleSource string) egress.DecisionLog {
 	t.Helper()
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
 	for i := len(lines) - 1; i >= 0; i-- {

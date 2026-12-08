@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -124,7 +125,7 @@ func dawViaProxy(t *testing.T, p *Proxy, method, target string) int {
 }
 
 // dawDeniedRows counts the policy:denied rows that name id; withCause counts those carrying cause too.
-func dawDeniedRows(t *testing.T, buf *bytes.Buffer, id uuid.UUID, cause string) int {
+func dawDeniedRows(t *testing.T, buf fmt.Stringer, id uuid.UUID, cause string) int {
 	t.Helper()
 	n := 0
 	for _, d := range hrRows(t, buf) {

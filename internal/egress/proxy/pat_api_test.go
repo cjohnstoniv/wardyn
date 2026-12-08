@@ -35,7 +35,7 @@ const (
 type apiHarness struct {
 	p   *Proxy
 	up  *gitBrokerUpstream
-	log *bytes.Buffer
+	log *syncBuf
 }
 
 func newAPIHarness(t *testing.T, forge string, g PATGrant) *apiHarness {
@@ -706,7 +706,7 @@ func (g *holdAPIHostResolver) LookupIP(host string) ([]net.IP, error) {
 func TestPATAPIOfflineBoundAfterTheVet(t *testing.T) {
 	up := newPATBrokerUpstream(t, apiToken, "oauth2")
 	gate := &holdAPIHostResolver{entered: make(chan struct{}), release: make(chan struct{})}
-	buf := &bytes.Buffer{}
+	buf := &syncBuf{}
 	p := newProxy(Options{
 		RunID:           uuid.New(),
 		Policy:          CompilePolicy(types.RunPolicySpec{}),

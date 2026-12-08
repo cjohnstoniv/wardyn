@@ -131,7 +131,7 @@ func (a *adoREST) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // adoPushRun is one governed unattended run on the Entra lane and one repository.
 type adoPushRun struct {
 	p    *Proxy
-	sink *bytes.Buffer
+	sink *syncBuf
 	logs *bytes.Buffer
 	rest *adoREST
 	f    *gitForge

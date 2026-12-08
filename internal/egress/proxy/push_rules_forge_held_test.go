@@ -4,7 +4,6 @@
 package proxy
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -36,7 +35,7 @@ import (
 // made through that broker.
 type forgeRun struct {
 	bare, work, ref string
-	decisions       *bytes.Buffer
+	decisions       *syncBuf
 	brokerURL       string
 	forge           *gitForge
 	p               *Proxy
@@ -75,7 +74,7 @@ func newForgeRunSpec(t *testing.T, patHost string, spec types.RunPolicySpec, see
 	runGit(t, s, "push", "-q", bare, "HEAD:refs/heads/main")
 
 	var p *Proxy
-	var decisions *bytes.Buffer
+	var decisions *syncBuf
 	repoPath := "/wardyn/gh/octocat/hello-world"
 	if patHost == "" {
 		p, decisions = newGitBrokerProxyWithSpec(t, map[string]uuid.UUID{"octocat/hello-world": uuid.New()},

@@ -5,6 +5,7 @@ package proxy
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,7 +23,7 @@ import (
 const gitMintPath = "/api/v1/internal/credentials/mint"
 
 // transferRows is the git transfer rows the sink wrote, in order.
-func transferRows(t *testing.T, buf *bytes.Buffer) []egress.DecisionLog {
+func transferRows(t *testing.T, buf fmt.Stringer) []egress.DecisionLog {
 	t.Helper()
 	var out []egress.DecisionLog
 	for _, d := range emitted(t, buf) {
