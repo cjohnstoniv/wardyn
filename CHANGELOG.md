@@ -13,6 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Added
 
+- Killing a run kills its child runs, and a child run ends when its parent does.
 - `network: "proxied"` on a run's extra container runs it in a pod of its own, reached only through the run's proxy over HTTP, so it is allowed where recording is required (Kubernetes server deployments whose runs namespace proves NetworkPolicy enforced).
 - MCP tools are pinned. A run records each tool's description the first time it lists it; a tool whose description or schema later changes is left out of the tool list and its calls are refused. Admins can pin tools on an MCP server's component with `mcp.tool_pins`, and `wardyn mcp pin` computes the pins. A registered runner from an earlier release is refused a run whose servers carry pins. Every answer from a brokered MCP server is now read: a JSON answer over 10 MiB is refused; use an event stream for larger results.
 - A model provider that goes through your organisation's gateway with each person's own credential can be allowed on people's own runners: set `allow_person_credential_on_laptop_runners` on the provider. Such a run is placed only on a runner a security admin marked as a managed device, and the runner is sent that provider's gateway address alone. A proxy image from an earlier release refuses such a run's configuration.
