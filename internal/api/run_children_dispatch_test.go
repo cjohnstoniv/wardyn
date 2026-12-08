@@ -41,7 +41,7 @@ func TestChildRunDispatchWidening(t *testing.T) {
 	dup := confined
 	dup.AllowedDomains = []string{"a.example", "api.github.com:443", "api.github.com:443"}
 
-	// Only the redacted count differs: not wider. Without the normalization the same pair is wider, so N1 is needed.
+	// Only the redacted count differs: not wider. Without the normalization the same pair is wider, so the normalization is needed.
 	if field, w := wider(inspected(2, "corp"), inspected(3, "corp")); w {
 		t.Errorf("two runs of one setup, only the redacted count differing, are wider at %s", field)
 	}
