@@ -100,6 +100,17 @@ func (s *Server) keptMachinesHeldHere(runnerID uuid.UUID) bool {
 	return ok && caps.MacOSVM != nil && caps.MacOSVM.KeptMachines
 }
 
+// keptMachinesReachable reports whether runnerID is online, here or at the replica that holds its session,
+// with caps that keep machines: kept_machine reaches the Mac from here, through the holder when it is not
+// this replica. Only a request path asks it; the sweeps use keptMachinesHeldHere.
+func (s *Server) keptMachinesReachable(runnerID uuid.UUID) bool {
+	if !s.runnerOnline(runnerID) {
+		return false
+	}
+	caps, ok := s.runnerLastCaps(runnerID)
+	return ok && caps.MacOSVM != nil && caps.MacOSVM.KeptMachines
+}
+
 // keptMachineInventory is the kept machines runnerID's last caps list, by id; ok only when this replica
 // holds the runner online and its caps carry an inventory.
 func (s *Server) keptMachineInventory(runnerID uuid.UUID) (map[string]runnerwire.MacVMKeptMachine, bool) {
@@ -119,11 +130,11 @@ func (s *Server) keptMachineInventory(runnerID uuid.UUID) (map[string]runnerwire
 
 // keptExpiryDeleteBlocked reports whether an expiry-driven delete of m must not run now: its Mac is held here
 // and has not said it runs the conditional delete (MacVMCaps.KeptConditionalDelete), so it would remove the
-// folder without rechecking its own deadline. A Mac not held here, or no longer registered, is not blocked:
-// the delete is deferred or record-only, and this is asked again when it is.
+// folder without rechecking its own deadline. A Mac that cannot be reached, or no longer registered, is not
+// blocked: the delete is deferred or record-only, and this is asked again when it is.
 func (s *Server) keptExpiryDeleteBlocked(ctx context.Context, m types.KeptMachine) bool {
 	rn, err := s.keptMachineRunner(ctx, m.RunnerID)
-	if errors.Is(err, store.ErrNotFound) || err == nil && rn.RevokedAt != nil || !s.keptMachinesHeldHere(m.RunnerID) {
+	if errors.Is(err, store.ErrNotFound) || err == nil && rn.RevokedAt != nil || !s.keptMachinesReachable(m.RunnerID) {
 		return false
 	}
 	caps, ok := s.runnerLastCaps(m.RunnerID)
@@ -190,7 +201,7 @@ func (s *Server) deleteKeptMachine(ctx context.Context, ks store.KeptMachineStor
 		res.outcome = driveReclaimOutcomeRecordOnly
 	case err != nil:
 		res.outcome = driveReclaimOutcomeFailed
-	case !s.keptMachinesHeldHere(m.RunnerID):
+	case !s.keptMachinesReachable(m.RunnerID):
 		res.outcome = driveReclaimOutcomeDeferred
 	case d.By == keptMachineByExpiry && s.keptExpiryDeleteBlocked(sctx, m):
 		// Nothing is sent: the Mac cannot recheck its deadline, so the machine is kept. An inventory that omits

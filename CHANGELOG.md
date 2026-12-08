@@ -19,6 +19,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 - A person's suspension now ends the app sessions each server replica was reusing at once, instead of within 30 seconds, and `wardyn_revocation_seconds` times it on each replica (kind `suspend`).
 
+### Fixed
+
+- With several replicas, deleting a kept Mac machine or a Mac disk drive through a replica that does not hold the Mac runner's session now reaches the Mac at once, instead of answering that the Mac is offline and waiting for the next minute's sweep. A run that ends on such a replica now has its runner erase the run's resident secrets at once.
+
 ## [0.11.2-rc.2] — 2026-12-08
 
 ### Fixed

@@ -50,7 +50,8 @@
 - If so, check that the replica reaches the holder's `WARDYN_PEER_URL` and that both trust the same internal CA.
 - A request refused at the other replica's door logs `wardynd: runner peer request refused` there, with a class: `expired` for clocks, `bad_mac` for the peer key. A TLS or connection failure logs no class.
 - Tests with two replicas cover a launch and its lease, exec, attach and a capabilities read from a replica that does not hold the session. The other doors are checked by reading the code only.
-- Each replica does these only for the runners it holds, so one waits for the holder's next pass. They are resident secret erase, workload status pushes, a kept Mac machine's delete, a Mac disk drive's delete and a run's runner retirement.
+- A kept Mac machine's delete and a Mac disk drive's delete, asked of any replica, reach the Mac through the replica that holds its session. A run that ends on any replica has its runner erase the run's resident secrets at once, through that replica.
+- The sweeps that retry these, push workload statuses and take runner retirement steps run only on the replica that holds the runner's session, so one replica does each. They run as often as with one replica: workload statuses every 30 seconds, the rest every minute.
 - A residual of B1: a Mac or local window's exclusive input holds on one replica only. Opening it ends the desktop streams with control on its own replica, and each stream checks only its own replica's windows. A browser desktop on another replica keeps its input. If you rely on it, keep one replica.
 - A desktop or pause for a VM another replica created is judged by either machine kind's capabilities.
 - Replica clocks must agree to within 10 seconds. The sender sets a peer token's expiry 20 seconds ahead on its own clock, rounded down to the second. The receiver refuses as expired an expiry already past, or more than 30 seconds ahead, on its own clock.
