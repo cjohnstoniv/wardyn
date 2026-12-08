@@ -160,6 +160,46 @@ func TestGitTransferADOFailedRefreshIsNotComplete(t *testing.T) {
 	}
 }
 
+// The refresh works, but the resend then fails (the upstream drops the connection): the run got the proxy's 502, not the
+// answer the first send's drain read to its end, so the row is not complete either.
+func TestGitTransferADOFailedResendIsNotComplete(t *testing.T) {
+	front := &adoFront{}
+	old := newADOPAT("auth-1")
+	h := newADOGitHarnessFront(t, func(p *Proxy, token string) {
+		newStaleCP(t, adoPAT{value: token, jti: "auth-2"}, old.jti).wire(p.inject, old, "dev.azure.com", "acme.visualstudio.com")
+	}, func(next http.Handler) http.Handler {
+		inner := front.wrap(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if _, pass, ok := r.BasicAuth(); ok {
+				token = pass
+			}
+			if token != old.value {
+				panic(http.ErrAbortHandler) // the resend, with the refreshed credential, never gets an answer
+			}
+			inner.ServeHTTP(w, r)
+		})
+	}, adoscope.CapProjectRead, adoscope.CapCodeRead, adoscope.CapWorkRead)
+	front.setRefuse(refuseToken(old.value, http.StatusUnauthorized))
+	resp, err := http.Get(h.proxy + "/wardyn/git/dev.azure.com/acme/proj/_git/app/info/refs?service=git-upload-pack")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("status = %d, want the proxy's 502 for the failed resend", resp.StatusCode)
+	}
+	if got := tokensOf(front.requests("/info/refs")); len(got) != 1 || got[0] != old.value {
+		t.Fatalf("the front saw %v, want only the first send (the resend never reaches its handler)", got)
+	}
+	h.finish(t)
+	rows := transferRows(t, h.sink)
+	if len(rows) != 1 || rows[0].GitTransfer.Ending != egress.GitTransferCut || rows[0].GitTransfer.AuditOutcome() != "failure" {
+		t.Fatalf("transfer rows = %+v, want one cut row", rows)
+	}
+}
+
 // One counter passed through a retried send counts both sends' request bodies and both answers' bytes, and the
 // ending is the later answer's.
 func TestGitTransferCountsEverySend(t *testing.T) {
