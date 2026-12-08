@@ -215,10 +215,11 @@ func authFailRows(h *harness, reason string) int {
 	return n
 }
 
-// mcpSandboxFiveRoutes is the spec's list, written out here so that a sixth entry in mcpSandboxRoutes fails
+// mcpSandboxServedRoutes is the spec's list, written out here so that a further entry in mcpSandboxRoutes fails
 // a test rather than passing the walk below, which would skip it as served.
-var mcpSandboxFiveRoutes = []string{
+var mcpSandboxServedRoutes = []string{
 	"POST /api/v1/internal/decisions",
+	"POST /api/v1/internal/egress/reserve",
 	"GET /api/v1/internal/injection/{grantID}",
 	"POST /api/v1/internal/token/renew",
 	"POST /api/v1/internal/approvals",
@@ -227,17 +228,17 @@ var mcpSandboxFiveRoutes = []string{
 
 // TestMCPTokenRefusedOnRunRoutes walks every /internal/ route, inside the internal group and outside it, and
 // refuses an MCP proxy's token on each one the MCP door does not serve. The door's table must equal the
-// spec's five exactly.
+// spec's list exactly.
 func TestMCPTokenRefusedOnRunRoutes(t *testing.T) {
-	five := map[string]bool{}
-	for _, route := range mcpSandboxFiveRoutes {
-		five[route] = true
+	served := map[string]bool{}
+	for _, route := range mcpSandboxServedRoutes {
+		served[route] = true
 		if _, ok := mcpSandboxRoutes[route]; !ok {
 			t.Errorf("the MCP door does not serve %s", route)
 		}
 	}
-	if len(mcpSandboxRoutes) != len(five) {
-		t.Errorf("the MCP door serves %d routes, want exactly the %d listed", len(mcpSandboxRoutes), len(five))
+	if len(mcpSandboxRoutes) != len(served) {
+		t.Errorf("the MCP door serves %d routes, want exactly the %d listed", len(mcpSandboxRoutes), len(served))
 	}
 	f := newMCPAuthFixture(t)
 	// With no provider sending identity, gatewayMintOffGate answers the mint path as one no route holds, before
@@ -256,7 +257,7 @@ func TestMCPTokenRefusedOnRunRoutes(t *testing.T) {
 	params := regexp.MustCompile(`\{[^}]*\}`)
 	refused := 0
 	for route := range routes {
-		if five[route] {
+		if served[route] {
 			continue
 		}
 		method, pattern, _ := strings.Cut(route, " ")
@@ -269,7 +270,7 @@ func TestMCPTokenRefusedOnRunRoutes(t *testing.T) {
 		}
 		refused++
 	}
-	for _, route := range mcpSandboxFiveRoutes {
+	for _, route := range mcpSandboxServedRoutes {
 		if !routes[route] {
 			t.Errorf("the MCP door serves %s, which is not a route", route)
 		}
@@ -279,8 +280,8 @@ func TestMCPTokenRefusedOnRunRoutes(t *testing.T) {
 	}
 }
 
-// TestMCPTokenServesItsFiveRoutes: an MCP proxy's token reaches the handler of each of its five routes, its
-// rows labelled with its server.
+// TestMCPTokenServesItsFiveRoutes: an MCP proxy's token reaches the handler of each of its routes (the egress
+// reservation has its own test, TestMCPSandboxTokenMayReserve), its rows labelled with its server.
 func TestMCPTokenServesItsFiveRoutes(t *testing.T) {
 	f := newMCPAuthFixture(t)
 	if w := do(t, f.srv, http.MethodPost, mcpDecisionsPath, f.tok, mcpDenyDecision); w.Code != http.StatusAccepted {
@@ -866,7 +867,7 @@ func (getErrApprovals) Get(context.Context, uuid.UUID) (types.ApprovalRequest, e
 // with the MCP door mounted, as from internalAuth alone, and the raise refusals keep their order, status,
 // reason and row.
 // TestMCPDoorStepsAsideOnEveryRoute: on every /internal/ route the router has, the MCP door hands the agent's
-// internal token to the next handler untouched, and an MCP proxy's token too except on its five routes.
+// internal token to the next handler untouched, and an MCP proxy's token too except on its routes.
 func TestMCPDoorStepsAsideOnEveryRoute(t *testing.T) {
 	f := newMCPAuthFixture(t)
 	var patterns []string
@@ -879,9 +880,9 @@ func TestMCPDoorStepsAsideOnEveryRoute(t *testing.T) {
 	if err := chi.Walk(f.srv.router, walk); err != nil {
 		t.Fatal(err)
 	}
-	five := map[string]bool{}
-	for _, route := range mcpSandboxFiveRoutes {
-		five[route] = true
+	served := map[string]bool{}
+	for _, route := range mcpSandboxServedRoutes {
+		served[route] = true
 	}
 	for _, route := range patterns {
 		method, pattern, _ := strings.Cut(route, " ")
@@ -893,7 +894,7 @@ func TestMCPDoorStepsAsideOnEveryRoute(t *testing.T) {
 			r.Header.Set("Authorization", "Bearer "+tok)
 			passed := false
 			f.srv.mcpSandboxAuth(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { passed = true })).ServeHTTP(httptest.NewRecorder(), r)
-			if want := name == "internal" || !five[route]; passed != want {
+			if want := name == "internal" || !served[route]; passed != want {
 				t.Errorf("%s token on %s: handed on %v, want %v", name, route, passed, want)
 			}
 		}
@@ -982,5 +983,18 @@ func TestAgentMCPCallApprovalUnchangedByMCPAuth(t *testing.T) {
 	}
 	if strings.Contains(string(routed), "mcp_sandbox") {
 		t.Fatalf("the agent's call scope gained an MCP label: %s", routed)
+	}
+}
+
+// TestMCPSandboxTokenMayReserve: an MCP proxy injects its server's credentials, so its token reaches the reservation
+// route, and the egress.reserve row is labelled with its server.
+func TestMCPSandboxTokenMayReserve(t *testing.T) {
+	f := newMCPAuthFixture(t)
+	body := `{"id":"` + uuid.NewString() + `","host":"api.files.test","port":443,"method":"POST","path":"/v1/files","cause":"credential"}`
+	if w := do(t, f.srv, http.MethodPost, "/api/v1/internal/egress/reserve", f.tok, body); w.Code != http.StatusAccepted {
+		t.Fatalf("reserve: %d %s, want 202", w.Code, w.Body.String())
+	}
+	if n, labelled := mcpActionRows(f.h, egressReserveAction, "files"); n != 1 || labelled != 1 {
+		t.Errorf("%s rows = %d (%d labelled files), want one, labelled", egressReserveAction, n, labelled)
 	}
 }

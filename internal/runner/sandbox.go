@@ -324,6 +324,7 @@ func ProxyConfigOf(runID uuid.UUID, pc ProxyConfig, port int) proxy.Config {
 		EgressCandidate:      pc.EgressCandidate,
 		NoNetwork:            pc.NoNetwork,
 		TLSPostQuantum:       pc.TLSPostQuantum,
+		ReserveMustRecord:    pc.ReserveMustRecord,
 	}
 	if pc.DesktopSignins {
 		cfg.SigninListen = ":" + strconv.Itoa(SigninListenPort)
@@ -365,6 +366,7 @@ func ProxySettingsOf(c proxy.Config) ProxyConfig {
 		AliasOrigins:        c.AliasOrigins,
 		NoNetwork:           c.NoNetwork,
 		TLSPostQuantum:      c.TLSPostQuantum,
+		ReserveMustRecord:   c.ReserveMustRecord,
 		PushHoldRemovals:    c.PushHoldRemovals,
 		RunInputs:           c.RunInputs,
 		Outage:              c.Outage,

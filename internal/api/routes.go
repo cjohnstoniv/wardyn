@@ -878,6 +878,9 @@ func (s *Server) adminRoutes(operatorOnly chi.Router, securityOps chi.Router) {
 func (s *Server) mountInternalRoutes(r chi.Router) {
 	r.Use(s.mcpSandboxAuth, s.internalAuth)
 	r.Post("/internal/decisions", s.handlePostDecision)
+	// A must-record send's reservation, from the run's proxy before it sends (internal_egress_reserve.go). Not a
+	// terminal-grace door: a run that is over reserves nothing.
+	r.Post("/internal/egress/reserve", s.handleEgressReserve)
 	r.Post("/internal/otlp/v1/traces", s.handleInternalOTLPTraces)
 	// The proxy's "bytes moved" presence signal (#572), run from the token.
 	r.Post("/internal/activity", s.handleInternalActivity)

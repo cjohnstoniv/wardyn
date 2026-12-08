@@ -66,6 +66,7 @@ var relayedInternalRoutes = map[string]bool{
 	"PUT /api/v1/internal/scan-results/{runID}":            false, // trusted output is cluster-only
 	"PUT /api/v1/internal/sso-token/{runID}":               false, // container login is cluster-only
 	"POST /api/v1/internal/groundtruth":                    false, // no host sensor on a laptop
+	"POST /api/v1/internal/egress/reserve":                 false, // a runner's proxy reserves in its own spool, never here
 	"POST /api/v1/internal/desktop-signin/check":           false, // sign-ins never run on a runner (signinTarget)
 	"POST /api/v1/internal/gateway-identity":               false, // placement refuses a gateway route on a person's runner
 	"GET /api/v1/internal/assistant/turns":                 false, // an assistant run is placed remote, never on a person's runner

@@ -313,6 +313,7 @@ type ProxyConfig struct {
 	ActivityIgnoreHosts []string                    `json:"activity_ignore_hosts,omitempty"` // proxy.Config.ActivityIgnoreHosts: hosts whose allowed requests are not activity
 	NoNetwork           bool                        `json:"no_network,omitempty"`            // proxy.Config.NoNetwork: a run launched with the no-network wall preset
 	TLSPostQuantum      string                      `json:"tls_post_quantum,omitempty"`      // proxy.Config.TLSPostQuantum: require, or "" for report
+	ReserveMustRecord   bool                        `json:"reserve_must_record,omitempty"`   // proxy.Config.ReserveMustRecord: set only on a run this server's substrate starts
 	// Outage is the run's outage terms (#4082); nil for the default ones, so an older proxy never sees the key.
 	Outage *proxy.OutageConfig `json:"outage,omitempty"`
 	// Trace is proxy.Config.Trace: set only for a traced run, so an older proxy never sees the key.
