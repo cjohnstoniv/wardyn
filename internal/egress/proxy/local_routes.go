@@ -53,6 +53,8 @@ const (
 	routeAssistant = "/wardyn/v1/assistant/"
 	// routeRunInputs serves a run its own inputs: {runID} is the manifest, {runID}/{inputID} the bytes.
 	routeRunInputs = "/wardyn/v1/run-inputs/"
+	// routeChildRuns starts a child run (POST, exact path); {id} reads one and {id}/kill kills it.
+	routeChildRuns = "/wardyn/v1/runs/children"
 
 	// rule_source values emitted for the brokered routes (audit pipeline).
 	ruleSourceMint        = "brokered:mint"
@@ -81,6 +83,8 @@ const (
 	ruleSourceAssistant = "brokered:assistant"
 	// ruleSourceRunInput: a run's own input, fetched by the server's staging before the task starts.
 	ruleSourceRunInput = "brokered:run-input"
+	// ruleSourceChildRun: a run starting, reading or killing its own child runs.
+	ruleSourceChildRun = "brokered:child-run"
 
 	// maxBrokeredBody caps mint/approvals forward bodies. LLM bodies are
 	// unbounded (streamed) — Anthropic is the size authority there.
@@ -128,6 +132,8 @@ func (p *Proxy) handleLocalRoute(w http.ResponseWriter, r *http.Request) {
 		p.handleBrokerAssistant(w, r)
 	case r.Method == http.MethodGet && strings.HasPrefix(path, routeRunInputs):
 		p.handleBrokerRunInput(w, r)
+	case path == routeChildRuns || strings.HasPrefix(path, routeChildRuns+"/"):
+		p.handleBrokerChildRun(w, r)
 	case path == routeGuestSensor:
 		p.handleGuestSensor(w, r)
 	case strings.HasPrefix(path, routeVMNetPrefix):
