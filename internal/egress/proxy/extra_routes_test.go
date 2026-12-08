@@ -6,6 +6,7 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -354,8 +355,8 @@ func TestExtraRouteRefusesNameResolvingToAddrInsideATunnel(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	p.serveMITMRequest(rec, httptest.NewRequest(http.MethodGet, "https://svc.cluster.local:8080/", nil), "svc.cluster.local", 8080)
-	if rec.Code == http.StatusOK {
-		t.Fatalf("status %d, want a refusal", rec.Code)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status %d, want 502", rec.Code)
 	}
 	if d := lastDecision(t, buf); d.Decision != egress.Deny || d.RuleSource != ruleSourceExtraDirect || d.Cause != extraDirectCause {
 		t.Fatalf("row = %+v, want a deny by %s naming the route", d, ruleSourceExtraDirect)
@@ -441,4 +442,45 @@ func TestExtraRouteWiredThroughServer(t *testing.T) {
 	if rec.Code != http.StatusOK || rec.Body.String() != "from the extra" || seen.Load() != "web:8080" {
 		t.Fatalf("status %d body %q, extra saw host %v; want it served by the extra as web:8080", rec.Code, rec.Body.String(), seen.Load())
 	}
+}
+
+// A model host's SDK error carries the fix for a refusal that names an extra container's address.
+func TestExtraRouteHintForAModelHostResolvingToAddr(t *testing.T) {
+	p, _ := newInternalHostsProxy(t, types.RunPolicySpec{AllowedDomains: []string{anthropicHost}}, publicResolver{}, nil, nil, nil, "127.0.0.1:1")
+	p.extras = compileExtraRoutes([]ExtraRoute{{Name: "web", Addr: "93.184.216.34", Ports: []int{443}}})
+	rec := httptest.NewRecorder()
+	p.serveMITMRequest(rec, httptest.NewRequest(http.MethodPost, "https://"+anthropicHost+"/v1/messages", strings.NewReader("{}")), anthropicHost, 443)
+	if rec.Code != http.StatusForbidden && rec.Code != http.StatusBadGateway {
+		t.Fatalf("status %d, want a refusal", rec.Code)
+	}
+	var body struct{ Error struct{ Message string } }
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || !strings.Contains(body.Error.Message, "reach an extra container as http://<name>:<port> through the proxy") {
+		t.Fatalf("body %q (%v) does not carry the hint", rec.Body.String(), err)
+	}
+}
+
+// The MCP broker and the git broker dial a name the policy allows, so a name that resolves to an extra
+// container's address is refused there too, under the same deny source as every other lane.
+func TestExtraRouteBrokersRefuseNameResolvingToAddr(t *testing.T) {
+	extras := compileExtraRoutes([]ExtraRoute{{Name: "web", Addr: "93.184.216.34", Ports: []int{443}}})
+	t.Run("mcp_broker", func(t *testing.T) {
+		f := newMCPFixture(t, types.RunPolicySpec{}, nil, nil)
+		f.p.extras = extras
+		rec := f.post(t, mcpToken("claude-code"), "github", mcpInit)
+		if rec.Code != http.StatusBadGateway || f.up.hitCount() != 0 || len(f.dialled()) != 0 {
+			t.Fatalf("status %d, %d hits, dialled %v; want 502 and nothing dialled", rec.Code, f.up.hitCount(), f.dialled())
+		}
+		wantDecision(t, f.buf, egress.Deny, ruleSourceExtraDirect)
+	})
+	t.Run("git_broker", func(t *testing.T) {
+		up := newGitBrokerUpstream(t, "GH-VALUE")
+		p, buf := newGitBrokerProxy(t, map[string]uuid.UUID{"octocat/hello-world": uuid.New()}, upstreamAddr(up.srv))
+		p.extras = extras
+		rec := httptest.NewRecorder()
+		p.ServeHTTP(rec, mustLocalReq(t, http.MethodGet, "/wardyn/gh/octocat/hello-world.git/info/refs?service=git-upload-pack", nil))
+		if rec.Code != http.StatusBadGateway || up.gitHits != 0 {
+			t.Fatalf("status %d, %d forge requests; want 502 and none", rec.Code, up.gitHits)
+		}
+		wantDecision(t, buf, egress.Deny, ruleSourceExtraDirect)
+	})
 }

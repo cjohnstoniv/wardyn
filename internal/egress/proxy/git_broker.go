@@ -238,7 +238,7 @@ func (p *Proxy) handleGitBroker(w http.ResponseWriter, r *http.Request) {
 	// resolved IP literal the corp proxy would refuse.
 	target, _, err := p.egressTarget(githubHost, 443)
 	if err != nil {
-		p.emitGitDecision(r, egress.Deny, ruleSourceGit)
+		p.emitGitDecision(r, egress.Deny, vetDenySource(ruleSourceGit, err))
 		p.httpError(w, "git upstream vet failed", err, http.StatusBadGateway)
 		return
 	}

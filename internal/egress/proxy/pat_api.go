@@ -307,7 +307,7 @@ func (p *Proxy) forwardAPIDoor(w http.ResponseWriter, r *http.Request, host stri
 
 	target, _, err := p.egressTarget(host, port)
 	if err != nil {
-		p.emitPATAPIDecision(r, host, port, egress.Deny, d.denied)
+		p.emitPATAPIDecision(r, host, port, egress.Deny, vetDenySource(d.denied, err))
 		p.httpError(w, "vet "+far+" host", err, http.StatusForbidden)
 		return
 	}

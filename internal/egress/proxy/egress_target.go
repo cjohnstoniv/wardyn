@@ -126,6 +126,15 @@ func blockKindOf(err error) blockKind {
 // through its route.
 var errExtraDirect = errors.New(extraDirectCause)
 
+// vetDenySource is the deny source a lane records when egressTarget refuses: an extra container's address has
+// one source in every lane, and any other error keeps the lane's own.
+func vetDenySource(laneSource string, err error) string {
+	if errors.Is(err, errExtraDirect) {
+		return ruleSourceExtraDirect
+	}
+	return laneSource
+}
+
 // egressTarget is vetEgressTarget with one more refusal, shared by every lane that dials what it returns: a
 // name that resolves to an extra container's address reaches it as surely as the address does, and a name can
 // start to do so after the request that named it was judged.
