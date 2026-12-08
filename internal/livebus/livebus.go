@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package livebus carries the notices replicas send each other over Postgres NOTIFY (ha-l2.4):
-// a run's lifecycle events, a kill that must reach the replica creating the run's sandbox, and
-// the end of an attach lease, and a runner's session that must end to read an action queued for
-// it. A notice is a hint, never a record. NOTIFY is not durable, so
-// each use has a path that needs none: the events stream re-reads the store every beat, a lost
-// kill is caught by the dispatch's STARTING to RUNNING compare, and an attach lease lapses or
-// is found lost by its holder. Losing the listener loses only promptness.
+// a run's lifecycle events, a kill that must reach the replica creating the run's sandbox, the
+// end of an attach lease, a runner's session that must end to read an action queued for it, and
+// a window opened on a run, whose browser desktop streams with control end. A notice is a hint,
+// never a record. NOTIFY is not durable, so each use has a path that needs none: the events stream
+// re-reads the store every beat, a lost kill is caught by the dispatch's STARTING to RUNNING
+// compare, an attach lease lapses or is found lost by its holder, and a replica reads a window's
+// lease row every second while it has a stream to end. Losing the listener loses only promptness.
 //
 // Each replica holds one connection of its own, outside the request pool, LISTENing on Channel.
 // A notice carries ids and small vocabulary values, never a secret or output.
@@ -63,6 +64,9 @@ const (
 	// KindSuspension: a person was suspended; every replica drops the sessions it reuses without a store read.
 	// The data is the suspension's start time; it names no one.
 	KindSuspension = "suspension"
+	// KindWindowOpen: a Mac or local window opened on a run, so each other replica ends its browser desktop
+	// streams with control of the run. The Run field carries the run's id.
+	KindWindowOpen = "window_open"
 )
 
 // Message is one notice.

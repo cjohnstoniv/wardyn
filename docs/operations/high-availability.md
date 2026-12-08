@@ -3,7 +3,7 @@
 # High availability: what a second replica still hits
 
 - High availability is supported on Kubernetes with the control plane's own Kubernetes runner: [turn it on](../OPERATIONS.md#turning-it-on).
-- **With registered runners, set `WARDYN_PEER_URL`**: a replica that does not hold a runner's session passes calls for it to the one that does ([doors](#what-b1-routes)). Without it, or without the internal TLS listener (an https `WARDYN_CONTROL_PLANE_URL`), keep one replica ([what that means](#running-one-replica)). Keep one replica too if you rely on a Mac or local window's exclusive input ([why](#what-b1-routes)).
+- **With registered runners, set `WARDYN_PEER_URL`**: a replica that does not hold a runner's session passes calls for it to the one that does ([doors](#what-b1-routes)). Without it, or without the internal TLS listener (an https `WARDYN_CONTROL_PLANE_URL`), keep one replica ([what that means](#running-one-replica)).
 - This page lists every known blocker for a second replica, its state, and what to do until it is closed.
 - When the database or every server is down: [Control-plane outage](control-plane-outage.md).
 
@@ -52,7 +52,8 @@
 - Tests with two replicas cover a launch and its lease, exec, attach and a capabilities read from a replica that does not hold the session. The other doors are checked by reading the code only.
 - A kept Mac machine's delete and a Mac disk drive's delete, asked of any replica, reach the Mac through the replica that holds its session. A run that ends on any replica has its runner erase the run's resident secrets at once, through that replica.
 - The sweeps that retry these, push workload statuses and take runner retirement steps run only on the replica that holds the runner's session, so one replica does each. They run as often as with one replica: workload statuses every 30 seconds, the rest every minute.
-- A residual of B1: a Mac or local window's exclusive input holds on one replica only. Opening it ends the desktop streams with control on its own replica, and each stream checks only its own replica's windows. A browser desktop on another replica keeps its input. If you rely on it, keep one replica.
+- A Mac or local window holds the run's input on every replica. The replica that opens it records it in Postgres and tells the others: every browser desktop with control of the run ends, and one opened while the window is open only watches.
+- So opening a window waits up to 3 seconds for the other replicas. A replica that cannot read that record for 2 seconds ends its browser desktops with control. A window whose replica cannot renew the record for 4 seconds closes, with reason `lease_lost`, once every replica runs this release (an older replica neither claims nor fences).
 - A desktop or pause for a VM another replica created is judged by either machine kind's capabilities.
 - Replica clocks must agree to within 10 seconds. The sender sets a peer token's expiry 20 seconds ahead on its own clock, rounded down to the second. The receiver refuses as expired an expiry already past, or more than 30 seconds ahead, on its own clock.
 - So a sender up to 10 seconds ahead of the receiver is always admitted, and one 11 seconds or more ahead, plus the call's transit time, is always refused. Behind, the limit is 19 seconds less the transit time.
