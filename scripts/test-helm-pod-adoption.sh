@@ -16,7 +16,8 @@
 #   - the first message of -adoption-pod-create equals the Go constant msgAdoptionCreateRefused once
 #     internal/runner/k8s/adoption.go exists, and the literal below until then;
 #   - -adoption-pod-released matches the pod subresources and has no policy-level match condition, so the ephemeral
-#     container and resize refusals hold for a held pod too; it freezes labels whole and annotations only under wardyn.dev/;
+#     container and resize refusals hold for a held pod too; it freezes labels whole, annotations under wardyn.dev/, and the
+#     network attachment annotation prefixes the verifier refuses (internal/runner/k8s/adoption_verify.go);
 #   - each refusal names its fix: not a DNS-1123 label, a duplicate, the runs namespace, the release namespace,
 #     Kubernetes 1.29, k8s.rbac.create=false.
 # `make helm-lint` runs it. Needs helm and yq (mikefarah v4).
@@ -96,11 +97,11 @@ role='select(.kind == "Role" and .metadata.name == "r-wardyn-k8s-adoption")'
 [[ "$(y "$role | .metadata.namespace" "$TMP/on.out")" == team-a ]] || die "on: the k8s-adoption Role is not in team-a"
 [[ "$(y "select(.kind == \"RoleBinding\" and .metadata.name == \"r-wardyn-k8s-adoption\") | .metadata.namespace + \" \" + .roleRef.name + \" \" + .subjects[0].name" "$TMP/on.out")" == "team-a r-wardyn-k8s-adoption wardyn-byo" ]] \
   || die "on: the k8s-adoption RoleBinding is not team-a, bound to the Role, for wardynd's ServiceAccount"
-[[ "$(y -o=json -I=0 "$role | .rules" "$TMP/on.out")" == '[{"apiGroups":[""],"resources":["pods"],"verbs":["get","list","watch","create","patch","delete","deletecollection"]},{"apiGroups":[""],"resources":["configmaps"],"verbs":["get","list","create","delete","deletecollection"]},{"apiGroups":["networking.k8s.io"],"resources":["networkpolicies"],"verbs":["get","list","create","delete","deletecollection"]}]' ]] \
-  || die "on: the k8s-adoption Role's rules are not exactly pods, configmaps and networkpolicies as specified"
+[[ "$(y -o=json -I=0 "$role | .rules" "$TMP/on.out")" == '[{"apiGroups":[""],"resources":["pods"],"verbs":["get","list","watch","create","patch","delete","deletecollection"]},{"apiGroups":[""],"resources":["configmaps"],"verbs":["get","list","create","delete","deletecollection"]},{"apiGroups":["networking.k8s.io"],"resources":["networkpolicies"],"verbs":["get","list","create","delete","deletecollection"]},{"apiGroups":["cilium.io"],"resources":["ciliumnetworkpolicies"],"verbs":["list"]},{"apiGroups":["crd.projectcalico.org"],"resources":["networkpolicies"],"verbs":["list"]}]' ]] \
+  || die "on: the k8s-adoption Role's rules are not exactly pods, configmaps, networkpolicies and list on the Cilium and Calico kinds"
 [[ "$(y "$role | [.rules[] | .resources[] | select(. == \"pods/exec\" or . == \"pods/attach\" or . == \"secrets\" or . == \"services\" or . == \"events\" or test(\"^[*]$\"))] | length" "$TMP/on.out" | grep -vx 0 || true)" == "" ]] \
   || die "on: the k8s-adoption Role grants exec, attach, Secrets, Services, Events or a wildcard"
-ok "on: Role and RoleBinding in team-a, pods/configmaps/networkpolicies only"
+ok "on: Role and RoleBinding in team-a, pods/configmaps/networkpolicies and list on the Cilium and Calico kinds only"
 
 # The ClusterRole.
 cr='select(.kind == "ClusterRole") | .rules[]'
@@ -156,6 +157,23 @@ ann="$(y "$pol | .spec.validations[3].expression" "$TMP/on.out")"
   || die "released: the annotation freeze is not limited to keys under wardyn.dev/"
 [[ "$(grep -o "startsWith('wardyn.dev/')" <<<"$ann" | wc -l)" == 2 ]] \
   || die "released: the annotation freeze does not check both the removed or changed keys and the added keys"
+# The network attachment annotations are frozen after release too, so Multus cannot be handed a secondary network in the
+# window between the gate's removal and the pod's network setup. The prefixes below are the ones in
+# adoptionNetworkAnnotationPrefixes in internal/runner/k8s/adoption_verify.go (on the verifier's branch until the join).
+net="$(y "$pol | .spec.validations[4].expression" "$TMP/on.out")"
+for prefix in 'k8s.v1.cni.cncf.io/' 'v1.multus-cni.io/'; do
+  [[ "$net" == *"k.startsWith('$prefix')"* ]] || die "released: the network attachment freeze does not cover $prefix"
+done
+[[ "$net" == *"'k8s.v1.cni.cncf.io/network-status', 'k8s.v1.cni.cncf.io/networks-status'"* ]] \
+  || die "released: the network attachment freeze does not leave Multus's own status keys open"
+VERIFY=internal/runner/k8s/adoption_verify.go
+if [[ -f "$VERIFY" ]]; then
+  grep -qF -- 'adoptionNetworkAnnotationPrefixes = []string{"k8s.v1.cni.cncf.io/", "v1.multus-cni.io/"}' "$VERIFY" \
+    || die "$VERIFY: the network attachment prefixes differ from the ones the chart freezes"
+  ok "released: the network attachment prefixes equal the verifier's list in $VERIFY"
+else
+  ok "released: the network attachment prefixes are the expected pair ($VERIFY is not in this tree)"
+fi
 [[ "$(y "$pol | .spec.matchConditions | length" "$TMP/on.out")" == 0 ]] \
   || die "released: the policy has a match condition, so the subresource refusals would not hold on a held pod"
 [[ "$(y "$pol | .spec.validations[0].expression + \" | \" + .spec.validations[1].expression" "$TMP/on.out")" == "request.subResource != 'ephemeralcontainers' | request.subResource != 'resize'" ]] \
@@ -174,10 +192,10 @@ refused "not a DNS label" "is not a namespace name" "${ON[@]}" --set k8s.adoptio
 refused "a duplicate" "more than once" "${ON[@]}" --set k8s.adoption.namespaces='{team-a,team-a}'
 refused "the runs namespace" "names the runs namespace" "${ON[@]}" --set k8s.adoption.namespaces='{wardyn-runs}'
 refused "the release namespace" "names the release namespace" "${ON[@]}" --set k8s.adoption.namespaces='{default}'
-refused "Kubernetes 1.29" "needs Kubernetes 1.30 or later" -f "$ALLON" --set k8s.adoption.namespaces='{team-a}' --kube-version 1.29.0 --api-versions admissionregistration.k8s.io/v1
+refused "Kubernetes 1.29" "k8s.adoption.namespaces needs Kubernetes 1.30" -f "$ALLON" --set k8s.admissionPolicies.create=false --set k8s.adoption.namespaces='{team-a}' --kube-version 1.29.0 --api-versions admissionregistration.k8s.io/v1
 refused "rbac.create=false" "needs k8s.rbac.create=true" "${ON[@]}" --set k8s.rbac.create=false
 # Off renders do not refuse on 1.29, and with k8s off the list is inert.
-render -f "$ALLON" --kube-version 1.29.0 >/dev/null || die "an empty list for Kubernetes 1.29: refused, want a render"
+render -f "$ALLON" --set k8s.admissionPolicies.create=false --kube-version 1.29.0 >/dev/null || die "an empty list for Kubernetes 1.29: refused, want a render"
 render "${BASAL[@]}" --set k8s.adoption.namespaces='{team-a}' >"$TMP/k8soff.out" || die "k8s off with a list: refused, want a render"
 absent "k8s off with a list" "$TMP/k8soff.out"
 ok "no refusal while the list is empty or k8s is off"

@@ -23,6 +23,8 @@ kubernetes.io/metadata.name:
    wardyn.dev/ and the images of containers and init containers may not change, on the pod or through its status
    subresource: the run's labels select the run's NetworkPolicy and the proxy's ingress peer, so a relabelled pod would
    borrow another run's network path, and the wardyn.dev/ annotations carry the run's ticket and Wardyn's own marks.
+   No annotation under k8s.v1.cni.cncf.io/ or v1.multus-cni.io/ may be added or changed either, apart from the two
+   status keys Multus writes itself, because Multus reads those keys when it sets up the pod's network, after release.
    An ephemeral container and a resize are refused for EVERY pod in the namespace, held or released, since either adds
    or changes a process the check did not see.
 4. -adoption-netpol closes the network. NetworkPolicy allows are additive, so a policy anyone else adds in a governed
@@ -169,9 +171,16 @@ spec:
       message: "a pod Wardyn has released may not change its labels"
     # The annotation freeze is narrow on purpose: a network plugin or a service mesh patches a pod's annotations as the
     # pod starts (a pod IP, a network status), and a freeze on every key would refuse those writes and break the pod.
-    # Only keys under wardyn.dev/, the prefix Wardyn writes, are frozen: none may be added, changed or removed.
+    # Only keys under wardyn.dev/, the prefix Wardyn writes, are frozen here: none may be added, changed or removed.
+    # The next rule adds the keys Multus reads at the pod's network setup, which runs after release.
     - expression: "!variables.released || ((!has(oldObject.metadata.annotations) || oldObject.metadata.annotations.filter(k, k.startsWith('wardyn.dev/')).all(k, has(object.metadata.annotations) && k in object.metadata.annotations && object.metadata.annotations[k] == oldObject.metadata.annotations[k])) && (!has(object.metadata.annotations) || object.metadata.annotations.filter(k, k.startsWith('wardyn.dev/')).all(k, has(oldObject.metadata.annotations) && k in oldObject.metadata.annotations)))"
       message: "a pod Wardyn has released may not add, change or remove an annotation under wardyn.dev/"
+    # Multus reads these keys from the API when the kubelet sets up the pod's network, which is after the gate is gone, so
+    # a key added then would attach a secondary network that no NetworkPolicy governs. network-status and
+    # networks-status are what Multus writes back, so they stay open. The prefixes equal adoptionNetworkAnnotationPrefixes
+    # in internal/runner/k8s/adoption_verify.go.
+    - expression: "!variables.released || !has(object.metadata.annotations) || object.metadata.annotations.filter(k, (k.startsWith('k8s.v1.cni.cncf.io/') || k.startsWith('v1.multus-cni.io/')) && !(k in ['k8s.v1.cni.cncf.io/network-status', 'k8s.v1.cni.cncf.io/networks-status'])).all(k, has(oldObject.metadata.annotations) && k in oldObject.metadata.annotations && oldObject.metadata.annotations[k] == object.metadata.annotations[k])"
+      message: "a pod Wardyn has released may not add or change a network attachment annotation under k8s.v1.cni.cncf.io/ or v1.multus-cni.io/"
     - expression: "!variables.released || (oldObject.spec.containers.map(c, c.image) == object.spec.containers.map(c, c.image) && (has(oldObject.spec.initContainers) == has(object.spec.initContainers) && (!has(object.spec.initContainers) || oldObject.spec.initContainers.map(c, c.image) == object.spec.initContainers.map(c, c.image))))"
       message: "a pod Wardyn has released may not change the image of a container or init container"
 ---

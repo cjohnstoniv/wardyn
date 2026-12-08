@@ -404,7 +404,8 @@ subjects:
 {{- /* One Role and RoleBinding in each governed namespace (k8s.adoption.namespaces; pod-adoption-policy.yaml renders the
 admission policies). The pods rule reads and releases a held pod, deletes the pods of an ended run, and creates the
 dry-run probe and the namespace canary; patch is the gate's removal. configmaps: the run's env and CA ConfigMaps.
-networkpolicies: the namespace default-deny and each run's own policy. No exec, attach, Secrets, Services or Events. */}}
+networkpolicies: the namespace default-deny and each run's own policy; list on the Cilium and Calico policy kinds is the
+readiness check for a policy made before the netpol policy was bound. No exec, attach, Secrets, Services or Events. */}}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -423,6 +424,12 @@ rules:
   - apiGroups: ["networking.k8s.io"]
     resources: ["networkpolicies"]
     verbs: ["get", "list", "create", "delete", "deletecollection"]
+  - apiGroups: ["cilium.io"]
+    resources: ["ciliumnetworkpolicies"]
+    verbs: ["list"]
+  - apiGroups: ["crd.projectcalico.org"]
+    resources: ["networkpolicies"]
+    verbs: ["list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
