@@ -391,8 +391,9 @@ func (d *Driver) teardownRunHeld(ctx context.Context, runID uuid.UUID, drifted *
 	}
 	// The governed pod's entry is marked ending first, so no release is sent after it, and removed only once this
 	// teardown returns nil.
+	var ae *adoptedEntry
 	if v, ok := d.adoptions.Load(runID); ok {
-		ae := v.(*adoptedEntry)
+		ae = v.(*adoptedEntry)
 		ae.beginTeardown()
 		defer func() {
 			if rerr == nil {
@@ -402,8 +403,9 @@ func (d *Driver) teardownRunHeld(ctx context.Context, runID uuid.UUID, drifted *
 	}
 	// A governed run's pods go first, and are waited on, before any NetworkPolicy goes. Only a run that holds a
 	// governed NetworkPolicy takes this step, so a governed namespace that cannot be read never fails the end of
-	// any other run. An error from a run that does hold one is returned, with its NetworkPolicy kept.
-	if _, adopted := d.adoptedNamespaceOrSkip(ctx, runID, "teardown"); adopted {
+	// any other run. An error from a run that does hold one is returned, with its NetworkPolicy kept. A run with an
+	// entry knows where its pod is, so a namespace lookup that fails does not skip its pods.
+	if _, adopted := d.adoptedNamespaceOrSkip(ctx, runID, "teardown"); adopted || ae != nil {
 		if err := d.teardownAdoptedPods(ctx, runID, gracePeriodSeconds); err != nil {
 			return err
 		}

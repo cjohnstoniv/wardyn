@@ -110,10 +110,8 @@ func proxyConfigStagedPath() string { return proxyConfigStagedMountDir + "/" + p
 // under, and the class enforced.
 func (d *Driver) createPreflight(ctx context.Context, spec runner.SandboxSpec) (runtimeClassName, runtimeHandler string, enforced types.ConfinementClass, err error) {
 	enforced = spec.ConfinementClass
-	if spec.PodAdoption != nil {
-		if err := d.adoptionPreflight(spec); err != nil {
-			return "", "", "", err
-		}
+	if err := d.adoptionPreflight(spec); err != nil {
+		return "", "", "", err
 	}
 	if spec.GateAgent && (d.cfg.AgentSandbox || d.gatedStartReason() != "") {
 		return "", "", "", fmt.Errorf("k8s: %w", runner.ErrGatedStartUnsupported)
@@ -308,10 +306,8 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if _, err := d.clientset.NetworkingV1().NetworkPolicies(ns).Create(ctx, proxyNetPol, metav1.CreateOptions{}); err != nil {
 		return fail(fmt.Errorf("k8s: create proxy NetworkPolicy: %w", err))
 	}
-	if spec.PodAdoption != nil { // the governed pod's own policy, in its namespace; teardown removes it last
-		if _, err := d.clientset.NetworkingV1().NetworkPolicies(spec.PodAdoption.Namespace).Create(ctx, adoptedNetPolObject(spec, ns), metav1.CreateOptions{}); err != nil {
-			return fail(fmt.Errorf("k8s: create the governed pod's NetworkPolicy in %q: %w", spec.PodAdoption.Namespace, err))
-		}
+	if err := d.createAdoptedNetPol(ctx, spec, ns); err != nil {
+		return fail(err)
 	}
 
 	// (3) Per-run Secret holding the proxy config JSON: pod specs are
@@ -383,23 +379,8 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if err != nil {
 		return fail(err)
 	}
-
-	// A governed run has no agent pod of its own: once its proxy is Ready and routed it waits for the platform's pod.
-	if spec.PodAdoption != nil {
-		if runSvc != nil && len(spec.Containers) == 0 { // createRunProxy waited for a run with extra containers, which this has none of
-			if proxyIP, err = d.pointRunService(ctx, clock, ns, spec, runSvc); err != nil {
-				return fail(err)
-			}
-		}
-		sb, err := d.bindAdoptedPod(ctx, adoptedBind{
-			clock: clock, spec: spec, enforced: enforced, runtimeClassName: runtimeClassName, runtimeHandler: runtimeHandler,
-			proxySHA: proxy.ConfigSHA256(proxyJSON), proxyIP: proxyIP, proxyAddr: proxyAddr,
-		})
-		if err != nil {
-			return fail(err)
-		}
-		sb.WarmPool = warmOutcome
-		return sb, nil
+	if spec.PodAdoption != nil { // a governed run waits for the platform's pod instead of making its own
+		return d.bindGoverned(ctx, ns, runSvc, warmOutcome, fail, adoptedBind{clock: clock, spec: spec, enforced: enforced, runtimeClassName: runtimeClassName, runtimeHandler: runtimeHandler, proxySHA: proxy.ConfigSHA256(proxyJSON), proxyIP: proxyIP, proxyAddr: proxyAddr})
 	}
 
 	// (5) Agent pod: idle main container, hostAliases pinning "wardyn-proxy" (and the sandbox proxy URL's own

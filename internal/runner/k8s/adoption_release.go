@@ -25,20 +25,26 @@ import (
 
 // The release of a governed pod (runner.GateReleaser for a pod a platform's controller created). It follows the held
 // agent pod's release (gated_release.go) with these differences: the pod is read again in its governed namespace and
-// checked against the run's terms, the namespace's readiness is required for every attempt, and the one patch removes
-// only Wardyn's own gate and writes no annotation: the pod is never marked, and the policy generation goes to the
-// audit instead.
+// checked against the run's terms, the namespace is read fresh and found ready, and the run's own NetworkPolicy found
+// in place, for every attempt, and the one patch removes only Wardyn's own gate and writes no annotation: the pod is
+// never marked, and the policy generation goes to the audit instead.
 
-// adoptionNotReady is the not-released answer of an attempt whose governed namespace is not ready.
-func adoptionNotReady(ns, why string) error {
-	return notReleased("governed namespace %q is not ready, so its pod stays held: %s", ns, why)
+// adoptionNotReady is the not-released answer of an attempt whose governed namespace is not ready. It carries an
+// *runner.AdoptionRefusal with no field, as the same refusal at the bind does, so the audit records it.
+func adoptionNotReady(ns, pod, why string) error {
+	return notReleased("governed namespace %q is not ready, so its pod stays held: %s: %w", ns, why, &runner.AdoptionRefusal{Pod: pod})
 }
 
 // releaseAdopted removes the governed pod's gate, once, if it is still the pod this process bound and checked. The
 // answer follows runner.GateReleaser: ErrGateNotReleased only when no patch of this process can have applied. A
-// refusal of the pod carries an *runner.AdoptionRefusal beside it. Any error after the pod was found tears the run
-// down, on a bound of its own that the caller's cancellation does not cut.
+// refusal of the pod carries an *runner.AdoptionRefusal beside it. One call owns the entry from here until it
+// returns: an overlapping release or await answers errGateBusy and tears nothing down. Any error after the pod was
+// found tears the run down, on a bound of its own that the caller's cancellation does not cut.
 func (d *Driver) releaseAdopted(ctx context.Context, runID uuid.UUID, e *adoptedEntry, rel runner.GateRelease) error {
+	if !e.claim() {
+		return fmt.Errorf("k8s: release gate: %q: %w; its owner learns the outcome", rel.Ref, errGateBusy)
+	}
+	defer e.unclaim()
 	e.mu.Lock()
 	released, patchUnknown, ending := e.released, e.patchUnknown, e.ending
 	e.mu.Unlock()
@@ -73,9 +79,13 @@ func (d *Driver) releaseAdoptedAttempt(ctx context.Context, e *adoptedEntry, rel
 	case e.ending:
 		return false, notReleased("a teardown of %q has begun", rel.Ref)
 	}
-	// Before the pod is read, so that a pod is never released into a namespace that has lost a policy it needs.
-	if ok, why := d.adoptionReady(e.ns); !ok {
-		return false, adoptionNotReady(e.ns, why)
+	// Before the pod is read, and read fresh, not taken from the cached answer, so that a pod is never released into a
+	// namespace that has lost a policy it needs, or without the run's own NetworkPolicy.
+	if why := d.checkAdoptionNamespace(ctx, e.ns); why != "" {
+		return false, adoptionNotReady(e.ns, e.name, why)
+	}
+	if why := d.adoptedNetPolRefusal(ctx, e.ns, e.terms.RunID); why != "" {
+		return false, notReleased("%s: %w", why, &runner.AdoptionRefusal{Pod: e.name})
 	}
 	pod, err := d.clientset.CoreV1().Pods(e.ns).Get(ctx, e.name, metav1.GetOptions{})
 	if err != nil {
@@ -89,7 +99,12 @@ func (d *Driver) releaseAdoptedAttempt(ctx context.Context, e *adoptedEntry, rel
 		field = "metadata.namespace"
 	}
 	if field != "" {
-		return false, notReleased("the governed pod is not as it was checked: %w", &runner.AdoptionRefusal{Field: field, Pod: e.name})
+		refusal := &runner.AdoptionRefusal{Field: field, Pod: e.name}
+		// The same pod with its hold gone may have started: that is the hold lost, not "nothing ran".
+		if lost := gateNotHeldBy(pod, adoptionGate); lost != "" && string(pod.UID) == e.uid {
+			return false, fmt.Errorf("%w: %w", holdLost(lost), refusal)
+		}
+		return false, notReleased("the governed pod is not as it was checked: %w", refusal)
 	}
 	kept := slices.DeleteFunc(slices.Clone(pod.Spec.SchedulingGates), func(g corev1.PodSchedulingGate) bool { return g.Name == adoptionGate })
 	last := jsonPatchOp{Op: "remove", Path: "/spec/schedulingGates"}
@@ -116,6 +131,9 @@ func (d *Driver) releaseAdoptedAttempt(ctx context.Context, e *adoptedEntry, rel
 		}
 		return false, notReleased("the pod changed under every patch: %w", perr)
 	case ungateRefused(perr):
+		if apierrors.IsForbidden(perr) {
+			d.invalidateGatedStart(fmt.Sprintf("the API server refused to patch pods in %q (a missing pods: patch grant or an admission policy)", e.ns))
+		}
 		return false, notReleased("the API server refused the patch: %w", perr)
 	}
 	e.patchUnknown = true
@@ -161,9 +179,14 @@ func (d *Driver) failAdopted(ctx context.Context, runID uuid.UUID, err error, li
 
 // awaitAdopted waits for the released governed pod's containers to run, then reports where it runs and hands the run
 // to the ordinary teardown by removing the entry. It answers ErrGateGone, tearing nothing down, when this process did
-// not release the pod; every other error tears the run down first. The start budget begins at the call: the hold
-// before the release, which waited on the platform's controller and Wardyn's check, does not spend it.
+// not release the pod, and errGateBusy, also tearing nothing down, when another release or await owns the entry;
+// every other error tears the run down first. The start budget begins at the call: the hold before the release, which
+// waited on the platform's controller and Wardyn's check, does not spend it.
 func (d *Driver) awaitAdopted(ctx context.Context, runID uuid.UUID, e *adoptedEntry, onWaiting func(detail string)) (*runner.SandboxWhere, error) {
+	if !e.claim() {
+		return nil, fmt.Errorf("k8s: await gated start: the governed pod %q: %w", e.name, errGateBusy)
+	}
+	defer e.unclaim()
 	e.mu.Lock()
 	released, ending := e.released, e.ending
 	e.mu.Unlock()

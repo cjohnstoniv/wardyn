@@ -24,6 +24,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	clienttesting "k8s.io/client-go/testing"
 
@@ -505,6 +506,9 @@ func TestReleaseAdoptedDriftRefuses(t *testing.T) {
 		t.Fatalf("ReleaseGate = %v, want ErrGateNotReleased", err)
 	}
 	wantRefusal(t, err, "spec.containers[0].image")
+	if errors.Is(err, runner.ErrGateHoldLost) {
+		t.Error("a pod that kept its hold was reported as a lost hold")
+	}
 	var ref *runner.AdoptionRefusal
 	if errors.As(err, &ref) && ref.Pod != "platform-pod" {
 		t.Errorf("refusal pod = %q, want platform-pod", ref.Pod)
@@ -530,21 +534,179 @@ func TestReleaseAdoptedUIDChangeRefuses(t *testing.T) {
 }
 
 // TestReleaseAdoptedRequiresNamespaceReady: a namespace that stopped being ready between the bind and the release
-// holds the pod, and no patch is sent.
+// holds the pod, and no patch is sent. The release reads the namespace fresh: the cached answer still says ready.
+// The refusal is an *runner.AdoptionRefusal with no field beside ErrGateNotReleased, as at the bind.
 func TestReleaseAdoptedRequiresNamespaceReady(t *testing.T) {
 	r := newCreateRig(t)
 	sb := r.bind(t, nil)
-	r.d.adoption.mu.Lock()
-	r.d.adoption.byNS[adoptionTestNS] = adoptionNSState{refusal: "admission policy wardyn-adoption-netpol is missing", checkedAt: r.d.now()}
-	r.d.adoption.mu.Unlock()
+	if ok, _ := r.d.adoptionReady(adoptionTestNS); !ok {
+		t.Fatal("the cached answer is not ready")
+	}
+	if _, err := r.c.cs.CoreV1().Namespaces().Update(context.Background(),
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: adoptionTestNS}}, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
 	calls := recordCalls(r.c.cs, nil)
 
 	err := r.d.ReleaseGate(context.Background(), r.rel(sb))
-	if !errors.Is(err, runner.ErrGateNotReleased) || !strings.Contains(err.Error(), "wardyn-adoption-netpol is missing") {
+	if !errors.Is(err, runner.ErrGateNotReleased) || !strings.Contains(err.Error(), "restricted") {
 		t.Fatalf("ReleaseGate = %v, want ErrGateNotReleased carrying the namespace's refusal", err)
 	}
+	wantRefusal(t, err, "")
 	if n := patchesOfGovernedPods(calls()); n != 0 {
 		t.Errorf("%d patches sent, want none", n)
+	}
+}
+
+// TestReleaseAdoptedRequiresNetPol: a run whose own NetworkPolicy is gone from the governed namespace is not released.
+func TestReleaseAdoptedRequiresNetPol(t *testing.T) {
+	r := newCreateRig(t)
+	sb := r.bind(t, nil)
+	if err := r.c.cs.Tracker().Delete(netpolGVR, adoptionTestNS, adoptedNetPolName(r.spec.RunID)); err != nil {
+		t.Fatal(err)
+	}
+	calls := recordCalls(r.c.cs, nil)
+
+	err := r.d.ReleaseGate(context.Background(), r.rel(sb))
+	if !errors.Is(err, runner.ErrGateNotReleased) || !strings.Contains(err.Error(), adoptedNetPolName(r.spec.RunID)) {
+		t.Fatalf("ReleaseGate = %v, want ErrGateNotReleased naming the NetworkPolicy", err)
+	}
+	wantRefusal(t, err, "")
+	if n := patchesOfGovernedPods(calls()); n != 0 {
+		t.Errorf("%d patches sent, want none", n)
+	}
+	r.tornDown(t)
+}
+
+// TestCreateAdoptedNetPolRemovedDuringWait: the run's NetworkPolicy removed while the run waited for the pod refuses
+// the bind, so the pod the platform made later is not bound.
+func TestCreateAdoptedNetPolRemovedDuringWait(t *testing.T) {
+	r := newCreateRig(t)
+	r.putPod(t, r.platformPod("platform-pod", adoptedTestUID))
+	var once sync.Once
+	r.c.cs.PrependReactor("list", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		if a.GetNamespace() == adoptionTestNS {
+			once.Do(func() { _ = r.c.cs.Tracker().Delete(netpolGVR, adoptionTestNS, adoptedNetPolName(r.spec.RunID)) })
+		}
+		return false, nil, nil
+	})
+	_, err := r.d.CreateSandbox(context.Background(), r.spec)
+	wantRefusal(t, err, "")
+	if err == nil || !strings.Contains(err.Error(), "NetworkPolicy") {
+		t.Fatalf("CreateSandbox = %v, want a refusal naming the NetworkPolicy", err)
+	}
+	if r.entry() != nil {
+		t.Error("an entry was stored for a refused pod")
+	}
+	r.tornDown(t)
+}
+
+// TestReleaseAdoptedHoldLost: a pod of the bound UID that has lost its hold may have run. The answer is
+// ErrGateHoldLost beside the refusal, not a plain "not released", and nothing is patched.
+func TestReleaseAdoptedHoldLost(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*corev1.Pod)
+		field  string
+	}{
+		{"the gate is gone", func(p *corev1.Pod) { p.Spec.SchedulingGates = nil }, "spec.schedulingGates"},
+		{"a node is bound", func(p *corev1.Pod) { p.Spec.NodeName = "node-1" }, "spec.nodeName"},
+		{"the phase moved on", func(p *corev1.Pod) { p.Status.Phase = corev1.PodRunning }, "status.phase"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newCreateRig(t)
+			sb := r.bind(t, nil)
+			r.changePod(t, "platform-pod", tc.mutate)
+			calls := recordCalls(r.c.cs, nil)
+
+			err := r.d.ReleaseGate(context.Background(), r.rel(sb))
+			if !errors.Is(err, runner.ErrGateHoldLost) {
+				t.Fatalf("ReleaseGate = %v, want ErrGateHoldLost", err)
+			}
+			wantRefusal(t, err, tc.field)
+			if n := patchesOfGovernedPods(calls()); n != 0 {
+				t.Errorf("%d patches sent, want none", n)
+			}
+			r.tornDown(t)
+		})
+	}
+}
+
+// TestReleaseAdoptedOverlap: while one release is in its patch, a second release answers errGateBusy and tears
+// nothing down; the first still succeeds. An await that overlaps a call answers errGateBusy too.
+func TestReleaseAdoptedOverlap(t *testing.T) {
+	r := newCreateRig(t)
+	sb := r.bind(t, nil)
+	started, unblock := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	r.c.cs.PrependReactor("patch", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		if a.GetNamespace() != adoptionTestNS {
+			return false, nil, nil
+		}
+		once.Do(func() { close(started) })
+		<-unblock
+		return false, nil, nil
+	})
+	first := make(chan error, 1)
+	go func() { first <- r.d.ReleaseGate(context.Background(), r.rel(sb)) }()
+	<-started
+
+	second := r.d.ReleaseGate(context.Background(), r.rel(sb))
+	if !errors.Is(second, errGateBusy) || errors.Is(second, runner.ErrGateNotReleased) {
+		t.Errorf("an overlapping ReleaseGate = %v, want errGateBusy", second)
+	}
+	if _, err := r.d.AwaitGatedStart(context.Background(), r.rel(sb), nil); !errors.Is(err, errGateBusy) {
+		t.Errorf("an overlapping AwaitGatedStart = %v, want errGateBusy", err)
+	}
+	close(unblock)
+	if err := <-first; err != nil {
+		t.Fatalf("the first ReleaseGate = %v, want nil", err)
+	}
+	if n := r.podsOfRun(t); n != 1 {
+		t.Errorf("%d governed pods left, want the released one", n)
+	}
+	if e := r.entry(); e == nil || !e.released {
+		t.Error("the entry does not show the release")
+	}
+}
+
+// TestReleaseAdoptedForbiddenInvalidates: a 403 on the release patch is a refusal that is remembered, as the held
+// path does, so a missing grant or a policy is not found again run by run.
+func TestReleaseAdoptedForbiddenInvalidates(t *testing.T) {
+	r := newCreateRig(t)
+	sb := r.bind(t, nil)
+	r.c.cs.PrependReactor("patch", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		if a.GetNamespace() != adoptionTestNS {
+			return false, nil, nil
+		}
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "platform-pod", errors.New("denied"))
+	})
+	err := r.d.ReleaseGate(context.Background(), r.rel(sb))
+	if !errors.Is(err, runner.ErrGateNotReleased) {
+		t.Fatalf("ReleaseGate = %v, want ErrGateNotReleased", err)
+	}
+	if why := r.d.gatedStartReason(); !strings.Contains(why, "refused to patch pods") {
+		t.Errorf("gated start reason = %q, want the refusal remembered", why)
+	}
+}
+
+// TestTeardownAdoptedEntryNamespaceLookupFails: a run with an entry has its pods ended even when the lookup of its
+// namespace fails.
+func TestTeardownAdoptedEntryNamespaceLookupFails(t *testing.T) {
+	r := newCreateRig(t)
+	sb := r.bind(t, nil)
+	r.c.cs.PrependReactor("get", "networkpolicies", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		if a.GetNamespace() == adoptionTestNS {
+			return true, nil, errors.New("the API server did not answer")
+		}
+		return false, nil, nil
+	})
+	_ = r.d.KillSandbox(context.Background(), sb.Ref)
+	if n := r.podsOfRun(t); n != 0 {
+		t.Errorf("%d governed pods left, want none", n)
+	}
+	if _, err := r.c.cs.Tracker().Get(netpolGVR, adoptionTestNS, adoptedNetPolName(r.spec.RunID)); !apierrors.IsNotFound(err) {
+		t.Errorf("the governed NetworkPolicy is still there (err %v)", err)
 	}
 }
 
