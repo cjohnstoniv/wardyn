@@ -8,7 +8,6 @@ package store_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -94,7 +93,7 @@ func TestRecordRunMCPToolDigestsServerCap(t *testing.T) {
 }
 
 // A run's servers together are capped too: names past the run's room are left out, and a run that holds the most
-// is refused.
+// still answers the rows it holds.
 func TestRecordRunMCPToolDigestsRunCap(t *testing.T) {
 	pool := runsPGPool(t)
 	ctx := context.Background()
@@ -122,9 +121,13 @@ func TestRecordRunMCPToolDigestsRunCap(t *testing.T) {
 	if got, err := pg.RecordRunMCPToolDigests(ctx, run.ID, "more", names(100)); err != nil || len(got) != 12 {
 		t.Fatalf("a server past the run's room = %d answers, %v; want the 12 that fit", len(got), err)
 	}
-	// Now the run holds the most: any further record is refused, even for a new server key.
-	if _, err := pg.RecordRunMCPToolDigests(ctx, run.ID, "invented", names(1)); !errors.Is(err, store.ErrRunMCPToolDigestsFull) {
-		t.Fatalf("a full run = %v; want ErrRunMCPToolDigestsFull", err)
+	// Now the run holds the most: a new name is kept nowhere, even under a new server key, but a name the run
+	// already holds is still answered, so a proxy that lost its cache reads back every first digest.
+	if got, err := pg.RecordRunMCPToolDigests(ctx, run.ID, "invented", names(1)); err != nil || len(got) != 0 {
+		t.Fatalf("a new name in a full run = %v, %v; want no answer", got, err)
+	}
+	if got, err := pg.RecordRunMCPToolDigests(ctx, run.ID, "s0", names(store.MaxRunMCPToolDigestsPerServer)); err != nil || len(got) != store.MaxRunMCPToolDigestsPerServer {
+		t.Fatalf("the stored names of a full run = %d answers, %v; want all %d", len(got), err, store.MaxRunMCPToolDigestsPerServer)
 	}
 	var n int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM run_mcp_tool_digests WHERE run_id = $1`, run.ID).Scan(&n); err != nil || n != store.MaxRunMCPToolDigestsPerRun {

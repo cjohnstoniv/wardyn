@@ -172,13 +172,3 @@ func TestInternalMCPToolDigestsStoreErrorIsAServerError(t *testing.T) {
 		t.Fatalf("store error = %d %s, want a 5xx", w.Code, w.Body.String())
 	}
 }
-
-func TestInternalMCPToolDigestsRunFullIsABadRequest(t *testing.T) {
-	h := newHarness(t)
-	h.srv.cfg.Store = &digestRecorder{Store: h.srv.cfg.Store, first: map[string]string{}, err: store.ErrRunMCPToolDigestsFull}
-	tok := h.mintRunToken(t, uuid.New())
-	w := do(t, h.srv, http.MethodPost, toolDigestsDoor, tok, toolDigestsBody("files", [2]string{hex64("a"), "sha256:" + hex64("1")}))
-	if w.Code != http.StatusBadRequest || reasonOf(t, w) != "invalid_request_body" {
-		t.Fatalf("a run holding the most digests = %d %s, want 400 invalid_request_body", w.Code, w.Body.String())
-	}
-}
