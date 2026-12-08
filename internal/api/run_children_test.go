@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore/kek"
@@ -537,8 +538,14 @@ func TestChildRunCreateAudit(t *testing.T) {
 }
 
 // childOverlayCreate posts a create as the fixture's member, carrying a child run's context whose ceiling is the member's
-// own, with the door on.
-func childOverlayCreate(t *testing.T, srv *Server, overlay string) *httptest.ResponseRecorder {
+// own, with the door on, and whose parent's policy is that ceiling. mutate, when set, changes the context before the post.
+func childOverlayCreate(t *testing.T, srv *Server, overlay string, mutate ...func(*childRunCreate)) *httptest.ResponseRecorder {
+	t.Helper()
+	return childCreateBody(t, srv, ovOverlayBody(overlay), mutate...)
+}
+
+// childCreateBody is childOverlayCreate for a whole request body.
+func childCreateBody(t *testing.T, srv *Server, body string, mutate ...func(*childRunCreate)) *httptest.ResponseRecorder {
 	t.Helper()
 	oc, err := srv.effectiveCeiling(bindAuthority(context.Background(), queueAuthority{Sub: govMemberSub, Email: govMemberSub + "@corp.example",
 		Role: "user", UserType: "standard", Groups: []string{"eng"}}, contextChoice{}))
@@ -546,8 +553,11 @@ func childOverlayCreate(t *testing.T, srv *Server, overlay string) *httptest.Res
 		t.Fatalf("resolve the member's ceiling: %v", err)
 	}
 	oc.Limits.AllowChildRuns = true
-	ctx := withChildRunCreate(context.Background(), &childRunCreate{parent: childLiveParent(), ceiling: oc})
-	return doSSOCtx(t, srv, ctx, http.MethodPost, "/api/v1/runs", ovCookie(t), ovOverlayBody(overlay))
+	cc := &childRunCreate{parent: childLiveParent(), ceiling: oc, parentSpec: oc.Spec, choiceKey: contextChoice{}.key()}
+	for _, m := range mutate {
+		m(cc)
+	}
+	return doSSOCtx(t, srv, withChildRunCreate(context.Background(), cc), http.MethodPost, "/api/v1/runs", ovCookie(t), body)
 }
 
 func childReason(t *testing.T, w *httptest.ResponseRecorder) string {
@@ -569,15 +579,320 @@ func TestChildRunOverlayWideningRefused(t *testing.T) {
 	// An overlay inside the ceiling is not refused for widening; this create ends at the placement check, as the
 	// fixture's run is not on the parent's pool.
 	w = childOverlayCreate(t, srv, `{"allowed_domains":["api.anthropic.com"]}`)
-	if childReason(t, w) == reasonChildRunWidens {
-		t.Errorf("an overlay inside the ceiling = %d %s, want no widening refusal", w.Code, w.Body.String())
-	}
 	if w.Code != http.StatusConflict || childReason(t, w) != reasonChildRunRunnerUnavailable {
-		t.Errorf("a fold that binds another runner = %d %s, want 409 %s", w.Code, w.Body.String(), reasonChildRunRunnerUnavailable)
+		t.Errorf("an overlay inside the ceiling = %d %s, want 409 %s", w.Code, w.Body.String(), reasonChildRunRunnerUnavailable)
 	}
 	for _, ev := range srv.cfg.Audit.(*recRecorder).snapshot() {
 		if ev.Action == "run.create" {
 			t.Errorf("a refused child run wrote a run.create row: %+v", ev)
 		}
+	}
+}
+
+// Before the mint a child's repositories and mounts are held to its parent's: a source the parent never had is refused, whoever
+// added it. Every other field is compared on the dispatched policy, so a host the fold adds is accepted here.
+func TestChildRunWidenRefusal(t *testing.T) {
+	ro, rw := true, false
+	repoA, repoB := types.WorkspaceRepo{Repo: "acme/a"}, types.WorkspaceRepo{Repo: "acme/b"}
+	parent := types.RunPolicySpec{AllowedDomains: []string{"a.example"}, DeniedDomains: []string{"github.com"}, WorkspaceRepos: []types.WorkspaceRepo{repoA},
+		WorkspaceMounts: []types.WorkspaceMount{{Source: "/srv/ops", Target: "/ops", ReadOnly: &ro}}}
+	c := &childRunCreate{parentSpec: parent}
+	for name, tc := range map[string]struct {
+		child func(types.RunPolicySpec) types.RunPolicySpec
+		field string // "" for accepted
+	}{
+		"an unchanged workspace": {func(s types.RunPolicySpec) types.RunPolicySpec { return s }, ""},
+		"narrower": {func(s types.RunPolicySpec) types.RunPolicySpec {
+			s.WorkspaceRepos, s.WorkspaceMounts = nil, nil
+			return s
+		}, ""},
+		"a workspace that gained a repo after the parent started": {func(s types.RunPolicySpec) types.RunPolicySpec {
+			s.WorkspaceRepos = []types.WorkspaceRepo{repoA, repoB}
+			return s
+		}, "workspace_repos"},
+		"a repo the parent never had": {func(s types.RunPolicySpec) types.RunPolicySpec {
+			s.WorkspaceRepos = []types.WorkspaceRepo{repoB}
+			return s
+		}, "workspace_repos"},
+		"a mount the parent never had": {func(s types.RunPolicySpec) types.RunPolicySpec {
+			s.WorkspaceMounts = append(slices.Clone(s.WorkspaceMounts), types.WorkspaceMount{Source: "/srv/other", Target: "/other"})
+			return s
+		}, "workspace_mounts"},
+		"a mount made writable after the parent started": {func(s types.RunPolicySpec) types.RunPolicySpec {
+			s.WorkspaceMounts = []types.WorkspaceMount{{Source: "/srv/ops", Target: "/ops", ReadOnly: &rw}}
+			return s
+		}, "workspace_mounts"},
+		"a host the parent never had": {func(s types.RunPolicySpec) types.RunPolicySpec {
+			s.AllowedDomains = []string{"a.example", "b.example"}
+			return s
+		}, ""},
+		"a host the parent's dispatch confined, re-added by the fold": {func(s types.RunPolicySpec) types.RunPolicySpec {
+			s.AllowedDomains = []string{"a.example", "github.com"}
+			return s
+		}, ""},
+	} {
+		refusal := c.widenRefusal(tc.child(parent))
+		if tc.field == "" {
+			if refusal != nil {
+				t.Errorf("%s: refused %d %s", name, refusal.status, refusal.body.Error)
+			}
+			continue
+		}
+		wantChildRefusal(t, name, refusal, http.StatusForbidden, reasonChildRunWidens)
+		if refusal != nil && !strings.Contains(refusal.body.Error, tc.field) {
+			t.Errorf("%s: the refusal does not name %s: %s", name, tc.field, refusal.body.Error)
+		}
+	}
+	var none *childRunCreate
+	if none.widenRefusal(types.RunPolicySpec{AllowAllEgress: true}) != nil {
+		t.Error("an ordinary create was refused")
+	}
+}
+
+// An overlay naming a repository the parent never had is refused, though its workspace is one the owner may launch.
+func TestChildRunOverlayWorkspaceRepoRefused(t *testing.T) {
+	srv, st := ovMemberFixture(t)
+	st.workspaces = []types.Workspace{{ID: uuid.New(), Name: "other", Sources: []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeRepo, Source: govWorkspaceRepo}}}}
+	overlay := `{"workspace_repos":[{"repo":"` + govWorkspaceRepo + `"}]}`
+	w := childOverlayCreate(t, srv, overlay)
+	if w.Code != http.StatusForbidden || childReason(t, w) != reasonChildRunWidens {
+		t.Errorf("an overlay adding a repository the parent lacks = %d %s, want 403 %s", w.Code, w.Body.String(), reasonChildRunWidens)
+	}
+	if !strings.Contains(w.Body.String(), "wider than its parent's at workspace_repos") {
+		t.Errorf("an overlay adding a repository the parent lacks = %s, want the refusal to name workspace_repos", w.Body.String())
+	}
+	// The same repository in the parent's own policy is not a widening: the create goes on to the placement check,
+	// as the fixture's run is not on the parent's pool.
+	w = childOverlayCreate(t, srv, overlay, func(c *childRunCreate) {
+		c.parentSpec.WorkspaceRepos = []types.WorkspaceRepo{{Repo: govWorkspaceRepo}}
+	})
+	if w.Code != http.StatusConflict || childReason(t, w) != reasonChildRunRunnerUnavailable {
+		t.Errorf("a repository the parent has = %d %s, want 409 %s", w.Code, w.Body.String(), reasonChildRunRunnerUnavailable)
+	}
+	for _, ev := range srv.cfg.Audit.(*recRecorder).snapshot() {
+		if ev.Action == "run.create" {
+			t.Errorf("a refused child run wrote a run.create row: %+v", ev)
+		}
+	}
+}
+
+// An overlay naming a mount is refused: a member's own overlay never adds one.
+func TestChildRunOverlayWorkspaceMountRefused(t *testing.T) {
+	srv, _ := ovOverlayFixture(t)
+	w := childOverlayCreate(t, srv, `{"workspace_mounts":[{"source":"/srv/ops","target":"`+ovMount+`"}]}`)
+	if w.Code != http.StatusForbidden || childReason(t, w) != reasonChildRunWidens {
+		t.Errorf("an overlay naming a mount = %d %s, want 403 %s", w.Code, w.Body.String(), reasonChildRunWidens)
+	}
+}
+
+// A workspace folder the parent's policy lacks is refused when the child's create seeds it again from the copied setup.
+func TestChildRunReseededFolderSourceRefused(t *testing.T) {
+	srv, st := ovOverlayFixture(t)
+	body := `{"agent":"claude-code","task":"t","workspace_id":"` + st.workspaces[0].ID.String() + `"}`
+	w := childCreateBody(t, srv, body, func(c *childRunCreate) { c.parentSpec.WorkspaceMounts = nil })
+	if w.Code != http.StatusForbidden || childReason(t, w) != reasonChildRunWidens || !strings.Contains(w.Body.String(), "workspace_mounts") {
+		t.Errorf("a re-seeded folder the parent lacks = %d %s, want 403 %s naming workspace_mounts", w.Code, w.Body.String(), reasonChildRunWidens)
+	}
+	for _, ev := range srv.cfg.Audit.(*recRecorder).snapshot() {
+		if ev.Action == "run.create" {
+			t.Errorf("a refused child run wrote a run.create row: %+v", ev)
+		}
+	}
+}
+
+// The create's own context choice must be the one the ceiling was resolved for: a pin the start did not see is refused,
+// not answered with the old unit's ceiling.
+func TestChildRunCeilingAnswersOnlyForItsContextChoice(t *testing.T) {
+	srv, st := ovMemberFixture(t)
+	ws, unit := uuid.New(), uuid.New()
+	st.workspaces = []types.Workspace{{ID: ws, Name: "pinned"}}
+	req := client.CreateRunRequest{Agent: "claude-code", WorkspaceID: &ws}
+	unpinned, err := srv.contextChoiceForRequest(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.workspaces = []types.Workspace{{ID: ws, Name: "pinned", OwningUnitID: &unit, OwningUnitStrict: true}}
+	pinned, err := srv.contextChoiceForRequest(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unpinned.key() == pinned.key() {
+		t.Fatalf("a strict pin left the choice's key at %q", pinned.key())
+	}
+	met := governanceCeiling{Spec: types.RunPolicySpec{AllowedDomains: []string{"a.example"}}}
+	cc := &childRunCreate{ceiling: met, choiceKey: unpinned.key()}
+	got, err := srv.resolveEffectiveCeiling(withChildRunCreate(withContextChoice(context.Background(), unpinned), cc))
+	if err != nil || !slices.Equal(got.Spec.AllowedDomains, met.Spec.AllowedDomains) {
+		t.Errorf("the choice the ceiling was met for = %v, %v, want the met ceiling", got.Spec.AllowedDomains, err)
+	}
+	_, err = srv.resolveEffectiveCeiling(withChildRunCreate(withContextChoice(context.Background(), pinned), cc))
+	if !errors.Is(err, errChildRunCeilingConflict) {
+		t.Fatalf("a choice with a pin the start did not see = %v, want errChildRunCeilingConflict", err)
+	}
+	wantChildRefusal(t, "a pin added after the parent started", ceilingRunRefusal(err), http.StatusForbidden, reasonChildRunCeilingConflict)
+}
+
+// childSideStore is the parent's own stored state a child's start reads: its policy envelope, its sealed proxy config and its
+// row, over childFakeStore's optional interfaces.
+type childSideStore struct {
+	*childFakeStore
+	events []types.AuditEvent
+	sealed []byte
+	run    types.AgentRun
+}
+
+func (s *childSideStore) QueryAuditEvents(context.Context, uuid.UUID, int) ([]types.AuditEvent, error) {
+	return s.events, nil
+}
+
+func (s *childSideStore) GetRun(context.Context, uuid.UUID) (types.AgentRun, error) {
+	return s.run, nil
+}
+
+func (s *childSideStore) RaiseRunDataOut(context.Context, uuid.UUID, types.TransferRule) error {
+	return nil
+}
+
+func (s *childSideStore) PutRunProxyConfig(context.Context, uuid.UUID, []byte) error { return nil }
+
+func (s *childSideStore) GetRunProxyConfig(context.Context, uuid.UUID) ([]byte, error) {
+	return s.sealed, nil
+}
+
+func (s *childSideStore) DeleteRunProxyConfig(context.Context, uuid.UUID) error { return nil }
+
+func (s *childSideStore) PurgeTerminalRunProxyConfigs(context.Context) (int64, error) { return 0, nil }
+
+var (
+	_ store.RunProxyConfigs = (*childSideStore)(nil)
+	_ store.RunDataOuts     = (*childSideStore)(nil)
+)
+
+// The parent's side is its policy envelope with its live denies and its raised data_out rule, and the owner's limits held
+// to the parent's own model limits and run limits.
+func TestChildRunParentSideReadsTheParentsOwnState(t *testing.T) {
+	parent := childLiveParent()
+	parent.RunLimits = types.RunLimits{MaxEndAheadSec: 600}
+	block := types.TransferBlocked
+	parent.DataOut = &block
+	key := make([]byte, kek.DEKSize)
+	cfg := `{"live_denies":["z.example"],"allowed_models":["a"],"model_budget":{"max_tokens":1000,"requests_per_minute":10}}`
+	sealed, err := kek.Seal(key, []byte(cfg), runProxyConfigAAD(parent.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := json.Marshal(effectivePolicyDatum{RunPolicySpec: types.RunPolicySpec{AllowedDomains: []string{"a.example"}, DeniedDomains: []string{"y.example"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := &childSideStore{childFakeStore: &childFakeStore{}, sealed: sealed, run: parent,
+		events: []types.AuditEvent{{ID: uuid.New(), Time: time.Now(), RunID: &parent.ID, Action: "run.policy.resolve", Outcome: "success", Data: envelope}}}
+	srv := &Server{cfg: Config{Store: st, RunConfigKey: key}}
+	spec, limits, pc, refusal := srv.childRunParentSide(context.Background(), parent, asChildCeiling(types.GovernanceLimits{AllowedModels: []string{"a", "b"}}))
+	if refusal != nil {
+		t.Fatalf("the parent's side was refused: %d %s", refusal.status, refusal.body.Error)
+	}
+	if !slices.Equal(spec.DeniedDomains, []string{"y.example", "z.example"}) {
+		t.Errorf("denied hosts = %v, want the envelope's and the live deny", spec.DeniedDomains)
+	}
+	if spec.DataOut != types.TransferBlocked {
+		t.Errorf("data_out = %q, want the parent's raised rule", spec.DataOut)
+	}
+	if limits.MaxRunModelTokens != 1000 || limits.MaxRunModelRequestsPerMinute != 10 || !slices.Equal(limits.AllowedModels, []string{"a"}) {
+		t.Errorf("limits = %+v, want 1000 tokens, 10 a minute and [a]", limits)
+	}
+	if limits.MaxEndAheadSec != 600 {
+		t.Errorf("run limits = %+v, want the parent's", limits.RunLimits)
+	}
+	if pc.ModelBudget == nil || pc.ModelBudget.MaxTokens != 1000 {
+		t.Errorf("proxy config = %+v", pc)
+	}
+}
+
+// asChildCeiling is limits as the owner's ceiling, for a test of the parent's side.
+func asChildCeiling(l types.GovernanceLimits) governanceCeiling { return governanceCeiling{Limits: l} }
+
+// childRevoked is a session store whose every session issued before cut is revoked.
+type childRevoked struct {
+	oidc.SessionRevocations
+	cut time.Time
+}
+
+func (r childRevoked) IsSessionRevoked(_ context.Context, _, _ string, issuedAt time.Time) (bool, error) {
+	return issuedAt.Before(r.cut), nil
+}
+
+// The owner's standing is judged from the parent's creation, so a revoke made after the parent started refuses the child.
+func TestChildRunRefusedForSessionRevokedSinceTheParentStarted(t *testing.T) {
+	parent := childLiveParent()
+	parent.CreatedAt = time.Now().Add(-time.Hour)
+	auth := queueAuthority{Sub: "sub-owner", Email: "owner@corp.example"}
+	srv := &Server{cfg: Config{Store: &childFakeStore{}, SessionRevocations: childRevoked{cut: time.Now().Add(-time.Minute)}}}
+	wantChildRefusal(t, "a revoke after the parent's create", srv.childRunOwnerStanding(context.Background(), parent, auth), http.StatusConflict, reasonChildRunOwnerUnresolved)
+	srv.cfg.SessionRevocations = childRevoked{cut: time.Now().Add(-2 * time.Hour)}
+	wantChildRefusal(t, "a revoke before the parent's create", srv.childRunOwnerStanding(context.Background(), parent, auth), 0, "")
+}
+
+// The public route is the run owner's alone: a super admin on a foreign run is refused, a member who does not own it gets the not-found answer.
+func TestChildRunPublicRouteOwnerOnly(t *testing.T) {
+	srv, ast, _, _ := newAuthzMatrixServer(t)
+	const owner = "sub-member"
+	id := uuid.New()
+	ast.mu.Lock()
+	ast.runs[id] = types.AgentRun{ID: id, CreatedBy: owner, State: types.RunRunning, Agent: "claude-code"}
+	ast.mu.Unlock()
+	path, body := "/api/v1/runs/"+id.String()+"/children", `{"task":"t"}`
+	// The matrix run is on no pool, so the owner's start ends at the parent check: past authorization, before any create.
+	w := doSSO(t, srv, http.MethodPost, path, ssoSession(t, owner, "member@corp.example", oidc.RoleUser), body)
+	if w.Code != http.StatusConflict || childReason(t, w) != reasonChildRunRunnerUnavailable {
+		t.Errorf("owner: status = %d, want 409 %s (its own start); body=%s", w.Code, reasonChildRunRunnerUnavailable, w.Body.String())
+	}
+	w = doSSO(t, srv, http.MethodPost, path, ssoSession(t, "sub-admin", "admin@corp.example", oidc.RoleAdmin), body)
+	if w.Code != http.StatusForbidden || childReason(t, w) != "run_owner_only" {
+		t.Errorf("super admin: status = %d, want 403 run_owner_only; body=%s", w.Code, w.Body.String())
+	}
+	w = doSSO(t, srv, http.MethodPost, path, ssoSession(t, "sub-other-member", "other@corp.example", oidc.RoleUser), body)
+	if w.Code != http.StatusNotFound {
+		t.Errorf("member: status = %d, want the run-not-found 404; body=%s", w.Code, w.Body.String())
+	}
+}
+
+// An ordinary parent, started through the normal create fold with a workspace, tool approvals and the deployment's default
+// policy, meets its owner's unchanged ceiling: the meet raises no warning but the two that a re-seeded workspace explains.
+// Every warning is logged by field. A failure here is evidence for the lead; no exemption is added to make it pass.
+func TestChildRunOrdinaryParentMeetsClean(t *testing.T) {
+	srv, st := ovMemberFixture(t)
+	ws := types.Workspace{ID: uuid.New(), Name: "hello", Sources: []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeRepo, Source: govWorkspaceRepo}}}
+	st.workspaces = []types.Workspace{ws}
+	body := `{"agent":"claude-code","task":"t","workspace_id":"` + ws.ID.String() + `","tool_approvals":"hold"}`
+	w := doSSO(t, srv, http.MethodPost, "/api/v1/runs", ovCookie(t), body)
+	var created struct {
+		ID uuid.UUID `json:"id"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || w.Code != http.StatusCreated {
+		t.Fatalf("create the parent = %d %v: %s", w.Code, err, w.Body.String())
+	}
+	waitForRecAudit(t, srv.cfg.Audit.(*recRecorder), created.ID, "run.policy.resolve", "success")
+	ctx := context.Background()
+	env, _, ok, _, err := srv.runEffectivePolicyGen(ctx, created.ID)
+	if err != nil || !ok {
+		t.Fatalf("the parent's stored policy = %v, %v", ok, err)
+	}
+	oc, err := srv.effectiveCeiling(bindAuthority(ctx, queueAuthority{Sub: govMemberSub, Email: govMemberSub + "@corp.example",
+		Role: "user", UserType: "standard", Groups: []string{"eng"}}, contextChoice{}))
+	if err != nil {
+		t.Fatalf("resolve the owner's ceiling: %v", err)
+	}
+	oc.Limits.AllowChildRuns = true
+	_, warns, err := childRunMeetWarnings(oc, env.RunPolicySpec, oc.Limits)
+	if err != nil {
+		t.Fatalf("the meet failed: %v", err)
+	}
+	for _, warn := range warns {
+		field, _, _ := strings.Cut(warn, ":")
+		t.Logf("meet warning, field %s: %s", field, warn)
+	}
+	if _, refusal := childRunMeet(oc, env.RunPolicySpec, oc.Limits); refusal != nil && refusal.body.Reason != reasonChildRunsOff {
+		t.Errorf("an ordinary parent was refused %d %s: %s", refusal.status, refusal.body.Reason, refusal.body.Error)
 	}
 }

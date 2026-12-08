@@ -529,7 +529,7 @@ func (s *Server) effectiveCeiling(ctx context.Context) (governanceCeiling, error
 func (s *Server) resolveEffectiveCeiling(ctx context.Context) (governanceCeiling, error) {
 	// A child run's create is held to the ceiling its start resolved: the parent's current authority met with the owner's.
 	if c := childRunFrom(ctx); c != nil {
-		return c.ceiling, nil
+		return c.ceilingFor(contextChoiceFrom(ctx))
 	}
 	c, err := s.resolveChainCeiling(ctx)
 	if err != nil {

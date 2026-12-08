@@ -37,7 +37,7 @@ const (
 	reasonChildRunBudgetExhausted = "budget_exhausted" // 403: the tree has used its first run's token budget
 	childRunBudgetExhaustedMsg    = "A child run cannot start: the tree has used its first run's model token budget."
 
-	reasonChildRunWidens = "child_run_widens" // 403: the child's policy_overlay, or the parent's current authority, asks for more than the owner's current ceiling and the parent allow, or the parent runs a command or adopted workload
+	reasonChildRunWidens = "child_run_widens" // 403: the child's policy_overlay, or the parent's current authority, asks for more than the owner's current ceiling and the parent allow, or the child's resolved policy is wider than its parent's, or the parent runs a command or adopted workload or a task_mode of exec
 	childRunWidensMsg    = "The child's policy_overlay asks for more than the parent and the owner's current ceiling allow."
 	childRunWorkloadMsg  = "A child run cannot copy a command or adopted workload."
 

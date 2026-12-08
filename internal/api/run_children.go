@@ -42,12 +42,91 @@ var childRunMeetAllowed = []string{"workspace_repos", "workspace_mounts"}
 
 // childRunCreate is a child run's create, carried on the request handleCreateRun is called with: the parent, its
 // ancestors nearest first, the ceiling the create resolves (the parent's current authority met with the
-// owner's current ceiling), and whether the parent's agent asked (the internal route) or its owner did.
+// owner's current ceiling), the policy the parent stored, the key of the context choice the ceiling was resolved
+// for, and whether the parent's agent asked (the internal route) or its owner did.
 type childRunCreate struct {
 	parent     types.AgentRun
 	ancestors  []types.AgentRun
 	ceiling    governanceCeiling
+	parentSpec types.RunPolicySpec
+	choiceKey  string
 	agentAsked bool
+}
+
+// errChildRunCeilingConflict is a child run's create resolving its ceiling for another context choice than its start did.
+var errChildRunCeilingConflict = errors.New("api: a child run's context choice changed between its start and its create")
+
+// ceilingFor is the ceiling a child run's create resolves: the one its start met, and only for the context choice that
+// start resolved for. Any other choice is refused, never answered with a ceiling it was not met for.
+func (c *childRunCreate) ceilingFor(choice contextChoice) (governanceCeiling, error) {
+	if choice.key() != c.choiceKey {
+		return governanceCeiling{}, errChildRunCeilingConflict
+	}
+	return c.ceiling, nil
+}
+
+// widenRefusal is 403 child_run_widens when the child's repositories or mounts, after the create's fold (an overlay or a
+// workspace's sources), are not within its parent's. Only those two are compared before the mint: dispatch never adds to
+// either, so the fold's spec and the parent's dispatched policy read alike there. Every field, these two included, is
+// compared again on the dispatched policy (refuseChildRunWidening).
+func (c *childRunCreate) widenRefusal(spec types.RunPolicySpec) *runRefusal {
+	if c == nil {
+		return nil
+	}
+	sources := func(s types.RunPolicySpec) types.RunPolicySpec {
+		return types.RunPolicySpec{WorkspaceRepos: s.WorkspaceRepos, WorkspaceMounts: s.WorkspaceMounts}
+	}
+	field, wider := policyWiderAt(sources(spec), sources(c.parentSpec))
+	if !wider {
+		return nil
+	}
+	return childRunWidensRefusal(fmt.Sprintf("The child run's policy is wider than its parent's at %s.", field))
+}
+
+// refuseChildRunWidening fails a child run whose dispatched policy is wider than its parent's, before its proxy config is
+// stored or its sandbox created: spec is the child's run.policy.resolve policy, and the parent's is its own, with its live
+// denies and data_out rule, read at the child's start. Both are the policy as dispatch left it, so a host or grant
+// dispatch adds, confines, seals or withholds reads alike on the two sides. A policy the comparison cannot rule out is
+// refused. False for every dispatch that is not a child run's.
+func (s *Server) refuseChildRunWidening(ctx context.Context, run types.AgentRun, spec types.RunPolicySpec) bool {
+	c := childRunFrom(ctx)
+	if c == nil {
+		return false
+	}
+	field, wider := policyWiderAt(withoutResolvedSecretValues(spec), withoutResolvedSecretValues(c.parentSpec))
+	if !wider {
+		return false
+	}
+	hint := fmt.Sprintf("This run was not launched: its policy is wider than its parent's at %s.", field)
+	s.failAndRevoke(ctx, run.ID, types.RunStarting, hint)
+	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create", run.ID.String(), "failure",
+		mustJSON(map[string]any{"error": hint, "reason": reasonChildRunWidens, "field": field, "parent_run_id": c.parent.ID.String()})))
+	return true
+}
+
+// policyWiderAt reports whether policy a is wider than b, Leq's verdict, and the first field LeqWidenings names for it
+// ("its policy" when no single field does).
+func policyWiderAt(a, b types.RunPolicySpec) (string, bool) {
+	if composer.Leq(a, b, types.GovernanceLimits{}, types.GovernanceLimits{}) {
+		return "", false
+	}
+	if w := composer.LeqWidenings(a, b); len(w) > 0 {
+		return w[0].Field, true
+	}
+	return "its policy", true
+}
+
+// withoutResolvedSecretValues is s without llm_inspection's resolved secret values. Dispatch derives them from what the
+// comparison reads already, the inspection's own names and detectors (the rest of llm_inspection, compared whole) and the
+// env and file secret grants it places (eligible_grants), and records them only as a count, which differs between two
+// runs of one setup when a secret is rotated or gone.
+func withoutResolvedSecretValues(s types.RunPolicySpec) types.RunPolicySpec {
+	if s.LLMInspection != nil && s.LLMInspection.WorkspaceSecretValues != nil {
+		li := *s.LLMInspection
+		li.WorkspaceSecretValues = nil
+		s.LLMInspection = &li
+	}
+	return s
 }
 
 type childRunCreateKey struct{}
@@ -203,7 +282,7 @@ func (s *Server) handleStartChildRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if principalFromRequest(r) != run.CreatedBy {
+	if !s.ownsRun(r, run) {
 		s.refuseRunOwnerOnly(w, r, run)
 		return
 	}
@@ -371,18 +450,18 @@ func (s *Server) childRunOwnerStanding(ctx context.Context, parent types.AgentRu
 	return nil
 }
 
-// childRunParentSide is the parent's own current authority: its policy envelope with its live denies and data_out
-// rule, and the owner's limits held to the parent's own model limits, so the child's budget, rate and models are
-// never wider than the parent's whatever the owner's profile allows now. pc is the parent's proxy config.
+// childRunParentSide is the parent's own current authority: its policy in full (childRunParentPolicy) with its live
+// denies and data_out rule, and the owner's limits held to the parent's own model limits, so the child's budget, rate
+// and models are never wider than the parent's whatever the owner's profile allows now. pc is the parent's proxy config.
 func (s *Server) childRunParentSide(ctx context.Context, parent types.AgentRun, oc governanceCeiling) (spec types.RunPolicySpec, limits types.GovernanceLimits, pc childRunParentConfig, refusal *runRefusal) {
-	env, _, ok, _, err := s.runEffectivePolicyGen(ctx, parent.ID)
+	env, gen, _, ok, _, err := s.runRecordedPolicies(ctx, parent.ID)
 	if err != nil {
 		return spec, limits, pc, childRunUnreadable("the run's policy", err)
 	}
 	if !ok {
 		return spec, limits, pc, childRunUnreadable("the run's policy", errors.New("no policy envelope"))
 	}
-	spec = env.RunPolicySpec
+	spec = childRunParentPolicy(env.RunPolicySpec, gen)
 	cfgJSON, err := s.loadRunProxyConfig(ctx, parent.ID)
 	if err != nil {
 		return spec, limits, pc, childRunUnreadable("the run's proxy config", err)
@@ -404,6 +483,35 @@ func (s *Server) childRunParentSide(ctx context.Context, parent types.AgentRun, 
 	}
 	limits.RunLimits = parent.RunLimits
 	return spec, limits, pc, nil
+}
+
+// childRunParentPolicy is a parent's current policy in full. first is its dispatch envelope (generation 1); gen is the
+// current generation a revive or a live egress edit recorded, nil at generation 1. gen is in the proxy's form, which
+// leaves off what the proxy does not enforce, and a generation only narrows the policy it starts from, so:
+//   - from gen: allowed_domains, allow_all_egress, denied_domains, host_rules and desktop (the seal, the ceiling's
+//     re-assertion and an edit narrow these; the proxy's form keeps them);
+//   - from gen when it carries them, else from generation 1: tool_rules and push_rules (left off when per-entry);
+//   - the stricter of the two: recording and data_out;
+//   - from generation 1: every other field, among them recording_output, outage, local_folders, kernel and the grants'
+//     owner_only_refs.
+func childRunParentPolicy(first types.RunPolicySpec, gen *types.RunPolicySpec) types.RunPolicySpec {
+	if gen == nil {
+		return first
+	}
+	p := first
+	p.AllowedDomains, p.AllowAllEgress, p.DeniedDomains = gen.AllowedDomains, gen.AllowAllEgress, gen.DeniedDomains
+	p.HostRules, p.Desktop = gen.HostRules, gen.Desktop
+	if gen.ToolRules != nil {
+		p.ToolRules = gen.ToolRules
+	}
+	if gen.PushRules != nil {
+		p.PushRules = gen.PushRules
+	}
+	p.Recording = first.Recording.AtLeast(gen.Recording)
+	if v := types.StricterTransfer(first.DataOut.DataOut(), gen.DataOut.DataOut()); v != p.DataOut.DataOut() {
+		p.DataOut = v
+	}
+	return p
 }
 
 // childRunModelLimits is the owner's limits held to the parent's own model limits, so the child's token budget, call
@@ -428,16 +536,23 @@ func childRunModelLimits(limits types.GovernanceLimits, pc childRunParentConfig)
 	return limits, true
 }
 
-// childRunMeet is the owner's current ceiling met with the parent's current authority, refused (never clamped) when
-// the parent holds anything the owner's ceiling no longer allows. The open-egress meet seeds the parent's allowlist
-// names on ports 80 and 443 into an owner ceiling that allows all egress.
-func childRunMeet(oc governanceCeiling, spec types.RunPolicySpec, limits types.GovernanceLimits) (governanceCeiling, *runRefusal) {
-	conflict := runError(http.StatusForbidden, reasonChildRunCeilingConflict, childRunCeilingConflictMsg)
+// childRunMeetWarnings is the owner's current ceiling met with the parent's current authority: the result, every
+// warning the meet raised (each starts with its field's name), and a meet or limits error. The open-egress meet seeds
+// the parent's allowlist names on ports 80 and 443 into an owner ceiling that allows all egress.
+func childRunMeetWarnings(oc governanceCeiling, spec types.RunPolicySpec, limits types.GovernanceLimits) (composer.Authority, []string, error) {
 	res, warns, err := composer.ApplyUnitOverlay(composer.Authority{Ceiling: oc.Spec, Limits: oc.Limits},
 		composer.OverlayOf(composer.Authority{Ceiling: spec, Limits: limits}))
 	if err == nil && governanceLimitsRefusal(res.Limits) != "" {
 		err = errors.New(governanceLimitsRefusal(res.Limits))
 	}
+	return res, warns, err
+}
+
+// childRunMeet is the owner's current ceiling met with the parent's current authority, refused (never clamped) when
+// the parent holds anything the owner's ceiling no longer allows.
+func childRunMeet(oc governanceCeiling, spec types.RunPolicySpec, limits types.GovernanceLimits) (governanceCeiling, *runRefusal) {
+	conflict := runError(http.StatusForbidden, reasonChildRunCeilingConflict, childRunCeilingConflictMsg)
+	res, warns, err := childRunMeetWarnings(oc, spec, limits)
 	if err != nil {
 		return oc, conflict
 	}
@@ -552,10 +667,6 @@ func (s *Server) startChildRun(w http.ResponseWriter, r *http.Request, parent ty
 		return
 	}
 	auth := queueAuthority{Sub: id.sub, Email: id.email, Role: id.role, UserType: id.userType, Groups: id.groups, GroupsTruncated: id.truncated}
-	choice := contextChoice{}
-	if parent.UnitID != nil {
-		choice.RunIn = *parent.UnitID
-	}
 	base, cancel := context.WithCancel(context.Background())
 	stopAfter := context.AfterFunc(ctx, cancel)
 	defer func() { stopAfter(); cancel() }()
@@ -564,9 +675,23 @@ func (s *Server) startChildRun(w http.ResponseWriter, r *http.Request, parent ty
 	if refusal = s.childRunOwnerStanding(base, parent, auth); refusal.write(s, w, r) {
 		return
 	}
+
+	// The child's create request, and the context it makes: the unit it runs in, and the pins of the workspaces and
+	// components it copies, as an ordinary create resolves them.
+	childReq := childRunRequest(body, intentReq, parent)
+	payload, err := json.Marshal(childReq)
+	if err != nil {
+		writeServerError(w, r, "write the child run request", err)
+		return
+	}
+	choice, err := s.contextChoiceForRequest(base, childReq)
+	if err != nil {
+		ceilingRunRefusal(err).write(s, w, r)
+		return
+	}
 	oc, err := s.effectiveCeiling(bindAuthority(base, auth, choice))
 	if err != nil {
-		writeServerError(w, r, "resolve the owner's ceiling", err)
+		ceilingRunRefusal(err).write(s, w, r)
 		return
 	}
 	if oc.Operator || oc.Unit == nil || !oc.Limits.AllowChildRuns {
@@ -586,22 +711,19 @@ func (s *Server) startChildRun(w http.ResponseWriter, r *http.Request, parent ty
 	if refusal.write(s, w, r) {
 		return
 	}
-	cc := &childRunCreate{parent: parent, ancestors: ancestors, ceiling: met, agentAsked: agentAsked}
+	cc := &childRunCreate{parent: parent, ancestors: ancestors, ceiling: met, parentSpec: spec, choiceKey: choice.key(), agentAsked: agentAsked}
 	if refusal = s.childRunTreeBudget(ctx, rt, cc, pc); refusal.write(s, w, r) {
 		return
 	}
 
-	// The create: the ordinary one, as the owner, with the child's ceiling.
-	payload, err := json.Marshal(childRunRequest(body, intentReq, parent))
-	if err != nil {
-		writeServerError(w, r, "write the child run request", err)
-		return
-	}
+	// The create: the ordinary one, as the owner, with the child's ceiling. Its own context choice is read from the
+	// request, and the ceiling answers only for the choice the start resolved it for.
 	cr, err := http.NewRequestWithContext(withChildRunCreate(bindAuthority(base, auth, choice), cc), http.MethodPost, "/api/v1/runs", bytes.NewReader(payload))
 	if err != nil {
 		writeServerError(w, r, "start the child run", err)
 		return
 	}
+	cr = withContextChoiceSlot(cr)
 	cr.Header.Set("Content-Type", "application/json")
 	cw := newQueueRefusalCapture()
 	s.handleCreateRun(cw, cr)

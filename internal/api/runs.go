@@ -225,6 +225,10 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// A child run's repositories and mounts are within its parent's (its whole policy is compared again at dispatch).
+	if childRunFrom(ctx).widenRefusal(f.spec).write(s, w, r) {
+		return
+	}
 	// mpChoice is this run's only source for ModelProviderID and the run.create
 	// snapshot (#527), with a zero provider when none serves this agent.
 	spec, wsRefs, comps, enforced, mpChoice, autonomy := f.spec, f.wsRefs, f.comps, f.enforced, f.mpChoice, f.autonomy
