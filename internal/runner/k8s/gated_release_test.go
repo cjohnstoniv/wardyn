@@ -52,9 +52,14 @@ const gateRelGeneration = 7
 
 func newGateRelRig(t *testing.T) *gateRelRig {
 	t.Helper()
+	return newGateRelRigFor(t, Config{}, gateHeldSpec())
+}
+
+// newGateRelRigFor is newGateRelRig for a driver under cfg and a held run of spec.
+func newGateRelRigFor(t *testing.T, cfg Config, spec runner.SandboxSpec) *gateRelRig {
+	t.Helper()
 	gateShortTeardownWait(t)
-	d, cs, g := newGateDriver(t, Config{})
-	spec := gateHeldSpec()
+	d, cs, g := newGateDriver(t, cfg)
 	sb := gateCreateHeld(t, d, cs, spec)
 	changeAgentPod(t, cs, sb.Ref, func(p *corev1.Pod) {
 		p.Status.Phase, p.ResourceVersion, p.CreationTimestamp = corev1.PodPending, "100", metav1.Now()
@@ -133,6 +138,26 @@ const gateMayHaveStarted = "the containers may have started before Wardyn checke
 
 // gateRelNotReleased reports whether err is ErrGateNotReleased.
 func gateRelNotReleased(err error) bool { return errors.Is(err, runner.ErrGateNotReleased) }
+
+// A held pod with the read-only root's seed container releases: the create's record of its init containers and the
+// read-back both carry it, so the comparison finds no difference (spec.initContainers).
+func TestGatedReleaseAcceptsSeededPod(t *testing.T) {
+	spec := gateHeldSpec()
+	spec.Image = verifiedTag
+	r := newGateRelRigFor(t, Config{ReadOnlyRoot: true,
+		ReadOnlyRootTestImages: map[string][]string{verifiedTag: {"/tmp", "/var/tmp", "/home/agent"}},
+		ReadOnlyRootTestSeed:   map[string]string{verifiedTag: "/home/agent"}}, spec)
+	if want := homeSeedName + "=" + verifiedTag; !slices.Contains(r.e.initImages, want) {
+		t.Fatalf("the held pod's recorded init containers = %v, want %s among them", r.e.initImages, want)
+	}
+	if got := containerImages(r.stored().Spec.InitContainers); !slices.Equal(got, r.e.initImages) {
+		t.Fatalf("stored init containers = %v, recorded %v", got, r.e.initImages)
+	}
+	r.release()
+	if p := r.stored(); len(p.Spec.SchedulingGates) != 0 || p.Annotations[gateAnnotation] != gateReleasedPrefix+"7" {
+		t.Errorf("stored pod gates %+v, annotation %q; want none and released-7", p.Spec.SchedulingGates, p.Annotations[gateAnnotation])
+	}
+}
 
 // TestGateReleasable_ValueList is P5: each wrong field alone ends the release with ErrGateNotReleased,
 // sends no patch, and tears the sandbox down once through its entry. A field that shows the hold gone

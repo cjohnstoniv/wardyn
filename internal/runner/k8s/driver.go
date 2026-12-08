@@ -153,14 +153,17 @@ type Config struct {
 	// hostUsers: false, after a boot probe has shown that the cluster honours it and a probe per drive storage class
 	// has shown its volume type does (userns.go). A probe that fails refuses to boot, and a run it fails is refused.
 	UserNamespaces bool
-	// ReadOnlyRoot is WARDYN_K8S_READONLY_ROOT (off by default): the agent container of a run on an image in
-	// readOnlyRootImages gets readOnlyRootFilesystem and that image's writable mounts. Any other image is unchanged
-	// (readonly_root.go).
+	// ReadOnlyRoot is WARDYN_K8S_READONLY_ROOT (off by default): the agent container of a run on an agent image this
+	// release verified, pinned by digest in any registry, gets readOnlyRootFilesystem, that image's writable mounts and
+	// a home copied from the image. Any other image is unchanged (readonly_root.go).
 	ReadOnlyRoot bool
 	// ReadOnlyRootTestImages is a test seam, never read from the environment or the chart: exact image references (a
 	// kind-loaded tag has no digest) that the conformance suite has run read-only, each with its writable paths. The
-	// shipped list (readOnlyRootImages) is empty and takes only digests.
+	// release's own images match by digest alone, and a tag never matches outside this seam.
 	ReadOnlyRootTestImages map[string][]string
+	// ReadOnlyRootTestSeed is the test seam's other half: the writable path an image of ReadOnlyRootTestImages has
+	// filled from the image at pod start, as an agent image's home is. An image with no entry is not seeded.
+	ReadOnlyRootTestSeed map[string]string
 	// ReadNamespaceLabels is WARDYN_K8S_READ_NAMESPACE_LABELS (off by default): read each runs namespace's Pod Security
 	// labels (a `get` on the namespace, which the chart grants only under k8s.readNamespaceLabels) so the setup status
 	// can name the level (pod_security.go). Off or denied, the status says it did not look.

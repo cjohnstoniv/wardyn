@@ -7,33 +7,62 @@ package k8s
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 )
 
 // A read-only root filesystem (readOnlyRootFilesystem) is opt-in per deployment (WARDYN_K8S_READONLY_ROOT) and applies
-// only to an image in readOnlyRootImages, matched by its exact digest. An agent writes well outside the three scratch mounts a disk budget adds
-// (naming.go's ephemeralScratchVolumes): its home, its tools' state and /tmp-like paths differ per image, and an image
-// that was not run this way would fail on its first write. So an image is listed only after a hosted run has used it
-// read-only with exactly these writable mounts (test/conformance/readonly_root_k8s_test.go), and a run on any other
-// image is unchanged. The proxy pod is not touched: its container writes nowhere but its own mounts.
+// only to an agent image this release verified, matched by its digest. An agent writes well outside the three scratch
+// mounts a disk budget adds (naming.go's ephemeralScratchVolumes): its home, its tools' state and /tmp-like paths differ
+// per image, and an image that was not run this way would fail on its first write. So the release runs each image
+// read-only with exactly the writable mounts of its recipe (test/conformance/readonly_root_k8s_test.go), stamps the
+// digests that passed, and a run on any other image is unchanged. The proxy pod is not touched: its container writes
+// nowhere but its own mounts.
 
-// readOnlyImage is one verified image: the exact identity of what a hosted run verified, and the paths that stay
-// writable, each an emptyDir of the pod's own. The shipped list takes only an immutable identity, a digest
-// ("repo@sha256:..."): a tag moves, and a run against one image does not verify the next.
-type readOnlyImage struct {
-	identity string
+// readOnlyRecipe is what an image needs to run read-only: the paths that stay writable, each an emptyDir of the pod's
+// own, and seed, the writable path filled from the image's own content at pod start (the home, which the image ships
+// with files its tools expect).
+type readOnlyRecipe struct {
 	writable []string
+	seed     string
 }
 
-// readOnlyRootImages are the images verified read-only, by digest. It is empty in this release: no shipped image has
-// been run this way, so the setting changes no pod until an entry is added with its hosted verification. A path an
-// image's own mount (a drive, the disk budget's scratch) already covers is not mounted twice.
-var readOnlyRootImages = []readOnlyImage{}
+// readOnlyRootRecipes is the recipe of each agent image, by image name. The release stamps only digests, each with the
+// name it was built under (ReleaseReadOnlyRootDigests), so a path is code, reviewed with the code. A path an image's own
+// mount (a drive, the disk budget's scratch) already covers is not mounted twice. A path an image is found writing
+// outside its recipe is added here once it is named, never guessed.
+var readOnlyRootRecipes = map[string]readOnlyRecipe{
+	"agent-base":        agentReadOnlyRecipe(),
+	"agent-codex-cli":   agentReadOnlyRecipe(),
+	"agent-aws-sso":     agentReadOnlyRecipe(),
+	"agent-claude-code": agentReadOnlyRecipe(),
+	"agent-full":        agentReadOnlyRecipe(),
+}
 
-// immutableIdentity reports an identity a digest names ("repo@sha256:...").
-func immutableIdentity(id string) bool { return strings.Contains(id, "@sha256:") }
+func agentReadOnlyRecipe() readOnlyRecipe {
+	return readOnlyRecipe{writable: []string{"/tmp", "/var/tmp", "/home/agent"}, seed: "/home/agent"}
+}
+
+// ReadOnlyRootRecipe is the writable paths and the seeded path (empty for none) of the image named name, ok false for a
+// name with no recipe. The conformance suite runs an image with exactly these.
+func ReadOnlyRootRecipe(name string) (writable []string, seed string, ok bool) {
+	r, ok := readOnlyRootRecipes[name]
+	return slices.Clone(r.writable), r.seed, ok
+}
+
+// stampedReadOnlyDigests is the release's verified image digests, each with its image name. A variable so that a test
+// can stamp its own: the release's list is set at link time, in package runner.
+var stampedReadOnlyDigests = runner.ReleaseReadOnlyRootDigests
+
+const (
+	// homeSeedName is the init container that fills the seeded path, and homeSeedDir where it mounts the volume.
+	homeSeedName = "wardyn-home-seed"
+	homeSeedDir  = "/wardyn-seed"
+)
 
 // imageIdentity is what a reference names exactly: its digest ("repo@sha256:..."; a tag beside a digest is dropped, since
 // the digest is the image) or, with no digest, the reference as written. A repository with no tag, or another tag, is
@@ -49,30 +78,36 @@ func imageIdentity(ref string) string {
 	return repo + "@" + digest
 }
 
-// readOnlyRootFor is the verified entry for image: its identity must equal an entry's whole identity, registry host
-// included, so a same-named image from another registry, or another tag or digest of the repository, is never matched.
-// Only a digest is accepted from the shipped list, however an entry is written; the test seam alone takes a tag.
-func (d *Driver) readOnlyRootFor(image string) (readOnlyImage, bool) {
+// readOnlyRootFor is the recipe for image: the image must be pinned to a digest this release stamped, in any
+// repository, whatever its tag says. A digest names the content, so a mirror cannot serve other bytes under it, which
+// is why runner.ProxyImageRelease accepts the proxy image the same way. A tag alone never matches, nor does a digest
+// the release did not stamp. The test seam alone takes a tag.
+func (d *Driver) readOnlyRootFor(image string) (readOnlyRecipe, bool) {
 	id := imageIdentity(image)
-	for _, e := range readOnlyRootImages {
-		if immutableIdentity(e.identity) && id == e.identity {
-			return e, true
+	if _, digest, pinned := strings.Cut(id, "@"); pinned {
+		if name, ok := stampedReadOnlyDigests()[digest]; ok {
+			if r, ok := readOnlyRootRecipes[name]; ok {
+				return r, true
+			}
 		}
 	}
+	// An operator's own digest list will go here, after the release's; the test seam follows.
 	if w, ok := d.cfg.ReadOnlyRootTestImages[id]; ok {
-		return readOnlyImage{identity: id, writable: w}, true
+		return readOnlyRecipe{writable: w, seed: d.cfg.ReadOnlyRootTestSeed[id]}, true
 	}
-	return readOnlyImage{}, false
+	return readOnlyRecipe{}, false
 }
 
 // applyReadOnlyRoot sets readOnlyRootFilesystem on the pod's main container and mounts its image's writable paths,
 // when the deployment opted in and the image is verified. Exec copies the main container's mounts and its read-only
-// root onto the ephemeral container the agent runs in (execSecurityContext), so one place decides both.
+// root onto the ephemeral container the agent runs in (execSecurityContext), so one place decides both. A recipe's
+// seeded path starts as a copy of the image's own content: an init container of the same image fills the path's
+// volume before the agent starts. It is appended last, after the checks and the secret stage that run before it.
 func (d *Driver) applyReadOnlyRoot(pod *corev1.Pod, image string) {
 	if !d.cfg.ReadOnlyRoot {
 		return
 	}
-	img, ok := d.readOnlyRootFor(image)
+	rec, ok := d.readOnlyRootFor(image)
 	if !ok {
 		return
 	}
@@ -84,15 +119,37 @@ func (d *Driver) applyReadOnlyRoot(pod *corev1.Pod, image string) {
 	}
 	var vols []corev1.Volume
 	var mounts []corev1.VolumeMount
-	for i, path := range img.writable {
+	seedVolume := ""
+	for i, path := range rec.writable {
 		if mounted[path] {
 			continue
 		}
 		name := fmt.Sprintf("wardyn-rw-%d", i)
 		vols = append(vols, corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
 		mounts = append(mounts, corev1.VolumeMount{Name: name, MountPath: path})
+		if rec.seed != "" && path == rec.seed {
+			seedVolume = name
+		}
 	}
 	addMainContainerVolumes(pod, vols, mounts)
+	if seedVolume != "" {
+		pod.Spec.InitContainers = append(pod.Spec.InitContainers, homeSeedContainer(main, rec.seed, seedVolume))
+	}
+}
+
+// homeSeedContainer copies seed's content out of main's image into the volume main mounts there. It runs read-only
+// like main, with main's resources, and mounts nothing but that volume, so the image's own files are all it reads.
+func homeSeedContainer(main *corev1.Container, seed, volume string) corev1.Container {
+	return corev1.Container{
+		Name:      homeSeedName,
+		Image:     main.Image,
+		Command:   []string{"/bin/sh", "-c", "cp -a --no-preserve=ownership " + seed + "/. " + homeSeedDir + "/"},
+		Resources: *main.Resources.DeepCopy(),
+		VolumeMounts: []corev1.VolumeMount{
+			{Name: volume, MountPath: homeSeedDir},
+		},
+		SecurityContext: main.SecurityContext.DeepCopy(),
+	}
 }
 
 // execSecurityContext is the agent's ephemeral container's context: agentSecurityContext, read-only like the main
