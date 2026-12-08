@@ -66,7 +66,7 @@ ha:
 #
 # /readyz adds a 3-second Postgres ping and takes the pod out of the Service while
 # it fails. It was added in 0.6, and the empty
-# image.tag above resolves to .Chart.AppVersion, which is 0.11.1 — so the default
+# image.tag above resolves to .Chart.AppVersion, which is 0.11.2-rc.1 — so the default
 # image serves it. An image.tag PINNED at or below 0.5.0 does not: a probe set to
 # /readyz there 404s forever and the rollout hangs. `helm upgrade --reuse-values`
 # keeps the previous release's path, /readyz for a release installed before 0.10.4.
@@ -575,8 +575,18 @@ imageAdmission:
   # entry for. A switch for the projection, not the read: a Key Vault workload-identity
   # install gives the pod that identity, and the proof uses it, with false too. The
   # identity needs AcrPull on the registry (Container Registry Repository Reader in
-  # ABAC mode). Nothing else is read with it.
+  # ABAC mode). Image signature checks read with it only the registries
+  # azureWorkloadIdentityRegistries lists.
   azureWorkloadIdentity: false
+  # <name>.azurecr.io hosts that image signature checks read with the pod's workload
+  # identity, for any repository registryAuthSecret has no entry for (an entry wins).
+  # Each is the registry's own host: no port, no custom domain. Needs the identity:
+  # azureWorkloadIdentity: true, or a Key Vault secret store with auth
+  # workload-identity; the chart refuses to render without it. The identity needs
+  # AcrPull on each listed registry (Container Registry Repository Reader in ABAC
+  # mode). Sets WARDYN_REGISTRY_ACR_IDENTITY_HOSTS unless env sets it. Empty (default):
+  # registries are read as registryAuthSecret says, anonymously without an entry.
+  azureWorkloadIdentityRegistries: []
 
 # Optional site-config seed (WARDYN_SITE_CONFIG_SEED_FILE): the network
 # settings wardynd writes at boot into a site config that does not have them,
@@ -643,7 +653,12 @@ awsSSOProxyInject: ""
 # request is evicted or OOM-killed first under node pressure. The proxy pod stays Guaranteed.
 # This block sizes a run; where a sandbox pod is placed (nodeSelector, tolerations, affinity,
 # priorityClassName, podAnnotations, podLabels) is k8s.sandbox.*, not runner.sandbox.*.
+#
+# ignoreVMBoundary (WARDYN_CONFINEMENT_IGNORE_VM_BOUNDARY): true stops a virtual machine run's own
+# boundary meeting a confinement class for every run, runs no governance profile governs included;
+# a VM run is then held to its runner's container classes. false (the default) lets it count.
 runner:
+  ignoreVMBoundary: false
   sandbox:
     requestRatio: ""
     defaultResources:

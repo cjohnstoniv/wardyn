@@ -6,7 +6,7 @@
 // One revive and the toasts every revive button owes: the hosts it newly blocked, the
 // "no answer yet" sentence when the wait ended before the runner replied, or the failure.
 
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { runs as runsApi } from "../../../lib/api/runs";
 import { waitEnded } from "../../../lib/api/core";
 import { getErrorMessage } from "../../../lib/format";

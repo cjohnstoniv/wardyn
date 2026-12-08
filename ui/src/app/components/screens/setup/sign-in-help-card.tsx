@@ -15,7 +15,7 @@
 // nothing here rather than a form the server would refuse.
 import * as React from "react";
 import { AlertCircle, Loader2, RotateCw } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 
 import { HttpError } from "../../../lib/api/core";
 import { health as api } from "../../../lib/api/health";

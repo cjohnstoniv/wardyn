@@ -16,7 +16,7 @@
 // Self-contained (the LaunchWarningsNote/TerminalPane pattern): owns its own
 // PATCH calls and dialog state, so the header needs only the one mount line.
 import * as React from "react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import type { RunDetail } from "../../../lib/types";
 import { isTerminalRunState } from "../../../lib/types";
 import { runs as runsApi } from "../../../lib/api/runs";

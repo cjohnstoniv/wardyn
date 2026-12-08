@@ -10,7 +10,7 @@
 // checks the token belongs to them; each refusal sits under the field it is
 // about, and the message never names the other account.
 import * as React from "react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { adoPat, OWN_TOKEN_REASON } from "../../../lib/api/ado-pat";
 import { HttpError } from "../../../lib/api/core";
 import { ADO_PAT } from "../../../lib/ado-pat-copy";

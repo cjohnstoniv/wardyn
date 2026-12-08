@@ -220,8 +220,9 @@ func (d *Driver) startProxy(ctx context.Context, runID uuid.UUID, labels map[str
 	case !prep.allowedPeers || !d.cfg.ProxyPeersOnlyByDefault || !errors.As(err, &refused) || refused.setting != "allowed_peers":
 		return id, "", err
 	}
-	// The container that refused, by its id: a proxy started under the name since is not it.
-	if err := d.removeProxyAt(ctx, runID, id, ""); err != nil {
+	// The container that refused, by its id, and the key it was started with: a proxy started under the name since
+	// is not it.
+	if err := d.removeProxyAt(ctx, runID, id, refused.producer); err != nil {
 		return "", "", fmt.Errorf("docker: remove the proxy that refused allowed_peers: %w", err)
 	}
 	if prep.cfgJSON, err = withoutProxyConfigKey(prep.cfgJSON, "allowed_peers"); err != nil {
@@ -382,6 +383,10 @@ func (d *Driver) startProxyWithMAC(ctx context.Context, image string, runID uuid
 	att, sum, err := d.startWithConfig(ctx, runID, resp.ID, cfgJSON, marker)
 	if err != nil {
 		remove()
+		var failed *proxyStepError
+		if errors.As(err, &failed) {
+			failed.producer = producer // startProxyOn settles it before it tries again
+		}
 		return "", "", err
 	}
 	defer att.Close()
@@ -404,12 +409,15 @@ func (d *Driver) startProxyWithMAC(ctx context.Context, image string, runID uuid
 		if errors.As(err, &notReady) {
 			notReady.waits = proxyWaitsFor(d.runnerMode(), slices.Contains(env, proxy.FirstRenewGateEnv+"=1"))
 		}
-		d.closeLocalModels(runID) // an exited proxy's addresses are free for another container
+		var refused *refusedSettingError
+		if errors.As(err, &refused) {
+			refused.producer = producer // startProxy settles it when it removes this proxy
+		}
 		return resp.ID, "", err
 	}
 	// Opened only once the proxy is ready: a replacement that waits for its first token renewal, and a
 	// runner's proxy that waits for its decision sink's first grant, serve nothing before that, and a
-	// refused one never gets its local models.
+	// refused one never gets its local models, so a failed wait above has no admission to end.
 	if err := d.openLocalModels(ctx, runID, resp.ID, prep.localModelPorts); err != nil {
 		remove()
 		return "", "", err
@@ -660,9 +668,10 @@ func (d *Driver) proxyExitLogTail(ctx context.Context, id string) string {
 // (`unknown field "x"`, or with the quotes escaped inside a log attribute), on one line and bounded.
 var unknownConfigField = regexp.MustCompile(`unknown field \\?"([^"\\\n]{1,80})\\?"`)
 
-// refusedSettingError is a proxy's refusal at config load of setting, one its image does not know.
+// refusedSettingError is a proxy's refusal at config load of setting, one its image does not know. producer is
+// the sink key hash the refusing proxy was started with, "" off a runner (startProxyWithMAC).
 type refusedSettingError struct {
-	setting, msg string
+	setting, msg, producer string
 }
 
 func (e *refusedSettingError) Error() string { return e.msg }

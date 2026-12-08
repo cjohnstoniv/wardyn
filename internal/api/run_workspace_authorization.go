@@ -89,7 +89,7 @@ const workspacePrewrappedTail = "For a workspace, select the checked digest as i
 	"then retry; no run was created."
 
 // workspaceNoBuilderMsg is workspaceBaseImageNoBuilderMsg for the image a workspace chose, or, when msg,
-// validateImageBuildRequest's refusal, starts with the prewrappedHint for it, that hint (naming the saved base
+// imageBuildRefusal's refusal, starts with the prewrappedHint for it, that hint (naming the saved base
 // image, not its reference) and workspacePrewrappedTail alone.
 func workspaceNoBuilderMsg(msg, image string) string {
 	if strings.HasPrefix(msg, prewrappedHint(image)) {
@@ -122,14 +122,19 @@ func (s *Server) seedAuthorizedWorkspace(ctx context.Context, r *http.Request, s
 	if refusal := s.seededImageRefusal(r, seed, req.Image); refusal != nil {
 		return workspaceSeed{}, refusal
 	}
-	if msg, reason := s.validateImageBuildRequest(ctx, *req); msg != "" {
+	if msg, reason := validateImageShape(*req); msg != "" {
+		return workspaceSeed{}, runError(http.StatusBadRequest, reason, msg)
+	}
+	// The builder or registration refusal is carried on the seed, not returned: stepImageBuild answers it
+	// after the confinement floor and the placement gates, which name what the caller can fix first.
+	if msg, reason := s.imageBuildRefusal(ctx, *req); msg != "" {
 		if reason == reasonImageBuilderUnavailable && seed.imageOpen {
 			msg = workspaceNoBuilderMsg(msg, req.Image)
 		}
 		if reason == reasonPrewrappedImageNotRegistered && seed.imageOpen {
 			msg = prewrappedNotReadyMsg(workspaceSavedImage)
 		}
-		return workspaceSeed{}, runError(http.StatusBadRequest, reason, msg)
+		seed.buildRefusal = runError(http.StatusBadRequest, reason, msg)
 	}
 	if code, reason, err := s.validateWorkspaceSources(ctx, *spec, s.launchCarrierRule(r, seed.attached)); err != nil {
 		return workspaceSeed{}, runError(code, reason, "workspace: "+err.Error())

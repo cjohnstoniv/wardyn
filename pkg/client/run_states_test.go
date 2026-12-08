@@ -16,6 +16,11 @@ func TestRunStateConstantsCoverEveryServerState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// RunPaused is declared in its own file: it is a read-only state, not a stored one.
+	paused, err := os.ReadFile("../../internal/types/run_paused.go")
+	if err != nil {
+		t.Fatal(err)
+	}
 	sdk, err := os.ReadFile("types.go")
 	if err != nil {
 		t.Fatal(err)
@@ -23,6 +28,11 @@ func TestRunStateConstantsCoverEveryServerState(t *testing.T) {
 	names := regexp.MustCompile(`\b(Run\w+)\s+RunState\s*=\s*"[A-Z_]+"`).FindAllStringSubmatch(string(server), -1)
 	if len(names) < 10 {
 		t.Fatalf("found %d RunState constants in internal/types; the scan is stale", len(names))
+	}
+	// run_paused.go declares RunPaused as RunState("PAUSED"), not in the form types.go uses.
+	names = append(names, regexp.MustCompile(`\b(Run\w+)\s*=\s*RunState\("[A-Z_]+"\)`).FindAllStringSubmatch(string(paused), -1)...)
+	if len(names) == 0 || names[len(names)-1][1] != "RunPaused" {
+		t.Fatal("found no RunPaused in internal/types/run_paused.go; the scan is stale")
 	}
 	for _, m := range names {
 		if !regexp.MustCompile(`\b` + m[1] + `\s+= types\.` + m[1] + `\b`).Match(sdk) {

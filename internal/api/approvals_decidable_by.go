@@ -190,7 +190,7 @@ func (s *Server) decidablePages(w http.ResponseWriter, r *http.Request, runID uu
 		tree, err := s.deciderTree(ctx)
 		if err != nil {
 			// Not "no rules": answering the caller's own runs here would read as nothing waiting.
-			writeServerError(w, r, "read the deciders rules", err)
+			writeDecidableUnavailable(w, r, err)
 			return nil, false
 		}
 		if tree != nil {
@@ -214,6 +214,15 @@ func (s *Server) decidablePages(w http.ResponseWriter, r *http.Request, runID uu
 		}
 		return page, nil
 	}, true
+}
+
+// writeDecidableUnavailable answers GET /approvals?decidable_by=me when the deciders rules cannot be read: a
+// retryable 503, never the caller's own runs alone, which would read as nothing waiting on them.
+func writeDecidableUnavailable(w http.ResponseWriter, r *http.Request, err error) {
+	slog.WarnContext(r.Context(), "approvals: unit deciders unreadable; the decidable list is refused", "err", err)
+	w.Header().Set("Retry-After", "30")
+	writeErrorReason(w, http.StatusServiceUnavailable, reasonDecidersUnreadable,
+		"The rules that say who decides could not be read, so the approvals you can decide could not be listed. Try again.")
 }
 
 // decidableCandidates is every PENDING approval the caller could possibly decide: all of them for a security
@@ -243,7 +252,7 @@ func (s *Server) decidableCandidates(w http.ResponseWriter, r *http.Request) ([]
 	tree, err := s.deciderTree(ctx)
 	if err != nil {
 		// Not "no rules": answering the caller's own runs here would read as nothing waiting.
-		writeServerError(w, r, "read the deciders rules", err)
+		writeDecidableUnavailable(w, r, err)
 		return nil, false
 	}
 	if tree == nil {

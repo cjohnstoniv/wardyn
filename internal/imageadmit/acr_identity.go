@@ -26,8 +26,8 @@ const ACRScope = "https://containerregistry.azure.net/.default"
 // The proxy image's own Azure Container Registry repository, when the file has no entry for its host, gets a pull
 // token minted with the pod's Entra workload identity: the Entra token is exchanged at that registry's
 // /oauth2/exchange, then /oauth2/token is asked for pull on that repository, a scope derived here and never taken
-// from a challenge. No other repository or host is read with the identity, and a run's image is read by a client
-// without it.
+// from a challenge. No other repository or host is read with it. (A run's image is read with the identity only
+// through ACRRegistries, for the hosts the operator lists.)
 type ACRIdentity struct {
 	file   CredentialSource
 	host   string
@@ -78,12 +78,21 @@ func NewACRIdentity(file CredentialSource, image, tenant string, entra func(cont
 	if err != nil {
 		return nil, false
 	}
-	host := normalizeHost(ref.Registry)
-	name, ok := strings.CutSuffix(host, acrSuffix)
-	if !ok || name == "" || strings.ContainsAny(name, ".:") {
+	host, ok := acrHost(ref.Registry)
+	if !ok {
 		return nil, false
 	}
 	return &ACRIdentity{file: file, host: host, repo: ref.Repo, tenant: tenant, entra: entra, now: time.Now}, true
+}
+
+// acrHost is registry as a <name>.azurecr.io host (no port, no custom domain), normalized; false for any other.
+func acrHost(registry string) (string, bool) {
+	host := normalizeHost(registry)
+	name, ok := strings.CutSuffix(host, acrSuffix)
+	if !ok || name == "" || strings.ContainsAny(name, ".:") {
+		return "", false
+	}
+	return host, true
 }
 
 // Lookup is the auth file's credential for host; the identity is never one.
@@ -111,8 +120,9 @@ func (s *ACRIdentity) invalidate(tok string, refresh bool) {
 }
 
 // repositoryToken is a pull token for the served repository and when to stop using it, reusing each token until
-// it is near expiry. hc follows no redirect. An error is an *Unavailable and never carries a token.
-func (s *ACRIdentity) repositoryToken(ctx context.Context, hc *http.Client, registry string) (string, time.Time, error) {
+// it is near expiry. hc follows no redirect. An error is an *Unavailable and never carries a token. repo is the
+// repository the read names; choose() has already checked serves, so it is s.repo.
+func (s *ACRIdentity) repositoryToken(ctx context.Context, hc *http.Client, registry, _ string) (string, time.Time, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
@@ -123,8 +133,8 @@ func (s *ACRIdentity) repositoryToken(ctx context.Context, hc *http.Client, regi
 		if !s.aad.fresh(now) {
 			tok, ttl, err := s.entra(ctx)
 			if err != nil {
-				return "", time.Time{}, &Unavailable{Cause: CauseAuthFile, Host: s.host, Registry: registry,
-					Err: fmt.Errorf("the workload identity's Entra token: %w", err)}
+				return "", time.Time{}, &Unavailable{Cause: CauseIdentity, Host: s.host, Registry: registry, Identity: true,
+					Err: err}
 			}
 			s.aad = newExpiring(tok, now, now.Add(ttl))
 		}
@@ -167,9 +177,9 @@ func (s *ACRIdentity) post(ctx context.Context, hc *http.Client, registry, path 
 	case resp.StatusCode/100 == 3:
 		return "", &Unavailable{Cause: CauseRefused, Host: s.host, Registry: registry, Err: fmt.Errorf("%w: the registry's token service redirected", ErrRefusedTarget)}
 	case resp.StatusCode == http.StatusUnauthorized:
-		return "", &Unavailable{Cause: CauseUnauthorized, Host: s.host, Registry: registry, HasCredential: true}
+		return "", &Unavailable{Cause: CauseUnauthorized, Host: s.host, Registry: registry, HasCredential: true, Identity: true}
 	case resp.StatusCode == http.StatusForbidden:
-		return "", &Unavailable{Cause: CauseForbidden, Host: s.host, Registry: registry, HasCredential: true}
+		return "", &Unavailable{Cause: CauseForbidden, Host: s.host, Registry: registry, HasCredential: true, Identity: true}
 	default:
 		return "", &Unavailable{Cause: CauseServer, Host: s.host, Registry: registry, Err: fmt.Errorf("token request: status %d", resp.StatusCode)}
 	}

@@ -9,7 +9,7 @@
 // own token. ado-connection.tsx keeps the card's shell and its two homes; the
 // states and their words are ado-pat-display.ts's and ado-pat-copy.ts's.
 import * as React from "react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { adoPat } from "../../../lib/api/ado-pat";
 import { ADO } from "../../../lib/ado-entra-copy";
 import { ADO_PAT } from "../../../lib/ado-pat-copy";

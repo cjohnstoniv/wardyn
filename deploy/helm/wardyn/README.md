@@ -439,6 +439,7 @@ helm install wardyn oci://ghcr.io/cjohnstoniv/charts/wardyn --version "$WARDYN_V
 - `runner.sandbox.defaultResources.cpuMillis` / `.memoryMiB`: the size of a run whose policy sets no resources (`WARDYN_SANDBOX_DEFAULT_CPU_MILLIS` / `WARDYN_SANDBOX_DEFAULT_MEMORY_MIB`).
   - Ships at 1000m/2048Mi so a run fits a shared node; set 2000/4096 to keep the pre-0.8.6 size.
   - `runner.sandbox.proxyResources` sizes each run's `wardyn-proxy` sidecar (500m/256Mi).
+- `runner.ignoreVMBoundary` (`WARDYN_CONFINEMENT_IGNORE_VM_BOUNDARY`): `true` stops a virtual machine run's own boundary meeting a confinement class, for every run; a VM run is then held to its runner's container classes. `false` (default) lets it count.
 - `runner.sandbox.requestRatio` (`WARDYN_SANDBOX_REQUEST_RATIO`): agent pod requests as a fraction of limits, in (0, 1]; empty (default) keeps requests equal to limits.
   - Below 1 the pod is Burstable and a pod over its memory request is an eviction and OOM-kill candidate under node pressure.
   - The proxy pod stays Guaranteed.
@@ -1085,6 +1086,7 @@ uiSandbox:
   - Empty (default) => no ConfigMap, system roots only.
 - `imageAdmission.registryAuthSecret`: optional name of an existing `kubernetes.io/dockerconfigjson` Secret (often the one `k8s.imagePullSecret` names), mounted read-only into wardynd with `WARDYN_REGISTRY_AUTH_FILE` pointing at it, so image signature checks can read private registries. Unset (default): nothing mounted, registries are read anonymously. Wardyn never creates the Secret or calls the Secrets API; an `env.WARDYN_REGISTRY_AUTH_FILE` wins. See [image signature checks](../../../docs/operations/image-signature-checks.md).
 - `imageAdmission.azureWorkloadIdentity`: `true` gives the pod its workload identity from `secretStore.azure.tenantId` and `clientId` without Key Vault, so the proxy image proof can read `k8s.proxyImage` on `<name>.azurecr.io` when `registryAuthSecret` has no entry for it. A Key Vault workload-identity install does that already, even with `false`. Default `false`.
+- `imageAdmission.azureWorkloadIdentityRegistries`: `<name>.azurecr.io` registries (no port) that image signature checks read with the pod's workload identity when `registryAuthSecret` has no entry. Sets `WARDYN_REGISTRY_ACR_IDENTITY_HOSTS`; needs the identity (`azureWorkloadIdentity`, or Key Vault workload identity) and AcrPull on each. Default empty.
 - `kek.domains`: a map from key-domain name to `transit: {key, role}` or `azurekv: {key, signingKey, clientId}`, rendered to a ConfigMap and mounted read-only as `WARDYN_KEY_DOMAINS_FILE` — see [Key domains](#key-domains) above.
   - Empty (default) => no ConfigMap, every principal key under the credential key.
 - `awsSSOProxyInject`: `"on"` or empty. `"off"`, `"false"`, `"0"` were removed in 0.10.0 and `wardynd` refuses to start on them — see [docs/OPERATIONS.md "Removed in 0.10.0"](../../../docs/OPERATIONS.md#removed-in-0100).
@@ -1110,8 +1112,9 @@ uiSandbox:
   - **The chart default records nothing** until you set `env.WARDYN_RECORDING_STORE=pg` or turn on `persistence`; `wardyn setup status` shows it in the "Session recording" row.
   - With the store off, the console's Recordings screen shows "Session recording is disabled on this deployment".
   - wardynd's own default directory writes to the read-only root FS and would crash-loop the pod (it did, on 0.7.0's empty-dir spelling).
-  - The chart pins the store itself — not because `pg` is unsafe here (its casts are already readable from any replica), but because one replica, the default, needs no shared store (see `replicas` below; `ha.enabled` requires `pg`),
+  - The chart pins the store itself — not because `pg` is unsafe here (its casts are already readable from any replica), but because one replica, the default, needs no shared store (see [High availability](../../../docs/OPERATIONS.md#high-availability)),
     - so there is no HA reason to force the unbounded-by-default `pg` store on every install.
+    - `ha.enabled` takes `pg` or `off`; `pg` is needed to record.
   - Without the pin, wardynd's own process default (`pg`) would win instead, ignoring `WARDYN_RECORDING_DIR` and persisting every PTY asciicast into the control-plane database with `WARDYN_RECORDING_RETENTION_DAYS` defaulting to keep-forever.
   - An operator who wants that anyway can opt in with one key: `env.WARDYN_RECORDING_STORE=pg` (leave `persistence` off — the `pg` store needs no PVC).
   - The `<fullname>-data` claim has `helm.sh/resource-policy: keep`: turning `persistence` off (as HA requires) or `helm uninstall` keeps it and its recordings.

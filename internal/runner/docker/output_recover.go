@@ -9,7 +9,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strconv"
 
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -56,6 +58,19 @@ func (d *Driver) RecoverOutput(ctx context.Context, ref string, w io.Writer) err
 		return fmt.Errorf("docker: recover output: logs: %w", err)
 	}
 	defer rc.Close()
-	_, err = io.Copy(w, rc)
-	return err
+	copyTo, end := readFrame(w, mainProcFramed(c.Config))
+	_, err = io.Copy(copyTo, rc)
+	return end(err)
+}
+
+// mainProcFramed reports whether runAsMainProcess asked the agent's recorder to frame its terminal copy, which is
+// this container's log: labelRecFrame says, never the container's env, which an image's ENV can fill. A missing label
+// selects raw recovery; earlier drivers did not set this label, so on an older container an image's own
+// wardyn.rec-frame=true label also selects framed recovery.
+func mainProcFramed(cfg *container.Config) bool {
+	if cfg == nil {
+		return false
+	}
+	framed, err := strconv.ParseBool(cfg.Labels[labelRecFrame])
+	return err == nil && framed
 }

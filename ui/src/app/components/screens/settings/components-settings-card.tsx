@@ -17,7 +17,7 @@
 import * as React from "react";
 import { Loader2 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { HttpError } from "../../../lib/api/core";
 import { health } from "../../../lib/api/health";
 import { getErrorMessage } from "../../../lib/format";

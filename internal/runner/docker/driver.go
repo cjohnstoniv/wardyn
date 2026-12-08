@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
@@ -260,6 +261,11 @@ type Driver struct {
 	peersMu       sync.Mutex
 	peersFallback string
 	peersWarned   map[string]bool
+
+	// relayMu guards relayed, the proxy container each run's local model admission was opened for, and is held
+	// across each open and close at the relay, so a close for one proxy never ends another's (closeLocalModels).
+	relayMu sync.Mutex
+	relayed map[uuid.UUID]string
 
 	// vmCfg, set by EnableVM (wardyn-runnerd only), turns Linux VM sandboxes on; vms maps a VM's
 	// ref to its *vmRun; notVMs holds the refs found to be containers, until their teardown;

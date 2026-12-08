@@ -127,6 +127,8 @@ var meetRules = map[string]meetRule{
 	"confinement_floors.own_image":              {"raises nothing", "the higher class"},
 	"confinement_floors.self_defined_component": {"raises nothing", "the higher class"},
 	"confinement_floors.data_out_open":          {"raises nothing", "the higher class"},
+	"confinement_floors.ignore_vm_boundary":     {"false", "OR"},
+	"confinement_floors.strongest_offered":      {"false", "OR"},
 
 	"deny_components":      {"none; every component may attach", "union; the base's order, then the overlay's new ids"},
 	"deny_model_providers": {"none; every provider may serve", "union; the base's order, then the overlay's new ids"},

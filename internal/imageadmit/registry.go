@@ -78,6 +78,7 @@ const (
 	CauseServer       Cause = "server"    // 5xx, 429 or an unexpected status
 	CauseRefused      Cause = "refused"   // a target the client will not contact
 	CauseAuthFile     Cause = "auth_file" // the registry auth file could not be read when a credential was asked for
+	CauseIdentity     Cause = "identity"  // the workload identity could not get an Entra token
 )
 
 // Unavailable is a registry read that failed for a reason outside the image's content.
@@ -89,6 +90,7 @@ type Unavailable struct {
 	Host          string
 	Registry      string
 	HasCredential bool // a credential for Registry was configured (meaningful for CauseUnauthorized)
+	Identity      bool // the credential was wardynd's workload identity, not an auth file entry
 	Withheld      bool // the 401 came from another origin a redirect led to, where Registry's credential is never sent
 	Err           error
 }
@@ -116,6 +118,8 @@ func (u *Unavailable) Error() string {
 		return u.Registry + " was not contacted: it or an address it named is not one Wardyn contacts"
 	case CauseAuthFile:
 		return fmt.Sprintf("the credential for %s could not be looked up: %v", u.Registry, u.Err)
+	case CauseIdentity:
+		return fmt.Sprintf("the workload identity could not get an Entra token for %s: %v", u.Registry, u.Err)
 	}
 	if reason := u.ownReason(); reason != "" {
 		return fmt.Sprintf("%s could not be read: %s", u.Registry, reason)
@@ -626,7 +630,7 @@ func (c *RegistryClient) finish(resp *http.Response, ref Ref, limit int64, ch cr
 // unavailable is the read's failure, its HasCredential from the read's own credential choice.
 func (ch credChoice) unavailable(cause Cause, host string, ref Ref, err error) *Unavailable {
 	has := ch.src != nil || (ch.have && (ch.cred.Username != "" || ch.cred.IdentityToken != ""))
-	return &Unavailable{Cause: cause, Host: host, Registry: ref.Registry, HasCredential: has, Err: err}
+	return &Unavailable{Cause: cause, Host: host, Registry: ref.Registry, HasCredential: has, Identity: ch.src != nil, Err: err}
 }
 
 // credChoice is the credential one read uses, chosen once at its start: the auth file's entry for the registry
@@ -818,7 +822,7 @@ func (c *RegistryClient) identityToken(ctx context.Context, src repositoryTokenS
 	}
 	hc := *c.hc
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	tok, expires, err := src.repositoryToken(ctx, &hc, ref.Registry)
+	tok, expires, err := src.repositoryToken(ctx, &hc, ref.Registry, ref.Repo)
 	if err != nil {
 		return "", err
 	}
@@ -830,11 +834,11 @@ func (c *RegistryClient) identityToken(ctx context.Context, src repositoryTokenS
 	return header, nil
 }
 
-// repositoryTokenSource mints a repository's pull token itself (ACRIdentity), for the repositories it serves
-// when the auth file has no entry for their host.
+// repositoryTokenSource mints a repository's pull token itself (ACRIdentity, ACRRegistries), for the repositories
+// it serves when the auth file has no entry for their host.
 type repositoryTokenSource interface {
 	serves(host, repo string) bool
-	repositoryToken(ctx context.Context, hc *http.Client, registry string) (string, time.Time, error)
+	repositoryToken(ctx context.Context, hc *http.Client, registry, repo string) (string, time.Time, error)
 	invalidate(tok string, refresh bool)
 }
 

@@ -149,27 +149,60 @@ func componentEnvNames(def types.ComponentDefinition) []string {
 	return append(names, slices.Sorted(maps.Keys(def.Config))...)
 }
 
+// componentReplacesEnv is the tool variables dispatch sets as defaults (a toolchain's temp and cache directories, npm's included)
+// whose value a component's replaces. componentMergesEnv are the JVM options, where the component's options come first
+// and dispatch's follow after a space: the JVM keeps the last -D of a property, so Wardyn's proxy properties stay
+// authoritative on a conflict while the component's heap and other options still apply. Both apply only over
+// dispatch's own value and only for an organisation's component: a person's own saved or inline component never
+// changes a value dispatch set. A later component never writes over a name an earlier one wrote. The proxy and trust variables are in neither list, and GOPROXY and
+// GOSUMDB are not either: a value already set for them is never replaced, only the site's artifact redirect sets
+// them. The proxy and trust names are refused when a component is written (types.ValidComponentEnvName).
+var (
+	componentReplacesEnv = map[string]bool{"GOTMPDIR": true, "GOCACHE": true, "GOMODCACHE": true, types.NpmCacheEnv: true}
+	componentMergesEnv   = map[string]bool{"MAVEN_OPTS": true, "GRADLE_OPTS": true}
+)
+
+// componentEnvValue is the value a component's v for name k leaves in the sandbox environment, given the one there
+// (cur), whether a component already wrote k and whether the component is an organisation's; ok is false when v is
+// left out. A name dispatch left unset is v.
+func componentEnvValue(k, cur, v string, written, org bool) (value string, ok bool) {
+	switch {
+	case cur == "":
+		return v, true
+	case written || !org:
+		return "", false
+	case componentReplacesEnv[k]:
+		return v, true
+	case componentMergesEnv[k]:
+		return v + " " + cur, true
+	}
+	return "", false
+}
+
 // applyComponentConfigEnv writes the components' plain config into the sandbox
 // environment. It runs after every platform writer and immediately before
 // resolveEnvSecretGrants, and holds a key to that lane's rules: it never
 // replaces a variable dispatch already set to a non-empty value (the proxy
-// variables, the trust bundle, a toolchain's), and never sets a WARDYN_* or
-// model-provider variable. The gate refused the names it could at all three
-// doors; this is the same question asked where the value is written, where
-// the platform's own variables are known.
+// variables, the trust bundle, a toolchain's), except the tool variables of componentReplacesEnv, which a
+// organisation component's value replaces, and componentMergesEnv, which it extends. A name a component wrote is never
+// written by a later one. It never sets a WARDYN_* or model-provider variable. The gate refused the names it could
+// at all three doors; this is the same question asked where the value is written, where the platform's own
+// variables are known.
 //
 // A key left out is audited, one row per component (run.component_config.drop):
 // the person asked for a variable and is not getting it. The row names the
 // keys of an organisation's component and only counts a person's.
 func (s *Server) applyComponentConfigEnv(ctx context.Context, run types.AgentRun, config []componentConfig, sandboxEnv map[string]string) (orgConfigKeys []string) {
+	written := map[string]bool{} // the names a component has written, which a later component never writes over
 	for _, c := range config {
 		var dropped []string
 		for _, k := range slices.Sorted(maps.Keys(c.env)) {
-			if !validEnvVarName(k) || strings.HasPrefix(k, "WARDYN_") || modelEnvNames[k] || sandboxEnv[k] != "" {
+			v, ok := componentEnvValue(k, sandboxEnv[k], c.env[k], written[k], c.source == componentSourceOrg)
+			if !(validEnvVarName(k) || k == types.NpmCacheEnv) || strings.HasPrefix(k, "WARDYN_") || modelEnvNames[k] || !ok {
 				dropped = append(dropped, k)
 				continue
 			}
-			sandboxEnv[k] = c.env[k]
+			sandboxEnv[k], written[k] = v, true
 			if !c.selfDefined {
 				orgConfigKeys = append(orgConfigKeys, k)
 			}

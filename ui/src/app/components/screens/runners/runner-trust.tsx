@@ -9,7 +9,7 @@
 // security admin. Where a second person must approve, the change is held and the class stays as it was. The
 // server refuses every other combination, so the control offers only the two classes it will take.
 import * as React from "react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { PendingChangeError } from "../../../lib/api/core";
 import { governance } from "../../../lib/api/governance";
 import { runners as runnersApi } from "../../../lib/api/runners";

@@ -524,6 +524,33 @@ func TestScrubAWSConfigKeepsAPersonsSections(t *testing.T) {
 	}
 }
 
+// The scrub stages a rewritten config in a file of its own: a file already kept at <config>.wardyn-scrub survives, and
+// the staging file is gone once the rewrite ends.
+func TestScrubRewriteKeepsAFileAlreadyAtTheOldStagingName(t *testing.T) {
+	wardyn := "[sso-session wardyn]\nsso_start_url = https://start.example/\n\n[profile wardyn]\nsso_session = wardyn\n"
+	m, root := scrubOn(t, &fakeRunner{})
+	put(t, root, homePath(awsConfig), "[profile personal]\nregion = eu-west-1\n\n"+wardyn)
+	put(t, root, homePath(awsConfig)+".wardyn-scrub", "mine\n")
+	if rep := m.Scrub(context.Background(), ScrubAtStop); rep.Outcome == ScrubFailed {
+		t.Fatalf("scrub failed: %+v", rep)
+	}
+	if got := read(t, root, homePath(awsConfig)); got != "[profile personal]\nregion = eu-west-1\n\n" {
+		t.Fatalf("config =\n%q\nwant the person's section alone", got)
+	}
+	if got := read(t, root, homePath(awsConfig)+".wardyn-scrub"); got != "mine\n" {
+		t.Errorf("the file at the old staging name holds %q, want it untouched", got)
+	}
+	names, err := os.ReadDir(filepath.Dir(filepath.Join(root, homePath(awsConfig))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range names {
+		if strings.HasPrefix(e.Name(), "config.wardyn-scrub-") {
+			t.Errorf("staging file %s left behind", e.Name())
+		}
+	}
+}
+
 // A guest with no agent home still has its run's CA files removed from the trust directory, and the report counts
 // them.
 func TestScrubRemovesTheTrustDirCAWithoutAHome(t *testing.T) {

@@ -5,6 +5,8 @@ package api
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/cjohnstoniv/wardyn/internal/db"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -132,6 +135,44 @@ func TestSSHGateway_AnSFTPStartItsClientsCloseCutIsNotAFailedTransfer(t *testing
 			}
 			if n != 1 {
 				t.Errorf("%d ssh.sftp.transfer rows, want one: %s", n, auditDump(rec.snapshot(), run.ID))
+			}
+		})
+	}
+}
+
+// On Kubernetes an SSH exec into a task run whose agent has not started is refused with the sentence the command door
+// uses, and the runner is not called; a started agent, an interactive run and another substrate take the command.
+func TestSSHGateway_ExecWaitsForTheAgentToStartOnKubernetes(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		target  string
+		set     func(*types.AgentRun)
+		refused bool
+	}{
+		{"kubernetes, its agent not started", "k8s", func(*types.AgentRun) {}, true},
+		{"kubernetes, its agent started", "k8s", func(r *types.AgentRun) { r.AgentExecID = "wardyn-agent" }, false},
+		{"kubernetes, an interactive run", "k8s", func(r *types.AgentRun) { r.Interactive = true }, false},
+		{"docker, its agent not started", "docker", func(*types.AgentRun) {}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st, run, principal := sshOwnedRunningRun(t)
+			run.Task, run.Interactive, run.AgentExecID = "fix the failing test", false, ""
+			c.set(&run)
+			st.putRun(run)
+			var execs int
+			fr := &sshFakeRunner{execFn: func(runner.ExecSpec) (*runner.ExecSession, error) {
+				execs++
+				return nil, errors.New("exec refused by the stub") // ends the command before any channel traffic
+			}}
+			srv := New(Config{BaseCtx: testBaseCtx(t), Store: st, Runner: fr, Audit: &sshTestRecorder{}, RunnerTarget: c.target})
+			ch := &stubChannel{}
+			srv.bridgeSSHExec(t.Context(), run.ID, principal, ch, "true", nil)
+			got := strings.Contains(ch.stderr.String(), runExecAgentNotStartedMsg)
+			if got != c.refused {
+				t.Fatalf("stderr = %q, want the not-started sentence = %v", ch.stderr.String(), c.refused)
+			}
+			if want := map[bool]int{true: 0, false: 1}[c.refused]; execs != want {
+				t.Errorf("the runner was called %d times, want %d", execs, want)
 			}
 		})
 	}

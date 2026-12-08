@@ -8,7 +8,7 @@
 // The kill asks the server to end the run only while it has not started: a run that started after this view last read it
 // is refused, not torn down behind a confirm that said nothing was set up, and the toast says so.
 
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { isKillStartedRefusal } from "../../../lib/api/kill-started";
 import { runs as runsApi } from "../../../lib/api/runs";
 import { getErrorMessage } from "../../../lib/format";

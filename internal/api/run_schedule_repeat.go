@@ -517,6 +517,22 @@ func (s *Server) handleCreateRunSchedule(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusCreated, runScheduleViewOf(sc, false))
 }
 
+// runScheduleAfterNoChange reads the schedule again after a pause or resume that the store reported as changing
+// nothing: a concurrent pause, resume or delete won, and the row read before the call is no longer the state to
+// answer with. A schedule that is gone is the 404 any other read of it gets.
+func runScheduleAfterNoChange(w http.ResponseWriter, r *http.Request, st runScheduleStore, id uuid.UUID) (store.RunSchedule, bool) {
+	sc, err := st.GetRunSchedule(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErrorReason(w, http.StatusNotFound, reasonRunScheduleNotFound, runScheduleNotFoundMsg)
+		return store.RunSchedule{}, false
+	}
+	if err != nil {
+		writeServerError(w, r, "read run schedule", err)
+		return store.RunSchedule{}, false
+	}
+	return sc, true
+}
+
 // handlePauseRunSchedule is POST /run-schedules/{id}/pause, for the owner or an operator. A start already booked
 // stays booked: it is cancelled on the Runs board.
 func (s *Server) handlePauseRunSchedule(w http.ResponseWriter, r *http.Request) {
@@ -548,6 +564,8 @@ func (s *Server) handlePauseRunSchedule(w http.ResponseWriter, r *http.Request) 
 		sc.PausedAt, sc.PausedReason = &now, reason
 		s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r), "run.schedule.pause",
 			sc.ID.String(), "success", mustJSON(map[string]any{"reason": reason})))
+	} else if sc, ok = runScheduleAfterNoChange(w, r, st, sc.ID); !ok {
+		return
 	}
 	writeJSON(w, http.StatusOK, runScheduleViewOf(sc, sc.Owner != caller))
 }
@@ -604,6 +622,8 @@ func (s *Server) handleResumeRunSchedule(w http.ResponseWriter, r *http.Request)
 		sc = got
 		s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r), "run.schedule.resume",
 			sc.ID.String(), "success", mustJSON(map[string]any{"next_at": sc.NextAt})))
+	} else if sc, ok = runScheduleAfterNoChange(w, r, st, sc.ID); !ok {
+		return
 	}
 	writeJSON(w, http.StatusOK, runScheduleViewOf(sc, false))
 }

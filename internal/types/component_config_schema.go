@@ -370,7 +370,11 @@ func validateConfigBindings(fields []ConfigField, add func(string, string, ...an
 		if f.Kind == ConfigKindSecretRef && f.Bind.Target != ConfigBindSecret {
 			add(path, "a secret_ref field feeds a secret target")
 		}
-		if err := validComponentEnvName(f.Bind.Key); err != nil {
+		keyRule := validComponentEnvName
+		if f.Bind.Target == ConfigBindConfig {
+			keyRule = ValidComponentConfigKey
+		}
+		if err := keyRule(f.Bind.Key); err != nil {
 			add(path+".key", "%v", err)
 		} else if f.Bind.Target == ConfigBindConfig && ConfigKeyLooksSecret(f.Bind.Key) {
 			add(path+".key", "%q names a secret, and a config value is plain text: use a secret_ref field", f.Bind.Key)

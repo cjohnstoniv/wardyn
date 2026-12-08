@@ -405,7 +405,8 @@ func onlyComments(conf string) bool {
 
 // rewrite drops from an INI- or TOML-shaped file in the agent's home every section drop names, and
 // answers how many it dropped. The new content replaces the file through a rename, the agent's and at
-// the old mode, so a hard link to the old file is never written through.
+// the old mode, so a hard link to the old file is never written through. It stages the content in a new file
+// beside the old one, named <file>.wardyn-scrub-<random>, and leaves every other file in the home as it is.
 func (m MacScrub) rewrite(home *os.Root, rel string, drop func(section []string) bool) (int, error) {
 	b, err := readHomeFile(home, rel)
 	if err != nil || b == nil {
@@ -419,8 +420,9 @@ func (m MacScrub) rewrite(home *os.Root, rel string, drop func(section []string)
 	if err != nil {
 		return 0, err
 	}
-	tmp := rel + ".wardyn-scrub"
-	_ = home.Remove(tmp)
+	// A name of its own, made new (O_EXCL): a file the person keeps under any other name in the home is never
+	// replaced, and the only path removed below is the one this call created.
+	tmp := rel + ".wardyn-scrub-" + rand.Text()[:12]
 	f, err := home.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return 0, err

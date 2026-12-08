@@ -149,10 +149,10 @@ ssh <run-id>@<advertise-host> -p <port>
   address off `/healthz` and execs your local `ssh(1)` against it, so there is
   no connect string to copy.
 - It refuses a plain-http, non-loopback `--url` in every mode, before it reads `/healthz`; use `https://`.
-- With SSH tickets on it connects with no key, through a ticket of its own that opens a terminal only ([SSH tickets](#ssh-tickets)). `--print`, `--config` and `--json` still print the key form below, and `--key` connects with your key.
+- With SSH tickets on it connects with no key, through a ticket of its own that opens a terminal only ([SSH tickets](#ssh-tickets)). `--print` and `--config` show its `ssh-proxy` form; `--json` and `--key` keep the key form.
 - `wardyn run ssh --print <run-id>` emits that command
   instead of running it (for a script or a demo) and `--config` emits the
-  `ssh_config` block below — both byte-identical to what the card renders.
+  `ssh_config` block below — both byte-identical to what the card renders, tickets aside.
 - It is a separate command from `wardyn attach`, deliberately: `attach` mints a
   single-use ticket with your configured token (`WARDYN_TOKEN` or
   `WARDYN_ADMIN_TOKEN`) and carries it over a WebSocket.
@@ -324,7 +324,7 @@ Interactive runs, background-only runs, exec-less (krun) runtimes and deployment
 
 On Kubernetes, while a run holds its agent, a sync is refused unless its folder is on a volume the agent's container will mount. Those are the work folder (`/home/agent/work`) of a run with a disk size (`disk_mib`), and drives. A refused sync of the held folder fails the run at once. A Kubernetes runner older than 0.11.0 still copies the folder where the agent never sees it.
 
-`rsync`, `scp` and `wardyn run exec` are not checked this way; before the agent starts, copy with `wardyn sync`.
+`wardyn run exec` and `rsync` are refused on Kubernetes until the agent starts; `scp` over SFTP is not checked, so use `wardyn sync`.
 
 `rsync` works too, over `wardyn run ssh --config`'s `Host` block; add `--chmod=F644,D755` to pull. It applies none of the conflict, collision or size rules, so prefer `wardyn sync --pull`:
 

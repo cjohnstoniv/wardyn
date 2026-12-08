@@ -312,6 +312,39 @@ describe("App — where a token sign-in lands (#2493)", () => {
     await waitFor(() => expect(assign).toHaveBeenCalledWith("/runs"));
     expect(screen.queryByText("admin settings screen stub")).toBeNull();
   });
+
+  it("a second Sign out while the first logout is in flight sends no second logout (#4683)", async () => {
+    let releaseLogout: () => void = () => {};
+    const base = mockFetch({}).fetch;
+    const logout = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          releaseLogout = () => resolve(jsonResponse(200, {}));
+        }),
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: RequestInfo | URL, init?: RequestInit) => (String(url).includes("/auth/logout") ? logout() : base(url, init))),
+    );
+    renderAt("/admin/settings");
+    const user = userEvent.setup();
+    const header = await screen.findByRole("banner");
+    await waitFor(() => expect(within(header).getByText("cj")).toBeInTheDocument());
+    const headerButtons = within(header).getAllByRole("button");
+    const signOut = async () => {
+      await user.click(headerButtons[headerButtons.length - 1]);
+      await user.click(within(await screen.findByRole("menu")).getByText("Sign out"));
+    };
+    await signOut();
+    await waitFor(() => expect(logout).toHaveBeenCalledTimes(1));
+    // The shell stays mounted while the logout is out; the second click must be dropped.
+    await signOut();
+    expect(logout).toHaveBeenCalledTimes(1);
+
+    await act(async () => releaseLogout());
+    await screen.findByText("Admin token", { exact: true });
+    expect(logout).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("App — the nav badges across a sign-out (#2492)", () => {

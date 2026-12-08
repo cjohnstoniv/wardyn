@@ -26,14 +26,21 @@ type Hold = { list: HeldList; after: number; timer: ReturnType<typeof setTimeout
 // read numbered above after has landed for its list, or else when one does, or after READ_HOLD_MS.
 export function useReadHold() {
   const [held, setHeld] = React.useState<ReadonlySet<string>>(() => new Set());
+  // The same set, current at once: a second send in the same turn sees the first before React renders it.
+  const heldNow = React.useRef(new Set<string>());
   const holds = React.useRef(new Map<string, Hold>());
   const begun = React.useRef(0);
   const landed = React.useRef<Record<HeldList, number>>({ approvals: 0, elevation: 0 });
-  const mark = React.useCallback((id: string) => setHeld((cur) => new Set(cur).add(id)), []);
+  const mark = React.useCallback((id: string) => {
+    heldNow.current.add(id);
+    setHeld((cur) => new Set(cur).add(id));
+  }, []);
+  const isHeld = React.useCallback((id: string) => heldNow.current.has(id), []);
   const release = React.useCallback((id: string) => {
     const h = holds.current.get(id);
     if (h) clearTimeout(h.timer);
     holds.current.delete(id);
+    heldNow.current.delete(id);
     setHeld((cur) => {
       if (!cur.has(id)) return cur;
       const next = new Set(cur);
@@ -71,5 +78,5 @@ export function useReadHold() {
       map.clear();
     };
   }, []);
-  return { held, mark, release, begin, newestRead, landedAt, holdUntilRead };
+  return { held, isHeld, mark, release, begin, newestRead, landedAt, holdUntilRead };
 }

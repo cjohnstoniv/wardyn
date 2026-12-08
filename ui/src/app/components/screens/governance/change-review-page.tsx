@@ -19,7 +19,7 @@
 // CHANGE_APPROVALS (change-review-copy.ts); this file adds none.
 import * as React from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { HttpError } from "../../../lib/api/core";
 import { governance as api } from "../../../lib/api/governance";
 import { changeTarget } from "../../../lib/change-review";

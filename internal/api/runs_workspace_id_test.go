@@ -70,8 +70,8 @@ func TestSeedRequestWorkspace(t *testing.T) {
 	// A migrated container-kind workspace is now an ephemeral source + a custom
 	// BaseImage (0029). seedRequestWorkspace itself no longer refuses it — it
 	// seeds req.Image from BaseImage exactly as an explicit --image would set
-	// it — but the SAME validateImageBuildRequest gate its real callers
-	// (handleCreateRun, handlePreflightRun) run immediately afterward still
+	// it — but the SAME image check (imageBuildRefusal, which its real callers'
+	// fold answers in stepImageBuild, after the floor and placement) still
 	// refuses it when no ImageBuilder is wired, so the end-to-end refusal
 	// survives, just split across the two functions.
 	t.Run("container-shaped workspace seeds req.Image, still gated on the image builder", func(t *testing.T) {

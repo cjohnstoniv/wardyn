@@ -18,8 +18,8 @@
 //
 // The honesty rule this block is built around: a cause this build does not
 // recognise renders the state and the audit link ALONE, unless the run ROW
-// itself carries a real reason (run.failure_hint, D9's pre-agent-start class
-// — a mount failure etc. that never reaches the audit trail at all). No
+// itself carries a real reason (run.failure_hint, the operator-facing reason: a
+// start failure such as a mount failure that never reaches the audit trail, or why its agent ended). No
 // INVENTED reason either way, and the "What to do" list is dropped rather
 // than filled with generic advice — a wrong instruction costs an operator
 // more than no instruction. review R-01: failure_hint's header chip

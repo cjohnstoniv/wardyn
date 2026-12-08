@@ -313,7 +313,7 @@ export function CitadelHud({ model, nav, prefs, live, baseCurrent, children }: C
             }}
           />
           {hits.length > 0 && (
-            <ul aria-label={C.SEARCH_PLACEHOLDER} className="flex flex-wrap gap-1">
+            <ul aria-label={security ? C.SEARCH_PLACEHOLDER : C.SEARCH_PLACEHOLDER_UNIT} className="flex flex-wrap gap-1">
               {hits.map((id) => (
                 <li key={id}>
                   <button type="button" data-hit={id} className={SWITCH} onClick={() => nav.onPick(id)}>

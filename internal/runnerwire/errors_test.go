@@ -27,6 +27,7 @@ func TestErrorCodeToSentinelMap(t *testing.T) {
 		"folder_pass_busy":       runner.ErrFolderPassBusy,
 		"proxy_fenced":           runner.ErrProxyFenced,
 		"proxy_generation_newer": runner.ErrProxyGenerationNewer,
+		"proxy_replace_failed":   runner.ErrProxyReplaceFailed,
 		"observe_unsupported":    runner.ErrObserveUnsupported,
 		"narrow_unsupported":     runner.ErrNarrowUnsupported,
 		"narrow_refused":         runner.ErrNarrowRefused,
@@ -104,5 +105,29 @@ func TestTeardownConfirmingIsTheLastCode(t *testing.T) {
 	}
 	if c := ErrorFor(errors.Join(runner.ErrTeardownConfirming, runner.ErrSandboxGone)).Code; c != CodeSandboxGone {
 		t.Fatalf("a chain with both = %q, want %q", c, CodeSandboxGone)
+	}
+}
+
+// A replace that removed the old proxy keeps its code over any other sentinel in the chain, and crosses the wire as
+// a chain the organisation's live-run decision (errors.Is ErrProxyReplaceFailed) still recognises.
+func TestProxyReplaceFailedIsTheFirstCode(t *testing.T) {
+	if first := codeSentinels[0]; first.code != CodeProxyReplaceFailed {
+		t.Fatalf("first code = %q, want %q", first.code, CodeProxyReplaceFailed)
+	}
+	sent := errors.Join(fmt.Errorf("%w: %w", runner.ErrProxyReplaceFailed, errors.New("docker: start proxy: boom")), runner.ErrSandboxGone)
+	wire := ErrorFor(sent)
+	if wire.Code != CodeProxyReplaceFailed {
+		t.Fatalf("a chain with both = %q, want %q", wire.Code, CodeProxyReplaceFailed)
+	}
+	b, err := json.Marshal(Reply{Error: wire})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rep Reply
+	if err := json.Unmarshal(b, &rep); err != nil {
+		t.Fatal(err)
+	}
+	if got := rep.Error.Err(); !errors.Is(got, runner.ErrProxyReplaceFailed) || errors.Is(got, runner.ErrReviveUnsupported) {
+		t.Fatalf("round trip = %v, want ErrProxyReplaceFailed and nothing it was not", got)
 	}
 }

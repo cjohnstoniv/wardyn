@@ -9,7 +9,7 @@
 // until it is in a pool, so each runner says which of the person's pools it is in and offers the rest.
 import * as React from "react";
 import { useNavigate } from "react-router-dom";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { runnerPools } from "../../../lib/api/runner-pools";
 import { getErrorMessage } from "../../../lib/format";
 import type { RemoteRunnerView, RunnerPoolMemberView } from "../../../lib/types/runner-pools";

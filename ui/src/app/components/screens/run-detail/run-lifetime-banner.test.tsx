@@ -456,6 +456,53 @@ describe("RunLifetimeBanner — paused", () => {
     await waitFor(() => expect(screen.queryByTestId("run-lifetime-failure")).toBeNull());
   });
 
+  describe("a failed Resume belongs to the pause it was sent for", () => {
+    const pausedAt = new Date(NOW - 60_000).toISOString();
+    const inProgress = () => new HttpError(409, "a resume is already under way", "run_resume_in_progress");
+    const failed = async (run: RunDetail) => {
+      const user = userEvent.setup({ pointerEventsCheck: 0 });
+      resumeRunMock.mockRejectedValueOnce(inProgress());
+      const view = renderBanner(run);
+      await user.click(screen.getByRole("button", { name: "Resume now" }));
+      expect(await screen.findByTestId("run-lifetime-failure")).toHaveTextContent("Couldn't resume this run");
+      const again = (next: RunDetail) =>
+        view.rerender(
+          <OperatorProvider operator principal={OWNER}>
+            <RunLifetimeBanner run={next} pending={[]} onChanged={() => {}} />
+          </OperatorProvider>,
+        );
+      return again;
+    };
+
+    it("stays while the fetched record still holds that pause", async () => {
+      const run = detail({ paused_at: pausedAt, paused_reason: "manual" });
+      const again = await failed(run);
+      again({ ...run });
+      expect(screen.getByTestId("run-lifetime-failure")).toBeInTheDocument();
+    });
+
+    it("goes when the fetched record shows the run resumed", async () => {
+      const run = detail({ paused_at: pausedAt, paused_reason: "manual" });
+      const again = await failed(run);
+      again(detail({ paused_at: undefined, paused_reason: undefined }));
+      expect(screen.queryByTestId("run-lifetime-failure")).toBeNull();
+    });
+
+    it("goes when the run is lost, though its pause markers stay", async () => {
+      const run = detail({ paused_at: pausedAt, paused_reason: "manual" });
+      const again = await failed(run);
+      again({ ...run, lost_at: new Date(NOW - 1_000).toISOString(), lost_reason: "outage" });
+      expect(screen.queryByTestId("run-lifetime-failure")).toBeNull();
+    });
+
+    it("does not come back for a later pause, and goes for it", async () => {
+      const run = detail({ paused_at: pausedAt, paused_reason: "idle" });
+      const again = await failed(run);
+      again(detail({ paused_at: new Date(NOW - 5_000).toISOString(), paused_reason: "idle" }));
+      expect(screen.queryByTestId("run-lifetime-failure")).toBeNull();
+    });
+  });
+
   it("clicking Resume now calls resumeRun", async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     const onChanged = vi.fn();

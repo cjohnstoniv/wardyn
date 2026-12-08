@@ -522,6 +522,9 @@ func requestedScopeHost(scope json.RawMessage) string {
 // the cutoff, or whose own ExpiresAt has passed, emitting one audit event per
 // expiration. Returns the count expired. The cutoff is the deployment's
 // ceiling and binds every row regardless of its run's wait.
+//
+// Kept without a production caller: the sweeper takes ExpireStaleByKind, and this is the count-only form the sweep's
+// tests (expire_sweep_test.go, approval_test.go) pin its contract through.
 func ExpireStale(ctx context.Context, st Store, olderThan time.Duration) (int, error) {
 	n, _, err := ExpireStaleByKind(ctx, st, olderThan)
 	return n, err

@@ -20,7 +20,7 @@
 // themselves, with the form exactly as it stood; this hook never calls it
 // for them.
 import * as React from "react";
-import { toast } from "sonner";
+import { toast } from "../../../../lib/account-toasts";
 import { ADO } from "../../../../lib/ado-entra-copy";
 import { getAuthGeneration, HttpError, onAuthChange } from "../../../../lib/api/core";
 import { isGitCredentialRefusal } from "../../../../lib/api/runs";

@@ -30,10 +30,13 @@ export function CredentialsWidget({
   ado?: { runId: string; paused: boolean; live: boolean };
 }) {
   const minted = audit.filter((e) => e.action === "credential.mint" && e.outcome === "success");
-  // The per-person Azure DevOps lane's decline (run.ado_lane.skip): the
-  // approved sentence for the row's reason code, or the row's own detail for a
-  // code this console does not know.
-  const adoDeclineRow = audit.find((e) => e.action === "run.ado_lane.skip")?.data;
+  // The per-person Azure DevOps lane's decline (run.ado_lane.skip), else a skipped
+  // az sign-in (run.ado_cli.skip): the approved sentence for the row's reason
+  // code, or the row's own detail for a code this console does not know (every
+  // az sign-in code).
+  const adoDeclineRow = (
+    audit.find((e) => e.action === "run.ado_lane.skip") ?? audit.find((e) => e.action === "run.ado_cli.skip")
+  )?.data;
   const adoDeclinePhrase =
     typeof adoDeclineRow?.reason === "string" ? ADO_PAT.LANE_DECLINE_REASON[adoDeclineRow.reason] : undefined;
   const adoDecline = adoDeclinePhrase ? ADO_PAT.LANE_DECLINED(adoDeclinePhrase) : adoDeclineRow?.detail;

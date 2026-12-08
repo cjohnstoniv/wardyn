@@ -360,6 +360,13 @@ describe("Waiting on you — the tab's body", () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });
     expect(screen.getByText("Reach w1.example.com")).toBeInTheDocument();
+    expect(screen.getByText(DECIDERS_INBOX.UNAVAILABLE)).toBeInTheDocument();
+    // The next read that lands takes the notice away.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(screen.queryByText(DECIDERS_INBOX.UNAVAILABLE)).not.toBeInTheDocument();
+    expect(screen.getByText("Reach w1.example.com")).toBeInTheDocument();
   });
 });
 
@@ -701,6 +708,35 @@ const expectGone = () => {
       await waitFor(() => expect(toastError).toHaveBeenCalled());
       expect(toastError.mock.calls[0][1]).toEqual({ description: RULES_UNREADABLE.AFTER_REFUSAL });
       waitingMock.mockImplementation(async () => ({ rows: mockWaiting, truncated: mockTruncated }));
+    });
+
+    it("gives no hint from the Waiting on you list once that tab is off and its read was skipped (#4688)", async () => {
+      mockKnows = true;
+      mockWaiting = [others("w1", { decidable: true })];
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      approveMock.mockRejectedValueOnce(new HttpError(403, "above the rule", "decision_scope_above_rule"));
+      const view = renderScreen({ url: "/approvals?tab=waiting" });
+      await screen.findByText("Reach w1.example.com");
+      await userEvent.click(screen.getByRole("button", { name: /^approve$/i }));
+      const dialog = await screen.findByRole("dialog");
+      setField(within(dialog).getByRole("textbox"), "checked it");
+      // The list marks the request, then the tab goes off (a security operator has no such list): later refreshes skip its read.
+      mockWaiting = [others("w1", { decidable: true, rules_unreadable: true })];
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      view.rerender(
+        <OperatorProvider operator={false} securityOperator={true}>
+          <RoleProvider role="user">
+            <MemoryRouter initialEntries={["/approvals?tab=waiting"]}>
+              <ApprovalsScreen />
+              <LocationProbe />
+            </MemoryRouter>
+          </RoleProvider>
+        </OperatorProvider>,
+      );
+      await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^approve$/i }));
+      // The ordinary refusal toast marks the end of the error path; the hint must not have been shown by then.
+      await waitFor(() => expect(toastError).toHaveBeenCalledWith(DECIDERS_INBOX.TOAST_SCOPE_ABOVE_RULE, { description: "above the rule" }));
+      expect(toastError.mock.calls.some((c) => (c[1] as { description?: string } | undefined)?.description === RULES_UNREADABLE.AFTER_REFUSAL)).toBe(false);
     });
 
     it("keeps the narrowing when an older read comes back late", async () => {

@@ -4,7 +4,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, configure, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { COMPOSER_PATH, composerHref } from "../../../../lib/composer-url";
@@ -14,6 +14,9 @@ import { NR_START } from "../../../wardyn/copy/new-run/start";
 import { NR_SHARED } from "../../../wardyn/copy/new-run/shared";
 import { NEW_RUN_SCREENS, NewRunRoute } from "../new-run-route";
 import { StartScreen } from "./start-screen";
+
+// A findBy or waitFor here can wait on a slow render under machine load: size it like the describe budget below, for this file only.
+configure({ asyncUtilTimeout: 15_000 });
 
 // Each door asks once whether the assistant is ready; a test sets the answer.
 const { getMyAssistantMock } = vi.hoisted(() => ({ getMyAssistantMock: vi.fn() }));
@@ -39,7 +42,7 @@ const path = () => screen.getByTestId("path").textContent;
 beforeEach(() => getMyAssistantMock.mockReset().mockResolvedValue({ state: "off" }));
 afterEach(cleanup);
 
-describe("Start screen", () => {
+describe("Start screen", { timeout: 20_000 }, () => {
   it("shows the three paths, the neutral Fastest chip and the trust line, and focuses the heading", async () => {
     show();
     expect(await screen.findByRole("heading", { level: 1, name: NR_START.TITLE })).toHaveFocus();

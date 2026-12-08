@@ -323,6 +323,10 @@ func (m *meeter) meetConfinementFloors(o *types.ConfinementFloors) {
 			m.widen("confinement_floors."+f.name, "%q is below the base's %q", f.ov, *f.base)
 		}
 	}
+	// Ignoring a VM's own boundary is the stricter value, so either side's true is kept; an overlay's false is
+	// absence, never a widening.
+	b.IgnoreVMBoundary = b.IgnoreVMBoundary || o.IgnoreVMBoundary
+	b.StrongestOffered = b.StrongestOffered || o.StrongestOffered
 	if b == (types.ConfinementFloors{}) {
 		l.ConfinementFloors = nil
 		return

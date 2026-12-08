@@ -182,6 +182,7 @@ describe("ruleSourceLabel", () => {
       tone: "danger",
     });
     expect(ruleSourceLabel("brokered:git:push-held")).toEqual({ label: "Push refused — not approved", tone: "danger" });
+    expect(ruleSourceLabel("brokered:git:push-held-resend")).toEqual({ label: "Push refused — resend it", tone: "danger" });
     expect(ruleSourceLabel("brokered:git:push-too-large")).toEqual({
       label: "Push refused — too large to inspect",
       tone: "danger",

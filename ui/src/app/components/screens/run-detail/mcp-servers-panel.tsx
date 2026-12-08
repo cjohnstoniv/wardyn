@@ -9,7 +9,7 @@
 // is already stopped or failed (the same two predicates the server's routes use). A refusal is shown as the server
 // words it. The list is read on the Output read's own cadence, and only while the run lives.
 import * as React from "react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { HttpError } from "../../../lib/api/core";
 import { runMcp, type RunMCPServer } from "../../../lib/api/run-mcp";
 import { runs } from "../../../lib/api/runs";

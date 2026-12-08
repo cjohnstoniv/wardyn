@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -243,6 +244,50 @@ func TestAdmitUnavailableSentences(t *testing.T) {
 				t.Fatalf("detail = %q (error %v), want %q", v.Detail, err, tc.want)
 			}
 		})
+	}
+}
+
+// A read made with wardynd's workload identity names the identity and the role it needs, never the auth file; an
+// Entra failure is its own cause, and its sentence is fixed text: the member never sees the error, which can hold
+// the token file's path or the tenant.
+func TestUnavailableDetailNamesWorkloadIdentity(t *testing.T) {
+	const h = "registry.corp.example"
+	refused := &imageadmit.Unavailable{Cause: imageadmit.CauseUnauthorized, Host: h, Registry: h, HasCredential: true, Identity: true}
+	forbidden := &imageadmit.Unavailable{Cause: imageadmit.CauseForbidden, Host: h, Registry: h, HasCredential: true, Identity: true}
+	entraDown := &imageadmit.Unavailable{Cause: imageadmit.CauseIdentity, Host: h, Registry: h, Identity: true,
+		Err: errors.New(`open /var/run/secrets/azure/tokens/azure-identity-token: no such file; tenant 11111111-2222-3333-4444-555555555555`)}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"401 for the identity", refused, h + " refused wardynd's workload identity: grant it AcrPull on the registry (Container Registry Repository Reader in ABAC mode)"},
+		{"403 for the identity", forbidden, h + " answered 403 to wardynd's workload identity: it needs AcrPull on the registry, and the registry's network rules must allow wardynd"},
+		{"Entra failure", entraDown, "wardynd's workload identity could not get an Entra token for " + h + ": the operator must check the workload identity setup"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, a, _ := signedImage(t)
+			f.setErr("Manifest:1.4", tc.err)
+			v, err := admit(t, a, compile(t, s, corpCI()), ref)
+			wantReason(t, v, imageadmit.AdmissionUnavailable)
+			if err == nil || v.Detail != tc.want || strings.Contains(v.Detail, "WARDYN_REGISTRY_AUTH_FILE") {
+				t.Fatalf("detail = %q (error %v), want %q", v.Detail, err, tc.want)
+			}
+			for _, leak := range []string{"/var/run", "11111111", "azure-identity-token"} {
+				if strings.Contains(v.Detail, leak) {
+					t.Errorf("the member's detail carries %q: %q", leak, v.Detail)
+				}
+			}
+		})
+	}
+	if got := imageadmit.LogCause(entraDown); got != "identity" {
+		t.Errorf("LogCause = %q, want identity", got)
+	}
+	if got := imageadmit.LogDetail(entraDown); !strings.Contains(got, "azure-identity-token") || !strings.Contains(got, "11111111") {
+		t.Errorf("LogDetail = %q, want the underlying error for the operator's log", got)
+	}
+	if got := imageadmit.LogDetail(refused); got != "" {
+		t.Errorf("LogDetail of a 401 = %q, want none", got)
 	}
 }
 

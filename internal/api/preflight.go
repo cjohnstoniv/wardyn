@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -33,6 +34,9 @@ type preflightResponse struct {
 	// ConfinementRaiseCause says the blast-radius floor lifted that class to CC3. Closed vocabulary, one value
 	// today: blast_radius_floor. Absent when it did not (the class the request named or the default stood).
 	ConfinementRaiseCause string `json:"confinement_raise_cause,omitempty"`
+	// ConfinementBoundary is what enforces EnforcedConfinementClass: "vm" for a virtual machine run, whose own
+	// boundary can meet CC3, else "container".
+	ConfinementBoundary string `json:"confinement_boundary,omitempty"`
 	// RiskAssessment/OverallRisk are composer.Grade/OverallLevel run on this run's
 	// resolved spec — the IDENTICAL grader compose.go runs for the AI Run
 	// Composer's Review (composeResponse carries the same two fields under the
@@ -158,7 +162,7 @@ func (s *Server) refusePreflightRate(w http.ResponseWriter, r *http.Request) boo
 // answer (a runner that is offline included), is nil — the default then stays
 // at the policy minimum and Review never refuses on it (handlePreflightRun).
 func (s *Server) advertisedConfinement(ctx context.Context, req createRunRequest) []types.ConfinementClass {
-	classes, _ := s.advertisedConfinementRead(ctx, req)
+	classes, _, _ := s.advertisedConfinementRead(ctx, req)
 	return classes
 }
 
@@ -409,7 +413,7 @@ func (s *Server) handlePreflightRun(w http.ResponseWriter, r *http.Request) {
 	// The autonomy gate's own sentences, as create carries them (runs.go), so Review shows a derived hold, then the
 	// sentence naming the confinement floors that raised the run's minimum class (one statement: the handler is at
 	// the function-length gate).
-	warnings = append(append(warnings, f.autonomyWarns...), confinementRaisedWarning(traitFloor(*f.req, f.carriedImage, f.wsRefs, f.comps, f.spec, f.ceiling))...)
+	warnings = append(append(warnings, f.autonomyWarns...), confinementRaisedWarning(f.confinementStrongest.warning(traitFloor(*f.req, f.carriedImage, f.wsRefs, f.comps, f.spec, f.ceiling)))...)
 	// …and create's managed-settings sentence. A pooled run is read as the queued path reads it, against
 	// every runner it could take; otherwise against the runner create would bind: the named one, or the
 	// deployment's executor.
@@ -430,6 +434,7 @@ func (s *Server) handlePreflightRun(w http.ResponseWriter, r *http.Request) {
 	resp := preflightResponse{
 		SetupItems:               items,
 		EnforcedConfinementClass: enforced,
+		ConfinementBoundary:      confinementBoundary(types.MachineKind(f.req.MachineKind)),
 		RiskAssessment:           riskItems,
 		OverallRisk:              overallRisk,
 		Warnings:                 warnings,
@@ -506,6 +511,43 @@ type credentialSetupWriter struct {
 type preflightCredentialRefusal struct {
 	errorBody
 	SetupItems []SetupItem `json:"setup_items,omitempty"`
+}
+
+// preflightImageRefusal is preflight's 400 for an image that is not registered or cannot be built: the
+// envelope, and the facts a caller needs to act on the floor the image would then have to meet. They say the
+// class the run would get (enforced_confinement_class), why it was raised (confinement_raise_cause,
+// confinement_raised_by), and whether the target's advertised classes hold it (confinement_class_offered):
+// create refuses a class the runner lacks before the image, but a dry run only reports it, so a caller
+// that reads the 400 alone would otherwise register the image and meet that refusal at launch. The keys are
+// additive; a console or CLI that does not read them shows the envelope.
+type preflightImageRefusal struct {
+	errorBody
+	EnforcedConfinementClass types.ConfinementClass `json:"enforced_confinement_class"`
+	ConfinementRaiseCause    string                 `json:"confinement_raise_cause,omitempty"`
+	ConfinementRaisedBy      []string               `json:"confinement_raised_by,omitempty"`
+	// ConfinementClassOffered is nil when the fold did not read the target's classes, or the target
+	// advertises none (a control plane with no executor, which create does not hold to a class either).
+	ConfinementClassOffered *bool `json:"confinement_class_offered,omitempty"`
+}
+
+// confinementClassOffered reports whether the classes the fold read for the target hold enforced; nil when
+// nothing was read or the target advertises no class.
+func confinementClassOffered(read bool, classes []types.ConfinementClass, enforced types.ConfinementClass) *bool {
+	if !read || len(classes) == 0 {
+		return nil
+	}
+	offered := slices.Contains(classes, enforced)
+	return &offered
+}
+
+// writePreflightImageRefusal answers refusal with preflightImageRefusal and reports whether it wrote; nil
+// writes nothing.
+func writePreflightImageRefusal(w http.ResponseWriter, refusal *runRefusal, enforced types.ConfinementClass, cause string, by []string, offered *bool) bool {
+	if refusal == nil {
+		return false
+	}
+	writeJSON(w, refusal.status, preflightImageRefusal{refusal.body, enforced, cause, by, offered})
+	return true
 }
 
 // withRenewWarning is warns with the note of an expired but renewable session added, when the check did not renew it.

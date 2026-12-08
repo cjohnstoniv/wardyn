@@ -154,16 +154,125 @@ func TestTraitFloor(t *testing.T) {
 }
 
 // TestTraitFloorNamesAreTheFieldNames: the names TraitFloor gives are the ConfinementFloors json names in field
-// order, so what a run records and what a profile sets are one closed set.
+// order, so what a run records and what a profile sets are one closed set. Only the class fields are traits; a
+// switch such as ignore_vm_boundary floors nothing.
 func TestTraitFloorNamesAreTheFieldNames(t *testing.T) {
 	var want []string
 	ft := reflect.TypeOf(types.ConfinementFloors{})
 	for i := range ft.NumField() {
+		if ft.Field(i).Type != reflect.TypeOf(types.ConfinementClass("")) {
+			continue
+		}
 		name, _, _ := strings.Cut(ft.Field(i).Tag.Get("json"), ",")
 		want = append(want, name)
 	}
 	all := &types.ConfinementFloors{OwnImage: types.CC3, SelfDefinedComponent: types.CC3, DataOutOpen: types.CC3}
 	if _, by := TraitFloor("", all, ConfinementTraits{OwnImage: true, SelfDefinedComponent: true, DataOutOpen: true}); !slices.Equal(by, want) {
 		t.Errorf("names = %v, want the json names %v", by, want)
+	}
+}
+
+// TestMeetConfinementFloorsIgnoreVMBoundary: ignore_vm_boundary is kept when either side sets it, an overlay's
+// false is absence and never drops the base's true, and no result is wider than its base.
+func TestMeetConfinementFloorsIgnoreVMBoundary(t *testing.T) {
+	on := types.ConfinementFloors{IgnoreVMBoundary: true}
+	for _, tc := range []struct {
+		name string
+		base *types.ConfinementFloors
+		ov   types.ConfinementFloors
+		want *types.ConfinementFloors
+	}{
+		{"set on the base only", &on, types.ConfinementFloors{}, &on},
+		{"set on the overlay only", nil, on, &on},
+		{"an overlay floor beside the base's true", &on, types.ConfinementFloors{OwnImage: types.CC3},
+			&types.ConfinementFloors{OwnImage: types.CC3, IgnoreVMBoundary: true}},
+		{"set on neither", nil, types.ConfinementFloors{}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := Authority{Limits: types.GovernanceLimits{ConfinementFloors: tc.base}}
+			got := mustApply(t, base, limitsOverlay(types.LimitsOverlay{ConfinementFloors: &tc.ov}))
+			if !reflect.DeepEqual(got.Limits.ConfinementFloors, tc.want) {
+				t.Errorf("floors = %+v, want %+v", got.Limits.ConfinementFloors, tc.want)
+			}
+			if !Leq(got.Ceiling, base.Ceiling, got.Limits, base.Limits) {
+				t.Errorf("the result %+v is wider than its base %+v", got.Limits.ConfinementFloors, tc.base)
+			}
+		})
+	}
+}
+
+// TestLeqConfinementFloorsIgnoreVMBoundary: true is the stricter value, so dropping the base's true is a
+// widening and adding it is a narrowing.
+func TestLeqConfinementFloorsIgnoreVMBoundary(t *testing.T) {
+	var spec types.RunPolicySpec
+	limits := func(f *types.ConfinementFloors) types.GovernanceLimits {
+		return types.GovernanceLimits{ConfinementFloors: f}
+	}
+	on := &types.ConfinementFloors{IgnoreVMBoundary: true}
+	for _, tc := range []struct {
+		name string
+		a, b *types.ConfinementFloors
+		want bool
+	}{
+		{"dropped is wider", &types.ConfinementFloors{}, on, false},
+		{"removed with the floors is wider", nil, on, false},
+		{"kept is within", on, on, true},
+		{"added is narrower", on, nil, true},
+	} {
+		if got := Leq(spec, spec, limits(tc.a), limits(tc.b)); got != tc.want {
+			t.Errorf("%s: Leq = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestMeetConfinementFloorsStrongestOffered: strongest_offered is kept when either side sets it, and an overlay's
+// false never drops the base's true.
+func TestMeetConfinementFloorsStrongestOffered(t *testing.T) {
+	on := types.ConfinementFloors{StrongestOffered: true}
+	for _, tc := range []struct {
+		name string
+		base *types.ConfinementFloors
+		ov   types.ConfinementFloors
+		want *types.ConfinementFloors
+	}{
+		{"set on the base only", &on, types.ConfinementFloors{}, &on},
+		{"set on the overlay only", nil, on, &on},
+		{"beside an overlay floor", &on, types.ConfinementFloors{DataOutOpen: types.CC2},
+			&types.ConfinementFloors{DataOutOpen: types.CC2, StrongestOffered: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := Authority{Limits: types.GovernanceLimits{ConfinementFloors: tc.base}}
+			got := mustApply(t, base, limitsOverlay(types.LimitsOverlay{ConfinementFloors: &tc.ov}))
+			if !reflect.DeepEqual(got.Limits.ConfinementFloors, tc.want) {
+				t.Errorf("floors = %+v, want %+v", got.Limits.ConfinementFloors, tc.want)
+			}
+			if !Leq(got.Ceiling, base.Ceiling, got.Limits, base.Limits) {
+				t.Errorf("the result %+v is wider than its base %+v", got.Limits.ConfinementFloors, tc.base)
+			}
+		})
+	}
+}
+
+// TestLeqConfinementFloorsStrongestOffered: dropping the base's strongest_offered is a widening; adding it is a
+// narrowing.
+func TestLeqConfinementFloorsStrongestOffered(t *testing.T) {
+	var spec types.RunPolicySpec
+	limits := func(f *types.ConfinementFloors) types.GovernanceLimits {
+		return types.GovernanceLimits{ConfinementFloors: f}
+	}
+	on := &types.ConfinementFloors{StrongestOffered: true}
+	for _, tc := range []struct {
+		name string
+		a, b *types.ConfinementFloors
+		want bool
+	}{
+		{"dropped is wider", &types.ConfinementFloors{OwnImage: types.CC3}, on, false},
+		{"removed with the floors is wider", nil, on, false},
+		{"kept is within", on, on, true},
+		{"added is narrower", on, nil, true},
+	} {
+		if got := Leq(spec, spec, limits(tc.a), limits(tc.b)); got != tc.want {
+			t.Errorf("%s: Leq = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

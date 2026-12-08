@@ -5,7 +5,7 @@
 
 import * as React from "react";
 import { Loader2 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../lib/account-toasts";
 import { workspaces as api } from "../../lib/api/workspaces";
 import { modelProviders as modelProvidersApi, type ModelProvider } from "../../lib/api/model-providers";
 import { getErrorMessage } from "../../lib/format";

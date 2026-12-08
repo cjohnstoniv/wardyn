@@ -8,7 +8,7 @@
 // person's computer is never offered, because the server never lists it to them.
 import * as React from "react";
 import { Loader2 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { runnerPools } from "../../../lib/api/runner-pools";
 import { getErrorMessage } from "../../../lib/format";
 import type { RemoteRunnerView, RunnerKind } from "../../../lib/types/runner-pools";

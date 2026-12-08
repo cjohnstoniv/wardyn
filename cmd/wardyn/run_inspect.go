@@ -74,7 +74,7 @@ func runGetCmd(client clientFn) *cobra.Command {
 			tw := newTab(cmd.OutOrStdout())
 			fmt.Fprintln(tw, "ID\tAGENT\tREPO\tCC\tSTATE\tIMAGE\tCREATED")
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-				run.ID, run.Agent, run.Repo, run.ConfinementClass, run.State,
+				run.ID, run.Agent, run.Repo, run.ConfinementClass, runStateCell(run),
 				run.Image, run.CreatedAt.Format(time.RFC3339))
 			if err := tw.Flush(); err != nil {
 				return err
@@ -89,7 +89,7 @@ func runGetCmd(client clientFn) *cobra.Command {
 			if line := serviceLine(run, time.Now()); line != "" {
 				fmt.Fprintf(cmd.OutOrStdout(), "\n%s\n", line)
 			}
-			// A run the per-person Azure DevOps lane declined says why (run.ado_lane.skip).
+			// A run the per-person Azure DevOps lane declined, or whose Azure CLI sign-in was skipped, says why (run.ado_lane.skip, run.ado_cli.skip).
 			if detail := adoLaneDeclineDetail(cmd.Context(), client(), run.ID); detail != "" {
 				fmt.Fprintf(cmd.OutOrStdout(), "\nazure devops: %s\n", detail)
 			}
@@ -114,11 +114,11 @@ func runGetCmd(client clientFn) *cobra.Command {
 	return get
 }
 
-// pauseLine is the pause Wardyn has on record for a RUNNING run, "paused since <time> (manual), as Wardyn's record
-// has it", and "" when none is recorded. A paused run keeps state RUNNING, and a resume that fails before it clears
-// the flag leaves the record behind, so the state column alone cannot tell the two apart.
+// pauseLine is the pause Wardyn has on record for a RUNNING or PAUSED run, "paused since <time> (manual), as Wardyn's
+// record has it", and "" when none is recorded. A resume that fails before it clears the flag leaves the record
+// behind, so the state column alone cannot tell the two apart.
 func pauseLine(run types.AgentRun) string {
-	if run.State != types.RunRunning || run.PausedAt == nil {
+	if !pausedRun(run) {
 		return ""
 	}
 	line := "paused since " + run.PausedAt.Format(time.RFC3339)
@@ -189,19 +189,22 @@ func agoText(d time.Duration) string {
 	return fmt.Sprintf("%ds", max(int(d/time.Second), 0))
 }
 
-// adoLaneDeclineDetail is the sentence of the run's run.ado_lane.skip row, "" when
-// it has none or the trail could not be read.
+// adoLaneDeclineDetail is the sentence of the run's run.ado_lane.skip row (the per-person lane declined the run), else
+// of its run.ado_cli.skip row (the run's Azure CLI was not signed in), "" when it has neither or the trail could not
+// be read.
 func adoLaneDeclineDetail(ctx context.Context, c *sdk.Client, runID uuid.UUID) string {
-	events, _, err := c.AuditEventsPage(ctx, runID, sdk.AuditFilter{ActionPrefix: "run.ado_lane.skip"})
-	if err != nil {
-		return ""
-	}
-	for _, e := range events {
-		var d struct {
-			Detail string `json:"detail"`
+	for _, action := range []string{"run.ado_lane.skip", "run.ado_cli.skip"} {
+		events, _, err := c.AuditEventsPage(ctx, runID, sdk.AuditFilter{ActionPrefix: action})
+		if err != nil {
+			continue
 		}
-		if e.Action == "run.ado_lane.skip" && json.Unmarshal(e.Data, &d) == nil && d.Detail != "" {
-			return d.Detail
+		for _, e := range events {
+			var d struct {
+				Detail string `json:"detail"`
+			}
+			if e.Action == action && json.Unmarshal(e.Data, &d) == nil && d.Detail != "" {
+				return d.Detail
+			}
 		}
 	}
 	return ""

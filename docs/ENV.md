@@ -160,7 +160,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_AZURE_CLIENT_ID_PREVIOUS` | string | (unset) | client id of the Entra identity that reaches the previous pair (flag `-azure-client-id-previous`, chart `secretStore.azure.clientIdPrevious`); empty = `WARDYN_AZURE_CLIENT_ID`. [Details](#wardyn_azure_client_id_previous) |
 | `WARDYN_AZURE_KV_URL` | string | (unset) | Azure Key Vault base URL for the `azurekv` store, `https://<vault>.vault.azure.net` (flag `-azure-kv-url`); `http://` is refused except to a loopback host. [Details](#wardyn_azure_kv_url) |
 | `WARDYN_AZURE_AUTH` | string | `workload-identity` | how wardynd gets its Entra token (flag `-azure-auth`): `workload-identity` exchanges a projected Kubernetes token for one (a federated credential, no client secret); `managed-identity` asks a VM's instance metadata service, never through a proxy. There is no client-secret option, by design |
-| `WARDYN_AZURE_TENANT_ID` | string | (unset) | Entra tenant id (flag `-azure-tenant-id`); required with `workload-identity`. With the client id and the federated token file, it also lets the proxy image proof read an Azure Container Registry image, whatever the secret store; the authority host applies too |
+| `WARDYN_AZURE_TENANT_ID` | string | (unset) | Entra tenant id (flag `-azure-tenant-id`); required with `workload-identity`. With the client id and the federated token file it also lets the proxy image proof and the hosts `WARDYN_REGISTRY_ACR_IDENTITY_HOSTS` lists read Azure Container Registries; the authority host applies too |
 | `WARDYN_AZURE_CLIENT_ID` | string | (unset) | client id of the app registration or user-assigned managed identity wardynd runs as (flag `-azure-client-id`); required with `workload-identity`, optional with `managed-identity` (unset: the VM's system-assigned identity) |
 | `WARDYN_AZURE_FEDERATED_TOKEN_FILE` | string | the value of `AZURE_FEDERATED_TOKEN_FILE` | the projected token exchanged for an Entra token (flag `-azure-federated-token-file`). Unset, the path the AKS workload identity webhook sets in `AZURE_FEDERATED_TOKEN_FILE` is used. [Details](#wardyn_azure_federated_token_file) |
 | `WARDYN_AZURE_AUTHORITY_HOST` | string | `https://login.microsoftonline.com` | Entra authority host (flag `-azure-authority-host`). The Key Vault client always asks for the public cloud's `vault.azure.net` resource, so this does not make a sovereign-cloud vault work |
@@ -345,6 +345,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_ENVBUILD_IMAGE` | string | (unset = upstream) | envbuilder OCI image override (flag `-envbuild-image`) |
 | `WARDYN_ENVBUILD_CACHE_REPO` | string | **binary: (unset)**; compose: `registry:5000/wardyn/devcontainers` | OCI registry ref for layer cache / daemonless push (flag `-envbuild-cache-repo`); the compose value is the build container's own reach to the registry sidecar. [Details](#wardyn_envbuild_cache_repo) |
 | `WARDYN_CONFINEMENT_MAP` | string | (unset) | per-class substrate/runtime pins, e.g. `CC2=runsc;CC3=kata-qemu` (flag `-confinement-map`) |
+| `WARDYN_CONFINEMENT_IGNORE_VM_BOUNDARY` | bool | `false` | `true`: a virtual machine run's own boundary never meets a confinement class, for every run, runs no governance profile governs included; a VM run is held to its runner's container classes ([boundary.md](operations/boundary.md#a-virtual-machines-own-boundary); flag `-confinement-ignore-vm-boundary`) |
 | `WARDYN_CONTROL_PLANE_URL` | string | `https://wardynd:8443` | the URL every run's proxy sidecar dials to reach this daemon's **internal TLS listener**; `http://` is refused at boot unless the host is loopback (flag `-control-plane-url`). [Details](#wardyn_control_plane_url) |
 | `WARDYN_PEER_URL` | string | (unset) | with `WARDYN_HA`, this replica's internal TLS address, `https://<pod IP>:8443`, where other replicas reach a registered runner whose session this replica holds; unset serves only those runners (flag `-peer-url`). [Details](#wardyn_peer_url) |
 | `WARDYN_INTERNAL_LISTEN` | string | `:8443` | listen address of the proxy-facing TLS listener, served with a certificate from wardynd's own internal CA; never publish it outside the network your proxies share with wardynd (flag `-internal-listen`). [Details](#wardyn_internal_listen) |
@@ -441,6 +442,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_UI_SANDBOX_STRIP_COOKIES` | string | (unset) | inbound cookie policy for the UI-sandbox gateway (flag `-ui-sandbox-strip-cookies`): `allow:<names>` forwards only the listed cookies, `deny:<names>` strips them. Unset forwards every cookie except `wardyn_*`. [Details](#wardyn_ui_sandbox_strip_cookies) |
 | `WARDYN_METRICS_LISTEN` | string | (unset) | dedicated metrics listener address (flag `-metrics-listen`); empty means off. Set, it serves `GET /metrics` in plain HTTP with no credential, and boot refuses an address shared with another listener (`validateMetricsListenConfig`, [`cmd/wardynd/boot_metrics.go`](../cmd/wardynd/boot_metrics.go)). [Details](#wardyn_metrics_listen) |
 | `WARDYN_REGISTRY_AUTH_FILE` | string (path) | (unset) | Docker `config.json`-shaped registry credentials for [image signature checks](operations/image-signature-checks.md), wardynd's boot-time [proxy image proof](../cmd/wardynd/proxy_proof.go) and the [runner's](runner-registration.md#a-proxy-image-mirror). Unset is anonymous. Re-read on change. A bad file or `credsStore`/`credHelpers` refuses wardynd's boot; a runner only warns. Helm: `imageAdmission.registryAuthSecret`. |
+| `WARDYN_REGISTRY_ACR_IDENTITY_HOSTS` | string (comma list) | (unset) | Azure Container Registries (`<name>.azurecr.io`, no port) that image signature checks read with wardynd's workload identity when the auth file has no entry. Boot refuses without the Azure tenant, client id and federated token file (chart `imageAdmission.azureWorkloadIdentityRegistries`). |
 | `WARDYN_TRUSTED_CA_FILE` | string (path) | (unset) | path to a PEM bundle of additional trusted roots, additive to the system roots (flag `-trusted-ca-file`; `loadTrustedCA`, [`cmd/wardynd/trusted_ca.go`](../cmd/wardynd/trusted_ca.go)); a missing or unparseable file refuses boot; a group- or world-writable one warns. [Details](#wardyn_trusted_ca_file) (or `runnerd.json` field `trusted_ca_file`) (lock: `lock_security_settings`) |
 | `WARDYN_TRUSTED_CA_REFUSE_WRITABLE` | bool | `false` | refuse boot, instead of warning, when `WARDYN_TRUSTED_CA_FILE` is group- or world-writable (flag `-trusted-ca-refuse-writable`). [Details](#wardyn_trusted_ca_refuse_writable) |
 | `WARDYN_UPSTREAM_PROXY` | string (URL) | (unset) | **`wardyn-runnerd serve`** (flag `--upstream-proxy`): this runner's own corporate upstream proxy, `http://[user:pass@]host[:port]`, that every run's proxy chains its egress through. Checked at startup with the proxy's own rule; never sent to the organisation. [Details](#wardyn_upstream_proxy) (or `runnerd.json` field `upstream_proxy`) |
@@ -3030,23 +3032,23 @@ Other changes:
 |---|---|---|---|
 | `WARDYN_RUN_TOKEN` 🔒 | string | (unset) | bearer for `-upload-url` auth (flag `-run-token`) |
 | `WARDYN_REC_STDOUT` | 1 or 0 | (unset) | set by the Kubernetes runner on a recorded task exec, to copy the terminal output to the container's log; not operator configuration. [Details](#wardyn_rec_stdout) |
-| `WARDYN_REC_FRAME` | 1 | (unset) | set by the Docker runner on a recorded task exec, to frame the terminal copy so the runner can tell whole output from lossy; not operator configuration. [Details](#wardyn_rec_frame) |
+| `WARDYN_REC_FRAME` | 1 | (unset) | set by the Docker runner on a recorded task exec or krun agent, to frame the terminal copy so the runner can tell whole output from lossy; not operator configuration. [Details](#wardyn_rec_frame) |
 
 ### `WARDYN_REC_STDOUT`
 
 - Set by the Kubernetes runner on a recorded task exec. It is not operator configuration.
 - `1` copies the terminal output to the container's log after the line "wardyn-rec: terminal output follows".
 - A [`recording-only`](POLICIES.md#recording_output) run gets `0` and `-recording-only`.
-- The recorder's own diagnostics on stderr are best effort. With asciinema, asciinema's own diagnostics go to stderr unbounded.
+- The recorder's own diagnostics on stderr are best effort. With asciinema, the recorder drains its diagnostics.
 
 ### `WARDYN_REC_FRAME`
 
-- Set by the Docker runner on a recorded task exec. It is not operator configuration.
+- Set by the Docker runner on a recorded task exec or krun agent. It is not operator configuration.
 - `1` makes a `wardyn-rec` recording without asciinema write "wardyn-rec: terminal output follows" to its terminal before the agent starts.
 - It writes "wardyn-rec: terminal output ends" last, and only when its terminal copy holds all of the agent's output.
 - The runner drops both lines. Output that opened with the first line and lacks the last is stored incomplete, ending with a line that points to the run's recording.
 - The separate recording may be unavailable if delivery failed.
-- Output whose first line never arrives whole is stored as from an older recorder, unframed.
+- Output whose first line never arrives whole, or follows other bytes (an image ENTRYPOINT's), is stored unframed.
 - The recorder waits 2 seconds for the first line. One the terminal takes later can make whole output read incomplete.
 - The task shares the terminal, so the lines are no evidence about the task.
 

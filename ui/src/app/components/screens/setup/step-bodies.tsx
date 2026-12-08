@@ -22,7 +22,7 @@ import { Button } from "../../ui/button";
 import { AddWorkspaceDialog } from "../add-workspace-dialog";
 import { sourceSubLine } from "../workspaces";
 import { Readiness, deploymentMode } from "../../../lib/readiness";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { CONFIG_STEPS, DEMO_EGRESS_IDS, DEMO_SECRETS_IDS, STEP_LABEL, stepOrder, type SetupStepId, type StepBadge } from "./steps";
 import { statusTone, statusWord } from "../../../lib/workspace-status";
 import { AccessPanel, type AccessLoadState } from "./access-panel";

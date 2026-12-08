@@ -236,6 +236,9 @@ type workspaceSeed struct {
 	imageOwner              string
 	// imageOpen: the request named no image, so the workspaces decide it.
 	imageOpen bool
+	// buildRefusal is the 400 the image's registration or builder check gave, nil when it passed. It is
+	// answered by stepImageBuild, after the confinement floor and the placement gates, never by the seed.
+	buildRefusal *runRefusal
 }
 
 // attachedWorkspaceIDs is the request's attach list: workspaces[] in order, else
@@ -691,7 +694,7 @@ func (s *Server) resolveCreateRunImage(ctx context.Context, req createRunRequest
 		// or UI run that did NOT send workspace_id (the workspace_id door sets req.Image
 		// and takes the case above). If it declares an explicit base_image CHOICE but no
 		// builder is wired, FAIL the run the same way the workspace_id door 400s
-		// (validateImageBuildRequest), rather than silently launching on the convention
+		// (imageBuildRefusal, answered by stepImageBuild), rather than silently launching on the convention
 		// image and dropping the operator's chosen base image (the door divergence this
 		// creates). resolveWorkspaceImage is fail-open by design (shared with the
 		// wizard/record paths), so the fail-closed decision for the CHOSEN base image

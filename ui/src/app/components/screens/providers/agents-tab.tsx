@@ -19,7 +19,7 @@
 // RAIL_PROVIDER.PLACEHOLDER). This file adds none.
 import * as React from "react";
 import { AlertTriangle } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { HttpError } from "../../../lib/api/core";
 import { agentProviders as api, type AgentProvider, type AgentProviders } from "../../../lib/api/agent-providers";
 import { modelProviders as providersApi, type ModelProvider } from "../../../lib/api/model-providers";

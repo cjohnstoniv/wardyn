@@ -89,6 +89,83 @@ func blastRadiusRaiseWarning(raised bool) []string {
 	return []string{"Raised to CC3 by the blast-radius floor: this run holds a write-capable grant or an API key for a host outside the baseline."}
 }
 
+// strongestRaise is how a strongest_offered profile raises a run's class (raiseToStrongest).
+type strongestRaise struct {
+	// on: the profile sets confinement_floors.strongest_offered.
+	on bool
+	// vm: the run is a virtual machine whose own boundary counts here (vmBoundaryCounts).
+	vm bool
+	// interactive: the run opens a shell, which an exec-less runtime has none of.
+	interactive bool
+	// limits are the run's pool's: only a barrier they allow is raised to. Nil allows every class.
+	limits *types.RunnerPoolLimits
+}
+
+// allows reports whether the run's pool allows barrier c.
+func (r strongestRaise) allows(c types.ConfinementClass) bool {
+	return r.limits == nil || r.limits.AllowsBarrier(c)
+}
+
+// raiseToStrongest is a strongest_offered profile's class: CC3 for a virtual machine run whose pool allows CC3 (its
+// own boundary), else the strongest class at or above class among offered that the pool allows and, for an
+// interactive run, execLess does not name; class itself when none is. It also says whether that raised the class.
+func raiseToStrongest(class types.ConfinementClass, offered, execLess []types.ConfinementClass, r strongestRaise) (types.ConfinementClass, bool) {
+	if !r.on || class == "" {
+		return class, false
+	}
+	if r.vm && r.allows(types.CC3) {
+		return types.CC3, class != types.CC3
+	}
+	var offer []types.ConfinementClass
+	for _, c := range offered {
+		if r.allows(c) && (!r.interactive || !slices.Contains(execLess, c)) {
+			offer = append(offer, c)
+		}
+	}
+	best := strongestAdvertisedAtOrAbove(offer, class)
+	return best, best != class
+}
+
+// raiseResolved is raiseToStrongest for a resolved class and who chose it: a defaulted class it raises becomes the
+// server's choice.
+func raiseResolved(class types.ConfinementClass, source runnerpool.BarrierDefaultSource, offered, execLess []types.ConfinementClass, r strongestRaise) (types.ConfinementClass, runnerpool.BarrierDefaultSource, bool) {
+	class, raised := raiseToStrongest(class, offered, execLess, r)
+	if raised && source != "" {
+		source = runnerpool.BarrierDefaultServer
+	}
+	return class, source, raised
+}
+
+// strongestRaised is the class a profile's strongest_offered raised a run to (raiseToStrongest), "" when it raised
+// nothing.
+type strongestRaised types.ConfinementClass
+
+// raisedTo is the strongestRaised of a run whose class ended at class: class when strongest_offered raised it.
+func raisedTo(class types.ConfinementClass, raised bool) strongestRaised {
+	if raised {
+		return strongestRaised(class)
+	}
+	return ""
+}
+
+// by is the confinement_floors names behind the run's class for run.create's confinement_raised_by: the traits by,
+// and strongest_offered when that raised the class.
+func (r strongestRaised) by(by []string) []string {
+	if r != "" {
+		return append(by, "strongest_offered")
+	}
+	return by
+}
+
+// warning is by for Review's confinementRaisedWarning: when strongest_offered raised the class, the sentence names
+// the class it raised the run to.
+func (r strongestRaised) warning(class types.ConfinementClass, by []string) (types.ConfinementClass, []string) {
+	if r != "" {
+		class = types.ConfinementClass(r)
+	}
+	return class, r.by(by)
+}
+
 // stampConfinementDefault records on run.create who chose the class of a launch that named none: the
 // organisation's default barrier or the server's strongest-offered rule. A launch that named a class
 // carries nothing, as confinement_source already says so.
@@ -169,8 +246,9 @@ func appendCredentialConfinementAdvisory(warnings []string, spec types.RunPolicy
 // self-hosted run is held to its own eligible runners' classes (bind then picks one that enforces the
 // class), and a remote-provided one to the deployment's executor. p and runnerID are an unpooled
 // request's placement and runner. place.orgBarrier is the organisation's default barrier (defaultBarrier);
-// source says who chose a defaulted class.
-func (s *Server) resolveEnforcedConfinement(ctx context.Context, w http.ResponseWriter, p types.Placement, runnerID uuid.UUID, spec types.RunPolicySpec, reqCC types.ConfinementClass, baseline composer.Baseline, place runPlacement) (types.ConfinementClass, runnerpool.BarrierDefaultSource, bool) {
+// source says who chose a defaulted class. strongest says the profile's strongest_offered raised the class
+// (raiseToStrongest), which run.create names in confinement_raised_by.
+func (s *Server) resolveEnforcedConfinement(ctx context.Context, w http.ResponseWriter, p types.Placement, runnerID uuid.UUID, spec types.RunPolicySpec, reqCC types.ConfinementClass, baseline composer.Baseline, place runPlacement) (enforced types.ConfinementClass, source runnerpool.BarrierDefaultSource, strongest, ok bool) {
 	if place.pooled {
 		p = place.placement
 	}
@@ -196,10 +274,10 @@ func (s *Server) resolveEnforcedConfinement(ctx context.Context, w http.Response
 			var ref *placement.Refusal
 			if errors.As(err, &ref) {
 				writeErrorReason(w, ref.Reason.Status(), string(ref.Reason), ref.Error())
-				return "", "", false
+				return "", "", false, false
 			}
 			writeErrorReason(w, http.StatusServiceUnavailable, reasonRunnerCapabilitiesUnavailable, loggedMsg(ctx, "runner capabilities unavailable", err))
-			return "", "", false
+			return "", "", false, false
 		}
 		caps = pc.Capabilities
 	}
@@ -211,8 +289,17 @@ func (s *Server) resolveEnforcedConfinement(ctx context.Context, w http.Response
 	enforced, source, err := enforcedConfinement(spec, reqCC, defaultFrom, place.orgBarrier, baseline)
 	if err != nil {
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonConfinementClassConflict, err.Error())
-		return "", "", false
+		return "", "", false, false
 	}
+	// A virtual machine meets a class its runtimes cannot with its own boundary. A headless deployment read no
+	// classes, so nothing is raised there.
+	vm := place.vm && !headless
+	execLess := place.execLessClasses()
+	if !place.pooled {
+		execLess = runner.ExecLessOf(caps.Resolved)
+	}
+	enforced, source, strongest = raiseResolved(enforced, source, defaultFrom, execLess, place.strongestRaise(vm))
+	enforced = vmClass(caps.ConfinementClasses, enforced, vm)
 
 	// Confinement gating: refuse to schedule a run whose confinement class the
 	// placement cannot structurally enforce (invariant 5, fail closed).
@@ -227,16 +314,16 @@ func (s *Server) resolveEnforcedConfinement(ctx context.Context, w http.Response
 	// cannot enforce at all — strongestAdvertisedAtOrAbove falls back to the
 	// floor unchanged when nothing advertised meets it, so THIS check is what
 	// still 422s that case exactly as it did before the default rule existed.
-	if !headless && enforced != "" && !slices.Contains(caps.ConfinementClasses, enforced) {
+	if !headless && enforced != "" && !classEnforced(caps.ConfinementClasses, enforced, vm) {
 		if place.pooled && p == types.PlacementLocal {
 			ref := targetRefusal(placement.ReasonPlacementCapability, place.pool.Name, place.pool.Scope)
 			writeJSON(w, ref.status, ref.body)
-			return "", "", false
+			return "", "", false, false
 		}
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonConfinementClassUnsupported, fmt.Sprintf(
 			"runner %q cannot enforce confinement_class %s (available: %s)",
 			caps.Driver, enforced, classesOrNone(caps.ConfinementClasses)))
-		return "", "", false
+		return "", "", false, false
 	}
 
 	// Reject cloud_sts grants up front: the embedded provider hard-requires
@@ -246,8 +333,8 @@ func (s *Server) resolveEnforcedConfinement(ctx context.Context, w http.Response
 		if err := checker.CheckGrants(spec.EligibleGrants); err != nil {
 			writeErrorReason(w, http.StatusUnprocessableEntity, reasonRunGrantsRequireSPIRE,
 				"policy requires the spire identity provider: "+err.Error())
-			return "", "", false
+			return "", "", false, false
 		}
 	}
-	return enforced, source, true
+	return enforced, source, strongest, true
 }

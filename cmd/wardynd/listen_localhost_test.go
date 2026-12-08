@@ -18,4 +18,10 @@ func TestListenHostIPsLocalhostAnyCase(t *testing.T) {
 	if ips, ok := listenHostIPs("localhost."); ok {
 		t.Errorf("listenHostIPs(\"localhost.\") = %v, true; want it sent to the resolver, which fails here", ips)
 	}
+	// U+017F (long s) is not the letter s, so "localhoſt" is no loopback name: it goes to the resolver too.
+	for _, host := range []string{"localhoſt", "LOCALHOſT"} {
+		if ips, ok := listenHostIPs(host); ok {
+			t.Errorf("listenHostIPs(%q) = %v, true; want it sent to the resolver, which fails here", host, ips)
+		}
+	}
 }

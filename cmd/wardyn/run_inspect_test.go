@@ -92,6 +92,61 @@ func TestRunGetCmd_PrintsTheADOLaneDecline(t *testing.T) {
 	}
 }
 
+// A skipped Azure CLI sign-in (run.ado_cli.skip) is printed the same way, and the lane's own decline wins when a run
+// somehow has both.
+func TestRunGetCmd_PrintsTheADOCLISkip(t *testing.T) {
+	runID := uuid.New()
+	const cliDetail = "The run's Azure CLI was not signed in to Azure DevOps: the run's policy allows all egress."
+	const laneDetail = "This run was not given an Azure DevOps credential: no Azure DevOps provider admits its repository."
+	for _, tc := range []struct {
+		name          string
+		cli, lane     bool
+		want, notWant string
+	}{
+		{"cli skip", true, false, "azure devops: " + cliDetail, ""},
+		{"lane decline wins", true, true, "azure devops: " + laneDetail, cliDetail},
+		{"neither", false, false, "", "azure devops:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/audit" {
+					var rows []types.AuditEvent
+					switch r.URL.Query().Get("action_prefix") {
+					case "run.ado_cli.skip":
+						if tc.cli {
+							data, _ := json.Marshal(map[string]string{"reason": "policy_reaches_entra", "detail": cliDetail})
+							rows = append(rows, types.AuditEvent{RunID: &runID, Action: "run.ado_cli.skip", Outcome: "success", Data: data})
+						}
+					case "run.ado_lane.skip":
+						if tc.lane {
+							data, _ := json.Marshal(map[string]string{"reason": "row_not_admitted", "detail": laneDetail})
+							rows = append(rows, types.AuditEvent{RunID: &runID, Action: "run.ado_lane.skip", Outcome: "denied", Data: data})
+						}
+					}
+					_ = json.NewEncoder(w).Encode(rows)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(types.AgentRun{ID: runID, Agent: "codex-cli", State: types.RunRunning})
+			}))
+			defer srv.Close()
+			out := &strings.Builder{}
+			root := rootCmd()
+			root.SetArgs([]string{"run", "get", runID.String(), "--url", srv.URL, "--token", "tok"})
+			root.SetOut(out)
+			root.SetErr(&strings.Builder{})
+			if err := root.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if tc.want != "" && !strings.Contains(out.String(), tc.want) {
+				t.Errorf("output lacks %q:\n%s", tc.want, out)
+			}
+			if tc.notWant != "" && strings.Contains(out.String(), tc.notWant) {
+				t.Errorf("output carries %q:\n%s", tc.notWant, out)
+			}
+		})
+	}
+}
+
 // `run get` names the hosts whose credentials were withheld (the run's policy did not allow them exactly, or a wall denied them),
 // from the dropped_injection_hosts of the run.ceiling.reassert and run.revive rows, and prints nothing of the kind
 // when no row names a host.
@@ -178,7 +233,7 @@ func TestServiceLine(t *testing.T) {
 	}
 }
 
-// `run get` on a RUNNING run with a recorded pause prints the time and reason, worded as Wardyn's record; a
+// `run get` on a RUNNING or PAUSED run with a recorded pause prints the time and reason, worded as Wardyn's record; a
 // run with no recorded pause, and a terminal run, print none.
 func TestRunGetCmd_PrintsTheRecordedPause(t *testing.T) {
 	runID := uuid.New()
@@ -190,6 +245,7 @@ func TestRunGetCmd_PrintsTheRecordedPause(t *testing.T) {
 		want   string
 	}{
 		{"recorded", types.RunRunning, &pausedAt, "paused since " + pausedAt.Format(time.RFC3339) + " (manual), as Wardyn's record has it"},
+		{"read as PAUSED", types.RunPaused, &pausedAt, "paused since " + pausedAt.Format(time.RFC3339) + " (manual), as Wardyn's record has it"},
 		{"none recorded", types.RunRunning, nil, ""},
 		{"terminal", types.RunCompleted, &pausedAt, ""},
 	} {

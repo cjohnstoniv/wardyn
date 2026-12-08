@@ -318,6 +318,7 @@ declare -A ALLOWLIST=(
   ["cmd/wardyn/governance_review_test.go"]=10 # passthrough only: proposal, expiry and approval times decoded and printed as given, never compared to the clock
   ["internal/api/run_clone_status_test.go"]=1 # the fixture's injected clock: the server reads it through cfg.Now, never the wall clock
   ["internal/api/run_policy_as_value_test.go"]=1 # passthrough only: the epoch audit row times are offset from, shown as given
+  ["ui/src/app/lib/api/runs.test.ts"]=4 # passthrough only: paused_at on a PAUSED answer is mapped back as given, never compared to the clock
 )
 
 fail=0

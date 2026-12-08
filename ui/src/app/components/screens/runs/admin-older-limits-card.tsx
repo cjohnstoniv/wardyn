@@ -16,7 +16,7 @@
 // anything outside the window.
 import * as React from "react";
 import { Loader2 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { getExpectedPrincipal, WFETCH_TIMEOUT_MS } from "../../../lib/api/core";
 import { runs as runsApi } from "../../../lib/api/runs";
 import type { AdminRestartResult } from "../../../lib/types";

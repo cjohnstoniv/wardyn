@@ -213,11 +213,17 @@ func unavailableDetail(ref Ref, err error) string {
 			if u.Withheld {
 				return "checking images from " + ref.Registry + " got 401 from an address it redirected to, where its credential is not sent"
 			}
+			if u.Identity {
+				return ref.Registry + " refused wardynd's workload identity: grant it AcrPull on the registry (Container Registry Repository Reader in ABAC mode)"
+			}
 			if u.HasCredential {
 				return "checking images from " + ref.Registry + " got 401 for its credential in WARDYN_REGISTRY_AUTH_FILE"
 			}
 			return "checking images from " + ref.Registry + " got 401 — no credential for it in WARDYN_REGISTRY_AUTH_FILE"
 		case CauseForbidden:
+			if u.Identity {
+				return ref.Registry + " answered 403 to wardynd's workload identity: it needs AcrPull on the registry, and the registry's network rules must allow wardynd"
+			}
 			return "checking images from " + ref.Registry + " got 403"
 		case CauseTLS:
 			return "a TLS certificate met while checking images from " + ref.Registry + " is not trusted (WARDYN_TRUSTED_CA_FILE)"
@@ -229,6 +235,8 @@ func unavailableDetail(ref Ref, err error) string {
 			return ref.Registry + " or an address it named is not one Wardyn contacts"
 		case CauseAuthFile:
 			return "WARDYN_REGISTRY_AUTH_FILE could not be read"
+		case CauseIdentity:
+			return "wardynd's workload identity could not get an Entra token for " + ref.Registry + ": the operator must check the workload identity setup"
 		}
 		return "a host met while checking images from " + ref.Registry + " could not be reached"
 	}
@@ -275,6 +283,8 @@ func LogCause(err error) string {
 			return "refused"
 		case CauseAuthFile:
 			return "auth_file"
+		case CauseIdentity:
+			return "identity"
 		}
 		return "unavailable"
 	}
@@ -293,6 +303,16 @@ func LogCause(err error) string {
 		return "too_large"
 	}
 	return "other"
+}
+
+// LogDetail is the underlying error of an Entra failure of the workload identity, for wardynd's log beside LogCause,
+// where the operator reads it; the member's sentence (unavailableDetail) never carries it. "" for any other error.
+func LogDetail(err error) string {
+	var u *Unavailable
+	if errors.As(err, &u) && u.Cause == CauseIdentity && u.Err != nil {
+		return u.Err.Error()
+	}
+	return ""
 }
 
 // LogRegistry is the registry the image ref names, for wardynd's log beside LogCause; "" when the error is

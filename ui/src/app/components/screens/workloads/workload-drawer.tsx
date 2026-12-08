@@ -11,7 +11,7 @@
 import * as React from "react";
 import { GitBranch, RotateCcw, Trash2 } from "lucide-react";
 import { Link } from "react-router-dom";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { health as healthApi } from "../../../lib/api/health";
 import { runs } from "../../../lib/api/runs";
 import { workloads } from "../../../lib/api/workloads";

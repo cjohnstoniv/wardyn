@@ -374,6 +374,19 @@ func mintHarnessCredentials(sets []types.HarnessToolRules, agents []string) (dig
 	return digests, agentCredentials, nil
 }
 
+// stripControlPlanePolicy clears the policy keys the control plane keeps for itself, on the policy it is handed: the
+// proxy enforces none of them, and a previous release's proxy refuses each key. Dispatch (sidecarPolicy) and a
+// revive (encodeRevivedConfig) both write the proxy's config through it, so the two cannot drift.
+//   - recording, and where a recorded run's output is kept (recording_output): the recorder's and the control plane's.
+//   - data_out: kept by the control plane's doors.
+//   - outage: the proxy reads the run's effective terms from its own outage key.
+//   - local_folders: walls on folders from a person's computer, kept by the doors.
+//   - kernel: in-kernel enforcement, arranged by the control plane on the run's pod.
+func stripControlPlanePolicy(policy *types.RunPolicySpec) {
+	policy.Recording, policy.RecordingOutput, policy.DataOut = "", "", ""
+	policy.Outage, policy.LocalFolders, policy.Kernel = nil, nil, nil
+}
+
 // sidecarPolicy is the policy the proxy sidecar is given: the per-entry push rule
 // sets and the per-harness tool rules replace the run-wide blocks (the sidecar
 // refuses a config that carries both).
@@ -392,20 +405,6 @@ func sidecarPolicy(policy types.RunPolicySpec, p dispatchParams) types.RunPolicy
 			policy.EligibleGrants[i].OwnerOnlyRefs = nil
 		}
 	}
-	// The proxy enforces nothing about recording, and a previous release's proxy refuses the key.
-	policy.Recording = ""
-	// data_out is kept by the control plane's doors, never the proxy, and a previous release's proxy refuses the key.
-	policy.DataOut = ""
-	// The proxy reads the run's effective outage terms from its own outage key, and a previous release's proxy refuses this one.
-	policy.Outage = nil
-	// Walls on folders from a person's computer are kept by the control plane's doors, never the proxy, and a
-	// previous release's proxy refuses the key.
-	policy.LocalFolders = nil
-	// In-kernel enforcement is the control plane's to arrange on the run's pod, never the proxy's, and a previous
-	// release's proxy refuses the key.
-	policy.Kernel = nil
-	// Where a recorded run's output is kept is the recorder's and the control plane's, never the proxy's, and a
-	// previous release's proxy refuses the key.
-	policy.RecordingOutput = ""
+	stripControlPlanePolicy(&policy)
 	return policy
 }

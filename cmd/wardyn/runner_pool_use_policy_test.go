@@ -84,7 +84,7 @@ func TestRunnerPoolUsePolicyCommands(t *testing.T) {
 // Where a second person has to approve, a set and a clear are held: the command says so in the words
 // every held write uses, claims nothing was set or cleared, and exits 0.
 func TestRunnerPoolUsePolicyHeldForASecondPerson(t *testing.T) {
-	ci := uuid.New()
+	ci, change := uuid.New(), uuid.NewString()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		w.Header().Set("Content-Type", "application/json")
@@ -93,10 +93,10 @@ func TestRunnerPoolUsePolicyHeldForASecondPerson(t *testing.T) {
 			return
 		}
 		w.WriteHeader(http.StatusAccepted)
-		_, _ = w.Write([]byte(`{"pending_change":{"id":"` + uuid.NewString() + `","state":"pending","kind":"runner_pool_use_policy"}}`))
+		_, _ = w.Write([]byte(`{"pending_change":{"id":"` + change + `","state":"pending","kind":"runner_pool_use_policy"}}`))
 	}))
 	t.Cleanup(srv.Close)
-	const held = "pending approval: 1 change(s) stored, not applied; a second approver runs `wardyn governance changes approve <id>`\n"
+	held := "pending approval: 1 change(s) stored, not applied; a second approver runs `wardyn governance changes approve " + change + "`\n"
 	for _, args := range [][]string{{"set", ci.String(), "--group", "platform-eng"}, {"clear", ci.String()}} {
 		out, err := execCmdCapture(t, append(append([]string{"runner", "pool", "use-policy"}, args...), "--url", srv.URL, "--token", "t")...)
 		if err != nil || out != held {

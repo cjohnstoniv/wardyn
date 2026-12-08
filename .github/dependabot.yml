@@ -9,6 +9,11 @@ updates:
       # (e.g. React 18->19) stands out instead of drowning in the weekly pile.
       minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      # v1.4.0 deprecates the X25519 key functions the secret store calls (staticcheck SA1019); the
+      # move to hybrid keys is its own change (#4707), which removes this entry.
+      - dependency-name: filippo.io/age
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
   - package-ecosystem: npm
     directory: /ui
     schedule:
@@ -62,6 +67,12 @@ updates:
       - /test/awsssofake/cmd
       - /test/gatewayfake
       - /test/hybrid-walk
+      # The VM runner image, the VM conformance fixture and the editor-client
+      # image each pin a base digest; `/deploy/*` does not reach a directory
+      # below deploy/runner.
+      - /deploy/runner/*
+      - /test/vmconformance/testdata
+      - /test/editors
     schedule:
       interval: weekly
     groups:

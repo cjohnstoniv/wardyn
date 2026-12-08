@@ -463,7 +463,8 @@ func (a *AuditSpool) Drain(ctx context.Context, rec audit.Recorder, batch int) (
 			slog.String("event_id", suspect.ID.String()),
 			slog.String("action", suspect.Action),
 			slog.Int("attempts", a.poisonHits),
-			slog.Any("err", replayErr))
+			slog.String("store_error_class", storeErrorClass(replayErr)),
+			slog.String("sqlstate", storeErrorSQLState(replayErr)))
 	}
 	if suspectIdx >= 0 && (provenUp || a.poisonProven) {
 		// Only ever reached when something was actually blocked behind it. A
@@ -831,7 +832,8 @@ func (a *AuditSpool) quarantineLine(ctx context.Context, line []byte, ev types.A
 		slog.String("event_id", ev.ID.String()),
 		slog.String("action", ev.Action),
 		slog.Int("attempts", a.poisonHits),
-		slog.Any("err", cause))
+		slog.String("store_error_class", storeErrorClass(cause)),
+		slog.String("sqlstate", storeErrorSQLState(cause)))
 	return nil
 }
 
@@ -925,14 +927,7 @@ func (a *AuditSpool) StartDrain(ctx context.Context, rec audit.Recorder, interva
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			total, err := a.drainUntilIdle(ctx, rec, batch)
-			if err != nil {
-				slog.WarnContext(ctx, "wardynd: audit spool drain deferred (store still failing)",
-					slog.Int("drained", total), slog.Any("err", err))
-			}
-			if total > 0 {
-				slog.InfoContext(ctx, "wardynd: drained audit spool into durable store", slog.Int("events", total))
-			}
+			a.drainTick(ctx, rec, batch)
 		}
 	}
 }

@@ -184,8 +184,9 @@ func TestConfinementFloorIsOneAtEveryDoor(t *testing.T) {
 	// launch reads its own request, q.req, which handleCreateRun copies from the request the fold read once the
 	// fold is done: the same value, and a queuedCreate need not carry the fold's request pointer.
 	const own = "*f.req, f.carriedImage, f.wsRefs, f.comps, f.spec, f.ceiling"
-	want := map[string]string{"stepPlacement": own, "stepConfinement": own, "runCreateAuditData": own, "handlePreflightRun": own,
-		"auditQueuedCreate": strings.Replace(strings.ReplaceAll(own, "f.", "q.f."), "*q.f.req", "q.req", 1)}
+	want := map[string]string{"stepPlacement": own, "stepConfinement": own, "stepImageBuild": own, "runCreateAuditData": own,
+		"handlePreflightRun": own,
+		"auditQueuedCreate":  strings.Replace(strings.ReplaceAll(own, "f.", "q.f."), "*q.f.req", "q.req", 1)}
 	if !maps.Equal(foldArgs, want) {
 		t.Errorf("the confinement floor is read with %v; want %v", foldArgs, want)
 	}
@@ -226,5 +227,11 @@ func TestConfinementRaisedWarning(t *testing.T) {
 	got := confinementRaisedWarning(types.CC3, []string{"own_image", "data_out_open"})
 	if len(got) != 1 || !strings.Contains(got[0], "CC3") || !strings.Contains(got[0], "own_image, data_out_open") {
 		t.Errorf("warnings = %q, want one sentence naming CC3 and own_image, data_out_open", got)
+	}
+	// strongest_offered raises the class itself, for every run, not a minimum because of what the run does.
+	got = confinementRaisedWarning(types.CC2, []string{"strongest_offered"})
+	if len(got) != 1 || !strings.Contains(got[0], "confinement class to CC2, the strongest class its placement allows") || !strings.Contains(got[0], "every run") ||
+		strings.Contains(got[0], "minimum") || strings.Contains(got[0], "what the run does") {
+		t.Errorf("warnings = %q, want one sentence raising the class to CC2 for every run", got)
 	}
 }

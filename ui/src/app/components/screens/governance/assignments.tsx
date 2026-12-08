@@ -25,7 +25,7 @@
 // Every product string comes from the copy modules. This file adds none.
 import * as React from "react";
 import { Loader2, Users } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "../../../lib/account-toasts";
 import { PendingChangeError } from "../../../lib/api/core";
 import {
   governance as api,

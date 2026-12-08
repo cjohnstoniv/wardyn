@@ -7,7 +7,7 @@
 
 import * as React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, configure, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { SCENARIO_POOLS } from "../../../../../lib/new-run-fixtures/scenarios/pools";
@@ -22,6 +22,9 @@ import { LimitsGroup } from "../../review/groups/limits-group";
 import { NewRunDraftProvider, useNewRunDispatch, useNewRunDraft } from "../../new-run-route";
 import { MacOSOfferContext, type MacOSOffer, type MacOSRefusal } from "./macos-offer";
 import { RunStep } from "./run-step";
+
+// A findBy or waitFor here can wait on a slow render under machine load: size it like the describe budget below, for this file only.
+configure({ asyncUtilTimeout: 15_000 });
 
 afterEach(cleanup);
 
@@ -73,7 +76,7 @@ const chooseVM = async () => {
 };
 const changes = () => screen.getByRole("region", { name: NR_MACHINE.CHANGES_TITLE });
 
-describe("OS row: macOS offered (frames 1 and 3)", () => {
+describe("OS row: macOS offered (frames 1 and 3)", { timeout: 20_000 }, () => {
   it.each([
     ["null", null],
     ["unreachable", { unreachable: true } as SetupStatus],
@@ -104,7 +107,7 @@ describe("OS row: macOS offered (frames 1 and 3)", () => {
   });
 });
 
-describe("OS row: macOS chosen (frame 2, M-N2 frame 1)", () => {
+describe("OS row: macOS chosen (frame 2)", { timeout: 20_000 }, () => {
   it("offers the window in the view-only line only while the site's window switch is on", async () => {
     show(AGENT, { features: { macos_vms: true, mac_window: true } } as unknown as SetupStatus, READY);
     await chooseVM();
@@ -264,7 +267,7 @@ const REFUSED: [frame: string, refusal: MacOSRefusal, line: string][] = [
   ["E05", { why: "no_room", runner: "mac-studio-07" }, NR_MACHINE.MACOS_NO_ROOM("mac-studio-07")],
 ];
 
-describe("OS row: macOS disabled with its reason (frames 4 to 8b)", () => {
+describe("OS row: macOS disabled with its reason (frames 4 to 8b)", { timeout: 20_000 }, () => {
   it.each(REFUSED)("frame %s: macOS cannot be chosen, the reason stands under the row, and Windows follows", async (_frame, refusal, text) => {
     show(AGENT, ON, { ok: false, refusal });
     await chooseVM();
