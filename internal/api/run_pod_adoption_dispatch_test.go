@@ -301,8 +301,8 @@ func TestAdoptedRunWithAProxyCredentialFailsDispatch(t *testing.T) {
 	}
 }
 
-// TestAdoptedCredentialsHintFor: a proxy injection or an Azure DevOps gate alone is a credential the organisation adds, and
-// the hint says so rather than telling the person to remove grants they never chose; a stored grant, a secret
+// TestAdoptedCredentialsHintFor: a proxy injection, an Azure DevOps gate, a gateway identity or gateway headers alone is a
+// credential the organisation adds, and the hint says so rather than telling the person to remove grants they never chose; a stored grant, a secret
 // environment, or either of those beside an organisation's credential, keeps the grants sentence.
 func TestAdoptedCredentialsHintFor(t *testing.T) {
 	for _, tc := range []struct {
@@ -312,6 +312,11 @@ func TestAdoptedCredentialsHintFor(t *testing.T) {
 		{[]string{"Injection"}, adoptedSettingsCredentialHint},
 		{[]string{"ADOGrant"}, adoptedSettingsCredentialHint},
 		{[]string{"Injection", "ADOGrant"}, adoptedSettingsCredentialHint},
+		{[]string{"GatewayIdentity"}, adoptedSettingsCredentialHint},
+		{[]string{"LLMHeaders"}, adoptedSettingsCredentialHint},
+		{[]string{"LLMHeaders", "GatewayIdentity"}, adoptedSettingsCredentialHint},
+		{[]string{"SecretEnv", "GatewayIdentity"}, adoptedCredentialsHint},
+		{[]string{"SecretEnv", "LLMHeaders"}, adoptedCredentialsHint},
 		{[]string{"SecretEnv", "Injection"}, adoptedCredentialsHint},
 		{[]string{"ADOGrant", "GitGrants"}, adoptedCredentialsHint},
 		{[]string{"grants"}, adoptedCredentialsHint},

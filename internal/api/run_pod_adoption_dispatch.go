@@ -120,11 +120,13 @@ const adoptedCredentialsHint = "This run was not launched: it adopts a pod your 
 const adoptedSettingsCredentialHint = "This run was not launched: it adopts a pod your platform created, and Wardyn puts no credential where it cannot see, but your organisation's settings add a credential to a host this run's policy reaches. Ask an administrator to change that setting, or launch the run again with a policy that does not reach that host."
 
 // adoptedCredentialsHintFor is the failure hint for an adopted run that carried what (adoptedCredentials names it): the
-// settings sentence when every credential held is one the organisation adds (a proxy injection, or the Azure DevOps
-// gate its sign-in lane sets), the grants sentence otherwise, so a run that also holds a credential the person chose
-// is told to remove it.
+// settings sentence when every credential held is one the organisation's settings add (a proxy injection, the Azure
+// DevOps gate its sign-in lane sets, the gateway identity or the gateway headers of a provider), the grants sentence
+// otherwise, so a run that also holds a credential the person chose is told to remove it.
 func adoptedCredentialsHintFor(what []string) string {
-	if len(what) > 0 && !slices.ContainsFunc(what, func(w string) bool { return w != "Injection" && w != "ADOGrant" }) {
+	if len(what) > 0 && !slices.ContainsFunc(what, func(w string) bool {
+		return w != "Injection" && w != "ADOGrant" && w != "GatewayIdentity" && w != "LLMHeaders"
+	}) {
 		return adoptedSettingsCredentialHint
 	}
 	return adoptedCredentialsHint
