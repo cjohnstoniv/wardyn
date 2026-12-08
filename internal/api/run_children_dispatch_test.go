@@ -523,7 +523,8 @@ var _ store.RunPolicyGenerations = (*childGenStore)(nil)
 
 // A revived parent's current generation is recorded in its proxy's form, which leaves off what the proxy does not enforce.
 // The parent's side reads those from its dispatch envelope and the generation's egress over it, so a child that drops one
-// (in-kernel enforcement here) is refused at dispatch, and a child that keeps the parent's local folder walls is not.
+// (in-kernel enforcement here) is refused at dispatch, and a child that keeps the parent's local folder walls is not, though
+// the generation's proxy form, which has no tool rules beside two harnesses' sets, would refuse it.
 func TestChildRunRevivedParentReadInFull(t *testing.T) {
 	rig := newChildHandlerRig(t)
 	ctx := context.Background()
@@ -535,8 +536,15 @@ func TestChildRunRevivedParentReadInFull(t *testing.T) {
 	}
 	env.Kernel = &types.KernelControls{Enforce: types.KernelEnforceOn}
 	env.LocalFolders = &types.LocalFolderRules{DenyRemote: true, Deny: []string{"secrets/"}}
+	// Two harnesses, so the proxy runs on per-harness tool rules: generation 1's block, Read allowed, in each.
+	env.ToolRules = []types.ToolRule{{Tool: "*", Effect: types.ToolHold}, {Tool: "Read", Effect: types.ToolAllow}}
+	sets := []types.HarnessToolRules{
+		{Harness: "claude-code", Default: types.ToolHold, Rules: []types.ToolRule{{Tool: "Read", Effect: types.ToolAllow}}},
+		{Harness: "codex-cli", Default: types.ToolHold, Rules: []types.ToolRule{{Tool: "Read", Effect: types.ToolAllow}}},
+	}
+	putParentProxyKeys(t, rig.srv, id, map[string]any{"harness_tool_rules": sets})
 	// Generation 2, as a revive records it: the same policy in the proxy's form, with one more host denied.
-	gen := sidecarPolicy(env.RunPolicySpec, dispatchParams{})
+	gen := sidecarPolicy(env.RunPolicySpec, dispatchParams{HarnessToolRules: sets})
 	gen.DeniedDomains = append(slices.Clone(gen.DeniedDomains), "revived.example")
 	for _, ev := range []types.AuditEvent{
 		{ID: uuid.New(), Time: time.Now(), RunID: &id, Action: "run.policy.resolve", Outcome: "success", Data: mustJSON(env)},
@@ -578,8 +586,113 @@ func TestChildRunRevivedParentReadInFull(t *testing.T) {
 	if hint := rig.st.hint(dropped.ID); !strings.Contains(hint, "kernel") {
 		t.Errorf("the refused child's status hint = %q, want it to name kernel", hint)
 	}
+	// The kept child carries the parent's local folder walls and generation 1's tool rules, as its own dispatch spells them.
+	keeps := spec
+	keeps.ToolRules = env.ToolRules
+	if _, wider := policyWiderAt(keeps, enforced.RunPolicySpec); !wider {
+		t.Fatal("the generation's proxy form does not refuse the kept child; the leg would pass on a parent read in that form")
+	}
 	kept := rig.st.seedRun(govMemberSub, types.RunStarting)
-	if rig.srv.refuseChildRunWidening(cctx, kept, spec) {
+	if rig.srv.refuseChildRunWidening(cctx, kept, keeps) {
 		t.Errorf("a child that keeps its parent's local folder walls was refused: %q", rig.st.hint(kept.ID))
+	}
+}
+
+// putParentProxyKeys sets keys in the run's stored proxy config, as a revive stores the config it sealed.
+func putParentProxyKeys(t *testing.T, srv *Server, id uuid.UUID, keys map[string]any) {
+	t.Helper()
+	ctx := context.Background()
+	raw, err := srv.loadRunProxyConfig(ctx, id)
+	if err != nil {
+		t.Fatalf("read the run's proxy config: %v", err)
+	}
+	var cfg map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("decode the run's proxy config: %v", err)
+	}
+	for k, v := range keys {
+		cfg[k] = mustJSON(v)
+	}
+	if err := srv.storeRunProxyConfig(ctx, id, mustJSON(cfg)); err != nil {
+		t.Fatalf("store the run's proxy config: %v", err)
+	}
+}
+
+// A revive under a restriction added since the parent's dispatch seals the restriction's tool and push rules into the
+// per-harness sets and the push base its stored proxy config carries, and records the generation with no run-wide tool or
+// push rules. The parent's side reads the sealed rules there, so a child that keeps every one is not refused, and a child
+// that drops the restriction's tool rule or its push path is refused at dispatch, its status hint naming the field.
+func TestChildRunRevivedParentSealedEntryRules(t *testing.T) {
+	rig := newChildHandlerRig(t)
+	ctx := context.Background()
+	id := rig.parent
+	var env effectivePolicyDatum
+	if err := json.Unmarshal(waitForRecAudit(t, rig.audit, id, "run.policy.resolve", "success").Data, &env); err != nil {
+		t.Fatalf("read the parent's envelope: %v", err)
+	}
+	// Generation 1: the run-wide rules dispatch resolved, and the per-entry form of them its proxy runs on.
+	env.ToolRules = []types.ToolRule{{Tool: "*", Effect: types.ToolHold}}
+	env.PushRules = &types.PushRulesSpec{DenyPaths: []string{"ci/**"}, MaxFileSizeMiB: 50}
+	entries := perEntryConfig(t)
+	infra := []string{"infra/"}
+	layers := []sealLayer{restrictionSealLayer(types.Restriction{Name: "locked", Spec: types.RestrictionSpec{
+		PushRules: &types.PushRulesOverlay{DenyPaths: &infra},
+		ToolRules: &[]types.ToolRule{{Tool: "Bash", Effect: types.ToolDeny}},
+	}})}
+	sealPerEntryRules(entries, layers)
+	putParentProxyKeys(t, rig.srv, id, map[string]any{"harness_tool_rules": entries.HarnessToolRules,
+		"push_rule_sets": entries.PushRuleSets, "push_rule_base": entries.PushRuleBase})
+	gen := sidecarPolicy(env.RunPolicySpec, dispatchParams{HarnessToolRules: entries.HarnessToolRules, PushRuleSets: entries.PushRuleSets})
+	for _, ev := range []types.AuditEvent{
+		{ID: uuid.New(), Time: time.Now(), RunID: &id, Action: "run.policy.resolve", Outcome: "success", Data: mustJSON(env)},
+		{ID: uuid.New(), Time: time.Now(), RunID: &id, Action: "run.policy.generation", Outcome: "success",
+			Data: mustJSON(map[string]any{"generation": 2, "policy": auditablePolicy(gen)})},
+	} {
+		if err := rig.audit.Record(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	side := &Server{cfg: Config{Store: &childGenStore{childHandlerStore: rig.st, parent: id}, RunConfigKey: rig.srv.cfg.RunConfigKey}}
+	parent, err := rig.st.GetRun(ctx, id)
+	if err != nil {
+		t.Fatalf("read the parent's row: %v", err)
+	}
+	spec, _, _, refusal := side.childRunParentSide(ctx, parent, governanceCeiling{})
+	if refusal != nil {
+		t.Fatalf("the parent's side was refused: %d %s", refusal.status, refusal.body.Error)
+	}
+	if effectiveToolEffect(spec.ToolRules, "Bash") != types.ToolDeny || spec.PushRules == nil || !slices.Contains(spec.PushRules.DenyPaths, "infra/") {
+		t.Fatalf("the parent's side has tool rules %+v and push rules %+v, want the sealed Bash deny and infra/ path", spec.ToolRules, spec.PushRules)
+	}
+
+	// The child as its own dispatch seals it under the same restriction.
+	push := *env.PushRules
+	push.DenyPaths = slices.Clone(push.DenyPaths)
+	own := types.RunPolicySpec{ToolRules: slices.Clone(env.ToolRules), PushRules: &push}
+	sealPolicy(&own, layers)
+	keeps := spec
+	keeps.ToolRules, keeps.PushRules = own.ToolRules, own.PushRules
+	cctx := withChildRunCreate(ctx, &childRunCreate{parent: parent, parentSpec: spec})
+	kept := rig.st.seedRun(govMemberSub, types.RunStarting)
+	if rig.srv.refuseChildRunWidening(cctx, kept, keeps) {
+		t.Errorf("a child that keeps every sealed rule was refused: %q", rig.st.hint(kept.ID))
+	}
+	dropTool, dropPush := keeps, keeps
+	dropTool.ToolRules, dropPush.PushRules = env.ToolRules, env.PushRules
+	// Generation 1's rules alone, the parent's side before the sealed read, let both through.
+	unsealed := childRunParentPolicy(env.RunPolicySpec, &gen, childRunParentConfig{})
+	for field, child := range map[string]types.RunPolicySpec{"tool_rules": dropTool, "push_rules": dropPush} {
+		if _, wider := policyWiderAt(child, unsealed); wider {
+			t.Fatalf("generation 1's rules already refuse the child without the sealed %s; the test does not pin the sealed read", field)
+		}
+		run := rig.st.seedRun(govMemberSub, types.RunStarting)
+		if !rig.srv.refuseChildRunWidening(cctx, run, child) {
+			t.Errorf("a child without the sealed %s was not refused", field)
+			continue
+		}
+		rig.waitState(t, run.ID, types.RunFailed)
+		if hint := rig.st.hint(run.ID); !strings.Contains(hint, field) {
+			t.Errorf("the refused child's status hint = %q, want it to name %s", hint, field)
+		}
 	}
 }
