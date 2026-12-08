@@ -162,6 +162,9 @@ func (s *Server) tryKillConfirm(ctx context.Context, run types.AgentRun) error {
 	if err := s.confirmMCPSandboxesGone(lctx, cur); err != nil {
 		return err // containment waits for every MCP sandbox too, also once the agent's is gone
 	}
+	if err := s.confirmDescendantsGone(lctx, cur); err != nil {
+		return err
+	}
 	if cur.SandboxRef == "" {
 		return nil // a second kill or the boot pass confirmed it first
 	}

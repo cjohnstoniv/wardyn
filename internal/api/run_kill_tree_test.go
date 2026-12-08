@@ -1,0 +1,374 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/identity"
+	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+// treeStore serves a tree of runs and, like store.PG, lets a kill move a run and clear its sandbox ref.
+type treeStore struct {
+	store.Store
+	mu   sync.Mutex
+	runs map[uuid.UUID]*types.AgentRun
+}
+
+func (s *treeStore) GetRun(_ context.Context, id uuid.UUID) (types.AgentRun, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.runs[id]
+	if !ok {
+		return types.AgentRun{}, store.ErrNotFound
+	}
+	return *r, nil
+}
+
+func (s *treeStore) UpdateRunStateIf(_ context.Context, id uuid.UUID, from, to types.RunState) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.runs[id]
+	if !ok || r.State != from {
+		return false, nil
+	}
+	r.State = to
+	return true, nil
+}
+
+func (s *treeStore) ClearSandboxRefRetaining(_ context.Context, id uuid.UUID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r, ok := s.runs[id]; ok {
+		r.SandboxRef = ""
+	}
+	return nil
+}
+
+func (s *treeStore) RunAncestors(_ context.Context, id uuid.UUID) ([]types.AgentRun, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []types.AgentRun
+	for r := s.runs[id]; r != nil && r.ParentRunID != nil; r = s.runs[*r.ParentRunID] {
+		out = append(out, *s.runs[*r.ParentRunID])
+	}
+	return out, nil
+}
+
+// RunLiveDescendants is id's descendants that are not ended, or are KILLED with a sandbox still held, deepest first.
+func (s *treeStore) RunLiveDescendants(_ context.Context, id uuid.UUID) ([]types.AgentRun, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []types.AgentRun
+	var walk func(parent uuid.UUID)
+	walk = func(parent uuid.UUID) {
+		for _, r := range s.runs {
+			if r.ParentRunID == nil || *r.ParentRunID != parent {
+				continue
+			}
+			if !r.State.IsTerminal() || (r.State == types.RunKilled && r.SandboxRef != "") {
+				out = append(out, *r)
+			}
+			walk(r.ID)
+		}
+	}
+	walk(id)
+	slices.SortFunc(out, func(a, b types.AgentRun) int { return b.ChildDepth - a.ChildDepth })
+	return out, nil
+}
+
+func (s *treeStore) OrphanChildRuns(_ context.Context, limit int) ([]types.AgentRun, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []types.AgentRun
+	for _, r := range s.runs {
+		if r.ParentRunID == nil || r.State.IsTerminal() {
+			continue
+		}
+		if p := s.runs[*r.ParentRunID]; p != nil && p.State.IsTerminal() && len(out) < limit {
+			out = append(out, *r)
+		}
+	}
+	return out, nil
+}
+
+func (s *treeStore) state(id uuid.UUID) types.RunState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.runs[id].State
+}
+
+// treeRunner answers each sandbox stop by its ref from a table, and records the order of the stops.
+type treeRunner struct {
+	*fakeRunner
+	mu    sync.Mutex
+	errs  map[string]error
+	order []string
+}
+
+func (r *treeRunner) KillSandbox(_ context.Context, ref string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.order = append(r.order, ref)
+	return r.errs[ref]
+}
+
+func (r *treeRunner) release(ref string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.errs, ref)
+}
+
+func (r *treeRunner) stops() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.order)
+}
+
+// treeRig is a three-level tree of RUNNING runs, each with a sandbox: root, child and grand (the child's child).
+type treeRig struct {
+	h                  *harness
+	srv                *Server
+	st                 *treeStore
+	rr                 *treeRunner
+	root, child, grand uuid.UUID
+}
+
+func newTreeRig(t *testing.T, errs map[string]error) *treeRig {
+	t.Helper()
+	prevWindow, prevRetry := killConfirmWindow, killConfirmRetry
+	killConfirmWindow, killConfirmRetry = 10*time.Second, 5*time.Millisecond
+	t.Cleanup(func() { killConfirmWindow, killConfirmRetry = prevWindow, prevRetry })
+	h := newHarness(t)
+	g := &treeRig{h: h, root: uuid.New(), child: uuid.New(), grand: uuid.New()}
+	mk := func(id uuid.UUID, parent *uuid.UUID, depth int) *types.AgentRun {
+		return &types.AgentRun{ID: id, State: types.RunRunning, SandboxRef: "sbx-" + id.String(), ParentRunID: parent, ChildDepth: depth}
+	}
+	g.st = &treeStore{runs: map[uuid.UUID]*types.AgentRun{
+		g.root:  mk(g.root, nil, 0),
+		g.child: mk(g.child, &g.root, 1),
+		g.grand: mk(g.grand, &g.child, 2),
+	}}
+	if errs == nil {
+		errs = map[string]error{}
+	}
+	g.rr = &treeRunner{fakeRunner: &fakeRunner{}, errs: errs}
+	cfg := baseTestConfig(h, g.st)
+	cfg.Runner = g.rr
+	g.srv = New(cfg)
+	return g
+}
+
+func (g *treeRig) ref(id uuid.UUID) string { return "sbx-" + id.String() }
+
+func (g *treeRig) killRoot(t *testing.T) (int, map[string]any) {
+	t.Helper()
+	w := do(t, g.srv, http.MethodPost, "/api/v1/runs/"+g.root.String()+"/kill", adminToken, "")
+	var body map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("kill body %q: %v", w.Body.String(), err)
+	}
+	return w.Code, body
+}
+
+// rows are the audit rows of one action for one run, in the order they were written.
+func (g *treeRig) rows(action string, id uuid.UUID) []types.AuditEvent {
+	var out []types.AuditEvent
+	for _, ev := range g.h.audit.snapshot() {
+		if ev.Action == action && ev.RunID != nil && *ev.RunID == id {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// auditIndex is the position of the run's first row of the action in the whole audit log, or -1.
+func (g *treeRig) auditIndex(action string, id uuid.UUID, outcome string) int {
+	for i, ev := range g.h.audit.snapshot() {
+		if ev.Action == action && ev.Outcome == outcome && ev.RunID != nil && *ev.RunID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func (g *treeRig) wantCause(t *testing.T, id uuid.UUID, cause string, parent uuid.UUID) {
+	t.Helper()
+	kills := g.rows("run.kill", id)
+	if len(kills) != 1 {
+		t.Fatalf("run.kill rows of %s = %d, want 1", id, len(kills))
+	}
+	var data map[string]any
+	if err := json.Unmarshal(kills[0].Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	if data["cause"] != cause || data["parent_run_id"] != parent.String() {
+		t.Errorf("run.kill data of %s = %v, want cause %s under %s", id, data, cause, parent)
+	}
+}
+
+// Killing the root kills its descendants, the run's own tail first, then the deepest run first. Each descendant's
+// row says the system killed it for its parent's kill.
+func TestKillCascadesDeepestFirst(t *testing.T) {
+	g := newTreeRig(t, nil)
+
+	if code, body := g.killRoot(t); code != http.StatusAccepted || body["teardown"] != nil {
+		t.Fatalf("kill = %d %v, want 202 with no teardown note", code, body)
+	}
+	want := []string{g.ref(g.root), g.ref(g.grand), g.ref(g.child)}
+	if got := g.rr.stops(); !slices.Equal(got, want) {
+		t.Errorf("sandbox stops = %v, want %v: the run's own tail, then the deepest descendant first", got, want)
+	}
+	for _, id := range []uuid.UUID{g.root, g.child, g.grand} {
+		if st := g.st.state(id); st != types.RunKilled {
+			t.Errorf("state of %s = %s, want KILLED", id, st)
+		}
+	}
+	g.wantCause(t, g.child, "parent_killed", g.root)
+	g.wantCause(t, g.grand, "parent_killed", g.root)
+	if rows := g.rows("run.kill", g.root); len(rows) != 1 {
+		t.Errorf("run.kill rows of the root = %d, want 1", len(rows))
+	}
+}
+
+// A child whose sandbox is still stopping makes the root's kill say so, and the root's confirm writes its success row
+// only once the child's stop is confirmed.
+func TestKillTreeConfirmWaitsForDescendants(t *testing.T) {
+	g := newTreeRig(t, map[string]error{})
+	g.rr.errs[g.ref(g.child)] = errStillTerminating
+
+	code, body := g.killRoot(t)
+	if code != http.StatusAccepted || body["teardown"] != "confirming" {
+		t.Fatalf("kill = %d %v, want 202 with teardown confirming", code, body)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if rows := g.rows("run.kill.confirm", g.root); len(rows) != 0 {
+		t.Fatalf("the root's confirm wrote %+v while its child was still stopping", rows)
+	}
+	g.rr.release(g.ref(g.child))
+	deadline := time.Now().Add(5 * time.Second)
+	for len(g.rows("run.kill.confirm", g.root)) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	g.srv.WaitBackground()
+	rootAt := g.auditIndex("run.kill.confirm", g.root, "success")
+	childAt := g.auditIndex("run.kill.confirm", g.child, "success")
+	if rootAt < 0 || childAt < 0 || childAt > rootAt {
+		t.Errorf("run.kill.confirm success rows: child at %d, root at %d; want both, the child's first", childAt, rootAt)
+	}
+}
+
+// failRevokeFor fails the identity revoke of one run.
+type failRevokeFor struct {
+	identity.Provider
+	id uuid.UUID
+}
+
+func (f failRevokeFor) RevokeRun(ctx context.Context, id uuid.UUID) error {
+	if id == f.id {
+		return fmt.Errorf("the identity store is down")
+	}
+	return f.Provider.RevokeRun(ctx, id)
+}
+
+// A child whose revoke failed is a failed step of the root's kill, named child_runs.
+func TestKillTreeFailedChildIsAFailedStep(t *testing.T) {
+	g := newTreeRig(t, nil)
+	g.srv.cfg.Identity = failRevokeFor{Provider: g.h.idp, id: g.child}
+
+	code, body := g.killRoot(t)
+	if code != http.StatusInternalServerError {
+		t.Fatalf("kill = %d %v, want 500", code, body)
+	}
+	steps, _ := body["errors"].([]any)
+	if !slices.Contains(steps, any("child_runs")) {
+		t.Errorf("errors = %v, want child_runs among them", body["errors"])
+	}
+	if st := g.st.state(g.grand); st != types.RunKilled {
+		t.Errorf("the grandchild is %s, want KILLED though its parent's revoke failed", st)
+	}
+}
+
+// A kill that is not a person's (a lifetime cap, a sweep) cascades too.
+func TestSystemKillCascades(t *testing.T) {
+	g := newTreeRig(t, nil)
+	root, _ := g.st.GetRun(context.Background(), g.root)
+
+	applied, data, err := g.srv.killRunCascade(context.Background(), root, types.ActorSystem, "wardynd", nil)
+	if err != nil || !applied || len(data) != 0 {
+		t.Fatalf("killRunCascade = %v %v %v, want applied with no failed step", applied, data, err)
+	}
+	for _, id := range []uuid.UUID{g.child, g.grand} {
+		if st := g.st.state(id); st != types.RunKilled {
+			t.Errorf("state of %s = %s, want KILLED", id, st)
+		}
+	}
+}
+
+// A child whose parent ended without a kill is ended by the sweep.
+func TestOrphanSweepEndsChildOfEndedParent(t *testing.T) {
+	g := newTreeRig(t, nil)
+	g.st.runs[g.root].State = types.RunCompleted
+
+	if err := g.srv.sweepOrphanChildRuns(context.Background()); err != nil {
+		t.Fatalf("sweepOrphanChildRuns: %v", err)
+	}
+	if st := g.st.state(g.child); st != types.RunKilled {
+		t.Errorf("the child is %s, want KILLED", st)
+	}
+	g.wantCause(t, g.child, "parent_ended", g.root)
+}
+
+// A child run is not revived once a run above it has ended.
+func TestReviveRefusedUnderEndedAncestor(t *testing.T) {
+	g := newTreeRig(t, nil)
+	grand, _ := g.st.GetRun(context.Background(), g.grand)
+	ctx := context.Background()
+
+	if refused := g.srv.reviveUnderEndedAncestor(ctx, grand); refused != nil {
+		t.Fatalf("a child under live runs was refused: %+v", refused)
+	}
+	g.st.runs[g.root].State = types.RunCompleted
+	refused := g.srv.reviveUnderEndedAncestor(ctx, grand)
+	if refused == nil || refused.status != http.StatusConflict || refused.reason != reasonReviveParentEnded {
+		t.Fatalf("a child under an ended ancestor = %+v, want 409 %s", refused, reasonReviveParentEnded)
+	}
+	root, _ := g.st.GetRun(ctx, g.root)
+	if refused := g.srv.reviveUnderEndedAncestor(ctx, root); refused != nil {
+		t.Errorf("a first run was refused: %+v", refused)
+	}
+}
+
+// A descendants read that fails is a failed step of the kill, and a confirm that cannot read them tries again.
+func TestKillTreeReadFailureIsAFailedStep(t *testing.T) {
+	g := newTreeRig(t, nil)
+	srv := New(baseTestConfig(g.h, &readFailsTreeStore{treeStore: g.st}))
+	root, _ := g.st.GetRun(context.Background(), g.root)
+
+	data := srv.killDescendants(context.Background(), root, nil)
+	if data["child_runs"] != "read the child runs" {
+		t.Errorf("killData = %v, want a child_runs step naming the read", data)
+	}
+	if err := srv.confirmDescendantsGone(context.Background(), root); !errors.Is(err, errKillConfirmBusy) {
+		t.Errorf("confirmDescendantsGone = %v, want the busy error so the confirm retries", err)
+	}
+}
+
+type readFailsTreeStore struct{ *treeStore }
+
+func (s *readFailsTreeStore) RunLiveDescendants(context.Context, uuid.UUID) ([]types.AgentRun, error) {
+	return nil, fmt.Errorf("the store is down")
+}
