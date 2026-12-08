@@ -7,14 +7,20 @@ package k8s
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
 	"reflect"
 	"slices"
+	"strconv"
+	"time"
 
+	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -27,10 +33,11 @@ import (
 
 var errExtraRouteMismatch = errors.New("k8s: a proxied extra container's Service is not the route the run's proxy holds")
 
-// extraPod is one proxied extra container's pod as created: its name, uid, its container's name and the Service it is
-// reached through.
+// extraPod is one proxied extra container's pod as created: its name, uid, its container's name, the images the create
+// answered (a held pod's release checks them) and the Service it is reached through.
 type extraPod struct {
 	name, uid, container string
+	images               []string
 	svc                  *corev1.Service
 }
 
@@ -114,16 +121,13 @@ func (d *Driver) proxiedExtrasPreflight(spec runner.SandboxSpec) error {
 	return nil
 }
 
-// createExtraPods creates each proxied extra's pod, owned by proxyPod, and returns them with their Services. A Service
-// that is not the one reserved for the extra, or whose address is not the route the run's proxy config holds, is
-// refused: the proxy enforces the config that was stored.
+// createExtraPods creates each proxied extra's pod, owned by proxyPod, and returns them with their Services. A held start
+// (spec.GateAgent) creates them held, as the agent pod is. A Service that is not the one reserved for the extra, or
+// whose address is not the route the run's proxy config holds, is refused: the proxy enforces the config that was stored.
 func (d *Driver) createExtraPods(ctx context.Context, ns string, spec runner.SandboxSpec, agent, proxyPod *corev1.Pod) ([]extraPod, error) {
 	extras := proxiedExtras(spec)
 	if len(extras) == 0 {
 		return nil, nil
-	}
-	if spec.GateAgent { // a held start does not hold these pods yet
-		return nil, fmt.Errorf("%w: a held start does not host them yet", errProxiedExtrasUnsupported)
 	}
 	env := d.withRunnerTrustedCA(spec.Env)
 	out := make([]extraPod, 0, len(extras))
@@ -138,11 +142,20 @@ func (d *Driver) createExtraPods(ctx context.Context, ns string, spec runner.San
 		if !extraRouteHeld(spec.ProxyConfig.ExtraRoutes, e.c, svc.Spec.ClusterIP) {
 			return nil, fmt.Errorf("%w: %q", errExtraRouteMismatch, e.c.Name)
 		}
-		created, err := d.createPod(ctx, spec.RunID, componentExtra, d.buildExtraPod(agent, proxyPod, spec, e.index, env))
+		pod := d.buildExtraPod(agent, proxyPod, spec, e.index, env)
+		if spec.GateAgent { // held with the agent: released only when the agent's release is
+			holdPod(pod)
+		}
+		created, err := d.createPod(ctx, spec.RunID, componentExtra, pod)
 		if err != nil {
 			return nil, fmt.Errorf("k8s: create the pod of proxied extra container %q: %w", e.c.Name, err)
 		}
-		out = append(out, extraPod{name: created.Name, uid: string(created.UID), container: e.c.Name, svc: svc})
+		if spec.GateAgent {
+			if err := gateHeldAt(created, true); err != nil {
+				return nil, fmt.Errorf("k8s: proxied extra container %q: %w", e.c.Name, err)
+			}
+		}
+		out = append(out, extraPod{name: created.Name, uid: string(created.UID), container: e.c.Name, images: containerImages(created.Spec.Containers), svc: svc})
 	}
 	return out, nil
 }
@@ -175,4 +188,107 @@ func (d *Driver) startExtraPods(ctx context.Context, clock *startClock, ns strin
 		}
 	}
 	return nil
+}
+
+// extraGateReleasable reports the first field that shows a held extra pod is not the pod this process created and still
+// holds, or "" when its release may go on. The checks are those of gateReleasable for the agent pod: the entry's UID, not
+// being deleted, held by exactly the readback gate, hold not lost, Pending, the run's extra labels, the images the
+// create recorded and the hold's time bound.
+func (d *Driver) extraGateReleasable(pod *corev1.Pod, x extraPod, runID uuid.UUID, now time.Time) string {
+	bound := pod.CreationTimestamp.Add(d.cfg.StartTimeout + d.cfg.CapacityWait + gateHoldSlack)
+	switch {
+	case string(pod.UID) != x.uid:
+		return "metadata.uid"
+	case pod.DeletionTimestamp != nil:
+		return "metadata.deletionTimestamp"
+	case len(pod.Spec.SchedulingGates) != 1 || pod.Spec.SchedulingGates[0].Name != readbackGate:
+		return "spec.schedulingGates"
+	}
+	if field := gateHoldLost(pod); field != "" {
+		return field
+	}
+	switch {
+	case pod.Status.Phase != corev1.PodPending:
+		return "status.phase"
+	case !hasLabels(pod.Labels, wardynLabels(runID, componentExtra, nil)):
+		return "metadata.labels"
+	case !slices.Equal(containerImages(pod.Spec.Containers), x.images):
+		return "spec.containers"
+	case now.After(bound):
+		return "the hold's time bound"
+	}
+	return ""
+}
+
+// releaseExtraPods removes the readback gate of each of the held run's extra pods, in order, before the agent's own
+// release. One that is not as it was created, or whose patch is refused or unanswered, fails the release: the agent
+// stays held, and the run's teardown removes every pod.
+func (d *Driver) releaseExtraPods(ctx context.Context, runID uuid.UUID, e *heldPod, gen int) error {
+	for _, x := range e.extraPods {
+		for attempt := 1; ; attempt++ {
+			retry, err := d.releaseExtraPod(ctx, runID, e, x, gen, attempt)
+			if err != nil {
+				return err
+			}
+			if !retry {
+				break
+			}
+		}
+	}
+	return nil
+}
+
+// releaseExtraPod reads extra pod x, checks it (extraGateReleasable) and sends one release patch. retry is a definite
+// refusal of the patch with attempts left.
+func (d *Driver) releaseExtraPod(ctx context.Context, runID uuid.UUID, e *heldPod, x extraPod, gen, attempt int) (retry bool, err error) {
+	pod, err := d.readPod(ctx, e.ns, x.name)
+	if err != nil {
+		return false, notReleased("read the held extra pod %s: %w", x.name, err)
+	}
+	if field := d.extraGateReleasable(pod, x, runID, e.clock.now()); field != "" {
+		if lost := gateHoldLost(pod); lost != "" && string(pod.UID) == x.uid {
+			return false, holdLost(lost)
+		}
+		return false, notReleased("the held extra pod %s is not as it was created (%s)", x.name, field)
+	}
+	patch, err := releasePatch(x.uid, pod.ResourceVersion, gen)
+	if err != nil {
+		return false, notReleased("build the patch: %w", err)
+	}
+	_, perr := d.clientset.CoreV1().Pods(e.ns).Patch(ctx, x.name, k8stypes.JSONPatchType, patch, metav1.PatchOptions{})
+	switch {
+	case perr == nil:
+		return false, nil
+	case apierrors.IsInvalid(perr) || apierrors.IsConflict(perr):
+		if attempt < ungateAttempts {
+			return true, nil
+		}
+		return false, notReleased("the extra pod %s changed under every patch: %w", x.name, perr)
+	case apierrors.IsForbidden(perr):
+		d.invalidateGatedStart(fmt.Sprintf("the API server refused to patch pods in %q (a missing pods: patch grant or an admission policy)", e.ns))
+	}
+	return false, notReleased("the release of the extra pod %s did not complete: %w", x.name, perr)
+}
+
+// releasePatch is the JSON patch that releases a held pod: it tests the pod's uid, resourceVersion, gate and annotation,
+// marks the pod released at policy generation gen and removes the gate.
+func releasePatch(uid, resourceVersion string, gen int) ([]byte, error) {
+	return json.Marshal([]jsonPatchOp{
+		{Op: "test", Path: "/metadata/uid", Value: uid},
+		{Op: "test", Path: "/metadata/resourceVersion", Value: resourceVersion},
+		{Op: "test", Path: "/spec/schedulingGates", Value: []corev1.PodSchedulingGate{{Name: readbackGate}}},
+		{Op: "test", Path: "/metadata/annotations/wardyn.dev~1readback-gate", Value: gateHeld},
+		{Op: "replace", Path: "/metadata/annotations/wardyn.dev~1readback-gate", Value: gateReleasedPrefix + strconv.Itoa(gen)},
+		{Op: "remove", Path: "/spec/schedulingGates"},
+	})
+}
+
+// hasLabels reports whether have carries every label of want.
+func hasLabels(have, want map[string]string) bool {
+	for k, v := range want {
+		if have[k] != v {
+			return false
+		}
+	}
+	return true
 }

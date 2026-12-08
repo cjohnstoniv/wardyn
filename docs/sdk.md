@@ -915,7 +915,7 @@ With `WARDYN_START_AFTER_READBACK=on`, Wardyn holds the run's pod unscheduled un
 | `422` `request_field_unavailable` | A VM `machine_kind` |
 | `403`, as an ungranted `image` is | A member's image is not granted |
 | `403` `governance_unit` | Your governance profile refuses commands nobody supervises (`deny_task_mode_exec`) |
-| `422` `request_field_unavailable`, `field` `containers` | Your organisation requires recording: `recording: required` on the organisation or the run's pool, or a recording level locked on. A governance profile's own recording level does not refuse them |
+| `422` `request_field_unavailable`, `field` `containers` | A shared extra container is refused where recording is required: `recording: required` on the organisation or the run's pool, or a recording level locked on; and where the run's governance profile, the owner's walls, the run's own policy or the organisation's chosen default sets a recording level above `off` |
 | `422` `request_field_unavailable`, `field` `containers` | The deployment starts an agent only after the run's proxy confirms its policy ([`WARDYN_START_AFTER_READBACK=on`](ENV.md#wardyn_start_after_readback)), and the placement supports extra containers but cannot hold the pod: the agent-sandbox backend, a cluster older than 1.30, a service account without `pods: patch`, or a runner that has extra containers but not the held start. A queued run is checked again at dispatch, under the setting and capabilities then current, and only one that cannot be held fails there, before any sandbox is created |
 
 Presets, run documents and a workload's `intent` carry `containers` like every other field. The New Run screens have
@@ -933,6 +933,7 @@ headers reach it as sent.
 - It gets no work folder, no drives and no run credential.
 - It listens on all its addresses: its pod admits only the run's proxy.
 - Its own requests out go through the run's proxy, as the agent's do.
+- With a held start (`WARDYN_START_AFTER_READBACK=on`) its pod is held with the agent's and released with it: it starts only after the policy check.
 - `ui_apps` cannot name its port.
 
 ## Runners

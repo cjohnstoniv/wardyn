@@ -492,7 +492,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 			return fail(err)
 		}
 	} else if spec.GateAgent {
-		hc := heldCreate{clock: clock, ns: ns, spec: spec, pod: agentPod, claims: claims, runtimeClassName: runtimeClassName, runtimeHandler: runtimeHandler}
+		hc := heldCreate{clock: clock, ns: ns, spec: spec, pod: agentPod, claims: claims, runtimeClassName: runtimeClassName, runtimeHandler: runtimeHandler, extraPods: extras}
 		if held, err = d.createHeldAgent(ctx, hc, fail); err != nil {
 			return runner.Sandbox{}, err // createHeldAgent cleaned up
 		}

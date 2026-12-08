@@ -13,7 +13,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -290,31 +292,6 @@ func TestCreateSandbox_ProxiedExtraRouteMismatchRefused(t *testing.T) {
 	}
 }
 
-// A held start does not host a proxied extra yet: it is refused, and no extra pod exists.
-func TestCreateSandbox_ProxiedExtraRefusedWhenHeld(t *testing.T) {
-	d, cs, _ := newGateDriver(t, Config{})
-	installPodUIDReactor(cs)
-	installObjectUIDReactor(cs)
-	setMCPNetPol(d, netPolProven)
-	installProxyIPReactor(t, cs, "10.244.0.31")
-	spec := proxiedExtraSpec()
-	spec.GateAgent = true
-	routes, err := d.ReserveExtraRoutes(context.Background(), "", spec)
-	if err != nil {
-		t.Fatalf("ReserveExtraRoutes: %v", err)
-	}
-	spec.ProxyConfig.ExtraRoutes = routes
-	cs.ClearActions()
-	if _, err := d.CreateSandbox(context.Background(), spec); !errors.Is(err, errProxiedExtrasUnsupported) {
-		t.Fatalf("CreateSandbox held: %v, want errProxiedExtrasUnsupported", err)
-	}
-	for _, a := range mcpActions(cs) {
-		if a.verb == "create" && a.res == "pods" && strings.HasPrefix(a.name, "wardyn-extra-") {
-			t.Errorf("a held run created %s", a.name)
-		}
-	}
-}
-
 // Each thing a proxied extra cannot be hosted under is refused before anything exists.
 func TestCreatePreflight_RefusesProxiedExtras(t *testing.T) {
 	four := func(spec *runner.SandboxSpec, n int) {
@@ -419,5 +396,249 @@ func TestClassesProxiedExtraContainers(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// heldExtraRig is a held run with one proxied extra, "db": the agent pod and the extra's pod are both stored Pending with
+// a creation time and a resourceVersion, as an API server stores them, which the fake keeps none of.
+type heldExtraRig struct {
+	*gateRelRig
+	extra string
+}
+
+func newHeldExtraRig(t *testing.T) *heldExtraRig {
+	t.Helper()
+	gateShortTeardownWait(t)
+	d, cs, g := newGateDriver(t, Config{})
+	installPodUIDReactor(cs)
+	installObjectUIDReactor(cs)
+	setMCPNetPol(d, netPolProven)
+	installProxyIPReactor(t, cs, "10.244.0.31")
+	spec := proxiedExtraSpec()
+	spec.Drives = nil
+	spec.GateAgent = true
+	routes, err := d.ReserveExtraRoutes(context.Background(), "", spec)
+	if err != nil {
+		t.Fatalf("ReserveExtraRoutes: %v", err)
+	}
+	spec.ProxyConfig.ExtraRoutes = routes
+	sb, err := d.CreateSandbox(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("CreateSandbox held: %v", err)
+	}
+	extra := extraPodName(spec.RunID, 0)
+	for _, name := range []string{sb.Ref, extra} {
+		changeAgentPod(t, cs, name, func(p *corev1.Pod) {
+			p.Status.Phase, p.ResourceVersion, p.CreationTimestamp = corev1.PodPending, "100", metav1.Now()
+		})
+	}
+	e := gateEntry(d, spec.RunID)
+	if e == nil {
+		t.Fatal("no entry for the held pod")
+	}
+	return &heldExtraRig{extra: extra, gateRelRig: &gateRelRig{t: t, d: d, cs: cs, g: g, spec: spec, sb: sb, e: e,
+		rel: runner.GateRelease{Ref: sb.Ref, PodUID: sb.GateUID, PolicyGeneration: gateRelGeneration}}}
+}
+
+// podPatchNames lists, in order, the pods each patch of a pod named.
+func podPatchNames(cs *fake.Clientset) []string {
+	var out []string
+	for _, a := range podPatches(cs) {
+		out = append(out, a.GetName())
+	}
+	return out
+}
+
+// A held start creates the extra's pod held, as the agent's: the readback gate and the hold annotation, before the agent
+// pod, and records its UID and image. No slice points the Service at it until the agent runs.
+func TestCreateSandbox_ProxiedExtraHeld(t *testing.T) {
+	r := newHeldExtraRig(t)
+	pod := getTestPod(t, r.cs, r.extra)
+	if len(pod.Spec.SchedulingGates) != 1 || pod.Spec.SchedulingGates[0].Name != readbackGate || pod.Annotations[gateAnnotation] != gateHeld {
+		t.Errorf("extra pod gates %+v, annotation %q; want the readback gate held", pod.Spec.SchedulingGates, pod.Annotations[gateAnnotation])
+	}
+	if len(r.e.extraPods) != 1 || r.e.extraPods[0].name != r.extra || r.e.extraPods[0].uid != string(pod.UID) || pod.UID == "" ||
+		!slices.Equal(r.e.extraPods[0].images, containerImages(pod.Spec.Containers)) {
+		t.Errorf("the entry's extra pods %+v, want %s with uid %q and its images", r.e.extraPods, r.extra, pod.UID)
+	}
+	if _, err := r.cs.DiscoveryV1().EndpointSlices(testNamespace).Get(context.Background(), extraSvcName(r.spec.RunID, 0), metav1.GetOptions{}); err == nil {
+		t.Error("the extra's EndpointSlice was written before the agent runs")
+	}
+	acts := mcpActions(r.cs)
+	if extraAt, agentAt := mcpIndex(acts, "create", "pods", r.extra), mcpIndex(acts, "create", "pods", r.sb.Ref); extraAt < 0 || agentAt < 0 || extraAt > agentAt {
+		t.Errorf("extra pod created at %d, agent pod at %d; want the extra first", extraAt, agentAt)
+	}
+}
+
+// The release patches each extra pod before the agent's, with the agent's patch body. An extra whose patch fails ends the
+// release with the agent unpatched and the run torn down.
+func TestReleaseGateReleasesExtrasFirst(t *testing.T) {
+	t.Run("the extras go first", func(t *testing.T) {
+		r := newHeldExtraRig(t)
+		r.cs.ClearActions()
+		r.release()
+		if got := podPatchNames(r.cs); !slices.Equal(got, []string{r.extra, r.sb.Ref}) {
+			t.Fatalf("pod patches %v, want the extra's, then the agent's", got)
+		}
+		pod := getTestPod(t, r.cs, r.extra)
+		if len(pod.Spec.SchedulingGates) != 0 || pod.Annotations[gateAnnotation] != gateReleasedPrefix+"7" {
+			t.Errorf("extra pod gates %+v, annotation %q; want none and released-7", pod.Spec.SchedulingGates, pod.Annotations[gateAnnotation])
+		}
+	})
+	t.Run("a failed extra release leaves the agent held and fails", func(t *testing.T) {
+		r := newHeldExtraRig(t)
+		boom := errors.New("the API server did not answer")
+		r.cs.PrependReactor("patch", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+			if a.(clienttesting.PatchAction).GetName() == r.extra {
+				return true, nil, boom
+			}
+			return false, nil, nil
+		})
+		r.cs.ClearActions()
+		err := r.d.ReleaseGate(context.Background(), r.rel)
+		if !gateRelNotReleased(err) || !errors.Is(err, boom) {
+			t.Fatalf("ReleaseGate = %v, want ErrGateNotReleased wrapping the patch's error", err)
+		}
+		if got := podPatchNames(r.cs); slices.Contains(got, r.sb.Ref) {
+			t.Errorf("pod patches %v: the agent was patched", got)
+		}
+		if released, _, ending := r.flags(); released || !ending {
+			t.Errorf("released = %v, ending = %v; want the run torn down and not released", released, ending)
+		}
+	})
+}
+
+// An extra pod that is not as it was created is not released, whatever the agent pod shows: no pod is patched and the run
+// is torn down. One case per field extraGateReleasable checks; a field that shows the hold lost also says so.
+func TestReleaseGateRefusesChangedExtraPod(t *testing.T) {
+	for name, c := range map[string]struct {
+		change   func(*corev1.Pod)
+		holdLost bool
+	}{
+		"uid":      {func(p *corev1.Pod) { p.UID = "another-uid" }, false},
+		"deletion": {func(p *corev1.Pod) { now := metav1.Now(); p.DeletionTimestamp = &now }, false},
+		"another gate": {func(p *corev1.Pod) {
+			p.Spec.SchedulingGates = append(p.Spec.SchedulingGates, corev1.PodSchedulingGate{Name: "other"})
+		}, false},
+		"gate removed":    {func(p *corev1.Pod) { p.Spec.SchedulingGates = nil }, true},
+		"annotation":      {func(p *corev1.Pod) { p.Annotations[gateAnnotation] = gateReleasedPrefix + "1" }, true},
+		"node bound":      {func(p *corev1.Pod) { p.Spec.NodeName = "node-1" }, true},
+		"running":         {func(p *corev1.Pod) { p.Status.Phase = corev1.PodRunning }, true},
+		"unknown phase":   {func(p *corev1.Pod) { p.Status.Phase = corev1.PodUnknown }, false},
+		"run label":       {func(p *corev1.Pod) { p.Labels[labelRun] = uuid.NewString() }, false},
+		"component label": {func(p *corev1.Pod) { p.Labels[labelComponent] = componentAgent }, false},
+		"image":           {func(p *corev1.Pod) { p.Spec.Containers[0].Image = "registry.example/other:1" }, false},
+		"past the bound":  {func(p *corev1.Pod) { p.CreationTimestamp = metav1.NewTime(time.Now().Add(-24 * time.Hour)) }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newHeldExtraRig(t)
+			changeAgentPod(t, r.cs, r.extra, c.change)
+			r.cs.ClearActions()
+			err := r.d.ReleaseGate(context.Background(), r.rel)
+			if !gateRelNotReleased(err) || errors.Is(err, runner.ErrGateHoldLost) != c.holdLost {
+				t.Fatalf("ReleaseGate = %v, want ErrGateNotReleased (hold lost: %v)", err, c.holdLost)
+			}
+			if got := podPatchNames(r.cs); len(got) != 0 {
+				t.Errorf("pod patches %v, want none", got)
+			}
+			if _, _, ending := r.flags(); !ending {
+				t.Error("the failed release did not tear the run down")
+			}
+		})
+	}
+}
+
+// Once the agent runs, the await waits for each extra's container and writes the slice that points its Service at the
+// pod; an extra that does not start ends the run as an agent that does not start does.
+func TestAwaitGatedStartWritesExtraSlices(t *testing.T) {
+	t.Run("the slice names the pod", func(t *testing.T) {
+		r := newHeldExtraRig(t)
+		installExtraPodReactor(r.cs)
+		r.release()
+		r.running()
+		if _, err := r.await(); err != nil {
+			t.Fatalf("AwaitGatedStart = %v, want a start", err)
+		}
+		slice, err := r.cs.DiscoveryV1().EndpointSlices(testNamespace).Get(context.Background(), extraSvcName(r.spec.RunID, 0), metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("the extra's EndpointSlice: %v", err)
+		}
+		if len(slice.Endpoints) != 1 || !slices.Equal(slice.Endpoints[0].Addresses, []string{extraPodTestIP}) {
+			t.Errorf("endpoints %+v, want the extra pod's address %s", slice.Endpoints, extraPodTestIP)
+		}
+	})
+	t.Run("an extra that does not start ends the run", func(t *testing.T) {
+		r := newHeldExtraRig(t)
+		r.release()
+		r.running()
+		changeAgentPod(t, r.cs, r.extra, func(p *corev1.Pod) {
+			p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "db", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1}}}}
+		})
+		where, err := r.await()
+		if err == nil || errors.Is(err, runner.ErrGateGone) || where != nil || !strings.Contains(err.Error(), `"db"`) {
+			t.Fatalf("AwaitGatedStart = %v, %v; want an error naming the extra and no start", where, err)
+		}
+		if _, _, ending := r.flags(); !ending {
+			t.Error("the failed await did not tear the run down")
+		}
+	})
+}
+
+// A held run's teardown deletes the extra pod with the run's other pods, waits for it to be gone and drops the
+// NetworkPolicies only after that.
+func TestTeardownCoversExtraPods(t *testing.T) {
+	r := newHeldExtraRig(t)
+	r.cs.ClearActions()
+	if err := r.d.KillSandbox(context.Background(), r.sb.Ref); err != nil {
+		t.Fatalf("KillSandbox: %v", err)
+	}
+	if !slices.Contains(r.g.bulk(), r.extra) {
+		t.Errorf("the bulk pod delete removed %v, want it to include %s", r.g.bulk(), r.extra)
+	}
+	if pods, policies := gateRunObjects(t, r.cs, r.spec.RunID); pods != 0 || policies != 0 {
+		t.Errorf("left %d pods and %d NetworkPolicies, want none", pods, policies)
+	}
+	bulkAt, listAt, policyAt := -1, -1, -1
+	for i, a := range r.cs.Actions() {
+		switch {
+		case a.GetVerb() == "delete-collection" && a.GetResource().Resource == "pods" && bulkAt < 0:
+			bulkAt = i
+		case a.GetVerb() == "list" && a.GetResource().Resource == "pods" && bulkAt >= 0 && listAt < 0:
+			listAt = i
+		case a.GetVerb() == "delete-collection" && a.GetResource().Resource == "networkpolicies" && policyAt < 0:
+			policyAt = i
+		}
+	}
+	if bulkAt < 0 || listAt < bulkAt || policyAt < listAt {
+		t.Errorf("pod delete at %d, pod list at %d, policy delete at %d; want the policies after the pods are gone", bulkAt, listAt, policyAt)
+	}
+}
+
+// The kill confirmation reads the run's pods by the run label, so an extra pod still terminating keeps the
+// NetworkPolicies and answers ErrTeardownConfirming, not a plain failure.
+func TestStopConfirmingCoversExtraPods(t *testing.T) {
+	r := newHeldExtraRig(t)
+	r.cs.PrependReactor("delete-collection", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		list, err := r.cs.Tracker().List(podsGVR, corev1.SchemeGroupVersion.WithKind("Pod"), testNamespace)
+		if err != nil {
+			return true, nil, err
+		}
+		for _, p := range list.(*corev1.PodList).Items {
+			if p.Name != r.extra {
+				_ = r.cs.Tracker().Delete(podsGVR, p.Namespace, p.Name)
+				continue
+			}
+			now := metav1.Now()
+			p.DeletionTimestamp = &now // terminating: the kubelet has not finished it
+			_ = r.cs.Tracker().Update(podsGVR, &p, p.Namespace)
+		}
+		return true, nil, nil
+	})
+	err := r.d.KillSandbox(context.Background(), r.sb.Ref)
+	if !errors.Is(err, runner.ErrTeardownConfirming) {
+		t.Fatalf("KillSandbox = %v, want ErrTeardownConfirming", err)
+	}
+	if _, policies := gateRunObjects(t, r.cs, r.spec.RunID); policies == 0 {
+		t.Error("the NetworkPolicies went while an extra pod was still terminating")
 	}
 }
