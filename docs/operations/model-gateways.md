@@ -16,6 +16,7 @@
 5. Put any header the gateway routes on in the provider's `extra_headers` (below).
 6. For a second API family on the same host under the same token, list its paths in `path_prefixes` (below).
 7. For a second host name of the same gateway (a CNAME), list it in `alias_hosts` ([below](#other-host-names-of-the-gateway)).
+8. `allow_person_credential_on_laptop_runners` (default `false`) lets runs on a person's managed runner use this gateway with the person's own credential ([laptop runners](hybrid-laptops.md#a-model-gateway-on-a-laptop-runner)). Not with `gateway_identity`, and not for `local_model` (which has `local.allow_on_laptop_runners`).
 
 ## Codex CLI on a Responses-style endpoint
 

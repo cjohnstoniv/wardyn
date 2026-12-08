@@ -277,6 +277,10 @@ type Config struct {
 	// boundary as LLMUpstreams; omitempty because an older proxy refuses a key it does not know. Empty
 	// (the default) => a gateway request carries what it always has.
 	LLMHeaders map[string]map[string]string `json:"llm_headers,omitempty"`
+	// LLMLaptopGateways are the LLMUpstreams values whose provider an admin allowed on a person's managed
+	// runner; the placement gate reads it and the proxy does not. omitempty because an older proxy refuses a
+	// key it does not know.
+	LLMLaptopGateways []string `json:"llm_laptop_gateways,omitempty"`
 	// LLMUnavailableDetail is what the brokered-LLM 404 says about WHY no
 	// credential is behind this run's LLM route, composed by the control plane at
 	// dispatch (internal/api's llmUnavailableDetail) because only it knows the

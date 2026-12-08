@@ -84,6 +84,8 @@ type ProxyConfig struct {
 	MCPBindings          []proxy.MCPBinding        // SHA-256 of each harness's MCP token; proxy.Config.MCPBindings (never the token)
 	// LLMHeaders is proxy.Config.LLMHeaders: gateway host -> the non-secret headers set on its requests; omitted when empty.
 	LLMHeaders map[string]map[string]string `json:"llm_headers,omitempty"`
+	// LLMLaptopGateways is proxy.Config.LLMLaptopGateways: the LLMUpstreams values an admin allowed on a person's managed runner.
+	LLMLaptopGateways []string `json:"llm_laptop_gateways,omitempty"`
 	// ProviderModels is proxy.Config.ProviderModels: a key lane's address -> the models its provider lists.
 	// Omitted when empty, so a payload without any is byte for byte what an older runner was sent.
 	ProviderModels map[string][]string `json:"provider_models,omitempty"`

@@ -149,6 +149,9 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 	// Only a run with a provider that declares inference paths carries the key.
 	inferencePaths := base
 	inferencePaths.InferencePaths = map[string][]types.ProviderInferencePath{"https://gw.corp.example": {{Path: "/inference/deployments/{d}/infer", Shape: "anthropic_messages"}}}
+	// Only a run with a provider an admin allowed on a person's managed runner carries the key.
+	laptopGateways := base
+	laptopGateways.LLMLaptopGateways = []string{"https://gw.corp.example"}
 
 	// Only a run whose outage terms differ from the default carries the key (proxyOutage).
 	outageTerms := base
@@ -197,6 +200,7 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 		{"a withheld provider grant's alias origins", aliasOrigins, "alias_origins"},
 		{"a provider's model list", providerModels, "provider_models"},
 		{"a provider's inference paths", inferencePaths, "inference_paths"},
+		{"a gateway allowed on a person's managed runner", laptopGateways, "llm_laptop_gateways"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw, err := runner.BuildProxyConfig(uuid.New(), tc.pc, runner.ProxyListenPort)

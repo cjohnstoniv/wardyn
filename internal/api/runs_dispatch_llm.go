@@ -398,6 +398,9 @@ type dispatchLLMPlan struct {
 	// llmHeaders is ProxyConfig.LLMHeaders: the chosen custom_endpoint provider's extra gateway headers
 	// by host; nil, so no key is written, unless it has some.
 	llmHeaders map[string]map[string]string
+	// llmLaptopGateways is ProxyConfig.LLMLaptopGateways: the llmUpstreams values an admin allowed on a person's
+	// managed runner; nil, so no key is written, unless a chosen provider is flagged.
+	llmLaptopGateways []string
 	// providerModels is ProxyConfig.ProviderModels: each key lane's address -> the models its provider lists;
 	// nil, so no key is written, unless a chosen provider lists models (provider_models.go).
 	providerModels map[string][]string
@@ -584,7 +587,7 @@ func (s *Server) resolveLLMInjections(ctx context.Context, run types.AgentRun, p
 		awsSigV4:             awsSigV4,
 		kubectlCLI:           kubectlCLI,
 		mitmLLM:              subscription || mitmForInspect || limited,
-		llmUnavailableDetail: prov.detail, llmUpstreams: prov.upstreams, llmHeaders: prov.extraHeaders, localModels: prov.localModels, localAllowlists: prov.localAllowlists,
+		llmUnavailableDetail: prov.detail, llmUpstreams: prov.upstreams, llmHeaders: prov.extraHeaders, llmLaptopGateways: prov.laptopGateways, localModels: prov.localModels, localAllowlists: prov.localAllowlists,
 		gatewayRoutes: prov.gatewayRoutes, modelLimit: p.modelLimit.runnerLimit(laneBedrockRoutes(llms)), providerModels: prov.providerModels, inferencePaths: prov.inferencePaths,
 		providerDeployments: prov.providerDeployments, providerNames: runner.ProviderNamesFor(prov.providerNames, prov.providerDeployments),
 		aliasOrigins: aliasOriginsFor(prov.aliasOrigins, prov.upstreams),

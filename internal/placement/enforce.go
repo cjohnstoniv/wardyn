@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -212,6 +213,29 @@ func laptopLocalModel(p LocalPlan, base string) bool {
 	return ok && s.AllowOnLaptopRunners && p.OwnerKind == types.RunnerOwnerPerson
 }
 
+// laptopGateway reports whether base is a gateway an admin allowed on a person's managed runner
+// (ModelProvider.AllowPersonCredentialOnLaptopRunners, carried as LLMLaptopGateways) and the candidate is a person's own
+// runner that the organisation marks as a managed device: the run reaches that gateway with the person's own credential.
+func laptopGateway(p LocalPlan, base string) bool {
+	return slices.Contains(p.Spec.ProxyConfig.LLMLaptopGateways, base) &&
+		p.OwnerKind == types.RunnerOwnerPerson && p.Trust == types.RunnerTrustManagedDevice
+}
+
+// laptopGatewayHosts is the host key of each LLMUpstreams base that laptopGateway admits: the key a provider's extra
+// headers are filed under (lower-cased Hostname).
+func laptopGatewayHosts(p LocalPlan) []string {
+	var hosts []string
+	for _, base := range p.Spec.ProxyConfig.LLMUpstreams {
+		if !laptopGateway(p, base) {
+			continue
+		}
+		if u, err := url.Parse(base); err == nil {
+			hosts = append(hosts, strings.ToLower(u.Hostname()))
+		}
+	}
+	return hosts
+}
+
 // gatewayIdentityDetail is the refusal of a run's identity routes on a runner, as a person reads it:
 // every MCP server and model provider that sends the identity, by the name the run knows it by, and
 // where they can run instead.
@@ -261,6 +285,14 @@ func gatewayRefusal(p LocalPlan, field string, gateway, localModel []string) *Re
 	detail := "Your organisation sends this run's model calls" + via + " through its own gateway, which is not sent to " + runnerKind +
 		", so it runs only on your organisation's remote-hosted runners. " +
 		"Run this on a remote-hosted runner, or ask an administrator for a model provider that calls the vendor directly."
+	if len(localModel) == 0 {
+		switch {
+		case p.OwnerKind == types.RunnerOwnerPerson && p.Trust == types.RunnerTrustManagedDevice:
+			detail += " Ask an administrator to turn on allow_person_credential_on_laptop_runners for that model provider, or run this on a remote-hosted runner."
+		case p.OwnerKind == types.RunnerOwnerPerson:
+			detail += " A provider allowed on a person's runner still needs the runner marked as a company-managed device."
+		}
+	}
 	if len(gateway) == 0 && len(localModel) > 0 {
 		detail = "Your organisation sends this run's model calls" + via + " to a local model server, which is not sent to " + runnerKind + ". "
 		if p.OwnerKind == types.RunnerOwnerPerson {
@@ -348,7 +380,8 @@ var gates = map[string]func(LocalPlan) *Refusal{
 	},
 	// The gateway table is the organisation's network and is never sent; a run
 	// that needs it is refused rather than left to dial the vendor host.
-	// The one exception is a laptop local model's own entry (laptopLocalModel).
+	// The exceptions are a laptop local model's own entry (laptopLocalModel) and a flagged
+	// provider's gateway on a person's managed runner (laptopGateway).
 	"ProxyConfig.LLMUpstreams": func(p LocalPlan) *Refusal {
 		// The GatewayIdentity gate refuses this run later in the walk and names the server or provider; deferring lets that refusal answer.
 		if len(p.Spec.ProxyConfig.GatewayIdentity) > 0 {
@@ -358,7 +391,7 @@ var gates = map[string]func(LocalPlan) *Refusal{
 		for _, vendor := range slices.Sorted(maps.Keys(p.Spec.ProxyConfig.LLMUpstreams)) {
 			base := p.Spec.ProxyConfig.LLMUpstreams[vendor]
 			switch _, isModel := p.Spec.ProxyConfig.LocalModels[base]; {
-			case laptopLocalModel(p, base):
+			case laptopLocalModel(p, base), laptopGateway(p, base):
 			case isModel:
 				localModel = append(localModel, vendor)
 			default:
@@ -389,8 +422,11 @@ var gates = map[string]func(LocalPlan) *Refusal{
 		if len(p.Spec.ProxyConfig.GatewayIdentity) > 0 {
 			return nil
 		}
-		if len(p.Spec.ProxyConfig.LLMHeaders) > 0 {
-			return gatewayRefusal(p, "ProxyConfig.LLMHeaders", nil, nil)
+		admitted := laptopGatewayHosts(p)
+		for host := range p.Spec.ProxyConfig.LLMHeaders {
+			if !slices.Contains(admitted, host) {
+				return gatewayRefusal(p, "ProxyConfig.LLMHeaders", nil, nil)
+			}
 		}
 		return nil
 	},

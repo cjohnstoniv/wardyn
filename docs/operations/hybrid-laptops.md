@@ -132,8 +132,8 @@ The switch is only as strong as the mark: review marked runners against your MDM
 - The organisation's [`internal_hosts`](../OPERATIONS.md#network-upstream-proxy-and-egress-redirects) declarations reach a laptop runner's proxy as a cluster's. A host that resolves to a private address (PrivateLink, a zero-trust client's `100.64.0.0/10` range) is reached when declared there. Its decision row reads `rule_source: site-config:internal-host`; one an egress approval released reads `approval:<id>`.
 - A declaration lifts only the private-IP guard for that suffix. The egress allowlist still decides, and loopback, link-local and metadata addresses stay closed.
 - On a laptop the sandbox resolves through the person's network, so declare `cidrs` on each entry a laptop estate uses. An entry without them lifts the whole private range for that suffix.
-- The organisation's upstream proxy, trusted CA, `upstream_proxy_no_proxy` and LLM upstream overrides are still not sent to a laptop's proxy. The runner's own CA bundle takes the trusted CA's place: see below.
-- A key or `custom_endpoint` provider with a base URL (a gateway) needs those overrides, so its harness is refused on your own runner (`placement_credential`), naming the vendor hosts and a remote-hosted runner.
+- The organisation's upstream proxy, trusted CA, `upstream_proxy_no_proxy` and LLM upstream overrides are still not sent to a laptop's proxy, except a flagged provider's gateway address ([a model gateway on a laptop runner](#a-model-gateway-on-a-laptop-runner)). The runner's own CA bundle takes the trusted CA's place: see below.
+- A key or `custom_endpoint` provider with a base URL (a gateway) needs those overrides, so its harness is refused on your own runner (`placement_credential`), naming the vendor hosts and a remote-hosted runner. The exception is a provider an administrator set `allow_person_credential_on_laptop_runners` on, on a managed device.
 
 ### A corporate CA on a laptop runner
 
@@ -178,6 +178,16 @@ The bundle is read when `serve` starts; a bad file stops it and is named.
 - Under `required`, a run only a non-recording runner could take is refused `runner_recording_off`, and with the store off every run is refused `recording_store_off`, as is saving `required`. A defaults write that leaves `recording` out keeps it.
 - Under `preferred` the page says `runner_declined`. A cast from a recording runner older than 0.9.3 clears it; any other runner's upload is refused `409` `recording_off`.
 - An upload with no store is answered `409` `recording_off`, a reason the `brokered:recording` row and `wardyn-rec`'s log carry (migration `0180_run_recording`).
+
+### A model gateway on a laptop runner
+
+- A run on your own runner may use a gateway provider when an administrator sets `allow_person_credential_on_laptop_runners: true` on it and a security admin has marked the runner as a managed device.
+- The provider must use your own credential (your key, or your sign-in to the gateway), not one the organisation holds for a service. It must not send the run identity (`gateway_identity`).
+- The runner is sent that provider's gateway address and its extra headers, and nothing else of the organisation's network.
+- Your computer must reach the gateway: on the corporate network or VPN, through the runner's own upstream proxy if it has one.
+- The gateway's certificate must chain to the system roots or to the runner's `--trusted-ca-file` bundle: the organisation's own roots are not sent to the runner.
+- A gateway on a private address must be in `internal_hosts` (see [Private endpoints and `internal_hosts`](#private-endpoints-and-internal_hosts)).
+- A runner that is not marked as a managed device, and every other gateway, are refused as before.
 
 ### A corporate upstream proxy on a laptop runner
 

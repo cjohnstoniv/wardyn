@@ -157,6 +157,10 @@ type ModelProvider struct {
 	// GatewayIdentity turns on a signed token, naming the person, the run and the runner, on each model call
 	// to this provider's gateway. Absent is off, and off changes nothing a run sends.
 	GatewayIdentity *ModelProviderGatewayIdentity `json:"gateway_identity,omitempty"`
+	// AllowPersonCredentialOnLaptopRunners lets a run on a person's own runner that the organisation marks as a
+	// managed device reach this provider's gateway with the person's own credential: the runner is sent
+	// base_url. Admin-set; false (the default) refuses such a run on every person's runner, as before.
+	AllowPersonCredentialOnLaptopRunners bool `json:"allow_person_credential_on_laptop_runners,omitempty"`
 	// Harnesses are the harnesses this provider serves, with per-pairing settings.
 	Harnesses []ProviderHarness `json:"harnesses,omitempty"`
 
