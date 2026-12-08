@@ -449,36 +449,12 @@ func (d *Driver) teardownRunHeld(ctx context.Context, runID uuid.UUID, drifted *
 		}
 	}
 
-	// A run's MCP sandboxes: no Start of this process goes on, and their slices name no pod before the pods go.
-	hasMCP := d.teardownMCPFirst(ctx, ns, runID)
-	if err := d.clientset.CoreV1().Pods(ns).DeleteCollection(ctx, metav1.DeleteOptions{GracePeriodSeconds: gracePeriodSeconds}, podOpts); err != nil && !isNotFound(err) {
-		return fmt.Errorf("k8s: teardown: delete pods: %w", err)
-	}
-	if drifted != nil {
-		uid := drifted.UID
-		err := d.clientset.CoreV1().Pods(ns).Delete(ctx, drifted.Name, metav1.DeleteOptions{GracePeriodSeconds: gracePeriodSeconds, Preconditions: &metav1.Preconditions{UID: &uid}})
-		if err != nil && !isNotFound(err) && !apierrors.IsConflict(err) { // a conflict: that pod is already gone
-			return fmt.Errorf("k8s: teardown: delete relabelled agent pod: %w", err)
-		}
+	hasMCP, err := d.deleteRunPods(ctx, ns, runID, podOpts, drifted, gracePeriodSeconds)
+	if err != nil {
+		return err
 	}
 
-	// H3: an unselected pod is default-allow, so dropping the NetworkPolicies
-	// while the pod is still Terminating would hand it open egress for that
-	// window. Wait for pods to actually be gone (not merely marked for
-	// deletion) first. Bounded at grace+slack (teardownWaitBound).
-	if err := d.waitPodsGone(ctx, ns, listOpts, waitBound); err != nil {
-		if cerr := d.stopConfirming(ctx, err, func() ([]corev1.Pod, error) {
-			pods, lerr := d.clientset.CoreV1().Pods(ns).List(ctx, listOpts)
-			if lerr != nil {
-				return nil, lerr
-			}
-			return pods.Items, nil
-		}); cerr != nil {
-			return cerr
-		}
-		return fmt.Errorf("k8s: teardown: waiting for pods to terminate before dropping NetworkPolicies: %w", err)
-	}
-	if err := d.waitDriftedPodGone(ctx, ns, drifted, waitBound); err != nil {
+	if err := d.waitRunPodsGone(ctx, ns, listOpts, drifted, waitBound); err != nil {
 		return err
 	}
 
@@ -518,6 +494,46 @@ func (d *Driver) teardownRunHeld(ctx context.Context, runID uuid.UUID, drifted *
 	}
 	d.runNamespaces.Delete(runID)
 	return held.completed(d, runID, nil)
+}
+
+// deleteRunPods stops a run's MCP sandboxes, then deletes its pods and any relabelled agent pod, ahead of any
+// NetworkPolicy. It reports whether the run had MCP sandboxes.
+func (d *Driver) deleteRunPods(ctx context.Context, ns string, runID uuid.UUID, podOpts metav1.ListOptions, drifted *corev1.Pod, gracePeriodSeconds *int64) (bool, error) {
+	// A run's MCP sandboxes: no Start of this process goes on, and their slices name no pod before the pods go.
+	hasMCP := d.teardownMCPFirst(ctx, ns, runID)
+	if err := d.clientset.CoreV1().Pods(ns).DeleteCollection(ctx, metav1.DeleteOptions{GracePeriodSeconds: gracePeriodSeconds}, podOpts); err != nil && !isNotFound(err) {
+		return false, fmt.Errorf("k8s: teardown: delete pods: %w", err)
+	}
+	if drifted != nil {
+		uid := drifted.UID
+		err := d.clientset.CoreV1().Pods(ns).Delete(ctx, drifted.Name, metav1.DeleteOptions{GracePeriodSeconds: gracePeriodSeconds, Preconditions: &metav1.Preconditions{UID: &uid}})
+		if err != nil && !isNotFound(err) && !apierrors.IsConflict(err) { // a conflict: that pod is already gone
+			return false, fmt.Errorf("k8s: teardown: delete relabelled agent pod: %w", err)
+		}
+	}
+	return hasMCP, nil
+}
+
+// waitRunPodsGone waits, bounded, for the run's pods and any relabelled agent pod to be gone, so the NetworkPolicies
+// that select them are never dropped while one is still terminating.
+func (d *Driver) waitRunPodsGone(ctx context.Context, ns string, listOpts metav1.ListOptions, drifted *corev1.Pod, waitBound time.Duration) error {
+	// An unselected pod is default-allow, so dropping the NetworkPolicies
+	// while the pod is still Terminating would hand it open egress for that
+	// window. Wait for pods to actually be gone (not merely marked for
+	// deletion) first. Bounded at grace+slack (teardownWaitBound).
+	if err := d.waitPodsGone(ctx, ns, listOpts, waitBound); err != nil {
+		if cerr := d.stopConfirming(ctx, err, func() ([]corev1.Pod, error) {
+			pods, lerr := d.clientset.CoreV1().Pods(ns).List(ctx, listOpts)
+			if lerr != nil {
+				return nil, lerr
+			}
+			return pods.Items, nil
+		}); cerr != nil {
+			return cerr
+		}
+		return fmt.Errorf("k8s: teardown: waiting for pods to terminate before dropping NetworkPolicies: %w", err)
+	}
+	return d.waitDriftedPodGone(ctx, ns, drifted, waitBound)
 }
 
 // waitDriftedPodGone waits for the drifted agent pod, when set, to be gone before the NetworkPolicies are dropped.

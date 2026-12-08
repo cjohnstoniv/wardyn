@@ -520,30 +520,9 @@ func newWithClient(ctx context.Context, cs kubernetes.Interface, restCfg *rest.C
 	d.untaintedPools = d.readUntaintedPools(ctx, selectors)
 	d.anyNodeClasses = anyNode
 
-	// The canary runs in every namespace: each is where some run's NetworkPolicies must hold.
-	// NetworkPolicy reads as enforced only when every namespace proved it.
-	enforced := true
-	live := &netPolVerdict{byNS: make(map[string]nsVerdict, len(cfg.Namespaces))}
-	for _, ns := range cfg.Namespaces {
-		verdict, cerr := d.runEgressCanary(ctx, ns)
-		live.byNS[ns] = nsVerdict{state: stateOf(verdict), verdictAt: d.now()}
-		switch verdict {
-		case canaryIndeterminate:
-			return nil, fmt.Errorf("k8s: refusing to boot: %w", d.inNamespace(ns, cerr))
-		case canaryUnenforced:
-			if !cfg.AllowUnenforcedNetPol {
-				return nil, fmt.Errorf("k8s: refusing to boot: %w (set WARDYN_K8S_ALLOW_UNENFORCED_NETPOL=1 to override on a TRUSTED cluster)", d.inNamespace(ns, errNetworkPolicyUnenforced))
-			}
-			logWarnUnenforcedNetPolOptOut()
-			d.netPolOptedOut, enforced = true, false
-		case canaryEnforced:
-		case canaryAcknowledged:
-			logWarnAckAmbientDefaultDeny()
-			d.netPolAcked, enforced = true, false
-		}
+	if err := d.bootNetPolCanary(ctx, cfg); err != nil {
+		return nil, err
 	}
-	d.netPolEnforced = enforced
-	d.netPol.Store(live)
 	if cfg.AgentSandbox && !d.netPolEnforced {
 		return nil, errAgentSandboxNetPol
 	}
@@ -569,6 +548,36 @@ func newWithClient(ctx context.Context, cs kubernetes.Interface, restCfg *rest.C
 	// The first read: logs a refusal once, at Info.
 	d.refreshGatedStart(ctx)
 	return d, nil
+}
+
+// bootNetPolCanary runs the egress canary in each namespace and records the NetworkPolicy verdict. It refuses to
+// boot on an indeterminate or unenforced answer unless the operator opted out of enforcement.
+func (d *Driver) bootNetPolCanary(ctx context.Context, cfg Config) error {
+	// The canary runs in every namespace: each is where some run's NetworkPolicies must hold.
+	// NetworkPolicy reads as enforced only when every namespace proved it.
+	enforced := true
+	live := &netPolVerdict{byNS: make(map[string]nsVerdict, len(cfg.Namespaces))}
+	for _, ns := range cfg.Namespaces {
+		verdict, cerr := d.runEgressCanary(ctx, ns)
+		live.byNS[ns] = nsVerdict{state: stateOf(verdict), verdictAt: d.now()}
+		switch verdict {
+		case canaryIndeterminate:
+			return fmt.Errorf("k8s: refusing to boot: %w", d.inNamespace(ns, cerr))
+		case canaryUnenforced:
+			if !cfg.AllowUnenforcedNetPol {
+				return fmt.Errorf("k8s: refusing to boot: %w (set WARDYN_K8S_ALLOW_UNENFORCED_NETPOL=1 to override on a TRUSTED cluster)", d.inNamespace(ns, errNetworkPolicyUnenforced))
+			}
+			logWarnUnenforcedNetPolOptOut()
+			d.netPolOptedOut, enforced = true, false
+		case canaryEnforced:
+		case canaryAcknowledged:
+			logWarnAckAmbientDefaultDeny()
+			d.netPolAcked, enforced = true, false
+		}
+	}
+	d.netPolEnforced = enforced
+	d.netPol.Store(live)
+	return nil
 }
 
 // runnerModePlacement refuses a runner-mode Config that lacks what a runner needs, then pins
