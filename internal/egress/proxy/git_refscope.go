@@ -591,10 +591,12 @@ func (p *Proxy) relayLsRefs(w http.ResponseWriter, resp *http.Response, orgRepo 
 // whose answer ends only when its handler returns.
 const refScopeDrainWait = 500 * time.Millisecond
 
-// finishAnswer flushes what the client was sent, then reads on what is left of an answer body the filter has already
-// finished with, so a byte count that waits for the end of the body sees a complete answer (drainRest).
+// finishAnswer flushes what the client was sent, marks the counted answer whole (answerWhole), then reads on what is
+// left of an answer body the filter has already finished with, so the bytes the forge still sends are counted
+// (drainRest). An upstream that keeps its stream open past the read-on is closed, and its transfer stays complete.
 func finishAnswer(w http.ResponseWriter, body io.ReadCloser) {
 	_ = http.NewResponseController(w).Flush()
+	answerWhole(body)
 	drainRest(body)
 }
 

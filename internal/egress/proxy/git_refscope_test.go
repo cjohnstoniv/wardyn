@@ -48,6 +48,15 @@ type refScopeForge struct {
 	mints  int
 	reqs   []forgeReq
 	answer func(r forgeReq) (status int, body string)
+	held   chan struct{} // non-nil: after its answer the forge keeps the stream open until the client closes it
+}
+
+// holdOpen makes the forge keep each answer's stream open after the answer, as a forge that never ends it would.
+func (f *refScopeForge) holdOpen(t *testing.T) {
+	f.mu.Lock()
+	f.held = make(chan struct{})
+	f.mu.Unlock()
+	t.Cleanup(func() { close(f.held) })
 }
 
 func newRefScopeForge(t *testing.T, answer func(r forgeReq) (int, string)) *refScopeForge {
@@ -66,10 +75,18 @@ func newRefScopeForge(t *testing.T, answer func(r forgeReq) (int, string)) *refS
 		fr := forgeReq{method: r.Method, query: r.URL.RawQuery, header: r.Header.Clone(), body: body}
 		f.mu.Lock()
 		f.reqs = append(f.reqs, fr)
+		held := f.held
 		f.mu.Unlock()
 		status, out := f.answer(fr)
 		w.WriteHeader(status)
 		_, _ = io.WriteString(w, out)
+		if held != nil {
+			_ = http.NewResponseController(w).Flush()
+			select {
+			case <-r.Context().Done():
+			case <-held:
+			}
+		}
 	}))
 	t.Cleanup(f.srv.Close)
 	return f

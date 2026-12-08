@@ -82,6 +82,14 @@ func (c *countedBody) Read(b []byte) (int, error) {
 	return n, err
 }
 
+// answerWhole marks a counted answer as read to its end: a ref-scoped answer's filter read its closing flush, so the
+// client has the whole answer whether or not the forge then ends its stream. Bytes read on after it still count.
+func answerWhole(body io.Reader) {
+	if c, ok := body.(*countedBody); ok && c.eof != nil {
+		c.eof.Store(true)
+	}
+}
+
 // sends counts the request body req sends upstream, and the copy of it GetBody hands out for a resend. A request
 // with no body is left as it is.
 func (t *gitTransfer) sends(req *http.Request) {
