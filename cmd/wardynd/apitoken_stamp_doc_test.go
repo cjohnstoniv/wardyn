@@ -50,8 +50,16 @@ func TestAPITokenStampResidualIsPublished(t *testing.T) {
 	// by a mint that asked for a TTL or ran under WARDYN_API_TOKEN_MAX_TTL. It
 	// narrows the window for those tokens and for no others, which is what the
 	// docs now say ("A token can expire"); any other expiry-ish column is news.
+	//
+	// expiry_warned_at (0470) was read against both and bounds nothing: it is
+	// when the expiry sweep warned a service identity's token, read and written
+	// by that sweep alone (internal/store/store_service_token_expiry.go), never by
+	// authentication, and it neither shortens nor extends expires_at. A person's
+	// token, which residual #38 is about, never gets it. The operator document
+	// says so, and (4) below pins that sentence.
+	notABound := []string{"expires_at", "expiry_warned_at"}
 	for _, c := range cols {
-		if c != "expires_at" && expiryish.MatchString(c) {
+		if !slices.Contains(notABound, c) && expiryish.MatchString(c) {
 			t.Errorf("%s now has an api_tokens.%s column: the window may be bounded some other way, so the docs' "+
 				"\"A token can expire\" claim and residual #38 need re-reading, not deleting", file, c)
 		}
@@ -116,6 +124,7 @@ func TestAPITokenStampResidualIsPublished(t *testing.T) {
 		"re-stamps the role, the group snapshot, and the",
 		"**A token can expire.**",
 		"`WARDYN_API_TOKEN_MAX_TTL`",
+		"The warning changes no expiry: the token still ends at its `expires_at`, and a person's token is never warned.",
 		"`WARDYN_ROLE_STAMP_TTL` (default off)",
 		"A human demoted out of `security_admin`",
 		"`DELETE /api/v1/tokens/{id}`",
