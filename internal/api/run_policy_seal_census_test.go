@@ -80,6 +80,7 @@ var lateAddCensus = map[string]int{
 	"workspace_egress_github.go unionDirectGitHubEgress":        1,
 	"workload_policy_pin.go launchPolicyDigest":                 1, // the pin's digest form of a copy of the fold's spec; it returns a digest, never a policy
 	"egress_list_commit.go unitMaterializePayload":              1, // a unit's stored ceiling rewritten to its list source's entries, for the governance write; no run's policy
+	"run_children.go childRunParentPolicy":                      1, // a parent's current policy, kept only as the bound a child run is measured against (policyWiderAt); no run is built from it, and the child's own create is sealed at its dispatch
 }
 
 // unionHelpers are the allowlist and denylist unions; their bodies, and the seal's own, are not sites.
