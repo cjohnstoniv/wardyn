@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -130,7 +131,9 @@ func TestAdoptedRequestRefusesSandboxFields(t *testing.T) {
 		{"components", func(r *createRunRequest) { r.Components = []client.ComponentRef{{ID: &id}} }},
 		{"inputs", func(r *createRunRequest) { r.Inputs = []uuid.UUID{id} }},
 		{"service", func(r *createRunRequest) { r.Service = &types.RunService{} }},
-		{"start_at", func(r *createRunRequest) { r.StartAt = "2030-01-01T00:00:00" }},
+		{"start_at", func(r *createRunRequest) {
+			r.StartAt = time.Now().Add(24 * time.Hour).UTC().Format("2006-01-02T15:04:05")
+		}},
 		{"start_time_zone", func(r *createRunRequest) { r.StartTimeZone = "UTC" }},
 		{"max_wait_sec", func(r *createRunRequest) { r.MaxWaitSec = &n }},
 		{"placement", func(r *createRunRequest) { r.Placement = types.PlacementLocal }},
