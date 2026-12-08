@@ -91,7 +91,7 @@ func (d *Driver) readOnlyRootFor(image string) (readOnlyRecipe, bool) {
 			}
 		}
 	}
-	// An operator's own digest list is matched here, after the release's.
+	// An operator's own digest list will go here, after the release's; the test seam follows.
 	if w, ok := d.cfg.ReadOnlyRootTestImages[id]; ok {
 		return readOnlyRecipe{writable: w, seed: d.cfg.ReadOnlyRootTestSeed[id]}, true
 	}
