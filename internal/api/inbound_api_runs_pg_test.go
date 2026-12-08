@@ -154,8 +154,8 @@ func TestPG_InboundTrustAPIRunsNeedsSecondHuman(t *testing.T) {
 	}
 	t.Setenv(envGovernanceSecondHuman, "true")
 	// The admin token is a bypass of the second person, and a trust create refuses it before the scope is looked at.
-	if w := do(t, e.h.srv, http.MethodPost, "/api/v1/inbound-trusts", adminToken, body); w.Code == http.StatusCreated || w.Code == http.StatusAccepted {
-		t.Errorf("admin token: %d %s, want a refusal", w.Code, w.Body.String())
+	if w := do(t, e.h.srv, http.MethodPost, "/api/v1/inbound-trusts", adminToken, body); w.Code != http.StatusForbidden || respReason(w) != reasonInboundFederationNeedsPerson {
+		t.Errorf("admin token: %d %s, want 403 %s", w.Code, w.Body.String(), reasonInboundFederationNeedsPerson)
 	}
 	if e.trustCount(t) != 0 {
 		t.Fatal("a refused create wrote a trust")
@@ -444,6 +444,49 @@ func TestPG_APIRunsPeerGuard(t *testing.T) {
 	}
 	if e.tokenKinds(t) != 0 || e.trustCount(t) != 2 {
 		t.Errorf("api_runs tokens %d, trusts %d after the refusals, want 0 and 2", e.tokenKinds(t), e.trustCount(t))
+	}
+}
+
+func TestPG_APIRunsApprovalRefusedByStalePeer(t *testing.T) {
+	e := newAPIRunsEnv(t)
+	t.Setenv(envGovernanceSecondHuman, "true")
+	ch := inboundHeldChange(t, e.createTrust(t, e.sec, trustBody("ci-runs", svcName, "repo:org/ci", `,"scope":"api_runs"`)))
+	current := e.h.srv.cfg.Store
+	e.h.srv.cfg.Store = apiRunsPeers{PG: e.st, sessions: []store.DBClientSession{peerSession("wardynd/0.11.2/wardyn-1-bbbb2222")}}
+	if w := e.decide(t, e.sec2, ch.ID); w.Code != http.StatusServiceUnavailable || respReason(w) != reasonInboundAPIRunsPeerTooOld {
+		t.Errorf("approve with a stale peer: %d %s, want 503 %s", w.Code, w.Body.String(), reasonInboundAPIRunsPeerTooOld)
+	}
+	if e.trustCount(t) != 0 {
+		t.Fatal("a refused approval wrote a trust")
+	}
+	e.h.srv.cfg.Store = current
+	if w := e.decide(t, e.sec2, ch.ID); w.Code != http.StatusOK {
+		t.Fatalf("approve once the peer is gone: %d %s", w.Code, w.Body.String())
+	}
+	if e.trustCount(t) != 1 {
+		t.Errorf("%d trusts after the approval, want 1", e.trustCount(t))
+	}
+}
+
+func TestPG_InboundHeldCreatePayloadHasNoScope(t *testing.T) {
+	e := newAPIRunsEnv(t)
+	t.Setenv(envGovernanceSecondHuman, "true")
+	ch := inboundHeldChange(t, e.createTrust(t, e.sec, trustBody("gh-deploy", svcName, "repo:org/app", "")))
+	payloadOf := func(id uuid.UUID) map[string]any {
+		stored, err := e.st.GetGovernanceChange(context.Background(), id)
+		var payload map[string]any
+		if err != nil || json.Unmarshal(stored.Payload, &payload) != nil {
+			t.Fatalf("read the held change's payload: %v", err)
+		}
+		return payload
+	}
+	payload := payloadOf(ch.ID)
+	if _, has := payload["scope"]; has {
+		t.Errorf("an inbound held create's payload names a scope: %v; an older replica's strict decode would refuse it", payload)
+	}
+	held := inboundHeldChange(t, e.createTrust(t, e.sec, trustBody("ci-runs", svcName, "repo:org/ci", `,"scope":"api_runs"`)))
+	if payload = payloadOf(held.ID); payload["scope"] != types.InboundTrustScopeAPIRuns {
+		t.Errorf("an api_runs held create's payload %v, want scope api_runs", payload)
 	}
 }
 

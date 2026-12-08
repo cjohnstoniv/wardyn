@@ -326,10 +326,16 @@ type inboundTrustRequest struct {
 
 // inboundTrustRequestOf is the request a trust resolves to, defaults applied: a held create's payload and view.
 func inboundTrustRequestOf(t types.InboundTrust) inboundTrustRequest {
-	return inboundTrustRequest{Name: t.Name, Issuer: t.Issuer, InternalIssuer: t.InternalIssuer, Audience: t.Audience,
+	req := inboundTrustRequest{Name: t.Name, Issuer: t.Issuer, InternalIssuer: t.InternalIssuer, Audience: t.Audience,
 		Subject: t.Subject, RequiredClaim: t.RequiredClaim, RequiredClaimValue: t.RequiredClaimValue,
-		ServiceIdentity: t.ServiceIdentity, Scope: t.Scope, TokenTTLSeconds: t.TokenTTLSeconds,
+		ServiceIdentity: t.ServiceIdentity, TokenTTLSeconds: t.TokenTTLSeconds,
 		MaxTokenAgeSeconds: t.MaxTokenAgeSeconds, MaxLive: t.MaxLive}
+	// Only an api_runs trust names its scope, so an older replica's strict decode still takes an ordinary held create
+	// during a rolling upgrade and refuses an api_runs one.
+	if t.Scope == types.InboundTrustScopeAPIRuns {
+		req.Scope = t.Scope
+	}
+	return req
 }
 
 // inboundTrustURL checks an issuer or internal issuer address: UTF-8 text with the shape a portal's issuer has.
