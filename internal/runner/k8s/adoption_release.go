@@ -132,7 +132,8 @@ func (d *Driver) releaseAdoptedAttempt(ctx context.Context, e *adoptedEntry, rel
 		return false, notReleased("the pod changed under every patch: %w", perr)
 	case ungateRefused(perr):
 		if apierrors.IsForbidden(perr) {
-			d.invalidateGatedStart(fmt.Sprintf("the API server refused to patch pods in %q (a missing pods: patch grant or an admission policy)", e.ns))
+			// This namespace is not ready, as a failed readiness check leaves it; the runs that hold extras elsewhere are not.
+			d.storeAdoptionNamespace(e.ns, fmt.Sprintf("the API server refused to patch pods in %q (a missing pods: patch grant or an admission policy)", e.ns))
 		}
 		return false, notReleased("the API server refused the patch: %w", perr)
 	}
