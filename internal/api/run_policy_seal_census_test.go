@@ -73,7 +73,7 @@ var lateAddCensus = map[string]int{
 	"runs_dispatch_cli_aws.go authorAWSCLI":                     1,
 	"runs_dispatch_cli_azure.go authorAzureCLI":                 1,
 	"runs_dispatch_llm.go applyBedrockTransport":                1,
-	"runs_dispatch_provider.go resolveProviderLane":             1,
+	"runs_dispatch_provider.go authorKeyLane":                   1, // resolveProviderLane's key lane grant, moved out for the lint limits
 	"workspace_egress.go confinedEgressDomains":                 1,
 	"workspace_egress.go unionSiteConfigScmHosts":               1,
 	"workspace_egress.go unionWorkspaceEgress":                  3,

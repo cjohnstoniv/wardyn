@@ -134,7 +134,7 @@ var destructiveCallCensus = map[destructiveSite]destructiveRow{
 	{"internal/api/run_proxy_readback.go", "Server.stopTerminalSandbox", "stopSandboxOrAudit"}:      {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
 	{"internal/api/run_proxy_readback.go", "Server.stopUnconfirmedProxyAt", "stopSandboxOrAudit"}:   {3, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
 	{"internal/api/run_gated_release.go", "Server.failGatedRelease", "stopSandboxOrAudit"}:          {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
-	{"internal/api/runs_dispatch.go", "Server.dispatchRun", "stopSandboxOrAudit"}:                   {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
+	{"internal/api/runs_dispatch_phases.go", "Server.advanceToRunningOrStop", "stopSandboxOrAudit"}: {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
 	{"internal/api/run_inputs_stage.go", "Server.failRunInputStage", "stopSandboxOrAudit"}:          {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
 	{"internal/api/runs_dispatch_byoi.go", "Server.byoiExecLessRefused", "stopSandboxOrAudit"}:      {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
 	{"internal/api/runs_dispatch_mounts.go", "Server.abortUnrecordedSandbox", "stopSandboxOrAudit"}: {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
