@@ -89,6 +89,8 @@ var proxySettingOfField = map[string]string{
 	"Trace": ProxySettingTrace,
 	// Dropped, the run's proxy forwards to classical and unobservable origins under egress.tls.post_quantum: require.
 	"TLSPostQuantum": ProxySettingTLSPostQuantum,
+	// Dropped, a ref-scoped repository is fetched unscoped: every ref of it is readable.
+	"GitReadRefs": ProxySettingGitReadRefs,
 }
 
 // proxyNestedSettings maps each setting that gates a field inside a top-level one to that field.

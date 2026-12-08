@@ -222,6 +222,7 @@ var Table = []Entry{
 	{Struct: StructProxyConfig, Field: "ScrubResponses", Class: ClassExempt, Rule: RuleExempt},
 	{Struct: StructProxyConfig, Field: "NoNetwork", Class: ClassExempt, Rule: RuleExempt, Variant: "a no-network run's flag: it only refuses; no credential"},
 	{Struct: StructProxyConfig, Field: "TLSPostQuantum", Class: ClassExempt, Rule: RuleExempt, Variant: "the organisation's egress.tls.post_quantum: it only refuses; no credential. A runner that does not name the tls_post_quantum proxy setting is refused the run"},
+	{Struct: StructProxyConfig, Field: "GitReadRefs", Class: ClassExempt, Rule: RuleExempt, Variant: "the refs a ref-scoped repository may be fetched from; it only narrows reads, names no credential, and rides the stored config to the organisation's engine. A runner that does not name the git_read_refs proxy setting is refused the run"},
 	{Struct: StructProxyConfig, Field: "Outage", Class: ClassExempt, Rule: RuleExempt, Variant: "the run's outage terms: they only bound how long its network serves; no credential"},
 	{Struct: StructProxyConfig, Field: "Trace", Class: ClassExempt, Rule: RuleExempt, Variant: "a traced run's trace id and whether it may export spans: the id is random and names no credential. A runner that does not name the trace proxy setting is refused the create"},
 	{Struct: StructProxyConfig, Field: "CanonicalPushRepos", Class: ClassExempt, Rule: RuleExempt, Variant: "the operator's held-push key spelling; it names an approval, no credential"},

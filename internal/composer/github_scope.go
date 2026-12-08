@@ -6,15 +6,20 @@ package composer
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
+
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // clampGitHubScope intersects a proposed github scope's repos+permissions down to the ceiling's:
-// permissions never raised above the ceiling's, repos absent from the ceiling dropped.
+// permissions never raised above the ceiling's, repos absent from the ceiling dropped. read_refs is met
+// with the ceiling's: a proposal without it takes the ceiling's, one with it keeps only what the ceiling covers.
 func clampGitHubScope(proposed, ceiling json.RawMessage, warns *[]string) json.RawMessage {
 	type ghScope struct {
 		Repos       []string          `json:"repos"`
 		Permissions map[string]string `json:"permissions"`
+		ReadRefs    *[]string         `json:"read_refs,omitempty"`
 	}
 	var p, c ghScope
 	_ = json.Unmarshal(proposed, &p)
@@ -43,6 +48,11 @@ func clampGitHubScope(proposed, ceiling json.RawMessage, warns *[]string) json.R
 			p.Permissions[perm] = cl
 		}
 	}
+	met := types.MeetGitHubReadRefs(p.ReadRefs, c.ReadRefs)
+	if c.ReadRefs != nil && (p.ReadRefs == nil || !slices.Equal(*p.ReadRefs, *met)) {
+		*warns = append(*warns, "github grant: read_refs narrowed to the operator's")
+	}
+	p.ReadRefs = met
 	b, err := json.Marshal(p)
 	if err != nil {
 		return proposed
@@ -53,7 +63,8 @@ func clampGitHubScope(proposed, ceiling json.RawMessage, warns *[]string) json.R
 // GitHubScopeWithin reports whether a proposed github_token scope stays inside a ceiling's, by the
 // same rules clampGitHubScope enforces (ceiling repo list is an allowlist, empty = deny-all; an
 // absent permission is ungrantable; a present one bounds the level by permRank) — one shared copy so
-// accept-here can't drift from widen-there.
+// accept-here can't drift from widen-there. An absent read_refs under a ceiling that has one is not within
+// it (the clamp gives it the ceiling's); a present one must be covered by the ceiling's.
 //
 // Differs in one way: an undecodable scope is an error here, not empty, since a comparator reading
 // "no constraint" would fail open (the clamp instead intersects toward empty, fail-closed).
@@ -61,6 +72,7 @@ func GitHubScopeWithin(proposed, ceiling json.RawMessage) error {
 	type ghScope struct {
 		Repos       []string          `json:"repos"`
 		Permissions map[string]string `json:"permissions"`
+		ReadRefs    *[]string         `json:"read_refs,omitempty"`
 	}
 	var p, c ghScope
 	if len(proposed) > 0 {
@@ -87,6 +99,9 @@ func GitHubScopeWithin(proposed, ceiling json.RawMessage) error {
 		if permRank(lvl) > permRank(cl) {
 			return fmt.Errorf("github permission %q at %q is above the deployment ceiling's %q", perm, lvl, cl)
 		}
+	}
+	if err := types.GitHubReadRefsWithin(p.ReadRefs, c.ReadRefs); err != nil {
+		return fmt.Errorf("github read_refs: %w", err)
 	}
 	return nil
 }

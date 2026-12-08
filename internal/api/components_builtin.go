@@ -149,6 +149,7 @@ func builtinUnavailable(prefix string, i int, builtin, tail string) *runRefusal 
 func (s *Server) builtinGitHubGrant(r *http.Request, ceiling governanceCeiling, repos []string, access string) (types.GrantSpec, bool) {
 	perms := map[string]string{"contents": access}
 	g := types.GrantSpec{Kind: types.GrantGitHubToken, TTLSeconds: 3600, Scope: mustJSON(map[string]any{"permissions": perms})}
+	var readRefs *[]string
 	if !s.runUngoverned(r.Context()) {
 		clamped, _ := composer.Clamp(types.RunPolicySpec{EligibleGrants: []types.GrantSpec{g}},
 			types.RunPolicySpec{EligibleGrants: ceiling.Spec.EligibleGrants}, types.GovernanceLimits{})
@@ -157,16 +158,22 @@ func (s *Server) builtinGitHubGrant(r *http.Request, ceiling governanceCeiling, 
 		}
 		var got struct {
 			Permissions map[string]string `json:"permissions"`
+			ReadRefs    *[]string         `json:"read_refs"`
 		}
 		if json.Unmarshal(clamped.EligibleGrants[0].Scope, &got) != nil || got.Permissions["contents"] != access {
 			return types.GrantSpec{}, false
 		}
+		readRefs = got.ReadRefs
 		g = clamped.EligibleGrants[0]
 	}
 	// builtin marks the grant as this component's: the record a revive and an
 	// extension read its repositories back from (builtinGitHubRepos). The
 	// broker's decode ignores the key.
-	g.Scope = mustJSON(map[string]any{"repos": repos, "permissions": perms, "builtin": types.ComponentBuiltinGitHub})
+	scope := map[string]any{"repos": repos, "permissions": perms, "builtin": types.ComponentBuiltinGitHub}
+	if readRefs != nil {
+		scope["read_refs"] = *readRefs
+	}
+	g.Scope = mustJSON(scope)
 	return g, true
 }
 

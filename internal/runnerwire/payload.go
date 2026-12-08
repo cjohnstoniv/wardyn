@@ -348,6 +348,10 @@ const (
 	// an older runner, the run's proxy would forward to classical and unobservable origins, so such a runner is
 	// refused the run. A runner names it only when its run proxies' image knows the key, by trace's rule.
 	ProxySettingTLSPostQuantum = "tls_post_quantum"
+	// ProxySettingGitReadRefs is git_read_refs, the ref-scoped repositories of the run's GitHub git route. Dropped, a
+	// ref-scoped repository would be fetched unscoped, so such a runner is refused the run. A runner names it only
+	// when its run proxies' image knows the key, by trace's rule.
+	ProxySettingGitReadRefs = "git_read_refs"
 )
 
 // ProxySettingLocalModelRelay is no proxy.Config field: a Docker runner names it when it relays a
