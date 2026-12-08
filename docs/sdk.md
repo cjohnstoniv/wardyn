@@ -804,6 +804,46 @@ A `wardyn/v1` document with `kind: Run` is a draft of one run. Its `intent` hold
 - A held tool call's approval names the agent that asked in `requested_scope.harness`; an egress approval names none, since the agents share one proxy route: the agent whose tool-approval credential the call carried, never one the request body names. The agents share one user in the sandbox, so one agent could present another's credential; every agent holds the same met rules, so that changes the name on the card and never the decision.
 - Needs a harnesses image from 0.10.0 or later: an older image's launcher has no `--tasks`.
 
+### Adopted pods
+
+`workload.kind: adopted` runs a pod your platform creates in a namespace Wardyn governs. You create the run first, Wardyn answers with a one-time ticket, and your controller writes the ticket and the fields below into the pod. Wardyn holds the pod, checks it against the run and releases it; the run's egress then goes only through its proxy, and the run ends when the pod ends. Wardyn never edits the pod. It is available when the server lists the namespace as ready; until then the create answers `request_field_unavailable`.
+
+```json
+{
+  "experience": "background",
+  "workload": {
+    "kind": "adopted",
+    "namespace": "team-a",
+    "containers": [{"name": "app", "image": "registry.example.com/team/app@sha256:<64 hex>", "cpu_millis": 500, "memory_mib": 512}]
+  }
+}
+```
+
+- `namespace` is a DNS label. `containers` lists 1 to 16 containers, each with a unique DNS-label `name`, an `image` pinned by digest (`<repository>@sha256:<64 hex>`, at most 256 bytes), and `cpu_millis` and `memory_mib` greater than 0. An agent, task or command on the workload is `400` `run_mode_invalid`. The containers' sizes together must fit the run's applied size, else `422` `run_containers_over_budget`.
+- The images follow the same grants and image admission as any image you name; an ungranted one is `403` naming `workload.containers[i]`, and the admitted pin replaces the image the run keeps.
+- Wardyn creates, mounts and starts nothing for an adopted run, so a request that also names `interactive`, `startup`, `tools`, a repository, workspace, drive, local folder, `start_folder`, `containers`, `image`, `devcontainer_repo`, `machine_kind`, `gpu`, `shape`, `components`, `inputs`, `service`, a schedule (`start_at`) or a runner or pool (`placement`, `runner_id`, `runner_pool_id`) is `422` `request_field_unavailable` naming the field.
+- A governance profile with `deny_task_mode_exec` refuses it: a pod your platform creates runs what its image runs, unattended, the way exec does.
+- The run is a background run, so its interactive doors (terminal, exec, pause, resume, revive, move) refuse.
+
+The `201` carries `adoption_ticket` once, and `adoption`. The ticket is 32 random bytes, base64url without padding (43 characters); Wardyn keeps only its SHA-256. Read it from the `201` and put it in the pod's `wardyn.dev/run-ticket` annotation. It is not in `GET /runs/{id}`, the audit or any kept answer. A lost ticket cannot be read again: create a new run.
+
+`GET /runs/{id}` shows `adoption`:
+
+| Field | Meaning |
+|---|---|
+| `namespace` | The governed namespace |
+| `state` | `waiting`: no pod is bound yet. `bound`: a pod was released (`pod` names it). `refused`: a pod was refused (`refusal` says why) |
+| `pod_requirements` | What your controller writes into the pod: `scheduling_gate` (`wardyn.dev/adopt`), `labels` (`wardyn.managed`, `wardyn.component`, `wardyn.run-id`), `ticket_annotation` (`wardyn.dev/run-ticket`), `runtime_class_name`, `env_config_map` and `ca_config_map` (`wardyn-run-<run id>-env` and `-ca`), and `containers` as admitted |
+
+An adopted create refuses these, each `422` `request_field_unavailable` unless noted:
+
+| `field` | Why |
+|---|---|
+| `workload.namespace` | The server does not run adopted pods yet, or does not list the namespace as ready, or the run's placement is a runner pool |
+| `workload.namespace` | "your organisation requires session recording, which Wardyn cannot do inside a pod it did not create" |
+| `workload.namespace` | "adopted pods need WARDYN_START_AFTER_READBACK on, so the run's proxy is proven before the pod starts" |
+| `Idempotency-Key` | "an adopted run's answer carries a one-time ticket, so it cannot be kept for a replay; create it without an Idempotency-Key" |
+
 ### GPU
 
 `gpu` on `POST /runs` and `POST /runs/preflight` asks for a GPU in a container run: `nvidia` (through CDI) or `render` (the host's `/dev/dri` render nodes, for Intel and AMD). Empty, the default, asks for none.
@@ -1340,6 +1380,7 @@ start.
 | `run_input_unsupported` / `run_inputs_substrate_unsupported` | `422`: inputs reach a background run's task in a Docker or Kubernetes sandbox, on this server or on a runner that supports them; any other placement is refused. |
 | `run_service_shape` | `422`: `service` rides a run that is not a background run of a command: it needs `experience` `background` and `workload` kind `command`. A VM `machine_kind` is `request_field_unavailable`. |
 | `run_containers_invalid` | `400`: a `containers` entry is malformed; `field` names it (`containers[i].name`, `.image`, `.command`, `.ports` or `.resources`). An image is one ref of at most 256 bytes pinned by digest, a name is not `agent` and does not start with `wardyn-` or `stage-`, ports are 1024 to 65535 and used once, and each container sets `cpu_millis` (1 to 1048576) and `memory_mib` (1 to 16777216). At most 4. A VM `machine_kind` is `request_field_unavailable`. |
+| `request_field_unavailable` (adopted run) | `422`: `workload.kind` `adopted` with a field a run Wardyn does not create cannot carry (`field` names it), a namespace the server does not list as ready, the organisation's required recording, `WARDYN_START_AFTER_READBACK` off, or an `Idempotency-Key`. See [Adopted pods](#adopted-pods). |
 | `run_containers_over_budget` | `422`: an extra container does not fit what is left of the run's size, or the extras leave the agent less than 250 millicores or 256 MiB of it. |
 | `run_application_ui_apps_denied` | `422`: `POST /runs`, `POST /runs/preflight` and `POST /runs/policy-preview`: `shape` `application` declares `ui_apps` that the governance profile's `deny_ui_apps` strips or its allowed apps lack, or an inbound app that `deny_interactive` strips, and the sentence says which. Other shapes keep the strip and the warning. |
 | `run_background_watch_site_off` | `403`: watching a background macOS run's desktop while the site config's `macos_vm.allow_background_watch` is `false`. A profile's `deny_background_desktop_watch` answers as `governance_unit` instead. |

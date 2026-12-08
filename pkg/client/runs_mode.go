@@ -41,11 +41,15 @@ const (
 	// WorkloadCommand runs a plain shell command in the governed sandbox: no
 	// harness and no model credential.
 	WorkloadCommand WorkloadKind = "command"
+	// WorkloadAdopted runs a pod your platform creates in a namespace Wardyn
+	// governs. Wardyn holds the pod, checks it against this run and releases it.
+	WorkloadAdopted WorkloadKind = "adopted"
 )
 
-// RunWorkload is what a Background run does. Exactly one of the two shapes:
-// agent_task carries Agent and Task, command carries Command. Autonomous
-// execution follows from the mode, so there is no separate autonomy choice.
+// RunWorkload is what a Background run does. Exactly one of the three shapes:
+// agent_task carries Agent and Task, command carries Command, adopted carries
+// Namespace and Containers. Autonomous execution follows from the mode, so
+// there is no separate autonomy choice.
 type RunWorkload struct {
 	Kind WorkloadKind `json:"kind"`
 	// Agent is the harness an agent task runs (claude-code, codex-cli, a custom
@@ -56,6 +60,45 @@ type RunWorkload struct {
 	// Command is the shell command a command workload runs, as task_mode "exec"
 	// runs a task today.
 	Command string `json:"command,omitempty"`
+	// Namespace is the governed namespace an adopted run's pod is created in.
+	Namespace string `json:"namespace,omitempty"`
+	// Containers are the containers of an adopted run's pod, 1 to 16: each is
+	// named, pinned to an image digest and given the CPU and memory the pod
+	// requests for it.
+	Containers []AdoptedContainer `json:"containers,omitempty"`
+}
+
+// AdoptedContainer is one container of the pod an adopted run releases.
+type AdoptedContainer struct {
+	Name      string `json:"name"`
+	Image     string `json:"image"`
+	CPUMillis int    `json:"cpu_millis"`
+	MemoryMiB int    `json:"memory_mib"`
+}
+
+// RunAdoption is the adopted-run view of GET /runs/{id} and of the create
+// answer: where the run's pod stands and what the pod must carry.
+type RunAdoption struct {
+	Namespace string `json:"namespace"`
+	// State is waiting (no pod bound yet), bound (a pod was released) or refused.
+	State string `json:"state"`
+	// Pod is the name of the bound pod.
+	Pod string `json:"pod,omitempty"`
+	// Refusal is why a pod was refused.
+	Refusal         string                   `json:"refusal,omitempty"`
+	PodRequirements *AdoptionPodRequirements `json:"pod_requirements,omitempty"`
+}
+
+// AdoptionPodRequirements is what the platform's controller writes into the
+// pod. Wardyn writes none of it.
+type AdoptionPodRequirements struct {
+	SchedulingGate   string             `json:"scheduling_gate"`
+	Labels           map[string]string  `json:"labels"`
+	TicketAnnotation string             `json:"ticket_annotation"`
+	RuntimeClassName string             `json:"runtime_class_name,omitempty"`
+	EnvConfigMap     string             `json:"env_config_map"`
+	CAConfigMap      string             `json:"ca_config_map"`
+	Containers       []AdoptedContainer `json:"containers"`
 }
 
 // IncludedToolKind says what an included tool is.

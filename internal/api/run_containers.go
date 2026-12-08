@@ -149,29 +149,46 @@ func (s *Server) stepContainersBudget(f *runFold, _ *foldRecorder) bool {
 }
 
 // stepContainerAdmission holds each extra's image to image admission as stepImageAdmission holds the run's,
-// and freezes the run's containers with their verdicts.
+// and freezes the run's containers with their verdicts. An adopted run's pod containers are admitted the same way
+// (f.adopted): the admitted pin replaces the image the run keeps and the pod must run.
 func (s *Server) stepContainerAdmission(f *runFold, _ *foldRecorder) bool {
+	// admit is one image's admission: its verdict and the ref the run keeps, which is the pin when admission pinned one.
+	admit := func(image, field string) (*types.ImageAdmissionVerdict, string, bool) {
+		v, warning, refusal := s.imageAdmissionOf(f.r, image, types.MachineKind(f.req.MachineKind),
+			f.ceiling.Limits.RequiredImageSigners, f.mode == foldCreate)
+		if refusal != nil {
+			refusal.body.Field = field
+			refusal.write(s, f.w, f.r)
+			return nil, "", false
+		}
+		if v != nil && v.PinnedRef != "" {
+			image = v.PinnedRef
+		}
+		if warning != "" {
+			f.policyWarns = append(f.policyWarns, warning)
+		}
+		return v, image, true
+	}
+	if f.adopted != nil {
+		for i, c := range f.adopted.Containers {
+			v, image, ok := admit(c.Image, fmt.Sprintf("workload.containers[%d].image", i))
+			if !ok {
+				return false
+			}
+			f.adopted.Containers[i].Image, f.adopted.Containers[i].ImageAdmission = image, v
+		}
+	}
 	if len(f.req.Containers) == 0 {
 		return true
 	}
 	out := make([]types.RunExtraContainer, 0, len(f.req.Containers))
 	for i, c := range f.req.Containers {
-		v, warning, refusal := s.imageAdmissionOf(f.r, c.Image, types.MachineKind(f.req.MachineKind),
-			f.ceiling.Limits.RequiredImageSigners, f.mode == foldCreate)
-		if refusal != nil {
-			refusal.body.Field = fmt.Sprintf("containers[%d].image", i)
-			refusal.write(s, f.w, f.r)
+		v, image, ok := admit(c.Image, fmt.Sprintf("containers[%d].image", i))
+		if !ok {
 			return false
-		}
-		image := c.Image
-		if v != nil && v.PinnedRef != "" {
-			image = v.PinnedRef
 		}
 		out = append(out, types.RunExtraContainer{Name: c.Name, Image: image, Command: slices.Clone(c.Command),
 			Ports: slices.Clone(c.Ports), CPUMillis: c.Resources.CPUMillis, MemoryMiB: c.Resources.MemoryMiB, ImageAdmission: v})
-		if warning != "" {
-			f.policyWarns = append(f.policyWarns, warning)
-		}
 	}
 	f.containers = out
 	return true

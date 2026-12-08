@@ -4,6 +4,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/authz"
 	"github.com/cjohnstoniv/wardyn/internal/types"
+	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
 func (s *Server) runCapabilityRefusal(r *http.Request, kind, value, target, msg string) *runRefusal {
@@ -73,6 +75,45 @@ func (s *Server) seededImageRefusal(r *http.Request, seed workspaceSeed, image s
 			"ask an admin for an image grant that covers it, or launch with the agent's convention image"))
 }
 
+// imageGrantRefusal holds each image to the digest rule and to the caller's image grants. at names image i in a
+// sentence (containers[0]); badShape is the refusal of an image that is not one bounded ref pinned by digest, which
+// is answered before any sentence echoes the ref, since this door runs before the shape checks.
+func (s *Server) imageGrantRefusal(ctx context.Context, images []string, at func(i int) string, badShape func(i int) *runRefusal) *runRefusal {
+	for i, image := range images {
+		if !containerImageOK(image) {
+			return badShape(i)
+		}
+		if refusal := s.imageDigestRefusal(ctx, image, false); refusal != nil {
+			return refusal
+		}
+		granted, err := s.capGranted(ctx, capImage, image)
+		if err != nil {
+			return runServerError("resolve capability", err)
+		}
+		if !granted {
+			return runDenied(authz.Deny(authz.ReasonBYOIUser, "runs.image", fmt.Sprintf(
+				"%s: image %s is not granted to you — ask an admin for an image grant that covers it", at(i), image)))
+		}
+	}
+	return nil
+}
+
+func containerImages(cs []client.RunContainer) []string {
+	out := make([]string, len(cs))
+	for i, c := range cs {
+		out[i] = c.Image
+	}
+	return out
+}
+
+func adoptedImages(cs []client.AdoptedContainer) []string {
+	out := make([]string, len(cs))
+	for i, c := range cs {
+		out[i] = c.Image
+	}
+	return out
+}
+
 func (s *Server) runRequestGovernance(r *http.Request, req createRunRequest) (governanceCeiling, *runRefusal) {
 	if s.runUngoverned(r.Context()) {
 		c, err := s.boundaryOperatorCeiling(r.Context())
@@ -112,20 +153,18 @@ func (s *Server) runRequestGovernance(r *http.Request, req createRunRequest) (go
 	if refusal := containersCountRefusal(req); refusal != nil {
 		return governanceCeiling{}, refusal
 	}
-	for i, c := range req.Containers {
-		if !containerImageOK(c.Image) { // this door runs before the shape checks; never echo an unbounded ref
-			return governanceCeiling{}, containerImageRefusal(i)
-		}
-		if refusal := s.imageDigestRefusal(r.Context(), c.Image, false); refusal != nil {
+	if refusal := s.imageGrantRefusal(r.Context(), containerImages(req.Containers),
+		func(i int) string { return fmt.Sprintf("containers[%d]", i) }, containerImageRefusal); refusal != nil {
+		return governanceCeiling{}, refusal
+	}
+	// The count first, so the per-image loop never runs over an unbounded list: this door runs before the shape checks.
+	if refusal := adoptedCountRefusal(req); refusal != nil {
+		return governanceCeiling{}, refusal
+	}
+	if isAdoptedRun(req) {
+		if refusal := s.imageGrantRefusal(r.Context(), adoptedImages(req.Workload.Containers),
+			func(i int) string { return fmt.Sprintf("workload.containers[%d]", i) }, adoptedImageRefusal); refusal != nil {
 			return governanceCeiling{}, refusal
-		}
-		granted, err := s.capGranted(r.Context(), capImage, c.Image)
-		if err != nil {
-			return governanceCeiling{}, runServerError("resolve capability", err)
-		}
-		if !granted {
-			return governanceCeiling{}, runDenied(authz.Deny(authz.ReasonBYOIUser, "runs.image", fmt.Sprintf(
-				"containers[%d]: image %s is not granted to you — ask an admin for an image grant that covers it", i, c.Image)))
 		}
 	}
 	// Every workspace the request selects, workspace_id first, each once and in
@@ -197,6 +236,12 @@ func (s *Server) runGovernancePosture(r *http.Request, req createRunRequest, cei
 	if ceiling.Limits.DenyTaskModeExec && len(req.Containers) > 0 {
 		return runDenied(authz.Deny(authz.ReasonGovernanceUnit, "runs.containers", fmt.Sprintf(
 			"extra containers are not allowed by your governance profile %q — an extra container runs what the agent sends it inside the sandbox, outside tool approvals, unattended the way exec does. Launch without containers.", name)).
+			WithPolicy(policy).OnKnob(ceiling.lockOf("deny_task_mode_exec")))
+	}
+	// A pod the platform creates runs what its image runs, with nobody at a prompt: the same unsupervised door.
+	if ceiling.Limits.DenyTaskModeExec && isAdoptedRun(req) {
+		return runDenied(authz.Deny(authz.ReasonGovernanceUnit, "runs.workload", fmt.Sprintf(
+			"adopted pods are not allowed by your governance profile %q: a pod your platform creates runs what its image runs, unattended, the way exec does", name)).
 			WithPolicy(policy).OnKnob(ceiling.lockOf("deny_task_mode_exec")))
 	}
 	// Post-coercion, and that is the whole gate. req.Interactive is still the RAW

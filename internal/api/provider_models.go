@@ -84,6 +84,9 @@ func shownModelPick(m string) string {
 // stepModelPick refuses, at every door, a model pick the run's chosen provider does not list. The
 // preview leaves an unpinned provider choice open, and so says nothing about a pick it cannot judge.
 func (s *Server) stepModelPick(f *runFold, _ *foldRecorder) bool {
+	if isAdoptedRun(*f.req) {
+		return true // no model is picked for a pod Wardyn does not start
+	}
 	pick := strings.TrimSpace(f.req.Model)
 	if pick == "" {
 		return true

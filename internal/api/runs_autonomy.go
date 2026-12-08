@@ -156,6 +156,11 @@ func (s *Server) autonomyLadder(w http.ResponseWriter, r *http.Request, req *cre
 			src.phrase, level, bound)).WithPolicy(src.policy).OnKnob(src.knob))
 		return nil, false
 	}
+	// An adopted pod ranks with exec too: it runs what its image runs, in a pod the platform made,
+	// with no agent and no tool approvals, so no rung below L3 can supervise it.
+	if s.refuseAdoptedBelowL3(w, r, req, level, bound, src) {
+		return nil, false
+	}
 	// The shell boot seed ranks WITH exec, not with seed_auto_tools, because it
 	// does what exec does: with interactive_start unset or `shell`, the image
 	// runs the task as `bash -lc` at sandbox boot, as the agent user, before
@@ -189,6 +194,20 @@ func (s *Server) autonomyLadder(w http.ResponseWriter, r *http.Request, req *cre
 	return s.autonomyDerive(w, r, req, level, bound, src, interactive)
 }
 
+// refuseAdoptedBelowL3 answers a 403 for an adopted workload at a rung below L3 and reports whether it did.
+func (s *Server) refuseAdoptedBelowL3(w http.ResponseWriter, r *http.Request, req *createRunRequest,
+	level types.AutonomyLevel, bound string, src autonomySource,
+) bool {
+	if level.Rank() >= types.AutonomyL3.Rank() || !isAdoptedRun(*req) {
+		return false
+	}
+	s.refuse(w, r, authz.Deny(src.reason, "runs.workload", fmt.Sprintf(
+		"an adopted workload is not allowed by %s at this run's posture: it permits autonomy level %s (bound by %s), "+
+			"and an adopted pod runs what its image runs, with no agent and no tool approvals, so nothing supervises it. Launch with an agent instead.",
+		src.phrase, level, bound)).WithPolicy(src.policy).OnKnob(src.knob))
+	return true
+}
+
 // autonomyDerive is the gate's L1 half — the rung that PERMITS an unattended
 // run but not an unsupervised one — plus the one warning that is true at every
 // rung. Split from the refusals above so each function holds one decision (and
@@ -200,6 +219,11 @@ func (s *Server) autonomyLadder(w http.ResponseWriter, r *http.Request, req *cre
 func (s *Server) autonomyDerive(w http.ResponseWriter, r *http.Request, req *createRunRequest,
 	level types.AutonomyLevel, bound string, src autonomySource, interactive bool,
 ) ([]string, bool) {
+	// An adopted run has no agent and no tool approvals to derive or warn about, and autonomyLadder
+	// refuses it below L3 before this runs. Return early so no hold or warning can be written for it.
+	if isAdoptedRun(*req) {
+		return nil, true
+	}
 	var warnings []string
 	// One honest sentence, whatever the rung: an agent with no hold lane has no
 	// in-sandbox half at all, so the level is enforced at this door and at the

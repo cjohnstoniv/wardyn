@@ -216,7 +216,7 @@ func (s *Server) decodeAndValidateCreateRun(w http.ResponseWriter, r *http.Reque
 	// coerce to interactive (idle, attachable, reapable) instead of silently
 	// launching a run that just sits there unexplained.
 	var warning string
-	if !req.Interactive && strings.TrimSpace(req.Task) == "" {
+	if !req.Interactive && strings.TrimSpace(req.Task) == "" && !isAdoptedRun(req) {
 		req.Interactive = true
 		warning = "no task and not --interactive: the sandbox comes up idle instead of running nothing forever; attach with `wardyn attach <run-id>` or pass a task"
 	}
@@ -268,9 +268,10 @@ func machineKindRefusal(kind types.MachineKind) string {
 // effectiveToolApprovals. The
 // expression is deliberately the same one the coercion itself branches on — one
 // definition, so the gate and the coercion cannot disagree about what a
-// task-less request is.
+// task-less request is. An adopted run has no task by design and is never
+// interactive: the pod is the platform's.
 func requestIsInteractive(req createRunRequest) bool {
-	return req.Interactive || strings.TrimSpace(req.Task) == ""
+	return !isAdoptedRun(req) && (req.Interactive || strings.TrimSpace(req.Task) == "")
 }
 
 // governanceHoldRules reports whether an ASSIGNED profile's ceiling demands
@@ -318,7 +319,7 @@ func governanceHoldRules(ceiling governanceCeiling) bool {
 // supervision at all. A profile that wants that lane closed uses
 // limits.deny_interactive, the lever built for it.
 func effectiveToolApprovals(req createRunRequest, ceiling governanceCeiling) string {
-	if requestIsInteractive(req) || !governanceHoldRules(ceiling) {
+	if requestIsInteractive(req) || isAdoptedRun(req) || !governanceHoldRules(ceiling) { // an adopted pod has no tool lane to hold
 		return req.ToolApprovals
 	}
 	return "hold"

@@ -4,6 +4,7 @@
 package api
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -84,6 +85,8 @@ type Server struct {
 	localAttachSubs func(id uuid.UUID) localAttachSub
 	localCovered    func(runID uuid.UUID) bool
 	queueRace       func(point string)
+	// adoptionReady replaces the pod-adoption capability read (podAdoptionReady) with a test's answer. Tests only.
+	adoptionReady   func(ctx context.Context, place runPlacement, namespace string) (bool, string)
 	macWindowHost   // this replica's open attended windows and the tests' seams for them (run_mac_window.go)
 	localWindowHost // this replica's open local windows and the tests' seams for them (run_local_window.go)
 	// pauseLimit overrides attachWriteTimeout as the bound on an unresumed output pause for THIS server only (tests).
