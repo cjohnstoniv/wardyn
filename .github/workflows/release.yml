@@ -815,7 +815,8 @@ jobs:
   # leg wrote, so the images are read back here by their release tag, each as `<name>=<index digest>` and then
   # `<name>=<linux platform manifest digest>` per platform (scripts/proxy-image-digests.sh, the proxy image's own
   # reader, fails unless each image is exactly linux/amd64 and linux/arm64 with an image config). wardynd and
-  # wardyn-runnerd stamp the list (internal/runner releaseReadOnlyRootImages). A dry run pushed nothing, so it lists none.
+  # wardyn-runnerd stamp the list (internal/runner releaseReadOnlyRootImages). Each index digest is first verified against this
+  # workflow's signature. A dry run pushed nothing, so it lists none.
   agent-ro-digests:
     name: List the agent images' digests
     runs-on: ubuntu-26.04
@@ -835,11 +836,16 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: "v2.6.4"
       - id: digests
         name: List the pushed agent images' digests
         if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
         env:
           REF_NAME: ${{ github.ref_name }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
         run: |
           set -euo pipefail
           tag="${REF_NAME#v}"
@@ -848,6 +854,11 @@ jobs:
           for name in $(yq -r '.jobs["agent-images"].strategy.matrix.include[].name' .github/workflows/release.yml); do
             repo="ghcr.io/cjohnstoniv/${name}"
             index="$(docker buildx imagetools inspect "${repo}:${tag}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+            # Only a digest this workflow signed is stamped: a tag moved since the push would read back one it did not.
+            [[ "${index}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no index digest for ${repo}:${tag} (got '${index}')"; exit 1; }
+            cosign verify "${repo}@${index}" \
+              --certificate-identity "https://github.com/${WORKFLOW_REF}" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
             digests="$(bash scripts/proxy-image-digests.sh "${repo}" "${index}" | sed -n 's/^proxy_digests=//p')"
             [ -n "${digests}" ] || { echo "::error::no digests for ${repo}:${tag}"; exit 1; }
             entries="$(sed "s/^/${name}=/; s/,/,${name}=/g" <<<"${digests}")"

@@ -604,6 +604,7 @@ JSON
   - `wardyn-runnerd.pkg`, the macOS runner package, comes from the `runner-pkg` job and stays unsigned until the owner adds the `APPLE_DEVELOPER_ID_*` and `APPLE_NOTARY_*` secrets ([docs/REPO-CI.md](docs/REPO-CI.md)).
   - The supply-chain artifacts are no longer yours to remember; the demo videos
     in step 7 still are.
+  - The agent images are published before the read-only conformance job runs them. If that job fails, the version-tagged agent images stay public with no wardynd release; `:latest` does not move, and the fix is the next patch.
   - Each is a **multi-arch index** covering `linux/amd64` and `linux/arm64`
     (arm64 laptops are the desktop tier's ordinary hardware — see
     [docs/DESKTOP.md](docs/DESKTOP.md)).
