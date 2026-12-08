@@ -169,7 +169,9 @@ type adoptionRig struct {
 	clock *time.Time
 }
 
-func newAdoptionRig(t *testing.T, nsLabels map[string]string) *adoptionRig {
+// newUnprovenAdoptionRig is a rig whose admission policies and bindings are in place and whose dry-run create is
+// refused as the chart's policy refuses it, but whose egress canary has not run.
+func newUnprovenAdoptionRig(t *testing.T, nsLabels map[string]string) *adoptionRig {
 	t.Helper()
 	c := newRecheckCluster(t)
 	installAccessReactor(c.cs, "", nil)
@@ -178,7 +180,17 @@ func newAdoptionRig(t *testing.T, nsLabels map[string]string) *adoptionRig {
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: adoptionTestNS, Labels: nsLabels}}, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	installAdoptionPolicies(t, c.cs, "wardyn", adoptionTestNS)
+	c.refuseUngatedDryRun(msgAdoptionCreateRefused)
 	return &adoptionRig{c: c, d: d, clock: clock}
+}
+
+// newAdoptionRig is newUnprovenAdoptionRig with an enforced egress canary verdict stored as of now.
+func newAdoptionRig(t *testing.T, nsLabels map[string]string) *adoptionRig {
+	t.Helper()
+	r := newUnprovenAdoptionRig(t, nsLabels)
+	r.storeCanary(adoptionTestNS, canaryEnforced)
+	return r
 }
 
 func restricted() map[string]string { return map[string]string{labelPSSEnforce: "restricted"} }

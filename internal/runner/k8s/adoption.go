@@ -236,6 +236,9 @@ type adoptionNSState struct {
 type adoptionReadiness struct {
 	mu   sync.Mutex
 	byNS map[string]adoptionNSState
+	// canary is the last egress canary verdict per namespace, kept apart from byNS: a readiness pass replaces byNS
+	// entries whole, and the canary is renewed by a loop of its own (adoption_proofs.go).
+	canary map[string]adoptionCanaryResult
 }
 
 // adoptionReady says whether new runs may use governed namespace ns, and if not why. It never waits on the
@@ -274,15 +277,22 @@ func (d *Driver) refreshAdoptionNamespace(ctx context.Context, ns string) {
 }
 
 // startAdoptionRecheck starts the loop that reads every governed namespace at once and then each
-// adoptionRecheckTTL. Close ends it.
+// adoptionRecheckTTL, and the loop that runs each one's egress canary at once and then each canaryRecheckInterval.
+// Close ends both.
 func (d *Driver) startAdoptionRecheck() {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
+	canaryDone := make(chan struct{})
 	d.stopAdoption = func() {
 		cancel()
 		<-done
+		<-canaryDone
 	}
-	interval := adoptionRecheckTTL
+	interval, canaryInterval := adoptionRecheckTTL, canaryRecheckInterval
+	go func() {
+		defer close(canaryDone)
+		d.adoptionCanaryLoop(ctx, canaryInterval)
+	}()
 	go func() {
 		defer close(done)
 		d.recheckAdoption(ctx)
@@ -449,8 +459,3 @@ func (d *Driver) adoptionPods(ctx context.Context, ns string) string {
 	}
 	return ""
 }
-
-// adoptionProofs is the last readiness check: the admission policies are present and bound, a dry-run create
-// without the gate is refused with msgAdoptionCreateRefused, and the namespace's egress canary passes. It is
-// filled in by the readiness proofs; until then it finds nothing.
-func (d *Driver) adoptionProofs(_ context.Context, _ string) string { return "" }
