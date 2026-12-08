@@ -333,6 +333,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	layers := s.sealRunPolicy(ctx, run, &policy, p.Provenance)
 	signsBedrock := llm.signsBedrock()
 	withheldFrom := slices.Clone(injections) // the rules before the ceiling, for the gateway entries it leaves unpaired
+	allGrantRows := grantRows                // before the ceiling drops any: a withheld grant's read_refs still narrow
 	grantRows, unboundInjections := s.reassertCeilingDenies(ctx, run, &policy, &injections, ceiling, layers, grantRows, &p, sandboxEnv, &llm, &plan.bedrockMITMHosts, &p.Components.MITMHosts)
 	plan.bedrockMITMHosts = keepModelGatewayInterception(p.modelLimit.set(), plan, pruneWithheldGatewayInterception(withheldFrom, injections, plan.bedrockMITMHosts))
 	withdrawADOLane(withholding{deny: ceiling.deny, layers: layers}, &ado, &policy, p.Policy.AllowedDomains) // no gate or interception entry ships for a withdrawn lane
@@ -496,8 +497,8 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			// these "<org>/<repo>" keys (each -> its github_token grant), minting the
 			// scoped token proxy-side so it never enters the sandbox.
 			GitGrants: p.GitGrants,
-			// The ref-scoped repositories among them, and the refs a fetch may start from.
-			GitReadRefs: gitReadRefs(grantRows, p.GitGrants),
+			// The ref-scoped repositories among them, from every stored grant.
+			GitReadRefs: gitReadRefs(allGrantRows, p.GitGrants),
 			// The hosts whose pushes the run's capabilities withhold (wireRunGrants).
 			GitPushWithheld: p.GitPushWithheld,
 			// git_pat per-HOST allowlist: the /wardyn/git/ route serves only these
