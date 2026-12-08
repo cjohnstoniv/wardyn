@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Changed
+
+- With several replicas, a Mac or local window now holds the run's input on every replica, not only on the one that opened it. Opening one ends every browser desktop with control of the run, and a desktop opened meanwhile only watches. The open waits up to 3 seconds for the other replicas, and a window whose replica cannot reach the database for 4 seconds closes with reason `lease_lost`. A single replica is unchanged.
+
 ## [0.11.2-rc.2] — 2026-12-08
 
 ### Fixed

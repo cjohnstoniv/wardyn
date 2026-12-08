@@ -295,8 +295,12 @@ func (s *Server) localWindowHere(run types.AgentRun, rn types.Runner, ask localW
 // desktopViewOnly is whether run's browser desktop only watches: a macOS VM's that the Mac keeps view only
 // (macOSDesktopViewOnly), or any run while a window onto it is open on the person's own computer. One keyboard at
 // a time.
-func (s *Server) desktopViewOnly(run types.AgentRun) bool {
-	return s.macOSDesktopViewOnly(run) || s.localWindows.open(run.ID) != nil
+//
+// With several replicas a window another replica opened counts too: its lease row is live (window_lease.go). A
+// lease that cannot be read counts as live.
+func (s *Server) desktopViewOnly(ctx context.Context, run types.AgentRun) bool {
+	return s.macOSDesktopViewOnly(run) || s.localWindows.open(run.ID) != nil ||
+		(s.windowLeasesOn() && s.windowLeaseLive(ctx, run.ID))
 }
 
 // localWindowGovernanceRefusal is row 6: the run's profile, as the Mac's window asks it (runs.desktop_window).
@@ -404,9 +408,20 @@ func (s *Server) openLocalWindow(ctx context.Context, run types.AgentRun, a macW
 		}
 		s.localWindows.release(w)
 		cancel()
+		s.releaseWindowLease(ctx, run.ID, w.grantID)
 		return refuse(rf)
 	}
-	if !s.macWindowYieldControl(ctx, run.ID) {
+	// With several replicas the window's hold on the run's input is a lease row every replica reads: one claim
+	// decides, and each other replica ends its browser desktop streams with control (window_lease.go).
+	claimed, leased, err := s.claimWindowLease(ctx, run.ID, w.grantID, localWindowSurface)
+	switch {
+	case err != nil:
+		slog.WarnContext(ctx, "wardynd: could not claim a local window's lease", "run_id", run.ID, "err", err)
+		return fail(runError(http.StatusBadGateway, reasonLocalWindowFailed, localWindowFailedMsg))
+	case !leased:
+		return fail(runError(http.StatusConflict, reasonLocalWindowOpen, localWindowOpenMsg))
+	}
+	if !s.macWindowYieldControl(ctx, run.ID) || !s.windowLeaseWaitRemote(ctx, claimed) {
 		return fail(runError(http.StatusConflict, reasonLocalWindowDesktopControl, localWindowDesktopControlMsg))
 	}
 	title := run.Title
@@ -427,6 +442,9 @@ func (s *Server) openLocalWindow(ctx context.Context, run types.AgentRun, a macW
 	if _, err := s.stampPresence(ctx, run.ID, types.ActorHuman, a.Principal, localWindowSurface); err != nil {
 		return fail(runError(http.StatusConflict, reasonLocalWindowPaused, localWindowPausedMsg))
 	}
+	if !s.armWindowLease(run.ID, w.grantID, func() { s.closeLocalWindow(wctx, w, localWindowEnd{reason: macWindowLeaseLost}) }) {
+		return fail(runError(http.StatusBadGateway, reasonLocalWindowFailed, localWindowFailedMsg)) // the lease was lost while the runner opened the window
+	}
 	data := localWindowData(&w.runnerID)
 	data["grant_id"] = w.grantID.String()
 	s.auditMacWindowBegin(ctx, &run.ID, a, w.grantID.String(), "success", data)
@@ -445,6 +463,7 @@ func (s *Server) closeLocalWindow(ctx context.Context, w *localWindow, end local
 		s.localWindows.release(w)
 		w.cancel()
 		s.auditLocalWindowClose(context.WithoutCancel(ctx), w, end)
+		s.releaseWindowLease(ctx, w.runID, w.grantID)
 	})
 }
 

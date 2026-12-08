@@ -102,6 +102,7 @@ const (
 	macWindowRunnerOffline  = "runner_offline"
 	macWindowLinkLost       = "link_lost"
 	macWindowHelperFailed   = "helper_failed"
+	macWindowLeaseLost      = "lease_lost"
 )
 
 // errMacWindowNotAtMac, errMacWindowAlreadyOpen and errMacWindowLockUnknown are the refusals the runner makes that
@@ -593,9 +594,20 @@ func (s *Server) openMacWindow(ctx context.Context, run types.AgentRun, a macWin
 	fail := func(rf *runRefusal) (*macWindow, *runRefusal) {
 		s.macWindows.release(w)
 		cancel()
+		s.releaseWindowLease(ctx, run.ID, w.grantID)
 		return refuse(rf)
 	}
-	if !s.macWindowYieldControl(ctx, run.ID) {
+	// With several replicas the window's hold on the run's input is a lease row every replica reads: one claim
+	// decides, and each other replica ends its browser desktop streams with control (window_lease.go).
+	claimed, leased, err := s.claimWindowLease(ctx, run.ID, w.grantID, macWindowSurface)
+	switch {
+	case err != nil:
+		slog.WarnContext(ctx, "wardynd: could not claim a window's lease", "run_id", run.ID, "err", err)
+		return fail(runError(http.StatusBadGateway, reasonMacWindowFailed, macWindowFailedMsg))
+	case !leased:
+		return fail(runError(http.StatusConflict, reasonMacWindowOpen, types.MacWindowOpenMsg(rn.Name)))
+	}
+	if !s.macWindowYieldControl(ctx, run.ID) || !s.windowLeaseWaitRemote(ctx, claimed) {
 		return fail(runError(http.StatusConflict, reasonMacWindowDesktopControl, macWindowDesktopControlMsg))
 	}
 	title := run.Title
@@ -617,6 +629,10 @@ func (s *Server) openMacWindow(ctx context.Context, run types.AgentRun, a macWin
 		return fail(runError(http.StatusBadGateway, reasonMacWindowFailed, macWindowFailedMsg))
 	}
 	w.sess = sess
+	if !s.armWindowLease(run.ID, w.grantID, func() { s.closeMacWindow(wctx, w, macWindowLeaseLost, "") }) {
+		_ = sess.Close() // the lease was lost while the runner opened the window
+		return fail(runError(http.StatusBadGateway, reasonMacWindowFailed, macWindowFailedMsg))
+	}
 	data := macWindowData(w.background, trigger, &w.runnerID)
 	data["grant_id"] = w.grantID.String()
 	s.auditMacWindowBegin(ctx, &run.ID, a, w.grantID.String(), "success", data)
@@ -660,6 +676,17 @@ func (d *desktopControlSet) track(runID uuid.UUID, cancel context.CancelFunc) fu
 	}
 }
 
+// runs is the runs that have a stream with control.
+func (d *desktopControlSet) runs() []uuid.UUID {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]uuid.UUID, 0, len(d.byRun))
+	for run := range d.byRun {
+		out = append(out, run)
+	}
+	return out
+}
+
 // end cancels every stream with control of run, and says how many are left.
 func (d *desktopControlSet) end(runID uuid.UUID) int {
 	d.mu.Lock()
@@ -700,6 +727,7 @@ func (s *Server) closeMacWindow(ctx context.Context, w *macWindow, reason, by st
 		w.cancel()
 		s.auditMacWindowClose(context.WithoutCancel(ctx), w, reason, by)
 		s.macWindowStoreLastClose(context.WithoutCancel(ctx), w.auth.Principal, w.runID, macWindowLastClose{Reason: macWindowLastCloseReason(reason)})
+		s.releaseWindowLease(ctx, w.runID, w.grantID)
 	})
 }
 
