@@ -224,11 +224,15 @@ func tighterPositive(a, b int) int {
 	return min(a, b)
 }
 
-// childRunParentConfig is the part of the parent's stored proxy config a child's limits are held to.
+// childRunParentConfig is the part of the parent's stored proxy config a child's limits are held to, and the per-entry
+// tool and push rules its proxy enforces, which a revive's seal narrows in that config (sealPerEntryRules).
 type childRunParentConfig struct {
-	LiveDenies    []string                 `json:"live_denies"`
-	AllowedModels *[]string                `json:"allowed_models"`
-	ModelBudget   *proxy.ModelBudgetConfig `json:"model_budget"`
+	LiveDenies       []string                 `json:"live_denies"`
+	AllowedModels    *[]string                `json:"allowed_models"`
+	ModelBudget      *proxy.ModelBudgetConfig `json:"model_budget"`
+	HarnessToolRules []types.HarnessToolRules `json:"harness_tool_rules"`
+	PushRuleSets     []types.PushRuleSet      `json:"push_rule_sets"`
+	PushRuleBase     *types.PushRulesSpec     `json:"push_rule_base"`
 }
 
 // childRunCreated is the 201 of a child run's start.
@@ -461,7 +465,6 @@ func (s *Server) childRunParentSide(ctx context.Context, parent types.AgentRun, 
 	if !ok {
 		return spec, limits, pc, childRunUnreadable("the run's policy", errors.New("no policy envelope"))
 	}
-	spec = childRunParentPolicy(env.RunPolicySpec, gen)
 	cfgJSON, err := s.loadRunProxyConfig(ctx, parent.ID)
 	if err != nil {
 		return spec, limits, pc, childRunUnreadable("the run's proxy config", err)
@@ -469,6 +472,7 @@ func (s *Server) childRunParentSide(ctx context.Context, parent types.AgentRun, 
 	if err := json.Unmarshal(cfgJSON, &pc); err != nil {
 		return spec, limits, pc, childRunUnreadable("the run's proxy config", err)
 	}
+	spec = childRunParentPolicy(env.RunPolicySpec, gen, pc)
 	spec.DeniedDomains = slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(spec.DeniedDomains), pc.LiveDenies...))))
 	rule, found, err := s.runDataOutRule(ctx, parent.ID)
 	if err != nil {
@@ -486,32 +490,84 @@ func (s *Server) childRunParentSide(ctx context.Context, parent types.AgentRun, 
 }
 
 // childRunParentPolicy is a parent's current policy in full. first is its dispatch envelope (generation 1); gen is the
-// current generation a revive or a live egress edit recorded, nil at generation 1. gen is in the proxy's form, which
-// leaves off what the proxy does not enforce, and a generation only narrows the policy it starts from, so:
+// current generation a revive or a live egress edit recorded, nil at generation 1; pc is the parent's stored proxy
+// config, the one its proxy runs on. gen is in the proxy's form, which leaves off what the proxy does not enforce, and a
+// generation only narrows the policy it starts from, so:
 //   - from gen: allowed_domains, allow_all_egress, denied_domains, host_rules and desktop (the seal, the ceiling's
 //     re-assertion and an edit narrow these; the proxy's form keeps them);
-//   - from gen when it carries them, else from generation 1: tool_rules and push_rules (left off when per-entry);
+//   - tool_rules: from gen when it carries them (the run-wide form); else, when pc carries per-harness rules, the
+//     stricter of generation 1's and the loosest of those (childRunHarnessToolRules); else from generation 1;
+//   - push_rules: from gen when it carries them; else, when pc carries per-entry sets and a base, from that base, which
+//     is generation 1's block as a revive's seal narrowed it (sealPerEntryRules), at least as strict as every set;
+//     else from generation 1;
 //   - the stricter of the two: recording and data_out;
 //   - from generation 1: every other field, among them recording_output, outage, local_folders, kernel and the grants'
 //     owner_only_refs.
-func childRunParentPolicy(first types.RunPolicySpec, gen *types.RunPolicySpec) types.RunPolicySpec {
+func childRunParentPolicy(first types.RunPolicySpec, gen *types.RunPolicySpec, pc childRunParentConfig) types.RunPolicySpec {
 	if gen == nil {
 		return first
 	}
 	p := first
 	p.AllowedDomains, p.AllowAllEgress, p.DeniedDomains = gen.AllowedDomains, gen.AllowAllEgress, gen.DeniedDomains
 	p.HostRules, p.Desktop = gen.HostRules, gen.Desktop
-	if gen.ToolRules != nil {
+	switch {
+	case gen.ToolRules != nil:
 		p.ToolRules = gen.ToolRules
+	case len(pc.HarnessToolRules) > 0:
+		p.ToolRules = childRunHarnessToolRules(first.ToolRules, pc.HarnessToolRules)
 	}
-	if gen.PushRules != nil {
+	switch {
+	case gen.PushRules != nil:
 		p.PushRules = gen.PushRules
+	case len(pc.PushRuleSets) > 0 && pc.PushRuleBase != nil:
+		base := *pc.PushRuleBase
+		p.PushRules = &base
 	}
 	p.Recording = first.Recording.AtLeast(gen.Recording)
 	if v := types.StricterTransfer(first.DataOut.DataOut(), gen.DataOut.DataOut()); v != p.DataOut.DataOut() {
 		p.DataOut = v
 	}
 	return p
+}
+
+// childRunHarnessToolRules is a parent's per-harness tool rules as one run-wide list: for "*" and every tool either side
+// names, the stricter of first's effect and the least strict effect any harness's set has for it. Each list is read as
+// composer.Leq reads one (the exact rule, else "*", else hold), and a set as the proxy reads it (the exact rule, else its
+// default, else hold). A rule every harness is held to, such as one a revive's seal met into each set, is kept.
+func childRunHarnessToolRules(first []types.ToolRule, sets []types.HarnessToolRules) []types.ToolRule {
+	orHold := func(e types.ToolEffect) types.ToolEffect {
+		if e == "" {
+			return types.ToolHold
+		}
+		return e
+	}
+	inSet := func(set types.HarnessToolRules, tool string) types.ToolEffect {
+		if i := slices.IndexFunc(set.Rules, func(r types.ToolRule) bool { return r.Tool == tool }); i >= 0 {
+			return set.Rules[i].Effect
+		}
+		return orHold(set.Default)
+	}
+	tools := []string{"*"}
+	for _, r := range first {
+		tools = append(tools, r.Tool)
+	}
+	for _, set := range sets {
+		for _, r := range set.Rules {
+			tools = append(tools, r.Tool)
+		}
+	}
+	slices.Sort(tools)
+	out := make([]types.ToolRule, 0, len(tools))
+	for _, tool := range slices.Compact(tools) {
+		loosest := inSet(sets[0], tool)
+		for _, set := range sets[1:] {
+			if e := inSet(set, tool); types.ToolEffectStrictness(e) < types.ToolEffectStrictness(loosest) {
+				loosest = e
+			}
+		}
+		out = append(out, types.ToolRule{Tool: tool, Effect: stricterToolEffect(orHold(effectiveToolEffect(first, tool)), loosest)})
+	}
+	return out
 }
 
 // childRunModelLimits is the owner's limits held to the parent's own model limits, so the child's token budget, call
