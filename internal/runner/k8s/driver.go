@@ -381,6 +381,9 @@ type Driver struct {
 	// gates maps a run ID to the *heldPod of its agent pod created held (gated_start.go): its cleanup identity,
 	// kept from the create until a teardown in this process completes or the held pod's start is reported.
 	gates sync.Map
+	// adoptions maps a run ID to the *adoptedEntry of the governed pod it bound (adoption_create.go): kept from the
+	// bind until a teardown in this process completes or the pod's start is reported.
+	adoptions sync.Map
 	// gated is the last gatedStartRefusal (gatedStartReason), read again every gatedStartTTL by the gated-start loop.
 	gated gatedStartAnswer
 	// runLocks serialise each run's evidence read-modify-write (runner mode).

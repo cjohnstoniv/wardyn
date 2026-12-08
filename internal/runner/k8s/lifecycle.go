@@ -386,7 +386,7 @@ func (d *Driver) teardownRun(ctx context.Context, runID uuid.UUID, drifted *core
 //
 // The bulk delete selects, among the run-labelled pods: none under the recorded name (labels intact, the
 // component label dropped or changed, or a replacement); none labelled as the agent; every other one.
-func (d *Driver) teardownRunHeld(ctx context.Context, runID uuid.UUID, drifted *corev1.Pod, held *heldPod, gracePeriodSeconds *int64) error {
+func (d *Driver) teardownRunHeld(ctx context.Context, runID uuid.UUID, drifted *corev1.Pod, held *heldPod, gracePeriodSeconds *int64) (rerr error) {
 	podOpts := metav1.ListOptions{LabelSelector: labelRun + "=" + runID.String()}
 	if held != nil {
 		held.beginTeardown()
@@ -394,11 +394,23 @@ func (d *Driver) teardownRunHeld(ctx context.Context, runID uuid.UUID, drifted *
 		podOpts.LabelSelector += "," + labelComponent + "!=" + componentAgent
 		podOpts.FieldSelector = "metadata.name!=" + held.name
 	}
+	// The governed pod's entry is marked ending first, so no release is sent after it, and removed only once this
+	// teardown returns nil.
+	var ae *adoptedEntry
+	if v, ok := d.adoptions.Load(runID); ok {
+		ae = v.(*adoptedEntry)
+		ae.beginTeardown()
+		defer func() {
+			if rerr == nil {
+				d.adoptions.CompareAndDelete(runID, ae)
+			}
+		}()
+	}
 	// A governed run's pods go first, and are waited on, before any NetworkPolicy goes. Only a run that holds a
 	// governed NetworkPolicy takes this step, so a governed namespace that cannot be read never fails the end of
-	// any other run. An error from a run that does hold one is returned, with its NetworkPolicy kept.
-	// An entry for the governed pod, once one exists, is marked ending here, before anything is deleted.
-	if _, adopted := d.adoptedNamespaceOrSkip(ctx, runID, "teardown"); adopted {
+	// any other run. An error from a run that does hold one is returned, with its NetworkPolicy kept. A run with an
+	// entry knows where its pod is, so a namespace lookup that fails does not skip its pods.
+	if _, adopted := d.adoptedNamespaceOrSkip(ctx, runID, "teardown"); adopted || ae != nil {
 		if err := d.teardownAdoptedPods(ctx, runID, gracePeriodSeconds); err != nil {
 			return err
 		}

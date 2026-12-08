@@ -19,16 +19,6 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 )
 
-const (
-	// adoptionGate is the scheduling gate a platform's controller puts on a pod it creates in a governed namespace.
-	// It is distinct from agentSandboxGate and from the read-back gate.
-	adoptionGate = "wardyn.dev/adopt"
-	// adoptionTicketAnnotation carries the run's ticket on that pod.
-	adoptionTicketAnnotation = "wardyn.dev/run-ticket"
-	// componentAdopted is the wardyn.component label value of such a pod.
-	componentAdopted = "adopted"
-)
-
 // Annotation prefixes that attach a pod to a secondary network, which no NetworkPolicy of the namespace governs.
 var adoptionNetworkAnnotationPrefixes = []string{"k8s.v1.cni.cncf.io/", "v1.multus-cni.io/"}
 

@@ -110,6 +110,9 @@ func proxyConfigStagedPath() string { return proxyConfigStagedMountDir + "/" + p
 // under, and the class enforced.
 func (d *Driver) createPreflight(ctx context.Context, spec runner.SandboxSpec) (runtimeClassName, runtimeHandler string, enforced types.ConfinementClass, err error) {
 	enforced = spec.ConfinementClass
+	if err := d.adoptionPreflight(spec); err != nil {
+		return "", "", "", err
+	}
 	if spec.GateAgent && (d.cfg.AgentSandbox || d.gatedStartReason() != "") {
 		return "", "", "", fmt.Errorf("k8s: %w", runner.ErrGatedStartUnsupported)
 	}
@@ -296,14 +299,15 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 		Spec: networkingv1.NetworkPolicySpec{
 			PodSelector: metav1.LabelSelector{MatchLabels: proxyLabels},
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
-			Ingress: []networkingv1.NetworkPolicyIngressRule{{
-				From: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: agentLabels}}},
-			}},
-			Egress: proxyEgress, // see proxyEgressPlan
+			Ingress:     []networkingv1.NetworkPolicyIngressRule{{From: proxyIngressPeers(spec)}},
+			Egress:      proxyEgress, // see proxyEgressPlan
 		},
 	}
 	if _, err := d.clientset.NetworkingV1().NetworkPolicies(ns).Create(ctx, proxyNetPol, metav1.CreateOptions{}); err != nil {
 		return fail(fmt.Errorf("k8s: create proxy NetworkPolicy: %w", err))
+	}
+	if err := d.createAdoptedNetPol(ctx, spec, ns); err != nil {
+		return fail(err)
 	}
 
 	// (3) Per-run Secret holding the proxy config JSON: pod specs are
@@ -374,6 +378,9 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	createdProxy, proxyIP, proxyAddr, err := d.createRunProxy(ctx, clock, ns, spec, proxyPod, runSvc)
 	if err != nil {
 		return fail(err)
+	}
+	if spec.PodAdoption != nil { // a governed run waits for the platform's pod instead of making its own
+		return d.bindGoverned(ctx, ns, runSvc, warmOutcome, fail, adoptedBind{clock: clock, spec: spec, enforced: enforced, runtimeClassName: runtimeClassName, runtimeHandler: runtimeHandler, proxySHA: proxy.ConfigSHA256(proxyJSON), proxyIP: proxyIP, proxyAddr: proxyAddr})
 	}
 
 	// (5) Agent pod: idle main container, hostAliases pinning "wardyn-proxy" (and the sandbox proxy URL's own

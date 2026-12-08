@@ -821,6 +821,11 @@ type GateRelease struct {
 // and every pod with the run's label, is gone. In runner mode a teardown reaches each pod by name and
 // refuses one without the run's labels; it keeps the policies until both pods are proven stopped, but
 // it does not promise to leave another agent pod alone.
+//
+// For a pod a platform created in a governed namespace (SandboxSpec.PodAdoption), the release removes only
+// Wardyn's own scheduling gate, after the pod and the namespace have been checked again, and records nothing in the
+// pod: the policy generation goes to the audit instead. A pod that no longer matches the run is refused with an
+// *AdoptionRefusal beside ErrGateNotReleased.
 type GateReleaser interface {
 	ReleaseGate(ctx context.Context, rel GateRelease) error
 	AwaitGatedStart(ctx context.Context, rel GateRelease, onWaiting func(detail string)) (*SandboxWhere, error)
