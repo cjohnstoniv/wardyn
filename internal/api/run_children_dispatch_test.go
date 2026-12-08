@@ -75,12 +75,16 @@ func TestChildRunDispatchWidening(t *testing.T) {
 }
 
 // childHandlerStore is the store a child run's whole start runs on, in-process: the governance fake the create reads, with
-// the pool the parent and child are placed in, the sign-in record the owner is read from, the parent's launch setup, its
-// stored proxy config and the raised data_out rule.
+// the pool the parent and child are placed in, the limits its remote-hosted runner declares, the sign-in record the owner
+// is read from, the parent's launch setup, its stored proxy config and the raised data_out rule. The embedded runner
+// stores are nil: only the reads placement makes of them are served.
 type childHandlerStore struct {
 	*pvStore
 	store.RunnerPoolStore
+	store.RunnerInventoryStore
+	store.RemoteRunnerStore
 	row     store.RunnerPoolCatalogueRow
+	remote  types.RemoteRunner
 	proxyMu sync.Mutex
 	proxy   map[uuid.UUID][]byte
 	hintMu  sync.Mutex
@@ -118,6 +122,29 @@ func (s *childHandlerStore) ListRunnerPoolMembers(context.Context, uuid.UUID) ([
 
 func (s *childHandlerStore) GetRunnerPoolOrgDefaults(context.Context) (types.RunnerPoolDefaults, error) {
 	return types.RunnerPoolDefaults{}, nil
+}
+
+// The runner limit reads placement makes: no self-hosted runners, the pool's remote-hosted runner with roomy limits,
+// and nothing in use.
+func (s *childHandlerStore) ListRunners(context.Context) ([]types.Runner, error) { return nil, nil }
+
+func (s *childHandlerStore) ListRunnersByOwner(context.Context, string) ([]types.Runner, error) {
+	return nil, nil
+}
+
+func (s *childHandlerStore) ListRemoteRunners(context.Context) ([]store.RemoteRunnerRow, error) {
+	return []store.RemoteRunnerRow{{Runner: s.remote}}, nil
+}
+
+func (s *childHandlerStore) GetRemoteRunner(_ context.Context, id string) (store.RemoteRunnerRow, error) {
+	if id != s.remote.ID {
+		return store.RemoteRunnerRow{}, store.ErrNotFound
+	}
+	return store.RemoteRunnerRow{Runner: s.remote}, nil
+}
+
+func (s *childHandlerStore) RunnerUsage(context.Context, []uuid.UUID, []string, uuid.UUID) (map[string]types.RunnerTally, error) {
+	return map[string]types.RunnerTally{}, nil
 }
 
 func (s *childHandlerStore) ListRoleMappings(context.Context) ([]types.RoleMapping, error) {
@@ -219,14 +246,16 @@ func (s *childHandlerStore) RaiseRunDataOut(_ context.Context, id uuid.UUID, rul
 }
 
 var (
-	_ store.RunnerPoolStore   = (*childHandlerStore)(nil)
-	_ store.RunTrees          = (*childHandlerStore)(nil)
-	_ store.LaunchIntentStore = (*childHandlerStore)(nil)
-	_ store.RunProxyConfigs   = (*childHandlerStore)(nil)
-	_ store.RunDataOuts       = (*childHandlerStore)(nil)
-	_ signInRecordReader      = (*childHandlerStore)(nil)
-	_ identityBlocker         = (*childHandlerStore)(nil)
-	_ runFailureHintSetter    = (*childHandlerStore)(nil)
+	_ store.RunnerPoolStore      = (*childHandlerStore)(nil)
+	_ store.RunnerInventoryStore = (*childHandlerStore)(nil)
+	_ store.RemoteRunnerStore    = (*childHandlerStore)(nil)
+	_ store.RunTrees             = (*childHandlerStore)(nil)
+	_ store.LaunchIntentStore    = (*childHandlerStore)(nil)
+	_ store.RunProxyConfigs      = (*childHandlerStore)(nil)
+	_ store.RunDataOuts          = (*childHandlerStore)(nil)
+	_ signInRecordReader         = (*childHandlerStore)(nil)
+	_ identityBlocker            = (*childHandlerStore)(nil)
+	_ runFailureHintSetter       = (*childHandlerStore)(nil)
 )
 
 // childHandlerRig is a server whose member has started a parent run on a pool runner, in-process: the parent holds a
@@ -264,8 +293,10 @@ func newChildHandlerRig(t *testing.T, secretNames ...string) *childHandlerRig {
 	}
 	runner := srv.cfg.Runner.(*fakeRunner)
 	pool := types.RunnerPool{ID: uuid.New(), Name: "Shared", Scope: types.RunnerPoolOrganization, State: types.RunnerPoolActive}
+	limits := roomyRemoteLimits()
 	st := &childHandlerStore{pvStore: pv, proxy: map[uuid.UUID][]byte{},
-		row: store.RunnerPoolCatalogueRow{Pool: pool, ExecutorIDs: []string{runner.Name()}}}
+		row:    store.RunnerPoolCatalogueRow{Pool: pool, ExecutorIDs: []string{runner.Name()}},
+		remote: types.RemoteRunner{ID: runner.Name(), Name: runner.Name(), PeoplePools: types.PeoplePoolsEveryone, Limits: &limits}}
 	srv.cfg.Store = st
 	srv.cfg.RunConfigKey = make([]byte, kek.DEKSize)
 	ws := types.Workspace{ID: uuid.New(), Name: "hello", Sources: []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeRepo, Source: govWorkspaceRepo}}}

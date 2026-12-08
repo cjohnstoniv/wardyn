@@ -21,6 +21,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore/kek"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -57,7 +58,7 @@ func (s *adoptStore) RefuseRunPodAdoption(_ context.Context, _ uuid.UUID, refusa
 // pod, and the store keeps the bind.
 func adoptedGateRig(t *testing.T) (*gateRig, *adoptStore, types.AgentRun) {
 	t.Helper()
-	g := newGateRig(t, "", true)
+	g := newGateRig(t, store.ProxyStartExpected, true)
 	row := &types.RunPodAdoption{Namespace: adoptNamespace, TicketSHA256: make([]byte, 32), Containers: []types.RunAdoptedContainer{{Name: "app", Image: adoptedImage, CPUMillis: 100, MemoryMiB: 128}}}
 	st := &adoptStore{gateStore: g.st, row: row}
 	g.srv.cfg.Store = st
@@ -502,7 +503,7 @@ func TestGateHonouredAdoption(t *testing.T) {
 		{"not adopted, gated", false, "pod-uid-1", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			g := newGateRig(t, "", true)
+			g := newGateRig(t, store.ProxyStartExpected, true)
 			var spec runner.SandboxSpec
 			if c.adopted {
 				spec.PodAdoption = &runner.PodAdoption{Namespace: adoptNamespace}
