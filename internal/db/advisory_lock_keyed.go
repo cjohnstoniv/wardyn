@@ -120,6 +120,10 @@ const (
 // so a create reads the version floor a delete of that name committed, never one from before it.
 const LaunchPresetLockClass int32 = 0x574C5056 // ASCII "WLPV"
 
+// RunMCPToolDigestLockClass serializes the first-seen digest writes of one MCP server of one run (second key: crc32 of the run
+// id and the server key), so the per-server row cap is exact when two statements record at once.
+const RunMCPToolDigestLockClass int32 = 0x574D5444 // ASCII "WMTD"
+
 // LoginSupersedeLockWait is the TOTAL budget one caller spends trying to take
 // a keyed lock before being REFUSED (retry) rather than let through unlocked;
 // only ErrAdvisoryLockNoCapacity proceeds unlocked. Matches

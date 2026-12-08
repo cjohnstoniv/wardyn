@@ -155,13 +155,14 @@ const reasonModelProviderDeploymentInvalid = "model_provider_deployment_invalid"
 // POST /internal/* (internal.go, internal_live_run.go): the sidecar/proxy
 // surface, not the member-facing API.
 const (
-	reasonInternalDecisionLogInvalid = "internal_decision_log_invalid" // the egress decision log body did not decode, or a call-end record carried a decision's fields; an egress reservation's body did not decode
-	reasonInternalDecisionUnrecorded = "internal_decision_unrecorded"  // the decision's egress row was neither written nor spooled; retry
-	reasonGroundtruthBatchInvalid    = "groundtruth_batch_invalid"     // the ground-truth batch body did not decode
-	reasonGroundtruthBatchTooLarge   = "groundtruth_batch_too_large"   // the batch named more than 1000 events
-	reasonGroundtruthActionNotKernel = "groundtruth_action_not_kernel" // an event's action lacks the required kernel. prefix
-	reasonGroundtruthActionRefused   = "groundtruth_action_refused"    // a gVisor stream event's action is not one of the six the stream writes (groundtruthActionRefusal)
-	reasonGroundtruthWriteFailed     = "groundtruth_write_failed"      // persisting a ground-truth event failed
+	reasonInternalDecisionLogInvalid        = "internal_decision_log_invalid"         // the egress decision log body did not decode, or a call-end record carried a decision's fields; an egress reservation's body did not decode
+	reasonInternalDecisionUnrecorded        = "internal_decision_unrecorded"          // the decision's egress row was neither written nor spooled; retry
+	reasonInternalMCPToolDigestsUnavailable = "internal_mcp_tool_digests_unavailable" // no store keeps first-seen MCP tool digests; the proxy keeps them in memory
+	reasonGroundtruthBatchInvalid           = "groundtruth_batch_invalid"             // the ground-truth batch body did not decode
+	reasonGroundtruthBatchTooLarge          = "groundtruth_batch_too_large"           // the batch named more than 1000 events
+	reasonGroundtruthActionNotKernel        = "groundtruth_action_not_kernel"         // an event's action lacks the required kernel. prefix
+	reasonGroundtruthActionRefused          = "groundtruth_action_refused"            // a gVisor stream event's action is not one of the six the stream writes (groundtruthActionRefusal)
+	reasonGroundtruthWriteFailed            = "groundtruth_write_failed"              // persisting a ground-truth event failed
 	// reasonInternalApprovalRequestInvalid, reasonUnsupportedInternalApprovalKind,
 	// reasonMissingRequestedScope and reasonReservedScopeKey are
 	// handleInternalRequestApproval's own refusals (internal.go); the latter

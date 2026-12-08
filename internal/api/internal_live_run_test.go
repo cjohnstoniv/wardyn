@@ -84,6 +84,8 @@ func internalDoors(runID, grantID uuid.UUID) []struct {
 		{"otlp traces", http.MethodPost, "/api/v1/internal/otlp/v1/traces", ""},
 		{"run-input bytes", http.MethodGet, "/api/v1/internal/run-inputs/" + runID.String() + "/" + grantID.String(), ""},
 		{"guest-sensor events", http.MethodPost, "/api/v1/internal/guest-sensor", `{"events":[]}`},
+		{"mcp tool digests", http.MethodPost, "/api/v1/internal/mcp/tool-digests",
+			`{"server":"files","tools":[{"name_sha256":"` + strings.Repeat("a", 64) + `","digest":"sha256:` + strings.Repeat("b", 64) + `"}]}`},
 		{"guest-sensor silence", http.MethodPost, "/api/v1/internal/guest-sensor/silence", `{}`},
 		// EXEMPT from refuseTerminalRun (internalSelfGatedRoutes) and in the table
 		// anyway: renew runs its own, stricter check, and the only structural proof
