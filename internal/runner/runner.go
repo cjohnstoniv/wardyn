@@ -40,6 +40,10 @@ type Capabilities struct {
 	ExtraContainers   bool   `json:"extra_containers,omitempty"` // fail-closed like UserDrives, AND-aggregated: runs SandboxSpec.Containers (extra_containers.go)
 	GatedStart        bool   `json:"gated_start,omitempty"`      // the substrate can create a run's agent pod held and start it only on ReleaseGate (GateReleaser)
 	GatedStartRefusal string `json:"-"`                          // why GatedStart is false here; never on the wire
+	// PodAdoption is what the substrate can do for a pod a platform controller creates in a namespace the operator
+	// named as governed; nil where it cannot. In-process only, like GatedStartRefusal: it names namespaces and refusal
+	// reasons, so it never goes on the wire.
+	PodAdoption *PodAdoptionSupport `json:"-"`
 	// MCPSandboxKinds are the machine kinds whose runs can have MCP sandboxes (MCPSandboxer). Fail closed: absent means none.
 	MCPSandboxKinds []types.MachineKind `json:"mcp_sandbox_kinds,omitempty"`
 	// EphemeralDiskEnforcement names what binds Resources.DiskMiB:
@@ -63,6 +67,40 @@ type Capabilities struct {
 	// RecordingOnly: every substrate keeps a recorded run's terminal output out of its container log when
 	// SandboxSpec.RecordingOnly asks (substrate.ClassSupport.RecordingOnly). AND-aggregated, false fail-closed.
 	RecordingOnly bool `json:"recording_only,omitempty"`
+}
+
+// PodAdoption is the terms an adopted run's pod must meet: the governed namespace it is created in, the hash of
+// the ticket its annotation carries, and the containers the run declared.
+type PodAdoption struct {
+	Namespace    string
+	TicketSHA256 [32]byte
+	Containers   []AdoptedContainer
+}
+
+// AdoptedContainer is one container the run declared for its adopted pod: the digest-pinned image and the most CPU
+// and memory the pod may ask for.
+type AdoptedContainer struct {
+	Name      string
+	Image     string
+	CPUMillis int64
+	MemoryMiB int64
+}
+
+// PodAdoptionSupport is what a substrate offers for adopted pods: each governed namespace and whether it is ready,
+// and the RuntimeClass name it resolves for each confinement class it offers.
+type PodAdoptionSupport struct {
+	Namespaces []PodAdoptionNamespace
+	// RuntimeClassNames is the RuntimeClass name the driver resolves for each class it offers, "" for a class with
+	// none. The platform's controller puts it in the pod at create, so the API shows it before dispatch.
+	RuntimeClassNames map[types.ConfinementClass]string
+}
+
+// PodAdoptionNamespace is one governed namespace: Ready is true only when every readiness check holds, and Refusal
+// says which one does not otherwise.
+type PodAdoptionNamespace struct {
+	Name    string
+	Ready   bool
+	Refusal string
 }
 
 // SandboxSpec is everything a driver needs to create one governed sandbox.
@@ -121,6 +159,10 @@ type SandboxSpec struct {
 	// GateAgent asks for the agent pod held until ReleaseGate; CreateSandbox then returns without waiting for it.
 	// Omitted when false. A substrate that cannot hold refuses (ErrGatedStartUnsupported); an older runner is never sent it.
 	GateAgent bool `json:"gate_agent,omitempty"`
+	// PodAdoption asks for the run's pod to be one a platform controller creates in a governed namespace, held by
+	// the platform's own scheduling gate until Wardyn has checked it. Never on the wire: a runner never receives it,
+	// and wardyn-runnerd refuses an adoption.
+	PodAdoption *PodAdoption `json:"-"`
 	// GvisorMonitor asks for the run under the traced gVisor runtime (gvisor_monitor.go). Omitted when false.
 	GvisorMonitor bool `json:"gvisor_monitor,omitempty"`
 	KernelEnforce bool `json:"kernel_enforce,omitempty"` // kernel.enforce: on; only the server's own Kubernetes driver honours it, and dispatch refuses the run on any other target, so no other driver is sent it.
@@ -521,6 +563,7 @@ type Sandbox struct {
 	NoNetworkProxyOnly string        `json:",omitempty"`
 	Where              *SandboxWhere `json:",omitempty"` // where it runs (sandbox_where.go); nil from other drivers and older runners
 	GateUID            string        `json:",omitempty"` // the held agent pod's UID from the create; non-empty means the pod is held until ReleaseGate
+	AdoptedPod         string        `json:",omitempty"` // an adopted run's pod name, which the platform's controller named; empty for any other run
 	// WarmPool is what the start made of the warm pools (WarmPoolClaimed and its siblings); empty when the
 	// driver keeps no pools, the run is not one a pool serves, or the driver or runner predates it.
 	WarmPool string `json:",omitempty"`

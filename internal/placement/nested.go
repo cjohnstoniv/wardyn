@@ -77,6 +77,8 @@ var nestedFields = map[reflect.Type][]string{
 	reflect.TypeFor[runner.InjectionGrant]():      strings.Fields("GrantID Rule"),
 	reflect.TypeFor[runner.ManagedFile]():         strings.Fields("Path Mode AgentOwned WipeAfterRead Content"),
 	reflect.TypeFor[runner.ExtraContainer]():      strings.Fields("Name Image Command Ports CPUMillis MemoryMiB"),
+	reflect.TypeFor[runner.PodAdoption]():         strings.Fields("Namespace TicketSHA256 Containers"),
+	reflect.TypeFor[runner.AdoptedContainer]():    strings.Fields("Name Image CPUMillis MemoryMiB"),
 	reflect.TypeFor[runner.ModelLimit]():          strings.Fields("Models BedrockRoutes"),
 	reflect.TypeFor[runner.Mount]():               strings.Fields("Source Target ReadOnly MemberAuthored DriveAuthored BoundRunner"),
 	reflect.TypeFor[runner.KeptMachineSpec]():     strings.Fields("ID Mode OwnerHash IdleDays Name"),
