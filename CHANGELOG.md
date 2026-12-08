@@ -27,6 +27,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0702_run_mcp_tool_digests` grants `SELECT, INSERT, UPDATE, DELETE` on `run_mcp_tool_digests` to every role granted `UPDATE` on `agent_runs`, other than its owner. Without it a run's proxy cannot store the first description it saw for each MCP tool, and keeps it only in its own memory.
 - Inbound federation can give a CI job a run-only API token. A trust with scope `api_runs`, added only with a second person's approval, exchanges each provider token once for a token of its service identity that lives at most 15 minutes and can create runs and read their status and output, and nothing else. It reads only runs created through the same trust, and cannot list, change or stop runs. Delete `api_runs` trusts and wait 15 minutes before rolling a server back to an earlier release.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0703_inbound_api_runs` grants `SELECT, INSERT, UPDATE, DELETE` on `inbound_exchange_replays` to every role granted `UPDATE` on `agent_runs`, other than its owner. Without it an `api_runs` trust's token exchange cannot record the token it took.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0704_child_runs` grants `SELECT, INSERT, UPDATE, DELETE` on `run_tree_model_tokens` to every role granted `UPDATE` on `agent_runs`, other than its owner. Without it a run's model usage cannot be stored.
 
 ### Changed
 

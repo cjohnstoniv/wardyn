@@ -1,0 +1,146 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+// ErrRunParentEnded refuses a child run's insert: its parent or another ancestor has ended, or its lineage does
+// not follow its parent's.
+var ErrRunParentEnded = errors.New("store: the run's parent or an ancestor has ended")
+
+// RunTrees reads child runs' trees. PG implements it.
+type RunTrees interface {
+	// RunAncestors is id's ancestors, nearest first (at most three).
+	RunAncestors(ctx context.Context, id uuid.UUID) ([]types.AgentRun, error)
+	// RunLiveDescendants is id's descendants that are not ended, or are KILLED with a sandbox still held,
+	// deepest first.
+	RunLiveDescendants(ctx context.Context, id uuid.UUID) ([]types.AgentRun, error)
+	// OrphanChildRuns is up to limit child runs that are not ended while their parent has.
+	OrphanChildRuns(ctx context.Context, limit int) ([]types.AgentRun, error)
+	// RunTreeLedger is the tokens a tree's runs have stored and whether an uncounted answer ended its budget;
+	// 0 and false with no row.
+	RunTreeLedger(ctx context.Context, root uuid.UUID) (tokens int64, exhausted bool, err error)
+}
+
+var _ RunTrees = PG{}
+
+// maxChildDepth is how many runs a tree holds below its first run (the lineage CHECK of 0704).
+const maxChildDepth = 3
+
+// lockRunAncestors locks r's ancestors FOR SHARE, nearest first, and refuses a child whose parent or another
+// ancestor has ended, or whose lineage does not follow its parent's. It is nil for a run with no parent. It runs in
+// the child's insert transaction: the kill's compare-and-set updates the parent row, so either the child commits
+// first and the kill's descendants read sees it, or the kill commits first and this read sees the parent ended.
+func lockRunAncestors(ctx context.Context, q queryRower, r types.AgentRun) error {
+	if r.ParentRunID == nil {
+		return nil
+	}
+	if r.RootRunID == nil {
+		return ErrRunParentEnded
+	}
+	id := *r.ParentRunID
+	for step := 0; step < maxChildDepth; step++ {
+		var parent, root *uuid.UUID
+		var depth int
+		var live bool
+		err := q.QueryRow(ctx, `SELECT parent_run_id, root_run_id, child_depth, state IN (`+nonTerminalRunStates+`) AS live
+			FROM agent_runs WHERE id = $1 FOR SHARE`, id).Scan(&parent, &root, &depth, &live)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrRunParentEnded
+		}
+		if err != nil {
+			return fmt.Errorf("store: lock the run's ancestors: %w", err)
+		}
+		if !live {
+			return ErrRunParentEnded
+		}
+		if step == 0 {
+			treeRoot := id
+			if root != nil {
+				treeRoot = *root
+			}
+			if depth+1 != r.ChildDepth || treeRoot != *r.RootRunID {
+				return ErrRunParentEnded
+			}
+		}
+		if parent == nil {
+			return nil
+		}
+		id = *parent
+	}
+	return nil
+}
+
+// copyParentToolDigests copies the parent's MCP tool pins to the child, so a tool a server changed after the parent
+// first saw it is told apart for the child too (a child would otherwise see it "first"). It is nil for a run with no
+// parent. The insert is wrapped and counted because queryRower has only QueryRow; an error rolls the child's insert
+// back with it. The parent holds at most 4096 rows (0702's cap), so the child stays within the same cap.
+func copyParentToolDigests(ctx context.Context, q queryRower, runID uuid.UUID, r types.AgentRun) error {
+	if r.ParentRunID == nil {
+		return nil
+	}
+	var copied int
+	if err := q.QueryRow(ctx, `WITH ins AS (INSERT INTO run_mcp_tool_digests (run_id, server_key, name_sha256, first_digest)
+		SELECT $1, server_key, name_sha256, first_digest FROM run_mcp_tool_digests WHERE run_id = $2
+		ON CONFLICT DO NOTHING RETURNING 1)
+		SELECT count(*) FROM ins`, runID, *r.ParentRunID).Scan(&copied); err != nil {
+		return fmt.Errorf("store: copy the parent's tool pins: %w", err)
+	}
+	return nil
+}
+
+// RunAncestors is id's ancestors, nearest first.
+func (s PG) RunAncestors(ctx context.Context, id uuid.UUID) ([]types.AgentRun, error) {
+	return collect(ctx, s.Pool, "list", "run ancestors", `
+		WITH RECURSIVE up(id, n) AS (
+			SELECT parent_run_id, 1 FROM agent_runs WHERE id = $1 AND parent_run_id IS NOT NULL
+			UNION ALL
+			SELECT a.parent_run_id, up.n + 1 FROM agent_runs a JOIN up ON a.id = up.id WHERE a.parent_run_id IS NOT NULL AND up.n < 3)
+		SELECT `+runCols+` FROM agent_runs WHERE id IN (SELECT id FROM up) ORDER BY child_depth DESC`, []any{id}, scanRun)
+}
+
+// RunLiveDescendants is id's descendants that are not ended, or are KILLED with a sandbox still held, deepest first.
+func (s PG) RunLiveDescendants(ctx context.Context, id uuid.UUID) ([]types.AgentRun, error) {
+	return collect(ctx, s.Pool, "list", "run descendants", `
+		WITH RECURSIVE down(id, n) AS (
+			SELECT id, 1 FROM agent_runs WHERE parent_run_id = $1
+			UNION ALL
+			SELECT a.id, down.n + 1 FROM agent_runs a JOIN down ON a.parent_run_id = down.id WHERE down.n < 3)
+		SELECT `+runCols+` FROM agent_runs WHERE id IN (SELECT id FROM down)
+			AND (state IN (`+nonTerminalRunStates+`) OR (state = 'KILLED' AND sandbox_ref <> ''))
+		ORDER BY child_depth DESC, created_at`, []any{id}, scanRun)
+}
+
+// OrphanChildRuns is up to limit child runs that are not ended while their own parent has.
+func (s PG) OrphanChildRuns(ctx context.Context, limit int) ([]types.AgentRun, error) {
+	return collect(ctx, s.Pool, "list", "orphan child runs", `
+		SELECT `+runCols+` FROM agent_runs WHERE id IN (
+			SELECT c.id FROM agent_runs c JOIN agent_runs p ON p.id = c.parent_run_id
+			WHERE c.parent_run_id IS NOT NULL AND c.state IN (`+nonTerminalRunStates+`) AND p.state NOT IN (`+nonTerminalRunStates+`))
+		ORDER BY created_at LIMIT $1`, []any{limit}, scanRun)
+}
+
+// RunTreeLedger is the tokens a tree's runs have stored and whether an uncounted answer ended its budget; 0 and
+// false with no row.
+func (s PG) RunTreeLedger(ctx context.Context, root uuid.UUID) (int64, bool, error) {
+	var tokens int64
+	var exhausted bool
+	err := s.Pool.QueryRow(ctx, `SELECT tokens, exhausted FROM run_tree_model_tokens WHERE root_run_id = $1`, root).Scan(&tokens, &exhausted)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("store: read the run tree's ledger: %w", err)
+	}
+	return tokens, exhausted, nil
+}

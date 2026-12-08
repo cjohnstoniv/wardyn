@@ -421,6 +421,11 @@ type AgentRun struct {
 	// TraceID is a traced run's W3C trace id, 32 lowercase hex digits that wardynd minted once at create
 	// (features.run_tracing); "" for an untraced run.
 	TraceID string `json:"trace_id,omitempty"`
+	// ParentRunID is the run that started this one as a child run, RootRunID the tree's first run, and ChildDepth
+	// how many runs are above it (0 for a run no run started, at most 3). Written once at create.
+	ParentRunID *uuid.UUID `json:"parent_run_id,omitempty"`
+	RootRunID   *uuid.UUID `json:"root_run_id,omitempty"`
+	ChildDepth  int        `json:"child_depth,omitempty"`
 }
 
 // GrantKind enumerates broker-mintable credential kinds.
