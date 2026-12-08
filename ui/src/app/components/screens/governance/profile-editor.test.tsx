@@ -138,6 +138,23 @@ describe("ProfileEditor — the three integer LimitNumberRows", () => {
     );
   });
 
+  it("a model budget is set in its two rows and written on save, and a stored one shows", async () => {
+    updateProfileMock.mockResolvedValue({ profile: GREENFIELD, warnings: [] });
+    renderEditor({ ...GREENFIELD, limits: { max_run_model_requests_per_minute: 30 } });
+
+    expect(screen.getByText(GOV.LIMIT_MODEL_TOKENS_HINT)).toBeInTheDocument();
+    expect(screen.getByLabelText(GOV.LIMIT_MODEL_RPM_LABEL)).toHaveValue(30);
+    expect(screen.getByLabelText(GOV.LIMIT_MODEL_TOKENS_LABEL)).toHaveValue(null);
+
+    await userEvent.type(screen.getByLabelText(GOV.LIMIT_MODEL_TOKENS_LABEL), "50000");
+    await userEvent.click(screen.getByRole("button", { name: GOV.SAVE }));
+
+    expect(updateProfileMock).toHaveBeenCalledWith(
+      GREENFIELD.id,
+      expect.objectContaining({ limits: { max_run_model_requests_per_minute: 30, max_run_model_tokens: 50000 } }),
+    );
+  });
+
   it("is read-only while the save is in flight, so an edit made then does not vanish with the editor", async () => {
     updateProfileMock.mockReturnValue(new Promise(() => {}));
     renderEditor();
