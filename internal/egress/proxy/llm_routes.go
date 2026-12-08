@@ -167,6 +167,12 @@ func (p *Proxy) proxyLLMRequest(w http.ResponseWriter, r *http.Request, host str
 			return
 		}
 	}
+	// The run's model budget counts a brokered call once the model gates have passed it (model_budget.go).
+	releaseBudget, budgetRefused := p.modelBudgetRefused(w, r, host, port, laneBrokered)
+	defer releaseBudget()
+	if budgetRefused {
+		return
+	}
 	hdr, ok, ierr := p.inject.resolveCtx(r.Context(), host)
 	if !ok && lm == nil {
 		p.emitLLMDecision(r, host, port, egress.Deny, ruleSourceLLM, nil)

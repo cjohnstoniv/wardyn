@@ -22,7 +22,7 @@ var nestedFields = map[reflect.Type][]string{
 	reflect.TypeFor[proxy.Config](): strings.Fields("RunID ControlPlaneURL ControlPlaneCAPEM ControlPlanePeerID RunToken Policy Injection Listen DecisionBufferSize SelfLapse DecisionSink HardDeny MITMCACertPEM MITMCAKeyPEM MITMHosts GitGrants GitReadRefs GitPushWithheld PATGrants " +
 		"BrokeredPATGrantIDs ResidentMints ADOGrant AzureGates GitHubAPI AzureARM AWSSigV4 KubeAPI MITMLLM UpstreamProxyURL UpstreamProxyNoProxy AllowedPeers " +
 		"TrustedCAPEM InternalHosts LLMUpstreams LLMChannelHosts LLMHeaders LLMUnavailableDetail LocalModels GatewayIdentity RunnerLocalModels Unattended ScrubResponses CanonicalPushRepos PushHoldRemovals Attribution DecisionSpoolDir " +
-		"PushRuleSets PushRuleBase ForgeHosts ActivityIgnoreHosts HarnessToolRules AllowedModels BedrockRoutes ProviderModels InferencePaths ProviderDeployments ProviderNames AliasOrigins HarnessCredentials ViaOrgRoutes MCPServers MCPBindings MCPApproveEach DisableModelUsage GuestSensorToken GuestSensorProxyKey ReserveMustRecord " +
+		"PushRuleSets PushRuleBase ForgeHosts ActivityIgnoreHosts HarnessToolRules AllowedModels BedrockRoutes ProviderModels InferencePaths ProviderDeployments ProviderNames AliasOrigins HarnessCredentials ViaOrgRoutes MCPServers MCPBindings MCPApproveEach DisableModelUsage GuestSensorToken GuestSensorProxyKey ReserveMustRecord ModelBudget " +
 		// SigninListen is ProxyConfig.DesktopSignins as stored (localStoredSpec), refused by its row.
 		// LiveDenies is the hosts a live egress edit denied: it only narrows egress and carries no credential.
 		// ControlPlaneAudience and MCPRelayInbound are an MCP sandbox's proxy's: its token's audience, and its relay
@@ -33,6 +33,7 @@ var nestedFields = map[reflect.Type][]string{
 		// ReserveMustRecord has the proxy keep the control plane's record of a must-record send before it sends: it only
 		// refuses sends and carries no credential. wardynd sets it only for a run this server starts.
 		"VM PortRule SigninListen NoNetwork LiveDenies Outage ControlPlaneAudience MCPRelayInbound RelayScrubValues EgressCandidate RunInputs Trace TLSPostQuantum"),
+	reflect.TypeFor[proxy.ModelBudgetConfig]():         strings.Fields("MaxTokens RequestsPerMinute SpentTokens"),
 	reflect.TypeFor[proxy.OutageConfig]():              strings.Fields("AllowanceS Strict"),
 	reflect.TypeFor[proxy.TraceConfig]():               strings.Fields("TraceID ExportSpans SpoolCalls"),
 	reflect.TypeFor[proxy.EgressCandidateConfig]():     strings.Fields("Revision AllowedDomains"),

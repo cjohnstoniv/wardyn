@@ -394,6 +394,7 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 	p.providerModels, p.inferencePaths, p.providerDeployments, p.providerNames = compileProviderModels(cfg.ProviderModels), compileInferencePaths(cfg.InferencePaths), compileProviderDeployments(cfg.ProviderDeployments), compileProviderNames(cfg.ProviderNames)
 	p.deferredScan, p.guest = deferred, newGuestSensor(p, cfg, hooks.maskKey)
 	p.vm, p.portRule, p.meterOff = cfg.VM, effectivePortRule(cfg.VM, cfg.PortRule), cfg.DisableModelUsage
+	p.budget = newModelBudget(cfg.ModelBudget, time.Now)
 	p.setCandidate(cfg.EgressCandidate)
 	p.pushSets, p.pushBase, p.harnessRules, p.harnessCreds, p.mcp = cfg.PushRuleSets, compilePushRules(cfg.PushRuleBase), cfg.HarnessToolRules, cfg.HarnessCredentials, newMCPBroker(cfg.MCPServers, cfg.MCPBindings)
 	p.mcp.setApproveEach(cfg.MCPApproveEach)

@@ -275,6 +275,8 @@ type Proxy struct {
 	localModels map[string]*localModel
 	// allowedModels is Config.AllowedModels and BedrockRoutes compiled (allowed_models.go). Nil == off.
 	allowedModels *modelLimit
+	// budget is Config.ModelBudget compiled (model_budget.go). Nil == no budget.
+	budget *modelBudget
 	// providerModels is Config.ProviderModels compiled, keyed by localModelKey (provider_models.go); nil when none.
 	providerModels map[string]*modelLimit
 	// inferencePaths is Config.InferencePaths compiled, keyed by localModelKey (inference_paths.go); nil when none.

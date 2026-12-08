@@ -101,7 +101,16 @@ const (
 // brokered route and an Azure gate's admitted calls. Admission and the answer both ask it, with the same
 // inputs, so a call reserves a usage row exactly when it can emit one.
 func (p *Proxy) usagePlan(r *http.Request, host string, port int, upstreamPath string, brokered bool) (modelusage.Shape, string, usageKind) {
-	if p.meterOff || !p.sink.takesUsage() || r.Method != http.MethodPost || r.URL == nil {
+	if p.meterOff || !p.sink.takesUsage() {
+		return "", "", usageNone
+	}
+	return p.usageClass(r, host, port, upstreamPath, brokered)
+}
+
+// usageClass is how a POST to host:port at upstreamPath would be metered, whether or not this proxy
+// meters: usagePlan's answer on a proxy that does. A request that is not a POST is usageNone.
+func (p *Proxy) usageClass(r *http.Request, host string, port int, upstreamPath string, brokered bool) (modelusage.Shape, string, usageKind) {
+	if r.Method != http.MethodPost || r.URL == nil {
 		return "", "", usageNone
 	}
 	// A deployment route the provider declared (provider_deployments.go): metered in its shape with no
@@ -199,7 +208,7 @@ func (p *Proxy) meterUsage(r *http.Request, host string, port int, upstreamPath 
 	})
 	callOf(r.Context()).NoteModel(cutUsageField(cmp.Or(deploymentModelOf(r), req.Model, pathModel), usageFieldBytes), req.Stream)
 	m := &usageMeter{body: resp.Body, parser: parser, feed: parser}
-	m.emit = func(u modelusage.Usage) { row(usageVendor(shape), u, "") }
+	m.emit = func(u modelusage.Usage) { p.budget.charge(usageVendor(shape), u); row(usageVendor(shape), u, "") }
 	m.decodeFrom(resp.Header)
 	resp.Body = m
 }

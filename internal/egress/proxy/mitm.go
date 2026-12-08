@@ -609,6 +609,12 @@ func (p *Proxy) serveMITMRequest(w http.ResponseWriter, r *http.Request, host st
 		if modelRefused {
 			return
 		}
+		// The organisation's answer is never metered, so a token budget refuses the call (model_budget.go).
+		releaseBudget, budgetRefused := p.modelBudgetRefused(w, r, host, 443, laneUnmetered)
+		defer releaseBudget()
+		if budgetRefused {
+			return
+		}
 		// The organisation's engine judges the host rules. A request they hold waits there, up to the hold
 		// window, before its body is read, so the body's own read time starts after that wait.
 		if _, held, _ := p.hostRuleVerdict(r, host, requestEscapedPath(r)); held {
@@ -642,6 +648,14 @@ func (p *Proxy) serveMITMRequest(w http.ResponseWriter, r *http.Request, host st
 	}
 	defer releaseModels()
 	if modelRefused {
+		return
+	}
+	releaseBudget, budgetRefused := noopRelease, false
+	if p.evaluator.MethodAllowed(r.Method) {
+		releaseBudget, budgetRefused = p.modelBudgetRefused(w, r, host, port, laneTerminated)
+	}
+	defer releaseBudget()
+	if budgetRefused {
 		return
 	}
 	p.serveAdmittedMITMRequest(w, r, host, port)

@@ -107,6 +107,11 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 	if modelRefused {
 		return
 	}
+	releaseBudget, budgetRefused := p.modelBudgetRefused(w, r, host, port, laneUnmetered)
+	defer releaseBudget()
+	if budgetRefused {
+		return
+	}
 
 	// Content inspection: two lanes converge here based on host. A model host (isLLMHost)
 	// whose channel we can parse takes the LLM per-endpoint classifier — handleConnect

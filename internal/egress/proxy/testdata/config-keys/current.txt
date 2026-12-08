@@ -157,6 +157,10 @@ mitm_ca_cert_pem
 mitm_ca_key_pem
 mitm_hosts
 mitm_llm
+model_budget
+model_budget.max_tokens
+model_budget.requests_per_minute
+model_budget.spent_tokens
 no_network
 outage
 outage.allowance_s

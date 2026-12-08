@@ -147,6 +147,11 @@ func (p *Proxy) serveViaOrg(w http.ResponseWriter, r *http.Request, route ViaOrg
 		if modelRefused {
 			return
 		}
+		releaseBudget, budgetRefused := p.modelBudgetRefused(w, r, host, 443, laneUnmetered)
+		defer releaseBudget()
+		if budgetRefused {
+			return
+		}
 		p.forwardViaOrg(w, r, route, authority)
 		return
 	}
