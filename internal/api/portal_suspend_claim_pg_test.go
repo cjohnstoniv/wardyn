@@ -55,7 +55,7 @@ func TestPortalSuspend_ReplacementBetweenCheckAndTransitionKillsNothing_PG(t *te
 
 			fctx := withActor(ctx, first.actorType, first.actor)
 			sctx := withActor(ctx, second.actorType, second.actor)
-			ident, forms, _, err := l.h.srv.portalSuspendStepOne(fctx, l.st, id, first, 0, nil)
+			ident, forms, _, _, err := l.h.srv.portalSuspendStepOne(fctx, l.st, id, first, 0, nil)
 			if err != nil {
 				t.Fatalf("first step one: %v", err)
 			}
@@ -67,7 +67,7 @@ func TestPortalSuspend_ReplacementBetweenCheckAndTransitionKillsNothing_PG(t *te
 				if w := l.post(t, l.admin, principal, "reactivate", ""); w.Code != http.StatusOK {
 					t.Errorf("reactivate = %d", w.Code)
 				}
-				if _, _, _, err := l.h.srv.portalSuspendStepOne(sctx, l.st, id, second, 0, nil); err != nil {
+				if _, _, _, _, err := l.h.srv.portalSuspendStepOne(sctx, l.st, id, second, 0, nil); err != nil {
 					t.Errorf("second step one: %v", err)
 				}
 			}}
@@ -119,7 +119,7 @@ func TestPortalSuspend_OverlappingAndCrashedKillClaims_PG(t *testing.T) {
 		sweep := portalSweepOrigin()
 		run := l.seedRun(t, principal, types.RunRunning)
 		fctx := withActor(ctx, first.actorType, first.actor)
-		ident, forms, _, err := l.h.srv.portalSuspendStepOne(fctx, l.st, id, first, 0, nil)
+		ident, forms, _, _, err := l.h.srv.portalSuspendStepOne(fctx, l.st, id, first, 0, nil)
 		if err != nil {
 			t.Fatalf("step one: %v", err)
 		}
@@ -167,7 +167,7 @@ func TestPortalSuspend_OverlappingAndCrashedKillClaims_PG(t *testing.T) {
 		sweep := portalSweepOrigin()
 		run := l.seedRun(t, principal, types.RunRunning)
 		fctx := withActor(ctx, first.actorType, first.actor)
-		ident, forms, _, err := l.h.srv.portalSuspendStepOne(fctx, l.st, id, first, 0, nil)
+		ident, forms, _, _, err := l.h.srv.portalSuspendStepOne(fctx, l.st, id, first, 0, nil)
 		if err != nil {
 			t.Fatalf("step one: %v", err)
 		}
@@ -230,7 +230,7 @@ func TestPortalSuspend_ReplacementBeforeListWritesNothing_PG(t *testing.T) {
 	l.seedRun(t, principal, types.RunRunning)
 
 	fctx := withActor(ctx, first.actorType, first.actor)
-	ident, forms, _, err := l.h.srv.portalSuspendStepOne(fctx, l.st, id, first, 0, nil)
+	ident, forms, _, _, err := l.h.srv.portalSuspendStepOne(fctx, l.st, id, first, 0, nil)
 	if err != nil {
 		t.Fatalf("first step one: %v", err)
 	}
@@ -242,7 +242,7 @@ func TestPortalSuspend_ReplacementBeforeListWritesNothing_PG(t *testing.T) {
 	if w := l.post(t, l.admin, principal, "reactivate", ""); w.Code != http.StatusOK {
 		t.Fatalf("reactivate = %d", w.Code)
 	}
-	if _, _, _, err := l.h.srv.portalSuspendStepOne(withActor(ctx, second.actorType, second.actor), l.st, id, second, 0, nil); err != nil {
+	if _, _, _, _, err := l.h.srv.portalSuspendStepOne(withActor(ctx, second.actorType, second.actor), l.st, id, second, 0, nil); err != nil {
 		t.Fatalf("second step one: %v", err)
 	}
 	err = l.h.srv.auditSuspension(bound, first, l.st, id, portalSlot(first), nil)

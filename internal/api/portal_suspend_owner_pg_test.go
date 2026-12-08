@@ -39,7 +39,7 @@ func killRowOf(t *testing.T, l *portalLife, principal string, run uuid.UUID) cla
 	ctx := context.Background()
 	id := l.ident(t, principal).ID
 	first := portalOrigin(types.ActorHuman, "first-admin")
-	ident, forms, _, err := l.h.srv.portalSuspendStepOne(withActor(ctx, first.actorType, first.actor), l.st, id, first, 0, nil)
+	ident, forms, _, _, err := l.h.srv.portalSuspendStepOne(withActor(ctx, first.actorType, first.actor), l.st, id, first, 0, nil)
 	if err != nil {
 		t.Fatalf("step one: %v", err)
 	}
@@ -681,7 +681,7 @@ func TestPG_PortalSuspendConcurrentReplacementWaitsForTheQueueDeparture(t *testi
 	}
 	replaced := make(chan error, 1)
 	go func() {
-		_, _, _, err := l.h.srv.portalSuspendStepOne(withActor(ctx, second.actorType, second.actor), store.NewPG(replacer), c.id, second, 0, nil)
+		_, _, _, _, err := l.h.srv.portalSuspendStepOne(withActor(ctx, second.actorType, second.actor), store.NewPG(replacer), c.id, second, 0, nil)
 		replaced <- err
 	}()
 	// The replacement's connection waits on the claimant's, which waits on the holder's: it queues behind the claim.

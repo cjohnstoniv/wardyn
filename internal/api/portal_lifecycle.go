@@ -118,7 +118,7 @@ func warnNotPortalOwned(ctx context.Context, id uuid.UUID) {
 func (s *Server) runPortalSuspension(ctx context.Context, st portalLifecycleStore, id uuid.UUID, o leaverOrigin, purgeAfter time.Duration, resumeOf *time.Time) error {
 	start := time.Now()
 	ctx = withActor(ctx, o.actorType, o.actor)
-	ident, forms, keys, err := s.portalSuspendStepOne(ctx, st, id, o, purgeAfter, resumeOf)
+	ident, forms, keys, cut, err := s.portalSuspendStepOne(ctx, st, id, o, purgeAfter, resumeOf)
 	if errors.Is(err, errNotPortalOwned) {
 		warnNotPortalOwned(ctx, id)
 		return nil
@@ -129,8 +129,9 @@ func (s *Server) runPortalSuspension(ctx context.Context, st portalLifecycleStor
 	if err != nil {
 		return err
 	}
-	// A resumed suspension's start is the job's, not the request's, so it is not timed and tells no one.
-	if resumeOf == nil {
+	// A resumed suspension's start is the job's, not the request's, and a suspension of a person already
+	// suspended cut nothing: neither is timed, and neither tells anyone.
+	if resumeOf == nil && cut {
 		s.suspensionCut(start)
 	}
 	if err := st.EnsureDeprovisionJobs(ctx, id, store.JobKindSuspend, keys); err != nil {
@@ -161,24 +162,26 @@ func (s *Server) runPortalSuspension(ctx context.Context, st portalLifecycleStor
 }
 
 // portalSuspendStepOne reads the identity, checks it is a portal person's and, unless a finished suspension
-// already covers it, runs the store's step one with the one principal. With resumeOf it is store.ErrSuperseded,
-// and nothing is written, once the identity is no longer deactivated at that instant. The store repeats that
-// check under the row lock, since a reactivation can commit between this read and the write.
-func (s *Server) portalSuspendStepOne(ctx context.Context, st portalLifecycleStore, id uuid.UUID, o leaverOrigin, purgeAfter time.Duration, resumeOf *time.Time) (store.PrincipalIdentity, leaverForms, []store.JobKey, error) {
+// already covers it, runs the store's step one with the one principal, and reports whether it did (a cut). With
+// resumeOf it is store.ErrSuperseded, and nothing is written, once the identity is no longer deactivated at that
+// instant. The store repeats that check under the row lock, since a reactivation can commit between this read
+// and the write.
+func (s *Server) portalSuspendStepOne(ctx context.Context, st portalLifecycleStore, id uuid.UUID, o leaverOrigin, purgeAfter time.Duration, resumeOf *time.Time) (store.PrincipalIdentity, leaverForms, []store.JobKey, bool, error) {
 	ident, err := st.GetIdentity(ctx, id)
 	if err != nil {
-		return ident, leaverForms{}, nil, err
+		return ident, leaverForms{}, nil, false, err
 	}
 	if err := s.portalAuthority(ctx, ident); err != nil {
-		return ident, leaverForms{}, nil, err
+		return ident, leaverForms{}, nil, false, err
 	}
 	if resumeOf != nil && (ident.DeactivatedAt == nil || !ident.DeactivatedAt.Equal(*resumeOf)) {
-		return ident, leaverForms{}, nil, store.ErrSuperseded
+		return ident, leaverForms{}, nil, false, store.ErrSuperseded
 	}
 	forms := portalForms(ident)
+	cut := false
 	jobs, err := st.ListDeprovisionJobs(ctx, id, store.JobKindSuspend)
 	if err != nil {
-		return ident, forms, nil, err
+		return ident, forms, nil, false, err
 	}
 	// A refusal row an earlier version of the ledger still owes is drained before the cut, and never holds it.
 	if err := s.drainRefusalAudits(ctx, o, st, ident, store.JobKindSuspend, jobs); err != nil {
@@ -197,14 +200,15 @@ func (s *Server) portalSuspendStepOne(ctx context.Context, st portalLifecycleSto
 		}
 		res, err := st.SuspendIdentity(ctx, plan)
 		if err != nil {
-			return ident, forms, nil, err
+			return ident, forms, nil, false, err
 		}
+		cut = true
 		// The tail is bound to the deactivation this step left on the row under its lock.
 		if !res.DeactivatedAt.IsZero() {
 			ident.DeactivatedAt = &res.DeactivatedAt
 		}
 	}
-	return ident, forms, keys, nil
+	return ident, forms, keys, cut, nil
 }
 
 // resumePortalSuspension is the sweep's recovery of a suspension it listed (store.PendingPortalLeavers). It goes
