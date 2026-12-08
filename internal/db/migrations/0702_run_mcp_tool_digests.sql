@@ -6,8 +6,8 @@
 -- for it again on every later list of the run, and the answer is always this first digest, so a server
 -- that changes a tool's description or schema after the run first saw it is told apart from one that
 -- did not. The tool's name is kept only as its SHA-256: a tool name is server text, and a name could
--- echo a credential. The store keeps at most 512 rows for each run and server, and a run's rows go
--- with it. A row is written once and never changed.
+-- echo a credential. The store keeps at most 512 rows for each run and server, and at most 4096 rows
+-- for each run across all its servers; a run's rows go with it. A row is written once and never changed.
 --
 -- The app role is granted the table here, found from the catalog and never by name: every role but the
 -- owner that holds UPDATE on agent_runs, which the application writes, gets SELECT, INSERT, UPDATE and
