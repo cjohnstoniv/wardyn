@@ -191,7 +191,7 @@ func validWithheldScope(g types.GrantSpec) bool {
 func restrictionEffective(sp types.RestrictionSpec, l types.RestrictionLimits) (composer.Authority, error) {
 	top := composer.Authority{
 		Ceiling: types.RunPolicySpec{AllowAllEgress: true},
-		Limits: types.GovernanceLimits{LocalSelfDefinedComponents: true,
+		Limits: types.GovernanceLimits{LocalSelfDefinedComponents: true, AllowChildRuns: true,
 			RunLimits: types.RunLimits{AllowNoEnd: true, UserChangesLimits: true}},
 	}
 	out, _, err := composer.ApplyRestrictionOverlay(top, composer.Overlay{Ceiling: sp.Overlay(), Limits: l.Overlay()})

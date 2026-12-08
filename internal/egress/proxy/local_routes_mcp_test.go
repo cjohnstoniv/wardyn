@@ -33,6 +33,7 @@ func TestMCPProxyServesNoLocalRoutes(t *testing.T) {
 		{http.MethodPut, routeScanResults + id},
 		{http.MethodPut, routeSSOToken + id},
 		{http.MethodGet, routeRunInputs + id}, // refused on an MCP sandbox proxy (localRoutesRefused), served on a run's
+		{http.MethodPost, routeChildRuns},
 		{http.MethodPost, routeVMNetDNS},
 		{http.MethodPost, llmAnthropicPrefix + "v1/messages"},
 		{http.MethodPost, llmOpenAIPrefix + "v1/chat/completions"},

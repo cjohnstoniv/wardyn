@@ -113,6 +113,9 @@ func jsonOrEmpty(raw json.RawMessage) json.RawMessage {
 // maxPerOwner <= 0 is unlimited; otherwise an owner with that many runs already waiting for the pool
 // gets ErrRunQueueFull and nothing is written. The queue row's pool and owner are the run's own.
 func (s PG) CreateQueuedRun(ctx context.Context, r types.AgentRun, e RunQueueEntry, maxPerOwner int) (types.AgentRun, error) {
+	if r.ParentRunID != nil {
+		return types.AgentRun{}, errors.New("store: a child run is never queued")
+	}
 	if r.State != types.RunQueued || r.RunnerPoolID == nil {
 		return types.AgentRun{}, errors.New("store: a queued run is QUEUED and bound to a runner pool")
 	}

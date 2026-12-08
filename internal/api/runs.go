@@ -182,6 +182,16 @@ func (s *Server) refuseCreatedRun(w http.ResponseWriter, r *http.Request, runID 
 		writeRunInputUnavailable(w)
 		return
 	}
+	// The parent or an ancestor ended between the checks and the insert.
+	if errors.Is(err, store.ErrRunParentEnded) {
+		writeErrorReason(w, http.StatusConflict, reasonChildRunParentEnded, childRunParentEndedMsg)
+		return
+	}
+	// The lineage CHECK held a child past the deepest generation a tree has.
+	if errors.Is(err, store.ErrRunChildDepth) {
+		writeErrorReason(w, http.StatusConflict, reasonChildRunDepthExceeded, childRunDepthExceededMsg)
+		return
+	}
 	if refusal := insertRoomRefusal(err, pool); refusal != nil {
 		refusal.write(s, w, r)
 		return
@@ -238,11 +248,15 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	runID := uuid.New()
 	// The run's one target is chosen from its own id, before an identity exists to leak on a refusal.
 	placed := types.AgentRun{ID: runID}
+	childRunFrom(ctx).preferRunner(&placed)
 	// A window at start is opened under the grant this create leaves (macWindowRecordPending), judged again at the open.
 	if f.place.apply(&placed, enforced).write(s, w, r) || s.macWindowRecordPending(w, r, runID, req.DesktopWindow, createdByType, createdBy, true) {
 		return
 	}
 	if s.runInputsRefusal(ctx, req, types.AgentRun{CreatedBy: createdBy, ConfinementClass: enforced}, f.place).write(s, w, r) {
+		return
+	}
+	if childRunFrom(ctx).placementRefused(w, placed, f.queued) {
 		return
 	}
 	intent := launchIntentFor(asked)
@@ -277,6 +291,7 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	run := newRunRow(ctx, runRowInput{runID: runID, now: now, createdBy: createdBy, req: req, f: f, placed: placed,
 		enforced: enforced, workspacePath: workspacePath, runnerTarget: s.cfg.RunnerTarget, traceID: s.runTraceID(ctx)})
 	run.State, run.SPIFFEID = types.RunPending, id.SPIFFEID
+	childRunFrom(ctx).stamp(&run)
 	s.captureRunLimits(&run, ceiling, &f.end)
 	if ceiling.Unit != nil {
 		run.ConcurrentRunLimit = ceiling.Limits.MaxConcurrentRuns
@@ -387,7 +402,9 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	createData := s.runCreateAuditData(ctx, runCreateAudit{drafted: draftedID, draftedBy: draftedBy, req: req, f: f, created: created, enforced: enforced, reqCC: reqCC,
 		jti: id.JTI, policyWarns: policyWarns, autonomy: autonomy, belowFloor: belowFloor, mpChoice: mpChoice, gw: gw, comps: comps,
 		intent: intent, runID: runID, createdByType: createdByType, createdBy: createdBy})
-	s.recordAudit(ctx, s.auditEvent(&runID, createdByType, createdBy, "run.create",
+	childRunFrom(ctx).auditInto(createData)
+	auditType, auditActor := childRunFrom(ctx).auditActor(createdByType, createdBy)
+	s.recordAudit(ctx, s.auditEvent(&runID, auditType, auditActor, "run.create",
 		runID.String(), "success", mustJSON(withRunUserType(ctx, run.UserType, createData))))
 	s.auditRunCreated(ctx, created, createdByType, createdBy, comps)
 

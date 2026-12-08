@@ -282,7 +282,8 @@ func classifySorted(m map[string]bool) []string {
 var classifyWriterPairs = classifyJoin(
 	classifyPairs("egress.allow", wallsControl,
 		"brokered:mint", "brokered:approvals", "brokered:recording", "brokered:scan-result",
-		"brokered:sso-token", "brokered:mcp:list-filtered", "brokered:assistant", "brokered:otlp", "brokered:run-input"),
+		"brokered:sso-token", "brokered:mcp:list-filtered", "brokered:assistant", "brokered:otlp", "brokered:run-input",
+		"brokered:child-run"),
 	classifyPairs("egress.allow", wallsConfig, "builtin:upstream-proxy", "brokered:git:forge-ruleset"),
 	classifyPairs("egress.allow", wallsToolRule, "policy:tool-allow", "policy:tool-approve-each"),
 	classifyPairs("egress.allow", wallsAllowed,
@@ -303,7 +304,8 @@ var classifyWriterPairs = classifyJoin(
 
 	classifyPairs("egress.deny", wallsControl,
 		"brokered:mint", "brokered:approvals", "brokered:recording", "brokered:scan-result", "brokered:sso-token",
-		"brokered:assistant", "brokered:otlp", "brokered:run-input", "brokered:guest-sensor"),
+		"brokered:assistant", "brokered:otlp", "brokered:run-input", "brokered:guest-sensor",
+		"brokered:child-run"),
 	classifyPairs("egress.deny", wallsFidelity,
 		"egress:dropped-decisions-<n>", "builtin:spool-lost", "builtin:spool-full", "builtin:reserve-unavailable"),
 	classifyPairs("egress.deny", wallsFault,

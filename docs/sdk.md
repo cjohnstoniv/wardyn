@@ -516,6 +516,7 @@ call of that remote MCP tool. Its `requested_scope`:
 
 - `correlation_id` on `CreateRunRequest` (`wardyn run --correlation-id`) is your own reference for the run, kept and returned on it. Within it, each MCP call an `approve_each` rule asks about is sent at most once per occurrence in any 24 hours, so give each job step its own id and keep it when you retry the step ([a retried call](operations/orchestrators.md#a-retried-call-that-needs-an-approval)). Every event of the run that reaches an audit sink carries it as `data.correlation_id`, masked, while the exporting replica holds the run's complete masking. While it lacks it (a row labelled `mask_scope: globals_only`) the row carries none, except that `run.create`, `run.ceiling.reassert` and `run.upstream_proxy.resolve` carry a W3C `traceparent` id, copied unmasked to every configured audit sink while the exporting replica lacks the run's complete masking, so put only trace context in a traceparent, never a secret; the choice is made when the row is exported, not from the stored label. The stored trail and its hash chain do not, and neither does the acknowledged-delivery webhook. A template carries none. Erasing a person's `run_tasks` clears it; sinks drop it within 30 seconds, and exported copies follow the sink's retention.
 - `trace_id` on a run is the W3C trace id Wardyn made for it when it was created with `features.run_tracing` on, and absent otherwise.
+- `parent_run_id`, `root_run_id` and `child_depth` on a run name the run that started it as a child run, the first run of its tree, and how many runs it is below that one (1 to 3). All three are absent on a run no other run started.
 - `model` on `CreateRunRequest` picks the model the run's agent uses from its model provider's list (`models` on the provider; a member reads it as `models` and `default_models` on `/setup/status`'s `model_providers`). Unset uses the harness's `model` on the provider. A model the provider does not list, or any `model` on a provider with no list, is `422` `model_not_listed`. The run returns it as `model`, and a revive or restart keeps it. A template carries none ([Models a provider lists](operations/model-gateways.md#models-a-provider-lists)).
 - `start_at` and `start_time_zone` on `CreateRunRequest` start a run once, later: at most 6 days ahead for a background task (6 days 23 hours interactive), so it keeps its wait before the 7-day cap, when the server sets `WARDYN_SCHEDULED_RUNS` ([Scheduled runs](operations/runner-pools.md#scheduled-runs)).
 - The run is `QUEUED` with `queue.reason` `scheduled`, `queue.start_at` and `queue.time_zone`; cancel it with `KillRun`.
@@ -782,6 +783,25 @@ A `wardyn/v1` document with `kind: Run` is a draft of one run. Its `intent` hold
 - A run keeps none when it sets a whole `inline_policy`, when the import door refuses the document (a secret-shaped task, say), or when an erasure of your launch intents is running (`erasure_in_progress`). It still starts; `run.create` says `launch_intent: not_kept` and why.
 - Erasure's `run_tasks`, `components` and `run_setups` scopes delete a person's launch intents.
 - The SDK has no method for these routes yet.
+
+### Child runs
+
+| Route | Answers |
+|---|---|
+| `POST /api/v1/runs/{id}/children` | Start a child run under run `{id}`. Its owner only; an admin is refused `403` `run_owner_only`. Body: any of `task`, `title`, `description`, `correlation_id`, `policy_overlay`, `model`, `resources`, `ends_after_sec`; any other field is `400` `child_run_field_refused`. `201` `{id, state, parent_run_id, root_run_id, child_depth}` |
+
+- Inside a run, the agent calls `POST /wardyn/v1/runs/children` on its proxy with the same body, `GET /wardyn/v1/runs/children/{id}` for a child's `state`, `exit_code`, `status_reason` and `ended_at`, and `POST /wardyn/v1/runs/children/{id}/kill`.
+- A profile allows this only with `limits.allow_child_runs`.
+- A run reads and kills only its own children; any other id answers `404` `child_run_not_found`.
+- The child has the parent's owner, agent, image, repositories, model provider, components, runner and pool.
+- Its policy is the parent's current policy, with the parent's live denies and data_out rule, met with the owner's current ceiling. Its own `policy_overlay` may only narrow.
+- A tree is its first run and at most three generations below it.
+- Under the first run's `max_run_model_tokens`, every run in the tree spends from that one budget.
+- The child's model token budget, call rate and allowed models are never wider than the parent's own.
+- The child's ceiling is refused, never clamped: when the parent's current authority is wider anywhere than the owner's current ceiling, the create answers `403` `child_run_widens` and names the field.
+- The owner must still be able to act when the child starts: a deactivated owner, or a revoked portal the parent was launched through, answers `409` `child_run_owner_unresolved`.
+- A parent that runs a command or adopted workload, or a task in `exec` mode, cannot start child runs; an agent task's child names its own `task`.
+- Set `limits.max_concurrent_runs` with `allow_child_runs`: it bounds how many runs a tree holds at once.
 
 ### Several harnesses in one run
 
@@ -1428,6 +1448,19 @@ start.
 | `templates_unavailable` | `501`: this server's store keeps no templates. Every `/templates` route except `POST /templates/import`, and the `/admin/template-group-admins` routes, answer it; the Postgres store keeps them. |
 | `template_name_taken` / `template_limit_reached` | `409`: another template available to the same people already uses the name (compared case-insensitively, per person, per group and for the organisation), or that audience already holds its most templates (200 per person, 200 per group, 500 for the organisation). |
 | `launch_intent_not_found` | `404` on `GET /runs/{id}/launch-intent`: the run kept no setup. A run you did not create answers the `404` a missing run does. |
+| `child_runs_off` | `403` on a child run's start: the owner's profile does not set `limits.allow_child_runs`, or the met limits leave it off. |
+| `child_run_field_refused` | `400`: the request sets a field a child run may not set, or a size or end later than the parent's. |
+| `child_run_depth_exceeded` | `409`: the run is already three runs below the first run of its tree. |
+| `child_run_parent_ended` | `409`: the run or one of the runs above it has ended, or the run is not running. |
+| `child_run_parent_setup_unknown` | `409`: the run kept no launch setup to copy. |
+| `child_run_runner_unavailable` | `409`: the child cannot run on the parent's runner and pool now. |
+| `child_run_owner_unresolved` | `409`: The parent's owner is no person with a sign-in on record, can no longer act, or launched it through a portal since revoked. |
+| `child_run_budget_unsupported` | `409`: the tree's model token budget cannot be held on this runner. |
+| `budget_exhausted` | `403`: a run's model call is over the run's `max_run_model_tokens` or `max_run_model_requests_per_minute`; on a child run's start, the tree has used its first run's token budget. |
+| `child_run_widens` | `403`: The child's `policy_overlay`, or the parent's current authority, asks for more than the owner's current ceiling and the parent allow, or the parent runs a command or adopted workload. |
+| `child_run_ceiling_conflict` | `403`: the parent's authority and the owner's current ceiling leave nothing in common, or the parent's allowed models and the owner's share none. |
+| `child_run_parent_unreadable` | `503`: the parent's policy, proxy config, setup or tree could not be read. |
+| `child_run_not_found` | `404`: the id is no child of the calling run: it names no run, or a grandchild, a sibling or an ancestor. |
 | `desktop_sign_ins_off` / `desktop_sign_ins_unavailable` / `desktop_sign_ins_pause_failed` / `desktop_sign_ins_resume_failed` | The `/runs/{id}/desktop/sign-ins` routes of a Linux VM run. `403`: sign-ins are Not allowed for the run's agent, or its desktop keeps none. `409`, `501` or `503`: the run has no sign-in store, or it could not be read. `502`: the pause or resume did not reach the agent. |
 | `desktop_signins_off` / `desktop_signin_runner_unsupported` / `desktop_signin_not_running` / `desktop_signin_no_desktop` | `501`, `409`, `409`, `409` on the `/runs/{id}/desktop-signin` routes: sign-ins are off on this deployment; the run started without sign-ins: its runner is not this deployment's own Docker one (a self-hosted runner, a remote-hosted runner or Kubernetes), its desktop image is not the sign-in image, or it started while sign-ins were off; the run is not running; its policy declares no `novnc` app. |
 | `desktop_signin_image_not_granted` | `409` on `POST /runs/{id}/desktop-signin`: the run's image was your own choice and no grant of yours names its sign-in variant (`agent-novnc-signin` at the same registry and tag), so the run kept its image and started without sign-ins. |

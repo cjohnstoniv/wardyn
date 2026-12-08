@@ -76,6 +76,9 @@ var relayedInternalRoutes = map[string]bool{
 	"POST /api/v1/internal/assistant/tools/{name}":         false,
 	"GET /api/v1/internal/run-inputs/{runID}":              true,  // own run only: the token's run must be the path's
 	"GET /api/v1/internal/run-inputs/{runID}/{inputID}":    true,  // own run only: the token's run must be the path's
+	"POST /api/v1/internal/runs/children":                  true,  // a runner's proxy relays it too; the parent is the token's run
+	"GET /api/v1/internal/runs/children/{id}":              true,  // own children only: the child's parent must be the token's run
+	"POST /api/v1/internal/runs/children/{id}/kill":        true,  // own children only, as the status read
 	"GET /api/v1/internal/runner-peer":                     false, // replica to replica on the internal listener; never through a runner's relay
 }
 

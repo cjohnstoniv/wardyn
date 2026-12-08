@@ -53,7 +53,7 @@ func (v wallsVerdict) controlPlaneHost() bool {
 var wallsClassifyControl = wallsClassifySet(
 	"brokered:approvals", "brokered:mint", "brokered:recording", "brokered:scan-result",
 	"brokered:sso-token", "brokered:mcp:list-filtered", "brokered:assistant", "brokered:otlp", "brokered:run-input",
-	"brokered:guest-sensor",
+	"brokered:guest-sensor", "brokered:child-run",
 )
 
 // wallsClassifyToolAllow are the allow sources whose host is the control plane.

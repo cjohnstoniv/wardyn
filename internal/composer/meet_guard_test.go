@@ -88,6 +88,7 @@ var meetRules = map[string]meetRule{
 
 	// GovernanceLimits
 	"local_self_defined_components":         {"false; default deny", "AND"},
+	"allow_child_runs":                      {"false; default deny", "AND"},
 	"deny_task_mode_exec":                   {"false", "OR"},
 	"deny_interactive":                      {"false", "OR"},
 	"deny_ui_apps":                          {"false", "OR"},

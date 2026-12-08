@@ -26,6 +26,8 @@ var insertRefusals = []error{
 	store.ErrRunCreateKeySuperseded, // the Idempotency-Key bind, in the insert's transaction
 	store.ErrRunQueueFull,           // the queue insert's count of the owner's waiting runs, in its transaction
 	store.ErrRunInputUnavailable,    // a named run input, bound in the insert's transaction
+	store.ErrRunParentEnded,         // a child run's parent or ancestor ended, read under lock in the insert's transaction
+	store.ErrRunChildDepth,          // a child run's lineage check on the insert
 	store.ErrScheduleBookingStale,   // a booking's schedule, read under its row lock in the queue insert's transaction
 }
 
