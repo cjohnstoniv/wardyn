@@ -796,6 +796,7 @@ A `wardyn/v1` document with `kind: Run` is a draft of one run. Its `intent` hold
 - The child has the parent's owner, agent, image, repositories, model provider, components, runner and pool.
 - Its policy is the parent's current policy, with the parent's live denies and data_out rule, met with the owner's current ceiling. Its own `policy_overlay` may only narrow.
 - A tree is its first run and at most three generations below it.
+- A child run's token names its parent runs in nested `act` claims, nearest first, under the run's own (the embedded identity provider). Its model-gateway token does too, with the first run's portal in `wardyn_delegate`. Under SPIRE the lineage is in the run's record and its audit rows only.
 - Under the first run's `max_run_model_tokens`, every run in the tree spends from that one budget.
 - Under a token budget on the first run, a child run starts only where the runner can hold a live run's model calls in place (Kubernetes); elsewhere it is refused `409` `child_run_budget_unsupported`. When the tree has used the budget, every run in it is held, and a run whose proxy does not confirm the hold, or that has no sandbox yet, is killed.
 - The child's model token budget, call rate and allowed models are never wider than the parent's own.
