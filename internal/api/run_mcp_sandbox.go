@@ -600,7 +600,7 @@ func (s *Server) renderMCPProxyConfig(run types.AgentRun, pol types.RunPolicySpe
 		ControlPlanePeerID: s.proxyPeerID(run), RunToken: token, ControlPlaneAudience: mcpSandboxAudience, Policy: pol, Injection: inj,
 		Listen: ":" + strconv.Itoa(runner.ProxyListenPort), MITMCACertPEM: string(caCert), MITMCAKeyPEM: string(caKey),
 		MITMHosts: own.mitm, MCPRelayInbound: &proxy.MCPRelayInboundConfig{Listen: mcpRelayListen, TokenSHA256: relaySHA},
-		RelayScrubValues: own.values, TLSPostQuantum: pq,
+		RelayScrubValues: own.values, TLSPostQuantum: pq, ReserveMustRecord: s.reserveMustRecordFor(run),
 	})
 }
 

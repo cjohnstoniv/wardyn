@@ -19,6 +19,11 @@ import (
 // the floor for this server's own proxy image (runner.ProxyImageLoads), as adoAzureCLIRelease is for its key.
 const postQuantumProxyRelease = "0.11.0-rc.13"
 
+// reserveMustRecordRelease is the first release whose proxy image loads reserve_must_record: the floor for this
+// server's own proxy image (runner.ProxyImageLoads). A proxy that decodes strictly refuses a key it does not know, so
+// the key is sent only to an image proven to be this release or later.
+const reserveMustRecordRelease = "0.12.0-rc.1"
+
 // egressPostureUnreadSentence is the failure hint of a run refused because its site configuration was unread.
 const egressPostureUnreadSentence = "This run was not launched: the organisation's site configuration could not be read, " +
 	"so its post-quantum egress setting is unknown. Launch it again."
@@ -58,6 +63,19 @@ func (s *Server) pqProxyProven(run types.AgentRun) bool {
 		return connected && caps.Carries(runnerwire.ProxySettingTLSPostQuantum)
 	}
 	return runner.ProxyImageLoads(version.String(), s.cfg.ProxyImage, postQuantumProxyRelease)
+}
+
+// reserveProxyProven reports whether this server's configured proxy image is proven to load reserve_must_record
+// (runner.ProxyImageLoads). A mirror's tag, a development build's image, an operator's own and an older release prove
+// nothing, so the key is left out and the run's proxy reserves nothing.
+func (s *Server) reserveProxyProven() bool {
+	return runner.ProxyImageLoads(version.String(), s.cfg.ProxyImage, reserveMustRecordRelease)
+}
+
+// reserveMustRecordFor is whether run's proxy reserves its must-record sends at this server: it is started by this
+// server's own substrate (serverProxyRun) from an image proven to load the key.
+func (s *Server) reserveMustRecordFor(run types.AgentRun) bool {
+	return serverProxyRun(run) && s.reserveProxyProven()
 }
 
 // refuseEgressPosture fails a run, before any network-capable spec is built, whose post-quantum posture cannot be
@@ -104,6 +122,8 @@ func pqColdFloor(stored string, site types.SiteConfig) string {
 // (reviveProxySettingRunnerRefusal, which holds a server run to its proxy image), before the claim. An unread site
 // refuses the revive with roster_unreadable, as dispatch does.
 func (s *Server) reviveEgressPosture(ctx context.Context, run types.AgentRun, cfg *proxy.Config) *reviveError {
+	// Recomputed, never trusted from the stored config: a revive onto a changed image must not send a key it refuses.
+	cfg.ReserveMustRecord = s.reserveMustRecordFor(run)
 	site, err := s.siteConfigForDispatch(ctx)
 	if err != nil {
 		return reviveRefused(http.StatusServiceUnavailable, reasonRosterUnreadable, egressPostureUnknownSentence)
