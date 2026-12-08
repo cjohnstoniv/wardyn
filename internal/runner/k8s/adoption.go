@@ -41,6 +41,9 @@ const (
 	adoptionTicketAnnotation = "wardyn.dev/run-ticket"
 	// componentAdopted is the wardyn.component value of a governed pod and of the NetworkPolicy written for it.
 	componentAdopted = "adopted"
+	// componentAdoption is the wardyn.component value of a governed namespace's own default-deny NetworkPolicy, which
+	// belongs to no run.
+	componentAdoption = "adoption"
 
 	// adoptionDefaultDenyName is the NetworkPolicy wardynd keeps in every governed namespace: it selects every
 	// pod and allows nothing.
@@ -124,6 +127,8 @@ func checkAdoptionConfig(cfg Config) error {
 			return fmt.Errorf("k8s: refusing to boot: WARDYN_K8S_ADOPTION_NAMESPACES lists %q twice; list each namespace once", ns)
 		case slices.Contains(cfg.Namespaces, ns):
 			return fmt.Errorf("k8s: refusing to boot: WARDYN_K8S_ADOPTION_NAMESPACES entry %q is also a runs namespace; a governed namespace must be dedicated to governed pods, so remove it from one list", ns)
+		case cfg.ControlPlanePeer != nil && cfg.ControlPlanePeer.Namespace == ns:
+			return fmt.Errorf("k8s: refusing to boot: WARDYN_K8S_ADOPTION_NAMESPACES entry %q is wardynd's own namespace (WARDYN_K8S_CONTROL_PLANE_NAMESPACE); a governed namespace must be dedicated to governed pods, so remove it from one setting", ns)
 		}
 		seen[ns] = true
 	}
@@ -359,7 +364,7 @@ func adoptionDefaultDeny(ns string) *networkingv1.NetworkPolicy {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      adoptionDefaultDenyName,
 			Namespace: ns,
-			Labels:    map[string]string{labelManaged: "true", labelComponent: componentAdopted},
+			Labels:    map[string]string{labelManaged: "true", labelComponent: componentAdoption},
 		},
 		Spec: networkingv1.NetworkPolicySpec{
 			PodSelector: metav1.LabelSelector{},
