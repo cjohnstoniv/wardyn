@@ -321,7 +321,7 @@ func testProxiedExtraContainer(t *testing.T, r runner.Runner, agentImage string)
 		if a := proxyAnswer(t, r, sb.Ref, narrowedHost); strings.Contains(a, deniedBy) {
 			t.Fatalf("before the edit the proxy refused %s by policy, which the run's policy allows:\n%s", narrowedHost, a)
 		}
-		after, err := n.NarrowProxy(ctx, sb.Ref, []string{narrowedHost})
+		after, err := n.NarrowProxy(ctx, sb.Ref, runner.ProxyNarrowing{Denies: []string{narrowedHost}})
 		if err != nil {
 			t.Fatalf("NarrowProxy: %v", err)
 		}
