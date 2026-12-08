@@ -150,6 +150,11 @@ func (s *Server) apiTokenAuth(next, fallback http.Handler) http.Handler {
 			s.serviceTokenAuth(w, r, t, *v.service, next)
 			return
 		}
+		// An api_runs token is a service identity's only: held by a person's principal it is an unknown token.
+		if t.Kind == types.APITokenKindAPIRuns {
+			fallback.ServeHTTP(w, r)
+			return
+		}
 		// The SAME five keys the session branch publishes, through the SAME
 		// function, from the snapshot stamped when this token was minted. This is
 		// what makes ownership, RBAC and capability grants bind to the owning

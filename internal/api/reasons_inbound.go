@@ -16,4 +16,8 @@ const (
 	reasonInboundTrustNotFound         = "inbound_trust_not_found"         // 404: no such trust, or not on an identity you sponsor
 	reasonInboundTrustUnconfirmed      = "inbound_trust_unconfirmed"       // 409: the sponsor was revoked after the trust's last confirm
 	reasonInboundFederationNeedsPerson = "inbound_federation_needs_person" // 403: switch on, trust create or confirm by a token
+
+	reasonInboundTrustScopeNeedsSecondHuman = "inbound_trust_scope_needs_second_human" // 409: an api_runs trust create that is not held for a second person
+	reasonInboundAPIRunsPeerTooOld          = "inbound_api_runs_peer_too_old"          // 503: an older server is connected to the database; Retry-After
+	reasonInboundAPIRunsPeersUnreadable     = "inbound_api_runs_peers_unreadable"      // 503: the connected servers' releases could not be read
 )

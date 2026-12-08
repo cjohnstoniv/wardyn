@@ -70,11 +70,7 @@ func (s *Server) handleCreateRunRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	switch claim.State {
 	case store.RunCreateKeyMismatch:
-		actorType, actor := actorFromRequest(r)
-		s.recordAudit(r.Context(), s.auditEvent(nil, actorType, actor, "run.create.replay", "", "denied",
-			mustJSON(map[string]any{"reason": reasonIdempotencyKeyReused})))
-		writeErrorReason(w, http.StatusUnprocessableEntity, reasonIdempotencyKeyReused,
-			"This Idempotency-Key was used with a different request in the last 24 hours. Use a new key for a new run.")
+		s.refuseIdempotencyKeyReused(w, r)
 	case store.RunCreateKeyInFlight:
 		writeRunCreateKeyInFlight(w)
 	case store.RunCreateKeyDone:
@@ -82,6 +78,15 @@ func (s *Server) handleCreateRunRoute(w http.ResponseWriter, r *http.Request) {
 	default:
 		s.createRunUnderKey(w, r, keys, id, claim)
 	}
+}
+
+// refuseIdempotencyKeyReused answers a key held to another request: the 422, and a denied run.create.replay row.
+func (s *Server) refuseIdempotencyKeyReused(w http.ResponseWriter, r *http.Request) {
+	actorType, actor := actorFromRequest(r)
+	s.recordAudit(r.Context(), s.auditEvent(nil, actorType, actor, "run.create.replay", "", "denied",
+		mustJSON(map[string]any{"reason": reasonIdempotencyKeyReused})))
+	writeErrorReason(w, http.StatusUnprocessableEntity, reasonIdempotencyKeyReused,
+		"This Idempotency-Key was used with a different request in the last 24 hours. Use a new key for a new run.")
 }
 
 // keepsRunCreateKeys is whether the store keeps Idempotency-Keys (/healthz idempotent_run_create).
@@ -119,6 +124,13 @@ func runCreateKeyIDOf(r *http.Request, key string) store.RunCreateKeyID {
 	id := store.RunCreateKeyID{Principal: principalFromRequest(r), KeySHA256: idempotencyKeySHA256(key)}
 	if via, ok := audit.DelegationFrom(r.Context()); ok {
 		id.Via = via.Delegate.String()
+	}
+	// Another trust's key is a fresh key: an api_runs token never finds a run its trust did not create.
+	if trust, ok := apiRunsTrustFrom(r.Context()); ok {
+		if id.Via != "" {
+			id.Via += "|"
+		}
+		id.Via += "inbound_trust:" + trust.String()
 	}
 	return id
 }
@@ -179,6 +191,11 @@ func (s *Server) replayRunCreate(w http.ResponseWriter, r *http.Request, claim s
 	}
 	run, ok := s.getRunAuthorizedBy(w, r, claim.RunID, s.ownsRunOrAdmin)
 	if !ok {
+		return
+	}
+	// A key that names a run outside an api_runs token's reach answers as a key held to another request.
+	if !apiRunsReach(r, run) {
+		s.refuseIdempotencyKeyReused(w, r)
 		return
 	}
 	actorType, actor := actorFromRequest(r)

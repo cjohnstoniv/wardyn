@@ -5,11 +5,16 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
 	"net/http"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -80,6 +85,10 @@ func (s *Server) handleInboundExchange(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	replay, kind, ok := s.inboundExchangeScope(w, r, &trust, subj, req.SubjectToken)
+	if !ok {
+		return
+	}
 	si, issue, ok := s.inboundExchangeLateChecks(w, r, &trust, now)
 	if !ok {
 		return
@@ -89,18 +98,18 @@ func (s *Server) handleInboundExchange(w http.ResponseWriter, r *http.Request) {
 	row := types.APIToken{
 		ID: uuid.New(), Principal: si.Principal(), Role: oidc.RoleUser, UserType: si.UserType, Groups: []string{},
 		GroupsTruncated: new(bool), Name: "exchange:" + trust.Name, CreatedAt: now, ExpiresAt: &expires,
-		RevSeq: issue.Seq, Kind: types.APITokenKindInbound,
+		RevSeq: issue.Seq, Kind: kind,
 	}
 	plaintext := newBearer(apiTokenPrefix)
 	// No admission cap on this context: the store caps an exchange per trust.
-	created, err := its.CreateExchangedToken(r.Context(), trust, row, plaintext, nil)
+	created, err := its.CreateExchangedToken(r.Context(), trust, row, plaintext, replay)
 	if err != nil {
 		s.inboundExchangeStoreRefusal(w, r, &trust, si, err)
 		return
 	}
 	s.inboundExchangeLimiter.refund(peer, now)
 	data := map[string]any{"trust": trust.ID.String(), "trust_name": trust.Name, "issuer": trust.Issuer,
-		"subject": trust.Subject, "service_identity": si.Name, "sponsor": si.Sponsor, "expires_at": created.ExpiresAt}
+		"subject": trust.Subject, "service_identity": si.Name, "sponsor": si.Sponsor, "scope": trust.Scope, "expires_at": created.ExpiresAt}
 	if clampedFrom > 0 {
 		data["ttl_clamped_from_seconds"] = clampedFrom
 	}
@@ -111,6 +120,50 @@ func (s *Server) handleInboundExchange(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusCreated, inboundExchangeResponse{Token: plaintext, ExpiresAt: *created.ExpiresAt, ServiceIdentity: si.Name})
 }
+
+// inboundExchangeScope is what an exchange under trust's scope adds once the provider token is verified: the kind of
+// the token it mints and, for an api_runs trust, the single-use record of the provider token. An api_runs trust
+// first passes the peer guard, then refuses every spelling of the token but the canonical one, so the record's key
+// is the same however the token was written. An inbound trust's exchange has no record and no canonical check.
+func (s *Server) inboundExchangeScope(w http.ResponseWriter, r *http.Request, trust *types.InboundTrust, subj oidc.WorkloadSubject, raw string) (*store.ExchangeReplay, string, bool) {
+	if trust.Scope != types.InboundTrustScopeAPIRuns {
+		return nil, types.APITokenKindInbound, true
+	}
+	if s.refuseAPIRunsPeers(w, r) {
+		return nil, "", false
+	}
+	payload, ok := canonicalSubjectPayload(raw)
+	if !ok {
+		s.inboundExchangeDeny(w, r, trust, "subject_token_noncanonical", nil)
+		return nil, "", false
+	}
+	sum := sha256.Sum256(payload)
+	return &store.ExchangeReplay{SubjectSHA256: hex.EncodeToString(sum[:]), ExpiresAt: subj.Expiry}, types.APITokenKindAPIRuns, true
+}
+
+// canonicalSubjectPayload is the decoded claims segment of raw, and false unless raw is three base64url segments,
+// unpadded, that each decode and encode back to the same text. The verifier accepts other spellings of one token
+// (a line break inside it, other pad bits in a segment's last character), so a hash of the string would let one token
+// be exchanged under several keys; the claims segment is signed bytes, so the one canonical spelling has one key.
+func canonicalSubjectPayload(raw string) ([]byte, bool) {
+	if !subjectTokenShape.MatchString(raw) {
+		return nil, false
+	}
+	var payload []byte
+	for i, seg := range strings.Split(raw, ".") {
+		b, err := base64.RawURLEncoding.Strict().DecodeString(seg)
+		if err != nil || base64.RawURLEncoding.EncodeToString(b) != seg {
+			return nil, false
+		}
+		if i == 1 {
+			payload = b
+		}
+	}
+	return payload, true
+}
+
+// subjectTokenShape is a compact JWS: three non-empty base64url segments.
+var subjectTokenShape = regexp.MustCompile(`^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$`)
 
 // inboundExchangeDoor is the exchange's first checks, before anything is presented, so none writes a row: the
 // per-address limiter before the store or the body is read, the switch, the body and the lifetime's bound.
@@ -279,6 +332,9 @@ func (s *Server) inboundExchangeLateChecks(w http.ResponseWriter, r *http.Reques
 	return si, issue, true
 }
 
+// apiRunsTokenMaxLife is the longest an api_runs token lives, whatever its trust's token_ttl_seconds.
+const apiRunsTokenMaxLife = 15 * time.Minute
+
 // inboundExchangeLifetime is the exchanged token's lifetime: the trust's, lowered to the deployment's cap, lowered
 // to the one asked for, and never past the provider token's exp. clampedFrom is the lifetime asked for, in seconds,
 // when it was above the limit; the cap at exp is not a clamp of the request.
@@ -286,6 +342,10 @@ func (s *Server) inboundExchangeLifetime(trust types.InboundTrust, requested int
 	limit := time.Duration(trust.TokenTTLSeconds) * time.Second
 	if c := s.cfg.APITokenMaxTTL; c > 0 && c < limit {
 		limit = c
+	}
+	// An older server takes an api_runs token as an ordinary service token, so a rollback waits out at most this long.
+	if trust.Scope == types.InboundTrustScopeAPIRuns && limit > apiRunsTokenMaxLife {
+		limit = apiRunsTokenMaxLife
 	}
 	limitSeconds := int64(limit / time.Second)
 	life = limit
@@ -310,6 +370,8 @@ func (s *Server) inboundExchangeStoreRefusal(w http.ResponseWriter, r *http.Requ
 		s.inboundExchangeRefused(r, trust, "federation_off", sponsor)
 	case errors.Is(err, store.ErrNotFound):
 		s.inboundExchangeDeny(w, r, trust, "trust_gone", sponsor)
+	case errors.Is(err, store.ErrInboundTokenReplayed):
+		s.inboundExchangeDeny(w, r, trust, "replayed", sponsor)
 	case errors.Is(err, store.ErrServiceIdentityInactive):
 		writeErrorReason(w, http.StatusConflict, reasonServiceIdentityInactive, "this service identity cannot take calls now")
 		s.inboundExchangeRefused(r, trust, "identity_inactive", sponsor)

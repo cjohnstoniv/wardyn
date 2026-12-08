@@ -180,12 +180,23 @@ func (s *Server) serviceTokenAuth(w http.ResponseWriter, r *http.Request, t type
 	ctx := oidc.WithRevocationSeq(withHumanIdentity(r.Context(), t.Principal, "", oidc.RoleUser, si.UserType, []string{}, false), t.Principal, t.RevSeq)
 	r = r.WithContext(withServiceTokenExpiry(withAPITokenID(withServiceAdmitted(ctx, si), t.ID), t.ExpiresAt))
 	if rctx := chi.RouteContext(r.Context()); rctx == nil || !serviceAllowed[r.Method+" "+rctx.RoutePattern()] {
-		d := authz.Deny(authz.ReasonServiceScope, r.URL.Path, serviceScopeRefusal)
-		writeErrorReason(w, d.Status, string(d.Reason), d.Sentence)
-		s.recordRefusal(r.Context(), r, d)
+		s.refuseServiceScope(w, r)
 		return
 	}
+	if t.Kind == types.APITokenKindAPIRuns {
+		var ok bool
+		if r, ok = s.apiRunsTokenScope(w, r, t); !ok {
+			return
+		}
+	}
 	next.ServeHTTP(w, r)
+}
+
+// refuseServiceScope answers a route a service token may not reach: the 403 service_scope, recorded.
+func (s *Server) refuseServiceScope(w http.ResponseWriter, r *http.Request) {
+	d := authz.Deny(authz.ReasonServiceScope, r.URL.Path, serviceScopeRefusal)
+	writeErrorReason(w, d.Status, string(d.Reason), d.Sentence)
+	s.recordRefusal(r.Context(), r, d)
 }
 
 // serviceTokenExpiryCtxKey carries the expiry of the service token that authenticated the request

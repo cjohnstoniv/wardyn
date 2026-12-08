@@ -482,7 +482,11 @@ func delegatedRequest(ctx context.Context) bool {
 // read and stop, nothing else. It is wired into exactly GET /runs/{id}, /events, /output and POST
 // /runs/{id}/kill (GET /runs lists through the store, runs_policy.go); every other run route keeps
 // ownsRunOrAdmin, so a sponsor reaches no hold, file, grant, profile or run token. A census test pins the set.
+// An api_runs token reads only a run its own trust created, besides the service's (apiRunsReach).
 func (s *Server) ownsRunOrSponsorOrAdmin(r *http.Request, run types.AgentRun) bool {
+	if trust, ok := apiRunsTrustFrom(r.Context()); ok {
+		return run.CreatedViaTrust != nil && *run.CreatedViaTrust == trust && s.ownsRunOrAdmin(r, run)
+	}
 	return s.ownsRunOrAdmin(r, run) || s.sponsorsRun(r, run)
 }
 
