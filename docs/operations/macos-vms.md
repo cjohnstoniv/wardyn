@@ -61,7 +61,7 @@
 | Agent task | The run's harness on the task: Claude Code (`claude -p`) or Codex CLI (`codex exec`) |
 | Command | The command, as `/bin/sh -c`, with no harness |
 | Self-test | `agent-run --selftest` checks the guest can start the harness or a command, and writes nothing |
-| Refused | Tasks for several agents, held tool approvals, a service, a workspace scan, and an interactive agent session. The launcher exits 64 with the reason |
+| Refused | Tasks for several agents, held tool approvals (a policy with `tool_arg_rules` counts, because it puts the run on that lane), a service, a workspace scan, and an interactive agent session. The launcher exits 64 with the reason |
 
 - **Managed files.** The runner moves each file a run's policy manages to where macOS reads it: Claude Code's managed settings and MCP servers to `/Library/Application Support/ClaudeCode`, Codex's requirements to `/etc/codex`. Paths under `/home/agent` move to `/Users/agent`. A managed file with no macOS location stops the run's start with a reason.
 - **Before the run starts.** The launcher checks each managed file is in place: root's at its mode, in a folder only root can change. A file that is not stops the run's start with a reason.
