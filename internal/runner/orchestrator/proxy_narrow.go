@@ -38,7 +38,7 @@ func (o *Orchestrator) ProxyNarrowState(ctx context.Context, ref string) (runner
 // (runner.ProxyNarrower). A substrate that does not narrow in place answers
 // ErrNarrowNotOffered with no call, and a ref no substrate can be found for
 // answers ErrNarrowNotSent.
-func (o *Orchestrator) NarrowProxy(ctx context.Context, ref string, denies []string) (runner.ProxyNarrowState, error) {
+func (o *Orchestrator) NarrowProxy(ctx context.Context, ref string, nw runner.ProxyNarrowing) (runner.ProxyNarrowState, error) {
 	s, err := o.subForRef(ctx, ref)
 	if err != nil {
 		return runner.ProxyNarrowState{}, fmt.Errorf("%w: %w", runner.ErrNarrowNotSent, err)
@@ -47,5 +47,5 @@ func (o *Orchestrator) NarrowProxy(ctx context.Context, ref string, denies []str
 	if !ok {
 		return runner.ProxyNarrowState{}, runner.ErrNarrowNotOffered
 	}
-	return n.NarrowProxy(ctx, ref, denies)
+	return n.NarrowProxy(ctx, ref, nw)
 }

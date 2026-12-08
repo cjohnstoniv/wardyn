@@ -61,8 +61,9 @@ type modelBudget struct {
 	mu    sync.Mutex
 	max   int64 // 0: no token budget
 	spent int64
-	rpm   int    // 0: no rate limit
-	cause string // set once an answer that could not be counted has ended the token budget
+	rpm   int         // 0: no rate limit
+	cause string      // set once an answer that could not be counted has ended the token budget
+	hold  *BudgetHold // a hold pushed by the control plane (budget_hold.go)
 
 	tokens float64 // the rate bucket: model calls it can take now
 	last   time.Time
@@ -108,6 +109,8 @@ func (b *modelBudget) exhausted() (bool, string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	switch {
+	case b.hold != nil && (b.hold.Until.IsZero() || b.now().Before(b.hold.Until)):
+		return true, budgetTreeCause
 	case b.cause != "":
 		return true, b.cause
 	case b.max > 0 && b.spent >= b.max:

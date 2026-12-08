@@ -20,6 +20,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/placement"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runner/substrate"
@@ -401,6 +402,8 @@ type refArgs struct {
 	Deny        []string `json:"deny"`
 	CfgJSON     []byte   `json:"cfg_json"`
 	Generation  int64    `json:"generation"` // runnerwire.AgentPauseArgs
+	// BudgetHold is runnerwire.NarrowProxyArgs' hold.
+	BudgetHold *proxy.BudgetHold `json:"budget_hold"`
 	// PolicyGeneration is runnerwire.RefArgs' and ReplaceProxyArgs': the policy generation the call acts for.
 	PolicyGeneration int `json:"policy_generation"`
 }
@@ -546,16 +549,17 @@ func (d *Dispatcher) dispatchRef(ctx context.Context, method, ref string, a refA
 		}
 		var st runner.ProxyNarrowState
 		var err error
-		if len(a.Deny) == 0 {
+		if len(a.Deny) == 0 && a.BudgetHold == nil {
 			st, err = n.ProxyNarrowState(ctx, ref)
 		} else {
-			st, err = n.NarrowProxy(ctx, ref, a.Deny)
+			st, err = n.NarrowProxy(ctx, ref, runner.ProxyNarrowing{Denies: a.Deny, BudgetHold: a.BudgetHold})
 		}
 		if err != nil {
 			return nil, err
 		}
 		return runnerwire.NarrowProxyResult{ConfigSHA256: st.ConfigSHA256, BaseSHA256: st.BaseSHA256,
-			LiveDenies: st.LiveDenies, Changed: st.Changed, BaseChecked: st.BaseChecked}, nil
+			LiveDenies: st.LiveDenies, Changed: st.Changed, BaseChecked: st.BaseChecked,
+			Holds: st.Holds, BudgetHold: st.BudgetHold}, nil
 	case runnerwire.MethodStopProxy:
 		return nil, stopProxyRef(ctx, sub, ref, a.PolicyGeneration)
 	case runnerwire.MethodStart:

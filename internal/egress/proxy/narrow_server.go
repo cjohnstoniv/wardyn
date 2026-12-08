@@ -117,19 +117,23 @@ func (s *Server) startReportLocked(ctx context.Context, r LoadedReport) {
 	go s.proxy.reportLoaded(child, r, loadedReportTiming())
 }
 
-// NarrowAnswer is the one JSON line the narrowing socket answers.
+// NarrowAnswer is the one JSON line the narrowing socket answers. Holds and BudgetHold say whether this proxy
+// takes a budget hold and which one it enforces.
 type NarrowAnswer struct {
-	State        string   `json:"state"` // "current", "applied" or "refused"
-	Changed      bool     `json:"changed"`
-	ConfigSHA256 string   `json:"config_sha256,omitempty"`
-	BaseSHA256   string   `json:"base_sha256,omitempty"`
-	LiveDenies   []string `json:"live_denies"`
-	Error        string   `json:"error,omitempty"`
+	State        string      `json:"state"` // "current", "applied" or "refused"
+	Changed      bool        `json:"changed"`
+	ConfigSHA256 string      `json:"config_sha256,omitempty"`
+	BaseSHA256   string      `json:"base_sha256,omitempty"`
+	LiveDenies   []string    `json:"live_denies"`
+	Holds        bool        `json:"holds"`
+	BudgetHold   *BudgetHold `json:"budget_hold,omitempty"`
+	Error        string      `json:"error,omitempty"`
 }
 
 // narrowRequest is the one JSON object the narrowing socket reads.
 type narrowRequest struct {
-	Deny *[]string `json:"deny"`
+	Deny       *[]string   `json:"deny"`
+	BudgetHold *BudgetHold `json:"budget_hold,omitempty"`
 }
 
 // narrowReadTimeout bounds how long one connection may take to send its request.
@@ -177,6 +181,16 @@ func (s *Server) ServeNarrow(ctx context.Context, dir string, base []byte, repor
 	}
 	if set, err = liveDenyList(eff); err != nil {
 		return err
+	}
+	hold, err := ReadBudgetHoldFile(dir)
+	if err != nil {
+		return err
+	}
+	if hold != nil {
+		if !s.proxy.budget.canHold() {
+			return errNoBudgetToHold
+		}
+		s.proxy.budget.setHold(*hold)
 	}
 	path := NarrowSocketPath(dir)
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -232,14 +246,14 @@ func NarrowSocketPath(dir string) string { return filepath.Join(dir, narrowSocke
 func (n *narrowing) serveConn(c net.Conn) {
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(narrowReadTimeout))
-	req, err := readNarrowRequest(c)
+	req, hold, err := readNarrowRequest(c)
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	var ans *NarrowAnswer
 	if err != nil {
 		ans = n.refused(err)
 	} else {
-		ans = n.handle(req)
+		ans = n.handle(req, hold)
 	}
 	if ans == nil {
 		return // no answer: the client sees the connection close
@@ -253,41 +267,70 @@ func (n *narrowing) serveConn(c net.Conn) {
 	_, _ = c.Write(append(line, '\n'))
 }
 
-// readNarrowRequest reads one {"deny": [...]} object of at most MaxNarrowMessageBytes. The request ends
-// where the sender half-closes.
-func readNarrowRequest(r io.Reader) ([]string, error) {
+// readNarrowRequest reads one {"deny": [...], "budget_hold": {...}} object of at most MaxNarrowMessageBytes; the
+// hold is optional. The request ends where the sender half-closes.
+func readNarrowRequest(r io.Reader) ([]string, *BudgetHold, error) {
 	body, err := io.ReadAll(io.LimitReader(r, MaxNarrowMessageBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("read the request: %w", err)
+		return nil, nil, fmt.Errorf("read the request: %w", err)
 	}
 	if len(body) > MaxNarrowMessageBytes {
-		return nil, fmt.Errorf("request is over %d bytes", MaxNarrowMessageBytes)
+		return nil, nil, fmt.Errorf("request is over %d bytes", MaxNarrowMessageBytes)
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	var req narrowRequest
 	if err := dec.Decode(&req); err != nil {
-		return nil, fmt.Errorf("request is not {\"deny\": [...]}: %w", err)
+		return nil, nil, fmt.Errorf("request is not {\"deny\": [...]}: %w", err)
 	}
 	if req.Deny == nil {
-		return nil, errors.New(`request has no "deny" list`)
+		return nil, nil, errors.New(`request has no "deny" list`)
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return nil, errors.New("request has data after its object")
+		return nil, nil, errors.New("request has data after its object")
 	}
-	return *req.Deny, nil
+	if req.BudgetHold != nil {
+		if err := validBudgetHold(*req.BudgetHold); err != nil {
+			return nil, nil, err
+		}
+	}
+	return *req.Deny, req.BudgetHold, nil
 }
 
 // refused answers that nothing changed.
 func (n *narrowing) refused(err error) *NarrowAnswer {
-	return &NarrowAnswer{State: "refused", LiveDenies: append([]string{}, n.set...), Error: err.Error()}
+	return &NarrowAnswer{
+		State: "refused", LiveDenies: append([]string{}, n.set...), Error: err.Error(),
+		Holds: n.s.proxy.budget.canHold(), BudgetHold: n.s.proxy.budget.held(),
+	}
 }
 
 // handle takes one request, with n.mu held. It answers nil when the request's outcome is uncertain.
-func (n *narrowing) handle(deny []string) *NarrowAnswer {
+func (n *narrowing) handle(deny []string, hold *BudgetHold) *NarrowAnswer {
 	req, err := NormalizeLiveDenies(deny)
 	if err != nil {
 		return n.refused(err)
+	}
+	if hold != nil {
+		if !n.s.proxy.budget.canHold() {
+			return n.refused(errNoBudgetToHold)
+		}
+		merged := longerHold(n.s.proxy.budget.held(), *hold)
+		renamed, err := persistBudgetHold(n.dir, merged)
+		if err != nil && !renamed {
+			return n.refused(fmt.Errorf("persist the budget hold: %w", err))
+		}
+		n.s.proxy.budget.setHold(merged)
+		if err != nil {
+			slog.Error("wardyn-proxy: sync the budget hold directory; the hold is enforced", slog.Any("err", err))
+		}
+	}
+	if len(req) == 0 && hold != nil {
+		ans, err := n.answer("applied", false)
+		if err != nil {
+			return n.refused(err)
+		}
+		return ans
 	}
 	if len(req) == 0 {
 		ans, err := n.answer("current", false)
@@ -338,17 +381,24 @@ func (n *narrowing) answer(state string, changed bool) (*NarrowAnswer, error) {
 	return &NarrowAnswer{
 		State: state, Changed: changed, ConfigSHA256: ConfigSHA256(eff), BaseSHA256: n.baseSH,
 		LiveDenies: append([]string{}, n.set...),
+		Holds:      n.s.proxy.budget.canHold(), BudgetHold: n.s.proxy.budget.held(),
 	}, nil
 }
 
-// persistLiveDenies writes list to dir as a tmp file, fsyncs it, renames it over the list file and
-// fsyncs dir. renamed reports whether the rename had returned when an error came.
+// persistLiveDenies writes list to dir as the live deny list. renamed reports whether the rename had returned
+// when an error came.
 func persistLiveDenies(dir string, list []string) (renamed bool, err error) {
 	body, err := json.Marshal(list)
 	if err != nil {
 		return false, err
 	}
-	final := filepath.Join(dir, liveDenyFile)
+	return persistNarrowFile(dir, liveDenyFile, body)
+}
+
+// persistNarrowFile writes body to dir as a tmp file, fsyncs it, renames it over name and fsyncs dir. renamed
+// reports whether the rename had returned when an error came.
+func persistNarrowFile(dir, name string, body []byte) (renamed bool, err error) {
+	final := filepath.Join(dir, name)
 	tmp := final + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {

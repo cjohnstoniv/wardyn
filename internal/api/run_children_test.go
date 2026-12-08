@@ -18,6 +18,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
+	"github.com/cjohnstoniv/wardyn/internal/secretstore/kek"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/pkg/client"
@@ -415,6 +416,48 @@ func TestChildRunUnderRootBudget(t *testing.T) {
 	}
 	off := &Server{cfg: Config{Store: &childFakeStore{}, ModelUsageOff: true}}
 	wantChildRefusal(t, "usage counting off", off.childRunTreeBudget(context.Background(), &childFakeStore{}, cc, pc), http.StatusConflict, reasonChildRunBudgetUnsupported)
+}
+
+// noRootConfigStore is a store that keeps no proxy config for any run and reads each run from its run field.
+type noRootConfigStore struct {
+	*childFakeStore
+	run types.AgentRun
+}
+
+var _ store.RunProxyConfigs = (*noRootConfigStore)(nil)
+
+func (s *noRootConfigStore) GetRun(context.Context, uuid.UUID) (types.AgentRun, error) {
+	return s.run, nil
+}
+func (s *noRootConfigStore) PutRunProxyConfig(context.Context, uuid.UUID, []byte) error { return nil }
+func (s *noRootConfigStore) GetRunProxyConfig(context.Context, uuid.UUID) ([]byte, error) {
+	return nil, store.ErrNotFound
+}
+func (s *noRootConfigStore) DeleteRunProxyConfig(context.Context, uuid.UUID) error { return nil }
+func (s *noRootConfigStore) PurgeTerminalRunProxyConfigs(context.Context) (int64, error) {
+	return 0, nil
+}
+
+// A first run's proxy config goes when it ends. A child under a first run that has ended is refused as under an
+// ended run, which a retry cannot change; a live first run with no config keeps the "try again" answer.
+func TestChildRunUnderRootWithNoConfig(t *testing.T) {
+	parent := childLiveParent()
+	root := childLiveParent()
+	cc := &childRunCreate{parent: parent, ancestors: []types.AgentRun{root}}
+	for name, tc := range map[string]struct {
+		state  types.RunState
+		status int
+		reason string
+	}{
+		"an ended first run": {types.RunKilled, http.StatusConflict, reasonChildRunParentEnded},
+		"a live first run":   {types.RunRunning, http.StatusServiceUnavailable, reasonChildRunParentUnreadable},
+	} {
+		ended := root
+		ended.State = tc.state
+		st := &noRootConfigStore{childFakeStore: &childFakeStore{}, run: ended}
+		s := &Server{cfg: Config{Store: st, RunConfigKey: make([]byte, kek.DEKSize)}}
+		wantChildRefusal(t, name, s.childRunTreeBudget(context.Background(), st, cc, childRunParentConfig{}), tc.status, tc.reason)
+	}
 }
 
 func TestChildRunPlacementMustMatchParent(t *testing.T) {

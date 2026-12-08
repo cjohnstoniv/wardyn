@@ -174,7 +174,7 @@ func TestProxyNarrowState_PodWithoutEnvUnsupported(t *testing.T) {
 			if _, err := d.ProxyNarrowState(context.Background(), ref); !errors.Is(err, runner.ErrNarrowUnsupported) {
 				t.Errorf("ProxyNarrowState = %v, want ErrNarrowUnsupported", err)
 			}
-			if _, err := d.NarrowProxy(context.Background(), ref, []string{"a.example"}); !errors.Is(err, runner.ErrNarrowUnsupported) {
+			if _, err := d.NarrowProxy(context.Background(), ref, runner.ProxyNarrowing{Denies: []string{"a.example"}}); !errors.Is(err, runner.ErrNarrowUnsupported) {
 				t.Errorf("NarrowProxy = %v, want ErrNarrowUnsupported", err)
 			}
 			if ex.calls != 0 {
@@ -234,7 +234,7 @@ func TestNarrowProxy_ExitCodeMapping(t *testing.T) {
 			narrowProxyPod(t, cs, runID, true, true)
 			ex := &narrowExecutor{stdout: tc.stdout, stderr: tc.stderr, err: tc.err}
 			d.execFactory = ex.execFactory
-			got, err := d.NarrowProxy(context.Background(), agentPodName(runID), []string{"a.example"})
+			got, err := d.NarrowProxy(context.Background(), agentPodName(runID), runner.ProxyNarrowing{Denies: []string{"a.example"}})
 			if tc.wantErr != nil {
 				if !errors.Is(err, tc.wantErr) {
 					t.Fatalf("NarrowProxy = %+v, %v; want %v", got, err, tc.wantErr)
@@ -268,7 +268,7 @@ func TestNarrowProxy_ExecTargetsTheProxyContainer(t *testing.T) {
 	ex := &narrowExecutor{stdout: ok}
 	d.execFactory = ex.execFactory
 	start := time.Now()
-	if _, err := d.NarrowProxy(context.Background(), ref, []string{"a.example", "*.b.example"}); err != nil {
+	if _, err := d.NarrowProxy(context.Background(), ref, runner.ProxyNarrowing{Denies: []string{"a.example", "*.b.example"}}); err != nil {
 		t.Fatalf("NarrowProxy: %v", err)
 	}
 	if ex.podName != proxyPodName(runID) || ex.container != proxyContainerName {
@@ -360,7 +360,7 @@ func TestNarrowProxy_ClosesStdinAfterTheRequest(t *testing.T) {
 			stdin string
 		}{
 			{"narrow", func(ctx context.Context) (runner.ProxyNarrowState, error) {
-				return d.NarrowProxy(ctx, ref, []string{"a.example"})
+				return d.NarrowProxy(ctx, ref, runner.ProxyNarrowing{Denies: []string{"a.example"}})
 			}, `{"deny":["a.example"]}`},
 			{"probe", func(ctx context.Context) (runner.ProxyNarrowState, error) { return d.ProxyNarrowState(ctx, ref) }, `{"deny":[]}`},
 		} {
@@ -407,4 +407,42 @@ type seqExecutor struct {
 func (s *seqExecutor) execFactory(string, string, []string, bool, bool) (remotecommand.Executor, error) {
 	s.calls++
 	return &narrowExecutor{stdout: s.outs[s.calls-1]}, nil
+}
+
+// A hold goes to the proxy on the same stdin line as the deny list, which stays an empty list when there is none.
+func TestNarrowExecSendsBudgetHold(t *testing.T) {
+	d, cs := newTestDriver(t, Config{})
+	runID := uuid.New()
+	narrowProxyPod(t, cs, runID, true, true)
+	ex := &narrowExecutor{stdout: narrowJSON(t, proxy.NarrowAnswer{State: "applied", ConfigSHA256: "cfg"})}
+	d.execFactory = ex.execFactory
+	hold := &proxy.BudgetHold{Cause: proxy.BudgetHoldTree}
+	if _, err := d.NarrowProxy(context.Background(), agentPodName(runID), runner.ProxyNarrowing{BudgetHold: hold}); err != nil {
+		t.Fatalf("NarrowProxy with a hold: %v", err)
+	}
+	var got struct {
+		Deny       []string          `json:"deny"`
+		BudgetHold *proxy.BudgetHold `json:"budget_hold"`
+	}
+	if err := json.Unmarshal([]byte(ex.gotStdin), &got); err != nil || got.Deny == nil || len(got.Deny) != 0 ||
+		got.BudgetHold == nil || got.BudgetHold.Cause != proxy.BudgetHoldTree || !strings.Contains(ex.gotStdin, `"deny":[]`) {
+		t.Errorf("stdin = %q (%v), want an empty deny list and the hold", ex.gotStdin, err)
+	}
+	// A probe sends no hold.
+	probe := &narrowExecutor{stdout: narrowJSON(t, proxy.NarrowAnswer{State: "current"})}
+	d.execFactory = probe.execFactory
+	if _, err := d.ProxyNarrowState(context.Background(), agentPodName(runID)); err != nil || strings.Contains(probe.gotStdin, "budget_hold") {
+		t.Errorf("probe stdin = %q (%v), want no hold", probe.gotStdin, err)
+	}
+}
+
+// The proxy's Holds and BudgetHold come back in the state.
+func TestNarrowResultCopiesHolds(t *testing.T) {
+	hold := &proxy.BudgetHold{Cause: proxy.BudgetHoldTree}
+	out := &cappedBuffer{max: proxy.MaxNarrowMessageBytes}
+	out.buf.WriteString(narrowJSON(t, proxy.NarrowAnswer{State: "current", Holds: true, BudgetHold: hold}))
+	st, err := narrowResult(nil, out, &cappedBuffer{max: narrowStderrBytes})
+	if err != nil || !st.Holds || st.BudgetHold == nil || st.BudgetHold.Cause != proxy.BudgetHoldTree {
+		t.Errorf("narrowResult = %+v, %v; want Holds and the hold", st, err)
+	}
 }

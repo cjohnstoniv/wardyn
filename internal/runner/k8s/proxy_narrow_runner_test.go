@@ -169,7 +169,7 @@ func TestNarrowProxy_RunnerNoRecordIsUnsupportedBeforeTheApply(t *testing.T) {
 		t.Errorf("ProxyNarrowState with no record = %v, want ErrNarrowUnsupported", err)
 	}
 	ex.calls, ex.gotStdin = 0, ""
-	if _, err := h.d.NarrowProxy(context.Background(), ref, []string{"a.example"}); !errors.Is(err, runner.ErrNarrowUnsupported) {
+	if _, err := h.d.NarrowProxy(context.Background(), ref, runner.ProxyNarrowing{Denies: []string{"a.example"}}); !errors.Is(err, runner.ErrNarrowUnsupported) {
 		t.Errorf("NarrowProxy with no record = %v, want ErrNarrowUnsupported", err)
 	}
 	if ex.calls != 1 || ex.gotStdin != `{"deny":[]}` {
@@ -184,7 +184,7 @@ func TestNarrowProxy_RunnerBaseMismatchBeforeTheApply(t *testing.T) {
 	recordBase(t, h, "recorded")
 	ex := &narrowExecutor{stdout: answerWithBase(t, "other", false)}
 	h.d.execFactory = ex.execFactory
-	if _, err := h.d.NarrowProxy(context.Background(), agentPodName(h.runID), []string{"a.example"}); !errors.Is(err, runner.ErrNarrowUnsupported) {
+	if _, err := h.d.NarrowProxy(context.Background(), agentPodName(h.runID), runner.ProxyNarrowing{Denies: []string{"a.example"}}); !errors.Is(err, runner.ErrNarrowUnsupported) {
 		t.Errorf("NarrowProxy with a mismatched base = %v, want ErrNarrowUnsupported", err)
 	}
 	if ex.calls != 1 {
@@ -199,7 +199,7 @@ func TestNarrowProxy_RunnerBaseMismatchOnTheApplyIsUncertain(t *testing.T) {
 	recordBase(t, h, "recorded")
 	seq := &seqExecutor{outs: []string{answerWithBase(t, "recorded", false), answerWithBase(t, "other", true)}}
 	h.d.execFactory = seq.execFactory
-	_, err := h.d.NarrowProxy(context.Background(), agentPodName(h.runID), []string{"a.example"})
+	_, err := h.d.NarrowProxy(context.Background(), agentPodName(h.runID), runner.ProxyNarrowing{Denies: []string{"a.example"}})
 	if !errors.Is(err, runner.ErrNarrowUncertain) {
 		t.Fatalf("NarrowProxy = %v, want ErrNarrowUncertain", err)
 	}
@@ -222,7 +222,7 @@ func TestNarrowProxy_RunnerMatchIsBaseChecked(t *testing.T) {
 	}
 	seq := &seqExecutor{outs: []string{answerWithBase(t, "recorded", false), answerWithBase(t, "recorded", true)}}
 	h.d.execFactory = seq.execFactory
-	st, err = h.d.NarrowProxy(context.Background(), ref, []string{"a.example"})
+	st, err = h.d.NarrowProxy(context.Background(), ref, runner.ProxyNarrowing{Denies: []string{"a.example"}})
 	if err != nil || !st.BaseChecked || !st.Changed || st.ConfigSHA256 != "cfg" {
 		t.Errorf("NarrowProxy = %+v, %v; want BaseChecked, Changed and the answered hash", st, err)
 	}
@@ -248,8 +248,11 @@ func TestNarrowProxy_NothingSentWhenNoExecRan(t *testing.T) {
 			ex := &narrowExecutor{}
 			d.execFactory = ex.execFactory
 			for name, call := range map[string]func() error{
-				"probe":  func() error { _, err := d.ProxyNarrowState(context.Background(), ref); return err },
-				"narrow": func() error { _, err := d.NarrowProxy(context.Background(), ref, []string{"a.example"}); return err },
+				"probe": func() error { _, err := d.ProxyNarrowState(context.Background(), ref); return err },
+				"narrow": func() error {
+					_, err := d.NarrowProxy(context.Background(), ref, runner.ProxyNarrowing{Denies: []string{"a.example"}})
+					return err
+				},
 			} {
 				err := call()
 				if !errors.Is(err, runner.ErrNarrowNotSent) || errors.Is(err, runner.ErrNarrowUncertain) {
@@ -271,7 +274,7 @@ func TestNarrowProxy_RunnerProbeFailureIsNotSent(t *testing.T) {
 	recordBase(t, h, "recorded")
 	ex := &narrowExecutor{err: errors.New("websocket: close 1006")}
 	h.d.execFactory = ex.execFactory
-	_, err := h.d.NarrowProxy(context.Background(), agentPodName(h.runID), []string{"a.example"})
+	_, err := h.d.NarrowProxy(context.Background(), agentPodName(h.runID), runner.ProxyNarrowing{Denies: []string{"a.example"}})
 	if !errors.Is(err, runner.ErrNarrowNotSent) || errors.Is(err, runner.ErrNarrowUncertain) {
 		t.Errorf("NarrowProxy with a failed probe = %v, want ErrNarrowNotSent and not Uncertain", err)
 	}
@@ -287,7 +290,7 @@ func TestNarrowProxy_ServerModeNeverProbesFirst(t *testing.T) {
 	narrowProxyPod(t, cs, runID, true, true)
 	ex := &narrowExecutor{stdout: answerWithBase(t, "anything", true)}
 	d.execFactory = ex.execFactory
-	st, err := d.NarrowProxy(context.Background(), agentPodName(runID), []string{"a.example"})
+	st, err := d.NarrowProxy(context.Background(), agentPodName(runID), runner.ProxyNarrowing{Denies: []string{"a.example"}})
 	if err != nil || st.BaseChecked {
 		t.Errorf("NarrowProxy = %+v, %v; want no error and BaseChecked false", st, err)
 	}

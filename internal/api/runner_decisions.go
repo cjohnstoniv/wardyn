@@ -77,6 +77,7 @@ func (s *Server) DecisionIngestFromRunner(ctx context.Context, runnerID uuid.UUI
 	if row.Decision.Usage != nil {
 		if usageStored {
 			s.metrics.modelTokens(*row.Decision.Usage)
+			s.holdTreeIfSpent(*event.RunID)
 		}
 		return nil
 	}

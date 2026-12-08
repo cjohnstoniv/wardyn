@@ -202,6 +202,7 @@ func (s *Server) ingestModelUsage(w http.ResponseWriter, r *http.Request, runID 
 	}
 	if stored {
 		s.metrics.modelTokens(*u)
+		s.holdTreeIfSpent(runID)
 	}
 	writeJSON(w, http.StatusAccepted, nil)
 }
