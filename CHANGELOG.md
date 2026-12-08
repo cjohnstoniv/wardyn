@@ -23,6 +23,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A person's suspension now ends the app sessions each server replica was reusing at once, instead of within 30 seconds, and `wardyn_revocation_seconds` times it on each replica (kind `suspend`).
 - With several replicas, a Mac or local window now holds the run's input on every replica, not only on the one that opened it. Opening one ends every browser desktop with control of the run, and a desktop opened meanwhile only watches. The open waits up to 3 seconds for the other replicas, and a window whose replica cannot reach the database for 4 seconds closes with reason `lease_lost`. A single replica is unchanged.
 - On a run this server starts, the egress proxy now has the audit record of a request kept before it sends one that carries an added credential, uses a method other than GET, HEAD or OPTIONS, was released by an approval, or opens a tunnel the proxy cannot read. When the record cannot be kept within 5 seconds, the proxy answers 503 with Retry-After and sends nothing. Needs the proxy image of this release or later; an older or unrecognised proxy image runs as before.
+- With `WARDYN_K8S_READONLY_ROOT` on, runs on this release's agent images (agent-base, agent-codex-cli and agent-aws-sso), pinned by digest in any registry, get a read-only root filesystem. Their home is copied from the image at pod start, and `/tmp` and `/var/tmp` stay writable.
 
 ### Fixed
 

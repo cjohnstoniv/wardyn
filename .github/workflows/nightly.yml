@@ -1345,7 +1345,7 @@ jobs:
   # purpose: emulated apt/npm is slow, and a timeout kill here would read as a
   # build break.
   #
-  # agent-claude-code is not a row here: it is never published (release.yml's `images`
+  # agent-claude-code is not a row here: it is never published (release.yml's `agent-images`
   # matrix says why), so it needs no staging, and agent-claude-code-native below
   # builds each architecture on a runner of that architecture instead of emulating arm64.
   # The proxy image is staged before the images that carry its digests, in a job of its own: a matrix row cannot
@@ -1465,10 +1465,261 @@ jobs:
           push-to-registry: true
 
 
-  buildx-smoke:
+  # The three agent images are staged before wardynd and wardyn-runnerd, as release.yml builds them: those two carry the
+  # digests of the agent images that passed readonly-conformance (internal/runner releaseReadOnlyRootImages). Its steps
+  # are buildx-smoke's, and guard 16 compares its build step with release.yml's agent-images.
+  agent-images:
     name: multi-arch build (${{ matrix.name }})
     runs-on: ubuntu-26.04
     needs: proxy-image
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # attest-build-provenance's OIDC token
+      attestations: write
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: agent-base
+            dockerfile: deploy/images/base/Dockerfile
+            build-args: ""
+            stage: "true"
+            gomod: "true"
+          - name: agent-codex-cli
+            dockerfile: deploy/images/codex-cli/Dockerfile
+            build-args: ""
+            stage: "true"
+            gomod: "true"
+          - name: agent-aws-sso
+            dockerfile: deploy/images/aws-sso/Dockerfile
+            build-args: ""
+            stage: "true"
+            gomod: "true"
+    steps:
+      - name: Pull Docker Hub images through mirror.gcr.io (Docker Hub 429s)
+        run: |
+          command -v dockerd >/dev/null || exit 0
+          f=/etc/docker/daemon.json
+          cur='{}'; [ -s "$f" ] && cur="$(sudo cat "$f")"
+          printf '%s' "$cur" | jq '. + {"registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee "$f" >/dev/null
+          # A SIGHUP reload resets the host-gateway address, so restart, then bring back any service container.
+          running="$(docker ps -q)"; sudo systemctl restart docker
+          [ -z "$running" ] || docker start $running >/dev/null
+          docker info --format '{{.RegistryConfig.Mirrors}}' | grep -q mirror.gcr.io
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        with:
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        if: needs.proxy-image.outputs.publish == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # The image builds read the module set this job already downloaded (the Go
+      # Dockerfiles' `gomodcache` build context) instead of each re-fetching every module
+      # from the proxy inside buildx, where one proxy stream error failed a whole build
+      # (#3469). The cache is this job's own fresh `go mod download` of the checked-out
+      # go.mod/go.sum, so it carries nothing the tree did not ask for, and each build runs
+      # `go mod verify` over it. release.yml keeps its cold fetch (DECISIONS-010.md:1137).
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: matrix.gomod == 'true'
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Fill the Go module cache for the image builds
+        id: gomod
+        if: matrix.gomod == 'true'
+        run: |
+          set -euo pipefail
+          for i in 1 2 3; do go mod download && break; [ "$i" -lt 3 ] || exit 1; sleep $((i*5)); done
+          echo "dir=$(go env GOMODCACHE)/cache/download" >> "$GITHUB_OUTPUT"
+      - name: Build both platforms (pushed to staging on a dispatch, discarded otherwise)
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: ${{ needs.proxy-image.outputs.publish == 'true' && matrix.stage == 'true' }}
+          platforms: linux/amd64,linux/arm64
+          provenance: false
+          build-args: ${{ matrix.build-args }}
+          build-contexts: ${{ matrix.gomod == 'true' && format('gomodcache={0}', steps.gomod.outputs.dir) || '' }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          tags: ghcr.io/cjohnstoniv/staging/${{ matrix.name }}:run-${{ github.run_id }}
+          # No cache-from or cache-to: a cached apt-get layer would ship stale Debian packages.
+      - name: Attest the staged digest's build provenance
+        if: needs.proxy-image.outputs.publish == 'true' && matrix.stage == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/cjohnstoniv/staging/${{ matrix.name }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+  # The staged agent images' digests, as one list for the builds after them, as release.yml's agent-ro-digests lists
+  # them: read back by the run's staging tag, each as `<name>=<index digest>` and then `<name>=<linux platform manifest
+  # digest>` per platform. wardynd and wardyn-runnerd stamp the list (internal/runner releaseReadOnlyRootImages). A run
+  # that stages nothing lists none.
+  agent-ro-digests:
+    name: List the staged agent images' digests
+    runs-on: ubuntu-26.04
+    needs: [proxy-image, agent-images]
+    timeout-minutes: 15
+    outputs:
+      agent_ro_digests: ${{ steps.digests.outputs.agent_ro_digests }}
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: digests
+        name: List the staged agent images' digests
+        if: needs.proxy-image.outputs.publish == 'true'
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          tag="run-${RUN_ID}"
+          list=""
+          for name in $(yq -r '.jobs["agent-images"].strategy.matrix.include[].name' .github/workflows/nightly.yml); do
+            repo="ghcr.io/cjohnstoniv/staging/${name}"
+            index="$(docker buildx imagetools inspect "${repo}:${tag}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+            digests="$(bash scripts/proxy-image-digests.sh "${repo}" "${index}" | sed -n 's/^proxy_digests=//p')"
+            [ -n "${digests}" ] || { echo "::error::no digests for ${repo}:${tag}"; exit 1; }
+            entries="$(sed "s/^/${name}=/; s/,/,${name}=/g" <<<"${digests}")"
+            list="${list:+${list},}${entries}"
+          done
+          echo "agent_ro_digests=${list}" >> "$GITHUB_OUTPUT"
+          echo "AGENT_RO_DIGESTS=${list}"
+
+  # Each staged agent image, pulled by its index digest from staging, runs on a real node with a read-only root
+  # filesystem and the writable mounts of its recipe, its home copied from the image
+  # (test/conformance/readonly_root_k8s_test.go, TestConformanceK8sReadOnlyRoot). wardynd and wardyn-runnerd are staged
+  # only after every image here passed, so the digests they stamp name images that ran this way. It is a watched job,
+  # so it is never skipped: a run that stages nothing only says so.
+  readonly-conformance:
+    runs-on: ubuntu-26.04
+    needs: [proxy-image, agent-images, agent-ro-digests]
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: read
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [agent-base, agent-codex-cli, agent-aws-sso]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - id: plan
+        name: Name the image to run
+        env:
+          NAME: ${{ matrix.name }}
+          PUSHED: ${{ needs.proxy-image.outputs.publish }}
+          RO_DIGESTS: ${{ needs.agent-ro-digests.outputs.agent_ro_digests }}
+          PROXY_DIGESTS: ${{ needs.proxy-image.outputs.proxy_digests }}
+        run: |
+          set -euo pipefail
+          if [ "${PUSHED}" != true ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "This run stages nothing, so there is no ${NAME} digest to run read-only."
+            exit 0
+          fi
+          index="$(awk -F= -v n="${NAME}" '$1 == n { print $2; exit }' <<<"${RO_DIGESTS//,/$'\n'}")"
+          proxy="${PROXY_DIGESTS%%,*}"
+          for d in "${index}" "${proxy}"; do
+            [[ "${d}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no index digest for ${NAME} in '${RO_DIGESTS}' or for the proxy image in '${PROXY_DIGESTS}'"; exit 1; }
+          done
+          {
+            echo "run=true"
+            echo "image=ghcr.io/cjohnstoniv/staging/${NAME}@${index}"
+            echo "proxy=ghcr.io/cjohnstoniv/staging/wardyn-proxy@${proxy}"
+          } >> "$GITHUB_OUTPUT"
+          echo "running ${NAME} read-only from ghcr.io/cjohnstoniv/staging/${NAME}@${index}"
+      - name: Free disk for the images and the kind node
+        if: steps.plan.outputs.run == 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
+          df -h /
+      - name: Log in to Docker Hub (skipped when the secret is absent, e.g. a fork)
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: steps.plan.outputs.run == 'true' && env.DOCKERHUB_USERNAME != ''
+        with:
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.plan.outputs.run == 'true'
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: ./.github/actions/nightly-go-cache
+        if: steps.plan.outputs.run == 'true'
+        with:
+          suite: k8s
+      - uses: ./.github/actions/kind-binary
+        if: steps.plan.outputs.run == 'true'
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        if: steps.plan.outputs.run == 'true'
+        with:
+          cluster_name: wardyn-readonly-root
+          config: deploy/kind/conformance-kind-config.yaml
+          wait: 90s
+      - name: Install Calico (single-file, version-pinned manifest, pod networking)
+        if: steps.plan.outputs.run == 'true'
+        run: |
+          kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.28.0/manifests/calico.yaml
+          kubectl -n kube-system rollout status daemonset/calico-node --timeout=180s
+          kubectl -n kube-system rollout status deployment/calico-kube-controllers --timeout=180s
+      - name: Label a PSS-restricted namespace for runs
+        if: steps.plan.outputs.run == 'true'
+        run: |
+          kubectl create namespace wardyn-conformance
+          kubectl label namespace wardyn-conformance \
+            pod-security.kubernetes.io/enforce=restricted \
+            pod-security.kubernetes.io/enforce-version=v1.30
+      - name: Repoint KUBECONFIG at the node's internal IP
+        if: steps.plan.outputs.run == 'true'
+        run: |
+          NODE_IP=$(kubectl get nodes wardyn-readonly-root-control-plane -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')
+          kind get kubeconfig --name wardyn-readonly-root --internal \
+            | sed "s/wardyn-readonly-root-control-plane:6443/${NODE_IP}:6443/" \
+            > "$RUNNER_TEMP/kubeconfig-internal.yaml"
+          echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig-internal.yaml" >> "$GITHUB_ENV"
+      # The node pulls both images by digest from the registry itself. `shell: bash` runs with pipefail, so tee does not
+      # hide a red test; a test that skipped is no pass, so the closing grep needs the PASS line.
+      - name: Run the image read-only
+        if: steps.plan.outputs.run == 'true'
+        env:
+          WARDYN_TEST_K8S: "1"
+          WARDYN_K8S_NAMESPACE: wardyn-conformance
+          WARDYN_PROXY_IMAGE: ${{ steps.plan.outputs.proxy }}
+          WARDYN_TEST_K8S_AGENT_IMAGE: ${{ steps.plan.outputs.image }}
+          WARDYN_TEST_K8S_READONLY_NAME: ${{ matrix.name }}
+        shell: bash
+        run: |
+          go test -tags k8s -count=1 -timeout 20m -v -run '^TestConformanceK8sReadOnlyRoot$' ./test/conformance/ 2>&1 | tee readonly-root.log
+          grep -E 'seeded home' readonly-root.log || echo "no seed size line in the log"
+          grep -qE '^--- PASS: TestConformanceK8sReadOnlyRoot ' readonly-root.log \
+            || { echo "::error::TestConformanceK8sReadOnlyRoot did not pass for ${WARDYN_TEST_K8S_READONLY_NAME}"; exit 1; }
+
+  buildx-smoke:
+    name: multi-arch build (${{ matrix.name }})
+    runs-on: ubuntu-26.04
+    needs: [proxy-image, agent-images, agent-ro-digests, readonly-conformance]
     timeout-minutes: 45
     permissions:
       contents: read
@@ -1488,6 +1739,7 @@ jobs:
               RELEASE_BUILD=true
               PROXY_DIGESTS=${{ needs.proxy-image.outputs.proxy_digests }}
               PROXY_CONFIG_DIGESTS=${{ needs.proxy-image.outputs.proxy_config_digests }}
+              AGENT_RO_DIGESTS=${{ needs.agent-ro-digests.outputs.agent_ro_digests }}
             stage: "true"
             gomod: "true"
           # The same recipe with the Go Cryptographic Module pinned to the
@@ -1501,6 +1753,7 @@ jobs:
               GOFIPS140=v1.0.0-c2097c7c
               PROXY_DIGESTS=${{ needs.proxy-image.outputs.proxy_digests }}
               PROXY_CONFIG_DIGESTS=${{ needs.proxy-image.outputs.proxy_config_digests }}
+              AGENT_RO_DIGESTS=${{ needs.agent-ro-digests.outputs.agent_ro_digests }}
             stage: "true"
             gomod: "true"
           - name: wardyn-runnerd
@@ -1509,21 +1762,7 @@ jobs:
               RELEASE_BUILD=true
               PROXY_DIGESTS=${{ needs.proxy-image.outputs.proxy_digests }}
               PROXY_CONFIG_DIGESTS=${{ needs.proxy-image.outputs.proxy_config_digests }}
-            stage: "true"
-            gomod: "true"
-          - name: agent-base
-            dockerfile: deploy/images/base/Dockerfile
-            build-args: ""
-            stage: "true"
-            gomod: "true"
-          - name: agent-codex-cli
-            dockerfile: deploy/images/codex-cli/Dockerfile
-            build-args: ""
-            stage: "true"
-            gomod: "true"
-          - name: agent-aws-sso
-            dockerfile: deploy/images/aws-sso/Dockerfile
-            build-args: ""
+              AGENT_RO_DIGESTS=${{ needs.agent-ro-digests.outputs.agent_ro_digests }}
             stage: "true"
             gomod: "true"
     steps:
@@ -1679,12 +1918,12 @@ jobs:
           docker run --rm "$img" agent-run --selftest
 
   # agent-vscode and agent-novnc build FROM the agent-base staged by
-  # buildx-smoke in this same run, by digest, so the tag a release promotes is
+  # agent-images in this same run, by digest, so the tag a release promotes is
   # built on the base it ships with. Dispatch only: there is nothing to build
   # them on when a scheduled run pushes no agent-base.
   buildx-smoke-ui-sandbox:
     name: multi-arch build (${{ matrix.name }})
-    needs: [buildx-smoke, proxy-image]
+    needs: [agent-images, buildx-smoke, proxy-image]
     if: needs.proxy-image.outputs.publish == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 45
@@ -3942,7 +4181,7 @@ jobs:
           if-no-files-found: error
 
   notify-new-lanes:
-    needs: [task-e2e-live, ssh-e2e-live, test-drive, ci-mode-dogfood, docker-tagged-live, byoi-e2e-live, ui-sandbox-e2e-live, proxy-image, buildx-smoke, agent-claude-code-native, buildx-smoke-ui-sandbox, buildx-smoke-ui-sandbox-signin, kind-sso-walk, kek-conformance, fuzz, gvisor-cc2-live, kind-sso-ado-walk, compose-sso-roles, daemon-proxy-secret-kind, provider-subscription-docker-pg, managed-settings-drift, runner-compat-walk, kind-survival-walk, k6-kind-conformance, k6-workload-e2e, kind-acceptance-walks, hybrid-walk, kind-upgrade-walk, ssh-editors-live, ai-gateway-kind, kind-node-restart, kind-agent-sandbox-keep-walk, released-agent-base-run, cp-outage-kind, kind-tetragon-enforce-qual]
+    needs: [task-e2e-live, ssh-e2e-live, test-drive, ci-mode-dogfood, docker-tagged-live, byoi-e2e-live, ui-sandbox-e2e-live, proxy-image, agent-images, agent-ro-digests, readonly-conformance, buildx-smoke, agent-claude-code-native, buildx-smoke-ui-sandbox, buildx-smoke-ui-sandbox-signin, kind-sso-walk, kek-conformance, fuzz, gvisor-cc2-live, kind-sso-ado-walk, compose-sso-roles, daemon-proxy-secret-kind, provider-subscription-docker-pg, managed-settings-drift, runner-compat-walk, kind-survival-walk, k6-kind-conformance, k6-workload-e2e, kind-acceptance-walks, hybrid-walk, kind-upgrade-walk, ssh-editors-live, ai-gateway-kind, kind-node-restart, kind-agent-sandbox-keep-walk, released-agent-base-run, cp-outage-kind, kind-tetragon-enforce-qual]
     # main only: a workflow_dispatch on any other branch must not post to the main-health issue.
     if: failure() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04

@@ -74,7 +74,10 @@ ARG RELEASE_BUILD=false
 # runner prove a mirror's copy of the proxy image is the release's. Empty by default.
 ARG PROXY_DIGESTS=
 ARG PROXY_CONFIG_DIGESTS=
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -tags docker,k8s -trimpath -ldflags "-X github.com/cjohnstoniv/wardyn/internal/version.releaseBuild=${RELEASE_BUILD} -X github.com/cjohnstoniv/wardyn/internal/runner.releaseProxyDigests=${PROXY_DIGESTS} -X github.com/cjohnstoniv/wardyn/internal/runner.releaseProxyConfigDigests=${PROXY_CONFIG_DIGESTS}" -o /out/wardyn-runnerd ./cmd/wardyn-runnerd
+# AGENT_RO_DIGESTS is this release's list of agent images verified with a read-only root filesystem, as in
+# Dockerfile.wardynd. Empty by default.
+ARG AGENT_RO_DIGESTS=
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -tags docker,k8s -trimpath -ldflags "-X github.com/cjohnstoniv/wardyn/internal/version.releaseBuild=${RELEASE_BUILD} -X github.com/cjohnstoniv/wardyn/internal/runner.releaseProxyDigests=${PROXY_DIGESTS} -X github.com/cjohnstoniv/wardyn/internal/runner.releaseProxyConfigDigests=${PROXY_CONFIG_DIGESTS} -X github.com/cjohnstoniv/wardyn/internal/runner.releaseReadOnlyRootImages=${AGENT_RO_DIGESTS}" -o /out/wardyn-runnerd ./cmd/wardyn-runnerd
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 

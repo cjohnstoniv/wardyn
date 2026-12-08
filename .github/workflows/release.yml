@@ -123,8 +123,8 @@ name: Release images
 # copies those exact digests to the release tags, then signs, scans and attests
 # them under this workflow's identity. A tag push takes the promote path when the
 # newest dispatched nightly on the tag's tree is green and under 23 hours old
-# (R9), and otherwise falls back to the build path (the `images` and
-# `images-ui-sandbox` jobs); preflight-green's `path` step decides and writes
+# (R9), and otherwise falls back to the build path (the `agent-images`,
+# `readonly-conformance`, `images` and `images-ui-sandbox` jobs); preflight-green's `path` step decides and writes
 # which one it took, and why, to the job summary.
 #
 # R9 has not been exercised on GitHub: promote last ran on 2026-08-27. The first
@@ -287,7 +287,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
-          watched="task-e2e-live ssh-e2e-live test-drive ci-mode-dogfood docker-tagged-live byoi-e2e-live ui-sandbox-e2e-live kind-sso-walk kek-conformance fuzz gvisor-cc2-live kind-sso-ado-walk compose-sso-roles daemon-proxy-secret-kind provider-subscription-docker-pg managed-settings-drift runner-compat-walk kind-survival-walk k6-kind-conformance k6-workload-e2e kind-acceptance-walks hybrid-walk kind-upgrade-walk ssh-editors-live ai-gateway-kind kind-node-restart kind-agent-sandbox-keep-walk released-agent-base-run cp-outage-kind kind-tetragon-enforce-qual"
+          watched="task-e2e-live ssh-e2e-live test-drive ci-mode-dogfood docker-tagged-live byoi-e2e-live ui-sandbox-e2e-live kind-sso-walk kek-conformance fuzz gvisor-cc2-live kind-sso-ado-walk compose-sso-roles daemon-proxy-secret-kind provider-subscription-docker-pg managed-settings-drift runner-compat-walk kind-survival-walk k6-kind-conformance k6-workload-e2e kind-acceptance-walks hybrid-walk kind-upgrade-walk ssh-editors-live ai-gateway-kind kind-node-restart kind-agent-sandbox-keep-walk released-agent-base-run cp-outage-kind kind-tetragon-enforce-qual agent-ro-digests readonly-conformance"
           echo "watched=${watched}" >> "$GITHUB_OUTPUT"
           choice=build
           if [ "$EVENT_NAME" = workflow_dispatch ]; then
@@ -600,10 +600,14 @@ jobs:
           if-no-files-found: error
 
 
-  images:
+  # The three published agent images are built, pushed and signed before wardynd and wardyn-runnerd, because those two
+  # carry the digests of the agent images that passed readonly-conformance (internal/runner
+  # releaseReadOnlyRootImages). A matrix row cannot wait on another row, so they are a job of their own, with the steps
+  # every `images` row has.
+  agent-images:
     name: build, push, sign (${{ matrix.name }})
     runs-on: ubuntu-26.04
-    needs: [preflight-green, proxy-image]
+    needs: preflight-green
     if: needs.preflight-green.outputs.path == 'build'
     # 60, not 30: the three agent rows run their apt-get/npm/installer steps
     # twice, one of those passes under arm64 emulation. A timeout kill here
@@ -624,37 +628,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: wardynd
-            dockerfile: deploy/compose/Dockerfile.wardynd
-            # RELEASE_BUILD=true stamps version.releaseBuild (internal/version)
-            # via the Dockerfile's own -ldflags -X, so the wardynd baked into this
-            # image reports the bare release, not `<version>+<commit>` — this job
-            # only runs from a `v*` tag push or a manual dispatch (see this
-            # workflow's `on:`), never from publish-image.yml's per-commit build.
-            build-args: |
-              GO_BUILD_TAGS=docker,k8s
-              RELEASE_BUILD=true
-              PROXY_DIGESTS=${{ needs.proxy-image.outputs.proxy_digests }}
-              PROXY_CONFIG_DIGESTS=${{ needs.proxy-image.outputs.proxy_config_digests }}
-          # wardynd with the Go Cryptographic Module pinned to the frozen
-          # snapshot CMVP certificate #5247 covers (docs/operations/secrets-and-keys.md).
-          # Same recipe, so same build-args as nightly.yml's staged row
-          # (test-repo-guards.sh guard 16); the pin lives only in these two rows.
-          - name: wardynd-fips
-            dockerfile: deploy/compose/Dockerfile.wardynd
-            build-args: |
-              GO_BUILD_TAGS=docker,k8s
-              RELEASE_BUILD=true
-              GOFIPS140=v1.0.0-c2097c7c
-              PROXY_DIGESTS=${{ needs.proxy-image.outputs.proxy_digests }}
-              PROXY_CONFIG_DIGESTS=${{ needs.proxy-image.outputs.proxy_config_digests }}
-          # The Kubernetes runner image (deploy/helm/wardyn-runnerd). RELEASE_BUILD as for wardynd.
-          - name: wardyn-runnerd
-            dockerfile: deploy/compose/Dockerfile.runnerd
-            build-args: |
-              RELEASE_BUILD=true
-              PROXY_DIGESTS=${{ needs.proxy-image.outputs.proxy_digests }}
-              PROXY_CONFIG_DIGESTS=${{ needs.proxy-image.outputs.proxy_config_digests }}
           # float-latest: "true" on the three agent-* rows below (W30-S1-2).
           # internal/api/runs_policy.go's agentImage() fallback — what a
           # freshly-installed daemon with no WARDYN_AGENT_IMAGES override
@@ -705,6 +678,360 @@ jobs:
             dockerfile: deploy/images/aws-sso/Dockerfile
             build-args: ""
             float-latest: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # binfmt_misc handlers so the agent images' target-arch RUN steps
+      # (apt-get / npm / the AWS CLI installer) execute under emulation. The Go
+      # compile stages do NOT use this — they cross-compile (see the header).
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Log in to Docker Hub (skipped when the secret is absent, e.g. a fork)
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: env.DOCKERHUB_USERNAME != ''
+        with:
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: "v2.6.4"
+      # Bare semver (v-prefix stripped), matching Chart.yaml's appVersion —
+      # same convention publish-image.yml uses for its own tag-triggered
+      # publish. Via env, not `${{ }}` inside the script body (this repo's own
+      # precedent — publish-image.yml's "Compute image tags" step).
+      - name: Compute the release tag
+        id: tag
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          tag="${REF_NAME#v}"
+          echo "tag=${tag//\//-}" >> "$GITHUB_OUTPUT"
+      # The semver tag only. `:latest` on the float-latest rows is written by the float-latest job below, after
+      # every image is pushed, so a patch to an older line cannot move it back.
+      - name: Compute the image tags
+        id: tags
+        env:
+          IMAGE_NAME: ghcr.io/cjohnstoniv/${{ matrix.name }}
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+        run: echo "tags=${IMAGE_NAME}:${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          # A dry run builds BOTH platforms and exports nothing. `load: true`
+          # cannot work here: the docker exporter refuses a manifest list, which
+          # is exactly what a multi-arch build produces. Building without an
+          # exporter still validates every Dockerfile and every RUN step, which is
+          # what this rehearsal is for.
+          push: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') }}
+          platforms: linux/amd64,linux/arm64
+          provenance: false
+          build-args: ${{ matrix.build-args }}
+          tags: ${{ steps.tags.outputs.tags }}
+      - name: Sign the pushed image (keyless, by digest)
+        if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
+        env:
+          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "${IMAGE_REF}"
+      # A signature proves WHO built the image and says nothing about what is
+      # inside it — yet a green cosign verify is routinely read as "supply chain
+      # verified". The attestation below is what makes the signature say anything
+      # about contents, and it is what an enterprise scanner can actually consume.
+      #
+      # syft is pointed at the PUSHED DIGEST, not at the source tree. `syft .`
+      # (a source-tree scan) describes something nobody can pull: it omits every
+      # apt package in the base image and every globally-installed npm CLI, which
+      # is exactly where the non-permissive components live.
+      - name: SBOM for the pushed digest
+        env:
+          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.build.outputs.digest }}
+          SYFT_VERSION: v1.46.0
+          SYFT_SHA256: d654f678b709eb53c393d38519d5ed7d2e57205529404018614cfefa0fb2b5ca
+        run: |
+          curl -sSfL --retry 20 --retry-all-errors --retry-max-time 300 --retry-delay 10 --connect-timeout 20 -o "${RUNNER_TEMP}/syft.tar.gz" \
+            "https://github.com/anchore/syft/releases/download/${SYFT_VERSION}/syft_${SYFT_VERSION#v}_linux_amd64.tar.gz"
+          echo "${SYFT_SHA256}  ${RUNNER_TEMP}/syft.tar.gz" | sha256sum -c -
+          sudo tar -xzf "${RUNNER_TEMP}/syft.tar.gz" -C /usr/local/bin syft
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            # Nothing was pushed, so there is no digest to scan. The UI-lockfile
+            # half needs no image and is the half that shipped broken, so a dry
+            # run still exercises it and its assertion.
+            if [[ "${{ matrix.name }}" == wardynd* ]]; then
+              syft dir:ui -o cyclonedx-json > ui-sbom.json
+              n=$(jq '[.components[]|select(.purl//""|startswith("pkg:npm"))]|length' ui-sbom.json)
+              test "$n" -gt 0 || { echo "dry run: syft dir:ui found zero npm packages"; exit 1; }
+              echo "dry run: ui lockfile scan found $n npm packages"
+            fi
+            echo '{"components":[]}' > "sbom-${{ matrix.name }}.cdx.json"
+            exit 0
+          fi
+          syft "registry:${IMAGE_REF}" -o cyclonedx-json > "sbom-${{ matrix.name }}.cdx.json"
+          # A scan that finds nothing is a scan that ran against the wrong thing. Checked on the image's own scan,
+          # before the lockfile entries are merged in below: those alone would satisfy it.
+          test "$(jq '.components | length' "sbom-${{ matrix.name }}.cdx.json")" -gt 0 \
+            || { echo "SBOM for ${IMAGE_REF} has zero components — refusing to attest it"; exit 1; }
+          # wardynd embeds the console as a Vite bundle, which strips every
+          # package.json — so scanning the IMAGE finds zero npm packages however
+          # you point it, and the whole frontend dependency tree is invisible.
+          # Scanning the image instead of the source tree fixed the OS-package
+          # blindness; it did nothing for this. The lockfile is the only place
+          # those versions still exist, so merge a lockfile-derived scan in.
+          if [[ "${{ matrix.name }}" == wardynd* ]]; then
+            syft dir:ui -o cyclonedx-json > ui-sbom.json
+            jq -s '.[0].components += [.[1].components[] | select(.purl // "" | startswith("pkg:npm"))] | .[0]' \
+              "sbom-${{ matrix.name }}.cdx.json" ui-sbom.json > merged.json
+            mv merged.json "sbom-${{ matrix.name }}.cdx.json"
+            test "$(jq '[.components[]|select(.purl//""|startswith("pkg:npm"))]|length' "sbom-${{ matrix.name }}.cdx.json")" -gt 0 \
+              || { echo "wardynd SBOM still reports zero npm packages after the merge"; exit 1; }
+          fi
+      - name: Attest the SBOM to the digest
+        if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
+        env:
+          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.build.outputs.digest }}
+        run: cosign attest --yes --type cyclonedx --predicate "sbom-${{ matrix.name }}.cdx.json" "${IMAGE_REF}"
+      # Build provenance: how it was built, not merely who signed it. Separate
+      # from cosign because this is the format GitHub's own verification consumes.
+      - name: Attest build provenance
+        if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/cjohnstoniv/${{ matrix.name }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+      - name: Upload the SBOM for the release-assets job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sbom-${{ matrix.name }}
+          path: sbom-${{ matrix.name }}.cdx.json
+          if-no-files-found: error
+
+  # The pushed agent images' digests, as one list for the builds after them. A matrix job's output is whatever its last
+  # leg wrote, so the images are read back here by their release tag, each as `<name>=<index digest>` and then
+  # `<name>=<linux platform manifest digest>` per platform (scripts/proxy-image-digests.sh, the proxy image's own
+  # reader, fails unless each image is exactly linux/amd64 and linux/arm64 with an image config). wardynd and
+  # wardyn-runnerd stamp the list (internal/runner releaseReadOnlyRootImages). Each index digest is first verified against this
+  # workflow's signature. A dry run pushed nothing, so it lists none.
+  agent-ro-digests:
+    name: List the agent images' digests
+    runs-on: ubuntu-26.04
+    needs: [preflight-green, agent-images]
+    if: needs.preflight-green.outputs.path == 'build'
+    timeout-minutes: 15
+    outputs:
+      agent_ro_digests: ${{ steps.digests.outputs.agent_ro_digests }}
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: "v2.6.4"
+      - id: digests
+        name: List the pushed agent images' digests
+        if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+        run: |
+          set -euo pipefail
+          tag="${REF_NAME#v}"
+          tag="${tag//\//-}"
+          list=""
+          for name in $(yq -r '.jobs["agent-images"].strategy.matrix.include[].name' .github/workflows/release.yml); do
+            repo="ghcr.io/cjohnstoniv/${name}"
+            index="$(docker buildx imagetools inspect "${repo}:${tag}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+            # Only a digest this workflow signed is stamped: a tag moved since the push would read back one it did not.
+            [[ "${index}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no index digest for ${repo}:${tag} (got '${index}')"; exit 1; }
+            cosign verify "${repo}@${index}" \
+              --certificate-identity "https://github.com/${WORKFLOW_REF}" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
+            digests="$(bash scripts/proxy-image-digests.sh "${repo}" "${index}" | sed -n 's/^proxy_digests=//p')"
+            [ -n "${digests}" ] || { echo "::error::no digests for ${repo}:${tag}"; exit 1; }
+            entries="$(sed "s/^/${name}=/; s/,/,${name}=/g" <<<"${digests}")"
+            list="${list:+${list},}${entries}"
+          done
+          echo "agent_ro_digests=${list}" >> "$GITHUB_OUTPUT"
+          echo "AGENT_RO_DIGESTS=${list}"
+
+  # Each published agent image, pulled by its index digest from the registry it was just pushed to, runs on a real
+  # node with a read-only root filesystem and the writable mounts of its recipe, its home copied from the image
+  # (test/conformance/readonly_root_k8s_test.go, TestConformanceK8sReadOnlyRoot). wardynd and wardyn-runnerd are built
+  # only after every image here passed, so the digests they stamp name images that ran this way. The job is never
+  # skipped: a dry run pushed nothing, so its steps only say that.
+  readonly-conformance:
+    runs-on: ubuntu-26.04
+    needs: [preflight-green, proxy-image, agent-images, agent-ro-digests]
+    if: needs.preflight-green.outputs.path == 'build'
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: read
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [agent-base, agent-codex-cli, agent-aws-sso]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - id: plan
+        name: Name the image to run
+        env:
+          NAME: ${{ matrix.name }}
+          PUSHED: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') }}
+          RO_DIGESTS: ${{ needs.agent-ro-digests.outputs.agent_ro_digests }}
+          PROXY_DIGESTS: ${{ needs.proxy-image.outputs.proxy_digests }}
+        run: |
+          set -euo pipefail
+          if [ "${PUSHED}" != true ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "A dry run pushed nothing, so there is no ${NAME} digest to run read-only."
+            exit 0
+          fi
+          index="$(awk -F= -v n="${NAME}" '$1 == n { print $2; exit }' <<<"${RO_DIGESTS//,/$'\n'}")"
+          proxy="${PROXY_DIGESTS%%,*}"
+          for d in "${index}" "${proxy}"; do
+            [[ "${d}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no index digest for ${NAME} in '${RO_DIGESTS}' or for the proxy image in '${PROXY_DIGESTS}'"; exit 1; }
+          done
+          {
+            echo "run=true"
+            echo "image=ghcr.io/cjohnstoniv/${NAME}@${index}"
+            echo "proxy=ghcr.io/cjohnstoniv/wardyn-proxy@${proxy}"
+          } >> "$GITHUB_OUTPUT"
+          echo "running ${NAME} read-only from ghcr.io/cjohnstoniv/${NAME}@${index}"
+      - name: Free disk for the images and the kind node
+        if: steps.plan.outputs.run == 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
+          df -h /
+      - name: Log in to Docker Hub (skipped when the secret is absent, e.g. a fork)
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: steps.plan.outputs.run == 'true' && env.DOCKERHUB_USERNAME != ''
+        with:
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.plan.outputs.run == 'true'
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: ./.github/actions/kind-binary
+        if: steps.plan.outputs.run == 'true'
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        if: steps.plan.outputs.run == 'true'
+        with:
+          cluster_name: wardyn-readonly-root
+          config: deploy/kind/conformance-kind-config.yaml
+          wait: 90s
+      - name: Install Calico (single-file, version-pinned manifest, pod networking)
+        if: steps.plan.outputs.run == 'true'
+        run: |
+          kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.28.0/manifests/calico.yaml
+          kubectl -n kube-system rollout status daemonset/calico-node --timeout=180s
+          kubectl -n kube-system rollout status deployment/calico-kube-controllers --timeout=180s
+      - name: Label a PSS-restricted namespace for runs
+        if: steps.plan.outputs.run == 'true'
+        run: |
+          kubectl create namespace wardyn-conformance
+          kubectl label namespace wardyn-conformance \
+            pod-security.kubernetes.io/enforce=restricted \
+            pod-security.kubernetes.io/enforce-version=v1.30
+      - name: Repoint KUBECONFIG at the node's internal IP
+        if: steps.plan.outputs.run == 'true'
+        run: |
+          NODE_IP=$(kubectl get nodes wardyn-readonly-root-control-plane -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')
+          kind get kubeconfig --name wardyn-readonly-root --internal \
+            | sed "s/wardyn-readonly-root-control-plane:6443/${NODE_IP}:6443/" \
+            > "$RUNNER_TEMP/kubeconfig-internal.yaml"
+          echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig-internal.yaml" >> "$GITHUB_ENV"
+      # The node pulls both images by digest from the registry itself. `shell: bash` runs with pipefail, so tee does not
+      # hide a red test; a test that skipped is no pass, so the closing grep needs the PASS line.
+      - name: Run the image read-only
+        if: steps.plan.outputs.run == 'true'
+        env:
+          WARDYN_TEST_K8S: "1"
+          WARDYN_K8S_NAMESPACE: wardyn-conformance
+          WARDYN_PROXY_IMAGE: ${{ steps.plan.outputs.proxy }}
+          WARDYN_TEST_K8S_AGENT_IMAGE: ${{ steps.plan.outputs.image }}
+          WARDYN_TEST_K8S_READONLY_NAME: ${{ matrix.name }}
+        shell: bash
+        run: |
+          go test -tags k8s -count=1 -timeout 20m -v -run '^TestConformanceK8sReadOnlyRoot$' ./test/conformance/ 2>&1 | tee readonly-root.log
+          grep -E 'seeded home' readonly-root.log || echo "no seed size line in the log"
+          grep -qE '^--- PASS: TestConformanceK8sReadOnlyRoot ' readonly-root.log \
+            || { echo "::error::TestConformanceK8sReadOnlyRoot did not pass for ${WARDYN_TEST_K8S_READONLY_NAME}"; exit 1; }
+
+  images:
+    name: build, push, sign (${{ matrix.name }})
+    runs-on: ubuntu-26.04
+    needs: [preflight-green, proxy-image, agent-images, agent-ro-digests, readonly-conformance]
+    if: needs.preflight-green.outputs.path == 'build'
+    # 60, as for agent-images: a timeout kill here would read as a build break — the one failure a release must not
+    # fake.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # cosign keyless signing (Fulcio/Rekor OIDC exchange)
+      # attest-build-provenance writes to the repo's attestations API, which is a
+      # SEPARATE scope from id-token — without it the action gets far enough to
+      # generate the statement and then fails with "Resource not accessible by
+      # integration", after the image has already been pushed and signed.
+      attestations: write
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: wardynd
+            dockerfile: deploy/compose/Dockerfile.wardynd
+            # RELEASE_BUILD=true stamps version.releaseBuild (internal/version)
+            # via the Dockerfile's own -ldflags -X, so the wardynd baked into this
+            # image reports the bare release, not `<version>+<commit>` — this job
+            # only runs from a `v*` tag push or a manual dispatch (see this
+            # workflow's `on:`), never from publish-image.yml's per-commit build.
+            build-args: |
+              GO_BUILD_TAGS=docker,k8s
+              RELEASE_BUILD=true
+              PROXY_DIGESTS=${{ needs.proxy-image.outputs.proxy_digests }}
+              PROXY_CONFIG_DIGESTS=${{ needs.proxy-image.outputs.proxy_config_digests }}
+              AGENT_RO_DIGESTS=${{ needs.agent-ro-digests.outputs.agent_ro_digests }}
+          # wardynd with the Go Cryptographic Module pinned to the frozen
+          # snapshot CMVP certificate #5247 covers (docs/operations/secrets-and-keys.md).
+          # Same recipe, so same build-args as nightly.yml's staged row
+          # (test-repo-guards.sh guard 16); the pin lives only in these two rows.
+          - name: wardynd-fips
+            dockerfile: deploy/compose/Dockerfile.wardynd
+            build-args: |
+              GO_BUILD_TAGS=docker,k8s
+              RELEASE_BUILD=true
+              GOFIPS140=v1.0.0-c2097c7c
+              PROXY_DIGESTS=${{ needs.proxy-image.outputs.proxy_digests }}
+              PROXY_CONFIG_DIGESTS=${{ needs.proxy-image.outputs.proxy_config_digests }}
+              AGENT_RO_DIGESTS=${{ needs.agent-ro-digests.outputs.agent_ro_digests }}
+          # The Kubernetes runner image (deploy/helm/wardyn-runnerd). RELEASE_BUILD as for wardynd.
+          - name: wardyn-runnerd
+            dockerfile: deploy/compose/Dockerfile.runnerd
+            build-args: |
+              RELEASE_BUILD=true
+              PROXY_DIGESTS=${{ needs.proxy-image.outputs.proxy_digests }}
+              PROXY_CONFIG_DIGESTS=${{ needs.proxy-image.outputs.proxy_config_digests }}
+              AGENT_RO_DIGESTS=${{ needs.agent-ro-digests.outputs.agent_ro_digests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # binfmt_misc handlers so the agent images' target-arch RUN steps
@@ -853,24 +1180,25 @@ jobs:
           if-no-files-found: error
 
   # The vscode/novnc UI-sandbox images (agent-vscode, agent-novnc, #141). Not
-  # two more rows on `images` above: both build-args need the agent-base ref
+  # two more rows on `agent-images` above: both build-args need the agent-base ref
   # THAT job just pushed, and a matrix row cannot `needs:` a sibling row in the
   # same job — GitHub Actions has no per-row ordering, only per-job. So this
-  # job carries `needs: images` and waits for the whole matrix above (there is
-  # no way to wait on agent-base alone; wardynd/wardyn-proxy/agent-codex-cli/
-  # agent-aws-sso finish alongside it).
+  # job carries `needs: agent-images` and waits for the whole matrix above (there is
+  # no way to wait on agent-base alone; agent-codex-cli/agent-aws-sso finish
+  # alongside it). It waits for `images` too, so a release builds nothing on
+  # an agent-base whose wardynd and runner images failed.
   #
   # BASE_IMAGE, on a real tag push, is the JUST-PUSHED ghcr ref at the SAME
-  # release tag — not `:local` (nothing `images` built is loaded into this
+  # release tag — not `:local` (nothing `agent-images` built is loaded into this
   # job's runner; separate jobs are separate VMs with no shared docker
   # daemon), and not agent-base's own `:latest` float there, because pinning
   # the exact tag means a real vscode/novnc pull can never silently resolve
   # an OLDER agent-base than the one this release actually cut.
   # The "Compute the base-image ref" step then resolves that tag to its digest,
   # cosign-verifies the digest against this workflow's identity, and builds on
-  # the digest, so a tag moved after `images` pushed it cannot change the base.
+  # the digest, so a tag moved after `agent-images` pushed it cannot change the base.
   #
-  # Under `workflow_dispatch -f dry_run=true`, though, `images` above pushes
+  # Under `workflow_dispatch -f dry_run=true`, though, `agent-images` above pushes
   # nothing (`push: false`), so the exact-tag ref never exists to pull — a
   # dispatch off a branch has no `agent-base:<branch-name>` and a dispatch off
   # an existing release tag still has no ref for a tag this job predates. The
@@ -881,7 +1209,7 @@ jobs:
   # a real tag push exercises.
   images-ui-sandbox:
     name: build, push, sign (${{ matrix.name }})
-    needs: [preflight-green, images]
+    needs: [preflight-green, agent-images, images]
     if: needs.preflight-green.outputs.path == 'build'
     runs-on: ubuntu-26.04
     # Same 60-minute floor as `images`, for the same reason (novnc alone is
@@ -908,7 +1236,7 @@ jobs:
     # a row's `base` names the image it builds FROM.
     steps: &ui_sandbox_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      # binfmt_misc handlers — see the `images` job's identical step for why.
+      # binfmt_misc handlers — see the `agent-images` job's identical step for why.
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
@@ -925,7 +1253,7 @@ jobs:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: "v2.6.4"
-      # Recomputed independently of the `images` job's own "Compute the release
+      # Recomputed independently of the `agent-images` job's own "Compute the release
       # tag" step: jobs run on separate VMs with no shared state except explicit
       # `needs:` outputs, and this value is pure function of github.ref_name, so
       # recomputing it here is simpler than wiring a cross-job output for it.
@@ -943,7 +1271,7 @@ jobs:
           RELEASE_TAG: ${{ steps.tag.outputs.tag }}
         run: echo "tags=${IMAGE_NAME}:${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
       # See the job comment above: the exact release tag only exists to pull
-      # once `images` has actually pushed it, which a dry run never does.
+      # once `agent-images` has actually pushed it, which a dry run never does.
       - name: Compute the base-image ref
         id: base
         env:
@@ -1079,7 +1407,7 @@ jobs:
       DIGESTS: ${{ needs.preflight-green.outputs.digests }}
       REF_NAME: ${{ github.ref_name }}
       PARALLEL: "4"
-      # The same ten rows as `images`, `images-ui-sandbox` and
+      # The same ten rows as `images`, `agent-images`, `proxy-image`, `images-ui-sandbox` and
       # `images-ui-sandbox-signin`, as YAML text so
       # that the `- name:` and `dockerfile:` greps in verify-release.sh,
       # check-image-pins.sh and gpl-source-offer.sh still read them (guard 16
@@ -1329,7 +1657,7 @@ jobs:
   float-latest:
     name: Float latest to the highest final release
     runs-on: ubuntu-26.04
-    needs: [preflight-green, images, images-ui-sandbox, images-ui-sandbox-signin, promote]
+    needs: [preflight-green, agent-images, images, images-ui-sandbox, images-ui-sandbox-signin, promote]
     # !failure() lets this run when the path choice skipped images or promote; any job that FAILED stops it.
     if: ${{ !cancelled() && !failure() }}
     timeout-minutes: 15
@@ -1783,7 +2111,7 @@ jobs:
     # !failure() lets this run when `images` or `promote` was skipped by the path
     # choice; any job that FAILED still stops it.
     if: ${{ !cancelled() && !failure() && inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') }}
-    needs: [preflight-green, images, images-ui-sandbox, images-ui-sandbox-signin, promote, chart, binaries, runner-pkg]
+    needs: [preflight-green, agent-images, images, images-ui-sandbox, images-ui-sandbox-signin, promote, chart, binaries, runner-pkg]
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
@@ -1841,7 +2169,7 @@ jobs:
           if [ "$RELEASE_PATH" = promote ]; then
             want=$(yq -r '.jobs.promote.env.IMAGES' ../.github/workflows/release.yml | yq 'length')
           else
-            want=$(yq '[.jobs.images.strategy.matrix.include[], .jobs["proxy-image"].strategy.matrix.include[], .jobs["images-ui-sandbox"].strategy.matrix.include[], .jobs["images-ui-sandbox-signin"].strategy.matrix.include[]] | length' ../.github/workflows/release.yml)
+            want=$(yq '[.jobs.images.strategy.matrix.include[], .jobs["agent-images"].strategy.matrix.include[], .jobs["proxy-image"].strategy.matrix.include[], .jobs["images-ui-sandbox"].strategy.matrix.include[], .jobs["images-ui-sandbox-signin"].strategy.matrix.include[]] | length' ../.github/workflows/release.yml)
           fi
           have=$(ls -1 sbom-*.cdx.json | wc -l)
           test "$have" -eq "$want" || { echo "expected $want image SBOMs, found $have"; ls -1; exit 1; }
