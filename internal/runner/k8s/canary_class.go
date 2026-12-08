@@ -51,15 +51,38 @@ type classVerdicts struct {
 }
 
 // classCheckLocks keep the checks of one class from overlapping: the re-check loop's, and the first check a
-// create runs when none has finished. The zero value is ready.
-type classCheckLocks [2]sync.Mutex
-
-func (l *classCheckLocks) of(c types.ConfinementClass) *sync.Mutex {
-	if c == types.CC3 {
-		return &l[1]
-	}
-	return &l[0]
+// create runs when none has finished. Each class has a one-slot semaphore a waiter takes under its own ctx, so a
+// create never waits on another check past its own deadline. publish serializes the write of a result into
+// classNetPol, which two classes' checks share. The zero value is ready.
+type classCheckLocks struct {
+	once    sync.Once
+	sems    [2]chan struct{}
+	publish sync.Mutex
 }
+
+func (l *classCheckLocks) sem(c types.ConfinementClass) chan struct{} {
+	l.once.Do(func() {
+		for i := range l.sems {
+			l.sems[i] = make(chan struct{}, 1)
+		}
+	})
+	if c == types.CC3 {
+		return l.sems[1]
+	}
+	return l.sems[0]
+}
+
+// acquire takes c's slot, or reports false once ctx ends first.
+func (l *classCheckLocks) acquire(ctx context.Context, c types.ConfinementClass) bool {
+	select {
+	case l.sem(c) <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (l *classCheckLocks) release(c types.ConfinementClass) { <-l.sem(c) }
 
 // classVerdict is the live verdict of k, and whether a check of it has finished.
 func (d *Driver) classVerdict(k classKey) (classVerdict, bool) {
@@ -103,9 +126,10 @@ func (d *Driver) recheckClasses(ctx context.Context, first bool) {
 // checkClass runs t's canary in ns and publishes the result; onlyFirst skips a class already checked there.
 // A check cut short by ctx is no evidence and changes nothing.
 func (d *Driver) checkClass(ctx context.Context, ns string, t canaryTarget, onlyFirst bool) {
-	mu := d.classLocks.of(t.class)
-	mu.Lock()
-	defer mu.Unlock()
+	if !d.classLocks.acquire(ctx, t.class) {
+		return // ctx ended before the class's other check did; no verdict follows, so the caller refuses
+	}
+	defer d.classLocks.release(t.class)
 	key := classKey{class: t.class, ns: ns}
 	if _, done := d.classVerdict(key); onlyFirst && done {
 		return
@@ -115,6 +139,7 @@ func (d *Driver) checkClass(ctx context.Context, ns string, t canaryTarget, only
 		return
 	}
 	now := d.now()
+	d.classLocks.publish.Lock() // another class's check may publish between this load and store
 	next := &classVerdicts{byKey: map[classKey]classVerdict{}}
 	if cur := d.classNetPol.Load(); cur != nil {
 		maps.Copy(next.byKey, cur.byKey)
@@ -123,6 +148,7 @@ func (d *Driver) checkClass(ctx context.Context, ns string, t canaryTarget, only
 	v := classVerdict{nsVerdict: advanceVerdict(prev.nsVerdict, verdict, now), reason: classCheckReason(verdict, err)}
 	next.byKey[key] = v
 	d.classNetPol.Store(next)
+	d.classLocks.publish.Unlock()
 
 	attrs := []any{slog.String("class", string(t.class)), slog.String("runtime_class", t.runtimeClass), slog.String("namespace", ns),
 		slog.String("result", stateOf(verdict).String()), slog.String("verdict", v.state.String()), slog.Time("checked_at", now)}
@@ -216,7 +242,7 @@ func (d *Driver) classNetPolRefusal(ctx context.Context, ns string, class types.
 		if cause == nil {
 			cause = errors.New("it did not run")
 		}
-		return fmt.Errorf("k8s: refusing a new %s sandbox in namespace %q: %w on that class's own nodes (RuntimeClass %q): its first check did not finish: %w",
+		return fmt.Errorf("k8s: refusing a new %s sandbox in namespace %q: %w on that class's own nodes (RuntimeClass %q): the class check did not finish: %w",
 			class, ns, errNetPolNotProven, rc, cause)
 	}
 	if !d.refuses(v.state) {
