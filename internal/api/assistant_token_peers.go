@@ -52,16 +52,21 @@ func (s *Server) refuseAssistantMintPeers(w http.ResponseWriter, r *http.Request
 	return false
 }
 
-// assistantStalePeer describes, for the log, the first session that may be a replica of a release before
-// assistantScopeFloor. A server label names its release, whatever role holds it. A label that begins as one but is
-// not, and a session of wardynd's own role whose label names no wardynd release (a wardynd before 0.10.2 sets none),
-// count as too old. A subcommand's label and another role's unlabelled client are not judged.
+// assistantStalePeer is stalePeerBelow at assistantScopeFloor.
 func assistantStalePeer(sessions []store.DBClientSession) (string, bool) {
+	return stalePeerBelow(sessions, assistantScopeFloor)
+}
+
+// stalePeerBelow describes, for the log, the first session that may be a replica of a release before floor. A server
+// label names its release, whatever role holds it. A label that begins as one but is not, and a session of wardynd's
+// own role whose label names no wardynd release (a wardynd before 0.10.2 sets none), count as too old. A subcommand's
+// label and another role's unlabelled client are not judged.
+func stalePeerBelow(sessions []store.DBClientSession, floor string) (string, bool) {
 	for _, c := range sessions {
 		kind, release, replica := store.ParseDBLabel(c.Label)
 		switch {
 		case kind == store.DBLabelServer:
-			if !releaseAtLeast(release, assistantScopeFloor) {
+			if !releaseAtLeast(release, floor) {
 				return fmt.Sprintf("replica %s runs %s", replica, release), true
 			}
 		case kind == store.DBLabelMalformed:

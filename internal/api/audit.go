@@ -77,7 +77,7 @@ func (s *Server) auditScope(w http.ResponseWriter, r *http.Request, writeEmpty f
 				writeErrorReason(w, http.StatusServiceUnavailable, reasonAuditScopeUnavailable, "the audit scope could not be determined; try again")
 				return nil, nil, false
 			}
-			owned = gerr == nil && run.CreatedBy == principalFromRequest(r)
+			owned = gerr == nil && run.CreatedBy == principalFromRequest(r) && apiRunsReach(r, run)
 		}
 		if !owned {
 			unit := s.unitAuditScopeFor(r, raw != "", run)

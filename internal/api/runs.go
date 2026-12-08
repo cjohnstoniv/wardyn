@@ -546,6 +546,7 @@ func newRunRow(ctx context.Context, in runRowInput) types.AgentRun {
 		BreakGlass:      breakGlassReason(ctx) != "",
 		CreatedVia:      createdVia(ctx),
 		CreatedViaActor: createdViaActor(ctx),
+		CreatedViaTrust: apiRunsTrustOf(ctx),
 		PortalDrives:    runMountsPortalDrive(f.drives),
 		// The pool binding is the run's own admission record: dispatch routes to exactly this target.
 		Placement: placed.Placement, PlacementFilled: placed.PlacementFilled, RunnerID: placed.RunnerID, EvidenceSource: placed.EvidenceSource,
@@ -671,6 +672,9 @@ func (s *Server) runCreateAuditData(ctx context.Context, a runCreateAudit) map[s
 	stampWindowsLicence(createData, f.windowsLaunch)
 	s.stampBreakGlass(ctx, a.runID, a.createdByType, a.createdBy, createData)
 	stampIdempotencyKey(ctx, createData)
+	if trust := apiRunsTrustOf(ctx); trust != nil {
+		createData["inbound_trust"] = trust.String()
+	}
 	if a.drafted != uuid.Nil {
 		stampDrafted(createData, a.drafted, a.draftedBy)
 	}
