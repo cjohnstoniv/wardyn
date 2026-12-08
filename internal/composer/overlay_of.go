@@ -47,6 +47,7 @@ func ceilingOverlayOf(c types.RunPolicySpec) types.CeilingOverlay {
 		ToolRules:           &c.ToolRules,
 		PushRules:           pushOverlayOf(c.PushRules),
 		HostRules:           hostRulesIfAny(c.HostRules),
+		ToolArgRules:        listIfAny(c.ToolArgRules),
 		AutoStopAfterSec:    positive(c.AutoStopAfterSec),
 	}
 	if c.AllowAllEgress {

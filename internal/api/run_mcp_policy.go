@@ -235,7 +235,7 @@ func mcpSandboxResources(authored, bound *types.ResourceLimits, limits types.Gov
 }
 
 // mcpOnlyKnobs is spec with every knob an MCP sandbox never holds emptied (mounts, repos, inspection, UI apps,
-// tool and push rules, any-branch pushes, the Azure DevOps and GitHub capabilities, the inner walls, the
+// tool, argument and push rules, any-branch pushes, the Azure DevOps and GitHub capabilities, the inner walls, the
 // desktop, the recording and grants), its class at least the run's and its lifetime never longer than the run's.
 func mcpOnlyKnobs(spec types.RunPolicySpec, run types.RunPolicySpec) types.RunPolicySpec {
 	out := types.RunPolicySpec{

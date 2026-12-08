@@ -201,6 +201,11 @@ type RunPolicySpec struct {
 	// only to a run already in `hold`, so a bad rule at worst asks more or refuses a call. Empty
 	// preserves today's behaviour.
 	ToolRules []ToolRule `json:"tool_rules,omitempty"`
+	// ToolArgRules refuses an MCP tool call by its arguments: each rule names one tool's exact name and the
+	// conditions its arguments must meet (eq, in, prefix, min, max on a JSON pointer). It only refuses: a
+	// call that passes is then decided by tool_rules as before, and the layers' rules are appended, never
+	// merged, so a layer can add a rule and never remove one. Evaluated proxy-side.
+	ToolArgRules []ToolArgRule `json:"tool_arg_rules,omitempty"`
 	// GitPushAnyBranch turns OFF branch-namespace confinement for THIS run's brokered pushes (GitHub
 	// App, opted-in git_pat and Azure DevOps Entra lanes). By default the broker forwards a push only
 	// under refs/heads/wardyn/<run-id>/, so an agent can't rewrite main — right for an autonomous run,
@@ -490,6 +495,7 @@ func (s RunPolicySpec) Clone() RunPolicySpec {
 		out.UIApps[i].Callers = append([]string(nil), s.UIApps[i].Callers...)
 	}
 	out.ToolRules = append([]ToolRule(nil), s.ToolRules...)
+	out.ToolArgRules = CloneToolArgRules(s.ToolArgRules)
 	out.AzureDevOpsCapabilities = append([]adoscope.Capability(nil), s.AzureDevOpsCapabilities...)
 	out.GitHubCapabilities = append([]ghscope.Capability(nil), s.GitHubCapabilities...)
 	if s.LLMInspection != nil {

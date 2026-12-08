@@ -299,6 +299,8 @@ var templatePolicyRules = []TemplateFieldRule{
 	carriedField("tool_rules", partRules, templateOmitOptional, templateEmptySame,
 		"No tool rules are added.").
 		in(templateSectionHarness, "harness"),
+	carriedField("tool_arg_rules", partRules, templateOmitOptional, templateEmptySame,
+		"No argument rules are added. A template's rules apply beside the rules of every other layer."),
 	carriedField("harness_inner_walls", partRules, templateOmitOptional, templateEmptySame,
 		"The harness's own walls are what its lane and autonomy level give."),
 	carriedField("recording", partRules, templateOmitOptional, templateEmptySame,
@@ -374,6 +376,8 @@ var templateNestedCarried = map[string]string{
 	"ServiceHealth":      "path interval_sec failure_threshold probe",
 	"StartFolder":        "kind attachment repo drive_id subpath",
 	"SecretOverride":     "secret_name host header format",
+	"ToolArgRule":        "tool when",
+	"ArgPredicate":       "arg op value",
 	"ToolRule":           "tool effect",
 	"UIApp":              "name port path inbound callers kind",
 	"WorkspaceMount":     "source target read_only",

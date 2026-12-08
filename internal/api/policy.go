@@ -199,6 +199,9 @@ func validatePolicySpecMode(spec types.RunPolicySpec, strict, resolveMounts bool
 	if err := types.ValidateHostRuleSets(spec.HostRules); err != nil {
 		return err
 	}
+	if err := types.ValidateToolArgRules(spec.ToolArgRules); err != nil {
+		return err
+	}
 	if err := validateAllowedMethods(spec.AllowedMethods); err != nil {
 		return err
 	}

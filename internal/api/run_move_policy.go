@@ -459,6 +459,7 @@ var moveSpecFields = map[string]moveFieldClass{
 	"UIApps":                  moveFieldKeep,
 	"Resources":               moveFieldKeep,
 	"ToolRules":               moveFieldRefuse,
+	"ToolArgRules":            moveFieldRefuse,
 	"GitPushAnyBranch":        moveFieldRefuse,
 	"PushRules":               moveFieldRefuse,
 	"AzureDevOpsCapabilities": moveFieldRefuse,

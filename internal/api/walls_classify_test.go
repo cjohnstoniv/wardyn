@@ -312,7 +312,7 @@ var classifyWriterPairs = classifyJoin(
 		"brokered:mcp:relay-down"),
 	classifyPairs("egress.deny", wallsToolRule,
 		"policy:tool-deny", "policy:tool-approve-each-unroutable", "policy:tool-approve-each-declined",
-		"brokered:mcp:tool-deny"),
+		"brokered:mcp:tool-deny", "policy:tool-arg-deny", "brokered:mcp:tool-arg-deny"),
 	classifyPairs("egress.deny", wallsRefused,
 		"vmnet:<reason>", "vmnet:not-http", "vmnet:first-flight-timeout", "vmnet:tunnel-limit",
 		"policy:denied", "policy:default-deny", "policy:method", "policy:port", "policy:require-tls",

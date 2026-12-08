@@ -637,6 +637,9 @@ func LoadConfigBytes(b []byte) (*Config, error) {
 	if err := c.validateHostRules(); err != nil {
 		return nil, err
 	}
+	if err := types.ValidateToolArgRules(c.Policy.ToolArgRules); err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
 	if err := c.EgressCandidate.validate(); err != nil {
 		return nil, err
 	}

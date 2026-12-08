@@ -10,6 +10,11 @@
       "remove_secrets",
       "tool_rules"
     ],
+    "ArgPredicate": [
+      "arg",
+      "op",
+      "value"
+    ],
     "CLIAWS": [
       "start_url",
       "sso_region",
@@ -324,6 +329,10 @@
       "drive_id",
       "subpath"
     ],
+    "ToolArgRule": [
+      "tool",
+      "when"
+    ],
     "ToolRule": [
       "tool",
       "effect"
@@ -569,6 +578,14 @@
       "meaning": "No tool rules are added.",
       "section": "harness",
       "keyed_by": "harness"
+    },
+    {
+      "name": "tool_arg_rules",
+      "part": "access_rules",
+      "omitted": "unset_optional",
+      "empty": "same_as_omitted",
+      "meaning": "No argument rules are added. A template's rules apply beside the rules of every other layer.",
+      "section": "run_wide"
     },
     {
       "name": "harness_inner_walls",

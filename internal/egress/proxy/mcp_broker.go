@@ -56,6 +56,9 @@ const (
 	// server's host on any lane but the broker's (evaluate).
 	ruleSourceMCPDirect = "brokered:mcp:direct"
 
+	// ruleSourceMCPToolArgDeny refuses a tools/call whose arguments fail a tool_arg_rules rule.
+	ruleSourceMCPToolArgDeny = "brokered:mcp:tool-arg-deny"
+
 	// mcpBlockedCode and mcpBlockedMessage are the JSON-RPC error a tools/call
 	// the run's rules block is answered with.
 	mcpBlockedCode    = -32001
@@ -401,7 +404,7 @@ func (x *mcpExchange) refuseBlockedCalls(w http.ResponseWriter, body []byte) boo
 	if !slices.ContainsFunc(msgs, func(m mcpMessage) bool {
 		return m.tool != "" && x.p.mcpCallEffect(x.harness, x.server.key, m.tool) == types.ToolDeny
 	}) {
-		return false
+		return x.refuseToolArgs(w, msgs, batch)
 	}
 	x.emit(egress.Deny, ruleSourceMCPToolDeny)
 	answerMCPRefused(w, msgs, batch, mcpBlockedMessage)

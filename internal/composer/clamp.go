@@ -95,6 +95,8 @@ func clamp(proposed, ceiling types.RunPolicySpec, limits types.GovernanceLimits,
 	warns = clampToolRules(&out, ceiling, warns)
 	// Host rules: the ceiling's sets appended to the proposal's, never merged (types.AppendHostRuleSets).
 	out.HostRules = types.AppendHostRuleSets(out.HostRules, ceiling.HostRules)
+	// Argument rules likewise: the ceiling's rules appended to the proposal's, never merged (types.AppendToolArgRules).
+	out.ToolArgRules = types.AppendToolArgRules(out.ToolArgRules, ceiling.ToolArgRules)
 
 	// Allowed domains: intersect to the ceiling's allowlist unless it allows all. An empty ceiling
 	// allowlist means default-deny — don't skip this block when empty, or the strictest posture leaks.
@@ -366,6 +368,7 @@ func cloneProposal(s types.RunPolicySpec) types.RunPolicySpec {
 	out.DeniedDomains = slices.Clone(s.DeniedDomains)
 	out.AllowedMethods = slices.Clone(s.AllowedMethods)
 	out.HostRules = types.CloneHostRuleSets(s.HostRules)
+	out.ToolArgRules = types.CloneToolArgRules(s.ToolArgRules)
 	out.UIApps = slices.Clone(s.UIApps)
 	for i := range out.UIApps {
 		out.UIApps[i].Callers = slices.Clone(s.UIApps[i].Callers)
