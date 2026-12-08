@@ -113,8 +113,9 @@ var auditHostReviewed = map[string]auditHostKeep{
 	"run.bedrock.configure":                      {[]string{"hosts", "aws_signing_host", "no_aws_host", "unsigned_host"}, keepSigning},
 	"run.ceiling.reassert":                       {[]string{"dropped_injection_hosts"}, keepEgress},
 	"run.component.attach":                       {[]string{"hosts"}, keepEgress},
-	"run.create": {[]string{"inline_policy", "policy_overlay", "spec"},
-		"a boolean, the overlay's key names, and the starting spec recorded with each mount source already <redacted>"},
+	"run.create": {[]string{"aws_signing_host", "inline_policy", "policy_overlay", "spec"},
+		"a boolean, the overlay's key names, and the starting spec recorded with each mount source already <redacted>; " +
+			"aws_signing_host, on a refusal under WARDYN_AWS_SIGV4_REQUIRED, is the lane host the proxy cannot sign for, " + keepEgress},
 	"run.drive.mount":                {[]string{"object"}, keepObject},
 	"run.egress.confine":             {[]string{"hosts"}, keepEgress},
 	"run.egress.edit":                {[]string{"denied_hosts", "removed_hosts"}, keepEgress},

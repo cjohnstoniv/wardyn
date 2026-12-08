@@ -145,19 +145,24 @@ func (s *Server) handlePutServiceGrantSecret(w http.ResponseWriter, r *http.Requ
 	}
 	s.dropServiceGrantCache(p.UID)
 	// The record is written whole, so a staged secret it held is gone, and so are the replaced value's dates.
-	extra := map[string]any{"operation": op}
-	if doc.SecretMeta[p.UID].StagedAt != nil {
-		extra["staged_dropped"] = true
-	}
 	s.finishServiceGrantSecretWrite(w, r, p, store.ServiceGrantSecretMeta{ValidUntil: utcTimePtr(body.ClientSecretValidUntil)},
-		withValidUntil(extra, body.ClientSecretValidUntil))
+		op, body.ClientSecretValidUntil, doc.SecretMeta[p.UID].StagedAt != nil)
 }
 
 // finishServiceGrantSecretWrite is the end of a route that changed the record: it stores the dates, then audits the
-// change. The record is already changed, so the success row is written whether or not the dates landed; a dates
+// change as op, with the end date the request gave (validUntil, or nil) and whether the write dropped a staged
+// secret. The record is already changed, so the success row is written whether or not the dates landed; a dates
 // failure marks the row "dates":"failed" and still answers 500. The row never carries a value.
-func (s *Server) finishServiceGrantSecretWrite(w http.ResponseWriter, r *http.Request, p types.ModelProvider, meta store.ServiceGrantSecretMeta, extra map[string]any) {
+func (s *Server) finishServiceGrantSecretWrite(w http.ResponseWriter, r *http.Request, p types.ModelProvider, meta store.ServiceGrantSecretMeta,
+	op string, validUntil *time.Time, stagedDropped bool) {
 	datesErr := s.putServiceGrantSecretMeta(r.Context(), p.UID, meta)
+	extra := map[string]any{"operation": op}
+	if validUntil != nil {
+		extra["client_secret_valid_until"] = validUntil.UTC().Format(time.RFC3339)
+	}
+	if stagedDropped {
+		extra["staged_dropped"] = true
+	}
 	if datesErr != nil {
 		extra["dates"] = "failed"
 	}
@@ -190,8 +195,7 @@ func (s *Server) stageServiceGrantSecret(w http.ResponseWriter, r *http.Request,
 	}
 	now := s.cfg.Now().UTC()
 	meta.StagedAt, meta.StagedValidUntil = &now, utcTimePtr(body.ClientSecretValidUntil)
-	s.finishServiceGrantSecretWrite(w, r, p, meta,
-		withValidUntil(map[string]any{"operation": serviceGrantSecretOpStage}, body.ClientSecretValidUntil))
+	s.finishServiceGrantSecretWrite(w, r, p, meta, serviceGrantSecretOpStage, body.ClientSecretValidUntil, false)
 }
 
 // handlePromoteServiceGrantSecret makes the staged secret the current one and drops the old current one. The
@@ -278,7 +282,7 @@ func (s *Server) settleStagedServiceGrantSecret(w http.ResponseWriter, r *http.R
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	s.finishServiceGrantSecretWrite(w, r, p, next, map[string]any{"operation": op})
+	s.finishServiceGrantSecretWrite(w, r, p, next, op, nil, false)
 }
 
 // putServiceGrantSecretMeta replaces the dates kept beside uid's record; a store without grants keeps none.
@@ -288,14 +292,6 @@ func (s *Server) putServiceGrantSecretMeta(ctx context.Context, uid string, meta
 		return nil
 	}
 	return gs.PutServiceGrantSecretMeta(ctx, uid, meta)
-}
-
-// withValidUntil adds the written end date to an audit row's data, when one was given.
-func withValidUntil(extra map[string]any, until *time.Time) map[string]any {
-	if until != nil {
-		extra["client_secret_valid_until"] = until.UTC().Format(time.RFC3339)
-	}
-	return extra
 }
 
 // utcTimePtr is t in UTC, or nil.
