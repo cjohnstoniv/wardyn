@@ -111,6 +111,33 @@ const (
 // brokered handler. Unknown /wardyn/... paths are 404.
 func (p *Proxy) handleLocalRoute(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
+	if p.handleBrokerOpRoute(w, r) {
+		return
+	}
+	switch {
+	case strings.HasPrefix(path, llmAnthropicPrefix):
+		p.handleLLMAnthropic(w, r)
+	case strings.HasPrefix(path, llmOpenAIPrefix):
+		p.handleLLMOpenAI(w, r)
+	case strings.HasPrefix(path, routeGitBroker):
+		p.handleGitBroker(w, r)
+	case strings.HasPrefix(path, routePATBroker):
+		p.handlePATBroker(w, r)
+	case strings.HasPrefix(path, routeMCPBroker):
+		p.handleMCPBroker(w, r)
+	case r.Method == http.MethodPost && path == routeSSHAgentClose:
+		p.handleSSHAgentClose(w, r)
+	case strings.HasPrefix(path, routeSSHAgent):
+		p.handleSSHAgent(w, r)
+	default:
+		http.Error(w, "unknown brokered route", http.StatusNotFound)
+	}
+}
+
+// handleBrokerOpRoute serves a request for one of the broker's own operations (mint, approvals, uploads, OTLP,
+// assistant, run inputs, child runs, guest sensor, VM net report). false: the path is none of those.
+func (p *Proxy) handleBrokerOpRoute(w http.ResponseWriter, r *http.Request) bool {
+	path := r.URL.Path
 	switch {
 	case r.Method == http.MethodPost && path == routeMint:
 		p.handleBrokerMint(w, r)
@@ -138,23 +165,10 @@ func (p *Proxy) handleLocalRoute(w http.ResponseWriter, r *http.Request) {
 		p.handleGuestSensor(w, r)
 	case strings.HasPrefix(path, routeVMNetPrefix):
 		p.handleVMNetReport(w, r)
-	case strings.HasPrefix(path, llmAnthropicPrefix):
-		p.handleLLMAnthropic(w, r)
-	case strings.HasPrefix(path, llmOpenAIPrefix):
-		p.handleLLMOpenAI(w, r)
-	case strings.HasPrefix(path, routeGitBroker):
-		p.handleGitBroker(w, r)
-	case strings.HasPrefix(path, routePATBroker):
-		p.handlePATBroker(w, r)
-	case strings.HasPrefix(path, routeMCPBroker):
-		p.handleMCPBroker(w, r)
-	case r.Method == http.MethodPost && path == routeSSHAgentClose:
-		p.handleSSHAgentClose(w, r)
-	case strings.HasPrefix(path, routeSSHAgent):
-		p.handleSSHAgent(w, r)
 	default:
-		http.Error(w, "unknown brokered route", http.StatusNotFound)
+		return false
 	}
+	return true
 }
 
 // localRoutesRefused serves none of handleLocalRoute's routes: an MCP sandbox's

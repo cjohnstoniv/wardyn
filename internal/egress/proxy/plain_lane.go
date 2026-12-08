@@ -79,21 +79,7 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 		recordPath = mcpRedactedPath(harness, key)
 	}
 	decision, target, log := p.evaluate(r.Context(), host, port, r.Method, recordPath)
-	switch decision {
-	case egress.Deny:
-		if log != nil {
-			p.sink.emit(*log)
-		}
-		// memoed=true for the same reason handleConnect passes it — a retry must see the
-		// same 403 as the first attempt.
-		p.writeEgressDeny(w, host, port, log, true)
-		return
-	case egress.Pending:
-		if log != nil {
-			p.sink.emit(*log)
-		}
-		setEgressRefusalHeadersWithReason(w, egressRefusalPending, p.sandboxHost(host), decisionReason(log))
-		writeApprovalPending(w, log)
+	if p.answerPlainRefusal(w, host, port, decision, log) {
 		return
 	}
 	if log != nil && log.ApprovalID != nil {
@@ -146,10 +132,7 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 	// Honest coverage, same as handleConnect's opaque-tunnel marker: an LLM host we could
 	// NOT inspect on this lane had its body seen by nothing — say so once rather than let
 	// the allow imply coverage.
-	if scanning && p.isLLMHost(host) && channel == contentscan.ChannelGeneric &&
-		summary == nil && hasScannableBody(r) {
-		p.emitLLMBlindOnce(r.Context(), host, port, r.Method)
-	}
+	p.noteUninspectedLLM(r, host, port, scanning, channel, summary)
 	outReq := r.Clone(context.WithValue(r.Context(), vettedIPKey{}, target))
 	// RequestURI must be empty for client requests.
 	outReq.RequestURI = ""
@@ -190,6 +173,37 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = resp.Body.Close() }()
 
 	p.relay(w, resp)
+}
+
+// answerPlainRefusal answers a request the policy denied or held for approval. false: the decision lets it on.
+func (p *Proxy) answerPlainRefusal(w http.ResponseWriter, host string, port int, decision egress.Decision, log *egress.DecisionLog) bool {
+	switch decision {
+	case egress.Deny:
+		if log != nil {
+			p.sink.emit(*log)
+		}
+		// memoed=true for the same reason handleConnect passes it — a retry must see the
+		// same 403 as the first attempt.
+		p.writeEgressDeny(w, host, port, log, true)
+		return true
+	case egress.Pending:
+		if log != nil {
+			p.sink.emit(*log)
+		}
+		setEgressRefusalHeadersWithReason(w, egressRefusalPending, p.sandboxHost(host), decisionReason(log))
+		writeApprovalPending(w, log)
+		return true
+	}
+	return false
+}
+
+// noteUninspectedLLM records, once, that a model host's body went through the lane with no inspection: scanning
+// was on but the host's channel is not one the scanner parses, and the body was scannable.
+func (p *Proxy) noteUninspectedLLM(r *http.Request, host string, port int, scanning bool, channel contentscan.Channel, summary *egress.ScanSummary) {
+	if scanning && p.isLLMHost(host) && channel == contentscan.ChannelGeneric &&
+		summary == nil && hasScannableBody(r) {
+		p.emitLLMBlindOnce(r.Context(), host, port, r.Method)
+	}
 }
 
 // forwardPlainGatewayRoute is the plain lane's tail for a request a configured identity route

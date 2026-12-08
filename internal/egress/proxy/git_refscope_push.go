@@ -98,16 +98,14 @@ func (p *Proxy) relayReceiveAdvert(w http.ResponseWriter, resp *http.Response, s
 	finishAnswer(w, resp.Body) // the client's answer is whole; the rest is read on, bounded, so the transfer count sees a complete answer
 }
 
-// filterReceiveAdvert copies a receive-pack advertisement to out, keeping a ref that is readable (refs) or under
-// ownNS, its peeled line right after it, and dropping `.have` lines. The first kept line carries the forge's
-// capabilities (with no-thin added when noThin is set); with no ref kept, a zero-object `capabilities^{}` line
-// carries them. false: the answer has a line of a shape this does not know, or ends early.
-func filterReceiveAdvert(src io.Reader, out func([]byte), refs []string, ownNS string, noThin bool) bool {
+// readAdvertHead copies the optional service line, its flush and the optional version line to out, and
+// returns the first packet after them. false: the service line is not followed by a flush.
+func readAdvertHead(src io.Reader, out func([]byte)) (payload []byte, ok bool, err error) {
 	raw, payload, err := readPkt(src)
 	if err == nil && payload != nil && string(payload) == advertServiceLine {
 		out(raw)
 		if raw, payload, err = readPkt(src); err != nil || payload != nil {
-			return false
+			return nil, false, nil
 		}
 		out(raw) // the flush after the service line
 		raw, payload, err = readPkt(src)
@@ -116,20 +114,36 @@ func filterReceiveAdvert(src io.Reader, out func([]byte), refs []string, ownNS s
 		out(raw)
 		_, payload, err = readPkt(src)
 	}
-	capLine := func(oid, name, caps string) bool {
-		line := []byte(oid + " " + name + "\x00" + caps + "\n")
-		if noThin {
-			if l, ok := capLineWithNoThin(line); ok {
-				out(l)
-				return true
-			}
+	return payload, true, err
+}
+
+// writeAdvertCapLine writes the ref line that carries the capabilities, with no-thin added when noThin is set.
+// false: the line is too long for a packet.
+func writeAdvertCapLine(out func([]byte), noThin bool, oid, name, caps string) bool {
+	line := []byte(oid + " " + name + "\x00" + caps + "\n")
+	if noThin {
+		if l, ok := capLineWithNoThin(line); ok {
+			out(l)
+			return true
 		}
-		if len(line)+4 > maxPktLine {
-			return false
-		}
-		out(refScopePkt(line))
-		return true
 	}
+	if len(line)+4 > maxPktLine {
+		return false
+	}
+	out(refScopePkt(line))
+	return true
+}
+
+// filterReceiveAdvert copies a receive-pack advertisement to out, keeping a ref that is readable (refs) or under
+// ownNS, its peeled line right after it, and dropping `.have` lines. The first kept line carries the forge's
+// capabilities (with no-thin added when noThin is set); with no ref kept, a zero-object `capabilities^{}` line
+// carries them. false: the answer has a line of a shape this does not know, or ends early.
+func filterReceiveAdvert(src io.Reader, out func([]byte), refs []string, ownNS string, noThin bool) bool {
+	payload, ok, err := readAdvertHead(src, out)
+	if !ok {
+		return false
+	}
+	capLine := func(oid, name, caps string) bool { return writeAdvertCapLine(out, noThin, oid, name, caps) }
 	var (
 		caps     string
 		oidLen   int
