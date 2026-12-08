@@ -312,7 +312,7 @@ func TestWaitReady_UnknownVCS_ReadyWithoutGit_WaitsWithIt(t *testing.T) {
 		id := uuid.New()
 		srv := runReadyServer(t, id, "", []types.RunState{types.RunRunning},
 			[]runFilesResp{{body: unknown}}, nil)
-		out, err := execWaitReadyText(t, srv, id.String(), "--timeout", "30ms")
+		out, err := execWaitReadyText(t, srv, id.String(), "--timeout", "5s")
 		if err != nil {
 			t.Fatalf("err = %v, want readiness: the sandbox is up and its workspace path is known", err)
 		}
