@@ -176,7 +176,7 @@ func (s *Server) releaseWindowLease(ctx context.Context, runID, grantID uuid.UUI
 
 // startWindowKeeper starts the keeper once.
 func (s *Server) startWindowKeeper() {
-	s.windowKeeperOnce.Do(func() { go s.windowKeeper(s.cfg.BaseCtx) })
+	s.windowKeeperOnce.Do(func() { s.goBackground(func() { s.windowKeeper(s.cfg.BaseCtx) }) })
 }
 
 // windowKeeperState is what the keeper remembers between ticks.

@@ -24,7 +24,7 @@ import (
 )
 
 // shortWindowLeaseTiming shortens the lease's clocks for the test. It is called before any Server is built, so its
-// restore runs after the Servers' keepers have stopped.
+// restore runs after the wait for the Servers' keepers that haWindowReplica registers (cleanups run last in, first out).
 func shortWindowLeaseTiming(t *testing.T) {
 	t.Helper()
 	ttl, renew, fence, stale, call := windowLeaseTTL, windowLeaseRenewEvery, windowFenceEvery, windowFenceStale, windowLeaseCallTimeout
@@ -103,6 +103,7 @@ func haWindowReplica(t *testing.T, srv *Server, name string, pool *pgxpool.Pool)
 	t.Helper()
 	srv.cfg.HA = true
 	srv.cfg.BaseCtx = t.Context()
+	t.Cleanup(srv.WaitBackground) // the keeper is a background goroutine; it ends with the context before this runs
 	if pool != nil {
 		bus := livebus.New(pool, name)
 		srv.cfg.LiveBus = bus
