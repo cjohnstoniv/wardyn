@@ -9,10 +9,12 @@
 ## What keeps running, and for how long
 
 - A run's proxy renews its run token at least every 15 minutes, and the token lasts an hour ([`renew.go`](../../internal/egress/proxy/renew.go), [`lifetime.go`](../../internal/identity/lifetime.go)).
+- On a run this server started, Wardyn keeps the record of some requests before sending them: an added credential, a method other than GET, HEAD or OPTIONS, an approval release, or an unreadable tunnel. When it has not kept the record in 5 seconds, the request is refused with a retryable 503.
+- While only Postgres is down, `wardynd` still keeps that record in its audit spool, so these requests go through.
 
 | Activity | While Wardyn is unreachable | Where |
 |---|---|---|
-| Allowed network | Keeps working for the run's outage allowance, 60 minutes by default, then pauses until Wardyn checks the run again. A strict run stops instead ([`outage`](../POLICIES.md#outage--outagecontrols)). On a run this server started, a request that must be recorded (an added credential, a method other than GET, HEAD or OPTIONS, an approval release, or an unreadable tunnel) is refused with a retryable 503 once Wardyn has not kept its record in 5 seconds. While only Postgres is down, `wardynd` still answers and keeps the record in its audit spool, so these requests go through | [`self_lapse.go`](../../internal/egress/proxy/self_lapse.go), [`reserve.go`](../../internal/egress/proxy/reserve.go) |
+| Allowed network | Keeps working for the run's outage allowance, 60 minutes by default, then pauses until Wardyn checks the run again. A strict run stops instead ([`outage`](../POLICIES.md#outage--outagecontrols)). A request that is recorded first is refused sooner, as below | [`self_lapse.go`](../../internal/egress/proxy/self_lapse.go), [`reserve.go`](../../internal/egress/proxy/reserve.go) |
 | Allowed network on a registered runner | As above. An older runner agent stops the proxy 65 minutes after the last renew and keeps the agent. A full decision spool can refuse requests sooner ([runner offline](../runner-offline.md)) | [`manager.go`](../../internal/runner/offline/manager.go) `leaseTokenLeft` |
 | A Docker runner that restarts | Each run keeps its network until the lapse time the runner saved from that run's last lease | [`manager.go`](../../internal/runner/offline/manager.go) |
 | Credentials Wardyn adds to requests | A static credential is served as it is. A leased one is served with the last value the proxy got, at most 15 minutes past its lease and never past the credential's own expiry. `WARDYN_PROXY_STALE_CREDENTIAL_MAX` shortens that | [`inject.go`](../../internal/egress/proxy/inject.go) `staleCredentialMax` |
