@@ -64,6 +64,9 @@ type ClassSupport struct {
 	// Never on the wire: a runner's caps carry ClassSupport whole (hostCaps), and the reason names namespaces and
 	// API errors, so it stays with the substrate that wrote it.
 	GatedStartRefusal string `json:"-"`
+	// PodAdoption is the governed namespaces and RuntimeClass names this substrate offers for pods a platform
+	// controller creates, nil where it offers none. Never on the wire, for the reason GatedStartRefusal is not.
+	PodAdoption *runner.PodAdoptionSupport `json:"-"`
 	// GvisorMonitor says the substrate runs a SandboxSpec.GvisorMonitor spec under the traced gVisor runtime: a
 	// Docker host with runsc-trace registered. Absent elsewhere and on an older runner, which refuses such a spec.
 	GvisorMonitor bool

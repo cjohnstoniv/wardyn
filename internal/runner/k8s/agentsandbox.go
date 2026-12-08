@@ -430,9 +430,12 @@ func (d *Driver) agentSandboxRefused(ctx context.Context, ns, name string) error
 
 // gateNotHeld names the first sign that pod may have run: Wardyn's gate gone, a node bound, phase
 // past Pending, a PodScheduled condition, or a started container. "" while the pod is held.
-func gateNotHeld(pod *corev1.Pod) string {
+func gateNotHeld(pod *corev1.Pod) string { return gateNotHeldBy(pod, agentSandboxGate) }
+
+// gateNotHeldBy is gateNotHeld for a pod held by the named gate.
+func gateNotHeldBy(pod *corev1.Pod, gate string) string {
 	switch {
-	case !slices.ContainsFunc(pod.Spec.SchedulingGates, func(g corev1.PodSchedulingGate) bool { return g.Name == agentSandboxGate }):
+	case !slices.ContainsFunc(pod.Spec.SchedulingGates, func(g corev1.PodSchedulingGate) bool { return g.Name == gate }):
 		return "spec.schedulingGates"
 	case pod.Spec.NodeName != "":
 		return "spec.nodeName"
