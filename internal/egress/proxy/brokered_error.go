@@ -252,6 +252,8 @@ func faultHint(host, reason, ruleSource string, err error) string {
 			return "declare it in internal_hosts"
 		case kind != blockNone:
 			return "its address is in a range no internal_hosts entry lifts"
+		case errors.Is(err, errExtraDirect):
+			return "reach an extra container as http://<name>:<port> through the proxy"
 		}
 		return "add it to the egress allowlist"
 	case reasonTLSUntrusted:
@@ -424,7 +426,7 @@ func (p *Proxy) writeBrokeredFault(w http.ResponseWriter, shape errShape, host s
 func vetFault(port int, ruleSource string, err error) brokeredFault {
 	f := brokeredFault{port: port, ruleSource: ruleSource, reason: reasonUpstreamError}
 	switch {
-	case blockKindOf(err) != blockNone:
+	case blockKindOf(err) != blockNone, errors.Is(err, errExtraDirect):
 		f.reason = reasonEgressDenied
 	case errors.Is(err, errHostUnresolved):
 		f.reason = reasonUpstreamUnreachable

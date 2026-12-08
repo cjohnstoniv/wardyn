@@ -59,6 +59,10 @@ disable_model_usage
 egress_candidate
 egress_candidate.allowed_domains
 egress_candidate.revision
+extra_routes
+extra_routes.addr
+extra_routes.name
+extra_routes.ports
 forge_hosts
 gateway_identity
 gateway_identity.audience

@@ -312,6 +312,8 @@ type Proxy struct {
 	// mcp is the run's MCP servers and harness bindings (mcp_broker.go); nil
 	// for a run with none.
 	mcp *mcpBroker
+	// extras is the run's extra container routes by name (extra_routes.go); nil when it has none.
+	extras map[string]ExtraRoute
 	// gatewayVendor is the REVERSE of llmUpstreams (gateway host -> vendor
 	// public host), feeding isLLMHost/channelForHost so gateway traffic is
 	// recognised as LLM traffic (coverage/classification only — the SSRF vet

@@ -382,6 +382,12 @@ func (p *Proxy) evaluate(ctx context.Context, host string, port int, method stri
 		log := decisionLog(req, egress.Deny, ruleSourceMCPDirect)
 		return egress.Deny, "", &log
 	}
+	// An extra container's name and address are its route's alone, at any port and on any lane.
+	if p.extraHost(host) {
+		log := decisionLog(req, egress.Deny, ruleSourceExtraDirect)
+		log.Cause = extraDirectCause
+		return egress.Deny, "", &log
+	}
 	// So is a local model server's: its gate is on the brokered LLM route.
 	if p.localModelHost(host) {
 		log := decisionLog(req, egress.Deny, ruleSourceLocalModel)
@@ -511,6 +517,11 @@ func (p *Proxy) evaluate(ctx context.Context, host string, port int, method stri
 		return egress.Allow, target, &log
 	}
 	target, ruleSource, terr := p.egressTarget(host, port)
+	if errors.Is(terr, errExtraDirect) { // a name that resolves to an extra container's address reaches it as surely as the address does
+		log := decisionLog(req, egress.Deny, ruleSourceExtraDirect)
+		log.Cause = extraDirectCause
+		return egress.Deny, "", &log
+	}
 	if terr != nil {
 		// A name that never resolved is not an SSRF block, and auditing it as
 		// one is a lie with a cost: the operator cannot tell a DNS outage from a

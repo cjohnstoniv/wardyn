@@ -329,7 +329,7 @@ func (p *Proxy) emitVetFailed(r *http.Request, host string, port int, ruleSource
 	if p.sink == nil {
 		return
 	}
-	dl := decisionLog(p.reqOf(r, host, port), egress.Deny, ruleSource)
+	dl := decisionLog(p.reqOf(r, host, port), egress.Deny, vetDenySource(ruleSource, err))
 	dl.Cause = p.dialFailureCause(err)
 	dl.Via = p.viaHop(host)
 	p.sink.emit(dl)

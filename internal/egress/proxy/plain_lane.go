@@ -52,6 +52,9 @@ func (p *Proxy) servePlain(w http.ResponseWriter, r *http.Request) {
 		p.handlePlain(w, r)
 		return
 	}
+	if p.serveExtraRoute(w, r) {
+		return
+	}
 	if p.refuseADOPlain(w, r) || p.refuseAzurePlain(w, r) || p.refusePATAPIPlain(w, r) || p.refuseGitHubAPIPlain(w, r) ||
 		p.refuseAzureARMPlain(w, r) || p.refuseAWSSigV4Plain(w, r) || p.refuseKubeAPIPlain(w, r) {
 		return

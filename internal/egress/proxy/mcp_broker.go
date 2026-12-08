@@ -660,7 +660,7 @@ func (x *mcpExchange) vetTarget(w http.ResponseWriter) (string, bool) {
 		if errors.Is(err, errHostUnresolved) {
 			src = "builtin:resolve-failed"
 		}
-		x.emit(egress.Deny, src)
+		x.emit(egress.Deny, vetDenySource(src, err))
 		p.httpError(w, "MCP upstream vet failed", err, http.StatusBadGateway)
 		return "", false
 	}

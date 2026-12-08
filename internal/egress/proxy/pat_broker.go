@@ -259,7 +259,7 @@ func (p *Proxy) forwardBrokeredGit(w http.ResponseWriter, r *http.Request, host,
 	target, _, err := p.egressTarget(host, 443)
 	if err != nil {
 		if p.sink != nil {
-			dl := decisionLog(p.reqOf(r, host, 443), egress.Deny, denySrc)
+			dl := decisionLog(p.reqOf(r, host, 443), egress.Deny, vetDenySource(denySrc, err))
 			dl.Cause = liftHintOf(err) // the remedy on the row: a git client shows the 403 body, a console reader the row
 			p.sink.emit(dl)
 		}
