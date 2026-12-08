@@ -68,6 +68,7 @@ const (
 	auditStepReadRunResources   = "Read run resources"
 	auditStepRecordGrant        = "Record redirect grant"
 	auditStepReleaseGate        = "Release held sandbox"
+	auditStepReserveExtraRoutes = "Reserve extra container routes"
 	auditStepResumeAgent        = "Resume agent"
 	auditStepRevokeToken        = "Revoke Azure DevOps run token"
 	auditStepSelftestExec       = "Run selftest exec"

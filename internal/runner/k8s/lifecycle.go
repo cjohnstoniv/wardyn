@@ -503,6 +503,11 @@ func (d *Driver) teardownRunHeld(ctx context.Context, runID uuid.UUID, drifted *
 			return fmt.Errorf("k8s: teardown: %w", err)
 		}
 	}
+	if d.runHasExtras(ctx, ns, runID) {
+		if err := d.deleteExtraServices(ctx, ns, runID); err != nil {
+			return fmt.Errorf("k8s: teardown: %w", err)
+		}
+	}
 	if err := d.clientset.NetworkingV1().NetworkPolicies(ns).DeleteCollection(ctx, metav1.DeleteOptions{}, listOpts); err != nil && !isNotFound(err) {
 		return fmt.Errorf("k8s: teardown: delete network policies: %w", err)
 	}
@@ -777,7 +782,7 @@ type sweepCandidate struct {
 func (d *Driver) sweepCandidates(ctx context.Context) ([]sweepCandidate, map[uuid.UUID]bool, error) {
 	listOpts := metav1.ListOptions{
 		LabelSelector: labelComponent + " in (" + componentAgent + "," + componentProxy + "," + componentImageCheck + "," +
-			componentMCP + "," + componentMCPProxy + "," + componentMCPRelay + "," + componentMCPDeny + ")",
+			componentMCP + "," + componentMCPProxy + "," + componentMCPRelay + "," + componentMCPDeny + "," + componentExtra + ")",
 	}
 	if d.runnerMode() {
 		// A runner sweeps only what it created (design K1 §3.1 RunnerID).
