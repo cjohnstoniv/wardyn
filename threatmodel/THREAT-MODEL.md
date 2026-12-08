@@ -3453,7 +3453,7 @@ These risks are **not closed by v1 Wardyn**.
       - **Public repositories.** A public repository stays readable wherever the run's egress reaches it.
       - **The token and the CLI's metadata reads.**
         - The GitHub App installation token can still read every ref; Wardyn narrows the run, and the token never enters the sandbox. A ruleset bounds the token.
-        - The GitHub CLI still shows a repository's tag list with commit ids, its license file and the owner's packages.
+        - The GitHub CLI still shows a repository's tag list with commit ids, its license file, languages, contributors, collaborators, rules and rulesets; it refuses packages.
       - **The fork network.**
         - If the run also holds an unscoped grant on a repository in the same GitHub fork network, a fetch by commit id there, or a compare through the GitHub CLI, may serve the scoped repository's other branches, because GitHub shares objects across the network.
         - The project has not verified this GitHub behaviour. Do not grant unscoped access to a fork-network sibling of a ref-scoped repository.

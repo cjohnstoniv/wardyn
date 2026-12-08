@@ -424,17 +424,18 @@ What the table admits, under a repository the grant's `repos` names (an absent `
   - git must use protocol version 2. Recent git uses it by default; otherwise set `protocol.version` to 2. An older protocol is refused with a message that says so.
   - The run sees only the allowed branches and tags, plus its own branches when it pushes.
   - A fetch may start only from a commit or tag that is, or was earlier in the run, the tip of an allowed branch or tag. Fetching any other commit by id is refused, so starting a run at a commit id that is not such a tip fails.
-  - Also refused: `--shallow-exclude`, `--deepen`, `--unshallow` (use `--depth`), a partial clone (`--filter`), and fetching by ref name with `want-ref`.
-  - Tags are not fetched along with branches automatically; fetch an allowed tag by name.
+  - Also refused: `--shallow-exclude`, `--deepen`, `--unshallow` (use `--depth`), a partial clone (`--filter`), fetching by ref name with `want-ref`, and server options (`-o`).
+  - A tag outside `read_refs` is not listed and cannot be fetched by name.
   - Pushes still go only to the run's own branches. With `git_push_any_branch`, or branch confinement turned off by the operator, every push to the repository is refused.
-  - The GitHub CLI cannot read the repository's files, commits or pull request contents, or its Actions runs, logs and artifacts, and cannot dispatch or re-run its workflows.
+  - The GitHub CLI cannot read the repository's files, commits, branches, releases or pull requests, or its Actions runs, logs and artifacts, and cannot dispatch or re-run its workflows.
+  - While any repository of the run is ref-scoped, the GitHub CLI also refuses packages, and any code or Actions read that names no repository.
 - What it does not do:
   - It limits where a fetch starts, not what arrives. The proxy does not read the pack; GitHub sends what is reachable from the allowed tips. Everything reachable from an allowed ref is readable: history merged in from other branches, and a tag that points into another branch's history.
   - A fetch's `have` and `shallow` lines go to GitHub. Its answer tells the run whether a commit id it already knows exists in the repository, and a `shallow <id>` line tells it whether an object exists and whether it is a commit.
   - Anyone who can move an allowed ref changes what the run can read: people, other tools, other runs without `read_refs`, and the repository's workflows. A workflow that runs on pushes to any branch runs the run's pushed code with GitHub's own token, outside the proxy.
   - A public repository stays readable wherever the run's egress reaches it.
   - The GitHub App installation token can still read every ref. Wardyn narrows the run, not the token; the token never enters the sandbox. To bound the token, use a ruleset (next section).
-  - The GitHub CLI still shows the repository's description, topics and tag list with commit ids (names and ids, not contents), and the owner's packages.
+  - The GitHub CLI still shows the repository's description, languages, topics, tags with commit ids, contributors, collaborators, rules and rulesets (names, ids and counts, not contents).
   - It also shows the repository's license file: the default branch's LICENSE content, read through the `license` metadata area.
   - Another repository in the same GitHub fork network is a side door. With an unscoped grant on a fork-network sibling, a fetch by commit id there, or a compare through the GitHub CLI, may serve the scoped repository's other branches.
   - Do not grant unscoped access to a fork-network sibling of a ref-scoped repository. The project has not verified this GitHub behaviour.
