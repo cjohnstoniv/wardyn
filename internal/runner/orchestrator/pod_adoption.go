@@ -14,9 +14,10 @@ import (
 // podAdoption is the pod-adoption capability of the substrate that publishes one: the first local substrate to do
 // so, never merged with another's, because a governed pod is held by the cluster its driver watches. Its RuntimeClass
 // names are kept only for the classes routed to that substrate (the first local to list a class receives its runs,
-// as substrateFor routes), so a class a Docker substrate takes is not offered for an adopted pod; the run is refused
-// at create instead of failing at its start. Nil when no local substrate publishes one. A substrate that cannot
-// report its classes publishes nothing, which fails closed.
+// as substrateFor routes), so a class a Docker substrate takes has no entry for an adopted pod. The API reads that
+// map's key set when a run is created (podAdoptionReady): a run of a class with no entry is refused there, rather than
+// failing at its start. CC1's name is "" and its entry is present. Nil when no local substrate publishes one. A
+// substrate that cannot report its classes publishes nothing, which fails closed.
 func (o *Orchestrator) podAdoption(ctx context.Context, locals []substrate.Substrate) *runner.PodAdoptionSupport {
 	routed := map[types.ConfinementClass]substrate.Substrate{}
 	var support *runner.PodAdoptionSupport

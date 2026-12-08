@@ -116,6 +116,15 @@ func TestAdoptedRequestRefusesSandboxFields(t *testing.T) {
 		{"inline_policy.workspace_repos", func(r *createRunRequest) {
 			r.InlinePolicy = &client.RunPolicySpec{WorkspaceRepos: []types.WorkspaceRepo{{}}}
 		}},
+		{"inline_policy.eligible_grants", func(r *createRunRequest) {
+			r.InlinePolicy = &client.RunPolicySpec{EligibleGrants: []types.GrantSpec{{Kind: types.GrantAPIKey}}}
+		}},
+		{"policy_id", func(r *createRunRequest) { r.PolicyID = &id }},
+		{"policy_overlay", func(r *createRunRequest) { r.PolicyOverlay = json.RawMessage(`{"allowed_domains":["example.com"]}`) }},
+		{"integration_id", func(r *createRunRequest) { r.IntegrationID = "int-1" }},
+		{"overrides.agent.add_secrets", func(r *createRunRequest) {
+			r.Overrides = &client.RunOverrides{Agent: &client.AgentOverrides{AddSecrets: []client.SecretOverride{{}}}}
+		}},
 		{"containers", func(r *createRunRequest) { r.Containers = []client.RunContainer{{Name: "k"}} }},
 		{"image", func(r *createRunRequest) { r.Image = adoptedImage }},
 		{"allowed_image", func(r *createRunRequest) { r.AllowedImage = adoptedImage }},
@@ -327,6 +336,99 @@ func TestAdoptedStepPodAdoption(t *testing.T) {
 			t.Errorf("ok=%v adopted=%+v", ok, f.adopted)
 		}
 	})
+}
+
+// TestAdoptedGrantsRefusal: a policy the request did not spell out (the organisation's default) that carries a
+// credential grant refuses an adopted run, naming inline_policy; an inline policy with grants names
+// inline_policy.eligible_grants; a policy with none passes. The step answers it before any other check, and a run
+// that is not adopted is not asked.
+func TestAdoptedGrantsRefusal(t *testing.T) {
+	grants := types.RunPolicySpec{EligibleGrants: []types.GrantSpec{{Kind: types.GrantAPIKey}}}
+	for _, tc := range []struct {
+		name  string
+		req   createRunRequest
+		spec  types.RunPolicySpec
+		field string // "" passes
+	}{
+		{"no grants", adoptedRequest(), types.RunPolicySpec{}, ""},
+		{"the default policy carries grants", adoptedRequest(), grants, "inline_policy"},
+		{"an inline policy that kept grants", func() createRunRequest {
+			r := adoptedRequest()
+			r.InlinePolicy = &client.RunPolicySpec{}
+			return r
+		}(), grants, "inline_policy.eligible_grants"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ref := adoptedGrantsRefusal(tc.req, tc.spec)
+			if tc.field == "" {
+				if ref != nil {
+					t.Fatalf("refused: %+v", ref)
+				}
+				return
+			}
+			if ref == nil || ref.status != http.StatusUnprocessableEntity || ref.body.Reason != reasonRequestFieldUnavailable || ref.body.Field != tc.field {
+				t.Fatalf("refusal = %+v, want 422 %s naming %s", ref, reasonRequestFieldUnavailable, tc.field)
+			}
+		})
+	}
+	s := capsServer(&fakeRunner{})
+	s.adoptionReady = func(context.Context, runPlacement, string) (bool, string) { return true, "" }
+	w := httptest.NewRecorder()
+	req := adoptedRequest()
+	f := &runFold{mode: foldCreate, w: w, r: httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil).WithContext(capsCtx), req: &req, spec: grants}
+	if s.stepPodAdoption(f, nil) || w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), `"field":"inline_policy"`) {
+		t.Errorf("stepPodAdoption with a granting default policy: %d %s, want 422 naming inline_policy", w.Code, w.Body.String())
+	}
+}
+
+// TestAdoptedRecordingRefusalMsg: each layer that makes recording a minimum has its own sentence, and the required one is
+// the sentence create has always given.
+func TestAdoptedRecordingRefusalMsg(t *testing.T) {
+	seen := map[string]bool{}
+	for _, src := range []types.RecordingFloorSource{types.RecordingFloorRequired, types.RecordingFloorOrgLocked, types.RecordingFloorCeiling, types.RecordingFloorWalls} {
+		msg := adoptedRecordingRefusalMsg(src)
+		if seen[msg] || !strings.HasSuffix(msg, "which Wardyn cannot do inside a pod it did not create") {
+			t.Errorf("%s: sentence %q repeats another or loses its ending", src, msg)
+		}
+		seen[msg] = true
+	}
+	if got, want := adoptedRecordingRefusalMsg(types.RecordingFloorRequired), "your organisation requires session recording, which Wardyn cannot do inside a pod it did not create"; got != want {
+		t.Errorf("required sentence = %q, want %q", got, want)
+	}
+	if !strings.Contains(adoptedRecordingRefusalMsg(types.RecordingFloorWalls), "walls") {
+		t.Error("the walls sentence does not name walls")
+	}
+}
+
+// TestAdoptedClassNotServedRefusedAtCreate: a run whose enforced class the governed substrate does not serve (another
+// substrate, Docker for CC2, takes it, so the orchestrator left it out of the RuntimeClass names) is refused at create,
+// naming the class; CC1, whose name is "", is served when it is listed; a served class passes.
+func TestAdoptedClassNotServedRefusedAtCreate(t *testing.T) {
+	sup := adoptSupport(true, "")
+	sup.RuntimeClassNames = map[types.ConfinementClass]string{types.CC1: ""}
+	srv := capsServer(&adoptCapsRunner{fakeRunner: &fakeRunner{}, support: sup})
+	ctx := context.Background()
+	if ok, why := srv.podAdoptionReady(ctx, runPlacement{}, adoptNamespace, types.CC2); ok || !strings.Contains(why, "confinement class CC2") {
+		t.Errorf("CC2 with only CC1 served: ready = %v (%q), want a refusal naming CC2", ok, why)
+	}
+	if ok, why := srv.podAdoptionReady(ctx, runPlacement{}, adoptNamespace, types.CC1); !ok {
+		t.Errorf("CC1 listed with the empty name: refused (%q), want ready", why)
+	}
+	sup.RuntimeClassNames[types.CC2] = "gvisor"
+	if ok, why := srv.podAdoptionReady(ctx, runPlacement{}, adoptNamespace, types.CC2); !ok {
+		t.Errorf("CC2 served: refused (%q), want ready", why)
+	}
+	// The create step: the same refusal, on workload.namespace.
+	delete(sup.RuntimeClassNames, types.CC2)
+	srv.cfg.StartAfterReadback = true
+	w := httptest.NewRecorder()
+	req := adoptedRequest()
+	f := &runFold{mode: foldCreate, w: w, r: httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil).WithContext(capsCtx), req: &req, enforced: types.CC2}
+	var b errorBody
+	if srv.stepPodAdoption(f, nil) || w.Code != http.StatusUnprocessableEntity || json.Unmarshal(w.Body.Bytes(), &b) != nil ||
+		b.Reason != reasonRequestFieldUnavailable || b.Field != "workload.namespace" || !strings.Contains(b.Error, "confinement class CC2") {
+		t.Errorf("a CC2 run when only CC1 is served: %d %s, want 422 naming workload.namespace and CC2", w.Code, w.Body.String())
+	}
 }
 
 // TestAdoptedIdempotencyNeverStoresTicket: no answer holding a ticket is ever kept for a replay, and the

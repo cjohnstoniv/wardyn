@@ -196,7 +196,7 @@ func (s *Server) failGatedRelease(ctx, lctx context.Context, unlock func(), lost
 	}
 	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create", run.ID.String(), "failure",
 		mustJSON(map[string]any{"sandbox_ref": sb.Ref, "error": auditStep(ctx, step, cause, slog.String("run_id", run.ID.String())), "reason": reason, "gate": gate})))
-	s.recordPodAdoptionFailure(ctx, run, cause)
+	s.recordPodAdoptionFailure(ctx, run, cause, gate)
 	s.stopSandboxOrAudit(ctx, run.ID, sb.Ref, "run.create")
 	if !won {
 		// Lost or a store error; a CAS from STARTING again: a run another writer ended loses again, with no effects.

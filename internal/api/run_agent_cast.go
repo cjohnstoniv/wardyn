@@ -65,7 +65,7 @@ func (s *Server) startRunRecording(ctx context.Context, run *types.AgentRun, spe
 	c dispatchCeiling, site types.SiteConfig, siteErr error, interactive bool,
 ) bool {
 	if spec.PodAdoption != nil { // no recorder runs in the platform's pod, and no agent writes an output tail
-		return s.adoptedRecordingOff(ctx, run, spec)
+		return s.adoptedRecordingOff(ctx, run, spec, policy, c, site, siteErr)
 	}
 	if !s.applyDispatchRecording(ctx, run, spec, policy, c, site, siteErr) {
 		return false

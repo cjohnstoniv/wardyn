@@ -56,12 +56,14 @@ func (s *Server) podAdoptionSupport(ctx context.Context) *runner.PodAdoptionSupp
 	return caps.PodAdoption
 }
 
-// podAdoptionReady says whether a pod in namespace can be adopted on the run's placement. It is true only when the
-// placement is this server's own Kubernetes substrate (not a runner pool, whose runners cannot hold a pod in a
-// governed namespace), that substrate lists namespace as governed, and the namespace is ready. Otherwise the sentence
-// names which of those failed, and for a namespace that is not ready it carries the refusal. A test sets
-// adoptionReady to answer in its place.
-func (s *Server) podAdoptionReady(ctx context.Context, place runPlacement, namespace string) (bool, string) {
+// podAdoptionReady says whether a pod in namespace can be adopted on the run's placement for the run's enforced class.
+// It is true only when the placement is this server's own Kubernetes substrate (not a runner pool, whose runners cannot
+// hold a pod in a governed namespace), that substrate lists namespace as governed and the namespace is ready, and the
+// substrate serves class: a class another substrate takes (Docker, say) has no RuntimeClass name here, and the pod the
+// platform creates could not be held for it. Otherwise the sentence names which of those failed, and for a namespace
+// that is not ready it carries the refusal. A class of "" is not checked. A test sets adoptionReady to answer in place
+// of all of it.
+func (s *Server) podAdoptionReady(ctx context.Context, place runPlacement, namespace string, class types.ConfinementClass) (bool, string) {
 	if s.adoptionReady != nil {
 		return s.adoptionReady(ctx, place, namespace)
 	}
@@ -76,10 +78,14 @@ func (s *Server) podAdoptionReady(ctx context.Context, place runPlacement, names
 		if n.Name != namespace {
 			continue
 		}
-		if n.Ready {
-			return true, ""
+		if !n.Ready {
+			return false, fmt.Sprintf("governed namespace %q is not ready for adopted pods: %s", namespace, n.Refusal)
 		}
-		return false, fmt.Sprintf("governed namespace %q is not ready for adopted pods: %s", namespace, n.Refusal)
+		// A missing key is a class this cluster does not serve; CC1's name is "" and is present.
+		if _, served := sup.RuntimeClassNames[class]; class != "" && !served {
+			return false, fmt.Sprintf("this server's Kubernetes cluster does not serve confinement class %s for adopted pods, so a pod in %q could not be held for it. Ask for a class it serves", class, namespace)
+		}
+		return true, ""
 	}
 	return false, fmt.Sprintf("%q is not a governed namespace of this server; its governed namespaces are: %s", namespace, podAdoptionNamespaces(sup))
 }
@@ -127,6 +133,26 @@ func adoptedBudgetRefusal(containers []types.RunAdoptedContainer, applied *types
 	return nil
 }
 
+// adoptedGrantsRefusal refuses an adopted run whose resolved policy carries any credential grant. The request's own
+// carriers (inline_policy.eligible_grants, policy_id, policy_overlay, an override's secrets) are refused by name in
+// adoptedRequestRefusal; this is what is left, the organisation's default policy or an inline policy a clamp left
+// grants in. The pod is the platform's and Wardyn cannot see inside it, so a credential Wardyn holds is never made
+// reachable from it.
+func adoptedGrantsRefusal(req createRunRequest, spec types.RunPolicySpec) *runRefusal {
+	if len(spec.EligibleGrants) == 0 {
+		return nil
+	}
+	field, how := "inline_policy.eligible_grants", ""
+	if req.InlinePolicy == nil {
+		field, how = "inline_policy", " The organisation's default policy carries them: send an inline_policy with no eligible_grants."
+	}
+	ref := runError(http.StatusUnprocessableEntity, reasonRequestFieldUnavailable, fmt.Sprintf(
+		"%s is not available on an adopted run as it stands: its policy carries %d credential grant(s), and Wardyn puts no credential where it cannot see, which includes a pod your platform created.%s",
+		field, len(spec.EligibleGrants), how))
+	ref.body.Field = field
+	return ref
+}
+
 // stepPodAdoption checks an adopted run's terms and keeps them on the fold: the placement can hold the pod, the
 // organisation does not require recording, the proxy is proven before the pod starts, and the containers fit the
 // run's size. At create it also reads the ticket, whose hash the run row stores and whose plain form rides the 201
@@ -141,18 +167,21 @@ func (s *Server) stepPodAdoption(f *runFold, _ *foldRecorder) bool {
 		ref.body.Field = "workload.namespace"
 		return !ref.write(s, f.w, f.r)
 	}
+	if adoptedGrantsRefusal(*f.req, f.spec).write(s, f.w, f.r) {
+		return false
+	}
 	if f.place.pooled {
 		return refuse("an adopted run runs on this server's own Kubernetes cluster; its runner pool would place it on a runner, which cannot hold a pod in your namespace")
 	}
-	if ok, why := s.podAdoptionReady(f.r.Context(), f.place, w.Namespace); !ok {
+	if ok, why := s.podAdoptionReady(f.r.Context(), f.place, w.Namespace, f.enforced); !ok {
 		return refuse(why)
 	}
 	choice, refusal := s.createRecordingChoice(f.r.Context(), f.r, f.spec.Recording, f.place, f.ceiling, f.policyID == nil, includedHarnessIDs(*f.req))
 	if refusal.write(s, f.w, f.r) {
 		return false
 	}
-	if locked := choice.Org != nil && choice.Org.Locked && choice.Org.OrgLevel().Rank() > types.RecordingOff.Rank(); choice.Required || locked {
-		return refuse("your organisation requires session recording, which Wardyn cannot do inside a pod it did not create")
+	if src := choice.FloorSource(); src != "" {
+		return refuse(adoptedRecordingRefusalMsg(src))
 	}
 	if !s.cfg.StartAfterReadback {
 		return refuse("adopted pods need WARDYN_START_AFTER_READBACK on, so the run's proxy is proven before the pod starts")

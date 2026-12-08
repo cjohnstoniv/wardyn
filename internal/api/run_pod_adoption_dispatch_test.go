@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -146,7 +148,7 @@ func TestAdoptedRunRefusedPodFailsRun_PG(t *testing.T) {
 	if want := "the pod your platform created for this run did not match it: spec.containers[0].image. Wardyn did not start it."; hint != want {
 		t.Errorf("hint = %q, want %q", hint, want)
 	}
-	g.srv.recordPodAdoptionFailure(context.Background(), run, err)
+	g.srv.recordPodAdoptionFailure(context.Background(), run, err, "")
 	if fmt.Sprint(st.refused) != "[spec.containers[0].image]" {
 		t.Errorf("refusals kept = %v, want the field", st.refused)
 	}
@@ -177,8 +179,8 @@ func TestAdoptedRunReleaseDriftAudited_PG(t *testing.T) {
 		t.Errorf("run.create failure reason = %v, want %s", row["reason"], reasonPodAdoptionRefused)
 	}
 	data := adoptionAuditData(t, g, "failure")
-	if data["namespace"] != adoptNamespace || data["field"] != "spec.containers[0].image" || data["pod"] != "app-pod" {
-		t.Errorf("run.pod_adoption failure row = %v, want namespace, field and pod", data)
+	if data["namespace"] != adoptNamespace || data["field"] != "spec.containers[0].image" || data["pod"] != "app-pod" || data["gate"] != "not_released" {
+		t.Errorf("run.pod_adoption failure row = %v, want namespace, field, pod and gate not_released", data)
 	}
 	if fmt.Sprint(st.refused) != "[spec.containers[0].image]" {
 		t.Errorf("RefuseRunPodAdoption calls = %v, want the field", st.refused)
@@ -186,6 +188,150 @@ func TestAdoptedRunReleaseDriftAudited_PG(t *testing.T) {
 	if len(st.bound) != 0 {
 		t.Errorf("a refused release bound %v", st.bound)
 	}
+}
+
+// TestAdoptedRunReleaseHoldLostAudited_PG: the pod left Wardyn's hold before the release (ErrGateHoldLost joined with
+// the refusal, as the driver answers it): the run.pod_adoption failure row carries gate not_held as the run.create row
+// does, and the run's hint and the row's refusal say the containers may have run, never that Wardyn did not start it.
+func TestAdoptedRunReleaseHoldLostAudited_PG(t *testing.T) {
+	g, st, run := adoptedGateRig(t)
+	g.rn.releaseErr = fmt.Errorf("k8s: release gate: %w: %w (spec.schedulingGates): %w", runner.ErrGateNotReleased, runner.ErrGateHoldLost,
+		&runner.AdoptionRefusal{Field: "spec.schedulingGates", Pod: "app-pod"})
+	ok := g.srv.releaseGatedStart(context.Background(), g.createCtx, run, &g.sb, g.start, dispatchParams{})
+	g.wantFailedRelease(t, ok, "not_held", 1, 0)
+	data := adoptionAuditData(t, g, "failure")
+	if data["gate"] != "not_held" || data["namespace"] != adoptNamespace || data["field"] != "spec.schedulingGates" {
+		t.Errorf("run.pod_adoption failure row = %v, want gate not_held, the namespace and the field", data)
+	}
+	if hint := g.d.st.FailureHint(); !strings.Contains(hint, "left Wardyn's hold") || !strings.Contains(hint, "may have run") || strings.Contains(hint, "did not start") {
+		t.Errorf("failure hint = %q, want the hold lost and that the containers may have run", hint)
+	}
+	if len(st.refused) != 1 || !strings.Contains(st.refused[0], "may have run") {
+		t.Errorf("RefuseRunPodAdoption calls = %v, want the hold-lost sentence", st.refused)
+	}
+}
+
+// TestPodAdoptionRefusalHints: each of the four refusals reads as what it is.
+func TestPodAdoptionRefusalHints(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ar   *runner.AdoptionRefusal
+		want string
+	}{
+		{"no pod", &runner.AdoptionRefusal{}, "no pod carrying this run's ticket appeared in team-a before the start deadline"},
+		{"a contested ticket", &runner.AdoptionRefusal{Field: "metadata.annotations[wardyn.dev/run-ticket]"}, "more than one pod carries this run's ticket"},
+		{"a namespace or network policy not ready", &runner.AdoptionRefusal{Pod: "app-pod"}, "network policy in it, was not ready"},
+		{"a mismatch", &runner.AdoptionRefusal{Field: "spec.containers[0].image", Pod: "app-pod"}, "did not match it: spec.containers[0].image"},
+	} {
+		if got := podAdoptionRefusalHint(tc.ar, adoptNamespace); !strings.Contains(got, tc.want) {
+			t.Errorf("%s: hint = %q, want it to contain %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// grantAdoptStore is dispatchTestStore with a pod-adoption row.
+type grantAdoptStore struct {
+	*dispatchTestStore
+	row *types.RunPodAdoption
+}
+
+func (s *grantAdoptStore) RunPodAdoption(context.Context, uuid.UUID) (*types.RunPodAdoption, error) {
+	return s.row, nil
+}
+
+// TestAdoptedRunWithStoredGrantFailsDispatch: a grant row the create door did not write, on an adopted run, fails the
+// run at dispatch with the credential sentence and the run.create and run.pod_adoption failure rows; no sandbox is
+// created.
+func TestAdoptedRunWithStoredGrantFailsDispatch(t *testing.T) {
+	rn := &killRaceRunner{fakeRunner: &fakeRunner{}}
+	srv, base, audit, run := dispatchTeardownFixture(t, rn, types.RunPending)
+	run.Experience = types.ExperienceBackground
+	base.grants = []types.CredentialGrant{{ID: uuid.New(), RunID: run.ID, Spec: types.GrantSpec{Kind: types.GrantAPIKey}}}
+	srv.cfg.Store = &grantAdoptStore{dispatchTestStore: base, row: &types.RunPodAdoption{Namespace: adoptNamespace, TicketSHA256: make([]byte, 32),
+		Containers: []types.RunAdoptedContainer{{Name: "app", Image: adoptedImage, CPUMillis: 100, MemoryMiB: 128}}}}
+	srv.dispatchRun(context.Background(), run, ceilingForDispatch(governanceCeiling{}, adoEntraUngraded(), bedrockCredUngraded()), dispatchParams{
+		RunToken: "t", Image: "wardyn/claude-code:latest", Policy: types.RunPolicySpec{MinConfinementClass: types.CC1}})
+	rn.mu.Lock()
+	creates := rn.createCalls
+	rn.mu.Unlock()
+	if creates != 0 || base.State() != types.RunFailed || base.FailureHint() != adoptedCredentialsHint {
+		t.Errorf("creates = %d, state %s, hint %q; want no create, FAILED and the credential sentence", creates, base.State(), base.FailureHint())
+	}
+	ev := findAudit(audit.snapshot(), run.ID, "run.create", "failure")
+	if ev == nil || !strings.Contains(string(ev.Data), reasonPodAdoptionRefused) || !strings.Contains(string(ev.Data), `"credentials":["grants"]`) {
+		t.Errorf("run.create failure row = %v, want reason %s and credentials [grants]", ev, reasonPodAdoptionRefused)
+	}
+	if ev := findAudit(audit.snapshot(), run.ID, "run.pod_adoption", "failure"); ev == nil || !strings.Contains(string(ev.Data), `"namespace":"`+adoptNamespace+`"`) {
+		t.Errorf("run.pod_adoption failure row = %v, want the namespace", ev)
+	}
+}
+
+// TestAdoptedCredentialsNamesEveryCredentialField: adoptedCredentials answers each credential field of
+// runner.ProxyConfig that the scrub's census names, set alone, except the proxy's own outbound proxy; and no other
+// field. A new credential field must be classified in both.
+func TestAdoptedCredentialsNamesEveryCredentialField(t *testing.T) {
+	ct := reflect.TypeFor[runner.ProxyConfig]()
+	exempt := map[string]bool{"UpstreamProxyURL": true} // the proxy's own outbound setting, which no request from the pod can spend
+	for i := range ct.NumField() {
+		f := ct.Field(i)
+		if f.Name == "Policy" {
+			continue
+		}
+		var spec runner.SandboxSpec
+		reflect.ValueOf(&spec.ProxyConfig).Elem().Field(i).Set(setValueOf(t, f.Type))
+		want := slices.Contains(proxyCredentialFields, f.Name) && !exempt[f.Name]
+		got := adoptedCredentials(spec)
+		if want != (len(got) == 1 && got[0] == f.Name) || (!want && len(got) != 0) {
+			t.Errorf("runner.ProxyConfig.%s set alone: adoptedCredentials = %v, want [%s] = %v", f.Name, got, f.Name, want)
+		}
+	}
+	if got := adoptedCredentials(runner.SandboxSpec{SecretEnv: map[string]string{"K": "v"}}); !slices.Equal(got, []string{"SecretEnv"}) {
+		t.Errorf("a secret environment: %v, want [SecretEnv]", got)
+	}
+	if got := adoptedCredentials(runner.SandboxSpec{}); len(got) != 0 {
+		t.Errorf("an empty spec: %v, want none", got)
+	}
+}
+
+// TestAdoptedRecordingOffResolvesTheChoice: the dispatch backstop resolves the run's recording choice, walls included.
+// A walls floor (here a wall preset's) above off fails the run with the same sentence create gives; a run nothing makes
+// a minimum is marked policy_off when the organisation keeps recordings and org_off when it keeps none.
+func TestAdoptedRecordingOffResolvesTheChoice(t *testing.T) {
+	terminal := types.RecordingTerminal
+	t.Run("a walls floor fails the run", func(t *testing.T) {
+		srv, st, audit, run := dispatchTeardownFixture(t, &fakeRunner{}, types.RunStarting)
+		srv.cfg.RecordingStore = fsRecordingStore(t)
+		run.WallPreset = &types.WallPresetOnRun{Spec: types.PersonalWallsSpec{Recording: &terminal}}
+		var spec runner.SandboxSpec
+		if srv.adoptedRecordingOff(context.Background(), &run, &spec, types.RunPolicySpec{}, dispatchCeiling{}, types.SiteConfig{}, nil) {
+			t.Fatal("adoptedRecordingOff = true under a walls recording floor, want the run failed")
+		}
+		if st.State() != types.RunFailed || st.FailureHint() != adoptedRecordingRefusalMsg(types.RecordingFloorWalls) || spec.Record != nil {
+			t.Errorf("state %s, hint %q, record %v; want FAILED with the walls sentence and no recording decision", st.State(), st.FailureHint(), spec.Record)
+		}
+		if ev := findAudit(audit.snapshot(), run.ID, "run.create", "failure"); ev == nil || !strings.Contains(string(ev.Data), `"recording_floor":"walls"`) {
+			t.Errorf("run.create failure row = %v, want recording_floor walls", ev)
+		}
+	})
+	t.Run("nothing requires it", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			store  bool
+			wantNR types.RunNotRecorded
+		}{{"the organisation keeps recordings", true, types.NotRecordedPolicyOff}, {"it keeps none", false, types.NotRecordedOrgOff}} {
+			srv, st, _, run := dispatchTeardownFixture(t, &fakeRunner{}, types.RunStarting)
+			if tc.store {
+				srv.cfg.RecordingStore = fsRecordingStore(t)
+			}
+			var spec runner.SandboxSpec
+			if !srv.adoptedRecordingOff(context.Background(), &run, &spec, types.RunPolicySpec{}, dispatchCeiling{}, types.SiteConfig{}, nil) {
+				t.Fatalf("%s: adoptedRecordingOff = false (state %s, hint %q)", tc.name, st.State(), st.FailureHint())
+			}
+			if run.NotRecorded != tc.wantNR || spec.Record == nil || *spec.Record {
+				t.Errorf("%s: not_recorded %q, record %v; want %q and the runner asked not to record", tc.name, run.NotRecorded, spec.Record, tc.wantNR)
+			}
+		}
+	})
 }
 
 // TestGateHonouredAdoption: an adopted run asks for a hold, so a pod held under a gate is honoured and one with no gate
@@ -244,11 +390,11 @@ func TestAdoptedCreateLiveWhenNamespaceReady_PG(t *testing.T) {
 	srv.cfg.Runner = &adoptCapsRunner{fakeRunner: &fakeRunner{}, support: adoptSupport(false, "the admission policy is missing")}
 	w := do(t, srv, http.MethodPost, "/api/v1/runs", adminToken, adoptedRunBody)
 	wantFieldUnavailable(t, w.Code, w.Body.Bytes(), "workload.namespace", "the admission policy is missing")
-	ok, why := srv.podAdoptionReady(context.Background(), runPlacement{pooled: true}, adoptNamespace)
+	ok, why := srv.podAdoptionReady(context.Background(), runPlacement{pooled: true}, adoptNamespace, types.CC1)
 	if ok || why == "" {
 		t.Errorf("pooled placement: ready = %v (%q), want a refusal", ok, why)
 	}
-	if ok, why = srv.podAdoptionReady(context.Background(), runPlacement{}, "elsewhere"); ok || why == "" {
+	if ok, why = srv.podAdoptionReady(context.Background(), runPlacement{}, "elsewhere", types.CC1); ok || why == "" {
 		t.Errorf("a namespace the substrate does not list: ready = %v (%q), want a refusal", ok, why)
 	}
 }
@@ -261,6 +407,9 @@ func TestSetupPodAdoptionRows(t *testing.T) {
 	}
 	if got := rows(nil); len(got) != 0 {
 		t.Errorf("no governed namespace gave rows %+v", got)
+	}
+	for _, r := range slices.Concat(rows(adoptSupport(true, "")), rows(adoptSupport(false, "the admission policy is missing"))) {
+		assertSetupCheckBlocking(t, r)
 	}
 	ready := rows(adoptSupport(true, ""))
 	if len(ready) != 1 || ready[0].ID != "k8s_pod_adoption:"+adoptNamespace || ready[0].Status != "ok" {
@@ -287,6 +436,14 @@ func TestAdoptedRunDoorRefusals_PG(t *testing.T) {
 		t.Fatalf("create answer %s: %v", w.Body, err)
 	}
 	before := runCount(t, pg)
+	id, err := uuid.Parse(created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runBefore, err := pg.GetRun(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct{ method, path, body string }{
 		{http.MethodPost, "/pause", ""},
 		{http.MethodPost, "/resume", ""},
@@ -306,5 +463,29 @@ func TestAdoptedRunDoorRefusals_PG(t *testing.T) {
 	}
 	if after := runCount(t, pg); after != before {
 		t.Errorf("runs went from %d to %d", before, after)
+	}
+	// The run itself is as it was: its state, sandbox, policy, and pause and lost marks.
+	runAfter, err := pg.GetRun(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runAfter.State != runBefore.State || runAfter.SandboxRef != runBefore.SandboxRef || runAfter.PolicyID != runBefore.PolicyID ||
+		!reflect.DeepEqual(runAfter.PausedReason, runBefore.PausedReason) || !reflect.DeepEqual(runAfter.LostAt, runBefore.LostAt) ||
+		runAfter.RunnerTarget != runBefore.RunnerTarget {
+		t.Errorf("a refused door changed the run: state %s -> %s, sandbox %q -> %q, policy %v -> %v, paused %v -> %v, lost %v -> %v",
+			runBefore.State, runAfter.State, runBefore.SandboxRef, runAfter.SandboxRef, runBefore.PolicyID, runAfter.PolicyID,
+			runBefore.PausedReason, runAfter.PausedReason, runBefore.LostAt, runAfter.LostAt)
+	}
+}
+
+// TestReviveRunProxyRefusesAnAdoptedRun: the one function that replaces a run's proxy refuses a run that adopts a pod
+// by itself, whichever door called it, before it reads anything of the deployment.
+func TestReviveRunProxyRefusesAnAdoptedRun(t *testing.T) {
+	srv, base, _, run := dispatchTeardownFixture(t, &fakeRunner{}, types.RunRunning)
+	run.Experience = types.ExperienceBackground
+	srv.cfg.Store = &grantAdoptStore{dispatchTestStore: base, row: &types.RunPodAdoption{Namespace: adoptNamespace}}
+	_, rerr := srv.reviveRunProxy(context.Background(), run, types.ActorSystem, "wardynd", false)
+	if rerr == nil || rerr.status != http.StatusUnprocessableEntity || rerr.reason != reasonRequestFieldUnavailable {
+		t.Fatalf("reviveRunProxy of an adopted run = %+v, want 422 %s", rerr, reasonRequestFieldUnavailable)
 	}
 }
