@@ -35,15 +35,16 @@ const (
 // egressReserveRequest is the body of POST /internal/egress/reserve. ID is minted by the proxy and becomes the id of
 // the egress.reserve row, so a post sent again writes no second row; the decision row of the send names it.
 type egressReserveRequest struct {
-	ID            uuid.UUID  `json:"id"`
-	Host          string     `json:"host"`
-	Port          int        `json:"port"`
-	Method        string     `json:"method"`
-	Path          string     `json:"path"`
-	Cause         string     `json:"cause"`
-	ApprovalID    *uuid.UUID `json:"approval_id,omitempty"`
-	SpanID        string     `json:"span_id,omitempty"`
-	GatewayCallID string     `json:"gateway_call_id,omitempty"`
+	ID         uuid.UUID  `json:"id"`
+	Host       string     `json:"host"`
+	Port       int        `json:"port"`
+	Method     string     `json:"method"`
+	Path       string     `json:"path"`
+	Cause      string     `json:"cause"`
+	ApprovalID *uuid.UUID `json:"approval_id,omitempty"`
+	// SpanID is optional: the current proxy does not send it, and one that does is still accepted and stored.
+	SpanID        string `json:"span_id,omitempty"`
+	GatewayCallID string `json:"gateway_call_id,omitempty"`
 }
 
 // valid is false for a reservation the proxy never sends: no id or host, a port outside 0..65535, a cause that is not
