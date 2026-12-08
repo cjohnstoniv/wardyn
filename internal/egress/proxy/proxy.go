@@ -517,6 +517,11 @@ func (p *Proxy) evaluate(ctx context.Context, host string, port int, method stri
 		return egress.Allow, target, &log
 	}
 	target, ruleSource, terr := p.egressTarget(host, port)
+	if errors.Is(terr, errExtraDirect) { // a name that resolves to an extra container's address reaches it as surely as the address does
+		log := decisionLog(req, egress.Deny, ruleSourceExtraDirect)
+		log.Cause = extraDirectCause
+		return egress.Deny, "", &log
+	}
 	if terr != nil {
 		// A name that never resolved is not an SSRF block, and auditing it as
 		// one is a lie with a cost: the operator cannot tell a DNS outage from a
@@ -536,12 +541,6 @@ func (p *Proxy) evaluate(ctx context.Context, host string, port int, method stri
 		log := decisionLog(req, egress.Deny, "builtin:private-ip")
 		log.Cause = liftHintOf(terr) // a refused CONNECT shows curl no body: the row is where the remedy is sure to land
 		p.privateIPRefused(req, blockKindOf(terr), log.Cause)
-		return egress.Deny, "", &log
-	}
-	// A name that resolves to an extra container's address reaches it as surely as the address does.
-	if p.extraAddrIn(target) {
-		log := decisionLog(req, egress.Deny, ruleSourceExtraDirect)
-		log.Cause = extraDirectCause
 		return egress.Deny, "", &log
 	}
 	log := p.allowLog(req, approvalID, givenBack)

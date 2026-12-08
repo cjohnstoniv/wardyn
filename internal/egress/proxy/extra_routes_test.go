@@ -341,6 +341,45 @@ func TestExtraRouteRefusesNameResolvingToAddr(t *testing.T) {
 	}
 }
 
+// A request inside a terminated tunnel is judged once, at the CONNECT, and dials through its own egressTarget, so
+// a name that has come to resolve to the extra's address is refused there too.
+func TestExtraRouteRefusesNameResolvingToAddrInsideATunnel(t *testing.T) {
+	var hits atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
+	t.Cleanup(up.Close)
+	res := fakeResolver{m: map[string][]net.IP{"svc.cluster.local": ips(extraTestAddr)}}
+	p, buf := newInternalHostsProxy(t, types.RunPolicySpec{AllowedDomains: []string{"svc.cluster.local"}}, res,
+		[]types.InternalHost{{HostSuffix: "cluster.local", CIDRs: []string{"10.9.0.0/16"}}}, nil, nil, upstreamAddr(up))
+	p.extras = compileExtraRoutes([]ExtraRoute{goodExtraRoute()})
+
+	rec := httptest.NewRecorder()
+	p.serveMITMRequest(rec, httptest.NewRequest(http.MethodGet, "https://svc.cluster.local:8080/", nil), "svc.cluster.local", 8080)
+	if rec.Code == http.StatusOK {
+		t.Fatalf("status %d, want a refusal", rec.Code)
+	}
+	if d := lastDecision(t, buf); d.Decision != egress.Deny || d.RuleSource != ruleSourceExtraDirect || d.Cause != extraDirectCause {
+		t.Fatalf("row = %+v, want a deny by %s naming the route", d, ruleSourceExtraDirect)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("the name that resolves to the extra was dialled: %d requests", hits.Load())
+	}
+}
+
+// The extra's allow row says the proxy dialled it itself, not through an upstream proxy the route never uses.
+func TestExtraRouteRowIsDirectWithAnUpstreamProxy(t *testing.T) {
+	f := newExtraFixture(t)
+	f.p.upstream = mustUpstream(t, "127.0.0.1:1") // nothing listens: the route must not chain through it
+	if rec := f.do(http.MethodGet, "http://web:8080/", nil); rec.Code != http.StatusOK {
+		t.Fatalf("status %d body %q, want it served", rec.Code, rec.Body.String())
+	}
+	if d := lastDecision(t, f.buf); d.Decision != egress.Allow || d.RuleSource != ruleSourceExtra || d.Via != viaDirect {
+		t.Fatalf("row = %+v, want an allow by %s with via %q", d, ruleSourceExtra, viaDirect)
+	}
+	if len(f.targets) != 1 || f.targets[0] != extraTestAddr+":8080" {
+		t.Fatalf("dial targets %v, want the extra's address alone", f.targets)
+	}
+}
+
 // The extra's address spelled as an AllowedDomains entry is trusted by the literal guard; the route still refuses it.
 func TestExtraRouteRefusesTrustedAddrLiteral(t *testing.T) {
 	f := newExtraFixture(t)

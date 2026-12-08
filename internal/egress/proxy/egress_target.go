@@ -122,7 +122,22 @@ func blockKindOf(err error) blockKind {
 	return blockNone
 }
 
-// egressTarget resolves host:port to the dial target a forward-egress call
+// errExtraDirect refuses a target whose address is an extra container's: the container is reached only by name,
+// through its route.
+var errExtraDirect = errors.New(extraDirectCause)
+
+// egressTarget is vetEgressTarget with one more refusal, shared by every lane that dials what it returns: a
+// name that resolves to an extra container's address reaches it as surely as the address does, and a name can
+// start to do so after the request that named it was judged.
+func (p *Proxy) egressTarget(host string, port int) (target, ruleSource string, err error) {
+	target, ruleSource, err = p.vetEgressTarget(host, port)
+	if err == nil && p.extraAddrIn(target) {
+		return "", "", errExtraDirect
+	}
+	return target, ruleSource, err
+}
+
+// vetEgressTarget resolves host:port to the dial target a forward-egress call
 // site should use for THIS proxy's mode, so every forward-egress caller
 // (evaluate, serveMITMRequest, handleGitBroker, handleGitPATBroker) makes the
 // SAME choice instead of each re-deriving it. With an operator upstream
@@ -137,7 +152,7 @@ func blockKindOf(err error) blockKind {
 //
 // ruleSource is "" except "site-config:internal-host" or
 // "site-config:egress-redirect"; only evaluate() consumes it.
-func (p *Proxy) egressTarget(host string, port int) (target, ruleSource string, err error) {
+func (p *Proxy) vetEgressTarget(host string, port int) (target, ruleSource string, err error) {
 	// A k8s runner's hard deny comes before every admission below, the
 	// operator's literal trust and the internal_hosts lift included (§5.3).
 	if p.hardDeny.name(host) {
