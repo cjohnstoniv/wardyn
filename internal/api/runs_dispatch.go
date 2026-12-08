@@ -646,6 +646,11 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 		dispatchListRevisionsField:   dispatchListRevisionsField{ListRevisions: ceiling.listRevisions},
 	}
 
+	// A child run's dispatched policy is held to its parent's, before anything below is kept or started (run_children.go).
+	if s.refuseChildRunWidening(ctx, run, envelope.RunPolicySpec) {
+		return
+	}
+
 	// Held BEFORE CreateSandbox, not after: the row still carries the
 	// heartbeat it was born with, which any image build/pull longer than the
 	// stale window has already let expire — so without an early lease the next

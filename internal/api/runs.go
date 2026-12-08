@@ -225,7 +225,7 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// A child run's whole resolved policy is no wider than its parent's stored one, whatever the fold added to it.
+	// A child run's repositories and mounts are within its parent's (its whole policy is compared again at dispatch).
 	if childRunFrom(ctx).widenRefusal(f.spec).write(s, w, r) {
 		return
 	}

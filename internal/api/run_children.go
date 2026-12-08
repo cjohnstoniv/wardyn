@@ -65,19 +65,68 @@ func (c *childRunCreate) ceilingFor(choice contextChoice) (governanceCeiling, er
 	return c.ceiling, nil
 }
 
-// widenRefusal is 403 child_run_widens naming the first field of spec, the child's whole resolved policy, that is
-// wider than the parent's stored policy. It is the backstop after the create's fold, whatever added to the policy:
-// an overlay, a workspace's sources, an integration or a secret grant. A policy the comparison cannot rule out
-// is refused too.
+// widenRefusal is 403 child_run_widens when the child's repositories or mounts, after the create's fold (an overlay or a
+// workspace's sources), are not within its parent's. Only those two are compared before the mint: dispatch never adds to
+// either, so the fold's spec and the parent's dispatched policy read alike there. Every field, these two included, is
+// compared again on the dispatched policy (refuseChildRunWidening).
 func (c *childRunCreate) widenRefusal(spec types.RunPolicySpec) *runRefusal {
-	if c == nil || composer.Leq(spec, c.parentSpec, types.GovernanceLimits{}, types.GovernanceLimits{}) {
+	if c == nil {
 		return nil
 	}
-	field := "its policy"
-	if w := composer.LeqWidenings(spec, c.parentSpec); len(w) > 0 {
-		field = w[0].Field
+	sources := func(s types.RunPolicySpec) types.RunPolicySpec {
+		return types.RunPolicySpec{WorkspaceRepos: s.WorkspaceRepos, WorkspaceMounts: s.WorkspaceMounts}
+	}
+	field, wider := policyWiderAt(sources(spec), sources(c.parentSpec))
+	if !wider {
+		return nil
 	}
 	return childRunWidensRefusal(fmt.Sprintf("The child run's policy is wider than its parent's at %s.", field))
+}
+
+// refuseChildRunWidening fails a child run whose dispatched policy is wider than its parent's, before its proxy config is
+// stored or its sandbox created: spec is the child's run.policy.resolve policy, and the parent's is its own, with its live
+// denies and data_out rule, read at the child's start. Both are the policy as dispatch left it, so a host or grant
+// dispatch adds, confines, seals or withholds reads alike on the two sides. A policy the comparison cannot rule out is
+// refused. False for every dispatch that is not a child run's.
+func (s *Server) refuseChildRunWidening(ctx context.Context, run types.AgentRun, spec types.RunPolicySpec) bool {
+	c := childRunFrom(ctx)
+	if c == nil {
+		return false
+	}
+	field, wider := policyWiderAt(withoutResolvedSecretValues(spec), withoutResolvedSecretValues(c.parentSpec))
+	if !wider {
+		return false
+	}
+	hint := fmt.Sprintf("This run was not launched: its policy is wider than its parent's at %s.", field)
+	s.failAndRevoke(ctx, run.ID, types.RunStarting, hint)
+	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create", run.ID.String(), "failure",
+		mustJSON(map[string]any{"error": hint, "reason": reasonChildRunWidens, "field": field, "parent_run_id": c.parent.ID.String()})))
+	return true
+}
+
+// policyWiderAt reports whether policy a is wider than b, Leq's verdict, and the first field LeqWidenings names for it
+// ("its policy" when no single field does).
+func policyWiderAt(a, b types.RunPolicySpec) (string, bool) {
+	if composer.Leq(a, b, types.GovernanceLimits{}, types.GovernanceLimits{}) {
+		return "", false
+	}
+	if w := composer.LeqWidenings(a, b); len(w) > 0 {
+		return w[0].Field, true
+	}
+	return "its policy", true
+}
+
+// withoutResolvedSecretValues is s without llm_inspection's resolved secret values. Dispatch derives them from what the
+// comparison reads already, the inspection's own names and detectors (the rest of llm_inspection, compared whole) and the
+// env and file secret grants it places (eligible_grants), and records them only as a count, which differs between two
+// runs of one setup when a secret is rotated or gone.
+func withoutResolvedSecretValues(s types.RunPolicySpec) types.RunPolicySpec {
+	if s.LLMInspection != nil && s.LLMInspection.WorkspaceSecretValues != nil {
+		li := *s.LLMInspection
+		li.WorkspaceSecretValues = nil
+		s.LLMInspection = &li
+	}
+	return s
 }
 
 type childRunCreateKey struct{}

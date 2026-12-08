@@ -499,6 +499,12 @@ func TestChildRunCreateAudit(t *testing.T) {
 // own, with the door on, and whose parent's policy is that ceiling. mutate, when set, changes the context before the post.
 func childOverlayCreate(t *testing.T, srv *Server, overlay string, mutate ...func(*childRunCreate)) *httptest.ResponseRecorder {
 	t.Helper()
+	return childCreateBody(t, srv, ovOverlayBody(overlay), mutate...)
+}
+
+// childCreateBody is childOverlayCreate for a whole request body.
+func childCreateBody(t *testing.T, srv *Server, body string, mutate ...func(*childRunCreate)) *httptest.ResponseRecorder {
+	t.Helper()
 	oc, err := srv.effectiveCeiling(bindAuthority(context.Background(), queueAuthority{Sub: govMemberSub, Email: govMemberSub + "@corp.example",
 		Role: "user", UserType: "standard", Groups: []string{"eng"}}, contextChoice{}))
 	if err != nil {
@@ -509,7 +515,7 @@ func childOverlayCreate(t *testing.T, srv *Server, overlay string, mutate ...fun
 	for _, m := range mutate {
 		m(cc)
 	}
-	return doSSOCtx(t, srv, withChildRunCreate(context.Background(), cc), http.MethodPost, "/api/v1/runs", ovCookie(t), ovOverlayBody(overlay))
+	return doSSOCtx(t, srv, withChildRunCreate(context.Background(), cc), http.MethodPost, "/api/v1/runs", ovCookie(t), body)
 }
 
 func childReason(t *testing.T, w *httptest.ResponseRecorder) string {
@@ -528,10 +534,11 @@ func TestChildRunOverlayWideningRefused(t *testing.T) {
 	if w.Code != http.StatusForbidden || childReason(t, w) != reasonChildRunWidens {
 		t.Errorf("an overlay adding a host outside the ceiling = %d %s, want 403 %s", w.Code, w.Body.String(), reasonChildRunWidens)
 	}
-	// An overlay inside the ceiling is not refused as an overlay that widens.
+	// An overlay inside the ceiling is not refused for widening; this create ends at the placement check, as the
+	// fixture's run is not on the parent's pool.
 	w = childOverlayCreate(t, srv, `{"allowed_domains":["api.anthropic.com"]}`)
-	if childReason(t, w) == reasonChildRunWidens && strings.Contains(w.Body.String(), childRunWidensMsg) {
-		t.Errorf("an overlay inside the ceiling = %d %s, want no overlay widening refusal", w.Code, w.Body.String())
+	if w.Code != http.StatusConflict || childReason(t, w) != reasonChildRunRunnerUnavailable {
+		t.Errorf("an overlay inside the ceiling = %d %s, want 409 %s", w.Code, w.Body.String(), reasonChildRunRunnerUnavailable)
 	}
 	for _, ev := range srv.cfg.Audit.(*recRecorder).snapshot() {
 		if ev.Action == "run.create" {
@@ -540,11 +547,12 @@ func TestChildRunOverlayWideningRefused(t *testing.T) {
 	}
 }
 
-// A child's whole resolved policy is held to its parent's stored policy: a source the parent never had is refused, whoever added it.
+// Before the mint a child's repositories and mounts are held to its parent's: a source the parent never had is refused, whoever
+// added it. Every other field is compared on the dispatched policy, so a host the fold adds is accepted here.
 func TestChildRunWidenRefusal(t *testing.T) {
 	ro, rw := true, false
 	repoA, repoB := types.WorkspaceRepo{Repo: "acme/a"}, types.WorkspaceRepo{Repo: "acme/b"}
-	parent := types.RunPolicySpec{AllowedDomains: []string{"a.example"}, WorkspaceRepos: []types.WorkspaceRepo{repoA},
+	parent := types.RunPolicySpec{AllowedDomains: []string{"a.example"}, DeniedDomains: []string{"github.com"}, WorkspaceRepos: []types.WorkspaceRepo{repoA},
 		WorkspaceMounts: []types.WorkspaceMount{{Source: "/srv/ops", Target: "/ops", ReadOnly: &ro}}}
 	c := &childRunCreate{parentSpec: parent}
 	for name, tc := range map[string]struct {
@@ -575,7 +583,11 @@ func TestChildRunWidenRefusal(t *testing.T) {
 		"a host the parent never had": {func(s types.RunPolicySpec) types.RunPolicySpec {
 			s.AllowedDomains = []string{"a.example", "b.example"}
 			return s
-		}, "allowed_domains"},
+		}, ""},
+		"a host the parent's dispatch confined, re-added by the fold": {func(s types.RunPolicySpec) types.RunPolicySpec {
+			s.AllowedDomains = []string{"a.example", "github.com"}
+			return s
+		}, ""},
 	} {
 		refusal := c.widenRefusal(tc.child(parent))
 		if tc.field == "" {
@@ -604,12 +616,16 @@ func TestChildRunOverlayWorkspaceRepoRefused(t *testing.T) {
 	if w.Code != http.StatusForbidden || childReason(t, w) != reasonChildRunWidens {
 		t.Errorf("an overlay adding a repository the parent lacks = %d %s, want 403 %s", w.Code, w.Body.String(), reasonChildRunWidens)
 	}
-	// The same repository in the parent's own policy is not a widening.
+	if !strings.Contains(w.Body.String(), "wider than its parent's at workspace_repos") {
+		t.Errorf("an overlay adding a repository the parent lacks = %s, want the refusal to name workspace_repos", w.Body.String())
+	}
+	// The same repository in the parent's own policy is not a widening: the create goes on to the placement check,
+	// as the fixture's run is not on the parent's pool.
 	w = childOverlayCreate(t, srv, overlay, func(c *childRunCreate) {
 		c.parentSpec.WorkspaceRepos = []types.WorkspaceRepo{{Repo: govWorkspaceRepo}}
 	})
-	if strings.Contains(w.Body.String(), "wider than its parent's at workspace_repos") {
-		t.Errorf("a repository the parent has = %d %s, want no widening of workspace_repos", w.Code, w.Body.String())
+	if w.Code != http.StatusConflict || childReason(t, w) != reasonChildRunRunnerUnavailable {
+		t.Errorf("a repository the parent has = %d %s, want 409 %s", w.Code, w.Body.String(), reasonChildRunRunnerUnavailable)
 	}
 	for _, ev := range srv.cfg.Audit.(*recRecorder).snapshot() {
 		if ev.Action == "run.create" {
@@ -624,6 +640,21 @@ func TestChildRunOverlayWorkspaceMountRefused(t *testing.T) {
 	w := childOverlayCreate(t, srv, `{"workspace_mounts":[{"source":"/srv/ops","target":"`+ovMount+`"}]}`)
 	if w.Code != http.StatusForbidden || childReason(t, w) != reasonChildRunWidens {
 		t.Errorf("an overlay naming a mount = %d %s, want 403 %s", w.Code, w.Body.String(), reasonChildRunWidens)
+	}
+}
+
+// A workspace folder the parent's policy lacks is refused when the child's create seeds it again from the copied setup.
+func TestChildRunReseededFolderSourceRefused(t *testing.T) {
+	srv, st := ovOverlayFixture(t)
+	body := `{"agent":"claude-code","task":"t","workspace_id":"` + st.workspaces[0].ID.String() + `"}`
+	w := childCreateBody(t, srv, body, func(c *childRunCreate) { c.parentSpec.WorkspaceMounts = nil })
+	if w.Code != http.StatusForbidden || childReason(t, w) != reasonChildRunWidens || !strings.Contains(w.Body.String(), "workspace_mounts") {
+		t.Errorf("a re-seeded folder the parent lacks = %d %s, want 403 %s naming workspace_mounts", w.Code, w.Body.String(), reasonChildRunWidens)
+	}
+	for _, ev := range srv.cfg.Audit.(*recRecorder).snapshot() {
+		if ev.Action == "run.create" {
+			t.Errorf("a refused child run wrote a run.create row: %+v", ev)
+		}
 	}
 }
 

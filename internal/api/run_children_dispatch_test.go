@@ -1,0 +1,472 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"regexp"
+	"slices"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/secretstore/kek"
+	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+// A child's dispatched policy is held to its parent's dispatched policy, field by field, once llm_inspection's resolved secret
+// values (a count in both) are set aside. Anything wider, or that the comparison cannot rule out, is wider.
+func TestChildRunDispatchWidening(t *testing.T) {
+	inspected := func(n int, names ...string) types.RunPolicySpec {
+		return types.RunPolicySpec{LLMInspection: &types.LLMInspectionSpec{Mode: "alert", DetectSecrets: true, WorkspaceSecretNames: names,
+			WorkspaceSecretValues: []string{fmt.Sprintf("<%d value(s) redacted>", n)}}}
+	}
+	wider := func(a, b types.RunPolicySpec) (string, bool) {
+		return policyWiderAt(withoutResolvedSecretValues(a), withoutResolvedSecretValues(b))
+	}
+	grant := types.GrantSpec{Kind: types.GrantAPIKey, Scope: mustJSON(map[string]string{"host": "api.anthropic.com", "secret_name": "my-key"})}
+	rules := types.HostRuleSet{Rules: []types.HostRule{{Host: "x.example", Effect: types.HostRuleDeny}}}
+	confined := types.RunPolicySpec{AllowedDomains: []string{"a.example", "api.github.com:443"}, DeniedDomains: []string{"github.com"}}
+	dup := confined
+	dup.AllowedDomains = []string{"a.example", "api.github.com:443", "api.github.com:443"}
+
+	// Only the redacted count differs: not wider. Without the normalization the same pair is wider, so N1 is needed.
+	if field, w := wider(inspected(2, "corp"), inspected(3, "corp")); w {
+		t.Errorf("two runs of one setup, only the redacted count differing, are wider at %s", field)
+	}
+	if field, w := policyWiderAt(inspected(2, "corp"), inspected(3, "corp")); !w || field != "llm_inspection" {
+		t.Errorf("without the normalization the count pair = %q %v, want wider at llm_inspection", field, w)
+	}
+	for name, tc := range map[string]struct {
+		child, parent types.RunPolicySpec
+		field         string // "" for not wider
+	}{
+		"different secret names":            {inspected(2, "a"), inspected(2, "b"), "llm_inspection"},
+		"both sides confined":               {dup, confined, ""},
+		"a host the parent never had":       {types.RunPolicySpec{AllowedDomains: []string{"a.example", "b.example"}}, types.RunPolicySpec{AllowedDomains: []string{"a.example"}}, "allowed_domains"},
+		"an api_key grant the parent lacks": {types.RunPolicySpec{EligibleGrants: []types.GrantSpec{grant}}, types.RunPolicySpec{}, "eligible_grants"},
+		"a host_rules set the child lacks":  {types.RunPolicySpec{}, types.RunPolicySpec{HostRules: []types.HostRuleSet{rules}}, "host_rules"},
+		"the same host_rules set":           {types.RunPolicySpec{HostRules: []types.HostRuleSet{rules}}, types.RunPolicySpec{HostRules: []types.HostRuleSet{rules}}, ""},
+	} {
+		field, w := wider(tc.child, tc.parent)
+		if tc.field == "" && w {
+			t.Errorf("%s: wider at %s, want not wider", name, field)
+		}
+		if tc.field != "" && (!w || field != tc.field) {
+			t.Errorf("%s: = %q %v, want wider at %s", name, field, w, tc.field)
+		}
+	}
+	// Only a child run's dispatch is held: any other has no child run in its ctx.
+	srv := &Server{}
+	if srv.refuseChildRunWidening(context.Background(), types.AgentRun{ID: uuid.New()}, types.RunPolicySpec{AllowAllEgress: true}) {
+		t.Error("a dispatch with no child run in its ctx was refused")
+	}
+}
+
+// childHandlerStore is the store a child run's whole start runs on, in-process: the governance fake the create reads, with
+// the pool the parent and child are placed in, the sign-in record the owner is read from, the parent's launch setup, its
+// stored proxy config and the raised data_out rule.
+type childHandlerStore struct {
+	*pvStore
+	store.RunnerPoolStore
+	row     store.RunnerPoolCatalogueRow
+	proxyMu sync.Mutex
+	proxy   map[uuid.UUID][]byte
+}
+
+func (s *childHandlerStore) ListRunnerPoolCatalogue(context.Context, string, bool) ([]store.RunnerPoolCatalogueRow, error) {
+	return []store.RunnerPoolCatalogueRow{s.row}, nil
+}
+
+func (s *childHandlerStore) GetRunnerPool(context.Context, uuid.UUID) (types.RunnerPool, error) {
+	return s.row.Pool, nil
+}
+
+func (s *childHandlerStore) ListRunnerPoolMembers(context.Context, uuid.UUID) ([]types.RunnerPoolMember, error) {
+	return nil, nil
+}
+
+func (s *childHandlerStore) GetRunnerPoolOrgDefaults(context.Context) (types.RunnerPoolDefaults, error) {
+	return types.RunnerPoolDefaults{}, nil
+}
+
+func (s *childHandlerStore) ListRoleMappings(context.Context) ([]types.RoleMapping, error) {
+	return []types.RoleMapping{{Value: "eng", Role: "user"}}, nil
+}
+
+func (s *childHandlerStore) GetSignInRecord(_ context.Context, principal string) (store.SignInRecord, error) {
+	return store.SignInRecord{Principal: principal, Email: principal + "@corp.example", Groups: []string{"eng"}, EmailVerified: true, SignedInAt: time.Now()}, nil
+}
+
+func (s *childHandlerStore) IdentityBlocked(context.Context, string, int64) (bool, error) {
+	return false, nil
+}
+
+func (s *childHandlerStore) RunAncestors(context.Context, uuid.UUID) ([]types.AgentRun, error) {
+	return nil, nil
+}
+
+func (s *childHandlerStore) RunLiveDescendants(context.Context, uuid.UUID) ([]types.AgentRun, error) {
+	return nil, nil
+}
+
+func (s *childHandlerStore) OrphanChildRuns(context.Context, int) ([]types.AgentRun, error) {
+	return nil, nil
+}
+
+func (s *childHandlerStore) RunTreeLedger(context.Context, uuid.UUID) (int64, bool, error) {
+	return 0, false, nil
+}
+
+func (s *childHandlerStore) ListLaunchIntents(context.Context, string, int) ([]store.LaunchIntentRecord, error) {
+	return nil, nil
+}
+
+// GetLaunchIntent serves the document the run's create stamped on its row.
+func (s *childHandlerStore) GetLaunchIntent(_ context.Context, id uuid.UUID, _ string) (store.LaunchIntentRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	run, ok := s.runs[id]
+	if !ok || run.LaunchIntent == nil {
+		return store.LaunchIntentRecord{}, store.ErrNotFound
+	}
+	return store.LaunchIntentRecord{RunID: id, Document: run.LaunchIntent}, nil
+}
+
+func (s *childHandlerStore) DeleteLaunchIntentsCreatedBy(context.Context, string) (int, error) {
+	return 0, nil
+}
+
+func (s *childHandlerStore) PutRunProxyConfig(_ context.Context, id uuid.UUID, sealed []byte) error {
+	s.proxyMu.Lock()
+	defer s.proxyMu.Unlock()
+	s.proxy[id] = slices.Clone(sealed)
+	return nil
+}
+
+func (s *childHandlerStore) GetRunProxyConfig(_ context.Context, id uuid.UUID) ([]byte, error) {
+	s.proxyMu.Lock()
+	defer s.proxyMu.Unlock()
+	sealed, ok := s.proxy[id]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	return slices.Clone(sealed), nil
+}
+
+func (s *childHandlerStore) DeleteRunProxyConfig(_ context.Context, id uuid.UUID) error {
+	s.proxyMu.Lock()
+	defer s.proxyMu.Unlock()
+	delete(s.proxy, id)
+	return nil
+}
+
+func (s *childHandlerStore) PurgeTerminalRunProxyConfigs(context.Context) (int64, error) {
+	return 0, nil
+}
+
+func (s *childHandlerStore) hasProxyConfig(id uuid.UUID) bool {
+	s.proxyMu.Lock()
+	defer s.proxyMu.Unlock()
+	_, ok := s.proxy[id]
+	return ok
+}
+
+// RaiseRunDataOut keeps the stricter of the stored rule and rule on the run's row.
+func (s *childHandlerStore) RaiseRunDataOut(_ context.Context, id uuid.UUID, rule types.TransferRule) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	run, ok := s.runs[id]
+	if !ok {
+		return store.ErrNotFound
+	}
+	if run.DataOut != nil {
+		rule = types.StricterTransfer(*run.DataOut, rule)
+	}
+	run.DataOut = &rule
+	s.runs[id] = run
+	return nil
+}
+
+var (
+	_ store.RunnerPoolStore   = (*childHandlerStore)(nil)
+	_ store.RunTrees          = (*childHandlerStore)(nil)
+	_ store.LaunchIntentStore = (*childHandlerStore)(nil)
+	_ store.RunProxyConfigs   = (*childHandlerStore)(nil)
+	_ store.RunDataOuts       = (*childHandlerStore)(nil)
+	_ signInRecordReader      = (*childHandlerStore)(nil)
+	_ identityBlocker         = (*childHandlerStore)(nil)
+)
+
+// childHandlerRig is a server whose member has started a parent run on a pool runner, in-process: the parent holds a
+// workspace and its dispatch has finished, so its run.policy.resolve row and stored proxy config are the real ones.
+type childHandlerRig struct {
+	srv    *Server
+	st     *childHandlerStore
+	audit  *recRecorder
+	runner *fakeRunner
+	ws     types.Workspace
+	parent uuid.UUID
+	// secretNames are the secrets the member's ceiling has llm_inspection check.
+	secretNames []string
+}
+
+// childHandlerSecretValue is the value stored under each name of a rig's llm_inspection secrets.
+const childHandlerSecretValue = "operator-secret-value-"
+
+func newChildHandlerRig(t *testing.T, secretNames ...string) *childHandlerRig {
+	t.Helper()
+	srv, pv := ovMemberFixture(t)
+	pv.capStore.govProfile.Limits.AllowChildRuns = true
+	if len(secretNames) > 0 {
+		inspection := func() *types.LLMInspectionSpec {
+			return &types.LLMInspectionSpec{Mode: "alert", DetectSecrets: true, WorkspaceSecretNames: slices.Clone(secretNames)}
+		}
+		pv.capStore.govProfile.Ceiling.LLMInspection = inspection()
+		srv.cfg.DefaultPolicy.LLMInspection = inspection()
+		secrets := srv.cfg.Secrets.(*memSecrets)
+		memSecretsMu.Lock()
+		for _, name := range secretNames {
+			secrets.m[name] = []byte(childHandlerSecretValue + name)
+		}
+		memSecretsMu.Unlock()
+	}
+	runner := srv.cfg.Runner.(*fakeRunner)
+	pool := types.RunnerPool{ID: uuid.New(), Name: "Shared", Scope: types.RunnerPoolOrganization, State: types.RunnerPoolActive}
+	st := &childHandlerStore{pvStore: pv, proxy: map[uuid.UUID][]byte{},
+		row: store.RunnerPoolCatalogueRow{Pool: pool, ExecutorIDs: []string{runner.Name()}}}
+	srv.cfg.Store = st
+	srv.cfg.RunConfigKey = make([]byte, kek.DEKSize)
+	ws := types.Workspace{ID: uuid.New(), Name: "hello", Sources: []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeRepo, Source: govWorkspaceRepo}}}
+	pv.workspaces = []types.Workspace{ws}
+
+	rig := &childHandlerRig{srv: srv, st: st, audit: pv.audit, runner: runner, ws: ws, secretNames: secretNames}
+	body := `{"agent":"claude-code","task":"t","workspace_id":"` + ws.ID.String() + `","tool_approvals":"hold","runner_pool_id":"` + pool.ID.String() + `"}`
+	w := doSSO(t, srv, http.MethodPost, "/api/v1/runs", ovCookie(t), body)
+	var created struct {
+		ID uuid.UUID `json:"id"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || w.Code != http.StatusCreated {
+		t.Fatalf("create the parent = %d %v: %s", w.Code, err, w.Body.String())
+	}
+	rig.parent = created.ID
+	waitForRecAudit(t, rig.audit, rig.parent, "run.policy.resolve", "success")
+	rig.waitState(t, rig.parent, types.RunRunning)
+	return rig
+}
+
+// waitState waits for the run to be in state, as its detached dispatch moves it.
+func (r *childHandlerRig) waitState(t *testing.T, id uuid.UUID, want types.RunState) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		r.st.mu.Lock()
+		got := r.st.states[id]
+		r.st.mu.Unlock()
+		if got == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("run %s is %s after 5s, want %s; events=%s", id, got, want, auditDump(r.audit.snapshot(), id))
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// startChild is the owner's POST /api/v1/runs/{parent}/children.
+func (r *childHandlerRig) startChild(t *testing.T) (code int, body []byte) {
+	t.Helper()
+	w := doSSO(t, r.srv, http.MethodPost, "/api/v1/runs/"+r.parent.String()+"/children", ovCookie(t), `{"task":"child task"}`)
+	return w.Code, w.Body.Bytes()
+}
+
+// envelope is the policy run id's run.policy.resolve row recorded.
+func (r *childHandlerRig) envelope(t *testing.T, id uuid.UUID) types.RunPolicySpec {
+	t.Helper()
+	ev := waitForRecAudit(t, r.audit, id, "run.policy.resolve", "success")
+	var spec types.RunPolicySpec
+	if err := json.Unmarshal(ev.Data, &spec); err != nil {
+		t.Fatalf("read run %s's policy envelope: %v", id, err)
+	}
+	return spec
+}
+
+// rows is the audit rows of run id for action and outcome.
+func (r *childHandlerRig) rows(id uuid.UUID, action, outcome string) []types.AuditEvent {
+	var out []types.AuditEvent
+	for _, ev := range r.audit.snapshot() {
+		if ev.RunID != nil && *ev.RunID == id && ev.Action == action && ev.Outcome == outcome {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+func (r *childHandlerRig) creates() int {
+	r.runner.mu.Lock()
+	defer r.runner.mu.Unlock()
+	return r.runner.createCalls
+}
+
+var redactedCount = regexp.MustCompile(`^<(\d+) value\(s\) redacted>$`)
+
+// redactedValues is the count llm_inspection's resolved secret values were recorded as, -1 for none.
+func redactedValues(t *testing.T, spec types.RunPolicySpec) int {
+	t.Helper()
+	if spec.LLMInspection == nil || len(spec.LLMInspection.WorkspaceSecretValues) != 1 {
+		return -1
+	}
+	m := redactedCount.FindStringSubmatch(spec.LLMInspection.WorkspaceSecretValues[0])
+	if m == nil {
+		t.Fatalf("llm_inspection's recorded values = %v, want one redacted count", spec.LLMInspection.WorkspaceSecretValues)
+	}
+	n, _ := strconv.Atoi(m[1]) //nolint:errcheck // the pattern matched digits
+	return n
+}
+
+// An ordinary child, started through the handler, is created and dispatched: its dispatched policy is held to its parent's
+// and passes, though dispatch confines, seals and withholds on each side and the child's own count of resolved secret values
+// can differ from the parent's.
+func TestChildRunStartsThroughTheHandler(t *testing.T) {
+	check := func(t *testing.T, rig *childHandlerRig) (child uuid.UUID, parentEnv, childEnv types.RunPolicySpec) {
+		t.Helper()
+		parentEnv = rig.envelope(t, rig.parent)
+		code, raw := rig.startChild(t)
+		var got childRunCreated
+		if err := json.Unmarshal(raw, &got); err != nil || code != http.StatusCreated {
+			t.Fatalf("start the child = %d %v: %s", code, err, raw)
+		}
+		if got.ID == uuid.Nil || got.State == "" || got.ParentRunID == nil || *got.ParentRunID != rig.parent ||
+			got.RootRunID == nil || *got.RootRunID != rig.parent || got.ChildDepth != 1 {
+			t.Fatalf("the 201 body = %s, want an id, a state, the parent as parent and root, and depth 1", raw)
+		}
+		row, err := rig.st.GetRun(context.Background(), got.ID)
+		if err != nil {
+			t.Fatalf("read the child's row: %v", err)
+		}
+		if row.ParentRunID == nil || *row.ParentRunID != rig.parent || row.RootRunID == nil || *row.RootRunID != rig.parent || row.ChildDepth != 1 {
+			t.Errorf("the child's row lineage = %v %v %d, want the parent, the parent and 1", row.ParentRunID, row.RootRunID, row.ChildDepth)
+		}
+		created := waitForRecAudit(t, rig.audit, got.ID, "run.create", "success")
+		var data map[string]any
+		if err := json.Unmarshal(created.Data, &data); err != nil {
+			t.Fatalf("read the child's run.create row: %v", err)
+		}
+		if data["parent_run_id"] != rig.parent.String() || data["root_run_id"] != rig.parent.String() || data["child_depth"] != float64(1) {
+			t.Errorf("run.create data = %v, want the parent, the root and depth 1", data)
+		}
+		if created.Actor != govMemberSub || created.ActorType == types.ActorAgent {
+			t.Errorf("run.create actor = %s %q, want the owner %q", created.ActorType, created.Actor, govMemberSub)
+		}
+		childEnv = rig.envelope(t, got.ID)
+		for _, ev := range rig.rows(got.ID, "run.create", "failure") {
+			t.Errorf("the child has a run.create failure row: %s", ev.Data)
+		}
+		// The met ceiling reached the create through the resolveEffectiveCeiling arm: the child denies what the parent does.
+		for _, host := range parentEnv.DeniedDomains {
+			if !slices.Contains(childEnv.DeniedDomains, host) {
+				t.Errorf("the child's envelope does not deny %s, which its parent's does: %v", host, childEnv.DeniedDomains)
+			}
+		}
+		return got.ID, parentEnv, childEnv
+	}
+
+	t.Run("an ordinary parent", func(t *testing.T) {
+		check(t, newChildHandlerRig(t))
+	})
+
+	t.Run("detect_secrets with resolved secret values", func(t *testing.T) {
+		rig := newChildHandlerRig(t, "corp-scan-a", "corp-scan-b")
+		if n := redactedValues(t, rig.envelope(t, rig.parent)); n < 2 {
+			t.Fatalf("the parent's envelope records %d resolved secret values, want at least 2", n)
+		}
+		// One name is gone by the child's dispatch, so its count is smaller than its parent's.
+		memSecretsMu.Lock()
+		delete(rig.srv.cfg.Secrets.(*memSecrets).m, "corp-scan-b")
+		memSecretsMu.Unlock()
+		_, parentEnv, childEnv := check(t, rig)
+		if p, c := redactedValues(t, parentEnv), redactedValues(t, childEnv); c >= p {
+			t.Errorf("the child records %d resolved secret values and its parent %d, want fewer", c, p)
+		}
+	})
+}
+
+// A host a workspace's approved egress gained after the parent's dispatch is added by the child's own create, after the check
+// that runs before the mint, so the create answers 201 and the child's dispatch refuses it: it fails with no proxy config
+// stored and no sandbox created.
+func TestChildRunDispatchRefusesAHostAddedSinceTheParent(t *testing.T) {
+	rig := newChildHandlerRig(t)
+	if slices.Contains(rig.envelope(t, rig.parent).AllowedDomains, "new.example") {
+		t.Fatal("the parent already allows new.example")
+	}
+	created := rig.creates()
+	rig.st.mu.Lock()
+	rig.st.workspaces[0].ApprovedEgress = []string{"new.example"}
+	rig.st.mu.Unlock()
+	code, raw := rig.startChild(t)
+	var got childRunCreated
+	if err := json.Unmarshal(raw, &got); err != nil || code != http.StatusCreated {
+		t.Fatalf("start the child = %d %v: %s", code, err, raw)
+	}
+	failure := waitForRecAudit(t, rig.audit, got.ID, "run.create", "failure")
+	var data struct {
+		Reason string `json:"reason"`
+		Field  string `json:"field"`
+		Error  string `json:"error"`
+		Parent string `json:"parent_run_id"`
+	}
+	if err := json.Unmarshal(failure.Data, &data); err != nil {
+		t.Fatalf("read the failure row: %v", err)
+	}
+	if data.Reason != reasonChildRunWidens || data.Field != "allowed_domains" || data.Parent != rig.parent.String() {
+		t.Errorf("the run.create failure = %s, want reason %s at allowed_domains under the parent", failure.Data, reasonChildRunWidens)
+	}
+	rig.waitState(t, got.ID, types.RunFailed)
+	if len(rig.rows(got.ID, "run.policy.resolve", "success")) != 0 || len(rig.rows(got.ID, "run.policy.resolve", "failure")) != 0 {
+		t.Errorf("the refused child has a run.policy.resolve row: %s", auditDump(rig.audit.snapshot(), got.ID))
+	}
+	if rig.st.hasProxyConfig(got.ID) {
+		t.Error("the refused child has a stored proxy config")
+	}
+	if n := rig.creates(); n != created {
+		t.Errorf("the runner saw %d sandbox creates, want %d: the refused child must not create one", n, created)
+	}
+}
+
+// A repository a workspace gained after the parent started is refused before the mint: 403 child_run_widens naming
+// workspace_repos, with no child row and no run.create row.
+func TestChildRunCreateRefusesARepoAddedSinceTheParent(t *testing.T) {
+	rig := newChildHandlerRig(t)
+	rig.st.mu.Lock()
+	rig.st.workspaces[0].Sources = append(rig.st.workspaces[0].Sources,
+		types.WorkspaceSource{Type: types.WorkspaceSourceTypeRepo, Source: "https://github.com/octocat/Spoon-Knife.git"})
+	runs := len(rig.st.runs)
+	rig.st.mu.Unlock()
+	code, raw := rig.startChild(t)
+	var body struct {
+		Reason string `json:"reason"`
+		Error  string `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil || code != http.StatusForbidden || body.Reason != reasonChildRunWidens ||
+		!regexp.MustCompile(`workspace_repos`).MatchString(body.Error) {
+		t.Fatalf("a workspace that gained a repo = %d %v: %s, want 403 %s naming workspace_repos", code, err, raw, reasonChildRunWidens)
+	}
+	rig.st.mu.Lock()
+	defer rig.st.mu.Unlock()
+	if len(rig.st.runs) != runs {
+		t.Errorf("the refused child left a row: %d runs, want %d", len(rig.st.runs), runs)
+	}
+	for _, ev := range rig.audit.snapshot() {
+		if ev.Action == "run.create" && (ev.RunID == nil || *ev.RunID != rig.parent) {
+			t.Errorf("the refused child wrote a run.create row: %+v", ev)
+		}
+	}
+}
