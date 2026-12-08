@@ -1712,7 +1712,7 @@ Rules from every layer (the policy, a profile and a ceiling) all apply: they are
 - The proxy checks a call to a remote MCP server that Wardyn brokers on every run.
 - It checks a call to an MCP server inside the sandbox only when the run's tool calls go through Wardyn's tool gate: a background run of Claude Code or another harness with a hold lane. Setting a rule puts such a run on that lane.
 - An unattended run in a macOS VM cannot use that lane, so it is refused when its policy has `tool_arg_rules`.
-- On an interactive run, a tool of an MCP server inside the sandbox is not argument-checked: the same limit `approve_each` has.
+- On an interactive run, an exec run, or a run of a harness with no hold lane, a tool of an MCP server inside the sandbox is not argument-checked: the same limit `approve_each` has.
 
 **Limits.** The rules test the arguments as sent. A server that reads an argument under a differently named key is outside what they can see.
 

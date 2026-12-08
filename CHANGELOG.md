@@ -13,7 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Added
 
-- Policies can refuse an MCP tool call by its arguments with `tool_arg_rules`: each rule names one tool and tests arguments by JSON pointer with `eq`, `in`, `prefix`, `min` or `max`. The rules only refuse, and rules from every policy layer all apply. A registered runner from an earlier release is refused a run that has them. An unattended run in a macOS VM is refused when its policy has `tool_arg_rules`, because that runtime cannot use the gated lane. On an interactive run, a tool of an MCP server inside the sandbox is not argument-checked.
+- Policies can refuse an MCP tool call by its arguments with `tool_arg_rules`: each rule names one tool and tests arguments by JSON pointer with `eq`, `in`, `prefix`, `min` or `max`. The rules only refuse, and rules from every policy layer all apply. A registered runner from an earlier release is refused a run that has them. An unattended run in a macOS VM is refused when its policy has `tool_arg_rules`, because that runtime cannot use the gated lane. On an interactive run, an exec run, or a run of a harness with no hold lane, a tool of an MCP server inside the sandbox is not argument-checked.
 
 ## [0.11.2-rc.2] — 2026-12-08
 
