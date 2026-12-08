@@ -91,7 +91,11 @@ func (p *Proxy) relayReceiveAdvert(w http.ResponseWriter, resp *http.Response, s
 		return
 	}
 	h.commit()
-	drainRest(resp.Body) // read on to the end, so the transfer count sees a complete answer
+	if h.done != nil { // the scrubbing writer's last bytes go out before anything is read on
+		h.done()
+		h.done = nil
+	}
+	finishAnswer(w, resp.Body) // the client's answer is whole; the rest is read on, bounded, so the transfer count sees a complete answer
 }
 
 // filterReceiveAdvert copies a receive-pack advertisement to out, keeping a ref that is readable (refs) or under

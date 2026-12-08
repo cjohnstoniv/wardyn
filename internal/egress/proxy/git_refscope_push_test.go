@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -407,6 +408,47 @@ func (e *eofProbe) Read(b []byte) (int, error) {
 }
 
 func (e *eofProbe) Close() error { return nil }
+
+// An upstream that sends its answer and its flush and then keeps the stream open does not hold the client: the answer
+// is written whole and the handler returns once the bounded read-on ends.
+func TestRefScopeAnswerDoesNotWaitOnAnOpenUpstream(t *testing.T) {
+	h := newRefScopeHarness(t, scopeMainRelease, nil)
+	open := func(s string) *http.Response {
+		pr, pw := io.Pipe()
+		go func() { _, _ = pw.Write([]byte(s)) }() // the answer and its flush; the stream is never closed
+		t.Cleanup(func() { _ = pr.Close() })
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: pr}
+	}
+	for name, relay := range map[string]func(w http.ResponseWriter){
+		"ls-refs": func(w http.ResponseWriter) {
+			h.p.relayLsRefs(w, open(lsRefsLines(tipMain+" refs/heads/main")), refScopeRepo)
+		},
+		"push advert": func(w http.ResponseWriter) {
+			h.p.relayReceiveAdvert(w, open(pushAdvert(tipMain+" refs/heads/main")), &refScopeReq{kind: refScopeReceiveAdvert, r: mustLocalReq(t, http.MethodGet, "/", nil)}, refScopeRepo)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			done := make(chan struct{})
+			start := time.Now()
+			go func() {
+				relay(rec)
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the client's answer waited on an upstream that never closed its stream")
+			}
+			if took := time.Since(start); took > 3*time.Second {
+				t.Errorf("the answer took %v, want it to end once the bounded read-on does", took)
+			}
+			if rec.Code != http.StatusOK || rec.Body.Len() == 0 {
+				t.Errorf("answer = %d with %d bytes, want the filtered answer written whole", rec.Code, rec.Body.Len())
+			}
+		})
+	}
+}
 
 // A filtered answer that ends with its flush is read on to the end of the body, so a byte count that waits for the
 // end sees a complete answer even when the body reports its end on a read of its own.

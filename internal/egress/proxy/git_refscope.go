@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -572,20 +573,36 @@ func keepAdvertLine(line string) (string, bool) {
 // relayLsRefs streams the forge's ls-refs answer, keeping only the refs the run may read and recording their
 // object ids as tips before the answer ends.
 func (p *Proxy) relayLsRefs(w http.ResponseWriter, resp *http.Response, orgRepo string) {
-	w, done := p.scrubbed(w, resp)
-	defer done()
-	dst := w.Header()
+	sw, done := p.scrubbed(w, resp)
+	dst := sw.Header()
 	copyHeader(dst, resp.Header)
 	removeHopByHop(dst)
 	dst.Del("Content-Length")
-	w.WriteHeader(http.StatusOK)
-	if p.filterLsRefs(w, resp.Body, orgRepo) {
-		drainRest(resp.Body) // read on to the end, so the transfer count sees a complete answer
+	sw.WriteHeader(http.StatusOK)
+	complete := p.filterLsRefs(sw, resp.Body, orgRepo)
+	done()
+	if complete {
+		finishAnswer(w, resp.Body) // the client's answer is whole; what is read on from here waits on nothing it sees
 	}
 }
 
-// drainRest reads what is left of an answer body the filter has already finished with, up to 64 KiB.
-func drainRest(body io.Reader) {
+// refScopeDrainWait is how long a filtered answer's body is read on after the client's answer is written: a forge that
+// ends its answer at the flush has nothing left to read, and one that keeps its stream open must not hold the client,
+// whose answer ends only when its handler returns.
+const refScopeDrainWait = 500 * time.Millisecond
+
+// finishAnswer flushes what the client was sent, then reads on what is left of an answer body the filter has already
+// finished with, so a byte count that waits for the end of the body sees a complete answer (drainRest).
+func finishAnswer(w http.ResponseWriter, body io.ReadCloser) {
+	_ = http.NewResponseController(w).Flush()
+	drainRest(body)
+}
+
+// drainRest reads what is left of an answer body the filter has already finished with, up to 64 KiB and for no longer
+// than refScopeDrainWait: closing the body ends a read an upstream that stays open has held.
+func drainRest(body io.ReadCloser) {
+	stop := time.AfterFunc(refScopeDrainWait, func() { _ = body.Close() })
+	defer stop.Stop()
 	_, _ = io.Copy(io.Discard, io.LimitReader(body, 64<<10))
 }
 
