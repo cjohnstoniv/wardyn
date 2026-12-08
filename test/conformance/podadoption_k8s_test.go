@@ -7,12 +7,13 @@ package conformance_test
 
 // podadoption_k8s_test.go holds the cases that prove, on a real API server and CNI, what docs/operations/
 // kubernetes-adopted-pods.md claims for pods a platform's controller creates in a governed namespace. They run only
-// where agentsandbox_k8s_test.go's do (WARDYN_TEST_K8S=1 and WARDYN_TEST_K8S_AGENT_SANDBOX=1: ci.yml's
-// conformance-k8s-agent-sandbox job and the agent-sandbox qualification), on a cluster with the chart's four adoption
-// admission policies applied and a namespace named by WARDYN_TEST_ADOPTION_NS that enforces Pod Security restricted.
+// where agentsandbox_k8s_test.go's do (WARDYN_TEST_K8S=1 and WARDYN_TEST_K8S_AGENT_SANDBOX=1), on a cluster with the
+// chart's four adoption admission policies applied and a namespace named by WARDYN_TEST_ADOPTION_NS that enforces Pod
+// Security restricted.
 //
-// A case never skips on a missing WARDYN_TEST_ADOPTION_NS: where the agent-sandbox switch is on and the namespace is
-// not named, it fails, so a job that forgot to name it cannot pass with the adoption cases unrun.
+// ci.yml's conformance-k8s-agent-sandbox job runs them in a go test of their own, with WARDYN_TEST_ADOPTION_NS set, and
+// a step after it fails unless each of the eight passed. The suite's own run leaves the variable unset, so there the
+// cases skip: the namespace is the adoption step's, and the suite's budget does not cover them.
 //
 // Identities. The suite runs as the ServiceAccount the policies name as wardynd's (wardyn/wardynd). The platform's
 // controller is a ServiceAccount these cases create in the governed namespace with the pod and NetworkPolicy verbs
@@ -75,16 +76,21 @@ const (
 	adInvalidNodeGate = "cannot be set until all schedulingGates have been cleared"
 )
 
-// The limits of the adoption cases. Each is the case's own context, so a hang ends the case, not the job. They are not
-// in agentsandbox_budget.go's sum: see the report that came with them.
+// The limits of the adoption cases. Each is the case's own context, so a hang ends the case, not the job. Their worst
+// cases sum to 20 minutes: four admission cases at adVAPLimit, adNetPolLimit, adReadinessLimit, the end-to-end case's
+// limit plus a kill, the refused case's limit plus a kill. ci.yml's adoption step has a 22 minute go test -timeout and
+// a 25 minute step bound over them. They are not in agentsandbox_budget.go's sum: the step is its own go test.
 const (
-	adVAPLimit       = 3 * time.Minute  // each admission case, the platform's ServiceAccount and its pods included
-	adReadyWait      = 2 * time.Minute  // a driver with the namespace configured reaching ready, canary included
-	adNotReadyWait   = 40 * time.Second // the PSS label gone to not ready
-	adReadinessLimit = 7 * time.Minute  // TestAdoptionReadinessOnKind, the driver's boot included
-	adEndToEndLimit  = 8 * time.Minute  // TestAdoptedPodEndToEnd
-	adRefusedLimit   = 5 * time.Minute  // TestAdoptedPodRefusedNeverRuns
-	adKillBound      = time.Minute      // a run's teardown at cleanup
+	adVAPLimit     = time.Minute      // each of the four admission cases, the platform's ServiceAccount and its pods included
+	adReadyWait    = 2 * time.Minute  // a driver with the namespace configured reaching ready, canary included
+	adNotReadyWait = 40 * time.Second // the PSS label gone to not ready
+	adNetPolLimit  = 3 * time.Minute  // TestAdoptionVAPNetworkPolicyOwner: one readiness wait of adReadyWait, then three requests
+	// TestAdoptionReadinessOnKind waits adReadyWait, then adNotReadyWait, then adReadyWait again: 4m40s, so no
+	// limit under five minutes can hold it.
+	adReadinessLimit = 5 * time.Minute
+	adEndToEndLimit  = 4 * time.Minute // TestAdoptedPodEndToEnd; the pod itself runs about 25 seconds
+	adRefusedLimit   = 2 * time.Minute // TestAdoptedPodRefusedNeverRuns
+	adKillBound      = time.Minute     // a run's teardown at cleanup
 )
 
 // adEnv is the shared clients plus the governed namespace.
@@ -93,13 +99,14 @@ type adEnv struct {
 	gov string
 }
 
-// newAdEnv skips off the agent-sandbox job, and fails, never skips, where the job did not name the governed namespace.
+// newAdEnv skips off the agent-sandbox job and where the governed namespace is not named, which is the suite's own run;
+// the adoption step names it and holds each case to a pass.
 func newAdEnv(t *testing.T) *adEnv {
 	t.Helper()
 	requireAgentSandbox(t)
 	gov := os.Getenv("WARDYN_TEST_ADOPTION_NS")
 	if gov == "" {
-		t.Fatal("WARDYN_TEST_K8S_AGENT_SANDBOX=1 but WARDYN_TEST_ADOPTION_NS is not set: the job must name the governed namespace (ci.yml and scripts/kind-agent-sandbox-qual.sh do), or the adoption cases would pass unrun")
+		t.Skip("WARDYN_TEST_ADOPTION_NS is not set; skipping the adoption cases (ci.yml's adoption step sets it and fails unless each passed)")
 	}
 	return &adEnv{asEnv: newASEnv(t), gov: gov}
 }
@@ -530,7 +537,7 @@ func TestAdoptionVAPReleasedPodFrozen(t *testing.T) {
 // or delete the namespace's default-deny, which wardynd keeps there.
 func TestAdoptionVAPNetworkPolicyOwner(t *testing.T) {
 	a := newAdEnv(t)
-	ctx, cancel := context.WithTimeout(context.Background(), adReadinessLimit)
+	ctx, cancel := context.WithTimeout(context.Background(), adNetPolLimit)
 	defer cancel()
 	r := a.runner(t)
 	if ok, why := a.waitReady(ctx, r, true, adReadyWait); !ok {

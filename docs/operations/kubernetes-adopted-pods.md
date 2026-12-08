@@ -26,7 +26,7 @@
 - The job also checks each verb of the chart's Role in the governed namespace with `kubectl auth can-i` under a separate account, and the verbs it must not hold: `pods/exec`, Secrets and Services.
 - The suite itself runs as the wardynd ServiceAccount, which is bound to cluster-admin there. So the Role is checked verb by verb, not end to end.
 - Not tested: a CNI other than Calico, a Kubernetes version other than 1.30, and the `pods/resize` refusal, since this version does not serve that subresource.
-- The same cases run in the agent-sandbox qualification (`scripts/kind-agent-sandbox-qual.sh`, the `sandbox_qual` run of `lane-check.yml`).
+- The cases run in a go test of their own in that job, after the suite, with a bound of their own. A step then fails unless each one passed. The agent-sandbox qualification does not run them.
 
 ## What you set
 

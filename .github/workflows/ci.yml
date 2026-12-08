@@ -1608,7 +1608,7 @@ jobs:
   # pod, the class check (scripts/agent-sandbox-class-check.sh) reads the class of every run the suite made, and the
   # three move cases of internal/runner/k8s run against the real controller, one go test of their own.
   #
-  # Train pull requests, release-candidate pull requests and pushes to main only: two more runners for up to 164
+  # Train pull requests, release-candidate pull requests and pushes to main only: two more runners for up to 189
   # minutes each, on the runs that merge a wave. Not a required check and not in `gates` (the backend is off by default),
   # but a red here is the run's red: the train pull request shows it as its own check, and the run's
   # conclusion is failure, which green-by-tree.sh refuses as release evidence for that tree.
@@ -1633,11 +1633,12 @@ jobs:
     # job's suite step passes a longer one: CONFORMANCE_K8S_TIMEOUT=108m. The move step is its own go test with its
     # own -timeout: the three cases wait 12 times 180 s and one 120 s held-pod wait, 2280 s, x 1.25 = 2850 s, so 48m.
     # The job: (379 + 5145) x 1.25 = 6905 s for setup and the suite, and 2880 s for the move step, 9785 s, so 164
-    # minutes. TestAgentSandboxCaseBudgetsFitTheJobTimeout adds the cases' limits up against them and
+    # minutes, and 25 more for the adoption step (its own 25 minute bound over a 22 minute go test -timeout; the budget
+    # below does not count it): 189. TestAgentSandboxCaseBudgetsFitTheJobTimeout adds the cases' limits up against them and
     # against this bound. Typical time: about 6 minutes of setup and about 12 minutes for the seven measured
     # cases; the new cases' typical time, and the build of the claude-code image and the CC2 leg's runsc install,
     # are not measured yet (the first hosted run measures them). The bound only bites on a hang.
-    timeout-minutes: 164
+    timeout-minutes: 189
     env:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       # MUST MATCH nightly.yml gvisor-cc2-live
@@ -2043,14 +2044,47 @@ jobs:
           KUBECONFIG: ${{ runner.temp }}/kubeconfig-wardynd.yaml
           WARDYN_TEST_K8S: "1"
           WARDYN_TEST_K8S_AGENT_SANDBOX: "1"
-          # The governed namespace the adoption cases run in; a case fails, never skips, when it is unset.
-          WARDYN_TEST_ADOPTION_NS: wardyn-governed-test
           WARDYN_K8S_NAMESPACE: wardyn-conformance
           WARDYN_PROXY_IMAGE: wardyn/wardyn-proxy:kind-test
           WARDYN_TEST_K8S_AGENT_IMAGE: wardyn/conformance-agent:kind-test
           WARDYN_TEST_REQUIRE_CLASS: ${{ matrix.class }}
           WARDYN_TEST_K8S_RUNTIMECLASS: ${{ matrix.class == 'CC2' && 'gvisor' || '' }}
         run: make test-conformance-k8s CONFORMANCE_K8S_TIMEOUT=108m
+      # The adoption cases (podadoption_k8s_test.go) in a go test of their own, so the suite's budget above is not spent
+      # on them. The suite's run above leaves WARDYN_TEST_ADOPTION_NS unset, so there they skip; here it is set. No pipe:
+      # the step fails on go test's own exit code. Their worst cases sum to 20 minutes (adVAPLimit and the constants beside
+      # it in the test file), so a 22 minute go test -timeout and a 25 minute step bound hold them.
+      - name: Adoption cases (pods a platform creates in a governed namespace)
+        timeout-minutes: 25
+        env:
+          KUBECONFIG: ${{ runner.temp }}/kubeconfig-wardynd.yaml
+          WARDYN_TEST_K8S: "1"
+          WARDYN_TEST_K8S_AGENT_SANDBOX: "1"
+          WARDYN_K8S_NAMESPACE: wardyn-conformance
+          WARDYN_PROXY_IMAGE: wardyn/wardyn-proxy:kind-test
+          WARDYN_TEST_K8S_AGENT_IMAGE: wardyn/conformance-agent:kind-test
+          WARDYN_TEST_REQUIRE_CLASS: ${{ matrix.class }}
+          WARDYN_TEST_K8S_RUNTIMECLASS: ${{ matrix.class == 'CC2' && 'gvisor' || '' }}
+          WARDYN_TEST_ADOPTION_NS: wardyn-governed-test
+        run: |
+          mkdir -p test/reports/go/conformance-k8s-adoption
+          go test -tags k8s -json -timeout 22m -run '^TestAdopt(ion|ed)' ./test/conformance/ > test/reports/go/conformance-k8s-adoption/test-output.json
+      # A case that skipped, was renamed or never ran fails here, since the cases skip without the namespace.
+      - name: The adoption cases ran and passed (a skip fails here)
+        run: |
+          set -euo pipefail
+          out=test/reports/go/conformance-k8s-adoption/test-output.json
+          fail=0
+          for t in TestAdoptionVAPRefusesUngatedPod TestAdoptionVAPRefusesDryRunUngated TestAdoptionVAPGateRemoval \
+                   TestAdoptionVAPReleasedPodFrozen TestAdoptionVAPNetworkPolicyOwner TestAdoptionReadinessOnKind \
+                   TestAdoptedPodEndToEnd TestAdoptedPodRefusedNeverRuns; do
+            if grep -qF "\"Action\":\"pass\",\"Package\":\"github.com/cjohnstoniv/wardyn/test/conformance\",\"Test\":\"$t\"" "$out"; then
+              echo "passed: $t"
+            else
+              echo "::error::$t did not pass (skipped, renamed or absent)"; fail=1
+            fi
+          done
+          exit "$fail"
       # A typo in the switch would skip every backend case and pass the suite on plain pods.
       - name: The agent-sandbox cases ran and passed (a skip fails here)
         run: |
@@ -2063,23 +2097,6 @@ jobs:
                    TestAgentSandboxKeepProxyThroughService TestAgentSandboxKeepEndpointSliceElsewhereIsDropped TestAgentSandboxKeepLiveReplaceProxy TestAgentSandboxKeepAPISequence \
                    TestWarmPoolPlaceholderHoldsNothing TestWarmPoolPlaceholderClaimedAndRefilled \
                    TestAgentSandboxKeepAdmissionBoundsServices TestAgentSandboxRuntimeIsReal; do
-            if grep -qF "\"Action\":\"pass\",\"Package\":\"github.com/cjohnstoniv/wardyn/test/conformance\",\"Test\":\"$t\"" "$out"; then
-              echo "passed: $t"
-            else
-              echo "::error::$t did not pass (skipped, renamed or absent)"; fail=1
-            fi
-          done
-          exit "$fail"
-      # The adoption cases fail, not skip, without WARDYN_TEST_ADOPTION_NS, so a missing variable is a red suite; this holds
-      # that none was renamed or dropped. They make no run of the suite's own, so they leave no class evidence line.
-      - name: The adoption cases ran and passed (a skip fails here)
-        run: |
-          set -euo pipefail
-          out=test/reports/go/conformance-k8s/test-output.json
-          fail=0
-          for t in TestAdoptionVAPRefusesUngatedPod TestAdoptionVAPRefusesDryRunUngated TestAdoptionVAPGateRemoval \
-                   TestAdoptionVAPReleasedPodFrozen TestAdoptionVAPNetworkPolicyOwner TestAdoptionReadinessOnKind \
-                   TestAdoptedPodEndToEnd TestAdoptedPodRefusedNeverRuns; do
             if grep -qF "\"Action\":\"pass\",\"Package\":\"github.com/cjohnstoniv/wardyn/test/conformance\",\"Test\":\"$t\"" "$out"; then
               echo "passed: $t"
             else
@@ -2167,6 +2184,7 @@ jobs:
           path: |
             test/reports/go/conformance-k8s/**
             test/reports/go/conformance-k8s-move/**
+            test/reports/go/conformance-k8s-adoption/**
 
   # ── deploy: docker-compose config validation ──────────────────────────────
   compose:
