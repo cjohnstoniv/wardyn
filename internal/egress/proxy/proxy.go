@@ -148,6 +148,9 @@ func newProxy(opts Options) *Proxy {
 		exactInstance:        newExactInstance(),
 		exactSlots:           make(chan struct{}, 8), // a via_org engine's is 4 (serverHooks.start)
 	}
+	if p.sink != nil {
+		p.reserve = p.sink.reserveAt
+	}
 	if l := policyref.Layered(opts.Attribution); p.sink != nil && l != nil && l.Layer != "" {
 		p.sink.layer = l.Layer
 		if l.Layer == policyref.LayerUnit {
@@ -354,6 +357,7 @@ func splitHostPort(hostport string, defaultPort int) (host string, port int) {
 func (p *Proxy) evaluate(ctx context.Context, host string, port int, method string, path string) (egress.Decision, string, *egress.DecisionLog) {
 	req := egress.Request{
 		AuditReservation: spoolTicket(ctx),
+		Reserved:         reservationOf(ctx),
 		Call:             callOf(ctx),
 		RunID:            p.runID,
 		Host:             host,
@@ -683,6 +687,11 @@ func (p *Proxy) openTunnel(w http.ResponseWriter, r *http.Request, host string, 
 			return
 		}
 		defer release()
+	}
+	// An opaque tunnel is must-record: the proxy cannot see the method of what goes through it. Reserved after
+	// every refusal that needs no send, before the dial.
+	if !p.reserveTunnel(w, r, host, port, log) {
+		return
 	}
 
 	// Dial the destination: through the corp proxy (CONNECT <real-host>) when an

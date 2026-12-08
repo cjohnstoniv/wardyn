@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Changed
+
+- On a run this server starts, the egress proxy now has the audit record of a request kept before it sends one that carries an added credential, uses a method other than GET, HEAD or OPTIONS, was released by an approval, or opens a tunnel the proxy cannot read. When the record cannot be kept within 5 seconds, the proxy answers 503 with Retry-After and sends nothing. Needs the proxy image of this release or later; an older or unrecognised proxy image runs as before.
+
 ## [0.11.2-rc.2] — 2026-12-08
 
 ### Fixed

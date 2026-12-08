@@ -61,7 +61,7 @@ var mcpSandboxConfigFields = []string{
 	"RunID", "ControlPlaneURL", "ControlPlaneCAPEM", "ControlPlanePeerID", "RunToken", "ControlPlaneAudience", "Policy",
 	"LiveDenies", "Injection", "Listen", "DecisionBufferSize", "DecisionSpoolDir", "MITMCACertPEM",
 	"MITMCAKeyPEM", "MITMHosts", "TrustedCAPEM", "HardDeny", "ScrubResponses", "MCPRelayInbound",
-	"RelayScrubValues", "TLSPostQuantum",
+	"RelayScrubValues", "TLSPostQuantum", "ReserveMustRecord",
 }
 
 // mcpSandbox reports whether this is an MCP sandbox's proxy.

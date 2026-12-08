@@ -305,7 +305,7 @@ var classifyWriterPairs = classifyJoin(
 		"brokered:mint", "brokered:approvals", "brokered:recording", "brokered:scan-result", "brokered:sso-token",
 		"brokered:assistant", "brokered:otlp", "brokered:run-input", "brokered:guest-sensor"),
 	classifyPairs("egress.deny", wallsFidelity,
-		"egress:dropped-decisions-<n>", "builtin:spool-lost", "builtin:spool-full"),
+		"egress:dropped-decisions-<n>", "builtin:spool-lost", "builtin:spool-full", "builtin:reserve-unavailable"),
 	classifyPairs("egress.deny", wallsFault,
 		"builtin:dial-failed", "builtin:tunnel-failed", "builtin:resolve-failed",
 		"builtin:upstream-protocol-mismatch", "policy:evaluator-error", "credential:reauth-timeout",

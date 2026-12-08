@@ -237,6 +237,9 @@ func (p *Proxy) sendAPIDoor(d apiDoor, out *http.Request) (*http.Response, error
 		_ = out.Body.Close() // gives the exact slot back
 		return nil, errExactNoTransport
 	}
+	if err := p.reserveOutbound(out); err != nil {
+		return nil, err
+	}
 	p.stampTrace(out, false)
 	callOf(out.Context()).Sent(p.now())
 	var resp *http.Response

@@ -331,6 +331,9 @@ type Proxy struct {
 	meterOff    bool // Config.DisableModelUsage: no model-token metering; the zero value meters
 	noNetwork   bool // Config.NoNetwork: refuse every sandbox request (literalIPGuard, noNetworkDial)
 	pqRequire   bool // Config.TLSPostQuantum is require (post_quantum.go)
+	// reserve keeps a must-record send's record at the control plane before the send (reserve.go); nil is off. Only
+	// a run whose decisions go to the control plane's own endpoint has one.
+	reserve *reserver
 	// trace is the run's trace id and runSpanID its run span (tracectx.RunSpanID), both "" for an untraced run.
 	trace, runSpanID string
 }

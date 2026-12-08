@@ -94,6 +94,10 @@ type Config struct {
 	// DecisionSink (runners) streams decisions to runnerd, the only spool
 	// writer, instead of a shared DecisionSpoolDir.
 	DecisionSink *DecisionSinkConfig `json:"decision_sink,omitempty"`
+	// ReserveMustRecord makes the proxy reserve its must-record sends at the control plane before it forwards
+	// them. It acts only with the control-plane decision sink (no decision_sink, no decision_spool_dir). wardynd
+	// sets it only for a proxy image proven to load it.
+	ReserveMustRecord bool `json:"reserve_must_record,omitempty"`
 	// HardDeny (k8s runners only) refuses in-cluster names and addresses before
 	// the InternalHosts lift, for agent egress.
 	HardDeny *HardDenyConfig `json:"hard_deny,omitempty"`

@@ -93,6 +93,9 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 		writeApprovalPending(w, log)
 		return
 	}
+	if log != nil && log.ApprovalID != nil {
+		r = r.WithContext(withApprovalReleased(r.Context(), log.ApprovalID)) // an approval released this request
+	}
 	r, refused := p.plainRefusedAfterPolicy(w, r, host, port, log) // r carries an approved hold to the forward
 	if refused {
 		return
@@ -159,8 +162,11 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Credential injection: plain HTTP only, exact-allow host only, and only on a transport
-	// that may carry the credential — see injectableTransport.
-	p.applyInjection(outReq, host, port)
+	// that may carry the credential — see injectableTransport. A request nothing was added to is bare: the run
+	// reserves it only for its method (mustRecord).
+	if !p.applyInjection(outReq, host, port) {
+		outReq = outReq.WithContext(withBareSend(outReq.Context()))
+	}
 
 	// Forward over the pinned transport, dialing the vetted ip:port from the request
 	// context (vettedIPKey) so the host is never re-resolved.

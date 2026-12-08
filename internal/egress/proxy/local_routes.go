@@ -593,15 +593,16 @@ func (p *Proxy) forwardToControlPlaneWith(ctx context.Context, method, path stri
 // Paired with decisionLog (policy.go), which wraps it into a DecisionLog.
 func (p *Proxy) reqOf(r *http.Request, host string, port int) egress.Request {
 	return egress.Request{AuditReservation: spoolTicket(r.Context()),
-		Call:    callOf(r.Context()),
-		RunID:   p.runID,
-		Host:    host,
-		Port:    port,
-		Method:  strings.ToUpper(r.Method),
-		Path:    r.URL.Path,
-		Time:    p.now(),
-		Relayed: p.relayLane(r.Context()),
-		TLS:     tlsEvidenceOf(r.Context()),
+		Reserved: reservationOf(r.Context()),
+		Call:     callOf(r.Context()),
+		RunID:    p.runID,
+		Host:     host,
+		Port:     port,
+		Method:   strings.ToUpper(r.Method),
+		Path:     r.URL.Path,
+		Time:     p.now(),
+		Relayed:  p.relayLane(r.Context()),
+		TLS:      tlsEvidenceOf(r.Context()),
 	}
 }
 
