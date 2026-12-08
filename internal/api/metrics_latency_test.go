@@ -132,6 +132,8 @@ func TestMetricsLatencyHistograms(t *testing.T) {
 		`wardyn_run_exec_overhead_seconds_count{phase="total"} 0`,
 		"# TYPE wardyn_revocation_seconds histogram",
 		`wardyn_revocation_seconds_count{kind="narrowing_readback"} 0`,
+		`wardyn_revocation_seconds_bucket{kind="kill",le="60"} 0`,
+		`wardyn_revocation_seconds_count{kind="kill"} 0`,
 	} {
 		if !strings.Contains(w.Body.String(), want) {
 			t.Errorf("/metrics missing %q", want)
