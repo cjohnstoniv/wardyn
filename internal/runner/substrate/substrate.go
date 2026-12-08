@@ -57,6 +57,9 @@ type ClassSupport struct {
 	// ExtraContainers is CONJUNCTION-aggregated like UserDrives: can this substrate run
 	// SandboxSpec.Containers. False fail-closed.
 	ExtraContainers bool
+	// ProxiedExtraContainers is CONJUNCTION-aggregated like ExtraContainers. Never on the wire: a registered runner
+	// never hosts one, so a runner's caps read false.
+	ProxiedExtraContainers bool `json:"-"`
 	// GatedStart is CONJUNCTION-aggregated like ExtraContainers: can this substrate create an agent pod
 	// held and start it only on ReleaseGate (SandboxSpec.GateAgent). False fail-closed.
 	GatedStart bool

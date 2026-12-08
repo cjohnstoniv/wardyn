@@ -6,13 +6,16 @@ package runner
 import (
 	"errors"
 	"fmt"
+
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // ExtraContainer is one container a sandbox runs beside the agent (SandboxSpec.Containers): in the agent's
 // network, with its work folder and drives. The substrate sets everything else: the security context, an
 // environment of the proxy's variables only, and no secret. CPUMillis and MemoryMiB are carved out of
 // SandboxSpec.Resources. A substrate that does not advertise Capabilities.ExtraContainers refuses a spec
-// carrying any (ErrExtraContainersUnsupported); the control plane never sends it one.
+// carrying any (ErrExtraContainersUnsupported); the control plane never sends it one. A proxied extra
+// (Network is types.ExtraNetworkProxied) runs in a pod of its own, with no work folder and no drives.
 type ExtraContainer struct {
 	Name      string   `json:"name"`
 	Image     string   `json:"image"`             // pinned by digest
@@ -20,7 +23,11 @@ type ExtraContainer struct {
 	Ports     []int    `json:"ports,omitempty"`   // declared, never exposed
 	CPUMillis int64    `json:"cpu_millis"`
 	MemoryMiB int64    `json:"memory_mib"`
+	Network   string   `json:"network,omitempty"` // "" shares the agent's pod; "proxied" runs in a pod of its own
 }
+
+// Proxied reports whether the extra runs in a pod of its own, reached only through the run's proxy.
+func (c ExtraContainer) Proxied() bool { return c.Network == types.ExtraNetworkProxied }
 
 // ErrExtraContainersUnsupported is a substrate's refusal of a spec whose Containers it cannot run. The
 // control plane sends such a spec only where Capabilities.ExtraContainers is true; this is the

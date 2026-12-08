@@ -32,11 +32,13 @@ type Capabilities struct {
 	NetworkPolicyAcknowledged bool                              `json:"network_policy_acknowledged,omitempty"` // operator accepted a canary failure as expected rather than proven
 	SessionRecording          bool                              `json:"session_recording"`                     // wardyn-rec sidecar support
 	// UserDrives and ManagedFiles are fail-closed: false means the control plane refuses rather than admit a request the driver would reject.
-	UserDrives        bool   `json:"user_drives,omitempty"`
-	ManagedFiles      bool   `json:"managed_files,omitempty"`    // can deliver SandboxSpec.ManagedFiles: root-owned ceilings the agent cannot modify, and agent-owned secret files (ManagedFile.AgentOwned)
-	ExtraContainers   bool   `json:"extra_containers,omitempty"` // fail-closed like UserDrives, AND-aggregated: runs SandboxSpec.Containers (extra_containers.go)
-	GatedStart        bool   `json:"gated_start,omitempty"`      // the substrate can create a run's agent pod held and start it only on ReleaseGate (GateReleaser)
-	GatedStartRefusal string `json:"-"`                          // why GatedStart is false here; never on the wire
+	UserDrives      bool `json:"user_drives,omitempty"`
+	ManagedFiles    bool `json:"managed_files,omitempty"`    // can deliver SandboxSpec.ManagedFiles: root-owned ceilings the agent cannot modify, and agent-owned secret files (ManagedFile.AgentOwned)
+	ExtraContainers bool `json:"extra_containers,omitempty"` // fail-closed like UserDrives, AND-aggregated: runs SandboxSpec.Containers (extra_containers.go)
+	// ProxiedExtraContainers is AND-aggregated like ExtraContainers: runs a SandboxSpec.Containers entry whose Network is proxied, in a pod of its own behind the run's proxy (ExtraRouteReserver).
+	ProxiedExtraContainers bool   `json:"proxied_extra_containers,omitempty"`
+	GatedStart             bool   `json:"gated_start,omitempty"` // the substrate can create a run's agent pod held and start it only on ReleaseGate (GateReleaser)
+	GatedStartRefusal      string `json:"-"`                     // why GatedStart is false here; never on the wire
 	// PodAdoption is what the substrate can do for a pod a platform controller creates in a namespace the operator
 	// named as governed; nil where it cannot. In-process only, like GatedStartRefusal: it names namespaces and refusal
 	// reasons, so it never goes on the wire.

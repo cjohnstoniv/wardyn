@@ -650,3 +650,26 @@ func TestReviveRunProxyRefusesAnAdoptedRun(t *testing.T) {
 		t.Fatalf("reviveRunProxy of an adopted run = %+v, want 422 %s", rerr, reasonRequestFieldUnavailable)
 	}
 }
+
+// TestChosenRecordingLevel: why a run's level resolves above off with no floor behind it, one case per result; the
+// level an organisation that chose none gives is nobody's choice and reads as off.
+func TestChosenRecordingLevel(t *testing.T) {
+	terminal, off := types.RecordingTerminal, types.RecordingOff
+	for _, tc := range []struct {
+		name   string
+		choice types.RecordingChoice
+		want   string
+	}{
+		{"nothing chosen", types.RecordingChoice{}, ""},
+		{"the policy chooses off", types.RecordingChoice{Policy: off}, ""},
+		{"an implicit default", types.RecordingChoice{MemberAuthored: true, Org: &types.SiteRecording{}}, ""},
+		{"the policy chooses terminal", types.RecordingChoice{Policy: terminal}, chosenLevelPolicy},
+		{"the organisation's default is terminal", types.RecordingChoice{Org: &types.SiteRecording{Level: terminal}}, chosenLevelOrgDefault},
+		{"a member cannot opt out of the organisation's default", types.RecordingChoice{Policy: off, MemberAuthored: true, Org: &types.SiteRecording{Level: terminal}},
+			chosenLevelOrgDefaultMember},
+	} {
+		if got := chosenRecordingLevel(tc.choice); got != tc.want {
+			t.Errorf("%s: chosenRecordingLevel = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

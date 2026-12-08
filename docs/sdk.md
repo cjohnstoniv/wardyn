@@ -867,6 +867,7 @@ server mode and on a Kubernetes runner.
 | `image` | Pinned by digest: `<repository>@sha256:<64 hex>`, at most 256 bytes |
 | `command` | Optional. Replaces the image's entrypoint; at most 32 arguments. Stored with the run and its presets: never put a secret in it |
 | `ports` | Optional. The ports it listens on, 1024 to 65535, each used by one container. A declaration only: nothing is opened |
+| `network` | Optional. `proxied` asks for the container in a pod of its own, reached only through the run's proxy; no sandbox offers it yet, so a run that sets it is refused (`placement_capability`). Left out, it shares the agent's sandbox. A run with no network still reaches its proxied extras: the route is not the internet |
 | `resources.cpu_millis`, `resources.memory_mib` | Required: 1 to 1048576 millicores and 1 to 16777216 MiB. Taken out of the run's own size; the agent keeps at least 250 millicores and 256 MiB |
 
 What each extra container gets:
@@ -890,8 +891,10 @@ What an extra container changes in a run:
 - It runs what the agent sends it. Tool rules, the autonomy level and the harness's own walls bind the agent, not
   what an extra container does for it over `127.0.0.1`, so an image grant for one is a grant of what that image
   will run.
-- What the agent and an extra container exchange over `127.0.0.1` is in neither the run's recording nor the proxy's
-  audit; their traffic out through the proxy is in the audit as the agent's is.
+- What the agent and a shared extra container exchange over `127.0.0.1` is in neither the run's recording nor the
+  proxy's audit, so shared extra containers are refused where recording is required, the organisation's level is
+  locked above `off`, or the run's governance profile, the owner's walls, the run's own policy or the organisation's
+  chosen default recording level is above `off`. Their traffic out through the proxy is in the audit as the agent's is.
 - Its `command` is stored with the run and its presets and is shown to whoever can read them. The `run.create` row
   leaves it out.
 

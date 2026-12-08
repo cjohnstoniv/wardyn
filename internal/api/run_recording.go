@@ -147,8 +147,11 @@ func (s *Server) applyDispatchRecording(ctx context.Context, run *types.AgentRun
 			run.ID.String(), "failure", mustJSON(map[string]any{"error": operation})))
 		return false
 	}
-	return s.applyRunRecording(ctx, run, spec, recordingChoice(*run, policy, c, site, siteErr, floor)) &&
-		s.applyRecordingOutput(ctx, run, spec, policy, c)
+	choice := recordingChoice(*run, policy, c, site, siteErr, floor)
+	if s.sharedExtrasRecordingRefused(ctx, run, spec, choice) {
+		return false
+	}
+	return s.applyRunRecording(ctx, run, spec, choice) && s.applyRecordingOutput(ctx, run, spec, policy, c)
 }
 
 // keepRunNotRecorded stores why the run is not recorded; best-effort, like the decision's audit. declined,
