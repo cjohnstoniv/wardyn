@@ -146,6 +146,8 @@ const (
 // modelBudgetRefused is the budget's gate: true when it refused (and answered) the call. It runs after the
 // model gates, at each place they run. The release is the charge of the body it read, which the caller defers.
 // A call that is not a model call, or a read, passes uncounted.
+// A model call is known by its path as well as its host (a path ending as a model route does), so under a rate-only
+// budget a POST to a non-model host whose path ends like a model path counts toward the rate.
 func (p *Proxy) modelBudgetRefused(w http.ResponseWriter, r *http.Request, host string, port int, lane budgetLane) (func(), bool) {
 	if p.budget == nil {
 		return noopRelease, false
@@ -218,19 +220,44 @@ func (p *Proxy) budgetOpenAIBody(w http.ResponseWriter, r *http.Request, host st
 	if !ok || !json.Valid(body) {
 		return refuse(release, budgetUncountedCause)
 	}
+	// The keys are read exactly: a body that spells stream, stream_options or background in another case, or twice,
+	// is one a server may read differently from this check, so its answer cannot be counted.
+	top, err := exactKeys(body, "stream", "stream_options", "background")
+	if err != nil {
+		return refuse(release, budgetUncountedCause)
+	}
 	if shape == modelusage.ShapeOpenAIChat {
-		if req := modelusage.ReadRequest(body); req.Stream && !req.IncludeUsage {
+		if streams, usage, clean := chatStreamUsage(top); !clean {
+			return refuse(release, budgetUncountedCause)
+		} else if streams && !usage {
 			return refuse(release, budgetStreamCause)
 		}
 		return release, false
 	}
-	var top struct {
-		Background json.RawMessage `json:"background"`
-	}
-	if json.Unmarshal(body, &top) == nil && bytes.Equal(bytes.TrimSpace(top.Background), []byte("true")) {
+	if bytes.Equal(bytes.TrimSpace(top["background"]), []byte("true")) {
 		return refuse(release, budgetUncountedCause)
 	}
 	return release, false
+}
+
+// chatStreamUsage reads from a chat body's top-level members (read with exactKeys) whether it streams and whether it
+// asks for usage in the stream. clean is false for a value of the wrong type, which a server could read either way.
+func chatStreamUsage(top map[string]json.RawMessage) (streams, usage, clean bool) {
+	if raw, ok := top["stream"]; ok && json.Unmarshal(raw, &streams) != nil {
+		return false, false, false
+	}
+	raw, ok := top["stream_options"]
+	if !ok || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return streams, false, true
+	}
+	opts, err := exactKeys(raw, "include_usage")
+	if err != nil {
+		return false, false, false
+	}
+	if v, ok := opts["include_usage"]; ok && json.Unmarshal(v, &usage) != nil {
+		return false, false, false
+	}
+	return streams, usage, true
 }
 
 // budgetBatch reports whether a POST is a batch create or an upload the model gates refuse under a list,

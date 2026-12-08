@@ -5,6 +5,7 @@ package proxy
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -155,7 +156,7 @@ func TestModelBudgetUncountedExhausts(t *testing.T) {
 	}{
 		{"openai chat stream cut before its usage chunk", openaiHost, "/v1/chat/completions",
 			`{"model":"m","stream":true,"stream_options":{"include_usage":true}}`,
-			cutAfter(chat, bytes.LastIndex(chat, []byte("data: ["))/2), "", "", 0},
+			cutAfter(chat, bytes.LastIndex(chat, []byte("data: ["))/2), "uncounted", "parse_error", 0},
 		{"anthropic stream cut after message_start", anthropicHost, "/v1/messages",
 			`{"model":"claude-x","stream":true,"messages":[]}`,
 			cutAfter(anth, bytes.Index(anth, []byte("event: content_block_stop"))), "partial", "stream_cut", 0},
@@ -430,4 +431,110 @@ func TestModelBudgetConfigValidation(t *testing.T) {
 	if cfg, err := LoadConfigBytes(baseConfigJSON(t, nil)); err != nil || cfg.ModelBudget != nil {
 		t.Fatalf("no model_budget: err = %v, budget = %+v", err, cfg.ModelBudget)
 	}
+}
+
+// A call the gate admitted whose answer the meter then skips (the runner stopped taking usage rows, or the call's
+// admission reserved none) is never charged, so it ends the token budget as any answer that cannot be counted does. A
+// failed answer used nothing and ends nothing, and a rate-only budget has nothing to end.
+func TestModelBudgetAdmittedButNeverCharged(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		sink   func() *decisionSink
+		status int
+		budget *ModelBudgetConfig
+		ends   bool
+	}{
+		{"the sink stopped taking usage", func() *decisionSink { return &decisionSink{remote: &remoteSink{}} }, 200, &ModelBudgetConfig{MaxTokens: 1000}, true},
+		{"the admission reserved no row", func() *decisionSink {
+			s := &decisionSink{remote: &remoteSink{}}
+			s.remote.usage.Store(true)
+			return s
+		}, 200, &ModelBudgetConfig{MaxTokens: 1000}, true},
+		{"the answer failed", func() *decisionSink { return &decisionSink{remote: &remoteSink{}} }, 500, &ModelBudgetConfig{MaxTokens: 1000}, false},
+		{"a rate-only budget", func() *decisionSink { return &decisionSink{remote: &remoteSink{}} }, 200, &ModelBudgetConfig{RequestsPerMinute: 5}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, _, _ := budgetProxy(tc.budget)
+			p.sink = tc.sink()
+			r := httptest.NewRequest(http.MethodPost, "https://"+anthropicHost+"/v1/messages", strings.NewReader(budgetMsgBody))
+			resp := &http.Response{StatusCode: tc.status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(budgetAnthropic))}
+			p.meterUsage(r, anthropicHost, 443, "/v1/messages", false, resp, "")
+			done, cause := p.budget.exhausted()
+			if done != tc.ends || (tc.ends && cause != budgetUncountedEarlierCause) {
+				t.Fatalf("exhausted = %v (%q), want %v", done, cause, tc.ends)
+			}
+		})
+	}
+}
+
+// The gate reads a chat or Responses body's stream, stream_options and background keys exactly: a different case of
+// one, or one given twice, is a body a server may read the other way, so it is refused as uncountable.
+func TestModelBudgetBodyKeysAreExact(t *testing.T) {
+	const (
+		chat      = "/wardyn/llm/openai/v1/chat/completions"
+		responses = "/wardyn/llm/openai/v1/responses"
+	)
+	for _, tc := range []struct {
+		name, target, body, cause string // cause "" passes
+	}{
+		{"background true beside Background false", responses, `{"model":"m","background":true,"Background":false}`, budgetUncountedCause},
+		{"Background alone", responses, `{"model":"m","Background":true}`, budgetUncountedCause},
+		{"background twice", responses, `{"model":"m","background":false,"background":true}`, budgetUncountedCause},
+		{"stream true beside Stream false", chat, `{"model":"m","stream":true,"Stream":false}`, budgetUncountedCause},
+		{"a case variant of stream_options", chat, `{"model":"m","stream":true,"Stream_Options":{"include_usage":true}}`, budgetUncountedCause},
+		{"include_usage twice", chat, `{"model":"m","stream":true,"stream_options":{"include_usage":true,"Include_Usage":false}}`, budgetUncountedCause},
+		{"stream that is not a boolean", chat, `{"model":"m","stream":"yes"}`, budgetUncountedCause},
+		{"a body that is not an object", chat, `[]`, budgetUncountedCause},
+		{"exact keys, background false", responses, `{"model":"m","background":false}`, ""},
+		{"exact keys, a counted stream", chat, `{"model":"m","stream":true,"stream_options":{"include_usage":true}}`, ""},
+		{"no stream", chat, `{"model":"m","stream_options":null}`, ""},
+		{"a stream that asks for no usage", chat, `{"model":"m","stream":true,"stream_options":null}`, budgetStreamCause},
+		{"another member in a different case", chat, `{"model":"m","Messages":[]}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, buf, _ := budgetProxy(&ModelBudgetConfig{MaxTokens: 1000})
+			status, cause := gate(t, p, buf, laneBrokered, openaiHost, "POST", tc.target, tc.body, nil)
+			if tc.cause == "" && status != 0 {
+				t.Fatalf("refused %d (%s), want a pass", status, cause)
+			}
+			if tc.cause != "" && (status != http.StatusForbidden || cause != tc.cause) {
+				t.Fatalf("status %d cause %q, want 403 %q", status, cause, tc.cause)
+			}
+		})
+	}
+}
+
+// hangsUp is a client that cancels its request once the first bytes of the answer reach it.
+type hangsUp struct {
+	*httptest.ResponseRecorder
+	cancel context.CancelFunc
+}
+
+func (h *hangsUp) Write(b []byte) (int, error) {
+	n, err := h.ResponseRecorder.Write(b)
+	h.cancel()
+	return n, err
+}
+
+// A client that hangs up mid-stream leaves an answer without its usage, which ends the token budget as an upstream cut does.
+func TestModelBudgetClientCutExhausts(t *testing.T) {
+	anth := usageFixture(t, "anthropic_stream.sse")
+	g := newBudgetRig(t, &ModelBudgetConfig{MaxTokens: 1_000_000}, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write(anth[:bytes.Index(anth, []byte("event: content_block_stop"))])
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(10 * time.Second):
+		}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req := httptest.NewRequest(http.MethodPost, "https://"+anthropicHost+"/v1/messages", strings.NewReader(`{"model":"claude-x","stream":true,"messages":[]}`)).WithContext(ctx)
+	g.p.serveMITMRequest(&hangsUp{ResponseRecorder: httptest.NewRecorder(), cancel: cancel}, req, anthropicHost, 443)
+	rows := usageRows(t, g.buf)
+	if len(rows) != 1 || rows[0].Usage.State != "partial" || rows[0].Usage.Reason != "stream_cut" {
+		t.Fatalf("usage rows %+v, want one partial stream_cut row", rows)
+	}
+	g.wantRefused(t, g.post(anthropicHost, "/v1/messages", budgetMsgBody), http.StatusForbidden, reasonBudgetExhausted, "permission_error", budgetUncountedEarlierCause)
 }

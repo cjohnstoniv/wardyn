@@ -163,14 +163,24 @@ func meteredSource(ruleSource string) bool {
 // gatewayCallID is the attempt's gateway id, if any.
 func (p *Proxy) meterUsage(r *http.Request, host string, port int, upstreamPath string, brokered bool, resp *http.Response, gatewayCallID string) {
 	shape, pathModel, kind := p.usagePlan(r, host, port, upstreamPath, brokered)
-	if kind == usageNone || p.sink == nil || resp.StatusCode < 200 || resp.StatusCode > 299 || resp.Body == nil {
+	answered := resp.StatusCode >= 200 && resp.StatusCode <= 299
+	if kind == usageNone {
+		// Metering stopped after the budget admitted this call (the sink no longer takes usage): its answer goes uncounted.
+		if _, _, class := p.usageClass(r, host, port, upstreamPath, brokered); class != usageNone && answered {
+			p.budget.charge("", modelusage.Usage{State: modelusage.StateUncounted, Reason: modelusage.ReasonMeterError})
+		}
+		return
+	}
+	if p.sink == nil || !answered || resp.Body == nil {
 		return
 	}
 	// On a runner's sink a call meters only if its admission reserved the usage row: the runner's
 	// answer can change on a reconnect while the call waits, and a row with no reservation could be
 	// dropped. usagePlan above still turns metering off for a runner that stopped taking the rows.
+	// Such a call was admitted by the budget and is never charged, so it ends the token budget.
 	ticket, _ := r.Context().Value(usageTicketKey{}).(uuid.UUID)
 	if (p.sink.local != nil || p.sink.remote != nil) && ticket == uuid.Nil {
+		p.budget.charge("", modelusage.Usage{State: modelusage.StateUncounted, Reason: modelusage.ReasonMeterError})
 		return
 	}
 	var req modelusage.Request
