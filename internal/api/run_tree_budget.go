@@ -178,35 +178,41 @@ func (s *Server) holdTree(ctx context.Context, runID uuid.UUID) {
 	}
 	n, ok := s.cfg.Runner.(runner.ProxyNarrower)
 	for _, t := range targets {
-		switch {
-		case t.SandboxRef == "":
-			// A run with no sandbox yet cannot confirm a hold, so it is not left to start unheld.
-			s.holdTreeFailed(ctx, t, root.ID, "no sandbox to hold")
-			continue
-		case !ok:
-			s.holdTreeFailed(ctx, t, root.ID, "the runner cannot hold")
-			continue
-		case ctx.Err() != nil:
-			// The push ran out of time: a run not yet confirmed is killed, not pushed to.
-			s.holdTreeFailed(ctx, t, root.ID, "the hold push ran out of time")
-			continue
-		}
-		pushed := proxy.BudgetHold{Cause: proxy.BudgetHoldTree}
-		dctx, dcancel := context.WithTimeout(ctx, narrowBound(t, narrowDeliverTimeout, narrowRunnerDeliverTimeout))
-		st, err := n.NarrowProxy(dctx, t.SandboxRef, runner.ProxyNarrowing{BudgetHold: &pushed})
-		dcancel()
-		switch {
-		case err != nil:
-			s.holdTreeFailed(ctx, t, root.ID, err.Error())
-		case !holdConfirmed(st, pushed):
-			s.holdTreeFailed(ctx, t, root.ID, "the proxy did not echo the hold")
-		default:
-			// A confirm that lands as the push's time runs out still leaves its row, on a context the push's cannot cut.
-			actx, acancel := holdDetached(ctx)
-			s.recordAudit(actx, s.auditEvent(&t.ID, types.ActorSystem, "wardynd", "run.budget.hold", t.ID.String(), "success",
-				mustJSON(map[string]any{"root_run_id": root.ID.String(), "outcome": "success"})))
-			acancel()
-		}
+		s.holdTreeTarget(ctx, n, ok, t, root.ID)
+	}
+}
+
+// holdTreeTarget pushes the tree hold to one run and records the confirm, or kills the run when the hold cannot be
+// confirmed; ok is false when the runner cannot narrow a proxy.
+func (s *Server) holdTreeTarget(ctx context.Context, n runner.ProxyNarrower, ok bool, t types.AgentRun, rootID uuid.UUID) {
+	switch {
+	case t.SandboxRef == "":
+		// A run with no sandbox yet cannot confirm a hold, so it is not left to start unheld.
+		s.holdTreeFailed(ctx, t, rootID, "no sandbox to hold")
+		return
+	case !ok:
+		s.holdTreeFailed(ctx, t, rootID, "the runner cannot hold")
+		return
+	case ctx.Err() != nil:
+		// The push ran out of time: a run not yet confirmed is killed, not pushed to.
+		s.holdTreeFailed(ctx, t, rootID, "the hold push ran out of time")
+		return
+	}
+	pushed := proxy.BudgetHold{Cause: proxy.BudgetHoldTree}
+	dctx, dcancel := context.WithTimeout(ctx, narrowBound(t, narrowDeliverTimeout, narrowRunnerDeliverTimeout))
+	st, err := n.NarrowProxy(dctx, t.SandboxRef, runner.ProxyNarrowing{BudgetHold: &pushed})
+	dcancel()
+	switch {
+	case err != nil:
+		s.holdTreeFailed(ctx, t, rootID, err.Error())
+	case !holdConfirmed(st, pushed):
+		s.holdTreeFailed(ctx, t, rootID, "the proxy did not echo the hold")
+	default:
+		// A confirm that lands as the push's time runs out still leaves its row, on a context the push's cannot cut.
+		actx, acancel := holdDetached(ctx)
+		s.recordAudit(actx, s.auditEvent(&t.ID, types.ActorSystem, "wardynd", "run.budget.hold", t.ID.String(), "success",
+			mustJSON(map[string]any{"root_run_id": rootID.String(), "outcome": "success"})))
+		acancel()
 	}
 }
 

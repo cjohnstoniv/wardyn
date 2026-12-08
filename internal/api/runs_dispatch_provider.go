@@ -434,36 +434,46 @@ func (s *Server) resolveProviderLane(ctx context.Context, run types.AgentRun, p 
 		if lane.chosen == nil || !providerKeyKind(lane.chosen.provider.Kind) {
 			continue
 		}
-		// Two harnesses sharing one key provider share its one grant. A local
-		// model with no auth has none, so its host is not allowlisted either;
-		// the proxy refuses it on every lane but the brokered route regardless.
-		if !sharesKeyGrant(pairs, lanes, i) && !providerTakesNoCredential(lane.chosen.provider) {
-			grant, ok := s.authorProviderKeyInjection(ctx, lr, lane.key)
-			if !ok {
-				return nil, nil, injections, providerDispatch{}, false
-			}
-			injections = append(injections, grant)
-			// An alias host is allowlisted exactly as base_url's host is: the grant's rule carries it.
-			unionAllowedDomains(policy, append([]string{lane.key.host}, lane.key.provider.AliasHosts...))
+		if injections, ok = s.authorKeyLane(ctx, lr, lane, pairs, lanes, i, policy, injections, &prov); !ok {
+			return nil, nil, injections, providerDispatch{}, false
 		}
-		prov.addLocalModel(lane.key)
-		prov.addProviderModels(lane.key)
-		prov.addInferencePaths(lane.key)
-		prov.addProviderDeployments(lane.key)
-		prov.addProviderName(lane.key)
-		if lane.key.upstream != "" {
-			if prov.upstreams == nil {
-				prov.upstreams = map[string]string{}
-			}
-			prov.upstreams[lane.key.vendorHost] = lane.key.upstream
-		}
-		prov.addExtraHeaders(lane.key)
-		prov.addLaptopGateway(lane.key)
-		prov.addPathPrefixMITM(lane.key)
-		prov.addAliasHosts(lane.key)
 	}
 	llmBase.apply(sandboxEnv)
 	return llms, lanePairs, injections, prov, true
+}
+
+// authorKeyLane authors a key lane's one grant, unless an earlier lane's already stands for it, and records what the
+// lane's provider adds to the run's proxy config in prov. False when the grant could not be authored, which has failed the run.
+func (s *Server) authorKeyLane(ctx context.Context, lr types.AgentRun, lane providerLane, pairs []types.RunHarness, lanes []providerLane, i int,
+	policy *types.RunPolicySpec, injections []runner.InjectionGrant, prov *providerDispatch) ([]runner.InjectionGrant, bool) {
+	// Two harnesses sharing one key provider share its one grant. A local
+	// model with no auth has none, so its host is not allowlisted either;
+	// the proxy refuses it on every lane but the brokered route regardless.
+	if !sharesKeyGrant(pairs, lanes, i) && !providerTakesNoCredential(lane.chosen.provider) {
+		grant, ok := s.authorProviderKeyInjection(ctx, lr, lane.key)
+		if !ok {
+			return injections, false
+		}
+		injections = append(injections, grant)
+		// An alias host is allowlisted exactly as base_url's host is: the grant's rule carries it.
+		unionAllowedDomains(policy, append([]string{lane.key.host}, lane.key.provider.AliasHosts...))
+	}
+	prov.addLocalModel(lane.key)
+	prov.addProviderModels(lane.key)
+	prov.addInferencePaths(lane.key)
+	prov.addProviderDeployments(lane.key)
+	prov.addProviderName(lane.key)
+	if lane.key.upstream != "" {
+		if prov.upstreams == nil {
+			prov.upstreams = map[string]string{}
+		}
+		prov.upstreams[lane.key.vendorHost] = lane.key.upstream
+	}
+	prov.addExtraHeaders(lane.key)
+	prov.addLaptopGateway(lane.key)
+	prov.addPathPrefixMITM(lane.key)
+	prov.addAliasHosts(lane.key)
+	return injections, true
 }
 
 // harnessLanes is resolveProviderLane's lane per pair: each provider re-read

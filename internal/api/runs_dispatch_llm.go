@@ -500,10 +500,7 @@ func (s *Server) resolveLLMInjections(ctx context.Context, run types.AgentRun, p
 	// the proxy reads each model request on the vendor hosts to check its model.
 	mitmForInspect := llmInspectMITMEnabled(policy)
 	var mitmCACertPEM, mitmCAKeyPEM string
-	if subscription || mitmForInspect || limited || artifactInject || llm.injectBedrockBearer || llm.injectBedrockSSO || adoInject ||
-		slices.ContainsFunc(llms, llmTransport.azureInject) || p.PATAPI || len(p.Components.MITMHosts)+len(prov.prefixMITMHosts) > 0 ||
-		p.Components.GitHubAPI != nil || p.Components.AWSCLI != nil || p.Components.AzureCLI != nil || s.placeholdersWanted(run, *policy) ||
-		hostRulesNeedCA(policy) {
+	if subscription || mitmForInspect || limited || artifactInject || adoInject || s.laneNeedsMITMCA(run, p, policy, llm, llms, prov) {
 		if mitmCACertPEM, mitmCAKeyPEM, ok = s.provisionDispatchMITMCA(ctx, run, sandboxEnv); !ok {
 			return dispatchLLMPlan{}, false
 		}
@@ -595,6 +592,15 @@ func (s *Server) resolveLLMInjections(ctx context.Context, run types.AgentRun, p
 		providerDeployments: prov.providerDeployments, providerNames: runner.ProviderNamesFor(prov.providerNames, prov.providerDeployments),
 		aliasOrigins: aliasOriginsFor(prov.aliasOrigins, prov.upstreams),
 	}, true
+}
+
+// laneNeedsMITMCA reports whether a lane, a component or a placeholder needs the per-run TLS-MITM CA: a Bedrock
+// credential to inject, an Azure lane, the PAT door, a component's host or API, a file_secret placeholder, or a host rule.
+func (s *Server) laneNeedsMITMCA(run types.AgentRun, p dispatchParams, policy *types.RunPolicySpec, llm llmTransport, llms []llmTransport, prov providerDispatch) bool {
+	return llm.injectBedrockBearer || llm.injectBedrockSSO ||
+		slices.ContainsFunc(llms, llmTransport.azureInject) || p.PATAPI || len(p.Components.MITMHosts)+len(prov.prefixMITMHosts) > 0 ||
+		p.Components.GitHubAPI != nil || p.Components.AWSCLI != nil || p.Components.AzureCLI != nil || s.placeholdersWanted(run, *policy) ||
+		hostRulesNeedCA(policy)
 }
 
 // authorLaneGrants writes the grants of every lane whose arm authors after the

@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 
@@ -171,11 +172,8 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	}
 	// The unit's candidate allowlist (governance_egress_candidate.go) is read once, with the grants: a read that
 	// fails fails the dispatch, so a run never starts unchecked against a list its unit set.
-	candidate, err := s.runEgressCandidate(ctx, run)
-	if err != nil {
-		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
-			run.ID.String(), "failure", mustJSON(map[string]any{"error": auditStep(ctx, auditStepReadEgressCandidate, err, slog.String("run_id", run.ID.String()))})))
-		s.failAndRevoke(ctx, run.ID, types.RunStarting, "This run was not launched: its unit's candidate allowlist could not be read. Launch it again.")
+	candidate, ok := s.readEgressCandidateOrFail(ctx, run)
+	if !ok {
 		return
 	}
 	p.PATAPI = patAPIDoor(grantRows)
@@ -198,18 +196,8 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	applyEphemeralDirsEnv(sandboxEnv, p.EphemeralDirs)
 	applyUserDriveEnv(sandboxEnv, p.Drives)
 	// The agent-side half of this run's autonomy level — see agentPolicyFor.
-	agentPolicy, apErr := s.agentPolicyFor(ctx, run, p.Harnesses, p.holdLane(), ceiling.agentGuardrailLocks, p.attendedToolRules())
-	// Codex's own sandbox, when the run's walls froze one (#2822).
-	codexFiles, cxErr := s.codexSandbox(ctx, run, sandboxEnv)
-	browserFiles, brErr := s.browserLockdown(ctx, run)
-	if apErr = cmp.Or(apErr, cxErr, brErr); apErr != nil {
-		// apErr wraps s.cfg.Runner.Capabilities' own error, which can carry
-		// driver/substrate text (a Docker daemon socket error, a k8s API
-		// error) — logged here for the operator, never handed to the member
-		// as their FailureHint (the #445 class SD-4's guard exists to catch).
-		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
-			run.ID.String(), "failure", mustJSON(map[string]any{"error": agentPolicyAuditError(ctx, run.ID, apErr)})))
-		s.failAndRevoke(ctx, run.ID, types.RunStarting, agentPolicyFailureHint(apErr, run.AutonomyLevel, p.holdLane(), ceiling.agentGuardrailLocks))
+	agentPolicy, codexFiles, browserFiles, ok := s.resolveAgentPolicyFiles(ctx, run, p, ceiling, sandboxEnv)
+	if !ok {
 		return
 	}
 	// Caller-supplied non-secret env (p.ExtraEnv): the AWS harness login's
@@ -219,9 +207,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// scan/verify/exec. resolveLLMInjections below sees an ordinary
 	// (no-WorkspaceID) claude-code run and credentials it from the launcher's
 	// own model provider.
-	for k, v := range p.ExtraEnv {
-		sandboxEnv[k] = v
-	}
+	maps.Copy(sandboxEnv, p.ExtraEnv)
 
 	// Artifact Repository Redirection (operator-wide site-config): for each
 	// configured ecosystem, SUBSTITUTE the corp mirror host for the language's
@@ -290,12 +276,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// phases so nothing above can re-add a managed host. See
 	// confineGitBrokerEgress; the run.policy.resolve audit below records the
 	// narrowed envelope, so the removal is disclosed, not silent.
-	if confined := confineBrokerEgress(&policy, p, sandboxEnv); len(confined) > 0 {
-		slog.InfoContext(ctx, "wardynd: git-broker run — broker-managed hosts confined to the /wardyn/gh/ route",
-			slog.String("run_id", run.ID.String()), slog.Any("hosts", confined))
-		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.egress.confine",
-			run.ID.String(), "success", mustJSON(map[string]any{"hosts": confined})))
-	}
+	s.confineBrokerEgressAndAudit(ctx, run, &policy, p, sandboxEnv)
 
 	// Governance ceiling re-assertion: union the acting principal's assigned
 	// profile's denies into the policy, drop every injection rule and BROKERED
@@ -378,15 +359,8 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// MCP servers: their credentials move to the broker and each harness's
 	// token goes into its own configuration (run_mcp.go).
 	mcp := dispatchMCP(p.Components.MCP, withholding{deny: ceiling.deny, layers: layers}, &injections, proxyURL, p.Interactive, sandboxEnv)
-	gatewayRoutes, gatewayRefusal := gatewayMCPRoutesOf(plan.gatewayRoutes, mcp)
-	if gatewayRefusal != "" {
-		s.failAndRevoke(ctx, run.ID, types.RunStarting, gatewayRefusal)
-		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create", run.ID.String(), "failure", mustJSON(map[string]any{"error": gatewayRefusal})))
-		return
-	}
-	harnessCreds, credFiles, merr := s.holdLaneHarnessCredentials(ctx, run, p)
-	if merr != nil {
-		s.failAndRevoke(ctx, run.ID, types.RunStarting, "the run's tool-approval credential could not be made")
+	gatewayRoutes, harnessCreds, credFiles, ok := s.resolveGatewayAndHarnessCreds(ctx, run, p, plan.gatewayRoutes, mcp)
+	if !ok {
 		return
 	}
 	// Last of the env writers' credential work, after every injection above is
@@ -674,10 +648,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// A macOS VM run that ends before its Mac is asked to create the sandbox claims the drive it kept in the
 	// statement that ends it (store.EndUnstartedRun); the cleanup below finishes that claim. The marker is on both
 	// contexts: the delivery's refusal fails the run on createCtx.
-	if run.MachineKind.IsMacOSVM() {
-		unstarted := &unstartedEnd{}
-		ctx, createCtx = withUnstartedEnd(ctx, unstarted), withUnstartedEnd(createCtx, unstarted)
-	}
+	ctx, createCtx = withUnstartedEndOnMacOSVM(ctx, createCtx, run)
 	defer s.dropUncreatedMacKeptDrive(ctx, run, &created) // after the lease release below: defers run last-in first-out
 	defer s.releaseUncreatedRunLease(ctx, run.ID, &created)
 	defer stopCreateLease()
@@ -782,12 +753,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// tear the sandbox we just created back down and stop — never running Exec or
 	// the completion watcher. The kill path already revoked identity/broker; we
 	// must not undo its work.
-	applied, uerr := s.casRunState(ctx, run.ID, types.RunStarting, types.RunRunning)
-	if uerr != nil || !applied {
-		// Killed/stopped mid-dispatch (or a store error). Free the orphaned
-		// sandbox and bail without resurrecting the run.
-		s.stopSandboxOrAudit(ctx, run.ID, sb.Ref, "run.dispatch")
-		s.auditLostStart(ctx, run.ID, sb.Ref, uerr)
+	if !s.advanceToRunningOrStop(ctx, run.ID, sb.Ref) {
 		return
 	}
 	started = true
