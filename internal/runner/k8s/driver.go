@@ -172,6 +172,14 @@ type Config struct {
 	// labels (a `get` on the namespace, which the chart grants only under k8s.readNamespaceLabels) so the setup status
 	// can name the level (pod_security.go). Off or denied, the status says it did not look.
 	ReadNamespaceLabels bool
+	// AdoptionNamespaces is WARDYN_K8S_ADOPTION_NAMESPACES (off when empty, server mode only): namespaces dedicated to pods
+	// a platform's own controller creates, which the chart's admission policies hold until Wardyn has checked each against
+	// a run (adoption.go). Boot refuses it beside either NetworkPolicy override, under wardyn-runnerd, or for a name that
+	// is not a namespace name, is repeated, or is also a runs namespace.
+	AdoptionNamespaces []string
+	// AdoptionPolicyPrefix is WARDYN_K8S_ADOPTION_POLICY_PREFIX: the prefix of the four admission policies the chart
+	// renders for AdoptionNamespaces. Required while that list is not empty.
+	AdoptionPolicyPrefix string
 
 	// Runner mode (wardyn-runnerd, design K1 §3). Only runnerd sets these; with RunnerID empty every
 	// one is ignored and server mode is unchanged.
@@ -335,6 +343,10 @@ type Driver struct {
 	stopRecheck func()
 	// stopGated stops the gated-start loop and waits for it; nil until it starts.
 	stopGated func()
+	// adoption is the last readiness answer per governed namespace; stopAdoption stops the loop that reads it and waits
+	// for it, nil until it starts (adoption.go).
+	adoption     adoptionReadiness
+	stopAdoption func()
 
 	warm warmState // warm pool reconcile state (warm_reconcile.go)
 
@@ -423,6 +435,12 @@ func New(cfg Config) (*Driver, error) {
 	}
 	d.startCanaryRecheck()
 	d.startGatedRecheck()
+	if len(d.cfg.AdoptionNamespaces) > 0 {
+		for _, ns := range d.cfg.AdoptionNamespaces {
+			d.podWatch.start(ns)
+		}
+		d.startAdoptionRecheck()
+	}
 	d.startWarmPools()
 	return d, nil
 }
@@ -457,6 +475,9 @@ func newWithClient(ctx context.Context, cs kubernetes.Interface, restCfg *rest.C
 		return nil, errUserNSSPIFFE
 	}
 	cfg.withDefaults()
+	if err := checkAdoptionConfig(cfg); err != nil {
+		return nil, err
+	}
 	if cfg.ProxyImage == "" {
 		return nil, errProxyImageUnset
 	}
@@ -522,6 +543,14 @@ func newWithClient(ctx context.Context, cs kubernetes.Interface, restCfg *rest.C
 	d.netPol.Store(live)
 	if cfg.AgentSandbox && !d.netPolEnforced {
 		return nil, errAgentSandboxNetPol
+	}
+	if len(cfg.AdoptionNamespaces) > 0 {
+		if !d.netPolEnforced {
+			return nil, errAdoptionNetPol
+		}
+		if err := bootAdoption(ctx, cs, cfg); err != nil {
+			return nil, err
+		}
 	}
 	if d.runnerMode() {
 		if !d.netPolEnforced {

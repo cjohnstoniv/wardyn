@@ -200,7 +200,7 @@ func (d *Driver) startCanaryRecheck() {
 	}()
 }
 
-// Close stops the canary re-check loop, the gated-start loop, the warm pool loop and the pod watch, if they run, and waits for a check in
+// Close stops the canary re-check loop, the gated-start loop, the governed-namespace loop, the warm pool loop and the pod watch, if they run, and waits for a check in
 // flight to remove its canary pod and policy. The driver's owner calls it at shutdown: wardynd through the
 // orchestrator's Close, wardyn-runnerd when its runtime closes. Calling it again does nothing more.
 func (d *Driver) Close() error {
@@ -209,6 +209,9 @@ func (d *Driver) Close() error {
 	}
 	if d.stopRecheck != nil {
 		d.stopRecheck()
+	}
+	if d.stopAdoption != nil {
+		d.stopAdoption()
 	}
 	if d.warm.stop != nil {
 		d.warm.stop()
