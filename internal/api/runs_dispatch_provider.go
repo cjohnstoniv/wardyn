@@ -349,7 +349,7 @@ func (s *Server) resolveProviderLane(ctx context.Context, run types.AgentRun, p 
 ) (llms []llmTransport, pairs []types.RunHarness, _ []runner.InjectionGrant, _ providerDispatch, ok bool) {
 	// A command that carries harnesses runs them, so it is a model run too.
 	modelRun := (isModelRun(p.TaskMode, run.WorkspaceID, run.SourceID, p.Interactive) || (p.TaskMode == "exec" && len(p.Harnesses) > 0)) &&
-		run.Task != harnessLoginTask
+		run.Task != harnessLoginTask && run.PodAdoption == nil // the platform's pod makes no model call through a credential Wardyn delivers
 	pairs = providerLanePairs(run, p.Harnesses)
 	needsModel := slices.ContainsFunc(pairs, func(h types.RunHarness) bool { _, ok := agentLLMProvider(h.Harness); return ok })
 	chose := slices.ContainsFunc(pairs, func(h types.RunHarness) bool { return h.ModelProviderID != "" })

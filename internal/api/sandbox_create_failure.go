@@ -29,6 +29,9 @@ func sandboxCreateFailure(err error) (hint, reason string) {
 	if pe := (*prewrappedPlatformError)(nil); errors.As(err, &pe) {
 		return "the sandbox could not be created: " + pe.msg, pe.reason
 	}
+	if ar := (*runner.AdoptionRefusal)(nil); errors.Is(err, runner.ErrAdoptionRefused) && errors.As(err, &ar) {
+		return podAdoptionRefusalHint(ar, ""), reasonPodAdoptionRefused
+	}
 	if errors.Is(err, runner.ErrGvisorMonitorUnavailable) {
 		return "the sandbox could not be created: " + err.Error() + ". Register runsc-trace on the run's Docker host, " +
 			"or turn features.gvisor_monitor off. A Kubernetes run cannot be monitored in this release.", reasonGvisorMonitorUnavailable

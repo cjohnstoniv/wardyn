@@ -809,10 +809,13 @@ var setupCheckNeverBlocks = map[string]bool{
 	"k8s_class_any_node":  true,
 	// classCanaryCheck's k8s_class_egress_containment:<class>: the other classes keep starting.
 	"k8s_class_egress_containment:CC2": true, "k8s_class_egress_containment:CC3": true,
-	"k8s_gated_start":     true,
-	"private_ip_refusals": true,
-	"recording":           true,
-	"github_ref_ruleset":  true, "platform_wsl": true, "platform_macos": true, "self_host_runner_grant": true, "defaults_changed": true,
+	"k8s_gated_start": true,
+	// podAdoptionSetupRows' k8s_pod_adoption:<namespace>, as TestSetupPodAdoptionRows names it: a namespace not ready refuses
+	// only the runs that adopt a pod there.
+	"k8s_pod_adoption:" + adoptNamespace: true,
+	"private_ip_refusals":                true,
+	"recording":                          true,
+	"github_ref_ruleset":                 true, "platform_wsl": true, "platform_macos": true, "self_host_runner_grant": true, "defaults_changed": true,
 	// providerAccessCheck's llm_provider:<provider id>, as its test names it.
 	"llm_provider:corp-gateway": true,
 }

@@ -34,12 +34,14 @@ func selftestUnsupported(err error) bool {
 // The failed step a row's `error` field names, for the failures auditStep or a log already beside the row
 // keeps the cause of. Each is a phrase a person reads, so each starts with a capital.
 const (
+	auditStepAdoptedCredentials = "Refuse credentials for an adopted pod"
 	auditStepAgentConfigRequest = "Store agent config request"
 	auditStepAttachOpen         = "Open attach exec"
 	auditStepAwaitGate          = "Start held sandbox"
 	auditStepAWSSSORedeem       = "Redeem AWS SSO refresh token"
 	auditStepBedrockInjectGrant = "Record Bedrock bearer inject grant"
 	auditStepBuildRunImage      = "Build run image"
+	auditStepReadPodAdoption    = "Read pod adoption"
 	auditStepCollectExec        = "Collect exec result"
 	auditStepContainEndedRun    = "Cut ended run's agent"
 	auditStepCreateSandbox      = "Create sandbox"

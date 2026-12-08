@@ -47,6 +47,10 @@ func (s *Server) startAgentOrIdle(ctx context.Context, run types.AgentRun, ref, 
 // onPrepared, when non-nil, runs once an interactive macOS VM run's prep has recorded done, and never when the
 // prep failed: the run's attended window can open from then on.
 func (s *Server) startAgentsOrIdle(ctx context.Context, run types.AgentRun, harnesses []types.RunHarness, ref, image string, interactive bool, execution runnerExecution, onAgentStarted, onPrepared func()) {
+	if run.PodAdoption != nil { // the platform's own containers started at release: nothing to launch, only the pod to follow
+		s.startAdopted(ctx, run, ref, onAgentStarted)
+		return
+	}
 	byoi := strings.HasPrefix(image, "wardyn-byoi/")
 
 	if interactive {

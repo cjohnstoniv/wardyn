@@ -63,7 +63,7 @@ func TestAdoptedCreateDarkUntilCapability_PG(t *testing.T) {
 	pg := store.NewPG(pool)
 	before := runCount(t, pg)
 	w := do(t, srv, http.MethodPost, "/api/v1/runs", adminToken, adoptedRunBody)
-	wantFieldUnavailable(t, w.Code, w.Body.Bytes(), "workload.namespace", "this server does not run adopted pods yet")
+	wantFieldUnavailable(t, w.Code, w.Body.Bytes(), "workload.namespace", "no governed namespace for adopted pods")
 	if after := runCount(t, pg); after != before {
 		t.Errorf("runs went from %d to %d: a refused create left a row", before, after)
 	}

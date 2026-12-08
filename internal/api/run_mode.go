@@ -213,6 +213,8 @@ func adoptedImageRefusal(i int) *runRefusal {
 // adoptedRequestRefusal refuses, by field name, what an adopted run cannot carry: anything that creates, mounts
 // or starts something in Wardyn's own sandbox, or picks where Wardyn runs the run. The pod is the platform's;
 // Wardyn only holds it, checks it and routes its egress. Reads only the request, so a template is held to it too.
+// That includes every way a request brings a credential grant: Wardyn delivers no credential where it cannot see,
+// and a policy it names (policy_id, the default) is refused after it resolves (adoptedGrantsRefusal).
 func adoptedRequestRefusal(req createRunRequest) *runRefusal {
 	if !isAdoptedRun(req) {
 		return nil
@@ -239,6 +241,11 @@ func adoptedRequestRefusal(req createRunRequest) *runRefusal {
 		{"start_folder", req.StartFolder != nil},
 		{"inline_policy.workspace_mounts", p != nil && len(p.WorkspaceMounts) > 0},
 		{"inline_policy.workspace_repos", p != nil && len(p.WorkspaceRepos) > 0},
+		{"inline_policy.eligible_grants", p != nil && len(p.EligibleGrants) > 0},
+		{"policy_id", req.PolicyID != nil},
+		{"policy_overlay", len(req.PolicyOverlay) > 0},
+		{"integration_id", req.IntegrationID != ""},
+		{"overrides.agent.add_secrets", req.Overrides != nil && req.Overrides.Agent != nil && len(req.Overrides.Agent.AddSecrets) > 0},
 		{"containers", len(req.Containers) > 0},
 		{"image", req.Image != ""},
 		{"allowed_image", req.AllowedImage != ""},

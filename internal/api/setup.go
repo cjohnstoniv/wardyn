@@ -340,6 +340,8 @@ func (s *Server) operatorSetupRows(ctx context.Context, rnr SetupRunner, siteCfg
 	if chk, ok := gatedStartCheck(s.cfg.StartAfterReadback, rnr.gatedStartRefusal); ok {
 		checks = append(checks, chk)
 	}
+	// k8s_pod_adoption: one row per governed namespace, ready or not. Never Blocking.
+	checks = append(checks, s.podAdoptionSetupRows(ctx)...)
 	// self_host_runner_grant and defaults_changed: what an upgrade changed on this deployment's own
 	// configuration. Never Blocking. Both need the site config; a failed read leaves them out.
 	if siteCfgOK {

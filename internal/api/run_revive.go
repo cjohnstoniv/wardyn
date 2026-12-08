@@ -88,31 +88,6 @@ type jtiRevoker interface {
 	RevokeJTI(ctx context.Context, jti string, runID uuid.UUID) error
 }
 
-// reviveError is a revive refusal: status is the HTTP answer, reason the
-// machine-readable wire reason (#656 slice 3 — the same one recordAudit
-// already wrote for every refusal below), lost says the revive failed after its claim with the run's
-// proxy gone or going (so an egress edit awaits its containment), and fate is what reloseRun persisted.
-type reviveError struct {
-	status int
-	msg    string
-	reason string // errorBody.Reason, and adminRestartResult.Reason in a bulk restart
-	lost   bool
-	fate   reloseFate // a bulk restart's lost_again is fate == relostLost, as the audit row's is
-}
-
-func (e *reviveError) Error() string { return e.msg }
-
-func reviveRefused(status int, reason, msg string) *reviveError {
-	return &reviveError{status: status, reason: reason, msg: msg}
-}
-
-// reviveUnsupported is the refusal for a run whose substrate cannot replace
-// its proxy (runner.ErrReviveUnsupported): a 409 with reasonReviveUnsupported,
-// the same on the single-run revive and in each bulk-restart result.
-func reviveUnsupported() *reviveError {
-	return &reviveError{status: http.StatusConflict, msg: runner.ErrReviveUnsupported.Error(), reason: reasonReviveUnsupported}
-}
-
 // reviveResult is what a revive or restart reports.
 type reviveResult struct {
 	RunID        uuid.UUID `json:"run_id"`
@@ -146,7 +121,7 @@ func (s *Server) handleReviveRun(w http.ResponseWriter, r *http.Request) {
 // reviveFromRequest refuses a Windows VM run and applies the local-mode rule, then revives run. startAgent
 // allows a run lost to a reboot, whose agent must be started again. edits are an egress edit's (run_egress_edit.go).
 func (s *Server) reviveFromRequest(r *http.Request, run types.AgentRun, startAgent bool, edits ...liveEgressEdit) (reviveResult, *reviveError) {
-	if rf := windowsVMDoorRefusal(run, "revive"); rf != nil {
+	if rf := firstRefusal(windowsVMDoorRefusal(run, "revive"), s.adoptedRunDoorRefusal(r.Context(), run, "revive")); rf != nil {
 		return reviveResult{}, reviveRefused(rf.status, rf.body.Reason, rf.body.Error)
 	}
 	actorType, actor := actorFromRequest(r)
@@ -207,6 +182,11 @@ func (s *Server) reviveSupported(ctx context.Context, run types.AgentRun, startA
 // lost with its proxy and agent stopped, so it never runs without the proxy it
 // was promised. edits, from a live egress edit only, narrow the config at the ceiling's re-assertion.
 func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorType types.ActorType, actor string, startAgent bool, edits ...liveEgressEdit) (reviveResult, *reviveError) {
+	// The one function that replaces a run's proxy, so a pod the platform created never reaches it, whatever door
+	// called (reviveFromRequest refuses it first, with the local-mode rule's order).
+	if rerr := s.adoptedReviveRefusal(ctx, run); rerr != nil {
+		return reviveResult{}, rerr
+	}
 	reviver, rv, starter, rebooted, rerr := s.reviveSupported(ctx, run, startAgent)
 	if rerr != nil {
 		return reviveResult{}, rerr
