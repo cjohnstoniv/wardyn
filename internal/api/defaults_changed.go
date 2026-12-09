@@ -85,7 +85,8 @@ type upgradeEstate struct {
 	SSHGatewayOn bool
 	// SecretPatternPolicies: the default policy, a stored policy, or a governance unit's ceiling or overlay has an
 	// llm_inspection that turns detect_secret_patterns on with a mode other than off. UnheldReviewPaths: a restriction
-	// or a governance unit's ceiling or overlay names require_review_paths without hold_unattended: hold. Both are read
+	// names require_review_paths without hold_unattended: hold. Only restrictions count: a revive re-seals the outer
+	// layers alone, and a unit's review paths were already in the run's rules at its first dispatch. Both are read
 	// only where the defaults row can show (a store that keeps a boot record).
 	SecretPatternPolicies, UnheldReviewPaths bool
 }
@@ -735,14 +736,8 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 		e.SecretPatternPolicies = secretPatternsOn(s.cfg.DefaultPolicy.LLMInspection) ||
 			slices.ContainsFunc(policies, func(p types.RunPolicy) bool { return secretPatternsOn(p.Spec.LLMInspection) })
 		for _, u := range units {
-			if pr := u.Ceiling.PushRules; pr != nil && unheldReviewPaths(pr.RequireReviewPaths, pr.HoldUnattended) {
-				e.UnheldReviewPaths = true
-			}
-			e.SecretPatternPolicies = e.SecretPatternPolicies || secretPatternsOn(u.Ceiling.LLMInspection)
-			if o := u.Overlay; o != nil {
-				e.SecretPatternPolicies = e.SecretPatternPolicies || secretPatternsOn(o.LLMInspection)
-				e.UnheldReviewPaths = e.UnheldReviewPaths || overlayUnheldReviewPaths(o.PushRules)
-			}
+			e.SecretPatternPolicies = e.SecretPatternPolicies || secretPatternsOn(u.Ceiling.LLMInspection) ||
+				(u.Overlay != nil && secretPatternsOn(u.Overlay.LLMInspection))
 		}
 		for _, r := range restrictions {
 			e.UnheldReviewPaths = e.UnheldReviewPaths || overlayUnheldReviewPaths(r.Spec.PushRules)

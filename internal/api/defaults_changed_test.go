@@ -833,7 +833,8 @@ func TestUpgradeEstate_JavaTrustOff(t *testing.T) {
 }
 
 // TestUpgradeEstate_SecretPatternsAndReviewPaths: the estate reads the default policy, the stored policies and the governance
-// units for the secret-pattern and review-path entries, and a failed policy read leaves both rows out.
+// units for the secret-pattern entry and the restrictions for the review-path entry, and a failed policy or restriction
+// read leaves both rows out. A unit's review paths do not count: a revive does not re-seal a unit's walls.
 func TestUpgradeEstate_SecretPatternsAndReviewPaths(t *testing.T) {
 	li := func(mode string) *types.LLMInspectionSpec {
 		return &types.LLMInspectionSpec{Mode: mode, DetectSecretPatterns: true}
@@ -845,6 +846,7 @@ func TestUpgradeEstate_SecretPatternsAndReviewPaths(t *testing.T) {
 		def             types.RunPolicySpec
 		policies        []types.RunPolicy
 		units           []types.GovernanceUnit
+		restrictions    []types.Restriction
 		patterns, paths bool
 	}{
 		{name: "nothing stored"},
@@ -852,15 +854,20 @@ func TestUpgradeEstate_SecretPatternsAndReviewPaths(t *testing.T) {
 		{name: "an off policy", policies: []types.RunPolicy{{Spec: types.RunPolicySpec{LLMInspection: li(" OFF ")}}}},
 		{name: "the default policy", def: types.RunPolicySpec{LLMInspection: li("alert")}, patterns: true},
 		{name: "a unit ceiling", units: []types.GovernanceUnit{{Ceiling: types.RunPolicySpec{LLMInspection: li("alert"),
-			PushRules: &types.PushRulesSpec{RequireReviewPaths: paths}}}}, patterns: true, paths: true},
+			PushRules: &types.PushRulesSpec{RequireReviewPaths: paths}}}}, patterns: true},
 		{name: "a unit ceiling that holds", units: []types.GovernanceUnit{{Ceiling: types.RunPolicySpec{
 			PushRules: &types.PushRulesSpec{RequireReviewPaths: paths, HoldUnattended: hold}}}}},
 		{name: "a unit overlay", units: []types.GovernanceUnit{{Overlay: &types.CeilingOverlay{LLMInspection: li("block"),
-			PushRules: &types.PushRulesOverlay{RequireReviewPaths: &paths}}}}, patterns: true, paths: true},
+			PushRules: &types.PushRulesOverlay{RequireReviewPaths: &paths}}}}, patterns: true},
 		{name: "a unit overlay that holds", units: []types.GovernanceUnit{{Overlay: &types.CeilingOverlay{
 			PushRules: &types.PushRulesOverlay{RequireReviewPaths: &paths, HoldUnattended: &hold}}}}},
+		{name: "a restriction", restrictions: []types.Restriction{{Spec: types.RestrictionSpec{
+			PushRules: &types.PushRulesOverlay{RequireReviewPaths: &paths}}}}, paths: true},
+		{name: "a restriction that holds", restrictions: []types.Restriction{{Spec: types.RestrictionSpec{
+			PushRules: &types.PushRulesOverlay{RequireReviewPaths: &paths, HoldUnattended: &hold}}}}},
 	} {
-		f := &upgradeFake{restricted: map[string]map[string]bool{}, policies: c.policies, units: c.units}
+		f := &upgradeRestrictionsFake{upgradeFake: &upgradeFake{restricted: map[string]map[string]bool{}, policies: c.policies,
+			units: c.units}, restrictions: c.restrictions}
 		s := &Server{cfg: Config{Store: f, DefaultPolicy: c.def}}
 		e, ok := s.upgradeEstate(context.Background(), types.SiteConfig{})
 		if !ok || e.SecretPatternPolicies != c.patterns || e.UnheldReviewPaths != c.paths {
@@ -872,6 +879,22 @@ func TestUpgradeEstate_SecretPatternsAndReviewPaths(t *testing.T) {
 	if _, ok := (&Server{cfg: Config{Store: f}}).upgradeEstate(context.Background(), types.SiteConfig{}); ok {
 		t.Error("a failed policy read still gave an estate")
 	}
+	rf := &upgradeRestrictionsFake{upgradeFake: &upgradeFake{restricted: map[string]map[string]bool{}}, err: errors.New("boom")}
+	if _, ok := (&Server{cfg: Config{Store: rf}}).upgradeEstate(context.Background(), types.SiteConfig{}); ok {
+		t.Error("a failed restriction read still gave an estate")
+	}
+}
+
+// upgradeRestrictionsFake adds the restrictions to upgradeFake.
+type upgradeRestrictionsFake struct {
+	*upgradeFake
+	store.RestrictionStore
+	restrictions []types.Restriction
+	err          error
+}
+
+func (f *upgradeRestrictionsFake) ListRestrictions(context.Context) ([]types.Restriction, error) {
+	return f.restrictions, f.err
 }
 
 // TestUpgradeEstate_SSHGatewayOn: the gateway counts only with both a listen address and a host key.
