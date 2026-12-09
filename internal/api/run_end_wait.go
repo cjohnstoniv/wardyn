@@ -139,8 +139,7 @@ func (s *Server) handleSetRunEndAndWait(w http.ResponseWriter, r *http.Request) 
 		s.recordAudit(r.Context(), s.auditEvent(&run.ID, actorType, actor, p.refusedAction, run.ID.String(),
 			"denied", mustJSON(map[string]any{"reason": p.refusalReason})))
 	}
-	if p.refusal != "" {
-		writeErrorReason(w, p.status, p.refusalReason, p.refusal)
+	if s.endWaitPlanRefused(w, r, run, p) {
 		return
 	}
 	p.resp.EndsCapLoosened = s.endsCapLoosenedFor(r.Context(), planned, exempt, p.resp)
@@ -270,6 +269,16 @@ func (s *Server) endsCapLoosened(ctx context.Context, run types.AgentRun) bool {
 	}
 	live := p.Limits.RunLimits.MaxEndAheadSec
 	return live == 0 || live > captured
+}
+
+// endWaitPlanRefused writes p's refusal, or, for a child run whose end p moves, the one childRunEndRefusal gives,
+// and reports whether it wrote one.
+func (s *Server) endWaitPlanRefused(w http.ResponseWriter, r *http.Request, run types.AgentRun, p endWaitPlan) bool {
+	if p.refusal != "" {
+		writeErrorReason(w, p.status, p.refusalReason, p.refusal)
+		return true
+	}
+	return p.endChanged && s.childRunEndRefusal(r.Context(), run, p.resp.EndsAt).write(s, w, r)
 }
 
 // planRunEndWait decides a PATCH against the bounds the run captured at
