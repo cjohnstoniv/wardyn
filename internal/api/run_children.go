@@ -227,8 +227,9 @@ func tighterPositive(a, b int) int {
 	return min(a, b)
 }
 
-// childRunParentConfig is the part of the parent's stored proxy config a child's limits are held to, and the per-entry
-// tool and push rules its proxy enforces, which a revive's seal narrows in that config (sealPerEntryRules).
+// childRunParentConfig is the part of the parent's stored proxy config a child's limits are held to, the per-entry
+// tool and push rules its proxy enforces, which a revive's seal narrows in that config (sealPerEntryRules), and the
+// repositories its git broker serves.
 type childRunParentConfig struct {
 	LiveDenies       []string                 `json:"live_denies"`
 	AllowedModels    *[]string                `json:"allowed_models"`
@@ -236,6 +237,26 @@ type childRunParentConfig struct {
 	HarnessToolRules []types.HarnessToolRules `json:"harness_tool_rules"`
 	PushRuleSets     []types.PushRuleSet      `json:"push_rule_sets"`
 	PushRuleBase     *types.PushRulesSpec     `json:"push_rule_base"`
+	GitGrants        map[string]uuid.UUID     `json:"git_grants"`
+}
+
+// childRunMeetSpec is the parent's current authority as the meet with the owner's ceiling reads it: without the denies
+// of the git broker's hosts while the parent's broker serves repositories (pc.GitGrants). Those denies are its
+// dispatch's confinement (confineGitBrokerEgress), which makes the broker route the parent's only route to GitHub; they
+// bound no access. Met into the child's ceiling they would read as GitHub walled off: the child's own built-in GitHub
+// component is refused (admitBuiltinComponent) and its broker lane and github_token grants withheld at dispatch
+// (reassertCeilingDenies). A host the parent was live-denied stays. Nothing widens: the owner's own denies are in the
+// meet, the child's dispatch confines it alike, and its dispatched policy is still held to the parent's, these denies
+// included (refuseChildRunWidening).
+func childRunMeetSpec(spec types.RunPolicySpec, pc childRunParentConfig) types.RunPolicySpec {
+	if len(pc.GitGrants) == 0 {
+		return spec
+	}
+	confined := append(slices.Clone(gitBrokerManagedHosts), gitBrokerSSHHosts()...)
+	spec.DeniedDomains = slices.DeleteFunc(slices.Clone(spec.DeniedDomains), func(d string) bool {
+		return slices.Contains(confined, d) && !slices.Contains(pc.LiveDenies, d)
+	})
+	return spec
 }
 
 // childRunCreated is the 201 of a child run's start.
@@ -772,7 +793,7 @@ func (s *Server) startChildRun(w http.ResponseWriter, r *http.Request, parent ty
 	if refusal = childRunResourcesRefusal(body, spec); refusal.write(s, w, r) {
 		return
 	}
-	met, refusal := childRunMeet(oc, spec, limits)
+	met, refusal := childRunMeet(oc, childRunMeetSpec(spec, pc), limits)
 	if refusal.write(s, w, r) {
 		return
 	}
