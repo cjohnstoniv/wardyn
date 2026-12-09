@@ -5,7 +5,9 @@ package api
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -136,6 +138,7 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 			off: upgradeEstate{Site: types.SiteConfig{Assistant: &types.AssistantSettings{RunHistoryCounts: true}}},
 		},
 		"ssh_gateway_no_group14_sha1": {on: upgradeEstate{SSHGatewayOn: true}, off: upgradeEstate{}},
+		"revived_task_unattended":     {on: upgradeEstate{UnheldReviewPaths: true}, off: upgradeEstate{}},
 		"redirect_url_parts_refused": {
 			on:  upgradeEstate{Site: redirectTo("https://ci@npm.corp/")},
 			off: upgradeEstate{Site: redirectTo("https://npm.corp/")},
@@ -151,6 +154,13 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 		if everywhere[d.Name] {
 			if !d.Applies(upgradeEstate{}) {
 				t.Errorf("%s: an entry that reaches every deployment does not apply to an empty estate", d.Name)
+			}
+			continue
+		}
+		// The recovery rehearsal is the operator's own: the server never knows it applies, and always says it may.
+		if d.Name == "recovery_rehearsal_incomplete" {
+			if d.Applies(upgradeEstate{}) || d.MayApply == nil || d.MayApply(upgradeEstate{}) == "" {
+				t.Errorf("%s: want never known to apply, and always shown as one that may", d.Name)
 			}
 			continue
 		}
@@ -304,6 +314,8 @@ type upgradeFake struct {
 	enforcement  map[string]bool
 	siteCfg      types.SiteConfig
 	policies     []types.RunPolicy
+	policiesErr  error
+	units        []types.GovernanceUnit
 	versionReads int
 }
 
@@ -321,7 +333,10 @@ func (f *upgradeFake) ListCapabilityGrants(context.Context) ([]types.CapabilityG
 	return f.grants, nil
 }
 func (f *upgradeFake) ListPolicies(context.Context) ([]types.RunPolicy, error) {
-	return f.policies, nil
+	return f.policies, f.policiesErr
+}
+func (f *upgradeFake) ListGovernanceUnits(context.Context) ([]types.GovernanceUnit, error) {
+	return f.units, nil
 }
 func (f *upgradeFake) UpgradeOrigin(_ context.Context, current string) (store.UpgradeOrigin, error) {
 	f.versionReads++
@@ -817,6 +832,64 @@ func TestUpgradeEstate_JavaTrustOff(t *testing.T) {
 	}
 }
 
+// TestUpgradeEstate_SecretPatternsAndReviewPaths: the estate reads the default policy, the stored policies and the governance
+// units for the secret-pattern and review-path entries, and a failed policy read leaves both rows out.
+func TestUpgradeEstate_SecretPatternsAndReviewPaths(t *testing.T) {
+	li := func(mode string) *types.LLMInspectionSpec {
+		return &types.LLMInspectionSpec{Mode: mode, DetectSecretPatterns: true}
+	}
+	paths := []string{"deploy/**"}
+	hold := types.HoldUnattendedHold
+	for _, c := range []struct {
+		name            string
+		def             types.RunPolicySpec
+		policies        []types.RunPolicy
+		units           []types.GovernanceUnit
+		patterns, paths bool
+	}{
+		{name: "nothing stored"},
+		{name: "a block-mode policy", policies: []types.RunPolicy{{Spec: types.RunPolicySpec{LLMInspection: li("block")}}}, patterns: true},
+		{name: "an off policy", policies: []types.RunPolicy{{Spec: types.RunPolicySpec{LLMInspection: li(" OFF ")}}}},
+		{name: "the default policy", def: types.RunPolicySpec{LLMInspection: li("alert")}, patterns: true},
+		{name: "a unit ceiling", units: []types.GovernanceUnit{{Ceiling: types.RunPolicySpec{LLMInspection: li("alert"),
+			PushRules: &types.PushRulesSpec{RequireReviewPaths: paths}}}}, patterns: true, paths: true},
+		{name: "a unit ceiling that holds", units: []types.GovernanceUnit{{Ceiling: types.RunPolicySpec{
+			PushRules: &types.PushRulesSpec{RequireReviewPaths: paths, HoldUnattended: hold}}}}},
+		{name: "a unit overlay", units: []types.GovernanceUnit{{Overlay: &types.CeilingOverlay{LLMInspection: li("block"),
+			PushRules: &types.PushRulesOverlay{RequireReviewPaths: &paths}}}}, patterns: true, paths: true},
+		{name: "a unit overlay that holds", units: []types.GovernanceUnit{{Overlay: &types.CeilingOverlay{
+			PushRules: &types.PushRulesOverlay{RequireReviewPaths: &paths, HoldUnattended: &hold}}}}},
+	} {
+		f := &upgradeFake{restricted: map[string]map[string]bool{}, policies: c.policies, units: c.units}
+		s := &Server{cfg: Config{Store: f, DefaultPolicy: c.def}}
+		e, ok := s.upgradeEstate(context.Background(), types.SiteConfig{})
+		if !ok || e.SecretPatternPolicies != c.patterns || e.UnheldReviewPaths != c.paths {
+			t.Errorf("%s: SecretPatternPolicies=%v UnheldReviewPaths=%v ok=%v, want %v %v", c.name, e.SecretPatternPolicies,
+				e.UnheldReviewPaths, ok, c.patterns, c.paths)
+		}
+	}
+	f := &upgradeFake{restricted: map[string]map[string]bool{}, policiesErr: errors.New("boom")}
+	if _, ok := (&Server{cfg: Config{Store: f}}).upgradeEstate(context.Background(), types.SiteConfig{}); ok {
+		t.Error("a failed policy read still gave an estate")
+	}
+}
+
+// TestUpgradeEstate_SSHGatewayOn: the gateway counts only with both a listen address and a host key.
+func TestUpgradeEstate_SSHGatewayOn(t *testing.T) {
+	key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+	for _, c := range []struct {
+		addr string
+		key  ed25519.PrivateKey
+		want bool
+	}{{":2222", key, true}, {":2222", nil, false}, {"", key, false}} {
+		f := &upgradeFake{restricted: map[string]map[string]bool{}}
+		s := &Server{cfg: Config{Store: f, SSHListenAddr: c.addr, SSHHostKey: c.key, SSHTickets: true}}
+		if e, ok := s.upgradeEstate(context.Background(), types.SiteConfig{}); !ok || e.SSHGatewayOn != c.want {
+			t.Errorf("addr %q, key %v: SSHGatewayOn=%v ok=%v, want %v", c.addr, c.key != nil, e.SSHGatewayOn, ok, c.want)
+		}
+	}
+}
+
 // From 0.11.0-rc.13 on, the registry and the CHANGELOG move together: every entry names a release whose section, in
 // CHANGELOG.md or in docs/releases once its minor line moves there, has a "Defaults changed by this upgrade" part, and
 // no release keeps fewer entries than were mapped from that part.
@@ -849,7 +922,7 @@ func TestDefaultChanges_MatchTheChangelog(t *testing.T) {
 			t.Errorf("%s names %s, whose CHANGELOG section is missing (%v) or has no Defaults changed by this upgrade part", d.Name, d.Release, !ok)
 		}
 	}
-	for release, mapped := range map[string]int{"0.11.0-rc.13": 6, "0.11.0-rc.14": 1} {
+	for release, mapped := range map[string]int{"0.11.0-rc.13": 7, "0.11.0-rc.14": 1, "0.11.1": 1} {
 		if count[release] < mapped {
 			t.Errorf("%s has %d registry entries, want at least the %d mapped from its CHANGELOG section", release, count[release], mapped)
 		}

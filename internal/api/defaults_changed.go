@@ -81,11 +81,13 @@ type upgradeEstate struct {
 	RunUsageOn bool
 	// OTLPSpans: the otlp audit sink sends spans (traces: true).
 	OTLPSpans bool
-	// SSHGatewayOn: the SSH gateway has a host key and a listener (WARDYN_SSH_LISTEN) or the ticket door (WARDYN_SSH_TICKETS).
+	// SSHGatewayOn: the SSH gateway listens (WARDYN_SSH_LISTEN) with a host key, as the post-quantum posture reads it.
 	SSHGatewayOn bool
-	// SecretPatternPolicies: a stored policy's llm_inspection turns detect_secret_patterns on with a mode other than off.
-	// Read only where the defaults row can show (a store that keeps a boot record).
-	SecretPatternPolicies bool
+	// SecretPatternPolicies: the default policy, a stored policy, or a governance unit's ceiling or overlay has an
+	// llm_inspection that turns detect_secret_patterns on with a mode other than off. UnheldReviewPaths: a restriction
+	// or a governance unit's ceiling or overlay names require_review_paths without hold_unattended: hold. Both are read
+	// only where the defaults row can show (a store that keeps a boot record).
+	SecretPatternPolicies, UnheldReviewPaths bool
 }
 
 // defaultChange is one registry entry.
@@ -99,6 +101,10 @@ type defaultChange struct {
 	// server cannot tell whether the entry applies; "" leaves the entry out. Nil for an entry that is always known.
 	MayApply func(upgradeEstate) string
 }
+
+// inlinePolicyNote opens the secret-pattern entry where no stored policy turns the patterns on: an inline policy is not stored.
+const inlinePolicyNote = "A template's inline_policy or a POST /runs inline_policy may turn detect_secret_patterns on, which this server " +
+	"cannot see before a run; if one does, the following applies to its runs."
 
 // k8sUnreportedRunnerNote opens the recorded-output entry when only a runner that has not reported here may run on Kubernetes.
 const k8sUnreportedRunnerNote = "At least one claimed runner has not reported to this server (it may be offline, or connected to another replica), " +
@@ -359,6 +365,16 @@ var defaultChanges = []defaultChange{
 		},
 	},
 	{
+		Release: "0.11.0-rc.13", Name: "recovery_rehearsal_incomplete",
+		Changed: "A recovery rehearsal that passed before can now end incomplete (exit 5): when a drive home its allocations or run holds name " +
+			"is not in the set, or when the manifest was taken by an earlier release (it has no drive_homes_named).",
+		Old:     "None: take the manifest again with this release.",
+		Applies: func(upgradeEstate) bool { return false },
+		MayApply: func(upgradeEstate) string {
+			return "If you rehearse recovery with a manifest taken before this upgrade, the following applies; this server cannot see rehearsals."
+		},
+	},
+	{
 		Release: "0.11.0-rc.13", Name: "maven_proxy_settings",
 		Changed: "The full image no longer ships ~/.m2/settings.xml: it adds its proxy default (wardyn-proxy:3128, ids wardyn-http and wardyn-https) " +
 			"to Maven's packaged global settings, so a derived image that edits /home/agent/.m2/settings.xml must create it first. A run whose " +
@@ -379,6 +395,7 @@ var defaultChanges = []defaultChange{
 			a := e.Site.Assistant // an assistant run's own policy scans for secret patterns in block mode
 			return e.SecretPatternPolicies || (a != nil && (a.Compose || a.Review))
 		},
+		MayApply: func(upgradeEstate) string { return inlinePolicyNote },
 	},
 	{
 		Release: "0.11.0-rc.13", Name: "prefixed_token_fields",
@@ -393,7 +410,8 @@ var defaultChanges = []defaultChange{
 		Changed: "Links between Wardyn components (wardynd's internal listener, each proxy's control calls, the proxy's decision-sink session " +
 			"with wardyn-runnerd and a replica's peer dial) require a hybrid post-quantum key exchange and refuse a peer that negotiates none. " +
 			"Runners and proxies from v0.10.1 on offer one by default; a peer built with an explicit classical-only group list is refused.",
-		Old:     "None: a peer built with a classical-only group list has to offer X25519MLKEM768, SecP256r1MLKEM768 or SecP384r1MLKEM1024.",
+		Old: "None: a peer built with a classical-only group list has to offer X25519MLKEM768, SecP256r1MLKEM768 or SecP384r1MLKEM1024; " +
+			"in Go's FIPS mode, one of the two SecP groups.",
 		Applies: func(upgradeEstate) bool { return true },
 	},
 	{
@@ -424,6 +442,37 @@ var defaultChanges = []defaultChange{
 		Old:     "None: where neither the repository's nor the home's git config sets user.name and user.email, the run's person is the author as before.",
 		Applies: func(upgradeEstate) bool { return true },
 	},
+	{
+		Release: "0.11.1", Name: "revived_task_unattended",
+		Changed: "A revived task run that gains review paths from a restriction is marked unattended, so with push_rules.hold_unattended unset " +
+			"the proxy refuses a push that would need review instead of holding it for an approval nobody is there to give.",
+		Old: "Set push_rules.hold_unattended to hold to keep the hold.",
+		Applies: func(e upgradeEstate) bool {
+			return e.UnheldReviewPaths
+		},
+	},
+}
+
+// secretPatternsOn reports whether li runs the secret-pattern catalog.
+func secretPatternsOn(li *types.LLMInspectionSpec) bool {
+	return li != nil && li.DetectSecretPatterns && llmModeOn(li.Mode)
+}
+
+// unheldReviewPaths reports whether a push-rules block names review paths without hold_unattended: hold.
+func unheldReviewPaths(paths []string, hold string) bool {
+	return len(paths) > 0 && hold != types.HoldUnattendedHold
+}
+
+// overlayUnheldReviewPaths is unheldReviewPaths for a restriction's or a composed unit's push-rules overlay.
+func overlayUnheldReviewPaths(p *types.PushRulesOverlay) bool {
+	if p == nil || p.RequireReviewPaths == nil {
+		return false
+	}
+	hold := ""
+	if p.HoldUnattended != nil {
+		hold = *p.HoldUnattended
+	}
+	return unheldReviewPaths(*p.RequireReviewPaths, hold)
 }
 
 func hasEnabledProvider(sc types.SiteConfig, kind types.ModelProviderKind) bool {
@@ -593,7 +642,7 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 		ModelUsageOn: !s.cfg.ModelUsageOff,
 		RunUsageOn:   s.usageOn(),
 		OTLPSpans:    s.cfg.TraceSpans,
-		SSHGatewayOn: len(s.cfg.SSHHostKey) > 0 && (s.cfg.SSHListenAddr != "" || s.cfg.SSHTickets),
+		SSHGatewayOn: s.cfg.SSHListenAddr != "" && len(s.cfg.SSHHostKey) > 0,
 	}
 	// The k8s driver reads WARDYN_K8S_RUN_SERVICE when it registers, and boot exits on a value that is
 	// not a boolean; it is read here only where that driver is this server's executor.
@@ -667,16 +716,37 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 		}
 	}
 	e.CustomComponentOpen = !componentDenied && (!enf[capFeature] || componentAllowed)
-	// Only the defaults row asks about policies, and it shows only with a boot record.
+	// Only the defaults row asks about policies, units and restrictions, and it shows only with a boot record.
 	if _, versioned := s.cfg.Store.(store.DeploymentVersionStore); versioned {
 		policies, err := s.cfg.Store.ListPolicies(ctx)
 		if err != nil {
 			return fail("list policies", err)
 		}
-		e.SecretPatternPolicies = slices.ContainsFunc(policies, func(p types.RunPolicy) bool {
-			li := p.Spec.LLMInspection
-			return li != nil && li.DetectSecretPatterns && li.Mode != "" && li.Mode != "off"
-		})
+		units, err := s.cfg.Store.ListGovernanceUnits(ctx)
+		if err != nil {
+			return fail("list governance units", err)
+		}
+		var restrictions []types.Restriction
+		if rs, ok := s.cfg.Store.(store.RestrictionStore); ok {
+			if restrictions, err = rs.ListRestrictions(ctx); err != nil {
+				return fail("list restrictions", err)
+			}
+		}
+		e.SecretPatternPolicies = secretPatternsOn(s.cfg.DefaultPolicy.LLMInspection) ||
+			slices.ContainsFunc(policies, func(p types.RunPolicy) bool { return secretPatternsOn(p.Spec.LLMInspection) })
+		for _, u := range units {
+			if pr := u.Ceiling.PushRules; pr != nil && unheldReviewPaths(pr.RequireReviewPaths, pr.HoldUnattended) {
+				e.UnheldReviewPaths = true
+			}
+			e.SecretPatternPolicies = e.SecretPatternPolicies || secretPatternsOn(u.Ceiling.LLMInspection)
+			if o := u.Overlay; o != nil {
+				e.SecretPatternPolicies = e.SecretPatternPolicies || secretPatternsOn(o.LLMInspection)
+				e.UnheldReviewPaths = e.UnheldReviewPaths || overlayUnheldReviewPaths(o.PushRules)
+			}
+		}
+		for _, r := range restrictions {
+			e.UnheldReviewPaths = e.UnheldReviewPaths || overlayUnheldReviewPaths(r.Spec.PushRules)
+		}
 	}
 	if e.BedrockSigV4Lane, e.AWSCLISigV4Lane, err = s.awsSigV4Lanes(ctx, site); err != nil {
 		return fail("list organisation components", err)
