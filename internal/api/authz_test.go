@@ -1453,7 +1453,7 @@ func authzMatrixSiteConfig() types.SiteConfig {
 func authzMatrixFeatureHooks(t *testing.T) {
 	t.Helper()
 	hooks := map[siteFeatureKey]siteFeatureHook{}
-	for k, h := range siteFeatureHooks {
+	for k, h := range siteFeatureHooks.Load().hooks {
 		hooks[k] = h
 	}
 	for _, k := range []siteFeatureKey{} {

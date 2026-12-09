@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"sync/atomic"
@@ -73,18 +74,28 @@ type siteFeatureHook struct {
 	afterWrite func(ctx context.Context, s *Server, before, after types.SiteConfig)
 }
 
-// siteFeatureHooks holds the registered keys. Only registerSiteFeature writes it, and only from an init
-// (TestSiteFeatureSwitchesReadOnlyThroughAccessor); tests swap it with withSiteFeatureHooks.
-var siteFeatureHooks = map[siteFeatureKey]siteFeatureHook{}
+// siteFeatureTable is one published set of hooks. Its map is never written once the table is stored, and read is
+// set by the first read of the table. A registration after that panics, so the set of keys a running server can turn
+// on never changes under a request.
+type siteFeatureTable struct {
+	hooks map[siteFeatureKey]siteFeatureHook
+	read  atomic.Bool
+}
 
-// siteFeatureHooksRead is set by the first read of siteFeatureHooks. A registration after it panics, so the set of
-// keys a running server can turn on never changes under a request.
-var siteFeatureHooksRead atomic.Bool
+// siteFeatureHooks holds the registered keys. Only registerSiteFeature stores a table, and only from an init
+// (TestSiteFeatureSwitchesReadOnlyThroughAccessor); tests swap it with withSiteFeatureHooks. A stream's check can
+// outlive its deadline (streamCut.lookup), so a swap must never write a table such a check may still be reading.
+var siteFeatureHooks = func() *atomic.Pointer[siteFeatureTable] {
+	p := new(atomic.Pointer[siteFeatureTable])
+	p.Store(&siteFeatureTable{hooks: map[siteFeatureKey]siteFeatureHook{}})
+	return p
+}()
 
 // registerSiteFeature registers k's hook. Call it from an init in the feature's own file. It panics on a key the
 // features block does not have, on a second registration of k, and once any request has read the hooks.
 func registerSiteFeature(k siteFeatureKey, h siteFeatureHook) {
-	if siteFeatureHooksRead.Load() {
+	cur := siteFeatureHooks.Load()
+	if cur.read.Load() {
 		panic(fmt.Sprintf("site features: %s registered after the hooks were read", k))
 	}
 	known := false
@@ -94,16 +105,20 @@ func registerSiteFeature(k siteFeatureKey, h siteFeatureHook) {
 	if !known {
 		panic(fmt.Sprintf("site features: %s is not a key of the features block", k))
 	}
-	if _, dup := siteFeatureHooks[k]; dup {
+	if _, dup := cur.hooks[k]; dup {
 		panic(fmt.Sprintf("site features: %s registered twice", k))
 	}
-	siteFeatureHooks[k] = h
+	hooks := make(map[siteFeatureKey]siteFeatureHook, len(cur.hooks)+1)
+	maps.Copy(hooks, cur.hooks)
+	hooks[k] = h
+	siteFeatureHooks.Store(&siteFeatureTable{hooks: hooks})
 }
 
 // siteFeatureHookFor is the one read of siteFeatureHooks.
 func siteFeatureHookFor(k siteFeatureKey) (siteFeatureHook, bool) {
-	siteFeatureHooksRead.Store(true)
-	h, ok := siteFeatureHooks[k]
+	t := siteFeatureHooks.Load()
+	t.read.Store(true)
+	h, ok := t.hooks[k]
 	return h, ok
 }
 

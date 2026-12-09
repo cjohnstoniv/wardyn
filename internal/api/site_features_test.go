@@ -11,6 +11,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -26,20 +27,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// withSiteFeatureHooks swaps the registered hooks for hooks (nil reads none) and marks them unread, so a test can
-// register; both are restored when the test ends. A caller never runs in parallel.
+// withSiteFeatureHooks swaps the registered hooks for a copy of hooks (nil reads none), unread, so a test can
+// register; the table it replaced is stored back when the test ends. Each is a whole table swapped atomically, so a
+// check still running from an ended test reads the table it loaded, never one being written. A caller never runs in
+// parallel.
 func withSiteFeatureHooks(t *testing.T, hooks map[siteFeatureKey]siteFeatureHook) {
 	t.Helper()
-	saved, savedRead := siteFeatureHooks, siteFeatureHooksRead.Load()
-	if hooks == nil {
-		hooks = map[siteFeatureKey]siteFeatureHook{}
+	next := &siteFeatureTable{hooks: maps.Clone(hooks)}
+	if next.hooks == nil {
+		next.hooks = map[siteFeatureKey]siteFeatureHook{}
 	}
-	siteFeatureHooks = hooks
-	siteFeatureHooksRead.Store(false)
-	t.Cleanup(func() {
-		siteFeatureHooks = saved
-		siteFeatureHooksRead.Store(savedRead)
-	})
+	saved := siteFeatureHooks.Swap(next)
+	t.Cleanup(func() { siteFeatureHooks.Store(saved) })
 }
 
 // availableSiteFeatures is a hook table that turns on every key in keys and checks nothing.
@@ -340,7 +339,7 @@ func TestSiteFeatureSwitchesReadOnlyThroughAccessor_PlantedViolation(t *testing.
 		`func f() { _ = sc.FeatureSwitches.RunMove }`:                   1,
 		`var _ = types.SiteConfig{FeatureSwitches: x}`:                  1,
 		`func f() { siteFeatureHooks[k] = h }`:                          1,
-		`func f() { siteFeatureHooksRead.Store(false) }`:                1,
+		`func f() { siteFeatureHooks.Store(nil) }`:                      1,
 		`func f() { registerSiteFeature(k, h) }`:                        1,
 		`func init() { registerSiteFeature(k, h) }`:                     0,
 		`func (x T) init() { registerSiteFeature(k, h) }`:               1,
@@ -351,7 +350,8 @@ func TestSiteFeatureSwitchesReadOnlyThroughAccessor_PlantedViolation(t *testing.
 		`var g = func() { registerSiteFeature(k, h) }`:                  1,
 		`func f() { var s types.SiteConfig; _ = s.FeatureSwitches }`:    1,
 		`type x struct{ FeatureSwitches *types.SiteFeatureSwitches }`:   1,
-		`func f() { s := siteFeatureHooksRead; _ = s }`:                 1,
+		`func f() { s := siteFeatureHooks; _ = s }`:                     1,
+		`func f() { _ = &siteFeatureTable{} }`:                          1,
 		`func f() { _ = siteFeatureHookFor; _ = siteFeatureAvailable }`: 0,
 	} {
 		f, err := parser.ParseFile(token.NewFileSet(), "planted.go", "package api\n"+src+"\n", parser.SkipObjectResolution)
@@ -412,7 +412,7 @@ func siteFeatureGuardFindings(rel string, f *ast.File) []string {
 		case !ok:
 		case id.Name == "FeatureSwitches" && !field:
 			out = append(out, rel+": names FeatureSwitches; read a switch only through siteFeatureOn and siteFeatureSettings")
-		case (id.Name == "siteFeatureHooks" || id.Name == "siteFeatureHooksRead") && !own:
+		case (id.Name == "siteFeatureHooks" || id.Name == "siteFeatureTable") && !own:
 			out = append(out, rel+": names "+id.Name+"; register a hook only through registerSiteFeature")
 		}
 		return true
