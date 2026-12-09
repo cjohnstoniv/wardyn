@@ -30,7 +30,7 @@ func TestKillRacesChildInsert(t *testing.T) {
 		now := time.Now().UTC()
 		row := func() types.AgentRun {
 			return types.AgentRun{ID: uuid.New(), State: types.RunRunning, CreatedBy: "sub-owner", Agent: "claude-code",
-				ConfinementClass: types.CC2, CreatedAt: now, UpdatedAt: now}
+				ConfinementClass: types.CC2, RunnerTarget: "docker", CreatedAt: now, UpdatedAt: now}
 		}
 		parent, err := pg.CreateRun(ctx, row())
 		if err != nil {

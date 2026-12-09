@@ -183,7 +183,7 @@ func TestAllowedModels_DoorsRefuseAnUncheckedProvider(t *testing.T) {
 		{"an empty list", governanceCeiling{Unit: limited.Unit}, ssoChoice, nil, false},
 	} {
 		w := httptest.NewRecorder()
-		f := &runFold{w: w, r: httptest.NewRequest(http.MethodPost, "/", nil), ceiling: tc.ceiling, mpChoice: tc.primary, harnessChoices: tc.set}
+		f := &runFold{w: w, r: httptest.NewRequest(http.MethodPost, "/", nil), req: &createRunRequest{}, ceiling: tc.ceiling, mpChoice: tc.primary, harnessChoices: tc.set}
 		ok := (&Server{}).stepAllowedModelsChecked(f, &foldRecorder{})
 		if ok == tc.refused {
 			t.Errorf("%s: step passed = %t, want %t", tc.name, ok, !tc.refused)

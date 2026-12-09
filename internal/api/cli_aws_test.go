@@ -252,7 +252,7 @@ func TestAWSCLI_BedrockSignInRefusedAtTheDoors(t *testing.T) {
 		{"no AWS CLI component", sso, nil, runComponents{}, false},
 	} {
 		w := httptest.NewRecorder()
-		f := &runFold{w: w, r: httptest.NewRequest(http.MethodPost, "/", nil), comps: tc.comps, mpChoice: tc.primary, harnessChoices: tc.set}
+		f := &runFold{w: w, r: httptest.NewRequest(http.MethodPost, "/", nil), req: &createRunRequest{}, comps: tc.comps, mpChoice: tc.primary, harnessChoices: tc.set}
 		ok := (&Server{}).stepAWSCLIProfile(f, &foldRecorder{})
 		if ok == tc.refused {
 			t.Errorf("%s: step passed = %t, want %t", tc.name, ok, !tc.refused)
