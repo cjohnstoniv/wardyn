@@ -6,6 +6,8 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -27,6 +29,9 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 	ssoOff := types.SiteConfig{ModelProviders: &types.ModelProviders{Providers: []types.ModelProvider{{ID: "aws", Kind: types.ModelProviderBedrockSSO, Disabled: true}}}}
 	hosts := types.SiteConfig{InternalHosts: []types.InternalHost{{HostSuffix: "corp.internal"}}}
 	locked := types.SiteConfig{Components: &types.ComponentSettings{DenyResidentDelivery: true, AutonomyCap: "L1"}}
+	redirectTo := func(to string) types.SiteConfig {
+		return types.SiteConfig{EgressRedirects: []types.EgressRedirect{{From: "https://registry.npmjs.org/", To: to}}}
+	}
 	fixtures := map[string]struct{ on, off upgradeEstate }{
 		"run_components": {
 			on:  upgradeEstate{CustomComponentOpen: true},
@@ -126,8 +131,29 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 			on:  upgradeEstate{Site: traceSite(true), ClaimedRunners: 1, ClaimedRC11Runners: 1},
 			off: upgradeEstate{Site: traceSite(true), ClaimedRunners: 1},
 		},
+		"secret_patterns_gitleaks_rules": {
+			on:  upgradeEstate{SecretPatternPolicies: true},
+			off: upgradeEstate{Site: types.SiteConfig{Assistant: &types.AssistantSettings{RunHistoryCounts: true}}},
+		},
+		"ssh_gateway_no_group14_sha1": {on: upgradeEstate{SSHGatewayOn: true}, off: upgradeEstate{}},
+		"redirect_url_parts_refused": {
+			on:  upgradeEstate{Site: redirectTo("https://ci@npm.corp/")},
+			off: upgradeEstate{Site: redirectTo("https://npm.corp/")},
+		},
 	}
+	// Entries whose change reaches every deployment: no configuration keeps the old behaviour.
+	everywhere := map[string]bool{"maven_proxy_settings": true, "prefixed_token_fields": true, "hybrid_key_exchange_links": true,
+		"git_author_from_config": true}
 	for _, d := range defaultChanges {
+		if d.Changed == "" || d.Old == "" || !releaseNewer(d.Release, "0.8.8") {
+			t.Errorf("%s: entry incomplete or before the registry's window: %+v", d.Name, d)
+		}
+		if everywhere[d.Name] {
+			if !d.Applies(upgradeEstate{}) {
+				t.Errorf("%s: an entry that reaches every deployment does not apply to an empty estate", d.Name)
+			}
+			continue
+		}
 		f, ok := fixtures[d.Name]
 		if !ok {
 			t.Errorf("registry entry %s (%s) has no fixture", d.Name, d.Release)
@@ -139,8 +165,12 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 		if d.Applies(f.off) {
 			t.Errorf("%s: applies to an estate configured for the old behaviour", d.Name)
 		}
-		if d.Changed == "" || d.Old == "" || !releaseNewer(d.Release, "0.8.8") {
-			t.Errorf("%s: entry incomplete or before the registry's window: %+v", d.Name, d)
+	}
+	// An assistant purpose turned on reaches the secret-pattern entry too: its runs' own policy scans in block mode.
+	composes := upgradeEstate{Site: types.SiteConfig{Assistant: &types.AssistantSettings{Compose: true}}}
+	for _, d := range defaultChanges {
+		if d.Name == "secret_patterns_gitleaks_rules" && !d.Applies(composes) {
+			t.Error("secret_patterns_gitleaks_rules: does not apply where the assistant composes")
 		}
 	}
 	// Each switch alone is not enough: the code is asked only where CLI sign-in is available, and the
@@ -186,7 +216,18 @@ func TestDefaultChanges_RecordedOutputStdoutReachesEitherKubernetes(t *testing.T
 	}
 }
 
+// registryBefore cuts the registry to the entries shipped before release for the rest of t. From 0.11.0-rc.13 some
+// entries reach every deployment, with no setting to turn them off; a test that counts the entries of older releases
+// leaves them out this way. Tests in this package do not run in parallel.
+func registryBefore(t *testing.T, release string) {
+	t.Helper()
+	saved := defaultChanges
+	defaultChanges = slices.DeleteFunc(slices.Clone(saved), func(d defaultChange) bool { return !releaseNewer(release, d.Release) })
+	t.Cleanup(func() { defaultChanges = saved })
+}
+
 func TestDefaultChanges_ReleaseWindow(t *testing.T) {
+	registryBefore(t, "0.11.0-rc.13")
 	for _, c := range []struct {
 		a, b string
 		want bool
@@ -262,6 +303,7 @@ type upgradeFake struct {
 	origin       store.UpgradeOrigin
 	enforcement  map[string]bool
 	siteCfg      types.SiteConfig
+	policies     []types.RunPolicy
 	versionReads int
 }
 
@@ -277,6 +319,9 @@ func (f *upgradeFake) GetCapabilityEnforcement(context.Context) (map[string]bool
 }
 func (f *upgradeFake) ListCapabilityGrants(context.Context) ([]types.CapabilityGrant, error) {
 	return f.grants, nil
+}
+func (f *upgradeFake) ListPolicies(context.Context) ([]types.RunPolicy, error) {
+	return f.policies, nil
 }
 func (f *upgradeFake) UpgradeOrigin(_ context.Context, current string) (store.UpgradeOrigin, error) {
 	f.versionReads++
@@ -301,6 +346,7 @@ func upgradeRows(t *testing.T, f *upgradeFake) map[string]SetupCheck {
 // The defaults row lists what applies here since the release this deployment ran before, and goes away
 // when the operator sets the old behaviour back or the record says there is nothing to compare with.
 func TestDefaultsChangedRow_FollowsTheConfiguration(t *testing.T) {
+	registryBefore(t, "0.11.0-rc.13")
 	// enforce, the default since 0.11.0-rc.8, would add its own entry to every count below.
 	t.Setenv(envIdentityNarrowing, identityNarrowingAudit)
 	f := &upgradeFake{
@@ -394,6 +440,7 @@ func (f upgradeStatusFake) GetCredentialDeliveryPolicy(context.Context) (types.C
 // Both rows reach an operator's GET /setup/status, which `wardyn setup status` and the console's setup
 // review print, and leave it when the configuration no longer calls for them.
 func TestSetupStatus_ShowsTheUpgradeRows(t *testing.T) {
+	registryBefore(t, "0.11.0-rc.13")
 	// Under enforce, the default, its entry applies with no claimed runner and the row would stay.
 	t.Setenv(envIdentityNarrowing, identityNarrowingAudit)
 	f := &upgradeFake{
@@ -417,6 +464,7 @@ func TestSetupStatus_ShowsTheUpgradeRows(t *testing.T) {
 // defaults shipped in 0.9.3-rc.2, so an estate on rc.2 is not told again at rc.3 or at 0.9.3, and one
 // coming from 0.9.2 is told both.
 func TestDefaultChanges_CandidateLabels(t *testing.T) {
+	registryBefore(t, "0.11.0-rc.13")
 	storeOn := upgradeEstate{ClaimedPersonal: 1, RecordingStoreOn: true, JavaTrustOff: true} // the Java trust entry applies unless switched off
 	storeOff := upgradeEstate{ClaimedPersonal: 1, JavaTrustOff: true}
 	shown := func(prev, current string) (out []string) {
@@ -765,6 +813,45 @@ func TestUpgradeEstate_JavaTrustOff(t *testing.T) {
 		e, ok := s.upgradeEstate(context.Background(), types.SiteConfig{})
 		if !ok || e.JavaTrustOff == on {
 			t.Errorf("SandboxJavaTrust=%v: JavaTrustOff=%v ok=%v", on, e.JavaTrustOff, ok)
+		}
+	}
+}
+
+// From 0.11.0-rc.13 on, the registry and the CHANGELOG move together: every entry names a release whose section, in
+// CHANGELOG.md or in docs/releases once its minor line moves there, has a "Defaults changed by this upgrade" part, and
+// no release keeps fewer entries than were mapped from that part.
+func TestDefaultChanges_MatchTheChangelog(t *testing.T) {
+	const from = "0.11.0-rc.13"
+	moved, err := filepath.Glob(filepath.Join("..", "..", "docs", "releases", "*.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultsPart := map[string]bool{} // release -> its section has a non-empty Defaults-changed part
+	for _, name := range append([]string{filepath.Join("..", "..", "CHANGELOG.md")}, moved...) {
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, section := range strings.Split(string(raw), "\n## [")[1:] {
+			release, body, _ := strings.Cut(section, "]")
+			_, part, found := strings.Cut(body, "\n### Defaults changed by this upgrade\n")
+			part, _, _ = strings.Cut(part, "\n### ")
+			defaultsPart[release] = defaultsPart[release] || (found && strings.TrimSpace(part) != "")
+		}
+	}
+	count := map[string]int{}
+	for _, d := range defaultChanges {
+		if releaseNewer(from, d.Release) {
+			continue
+		}
+		count[d.Release]++
+		if has, ok := defaultsPart[d.Release]; !has {
+			t.Errorf("%s names %s, whose CHANGELOG section is missing (%v) or has no Defaults changed by this upgrade part", d.Name, d.Release, !ok)
+		}
+	}
+	for release, mapped := range map[string]int{"0.11.0-rc.13": 6, "0.11.0-rc.14": 1} {
+		if count[release] < mapped {
+			t.Errorf("%s has %d registry entries, want at least the %d mapped from its CHANGELOG section", release, count[release], mapped)
 		}
 	}
 }

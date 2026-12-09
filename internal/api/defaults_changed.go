@@ -81,6 +81,11 @@ type upgradeEstate struct {
 	RunUsageOn bool
 	// OTLPSpans: the otlp audit sink sends spans (traces: true).
 	OTLPSpans bool
+	// SSHGatewayOn: the SSH gateway has a host key and a listener (WARDYN_SSH_LISTEN) or the ticket door (WARDYN_SSH_TICKETS).
+	SSHGatewayOn bool
+	// SecretPatternPolicies: a stored policy's llm_inspection turns detect_secret_patterns on with a mode other than off.
+	// Read only where the defaults row can show (a store that keeps a boot record).
+	SecretPatternPolicies bool
 }
 
 // defaultChange is one registry entry.
@@ -353,6 +358,72 @@ var defaultChanges = []defaultChange{
 			return ""
 		},
 	},
+	{
+		Release: "0.11.0-rc.13", Name: "maven_proxy_settings",
+		Changed: "The full image no longer ships ~/.m2/settings.xml: it adds its proxy default (wardyn-proxy:3128, ids wardyn-http and wardyn-https) " +
+			"to Maven's packaged global settings, so a derived image that edits /home/agent/.m2/settings.xml must create it first. A run whose " +
+			"workspace scan found Maven or Gradle, or that has no scan, gets a ~/.m2/settings.xml naming the run's proxy where none exists.",
+		Old: "None: an existing ~/.m2/settings.xml stops Wardyn creating that file, but on the full image the global proxy entries still apply " +
+			"unless that file overrides the ids wardyn-http and wardyn-https.",
+		Applies: func(upgradeEstate) bool { return true },
+	},
+	{
+		Release: "0.11.0-rc.13", Name: "secret_patterns_gitleaks_rules",
+		Changed: "detect_secret_patterns also runs the 217 gitleaks v8.30.1 rules that apply to text: a block-mode policy blocks on what it blocked " +
+			"before plus providers' prefixed tokens and keys, and the keyword-then-value and generic rules report at the new level info. " +
+			"A span with more than a rule can judge is an incomplete rule pass, which blocks in block mode when the rule's severity is at or above " +
+			"block_min_severity, whatever on_scanner_error says.",
+		Old: "None: no setting runs the old catalog alone, and detect_secret_patterns: false turns off both. " +
+			"The info findings block only where a policy sets block_min_severity: info.",
+		Applies: func(e upgradeEstate) bool {
+			a := e.Site.Assistant // an assistant run's own policy scans for secret patterns in block mode
+			return e.SecretPatternPolicies || (a != nil && (a.Compose || a.Review))
+		},
+	},
+	{
+		Release: "0.11.0-rc.13", Name: "prefixed_token_fields",
+		Changed: "Template fields, extra gateway headers and image records also refuse providers' prefixed tokens (GitLab, Anthropic, OpenAI, npm, " +
+			"PyPI, SendGrid and others): a value stored before that a prefixed token matches is refused when it is next saved, " +
+			"and an extra gateway header at proxy start.",
+		Old:     "None: such a value has to come out of the field before it is saved again, and out of the header before the proxy starts.",
+		Applies: func(upgradeEstate) bool { return true },
+	},
+	{
+		Release: "0.11.0-rc.13", Name: "hybrid_key_exchange_links",
+		Changed: "Links between Wardyn components (wardynd's internal listener, each proxy's control calls, the proxy's decision-sink session " +
+			"with wardyn-runnerd and a replica's peer dial) require a hybrid post-quantum key exchange and refuse a peer that negotiates none. " +
+			"Runners and proxies from v0.10.1 on offer one by default; a peer built with an explicit classical-only group list is refused.",
+		Old:     "None: a peer built with a classical-only group list has to offer X25519MLKEM768, SecP256r1MLKEM768 or SecP384r1MLKEM1024.",
+		Applies: func(upgradeEstate) bool { return true },
+	},
+	{
+		Release: "0.11.0-rc.13", Name: "ssh_gateway_no_group14_sha1",
+		Changed: "The SSH gateway no longer offers diffie-hellman-group14-sha1. Under GODEBUG=fips140=on, the -fips image's default, " +
+			"it offers no curve25519-sha256 or diffie-hellman-group14-sha256 either.",
+		Old: "None: a client has to offer mlkem768x25519-sha256, curve25519-sha256, a NIST curve or diffie-hellman-group14-sha256.",
+		Applies: func(e upgradeEstate) bool {
+			return e.SSHGatewayOn
+		},
+	},
+	{
+		Release: "0.11.0-rc.13", Name: "redirect_url_parts_refused",
+		Changed: "A redirect URL with userinfo, a query string or a fragment is refused on save, and a stored one is no longer used: a run goes on " +
+			"without that redirect's mirror, config files and token, and such an ecosystem row's public registry hosts are denied on every run, " +
+			"even under allow_all_egress.",
+		Old: "None: save the redirect again with a plain URL, and rotate any registry credential ever put in a redirect URL. " +
+			"A wardyn site-config set file or an MDM file that still holds such a URL is refused whole until it is changed.",
+		Applies: func(e upgradeEstate) bool {
+			return slices.ContainsFunc(e.Site.EgressRedirects, func(r types.EgressRedirect) bool { return unsafeRedirectReason(r) != "" })
+		},
+	},
+	{
+		Release: "0.11.0-rc.14", Name: "git_author_from_config",
+		Changed: "Inside a task, a repository's own user.name and user.email, and the home's global ones, name the commit author instead of " +
+			"the run's person. The run's person stays the default author, written at the start of git's XDG file instead of GIT_AUTHOR_*, " +
+			"and the committer stays the run.",
+		Old:     "None: where neither the repository's nor the home's git config sets user.name and user.email, the run's person is the author as before.",
+		Applies: func(upgradeEstate) bool { return true },
+	},
 }
 
 func hasEnabledProvider(sc types.SiteConfig, kind types.ModelProviderKind) bool {
@@ -522,6 +593,7 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 		ModelUsageOn: !s.cfg.ModelUsageOff,
 		RunUsageOn:   s.usageOn(),
 		OTLPSpans:    s.cfg.TraceSpans,
+		SSHGatewayOn: len(s.cfg.SSHHostKey) > 0 && (s.cfg.SSHListenAddr != "" || s.cfg.SSHTickets),
 	}
 	// The k8s driver reads WARDYN_K8S_RUN_SERVICE when it registers, and boot exits on a value that is
 	// not a boolean; it is read here only where that driver is this server's executor.
@@ -595,6 +667,17 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 		}
 	}
 	e.CustomComponentOpen = !componentDenied && (!enf[capFeature] || componentAllowed)
+	// Only the defaults row asks about policies, and it shows only with a boot record.
+	if _, versioned := s.cfg.Store.(store.DeploymentVersionStore); versioned {
+		policies, err := s.cfg.Store.ListPolicies(ctx)
+		if err != nil {
+			return fail("list policies", err)
+		}
+		e.SecretPatternPolicies = slices.ContainsFunc(policies, func(p types.RunPolicy) bool {
+			li := p.Spec.LLMInspection
+			return li != nil && li.DetectSecretPatterns && li.Mode != "" && li.Mode != "off"
+		})
+	}
 	if e.BedrockSigV4Lane, e.AWSCLISigV4Lane, err = s.awsSigV4Lanes(ctx, site); err != nil {
 		return fail("list organisation components", err)
 	}
