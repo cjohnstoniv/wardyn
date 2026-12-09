@@ -246,8 +246,8 @@ Scope: reachable from `./cmd/...` under the production build tags `docker,k8s`, 
 | `@radix-ui/react-visually-hidden` | 1.2.14 | MIT |
 | `@radix-ui/rect` | 1.1.4 | MIT |
 | `@react-three/fiber` | 9.8.2 | MIT |
-| `@tanstack/query-core` | 5.108.4 | MIT |
-| `@tanstack/react-query` | 5.108.4 | MIT |
+| `@tanstack/query-core` | 5.108.5 | MIT |
+| `@tanstack/react-query` | 5.108.5 | MIT |
 | `@types/react` | 19.3.3 | MIT |
 | `@types/react-dom` | 19.3.0 | MIT |
 | `@types/react-reconciler` | 0.28.9 | MIT |
@@ -276,7 +276,7 @@ Scope: reachable from `./cmd/...` under the production build tags `docker,k8s`, 
 | `js-base64` | 3.9.4 | BSD-3-Clause |
 | `js-tokens` | 4.0.0 | MIT |
 | `loose-envify` | 1.4.0 | MIT |
-| `lucide-react` | 1.87.0 | ISC |
+| `lucide-react` | 1.88.0 | ISC |
 | `object-assign` | 4.1.1 | MIT |
 | `prop-types` | 15.8.1 | MIT |
 | `react` | 19.3.1 | MIT |
