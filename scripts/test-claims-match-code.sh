@@ -210,7 +210,7 @@ pass "C8c the migrator rationale names every ownership-requiring migration on th
 # the others. UNRELEASED_FROM is the first migration that final release does not
 # ship; move it only when a final release is cut (RELEASING.md, step 1), never at
 # a release candidate.
-UNRELEASED_FROM=0469 # v0.11.1, the last final release, ships migrations up to 0468
+UNRELEASED_FROM=0471 # v0.11.2, the last final release, ships migrations up to 0470
 split_note="$(awk '
   /^## \[/ && !/^## \[Unreleased\]/ && !/-rc\.[0-9]+\]/ { exit }
   /^- Split-role installs/ { on = 1; print; next }
