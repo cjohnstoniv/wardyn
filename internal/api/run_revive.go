@@ -265,13 +265,7 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 	if rerr != nil {
 		return reviveResult{}, rerr
 	}
-	if rerr := s.reviveCapPrecheck(ctx, run, rebooted); rerr != nil {
-		return reviveResult{}, rerr
-	}
-	if rerr := s.reviveLocalContained(ctx, run); rerr != nil {
-		return reviveResult{}, rerr
-	}
-	if rerr := s.reviveRecoverContainment(ctx, run, actorType, actor); rerr != nil {
+	if rerr := s.reviveCapAndContainment(ctx, run, rebooted, actorType, actor); rerr != nil {
 		return reviveResult{}, rerr
 	}
 	retiring := cfg.RunToken
@@ -455,6 +449,18 @@ func (s *Server) claimReviveOwing(ctx context.Context, reviver store.RunReviver,
 		return time.Time{}, reviveRefused(http.StatusConflict, reasonReviveRunChanged, "the run changed while it was being revived (it ended, was lost or was revived); try again")
 	}
 	return owedAt, nil
+}
+
+// reviveCapAndContainment is the revive's last refusals before its identity mint, in order: the cap precheck,
+// a local run's containment, then a lost run's recovered containment.
+func (s *Server) reviveCapAndContainment(ctx context.Context, run types.AgentRun, rebooted bool, actorType types.ActorType, actor string) *reviveError {
+	if rerr := s.reviveCapPrecheck(ctx, run, rebooted); rerr != nil {
+		return rerr
+	}
+	if rerr := s.reviveLocalContained(ctx, run); rerr != nil {
+		return rerr
+	}
+	return s.reviveRecoverContainment(ctx, run, actorType, actor)
 }
 
 // reviveCapPrecheck refuses, before an identity is minted or the proxy image pulled, a revive that

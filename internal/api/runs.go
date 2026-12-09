@@ -234,14 +234,7 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	spec, wsRefs, comps, enforced, mpChoice, autonomy := f.spec, f.wsRefs, f.comps, f.enforced, f.mpChoice, f.autonomy
 	// resolveRunPolicy's clamp and capability notes ride the 201 and the
 	// run.create row; a member's bounded Azure DevOps list joins them (#1384).
-	policyWarns := f.policyWarns
-	// Appended per door, not in the step: each door's warning order differs.
-	if f.adoNarrowed != "" {
-		policyWarns = append(policyWarns, f.adoNarrowed)
-	}
-	if f.adoDecline != "" {
-		policyWarns = append(policyWarns, f.adoDecline.sentence())
-	}
+	policyWarns := f.createPolicyWarns()
 
 	// The primary host workspace directory this run will operate in (if any), used
 	// below to DISCOURAGE — warn, never block — sharing a directory with another
@@ -406,11 +399,7 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	createData := s.runCreateAuditData(ctx, runCreateAudit{drafted: draftedID, draftedBy: draftedBy, req: req, f: f, created: created, enforced: enforced, reqCC: reqCC,
 		jti: id.JTI, policyWarns: policyWarns, autonomy: autonomy, belowFloor: belowFloor, mpChoice: mpChoice, gw: gw, comps: comps,
 		intent: intent, runID: runID, createdByType: createdByType, createdBy: createdBy})
-	childRunFrom(ctx).auditInto(createData)
-	auditType, auditActor := childRunFrom(ctx).auditActor(createdByType, createdBy)
-	s.recordAudit(ctx, s.auditEvent(&runID, auditType, auditActor, "run.create",
-		runID.String(), "success", mustJSON(withRunUserType(ctx, run.UserType, createData))))
-	s.auditRunCreated(ctx, created, createdByType, createdBy, comps)
+	s.recordRunCreate(ctx, created, run.UserType, createdByType, createdBy, comps, createData)
 
 	// Model-resolution fail-fast, as a warning; see noModelAccessWarning.
 	warnings = append(warnings, noModelAccessWarning(req, mpChoice)...)
@@ -434,29 +423,63 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	// never cloned.
 	// Same inputs dispatch will use (run.Repo is req.Repo), so the sentence and
 	// the drop cannot disagree. Inline policies are unaffected: they still 400.
-	if _, repoDrops := buildRepoRecords(req.Repo, spec.WorkspaceRepos); len(repoDrops) > 0 {
-		warnings = append(warnings, repoDrops...)
-	}
-
-	// The no-builder devcontainer fall-through is otherwise visible only as an
-	// INFO setup row no CLI or API caller ever reads, so it rides the 201 — the
-	// only channel this door has. See appendDevcontainerNoBuilderWarning.
-	warnings = s.appendDevcontainerNoBuilderWarning(warnings, req)
+	// The no-builder devcontainer fall-through follows it (appendLateCreateWarnings).
+	warnings = s.appendLateCreateWarnings(warnings, req, spec)
 
 	// The split point: the run row exists and every refusal above has answered.
 	// Nothing below can become a 4xx, so the caller gets its run now and the
 	// image build + dispatch continue server-side (runs_create_launch.go).
-	w.Header().Set("Location", s.cfg.BasePath+"/api/v1/runs/"+runID.String())
-	resp := createRunResponse{AgentRun: created, Warnings: warnings,
-		WarningContext: s.warningContexts(r.Context(), ceiling, warnings), ResourcesApplied: &f.place.applied}
-	if f.adopted != nil {
-		// The ticket is shown here and nowhere else: not in the audit row, a log line, a kept answer or a later read.
-		resp.AdoptionTicket, resp.Adoption = f.adoptionTicket, s.adoptionView(ctx, runID, enforced, *f.adopted)
-	}
-	writeJSON(w, http.StatusCreated, resp)
+	s.answerCreatedRun(w, r, created, warnings, ceiling, &f, enforced)
 	launch := f.launch(req, spec, ceiling, gw, id.Token, created)
 	launchCtx := context.WithoutCancel(ctx)
 	s.goBackground(func() { s.finishCreateRunLaunch(launchCtx, launch) })
+}
+
+// createPolicyWarns is the fold's policy notes, then the Azure DevOps lane's own. They are appended per door,
+// not in the step: each door's warning order differs.
+func (f *runFold) createPolicyWarns() []string {
+	warns := f.policyWarns
+	if f.adoNarrowed != "" {
+		warns = append(warns, f.adoNarrowed)
+	}
+	if f.adoDecline != "" {
+		warns = append(warns, f.adoDecline.sentence())
+	}
+	return warns
+}
+
+// recordRunCreate writes the run.create row, under a child run's parent where there is one, and the run's
+// created event.
+func (s *Server) recordRunCreate(ctx context.Context, created types.AgentRun, userType string, createdByType types.ActorType,
+	createdBy string, comps runComponents, data map[string]any,
+) {
+	childRunFrom(ctx).auditInto(data)
+	auditType, auditActor := childRunFrom(ctx).auditActor(createdByType, createdBy)
+	s.recordAudit(ctx, s.auditEvent(&created.ID, auditType, auditActor, "run.create",
+		created.ID.String(), "success", mustJSON(withRunUserType(ctx, userType, data))))
+	s.auditRunCreated(ctx, created, createdByType, createdBy, comps)
+}
+
+// appendLateCreateWarnings adds the repositories a stored policy's targets drop (buildRepoRecords) and the
+// no-builder devcontainer fall-through, which is otherwise visible only as an INFO setup row no CLI or API
+// caller ever reads, so it rides the 201: the only channel this door has.
+func (s *Server) appendLateCreateWarnings(warnings []string, req createRunRequest, spec types.RunPolicySpec) []string {
+	_, repoDrops := buildRepoRecords(req.Repo, spec.WorkspaceRepos)
+	return s.appendDevcontainerNoBuilderWarning(append(warnings, repoDrops...), req)
+}
+
+// answerCreatedRun writes the 201. An adopted run's ticket is shown here and nowhere else: not in the audit
+// row, a log line, a kept answer or a later read.
+func (s *Server) answerCreatedRun(w http.ResponseWriter, r *http.Request, created types.AgentRun, warnings []string,
+	ceiling governanceCeiling, f *runFold, enforced types.ConfinementClass,
+) {
+	w.Header().Set("Location", s.cfg.BasePath+"/api/v1/runs/"+created.ID.String())
+	resp := createRunResponse{AgentRun: created, Warnings: warnings,
+		WarningContext: s.warningContexts(r.Context(), ceiling, warnings), ResourcesApplied: &f.place.applied}
+	if f.adopted != nil {
+		resp.AdoptionTicket, resp.Adoption = f.adoptionTicket, s.adoptionView(r.Context(), created.ID, enforced, *f.adopted)
+	}
+	writeJSON(w, http.StatusCreated, resp)
 }
 
 // wireRunGrants persists the run's eligibility records and derives the non-secret sandbox wiring

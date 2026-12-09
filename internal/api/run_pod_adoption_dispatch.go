@@ -117,7 +117,8 @@ const adoptedCredentialsHint = "This run was not launched: it adopts a pod your 
 
 // adoptedSettingsCredentialHint is the hint when what the run carried is a credential the organisation's settings add to
 // its proxy (an artifact repository redirect with a token), which the person did not grant and cannot remove.
-const adoptedSettingsCredentialHint = "This run was not launched: it adopts a pod your platform created, and Wardyn puts no credential where it cannot see, but your organisation's settings add a credential to a host this run's policy reaches. Ask an administrator to change that setting, or launch the run again with a policy that does not reach that host."
+const adoptedSettingsCredentialHint = "This run was not launched: it adopts a pod your platform created, and Wardyn puts no credential where it cannot see, but your organisation's settings add a credential " +
+	"to a host this run's policy reaches. Ask an administrator to change that setting, or launch the run again with a policy that does not reach that host."
 
 // adoptedCredentialsHintFor is the failure hint for an adopted run that carried what (adoptedCredentials names it): the
 // settings sentence when every credential held is one the organisation's settings add (a proxy injection, the Azure
