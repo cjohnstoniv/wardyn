@@ -158,7 +158,7 @@ func TestChildRunRefusesWiderResourcesAndEnd(t *testing.T) {
 		}
 	}
 
-	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC()
 	parent := types.AgentRun{EndsAt: ptr(now.Add(600 * time.Second))}
 	later := 601
 	body := client.CreateRunRequest{EndsAfterSec: &later}

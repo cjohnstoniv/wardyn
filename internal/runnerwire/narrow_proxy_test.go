@@ -59,7 +59,7 @@ func TestNarrowProxyResultAndCapsRoundTrip(t *testing.T) {
 // A budget hold crosses the wire both ways; an args value with no deny and no hold marshals with neither key, so an
 // older runner reads it as before.
 func TestNarrowProxyArgsCarryBudgetHold(t *testing.T) {
-	until := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	until := time.Now().Add(time.Hour).Truncate(time.Second).UTC()
 	hold := &proxy.BudgetHold{Cause: proxy.BudgetHoldTree, Until: until}
 	b, err := json.Marshal(NarrowProxyArgs{Ref: "r", BudgetHold: hold})
 	if err != nil {

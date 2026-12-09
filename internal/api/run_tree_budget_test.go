@@ -66,7 +66,7 @@ func echoHold(_ string, n *runner.ProxyNarrowing) (runner.ProxyNarrowState, erro
 }
 
 func TestHoldConfirmed(t *testing.T) {
-	t0 := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	t0 := time.Now().Add(time.Hour).UTC()
 	held := func(cause string, until time.Time) runner.ProxyNarrowState {
 		return runner.ProxyNarrowState{Holds: true, BudgetHold: &proxy.BudgetHold{Cause: cause, Until: until}}
 	}
