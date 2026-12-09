@@ -33,6 +33,7 @@ var moveRunnerBoundTables = map[string]string{
 	"runner_spool_cursors":          "close at commit: commit deletes the run's row",
 	"sources":                       "keep: a folder bound to a runner refuses the move",
 	"workloads":                     "keep: the workload names the run, not where it runs",
+	"agent_runs":                    "the run itself: the move rewrites its runner; parent_run_id and root_run_id name its tree, which a move leaves as it is",
 	"run_moves":                     "the move's own record",
 	"run_placements":                "the move's own record",
 }

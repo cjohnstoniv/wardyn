@@ -6,7 +6,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"net/http/httptest"
 	"slices"
 	"testing"
 
@@ -100,7 +99,7 @@ func TestBuiltinGitHubGrantKeepsCeilingReadRefs(t *testing.T) {
 	f := newComponentFixture(t)
 	ceiling := governanceCeiling{Spec: types.RunPolicySpec{EligibleGrants: []types.GrantSpec{{Kind: types.GrantGitHubToken, TTLSeconds: 1800,
 		Scope: json.RawMessage(`{"repos":[],"permissions":{"contents":"read"},"read_refs":["refs/heads/main"]}`)}}}}
-	g, ok := f.srv.builtinGitHubGrant(httptest.NewRequest("POST", "/api/v1/runs", nil), ceiling, []string{"acme/app"}, "read")
+	g, ok := f.srv.builtinGitHubGrant(memberRequest(t), ceiling, []string{"acme/app"}, "read")
 	if !ok {
 		t.Fatal("builtinGitHubGrant refused a read grant under a read ceiling")
 	}

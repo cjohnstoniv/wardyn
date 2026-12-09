@@ -234,7 +234,7 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	spec, wsRefs, comps, enforced, mpChoice, autonomy := f.spec, f.wsRefs, f.comps, f.enforced, f.mpChoice, f.autonomy
 	// resolveRunPolicy's clamp and capability notes ride the 201 and the
 	// run.create row; a member's bounded Azure DevOps list joins them (#1384).
-	policyWarns := f.createPolicyWarns()
+	policyWarns := doorPolicyWarns(f.policyWarns, f.adoNarrowed, f.adoDecline)
 
 	// The primary host workspace directory this run will operate in (if any), used
 	// below to DISCOURAGE — warn, never block — sharing a directory with another
@@ -429,21 +429,20 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	// The split point: the run row exists and every refusal above has answered.
 	// Nothing below can become a 4xx, so the caller gets its run now and the
 	// image build + dispatch continue server-side (runs_create_launch.go).
-	s.answerCreatedRun(w, r, created, warnings, ceiling, &f, enforced)
+	s.answerCreatedRun(w, r, created, warnings, ceiling, &f.place.applied, f.adopted, f.adoptionTicket, enforced)
 	launch := f.launch(req, spec, ceiling, gw, id.Token, created)
 	launchCtx := context.WithoutCancel(ctx)
 	s.goBackground(func() { s.finishCreateRunLaunch(launchCtx, launch) })
 }
 
-// createPolicyWarns is the fold's policy notes, then the Azure DevOps lane's own. They are appended per door,
+// doorPolicyWarns is the fold's policy notes, then the Azure DevOps lane's own. They are appended per door,
 // not in the step: each door's warning order differs.
-func (f *runFold) createPolicyWarns() []string {
-	warns := f.policyWarns
-	if f.adoNarrowed != "" {
-		warns = append(warns, f.adoNarrowed)
+func doorPolicyWarns(warns []string, narrowed string, decline adoLaneDecline) []string {
+	if narrowed != "" {
+		warns = append(warns, narrowed)
 	}
-	if f.adoDecline != "" {
-		warns = append(warns, f.adoDecline.sentence())
+	if decline != "" {
+		warns = append(warns, decline.sentence())
 	}
 	return warns
 }
@@ -471,13 +470,14 @@ func (s *Server) appendLateCreateWarnings(warnings []string, req createRunReques
 // answerCreatedRun writes the 201. An adopted run's ticket is shown here and nowhere else: not in the audit
 // row, a log line, a kept answer or a later read.
 func (s *Server) answerCreatedRun(w http.ResponseWriter, r *http.Request, created types.AgentRun, warnings []string,
-	ceiling governanceCeiling, f *runFold, enforced types.ConfinementClass,
+	ceiling governanceCeiling, applied *client.AppliedResources, adopted *types.RunPodAdoption, ticket string,
+	enforced types.ConfinementClass,
 ) {
 	w.Header().Set("Location", s.cfg.BasePath+"/api/v1/runs/"+created.ID.String())
 	resp := createRunResponse{AgentRun: created, Warnings: warnings,
-		WarningContext: s.warningContexts(r.Context(), ceiling, warnings), ResourcesApplied: &f.place.applied}
-	if f.adopted != nil {
-		resp.AdoptionTicket, resp.Adoption = f.adoptionTicket, s.adoptionView(r.Context(), created.ID, enforced, *f.adopted)
+		WarningContext: s.warningContexts(r.Context(), ceiling, warnings), ResourcesApplied: applied}
+	if adopted != nil {
+		resp.AdoptionTicket, resp.Adoption = ticket, s.adoptionView(r.Context(), created.ID, enforced, *adopted)
 	}
 	writeJSON(w, http.StatusCreated, resp)
 }
