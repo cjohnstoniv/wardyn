@@ -67,9 +67,12 @@ func (s *Server) resolveGatewayAndHarnessCreds(ctx context.Context, run types.Ag
 }
 
 // confineBrokerEgressAndAudit makes the broker route the only route to the managed host names, and records the hosts
-// it removed from the run's egress.
+// it removed from the run's egress. A child run whose broker serves nothing denies the hosts its parent's confinement
+// denied (childRunCreate.denyUnbrokered), recorded on the same row.
 func (s *Server) confineBrokerEgressAndAudit(ctx context.Context, run types.AgentRun, policy *types.RunPolicySpec, p dispatchParams, sandboxEnv map[string]string) {
-	if confined := confineBrokerEgress(policy, p, sandboxEnv); len(confined) > 0 {
+	confined := confineBrokerEgress(policy, p, sandboxEnv)
+	confined = append(confined, childRunFrom(ctx).denyUnbrokered(policy, p.GitGrants)...)
+	if len(confined) > 0 {
 		slog.InfoContext(ctx, "wardynd: git-broker run — broker-managed hosts confined to the /wardyn/gh/ route",
 			slog.String("run_id", run.ID.String()), slog.Any("hosts", confined))
 		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.egress.confine",
