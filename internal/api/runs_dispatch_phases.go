@@ -73,7 +73,7 @@ func (s *Server) confineBrokerEgressAndAudit(ctx context.Context, run types.Agen
 	confined := confineBrokerEgress(policy, p, sandboxEnv)
 	confined = append(confined, childRunFrom(ctx).denyUnbrokered(policy, p.GitGrants)...)
 	if len(confined) > 0 {
-		slog.InfoContext(ctx, "wardynd: git-broker run — broker-managed hosts confined to the /wardyn/gh/ route",
+		slog.InfoContext(ctx, "wardynd: broker-managed hosts confined to the /wardyn/gh/ route, or denied where the run has no broker route",
 			slog.String("run_id", run.ID.String()), slog.Any("hosts", confined))
 		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.egress.confine",
 			run.ID.String(), "success", mustJSON(map[string]any{"hosts": confined})))
