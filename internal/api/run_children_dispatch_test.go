@@ -276,6 +276,13 @@ const childHandlerSecretValue = "operator-secret-value-"
 
 func newChildHandlerRig(t *testing.T, secretNames ...string) *childHandlerRig {
 	t.Helper()
+	return newChildHandlerRigWith(t, nil, "", secretNames...)
+}
+
+// newChildHandlerRigWith is newChildHandlerRig with setup, when not nil, run on the server and its store before the
+// parent's create, and extra (a leading comma and more members) added to the parent's create body.
+func newChildHandlerRigWith(t *testing.T, setup func(*Server, *childHandlerStore), extra string, secretNames ...string) *childHandlerRig {
+	t.Helper()
 	srv, pv := ovMemberFixture(t)
 	pv.capStore.govProfile.Limits.AllowChildRuns = true
 	if len(secretNames) > 0 {
@@ -301,9 +308,12 @@ func newChildHandlerRig(t *testing.T, secretNames ...string) *childHandlerRig {
 	srv.cfg.RunConfigKey = make([]byte, kek.DEKSize)
 	ws := types.Workspace{ID: uuid.New(), Name: "hello", Sources: []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeRepo, Source: govWorkspaceRepo}}}
 	pv.workspaces = []types.Workspace{ws}
+	if setup != nil {
+		setup(srv, st)
+	}
 
 	rig := &childHandlerRig{srv: srv, st: st, audit: pv.audit, runner: runner, ws: ws, secretNames: secretNames}
-	body := `{"agent":"claude-code","task":"t","workspace_id":"` + ws.ID.String() + `","tool_approvals":"hold","runner_pool_id":"` + pool.ID.String() + `"}`
+	body := `{"agent":"claude-code","task":"t","workspace_id":"` + ws.ID.String() + `","tool_approvals":"hold","runner_pool_id":"` + pool.ID.String() + `"` + extra + `}`
 	w := doSSO(t, srv, http.MethodPost, "/api/v1/runs", ovCookie(t), body)
 	var created struct {
 		ID uuid.UUID `json:"id"`

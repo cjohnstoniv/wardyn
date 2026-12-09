@@ -43,14 +43,16 @@ var childRunMeetAllowed = []string{"workspace_repos", "workspace_mounts"}
 // childRunCreate is a child run's create, carried on the request handleCreateRun is called with: the parent, its
 // ancestors nearest first, the ceiling the create resolves (the parent's current authority met with the
 // owner's current ceiling), the policy the parent stored, the key of the context choice the ceiling was resolved
-// for, and whether the parent's agent asked (the internal route) or its owner did.
+// for, whether the parent's agent asked (the internal route) or its owner did, and the parent's broker denies the meet
+// set aside (childRunMeetSpec).
 type childRunCreate struct {
-	parent     types.AgentRun
-	ancestors  []types.AgentRun
-	ceiling    governanceCeiling
-	parentSpec types.RunPolicySpec
-	choiceKey  string
-	agentAsked bool
+	parent       types.AgentRun
+	ancestors    []types.AgentRun
+	ceiling      governanceCeiling
+	parentSpec   types.RunPolicySpec
+	choiceKey    string
+	agentAsked   bool
+	brokerDenies []string
 }
 
 // errChildRunCeilingConflict is a child run's create resolving its ceiling for another context choice than its start did.
@@ -227,8 +229,9 @@ func tighterPositive(a, b int) int {
 	return min(a, b)
 }
 
-// childRunParentConfig is the part of the parent's stored proxy config a child's limits are held to, and the per-entry
-// tool and push rules its proxy enforces, which a revive's seal narrows in that config (sealPerEntryRules).
+// childRunParentConfig is the part of the parent's stored proxy config a child's limits are held to, the per-entry
+// tool and push rules its proxy enforces, which a revive's seal narrows in that config (sealPerEntryRules), and the
+// repositories its git broker serves.
 type childRunParentConfig struct {
 	LiveDenies       []string                 `json:"live_denies"`
 	AllowedModels    *[]string                `json:"allowed_models"`
@@ -236,6 +239,42 @@ type childRunParentConfig struct {
 	HarnessToolRules []types.HarnessToolRules `json:"harness_tool_rules"`
 	PushRuleSets     []types.PushRuleSet      `json:"push_rule_sets"`
 	PushRuleBase     *types.PushRulesSpec     `json:"push_rule_base"`
+	GitGrants        map[string]uuid.UUID     `json:"git_grants"`
+}
+
+// childRunMeetSpec is the parent's current authority as the meet with the owner's ceiling reads it, and the denies it
+// set aside: the denies of the git broker's hosts while the parent's broker serves repositories (pc.GitGrants). Those
+// denies are its dispatch's confinement (confineGitBrokerEgress), which makes the broker route the parent's only route
+// to GitHub; they bound no access. Met into the child's ceiling they would read as GitHub walled off: the child's own
+// built-in GitHub component is refused (admitBuiltinComponent) and its broker lane and github_token grants withheld at
+// dispatch (reassertCeilingDenies). A host the parent was live-denied stays. Nothing widens: the owner's own denies are
+// in the meet; the child's dispatch denies the set-aside hosts again, by its own confinement or, when its broker serves
+// nothing, by denyUnbrokered; and its dispatched policy is still held to the parent's, these denies included
+// (refuseChildRunWidening).
+func childRunMeetSpec(spec types.RunPolicySpec, pc childRunParentConfig) (types.RunPolicySpec, []string) {
+	if len(pc.GitGrants) == 0 {
+		return spec, nil
+	}
+	confined := append(slices.Clone(gitBrokerManagedHosts), gitBrokerSSHHosts()...)
+	var aside []string
+	spec.DeniedDomains = slices.DeleteFunc(slices.Clone(spec.DeniedDomains), func(d string) bool {
+		if slices.Contains(confined, d) && !slices.Contains(pc.LiveDenies, d) {
+			aside = append(aside, d)
+			return true
+		}
+		return false
+	})
+	return spec, aside
+}
+
+// denyUnbrokered adds to a child run's dispatched policy the parent's broker denies its meet set aside
+// (childRunMeetSpec), when the child's own broker serves no repository (gitGrants), so its dispatch did not deny them
+// itself (confineGitBrokerEgress), and returns the hosts it added. Nil for any run that is not a child's.
+func (c *childRunCreate) denyUnbrokered(policy *types.RunPolicySpec, gitGrants map[string]uuid.UUID) []string {
+	if c == nil || len(gitGrants) > 0 {
+		return nil
+	}
+	return unionCeilingDenies(policy, c.brokerDenies)
 }
 
 // childRunCreated is the 201 of a child run's start.
@@ -788,11 +827,13 @@ func (s *Server) startChildRun(w http.ResponseWriter, r *http.Request, parent ty
 	if refusal = childRunResourcesRefusal(body, spec); refusal.write(s, w, r) {
 		return
 	}
-	met, refusal := childRunMeet(oc, spec, limits)
+	meetSpec, brokerDenies := childRunMeetSpec(spec, pc)
+	met, refusal := childRunMeet(oc, meetSpec, limits)
 	if refusal.write(s, w, r) {
 		return
 	}
-	cc := &childRunCreate{parent: parent, ancestors: ancestors, ceiling: met, parentSpec: spec, choiceKey: choice.key(), agentAsked: agentAsked}
+	cc := &childRunCreate{parent: parent, ancestors: ancestors, ceiling: met, parentSpec: spec, choiceKey: choice.key(), agentAsked: agentAsked,
+		brokerDenies: brokerDenies}
 	if refusal = s.childRunTreeBudget(ctx, rt, cc, pc); refusal.write(s, w, r) {
 		return
 	}
