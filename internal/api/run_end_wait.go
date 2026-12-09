@@ -143,6 +143,9 @@ func (s *Server) handleSetRunEndAndWait(w http.ResponseWriter, r *http.Request) 
 		writeErrorReason(w, p.status, p.refusalReason, p.refusal)
 		return
 	}
+	if p.endChanged && s.childRunEndRefusal(r.Context(), run, p.resp.EndsAt).write(s, w, r) {
+		return
+	}
 	p.resp.EndsCapLoosened = s.endsCapLoosenedFor(r.Context(), planned, exempt, p.resp)
 	if p.endChanged && (p.resp.EndsAt == nil || (run.EndsAt != nil && p.resp.EndsAt.After(*run.EndsAt))) {
 		if ref := s.extendRefusal(r.Context(), run, principalFromRequest(r) == run.CreatedBy); ref != nil {

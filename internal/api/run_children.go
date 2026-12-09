@@ -409,6 +409,22 @@ func childRunEnd(parent types.AgentRun, body *client.CreateRunRequest, now time.
 	return nil
 }
 
+// childRunEndRefusal refuses moving a child run's end past its parent's end, or to no end while the parent has
+// one: the bound childRunEnd holds a child to at create. A run with no parent, or a parent with no end, has none.
+func (s *Server) childRunEndRefusal(ctx context.Context, run types.AgentRun, end *time.Time) *runRefusal {
+	if run.ParentRunID == nil {
+		return nil
+	}
+	parent, err := s.cfg.Store.GetRun(ctx, *run.ParentRunID)
+	if err != nil {
+		return runServerError("read the parent run", err)
+	}
+	if parent.EndsAt == nil || (end != nil && !end.After(*parent.EndsAt)) {
+		return nil
+	}
+	return childRunFieldRefusal("ends_at", "it is later than the parent's end")
+}
+
 // childRunResourcesRefusal refuses a size the parent's own policy does not already have room for.
 func childRunResourcesRefusal(body client.CreateRunRequest, spec types.RunPolicySpec) *runRefusal {
 	if body.Resources == nil {
