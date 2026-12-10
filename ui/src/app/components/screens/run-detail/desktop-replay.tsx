@@ -9,10 +9,12 @@
 // never recorded. The screen is drawn by noVNC's own decoder (@novnc/novnc, unmodified, loaded on
 // first use) fed the recording's frames through a fake socket (desktop-replay-feed.ts).
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Download, Loader2, Pause, Play } from "lucide-react";
 import { recordings, type DesktopPlayback } from "../../../lib/api/recordings";
 import { audit as auditApi } from "../../../lib/api/audit";
 import { clockTime } from "../../../lib/format";
+import { queryClient } from "../../../lib/query-client";
 import type { AuditEvent, RunDetail } from "../../../lib/types";
 import { advance, gapAt, pct, replayActions, replayDuration, replayGaps, seekKey } from "../../../lib/desktop-replay-timeline";
 import { decodeFrames, PlaybackSocket, ReplayFeed } from "../../../lib/desktop-replay-feed";
@@ -25,32 +27,34 @@ const TICK_MS = 250;
 const SPEEDS = [1, 2, 4] as const;
 
 export function DesktopReplay({ runId, recKey, audit, onGoAudit, watermark }: { runId: string; recKey: string; audit: AuditEvent[]; onGoAudit?: () => void; watermark?: RunDetail["desktop_watermark"] }) {
-  const [state, setState] = React.useState<"loading" | "error" | "ready">("loading");
-  const [doc, setDoc] = React.useState<{ playback: DesktopPlayback; raw: string } | undefined>();
-  const [attempt, setAttempt] = React.useState(0);
-  // The desktop's clipboard and file rows, fetched apart so the run's general trail cap can't crowd them out.
-  const [moves, setMoves] = React.useState<AuditEvent[]>([]);
-  React.useEffect(() => {
-    let alive = true;
-    setState("loading");
-    // The recording and both action feeds load together: a feed that fails is a failed load (the
-    // retry below), never an empty action log that reads as "no actions".
-    void Promise.all([
-      recordings.getDesktopRecording(runId, recKey),
-      auditApi.listAudit(runId, { actionPrefix: "ui.clipboard" }),
-      auditApi.listAudit(runId, { actionPrefix: "desktop.file" }),
-    ])
-      .then(([d, a, b]) => {
-        if (!alive) return;
-        setDoc(d);
-        setMoves([...a, ...b]);
-        setState("ready");
-      })
-      .catch(() => alive && setState("error"));
-    return () => {
-      alive = false;
-    };
-  }, [runId, recKey, attempt]);
+  const readId = React.useId();
+  const key = React.useMemo(() => ["run-detail", "desktop-replay", readId, runId, recKey], [readId, runId, recKey]);
+  // The recording and both action feeds load together: a feed that fails is a failed load (the
+  // retry below), never an empty action log that reads as "no actions". The desktop's clipboard and
+  // file rows are fetched apart so the run's general trail cap can't crowd them out.
+  const read = useQuery(
+    {
+      queryKey: key,
+      queryFn: async () => {
+        const [doc, clipboard, files] = await Promise.all([
+          recordings.getDesktopRecording(runId, recKey),
+          auditApi.listAudit(runId, { actionPrefix: "ui.clipboard" }),
+          auditApi.listAudit(runId, { actionPrefix: "desktop.file" }),
+        ]);
+        return { doc, moves: [...clipboard, ...files] };
+      },
+    },
+    queryClient,
+  );
+  const { refetch } = read;
+  // Drop a read still out, as the old effect did, or a retry joins it and waits out its timeout.
+  const retry = React.useCallback(
+    () => void queryClient.cancelQueries({ queryKey: key, exact: true }).then(() => refetch()),
+    [key, refetch],
+  );
+  const doc = read.data?.doc;
+  const moves = read.data?.moves;
+  const state = read.isPending ? "loading" : read.isError ? "error" : "ready";
 
   if (state === "loading") {
     return (
@@ -64,14 +68,14 @@ export function DesktopReplay({ runId, recKey, audit, onGoAudit, watermark }: { 
     return (
       <div role="alert" className="space-y-2 rounded-xl border border-border bg-card p-4 text-body">
         <p className="font-medium">{C.LOAD_FAILED}</p>
-        <Button size="sm" variant="outline" onClick={() => setAttempt((n) => n + 1)}>
+        <Button size="sm" variant="outline" onClick={retry}>
           Try again
         </Button>
         <p className="text-meta text-muted-foreground">{C.LOAD_FAILED_NOTE}</p>
       </div>
     );
   }
-  return <Player runId={runId} recKey={recKey} doc={doc} audit={[...audit, ...moves]} onGoAudit={onGoAudit} watermark={watermark} />;
+  return <Player runId={runId} recKey={recKey} doc={doc} audit={[...audit, ...(moves ?? [])]} onGoAudit={onGoAudit} watermark={watermark} />;
 }
 
 function Player({ runId, recKey, doc, audit, onGoAudit, watermark }: {
