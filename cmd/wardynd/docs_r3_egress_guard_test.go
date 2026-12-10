@@ -57,7 +57,7 @@ func TestApprovalScopeIsDocumentedAsPortWide(t *testing.T) {
 	}
 
 	// (3) The durable `always` entry cannot carry a port even in principle.
-	if !strings.Contains(readSrc(t, "internal", "api", "approvals.go"), "hostrules.ValidApprovedHost(host)") {
+	if !strings.Contains(readSrc(t, "internal", "api", "approvals_decision_scope.go"), "hostrules.ValidApprovedHost(host)") {
 		t.Error("the always-scope write no longer validates through hostrules.ValidApprovedHost — the doc's permanence claim rests on it")
 	}
 
