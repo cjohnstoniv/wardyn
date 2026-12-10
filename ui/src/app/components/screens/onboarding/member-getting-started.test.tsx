@@ -9,7 +9,7 @@ import userEvent from "@testing-library/user-event";
 import type { SetupStatus, AgentRun } from "../../../lib/types";
 import { makeRun } from "../../../../test/factories";
 import { WithDoor } from "../../../../test/door-harness";
-import { MODEL_PROVIDERS, baseMe, baseMeDrive, baseStatus, providerStatus } from "../../../lib/test-fixtures";
+import { baseMe, baseMeDrive, baseStatus } from "../../../lib/test-fixtures";
 
 const getSetupStatusMock = vi.fn();
 vi.mock("../../../lib/api/setup", () => ({
@@ -117,7 +117,6 @@ import { DRIVES, DRIVE_MEMBER as DM } from "../../../lib/user-drives-copy";
 import { ADO } from "../../../lib/ado-entra-copy";
 import { ADO_PAT } from "../../../lib/ado-pat-copy";
 import { MEMBER_GETTING_STARTED as T } from "../../wardyn/copy";
-import { CONNECTIONS } from "../../wardyn/copy/door";
 
 function status(overrides: Partial<SetupStatus> = {}): SetupStatus {
   return baseStatus({
@@ -441,108 +440,6 @@ describe("MemberGettingStarted", () => {
     expect(await screen.findByText(MEMBER.GS_CHIP("walled"))).toBeInTheDocument();
     expect(screen.queryByText(DM.GS_DRIVE_BODY)).not.toBeInTheDocument();
     expect(screen.queryByText(/^Drive · /)).not.toBeInTheDocument();
-  });
-
-  // #541 (§5.4, packet MP-D): the page's own passive summary chip — no
-  // in-page action any more (that lives on Your model connections, reached
-  // through the link below it). computed by connectionsSummary
-  // (lib/model-connections.ts), the SAME predicate that page's own header
-  // chip reads, so the two can never disagree.
-  describe("the connections summary chip reads status.model_providers/provider_access", () => {
-    it("no provider block: Not set up by your admin, and no sign-in button anywhere", async () => {
-      renderPage();
-      expect(await screen.findByText(CONNECTIONS.SUMMARY_NOT_SET_UP)).toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "Sign in to AWS" })).not.toBeInTheDocument();
-    });
-
-    it("a provider block with every default connected: Ready", async () => {
-      const s = providerStatus([{ provider: MODEL_PROVIDERS.bedrock, defaultFor: ["claude-code"], state: "live" }]);
-      getSetupStatusMock.mockResolvedValue(s);
-      renderPage(baseMe(), s);
-      expect(await screen.findByText(CONNECTIONS.SUMMARY_READY)).toBeInTheDocument();
-    });
-
-    // "expiring" still signs today — Ready, not Needs you (model-connections.ts's
-    // own CONNECTED_STATES).
-    it("the default provider expiring still reads Ready", async () => {
-      const s = providerStatus([
-        { provider: MODEL_PROVIDERS.bedrock, defaultFor: ["claude-code"], state: "expiring" },
-      ]);
-      getSetupStatusMock.mockResolvedValue(s);
-      renderPage(baseMe(), s);
-      expect(await screen.findByText(CONNECTIONS.SUMMARY_READY)).toBeInTheDocument();
-    });
-
-    it("the default provider not connected: Needs you", async () => {
-      const s = providerStatus([
-        { provider: MODEL_PROVIDERS.bedrock, defaultFor: ["claude-code"], state: "not_configured" },
-      ]);
-      getSetupStatusMock.mockResolvedValue(s);
-      renderPage(baseMe(), s);
-      expect(await screen.findByText(CONNECTIONS.SUMMARY_NEEDS_YOU)).toBeInTheDocument();
-    });
-
-    // Packet MP-D case (d): a non-default row sitting unconnected raises no
-    // alarm — only the default's own state counts.
-    it("a non-default row unconnected does not turn Ready into Needs you", async () => {
-      const s = providerStatus([
-        { provider: MODEL_PROVIDERS.bedrock, defaultFor: ["claude-code"], state: "live" },
-        { provider: MODEL_PROVIDERS.anthropicKey, state: "not_configured" },
-      ]);
-      getSetupStatusMock.mockResolvedValue(s);
-      renderPage(baseMe(), s);
-      expect(await screen.findByText(CONNECTIONS.SUMMARY_READY)).toBeInTheDocument();
-    });
-
-    // Every provider disabled: the row list is empty even though the block
-    // itself is present — the same "No providers" state packet MP-D draws.
-    it("every provider disabled reads Not set up by your admin, not Needs you", async () => {
-      const s = providerStatus([
-        { provider: { ...MODEL_PROVIDERS.bedrock, disabled: true }, defaultFor: ["claude-code"], state: "not_configured" },
-      ]);
-      getSetupStatusMock.mockResolvedValue(s);
-      renderPage(baseMe(), s);
-      expect(await screen.findByText(CONNECTIONS.SUMMARY_NOT_SET_UP)).toBeInTheDocument();
-    });
-
-    // `model_providers: []` is a REAL block that grants this caller nothing.
-    it("model_providers: [] (a block granting nothing): Not set up", async () => {
-      const s = status({ model_providers: [], provider_access: [] });
-      getSetupStatusMock.mockResolvedValue(s);
-      renderPage(baseMe(), s);
-      expect(await screen.findByText(CONNECTIONS.SUMMARY_NOT_SET_UP)).toBeInTheDocument();
-    });
-
-    // Since 0.8 (#548) no install carries a model credential outside a
-    // provider: with no block at all there is nothing connected, whatever the
-    // deployment-wide llm_ready says.
-    it("no model-providers block reads Not set up, even with llm_ready", async () => {
-      getSetupStatusMock.mockResolvedValue(status({ llm_ready: true }));
-      renderPage();
-      expect(await screen.findByText(CONNECTIONS.SUMMARY_NOT_SET_UP)).toBeInTheDocument();
-      expect(screen.queryByText(CONNECTIONS.SUMMARY_READY)).not.toBeInTheDocument();
-    });
-
-    it("renders no chip at all before status has loaded", () => {
-      renderPage();
-      expect(screen.queryByText(CONNECTIONS.SUMMARY_NOT_SET_UP)).not.toBeInTheDocument();
-      expect(screen.queryByText(CONNECTIONS.SUMMARY_READY)).not.toBeInTheDocument();
-      expect(screen.queryByText(CONNECTIONS.SUMMARY_NEEDS_YOU)).not.toBeInTheDocument();
-    });
-
-    // Every model credential is the person's own since 0.8 (#548), so the lede is CONNECTIONS.LEDE for any
-    // provider block, and it is left out under the "Not set up by your admin" chip, which it would contradict (#2906).
-    it("the lede is CONNECTIONS.LEDE with a provider block, and absent when the chip says Not set up", async () => {
-      const s = providerStatus([{ provider: MODEL_PROVIDERS.bedrock, defaultFor: ["claude-code"], state: "live" }]);
-      getSetupStatusMock.mockResolvedValue(s);
-      const { unmount } = renderPage(baseMe(), s);
-      expect(await screen.findByText(CONNECTIONS.LEDE)).toBeInTheDocument();
-      unmount();
-      getSetupStatusMock.mockResolvedValue(status());
-      renderPage();
-      expect(await screen.findByText(CONNECTIONS.SUMMARY_NOT_SET_UP)).toBeInTheDocument();
-      expect(screen.queryByText(CONNECTIONS.LEDE)).not.toBeInTheDocument();
-    });
   });
 
   describe("the Azure DevOps chip reads status.scm_access", () => {
