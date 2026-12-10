@@ -521,6 +521,8 @@ func (s *Server) writeHealthGauges(ctx context.Context, w io.Writer) {
 		"# TYPE wardyn_store_up gauge\nwardyn_store_up %d\n", up)
 	fmt.Fprintf(w, "# HELP wardyn_audit_spool_lines Audit events in the durable fallback spool, waiting to drain back into the store.\n"+
 		"# TYPE wardyn_audit_spool_lines gauge\nwardyn_audit_spool_lines %d\n", s.cfg.AuditSpool.Lines())
+	fmt.Fprintf(w, "# HELP wardyn_audit_spool_bytes Size in bytes of the durable fallback spool file on disk. It can read above what the lines imply until a drain compacts the file.\n"+
+		"# TYPE wardyn_audit_spool_bytes gauge\nwardyn_audit_spool_bytes %d\n", s.cfg.AuditSpool.SizeBytes())
 	fmt.Fprintf(w, "# HELP wardyn_audit_spool_torn_total Spool lines dropped as unparseable (a torn tail from an ENOSPC/partial write).\n"+
 		"# TYPE wardyn_audit_spool_torn_total counter\nwardyn_audit_spool_torn_total %d\n", s.cfg.AuditSpool.TornDrops())
 	fmt.Fprintf(w, "# HELP wardyn_audit_spool_quarantined_total Spool lines now in the quarantine file, set aside after the store rejected them repeatedly; each one is an event missing from the queryable trail until it is re-fed. A gauge: it falls when a start re-feeds lines.\n"+

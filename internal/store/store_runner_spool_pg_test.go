@@ -578,3 +578,70 @@ func TestPG_RunnerSpoolMacOSRefusalCarriesTheDestCategory(t *testing.T) {
 		}
 	}
 }
+
+// A replay that spent half its bound waiting for an append slot has the other half for the chain lock, not a full
+// bound again: with the slots taken for half the bound and the chain lock held throughout, it fails within the bound.
+func TestPG_RunnerSpoolSlotWaitAndChainLockWaitShareOneBound(t *testing.T) {
+	pool, st, rn, run, row := spoolPGFixture(t)
+	restore := db.AuditChainLockTimeout
+	db.AuditChainLockTimeout = 2 * time.Second
+	t.Cleanup(func() { db.AuditChainLockTimeout = restore })
+	ctx := context.Background()
+
+	releaseChain := holdChainLock(t, pool.Config().ConnString())
+	defer releaseChain()
+	releaseSlots := store.HoldAuditAppendSlots(pool)
+	var freed sync.Once
+	free := func() { freed.Do(releaseSlots) }
+	defer free()
+	time.AfterFunc(db.AuditChainLockTimeout/2, free)
+
+	start := time.Now()
+	_, err := st.IngestRunnerDecision(ctx, rn.ID, row, prepareSpoolTest)
+	took := time.Since(start)
+	if errors.Is(err, store.ErrAuditAppendBusy) || !isLockRefusal(err) {
+		t.Fatalf("replay with the chain lock held: err %v, want a lock wait failure", err)
+	}
+	// A full bound for the lock after the half spent on the slot would end at 1.5 bounds.
+	if limit := db.AuditChainLockTimeout + 500*time.Millisecond; took > limit {
+		t.Fatalf("replay took %s, over the %s bound plus 500ms: the lock wait was not shortened by the slot wait", took, db.AuditChainLockTimeout)
+	}
+	// The lock had the rest of the bound, not a moment of it.
+	if took < db.AuditChainLockTimeout-100*time.Millisecond {
+		t.Fatalf("replay failed after %s, short of the %s bound", took, db.AuditChainLockTimeout)
+	}
+	if c, a := spoolCounts(t, pool, run.ID); c != 0 || a != 0 {
+		t.Fatalf("a failed replay advanced %d cursor/%d audit", c, a)
+	}
+}
+
+// A runner's replay waits for an append slot as every request-path append does: with every slot taken it answers
+// ErrAuditAppendBusy within the chain lock's bound and writes nothing, and the same record lands once a slot is free.
+func TestPG_RunnerSpoolWaitsForAnAppendSlot(t *testing.T) {
+	pool, st, rn, run, row := spoolPGFixture(t)
+	restore := db.AuditChainLockTimeout
+	db.AuditChainLockTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { db.AuditChainLockTimeout = restore })
+	ctx := context.Background()
+
+	release := store.HoldAuditAppendSlots(pool)
+	start := time.Now()
+	_, err := st.IngestRunnerDecision(ctx, rn.ID, row, prepareSpoolTest)
+	took := time.Since(start)
+	release()
+	if !errors.Is(err, store.ErrAuditAppendBusy) {
+		t.Fatalf("replay with every slot taken: err %v, want ErrAuditAppendBusy", err)
+	}
+	if took > db.AuditChainLockTimeout+500*time.Millisecond {
+		t.Fatalf("replay with every slot taken took %s, over the %s bound plus 500ms", took, db.AuditChainLockTimeout)
+	}
+	if c, a := spoolCounts(t, pool, run.ID); c != 0 || a != 0 {
+		t.Fatalf("a busy replay advanced %d cursor/%d audit", c, a)
+	}
+	if ok, err := st.IngestRunnerDecision(ctx, rn.ID, row, prepareSpoolTest); err != nil || !ok {
+		t.Fatalf("replay after the slots were freed: first %v err %v", ok, err)
+	}
+	if c, a := spoolCounts(t, pool, run.ID); c != 1 || a != 1 {
+		t.Fatalf("after the replay: %d cursor/%d audit, want 1/1", c, a)
+	}
+}

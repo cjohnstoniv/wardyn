@@ -860,6 +860,17 @@ func (a *AuditSpool) Lines() int {
 	return int(n)
 }
 
+// SizeBytes is the spool file's size on disk, 0 for a nil spool or a missing file. Served as the
+// wardyn_audit_spool_bytes gauge on /metrics beside Lines: the file also holds lines already replayed until a
+// compaction, so it can read above what Lines implies. It reads the file's size and takes no lock, for the
+// reason Lines does not.
+func (a *AuditSpool) SizeBytes() int64 {
+	if a == nil {
+		return 0
+	}
+	return spoolFileSize(a.path)
+}
+
 // Appends is how many events this spool has taken since it was opened. A reader of the audit store that
 // finds Lines at 0 before its read and Appends unchanged after it knows that no event of this replica
 // was waiting in the spool while it read. A nil spool reports 0.
