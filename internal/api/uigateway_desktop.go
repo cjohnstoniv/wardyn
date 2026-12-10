@@ -1,21 +1,18 @@
 // Copyright 2026 The Wardyn Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// The desktop of a Linux VM run (machine_kind linux_vm) on the UI gateway: the same ticket → bind →
-// enter → cookie hand-off as a UI app (uigateway.go), with three differences.
+// The desktop of a Linux VM run (machine_kind linux_vm) on the UI gateway: the same ticket → bind → enter → cookie
+// hand-off as a UI app (uigateway.go), with three differences.
+//   - Nothing inside the sandbox is reached. The display is QEMU's RFB server on a unix socket outside the guest,
+//     opened through the runner (runner.DesktopDialer), so the guest cannot tamper with it and no exec or socat runs there.
+//   - The page is Wardyn's own viewer, desktop.html from the console bundle (WARDYN_UI_DIR), not sandbox-authored
+//     content. Its RFB bytes ride one WebSocket, /r/<run>/__desktop/__rfb.
+//   - The session is narrower than a UI app's: at most uiDesktopSessionTTL (1 h) instead of the relay's 8 h default,
+//     and Close ends it for every copy of the cookie, not just the tab.
 //
-//   - Nothing inside the sandbox is reached. The display is QEMU's RFB server on a unix socket outside
-//     the guest, opened through the run's runner (runner.DesktopDialer), so the guest cannot tamper
-//     with it and no exec or socat runs in the sandbox.
-//   - The page is Wardyn's own viewer, desktop.html from the console bundle (WARDYN_UI_DIR), not
-//     sandbox-authored content. Its RFB bytes ride one WebSocket, /r/<run>/__desktop/__rfb.
-//   - The session is narrower than a UI app's: at most uiDesktopSessionTTL (1 h) instead of the relay's
-//     8 h default, and Close ends it for every copy of the cookie, not just the tab.
-//
-// The door obeys both limits an app or a terminal obeys: deny_ui_apps (refuseUIAppsDenied, already
-// checked by uiEnterCommon) and deny_interactive (refuseInteractiveAttach). A desktop is a person
-// driving the machine with a keyboard and a mouse, and it rides the UI gateway, so reading only one of
-// the two would let it reach a run that a policy had closed to the other.
+// The door obeys both limits an app or a terminal obeys: deny_ui_apps (refuseUIAppsDenied, already checked by
+// uiEnterCommon) and deny_interactive (refuseInteractiveAttach). A desktop is a person driving the machine and rides
+// the UI gateway, so reading only one of the two would let it reach a run that a policy had closed to the other.
 package api
 
 import (

@@ -50,22 +50,18 @@ func runLimitsRefusal(l types.RunLimits) string {
 	return ""
 }
 
-// captureRunLimits stamps a new run with its owner's run limits, the profile
-// they came from, its end, its lifetime cap and its wait. ceiling is the OWNER's,
-// resolved for this create: an operator's carries no profile, so a super admin's
-// run is bounded by the deployment alone, while a security admin's resolves a
-// profile like any member's. Captured once and never re-resolved, so a later
-// change to the end or the wait clamps against the bounds the run launched under.
+// captureRunLimits stamps a new run with its owner's run limits, the profile they came from, its end, its lifetime
+// cap and its wait. ceiling is the OWNER's: an operator's carries no profile, so a super admin's run is bounded by
+// the deployment alone, while a security admin's resolves a profile like any member's. Captured once, never
+// re-resolved: a later change to the end or the wait clamps against the bounds the run launched under.
 //
-// end is the create's decision (run_end_create.go): the run's end and its
-// lifetime_cap_at, both counted from created_at. nil is a create that decides
-// none (the record path), which keeps the profile's default end, else its max.
+// end is the create's decision (run_end_create.go): the run's end and its lifetime_cap_at, both counted from
+// created_at. nil is a create that decides none (the record path), which keeps the profile's default end, else its
+// max.
 //
-// A run launched under an elevation is capped at the elevation's end when that
-// is earlier. The end and the cap are set here on created_at's clock and kept
-// as CapInputs, from which the insert decides them again on the database's
-// clock: a span from created_at and the elevation's fixed end are only
-// compared once both are on that one clock.
+// A run launched under an elevation is capped at the elevation's end when that is earlier. The end and the cap are
+// set here on created_at's clock and kept as CapInputs, from which the insert decides them again on the database's
+// clock: a span from created_at and the elevation's fixed end are only compared once both are on that one clock.
 func (s *Server) captureRunLimits(run *types.AgentRun, ceiling governanceCeiling, end *createEnd) {
 	l := ceiling.Limits.RunLimits
 	run.RunLimits = l

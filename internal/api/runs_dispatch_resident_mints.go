@@ -33,23 +33,18 @@ import (
 // resident. Create, dispatch and revive refuse with it.
 const residentPATBrokered = "a git_pat is brokered proxy-side while WARDYN_GIT_PAT_BROKER is on"
 
-// authorResidentMints authors the run's runner_resident ssh_key and git_pat
-// grants onto spec.ProxyConfig.ResidentMints and adds their values to resident,
-// for deliverResident. false means the run has been failed.
-//
-//   - A resident git_pat with the PAT broker on refuses the run; it is never
-//     dropped silently (the broker-off flag was bound at admission).
-//   - A grant is authored only when its id is in the post-drop map dispatch
-//     wrote into spec's env (WARDYN_SSH_GRANTS, WARDYN_GIT_PAT_GRANTS), so a
-//     forge brokered by the GitHub App keeps its single lane.
-//   - Each value is read from the namespace localGrantOrigin proved, with no
-//     owner fallback, audited and masked (readResidentValue); a value that
-//     cannot be read skips its grant, as today's skip rules do, and the proxy
-//     then relays the mint, which the control plane refuses for a grant not
-//     recorded own.
+// authorResidentMints authors the run's runner_resident ssh_key and git_pat grants onto
+// spec.ProxyConfig.ResidentMints and adds their values to resident, for deliverResident. false means the run has been
+// failed.
+//   - A resident git_pat with the PAT broker on refuses the run; it is never dropped silently.
+//   - A grant is authored only when its id is in the post-drop map dispatch wrote into spec's env (WARDYN_SSH_GRANTS,
+//     WARDYN_GIT_PAT_GRANTS), so a forge brokered by the GitHub App keeps its single lane.
+//   - Each value is read from the namespace localGrantOrigin proved, with no owner fallback, audited and masked
+//     (readResidentValue); a value that cannot be read skips its grant, and the proxy then relays the mint, which the
+//     control plane refuses for a grant not recorded own.
 //   - ExpiresAt is the not_after a delivery now would carry, counted on the same clock deliverResident counts it on
-//     (boundNow). A stored PAT or key has no expiry of its own, so nothing earlier applies, and the delivery's own
-//     not_after, a moment later, is never earlier than it.
+//     (boundNow). A stored PAT or key has no expiry of its own, and the delivery's own not_after, a moment later, is
+//     never earlier than it.
 func (s *Server) authorResidentMints(ctx context.Context, run types.AgentRun, rows []types.CredentialGrant,
 	patBroker bool, spec *runner.SandboxSpec, resident *[]residentValue) bool {
 	var mints []proxy.ResidentMint

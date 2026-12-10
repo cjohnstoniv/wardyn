@@ -11,22 +11,18 @@ import "sync"
 // 512 KiB a batch is about 8 MB/s, past what a browser terminal renders.
 const maskPipeMax = 512 << 10
 
-// maskPipe is the front of a live masker whose producer must not wait on it: a
-// live session's recording (the attach and SSH shell pumps tee their output into
-// it) and a batch run's output tail (the drivers' copy of the agent's output).
-// liveMaskWriter forwards nothing until a read of the shared masking registry
-// that began after the bytes arrived has finished, and those reads are coalesced
-// to one per 50ms per replica, so a producer that wrote each chunk straight into
-// it read its source once per read: about 20 chunks a second.
+// maskPipe is the front of a live masker whose producer must not wait on it: a live session's recording (the attach
+// and SSH shell pumps tee their output into it) and a batch run's output tail (the drivers' copy of the agent's
+// output). liveMaskWriter forwards nothing until a read of the shared masking registry that began after the bytes
+// arrived has finished, and those reads are coalesced to one per 50ms per replica, so a producer that wrote each
+// chunk straight into it read its source once per read: about 20 chunks a second.
 //
-// Write queues and returns. One goroutine hands everything queued to the masker
-// in a single Write, in arrival order, and the next batch gathers while that
-// Write's read runs. That read began after every byte of its batch arrived, so a
-// batch is vouched for exactly as a single chunk was; the masker's holdback joins
-// a secret split across two batches as it joins one split across two chunks; and
-// a read that fails replaces the batch with the placeholder. A Write that would
-// take the queue past maskPipeMax waits, so a pump the masker cannot keep up with
-// stops reading the exec, and a paused pump queues nothing.
+// Write queues and returns. One goroutine hands everything queued to the masker in a single Write, in arrival order,
+// and the next batch gathers while that Write's read runs. That read began after every byte of its batch arrived, so
+// a batch is vouched for exactly as a single chunk was; the masker's holdback joins a secret split across two batches
+// as it joins one split across two chunks; and a read that fails replaces the batch with the placeholder. A Write
+// that would take the queue past maskPipeMax waits, so a pump the masker cannot keep up with stops reading the exec,
+// and a paused pump queues nothing.
 type maskPipe struct {
 	mw *liveMaskWriter
 

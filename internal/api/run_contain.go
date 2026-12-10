@@ -794,21 +794,18 @@ func (s *Server) runStopItem(ctx context.Context, run types.AgentRun, gen uint64
 	s.d1Stop(base, lctx, run, gen)
 }
 
-// containCallPre is the stop path's work at the start of the call phase, before the cut: the acts that
-// touch the run's agent. It runs inside containCallWithin on the call ctx and budget, so the worker never
-// waits past the phase on it. An error wrapping errContainSkip is a skip, not a failure. Any other error is
-// the call's outcome: it is stamped like a failed cut, reaches d1Due, and the cut is not made. The one
-// exception is an error wrapping errRunnerNotHere, runner.ErrRunnerOffline or runner.ErrPendingOnRunner,
-// which is an unobserved round, not a failure: a hook must wrap those only when the runner truly is away.
-// The cut is made only while the call ctx is still live after the hook returns.
+// containCallPre is the stop path's work at the start of the call phase, before the cut: the acts that touch the
+// run's agent. It runs inside containCallWithin on the call ctx and budget, so the worker never waits past the phase
+// on it. An error wrapping errContainSkip is a skip, not a failure. Any other error is the call's outcome: it is
+// stamped like a failed cut, reaches d1Due, and the cut is not made. The one exception is an error wrapping
+// errRunnerNotHere, runner.ErrRunnerOffline or runner.ErrPendingOnRunner, which is an unobserved round, not a
+// failure: a hook must wrap those only when the runner truly is away. The cut is made only while the call ctx is
+// still live after the hook returns.
 //
-// For a Kubernetes server-mode run with an owed copy back it stops the agent on every visit, with no record
-// of having done so, so that the pass has a stopped agent to copy from. A visit that cannot take the run's
-// lock (its copy back is running) leaves the agent alone and answers errPassInFlight, a skip; the lock is
-// held across the stop, so no pass starts between the check and the kill. An agent that cannot be stopped,
-// or a stop that failed, answers an error wrapping errAgentStopFailed, a plain failure: the stop's own error
-// is kept as text only, so it never reads as a runner that is away (server mode has no runner). Every other
-// run has no work here.
+// For a Kubernetes server-mode run with an owed copy back it stops the agent on every visit, with no record of having
+// done so, so that the pass has a stopped agent to copy from. A visit that cannot take the run's lock (its copy back
+// is running) leaves the agent alone and answers errPassInFlight, a skip. An agent that cannot be stopped, or a stop
+// that failed, answers an error wrapping errAgentStopFailed, a plain failure. Every other run has no work here.
 func (s *Server) containCallPre(ctx context.Context, run types.AgentRun) error {
 	if f := s.contain.containCallFn; f != nil {
 		return f(ctx, run)
@@ -823,6 +820,7 @@ func (s *Server) containCallPre(ctx context.Context, run types.AgentRun) error {
 	if !locked {
 		return errPassInFlight
 	}
+	// The lock is held across the stop, so no pass starts between the check and the kill.
 	defer unlock()
 	if !s.agentStoppable(lctx, run) {
 		slog.WarnContext(ctx, "wardynd: an ended run's agent cannot be stopped from the server; its sandbox is stopped without waiting",
@@ -832,6 +830,8 @@ func (s *Server) containCallPre(ctx context.Context, run types.AgentRun) error {
 	if err := s.stopAgentForPass(lctx, run.SandboxRef); err != nil {
 		slog.WarnContext(ctx, "wardynd: stopping an ended run's agent for its copy back failed; its sandbox is stopped without waiting",
 			slog.String("run_id", run.ID.String()), slog.Any("err", err))
+		// The stop's own error is kept as text only, so it never reads as a runner that is away (server mode has no
+		// runner).
 		return fmt.Errorf("%w: %v", errAgentStopFailed, err)
 	}
 	return nil

@@ -9,21 +9,17 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// The security admin's read of GET /drives is an ALLOW-LIST: every value below
-// is built fresh from named fields, so a field added to a drive, a grant or the
-// response later is absent from this tier's answer until someone copies it here
-// on purpose. user_drives_security_view_test.go walks the types and fails on a
-// field that is in neither the copied set nor the super-only set.
+// The security admin's read of GET /drives is an ALLOW-LIST: every value below is built fresh from named fields, so a
+// field added to a drive, a grant or the response later is absent from this tier's answer until someone copies it
+// here on purpose. user_drives_security_view_test.go walks the types and fails on a field that is in neither the
+// copied set nor the super-only set.
 //
-// Withheld from a security admin: a drive's host_root and storage_class (the
-// host and the cluster), its owner subject and its delete tombstone, and the
-// two deployment facts about host roots and the runner target, and the paths of
-// a drive's second place and where it mounts from (alt_backend, alt_host_root,
-// mounts_from). Shared: whether a drive is a team drive, whether its group
-// allocation lets members write it, whether its folder lives on one Docker host,
-// whether it is a share that can be reached from more than one place
-// (placement_eligible), the runner its share also opens on (alt_runner_id), the
-// Mac a disk drive is kept on (home_runner_id), and the deployment's team_drives
+// Withheld from a security admin: a drive's host_root and storage_class (the host and the cluster), its owner subject
+// and its delete tombstone, and the two deployment facts about host roots and the runner target, and the paths of a
+// drive's second place and where it mounts from (alt_backend, alt_host_root, mounts_from). Shared: whether a drive is
+// a team drive, whether its group allocation lets members write it, whether its folder lives on one Docker host,
+// whether it is a share that can be reached from more than one place (placement_eligible), the runner its share also
+// opens on (alt_runner_id), the Mac a disk drive is kept on (home_runner_id), and the deployment's team_drives
 // switch, which the console needs to show a drive as it resolves.
 
 // securityAdminDrive copies the fields of a drive a security admin may read.

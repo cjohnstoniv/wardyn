@@ -18,22 +18,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
-// The harness set (0.9 New Run): the harnesses a run-mode request includes, the
-// image that carries their CLIs, and the doors every one of them meets. An
-// older client's request has no set and is untouched here.
+// The harness set (0.9 New Run): the harnesses a run-mode request includes, the image that carries their CLIs, and
+// the doors every one of them meets. An older client's request has no set and is untouched here.
 //
 // The image comes from the set, never from the primary harness alone:
 //
 //	no CLI harness  -> agentImage("base"): the agent base image, no vendor CLI
-//	one harness     -> its own image when that carries the CLI, else the
-//	                   smallest declared set image that does
-//	two or more     -> the smallest operator-declared set image carrying them
-//	                   all (ties by key), never a custom image
+//	one harness     -> its own image when that carries the CLI, else the smallest declared set image that does
+//	two or more     -> the smallest operator-declared set image carrying them all (ties by key), never a custom image
 //
-// An operator declares a set image in WARDYN_AGENT_IMAGES under a key that
-// joins two or more harness ids with "+" in sorted order, for example
-// "claude-code+codex-cli". includedToolIDRE has no "+", so a set key never
-// collides with an agent id.
+// An operator declares a set image in WARDYN_AGENT_IMAGES under a key that joins two or more harness ids with "+" in
+// sorted order, for example "claude-code+codex-cli". includedToolIDRE has no "+", so a set key never collides with an
+// agent id.
 
 // noHarnessCLI is "Your own tools": a harness with no vendor CLI, which runs on
 // the agent base image like a run with no harness.

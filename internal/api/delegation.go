@@ -1,23 +1,18 @@
 // Copyright 2025 The Wardyn Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Delegated run management (#1142): a registered portal acts for the person
-// signed in to it. The portal exchanges that person's own live identity-
-// provider token for a ten-minute delegated token (delegation_exchange.go);
-// this file is the lane that token authenticates on.
+// Delegated run management (#1142): a registered portal acts for the person signed in to it. The portal exchanges
+// that person's own live identity-provider token for a ten-minute delegated token (delegation_exchange.go); this file
+// is the lane that token authenticates on.
 //
-// The invariant is "no impersonation; delegation is recorded as delegation".
-// The lane publishes the PERSON through withHumanIdentity — so ownership,
-// secrets, drives and the governance ceiling all resolve on them with no
-// per-feature awareness — clamped to the user role, and marks the context as
-// delegated, which does three things no handler has to remember:
-//
-//   - delegationAllowed confines the token to a fixed list of routes; every
-//     other route, including any added later, answers 403 delegation_scope;
+// The invariant is "no impersonation; delegation is recorded as delegation". The lane publishes the PERSON through
+// withHumanIdentity — so ownership, secrets, drives and the governance ceiling all resolve on them with no
+// per-feature awareness — clamped to the user role, and marks the context as delegated, which does three things:
+//   - delegationAllowed confines the token to a fixed list of routes; every other route, including any added later,
+//     answers 403 delegation_scope;
 //   - isOperator and isSecurityOperator refuse a delegated context outright;
-//   - recordAudit (and audit.DelegationRecorder, for every other writer on
-//     the shared chain) stamps data.via = {delegate, grant} on every row the
-//     request writes, so the portal is on the record beside the person.
+//   - recordAudit (and audit.DelegationRecorder, for every other writer on the shared chain) stamps data.via =
+//     {delegate, grant} on every row the request writes, so the portal is on the record beside the person.
 package api
 
 import (

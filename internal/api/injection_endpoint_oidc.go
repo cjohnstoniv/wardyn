@@ -3,21 +3,16 @@
 
 package api
 
-// A custom endpoint that signs people in (types.ModelProvider.OIDC) at run time: the dispatch grant, the
-// per-person resolve and the sign-in hold. The control-plane half of the sign-in endpoint_oidc.go captures.
-//
-// The run owner's own refresh token never leaves the sealed -oidc part. Each resolve redeems it for a
-// short-lived access token (RedeemEndpointOIDCAccess) and hands that to the egress proxy alone, for the
-// row's own host over TLS; the sandbox holds only the placeholder dispatch put in its environment.
-//
-// The order the checks MUST run in, as the Azure arm's (injection_azure.go):
-//
-//  1. the grant's dispatch-time SNAPSHOT (never the minted rule, which carries no identity) names this
-//     provider, an owner and the address the row had at dispatch;
+// A custom endpoint that signs people in (types.ModelProvider.OIDC) at run time: the dispatch grant, the per-person
+// resolve and the sign-in hold. The control-plane half of the sign-in endpoint_oidc.go captures. The run owner's own
+// refresh token never leaves the sealed -oidc part: each resolve redeems it for a short-lived access token
+// (RedeemEndpointOIDCAccess) and hands that to the egress proxy alone, for the row's own host over TLS; the sandbox
+// holds only the dispatch placeholder. The checks MUST run in this order, as the Azure arm's (injection_azure.go):
+//  1. the grant's dispatch-time SNAPSHOT (never the minted rule, which carries no identity) names this provider, an
+//     owner and the address the row had at dispatch;
 //  2. the snapshot's owner is the run token's own subject;
-//  3. the live row is still the run's choice for the snapshot's harness, on, serving it, signing people in,
-//     and at the address the snapshot recorded (a row edit after dispatch is a refusal, never a silent
-//     substitution of one authority or endpoint for another);
+//  3. the live row is still the run's choice for the snapshot's harness, on, serving it, signing people in, and at the
+//     address the snapshot recorded (an edit after dispatch is a refusal, never a silent substitution);
 //  4. the host, header and format the grant would inject with are the live row's own;
 //  5. redeem the owner's sign-in, and classify any failure.
 

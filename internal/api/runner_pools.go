@@ -18,23 +18,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
-// The runner pool routes (0.9). A pool is a label for a choice and never authority: choosing one grants
-// no runner, credential, drive or confinement class. Organization pools are the organisation's and hold
-// remote-hosted runners and the organization's own runners; each user pool is one person's own, holding that person's claimed
-// self-hosted runners and the remote-hosted runners whose people policy admits them.
+// The runner pool routes. A pool is a label for a choice and never authority: choosing one grants no runner,
+// credential, drive or confinement class. Organization pools are the organisation's and hold remote-hosted runners
+// and the organization's own; each user pool is one person's own, holding that person's claimed self-hosted runners
+// and the remote-hosted runners whose people policy admits them.
 //
-//	catalogue reads, own user pools and their runners,          member (the caller's own data only)
-//	personal default
-//	organization pool create/update/delete, remote-hosted       admin  (SUPER)
-//	membership, org default; remote-hosted runner name
-//	pool-use policy (organization pools only), remote-hosted    security (admin or security_admin);
-//	runner people policy, remote-hosted runner reads            the two policies are held for a second
-//	                                                            human under WARDYN_GOVERNANCE_SECOND_HUMAN
+//	member:   catalogue reads; own user pools and their runners; personal default (the caller's own data only)
+//	admin:    organization pool create/update/delete, membership, org default; remote-hosted runner name (SUPER)
+//	security: (admin or security_admin) pool-use policy (organization pools only); remote-hosted runner people policy and reads
 //
-// Only a user pool's owner writes it or uses it: another person's pool answers every verb as an
-// unknown id does, and operators list every pool read-only for oversight. No route here takes an
-// owner, and none may claim, transfer or dispatch another person's runner. A store without pool storage
-// answers every route 501 runner_pools_unavailable.
+// Only a user pool's owner writes it or uses it: another person's pool answers every verb as an unknown id does, and
+// operators list every pool read-only for oversight. No route here takes an owner, and none may claim, transfer or
+// dispatch another person's runner. A store without pool storage answers every route 501 runner_pools_unavailable.
 func (s *Server) mountRunnerPoolRoutes(r, operatorOnly, securityOps chi.Router) {
 	r.Get("/runner-pools", s.handleListRunnerPools)
 	r.Get("/me/runner-pools", s.handleListMyRunnerPools)
@@ -57,6 +52,7 @@ func (s *Server) mountRunnerPoolRoutes(r, operatorOnly, securityOps chi.Router) 
 	securityOps.Get("/remote-runners", s.handleListRemoteRunners)
 	securityOps.Get("/remote-runners/{rid}", s.handleGetRemoteRunner)
 	operatorOnly.Put("/remote-runners/{rid}", s.handleUpdateRemoteRunner)
+	// The people policy and the pool use-policy below are held for a second human under WARDYN_GOVERNANCE_SECOND_HUMAN.
 	securityOps.Put("/remote-runners/{rid}/people-policy", s.handlePutRemoteRunnerPeoplePolicy)
 	securityOps.Delete("/remote-runners/{rid}/people-policy", s.handleDeleteRemoteRunnerPeoplePolicy)
 	r.Get("/me/remote-runners", s.handleListMyRemoteRunners)

@@ -11,23 +11,18 @@ import (
 	"strings"
 )
 
-// securityHeaders sets the console's defense-in-depth headers on EVERY response.
-// The console is full-admin (admin bearer in web storage), so frame-ancestors
-// 'none' is load-bearing: a framed click originates INSIDE the origin and would
-// pass the local-mode CSRF Origin guard (http.go). HSTS is sent only when the
-// deployment is known to be served over TLS (OIDCSecureCookies): the default
-// posture is plain http on loopback, where HSTS would poison every localhost
-// port. Each directive:
-//   - style-src 'unsafe-inline': xterm's runtime theme <style>, Radix style
-//     attributes, fallbackStatusPage. font-src data:: inline woff2. connect-src
-//     and media-src: see cspConnectSrc (per request), cspUIBindSrc and
+// securityHeaders sets the console's defense-in-depth headers on EVERY response. The console is full-admin, so
+// frame-ancestors 'none' is load-bearing: a framed click originates INSIDE the origin and would pass the local-mode
+// CSRF Origin guard. HSTS is sent only when the deployment is known to be served over TLS (OIDCSecureCookies): plain
+// http on loopback is the default, where HSTS would poison every localhost port. Each directive:
+//   - style-src 'unsafe-inline': xterm's runtime theme <style>, Radix style attributes, fallbackStatusPage.
+//     font-src data:: inline woff2. connect-src and media-src: see cspConnectSrc (per request), cspUIBindSrc and
 //     cspMediaSrc (at boot).
-//   - script-src 'wasm-unsafe-eval': the recording replay player compiles WASM;
-//     it permits WASM ONLY (no JS eval), and without it replay never plays.
-//   - form-action: not covered by default-src. The console's one cross-origin
-//     form is the UI-sandbox enter POST, so the gateway origin is allowed (see
-//     cspUIFormSrc); every other form must target the console itself.
-//     run-ui-e2e asserts on console errors so a tightening cannot regress it.
+//   - script-src 'wasm-unsafe-eval': the recording replay player compiles WASM; it permits WASM ONLY (no JS eval), and
+//     without it replay never plays.
+//   - form-action: not covered by default-src. The console's one cross-origin form is the UI-sandbox enter POST, so the
+//     gateway origin is allowed (see cspUIFormSrc); every other form must target the console itself. run-ui-e2e asserts
+//     on console errors so a tightening cannot regress it.
 func (s *Server) securityHeaders(next http.Handler) http.Handler {
 	const csp = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; " +
 		"object-src 'none'; form-action 'self'%s; connect-src %s; " +

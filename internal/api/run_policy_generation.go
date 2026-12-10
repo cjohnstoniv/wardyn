@@ -17,23 +17,17 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// advanceRunPolicyGeneration starts the run's next policy generation for a revive whose new proxy will
-// enforce policy (the organisation's form, as the run's stored config keeps it), on the fresh token.
-// The outgoing proxy's tokens (retiring, the config's, and the last renewal's two) stay on the
-// generation it enforced, so a decision it sent before the revive and that lands after is still
-// stamped with that generation. The new policy is recorded as run.policy.generation: data.policy as
-// auditablePolicy writes it, so its digest can be recomputed from the row, beside data.generation, and
-// the row is stamped with its own generation. It runs before the new proxy starts, so that proxy's
-// first row is stamped too. A store without generations returns 0 and no error, and the revive then runs unstamped (generation 0 also
-// disables the abandon): Postgres implements RunPolicyGenerations, and any other production store must. A failed write is an
-// error, and the revive must not start the new proxy (reviveGenerationFailed): with no generation on
-// record, the new proxy's rows would be stamped with the old policy it no longer enforces.
-//
-// expected is the run's newest generation as the revive read it before its source config
-// (reviveExpectedGeneration), and stored is the revive's config as the run row keeps it: both land in
-// one transaction, only while that generation is still the newest and the run is not lost, else
-// store.ErrRunPolicyMoved and nothing changed (revivePolicyMoved). So no revive reads a generation
-// without the source config it stored, and none applies a config derived from an older source.
+// advanceRunPolicyGeneration starts the run's next policy generation for a revive whose new proxy will enforce policy
+// (the organisation's form, as the run's stored config keeps it), on the fresh token. The outgoing proxy's tokens
+// (retiring, the config's, and the last renewal's two) stay on the generation it enforced, so a decision it sent
+// before the revive and that lands after is still stamped with that generation. The new policy is recorded as
+// run.policy.generation: data.policy as auditablePolicy writes it, so its digest can be recomputed from the row,
+// beside data.generation, and the row is stamped with its own generation. It runs before the new proxy starts, so
+// that proxy's first row is stamped too. A store without generations returns 0 and no error, and the revive then runs
+// unstamped (generation 0 also disables the abandon): Postgres implements RunPolicyGenerations, and any other
+// production store must. A failed write is an error, and the revive must not start the new proxy
+// (reviveGenerationFailed): with no generation on record, its rows would be stamped with the old policy it no longer
+// enforces.
 func (s *Server) advanceRunPolicyGeneration(ctx context.Context, run types.AgentRun, policy types.RunPolicySpec, retiring string, renewed renewedTokens, fresh string,
 	expected store.PolicySlot, stored []byte) (int, error) {
 	st, ok := s.cfg.Store.(store.RunPolicyGenerations)
@@ -59,6 +53,11 @@ func (s *Server) advanceRunPolicyGeneration(ctx context.Context, run types.Agent
 		}
 	}
 	spec := auditablePolicy(policy)
+	// expected is the run's newest generation as the revive read it before its source config
+	// (reviveExpectedGeneration); stored is the revive's config as the run row keeps it. Both land in one
+	// transaction, only while that generation is still the newest and the run is not lost, else
+	// store.ErrRunPolicyMoved and nothing changed (revivePolicyMoved). So no revive reads a generation without the
+	// source config it stored, and none applies a config derived from an older source.
 	gen, err := st.AdvanceRunPolicyGeneration(ctx, run.ID, expected, spec.Digest(), retired, fresh, sealed)
 	if err != nil {
 		return 0, err

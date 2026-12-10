@@ -3,24 +3,18 @@
 
 package api
 
-// The Azure DevOps SIGN-IN HOLD: the per-person Azure DevOps lane's answer to a
-// refresh token that dies while a run is working — the AWS SSO lane's
-// credential_reauth hold (injection_awssso.go), with Azure DevOps sentences.
+// The Azure DevOps SIGN-IN HOLD: the per-person Azure DevOps lane's answer to a refresh token that dies while a run
+// is working — the AWS SSO lane's credential_reauth hold (injection_awssso.go), with Azure DevOps sentences.
 //
-// Mid-run, a renewal that meets a dead refresh token (invalid_grant) or a
-// Conditional Access policy that wants the person present
-// (interaction_required) raises a credential_reauth request for the run's
-// owner and answers 423; the proxy holds the request on it (credhold.go). The
-// person's next Azure DevOps capture — the console login or the dedicated
-// sign-in — resolves the request (resolvePendingADOReauth, eagerly, and
-// reconcileADOReauthOnRead on the proxy's own poll), and the held request is
-// re-resolved and forwarded.
+// Mid-run, a renewal that meets a dead refresh token (invalid_grant) or a Conditional Access policy that wants the
+// person present (interaction_required) raises a credential_reauth request for the run's owner and answers 423; the
+// proxy holds the request on it (credhold.go). The person's next Azure DevOps capture — the console login or the
+// dedicated sign-in — resolves the request (resolvePendingADOReauth, eagerly, and reconcileADOReauthOnRead on the
+// proxy's own poll), and the held request is re-resolved and forwarded.
 //
-// At the sidecar's BOOT there is no request to hold: the proxy marks that
-// resolve (phase=boot) and the run fails with a failure hint that names the
-// remedy. The redemption has already deleted a dead sign-in, or recorded a
-// Conditional Access end on it (noteEntraSignInEnded), so /me/scm-access and
-// the launch gate say so before the next launch.
+// At the sidecar's BOOT there is no request to hold: the proxy marks that resolve (phase=boot) and the run fails with
+// a failure hint that names the remedy. The redemption has already deleted a dead sign-in, or recorded a Conditional
+// Access end on it (noteEntraSignInEnded), so /me/scm-access and the launch gate say so before the next launch.
 
 import (
 	"context"

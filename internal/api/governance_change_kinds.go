@@ -95,23 +95,18 @@ type heldUnitWrite struct {
 	review *changeReview
 }
 
-// unitWriteExempt reports whether a human's profile update applies without a second human. Only an
-// UPDATE of an existing profile can be exempt, and only by one of three proofs:
+// unitWriteExempt reports whether a human's profile update applies without a second human. Only an UPDATE of an
+// existing profile can be exempt, and only by one of three proofs:
 //
-//   - metadata only: every stored field other than the name is equal to the current row, including the
-//     base, the overlay and the overlay limits;
-//   - narrowing: the new effective profile is Leq the current effective one (composer.Leq, which
-//     carries the full git_pat dominance contract), and its member CPU and memory cap is no higher
-//     (memberCapOf);
+//   - metadata only: every stored field but the name equals the current row (base, overlay, overlay limits);
+//   - narrowing: the new effective profile is Leq the current effective one (composer.Leq, which carries the full
+//     git_pat dominance contract), and its member CPU and memory cap is no higher (memberCapOf);
 //   - envelope: a unit admin's edit strictly inside an envelope, within its root's walls (envelopeExempt).
 //
-// A re-parent that takes the unit out from under a lock its old parents hold is held too (a lock
-// removed from above, reparentDropsLocks), whichever proof would otherwise admit it.
-//
-// A write that changes the contact is held even when Leq holds: a contact is who a refused person is
-// told to ask, and nothing proves a new one is not a redirect. So is a rename that can change which
-// profile a person is given (renameMaySelect), whichever proof would otherwise admit it. Nothing else
-// is exempt.
+// A re-parent that takes the unit out from under a lock its old parents hold is held too (reparentDropsLocks),
+// whichever proof would otherwise admit it; so is a rename that can change which profile a person is given
+// (renameMaySelect). A write that changes the contact is held even when Leq holds: a contact is who a refused person
+// is told to ask, and nothing proves a new one is not a redirect. Nothing else is exempt.
 func (s *Server) unitWriteExempt(ctx context.Context, all []types.GovernanceUnit, p types.GovernanceUnit, res *ResolvedUnit) bool {
 	exempt, _ := s.unitWriteVerdict(ctx, all, p, res)
 	return exempt

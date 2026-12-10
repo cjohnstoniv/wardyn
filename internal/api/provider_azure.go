@@ -3,22 +3,18 @@
 
 package api
 
-// provider_azure.go is the azure_foundry arm of provider dispatch: a run that chose such a provider
-// reaches the row's endpoint on its OWNER's own Entra sign-in, redeemed by the control plane
-// (injection_azure.go) and attached by the proxy, so no key or token is ever in the sandbox.
+// provider_azure.go is the azure_foundry arm of provider dispatch: a run that chose such a provider reaches the row's
+// endpoint on its OWNER's own Entra sign-in, redeemed by the control plane and attached by the proxy, so no key or
+// token is in the sandbox. What dispatch authors for the lane, and why each piece is its own producer:
+//   - one injection grant for the endpoint host, pinned to the row's method-and-path set, whose snapshot names whose
+//     sign-in it is, for which row and audience;
+//   - the endpoint on the exact egress allowlist AND in ProxyConfig.MITMHosts: without the MITM entry the CONNECT
+//     would be a blind tunnel and nothing could be gated or injected;
+//   - ProxyConfig.AzureGates, the route gate that decides which calls and deployments may carry the token, and
+//     ProxyConfig.LLMChannelHosts, so the content scanner reads the host as the dialect it speaks.
 //
-// What dispatch authors for the lane, and why each piece is its own producer:
-//   - one injection grant for the endpoint host, pinned to the row's method-and-path set, whose
-//     snapshot names whose sign-in it is, for which row and for which audience;
-//   - the endpoint on the exact egress allowlist AND in ProxyConfig.MITMHosts: without the MITM entry
-//     the CONNECT would be a blind tunnel and nothing could be gated or injected;
-//   - ProxyConfig.AzureGates, the route gate that decides which calls and deployments may carry the
-//     token (internal/egress/proxy/azure_gate.go), and ProxyConfig.LLMChannelHosts, so the content
-//     scanner reads the host as the dialect it speaks.
-//
-// The endpoint is NEVER an LLMUpstreams entry. That map also feeds the proxy's gateway table, and a
-// gateway is a place /wardyn/llm/* forwards to: Azure there would carry the person's token to a
-// path and model nobody gated.
+// The endpoint is NEVER an LLMUpstreams entry: that map also feeds the proxy's gateway table, a place /wardyn/llm/*
+// forwards to, so Azure there would carry the person's token to a path and model nobody gated.
 
 import (
 	"cmp"

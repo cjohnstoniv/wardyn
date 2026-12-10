@@ -1,21 +1,18 @@
 // Copyright 2026 The Wardyn Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// "Needs you" (#2963): the run's agent asks a person to take over its desktop or terminal
-// (`wardyn needs-you <reason>`, raised as a human_takeover approval through the proxy). A person
-// takes over, drives what the agent already has while the agent waits, and hands back in one click.
-// The request is never approved or denied: its three verbs are here, behind the same entry rule as
-// an attach ticket (admitRunEntry), because taking over IS interactive entry.
+// "Needs you" (#2963): the run's agent asks a person to take over its desktop or terminal (`wardyn needs-you
+// <reason>`, raised as a human_takeover approval through the proxy). A person takes over, drives what the agent
+// already has, and hands back in one click. The request is never approved or denied: its three verbs are here, behind
+// the same entry rule as an attach ticket (admitRunEntry), because taking over IS interactive entry.
 //
-// Nothing here lets the run reach more. No credential is stored, brokered or handed to the agent;
-// the person types into the desktop or terminal the run already has, and what they type is never
-// recorded as input: the boot seed's cast is output only (wardyn-rec runs asciinema without
-// --stdin), so is the console terminal's session cast (attach.go), the desktop relay records the
-// sandbox's side only (uigateway_record.go), and every row below carries a closed set of keys. What
-// the terminal shows, echoed characters included, is output, and a recorded run keeps it:
-// recording.pause marks the gap, but no terminal recorder acts on recording_gap yet. A recorded
-// desktop keeps no screen frames from take over to hand back (PauseDesktopRecording) on the replica
-// that answers the take over, and a hand back on another replica ends it there over the live bus.
+// Nothing here lets the run reach more. No credential is stored, brokered or handed to the agent; the person types
+// into the run's own desktop or terminal, and what they type is never recorded as input: the boot seed's cast is
+// output only (wardyn-rec runs asciinema without --stdin), so is the console terminal's session cast, the desktop
+// relay records the sandbox's side only, and every row below carries a closed set of keys. What the terminal shows,
+// echoed characters included, is output a recorded run keeps: recording.pause marks the gap, but no terminal recorder
+// acts on recording_gap yet. A recorded desktop keeps no screen frames from take over to hand back
+// (PauseDesktopRecording) on the replica that takes over, and a hand back on another replica ends it on the live bus.
 package api
 
 import (

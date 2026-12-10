@@ -21,19 +21,15 @@ import (
 
 // startAgentOrIdle is dispatch's final phase, after the run is RUNNING.
 //
-// Interactive mode: skip the agent Exec AND the completion watcher. The
-// sandbox is RUNNING and idle (the container holds open), ready for a human to
-// `wardyn attach`. There is no agent process, so there is nothing for the
-// watcher to Wait on — starting it would have it observe an immediate Wait
-// failure (no tracked agent exec) and could prematurely terminate the run.
-// BYOI runtime preflight: a wrapped arbitrary base is guaranteed to carry the
-// runner tools (the wrap COPYs them), but may still lack a shell or the harness
-// CLI. Run `agent-run --selftest` and observe its exit — for a batch run, fail
-// CLOSED on nonzero (honest FAILED + audit, never a hang or a silent bad run);
-// for an interactive/login box, warn-only (a login box legitimately lacks repo
-// wiring and the human sees the shell regardless). Keyed off the wardyn-byoi/
-// image tag so convention/devcontainer runs are unaffected. Extracted verbatim
-// from dispatchRun.
+// Interactive mode: skip the agent Exec AND the completion watcher. The sandbox is RUNNING and idle (the container
+// holds open), ready for a human to `wardyn attach`. There is no agent process, so there is nothing for the watcher
+// to Wait on — starting it would have it observe an immediate Wait failure (no tracked agent exec) and could
+// prematurely terminate the run. BYOI runtime preflight: a wrapped arbitrary base is guaranteed to carry the runner
+// tools (the wrap COPYs them), but may still lack a shell or the harness CLI. Run `agent-run --selftest` and observe
+// its exit — for a batch run, fail CLOSED on nonzero (honest FAILED + audit, never a hang or a silent bad run); for
+// an interactive/login box, warn-only (a login box legitimately lacks repo wiring and the human sees the shell
+// regardless). Keyed off the wardyn-byoi/ image tag so convention/devcontainer runs are unaffected. Extracted
+// verbatim from dispatchRun.
 const mainProcessExecID = runner.MainProcessExecID
 
 // onAgentStarted, when non-nil, runs once the agent's Exec has succeeded: on an
