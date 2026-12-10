@@ -21,7 +21,7 @@ import { RUNNERS } from "../../wardyn/copy/runners";
 import { WORKLOAD_BINDINGS } from "../../wardyn/copy/workloads";
 import { useOperator } from "../../wardyn/operator-context";
 import { AddComputerBlock } from "../../wardyn/add-computer-block";
-import { useRovingRadio } from "../../wardyn/use-roving-radio";
+import { RadioGroup, RadioGroupItem } from "../../ui/radio-group";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
 import { Label } from "../../ui/label";
@@ -56,27 +56,19 @@ const FILTERS: { id: Filter; label: string }[] = [
 const COUNT = (n: number) => `${n} ${n === 1 ? "runner" : "runners"}`;
 
 function FilterGroup({ filter, onChange }: { filter: Filter; onChange: (f: Filter) => void }) {
-  const group = useRovingRadio(FILTERS.length, FILTERS.findIndex((f) => f.id === filter), (i) => onChange(FILTERS[i].id));
   return (
-    <div role="radiogroup" aria-label={RUNNERS.COL_STATE} className="flex gap-1.5" {...group.containerProps}>
-      {FILTERS.map((f, i) => {
-        const { tabIndex, radioRef } = group.itemProps(i);
-        return (
-          <button
-            key={f.id}
-            ref={radioRef}
-            tabIndex={tabIndex}
-            type="button"
-            role="radio"
-            aria-checked={filter === f.id}
-            onClick={() => onChange(f.id)}
-            className={`rounded-full border px-2.5 py-0.5 text-xs ${filter === f.id ? "border-primary text-foreground" : "border-border text-muted-foreground"}`}
-          >
-            {f.label}
-          </button>
-        );
-      })}
-    </div>
+    <RadioGroup aria-label={RUNNERS.COL_STATE} value={filter} onValueChange={(v) => onChange(v as Filter)} className="flex gap-1.5">
+      {FILTERS.map((f) => (
+        <RadioGroupItem
+          key={f.id}
+          variant="plain"
+          value={f.id}
+          className={`rounded-full border px-2.5 py-0.5 text-xs ${filter === f.id ? "border-primary text-foreground" : "border-border text-muted-foreground"}`}
+        >
+          {f.label}
+        </RadioGroupItem>
+      ))}
+    </RadioGroup>
   );
 }
 

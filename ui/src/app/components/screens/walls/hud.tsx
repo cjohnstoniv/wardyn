@@ -12,6 +12,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { WALLS_CITADEL as WC } from "../../wardyn/copy/walls-citadel";
 import { WALLS_POLISH as P } from "../../wardyn/copy/walls-polish";
 import { WALLS_VIEW as C } from "../../wardyn/copy/walls-view";
+import { RadioGroup, RadioGroupItem } from "../../ui/radio-group";
 import { runStateLabel } from "../../wardyn/primitives";
 import { shortRunId } from "../../wardyn/run-ref";
 import { HelpDialog, KBD, KEYS } from "./help";
@@ -144,14 +145,19 @@ export function HudBar({ scene, prefs, listView, setListView }: HudBarProps) {
           <button type="button" aria-pressed={prefs.reducedMotion} className={SWITCH} onClick={() => prefs.setReducedMotion(!prefs.reducedMotion)}>
             {C.REDUCED_MOTION}
           </button>
-          <div role="radiogroup" aria-label={C.QUALITY} className="flex items-center gap-1">
+          <RadioGroup
+            aria-label={C.QUALITY}
+            value={prefs.quality}
+            onValueChange={(q) => prefs.setQuality(q as WallsQuality)}
+            className="flex items-center gap-1"
+          >
             <span className="text-meta text-muted-foreground">{C.QUALITY}</span>
             {QUALITIES.map(({ q, label }) => (
-              <button key={q} type="button" role="radio" aria-checked={prefs.quality === q} className={SWITCH} onClick={() => prefs.setQuality(q)}>
+              <RadioGroupItem key={q} variant="plain" value={q} className={SWITCH}>
                 {label}
-              </button>
+              </RadioGroupItem>
             ))}
-          </div>
+          </RadioGroup>
           <button type="button" aria-pressed={listView} className={SWITCH} onClick={() => setListView(!listView)}>
             {C.LIST_VIEW}
           </button>

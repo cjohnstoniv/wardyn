@@ -5,7 +5,7 @@
 
 // The reason box stops at the server's 512-character bound (FUG-L725, FUG-L699).
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { unsavedSnapshot } from "../../lib/unsaved-registry";
 
@@ -85,17 +85,32 @@ describe("ReasonDialog", () => {
   it("makes the decision scope one Tab stop that the arrow keys move, skipping a disabled Always", async () => {
     open(false);
     const radio = (name: RegExp) => screen.getByRole("radio", { name });
+    // Held, because Radix moves focus on a timer and only checks while the arrow is still down.
+    const press = async (key: string, to: RegExp) => {
+      await userEvent.keyboard(`{${key}>}`);
+      await waitFor(() => expect(radio(to)).toHaveFocus());
+      await userEvent.keyboard(`{/${key}}`);
+    };
+    act(() => radio(/^This run/).focus());
     expect(radio(/^This run/)).toHaveAttribute("tabindex", "0");
     expect(radio(/^Once/)).toHaveAttribute("tabindex", "-1");
-    radio(/^This run/).focus();
-    await userEvent.keyboard("{ArrowRight}");
-    expect(radio(/^Until/)).toHaveFocus();
+    await press("ArrowRight", /^Until/);
     expect(radio(/^Until/)).toHaveAttribute("aria-checked", "true");
     // Always is disabled for a non-security operator: the next arrow wraps past it to Once.
-    await userEvent.keyboard("{ArrowRight}");
-    expect(radio(/^Once/)).toHaveFocus();
-    await userEvent.keyboard("{ArrowLeft}");
-    expect(radio(/^Until/)).toHaveFocus();
+    await press("ArrowRight", /^Once/);
+    await press("ArrowLeft", /^Until/);
+  });
+
+  // Without any explicit focus: Tab onto the group lands on the checked scope, and the next Tab leaves it.
+  it("Tab lands on the checked decision scope", async () => {
+    open(false);
+    const checked = screen.getByRole("radio", { checked: true });
+    for (let i = 0; i < 8 && document.activeElement !== checked; i++) await userEvent.tab();
+    expect(checked).toHaveFocus();
+    expect(checked).toHaveAttribute("tabindex", "0");
+    expect(screen.getByRole("radio", { name: /^Once/ })).toHaveAttribute("tabindex", "-1");
+    await userEvent.tab();
+    expect(within(screen.getByRole("radiogroup", { name: "Decision scope" })).queryAllByRole("radio").includes(document.activeElement as HTMLElement)).toBe(false);
   });
 
   it("does not let the Until time field's own arrow keys move the scope", async () => {

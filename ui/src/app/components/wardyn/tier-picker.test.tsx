@@ -8,7 +8,7 @@
 // barriers dialog. Mirrors the try-it states of the approved packet
 // (mock-08/tier-picker-1200-packet.html §2/§3).
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { allowedFromFloor, pickerShape, TierPicker, visibleTiers } from "./tier-picker";
 
@@ -104,15 +104,71 @@ describe("TierPicker — a real choice (two or more visible tiers)", () => {
     const onSelect = vi.fn();
     render(<TierPicker tiers={["CC1", "CC2", "CC3"]} selected="CC2" onSelect={onSelect} />);
     const group = screen.getByRole("radiogroup", { name: /barrier tier/i });
-    expect(within(group).getByRole("radio", { name: "Wall" })).toHaveAttribute("tabindex", "0");
-    expect(within(group).getByRole("radio", { name: "Fence" })).toHaveAttribute("tabindex", "-1");
-    expect(within(group).getByRole("radio", { name: "Vault" })).toHaveAttribute("tabindex", "-1");
+    const radio = (name: string) => within(group).getByRole("radio", { name });
+    act(() => radio("Wall").focus());
+    expect(radio("Wall")).toHaveAttribute("tabindex", "0");
+    expect(radio("Fence")).toHaveAttribute("tabindex", "-1");
+    expect(radio("Vault")).toHaveAttribute("tabindex", "-1");
 
-    within(group).getByRole("radio", { name: "Wall" }).focus();
-    await userEvent.keyboard("{ArrowDown}");
-    expect(onSelect).toHaveBeenLastCalledWith("CC3");
-    await userEvent.keyboard("{ArrowUp}");
-    expect(onSelect).toHaveBeenLastCalledWith("CC1");
+    // Held, because Radix moves focus on a timer and only checks while the arrow is still down. The mock never
+    // updates `selected`, so each arrow is relative to the focused row.
+    await userEvent.keyboard("{ArrowDown>}");
+    await waitFor(() => expect(onSelect).toHaveBeenLastCalledWith("CC3"));
+    await userEvent.keyboard("{/ArrowDown}");
+    expect(radio("Vault")).toHaveFocus();
+    await userEvent.keyboard("{ArrowUp>}");
+    // Wall is the checked row, so landing on it announces no change.
+    await waitFor(() => expect(radio("Wall")).toHaveFocus());
+    await userEvent.keyboard("{/ArrowUp}");
+    expect(onSelect).toHaveBeenCalledTimes(1);
+  });
+
+  // The rows hold About buttons that are not radios. Tab and Shift+Tab walk the page in DOM order, and the checked
+  // radio is the one radio stop; a plain Tab (no explicit focus) lands on it.
+  it("Tab lands on the checked radio, the next Tab reaches its About button, and Shift+Tab walks back out", async () => {
+    render(
+      <>
+        <button type="button">before</button>
+        <TierPicker tiers={["CC1", "CC2", "CC3"]} selected="CC1" onSelect={vi.fn()} />
+        <button type="button">after</button>
+      </>,
+    );
+    await userEvent.tab();
+    expect(screen.getByRole("button", { name: "before" })).toHaveFocus();
+    await userEvent.tab();
+    expect(screen.getByRole("radio", { name: "Fence" })).toHaveFocus();
+    await userEvent.tab();
+    expect(screen.getAllByRole("button", { name: /^about /i })[0]).toHaveFocus();
+    await userEvent.tab({ shift: true });
+    expect(screen.getByRole("radio", { name: "Fence" })).toHaveFocus();
+    await userEvent.tab({ shift: true });
+    expect(screen.getByRole("button", { name: "before" })).toHaveFocus();
+  });
+
+  it("with a middle tier checked, About buttons before it are still reached, in DOM order both ways", async () => {
+    render(
+      <>
+        <button type="button">before</button>
+        <TierPicker tiers={["CC1", "CC2", "CC3"]} selected="CC2" onSelect={vi.fn()} />
+        <button type="button">after</button>
+      </>,
+    );
+    const about = screen.getAllByRole("button", { name: /^about /i });
+    const order = [about[0], screen.getByRole("radio", { name: "Wall" }), about[1], about[2], screen.getByRole("button", { name: /compare/i })];
+    await userEvent.tab();
+    expect(screen.getByRole("button", { name: "before" })).toHaveFocus();
+    for (const el of order) {
+      await userEvent.tab();
+      expect(el).toHaveFocus();
+    }
+    await userEvent.tab();
+    expect(screen.getByRole("button", { name: "after" })).toHaveFocus();
+    for (const el of [...order].reverse()) {
+      await userEvent.tab({ shift: true });
+      expect(el).toHaveFocus();
+    }
+    await userEvent.tab({ shift: true });
+    expect(screen.getByRole("button", { name: "before" })).toHaveFocus();
   });
 
   it("Enter on a row's About button opens its popover and does not pick the tier", async () => {

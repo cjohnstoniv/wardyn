@@ -57,7 +57,7 @@ import { useOperator } from "../../wardyn/operator-context";
 import { Chip } from "../../wardyn/primitives";
 import { SavedElsewhereBanner } from "../../wardyn/saved-elsewhere-banner";
 import { useDiscardReload } from "../../wardyn/use-discard-reload";
-import { useRovingRadio } from "../../wardyn/use-roving-radio";
+import { RadioGroup, RadioGroupItem } from "../../ui/radio-group";
 import { useDeferredBusy } from "../../../lib/use-deferred-busy";
 import { ModelChips } from "./model-chips";
 import { LaptopRunnersSwitch } from "./model-provider-laptop";
@@ -552,7 +552,7 @@ function ProviderFields({
   const rows = Object.keys(draft.harnesses).map((id) => harnesses.find((h) => h.id === id) ?? { id, display: id });
   // E3's "How people sign in" toggle — the ONE field that reaches bedrock_bearer
   // (never a kind-step option of its own). A segmented radio group
-  // (role="radiogroup" Buttons over useRovingRadio, not a native radiogroup —
+  // (the shared RadioGroup with Button items, not a native radiogroup —
   // CONSOLE-RULES' precedent for a two-option choice with the mock's segmented
   // look).
   const operator = useOperator();
@@ -565,7 +565,6 @@ function ProviderFields({
     if (change === "to_paste") return people === 1 ? t.TO_PASTE_ONE : t.TO_PASTE(people);
     return undefined;
   })();
-  const signInGroup = useRovingRadio(2, sso ? 0 : 1, (i) => set({ kind: i === 0 ? "bedrock_sso" : "bedrock_bearer" }));
 
   if (isAzure(draft.kind)) return <AzureFields draft={draft} set={set} refused={refused} refusedAt={refusedAt} rows={rows} />;
 
@@ -573,32 +572,23 @@ function ProviderFields({
     <>
       {bedrock && (
         <Field label={PROVIDER_EDITOR.HOW_PEOPLE_SIGN_IN}>
-          <div role="radiogroup" aria-label={PROVIDER_EDITOR.HOW_PEOPLE_SIGN_IN} className="flex gap-2" {...signInGroup.containerProps}>
-            <Button
-              type="button"
-              role="radio"
-              aria-checked={sso}
-              size="sm"
-              variant={sso ? "secondary" : "outline"}
-              tabIndex={signInGroup.itemProps(0).tabIndex}
-              ref={signInGroup.itemProps(0).radioRef}
-              onClick={() => set({ kind: "bedrock_sso" })}
-            >
-              {AGENTS.MECHANISM_BEDROCK_SSO}
-            </Button>
-            <Button
-              type="button"
-              role="radio"
-              aria-checked={!sso}
-              size="sm"
-              variant={!sso ? "secondary" : "outline"}
-              tabIndex={signInGroup.itemProps(1).tabIndex}
-              ref={signInGroup.itemProps(1).radioRef}
-              onClick={() => set({ kind: "bedrock_bearer" })}
-            >
-              {AGENTS.MECHANISM_BEDROCK_BEARER}
-            </Button>
-          </div>
+          <RadioGroup
+            aria-label={PROVIDER_EDITOR.HOW_PEOPLE_SIGN_IN}
+            value={sso ? "bedrock_sso" : "bedrock_bearer"}
+            onValueChange={(v) => set({ kind: v as "bedrock_sso" | "bedrock_bearer" })}
+            className="flex gap-2"
+          >
+            <RadioGroupItem variant="plain" value="bedrock_sso" asChild>
+              <Button type="button" size="sm" variant={sso ? "secondary" : "outline"}>
+                {AGENTS.MECHANISM_BEDROCK_SSO}
+              </Button>
+            </RadioGroupItem>
+            <RadioGroupItem variant="plain" value="bedrock_bearer" asChild>
+              <Button type="button" size="sm" variant={!sso ? "secondary" : "outline"}>
+                {AGENTS.MECHANISM_BEDROCK_BEARER}
+              </Button>
+            </RadioGroupItem>
+          </RadioGroup>
         </Field>
       )}
 
