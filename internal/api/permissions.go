@@ -306,13 +306,13 @@ func validateCapabilityGrant(g *types.CapabilityGrant) error {
 // validateCapabilityGrant applies it at write and handleGetPermissions asks it of
 // STORED rows (grantView.Inert), so the marker cannot drift from the rule.
 //   - egress_host: proxy.ValidDomainEntry; ":port" is stored as its host.
-//   - workspace, policy: uuid.Parse, stored as .String() (capValueMatches
-//     compares that); unreadable is refused, other spellings are folded.
+//   - workspace, policy: uuid.Parse, stored as .String() (capValueMatches compares that); unreadable is refused.
 //   - secret, integration, workspace_provider: lowercased, then secretNameRE /
 //     integrationRefRE; the ASCII guard runs BEFORE the fold, so U+212A cannot
 //     land on an ASCII name. feature: the same fold, then the closed
 //     featureValues set (an unknown ALLOW is stored: stagedFeatureAllow).
-//   - agent, image: verbatim. "*" means every value (capValueMatches), exempt.
+//   - agent, image: verbatim ON PURPOSE (a BYOA agent id is not held to a catalog and an image tag may carry
+//     uppercase; folding would invent a form the resolver does not use). "*" means every value, exempt.
 func canonicalGrantValue(capability, value string) (string, error) {
 	v := strings.TrimSpace(value)
 	if v == "" {

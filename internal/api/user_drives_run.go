@@ -9,10 +9,10 @@
 // a door refusal is an authorization event a SIEM should see, while "no drive is allocated to you" is an unmet
 // precondition that would bury the real denials. Enabled but unmountable is an error, not a quiet launch: a run
 // that silently lacks its storage writes its work into a container layer deleted at teardown, so every arm REFUSES.
-// The resolved mount travels on dispatchParams beside the governance ceiling's dispatch-time input, NOT on the run
-// row (no migration): the create-then-dispatch window belongs to ONE launch, and re-resolving at dispatch is
-// impossible because the row carries only CreatedBy, not the identity resolution keys on. So revoking a grant does
-// not reach INTO a run already dispatching; it takes effect on the next run, as reassertCeilingDenies does.
+// The resolved mount travels on dispatchParams beside the governance ceiling's dispatch-time input, NOT on the run row
+// (no migration): the window belongs to ONE launch; re-resolving at dispatch is impossible (the row carries only CreatedBy,
+// not the identity resolution keys on), so a revoke takes effect on the next run, as reassertCeilingDenies does. A run
+// promoted from a pool queue replays the create fold (run_queue_start.go), so it resolves the drive again at that start.
 package api
 
 import (

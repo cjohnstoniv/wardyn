@@ -40,7 +40,8 @@ type revokeSessionsRequest struct {
 // principal's. Revocation only SUBTRACTS; tiers do not nest (a security admin's SSH key and attach ticket still stamp member); it
 // is no lockout: the cutoff is a TIMESTAMP so the target signs in again, and adminAuth (http.go) never consults revocations, so
 // the admin bearer break-glass survives even All. Pinned by TestSecurityAdminRevokesSuperAdmin.
-// "sessions_only" (oidc.CutSessions) ends browser sessions only; tokens and SSH keys do not self-heal.
+// "sessions_only" (oidc.CutSessions) ends browser sessions only: API tokens and SSH keys keep authenticating. A full
+// revoke costs re-minting them, since they do not self-heal.
 func (s *Server) handleRevokeSessions(w http.ResponseWriter, r *http.Request) {
 	var body revokeSessionsRequest
 	if !decodeStrict(w, r, &body) {

@@ -73,6 +73,8 @@ func gitBrokerSSHHosts() []string {
 // allow_all_egress. "Only route" is the only CONVENIENT route, not the only conceivable
 // one: NAME-based denies do not bind an IP LITERAL (docs/POLICIES.md); never restate it without that.
 func confineGitBrokerEgress(policy *types.RunPolicySpec, gitGrants map[string]uuid.UUID) []string {
+	// Denying the forge does not break the broker: handleGitBroker re-originates to it through the proxy transport
+	// after vetURL (the SSRF/private-IP guard), never through the policy evaluator.
 	if len(gitGrants) == 0 {
 		return nil
 	}

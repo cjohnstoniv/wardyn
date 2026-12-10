@@ -83,9 +83,9 @@ func (s *Server) routes() chi.Router {
 			// the verdict and the org's ceilings (approvals, audit verify, org allow/denylist, session and token revoke, observed-egress
 			// promotion, governance profiles) and never reach INTO a run, credential material or the host. It is not a rung below
 			// operatorOnly: the tiers overlap and do not nest, and a security admin's SSH key and attach ticket still stamp `member`.
-			// New routes default to operatorOnly. No capability kind reaches this tier (capAllowed / capGranted key on isOperator
-			// ALONE, capabilities.go), which is what makes /permissions delegable; revoke's {"all":true} arm may hit a super admin
-			// by design (TestSecurityAdminRevokesSuperAdmin).
+			// New routes default to operatorOnly. No capability kind reaches the admin tier: capAllowed / capGranted short-circuit on
+			// isOperator ALONE (capabilities.go), so a security admin is capability-bounded like a member, which is what makes
+			// /permissions delegable. Revoke's {"all":true} arm may hit a super admin by design (TestSecurityAdminRevokesSuperAdmin).
 			// WHY THE OPERATOR-TOPOLOGY READS ARE NOT HERE: GET /site-config, /sources and /sources/{id} carry a proxy password ref,
 			// a database-password key and a local_dir /srv path, i.e. credential material and the host; GET /base-images serves this
 			// tier prewrapped rows only. GET /workspaces{,/{id},/build,/observed-egress} and /workloads{,/{name}} WITHHOLD that axis

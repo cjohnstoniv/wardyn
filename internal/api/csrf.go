@@ -49,13 +49,13 @@ const (
 //lint:ignore ST1005 the text is the sentence the refused person reads
 var errCrossOriginRefused = errors.New(csrfRefusedBody)
 
-// sameOriginOrRefuse decides whether a cookie-authenticated request may change state:
-// nil allows, errCrossOriginRefused refuses (the caller answers 403). In order:
+// sameOriginOrRefuse decides whether a cookie-authenticated request may change state (nil allows; errCrossOriginRefused, 403). In order:
 //
 //  1. A non-mutating method (GET/HEAD/OPTIONS) is never refused.
 //  2. A PRESENT `Sec-Fetch-Site` other than `same-origin`/`none` refuses, checked FIRST: page
 //     script cannot set it. `same-site` refuses too: SameSite=Lax does not bind a sibling host.
-//  3. No Origin AND no Sec-Fetch-Site allows: a CLI/API client, the only open rule.
+//  3. No Origin AND no Sec-Fetch-Site allows: a CLI/API client, the only open rule. Browsers send one or the
+//     other on every mutating request, so this fallthrough is not reachable from a page.
 //  4. A PRESENT Origin must name r.Host or the OIDC redirect URL's host; anything else
 //     (malformed, opaque "null", host-less) is REFUSED, failing closed like originIsRequestHost.
 //
