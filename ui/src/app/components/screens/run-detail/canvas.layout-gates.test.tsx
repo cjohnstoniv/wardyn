@@ -71,7 +71,7 @@ vi.mock("../../../lib/api/approvals", () => ({
   approvals: { listApprovals: (...a: unknown[]) => listApprovalsMock(...a), approve: vi.fn(), deny: vi.fn() },
 }));
 
-import { HttpError } from "../../../lib/api/core";
+import { HttpError, setExpectedPrincipal } from "../../../lib/api/core";
 import { LiveApprovals } from "../../wardyn/live-approvals";
 import { makeApproval } from "../../../../test/factories";
 import { RUN_COCKPIT } from "../../wardyn/copy";
@@ -130,6 +130,10 @@ beforeEach(() => {
   getLayout.mockResolvedValue({ preset: "live", layout: [] });
   putLayout.mockResolvedValue({ preset: "live", layout: [] });
 });
+
+// OperatorProvider writes the confirmed person into a module-level value that nothing clears on unmount; put it back
+// so no test inherits another's identity.
+afterEach(() => setExpectedPrincipal(""));
 
 // The ssh tile's availability predicate must mirror ConnectSSHCard's own gate
 // (mayEnterRun, lib/run-entry.ts, #1476): the run's person, or an admin on a
@@ -301,6 +305,8 @@ describe("RunCanvas — the catalog offers only what can actually render", () =>
 describe("RunCanvas — a save that merely FAILED is not a deployment that cannot persist", () => {
   it("says the layout wasn't saved on a 500, keeps it through Done, and Retry repeats the write", async () => {
     const user = userEvent.setup();
+    // The write names the person this tab confirmed (OperatorProvider sets it in the shell).
+    setExpectedPrincipal("admin@example.com");
     putLayout.mockRejectedValue(new HttpError(500, "boom"));
     render(<RunCanvas ctx={ctx()} />);
     await screen.findByRole("heading", { name: "Egress" });
