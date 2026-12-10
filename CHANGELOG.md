@@ -49,6 +49,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - The audit action reference now documents the `secret.read` rows the Azure CLI and kubectl doors write (`source` `cli` and `purpose`).
 - The audit action reference and the threat model no longer say a restored backup keeps an erased credential unreadable. Only a credential row put back into the same database stays unreadable; a full backup taken before the erase also holds the person's key.
 - On a Docker runner, two revives of one run's proxy no longer overlap: the second waits for the first, so it cannot write off the decisions of the proxy the first is starting. A proxy stop that removes a proxy a revive started meanwhile now settles that proxy's decisions at once, and no laptop local model stays reachable from its addresses (#4712).
+- On Kubernetes, a run's explicit CPU or memory request is now shared between the agent and its extra containers the way their limits already were, so their summed requests no longer exceed it.
 - With several replicas, deleting a kept Mac machine or a Mac disk drive through a replica that does not hold the Mac runner's session now reaches the Mac at once, instead of answering that the Mac is offline and waiting for the next minute's sweep. A run that ends on such a replica now has its runner erase the run's resident secrets at once.
 
 ## [0.11.2] — 2026-12-09

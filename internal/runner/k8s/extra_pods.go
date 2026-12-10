@@ -74,7 +74,7 @@ func (d *Driver) buildExtraPod(agent, proxyPod *corev1.Pod, spec runner.SandboxS
 		Ports:           ports,
 		Env:             envVars(keep),
 		SecurityContext: agentSecurityContext(),
-		Resources:       resourceRequirements(runner.Resources{CPUMillis: c.CPUMillis, MemoryMiB: c.MemoryMiB, DiskMiB: spec.Resources.DiskMiB}),
+		Resources:       resourceRequirements(extraSizes(spec)[i]),
 	}}
 	from, to := reflect.ValueOf(agent.Spec.DeepCopy()).Elem(), reflect.ValueOf(&pod.Spec).Elem()
 	for _, name := range extraPodFences {
