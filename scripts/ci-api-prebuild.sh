@@ -2,7 +2,7 @@
 # Copyright 2026 The Wardyn Authors
 # SPDX-License-Identifier: Apache-2.0
 #
-# ci-api-prebuild.sh <workers> [--run R | --slices N] [go test build flags...]: compiles internal/api's test binary
+# ci-api-prebuild.sh <workers> [--run R | --slices N [--part I/P]] [go test build flags...]: compiles internal/api's test binary
 # once, so the job's next step finds it in the build cache, and measures it. That compile is the memory peak of every
 # job that builds it: its largest single process reached 15.3-15.7 GB of a 16 GB hosted runner (15,983 MB of RAM and
 # 11,263 MB of swap) in 28 measured compiles at GOMEMLIMIT=8GiB with DWARF off, the same as the 15.3-15.6 GB at 10GiB on
@@ -31,11 +31,17 @@
 #                another, slice-i.test, each with only slice i's tests, for the go job's every-test run.
 #                Expected: about 0.60 of the lines each, 12.7 GB at most under race and coverage. The N patterns are
 #                scripts/lib/test_slices.py's, so every test is selected by exactly one slice.
+#   --part I/P   with --slices: the N slices in P contiguous parts, one per job, and this job compiles only part I's
+#                (with N=4 and P=2, part 1 is slices 1-2 and part 2 is slices 3-4), so no job compiles more than
+#                ceil(N/P) binaries one after another. All N patterns are still written and checked, so the parts
+#                together select every test exactly once. Part 1 also runs every other package; the others run only
+#                their slices. slices.run lists this part's slices and others.run says yes or no, for
+#                scripts/test-report.sh; all.list is then the names this part's slices select.
 # Either way each binary must list exactly the tests the tool kept, or the step fails: a dropped test never goes
 # unseen. With no mode the package is compiled whole, for callers outside this change. With
 # WARDYN_TEST_REPORT_SPLIT_BIN set, that binary is written there and kept; otherwise it goes to $RUNNER_TEMP and is deleted.
 set -euo pipefail
-usage() { echo "usage: ci-api-prebuild.sh <workers> [--run R | --slices N] [go test build flags...]" >&2; exit 2; }
+usage() { echo "usage: ci-api-prebuild.sh <workers> [--run R | --slices N [--part I/P]] [go test build flags...]" >&2; exit 2; }
 workers=${1:-}
 [ -n "$workers" ] || usage
 shift
@@ -43,6 +49,14 @@ mode="" modearg=""
 case "${1:-}" in
   --run | --slices) mode="$1" modearg="${2:-}"; [ -n "$modearg" ] || usage; shift 2 ;;
 esac
+part=""
+if [ "$mode" = --slices ] && [ "${1:-}" = --part ]; then
+  part="${2:-}"
+  [[ "$modearg" =~ ^[1-9][0-9]*$ && "$part" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || usage
+  shift 2
+  [ "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}" ] && [ "${BASH_REMATCH[2]}" -le "$modearg" ] \
+    || { echo "::error::--part $part needs 1 <= I <= P <= $modearg slices" >&2; exit 2; }
+fi
 flags=("$@")
 tmp="${RUNNER_TEMP:-/tmp}"
 out="${WARDYN_TEST_REPORT_SPLIT_BIN:-$tmp/api.test}"
@@ -122,21 +136,33 @@ case "$mode" in
     n="$modearg"
     dir="${WARDYN_TEST_REPORT_SPLIT_DIR:?--slices needs WARDYN_TEST_REPORT_SPLIT_DIR}"
     mkdir -p "$dir" "$tmp/api-slices"
+    rm -f "$dir/slices.run" "$dir/others.run"
+    # The slices this job compiles: all N, or part I of P's contiguous run of them.
+    first=1 last="$n" pi=1 pp=1
+    if [ -n "$part" ]; then
+      pi="${part%/*}" pp="${part#*/}"
+      first=$(( (pi - 1) * n / pp + 1 )) last=$(( pi * n / pp ))
+    fi
     overlay -list > "$dir/static.list"
     python3 -I scripts/lib/test_slices.py split "$n" < "$dir/static.list" > "$dir/slices.re"
     [ "$(wc -l < "$dir/slices.re")" = "$n" ] || { echo "::error::test_slices.py gave $(wc -l < "$dir/slices.re") patterns, wanted $n"; exit 1; }
     : > "$dir/all.list.unsorted"
     expected="$tmp/api-slices/expected.all"
     : > "$expected"
+    mine="$tmp/api-slices/expected.mine"
+    : > "$mine"
     for i in $(seq 1 "$n"); do
       ov="$tmp/api-slices/ov-$i"
       mkdir -p "$ov"
       overlay -keep "$(sed -n "${i}p" "$dir/slices.re")" -out "$ov"
       [ -s "$ov/expected.list" ] || { echo "::error::slice $i of $n has no expected.list: its pattern was not applied"; exit 1; }
+      cat "$ov/expected.list" >> "$expected"
+      # Another part's slice: its pattern is checked here and below, and its binary is that part's job's.
+      [ "$i" -ge "$first" ] && [ "$i" -le "$last" ] || continue
+      cat "$ov/expected.list" >> "$mine"
       compile "internal/api test compile, slice $i of $n" "$dir/slice-$i.test" "-overlay=$ov/overlay.json" || { free -m; df -h /; exit 1; }
       same_list "$dir/slice-$i.test" "$ov/kept.list"
       cat "$tmp/api-list/got" >> "$dir/all.list.unsorted"
-      cat "$ov/expected.list" >> "$expected"
     done
     free -m; df -h /
     # Every name selected by exactly one slice, and none lost between the tool and Go's own list.
@@ -146,10 +172,23 @@ case "$mode" in
     LC_ALL=C sort "$dir/static.list" > "$tmp/api-slices/static.sorted"
     miss="$(LC_ALL=C comm -13 "$tmp/api-slices/expected.sorted" "$tmp/api-slices/static.sorted" | paste -sd' ' -)"
     [ -z "$miss" ] || { echo "::error title=a test is in no slice::$miss"; exit 1; }
-    LC_ALL=C sort -u "$dir/all.list.unsorted" > "$dir/all.list"
-    rm -f "$dir/all.list.unsorted"
-    miss="$(LC_ALL=C comm -3 "$dir/all.list" "$tmp/api-slices/static.sorted" | paste -sd' ' -)"
-    [ -z "$miss" ] || { echo "::error title=the slice binaries do not list every test, or list one the source lacks::$miss"; exit 1; }
+    if [ -z "$part" ]; then
+      LC_ALL=C sort -u "$dir/all.list.unsorted" > "$dir/all.list"
+      rm -f "$dir/all.list.unsorted"
+      miss="$(LC_ALL=C comm -3 "$dir/all.list" "$tmp/api-slices/static.sorted" | paste -sd' ' -)"
+      [ -z "$miss" ] || { echo "::error title=the slice binaries do not list every test, or list one the source lacks::$miss"; exit 1; }
+    else
+      # A part's binaries also list another part's tests that a kept test names, which no pattern of this part
+      # selects, so all.list is what this part's patterns select, and each of its names must be in its binaries.
+      LC_ALL=C sort -u "$mine" > "$dir/all.list"
+      LC_ALL=C sort -u "$dir/all.list.unsorted" > "$tmp/api-slices/got.sorted"
+      rm -f "$dir/all.list.unsorted"
+      miss="$(LC_ALL=C comm -23 "$dir/all.list" "$tmp/api-slices/got.sorted" | paste -sd' ' -)"
+      [ -z "$miss" ] || { echo "::error title=part $part's slice binaries do not list every test its slices select::$miss"; exit 1; }
+      seq "$first" "$last" > "$dir/slices.run"
+      if [ "$pi" = 1 ]; then echo yes > "$dir/others.run"; else echo no > "$dir/others.run"; fi
+      echo "part $part: slices $first-$last of $n, $(wc -l < "$dir/all.list") tests selected; every other package runs in part 1/$pp"
+    fi
     ;;
   *)
     rc=0

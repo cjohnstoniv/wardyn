@@ -29,6 +29,9 @@
 # `-test.run` pattern per line, so N is its line count), all.list (every top-level test) and slice-<i>.test, each binary
 # built with this run's build and coverage flags and holding only slice i's tests. Every name in all.list must be
 # selected by exactly one slice and must report an outcome there (scripts/lib/test_slices.py), or the suite fails.
+# A directory from `--slices N --part I/P` (ci.yml's go legs, one job per part) also holds slices.run, the slices this
+# part runs (only those binaries exist), and others.run: yes runs every other package beside them, no runs only the
+# slices. all.list is then the names this part selects, and the skip floors leave a name another part runs to that part.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -46,7 +49,20 @@ if [ -n "$SPLIT_DIR" ]; then
   SPLIT_DIR="$(cd "$SPLIT_DIR" && pwd)"
   [ -s "$SPLIT_DIR/slices.re" ] && [ -s "$SPLIT_DIR/all.list" ] || split_die "$SPLIT_DIR has no slices.re or all.list (did the prebuild run?)"
   SPLIT_N="$(wc -l < "$SPLIT_DIR/slices.re")"
-  for i in $(seq 1 "$SPLIT_N"); do
+  # The slices this run runs, and whether every other package runs beside them: all of them and yes, or one part's.
+  SPLIT_RUN="$(seq 1 "$SPLIT_N")" SPLIT_OTHERS=yes SPLIT_PART=0
+  if [ -e "$SPLIT_DIR/slices.run" ] || [ -e "$SPLIT_DIR/others.run" ]; then
+    SPLIT_PART=1
+    SPLIT_RUN="$(cat "$SPLIT_DIR/slices.run" 2>/dev/null)" || split_die "$SPLIT_DIR has others.run but no slices.run"
+    SPLIT_OTHERS="$(cat "$SPLIT_DIR/others.run" 2>/dev/null)" || split_die "$SPLIT_DIR has slices.run but no others.run"
+    case "$SPLIT_OTHERS" in yes | no) ;; *) split_die "$SPLIT_DIR/others.run is '$SPLIT_OTHERS', not yes or no" ;; esac
+    [ -n "$SPLIT_RUN" ] || split_die "$SPLIT_DIR/slices.run is empty"
+    for i in $SPLIT_RUN; do
+      [[ "$i" =~ ^[1-9][0-9]*$ ]] && [ "$i" -le "$SPLIT_N" ] || split_die "$SPLIT_DIR/slices.run names slice '$i' of $SPLIT_N"
+    done
+    [ -s "$SPLIT_DIR/static.list" ] || split_die "$SPLIT_DIR has no static.list, which a part's skip floors read"
+  fi
+  for i in $SPLIT_RUN; do
     [ -x "$SPLIT_DIR/slice-$i.test" ] || split_die "$SPLIT_DIR/slice-$i.test is not an executable test binary (did the prebuild run?)"
   done
   command -v python3 >/dev/null 2>&1 || split_die "python3 is needed to split $SPLIT_PKG"
@@ -66,7 +82,11 @@ if [ -n "$SPLIT_DIR" ]; then
   grep -qxF "$SPLIT_PKG" <<<"$split_pkgs" || split_die "$SPLIT_PKG is not one of this run's packages"
   mapfile -t split_rest < <(grep -vxF "$SPLIT_PKG" <<<"$split_pkgs")
   [ "${#split_rest[@]}" -gt 0 ] || split_die "no package is left to run beside $SPLIT_PKG"
-  PKGS=("${split_args[@]}" "${split_rest[@]}")
+  if [ "$SPLIT_OTHERS" = yes ]; then
+    PKGS=("${split_args[@]}" "${split_rest[@]}")
+  else
+    PKGS=("${split_args[@]}" "$SPLIT_PKG")
+  fi
   SPLIT_PKGDIR="$(go list -f '{{.Dir}}' ${split_tags:+-tags "$split_tags"} "$SPLIT_PKG")" || split_die "go list $SPLIT_PKG failed"
 fi
 
@@ -137,20 +157,26 @@ else
   cp "$SPLIT_DIR/all.list" "$OUT/split-all.list"
   mapfile -t split_re < "$SPLIT_DIR/slices.re"
   [ "${#split_re[@]}" = "$SPLIT_N" ] || { echo ">> SPLIT: wanted $SPLIT_N slice patterns, got ${#split_re[@]}" >&2; exit 1; }
-  for i in $(seq 1 "$SPLIT_N"); do
+  for i in $SPLIT_RUN; do
     (cd "$SPLIT_PKGDIR" && "$SPLIT_DIR/slice-$i.test" -test.list="${split_re[$((i - 1))]}") > "$OUT/split-$i.list" \
       || { echo ">> SPLIT: $SPLIT_DIR/slice-$i.test -test.list failed" >&2; exit 1; }
   done
-  if [ "${WARDYN_TEST_REPORT_COVER:-1}" = "0" ]; then
+  split_pids=()
+  if [ "$SPLIT_OTHERS" = no ]; then
+    # Only the slices: their streams and profiles are the whole report.
+    rm -f "$OUT/cover.out" "$OUT/coverage.html" "$OUT/coverage-func.txt"
+    : > "$OUT/test-output.json"
+  elif [ "${WARDYN_TEST_REPORT_COVER:-1}" = "0" ]; then
     rm -f "$OUT/cover.out" "$OUT/coverage.html" "$OUT/coverage-func.txt"
     go test -json -timeout 40m ${SKIP_ARGS[@]+"${SKIP_ARGS[@]}"} "${PKGS[@]}" > "$OUT/test-output.json" &
+    split_pids+=("$!")
   else
     go test -json -timeout 40m -covermode=atomic -coverprofile="$OUT/cover.out" -coverpkg=./... ${SKIP_ARGS[@]+"${SKIP_ARGS[@]}"} "${PKGS[@]}" > "$OUT/test-output.json" &
+    split_pids+=("$!")
   fi
-  split_pids=("$!")
   split_gcd=()
   split_path="$(go env GOROOT)/bin:$PATH"
-  for i in $(seq 1 "$SPLIT_N"); do
+  for i in $SPLIT_RUN; do
     gcd="$(mktemp -d)"
     split_gcd+=("$gcd")
     flags=(-test.v=test2json -test.paniconexit0 -test.timeout=40m -test.run="${split_re[$((i - 1))]}")
@@ -163,13 +189,14 @@ else
   GO_EXIT=0
   for p in "${split_pids[@]}"; do wait "$p" || GO_EXIT=1; done
   rm -rf "${split_gcd[@]}"
-  for i in $(seq 1 "$SPLIT_N"); do
+  for i in $SPLIT_RUN; do
     cat "$OUT/split-$i.json" >> "$OUT/test-output.json"
     if [ "${WARDYN_TEST_REPORT_COVER:-1}" != "0" ]; then
       f="$OUT/split-$i.cover.out"
       if [ -s "$f" ] && [ "$(head -1 "$f")" = "mode: atomic" ]; then
         # go test's own merge: every profile after the first loses its mode line (cmd/go/internal/test/cover.go).
-        [ ! -s "$OUT/cover.out" ] || tail -n +2 "$f" >> "$OUT/cover.out"
+        # A part that runs only its slices has no go test profile, so its first slice's is the first profile.
+        if [ -s "$OUT/cover.out" ]; then tail -n +2 "$f" >> "$OUT/cover.out"; elif [ "$SPLIT_OTHERS" = no ]; then cp "$f" "$OUT/cover.out"; fi
       else
         echo ">> SPLIT: slice $i of $SPLIT_PKG wrote no atomic coverage profile" >&2
         GO_EXIT=1
@@ -184,8 +211,12 @@ else
     case "$name" in */*) ;; *) echo "$name" >> "$OUT/split-skipped.list" ;; esac
   done
   split_pairs=()
-  for i in $(seq 1 "$SPLIT_N"); do split_pairs+=("$OUT/split-$i.list,$OUT/split-$i.json"); done
-  echo ">> $SPLIT_PKG as $SPLIT_N slices of the binaries in $SPLIT_DIR"
+  for i in $SPLIT_RUN; do split_pairs+=("$OUT/split-$i.list,$OUT/split-$i.json"); done
+  if [ "$SPLIT_PART" = 1 ]; then
+    echo ">> $SPLIT_PKG as slices $(echo $SPLIT_RUN) of $SPLIT_N of the binaries in $SPLIT_DIR (the other slices run in another job); every other package: $SPLIT_OTHERS"
+  else
+    echo ">> $SPLIT_PKG as $SPLIT_N slices of the binaries in $SPLIT_DIR"
+  fi
   python3 -I "$ROOT/scripts/lib/test_slices.py" check "$OUT/split-all.list" "$OUT/split-skipped.list" "${split_pairs[@]}" \
     || GO_EXIT=1
   rm -f "$OUT"/split-*.json
@@ -501,6 +532,22 @@ if [ -z "${WARDYN_TEST_REPORT_SKIP_FLOOR:-}" ]; then
     REQUIRE_ALL="$REQUIRE_ALL TestForwardRefusesMacScreenSharingPorts TestForwardDialsLoopbackOnly"
   fi
 fi
+# One part of a split (SPLIT_PART=1) runs only its own slices of $SPLIT_PKG, and only the part with others.run=yes runs
+# the other packages, so a must-pass test another part runs is that part's floor, not this one's.
+# split_elsewhere <top-level name>: true when another part runs it.
+split_elsewhere() {
+  [ "${SPLIT_PART:-0}" = 1 ] || return 1
+  ! grep -qxF "$1" "$OUT/split-all.list" || return 1
+  [ "$SPLIT_OTHERS" = no ] || grep -qxF "$1" "$SPLIT_DIR/static.list"
+}
+if [ "${SPLIT_PART:-0}" = 1 ] && [ -n "$REQUIRE_ALL" ]; then
+  split_req_kept="" split_req_moved=""
+  for n in $REQUIRE_ALL; do
+    if split_elsewhere "${n%%/*}"; then split_req_moved="$split_req_moved $n"; else split_req_kept="${split_req_kept:+$split_req_kept }$n"; fi
+  done
+  [ -z "$split_req_moved" ] || echo ">> skip floor: required by name in the part that runs them:$split_req_moved"
+  REQUIRE_ALL="$split_req_kept"
+fi
 if [ -n "$REQUIRE_ALL" ] && [ -s "$OUT/test-output.json" ]; then
   REQUIRE_PASS="^(${REQUIRE_ALL// /|})\$"
   # go test -json emits one event per line. REQUIRE_ALL here always names a
@@ -581,9 +628,18 @@ if [ "$DECLARE_FLOOR" = "1" ] && [ -s "$OUT/test-output.json" ]; then
   }
   MARKED="$(marked)"
   EXPECTED="$( { source_probes; echo "$MARKED"; } | grep . | sort -u)"
+  split_probes_moved=""
+  if [ "${SPLIT_PART:-0}" = 1 ]; then
+    # $SPLIT_PKG's marked probes that another part's slices select: that part's floor proves them.
+    split_probes_moved="$(awk -v p="$SPLIT_PKG" 'NR == FNR { mine[$1]; next } $1 == p && !($2 in mine)' \
+      "$OUT/split-all.list" <(echo "$EXPECTED"))"
+    EXPECTED="$(comm -23 <(echo "$EXPECTED") <(echo "$split_probes_moved" | sort -u) | grep . || true)"
+  fi
   PROVEN="$(comm -12 <(outcome pass) <(echo "$MARKED"))"
   MISSING="$(comm -23 <(echo "$EXPECTED") <(echo "$PROVEN"))"
-  if [ -z "$EXPECTED" ]; then
+  if [ -z "$EXPECTED" ] && [ -n "$split_probes_moved" ]; then
+    echo ">> skip floor: no probe marked in this part; its $(wc -l <<<"$split_probes_moved" | tr -d ' ') in $SPLIT_PKG run in another part"
+  elif [ -z "$EXPECTED" ]; then
     echo ">> SKIP FLOOR: no package suite '$SUITE' tested calls testfloor.Mark(t, \"$SUITE\")." >&2
     echo ">> Those probes are the falsifiable proof a real invariant holds; a suite with none marked" >&2
     echo ">> is a floor that got silently emptied, not a suite with nothing to check." >&2

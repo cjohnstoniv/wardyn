@@ -252,27 +252,50 @@ jobs:
   # missing one, runs the full suites. The lint leg always runs in full: it
   # carries the console's ESLint.
   go:
-    name: go (${{ matrix.suite }})
+    name: go (${{ matrix.suite }}, ${{ matrix.part }}/2)
     needs: changes
     if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
-    # 120: at least twice the longest successful leg, 55.2 minutes (go (k8s) on run 46699631720, the
-    # 0.11.0-rc.10 candidate). The 60 completed runs before it, measured 2026-12-01 with docs/REPO-CI.md's
-    # recipe, peaked at 54.3. All three legs ran out at 55 on an earlier rc.10 train run.
+    # 120. Measured with all four internal/api slice compiles in one leg (CI 48182754322, 2026-12-08): unit 74.3 minutes
+    # (50.5 prebuild, 22.9 make), k8s 99.4 (69.6, 27.4), docker 112.2 (77.5, 33.1); lane-check's unit leg 114.6. Each suite
+    # now runs in two parts of two compiles each (part 1 also runs every other package). Expected, not yet measured:
+    # part 1 at about unit 49, k8s 64, docker 75 (2 x the slice compile + that suite's make step + about 2 of setup), part 2
+    # less. Before the slices (0.11.0-rc.10, run 46699631720) the longest leg took 55.2.
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
+        # Each suite in two parts: part P compiles and runs internal/api's slices 2P-1 and 2P (scripts/ci-api-prebuild.sh
+        # --part), and part 1 also runs every other package, so each test runs once per suite. `build` merges the two
+        # parts' coverage profiles.
         include:
           - suite: unit
+            part: 1
+            target: test-report
+            tags: ''
+            build: -race -covermode=atomic -coverpkg=./...
+          - suite: unit
+            part: 2
             target: test-report
             tags: ''
             build: -race -covermode=atomic -coverpkg=./...
           - suite: docker
+            part: 1
+            target: test-report-docker
+            tags: docker
+            build: -race -tags docker -covermode=atomic -coverpkg=./...
+          - suite: docker
+            part: 2
             target: test-report-docker
             tags: docker
             build: -race -tags docker -covermode=atomic -coverpkg=./...
           - suite: k8s
+            part: 1
+            target: test-report-k8s
+            tags: docker,k8s
+            build: -race -tags docker,k8s -covermode=atomic -coverpkg=./...
+          - suite: k8s
+            part: 2
             target: test-report-k8s
             tags: docker,k8s
             build: -race -tags docker,k8s -covermode=atomic -coverpkg=./...
@@ -325,8 +348,10 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/.cache/golangci-lint
-          key: go-${{ matrix.suite }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ github.run_id }}
+          key: go-${{ matrix.suite }}-${{ matrix.part }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ github.run_id }}
           restore-keys: |
+            go-${{ matrix.suite }}-${{ matrix.part }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-${{ matrix.suite }}-${{ matrix.part }}-${{ runner.os }}-
             go-${{ matrix.suite }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
             go-${{ matrix.suite }}-${{ runner.os }}-
       # The coverage compile of internal/api is the job's memory peak, near all of the hosted runner's memory;
@@ -357,12 +382,13 @@ jobs:
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures). The step
           # that reuses this build sets the same GOFLAGS; with any other value it compiles the package again.
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
-          # Four binaries, compiled one after another, each with only one slice's tests: about 0.6 of internal/api's
-          # test lines at a time, so 12.7 GB at most under race and coverage, against the 15.3-15.7 GB of the one binary
-          # of every test (expected from the line counts, not yet measured; this step's notices and vmstat lines are what
-          # will show it). The next step runs them as four slices beside the other packages (scripts/test-report.sh).
+          # Four slice binaries, each with only one slice's tests, in two parts: this leg compiles its part's two, one
+          # after another (slices 1-2 or 3-4), and the leg of the other part compiles the other two. Each compile is
+          # one at a time, as before: 12-20 min and 15.3-15.7 GB each, measured on 2026-12-08/09 (CI 48182754322, lane-check
+          # 48240632965).
+          # The next step runs them as slices, part 1 beside the other packages (scripts/test-report.sh).
           WARDYN_TEST_REPORT_SPLIT_DIR: ${{ runner.temp }}/api-slices
-        run: mkdir -p "$WARDYN_TEST_REPORT_SPLIT_DIR" && scripts/ci-api-prebuild.sh 2 --slices 4 ${{ matrix.build }}
+        run: mkdir -p "$WARDYN_TEST_REPORT_SPLIT_DIR" && scripts/ci-api-prebuild.sh 2 --slices 4 --part ${{ matrix.part }}/2 ${{ matrix.build }}
       - name: make ${{ matrix.target }}
         if: needs.changes.outputs.backend != 'false'
         run: make ${{ matrix.target }}
@@ -370,7 +396,7 @@ jobs:
           PUPPETEER_SKIP_DOWNLOAD: '1'
           # The same GOFLAGS as the prebuild above, so this step reuses its internal/api build.
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
-          # internal/api runs as four slices of the prebuilt binaries beside the other packages (scripts/test-report.sh).
+          # internal/api runs as this part's two slices of the prebuilt binaries, part 1 beside the other packages (scripts/test-report.sh).
           WARDYN_TEST_REPORT_SPLIT_DIR: ${{ runner.temp }}/api-slices
           WARDYN_TEST_REPORT_SPLIT_PKG: github.com/cjohnstoniv/wardyn/internal/api
           # The OpenSSH and curl interop tests fail, not skip, where their tool is missing or too old: the ubuntu-26.04
@@ -384,7 +410,7 @@ jobs:
       # matching, and <pkg> is the worktree's module path plus /cmd/wardyn. lane-check.yml's unit job carries
       # the same step, as its job must equal this one.
       - name: Forward-port version tests at each tag merge
-        if: ${{ matrix.suite == 'unit' && github.event_name == 'pull_request' && (github.base_ref == 'main' || startsWith(github.base_ref, 'release/')) && startsWith(github.head_ref, 'train/') }}
+        if: ${{ matrix.suite == 'unit' && matrix.part == 1 && github.event_name == 'pull_request' && (github.base_ref == 'main' || startsWith(github.base_ref, 'release/')) && startsWith(github.head_ref, 'train/') }}
         timeout-minutes: 15
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -440,12 +466,15 @@ jobs:
         if: needs.changes.outputs.backend == 'false'
         env:
           TAGS: ${{ matrix.tags }}
+          PART: ${{ matrix.part }}
           # internal/api is a guard package, and this leg has no prebuild: the same soft heap limit as the prebuilds,
           # and internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures).
           GOMEMLIMIT: "8GiB"
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
         run: |
           set -euo pipefail
+          # The guard packages run once per suite, in part 1.
+          [ "$PART" = 1 ] || { echo "part $PART: the guard packages run in part 1"; exit 0; }
           rc=0
           files="$(git grep -l -E '"(\.\./)*(docs|threatmodel|ui|\.github)[/"]|CHANGELOG\.md|RELEASING\.md|AGENTS\.md|\.md["`]' -- '*_test.go')" || rc=$?
           [ "$rc" -le 1 ] || exit "$rc"
@@ -471,7 +500,7 @@ jobs:
         if: always() && needs.changes.outputs.backend != 'false'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: go-test-reports-${{ matrix.suite }}
+          name: go-test-reports-${{ matrix.suite }}-${{ matrix.part }}
           path: test/reports/go/${{ matrix.suite }}/**
           overwrite: true
           if-no-files-found: error
@@ -491,7 +520,7 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/.cache/golangci-lint
-          key: go-${{ matrix.suite }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ github.run_id }}
+          key: go-${{ matrix.suite }}-${{ matrix.part }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ github.run_id }}
 
   # The lint leg, a job of its own that is still reported as `go (lint)`. In the
   # `go` matrix its result could not be read before the slowest test leg ended,
@@ -717,17 +746,29 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Download the three suites' profiles
+      - name: Download the three suites' profiles (two parts each)
         if: needs.changes.outputs.backend != 'false'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: go-test-reports-*
           path: test/reports/go
       # download-artifact puts each artifact in a directory named after it; the
-      # union reads test/reports/go/<suite>/, where `make cover-check` writes it.
-      - name: Put each profile where the union reads it
+      # union reads test/reports/go/<suite>/cover.out, where `make cover-check` writes it.
+      # A suite's two parts ran disjoint tests, so its profile is the two parts'
+      # blocks in one file, as go test writes one for several packages: the union
+      # (scripts/cover-union.sh) sums a block's counts across lines.
+      - name: Put each suite's two profiles where the union reads it
         if: needs.changes.outputs.backend != 'false'
-        run: for s in unit docker k8s; do mv "test/reports/go/go-test-reports-$s" "test/reports/go/$s"; done
+        run: |
+          set -euo pipefail
+          for s in unit docker k8s; do
+            a="test/reports/go/go-test-reports-$s-1/cover.out" b="test/reports/go/go-test-reports-$s-2/cover.out"
+            for f in "$a" "$b"; do
+              [ "$(head -1 "$f" 2>/dev/null)" = "mode: atomic" ] || { echo "::error::$f is missing or not an atomic coverage profile"; exit 1; }
+            done
+            mkdir -p "test/reports/go/$s"
+            { cat "$a"; tail -n +2 "$b"; } > "test/reports/go/$s/cover.out"
+          done
       # The same floor and union `make cover-check` enforces locally, over the
       # profiles the legs produced (scripts/cover-union.sh documents what counts).
       - name: Enforce the union coverage floor

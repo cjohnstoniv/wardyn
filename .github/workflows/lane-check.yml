@@ -1,6 +1,6 @@
 name: Lane check
 
-# A lane head's own hosted run, before it joins a train: go (lint), go (unit) and the store and race Postgres shards,
+# A lane head's own hosted run, before it joins a train: go (lint), go (unit, 1/2 and 2/2) and the store and race Postgres shards,
 # each step copied from ci.yml (scripts/test-repo-guards-release.sh guard 35 holds the copies equal).
 # Dispatch only, on a lane/* branch: `gh workflow run lane-check.yml --ref lane/<name>`. GitHub dispatches a workflow
 # only once its file is on the default branch, and runs the copy on the dispatched ref. Caches are restored, never saved.
@@ -166,16 +166,25 @@ jobs:
           PUPPETEER_SKIP_DOWNLOAD: '1'
 
   unit:
-    name: go (unit)
+    name: go (unit, ${{ matrix.part }}/2)
     if: startsWith(github.ref, 'refs/heads/lane/') && !inputs.sandbox_qual && !inputs.tetragon_qual
     runs-on: ubuntu-26.04
-    # 120, the cap of ci.yml's go matrix (its longest leg, go (k8s), took 55.2 minutes; its unit leg 54.3; lane runs so far 37.4).
+    # 120, the cap of ci.yml's go matrix. Measured with four slice compiles in one job: 114.6 minutes (lane-check
+    # 48240632965, 2026-12-09: 79.4 prebuild, 34.2 make). Expected, not yet measured, with two per part: about 76
+    # for part 1 (2 x 20 compile + 34 make) and less for part 2, which runs no other package.
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
+        # ci.yml's unit leg, in its two parts (see its go job).
         include:
           - suite: unit
+            part: 1
+            target: test-report
+            tags: ''
+            build: -race -covermode=atomic -coverpkg=./...
+          - suite: unit
+            part: 2
             target: test-report
             tags: ''
             build: -race -covermode=atomic -coverpkg=./...
@@ -228,8 +237,10 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/.cache/golangci-lint
-          key: go-${{ matrix.suite }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ github.run_id }}
+          key: go-${{ matrix.suite }}-${{ matrix.part }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ github.run_id }}
           restore-keys: |
+            go-${{ matrix.suite }}-${{ matrix.part }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-${{ matrix.suite }}-${{ matrix.part }}-${{ runner.os }}-
             go-${{ matrix.suite }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
             go-${{ matrix.suite }}-${{ runner.os }}-
       # The coverage compile of internal/api is the job's memory peak, near all of the hosted runner's memory;
@@ -259,19 +270,20 @@ jobs:
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures). The step
           # that reuses this build sets the same GOFLAGS; with any other value it compiles the package again.
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
-          # Four binaries, compiled one after another, each with only one slice's tests: about 0.6 of internal/api's
-          # test lines at a time, so 12.7 GB at most under race and coverage, against the 15.3-15.7 GB of the one binary
-          # of every test (expected from the line counts, not yet measured; this step's notices and vmstat lines are what
-          # will show it). The next step runs them as four slices beside the other packages (scripts/test-report.sh).
+          # Four slice binaries, each with only one slice's tests, in two parts: this leg compiles its part's two, one
+          # after another (slices 1-2 or 3-4), and the leg of the other part compiles the other two. Each compile is
+          # one at a time, as before: 12-20 min and 15.3-15.7 GB each, measured on 2026-12-08/09 (CI 48182754322, lane-check
+          # 48240632965).
+          # The next step runs them as slices, part 1 beside the other packages (scripts/test-report.sh).
           WARDYN_TEST_REPORT_SPLIT_DIR: ${{ runner.temp }}/api-slices
-        run: mkdir -p "$WARDYN_TEST_REPORT_SPLIT_DIR" && scripts/ci-api-prebuild.sh 2 --slices 4 ${{ matrix.build }}
+        run: mkdir -p "$WARDYN_TEST_REPORT_SPLIT_DIR" && scripts/ci-api-prebuild.sh 2 --slices 4 --part ${{ matrix.part }}/2 ${{ matrix.build }}
       - name: make ${{ matrix.target }}
         run: make ${{ matrix.target }}
         env:
           PUPPETEER_SKIP_DOWNLOAD: '1'
           # The same GOFLAGS as the prebuild above, so this step reuses its internal/api build.
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
-          # internal/api runs as four slices of the prebuilt binaries beside the other packages (scripts/test-report.sh).
+          # internal/api runs as this part's two slices of the prebuilt binaries, part 1 beside the other packages (scripts/test-report.sh).
           WARDYN_TEST_REPORT_SPLIT_DIR: ${{ runner.temp }}/api-slices
           WARDYN_TEST_REPORT_SPLIT_PKG: github.com/cjohnstoniv/wardyn/internal/api
           # The OpenSSH and curl interop tests fail, not skip, where their tool is missing or too old: the ubuntu-26.04
@@ -285,7 +297,7 @@ jobs:
       # matching, and <pkg> is the worktree's module path plus /cmd/wardyn. lane-check.yml's unit job carries
       # the same step, as its job must equal this one.
       - name: Forward-port version tests at each tag merge
-        if: ${{ matrix.suite == 'unit' && github.event_name == 'pull_request' && (github.base_ref == 'main' || startsWith(github.base_ref, 'release/')) && startsWith(github.head_ref, 'train/') }}
+        if: ${{ matrix.suite == 'unit' && matrix.part == 1 && github.event_name == 'pull_request' && (github.base_ref == 'main' || startsWith(github.base_ref, 'release/')) && startsWith(github.head_ref, 'train/') }}
         timeout-minutes: 15
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -341,7 +353,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: go-test-reports-${{ matrix.suite }}
+          name: go-test-reports-${{ matrix.suite }}-${{ matrix.part }}
           path: test/reports/go/${{ matrix.suite }}/**
           overwrite: true
           if-no-files-found: error
