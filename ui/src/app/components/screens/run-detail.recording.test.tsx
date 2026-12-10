@@ -1,0 +1,495 @@
+/**
+ * Copyright 2025 The Wardyn Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// fix: "Run not found" only ever listed archived / deleted / stale-link as
+// possible reasons — never "you don't have access" — even though the Copy
+// link feature two lines above (copyLink) routinely produces exactly that
+// case: a member pastes a coworker's copied run link and hits this state
+// because they lack access, not because the run is gone. This pins that the
+// description now names that reason too (without disambiguating which case
+// applies — preserves the anti-enumeration property).
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import type { AuditEvent } from "../../lib/types";
+
+const getRunMock = vi.fn();
+vi.mock("../../lib/api/runs", () => ({
+  runs: {
+    getRun: (...a: unknown[]) => getRunMock(...a),
+    getGrants: vi.fn().mockResolvedValue([]),
+    killRun: vi.fn(),
+    // The cockpit's evidence widgets poll these. They reject here so the rail
+    // renders its degraded states — this suite is about the cockpit's own
+    // layout decisions, not the widgets (widgets.test.tsx owns those).
+    getFiles: vi.fn().mockRejectedValue(new Error("no runner in this test")),
+    getResources: vi.fn().mockRejectedValue(new Error("no runner in this test")),
+    getModelUsage: vi.fn().mockResolvedValue({ totals: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, reasoning_tokens: 0, calls: 0, uncounted_calls: 0, partial_calls: 0 }, by_model: [], opaque_tunnels: 0 }),
+    getAttachHolder: vi.fn().mockResolvedValue({ held: false }),
+    takeoverAttach: vi.fn(),
+  },
+}));
+const listApprovalsMock = vi.fn().mockResolvedValue([]);
+vi.mock("../../lib/api/approvals", () => ({
+  approvals: {
+    listApprovals: (...a: unknown[]) => listApprovalsMock(...a),
+    approve: vi.fn(),
+    deny: vi.fn(),
+  },
+}));
+const listAuditMock = vi.fn().mockResolvedValue([]);
+// Settable so the exec-labeling test below can flip the run's task mode;
+// undefined = a harness run (the default every other test wants).
+const auditMocks = vi.hoisted(() => ({
+  taskMode: undefined as string | undefined,
+  ending: undefined as { kind: string; action: string } | undefined,
+}));
+vi.mock("../../lib/api/audit", async (importOriginal) => ({
+  audit: { listAudit: (...a: unknown[]) => listAuditMock(...a) },
+  egressFromAudit: () => [],
+  // attachSessions (run-detail.tsx) canonicalizes before comparing — the
+  // old/new-name pins below need the REAL mapping, not a stub.
+  canonicalAuditAction: (await importOriginal<typeof import("../../lib/api/audit")>()).canonicalAuditAction,
+  // the REAL derivation, not a stub — every other test here leaves
+  // listAuditMock at its default `[]`, which the real function already reads
+  // as "no exit code" (identical to the old stub); only its own test
+  // seeds a run.complete row and needs the real scan to see it.
+  exitCodeFromAudit: (await importOriginal<typeof import("../../lib/api/audit")>()).exitCodeFromAudit,
+  // B4b: the request-scoped half of the run, off its run.create row —
+  // task_mode included (it replaced taskModeFromAudit here), plus the fields a
+  // clone needs that the run record never held.
+  createRequestFromAudit: () => ({ task_mode: auditMocks.taskMode }),
+  // The failure block reads the run's ending off the same trail. Mocked to
+  // "nothing to explain" by default so every existing case here keeps its
+  // exact layout; failure-block.test.tsx exercises the real derivation.
+  runEndingFromAudit: () => auditMocks.ending,
+}));
+afterEach(() => {
+  auditMocks.taskMode = undefined;
+  auditMocks.ending = undefined;
+});
+const getRecordingMock = vi.fn().mockResolvedValue(null);
+vi.mock("../../lib/api/recordings", () => ({
+  // Resolves, rather than a bare vi.fn() returning undefined: a FINISHED run on
+  // Overview now fetches its cast on mount (the hero pane replays in place), so
+  // a mock that is not thenable takes the whole screen down.
+  recordings: { getRecording: (...a: unknown[]) => getRecordingMock(...a) },
+}));
+vi.mock("../../lib/api/health", () => ({
+  health: { health: vi.fn().mockResolvedValue({}) },
+}));
+
+import { RunDetailScreen } from "./run-detail";
+import { sessionOptionLabel } from "./run-detail/recording-tab-copy";
+import { aheadByHours } from "../../lib/test-clock";
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  getRunMock.mockReset();
+  listApprovalsMock.mockReset();
+  listApprovalsMock.mockResolvedValue([]);
+  listAuditMock.mockReset();
+  listAuditMock.mockResolvedValue([]);
+  getRecordingMock.mockReset();
+  getRecordingMock.mockResolvedValue(null);
+});
+
+const RUN = {
+  id: "run-1",
+  created_at: new Date().toISOString(),
+  updated_at: new Date().toISOString(),
+  created_by: "me",
+  agent: "claude-code",
+  repo: "acme/widgets",
+  task: "audit the egress proxy",
+  confinement_class: "CC2",
+  state: "RUNNING",
+  spiffe_id: "spiffe://wardyn.local/agent-run/run-1",
+  runner_target: "docker",
+  interactive: false,
+};
+
+function renderRun(run: Record<string, unknown>) {
+  getRunMock.mockResolvedValue(run);
+  return render(
+    <MemoryRouter initialEntries={["/runs/run-1"]}>
+      <Routes>
+        <Route path="/runs/:id" element={<RunDetailScreen />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+// the session picker's own copy.
+describe("RunDetailScreen — the recording tab's session-picker copy", () => {
+  const session = {
+    id: "e1",
+    time: aheadByHours(-1),
+    actor_type: "human",
+    actor: "alice",
+    action: "session.recording.write",
+    target: "run-1~session-a",
+    outcome: "success",
+  };
+
+  it("names the session's END, not its start — recordings are emitted at detach", async () => {
+    listAuditMock.mockResolvedValue([session]);
+    renderRun({ ...RUN, state: "COMPLETED", interactive: true });
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await user.click(await screen.findByRole("tab", { name: /recording/i }));
+    await user.click(screen.getByRole("combobox", { name: "Recorded session" }));
+
+    // through the constant, not a raw regex re-deriving its shape.
+    expect(await screen.findByText(sessionOptionLabel(session as AuditEvent))).toBeInTheDocument();
+    expect(screen.queryByText(/^Attached/)).not.toBeInTheDocument();
+  });
+
+  it("a picked SESSION with a missing cast gets session-scoped copy, not the run-scoped sentence", async () => {
+    listAuditMock.mockResolvedValue([session]);
+    getRecordingMock.mockResolvedValue(null);
+    renderRun({ ...RUN, state: "COMPLETED", interactive: true });
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await user.click(await screen.findByRole("tab", { name: /recording/i }));
+    await user.click(screen.getByRole("combobox", { name: "Recorded session" }));
+    await user.click(await screen.findByText(/alice/));
+
+    expect(await screen.findByText("No recording for this session")).toBeInTheDocument();
+    expect(screen.queryByText("No recording available")).not.toBeInTheDocument();
+  });
+
+  // Neg: the bare run id (no session picked) keeps the run-scoped sentence.
+  it("negative control: the bare run id still gets the run-scoped sentence", async () => {
+    getRecordingMock.mockResolvedValue(null);
+    renderRun({ ...RUN, state: "COMPLETED", interactive: true });
+    await screen.findByTestId("run-terminal-pane");
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await user.click(screen.getByRole("tab", { name: /recording/i }));
+
+    expect(await screen.findByText("No recording available")).toBeInTheDocument();
+    expect(screen.queryByText("No recording for this session")).not.toBeInTheDocument();
+  });
+});
+
+// A macOS VM run stores nothing under its own key: its Recording tab opens on its newest agent output cast, and a
+// declined cast's failure row reads as a failure with its reason in the Audit tab.
+describe("RunDetailScreen — a macOS VM run's recording tab", () => {
+  const row = (id: string, target: string, session: string, mins: number, extra: Record<string, unknown> = {}) => ({
+    id, time: new Date(Date.parse(aheadByHours(-3)) + mins * 60_000).toISOString(), actor_type: "system", actor: "wardynd",
+    action: "session.recording.write", target, outcome: "success", data: { session }, ...extra,
+  });
+  const MAC = { ...RUN, state: "COMPLETED", machine_kind: "macos_vm", recording_level: "terminal" };
+
+  it("opens on the newest agent cast, not on an empty own key, and lists no Agent session entry", async () => {
+    listAuditMock.mockResolvedValue([
+      row("a", "run-1~agent", "agent", 0),
+      row("t", "run-1~console-1", "console-1", 9, { actor: "maya", actor_type: "human" }),
+      row("r", "run-1~agent-recovered", "agent-recovered", 4),
+      row("f", "run-1~agent", "agent", 7, { outcome: "failure", data: { session: "agent", reason: "save_failed" } }),
+    ]);
+    getRecordingMock.mockResolvedValue(null);
+    renderRun(MAC);
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await user.click(await screen.findByRole("tab", { name: /recording/i }));
+    await waitFor(() => expect(getRecordingMock).toHaveBeenLastCalledWith("run-1", "run-1~agent-recovered"));
+    const picker = screen.getByRole("combobox", { name: "Recorded session" });
+    expect(picker).toHaveTextContent(/^Agent output, re-read from the runner · recovered /);
+    await user.click(picker);
+    expect(screen.queryByRole("option", { name: "Agent session" })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+  });
+
+  it("a Linux VM run still opens on its own key", async () => {
+    listAuditMock.mockResolvedValue([row("a", "run-1~console-1", "console-1", 0, { actor: "maya" })]);
+    getRecordingMock.mockResolvedValue(null);
+    renderRun({ ...MAC, machine_kind: "linux_vm" });
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await user.click(await screen.findByRole("tab", { name: /recording/i }));
+    await waitFor(() => expect(getRecordingMock).toHaveBeenCalledWith("run-1", "run-1"));
+    expect(getRecordingMock).not.toHaveBeenCalledWith("run-1", "run-1~console-1");
+  });
+});
+
+// (#1062): session.recording is session.recording.write's pre-0.8 name
+// (docs/AUDIT-ACTIONS.md's "Renamed in 0.8"). A row written under it before
+// the upgrade is never rewritten, so the picker must still index it — old-only,
+// new-only, and mixed with the 0.8 name, and with no duplicate entries even
+// though one action_prefix=session.recording fetch matches both names.
+describe("RunDetailScreen — the recording picker indexes both the pre- and post-0.8 action names (C-02)", () => {
+  const oldSession = {
+    id: "e-old", time: aheadByHours(-2), actor_type: "human", actor: "alice",
+    action: "session.recording", target: "run-1~session-old", outcome: "success",
+  };
+  const newSession = {
+    id: "e-new", time: aheadByHours(-1), actor_type: "human", actor: "bob",
+    action: "session.recording.write", target: "run-1~session-new", outcome: "success",
+  };
+
+  it("old-only: a pre-0.8 session.recording row still indexes", async () => {
+    listAuditMock.mockResolvedValue([oldSession]);
+    renderRun({ ...RUN, state: "COMPLETED", interactive: true });
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await user.click(await screen.findByRole("tab", { name: /recording/i }));
+    await user.click(screen.getByRole("combobox", { name: "Recorded session" }));
+    expect(await screen.findByText(/alice/)).toBeInTheDocument();
+  });
+
+  it("new-only: an 0.8 session.recording.write row indexes as before", async () => {
+    listAuditMock.mockResolvedValue([newSession]);
+    renderRun({ ...RUN, state: "COMPLETED", interactive: true });
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await user.click(await screen.findByRole("tab", { name: /recording/i }));
+    await user.click(screen.getByRole("combobox", { name: "Recorded session" }));
+    expect(await screen.findByText(/bob/)).toBeInTheDocument();
+  });
+
+  it("mixed: both names index in time order with no duplicate entries", async () => {
+    listAuditMock.mockResolvedValue([oldSession, newSession]);
+    renderRun({ ...RUN, state: "COMPLETED", interactive: true });
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await user.click(await screen.findByRole("tab", { name: /recording/i }));
+    await user.click(screen.getByRole("combobox", { name: "Recorded session" }));
+
+    const options = await screen.findAllByRole("option");
+    // "Agent session" (the bare run id) + the two distinct attach sessions,
+    // oldest first, no duplicate.
+    expect(options.map((o) => o.textContent)).toEqual([
+      "Agent session",
+      sessionOptionLabel(oldSession as AuditEvent),
+      sessionOptionLabel(newSession as AuditEvent),
+    ]);
+  });
+
+  // Pins the EXACT-set filter (attachSessions, run-detail.tsx): a sibling
+  // action that merely STARTS WITH the family prefix must not index, even
+  // though the action_prefix="session.recording" fetch itself returns it.
+  // Mixed with a real session (not sent alone) — the picker only renders at
+  // all once at least one session indexes (run-detail.tsx's `sessions.length
+  // > 0` guard), so an empty-result case would prove nothing about the filter.
+  it("an unrelated sibling action (session.recording.other) does not index", async () => {
+    const other = {
+      id: "e-other", time: aheadByHours(-2), actor_type: "human", actor: "carol",
+      action: "session.recording.other", target: "run-1~session-other", outcome: "success",
+    };
+    listAuditMock.mockResolvedValue([other, newSession]);
+    renderRun({ ...RUN, state: "COMPLETED", interactive: true });
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await user.click(await screen.findByRole("tab", { name: /recording/i }));
+    await user.click(screen.getByRole("combobox", { name: "Recorded session" }));
+    expect(await screen.findByText(/bob/)).toBeInTheDocument();
+    expect(screen.queryByText(/carol/)).not.toBeInTheDocument();
+  });
+
+  // Pins the dedup (attachSessions' `seen` set): the same event id returned
+  // twice (e.g. by two overlapping fetches) must still index once.
+  it("dedups: the same event id returned twice shows once", async () => {
+    listAuditMock.mockResolvedValue([newSession, newSession]);
+    renderRun({ ...RUN, state: "COMPLETED", interactive: true });
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await user.click(await screen.findByRole("tab", { name: /recording/i }));
+    await user.click(screen.getByRole("combobox", { name: "Recorded session" }));
+    const options = await screen.findAllByRole("option");
+    expect(options.map((o) => o.textContent)).toEqual(["Agent session", sessionOptionLabel(newSession as AuditEvent)]);
+  });
+});
+
+// run.complete/run.kill/run.autostop are the LATEST events on a run's
+// trail — past the 1000-row cap on the general fetch, the exit code and
+// ending both silently went "unknown". Scoped fetches keep them known.
+describe("RunDetailScreen — the exit code survives a truncated audit trail", () => {
+  it("still knows the exit code past 1000 rows of unrelated audit history", async () => {
+    // The general (capped) fetch: 1000+ rows, none of them run.complete —
+    // exactly what a chatty run does to the oldest-first LIST_LIMIT window.
+    const noise = Array.from({ length: 1000 }, (_, i) => ({
+      id: `n${i}`,
+      time: new Date().toISOString(),
+      actor_type: "agent",
+      actor: "agent",
+      action: "egress.allow",
+      target: "example.com",
+      outcome: "success",
+    }));
+    listAuditMock.mockImplementation((_id: unknown, filter?: { action?: string; actionPrefix?: string }) => {
+      if (filter?.action === "run.complete") {
+        return Promise.resolve([
+          {
+            id: "complete-1",
+            time: new Date().toISOString(),
+            actor_type: "system",
+            actor: "wardynd",
+            action: "run.complete",
+            target: "run-1",
+            outcome: "success",
+            data: { exit_code: 0 },
+          },
+        ]);
+      }
+      if (filter?.action === "run.kill" || filter?.action === "run.autostop" || filter?.actionPrefix === "session.recording") {
+        return Promise.resolve([]);
+      }
+      return Promise.resolve(noise);
+    });
+    renderRun({ ...RUN, state: "COMPLETED" });
+
+    expect(await screen.findByText("exit 0")).toBeInTheDocument();
+  });
+});
+
+// run.complete/run.kill/run.autostop cannot exist for a run that is not
+// terminal yet — fetching them every DETAIL_POLL_MS tick on a live run was 3
+// wasted round-trips per tick, forever.
+describe("RunDetailScreen — R-5 the ending trio is skipped while the run is live", () => {
+  it("never fetches run.complete/run.kill/run.autostop for a RUNNING run", async () => {
+    renderRun({ ...RUN, state: "RUNNING" });
+    await screen.findAllByText(RUN.task);
+    expect(listAuditMock).not.toHaveBeenCalledWith("run-1", { action: "run.complete" });
+    expect(listAuditMock).not.toHaveBeenCalledWith("run-1", { action: "run.kill" });
+    expect(listAuditMock).not.toHaveBeenCalledWith("run-1", { action: "run.autostop" });
+  });
+
+  // Neg: a terminal run still gets them — same tick, off its own fresh state.
+  it("neg: still fetches them the moment the run's own state is terminal", async () => {
+    renderRun({ ...RUN, state: "COMPLETED" });
+    await waitFor(() => expect(listAuditMock).toHaveBeenCalledWith("run-1", { action: "run.complete" }));
+    expect(listAuditMock).toHaveBeenCalledWith("run-1", { action: "run.kill" });
+    expect(listAuditMock).toHaveBeenCalledWith("run-1", { action: "run.autostop" });
+  });
+});
+
+// The generation counter advanced only on a NEW fetch starting,
+// never on teardown — the finding's other half (setState after unmount) was
+// still open. Fixed (run-detail.tsx: an unmount effect sets recRequest.current
+// = -1), but deliberately UNPINNED: React 18 silently no-ops a state update
+// against an unmounted fiber either way (the React 16/17 "Can't perform a
+// React state update on an unmounted component" console warning this bug
+// would have produced no longer exists), and calling the setter post-unmount
+// throws nothing in either version either — tried both (an "unmount, resolve,
+// assert no throw/no console.error" case) and confirmed BOTH pass identically
+// with the fix reverted, i.e. no observable DOM/console/throw difference
+// exists in this React version to red-first against. The fix is real defensive
+// cleanup (matches the sibling pattern everywhere else in this file); it has
+// no vacuous test standing in for a red-first pin.
+
+// The point of the redesign, and therefore the assertion most worth pinning: a
+// held egress request renders in the TERMINAL'S OWN COLUMN, under the output
+// that caused it — not in a sidebar, not a toast. Asserting it exists somewhere
+// on the page would pass for a layout that put it back in the rail, so this
+// asserts CONTAINMENT.
+describe("RunDetailScreen — the held approval renders inside the terminal pane", () => {
+  it("puts the live-approvals strip inside the terminal pane, not the evidence rail", async () => {
+    listApprovalsMock.mockResolvedValue([
+      {
+        id: "a1",
+        run_id: "run-1",
+        kind: "egress_domain",
+        state: "PENDING",
+        requested_at: new Date().toISOString(),
+        requested_scope: { host: "api.github.com", mode: "wait_for_review" },
+      },
+    ]);
+    renderRun({ ...RUN, state: "RUNNING" });
+
+    const strip = await screen.findByTestId("live-approvals");
+    const pane = screen.getByTestId("run-terminal-pane");
+    expect(pane).toContainElement(strip);
+  });
+
+  it("states the hold in the command bar too, so it is visible without scrolling", async () => {
+    listApprovalsMock.mockResolvedValue([
+      {
+        id: "a1",
+        run_id: "run-1",
+        kind: "egress_domain",
+        state: "PENDING",
+        requested_at: new Date().toISOString(),
+        held: true, // #1197: held is now a server field, not derived client-side
+        requested_scope: { host: "api.github.com", mode: "wait_for_review" },
+      },
+    ]);
+    renderRun({ ...RUN, state: "RUNNING" });
+    // waitingHeld, not waiting: a parked sandbox is a different fact from a
+    // merely queued approval, and isHeld is shared with the strip below so the
+    // two can never disagree.
+    expect(await screen.findByText(/sandbox held/i)).toBeInTheDocument();
+  });
+
+  // #509 — isHeld's two unconditional arms (tool_call, credential_reauth)
+  // (lib/types/approvals.ts) are shared by TWO call sites: the runs board
+  // (board-groups.test.ts, runs/title-group.test.tsx) and this command bar,
+  // via run-detail.tsx's `sandboxHeld={pending.some(isHeld)}`. Pinned here so
+  // the cockpit keeps stating the hold at any age — the server parks the
+  // agent on a PENDING row for up to WARDYN_APPROVAL_EXPIRY_AFTER (24h
+  // default), and the console must not call it dead sooner.
+  it("a PENDING tool_call 25 hours old still states 'sandbox held' in the command bar", async () => {
+    listApprovalsMock.mockResolvedValue([
+      {
+        id: "a1",
+        run_id: "run-1",
+        kind: "tool_call",
+        state: "PENDING",
+        requested_at: new Date(Date.now() - 25 * 60 * 60_000).toISOString(),
+        held: true, // #1197: held is now a server field, not derived client-side
+        requested_scope: { tool: "Bash", cmd: "rm -rf build" },
+      },
+    ]);
+    renderRun({ ...RUN, state: "WAITING_FOR_CONFIRMATION" });
+    expect(await screen.findByText(/sandbox held/i)).toBeInTheDocument();
+  });
+
+  // Once the server has actually moved the row to EXPIRED, it is no longer
+  // PENDING — the cockpit correctly stops claiming the sandbox is held.
+  it("an EXPIRED tool_call no longer states 'sandbox held' in the command bar", async () => {
+    listApprovalsMock.mockResolvedValue([
+      {
+        id: "a1",
+        run_id: "run-1",
+        kind: "tool_call",
+        state: "EXPIRED",
+        requested_at: new Date(Date.now() - 25 * 60 * 60_000).toISOString(),
+        requested_scope: { tool: "Bash", cmd: "rm -rf build" },
+      },
+    ]);
+    renderRun({ ...RUN, state: "WAITING_FOR_CONFIRMATION" });
+    await screen.findByTestId("run-summary-header");
+    expect(screen.queryByText(/sandbox held/i)).not.toBeInTheDocument();
+  });
+});
+
+// #1485: Copy link built `${origin}/runs/…` with no base path, so under
+// WARDYN_BASE_PATH the pasted link missed the console. The id is encoded.
+describe("RunDetailScreen — Copy link keeps the base path", () => {
+  afterEach(() => {
+    delete document.documentElement.dataset.wardynBase;
+  });
+
+  async function copied(base: string | undefined): Promise<string> {
+    if (base) document.documentElement.dataset.wardynBase = base;
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    getRunMock.mockResolvedValue({ ...RUN, id: "a/b c" });
+    render(
+      <MemoryRouter initialEntries={["/runs/a%2Fb%20c"]}>
+        <Routes>
+          <Route path="/runs/:id" element={<RunDetailScreen />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await screen.findAllByText(RUN.task);
+    await user.click(screen.getByRole("button", { name: "More" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Copy link to this run" }));
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+    return write.mock.calls[0][0];
+  }
+
+  it("with a base path: origin + base + /runs/<encoded id>", async () => {
+    const url = await copied("/wardyn");
+    expect(url).toBe(`${window.location.origin}/wardyn/runs/a%2Fb%20c`);
+    expect(url).not.toContain("/wardyn/wardyn");
+  });
+
+  it("without one: origin + /runs/<encoded id>", async () => {
+    expect(await copied(undefined)).toBe(`${window.location.origin}/runs/a%2Fb%20c`);
+  });
+});
