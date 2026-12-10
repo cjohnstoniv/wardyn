@@ -26,25 +26,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// GET /runs/{id}/output (#1232) serves the end of a non-interactive run's
-// combined stdout/stderr. wardynd keeps it in memory while the run lives (and,
-// with persistence on, mirrors the masked bytes into run_output_chunks so any
-// replica serves it: run_output_chunks.go), apart from the recording store, so a deployment with WARDYN_RECORDING_STORE=off can
-// still read what its headless runs printed. An interactive run gets only the
-// pane snapshot Wardyn takes when it stops the run (run_output_snapshot.go);
-// with none it is refused, and the sentence says what this run kept: with
-// recording on, its terminal is the recording's to keep; with recording off,
-// nothing was kept (interactiveNothingKept).
-//
-// The tail is masked as it is written, the same way a live attach's recording
-// is (liveMaskWriter), so a value the masking registry holds when it is
-// printed never lands in it. A secret the registry does not hold yet, printed
-// by the command, is kept like any log line (docs/OPERATIONS.md).
-//
-// With persistence on (WARDYN_RUN_OUTPUT_PERSIST, the default) the final tail
-// is written once to run_outputs by the finalisation contract
-// (run_output_final.go) and the memory copy is released; with it off the tail
-// lives only in memory, for WARDYN_EXEC_OUTPUT_TAIL_TTL after its last output.
+// GET /runs/{id}/output (#1232) serves the end of a non-interactive run's combined stdout/stderr. wardynd keeps it in
+// memory while the run lives (and, with persistence on, mirrors the masked bytes into run_output_chunks so any replica
+// serves it: run_output_chunks.go), apart from the recording store, so a deployment with WARDYN_RECORDING_STORE=off can
+// still read what its headless runs printed. An interactive run gets only the pane snapshot Wardyn takes when it stops the
+// run (run_output_snapshot.go); with none it is refused, and the sentence says what this run kept: with recording on, its
+// terminal is the recording's to keep; with recording off, nothing was kept (interactiveNothingKept).
+// The tail is masked as it is written, as a live attach's recording is (liveMaskWriter), so a value the masking registry
+// holds when it is printed never lands in it. A secret the registry does not hold yet, printed by the command, is kept
+// like any log line (docs/OPERATIONS.md).
+// With persistence on (WARDYN_RUN_OUTPUT_PERSIST, the default) the final tail is written once to run_outputs by the
+// finalisation contract (run_output_final.go) and the memory copy is released; with it off the tail lives only in memory,
+// for WARDYN_EXEC_OUTPUT_TAIL_TTL after its last output.
 
 const (
 	// defaultRunOutputTailBytes is WARDYN_RUN_OUTPUT_TAIL_BYTES's default: it
@@ -358,24 +351,16 @@ type runOutputResponse struct {
 	Agents []runAgentState `json:"agents,omitempty"`
 }
 
-// handleRunOutput serves GET /api/v1/runs/{id}/output?tail=N — owner or admin,
-// with GET /runs/{id}'s 404 for anyone else. The one other 404 is
-// run_output_erased, and it cannot leak existence: only a caller who may see
-// the run gets past getRunForInspectOrStop, and the reason tells them what happened.
-//
-// After getRunForInspectOrStop the answer is, in order: erased (404); output off
-// (409); a final row, served on any replica with no manifest and no lease
-// (200); a live read of an uncovered run (503, ha-l2.0's refusal); a live
-// tail in this process (200); the live chunks another replica wrote (200); a pending row
-// with nothing to read (409, read again shortly; a portal reading a terminal run is answered
-// as for no row instead: portalReadsAsNoRow); for recordingReader's callers
-// only, a run whose recording-derived output was erased (410, recording_erased);
-// an interactive run (409, which is also what a pane snapshot's non-reader
-// gets: only recordingReader's callers are served one); a run on a runner that
-// cannot capture output whose recording can hold it (409, run_output_not_captured:
-// recordingMayHoldOutput); a runner whose capabilities
-// cannot be read (409, run_output_not_kept); a run that ended longer ago than the retention
-// window (410); otherwise not kept (409).
+// handleRunOutput serves GET /api/v1/runs/{id}/output?tail=N: owner or admin, with GET /runs/{id}'s 404 for anyone else.
+// The one other 404 is run_output_erased, and it cannot leak existence: only a caller who may see the run gets past
+// getRunForInspectOrStop. After that the answer is, in order: erased (404); output off (409); a final row, served on any
+// replica with no manifest and no lease (200); a live read of an uncovered run (503); a live tail in this process (200);
+// the live chunks another replica wrote (200); a pending row with nothing to read (409, read again shortly; a portal
+// reading a terminal run is answered as for no row: portalReadsAsNoRow); for recordingReader's callers only, a run whose
+// recording-derived output was erased (410, recording_erased); an interactive run (409, also what a pane snapshot's
+// non-reader gets); a run on a runner that cannot capture output whose recording can hold it (409,
+// run_output_not_captured: recordingMayHoldOutput); a runner whose capabilities cannot be read (409, run_output_not_kept);
+// a run that ended longer ago than the retention window (410); otherwise not kept (409).
 func (s *Server) handleRunOutput(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseIDParam(w, r, "id", "run")
 	if !ok {
@@ -664,29 +649,18 @@ func (s *Server) interactiveNothingKept(run types.AgentRun, reader bool) string 
 	return "Nothing is kept from this interactive session, and recording is off on this deployment"
 }
 
-// execOutputCapture asks the runner that serves run whether it can capture an
-// exec's output (runner.Capabilities.ExecOutputUncaptured): uncaptured is true
-// for a runner that reports it cannot capture an exec's output, whose runs keep no tail,
-// so a read says the output was not captured instead of serving an empty,
-// complete one. The runner is the run's own: the self-hosted runner it was
-// bound to (a person's laptop or an organisation's runner), else the executor
-// of this deployment its pool named, else the executor of this deployment that
-// holds its sandbox, or before the create the one its class routes to
-// (runner.ExecOutputReporter), else this deployment's executor. A run
-// that is not recorded is captured whatever its runner says, since the
-// recorder wraps only a recorded run's exec, unless its runner records whatever
-// it is asked (runnerRecordsUnasked). A self-hosted runner or named executor
-// whose capabilities cannot be obtained now, through this replica or the replica
-// that holds its session (offline, or no replica can reach it), leaves
-// the answer to this deployment's executor (as does an executor that holds the
-// sandbox or takes the class but cannot be asked), so a recorded run keeps the
-// recording path the deployment would use and a run that is not recorded keeps
-// its tail. known is false only when this deployment's executor cannot be
-// asked: the answer is then neither "captured" nor "uncaptured". A run that
-// printed nothing on a runner that captures still reads as complete. A recorded
-// recording-only run (types.RecordingOutputOnly, stored at dispatch) is uncaptured
-// whatever its runner says: no copy of its output reaches a log, and its
-// recording alone holds it.
+// execOutputCapture asks the runner that serves run whether it can capture an exec's output
+// (runner.Capabilities.ExecOutputUncaptured): uncaptured is true for a runner that cannot, whose runs keep no tail, so a
+// read says the output was not captured instead of serving an empty, complete one. The runner is the run's own: the
+// self-hosted runner it was bound to, else the executor its pool named, else the executor that holds its sandbox, or before
+// the create the one its class routes to (runner.ExecOutputReporter), else this deployment's executor. A run that is not
+// recorded is captured whatever its runner says (the recorder wraps only a recorded run's exec) unless its runner records
+// whatever it is asked (runnerRecordsUnasked). A self-hosted runner or named executor whose capabilities cannot be obtained
+// now (offline, or no replica can reach it) leaves the answer to this deployment's executor, as does an executor that
+// holds the sandbox or takes the class but cannot be asked, so a recorded run keeps its recording path and an unrecorded
+// one keeps its tail. known is false only when this deployment's executor cannot be asked: the answer is then neither
+// "captured" nor "uncaptured". A recorded recording-only run (types.RecordingOutputOnly, stored at dispatch) is uncaptured
+// whatever its runner says: no copy of its output reaches a log, and its recording alone holds it.
 func (s *Server) execOutputCapture(ctx context.Context, run types.AgentRun) (uncaptured, known bool) {
 	if run.RecordingOutput == types.RecordingOutputOnly && run.NotRecorded == "" {
 		return true, true

@@ -179,19 +179,15 @@ func componentEnvValue(k, cur, v string, written, org bool) (value string, ok bo
 	return "", false
 }
 
-// applyComponentConfigEnv writes the components' plain config into the sandbox
-// environment. It runs after every platform writer and immediately before
-// resolveEnvSecretGrants, and holds a key to that lane's rules: it never
-// replaces a variable dispatch already set to a non-empty value (the proxy
-// variables, the trust bundle, a toolchain's), except the tool variables of componentReplacesEnv, which a
-// organisation component's value replaces, and componentMergesEnv, which it extends. A name a component wrote is never
-// written by a later one. It never sets a WARDYN_* or model-provider variable. The gate refused the names it could
-// at all three doors; this is the same question asked where the value is written, where the platform's own
-// variables are known.
-//
-// A key left out is audited, one row per component (run.component_config.drop):
-// the person asked for a variable and is not getting it. The row names the
-// keys of an organisation's component and only counts a person's.
+// applyComponentConfigEnv writes the components' plain config into the sandbox environment. It runs after every platform
+// writer and immediately before resolveEnvSecretGrants, and holds a key to that lane's rules: it never replaces a variable
+// dispatch already set to a non-empty value (the proxy variables, the trust bundle, a toolchain's), except the tool
+// variables of componentReplacesEnv, which an organisation component's value replaces, and componentMergesEnv, which it
+// extends. A name a component wrote is never written by a later one. It never sets a WARDYN_* or model-provider variable.
+// The gate refused the names it could at all three doors; this asks the same question where the value is written, where
+// the platform's own variables are known.
+// A key left out is audited, one row per component (run.component_config.drop): the person asked for a variable and is
+// not getting it. The row names the keys of an organisation's component and only counts a person's.
 func (s *Server) applyComponentConfigEnv(ctx context.Context, run types.AgentRun, config []componentConfig, sandboxEnv map[string]string) (orgConfigKeys []string) {
 	written := map[string]bool{} // the names a component has written, which a later component never writes over
 	for _, c := range config {
@@ -307,21 +303,13 @@ func firstCredentialCollision(hosts []credentialedHost) (first, second int, foun
 	return 0, 0, false
 }
 
-// admissionCredentialHosts is the credentials a run's policy and the site
-// config already bind to a host before any component is admitted — what
-// dispatch would hand the proxy, read at the door:
-//
-//   - the policy's api_key grants (an approval-gated one is never injected);
-//   - the policy's git_pat grants whose forge API the proxy credentials;
-//   - the per-person Azure DevOps lane's hosts, when it resolves for subject;
-//   - the target of each redirect that carries a token, once per host: one
-//     mirror behind several ecosystems is one credential. A redirect with no
-//     token authors no credential, so its target is not listed here (a
-//     component's header there is the component gate's own refusal). Nor is
-//     one whose target the lane carries (laneCarriesHost): dispatch leaves
-//     that redirect's token out, so there is one credential on the host.
-//
-// A grant whose scope names no host binds nothing and is not listed.
+// admissionCredentialHosts is the credentials a run's policy and the site config already bind to a host before any
+// component is admitted, what dispatch would hand the proxy, read at the door: the policy's api_key grants (an approval-gated one is never injected); the policy's git_pat grants
+// whose forge API the proxy credentials; the per-person Azure DevOps lane's hosts, when it resolves for subject; and the
+// target of each redirect that carries a token, once per host (one mirror behind several ecosystems is one credential).
+// A redirect with no token authors no credential, so its target is not listed (a component's header there is the
+// component gate's own refusal). Nor is one whose target the lane carries (laneCarriesHost): dispatch leaves that
+// redirect's token out, so there is one credential on the host. A grant whose scope names no host binds nothing and is not listed.
 func admissionCredentialHosts(spec types.RunPolicySpec, sc types.SiteConfig, repo, owner string) []credentialedHost {
 	var hosts []credentialedHost
 	add := func(host string) {
@@ -389,19 +377,13 @@ func resolvedLaneHosts(ado adoEntraRun, on bool) []string {
 const credentialHostCollisionRefusal = "Two of this run's credentials are bound to the same host, and a host carries only one. " +
 	"Remove one of them from the run's policy; if neither is yours, ask your admin — the second may come from a redirect or a Git provider your organisation set up."
 
-// credentialHostRefusal is the one-credential-per-host rule at the three run
-// doors, for every run: with or without components. Dispatch asks it again
-// over what it authored (settleCredentialHosts), and the proxy refuses a
-// config that breaks it; a run that would die there is refused here, where
-// the person can still change it.
-//
-// It reads the site config for every run, a policy with no credential
-// included: the Azure DevOps lane and a redirect's token are credentials no
-// policy names, and they can land on one host between themselves (a package
-// feed on an Azure DevOps host that is also a redirect's target).
-//
-// repo is the run's own repository (req.Repo), which the lane serves beside its
-// workspace repositories.
+// credentialHostRefusal is the one-credential-per-host rule at the three run doors, for every run, with or without
+// components. Dispatch asks it again over what it authored (settleCredentialHosts), and the proxy refuses a config that
+// breaks it; a run that would die there is refused here, where the person can still change it.
+// It reads the site config for every run, a policy with no credential included: the Azure DevOps lane and a redirect's
+// token are credentials no policy names, and they can land on one host between themselves (a package feed on an Azure
+// DevOps host that is also a redirect's target).
+// repo is the run's own repository (req.Repo), which the lane serves beside its workspace repositories.
 func (s *Server) credentialHostRefusal(r *http.Request, spec types.RunPolicySpec, repo string) *runRefusal {
 	var sc types.SiteConfig
 	if s.cfg.Store != nil {
@@ -461,20 +443,14 @@ func componentHostCollision(c componentDispatch, site types.SiteConfig, policy t
 const credentialHostCollisionHint = "This run was not launched: two of its credentials are bound to the same host, and a host carries only one. " +
 	"Remove one of them — a component's header, a policy's credential, or a redirect for that host — and start a new run."
 
-// settleCredentialHosts closes dispatch's credential composition, for every
-// run and not only one with components. It returns the proxy's git_pat
-// allowlist (scopedPATGrants), drops the component interception entries left
-// without a rule, and fails the run closed when two credentials are bound to
-// one host. It runs below every phase that authors or withholds a credential
-// and above the ProxyConfig snapshot. ok=false means the run is already FAILED.
-//
-// The gate refused every collision it could see. This is the same comparison
-// over what dispatch actually authored, which the gate could not see: a
-// redirect or a provider an admin added since, and credentials whose host only
-// dispatch learns. Without it the proxy refuses the config at boot
-// (buildInjector) and the run dies with a sidecar error instead of a reason.
-// The audit row names the grants involved, never the host (the run's own
-// grant rows carry it).
+// settleCredentialHosts closes dispatch's credential composition, for every run and not only one with components. It
+// returns the proxy's git_pat allowlist (scopedPATGrants), drops the component interception entries left without a rule,
+// and fails the run closed when two credentials are bound to one host. It runs below every phase that authors or withholds
+// a credential and above the ProxyConfig snapshot. ok=false means the run is already FAILED.
+// The gate refused every collision it could see. This is the same comparison over what dispatch actually authored: a
+// redirect or a provider an admin added since, and credentials whose host only dispatch learns. Without it the proxy
+// refuses the config at boot (buildInjector) and the run dies with a sidecar error instead of a reason. The audit row names
+// the grants involved, never the host (the run's own grant rows carry it).
 func (s *Server) settleCredentialHosts(ctx context.Context, run types.AgentRun, p *dispatchParams, policy types.RunPolicySpec,
 	site types.SiteConfig, rows []types.CredentialGrant, injections, unbound []runner.InjectionGrant,
 ) (map[string]proxy.PATGrant, bool) {

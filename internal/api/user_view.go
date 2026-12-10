@@ -52,33 +52,17 @@ type userViewRequest struct {
 }
 
 // handleSetUserView is POST /api/v1/me/view.
-//
-// Registered on the PLAIN authenticated router group beside POST /me/ssh-keys,
-// never on operatorOnly: inside the view the caller's effective role IS user,
-// so an operator-gated exit would be a door that locks from the inside. A real
-// user toggling ON is a no-op 200 for the same reason — they are already what
-// they asked to be, and a 4xx would only teach them the control exists for
-// someone else. It is a no-op in FACT as well as in status code: SetUserView
-// writes no cookie for that caller, because everything downstream reads the
-// FLAG rather than the stamped tier — a user carrying mm:1 would be shown a
-// banner naming an admin role they do not hold and refused their own
-// credential mint by the door below.
-//
-// Guard order is load-bearing, and it is TWO conditions, not one. The obvious
-// arm is "no per-human identity": the admin token and local mode are one
-// shared credential that isOperator answers true for with no session role to
-// demote.
-//
-// `s.cfg.OIDC == nil` is a SEPARATE condition and cannot be folded into the
-// first. The `wdn_` API-token lane publishes a human identity through the
-// same withHumanIdentity the SSO branch uses (apitokens.go), and http.go
-// mounts that lane REGARDLESS of OIDC — deliberately, so an operator who
-// never configured SSO can still hold a personal token. So
-// `oidcHumanFromContext(ctx) != ""` is reachable with a nil *Authenticator,
-// and a token caller who also attaches any `wardyn_session` cookie at all
-// would reach sessionHMAC on it: a nil deref, caught by chi's Recoverer as a
-// 500 plus a stack dump per request. Both conditions, one arm, one sentence —
-// there is nothing to pause in either case.
+// Registered on the PLAIN authenticated router group beside POST /me/ssh-keys, never on operatorOnly: inside the view the
+// caller's effective role IS user, so an operator-gated exit would lock from the inside. A real user toggling ON is a
+// no-op 200 (a 4xx would teach them the control exists for someone else), and a no-op in FACT: SetUserView writes no
+// cookie for that caller, because everything downstream reads the FLAG rather than the stamped tier. A user carrying mm:1
+// would be shown a banner naming an admin role they do not hold and refused their own credential mint.
+// Guard order is load-bearing and has TWO conditions. One: no per-human identity (the admin token and local mode are one
+// shared credential isOperator answers true for, with no session role to demote). Two, separate: `s.cfg.OIDC == nil`.
+// The `wdn_` API-token lane publishes a human identity through withHumanIdentity (apitokens.go), and http.go mounts that
+// lane REGARDLESS of OIDC, so `oidcHumanFromContext(ctx) != ""` is reachable with a nil *Authenticator; a token caller
+// with any `wardyn_session` cookie would reach sessionHMAC on it, a nil deref that chi's Recoverer turns into a 500.
+// Both conditions, one arm: there is nothing to pause in either case.
 func (s *Server) handleSetUserView(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	sub := oidcHumanFromContext(ctx)
@@ -321,26 +305,16 @@ func userViewLaunchRefusal(typeID string) string {
 	return fmt.Sprintf("The %s user type was removed, so you're back in the Admin view. Switch to the User view to launch.", typeID)
 }
 
-// userViewGate re-checks the type a user-view session looks through, once per
-// request and before anything reads the tier. A deleted type turns the view
-// off on the cookie and refuses the request (403 user_view_type_deleted; the
-// launch doors 409 admin_view). The request is never re-evaluated as the
-// admin: its tier was read as user, and an admin-tier answer halfway through
-// would apply the operator exemption to a request admitted as a user.
-//
-// With WARDYN_GOVERN_ADMIN_RUNS on, a view looking through a type other than
-// the stamped one is a read-only preview: every request that is not a GET, HEAD
-// or OPTIONS is refused 409 user_view_preview, so the picker never chooses the
-// profile an admin's runs are governed by.
-//
-// Two exceptions. GET /me is the one request that drops back and answers the
-// admin's real tier, carrying user_view_dropped. The switch routes pass
-// untouched, so the way out and "choose another type" always work.
-//
-// typeID is the session's view-aware type, read by the SSO branch in http.go:
-// the gate runs before withHumanIdentity publishes oidcUserTypeFromContext.
-//
-// It returns the request to serve, or nil when it answered.
+// userViewGate re-checks the type a user-view session looks through, once per request and before anything reads the
+// tier. A deleted type turns the view off on the cookie and refuses the request (403 user_view_type_deleted; the launch
+// doors 409 admin_view). The request is never re-evaluated as the admin: its tier was read as user, and an admin-tier
+// answer halfway through would apply the operator exemption to a request admitted as a user.
+// With WARDYN_GOVERN_ADMIN_RUNS on, a view looking through a type other than the stamped one is a read-only preview:
+// every request that is not a GET, HEAD or OPTIONS is refused 409 user_view_preview, so the picker never chooses the
+// profile an admin's runs are governed by. Two exceptions: GET /me drops back and answers the admin's real tier, carrying
+// user_view_dropped, and the switch routes pass untouched, so the way out and "choose another type" always work.
+// typeID is the session's view-aware type, read by the SSO branch in http.go: the gate runs before withHumanIdentity
+// publishes oidcUserTypeFromContext. It returns the request to serve, or nil when it answered.
 func (s *Server) userViewGate(w http.ResponseWriter, r *http.Request, typeID string) *http.Request {
 	ctx := r.Context()
 	if !oidc.MemberModeFromContext(ctx) {
@@ -435,23 +409,14 @@ func meUserViewDropped(ctx context.Context) any {
 	return out
 }
 
-// meUserViewTypes is /me's user_view_types (#912, H2): the org's user types
-// (id + name only), present for a human who is a security operator OUTSIDE
-// the view (isSecurityOperator, admin or security_admin) OR who is currently
-// INSIDE the user view (oidc.MemberModeFromContext) — the one piece of data
-// the console's type picker needs while already in the view, where the
-// EFFECTIVE role reads user and GET /user-types (securityOps) correctly
-// refuses it. This reads no role the clamp has not already published:
-// isSecurityOperator is the same predicate every other admin surface in this
-// package gates on, and MemberMode is sufficient on its own because it is
-// TRUE only for a security operator by construction — membermode.go's SetUserView
-// is its one writer, and it refuses to set it for a stamped user
-// (membermode.go's own doc, "Nothing in this package re-derives a tier").
-// Advisory UI data only: nothing here decides what the caller may actually
-// do (RoleFromContext, unaffected by this, still does). nil for anyone else,
-// including a real member, who must never see the org's type roster. A store
-// failure degrades to nil, the same "nothing to offer" the picker already
-// treats an empty list as.
+// meUserViewTypes is /me's user_view_types (#912): the org's user types (id + name only), present for a human who is a
+// security operator OUTSIDE the view (isSecurityOperator, admin or security_admin) OR currently INSIDE the user view
+// (oidc.MemberModeFromContext). It is the one piece of data the console's type picker needs inside the view, where the
+// EFFECTIVE role reads user and GET /user-types (securityOps) correctly refuses it. It reads no role the clamp has not
+// already published: MemberMode is sufficient on its own because it is TRUE only for a security operator by construction
+// (SetUserView, membermode.go, refuses to set it for a stamped user). Advisory UI data only: nothing here decides what
+// the caller may do (RoleFromContext still does). nil for anyone else, including a real member, who must never see the
+// org's type roster. A store failure degrades to nil, the same "nothing to offer" the picker treats an empty list as.
 func (s *Server) meUserViewTypes(r *http.Request) []meUserTypeView {
 	ctx := r.Context()
 	if oidcHumanFromContext(ctx) == "" || !(s.isSecurityOperator(ctx) || oidc.MemberModeFromContext(ctx)) {

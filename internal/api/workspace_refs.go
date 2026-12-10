@@ -221,29 +221,18 @@ func (c runCarrierRule) personMountAllowed(policy runner.UserMountPolicy, all []
 	return userMountAllowed(policy, c.person, wm)
 }
 
-// validateWorkspaceSources fails a run closed (422) when any USER-workspace mount
-// source or repo on the spec is not a pre-ONBOARDED workspace. It is the
-// un-bypassable onboarding gate: called at run-create over the RESOLVED spec
-// (inline, stored, OR default policy alike), so no authoring surface — including a
-// hand-crafted stored policy — can smuggle an arbitrary host path or repo into a
-// sandbox.
-//
-// It mirrors validateInlineSecretRefs: consults the workspace LIST only (never a
-// profile/secret value), returns (statusCode, error) on rejection or (0, nil) when
-// every user source is onboarded. The runner.ValidateMount deny-list still runs
-// underneath as defense-in-depth; this is a floor-RAISING allow-list on top.
-//
-// The membership sets are built from EVERY workspace's Sources (not from the
-// single-source Kind/Source mirror, which is empty for a multi-source
-// workspace) — a multi-source workspace's second/third local_dir or repo entry
-// must clear this gate exactly like its first.
-// #656 M1: this used to answer every refusal with reasonWorkspaceSourcesInvalid;
-// each cause below now names its own — except the two not-onboarded arms, which
-// share reasonWorkspaceSourceNotOnboarded with authorizeSpecWorkspaceSources'
-// OWN not-onboarded arms on purpose (H1): the sentence is already byte-identical
-// across all four for the cross-member existence-oracle reason
-// authorizeSpecWorkspaceSources' doc comment explains, and a distinguishable
-// reason would reopen exactly that.
+// validateWorkspaceSources fails a run closed (422) when any USER-workspace mount source or repo on the spec is not a
+// pre-ONBOARDED workspace. It is the un-bypassable onboarding gate: called at run-create over the RESOLVED spec (inline,
+// stored, OR default policy alike), so no authoring surface, including a hand-crafted stored policy, can smuggle an
+// arbitrary host path or repo into a sandbox.
+// It mirrors validateInlineSecretRefs: consults the workspace LIST only (never a profile/secret value). The
+// runner.ValidateMount deny-list still runs underneath as defense-in-depth; this is a floor-RAISING allow-list on top.
+// The membership sets are built from EVERY workspace's Sources (not the single-source Kind/Source mirror, which is empty
+// for a multi-source workspace): a second or third local_dir or repo entry must clear this gate like the first.
+// Each cause below names its own reason, except the two not-onboarded arms, which share reasonWorkspaceSourceNotOnboarded
+// with authorizeSpecWorkspaceSources' own not-onboarded arms on purpose: the sentence is byte-identical across all four
+// for the cross-member existence-oracle reason that function's doc comment explains, and a distinguishable reason would
+// reopen it.
 func (s *Server) validateWorkspaceSources(ctx context.Context, spec types.RunPolicySpec, rule runCarrierRule) (int, string, error) {
 	// Fast path: nothing to gate if the run declares no user workspaces.
 	if len(spec.WorkspaceMounts) == 0 && len(spec.WorkspaceRepos) == 0 {
@@ -386,29 +375,18 @@ type sourceRefusal struct {
 // Error carries the "workspace: " prefix the create door answers with.
 func (e *sourceRefusal) Error() string { return "workspace: " + e.err.Error() }
 
-// requirementWriteRefusal holds every mount a requirements fold made writable
-// to the member mount gate. The door ran that gate while the mount was still
-// read-only (validateWorkspaceSources), and a write:<path> row turns any mount
-// at its path writable, whichever workspace the row came from. So the owner is
-// read here from the workspaces that hold the directory, not from the one
-// being folded.
-//
-// The holders that count are the run's own: attached is every workspace the
-// request names (the record door's one workspace), and each member-owned one
-// that holds the directory must be allowed to write it, while an operator-owned
-// one passes as it always has. A workspace that merely stores the same
-// directory is not part of the run and decides nothing about it. Only a
-// directory no attached workspace holds (a mount a policy authored) is held to
-// every stored holder, and there a directory no workspace holds, or a list
-// that cannot be read, refuses, since no owner can be named.
-//
-// The workspace whose row made the mount writable is held as well, whether or
-// not it is attached: a workspace pulled into the run because it holds the same
-// directory (referencedWorkspacesBy's index keeps one holder per directory) can
-// carry a required write row its member owner set, and the attached holders
-// alone would not answer for that member.
-// wasReadOnly is each mount's state before the fold, and suppliers the
-// workspaces whose write rows granted it, both by index.
+// requirementWriteRefusal holds every mount a requirements fold made writable to the member mount gate. The door ran that
+// gate while the mount was still read-only (validateWorkspaceSources), and a write:<path> row turns any mount at its path
+// writable, whichever workspace the row came from. So the owner is read here from the workspaces that hold the directory,
+// not from the one being folded.
+// The holders that count are the run's own: attached is every workspace the request names (the record door's one
+// workspace), and each member-owned one that holds the directory must be allowed to write it; an operator-owned one passes
+// as always. A workspace that merely stores the same directory is not part of the run and decides nothing. Only a
+// directory no attached workspace holds (a mount a policy authored) is held to every stored holder, and there a directory
+// no workspace holds, or a list that cannot be read, refuses, since no owner can be named. The workspace whose row made
+// the mount writable is held too, attached or not: one pulled into the run because it holds the same directory
+// (referencedWorkspacesBy keeps one holder per directory) can carry a required write row its member owner set.
+// wasReadOnly is each mount's state before the fold, suppliers the workspaces whose write rows granted it, by index.
 func (s *Server) requirementWriteRefusal(ctx context.Context, attached []types.Workspace, mounts []types.WorkspaceMount, wasReadOnly []bool, suppliers map[int][]types.Workspace) *sourceRefusal {
 	var widened []types.WorkspaceMount
 	var supplied [][]types.Workspace
@@ -510,20 +488,14 @@ type userMountPosture struct {
 	Bound map[string]uuid.UUID
 }
 
-// userMountPosture resolves a run's member-mount posture, or the zero value
-// when the run has NO member-owned workspace — which is every operator run, and
-// which the driver reads as "do exactly what you do today"
-// (runner.SandboxSpec.UserMountRoots).
-//
-// wsRefs is the already-resolved referencedWorkspaces list, so this costs no
-// extra store read. The FIRST member-owned workspace decides the ROOTS: a run
-// cannot mix two members' workspaces (each member only ever sees their own), so
-// there is no second owner to reconcile with — and if there somehow were, the
-// first owner's roots are the narrower answer, never a union. The SOURCES still
-// cover EVERY member-owned workspace in the list: if an admin ever did compose
-// two members' workspaces into one run, the second member's dir is gated against
-// the first's roots — refused, which is the fail-closed answer — rather than
-// binding unchecked because it belonged to nobody the roots came from.
+// userMountPosture resolves a run's member-mount posture, or the zero value when the run has NO member-owned workspace
+// (every operator run), which the driver reads as "do exactly what you do today" (runner.SandboxSpec.UserMountRoots).
+// wsRefs is the already-resolved referencedWorkspaces list, so this costs no extra store read. The FIRST member-owned
+// workspace decides the ROOTS: a run cannot mix two members' workspaces (each member only sees their own), and if one
+// somehow did, the first owner's roots are the narrower answer, never a union. The SOURCES still cover EVERY member-owned
+// workspace in the list: if an admin composed two members' workspaces into one run, the second member's dir is gated
+// against the first's roots, refused (fail closed), rather than binding unchecked because it belonged to nobody the roots
+// came from.
 func (s *Server) userMountPosture(wsRefs []types.Workspace) userMountPosture {
 	var p userMountPosture
 	for _, ws := range wsRefs {

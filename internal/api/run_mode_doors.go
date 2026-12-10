@@ -9,60 +9,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// The background denial contract. A run launched as a Background task has no
-// interactive terminal, SSH, interactive exec or attach, web application gateway
-// or graphical desktop, whatever the caller sends later and whoever the caller is
-// (a super admin included: this is the run's shape, not a permission). Logs,
-// audit, status and the authorised lifecycle controls (kill, stop, approve) stay.
-//
-// Three exceptions. The first two are on a macOS VM's built-in desktop alone.
-//
-// The first is a view-only watch (run_background_watch.go). It opens only by its
-// own ticket and answers to backgroundWatchRefusal, at the mint, at the enter, at
-// the stream and at every re-check; nothing reaches the display but read requests,
-// and no clipboard moves either way.
-//
-// The second is the attended window (run_mac_window.go): the run's own person,
-// sitting at the Mac their own runner is on, opens a window onto the VM there. It
-// answers to macWindowRefusal at the grant and at every 30 s re-check, and never
-// to backgroundOnlyRefusal: a background run's owner may sit at it, and no browser
-// session keeps control beside it.
-//
-// The third is one command at a time (run_exec.go): POST /runs/{id}/exec takes a
-// background run, so a pipeline step can run commands in its own headless run. It
-// opens no terminal, SSH channel or relay. It answers to execFreshRun, which is
-// sshFreshRun less the background refusal, to refuseExecGovernance (deny_interactive,
-// and deny_task_mode_exec on a background run), to the data_out rule and to the
-// run's SSH channel cap, and each command writes a run.command.exec row. Its output
-// is neither masked nor recorded. The run's SSH access stays closed.
-//
-// A declared noVNC, a Linux VM's desktop, the Files panel, sign-ins, the terminal,
-// interactive exec and SSH refuse as ever.
-//
-// The stored field is agent_runs.experience (types.AgentRun.Experience), written
-// once at create from the request. The single predicate is
-// types.AgentRun.BackgroundOnly, and every door asks it through
-// backgroundOnlyRefusal. A door that reads the request, or the legacy Interactive
-// flag, instead is the bug this contract exists to prevent: Interactive is an
-// execution detail that a no-task request even coerces to true.
-//
-// A run with no stored experience (an older client, or before 0.9) is not
-// background-only: it keeps the behaviour every door has today. That is a
-// compatibility choice made in exactly one place, BackgroundOnly.
-//
-// Each door is implemented by its owning lane; backgroundDoors is the list, with
-// the symbols an owner edits and the /runs/{id} routes that lead to it. Enforced
-// says whether the door asks the predicate yet, and TestBackgroundDoorsAreHonest
-// holds that column to the code: a door is Enforced only when EVERY listed symbol
-// calls backgroundOnlyRefusal or refuseBackgroundOnly, so a half-wired door cannot
-// claim a denial that is not there. TestRunRoutesAreClassified fails when a new
-// /runs/{id} route is registered that is neither a door's route nor listed in
-// passiveRunRoutes, so a new interactive route cannot slip in unlisted.
-//
-// Revive is not a door. It gives a lost run a new proxy and restarts a rebooted
-// run's agent, which is lifecycle recovery, and a background task keeps its
-// authorised lifecycle controls. A revived Background run still refuses every
-// door below, because the stored experience survives the revive.
+// The background denial contract. A run launched as a Background task has no interactive terminal, SSH, interactive exec or
+// attach, web application gateway or graphical desktop, whatever the caller sends later and whoever the caller is (super admin
+// included). Logs, audit, status and kill/stop/approve stay. Three exceptions, the first two on a macOS VM's built-in desktop
+// alone: a view-only watch (run_background_watch.go; own ticket, backgroundWatchRefusal at mint, enter, stream and every
+// re-check); the attended window (run_mac_window.go; the run's own person at their runner's Mac; macWindowRefusal at the grant
+// and every 30 s re-check, never backgroundOnlyRefusal; no browser session keeps control beside it); and one command at a time
+// (run_exec.go: POST /runs/{id}/exec opens no terminal, SSH channel or relay and the run's SSH access stays closed;
+// execFreshRun, refuseExecGovernance, the data_out rule and the SSH channel cap apply; output is neither masked nor recorded).
+// Every door asks the single predicate types.AgentRun.BackgroundOnly through backgroundOnlyRefusal; reading the request or the
+// legacy Interactive flag is the bug. No stored experience is not background-only. TestBackgroundDoorsAreHonest holds
+// backgroundDoors' Enforced column to the code; TestRunRoutesAreClassified fails for a /runs/{id} route in neither a door nor
+// passiveRunRoutes. Revive is not a door; a revived Background run still refuses every door.
 
 // backgroundDoor is one way a person or tool enters a running sandbox.
 type backgroundDoor struct {

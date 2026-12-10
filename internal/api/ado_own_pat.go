@@ -3,22 +3,17 @@
 
 package api
 
-// ado_own_pat.go owns the STORED half of token_mode own_pat: a personal access
-// token a person created in Azure DevOps and pasted into Wardyn, on a row where
-// nothing signs in. The run-time half (the resolve that injects it) is
+// ado_own_pat.go owns the STORED half of token_mode own_pat: a personal access token a person created in Azure DevOps and
+// pasted into Wardyn, on a row where nothing signs in. The run-time half (the resolve that injects it) is
 // runs_dispatch_ado_own_pat.go.
-//
-// WHAT WARDYN CAN CHECK, AND WHAT IT CANNOT. Before storing a token Wardyn asks
-// Azure DevOps who it belongs to (connectionData) and refuses one that is not
-// the caller's, or that the organisation does not accept. It cannot read a
-// pasted token's scopes or expiry, so the person enters the expiry they chose,
-// held to the row's pat_max_days, and the run is held to its capabilities by
-// the proxy's own request check exactly as on every other mode. It cannot revoke
-// the token either: Remove deletes Wardyn's copy only.
-//
-// ONE PERSON'S, NEVER SHARED. The token is stored in the person's own namespace
-// under a sealed name (wardyn-harness-adoown-<row>-oauth), read list-first with
-// no operator fallback, and never given to the sandbox: the proxy adds it.
+// WHAT WARDYN CAN CHECK, AND WHAT IT CANNOT. Before storing a token Wardyn asks Azure DevOps who it belongs to
+// (connectionData) and refuses one that is not the caller's, or that the organisation does not accept. It cannot read a
+// pasted token's scopes or expiry, so the person enters the expiry they chose, held to the row's pat_max_days, and the run
+// is held to its capabilities by the proxy's own request check as on every other mode. It cannot revoke the token either:
+// Remove deletes Wardyn's copy only.
+// ONE PERSON'S, NEVER SHARED. The token is stored in the person's own namespace under a sealed name
+// (wardyn-harness-adoown-<row>-oauth), read list-first with no operator fallback, and never given to the sandbox: the
+// proxy adds it.
 
 import (
 	"context"
@@ -291,22 +286,15 @@ func (s *Server) handlePutADOOwnPAT(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, access)
 }
 
-// handleDeleteADOOwnPAT deletes the caller's own token for the address at
-// ?org=. Wardyn cannot revoke it in Azure DevOps; the person does that
-// themselves.
-//
-// It is a cleanup, not a use (#1479), so it does not ask whether the row may
-// still take a token: it looks at EVERY Azure DevOps row on that address,
-// whatever its state — disabled, denied to the caller, switched away from
-// own-token, a Server row — and deletes the caller's sealed name for each row
-// whose name appears in the caller's OWN list. It never parses a blob and never
-// reads through For(subject).Get, which falls back to the operator's row. A
-// person whose access was withdrawn can therefore still remove what they hold;
-// the paste (PUT) and every credential use stay strict.
-//
-// Answers: 204 when something was deleted, or when a row the caller may use
-// holds nothing of theirs (removal is idempotent); otherwise the same 404 an
-// address with no row gives, with no audit row.
+// handleDeleteADOOwnPAT deletes the caller's own token for the address at ?org=. Wardyn cannot revoke it in Azure
+// DevOps; the person does that themselves.
+// It is a cleanup, not a use (#1479), so it does not ask whether the row may still take a token: it looks at EVERY Azure
+// DevOps row on that address, whatever its state (disabled, denied to the caller, switched away from own-token, a Server
+// row), and deletes the caller's sealed name for each row whose name appears in the caller's OWN list. It never parses a
+// blob and never reads through For(subject).Get, which falls back to the operator's row. A person whose access was
+// withdrawn can therefore still remove what they hold; the paste (PUT) and every credential use stay strict.
+// Answers: 204 when something was deleted, or when a row the caller may use holds nothing of theirs (removal is
+// idempotent); otherwise the same 404 an address with no row gives, with no audit row.
 func (s *Server) handleDeleteADOOwnPAT(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	subject := oidcHumanFromContext(ctx)
@@ -607,39 +595,26 @@ func (s *Server) auditADOOwnPAT(ctx context.Context, actor, action, rowID, outco
 	s.recordAudit(ctx, s.auditEvent(nil, types.ActorHuman, actor, action, adoOwnPATSecretName(rowID), outcome, mustJSON(data)))
 }
 
-// adoOwnPATWriteMu orders the four writers of a stored own token in this
-// process — a paste (handlePutADOOwnPAT), a removal (handleDeleteADOOwnPAT), the
-// refusal stamp, and an admin's erase of the person's whole namespace
-// (eraseLocked) — so a stamp never writes an old token back over a fresh paste,
-// nor a removed or erased one back into the store. The stamp reads and writes
-// under it and only ever rewrites a record it just found, so it cannot create
-// one. It is the INNERMOST of the three locks the erase takes (AWS SSO locks,
-// Entra redemption lock, this), and none of its holders takes either of the
-// others while holding it; keep that, or the erase can deadlock. The mutex is
-// in-process. What holds a second replica's writer back from resurrecting a
-// token an erase removed is the owner's erase generation: the paste and the
-// stamp begin a fenced write (beginCredentialWrite) before they read, so the
-// erase's advance refuses them wherever they run. A removal
-// (handleDeleteADOOwnPAT) is not an erase and is not fenced: a stamp on another
-// replica can still leave one stale informational stamp the next paste clears.
-// The GitHub own-token paste and removal (gh_own_pat.go) hold it too, on the
-// same terms.
+// adoOwnPATWriteMu orders the four writers of a stored own token in this process (a paste, handlePutADOOwnPAT; a
+// removal, handleDeleteADOOwnPAT; the refusal stamp; an admin's erase of the person's namespace, eraseLocked) so a stamp
+// never writes an old token back over a fresh paste, nor a removed or erased one back into the store. The stamp reads and
+// writes under it and only rewrites a record it just found, so it cannot create one. It is the INNERMOST of the three
+// locks the erase takes (AWS SSO locks, Entra redemption lock, this) and none of its holders takes either of the others
+// while holding it; keep that, or the erase can deadlock. The mutex is in-process: what holds a second replica's writer
+// back from resurrecting an erased token is the owner's erase generation (the paste and the stamp begin a fenced write,
+// beginCredentialWrite, before they read). A removal is not an erase and is not fenced: a stamp on another replica can
+// still leave one stale informational stamp the next paste clears. The GitHub own-token paste and removal (gh_own_pat.go)
+// hold it too, on the same terms.
 var adoOwnPATWriteMu sync.Mutex
 
-// stampADOOwnPATRefused records, once, that Azure DevOps refused owner's own
-// token before its expiry: the proxy re-resolves it with stale_jti only after
-// Azure DevOps answered the credential it held with a 401 class
-// (egress/proxy/ado_refusal.go). The token is NOT marked dead — a missing
-// scope answers the same 401 — so injection carries on until the expiry; the
-// stamp and one audit row on the own-token store action (reason
-// upstream_refused) are all that changes. A token already stamped, removed,
-// replaced or expired since blob was read is left alone.
-//
-// A 401 on one request can be a missing scope, so before stamping the token is
-// put to the same accept-check a paste runs (connectionData at identityURL, one
-// call per attempt, made outside the lock): only a token Azure DevOps itself
-// rejects is stamped. One that still authenticates, or a check that could not
-// complete, stamps nothing.
+// stampADOOwnPATRefused records, once, that Azure DevOps refused owner's own token before its expiry: the proxy
+// re-resolves it with stale_jti only after Azure DevOps answered the credential it held with a 401 class
+// (egress/proxy/ado_refusal.go). The token is NOT marked dead, since a missing scope answers the same 401: injection
+// carries on until the expiry, and the stamp plus one audit row on the own-token store action (reason upstream_refused)
+// are all that changes. A token already stamped, removed, replaced or expired since blob was read is left alone.
+// Before stamping, the token is put to the same accept-check a paste runs (connectionData at identityURL, one call per
+// attempt, outside the lock): only a token Azure DevOps itself rejects is stamped. One that still authenticates, or a
+// check that could not complete, stamps nothing.
 func (s *Server) stampADOOwnPATRefused(ctx context.Context, claims *identity.Claims, sn adoEntraScopeSnapshot, blob adoOwnPATBlob, identityURL string) {
 	ctx, err := s.beginCredentialWrite(ctx, sn.OwnerSubject)
 	if err != nil {

@@ -24,26 +24,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// Pause and resume (long-holds design rev 4, §3, RL-7). When nobody is at a run
-// its agent container is frozen in place (runner.Freezer) and the run keeps its
-// RunState, memory, files and proxy. Only the agent is frozen: the proxy keeps
-// renewing its token and answering decisions, and a paused run is not
-// contained — kill still is.
-//
-// active_at is the presence clock. A person typing or opening an exec moves it
-// (and thaws a paused run first); the agent's egress decisions and the bytes
-// its proxy moves move it too, but never thaw: the agent cannot act while it is
-// frozen, so anything arriving then is traffic already in flight.
-//
-// A run pauses on one of two rules, and only on a confinement class whose
-// freeze is verified (runner.Capabilities.Freeze); an unverified or unknown
-// class is never paused:
-//   - waiting: it has an open request, and nothing has happened for
-//     pauseWaitingAfter;
-//   - idle: its profile set pause_idle_after_sec, it has no open request,
-//     nothing has happened for that long (floored at pauseDelayFloor), and its
-//     CPU is quiet. A run with an open request pauses only as waiting, whose
-//     close path resumes it.
+// Pause and resume. When nobody is at a run its agent container is frozen in place (runner.Freezer) and the run keeps
+// its RunState, memory, files and proxy. Only the agent is frozen: the proxy keeps renewing its token and answering
+// decisions, and a paused run is not contained (kill still is).
+// active_at is the presence clock. A person typing or opening an exec moves it (and thaws a paused run first); the
+// agent's egress decisions and the bytes its proxy moves move it too, but never thaw: the agent cannot act while frozen,
+// so anything arriving then is traffic already in flight.
+// A run pauses on one of two rules, and only on a confinement class whose freeze is verified
+// (runner.Capabilities.Freeze); an unverified or unknown class is never paused:
+//   - waiting: it has an open request, and nothing has happened for pauseWaitingAfter;
+//   - idle: its profile set pause_idle_after_sec, it has no open request, nothing has happened for that long (floored at
+//     pauseDelayFloor), and its CPU is quiet. A run with an open request pauses only as waiting, whose close path
+//     resumes it.
 
 const (
 	// pauseWaitingAfter is how long a run with an open request waits, with
@@ -376,19 +368,15 @@ func (s *Server) stampPresence(ctx context.Context, runID uuid.UUID, actorType t
 	return true, nil
 }
 
-// thawForExec is markPresent for a path about to exec into the sandbox, given
-// the run it just read: a paused run is thawed whatever the stamp debounce
-// says, because the daemon refuses an exec into a paused container. A run that
-// reads paused is read again under the lock first, and thawed only while it is
-// still paused and live (runLive), as stampPresence's own resume is. A run no
-// longer live is no thaw owed (nil): the caller's read under the run's start
-// lock (lockStart) refuses it.
-//
-// The thaw takes the run's operation lock, as a pause does (pauseRun), so a
-// person's thaw never lands inside a pause's freeze, mark or compensation. Its
-// callers are request doors that hold no other lock. Every other resume takes
-// it too: the sign-in resolvers, which hold a sign-in lock the run lock must
-// precede (db.LockOrder), hand their run ids back and resume after releasing it.
+// thawForExec is markPresent for a path about to exec into the sandbox, given the run it just read: a paused run is
+// thawed whatever the stamp debounce says, because the daemon refuses an exec into a paused container. A run that reads
+// paused is read again under the lock first, and thawed only while still paused and live (runLive), as stampPresence's
+// own resume is. A run no longer live is no thaw owed (nil): the caller's read under the run's start lock (lockStart)
+// refuses it.
+// The thaw takes the run's operation lock, as a pause does (pauseRun), so a person's thaw never lands inside a pause's
+// freeze, mark or compensation. Its callers are request doors that hold no other lock. Every other resume takes it too:
+// the sign-in resolvers, which hold a sign-in lock the run lock must precede (db.LockOrder), hand their run ids back and
+// resume after releasing it.
 func (s *Server) thawForExec(ctx context.Context, run types.AgentRun, actorType types.ActorType, principal, reason string) error {
 	ctx, unlock, err := s.lockRunOp(ctx, run.ID)
 	if err != nil {
@@ -782,34 +770,18 @@ func (s *Server) nextIdleSamples(runs []types.AgentRun) []types.AgentRun {
 	return out
 }
 
-// pauseRun freezes run, then marks it paused. Before the freeze it reads the run
-// again under the lock (pauseStillDue), so a command admitted since the sample is
-// not frozen at all. Freezing first and marking with a compare on the presence
-// clock means a keystroke, or the request closing, between the sweep's read and
-// the mark wins: the mark fails and the agent is thawed again.
-//
-// Under a SweeperLease a stale leader can run this beside the current one (a
-// failover releases the lock under the old leader), so a failed mark is not
-// proof that nobody holds the pause: the other leader's mark may be what won
-// the compare, and thawing then undoes it while the run reads as paused. The
-// compensation therefore re-reads the run and leaves a paused run frozen. The
-// epoch fences the two steps that start a pause: a leader that has been
-// superseded neither freezes nor marks.
-//
-// The epoch cannot fence the compensation's read-then-thaw: a current leader's
-// whole pause can commit between a stale leader's read and its thaw. The run's
-// operation lock serializes freeze, mark and compensation across replicas, so a
-// pause that finds it held is skipped and retried by the next sweep; the
-// compensation proves it still holds that lock around its thaw (undoFreeze).
-//
-// A process that dies between the freeze and the mark leaves a frozen sandbox
-// under a row that is not paused, and nothing that reads the row finds it. So
-// the pause records its intent first, as the run's settle record, and freezes
-// nothing without it (notePauseIntent); the pause sweep (settlePauses), or a
-// person's thaw (thawForExec), then moves the sandbox to its row. The pause
-// deletes the record once the mark lands, and only when it wrote it: one
-// already there is another settle's. A freeze that fails leaves the record to
-// the sweep, since an error can hide a freeze that landed.
+// pauseRun freezes run, then marks it paused. Before the freeze it reads the run again under the lock (pauseStillDue),
+// so a command admitted since the sample is not frozen. Freezing first and marking with a compare on the presence clock
+// means a keystroke, or the request closing, between the sweep's read and the mark wins: the mark fails and the agent is
+// thawed again. Under a SweeperLease a stale leader can run this beside the current one, so a failed mark is not proof
+// nobody holds the pause (the other leader's mark may have won, and thawing would undo it): the compensation re-reads the
+// run and leaves a paused run frozen. The epoch fences the two steps that start a pause (a superseded leader neither
+// freezes nor marks) but not the compensation's read-then-thaw: the run's operation lock serializes freeze, mark and
+// compensation across replicas, a pause that finds it held is skipped for the next sweep, and the compensation proves it
+// holds the lock around its thaw (undoFreeze). A process that dies between freeze and mark leaves a frozen sandbox under
+// a row that is not paused, so the pause records its intent first, as the run's settle record, and freezes nothing
+// without it (notePauseIntent); the sweep (settlePauses) or a person's thaw (thawForExec) then moves the sandbox to its
+// row. The pause deletes the record once the mark lands, only when it wrote it; a failed freeze leaves it to the sweep.
 func (s *Server) pauseRun(ctx context.Context, pauser store.RunPauser, run types.AgentRun, reason types.PauseReason, quiet time.Duration) {
 	if !s.leaseCurrent(ctx) {
 		return

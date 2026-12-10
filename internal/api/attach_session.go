@@ -34,45 +34,10 @@ func runIsUnrecordable(run types.AgentRun) bool {
 	return run.Task == harnessLoginTask
 }
 
-// newSessionRecorder builds the interactive-session recording pipeline and
-// returns (tee, finish):
-//
-//   - tee is the io.Writer the attach pump feeds PTY OUTPUT into. It is the
-//     front of: maskPipe (which batches the output so the pump never waits on
-//     the masker's registry read) -> liveMaskWriter (re-snapshotting secret
-//     masking with a retained cross-write tail) -> CastWriter (asciicast v2) ->
-//     an in-memory buffer. When
-//     no RecordingStore is configured tee is nil and finish is a no-op, so attach
-//     works unchanged in headless/no-store mode.
-//   - finish flushes the masker tail and persists the buffered asciicast to the
-//     RecordingStore under a per-run+session key (so it never clobbers the batch
-//     run's cast or a concurrent attach), then emits a session.recording.write audit
-//     event. It is best-effort: a persist failure is audited as a failure but
-//     never fails the detach.
-//
-// Security: the recording is masked against the MaskRegistry (invariant 1: no
-// verbatim secret leakage into the recording). Unlike the agent UPLOAD path
-// (which snapshots once at run end, after every mint is registered), an attach
-// is live, so the masker RE-SNAPSHOTS the registry on each write to catch a
-// credential minted mid-session. When MaskRegistry is nil it is a safe
-// pass-through (documented residual unchanged).
-//
-// Not-recorded runs: a run whose terminal exists to PRINT a credential is never
-// recorded at all — see runIsUnrecordable. Masking cannot protect those: the
-// registry only masks values it already holds, and such a token is unknown to
-// wardynd until the operator pastes it back, which is strictly AFTER the bytes
-// would have landed in the cast. The gate lives here, not at the call site, so
-// a future second caller cannot miss it.
-// maxSessionCastBytes bounds the asciicast a LIVE attach buffers in the daemon's
-// heap. The cast is held in memory for the whole session and written once at
-// close, so without a bound a single long, chatty terminal grows unopposed
-// inside a control plane deployed with a 512Mi limit — and, worse, the store
-// then REJECTED the result wholesale at its own 64 MiB cap
-// (internal/recording/pgstore.go), so the session's entire evidence was thrown
-// away at exactly the moment it was meant to be persisted.
-//
-// Well under the store cap, so a recorded session is never lost to that reject.
-//
+// maxSessionCastBytes bounds the asciicast a LIVE attach buffers in the daemon's heap. The cast is held in memory for
+// the whole session and written once at close, so without a bound one long chatty terminal grows unopposed inside a
+// control plane deployed with a 512Mi limit, and the store would REJECT the result wholesale at its own 64 MiB cap
+// (internal/recording/pgstore.go), throwing away the session's evidence. Kept well under that cap.
 // ponytail: past the cap the recording keeps its HEAD and drops the rest —
 // smallest thing that keeps a valid, replayable artifact plus an honest
 // truncated:true in the session.recording.write audit. A ring buffer that keeps the
@@ -114,6 +79,18 @@ func (b *capBuffer) Write(p []byte) (int, error) {
 	return b.buf.Write(p)
 }
 
+// newSessionRecorder builds the interactive-session recording pipeline and returns (tee, finish). tee is the io.Writer
+// the attach pump feeds PTY OUTPUT into: maskPipe (batches output so the pump never waits on the masker's registry read)
+// -> liveMaskWriter (re-snapshots masking, retains a cross-write tail) -> CastWriter (asciicast v2) -> in-memory buffer.
+// With no RecordingStore tee is nil and finish a no-op, so attach works in headless mode. finish flushes the masker tail
+// and persists the cast under a per-run+session key (never clobbering the batch run's cast or a concurrent attach), then
+// emits a session.recording.write audit; best-effort: a persist failure is audited, never fails the detach.
+// The recording is masked against the MaskRegistry (invariant 1: no verbatim secret leakage). Unlike the agent UPLOAD
+// path (one snapshot at run end), an attach is live, so the masker RE-SNAPSHOTS on each write to catch a credential minted
+// mid-session. A nil MaskRegistry is a safe pass-through (documented residual unchanged).
+// A run whose terminal exists to PRINT a credential is never recorded (runIsUnrecordable): masking cannot protect it, as
+// the registry only masks values it holds and the token is unknown until pasted back, after the bytes reached the cast.
+// The gate lives here so a future second caller cannot miss it.
 func (s *Server) newSessionRecorder(run types.AgentRun, sessionID string, opts runner.AttachOptions) (io.Writer, func(ctx context.Context, principalType types.ActorType, principal string)) {
 	noop := func(context.Context, types.ActorType, string) {}
 	// A run marked not_recorded is still recorded here: the mark is about the runner's own terminal
@@ -220,27 +197,16 @@ func (h *attachHolder) recordResize(cols, rows uint16) {
 	}
 }
 
-// liveMaskWriter masks PTY output before it lands in the interactive-session
-// cast. It combines two properties the persisted recording needs (invariant 1):
-//
-//   - RE-SNAPSHOT: it re-reads the per-run secret set on every write, so a
-//     credential minted MID-SESSION (e.g. the broker mints a token while a human
-//     is attached) is masked, not only secrets registered at attach start. The
-//     sibling upload path (recording.go) can snapshot once because it runs at run
-//     END; an attach is live, so it must re-snapshot.
-//   - TAIL RETENTION (FIX #12): it withholds the trailing bytes that form a strict
-//     prefix of a registered secret (see pendingTailLen) and prepends them to the
-//     next chunk before masking, so a secret whose verbatim bytes straddle two
-//     adjacent PTY writes is reassembled and masked rather than written through
-//     unmasked. This provides the same split-secret defense as
-//     secretmask.MaskingWriter; that writer cannot be reused directly because it
-//     binds a fixed Masker, whereas an attach must re-snapshot (see above). The
-//     strict-prefix tail is tighter than MaskingWriter's blanket (maxLen-1) tail:
-//     it never withholds already-safe output, so there is no added latency.
-//
-// mu serialises Write against the tail flush + buffer read in finishRecording, so
-// the attach Read pump (writer) and detach (reader/flush) never race the shared
-// tail or recording buffer (FIX #13). A nil registry is a pass-through.
+// liveMaskWriter masks PTY output before it lands in the interactive-session cast. It combines two properties the
+// persisted recording needs (invariant 1):
+// (1) RE-SNAPSHOT: it re-reads the per-run secret set on every write, so a credential minted MID-SESSION is masked, not
+// only secrets registered at attach start; the upload path (recording.go) snapshots once because it runs at run END.
+// (2) TAIL RETENTION: it withholds the trailing bytes that form a strict prefix of a registered secret (pendingTailLen)
+// and prepends them to the next chunk, so a secret split across two PTY writes is reassembled and masked. Same defense
+// as secretmask.MaskingWriter, which cannot be reused as it binds a fixed Masker; the strict-prefix tail never
+// withholds already-safe output, so there is no added latency.
+// mu serialises Write against the tail flush + buffer read in finishRecording, so the attach Read pump and detach never
+// race the shared tail or recording buffer. A nil registry is a pass-through.
 type liveMaskWriter struct {
 	mu    sync.Mutex
 	reg   *secretmask.Registry
