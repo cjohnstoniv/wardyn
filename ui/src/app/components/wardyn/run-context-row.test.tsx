@@ -72,6 +72,26 @@ describe("RunContextRow — one read per run, one onRun per answer", () => {
     </MemoryRouter>
   );
 
+  it("keeps the last run on screen while the next loads, without handing it to onRun as the next run's", async () => {
+    getRunMock.mockReset();
+    let land: (v: unknown) => void = () => undefined;
+    getRunMock.mockImplementation((id: string) =>
+      id === "run-a" ? Promise.resolve({ ...RUN, id, repo: "acme/a" }) : new Promise((r) => { land = r; }),
+    );
+    const onRun = vi.fn();
+    const repos = () => onRun.mock.calls.map(([r]) => (r === null ? null : (r as { repo: string }).repo));
+    const { rerender } = render(row("run-a", onRun));
+    expect(await screen.findByText("acme/a")).toBeInTheDocument();
+    await waitFor(() => expect(onRun).toHaveBeenCalledTimes(1));
+    rerender(row("run-b", onRun));
+    await waitFor(() => expect(getRunMock).toHaveBeenCalledWith("run-b"));
+    expect(screen.getByText("acme/a")).toBeInTheDocument();
+    expect(repos()).toEqual(["acme/a"]);
+    land({ ...RUN, id: "run-b", repo: "acme/b" });
+    expect(await screen.findByText("acme/b")).toBeInTheDocument();
+    await waitFor(() => expect(repos()).toEqual(["acme/a", "acme/b"]));
+  });
+
   it("ignores a late answer for the run it left", async () => {
     getRunMock.mockReset();
     let late: (v: unknown) => void = () => undefined;

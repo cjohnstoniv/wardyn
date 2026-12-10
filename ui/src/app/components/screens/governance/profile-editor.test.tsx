@@ -589,6 +589,7 @@ describe("ProfileEditor — a new profile's starter follows the providers' answe
     expect(source()).toBe(specToSource(minimalSpec()));
     act(() => answer(baseStatus({ model_providers: providers })));
     await waitFor(() => expect(source()).toBe(specToSource(minimalSpec(providers))));
+    expect(screen.getByTestId("form-actions-unsaved")).toBeEmptyDOMElement();
   });
 
   it("keeps a starter edited before the answer lands", async () => {
