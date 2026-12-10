@@ -969,7 +969,7 @@ A run Wardyn starts itself (a harness sign-in capture, a source scan, a workspac
 
 - Once an admin enforces the `egress_host` capability ([OPERATIONS.md](OPERATIONS.md) → "Capabilities: what one member, or one group, may do"), a member deciding an `egress_domain` approval must hold a grant covering the approval's **own** requested host.
 - Never a host the client sent.
-- Otherwise the decision is refused with a `403` (`authorizeUserDecision`, [`internal/api/approvals.go`](../internal/api/approvals.go)).
+- Otherwise the decision is refused with a `403` (`authorizeUserDecision`, [`internal/api/approvals_decision_scope.go`](../internal/api/approvals_decision_scope.go)).
 - It is checked after the approval's kind and the run's ownership are both proven, so it discloses nothing the member didn't already know, and before any of the scope rules here run.
 - Admins, the admin token, and local mode are exempt, and with the kind unenforced nothing changes at all.
 - The same grants bound which hosts survive on that member's own `inline_policy` allowlist, so the decide side and the launch side cannot disagree about a host.

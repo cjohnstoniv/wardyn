@@ -288,7 +288,7 @@ fi
 # that separates them (1 whenever a connection was made), so every script that
 # certifies the L0 metadata block must record it and refuse a non-zero count.
 # The same reading is already shipped in the redirect probe
-# (internal/api/site_config_probe.go, redirectProbeScript).
+# (internal/api/site_config_probe_scripts.go, redirectProbeScript).
 l0_evidence_fail=0
 for f in test/e2e/e2e.sh test/e2e/tasks/egress-boundary/solution.sh; do
     grep -q 'num_connects' "$f"         || { bad "$f: the metadata probe must record %{num_connects} — curl's exit code alone cannot tell 'never connected' from 'connected, then timed out', so an accept-and-hold host grades as blocked"; l0_evidence_fail=1; }
