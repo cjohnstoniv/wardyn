@@ -766,7 +766,7 @@ var errDeviceCertNoCA = fmt.Errorf("%w: no MDM device CA is set", errRunnerEvent
 // runner.device_cert.record. session is the runner session the event came in on: a superseded session
 // writes nothing. A proof that does not verify is dropped and counted. Nothing here touches trust_class,
 // the posture or any run: whether a chain is trusted, current and unrevoked is judged when a macOS sandbox
-// is placed (mdmDeviceVerdictFor). With no MDM device CA set it stores nothing and refuses the report.
+// is placed and at each renewal or recovery of its run token (mdmDeviceVerdictFor, mdmRenewalRefusal). With no MDM device CA set it stores nothing and refuses the report.
 func (s *Server) DeviceCertFromRunner(ctx context.Context, runnerID uuid.UUID, session string, ev runnerwire.Event) error {
 	st, ok := s.cfg.Store.(runnerDeviceCertStore)
 	if !ok {

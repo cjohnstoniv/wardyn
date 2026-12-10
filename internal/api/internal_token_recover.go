@@ -211,12 +211,7 @@ func (s *Server) recoverRunToken(ctx context.Context, w http.ResponseWriter, r *
 		readFailed("the run's recovery facts", err)
 		return
 	}
-	if check.StrictSpent {
-		refuse(reasonStrictAllowanceSpent)
-		return
-	}
-	// The renew door's device re-check, after the final checks since its refusal may be retryable.
-	if reason, _ := s.mdmRenewalRefusal(ctx, run); reason != "" {
+	if reason := s.recoverLateRefusal(ctx, run, check.StrictSpent); reason != "" {
 		refuse(reason)
 		return
 	}
@@ -377,6 +372,17 @@ func recoveryReplay(r *http.Request, claims *identity.Claims, lineage store.Toke
 		return nil
 	}
 	return &answer
+}
+
+// recoverLateRefusal is the last of the door's own checks: strict_allowance_spent when strictSpent, else the renew
+// door's device re-check (mdmRenewalRefusal), which comes after the final checks since its refusal may be retryable.
+// "" when neither refuses.
+func (s *Server) recoverLateRefusal(ctx context.Context, run types.AgentRun, strictSpent bool) string {
+	if strictSpent {
+		return reasonStrictAllowanceSpent
+	}
+	reason, _ := s.mdmRenewalRefusal(ctx, run)
+	return reason
 }
 
 // recoverRunStateRefusal is the first of checks 1, 2, 3 and 4 on the run row that fails for run, "" when none does.
