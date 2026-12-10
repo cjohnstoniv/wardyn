@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -44,12 +45,16 @@ func (s PG) IngestRunnerDecisionUsage(ctx context.Context, runnerID uuid.UUID, r
 	}
 	// The replay waits for an append slot before it takes a connection, as InsertAuditEvent does, so runners
 	// replaying at once cannot hold every connection waiting on the chain lock. A busy slot is a transient
-	// error: no receipt moves and the runner replays the record. The slot's wait and the lock's share one bound.
+	// error: no receipt moves and the runner replays the record. The wait for the slot and the chain lock wait
+	// share one bound: the insert below is given what the slot left, not a fresh bound. The slot is let go as
+	// soon as the commit lands, so the sinks' emit does not hold it.
 	release, left, err := takeAuditAppendSlot(ctx, s.Pool, db.AuditChainLockTimeout)
 	if err != nil {
 		return false, false, err
 	}
-	defer release()
+	var releaseOnce sync.Once
+	releaseSlot := func() { releaseOnce.Do(release) }
+	defer releaseSlot()
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return false, false, err
@@ -103,13 +108,14 @@ func (s PG) IngestRunnerDecisionUsage(ctx context.Context, runnerID uuid.UUID, r
 		return false, false, err
 	}
 	for i := range events {
-		if err := InsertAuditEventTx(ctx, tx, &events[i]); err != nil {
+		if err := insertAuditEventTxBound(ctx, tx, &events[i], wait, waitArg); err != nil {
 			return false, false, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, false, err
 	}
+	releaseSlot()
 	if s.SIEM != nil {
 		for _, ev := range events {
 			_ = s.SIEM.Emit(context.WithoutCancel(ctx), ev)
