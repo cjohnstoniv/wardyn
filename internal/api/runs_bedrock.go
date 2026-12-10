@@ -32,38 +32,17 @@ import (
 // JVMs Maven and Gradle fork get it too. "" if unparseable.
 func mavenProxyOpts(proxyURL string) string { return javatrust.ProxyOptions(proxyURL) }
 
-// resolveUpstreamProxyURL resolves the operator-wide site-config upstream/corp
-// proxy to a URL for ProxyConfig.UpstreamProxyURL, preferring the plain
-// plainURL (types.SiteConfig.UpstreamProxyURL) when set, else falling back to
-// resolving secretRef (types.SiteConfig.UpstreamProxySecretRef) exactly as
-// before the plain-URL field existed. getSecret resolves a secret name to its
-// plaintext value (typically s.cfg.Secrets.Get); nil means no secret store is
-// configured.
+// resolveUpstreamProxyURL resolves the operator-wide site-config upstream/corp proxy to a URL for ProxyConfig.UpstreamProxyURL,
+// preferring the plain plainURL (types.SiteConfig.UpstreamProxyURL), else resolving secretRef (types.SiteConfig.UpstreamProxySecretRef).
+// getSecret resolves a secret name to its plaintext (typically s.cfg.Secrets.Get); nil means no secret store is configured.
 //
-// Fail SAFE, never errors: an empty plainURL AND empty secretRef, a reserved
-// platform-internal secret name (defense-in-depth — validateSiteConfig/
-// validSecretRef already reject this at PUT /api/v1/site-config write time,
-// but this guards a row written before that check existed, mirroring
-// handleInternalInjection's sink-side reserved-name guard), a missing secret
-// store, an unresolvable secret, a non-http URL, or a URL the SIDECAR itself
-// would refuse (from EITHER source) all return ("", <reason>) — the caller
-// audits the reason and dispatches with direct egress instead of failing the
-// run. A resolved, loadable http URL returns (url, ""). The one exception is a
-// URL refused for its host's spelling alone (loadableUpstreamProxyURL), which
-// returns (url, <reason>): it is delivered, and the run does not start.
-//
-// Scheme is restricted to http for BOTH sources because the sidecar's own
-// config validation (parseUpstreamProxy, internal/egress/proxy/upstream.go)
-// rejects https: the hop TO the corp proxy is a plaintext CONNECT +
-// Proxy-Authorization today, and an https:// proxy URL would need a TLS wrap
-// first or leak that Basic credential in cleartext — so an https value is
-// skipped here rather than crashing the proxy sidecar at startup.
-//
-// The scheme is only HALF the rule, which is why the resolved value then goes
-// through loadableUpstreamProxyURL rather than being returned here: the scheme
-// check alone accepts "http://proxy.corp:0", "http://proxy.corp:99999" and
-// "http:///path", which the sidecar refuses with `bad port "0"` / `missing
-// host` — so this function alone cannot report a URL as truly loadable.
+// Fail SAFE, never errors: an empty plainURL AND secretRef, a reserved platform-internal secret name (defense-in-depth: write-time
+// validation rejects it, this guards a row written before that check, as handleInternalInjection's sink-side guard does), a missing
+// store, an unresolvable secret, a non-http URL, or a URL the SIDECAR would refuse (from EITHER source) all return ("", <reason>); the
+// caller audits it and dispatches with direct egress instead of failing the run. A loadable http URL returns (url, ""). The one
+// exception, a URL refused for its host's spelling alone (loadableUpstreamProxyURL), returns (url, <reason>): delivered, and the run
+// does not start. Scheme is http only because the sidecar's parseUpstreamProxy (internal/egress/proxy/upstream.go) rejects https, but
+// the scheme is HALF the rule ("http://proxy.corp:0" and "http:///path" pass it), so the value then goes through loadableUpstreamProxyURL.
 func resolveUpstreamProxyURL(ctx context.Context, plainURL, secretRef string, getSecret func(context.Context, string) ([]byte, error)) (proxyURL, failReason string) {
 	if plainURL != "" {
 		if raw, ok := normalizedHTTPProxyURL(plainURL); ok {
@@ -90,30 +69,18 @@ func resolveUpstreamProxyURL(ctx context.Context, plainURL, secretRef string, ge
 	return "", "unsupported-scheme"
 }
 
-// loadableUpstreamProxyURL is the last gate BOTH resolve lanes pass through: a
-// URL the sidecar's own loader (proxy.ValidUpstreamProxyURL) would refuse is
-// dropped here, with a reason, instead of being delivered in the proxy config
-// to a wardyn-proxy that then os.Exit(1)s at container start and takes the run's whole egress path with it. validateSiteConfig
-// applies the same gate at PUT /site-config, so reaching this is either a row
-// written before that check existed or a URL that arrived through the SECRET
-// lane, which no write-time validator can see inside — exactly the
-// defense-in-depth split the reserved-secret-name guard above already makes.
-// The loader's error is never returned: a secret-sourced URL may carry
-// user:pass, and this function's result is audited.
+// loadableUpstreamProxyURL is the last gate BOTH resolve lanes pass through: a URL the sidecar's own loader
+// (proxy.ValidUpstreamProxyURL) would refuse is dropped here, with a reason, instead of being delivered to a wardyn-proxy that
+// os.Exit(1)s at container start and takes the run's whole egress path with it. validateSiteConfig applies the same gate at PUT
+// /site-config, so reaching this means a row written before that check or a URL from the SECRET lane, which no write-time
+// validator can see inside. The loader's error is never returned: a secret-sourced URL may carry user:pass, and the result is audited.
 //
-// It DELEGATES rather than re-stating the rule: proxy.ValidUpstreamProxyURL is
-// parseUpstreamProxy, the rule Config.applyDefaultsAndValidate runs and
-// cmd/wardyn-proxy turns into os.Exit(1), so the whole rule travels together —
-// scheme, a non-empty host, and a port in 1..65535. This is the
-// ValidNoProxyEntry pattern (site_config_noproxy.go) applied to the value
-// beside the list, and it is what keeps the authority half from drifting away
-// from the sidecar again.
+// It DELEGATES rather than re-stating the rule: proxy.ValidUpstreamProxyURL is parseUpstreamProxy (scheme, non-empty host, port
+// 1..65535), so the whole rule travels together, the ValidNoProxyEntry pattern (site_config_noproxy.go).
 //
-// A URL refused for its host's spelling alone, such as http://010.0.0.1:3128,
-// stored before the write refused it or held in a secret, is the exception: it
-// names a real proxy, so dropping it would send the run's egress around the
-// proxy the operator named. It is delivered with its reason, the proxy's config
-// load refuses it and names the entry, and the run does not start.
+// A URL refused for its host's spelling alone, such as http://010.0.0.1:3128, is the exception: it names a real proxy, so dropping
+// it would send the run's egress around the proxy the operator named. It is delivered with its reason, the proxy's config load
+// refuses it and names the entry, and the run does not start.
 func loadableUpstreamProxyURL(raw string) (proxyURL, failReason string) {
 	if proxy.UpstreamProxyURLHostRefused(raw) {
 		return raw, upstreamURLHostRefused
@@ -141,21 +108,13 @@ func normalizedHTTPProxyURL(raw string) (string, bool) {
 	return trimmed, true
 }
 
-// Bedrock: AWS Bedrock as an Anthropic transport for claude-code runs (an
-// enterprise path — no direct Anthropic egress, billed via AWS). Bedrock
-// authenticates with AWS SigV4 REQUEST SIGNING, not a static bearer header, so
-// unlike an api_key grant (proxy-injected, never resident) the proxy has
-// nothing to strip-and-replace: the AWS credentials MUST be resident in the
-// sandbox env, same tradeoff already accepted for the Claude subscription
-// mount above. A ~/.aws host mount (mirroring the ~/.claude subscription
-// mount) is a documented alternative for a future pass; this wires the
-// secret-env lane only.
+// Bedrock: AWS Bedrock as an Anthropic transport for claude-code runs (an enterprise path: no direct Anthropic egress, billed via
+// AWS). Bedrock authenticates with AWS SigV4 REQUEST SIGNING, not a static bearer header, so unlike an api_key grant the proxy
+// has nothing to strip-and-replace: the AWS credentials MUST be resident in the sandbox env, the tradeoff already accepted for the
+// Claude subscription mount. A ~/.aws host mount is a documented alternative for a future pass; this wires the secret-env lane only.
 //
-// Region/model default to OPERATOR BOOT-TIME config (BedrockRegion/BedrockModel,
-// mirroring AgentAnthropicModel — no live admin write path, same as the
-// WARDYN_DEFAULT_POLICY precedent); the AWS credentials themselves stay global and are read directly
-// from the secret store at dispatch time — a new kind of secret consumption
-// for this codebase (every other consumer is proxy-injection-at-mint-time),
+// Region/model default to OPERATOR BOOT-TIME config (BedrockRegion/BedrockModel, no live admin write path, as with
+// WARDYN_DEFAULT_POLICY); the AWS credentials stay global and are read directly from the secret store at dispatch time, which is
 // necessary because SigV4 can't be injected after the fact.
 const (
 	bedrockAccessKeyIDSecret     = "aws-access-key-id"
@@ -293,24 +252,16 @@ func ssoEgressHosts(ssoRegion, endpointOverride string) []string {
 	}
 }
 
-// ssoPortalHost is the ONE host the captured SSO access token may be injected
-// to (Phase B): the run's own regional IAM Identity Center portal, where
-// the sandbox SDK exchanges the session for role credentials. It is the second
-// of ssoEgressHosts' two regional entries, and the override's host when the
-// test hatch moved them.
+// ssoPortalHost is the ONE host the captured SSO access token may be injected to (Phase B): the run's own regional IAM Identity
+// Center portal, where the sandbox SDK exchanges the session for role credentials. It is the second of ssoEgressHosts' two
+// regional entries, and the override's host when the test hatch moved them.
 //
-// Bare, never host:port -- deliberately, and for the reason
-// authorBedrockBearerInjection states for its own scope: buildInjector keys
-// byHost on the rule host VERBATIM (inject.go) and both resolve lanes ask with
-// a bare host, so a port-qualified scope host is a rule nothing ever matches.
-// The port rides two other places instead: the MITM-eligibility entry
-// (net.JoinHostPort, so a bare any-port entry cannot have some other port's
-// tunnel terminated with the Wardyn leaf) and the egress allowlist above.
-// ssoPortalPort is the port the sandbox actually reaches the portal on: the
-// override's when it names one, else the override's SCHEME default (80 for
-// http://, 443 otherwise). It is the MITM-eligibility entry's port, and it must
-// track ssoEgressHosts' own port entry — an entry authored at a port the run
-// never dials is a tunnel nobody terminates.
+// Bare, never host:port: buildInjector keys byHost on the rule host VERBATIM (inject.go) and both resolve lanes ask with a bare
+// host, so a port-qualified scope host is a rule nothing ever matches. The port rides two other places: the MITM-eligibility entry
+// (net.JoinHostPort, so a bare any-port entry cannot have some other port's tunnel terminated with the Wardyn leaf) and the egress
+// allowlist above. ssoPortalPort is the port the sandbox actually reaches the portal on: the override's when it names one, else the
+// override's SCHEME default (80 for http://, 443 otherwise). It must track ssoEgressHosts' own port entry: an entry authored at a
+// port the run never dials is a tunnel nobody terminates.
 func ssoPortalPort(endpointOverride string) string {
 	u, err := url.Parse(endpointOverride)
 	if err != nil {
@@ -409,40 +360,17 @@ func awsSSOLoginConfigFileContents(startURL, region string) string {
 	)
 }
 
-// awsSSOCacheFileContents generates the SSO token-cache JSON the AWS SDK reads
-// from ~/.aws/sso/cache/<awsSSOCacheFileName>.json: accessToken/expiresAt
-// (RFC3339) are always present.
-//
-// One refresher per token. refreshToken/clientId/clientSecret are WITHHELD
-// whenever the blob carries a refresh token, because the control plane redeems
-// it at dispatch (awssso_refresh.go) and CreateToken ROTATES the token: with
-// both parties refreshing, a long-lived run would have the sandbox rotate the
-// token in-run, spend the stored one, and the next dispatch's redeem would fail
-// invalid_grant — hourly manual re-auth back as the resting state. Only one
-// party may hold the rotating secret, and only the control plane can persist
-// what comes back.
-//
-// The SDK loads a cache without those three fine: it validates accessToken and
-// expiresAt on load, and the registration fields matter only to its OWN refresh
-// attempt. aws-sdk-js-v3 makes that attempt within 5 minutes of expiry, which
-// awsSSORefreshSkew (10 min by default) keeps a freshly dispatched run out of; botocore
-// uses a 15-minute window but does not throw on their absence — it loads such a
-// cache at 50 minutes and at 3 minutes of remaining validity alike (verified
-// against botocore 1.43.93) and raises only once the token has EXPIRED. A run
-// that outlives its access token therefore fails visibly at its first model call
-// instead of silently rotating the pair behind the control plane.
-//
-// A blob with NO refresh token keeps today's bytes exactly: there is nothing to
-// rotate, so the registration fields are harmless where they exist.
-//
-// proxyInjected is PHASE B (WARDYN_AWS_SSO_PROXY_INJECT): when true the
-// real access token does not reach the sandbox at all. The file carries the
-// inert awsSSOPlaceholderToken and an expiry far enough out that the SDK never
-// tries to refresh it -- the token itself is set on the wire by the proxy as
-// x-amz-sso_bearer_token, on that one portal host, from a value the sandbox
-// never holds. The rest of the file is unchanged, because the SDK still needs
-// the session identity (start URL, region) to resolve the profile at all, and
-// neither is a credential. With the switch off this argument is false and the
+// awsSSOCacheFileContents generates the SSO token-cache JSON the AWS SDK reads from ~/.aws/sso/cache/<awsSSOCacheFileName>.json:
+// accessToken/expiresAt (RFC3339) are always present. One refresher per token: refreshToken/clientId/clientSecret are WITHHELD
+// whenever the blob carries a refresh token, because the control plane redeems it at dispatch (awssso_refresh.go) and CreateToken
+// ROTATES it; with both parties refreshing, the sandbox would spend the stored token in-run and the next dispatch's redeem would
+// fail invalid_grant. The SDK loads a cache without those three (the registration fields matter only to its OWN refresh).
+// aws-sdk-js-v3 refreshes within 5 minutes of expiry, which awsSSORefreshSkew (10 min) keeps a fresh run out of; botocore does
+// not throw on their absence (checked against botocore 1.43.93) and raises only once the token has EXPIRED, so an outlived run fails
+// visibly at its first model call. A blob with NO refresh token keeps today's bytes exactly.
+// proxyInjected is PHASE B (WARDYN_AWS_SSO_PROXY_INJECT): when true the real access token never reaches the sandbox. The file carries
+// the inert awsSSOPlaceholderToken and an expiry far enough out that the SDK never refreshes; the proxy sets the real token as
+// x-amz-sso_bearer_token on that one portal host. The start URL and region stay (neither is a credential); with the switch off the
 // bytes are unchanged, byte for byte.
 func awsSSOCacheFileContents(b awsSSOBlob, proxyInjected bool) string {
 	accessToken, expiresAt := b.AccessToken, b.ExpiresAt.UTC()
@@ -504,21 +432,15 @@ func bedrockBaseEnv(region, model, baseURL string) map[string]string {
 		envAWSDefaultRegion: region,
 		envAnthropicModel:   model,
 	}
-	// PrivateLink data-plane override, set ONLY when the operator configured
-	// one (absent = byte-identical to today). TWO variables because the four
-	// credential modes below split across two clients: claude-code reads the
-	// harness variable, while the three SigV4 modes route through the AWS SDK,
-	// which reads its own service-specific knob.
+	// PrivateLink data-plane override, set ONLY when the operator configured one (absent = byte-identical to today). TWO variables
+	// because the four credential modes below split across two clients: claude-code reads the harness variable, while the three SigV4
+	// modes route through the AWS SDK, which reads its own service-specific knob.
 	//
-	// Never the global AWS_ENDPOINT_URL: that re-points EVERY AWS
-	// service this sandbox talks to — including STS and SSO, which the
-	// captured-SSO and ~/.aws-mount modes below use to exchange a token for
-	// role credentials. One service's private endpoint must not silently
-	// become every service's. The SSO services have their own knob for that
-	// —  WARDYN_AWS_SSO_ENDPOINT_OVERRIDE (awssso_endpoint.go), which sets
-	// AWS_ENDPOINT_URL_SSO/_SSO_OIDC and nothing else — and it is a TEST
-	// hatch, refused unless WARDYN_ALLOW_TEST_ENDPOINTS=true. Two knobs, two
-	// services, and only one of them is a supported production posture.
+	// Never the global AWS_ENDPOINT_URL: that re-points EVERY AWS service this sandbox talks to, including STS and SSO, which the
+	// captured-SSO and ~/.aws-mount modes use to exchange a token for role credentials. One service's private endpoint must not silently
+	// become every service's. The SSO services have their own knob, WARDYN_AWS_SSO_ENDPOINT_OVERRIDE (awssso_endpoint.go), which sets
+	// AWS_ENDPOINT_URL_SSO/_SSO_OIDC and nothing else, and it is a TEST hatch, refused unless WARDYN_ALLOW_TEST_ENDPOINTS=true.
+	// Two knobs, two services, and only one is a supported production posture.
 	if baseURL != "" {
 		env[envBedrockBaseURL] = baseURL
 		env[envBedrockRuntimeURL] = baseURL

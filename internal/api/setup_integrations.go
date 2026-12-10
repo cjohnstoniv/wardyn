@@ -72,35 +72,18 @@ func (s *Server) integrationsWithCapabilities(ctx context.Context, present map[s
 	return out
 }
 
-// userSafeIntegration is the ONE projection of an integration row for a
-// non-operator, used by both routes that publish these rows: GET /integrations
-// and GET /setup/status.
+// userSafeIntegration is the ONE projection of an integration row for a non-operator, used by both routes that publish these
+// rows: GET /integrations and GET /setup/status.
 //
-// What it drops and why. secrets[].secret_name is a credential REF — the exact
-// datum routes.go names as the reason GET /site-config is admin-only ("every
-// integrations[].secrets[].secret_name are credential REFS"). egress[] is where
-// the system LIVES: internal hostnames, the same class already narrowed for
-// /sources and /base-images. config[] is operator-authored connection detail
-// (base_url, endpoint_hint, app_id/installation_id) and docs[] is wherever the
-// operator documented the internal system. None of it is readable by a member on
-// /site-config, and serving the identical rows through two other routes made
-// that narrowing cosmetic — a member could read "acme-artifactory-token" from
-// GET /integrations while GET /site-config answered them 403.
+// It drops secrets[].secret_name (a credential REF, the datum routes.go names as the reason GET /site-config is admin-only),
+// egress[] (internal hostnames, the class already narrowed for /sources and /base-images), config[] (operator-authored
+// connection detail) and docs[]; serving them here would make the /site-config narrowing cosmetic. It keeps what the run-launch
+// UI renders: identity (id, name, kind), whether it is off, what it is the default for, source ("stored" vs "legacy" is not
+// topology) and the live capability matrix.
 //
-// What it keeps is exactly what the run-launch UI renders: identity (id, name,
-// kind), whether it is off, what it is the default for, and the live capability
-// matrix — enough to choose an integration for a run, and nothing about how the
-// platform reaches it. Source stays too: "stored" vs "legacy" is not topology.
-//
-// The capability matrix is derived from what this drops, so nil-ing the four
-// fields is not enough on its own: capabilitiesFor computes each cell FROM the
-// row, and a needs_setup cell states why — gatedCap/secretGate interpolate the
-// credential ref verbatim ("secret %q not stored", integrations.go). A member
-// therefore read acme-artifactory-token out of capabilities[].reason in the
-// very response whose secrets[] had been emptied to withhold it. The cell's
-// ANSWER is not the leak and is kept (a member must still learn the capability
-// is unusable); the derived TEXT is scrubbed of anything the projection
-// withheld — see userSafeCapabilities.
+// Nil-ing the four fields is not enough: capabilitiesFor derives each cell FROM the row, and gatedCap/secretGate interpolate the
+// credential ref verbatim ("secret %q not stored", integrations.go), which leaked it through capabilities[].reason. A cell's
+// ANSWER is kept (a member must still learn the capability is unusable); its derived TEXT is scrubbed, see userSafeCapabilities.
 func userSafeIntegration(in SetupIntegration) SetupIntegration {
 	in.Capabilities = userSafeCapabilities(in.Capabilities, in.Integration)
 	in.Secrets = nil
@@ -110,25 +93,17 @@ func userSafeIntegration(in SetupIntegration) SetupIntegration {
 	return in
 }
 
-// userSafeCapabilities is the anti-forgetting half of the projection: a
-// member-visible DERIVED string may not restate a datum the projection
-// withheld. Rather than allowlisting today's reason sentences (which the canon
-// pass rewrites) or teaching this file which reasons happen to interpolate a
-// ref (which the next capability cell would silently break), it compares each
-// reason against the row's OWN withheld values and replaces the whole sentence
-// when one appears. A new cell that interpolates a secret name, an egress host
-// or an operator config value is therefore projected correctly the day it is
-// written, without anyone remembering this rule.
+// userSafeCapabilities is the anti-forgetting half of the projection: a member-visible DERIVED string may not restate a datum
+// the projection withheld. Rather than allowlisting today's reason sentences or teaching this file which reasons interpolate a
+// ref (which the next capability cell would silently break), it compares each reason against the row's OWN withheld values and
+// replaces the whole sentence when one appears, so a new cell that interpolates a secret name, egress host or config value is
+// projected correctly the day it is written.
 //
-// The replacement is secretGate's already-shipped ref-less sentence, not a new
-// string: it is what this same field already says for the OTHER half of the
-// same gate (a capability whose credential ref is unset), and it is the honest
-// member-facing form of every case here — the credential this cell needs is not
-// usable, and which credential it is belongs to the operator.
+// The replacement is secretGate's already-shipped ref-less sentence, not a new string: it is what this field already says for
+// a capability whose credential ref is unset, and which credential it is belongs to the operator.
 //
-// Non-mutating, like userSafeIntegrations: both publishing routes share one
-// value computed per request, so editing the slice in place would reach an
-// operator's copy.
+// Non-mutating, like userSafeIntegrations: both publishing routes share one value computed per request, so editing the slice
+// in place would reach an operator's copy.
 func userSafeCapabilities(caps []Capability, in types.Integration) []Capability {
 	if len(caps) == 0 {
 		return caps
@@ -184,22 +159,15 @@ func withheldIntegrationValues(in types.Integration) []string {
 	return out
 }
 
-// userDropsIntegration reports whether a row must be dropped from a
-// member's view ENTIRELY, rather than merely projected by
-// userSafeIntegration. A DERIVED git_host row's identity IS an internal
-// hostname (gitHostRows, integrations.go: id="git_host:"+host, name=host) —
-// userSafeIntegration's Secrets/Egress/Config/Docs nulling never touches
-// id/name, so the host would still publish through them unchanged. The
-// launch card never lets a member pick a git_host row directly (source
-// control is chosen through the workspace's own repo field, not this list),
-// so dropping it costs nothing there — and dropping beats masking: an
-// opaque replacement label would itself become the id handlePutIntegration
-// silently adopts on the next PUT (integrationIDParam/handlePutIntegration
-// above).
+// userDropsIntegration reports whether a row must be dropped from a member's view ENTIRELY, rather than merely projected by
+// userSafeIntegration. A DERIVED git_host row's identity IS an internal hostname (gitHostRows, integrations.go:
+// id="git_host:"+host, name=host), and userSafeIntegration's nulling never touches id/name. The launch card never lets a member
+// pick a git_host row directly (source control is chosen through the workspace's repo field), so dropping costs nothing there,
+// and dropping beats masking: an opaque replacement label would itself become the id handlePutIntegration silently adopts on the
+// next PUT.
 //
-// A STORED git_host row is left alone: an operator who explicitly PUTs one
-// (adopting a derived row, or authoring one from scratch) has deliberately
-// published that identity, same as any other stored row's id/name.
+// A STORED git_host row is left alone: an operator who explicitly PUTs one (adopting a derived row, or authoring one) has
+// deliberately published that identity, same as any other stored row's id/name.
 func userDropsIntegration(in SetupIntegration) bool {
 	return in.Source == "legacy" && in.Kind == types.IntegrationKindGitHost
 }
@@ -227,26 +195,15 @@ func userSafeIntegrations(rows []SetupIntegration) []SetupIntegration {
 // run's --agent string.
 func setupHarnessToolID(t SetupHarnessTool) string { return t.ID }
 
-// handleListIntegrations returns the effective integration set (stored ∪
-// legacy-derived) with each row's live capabilities, paginated by
-// ?limit=&offset= (see parseListPage). Read-only, humanOrAdmin.
+// handleListIntegrations returns the effective integration set (stored ∪ legacy-derived) with each row's live capabilities,
+// paginated by ?limit=&offset= (see parseListPage). Read-only, humanOrAdmin. No audit: a read, like GET /site-config.
 //
-// Projected for a non-operator (userSafeIntegration): a secret name IS a
-// credential ref, the same reason GET /site-config is operatorOnly, so a
-// member may not read secrets[].secret_name or the internal egress hosts
-// through this route either, even though the identical rows sit behind that
-// admin-only door. The tier stays (the console's launch card needs the
-// identity and capability half); the credential refs, hosts and operator
-// config do not cross it.
+// Projected for a non-operator (userSafeIntegration): a secret name IS a credential ref, the same reason GET /site-config is
+// operatorOnly, so a member may not read secrets[].secret_name or the internal egress hosts here either. The tier stays (the
+// launch card needs identity and capability); credential refs, hosts and operator config do not cross it.
 //
-// No audit — this is a read, like GET /site-config.
-//
-// The set is admin-authored (SiteConfig's own stored rows plus a
-// legacy-derived union), not a growing per-request table the way runs or
-// audit are, so pagedItems' fetch-all + in-Go window (nil pageFn — there is no
-// DB list query here to push LIMIT/OFFSET into) is the whole story, same
-// uniform ?limit=&offset=/X-Wardyn-Truncated contract as every other list
-// route.
+// The set is admin-authored, not a growing per-request table, so pagedItems' fetch-all + in-Go window (nil pageFn) is the whole
+// story, with the same ?limit=&offset=/X-Wardyn-Truncated contract as every other list route.
 //
 //	GET /api/v1/integrations
 func (s *Server) handleListIntegrations(w http.ResponseWriter, r *http.Request) {
@@ -285,23 +242,15 @@ func (s *Server) integrationByID(ctx context.Context, sc types.SiteConfig, id st
 	return SetupIntegration{}
 }
 
-// putIntegrationRequest is the wire body for PUT /integrations/{id}: every
-// operator-settable field of a stored Integration, and ONLY those — name, kind,
-// disabled, secrets, egress, config, docs, disabled_capabilities. default_for
-// is not one: it marked an AI-kind row as a default, and no writable kind
-// takes it, so the strict decode refuses it by name.
-// id comes from the URL, not the body (mirrors handleDeleteSecret's
-// path-is-authoritative style).
+// putIntegrationRequest is the wire body for PUT /integrations/{id}: every operator-settable field of a stored Integration, and
+// ONLY those: name, kind, disabled, secrets, egress, config, docs, disabled_capabilities. default_for is not one (no writable
+// kind takes it), so the strict decode refuses it by name. id comes from the URL, not the body.
 //
-// PUT is a FULL REPLACEMENT (handlePutSiteConfig's own doctrine: no partial
-// merge), so send every field you want to keep — but the body is NOT a GET
-// document. GET /integrations emits five fields the server owns and this DTO
-// has no home for — id, created_at, updated_at, source, capabilities — and the
-// decode is STRICT, so PUTting a GET row back unchanged is a 400 naming the
-// first of them, not a round trip. Take the GET row, drop those five, send the
-// rest. (Strict stays deliberately: this write decides which credential a run
-// granted the row presents, so a misspelled field name has to 400 rather than
-// silently resolve to the zero value.)
+// PUT is a FULL REPLACEMENT (handlePutSiteConfig's doctrine: no partial merge), but the body is NOT a GET document. GET
+// /integrations emits five fields the server owns and this DTO has no home for (id, created_at, updated_at, source,
+// capabilities), and the decode is STRICT, so PUTting a GET row back unchanged is a 400 naming the first of them. Take the GET
+// row, drop those five, send the rest. Strict stays deliberately: this write decides which credential a granted run presents,
+// so a misspelled field name must 400 rather than silently resolve to the zero value.
 type putIntegrationRequest struct {
 	Name                 string                    `json:"name"`
 	Kind                 string                    `json:"kind"`
@@ -313,22 +262,17 @@ type putIntegrationRequest struct {
 	DisabledCapabilities []string                  `json:"disabled_capabilities,omitempty"`
 }
 
-// handlePutIntegration creates-or-replaces a STORED Integration. operatorOnly
-// (same corp-wide blast radius as site-config: a row here reaches every run of
-// every workspace that requires it — a strictly larger reach than a single
-// workspace/policy write). Validated by validateIntegrationWrite
-// (integrations_write.go) before anything is read/written.
+// handlePutIntegration creates-or-replaces a STORED Integration. operatorOnly (same corp-wide blast radius as site-config: a row
+// here reaches every run of every workspace that requires it). Validated by validateIntegrationWrite (integrations_write.go)
+// before anything is read or written.
 //
-// Adoption: the write IS the adoption now. A PUT whose id so far exists only
-// as a DERIVATION simply stores it — the explicit POST {id}/adopt promotion
-// route left with the integration catalog, and a 409 naming a route the
-// router no longer registers would be a dead end. Same audit event either
-// way; the in-handler comment below carries the full story.
+// Adoption: the write IS the adoption. A PUT whose id so far exists only as a DERIVATION simply stores it; the explicit POST
+// {id}/adopt route left with the integration catalog, and a 409 naming a route the router no longer registers would be a dead
+// end. Same audit event either way.
 //
-// integrationIDParam reads the {id} route param UNESCAPED: chi hands handlers
-// the raw path segment, and adopted legacy ids legitimately contain colons
-// ("anthropic_subscription:managed") which clients percent-encode — without
-// this, the lookup sees "…%3Amanaged" and honestly-but-wrongly 404s.
+// integrationIDParam reads the {id} route param UNESCAPED: chi hands handlers the raw path segment, and adopted legacy ids
+// legitimately contain colons ("anthropic_subscription:managed") which clients percent-encode; without this the lookup sees
+// "…%3Amanaged" and wrongly 404s.
 func integrationIDParam(r *http.Request) string {
 	id := chi.URLParam(r, "id")
 	if dec, err := url.PathUnescape(id); err == nil {
@@ -504,43 +448,16 @@ type SetupHarnessTool struct {
 	DesktopSignInsOff bool `json:"desktop_sign_ins_off,omitempty"`
 }
 
-// setupHarnessTools projects the static harness catalog for SetupStatus, folded
-// with the org's agent roster (agent_providers.go).
-//
-// The row count is the catalog's plus any roster row the catalog does not
-// name (catalog ∪ roster), not the catalog's alone: an agent the admin did
-// not enable is published as a catalog row with enabled=false so the console
-// can say "not enabled by your admin" (setup_test.go's
-// len(Harnesses) == len(harnessCatalog) still holds when the roster names
-// only catalog ids), and a roster row naming a WARDYN_AGENT_IMAGES
-// id the catalog does NOT know is appended too: OPERATIONS.md's
-// "Capabilities: what one member, or one group, may do" section documents
-// custom-image agents as supported, but before this a fresh pick of one was
-// impossible because it never appeared in this list at all (a clone of an
-// existing custom-agent run worked; the id was just never OFFERED). agentImages
-// is the boot-time WARDYN_AGENT_IMAGES map (Config.AgentImages) — a roster id
-// with neither a catalog entry nor an image mapping is dropped as
-// unresolvable rather than offered with no image to run.
-//
-// The appended row carries no gateway/login (the image-map lane has neither
-// — harnessByID documents it the same way agentImage's fallback does) and
-// Display = the id itself: there is no catalog display name for it, and the
-// id IS what the admin typed into their own WARDYN_AGENT_IMAGES/roster entry.
-//
-// A zero-value sc (no store, or a read that failed) is legacy open mode: every
-// catalog row enabled, no roster to fold in (an empty
-// AgentProviders block is never stored — agentProvidersConfigured's doc).
-// That is the conservative direction here — it claims nothing unavailable on
-// a blip.
-//
-// granted is setupModelProviderState's own model-providers list (already
-// narrowed to what THIS CALLER may see and is granted, capVisible(capModelProvider)
-// — provider_access.go's doc) — reused rather than re-derived, so this fact and
-// the picker's own candidate set can never disagree about who is granted what.
-// providers_ungranted (#1052) is true for a harness at least one ENABLED
-// provider serves org-wide but none of granted's ENABLED rows serve — canon.md's
-// R5b. A granted row that is disabled counts for nothing, as in the org-wide
-// set.
+// setupHarnessTools projects the static harness catalog for SetupStatus, folded with the org's agent roster (agent_providers.go).
+// The row count is catalog ∪ roster: an agent the admin did not enable is published with enabled=false so the console can say
+// "not enabled by your admin" (setup_test.go's len(Harnesses) == len(harnessCatalog) holds when the roster names only catalog
+// ids), and a roster row naming a WARDYN_AGENT_IMAGES id the catalog does not know is appended with no gateway/login and
+// Display = the id, so a custom-image agent can be freshly picked. A roster id with neither a catalog entry nor an image
+// mapping (Config.AgentImages) is dropped as unresolvable. A zero-value sc (no store, or a failed read) is legacy open mode:
+// every catalog row enabled, no roster to fold in, claiming nothing unavailable on a blip.
+// granted is setupModelProviderState's list (narrowed to what THIS CALLER may see and is granted, capVisible(capModelProvider)),
+// reused so this fact and the picker's candidate set never disagree. providers_ungranted (#1052) is true for a harness at
+// least one ENABLED provider serves org-wide but none of granted's ENABLED rows serve; a disabled granted row counts for nothing.
 func setupHarnessTools(sc types.SiteConfig, agentImages map[string]string, granted []SetupModelProvider) []SetupHarnessTool {
 	configured := agentProvidersConfigured(sc)
 	serving := map[string]bool{}

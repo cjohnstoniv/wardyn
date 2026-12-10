@@ -57,34 +57,16 @@ func (s *Server) attachPauseLimit() time.Duration {
 	return attachWriteTimeout
 }
 
-// attachPingInterval is the liveness probe cadence for an otherwise-idle
-// attach socket.
+// attachPingInterval is the liveness probe cadence for an otherwise-idle attach socket.
 //
-// The gap this closes: attachWriteTimeout already reaps a stuck peer once
-// server->client output is FLOWING — a Write blocks under the timeout and the
-// pump ends. It never engages on a SILENT PTY (no output => no Write is ever
-// attempted), and the client->server half blocks on c.Read with no deadline of
-// its own. MEASURED (attach_holder_test.go,
-// TestAttachWS_DeadPeerHolder...): with a quiet shell and a peer that stops
-// reading (a laptop lid closed, a network partition — indistinguishable at
-// this layer from a client that is merely idle), NOTHING in the existing pump
-// frees the holder; it is bounded only by whatever the OS/proxy eventually
-// notices about the TCP connection, which can be effectively unbounded. A
-// dead holder on a quiet run therefore reads "held" forever to every other
-// attacher (browser, `wardyn attach`, the SSH gateway) until the daemon
-// restarts.
+// attachWriteTimeout only reaps a stuck peer once output is FLOWING; it never engages on a SILENT PTY, and the client->server
+// half blocks on c.Read with no deadline. MEASURED (attach_holder_test.go, TestAttachWS_DeadPeerHolder...): with a quiet shell
+// and a peer that stops reading (a closed laptop lid, a partition), NOTHING frees the holder, so a dead holder reads "held"
+// forever to every other attacher until the daemon restarts. c.Ping needs a Read loop running to observe the pong
+// (coder/websocket's contract); attachPump's client->server goroutine provides it, so this adds no second reader.
 //
-// c.Ping requires a Read loop already running to observe the pong
-// (coder/websocket's own contract) — attachPump's client->server goroutine
-// provides exactly that, so this adds no second reader.
-//
-// Deadline: worst case ~2x this interval before a truly dead peer is reaped
-// (one tick to notice the idle window, one full interval waiting for the
-// pong). 30s reuses attachWriteTimeout's own budget rather than inventing a
-// second "how unresponsive is too unresponsive" number: tighter risks
-// evicting a live writer on a slow/lossy link (a mobile hotspot, a laggy
-// VPN); looser buys nothing a human notices, since the symptom this exists to
-// bound is "stuck read-only forever", not "instantly".
+// Worst case ~2x this interval before a dead peer is reaped. 30s reuses attachWriteTimeout's budget instead of a second
+// number: tighter risks evicting a live writer on a lossy link, looser buys nothing since the symptom is "stuck read-only forever".
 const attachPingInterval = attachWriteTimeout
 
 // attachPingEvery is attachPingInterval unless THIS server was built with an
@@ -140,38 +122,14 @@ func (s *Server) refuseLocalModeAttach(w http.ResponseWriter, r *http.Request) b
 //
 //	GET /api/v1/runs/{id}/attach
 //
-// It is mounted INSIDE the humanOrAdminAuth admin group, so authentication is
-// enforced by the group middleware BEFORE this handler ever runs (a valid OIDC
-// session or the admin bearer token). The handler therefore never re-checks the
-// bearer token; it trusts the middleware and derives the human principal for
-// attribution via principalFromRequest.
-//
-// Flow (fail closed at every step):
-//  1. Validate the run id and load the run.
-//  2. Reject (HTTP error, BEFORE upgrading) unless the run is RUNNING and has a
-//     SandboxRef and a Runner is wired. Failing before the WebSocket upgrade
-//     keeps a rejected attach a clean HTTP 4xx/5xx, not a half-open socket.
-//  3. Upgrade to WebSocket with same-origin enforcement.
-//  4. Runner.Attach opens a fresh interactive shell inside the sandbox.
-//  5. Bidirectional pump: client binary frames -> Session.Write; Session.Read
-//     -> client binary frames; client TEXT frames -> resize control.
-//  6. Keepalive: TouchRun on open and every attachKeepaliveInterval so the
-//     reaper leaves an actively-attached run alone.
-//  7. Emit session.attach on open and session.detach on close.
-//
-// Security (invariants 3 & 4):
-//   - Invariant 3 (confinement / no new egress): the interactive shell runs
-//     INSIDE the existing sandbox via the runner, so it is bounded by exactly
-//     the same L0 structural-egress + confinement envelope as the agent. Attach
-//     opens NO new network path out of the sandbox — the PTY bytes flow
-//     control-plane -> dockerd -> container over the Docker exec hijack, NEVER
-//     through the sandbox's HTTP_PROXY egress path. Egress allowlisting and
-//     credential minting stay enforced at the proxy/broker; this attach changes
-//     none of that.
-//   - Invariant 4 (attribution): the caller principal (OIDC sub, LocalMode operator/dev override,
-//     or system/admin-token for a bare token caller) is recorded on both the session.attach and
-//     session.detach audit events, so an interactive session is attributable to
-//     a person, not an anonymous "admin".
+// Mounted INSIDE the humanOrAdminAuth admin group, so authentication is enforced before this handler runs; it never re-checks
+// the bearer token and derives the human principal via principalFromRequest. It fails closed at every step: reject BEFORE
+// upgrading (a clean HTTP 4xx/5xx, not a half-open socket) unless the run is RUNNING with a SandboxRef and a Runner wired;
+// upgrade with same-origin enforcement; Runner.Attach opens a fresh shell; binary frames pump both ways and TEXT frames resize;
+// TouchRun every attachKeepaliveInterval keeps the reaper off; session.attach on open, session.detach on close.
+// Invariant 3: the shell runs INSIDE the existing sandbox under the same L0 confinement, and the PTY bytes flow control-plane ->
+// dockerd -> container, NEVER through the sandbox's HTTP_PROXY path, so attach opens no new egress. Invariant 4: the caller
+// principal (OIDC sub, LocalMode override, or system/admin-token) is on both audit events, so a session is attributable to a person.
 func (s *Server) handleAttachWS(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -180,27 +138,17 @@ func (s *Server) handleAttachWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Same-origin, decided HERE rather than by the library. coder/websocket's
-	// own check authorises r.Host and then consults OriginPatterns — which are
-	// path.Match GLOBS, so the one extra name an ingress deployment needs could
-	// not be expressed as a literal (attachOriginRefused, csrf.go, carries the
-	// IPv6 case that made this wrong in both directions). attachOriginRefused
-	// makes exactly the comparison the console's CSRF guard makes: r.Host or the
-	// host of WARDYN_OIDC_REDIRECT_URL — operator-configured, attacker-
-	// unwritable — and nothing else, with an absent Origin allowed for
-	// non-browser clients exactly as the library allows it. This is the most
-	// dangerous cookie-authenticated capability in the product; it gets ONE
-	// extra name, from config, never a wildcard.
+	// Same-origin, decided HERE rather than by the library. coder/websocket's own check authorises r.Host and then consults
+	// OriginPatterns, which are path.Match GLOBS, so the one extra name an ingress deployment needs cannot be a literal
+	// (attachOriginRefused, csrf.go, carries the IPv6 case). attachOriginRefused makes exactly the console CSRF guard's comparison:
+	// r.Host or the host of WARDYN_OIDC_REDIRECT_URL (operator-configured, attacker-unwritable) and nothing else, with an absent
+	// Origin allowed for non-browser clients as the library allows. This is the most dangerous cookie-authenticated capability in
+	// the product: ONE extra name, from config, never a wildcard. InsecureSkipVerify on the Accept below says "the caller checked
+	// the origin", which is this block.
 	//
-	// InsecureSkipVerify on the Accept below says "the caller checked the
-	// origin", which is what this block is; leaving it false would re-refuse the
-	// ingress host this widening exists for.
-	//
-	// Decided here, beside the other CALLER gates and above every read of state:
-	// it judges who is asking, not what they asked for, so running it
-	// after getRunUnchecked and the ticket re-check spent a store read on a request
-	// that was never going to be served — and could answer a cross-origin
-	// upgrade with 404/409, or an authz.denied row, instead of the refusal.
+	// Decided here, beside the other CALLER gates and above every read of state: it judges who is asking, not what they asked
+	// for, so running it after getRunUnchecked and the ticket re-check would spend a store read on a request that was never going
+	// to be served and could answer a cross-origin upgrade with 404/409 or an authz.denied row instead of the refusal.
 	if s.attachOriginRefused(r) {
 		// Audited like the REST guard's two arms (http.go), on the same
 		// auth.fail action, reason and actor — a control that refuses
@@ -358,24 +306,15 @@ func (s *Server) handleAttachWS(w http.ResponseWriter, r *http.Request) {
 	pumpCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	// Holder registry (attach_holder.go). Attach is a SHARED tmux session: a
-	// fresh Runner.Attach per client lands on the SAME persistent session, so
-	// without this two clients silently compete for one PTY and neither can see
-	// the other. Name the holder; admit a second client READ-ONLY (its input is
-	// dropped server-side — never by asking the client to refrain); make
-	// displacing the holder an audited act (handleAttachTakeover).
+	// Holder registry (attach_holder.go). Attach is a SHARED tmux session: a fresh Runner.Attach per client lands on the SAME
+	// persistent session, so without this two clients silently compete for one PTY. Name the holder; admit a second client
+	// READ-ONLY (its input is dropped server-side, never by asking the client to refrain); make displacing the holder an audited
+	// act (handleAttachTakeover). Registration comes BEFORE the exec exists (attach_exec.go): who writes decides the attach
+	// options, so an observer's tmux client is created with ignore-size and never resizes the writer's window.
 	//
-	// Registration comes BEFORE the exec exists (attach_exec.go): who writes
-	// decides the attach options, so an observer's tmux client is created with
-	// ignore-size and never resizes the writer's window.
-	//
-	// modeMu orders THIS socket's attach-mode frames. The library permits
-	// concurrent writes, but not concurrent truth: the opening frame below and
-	// a promotion frame from another client's release goroutine can cross, and
-	// a client whose LAST frame says read_only:true while the registry has
-	// already made it the writer greys out a terminal it is allowed to type
-	// into. Both sends take this mutex and read the mode live inside it, so
-	// whichever lands second is the one that is still true.
+	// modeMu orders THIS socket's attach-mode frames: the opening frame and a promotion frame from another client's release
+	// goroutine can cross, and a client whose LAST frame says read_only:true while the registry already made it the writer greys
+	// out a terminal it may type into. Both sends take this mutex and read the mode live inside it, so the second to land is true.
 	wa := &webAttach{s: s, c: c, run: run, principalType: principalType, principal: principal,
 		finishCtx: finishCtx, pumpCtx: pumpCtx, cancel: cancel}
 	holder := &attachHolder{
@@ -449,23 +388,16 @@ func (s *Server) finishAttachSession(ctx, finishCtx, pumpCtx context.Context, ca
 		wa.sendMode(ctx)
 	}
 
-	// Provenance: record this interactive session as a replayable
-	// asciicast so the human-in-sandbox is in the audit trail. We tee the server
-	// -> client PTY OUTPUT (what appeared on the terminal) through a re-snapshotting
-	// masker (liveMaskWriter, same MaskRegistry recording.go uses) into a v2
-	// asciicast builder. The cast is persisted on session close, keyed per
-	// run+session (a session suffix) so concurrent/sequential attaches never
-	// clobber each other or the batch run's cast (keyed by bare runID).
+	// Provenance: record this interactive session as a replayable asciicast so the human-in-sandbox is in the audit trail. The
+	// server -> client PTY OUTPUT is teed through a re-snapshotting masker (liveMaskWriter, same MaskRegistry recording.go uses)
+	// into a v2 asciicast builder, persisted on session close keyed per run+session so attaches never clobber each other or the
+	// batch run's cast (keyed by bare runID).
 	//
-	// Limitations (honest): (1) only the OUTPUT direction is recorded, not
-	// keystroke input — this matches asciinema's "o" event model and the existing
-	// player. (2) Masking is verbatim-only (the documented secretmask residual:
-	// base64/hex/narrated secrets are not caught); a secret split across two writes
-	// IS now masked (liveMaskWriter retains a cross-write tail). (3) The cast is buffered in
-	// memory for the session's lifetime and written once at close, which is fine
-	// for human-length interactive sessions but is not a streaming sink — past
-	// maxSessionCastBytes the recording keeps its head and drops the rest, and
-	// says so in the session.recording.write audit.
+	// Limitations: (1) only OUTPUT is recorded, not keystroke input (asciinema's "o" event model and the existing player). (2) Masking
+	// is verbatim-only (the documented secretmask residual: base64/hex/narrated secrets are not caught); a secret split across two
+	// writes IS masked (liveMaskWriter retains a cross-write tail). (3) The cast is buffered in memory and written once at close,
+	// fine for human-length sessions but not a streaming sink: past maxSessionCastBytes the recording keeps its head, drops the
+	// rest, and says so in the session.recording.write audit.
 	sessionID := uuid.New().String()
 	castTee, finishRecording := s.newSessionRecorder(run, sessionID, opts)
 	holder.keepCast(castTee)
@@ -489,31 +421,16 @@ func (s *Server) finishAttachSession(ctx, finishCtx, pumpCtx context.Context, ca
 		closeReason = "attach failed"
 	}
 
-	// Free the slot HERE, before the recording persist + the session.detach
-	// audit below — not after them, which is where the deferred call above
-	// would otherwise leave it (function return, i.e. the very end). A focus-
-	// mode remount closes the old attach socket and opens the new one in the
-	// same effect flush (canvas.tsx), and the new handshake's
-	// registerAttachHolder call was landing inside that old-pump-to-function-
-	// return window and being admitted READ-ONLY against its own vanishing
-	// self — the reported "sometimes I can never click back in". Releasing the
-	// instant the pump ends (persistence and audit are disk/DB I/O with no
-	// bound on the holder) shrinks that window to effectively nothing.
-	//
-	// Ordering this DOES accept: the successor's session.attach can now be
-	// recorded before THIS session's session.detach lands (finishRecording's
-	// I/O and the audit write below still have to happen). That is the
-	// opposite of handleAttachTakeover's "audit first, displace second" rule —
-	// deliberately: a take-over is one human forcibly ending another's
-	// session, so losing that event is the unacceptable failure. A remount is
-	// the SAME principal reclaiming a socket that was always theirs; the audit
-	// trail gains an attach slightly ahead of its own detach, never a lost or
-	// misattributed event. See TestAttachWS_RemountReleasesHolderBeforeAuditTail
-	// for the ordering this pins.
-	//
-	// releaseAttach, not a bare releaseHolder(): when this client was the
-	// writer, its release PROMOTES the oldest observer, and telling that
-	// observer so is a write to a FOREIGN socket — never on this goroutine.
+	// Free the slot HERE, before the recording persist and the session.detach audit below, not at function return where the
+	// deferred call would leave it. A focus-mode remount closes the old attach socket and opens the new one in the same effect
+	// flush (canvas.tsx), and the new registerAttachHolder landed in the old-pump-to-return window and was admitted READ-ONLY
+	// against its own vanishing self. Persistence and audit are unbounded disk/DB I/O, so releasing when the pump ends shrinks
+	// that window to nothing. Accepted ordering: the successor's session.attach can be recorded before THIS session's
+	// session.detach, the opposite of handleAttachTakeover's "audit first, displace second", deliberately: a take-over is one human
+	// forcibly ending another's session and losing that event is unacceptable, while a remount is the SAME principal reclaiming
+	// their socket, so the trail gains an attach slightly ahead of its detach, never a lost or misattributed event (pinned by
+	// TestAttachWS_RemountReleasesHolderBeforeAuditTail). releaseAttach, not a bare releaseHolder(): a writer's release PROMOTES
+	// the oldest observer, and telling it so is a write to a FOREIGN socket, never on this goroutine.
 	releaseAttach(releaseHolder)
 
 	// Persist the recording (best-effort) and emit session.recording.write when one was
@@ -636,20 +553,15 @@ func parseUint16(s string) uint16 {
 	return uint16(n)
 }
 
-// refuseAttachEntry is handleAttachWS's entry authorization (#1476): true when
-// it has answered. The run's owner, or a super admin on a run with no personal
-// owner (mayEnterRun), or on the ticket lane the sponsor of a service identity's
-// run (mayEnterRunOrSponsor); neither lane may skip it.
+// refuseAttachEntry is handleAttachWS's entry authorization (#1476): true when it has answered. The run's owner, or a super
+// admin on a run with no personal owner (mayEnterRun), or on the ticket lane the sponsor of a service identity's run
+// (mayEnterRunOrSponsor); neither lane may skip it.
 //
-// Ticket lane: ticketOrHumanAuth's ?ticket= branch runs neither
-// humanOrAdminAuth nor requireOperator, so the ticket's OWN stamped
-// role/principal (captured at MINT time — see attach_ticket.go) is the only
-// signal left, re-checked here against the just-loaded run. An admin stamp
-// that fails the rule gets the 403 naming why; a member stamp keeps its own.
-// superAdmin is true past this block only on the admin's own run or an
-// operator-owned one, so the deny_interactive exemption cannot reach a
-// person's run. A helper's ticket (one that carries a support grant) is asked of the support arm instead, and
-// never takes the exemption.
+// Ticket lane: ticketOrHumanAuth's ?ticket= branch runs neither humanOrAdminAuth nor requireOperator, so the ticket's OWN stamped
+// role/principal (captured at MINT time, see attach_ticket.go) is the only signal left, re-checked here against the just-loaded
+// run. An admin stamp that fails the rule gets the 403 naming why; a member stamp keeps its own. superAdmin is true past this
+// block only on the admin's own run or an operator-owned one, so the deny_interactive exemption cannot reach a person's run. A
+// helper's ticket (one carrying a support grant) is asked of the support arm instead and never takes the exemption.
 func (s *Server) refuseAttachEntry(w http.ResponseWriter, r *http.Request, run types.AgentRun) bool {
 	id := run.ID
 	if ta, tok := ticketActorFromContext(r.Context()); tok {
