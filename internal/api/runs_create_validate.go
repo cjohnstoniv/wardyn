@@ -12,23 +12,16 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// reservedRunTasks are run.Task discriminators the SERVER sets, on their own
-// separately-authorized launch paths, to switch on privileged downstream
-// behavior — never legitimate input on the general POST /runs door. Rejected
-// wholesale in decodeAndValidateCreateRun so "server-side only" is
-// enforced once, for every consumer, rather than trusted per-callsite.
+// reservedRunTasks are run.Task discriminators the SERVER sets, on their own separately-authorized launch paths, to
+// switch on privileged downstream behavior; never legitimate input on the general POST /runs door. They are rejected
+// wholesale in decodeAndValidateCreateRun so "server-side only" is enforced once, for every consumer.
 //
-//   - harnessLoginTask (harnesscred.go): the sharpest case — its consumers
-//     (handleUploadSSOToken, runIsUnrecordable/attach.go) trust run.Task ALONE,
-//     with no second trusted-linkage field to fall back on, so this is the
-//     only defense for them.
-//   - "workspace record" (workspace_run.go/record.go): gates record + confined-
-//     verify upload/reconcile. Belt-and-suspenders here — those consumers are
-//     additionally gated on run.WorkspaceID, a column an ordinary create-run
-//     request can never set (seedRequestWorkspace's own doc).
-//   - "workspace verify": the retired verify-pipeline's discriminator
-//     (superseded by "workspace record" + confined=true, kept live only in
-//     test fixtures) — blocked defensively in case anything still recognizes it.
+//   - harnessLoginTask (harnesscred.go): the sharpest case. Its consumers (handleUploadSSOToken,
+//     runIsUnrecordable/attach.go) trust run.Task alone, with no second linkage field, so this is their only defense.
+//   - "workspace record" (workspace_run.go/record.go): gates record + confined-verify upload/reconcile. Belt and
+//     suspenders: those consumers are also gated on run.WorkspaceID, which an ordinary create-run can never set.
+//   - "workspace verify": the retired verify-pipeline's discriminator (live only in test fixtures), blocked in case
+//     anything still recognizes it.
 var reservedRunTasks = map[string]bool{
 	harnessLoginTask:   true,
 	"workspace record": true,
@@ -44,27 +37,17 @@ const (
 	maxRunDescriptionLen = 2000
 )
 
-// decodeAndValidateCreateRun decodes the POST /api/v1/runs body and applies the
-// fail-closed request-shape checks: agent required, BYOI/devcontainer
-// exclusivity, a known confinement_class, the task_mode enum, and (the one
-// check that DOES need the store) integration_id naming a real AI-provider
-// integration. On any
-// violation it writes the HTTP error itself and returns ok=false. Extracted
-// verbatim from handleCreateRun.
+// decodeAndValidateCreateRun decodes the POST /api/v1/runs body and applies the fail-closed request-shape checks: agent
+// required, BYOI/devcontainer exclusivity, a known confinement_class, the task_mode enum, and (the one check that needs
+// the store) integration_id naming a real AI-provider integration. On any violation it writes the HTTP error itself and
+// returns ok=false. It also returns an advisory warning (empty when none): a non-interactive request with no task would
+// exec nothing and never reach a terminal state (exec mode also needs a command), so it is coerced to interactive here,
+// the one chokepoint every caller routes through.
 //
-// It also returns an advisory warning (empty when none): a non-interactive
-// request with no task would dispatch a sandbox that execs nothing and never
-// reaches a terminal state on its own (task_mode-independent — exec mode also
-// needs a command), so it is coerced to interactive here, at the one
-// chokepoint every caller (CLI, SDK, raw API) routes through, rather than
-// silently launching a run that just sits there unexplained.
-//
-// It also returns the caller's RESOLVED governance ceiling (zero-valued for an
-// operator, who short-circuits before any store read). handleCreateRun needs it
-// twice more after this returns — for the workspace-egress warning and for the
-// dispatch-time deny re-assertion — and one resolution per create is the point:
-// the rows are read live, so a second resolve could hand a run a different
-// ceiling than the one its own refusals were decided under.
+// It also returns the caller's RESOLVED governance ceiling (zero for an operator, who short-circuits before any store
+// read). handleCreateRun needs it twice more (workspace-egress warning, dispatch-time deny re-assertion), and one
+// resolution per create is the point: the rows are read live, so a second resolve could hand a run a different ceiling
+// than the one its refusals were decided under.
 func (s *Server) decodeAndValidateCreateRun(w http.ResponseWriter, r *http.Request) (createRunRequest, governanceCeiling, types.ConfinementClass, string, bool) {
 	var req createRunRequest
 	var noCeiling governanceCeiling
@@ -147,23 +130,15 @@ func (s *Server) decodeAndValidateCreateRun(w http.ResponseWriter, r *http.Reque
 		return req, noCeiling, "", "", false
 	}
 
-	// The LEGACY single `repo` field, which reaches neither denyUserRequest
-	// (it is not a capability kind of its own) nor validateWorkspaceSources (it
-	// is not a spec entry) — and is nonetheless cloned by the sandbox,
-	// broker-minted for and unioned into the run's egress. Its provider is the
-	// member's own free-text choice, so it is gated exactly like the resolved
-	// spec's repos, at the chokepoint the admission verdict shares.
-	//
-	// req.devcontainer_repo rides the SAME call, and its siting is the point:
-	// the image builder clones it SERVER-SIDE (resolveWorkspaceImage ->
-	// envbuilder's ENVBUILDER_GIT_URL), and the only principals who can set it at
-	// all are operators — members are refused it by denyUserRequest above. So
-	// the check belongs HERE, after that return and UNCONDITIONAL on req.Image,
-	// not beside the member refusal (unreachable for the field's only callers) and
-	// not in validateImageShape (gated on req.Image != "").
-	// One call for both provider questions over both fields (see
-	// requestRepoProviderRefusals): this function is at the gocyclo ratchet, and a
-	// second branch here is what tipped it over.
+	// The LEGACY single `repo` field reaches neither denyUserRequest (not a capability kind) nor
+	// validateWorkspaceSources (not a spec entry), yet the sandbox clones it, the broker mints for it and its host is
+	// unioned into the run's egress. Its provider is the member's free-text choice, so it is gated like the resolved
+	// spec's repos, at the chokepoint the admission verdict shares. req.devcontainer_repo rides the same call, and its
+	// siting is the point: the image builder clones it SERVER-SIDE (resolveWorkspaceImage -> envbuilder's
+	// ENVBUILDER_GIT_URL) and only operators can set it (members are refused by denyUserRequest above), so the check
+	// belongs HERE, after that return and UNCONDITIONAL on req.Image, not beside the member refusal and not in
+	// validateImageShape (gated on req.Image != ""). One call covers both provider questions over both fields
+	// (requestRepoProviderRefusals); this function is at the gocyclo ratchet.
 	if s.requestRepoProviderRefusals(w, r, req, true) { // true: this is launch, #386's gate applies
 		return req, noCeiling, "", "", false
 	}
@@ -274,20 +249,17 @@ func requestIsInteractive(req createRunRequest) bool {
 	return !isAdoptedRun(req) && (req.Interactive || strings.TrimSpace(req.Task) == "")
 }
 
-// governanceHoldRules reports whether an ASSIGNED profile's ceiling demands
-// supervision — any resolved tool rule that holds or denies.
+// governanceHoldRules reports whether an ASSIGNED profile's ceiling demands supervision: any resolved tool rule that
+// holds or denies.
 //
-// Scoped to an assigned profile, and that is the whole safety of the mechanism.
-// `tool_rules` already lives in Config.DefaultPolicy on real
-// deployments, where it is consulted only when a request explicitly asks for
-// `hold`; keying derivation on the RULES rather than on the assignment would
-// flip every run on such a deployment into the hold lane and fire the codex
-// refusal deployment-wide, on an upgrade that changed no configuration. Absent
-// row, absent behaviour change.
+// Scoped to an assigned profile for safety. `tool_rules` already lives in Config.DefaultPolicy on real deployments,
+// where it is consulted only when a request asks for `hold`; keying derivation on the rules rather than the assignment
+// would flip every run on such a deployment into the hold lane and fire the codex refusal deployment-wide on an upgrade
+// that changed no configuration. Absent row, absent behaviour change.
 //
-// approve_each is left out on purpose: counting it would refuse a Codex CLI or command run the broker can
-// still ask about. A background run of a gated harness reaches the hold lane through applyToolPosture,
-// which reads the composed rules that carry the ceiling's approve_each (resolvePolicy clones them).
+// approve_each is left out on purpose: counting it would refuse a Codex CLI or command run the broker can still ask
+// about. A background run of a gated harness reaches the hold lane through applyToolPosture, which reads the composed
+// rules that carry the ceiling's approve_each (resolvePolicy clones them).
 func governanceHoldRules(ceiling governanceCeiling) bool {
 	// A restriction alone puts a run in the Default unit (withRestrictions); that is no assigned
 	// profile, so the deployment default's tool rules stay what they were for such a person.
@@ -302,22 +274,16 @@ func governanceHoldRules(ceiling governanceCeiling) bool {
 	return false
 }
 
-// effectiveToolApprovals is the autonomy derivation: under a profile whose
-// tool_rules hold or deny, a NON-INTERACTIVE run routes its tool calls through
-// the gate whether or not the caller asked.
+// effectiveToolApprovals is the autonomy derivation: under a profile whose tool_rules hold or deny, a NON-INTERACTIVE
+// run routes its tool calls through the gate whether or not the caller asked.
 //
-// It overrides an explicit `auto`, deliberately — that is the escape it closes.
-// A member under a supervision-demanding profile who could opt out by sending
-// one field would make the profile advisory, and `tool_approvals` is the only
-// switch between "every gated call is answered" and "none are".
+// It overrides an explicit `auto`, deliberately: a member who could opt out by sending one field would make the profile
+// advisory, and `tool_approvals` is the only switch between "every gated call is answered" and "none are".
 //
-// Non-interactive only. An interactive run's tool use is already
-// supervised by the human at the attach pane — that is exactly why
-// interactiveToolApprovalsError REFUSES an explicit hold there — and dispatch
-// writes WARDYN_TOOL_APPROVALS for non-interactive runs alone, so deriving on
-// the interactive lane would brick the default console flow while adding no
-// supervision at all. A profile that wants that lane closed uses
-// limits.deny_interactive, the lever built for it.
+// Non-interactive only. An interactive run's tool use is already supervised by the human at the attach pane (which is
+// why interactiveToolApprovalsError REFUSES an explicit hold there), and dispatch writes WARDYN_TOOL_APPROVALS for
+// non-interactive runs alone, so deriving on the interactive lane would brick the default console flow with no added
+// supervision. A profile that wants that lane closed uses limits.deny_interactive.
 func effectiveToolApprovals(req createRunRequest, ceiling governanceCeiling) string {
 	if requestIsInteractive(req) || isAdoptedRun(req) || !governanceHoldRules(ceiling) { // an adopted pod has no tool lane to hold
 		return req.ToolApprovals
@@ -325,32 +291,17 @@ func effectiveToolApprovals(req createRunRequest, ceiling governanceCeiling) str
 	return "hold"
 }
 
-// agentRequirementError reports why a request may not omit `agent`, or "" when
-// it may.
+// agentRequirementError reports why a request may not omit `agent`, or "" when it may. Exec mode runs the task as a
+// plain shell command with no agent harness or model call, so requiring an agent there made the CLI read AI-first.
 //
-// Exec mode runs the task as a plain shell command — no agent harness, no
-// model call — so naming an agent there was a formality that made the CLI read
-// AI-first to someone who wanted a governed shell. docs/CI.md documented the
-// workaround it forced: an exec run naming an agent it never uses, in the
-// document whose entire audience is exec.
+// Not a blanket default, for two reasons. (1) Defaulting to "claude-code" would be a SECURITY decision: the agent feeds
+// the managed-subscription eligibility test, so every agentless exec run would become eligible for the operator's live
+// subscription credential. (2) Defaulting to "byoa"/"none" resolves to an image that does not exist (agent-byoa /
+// agent-none are unpublished and the catalog's BYOA row is {ID: "none"}): the run would 201 and then fail at pull.
 //
-// Not a blanket default, for two reasons that are easy to get wrong:
-//
-//  1. Defaulting to "claude-code" would be a SECURITY decision, not a
-//     convenience: the agent feeds the managed-subscription eligibility test, so
-//     every agentless exec run would become eligible for the operator's live
-//     subscription credential.
-//  2. Defaulting to "byoa"/"none" resolves to an image that does not exist. The
-//     ghcr convention fallback yields agent-byoa / agent-none, both unpublished
-//     — and the catalog's BYOA row is {ID: "none"}, so even the "correct" key
-//     404s. The run would 201 and then fail at pull, which an acceptance test
-//     asserting 201 would happily pass.
-//
-// So: require an image the run can actually start from, and keep the 400
-// otherwise, naming what is missing. Harness mode is unchanged — a harness run
-// with no agent is a sandbox that comes up and runs no agent. A run-mode
-// request names no agent when it includes no harness: its image comes from the
-// harness set (harnessSetImage), the agent base image for none.
+// So: require an image the run can start from, and keep the 400 otherwise, naming what is missing. Harness mode is
+// unchanged. A run-mode request with no harness names no agent: its image comes from the harness set (harnessSetImage),
+// the agent base image for none.
 func agentRequirementError(req createRunRequest) string {
 	// A Windows VM run is desktop-only and starts no agent (stepWindowsImage refuses one).
 	if req.Agent != "" || req.UsesRunMode() || types.MachineKind(req.MachineKind) == types.MachineWindowsVM {
@@ -373,22 +324,16 @@ func agentRequirementError(req createRunRequest) string {
 	return "agent is required unless the run names an image to run in: pass --image, attach a workspace, or pass --agent"
 }
 
-// interactiveToolApprovalsError refuses tool_approvals=hold on an interactive
-// run: applyDispatchModeEnv
-// writes WARDYN_TOOL_APPROVALS only when !interactive, so accepting the field
-// here would answer 201 while delivering none of the supervision the caller
-// asked for. A field accepted and thrown away
-// is worse than one refused — the caller believes the run is gated.
+// interactiveToolApprovalsError refuses tool_approvals=hold on an interactive run: applyDispatchModeEnv writes
+// WARDYN_TOOL_APPROVALS only when !interactive, so accepting the field would answer 201 while delivering none of the
+// supervision the caller asked for, and a field accepted and thrown away is worse than one refused.
 //
-// The run does NOT become unsupervised: interactive tool use is supervised by
-// default (the agent parks its own approval prompt in the pane until a human
-// attaches), and the interactive lever is the inverted SeedAutoTools. So this
-// refuses a contradiction rather than closing a hole.
+// The run does NOT become unsupervised: interactive tool use is supervised by default (the agent parks its own approval
+// prompt in the pane until a human attaches), and the interactive lever is the inverted SeedAutoTools. So this refuses a
+// contradiction rather than closing a hole.
 //
-// Its CALLER must run this AFTER the empty-task→interactive coercion: a request
-// with no task and interactive=false becomes interactive there, so a check
-// sited earlier passes and the field is still dropped — the exact hole, one
-// step later.
+// Its CALLER must run this AFTER the empty-task→interactive coercion: a request with no task and interactive=false
+// becomes interactive there, so a check sited earlier passes and the field is still dropped.
 func interactiveToolApprovalsError(req createRunRequest) string {
 	if !req.Interactive || req.ToolApprovals != "hold" {
 		return ""
@@ -398,50 +343,17 @@ func interactiveToolApprovalsError(req createRunRequest) string {
 		"Drop tool_approvals, or launch without --interactive."
 }
 
-// denyUserRequest is the REQUEST-LEVEL half of a member's launch gate: the
-// fields the inline_policy clamp (resolveRunPolicy) never touches because they
-// are not policy at all. Reports true — having written the 403 and an
-// authz.denied audit event — when the run must not proceed; callers must return
-// immediately. An operator is exempt in one line at the top, so nothing below
-// ever costs them a store read.
-//
-// Six fields, three different answers:
-//
-//   - devcontainer_repo is UNCONDITIONALLY operator-only, and is not a
-//     capability kind at all. It hands attacker-authored build configuration
-//     (the devcontainer.json plus whatever Dockerfile/setup steps it points at)
-//     to the image builder, which is not a power to hand out one row at a time.
-//   - image WIDENS: it is refused to every member by default, and a grant of the exact
-//     ref is what makes one nameable (capGranted — a grant AND the switch, see
-//     its own comment). Same build path as devcontainer_repo, but a pinned ref
-//     an admin wrote down is a bounded thing; a repo whose contents change
-//     under them is not.
-//   - workspace, agent and policy_id all NARROW: each is something every
-//     member could already do, so each stays allowed until an admin enforces
-//     its kind (denyUserCapability, capSeamAllowed). Each gates the member's
-//     OWN choice and nothing else — never the workspace a stored policy or a
-//     scan linkage brings in, which is admin-authored (the doctrine in
-//     OPERATIONS §Multi-user).
-//
-// A workspace's own base_image (seedRequestWorkspace, called AFTER this) is
-// deliberately NOT gated here: it is operator-authored config (the workspace was
-// onboarded through an operator-only route), never a member's own free-text
-// choice, and seedRequestWorkspace only ever sets req.Image when the caller left
-// it empty — so this check, run BEFORE that seeding, can never catch it.
-// Workspaces have no equivalent devcontainer_repo seed at all.
-//
-// DELIBERATELY isOperator (three-tier doctrine, internal/auth/oidc's
-// RoleSecurityAdmin): the security admin AUTHORS policy for others but RUNS
-// under the deployer's ceiling themselves. Exempting them here — and at the
-// inline-policy clamp (inline_policy.go), its lockstep twin — would let the
-// principal who writes the org's ceilings be the one principal none of them
-// bind, which is the self-exemption the whole tier is designed not to have.
-//
-// It ALSO returns the caller's resolved governance ceiling (zero-valued but for
-// Operator on the operator short-circuit, which reads no rows): the create
-// path's tool-approval derivation needs the same ceiling this function's
-// refusals were decided under, and re-resolving would read the rows a second
-// time.
+// denyUserRequest is the REQUEST-LEVEL half of a member's launch gate: the fields the inline_policy clamp
+// (resolveRunPolicy) never touches because they are not policy. It reports true, having written the 403 and an
+// authz.denied audit event, when the run must not proceed; an operator is exempt at the top. Six fields, three answers:
+// devcontainer_repo is UNCONDITIONALLY operator-only and not a capability kind (it hands attacker-authored build
+// configuration to the image builder). image WIDENS: refused to every member unless a grant of the exact ref
+// (capGranted) makes it nameable. workspace, agent and policy_id NARROW: allowed until an admin enforces the kind
+// (denyUserCapability, capSeamAllowed), each gating only the member's OWN choice, never a workspace a stored policy or
+// scan brings in. A workspace's base_image is not gated here: it is operator-authored, and seedRequestWorkspace (called
+// after this) sets req.Image only when empty. DELIBERATELY isOperator, security admins included: the principal who
+// writes the org's ceilings must not be the one none of them bind (the inline_policy.go clamp is the lockstep twin). It
+// also returns the caller's resolved ceiling so tool-approval derivation reuses the one the refusals were decided under.
 func (s *Server) denyUserRequest(w http.ResponseWriter, r *http.Request, req createRunRequest) (governanceCeiling, bool) {
 	ceiling, refusal := s.runRequestGovernance(r, req)
 	if refusal.write(s, w, r) {
@@ -463,19 +375,16 @@ func (s *Server) denyUserCapability(w http.ResponseWriter, r *http.Request, kind
 	return s.runCapabilityRefusal(r, kind, value, target, msg).write(s, w, r)
 }
 
-// denyUserGovernance is denyUserRequest's governance half: the request
-// SHAPES an assigned profile can refuse, plus its one quota. Split out so
-// denyUserRequest's branch count stays under the gocyclo gate, exactly as
-// clampOperatorSwitches is split out of Clamp.
+// denyUserGovernance is denyUserRequest's governance half: the request SHAPES an assigned profile can refuse, plus its
+// one quota. It is split out to keep denyUserRequest's branch count under the gocyclo gate, as clampOperatorSwitches is
+// split out of Clamp.
 //
-// Every one keys on `ceiling.Profile != nil`, never on the ceiling's contents —
-// an UNASSIGNED member is byte-for-byte today here, and
-// the deployment default carrying hold/deny tool_rules must not refuse anything
-// deployment-wide on an upgrade that changed no configuration.
+// Every one keys on `ceiling.Profile != nil`, never on the ceiling's contents: an UNASSIGNED member is unchanged, and a
+// deployment default carrying hold/deny tool_rules must not refuse anything deployment-wide on an upgrade that changed
+// no configuration.
 //
-// The strings are the mock round's frozen member copy (docs/design/
-// governance-prompt.md §7.7) and are reproduced BYTE-EXACT: the console never
-// rewords a server refusal, so this file is where that copy actually ships.
+// The strings are frozen member copy (docs/design/governance-prompt.md, section 7.7), reproduced BYTE-EXACT: the console
+// never rewords a server refusal, so this file is where that copy ships.
 func (s *Server) denyUserGovernance(w http.ResponseWriter, r *http.Request, req createRunRequest, ceiling governanceCeiling) bool {
 	if s.runGovernancePosture(r, req, ceiling, true).write(s, w, r) {
 		return true
@@ -486,27 +395,18 @@ func (s *Server) denyUserGovernance(w http.ResponseWriter, r *http.Request, req 
 	return s.runGovernanceSupervision(r, req, ceiling).write(s, w, r)
 }
 
-// denyUserRunQuota is the third limit and the one that is NOT a refusal of a
-// request shape: MaxConcurrentRuns caps how many non-terminal runs one assigned
-// member may hold at once.
+// denyUserRunQuota is the third limit, and NOT a refusal of a request shape: MaxConcurrentRuns caps the non-terminal
+// runs one assigned member may hold.
 //
-// 422 and no audit, deliberately — the two shape limits above are 403s with an
-// authz.denied row because the caller asked for something they may not have;
-// this caller IS authorized and is simply at a quota. Both existing per-principal
-// caps say it exactly this way (apiTokenMaxPerPrincipal, sshMaxKeysPerPrincipal:
-// 422, "too many … — X one first", no audit event), and a quota that filled the
-// denial stream with authz.denied rows would make a busy member look like an
-// attacker.
+// 422 and no audit, deliberately: the two shape limits above are 403s with an authz.denied row because the caller asked
+// for something they may not have, while this caller IS authorized and is at a quota (as apiTokenMaxPerPrincipal does),
+// and a quota that filled the denial stream with authz.denied rows would make a busy member look like an attacker.
 //
-// 0 (the zero value, and any negative) is UNLIMITED, matching the two booleans'
-// rule: a profile that omits limits behaves exactly as one written before this
-// field existed. Assigned subjects only — an unassigned member has no profile,
-// so there is no cap to read and no global default one to fall back to (the
-// `all` assignment IS the opt-in for a deployment-wide cap).
+// 0 (and any negative) is UNLIMITED, matching the two booleans' rule. Assigned subjects only: an unassigned member has
+// no profile, so no cap (the `all` assignment is the opt-in).
 //
-// This count answers early; the insert counts again in its own transaction, under
-// a lock on the person (store.admitCreatorRun), so two simultaneous creates that
-// both saw N-1 cannot both land.
+// This count answers early; the insert recounts in its own transaction under a lock on the person
+// (store.admitCreatorRun), so two creates that both saw N-1 cannot both land.
 func (s *Server) denyUserRunQuota(w http.ResponseWriter, r *http.Request, ceiling governanceCeiling) bool {
 	return s.runQuotaRefusal(r, ceiling).write(s, w, r)
 }
@@ -532,19 +432,17 @@ func (s *Server) validateImageBuildRequest(ctx context.Context, req createRunReq
 	return s.imageBuildRefusal(ctx, req)
 }
 
-// imageBuildRefusal is the image-builder-wired requirement, and the prewrapped row check an image with no
-// builder falls back to. It is not a gate of its own at any door: seedAuthorizedWorkspace computes it on the
-// seeded request and stepImageBuild answers it after the confinement floor and the placement gates, so a
-// floor the pool does not allow, or a placement that cannot run the request, is answered before it at every
-// door, and create also answers a class the runner lacks before it. The refusals are different causes
-// (#656 M1) from the shape's: this one is a deployment capability the caller cannot fix by changing the
-// request, so each gets its own reason.
+// imageBuildRefusal is the image-builder-wired requirement, and the prewrapped row check an image with no builder falls
+// back to. It is not a gate of its own at any door: seedAuthorizedWorkspace computes it on the seeded request and
+// stepImageBuild answers it after the confinement floor and the placement gates, so a floor the pool does not allow, or
+// a placement that cannot run the request, is answered before it at every door, and create also answers a class the
+// runner lacks before it. The refusals are different causes (#656) from the shape's: this one is a deployment
+// capability the caller cannot fix by changing the request, so each gets its own reason.
 //
-// A prewrapped image needs no builder: it runs as is once its check made it ready, and one that is
-// not ready is refused for that. A store that cannot be read leaves the builder refusal standing. A
-// image that no row names, on a control plane that can check a prewrapped image, leads with
-// prewrappedHint (a digest is told to register it, a tag to pin it by digest first) and then the builder
-// clause: registering it is the way to run it.
+// A prewrapped image needs no builder: it runs as is once its check made it ready, and one that is not ready is refused
+// for that. A store that cannot be read leaves the builder refusal standing. An image that no row names, on a control
+// plane that can check a prewrapped image, leads with prewrappedHint (a digest is told to register it, a tag to pin it
+// by digest first) and then the builder clause.
 func (s *Server) imageBuildRefusal(ctx context.Context, req createRunRequest) (msg, reason string) {
 	if req.Image == "" {
 		return "", ""

@@ -117,19 +117,15 @@ func (s *Server) authSandboxRunUpload(w http.ResponseWriter, r *http.Request, no
 	return claims, run, true
 }
 
-// unionDomains appends any of add not already in *dst (deduped, in-place,
-// empty entries skipped) and returns what was actually added. Dedupe is
-// case/space-insensitive — the same key composer.Clamp and domainAllowedExact
-// already use, and what the proxy concludes (CompilePolicy lowercases before
-// matching). Keying on raw bytes instead let an operator's `API.Anthropic.com`
-// re-add a second, semantically identical entry AND report it to the operator
-// as a widening that had not happened. Stored spelling is the operator's own;
-// only the equality test is normalized.
+// unionDomains appends any of add not already in *dst (deduped, in-place, empty entries skipped) and returns what was
+// actually added. Dedupe is case/space-insensitive, the key composer.Clamp and domainAllowedExact already use and what
+// the proxy concludes (CompilePolicy lowercases before matching); keying on raw bytes let an operator's
+// `API.Anthropic.com` re-add a second identical entry and report it as a widening that had not happened. Stored spelling
+// is the operator's own; only the equality test is normalized.
 //
-// Takes *[]string rather than *RunPolicySpec so it can back BOTH
-// unionAllowedDomains (spec.AllowedDomains) and unionDeniedDomains
-// (spec.DeniedDomains, Phase 4) off one implementation — the two lists share
-// the exact same dedupe/append contract, only the target field differs.
+// It takes *[]string rather than *RunPolicySpec so it backs both unionAllowedDomains (spec.AllowedDomains) and
+// unionDeniedDomains (spec.DeniedDomains) off one implementation: the lists share the dedupe/append contract, only the
+// target field differs.
 func unionDomains(dst *[]string, add []string) []string {
 	key := func(d string) string { return strings.ToLower(strings.TrimSpace(d)) }
 	have := map[string]bool{}
@@ -225,23 +221,18 @@ func (s *Server) getWorkspaceUnchecked(w http.ResponseWriter, r *http.Request, i
 	return ws, true
 }
 
-// ownsWorkspaceOrAdmin reports whether the caller of r may ACT ON ws as its
-// owner (owned_by matches) or as an admin — the workspace analog of
-// ownsRunOrAdmin, and the shared owner-or-admin PREDICATE behind both
-// getWorkspaceForWrite (mutating routes) and getWorkspaceForRead (reads).
+// ownsWorkspaceOrAdmin reports whether the caller of r may ACT ON ws as its owner (owned_by matches) or as an admin: the
+// workspace analog of ownsRunOrAdmin, and the shared owner-or-admin PREDICATE behind getWorkspaceForWrite (mutating
+// routes) and getWorkspaceForRead (reads).
 //
-// An OPERATOR-OWNED workspace (owned_by == "", every pre-0048 row and every
-// admin-created one) is deliberately NOT owned by any member here: it stays
-// member-READABLE via getWorkspaceForRead, but writing it stays an admin act,
-// exactly as it is today. The empty-principal guard matters for the same
-// reason: a caller whose principal resolves to "" must never match an
+// An OPERATOR-OWNED workspace (owned_by == "", every pre-0048 row and every admin-created one) is deliberately NOT owned
+// by any member here: it stays member-READABLE via getWorkspaceForRead, but writing it stays an admin act. The
+// empty-principal guard matters for the same reason: a caller whose principal resolves to "" must never match an
 // operator-owned row's empty owned_by and inherit admin write.
 //
-// Deliberately isOperator, unlike its run twin ownsRunOrAdmin below — see the
-// three-tier doctrine (internal/auth/oidc's RoleSecurityAdmin): a workspace
-// write binds credentials and names host paths, which is the super admin's
-// tier. A security admin READS the inventory (handleListWorkspaces) to govern
-// it; they do not rewrite it.
+// Deliberately isOperator, unlike its run twin ownsRunOrAdmin below (three-tier doctrine, internal/auth/oidc's
+// RoleSecurityAdmin): a workspace write binds credentials and names host paths, the super admin's tier. A security admin
+// READS the inventory (handleListWorkspaces) to govern it; they do not rewrite it.
 func (s *Server) ownsWorkspaceOrAdmin(r *http.Request, ws types.Workspace) bool {
 	if s.isOperator(r.Context()) {
 		return true
@@ -250,36 +241,17 @@ func (s *Server) ownsWorkspaceOrAdmin(r *http.Request, ws types.Workspace) bool 
 	return ws.OwnedBy != "" && principal != "" && ws.OwnedBy == principal
 }
 
-// ownsWorkspaceOrSecurityAdmin is ownsWorkspaceOrAdmin's READ twin: the
-// workspace's owner, or EITHER admin tier.
-//
-// Why the read tier is wider than the write tier, and it is not symmetry for
-// its own sake: a security admin may already rewrite a workspace's
-// approved/denied egress (securityOps, routes.go — "deciding which hosts a
-// workspace's runs may reach is the same authority as deciding an egress
-// approval") and already sees every workspace in the inventory
-// (handleListWorkspaces). What they could NOT do was READ the workspace whose
-// egress they were deciding — GET /workspaces/{id} and, worse,
-// GET /workspaces/{id}/observed-egress answered the foreign-workspace 404. So
-// the tier could write a denylist but not read the observed traffic that is the
-// INPUT to that decision: acting blind on its own stated purpose, and unable to
-// check its own work. That is what makes the old state actively harmful rather
-// than merely inconsistent.
-//
-// The run noun already resolved this exact question, the same way. ownsRunOrAdmin
-// is isSecurityOperator (inspect-or-stop, over a fleet-wide list the same tier
-// gets), and ownsRunOrSuperAdmin exists as its strict twin for the ONE route
-// that writes into a live PTY. Two predicates, two names, one per tier. The
-// workspace noun had ONE predicate — named for the write tier
-// (ownsWorkspaceOrAdmin, "may ACT ON ws as its owner or as an admin") and reused
-// for reads by getWorkspaceForRead — so the read answer was never decided, it
-// was inherited. Splitting them is what stops it drifting back.
-//
-// A member is unaffected, and no route changes tier: all four readers stay
-// classMember, a foreign member still gets the byte-identical 404, and the WRITE
-// getter (getWorkspaceForWrite) keeps isOperator via ownsWorkspaceOrAdmin
-// below — a security admin still cannot update, delete, reassign, or bind
-// credential material to a workspace they do not own.
+// ownsWorkspaceOrSecurityAdmin is ownsWorkspaceOrAdmin's READ twin: the workspace's owner, or EITHER admin tier. The
+// read tier is wider than the write tier because a security admin may already rewrite a workspace's approved/denied
+// egress (securityOps, routes.go) and sees every workspace in the inventory (handleListWorkspaces), yet GET
+// /workspaces/{id} and GET /workspaces/{id}/observed-egress answered the foreign-workspace 404: the tier could write a
+// denylist but not read the observed traffic that is the INPUT to that decision. The run noun resolves the same way:
+// ownsRunOrAdmin is isSecurityOperator, ownsRunOrSuperAdmin its strict twin for the one route that writes into a live
+// PTY. The workspace noun had one predicate, named for the write tier and reused for reads, so the read answer was
+// inherited, not decided; splitting them stops it drifting back. A member is unaffected and no route changes tier: all
+// four readers stay classMember, a foreign member still gets the byte-identical 404, and getWorkspaceForWrite keeps
+// isOperator via ownsWorkspaceOrAdmin, so a security admin still cannot update, delete, reassign, or bind credential
+// material to a workspace they do not own.
 func (s *Server) ownsWorkspaceOrSecurityAdmin(r *http.Request, ws types.Workspace) bool {
 	if s.isSecurityOperator(r.Context()) {
 		return true
@@ -305,20 +277,14 @@ func (s *Server) denyForeignWorkspace(w http.ResponseWriter, r *http.Request, ws
 	s.refuse(w, r, authz.Deny(authz.ReasonNotOwner, ws.ID.String(), "workspace not found").AsIf(authz.Reason(reasonWorkspaceNotFound)))
 }
 
-// getWorkspaceForWrite loads a workspace and authorizes the caller to MUTATE
-// it as its owner or an admin (ownsWorkspaceOrAdmin) — the owner-scoped twin of
-// getWorkspaceUnchecked, for the workspace routes a member may reach for their OWN
-// workspaces (update/delete/scan/build). Callers must return immediately when
-// ok is false. Two distinct refusals, and the split is the design:
-//
-//   - a foreign MEMBER-OWNED workspace gets the byte-identical 404
-//     (denyForeignWorkspace) — no existence oracle across members.
-//   - an OPERATOR-OWNED workspace gets the 403 requireOperator itself would
-//     have written before these routes moved off the operatorOnly group. It is
-//     already listable and readable by every member, so there is no existence
-//     to hide, and answering 404 for a row the member can see in the list would
-//     be a lie about a route that is simply admin-only. This keeps every
-//     pre-0048 workspace's behavior BYTE-IDENTICAL to 0.5 for a member.
+// getWorkspaceForWrite loads a workspace and authorizes the caller to MUTATE it as its owner or an admin
+// (ownsWorkspaceOrAdmin): the owner-scoped twin of getWorkspaceUnchecked, for the workspace routes a member may reach
+// for their OWN workspaces (update/delete/scan/build). Callers must return immediately when ok is false. There are two
+// distinct refusals, and the split is the design: a foreign MEMBER-OWNED workspace gets the byte-identical 404
+// (denyForeignWorkspace), so there is no existence oracle across members; an OPERATOR-OWNED workspace gets the 403
+// requireOperator itself would have written before these routes moved off the operatorOnly group. It is already listable
+// and readable by every member, so there is no existence to hide, and a 404 would lie about a route that is simply
+// admin-only. This keeps every pre-0048 workspace's behavior byte-identical to 0.5 for a member.
 func (s *Server) getWorkspaceForWrite(w http.ResponseWriter, r *http.Request, id uuid.UUID) (types.Workspace, bool) {
 	ws, ok := s.getWorkspaceUnchecked(w, r, id)
 	if !ok {
@@ -384,22 +350,15 @@ func (s *Server) getWorkspaceForRead(w http.ResponseWriter, r *http.Request, id 
 	return types.Workspace{}, false
 }
 
-// mayLaunchWorkspace reports whether the caller of r may turn ws's id into
-// bound host state inside a sandbox they control — the launch tier, which is
-// deliberately NARROWER than the read tier next door.
+// mayLaunchWorkspace reports whether the caller of r may turn ws's id into bound host state inside a sandbox they
+// control: the launch tier, deliberately NARROWER than the read tier next door. Operator-owned (OwnedBy == "") is
+// launchable by every authenticated caller, the ordinary shape of an onboarded deployment and the reason the read getter
+// admits it too. A member-owned row is launchable by its OWNER or a SUPER admin, and nobody else.
 //
-// Operator-owned (OwnedBy == "") is launchable by every authenticated caller:
-// that is the ordinary shape of an onboarded deployment and the reason the read
-// getter admits it too. A member-owned row is launchable by its OWNER or by a
-// SUPER admin, and by nobody else.
-//
-// Deliberately ownsWorkspaceOrAdmin (super only), NOT the read twin
-// ownsWorkspaceOrSecurityAdmin: reading a foreign workspace to decide its egress
-// is the security tier's stated purpose, but MOUNTING that workspace's host
-// directory into a sandbox the security admin owns is credential material and
-// the host — two of the three axes the tier is defined never to reach
-// (internal/auth/oidc's RoleSecurityAdmin). The read/launch split is why this is
-// a third predicate rather than a reuse of either existing one.
+// Deliberately ownsWorkspaceOrAdmin (super only), NOT the read twin ownsWorkspaceOrSecurityAdmin: reading a foreign
+// workspace to decide its egress is the security tier's purpose, but MOUNTING its host directory into a sandbox the
+// security admin owns is credential material and the host, two of the three axes that tier is defined never to reach
+// (internal/auth/oidc's RoleSecurityAdmin). Hence a third predicate, not a reuse of either existing one.
 func (s *Server) mayLaunchWorkspace(r *http.Request, ws types.Workspace) bool {
 	return ws.OwnedBy == "" || s.ownsWorkspaceOrAdmin(r, ws)
 }
@@ -419,38 +378,18 @@ func (s *Server) getRunUnchecked(w http.ResponseWriter, r *http.Request, id uuid
 	return run, true
 }
 
-// ownsRunOrAdmin reports whether the caller of r may act on run as its owner
-// (created_by matches) or as an admin. The shared owner-or-admin PREDICATE
-// behind getRunForInspectOrStop (which shapes an HTTP response) and any other call
-// site that needs the same decision without getRunForInspectOrStop's specific
-// "run not found" wording (e.g. the approval decide path, which owns "approval
-// not found" instead).
+// ownsRunOrAdmin reports whether the caller of r may act on run as its owner (created_by matches) or as an admin: the
+// shared owner-or-admin PREDICATE behind getRunForInspectOrStop, and of any site that needs the decision without its
+// wording.
 //
-// isSecurityOperator, not isOperator: KILLING a foreign run is incident
-// response, the security admin's most time-critical act, and inspecting the run
-// behind an approval or an audit line is the evidence a decision rests on.
-// INSPECT-OR-STOP is the whole of that arm's warrant — run_files, run_resources,
-// grants, kill, the approval/audit evidence reads.
+// isSecurityOperator, not isOperator: KILLING a foreign run is incident response, the security admin's most
+// time-critical act, and the run behind an approval or audit line is the evidence a decision rests on. INSPECT-OR-STOP
+// is the whole of that arm's warrant. The sandbox sweep's tier note in routes.go depends on this
+// (TestSecurityAdminCanStopAForeignRun pins it).
 //
-// The sandbox sweep's tier note depends on this line, so the two are
-// cross-referenced rather than left to drift: routes.go once justified keeping
-// POST /admin/sandboxes/sweep on operatorOnly as protecting "the axis the
-// security tier does not get", meaning foreign-run termination — which this
-// predicate grants on purpose. That note now says what is actually true (host
-// reach and fleet-wide blast radius). If kill is ever narrowed to
-// ownsRunOrSuperAdmin below, revisit it: TestSecurityAdminCanStopAForeignRun is
-// the pin that will say so.
-//
-// The split, named once: two routes sit under the same owner-or-admin shape and
-// are NOT inspect-or-stop, so neither may use this predicate —
-//
-//   - the attach-ticket mint, which hands out an interactive shell in a foreign
-//     sandbox: handleAttachTicket carries its OWN explicit entry check
-//     (mayEnterRun, run_entry.go). That guard is load-bearing, not
-//     belt-and-braces: without it this one-word change silently grants a PTY.
-//   - POST /runs/{id}/attach/takeover, which ENDS another human's live terminal
-//     and frees the writer slot on a sandbox holding that run's injected
-//     credentials: it loads the run through getRunForEntry (run_entry.go).
+// Two routes share the shape but are NOT inspect-or-stop, so neither may use this predicate: the attach-ticket mint,
+// which hands out an interactive shell in a foreign sandbox (handleAttachTicket has its OWN entry check, mayEnterRun;
+// without it this grants a PTY), and POST /runs/{id}/attach/takeover, which ENDS another human's live terminal.
 func (s *Server) ownsRunOrAdmin(r *http.Request, run types.AgentRun) bool {
 	return s.isSecurityOperator(r.Context()) || run.CreatedBy == principalFromRequest(r)
 }
@@ -490,19 +429,13 @@ func (s *Server) ownsRunOrSponsorOrAdmin(r *http.Request, run types.AgentRun) bo
 	return s.ownsRunOrAdmin(r, run) || s.sponsorsRun(r, run)
 }
 
-// ownsRunOrSuperAdmin is ownsRunOrAdmin's strict twin: the run's owner, or a
-// SUPER admin (isOperator) — never a security_admin.
-//
-// Since 0.8.5 (#1476) it is only the first gate on take-over, the one route that
-// WRITES into a live PTY: getRunForEntry (run_entry.go) narrows it with
-// mayEnterRun, because a super admin is refused a shell in a person's run. Its
-// other callers — revive, resume, end-wait — open no shell and re-check the
-// owner's capabilities, so super admins keep them (until the owner-consented
-// support session). The security tier is refused an attach
-// ticket (attach_ticket.go), refused the cookie attach lane (ticketOrHumanAuth →
-// requireOperator) and stamped `member` on its SSH keys (sshkeys.go), so a tier
-// that can reach no terminal on a foreign run must not be able to END one on it
-// either: a take-over is a kick, and a kick is a write.
+// ownsRunOrSuperAdmin is ownsRunOrAdmin's strict twin: the run's owner, or a SUPER admin (isOperator), never a
+// security_admin. Since 0.8.5 (#1476) it is only the first gate on take-over, the one route that WRITES into a live PTY:
+// getRunForEntry (run_entry.go) narrows it with mayEnterRun, because a super admin is refused a shell in a person's run.
+// Its other callers (revive, resume, end-wait) open no shell and re-check the owner's capabilities, so super admins keep
+// them. The security tier is refused an attach ticket (attach_ticket.go), refused the cookie attach lane
+// (ticketOrHumanAuth -> requireOperator) and stamped `member` on its SSH keys (sshkeys.go), so a tier that can reach no
+// terminal on a foreign run must not be able to END one: a take-over is a kick, and a kick is a write.
 func (s *Server) ownsRunOrSuperAdmin(r *http.Request, run types.AgentRun) bool {
 	return s.isOperator(r.Context()) || run.CreatedBy == principalFromRequest(r)
 }
@@ -634,22 +567,14 @@ func decodeStrictMsg(w http.ResponseWriter, r *http.Request, dst any) string {
 	return ""
 }
 
-// decodeStrictKeys is decodeStrictMsg plus the set of top-level keys the body
-// actually carried, for the one thing a decoded struct cannot answer: whether a
-// zero value was WRITTEN or merely OMITTED.
+// decodeStrictKeys is decodeStrictMsg plus the set of top-level keys the body actually carried, for the one thing a
+// decoded struct cannot answer: whether a zero value was WRITTEN or merely OMITTED. A whole-document PUT and an older
+// client are a data-loss pair: a v0.6.x SDK GETs /site-config, decodes into ITS OWN SiteConfig (which has no field for
+// anything newer), re-marshals and PUTs, so the newer fields are gone from the body, and a handler that cannot tell
+// "absent" from "cleared" writes empty over the operator's stored value.
 //
-// It exists because a whole-document PUT and an older client are a data-loss
-// pair. A v0.6.x SDK GETs /site-config, decodes into ITS OWN SiteConfig — which
-// has no field for anything newer — re-marshals, and PUTs the result: the
-// newer fields are simply gone from the body, and a handler that cannot tell
-// "absent" from "cleared" writes empty over the operator's stored value. The
-// same footgun was already solved twice by hand on this document (Integrations,
-// OnboardingCompletedAt), each time for one field.
-//
-// Same cap, same strictness. The body is read once under maxJSONBody and the
-// struct decode runs over those bytes with DisallowUnknownFields exactly as
-// decodeStrictMsg does — this is a second QUESTION about the same body, never a
-// second, looser decode path.
+// Same cap, same strictness: the body is read once under maxJSONBody and decoded with DisallowUnknownFields exactly as
+// decodeStrictMsg does. This is a second QUESTION about the same body, never a second, looser decode path.
 func decodeStrictKeys(w http.ResponseWriter, r *http.Request, dst any) (present map[string]bool, msg string) {
 	body, ok := readCappedBody(w, r, maxJSONBody, "request body")
 	if !ok {
@@ -745,56 +670,18 @@ func (s *Server) workspaceReadTierFor(r *http.Request, ws types.Workspace) works
 	return workspaceReadMember
 }
 
-// redactWorkspaceForRead projects a workspace document down to what its reader's
-// tier may see.
-//
-// What this closes. GET /site-config, /sources, /sources/{id} and
-// /base-images were narrowed to admin-only because those documents carry "an upstream-proxy
-// PASSWORD ref, a database-password requirement key, and the /srv NFS path of a
-// local_dir source" (routes.go). GET /workspaces{,/{id}} served the SAME class
-// of datum — sources[].path=/srv/nfs-prod/payments,
-// base_image.image=registry.corp.internal/base:1,
-// requirements[secret:acme-prod-db-password], requirements[egress:
-// artifacts.corp.internal] — to a plain member, 200 OK, while that identical
-// session was 403'd on the other three. One disclosure class, two answers.
-//
-// Projection rather than narrowing, unlike the four routes above, and the reason
-// is that these routes have real member callers: the console's own workspace
-// list and detail are how a member picks what to run against. The four narrowed
-// routes had none (mountLibraryRoutes' own note: "NOTHING member-facing consumes
-// either route"). A tier move here would break the product; a projection does
-// not.
-//
-// Applied at the response, never inside getWorkspaceForRead, and that placement
-// is load-bearing: workspace_build.go and workspace_envcode.go take the same
-// struct from that getter and do real work with these fields (resolving an
-// image, mounting a path). Redacting in the getter would break a build to fix a
-// read.
-//
-// What is deliberately kept, so the next reader does not have to guess:
-//   - approved_egress / denied_egress stay. They are what a member's own run
-//     against this workspace may reach, and a member who may launch it can
-//     observe them from their run's policy anyway.
-//   - image_ref stays. It is the workspace's own BUILT image, which the
-//     member's run executes; base_image.image is the operator's authored
-//     registry coordinate and is the one this class is about.
-//   - integration: requirement keys stay. An integration ID is a slug the
-//     console renders on the launch card, not a credential ref; the credential
-//     it resolves is the integration row's secret_name, which the integrations
-//     projection (setup_integrations.go) withholds separately.
-//   - profile.git_remotes stays, for the same reason Sources[].Source does for a
-//     REPO workspace: a repo coordinate is how a member identifies what they are
-//     launching against, and it is not one of the four classes declared
-//     member-forbidden. Only the local_dir HOST path is.
-//
-// The scanned profile is projected too (redactProfileForRead). It travels in
-// this same document and republishes every one of these axes under its own keys
-// — required_secrets is the stored secret NAME the requirements map was just
-// stripped of, secret_files_present and leak_findings[].path are the host path
-// Sources[].Path was just blanked for, and egress_domains/suggested_egress are
-// the internal hosts the egress: requirement keys were just dropped for.
-// Projecting the wrapper and shipping the scan result intact would have made the
-// whole redaction cosmetic.
+// redactWorkspaceForRead projects a workspace document down to what its reader's tier may see. It closes the disclosure
+// class that /site-config, /sources and /base-images were narrowed to admin-only for (an upstream-proxy password ref, a
+// database-password key, a local_dir /srv path): GET /workspaces{,/{id}} served the same data to a plain member. It
+// projects rather than narrows because these routes have real member callers (the console's workspace list and detail).
+// It is applied at the response, never inside getWorkspaceForRead: workspace_build.go and workspace_envcode.go take the
+// same struct from that getter and use these fields (resolving an image, mounting a path). Kept on purpose:
+// approved_egress / denied_egress (what a member's own run may reach); image_ref (the workspace's own BUILT image;
+// base_image.image is the operator's registry coordinate); integration: requirement keys (a slug, not a credential ref;
+// setup_integrations.go withholds the secret_name); profile.git_remotes (a repo coordinate, like Sources[].Source for a
+// REPO workspace; only the local_dir HOST path is forbidden). The scanned profile is projected too
+// (redactProfileForRead): it republishes required_secrets, secret_files_present, leak_findings[].path and
+// egress_domains/suggested_egress under its own keys, so shipping it intact would make the redaction cosmetic.
 func redactWorkspaceForRead(ws types.Workspace, tier workspaceReadTier) types.Workspace {
 	ws = redactWorkspaceRepoURLs(ws) // every tier
 	if tier == workspaceReadFull {

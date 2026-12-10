@@ -85,21 +85,16 @@ func isLoopbackRemoteAddr(remoteAddr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// isLoopbackHost reports whether the request Host header names a loopback
-// destination. It gates the LOCAL-MODE no-auth surface (REST + the attach
-// WebSocket) against DNS rebinding. A page served from attacker.com
-// (Origin==Host==attacker.com) whose DNS is rebound to 127.0.0.1 passes the
-// browser's same-origin check but still sends Host: attacker.com — so restricting
-// the no-auth surface to a loopback Host (127.0.0.0/8, ::1, or the literal name
-// "localhost", with an optional :port) blocks the rebinding class. Anything else
-// (public name, LAN IP, empty Host) is rejected.
+// isLoopbackHost reports whether the request Host header names a loopback destination. It gates the LOCAL-MODE no-auth
+// surface (REST + the attach WebSocket) against DNS rebinding: a page served from attacker.com whose DNS is rebound to
+// 127.0.0.1 passes the browser's same-origin check but still sends Host: attacker.com, so restricting the no-auth
+// surface to a loopback Host (127.0.0.0/8, ::1, or the literal name "localhost", with an optional :port) blocks the
+// rebinding class. Anything else (public name, LAN IP, empty Host) is rejected.
 //
-// Direct blind CSRF is ALSO closed: on a mutating method the local-mode gate
-// rejects a PRESENT non-loopback Origin header (see the handler below), so a
-// malicious page's no-cors POST straight at http://127.0.0.1:<port> — which carries
-// the attacker's Origin — is refused even though its Host is 127.0.0.1. CLI/API
-// clients send no Origin; the embedded UI is same-origin (loopback). Local mode is
-// still for a trusted single-dev machine — keep it loopback-published.
+// Direct blind CSRF is ALSO closed: on a mutating method the local-mode gate rejects a PRESENT non-loopback Origin (see
+// the handler below), so a malicious page's no-cors POST at http://127.0.0.1:<port> is refused even though its Host is
+// loopback. CLI/API clients send no Origin; the embedded UI is same-origin. Local mode is still for a trusted single-dev
+// machine: keep it loopback-published.
 func isLoopbackHost(host string) bool {
 	h := host
 	// Strip an optional :port. SplitHostPort also removes IPv6 brackets; it errors
@@ -172,28 +167,17 @@ func (s *Server) humanOrAdminAuth(next http.Handler) http.Handler {
 				writeErrorReason(w, http.StatusForbidden, reasonLocalModeHostNotLoopback, "Local mode: request Host is not loopback (DNS-rebinding guard)")
 				return
 			}
-			// Blind-CSRF guard: a malicious page can fire a no-cors
-			// state-changing POST straight at http://127.0.0.1:<port>. It arrives with
-			// Host: 127.0.0.1 (passing the loopback gate above) yet carries the
-			// attacker's Origin. CLI/API clients send NO Origin; the embedded UI is
-			// served from wardynd itself, so its Origin is this listener's own. On a
-			// mutating method, reject a PRESENT Origin that is not THIS listener —
-			// closing the direct blind-CSRF the DNS-rebinding guard leaves open.
-			//
-			// Host *and* port, not merely "is it loopback": ports are not part of a
-			// SITE, so a page another process serves at http://127.0.0.1:<other-port>
-			// carries a loopback Origin AND is labelled same-site, and a
-			// loopback-only rule admitted it — unauthenticated, on every mutating
-			// route. The Host gate above already proved r.Host is loopback, so
-			// comparing against r.Host is strictly narrower.
-			//
-			// There is no SECOND accepted name here (sameOriginOrRefuse also accepts
-			// the OIDC redirect host, meaningless in local mode), so this arm takes
-			// the r.Host half alone — same parse, same ASCII fold, csrf.go. What the
-			// two modes DO share is the browser's own cross-site label:
-			// Sec-Fetch-Site is unwritable by page script, and a mode that ignored it
-			// would refuse the attack only when the attacker happened to send an
-			// Origin. Both answer the same sentence — csrfRefusedBody, csrf.go.
+			// Blind-CSRF guard: a malicious page can fire a no-cors state-changing POST at http://127.0.0.1:<port>,
+			// arriving with Host: 127.0.0.1 (passing the loopback gate above) but the attacker's Origin. CLI/API clients
+			// send NO Origin and the embedded UI's Origin is this listener's own, so on a mutating method a PRESENT
+			// Origin that is not THIS listener is rejected. Host *and* port, not merely "is it loopback": ports are not
+			// part of a SITE, so a page another process serves at http://127.0.0.1:<other-port> carries a loopback
+			// Origin and is labelled same-site, and a loopback-only rule admitted it, unauthenticated, on every mutating
+			// route. The Host gate above proved r.Host is loopback, so comparing against r.Host is strictly narrower.
+			// There is no SECOND accepted name here (sameOriginOrRefuse also accepts the OIDC redirect host), so this
+			// arm takes the r.Host half alone, with csrf.go's parse and ASCII fold. Both modes honour Sec-Fetch-Site,
+			// which page script cannot write (ignoring it would refuse the attack only when the attacker sent an
+			// Origin), and answer with csrfRefusedBody.
 			if isMutatingMethod(r.Method) {
 				origin := strings.TrimSpace(r.Header.Get("Origin"))
 				if isForeignSiteFetch(r) || (origin != "" && !s.originIsRequestHost(r, origin)) {
@@ -291,38 +275,18 @@ func (s *Server) humanOrAdminAuth(next http.Handler) http.Handler {
 	}))
 }
 
-// requireOperator is the ADMIN authorization tier layered on top of
-// humanOrAdminAuth (which only AUTHENTICATES). It is nested inside that group on
-// the admin half of the role split — member = read + launch/own runs; admin =
-// configure the deployment (managed harness credential, policies, workspaces,
-// site-config), write/delete SECRETS, DECIDE any approval, and mint an attach
-// ticket for any run — and refuses a signed-in MEMBER with 403 (see routes in
-// Server.Handler). Read routes are untouched, and so is launching a run: a
-// member uses the product, it just cannot configure it, hold credential
-// material, or reach another user's run (see getRunForInspectOrStop elsewhere in this
-// package for the owner-or-admin tier that sits BETWEEN member and admin).
+// requireOperator is the ADMIN authorization tier layered on humanOrAdminAuth (which only AUTHENTICATES), on the admin
+// half of the role split: member = read + launch/own runs; admin = configure the deployment, write/delete SECRETS,
+// DECIDE any approval, mint any run's attach ticket. It refuses a signed-in MEMBER with 403 (see routes in
+// Server.Handler); read routes and launching a run are untouched (getRunForInspectOrStop is the owner-or-admin tier
+// between). The name predates Session.Role and is kept as the smallest diff: "operator" means "admin" everywhere.
 //
-// The name predates Session.Role and is kept (rather than renamed to
-// requireAdmin) as the smallest honest diff — every existing call site and
-// comment already reads "operator" to mean "admin", and the two are now exactly
-// the same tier.
-//
-// isOperator reads the caller's ROLE (oidc.RoleAdmin / oidc.RoleUser,
-// derived at OIDC login by internal/auth/oidc's deriveRole and carried on the
-// session cookie) — never the OperatorEmails list directly. Config.OperatorEmails
-// (WARDYN_OIDC_OPERATOR_EMAILS) still matters: cmd/wardynd feeds the SAME list
-// into oidc.Config.LegacyAdminEmails, so an email on it is still an ADDITIONAL
-// RoleAdmin match at derivation time (see deriveRole) — the mechanism is not
-// deleted, it now flows through Session.Role like every other role signal
-// instead of being re-checked here a second time. With WARDYN_OIDC_ROLE_MAP
-// unset, deriveRole derives the role from this operator allowlist ALONE (an
-// email on it => RoleAdmin, everyone else => RoleUser); only with NEITHER a
-// role map nor an allowlist does every signed-in human default to RoleAdmin
-// (true pre-0.5) — see oidc.deriveRole.
-//
-// Admin-token and local-mode callers are ALWAYS admins. Both are a single
-// shared credential with no per-human identity to key a role off — the token IS
-// the admin — which is the documented ceiling of this gate, not an oversight.
+// isOperator reads the caller's ROLE (oidc.RoleAdmin / oidc.RoleUser, derived at OIDC login by deriveRole and carried on
+// the session cookie), never the OperatorEmails list directly. WARDYN_OIDC_OPERATOR_EMAILS still matters: cmd/wardynd
+// feeds the same list into oidc.Config.LegacyAdminEmails, an additional RoleAdmin match at derivation time. With
+// WARDYN_OIDC_ROLE_MAP unset the role derives from that allowlist alone (listed => RoleAdmin, else RoleUser); with
+// NEITHER, every signed-in human defaults to RoleAdmin (true pre-0.5). Admin-token and local-mode callers are ALWAYS
+// admins: one shared credential has no per-human identity to key a role off.
 func (s *Server) requireOperator(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.isOperator(r.Context()) {
@@ -340,30 +304,17 @@ func (s *Server) requireOperator(next http.Handler) http.Handler {
 	})
 }
 
-// isOperator reports whether the authenticated caller on ctx is a SUPER ADMIN
-// — exactly oidc.RoleAdmin. This is the NARROWER of two
-// named predicates, and the distinction is load-bearing:
-//
-//   - isOperator (here): binds credentials, writes the host, administers users,
-//     and reaches runs its holder does not own. It is what a role SNAPSHOT
-//     stamped on an SSH key or an attach ticket means (sshkeys.go,
-//     attach_ticket.go), which is why oidc.RoleSecurityAdmin is not "below"
-//     RoleAdmin on a ladder — it is beside it.
-//   - isSecurityOperator (below): admin OR security_admin — the security
-//     GOVERNANCE surfaces (approvals, audit, permissions, governance profiles).
-//
-// A predicate here is the tier's ONLY definition; nothing in this package may
-// re-derive either from a role comparison of its own. New admin surfaces
-// default to this stricter one (they register on the operatorOnly router
-// group), which is the safe direction for a migration.
-//
-// See requireOperator for the rules. A caller with no verified OIDC human on
-// ctx (admin token, local mode, or OIDC not configured) is always an admin — a
-// single shared credential carries no per-human role to demote. Otherwise the
-// caller's role is authoritative and admin-only when it is exactly
-// oidc.RoleAdmin (fail closed on any other value, including an unexpectedly
-// empty one — decodeSession already refuses to hand out a session with an
-// empty role, so this is defense-in-depth, not a real path).
+// isOperator reports whether the authenticated caller on ctx is a SUPER ADMIN, exactly oidc.RoleAdmin. It is the
+// NARROWER of two named predicates, and the distinction is load-bearing. isOperator binds credentials, writes the host,
+// administers users, and reaches runs its holder does not own; it is what a role SNAPSHOT stamped on an SSH key or
+// attach ticket means (sshkeys.go, attach_ticket.go), which is why oidc.RoleSecurityAdmin is beside RoleAdmin, not below
+// it on a ladder. isSecurityOperator (below) is admin OR security_admin, for the security GOVERNANCE surfaces
+// (approvals, audit, permissions, governance profiles). A predicate here is the tier's ONLY definition: nothing in this
+// package may re-derive either from a role comparison of its own. New admin surfaces default to this stricter one (the
+// operatorOnly group), the safe direction for a migration. A caller with no verified OIDC human on ctx (admin token,
+// local mode, OIDC not configured) is always an admin, since a single shared credential carries no role to demote;
+// otherwise the role is authoritative and admin-only when exactly oidc.RoleAdmin, failing closed on any other value
+// (decodeSession already refuses an empty role, so this is defense-in-depth).
 func (s *Server) isOperator(ctx context.Context) bool {
 	// A device request carries no OIDC human, which the next branch reads as
 	// the admin token. A daemon, or a portal acting for a person, is never an
@@ -377,37 +328,18 @@ func (s *Server) isOperator(ctx context.Context) bool {
 	return oidcRoleFromContext(ctx) == oidc.RoleAdmin
 }
 
-// isSecurityOperator reports whether the caller on ctx may perform SECURITY
-// GOVERNANCE actions: read/decide any approval, read the audit chain, write
-// permissions/capability grants, author governance profiles. True for
-// oidc.RoleAdmin (a super admin is a security admin too — the tiers overlap on
-// this surface, they merely do not nest on the run-reach one) and for
-// oidc.RoleSecurityAdmin.
+// isSecurityOperator reports whether the caller on ctx may perform SECURITY GOVERNANCE actions: read/decide any
+// approval, read the audit chain, write permissions/capability grants, author governance profiles. True for
+// oidc.RoleAdmin (the tiers overlap on this surface and merely do not nest on the run-reach one) and
+// oidc.RoleSecurityAdmin. Same no-OIDC-human arm as isOperator, deliberately: any drift would let an admin-token
+// deployment reach one tier and not the other. Ctx-only: a future delegated scope adds isSecurityOperatorFor(ctx, scope)
+// and redefines this one in terms of it, so scope is never encoded in the role VALUE.
 //
-// Same no-OIDC-human arm as isOperator, deliberately: the admin token and local
-// mode are one shared credential with no human to demote, and the break-glass
-// recovery path both tiers already depend on. Any drift between the two arms
-// would mean an admin-token deployment could reach one tier and not the other.
-//
-// Ctx-only, and it stays that way: a future delegated/sub-org scope adds
-// isSecurityOperatorFor(ctx, scope) and redefines this one in terms of it, so
-// scope is never encoded in the role VALUE (which would make the role map a
-// tenancy language it cannot be).
-//
-// The in-handler seams that read THIS predicate rather than isOperator, and
-// why (approvals.go carries only same-line pointers — it sits two lines under
-// the file-size gate):
-//
-//   - approvals.go's list, authorizeUserDecision and the
-//     decision_scope=always gate. The latter two are a LOCKSTEP PAIR: deciding
-//     an approval and persisting that decision are the same authority, one
-//     merely durable, and a tier that may decide but not record would re-decide
-//     the identical request forever. All three are authority over the VERDICT
-//     and never reach INTO a run — deciding writes a decision, it does not open
-//     a PTY, and the attach lanes still require oidc.RoleAdmin.
-//   - audit.go's query + export, runs_policy.go's run list, workspaces.go's
-//     workspace list, policies.go's four read-redaction sites, and helpers.go's
-//     ownsRunOrAdmin — each commented at its own site.
+// In-handler seams that read THIS predicate rather than isOperator: approvals.go's list, authorizeUserDecision and the
+// decision_scope=always gate (the latter two a LOCKSTEP PAIR: a tier that may decide but not record would re-decide the
+// same request forever; all three are authority over the VERDICT and never reach INTO a run, so the attach lanes still
+// require oidc.RoleAdmin); audit.go's query + export, runs_policy.go's run list, workspaces.go's workspace list,
+// policies.go's four read-redaction sites, and helpers.go's ownsRunOrAdmin, each commented at its own site.
 func (s *Server) isSecurityOperator(ctx context.Context) bool {
 	if neverOperator(ctx) {
 		return false // the same refusal isOperator makes first
@@ -474,29 +406,18 @@ func (s *Server) adminAuth(next http.Handler) http.Handler {
 	})
 }
 
-// auditAuthFailed emits auth.fail (actor system) for an authentication
-// failure on the public API. reason is the adminAuth-local bounded enum
-// ("admin_token_not_configured", "missing_bearer_token",
-// "invalid_admin_token", "admin_token_rate_limited"); it is overridden by a more specific
-// oidc.SessionRejectedFromContext reason ("invalid_session"/"expired_session"/
-// "revoked_session"/"session_revocation_unavailable")
-// when a session cookie was ALSO presented and rejected on this same
-// request — that is the more actionable signal of the two. Data is
-// content-free by construction: a closed reason enum, the request path, and
-// the TCP peer — never a user-supplied string.
-//
+// auditAuthFailed emits auth.fail (actor system) for an authentication failure on the public API. reason is the
+// adminAuth-local bounded enum, overridden by a more specific oidc.SessionRejectedFromContext reason (invalid, expired
+// or revoked session, session_revocation_unavailable) when a session cookie was ALSO presented and rejected on this
+// request. Data is content-free: the reason enum, the request path and the TCP peer, never a user-supplied string.
 // Rate-bound so a scanner throwing 401s cannot flood the append-only log:
 // ponytail: one process-global token bucket, not per-IP — per-IP needs its
 // own eviction policy (an unbounded map keyed by attacker-controlled IPs is
 // itself a memory-DoS vector) and a global cap already starves a flood from
 // any single source; add per-IP if a shared IP (corp NAT) needs to be
 // distinguished from an attacker sharing it.
-// sessionRevocationUnavailable is oidc.Middleware's fail-closed reason for a
-// revocation-store read that errored (oidc.SessionRejectedFromContext's
-// documented set). Mirrored as a constant rather than compared as a literal at
-// the one site that branches on it, so the value has a name where it is USED and
-// a rename upstream is a grep away rather than a silent no-op that turns the
-// counter off.
+// sessionRevocationUnavailable is oidc.Middleware's fail-closed reason for a revocation-store read that errored, mirrored
+// as a constant so the value is named where it is USED and a rename upstream is a grep away.
 const sessionRevocationUnavailable = "session_revocation_unavailable"
 
 func (s *Server) auditAuthFailed(r *http.Request, reason string) {
@@ -545,23 +466,13 @@ func (s *Server) auditAuthFailedAs(r *http.Request, actor, reason string) {
 	if sr := oidc.SessionRejectedFromContext(r.Context()); sr != "" {
 		reason = sr
 	}
-	// The SSO lane's store outage, counted in the SAME series the api-token lane
-	// uses (apitokens.go). Both lanes abandon an authentication because a store
-	// read failed; only one of them said so.
-	//
-	// What the asymmetry cost is not a missing metric, it is a WRONG one: a
-	// revocation-store outage 401s every SSO human with "missing bearer token",
-	// wrote no log line, left wardyn_auth_store_errors_total at 0 and
-	// wardyn_store_up at 1 (that gauge answers a PING, which a pool passes while
-	// one table denies a read), and pushed the flood into
-	// wardyn_auth_failed_suppressed_total — the series OPERATIONS.md defines as
-	// the credential-stuffing signature. An operator following their own runbook
-	// was looking for an attacker during a database incident.
-	//
-	// Error level by internal/audit/sink.go's own rule and by the sibling lane's
-	// precedent: an authentication that could not be DECIDED is an ERROR-level
-	// fact an operator can alert on, and the client-side symptom names the wrong
-	// cause.
+	// The SSO lane's store outage, counted in the SAME series the api-token lane uses (apitokens.go): both abandon an
+	// authentication because a store read failed, and only one of them said so. The asymmetry cost a WRONG metric, not a
+	// missing one: a revocation-store outage 401s every SSO human with "missing bearer token", logged nothing, left
+	// wardyn_auth_store_errors_total at 0 and wardyn_store_up at 1 (that gauge answers a PING, which a pool passes while
+	// one table denies a read), and pushed the flood into wardyn_auth_failed_suppressed_total, which OPERATIONS.md
+	// defines as the credential-stuffing signature. Error level, by internal/audit/sink.go's own rule and the sibling
+	// lane's precedent: an authentication that could not be DECIDED is an ERROR-level fact an operator can alert on.
 	if reason == sessionRevocationUnavailable {
 		slog.ErrorContext(r.Context(), "api: session-revocation lookup failed; this request could not be authenticated",
 			"path", r.URL.Path)
@@ -616,35 +527,17 @@ func (s *Server) auditAuthFailedAs(r *http.Request, actor, reason string) {
 	s.recordAudit(r.Context(), ev)
 }
 
-// auditRunIdentityExpired records run.identity.expire ONCE per run when a
-// NON-TERMINAL run presents an expired identity on the internal lane.
-//
-// This keeps quieting the sidecar from hiding a real failure. The proxy's
-// renew loop backs off and gives up instead of retrying a refused renew once
-// a minute forever (internal/egress/proxy/renew.go), which stops the audit
-// flood — but the case underneath it can be a perfectly
-// HEALTHY run: the renewer sleeps half the token's life, so a run that misses
-// renewal through more than 30 minutes of control-plane outage (a wardynd
-// rollout) holds a dead identity for the rest of its life, and every /internal/*
-// call it makes 401s. That fact surfaces as one row, keyed to the run, which
-// the cockpit's evidence rail already renders — never an undifferentiated
-// pile of auth.fail rows.
-//
-// The row does not end the run. The lapsed-token sweep does, once the token has
-// gone unrenewed past runTokenLapseAfter (run_lost.go): an interactive run is
-// kept as lost (outage) with its proxy stopped, a headless one is failed.
-// Deliberately quiet otherwise:
-//
-//   - the once-guard is per run id and in memory, so a wardynd restart may emit a
-//     second row for the same run. Acceptable — two rows for one incident, never a
-//     row a minute. Process-local for the same reason every other in-memory bound
-//     in this package is (replicas>1 is refused by construction).
-//   - a TERMINAL run emits nothing: its token is supposed to be dead, a sidecar
-//     the teardown has not reaped yet is not news, and that is precisely the
-//     population a flood would come from.
-//   - only an *identity.ExpiredTokenError reaches here with a run id at all. A
-//     revoked, forged or wrong-audience token names no run of ours and stays
-//     exactly as coarse as the auth.fail row beside it.
+// auditRunIdentityExpired records run.identity.expire ONCE per run when a NON-TERMINAL run presents an expired identity
+// on the internal lane. It keeps quieting the sidecar from hiding a real failure: the proxy's renew loop gives up
+// instead of retrying a refused renew every minute (internal/egress/proxy/renew.go), which stops the audit flood, but
+// the run underneath can be HEALTHY: the renewer sleeps half the token's life, so a run that misses renewal through more
+// than 30 minutes of control-plane outage holds a dead identity for the rest of its life and every /internal/* call
+// 401s. That surfaces as one row keyed to the run, which the cockpit's evidence rail renders, never a pile of auth.fail
+// rows. The row does not end the run: the lapsed-token sweep does, past runTokenLapseAfter (run_lost.go). Deliberately
+// quiet otherwise: the once-guard is per run id and in memory, so a restart may emit a second row for the incident,
+// never a row a minute (replicas>1 is refused by construction); a TERMINAL run emits nothing, since a sidecar the
+// teardown has not reaped is not news and is where a flood would come from; only an *identity.ExpiredTokenError carries
+// a run id, so a revoked, forged or wrong-audience token stays as coarse as the auth.fail row beside it.
 func (s *Server) auditRunIdentityExpired(r *http.Request, verifyErr error) {
 	var exp *identity.ExpiredTokenError
 	if !errors.As(verifyErr, &exp) || s.cfg.Store == nil {
@@ -748,21 +641,13 @@ func (s *Server) internalAuth(next http.Handler) http.Handler {
 	})
 }
 
-// internalAuthGroundtruth gates the host-scoped eBPF ground-truth ingest
-// endpoint. It parallels internalAuth but verifies the host-sensor token
-// against the SEPARATE audience groundtruthAudience ("wardyn-groundtruth"),
-// NOT internalAudience. This audience separation is the security boundary: a
-// ground-truth token grants ONLY audit-write on /internal/groundtruth — it can
-// never be presented to the mint/approval endpoints (those verify
-// internalAudience and would reject it), so a compromised host sensor cannot
-// mint credentials or decide approvals. Any verification error fails closed
-// with 401 (revoked/expired/wrong-audience all collapse to "invalid").
-//
-// Unlike internalAuth, we do NOT stash run claims on the context: the sensor is
-// host-scoped, not per-run, so there is no run identity to bind. The handler
-// validates body-supplied run ids against agent_runs instead (see
-// handleGroundtruthEvents). The token's only job here is to prove the caller is
-// the trusted host sensor.
+// internalAuthGroundtruth gates the host-scoped eBPF ground-truth ingest endpoint. It parallels internalAuth but
+// verifies the host-sensor token against the SEPARATE audience groundtruthAudience ("wardyn-groundtruth"), NOT
+// internalAudience. That separation is the security boundary: a ground-truth token grants ONLY audit-write on
+// /internal/groundtruth and cannot be presented to the mint/approval endpoints (which verify internalAudience), so a
+// compromised host sensor cannot mint credentials or decide approvals. Any verification error fails closed with 401.
+// Unlike internalAuth, it does NOT stash run claims on the context: the sensor is host-scoped, so there is no run
+// identity to bind, and the handler validates body-supplied run ids against agent_runs (handleGroundtruthEvents).
 func (s *Server) internalAuthGroundtruth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.cfg.Identity == nil {
