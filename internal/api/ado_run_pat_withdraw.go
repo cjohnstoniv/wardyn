@@ -3,25 +3,15 @@
 
 package api
 
-// Revoking a local run's Azure DevOps tokens when a write withdraws their
-// runner_resident delivery. The relay judges that delivery again on every
-// resolve (relayedResidentADO), but a run's proxy resolves only every
-// residentRejudgeEvery, so until then a withdrawn delivery would leave a live
-// token in the runner's proxy. Each write that can withdraw it calls
-// revokeWithdrawnLocalPATs once it has committed (the two site-config doors on
-// their way out, after the unlock: a run's token lock is never taken under the
-// site-config lock):
-//
-//   - the connection's opt-in, its row disabled or its token mode:
-//     handlePutSiteConfig and handlePutWorkspaceProviders;
-//   - the delivery policy: handlePutCredentialDelivery and its held change
-//     (applyCredentialDeliveryChange);
-//   - the runner's trust class: handlePutRunnerTrust and its held change
-//     (applyRunnerTrustChange);
-//   - the runner's posture: PostureFromRunner, for that runner's runs only.
-//
-// A run whose Azure DevOps grant is recorded via_org is judged the same way with judgeViaOrgADO; a withdraw also
-// releases the run's via_org engine, which may hold the token in memory.
+// Revoking a local run's Azure DevOps tokens when a write withdraws their runner_resident delivery. The relay judges that
+// delivery again on every resolve (relayedResidentADO), but a run's proxy resolves only every residentRejudgeEvery, so until then
+// a withdrawn delivery would leave a live token in the runner's proxy. Each write that can withdraw it calls
+// revokeWithdrawnLocalPATs once it has committed (the two site-config doors on their way out, after the unlock: a run's token
+// lock is never taken under the site-config lock): the connection's opt-in, its row disabled or its token mode
+// (handlePutSiteConfig, handlePutWorkspaceProviders); the delivery policy (handlePutCredentialDelivery and
+// applyCredentialDeliveryChange); the runner's trust class (handlePutRunnerTrust and applyRunnerTrustChange); the runner's
+// posture (PostureFromRunner, for that runner's runs only). A run whose Azure DevOps grant is recorded via_org is judged the same
+// way with judgeViaOrgADO; a withdraw also releases the run's via_org engine, which may hold the token in memory.
 
 import (
 	"context"

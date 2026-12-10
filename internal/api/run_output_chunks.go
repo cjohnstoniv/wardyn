@@ -3,26 +3,18 @@
 
 package api
 
-// The live exec tail in Postgres (ha-l2.4, migration 0129). A run's output tail lives in the
-// ring of the replica that dispatched it (run_output.go). So that a read on any replica sees it,
-// and so that what was printed survives that replica's crash, every byte the tail's masker
-// forwards is also written to run_output_chunks:
+// The live exec tail in Postgres (migration 0129). A run's output tail lives in the ring of the replica that dispatched it
+// (run_output.go). So that a read on any replica sees it, and what was printed survives that replica's crash, every byte the
+// tail's masker forwards is also written to run_output_chunks. The bytes are the masked ones, taken after liveMaskWriter, so a
+// raw byte never reaches the table; the holdback the masker withholds as a possible secret prefix is flushed into it on
+// finalisation, as into the ring. The write is off the driver's path (tailSink queues, a goroutine batches), so a slow database
+// never blocks the runner's drain. The table keeps about one tail's worth per run, the final row's transaction deletes it, and a
+// write honours the run's erasure tombstone. A runner run's live adoption replaces the chunks from its recovery tail
+// (recoverChunks): it re-reads the whole log into a fresh ring, so its first append clears the launcher's copy; every other
+// recovery tail writes none.
 //
-//   - the bytes are the masked ones, taken from the writer's output after liveMaskWriter, so a
-//     raw byte never reaches the table; the holdback the masker withholds as a possible secret
-//     prefix is flushed into it on finalisation, by the same path that flushes it into the ring;
-//   - the write is off the driver's path: tailSink queues the bytes and a goroutine writes them
-//     in batches, so a slow database never blocks the runner's drain;
-//   - the table keeps about one tail's worth per run (the store deletes the oldest chunks as it
-//     appends), the final row's transaction deletes them, and a write honours the run's erasure
-//     tombstone like every other run-output write;
-//   - a runner run's live adoption replaces the chunks from its recovery tail (recoverChunks): it
-//     re-reads the whole log into a fresh ring, so its first append clears the launcher's copy of
-//     the same bytes. Every other recovery tail (run_output_recover.go) writes none.
-//
-// A read on another replica serves the chunks (readSharedOutput). When the replica that held the
-// tail is gone and the substrate cannot be re-read, the run's row is written from the chunks,
-// marked incomplete and a capture gap, since what the dead replica had not yet flushed is lost.
+// A read on another replica serves the chunks (readSharedOutput). When the replica that held the tail is gone and the substrate
+// cannot be re-read, the run's row is written from the chunks, marked incomplete and a capture gap.
 
 import (
 	"context"

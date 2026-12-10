@@ -70,28 +70,18 @@ func providerStoreReadRefusal(name string, err error) (status int, reason, body 
 	return status, reasonProviderStoreRefused, providerKeyRefused
 }
 
-// resolveProviderKeyInjection is the wardyn-provider-<uid>-key arm of
-// handleInternalInjection, for every kind a person brings a key or token to:
-// the key and endpoint kinds and a Bedrock key (bedrock_bearer) share the one
-// secret name, so they share this one sink — two sinks keyed by the same name
-// would let the first refuse the other's grant. handled=false means the grant
-// names another secret.
+// resolveProviderKeyInjection is the wardyn-provider-<uid>-key arm of handleInternalInjection: the key and endpoint kinds and a
+// Bedrock key (bedrock_bearer) share the one secret name, so they share this one sink (two sinks keyed by the same name would let
+// the first refuse the other's grant). handled=false means the grant names another secret.
 //
-// It resolves only a grant dispatch authored (authorProviderKeyInjection, or
-// authorBedrockBearerInjection on a provider run): the grant's snapshot must
-// name the key it carries and the run's OWN subject — the run token, not the
-// grant, is authority for who that is — and the key is read from that
-// namespace strictly (ownSecret), never through the operator fallback the
-// generic arm below takes.
-//
-// It trusts the provider record, never the grant, for where the key goes: the
-// provider is re-read by UID on every resolve and must still be the one the
-// run was launched with for the grant's harness (sinkHarnessProvider), on,
-// serving that harness and of a kind with a key; the host, header and format
-// it derives must equal the grant's, and a grant's path scope the row's
-// (providerKeyScopeHolds). Every miss fails closed. run is the one
-// the withheld check read on this delivery (mintInjectionGrant); nil is a run
-// it could not read.
+// It resolves only a grant dispatch authored (authorProviderKeyInjection, or authorBedrockBearerInjection on a provider run): the
+// grant's snapshot must name the key it carries and the run's OWN subject (the run token, not the grant, is authority for who
+// that is), and the key is read from that namespace strictly (ownSecret), never through the operator fallback the generic arm
+// below takes. It trusts the provider record, never the grant, for where the key goes: the provider is re-read by UID on every
+// resolve and must still be the one the run was launched with for the grant's harness (sinkHarnessProvider), on, serving that
+// harness and of a kind with a key; the host, header and format it derives must equal the grant's, and a grant's path scope the
+// row's (providerKeyScopeHolds). Every miss fails closed. run is the one the withheld check read on this delivery
+// (mintInjectionGrant); nil is a run it could not read.
 func (s *Server) resolveProviderKeyInjection(w http.ResponseWriter, r *http.Request,
 	claims *identity.Claims, minted broker.Minted, grantID uuid.UUID, run *types.AgentRun,
 ) bool {

@@ -112,25 +112,17 @@ func (s *Server) uiStripOutbound(resp *http.Response) error {
 	return nil
 }
 
-// uiConfineServiceWorker caps the scope of any service worker an app registers
-// at the app's own relay prefix. In path mode every run shares one origin, and
-// a worker registered at "/" would see every later request to it: other runs'
-// apps and the enter hand-off itself.
+// uiConfineServiceWorker caps the scope of any service worker an app registers at the app's own relay prefix. In path mode every
+// run shares one origin, and a worker registered at "/" would see every later request to it: other runs' apps and the enter
+// hand-off itself. The browser caps a registration's scope at the script's own directory, which through this relay is always
+// inside the app's prefix, unless the script's response carries Service-Worker-Allowed. So that header is the one way out, and
+// the relay owns it: it is removed from every response, and on the worker-script fetch itself (Service-Worker: script) it is set
+// to the app's own prefix. That keeps an app that registers its worker at its own root working (editors do), and nothing it sends
+// can widen it. The browser enforces the cap on the script response, so it holds whatever the app's pages do.
 //
-// The browser caps a registration's scope at the script's own directory, which
-// through this relay is always inside the app's prefix, unless the script's
-// response carries Service-Worker-Allowed. So the header is the one way out,
-// and the relay owns it: it is removed from every response, and on the
-// worker-script fetch itself (Service-Worker: script, sent by the browser) it
-// is set to the app's own prefix. That keeps an app that registers its worker
-// at its own root working (editors do), and nothing it sends can widen it. The
-// browser enforces the cap on the script response, so it holds whatever the
-// app's pages do.
-//
-// Rejected: refusing worker scripts outright, which breaks editors whose
-// webviews need one; and a CSP worker-src on the app's pages, which rides a
-// document the app writes, also governs the dedicated workers editors depend
-// on, and does not see the scope a registration asks for.
+// Rejected: refusing worker scripts outright, which breaks editors whose webviews need one; and a CSP worker-src on the app's
+// pages, which rides a document the app writes, also governs the dedicated workers editors depend on, and does not see the scope
+// a registration asks for.
 func uiConfineServiceWorker(req *http.Request, h http.Header, prefix string) {
 	h.Del("Service-Worker-Allowed")
 	if req.Header.Get("Service-Worker") == "script" {

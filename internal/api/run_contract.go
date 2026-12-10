@@ -24,26 +24,15 @@ import (
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
-// The New Run request contract (0.9): placement, resources, image choice,
-// workspace targets, overrides and built-in components. stepRunContract runs first at every door
-// and does two things with each field, in order:
+// The New Run request contract (0.9): placement, resources, image choice, workspace targets, overrides and built-in components.
+// stepRunContract runs first at every door and does two things with each field, in order: (1) validates its shape, with its final
+// refusal reason, so a malformed value answers the same way before and after the behaviour lands; (2) refuses, with
+// request_field_unavailable, a field that changes the run's posture and that nothing applies yet. It never drops one: a person
+// who asked to narrow a run must not be handed a wider one with a 201.
 //
-//  1. validates its shape, with its final refusal reason, so a malformed value
-//     answers the same way before and after the behaviour lands;
-//  2. refuses, with request_field_unavailable, a field that changes the run's
-//     posture and that nothing applies yet. It never drops one: a person who
-//     asked to narrow a run must not be handed a wider one with a 201.
-//
-// A field that only tunes a run (resources) is accepted and not yet applied;
-// its doc comment on pkg/client says so. Each behaviour lane
-// deletes its case in unappliedFieldsRefusal and adds its own step to
-// runFoldSteps:
-//
-//	run-mode carriers (run_mode.go) -> A-L3, A-L9, A-L14, A-L4, A-L7, D-112-113
-//	overrides                     -> A-L3
-//	built-in components           -> A-L14
-//	allowed_image, image facts     -> the image lane (A-L4/A-L6)
-//	placement local               -> the placement lane (#117)
+// A field that only tunes a run (resources) is accepted and not yet applied; its doc comment on pkg/client says so. Each
+// behaviour deletes its case in unappliedFieldsRefusal and adds its own step to runFoldSteps. Still unapplied: the run-mode
+// carriers (run_mode.go), overrides, built-in components, allowed_image and image facts, and placement local (#117).
 const (
 	maxRunOverrideEntries  = 64
 	maxRunOverrideValueLen = 256

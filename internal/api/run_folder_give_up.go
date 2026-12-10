@@ -165,25 +165,18 @@ func (s *Server) unreadKeepEnded(ctx context.Context, run types.AgentRun) bool {
 	return true
 }
 
-// giveUpFolderStopped gives up the copy back still owed by a terminal run whose sandbox a boot sweep
-// (reconcileOrphanedRun), the forced stop's retry (retryForcedStop) or a run's end tail (giveUpFolderEnded, which the
-// tail owner's tails reach too) stopped, and whose ref the caller is about to clear: with no ref no pass runs again,
-// so the keep ends now (a zero cap) and the final record and its given_up row keep what was left behind. final says
-// the ref may be cleared: nothing was owed (no resume, and no pass owed that never ran: keepsSandboxForFolder's two
-// halves), or the record is final. A record that cannot be read is decided without decoding it (unreadOwed: the owed
-// checks that need no record, and whether the stored record holds a resume), at once and whatever the keep: a run
-// that owes nothing is final, and any other, or one whose reads fail, has its copy back given up, noted
-// folderStatusUnreadable, with the keep as its cap, so the database applies it only once the keep has run out. The
-// tail owner asks the record-free checks only past the keep (tailStepOf), since inside it the tail owner reads the
-// record again on its next tick; a killed run's resume is given up here, at the end of the history tail it takes
-// inside the keep, and past the keep by the tail owner's own give-up (tailStepFor), before any stop.
-// A folder seed or data_out rule that cannot be read has the copy back given up the same way, noted
-// folderRuleUnreadable, by the statement that also finds a record already final without decoding it. Inside the keep
-// that is not final, so a read that fails for a while throws no count away. Everything after the record read runs on a
-// bound of its own (heldStoreCallBound, with the caller's fencing and none of its deadline), so a record read cut by
-// the caller's budget is a read that failed, and its give-up can still land. Not final whatever the keep, a read that
-// never answers would keep the ref for good, and a forced-marked run's retry, which the tail owner passes over, would
-// stop its sandbox again on every tick.
+// giveUpFolderStopped gives up the copy back still owed by a terminal run whose sandbox a boot sweep, the forced stop's retry
+// (retryForcedStop) or a run's end tail (giveUpFolderEnded) stopped, and whose ref the caller is about to clear: with no ref no
+// pass runs again, so the keep ends now and the final record and its given_up row keep what was left behind. final says the ref
+// may be cleared: nothing was owed (keepsSandboxForFolder's two halves), or the record is final. A record that cannot be read is
+// decided without decoding it, at once and whatever the keep: a run that owes nothing is final, and any other, or one whose reads
+// fail, has its copy back given up, noted folderStatusUnreadable, with the keep as its cap, so the database applies it only once
+// the keep has run out. The tail owner asks the record-free checks only past the keep (tailStepOf), since inside it reads the
+// record again next tick; a killed run's resume is given up here, at the end of the history tail it takes inside the keep, and
+// past the keep by the tail owner's own give-up (tailStepFor), before any stop. An unreadable folder seed or data_out rule is
+// given up the same way, noted folderRuleUnreadable. The record read runs on a bound of its own (heldStoreCallBound), so a read
+// cut by the caller's budget is a read that failed and its give-up can still land. Not final whatever the keep, a read that never
+// answers would keep the ref for good, and a forced-marked run's retry would stop its sandbox again every tick.
 func (s *Server) giveUpFolderStopped(ctx context.Context, run types.AgentRun) (final bool, err error) {
 	ss, ok := s.cfg.Store.(store.RunLocalFolderStatuses)
 	if !ok {
@@ -209,6 +202,7 @@ func (s *Server) giveUpFolderStopped(ctx context.Context, run types.AgentRun) (f
 	owed := st.Resume != nil
 	if !owed {
 		if owed, err = s.folderOwed(ctx, run, st); err != nil {
+			// Inside the keep that is not final, so a read that fails for a while throws no count away.
 			if final, gerr := s.giveUpFolderNoted(ctx, run, false, st, folderRuleUnreadable); final || gerr != nil {
 				return final, gerr
 			}

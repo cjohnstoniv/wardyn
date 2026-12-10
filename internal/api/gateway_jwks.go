@@ -19,25 +19,17 @@ const wellKnownPrefix = "/.well-known"
 // "experimental" name so a gateway already pointed at it keeps working.
 const gatewayJWKSRoute = wellKnownPrefix + "/wardyn-experimental/gateway-jwks.json"
 
-// handleGatewayJWKS serves the public keys an AI gateway verifies a run identity
-// token with. Anonymous by design: the gateway holds no Wardyn credential, and
-// the set holds public keys only. mountUI registers it.
+// handleGatewayJWKS serves the public keys an AI gateway verifies a run identity token with. Anonymous by design: the gateway
+// holds no Wardyn credential, and the set holds public keys only. mountUI registers it. Config.GatewayIdentity returns the
+// signer: (nil, nil) means no key exists yet, create makes one, and an error means a stored key could not be read, which is never
+// minted over.
 //
-// Config.GatewayIdentity returns the signer: (nil, nil) means no key exists yet,
-// create makes one, and an error means a stored key could not be read, which is
-// never minted over.
-//
-// With identity off it answers exactly as a path no route holds, so an install
-// that never turned it on shows nothing new (a gateway with jwtAuth therefore
-// cannot start against it). Off means no enabled provider has identity on
-// (gatewayIdentityOn), asked before the signer, which a replica keeps for its life:
-// a key row left after the last provider turned off does not publish.
-//
-// The max-age is 60 seconds, the shortest a gateway on agentgateway v1.7.0
-// honours (read from its source: it defaults to 15 minutes and floors a
-// Cache-Control max-age at 60 seconds). A gateway accepts a retired key until it
-// refetches, and until it refetches it answers 401 to a token from a new key, so
-// both windows are worth one small anonymous request a minute.
+// With identity off it answers exactly as a path no route holds, so an install that never turned it on shows nothing new (a
+// gateway with jwtAuth therefore cannot start against it). Off means no enabled provider has identity on (gatewayIdentityOn),
+// asked before the signer, which a replica keeps for its life: a key row left after the last provider turned off does not
+// publish. The max-age is 60 seconds, the shortest a gateway on agentgateway v1.7.0 honours (it floors a Cache-Control max-age at
+// 60 seconds). A gateway accepts a retired key until it refetches, and until then answers 401 to a token from a new key, so both
+// windows are worth one small anonymous request a minute.
 func (s *Server) handleGatewayJWKS(w http.ResponseWriter, r *http.Request) {
 	on, err := s.gatewayIdentityOn(r.Context())
 	if err != nil {

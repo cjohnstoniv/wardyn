@@ -3,25 +3,15 @@
 
 package api
 
-// ado_pat_orgcheck.go is "Check organisation settings" for a minted_pat row:
-// the evidence an admin needs before people's runs depend on it.
-//
-// Wardyn cannot read an organisation's token policies, so the check tries
-// them with the admin's own connection:
-//
-//  1. the stored grant must hold both token permissions;
-//  2. canary 1, a vso.profile token for the row's longest token life, must be
-//     created (then revoked at once) — refused with the lifespan violation, the
-//     row's life is above the organisation's maximum;
-//  3. canary 2, the same for 364 days, is the lifespan probe. The organisation
-//     policy is "on" ONLY when Azure DevOps answers patLifespanPolicyViolation;
-//     a created token means "off" (and is revoked at once); anything else,
-//     invalidValidTo included, is "unknown" — never read as on. 364 rather
-//     than 366 days: a year is Azure DevOps' own ceiling on every tenant, so a
-//     longer canary is refused whatever the policy says.
-//
-// Each canary is one "token created" email to the admin (D16), which is why the
-// check runs only when an admin asks for it.
+// ado_pat_orgcheck.go is "Check organisation settings" for a minted_pat row: the evidence an admin needs before people's runs
+// depend on it. Wardyn cannot read an organisation's token policies, so the check tries them with the admin's own connection: (1)
+// the stored grant must hold both token permissions; (2) canary 1, a vso.profile token for the row's longest token life, must be
+// created (then revoked at once); refused with the lifespan violation means the row's life is above the organisation's maximum;
+// (3) canary 2, the same for 364 days, is the lifespan probe: the organisation policy is "on" ONLY when Azure DevOps answers
+// patLifespanPolicyViolation; a created token means "off" (and is revoked at once); anything else, invalidValidTo included, is
+// "unknown", never read as on. 364 rather than 366 days: a year is Azure DevOps' own ceiling on every tenant, so a longer canary
+// is refused whatever the policy says. Each canary is one "token created" email to the admin, which is why the check runs only
+// when an admin asks for it.
 
 import (
 	"context"

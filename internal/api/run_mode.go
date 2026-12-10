@@ -18,31 +18,17 @@ import (
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
-// The run-mode contract (0.9 New Run): what a person is starting. A new client
-// sends `experience` with the carriers workload, tools, startup, start_folder and
-// no_repositories_or_drives; an older client sends today's agent, task,
-// task_mode, interactive and interactive_start and is read exactly as before.
+// The run-mode contract (0.9 New Run): what a person is starting. A new client sends `experience` with the carriers
+// workload, tools, startup, start_folder and no_repositories_or_drives; an older client sends today's agent, task,
+// task_mode, interactive and interactive_start and is read exactly as before. Three layers, so a request and a template
+// meet one rule set:
 //
-// Three layers, so a request and a template meet one rule set:
-//
-//   - runModeShapeRefusal: each carrier that is present is well formed. It reads
-//     only the carriers, so it holds after projection and a partial template can
-//     omit any of them (runContractShapeChecks).
-//   - runModeConflictRefusal: two things the request says contradict each other,
-//     or contradict an older field the carriers replaced. Also present-safe, and
-//     held to a template as well (validateTemplateContentDecoded).
-//   - applyRunMode, at decode (decodeRunRequest, all three doors): a new client's
-//     unset choices are refused and never inferred, what this server cannot honour
-//     yet is refused with request_field_unavailable (never dropped), and what it
-//     can honour is projected once onto the legacy fields, so one engine decides
-//     the run. A request that carries none of the fields, and not the contract
-//     marker (mode_contract), is an older client's and is untouched.
-//
-// What each lane lifts, by the path runModeUnavailable names:
-//
-//	tools[].tool_rules in an interactive run -> no lane for a harness but Claude Code, whose managed settings carry them
-//	component tools                      -> A-L14 (component tools)
-//	start_folder of an attachment        -> A-L4, A-L7, D-112-113 (attachments and the one working directory)
+//   - runModeShapeRefusal: each present carrier is well formed. Reads only carriers, so a partial template can omit any (runContractShapeChecks).
+//   - runModeConflictRefusal: the request contradicts itself or an older field the carriers replaced. Held to a template too.
+//   - applyRunMode, at decode (decodeRunRequest, all three doors): unset choices of a new client are refused, never inferred;
+//     what this server cannot honour yet is refused with request_field_unavailable (runModeUnavailable), never dropped; the rest
+//     is projected once onto the legacy fields so one engine decides the run. A request with none of the fields and no
+//     contract marker (mode_contract) is an older client's and is untouched.
 const (
 	maxRunModeTools      = 16
 	maxStartFolderSubdir = 512

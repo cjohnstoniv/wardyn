@@ -25,30 +25,17 @@ import (
 	"github.com/google/uuid"
 )
 
-// Sign-ins in a Linux VM's desktop (#2972). The guest keeps its keychain and browser profiles on a
-// tmpfs (guestagent.MountSignInStore) in a guest with no swap, so a sign-in made in the desktop lives
-// in the machine's memory and is gone when it shuts down. It does enter the sandbox: once the agent
-// runs again it can use every session the person opened and read any file they saved. The admin sets
-// "Sign-ins in a desktop" per agent (types.AgentProvider.DesktopSignInsOff, Allowed by default); "Not
-// allowed" makes the store read-only, so that desktop keeps none, and refuses the pause.
+// Sign-ins in a Linux VM's desktop (#2972). The guest keeps its keychain and browser profiles on a tmpfs
+// (guestagent.MountSignInStore) in a guest with no swap, so a sign-in made in the desktop lives in the machine's memory and is
+// gone when it shuts down. It does enter the sandbox: once the agent runs again it can use every session the person opened and
+// read any file they saved. The admin sets "Sign-ins in a desktop" per agent (types.AgentProvider.DesktopSignInsOff, Allowed by
+// default); "Not allowed" makes the store read-only and refuses the pause.
 //
-//	GET  /runs/{id}/desktop/sign-ins          the run's store and whether its agent is paused
-//	POST /runs/{id}/desktop/sign-ins/pause    stop the agent inside the guest (the desktop stays live)
-//	POST /runs/{id}/desktop/sign-ins/resume   continue it; each pause-to-resume is one desktop.sign_in.pause row
-//
-// The pause is voluntary: a sign-in made without it is neither paused nor audited.
-//
-// A pause and a resume each hold the run's operation lock (lockRunOp, a Postgres advisory lock on a
-// connection of its own, so it serializes replicas) from their read of the row through the runner's
-// answer and the row's write. The pause marks the row only once the runner has stopped the agent, so
-// the GET and a second pause say paused only then, and a resume from another tab waits for an
-// in-flight pause and then continues the agent that pause stopped.
-//
-// Each pause takes the run's next pause generation before it asks the runner (migration 0231), and
-// every stop and continue carries a generation to the guest agent, which drops one out of order
-// (guestagent.PauseFence). A stop or continue that reaches the guest late, after
-// the lock was lost, so cannot undo a newer pause. A runner or guest image that predates it signals each
-// request as it arrives, as before: the session's audit row then says fenced false.
+// The pause (stop the agent inside the guest, desktop stays live) is voluntary: a sign-in made without it is neither paused nor
+// audited, and each pause-to-resume is one desktop.sign_in.pause row. Pause and resume each hold the run's operation lock
+// (lockRunOp) from their read of the row through the runner's answer and the row's write. Each pause takes the run's next
+// generation (migration 0231); every stop and continue carries it to the guest agent, which drops one out of order
+// (guestagent.PauseFence). An older image signals each request as it arrives: the audit row then says fenced false.
 
 // auditDesktopSignIn is the Audit tab's "paused the agent to sign in inside the desktop".
 const auditDesktopSignIn = "desktop.sign_in.pause"

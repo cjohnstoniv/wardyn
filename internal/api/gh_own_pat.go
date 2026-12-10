@@ -3,28 +3,18 @@
 
 package api
 
-// gh_own_pat.go owns the STORED half of a person's own GitHub token: a
-// fine-grained personal access token they created in GitHub and added to
-// Wardyn, on a GitHub row that takes one (kind github, lanes ["pat"],
-// credential_source per_user, github.com only). The run-time half is
-// gh_own_pat_run.go. It is the GitHub twin of the Azure DevOps Server own
-// token (ado_own_pat.go), and is off until an administrator writes such a row.
+// gh_own_pat.go owns the STORED half of a person's own GitHub token: a fine-grained personal access token they created in GitHub
+// and added to Wardyn, on a GitHub row that takes one (kind github, lanes ["pat"], credential_source per_user, github.com only).
+// The run-time half is gh_own_pat_run.go; it is off until an administrator writes such a row.
 //
-// WHAT WARDYN CHECKS, AND WHAT IT DOES NOT. Before storing a token Wardyn asks
-// GitHub whose it is (GET /user) and binds it to that account's numeric id; a
-// login can be renamed or reused, the id cannot. GitHub does not name an
-// account Wardyn could match to the person's sign-in, so the FIRST token a
-// person adds for a row decides which account is theirs, and a later one must
-// be the same account unless the person says they are linking another
-// (relink). Wardyn does not read the token's permissions or its expiry: it
-// accepts fine-grained tokens only (they name the repositories they reach),
-// and the person enters the expiry they chose, held to 30 days. Wardyn cannot
-// revoke the token either: Remove deletes Wardyn's copy only.
+// WHAT WARDYN CHECKS, AND WHAT IT DOES NOT. Before storing a token Wardyn asks GitHub whose it is (GET /user) and binds it to
+// that account's numeric id (a login can be renamed or reused). GitHub names no account Wardyn could match to the person's
+// sign-in, so the FIRST token a person adds for a row decides which account is theirs, and a later one must match unless the
+// person says they are linking another (relink). Wardyn does not read the token's permissions or expiry: it accepts fine-grained
+// tokens only, the person enters the expiry, held to 30 days, and Remove deletes Wardyn's copy only.
 //
-// ONE PERSON'S, NEVER SHARED. The token and its binding are one sealed value in
-// the person's own namespace (types.GitHubOwnTokenSecretName), read with
-// ownSecret, which never falls back to the operator's row. Both doors refuse
-// in the user view, since the value would land on the previewing admin.
+// ONE PERSON'S, NEVER SHARED: one sealed value (token and binding) in the person's own namespace
+// (types.GitHubOwnTokenSecretName), read with ownSecret, never the operator's row. Both doors refuse in the user view.
 
 import (
 	"context"

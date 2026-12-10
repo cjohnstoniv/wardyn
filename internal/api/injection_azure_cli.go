@@ -3,27 +3,17 @@
 
 package api
 
-// The Azure CLI injection RESOLVE: the control-plane half of the lane
-// authorAzureCLI authors at dispatch (runs_dispatch_cli_azure.go). Held to the
-// rule the other captured-sign-in arms keep (injection_azure.go,
-// injection_awssso.go): a resolve may refresh credential MATERIAL; it must
-// never re-authorize the run against a different person, row, tenant,
-// audience, subscription set or host than the one it was dispatched with.
+// The Azure CLI injection RESOLVE: the control-plane half of the lane authorAzureCLI authors at dispatch
+// (runs_dispatch_cli_azure.go). Held to the rule the other captured-sign-in arms keep (injection_azure.go, injection_awssso.go):
+// a resolve may refresh credential MATERIAL; it must never re-authorize the run against a different person, row, tenant,
+// audience, subscription set or host than the one it was dispatched with. The checks run in this order: (1) the grant's own
+// dispatch-time SNAPSHOT names this row and an owner; (2) that owner is the run token's own subject; (3) the host the grant would
+// inject onto is Resource Manager's; (4) the run still carries the row and the live row still pins the snapshot's subscriptions
+// and access (an edit after dispatch is a refusal, never a silent substitution: the run's proxy still gates the old set); (5) the
+// console's sign-in application is still in the snapshot's tenant; (6) redeem this lane's one audience, and classify any failure.
 //
-// The order the checks run in:
-//
-//  1. the grant's own dispatch-time SNAPSHOT must name this row and an owner;
-//  2. the snapshot's owner must be the run token's own subject;
-//  3. the host the grant would inject onto must be Resource Manager's;
-//  4. the run must still carry the row, and the live row must still pin the
-//     snapshot's subscriptions and access (an edit after dispatch is a refusal,
-//     never a silent substitution: the run's proxy still gates the old set);
-//  5. the console's sign-in application must still be in the snapshot's tenant;
-//  6. redeem this lane's one audience, and classify any failure.
-//
-// WHAT IT DOES NOT CLAIM. The access token is the person's own for all of
-// Resource Manager; the proxy's door, not this token, is what holds a run to
-// its row's subscriptions and access.
+// WHAT IT DOES NOT CLAIM. The access token is the person's own for all of Resource Manager; the proxy's door, not this token, is
+// what holds a run to its row's subscriptions and access.
 
 import (
 	"context"

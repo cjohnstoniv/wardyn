@@ -57,25 +57,17 @@ type grantResidencyCLIScope struct {
 	} `json:"snapshot"`
 }
 
-// grantResidencyAPIKey is grantResidency for an api_key grant, which the proxy injects on the wire.
-// The paths whose sandbox can trade that value for a credential it then holds never answer "not
-// inside":
-//   - The AWS sign-in session (its secret is types.AWSSSOAccessTokenSecret). Re-signing off, the
-//     sandbox's SDK redeems it for role credentials that stay resident. On, a path whose hosts the
-//     proxy cannot all re-sign keeps that flow, and the grant row does not say which one this run
-//     took, so the answer is unknown.
-//   - The Azure CLI with write access: armscope.Scope.Write admits the POSTs that return keys
-//     (listKeys and the like), and the grant row does not say whether this run made one, so the
-//     answer is unknown. With read access every POST is refused.
-//   - kubectl with write access: the kube door admits a pod create and that pod's log read, so the
-//     run can start a pod that prints a service account token or a mounted Secret and read it back.
-//     The grant row does not say whether this run did, so the answer is unknown. Read and restart
-//     access admit no pod create.
+// grantResidencyAPIKey is grantResidency for an api_key grant, which the proxy injects on the wire. The answer is unknown, never
+// "not inside", where the sandbox can trade that value for a credential it then holds and the grant row does not say whether this
+// run did: the AWS sign-in session (types.AWSSSOAccessTokenSecret: re-signing off, the SDK redeems it for role credentials that
+// stay resident; on, a path whose hosts the proxy cannot all re-sign keeps that flow); the Azure CLI with write access
+// (armscope.Scope.Write admits the POSTs that return keys, listKeys and the like; read access refuses every POST); kubectl with
+// write access (the kube door admits a pod create and that pod's log read, so a run can print a service account token or a
+// mounted Secret; read and restart access admit no pod create).
 //
-// The other api_key paths keep the value at the proxy. Where a door fronts a service that could
-// mint a credential from it, the door refuses those calls: kubectl with read or restart access
-// (kubeAPIDoor: Secrets, service account token requests, exec) and the Azure DevOps sign-in
-// (adoscope's token areas).
+// The other api_key paths keep the value at the proxy. Where a door fronts a service that could mint a credential from it, the
+// door refuses those calls: kubectl with read or restart access (kubeAPIDoor) and the Azure DevOps sign-in (adoscope's token
+// areas).
 func grantResidencyAPIKey(scope json.RawMessage, sigv4AtProxy bool) (inside, known bool) {
 	if apiKeyGrantScopeSecret(scope) == types.AWSSSOAccessTokenSecret {
 		if sigv4AtProxy {

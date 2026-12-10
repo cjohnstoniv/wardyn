@@ -3,25 +3,18 @@
 
 package api
 
-// The window input lease. A Mac or local window holds the run's input: while it is open the run's browser
-// desktop only watches. Each replica keeps its own registry of the windows it opened and of the browser desktop
-// streams that carry input, so with several replicas the window must be recorded where every replica can read
-// it: a lease row per run in Postgres (run_window_leases), modelled on the attach writer slot (attach_lease.go).
-// It exists only with WARDYN_HA; one replica keeps its in-process behaviour and reads and writes nothing.
+// The window input lease. A Mac or local window holds the run's input: while it is open the run's browser desktop only watches
+// (desktopViewOnly). Each replica keeps its own registry of the windows it opened and of the browser desktop streams that carry
+// input, so with several replicas the window is recorded where every replica can read it: a lease row per run in Postgres
+// (run_window_leases), modelled on the attach writer slot (attach_lease.go). Only with WARDYN_HA; one replica keeps its
+// in-process behaviour and a store with no lease table skips all of this.
 //
-//   - Opening a window claims the row, tells the other replicas (livebus.KindWindowOpen) and waits until each of
-//     them has had time to end its browser desktop streams with control of the run (windowYieldRemote). A claim
-//     that finds another window's live row refuses the open, so two replicas never both ask the runner.
-//   - The notice is a hint. The keeper on every replica with a control stream reads which of its streams' runs
-//     have a live row once a second and ends those streams, and ends them all when it cannot read the table for
-//     windowFenceStale. A stream the notice missed is ended by the fence, within windowYieldRemote of the claim.
-//   - The keeper renews the lease of each window this replica opened. A window whose lease was lost, or that
-//     could not be renewed for windowLeaseTTL less one renew interval, is closed (macWindowLeaseLost): a replica
-//     that cannot prove it still holds the input does not keep a window open. A dead replica's row lapses after
-//     windowLeaseTTL.
-//   - A browser desktop opened while a lease is live only watches (desktopViewOnly).
-//
-// A store with no lease table (a test double), or HA off, skips all of this.
+// Opening a window claims the row, tells the other replicas (livebus.KindWindowOpen) and waits until each has had time to end its
+// browser desktop streams with control of the run (windowYieldRemote); a claim that finds another window's live row refuses the
+// open, so two replicas never both ask the runner. The notice is a hint: each replica's keeper reads once a second which of its
+// control streams' runs have a live row and ends them, and ends them all when it cannot read the table for windowFenceStale. The
+// keeper renews the lease of each window its replica opened; one not renewed for windowLeaseTTL less one renew interval is closed
+// (macWindowLeaseLost). A dead replica's row lapses after windowLeaseTTL.
 
 import (
 	"context"
@@ -249,7 +242,7 @@ func (s *Server) renewWindowLeases(ctx context.Context, st store.WindowLeaseStor
 // closeUnconfirmedWindows settles the held leases after a renew that began at start for keys and was answered
 // with renewed (both nil: no renew, only the age check). A lease in keys that renewed is good from start. One
 // that did not, or that was last good more than windowLeaseTTL less one renew interval before now, is lost, and
-// its window closes.
+// its window closes: a replica that cannot prove it still holds the input does not keep a window open.
 func (s *Server) closeUnconfirmedWindows(start time.Time, keys []store.WindowLeaseKey, renewed map[store.WindowLeaseKey]bool) {
 	asked := make(map[store.WindowLeaseKey]bool, len(keys))
 	for _, key := range keys {

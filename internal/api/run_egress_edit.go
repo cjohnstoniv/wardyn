@@ -26,25 +26,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// A live egress edit (PATCH /runs/{id}/egress) narrows a running run's egress at once: it removes
-// allowlist entries and adds denies, and never adds a host, so widening a live run stays an approval.
-// It is applied by the live revive path (run_revive.go): a new proxy built from the run's stored
-// config under a fresh run token, with the edit applied after the final seal, at the owner-ceiling
-// re-assertion. Each removed or denied host is withheld there as a profile deny is, so the credential
-// lanes to it are dropped, or the edit is refused where a lane cannot go (the git broker, the Azure
-// CLI and kubectl doors). A removed host is denied as well, so a later first-use approval in this run
-// cannot reopen it; widening the run again is a new run or an approval of another host.
+// A live egress edit (PATCH /runs/{id}/egress) narrows a running run's egress at once: it removes allowlist entries and adds
+// denies, and never adds a host, so widening a live run stays an approval. It is applied by the live revive path: a new proxy
+// built from the run's stored config with the edit applied after the final seal. Each removed or denied host is withheld there as
+// a profile deny is, so the credential lanes to it are dropped, or the edit is refused where a lane cannot go (git broker, Azure
+// CLI, kubectl). A removed host is denied as well, so a later first-use approval cannot reopen it; widening again is a new run or
+// an approval of another host.
 //
-// Every 4xx refusal comes before the revive replaces anything. Past it, the edited
-// config is stored in the edit's own policy generation write, before the replace, so every
-// revive that reads that generation starts from it (advanceRunPolicyGeneration). The answer waits for the new proxy's own readback (run_proxy_readback.go) of the start the
-// edit recorded: 200 only once that start is enforced. Otherwise the answer names what is known:
-// egress_edit_unconfirmed once the new proxy's stop is confirmed (its containment recorded on the
-// start, or confirmed by the edit's own stop), egress_edit_containment_unresolved while it is not, and
-// egress_edit_superseded when another revive replaced the start. A config that could not be stored
-// takes no generation and no start, and the run keeps its current proxy. A report under the pre-edit
-// proxy's token is stale for that start, so it can never confirm the edit. An edit is never a legacy
-// start: a run whose runner or proxy image predates the readback is refused before anything changes.
+// Every 4xx refusal comes before the revive replaces anything. Past it, the edited config is stored in its own generation write,
+// before the replace; one that could not be stored takes no generation and no start. The answer waits for the new proxy's
+// readback of the start the edit recorded: 200 only once that start is enforced, else egress_edit_unconfirmed once the new
+// proxy's stop is confirmed, egress_edit_containment_unresolved while it is not, and egress_edit_superseded when another revive
+// replaced the start. An edit is never a legacy start: a run whose runner or proxy image predates the readback is refused first.
 
 // egressEditPoll is how often an edit reads its start while it waits for the readback, and
 // egressEditWait bounds that wait past the start's own deadline. Variables so a test can shorten them.
@@ -399,7 +392,8 @@ func (s *Server) egressEditSupported(ctx context.Context, run types.AgentRun) *r
 	return nil
 }
 
-// awaitEgressEditReadback waits for the run's start under gen to be enforced, and answers nil then.
+// awaitEgressEditReadback waits for the run's start under gen to be enforced, and answers nil then. A report under the
+// pre-edit proxy's token is stale for that start, so it can never confirm the edit.
 // Every other end answers why, and claims the proxy stopped only once ContainedAt is recorded for gen.
 // A failed start is contained under the run's lock, fenced on gen (containProxyStart): by its report's
 // handler, by expireProxyStart (which this wait runs past the database's deadline), or by this wait,

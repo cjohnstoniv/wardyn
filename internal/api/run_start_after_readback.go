@@ -15,24 +15,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// Start after readback (WARDYN_START_AFTER_READBACK=on, Config.StartAfterReadback). Off, the default, a
-// dispatch goes RUNNING once its driver answers, and its proxy's report may land up to proxyReportGrace
-// later (run_proxy_readback.go). On, a dispatch holds its run STARTING until that start is enforced. The
-// agent's task exec, an attach and every other exec need RUNNING, so none of them runs before the
-// readback, on any substrate: the hold is the control plane's, between the create and the first exec.
-// It holds a run's first start only. A revive, a restart with current limits or a live egress edit keeps
-// the readback's 60 s window: its proxy is replaced under the revive's run lock, whose bound
-// (reviveClaimedTimeout) is shorter than the readback's deadline, and its claim reopens attach and exec.
-// A start that is not enforced (a store with no readback, a legacy runner or proxy image, a failed,
-// superseded or abandoned start, or no report by the wait's end) fails the run with its sandbox stopped.
-// What still runs at create is the sandbox's own idle main process (runner.AgentIdleScript, or agent-run
-// --idle's workspace prep for an interactive run). An interactive run's boot seed starts the agent from
-// that process, so with the hold on an interactive container run's task is held in the sandbox until the
-// release after the readback (run_held_seed.go), and an interactive VM run with a task is refused. A run with
-// extra containers is held the same way where the placement can hold its agent pod (Capabilities.GatedStart): an
-// extra's command or its image's entrypoint starts with the pod, with the work folder and the run's drives
-// mounted. Where it cannot, the run is refused at create (containersPlacementRefusal) and again here before any
-// create.
+// Start after readback (WARDYN_START_AFTER_READBACK=on, Config.StartAfterReadback). Off, the default, a dispatch goes RUNNING
+// once its driver answers, and its proxy's report may land up to proxyReportGrace later (run_proxy_readback.go). On, a dispatch
+// holds its run STARTING until that start is enforced: the agent's task exec, an attach and every other exec need RUNNING, so
+// none runs before the readback, on any substrate. The hold is a run's first start only; a revive, a restart with current limits
+// or a live egress edit keeps the readback's 60 s window (its proxy is replaced under the revive's run lock, whose bound
+// reviveClaimedTimeout is shorter than the readback's deadline, and its claim reopens attach and exec). A start that is not
+// enforced (no readback store, a legacy runner or proxy image, a failed, superseded or abandoned start, or no report by the
+// wait's end) fails the run with its sandbox stopped. What still runs at create is the sandbox's own idle main process
+// (runner.AgentIdleScript, or agent-run --idle's workspace prep): an interactive container run's task is held until the release
+// after the readback (run_held_seed.go), and an interactive VM run with a task is refused. A run with extra containers is held
+// the same way where the placement can hold its agent pod (Capabilities.GatedStart); where it cannot, the run is refused at
+// create (containersPlacementRefusal) and again here.
 
 // startReadbackPoll is how often a held dispatch reads its start, and startReadbackWait bounds the hold
 // past the start's own deadline. Variables so a test can shorten them.
@@ -101,6 +95,7 @@ func (s *Server) gatedStartReady(ctx context.Context, run types.AgentRun, spec r
 	if err != nil {
 		return false, ""
 	}
+	// An extra's command or its image's entrypoint starts with the pod, with the work folder and the run's drives mounted.
 	return caps.ExtraContainers && caps.GatedStart, caps.Driver
 }
 
