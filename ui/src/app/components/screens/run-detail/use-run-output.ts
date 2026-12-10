@@ -5,8 +5,10 @@
 
 // The read of GET /runs/{id}/output behind the Output tab and the Overview pane: one poll, one set of answers.
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { HttpError } from "../../../lib/api/core";
 import { runOutput } from "../../../lib/api/run-output";
+import { queryClient } from "../../../lib/query-client";
 import type { RunOutput } from "../../../lib/types";
 
 const POLL_MS = 4000;
@@ -80,78 +82,107 @@ export function useRunOutput(runId: string, live: boolean, state: string, endedA
     hadRead.current = false;
   }, [runId]);
 
+  // One read per run, through the shared query layer: a run's answer lives under that run's key, so an answer for a
+  // run the screen has left can never land on the one now open. A change that re-asks (the run's live state, its end,
+  // a Retry or Refresh) cancels the read in flight and reads again, so an older read never lands after a newer one.
+  const key = React.useMemo(() => ["run", runId, "output"], [runId]);
+  const q = useQuery({ queryKey: key, enabled, queryFn: () => runOutput.get(runId) }, queryClient);
+  const { refetch } = q;
+  const keyStr = key.join("/");
+
+  const loop = React.useRef({ failures: 0, maskTries: 0, rechecks: 0, key: keyStr, data: 0, error: 0 });
+  const timer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const readAgainIn = React.useCallback(
+    (ms: number) => {
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => void refetch({ cancelRefetch: false }), ms);
+    },
+    [refetch],
+  );
+
+  // Starts a fresh read cycle whenever what it depends on changes. The first run is the mount, which the query
+  // already reads; a change in `enabled` alone is read by the query too.
+  const prior = React.useRef({ runId, live, stopped, endedAt, attempt, enabled });
+  React.useEffect(() => {
+    const p = prior.current;
+    prior.current = { runId, live, stopped, endedAt, attempt, enabled };
+    const l = loop.current;
+    l.failures = 0;
+    l.maskTries = 0;
+    l.rechecks = manual.current ? MAX_RECHECKS : 0;
+    manual.current = false;
+    const asksAgain = p.runId !== runId || p.live !== live || p.stopped !== stopped || p.endedAt !== endedAt || p.attempt !== attempt;
+    if (enabled && asksAgain && p.enabled) void queryClient.cancelQueries({ queryKey: key, exact: true }).then(() => refetch());
+    return () => clearTimeout(timer.current);
+    // endedAt/live/stopped only steer whether to poll again; a change re-reads once.
+  }, [runId, live, stopped, endedAt, attempt, enabled, key, refetch]);
+
+  // Takes each answer the query delivers once: shows it and decides when to read next.
   React.useEffect(() => {
     if (!enabled) return;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let failures = 0;
-    let maskTries = 0;
-    let rechecks = manual.current ? MAX_RECHECKS : 0;
-    manual.current = false;
-    const tick = async () => {
-      try {
-        const o = await runOutput.get(runId);
-        if (cancelled) return;
-        hadRead.current = true;
-        failures = 0;
-        maskTries = 0;
-        setOut(o);
-        setReadLive(live);
-        setRefusal(null);
-        setRefusalText("");
-        setSaving(false);
-        setRetrying(false);
-        setLoaded(true);
-        // Three outcomes: live (keeps polling), final and replaceable (bounded recheck, then Refresh), final (stop).
-        let scheduled = false;
-        if (!o.complete) {
-          timer = setTimeout(tick, POLL_MS);
-          scheduled = true;
-        } else if (replaceable(o) && rechecks < MAX_RECHECKS) {
-          rechecks += 1;
-          timer = setTimeout(tick, Math.min(POLL_MS * 2 ** rechecks, MAX_BACKOFF_MS));
-          scheduled = true;
-        }
-        // Refresh shows only once the last recheck has returned a row that is still replaceable and none is scheduled.
-        setExhausted(!scheduled && o.complete && replaceable(o));
-      } catch (e) {
-        if (cancelled) return;
-        const r = e instanceof HttpError ? (REFUSALS[e.reason] ?? "error") : "error";
-        // A 502 or a network blip while polling a healthy run: keep the output on screen and look again, backing
-        // off. A mapped reason (not kept, interactive, ...) is an answer and still replaces it.
-        if (r === "error" && hadRead.current && failures < MAX_BLIPS) {
-          failures += 1;
-          timer = setTimeout(tick, Math.min(POLL_MS * 2 ** failures, MAX_BACKOFF_MS));
-          return;
-        }
-        setOut(null);
-        setReadLive(live);
-        setRefusal(r);
-        setRefusalText(e instanceof HttpError && e.reason in REFUSALS ? e.message : "");
-        setRetrying(false);
-        setLoaded(true);
-        // Only an answer around the end of a run is worth another look: not-kept
-        // while the final row is written, interactive while the snapshot is.
-        const justEnded = !!endedAt && Date.now() - Date.parse(endedAt) < SAVING_WINDOW_MS;
-        const again = (r === "not_kept" && (live || justEnded)) || (r === "interactive" && stopped && justEnded);
-        setSaving(again);
-        if (again) timer = setTimeout(tick, POLL_MS);
-        // The server could not prove the run's secrets masked just now: a passing
-        // state, so the refusal stays on screen and is read again a few times,
-        // backing off. Retry asks again after that.
-        if (r === "mask" && maskTries < MAX_BLIPS) {
-          maskTries += 1;
-          timer = setTimeout(tick, Math.min(POLL_MS * 2 ** maskTries, MAX_BACKOFF_MS));
-        }
+    const l = loop.current;
+    if (l.key !== keyStr) loop.current = { ...l, key: keyStr, data: 0, error: 0 };
+    const m = loop.current;
+    const st = queryClient.getQueryState<RunOutput>(key);
+    if (!st) return;
+    if (st.status === "error" ? st.errorUpdateCount === m.error : st.dataUpdateCount === m.data) return;
+    m.data = st.dataUpdateCount;
+    m.error = st.errorUpdateCount;
+    if (st.status === "success" && st.data) {
+      const o = st.data;
+      hadRead.current = true;
+      m.failures = 0;
+      m.maskTries = 0;
+      setOut(o);
+      setReadLive(live);
+      setRefusal(null);
+      setRefusalText("");
+      setSaving(false);
+      setRetrying(false);
+      setLoaded(true);
+      // Three outcomes: live (keeps polling), final and replaceable (bounded recheck, then Refresh), final (stop).
+      let scheduled = false;
+      if (!o.complete) {
+        readAgainIn(POLL_MS);
+        scheduled = true;
+      } else if (replaceable(o) && m.rechecks < MAX_RECHECKS) {
+        m.rechecks += 1;
+        readAgainIn(Math.min(POLL_MS * 2 ** m.rechecks, MAX_BACKOFF_MS));
+        scheduled = true;
       }
-    };
-    void tick();
-    return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
-    };
-    // endedAt/live/stopped only steer whether to poll again; a change re-reads once.
-  }, [runId, live, stopped, endedAt, attempt, enabled]);
+      // Refresh shows only once the last recheck has returned a row that is still replaceable and none is scheduled.
+      setExhausted(!scheduled && o.complete && replaceable(o));
+    } else if (st.status === "error") {
+      const e = st.error;
+      const r = e instanceof HttpError ? (REFUSALS[e.reason] ?? "error") : "error";
+      // A 502 or a network blip while polling a healthy run: keep the output on screen and look again, backing
+      // off. A mapped reason (not kept, interactive, ...) is an answer and still replaces it.
+      if (r === "error" && hadRead.current && m.failures < MAX_BLIPS) {
+        m.failures += 1;
+        readAgainIn(Math.min(POLL_MS * 2 ** m.failures, MAX_BACKOFF_MS));
+        return;
+      }
+      setOut(null);
+      setReadLive(live);
+      setRefusal(r);
+      setRefusalText(e instanceof HttpError && e.reason in REFUSALS ? e.message : "");
+      setRetrying(false);
+      setLoaded(true);
+      // Only an answer around the end of a run is worth another look: not-kept
+      // while the final row is written, interactive while the snapshot is.
+      const justEnded = !!endedAt && Date.now() - Date.parse(endedAt) < SAVING_WINDOW_MS;
+      const again = (r === "not_kept" && (live || justEnded)) || (r === "interactive" && stopped && justEnded);
+      setSaving(again);
+      if (again) readAgainIn(POLL_MS);
+      // The server could not prove the run's secrets masked just now: a passing
+      // state, so the refusal stays on screen and is read again a few times,
+      // backing off. Retry asks again after that.
+      if (r === "mask" && m.maskTries < MAX_BLIPS) {
+        m.maskTries += 1;
+        readAgainIn(Math.min(POLL_MS * 2 ** m.maskTries, MAX_BACKOFF_MS));
+      }
+    }
+  }, [enabled, key, keyStr, q.status, q.fetchStatus, q.data, q.error, live, stopped, endedAt, readAgainIn]);
 
   /** A press during a read in flight sends nothing. */
   const retry = () => {

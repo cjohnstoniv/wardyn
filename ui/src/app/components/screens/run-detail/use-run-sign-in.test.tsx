@@ -83,8 +83,9 @@ describe("run sign-in reconciliation", () => {
       window.dispatchEvent(new Event("focus"));
     });
     await advance(SIGN_IN_POLL_MS * 3);
-    expect(get).toHaveBeenCalledTimes(2);
+    expect(get).toHaveBeenCalledTimes(3);
     expect(get.mock.calls[1][1]?.aborted).toBe(true);
+    expect(result.current.ended).toBe(true);
     old.resolve({ ...waiting, user_code: "STALE-CODE" });
     await advance();
     expect(get).toHaveBeenCalledTimes(3);

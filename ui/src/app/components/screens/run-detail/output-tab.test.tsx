@@ -121,6 +121,50 @@ describe("OutputTab — kept output", () => {
   });
 });
 
+describe("OutputTab — answers out of order", () => {
+  it("a read for the run the tab has left never replaces the run now shown", async () => {
+    let answerFirst!: (v: RunOutput) => void;
+    getMock.mockImplementation((id: string) =>
+      id === "run-1" ? new Promise<RunOutput>((r) => (answerFirst = r)) : Promise.resolve(out({ output: "second run output" })),
+    );
+    const view = await mount();
+    view.rerender(<OutputTab runId="run-2" live={false} state="COMPLETED" onGoRecording={() => {}} />);
+    await act(async () => {});
+    expect(screen.getByTestId("run-output-text").textContent).toBe("second run output");
+
+    await act(async () => answerFirst(out({ output: "first run output" })));
+    expect(screen.getByTestId("run-output-text").textContent).toBe("second run output");
+  });
+
+  it("a failed read for the run the tab has left shows no error over the run now shown", async () => {
+    let failFirst!: (e: Error) => void;
+    getMock.mockImplementation((id: string) =>
+      id === "run-1" ? new Promise<RunOutput>((_, rej) => (failFirst = rej)) : Promise.resolve(out({ output: "second run output" })),
+    );
+    const view = await mount();
+    view.rerender(<OutputTab runId="run-2" live={false} state="COMPLETED" onGoRecording={() => {}} />);
+    await act(async () => {});
+
+    await act(async () => failFirst(new HttpError(500, "boom", "x")));
+    expect(screen.getByTestId("run-output-text").textContent).toBe("second run output");
+    expect(screen.queryByTestId("run-output-refusal")).toBeNull();
+  });
+
+  it("a read begun while the run was live is dropped when the run ends, so the final read is the one shown", async () => {
+    let answerLive!: (v: RunOutput) => void;
+    getMock.mockReturnValueOnce(new Promise<RunOutput>((r) => (answerLive = r)));
+    getMock.mockResolvedValueOnce(out({ output: "final output" }));
+    const view = await mount({ live: true });
+    view.rerender(<OutputTab runId="run-1" live={false} state="COMPLETED" onGoRecording={() => {}} />);
+    await act(async () => {});
+    expect(screen.getByTestId("run-output-text").textContent).toBe("final output");
+
+    await act(async () => answerLive(out({ complete: false, output: "live output" })));
+    expect(screen.getByTestId("run-output-text").textContent).toBe("final output");
+    expect(getMock).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("OutputTab — polling", () => {
   it("polls while incomplete and stops once complete is true", async () => {
     vi.useFakeTimers();
