@@ -27,27 +27,16 @@ import (
 
 // buildRunMounts assembles the sandbox bind mounts.
 //
-// Host bind mounts: copy the resolved POLICY's WorkspaceMounts into the spec.
-// Mounts may be authored on a stored policy (admin-gated policy CRUD) OR
-// INLINE on the create request by an admin / SSO-gated human operator
-// (createRunRequest.InlinePolicy) — both flow through the SAME resolved
-// RunPolicySpec here, so this is still the only path that populates
-// spec.Mounts. They are NEVER chosen by the in-sandbox agent: the agent-run
-// entrypoint has no access to this surface, so a prompt-injected agent can
-// never pick a host mount (invariants 1 & 3). Every mount was already
-// deny-list-validated by runner.ValidateMount at policy-write/inline-validate
-// time (validatePolicySpec); the docker driver re-validates it
-// defense-in-depth at sandbox-create time. runner.ValidateMount is unchanged.
-// Extracted verbatim from dispatchRun.
+// It copies the resolved policy's WorkspaceMounts into the spec, whether authored on a stored policy or inline on the
+// create request by an admin or SSO-gated human operator. Both flow through the same resolved RunPolicySpec, so this is
+// the only path that populates spec.Mounts, and the in-sandbox agent never picks a host mount (invariants 1 & 3). Every
+// mount was deny-list-validated by runner.ValidateMount at policy-write or inline-validate time (validatePolicySpec),
+// and the docker driver re-validates it when the sandbox is created.
 //
-// member is the run's member-mount posture (userMountPosture, workspace_refs.go).
-// Its Sources decide which binds carry runner.Mount.MemberAuthored — the flag the
-// driver's bind-time within-roots check keys on. Everything NOT in that set is
-// operator/Wardyn-authored (the blessed credential mounts copied from the
-// ceiling, an operator-owned workspace's dir) and
-// lives under no member root by construction, so stamping it would refuse the
-// very credential mounts a member-owned workspace's model run needs. The zero
-// posture (every operator run) stamps nothing.
+// member is the run's member-mount posture (userMountPosture, workspace_refs.go): its Sources decide which binds carry
+// runner.Mount.MemberAuthored, the flag the driver's within-roots check keys on. Operator-authored binds (credential
+// mounts from the ceiling, an operator-owned workspace dir) lie under no member root, so stamping them would refuse a
+// member-owned workspace's model run. The zero posture (every operator run) stamps nothing.
 func buildRunMounts(policy types.RunPolicySpec, member userMountPosture) []runner.Mount {
 	var mounts []runner.Mount
 	for _, wm := range policy.WorkspaceMounts {
@@ -57,30 +46,12 @@ func buildRunMounts(policy types.RunPolicySpec, member userMountPosture) []runne
 		if wm.Target == claudeCredTarget || wm.Target == claudeCredJSONTarget {
 			continue
 		}
-		// The reserved drive targets (the drive and its two roots), re-checked on the stored policy. Every
-		// AUTHORING seam refuses /home/agent/drive (validatePolicySpec,
-		// validateWorkspaceSource, seedRequestWorkspace, wireWorkspaceSource) —
-		// and none of them ran on a policy row written BEFORE the reservation
-		// existed. resolvePolicy hands a stored spec to dispatch verbatim, so
-		// such a row arrived here intact, and the driver's own gate then
-		// refused the whole CreateSandbox: not the bind, the RUN. Every run
-		// under that policy failed at STARTING with "denied workspace mount …:
-		// target /home/agent/drive is reserved for the user drive" as its
-		// failure_hint — a sentence about an internal reservation, handed to a
-		// member, for a policy an operator wrote long before the rule.
-		//
-		// Dropped, not refused, which is buildRepoRecords' choice for the same
-		// row on the repo side (runs_scm.go) and the same reasoning: the bind
-		// is UNPERFORMABLE either way — the driver will not do it — so the only
-		// question is whether the run comes up with one fewer mount or does not
-		// come up at all. And it is the one direction that cannot lose data:
-		// the target is the member's own drive, so a bind there would either be
-		// shadowed by their drive or land in an empty directory.
-		//
-		// Loud, for the reason the repo-side collision is loud: the operator has
-		// a policy row to fix and nothing else will tell them. The LOG is the
-		// audience — this seam has no run warnings channel, and the member has
-		// nothing to do about an operator's stored row.
+		// The reserved drive targets (the drive and its two roots) are re-checked on the stored policy: every authoring
+		// seam refuses /home/agent/drive, but a row written before the reservation reaches dispatch verbatim, and the driver's
+		// gate would then fail the whole run at STARTING with a sentence about an internal reservation.
+		// Dropped, not refused, as buildRepoRecords does for the same row (runs_scm.go): the bind cannot be performed either
+		// way, and dropping cannot lose data because the target is the member's own drive.
+		// Logged, since the operator has a row to fix and this seam has no run warnings channel.
 		if runner.AuthoredTargetReserved(wm.Target) {
 			slog.Warn("wardynd: stored policy binds a reserved drive target; dropping that mount",
 				slog.String("source", wm.Source), slog.String("target", wm.Target))
@@ -110,30 +81,14 @@ func boundRunnerOf(member userMountPosture, src string) string {
 	return ""
 }
 
-// resolveRunUpstreamProxy resolves the operator-wide upstream/corp proxy
-// (site-config → ProxyConfig.UpstreamProxyURL). A locked-down corporate network
-// may give the sandbox host NO direct internet route at all — the operator
-// configures the corp CONNECT-proxy URL via PUT /api/v1/site-config either as a
-// plain site_config.UpstreamProxyURL or (when it carries a credential) as
-// site_config.UpstreamProxySecretRef naming the secret holding it;
-// resolveUpstreamProxyURL prefers the plain URL when set. The resolved
-// cred-bearing URL lands in the sidecar's rendered config, the SAME posture as
-// RunToken: the proxy's memory and the run's sealed stored config (#1176),
-// never on the sandbox side, masked from decision-log/stdout by the proxy — a deliberate,
-// already-documented tradeoff (see runner.ProxyConfig.UpstreamProxyURL), not a
-// new one. Fail SAFE: neither field configured, an unresolvable secret, a
-// non-http URL, or a URL the sidecar itself would refuse (from either source —
-// resolveUpstreamProxyURL runs the sidecar's OWN parser,
-// proxy.ValidUpstreamProxyURL, not a narrower copy of it; in practice a port
-// outside 1-65535 or a missing host) all return "" (direct egress, today's
-// behavior) plus an audit event; none of them fail the run, crash dispatch, or
-// ship a config that exits the wardyn-proxy sidecar 1 at startup — the sidecar
-// exiting at container start would take the run's whole egress path with it
-// instead of degrading to this audited fallback. The exception is a URL refused
-// for its host's spelling alone (upstreamURLHostRefused): it is returned with
-// the failure audited, so the sidecar refuses its config and the run stops
-// rather than going around the proxy the operator named.
-// Extracted verbatim from dispatchRun.
+// resolveRunUpstreamProxy resolves the operator-wide upstream/corp proxy (site-config → ProxyConfig.UpstreamProxyURL)
+// from site_config.UpstreamProxyURL or, for a credential-bearing URL, the secret named by UpstreamProxySecretRef
+// (resolveUpstreamProxyURL prefers the plain URL). A cred-bearing URL lands only in the sidecar's rendered config and
+// the run's sealed stored config (#1176), like RunToken, never on the sandbox side.
+// Fail safe: no URL, an unresolvable secret, a non-http URL, or one the sidecar's own parser
+// (proxy.ValidUpstreamProxyURL) refuses returns "" (direct egress) plus an audit event, never a failed run or a config
+// that exits the sidecar at startup. A URL refused for its host's spelling alone (upstreamURLHostRefused) is returned
+// with the failure audited, so the sidecar refuses it and the run stops rather than bypass the named proxy.
 //
 // noHop is why the run has no upstream hop whatever the site config holds (upstreamNoHopReason), or "": none is
 // resolved, no secret is read, and the row says so with that reason.
@@ -359,19 +314,13 @@ func buildBaseSandboxEnv(run types.AgentRun, proxyURL string, needs *toolchainNe
 		env["GOMODCACHE"] = "/home/agent/.cache/go/mod"
 	}
 	if needs == nil || needs.jvmTools {
-		// MAVEN_OPTS: the JVM proxy sysprops reach the JVM Maven runs in and
-		// the JVMs it forks. With Maven 3.9's native transport, Maven's own
-		// downloads did not use them; they used the proxy in settings.xml. So
-		// Maven's proxy also rides settings.xml: the mirror's generated file
-		// carries it (hostrules.EmitArtifactConfig), and with no mirror
-		// agent-run writes WARDYN_ARTIFACT_DEFAULTS_B64's proxies-only
-		// ~/.m2/settings.xml for Maven Central, only where the image has none
-		// of its own.
-		// GRADLE_OPTS: Gradle is the same JVM-networking case — java.net's proxy
-		// selector reads the same sysprops, so the exact same opts string.
-		// NOT covered here (need image/build-time FILE config, not env): apt
-		// and a per-project gradle.properties for repos that don't launch via
-		// the gradle/gradlew wrapper JVM.
+		// MAVEN_OPTS: the JVM proxy sysprops reach the JVM Maven runs in and the JVMs it forks, but Maven 3.9's native
+		// transport used the proxy in settings.xml for its own downloads. So Maven's proxy also rides settings.xml: the mirror's
+		// generated file carries it (hostrules.EmitArtifactConfig), and with no mirror agent-run writes
+		// WARDYN_ARTIFACT_DEFAULTS_B64's proxies-only ~/.m2/settings.xml for Maven Central, only where the image has none.
+		// GRADLE_OPTS is the same JVM-networking case (java.net's proxy selector reads the same sysprops): the same opts string.
+		// NOT covered (they need image/build-time file config, not env): apt, and a per-project gradle.properties for repos that
+		// don't launch via the gradle/gradlew wrapper JVM.
 		env["MAVEN_OPTS"] = mavenProxyOpts(proxyURL)
 		env["GRADLE_OPTS"] = mavenProxyOpts(proxyURL)
 		if settings := hostrules.MavenProxySettings(proxyURL); settings != "" {
@@ -381,19 +330,15 @@ func buildBaseSandboxEnv(run types.AgentRun, proxyURL string, needs *toolchainNe
 	return env
 }
 
-// interactiveBootSeed returns the text an interactive run fires at sandbox
-// boot as WARDYN_INTERACTIVE_SEED, or "" when it fires nothing. ONE definition,
-// because two sides have to agree on it: applyDispatchModeEnv delivers the
-// seed, and resolveRunAutonomy grades it before the run exists — a gate with
-// its own copy of this predicate would refuse one set of runs while dispatch
-// seeded another.
+// interactiveBootSeed returns the text an interactive run fires at sandbox boot as WARDYN_INTERACTIVE_SEED, or ""
+// when it fires nothing. It is one definition because two sides must agree: applyDispatchModeEnv delivers the seed and
+// resolveRunAutonomy grades it before the run exists, so a gate with its own copy would refuse one set of runs while
+// dispatch seeded another.
 //
-// The reservedRunTasks exclusion is load-bearing, not defensive:
-// server-launched record/verify/login runs (runs_create_validate.go) are
-// INTERACTIVE runs that carry a non-empty, server-set Task ("workspace
-// record", etc.) — without it they would boot-seed `claude "workspace record"`
-// into what is supposed to be a plain record-mode sandbox, and the login box
-// would boot-seed over its own login flow.
+// The reservedRunTasks exclusion is load-bearing: server-launched record/verify/login runs (runs_create_validate.go)
+// are interactive runs with a non-empty, server-set Task ("workspace record", etc.), and without it they would
+// boot-seed `claude "workspace record"` into a plain record-mode sandbox, and the login box would boot-seed over its
+// own login flow.
 func interactiveBootSeed(interactive bool, task string) string {
 	if !interactive || reservedRunTasks[task] || strings.TrimSpace(task) == "" {
 		return ""
@@ -409,24 +354,18 @@ func applicationRun(p dispatchParams, seed string) bool {
 	return seed != "" && p.InteractiveStart != "agent" && len(p.Policy.UIApps) > 0
 }
 
-// applyDispatchModeEnv sets dispatchRun's run-mode discriminator env vars
-// (scan-only / exec task mode / interactive-start / boot-seed / tool-approval
-// posture) plus the non-secret grant-id maps (WARDYN_GITHUB_GRANT_ID /
-// WARDYN_GIT_PAT_GRANTS / WARDYN_SSH_GRANTS) that let the in-sandbox helpers
-// mint the credentials they're eligible for, plus WARDYN_GIT_BROKER_REPOS
-// (which of those are served by the git broker instead). Every branch here
-// only decides which keys land in sandboxEnv, none of them change
-// dispatchRun's own control flow.
+// applyDispatchModeEnv sets dispatchRun's run-mode discriminator env vars (scan-only / exec task mode /
+// interactive-start / boot-seed / tool-approval posture), the non-secret grant-id maps (WARDYN_GITHUB_GRANT_ID /
+// WARDYN_GIT_PAT_GRANTS / WARDYN_SSH_GRANTS) the in-sandbox helpers use to mint credentials, and
+// WARDYN_GIT_BROKER_REPOS (which of those the git broker serves instead). Every branch only decides which keys land in
+// sandboxEnv; none changes dispatchRun's control flow.
 //
-// Returns the ssh_key and git_pat grant hosts it withheld because the run is
-// BROKERED for that forge (dropBrokeredGrants) — both nil in the ordinary case.
-// The caller warns and audits each; neither must ever be silent.
+// Returns the ssh_key and git_pat grant hosts it withheld because the run is BROKERED for that forge
+// (dropBrokeredGrants), both nil in the ordinary case. The caller warns and audits each; neither may be silent.
 //
-// Takes dispatchParams whole rather than the twelve values it reads: the
-// positional form put GitPATGrants and SSHGrants — adjacent map[string]string
-// arguments carrying DIFFERENT credential families — side by side at every
-// call site, re-opening one layer down the exact swap hazard dispatchParams
-// itself exists to close (see its doc).
+// It takes dispatchParams whole, not the twelve values it reads: the positional form put GitPATGrants and SSHGrants,
+// adjacent map[string]string arguments carrying different credential families, side by side at every call site, the
+// swap hazard dispatchParams exists to close.
 func applyDispatchModeEnv(sandboxEnv map[string]string, run types.AgentRun, p dispatchParams) (droppedSSH, droppedPAT []string) {
 	// Governed repo SCAN run: after cloning, the entrypoint runs wardyn-scan (which
 	// walks ~/work and PUTs ScanFacts to the brokered scan-results route) INSTEAD of
@@ -499,19 +438,13 @@ func applyDispatchModeEnv(sandboxEnv map[string]string, run types.AgentRun, p di
 		// of the operator's real, possibly-raised, ceiling.
 		sandboxEnv["WARDYN_APPROVAL_EXPIRY_AFTER"] = p.ApprovalExpiryAfter.String()
 	}
-	// The RESOLVED autonomy level, read off the run row the launch gate froze
-	// it on (resolveRunAutonomy, runs_autonomy.go) rather than off a dispatch
-	// parameter, so the sandbox and the audit trail cannot be told two levels
-	// for one run.
-	//
-	// An ANNOUNCEMENT, never the mechanism — the same posture WARDYN_USER_DRIVE
-	// takes. What constrains the agent is the launch branch above plus the
-	// managed-settings file generated from this same level
-	// (runs_dispatch_agentpolicy.go), so an agent that ignores this key still
-	// has both and one that fabricates it still has neither. It exists so the
-	// image's launcher can SAY which level it came up under, which is what
-	// makes a MISSING agent-side layer visible from inside the sandbox instead
-	// of only in the control plane. Absent for every run no rubric bound.
+	// The RESOLVED autonomy level, read off the run row the launch gate froze it on (resolveRunAutonomy,
+	// runs_autonomy.go), not a dispatch parameter, so the sandbox and the audit trail cannot be told two levels for one run.
+	// It is an ANNOUNCEMENT, never the mechanism, like WARDYN_USER_DRIVE: what constrains the agent is the launch branch
+	// above plus the managed-settings file generated from this level (runs_dispatch_agentpolicy.go), so an agent that
+	// ignores this key still has both and one that fabricates it has neither. It lets the image's launcher SAY which level
+	// it came up under, so a missing agent-side layer is visible from inside the sandbox. Absent for every run no rubric
+	// bound.
 	if run.AutonomyLevel != "" {
 		sandboxEnv["WARDYN_AUTONOMY_LEVEL"] = string(run.AutonomyLevel)
 	}
@@ -625,23 +558,17 @@ func applyEphemeralDirsEnv(sandboxEnv map[string]string, dirs []string) {
 	sandboxEnv["WARDYN_EPHEMERAL_DIRS"] = strings.Join(dirs, ",")
 }
 
-// splitSecretEnv moves the CREDENTIAL-BEARING keys out of the composed sandbox
-// env into the second map runner.SandboxSpec.SecretEnv carries — the half a
-// driver must deliver without writing the value into its own (readable) object
-// model. Only two lanes ever name a key here: resolveEnvSecretGrants (env_secret
-// grant values) and applyBedrockTransport (resident SigV4 / captured-SSO
-// credentials); both report their names rather than having them re-derived, so
-// the classification cannot drift from the write.
+// splitSecretEnv moves the credential-bearing keys out of the composed sandbox env into the second map
+// runner.SandboxSpec.SecretEnv carries, the half a driver must deliver without writing the value into its own readable
+// object model. Only resolveEnvSecretGrants (env_secret grant values) and applyBedrockTransport (resident SigV4 /
+// captured-SSO credentials) name keys here; both report their names rather than having them re-derived, so the
+// classification cannot drift from the write.
 //
-// Dispatch composes ONE env map and splits it once, at the end, so every
-// "is this variable already set?" refusal along the way (resolveEnvSecretGrants'
-// own overwrite guard, runner.SetSandboxCATrustVars' onlyIfUnset) still sees the whole
-// environment rather than half of it.
+// Dispatch composes one env map and splits it once, at the end, so every "is this variable already set?" refusal along
+// the way (resolveEnvSecretGrants' overwrite guard, runner.SetSandboxCATrustVars' onlyIfUnset) sees the whole env.
 //
-// Move, not copy: a key left in both maps would reach a k8s Pod spec twice —
-// once as a secretKeyRef and once INLINE — and the inline copy is exactly the
-// API-readable leak the split exists to close. A named key that is absent (a
-// grant that resolved and was later dropped) is simply skipped; nil is returned
+// Move, not copy: a key left in both maps would reach a k8s Pod spec twice, once as a secretKeyRef and once inline, and
+// the inline copy is the API-readable leak the split closes. A named key that is absent is skipped; nil is returned
 // when nothing is credential-bearing, so an ordinary run's spec is unchanged.
 func splitSecretEnv(sandboxEnv map[string]string, keys []string) map[string]string {
 	secretEnv := map[string]string{}
@@ -659,25 +586,16 @@ func splitSecretEnv(sandboxEnv map[string]string, keys []string) map[string]stri
 	return secretEnv
 }
 
-// applyUserDriveEnv announces the drive mounted at /home/agent/drive to the
-// sandbox as "<target>:ro" or "<target>:rw" — the one in-sandbox signal that a
-// run has that persistent storage and whether it may write to it. No-op for the
-// runs that carry no drive there, which is most of them; the other drives are
-// at their own paths under /home/agent/drives and /home/agent/shared.
+// applyUserDriveEnv announces the drive mounted at /home/agent/drive to the sandbox as "<target>:ro" or "<target>:rw",
+// the one in-sandbox signal that a run has that persistent storage and whether it may write to it. No-op for runs with
+// no drive there; the other drives are at their own paths under /home/agent/drives and /home/agent/shared.
 //
-// It is an ANNOUNCEMENT, never the mechanism: the mount itself is made by the
-// driver from SandboxSpec.Drives, so an agent that ignores this variable still
-// gets the drive, and one that fabricates it still gets nothing. That split is
-// what lets it be non-secret env (invariant 1) beside WARDYN_EPHEMERAL_DIRS —
-// and it is why the value names the in-container target and the mode and
-// nothing else: the object name, the host path and the drive's name are
-// admin-facing, and a member's own run must not be able to read back the
-// storage object it was allocated.
-//
-// The mode suffix is `ro`/`rw` rather than a boolean because that is what the
-// mount reads as everywhere else a human sees one (`docker inspect`, `mount`,
-// the console's own chip), and a variable an agent is expected to print in a
-// startup banner should not need a translation table.
+// It is an ANNOUNCEMENT, never the mechanism: the driver makes the mount from SandboxSpec.Drives, so an agent that
+// ignores this variable still gets the drive and one that fabricates it gets nothing. That is what lets it be non-secret
+// env (invariant 1) beside WARDYN_EPHEMERAL_DIRS, and why the value names the in-container target and the mode only: the
+// object name, host path and drive name are admin-facing, and a member's run must not read back the storage object it
+// was allocated. The suffix is `ro`/`rw`, not a boolean, because that is how a mount reads everywhere a human sees one
+// (`docker inspect`, `mount`, the console chip).
 func applyUserDriveEnv(sandboxEnv map[string]string, drives []types.DriveMount) {
 	for _, drive := range drives {
 		if drive.Target == runner.DriveTarget {
@@ -686,65 +604,17 @@ func applyUserDriveEnv(sandboxEnv map[string]string, drives []types.DriveMount) 
 	}
 }
 
-// auditDriveMount records run.drive.mount, one row per drive dispatch attached
-// to this sandbox, in the run's order. Silent when no drive was attached — an audit action
-// that fires on every run is noise an operator learns to skip past. A macOS VM
-// run's `target` is the guest's path (runner.MacGuestPath); the mount keeps the
-// container path.
-//
-// Called AFTER CreateSandbox has returned, never beside the spec assembly: the
-// driver re-runs the drive's ceiling and deny matrix at bind time and can still
-// refuse, so an earlier emit wrote `success` for a mount the next event
-// (run.create failure) contradicted. See the call site in runs_dispatch.go.
-//
-// Its own event rather than a field on the run's policy snapshot, because the
-// drive is the ONE thing in a run's spec that OUTLIVES the run: "which run
-// mounted whose storage, in which mode" is a question asked months later about
-// data that is still there. Actor SYSTEM — a member ticked a checkbox, and what
-// is recorded is dispatch's own resolution of that flag into an object.
-//
-// Target names the storage, not the run id — the run is already named by the
-// event's own run id, so spending the target on it a second time made the row's
-// one rendered detail redundant. The console's Audit tab renders a row as time,
-// actor, action and `target`, and nothing at all from `data` (`AuditTab`), so
-// this is the only place the storage reaches a screen.
-//
-// WHICH storage it names depends on WHO can read the row, and that is
-// driveAuditTarget's whole subject: a member reads their own run's rows through
-// GET /audit?run_id=, so a share's absolute host path anywhere on this row would
-// hand them the operator's filesystem layout — the exact thing
-// driveShareIsBindable refuses to put in a refusal and applyUserDriveEnv refuses
-// to put in the sandbox. A share's target is therefore "<drive>/<home>"; a
-// managed object's name is Wardyn's own and stays verbatim.
-//
-// `object` carries the same name, and the reason is that "anywhere on this row"
-// is the whole claim: masking the Target while the payload still spelled
-// <host_root>/<home> moved the operator's filesystem layout one field over,
-// inside the same row GET /audit?run_id= hands the run's creator whole. So a
-// share's `object` is "<drive>/<home>" as well, and a super admin reads the root
-// from GET /drives — which withholds it from a security admin — rather than from a
-// member-readable audit row. A MANAGED object is untouched on both fields: its
-// name is Wardyn's own and discloses nothing about the host. `drive` is the
-// per-person HOME SEGMENT — not the drive object's name, which is what the same
-// key carries on the drive.grant.* rows
-// (userDriveGrantAuditData). Neither ever enters the sandbox env, which carries
-// the target and the mode and nothing else (applyUserDriveEnv), so an agent
-// cannot read back the object it was allocated. `enforcement` is what actually
-// binds the drive's bytes (types.StorageEnforcement), logged beside the mount so
-// a size read back in a later dispute carries its caveat instead of reading as a
-// promise. `drive_id` and the in-sandbox `target` say which drive went where
-// when a run attaches several. Seven fields, matching docs/AUDIT-ACTIONS.md.
-//
-// A TEAM drive's row adds `team` and `mounted_by`, the run's creator: the folder
-// is the whole group's, so "who mounted it" is no longer implied by whose it is.
-//
-// The nil test lives HERE rather than at the assembly site for a mechanical
-// reason worth stating: dispatchRun sits at its gocyclo ceiling, so one more
-// branch there is a lint failure. It belongs with the payload anyway.
-//
-// A drive the run got through its issuer portal adds `portal`, the portal's id. portals, when given, maps each such drive
-// id to that portal, set at create from the fold: a team drive mounted through a group allocation names none, so it is
-// never inferred from the portal that created the run.
+// auditDriveMount records run.drive.mount, one row per drive attached to the sandbox, in the run's order; silent when
+// none. A macOS VM run's `target` is the guest path (runner.MacGuestPath). Call it AFTER CreateSandbox returns: the
+// driver re-runs the drive's ceiling and deny matrix at bind time and can still refuse, so an earlier emit wrote
+// `success` for a mount that run.create failure then contradicted (call site: runs_dispatch.go). It is its own event
+// because the drive outlives the run, and "which run mounted whose storage, in which mode" is asked months later; actor
+// SYSTEM. Target names the storage, not the run id, because the console's Audit tab renders only `target`. A member
+// reads their own run's rows, so a share's target and `object` are "<drive>/<home>", never the host path
+// (driveAuditTarget). `drive` is the per-person home segment; `enforcement` is types.StorageEnforcement; `drive_id` and
+// `target` say which drive went where. Seven fields, matching docs/AUDIT-ACTIONS.md. A team drive's row adds `team` and
+// `mounted_by`; a drive mounted through an issuer portal adds `portal`, from the optional portals map (drive id ->
+// portal) set at create, never inferred from the portal that created the run.
 func (s *Server) auditDriveMount(ctx context.Context, runID uuid.UUID, mountedBy string, machine types.MachineKind, drives []types.DriveMount, portals ...map[uuid.UUID]uuid.UUID) {
 	for i := range drives {
 		drive := &drives[i]
@@ -774,32 +644,15 @@ func (s *Server) auditDriveMount(ctx context.Context, runID uuid.UUID, mountedBy
 	}
 }
 
-// driveAuditTarget is what run.drive.mount's Target names, and it differs by
-// backend because the row's READER differs from the reader every other field on
-// it was written for.
-//
-// A member can read their own run's rows (auditScope lets the run's creator
-// through GET /audit?run_id=), and the console's Audit tab renders `target` and
-// nothing from `data`. For a MANAGED object that is exactly right: the name is
-// Wardyn's own — `wardyn-drive-<home>`, `wardyn-drive-<slug>-<home>` — it says
-// which volume or claim the run was handed, and it discloses nothing about the
-// host.
-//
-// For a SHARE the object name is `<host_root>/<home>`, an absolute path on the
-// operator's filesystem, and putting it on the member's own run page
-// contradicted two rules the same tree already states for the same reader:
-// driveShareIsBindable names the HOME and never the resolved path ("the
-// operator's filesystem layout stays where GET /drives already keeps it"), and
-// applyUserDriveEnv carries the target and the mode and nothing else. So a
-// share's target is "<drive>/<home>" — which drive, whose directory — and the
-// absolute path is on the row NOWHERE, `object` included (auditDriveMount calls
-// this for that field too): a payload the same reader can fetch is not a place
-// to keep it. A super admin reads the root from GET /drives, which
-// withholds it from a security admin.
-//
-// A mount that carries no DriveName (an older control plane, a hand-written
-// -spec) falls back to the home alone rather than to the object: the fallback
-// for "I cannot name the drive" must not be "then disclose the path".
+// driveAuditTarget is what run.drive.mount's Target names. It differs by backend because the row's reader differs: a
+// member reads their own run's rows (GET /audit?run_id=) and the console's Audit tab renders `target` only.
+// A MANAGED object name is Wardyn's own (`wardyn-drive-<home>`, `wardyn-drive-<slug>-<home>`) and discloses nothing
+// about the host, so it is returned as is. A SHARE's object name is `<host_root>/<home>`, an absolute path on the
+// operator's filesystem; driveShareIsBindable and applyUserDriveEnv already withhold it from the same reader, so a
+// share's target is "<drive>/<home>" and the path is on the row nowhere, `object` included (auditDriveMount calls this
+// for that field too). A super admin reads the root from GET /drives, which withholds it from a security admin.
+// A mount with no DriveName (an older control plane, a hand-written spec) falls back to the home alone, never the
+// object: "cannot name the drive" must not become "disclose the path".
 func driveAuditTarget(drive *types.DriveMount) string {
 	if drive.Backend != types.DriveBackendHostPath {
 		return drive.ObjectName

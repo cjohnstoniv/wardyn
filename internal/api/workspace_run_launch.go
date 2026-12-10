@@ -18,19 +18,14 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// referencedWorkspaces resolves the onboarded workspaces a RESOLVED spec uses —
-// local-dir mount sources (skipping system credential mounts) + repos, in
-// selection order. The first entry is the PRIMARY (its profile drives image
-// selection). Best-effort + never errors: a source with no matching onboarded row
-// is skipped (the onboarding gate already rejected non-onboarded sources at
-// run-create, so in practice every user source resolves here). Deduped by
-// workspace id. The lookup is by workspaceSourceIndex (workspace_refs.go),
-// built from EVERY workspace's Sources — not the single-source Kind/Source
-// mirror, which is empty for a multi-source workspace.
-// A source several workspaces carry resolves to one owner may launch (their own
-// or an operator's; every one for owner "", an operator), and a repo to the
-// carrier owner's admission was granted on, as at launch. A failed capability
-// read references none, as a failed list does.
+// referencedWorkspaces resolves the onboarded workspaces a RESOLVED spec uses (local-dir mount sources, skipping system
+// credential mounts, plus repos), in selection order; the first is the PRIMARY, whose profile drives image selection.
+// Best-effort and never errors: a source with no onboarded row is skipped (the onboarding gate already rejected those at
+// run-create). Deduped by workspace id. The lookup is by workspaceSourceIndex (workspace_refs.go), built from EVERY
+// workspace's Sources, not the single-source Kind/Source mirror, which is empty for a multi-source workspace. A source
+// several workspaces carry resolves to one owner may launch (their own or an operator's; every one for owner "", an
+// operator), and a repo to the carrier owner's admission was granted on, as at launch. A failed capability read
+// references none, as a failed list does.
 func (s *Server) referencedWorkspaces(ctx context.Context, owner string, spec types.RunPolicySpec) []types.Workspace {
 	if s.cfg.Store == nil {
 		return nil
@@ -172,20 +167,14 @@ func (s *Server) failRecordEntry(ctx context.Context, wsID uuid.UUID, sessionKey
 // it was meant to guard.
 const stepRunAgent = "claude-code"
 
-// newStepRun mints the run identity and builds the run row every
-// server-launched step/probe/login run shares: PENDING, State/SPIFFEID/
-// RunnerTarget set, agent claude-code unless set overrides it. set customizes
-// what differs (the trusted linkage, Task specifics, AutoStopAfterSec, the
-// login lane's agent + Interactive) before the row is returned; callers take
-// run.CreatedAt as the launch clock.
+// newStepRun mints the run identity and builds the run row every server-launched step/probe/login run shares: PENDING,
+// State/SPIFFEID/RunnerTarget set, agent claude-code unless set overrides it. set customizes what differs (the trusted
+// linkage, Task specifics, AutoStopAfterSec, the login lane's agent + Interactive) before the row is returned; callers
+// take run.CreatedAt as the launch clock.
 //
-// It is also the limits-axis chokepoint. Every server-launched lane that
-// creates a run passes through here, and gov is a REQUIRED argument with no
-// usable zero value, so a lane added later cannot compile without saying which
-// of the acting principal's governance limits bind the run it is about to
-// create. Reading the limits per call site is exactly how POST /runs came to be
-// the only lane that read them at all, while a member-reachable scan created
-// runs for a walled principal that counted against nothing.
+// It is also the limits-axis chokepoint: every server-launched lane that creates a run passes through here, and gov is a
+// REQUIRED argument with no usable zero value, so a lane added later cannot compile without saying which of the acting
+// principal's governance limits bind its run.
 func (s *Server) newStepRun(ctx context.Context, runID uuid.UUID, actor, task string, cc types.ConfinementClass, gov stepRunGovernance, set func(*types.AgentRun)) (types.AgentRun, string, error) {
 	if !gov.decided {
 		// Fail closed on a zero value: a lane that did not decide must not
@@ -271,38 +260,10 @@ func (s *Server) dispatchAndSettle(ctx context.Context, created types.AgentRun, 
 	return created
 }
 
-// launchRecordRun starts one session's interactive sandbox.
-//   - run.Task = "workspace record" (the server-side discriminator: uploads and
-//     reconciles branch on it, and it keys the trusted run→workspace linkage);
-//   - egress depends on `confined`: a LEARNING session (confined=false) is OPEN
-//     (AllowAllEgress=true) so every host the task dials is logged egress.allow
-//     (complete capture, no per-domain approvals); a CONFINED REPLAY session
-//     (confined=true) is default-deny, limited to AllowedDomains, so re-running
-//     the same steps proves least privilege and off-policy hosts are denied live.
-//     AllowedDomains keeps the confined-egress union anyway — credential
-//     injection fires ONLY on exact allowlist entries even under allow-all, and
-//     clone needs its git hosts; private/metadata IPs stay denied by the
-//     unconditional guard;
-//   - confinement = the STRONGEST class the wired runner supports (an open
-//     sandbox deserves the best isolation available), never the policy floor.
-//     weakCC reports when that best is still CC1 so callers warn loudly —
-//     refusing would make record unusable on Docker Desktop boxes.
-//
-// Sessions are always interactive: the sandbox comes up idle for the attach
-// terminal (bounded — an abandoned OPEN-egress sandbox must not live forever);
-// the operator's "Done recording" is the normal run kill, and capture happens
-// at termination from the audit events.
-//
-// LAUNCH ORDER (concurrency-load-bearing): (1) CAS-claim active_run_id — the
-// atomic serial gate; a concurrent step launch that also saw the slot free
-// loses the CAS and never launches a sandbox. (2) Upsert the task's
-// `recording` entry — BEFORE dispatch, so even a run that dies instantly has
-// the entry its terminal capture keys on. (3) Create + dispatch.
-// mintRecordAPIKeyInjections persists each auto-mint api_key grant in grants
-// (skipping approval-gated and non-api_key kinds) and returns its proxy
-// injection. The record path wires injections this way from two grant sources —
-// the workspace's required-integration folds and the LLM fallback — so both go
-// through here. A store error is returned for the caller's abort().
+// mintRecordAPIKeyInjections persists each auto-mint api_key grant in grants (skipping approval-gated and non-api_key
+// kinds) and returns its proxy injection. The record path wires injections this way from two grant sources, the
+// workspace's required-integration folds and the LLM fallback, so both go through here. A store error is returned for
+// the caller's abort().
 func (s *Server) mintRecordAPIKeyInjections(ctx context.Context, runID uuid.UUID, now time.Time, grants []types.GrantSpec) ([]runner.InjectionGrant, error) {
 	var injections []runner.InjectionGrant
 	for _, g := range grants {
@@ -339,24 +300,15 @@ func recordLaunchFailureHint(reason error) string {
 // the status the create path answers for the same limit instead of a 500.
 var errRecordCeilingLimit = errors.New("governance profile limit")
 
-// stepRunGovernance is ONE step lane's answer to the Limits axis: which of the
-// acting principal's governance limits bind a run that lane creates. It has NO
-// usable zero value — newStepRun refuses one — so a lane added later cannot
-// compile without deciding, which is the anti-forgetting device dispatchCeiling
-// already gives the deny axis.
+// stepRunGovernance is ONE step lane's answer to the Limits axis: which of the acting principal's governance limits bind
+// a run that lane creates. It has NO usable zero value (newStepRun refuses one), so a lane added later cannot compile
+// without deciding, the anti-forgetting device dispatchCeiling gives the deny axis.
 //
-// Two questions, because the two limits ask different things of a lane:
-//
-//   - interactive: does this lane open an attachable session? deny_interactive
-//     is about a human getting a terminal, and a lane's answer is structural
-//     (a record session always is, a scan never is) rather than request-shaped,
-//     which is why it is stated here and not derived from requestIsInteractive.
-//   - counted: does the run this lane creates count against
-//     max_concurrent_runs? "How many runs you can have going" means every run
-//     attributed to that principal, so a lane says no only when the run is not
-//     the principal's own work.
-//
-// deny_task_mode_exec is deliberately absent: no step lane runs `exec`.
+// Two questions, because the two limits ask different things of a lane. interactive: does this lane open an attachable
+// session? deny_interactive is about a human getting a terminal, and the answer is structural (a record session always
+// is, a scan never is), so it is stated here and not derived from requestIsInteractive. counted: does the run count
+// against max_concurrent_runs? Every run attributed to the principal counts, so a lane says no only when the run is not
+// the principal's own work. deny_task_mode_exec is deliberately absent: no step lane runs `exec`.
 type stepRunGovernance struct {
 	ceiling     governanceCeiling
 	interactive bool
@@ -393,20 +345,12 @@ func scanRunGovernance(ceiling governanceCeiling) stepRunGovernance {
 	return stepRunGoverned(ceiling, false, true)
 }
 
-// harnessLoginGovernance: the container-login box, which is the ONE step lane
-// whose answer differs from the rest.
-//
-// deny_interactive does NOT bind it, deliberately and narrowly. That limit is
-// about a person getting a shell for their own workload; this box carries no
-// workload, mounts nothing, mints nothing, and its "terminal" shows a device
-// code and a verification URL — it is a credential-capture step WARDYN authors
-// and auto-types, not the member's session. It is also the only way a principal
-// under a per_user roster row can obtain model access at all, so refusing it
-// there would wall a member out of the product with a limit aimed at something
-// else entirely.
-//
-// max_concurrent_runs DOES bind it: a login sandbox is a real run, attributed to
-// that person, holding a real slot for up to its idle cap.
+// harnessLoginGovernance: the container-login box, the ONE step lane whose answer differs. deny_interactive does NOT
+// bind it, deliberately and narrowly: that limit is about a person getting a shell for their own workload, while this
+// box carries no workload, mounts nothing, mints nothing, and its "terminal" shows a device code and a verification URL,
+// a credential-capture step WARDYN authors and auto-types. It is also the only way a principal under a per_user roster
+// row can obtain model access, so refusing it would wall a member out of the product. max_concurrent_runs DOES bind it:
+// a login sandbox is a real run, attributed to that person, holding a real slot for up to its idle cap.
 func harnessLoginGovernance(ceiling governanceCeiling) stepRunGovernance {
 	return stepRunGoverned(ceiling, false, true)
 }
@@ -420,26 +364,18 @@ func operatorStepGovernance(ceiling governanceCeiling) stepRunGovernance {
 	return stepRunGoverned(ceiling, false, false)
 }
 
-// stepRunCeilingLimits applies the Limits axis to one step lane's launch,
-// scoped by that lane's own stepRunGovernance answer.
+// stepRunCeilingLimits applies the Limits axis to one step lane's launch, scoped by its stepRunGovernance answer.
 //
-// The scoping rule, stated once here the way ceilingForDispatch states the deny
-// axis's, so "absent row => absent behaviour" cannot be re-decided per call
-// site: the Limits axis binds POST /runs (runs_create_validate.go) and every
-// lane that reaches newStepRun. An unassigned principal has no profile, so
-// there is no limit to read and no deployment-wide default to fall back on
-// (the `all` assignment IS the opt-in).
+// The scoping rule, stated once as ceilingForDispatch states the deny axis's, so "absent row => absent behaviour" is not
+// re-decided per call site: the Limits axis binds POST /runs (runs_create_validate.go) and every lane that reaches
+// newStepRun. An unassigned principal has no profile, so no limit applies (the `all` assignment is the opt-in).
 //
-// The MESSAGES are the frozen member copy from the create path, reused verbatim
-// rather than reworded: one limit means one sentence wherever a member meets it,
-// and a second wording for the same refusal is how "your profile denies this"
-// stops being recognisable. The interactive sentence's tail ("Launch with a
-// task, and without `--interactive`") does not fit an always-interactive route
-// and a reword is FILED for the canon owner rather than applied here.
+// The MESSAGES are the create path's frozen member copy, reused verbatim: one limit, one sentence. The interactive
+// sentence's tail ("Launch with a task, and without `--interactive`") does not fit an always-interactive route; a reword
+// is filed, not applied here.
 //
-// A quota COUNT failure is a store error, not a refusal, and is returned as
-// itself so the handler keeps answering 500 for it — an outage must not read as
-// a policy decision.
+// A quota COUNT failure is a store error, returned as itself so the handler answers 500: an outage must not read as a
+// policy decision.
 func (s *Server) stepRunCeilingLimits(ctx context.Context, actor string, gov stepRunGovernance) error {
 	if gov.ceiling.Unit == nil {
 		return nil
@@ -534,6 +470,17 @@ func (s *Server) recordSessionPolicy(ws types.Workspace, cc types.ConfinementCla
 	}
 }
 
+// launchRecordRun starts one session's interactive sandbox. run.Task = "workspace record" is the server-side
+// discriminator uploads and reconciles branch on, and it keys the trusted run→workspace linkage. Egress depends on
+// `confined`: a LEARNING session (false) is OPEN (AllowAllEgress) so every dialed host is logged egress.allow; a
+// CONFINED REPLAY (true) is default-deny, limited to AllowedDomains, so off-policy hosts are denied live. AllowedDomains
+// keeps the confined-egress union either way: credential injection fires only on exact allowlist entries even under
+// allow-all, and clone needs its git hosts. Confinement is the STRONGEST class the wired runner supports, never the
+// policy floor; weakCC reports when that is still CC1 so callers warn loudly. Sessions are always interactive and
+// idle-capped, since an abandoned OPEN-egress sandbox must not live forever.
+// LAUNCH ORDER is concurrency-load-bearing: (1) CAS-claim active_run_id, the atomic serial gate, so a concurrent
+// launch that saw the slot free never launches a sandbox; (2) upsert the task's `recording` entry BEFORE dispatch, so
+// a run that dies instantly still has the entry its terminal capture keys on; (3) create + dispatch.
 func (s *Server) launchRecordRun(ctx context.Context, actor string, ws types.Workspace, sessionKey, sessionLabel string, confined bool) (types.AgentRun, bool, error) {
 	if s.cfg.Runner == nil {
 		return types.AgentRun{}, false, fmt.Errorf("no runner configured")
@@ -541,60 +488,18 @@ func (s *Server) launchRecordRun(ctx context.Context, actor string, ws types.Wor
 	// The workspace image this launch selects stays held until its dispatch returns (runner.HoldImages).
 	ctx, releaseImages := runner.HoldImages(ctx)
 	defer releaseImages()
-	// The acting principal's ceiling, resolved FIRST — before the
-	// import-step CAS claim below, so a refusal costs no state and needs no
-	// abort().
-	//
-	// This lane builds its OWN spec and deliberately skips the member clamp:
-	// AllowAllEgress = !confined is Record Mode's learning posture (every host
-	// the task dials is captured), and its operator-credential injections are
-	// what make a confined replay authenticate the way a real run does. Both
-	// stay. What must NOT follow from them is that a profile-walled principal
-	// gets a server-authored, allow-all, credentialed sandbox they can attach
-	// to on demand.
-	//
-	// POST /workspaces/{id}/record IS OPERATOR-ONLY (routes.go), not a
-	// security-tier route.
-	// requireOperator gates on s.isOperator and effectiveCeiling short-circuits
-	// on that SAME predicate, so every principal who reaches this function
-	// arrives with Profile == nil. A security admin gets 403 at the door:
-	// mounting the lane on securityOps would hand the tier that is defined never
-	// to reach credential material or the host exactly both, which is why the
-	// route did not move to make the guard live.
-	//
-	// stepRunCeilingLimits below is therefore a backstop rather than a live
-	// gate on this route: it reads the two named limits (deny_interactive and
-	// max_concurrent_runs) off a resolved profile, and returns nil at its first
-	// line for the nil-Profile ceiling every operator resolves. A re-mount of the
-	// route, or a second caller, is what meets it; it does NOT refuse a profile
-	// that sets neither limit.
-	//
-	// Which walls ride along, named rather than implied — the earlier wording
-	// ("the same walls as their ordinary runs") was true of one axis and false
-	// of the other, which is how the gap survived review:
-	//   - the DENY axis rides into dispatch and the re-assertion phase applies
-	//     it there (runs_dispatch_ceiling.go), same phase as an ordinary run;
-	//   - the member CLAMP is deliberately skipped, for the reason just given;
-	//   - the LIMITS axis is applied BELOW, in this function. It is read nowhere
-	//     else that this lane passes through: dispatch never reads it, and
-	//     denyUserGovernance/denyUserRunQuota sit on POST /runs.
-	//     The scoping rule, stated once here the way ceilingForDispatch states
-	//     the deny axis's, so it cannot be re-decided per call site: the Limits
-	//     axis binds POST /runs and this lane, and this lane binds it limit by
-	//     limit (stepRunCeilingLimits). The member CLAMP it skips is not a limit
-	//     and can never be one, so the clamp's absence is closed by the route's
-	//     operator-only tier, not by this check.
-	//     deny_task_mode_exec genuinely does not apply: a record session runs an
-	//     agent, never `exec`.
-	//
-	// Unwalled principals thread nothing: no assignment ⇒ no denies ⇒ Record
-	// Mode byte-for-byte unchanged, moat workflow intact.
-	// Detach from request cancellation before the durable launch work + image
-	// build: a client that walks away mid-build must not cancel it (dispatch's
-	// own WithoutCancel lands too late to protect the pre-dispatch work above it).
-	// The ceiling resolve below sits UNDER it — values are preserved, so the
-	// principal still resolves, and a client disconnect can no longer turn into
-	// a spurious ceiling failure.
+	// The ceiling is resolved FIRST, before the import-step CAS claim, so a refusal costs no state and needs no abort().
+	// This lane builds its OWN spec and skips the member clamp: AllowAllEgress = !confined is Record Mode's learning
+	// posture and its operator-credential injections make a confined replay authenticate like a real run; a
+	// profile-walled principal must not get a server-authored, allow-all, credentialed sandbox they can attach to. POST
+	// /workspaces/{id}/record IS OPERATOR-ONLY (routes.go): requireOperator and effectiveCeiling share the isOperator
+	// predicate, so every caller has Profile == nil, and securityOps would hand the tier meant never to reach credential
+	// material or the host exactly both. stepRunCeilingLimits below is thus a backstop, not a live gate. The deny axis
+	// rides into dispatch (runs_dispatch_ceiling.go); the clamp is skipped; the limits axis is applied below, since
+	// nothing else on this path reads it; deny_task_mode_exec cannot apply. Unwalled principals thread nothing: Record
+	// Mode is unchanged. Detach from request cancellation before the durable launch work and image build, so a client
+	// that walks away mid-build cannot cancel it; the ceiling resolve sits under it, so a disconnect cannot become a
+	// spurious ceiling failure.
 	ctx = context.WithoutCancel(ctx)
 	ceiling, cerr := s.effectiveCeiling(ctx)
 	if cerr != nil {
@@ -609,39 +514,17 @@ func (s *Server) launchRecordRun(ctx context.Context, actor string, ws types.Wor
 	if lerr := s.stepRunCeilingLimits(ctx, actor, recordRunGovernance(ceiling)); lerr != nil {
 		return types.AgentRun{}, false, lerr
 	}
-	// The agent roster, on the one step lane it binds (agent_providers.go), and
-	// HERE for the same reason as the two refusals above it: a refusal costs no
-	// state. newStepRun hardcodes stepRunAgent and calls Store.CreateRun/
-	// dispatchRun directly, so every server-launched lane bypasses
-	// decodeAndValidateCreateRun's identical check — and a RECORD session is an
-	// interactive MODEL run, so a codex-only org must not be able to record
-	// through claude-code.
-	//
-	// The other step lanes are exempt, deliberately: scan, verify, Build and the
-	// harness-login capture are non-model steps Wardyn authors for its own
-	// purposes, and refusing them on an agent roster would make a login run —
-	// the very thing that repairs a credential — unreachable.
-	//
-	// Returned BARE, never through abort(): abort belongs to failures of a run
-	// that was already claimed and persisted, and routing an org-policy refusal
-	// through it burned the workspace's active-run slot, wrote a failed record
-	// result and called failAndRevoke on a run row that never existed — and put
-	// the internal sentinel prefix ("agent not enabled: ") in front of the
-	// member's sentence in the record panel, the one thing handleRecordWorkspace
-	// strips before answering 422. Nothing this check reads is built yet.
-	//
-	// And provider admission, which earns its place here for every one of
-	// the reasons above: a record session's clone URLs are derived from
-	// ws.Sources by wireWorkspaceSource below — a PURE function with no *Server
-	// and no site config in scope — so the call belongs at this call site, ahead
-	// of the server-side build clone; a workspace onboarded before a provider row
-	// narrowed it must not keep recording through it; and its refusal is bare and
-	// pre-claim for the identical reasons.
-	//
-	// Three lines, and a helper for the two refusals they would otherwise be:
-	// this function is at the funlen ratchet (.golangci.yml, 150 non-comment
-	// lines), so the next lane to add a statement here extracts a block first —
-	// which is what recordLaunchRefusals is.
+	// The agent roster, on the one step lane it binds (agent_providers.go), and provider admission sit HERE because a
+	// refusal costs no state. newStepRun hardcodes stepRunAgent and calls Store.CreateRun/dispatchRun directly, so every
+	// server-launched lane bypasses decodeAndValidateCreateRun's identical check, and a RECORD session is an interactive
+	// MODEL run: a codex-only org must not record through claude-code. The other step lanes are exempt: scan, verify,
+	// Build and the harness-login capture are non-model steps. A record session's clone URLs come from ws.Sources via
+	// wireWorkspaceSource, a PURE function with no *Server or site config, so provider admission is called here, ahead
+	// of the server-side build clone; a workspace onboarded before a provider row narrowed it must not keep recording
+	// through it. Both refusals are returned BARE, never through abort(), which belongs to a run already claimed and
+	// persisted: it burned the active-run slot, called failAndRevoke on a run that never existed, and put the internal
+	// "agent not enabled: " prefix (stripped by handleRecordWorkspace) in front of the member's sentence. This function
+	// is at the funlen ratchet (.golangci.yml), hence recordLaunchRefusals.
 	if rerr := s.recordLaunchRefusals(ctx, actor, ws, stepRunAgent); rerr != nil {
 		return types.AgentRun{}, false, rerr
 	}
@@ -706,25 +589,14 @@ func (s *Server) launchRecordRun(ctx context.Context, actor string, ws types.Wor
 		s.cfg.Identity.RevokeRun(ctx, runID) //nolint:errcheck // best-effort cleanup of the minted-but-unused token
 		return types.AgentRun{}, false, abort(werr)
 	}
-	// The workspace's REQUIRED contract rows ride a session the SAME way they
-	// ride a real run: a confined replay whose install step needs
-	// Artifactory (say) or a declared secret must reach AND authenticate to
-	// it, not merely reach it — without this the held-then-approved request
-	// the operator approves below goes out credential-less and 401s, and the
-	// approve hook (learnVerifyEgress) durably writes a DUPLICATE egress: row
-	// for a host a integration: or secret: row already provides. Folded
-	// through the SAME chokepoint a real run uses (applyWorkspaceRequirements,
-	// runs_create.go) — not a hand-rolled integration:-only loop, which
-	// silently dropped required secret: rows even though the Verify carry
-	// card promises "N required secrets ride proxy-side". nil
-	// selections: only Required rows apply — a confined replay has no per-run
-	// optional opt-in surface. Independent of the LLM mode below — a
-	// requirement credential is never skipped just because this session
-	// happens to be subscription-mounted.
-	//
-	// Folded before the run row is written: the fold refuses a write: row that
-	// would make a member's directory writable past the member writable roots,
-	// and a refused session leaves no run behind.
+	// The workspace's REQUIRED contract rows ride a session as they ride a real run: a confined replay whose install
+	// step needs Artifactory or a declared secret must reach AND authenticate to it, or the approved request goes out
+	// credential-less and 401s and the approve hook (learnVerifyEgress) writes a DUPLICATE egress: row for a host an
+	// integration: or secret: row already provides. Folded through the same chokepoint a real run uses
+	// (applyWorkspaceRequirements, runs_create.go), not a hand-rolled integration-only loop, which dropped the required
+	// secret: rows the Verify carry card promises ride proxy-side. nil selections: only Required rows apply. Independent
+	// of the LLM mode below. Folded before the run row is written: the fold refuses a write: row that would make a
+	// member's directory writable past the member writable roots, and a refused session leaves no run behind.
 	before := len(policy.EligibleGrants)
 	// Held to the launching operator's ceiling, as recordSessionPolicy's confinedEgressDomains is: a
 	// required row the ceiling does not cover must not come back into the replay's AllowedDomains here.
