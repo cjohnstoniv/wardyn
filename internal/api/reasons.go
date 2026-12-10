@@ -3,28 +3,17 @@
 
 package api
 
-// The machine-readable refusal reasons the credential-injection lanes (Azure
-// DevOps, AWS SSO, Bedrock bearer) send on the wire alongside their human
-// sentence — internal/api's half of client.APIError.Reason (#204, #656).
-// docs/sdk.md documents this set. By convention a lane's refusal picks one of
-// these rather than an ad-hoc string, and a lane that shares a SHAPE with
-// another — a hold gone terminal, an approval store that could not be read —
-// shares its reason too, instead of inventing a lane-local synonym. Nothing
-// enforces the convention yet: the fail() closures take a plain string, and
-// the Azure DevOps redemption passes ADOEntraFailure's own values
-// (ado_entra_store.go) through unchanged. #656's guard-test acceptance item
-// is where that check lands.
+// The machine-readable refusal reasons the credential-injection lanes (Azure DevOps, AWS SSO, Bedrock bearer) send on the
+// wire beside their human sentence: internal/api's half of client.APIError.Reason (#204, #656). docs/sdk.md documents this
+// set. By convention a lane's refusal picks one of these rather than an ad-hoc string, and a lane that shares a SHAPE with
+// another (a hold gone terminal, an approval store that could not be read) shares its reason too. Nothing enforces the
+// convention yet: the fail() closures take a plain string, and the Azure DevOps redemption passes ADOEntraFailure's own
+// values (ado_entra_store.go) through unchanged; #656's guard-test item is where that check lands.
 //
-// Reason coverage is being swept lane by lane (#656); this set grows as
-// each lane converts. A reason only one lane currently sends still lives
-// here, not beside its lane, so the next lane converted picks from the same
-// vocabulary rather than starting a second one.
-//
-// Continued in reasons_routes.go: #656 slice 3 finishing the route-surface
-// sweep pushed this file past scripts/check-file-size.sh's 1000-line gate, so
-// the set is declared across two files, not one. Nothing else about the
-// convention changes — TestReasonDocsMatchReasonsGo and TestNoAdHocAuthz both
-// read that file too.
+// Reason coverage is swept lane by lane (#656), so this set grows as each lane converts. A reason only one lane sends still
+// lives here, so the next lane picks from the same vocabulary rather than starting a second one. The set continues in
+// reasons_routes.go (this file hit scripts/check-file-size.sh's 1000-line gate); TestReasonDocsMatchReasonsGo and
+// TestNoAdHocAuthz read both files.
 const (
 	// Shared by every lane's resolve arm: the dispatch-time-snapshot family
 	// of refusals (I1-I3 in the Azure DevOps and AWS SSO doc comments).
@@ -327,19 +316,14 @@ const (
 	reasonWorkspaceNameTaken          = "workspace_name_taken"            // another workspace already has this name
 	reasonWorkspaceUpdateConflict     = "workspace_update_conflict"       // the workspace changed while the edit was being prepared
 
-	// #656 slice 2 — site-config, governance and the user-drive doors share this
-	// one: the caller's group-membership snapshot is missing or was truncated at
-	// sign-in, so a group-keyed governance profile cannot be resolved. Same cause,
-	// three routes (PUT/POST governance, the drive resolver) — one reason.
+	// Site-config, governance and the user-drive doors share this one: the caller's group-membership snapshot is missing or
+	// was truncated at sign-in, so a group-keyed governance profile cannot be resolved. Same cause, three routes (PUT/POST
+	// governance, the drive resolver), one reason.
 	//
-	// This is a literal, not a reference to authz.ReasonGroupsSnapshotStale
-	// (internal/authz/registry.go), so TestReasonDocsMatchReasonsGo (which
-	// only reads string literals in this file) can see it — the tradeoff
-	// #656 slice 2's review round chose over an unreadable-by-regex
-	// reference. It is the SAME registered reason string, deliberately, not
-	// a second copy invented for this package: see
-	// adHocReasonLiterals["reasons.go:groups_snapshot_stale"]
-	// (refusal_test.go) for TestNoAdHocAuthz's matching exception.
+	// A literal, not a reference to authz.ReasonGroupsSnapshotStale (internal/authz/registry.go), so
+	// TestReasonDocsMatchReasonsGo (which reads only string literals in this file) can see it. It is the SAME registered reason
+	// string, not a second copy: see adHocReasonLiterals["reasons.go:groups_snapshot_stale"] (refusal_test.go) for
+	// TestNoAdHocAuthz's matching exception.
 	reasonGroupsSnapshotStale = "groups_snapshot_stale"
 
 	// GET/PUT /site-config.

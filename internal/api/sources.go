@@ -26,23 +26,18 @@ import (
 // workspaces. Reads are humanOrAdmin like the workspace list; writes are
 // operatorOnly and audited, the exact posture of the workspaces block.
 
-// mountLibraryRoutes registers the tier-1 source library and tier-2 base-image
-// catalog endpoints: a repo/dir configured once (its own contract + scan,
-// attached to many workspaces) and the shared registry/custom/byo images
-// ("recommended" is derived per workspace, never a row).
+// mountLibraryRoutes registers the tier-1 source library and tier-2 base-image catalog endpoints: a repo/dir configured
+// once (its own contract + scan, attached to many workspaces) and the shared registry/custom/byo images ("recommended" is
+// derived per workspace, never a row).
 //
-// DEADCODE-1: no PUT /sources/{id} or GET /base-images/{id} (gone, not stubbed):
-// a source's contract is authored by re-POSTing its identity to POST /sources,
-// which APPLIES the new requirements body.
-// Reads AND writes are operatorOnly: a Source carries Locator (a local_dir's host
-// path) and `secret:<name>` / `egress:<host>` requirement NAMES, and a
-// BaseImageEntry the internal registry host and bootstrap URLs — topology and
-// credential-REF disclosure. Nothing member-facing consumes either route.
-//
-// The base-image routes sit on securityOps because a security admin registers, checks again and
-// deletes PREWRAPPED images; each handler refuses them every other kind (mayWriteBaseImageKind), and
-// their list carries prewrapped rows only, so the operator's registry coordinate stays withheld.
-// A service identity's POST /base-images is servicePrewrappedDoor's: it never reaches the security tier's gate or handleCreateBaseImage.
+// There is no PUT /sources/{id} or GET /base-images/{id} (gone, not stubbed): a source's contract is authored by re-POSTing
+// its identity to POST /sources, which APPLIES the new requirements body. Reads AND writes are operatorOnly: a Source
+// carries Locator (a local_dir's host path) and `secret:<name>` / `egress:<host>` requirement NAMES, and a BaseImageEntry
+// the internal registry host and bootstrap URLs: topology and credential-REF disclosure. Nothing member-facing consumes either.
+// The base-image routes sit on securityOps because a security admin registers, checks again and deletes PREWRAPPED images;
+// each handler refuses them every other kind (mayWriteBaseImageKind), and their list carries prewrapped rows only, so the
+// operator's registry coordinate stays withheld. A service identity's POST /base-images is servicePrewrappedDoor's: it never
+// reaches the security tier's gate or handleCreateBaseImage.
 func (s *Server) mountLibraryRoutes(r chi.Router, operatorOnly, securityOps chi.Router) {
 	operatorOnly.Get("/sources", s.handleListSources)
 	operatorOnly.Post("/sources", s.handleCreateSource)
@@ -421,19 +416,15 @@ func overridesBySourceID(existing []types.WorkspaceAttachment) map[uuid.UUID]map
 // errPrewrappedNotRegistered: a workspace named a prewrapped image with no ready row.
 var errPrewrappedNotRegistered = errors.New("this prewrapped image is not registered and checked ready: register it under Images first")
 
-// upsertAndAttach turns a request's embedded sources + base image into the
-// three-tier shape: each dir/repo upserts into the shared library (dedupe on
-// canonical identity — the request "already configured this" case lands on the
-// existing entry, contract and all) and becomes an attachment carrying the
-// request's per-attachment target/writable/overrides; ephemerals stay inline.
-// A registry/custom/byo base image upserts into the catalog, a prewrapped one
-// attaches its ready row (errPrewrappedNotRegistered otherwise); "recommended"/nil
-// yields a nil id — NULL is the derived-build marker.
+// upsertAndAttach turns a request's embedded sources + base image into the three-tier shape: each dir/repo upserts into
+// the shared library (dedupe on canonical identity; an "already configured this" request lands on the existing entry,
+// contract and all) and becomes an attachment carrying the request's per-attachment target/writable/overrides; ephemerals
+// stay inline. A registry/custom/byo base image upserts into the catalog, a prewrapped one attaches its ready row
+// (errPrewrappedNotRegistered otherwise); "recommended"/nil yields a nil id, NULL being the derived-build marker.
 //
-// existing is the workspace's CURRENT attachments (nil for a new workspace); its
-// per-source Overrides carry forward by SourceID where the request sets none.
-// Takes r, not a bare ctx, so a NEW library row is audited under the request's
-// own actor: the workspace audit row names no host path.
+// existing is the workspace's CURRENT attachments (nil for a new workspace); its per-source Overrides carry forward by
+// SourceID where the request sets none. Takes r, not a bare ctx, so a NEW library row is audited under the request's own
+// actor: the workspace audit row names no host path.
 func (s *Server) upsertAndAttach(r *http.Request, srcs []types.WorkspaceSource, baseImage *types.WorkspaceBaseImage, existing []types.WorkspaceAttachment) ([]types.WorkspaceAttachment, *uuid.UUID, error) {
 	ctx := r.Context()
 	now := s.cfg.Now().UTC()

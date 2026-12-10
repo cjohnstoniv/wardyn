@@ -31,20 +31,16 @@ const (
 	sessionDeactivated = oidc.DenialIdentityDeactivated
 )
 
-// The bodies a rejected session gets. Before these, an OIDC-only deployment
-// (admin token unset — which cmd/wardynd's own startup line recommends)
-// answered expired, revoked, tampered and unverifiable sessions ALL with
-// "admin token not configured; public API disabled": a sentence about the
-// deployment's configuration, handed to a human whose session simply ran out,
-// while the computed reason went only to the audit row.
+// The bodies a rejected session gets. An OIDC-only deployment (admin token unset, which cmd/wardynd's startup line
+// recommends) once answered expired, revoked, tampered and unverifiable sessions ALL with
+// "admin token not configured; public API disabled": a sentence about the deployment's configuration, handed to a human
+// whose session simply ran out.
 //
-// sessionUnavailableMsg is the one that is not a 401 at all. An
-// IsSessionRevoked store error yields no principal, so the request fell through
-// to adminAuth and answered 401 "missing bearer token" — the console read that
-// as "unauthed", showed the sign-in gate, the human signed in successfully (the
-// OIDC callback never consults revocations), and the next request 401'd again:
-// a sign-in LOOP through a Postgres incident, which the console's own contract
-// says must never be reported as a credential problem.
+// sessionUnavailableMsg is the one that is not a 401 at all. An IsSessionRevoked store error yields no principal, so
+// the request fell through to adminAuth and answered 401 "missing bearer token": the console read that as "unauthed",
+// showed the sign-in gate, the human signed in (the OIDC callback never consults revocations), and the next request
+// 401'd again, a sign-in LOOP through a Postgres incident, which the console's own contract says must never be reported
+// as a credential problem.
 const (
 	sessionExpiredMsg     = "Your session expired — sign in again"
 	sessionRevokedMsg     = "Your session was revoked — sign in again"
@@ -57,20 +53,16 @@ const (
 		"credentials; retry shortly"
 )
 
-// sessionRejectionResponse maps one of oidc.Middleware's rejection reasons to
-// the answer the caller gets, and reports whether this branch owns the answer
-// at all.
+// sessionRejectionResponse maps one of oidc.Middleware's rejection reasons to the answer the caller gets, and reports
+// whether this branch owns the answer at all.
 //
-// wire is the reason the caller is sent: the rejection reason itself, or
-// sign_in_required for a request with no session at all on a deployment that
-// has single sign-on and no admin token (noAdminToken), where the only way in
-// is to sign in and adminAuth's answer would describe its token configuration.
+// wire is the reason the caller is sent: the rejection reason itself, or sign_in_required for a request with no session at
+// all on a deployment that has single sign-on and no admin token (noAdminToken), where the only way in is to sign in and
+// adminAuth's answer would describe its token configuration.
 //
-// ok=false for "" on a deployment with an admin token (no cookie was presented —
-// the ordinary CLI/API client, which must keep the generic bearer answer) and
-// for any reason this build does not know: a reason added upstream falls
-// through to the unchanged adminAuth path rather than being answered by a
-// default that guesses its severity.
+// ok=false for "" on a deployment with an admin token (no cookie was presented: the ordinary CLI/API client, which must keep
+// the generic bearer answer) and for any reason this build does not know: a reason added upstream falls through to the
+// unchanged adminAuth path rather than being answered by a default that guesses its severity.
 func sessionRejectionResponse(reason string, noAdminToken bool) (wire string, status int, msg string, ok bool) {
 	if reason == "" && noAdminToken {
 		return reasonSignInRequired, http.StatusUnauthorized, signInRequiredMsg, true

@@ -344,22 +344,16 @@ func (l providerLane) hosts(s *Server) []string {
 	return append([]string{l.key.host}, l.key.provider.AliasHosts...) // a custom_endpoint's alias hosts share its credential
 }
 
-// resolveProviderLane is the LLM phase of every dispatch, for every kind. In
-// order: a model run whose site config could not be read is refused; the
-// operator's ~/.claude mounts go; each provider the run chose — its own
-// agent's, and each other harness's of its set (providerLanePairs) — is
-// re-read and its owner's credential checked live, refused naming it on any
-// miss; then ONE STRIP over every lane's hosts — every injection that would
-// credential the run's model (dropLegacyModelInjections) — and only after it
-// each lane's arm: its env, and the key arm's one grant. The subscription and
-// Bedrock arms author their grants later in resolveLLMInjections, also after
-// the strip, so nothing an arm authors is ever stripped. A run no provider
-// serves, or one that makes no model call, is stripped and credentialed by
-// nothing; a login box also gets the public vendor host its sign-in dials.
+// resolveProviderLane is the LLM phase of every dispatch, for every kind. In order: a model run whose site config could
+// not be read is refused; the operator's ~/.claude mounts go; each provider the run chose (its own agent's, and each other
+// harness's of its set, providerLanePairs) is re-read and its owner's credential checked live, refused naming it on any
+// miss; then ONE STRIP over every lane's hosts (dropLegacyModelInjections), and only after it each lane's arm: its env and
+// the key arm's one grant. The subscription and Bedrock arms author their grants later in resolveLLMInjections, also after
+// the strip, so nothing an arm authors is stripped. A run no provider serves, or one that makes no model call, is stripped
+// and credentialed by nothing; a login box also gets the public vendor host its sign-in dials.
 //
-// llms holds one transport per lane, pairs[i] naming lane i's harness and
-// provider; the run's own agent's lane is first, also when it chose none.
-// ok=false means the run was refused and is already marked FAILED.
+// llms holds one transport per lane, pairs[i] naming lane i's harness and provider; the run's own agent's lane is first,
+// also when it chose none. ok=false means the run was refused and is already marked FAILED.
 func (s *Server) resolveProviderLane(ctx context.Context, run types.AgentRun, p dispatchParams, policy *types.RunPolicySpec,
 	sandboxEnv map[string]string, injections []runner.InjectionGrant, proxyURL string,
 	siteCfg types.SiteConfig, siteCfgOK bool,
@@ -681,20 +675,15 @@ func (s *Server) refuseProviderDispatch(ctx context.Context, run types.AgentRun,
 		run.ID.String(), "failure", mustJSON(data)))
 }
 
-// dropLegacyModelInjections is the provider path's one strip: it removes,
-// auditing each, every injection that would credential this run's model other
-// than the ones its arm authors after it — a provider key or sign-in name
-// (only an arm names one), the subscription, managed and AWS SSO sentinels,
-// bedrock-api-key, and any grant on a model vendor's host (every harness's,
-// not only this run's: an OpenAI key on a claude-code run is still a model
-// credential), on the boot gateway that re-points one, on a host the chosen
-// provider's arm credentials (laneHosts), or on any other host that serves a
-// model here — every provider row's, chosen or not (serving, modelServingHosts).
-// Such a grant comes from a stored or default policy, a recorded profile, a
-// workspace requirement or a legacy fold, and it reads the operator's
-// credential — or, on the arm's own host, would be a second injection for one
-// host, which fails the sidecar at startup. It must run before every arm
-// authors: it deletes the very names the arms write.
+// dropLegacyModelInjections is the provider path's one strip: it removes, auditing each, every injection that would
+// credential this run's model other than the ones its arm authors after it: a provider key or sign-in name (only an arm
+// names one), the subscription, managed and AWS SSO sentinels, bedrock-api-key, and any grant on a model vendor's host
+// (every harness's, not only this run's: an OpenAI key on a claude-code run is still a model credential), on the boot
+// gateway that re-points one, on a host the chosen provider's arm credentials (laneHosts), or on any other host that
+// serves a model here (every provider row's, chosen or not; modelServingHosts). Such a grant comes from a stored or
+// default policy, a recorded profile, a workspace requirement or a legacy fold, and it reads the operator's credential or,
+// on the arm's own host, would be a second injection for one host, which fails the sidecar at startup. It must run before
+// every arm authors: it deletes the very names the arms write.
 func (s *Server) dropLegacyModelInjections(ctx context.Context, run types.AgentRun, injections []runner.InjectionGrant, laneHosts []string, serving func(string) bool) []runner.InjectionGrant {
 	model := s.modelCredentialInjection(laneHosts, serving)
 	return slices.DeleteFunc(injections, func(ig runner.InjectionGrant) bool {

@@ -103,19 +103,13 @@ func (s *Server) leaseRun(ctx context.Context, leaser store.RunLeaser, run types
 			s.stopKeptRun(ctx, leaser, run, types.RunStopped, action, data)
 			return
 		}
-		// A revive clears the lost mark before it starts the new proxy, and
-		// this pass listed the run before then: a stale row must neither stop
-		// that proxy nor revoke the revived run's broker. So the pass takes the
-		// run's lock, which a revive holds from its claim to its settle, and
-		// re-reads the row under it, holding it through the runner call below.
-		// The stop is decided from that re-read: an end moved before it (the
-		// end edit writes under this lock too) keeps the agent running.
-		// It never waits: a run whose lock is held is skipped and retried next
-		// pass. The expiry teardown above is retried the same way, and a run
-		// cannot dodge it by being revived again and again: a revive is refused
-		// a claim past the expiry (reviveExpiryDue), and a hold past
-		// keptEndHoldOffLimit is cut by forceKeptStop. The busy mark covers the
-		// instant between a revive's mark and its lock.
+		// A revive clears the lost mark before it starts the new proxy, and this pass listed the run before then: a stale row must
+		// neither stop that proxy nor revoke the revived run's broker. So the pass takes the run's lock, which a revive holds from
+		// its claim to its settle, and re-reads the row under it, holding it through the runner call below. The stop is decided
+		// from that re-read: an end moved before it (the end edit writes under this lock too) keeps the agent running. It never
+		// waits: a run whose lock is held is skipped and retried next pass. The expiry teardown above is retried the same way, and a
+		// run cannot dodge it by being revived again and again: a revive is refused a claim past the expiry (reviveExpiryDue), and
+		// a hold past keptEndHoldOffLimit is cut by forceKeptStop. The busy mark covers the instant between a revive's mark and its lock.
 		ctx, unlock, ok := s.tryLockRunOp(ctx, run.ID)
 		if !ok {
 			s.forceUnkeptHeld(ctx, leaser, run)
@@ -429,23 +423,18 @@ func (s *Server) settleContainment(ctx context.Context, leaser store.RunLeaser, 
 	}
 }
 
-// stopKeptRun makes an ended or lost run terminal (STOPPED at its end or
-// grace, FAILED when a lost run cannot be kept) through the shared terminal
-// tail: the full revoke cascade, the approval cancel and the sandbox teardown.
-// StopKeptRunIf (F04) replaces the plain state CAS here: it compares run's
-// lost_at/lost_reason/ends_at atomically with the state guard, so a stale sweep
-// row — read before a successful extension, a revive, or a fresher end landed
-// — cannot win this destructive transition. state=RUNNING stays in the
-// predicate, so a concurrent kill's outcome is still preserved. Metrics counts
-// this transition itself, mirroring casRunState, since it no longer routes
-// through it.
+// stopKeptRun makes an ended or lost run terminal (STOPPED at its end or grace, FAILED when a lost run cannot be kept)
+// through the shared terminal tail: the full revoke cascade, the approval cancel and the sandbox teardown. StopKeptRunIf
+// replaces the plain state CAS here: it compares run's lost_at/lost_reason/ends_at atomically with the state guard, so a
+// stale sweep row (read before a successful extension, a revive, or a fresher end landed) cannot win this destructive
+// transition. state=RUNNING stays in the predicate, so a concurrent kill's outcome is preserved. Metrics counts this
+// transition itself, mirroring casRunState, since it no longer routes through it.
 //
-// It holds the run's lock across the transition and the tail as an end hold (tryHoldRunEnd), or does nothing: a run
-// whose lock is held, or whose server has every end hold taken,
-// publishes no end through it and starts no pass, and the next pass retries. A busy refusal (a lock found held or
-// every end hold taken, not a lock that could not be asked) keptEndHoldOffLimit past the run's due end is cut by
-// forceKeptStop instead, which takes the
-// same terminal claim without the lock and runs the tail with no pass back.
+// It holds the run's lock across the transition and the tail as an end hold (tryHoldRunEnd), or does nothing: a run whose
+// lock is held, or whose server has every end hold taken, publishes no end through it and starts no pass, and the next
+// pass retries. A busy refusal (a lock found held or every end hold taken, not a lock that could not be asked)
+// keptEndHoldOffLimit past the run's due end is cut by forceKeptStop instead, which takes the same terminal claim without
+// the lock and runs the tail with no pass back.
 func (s *Server) stopKeptRun(ctx context.Context, leaser store.RunLeaser, run types.AgentRun, terminal types.RunState, action string, data map[string]any) {
 	b := endHoldSweep
 	if run.MachineKind.IsMacOSVM() {

@@ -21,21 +21,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// A local window onto a Linux VM run: the person's own CLI, on the computer whose runner holds the run, shows the
-// VM's display in a native window. The CLI asks the runner's local socket for a window nonce and brings it here;
-// the control plane decides, per open, and grants it with an in-flight call to the runner (localWindowSub) that
-// names the nonce. The runner splices its socket to the display, so no frame crosses the organisation, and the
-// window lives exactly as long as that call's session: wardynd ends it by closing the session, the runner ends it
-// by ending it, and every end writes one takeover.close row.
+// A local window onto a Linux VM run: the person's own CLI, on the computer whose runner holds the run, shows the VM's
+// display in a native window. The CLI asks the runner's local socket for a window nonce and brings it here; the control
+// plane decides per open and grants it with an in-flight call to the runner (localWindowSub) that names the nonce. The
+// runner splices its socket to the display, so no frame crosses the organisation, and the window lives exactly as long as
+// that call's session: wardynd ends it by closing the session, the runner by ending it; every end writes one takeover.close row.
 //
-// localWindowCheck and then localWindowHere are the one question the open and the re-check ask, in the order below;
-// the open and GET /runs/{id} ask localWindowOpenCheck, which is localWindowCheck plus the managed-device rule on the
-// runner (the re-check does not, so an open window stays open). Unlike the Mac's window it is no exception to the background contract:
-// a background-only run's desktop stays closed (run_mode_doors.go).
-// An open window is the person's presence: each re-check that keeps it stamps the run, so the run does not idle
-// out from under them, and a re-check that finds the run paused closes the window rather than thawing it.
-//
-// What is open lives in this replica's registry, one window per run, beside the Mac's.
+// localWindowCheck then localWindowHere are the one question the open and the re-check ask, in the order below; the open and
+// GET /runs/{id} ask localWindowOpenCheck, which is localWindowCheck plus the managed-device rule on the runner (the
+// re-check does not, so an open window stays open). Unlike the Mac's window it is no exception to the background contract:
+// a background-only run's desktop stays closed (run_mode_doors.go). An open window is the person's presence: each re-check
+// that keeps it stamps the run so it does not idle out, and a re-check that finds the run paused closes the window rather
+// than thawing it. What is open lives in this replica's registry, one window per run, beside the Mac's.
 
 // The words of a local window's refusals.
 const (
@@ -213,21 +210,14 @@ type localWindowAsk struct {
 	reopen bool
 }
 
-// localWindowCheck is nil only when what the store holds lets a local window open on run for a right now, and
-// returns the run's runner row, the caller's own when the answer is nil. The rows, in order:
-//
-//	1  the site switch features.local_window is on (an unreadable site config is a server error)
-//	2  a Linux VM run
-//	3  running (or starting: row 10 names it), not kept
-//	4  not background-only: the door contract keeps a background run's desktop closed
-//	5  the caller's own runner, strictly (macWindowOwnRunner): no delegate, service identity or operator's run
-//	6  the run's profile allows an interactive desktop (runs.desktop_window)
-//	7  the run's recording level is not Screen and actions
-//	9  not paused
-//	10 not still being prepared
-//
-// Rows 8 and 11 are this replica's own state and come after, in localWindowHere. These rows read the store and
-// write nothing, so GET /runs/{id} asks them too (localWindowViewFor).
+// localWindowCheck is nil only when what the store holds lets a local window open on run for a right now, and returns the
+// run's runner row, the caller's own when the answer is nil. Rows, in order: (1) the site switch features.local_window is on
+// (an unreadable site config is a server error); (2) a Linux VM run; (3) running (or starting: row 10 names it), not kept;
+// (4) not background-only: the door contract keeps a background run's desktop closed; (5) the caller's own runner, strictly
+// (macWindowOwnRunner): no delegate, service identity or operator's run; (6) the run's profile allows an interactive
+// desktop (runs.desktop_window); (7) the run's recording level is not Screen and actions; (9) not paused; (10) not still
+// being prepared. Rows 8 and 11 are this replica's own state and come after, in localWindowHere. These rows read the store
+// and write nothing, so GET /runs/{id} asks them too (localWindowViewFor).
 func (s *Server) localWindowCheck(ctx context.Context, run types.AgentRun, a macWindowAuthority) (types.Runner, *runRefusal) {
 	sc, err := s.cfg.Store.GetSiteConfig(ctx)
 	if err != nil {

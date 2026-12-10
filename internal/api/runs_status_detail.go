@@ -163,34 +163,18 @@ func (s *Server) projectStatusDetailFor(r *http.Request, runs []types.AgentRun) 
 	}
 }
 
-// projectStatusDetail decides what a run's startup detail SAYS to a reader, on
-// every route that serves a run. It is a read-side projection because
-// status_detail is never cleared by a write (the column keeps the last reason for
-// a postmortem), so honesty on the wire is this function's job alone.
-//   - PENDING while the image builds ("image: Building"): kept, plus its token.
-//     The build happens before dispatch, so PENDING is the only state it is true
-//     in.
-//   - STARTING: the reason as stored, plus the derived token. A leftover Building
-//     line is blanked: on a warm Docker start nothing ever overwrites it, and a
-//     finished build must not narrate the sandbox start. So is the queue's wait
-//     reason of a run that has left the queue.
-//   - FAILED on a TERMINAL reason: kept — a run can fail between two browser
-//     polls, and a reader who never saw STARTING would lose the reason that names
-//     the fix. It comes from the detail or, when that never landed, from the
-//     canary's "container stuck waiting (<Reason>)" sentence in failure_hint.
-//   - QUEUED: the "queue: <token>" wait reason, as stored, plus its token (the queue's own line).
-//   - FAILED with a "queue: <token>" end reason (never one of the queue's wait reasons: a run
-//     that waited and later failed for another cause must not be served the stale wait), or KILLED with "queue: runner_pool_removed": kept,
-//     plus its token. The queue writes these; the substrate-wait rules below do not apply to them.
-//   - FAILED with a macOS VM start failure ("macos: <token>", runner.IsMacOSStartFailure): kept,
-//     plus its token. It names the phase the start stopped in, which a reader who never saw STARTING
-//     would otherwise lose.
-//   - KILLED with a lifetime end reason ("lifetime: end_reached" or
-//     "lifetime: max_lifetime_reached", types.RunEndReason): kept, plus its token.
-//     Any other detail on a KILLED run is blanked.
-//   - anything else, including a FAILED run whose last wait was ordinary:
-//     blanked. Presenting a stale wait as the cause is the misdiagnosis this
-//     field exists to end.
+// projectStatusDetail decides what a run's startup detail SAYS to a reader, on every route that serves a run. It is a
+// read-side projection because status_detail is never cleared by a write (the column keeps the last reason for a
+// postmortem), so honesty on the wire is this function's job alone. PENDING while the image builds ("image: Building"):
+// kept, plus its token. STARTING: the stored reason plus the derived token; a leftover Building line (a warm start never
+// overwrites it) and the wait reason of a run that left the queue are blanked. FAILED on a TERMINAL reason: kept, since a
+// run can fail between two browser polls, from the detail or, when that never landed, the canary's
+// "container stuck waiting (<Reason>)" sentence in failure_hint. QUEUED: the "queue: <token>" wait reason as stored, plus
+// its token. The queue writes FAILED with a "queue: <token>" end reason (never a wait reason, so a run that waited and
+// later failed otherwise is not served the stale wait) and KILLED with "queue: runner_pool_removed"; the substrate-wait
+// rules below do not apply to them. Kept plus token, too: FAILED with a macOS VM start failure ("macos: <token>",
+// runner.IsMacOSStartFailure) and KILLED with a lifetime end reason ("lifetime: end_reached" or
+// "lifetime: max_lifetime_reached", types.RunEndReason). Anything else is blanked: a stale wait is the misdiagnosis to end.
 func projectStatusDetail(runs []types.AgentRun) {
 	projectFailureHint(runs) // every route that serves a run comes through here
 	for i := range runs {

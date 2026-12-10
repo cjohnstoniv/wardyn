@@ -3,33 +3,18 @@
 
 package api
 
-// azure_foundry_entra.go is the per-row door of the per-person Entra capture for
-// azure_foundry providers: a start route that takes the provider row's uid and a
-// callback that resolves the row from the one-time state cookie, never from the
-// query. The capture machinery (identity binding, sealed blob, redemption) is
-// ado_entra*.go's, run under this kind's scope policy (entra_capture.go).
-//
-// ONE REDIRECT URI. The callback is the Azure DevOps callback path, because
-// that is the URI the console's Entra login application already registers; a
-// route per row would need an application edit for every new row. The browser
-// returns to one URL and the callback tells the two flows apart by the state
-// cookie each sets (handleADOCallback hands this one the request when the
-// azure state cookie matches the state it came back with).
-//
-// THE ROW IS NAMED BY A COOKIE THE BROWSER HOLDS, AND THE COOKIE IS NOT SIGNED.
-// So the start leg stamps the row uid, the audience its route names and the
-// row's address digest beside the random state, and the callback treats all
-// three as claims to re-check: it re-reads the row by uid from the current site
-// config under the site-config lock, and stores nothing unless the row still exists, is
-// an azure_foundry row, and still has the digest and audience the sign-in was
-// started for. That is the discipline the provider sign-ins already follow
-// (storeProviderSignIn): a capture for an old address must not land after rule
-// 8's purge.
-//
-// THE CONSOLE-LOGIN DOOR IS NEVER WIDENED FOR THIS KIND. Entra refuses a login
-// request whose scopes name two resources (AADSTS700022), so mixing an Azure
-// audience into the login would break every sign-in. LoginScopes,
-// CaptureLoginGrant and adoEntraForLogin read the Azure DevOps source only.
+// azure_foundry_entra.go is the per-row door of the per-person Entra capture for azure_foundry providers: a start route
+// that takes the provider row's uid and a callback that resolves the row from the one-time state cookie, never from the
+// query. The capture machinery (identity binding, sealed blob, redemption) is ado_entra*.go's, under this kind's scope
+// policy (entra_capture.go). ONE REDIRECT URI: the callback is the Azure DevOps callback path, the URI the console's Entra
+// login application already registers (a route per row would need an application edit per row); the two flows are told
+// apart by the state cookie each sets (handleADOCallback hands this one the request when the azure state cookie matches).
+// THE ROW IS NAMED BY A COOKIE THE BROWSER HOLDS, AND THE COOKIE IS NOT SIGNED: the start leg stamps the row uid, the
+// audience its route names and the row's address digest beside the random state, and the callback re-checks all three,
+// re-reading the row by uid from the current site config under the site-config lock and storing nothing unless the row
+// still exists, is an azure_foundry row, and has that digest and audience (as storeProviderSignIn does), so a capture for an
+// old address cannot land after a purge. THE CONSOLE-LOGIN DOOR IS NEVER WIDENED FOR THIS KIND: Entra refuses a login
+// request whose scopes name two resources (AADSTS700022); LoginScopes, CaptureLoginGrant and adoEntraForLogin read Azure DevOps only.
 
 import (
 	"context"
