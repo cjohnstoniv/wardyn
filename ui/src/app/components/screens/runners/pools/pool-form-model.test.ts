@@ -8,6 +8,7 @@
 import { describe, expect, it } from "vitest";
 import type { RunnerPoolLimits } from "../../../../lib/types/runner-pools";
 import { blankRt, fromPool, runnersBiggest, toLimits, validate, type FormValues } from "./pool-form-model";
+import { POOL_FORM } from "../../../wardyn/copy/runner-pools";
 
 const FULL: RunnerPoolLimits = {
   background: {
@@ -98,16 +99,16 @@ describe("validate", () => {
   });
 
   it("refuses a missing, padded or too long name", () => {
-    expect(validate(fresh({ name: "" })).name).toBe("Name the pool in 1 to 64 characters, without leading or trailing spaces.");
-    expect(validate(fresh({ name: " Laptop" })).name).toBe("Name the pool in 1 to 64 characters, without leading or trailing spaces.");
+    expect(validate(fresh({ name: "" })).name).toBe(POOL_FORM.ERR_NAME);
+    expect(validate(fresh({ name: " Laptop" })).name).toBe(POOL_FORM.ERR_NAME);
     expect(validate(fresh({ name: "x".repeat(65) })).name).toBe("A pool name is at most 64 characters.");
     expect(validate(fresh({ name: "x".repeat(64) })).name).toBeUndefined();
   });
 
   it("needs a run type and a barrier", () => {
     const e = validate(fresh({ bgOn: false, itOn: false, cc1: false, cc2: false }));
-    expect(e.types).toBe("A pool allows at least one run type: choose background, interactive or both.");
-    expect(e.barriers).toBe("A pool allows at least one barrier.");
+    expect(e.types).toBe(POOL_FORM.ERR_TYPES);
+    expect(e.barriers).toBe(POOL_FORM.ERR_BARRIERS);
   });
 
   it("takes Runs at once as a whole number of 1 or more, or empty", () => {

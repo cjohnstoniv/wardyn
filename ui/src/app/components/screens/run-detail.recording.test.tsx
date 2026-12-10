@@ -83,8 +83,9 @@ vi.mock("../../lib/api/health", () => ({
 }));
 
 import { RunDetailScreen } from "./run-detail";
-import { sessionOptionLabel } from "./run-detail/recording-tab-copy";
+import { sessionOptionLabel, RECORDING_MISSING_SESSION_TITLE } from "./run-detail/recording-tab-copy";
 import { aheadByHours } from "../../lib/test-clock";
+import { RECORDING_REPLAY } from "../wardyn/copy/recording-level";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -156,8 +157,8 @@ describe("RunDetailScreen — the recording tab's session-picker copy", () => {
     await user.click(screen.getByRole("combobox", { name: "Recorded session" }));
     await user.click(await screen.findByText(/alice/));
 
-    expect(await screen.findByText("No recording for this session")).toBeInTheDocument();
-    expect(screen.queryByText("No recording available")).not.toBeInTheDocument();
+    expect(await screen.findByText(RECORDING_MISSING_SESSION_TITLE)).toBeInTheDocument();
+    expect(screen.queryByText(RECORDING_REPLAY.EMPTY_TITLE)).not.toBeInTheDocument();
   });
 
   // Neg: the bare run id (no session picked) keeps the run-scoped sentence.
@@ -168,8 +169,8 @@ describe("RunDetailScreen — the recording tab's session-picker copy", () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     await user.click(screen.getByRole("tab", { name: /recording/i }));
 
-    expect(await screen.findByText("No recording available")).toBeInTheDocument();
-    expect(screen.queryByText("No recording for this session")).not.toBeInTheDocument();
+    expect(await screen.findByText(RECORDING_REPLAY.EMPTY_TITLE)).toBeInTheDocument();
+    expect(screen.queryByText(RECORDING_MISSING_SESSION_TITLE)).not.toBeInTheDocument();
   });
 });
 

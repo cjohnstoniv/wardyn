@@ -13,9 +13,12 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import type { RunPolicySpec } from "../../../lib/types";
-import { SUMMARY } from "../../screens/run-detail/policy-tab-copy";
+import { SUMMARY, HOST_RULES, POLICY_TAB } from "../../screens/run-detail/policy-tab-copy";
 import { WALL_PRESETS } from "../copy/wall-presets";
 import { hostRuleSetKey, PolicySummary, type PolicyChangeMarks } from "./policy-summary";
+import { POLICY_DOCUMENT } from "../copy/policy-document";
+import { RUN_COMPUTER_FOLDER } from "../copy/runners";
+import { LOCAL_FOLDERS } from "../copy/local-folders";
 
 // Every key a RunPolicySpec has, each carrying something the Summary shows.
 const FULL = {
@@ -77,7 +80,7 @@ describe("PolicySummary host marks", () => {
   const PARTLY_UNLISTED_MEANING =
     "Wardyn opens some of the destinations this entry allows, and this record does not list which. The sandbox must trust Wardyn's certificate for those. The rest passes through unread.";
   const ALLOW_ALL_LINE = "Hosts not listed as Inspected pass through unread.";
-  const ALLOW_ALL_TEXT = "Allow-all egress (block-list only)";
+  const ALLOW_ALL_TEXT = POLICY_DOCUMENT.ALLOW_ALL;
   const spec = { allowed_domains: ["artifacts.corp.example", "pypi.org"] } as RunPolicySpec;
   const row = (host: string) => screen.getByText(host).closest("li") as HTMLElement;
 
@@ -253,7 +256,7 @@ describe("PolicySummary — traffic checks left to a model gateway", () => {
 
   it("names the gateway, and says Wardyn still checks the run's secret values when the policy has that check", () => {
     render(<PolicySummary spec={spec({ mode: "block", detect_secrets: true })} facts={{ inspectionLeftTo: ["Corp gateway"] }} />);
-    expect(row("Network", "Traffic checks")).toHaveTextContent(
+    expect(row("Network", SUMMARY.traffic)).toHaveTextContent(
       "On, except prompts to Corp gateway" +
         "Your organisation has assigned these checks to Corp gateway. Wardyn still checks them for the secret values the run holds.",
     );
@@ -261,7 +264,7 @@ describe("PolicySummary — traffic checks left to a model gateway", () => {
 
   it("says Wardyn does not check them when the policy has no secret-value check", () => {
     render(<PolicySummary spec={spec({ mode: "alert", detect_pii: true })} facts={{ inspectionLeftTo: ["Corp gateway", "Lab gateway"] }} />);
-    expect(row("Network", "Traffic checks")).toHaveTextContent(
+    expect(row("Network", SUMMARY.traffic)).toHaveTextContent(
       "On, except prompts to Corp gateway, Lab gateway" +
         "Your organisation has assigned these checks to Corp gateway, Lab gateway. Wardyn does not check them.",
     );
@@ -269,17 +272,17 @@ describe("PolicySummary — traffic checks left to a model gateway", () => {
 
   it("adds nothing when the policy turns traffic checks off, or no gateway checks prompts", () => {
     const { unmount } = render(<PolicySummary spec={spec({ mode: "off" })} facts={{ inspectionLeftTo: ["Corp gateway"] }} />);
-    expect(row("Network", "Traffic checks").textContent).toBe("Off");
+    expect(row("Network", SUMMARY.traffic).textContent).toBe("Off");
     unmount();
     render(<PolicySummary spec={spec({ mode: "block", detect_secrets: true })} facts={{ inspectionLeftTo: [] }} />);
-    expect(row("Network", "Traffic checks").textContent).toBe("On");
+    expect(row("Network", SUMMARY.traffic).textContent).toBe("On");
   });
 });
 
 describe("PolicySummary — the Pushes row", () => {
   const pushes = (partial: Record<string, unknown>) => {
     render(<PolicySummary spec={{ git_push_any_branch: false, ...partial } as unknown as RunPolicySpec} />);
-    return row("Tools and pushes", "Pushes");
+    return row(SUMMARY.tools, "Pushes");
   };
 
   it("says every push is refused for push_rules.deny_all, ahead of where a push could go", () => {
@@ -333,7 +336,7 @@ describe("PolicySummary: the wall preset's notes (P-63, P-62b)", () => {
     render(<PolicySummary spec={spec} notes={{ sources }} />);
     expect(captions()).toEqual(["Allowed hosts: changed by the Sealed wall preset.", "Push rules: changed by the Sealed wall preset."]);
     expect(within(section("Network")).getByText("Allowed hosts: changed by the Sealed wall preset.")).toBeInTheDocument();
-    expect(within(section("Tools and pushes")).getByText("Push rules: changed by the Sealed wall preset.")).toBeInTheDocument();
+    expect(within(section(SUMMARY.tools)).getByText("Push rules: changed by the Sealed wall preset.")).toBeInTheDocument();
     expect(screen.queryByText("Wall preset: Sealed")).toBeNull();
     for (const dd of document.querySelectorAll("dd")) expect(dd.textContent).not.toContain("changed by");
   });
@@ -345,13 +348,13 @@ describe("PolicySummary: the wall preset's notes (P-63, P-62b)", () => {
 
   it("reads Pushes can't be stopped on this install when the server says so, ahead of the no-write and branch lines", () => {
     render(<PolicySummary spec={{ git_push_any_branch: false, github_capabilities: ["code_read"] } as unknown as RunPolicySpec} notes={{ pushesUnstoppable: true }} />);
-    expect(row("Tools and pushes", "Pushes")).toHaveTextContent(WALL_PRESETS.PUSHES_UNSTOPPABLE);
-    expect(row("Tools and pushes", "Pushes")).not.toHaveTextContent(/no write access/);
+    expect(row(SUMMARY.tools, "Pushes")).toHaveTextContent(WALL_PRESETS.PUSHES_UNSTOPPABLE);
+    expect(row(SUMMARY.tools, "Pushes")).not.toHaveTextContent(/no write access/);
   });
 
   it("under deny_all never says Pushes can't be stopped", () => {
     render(<PolicySummary spec={spec} notes={{ pushesUnstoppable: true }} />);
-    const pushes = row("Tools and pushes", "Pushes");
+    const pushes = row(SUMMARY.tools, "Pushes");
     expect(pushes).toHaveTextContent(WALL_PRESETS.PUSH_EVERY_REFUSED);
     expect(pushes).not.toHaveTextContent(WALL_PRESETS.PUSHES_UNSTOPPABLE);
   });
@@ -362,7 +365,7 @@ describe("PolicySummary: the Host rules row", () => {
   const PATH_MEANING = "A path covers itself and every path under it.";
   const HOLD_MEANING = "For a Hold rule, a person can decide once or for the run. A run decision applies to that host, method and path in this proxy instance.";
   const EACH_MEANING = "For an Approve each rule: Each approval permits at most one matching request. Deny blocks matching requests in this proxy instance for the rest of the run. Another instance can ask again.";
-  const NARROWS = "Host rules only narrow a host: a request must also pass the rest of the network settings.";
+  const NARROWS = HOST_RULES.narrows;
   const API = { rules: [{ host: "api.example.com", effect: "allow", methods: ["GET"], paths: ["/public"] }] };
   const API_LINE = "api.example.com: allows GET within /public. Any other request is refused.";
   const withRules = (v: unknown) => ({ ...FULL, host_rules: v }) as unknown as RunPolicySpec;
@@ -493,7 +496,7 @@ describe("PolicySummary: the Host rules row", () => {
     const marks: PolicyChangeMarks = { of: (field, entry) => (field === "host_rules" && keys.includes(entry) ? "added" : undefined), removed: () => [] };
     render(<PolicySummary spec={withRules([API, REG])} marks={marks} />);
     const items = within(row("Network", "Host rules")).getAllByRole("listitem");
-    expect(items[0]).toHaveTextContent("Added at start");
+    expect(items[0]).toHaveTextContent(POLICY_TAB.chipAdded);
     expect(items[1]).toHaveTextContent("registry.example.com: allows HEAD, GET within /z, /a. Any other request is refused.Added at start");
   });
 
@@ -506,18 +509,18 @@ describe("PolicySummary: the Host rules row", () => {
 
 describe("PolicySummary — folders from your computer (local_folders)", () => {
   const WALLS = { deny_remote: true, deny_pull: true, max_push_mib: 512, max_pull_mib: 256, deny: ["*.pem", "secrets/"] };
-  const LABEL = "Folders from your computer";
+  const LABEL = RUN_COMPUTER_FOLDER.TITLE;
   const spec = (local_folders: unknown) =>
     ({ workspace_mounts: [{ source: "/srv/reference", target: "/data", read_only: true }], local_folders }) as unknown as RunPolicySpec;
   const unit = { layer: "unit", name: "Platform", locked: true };
 
   it("lists one line per wall after Folders from the host, with sizes in the console's byte form", () => {
     const { container } = render(<PolicySummary spec={spec(WALLS)} />);
-    const labels = within(section("Files and code")).getAllByText(/.+/, { selector: "dt" }).map((d) => d.textContent);
+    const labels = within(section(SUMMARY.files)).getAllByText(/.+/, { selector: "dt" }).map((d) => d.textContent);
     expect(labels).toEqual(["Folders from the host", LABEL]);
-    expect(row("Files and code", LABEL)).toHaveTextContent(
+    expect(row(SUMMARY.files, LABEL)).toHaveTextContent(
       "Not allowed for a run on another machine" +
-        "Changes in the sandbox don't sync back to your computer" +
+        LOCAL_FOLDERS.DENY_PULL +
         "Sends up to 512.0 MB per session" +
         "Brings back up to 256.0 MB per session" +
         "Skipped by wardyn sync and the runner" +
@@ -525,19 +528,19 @@ describe("PolicySummary — folders from your computer (local_folders)", () => {
     );
     expect(container).not.toHaveTextContent("local_folders");
     expect(container).not.toHaveTextContent(/never synced/i);
-    expect(screen.queryByRole("heading", { name: "Other settings" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: POLICY_DOCUMENT.OTHER_SETTINGS })).toBeNull();
   });
 
   it("a draft has no layers, so its lines carry no chip", () => {
     render(<PolicySummary spec={spec(WALLS)} />);
-    expect(within(row("Files and code", LABEL)).queryByText("Locked")).toBeNull();
-    expect(within(row("Files and code", LABEL)).queryByText("Wardyn boundary")).toBeNull();
+    expect(within(row(SUMMARY.files, LABEL)).queryByText("Locked")).toBeNull();
+    expect(within(row(SUMMARY.files, LABEL)).queryByText("Wardyn boundary")).toBeNull();
   });
 
   it("walls one locked unit set share one chip pair, on the first line", () => {
     const layers = { deny_remote: unit, deny_pull: unit, max_push_mib: unit };
     render(<PolicySummary spec={spec({ deny_remote: true, deny_pull: true, max_push_mib: 512, deny: ["*.pem", "secrets/"] })} facts={{ localFolderLayers: layers }} />);
-    const cell = row("Files and code", LABEL);
+    const cell = row(SUMMARY.files, LABEL);
     expect(within(cell).getAllByText("Platform walls")).toHaveLength(1);
     expect(within(cell).getAllByText("Locked")).toHaveLength(1);
     expect(within(cell).getByText("Platform walls").closest("li")).toHaveTextContent("Not allowed for a run on another machine");
@@ -546,7 +549,7 @@ describe("PolicySummary — folders from your computer (local_folders)", () => {
   it("each wall names its own layer, so one row can show two", () => {
     const layers = { max_push_mib: { layer: "boundary" }, max_pull_mib: unit };
     render(<PolicySummary spec={spec({ max_push_mib: 512, max_pull_mib: 256 })} facts={{ localFolderLayers: layers }} />);
-    const cell = row("Files and code", LABEL);
+    const cell = row(SUMMARY.files, LABEL);
     expect(within(cell).getByText("Wardyn boundary").closest("li")).toHaveTextContent("Sends up to 512.0 MB per session");
     expect(within(cell).getByText("Platform walls").closest("li")).toHaveTextContent("Brings back up to 256.0 MB per session");
     expect(within(cell).getAllByText("Locked")).toHaveLength(1);
@@ -554,12 +557,12 @@ describe("PolicySummary — folders from your computer (local_folders)", () => {
 
   it("a wall the run's own policy set says so", () => {
     render(<PolicySummary spec={spec({ deny_pull: true })} facts={{ localFolderLayers: { deny_pull: { layer: "member" } } }} />);
-    expect(within(row("Files and code", LABEL)).getByText("This run's policy")).toBeInTheDocument();
+    expect(within(row(SUMMARY.files, LABEL)).getByText("This run's policy")).toBeInTheDocument();
   });
 
   it("shows no row for walls that set nothing", () => {
     render(<PolicySummary spec={spec({})} />);
-    expect(within(section("Files and code")).queryByText(LABEL)).toBeNull();
-    expect(screen.queryByRole("heading", { name: "Other settings" })).toBeNull();
+    expect(within(section(SUMMARY.files)).queryByText(LABEL)).toBeNull();
+    expect(screen.queryByRole("heading", { name: POLICY_DOCUMENT.OTHER_SETTINGS })).toBeNull();
   });
 });

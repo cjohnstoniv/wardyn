@@ -10,7 +10,7 @@ import userEvent from "@testing-library/user-event";
 import type { RunPolicySpec } from "../../lib/types";
 import { ADO_CAPABILITIES } from "../../lib/ado-capabilities";
 import { ADO_ACCESS } from "../../lib/ado-access-copy";
-import { ADO_ENTRA_EDITOR } from "../../lib/workspace-providers-copy";
+import { ADO_ENTRA_EDITOR, ADO_CAP_COPY } from "../../lib/workspace-providers-copy";
 import { ADOCapabilitiesSection } from "./policy-ado-capabilities";
 
 const BASE: RunPolicySpec = {
@@ -75,7 +75,7 @@ describe("ADOCapabilitiesSection — the mock's “Azure DevOps access” sectio
   it("writes the checked set in catalogue order, and drops the key when nothing is checked", async () => {
     const seen: RunPolicySpec[] = [];
     render(<Harness initial={BASE} seen={seen} ceiling={CEILING} />);
-    const picks = ["View projects & teams", "Contribute to pull requests", "Read code", "Push to the run's own branch"];
+    const picks = ["View projects & teams", ADO_CAP_COPY.pr.name, "Read code", ADO_CAP_COPY.code_write.name];
     for (const name of picks) await userEvent.click(box(name));
     expect(seen.at(-1)?.azure_devops_capabilities).toEqual(["code_read", "code_write", "pr", "project_read"]);
     for (const name of picks) await userEvent.click(box(name));
@@ -115,7 +115,7 @@ describe("ADOCapabilitiesSection — the mock's “Azure DevOps access” sectio
     }
     unmount();
     render(<Harness initial={BASE} seen={[]} ceiling={["pr_create", "pr_vote", "pr_complete"]} />);
-    expect(box("Contribute to pull requests").closest("li")).not.toHaveAttribute("title");
+    expect(box(ADO_CAP_COPY.pr.name).closest("li")).not.toHaveAttribute("title");
   });
 
   it("lets a stored policy's off-ceiling capability be taken out, never put back", async () => {

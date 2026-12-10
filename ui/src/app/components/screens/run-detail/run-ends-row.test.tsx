@@ -13,6 +13,7 @@ import { makeRun } from "../../../../test/factories";
 import type { RunDetail } from "../../../lib/types";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { RunEndsControls, weekdayClock } from "./run-ends-row";
+import { ENDS_CAPPED_LOOSENED } from "../../wardyn/copy/run-lifetime";
 
 const setRunEndAndWaitMock = vi.fn();
 vi.mock("../../../lib/api/runs", () => ({
@@ -196,7 +197,7 @@ describe("RunEndsControls — Extend", () => {
     await pickEnds(/As far as allowed \(30 days\)/);
     await waitFor(() =>
       expect(toastWarningMock).toHaveBeenCalledWith(
-        "Your admin loosened this after the run started. Start a new run to get the new limit.",
+        ENDS_CAPPED_LOOSENED,
       ),
     );
     expect(toastWarningMock).not.toHaveBeenCalledWith(expect.stringMatching(/as far as your admin allows/));

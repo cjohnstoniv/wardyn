@@ -32,6 +32,7 @@ import { HttpError } from "../../../../lib/api/core";
 import { OperatorProvider } from "../../../wardyn/operator-context";
 import { entry, pool, remoteRunner, selfRunner } from "./pool-test-fixtures";
 import { PoolsTab } from "./pools-tab";
+import { POOLS, MY_POOLS, POOL_DRAWER } from "../../../wardyn/copy/runner-pools";
 
 const GENERAL = pool({ id: "p-gen", name: "General", limits: { barriers: ["CC1", "CC2", "CC3"], max_concurrent_runs: 10 } });
 const CI = pool();
@@ -85,7 +86,7 @@ describe("Pools tab", () => {
     const org = within(orgTable());
     expect(org.getAllByRole("row")).toHaveLength(4);
     expect(org.getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Pool", "Allows", "Runners", "State", ""]);
-    expect(org.getAllByText("Interactive and background").length).toBeGreaterThan(0);
+    expect(org.getAllByText(POOLS.RUN_TYPES_BOTH).length).toBeGreaterThan(0);
     expect(org.getByText("Pool limits: 10 runs maximum")).toBeInTheDocument();
     expect(org.getAllByText("6 running · 2 waiting")).toHaveLength(3);
     expect(org.getAllByText("eu-cluster")).toHaveLength(2);
@@ -152,14 +153,14 @@ describe("Pools tab", () => {
   it("shows a failed read with Retry, and Retry reads again", async () => {
     listMock.mockRejectedValueOnce(new Error("boom"));
     renderTab();
-    expect(await screen.findByText("Couldn't load pools")).toBeInTheDocument();
+    expect(await screen.findByText(POOLS.ERROR_TITLE)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("table", { name: "Organisation pools" })).toBeInTheDocument();
     expect(listMock).toHaveBeenCalledTimes(2);
   });
 
   it("shows the server's own sentence when pools are unavailable (501)", async () => {
-    listMock.mockRejectedValue(new HttpError(501, "This server does not manage runner pools yet.", "runner_pools_unavailable"));
+    listMock.mockRejectedValue(new HttpError(501, MY_POOLS.UNAVAILABLE, "runner_pools_unavailable"));
     renderTab();
     expect(await screen.findByText("Runner pools are unavailable")).toBeInTheDocument();
     expect(screen.getByText(/This server does not manage runner pools yet\./)).toBeInTheDocument();
@@ -211,7 +212,7 @@ describe("Pools tab", () => {
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await userEvent.click(within(orgTable()).getByRole("button", { name: "General" }));
-    expect(await screen.findByRole("dialog")).toHaveTextContent("This is the organisation default.");
+    expect(await screen.findByRole("dialog")).toHaveTextContent(POOL_DRAWER.IS_DEFAULT);
   });
 
   // The list grows with people, so the per-pool reads are bounded: every pool once when the tab opens, and

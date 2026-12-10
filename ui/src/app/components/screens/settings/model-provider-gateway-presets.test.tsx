@@ -40,7 +40,7 @@ const CORP: ModelProvider = {
   extra_headers: [{ name: "X-Portkey-Provider", value: "anthropic" }],
   harnesses: [{ harness: "claude-code", path: "/anthropic" }],
 };
-const ANTHROPIC: ModelProvider = { id: "anthropic-api-key", uid: "u-2", name: "Anthropic API key", kind: "anthropic_api_key", harnesses: [{ harness: "claude-code" }] };
+const ANTHROPIC: ModelProvider = { id: "anthropic-api-key", uid: "u-2", name: MODEL_PROVIDERS.KIND.anthropic_api_key, kind: "anthropic_api_key", harnesses: [{ harness: "claude-code" }] };
 
 const list = (providers: ModelProvider[] = []): ModelProvidersList => ({ providers: { providers }, etag: '"e1"', connected: {} });
 

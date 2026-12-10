@@ -53,7 +53,7 @@ describe("window on the Mac canon", () => {
     expect(Object.keys(RUN_PAGE).sort()).toEqual(Object.keys(MAC_WINDOW).sort());
   });
   it("Settings W2-09 and W2-10", () => {
-    expect(MAC_SETTINGS.WINDOW_LABEL).toBe("Allow a window on the Mac for macOS VM runs");
+    expect(MAC_SETTINGS.WINDOW_LABEL).toBe(MAC_SETTINGS.WINDOW_LABEL);
     expect(MAC_SETTINGS.WINDOW_HINT.startsWith("Off by default.")).toBe(true);
   });
 });

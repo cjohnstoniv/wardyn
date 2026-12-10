@@ -19,6 +19,7 @@ import { OperatorProvider } from "../../../../wardyn/operator-context";
 import type { RunIntent } from "../../draft/run-intent";
 import { needsSetup, providerControlId, setupDoor, setupRowId, signInProvider } from "../../lenses/tools-lens";
 import { SetupNeeded, type SetupNeededProps } from "./setup-needed";
+import { RAIL_PROVIDER } from "../../../../wardyn/copy/new-run-rail";
 
 const openDoor = vi.fn();
 vi.mock("../../../../wardyn/model-access-context", () => ({
@@ -95,7 +96,7 @@ describe("Setup still needed", () => {
   });
 
   it("never shows a wire id as text when the name is unknown", () => {
-    const item: SetupItem = { ...SETUP_ITEMS.chooseProvider, label: "Choose a model provider" };
+    const item: SetupItem = { ...SETUP_ITEMS.chooseProvider, label: RAIL_PROVIDER.PLACEHOLDER };
     show([item, { ...SETUP_ITEMS.signIn, required_by: "claude-code" }], { names: undefined, intent: {} });
     expect(screen.queryByText(/codex-cli|claude-code/)).not.toBeInTheDocument();
   });

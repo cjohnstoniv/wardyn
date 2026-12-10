@@ -64,8 +64,10 @@ import { PollPauseContext } from "../../../lib/use-poll";
 import { aheadByHours } from "../../../lib/test-clock";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { MyRunnerCard } from "./my-runner-card";
-import { MY_POOLS } from "../../wardyn/copy/runner-pools";
+import { MY_POOLS, POOLS } from "../../wardyn/copy/runner-pools";
 import { setField } from "../../../../test/set-field";
+import { ADD_COMPUTER } from "../../wardyn/copy/add-computer";
+import { MY_RUNNER } from "../../wardyn/copy/runners";
 
 const FULL = "SHA256:3Jd1d8XqTHEWHOLEFINGERPRINTVALUEk2Q9";
 const ABBREV = "SHA256:3Jd1d8…k2Q9";
@@ -181,7 +183,7 @@ describe("My runner card: Add this computer and the 5 second poll", () => {
     const user = userEvent.setup();
     renderCard();
     await expand(user);
-    const block = await screen.findByRole("heading", { name: "Add this computer" });
+    const block = await screen.findByRole("heading", { name: ADD_COMPUTER.TITLE });
     const poolsHeading = await screen.findByText("My pools");
     expect(!!(poolsHeading.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     expect(screen.queryByRole("button", { name: "Register a runner" })).toBeNull();
@@ -216,7 +218,7 @@ describe("My runner card: Add this computer and the 5 second poll", () => {
       const user = userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTime(ms) });
       renderCard();
       await expand(user);
-      await screen.findByRole("heading", { name: "Add this computer" });
+      await screen.findByRole("heading", { name: ADD_COMPUTER.TITLE });
       const reads = listMineMock.mock.calls.length;
       listMineMock.mockResolvedValue([CLAIMED, runner({ id: "r-second", name: "desk-2" })]);
       await act(async () => {
@@ -238,7 +240,7 @@ describe("My runner card: Add this computer and the 5 second poll", () => {
       const user = userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTime(ms) });
       renderCard("", false, true);
       await expand(user);
-      await screen.findByRole("heading", { name: "Add this computer" });
+      await screen.findByRole("heading", { name: ADD_COMPUTER.TITLE });
       const reads = listMineMock.mock.calls.length;
       await act(async () => {
         vi.advanceTimersByTime(30_000);
@@ -256,7 +258,7 @@ describe("My runner card: Add this computer and the 5 second poll", () => {
       const user = userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTime(ms) });
       renderCard();
       await expand(user);
-      await screen.findByRole("heading", { name: "Add this computer" });
+      await screen.findByRole("heading", { name: ADD_COMPUTER.TITLE });
       const reads = listMineMock.mock.calls.length;
       listMineMock.mockResolvedValue([CLAIMED]);
       await act(async () => {
@@ -264,7 +266,7 @@ describe("My runner card: Add this computer and the 5 second poll", () => {
       });
       await waitFor(() => expect(listMineMock.mock.calls.length).toBeGreaterThan(reads));
       expect(await screen.findByText("laptop-7", { selector: "h4" })).toBeInTheDocument();
-      expect(screen.queryByText("You haven't registered a runner.")).toBeNull();
+      expect(screen.queryByText(MY_RUNNER.NO_RUNNER)).toBeNull();
     } finally {
       vi.useRealTimers();
     }
@@ -482,19 +484,19 @@ describe("My pools", () => {
   });
 
   it("says so when the server manages no pools, and offers Retry when the pools can't be read", async () => {
-    pools.list.mockRejectedValue(new HttpError(501, "This server does not manage runner pools yet.", "runner_pools_unavailable"));
+    pools.list.mockRejectedValue(new HttpError(501, MY_POOLS.UNAVAILABLE, "runner_pools_unavailable"));
     const user = userEvent.setup();
     const { unmount } = renderCard();
     await expand(user);
-    expect(await screen.findByText("This server does not manage runner pools yet.")).toBeInTheDocument();
+    expect(await screen.findByText(MY_POOLS.UNAVAILABLE)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Create a pool" })).toBeNull();
     unmount();
     pools.list.mockRejectedValueOnce(new HttpError(500, "boom")).mockResolvedValue({ pools: [] });
     renderCard();
     await expand(user);
-    expect(await screen.findByText("Couldn't load pools")).toBeInTheDocument();
+    expect(await screen.findByText(POOLS.ERROR_TITLE)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText("You haven't created a pool yet.")).toBeInTheDocument();
+    expect(await screen.findByText(MY_POOLS.EMPTY)).toBeInTheDocument();
   });
 });
 

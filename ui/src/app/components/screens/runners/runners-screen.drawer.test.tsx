@@ -71,7 +71,9 @@ import { OperatorProvider } from "../../wardyn/operator-context";
 import { RunnersScreen } from "./runners-screen";
 import { setField } from "../../../../test/set-field";
 import { holdExitAnimation } from "../../../../test/exit-animation";
-import { RUNNERS } from "../../wardyn/copy/runners";
+import { RUNNERS, RUNNER } from "../../wardyn/copy/runners";
+import { RUNNER_V6 } from "../../wardyn/copy/runner-pools";
+import { ADD_COMPUTER } from "../../wardyn/copy/add-computer";
 
 const ORG = "https://org.example.com";
 const NOW_ISO = () => aheadByHours(0);
@@ -268,10 +270,10 @@ describe("Admin -> Runners drawer and revoke", () => {
     renderScreen();
     await user.click(await screen.findByRole("button", { name: "desk-2" }));
     const drawer = await screen.findByRole("dialog");
-    expect(within(drawer).getAllByText("Not reported yet")).toHaveLength(3);
+    expect(within(drawer).getAllByText(RUNNER.NOT_REPORTED)).toHaveLength(3);
     expect(within(drawer).getByText("Not reported")).toBeInTheDocument();
-    expect(within(drawer).getByText("None — runs nothing")).toBeInTheDocument();
-    expect(within(drawer).queryByText("Disk not encrypted")).toBeNull();
+    expect(within(drawer).getByText(RUNNER_V6.IN_NO_POOL)).toBeInTheDocument();
+    expect(within(drawer).queryByText(RUNNER.DISK_NO)).toBeNull();
   });
 
   it("an unclaimed runner's drawer has the wait, the fingerprint and Revoke, and nothing reported", async () => {
@@ -346,7 +348,7 @@ describe("Admin -> Runners remote-hosted runner available to listed people", () 
     renderScreen();
     await user.click(await screen.findByRole("button", { name: "shared-docker" }));
     const drawer = await screen.findByRole("dialog");
-    const box = within(drawer).getByRole("checkbox", { name: "People can add this runner to their own user pools" });
+    const box = within(drawer).getByRole("checkbox", { name: RUNNER_V6.AVAILABLE_CHECK });
     expect(box).toBeChecked();
     expect(box).toBeDisabled();
     expect(within(drawer).getByText("Only the people, groups and roles an admin listed can add it. Change the list with wardyn runner remote people.")).toBeInTheDocument();
@@ -361,7 +363,7 @@ describe("Admin -> Runners tabs", () => {
     const user = userEvent.setup();
     renderScreen();
     await screen.findByRole("button", { name: "laptop-7" });
-    const strip = screen.getByRole("tablist", { name: "Runners sections" });
+    const strip = screen.getByRole("tablist", { name: RUNNER_V6.TABS_LABEL });
     expect(within(strip).getByRole("tab", { name: "Runners" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByTestId("page-header-description")).toHaveTextContent(RUNNERS.PAGE_LEDE);
     // The longer text moved word for word into a closed How runners work, which holds both tabs' purposes.
@@ -375,14 +377,14 @@ describe("Admin -> Runners tabs", () => {
     expect(await screen.findByTestId("pools-tab")).toHaveTextContent("open:none");
     expect(screen.getByTestId("page-header-description")).toHaveTextContent(RUNNERS.PAGE_LEDE);
     expect(screen.queryByRole("button", { name: "Create a registration token" })).toBeNull();
-    expect(screen.queryByRole("heading", { name: "Add this computer" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: ADD_COMPUTER.TITLE })).toBeNull();
   });
 
   it("Workload bindings is the third tab, and the address keeps it", async () => {
     const user = userEvent.setup();
     renderScreen();
     await screen.findByRole("button", { name: "laptop-7" });
-    const strip = screen.getByRole("tablist", { name: "Runners sections" });
+    const strip = screen.getByRole("tablist", { name: RUNNER_V6.TABS_LABEL });
     expect(within(strip).getAllByRole("tab").map((t) => t.textContent)).toEqual(["Runners", "Pools", "Workload bindings"]);
     await user.click(within(strip).getByRole("tab", { name: "Workload bindings" }));
     expect(await screen.findByTestId("bindings-tab")).toBeInTheDocument();
@@ -444,15 +446,15 @@ describe("Admin -> Runners tabs", () => {
 describe("Admin -> Runners: Managed install (MDM)", () => {
   // The token form is folded under the block's MDM title; opening it is the way to a token.
   const open = async (user: ReturnType<typeof userEvent.setup>) => {
-    const fold = (await screen.findByText("Managed install (MDM)")).closest("details") as HTMLDetailsElement;
-    if (!fold.open) await user.click(screen.getByText("Managed install (MDM)"));
+    const fold = (await screen.findByText(ADD_COMPUTER.MDM_TITLE)).closest("details") as HTMLDetailsElement;
+    if (!fold.open) await user.click(screen.getByText(ADD_COMPUTER.MDM_TITLE));
     expect(fold.open).toBe(true);
     return within(fold);
   };
 
   it("is folded until opened", async () => {
     renderScreen();
-    const fold = (await screen.findByText("Managed install (MDM)")).closest("details") as HTMLDetailsElement;
+    const fold = (await screen.findByText(ADD_COMPUTER.MDM_TITLE)).closest("details") as HTMLDetailsElement;
     expect(fold.open).toBe(false);
   });
 
@@ -574,11 +576,11 @@ describe("Admin -> Runners: Managed install (MDM)", () => {
     setField(mdm.getByRole("textbox"), "alice@example.com");
     await user.click(mdm.getByRole("button", { name: "Create token" }));
     await mdm.findByText("wdr_secret");
-    const strip = screen.getByRole("tablist", { name: "Runners sections" });
+    const strip = screen.getByRole("tablist", { name: RUNNER_V6.TABS_LABEL });
     await user.click(within(strip).getByRole("tab", { name: "Pools" }));
     expect(await screen.findByTestId("pools-tab")).toBeInTheDocument();
     // Hidden, not gone: nothing of it is reachable on Pools.
-    expect(screen.queryByRole("heading", { name: "Add this computer" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: ADD_COMPUTER.TITLE })).toBeNull();
     await user.click(within(strip).getByRole("tab", { name: "Runners" }));
     expect(await screen.findByText("wdr_secret")).toBeInTheDocument();
   });

@@ -135,7 +135,7 @@ describe("composed deny-list rows", { timeout: 20_000 }, () => {
     expect(screen.getByText(COMPONENTS_HINT_COMPOSED)).toBeInTheDocument();
     expect(screen.getByText(PROVIDERS_HINT_COMPOSED)).toBeInTheDocument();
     await userEvent.click(narrow(DENY_LISTS.COMPONENTS_LABEL));
-    expect(screen.getByLabelText(DENY_LISTS.COMPONENTS_LABEL)).toHaveAttribute("placeholder", "One id per line");
+    expect(screen.getByLabelText(DENY_LISTS.COMPONENTS_LABEL)).toHaveAttribute("placeholder", DENY_LISTS.PLACEHOLDER);
   });
 
   it("a bad list is refused under 'This list can't be saved', with the server's sentence under it", async () => {

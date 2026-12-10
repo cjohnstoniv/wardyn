@@ -10,6 +10,7 @@ import type { RunPolicySpec } from "../../../lib/types";
 import { toYaml } from "../yaml-block";
 import { PolicyDocument, PolicyDocumentView, type PolicyDocumentProps, type PolicyView } from "./policy-document";
 import { parseSpec, type PolicySourceFormat } from "./policy-source";
+import { POLICY_TAB } from "../../screens/run-detail/policy-tab-copy";
 
 const SPEC = { min_confinement_class: "CC2", allowed_domains: ["api.example.com"] } as unknown as RunPolicySpec;
 const YAML = "# who may reach what\nmin_confinement_class: CC2\nallowed_domains:\n  - api.example.com # model host\n";
@@ -154,7 +155,7 @@ describe("PolicyDocument — invalid, stale and hidden", () => {
   });
 
   it("says values are hidden above the raw views only", () => {
-    const note = "Values shown as <redacted> are hidden from you. Fill them in before using this as a policy.";
+    const note = POLICY_TAB.redacted;
     render(<Doc redacted />);
     expect(screen.queryByText(note)).toBeNull();
     press("YAML");

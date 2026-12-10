@@ -10,6 +10,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { AdminOlderLimitsCard } from "./admin-older-limits-card";
+import { RESTART_WITH_CURRENT_LIMITS } from "../../wardyn/copy/run-lifetime";
 
 const toastErrorMock = vi.fn();
 vi.mock("sonner", () => ({ toast: { error: (...a: unknown[]) => toastErrorMock(...a) } }));
@@ -53,7 +54,7 @@ async function openAndRestart() {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(0);
   });
-  fireEvent.click(screen.getByRole("button", { name: "Restart with current limits" }));
+  fireEvent.click(screen.getByRole("button", { name: RESTART_WITH_CURRENT_LIMITS }));
 }
 const advance = (ms: number) =>
   act(async () => {

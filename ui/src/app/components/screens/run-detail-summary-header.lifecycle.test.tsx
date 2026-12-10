@@ -30,6 +30,10 @@ import { PENDING_NO_DETAIL, STARTING_CONTAINER_CREATING, STARTING_UNSCHEDULABLE 
 import { setField } from "../../../test/set-field";
 import { END_RUN } from "../wardyn/copy/run-lifetime";
 import { shortTime } from "../../lib/format";
+import { ADO } from "../../lib/ado-entra-copy";
+import { RUNS_ROW_WORD } from "../wardyn/copy/runs-landing";
+import { RUN_MODE } from "../wardyn/copy";
+import { SERVICE_HEALTH } from "../wardyn/copy/run-service";
 
 // SummaryHeader now renders a "Runs" breadcrumb <Link> (react-router-dom),
 // which throws outside a Router context — wrap every render the same way
@@ -183,7 +187,7 @@ describe("SummaryHeader — state once, with a visible status sentence", () => {
     );
     expect(screen.getByText(waitingAdoConsent(2))).toBeInTheDocument();
     expect(waitingAdoConsent(2)).toMatch(/1 more waiting/);
-    expect(waitingAdoConsent(1)).toBe("Waiting for your Azure DevOps sign-in");
+    expect(waitingAdoConsent(1)).toBe(ADO.WAITING_ADO_MINE);
     expect(screen.queryByText(/AWS/)).not.toBeInTheDocument();
   });
 
@@ -590,7 +594,7 @@ describe("SummaryHeader — a scheduled run's badge", () => {
     expect(screen.queryByText("Queued")).toBeNull();
     cleanup();
     show(queued("owner_sign_in"));
-    expect(screen.getByText("Waiting for sign-in")).toBeInTheDocument();
+    expect(screen.getByText(RUNS_ROW_WORD.WAITING_SIGN_IN)).toBeInTheDocument();
   });
 
   it("keeps Queued for a run that waits for a slot", () => {
@@ -615,7 +619,7 @@ describe("SummaryHeader — a live service's badge", () => {
     show(svc());
     expect(screen.getByText("Unhealthy · 3 restarts").closest("span[class*='rounded']")?.className).toMatch(/warning/);
     expect(screen.queryByText("Running")).toBeNull();
-    expect(screen.queryByText("Interactive")).toBeNull();
+    expect(screen.queryByText(RUN_MODE.interactive.label)).toBeNull();
   });
 
   it("with Wardyn's check opted in, a missing check reading reads Starting inside the grace and Health unknown after it", () => {
@@ -625,7 +629,7 @@ describe("SummaryHeader — a live service's badge", () => {
     expect(screen.getByText("Starting")).toBeInTheDocument();
     cleanup();
     show(svc({ service: probe, service_status: healthy, created_at: aheadByHours(-2), admitted_at: aheadByHours(-2) }));
-    expect(screen.getByText("Health unknown")).toBeInTheDocument();
+    expect(screen.getByText(SERVICE_HEALTH.unknown.word)).toBeInTheDocument();
     cleanup();
     show(svc({ service_status: healthy, created_at: aheadByHours(-2), admitted_at: aheadByHours(-2) }));
     expect(screen.getByText("Healthy")).toBeInTheDocument();
@@ -638,7 +642,7 @@ describe("SummaryHeader — a live service's badge", () => {
     cleanup();
     // ten minutes past admission with no reading, the grace is over: renewal reads it as unknown
     show(svc({ service_status: undefined, created_at: aheadByHours(-0.2), admitted_at: aheadByHours(-0.2) }));
-    expect(screen.getByText("Health unknown")).toBeInTheDocument();
+    expect(screen.getByText(SERVICE_HEALTH.unknown.word)).toBeInTheDocument();
     expect(screen.queryByText("Starting")).not.toBeInTheDocument();
     cleanup();
     show(svc({ service: undefined, service_status: undefined }));

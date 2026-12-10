@@ -10,6 +10,8 @@ import { rowPresentation, isPausedRun, sectionRuns, isTopQuiet, nonAttentionRuns
 import { glyphKindFor } from "./row-glyph";
 import { runStateTone } from "../../wardyn/primitives";
 import { makeRun } from "../../../../test/factories";
+import { RUNS_ROW_WORD } from "../../wardyn/copy/runs-landing";
+import { ADO } from "../../../lib/ado-entra-copy";
 
 // Relative to the moment the suite runs, not a literal date (scripts/
 // check-fixture-dates.sh) — every case below offsets from this by a fixed
@@ -57,13 +59,13 @@ describe("rowPresentation — held approval (design.md §2.2 row 1)", () => {
     const r = run({ attention: { kind: "approval", by: "admin", pending: 1 } });
     expect(rowPresentation(r)).toMatchObject({
       hue: "amber",
-      word: "Waiting for an admin",
+      word: RUNS_ROW_WORD.WAITING_FOR_ADMIN,
       action: null,
       needsYou: false,
     });
     expect(rowPresentation(r)).toMatchObject({
       hue: "amber",
-      word: "Waiting for an admin",
+      word: RUNS_ROW_WORD.WAITING_FOR_ADMIN,
       action: null,
       needsYou: false,
     });
@@ -109,7 +111,7 @@ describe("rowPresentation — reauth / ado_consent (design.md §2.2 rows 2-3)", 
 
   it("ado_consent mirrors reauth with the Azure DevOps sentence", () => {
     const r = run({ attention: { kind: "ado_consent", by: "you", pending: 1 } });
-    expect(rowPresentation(r).word).toBe("Waiting for your Azure DevOps sign-in");
+    expect(rowPresentation(r).word).toBe(ADO.WAITING_ADO_MINE);
   });
 });
 
@@ -287,7 +289,7 @@ describe("rowPresentation — RL-15: the board's own ends-soon warning (design.m
 
 describe("glyphKindFor — the shape half of the colour/glyph rule", () => {
   it("every needs-you kind (amber) gets the same 'need' disc, regardless of underlying state", () => {
-    expect(glyphKindFor("amber", "Waiting for an admin", "RUNNING")).toBe("need");
+    expect(glyphKindFor("amber", RUNS_ROW_WORD.WAITING_FOR_ADMIN, "RUNNING")).toBe("need");
   });
   it("Failed is the only 'fail' glyph", () => {
     expect(glyphKindFor("red", "Failed", "FAILED")).toBe("fail");
@@ -499,12 +501,12 @@ describe("rowPresentation — a scheduled run", () => {
 
   it("says Waiting for sign-in once due, amber, with the Sign in action", () => {
     const p = rowPresentation(run({ state: "QUEUED" as RunState, queue: q("owner_sign_in") }), false);
-    expect(p).toMatchObject({ hue: "amber", word: "Waiting for sign-in", action: "sign-in", needsYou: true });
+    expect(p).toMatchObject({ hue: "amber", word: RUNS_ROW_WORD.WAITING_SIGN_IN, action: "sign-in", needsYou: true });
     expect(glyphKindFor(p.hue, p.word, "QUEUED")).toBe("need");
   });
 
   it("offers the Admin view no button on either", () => {
     expect(rowPresentation(run({ state: "QUEUED" as RunState, queue: q("scheduled") }), true)).toMatchObject({ word: "Scheduled", action: null });
-    expect(rowPresentation(run({ state: "QUEUED" as RunState, queue: q("owner_sign_in") }), true)).toMatchObject({ word: "Waiting for sign-in", action: null, needsYou: false });
+    expect(rowPresentation(run({ state: "QUEUED" as RunState, queue: q("owner_sign_in") }), true)).toMatchObject({ word: RUNS_ROW_WORD.WAITING_SIGN_IN, action: null, needsYou: false });
   });
 });

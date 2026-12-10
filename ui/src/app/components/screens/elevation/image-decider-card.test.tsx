@@ -21,6 +21,7 @@ vi.mock("sonner", () => ({ toast: { success: (...a: unknown[]) => toastSuccess(.
 import { HttpError } from "../../../lib/api/core";
 import { aheadByHours } from "../../../lib/test-clock";
 import { ImageDeciderCard } from "./image-decider-card";
+import { APPROVALS } from "../../../lib/approvals-copy";
 
 const PERSON = "dana.reyes@acme.example";
 const NAME = "ghcr.io/acme/build-tools";
@@ -154,7 +155,7 @@ describe("ImageDeciderCard: deciding", () => {
     expect(onDone).not.toHaveBeenCalled();
     approve.resolve({});
     await vi.waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
-    expect(toastSuccess).toHaveBeenCalledWith("Request approved");
+    expect(toastSuccess).toHaveBeenCalledWith(APPROVALS.TOAST_APPROVED);
   });
 
   it("Deny calls reject with the id and an empty reason, says so and finishes", async () => {
@@ -163,7 +164,7 @@ describe("ImageDeciderCard: deciding", () => {
     await userEvent.click(screen.getByRole("button", { name: /Deny/ }));
     expect(rejectMock).toHaveBeenCalledWith("i1", "");
     await vi.waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
-    expect(toastSuccess).toHaveBeenCalledWith("Request denied");
+    expect(toastSuccess).toHaveBeenCalledWith(APPROVALS.TOAST_DENIED);
   });
 
   it("both buttons are off while a decision is in flight", async () => {
@@ -182,14 +183,14 @@ describe("ImageDeciderCard: refusals", () => {
   const stale =
     "the target, or the deployment default, has changed since this change was proposed: it was not applied and is now stale; propose it again";
   const cases: Array<{ name: string; button: RegExp; status: number; reason: string; sentence: string; title: string }> = [
-    { name: "stale", button: /Approve/, status: 409, reason: "governance_change_stale", sentence: stale, title: "Couldn't approve this request" },
+    { name: "stale", button: /Approve/, status: 409, reason: "governance_change_stale", sentence: stale, title: APPROVALS.TOAST_APPROVE_FAILED },
     {
       name: "no longer pending",
       button: /Deny/,
       status: 409,
       reason: "governance_change_not_pending",
       sentence: "this change is no longer pending (applied)",
-      title: "Couldn't deny this request",
+      title: APPROVALS.TOAST_DENY_FAILED,
     },
     {
       name: "outside your units",
@@ -197,7 +198,7 @@ describe("ImageDeciderCard: refusals", () => {
       status: 403,
       reason: "unit_scope_denied",
       sentence: "this is outside the units you administer",
-      title: "Couldn't approve this request",
+      title: APPROVALS.TOAST_APPROVE_FAILED,
     },
     {
       name: "not found",
@@ -205,7 +206,7 @@ describe("ImageDeciderCard: refusals", () => {
       status: 404,
       reason: "governance_change_not_found",
       sentence: "governance change not found",
-      title: "Couldn't approve this request",
+      title: APPROVALS.TOAST_APPROVE_FAILED,
     },
   ];
   for (const c of cases) {

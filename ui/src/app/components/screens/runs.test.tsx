@@ -36,6 +36,7 @@ import { CC_META } from "../wardyn/cc-meta";
 import { baseStatus } from "../../lib/test-fixtures";
 import { STATES } from "../wardyn/states";
 import { HttpError } from "../../lib/api/core";
+import { RUNS_INCLUDE_KILLED } from "../wardyn/copy/runs-landing";
 
 const run = (over: Partial<AgentRun> = {}): AgentRun => ({
   id: "run-1",
@@ -329,7 +330,7 @@ describe("RunsScreen — page states (design.md §2.1)", () => {
       hiddenOlder: 0,
       hiddenKilled: 0,
     });
-    fireEvent.click(screen.getByRole("button", { name: "Include killed" }));
+    fireEvent.click(screen.getByRole("button", { name: RUNS_INCLUDE_KILLED }));
     await screen.findByText("Killed 2 days ago");
     await waitFor(() =>
       expect(listRunsFilteredMock).toHaveBeenLastCalledWith(expect.objectContaining({ includeKilled: true })),

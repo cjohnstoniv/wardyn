@@ -14,7 +14,7 @@ import {
   CC_MATRIX_WHERE,
   CC_META,
 } from "../../wardyn/cc-meta";
-import { BTN, RESIDUAL_PREFIX } from "../../wardyn/copy";
+import { BTN, RESIDUAL_PREFIX, STATUS_LABEL } from "../../wardyn/copy";
 import { CC_ORDER } from "../../../lib/types";
 import { baseStatus as sharedBaseStatus } from "../../../lib/test-fixtures";
 import { TIER_GUIDES } from "./setup-guide";
@@ -199,7 +199,7 @@ describe("EnvironmentStep — matrix-as-picker", () => {
     // Phrase unique to the incompatible-reason paragraph (the CC3 mechanism row
     // also mentions /dev/kvm, so match the reason's own wording).
     expect(screen.getByText(/doesn't expose \/dev\/kvm/)).toBeInTheDocument();
-    expect(screen.getByText("Incompatible here")).toBeInTheDocument();
+    expect(screen.getByText(STATUS_LABEL.incompatible)).toBeInTheDocument();
   });
 
   it("(7) a ready tier shows the substrate it runs as", () => {
@@ -645,7 +645,7 @@ describe("EnvironmentStep — k8s rows (prompt-v4)", () => {
           platform: { os: "linux", wsl: false, kvm: false },
         }),
       });
-      expect(screen.queryByText("Incompatible here")).not.toBeInTheDocument();
+      expect(screen.queryByText(STATUS_LABEL.incompatible)).not.toBeInTheDocument();
       expect(screen.queryByText(/doesn't expose \/dev\/kvm/)).not.toBeInTheDocument();
       const vault = screen.getByRole("radio", { name: /Vault/ });
       expect(within(vault.closest("th")!).getByRole("button", { name: BTN.showSetupCommand })).toBeInTheDocument();

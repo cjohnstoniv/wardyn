@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { DataOutCard } from "./data-out-card";
+import { DATA_OUT } from "../../wardyn/copy/data-out";
 
 type Value = "allowed" | "review" | "blocked" | undefined;
 
@@ -20,7 +21,7 @@ function renderCard(value: Value, locks: string[] = [], over: { disabled?: boole
   return { onChange, onLocksChange };
 }
 
-const row = () => screen.getByRole("group", { name: "Content leaving a run" });
+const row = () => screen.getByRole("group", { name: DATA_OUT.BOUNDARY_ROW });
 const checked = () => within(row()).getByRole("radio", { checked: true }).getAttribute("value");
 
 describe("DataOutCard", () => {

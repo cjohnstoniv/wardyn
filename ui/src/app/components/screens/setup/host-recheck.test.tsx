@@ -7,6 +7,7 @@ import { describe, it, expect, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HostRecheck } from "./host-recheck";
+import { HOST_CARD } from "../../wardyn/copy/host-card";
 
 describe("HostRecheck", () => {
   const user = userEvent.setup({ pointerEventsCheck: 0 });
@@ -14,9 +15,9 @@ describe("HostRecheck", () => {
   // lastCheckedLabel arrives as a full fragment ("Checked just now" / "Last checked 10:02"), so the control must not
   // prefix its own words, and (#2847) must not name a "Host status" it never showed.
   it("carries the last-checked label in an aria-live=polite region, with no 'Host status' words", () => {
-    const { container } = render(<HostRecheck checking={false} lastCheckedLabel="Checked just now" onRecheck={vi.fn()} />);
+    const { container } = render(<HostRecheck checking={false} lastCheckedLabel={HOST_CARD.CHECKED_JUST_NOW} onRecheck={vi.fn()} />);
     const live = container.querySelector('[aria-live="polite"]');
-    expect(live).toHaveTextContent("Checked just now");
+    expect(live).toHaveTextContent(HOST_CARD.CHECKED_JUST_NOW);
     expect(container).not.toHaveTextContent(/host status/i);
     expect(live).not.toHaveTextContent(/last checked/i);
   });
@@ -31,15 +32,15 @@ describe("HostRecheck", () => {
 
   it("Re-check click calls onRecheck", async () => {
     const onRecheck = vi.fn();
-    render(<HostRecheck checking={false} lastCheckedLabel="Checked just now" onRecheck={onRecheck} />);
+    render(<HostRecheck checking={false} lastCheckedLabel={HOST_CARD.CHECKED_JUST_NOW} onRecheck={onRecheck} />);
     await user.click(screen.getByRole("button", { name: /re-check/i }));
     expect(onRecheck).toHaveBeenCalledTimes(1);
   });
 
   it("checking state shows the in-flight label and disables the Re-check button", () => {
-    render(<HostRecheck checking={true} lastCheckedLabel="Checked just now" onRecheck={vi.fn()} />);
+    render(<HostRecheck checking={true} lastCheckedLabel={HOST_CARD.CHECKED_JUST_NOW} onRecheck={vi.fn()} />);
     expect(screen.getByText(/checking wardyn.s setup/i)).toBeInTheDocument();
-    expect(screen.queryByText("Checked just now")).not.toBeInTheDocument();
+    expect(screen.queryByText(HOST_CARD.CHECKED_JUST_NOW)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /re-check/i })).toBeDisabled();
   });
 });

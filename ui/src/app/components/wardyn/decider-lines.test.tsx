@@ -48,9 +48,9 @@ describe("deciderPhrase", () => {
   });
   it("names the other entries the same on either card", () => {
     for (const own of [true, false]) {
-      expect(deciderPhrase("unit_admins", own)).toBe("admins of this unit");
+      expect(deciderPhrase("unit_admins", own)).toBe(DECIDERS_INBOX.UNIT_ADMINS);
       expect(deciderPhrase("group:eng-leads", own)).toBe("the eng-leads group");
-      expect(deciderPhrase("security", own)).toBe("a security admin");
+      expect(deciderPhrase("security", own)).toBe(DECIDERS_INBOX.SECURITY);
     }
   });
   it("passes an entry the console does not know through as sent", () => {
@@ -130,16 +130,16 @@ describe("RequestedByRow", () => {
 
 describe("basisSentence", () => {
   it("has one sentence per basis", () => {
-    expect(basisSentence("owner")).toBe("Decided as the run's owner");
+    expect(basisSentence("owner")).toBe(DECIDERS_INBOX.BASIS_OWNER);
     expect(basisSentence("group:eng-leads")).toBe("Decided as a member of the eng-leads group");
-    expect(basisSentence("security")).toBe("Decided as a security admin");
-    expect(basisSentence("policy")).toBe("Decided by an approval rule, not a person");
-    expect(basisSentence("admin_token")).toBe("Decided with the admin token");
+    expect(basisSentence("security")).toBe(DECIDERS_INBOX.BASIS_SECURITY);
+    expect(basisSentence("policy")).toBe(DECIDERS_INBOX.BASIS_POLICY);
+    expect(basisSentence("admin_token")).toBe(DECIDERS_INBOX.BASIS_ADMIN_TOKEN);
   });
   it("names the unit for unit_admin:<id> when the name is known, else falls back", () => {
     expect(basisSentence("unit_admin:u1", { u1: "Payments" })).toBe("Decided as an admin of Payments");
-    expect(basisSentence("unit_admin:u1", { u2: "Other" })).toBe("Decided as a unit admin");
-    expect(basisSentence("unit_admin:u1")).toBe("Decided as a unit admin");
+    expect(basisSentence("unit_admin:u1", { u2: "Other" })).toBe(DECIDERS_INBOX.BASIS_UNIT_ADMIN);
+    expect(basisSentence("unit_admin:u1")).toBe(DECIDERS_INBOX.BASIS_UNIT_ADMIN);
   });
   it("says nothing for an absent or unknown basis", () => {
     expect(basisSentence(undefined)).toBeNull();

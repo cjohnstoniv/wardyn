@@ -10,6 +10,7 @@ import { CHANGE_REVIEW } from "../../../lib/change-review-copy";
 import type { ChangeImpact, ChangeReview, GovernanceChange, HeldBecause } from "../../../lib/types";
 import { aheadByHours } from "../../../lib/test-clock";
 import { ImpactSection, RawDiffSection, RiskChip, RiskSection, VerdictBlock, VerdictChip } from "./change-review-sections";
+import { BOUNDARY_DRY_RUN } from "../../../lib/boundary-copy";
 
 function change(review?: ChangeReview, over: Partial<GovernanceChange> = {}): GovernanceChange {
   return {
@@ -200,7 +201,7 @@ describe("ImpactSection", () => {
       />,
     );
     const boundary = screen.getByTestId("change-impact-boundary");
-    expect(within(boundary).getByText("No existing policies would change")).toBeInTheDocument();
+    expect(within(boundary).getByText(BOUNDARY_DRY_RUN.NO_POLICY_CHANGE)).toBeInTheDocument();
     expect(within(boundary).queryByText("No change")).toBeNull();
   });
 

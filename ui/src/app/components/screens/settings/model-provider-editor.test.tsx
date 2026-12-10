@@ -74,7 +74,7 @@ const BEDROCK: ModelProvider = {
 const SUBSCRIPTION: ModelProvider = {
   id: "claude-subscription",
   uid: "u-4",
-  name: "Claude subscription",
+  name: MODEL_PROVIDERS.KIND.anthropic_subscription,
   kind: "anthropic_subscription",
   harnesses: [{ harness: "claude-code" }],
 };
@@ -416,7 +416,7 @@ describe("E4 — a new Claude subscription provider (#538)", () => {
     const [p] = putBody().providers;
     expect(p).toMatchObject({
       id: "claude-subscription",
-      name: "Claude subscription",
+      name: MODEL_PROVIDERS.KIND.anthropic_subscription,
       kind: "anthropic_subscription",
       base_url: undefined,
       auth: undefined,

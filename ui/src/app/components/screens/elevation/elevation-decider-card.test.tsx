@@ -21,6 +21,7 @@ vi.mock("sonner", () => ({ toast: { success: (...a: unknown[]) => toastSuccess(.
 import { HttpError } from "../../../lib/api/core";
 import { aheadByHours } from "../../../lib/test-clock";
 import { ElevationDeciderCard } from "./elevation-decider-card";
+import { APPROVALS } from "../../../lib/approvals-copy";
 
 function request(over: Partial<GovernanceRequest> = {}): GovernanceRequest {
   return {
@@ -125,7 +126,7 @@ describe("ElevationDeciderCard: deciding", () => {
     expect(onDone).not.toHaveBeenCalled();
     approve.resolve({});
     await vi.waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
-    expect(toastSuccess).toHaveBeenCalledWith("Request approved");
+    expect(toastSuccess).toHaveBeenCalledWith(APPROVALS.TOAST_APPROVED);
   });
 
   it("Deny calls reject with the id and no reason", async () => {
@@ -134,7 +135,7 @@ describe("ElevationDeciderCard: deciding", () => {
     await userEvent.click(screen.getByRole("button", { name: /Deny/ }));
     expect(rejectMock).toHaveBeenCalledWith("c1", "");
     await vi.waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
-    expect(toastSuccess).toHaveBeenCalledWith("Request denied");
+    expect(toastSuccess).toHaveBeenCalledWith(APPROVALS.TOAST_DENIED);
   });
 
   it("a failed approve is a toast with the server's sentence", async () => {
@@ -142,7 +143,7 @@ describe("ElevationDeciderCard: deciding", () => {
     const { onDone } = setup();
     await userEvent.click(screen.getByRole("button", { name: /Approve/ }));
     await vi.waitFor(() => expect(toastError).toHaveBeenCalledTimes(1));
-    expect(toastError).toHaveBeenCalledWith("Couldn't approve this request", { description: "That request was already decided." });
+    expect(toastError).toHaveBeenCalledWith(APPROVALS.TOAST_APPROVE_FAILED, { description: "That request was already decided." });
     // Refused or decided, the next read says whether the card stays.
     expect(onDone).toHaveBeenCalledTimes(1);
   });
@@ -152,6 +153,6 @@ describe("ElevationDeciderCard: deciding", () => {
     setup();
     await userEvent.click(screen.getByRole("button", { name: /Deny/ }));
     await vi.waitFor(() => expect(toastError).toHaveBeenCalledTimes(1));
-    expect(toastError).toHaveBeenCalledWith("Couldn't deny this request", { description: "You may not decide this request." });
+    expect(toastError).toHaveBeenCalledWith(APPROVALS.TOAST_DENY_FAILED, { description: "You may not decide this request." });
   });
 });

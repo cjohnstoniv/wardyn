@@ -13,6 +13,8 @@ const createMock = vi.fn();
 vi.mock("../../../lib/api/governance-requests", () => ({ requests: { list: vi.fn(), create: (...a: unknown[]) => createMock(...a) } }));
 
 import { RequestDialog } from "./request-dialog";
+import { IMG } from "../../wardyn/copy/image-request";
+import { ELEV } from "../../wardyn/copy/elevation";
 
 const payments: ElevationOffer = { unit_id: "u1", unit_name: "Payments", max_elevation: "4h" };
 
@@ -34,7 +36,7 @@ beforeEach(() => createMock.mockReset());
 describe("RequestDialog: both kinds offered", () => {
   it("opens on the kind asked for, with the choice in the image dialog", () => {
     setup({ initialKind: "image" });
-    expect(screen.getByText("New image request")).toBeInTheDocument();
+    expect(screen.getByText(IMG.TITLE)).toBeInTheDocument();
     const group = screen.getByRole("radiogroup", { name: "What do you need?" });
     expect(within(group).getAllByRole("radio").map((r) => r.closest("label")?.textContent)).toEqual(["Elevation", "Image"]);
     expect(kind("Image")).toBeChecked();
@@ -49,7 +51,7 @@ describe("RequestDialog: both kinds offered", () => {
 
   it("opens on Elevation with the choice in the elevation dialog", () => {
     setup({ initialKind: "elevation" });
-    expect(screen.getByText("New elevation request")).toBeInTheDocument();
+    expect(screen.getByText(ELEV.TITLE)).toBeInTheDocument();
     expect(screen.getByRole("radiogroup", { name: "What do you need?" })).toBeInTheDocument();
     expect(kind("Elevation")).toBeChecked();
   });
@@ -57,20 +59,20 @@ describe("RequestDialog: both kinds offered", () => {
   it("picking Elevation shows the elevation request fields, and Image brings the image field back", async () => {
     setup({ initialKind: "image" });
     await userEvent.click(kind("Elevation"));
-    expect(screen.getByText("New elevation request")).toBeInTheDocument();
-    expect(screen.queryByText("New image request")).toBeNull();
+    expect(screen.getByText(ELEV.TITLE)).toBeInTheDocument();
+    expect(screen.queryByText(IMG.TITLE)).toBeNull();
     expect(screen.getByRole("combobox", { name: "Unit" })).toHaveTextContent("Payments");
     expect(kind("Elevation")).toBeChecked();
     await userEvent.click(kind("Image"));
-    expect(screen.getByText("New image request")).toBeInTheDocument();
+    expect(screen.getByText(IMG.TITLE)).toBeInTheDocument();
     expect(screen.getByLabelText("Image", { selector: "textarea" })).toBeInTheDocument();
   });
 
   it("what was typed does not carry over to the other kind", async () => {
     setup({ initialKind: "image" });
-    await userEvent.type(screen.getByLabelText("Why do you need it?"), "for the build");
+    await userEvent.type(screen.getByLabelText(ELEV.REASON_LABEL), "for the build");
     await userEvent.click(kind("Elevation"));
-    expect(screen.getByLabelText("Why do you need it?")).toHaveValue("");
+    expect(screen.getByLabelText(ELEV.REASON_LABEL)).toHaveValue("");
   });
 
   it("starts from the kind it is asked for on each open", async () => {
@@ -78,7 +80,7 @@ describe("RequestDialog: both kinds offered", () => {
     await userEvent.click(kind("Elevation"));
     rerender({ open: false });
     rerender({ open: true, initialKind: "image" });
-    expect(screen.getByText("New image request")).toBeInTheDocument();
+    expect(screen.getByText(IMG.TITLE)).toBeInTheDocument();
     expect(kind("Image")).toBeChecked();
   });
 
@@ -87,7 +89,7 @@ describe("RequestDialog: both kinds offered", () => {
     const r = { id: "c1", kind: "image", deciders: [], expires_at: new Date().toISOString() } as unknown as GovernanceRequest;
     createMock.mockResolvedValueOnce(r);
     await userEvent.type(screen.getByLabelText("Image", { selector: "textarea" }), `x@sha256:${"a".repeat(64)}`);
-    await userEvent.type(screen.getByLabelText("Why do you need it?"), "for the build");
+    await userEvent.type(screen.getByLabelText(ELEV.REASON_LABEL), "for the build");
     await userEvent.click(screen.getByRole("button", { name: "Request image" }));
     await screen.findByText("Request sent");
     expect(onSent).toHaveBeenCalledWith(r);
@@ -103,7 +105,7 @@ describe("RequestDialog: a request that is out", () => {
     createMock.mockReturnValue(new Promise((done) => (answer = done)));
     setup({ initialKind });
     if (initialKind === "image") await userEvent.type(screen.getByLabelText("Image", { selector: "textarea" }), `x@sha256:${"a".repeat(64)}`);
-    await userEvent.type(screen.getByLabelText("Why do you need it?"), "for the build");
+    await userEvent.type(screen.getByLabelText(ELEV.REASON_LABEL), "for the build");
     await userEvent.click(screen.getByRole("button", { name: send }));
     expect(kind(other)).toBeDisabled();
     await userEvent.click(kind(other));
@@ -116,13 +118,13 @@ describe("RequestDialog: a request that is out", () => {
 describe("RequestDialog: one kind offered", () => {
   it("images only: the image dialog and no choice", () => {
     setup({ offers: [], imageOffered: true, initialKind: "image" });
-    expect(screen.getByText("New image request")).toBeInTheDocument();
+    expect(screen.getByText(IMG.TITLE)).toBeInTheDocument();
     expect(screen.queryByRole("radiogroup")).toBeNull();
   });
 
   it("elevation only: the elevation dialog and no choice", () => {
     setup({ offers: [payments], imageOffered: false, initialKind: "elevation" });
-    expect(screen.getByText("New elevation request")).toBeInTheDocument();
+    expect(screen.getByText(ELEV.TITLE)).toBeInTheDocument();
     expect(screen.queryByRole("radiogroup", { name: "What do you need?" })).toBeNull();
   });
 

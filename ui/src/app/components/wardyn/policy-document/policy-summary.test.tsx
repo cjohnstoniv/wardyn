@@ -7,6 +7,8 @@ import { describe, expect, it } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import type { RunPolicySpec } from "../../../lib/types";
 import { PolicySummary, specIsRedacted, type PolicyChangeMarks } from "./policy-summary";
+import { SUMMARY, POLICY_TAB, IP_LITERALS } from "../../screens/run-detail/policy-tab-copy";
+import { POLICY_DOCUMENT } from "../copy/policy-document";
 
 // Every key a RunPolicySpec has, each carrying something the Summary shows.
 const FULL = {
@@ -61,8 +63,8 @@ describe("PolicySummary — plain names for every key", () => {
       "Network",
       "Credentials",
       "Azure DevOps access",
-      "Files and code",
-      "Tools and pushes",
+      SUMMARY.files,
+      SUMMARY.tools,
       "Apps",
       "Limits",
     ]);
@@ -70,21 +72,21 @@ describe("PolicySummary — plain names for every key", () => {
     expect(row("Network", "Allowed hosts")).toHaveTextContent("api.example.comregistry.example.org");
     expect(row("Network", "Blocked hosts")).toHaveTextContent("blocked.example.net");
     expect(row("Network", "Any other host")).toHaveTextContent(
-      "Refused, then sent for approval" + "Held for up to 45 seconds while someone decides",
+      SUMMARY.refusedThenApproval + "Held for up to 45 seconds while someone decides",
     );
     expect(row("Network", "Holds at once")).toHaveTextContent("3");
     expect(row("Network", "Request types")).toHaveTextContent("GET, POST");
-    expect(row("Network", "Traffic checks")).toHaveTextContent("On");
+    expect(row("Network", SUMMARY.traffic)).toHaveTextContent("On");
     expect(row("Credentials", "Environment secret")).toHaveTextContent("registry-token");
-    expect(row("Files and code", "Folders from the host")).toHaveTextContent(
+    expect(row(SUMMARY.files, "Folders from the host")).toHaveTextContent(
       "/mnt/shared ← /srv/shared · Read-only" + "/mnt/out ← /srv/out",
     );
-    expect(row("Files and code", "Repositories")).toHaveTextContent("acme/api at main → work/api");
-    expect(row("Tools and pushes", "Tool rules")).toHaveTextContent("Bash — held" + "Read — allowed" + "Anything else is denied.");
-    expect(row("Tools and pushes", "Deny")).toHaveTextContent(".github/**");
-    expect(row("Tools and pushes", "Hold for review")).toHaveTextContent("payments/**");
+    expect(row(SUMMARY.files, "Repositories")).toHaveTextContent("acme/api at main → work/api");
+    expect(row(SUMMARY.tools, "Tool rules")).toHaveTextContent("Bash — held" + "Read — allowed" + "Anything else is denied.");
+    expect(row(SUMMARY.tools, "Deny")).toHaveTextContent(".github/**");
+    expect(row(SUMMARY.tools, "Hold for review")).toHaveTextContent("payments/**");
     // The fixture's one capability list holds no code_write: that forge only is named, the other keeps its branch line.
-    expect(row("Tools and pushes", "Pushes")).toHaveTextContent(/no pushes \(no write access\)/);
+    expect(row(SUMMARY.tools, "Pushes")).toHaveTextContent(/no pushes \(no write access\)/);
     expect(row("Apps", "UI apps")).toHaveTextContent("web → localhost:3000/app");
     expect(row("Limits", "CPU")).toHaveTextContent("2 CPU");
     expect(row("Limits", "Memory")).toHaveTextContent("4096 MiB");
@@ -98,18 +100,18 @@ describe("PolicySummary — plain names for every key", () => {
   it("never prints a raw key for a key it knows", () => {
     const { container } = render(<PolicySummary spec={FULL} />);
     for (const key of Object.keys(FULL)) expect(container).not.toHaveTextContent(key);
-    expect(screen.queryByRole("heading", { name: "Other settings" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: POLICY_DOCUMENT.OTHER_SETTINGS })).toBeNull();
   });
 
   it("an unknown key shows under its raw name in Other settings, never hidden", () => {
     render(<PolicySummary spec={{ allowed_domains: [], future_knob: { level: 2 } } as unknown as RunPolicySpec} />);
-    expect(row("Other settings", "future_knob")).toHaveTextContent('{"level":2}');
+    expect(row(POLICY_DOCUMENT.OTHER_SETTINGS, "future_knob")).toHaveTextContent('{"level":2}');
   });
 
   it("a known key holding the wrong shape is shown raw, not read as something else", () => {
     render(<PolicySummary spec={{ allowed_domains: "api.example.com", tool_rules: "all" } as unknown as RunPolicySpec} />);
-    expect(row("Other settings", "allowed_domains")).toHaveTextContent('"api.example.com"');
-    expect(row("Other settings", "tool_rules")).toHaveTextContent('"all"');
+    expect(row(POLICY_DOCUMENT.OTHER_SETTINGS, "allowed_domains")).toHaveTextContent('"api.example.com"');
+    expect(row(POLICY_DOCUMENT.OTHER_SETTINGS, "tool_rules")).toHaveTextContent('"all"');
     expect(screen.queryByRole("heading", { name: "Network" })).toBeNull();
   });
 
@@ -127,8 +129,8 @@ describe("PolicySummary — each repeated key is one title with a list", () => {
     for (const [heading, label, n] of [
       ["Network", "Allowed hosts", 2],
       ["Credentials", "GitHub access", 2],
-      ["Files and code", "Folders from the host", 2],
-      ["Tools and pushes", "Tool rules", 3],
+      [SUMMARY.files, "Folders from the host", 2],
+      [SUMMARY.tools, "Tool rules", 3],
     ] as const) {
       expect(within(section(heading)).getAllByText(label)).toHaveLength(1);
       expect(within(row(heading, label)).getAllByRole("listitem")).toHaveLength(n);
@@ -149,24 +151,24 @@ describe("PolicySummary — each repeated key is one title with a list", () => {
     expect(row("Network", "Allowed hosts")).toHaveTextContent("None");
     unmount();
     render(<PolicySummary spec={{ allowed_domains: ["a.example"], allow_all_egress: true } as unknown as RunPolicySpec} />);
-    expect(row("Network", "Allowed hosts")).toHaveTextContent("Allow-all egress (block-list only)");
+    expect(row("Network", "Allowed hosts")).toHaveTextContent(POLICY_DOCUMENT.ALLOW_ALL);
     expect(row("Network", "Allowed hosts")).not.toHaveTextContent("a.example");
   });
 
   it("the * default shows only where the policy spells it out", () => {
     render(<PolicySummary spec={{ tool_rules: [{ tool: "Bash", effect: "deny" }] } as unknown as RunPolicySpec} />);
-    expect(within(row("Tools and pushes", "Tool rules")).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+    expect(within(row(SUMMARY.tools, "Tool rules")).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
       "Bash — denied",
     ]);
   });
 
   it("reads the legacy boolean first_use_approval the way the wire does", () => {
     const { unmount } = render(<PolicySummary spec={{ first_use_approval: true } as unknown as RunPolicySpec} />);
-    expect(row("Network", "Any other host")).toHaveTextContent("Refused, then sent for approval");
+    expect(row("Network", "Any other host")).toHaveTextContent(SUMMARY.refusedThenApproval);
     unmount();
     render(<PolicySummary spec={{ first_use_approval: false } as unknown as RunPolicySpec} />);
     expect(row("Network", "Any other host")).toHaveTextContent("Refused");
-    expect(screen.queryByRole("heading", { name: "Other settings" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: POLICY_DOCUMENT.OTHER_SETTINGS })).toBeNull();
   });
 
   // The hold has a display name of its own; without a mode it must not fall to its raw key.
@@ -176,7 +178,7 @@ describe("PolicySummary — each repeated key is one title with a list", () => {
       "Held for up to 45 seconds while someone decides",
     ]);
     expect(container).not.toHaveTextContent("first_use_hold_seconds");
-    expect(screen.queryByRole("heading", { name: "Other settings" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: POLICY_DOCUMENT.OTHER_SETTINGS })).toBeNull();
   });
 
   it("a held connection states its own wait once", () => {
@@ -200,10 +202,10 @@ describe("PolicySummary — facts, launch checks, marks and hidden values", () =
   it("a run's used class and a draft's requested class are separate rows", () => {
     const { unmount } = render(<PolicySummary spec={FULL} facts={{ usedClass: "CC3" }} />);
     expect(row("Barrier", "This run used")).toHaveTextContent("Vault");
-    expect(within(section("Barrier")).queryByText("This run requests")).toBeNull();
+    expect(within(section("Barrier")).queryByText(POLICY_DOCUMENT.REQUESTED_CLASS)).toBeNull();
     unmount();
     render(<PolicySummary spec={FULL} facts={{ requestedClass: "CC1" }} />);
-    expect(row("Barrier", "This run requests")).toHaveTextContent("Fence");
+    expect(row("Barrier", POLICY_DOCUMENT.REQUESTED_CLASS)).toHaveTextContent("Fence");
     expect(within(section("Barrier")).queryByText("This run used")).toBeNull();
   });
 
@@ -244,9 +246,9 @@ describe("PolicySummary — facts, launch checks, marks and hidden values", () =
     };
     render(<PolicySummary spec={FULL} marks={marks} />);
     const hosts = row("Network", "Allowed hosts");
-    expect(within(hosts).getByText("registry.example.org").closest("li")).toHaveTextContent("Added at start");
-    expect(within(hosts).getByText("api.example.com").closest("li")).not.toHaveTextContent("Added at start");
-    expect(within(hosts).getByText("packages.example.net").closest("li")).toHaveTextContent("Removed at start");
+    expect(within(hosts).getByText("registry.example.org").closest("li")).toHaveTextContent(POLICY_TAB.chipAdded);
+    expect(within(hosts).getByText("api.example.com").closest("li")).not.toHaveTextContent(POLICY_TAB.chipAdded);
+    expect(within(hosts).getByText("packages.example.net").closest("li")).toHaveTextContent(POLICY_TAB.chipRemoved);
   });
 
   it("a hidden folder source and a hidden secret read Hidden, with the reason reachable by keyboard", () => {
@@ -255,11 +257,11 @@ describe("PolicySummary — facts, launch checks, marks and hidden values", () =
       eligible_grants: [{ kind: "env_secret", scope: { secret_name: "<redacted>" }, requires_approval: false }],
     } as unknown as RunPolicySpec;
     const { container } = render(<PolicySummary spec={spec} />);
-    const folder = row("Files and code", "Folders from the host");
+    const folder = row(SUMMARY.files, "Folders from the host");
     expect(folder).toHaveTextContent("/mnt/shared · Read-only" + "Hidden");
     // A host path is the super admin's alone; a secret name is hidden only below the security tier.
     const mount = within(folder).getByRole("note", { name: "Hidden. Only a super admin can see this." });
-    expect(mount).toHaveAttribute("title", "Only a super admin can see this.");
+    expect(mount).toHaveAttribute("title", POLICY_TAB.mountHiddenTip);
     expect(mount).toHaveAttribute("tabindex", "0");
     const notes = screen.getAllByRole("note", { name: "Hidden. Only admins can see this." });
     expect(notes).toHaveLength(1);
@@ -281,14 +283,14 @@ describe("PolicySummary — push limits (#2601)", () => {
   it("shows an enforced file-size limit, hold wait and inspected-pack size with no path rules", () => {
     const spec = { push_rules: { max_file_size_mib: 5, hold_seconds: 300, max_inspect_pack_mib: 32 } } as unknown as RunPolicySpec;
     render(<PolicySummary spec={spec} />);
-    expect(row("Tools and pushes", "Largest file")).toHaveTextContent("5 MiB");
-    expect(row("Tools and pushes", "Hold waits")).toHaveTextContent("300 seconds");
-    expect(row("Tools and pushes", "Largest push inspected")).toHaveTextContent("32 MiB");
+    expect(row(SUMMARY.tools, "Largest file")).toHaveTextContent("5 MiB");
+    expect(row(SUMMARY.tools, "Hold waits")).toHaveTextContent("300 seconds");
+    expect(row(SUMMARY.tools, SUMMARY.pushInspectPack)).toHaveTextContent("32 MiB");
   });
 });
 
 describe("PolicySummary — the IP-address switch", () => {
-  const ON = "When allow-all egress is on, refuse connections to IP addresses unless they are listed exactly in Allowed hosts.";
+  const ON = IP_LITERALS.on;
   const OFF = "This setting adds no IP-address restriction.";
   const withIp = (v: unknown) => ({ ...FULL, refuse_ip_literals: v }) as unknown as RunPolicySpec;
 
@@ -316,15 +318,15 @@ describe("PolicySummary — the IP-address switch", () => {
     };
     render(<PolicySummary spec={withIp(false)} marks={marks} />);
     const r = row("Network", "IP addresses");
-    expect(within(r).getByText(OFF).closest("li")).toHaveTextContent("Added at start");
-    expect(within(r).getByText(ON).closest("li")).toHaveTextContent("Removed at start");
+    expect(within(r).getByText(OFF).closest("li")).toHaveTextContent(POLICY_TAB.chipAdded);
+    expect(within(r).getByText(ON).closest("li")).toHaveTextContent(POLICY_TAB.chipRemoved);
   });
 
   it("shows a switch turned off that the wire omits as its struck removed value, and claims no current value", () => {
     const marks: PolicyChangeMarks = { of: () => undefined, removed: (field) => (field === "refuse_ip_literals" ? ["true"] : []) };
     render(<PolicySummary spec={FULL} marks={marks} />);
     const r = row("Network", "IP addresses");
-    expect(within(r).getByText(ON).closest("li")).toHaveTextContent("Removed at start");
+    expect(within(r).getByText(ON).closest("li")).toHaveTextContent(POLICY_TAB.chipRemoved);
     expect(within(r).queryByText(OFF)).toBeNull();
   });
 });

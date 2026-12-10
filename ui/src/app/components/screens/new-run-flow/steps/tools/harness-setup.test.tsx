@@ -23,6 +23,7 @@ import type { RunIntent } from "../../draft/run-intent";
 import { HarnessSetup } from "./harness-setup";
 import { SetupNeeded } from "./setup-needed";
 import { providerControlId } from "../../lenses/tools-lens";
+import { RAIL_PROVIDER } from "../../../../wardyn/copy/new-run-rail";
 
 const h = vi.hoisted(() => ({ openDoor: vi.fn(), operator: false, answered: true, providers: null as unknown[] | null, access: null as unknown[] | null }));
 vi.mock("../../../../wardyn/model-access-context", () => ({
@@ -51,7 +52,7 @@ function Live({ access, harnessSet }: { access: AccessFacts | undefined; harness
   return <HarnessSetup access={access} harnessSet={harnessSet} intent={intent} answered={h.answered} names={NAMES} onSignedIn={onSignedIn} />;
 }
 /** The server asks for a choice (the preview's `choose_model_provider` item) only when it chose none. */
-const CHOOSE: SetupItem = { id: "llm_access:claude-code", kind: "llm_access", label: "Choose a model provider", required_by: "claude-code", status: "missing", fix: { action: "choose_model_provider", tool: "claude-code" } };
+const CHOOSE: SetupItem = { id: "llm_access:claude-code", kind: "llm_access", label: RAIL_PROVIDER.PLACEHOLDER, required_by: "claude-code", status: "missing", fix: { action: "choose_model_provider", tool: "claude-code" } };
 /** The preview's harness_set when the server itself chose `provider` for Claude Code. */
 const chose = (provider: string): HarnessSetFact => ({ shared_model_access: false, harnesses: [{ id: "claude-code", starts: true, model_credential: { provider, kind: "api_key", residency: "proxy" } }] });
 function show(facts: ToolPolicyFact[] | undefined, intent: RunIntent = CLAUDE, rows = [MCP_DOCS], extra: { setup?: SetupItem[]; harnessSet?: HarnessSetFact } = {}) {
@@ -165,7 +166,7 @@ describe("HarnessSetup", () => {
     });
 
     it("is the control Setup still needed's Choose focuses", async () => {
-      const item = { id: "llm_access:claude-code", kind: "llm_access", label: "Choose a model provider", required_by: "claude-code", status: "missing", fix: { action: "choose_model_provider", tool: "claude-code" } } as const;
+      const item = { id: "llm_access:claude-code", kind: "llm_access", label: RAIL_PROVIDER.PLACEHOLDER, required_by: "claude-code", status: "missing", fix: { action: "choose_model_provider", tool: "claude-code" } } as const;
       render(
         <NewRunDraftProvider owner="alice">
           <Seed intent={CLAUDE}>

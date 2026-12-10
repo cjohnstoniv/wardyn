@@ -400,7 +400,7 @@ describe("AgentsTab — the default model provider (G1–G4)", () => {
     expect(within(claude).queryByText(/the only provider/)).toBeNull();
     const select = within(claude).getByRole("combobox", { name: `${AGENTS.FIELD_DEFAULT_PROVIDER} — Claude Code` });
     expect(select).toHaveTextContent(RAIL_PROVIDER.PLACEHOLDER);
-    await pickDefault("Claude Code", "Anthropic API key");
+    await pickDefault("Claude Code", MODEL_PROVIDERS.KIND.anthropic_api_key);
     await userEvent.click(screen.getByRole("button", { name: PROVIDERS.SAVE_CTA }));
     const [body] = putAgentProvidersMock.mock.calls[0];
     expect(body.agents.find((a: { id: string }) => a.id === "claude-code").default_provider).toBe("anthropic");
@@ -430,7 +430,7 @@ describe("AgentsTab — the default model provider (G1–G4)", () => {
     expect(select).toHaveTextContent(RAIL_PROVIDER.PLACEHOLDER);
     await userEvent.click(select);
     const options = (await screen.findAllByRole("option")).map((o) => o.textContent);
-    expect(options).toEqual(["Anthropic API key", "Bedrock (prod) · Amazon Bedrock"]);
+    expect(options).toEqual([MODEL_PROVIDERS.KIND.anthropic_api_key, "Bedrock (prod) · Amazon Bedrock"]);
   });
 
   it("G3: several providers are a select showing the stored default, with the hint", async () => {
@@ -449,7 +449,7 @@ describe("AgentsTab — the default model provider (G1–G4)", () => {
     await userEvent.click(select);
     // Every provider serving the agent, the name once where it equals the kind label.
     const options = (await screen.findAllByRole("option")).map((o) => o.textContent);
-    expect(options).toEqual(["Corp gateway · Your own endpoint", "Anthropic API key", "Bedrock (prod) · Amazon Bedrock"]);
+    expect(options).toEqual(["Corp gateway · Your own endpoint", MODEL_PROVIDERS.KIND.anthropic_api_key, "Bedrock (prod) · Amazon Bedrock"]);
   });
 
   it("G3: with no default stored, the select shows the placeholder", async () => {

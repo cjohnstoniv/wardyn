@@ -9,6 +9,8 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { SetupLayout } from "./setup-layout";
 import { OPTIONAL_STEPS, STEP_ORDER, type SetupStepId } from "./steps";
+import { HOST_CARD } from "../../wardyn/copy/host-card";
+import { NO_BARRIER } from "../../wardyn/copy/run-clone";
 
 function renderLayout(overrides: Partial<ComponentProps<typeof SetupLayout>> = {}) {
   const props: ComponentProps<typeof SetupLayout> = {
@@ -41,10 +43,10 @@ describe("SetupLayout", () => {
     });
 
     it("the button shares the row with the step counter, and the stamp reads beside it", () => {
-      renderLayout({ current: "environment", order: ["environment", "review"], lastCheckedLabel: "Checked just now" });
+      renderLayout({ current: "environment", order: ["environment", "review"], lastCheckedLabel: HOST_CARD.CHECKED_JUST_NOW });
       const row = screen.getByText(/^Step 1 of 2$/).closest(".label-eyebrow")!.parentElement!;
       expect(row).toContainElement(screen.getByRole("button", { name: "Re-check" }));
-      expect(row).toHaveTextContent("Checked just now");
+      expect(row).toHaveTextContent(HOST_CARD.CHECKED_JUST_NOW);
     });
 
     it("first visit (no stamp) says nothing; checking shows the in-flight text and disables the button", () => {
@@ -265,10 +267,10 @@ describe("SetupLayout", () => {
     it("Finish setup is disabled and the gate's head/reason render beside it", () => {
       renderLayout({
         current: "review",
-        finishGate: { head: "Setup can't finish without a barrier.", reason: "Wardyn confines every run." },
+        finishGate: { head: NO_BARRIER.FINISH_GATE_HEAD, reason: "Wardyn confines every run." },
       });
       expect(screen.getByRole("button", { name: /finish setup/i })).toBeDisabled();
-      expect(screen.getByText("Setup can't finish without a barrier.")).toBeInTheDocument();
+      expect(screen.getByText(NO_BARRIER.FINISH_GATE_HEAD)).toBeInTheDocument();
       expect(screen.getByText("Wardyn confines every run.")).toBeInTheDocument();
     });
   });

@@ -11,7 +11,7 @@ import userEvent from "@testing-library/user-event";
 import type { AdminMintedToken } from "../../lib/api/credentials";
 import { aheadByHours } from "../../lib/test-clock";
 import { STATES } from "../wardyn/states";
-import { MINTED } from "../wardyn/copy/credentials";
+import { MINTED, DISPOSITION } from "../wardyn/copy/credentials";
 
 const listMintedMock = vi.fn();
 vi.mock("../../lib/api/credentials", () => ({
@@ -76,12 +76,12 @@ describe("the State column", () => {
     await screen.findByText("alice@example.com");
     expect(screen.getByRole("columnheader", { name: MINTED.COL_STATE })).toBeInTheDocument();
     expect(screen.getByRole("columnheader", { name: "Actions" })).toBeInTheDocument();
-    expect(rowOf("alice@example.com").getByText("Needs a decision")).toBeInTheDocument();
+    expect(rowOf("alice@example.com").getByText(DISPOSITION.needs_decision.label)).toBeInTheDocument();
     expect(rowOf("alice@example.com").getByText("Still works as the person. Invite them, or move it to a service identity.")).toBeInTheDocument();
-    expect(rowOf("ben@example.com").getByText("Waiting for the owner")).toBeInTheDocument();
+    expect(rowOf("ben@example.com").getByText(DISPOSITION.awaiting_owner.label)).toBeInTheDocument();
     expect(rowOf("ben@example.com").getByText("An invitation to replace it is pending.")).toBeInTheDocument();
     const cara = rowOf("cara@example.com");
-    expect(cara.getByText("Linked to a service identity")).toBeInTheDocument();
+    expect(cara.getByText(DISPOSITION.linked_to_service_identity.label)).toBeInTheDocument();
     expect(cara.getByText("Still works. Revoke it once the job uses the new token.")).toBeInTheDocument();
     expect(cara.getByText(/Service identity:/)).toHaveTextContent("Service identity: ci-nightly");
     expect(screen.getAllByRole("button", { name: "Revoke" })).toHaveLength(3);
@@ -93,8 +93,8 @@ describe("the State column", () => {
     await screen.findByText("gus@example.com");
     const gus = rowOf("gus@example.com");
     expect(gus.getByText("Expired")).toBeInTheDocument();
-    expect(gus.getByText("No longer works. Nothing to decide.")).toBeInTheDocument();
-    expect(gus.queryByText("Needs a decision")).not.toBeInTheDocument();
+    expect(gus.getByText(MINTED.EXPIRED_SUB)).toBeInTheDocument();
+    expect(gus.queryByText(DISPOSITION.needs_decision.label)).not.toBeInTheDocument();
     expect(screen.getByText(MINTED.CHIP(3))).toBeInTheDocument();
   });
 
@@ -109,11 +109,11 @@ describe("the State column", () => {
     const hal = rowOf("hal@example.com");
     expect(hal.getByText(MINTED.OWNER_REFUSED)).toBeInTheDocument();
     expect(hal.getByText(MINTED.OWNER_REFUSED_SUB)).toBeInTheDocument();
-    expect(hal.queryByText("Needs a decision")).not.toBeInTheDocument();
+    expect(hal.queryByText(DISPOSITION.needs_decision.label)).not.toBeInTheDocument();
     const ivy = rowOf("ivy@example.com");
     expect(ivy.getByText(MINTED.OWNER_REFUSED)).toBeInTheDocument();
     expect(ivy.getByText(MINTED.OWNER_REFUSED_SUB)).toBeInTheDocument();
-    expect(ivy.queryByText("Waiting for the owner")).not.toBeInTheDocument();
+    expect(ivy.queryByText(DISPOSITION.awaiting_owner.label)).not.toBeInTheDocument();
     // both keep their Revoke
     expect(hal.getByRole("button", { name: "Revoke" })).toBeInTheDocument();
     expect(ivy.getByRole("button", { name: "Revoke" })).toBeInTheDocument();
@@ -140,9 +140,9 @@ describe("the State column", () => {
     expect(await screen.findByText("dana@example.com")).toBeInTheDocument();
     expect(listMintedMock).toHaveBeenLastCalledWith(true);
     expect(screen.getByRole("status")).toHaveTextContent("Showing 3 revoked or expired tokens as well.");
-    expect(rowOf("dana@example.com").getByText("Replaced by the owner")).toBeInTheDocument();
+    expect(rowOf("dana@example.com").getByText(DISPOSITION.replaced_by_owner.label)).toBeInTheDocument();
     expect(rowOf("dana@example.com").getByText("Revoked 2 days ago, when they claimed their own.")).toBeInTheDocument();
-    expect(rowOf("eli@example.com").getByText("Moved to a service identity")).toBeInTheDocument();
+    expect(rowOf("eli@example.com").getByText(DISPOSITION.moved_to_service_identity.label)).toBeInTheDocument();
     expect(rowOf("eli@example.com").getByText("Revoked 9 days ago, after the move.")).toBeInTheDocument();
     expect(rowOf("eli@example.com").getByText(/Service identity:/)).toHaveTextContent("Service identity: etl-service");
     expect(rowOf("fay@example.com").getByText("Revoked 30 days ago, with no replacement.")).toBeInTheDocument();

@@ -10,6 +10,7 @@ import type { RunnerLimits, RunnerUsage, RunnerView } from "../../../lib/types/r
 import {
   amountsText, barriersText, fmtAmount, fmtInUse, membersOf, narrowShort, narrowText, perRunShare, poolRes, proposeLimits, runnerRes, runTypesText, usedPct,
 } from "./resources";
+import { POOL_DRAWER, POOLS } from "../../wardyn/copy/runner-pools";
 
 const G = 1024;
 const limits = (runs: number, tc: number, tm: number, td: number, pc: number, pm: number, pd: number): RunnerLimits => ({
@@ -65,7 +66,7 @@ describe("a pool's resources", () => {
     expect(r.rows.runs).toEqual({ total: 9, perRun: null, inUse: 3, available: 6 });
     expect(r).toMatchObject({ runners: 2, offline: 0, narrowed: [], counted: true });
     expect(narrowShort(pool(), r)).toBe("");
-    expect(narrowText(pool(), r)).toBe("This pool adds no limits of its own: it follows its runners' limits.");
+    expect(narrowText(pool(), r)).toBe(POOL_DRAWER.NO_OWN_LIMITS);
   });
 
   it("narrows the biggest run by the pool's own smaller maximum, and never widens it", () => {
@@ -99,7 +100,7 @@ describe("a pool's resources", () => {
   });
 
   it("names run types and barriers, both when the pool sets none", () => {
-    expect(runTypesText(undefined)).toBe("Interactive and background");
+    expect(runTypesText(undefined)).toBe(POOLS.RUN_TYPES_BOTH);
     expect(runTypesText({ barriers: ["CC2"], background: {} })).toBe("Background only");
     expect(runTypesText({ barriers: ["CC1"], interactive: {} })).toBe("Interactive only");
     expect(barriersText({ barriers: ["CC1", "CC2"] })).toBe("Fence, Wall");

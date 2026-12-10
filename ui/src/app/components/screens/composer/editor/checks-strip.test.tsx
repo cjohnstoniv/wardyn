@@ -95,7 +95,7 @@ describe("ChecksStrip", () => {
   });
 
   it("shows the server's sentence when the checks could not be read", () => {
-    render(<ChecksStrip checks={null} subject="" kind="run" failed="The assistant is off for your organisation." />);
-    expect(screen.getByRole("alert")).toHaveTextContent("The assistant is off for your organisation.");
+    render(<ChecksStrip checks={null} subject="" kind="run" failed={T.OFF} />);
+    expect(screen.getByRole("alert")).toHaveTextContent(T.OFF);
   });
 });

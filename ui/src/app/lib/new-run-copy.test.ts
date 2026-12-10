@@ -25,6 +25,7 @@ import { NR_START } from "../components/wardyn/copy/new-run/start";
 import { NR_TEMPLATES } from "../components/wardyn/copy/new-run/templates";
 import { NR_TOOLS } from "../components/wardyn/copy/new-run/tools";
 import { parseFrozenTables, renderFromNamespaces, splitKey } from "./copy-doc-parity";
+import { CC_MATRIX_WHERE } from "../components/wardyn/cc-meta";
 
 const DOC = resolve(process.cwd(), "../docs/design/new-run-canon.md");
 
@@ -146,7 +147,7 @@ for (const { name, sections, ns } of SCREENS) {
 
 // One string, one constant: the MCP tab and field names reuse the originals, never a second copy of them.
 describe("new run copy: no twin constants in the tools module", () => {
-  it.each(["Remote (HTTPS)", "Where it runs"])("%j is declared once", (text) => {
+  it.each(["Remote (HTTPS)", CC_MATRIX_WHERE.label])("%j is declared once", (text) => {
     expect(Object.values(NR_TOOLS).filter((v) => v === text)).toHaveLength(1);
   });
 });

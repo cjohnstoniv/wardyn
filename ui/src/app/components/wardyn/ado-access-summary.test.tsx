@@ -5,7 +5,7 @@
 
 import { describe, it, expect } from "vitest";
 import { render, screen } from "@testing-library/react";
-import { ADO_ENTRA_EDITOR } from "../../lib/workspace-providers-copy";
+import { ADO_ENTRA_EDITOR, ADO_CAP_COPY } from "../../lib/workspace-providers-copy";
 import { ADOAccessSummary, adoAccessSummary } from "./ado-access-summary";
 
 // The four saved policies of the approved per-area packet (Member · State 4),
@@ -37,12 +37,12 @@ describe("ADOAccessSummary — the saved-policy summary line", () => {
   it("folds every read to one phrase, and then leaves the reads out of each area", () => {
     expect(adoAccessSummary(ELEVEN_READS)).toEqual({ parts: ["Read (every area)"], highRisk: false });
     // Eleven reads are not every read: each area names its own.
-    expect(adoAccessSummary(ELEVEN_READS.slice(1)).parts[0]).toBe("View work items");
+    expect(adoAccessSummary(ELEVEN_READS.slice(1)).parts[0]).toBe(ADO_CAP_COPY.work_read.name);
   });
 
   it("names an area whose everyday rows are all chosen, else each row, and never folds high risk", () => {
     expect(adoAccessSummary(["code_write", "wiki_read", "wiki_write"])).toEqual({
-      parts: ["Push to the run's own branch", "Wiki"],
+      parts: [ADO_CAP_COPY.code_write.name, "Wiki"],
       highRisk: false,
     });
     expect(adoAccessSummary(["test_read"]).parts).toEqual(["Test Plans"]);

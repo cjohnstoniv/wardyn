@@ -10,6 +10,7 @@ import { makeRun } from "../../../../test/factories";
 import { SIGNIN_PROGRESS } from "../settings/login-pane-copy";
 import { PENDING_NO_DETAIL, RUN_STARTUP } from "../run-status-detail";
 import { StartupProgress } from "./startup-progress";
+import { OPERATOR_ONLY_REASON } from "../../wardyn/copy";
 
 const getSetupStatus = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/api/setup", () => ({ setup: { getSetupStatus } }));
@@ -94,7 +95,7 @@ describe("StartupProgress", () => {
         <p>Requires the admin role.</p>
       </StartupProgress>,
     );
-    const note = screen.getByText("Requires the admin role.");
+    const note = screen.getByText(OPERATOR_ONLY_REASON);
     expect(note.closest(".dark")).not.toBeNull();
     expect(note.closest(".dark")).toContainElement(screen.getByTestId("run-startup-progress"));
     expect(screen.getAllByRole("listitem")).toHaveLength(2);

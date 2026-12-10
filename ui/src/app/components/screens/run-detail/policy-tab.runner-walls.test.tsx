@@ -21,8 +21,10 @@ vi.mock("../../wardyn/model-access-context", () => ({
 
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { PolicyTab } from "./policy-tab";
+import { WHY_CARD } from "../../../lib/why-card-copy";
+import { POLICY_TAB } from "./policy-tab-copy";
 
-const OLD_CHIP = "This runner's walls";
+const OLD_CHIP = WHY_CARD.RUNNER_WALLS;
 const CAPTION = (label: string) => `${label}: changed by this runner's walls.`;
 const RUN = {
   id: "run-1",
@@ -85,8 +87,8 @@ describe("PolicyTab: the runner's walls caption", () => {
     expect(p.closest("dl")).toBeNull();
     // After the group's rows.
     expect(dtOf("Blocked hosts")!.closest("dl")!.compareDocumentPosition(p) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(valueOf("Blocked hosts", "tracker.example.org")).toHaveTextContent("Added at start");
-    expect(valueOf("Blocked hosts", "ads.example.net")).not.toHaveTextContent("Added at start");
+    expect(valueOf("Blocked hosts", "tracker.example.org")).toHaveTextContent(POLICY_TAB.chipAdded);
+    expect(valueOf("Blocked hosts", "ads.example.net")).not.toHaveTextContent(POLICY_TAB.chipAdded);
     expectNoSourceOnValues();
     expect(screen.queryByRole("heading", { name: OLD_CHIP })).toBeNull();
   });

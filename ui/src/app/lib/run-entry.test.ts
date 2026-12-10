@@ -17,6 +17,7 @@ import {
   runEntryOwnerLine,
   runEntryRefusalLine,
 } from "./run-entry";
+import { OPERATOR_ONLY_REASON } from "../components/wardyn/copy";
 
 // #1476: entry is owner-gated. An admin keeps entry only to a run no person
 // owns; on another person's run they keep Kill/Approve/Policy and lose entry.
@@ -83,8 +84,8 @@ describe("refusal wording", () => {
       "Only priya@acme.io can open this run's terminal, apps and SSH.",
     );
     expect(runEntryOwnerLine("priya@acme.io")).toBe("Only priya@acme.io can open this run's terminal, apps and SSH.");
-    expect(runEntryRefusalLine({ created_by: "svc", operator_owned: true })).toBe("Requires the admin role.");
-    expect(runEntryRefusalLine({})).toBe("Requires the admin role.");
+    expect(runEntryRefusalLine({ created_by: "svc", operator_owned: true })).toBe(OPERATOR_ONLY_REASON);
+    expect(runEntryRefusalLine({})).toBe(OPERATOR_ONLY_REASON);
   });
 
   it("run_owner_only maps from the reason, never from the server's lowercase text", () => {

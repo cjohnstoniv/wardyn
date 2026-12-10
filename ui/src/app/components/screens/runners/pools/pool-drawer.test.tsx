@@ -34,7 +34,7 @@ import { setField } from "../../../../../test/set-field";
 import { aheadByHours } from "../../../../lib/test-clock";
 import { PoolDrawer } from "./pool-drawer";
 import { expectActionBar } from "../../../../../test/action-bar";
-import { POOL_DRAWER } from "../../../wardyn/copy/runner-pools";
+import { POOL_DRAWER, POOLS } from "../../../wardyn/copy/runner-pools";
 import { member, pool, remoteRunner, selfRunner } from "./pool-test-fixtures";
 
 const EU = remoteRunner();
@@ -111,12 +111,12 @@ describe("organisation default pool", () => {
     const { onSetDefault } = renderDrawer(p, { isDefault: true, waiting: 2 });
     const sheet = await screen.findByRole("dialog");
     expect(within(sheet).getByRole("heading", { name: "General" })).toBeInTheDocument();
-    for (const chip of ["Organisation pool", "Active", "✓ Default"]) expect(within(sheet).getByText(chip)).toBeInTheDocument();
-    expect(within(sheet).getByText("Interactive and background")).toBeInTheDocument();
+    for (const chip of [POOLS.ORG_POOL, "Active", "✓ Default"]) expect(within(sheet).getByText(chip)).toBeInTheDocument();
+    expect(within(sheet).getByText(POOLS.RUN_TYPES_BOTH)).toBeInTheDocument();
     expect(within(sheet).getByText("Fence, Wall, Vault")).toBeInTheDocument();
     expect(within(sheet).getAllByText("Biggest run it can take").length).toBeGreaterThan(0);
-    expect(within(sheet).getByText("This pool adds no limits of its own: it follows its runners' limits.")).toBeInTheDocument();
-    expect(within(sheet).getByText("This is the organisation default.")).toBeInTheDocument();
+    expect(within(sheet).getByText(POOL_DRAWER.NO_OWN_LIMITS)).toBeInTheDocument();
+    expect(within(sheet).getByText(POOL_DRAWER.IS_DEFAULT)).toBeInTheDocument();
     expect(within(sheet).getByText("Machine: not applicable (remote-hosted)")).toBeInTheDocument();
     expect(within(sheet).getByText("Runs at once: 4 · Running now: 1 of 4")).toBeInTheDocument();
     expect(within(sheet).getByText("Revision 9 ·", { exact: false })).toBeInTheDocument();
@@ -131,7 +131,7 @@ describe("organisation default pool", () => {
   it("shows a default and maximum the pool sets whether it is below, equal to or wider than its runners", async () => {
     renderDrawer(pool({ limits: OWN }));
     const sheet = await screen.findByRole("dialog");
-    const row = within(sheet).getByText("Background tasks", { selector: "strong" }).closest("tr") as HTMLElement;
+    const row = within(sheet).getByText(POOL_DRAWER.BACKGROUND, { selector: "strong" }).closest("tr") as HTMLElement;
     const cell = (label: string) => row.querySelector(`[data-l="${label}: "]`) as HTMLElement;
     // Lower: the pool bounds the run.
     expect(cell("Memory")).toHaveTextContent(/^default 2 GiB \(max 4 GiB\)$/);
@@ -141,14 +141,14 @@ describe("organisation default pool", () => {
     expect(within(cell("CPU")).getByText("default 1 CPU (max 16 CPUs)")).toBeInTheDocument();
     expect(within(cell("CPU")).getByText("Up to 4 CPUs, from its runners")).toBeInTheDocument();
     expect(within(sheet).getByText("Pool limits: memory per run narrowed by this pool; cpu, disk per run set by this pool; 40 runs maximum in this pool. Otherwise from its runners.")).toBeInTheDocument();
-    expect(within(sheet).queryByText("This pool adds no limits of its own: it follows its runners' limits.")).toBeNull();
+    expect(within(sheet).queryByText(POOL_DRAWER.NO_OWN_LIMITS)).toBeNull();
     expect(within(sheet).getByText("A run gets the strictest of your organisation's policy, this pool's limits and its runner's per-run limits.")).toBeInTheDocument();
   });
 
   it("with no runners still shows what the pool sets, and a dash for what it leaves to them", async () => {
     renderDrawer(pool({ limits: { background: { memory_mib: { default: 2048, cap: 4096 } }, barriers: ["CC2"] } }), { members: [] });
     const sheet = await screen.findByRole("dialog");
-    const row = within(sheet).getByText("Background tasks", { selector: "strong" }).closest("tr") as HTMLElement;
+    const row = within(sheet).getByText(POOL_DRAWER.BACKGROUND, { selector: "strong" }).closest("tr") as HTMLElement;
     expect(row.querySelector('[data-l="Memory: "]')).toHaveTextContent(/^default 2 GiB \(max 4 GiB\)$/);
     expect(row.querySelector('[data-l="CPU: "]')).toHaveTextContent(/^—$/);
   });
@@ -156,7 +156,7 @@ describe("organisation default pool", () => {
   it("says it adds no limits of its own only when it sets none", async () => {
     renderDrawer(pool({ limits: { background: {}, barriers: ["CC2"] } }));
     const sheet = await screen.findByRole("dialog");
-    expect(within(sheet).getByText("This pool adds no limits of its own: it follows its runners' limits.")).toBeInTheDocument();
+    expect(within(sheet).getByText(POOL_DRAWER.NO_OWN_LIMITS)).toBeInTheDocument();
     expect(within(sheet).getByText("Up to 8 GiB, from its runners")).toBeInTheDocument();
   });
 
@@ -268,7 +268,7 @@ describe("switched-off pool", () => {
     expect(await screen.findByText("Only a super admin can edit, switch off or delete a pool.")).toBeInTheDocument();
     expect(screen.getByText("Super admin only")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Edit who may use it" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: POOL_DRAWER.EDIT_WHO })).toBeInTheDocument();
   });
 });
 
@@ -290,8 +290,8 @@ describe("who may use it", () => {
   it("the editor's action bar: Clear far left, Cancel, then the teal Save who may use it; Add to list is beside its field", async () => {
     usePolicyMock.mockResolvedValue(POLICY);
     renderDrawer(pool());
-    await userEvent.click(await screen.findByRole("button", { name: "Edit who may use it" }));
-    const save = screen.getByRole("button", { name: "Save who may use it" });
+    await userEvent.click(await screen.findByRole("button", { name: POOL_DRAWER.EDIT_WHO }));
+    const save = screen.getByRole("button", { name: POOL_DRAWER.SAVE_WHO });
     expectActionBar(save, {
       secondary: screen.getByRole("button", { name: POOL_DRAWER.CANCEL }),
       destructive: screen.getByRole("button", { name: POOL_DRAWER.CLEAR_POLICY }),
@@ -305,32 +305,32 @@ describe("who may use it", () => {
     usePolicyMock.mockResolvedValue(POLICY);
     setUsePolicyMock.mockRejectedValue(new PendingChangeError({} as never));
     renderDrawer(pool());
-    await userEvent.click(await screen.findByRole("button", { name: "Edit who may use it" }));
+    await userEvent.click(await screen.findByRole("button", { name: POOL_DRAWER.EDIT_WHO }));
     setField(screen.getByLabelText("Name"), "lee@example.com");
     await userEvent.click(screen.getByRole("button", { name: "Add to list" }));
     expect(screen.getByText("lee@example.com")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Save who may use it" }));
+    await userEvent.click(screen.getByRole("button", { name: POOL_DRAWER.SAVE_WHO }));
     await waitFor(() => expect(setUsePolicyMock).toHaveBeenCalledWith("p-ci", 3, [POLICY.subjects[0], { subject_type: "user", subject: "lee@example.com" }]));
-    expect(await screen.findByText("Held for approval.")).toBeInTheDocument();
-    expect(screen.getByText("Nothing changes until it is approved in Governance.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Edit who may use it" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Save who may use it" })).toBeNull();
+    expect(await screen.findByText(POOL_DRAWER.HELD)).toBeInTheDocument();
+    expect(screen.getByText(POOL_DRAWER.HELD_BODY)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: POOL_DRAWER.EDIT_WHO })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: POOL_DRAWER.SAVE_WHO })).toBeNull();
   });
 
   it("shows the server's sentence under the editor when a save is refused, and refuses an empty or repeated name", async () => {
     usePolicyMock.mockResolvedValue(POLICY);
     setUsePolicyMock.mockRejectedValue(new HttpError(422, "a use policy lists 1 to 64 people, groups or roles"));
     renderDrawer(pool());
-    await userEvent.click(await screen.findByRole("button", { name: "Edit who may use it" }));
+    await userEvent.click(await screen.findByRole("button", { name: POOL_DRAWER.EDIT_WHO }));
     await userEvent.click(screen.getByRole("button", { name: "Add to list" }));
-    expect(screen.getByRole("alert")).toHaveTextContent("Name a person, group, role or unit to add.");
+    expect(screen.getByRole("alert")).toHaveTextContent(POOL_DRAWER.ERR_SUBJECT_EMPTY);
     await userEvent.click(screen.getByRole("combobox", { name: "Add" }));
     await userEvent.click(await screen.findByRole("option", { name: "Group" }));
     setField(screen.getByLabelText("Name"), "platform-eng");
     await userEvent.click(screen.getByRole("button", { name: "Add to list" }));
     expect(screen.getByRole("alert")).toHaveTextContent('group "platform-eng" is listed twice');
     await userEvent.click(screen.getByRole("button", { name: "Remove platform-eng" }));
-    await userEvent.click(screen.getByRole("button", { name: "Save who may use it" }));
+    await userEvent.click(screen.getByRole("button", { name: POOL_DRAWER.SAVE_WHO }));
     expect(await screen.findByText("a use policy lists 1 to 64 people, groups or roles")).toBeInTheDocument();
   });
 
@@ -338,7 +338,7 @@ describe("who may use it", () => {
     usePolicyMock.mockResolvedValue(POLICY);
     clearUsePolicyMock.mockResolvedValue(undefined);
     renderDrawer(pool());
-    await userEvent.click(await screen.findByRole("button", { name: "Edit who may use it" }));
+    await userEvent.click(await screen.findByRole("button", { name: POOL_DRAWER.EDIT_WHO }));
     await userEvent.click(screen.getByRole("button", { name: "Clear the policy" }));
     const dlg = await screen.findByRole("alertdialog");
     expect(within(dlg).getByText("Let everyone use CI jobs?")).toBeInTheDocument();

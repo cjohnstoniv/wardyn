@@ -53,6 +53,7 @@ vi.mock("../wardyn/terminal-player", () => ({
 }));
 
 import { RecordingScreen } from "./recording";
+import { RUNNER } from "../wardyn/copy/runners";
 
 function run(id: string, overrides: Partial<AgentRun> = {}): AgentRun {
   return makeRun({
@@ -261,13 +262,13 @@ describe("RecordingScreen", () => {
     renderScreen();
 
     fireEvent.click(await screen.findByText("from a runner"));
-    expect(await within(await screen.findByRole("dialog")).findByText("Reported by this runner")).toBeInTheDocument();
+    expect(await within(await screen.findByRole("dialog")).findByText(RUNNER.REPORTED)).toBeInTheDocument();
     fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 
     fireEvent.click(screen.getByText("from the substrate"));
     await screen.findByRole("dialog");
-    expect(screen.queryByText("Reported by this runner")).not.toBeInTheDocument();
+    expect(screen.queryByText(RUNNER.REPORTED)).not.toBeInTheDocument();
   });
 
   // The other half of the F077 pin: a cast is fetched exactly once, exactly

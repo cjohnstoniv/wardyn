@@ -65,7 +65,9 @@ import { aheadByHours } from "../../../lib/test-clock";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { RunnersScreen } from "./runners-screen";
 import { setField } from "../../../../test/set-field";
-import { RUNNERS } from "../../wardyn/copy/runners";
+import { RUNNERS, RUNNER } from "../../wardyn/copy/runners";
+import { RES, RUNNER_V6, LIMITS_DIALOG, POOL_DRAWER } from "../../wardyn/copy/runner-pools";
+import { ADD_COMPUTER } from "../../wardyn/copy/add-computer";
 
 const NOW_ISO = () => aheadByHours(0);
 
@@ -243,15 +245,15 @@ describe("Admin -> Runners list", () => {
     renderScreen();
     await screen.findByRole("button", { name: "mbp-dev" });
     const never = cardOf("mbp-dev");
-    expect(within(never).getByText("Never connected")).toBeInTheDocument();
+    expect(within(never).getByText(RUNNER.NEVER_CONNECTED)).toBeInTheDocument();
     expect(within(never).queryByText(/^Last seen/)).toBeNull();
     const note = never.querySelector("[data-offline-note]") as HTMLElement;
     expect(note.textContent).toBe("This runner registered but has never connected to this server. On that computer, check that wardyn-runnerd runs as a service (wardyn-runnerd setup installs one) and read its log: ~/Library/Logs/wardyn/runnerd.log on macOS, journalctl --user -u wardyn-runnerd on Linux. Behind a proxy, the service needs its own HTTPS_PROXY.");
     expect([...note.querySelectorAll("code")].map((c) => c.textContent)).toEqual(["wardyn-runnerd setup", "~/Library/Logs/wardyn/runnerd.log", "journalctl --user -u wardyn-runnerd", "HTTPS_PROXY"]);
     const desk = cardOf("desk-2");
     expect(within(desk).getByText("Last seen 3h ago")).toBeInTheDocument();
-    expect(within(desk).queryByText("Never connected")).toBeNull();
-    expect(within(desk).getByText("This runner is offline. Its capacity isn't counted as available until it reconnects.")).toBeInTheDocument();
+    expect(within(desk).queryByText(RUNNER.NEVER_CONNECTED)).toBeNull();
+    expect(within(desk).getByText(RES.OFFLINE_NOTE)).toBeInTheDocument();
   });
 
   it("a card names the kind, Machine, owner and pools, and shows Total, Per run, In use and Available", async () => {
@@ -272,9 +274,9 @@ describe("Admin -> Runners list", () => {
     // An offline runner's capacity is never offered, and a runner with no Machine or pool says so.
     const desk = cardOf("desk-2");
     expect(within(desk).getAllByText("Not counted")).toHaveLength(4);
-    expect(within(desk).getByText("This runner is offline. Its capacity isn't counted as available until it reconnects.")).toBeInTheDocument();
+    expect(within(desk).getByText(RES.OFFLINE_NOTE)).toBeInTheDocument();
     expect(within(desk).getByText("Not reported")).toBeInTheDocument();
-    expect(within(desk).getByText("None — runs nothing")).toBeInTheDocument();
+    expect(within(desk).getByText(RUNNER_V6.IN_NO_POOL)).toBeInTheDocument();
     // A remote-hosted runner is the organisation's; its user pools name their owner.
     const shared = cardOf("shared-docker");
     expect(within(shared).getByText("Remote-hosted")).toBeInTheDocument();
@@ -320,8 +322,8 @@ describe("Admin -> Runners list", () => {
     renderScreen();
     expect(await screen.findByText("No runners yet")).toBeInTheDocument();
     expect(screen.getByText("People add a computer from Settings → My runner. To set up computers through device management, create a registration token under Managed install (MDM) above.")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Add this computer" })).toBeInTheDocument();
-    expect(screen.getByText("Managed install (MDM)")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: ADD_COMPUTER.TITLE })).toBeInTheDocument();
+    expect(screen.getByText(ADD_COMPUTER.MDM_TITLE)).toBeInTheDocument();
   });
 
   it("a security admin's empty page does not point at a Managed install section that is not there", async () => {
@@ -330,7 +332,7 @@ describe("Admin -> Runners list", () => {
     expect(await screen.findByText("No runners yet")).toBeInTheDocument();
     expect(screen.getByText("People add a computer from Settings → My runner.")).toBeInTheDocument();
     expect(screen.queryByText(/Managed install \(MDM\)/)).toBeNull();
-    expect(screen.queryByRole("heading", { name: "Add this computer" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: ADD_COMPUTER.TITLE })).toBeNull();
   });
 
   it("a failed read shows its own title in the shared error card and a Retry that reads again", async () => {
@@ -379,13 +381,13 @@ describe("Admin -> Runners list", () => {
 describe("Admin -> Runners tiers", () => {
   it("a super admin sees Add this computer and Turn off runners (outline), and no Create a registration token action", async () => {
     renderScreen();
-    expect(await screen.findByRole("heading", { name: "Add this computer" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: ADD_COMPUTER.TITLE })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Turn off runners" }).className).not.toMatch(/bg-primary|bg-destructive/);
     expect(screen.queryByRole("button", { name: "Create a registration token" })).toBeNull();
     // The block sits between the tab purpose and the tab strip.
-    const block = screen.getByRole("heading", { name: "Add this computer" });
+    const block = screen.getByRole("heading", { name: ADD_COMPUTER.TITLE });
     const purpose = screen.getByText(/^This tab lists every runner:/);
-    const tabs = screen.getByRole("tablist", { name: "Runners sections" });
+    const tabs = screen.getByRole("tablist", { name: RUNNER_V6.TABS_LABEL });
     expect(purpose.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(block.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
@@ -397,7 +399,7 @@ describe("Admin -> Runners tiers", () => {
     renderScreen({ operator: false });
     await screen.findByRole("button", { name: "laptop-7" });
     expect(screen.queryByRole("button", { name: /Create a registration token|Turn on runners|Turn off runners/ })).toBeNull();
-    expect(screen.queryByRole("heading", { name: "Add this computer" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: ADD_COMPUTER.TITLE })).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "Revoke" }));
     const confirmToken = await screen.findByRole("alertdialog");
@@ -489,7 +491,7 @@ describe("Admin -> Runners remote-hosted runner", () => {
     const memory = within(dialog).getAllByRole("spinbutton", { name: "Memory (GiB)" });
     setField(memory[1], "128");
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
-    expect(within(dialog).getAllByText("Per run can't be more than the total.").length).toBeGreaterThan(0);
+    expect(within(dialog).getAllByText(LIMITS_DIALOG.ERR_PER_RUN).length).toBeGreaterThan(0);
     expect(remoteUpdateMock).not.toHaveBeenCalled();
     setField(memory[1], "8");
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
@@ -559,12 +561,12 @@ describe("Admin -> Runners remote-hosted runner", () => {
     const { unmount } = renderScreen();
     await user.click(await screen.findByRole("button", { name: "shared-docker" }));
     let drawer = await screen.findByRole("dialog");
-    const box = within(drawer).getByRole("checkbox", { name: "People can add this runner to their own user pools" });
+    const box = within(drawer).getByRole("checkbox", { name: RUNNER_V6.AVAILABLE_CHECK });
     expect(box).not.toBeChecked();
     await user.click(box);
     await waitFor(() => expect(setPeopleMock).toHaveBeenCalledWith("shared-docker", { revision: 3, people_pools: "everyone" }));
     await user.click(box);
-    expect(await within(drawer).findByText("Held for approval.")).toBeInTheDocument();
+    expect(await within(drawer).findByText(POOL_DRAWER.HELD)).toBeInTheDocument();
     unmount();
     renderScreen({ operator: false });
     await user.click(await screen.findByRole("button", { name: "shared-docker" }));

@@ -23,6 +23,7 @@ import { SCENARIO_ACCESS } from "../../../../lib/new-run-fixtures/scenarios/tool
 import type { ReviewPreflight } from "./review-seams";
 import { changedRows } from "./policy-rows";
 import type { PolicyPreviewResult } from "../../../../lib/types/policy-preview";
+import { IP_LITERALS, HOST_RULES } from "../../run-detail/policy-tab-copy";
 
 // The roster the Tools group names harnesses from: the card names them the same way.
 vi.mock("../../../../lib/api/setup", async (orig) => ({
@@ -242,8 +243,8 @@ describe("Effective policy card", () => {
 
 describe("Effective policy card: the Network row's notes", () => {
   // The board's text, written out here rather than read from the copy file.
-  const IP_NOTE = "When allow-all egress is on, refuse connections to IP addresses unless they are listed exactly in Allowed hosts.";
-  const NARROWS = "Host rules only narrow a host: a request must also pass the rest of the network settings.";
+  const IP_NOTE = IP_LITERALS.on;
+  const NARROWS = HOST_RULES.narrows;
   const ONE_LINE = "api.example.com: allows GET within /public. Any other request is refused.";
   const set = (n: number) => [{ rules: Array.from({ length: n }, (_, i) => ({ host: `h${i + 1}.example.com`, effect: "allow", methods: ["GET"], paths: ["/public"] })) }];
   const previewOf = (spec: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
@@ -289,7 +290,7 @@ describe("Effective policy card: the Network row's notes", () => {
   it("caps at eight host lines, counts the rest, and keeps the narrowing note last", () => {
     const out = notes(previewOf({ host_rules: set(9) }));
     expect(out).toHaveLength(1 + 8 + 1 + 1);
-    expect(out.slice(-2)).toEqual(["and 1 more host with rules", NARROWS]);
+    expect(out.slice(-2)).toEqual([HOST_RULES.moreOne, NARROWS]);
     cleanup();
     expect(notes(previewOf({ host_rules: set(8) })).slice(-2)).toEqual([expect.stringContaining("h8.example.com"), NARROWS]);
   });
