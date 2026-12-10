@@ -133,6 +133,9 @@ func (s *entraSource) token(ctx context.Context, client *http.Client, now time.T
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err != nil {
+		if errors.Is(err, entra.ErrNoUsableToken) && fetchCtx.Err() != nil {
+			err = fetchCtx.Err() // the deadline cut the 200's body short: a timeout, not a bad answer
+		}
 		r := classifyToken(err)
 		if !errors.Is(ctx.Err(), context.Canceled) { // a caller's own cancellation says nothing about the provider; a deadline does
 			s.tok, s.failed, s.failedUntil = "", r, done.Add(entraRetryEvery)
