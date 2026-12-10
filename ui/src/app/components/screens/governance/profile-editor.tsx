@@ -18,7 +18,9 @@
 // Every product string comes from the copy modules. This file adds none.
 
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { setup as setupApi } from "../../../lib/api/setup";
+import { queryClient } from "../../../lib/query-client";
 import { HttpError, PendingChangeError } from "../../../lib/api/core";
 import { type AutonomyRubric, governance as api, type GovernanceEffective, type GovernanceLimits, type GovernanceUnit, type GovernanceUnitInput, isGrantBoundError } from "../../../lib/api/governance";
 import { getErrorMessage } from "../../../lib/format";
@@ -186,28 +188,21 @@ export function ProfileEditor({
   // the /providers Storage tab makes, never a laptop's. Absent (older daemon,
   // no runner detected) reads as "can enforce": no warning, and so does every
   // word but `none` — see isUncappedEnforcement, which both surfaces share.
-  const [modelProviders, setModelProviders] = React.useState<SetupModelProvider[] | undefined>(undefined);
-  const [enforcement, setEnforcement] = React.useState<StorageEnforcement | undefined>(undefined);
-  React.useEffect(() => {
-    let alive = true;
-    void setupApi.getSetupStatus().then((s) => {
-      if (!alive) return;
-      setEnforcement(s.runner.ephemeral_disk_enforcement);
-      const providers = s.unreachable ? undefined : s.model_providers;
-      setModelProviders(providers);
-      // A new, untouched profile re-opens on the starter that follows the providers.
-      if (!profile) {
-        const seeded = specText(minimalSpec(providers));
-        setSpec((prev) => (prev === specText(STARTER_SPEC) ? seeded : prev));
-        if (opened.current.spec === specText(STARTER_SPEC)) opened.current.spec = seeded;
-      }
-    });
-    return () => {
-      alive = false;
-    };
-    // read once on mount; `profile` only picks whether the starter is re-seeded
+  const readId = React.useId();
+  const setupRead = useQuery({ queryKey: ["setup-status", "profile-editor", readId], queryFn: () => setupApi.getSetupStatus() }, queryClient);
+  const setupStatus = setupRead.data;
+  const enforcement: StorageEnforcement | undefined = setupStatus?.runner.ephemeral_disk_enforcement;
+  const modelProviders: SetupModelProvider[] | undefined = setupStatus && !setupStatus.unreachable ? setupStatus.model_providers : undefined;
+  // A new, untouched profile re-opens on the starter that follows the providers, once, when their answer lands and
+  // before it paints, as when the answer set the starter itself.
+  React.useLayoutEffect(() => {
+    if (!setupStatus || profile) return;
+    const seeded = specText(minimalSpec(modelProviders));
+    setSpec((prev) => (prev === specText(STARTER_SPEC) ? seeded : prev));
+    if (opened.current.spec === specText(STARTER_SPEC)) opened.current.spec = seeded;
+    // the answer is the trigger; `profile` only picks whether the starter is re-seeded
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [setupRead.dataUpdatedAt]);
   const dockerUncapped = isUncappedEnforcement(enforcement);
 
   // What the form opened with, per section, so the action bar can count what changed. The new-profile

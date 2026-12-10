@@ -41,6 +41,9 @@ import { baseStatus } from "../../../lib/test-fixtures";
 import { PROVIDERS } from "../../../lib/workspace-providers-copy";
 import { AUTONOMY_META } from "../../wardyn/autonomy-meta";
 import { ProfileEditor } from "./profile-editor";
+import { minimalSpec } from "../../wardyn/policy-panel";
+import { specToSource } from "../../wardyn/policy-document/policy-source";
+import type { SetupModelProvider } from "../../../lib/types";
 import { aheadByHours } from "../../../lib/test-clock";
 
 const GREENFIELD: GovernanceUnit = {
@@ -565,5 +568,39 @@ describe("ProfileEditor — the Access requests section", { timeout: 20_000 }, (
     await userEvent.setup().click(screen.getByRole("button", { name: GOV.SAVE }));
     await waitFor(() => expect(updateProfileMock).toHaveBeenCalledTimes(1));
     expect(updateProfileMock.mock.calls[0][1]).not.toHaveProperty("contact");
+  });
+});
+
+describe("ProfileEditor — a new profile's starter follows the providers' answer", () => {
+  const providers: SetupModelProvider[] = [{ id: "oai", kind: "openai_api_key", host: "api.openai.com", harnesses: ["codex-cli"] }];
+  const source = () => (screen.getByLabelText(/^Spec \(YAML\)/) as HTMLTextAreaElement).value;
+  beforeEach(() => {
+    getSetupStatusMock.mockReset();
+    gradePolicyMock.mockReset();
+    gradePolicyMock.mockResolvedValue({ overall_risk: "medium", risk_assessment: [] });
+  });
+
+  it("re-seeds an untouched starter when the answer lands", async () => {
+    expect(specToSource(minimalSpec(providers))).not.toBe(specToSource(minimalSpec()));
+    let answer: (v: unknown) => void = () => undefined;
+    getSetupStatusMock.mockImplementation(() => new Promise((r) => { answer = r; }));
+    renderEditor(null);
+    await userEvent.click(screen.getByRole("button", { name: "Edit policy" }));
+    expect(source()).toBe(specToSource(minimalSpec()));
+    act(() => answer(baseStatus({ model_providers: providers })));
+    await waitFor(() => expect(source()).toBe(specToSource(minimalSpec(providers))));
+    expect(screen.getByTestId("form-actions-unsaved")).toBeEmptyDOMElement();
+  });
+
+  it("keeps a starter edited before the answer lands", async () => {
+    let answer: (v: unknown) => void = () => undefined;
+    getSetupStatusMock.mockImplementation(() => new Promise((r) => { answer = r; }));
+    renderEditor(null);
+    await userEvent.click(screen.getByRole("button", { name: "Edit policy" }));
+    const edited = `${specToSource(minimalSpec())}# kept\n`;
+    fireEvent.change(screen.getByLabelText(/^Spec \(YAML\)/), { target: { value: edited } });
+    act(() => answer(baseStatus({ model_providers: providers })));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(source()).toBe(edited);
   });
 });

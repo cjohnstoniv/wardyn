@@ -399,3 +399,44 @@ describe("PreviewsPanel: who creates", () => {
     expect(within(p).queryByRole("button", { name: T.NEW })).toBeNull();
   });
 });
+
+describe("PreviewsPanel: the list a run reads", () => {
+  const tile = (over: Partial<RunDetail>) => (
+    <OperatorProvider operator={false} operatorResolved securityOperator={false} principal={OWNER}>
+      <PreviewsPanel run={{ ...run, ...over }} />
+    </OperatorProvider>
+  );
+
+  it("ignores a late list for the run it left", async () => {
+    let late: (v: RunPreview[]) => void = () => undefined;
+    listMock.mockImplementation((id: string) =>
+      id === "run-a" ? new Promise<RunPreview[]>((r) => { late = r; }) : Promise.resolve([{ ...row(3000, "private"), run_id: id }]));
+    const { rerender } = render(tile({ id: "run-a" }));
+    await waitFor(() => expect(listMock).toHaveBeenCalledWith("run-a"));
+    rerender(tile({ id: "run-b" }));
+    expect(await screen.findByTestId("preview-3000")).toBeInTheDocument();
+    late([{ ...row(9000, "private"), run_id: "run-a" }]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByTestId("preview-3000")).toBeInTheDocument();
+    expect(screen.queryByTestId("preview-9000")).toBeNull();
+  });
+
+  it("puts a created preview in port order, replaces the row on its port, and keeps both through a re-render", async () => {
+    listMock.mockResolvedValue([row(3000, "private"), row(8080, "private")]);
+    putMock.mockResolvedValueOnce(row(5000, "private")).mockResolvedValueOnce(row(8080, "org"));
+    const { rerender } = render(tile({}));
+    const p = await panel();
+    await within(p).findByTestId("preview-8080");
+    for (const port of ["5000", "8080"]) {
+      await userEvent.click(within(p).getByRole("button", { name: T.NEW }));
+      await userEvent.type(within(p).getByLabelText(T.PORT_LABEL), port);
+      await userEvent.click(within(p).getByRole("button", { name: T.CREATE }));
+      await waitFor(() => expect(within(p).queryByRole("button", { name: T.CREATE })).toBeNull());
+    }
+    rerender(tile({}));
+    const ports = () => within(p).getAllByTestId(/^preview-\d+$/).map((el) => el.getAttribute("data-testid"));
+    expect(ports()).toEqual(["preview-3000", "preview-5000", "preview-8080"]);
+    expect(within(p).getByTestId("preview-8080")).toHaveTextContent(T.ORG);
+    expect(listMock).toHaveBeenCalledTimes(1);
+  });
+});
