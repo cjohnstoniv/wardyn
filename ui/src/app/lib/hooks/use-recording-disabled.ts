@@ -30,21 +30,18 @@
 // promise rather than explaining an absence, renders no sentence at all while
 // this is undefined.
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { health } from "../api/health";
+import { queryClient } from "../query-client";
 
 export function useRecordingDisabled(): boolean | undefined {
-  const [disabled, setDisabled] = React.useState<boolean | undefined>(undefined);
-  React.useEffect(() => {
-    let alive = true;
-    void health.health().then((h) => {
-      const selected = h.components?.recording?.selected;
-      // An absent field is unknown, not "on": only a value we actually read
-      // settles this either way.
-      if (alive && selected) setDisabled(selected === "none");
-    });
-    return () => {
-      alive = false;
-    };
-  }, []);
-  return disabled;
+  const readId = React.useId();
+  const key = React.useMemo(() => ["health", "recording-disabled", readId], [readId]);
+  // An absent field is unknown, not "on": only a value we actually read settles this either way. A read that
+  // names none answers null, since a query holds no undefined.
+  const read = useQuery(
+    { queryKey: key, queryFn: () => health.health().then((h) => h.components?.recording?.selected ?? null) },
+    queryClient,
+  );
+  return read.data ? read.data === "none" : undefined;
 }
