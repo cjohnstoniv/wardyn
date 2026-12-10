@@ -115,6 +115,18 @@ describe("useRunDataOut", () => {
     expect(result.current).toBe("allowed");
   });
 
+  it("a late answer of the run left is not shown while the run now read is still out", async () => {
+    const first = deferred();
+    const second = deferred();
+    getPolicy.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const { result, rerender } = renderHook(({ id }) => useRunDataOut(id), { initialProps: { id: "run-1" } });
+    rerender({ id: "run-2" });
+    await act(async () => first.resolve(view({ spec: { data_out: "blocked" } as RunPolicyView["spec"] })));
+    expect(result.current).toBeUndefined();
+    await act(async () => second.resolve(view({ spec: { data_out: "review" } as RunPolicyView["spec"] })));
+    expect(result.current).toBe("review");
+  });
+
   it("ignores redacted: a redacted read still carries the rule", async () => {
     getPolicy.mockResolvedValue(view({ redacted: true, spec: { data_out: "blocked" } as RunPolicyView["spec"] }));
     const { result } = renderHook(() => useRunDataOut("run-1"));

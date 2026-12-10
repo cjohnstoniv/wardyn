@@ -7,7 +7,9 @@
 // whose desktop is view only, where it is seen without scrolling. It renders nothing until /healthz says the
 // gateway is on. The ticket mint is the entry check, as for Open desktop.
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { health } from "../../../lib/api/health";
+import { queryClient } from "../../../lib/query-client";
 import { entryErrorMessage, isBackgroundRun } from "../../../lib/run-entry";
 import type { RunDetail } from "../../../lib/types";
 import { Button } from "../../ui/button";
@@ -17,25 +19,16 @@ import { RUN_VM_PAGE } from "../../wardyn/copy/run-cockpit";
 import { DESKTOP_APP, enterUIApp, openEnterTab, type UISandboxEnter } from "../run-detail-ssh";
 
 export function WatchDesktopButton({ run }: { run: RunDetail }) {
-  const [gateway, setGateway] = React.useState<UISandboxEnter>(null);
   const [opening, setOpening] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
 
   // health() resolves {} on any failure, so a body without status "ok" is a check that failed, not a gateway that is off.
-  const [unchecked, setUnchecked] = React.useState(false);
-  const [attempt, setAttempt] = React.useState(0);
-
-  React.useEffect(() => {
-    let alive = true;
-    void health.health().then((h) => {
-      if (!alive) return;
-      setUnchecked(h.status !== "ok");
-      if (h.ui_sandbox?.enabled) setGateway(h.ui_sandbox);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [attempt]);
+  // The read is the screen's own: an answer that lands after the button is gone has no reader.
+  const instance = React.useId();
+  const key = React.useMemo(() => ["health", "watch-desktop", instance], [instance]);
+  const check = useQuery({ queryKey: key, queryFn: () => health.health() }, queryClient);
+  const gateway: UISandboxEnter = check.data?.ui_sandbox?.enabled ? check.data.ui_sandbox : null;
+  const unchecked = check.data !== undefined && check.data.status !== "ok";
 
   // A background run is watched from the Desktop tile, by its own ticket; this button mints the attach ticket, which refuses it.
   if (isBackgroundRun(run)) return null;
@@ -43,7 +36,7 @@ export function WatchDesktopButton({ run }: { run: RunDetail }) {
     return (
       <>
         <span role="alert" className="max-w-[24rem] min-w-0 break-words text-meta text-muted-foreground">{RUN_VM_PAGE.gatewayUnknown}</span>
-        <Button size="sm" variant="outline" className="shrink-0" onClick={() => { setUnchecked(false); setAttempt((n) => n + 1); }}>
+        <Button size="sm" variant="outline" className="shrink-0" onClick={() => void queryClient.resetQueries({ queryKey: key, exact: true })}>
           {RUN_VM_PAGE.tryAgain}
         </Button>
       </>

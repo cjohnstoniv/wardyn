@@ -10,7 +10,7 @@
 // character, so this file asserts through the copy module for the sentences
 // and literally for the parts the mock fixes.
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { RunDetail, RunPolicyChange, RunPolicySpec, RunPolicyView } from "../../../lib/types";
 
@@ -174,6 +174,48 @@ describe("PolicyTab — states", () => {
     rerunAs({ ...RUN, state: "COMPLETED" });
     await waitFor(() => expect(getPolicyMock).toHaveBeenCalledTimes(2));
     expect(screen.getByTestId("run-policy-tab")).toBeInTheDocument();
+  });
+});
+
+describe("PolicyTab — answers that arrive out of order", () => {
+  const sourceName = (name: string) => view({ source: { kind: "stored", policy_id: "p1", name } });
+  const hold = () => {
+    let release!: (v: RunPolicyView) => void;
+    const promise = new Promise<RunPolicyView>((ok) => (release = ok));
+    return { promise, release };
+  };
+
+  it("a read dropped by a state change never replaces the newer answer, however late it lands", async () => {
+    const stale = hold();
+    getPolicyMock.mockReturnValueOnce(stale.promise).mockResolvedValueOnce(sourceName("zeta"));
+    const tree = (run: RunDetail) => (
+      <OperatorProvider operator={false} principal="dana@acme.example">
+        <PolicyTab run={run} />
+      </OperatorProvider>
+    );
+    const { rerender } = render(tree(RUN));
+    rerender(tree({ ...RUN, state: "COMPLETED" }));
+    await screen.findByText(/zeta/);
+    await act(async () => stale.release(sourceName("omega")));
+    expect(screen.queryByText(/omega/)).not.toBeInTheDocument();
+    expect(screen.getByText(/zeta/)).toBeInTheDocument();
+  });
+
+  it("a read for a run the tab has left never shows over the run now read", async () => {
+    const first = hold();
+    const second = hold();
+    getPolicyMock.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const tree = (run: RunDetail) => (
+      <OperatorProvider operator={false} principal="dana@acme.example">
+        <PolicyTab run={run} />
+      </OperatorProvider>
+    );
+    const { rerender } = render(tree(RUN));
+    rerender(tree({ ...RUN, id: "run-2" }));
+    await act(async () => first.release(sourceName("alpha")));
+    expect(screen.queryByText(/alpha/)).not.toBeInTheDocument();
+    await act(async () => second.release(sourceName("beta")));
+    expect(await screen.findByText(/beta/)).toBeInTheDocument();
   });
 });
 

@@ -7,6 +7,7 @@
 // tile of a VM run is the same: a saved layout from before the tile gets it, and one saved with it taken out keeps it out.
 import { beforeEach, describe, it, expect, vi } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
+import { notifyManager } from "@tanstack/react-query";
 import type { RunLayoutWidget } from "../../../lib/api/run-layout";
 import { useRunLayout } from "./use-run-layout";
 import { setExpectedPrincipal } from "../../../lib/api/core";
@@ -331,5 +332,83 @@ describe("useRunLayout: write ordering and retry", () => {
     await waitFor(() => expect(putLayout).toHaveBeenCalledTimes(2));
     expect(putLayout.mock.calls[1]).toEqual(["live", [], ""]);
     await waitFor(() => expect(hook.result.current.status).not.toBe("failed"));
+  });
+});
+
+// A saved layout is read once per request, and only the answer of the request now on screen is laid over the canvas.
+describe("useRunLayout: answers that arrive out of order", () => {
+  const hold = () => {
+    let resolve!: (v: unknown) => void;
+    const promise = new Promise((res) => (resolve = res));
+    return { promise, resolve };
+  };
+  const ONLY_EGRESS: RunLayoutWidget[] = [{ widget: "egress", x: 0, y: 0, w: 12, h: 6 }];
+  const ONLY_TERMINAL: RunLayoutWidget[] = [{ widget: "terminal", x: 0, y: 0, w: 12, h: 12 }];
+
+  it("a read for the preset left never replaces the layout of the preset now shown", async () => {
+    const live = hold();
+    getLayout.mockReturnValueOnce(live.promise).mockResolvedValueOnce({ preset: "finished", layout: ONLY_TERMINAL });
+    const hook = renderHook(({ p }: { p: "live" | "finished" }) => useRunLayout(p), { initialProps: { p: "live" } });
+    hook.rerender({ p: "finished" });
+    await waitFor(() => expect(hook.result.current.loaded).toBe(true));
+    const shown = hook.result.current.layout;
+    expect(ids(shown)).toContain("terminal");
+    await act(async () => live.resolve({ preset: "live", layout: ONLY_EGRESS }));
+    expect(hook.result.current.layout).toBe(shown);
+    expect(hook.result.current.loaded).toBe(true);
+  });
+
+  it("a read that answers after the person arranged something leaves their arrangement alone", async () => {
+    const slow = hold();
+    getLayout.mockReturnValueOnce(slow.promise);
+    const { result } = renderHook(() => useRunLayout("live"));
+    act(() => result.current.apply(ONLY_TERMINAL));
+    await act(async () => slow.resolve({ preset: "live", layout: ONLY_EGRESS }));
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+    expect(result.current.layout).toEqual(ONLY_TERMINAL);
+  });
+
+  it("a read whose answer lands after a change of service, vm or machine never replaces that change's own", async () => {
+    const first = hold();
+    getLayout.mockReturnValueOnce(first.promise).mockResolvedValueOnce({ preset: "live", layout: ONLY_TERMINAL });
+    const hook = renderHook(({ vm }) => useRunLayout("live", false, vm), { initialProps: { vm: false } });
+    hook.rerender({ vm: true });
+    await waitFor(() => expect(hook.result.current.loaded).toBe(true));
+    const shown = hook.result.current.layout;
+    await act(async () => first.resolve({ preset: "live", layout: ONLY_EGRESS }));
+    expect(hook.result.current.layout).toBe(shown);
+  });
+
+  it("takes each answer once under the browser's notification timing, even one that answers at once", async () => {
+    notifyManager.setScheduler((cb) => setTimeout(cb, 0));
+    try {
+      getLayout.mockResolvedValue({ preset: "live", layout: ONLY_TERMINAL });
+      const hook = renderHook(({ vm }) => useRunLayout("live", false, vm), { initialProps: { vm: false } });
+      await waitFor(() => expect(hook.result.current.loaded).toBe(true));
+      expect(ids(hook.result.current.layout)).toContain("terminal");
+      // The next request's answer is taken in its turn, not skipped.
+      getLayout.mockResolvedValue({ preset: "live", layout: ONLY_EGRESS });
+      hook.rerender({ vm: true });
+      await waitFor(() => expect(ids(hook.result.current.layout)).toContain("egress"));
+      expect(hook.result.current.loaded).toBe(true);
+      expect(getLayout).toHaveBeenCalledTimes(2);
+    } finally {
+      notifyManager.setScheduler((cb) => queueMicrotask(cb));
+    }
+  });
+});
+
+describe("useRunLayout: an answer with no layout list", () => {
+  it("a 200 whose layout is null falls back to the preset default", async () => {
+    getLayout.mockResolvedValue({ preset: "live", layout: null });
+    const hook = renderHook(() => useRunLayout("live"));
+    await waitFor(() => expect(hook.result.current.loaded).toBe(true));
+    expect(hook.result.current.layout.length).toBeGreaterThan(0);
+  });
+  it("a 200 with no layout key falls back to the preset default", async () => {
+    getLayout.mockResolvedValue({ preset: "live" });
+    const hook = renderHook(() => useRunLayout("live"));
+    await waitFor(() => expect(hook.result.current.loaded).toBe(true));
+    expect(hook.result.current.layout.length).toBeGreaterThan(0);
   });
 });
