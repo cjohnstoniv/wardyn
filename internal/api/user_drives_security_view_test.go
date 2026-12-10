@@ -29,6 +29,11 @@ var (
 		"UserDriveListItem.GrantCount": true,
 		"UserDriveListItem.SingleHost": true,
 
+		// Shared on purpose: the access facts of a share and of a Mac disk, not a host path.
+		"UserDriveListItem.PlacementEligible": true,
+		"UserDrive.AltRunnerID":               true,
+		"UserDrive.HomeRunnerID":              true,
+
 		"UserDrive.ID":           true,
 		"UserDrive.Name":         true,
 		"UserDrive.Backend":      true,
@@ -64,17 +69,13 @@ var (
 		"UserDrive.OwnerSubject":    true,
 		"UserDrive.DeleteStartedAt": true,
 
-		// Fields added after the projection was written: securityAdminDrive copies none of them, so a
-		// security admin's read goes without them. Each was decided a super admin's, and
-		// TestGetDrivesWithholdsTheLaterDriveFieldsFromASecurityAdmin pins that on the wire. Copying one
-		// is a new decision, made in both places, with its own pin.
-		"UserDriveListItem.PlacementEligible": true,
-		"UserDriveListItem.MountsFrom":        true,
-		"UserDrive.KeptFromRun":               true,
-		"UserDrive.AltBackend":                true,
-		"UserDrive.AltHostRoot":               true,
-		"UserDrive.AltRunnerID":               true,
-		"UserDrive.HomeRunnerID":              true,
+		// Fields added after the projection was written that stay a super admin's: securityAdminDrive
+		// copies none of them. TestGetDrivesWithholdsTheLaterDriveFieldsFromASecurityAdmin pins that on
+		// the wire. Copying one is a new decision, made in both places, with its own pin.
+		"UserDriveListItem.MountsFrom": true,
+		"UserDrive.KeptFromRun":        true,
+		"UserDrive.AltBackend":         true,
+		"UserDrive.AltHostRoot":        true,
 
 		// Internal reads that never reach the wire (json:"-"): the re-home guard's portal count, and a member
 		// drive's delete counter and legacy mark, which sit beside the delete tombstone above.

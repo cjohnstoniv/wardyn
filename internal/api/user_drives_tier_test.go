@@ -491,9 +491,11 @@ func TestGetDrivesTierThroughTheRouter(t *testing.T) {
 }
 
 // TestGetDrivesWithholdsTheLaterDriveFieldsFromASecurityAdmin pins that the drive fields added after
-// the security admin's projection was written stay a super admin's. A security admin's GET /drives carries none of a
-// drive's second place, its Mac, whether and where it mounts across places, or a portal allocation's object. A super
-// admin's carries each one, so a needle that matched nothing fails the control instead of passing quietly.
+// the security admin's projection was written and name a host path stay a super admin's. A security admin's GET /drives
+// carries none of a drive's second place backend and path, where it mounts from, or a portal allocation's object. A super
+// admin's carries each one, so a needle that matched nothing fails the control instead of passing quietly. The access
+// facts (whether the drive is a share, the runner it also opens on, the Mac it is kept on) are shared with a security
+// admin, and the same body must carry them.
 func TestGetDrivesWithholdsTheLaterDriveFieldsFromASecurityAdmin(t *testing.T) {
 	alt, mac := uuid.New(), uuid.New()
 	d := *driveFixture(func(d *types.UserDrive) {
@@ -510,9 +512,11 @@ func TestGetDrivesWithholdsTheLaterDriveFieldsFromASecurityAdmin(t *testing.T) {
 		}
 	})
 	withheld := []string{
-		`"alt_backend"`, `"alt_host_root"`, "/srv/alt-homes", `"alt_runner_id"`, alt.String(),
-		`"home_runner_id"`, mac.String(), `"placement_eligible":true`, `"mounts_from"`,
+		`"alt_backend"`, `"alt_host_root"`, "/srv/alt-homes", `"mounts_from"`,
 		`"object_name"`, "wardyn-portal-withheld",
+	}
+	shared := []string{
+		`"placement_eligible":true`, `"alt_runner_id":"` + alt.String() + `"`, `"home_runner_id":"` + mac.String() + `"`,
 	}
 
 	sec := ssoSession(t, secAdminSub, secAdminMail, oidc.RoleSecurityAdmin)
@@ -525,13 +529,18 @@ func TestGetDrivesWithholdsTheLaterDriveFieldsFromASecurityAdmin(t *testing.T) {
 			t.Errorf("security admin body contains %s: %s", leak, w.Body.String())
 		}
 	}
+	for _, field := range shared {
+		if !strings.Contains(w.Body.String(), field) {
+			t.Errorf("security admin body lacks %s: %s", field, w.Body.String())
+		}
+	}
 
 	super := ssoSession(t, "sub-super-drives", "super-drives@corp.example", oidc.RoleAdmin)
 	w = doSSO(t, srv, http.MethodGet, "/api/v1/drives", super, "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("super admin GET /drives = %d, want 200; body=%s", w.Code, w.Body.String())
 	}
-	for _, field := range withheld {
+	for _, field := range append(withheld, shared...) {
 		if !strings.Contains(w.Body.String(), field) {
 			t.Errorf("control: super admin body lacks %s, so the security admin check proves nothing: %s", field, w.Body.String())
 		}
