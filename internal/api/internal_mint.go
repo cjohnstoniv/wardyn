@@ -586,6 +586,17 @@ func (s *Server) handleInternalTokenRenew(w http.ResponseWriter, r *http.Request
 		writeErrorReason(w, http.StatusForbidden, reasonRunContainmentPending, "run is containment pending: its runner deleted it and is waiting for proof that it stopped")
 		return
 	}
+	// A macOS sandbox's Mac passes the MDM device-certificate check again, or no token is given: a refusal
+	// is final (403), a check that could not be made now is retried (503).
+	if reason, sentence := s.mdmRenewalRefusal(r.Context(), run); reason != "" {
+		s.auditRenewDenied(r, claims, reason)
+		status := http.StatusForbidden
+		if reason == reasonDeviceCertUnchecked {
+			status = http.StatusServiceUnavailable
+		}
+		writeErrorReason(w, status, reason, sentence)
+		return
+	}
 
 	// A service run renews under its identity's current sponsor, not the one its first token named.
 	sponsor := claims.Sponsor

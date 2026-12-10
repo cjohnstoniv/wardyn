@@ -147,6 +147,8 @@ var recoverRefusals = map[string]recoverRefusal{
 	reasonTokenLineageRetired:   {http.StatusServiceUnavailable, "the presented token is not the run's current token"},
 	reasonOutageWindowPending:   {http.StatusServiceUnavailable, "no recorded outage covers the token's expiry yet; retry"},
 	reasonRecoveryReadFailed:    {http.StatusServiceUnavailable, "a read the recovery needs failed; retry"},
+	reasonDeviceCertRefused:     {http.StatusForbidden, "the Mac's MDM device certificate no longer passes"},
+	reasonDeviceCertUnchecked:   {http.StatusServiceUnavailable, "the Mac's MDM device certificate could not be checked; retry"},
 }
 
 // recoverRunToken is the one function that holds the recovery's checks, its mint, its stamp and its lease. The final
@@ -211,6 +213,11 @@ func (s *Server) recoverRunToken(ctx context.Context, w http.ResponseWriter, r *
 	}
 	if check.StrictSpent {
 		refuse(reasonStrictAllowanceSpent)
+		return
+	}
+	// The renew door's device re-check, after the final checks since its refusal may be retryable.
+	if reason, _ := s.mdmRenewalRefusal(ctx, run); reason != "" {
+		refuse(reason)
 		return
 	}
 	replay := recoveryReplay(r, claims, lineage, now) // the answer a recovery already gave this proxy, which it lost
