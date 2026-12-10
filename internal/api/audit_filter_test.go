@@ -145,6 +145,63 @@ func TestAuditFilter_OriginSeparatesForwardedRows(t *testing.T) {
 	}
 }
 
+// TestAuditFilter_ContactLostKeepsOutageDecisions pins ?cp_contact=lost on both read paths and the export: only the
+// rows the decision door labelled cp_contact "lost" are served, it composes with another filter, and any other value
+// is a 400 with its reason code.
+func TestAuditFilter_ContactLostKeepsOutageDecisions(t *testing.T) {
+	h := newHarness(t)
+	row := func(action, outcome, data string) types.AuditEvent {
+		return types.AuditEvent{ID: uuid.New(), ActorType: types.ActorAgent, Actor: "spiffe://wardyn.local/run/x",
+			Action: action, Outcome: outcome, Data: json.RawMessage(data)}
+	}
+	lostDeny := row("egress.deny", "denied", `{"host":"a.example.com","cp_contact":"lost","contact_age_s":42}`)
+	lostAllow := row("egress.allow", "success", `{"host":"b.example.com","cp_contact":"lost","contact_age_s":7}`)
+	events := append(auditFilterFixture(), lostDeny, lostAllow,
+		row("egress.deny", "denied", `{"host":"c.example.com"}`),
+		row("egress.allow", "success", `{"host":"d.example.com","cp_contact":"ok"}`))
+	ids := func(got []types.AuditEvent) []uuid.UUID {
+		var out []uuid.UUID
+		for _, e := range got {
+			out = append(out, e.ID)
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name  string
+		store store.Store
+	}{
+		{"pager", &pagerFake{recentAudit: events}},
+		{"fetch-all fallback", &nonPagerAuditStore{events: events}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := New(baseTestConfig(h, tc.store))
+			if got := getAuditEvents(t, srv, "?cp_contact=lost"); len(got) != 2 ||
+				!slices.Contains(ids(got), lostDeny.ID) || !slices.Contains(ids(got), lostAllow.ID) {
+				t.Errorf("?cp_contact=lost: got %+v, want only the two outage rows", got)
+			}
+			if got := getAuditEvents(t, srv, "?cp_contact=lost&action=egress.deny"); len(got) != 1 || got[0].ID != lostDeny.ID {
+				t.Errorf("?cp_contact=lost&action=egress.deny: got %+v, want only the outage refusal", got)
+			}
+			if got := getAuditEvents(t, srv, "?cp_contact=lost&actor_type=human"); len(got) != 0 {
+				t.Errorf("?cp_contact=lost&actor_type=human: got %+v, want none", got)
+			}
+			for _, bad := range []string{"ok", "LOST", "true"} {
+				w := do(t, srv, http.MethodGet, "/api/v1/audit?cp_contact="+bad, adminToken, "")
+				var eb struct{ Reason string }
+				_ = json.Unmarshal(w.Body.Bytes(), &eb)
+				if w.Code != http.StatusBadRequest || eb.Reason != reasonAuditInvalidCPContact {
+					t.Errorf("?cp_contact=%s: %d %s, want 400 %s", bad, w.Code, w.Body.String(), reasonAuditInvalidCPContact)
+				}
+			}
+		})
+	}
+	srv := New(baseTestConfig(h, &pagerFake{recentAudit: events}))
+	w := do(t, srv, http.MethodGet, "/api/v1/audit/export?cp_contact=lost", adminToken, "")
+	if lines := ndjsonLines(t, w.Body.Bytes()); len(lines) != 2 {
+		t.Fatalf("?cp_contact=lost export = %+v, want the two outage rows", lines)
+	}
+}
+
 // TestAuditExport_NDJSON covers the D6 streaming export: /audit/export streams
 // every matching event as newline-delimited JSON, applies ?actor= like the
 // paginated read, and (on a non-Pager backend) fails with 501 rather than a
