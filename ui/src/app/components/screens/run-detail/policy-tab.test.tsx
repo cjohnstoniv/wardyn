@@ -28,7 +28,10 @@ vi.mock("../../wardyn/model-access-context", () => ({
 import { aheadByHours } from "../../../lib/test-clock";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { PolicyTab } from "./policy-tab";
-import { AS_VALUE, AS_VALUE_CAUSE, CHANGE_HEADING, POLICY_TAB } from "./policy-tab-copy";
+import { AS_VALUE, AS_VALUE_CAUSE, CHANGE_HEADING, POLICY_TAB, IP_LITERALS, SUMMARY } from "./policy-tab-copy";
+import { WALL_PRESETS } from "../../wardyn/copy/wall-presets";
+import { RUN_COMPUTER_FOLDER } from "../../wardyn/copy/runners";
+import { LOCAL_FOLDERS } from "../../wardyn/copy/local-folders";
 
 const RUN = {
   id: "run-1",
@@ -131,7 +134,7 @@ describe("PolicyTab — states", () => {
   it("never: S-28 under the source line, with no policy and no scope sentence", async () => {
     show(view({ state: "never", spec: undefined, source: { kind: "inline" } }));
     await ready();
-    expect(screen.getByText("Started from a policy written for this run.")).toBeInTheDocument();
+    expect(screen.getByText(POLICY_TAB.sourceInline)).toBeInTheDocument();
     expect(screen.getByText("This run stopped before its sandbox was set up, so no policy was applied to it.")).toBeInTheDocument();
     expect(screen.queryByText(POLICY_TAB.scope)).not.toBeInTheDocument();
   });
@@ -232,7 +235,7 @@ describe("PolicyTab — the source line for each kind (S-3..S-10)", () => {
     ["saved", { kind: "stored", name: "ci" }, 'Started from the saved policy "ci".'],
     ["saved, deleted", { kind: "stored", name: "ci", deleted: true }, 'Started from the saved policy "ci", which has since been deleted.'],
     ["saved, deleted, no name", { kind: "stored", deleted: true }, "Started from a saved policy that has since been deleted."],
-    ["inline", { kind: "inline" }, "Started from a policy written for this run."],
+    ["inline", { kind: "inline" }, POLICY_TAB.sourceInline],
     ["default", { kind: "default" }, "Started from your organization's default policy."],
     ["profile", { kind: "unit", name: "walled" }, "Started from the walled governance profile."],
     ["unknown", { kind: "unknown" }, "Wardyn set this policy for this run."],
@@ -309,7 +312,7 @@ describe("PolicyTab — changes grouped by cause", () => {
     await ready();
     for (const h of [
       "Added for the workspace",
-      "Added so the run can reach its code",
+      CHANGE_HEADING.source_control,
       "Added for an attached component",
       "Added so the agent can reach its model",
       "Switched to your organization's package mirror",
@@ -319,12 +322,12 @@ describe("PolicyTab — changes grouped by cause", () => {
       expect(screen.getByRole("heading", { name: h })).toBeInTheDocument();
     }
     const mirror = screen.getByRole("heading", { name: "Switched to your organization's package mirror" }).parentElement!;
-    expect(within(mirror).getByText("npm.mirror.acme.example:443").parentElement).toHaveTextContent("Added at start");
-    expect(within(mirror).getByText("registry.npmjs.org").parentElement).toHaveTextContent("Removed at start");
+    expect(within(mirror).getByText("npm.mirror.acme.example:443").parentElement).toHaveTextContent(POLICY_TAB.chipAdded);
+    expect(within(mirror).getByText("registry.npmjs.org").parentElement).toHaveTextContent(POLICY_TAB.chipRemoved);
   });
 
   it("reads the IP-address switch as the setting, labelled, for an addition and a removal", async () => {
-    const ON = "When allow-all egress is on, refuse connections to IP addresses unless they are listed exactly in Allowed hosts.";
+    const ON = IP_LITERALS.on;
     show(
       view({
         changes: [
@@ -336,12 +339,12 @@ describe("PolicyTab — changes grouped by cause", () => {
     await ready();
     const set = screen.getByRole("heading", { name: CHANGE_HEADING.overlay }).parentElement!;
     const added = within(set).getByText(ON).parentElement!;
-    expect(added).toHaveTextContent("Added at start");
+    expect(added).toHaveTextContent(POLICY_TAB.chipAdded);
     expect(added).toHaveTextContent("IP addresses");
     expect(within(set).getByText(ON)).not.toHaveClass("font-mono");
     const launch = screen.getByRole("heading", { name: CHANGE_HEADING.launch }).parentElement!;
     const removed = within(launch).getByText(ON).parentElement!;
-    expect(removed).toHaveTextContent("Removed at start");
+    expect(removed).toHaveTextContent(POLICY_TAB.chipRemoved);
     expect(removed).toHaveTextContent("IP addresses");
     expect(removed).not.toHaveTextContent("Refuse IP addresses");
     expect(screen.queryByText("true")).not.toBeInTheDocument();
@@ -372,21 +375,21 @@ describe("PolicyTab — changes grouped by cause", () => {
     await ready();
     const h = screen.getByRole("heading", { name: /^Blocked when the run was restarted on / });
     expect(h.textContent).toMatch(/Sep 29, 2026/);
-    expect(within(h.parentElement!).getByText("paste.example").parentElement).not.toHaveTextContent("Added at start");
+    expect(within(h.parentElement!).getByText("paste.example").parentElement).not.toHaveTextContent(POLICY_TAB.chipAdded);
   });
 
   it("disk size (S-22): a bare number reads as MiB, with no chip", async () => {
     show(view({ changes: [change({ cause: "org_disk", field: "resources.disk_mib", added: ["20480"] })] }));
     await ready();
     const g = screen.getByRole("heading", { name: "Disk size set from your organization's default" }).parentElement!;
-    expect(within(g).getByText("20480 MiB").parentElement).not.toHaveTextContent("Added at start");
+    expect(within(g).getByText("20480 MiB").parentElement).not.toHaveTextContent(POLICY_TAB.chipAdded);
   });
 
   it("disk size from a pool's default reads as the pool's, with no chip", async () => {
     show(view({ changes: [change({ cause: "pool_disk", field: "resources.disk_mib", added: ["20480"] })] }));
     await ready();
     const g = screen.getByRole("heading", { name: "Disk size set from this pool's default" }).parentElement!;
-    expect(within(g).getByText("20480 MiB").parentElement).not.toHaveTextContent("Added at start");
+    expect(within(g).getByText("20480 MiB").parentElement).not.toHaveTextContent(POLICY_TAB.chipAdded);
   });
 
   describe("limits: whose limits", () => {
@@ -440,7 +443,7 @@ describe("PolicyTab — changes grouped by cause", () => {
       show(walls);
       await ready();
       const group = (heading: string) => screen.getByRole("heading", { name: heading }).parentElement!;
-      const rows = [within(group("Your walls")).getByText("pypi.org").closest("li")!, within(group("Added so the run can reach its code")).getByText("registry.example.com").closest("li")!];
+      const rows = [within(group("Your walls")).getByText("pypi.org").closest("li")!, within(group(CHANGE_HEADING.source_control)).getByText("registry.example.com").closest("li")!];
       expect(rows[0]).toHaveTextContent("pypi.orgAllowed hostsRemoved at start");
       expect(rows[1]).toHaveTextContent("registry.example.comAllowed hostsAdded at start");
       expect(rows[0].className).toBe(rows[1].className);
@@ -486,7 +489,7 @@ describe("PolicyTab — changes grouped by cause", () => {
       }),
     );
     await ready();
-    expect(rowValue("Files and code", "Repositories")).toHaveTextContent("acme/api at main → work/api" + "Added at start");
+    expect(rowValue(SUMMARY.files, "Repositories")).toHaveTextContent("acme/api at main → work/api" + POLICY_TAB.chipAdded);
   });
 
   it("reads single-value changes in the console's own words, never as wire codes", async () => {
@@ -516,7 +519,7 @@ describe("PolicyTab — changes grouped by cause", () => {
     await ready();
     const g = screen.getByRole("heading", { name: CHANGE_HEADING.limitsOwn }).parentElement!;
     expect(within(g).getByText("Any other host: Refused, then sent for approval")).toBeInTheDocument();
-    expect(within(g).queryByText("Refused, then sent for approval")).not.toBeInTheDocument();
+    expect(within(g).queryByText(SUMMARY.refusedThenApproval)).not.toBeInTheDocument();
   });
 
   it("a change to wait_for_review names the policy's own hold time, not the default", async () => {
@@ -536,8 +539,8 @@ describe("PolicyTab — changes grouped by cause", () => {
     show(view({ changes: [change({ cause: "workspace", field: "allowed_domains", added: ["registry.npmjs.org"] })] }));
     await ready();
     const row = rowValue("Network", "Allowed hosts");
-    expect(within(row).getByText("registry.npmjs.org").closest("li")).toHaveTextContent("Added at start");
-    expect(within(row).getByText("api.anthropic.com").closest("li")).not.toHaveTextContent("Added at start");
+    expect(within(row).getByText("registry.npmjs.org").closest("li")).toHaveTextContent(POLICY_TAB.chipAdded);
+    expect(within(row).getByText("api.anthropic.com").closest("li")).not.toHaveTextContent(POLICY_TAB.chipAdded);
   });
 
   it("lists a host launch removed among the allowed hosts, marked Removed at start", async () => {
@@ -552,7 +555,7 @@ describe("PolicyTab — changes grouped by cause", () => {
     );
     await ready();
     const row = rowValue("Network", "Allowed hosts");
-    expect(within(row).getByText("pypi.org").closest("li")).toHaveTextContent("Removed at start");
+    expect(within(row).getByText("pypi.org").closest("li")).toHaveTextContent(POLICY_TAB.chipRemoved);
     expect(within(row).queryByText("paste.example")).toBeNull();
   });
 });
@@ -570,7 +573,7 @@ describe("PolicyTab: the run's wall preset line", () => {
     show(view(), { run: withPreset({ scope: "person" }) });
     await ready();
     const line = screen.getByTestId("wall-preset-run-line");
-    expect(line).toHaveTextContent("Wall preset: a personal wall preset.");
+    expect(line).toHaveTextContent(WALL_PRESETS.RUN_LINE_PERSONAL);
     expect(line).not.toHaveTextContent("version");
   });
 
@@ -723,14 +726,14 @@ describe("PolicyTab — folders from your computer", () => {
     const run = { ...RUN, sync: { open: [], max_pull_bytes: 256 * 1024 * 1024, wall_layers: { max_pull_mib: { layer: "boundary" } } } } as RunDetail;
     show(view({ spec: { ...SPEC, local_folders: { max_pull_mib: 256 } } }), { run });
     const summary = within(await screen.findByTestId("policy-summary"));
-    expect(summary.getByText("Folders from your computer")).toBeInTheDocument();
+    expect(summary.getByText(RUN_COMPUTER_FOLDER.TITLE)).toBeInTheDocument();
     expect(summary.getByText("Wardyn boundary").closest("li")).toHaveTextContent("Brings back up to 256.0 MB per session");
   });
 
   it("a run whose sync view names no layer shows the walls with no chip", async () => {
     show(view({ spec: { ...SPEC, local_folders: { deny_pull: true } } }));
     const summary = within(await screen.findByTestId("policy-summary"));
-    expect(summary.getByText("Changes in the sandbox don't sync back to your computer")).toBeInTheDocument();
+    expect(summary.getByText(LOCAL_FOLDERS.DENY_PULL)).toBeInTheDocument();
     expect(summary.queryByText("Wardyn boundary")).toBeNull();
   });
 });

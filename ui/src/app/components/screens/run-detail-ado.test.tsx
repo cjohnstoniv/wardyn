@@ -148,7 +148,7 @@ describe("RunDetailScreen — the Approvals tab's Azure DevOps capability card",
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     await user.click(await screen.findByRole("tab", { name: /approvals/i }));
 
-    expect(await screen.findByText("Not yours to decide")).toBeInTheDocument();
+    expect(await screen.findByText(ADO.REQ_NOT_YOURS_CHIP)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
   });
 });

@@ -255,7 +255,7 @@ describe("the 409 toast on the Approvals screen", () => {
     );
     const card = await screen.findByTestId("host-call-card");
     const reads = listApprovalsMock.mock.calls.length;
-    await userEvent.click(within(card).getByRole("button", { name: "Approve this request once" }));
+    await userEvent.click(within(card).getByRole("button", { name: E.APPROVE }));
     await vi.waitFor(() => expect(toastError).toHaveBeenCalledTimes(1));
     expect(approveMock).toHaveBeenCalledWith("apr_exact", "approved", { scope: "once" });
     expect(toastError).toHaveBeenCalledWith(P.TOAST_CHANGED);

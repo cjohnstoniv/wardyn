@@ -110,6 +110,7 @@ import { SetupScreen, setupDismissed } from "./setup-screen";
 import { setExpectedPrincipal } from "../../../lib/api/core";
 import { ViewAccessProvider, type ViewAccess } from "../../wardyn/console-view";
 import { baseStatus as sharedBaseStatus } from "../../../lib/test-fixtures";
+import { STATUS_LABEL } from "../../wardyn/copy";
 
 
 // The Integrations step embeds IntegrationsScreen, and its own "Manage in
@@ -590,7 +591,7 @@ describe("SetupScreen", { timeout: 20_000 }, () => {
     expect(screen.getAllByText("Recommended")).toHaveLength(1);
     const wallCol = screen.getByRole("radio", { name: /Wall/ }).closest("th")!;
     expect(within(wallCol).getByText("Recommended")).toBeInTheDocument();
-    expect(screen.queryByText("Incompatible here")).not.toBeInTheDocument();
+    expect(screen.queryByText(STATUS_LABEL.incompatible)).not.toBeInTheDocument();
     // The selection ring (the ACTUAL default for new runs) stays on ready tiers (Wall).
     expect(screen.getByRole("radio", { name: /Wall/, checked: true })).toBeInTheDocument();
   });
@@ -602,7 +603,7 @@ describe("SetupScreen", { timeout: 20_000 }, () => {
     renderScreen(<SetupScreen onDone={() => {}} />);
     await screen.findByRole("heading", { name: /pick your barrier/i });
 
-    expect(screen.getByText("Incompatible here")).toBeInTheDocument();
+    expect(screen.getByText(STATUS_LABEL.incompatible)).toBeInTheDocument();
     expect(screen.getByText(/doesn't expose \/dev\/kvm/)).toBeInTheDocument();
     const recommended = screen.getAllByText("Recommended");
     expect(recommended).toHaveLength(1);

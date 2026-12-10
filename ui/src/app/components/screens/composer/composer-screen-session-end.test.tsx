@@ -357,7 +357,7 @@ describe("a session's end, wherever it is seen", () => {
   });
 
   it("ends the chat with the assistant's own reason when an edit is refused with one", async () => {
-    edits.mockReset().mockRejectedValue(new HttpError(409, "The assistant is off for your organisation.", "assistant_off"));
+    edits.mockReset().mockRejectedValue(new HttpError(409, T.OFF, "assistant_off"));
     create.mockResolvedValue({ ...SESSION, id: "5b1d2f3a-0000-4000-8000-0000000001a5" });
     await ready();
     await push(PROPOSAL());

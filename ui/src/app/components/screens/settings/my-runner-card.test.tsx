@@ -59,6 +59,9 @@ import { aheadByHours } from "../../../lib/test-clock";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { MyRunnerCard } from "./my-runner-card";
 import { setField } from "../../../../test/set-field";
+import { MY_RUNNER, RUNNER } from "../../wardyn/copy/runners";
+import { ADD_COMPUTER, ADD_COMPUTER_COMMANDS } from "../../wardyn/copy/add-computer";
+import { MY_POOLS, RES } from "../../wardyn/copy/runner-pools";
 
 const FULL = "SHA256:3Jd1d8XqTHEWHOLEFINGERPRINTVALUEk2Q9";
 const ABBREV = "SHA256:3Jd1d8…k2Q9";
@@ -181,20 +184,20 @@ describe("My runner card", () => {
         "A computer you registered runs your own runs, several at once up to its \"Runs at once\" limit, under your organisation's policy and audit. One runner per computer is enough. While it's offline it runs nothing new.",
       ),
     ).toBeInTheDocument();
-    expect(screen.getByText("You haven't registered a runner.")).toBeInTheDocument();
+    expect(screen.getByText(MY_RUNNER.NO_RUNNER)).toBeInTheDocument();
     expect(screen.queryByText("Register one, then put it in one of your pools. You can create a pool first.")).toBeNull();
     expect(screen.queryByRole("button", { name: "Register a runner" })).toBeNull();
-    expect(screen.getByRole("heading", { name: "Add this computer" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: ADD_COMPUTER.TITLE })).toBeInTheDocument();
     // One level under the card's own h3 title: the block's title is an h4 and its steps are h5.
-    expect(screen.getByRole("heading", { name: "Add this computer", level: 4 })).toBeInTheDocument();
-    const block = screen.getByRole("heading", { name: "Add this computer" }).closest("section") as HTMLElement;
-    expect(within(block).getAllByRole("heading", { level: 5 }).map((h) => h.textContent)).toEqual(["Install the CLI", "Sign in", "Set up the runner"]);
+    expect(screen.getByRole("heading", { name: ADD_COMPUTER.TITLE, level: 4 })).toBeInTheDocument();
+    const block = screen.getByRole("heading", { name: ADD_COMPUTER.TITLE }).closest("section") as HTMLElement;
+    expect(within(block).getAllByRole("heading", { level: 5 }).map((h) => h.textContent)).toEqual([ADD_COMPUTER.STEP_INSTALL, "Sign in", ADD_COMPUTER.STEP_SETUP]);
     expect(await screen.findByText("curl -fsSL https://github.com/cjohnstoniv/wardyn/releases/download/v0.10.0/install-cli.sh | sh")).toBeInTheDocument();
-    expect(screen.getByText("wardyn runner setup")).toBeInTheDocument();
+    expect(screen.getByText(ADD_COMPUTER_COMMANDS.setup)).toBeInTheDocument();
     // A person's own block has no MDM section: that is the admin page's.
-    expect(screen.queryByText("Managed install (MDM)")).toBeNull();
+    expect(screen.queryByText(ADD_COMPUTER.MDM_TITLE)).toBeNull();
     // My pools is there before any runner is: a pool can be created first.
-    expect(await screen.findByText("You haven't created a pool yet.")).toBeInTheDocument();
+    expect(await screen.findByText(MY_POOLS.EMPTY)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Create a pool" })).toBeInTheDocument();
   });
 
@@ -210,9 +213,9 @@ describe("My runner card", () => {
     const user = userEvent.setup();
     renderCard();
     await expand(user);
-    expect(await screen.findByText("Personal runners aren't turned on for you. Ask your admin.")).toBeInTheDocument();
-    const block = screen.getByRole("heading", { name: "Add this computer" }).closest("section") as HTMLElement;
-    expect(within(block).queryByText("wardyn runner setup")).toBeNull();
+    expect(await screen.findByText(ADD_COMPUTER.SELF_HOST_OFF)).toBeInTheDocument();
+    const block = screen.getByRole("heading", { name: ADD_COMPUTER.TITLE }).closest("section") as HTMLElement;
+    expect(within(block).queryByText(ADD_COMPUTER_COMMANDS.setup)).toBeNull();
     expect(within(block).queryByRole("heading", { level: 5 })).toBeNull();
   });
 
@@ -239,7 +242,7 @@ describe("My runner card", () => {
     renderCard();
     await expand(user);
     // UXA-74: the shared compact failure block.
-    expect(await screen.findByRole("heading", { name: "Couldn't load your runners.", level: 4 })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: MY_RUNNER.FETCH_FAILED, level: 4 })).toBeInTheDocument();
     expect(document.querySelector('[data-size="compact"]')).not.toBeNull();
     await user.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("laptop-7")).toBeInTheDocument();
@@ -281,9 +284,9 @@ describe("My runner card: a claimed runner", () => {
     renderCard();
     await expand(user);
     expect(await screen.findByText("Last seen 3h ago")).toBeInTheDocument();
-    expect(screen.getByText("Never connected")).toBeInTheDocument();
-    expect(screen.getAllByText("Not reported yet").length).toBeGreaterThanOrEqual(2);
-    expect(screen.queryByText("Disk not encrypted")).toBeNull();
+    expect(screen.getByText(RUNNER.NEVER_CONNECTED)).toBeInTheDocument();
+    expect(screen.getAllByText(RUNNER.NOT_REPORTED).length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText(RUNNER.DISK_NO)).toBeNull();
   });
 
   // Board D2a: a runner that registered but never connected names the service and its log, whether or not
@@ -306,7 +309,7 @@ describe("My runner card: a claimed runner", () => {
     }
     const old = await rowOf("old-1");
     expect(old.querySelectorAll("[data-offline-note]")).toHaveLength(1);
-    expect(within(old).getByText("This runner is offline. Its capacity isn't counted as available until it reconnects.")).toBeInTheDocument();
+    expect(within(old).getByText(RES.OFFLINE_NOTE)).toBeInTheDocument();
     expect(within(old).queryByText(/never connected to this server/)).toBeNull();
   });
 
@@ -334,7 +337,7 @@ describe("My runner card: a claimed runner", () => {
     expect(screen.queryByRole("button", { name: "Revoke" })).toBeNull();
     expect(screen.getByRole("button", { name: /^My runner\s*Not registered/ })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Register a runner" })).toBeNull();
-    expect(screen.getByRole("heading", { name: "Add this computer" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: ADD_COMPUTER.TITLE })).toBeInTheDocument();
   });
 });
 

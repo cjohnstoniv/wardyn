@@ -28,8 +28,9 @@ vi.mock("../../wardyn/model-access-context", () => ({
 import { toYaml } from "../../wardyn/yaml-block";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { PolicyTab } from "./policy-tab";
-import { POLICY_TAB } from "./policy-tab-copy";
+import { POLICY_TAB, SUMMARY } from "./policy-tab-copy";
 import { GIT_PAT_SCOPE } from "../../wardyn/copy";
+import { POLICY_DOCUMENT } from "../../wardyn/copy/policy-document";
 
 const RUN = {
   id: "run-1",
@@ -115,29 +116,29 @@ describe("PolicyTab — the Summary", () => {
     await ready();
     expect(rowValue("Network", "Allowed hosts")).toHaveTextContent("api.anthropic.comregistry.npmjs.org");
     expect(rowValue("Network", "Blocked hosts")).toHaveTextContent("corp.example");
-    expect(rowValue("Network", "Any other host")).toHaveTextContent("Refused, then sent for approval");
+    expect(rowValue("Network", "Any other host")).toHaveTextContent(SUMMARY.refusedThenApproval);
     expect(rowValue("Barrier", "Minimum")).toHaveTextContent("Wall");
     expect(rowValue("Barrier", "This run used")).toHaveTextContent("Wall");
     expect(rowValue("Credentials", "GitHub access")).toHaveTextContent("acme/payments-api");
     const pat = rowValue("Credentials", "Git access token");
     expect(pat).toHaveTextContent("dev.azure.com");
     expect(pat).toHaveTextContent("Needs approval");
-    expect(rowValue("Files and code", "Folders from the host")).toHaveTextContent(
+    expect(rowValue(SUMMARY.files, "Folders from the host")).toHaveTextContent(
       "/home/agent/work/shared ← /srv/shared · Read-only",
     );
-    expect(rowValue("Files and code", "Repositories")).toHaveTextContent("acme/payments-api → work/payments-api");
+    expect(rowValue(SUMMARY.files, "Repositories")).toHaveTextContent("acme/payments-api → work/payments-api");
     // One title, each rule listed beneath it.
-    expect(within(rowValue("Tools and pushes", "Tool rules")).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+    expect(within(rowValue(SUMMARY.tools, "Tool rules")).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
       "Bash — held",
       "WebFetch — denied",
     ]);
-    expect(rowValue("Tools and pushes", "Deny")).toHaveTextContent(".github/workflows/**");
+    expect(rowValue(SUMMARY.tools, "Deny")).toHaveTextContent(".github/workflows/**");
     expect(rowValue("Limits", "CPU")).toHaveTextContent("2 CPU");
     expect(rowValue("Limits", "Memory")).toHaveTextContent("4096 MiB");
     expect(rowValue("Limits", "Disk")).toHaveTextContent("10240 MiB");
     expect(rowValue("Limits", "When idle")).toHaveTextContent("Stops after 60 minutes");
     // A key the policy does not set has no row: no "None" or "Standard limit" filler.
-    for (const label of ["Request types", "Hold for review", "Pushes", "Processes", "Traffic checks", "UI apps"]) {
+    for (const label of ["Request types", "Hold for review", "Pushes", "Processes", SUMMARY.traffic, "UI apps"]) {
       expect(screen.queryByText(label)).not.toBeInTheDocument();
     }
     expect(screen.queryByRole("heading", { name: "Apps" })).not.toBeInTheDocument();
@@ -157,12 +158,12 @@ describe("PolicyTab — the Summary", () => {
       }),
     );
     await ready();
-    expect(rowValue("Network", "Allowed hosts")).toHaveTextContent("Allow-all egress (block-list only)");
+    expect(rowValue("Network", "Allowed hosts")).toHaveTextContent(POLICY_DOCUMENT.ALLOW_ALL);
     expect(rowValue("Network", "Any other host")).toHaveTextContent("Refused");
     expect(rowValue("Network", "Request types")).toHaveTextContent("GET, POST");
     expect(rowValue("Barrier", "Minimum")).toHaveTextContent("Fence");
     expect(screen.queryByText("Blocked hosts")).not.toBeInTheDocument();
-    for (const title of ["Credentials", "Files and code", "Tools and pushes", "Apps", "Limits"]) {
+    for (const title of ["Credentials", SUMMARY.files, SUMMARY.tools, "Apps", "Limits"]) {
       expect(screen.queryByRole("heading", { name: title })).not.toBeInTheDocument();
     }
     expect(screen.queryByText("None")).not.toBeInTheDocument();
@@ -174,7 +175,7 @@ describe("PolicyTab — the Summary", () => {
     await ready();
     expect(rowValue("Barrier", "Minimum")).toHaveTextContent("Wall");
     expect(rowValue("Barrier", "This run used")).toHaveTextContent("Vault");
-    expect(screen.queryByText("This run requests")).not.toBeInTheDocument();
+    expect(screen.queryByText(POLICY_DOCUMENT.REQUESTED_CLASS)).not.toBeInTheDocument();
   });
 
   it("says how long a held connection waits, and shows apps, refs, any-branch pushes and traffic checks On", async () => {
@@ -193,10 +194,10 @@ describe("PolicyTab — the Summary", () => {
     );
     await ready();
     expect(rowValue("Network", "Any other host")).toHaveTextContent("Held for up to 45 seconds while someone decides");
-    expect(rowValue("Tools and pushes", "Pushes")).toHaveTextContent("Any branch");
+    expect(rowValue(SUMMARY.tools, "Pushes")).toHaveTextContent("Any branch");
     expect(rowValue("Apps", "UI apps")).toHaveTextContent("vscode → localhost:8080/");
-    expect(rowValue("Files and code", "Repositories")).toHaveTextContent("acme/api at main → work/api");
-    expect(rowValue("Network", "Traffic checks")).toHaveTextContent("On");
+    expect(rowValue(SUMMARY.files, "Repositories")).toHaveTextContent("acme/api at main → work/api");
+    expect(rowValue("Network", SUMMARY.traffic)).toHaveTextContent("On");
   });
 
   it("shows a git access token's narrowing: host, chips, and the repositories or every repository", async () => {
@@ -248,24 +249,24 @@ describe("PolicyTab — hidden values", () => {
   it("a member sees Hidden, with the reason on hover, in place of the folder source", async () => {
     show(view({ spec: redactedSpec, redacted: true }));
     await ready();
-    const hidden = within(sectionFor("Files and code")).getByRole("note", { name: "Hidden. Only a super admin can see this." });
+    const hidden = within(sectionFor(SUMMARY.files)).getByRole("note", { name: "Hidden. Only a super admin can see this." });
     expect(hidden).toHaveTextContent("Hidden");
-    expect(hidden).toHaveAttribute("title", "Only a super admin can see this.");
-    expect(sectionFor("Files and code")).not.toHaveTextContent("<redacted>");
-    expect(sectionFor("Files and code")).toHaveTextContent("/home/agent/work/shared");
+    expect(hidden).toHaveAttribute("title", POLICY_TAB.mountHiddenTip);
+    expect(sectionFor(SUMMARY.files)).not.toHaveTextContent("<redacted>");
+    expect(sectionFor(SUMMARY.files)).toHaveTextContent("/home/agent/work/shared");
   });
 
   it("a blanked source reads Hidden too", async () => {
     show(view({ spec: { ...SPEC, workspace_mounts: [{ source: "", target: "/t" }] }, redacted: true }));
     await ready();
-    expect(within(sectionFor("Files and code")).getByText("Hidden")).toBeInTheDocument();
+    expect(within(sectionFor(SUMMARY.files)).getByText("Hidden")).toBeInTheDocument();
   });
 
   it("an admin sees the folder, and no Hidden marker", async () => {
     show(view());
     await ready();
-    expect(within(sectionFor("Files and code")).queryByText("Hidden")).not.toBeInTheDocument();
-    expect(within(sectionFor("Files and code")).getByText(/← \/srv\/shared/)).toBeInTheDocument();
+    expect(within(sectionFor(SUMMARY.files)).queryByText("Hidden")).not.toBeInTheDocument();
+    expect(within(sectionFor(SUMMARY.files)).getByText(/← \/srv\/shared/)).toBeInTheDocument();
   });
 
   it("S-33 sits above the YAML only when values are hidden", async () => {
@@ -274,7 +275,7 @@ describe("PolicyTab — hidden values", () => {
     await ready();
     expect(screen.queryByText(POLICY_TAB.redacted)).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "YAML" }));
-    expect(screen.getByText("Values shown as <redacted> are hidden from you. Fill them in before using this as a policy.")).toBeInTheDocument();
+    expect(screen.getByText(POLICY_TAB.redacted)).toBeInTheDocument();
     expect(screen.getByText(/<redacted>/, { selector: "code *" })).toBeInTheDocument();
   });
 

@@ -208,7 +208,7 @@ describe("an exact request hold (approve_each)", () => {
     expect(card).not.toHaveTextContent(C.APPROVE_ONCE);
     expect(within(card).queryAllByRole("term")).toHaveLength(0);
     expect(within(card).queryByTestId("policy-changed-banner")).toBeNull();
-    await userEvent.click(within(card).getByRole("button", { name: "Approve this request once" }));
+    await userEvent.click(within(card).getByRole("button", { name: APPROVAL_HOST_EXACT.APPROVE }));
     expect(onApprove).toHaveBeenCalledTimes(1);
     expect(onApprove).toHaveBeenLastCalledWith("once");
     await userEvent.click(within(card).getByRole("button", { name: "Deny" }));

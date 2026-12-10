@@ -12,7 +12,7 @@ import { isInaccessible, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { BarrierCompareTable, type BarrierOption } from "./barrier-compare-table";
 import { NR_RUN } from "./copy/new-run/run";
-import { CAVEAT_PREFIX, CC_MATRIX_ROWS, CC_META } from "./cc-meta";
+import { CAVEAT_PREFIX, CC_MATRIX_ROWS, CC_META, CC_MATRIX_WHERE } from "./cc-meta";
 
 const NARROW = ".hidden{display:none}";
 const WIDE = ".hidden{display:none}.min-\\[521px\\]\\:block{display:block}.min-\\[521px\\]\\:hidden{display:none}";
@@ -133,7 +133,7 @@ describe("BarrierCompareTable layouts", () => {
     expect(within(table).getAllByRole("columnheader")).toHaveLength(4);
     expect(within(table).getAllByRole("rowheader").map((h) => h.textContent)).toEqual([
       ...CC_MATRIX_ROWS.map((r) => r.label),
-      "Where it runs",
+      CC_MATRIX_WHERE.label,
     ]);
     expect(within(table).getAllByRole("radio")).toHaveLength(3);
   });
@@ -143,6 +143,6 @@ describe("BarrierCompareTable layouts", () => {
     renderTable();
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
     for (const row of CC_MATRIX_ROWS) expect(live(screen.getAllByText(row.label))).toHaveLength(3);
-    expect(live(screen.getAllByText("Where it runs"))).toHaveLength(3);
+    expect(live(screen.getAllByText(CC_MATRIX_WHERE.label))).toHaveLength(3);
   });
 });

@@ -104,6 +104,8 @@ import { SetupScreen, setupDismissed, dismissSetup } from "./setup-screen";
 import { baseStatus as sharedBaseStatus } from "../../../lib/test-fixtures";
 import { DRIVES } from "../../../lib/user-drives-copy";
 import { PROVIDERS } from "../../../lib/workspace-providers-copy";
+import { MEMBER_GETTING_STARTED } from "../../wardyn/copy/getting-started";
+import { NO_BARRIER } from "../../wardyn/copy/run-clone";
 
 
 // The Integrations step embeds IntegrationsScreen, and its own "Manage in
@@ -210,7 +212,7 @@ describe("SetupScreen", { timeout: 20_000 }, () => {
     );
     renderScreen(<SetupScreen onDone={() => {}} />);
 
-    expect(await screen.findByText("Couldn't load setup status.")).toBeInTheDocument();
+    expect(await screen.findByText(MEMBER_GETTING_STARTED.UNREACHABLE_TITLE)).toBeInTheDocument();
     expect(screen.getByText(/The setup status request failed, so nothing on this page would be accurate\./)).toBeInTheDocument();
     expect(screen.queryByText(/couldn.t reach/i)).toBeNull();
     expect(screen.getByRole("button", { name: /re-check/i })).toBeInTheDocument();
@@ -287,7 +289,7 @@ describe("SetupScreen", { timeout: 20_000 }, () => {
 
     const finishButton = screen.getByRole("button", { name: /finish setup/i });
     expect(finishButton).toBeDisabled();
-    expect(screen.getByText("Setup can't finish without a barrier.")).toBeInTheDocument();
+    expect(screen.getByText(NO_BARRIER.FINISH_GATE_HEAD)).toBeInTheDocument();
     expect(screen.getByText(/wardyn confines every run/i)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /set up a barrier/i })).toHaveAttribute(
       "href",

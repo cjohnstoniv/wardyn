@@ -26,6 +26,8 @@ import {
 import { DEMOS } from "../demos/demo-catalog";
 import { baseStatus as sharedBaseStatus } from "../../../lib/test-fixtures";
 import { aheadByHours } from "../../../lib/test-clock";
+import { STATUS_LABEL } from "../../wardyn/copy";
+import { PEOPLE_PAGE } from "../../wardyn/copy/people";
 
 // This suite's own pin is CC1-only compatibility (no CC2/CC3), trimmed to only
 // what these pure functions read.
@@ -86,7 +88,7 @@ describe("environment badge", () => {
     const status = baseStatus({ runner: { driver: "docker", confinement_classes: [] } });
     const readiness = deriveReadiness(status);
     expect(stepBadges(status, readiness, [], 0).environment).toEqual({
-      text: "Needs setup",
+      text: STATUS_LABEL["needs-setup"],
       tone: "warning",
     });
     expect(stepDone(status, readiness, [], 0).environment).toBe(false);
@@ -206,7 +208,7 @@ describe("frozen contract — ids, labels, headings, order", () => {
       ["review", "Review"],
     ]);
     expect(STEP_HEADING.environment).toBe("Pick your barrier");
-    expect(STEP_HEADING.people).toBe("Who can sign in");
+    expect(STEP_HEADING.people).toBe(PEOPLE_PAGE.ACCESS_TITLE);
     expect(STEP_HEADING.corp_network).toBe("Network");
     expect(STEP_HEADING.integrations).toBe("Secrets");
   });

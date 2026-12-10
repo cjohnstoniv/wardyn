@@ -25,19 +25,19 @@ const RUNNER = { source: "runner_walls", layer: "runner_walls" };
 describe("PolicyRemedy: a runner's walls", () => {
   it("to the runner's owner: no Can change row and no ask line", () => {
     show({ ...RUNNER, owner: "ana@example.com" });
-    expect(rows()).toEqual({ "Set by": "This runner's walls", Owner: "ana@example.com" });
+    expect(rows()).toEqual({ "Set by": WHY_CARD.RUNNER_WALLS, Owner: "ana@example.com" });
     expect(askLine()).toBe("");
   });
 
   it("an organisation's runner: no owner, no Can change row and no ask line", () => {
     show(RUNNER);
-    expect(rows()).toEqual({ "Set by": "This runner's walls", Owner: "Not listed" });
+    expect(rows()).toEqual({ "Set by": WHY_CARD.RUNNER_WALLS, Owner: "Not listed" });
     expect(askLine()).toBe("");
   });
 
   it("to anyone else: the runner's owner can, and a contact line that names them", () => {
     show({ ...RUNNER, owner: "sam@example.com" });
-    expect(rows()).toEqual({ "Set by": "This runner's walls", Owner: "sam@example.com", "Can change": "Not from here. The runner's owner can." });
+    expect(rows()).toEqual({ "Set by": WHY_CARD.RUNNER_WALLS, Owner: "sam@example.com", "Can change": WHY_CARD.CAN_CHANGE_RUNNER_OTHER });
     expect(askLine()).toBe("No way to ask is listed. Contact sam@example.com directly.");
   });
 });

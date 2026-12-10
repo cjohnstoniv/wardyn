@@ -35,6 +35,7 @@ import { SECURITY_ONLY_REASON } from "../../wardyn/copy";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { BoundaryScreen } from "./boundary-screen";
 import { DOMAIN_REASONS as DR } from "../../wardyn/copy/domain-reasons";
+import { DATA_OUT } from "../../wardyn/copy/data-out";
 
 const noLimits = { mode: "no_limits", spec: {}, limits: {}, etag: '"b1"' };
 // A boundary already in hard_limits (set through the store).
@@ -273,7 +274,7 @@ describe("BoundaryScreen", () => {
     getMock.mockResolvedValue({ ...hardLimits, spec: { data_out: "review" } });
     const user = userEvent.setup();
     renderScreen();
-    const row = await screen.findByRole("group", { name: "Content leaving a run" });
+    const row = await screen.findByRole("group", { name: DATA_OUT.BOUNDARY_ROW });
     await user.click(within(row).getByRole("checkbox", { name: BOUNDARY_DESKTOP.LOCK_ROW }));
     await user.click(screen.getByRole("button", { name: BOUNDARY.REVIEW }));
     const report = await screen.findByTestId("boundary-dry-run");
@@ -281,7 +282,7 @@ describe("BoundaryScreen", () => {
       `${BOUNDARY_DRY_RUN.DATA_OUT_LOCK}${BOUNDARY_DRY_RUN.DATA_OUT_UNLOCKED}${BOUNDARY_DRY_RUN.DATA_OUT_LOCKED}`,
     );
     expect(within(report).getByRole("row", { name: /^Data out Review Review/ })).toBeInTheDocument();
-    expect(await within(report).findByText("No existing policies would change")).toBeInTheDocument();
+    expect(await within(report).findByText(BOUNDARY_DRY_RUN.NO_POLICY_CHANGE)).toBeInTheDocument();
     expect(within(report).queryByText("No change")).toBeNull();
   });
 
@@ -289,7 +290,7 @@ describe("BoundaryScreen", () => {
     getMock.mockResolvedValue({ ...hardLimits, spec: { denied_domains: ["paste.example.org"] }, locked_knobs: ["allowed_domains"] });
     const user = userEvent.setup();
     renderScreen();
-    const row = await screen.findByRole("group", { name: "Content leaving a run" });
+    const row = await screen.findByRole("group", { name: DATA_OUT.BOUNDARY_ROW });
     await user.click(within(row).getByRole("radio", { name: "Blocked" }));
     await user.click(within(row).getByRole("checkbox", { name: BOUNDARY_DESKTOP.LOCK_ROW }));
     await user.click(screen.getByRole("button", { name: BOUNDARY.REVIEW }));
@@ -305,7 +306,7 @@ describe("BoundaryScreen", () => {
     getMock.mockResolvedValue({ ...hardLimits, spec: { data_out: "review" } });
     const user = userEvent.setup();
     renderScreen();
-    const row = await screen.findByRole("group", { name: "Content leaving a run" });
+    const row = await screen.findByRole("group", { name: DATA_OUT.BOUNDARY_ROW });
     expect(within(row).getByRole("radio", { checked: true })).toHaveAttribute("value", "review");
     await draftHosts("paste.example.org");
     await user.click(screen.getByRole("button", { name: BOUNDARY.REVIEW }));

@@ -174,6 +174,7 @@ import { DENIED } from "../../lib/permissions-copy";
 import { HttpError } from "../../lib/api/core";
 import { OPERATOR_ONLY_REASON, SECURITY_ONLY_REASON } from "../wardyn/copy";
 import { APPROVAL_SCOPE_LABEL } from "../wardyn/copy/approvals";
+import { APPROVALS } from "../../lib/approvals-copy";
 
 // Every describe below assumes a LIVE run unless it says otherwise (B4 gates
 // the decision pair on the run's state), and no archived CANCELLED row.
@@ -433,7 +434,7 @@ describe("ApprovalsScreen — empty-state copy by role", () => {
         </MemoryRouter>
       </RoleProvider>,
     );
-    expect(await screen.findByText("No pending approvals")).toBeInTheDocument();
+    expect(await screen.findByText(APPROVALS.EMPTY_TITLE)).toBeInTheDocument();
     expect(screen.getByText("Requests from your runs appear here.")).toBeInTheDocument();
     expect(screen.queryByText("You're all caught up")).not.toBeInTheDocument();
   });
@@ -444,7 +445,7 @@ describe("ApprovalsScreen — empty-state copy by role", () => {
         <ApprovalsScreen />
       </MemoryRouter>,
     );
-    expect(await screen.findByText("No pending approvals")).toBeInTheDocument();
+    expect(await screen.findByText(APPROVALS.EMPTY_TITLE)).toBeInTheDocument();
     expect(
       screen.getByText("New credential, egress, and tool-call requests appear here the moment an agent needs you."),
     ).toBeInTheDocument();

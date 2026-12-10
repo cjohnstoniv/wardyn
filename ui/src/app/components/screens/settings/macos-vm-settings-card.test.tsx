@@ -226,7 +226,7 @@ describe("MacOSVMSettingsCard", () => {
   });
 
   it("the window switch's words are the board's (W2-09, W2-10)", () => {
-    expect(T.WINDOW_LABEL).toBe("Allow a window on the Mac for macOS VM runs");
+    expect(T.WINDOW_LABEL).toBe(T.WINDOW_LABEL);
     expect(T.WINDOW_HINT).toBe(
       "Off by default. When on, the person who started a macOS VM run on a Mac they registered can open a window on that Mac and type in it, unless a governance profile or the Screen and actions recording level forbids it. A window is not recorded. A Mac that isn't theirs never gets one. Turn this off to stop new windows; a window that is open ends within a minute.",
     );

@@ -19,7 +19,7 @@ import { OperatorProvider } from "../wardyn/operator-context";
 import { SupportHelperContext } from "../wardyn/support-helper-context";
 import type { AgentRun, RunState } from "../../lib/types";
 import { TERMINAL_RUN_STATES } from "../../lib/types";
-import { RUN } from "../wardyn/copy";
+import { RUN, RUN_MODE } from "../wardyn/copy";
 import { aheadByHours } from "../../lib/test-clock";
 
 // SummaryHeader now renders a "Runs" breadcrumb <Link> (react-router-dom),
@@ -77,7 +77,7 @@ describe("SummaryHeader — attachable chip predicate", () => {
         <SummaryHeader run={runningInteractive} terminal={false} onKill={() => {}} />
       </OperatorProvider>,
     );
-    expect(screen.getByText("Interactive")).toBeInTheDocument();
+    expect(screen.getByText(RUN_MODE.interactive.label)).toBeInTheDocument();
     expect(screen.queryByText("Interactive — attachable")).toBeNull();
   });
 
@@ -98,7 +98,7 @@ describe("SummaryHeader — attachable chip predicate", () => {
         <SummaryHeader run={runningInteractive} terminal={false} onKill={() => {}} />
       </OperatorProvider>,
     );
-    expect(screen.getByText("Interactive")).toBeInTheDocument();
+    expect(screen.getByText(RUN_MODE.interactive.label)).toBeInTheDocument();
     expect(screen.queryByText("Interactive — attachable")).toBeNull();
   });
 

@@ -11,6 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { makeRun } from "../../../../test/factories";
 import type { RunDetail } from "../../../lib/types";
 import { ChangeEndDialog } from "./change-end-dialog";
+import { ENDS_CAPPED_LOOSENED } from "../../wardyn/copy/run-lifetime";
 
 const setRunEndAndWaitMock = vi.fn();
 vi.mock("../../../lib/api/runs", () => ({
@@ -21,7 +22,7 @@ vi.mock("sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn(), warning: (...a: unknown[]) => toastWarningMock(...a) },
 }));
 
-const LOOSENED = "Your admin loosened this after the run started. Start a new run to get the new limit.";
+const LOOSENED = ENDS_CAPPED_LOOSENED;
 
 async function saveCapped(extra: Record<string, unknown>) {
   const user = userEvent.setup({ pointerEventsCheck: 0 });

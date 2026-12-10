@@ -492,11 +492,11 @@ describe("Decided rows — the basis line", () => {
     ];
     await openDecided();
     await screen.findByText("Reach a.example.com");
-    expect(screen.getByText("Decided as the run's owner")).toBeInTheDocument();
+    expect(screen.getByText(DECIDERS_INBOX.BASIS_OWNER)).toBeInTheDocument();
     expect(screen.getByText("Decided as a member of the eng-leads group")).toBeInTheDocument();
-    expect(screen.getByText("Decided as a security admin")).toBeInTheDocument();
-    expect(screen.getByText("Decided by an approval rule, not a person")).toBeInTheDocument();
-    expect(screen.getByText("Decided with the admin token")).toBeInTheDocument();
+    expect(screen.getByText(DECIDERS_INBOX.BASIS_SECURITY)).toBeInTheDocument();
+    expect(screen.getByText(DECIDERS_INBOX.BASIS_POLICY)).toBeInTheDocument();
+    expect(screen.getByText(DECIDERS_INBOX.BASIS_ADMIN_TOKEN)).toBeInTheDocument();
     expect(screen.getAllByText(/^Decided (as|by|with)/)).toHaveLength(5);
     // No unit-admin basis on screen: nothing asked for names.
     expect(governanceMock).not.toHaveBeenCalled();
@@ -521,9 +521,9 @@ describe("Decided rows — the basis line", () => {
     mockDecided.APPROVED = [decided("a", "unit_admin:u1")];
     await openDecided();
     await screen.findByText("Reach a.example.com");
-    expect(screen.getByText("Decided as a unit admin")).toBeInTheDocument();
+    expect(screen.getByText(DECIDERS_INBOX.BASIS_UNIT_ADMIN)).toBeInTheDocument();
     await act(async () => refuse(new HttpError(403, "forbidden")));
-    expect(screen.getByText("Decided as a unit admin")).toBeInTheDocument();
+    expect(screen.getByText(DECIDERS_INBOX.BASIS_UNIT_ADMIN)).toBeInTheDocument();
     expect(governanceMock).toHaveBeenCalledTimes(1);
   });
 });

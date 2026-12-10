@@ -17,6 +17,7 @@ import { OperatorProvider } from "../../wardyn/operator-context";
 import { RunLifetimeBanner } from "./run-lifetime-banner";
 import { keptUntilText, weekdayClock } from "./run-ends-row";
 import { shortTime } from "../../../lib/format";
+import { LOST_TITLE, REVIVE_RESULT_UNKNOWN } from "../../wardyn/copy/run-lifetime";
 
 const reviveRunMock = vi.fn();
 const setRunEndAndWaitMock = vi.fn();
@@ -96,7 +97,7 @@ describe("RunLifetimeBanner — lost (reboot)", () => {
   it("a Claude Code run lost to a reboot: LOST_TITLE, the Claude-continues body, Revive/Extend/End run", () => {
     const run = detail({ lost_reason: "reboot", ends_at: new Date(NOW + 3600_000).toISOString(), agent: "claude-code" });
     renderBanner(run);
-    expect(screen.getByText("This run's sandbox stopped")).toBeInTheDocument();
+    expect(screen.getByText(LOST_TITLE)).toBeInTheDocument();
     expect(screen.getByText(/continues the Claude Code conversation/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Revive" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Extend" })).toBeInTheDocument();
@@ -140,7 +141,7 @@ describe("RunLifetimeBanner — lost (reboot)", () => {
     reviveRunMock.mockRejectedValueOnce(new HttpError(TIMEOUT_STATUS, "Could not reach the control plane."));
     renderBanner(detail({ lost_reason: "reboot" }));
     await user.click(screen.getByRole("button", { name: "Revive" }));
-    await waitFor(() => expect(toastInfoMock).toHaveBeenCalledWith("No answer from the runner yet, so the revive may still be starting. Check the run's state before you try again."));
+    await waitFor(() => expect(toastInfoMock).toHaveBeenCalledWith(REVIVE_RESULT_UNKNOWN));
     expect(toastErrorMock).not.toHaveBeenCalled();
   });
 
@@ -168,7 +169,7 @@ describe("RunLifetimeBanner — lost on k8s (F18)", () => {
   it("shows the k8s line and End run, but never Revive or Extend", () => {
     const run = detail({ lost_reason: "reboot", runner_target: "k8s" });
     renderBanner(run);
-    expect(screen.getByText("This run's sandbox stopped")).toBeInTheDocument();
+    expect(screen.getByText(LOST_TITLE)).toBeInTheDocument();
     expect(screen.getByText("The node it ran on restarted. Files on your drive are kept; the rest is gone.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Revive" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Extend" })).not.toBeInTheDocument();
@@ -205,7 +206,7 @@ describe("RunLifetimeBanner — a lease-ended run", () => {
     expect(screen.getByText("It has no network. Extend to revive it.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Extend and revive" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "End run" })).toBeInTheDocument();
-    expect(screen.queryByText("This run's sandbox stopped")).not.toBeInTheDocument();
+    expect(screen.queryByText(LOST_TITLE)).not.toBeInTheDocument();
   });
 
   // The ended run is read just after it ended, so kept_until is the grace less a
@@ -326,7 +327,7 @@ describe("RunLifetimeBanner — a lease-ended run", () => {
     const onChanged = vi.fn();
     renderBanner(detail({ lost_reason: "ended", interactive: true }), [], onChanged);
     await user.click(screen.getByRole("button", { name: "Extend and revive" }));
-    await waitFor(() => expect(toastInfoMock).toHaveBeenCalledWith("No answer from the runner yet, so the revive may still be starting. Check the run's state before you try again."));
+    await waitFor(() => expect(toastInfoMock).toHaveBeenCalledWith(REVIVE_RESULT_UNKNOWN));
     expect(toastErrorMock).not.toHaveBeenCalled();
     expect(onChanged).toHaveBeenCalled();
   });
@@ -649,7 +650,7 @@ describe("RunLifetimeBanner — F19: the tightened note sits ALONGSIDE the prima
   it("lost always wins over a simultaneous ending-soon window", () => {
     const run = detail({ lost_reason: "reboot", ends_at: new Date(NOW + 9 * 60_000).toISOString() });
     renderBanner(run);
-    expect(screen.getByText("This run's sandbox stopped")).toBeInTheDocument();
+    expect(screen.getByText(LOST_TITLE)).toBeInTheDocument();
     expect(screen.queryByText(/This run ends in/)).not.toBeInTheDocument();
   });
 });
@@ -661,7 +662,7 @@ describe("RunLifetimeBanner — F16: a non-owner, non-operator viewer gets no ac
   it("lost: the situation still reads, but no Revive/Extend/End run", () => {
     const run = detail({ lost_reason: "reboot" });
     renderBanner(run, [], () => {}, { operator: false, principal: "a-security-admin" });
-    expect(screen.getByText("This run's sandbox stopped")).toBeInTheDocument();
+    expect(screen.getByText(LOST_TITLE)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Revive" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Extend" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "End run" })).not.toBeInTheDocument();

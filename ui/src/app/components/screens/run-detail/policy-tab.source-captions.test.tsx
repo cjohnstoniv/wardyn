@@ -24,6 +24,7 @@ vi.mock("../../wardyn/model-access-context", () => ({
 import { aheadByHours } from "../../../lib/test-clock";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { PolicyTab } from "./policy-tab";
+import { POLICY_TAB, SUMMARY } from "./policy-tab-copy";
 
 const RUN = {
   id: "run-1",
@@ -98,7 +99,7 @@ describe("PolicyTab: source captions", () => {
     );
     await ready();
     expect(captions()).toEqual(["Allowed hosts: changed by the Docs triage wall preset."]);
-    expect(li(group("Network"), "cdn.example.net")).toHaveTextContent("Removed at start");
+    expect(li(group("Network"), "cdn.example.net")).toHaveTextContent(POLICY_TAB.chipRemoved);
     expect(li(group("Network"), "docs.example.com")).toHaveTextContent(/^docs\.example\.com$/);
     noSourceOnValues();
   });
@@ -115,7 +116,7 @@ describe("PolicyTab: source captions", () => {
       );
       await ready();
       expect(captions()).toEqual(["Tool rules: changed by Release agent's rules."]);
-      expect(li(group("Tools and pushes"), "Bash — denied")).toHaveTextContent(/^Bash — denied$/);
+      expect(li(group(SUMMARY.tools), "Bash — denied")).toHaveTextContent(/^Bash — denied$/);
       noSourceOnValues();
     } finally {
       shell.harnesses = null;
@@ -131,9 +132,9 @@ describe("PolicyTab: source captions", () => {
       }),
     );
     await ready();
-    const tools = group("Tools and pushes");
+    const tools = group(SUMMARY.tools);
     expect(captions()).toEqual(["Any branch: changed by release's rules.", "Push rules: changed by release's rules."]);
-    const lastRow = within(tools).getByText("Largest push inspected", { selector: "dt" });
+    const lastRow = within(tools).getByText(SUMMARY.pushInspectPack, { selector: "dt" });
     const first = within(tools).getByText("Push rules: changed by release's rules.").closest("p")!;
     expect(lastRow.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     noSourceOnValues();

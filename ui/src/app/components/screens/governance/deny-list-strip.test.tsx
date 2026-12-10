@@ -52,6 +52,7 @@ import { aheadByHours } from "../../../lib/test-clock";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { DenyListRow, DenyListStrip } from "./deny-list-strip";
 import { ProfileEditor } from "./profile-editor";
+import { DENY_LISTS } from "../../wardyn/copy/deny-lists";
 
 const SPEC: RunPolicySpec = { allowed_domains: ["*.corp"], first_use_approval: "deny_with_review", min_confinement_class: "CC2" };
 const PROD = "3f6c9a1e-5b7d-4c21-9e0a-7d2b8c4f1a60";
@@ -195,7 +196,7 @@ describe("the standalone deny-list row", () => {
       </OperatorProvider>,
     );
     const box = screen.getByLabelText(COMPONENTS_LABEL);
-    expect(box).toHaveAttribute("placeholder", "One id per line");
+    expect(box).toHaveAttribute("placeholder", DENY_LISTS.PLACEHOLDER);
     fireEvent.change(box, { target: { value: `  ${PROD}  \n\n ${STAGING}\n` } });
     expect(onChange).toHaveBeenLastCalledWith([PROD, STAGING]);
     fireEvent.change(box, { target: { value: " \n " } });

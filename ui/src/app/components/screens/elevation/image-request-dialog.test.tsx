@@ -17,6 +17,8 @@ import { HttpError } from "../../../lib/api/core";
 import { absoluteTime } from "../../../lib/format";
 import { aheadByHours } from "../../../lib/test-clock";
 import { ImageRequestDialog } from "./image-request-dialog";
+import { ELEV } from "../../wardyn/copy/elevation";
+import { IMG } from "../../wardyn/copy/image-request";
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
@@ -57,7 +59,7 @@ function setup(props: Props = {}) {
 
 const send = () => screen.getByRole("button", { name: "Request image" });
 const image = () => screen.getByLabelText("Image");
-const reason = () => screen.getByLabelText("Why do you need it?");
+const reason = () => screen.getByLabelText(ELEV.REASON_LABEL);
 const ticket = () => screen.getByLabelText(/^Ticket/);
 
 async function fill(ref = REF, why = REASON) {
@@ -71,7 +73,7 @@ describe("ImageRequestDialog: the form", () => {
   it("opens with the approved wording", () => {
     setup();
     expect(screen.getByRole("dialog")).toBeInTheDocument();
-    expect(screen.getByText("New image request")).toBeInTheDocument();
+    expect(screen.getByText(IMG.TITLE)).toBeInTheDocument();
     expect(
       screen.getByText(
         "Ask to launch one image, named by its digest. The people who decide for your default profile see your request. If one of them approves, you can launch exactly this image.",
@@ -83,10 +85,10 @@ describe("ImageRequestDialog: the form", () => {
     expect(screen.getByText("By digest only: <name>@sha256: and 64 hex characters. Copy it from your registry.")).toBeInTheDocument();
     expect(reason()).toHaveAttribute("placeholder", "Say what you need the image for. The people who decide read this.");
     expect(reason()).toHaveAttribute("maxlength", "500");
-    expect(screen.getByText("Shown to the people who decide, and kept in the audit trail.")).toBeInTheDocument();
+    expect(screen.getByText(ELEV.REASON_HINT)).toBeInTheDocument();
     expect(ticket()).toHaveAttribute("maxlength", "128");
     expect(ticket()).toHaveClass("font-mono");
-    expect(screen.getByLabelText("Ticket (optional)")).toBe(ticket());
+    expect(screen.getByLabelText(ELEV.TICKET_LABEL)).toBe(ticket());
     expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
   });
 
@@ -167,7 +169,7 @@ describe("ImageRequestDialog: sending and sent", () => {
         `It is waiting for admins of Payments, the platform-leads group or a security admin. You'll see the answer under Approvals. If nobody decides it by ${absoluteTime(r.expires_at)}, it expires.`,
       ),
     ).toBeInTheDocument();
-    expect(screen.queryByLabelText("Why do you need it?")).toBeNull();
+    expect(screen.queryByLabelText(ELEV.REASON_LABEL)).toBeNull();
     expect(screen.queryByRole("button", { name: "Request image" })).toBeNull();
     expect(onSent).toHaveBeenCalledTimes(1);
     expect(onSent).toHaveBeenCalledWith(r);
@@ -189,7 +191,7 @@ describe("ImageRequestDialog: refusals", () => {
   }
 
   function expectFieldsKept() {
-    expect(screen.getByText("New image request")).toBeInTheDocument();
+    expect(screen.getByText(IMG.TITLE)).toBeInTheDocument();
     expect(image()).toHaveValue(REF);
     expect(reason()).toHaveValue(REASON);
     expect(ticket()).toHaveValue("INC-2210");
@@ -219,7 +221,7 @@ describe("ImageRequestDialog: refusals", () => {
   it("image_already_granted: the sentence in the red note, the reference breaking anywhere and the rest at words", async () => {
     await refuse(new HttpError(409, `${REF} is already granted to you`, "image_already_granted"));
     const note = await screen.findByRole("alert");
-    expect(within(note).getByText("Couldn't send the request")).toBeInTheDocument();
+    expect(within(note).getByText(ELEV.REFUSED_TITLE)).toBeInTheDocument();
     expect(note).toHaveTextContent(`${REF} is already granted to you`);
     const sentence = note.querySelector("span:not(.font-semibold)") as HTMLElement;
     expect(sentence).not.toHaveClass("font-mono");
@@ -230,7 +232,7 @@ describe("ImageRequestDialog: refusals", () => {
   it("governance_change_pending: the console's sentence, not the server's change id", async () => {
     await refuse(new HttpError(409, "a change to this target is already waiting for approval: c-77", "governance_change_pending"));
     const note = await screen.findByRole("alert");
-    expect(within(note).getByText("Couldn't send the request")).toBeInTheDocument();
+    expect(within(note).getByText(ELEV.REFUSED_TITLE)).toBeInTheDocument();
     expect(within(note).getByText("You already have a request waiting for this image. Withdraw it first, or wait for an answer.")).toBeInTheDocument();
     expect(screen.queryByText(/c-77/)).toBeNull();
     expectFieldsKept();
@@ -246,7 +248,7 @@ describe("ImageRequestDialog: refusals", () => {
   ])("%s (%i): the server's sentence under the red heading", async (code, status, sentence) => {
     await refuse(new HttpError(status, sentence, code));
     const note = await screen.findByRole("alert");
-    expect(within(note).getByText("Couldn't send the request")).toBeInTheDocument();
+    expect(within(note).getByText(ELEV.REFUSED_TITLE)).toBeInTheDocument();
     expect(within(note).getByText(sentence)).toBeInTheDocument();
     expect(within(note).getByText(sentence)).not.toHaveClass("font-mono");
     expectFieldsKept();
@@ -255,7 +257,7 @@ describe("ImageRequestDialog: refusals", () => {
   it("a failure that is not an HttpError shows its message", async () => {
     await refuse(new Error("network down"));
     const note = await screen.findByRole("alert");
-    expect(within(note).getByText("Couldn't send the request")).toBeInTheDocument();
+    expect(within(note).getByText(ELEV.REFUSED_TITLE)).toBeInTheDocument();
     expect(within(note).getByText("network down")).toBeInTheDocument();
     expectFieldsKept();
   });

@@ -8,7 +8,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ModelProvidersList } from "../../../lib/api/model-providers";
-import { PROVIDER_EDITOR as E } from "../../../lib/model-providers-copy";
+import { PROVIDER_EDITOR as E, MODEL_PROVIDERS } from "../../../lib/model-providers-copy";
 import { PROVIDER_MODELS as T } from "../../../lib/provider-models-copy";
 import type { ModelProvider } from "../../../lib/types/site";
 import { setField } from "../../../../test/set-field";
@@ -26,7 +26,7 @@ const HARNESSES = [
   { id: "claude-code", display: "Claude Code" },
   { id: "codex-cli", display: "Codex CLI" },
 ];
-const ANTHROPIC: ModelProvider = { id: "anthropic-api-key", uid: "u-2", name: "Anthropic API key", kind: "anthropic_api_key", harnesses: [{ harness: "claude-code" }] };
+const ANTHROPIC: ModelProvider = { id: "anthropic-api-key", uid: "u-2", name: MODEL_PROVIDERS.KIND.anthropic_api_key, kind: "anthropic_api_key", harnesses: [{ harness: "claude-code" }] };
 const LISTED: ModelProvider = {
   ...ANTHROPIC,
   harnesses: [{ harness: "claude-code", model: "big-x" }],

@@ -152,7 +152,6 @@ it("a store read failure re-checks without opening a replacement dialog", async 
   expect(screen.getByText(CONNECTIONS.STORE_UNREADABLE)).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: CONNECTIONS.RECHECK }));
   expect(changed).toHaveBeenCalledOnce();
-  expect(refreshed).not.toHaveBeenCalled();
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 

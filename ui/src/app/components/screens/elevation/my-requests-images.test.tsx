@@ -30,6 +30,7 @@ vi.mock("./request-dialog", () => ({
 import { HttpError } from "../../../lib/api/core";
 import { aheadByHours } from "../../../lib/test-clock";
 import { MyElevationRequests } from "./my-elevation-requests";
+import { ELEV } from "../../wardyn/copy/elevation";
 
 const payments: ElevationOffer = { unit_id: "u1", unit_name: "Payments", max_elevation: "4h" };
 const HEX = "4f2a91c3" + "0".repeat(56);
@@ -146,7 +147,7 @@ describe("Your requests: the lead", () => {
   });
   it("elevation only", () => {
     setup(list([], [payments], false));
-    expect(screen.getByText("Time-limited access to a profile. A profile is a governance unit.")).toBeInTheDocument();
+    expect(screen.getByText(ELEV.LIST_LEAD)).toBeInTheDocument();
   });
   it("images only", () => {
     setup(list([], [], true));
@@ -237,7 +238,7 @@ describe("Your requests: image rows", () => {
     expect(onReload).not.toHaveBeenCalled();
     d.resolve({});
     await vi.waitFor(() => expect(onReload).toHaveBeenCalledTimes(1));
-    expect(toastSuccess).toHaveBeenCalledWith("Request withdrawn");
+    expect(toastSuccess).toHaveBeenCalledWith(ELEV.TOAST_WITHDRAWN);
   });
 
   it("a refused Withdraw is a toast with the server's sentence", async () => {
@@ -245,7 +246,7 @@ describe("Your requests: image rows", () => {
     const { onReload } = setup(list([imageRow()]));
     await userEvent.click(screen.getByRole("button", { name: "Withdraw" }));
     await vi.waitFor(() => expect(toastError).toHaveBeenCalledTimes(1));
-    expect(toastError).toHaveBeenCalledWith("Couldn't withdraw the request", { description: "That request was already decided." });
+    expect(toastError).toHaveBeenCalledWith(ELEV.WITHDRAW_FAILED, { description: "That request was already decided." });
     expect(onReload).not.toHaveBeenCalled();
   });
 });

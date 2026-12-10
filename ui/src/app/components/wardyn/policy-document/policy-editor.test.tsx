@@ -10,6 +10,7 @@ import userEvent from "@testing-library/user-event";
 import { toYaml } from "../yaml-block";
 import { PolicyEditor, type PolicyEditorProps } from "./policy-editor";
 import { parseSpec, type PolicySourceFormat } from "./policy-source";
+import { POLICY_DOCUMENT } from "../copy/policy-document";
 
 const YAML = "# who may reach what\nmin_confinement_class: CC2\nallowed_domains:\n  - api.example.com # model host\n";
 const VALUE = { min_confinement_class: "CC2", allowed_domains: ["api.example.com"] };
@@ -165,7 +166,7 @@ describe("PolicyEditor — converting the source", () => {
     const user = userEvent.setup();
     render(<Editor />);
     await user.click(screen.getByRole("button", { name: "JSON" }));
-    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Switch to JSON" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: POLICY_DOCUMENT.SWITCH_JSON }));
     await waitFor(() => expect(last().format).toBe("json"));
     expect(last().source).toBe(JSON.stringify(VALUE, null, 2));
     expect(screen.getByLabelText(/^Spec \(JSON\)/)).toBe(box());

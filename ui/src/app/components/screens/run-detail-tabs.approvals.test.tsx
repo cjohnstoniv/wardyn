@@ -95,6 +95,9 @@ import { RunDetailScreen } from "./run-detail";
 import { RUN_COCKPIT, SECURITY_ONLY_REASON } from "../wardyn/copy";
 import { OperatorProvider } from "../wardyn/operator-context";
 import { ATTRIBUTED_RULE_SOURCES } from "../wardyn/audit-decision";
+import { RUNS_ROW_WORD } from "../wardyn/copy/runs-landing";
+import { POLICY_TAB } from "./run-detail/policy-tab-copy";
+import { AUDIT } from "./audit-copy";
 
 beforeEach(() => {
   // review R-07: clears toast.warning/error/success's call history too — the
@@ -176,13 +179,13 @@ describe("RunDetailScreen — who the pending decision waits on", () => {
     renderAs(false);
     expect(await screen.findByTestId("run-status-sentence")).toHaveTextContent("Waiting for an admin.");
     const bar = await screen.findByTestId("decision-bar");
-    expect(bar).toHaveTextContent("Waiting for an admin");
+    expect(bar).toHaveTextContent(RUNS_ROW_WORD.WAITING_FOR_ADMIN);
     expect(within(bar).queryByRole("button", { name: "Review" })).toBeNull();
     expect(screen.queryByText("Waiting on you to decide.")).toBeNull();
     // The header chip offers no Review, and the Approvals tab names an admin, not "Waiting on you".
     expect(screen.getByTestId("pending-approval-chip-text")).not.toHaveTextContent("Review");
     await userEvent.setup({ pointerEventsCheck: 0 }).click(await screen.findByRole("tab", { name: /approvals/i }));
-    expect(await screen.findByRole("region", { name: "Waiting for an admin" })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: RUNS_ROW_WORD.WAITING_FOR_ADMIN })).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Waiting on you" })).toBeNull();
   });
 
@@ -450,7 +453,7 @@ describe("RunDetailScreen — the Policy tab", () => {
     await screen.findByRole("tab", { name: /policy/i });
     expect(getPolicyMock).not.toHaveBeenCalled();
     await userEvent.setup({ pointerEventsCheck: 0 }).click(screen.getByRole("tab", { name: /policy/i }));
-    expect(await screen.findByText("Started from a policy written for this run.")).toBeInTheDocument();
+    expect(await screen.findByText(POLICY_TAB.sourceInline)).toBeInTheDocument();
     expect(getPolicyMock).toHaveBeenCalledTimes(1);
     expect(getPolicyMock).toHaveBeenCalledWith("run-1");
   });
@@ -555,12 +558,12 @@ describe("RunDetailScreen — erased values on the Audit tab (M4 D)", () => {
     renderRun(RUN);
     await userEvent.setup({ pointerEventsCheck: 0 }).click(await screen.findByRole("tab", { name: /audit/i }));
     const target = await screen.findByText("Erased");
-    expect(target).toHaveAttribute("title", "Erased on request. The event and its place in the log remain.");
+    expect(target).toHaveAttribute("title", AUDIT.ERASED_HINT);
     expect(target).toHaveClass("text-muted-foreground");
     expect(target).not.toHaveClass("font-mono");
     expect(screen.getByText("reason: Erased")).toHaveAttribute(
       "title",
-      "Erased on request. The event and its place in the log remain.",
+      AUDIT.ERASED_HINT,
     );
     expect(screen.queryByText("[erased]")).toBeNull();
     expect(screen.getByText("Decided an approval request")).toHaveAttribute("title", "Decided an approval request — Erased\napproval.decide");

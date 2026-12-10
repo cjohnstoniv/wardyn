@@ -16,6 +16,7 @@ import type { ModelProvider } from "../../../lib/types/site";
 import { setField } from "../../../../test/set-field";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { ModelProviderEditor } from "./model-provider-editor";
+import { OPERATOR_ONLY_REASON } from "../../wardyn/copy";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 const putMock = vi.fn();
@@ -123,7 +124,7 @@ describe("the choice", () => {
     expect(choice(O.PASTE)).toBeDisabled();
     expect(choice(O.SIGN_IN)).toBeDisabled();
     const reason = screen.getByRole("radiogroup", { name: O.CHOICE }).getAttribute("aria-describedby");
-    expect(document.getElementById(reason!)).toHaveTextContent("Requires the admin role.");
+    expect(document.getElementById(reason!)).toHaveTextContent(OPERATOR_ONLY_REASON);
   });
 
   it("switching the binding off replaces the hint with the warning", async () => {

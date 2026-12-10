@@ -29,6 +29,7 @@ import { setField } from "../../../../test/set-field";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { RunnerCard } from "./runner-card";
 import { RunnerDrawer } from "./runner-drawer";
+import { POOL_DRAWER } from "../../wardyn/copy/runner-pools";
 
 function runner(over: Partial<RunnerView> = {}): RunnerView {
   const none = { runs: 0, cpu_millis: 0, memory_mib: 0, disk_mib: 0 };
@@ -146,8 +147,8 @@ describe("Admin -> Runners trust class: a person's runner, a security admin", ()
     setField(screen.getByLabelText(/^Reason/), "Enrolled");
     await user.click(screen.getByRole("button", { name: "Change trust class" }));
     const held = await screen.findByRole("status");
-    expect(held).toHaveTextContent("Held for approval.");
-    expect(held).toHaveTextContent("Nothing changes until it is approved in Governance.");
+    expect(held).toHaveTextContent(POOL_DRAWER.HELD);
+    expect(held).toHaveTextContent(POOL_DRAWER.HELD_BODY);
     expect(toast.success).not.toHaveBeenCalled();
     expect(onChanged).not.toHaveBeenCalled();
     expect(screen.queryByRole("alert")).toBeNull();
@@ -167,7 +168,7 @@ describe("Admin -> Runners trust class: a person's runner, a security admin", ()
       setField(screen.getByLabelText(/^Reason/), "Enrolled");
       const save = () => screen.getByRole("button", { name: "Change trust class" });
       await user.click(save());
-      await screen.findByText("Held for approval.");
+      await screen.findByText(POOL_DRAWER.HELD);
       await act(() => vi.advanceTimersByTimeAsync(16_000));
       expect(getChangeMock).toHaveBeenCalledWith("chg-1");
       expect(save()).toBeDisabled();
@@ -176,7 +177,7 @@ describe("Admin -> Runners trust class: a person's runner, a security admin", ()
       await act(() => vi.advanceTimersByTimeAsync(16_000));
       expect(save()).toBeEnabled();
       expect(onChanged).toHaveBeenCalledTimes(1);
-      expect(screen.queryByText("Held for approval.")).toBeNull();
+      expect(screen.queryByText(POOL_DRAWER.HELD)).toBeNull();
     } finally {
       vi.useRealTimers();
     }

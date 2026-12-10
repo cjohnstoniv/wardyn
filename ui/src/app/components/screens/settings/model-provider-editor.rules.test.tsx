@@ -61,7 +61,7 @@ const CORP: ModelProvider = {
 const ANTHROPIC: ModelProvider = {
   id: "anthropic-api-key",
   uid: "u-2",
-  name: "Anthropic API key",
+  name: MODEL_PROVIDERS.KIND.anthropic_api_key,
   kind: "anthropic_api_key",
   harnesses: [{ harness: "claude-code" }],
 };
@@ -158,7 +158,7 @@ describe("editing", () => {
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(putBody().providers.map((p) => [p.id, p.name, p.uid])).toEqual([
       ["corp-gateway", "Corp gateway (EU)", "u-1"],
-      ["anthropic-api-key", "Anthropic API key", "u-2"],
+      ["anthropic-api-key", MODEL_PROVIDERS.KIND.anthropic_api_key, "u-2"],
     ]);
   });
 });
@@ -177,7 +177,7 @@ describe("E7 — remove confirm", () => {
   it("key wording, and Cancel writes nothing", async () => {
     const { user } = renderEditor({ editing: ANTHROPIC, list: list([CORP, ANTHROPIC]) });
     await user.click(screen.getByRole("button", { name: E.REMOVE }));
-    expect(within(alert()).getByText(E.DELETE_TITLE("Anthropic API key"))).toBeInTheDocument();
+    expect(within(alert()).getByText(E.DELETE_TITLE(MODEL_PROVIDERS.KIND.anthropic_api_key))).toBeInTheDocument();
     expect(within(alert()).getByText(E.DELETE_BODY_KEY)).toBeInTheDocument();
     await user.click(within(alert()).getByRole("button", { name: E.CANCEL }));
     expect(screen.queryByRole("alertdialog")).toBeNull();

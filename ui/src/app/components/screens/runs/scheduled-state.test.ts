@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { SCHEDULED_RUN } from "../../wardyn/copy/scheduled-runs";
 import { scheduledBadgeWord, scheduledMeta, scheduledWait, signInTimedOut } from "./scheduled-state";
 import type { AgentRun, RunState } from "../../../lib/types";
+import { RUNS_ROW_WORD } from "../../wardyn/copy/runs-landing";
 
 const queue = (reason: string, over: object = {}) => ({
   pool_id: "p", queued_at: "2026-10-20T14:00:00Z", deadline_at: "2026-10-27T14:00:00Z", position: 0, reason,
@@ -41,7 +42,7 @@ describe("scheduledMeta", () => {
 describe("scheduledBadgeWord", () => {
   it("is Scheduled or Waiting for sign-in on those waits and the state's own word otherwise", () => {
     expect(scheduledBadgeWord(queued("scheduled"))).toBe("Scheduled");
-    expect(scheduledBadgeWord(queued("owner_sign_in"))).toBe("Waiting for sign-in");
+    expect(scheduledBadgeWord(queued("owner_sign_in"))).toBe(RUNS_ROW_WORD.WAITING_SIGN_IN);
     expect(scheduledBadgeWord(queued("runner_pool_at_capacity"))).toBeUndefined();
   });
 });

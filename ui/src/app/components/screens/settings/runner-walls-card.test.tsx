@@ -29,6 +29,7 @@ import { OperatorProvider } from "../../wardyn/operator-context";
 import { RunnerDrawer } from "../runners/runner-drawer";
 import { MyRunnerCard } from "./my-runner-card";
 import { RunnerWallsCard } from "./runner-walls-card";
+import { YOUR_WALLS } from "../../wardyn/copy/personal-walls";
 
 interface Call {
   method: string;
@@ -90,11 +91,11 @@ const removeAll = async (user: ReturnType<typeof userEvent.setup>) => {
 describe("the form: five sections", () => {
   it("draws the five sections a runner's walls enforce and nothing the write refuses", async () => {
     mountCard();
-    const never = await screen.findByRole("textbox", { name: "Never these sites" });
+    const never = await screen.findByRole("textbox", { name: YOUR_WALLS.NEVER });
     expect(never).toHaveAttribute("placeholder", "Add a site");
-    expect(screen.getByRole("switch", { name: "Refuse every push" })).toBeInTheDocument();
-    for (const label of ["Never these sites", "Clipboard and files", "Credentials kept out", "Pushes", "Record at least"]) expect(screen.getAllByText(label).length).toBeGreaterThan(0);
-    for (const gone of ["Only these sites", "Tool rules", "GitHub capabilities", "Azure DevOps capabilities", "Stop when idle", "Barrier at least", "When a site is not listed", "Paths never pushed"]) {
+    expect(screen.getByRole("switch", { name: YOUR_WALLS.REFUSE_PUSH })).toBeInTheDocument();
+    for (const label of [YOUR_WALLS.NEVER, "Clipboard and files", "Credentials kept out", "Pushes", "Record at least"]) expect(screen.getAllByText(label).length).toBeGreaterThan(0);
+    for (const gone of [YOUR_WALLS.SITES_ONLY, "Tool rules", YOUR_WALLS.GITHUB_CAPS, YOUR_WALLS.ADO_CAPS, "Stop when idle", "Barrier at least", "When a site is not listed", "Paths never pushed"]) {
       expect(screen.queryByText(gone)).toBeNull();
     }
     expect(screen.queryByTestId("walls-deny-paths")).toBeNull();
@@ -124,19 +125,19 @@ describe.each([
     answer = () => new Error("down");
     mountCard(org);
     expect(await screen.findByText("Couldn't load this runner's walls.")).toBeInTheDocument();
-    expect(screen.queryByRole("textbox", { name: "Never these sites" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: YOUR_WALLS.NEVER })).toBeNull();
     expect(screen.queryByRole("button", { name: "Save walls" })).toBeNull();
     expect(sectionHeading()).toBeInTheDocument();
     answer = () => undefined;
     await user.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByRole("textbox", { name: "Never these sites" })).toBeInTheDocument();
+    expect(await screen.findByRole("textbox", { name: YOUR_WALLS.NEVER })).toBeInTheDocument();
     expect(wallsCalls("GET")).toHaveLength(2);
   });
 
   it("draws Save failed as one alert line, the sentence only: no answer, then a refusal", async () => {
     const user = userEvent.setup();
     mountCard(org);
-    await screen.findByRole("textbox", { name: "Never these sites" });
+    await screen.findByRole("textbox", { name: YOUR_WALLS.NEVER });
     answer = (c) => (c.method === "PUT" ? new TypeError("Failed to fetch") : undefined);
     await save(user);
     await waitFor(() => expect(alertText()).toBe("Couldn't save this runner's walls."));
@@ -149,7 +150,7 @@ describe.each([
   it("draws a walls_invalid refusal that names a section under that section", async () => {
     const user = userEvent.setup();
     mountCard(org);
-    await screen.findByRole("textbox", { name: "Never these sites" });
+    await screen.findByRole("textbox", { name: YOUR_WALLS.NEVER });
     answer = (c) => (c.method === "PUT" ? refuse(400, "invalid walls: denied_domains[0]: not a host", "walls_invalid") : undefined);
     await save(user);
     expect(await screen.findByText("denied_domains[0]: not a host")).toBeInTheDocument();
@@ -159,7 +160,7 @@ describe.each([
   it("draws changed since read with Reload on a Save: one GET, the alert cleared", async () => {
     const user = userEvent.setup();
     mountCard(org);
-    await screen.findByRole("textbox", { name: "Never these sites" });
+    await screen.findByRole("textbox", { name: YOUR_WALLS.NEVER });
     answer = (c) => (c.method === "PUT" ? refuse(409, CONFLICT, "runner_walls_conflict") : undefined);
     await save(user);
     await waitFor(() => expect(alertText()).toBe(CONFLICT));
@@ -174,7 +175,7 @@ describe.each([
     const user = userEvent.setup();
     answer = (c) => (c.method === "GET" ? json(200, { spec: SPEC, version: 4 }) : undefined);
     mountCard(org);
-    await screen.findByRole("textbox", { name: "Never these sites" });
+    await screen.findByRole("textbox", { name: YOUR_WALLS.NEVER });
     answer = (c) => (c.method === "DELETE" ? refuse(409, CONFLICT, "runner_walls_conflict") : c.method === "GET" ? json(200, { spec: SPEC, version: 6 }) : undefined);
     const dialog = await removeAll(user);
     await waitFor(() => expect(within(dialog).getByRole("alert").textContent).toBe(CONFLICT));
@@ -189,7 +190,7 @@ describe.each([
 describe("the empty note, the confirm and the saved line", () => {
   it("shows the empty note and no Remove all walls while no version is saved", async () => {
     mountCard();
-    await screen.findByRole("textbox", { name: "Never these sites" });
+    await screen.findByRole("textbox", { name: YOUR_WALLS.NEVER });
     expect(screen.getByText("No walls set. Runs on this runner follow their own policy.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Remove all walls" })).toBeNull();
     expect(screen.getByText("Limits for every run that starts on this runner. They only narrow what a run already gets.")).toBeInTheDocument();
@@ -199,7 +200,7 @@ describe("the empty note, the confirm and the saved line", () => {
     const user = userEvent.setup();
     answer = (c) => (c.method === "GET" ? json(200, { spec: SPEC, version: 4 }) : undefined);
     mountCard();
-    await screen.findByRole("textbox", { name: "Never these sites" });
+    await screen.findByRole("textbox", { name: YOUR_WALLS.NEVER });
     expect(screen.queryByText("No walls set. Runs on this runner follow their own policy.")).toBeNull();
     await save(user);
     expect(await screen.findByRole("status")).toHaveTextContent("Saved. Runs that start on this runner from now on use these walls.");
@@ -217,7 +218,7 @@ describe("the version the card holds", () => {
     const user = userEvent.setup();
     answer = (c) => (c.method === "GET" ? json(200, { spec: {}, version: 4 }) : undefined);
     mountCard();
-    await screen.findByRole("textbox", { name: "Never these sites" });
+    await screen.findByRole("textbox", { name: YOUR_WALLS.NEVER });
     await save(user);
     await waitFor(() => expect(wallsCalls("PUT")).toHaveLength(1));
     expect(wallsCalls("PUT")[0].body).toEqual({ spec: {}, version: 4 });
@@ -226,7 +227,7 @@ describe("the version the card holds", () => {
   it("a GET with no version sends version 0", async () => {
     const user = userEvent.setup();
     mountCard();
-    await screen.findByRole("textbox", { name: "Never these sites" });
+    await screen.findByRole("textbox", { name: YOUR_WALLS.NEVER });
     await save(user);
     await waitFor(() => expect(wallsCalls("PUT")).toHaveLength(1));
     expect(wallsCalls("PUT")[0].body?.version).toBe(0);
@@ -235,7 +236,7 @@ describe("the version the card holds", () => {
   it("after a Save the next one names the version the PUT answered", async () => {
     const user = userEvent.setup();
     mountCard();
-    await screen.findByRole("textbox", { name: "Never these sites" });
+    await screen.findByRole("textbox", { name: YOUR_WALLS.NEVER });
     await save(user);
     await screen.findByRole("status");
     await save(user);
@@ -246,7 +247,7 @@ describe("the version the card holds", () => {
   it("Remove all walls draws after a first Save, and its DELETE names that version", async () => {
     const user = userEvent.setup();
     mountCard();
-    await screen.findByRole("textbox", { name: "Never these sites" });
+    await screen.findByRole("textbox", { name: YOUR_WALLS.NEVER });
     expect(screen.queryByRole("button", { name: "Remove all walls" })).toBeNull();
     await save(user);
     await screen.findByRole("status");
@@ -259,7 +260,7 @@ describe("the version the card holds", () => {
   it("after the DELETE answers 204 the empty note is back and the next Save names version 0", async () => {
     const user = userEvent.setup();
     mountCard();
-    await screen.findByRole("textbox", { name: "Never these sites" });
+    await screen.findByRole("textbox", { name: YOUR_WALLS.NEVER });
     await save(user);
     await screen.findByRole("status");
     await removeAll(user);
@@ -280,7 +281,7 @@ describe("the version the card holds", () => {
       return undefined;
     };
     mountCard();
-    await screen.findByRole("textbox", { name: "Never these sites" });
+    await screen.findByRole("textbox", { name: YOUR_WALLS.NEVER });
     await save(user);
     await user.click(await screen.findByRole("button", { name: "Reload" }));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
@@ -296,7 +297,7 @@ describe("the version the card holds", () => {
   ])("every request of %s goes to its own route", async (_name, org, shape) => {
     const user = userEvent.setup();
     mountCard(org);
-    await screen.findByRole("textbox", { name: "Never these sites" });
+    await screen.findByRole("textbox", { name: YOUR_WALLS.NEVER });
     await save(user);
     await screen.findByRole("status");
     await removeAll(user);
@@ -352,7 +353,7 @@ describe("My runner", () => {
     const section = (await screen.findByRole("heading", { name: "Walls for runs on this runner" })).closest("[data-runner-walls]") as HTMLElement;
     expect(section.closest("li")).toHaveTextContent("laptop-7");
     expect(section.textContent).not.toMatch(/Registered/);
-    expect(await within(section).findByRole("textbox", { name: "Never these sites" })).toBeInTheDocument();
+    expect(await within(section).findByRole("textbox", { name: YOUR_WALLS.NEVER })).toBeInTheDocument();
     expect(wallsCalls().map((c) => c.url)).toEqual(["/api/v1/me/runners/r-1/walls"]);
   });
 
@@ -380,7 +381,7 @@ describe("the Runners drawer", () => {
   it("draws the section for an organisation's claimed runner and a security operator, after Trust and before Pools", async () => {
     open(ORG);
     const dialog = await screen.findByRole("dialog");
-    await within(dialog).findByRole("textbox", { name: "Never these sites" });
+    await within(dialog).findByRole("textbox", { name: YOUR_WALLS.NEVER });
     const section = dialog.querySelector("[data-runner-walls]") as HTMLElement;
     const trust = dialog.querySelector("[data-trust]") as HTMLElement;
     const pools = dialog.querySelector("[data-pools]") as HTMLElement;

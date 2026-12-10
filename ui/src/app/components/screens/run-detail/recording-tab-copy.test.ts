@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import type { AuditEvent } from "../../../lib/types";
 import { clockTime } from "../../../lib/format";
 import { RECORDING_MISSING_SESSION_BODY, defaultSessionKey, sessionNotes, sessionOptionLabel } from "./recording-tab-copy";
+import { RECORDING_COMPLETENESS } from "../../wardyn/copy/recording-level";
 
 const time = new Date().toISOString();
 const row = (data?: Record<string, unknown>): AuditEvent => ({
@@ -57,10 +58,10 @@ describe("sessionNotes", () => {
   });
 
   it.each([
-    [{ incomplete: true, read_error: true }, ["The runner's copy ended early; the rest of the output is missing."]],
+    [{ incomplete: true, read_error: true }, [RECORDING_COMPLETENESS.READ_ERROR]],
     [{ incomplete: true, mask_gap: true }, ["Some output was left out because Wardyn couldn't check it for secrets."]],
     [{ truncated: true, limit_bytes: 8 << 20 }, ["Only the first 8 MiB was kept."]],
-    [{ gap_bytes: 9437184 }, ["The start of the output is missing; the runner had already discarded it."]],
+    [{ gap_bytes: 9437184 }, [RECORDING_COMPLETENESS.GAP_BYTES]],
     [{ incomplete: true, completeness: "unknown" }, ["Wardyn couldn't confirm this copy is complete."]],
   ])("words %j on its own line", (data, want) => {
     expect(sessionNotes(row({ session: "agent", ...data }))).toEqual(want);

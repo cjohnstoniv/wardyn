@@ -118,7 +118,7 @@ describe("the people table", () => {
     expect(within(ana).getByText("Active")).toBeInTheDocument();
     expect(within(ana).getByText("1 session · 2 tokens · 1 SSH key")).toBeInTheDocument();
     const fresh = screen.getByText("new@example.com").closest("tr")!;
-    expect(within(fresh).getByText("Never signed in")).toBeInTheDocument();
+    expect(within(fresh).getByText(P.STATE_NEVER)).toBeInTheDocument();
     expect(within(fresh).getAllByText("—")).toHaveLength(4);
     const left = screen.getByText("left@example.com").closest("tr")!;
     expect(within(left).getByText("Deactivated")).toBeInTheDocument();
@@ -292,7 +292,7 @@ describe("the people table", () => {
 describe("who can sign in", () => {
   it("the super admin gets the access panel, fetched once", async () => {
     renderScreen();
-    expect(await screen.findByRole("heading", { name: "Who can sign in" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: P.ACCESS_TITLE })).toBeInTheDocument();
     await waitFor(() => expect(getAccessMock).toHaveBeenCalledTimes(1));
   });
 

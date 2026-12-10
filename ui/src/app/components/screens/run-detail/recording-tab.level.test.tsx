@@ -37,7 +37,7 @@ vi.mock("@novnc/novnc", () => ({
 }));
 
 import { RUN_RECORDING } from "../../wardyn/copy/runners";
-import { RECORDING_REPLAY } from "../../wardyn/copy/recording-level";
+import { RECORDING_REPLAY, RECORDING_COMPLETENESS } from "../../wardyn/copy/recording-level";
 import { RecordingTab } from "./recording-tab";
 
 const RUN = "11111111-1111-4111-8111-111111111111";
@@ -363,8 +363,8 @@ describe("RecordingTab session picker on a macOS VM run", () => {
     const first = tab({ macOS: true, sessions: [agent({ incomplete: true, read_error: true, gap_bytes: 12 })], selected: `${RUN}~agent` });
     const notes = screen.getByTestId("recording-session-notes");
     expect(within(notes).getAllByText(/./).map((n) => n.textContent)).toEqual([
-      "The runner's copy ended early; the rest of the output is missing.",
-      "The start of the output is missing; the runner had already discarded it.",
+      RECORDING_COMPLETENESS.READ_ERROR,
+      RECORDING_COMPLETENESS.GAP_BYTES,
     ]);
     expect(screen.getByRole("combobox", { name: "Recorded session" })).toHaveTextContent("· incomplete");
     first.unmount();

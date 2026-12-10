@@ -13,6 +13,7 @@ import type { SetupStatus } from "../../../lib/types/setup";
 import { ModelAccessProvider } from "../../wardyn/model-access-context";
 import { RunnerCard, type FleetRunner } from "./runner-card";
 import { RunnerDrawer } from "./runner-drawer";
+import { MACVM_K } from "../../wardyn/copy/runner-macvm";
 
 afterEach(cleanup);
 
@@ -94,7 +95,7 @@ describe("runner card, macOS VMs badge (M-R2)", () => {
   });
   it("not offered", () => {
     card(runner({ macos_vm: { max: 0, base: { state: "failed", error: "x" } } }));
-    expect(screen.getByText("macOS VMs · not offered")).toBeInTheDocument();
+    expect(screen.getByText(MACVM_K.K03)).toBeInTheDocument();
   });
   it("no badge without caps", () => {
     card(runner());

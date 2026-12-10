@@ -9,6 +9,8 @@ import userEvent from "@testing-library/user-event";
 import { EpisodeRow, StepEpisodes, EpisodeList, catalogSummary } from "./episode-card";
 import { EPISODES, type Episode } from "../../../lib/demo-videos";
 import * as useDemoVideoBaseUrlModule from "../../wardyn/operator-context";
+import { MEMBER_GETTING_STARTED } from "../../wardyn/copy/getting-started";
+import { EPISODES_COPY } from "../../wardyn/copy/episodes";
 
 const shipped: Episode = {
   id: "01",
@@ -180,7 +182,7 @@ describe("StepEpisodes", () => {
     const { container } = render(<StepEpisodes stepId="first-run" />);
     // "Watch" also names each row's own button — scope to the eyebrow label.
     expect(container.querySelector(".label-eyebrow")).toHaveTextContent("Watch");
-    expect(screen.getByText("Your first run")).toBeInTheDocument();
+    expect(screen.getByText(MEMBER_GETTING_STARTED.FIRST_RUN_TITLE)).toBeInTheDocument();
   });
 });
 
@@ -193,9 +195,9 @@ describe("EpisodeList — Shape C path grouping (approved mock round 2026-08-31)
       screen.getByText(`${recorded} recorded · about ${minutes} minutes · streamed from GitHub on click`),
     ).toBeInTheDocument();
     expect(screen.getByText("Start here")).toBeInTheDocument();
-    expect(screen.getByText("Your deployment — single-user")).toBeInTheDocument();
+    expect(screen.getByText(EPISODES_COPY.GROUP_DEPLOYMENT_SINGLE)).toBeInTheDocument();
     expect(screen.getByText("Running work — any deployment")).toBeInTheDocument();
-    expect(screen.queryByText("Your deployment — multi-user")).not.toBeInTheDocument();
+    expect(screen.queryByText(EPISODES_COPY.GROUP_DEPLOYMENT_MULTI)).not.toBeInTheDocument();
     // The other path stays reachable, collapsed, with an honest count.
     const multiCount = EPISODES.filter((e) => e.path === "multi").length;
     expect(screen.getByText(`The multi-user path — ${multiCount} episodes`)).toBeInTheDocument();
@@ -224,8 +226,8 @@ describe("EpisodeList — Shape C path grouping (approved mock round 2026-08-31)
 
   it("multi mode: the deployment group swaps, member-audience rows are chipped, single collapses", () => {
     render(<EpisodeList mode="multi" />);
-    expect(screen.getByText("Your deployment — multi-user")).toBeInTheDocument();
-    expect(screen.queryByText("Your deployment — single-user")).not.toBeInTheDocument();
+    expect(screen.getByText(EPISODES_COPY.GROUP_DEPLOYMENT_MULTI)).toBeInTheDocument();
+    expect(screen.queryByText(EPISODES_COPY.GROUP_DEPLOYMENT_SINGLE)).not.toBeInTheDocument();
     const singleCount = EPISODES.filter((e) => e.path === "single").length;
     expect(screen.getByText(`The single-user path — ${singleCount} episodes`)).toBeInTheDocument();
     // 04b and 13 are the multi path's member-audience episodes — an admin

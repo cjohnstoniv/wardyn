@@ -9,6 +9,7 @@ import { renderHook, act } from "@testing-library/react";
 import { HttpError } from "../../../lib/api/core";
 import { useRefusedApprovals } from "../../../lib/hooks/use-refused-approvals";
 import { WallPresetQueuedChanged, WallPresetRefusalLine, WallPresetRunLine, wallPresetApprovalSentence } from "./wall-preset-run-lines";
+import { WALL_PRESETS } from "../../wardyn/copy/wall-presets";
 
 afterEach(cleanup);
 
@@ -20,7 +21,7 @@ describe("run page wall preset sentences", () => {
 
   it("P-60b: names nothing for a personal preset its reader does not own", () => {
     render(<WallPresetRunLine />);
-    expect(screen.getByTestId("wall-preset-run-line")).toHaveTextContent("Wall preset: a personal wall preset.");
+    expect(screen.getByTestId("wall-preset-run-line")).toHaveTextContent(WALL_PRESETS.RUN_LINE_PERSONAL);
   });
 
   it("P-70: says the run's preset refused the push", () => {

@@ -130,7 +130,7 @@ describe("ApprovalsScreen — the Azure DevOps capability card", () => {
     mockRow = escalationRow;
     renderScreen(false, false, "someone-else@acme.example");
     const card = await screen.findByTestId("ado-capability-card");
-    await waitFor(() => expect(card).toHaveTextContent("Not yours to decide"));
+    await waitFor(() => expect(card).toHaveTextContent(ADO.REQ_NOT_YOURS_CHIP));
     expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
   });
 

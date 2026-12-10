@@ -28,6 +28,7 @@ vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: (...a: unknown[]) =
 import { LiveApprovals } from "./live-approvals";
 import { HttpError } from "../../lib/api/core";
 import { toDatetimeLocalValue } from "../../lib/datetime-local";
+import { UNTIL_PAST } from "./copy/approvals";
 
 function pending(over: Partial<ApprovalRequest> = {}): ApprovalRequest {
   return makeApproval({
@@ -212,7 +213,7 @@ describe("LiveApprovals", () => {
     const confirm = screen.getByRole("button", { name: /use this time/i });
     fireEvent.change(input, { target: { value: toDatetimeLocalValue(new Date(aheadByHours(-9600))) } });
     expect(confirm).toBeDisabled();
-    expect(screen.getByRole("alert")).toHaveTextContent("That time has already passed. Pick a later one.");
+    expect(screen.getByRole("alert")).toHaveTextContent(UNTIL_PAST);
 
     fireEvent.change(input, { target: { value: toDatetimeLocalValue(new Date(aheadByHours(9600))) } });
     expect(confirm).not.toBeDisabled();

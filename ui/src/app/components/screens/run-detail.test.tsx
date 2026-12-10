@@ -84,10 +84,12 @@ vi.mock("../../lib/api/health", () => ({
 
 import { RunDetailScreen } from "./run-detail";
 import { health } from "../../lib/api/health";
-import { RUN_COCKPIT } from "../wardyn/copy";
+import { RUN_COCKPIT, OPERATOR_ONLY_REASON } from "../wardyn/copy";
 import { RUN_STARTUP } from "./run-status-detail";
 import { OperatorProvider } from "../wardyn/operator-context";
 import { HttpError } from "../../lib/api/core";
+import { RUN_NOT_FOUND } from "../wardyn/copy/refusal";
+import { RECORDING_MISSING_SESSION_TITLE } from "./run-detail/recording-tab-copy";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -190,8 +192,8 @@ describe("RunDetailScreen — 'Run not found' names lack-of-access as a real rea
     expect(foreign).toBe(missing);
     expect(missing).not.toMatch(/0000|1111|2222|3333|4444|5555/);
     expect(missing).toContain("Not found");
-    expect(missing).toContain("None found in Wardyn");
-    expect(missing).toContain("Check the link, or go back to your runs.");
+    expect(missing).toContain(RUN_NOT_FOUND.WALL);
+    expect(missing).toContain(RUN_NOT_FOUND.CAN_CHANGE);
     expect(screen.queryByText("Back to Runs")).toBeNull();
   });
 
@@ -289,7 +291,7 @@ describe("RunDetailScreen — a not-yet-running interactive run tells its owner 
     // the last row says the terminal is what comes next.
     const list = await screen.findByTestId("run-startup-progress");
     expect(list).toHaveTextContent(RUN_STARTUP.STEP_TERMINAL);
-    expect(screen.queryByText("Requires the admin role.")).not.toBeInTheDocument();
+    expect(screen.queryByText(OPERATOR_ONLY_REASON)).not.toBeInTheDocument();
     expect(screen.queryByText(/Watch the captured session/)).not.toBeInTheDocument();
   });
 
@@ -308,7 +310,7 @@ describe("RunDetailScreen — a not-yet-running interactive run tells its owner 
       </MemoryRouter>,
     );
     expect(await screen.findByText("Only someone-else can open this run's terminal, apps and SSH.")).toBeInTheDocument();
-    expect(screen.queryByText("Requires the admin role.")).not.toBeInTheDocument();
+    expect(screen.queryByText(OPERATOR_ONLY_REASON)).not.toBeInTheDocument();
     expect(screen.queryByTestId("run-startup-progress")).not.toBeInTheDocument();
   });
 
@@ -327,7 +329,7 @@ describe("RunDetailScreen — a not-yet-running interactive run tells its owner 
     );
     expect(await screen.findByText("Only priya@acme.io can open this run's terminal, apps and SSH.")).toBeInTheDocument();
     expect(screen.getByText(/Watch the captured session/)).toBeInTheDocument();
-    expect(screen.queryByText("Requires the admin role.")).not.toBeInTheDocument();
+    expect(screen.queryByText(OPERATOR_ONLY_REASON)).not.toBeInTheDocument();
     expect(screen.queryByText("Attach from your terminal")).not.toBeInTheDocument();
     // Kill stays.
     expect(screen.getByRole("button", { name: /^End run/ })).toBeEnabled();
@@ -406,7 +408,7 @@ describe("RunDetailScreen — a not-yet-running interactive run tells its owner 
         </OperatorProvider>
       </MemoryRouter>,
     );
-    expect(await screen.findByText("Requires the admin role.")).toBeInTheDocument();
+    expect(await screen.findByText(OPERATOR_ONLY_REASON)).toBeInTheDocument();
   });
 });
 
@@ -474,7 +476,7 @@ describe("RunDetailScreen — a stale recording fetch never overwrites a later s
     await user.click(await screen.findByText(/bob/));
 
     // B's (missing) result should already be showing.
-    expect(await screen.findByText("No recording for this session")).toBeInTheDocument();
+    expect(await screen.findByText(RECORDING_MISSING_SESSION_TITLE)).toBeInTheDocument();
 
     // The first (stale) fetch resolves now, with a REAL cast — it must not
     // clobber B's already-settled "missing" state.
@@ -485,7 +487,7 @@ describe("RunDetailScreen — a stale recording fetch never overwrites a later s
       cast: "",
     });
     await new Promise((r) => setTimeout(r, 0));
-    expect(screen.getByText("No recording for this session")).toBeInTheDocument();
+    expect(screen.getByText(RECORDING_MISSING_SESSION_TITLE)).toBeInTheDocument();
     expect(getRecordingMock).toHaveBeenLastCalledWith("run-1", "run-1~session-b");
   });
 });

@@ -38,6 +38,7 @@ vi.mock("../../lib/api/runs", () => ({ runs: { getRun: () => Promise.reject(new 
 import { ApprovalsScreen } from "./approvals";
 import { OperatorProvider, RoleProvider } from "../wardyn/operator-context";
 import { makeApproval } from "../../../test/factories";
+import { APPROVALS } from "../../lib/approvals-copy";
 
 const NOW = new Date().toISOString();
 const egress = (id: string, extra: Partial<ApprovalRequest> = {}): ApprovalRequest => makeApproval({
@@ -172,7 +173,7 @@ describe("ApprovalsScreen: a read that answers while a newer one is still out", 
     await act(async () => poll.answer([egress("p1")]));
     await flush();
     expect(screen.getByText("Reach p1.example.com")).toBeInTheDocument();
-    expect(screen.queryByText("No pending approvals")).toBeNull();
+    expect(screen.queryByText(APPROVALS.EMPTY_TITLE)).toBeNull();
   });
 
   it("Waiting on you draws its tab from a first read that answers while a poll read is out", async () => {

@@ -14,6 +14,7 @@ import { OperatorProvider } from "./operator-context";
 import { toDatetimeLocalValue } from "../../lib/datetime-local";
 import { UNTIL_MISSING, UNTIL_PRESETS } from "./copy";
 import { aheadByHours } from "../../lib/test-clock";
+import { UNTIL_PAST } from "./copy/approvals";
 
 describe("ReasonDialog", () => {
   it("bounds the reason at 512 characters, the length the server accepts", () => {
@@ -152,7 +153,7 @@ describe("ReasonDialog", () => {
     const field = screen.getByLabelText("Pick a time") as HTMLInputElement;
     expect(field.min).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
     fireEvent.change(field, { target: { value: toDatetimeLocalValue(new Date(aheadByHours(-9600))) } });
-    expect(screen.getByRole("alert")).toHaveTextContent("That time has already passed. Pick a later one.");
+    expect(screen.getByRole("alert")).toHaveTextContent(UNTIL_PAST);
     expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
     fireEvent.change(field, { target: { value: toDatetimeLocalValue(new Date(aheadByHours(9600))) } });
     expect(screen.queryByRole("alert")).toBeNull();

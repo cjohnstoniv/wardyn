@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { RadioCard, RadioCardGroup } from "./radio-card";
+import { CC_META } from "./cc-meta";
 
 // U15: a card that cannot be chosen says why in words, and the radio carries that
 // reason as its description.
@@ -18,7 +19,7 @@ function Group({ layout = "card", onValueChange = () => {} }: { layout?: "card" 
       <h2 id="g">Barrier</h2>
       <RadioCardGroup value="fence" onValueChange={onValueChange} name="barrier" aria-labelledby="g" layout={layout}>
         <RadioCard value="fence" title="Fence" description="Weakest" meta="Fastest" />
-        <RadioCard value="wall" title="Wall" description="Stronger" badge={<span>Default</span>} />
+        <RadioCard value="wall" title="Wall" description={CC_META.CC2.short} badge={<span>Default</span>} />
         <RadioCard value="vault" title="Vault" description="Strongest" unavailable={{ reason: REASON }} />
       </RadioCardGroup>
     </>
@@ -68,7 +69,7 @@ describe("RadioCard", () => {
     const onValueChange = vi.fn();
     const user = userEvent.setup();
     render(<Group onValueChange={onValueChange} />);
-    await user.click(screen.getByText("Stronger"));
+    await user.click(screen.getByText(CC_META.CC2.short));
     expect(onValueChange).toHaveBeenCalledWith("wall");
     onValueChange.mockClear();
     await user.click(screen.getByText("Strongest"));

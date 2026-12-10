@@ -31,6 +31,7 @@ import type { RunIntent } from "../draft/run-intent";
 import { NEW_RUN_SCREENS, NewRunRoute, useNewRunDraft, type Seed, type SeedLoaders } from "../new-run-route";
 import { runDocumentText } from "../document/run-document";
 import { ReviewScreen } from "./review-screen";
+import { POOLS } from "../../../wardyn/copy/runner-pools";
 
 const setSecretMock = vi.hoisted(() => vi.fn());
 vi.mock("../../../../lib/api/secrets", () => ({ secrets: { setSecret: (...a: unknown[]) => setSecretMock(...a) } }));
@@ -158,7 +159,7 @@ describe("Review groups", () => {
     expect(group("run").getByText(NR_REVIEW.VALUE_AGENT)).toBeInTheDocument();
     expect(group("run").getByText(NR_REVIEW.TIMING_INTERACTIVE)).toBeInTheDocument();
     expect(group("where").getByText(NR_REVIEW.WHERE_VALUE("General"))).toBeInTheDocument();
-    expect(group("where").getByText(NR_REVIEW.WHERE_DETAIL("Organisation pool", 6, 10))).toBeInTheDocument();
+    expect(group("where").getByText(NR_REVIEW.WHERE_DETAIL(POOLS.ORG_POOL, 6, 10))).toBeInTheDocument();
     expect(group("where").getByText(NR_REVIEW.PROV_ORG_DEFAULT)).toBeInTheDocument();
     // #3043: provenance is a caption, not a link-coloured word that goes nowhere.
     expect(group("where").getByText(NR_REVIEW.PROV_ORG_DEFAULT).className).toContain("text-muted-foreground");

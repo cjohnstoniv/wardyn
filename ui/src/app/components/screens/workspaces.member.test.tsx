@@ -56,6 +56,7 @@ import { DENIED, MEMBER_WORKSPACE } from "../../lib/permissions-copy";
 import { OPERATOR_ONLY_REASON } from "../wardyn/copy";
 import { DRIVES } from "../../lib/user-drives-copy";
 import { setField } from "../../../test/set-field";
+import { FOLDER_RUNNER } from "../../lib/workspace-copy";
 
 function renderScreen(path = "/") {
   return render(
@@ -121,7 +122,7 @@ describe("WorkspacesScreen — member workspace access", () => {
     await user.click(within(dialog).getByRole("button", { name: /^Advanced/ }));
     await user.click(within(dialog).getByRole("checkbox", { name: /allow writes/i }));
     await user.click(within(dialog).getByRole("button", { name: "Local directory" }));
-    setField(within(dialog).getByLabelText("Path on this host"), "/home/agent-projects/payments");
+    setField(within(dialog).getByLabelText(FOLDER_RUNNER.PATH_LABEL_SERVER), "/home/agent-projects/payments");
     await user.click(within(dialog).getByRole("button", { name: "Add workspace" }));
 
     await waitFor(() => expect(createWorkspaceMock).toHaveBeenCalled());

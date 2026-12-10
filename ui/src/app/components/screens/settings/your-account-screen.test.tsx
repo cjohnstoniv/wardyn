@@ -68,6 +68,8 @@ import { YOUR_ACCOUNT } from "../../wardyn/copy/console-view";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { expandCard, startsWith } from "../../../lib/test-dom";
 import { aheadByHours } from "../../../lib/test-clock";
+import { HOST_CARD } from "../../wardyn/copy/host-card";
+import { PROVIDERS } from "../../../lib/workspace-providers-copy";
 
 function renderScreen(operator = false) {
   return render(
@@ -93,8 +95,8 @@ describe("YourAccountScreen", () => {
   it("a failed setup status read says the check failed, with Retry, not the cards", async () => {
     getSetupStatusMock.mockResolvedValue(baseStatus({ unreachable: true }));
     renderScreen();
-    expect(await screen.findByText("Couldn't load setup status")).toBeInTheDocument();
-    expect(screen.getByText("Wardyn's setup status couldn't be read, so nothing here would be accurate. Try again in a moment.")).toBeInTheDocument();
+    expect(await screen.findByText(HOST_CARD.UNREACHABLE_TITLE)).toBeInTheDocument();
+    expect(screen.getByText(HOST_CARD.UNREACHABLE_BODY)).toBeInTheDocument();
     expect(screen.queryByText(/couldn.t reach/i)).toBeNull();
     expect(screen.queryByRole("heading", { name: startsWith("Your SSH keys") })).toBeNull();
     getSetupStatusMock.mockResolvedValue(baseStatus());
@@ -149,7 +151,7 @@ describe("YourAccountScreen", () => {
     await screen.findByRole("heading", { name: startsWith("Your SSH keys"), level: 3 });
     expect(screen.queryByRole("heading", { name: "Host" })).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Model providers" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Workspace providers" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: PROVIDERS.TITLE })).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "User drives" })).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Admin SSH keys" })).not.toBeInTheDocument();
   });

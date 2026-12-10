@@ -10,8 +10,9 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import type { RunPolicySpec } from "../../../lib/types";
-import { CAPTION_LABEL } from "../../screens/run-detail/policy-tab-copy";
+import { CAPTION_LABEL, SUMMARY } from "../../screens/run-detail/policy-tab-copy";
 import { PolicySummary } from "./policy-summary";
+import { POLICY_DOCUMENT } from "../copy/policy-document";
 
 afterEach(cleanup);
 
@@ -75,7 +76,7 @@ describe("PolicySummary: captions", () => {
       />,
     );
     expect(captions()).toEqual([`Azure DevOps access: changed by ${SEALED}.`, `GitHub access: changed by ${SEALED}.`]);
-    const tools = screen.getByRole("heading", { name: "Tools and pushes", level: 3 }).parentElement!;
+    const tools = screen.getByRole("heading", { name: SUMMARY.tools, level: 3 }).parentElement!;
     const pushes = within(tools).getByText("Pushes", { selector: "dt" });
     for (const c of captions()) expect(pushes.compareDocumentPosition(within(tools).getByText(c)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
@@ -84,7 +85,7 @@ describe("PolicySummary: captions", () => {
     render(
       <PolicySummary spec={{ github_capabilities: ["code_read", "code_write"] } as unknown as RunPolicySpec} notes={{ sources: new Map([["github_capabilities", SEALED]]) }} />,
     );
-    const other = screen.getByRole("heading", { name: "Other settings", level: 3 }).parentElement!;
+    const other = screen.getByRole("heading", { name: POLICY_DOCUMENT.OTHER_SETTINGS, level: 3 }).parentElement!;
     expect(within(other).getByText("github_capabilities", { selector: "dt" })).toBeInTheDocument();
     expect(within(other).getByText(`GitHub access: changed by ${SEALED}.`)).toBeInTheDocument();
   });
@@ -108,7 +109,7 @@ describe("PolicySummary: captions", () => {
       />,
     );
     expect(captions()).toEqual(["Folders from your computer: changed by this runner's walls."]);
-    const files = screen.getByRole("heading", { name: "Files and code", level: 3 }).parentElement!;
+    const files = screen.getByRole("heading", { name: SUMMARY.files, level: 3 }).parentElement!;
     expect(within(files).getByText("Wardyn boundary").closest("li")).toHaveTextContent("Sends up to 512.0 MB per session");
     expect(within(files).getByText("Platform walls").closest("li")).toHaveTextContent("Brings back up to 256.0 MB per session");
   });

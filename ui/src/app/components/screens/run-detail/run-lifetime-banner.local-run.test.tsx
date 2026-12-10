@@ -16,6 +16,7 @@ import { OperatorProvider } from "../../wardyn/operator-context";
 import { RunLifetimeBanner } from "./run-lifetime-banner";
 import { weekdayClock } from "./run-ends-row";
 import { ELEV } from "../../wardyn/copy/elevation";
+import { LOST_TITLE } from "../../wardyn/copy/run-lifetime";
 
 const reviveRunMock = vi.fn();
 const setRunEndAndWaitMock = vi.fn();
@@ -269,7 +270,7 @@ describe("RunLifetimeBanner: a local run (RS4)", () => {
     renderBanner(lost({ lost_reason: reason }));
     await screen.findByTestId("run-lifetime-local-stopped");
     expect(screen.queryByTestId("run-lifetime-lost")).toBeNull();
-    expect(screen.queryByText("This run's sandbox stopped")).toBeNull();
+    expect(screen.queryByText(LOST_TITLE)).toBeNull();
     expect(screen.queryByText(/The machine it ran on restarted/)).toBeNull();
   });
 

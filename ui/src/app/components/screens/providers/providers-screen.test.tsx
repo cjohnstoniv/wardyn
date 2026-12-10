@@ -21,6 +21,7 @@ import { baseStatus } from "../../../lib/test-fixtures";
 import { UnsavedGuardProvider } from "../../../lib/use-unsaved-guard";
 import { UNSAVED } from "../../../lib/unsaved-copy";
 import { ProvidersScreen } from "./providers-screen";
+import { OPERATOR_ONLY_REASON } from "../../wardyn/copy";
 
 const getWorkspaceProvidersMock = vi.fn();
 const putWorkspaceProvidersMock = vi.fn();
@@ -143,7 +144,7 @@ describe("ProvidersScreen — before /me has answered", () => {
 
 describe("ProvidersScreen", () => {
   it("a 403 renders the tier refusal, not a fetch-failed banner", async () => {
-    getWorkspaceProvidersMock.mockRejectedValue(new HttpError(403, "Requires the admin role."));
+    getWorkspaceProvidersMock.mockRejectedValue(new HttpError(403, OPERATOR_ONLY_REASON));
     renderScreen();
     expect(await screen.findByText(/requires the admin role/i)).toBeInTheDocument();
     expect(screen.queryByText(PROVIDERS.FETCH_FAILED_TITLE)).not.toBeInTheDocument();
