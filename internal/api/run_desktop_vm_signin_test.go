@@ -1925,8 +1925,13 @@ func TestDesktopSignIns_TheRunsReReadStopsWithItsLastStream(t *testing.T) {
 	d.st.setOnRead(func(context.Context) func() { reads.Add(1); return nil })
 	a, endA := d.openWatch(t, 1)
 	b, endB := d.openWatch(t, 2)
+	d.st.setReadErr(errors.New("store: pool closed"))
+	d.reread(t)
 	endA()
 	waitVMSignInStreams(t, h.srv, h.run.ID, 1)
+	if h.srv.desktopRecs.holds(h.run.ID, a.unread) || !h.srv.desktopRecs.holds(h.run.ID, b.unread) {
+		t.Fatalf("holds once a held stream closed = %v, want only the open stream's own", h.srv.desktopRecs.heldWith(h.run.ID, ""))
+	}
 	d.st.setReadErr(errors.New("store: pool closed"))
 	before := reads.Load()
 	d.reread(t)
@@ -1963,7 +1968,8 @@ func TestDesktopSignIns_TheRunsReReadStopsWithItsLastStream(t *testing.T) {
 func TestDesktopSignIns_AStreamOpenedMidReReadReadsForItself(t *testing.T) {
 	d := newVMSignInDesktop(t, store.DesktopVMSignIns{Store: "memory"})
 	h := d.h
-	d.openWatch(t, 1)
+	h.srv.vmSignInWait = time.Hour
+	a, _ := d.openWatch(t, 1)
 	entered, release := make(chan struct{}), make(chan struct{})
 	d.st.setOnRead(func(context.Context) func() {
 		d.st.setOnRead(nil)
@@ -2003,12 +2009,63 @@ func TestDesktopSignIns_AStreamOpenedMidReReadReadsForItself(t *testing.T) {
 	}
 	unstall()
 	recvSlotEvent(t, stalled, "the stalled re-read's answer")
+	if h.srv.desktopRecs.holds(h.run.ID, a.unread) {
+		t.Fatal("the older read answered as a failure: it proved nothing of a read begun before the stream joined")
+	}
 	if !h.srv.desktopRecs.holds(h.run.ID, pause) || !h.srv.desktopRecs.holds(h.run.ID, b.unread) {
 		t.Fatalf("holds after the older read answered = %v, want the pause's and the new stream's own", h.srv.desktopRecs.heldWith(h.run.ID, ""))
 	}
 	d.reread(t)
 	if held := h.srv.desktopRecs.heldWith(h.run.ID, ""); len(held) != 1 || held[0] != pause {
 		t.Fatalf("holds after a re-read begun since the stream joined = %v, want only the pause's %s", held, pause)
+	}
+}
+
+// vmSignInCountStore counts the desktop sign-in reads; the run has no open sign-in.
+type vmSignInCountStore struct {
+	store.DesktopSigninStore
+	opens atomic.Int64
+}
+
+func (s *vmSignInCountStore) OpenDesktopSignin(context.Context, uuid.UUID) (types.DesktopSignin, error) {
+	s.opens.Add(1)
+	return types.DesktopSignin{}, store.ErrNotFound
+}
+
+// A stream that also reads desktop sign-ins becomes the one the run's re-read uses, and one that joins
+// after it reading less does not take its place: the shared read checks what every open stream needs.
+func TestDesktopSignIns_TheRunsReReadNeverNarrowsAsStreamsJoin(t *testing.T) {
+	d := newVMSignInDesktop(t, store.DesktopVMSignIns{Store: "memory"})
+	h := d.h
+	first, _ := d.openWatch(t, 1)
+	if first.sg != nil {
+		t.Fatal("a VM's watch reads desktop sign-ins, want none")
+	}
+	src := func() *vmSignInWatch {
+		h.srv.vmSignInMu.Lock()
+		defer h.srv.vmSignInMu.Unlock()
+		return h.srv.vmSignInReaders[h.run.ID].src
+	}
+	join := func(sg store.DesktopSigninStore) *vmSignInWatch {
+		w := &vmSignInWatch{s: h.srv, run: first.run, st: first.st, tk: first.tk, sg: sg,
+			unread: "vm-sign-in-unread:" + h.run.ID.String() + ":" + uuid.NewString(), unreadReason: first.unreadReason}
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(func() { cancel(); w.stop() })
+		w.watch(ctx)
+		return w
+	}
+	sg := &vmSignInCountStore{}
+	second := join(sg)
+	if src() != second {
+		t.Fatal("the re-read does not use the stream that also reads desktop sign-ins")
+	}
+	join(nil)
+	if src() != second {
+		t.Fatal("a stream that reads no desktop sign-ins took the re-read from one that does")
+	}
+	d.reread(t)
+	if n := sg.opens.Load(); n != 1 {
+		t.Fatalf("desktop sign-in reads at one recheck = %d, want 1", n)
 	}
 }
 

@@ -4,6 +4,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"time"
 
@@ -63,7 +64,8 @@ func (s *Server) joinVMSignIn(ctx context.Context, w *vmSignInWatch) *vmSignInRe
 	return r
 }
 
-// leaveVMSignIn drops w from r, and stops r once no stream is left.
+// leaveVMSignIn drops w from r, and stops r once no stream is left. When the reads used w, an open
+// stream takes its place, one that also reads desktop sign-ins if w did: leaving never narrows a read.
 func (s *Server) leaveVMSignIn(r *vmSignInReader, w *vmSignInWatch) {
 	s.vmSignInMu.Lock()
 	defer s.vmSignInMu.Unlock()
@@ -71,6 +73,13 @@ func (s *Server) leaveVMSignIn(r *vmSignInReader, w *vmSignInWatch) {
 	if len(r.streams) == 0 {
 		r.end()
 		delete(s.vmSignInReaders, w.run.ID)
+	} else if r.src == w {
+		for o := range r.streams {
+			if o.sg != nil || w.sg == nil {
+				r.src = o
+				break
+			}
+		}
 	}
 }
 
@@ -125,7 +134,7 @@ func (r *vmSignInReader) recheck(ctx context.Context, done chan struct{}) {
 	}
 	go func() {
 		defer finish()
-		rctx, cancel := context.WithTimeout(ctx, vmSignInReadWait)
+		rctx, cancel := context.WithTimeout(ctx, cmp.Or(r.s.vmSignInWait, vmSignInReadWait))
 		defer cancel()
 		if err := src.syncRun(rctx); err != nil {
 			r.hold()
