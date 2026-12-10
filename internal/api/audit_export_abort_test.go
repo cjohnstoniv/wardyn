@@ -168,7 +168,7 @@ func TestAuditExport_UnencodableEventFailsTheExport(t *testing.T) {
 
 // A non-pager store keeps its 501.
 func TestAuditExport_NonPagerIs501(t *testing.T) {
-	type notAPager struct{ store.Store }
+	type notAPager struct{ unsupportedRunStore }
 	status, _, _, _ := exportOverHTTP(t, notAPager{})
 	if status != http.StatusNotImplemented {
 		t.Fatalf("status = %d, want 501", status)

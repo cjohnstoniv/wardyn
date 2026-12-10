@@ -937,7 +937,7 @@ func (s *Server) handleResumeRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrSuperAdmin)
+	run, ok := s.getRunForAccess(w, r, id, s.ownsRunOrSuperAdmin)
 	if !ok || s.adoptedRunDoorRefusal(r.Context(), run, "resume").write(s, w, r) {
 		return
 	}

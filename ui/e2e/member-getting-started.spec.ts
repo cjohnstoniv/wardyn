@@ -174,7 +174,7 @@ test.describe("member Getting Started (real per-person token)", () => {
   // run object to read one from — so the client gate read that absence as "not
   // yours" and refused before any POST. Unknown ownership now takes the ticket
   // lane, which is owner-or-admin SERVER-side (mintAttachTicket ->
-  // getRunAuthorizedBy) and is the enforcement point.
+  // getRunForAccess) and is the enforcement point.
   //
   // The launch itself is spliced: this daemon runs `-runner none`
   // (scripts/e2e-backend.sh), so a real provider sign-in has no runner to

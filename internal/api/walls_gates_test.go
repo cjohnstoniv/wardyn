@@ -24,7 +24,7 @@ var wallsGatesEpoch = time.Unix(0, 0).UTC().Add(72 * time.Hour)
 // wallsGatesStore serves the site config and each run's first allow rows from memory. Methods the gate and exit
 // builders never call are the nil embedded Store's.
 type wallsGatesStore struct {
-	store.Store
+	unsupportedRunStore
 	site     types.SiteConfig
 	siteErr  error
 	firsts   map[uuid.UUID][]store.DecisionRow

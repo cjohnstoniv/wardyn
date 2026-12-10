@@ -796,7 +796,7 @@ func TestRunAttach_AdminTokenMintsAndDials(t *testing.T) {
 
 // TestRunAttach_ForeignRunMintReturns404: the goal's audit-shape change. A
 // run the caller does not own now refuses at MINT time with the byte-
-// identical 404 a nonexistent run gets (getRunAuthorized's no-existence-
+// identical 404 a nonexistent run gets (getRunForInspectOrStop's no-existence-
 // oracle rule, internal/api/helpers.go) — never the WS route's old blanket
 // 403 (requireOperator), which never even loaded the run to check. The dial
 // must never be attempted once the mint has definitively refused.

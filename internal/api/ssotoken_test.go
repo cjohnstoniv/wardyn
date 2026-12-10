@@ -16,7 +16,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/testutil"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -29,7 +28,7 @@ import (
 // still the one the live block holds. The zero value answers
 // uploadSite(defaultUploadProvider()), the provider every default stamp names.
 type ssoLoginRunStore struct {
-	store.Store
+	unsupportedRunStore
 	run     types.AgentRun
 	events  []types.AuditEvent
 	siteCfg types.SiteConfig

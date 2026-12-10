@@ -32,7 +32,7 @@ import (
 // withCaps points srv's store at the double it already had, wrapped so the
 // capability reads answer from grants/enf instead of the double's empty stubs.
 func withCaps(srv *Server, inner store.Store, grants []types.CapabilityGrant, enf map[string]bool) {
-	srv.cfg.Store = &capStore{Store: inner, grants: grants, enf: enf}
+	srv.cfg.Store = &capStore{unsupportedRunStore: unsupportedRunStore{Store: inner}, grants: grants, enf: enf}
 }
 
 // auditReasons returns the "reason" detail of every recorded event with the
@@ -596,7 +596,7 @@ func TestDenyMemberRequest_WorkspaceNarrows(t *testing.T) {
 func TestDenyMemberRequest_WorkspaceRefusedOnBothDoors(t *testing.T) {
 	h := newHarness(t)
 	h.srv.cfg.OIDC = &oidc.Authenticator{}
-	h.srv.cfg.Store = &capStore{Store: newAuthzStore(), enf: map[string]bool{capWorkspace: true}}
+	h.srv.cfg.Store = &capStore{unsupportedRunStore: unsupportedRunStore{Store: newAuthzStore()}, enf: map[string]bool{capWorkspace: true}}
 	h.srv.router = h.srv.routes()
 	member := ssoSession(t, capSub, capEmail, oidc.RoleUser)
 	body := `{"agent":"claude-code","workspace_id":"` + uuid.New().String() + `"}`
@@ -631,7 +631,7 @@ func TestInlinePolicy_WorkspaceNarrowing(t *testing.T) {
 	srv := func(t *testing.T, grants []types.CapabilityGrant, enf map[string]bool) *harness {
 		t.Helper()
 		h, _ := newSecretsHarness(t)
-		h.srv.cfg.Store = &capStore{Store: wsRefStore{ws: []types.Workspace{ws}}, grants: grants, enf: enf}
+		h.srv.cfg.Store = &capStore{unsupportedRunStore: unsupportedRunStore{Store: wsRefStore{ws: []types.Workspace{ws}}}, grants: grants, enf: enf}
 		h.srv.cfg.DefaultPolicy = types.RunPolicySpec{MinConfinementClass: types.CC2}
 		return h
 	}
@@ -697,7 +697,7 @@ func TestInlinePolicy_WorkspaceNarrowingIsSharedByBothDoors(t *testing.T) {
 		Sources: []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeRepo, Source: repo}},
 	}
 	h, _ := newSecretsHarness(t)
-	h.srv.cfg.Store = &capStore{Store: wsRefStore{ws: []types.Workspace{ws}}, enf: map[string]bool{capWorkspace: true}}
+	h.srv.cfg.Store = &capStore{unsupportedRunStore: unsupportedRunStore{Store: wsRefStore{ws: []types.Workspace{ws}}}, enf: map[string]bool{capWorkspace: true}}
 	h.srv.cfg.DefaultPolicy = types.RunPolicySpec{MinConfinementClass: types.CC2}
 
 	for _, dryRun := range []bool{false, true} {

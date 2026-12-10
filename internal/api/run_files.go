@@ -196,7 +196,7 @@ type runFilesResponse struct {
 // handleRunFiles serves GET /api/v1/runs/{id}/files — the per-file diff stat of
 // the run's workspace, read from INSIDE the sandbox (see the package comment).
 //
-// Owner-or-admin via getRunAuthorized: a foreign run gets the byte-identical
+// Owner-or-admin via getRunForInspectOrStop: a foreign run gets the byte-identical
 // 404 a missing run does (no existence oracle), same gate as GET /runs/{id}.
 //
 // Responses:
@@ -219,7 +219,7 @@ func (s *Server) handleRunFiles(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorized(w, r, id)
+	run, ok := s.getRunForInspectOrStop(w, r, id)
 	if !ok || windowsVMDoorRefusal(run, "file listing").write(s, w, r) {
 		return
 	}

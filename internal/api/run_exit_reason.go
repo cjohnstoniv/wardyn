@@ -16,10 +16,6 @@ import (
 // exit code), as its failure hint. The hint is the driver's: a status whose exit code is not the one Wait returned
 // describes some other exit, and a hint the run already has (a model-access line from its recording) is kept.
 func (s *Server) stampAgentExitHint(ctx context.Context, runID uuid.UUID, ref, agentExecID string, exitCode int) {
-	setter, ok := s.cfg.Store.(runFailureHintSetter)
-	if !ok {
-		return
-	}
 	st, err := s.probeAgent(ctx, ref, agentExecID)
 	if err != nil && ctx.Err() == nil {
 		// One probe that failed or timed out leaves the run with no reason for good, so it is asked once more.
@@ -31,7 +27,7 @@ func (s *Server) stampAgentExitHint(ctx context.Context, runID uuid.UUID, ref, a
 	if cur, err := s.getRunHeld(ctx, runID); err != nil || cur.FailureHint != "" {
 		return
 	}
-	if err := setter.SetRunFailureHint(ctx, runID, st.FailureHint); err != nil {
+	if err := s.cfg.Store.SetRunFailureHint(ctx, runID, st.FailureHint); err != nil {
 		slog.WarnContext(ctx, "wardynd: could not persist the agent exit failure hint",
 			slog.String("run_id", runID.String()), slog.Any("err", err))
 	}

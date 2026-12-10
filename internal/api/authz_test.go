@@ -2479,6 +2479,7 @@ func TestDecide_MemberKindRestriction(t *testing.T) {
 // stub (empty list / ErrNotFound / no-op) — the matrix's job is the
 // authorization boundary, not full functional fidelity per route.
 type authzStore struct {
+	unsupportedRunMethods
 	mu   sync.Mutex
 	runs map[uuid.UUID]types.AgentRun
 	// sponsoredAsked is the WithSponsored the last ListRunsFiltered carried (fakeRunsFilteredStore).
@@ -3398,7 +3399,7 @@ func (a *authzApprovals) ListApprovalsPageByRunCreator(ctx context.Context, crea
 
 // A pane snapshot is a person's last terminal screen, read on the recording's
 // rule: the owner and a super admin get it, and a security_admin, who passes
-// getRunAuthorized through the incident-response widening, gets the answer an
+// getRunForInspectOrStop through the incident-response widening, gets the answer an
 // interactive run with no snapshot gets, with a not_owner refusal audited, so
 // the row's existence is not revealed.
 func TestRunOutput_PaneSnapshotIsReadOnTheRecordingsRule(t *testing.T) {

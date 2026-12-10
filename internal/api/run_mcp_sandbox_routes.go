@@ -74,7 +74,7 @@ func (s *Server) handleListRunMCPServers(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrAdmin)
+	run, ok := s.getRunForAccess(w, r, id, s.ownsRunOrAdmin)
 	if !ok {
 		return
 	}
@@ -96,7 +96,7 @@ func (s *Server) handleRestartRunMCPServer(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrSuperAdmin)
+	run, ok := s.getRunForAccess(w, r, id, s.ownsRunOrSuperAdmin)
 	if !ok {
 		return
 	}
@@ -149,7 +149,7 @@ func (s *Server) handleStopRunMCPServer(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrAdmin)
+	run, ok := s.getRunForAccess(w, r, id, s.ownsRunOrAdmin)
 	if !ok {
 		return
 	}

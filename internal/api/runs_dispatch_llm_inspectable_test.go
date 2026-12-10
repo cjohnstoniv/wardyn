@@ -9,14 +9,13 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // inspectableGateStore is the smallest store enforceInspectableLLM's refusal
 // path touches: failAndRevoke CASes the run STARTING -> FAILED.
 type inspectableGateStore struct {
-	store.Store
+	unsupportedRunStore
 	failed bool
 }
 

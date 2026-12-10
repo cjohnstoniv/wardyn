@@ -41,7 +41,7 @@ type serviceTokenExpiryReader interface {
 
 // get returns the snapshot, refreshing it when older than the TTL. ok is false when the store
 // cannot report capacity or the refresh failed.
-func (f *fleetSnapshot) get(ctx context.Context, reader runCapacityReader, kind string, local func(string) bool) (store.RunCapacity, bool) {
+func (f *fleetSnapshot) get(ctx context.Context, reader store.Store, kind string, local func(string) bool) (store.RunCapacity, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.at.IsZero() && time.Since(f.at) < fleetSnapshotTTL {
@@ -80,8 +80,8 @@ func (f *fleetSnapshot) get(ctx context.Context, reader runCapacityReader, kind 
 // never written as zero: a dead store must not scrape as an empty cluster (see handleMetrics's
 // store_up). There is no owner label on any family.
 func (s *Server) writeFleetGauges(ctx context.Context, w io.Writer) {
-	reader, ok := s.cfg.Store.(runCapacityReader)
-	if !ok {
+	reader := s.cfg.Store
+	if reader == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, storePingTimeout)

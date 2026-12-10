@@ -14,13 +14,12 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // reclaimStoreFake answers one run and a workspace list, and records a cleared sandbox ref.
 type reclaimStoreFake struct {
-	store.Store
+	unsupportedRunStore
 	run          types.AgentRun
 	getErr       error
 	workspaces   []types.Workspace

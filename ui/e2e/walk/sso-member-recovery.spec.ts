@@ -307,7 +307,7 @@ async function newLoginRun(page: Page, prior: Set<string>): Promise<RunRow> {
 }
 
 /** Approvals the member can read for THEIR OWN run (routes.go's classMember +
- *  approvals.go's getRunAuthorized gate). A bare JSON array. */
+ *  approvals.go's getRunForInspectOrStop gate). A bare JSON array. */
 async function approvalsFor(page: Page, runID: string): Promise<unknown[]> {
   return page.evaluate(async (id: string) => {
     const r = await fetch(`/api/v1/approvals?run_id=${encodeURIComponent(id)}`, { credentials: "include" });

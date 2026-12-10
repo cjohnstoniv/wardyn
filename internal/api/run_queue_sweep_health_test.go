@@ -18,7 +18,7 @@ import (
 
 // queueListStore answers the four list reads the queue sweep makes; one of them can fail.
 type queueListStore struct {
-	store.Store
+	unsupportedRunStore
 	queueStore
 	failing string
 }

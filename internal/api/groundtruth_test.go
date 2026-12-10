@@ -296,7 +296,7 @@ func TestHealthzEbpfUnavailableWithoutSensor(t *testing.T) {
 // /healthz's ground-truth state can be exercised without a real Store/Pool. It
 // embeds store.Store (nil) and overrides only the reads /healthz makes.
 type stubHeartbeatStore struct {
-	store.Store
+	unsupportedRunStore
 	ev types.AuditEvent
 }
 
@@ -627,7 +627,7 @@ func TestEbpfGroundtruthCaveat_OneLinePerState(t *testing.T) {
 // ErrNotFound — modelling a stale/orphaned run_id (a DB reset/re-point, a
 // purged run row, or a forged id) that names no real run.
 type notFoundStore struct {
-	store.Store
+	unsupportedRunStore
 }
 
 func (notFoundStore) GetRun(context.Context, uuid.UUID) (types.AgentRun, error) {

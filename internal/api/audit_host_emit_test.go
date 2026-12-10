@@ -24,7 +24,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
@@ -53,7 +52,7 @@ func hostRedactedFields(t *testing.T, data string) []string {
 }
 
 // hostMountStore onboards hostMountSource as a local directory, so a spec may mount it.
-type hostMountStore struct{ store.Store }
+type hostMountStore struct{ unsupportedRunStore }
 
 func (hostMountStore) ListWorkspaces(context.Context) ([]types.Workspace, error) {
 	return []types.Workspace{{ID: uuid.New(), Name: "team", Sources: []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeLocalDir, Path: hostMountSource}}}}, nil
@@ -64,7 +63,7 @@ func (hostMountStore) ListWorkspaces(context.Context) ([]types.Workspace, error)
 // and a super admin reads the host path as recorded.
 func TestAuditHostDetail_PolicyAndPresetWritesWithoutMountSources(t *testing.T) {
 	h := newHarness(t)
-	srv := New(baseTestConfig(h, hostMountStore{&memPolicyStore{rows: map[uuid.UUID]types.RunPolicy{}}}))
+	srv := New(baseTestConfig(h, hostMountStore{unsupportedRunStore{Store: &memPolicyStore{rows: map[uuid.UUID]types.RunPolicy{}}}}))
 	spec := func(target string) string {
 		return `{"min_confinement_class":"CC2","workspace_mounts":[{"source":"` + hostMountSource + `","target":"` + target + `"}]}`
 	}
@@ -83,7 +82,7 @@ func TestAuditHostDetail_PolicyAndPresetWritesWithoutMountSources(t *testing.T) 
 		t.Fatalf("delete = %d %s", w.Code, w.Body.String())
 	}
 	ph := newHarness(t)
-	pcfg := baseTestConfig(ph, hostMountStore{&memPresetStore{utype: []types.UserType{{ID: "contractor", Name: "Contractor"}}}})
+	pcfg := baseTestConfig(ph, hostMountStore{unsupportedRunStore{Store: &memPresetStore{utype: []types.UserType{{ID: "contractor", Name: "Contractor"}}}}})
 	pcfg.OIDC = &oidc.Authenticator{}
 	f := memPresetFixture{srv: New(pcfg), audit: ph.audit}
 	mount := []types.WorkspaceMount{{Source: hostMountSource, Target: "/workspace/c"}}

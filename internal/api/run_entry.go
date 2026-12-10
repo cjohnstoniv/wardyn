@@ -127,11 +127,11 @@ func (s *Server) refuseRunOwnerOnly(w http.ResponseWriter, r *http.Request, run 
 }
 
 // getRunForEntry loads a run for a route that writes into a live terminal. The
-// 404s are getRunAuthorizedBy's own (a security admin or a member cannot tell a
+// 404s are getRunForAccess's own (a security admin or a member cannot tell a
 // foreign run from a missing one); a super admin who is not the owner of a
 // personally-owned run gets the 403.
 func (s *Server) getRunForEntry(w http.ResponseWriter, r *http.Request, id uuid.UUID) (types.AgentRun, bool) {
-	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrSuperAdmin)
+	run, ok := s.getRunForAccess(w, r, id, s.ownsRunOrSuperAdmin)
 	if !ok {
 		return types.AgentRun{}, false
 	}
@@ -359,14 +359,14 @@ func (s *Server) refuseUITicket(w http.ResponseWriter, runID uuid.UUID, app stri
 func (s *Server) admitRunEntry(w http.ResponseWriter, r *http.Request, id uuid.UUID, authorizedAt time.Time, purpose string) (types.AgentRun, bool, bool) {
 	// The sponsor of a service identity's run passes this load too (sponsorsRun), so the entry check below
 	// can refuse them by capability instead of answering the foreign-run 404 for every refusal.
-	run, ok := s.getRunAuthorizedBy(w, r, id, func(r *http.Request, run types.AgentRun) bool {
+	run, ok := s.getRunForAccess(w, r, id, func(r *http.Request, run types.AgentRun) bool {
 		return s.ownsRunOrAdmin(r, run) || s.sponsorsRun(r, run)
 	})
 	if !ok {
 		return run, false, false
 	}
 	// Interactive entry needs the run's owner (mayEnterRun, run_entry.go), on top
-	// of getRunAuthorized: its ownsRunOrAdmin passes a SECURITY ADMIN on any run,
+	// of getRunForInspectOrStop: its ownsRunOrAdmin passes a SECURITY ADMIN on any run,
 	// deliberately, for incident response, and a super admin too. Minting is the
 	// one route under that predicate that is not inspect-or-stop: this ticket
 	// becomes a live interactive PTY or UI session inside the owner's sandbox,

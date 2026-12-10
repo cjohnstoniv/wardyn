@@ -505,7 +505,7 @@ func ownerRefusalReason(refusal string) string {
 // same member — an in-handler gate that stays silent makes the audit trail
 // depend on WHERE the refusal happens to live.
 //
-// SHAPE-IDENTICAL to the middleware's and to getWorkspaceAuthorized's
+// SHAPE-IDENTICAL to the middleware's and to getWorkspaceForWrite's
 // in-handler twin: reason from the closed vocabulary, target the path, method
 // in the data — and the member-mode marker, which is why the row comes from
 // refuse (authz.Datum) rather than a hand-rolled map. It names no namespace:

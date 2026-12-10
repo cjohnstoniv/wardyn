@@ -21,7 +21,6 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/broker"
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -40,7 +39,7 @@ const (
 // sinkGrantStore is the two reads the sink makes of the store: the run, for
 // the run-token liveness gate, and the run's grants, for the grant's scope.
 type sinkGrantStore struct {
-	store.Store
+	unsupportedRunStore
 	grants    []types.CredentialGrant
 	grantsErr error
 }

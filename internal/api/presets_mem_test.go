@@ -24,7 +24,7 @@ import (
 // stored one writes nothing, and a changed body moves the version by one. It
 // lets the preset handlers run in the unit suites, which carry no Postgres.
 type memPresetStore struct {
-	store.Store
+	unsupportedRunStore
 	mu    sync.Mutex
 	rows  map[string]types.LaunchPreset
 	utype []types.UserType

@@ -399,7 +399,7 @@ func TestPortalSuspend_ExistingGrantRefusedAtNextRequest_PG(t *testing.T) {
 // and nothing written. It needs no database: the principal is judged before the store is asked anything.
 func TestPortalSuspend_ConsolePersonRefused(t *testing.T) {
 	h := newHarness(t)
-	st := &personMintFakeStore{Store: newTokenMemStore(), people: map[string]types.Person{}}
+	st := &personMintFakeStore{unsupportedRunStore: unsupportedRunStore{Store: newTokenMemStore()}, people: map[string]types.Person{}}
 	cfg := baseTestConfig(h, st)
 	cfg.OIDC = newAccessAuth(t, map[string]string{
 		"sec@corp.example": oidc.RoleSecurityAdmin, "root@corp.example": oidc.RoleAdmin,

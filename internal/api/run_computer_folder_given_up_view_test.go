@@ -21,7 +21,7 @@ import (
 // read answers statusErr (nil: an empty record), and its give-up read (store.RunLocalFolderGivenUps) answers given
 // or givenErr and is counted.
 type givenUpViewStore struct {
-	store.Store
+	unsupportedRunStore
 	store.RunLocalFolderStatuses
 	run        types.AgentRun
 	runner     uuid.UUID

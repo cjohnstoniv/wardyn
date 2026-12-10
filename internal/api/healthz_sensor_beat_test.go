@@ -22,7 +22,7 @@ import (
 // countingBeatStore answers every read of the sensor's beat with ev and err,
 // and counts the reads.
 type countingBeatStore struct {
-	store.Store
+	unsupportedRunStore
 	ev    types.AuditEvent
 	err   error
 	reads atomic.Int32
@@ -126,7 +126,7 @@ func TestSensorBeatReadInFlightIsNotWaitedOn(t *testing.T) {
 // stallAfterFirstBeatStore answers the first beat read with ev, then says when a later read reaches
 // it and stalls that read until released.
 type stallAfterFirstBeatStore struct {
-	store.Store
+	unsupportedRunStore
 	ev       types.AuditEvent
 	reads    atomic.Int32
 	entered  chan struct{}
@@ -179,7 +179,7 @@ func TestSensorBeatReadInFlightAnswersTheKeptBeat(t *testing.T) {
 // evidenceSensorStore keeps node rows as the Postgres upsert does, the evidence rule included, and
 // holds no audit beat: one store shared by several servers, as replicas share the database.
 type evidenceSensorStore struct {
-	store.Store
+	unsupportedRunStore
 	mu   sync.Mutex
 	rows map[string]store.GroundtruthSensor
 }

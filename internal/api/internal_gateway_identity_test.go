@@ -51,7 +51,7 @@ func testGatewaySite(p ...types.ModelProvider) types.SiteConfig {
 // gatewayStore is a store with a run row, the person's status and the sealed
 // config table. Everything the mint reads can be set or broken here.
 type gatewayStore struct {
-	store.Store
+	unsupportedRunStore
 	store.RunProxyConfigs
 	store.ServiceIdentityStore
 

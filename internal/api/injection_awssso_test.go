@@ -41,7 +41,7 @@ const (
 // agent, creator and model provider), the provider block, the run's grants (for
 // the snapshot) and the transactional resolve seam.
 type reauthStore struct {
-	store.Store
+	unsupportedRunStore
 	mu        sync.Mutex
 	run       types.AgentRun
 	loginRun  types.AgentRun
@@ -351,7 +351,7 @@ func TestResolveAWSSSOInjection_AdvertisesTheStoredKeyLease(t *testing.T) {
 // there is nothing to evict: the test pins that it stays that way.
 func TestResolveAWSSSOInjection_EraseRefusesTheNextResolve(t *testing.T) {
 	f := newReauthFixture(t, nil)
-	f.srv.cfg.Store = secretOwnerDirectory{Store: f.st, toks: []types.APIToken{{Principal: "alice@example.com"}}}
+	f.srv.cfg.Store = secretOwnerDirectory{unsupportedRunStore: unsupportedRunStore{Store: f.st}, toks: []types.APIToken{{Principal: "alice@example.com"}}}
 	f.putBlob(t, "alice@example.com", liveSSOBlob())
 	if w := f.resolve(t); w.Code != http.StatusOK {
 		t.Fatalf("warm: code = %d, want 200; body=%s", w.Code, w.Body.String())

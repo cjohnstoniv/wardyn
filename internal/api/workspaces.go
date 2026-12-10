@@ -354,11 +354,11 @@ func (s *Server) handleListWorkspaces(w http.ResponseWriter, r *http.Request) {
 	// record/{task}/promote-egress — is securityOps by design (routes.go), so
 	// the tier reading this inventory can also REWRITE the egress of anything
 	// in it: this tier reads the whole inventory (here), reads any row in it
-	// (getWorkspaceReadable, via ownsWorkspaceOrSecurityAdmin) and writes the
+	// (getWorkspaceForRead, via ownsWorkspaceOrSecurityAdmin) and writes the
 	// EGRESS DECISION on any row — and nothing else. Every other workspace
 	// write (llm-cred, requirements, reassign, env-as-code/write, record,
 	// update, delete) stays on the super-admin predicate, through
-	// getWorkspaceAuthorized and ownsWorkspaceOrAdmin.
+	// getWorkspaceForWrite and ownsWorkspaceOrAdmin.
 	// Every row this route returns goes through the same per-reader projection
 	// the detail route applies (redactWorkspaceForRead) — the list hands out the
 	// identical document, so redacting only the detail read would have moved the
@@ -395,7 +395,7 @@ func (s *Server) handleListWorkspaces(w http.ResponseWriter, r *http.Request) {
 	// A service identity lists only what it may launch. Fetch-all and filter before servePage windows it,
 	// so a page never comes back short; a site config that cannot be read answers 503 (fail closed).
 	if _, _, ok := serviceIdentityFromContext(r.Context()); ok {
-		rows, err := s.serviceLaunchableWorkspaces(r)
+		rows, err := s.serviceWorkspacesForLaunch(r)
 		if errors.Is(err, errServiceSiteConfigUnreadable) {
 			writeErrorReason(w, http.StatusServiceUnavailable, reasonRosterUnreadable, "the site configuration could not be read; try again")
 			return
@@ -435,16 +435,16 @@ func (s *Server) handleListWorkspaces(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// errServiceSiteConfigUnreadable is serviceLaunchableWorkspaces' refusal when the site config cannot be read.
+// errServiceSiteConfigUnreadable is serviceWorkspacesForLaunch' refusal when the site config cannot be read.
 var errServiceSiteConfigUnreadable = errors.New("site config unreadable")
 
-// serviceLaunchableWorkspaces is the service arm of GET /workspaces: every row the caller may launch, the
+// serviceWorkspacesForLaunch is the service arm of GET /workspaces: every row the caller may launch, the
 // launch tier's ownership half (mayLaunchWorkspace) and its capability half (workspaceAvailableToCaller).
 // Unlike the member arm's advisory stamp, a site config that cannot be read is an error here, never the
 // degraded "no providers configured" answer, so a provider-refused row is never listed. Known limits, neither
 // of which widens reach: a row whose repo no enabled provider admits is still listed (launch refuses it), and
 // a grants read error drops the row. r should carry a capBatch memo (withCapBatch).
-func (s *Server) serviceLaunchableWorkspaces(r *http.Request) ([]types.Workspace, error) {
+func (s *Server) serviceWorkspacesForLaunch(r *http.Request) ([]types.Workspace, error) {
 	ctx := r.Context()
 	sc, err := s.cfg.Store.GetSiteConfig(ctx)
 	if err != nil {
@@ -471,7 +471,7 @@ func (s *Server) handleGetWorkspace(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ws, ok := s.getWorkspaceReadable(w, r, id)
+	ws, ok := s.getWorkspaceForRead(w, r, id)
 	if !ok {
 		return
 	}
@@ -484,7 +484,7 @@ func (s *Server) handleGetWorkspace(w http.ResponseWriter, r *http.Request) {
 	// The import panel renders Record Mode from the workspace's own record_results
 	// map (per-session state); sessions are user-named, not a derived taxonomy.
 	//
-	// Projected at the response, per the reader's tier. getWorkspaceReadable
+	// Projected at the response, per the reader's tier. getWorkspaceForRead
 	// decides WHO may read this row; redactWorkspaceForRead decides WHAT of it
 	// they see, and the two are separate because the same getter feeds
 	// workspace_build.go and workspace_envcode.go, which need the real host
@@ -715,7 +715,7 @@ func (s *Server) handleUpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 	// on the body. Decoding first would leak a foreign workspace's existence
 	// through the response CODE — a malformed body 400s where a well-formed one
 	// 404s — which is exactly the oracle denyForeignWorkspace exists to close.
-	ws, ok := s.getWorkspaceAuthorized(w, r, id)
+	ws, ok := s.getWorkspaceForWrite(w, r, id)
 	if !ok {
 		return
 	}
@@ -952,7 +952,7 @@ func (s *Server) handleDeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 	// member's owned workspace answers the byte-identical 404. The delete
 	// re-makes this decision on the row it removes (workspaceDeleteCheck), and
 	// cleanup and audit use that row.
-	ws, ok := s.getWorkspaceAuthorized(w, r, id)
+	ws, ok := s.getWorkspaceForWrite(w, r, id)
 	if !ok {
 		return
 	}

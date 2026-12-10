@@ -27,7 +27,7 @@ import (
 // (mirroring the real single-column UPDATE — scan-owned fields untouched by
 // construction). Every other method would panic (embedded nil interface).
 type approvedEgressStore struct {
-	store.Store
+	unsupportedRunStore
 	ws      types.Workspace
 	updated *types.Workspace
 }
@@ -164,7 +164,7 @@ func TestUnionWorkspaceEgress_ApprovedYesSuggestedNever(t *testing.T) {
 // observedEgressStore serves a fixed workspace, run list, and per-run audit
 // events for the observed-egress telemetry handler.
 type observedEgressStore struct {
-	store.Store
+	unsupportedRunStore
 	ws     types.Workspace
 	runs   []types.AgentRun
 	events map[uuid.UUID][]types.AuditEvent

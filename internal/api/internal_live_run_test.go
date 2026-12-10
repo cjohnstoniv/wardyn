@@ -26,7 +26,7 @@ import (
 // embedded rather than copied into each double so "this fake has a live run"
 // reads as one fact in one place, and so a double that wants a DIFFERENT answer
 // overrides GetRun explicitly rather than by omission.
-type anyRunLive struct{ store.Store }
+type anyRunLive struct{ unsupportedRunStore }
 
 // GetSiteConfig answers the zero document (no site config), so a handler that reads it for a side
 // check (countReauthTimeout) does not reach the nil embedded store.
@@ -41,7 +41,7 @@ func (anyRunLive) GetRun(_ context.Context, id uuid.UUID) (types.AgentRun, error
 // terminalRunStore serves one run in a terminal state, `age` after its terminal
 // transition.
 type terminalRunStore struct {
-	store.Store
+	unsupportedRunStore
 	runID uuid.UUID
 	state types.RunState
 	age   time.Duration
@@ -191,7 +191,7 @@ func TestInternalAuth_TailUploadsLandInsideTheGrace(t *testing.T) {
 // keptRunStore serves one run kept by its end or a loss, marked `age` ago:
 // RUNNING unless state says otherwise, updated `updatedAge` ago.
 type keptRunStore struct {
-	store.Store
+	unsupportedRunStore
 	runID      uuid.UUID
 	reason     types.LostReason
 	age        time.Duration

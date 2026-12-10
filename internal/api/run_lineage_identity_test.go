@@ -22,7 +22,7 @@ import (
 // lineageStore is a store.RunTrees that holds run rows and each run's ancestors, nearest first; a run it holds no row
 // for reads as store.ErrNotFound, as an ordinary create's does before its insert.
 type lineageStore struct {
-	store.Store
+	unsupportedRunStore
 	runs      map[uuid.UUID]types.AgentRun
 	ancestors map[uuid.UUID][]types.AgentRun
 }

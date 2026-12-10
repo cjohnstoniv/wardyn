@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/identity"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -31,7 +30,7 @@ func (r *killCountRunner) KillSandbox(context.Context, string) error {
 // killRekillStore serves an already-KILLED run and accepts the (no-op) KILLED->
 // KILLED conditional write.
 type killRekillStore struct {
-	store.Store
+	unsupportedRunStore
 	run types.AgentRun
 }
 

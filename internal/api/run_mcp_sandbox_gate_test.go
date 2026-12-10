@@ -23,7 +23,6 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -38,7 +37,7 @@ func localInline(name string) types.ComponentRef {
 
 // mcpSiteStore answers the site config, or fails to.
 type mcpSiteStore struct {
-	store.Store
+	unsupportedRunStore
 	site types.SiteConfig
 	err  error
 }
@@ -422,7 +421,7 @@ func TestSetupStatusLocalMCPServers(t *testing.T) {
 			srv := carrierServer(t, localMCPSite("on"), nil, nil)
 			if tc.readErr {
 				h := newHarness(t)
-				cfg := baseTestConfig(h, siteErrCapStore{&capStore{Store: r3IntegStore{}, site: localMCPSite("on")}})
+				cfg := baseTestConfig(h, siteErrCapStore{&capStore{unsupportedRunStore: unsupportedRunStore{Store: r3IntegStore{}}, site: localMCPSite("on")}})
 				cfg.OIDC = &oidc.Authenticator{}
 				cfg.ADOEntra = adoTestEntraSource
 				cfg.Secrets = &memSecrets{m: map[string][]byte{}}

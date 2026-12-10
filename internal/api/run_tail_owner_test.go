@@ -41,7 +41,7 @@ type tailRow struct {
 // folder record and seed reads, the give-up statement and the audit mark. Any other store call panics on the nil
 // embed.
 type tailLab struct {
-	store.Store
+	unsupportedRunStore
 	mu        sync.Mutex
 	rows      map[uuid.UUID]*tailRow
 	runner    types.Runner

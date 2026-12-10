@@ -14,7 +14,6 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -101,7 +100,7 @@ func TestCreateRun_SurfacesMemberNarrowingWarnings(t *testing.T) {
 // warning from the wrong read still fails — which is the whole point, because
 // the defect here is a performance one and produces identical output.
 type collisionStore struct {
-	store.Store
+	unsupportedRunStore
 	runs          []types.AgentRun
 	listRunsCalls int
 	activeCalls   int

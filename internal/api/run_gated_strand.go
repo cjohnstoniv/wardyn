@@ -135,11 +135,9 @@ func (s *Server) endGatedStart(ctx context.Context, runID uuid.UUID, ref, execID
 	s.runTraceRootStranded(lctx, cur)
 	// The failure hint and the tail, as reconcileFinalizeWith writes them for a FAILED end.
 	reason := gatedStartInterrupted(gateState)
-	if setter, ok := s.cfg.Store.(runFailureHintSetter); ok {
-		if herr := setter.SetRunFailureHint(lctx, runID, reason); herr != nil {
-			slog.WarnContext(lctx, "wardynd: could not persist a held start's failure hint",
-				slog.String("run_id", runID.String()), slog.Any("err", herr))
-		}
+	if herr := s.cfg.Store.SetRunFailureHint(lctx, runID, reason); herr != nil {
+		slog.WarnContext(lctx, "wardynd: could not persist a held start's failure hint",
+			slog.String("run_id", runID.String()), slog.Any("err", herr))
 	}
 	s.finalizeRunTail(lctx, runID, ref, "run.reconcile", "success",
 		map[string]any{"to": string(types.RunFailed), "reason": reason})

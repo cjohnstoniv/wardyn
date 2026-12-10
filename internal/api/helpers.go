@@ -201,10 +201,10 @@ func (s *Server) refreshRun(ctx context.Context, runID uuid.UUID, fallback types
 	return fallback
 }
 
-// getWorkspaceOr404 loads a workspace, writing a 404 (missing) or 500 (store
+// getWorkspaceUnchecked loads a workspace, writing a 404 (missing) or 500 (store
 // error) and returning ok=false on failure. Callers must return immediately
 // when ok is false.
-func (s *Server) getWorkspaceOr404(w http.ResponseWriter, r *http.Request, id uuid.UUID) (types.Workspace, bool) {
+func (s *Server) getWorkspaceUnchecked(w http.ResponseWriter, r *http.Request, id uuid.UUID) (types.Workspace, bool) {
 	// A store-less build (this package's own harnesses; wardynd always wires PG)
 	// reaches here as a nil interface and would panic into the recoverer's opaque
 	// 500. Answer the same 500 explicitly, with the reason — the workspace routes
@@ -228,11 +228,11 @@ func (s *Server) getWorkspaceOr404(w http.ResponseWriter, r *http.Request, id uu
 // ownsWorkspaceOrAdmin reports whether the caller of r may ACT ON ws as its
 // owner (owned_by matches) or as an admin — the workspace analog of
 // ownsRunOrAdmin, and the shared owner-or-admin PREDICATE behind both
-// getWorkspaceAuthorized (mutating routes) and getWorkspaceReadable (reads).
+// getWorkspaceForWrite (mutating routes) and getWorkspaceForRead (reads).
 //
 // An OPERATOR-OWNED workspace (owned_by == "", every pre-0048 row and every
 // admin-created one) is deliberately NOT owned by any member here: it stays
-// member-READABLE via getWorkspaceReadable, but writing it stays an admin act,
+// member-READABLE via getWorkspaceForRead, but writing it stays an admin act,
 // exactly as it is today. The empty-principal guard matters for the same
 // reason: a caller whose principal resolves to "" must never match an
 // operator-owned row's empty owned_by and inherit admin write.
@@ -272,12 +272,12 @@ func (s *Server) ownsWorkspaceOrAdmin(r *http.Request, ws types.Workspace) bool 
 // that writes into a live PTY. Two predicates, two names, one per tier. The
 // workspace noun had ONE predicate — named for the write tier
 // (ownsWorkspaceOrAdmin, "may ACT ON ws as its owner or as an admin") and reused
-// for reads by getWorkspaceReadable — so the read answer was never decided, it
+// for reads by getWorkspaceForRead — so the read answer was never decided, it
 // was inherited. Splitting them is what stops it drifting back.
 //
 // A member is unaffected, and no route changes tier: all four readers stay
 // classMember, a foreign member still gets the byte-identical 404, and the WRITE
-// getter (getWorkspaceAuthorized) keeps isOperator via ownsWorkspaceOrAdmin
+// getter (getWorkspaceForWrite) keeps isOperator via ownsWorkspaceOrAdmin
 // below — a security admin still cannot update, delete, reassign, or bind
 // credential material to a workspace they do not own.
 func (s *Server) ownsWorkspaceOrSecurityAdmin(r *http.Request, ws types.Workspace) bool {
@@ -290,24 +290,24 @@ func (s *Server) ownsWorkspaceOrSecurityAdmin(r *http.Request, ws types.Workspac
 
 // denyForeignWorkspace writes the refusal for a caller who may not act on a
 // workspace that GENUINELY EXISTS but belongs to another member: the
-// BYTE-IDENTICAL 404 getWorkspaceOr404 writes for a truly-missing id, never a
+// BYTE-IDENTICAL 404 getWorkspaceUnchecked writes for a truly-missing id, never a
 // 403 — so probing another member's workspace id learns nothing, there being no
 // existence oracle distinguishing "not yours" from "does not exist". Same shape
-// (and same reason) as getRunAuthorized's own deny.
+// (and same reason) as getRunForInspectOrStop's own deny.
 //
 // The authz.denied audit fires only HERE, i.e. only once the row is positively
 // known to exist and to be foreign — a truly-missing workspace stays silent, so
 // the audit trail is not a scan log of every 404.
 func (s *Server) denyForeignWorkspace(w http.ResponseWriter, r *http.Request, ws types.Workspace) {
-	// AsIf: the wire reason must match getWorkspaceOr404's own
+	// AsIf: the wire reason must match getWorkspaceUnchecked's own
 	// reasonWorkspaceNotFound byte for byte (#656 slice 3) — not_owner stays
 	// the audit row's TRUE reason.
 	s.refuse(w, r, authz.Deny(authz.ReasonNotOwner, ws.ID.String(), "workspace not found").AsIf(authz.Reason(reasonWorkspaceNotFound)))
 }
 
-// getWorkspaceAuthorized loads a workspace and authorizes the caller to MUTATE
+// getWorkspaceForWrite loads a workspace and authorizes the caller to MUTATE
 // it as its owner or an admin (ownsWorkspaceOrAdmin) — the owner-scoped twin of
-// getWorkspaceOr404, for the workspace routes a member may reach for their OWN
+// getWorkspaceUnchecked, for the workspace routes a member may reach for their OWN
 // workspaces (update/delete/scan/build). Callers must return immediately when
 // ok is false. Two distinct refusals, and the split is the design:
 //
@@ -319,8 +319,8 @@ func (s *Server) denyForeignWorkspace(w http.ResponseWriter, r *http.Request, ws
 //     to hide, and answering 404 for a row the member can see in the list would
 //     be a lie about a route that is simply admin-only. This keeps every
 //     pre-0048 workspace's behavior BYTE-IDENTICAL to 0.5 for a member.
-func (s *Server) getWorkspaceAuthorized(w http.ResponseWriter, r *http.Request, id uuid.UUID) (types.Workspace, bool) {
-	ws, ok := s.getWorkspaceOr404(w, r, id)
+func (s *Server) getWorkspaceForWrite(w http.ResponseWriter, r *http.Request, id uuid.UUID) (types.Workspace, bool) {
+	ws, ok := s.getWorkspaceUnchecked(w, r, id)
 	if !ok {
 		return types.Workspace{}, false
 	}
@@ -331,7 +331,7 @@ func (s *Server) getWorkspaceAuthorized(w http.ResponseWriter, r *http.Request, 
 	return types.Workspace{}, false
 }
 
-// refuseWorkspaceWrite writes getWorkspaceAuthorized's refusal for a caller who may not mutate ws: the 403 an
+// refuseWorkspaceWrite writes getWorkspaceForWrite's refusal for a caller who may not mutate ws: the 403 an
 // operator-owned row has always answered, the byte-identical 404 for another member's.
 func (s *Server) refuseWorkspaceWrite(w http.ResponseWriter, r *http.Request, ws types.Workspace) {
 	if ws.OwnedBy == "" {
@@ -361,19 +361,19 @@ func (s *Server) workspaceDeleteCheck(r *http.Request) func(types.Workspace) err
 	}
 }
 
-// getWorkspaceReadable loads a workspace for a member-tier READ (get, build
-// status, observed egress, env-as-code). It is getWorkspaceAuthorized minus the
+// getWorkspaceForRead loads a workspace for a member-tier READ (get, build
+// status, observed egress, env-as-code). It is getWorkspaceForWrite minus the
 // write tier: an OPERATOR-OWNED workspace stays readable by any authenticated
 // caller, exactly as it is today, while another MEMBER's owned workspace gets
 // the byte-identical 404 — the one thing 0048 adds to these routes.
 //
 // "minus the write tier" is now literal: this consults
-// ownsWorkspaceOrSecurityAdmin (either admin tier) where getWorkspaceAuthorized
+// ownsWorkspaceOrSecurityAdmin (either admin tier) where getWorkspaceForWrite
 // consults ownsWorkspaceOrAdmin (super only). They shared one predicate until
 // the second admin tier made the read answer wrong — see
 // ownsWorkspaceOrSecurityAdmin for why the read is the half that had to widen.
-func (s *Server) getWorkspaceReadable(w http.ResponseWriter, r *http.Request, id uuid.UUID) (types.Workspace, bool) {
-	ws, ok := s.getWorkspaceOr404(w, r, id)
+func (s *Server) getWorkspaceForRead(w http.ResponseWriter, r *http.Request, id uuid.UUID) (types.Workspace, bool) {
+	ws, ok := s.getWorkspaceUnchecked(w, r, id)
 	if !ok {
 		return types.Workspace{}, false
 	}
@@ -404,10 +404,10 @@ func (s *Server) mayLaunchWorkspace(r *http.Request, ws types.Workspace) bool {
 	return ws.OwnedBy == "" || s.ownsWorkspaceOrAdmin(r, ws)
 }
 
-// getRunOr404 loads a run, writing a 404 (missing) or 500 (store error) and
-// returning ok=false on failure — the run-noun twin of getWorkspaceOr404.
+// getRunUnchecked loads a run, writing a 404 (missing) or 500 (store error) and
+// returning ok=false on failure — the run-noun twin of getWorkspaceUnchecked.
 // Callers must return immediately when ok is false.
-func (s *Server) getRunOr404(w http.ResponseWriter, r *http.Request, id uuid.UUID) (types.AgentRun, bool) {
+func (s *Server) getRunUnchecked(w http.ResponseWriter, r *http.Request, id uuid.UUID) (types.AgentRun, bool) {
 	run, err := s.cfg.Store.GetRun(r.Context(), id)
 	if notFoundIf(w, err, "run", reasonRunNotFound) {
 		return types.AgentRun{}, false
@@ -421,8 +421,8 @@ func (s *Server) getRunOr404(w http.ResponseWriter, r *http.Request, id uuid.UUI
 
 // ownsRunOrAdmin reports whether the caller of r may act on run as its owner
 // (created_by matches) or as an admin. The shared owner-or-admin PREDICATE
-// behind getRunAuthorized (which shapes an HTTP response) and any other call
-// site that needs the same decision without getRunAuthorized's specific
+// behind getRunForInspectOrStop (which shapes an HTTP response) and any other call
+// site that needs the same decision without getRunForInspectOrStop's specific
 // "run not found" wording (e.g. the approval decide path, which owns "approval
 // not found" instead).
 //
@@ -523,34 +523,34 @@ func (s *Server) ownsRun(r *http.Request, run types.AgentRun) bool {
 	return run.CreatedBy != "" && p != "" && run.CreatedBy == p
 }
 
-// getRunAuthorized loads a run and authorizes the caller as its owner or an
-// admin (ownsRunOrAdmin) — the owner-scoped twin of getRunOr404, for every
+// getRunForInspectOrStop loads a run and authorizes the caller as its owner or an
+// admin (ownsRunOrAdmin) — the owner-scoped twin of getRunUnchecked, for every
 // /runs/{id} route a member may reach for their OWN runs (get/kill/profile/
 // grants/attach-ticket). A non-owner, non-admin caller gets the BYTE-IDENTICAL
-// 404 a truly-missing run would (getRunOr404's own status/message) — never a
+// 404 a truly-missing run would (getRunUnchecked's own status/message) — never a
 // 403 — so probing another user's run id learns nothing: there is no existence
 // oracle distinguishing "not yours" from "does not exist". Callers must return
 // immediately when ok is false.
-func (s *Server) getRunAuthorized(w http.ResponseWriter, r *http.Request, id uuid.UUID) (types.AgentRun, bool) {
-	return s.getRunAuthorizedBy(w, r, id, s.ownsRunOrAdmin)
+func (s *Server) getRunForInspectOrStop(w http.ResponseWriter, r *http.Request, id uuid.UUID) (types.AgentRun, bool) {
+	return s.getRunForAccess(w, r, id, s.ownsRunOrAdmin)
 }
 
-// getRunAuthorizedBy is getRunAuthorized with the authorization PREDICATE
+// getRunForAccess is getRunForInspectOrStop with the authorization PREDICATE
 // supplied, so the stricter take-over gate (ownsRunOrSuperAdmin) refuses through
 // the IDENTICAL response shape — the byte-identical 404 and the one not_owner
 // audit — instead of growing a second, subtly different denial path beside it.
 // Only the predicate differs between the two; everything a prober can observe is
 // the same.
-func (s *Server) getRunAuthorizedBy(w http.ResponseWriter, r *http.Request, id uuid.UUID,
+func (s *Server) getRunForAccess(w http.ResponseWriter, r *http.Request, id uuid.UUID,
 	allow func(*http.Request, types.AgentRun) bool) (types.AgentRun, bool) {
-	run, ok := s.getRunOr404(w, r, id)
+	run, ok := s.getRunUnchecked(w, r, id)
 	if !ok || !s.authorizeLoadedRun(w, r, run, allow) {
 		return types.AgentRun{}, false
 	}
 	return run, true
 }
 
-// authorizeLoadedRun is getRunAuthorizedBy's authorization of a run already loaded (an issuer portal's event
+// authorizeLoadedRun is getRunForAccess's authorization of a run already loaded (an issuer portal's event
 // stream reads its own, runEventsOpeningRun): the predicate, the pin, and the not-owner refusal, byte-identical
 // to a missing run's 404. It reports whether the caller may go on.
 func (s *Server) authorizeLoadedRun(w http.ResponseWriter, r *http.Request, run types.AgentRun,
@@ -560,9 +560,9 @@ func (s *Server) authorizeLoadedRun(w http.ResponseWriter, r *http.Request, run 
 		return !s.portalRunReachable(r.Context(), run).write(s, w, r)
 	}
 	// Audited AFTER confirming the run genuinely exists — a truly-missing
-	// run (the getRunOr404 branch above) stays silent, so only a POSITIVELY
+	// run (the getRunUnchecked branch above) stays silent, so only a POSITIVELY
 	// identified foreign run reaches this audit (reason not_owner). The body
-	// is byte-identical to getRunOr404's either way, including its wire
+	// is byte-identical to getRunUnchecked's either way, including its wire
 	// reason (AsIf, #656 slice 3) — not_owner stays the audit row's own.
 	s.refuse(w, r, authz.Deny(authz.ReasonNotOwner, run.ID.String(), "run not found").OnRun(run.ID).AsIf(authz.Reason(reasonRunNotFound)))
 	return false
@@ -765,7 +765,7 @@ func (s *Server) workspaceReadTierFor(r *http.Request, ws types.Workspace) works
 // either route"). A tier move here would break the product; a projection does
 // not.
 //
-// Applied at the response, never inside getWorkspaceReadable, and that placement
+// Applied at the response, never inside getWorkspaceForRead, and that placement
 // is load-bearing: workspace_build.go and workspace_envcode.go take the same
 // struct from that getter and do real work with these fields (resolving an
 // image, mounting a path). Redacting in the getter would break a build to fix a

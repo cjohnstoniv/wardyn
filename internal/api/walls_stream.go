@@ -169,7 +169,7 @@ func (s *Server) handleRunWallsStream(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorizedBy(w, r, id, s.wallsRunReadable)
+	run, ok := s.getRunForAccess(w, r, id, s.wallsRunReadable)
 	if !ok {
 		return
 	}

@@ -370,7 +370,7 @@ func (s *Server) handleSupportRequest(w http.ResponseWriter, r *http.Request) {
 		writeErrorReasonField(w, http.StatusBadRequest, reasonSupportRequestBad, "reason must be 1 to 500 characters", "reason")
 		return
 	}
-	run, ok := s.getRunOr404(w, r, id)
+	run, ok := s.getRunUnchecked(w, r, id)
 	if !ok {
 		return
 	}
@@ -433,7 +433,7 @@ func (s *Server) handleSupportAccept(w http.ResponseWriter, r *http.Request) {
 	if !ok || s.refuseSupportGate(w) {
 		return
 	}
-	run, ok := s.getRunOr404(w, r, id)
+	run, ok := s.getRunUnchecked(w, r, id)
 	if !ok {
 		return
 	}
@@ -514,7 +514,7 @@ func (s *Server) handleSupportDecline(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	run, ok := s.getRunOr404(w, r, id)
+	run, ok := s.getRunUnchecked(w, r, id)
 	if !ok {
 		return
 	}
@@ -556,7 +556,7 @@ func (s *Server) handleSupportEnd(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	run, ok := s.getRunOr404(w, r, id)
+	run, ok := s.getRunUnchecked(w, r, id)
 	if !ok {
 		return
 	}
@@ -616,7 +616,7 @@ func (s *Server) handleSupportStatus(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	run, ok := s.getRunOr404(w, r, id)
+	run, ok := s.getRunUnchecked(w, r, id)
 	if !ok {
 		return
 	}

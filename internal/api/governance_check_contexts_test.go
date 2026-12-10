@@ -19,7 +19,7 @@ import (
 
 // membershipListStore serves a fixed membership list and unit list.
 type membershipListStore struct {
-	store.Store
+	unsupportedRunStore
 	units []types.GovernanceUnit
 	ms    []store.MembershipMatch
 }

@@ -212,7 +212,7 @@ func TestModelBudgetUsageOffRefused(t *testing.T) {
 
 // budgetUsageStore is a store that keeps a run's model usage summary (store.ModelUsageStore) and fails on demand.
 type budgetUsageStore struct {
-	store.Store
+	unsupportedRunStore
 	sum store.ModelUsageSummary
 	err error
 }
@@ -293,7 +293,7 @@ func TestReviveSeedKeepsUncountedExhaustion(t *testing.T) {
 func TestModelBudgetReviveSeedReadFails(t *testing.T) {
 	for name, st := range map[string]store.Store{
 		"read fails":    budgetUsageStore{err: fmt.Errorf("down")},
-		"no usage kept": struct{ store.Store }{},
+		"no usage kept": unsupportedRunStore{},
 	} {
 		s, rec := budgetSeedServer(st, false)
 		cfg := &proxy.Config{ModelBudget: &proxy.ModelBudgetConfig{MaxTokens: 10000}}

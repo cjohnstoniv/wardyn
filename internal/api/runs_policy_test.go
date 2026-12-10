@@ -53,7 +53,7 @@ var _ store.RunsFilteredPager = (*authzStore)(nil)
 
 // noRunsFilterStore is store.Store with nothing else — genuinely absent
 // store.RunsFilteredPager, the shape TestHandleListRuns_FailClosed drives.
-type noRunsFilterStore struct{ store.Store }
+type noRunsFilterStore struct{ unsupportedRunStore }
 
 func getRunsJSON(t *testing.T, w *httptest.ResponseRecorder) []types.AgentRun {
 	t.Helper()
@@ -207,7 +207,7 @@ func TestHandleListRuns_MemberOwnerForceSurvivesOwnerAll(t *testing.T) {
 // uses it exercises either the X-Wardyn-Hidden-* header wiring or the
 // workspace/q pass-through from the query string to the store filter.
 type runsFilterRecorder struct {
-	store.Store
+	unsupportedRunStore
 	got store.RunFilter
 }
 

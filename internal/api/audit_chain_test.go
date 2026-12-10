@@ -17,7 +17,7 @@ import (
 // chainStore is a Store that CAN verify a chain. The embedded nil interface is
 // the same trick capStore uses: only the methods under test are real.
 type chainStore struct {
-	store.Store
+	unsupportedRunStore
 	st  store.AuditChainStatus
 	err error
 }
@@ -28,7 +28,7 @@ func (s *chainStore) VerifyAuditChain(context.Context) (store.AuditChainStatus, 
 
 // plainStore is a Store that CANNOT verify a chain (no PG behind it) — the
 // optional-interface miss the handler must answer 501 for.
-type plainStore struct{ store.Store }
+type plainStore struct{ unsupportedRunStore }
 
 func chainServer(t *testing.T, st store.Store) *Server {
 	t.Helper()
@@ -95,7 +95,7 @@ func TestVerifyAuditChainRoute(t *testing.T) {
 // blockingChainStore holds a sweep open until released, so a second request
 // meets a sweep that is genuinely in flight.
 type blockingChainStore struct {
-	store.Store
+	unsupportedRunStore
 	entered chan struct{}
 	release chan struct{}
 	once    sync.Once

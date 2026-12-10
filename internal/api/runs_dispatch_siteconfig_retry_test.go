@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -20,7 +19,7 @@ import (
 // — a dropped pool connection, which is what a site-config read failure at
 // dispatch usually is.
 type blipSiteConfigStore struct {
-	store.Store
+	unsupportedRunStore
 	calls atomic.Int32
 	cfg   types.SiteConfig
 }
@@ -34,7 +33,7 @@ func (s *blipSiteConfigStore) GetSiteConfig(context.Context) (types.SiteConfig, 
 
 // alwaysFailSiteConfigStore never answers.
 type alwaysFailSiteConfigStore struct {
-	store.Store
+	unsupportedRunStore
 	calls atomic.Int32
 }
 
@@ -87,7 +86,7 @@ func TestSiteConfigForDispatch_StillFailsClosed(t *testing.T) {
 // dispatchFailStore records the refusal path's STARTING -> FAILED CAS
 // (failAndRevoke).
 type dispatchFailStore struct {
-	store.Store
+	unsupportedRunStore
 	failed bool
 }
 

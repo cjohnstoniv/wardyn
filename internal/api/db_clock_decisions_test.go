@@ -320,7 +320,7 @@ func TestQueuedStart_TheCapIsTheDatabasesClock(t *testing.T) {
 // interface's and is not called. store.Store (138 methods) and queueStore (17) share no method name, so the
 // struct's method set is both.
 type requeueOnlyStore struct {
-	store.Store
+	unsupportedRunStore
 	queueStore
 	requeued int
 }

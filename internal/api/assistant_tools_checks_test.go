@@ -165,7 +165,7 @@ func TestAssistantToolListsAreNeverEmpty(t *testing.T) {
 
 // assistantFailingRestrictions is a store whose restriction read fails, for the validator's failure case.
 type assistantFailingRestrictions struct {
-	store.Store
+	unsupportedRunStore
 	store.RestrictionStore
 }
 

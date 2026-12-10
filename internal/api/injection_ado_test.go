@@ -162,7 +162,7 @@ func erasePerson(t *testing.T, srv *Server, principal string) {
 // sign-in: the next resolve reads the store and is refused, not served.
 func TestResolveADOInjection_EraseEvictsTheCachedToken(t *testing.T) {
 	rf := newADOResolveFixture(t)
-	rf.srv.cfg.Store = secretOwnerDirectory{Store: rf.st, toks: []types.APIToken{{Principal: rf.subject}}}
+	rf.srv.cfg.Store = secretOwnerDirectory{unsupportedRunStore: unsupportedRunStore{Store: rf.st}, toks: []types.APIToken{{Principal: rf.subject}}}
 	issued := 0
 	rf.fake.OnIssue(func(entrafake.IssuedToken) { issued++ })
 	for range 2 {

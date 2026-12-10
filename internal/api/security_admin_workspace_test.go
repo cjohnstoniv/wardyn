@@ -40,9 +40,9 @@ import (
 // gets when the {id} names a workspace owned by SOMEONE ELSE — a member.
 //
 // reachesForeign is the load-bearing field. An ownership-scoped workspace route
-// answers the byte-identical 404 getWorkspaceAuthorized writes
+// answers the byte-identical 404 getWorkspaceForWrite writes
 // (denyForeignWorkspace, helpers.go); a route that only checks EXISTENCE
-// (getWorkspaceOr404, or no lookup at all) does not. That 404 is therefore the
+// (getWorkspaceUnchecked, or no lookup at all) does not. That 404 is therefore the
 // one observable that separates "this tier is scoped to what it owns" from
 // "this tier acts on anything", and it is what every entry below pins.
 type securityAdminWorkspaceExpectation struct {
@@ -269,7 +269,7 @@ func TestSecurityAdminForeignWorkspaceProbeIsNotVacuous(t *testing.T) {
 	}
 	ast.mu.Unlock()
 
-	// GET /workspaces/{id} is classOwner: getWorkspaceReadable scopes it, so a
+	// GET /workspaces/{id} is classOwner: getWorkspaceForRead scopes it, so a
 	// DIFFERENT member gets the byte-identical 404 this file's assertions read.
 	other := ssoSession(t, "sub-someone-else", "else@corp.example", oidc.RoleUser)
 	w := doSSO(t, srv, http.MethodGet, fmt.Sprintf("/api/v1/workspaces/%s", wsID), other, "")

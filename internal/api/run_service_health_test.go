@@ -27,7 +27,7 @@ var _ store.ServiceRunStore = (*serviceHealthStore)(nil)
 // serviceHealthStore is the service-health surface over a map of runs. The embedded Store is nil on
 // purpose: a sweep that called TouchRun, or any other store method, would panic and fail its test.
 type serviceHealthStore struct {
-	store.Store
+	unsupportedRunStore
 	mu     sync.Mutex
 	runs   map[uuid.UUID]types.AgentRun
 	writes map[uuid.UUID]int

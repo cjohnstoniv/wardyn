@@ -200,7 +200,7 @@ type ruStamp struct {
 // them with an error. A call it does not answer reaches the nil embedded interfaces, which panics, and the test's
 // panic catcher fails the test.
 type ruStore struct {
-	store.Store
+	unsupportedRunStore
 	store.RunnerStore
 	store.OutageWindows
 
@@ -444,7 +444,7 @@ func (s *ruStore) GetSiteConfig(context.Context) (types.SiteConfig, error) {
 
 // ruPartialStore is a store with none of the recovery reads. It counts the reads it is asked and fails them.
 type ruPartialStore struct {
-	store.Store
+	unsupportedRunStore
 	mu    sync.Mutex
 	reads int
 }

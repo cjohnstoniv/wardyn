@@ -18,7 +18,6 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/broker"
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -47,7 +46,7 @@ const (
 // closed (503/403) on its own error, so a run_unreadable case that failed there
 // would be proving the gate, not the sink. pastGateReads counts the reads past it.
 type bearerGuardStore struct {
-	store.Store
+	unsupportedRunStore
 	mu              sync.Mutex
 	run             types.AgentRun
 	pastGateReads   int

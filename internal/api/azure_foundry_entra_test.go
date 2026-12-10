@@ -20,7 +20,6 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/broker"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/test/entrafake"
 )
@@ -41,7 +40,7 @@ const (
 // azureSiteStore serves a mutable site config, so a row can change, move or
 // vanish under a live sign-in. Everything else is the nil embedded Store.
 type azureSiteStore struct {
-	store.Store
+	unsupportedRunStore
 	mu sync.Mutex
 	sc types.SiteConfig
 }

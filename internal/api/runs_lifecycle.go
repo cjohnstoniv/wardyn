@@ -571,16 +571,9 @@ func (s *Server) failedRunEffects(ctx context.Context, runID uuid.UUID, from typ
 	// its RUNNING arm. TestTerminalRunStateWriterCensus (cmd/wardynd) freezes
 	// them so a new writer reds instead of silently stranding.
 	if hint != "" {
-		// Optional-interface, not a core Store method (mirrors RunWatcherLeaser):
-		// the ~30 test doubles that embed store.Store never implement it, so a
-		// core method would nil-panic in every one that reaches this path. The
-		// real PG store implements it; a double that wants to observe the hint
-		// declares the method and is picked up here.
-		if setter, ok := s.cfg.Store.(runFailureHintSetter); ok {
-			if herr := setter.SetRunFailureHint(ctx, runID, hint); herr != nil {
-				slog.WarnContext(ctx, "wardynd: could not persist run failure hint",
-					slog.String("run_id", runID.String()), slog.Any("err", herr))
-			}
+		if herr := s.cfg.Store.SetRunFailureHint(ctx, runID, hint); herr != nil {
+			slog.WarnContext(ctx, "wardynd: could not persist run failure hint",
+				slog.String("run_id", runID.String()), slog.Any("err", herr))
 		}
 	}
 	s.revokeRunCascade(ctx, runID)
@@ -593,11 +586,7 @@ func (s *Server) failedRunEffects(ctx context.Context, runID uuid.UUID, from typ
 // stampNeverStartedHint keeps the driver's reason (a k8s Waiting reason and message) in the run's own failure
 // hint, as a launch failure's is: the run.complete row says only which step failed.
 func (s *Server) stampNeverStartedHint(ctx context.Context, runID uuid.UUID, werr error) {
-	setter, ok := s.cfg.Store.(runFailureHintSetter)
-	if !ok {
-		return
-	}
-	if herr := setter.SetRunFailureHint(ctx, runID, execNeverStartedHint+werr.Error()); herr != nil {
+	if herr := s.cfg.Store.SetRunFailureHint(ctx, runID, execNeverStartedHint+werr.Error()); herr != nil {
 		slog.WarnContext(ctx, "wardynd: could not persist the never-started run failure hint",
 			slog.String("run_id", runID.String()), slog.Any("err", herr))
 	}
@@ -607,13 +596,6 @@ func (s *Server) stampNeverStartedHint(ctx context.Context, runID uuid.UUID, wer
 // (runner.ErrExecNeverStarted), in the shape of a launch failure's hint. The probe tells it from a launch
 // failure's by this opening: this run's run.complete row is still to come when its hint is already there.
 const execNeverStartedHint = "The agent process never started in the sandbox: "
-
-// runFailureHintSetter is the OPTIONAL store capability failAndRevoke uses to
-// persist a run's FailureHint. Kept off the core store.Store interface on
-// purpose — see the assertion site above.
-type runFailureHintSetter interface {
-	SetRunFailureHint(ctx context.Context, id uuid.UUID, hint string) error
-}
 
 // handleKillRun is the kill-switch: it cascades in a FIXED order — WIN the KILLED
 // terminal CAS first, THEN runner teardown, identity revocation, broker credential
@@ -640,7 +622,7 @@ func (s *Server) handleKillRun(w http.ResponseWriter, r *http.Request) {
 	}
 	// Owner, admin or the service identity's sponsor: a member killing a run they
 	// did not create gets the same 404 a missing run would.
-	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrSponsorOrAdmin)
+	run, ok := s.getRunForAccess(w, r, id, s.ownsRunOrSponsorOrAdmin)
 	if !ok {
 		return
 	}

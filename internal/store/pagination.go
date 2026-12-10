@@ -307,7 +307,7 @@ func (s PG) ListApprovalsPageByRunCreator(ctx context.Context, createdBy string,
 // never deleted.
 //
 // Fail-safe like Pager (not fail-closed like ApprovalsByRunCreatorPager):
-// ownership scoping happens before this is reached (getRunAuthorized), so
+// ownership scoping happens before this is reached (getRunForInspectOrStop), so
 // the fallback is a performance question, not a privilege one.
 type ApprovalsByRunPager interface {
 	ListApprovalsPageByRun(ctx context.Context, runID uuid.UUID, stateFilter types.ApprovalState, p Page) ([]types.ApprovalRequest, error)

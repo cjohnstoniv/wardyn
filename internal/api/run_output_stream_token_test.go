@@ -21,7 +21,7 @@ import (
 // liveTokenStore answers the reads a followed stream's re-check makes: the admitting token's liveness by id, and for
 // a service identity that it is still sponsored (always, here). Nothing else is asked.
 type liveTokenStore struct {
-	store.Store
+	unsupportedRunStore
 	store.ServiceIdentityStore
 	live map[uuid.UUID]bool
 	fail bool
@@ -92,7 +92,7 @@ func TestStreamReaders_EndWhenTheAdmittingTokenDies(t *testing.T) {
 		})
 	}
 	// A store that cannot re-read a token ends a token's stream; a stream no token admitted asks nothing of it.
-	srv := &Server{cfg: Config{Store: struct{ store.Store }{}, Now: time.Now}}
+	srv := &Server{cfg: Config{Store: unsupportedRunStore{}, Now: time.Now}}
 	if !srv.admittedTokenGone(withAPITokenID(context.Background(), uuid.New())) {
 		t.Fatal("a store without the token read kept a token's stream")
 	}

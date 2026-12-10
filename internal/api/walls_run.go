@@ -58,7 +58,7 @@ func (s *Server) handleRunWalls(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrAdmin)
+	run, ok := s.getRunForAccess(w, r, id, s.ownsRunOrAdmin)
 	if !ok {
 		return
 	}

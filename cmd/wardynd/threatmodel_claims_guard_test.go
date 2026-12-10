@@ -337,7 +337,7 @@ func TestArchitectureDocListsShippedSandboxBinaries(t *testing.T) {
 // residual #14's route table vs. the router
 
 // runAuthorizedCall matches both the plain owner-or-admin door and the variant that takes a predicate.
-var runAuthorizedCall = regexp.MustCompile(`s\.getRunAuthorized(?:By)?\(`)
+var runAuthorizedCall = regexp.MustCompile(`s\.getRunFor(?:InspectOrStop|Access)\(`)
 
 func TestThreatModelDocRouteTableMatchesRouter(t *testing.T) {
 	routes := readRepoFile(t, "internal/api/routes.go")
@@ -358,11 +358,11 @@ func TestThreatModelDocRouteTableMatchesRouter(t *testing.T) {
 	lifecycle := readRepoFile(t, "internal/api/runs_lifecycle.go")
 	killBody := funcBody(t, lifecycle, "(s *Server) handleKillRun")
 	if !runAuthorizedCall.MatchString(killBody) {
-		t.Fatal("handleKillRun no longer calls getRunAuthorized or getRunAuthorizedBy — the guard's anchor is gone")
+		t.Fatal("handleKillRun no longer calls getRunForInspectOrStop or getRunForAccess — the guard's anchor is gone")
 	}
 	if strings.Contains(doc, "`POST /runs`, `POST /runs/{id}/kill`, every read") {
 		t.Error("residual #14 lists POST /runs/{id}/kill as open to any signed-in human; handleKillRun goes " +
-			"through getRunAuthorizedBy (owner, sponsor or admin, byte-identical 404 on a foreign run)")
+			"through getRunForAccess (owner, sponsor or admin, byte-identical 404 on a foreign run)")
 	}
 }
 

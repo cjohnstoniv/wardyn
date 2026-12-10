@@ -15,12 +15,6 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// runSizingSetter is the OPTIONAL store capability the dispatch-time sizing record needs,
-// kept off store.Store for the reason runStatusDetailSetter states.
-type runSizingSetter interface {
-	SetRunSizing(ctx context.Context, id uuid.UUID, z store.RunSizing) error
-}
-
 // runSizing maps the one runner.EffectiveResources result onto the stored record. Docker
 // has no reservation concept (a hard cap only), so its request is the limit it applied. The proxy
 // envelope is the one the drivers apply, so an Azure-gated run records runner.AzureProxyMemoryMiB.
@@ -64,11 +58,10 @@ func (s *Server) runOnDeployment(run types.AgentRun) bool {
 // recordRunSizing writes the dispatch-time sizing record of a run on this deployment (runOnDeployment). A failure is logged and leaves the
 // row NULL; it never blocks dispatch.
 func (s *Server) recordRunSizing(ctx context.Context, run types.AgentRun, res runner.Resources, azure bool) {
-	setter, ok := s.cfg.Store.(runSizingSetter)
-	if !ok || !s.runOnDeployment(run) {
+	if !s.runOnDeployment(run) {
 		return
 	}
-	if err := setter.SetRunSizing(ctx, run.ID, runSizing(s.cfg.RunnerTarget, res, azure)); err != nil {
+	if err := s.cfg.Store.SetRunSizing(ctx, run.ID, runSizing(s.cfg.RunnerTarget, res, azure)); err != nil {
 		slog.WarnContext(ctx, "wardynd: persist run sizing failed",
 			slog.String("run_id", run.ID.String()), slog.Any("err", err))
 	}

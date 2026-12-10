@@ -17,14 +17,13 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/identity"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // confirmStore serves one run (KILLED unless a test sets another state) and, like store.PG, lets the kill move it
 // and clear its sandbox ref.
 type confirmStore struct {
-	store.Store
+	unsupportedRunStore
 	mu  sync.Mutex
 	run types.AgentRun
 }

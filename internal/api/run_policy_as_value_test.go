@@ -19,7 +19,7 @@ import (
 
 // asValueStore serves a run's audit rows oldest first, as QueryAuditEvents does; it is no store.Pager.
 type asValueStore struct {
-	store.Store
+	unsupportedRunStore
 	rows []types.AuditEvent
 }
 

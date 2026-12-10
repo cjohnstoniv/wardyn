@@ -260,7 +260,7 @@ type buildResponse struct {
 // workspace's named integrations.
 // The `tier` argument is the READER's projection tier (workspaceReadTierFor),
 // and it is a required argument rather than a field on the workspace for the
-// same reason dispatchCeiling is: this response is fed by getWorkspaceReadable,
+// same reason dispatchCeiling is: this response is fed by getWorkspaceForRead,
 // so a plain member and a foreign security admin reach it for an OPERATOR-owned
 // workspace, and two of the branches below answer with ws.BaseImage.Image — the
 // operator's authored registry coordinate, exactly the datum
@@ -426,7 +426,7 @@ func (s *Server) handleGetWorkspaceBuild(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	ws, ok := s.getWorkspaceReadable(w, r, id)
+	ws, ok := s.getWorkspaceForRead(w, r, id)
 	if !ok {
 		return
 	}
@@ -451,7 +451,7 @@ func (s *Server) handleBuildWorkspace(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ws, ok := s.getWorkspaceAuthorized(w, r, id)
+	ws, ok := s.getWorkspaceForWrite(w, r, id)
 	if !ok {
 		return
 	}

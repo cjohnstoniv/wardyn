@@ -22,7 +22,7 @@ import (
 // a foreign id into the path's {id}. An id that arrives in the QUERY string
 // never reaches that probe: `GET /approvals` is classMember, so the matrix
 // admitted a member and stopped — and `?run_id=<someone else's run>` (the
-// member IDOR the approvals handler closes with getRunAuthorized) ran under no
+// member IDOR the approvals handler closes with getRunForInspectOrStop) ran under no
 // test at all. queryIDMatrix is that missing row class, and
 // TestQueryParamIDsAreClassified is what makes it exhaustive: every query
 // parameter any handler in this package reads is either a named id row here or

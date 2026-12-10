@@ -31,7 +31,7 @@ import (
 )
 
 type wsReadStore struct {
-	store.Store
+	unsupportedRunStore
 	ws types.Workspace
 }
 
@@ -97,7 +97,7 @@ func (s *wsReadStore) ListRuns(context.Context) ([]types.AgentRun, error) {
 }
 
 // workspaceReadRoutes is the set DERIVED from routeMatrix rather than listed:
-// every classMember GET under /workspaces/{id}. getWorkspaceReadable's four call
+// every classMember GET under /workspaces/{id}. getWorkspaceForRead's four call
 // sites are exactly these, and deriving means a FIFTH read route arriving on the
 // old predicate fails here instead of passing quietly.
 func workspaceReadRoutes() []string {
@@ -134,13 +134,13 @@ func newWorkspaceReadServer(t *testing.T, ownedBy string) (*Server, *wsReadStore
 // WRITE boundary in the SAME test — a test that only proved the read now works
 // would not notice if the split accidentally widened the write.
 //
-// Counterfactual: point getWorkspaceReadable back at ownsWorkspaceOrAdmin and
+// Counterfactual: point getWorkspaceForRead back at ownsWorkspaceOrAdmin and
 // every read arm below reddens WITH THE 404, while the write arms stay green —
 // which is exactly the three-predicate state this closes.
 func TestSecurityAdminReadsForeignWorkspace(t *testing.T) {
 	const memberSub = "sub-ws-owner"
 	routes := workspaceReadRoutes()
-	// EXACT SET, not a count: getWorkspaceReadable serves these three at member
+	// EXACT SET, not a count: getWorkspaceForRead serves these three at member
 	// class, and GET .../env-as-code — formerly its fourth consumer — moved to
 	// owner-or-super because its emitted files render the operator's authored
 	// environment whole. It is covered below on its own terms, so a route
@@ -224,7 +224,7 @@ func TestSecurityAdminReadsForeignWorkspace(t *testing.T) {
 		srv, st := newWorkspaceReadServer(t, memberSub)
 		p := fmt.Sprintf("/api/v1/workspaces/%s", st.ws.ID)
 
-		// PUT /workspaces/{id} is classOwner via getWorkspaceAuthorized
+		// PUT /workspaces/{id} is classOwner via getWorkspaceForWrite
 		// (ownsWorkspaceOrAdmin -> isOperator). A security_admin must STILL be
 		// refused: they may govern this workspace's egress, not rename it.
 		w := doSSO(t, srv, http.MethodPut, p, sec, `{"name":"renamed-by-sec"}`)
@@ -233,7 +233,7 @@ func TestSecurityAdminReadsForeignWorkspace(t *testing.T) {
 				"WRITE predicate too; body=%s", w.Code, w.Body.String())
 		}
 		if st.ws.Name != "alices-ws" {
-			t.Fatalf("the workspace was RENAMED by a security_admin (name=%q) — getWorkspaceAuthorized no longer "+
+			t.Fatalf("the workspace was RENAMED by a security_admin (name=%q) — getWorkspaceForWrite no longer "+
 				"holds the super-admin line", st.ws.Name)
 		}
 

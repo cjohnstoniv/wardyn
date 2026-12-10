@@ -31,7 +31,7 @@ import (
 // run's audit events and the latest heartbeat, so the k8s ingest checks, /healthz and kernelWindow
 // can be driven without Postgres.
 type nodeSensorStore struct {
-	store.Store
+	unsupportedRunStore
 	mu      sync.Mutex
 	sensors []store.GroundtruthSensor
 	upserts []store.GroundtruthSensor

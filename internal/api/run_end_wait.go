@@ -97,7 +97,7 @@ func (s *Server) handleSetRunEndAndWait(w http.ResponseWriter, r *http.Request) 
 	}
 	// Owner or SUPER admin: moving a foreign run's end keeps a sandbox and its
 	// credentials alive, a write outside the security tier's inspect-or-stop.
-	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrSuperAdmin)
+	run, ok := s.getRunForAccess(w, r, id, s.ownsRunOrSuperAdmin)
 	if !ok {
 		return
 	}

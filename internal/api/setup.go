@@ -400,9 +400,9 @@ func (s *Server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 	// made to appear no matter how many times they pressed the button. OPERATOR
 	// ONLY — the deployer funnel is the only surface that offers Re-check, and a
 	// member must not be able to make the daemon sweep the host on demand.
-	hostProxy := cachedHostProxy()
+	hostProxy := s.hostProxy.cached()
 	if r.URL.Query().Get(setupRecheckParam) != "" && s.isOperator(ctx) {
-		hostProxy = hostProxyRecheck()
+		hostProxy = s.hostProxy.recheck()
 	}
 	scmPosture := setup.DetectSCMPosture()
 

@@ -16,7 +16,6 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore/keydomain"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -225,7 +224,7 @@ func TestMiscCovAttachOwnCredentialMeta(t *testing.T) {
 
 // miscCovInvStore is the site config and identity directory the inventory handler reads.
 type miscCovInvStore struct {
-	store.Store
+	unsupportedRunStore
 	sc    types.SiteConfig
 	scErr error
 	toks  []types.APIToken

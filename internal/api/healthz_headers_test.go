@@ -255,7 +255,7 @@ func TestGroundtruthByKindLabelsAreAClosedSet(t *testing.T) {
 // the exact asymmetry wardyn_auth_store_errors_total exists to describe: a pool
 // that pings can still hang an individual statement.
 type blockingHeartbeatStore struct {
-	store.Store
+	unsupportedRunStore
 	released chan struct{}
 }
 

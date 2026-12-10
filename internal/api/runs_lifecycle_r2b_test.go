@@ -15,7 +15,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -57,7 +56,7 @@ func TestKillRun_TeardownFailureBodyNamesStepsOnly(t *testing.T) {
 
 // watcherReadStore fails the first GetRun and serves a runner-bound local run after that, stamping each read.
 type watcherReadStore struct {
-	store.Store
+	unsupportedRunStore
 	mu    sync.Mutex
 	reads []time.Time
 }
@@ -102,7 +101,7 @@ func TestStartCompletionWatcher_SecondReadWaitsAfterAFailedFirst(t *testing.T) {
 
 // liveRunStore serves one run and counts reads of it.
 type liveRunStore struct {
-	store.Store
+	unsupportedRunStore
 	run   types.AgentRun
 	mu    sync.Mutex
 	reads int

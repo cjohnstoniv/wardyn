@@ -559,7 +559,7 @@ const (
 // and advisory — it never widens anything itself.
 //
 // The route is member-reachable, so the run scan is filtered by
-// ownsRunOrAdmin (as handleListRuns and getRunAuthorized are): unfiltered, a
+// ownsRunOrAdmin (as handleListRuns and getRunForInspectOrStop are): unfiltered, a
 // member would learn which hosts a colleague's run on the shared workspace
 // dialled. An admin still sees the whole workspace's telemetry, which is what
 // the operator-owned promote flow needs.
@@ -568,7 +568,7 @@ func (s *Server) handleObservedEgress(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ws, ok := s.getWorkspaceReadable(w, r, id)
+	ws, ok := s.getWorkspaceForRead(w, r, id)
 	if !ok {
 		return
 	}

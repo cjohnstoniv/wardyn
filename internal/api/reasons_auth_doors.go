@@ -49,7 +49,7 @@ const (
 	reasonUIGatewayTicketLookupFailed = "ui_gateway_ticket_lookup_failed"
 	// reasonUIGatewayTicketRunMismatch is shared by "the run could not be
 	// read" and "the ticket's stamped principal is not this run's owner" —
-	// the identical existence-oracle-safe shape getRunAuthorized's own foreign
+	// the identical existence-oracle-safe shape getRunForInspectOrStop's own foreign
 	// vs missing parity uses, so a probe cannot tell a missing run from one it
 	// does not own.
 	reasonUIGatewayTicketRunMismatch          = "ui_gateway_ticket_run_mismatch"

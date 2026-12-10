@@ -20,7 +20,7 @@ import (
 
 // recordingOutputRowStore keeps a run row's recording_output; err fails the write.
 type recordingOutputRowStore struct {
-	store.Store
+	unsupportedRunStore
 	out map[uuid.UUID]types.RecordingOutput
 	err error
 	cas []types.RunState
@@ -286,7 +286,7 @@ func TestSponsorRecordingOutputFloorRefusesRevive(t *testing.T) {
 
 // presetStore serves one launch preset and one stored policy.
 type presetStore struct {
-	store.Store
+	unsupportedRunStore
 	preset types.LaunchPreset
 	policy types.RunPolicy
 }

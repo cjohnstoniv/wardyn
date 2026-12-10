@@ -155,7 +155,7 @@ func (s *Server) desktopSignInsRun(w http.ResponseWriter, r *http.Request, enter
 	if !ok {
 		return r, types.AgentRun{}, nil, none, nil, false
 	}
-	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrAdmin)
+	run, ok := s.getRunForAccess(w, r, id, s.ownsRunOrAdmin)
 	if !ok {
 		return r, run, nil, none, nil, false
 	}
@@ -820,11 +820,7 @@ func (s *Server) desktopPauseOver(ctx context.Context, run types.AgentRun) bool 
 	if run.LostAt == nil || run.LostReason != types.LostOutage {
 		return false
 	}
-	rd, ok := s.cfg.Store.(runAgentStoppedReader)
-	if !ok {
-		return false
-	}
-	stopped, err := rd.RunAgentStopped(ctx, run.ID)
+	stopped, err := s.cfg.Store.RunAgentStopped(ctx, run.ID)
 	return err == nil && stopped
 }
 

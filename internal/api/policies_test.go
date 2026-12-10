@@ -245,7 +245,7 @@ func TestGetDefaultPolicyRedactsForMembers(t *testing.T) {
 // duplicateNamePolicyStore fakes the run_policies.name UNIQUE constraint's
 // 23505 failure that store.PG.CreatePolicy now maps to store.ErrConflict.
 type duplicateNamePolicyStore struct {
-	store.Store
+	unsupportedRunStore
 }
 
 func (duplicateNamePolicyStore) CreatePolicy(context.Context, types.RunPolicy) (types.RunPolicy, error) {
@@ -371,7 +371,7 @@ func TestPolicyReadsRedactWorkspaceSecretNamesForMembers(t *testing.T) {
 
 // memPolicyStore keeps policies in a map: create, read, update and delete.
 type memPolicyStore struct {
-	store.Store
+	unsupportedRunStore
 	rows map[uuid.UUID]types.RunPolicy
 }
 

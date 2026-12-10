@@ -34,7 +34,7 @@ import (
 // store's write rules: a dispatch write ORs each boolean and replaces the jti, a revive write only updates a row
 // the dispatch wrote.
 type secretFactsStore struct {
-	store.Store
+	unsupportedRunStore
 	mu        sync.Mutex
 	facts     map[uuid.UUID]store.SecretFacts
 	grants    []types.CredentialGrant
@@ -505,7 +505,7 @@ func TestSecretsPresent_FailsClosedOnEveryUnreadableFact(t *testing.T) {
 
 // proxyOnlyStore keeps proxy configs and nothing of the secret facts.
 type proxyOnlyStore struct {
-	store.Store
+	unsupportedRunStore
 	st *secretFactsStore
 }
 

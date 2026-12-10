@@ -212,7 +212,7 @@ func TestSessionBudget_FenceOpensAndCloses(t *testing.T) {
 
 // siteReadStore answers GetSiteConfig and counts the reads.
 type siteReadStore struct {
-	store.Store
+	unsupportedRunStore
 	cfg   types.SiteConfig
 	err   error
 	reads atomic.Int32

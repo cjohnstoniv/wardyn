@@ -27,7 +27,7 @@ import (
 // order (AuditWallsRows' filter and cursor), canned counts, the first allow rows per run, envelopes and the site
 // config. Methods the topology never calls are the nil embedded Store's.
 type wallsTopoStore struct {
-	store.Store
+	unsupportedRunStore
 	runs       []types.AgentRun
 	rows       []store.DecisionRow
 	counts     []store.WallsCount

@@ -255,7 +255,6 @@ var (
 	_ store.RunDataOuts          = (*childHandlerStore)(nil)
 	_ signInRecordReader         = (*childHandlerStore)(nil)
 	_ identityBlocker            = (*childHandlerStore)(nil)
-	_ runFailureHintSetter       = (*childHandlerStore)(nil)
 )
 
 // childHandlerRig is a server whose member has started a parent run on a pool runner, in-process: the parent holds a

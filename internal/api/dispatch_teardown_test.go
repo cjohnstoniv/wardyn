@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -33,7 +32,7 @@ import (
 // one run, one atomic state cell. Deliberately NOT the PG harness — this
 // invariant must be provable without WARDYN_TEST_PG.
 type dispatchTestStore struct {
-	store.Store
+	unsupportedRunStore
 	mu          sync.Mutex
 	run         types.AgentRun
 	state       types.RunState

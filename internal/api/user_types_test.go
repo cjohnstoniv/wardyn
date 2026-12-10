@@ -24,7 +24,7 @@ import (
 // check and the DELETE). mappings are the People role mappings; one naming the
 // type also makes the delete refuse, as their foreign key does.
 type userTypeStore struct {
-	store.Store
+	unsupportedRunStore
 	rows           map[string]types.UserType
 	refs, tokens   int
 	tokensErr      error

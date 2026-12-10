@@ -584,7 +584,7 @@ func TestUnstartedEnd_FailAndRevokeRoutesTheEnd(t *testing.T) {
 
 // t2EndStub counts the two run-state statements a failure can end a run with.
 type t2EndStub struct {
-	store.Store
+	unsupportedRunStore
 	plain, ended atomic.Int32
 }
 

@@ -1881,7 +1881,7 @@ These hold for a pod a platform creates in a governed namespace ([B13b](#b13b--p
 
 #### Residual 14: kill
 
-- **owner-or-admin, not open** (`getRunAuthorized` → `ownsRunOrAdmin`): a member killing a run they did not create gets the byte-identical 404 a missing run would, audited `authz.denied` / `not_owner`.
+- **owner-or-admin, not open** (`getRunForInspectOrStop` → `ownsRunOrAdmin`): a member killing a run they did not create gets the byte-identical 404 a missing run would, audited `authz.denied` / `not_owner`.
 - `ownsRunOrAdmin` is `isSecurityOperator`, so a `security_admin` may stop ANY run — deliberately: inspect-or-stop is the whole of that tier's warrant over a foreign run.
 
 15. **SSH gateway's admin override is a bounded-stale stamp, not a live role check.**

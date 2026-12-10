@@ -14,7 +14,7 @@ import (
 // gapCovEndStore is a store that keeps the shared sign-in end counter, recording what it was asked
 // and answering as told.
 type gapCovEndStore struct {
-	store.Store
+	unsupportedRunStore
 	state                       store.ADOSignInEndState
 	beginErr, finishErr, readEr error
 

@@ -22,7 +22,6 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/placement"
 	"github.com/cjohnstoniv/wardyn/internal/policyref"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
@@ -590,7 +589,7 @@ func TestStepContainersRecording(t *testing.T) {
 
 // containersStore answers RunContainers for dispatchContainers.
 type containersStore struct {
-	store.Store
+	unsupportedRunStore
 	cs  []types.RunExtraContainer
 	err error
 }

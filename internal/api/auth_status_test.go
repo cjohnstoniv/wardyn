@@ -240,7 +240,7 @@ func TestAPITokenRevocationOutageIs503(t *testing.T) {
 // the DB host, port, user and database name plus the SQLSTATE and the table or
 // constraint that refused.
 type errRunStore struct {
-	store.Store
+	unsupportedRunStore
 	err error
 }
 

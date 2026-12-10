@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
@@ -616,7 +615,7 @@ func TestSetupWorkspaceSecretItems_ContractRequiredIsNeverBlocking(t *testing.T)
 }
 
 // unreadableSiteStore fails every site-config read.
-type unreadableSiteStore struct{ store.Store }
+type unreadableSiteStore struct{ unsupportedRunStore }
 
 func (unreadableSiteStore) GetSiteConfig(context.Context) (types.SiteConfig, error) {
 	return types.SiteConfig{}, errors.New("conn closed by peer")

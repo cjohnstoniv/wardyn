@@ -238,7 +238,7 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrSponsorOrAdmin)
+	run, ok := s.getRunForAccess(w, r, id, s.ownsRunOrSponsorOrAdmin)
 	if !ok {
 		return
 	}
@@ -288,7 +288,7 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 		KeptUntil *time.Time `json:"kept_until,omitempty"`
 		// Policy (deny-f2) is the policy the run was launched under and how to ask
 		// for a change to it: the run's leaf profile, else the deployment's
-		// policy_help, else absent. Read after getRunAuthorized, so a hidden run
+		// policy_help, else absent. Read after getRunForInspectOrStop, so a hidden run
 		// never reaches it.
 		Policy *policyref.Ref `json:"policy,omitempty"`
 		// Sync lists the wardyn-sync sessions open now (sync.open), from the

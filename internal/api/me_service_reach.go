@@ -38,7 +38,7 @@ type meReachWorkspace struct {
 }
 
 // meServiceReach builds the block from the same predicates the routes use: presetOpenTo (GET /presets)
-// and serviceLaunchableWorkspaces (GET /workspaces). A failed read is returned, never a shorter list;
+// and serviceWorkspacesForLaunch (GET /workspaces). A failed read is returned, never a shorter list;
 // writeServiceReachError answers it as those routes would.
 func (s *Server) meServiceReach(r *http.Request) (meServiceReach, error) {
 	name, sponsor, _ := serviceIdentityFromContext(r.Context())
@@ -60,7 +60,7 @@ func (s *Server) meServiceReach(r *http.Request) (meServiceReach, error) {
 			reach.Presets = append(reach.Presets, meReachPreset{Name: p.Name, Version: p.Version})
 		}
 	}
-	rows, err := s.serviceLaunchableWorkspaces(r.WithContext(withCapBatch(r.Context())))
+	rows, err := s.serviceWorkspacesForLaunch(r.WithContext(withCapBatch(r.Context())))
 	if err != nil {
 		return meServiceReach{}, reachReadError{"list workspaces", err}
 	}

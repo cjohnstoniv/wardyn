@@ -24,7 +24,7 @@ const otlpTestTrace = "0af7651916cd43dd8448eb211c80319c"
 
 // otlpRunStore serves one run (or the error reading it).
 type otlpRunStore struct {
-	store.Store
+	unsupportedRunStore
 	run types.AgentRun
 	err error
 }

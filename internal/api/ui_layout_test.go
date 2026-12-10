@@ -19,7 +19,7 @@ import (
 // sshgateway_test.go's sshMemStore shape (embed store.Store for the unused
 // rest of the surface, implement only what this lane's handlers call).
 type runLayoutMemStore struct {
-	store.Store
+	unsupportedRunStore
 	rows map[string]types.RunLayout // key: runLayoutMemKey(principal, preset)
 }
 
@@ -50,7 +50,7 @@ func (s *runLayoutMemStore) PutRunLayout(_ context.Context, principal, preset st
 // deliberately implements neither GetRunLayout nor PutRunLayout — the "a
 // store lacking the capability" case handlers must degrade for, per
 // store.RunLayoutStore's doc.
-type noRunLayoutStore struct{ store.Store }
+type noRunLayoutStore struct{ unsupportedRunStore }
 
 // runLayoutTestServer builds a Server with OIDC configured (so ssoSession/
 // doSSO can mint distinct principals for the cross-principal test) and a

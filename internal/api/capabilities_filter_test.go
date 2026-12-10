@@ -104,7 +104,7 @@ func TestCapFilterFailsClosed(t *testing.T) {
 func carrierServer(t *testing.T, site types.SiteConfig, grants []types.CapabilityGrant, storeErr error) *Server {
 	t.Helper()
 	h := newHarness(t)
-	cfg := baseTestConfig(h, &capStore{Store: r3IntegStore{}, site: site, grants: grants, err: storeErr})
+	cfg := baseTestConfig(h, &capStore{unsupportedRunStore: unsupportedRunStore{Store: r3IntegStore{}}, site: site, grants: grants, err: storeErr})
 	cfg.OIDC = &oidc.Authenticator{}
 	cfg.ADOEntra = adoTestEntraSource
 	cfg.Secrets = &memSecrets{m: map[string][]byte{}}

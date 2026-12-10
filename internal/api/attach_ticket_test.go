@@ -29,7 +29,7 @@ import (
 // against Postgres in internal/store/store_ephemeral_pg_test.go; this fake keeps
 // the wrapper's rules testable without a DSN.
 type memTicketStore struct {
-	store.Store
+	unsupportedRunStore
 	mu sync.Mutex
 	m  map[string]memTicket
 }
@@ -118,7 +118,7 @@ func TestAttachTicketStoreError(t *testing.T) {
 	}
 }
 
-type errTicketStore struct{ store.Store }
+type errTicketStore struct{ unsupportedRunStore }
 
 func (errTicketStore) ConsumeAttachTicket(context.Context, string, time.Time) (store.AttachTicket, bool, error) {
 	return store.AttachTicket{}, false, context.DeadlineExceeded

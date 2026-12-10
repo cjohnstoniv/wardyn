@@ -19,7 +19,6 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/placement"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runnerpool"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -88,7 +87,7 @@ func TestEligibleTargets_DrainingPassedOver(t *testing.T) {
 
 // drainsFake is a store whose drain read fails.
 type drainsFake struct {
-	store.Store
+	unsupportedRunStore
 	err error
 }
 
@@ -110,7 +109,7 @@ func TestRunnerDrain_ReadErrorRefusesPlacement(t *testing.T) {
 		t.Fatalf("targets %v, refusal %+v; want a server error `read runner drains`", targets, refusal)
 	}
 	// A store with no drain table reads as no drains.
-	if drains, err := (&Server{cfg: Config{Store: struct{ store.Store }{}}}).runnerDrainsOf(context.Background(), []uuid.UUID{uuid.New()}); err != nil || drains != nil {
+	if drains, err := (&Server{cfg: Config{Store: unsupportedRunStore{}}}).runnerDrainsOf(context.Background(), []uuid.UUID{uuid.New()}); err != nil || drains != nil {
 		t.Fatalf("a store without drains = %v, %v; want nil, nil", drains, err)
 	}
 }

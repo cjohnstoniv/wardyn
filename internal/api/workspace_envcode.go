@@ -43,7 +43,7 @@ func (s *Server) handleWriteEnvAsCode(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ws, ok := s.getWorkspaceOr404(w, r, id)
+	ws, ok := s.getWorkspaceUnchecked(w, r, id)
 	if !ok {
 		return
 	}
@@ -95,7 +95,7 @@ func (s *Server) handleWriteEnvAsCode(w http.ResponseWriter, r *http.Request) {
 // CURRENT scanned profile. Shared by handleWriteEnvAsCode and
 // handleGetEnvAsCode so the two generations can never drift. It writes its own
 // error response (422 when the workspace has no scanned profile, 500 when the
-// generator fails) and returns ok=false, mirroring getWorkspaceOr404.
+// generator fails) and returns ok=false, mirroring getWorkspaceUnchecked.
 func (s *Server) envAsCodeFor(w http.ResponseWriter, r *http.Request, ws types.Workspace) (map[string]string, bool) {
 	profile, ok := workspaceProfile(ws)
 	if !ok {
@@ -137,7 +137,7 @@ func (s *Server) envAsCodeFor(w http.ResponseWriter, r *http.Request, ws types.W
 // `FROM <base_image.image>` registry coordinate redactWorkspaceForRead blanks,
 // the site-config artifact redirects (artifactBaseURLs) GET /site-config
 // withholds from members, and the setup commands. A committable response has no
-// useful projection. getWorkspaceAuthorized's population is exactly
+// useful projection. getWorkspaceForWrite's population is exactly
 // workspaceReadFull, with the right refusals (403 for an operator-owned row, the
 // byte-identical 404 for another member's).
 func (s *Server) handleGetEnvAsCode(w http.ResponseWriter, r *http.Request) {
@@ -145,7 +145,7 @@ func (s *Server) handleGetEnvAsCode(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ws, ok := s.getWorkspaceAuthorized(w, r, id)
+	ws, ok := s.getWorkspaceForWrite(w, r, id)
 	if !ok {
 		return
 	}

@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"strconv"
@@ -312,13 +313,12 @@ func launcherSentence(output string) string {
 // returns the sentence the start fails with when it cannot: a prep that is not on record would keep the window
 // closed for good (done) or leave a restart nothing to find (running).
 func (s *Server) recordMacPrepStage(ctx context.Context, runID uuid.UUID, detail string) string {
-	setter, ok := s.cfg.Store.(runStatusDetailSetter)
-	if !ok {
+	err := s.cfg.Store.SetRunStatusDetail(ctx, runID, detail)
+	if errors.Is(err, errStoreUnsupported) {
 		return "the machine's preparation can't be recorded in this store, so the run was not started."
 	}
-	err := setter.SetRunStatusDetail(ctx, runID, detail)
 	if err != nil {
-		err = setter.SetRunStatusDetail(ctx, runID, detail)
+		err = s.cfg.Store.SetRunStatusDetail(ctx, runID, detail)
 	}
 	if err != nil {
 		slog.ErrorContext(ctx, "wardynd: could not record a macOS VM's prep stage; failing the run",
@@ -371,11 +371,9 @@ func (s *Server) failInterruptedMacPrep(ctx context.Context, run types.AgentRun)
 	if !applied {
 		return // someone else won the transition
 	}
-	if setter, ok := s.cfg.Store.(runFailureHintSetter); ok {
-		if herr := setter.SetRunFailureHint(ctx, run.ID, macPrepInterruptedMsg); herr != nil {
-			slog.WarnContext(ctx, "wardynd: could not persist reconciled run failure hint",
-				slog.String("run_id", run.ID.String()), slog.Any("err", herr))
-		}
+	if herr := s.cfg.Store.SetRunFailureHint(ctx, run.ID, macPrepInterruptedMsg); herr != nil {
+		slog.WarnContext(ctx, "wardynd: could not persist reconciled run failure hint",
+			slog.String("run_id", run.ID.String()), slog.Any("err", herr))
 	}
 	s.finalizeRunTail(ctx, run.ID, run.SandboxRef, "run.reconcile", "success",
 		map[string]any{"to": string(types.RunFailed), "reason": macPrepInterruptedMsg})

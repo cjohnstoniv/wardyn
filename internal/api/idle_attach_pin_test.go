@@ -16,7 +16,6 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/lifecycle"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -131,7 +130,7 @@ func (f *idleFixture) StopRunMaxAge(context.Context, uuid.UUID, time.Time) (life
 // idleStore is a surface's store: everything delegates, except TouchRun moves updated_at to the
 // virtual now.
 type idleStore struct {
-	store.Store
+	unsupportedRunStore
 	f *idleFixture
 }
 
@@ -190,7 +189,7 @@ const idleKeepalive = 10 * time.Millisecond
 func TestIdleStop_BrowserAttachHeldOpenIsNotReaped(t *testing.T) {
 	srv, st, _, audit, run := holderTestServer(t)
 	f := newIdleFixture(run.ID)
-	srv.cfg.Store = &idleStore{Store: st, f: f}
+	srv.cfg.Store = &idleStore{unsupportedRunStore: unsupportedRunStore{Store: st}, f: f}
 	srv.keepaliveEvery = idleKeepalive
 	ts := httptest.NewServer(panicFails(t, srv.Handler()))
 	defer ts.Close()
@@ -215,7 +214,7 @@ func TestIdleStop_SSHShellHeldOpenIsNotReaped(t *testing.T) {
 	priv, pub := mustSSHKeypair(t)
 	st.putKey(types.SSHPublicKey{Fingerprint: ssh.FingerprintSHA256(pub), Principal: principal, PublicKey: string(ssh.MarshalAuthorizedKey(pub))})
 	fr := &sshFakeRunner{attachFn: func() (runner.Session, error) { return newFakeShellSession(), nil }}
-	h := newSSHTestHarness(t, &idleStore{Store: st, f: f}, fr)
+	h := newSSHTestHarness(t, &idleStore{unsupportedRunStore: unsupportedRunStore{Store: st}, f: f}, fr)
 	h.srv.keepaliveEvery = idleKeepalive
 
 	client, err := sshDial(t, h, run.ID.String(), priv)
@@ -298,7 +297,7 @@ func TestIdleStop_SSHExecChannelsHeldOpenAreNotReaped(t *testing.T) {
 				go func() { <-release; _ = w.Close() }()
 				return sess, nil
 			}}
-			h := newSSHTestHarness(t, &idleStore{Store: st, f: f}, fr)
+			h := newSSHTestHarness(t, &idleStore{unsupportedRunStore: unsupportedRunStore{Store: st}, f: f}, fr)
 			h.srv.keepaliveEvery = idleKeepalive
 			client, err := sshDial(t, h, run.ID.String(), priv)
 			if err != nil {
