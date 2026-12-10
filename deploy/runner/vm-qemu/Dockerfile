@@ -7,7 +7,7 @@
 #   --user <runner uid> --group-add <kvm gid> --device /dev/kvm --cap-drop ALL
 #   --security-opt no-new-privileges --network none --read-only
 # so the image holds no setuid helper the runner relies on, and no network tool.
-FROM debian:trixie-slim@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 RUN set -eu; export DEBIAN_FRONTEND=noninteractive; apt-get update; \
     apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils virtiofsd e2fsprogs libarchive13t64 tar ovmf swtpm; \
     apt-get clean; rm -rf /var/lib/apt/lists/*
