@@ -105,7 +105,7 @@ type RFBRecorder struct {
 	inited   bool
 	dropping bool
 
-	frames    []string
+	frames    []rfbFrame
 	size      int
 	truncated bool
 	gaps      []RFBGap
@@ -325,7 +325,7 @@ func (r *RFBRecorder) endFrame() {
 		r.dropping = r.paused
 	}
 	if len(r.out) > 0 && !r.truncated {
-		r.frames = append(r.frames, "{"+strconv.FormatInt(r.ms(), 10)+"{"+base64.StdEncoding.EncodeToString(r.out))
+		r.frames = append(r.frames, rfbFrame{ms: r.ms(), data: bytes.Clone(r.out)})
 		r.size += len(r.out)
 	}
 	r.msg, r.opcode = r.msg[:0], 0
@@ -423,7 +423,7 @@ func (r *RFBRecorder) Playback() (doc []byte, hadFrames bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	pb := RFBPlayback{Version: 1, Format: "novnc-playback", Encoding: "base64", StartedAt: r.start.UTC(),
-		Frames: append([]string{}, r.frames...), Gaps: append([]RFBGap(nil), r.gaps...), Truncated: r.truncated,
+		Frames: []string{}, Gaps: append([]RFBGap(nil), r.gaps...), Truncated: r.truncated,
 		StoppedMS: r.stopped, StopReason: r.stopReason}
 	if r.stream != nil {
 		pb.ClipboardOmitted = r.stream.cutTexts
@@ -432,7 +432,32 @@ func (r *RFBRecorder) Playback() (doc []byte, hadFrames bool) {
 		pb.Gaps[len(pb.Gaps)-1].EndMS = max(r.ms(), 1)
 	}
 	b, _ := json.Marshal(pb)
-	return b, len(r.frames) > 0
+	return r.spliceFrames(b), len(r.frames) > 0
+}
+
+// rfbFrame is one kept frame: its raw bytes, base64-encoded only when the playback is written, and its time.
+type rfbFrame struct {
+	ms   int64
+	data []byte
+}
+
+// spliceFrames writes the frames into doc, the playback marshalled with no frames, in one buffer sized to fit:
+// each frame as json.Marshal would write its "{<ms>{<base64>" string, which holds nothing JSON escapes.
+func (r *RFBRecorder) spliceFrames(doc []byte) []byte {
+	at := bytes.Index(doc, []byte(`"frames":[`)) + len(`"frames":[`)
+	n, ms := len(doc), make([]byte, 0, 20)
+	for _, f := range r.frames {
+		n += len(`,"{{"`) + len(strconv.AppendInt(ms[:0], f.ms, 10)) + base64.StdEncoding.EncodedLen(len(f.data))
+	}
+	out := append(make([]byte, 0, n), doc[:at]...)
+	for i, f := range r.frames {
+		if i > 0 {
+			out = append(out, ',')
+		}
+		out = strconv.AppendInt(append(out, `"{`...), f.ms, 10)
+		out = append(base64.StdEncoding.AppendEncode(append(out, '{'), f.data), '"')
+	}
+	return append(out, doc[at:]...)
 }
 
 // ReadSideConn tees every byte read from c (the sandbox side) into rec, and runs onClose once when
