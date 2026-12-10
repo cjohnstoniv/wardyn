@@ -23,6 +23,7 @@
 // so the old "Your model key" card is gone with the lanes it credentialed.
 import * as React from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
   FolderOpen,
@@ -55,6 +56,7 @@ import { TIER_PICKER } from "../../../lib/tier-picker-copy";
 import { CC_ORDER, type ConfinementClass } from "../../../lib/types";
 import { useMemberLocalDirRoot, useUserDrive, useUserType } from "../../wardyn/operator-context";
 import { setup as setupApi } from "../../../lib/api/setup";
+import { queryClient } from "../../../lib/query-client";
 import type { MeUserDrive } from "../../../lib/api/health";
 import { runs as runsApi } from "../../../lib/api/runs";
 import { policies as policiesApi } from "../../../lib/api/policies";
@@ -95,20 +97,16 @@ export function MemberGettingStarted() {
   // OWN runs are bound by boundUserSpec — ceilingNarrows below decides
   // per-demo which ones that would actually rewrite.
   const ceilingApplies = useViewAccess() !== "url";
-  const [status, setStatus] = React.useState<SetupStatus | null>(null);
-  const [retryTick, setRetryTick] = React.useState(0);
-
-  React.useEffect(() => {
-    let active = true;
-    // getSetupStatus only ever rejects on a 401, already routed to the
-    // module-level onUnauthorized handler (core.ts) before it gets here.
-    void setupApi.getSetupStatus().then((s) => {
-      if (active) setStatus(s);
-    });
-    return () => {
-      active = false;
-    };
-  }, [retryTick]);
+  // The page's four own reads go through the shared query layer, each keyed by what it is for, so an answer that
+  // lands late can only ever land in its own read. A re-ask of the setup status replaces the read in flight.
+  // getSetupStatus only ever rejects on a 401, already routed to the module-level onUnauthorized handler
+  // (core.ts) before it gets here.
+  const statusQuery = useQuery(
+    { queryKey: ["member-getting-started", "setup-status"], queryFn: () => setupApi.getSetupStatus() },
+    queryClient,
+  );
+  const status: SetupStatus | null = statusQuery.data ?? null;
+  const { refetch: refetchStatus } = statusQuery;
 
   const {
     workspaces,
@@ -123,51 +121,37 @@ export function MemberGettingStarted() {
   }, []);
 
 
-  const [ownRuns, setOwnRuns] = React.useState<AgentRun[] | null>(null);
-  React.useEffect(() => {
-    let active = true;
-    // view=user forces owner=me server-side, so an admin sees only their own runs here; includeKilled keeps
-    // a run killed more than a day ago counting as a first run. sponsored=exclude keeps the runs of a service
-    // identity this person sponsors, which the server adds to their own list, from counting as theirs (#2513).
-    runsApi
-      .listRunsFiltered({ view: "user", limit: 1, includeKilled: true, sponsored: "exclude" })
-      .then((r) => active && setOwnRuns(r.runs))
-      .catch(() => {
-        /* fail-closed: leave ownRuns null (not done), write no flag */
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+  // view=user forces owner=me server-side, so an admin sees only their own runs here; includeKilled keeps
+  // a run killed more than a day ago counting as a first run. sponsored=exclude keeps the runs of a service
+  // identity this person sponsors, which the server adds to their own list, from counting as theirs (#2513).
+  // Fail-closed: a read that failed leaves ownRuns null (not done), writes no flag.
+  const ownRunsQuery = useQuery(
+    {
+      queryKey: ["member-getting-started", "own-runs"],
+      queryFn: () => runsApi.listRunsFiltered({ view: "user", limit: 1, includeKilled: true, sponsored: "exclude" }),
+    },
+    queryClient,
+  );
+  const ownRuns: AgentRun[] | null = ownRunsQuery.data?.runs ?? null;
 
   // The governance profile bounding THIS member, named by GET
   // /policies/default. undefined for a member with no assignment (the key is
   // omitted on the wire) and for a read that failed — either way §7.6's two
   // moments do not render, which is the absent-row doctrine: no assignment, no
   // chip, no line, today's card byte-for-byte.
-  const [governanceUnit, setGovernanceUnit] = React.useState<string | undefined>(undefined);
+  // Unknown stays unknown: a read that failed names no ceiling, since one that could not be read is never named.
+  const policyQuery = useQuery(
+    { queryKey: ["member-getting-started", "default-policy"], queryFn: () => policiesApi.getDefaultPolicy() },
+    queryClient,
+  );
+  const governanceUnit: string | undefined = policyQuery.data?.unit_name;
   // #1200 — the SAME read's min_confinement_class: the floor this member's
   // barrier chip must respect. Undefined for the same two reasons
   // governanceUnit is (no assignment, or a read that failed), in which
   // case the chip below falls back to every installed tier, unrestricted.
-  const [govFloor, setGovFloor] = React.useState<ConfinementClass | undefined>(undefined);
-  React.useEffect(() => {
-    let active = true;
-    policiesApi
-      .getDefaultPolicy()
-      .then((p) => {
-        if (!active) return;
-        setGovernanceUnit(p.unit_name);
-        const f = p.min_confinement_class;
-        setGovFloor(f && (CC_ORDER as string[]).includes(f) ? (f as ConfinementClass) : undefined);
-      })
-      .catch(() => {
-        /* unknown stays unknown — never name a ceiling that could not be read */
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+  const floor = policyQuery.data?.min_confinement_class;
+  const govFloor: ConfinementClass | undefined =
+    floor && (CC_ORDER as string[]).includes(floor) ? (floor as ConfinementClass) : undefined;
 
   // This member's own drive (nil-means-no-allocation), off the shell's ONE GET
   // /me rather than a second one of this page's own — see
@@ -188,19 +172,12 @@ export function MemberGettingStarted() {
   const { drive: allocatedDrive, deniedByUnit: driveDeniedBy } = useUserDrive();
   const userDrive = driveDeniedBy ? null : allocatedDrive;
 
-  const [sshKeyCount, setSshKeyCount] = React.useState<number | null>(null);
-  React.useEffect(() => {
-    let active = true;
-    sshKeysApi
-      .listKeys()
-      .then((r) => active && setSshKeyCount(r.length))
-      .catch(() => {
-        /* fail-closed: leave sshKeyCount null (not done) */
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+  // Fail-closed: a read that failed leaves sshKeyCount null (not done).
+  const sshKeysQuery = useQuery(
+    { queryKey: ["member-getting-started", "ssh-keys"], queryFn: () => sshKeysApi.listKeys() },
+    queryClient,
+  );
+  const sshKeyCount: number | null = sshKeysQuery.data?.length ?? null;
 
   const unreachable = status?.unreachable === true;
 
@@ -259,13 +236,13 @@ export function MemberGettingStarted() {
   const [tokenDialog, setTokenDialog] = React.useState(false);
   const { connecting: adoConnecting, connect: adoConnect, connectFallback: adoConnectFallback, blockedUrl: adoBlockedUrl } = useAdoConnect();
   const handleAdoConnect = async () => {
-    if (await adoConnect()) setRetryTick((n) => n + 1);
+    if (await adoConnect()) void refetchStatus();
   };
   // review follow-up N1: the fallback link opens sign-in in a new tab; this
   // starts the SAME poll (bounded) so the chip still updates on return.
   const handleAdoFallbackClick = () => {
     void adoConnectFallback().then((ok) => {
-      if (ok) setRetryTick((n) => n + 1);
+      if (ok) void refetchStatus();
     });
   };
 
@@ -327,7 +304,7 @@ export function MemberGettingStarted() {
                 variant="outline"
                 size="sm"
                 className="mt-3"
-                onClick={() => setRetryTick((n) => n + 1)}
+                onClick={() => void refetchStatus()}
               >
                 {T.RETRY}
               </Button>
@@ -430,7 +407,7 @@ export function MemberGettingStarted() {
                   )}
                 </>
               )}
-              {multiOwn && <OwnTokenOrgList rows={ownRows} onStored={() => setRetryTick((n) => n + 1)} />}
+              {multiOwn && <OwnTokenOrgList rows={ownRows} onStored={() => void refetchStatus()} />}
               {!multiOwn && ownToken && status?.scm_access && (
                 <>
                   {ownToken.line && (
@@ -445,7 +422,7 @@ export function MemberGettingStarted() {
                     address={status.scm_access.org ?? ""}
                     days={status.scm_access.max_days ?? 30}
                     scopes={status.scm_access.token_scopes}
-                    onStored={() => setRetryTick((n) => n + 1)}
+                    onStored={() => void refetchStatus()}
                   />
                 </>
               )}
