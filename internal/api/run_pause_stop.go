@@ -199,7 +199,7 @@ func revivePausedRefusal() *reviveError {
 // counts as owed.
 func (s *Server) agentStartOwed(ctx context.Context, id uuid.UUID) (bool, error) {
 	owed, err := heldRead(ctx, func(ctx context.Context) (bool, error) { return s.cfg.Store.RunAgentStopped(ctx, id) })
-	if errors.Is(err, errors.ErrUnsupported) {
+	if errors.Is(err, errStoreUnsupported) {
 		return true, nil
 	}
 	return owed, err

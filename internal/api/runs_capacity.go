@@ -33,7 +33,7 @@ func (s *Server) handleRunCapacity(w http.ResponseWriter, r *http.Request) {
 		Now: now, CurrentKind: s.cfg.RunnerTarget, UnschedulableReason: capacityBlockerReason,
 		LocalExecutor: s.remoteRunnerConfigured,
 	})
-	if errors.Is(err, errors.ErrUnsupported) {
+	if errors.Is(err, errStoreUnsupported) {
 		writeErrorReason(w, http.StatusNotImplemented, reasonRunCapacityStoreUnavailable, "this store cannot report fleet capacity")
 		return
 	}

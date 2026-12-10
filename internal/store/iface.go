@@ -59,7 +59,6 @@ type Store interface {
 	// RunAgentStopped reports whether a kept run's agent stop was persisted (agent_stopped_at is set).
 	RunAgentStopped(ctx context.Context, id uuid.UUID) (bool, error)
 	// RunCapacity reads the fleet's configured reservations from the non-terminal rows in one query.
-	// A store that cannot report them answers errors.ErrUnsupported.
 	RunCapacity(ctx context.Context, o RunCapacityOpts) (RunCapacity, error)
 	// The run-watcher lease is NOT here on purpose — see RunWatcherLeaser
 	// (store_watcher.go), which follows Pager's type-assert seam.

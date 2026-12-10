@@ -961,7 +961,7 @@ func TestPauseSweep_ClearsStaleResumingStartedAgent(t *testing.T) {
 type startedReaderless struct{ *stopStore }
 
 func (startedReaderless) RunAgentStopped(context.Context, uuid.UUID) (bool, error) {
-	return false, errors.ErrUnsupported
+	return false, errStoreUnsupported
 }
 
 // TestPauseSettle_StartedAgentNoRunnerCall: settle on a stopped row whose start already landed makes no runtime call.

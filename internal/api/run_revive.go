@@ -860,7 +860,7 @@ func (s *Server) reviveNeedsAgentStart(ctx context.Context, run types.AgentRun) 
 		// starts the agent itself, or a bulk restart or edit refuses (reasonReviveBulkCannotStartAgent).
 		// Only this mark and a person's stopped pause (MarkRunPausedBy) set agent_stopped_at on a live row.
 		owed, err := s.cfg.Store.RunAgentStopped(ctx, run.ID)
-		if errors.Is(err, errors.ErrUnsupported) {
+		if errors.Is(err, errStoreUnsupported) {
 			return false, nil
 		}
 		if err != nil {

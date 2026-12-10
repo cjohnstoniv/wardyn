@@ -5,7 +5,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,37 +13,37 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// unsupportedRunMethods answers the six run methods every store.Store carries as errors.ErrUnsupported, which is
+// unsupportedRunMethods answers the six run methods every store.Store carries as errStoreUnsupported, which is
 // the answer of a store that cannot do them. A double that implements store.Store without embedding it embeds this
-// for the six it does not model; the handlers read ErrUnsupported as they once read the method being absent.
+// for the six it does not model; the handlers read errStoreUnsupported as they once read the method being absent.
 type unsupportedRunMethods struct{}
 
 func (unsupportedRunMethods) SetRunFailureHint(context.Context, uuid.UUID, string) error {
-	return errors.ErrUnsupported
+	return errStoreUnsupported
 }
 
 func (unsupportedRunMethods) SetRunStatusDetail(context.Context, uuid.UUID, string) error {
-	return errors.ErrUnsupported
+	return errStoreUnsupported
 }
 
 func (unsupportedRunMethods) SetRunSizing(context.Context, uuid.UUID, store.RunSizing) error {
-	return errors.ErrUnsupported
+	return errStoreUnsupported
 }
 
 func (unsupportedRunMethods) KillRunAtLifetimeIf(context.Context, uuid.UUID, types.RunEndReason, string, time.Time) (bool, error) {
-	return false, errors.ErrUnsupported
+	return false, errStoreUnsupported
 }
 
 func (unsupportedRunMethods) RunAgentStopped(context.Context, uuid.UUID) (bool, error) {
-	return false, errors.ErrUnsupported
+	return false, errStoreUnsupported
 }
 
 func (unsupportedRunMethods) RunCapacity(context.Context, store.RunCapacityOpts) (store.RunCapacity, error) {
-	return store.RunCapacity{}, errors.ErrUnsupported
+	return store.RunCapacity{}, errStoreUnsupported
 }
 
 // unsupportedRunStore is the embedded store.Store of a double that models only some of the store, with the six run
-// methods answering ErrUnsupported instead of reaching the nil interface a bare store.Store would hold. A double
+// methods answering errStoreUnsupported instead of reaching the nil interface a bare store.Store would hold. A double
 // that models one of the six declares it and wins.
 type unsupportedRunStore struct{ store.Store }
 

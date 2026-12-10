@@ -314,7 +314,7 @@ func launcherSentence(output string) string {
 // closed for good (done) or leave a restart nothing to find (running).
 func (s *Server) recordMacPrepStage(ctx context.Context, runID uuid.UUID, detail string) string {
 	err := s.cfg.Store.SetRunStatusDetail(ctx, runID, detail)
-	if errors.Is(err, errors.ErrUnsupported) {
+	if errors.Is(err, errStoreUnsupported) {
 		return "the machine's preparation can't be recorded in this store, so the run was not started."
 	}
 	if err != nil {

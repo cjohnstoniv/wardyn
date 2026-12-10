@@ -70,7 +70,7 @@ func (s *Server) keptCopyOutRefusal(ctx context.Context, run types.AgentRun, pri
 		return keptCopyOutNotCut
 	}
 	switch stopped, err := s.cfg.Store.RunAgentStopped(ctx, run.ID); {
-	case errors.Is(err, errors.ErrUnsupported):
+	case errors.Is(err, errStoreUnsupported):
 		return ended
 	case err != nil:
 		return keptCopyOutUnreadable

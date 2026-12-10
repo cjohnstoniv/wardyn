@@ -21,6 +21,12 @@ import (
 // can shorten it.
 var heldWriteBound = store.RunWriteStatementTimeout + 5*time.Second
 
+// errStoreUnsupported is a store's answer to one of the run methods it cannot serve (SetRunFailureHint,
+// SetRunStatusDetail, SetRunSizing, KillRunAtLifetimeIf, RunAgentStopped, RunCapacity). Only a test double gives it:
+// PG serves all six. It is not errors.ErrUnsupported, which an errno such as ENOSYS or ENOTSUP also matches, so a
+// database error that carries one keeps its own answer.
+var errStoreUnsupported = errors.New("api: the store cannot serve this run method")
+
 // heldRead runs one read a holder of a run's lock makes, on heldStoreCallBound: the holder's context may have no
 // deadline (the completion watcher, a person's request, a sweep's tick), and the lock is released only when the
 // read returns.

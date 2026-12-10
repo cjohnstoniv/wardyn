@@ -110,7 +110,7 @@ func startWaitReasonLabel(reason string) string {
 
 // runStatusDetailWriter builds this run's runner.SandboxSpec.OnWaiting and the
 // closer that ends the last stretch it timed. A store that cannot record a
-// detail answers errors.ErrUnsupported to each write, which persistRunStatusDetail
+// detail answers errStoreUnsupported to each write, which persistRunStatusDetail
 // drops; the closer is always safe to call.
 //
 // One scoped UPDATE per CHANGE of reason. The driver already dedupes per pod,
