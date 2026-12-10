@@ -59,28 +59,16 @@ func refRulesetCheck(repo string, confined bool, detail string, err error) Setup
 // if a real install's brokered runs turn out to sit consistently deeper).
 const firstBrokeredRepoRunScan = 20
 
-// firstBrokeredRepoFromRuns is firstBrokeredRepo's fallback for the common
-// case its own doc describes: shipped policies template scope.repos: [], so
-// the repo actually brokered for a run usually comes from the run's declared
-// --repo / workspace repos at CREATE time instead (augmentGitBrokerGrants,
-// runs_create.go), unioned into the git-broker map only when the run also
-// held a github_token grant — never recorded back onto the policy.
+// firstBrokeredRepoFromRuns is firstBrokeredRepo's fallback for the common case its own doc describes: shipped policies template scope.repos: [], so the
+// repo actually brokered for a run usually comes from the run's declared --repo / workspace repos at CREATE time (augmentGitBrokerGrants,
+// runs_create.go), unioned into the git-broker map only when the run also held a github_token grant, never recorded back onto the policy.
 //
-// This mirrors that exact pair of facts on the most recent runs: a declared
-// repo Wardyn resolves as a github.com clone (gitBrokerKeyFromSlug), AND an
-// actual github_token grant on that run (its persisted CredentialGrant rows,
-// not guessed from Repo being non-empty). So it can't over-claim a repo that
-// was only ever cloned read-only with no credential at all — a run with no
-// repo, or a repo but no github grant, contributes nothing to the broker map
-// either, and is skipped here the same way.
-//
-// Only run.Repo (the legacy single-repo field) is scanned; a run brokered
-// purely through workspace_repos, with no legacy --repo, falls through to "".
-// Bounded to firstBrokeredRepoRunScan runs — at the SQL level when the store
-// is a store.Pager (indexed, newest-first), else in Go over the unbounded
-// (but still newest-first) List — so an install with a GitHub App configured
-// and a long run history that never touches GitHub can't turn this
-// (5-minute-cached) check into a store round trip per run.
+// It mirrors that pair of facts on the most recent runs: a declared repo Wardyn resolves as a github.com clone (gitBrokerKeyFromSlug), AND an actual
+// github_token grant on that run (its persisted CredentialGrant rows, not guessed from Repo being non-empty). So it can't over-claim a repo that was
+// only cloned read-only with no credential; a run with no repo, or a repo but no github grant, is skipped as the broker map skips it. Only run.Repo (the
+// legacy single-repo field) is scanned; a run brokered purely through workspace_repos falls through to "". Bounded to firstBrokeredRepoRunScan runs, at
+// the SQL level when the store is a store.Pager (indexed, newest-first), else in Go over the newest-first List, so a long run history that never touches
+// GitHub can't turn this (5-minute-cached) check into a store round trip per run.
 func (s *Server) firstBrokeredRepoFromRuns(ctx context.Context) string {
 	if s.cfg.Store == nil {
 		return ""
@@ -111,25 +99,16 @@ func (s *Server) firstBrokeredRepoFromRuns(ctx context.Context) string {
 	return ""
 }
 
-// scmProviderCheck grades the SCM credential posture against the safest-path
-// ladder (GitHub App > fine-grained PAT > deploy key > classic PAT/gh token >
-// personal SSH key). NEVER a gate: warn means "a safer option exists", not
-// "broken" — the configured lane still clones fine, and public repos need no
-// SCM credential at all. Grading:
-//   - GitHub App configured        -> ok   (brokered ≤1h scoped tokens; the only
-//     rung Wardyn itself can expire — nothing safer to recommend)
-//   - any ssh-key-<host> secret    -> warn (a STANDING key, held by the run's proxy,
-//     that Wardyn can neither scope nor expire; auto-used by every future SSH clone)
-//   - git-pat-<host> only          -> info (could already be a fine-grained
-//     rung-2 token — server-side we cannot tell it from a classic one, so no
-//     warn; the detail carries the upgrade hint instead)
-//   - nothing configured           -> info (+ posture-aware Fix when the host
-//     shows loose habits: gh CLI login, credential.helper store/cache,
-//     ~/.git-credentials, ~/.netrc)
+// scmProviderCheck grades the SCM credential posture against the safest-path ladder (GitHub App > fine-grained PAT > deploy key > classic PAT/gh token > personal SSH key). NEVER a
+// gate: warn means "a safer option exists", not "broken"; the configured lane still clones fine, and public repos need no SCM credential at all. It is a secret-NAME prefix scan, not
+// a grant-usage check (grants are per-run, not standing config); the <host-slug> convention (dots→hyphens, e.g. git-pat-github-com) is the contract the ScmProviderStep UI follows.
+// Grading:
+//   - GitHub App configured -> ok (brokered ≤1h scoped tokens; the only rung Wardyn itself can expire)
+//   - any ssh-key-<host> secret -> warn (a STANDING key, held by the run's proxy, that Wardyn can neither scope nor expire; auto-used by every future SSH clone)
+//   - git-pat-<host> only -> info (could already be a fine-grained rung-2 token; server-side we cannot tell it from a classic one, so no warn: the detail carries the upgrade
+//     hint)
+//   - nothing configured -> info (+ posture-aware Fix when the host shows loose habits: gh CLI login, credential.helper store/cache, ~/.git-credentials, ~/.netrc)
 //
-// a secret-NAME prefix scan, not a grant-usage check (grants are
-// per-run, not standing config) — the <host-slug> convention (dots→hyphens,
-// e.g. git-pat-github-com) is the contract the ScmProviderStep UI follows.
 // patResidencyNote is what the scm_provider row says about a stored PAT: the PAT broker (the default) sets it at
 // the proxy, and WARDYN_GIT_PAT_BROKER=off restores the in-sandbox lane where it is minted into the agent's process.
 func patResidencyNote(patBrokerOff bool) string {

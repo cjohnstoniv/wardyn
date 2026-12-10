@@ -3,21 +3,14 @@
 
 // GET /healthz and everything that exists only to answer it.
 //
-// Carved out of server.go by seam (file-size gate), not by behaviour: every
-// declaration below is byte-identical to its previous home. The seam is real
-// rather than convenient — the three ebpfGroundtruth* helpers, groundtruthKinds
-// and missingGroundtruthKinds have exactly one caller between them, which is
-// handleHealthz, and server.go's remaining job is the Config/Server wiring they
-// merely read.
+// Carved out of server.go by seam (file-size gate), not by behaviour: every declaration below is byte-identical to its previous home. The seam
+// is real: the three ebpfGroundtruth* helpers, groundtruthKinds and missingGroundtruthKinds have exactly one caller between them,
+// handleHealthz, and server.go's remaining job is the Config/Server wiring they merely read.
 //
-// The reason this handler earns its own file at all: /healthz is reachable
-// ANONYMOUSLY (routes.go, classAnonymous in authz_test.go's matrix), so every
-// field added here is a disclosure to an unauthenticated caller unless the
-// handler drops it for one, as it drops confinement_substrates and components
-// (healthzSignedIn); and the honesty rules the
-// eBPF verdict follows — "healthy" only while events actually arrive, never a
-// claim the stream cannot back — are easier to hold in one place than scattered
-// through the server's constructor.
+// /healthz is reachable ANONYMOUSLY (routes.go, classAnonymous in authz_test.go's matrix), so every field added here is a disclosure to an
+// unauthenticated caller unless the handler drops it for one, as it drops confinement_substrates and components (healthzSignedIn); and the
+// honesty rules the eBPF verdict follows ("healthy" only while events actually arrive, never a claim the stream cannot back) are easier to
+// hold in one place than scattered through the server's constructor.
 
 package api
 
@@ -354,29 +347,18 @@ var healthzStoreReadTimeout = 500 * time.Millisecond
 // still unavailable; with no reason, unavailable means no beat is on record here.
 const groundtruthBeatReadFailed = "Sensor heartbeat could not be read"
 
-// ebpfGroundtruthStatus reports the eBPF/Tetragon ground-truth stream's health
-// from the latest kernel.sensor.ping the sensor itself sent:
+// ebpfGroundtruthStatus reports the eBPF/Tetragon ground-truth stream's health from the latest kernel.sensor.ping the sensor itself sent:
 //
-//	unavailable — no heartbeat on record (no sensor configured on this host), or,
-//	              with reason groundtruthBeatReadFailed, no node row holds a
-//	              beat and the read failed
-//	degraded    — last heartbeat older than ebpfHeartbeatTTL (sensor stalled/dead)
-//	idle        — heartbeat fresh but observed_total==0: the sidecar process is
-//	              alive and reachable, yet has mapped ZERO kernel events (sensor
-//	              blind, or the run is genuinely quiet) — NOT proof of ground truth;
-//	              also fresh beats with counts whose node row shows no rise in
-//	              them on record (groundtruthNotYetKnown) or none within
-//	              store.GroundtruthEvidenceWindow (groundtruthNoRecentEvents)
-//	healthy     — heartbeat fresh AND its counts rose within the window (ground truth flowing)
+//	unavailable: no heartbeat on record (no sensor configured), or, with reason groundtruthBeatReadFailed, no node row holds a beat and the read failed
+//	degraded: last heartbeat older than ebpfHeartbeatTTL (sensor stalled/dead)
+//	idle: heartbeat fresh but observed_total==0 (sidecar alive, ZERO kernel events mapped: sensor blind or run quiet), NOT proof
+//	      of ground truth; also fresh beats with no count rise on record (groundtruthNotYetKnown) or none within
+//	      store.GroundtruthEvidenceWindow (groundtruthNoRecentEvents)
+//	healthy: heartbeat fresh AND its counts rose within the window (ground truth flowing)
 //
-// A live heartbeat alone only proves the sidecar PROCESS is alive; "healthy"
-// additionally requires observed kernel events, so the "we have eBPF ground
-// truth" overclaim is structurally impossible. last_heartbeat is the RFC3339
-// time of the most recent beat (omitted if none). dropped_total/observed_total/
-// dropped_unmapped are the sensor-reported counts carried on the heartbeat's
-// data (0 when absent); dropped_unmapped separates a blind sensor from a broken
-// correlation — see the idle branch. When no Store is wired (tests), reports
-// unavailable.
+// A live heartbeat alone only proves the sidecar PROCESS is alive; "healthy" additionally requires observed kernel events, so the
+// "we have eBPF ground truth" overclaim is structurally impossible. last_heartbeat is the RFC3339 time of the most recent beat
+// (omitted if none); the counts are sensor-reported (0 when absent), and dropped_unmapped separates a blind sensor from a broken correlation; with no Store wired it reports unavailable.
 func (s *Server) ebpfGroundtruthStatus(ctx context.Context) map[string]any {
 	out, _ := s.ebpfGroundtruthVerdict(ctx)
 	return out

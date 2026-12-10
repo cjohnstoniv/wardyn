@@ -3,25 +3,18 @@
 
 package api
 
-// The per-person Azure DevOps injection RESOLVE — the control-plane half of the
-// lane authorADOEntraInjection authors at dispatch (runs_dispatch_ado_inject.go).
+// The per-person Azure DevOps injection RESOLVE: the control-plane half of what authorADOEntraInjection authors at dispatch
+// (runs_dispatch_ado_inject.go). A separate file from handleInternalInjection, for resolveAWSSSOInjection's reason: this arm re-derives
+// an identity, compares it against a snapshot and redeems a rotating credential, none of which the generic sink does.
 //
-// A separate file from handleInternalInjection for resolveAWSSSOInjection's
-// reason: this arm re-derives an identity, compares it against a snapshot and
-// redeems a rotating credential, none of which the generic sink does.
+// THE RULE IT ENFORCES is the AWS lane's, restated for a forge: a resolve may refresh credential MATERIAL; it must never re-authorize the
+// run against a different person, provider row, organisation, tenant, application, token mode or capability set than the one it was
+// dispatched with.
 //
-// THE RULE IT ENFORCES is the AWS lane's, restated for a forge: a resolve may
-// refresh credential MATERIAL; it must never re-authorize the run against a
-// different person, provider row, organisation, tenant, application, token mode
-// or capability set than the one it was dispatched with.
-//
-// WHAT IT DOES NOT CLAIM. The access token it returns carries every scope the
-// person consented to, whatever this run was granted (measured; see
-// RedeemADOEntraAccess). It is not narrowed and nothing here says it is. What
-// holds the run to its capabilities is the proxy's capability check; what this
-// file records is the GRANTED scope string the authority reported, because a
-// token is opaque, must never be parsed, and that string is the only honest
-// evidence of what the credential can do.
+// WHAT IT DOES NOT CLAIM. The access token it returns carries every scope the person consented to, whatever this run was granted (see
+// RedeemADOEntraAccess); it is not narrowed. The proxy's capability check holds the run to its capabilities. This file records the
+// GRANTED scope string the authority reported, since a token is opaque, must never be parsed, and that string is the only honest evidence
+// of what it can do.
 
 import (
 	"context"
@@ -80,21 +73,16 @@ const adoEntraAccessReuseMargin = 10 * time.Minute
 // docs/AUDIT-ACTIONS.md state it.
 const adoEntraAccessCacheTTL = time.Hour
 
-// adoEntraAccessCache holds the last access token minted per person, row,
-// application and requested scope set.
+// adoEntraAccessCache holds the last access token minted per person, row, application and requested scope set.
 //
-// It exists because one run's sidecar resolves ONE GRANT PER HOST (a dozen of
-// them) at boot and again near every expiry, and every uncached resolve is a
-// redemption that ROTATES the person's refresh token. A dozen rotations of one
-// person's credential in a second is a dozen chances for a persist to fail
-// after the authority has already spent the old token. The token is already
-// masked process-wide by RedeemADOEntraAccess, so holding it here adds no new
-// rendering to protect.
+// It exists because one run's sidecar resolves ONE GRANT PER HOST (a dozen of them) at boot and again near every expiry,
+// and every uncached resolve is a redemption that ROTATES the person's refresh token: a dozen rotations in a second is a
+// dozen chances for a persist to fail after the authority has already spent the old token. The token is already masked
+// process-wide by RedeemADOEntraAccess, so holding it here adds nothing to protect.
 //
-// Process-local. More than one replica may serve one person (WARDYN_HA), and a
-// sign-in deleted or replaced on another replica is forgotten only there, so a
-// hit is served only while the stored sign-in is still the revision the token
-// was redeemed from (adoEntraAccessFor).
+// Process-local. More than one replica may serve one person (WARDYN_HA), and a sign-in deleted or replaced on another
+// replica is forgotten only there, so a hit is served only while the stored sign-in is still the revision the token was
+// redeemed from (adoEntraAccessFor).
 type adoEntraAccessCache struct {
 	mu sync.Mutex
 	m  map[string]adoEntraCached
@@ -217,24 +205,17 @@ func (s *Server) adoRequestScopes(ctx context.Context, cfg ADOEntraConfig, owner
 	return out
 }
 
-// resolveADOInjection is the per-person Azure DevOps arm of
-// handleInternalInjection. handled=false means this grant is not ours and the
-// generic path must run; handled=true means a response has been written.
+// resolveADOInjection is the per-person Azure DevOps arm of handleInternalInjection. handled=false means this grant is not ours and
+// the generic path must run; handled=true means a response has been written.
 //
-// The order is the order the checks MUST run in:
-//
-//  1. the grant's own dispatch-time SNAPSHOT, read from the grant (never the
-//     minted rule, which carries no identity);
-//  2. the snapshot's owner must be the run token's own subject — a grant naming
-//     anyone else, however it was authored, resolves nothing;
-//  3. every snapshot field re-derived from the LIVE provider row and required
-//     equal;
-//  4. the host pinned to the snapshot's own organisation's host set;
-//  5. the app registration the redemption would use required to be the one the
-//     snapshot names;
-//  6. redeem, classify any failure, and record the GRANTED scope string — or,
-//     for a minted_pat run, hand out its personal access token
-//     (resolveADORunPAT).
+// The checks MUST run in this order:
+//  1. read the grant's own dispatch-time SNAPSHOT (never the minted rule, which carries no identity);
+//  2. the snapshot's owner must be the run token's own subject: a grant naming anyone else resolves nothing;
+//  3. every snapshot field is re-derived from the LIVE provider row and required equal;
+//  4. the host is pinned to the snapshot's own organisation's host set;
+//  5. the app registration the redemption would use must be the one the snapshot names;
+//  6. redeem, classify any failure, and record the GRANTED scope string, or for a minted_pat run hand out its personal access
+//     token (resolveADORunPAT).
 func (s *Server) resolveADOInjection(w http.ResponseWriter, r *http.Request,
 	claims *identity.Claims, minted broker.Minted, grantID uuid.UUID,
 ) bool {

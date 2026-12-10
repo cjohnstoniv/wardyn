@@ -114,50 +114,34 @@ func (s *Server) modelProviderEgress(ceiling types.RunPolicySpec) []string {
 	return out
 }
 
-// isModelProviderHost reports whether h is an LLM model-provider host by the
-// anthropic/openai convention. Extracted from modelProviderEgress's own loop so
-// a REJECT guard (denyAlwaysReject, approvals.go) can test the CANDIDATE rather
-// than test membership in this function's OUTPUT — the difference between the
-// guard working and silently not firing.
+// isModelProviderHost reports whether h is an LLM model-provider host by the anthropic/openai convention. Extracted from
+// modelProviderEgress's own loop so a REJECT guard (denyAlwaysReject, approvals.go) can test the CANDIDATE rather than test membership in
+// this function's OUTPUT, the difference between the guard working and silently not firing.
 //
-// modelProviderEgress returns ceiling entries VERBATIM, and a ceiling entry may
-// be the wildcard "*.anthropic.com" as readily as "api.anthropic.com". A deny
-// candidate, by contrast, is always a concrete host — hostrules.ValidApprovedHost
-// admits no wildcards. So on a wildcard-only ceiling "api.anthropic.com" is not
-// a member of {"*.anthropic.com"}, a membership test would accept the deny, and
-// the workspace's credential injection would be permanently bricked. A guard
-// whose firing depends on deployment config is worse than one uniformly absent.
+// modelProviderEgress returns ceiling entries VERBATIM, and a ceiling entry may be the wildcard "*.anthropic.com" as readily as
+// "api.anthropic.com". A deny candidate, by contrast, is always a concrete host (hostrules.ValidApprovedHost admits no wildcards). So on
+// a wildcard-only ceiling "api.anthropic.com" is not a member of {"*.anthropic.com"}, a membership test would accept the deny, and the
+// workspace's credential injection would be permanently bricked. A guard whose firing depends on deployment config is worse than one
+// uniformly absent.
 //
-// The suffix match is loose — it also matches evilanthropic.com. For a REJECT
-// guard loose is the fail-CLOSED direction; for modelProviderEgress it only ever
-// filters hosts the OPERATOR already put in their own ceiling.
+// The suffix match is loose (it also matches evilanthropic.com). For a REJECT guard loose is the fail-CLOSED direction; for
+// modelProviderEgress it only filters hosts the OPERATOR already put in their own ceiling.
 func (s *Server) isModelProviderHost(h string) bool {
 	hl := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))
 	return strings.HasSuffix(hl, "anthropic.com") || hl == "api.openai.com"
 }
 
-// modelServingHosts is the ONE answer to "does this host serve a model on this
-// deployment", for every reject and skip decision that needs it: the vendor
-// hosts (isModelProviderHost) and EVERY model provider row in sc — its own host
-// (providerHost: a custom endpoint or route-through gateway's base URL, else
-// the vendor's) and, for a Bedrock row, its runtime and control hosts for its
-// region — whether or not the row is on or chosen by the run.
+// modelServingHosts is the ONE answer to "does this host serve a model on this deployment", for every reject and skip decision that needs it: the vendor hosts
+// (isModelProviderHost) and EVERY model provider row in sc, its own host (providerHost: a custom endpoint or route-through gateway's base URL, else the vendor's) and, for a
+// Bedrock row, its runtime and control hosts for its region, whether or not the row is on or chosen by the run.
 //
-// It is a SECOND predicate rather than a widening of isModelProviderHost on
-// purpose. isModelProviderHost also gates an ACCEPT: inline_policy.go's 6c
-// own-key arm admits a member's OWN api_key secret with no operator eligible-grant
-// pairing whenever the paired host is a model-provider host. Widening that
-// predicate would hand every host here a new unpaired-grant accept as a side
-// effect of fixing a deny guard. The reject direction is where these hosts
-// belong: each carries proxy-side credential injection, which is exactly the
-// "proxy-side credential injection refuses a denied host" failure
-// denyAlwaysReject exists to prevent.
+// It is a SECOND predicate rather than a widening of isModelProviderHost on purpose. isModelProviderHost also gates an ACCEPT: inline_policy.go's 6c own-key arm admits a
+// member's OWN api_key secret with no operator eligible-grant pairing whenever the paired host is a model-provider host. Widening that predicate would hand every host here a new
+// unpaired-grant accept as a side effect of fixing a deny guard. The reject direction is where these hosts belong: each carries proxy-side credential injection, which is what
+// denyAlwaysReject exists to protect.
 //
-// Its callers, grep-checkable: denyAlwaysReject (approvals_writeback.go),
-// planArtifactRedirect's To-host veto (artifact_redirect.go), the integration
-// requirement's credential skip (applyIntegrationRequirement), the provider
-// path's strip (dropLegacyModelInjections) and the integration write's refusal
-// (handlePutIntegration).
+// Its callers, grep-checkable: denyAlwaysReject (approvals_writeback.go), planArtifactRedirect's To-host veto (artifact_redirect.go), the integration requirement's credential
+// skip (applyIntegrationRequirement), the provider path's strip (dropLegacyModelInjections) and the integration write's refusal (handlePutIntegration).
 func (s *Server) modelServingHosts(sc types.SiteConfig) func(string) bool {
 	hosts := modelProviderRowHosts(sc)
 	return func(h string) bool {

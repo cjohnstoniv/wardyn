@@ -96,20 +96,14 @@ func oidcRoleFromContext(ctx context.Context) string {
 	return r
 }
 
-// oidcGroupsCtxKey carries the login-time group snapshot of the same verified
-// OIDC session (oidc.Session.Groups), published by humanOrAdminAuth next to the
-// principal/email/role and for the same reason those keys exist: the auth
-// middleware stays the single place that trusts the oidc package. It is what a
-// `group`-subject capability grant matches against — see capabilities.go.
+// oidcGroupsCtxKey carries the login-time group snapshot of the same verified OIDC session (oidc.Session.Groups), published by
+// humanOrAdminAuth next to the principal/email/role and for the same reason those keys exist: the auth middleware stays the single
+// place that trusts the oidc package. It is what a `group`-subject capability grant matches against (see capabilities.go).
 //
-// Nil and empty are different (see oidc.GroupsFromContext). Empty: the IdP sent
-// no usable group identity, and group grants genuinely do not apply. Nil:
-// either there is no SSO session at all, or the human holds a PRE-0.6 cookie
-// that predates the field. A caller that already knows a session is present
-// must read nil as "snapshot unavailable, re-login required" and surface it as
-// groups_snapshot_stale — never as "this human has no groups", which would
-// silently withhold every group grant they hold and be unexplainable from the
-// admin side.
+// Nil and empty are different (see oidc.GroupsFromContext). Empty: the IdP sent no usable group identity, and group grants genuinely
+// do not apply. Nil: either there is no SSO session at all, or the human holds a PRE-0.6 cookie that predates the field. A caller
+// that already knows a session is present must read nil as "snapshot unavailable, re-login required" and surface it as
+// groups_snapshot_stale, never as "this human has no groups", which would silently withhold every group grant they hold.
 type oidcGroupsCtxKey struct{}
 
 func withOIDCGroups(ctx context.Context, groups []string) context.Context {
@@ -121,21 +115,16 @@ func oidcGroupsFromContext(ctx context.Context) []string {
 	return g
 }
 
-// oidcGroupsTruncatedCtxKey carries the truncation bit of that same
-// snapshot: sessionGroups sorts the group union and drops the
-// alphabetically-last entries once it hits the cookie byte cap, so a human in
-// enough groups holds a snapshot that is present, non-nil, and INCOMPLETE.
+// oidcGroupsTruncatedCtxKey carries the truncation bit of that same snapshot: sessionGroups sorts the group union and drops the
+// alphabetically-last entries once it hits the cookie byte cap, so a human in enough groups holds a snapshot that is present,
+// non-nil, and INCOMPLETE.
 //
-// A truncated snapshot is exactly as unanswerable as a nil one and every group
-// -scoped decision must treat it that way. It matters most at the governance
-// ceiling: a member whose walling group fell off the cap would resolve to the
-// DEPLOYMENT ceiling with no refusal and no audit line — the tier simply
-// evaporates. It rides beside the snapshot rather than inside it because the
-// snapshot's own type has no room for "and there were more".
+// A truncated snapshot is exactly as unanswerable as a nil one and every group-scoped decision must treat it that way. It matters
+// most at the governance ceiling: a member whose walling group fell off the cap would resolve to the DEPLOYMENT ceiling with no
+// refusal and no audit line. It rides beside the snapshot because the snapshot's own type has no room for "and there were more".
 //
-// Published by BOTH auth branches through withHumanIdentity: the SSO branch
-// from the cookie's own bit, the api-token branch from the column stamped at
-// mint (a NULL there — a pre-0.7 token — counts as TRUE, fail-closed).
+// Published by BOTH auth branches through withHumanIdentity: the SSO branch from the cookie's own bit, the api-token branch from the
+// column stamped at mint (a NULL there, a pre-0.7 token, counts as TRUE, fail-closed).
 type oidcGroupsTruncatedCtxKey struct{}
 
 func withOIDCGroupsTruncated(ctx context.Context, truncated bool) context.Context {
@@ -163,25 +152,18 @@ func oidcExpiryFromContext(ctx context.Context) time.Time {
 	return t
 }
 
-// withHumanIdentity publishes the six keys that TOGETHER describe an
-// authenticated human: who they are (sub), the email an admin may have written
-// a grant against, the role isOperator gates on, their user type, the group
-// snapshot the capability resolver matches, and whether that snapshot is
-// COMPLETE. It exists so the SSO-session branch and the api-token branch of
-// humanOrAdminAuth cannot DRIFT: an identity key added to one path and
-// forgotten on the other is exactly how a token would silently resolve to a
-// different permission set than the session that minted it — and for a DENY
-// grant, silently resolving to "no match" is a breach, not a degradation. Both
-// branches call this and nothing else.
+// withHumanIdentity publishes the six keys that TOGETHER describe an authenticated human: who they are (sub), the email an admin may
+// have written a grant against, the role isOperator gates on, their user type, the group snapshot the capability resolver matches,
+// and whether that snapshot is COMPLETE. It exists so the SSO-session branch and the api-token branch of humanOrAdminAuth cannot
+// DRIFT: an identity key added to one path and forgotten on the other would resolve a token to a different permission set than the
+// session that minted it, and for a DENY grant, resolving to "no match" is a breach, not a degradation. Both branches call this and
+// nothing else.
 //
-// groupsTruncated is a parameter rather than something derived from groups
-// because it CANNOT be derived: a truncated snapshot and a complete one are
-// both non-nil slices of plausible group names. Only the minting side knows,
-// which is why it is stamped into the cookie and into the token row.
+// groupsTruncated is a parameter because it CANNOT be derived from groups: a truncated snapshot and a complete one are both non-nil
+// slices of plausible group names. Only the minting side knows, which is why it is stamped into the cookie and the token row.
 //
-// Session EXPIRY is deliberately NOT here. It is a property of a cookie, not of
-// an identity: an api token has no session to expire, so the key stays zero for
-// one and is set by the SSO branch alone (see oidcExpiryCtxKey).
+// Session EXPIRY is deliberately NOT here. It is a property of a cookie, not of an identity: an api token has no session to expire,
+// so the key stays zero for one and is set by the SSO branch alone (see oidcExpiryCtxKey).
 func withHumanIdentity(ctx context.Context, sub, email, role, userType string, groups []string, groupsTruncated bool) context.Context {
 	ctx = withOIDCHuman(ctx, sub)
 	ctx = withOIDCEmail(ctx, email)

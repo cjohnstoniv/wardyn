@@ -272,47 +272,17 @@ func (s *Server) resolveRunPolicyFacts(ctx context.Context, r *http.Request, req
 	var envWarns []string
 	source.knobs.step(deploymentProvenance, &spec, func() { spec, envWarns = s.boundEnvSecretPosture(ctx, r, spec, dryRun) })
 	storedWarns = append(storedWarns, envWarns...)
-	// The central escape: a stored policy row is admin-authored CONTENT,
-	// but ANY signed-in caller may put one on their own run (policy_id is
-	// open until an admin enforces the `policy` kind, and it has to stay that
-	// way by default — gating it removes a legitimate feature and pushes
-	// members onto hand-authored inline specs). So a member
-	// selecting a wide row got a wide run, entirely past the clamp their own
-	// inline_policy would have hit. One rule falls out: member-selected content
-	// is bounded by the member's ceiling whether it arrived as a body or as a
-	// row id.
-	//
-	// Scoped to policyID != nil && ceiling.Profile != nil, and both halves are
-	// load-bearing:
-	//
-	//   - policyID != nil: the no-policy default is already the ceiling itself
-	//     (resolvePolicy above), and clamping a spec against itself is at best a
-	//     no-op and at worst order-dependent — composer.Clamp is not a lattice
-	//     meet.
-	//   - Profile != nil: the UNCONDITIONAL variant is deliberately not chosen.
-	//     Stored policies are routinely wider than a minimal DefaultPolicy, so
-	//     clamping every member's selection to it would shred deployments that
-	//     have never heard of this feature. The clamp fires exactly when an
-	//     admin has DECLARED this principal's ceiling. The residual is named and
-	//     accepted: an unassigned member still selects stored rows unclamped,
-	//     which is today's behaviour, and the deployment-wide opt-in is an
-	//     `all`-subject assignment.
-	//
-	// The FULL member pipeline, never Clamp alone: clampGrants BOUNDS a grant by
-	// the ceiling entry whose pairing it names, but it does not GATE on the
-	// pairing — an unpaired grant is kept (bounded by the strictest same-kind
-	// entry) rather than dropped. So a Clamp-only stored branch would hand a
-	// member every operator-secret pairing the row happened to carry — the "one
-	// rule whether body or row id" claim would be false at exactly the
-	// grant-bearing rows, which are the ones that matter. Dropping the unlisted
-	// pairing is filterUserGrants' job, stage 2.
-	//
-	// The person's New Run edits do not change which spec is clamped as a whole:
-	// wherever that is not the rule (the no-policy default, which IS the ceiling,
-	// and a stored row with no declared profile), only the additions are bounded
-	// (boundOverrideAdds). Clamping the default as a whole would drop the
-	// operator's workspace_mounts and onboarded workspace_repos for a person who
-	// only narrowed something.
+	// The central escape: a stored policy row is admin-authored CONTENT, but ANY signed-in caller may put one on their own run (policy_id stays open by default until an admin
+	// enforces the `policy` kind: gating it removes a legitimate feature). A member selecting a wide row would otherwise get a wide run, past the clamp their own inline_policy would
+	// hit. One rule falls out: member-selected content is bounded by the member's ceiling whether it arrived as a body or as a row id.
+	// Scoped to policyID != nil && ceiling.Unit != nil, and both halves are load-bearing. policyID != nil: the no-policy default is already the ceiling itself (resolvePolicy above),
+	// and clamping a spec against itself is at best a no-op and at worst order-dependent (composer.Clamp is not a lattice meet). A declared ceiling: the UNCONDITIONAL variant is
+	// deliberately not chosen, since clamping every selection to a minimal DefaultPolicy would shred deployments that never heard of this feature. The residual is accepted: an
+	// unassigned member still selects stored rows unclamped, and the deployment-wide opt-in is an `all`-subject assignment.
+	// The FULL member pipeline, never Clamp alone: clampGrants BOUNDS a grant by the ceiling entry whose pairing it names but does not GATE on the pairing (an unpaired grant is
+	// kept), so a Clamp-only stored branch would hand a member every operator-secret pairing the row carried. Dropping the unlisted pairing is filterUserGrants' job, stage 2.
+	// Where the whole-spec clamp is not the rule (the no-policy default, which IS the ceiling, and a stored row with no declared profile), only the New Run additions are bounded
+	// (boundOverrideAdds): clamping the default as a whole would drop the operator's workspace_mounts and workspace_repos.
 	if !s.runUngoverned(r.Context()) {
 		var warns []string
 		source.knobs.step(ceiling.provenance(), &spec, func() {
