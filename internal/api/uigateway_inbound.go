@@ -59,8 +59,9 @@ const (
 	inboundRunBurst         = 2 * inboundRunRatePerSec
 	inboundCallerRatePerSec = 50.0
 	inboundCallerBurst      = 100.0
-	// maxInboundEntries bounds each of uiInboundState's two bucket maps; past it a map is pruned wholesale. The
-	// worst case is one fresh bucket per live caller. The sessions map sheds only its expired entries (pruneStale).
+	// maxInboundEntries bounds each of uiInboundState's two bucket maps; past it a new key first sheds the
+	// buckets that have refilled to full (pruneBuckets); if all of them are spent it drops the one closest to
+	// refilled. The sessions map sheds only its expired entries (pruneStale).
 	maxInboundEntries = 1024
 	// inboundReadmitTimeout bounds one re-admission of an inbound-token stream, and the refusal row its close
 	// writes after (watchInboundStream).
@@ -242,6 +243,29 @@ func (st *uiInboundState) remember(key string, sess uiSession, now time.Time, ge
 	st.sessions[key] = inboundCached{sess: sess, at: now}
 }
 
+// pruneBuckets sheds the buckets of m that would be full again at now, which a new bucket equals, so dropping one
+// changes no caller's limit. If every bucket is still spent and m is still over the cap, it drops the one closest
+// to refilled, and no other: that one caller is handed a fresh bucket, where the others keep theirs. Callers hold
+// the state's lock.
+func pruneBuckets[K comparable](m map[K]*inboundBucket, now time.Time, rate, burst float64) {
+	var fullest K
+	var most float64
+	kept := false
+	for k, b := range m {
+		t := b.tokens + now.Sub(b.last).Seconds()*rate
+		if t >= burst {
+			delete(m, k)
+			continue
+		}
+		if !kept || t > most {
+			fullest, most, kept = k, t, true
+		}
+	}
+	if len(m) > maxInboundEntries {
+		delete(m, fullest)
+	}
+}
+
 // refill is k's bucket in *m, full and new when it has none, topped up to now.
 func refill[K comparable](m *map[K]*inboundBucket, k K, now time.Time, rate, burst float64) *inboundBucket {
 	b := (*m)[k]
@@ -249,7 +273,7 @@ func refill[K comparable](m *map[K]*inboundBucket, k K, now time.Time, rate, bur
 		if *m == nil {
 			*m = map[K]*inboundBucket{}
 		} else if len(*m) > maxInboundEntries {
-			clear(*m)
+			pruneBuckets(*m, now, rate, burst)
 		}
 		b = &inboundBucket{tokens: burst, last: now}
 		(*m)[k] = b

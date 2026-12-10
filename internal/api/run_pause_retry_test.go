@@ -276,3 +276,29 @@ func TestMarkPresent_ASlowFailedThawStillHoldsTheNextInput(t *testing.T) {
 		t.Fatalf("%d attempts after the backoff passed; want 2", rn.attempts())
 	}
 }
+
+// Past the map's bound a failed thaw's backoff is dropped once it is a stamp window past due, and one still
+// waiting, or only just due, stays.
+func TestThawFailed_PastTheBoundOnlyLongDueBackoffsGo(t *testing.T) {
+	c := &pauseClocks{}
+	now := time.Now()
+	c.thawRetry = map[uuid.UUID]thawBackoff{}
+	waiting, recent, old := uuid.New(), uuid.New(), uuid.New()
+	c.thawRetry[waiting] = thawBackoff{next: now.Add(time.Second), wait: time.Second}
+	c.thawRetry[recent] = thawBackoff{next: now.Add(-(presenceStampEvery - time.Second)), wait: time.Second}
+	c.thawRetry[old] = thawBackoff{next: now.Add(-presenceStampEvery), wait: time.Second}
+	for range debounceMapSoft {
+		c.thawRetry[uuid.New()] = thawBackoff{next: now, wait: time.Second}
+	}
+
+	c.thawFailed(uuid.New(), now)
+	if pending, hold := c.thawGate(waiting, now); !pending || !hold {
+		t.Errorf("a backoff still waiting = pending %v, hold %v after the map passed its bound, want both", pending, hold)
+	}
+	if _, ok := c.thawRetry[recent]; !ok {
+		t.Error("a backoff due under a window ago was dropped")
+	}
+	if _, ok := c.thawRetry[old]; ok {
+		t.Error("a backoff due a full window ago survived the sweep")
+	}
+}
