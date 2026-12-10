@@ -1,44 +1,18 @@
 // Copyright 2025 The Wardyn Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// POST /drives/{id}/reclaim — the one verb in the product that DESTROYS a
-// member's stored bytes.
+// POST /drives/{id}/reclaim — the one verb in the product that DESTROYS a member's stored bytes.
+// It exists because deleting a drive left the volume or claim on the substrate with nothing able to
+// name it afterwards (#166). Four rails, each load-bearing:
 //
-// Its own file rather than a ninth handler in user_drives.go, for the reason
-// user_drives_preview.go is its own file: that one is at the 1000-line ceiling
-// scripts/check-file-size.sh holds, and the allowlist is for pre-existing files
-// only. The seam is also the right one — everything here is the destroy path
-// and its refusals, and nothing else in the family shares them.
+//  1. On Kubernetes wardynd does not hold the verb unless an operator grants it: the chart's Role adds
+//     `delete` on persistentvolumeclaims only under `drives.reclaim.enabled`
+//     (deploy/helm/wardyn/templates/rbac.yaml), so a stock install gets the apiserver's own 403.
+//  2. SUPER-ADMIN ONLY, like every /drives route and sharper: this one is irreversible.
+//  3. A `drive.reclaim` audit row per attempt (success, refusal, failure) naming drive, person, backend, object and outcome; the row it describes is gone from the database too.
+//  4. NO CONSOLE BUTTON: a destructive confirmation is a screen with no approved mock (docs/design/CONSOLE-RULES.md).
 //
-// WHY A VERB EXISTS AT ALL. Deleting a drive removed its row and left the
-// volume or the claim on the substrate with nothing in the product able to name
-// it afterwards, so the storage a departing person left behind was reclaimed by
-// hand off a `POST /drives/preview` answer or not at all (#166). The verb takes
-// the guess out of it.
-//
-// WHY IT IS FENCED THE WAY IT IS. Four rails, and each one is load-bearing:
-//
-//  1. On Kubernetes wardynd does not even hold the verb unless an operator
-//     grants it: the chart's Role carries `persistentvolumeclaims: [get,
-//     create]` and adds `delete` only under `drives.reclaim.enabled`
-//     (deploy/helm/wardyn/templates/rbac.yaml), so a stock install answers the
-//     apiserver's own 403 underneath everything below.
-//  2. SUPER-ADMIN ONLY, like every other /drives route and for a sharper
-//     reason: this one is irreversible.
-//  3. A `drive.reclaim` audit row per attempt — success, refusal and failure
-//     alike — naming the drive, the person, the backend, the object and what
-//     happened to it. A destructive act with no durable record of WHICH bytes
-//     went is not auditable after the fact, because the row it describes is
-//     gone from the database too.
-//  4. NO CONSOLE BUTTON. A destructive confirmation is a screen, and this one
-//     has no approved mock (docs/design/CONSOLE-RULES.md's mock-first rule), so
-//     the surface is the API and the CLI.
-//
-// The org switch (`storage.user_drive.disabled`) is deliberately NOT a gate
-// here, unlike on every mount-shaped surface in this family. Turning drives off
-// deployment-wide is exactly when an operator needs to clean the objects up,
-// and a switch that blocked the cleanup would strand the bytes it was flipped
-// to stop using.
+// The org switch (`storage.user_drive.disabled`) is deliberately NOT a gate: turning drives off is when an operator must clean up.
 package api
 
 import (
@@ -134,22 +108,16 @@ const (
 // object write.
 const driveReclaimTimeout = 30 * time.Second
 
-// handleReclaimUserDrive destroys the storage object one allocation resolved
-// to, and records what it destroyed. 200 with the outcome, or:
+// handleReclaimUserDrive destroys the storage object one allocation resolved to, and records
+// what it destroyed. 200 with the outcome, or:
 //
-//	400  the request cannot name an object (a bad subject, a tier that has no
-//	     single object, a home the drive's template cannot derive)
+//	400  the request cannot name an object (bad subject, tier with no single object, underivable home)
 //	404  no such drive
-//	409  one of the person's runs is starting, a run that has not ended holds the
-//	     object, another reclaim of it started less than a minute ago, or the
-//	     substrate refused: the object is not this drive's, a reclaim is already
-//	     in flight, or a run still holds it
+//	409  one of the person's runs is starting, a run that has not ended holds the object,
+//	     another reclaim started under a minute ago, or the substrate refused
 //	422  this drive's backend allocates nothing this deployment may destroy
 //	501  the wired runner cannot reclaim at all
 //	500  anything else; the object stays fenced until a later reclaim answers
-//	     deleted or already_absent once the substrate was asked, and when a
-//	     settle of the claim failed (user_drive_reclaim_failed, "the reclaim's
-//	     mark on the object could not be updated")
 //
 // operatorOnly (routes.go).
 func (s *Server) handleReclaimUserDrive(w http.ResponseWriter, r *http.Request) {
@@ -237,22 +205,17 @@ func (s *Server) handleReclaimUserDrive(w http.ResponseWriter, r *http.Request) 
 	s.reclaimFenced(w, r, fs, reclaimer, d, g, object, homeSubject)
 }
 
-// driveReclaimableHere answers whether THIS deployment may destroy anything for
-// THIS drive's backend, before a subject is ever resolved. Empty msg is yes.
+// driveReclaimableHere answers whether THIS deployment may destroy anything for THIS drive's
+// backend, before a subject is ever resolved. Empty msg is yes. Two refusals, the first matters most:
 //
-// Two refusals, and the first is the one that matters most:
-//
-//   - A SHARE backend allocates nothing. A host_path home is a directory inside
-//     a tree the operator mounted and named, and a k8s_pvc_static claim is an
-//     admin's pre-provisioned handle on a real corporate export — Wardyn
-//     created neither and must delete neither. There is no recursive delete in
-//     this product, at any privilege, for any backend, and this is where that
-//     is enforced rather than merely intended.
-//   - A backend this deployment does not dispatch to has no substrate here to
-//     ask. The same check the run path makes (DriveBackend.RunnerTarget), for
-//     the same reason: a k8s drive on a Docker install names an object no local
-//     daemon has ever heard of, and the honest answer is "not here", never a
-//     delete aimed at a name that might match something else.
+//   - A SHARE backend allocates nothing. A host_path home is a directory inside a tree the operator
+//     mounted and named, and a k8s_pvc_static claim is an admin's pre-provisioned handle on a real
+//     corporate export: Wardyn created neither and must delete neither. There is no recursive delete
+//     in this product, at any privilege, for any backend, and this is where that is enforced.
+//   - A backend this deployment does not dispatch to has no substrate here to ask (the same check as
+//     the run path, DriveBackend.RunnerTarget): a k8s drive on a Docker install names an object no
+//     local daemon has heard of, and the honest answer is "not here", never a delete aimed at a
+//     name that might match something else.
 func driveReclaimableHere(d types.UserDrive, runnerTarget string) (int, string) {
 	if d.Backend.Kind() != types.DriveKindManaged {
 		return http.StatusUnprocessableEntity, "this drive's storage is not Wardyn's to destroy: a " +
@@ -266,36 +229,18 @@ func driveReclaimableHere(d types.UserDrive, runnerTarget string) (int, string) 
 	return 0, ""
 }
 
-// driveReclaimObject derives the object name one allocation resolved to, which
-// is the string the substrate is then asked to destroy. Empty msg is success.
-//
-// THE HOME OVERRIDE IS THE WHOLE DIFFICULTY. An object name is
-// `wardyn-drive-<slug>-<home>`, and the home is either derived from the person
-// (the drive's template) or PINNED on their allocation (`home_override`) — so
-// deriving one without reading the other names a different object, and this is
-// the one caller where naming the wrong object destroys somebody's work.
-//
-// The grants read is therefore FAIL-CLOSED: a read error is a 500, never a
-// fall-through to the template's answer. "I could not find out whether a
-// directory name was pinned" must never become "there wasn't one".
-//
-// A MISSING allocation is not an error, and that is the case the verb exists
-// for: offboarding deletes the allocation (`drive.grant.delete`) and leaves the
-// object behind, so by the time anyone reclaims it the row is routinely gone.
-// What that costs is stated rather than hidden — with the allocation gone, a
-// PINNED home cannot be recovered from the database and the derived name is the
-// template's. docs/OPERATIONS.md's runbook says to reclaim BEFORE deleting the
-// allocation for exactly that reason, and the object name the response and the
-// audit row carry is what an operator checks against the preview.
-// Two distinct causes (#656 slice 2 review round: they used to share
-// user_drive_reclaim_failed) — a store read failure, and the home name
-// itself failing to resolve.
-//
-// homeSubject is the operator's home_subject: the sign-in subject the run derived
-// the home and the object's label from. The allocation is still found by g's own
-// (subject_type, subject) key. Without it the key stands in for the sign-in
-// subject, which an allocation found under it must bear out
-// (driveReclaimKeyIsSignIn); the subject actually used is returned.
+// driveReclaimObject derives the object name one allocation resolved to, which is the string the
+// substrate is then asked to destroy. Empty msg is success. THE HOME OVERRIDE IS THE WHOLE DIFFICULTY:
+// the name is `wardyn-drive-<slug>-<home>`, and the home is either derived from the person (the
+// drive's template) or PINNED on their allocation (`home_override`), so deriving one without reading
+// the other names a different object, and this is the caller where that destroys somebody's work.
+// The grants read is therefore FAIL-CLOSED: a read error is a 500, never a fall-through to the template.
+// A MISSING allocation is not an error: offboarding deletes it (`drive.grant.delete`) and leaves the
+// object, so a PINNED home cannot then be recovered and the derived name is the template's
+// (docs/OPERATIONS.md's runbook says to reclaim BEFORE deleting the allocation). A store read failure
+// and a home name that fails to resolve are distinct reasons. homeSubject is the operator's home_subject:
+// the sign-in subject the run derived the home from; the allocation is still found by g's own
+// (subject_type, subject) key, which must bear it out (driveReclaimKeyIsSignIn); the subject used is returned.
 func (s *Server) driveReclaimObject(ctx context.Context, d types.UserDrive, g types.UserDriveGrant, homeSubject string) (object, used string, code int, reason, msg string) {
 	grants, err := s.cfg.Store.ListUserDriveGrants(ctx)
 	if err != nil {
@@ -364,19 +309,13 @@ func driveHomeOf(object string, d types.UserDrive) string {
 	return ""
 }
 
-// auditDriveReclaim writes the `drive.reclaim` row — on every attempt, not only
-// the ones that destroyed something.
-//
-// A REFUSED reclaim is as much a governance fact as a successful one: it is a
-// super-admin asking for a named person's storage to be destroyed, and the row
-// is what says whether it was. Recording only successes would leave the one
-// case an incident review cares about — somebody tried, repeatedly, and the
-// substrate said no — invisible.
-//
-// The fields mirror `drive.grant.delete`'s (the product-side half of the same
-// offboarding) so the two rows join on (drive_id, subject_type, subject), plus
-// the three this act needs and that one does not have: which substrate object
-// was addressed, on which backend, and what became of it.
+// auditDriveReclaim writes the `drive.reclaim` row on every attempt, not only the ones that destroyed
+// something. A REFUSED reclaim is as much a governance fact as a successful one: it is a super-admin
+// asking for a named person's storage to be destroyed, and recording only successes would leave the case
+// an incident review cares about (somebody tried repeatedly and the substrate said no) invisible. The
+// fields mirror `drive.grant.delete`'s (the product-side half of the same offboarding) so the two rows join
+// on (drive_id, subject_type, subject), plus which substrate object was addressed, on which backend, and
+// what became of it.
 func (s *Server) auditDriveReclaim(r *http.Request, d types.UserDrive, g types.UserDriveGrant, object, outcome string, ok bool) {
 	result := "failure"
 	if ok {

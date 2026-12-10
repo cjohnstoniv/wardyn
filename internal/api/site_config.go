@@ -89,21 +89,16 @@ func validSecretRef(ref string) bool {
 	return secretNameRE.MatchString(ref) && !reservedSecret(ref)
 }
 
-// validSiteURLOrHost reports whether raw is a safe EgressRedirect endpoint for
-// a role that NEVER gets interpolated into a config file — an Ecosystem row's
-// From (substituteArtifactEgress only ever needs its HOST; the ecosystem's
-// whole public-host table, not From, drives what gets dropped — see
-// substituteArtifactEgress's doc) or either field of a network-only row. Three
-// shapes are accepted: a full http(s) URL (validSiteURL) and a bare host with a
-// path/port and no scheme share the shellSafeSiteString gate; a bare host
-// (validSiteHost) short-circuits above it and is bounded instead by
-// hostrules.ValidApprovedHost's stricter character class. The third shape is
-// (e.g.
-// "registry.corp.internal/ghcr-remote" or "10.40.2.11:8443") — the realistic
-// shape for a redirect that is a destination, not a browsable URL. An
-// Ecosystem row's To is NEVER validated by this: it is interpolated as a real
-// base URL into a per-tool config file, so it must be validSiteURL exactly
-// (validateSiteConfig enforces that directly).
+// validSiteURLOrHost reports whether raw is a safe EgressRedirect endpoint for a role
+// that NEVER gets interpolated into a config file: an Ecosystem row's From
+// (substituteArtifactEgress only needs its HOST) or either field of a network-only row.
+// Accepted: a full http(s) URL (validSiteURL), or a bare host with a path/port and no
+// scheme (e.g. "registry.corp.internal/ghcr-remote" or "10.40.2.11:8443"), both through
+// the shellSafeSiteString gate; a bare host (validSiteHost) short-circuits above it and
+// is bounded by hostrules.ValidApprovedHost's stricter character class. An Ecosystem
+// row's To is NEVER validated by this: it is interpolated as a real base URL into a
+// per-tool config file, so it must be validSiteURL exactly (validateSiteConfig enforces
+// that directly).
 func validSiteURLOrHost(raw string) bool {
 	if validSiteURL(raw) || validSiteHost(raw) {
 		return true
@@ -115,20 +110,13 @@ func validSiteURLOrHost(raw string) bool {
 	return h != "" && proxy.ValidConfigHost(h) == nil
 }
 
-// normalizeSiteConfigTopology canonicalizes PUT /site-config's plain-string
-// topology fields in the handler, beside normalizeWorkspaceProviders, before
-// validateSiteConfig runs. Without this, a field validated only
-// because HostOf/validSiteHost trim+lowercase a THROWAWAY copy before
-// checking it (hostrules.go) still PERSISTED whatever case/whitespace the
-// operator typed: findEgressRedirect's read-time EqualFold masked the effect
-// for that one lookup, but the stored document, `wardyn site-config get`, and
-// this handler's own audit datum all echoed the uncanonicalized string back.
-//
-// Interior whitespace is left ALONE, not collapsed: TrimSpace only trims the
-// ends, so "git .corp.example" survives as two tokens rather than folding
-// into "git.corp.example" — the existing host/URL validators below (no
-// character outside the DNS label set) already 400 it, and normalization
-// must never launder a string past the validator that runs after it (the
+// normalizeSiteConfigTopology canonicalizes PUT /site-config's plain-string topology
+// fields in the handler, beside normalizeWorkspaceProviders, before validateSiteConfig
+// runs: HostOf/validSiteHost trim+lowercase a THROWAWAY copy, so without this the stored
+// document, `wardyn site-config get` and the audit datum echoed whatever case/whitespace
+// the operator typed. Interior whitespace is left ALONE: TrimSpace only trims the ends,
+// so "git .corp.example" stays two tokens and the host/URL validators below 400 it;
+// normalization must never launder a string past the validator that runs after it (the
 // same rule normalizeProviderBaseURL documents for base URLs).
 func normalizeSiteConfigTopology(cfg *types.SiteConfig) {
 	for i, h := range cfg.ScmHosts {
@@ -322,25 +310,18 @@ func validateSiteConfigInert(cfg types.SiteConfig, inert map[int]bool) error {
 		validateSiteRecording(cfg.Recording), validGovernanceMaxDepth(cfg.GovernanceMaxDepth), validateSiteMacOSVM(cfg.MacOSVM)); err != nil {
 		return err
 	}
-	// The workspace-provider block, when the body carries one: ONE validator for
-	// both write doors (this one and PUT /workspace-providers), so an
-	// MDM-delivered document can never store a block the providers endpoint
-	// would have refused (workspace_providers.go) — with exactly ONE stated
-	// exception (#380 F2): `false` here means an explicit SSH lane exceeding its
-	// row's own path scope is NOT refused on THIS door. A laptop re-applies
-	// /etc/wardyn/site-config.json on every boot; refusing the whole document
-	// for a row an admin ticked before 0.7.10 existed — with no migration path
-	// and no undo — is a worse failure than the host-level over-admission #380
-	// closes. handlePutSiteConfig reports the affected rows instead
-	// (sshLaneWidePastPathRows) and warns loudly rather than failing silently.
-	// The console door (handlePutWorkspaceProviders) keeps the hard refusal.
-	//
-	// The SIBLING agent_providers and model_providers blocks are validated by
-	// their own gates at each of their two doors instead of here
-	// (validateAgentProviders, validateModelProviders): admitting a row needs
-	// server state this deliberately pure function has no access to — the boot
-	// agent-image map, and WARDYN_ALLOW_TEST_ENDPOINTS for a Bedrock base URL.
-	// Both doors run each, so the "one validator, two doors" property is the same.
+	// The workspace-provider block, when the body carries one: ONE validator for both
+	// write doors (this one and PUT /workspace-providers), so an MDM-delivered document
+	// can never store a block the providers endpoint would have refused
+	// (workspace_providers.go), with exactly ONE stated exception (#380): `false` here
+	// means an explicit SSH lane exceeding its row's own path scope is NOT refused on THIS
+	// door, because a laptop re-applies /etc/wardyn/site-config.json on every boot and
+	// refusing the whole document is worse than the over-admission #380 closes.
+	// handlePutSiteConfig reports the affected rows (sshLaneWidePastPathRows) and warns;
+	// the console door (handlePutWorkspaceProviders) keeps the hard refusal.
+	// The SIBLING agent_providers and model_providers blocks are validated at each door by
+	// their own gates (validateAgentProviders, validateModelProviders): admitting a row
+	// needs server state this pure function lacks (boot agent-image map, test endpoints).
 	if err := validateSiteSessions(cfg.Sessions); err != nil {
 		return err
 	}
@@ -487,20 +468,14 @@ var siteConfigFieldsAfter066 = []string{
 	"outage_allowance_minutes",
 }
 
-// carryForwardUnnamedSiteConfigFields preserves a stored value that the request
-// body did not MENTION, for the fields an older client cannot know about.
-//
-// Absent is not cleared, and that distinction is the whole fix. PUT /site-config
-// is a whole-document replace, so a v0.6.6 `wardyn site-config get | ... | apply`
-// round trip — decode into a struct with no field for internal_hosts, re-marshal,
-// PUT — silently erased the operator's internal_hosts and upstream_proxy_no_proxy
-// with no warning on either side. Integrations and onboarding_completed_at were
-// each rescued from this by hand; these two were added afterwards and were not.
-//
-// A bare carry-forward would make them unclearable, which is why this keys on
-// the body's own keys rather than on emptiness: `{"internal_hosts": []}` and
-// `{"internal_hosts": null}` both MENTION the field and both clear it, exactly
-// as a client intends. Only silence is treated as silence. The exceptions are
+// carryForwardUnnamedSiteConfigFields preserves a stored value that the request body
+// did not MENTION, for the fields an older client cannot know about. Absent is not
+// cleared: PUT /site-config is a whole-document replace, so a round trip through an
+// older client (decode into a struct with no field for internal_hosts, re-marshal, PUT)
+// silently erased internal_hosts and upstream_proxy_no_proxy. A bare carry-forward
+// would make them unclearable, so this keys on the body's own keys, not emptiness:
+// `{"internal_hosts": []}` and `{"internal_hosts": null}` both MENTION the field and
+// both clear it; only silence is treated as silence. The exceptions are
 // governance_max_depth and outage_allowance_minutes, both pointers: null and absent both keep
 // the stored value, and 0 is the reset.
 func carryForwardUnnamedSiteConfigFields(cfg *types.SiteConfig, existing types.SiteConfig, present map[string]bool) {
@@ -571,19 +546,15 @@ func carryForwardUnnamedSiteConfigFields(cfg *types.SiteConfig, existing types.S
 	// to preserve — the write clears it instead.
 	cfg.EffectiveScmHosts = nil
 	cfg.WithheldScmHosts = nil
-	// git_pat_broker_enabled (nested in workspace_providers) takes the SAME
-	// treatment, and for the same reason (#381 F1): it is projected on read
-	// from the deployment's own env switch, never stored. Without this line a
-	// value that arrived in the request body — or rode along unnoticed on the
-	// just-carried-forward existing.WorkspaceProviders above — persisted into
-	// the JSONB and was echoed back as truth on every later GET, exactly the
-	// bug handlePutWorkspaceProviders was already fixed against.
-	//
-	// A COPY, never a mutation through the pointer, for the identical
-	// aliasing reason handleGetSiteConfig's own projection states: in the
-	// carried-forward branch above, cfg.WorkspaceProviders IS
-	// existing.WorkspaceProviders — the very value this store's OTHER readers
-	// may be holding right now.
+	// git_pat_broker_enabled (nested in workspace_providers) takes the SAME treatment
+	// (#381): it is projected on read from the deployment's own env switch, never stored,
+	// so a value that arrived in the request body, or rode along on the
+	// carried-forward existing.WorkspaceProviders above, must not persist into the JSONB
+	// and be echoed back as truth on every later GET.
+	// A COPY, never a mutation through the pointer, for the aliasing reason
+	// handleGetSiteConfig's projection states: in the carried-forward branch above,
+	// cfg.WorkspaceProviders IS existing.WorkspaceProviders, which the store's other
+	// readers may be holding right now.
 	if cfg.WorkspaceProviders != nil {
 		wp := *cfg.WorkspaceProviders
 		wp.GitPatBrokerEnabled = nil
@@ -612,33 +583,18 @@ func (s *Server) validateSiteConfigBody(cfg types.SiteConfig, inert map[int]bool
 	return validateModelProviders(cfg.ModelProviders, env)
 }
 
-// handlePutSiteConfig validates and persists the operator-wide site config.
-// Every URL/host field is checked (validateSiteConfig) before the write; the
-// write REPLACES the whole document (no partial merge — the caller must
-// round-trip a GET first to preserve fields it does not intend to change) and
-// is always audited (site_config.write), mirroring secret.write.
-//
-// integrations are managed through their own endpoints, never through this
-// one: a request body carrying a non-empty integrations is rejected outright
-// (400), and the STORED integrations are carried forward verbatim onto the
-// document this handler persists. Without this, an older client that GETs a
-// config written before `integrations` existed, then PUTs it back unmodified
-// (the documented round-trip above), would silently DELETE every stored
-// integration — this is a whole-document replace, and a client with no
-// knowledge of the field would naturally omit it.
-//
-// onboarding_completed_at is server-owned in the same way, but is IGNORED
-// rather than rejected: the stored mark is carried forward and a submitted one
-// is reported back as onboarding_completed_at_ignored (see the comment at the
-// carry-forward). GET emits that key, so refusing it broke the very round-trip
-// above — and refusing it can protect nothing the carry-forward does not.
-//
-// If-Match (etag.go) is optional optimistic concurrency on top of this
-// whole-document replace: an absent header behaves exactly as before (this is
-// additive), a present one that no longer matches the document's CURRENT
-// ETag is refused with 412 before the write reaches the store — the same
-// "read, then write only if nothing else changed it first" guarantee
-// PUT /permissions/enforcement gets in permissions.go.
+// handlePutSiteConfig validates and persists the operator-wide site config. Every
+// URL/host field is checked (validateSiteConfig) before the write; the write REPLACES
+// the whole document (no partial merge; round-trip a GET first) and is always audited
+// (site_config.write), mirroring secret.write.
+// integrations are managed through their own endpoints: a body carrying a non-empty
+// integrations is rejected (400) and the STORED ones are carried forward verbatim, or an
+// older client's GET/PUT round trip would silently DELETE them. onboarding_completed_at
+// is server-owned too but IGNORED, not rejected: the stored mark is carried forward and a
+// submitted one is reported as onboarding_completed_at_ignored, since GET emits that key.
+// If-Match (etag.go) is optional optimistic concurrency: absent behaves as before, a
+// present one that no longer matches the CURRENT ETag is refused with 412 before the
+// store write, as PUT /permissions/enforcement does in permissions.go.
 func (s *Server) handlePutSiteConfig(w http.ResponseWriter, r *http.Request) {
 	var cfg types.SiteConfig
 	// The keys the body carried, not just the values it decoded to — see the
@@ -717,26 +673,17 @@ func (s *Server) handlePutSiteConfig(w http.ResponseWriter, r *http.Request) {
 	if !inertRedirectsStillStored(w, cfg, inert, existing) {
 		return
 	}
-	// Same reasoning as Integrations above: onboarding state is server-owned and
-	// is carried forward from the stored document below — so a submitted value is
-	// IGNORED, never refused. GET emits this key (it is a plain field of the same
-	// types.SiteConfig this handler persists), so every honest client echoes it
-	// back: `wardyn site-config get > f` / `wardyn site-config set f`, the
-	// MDM-delivered /etc/wardyn/site-config.json that deploy/desktop re-applies on
-	// EVERY boot, and every console save that spreads the GET document. Rejecting
-	// the key outright 400ed all three; rejecting only a value that names a
-	// DIFFERENT instant than the stored one still 400ed the two recovery flows
-	// this handler exists to serve — the MDM file, once that laptop finishes its
-	// own funnel and holds a mark of its own, and capture / `make reset` /
-	// re-onboard / apply, where the captured baseline names the install's PREVIOUS
-	// mark. Neither refusal protected anything: the carry-forward below overwrites
-	// the submitted value unconditionally, so a body can never SET, CLEAR or MOVE
-	// the server's mark whatever it says. What the caller gets instead of a 400 is
-	// a true report — onboarding_completed_at_ignored in the response, beside
-	// dangling_secret_refs, which `wardyn site-config set` prints as a warning
-	// the way it prints the integrations one, so the drop is never silent.
-	// Computed HERE, against the SAME read the carry-forward below uses, so it
-	// cannot race another writer (SEAM-1).
+	// Same reasoning as Integrations above: onboarding state is server-owned and is carried
+	// forward from the stored document below, so a submitted value is IGNORED, never
+	// refused. GET emits this key, so every honest client echoes it back (`wardyn
+	// site-config get > f` / `set f`, the MDM-delivered /etc/wardyn/site-config.json that
+	// deploy/desktop re-applies on EVERY boot, every console save that spreads the GET
+	// document); a 400, even only for a value naming a DIFFERENT instant than the stored
+	// one, broke those flows and protected nothing: the carry-forward below overwrites the
+	// submitted value unconditionally, so a body can never SET, CLEAR or MOVE the mark.
+	// The caller gets a true report instead: onboarding_completed_at_ignored in the
+	// response, beside dangling_secret_refs, so the drop is never silent. Computed HERE,
+	// against the SAME read the carry-forward below uses, so it cannot race another writer.
 	ignoredOnboardingMark := cfg.OnboardingCompletedAt != nil &&
 		(existing.OnboardingCompletedAt == nil || !cfg.OnboardingCompletedAt.Equal(*existing.OnboardingCompletedAt))
 	cfg.Integrations = existing.Integrations

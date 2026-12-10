@@ -42,22 +42,15 @@ const ssoTokenUnstampedScopeRefusal = "This sign-in started before Wardyn record
 const ssoTokenRunKilledRefusal = "This sign-in sandbox was closed — a newer sign-in for you replaced it, " +
 	"or it was cancelled; if you started a newer sign-in, finish it there"
 
-// handleUploadSSOToken accepts a PUT /api/v1/internal/sso-token/{runID} from
-// wardyn-aws-sso running inside the AWS SSO container-login run (see
-// cmd/wardyn-aws-sso and harnesscred.go's captureViaHelper doc). It is the
-// structural sibling of handleUploadScanResult: run-token auth with the
-// cross-run-pollution guard (claimsForRunUpload), then a check against
-// TRUSTED server state — never sandbox input — that the run is actually the
-// aws-sso harness-login run before a credential can land.
-//
-// That covers WHICH run may write. WHAT it writes is bound to trusted server
-// state too: the blob's region and start_url must equal the operator's
-// own boot config and the access-portal URL this run was launched with, and a
-// run may capture only once. See the block below.
-//
-// Unlike scan, this run has no WorkspaceID (it is a login run, not a
-// workspace run), so authSandboxRunUpload doesn't fit; the run-kind check
-// here is harnessLoginTask + awsSSOAgent instead of a non-nil WorkspaceID.
+// handleUploadSSOToken accepts a PUT /api/v1/internal/sso-token/{runID} from wardyn-aws-sso
+// running inside the AWS SSO container-login run (see cmd/wardyn-aws-sso and harnesscred.go's
+// captureViaHelper doc). It is the structural sibling of handleUploadScanResult: run-token auth with
+// the cross-run-pollution guard (claimsForRunUpload), then a check against TRUSTED server state, never
+// sandbox input, that the run is actually the aws-sso harness-login run before a credential can land.
+// That covers WHICH run may write; WHAT it writes is bound to trusted server state too: the blob's
+// region and start_url must equal the operator's boot config and the access-portal URL this run was
+// launched with, and a run may capture only once. This run has no WorkspaceID (a login run), so
+// authSandboxRunUpload doesn't fit; the run-kind check is harnessLoginTask + awsSSOAgent instead.
 func (s *Server) handleUploadSSOToken(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Secrets == nil {
 		writeErrorReason(w, http.StatusServiceUnavailable, reasonSSOTokenNoSecretStore, "no secret store configured")
@@ -82,20 +75,14 @@ func (s *Server) handleUploadSSOToken(w http.ResponseWriter, r *http.Request) {
 		writeErrorReason(w, http.StatusForbidden, reasonSSOTokenWrongRunKind, "run is not an aws sso container-login run")
 		return
 	}
-	// A KILLED run may still reach this route, and that is the belt the supersede
-	// needs. Killing a run revokes its identity and token verification fails
-	// closed on a revoked run (internal/identity/embedded.go) — but RevokeRun is
-	// best-effort (a failed revoke is reported, not retried forever), and
-	// /internal/sso-token/ is one of the routes a TERMINAL run is deliberately
-	// allowed to use for five minutes after it ends (internal_live_run.go), so
-	// revocation would otherwise be the ONLY thing standing between a superseded
-	// sandbox's late upload and the capture the person just made in the new one.
-	//
-	// Safe against the honest paths: confirmCapture kills only AFTER the upload
-	// (harness-login-pane.tsx) and Cancel wants no upload at all. Only
-	// KILLED — a COMPLETED/FAILED/STOPPED login run is not a run something else
-	// deliberately ended, and refusing those would be a new rule about a state
-	// this lane has never produced.
+	// A KILLED run may still reach this route, and that is the belt the supersede needs.
+	// Killing a run revokes its identity and token verification fails closed on a revoked run
+	// (internal/identity/embedded.go), but RevokeRun is best-effort, and /internal/sso-token/ is
+	// one of the routes a TERMINAL run may use for five minutes after it ends (internal_live_run.go),
+	// so revocation would otherwise be the ONLY thing between a superseded sandbox's late upload
+	// and the capture the person just made in the new one. Safe against the honest paths:
+	// confirmCapture kills only AFTER the upload and Cancel wants no upload. Only KILLED is
+	// refused: a COMPLETED/FAILED/STOPPED login run was not deliberately ended by something else.
 	if run.State == types.RunKilled {
 		s.refuseCapture(w, r, claims, http.StatusConflict, reasonCaptureRunKilled, ssoTokenRunKilledRefusal, nil)
 		return
@@ -185,19 +172,14 @@ func (s *Server) handleUploadSSOToken(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(lctx)
 	defer unlock()
 
-	// Once only. Even a correctly-bound blob must not be replaceable: the login
-	// run stays alive until its idle auto-stop, so without this the sandbox can
-	// overwrite the operator's genuine capture (same start_url/region, the
-	// attacker's access_token/account/role) at any point afterwards. The stored
-	// blob carries the SERVER-stamped SourceRunID below, so "this run already
-	// captured" is answerable from the credential itself.
-	//
-	// Read through the same scope as the write. The operator-wide read this used
-	// to make is not the blob this run is about under per_user: prev would be the
-	// ADMIN's capture, its SourceRunID would never equal this run's, and the
-	// member's own login sandbox could PUT over its own genuine capture as often
-	// as it liked — the exact overwrite this guard exists to refuse, reopened by
-	// reading the wrong namespace.
+	// Once only. Even a correctly-bound blob must not be replaceable: the login run stays alive
+	// until its idle auto-stop, so otherwise the sandbox could overwrite the operator's genuine
+	// capture (same start_url/region, the attacker's access_token/account/role) at any point
+	// afterwards. The stored blob carries the SERVER-stamped SourceRunID below, so "this run
+	// already captured" is answerable from the credential itself. Read through the same scope as
+	// the write: under per_user the operator-wide read would return the ADMIN's capture, whose
+	// SourceRunID never equals this run's, and the member's own login sandbox could PUT over its
+	// own genuine capture as often as it liked.
 	if prev, found, rerr := s.readAWSSSOBlob(secretstore.WithPurpose(r.Context(), secretstore.PurposeStatus), scope); rerr != nil {
 		s.refuseCapture(w, r, claims, http.StatusInternalServerError, reasonStoreError,
 			loggedMsg(r.Context(), "read existing aws sso credential", rerr), &scope)
@@ -208,45 +190,28 @@ func (s *Server) handleUploadSSOToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Mask the captured token values out of THIS run's PTY capture/decision log.
-	// PER-RUN, not AddGlobal: these bytes are sandbox input — the guards
-	// above bind WHOSE IdP and WHICH run, never what the token itself contains —
-	// and secretmask's global corpus is applied to every run's output AND, via
-	// cmd/wardynd's maskingRecorder, to the Data/Target of every persisted audit
-	// event including run-less rows (Snapshot(uuid.Nil)), while Evict clears
-	// per-run entries only. Registering sandbox-chosen bytes there let a process
-	// inside the vendor login image pick strings that redact every operator's
-	// logs — "connection refused", an IP:port — for the life of the daemon.
-	// The credential itself loses NOTHING: bedrockSSOAuth merges the stored
-	// blob's access/refresh/client-secret into the global corpus on every
-	// dispatch that actually selects this credential, so the global registration
-	// follows the SERVER's decision to use the credential rather than the
-	// sandbox's decision to name a string. Add is nil-safe.
-	//
-	// Before the store: a capture whose values cannot be put on record for
-	// masking is refused, and a refused capture must leave nothing stored.
+	// Mask the captured token values out of THIS run's PTY capture/decision log. PER-RUN, not
+	// AddGlobal: these bytes are sandbox input (the guards above bind WHOSE IdP and WHICH run, never
+	// what the token contains), and secretmask's global corpus is applied to every run's output and
+	// to the Data/Target of every persisted audit event while Evict clears per-run entries only, so
+	// registering sandbox-chosen bytes there would let a process in the vendor login image pick strings
+	// that redact every operator's logs for the life of the daemon. The credential loses NOTHING:
+	// bedrockSSOAuth merges the stored blob's access/refresh/client-secret into the global corpus on every
+	// dispatch that selects this credential. Add is nil-safe. Before the store: a capture whose values
+	// cannot be put on record for masking is refused, and a refused capture must leave nothing stored.
 	if s.refuseUnmasked(w, r, claims, "credential.capture", []byte(blob.AccessToken), []byte(blob.RefreshToken)) {
 		return
 	}
 
-	// The run state again, re-read inside the lock — the KILLED check at the top
-	// of this handler is a check-then-use with everything between it and the
-	// write in the window: the body read, the stamp read, the bind, the scope
-	// resolve, the lock wait and the once-only read. That is easily long enough
-	// for the person's OWN next sign-in to supersede this run, and this upload
-	// would then store AFTER the new sandbox's — the late-capture ordering the
-	// supersede exists to prevent, arriving through the one door that had already
-	// been checked. Same reason as the once-only guard beside it: a read-then-put
-	// is only a guard if the read is inside the critical section.
-	//
-	// One GetRun, and the last thing before the write. It cannot be exact — the
-	// kill takes no lock of ours — but it narrows a window measured in reads and
-	// a lock wait to the two statements below.
-	//
-	// Fail closed on an unreadable run, with store_error beside the other two
-	// arms decided in here: a capture whose owning run cannot be read is a
-	// capture nobody can say is still wanted, and the sandbox's remedy (sign in
-	// again) is the same either way.
+	// The run state again, re-read inside the lock: the KILLED check at the top is a check-then-use
+	// with the body read, the stamp read, the bind, the scope resolve, the lock wait and the
+	// once-only read in the window, long enough for the person's OWN next sign-in to supersede
+	// this run, and this upload would then store AFTER the new sandbox's. Same reason as the
+	// once-only guard beside it: a read-then-put is only a guard if the read is inside the
+	// critical section. One GetRun, the last thing before the write; it cannot be exact (the
+	// kill takes no lock of ours) but narrows the window to the two statements below.
+	// Fail closed on an unreadable run, with store_error beside the other two arms decided
+	// here: a capture whose owning run cannot be read is one nobody can say is still wanted.
 	if live, rerr := s.cfg.Store.GetRun(r.Context(), claims.RunID); rerr != nil {
 		s.refuseCapture(w, r, claims, http.StatusInternalServerError, reasonStoreError,
 			loggedMsg(r.Context(), "re-read login run before storing aws sso credential", rerr), &scope)
@@ -353,23 +318,15 @@ func (s *Server) readSignInRunToEnd(ctx context.Context, runID uuid.UUID) (types
 	return run, err
 }
 
-// killSignInRunAfterCapture is #151's server belt: a sign-in run whose capture
-// was just STORED ends on the server, so a closed console tab (or a pane mount
-// that never kills) no longer leaves the sandbox running to its idle cap. Only
-// the success path reaches it — every refusal and a failed store return first.
-//
-// The whole wait is tracked by goBackground and selects on the grace and
-// BaseCtx (cancelled on shutdown before WaitBackground), so an orderly stop
-// neither waits out the grace nor adds to a WaitGroup already being waited
-// on. A shutdown inside the grace skips the kill; the run's idle cap and
-// ReconcileOnBoot still end it. A shutdown during the retries lets the pass
-// under way finish and starts no further one, so the loop never outlives
-// backgroundShutdownBudget. The run is re-read after the grace: the
-// console's own killRun or the banner door may have ended it already, and a
-// terminal run is left alone (a re-kill would re-run the teardown and write a
-// second run.kill row). A lost CAS to a forward transition (the launch still
-// finishing) is retried. Detached and panic-safe, the same idiom as
-// supersedeOneLoginRun.
+// killSignInRunAfterCapture is #151's server belt: a sign-in run whose capture was just STORED
+// ends on the server, so a closed console tab no longer leaves the sandbox running to its idle
+// cap. Only the success path reaches it. The whole wait is tracked by goBackground and selects on the
+// grace and BaseCtx, so an orderly stop neither waits out the grace nor adds to a WaitGroup already
+// being waited on. A shutdown inside the grace skips the kill (the idle cap and ReconcileOnBoot still
+// end it); one during the retries lets the pass under way finish and starts no further one, so the
+// loop never outlives backgroundShutdownBudget. The run is re-read after the grace: a terminal run is
+// left alone (a re-kill would re-run the teardown and write a second run.kill row). A lost CAS to a
+// forward transition (the launch still finishing) is retried. Detached and panic-safe, like supersedeOneLoginRun.
 func (s *Server) killSignInRunAfterCapture(ctx context.Context, runID uuid.UUID, owner string) {
 	detached := context.WithoutCancel(ctx)
 	grace := s.signInCaptureKillGrace
@@ -426,26 +383,18 @@ func (s *Server) killSignInRunAfterCapture(ctx context.Context, runID uuid.UUID,
 	})
 }
 
-// bindSSOBlob binds WHAT is uploaded to what the operator asked for, and is the
-// whole of this handler's content check. Extracted from the handler body so
-// handleUploadSSOToken stays a readable sequence of authorize / bind / store
-// (and under the cyclomatic cap as the bindings grew from three to five).
-//
-// Returns ("", "") to accept; (sentence, reason) to refuse, where reason is
-// from the fixed vocabulary in awssso_pin.go. Every check fails CLOSED: an
-// empty expectation (region unset after a restart, an unreadable audit row)
-// can never equal a blob field valid() has already proven non-empty, so the
-// upload is refused rather than silently unbound.
-//
-// Everything AHEAD of this call authenticates the WRITER (claimsForRunUpload +
-// run.Task/run.Agent against trusted server state); none of it stops code
-// running INSIDE the login sandbox — the vendor CLI image, a fetched
-// dependency, or simply a portal that listed somebody else's account first —
-// from PUTting a structurally perfect blob naming an IdP, region, account and
-// role nobody asked for. That blob would land under the reserved harness name
-// and every LATER run on its provider would sign with it (bedrockSSOAuth), baking its
-// start_url/account/role into that run's ~/.aws/config and appending its
-// region's oidc./portal.sso. hosts to the egress allowlist.
+// bindSSOBlob binds WHAT is uploaded to what the operator asked for, and is the whole of this
+// handler's content check, extracted so handleUploadSSOToken stays a readable sequence of
+// authorize / bind / store (and under the cyclomatic cap).
+// Returns ("", "") to accept; (sentence, reason) to refuse, where reason is from the fixed
+// vocabulary in awssso_pin.go. Every check fails CLOSED: an empty expectation (region unset after a
+// restart, an unreadable audit row) can never equal a blob field valid() has proven non-empty.
+// Everything AHEAD of this call authenticates the WRITER; none of it stops code running INSIDE the
+// login sandbox (the vendor CLI image, a fetched dependency, a portal that listed somebody else's
+// account first) from PUTting a structurally perfect blob naming an IdP, region, account and role
+// nobody asked for. That blob would land under the reserved harness name and every LATER run on its
+// provider would sign with it (bedrockSSOAuth), baking its start_url/account/role into that run's
+// ~/.aws/config and appending its region's oidc./portal.sso. hosts to the egress allowlist.
 func (s *Server) bindSSOBlob(blob awsSSOBlob, stamp loginRunStamp) (msg, reason string) {
 	// Structural guard — the replacement for the Anthropic prefix check (see
 	// awsSSOBlob.valid doc). Checked on the CLIENT-supplied fields only, before

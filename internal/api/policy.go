@@ -166,12 +166,10 @@ func validatePolicySpecMode(spec types.RunPolicySpec, strict, resolveMounts bool
 	//     deny-all policy, so we must NOT newly require domains here.
 	//   - allow-all / deny-list-only (allow_all_egress=true): the proxy allows
 	//     any non-denied PUBLIC host; denied_domains still wins.
-	// first_use_approval is INERT under allow-all (allow-all wins — every
-	// non-denied host is already allowed, so nothing escalates to approval).
-	// We leave the field as-authored (the proxy ignores it under allow-all);
-	// no rejection is warranted. The SSRF/private-IP guard and the exact-entry
-	// requirement for credential injection are enforced by the proxy and are
-	// unaffected by this mode.
+	// first_use_approval is INERT under allow-all (every non-denied host is
+	// already allowed, so nothing escalates to approval); the field is left as
+	// authored. The SSRF/private-IP guard and the exact-entry requirement for
+	// credential injection are enforced by the proxy, unaffected by this mode.
 	// HOW MANY first, then what each one is: the per-entry check below is itself
 	// the work an unbounded list buys (see maxAllowedDomainsPerSpec).
 	if err := validateAllowedDomainsCount(spec.AllowedDomains); err != nil {
@@ -324,19 +322,17 @@ func specRefusalReason(err error, bucket string) string {
 }
 
 // maxHoldsPerSpec and maxFirstUseHoldSeconds bound the two wait_for_review
-// knobs. They were the last policy fields NOTHING visited: the
-// composer clamp does not reach them and this validator did not read them, so
-// a member's inline_policy under a wait_for_review ceiling could author
+// knobs, which neither the composer clamp nor this validator otherwise reads:
+// an inline_policy under a wait_for_review ceiling could author
 // {max_holds: 1000000, first_use_hold_seconds: 2592000} and turn the proxy's
-// documented 16-hold / 30-second default into a million goroutines polling the
-// control plane once a second for thirty days.
+// 16-hold / 30-second default into a million goroutines polling the control
+// plane once a second for thirty days.
 //
-// These are hostile-input ceilings, not a sizing of any real policy. 256 holds
-// is an order of magnitude past the built-in 16 and still a channel a sidecar
-// can hold; 600 seconds is well past any human's answer time and far short of
-// a hold that outlives the run. 0 keeps the built-in default on both, which is
-// what production passes; negative is refused outright rather than silently
-// meaning "default", because a negative bound reads as a widening.
+// These are hostile-input ceilings, not a sizing of any real policy: 256 holds
+// is an order of magnitude past the built-in 16, and 600 seconds is well past
+// any human's answer time and far short of a hold that outlives the run. 0 keeps
+// the built-in default on both; negative is refused outright rather than
+// silently meaning "default", because a negative bound reads as a widening.
 const (
 	maxHoldsPerSpec        = 256
 	maxFirstUseHoldSeconds = 600
@@ -368,16 +364,12 @@ const (
 	maxToolRuleNameLen    = 64
 )
 
-// maxAllowedDomainsPerSpec bounds allowed_domains, the last per-spec list that
-// had no count cap at all. Every entry is work: the proxy matches against it per
-// request, and on the MEMBER path narrowUserInlinePolicy asks the capability
-// seam about each one, so an unbounded list was an unbounded amount of work
-// bought with one request body. maxJSONBody left room for ~52k entries of
-// "api.anthropic.com", and POST /runs/preflight persists nothing, so it was
-// repeatable for free. 256 is a hostile-input ceiling, not a sizing of any real
-// allowlist: the widest policy the project ships names a handful of hosts, and a
-// corporate baseline with a wildcard per business unit is still two orders of
-// magnitude under it.
+// maxAllowedDomainsPerSpec bounds allowed_domains, the last per-spec list with
+// no count cap. Every entry is work: the proxy matches against it per request,
+// and on the MEMBER path narrowUserInlinePolicy asks the capability seam about
+// each one, so an unbounded list was unbounded work bought with one request body
+// (POST /runs/preflight persists nothing, so it was repeatable for free). 256 is
+// a hostile-input ceiling, not a sizing of any real allowlist.
 //
 // It is a REFUSAL, not a truncation. A silently truncated allowlist is a policy
 // that reads as permission and denies — the same class of lie validateToolRules
@@ -506,32 +498,17 @@ func validateUIAppPath(p string) error {
 	return nil
 }
 
-// maxPushRulesPathBytes bounds each push_rules.deny_paths ENTRY — a
-// hostile-input ceiling, not a sizing of any real policy, same reasoning as
-// maxToolRuleNameLen: this rides a per-run JSON document.
-//
-// Deliberately NO count cap on the list itself, unlike allowed_domains.
-// deny_paths only ever NARROWS what a push may touch — more entries can never
-// widen anything — and nothing does an expensive per-entry lookup on it the
-// way narrowUserInlinePolicy does for allowed_domains (see
-// maxAllowedDomainsPerSpec's own doc): the same reasoning denied_domains
-// already rests on, which likewise carries no count cap. That matters
-// concretely here: boundUserSpec validates the CLAMPED spec, not just what
-// a member typed, and composer.Clamp's push_rules union
-// (clamp.go:clampPushRules) can legally produce a deny_paths longer than
-// either the operator's ceiling or the member's own proposal authored on its
-// own. A count cap here would then refuse a member for a bound their OWN
-// policy never violated — unfixable from their side (found reviewing #176).
-//
-// maxPushRulesInspectPackMiB bounds max_inspect_pack_mib; the range (not a
-// bare non-negative check) mirrors how llm_inspection's other size knobs are
-// bounded, and keeps a hand-authored policy from asking the broker's pack
-// inspector to read an unbounded pack. Clamp only ever LOWERS this
-// scalar (never a union), so it cannot suffer the same post-clamp overshoot.
-// maxPushRulesFileSizeMiB is gitpack's own per-object ceiling (maxObjectBytes, 32 MiB): it refuses
-// every larger object before the configured limit is read, so a larger setting could never take effect.
-// maxPushRulesHoldSeconds is the proxy's own hold ceiling (maxHoldTimeout in
-// internal/egress/proxy): a longer value would be clamped there anyway.
+// maxPushRulesPathBytes bounds each push_rules.deny_paths ENTRY, a hostile-input
+// ceiling (it rides a per-run JSON document). There is deliberately NO count cap
+// on the list: deny_paths only NARROWS what a push may touch, nothing does an
+// expensive per-entry lookup on it, and boundUserSpec validates the CLAMPED spec,
+// where composer.Clamp's push_rules union can legally make deny_paths longer than
+// the member's own proposal; a count cap would refuse a member for a bound their
+// own policy never violated (#176).
+// maxPushRulesInspectPackMiB bounds max_inspect_pack_mib to a range, like the other
+// llm_inspection size knobs; Clamp only LOWERS it, so it cannot overshoot post-clamp.
+// maxPushRulesFileSizeMiB is gitpack's per-object ceiling (maxObjectBytes, 32 MiB): larger objects are refused first.
+// maxPushRulesHoldSeconds is the proxy's hold ceiling (maxHoldTimeout in internal/egress/proxy).
 const (
 	maxPushRulesPathBytes      = 256
 	maxPushRulesInspectPackMiB = 64
@@ -676,17 +653,16 @@ func validateEligibleGrantMode(i int, g types.GrantSpec, strict bool) error {
 	}
 	// An api_key grant must never reference a reserved platform-internal secret
 	// (wardyn-signing-key / wardyn-session-key): that would exfiltrate the
-	// identity-signing or session-HMAC key as an injected Bearer header.
-	// Reject at policy-write time (covers BOTH stored policies via POST
-	// /policies and inline specs via resolveRunPolicy); the injection sink
-	// enforces the same invariant defense-in-depth. A scope that does not
-	// decode as an injection rule is left to the broker/sink — this check is
-	// solely the reserved-name deny.
+	// identity-signing or session-HMAC key as an injected Bearer header. Reject at
+	// policy-write time (stored policies via POST /policies and inline specs via
+	// resolveRunPolicy); the injection sink enforces the same invariant. A scope
+	// that does not decode as an injection rule is left to the broker/sink: this
+	// check is solely the reserved-name deny.
 	//
-	// The same decode also checks the authored HEADER NAME: it is written
-	// verbatim onto a forwarded request by the proxy, so a name carrying CR/LF
-	// is a header-splitting shape rather than a typo. The injection sink
-	// (handleInternalInjection) enforces this too, defense-in-depth.
+	// The same decode also checks the authored HEADER NAME: the proxy writes it
+	// verbatim onto a forwarded request, so a name carrying CR/LF is a
+	// header-splitting shape rather than a typo. The injection sink
+	// (handleInternalInjection) enforces this too.
 	if g.Kind == types.GrantAPIKey {
 		rule, derr := authoredAPIKeyRule(i, g.Scope)
 		if derr != nil {
@@ -804,47 +780,18 @@ func validateFileSecretScope(i int, g types.GrantSpec) error {
 	return nil
 }
 
-// validateGrantLaneExclusivity refuses a policy that declares BOTH a
-// github_token grant and a second credential lane to the same forge — an
-// ssh_key, or a git_pat. Brokered means
-// SINGLE-LANE: on a brokered run the git-broker route is the only route to the
-// forge by NAME, so every push is parsed and held inside refs/heads/wardyn/<run-id>/
-// (confineGitBrokerEgress denies the managed hosts AND the forge's SSH endpoint;
-// dropBrokeredGrants withholds the key itself). "By name" is the standing
-// caveat those denies have always carried — see confineGitBrokerEgress; it is not
-// new here. A co-granted ssh_key would hand the same run a second push path that
-// SSH makes unparseable — so the operator picks one lane here, at write time,
-// instead of being silently deprived of the endpoint at dispatch.
-//
-// Deliberately stricter than dispatch. "Brokered" is decided at RUN time — the
-// broker map is seeded from the github_token grant's scope.repos AND from the
-// run's declared clone set (augmentGitBrokerGrants), so a grant with an empty repo
-// scope is not brokered until a run supplies --repo. Policy-write therefore cannot
-// know whether a given run will be brokered; the rule it enforces is DECLARATIVE
-// (you may not declare both lanes to one forge), and the message says so.
-//
-// A git_pat for a brokered forge is covered too. Exempting it on the reasoning
-// that such a grant is "already dead twice over" does not hold:
-// wardyn-git-helper refuses on isGitHubHost before the PAT fallback whenever
-// WARDYN_GIT_BROKER_REPOS is set, and github.com is one of the four broker
-// denies — but that is not a barrier: the helper is how *git* asks for a
-// credential, and nothing obliges an agent to go through git — a POST to the mint
-// route returns the PAT, because the proxy's mint refusal (isBrokeredGitGrant)
-// matches github_token grant ids only. That leaves one barrier, a name-keyed egress
-// deny that this repo documents as not binding a raw-IP CONNECT under
-// allow_all_egress. And a GitHub git_pat is typically a USER PAT — wider than the
-// repo-scoped installation token beside it, and bound by no branch namespace.
-// A git_pat for a NON-brokered host (dev.azure.com, gitlab.com, GHES) is the
-// ordinary supported lane and is untouched.
-//
-// Host matching across the three grant shapes: a github_token grant's scope is
-// "<org>/<repo>" repos, so it implies the forge by construction (gitBrokerForges,
-// github.com-only in v1); an ssh_key grant carries an explicit host, folded
-// through sshOver443Endpoint (brokeredForgeSSHHost) — the same normalization
-// validateEligibleGrant above already applies, and the one that treats
-// "github.com" and "ssh.github.com" as the same forge; a git_pat carries the host
-// git will dial, matched against gitBrokerForges host-or-subdomain
-// (brokeredForgeHost), the same set wardyn-git-helper's isGitHubHost refuses on.
+// validateGrantLaneExclusivity refuses a policy that declares BOTH a github_token
+// grant and a second credential lane (ssh_key or git_pat) to the same forge.
+// Brokered means SINGLE-LANE: the git-broker route is the only route to the forge
+// by NAME, so every push is parsed and held inside refs/heads/wardyn/<run-id>/
+// (confineGitBrokerEgress, dropBrokeredGrants); a co-granted ssh_key would be a
+// second push path SSH makes unparseable. Stricter than dispatch on purpose:
+// "brokered" is decided at RUN time (augmentGitBrokerGrants), so this rule is
+// DECLARATIVE and the message says so. A git_pat is covered too: the mint route
+// returns it (isBrokeredGitGrant matches github_token ids only) and the name-keyed
+// egress deny does not bind a raw-IP CONNECT under allow_all_egress. A git_pat for
+// a NON-brokered host is untouched. Hosts: github_token implies the forge
+// (gitBrokerForges); ssh_key folds via sshOver443Endpoint; git_pat is host-or-subdomain (brokeredForgeHost).
 func validateGrantLaneExclusivity(grants []types.GrantSpec) error {
 	brokered := false
 	for _, g := range grants {
@@ -907,20 +854,15 @@ func validatePolicyWorkspaces(spec types.RunPolicySpec, resolveMounts bool, onRu
 	// WorkspaceMounts are operator/policy-controlled host bind mounts. Validate
 	// each against the SAME deny-list the docker driver enforces (absolute,
 	// cleaned, non-dangerous Source; allowed-prefix Target) so a bad mount is
-	// rejected here at policy-write time (HTTP 400), not just defense-in-depth at
-	// sandbox-create time. This is the policy half of the two-layer guardrail.
+	// rejected here at policy-write time (HTTP 400), not just at sandbox-create time.
 	//
-	// WorkspaceRepos parallel WorkspaceMounts (multi-workspace run model): same
-	// in-container-target shape check (runner.ValidateTarget, the extracted
-	// target-prefix half of ValidateMount), and the two lists share ONE
-	// unique-target invariant below so a clone can never land AT a bind
-	// target's exact path (or shadow another repo's checkout). Exact equality
-	// only: a repo target nested inside a mount target is allowed, and derived
-	// default dests are never seen here (buildRepoRecords computes those).
-	// Repo.Repo itself is not validated as
-	// an onboarded source here — gating a run to only ONBOARDED workspaces is a
-	// later, security-critical wave (validateWorkspaceSources); this stays the
-	// PURE structural check (no store access).
+	// WorkspaceRepos parallel WorkspaceMounts: same in-container-target shape check
+	// (runner.ValidateTarget), and the two lists share ONE unique-target invariant
+	// below so a clone can never land AT a bind target's exact path (or shadow
+	// another repo's checkout). Exact equality only: a repo target nested inside a
+	// mount target is allowed, and derived default dests are never seen here.
+	// This stays the PURE structural check (no store access); gating to ONBOARDED
+	// workspaces is validateWorkspaceSources.
 	seenTargets := make(map[string]bool, len(spec.WorkspaceMounts))
 	for i, wm := range spec.WorkspaceMounts {
 		validateSource := runner.ValidateMountSource
