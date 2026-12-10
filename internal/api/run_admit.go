@@ -140,10 +140,10 @@ type startHold struct {
 }
 
 // startGates lets one start per run ask for the run's start lock at a time in this process; the rest wait here,
-// holding no lock connection. A start takes a connection of the lock pool before it waits (db.LockPoolMaxConns), so
-// without the gate one run's page load, eight relay dials at once, would hold the whole pool while its starts queued
-// behind one another in the database, and every other run's lock would be refused meanwhile. It also keeps a write
-// that ends the run behind at most one waiting start of this process.
+// holding no lock. On Postgres a start lock rides the fence's shared connections and takes no lock-pool slot
+// (db.LockPoolMaxConns), so the gate no longer guards the pool. It keeps one run's page load, eight relay dials at
+// once, from queueing eight starts in the database, and a write that ends the run behind at most one waiting start
+// of this process.
 type startGates struct {
 	mu sync.Mutex
 	m  map[uuid.UUID]*startGate
