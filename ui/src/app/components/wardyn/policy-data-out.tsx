@@ -8,7 +8,9 @@
 // stays open). It reads and writes the one document the textarea shows, and sets nothing until a value is
 // picked: an absent field reads as allowed.
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { policies as policiesApi } from "../../lib/api/policies";
+import { queryClient } from "../../lib/query-client";
 import type { RunPolicySpec } from "../../lib/types";
 import { cn } from "../ui/utils";
 import { RadioGroup, RadioGroupItem } from "../ui/radio-group";
@@ -21,21 +23,21 @@ type Floor = { level: DataOutLevel; unit?: string };
 
 // The member's own ceiling, from GET /policies/default. A failed read strikes nothing out: the server still clamps.
 function useFloor(skip: boolean): Floor | undefined {
-  const [floor, setFloor] = React.useState<Floor | undefined>();
-  React.useEffect(() => {
-    if (skip) return;
-    let alive = true;
-    Promise.resolve()
-      .then(() => policiesApi.getDefaultPolicy())
-      .then((p) => {
-        if (alive && (p.data_out === "review" || p.data_out === "blocked")) setFloor({ level: p.data_out, unit: p.unit_name });
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [skip]);
-  return floor;
+  const readId = React.useId();
+  const key = React.useMemo(() => ["policies", "default-floor", readId], [readId]);
+  // A ceiling that is neither review nor blocked strikes nothing out, and answers null (a query holds no undefined).
+  const read = useQuery(
+    {
+      queryKey: key,
+      enabled: !skip,
+      queryFn: async (): Promise<Floor | null> => {
+        const p = await policiesApi.getDefaultPolicy();
+        return p.data_out === "review" || p.data_out === "blocked" ? { level: p.data_out, unit: p.unit_name } : null;
+      },
+    },
+    queryClient,
+  );
+  return read.data ?? undefined;
 }
 
 export function DataOutSection({

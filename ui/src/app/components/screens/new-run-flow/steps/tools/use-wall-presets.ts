@@ -4,7 +4,9 @@
  */
 
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { wallPresets } from "../../../../../lib/api/wall-presets";
+import { queryClient } from "../../../../../lib/query-client";
 import { audienceOf } from "../../../../../lib/wall-preset-words";
 import type { WallPresetList } from "../../../../../lib/types/wall-presets";
 
@@ -19,16 +21,19 @@ export const rememberedPreset = (id: string) => known.get(id);
  * person is needed to read them.
  */
 export function useWallPresets(): WallPresetList | undefined {
-  const [list, setList] = React.useState<WallPresetList>();
-  React.useEffect(() => {
-    let alive = true;
-    wallPresets.list().then((l) => {
-      for (const p of l.presets) known.set(p.id, { name: p.name, audience: audienceOf(p, l.publish.group_labels) });
-      if (alive) setList(l);
-    }, () => undefined);
-    return () => {
-      alive = false;
-    };
-  }, []);
-  return list;
+  const readId = React.useId();
+  const key = React.useMemo(() => ["wall-presets", "pickable", readId], [readId]);
+  // What was read is remembered even when the caller has gone, as before.
+  const read = useQuery(
+    {
+      queryKey: key,
+      queryFn: async () => {
+        const l = await wallPresets.list();
+        for (const p of l.presets) known.set(p.id, { name: p.name, audience: audienceOf(p, l.publish.group_labels) });
+        return l;
+      },
+    },
+    queryClient,
+  );
+  return read.data;
 }
