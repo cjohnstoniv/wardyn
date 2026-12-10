@@ -251,27 +251,17 @@ type buildResponse struct {
 	Reproducible *bool             `json:"reproducible,omitempty"`
 }
 
-// resolveBuildView derives the honest view for GET/POST responses.
-//
-// No ctx: the cache-hit branch compares the stored BuiltProfileHash against
-// the SAME expression resolveWorkspaceImage wrote it with (p.CacheKey(), not
-// a bare ProfileHash()) — both are pure functions of the profile now that the
-// standard agent-tool install is unconditional rather than derived from the
-// workspace's named integrations.
-// The `tier` argument is the READER's projection tier (workspaceReadTierFor),
-// and it is a required argument rather than a field on the workspace for the
-// same reason dispatchCeiling is: this response is fed by getWorkspaceForRead,
-// so a plain member and a foreign security admin reach it for an OPERATOR-owned
-// workspace, and two of the branches below answer with ws.BaseImage.Image — the
-// operator's authored registry coordinate, exactly the datum
-// redactWorkspaceForRead blanks on GET /workspaces{,/{id}}. A new call site
-// cannot compile without deciding.
-//
-// The BUILT image (st.Image / ws.ImageRef) is NOT blanked: it is the image the
-// member's own run against this workspace actually executes, kept for the same
-// reason redactWorkspaceForRead keeps image_ref. Log IS blanked below the full
-// tier — a build log is the operator's build output and reproduces the base
-// ref verbatim in its FROM line.
+// resolveBuildView derives the honest view for GET/POST responses. No ctx: the cache-hit branch compares the stored
+// BuiltProfileHash against the SAME expression resolveWorkspaceImage wrote it with (p.CacheKey(), not a bare
+// ProfileHash()); both are pure functions of the profile.
+// The `tier` argument is the READER's projection tier (workspaceReadTierFor), a required argument rather than a field on
+// the workspace for the same reason dispatchCeiling is: this response is fed by getWorkspaceForRead, so a plain member and
+// a foreign security admin reach it for an OPERATOR-owned workspace, and two branches below answer with
+// ws.BaseImage.Image, the operator's authored registry coordinate, exactly the datum redactWorkspaceForRead blanks on GET
+// /workspaces{,/{id}}. A new call site cannot compile without deciding.
+// The BUILT image (st.Image / ws.ImageRef) is NOT blanked: it is the image the member's own run against this workspace
+// executes, kept as redactWorkspaceForRead keeps image_ref. Log IS blanked below the full tier: a build log is the
+// operator's build output and reproduces the base ref verbatim in its FROM line.
 func (s *Server) resolveBuildView(ws types.Workspace, tier workspaceReadTier) buildResponse {
 	authoredImage := func(ref string) string {
 		if tier == workspaceReadFull {
@@ -299,21 +289,15 @@ func (s *Server) resolveBuildView(ws types.Workspace, tier workspaceReadTier) bu
 		}
 		return ""
 	}
-	// An explicit image CHOICE (registry/byo) boots verbatim ONLY once an image
-	// builder has wrapped it with the agent runtime — resolveWorkspaceImage's
-	// FinalizeBase call, the SAME wrap a devcontainer build needs. Reporting
-	// "nothing_to_build ... no build involved" unconditionally would be
-	// false on a builder-less host (the default bare binary AND every
-	// Helm/k8s install unless WARDYN_ENVBUILD is set) — a run against this
-	// workspace is refused there (runs_create.go's wsRefs door), not booted
-	// as-is. Gate on the builder so a builder-less host instead falls through
-	// to the same honest report "custom" already gets below.
-	//
-	// Once the row names a cached wrap for this very base (the byoi key), the wrap
-	// exists and has a build record, so the row-derived `done` below answers
-	// instead: "no build involved" would be false, and the record would never show.
-	// A prewrapped base was checked at registration and runs as is on every host: nothing is built,
-	// wrapped or recorded for it.
+	// An explicit image CHOICE (registry/byo) boots verbatim ONLY once an image builder has wrapped it with the agent
+	// runtime (resolveWorkspaceImage's FinalizeBase call, the SAME wrap a devcontainer build needs). Reporting
+	// "nothing_to_build ... no build involved" unconditionally would be false on a builder-less host (the default bare binary
+	// and every Helm/k8s install unless WARDYN_ENVBUILD is set): a run against this workspace is refused there (runs_create.go's
+	// wsRefs door). Gate on the builder so a builder-less host falls through to the same honest report "custom" already gets
+	// below.
+	// Once the row names a cached wrap for this very base (the byoi key), the wrap exists and has a build record, so the
+	// row-derived `done` below answers instead: "no build involved" would be false, and the record would never show.
+	// A prewrapped base was checked at registration and runs as is on every host: nothing is built, wrapped or recorded.
 	if prewrappedBase(ws.BaseImage) {
 		return buildResponse{State: "nothing_to_build", Image: authoredImage(ws.BaseImage.Image),
 			Detail: "a prewrapped image runs as is — no build involved"}
@@ -376,31 +360,18 @@ func (s *Server) resolveBuildView(ws types.Workspace, tier workspaceReadTier) bu
 	return buildResponse{State: "none"}
 }
 
-// workspaceBuiltImageKey is the cache key resolveWorkspaceImage
-// (workspace_run_image.go) would compare ws.BuiltProfileHash against on the
-// next launch — the one fact that decides whether the row's cached ImageRef is
-// still the image a run gets. ok=false when no lane could have keyed on
-// anything: no builder to wrap an explicit base image, or no readable profile.
-//
-// It mirrors that function's lane SELECTION rather than restating its keys: an
-// explicit base image keys on (kind, ref), a repo primary source carrying its
-// own devcontainer on (clone URL, ref), everything else on the scanned
-// profile's CacheKey.
-//
-// The explicit-image lane is not dead code, although resolveBuildView answers
-// "nothing_to_build" above for most of it: that branch excludes kind "custom",
-// which is exactly the composition that falls through to here with a byoi key
-// on the row. Keying it on the profile instead would report `none` for a
-// workspace that had built perfectly, in-process AND after a restart, and
-// would make every Build click re-run the whole resolve. The builder gate
-// keeps the honest builder-less refusal below — with no builder that base
-// image is REFUSED at run creation, so a cached wrap for it is not "done"
-// here.
-//
-// Reporting these lanes from the ROW is also what lets their built images read
-// `done` at all after a restart: neither key is the profile's, so the old
-// profile-only comparison could never match one and the in-memory tracker was
-// the only thing that ever said done for them.
+// workspaceBuiltImageKey is the cache key resolveWorkspaceImage (workspace_run_image.go) would compare
+// ws.BuiltProfileHash against on the next launch: the one fact that decides whether the row's cached ImageRef is still
+// the image a run gets. ok=false when no lane could have keyed: no builder to wrap an explicit base image, or no profile.
+// It mirrors that function's lane SELECTION rather than restating its keys: an explicit base image keys on (kind, ref), a
+// repo primary source carrying its own devcontainer on (clone URL, ref), everything else on the scanned profile's
+// CacheKey.
+// The explicit-image lane is not dead code although resolveBuildView answers "nothing_to_build" above for most of it: that
+// branch excludes kind "custom", which falls through to here with a byoi key on the row. Keying it on the profile would
+// report `none` for a workspace that had built, in-process AND after a restart, and make every Build click re-run the
+// resolve. The builder gate keeps the honest builder-less refusal: with no builder that base image is REFUSED at run
+// creation, so a cached wrap for it is not "done". Reporting these lanes from the ROW is also what lets them read `done`
+// after a restart: neither key is the profile's, so only the in-memory tracker ever said done for them.
 func (s *Server) workspaceBuiltImageKey(ws types.Workspace) (string, bool) {
 	if b := ws.BaseImage; b != nil && b.Kind != "recommended" && strings.TrimSpace(b.Image) != "" {
 		if s.cfg.ImageBuilder == nil {

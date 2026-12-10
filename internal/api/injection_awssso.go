@@ -23,19 +23,12 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// The captured-AWS-SSO injection resolve (PHASE B) — the control-plane half of
-// the lane authorBedrockSSOInjection authors at dispatch.
-//
-// It is a SEPARATE FILE from handleInternalInjection deliberately: that handler
-// is already near the funlen cap, and this arm is not a variation on the
-// subscription sentinel — it re-derives an identity, compares it against a
-// snapshot, can RAISE a human-visible request and can answer 423, none of which
-// the generic sink does.
-//
-// The one rule this file exists to enforce (I3/I5): a recovery event may refresh
-// credential MATERIAL; it must never re-authorize the operation against a
-// different principal, credential source, mechanism, account, role, region or
-// host. Everything below is that sentence, spelled out.
+// The captured-AWS-SSO injection resolve: the control-plane half of the lane authorBedrockSSOInjection authors at dispatch.
+// It is a SEPARATE FILE from handleInternalInjection deliberately: that handler is near the funlen cap, and this arm is
+// not a variation on the subscription sentinel. It re-derives an identity, compares it against a snapshot, can RAISE a
+// human-visible request and can answer 423, none of which the generic sink does.
+// The one rule this file enforces: a recovery event may refresh credential MATERIAL; it must never re-authorize the
+// operation against a different principal, credential source, mechanism, account, role, region or host.
 
 const (
 	// credentialReauthRaisedSentence is what the person is told when a run's
@@ -182,25 +175,18 @@ func (s *Server) pendingReauths(ctx context.Context) ([]types.ApprovalRequest, e
 	return s.cfg.Approvals.List(ctx, types.ApprovalPending)
 }
 
-// resolveAWSSSOInjection is the captured-AWS-SSO arm of handleInternalInjection.
-// handled=false means this grant is not ours and the generic path must run;
-// handled=true means a response has been written.
-//
-// The order below is the order the checks MUST run in, and each line is a
-// refusal somebody could otherwise walk through:
-//
-//  1. the grant's own dispatch-time SNAPSHOT is read from the grant, not from
-//     the minted rule — mintAPIKey drops it, and an injection rule has no
-//     business carrying identity;
-//  2. the scope is RE-DERIVED from the live roster and required equal (I3);
-//  3. on the per_user lane the snapshot's owner must be the run token's own
-//     subject (I2), so a policy-authored grant cannot name another owner;
-//  4. the blob is read through that scope (never the operator's row for a
-//     per-user principal), renewed through the same single-flight dispatch uses;
-//  5. the host is pinned to the credential's OWN portal host (I4);
-//  6. live -> 200 + per-run mask + secret.read success;
-//     dead -> a visible request and 423, or a terminal 403 if one was already
-//     refused, cancelled or aged out.
+// resolveAWSSSOInjection is the captured-AWS-SSO arm of handleInternalInjection (handled=false: not our grant, the
+// generic path must run; true: a response was written). The checks MUST run in this order; each is a refusal somebody
+// could otherwise walk through:
+//  1. the grant's own dispatch-time SNAPSHOT is read from the grant, not the minted rule (mintAPIKey drops it);
+//  2. the scope is RE-DERIVED from the live roster and required equal;
+//  3. on the per_user lane the snapshot's owner must be the run token's own subject, so a policy-authored grant cannot
+//     name another owner;
+//  4. the blob is read through that scope (never the operator's row for a per-user principal), renewed through the same
+//     single-flight dispatch uses;
+//  5. the host is pinned to the credential's OWN portal host;
+//  6. live -> 200 + per-run mask + secret.read success; dead -> a visible request and 423, or a terminal 403 if one was
+//     already refused, cancelled or aged out.
 func (s *Server) resolveAWSSSOInjection(w http.ResponseWriter, r *http.Request,
 	claims *identity.Claims, minted broker.Minted, grantID uuid.UUID,
 ) bool {
@@ -574,24 +560,16 @@ func (sn awsSSOScopeSnapshot) authored() bool {
 
 // the resolution side: a sign-in answers the request
 
-// resolvePendingReauth moves every PENDING credential_reauth this capture
-// satisfies to APPROVED. Best-effort and never fatal to the capture: the
-// credential is already stored, and a resolution that does not land is repaired
-// by the reconcile-on-read below rather than by asking the person to sign in
-// twice. It returns the runs whose requests it resolved, for the caller to resume once it has released
-// the AWS owner lock.
-//
-// I6 (generation): a capture resolves a request only if its LOGIN RUN was
-// CREATED AFTER the request was raised. An older sign-in cannot answer a newer
-// question — without this, a login sandbox that has been sitting idle since
-// before the lapse would resolve a hold with the very session that lapsed.
-//
-// I2: only rows whose scope owner is this capture's own owner.
-//
-// ORDERING (I7): the caller runs this AFTER its own harness.credential.capture
-// emit, never before. The chain is captured -> resolved -> retry, and a resolve
-// that preceded its own capture row would be a credential-bearing retry with no
-// auditable predecessor.
+// resolvePendingReauth moves every PENDING credential_reauth this capture satisfies to APPROVED. Best-effort and never
+// fatal to the capture: the credential is already stored, and a resolution that does not land is repaired by the
+// reconcile-on-read below rather than by asking the person to sign in twice. It returns the runs whose requests it
+// resolved, for the caller to resume once it has released the AWS owner lock.
+// Generation: a capture resolves a request only if its LOGIN RUN was CREATED AFTER the request was raised, so an older
+// sign-in cannot answer a newer question (an idle login sandbox must not resolve a hold with the session that lapsed).
+// Only rows whose scope owner is this capture's own owner resolve.
+// ORDERING: the caller runs this AFTER its own harness.credential.capture emit, never before: the chain is captured ->
+// resolved -> retry, and a resolve that preceded its capture row would be a credential-bearing retry with no auditable
+// predecessor.
 func (s *Server) resolvePendingReauth(ctx context.Context, scope awsSSOScope, capturedBy string, loginRun types.AgentRun) (closed []uuid.UUID) {
 	// A deployment with no approval FSM wired (and every test double that does
 	// not need one) has nothing to resolve. Nil-safe for the same reason the
@@ -726,20 +704,13 @@ func (s *Server) reauthScopeForApproval(ctx context.Context, siteCfg types.SiteC
 	return cliAWSScope(sc.ComponentID, owner), true
 }
 
-// reconcileReauthOnRead repairs a resolution that did not land.
-//
-// The capture and the resolution are two writes. A daemon crash between them —
-// or a failed list, or a store blip — would strand a VALID credential behind a
-// PENDING row until the hold's budget ended, and replaying the upload cannot
-// repair it (handleUploadSSOToken refuses an already-captured SourceRunID). So
-// the resolution is ALSO derivable from state, idempotently, on the read the
-// sidecar is already making: a PENDING row whose owner's stored blob was
-// captured by a login run created after the raise IS a resolved row that has
-// not been written down yet.
-//
-// Everything it re-checks is what the eager path checks (reauthResolvableBy),
-// because it resolves through the same ResolveReauthApproval transaction and
-// must not be a second, weaker door.
+// reconcileReauthOnRead repairs a resolution that did not land. The capture and the resolution are two writes; a crash
+// between them, a failed list or a store blip would strand a VALID credential behind a PENDING row until the hold's
+// budget ended, and replaying the upload cannot repair it (handleUploadSSOToken refuses an already-captured SourceRunID).
+// So the resolution is ALSO derivable from state, idempotently, on the read the sidecar already makes: a PENDING row
+// whose owner's stored blob was captured by a login run created after the raise IS a resolved row not yet written down.
+// Everything it re-checks is what the eager path checks (reauthResolvableBy), because it resolves through the same
+// ResolveReauthApproval transaction and must not be a second, weaker door.
 func (s *Server) reconcileReauthOnRead(ctx context.Context, ap types.ApprovalRequest) types.ApprovalRequest {
 	if ap.Kind != types.ApprovalCredentialReauth || ap.State != types.ApprovalPending || s.cfg.Approvals == nil {
 		return ap

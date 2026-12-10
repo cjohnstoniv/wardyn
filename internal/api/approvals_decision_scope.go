@@ -17,29 +17,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// authorizeUserDecision is decide's step 2, the MEMBER GATE — the whole of
-// it, so that "everything after this point has proven ownership" is a single
-// call a reader can check rather than a block they must read to the end of.
-// An OPERATOR passes through having read nothing from the store, which is why
-// the returned rows come with a `loaded` flag instead of being assumed present:
-// it reports whether BOTH ap and run were read (member path) or NEITHER
-// (operator path), and the scope-gated loads downstream pay for what they need.
-//
-// Member: may decide only an egress_domain approval raised by a run THEY own,
-// and the two tool_calls named below (an Azure DevOps escalation on their own
-// run, and one MCP call on their own run). Every other credential and tool_call
-// approval stays admin-only REGARDLESS of ownership: the shipped default policy
-// requires approval on github_token, so letting a member self-approve their OWN
-// run's credential request would self-mint a real token, and self-approving a
-// tool_call re-opens exactly the allowance the clamp is
-// supposed to bound — both under the SAME authority the operator's ceiling
-// exists to constrain. Kind is checked before ownership so a foreign non-egress
-// approval and an OWNED non-egress approval read identically (both 404, no
-// existence oracle either way) — not audited: this is a foreign-shaped 404, not
-// a distinct reachable-surface denial (see THREAT-MODEL.md).
-//
-// Then, and only then, the egress_host capability: which hosts a member may
-// decide FOR THEMSELVES. Ordered last on purpose — see the block itself.
+// authorizeUserDecision is decide's step 2, the MEMBER GATE, the whole of it, so that "everything after this point has
+// proven ownership" is a single call a reader can check. An OPERATOR passes through having read nothing from the store,
+// which is why the returned rows come with a `loaded` flag: it reports whether BOTH ap and run were read (member path) or
+// NEITHER (operator path), and the scope-gated loads downstream pay for what they need.
+// Member: may decide only an egress_domain approval raised by a run THEY own, and the two tool_calls named below (an Azure
+// DevOps escalation on their own run, and one MCP call on their own run). Every other credential and tool_call approval
+// stays admin-only REGARDLESS of ownership: the shipped default policy requires approval on github_token, so a member
+// self-approving their OWN run's credential request would self-mint a real token, and self-approving a tool_call re-opens
+// the allowance the clamp bounds. Kind is checked before ownership so a foreign non-egress approval and an OWNED
+// non-egress approval read identically (both 404, no existence oracle; not audited, as this is a foreign-shaped 404, see
+// THREAT-MODEL.md). Then, and only then, the egress_host capability: which hosts a member may decide FOR THEMSELVES,
+// ordered last on purpose (see the block itself).
 func (s *Server) authorizeUserDecision(w http.ResponseWriter, r *http.Request, id uuid.UUID) (types.ApprovalRequest, types.AgentRun, bool, bool) {
 	var (
 		ap  types.ApprovalRequest
@@ -83,20 +72,15 @@ func (s *Server) authorizeUserDecision(w http.ResponseWriter, r *http.Request, i
 		return ap, run, true, true
 	}
 
-	// The egress_host capability, LAST — after kind and ownership are both
-	// proven, so it can never become the existence oracle the two 404s above
-	// exist to deny: a member who reaches this line already knows the approval
-	// is theirs and which host it asks for. That is also why the refusal is a
-	// 403 rather than another byte-identical 404, exactly as resolveAlwaysTarget
-	// argues for its own operator-only refusal.
-	//
-	// The host is the approval's OWN RequestedScope — never anything the client
-	// sent — so a member cannot pick which value gets checked. An absent or
-	// malformed scope resolves to "", which no allow can cover unless the admin
-	// wrote a `*` grant: fail closed on a shape nobody should be deciding.
-	//
-	// `always` is unaffected: it stays operator-only (rule 6), so a grant here
-	// never promotes a member's decision into durable workspace config.
+	// The egress_host capability, LAST: after kind and ownership are both proven, so it can never become the existence
+	// oracle the two 404s above deny (a member who reaches this line already knows the approval is theirs and which host it
+	// asks for). That is also why the refusal is a 403 rather than another byte-identical 404, as resolveAlwaysTarget argues
+	// for its own operator-only refusal.
+	// The host is the approval's OWN RequestedScope, never anything the client sent, so a member cannot pick which value gets
+	// checked. An absent or malformed scope resolves to "", which no allow can cover unless the admin wrote a `*` grant: fail
+	// closed on a shape nobody should be deciding.
+	// `always` is unaffected: it stays operator-only, so a grant here never promotes a member's decision into durable
+	// workspace config.
 	host := approvalHost(ap)
 	allowed, cerr := s.capSeamAllowed(r.Context(), capEgressHost, host)
 	if cerr != nil {
@@ -161,27 +145,17 @@ func validateDecisionScope(w http.ResponseWriter, scope types.ApprovalScope, exp
 // arrives with haveRun false and pays for the GetRun here, on the one scope
 // that genuinely needs it.
 func (s *Server) resolveAlwaysTarget(w http.ResponseWriter, r *http.Request, ap types.ApprovalRequest, run types.AgentRun, haveRun, approve bool) (uuid.UUID, bool) {
-	// Rule 6 FIRST — `always` is operator-only. The approve/deny routes live on
-	// the MEMBER group, so without this a member self-grants a permanent
-	// workspace allowlist entry through the approval queue: a back door around
-	// PUT /workspaces/{id}/approved-egress, which is operator-gated on this
-	// exact predicate.
-	//
-	// Authorization before validation, deliberately. Rule 5 below answers 400
-	// with "this run references no onboarded workspace" — a fact about the run's
-	// configuration. Running it first would hand that answer to a caller who is
-	// not permitted to use this scope at all, and would make the reply depend on
-	// run state rather than on the caller's role. Both orders are defensible for
-	// THIS field (the member already owns the run, so nothing here is secret),
-	// but ordering by "can you do this at all?" before "is your request
-	// well-formed?" is the rule that keeps working when a later validation step
-	// touches something the caller genuinely cannot see.
-	//
-	// 403, NOT the byte-identical 404 the member gate uses. Those 404s exist to
-	// deny an existence oracle; by HERE the caller has already proven the
-	// approval exists, is egress_domain, and is on a run they own, so a 403
-	// discloses nothing they do not already know — while a 404 would read as
-	// "your own approval vanished". Do not "fix" this back.
+	// `always` is operator-only, checked FIRST. The approve/deny routes live on the MEMBER group, so without this a member
+	// self-grants a permanent workspace allowlist entry through the approval queue: a back door around PUT
+	// /workspaces/{id}/approved-egress, which is operator-gated on this exact predicate.
+	// Authorization before validation, deliberately: the "this run references no onboarded workspace" 400 below is a fact
+	// about the run's configuration, and running it first would hand that answer to a caller not permitted to use this scope
+	// at all and make the reply depend on run state rather than the caller's role. Ordering by "can you do this at all?"
+	// before "is your request well-formed?" keeps working when a later validation step touches something the caller cannot
+	// see.
+	// 403, NOT the byte-identical 404 the member gate uses. Those 404s deny an existence oracle; by here the caller has proven
+	// the approval exists, is egress_domain, and is on a run they own, so a 403 discloses nothing new, while a 404 would read
+	// as "your own approval vanished". Do not "fix" this back.
 	if !s.isSecurityOperator(r.Context()) { // LOCKSTEP with authorizeUserDecision; see http.go
 		// Audited, like every other member denial on this path (the capability
 		// refusal above and the four-eyes one below both write this row): a

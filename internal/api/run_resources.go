@@ -1,15 +1,12 @@
 // Copyright 2025 The Wardyn Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Sandbox resource usage — CPU, memory, disk written, disk used, process
-// count — for the Sandbox widget on the run-detail cockpit.
-//
-// WHY NOT a Runner.Resources interface method: that buys a moby ContainerStats
-// path, a k8s metrics-API path (which needs metrics-server installed — often it
-// is not), and two more fakes, all to read numbers the kernel already publishes
-// INSIDE the sandbox. One ExecStream over cgroup v2 + procfs is substrate-
-// agnostic and works wherever the SSH gateway's exec channels already work.
-//
+// Sandbox resource usage (CPU, memory, disk written, disk used, process count) for the Sandbox widget on the run-detail
+// cockpit.
+// WHY NOT a Runner.Resources interface method: that buys a moby ContainerStats path, a k8s metrics-API path (which needs
+// metrics-server, often not installed) and two more fakes, all to read numbers the kernel already publishes INSIDE the
+// sandbox. One ExecStream over cgroup v2 + procfs is substrate-agnostic and works wherever the SSH gateway's exec channels
+// already work.
 // ponytail: cgroup v2 + procfs via one exec, not a per-substrate Runner method.
 // Upgrade path is a Runner.Resources seam if some substrate ever needs a
 // non-exec read (a substrate with no exec at all, say). A macOS VM guest has
@@ -47,22 +44,13 @@ const runResourcesExecTimeout = 5 * time.Second
 // nothing.
 const runResourcesMaxOutput = 64 << 10
 
-// runResourcesScript runs INSIDE the sandbox via ExecStream and prints one
-// `key=value` line per metric it could actually read. Every read is
-// individually `2>/dev/null`-guarded and presence-checked before it is
-// echoed: a file cgroup v2/procfs does not expose (gVisor/CC3 — see the
-// honesty comment on runResourcesResponse) simply produces no line for that
-// key, never a line claiming a zero it isn't in a position to attest to.
-//
-// Tooling kept to awk/grep/cat/ls/wc/sleep/df/du/timeout — present on both
-// coreutils (node:*-trixie-slim, the shipped agent images) and busybox (the
-// conformance-agent image, and any BYOI image). Deliberately NOT used:
-// `nproc` (absent on some minimal images; /proc/cpuinfo's `processor` lines
-// are the same count via a tool every image has) and `date +%s%N`
-// (busybox's `date` has no sub-second resolution). The CPU sample's
-// wall-clock delta instead comes from /proc/uptime's first field
-// (centisecond resolution, and procfs is universal where cgroup files may
-// not be).
+// runResourcesScript runs INSIDE the sandbox via ExecStream and prints one `key=value` line per metric it could actually
+// read. Every read is individually `2>/dev/null`-guarded and presence-checked before it is echoed: a file cgroup v2/procfs
+// does not expose (gVisor/CC3, see runResourcesResponse) produces no line for that key, never a line claiming a zero it
+// cannot attest to. Tooling is kept to awk/grep/cat/ls/wc/sleep/df/du/timeout, present on both coreutils (the shipped
+// agent images) and busybox (the conformance-agent image, any BYOI image). Deliberately NOT used: `nproc` (absent on some
+// minimal images; /proc/cpuinfo's `processor` lines give the same count) and `date +%s%N` (busybox's `date` has no
+// sub-second resolution). The CPU sample's wall-clock delta comes from /proc/uptime's first field instead.
 const runResourcesScript = `
 # NOT defaulted to 1. A fabricated denominator silently multiplies the
 # percentage by the real core count, and sandbox.tsx clamps the result to 100 —
@@ -408,21 +396,15 @@ func writeRunInspectSandboxGone(w http.ResponseWriter, run types.AgentRun) {
 	writeRunInspectGone(w, run)
 }
 
-// enforcedDiskWord is the word that binds this run's disk cap, `filesystem` or
-// `eviction`, or "" when nothing does: no cap resolved (DiskMiB 0, every
-// legacy/unbounded run), a Capabilities() error (never guessed), or a driver
-// word that binds nothing. It picks what runResourcesScript measures, because
-// the two enforcements count different bytes.
-//
-// THE DEPLOYMENT'S WORD, NOT THIS RUN'S: the orchestrator reports the WEAKEST
-// word across its substrates. Today a deployment wires exactly one substrate
-// (cmd/wardynd buildRunnerFromFlags: orchestrator.New(sub)), so the two are the
-// same. A deployment mixing substrates would need the word of the substrate
-// this run is on: with a `none` substrate in the mix every run reads "" (no
-// bar, the safe way round), but docker-`filesystem` beside k8s-`eviction` would
-// measure docker runs by the k8s scratch walk. The read itself is cheap: the
-// orchestrator serves Capabilities from its short-TTL cache, not a daemon
-// round-trip per 4s poll.
+// enforcedDiskWord is the word that binds this run's disk cap, `filesystem` or `eviction`, or "" when nothing does: no
+// cap resolved (DiskMiB 0, every legacy/unbounded run), a Capabilities() error (never guessed), or a driver word that
+// binds nothing. It picks what runResourcesScript measures, because the two enforcements count different bytes.
+// THE DEPLOYMENT'S WORD, NOT THIS RUN'S: the orchestrator reports the WEAKEST word across its substrates. A deployment
+// wires exactly one substrate today (cmd/wardynd buildRunnerFromFlags: orchestrator.New(sub)), so the two are the same.
+// Mixed substrates would need the word of the substrate this run is on: with a `none` substrate every run reads "" (no
+// bar, the safe way round), but docker-`filesystem` beside k8s-`eviction` would measure docker runs by the k8s scratch
+// walk. The read is cheap: the orchestrator serves Capabilities from its short-TTL cache, not a daemon round-trip per
+// poll.
 func enforcedDiskWord(ctx context.Context, rn runner.Runner, diskMiB int) types.StorageEnforcement {
 	if diskMiB <= 0 || rn == nil {
 		return ""
@@ -439,23 +421,15 @@ func enforcedDiskWord(ctx context.Context, rn runner.Runner, diskMiB int) types.
 	}
 }
 
-// diskReading turns the script's disk lines into DiskUsedBytes and
-// DiskCapBytes. The cap is returned ONLY beside a used number measured the way
-// that cap counts bytes, so the console never draws a bar, or its 80% warning,
-// from two numbers about different things:
-//
-//   - filesystem: df's Used, and only when df's Size IS the cap. XFS answers
-//     statfs under a project quota with min(filesystem size, quota limit), and
-//     disk_mib is whole MiB, so a quota-backed Size is exactly disk_mib*1024
-//     KB. Any other Size means statfs answered for something else (btrfs and
-//     zfs quotas, which statfs does not report this way; a filesystem smaller
-//     than the cap), and the reading is dropped rather than drawn against it.
-//   - eviction: the scratch emptyDirs' total. There is no Size to check it
-//     against; the script's exit-checked walk is the guard.
-//   - otherwise: the root filesystem walk, image included, with no cap.
-//
-// Any line missing leaves both absent, and the console falls back to
-// DiskWrittenBytes.
+// diskReading turns the script's disk lines into DiskUsedBytes and DiskCapBytes. The cap is returned ONLY beside a used
+// number measured the way that cap counts bytes, so the console never draws a bar, or its 80% warning, from two numbers
+// about different things:
+// (1) filesystem: df's Used, and only when df's Size IS the cap. XFS answers statfs under a project quota with
+// min(filesystem size, quota limit), and disk_mib is whole MiB, so a quota-backed Size is exactly disk_mib*1024 KB.
+// Any other Size means statfs answered for something else (btrfs and zfs quotas, a filesystem smaller than the cap),
+// and the reading is dropped rather than drawn against it. (2) eviction: the scratch emptyDirs' total; there is no
+// Size to check it against, the script's exit-checked walk is the guard. (3) otherwise: the root filesystem walk, image
+// included, with no cap. Any line missing leaves both absent, and the console falls back to DiskWrittenBytes.
 func diskReading(kv map[string]string, enforced types.StorageEnforcement, diskMiB int) (used, capBytes *int64) {
 	c := int64(diskMiB) << 20
 	switch enforced {

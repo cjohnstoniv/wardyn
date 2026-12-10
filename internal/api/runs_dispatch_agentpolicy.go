@@ -123,42 +123,18 @@ func agentPolicyBasis(level types.AutonomyLevel, hold, locked bool) string {
 	return "autonomy level " + string(level)
 }
 
-// agentPolicyFor generates the agent-side half of this run's autonomy level
-// (0.8 #95) and decides whether the sandbox gets it.
-//
-// Sited in dispatch rather than at create for the reason every other sandbox
-// input is: the file is part of what the sandbox comes up with, and dispatch is
-// the one place that composes that. It reads the LEVEL off the run row — the
-// value resolveRunAutonomy froze there — so the file, the sandbox env
-// (WARDYN_AUTONOMY_LEVEL) and the create audit row's `autonomy` block all cite
-// one source.
-//
-// A Capabilities error fails the run (err != nil): whether this runner can
-// place the file is unknown, and launching anyway would be the one silent
-// route to a gated run with no managed layer — the same read fails a
-// workspace launch closed.
-//
-// A runner that does not advertise Capabilities.ManagedFiles gets no file and
-// the run still launches, under its CLI-flag levers alone. That is the
-// decided fallback, not an oversight: refusing would make every L0–L2
-// claude-code run undeployable on a substrate without the contract, and the
-// row records delivered:false with the reason, so the gap is visible where an
-// operator looks for it. Handing such a runner the file anyway would be worse
-// than withholding it — a driver that cannot make it root-owned would place a
-// ceiling the agent can rewrite, reported as delivered.
-//
-// locked is the governance rubric's agent_guardrail_locks term, frozen on the
-// dispatch ceiling.
-//
-// The document follows the harness set, not only the started agent: a harness
-// the set carries but Wardyn does not start (one a person starts by hand, or a
-// command starts) runs under the same file as one Wardyn starts.
-//
-// attended is attendedToolRules: in an interactive run Claude Code's managed
-// settings are what enforce them, so they are written into the document (into
-// the attended base where the level brings none). A run whose rules cannot be
-// written exactly, or whose runner cannot deliver the document, is refused
-// (agentPolicyRefusal) rather than launched with its rules unenforced.
+// agentPolicyFor generates the agent-side half of this run's autonomy level (0.8 #95) and decides whether the sandbox gets it.
+// Sited in dispatch, where the sandbox's inputs are composed. It reads the LEVEL off the run row (the value resolveRunAutonomy
+// froze there), so the file, the sandbox env (WARDYN_AUTONOMY_LEVEL) and the create audit row's `autonomy` block all cite one
+// source. A Capabilities error fails the run (err != nil): whether this runner can place the file is unknown, and launching
+// anyway would be the one silent route to a gated run with no managed layer. A runner that does not advertise
+// Capabilities.ManagedFiles gets no file and the run still launches, under its CLI-flag levers alone: refusing would make
+// every L0-L2 claude-code run undeployable there, and the row records delivered:false with the reason. Handing it the file
+// anyway would be worse: a driver that cannot make it root-owned would place a ceiling the agent can rewrite, reported as
+// delivered. locked is the governance rubric's agent_guardrail_locks term, frozen on the dispatch ceiling. The document
+// follows the harness set, not only the started agent. attended is attendedToolRules: in an interactive run Claude Code's
+// managed settings enforce them, so they are written into the document (into the attended base where the level brings none); a
+// run whose rules cannot be written exactly, or whose runner cannot deliver the document, is refused (agentPolicyRefusal).
 func (s *Server) agentPolicyFor(ctx context.Context, run types.AgentRun, harnesses []types.RunHarness, hold, locked bool, attended []types.ToolRule) (runAgentPolicy, error) {
 	doc, err := agentPolicyDocument(run.Agent, run.AutonomyLevel, harnesses, hold, locked, attended)
 	if err != nil {
@@ -271,23 +247,16 @@ type managedSettingsRun struct {
 	comps     runComponents
 }
 
-// managedSettingsUndeliveredWarning is the 201's half of delivered:false: the
-// same fact the run.agent_policy.write row records, said where the person launching
-// the run reads it. None when the run generates no file or the row will say
-// delivered, none for an exec run, which has no agent process to say it about,
-// and none for a run dispatch refuses (agentPolicyFor: its attended tool rules
-// need a runner that vouches for them), which fails with its own hint. A
-// Capabilities error says nothing here: dispatch fails that run with the reason.
-//
-// It reads what dispatch reads: the document agentPolicyDocument picks for the
-// harness set and the attended tool rules, and the capabilities of the runner
-// the run is bound to. bound is the run's row; nil is a run that waits for a
-// slot, whose runner is not chosen yet, so the warning stands only when every
-// runner it could be bound to has the same gap.
-//
-// The run is read once the gate may have derived its hold and the tool lane has
-// settled, and through requestIsInteractive, so a task-less run takes the same
-// lane here as at launch whichever door coerced it.
+// managedSettingsUndeliveredWarning is the 201's half of delivered:false: the same fact the run.agent_policy.write row
+// records, said where the person launching the run reads it. None when the run generates no file or the row will say
+// delivered, none for an exec run (no agent process to say it about), and none for a run dispatch refuses (agentPolicyFor:
+// its attended tool rules need a runner that vouches for them), which fails with its own hint. A Capabilities error says
+// nothing here: dispatch fails that run with the reason.
+// It reads what dispatch reads: the document agentPolicyDocument picks for the harness set and the attended tool rules,
+// and the capabilities of the runner the run is bound to. bound is the run's row; nil is a run waiting for a slot, whose
+// runner is not chosen yet, so the warning stands only when every runner it could be bound to has the same gap. The run is
+// read once the gate may have derived its hold and the tool lane has settled, through requestIsInteractive, so a task-less
+// run takes the same lane here as at launch.
 func (s *Server) managedSettingsUndeliveredWarning(ctx context.Context, f managedSettingsRun, bound *types.AgentRun) []string {
 	req := f.req
 	if req.TaskMode == "exec" {

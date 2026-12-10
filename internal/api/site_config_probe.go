@@ -84,35 +84,18 @@ func (s *Server) waitForRunTerminal(ctx context.Context, runID uuid.UUID) (types
 	}
 }
 
-// probeRunResult is what a throwaway site-config probe run actually observed,
-// resolved from its own audit trail -- never inferred. A COMPLETED run always
-// reports hasExitCode=true, exitCode=0; a FAILED run reports the real exit
-// code the task exited with (hasExitCode=true) -- but a run.complete FAILURE
-// event (a Wait error or a watcher panic, see startCompletionWatcher in
-// runs_lifecycle.go) carries no exit_code at all, so hasExitCode stays false
-// there too, same as a launch that never started. incompleteReason is set
-// whenever there IS no exit code to report. neverRan distinguishes the two
-// incomplete shapes: true when the
-// audit trail's failure event is anything OTHER than run.complete (the
-// sandbox never got to running the task at all -- e.g. CreateSandbox itself
-// failed), false when it IS run.complete (the task started running; only its
-// own completion accounting failed) -- UNLESS that run.complete event itself
-// carries exec_started:false (startCompletionWatcher's runner.ErrExecNeverStarted
-// branch, runs_lifecycle.go), which means the driver already proved the
-// agent exec never started at all, so neverRan is true there too despite
-// the action being run.complete. classify* reports either shape as
-// `blocked` UNLESS neverRan, which gets its own `not_run` verdict -- "we
-// tried and did not get a clean answer" is not the same claim as "nothing
-// ever ran to observe".
-//
-// timedOut is the third, disjoint shape: the WAIT itself expired (never a
-// terminal run state at all) after run.exec had already succeeded -- the
-// sandbox started and the task launched, so this is provably not a network
-// verdict, just a run that never reported back. agentStatus is the sandbox
-// agent's own observed state at the deadline (AgentStatus, best-effort --
-// "unknown" on any read failure), surfaced in the timed_out detail because
-// it is the one thing an operator staring at a stuck probe has no other way
-// to see. Set only alongside timedOut; every other field stays zero-value.
+// probeRunResult is what a throwaway site-config probe run actually observed, resolved from its own audit trail, never
+// inferred. A COMPLETED run reports hasExitCode=true, exitCode=0; a FAILED run reports the real exit code. A run.complete
+// FAILURE event (a Wait error or a watcher panic, see startCompletionWatcher in runs_lifecycle.go) carries no exit_code,
+// so hasExitCode stays false, as for a launch that never started; incompleteReason is set whenever there is no exit code.
+// neverRan separates the two incomplete shapes: true when the failure event is anything OTHER than run.complete (the
+// sandbox never got to running the task, e.g. CreateSandbox failed) or a run.complete carrying exec_started:false
+// (runner.ErrExecNeverStarted: the agent exec provably never started); false when the task started and only its own
+// completion accounting failed. classify* reports either shape as `blocked` UNLESS neverRan, which gets its own `not_run`
+// verdict: "we tried and did not get a clean answer" is not "nothing ever ran to observe".
+// timedOut is the third, disjoint shape: the WAIT expired after run.exec had succeeded, so this is provably not a network
+// verdict. agentStatus is the sandbox agent's state at the deadline (best-effort, "unknown" on a read failure), shown in
+// the timed_out detail because an operator staring at a stuck probe has no other way to see it; set only with timedOut.
 type probeRunResult struct {
 	hasExitCode      bool
 	exitCode         int
@@ -142,22 +125,15 @@ func (s *Server) runSiteConfigProbe(ctx context.Context, actor, script string, a
 	// leave an orphaned identity/row.
 	launchCtx := context.WithoutCancel(ctx)
 	runID := uuid.New()
-	// The probe tests EGRESS, not the operator's confinement floor -- dispatch
-	// at the strongest class the runner actually advertises (bestClass), same
-	// rationale as launchRecordRun (workspace_run.go). A CC2 floor with no
-	// RuntimeClass otherwise fails the probe before it ever reaches the
-	// network and reads as a proxy problem it never was. A Capabilities error,
-	// or a runner that advertises no usable class at all, is the same honest
-	// no_runner state as s.cfg.Runner == nil, just discovered one layer
-	// deeper -- both handlers below translate errProbeNoRunner before their
-	// generic 500 path.
-	// The acting principal's ceiling. Both probe routes are mounted on
-	// securityOps, and effectiveCeiling is DELIBERATELY keyed on isOperator
-	// rather than isSecurityOperator (governance.go: "a security admin authors
-	// profiles and is BOUNDED by their own"), so a security admin IS
-	// ceiling-bound here — and this lane dispatches a sandbox carrying the
-	// site-config's integration grants as EligibleGrants plus proxy-side
-	// injections for them. FAIL CLOSED on a resolver error.
+	// The probe tests EGRESS, not the operator's confinement floor: dispatch at the strongest class the runner actually
+	// advertises (bestClass), as launchRecordRun does (workspace_run.go). A CC2 floor with no RuntimeClass otherwise fails the
+	// probe before it reaches the network and reads as a proxy problem it never was. A Capabilities error, or a runner that
+	// advertises no usable class, is the same honest no_runner state as s.cfg.Runner == nil; both handlers translate
+	// errProbeNoRunner before their generic 500 path.
+	// The acting principal's ceiling: both probe routes are on securityOps, and effectiveCeiling is DELIBERATELY keyed on
+	// isOperator rather than isSecurityOperator (governance.go), so a security admin IS ceiling-bound here, and this lane
+	// dispatches a sandbox carrying the site-config's integration grants as EligibleGrants plus proxy-side injections for
+	// them. FAIL CLOSED on a resolver error.
 	dc, probeCeiling, dcErr := s.resolveDispatchCeiling(launchCtx)
 	if dcErr != nil {
 		return runID, probeRunResult{}, dcErr
@@ -519,23 +495,14 @@ func (s *Server) handleTestSiteConfigProxy(w http.ResponseWriter, r *http.Reques
 		writeServerError(w, r, "get site config", err)
 		return
 	}
-	// An unconfigured proxy is not an error, it is the common case — and the
-	// question the operator is actually asking ("can a sandbox reach the
-	// internet from this host?") is worth answering either way. With no
-	// upstream, the probe proves direct egress works; with one, it proves the
-	// chain works. Refusing to run without a proxy made the button useless on
-	// exactly the hosts where nothing is wrong yet.
-	//
-	// upstream is a DISPLAY name only: the plain configured URL (which
-	// validateSiteConfig guarantees carries no userinfo) or the secret's NAME.
-	// The resolved secret VALUE stays inside dispatch (resolveRunUpstreamProxy)
-	// and must never surface in a detail or audit line.
-	//
-	// Set ONLY when it actually RESOLVES: configured
-	// but unresolvable (an https:// URL from a pre-gate row, a dangling secret
-	// ref) must never claim "through wardyn-proxy chained to X" — that is
-	// exactly the chain dispatch would silently drop and run direct instead,
-	// same gate resolveRunUpstreamProxy applies at real dispatch time.
+	// An unconfigured proxy is not an error, it is the common case, and the question the operator asks ("can a sandbox reach
+	// the internet from this host?") is worth answering either way: with no upstream the probe proves direct egress, with one
+	// it proves the chain.
+	// upstream is a DISPLAY name only: the plain configured URL (validateSiteConfig guarantees no userinfo) or the secret's
+	// NAME. The resolved secret VALUE stays inside dispatch (resolveRunUpstreamProxy) and must never surface in a detail or
+	// audit line. Set ONLY when it actually RESOLVES: a configured but unresolvable upstream (an https:// URL from a pre-gate
+	// row, a dangling secret ref) must never claim "through wardyn-proxy chained to X", the chain dispatch would silently drop
+	// and run direct instead (same gate resolveRunUpstreamProxy applies at dispatch).
 	var getSecret func(context.Context, string) ([]byte, error)
 	if s.cfg.Secrets != nil {
 		// Operator namespace ONLY, matching resolveRunUpstreamProxy: the probe
