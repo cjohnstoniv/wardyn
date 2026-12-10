@@ -507,7 +507,6 @@ type vmSignInWatch struct {
 	unreadReason string
 
 	mu      sync.Mutex
-	reading bool // a re-read is in flight
 	stopped bool // the stream has closed: unread is held no more
 }
 
@@ -575,6 +574,16 @@ func (w *vmSignInWatch) sync(ctx context.Context) error {
 	if w == nil {
 		return nil
 	}
+	if err := w.syncRun(ctx); err != nil {
+		return err
+	}
+	w.holdUnread(false)
+	return nil
+}
+
+// syncRun is sync without the stream's own hold: the part the run's shared re-read does once for all
+// of its streams (vmSignInReader). It uses only the watch's run and stores, never its own hold.
+func (w *vmSignInWatch) syncRun(ctx context.Context) error {
 	s, run, bg := w.s, w.run, w.s.cfg.BaseCtx
 	before := s.desktopRecs.heldWith(run.ID, vmSignInHolds(run.ID))
 	tookBefore := s.desktopRecs.heldWith(run.ID, takeoverHolds)
@@ -615,7 +624,6 @@ func (w *vmSignInWatch) sync(ctx context.Context) error {
 			s.ResumeDesktopRecording(bg, run, h)
 		}
 	}
-	w.holdUnread(false)
 	return nil
 }
 
@@ -641,65 +649,6 @@ func (w *vmSignInWatch) read(ctx context.Context) (row store.DesktopVMSignIns, f
 		err = ctx.Err()
 	}
 	return row, found, open, signin, err
-}
-
-// watch rechecks the row every vmSignInRecheck until ctx ends, on a goroutine of its own, so nothing
-// else the stream waits on delays it. s.vmSignInTick, when set, replaces the ticker (tests).
-func (w *vmSignInWatch) watch(ctx context.Context) {
-	if w == nil {
-		return
-	}
-	var tick <-chan time.Time
-	if w.s.vmSignInTick == nil {
-		t := time.NewTicker(vmSignInRecheck)
-		defer t.Stop()
-		tick = t.C
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick:
-			w.recheck(ctx, nil)
-		case done := <-w.s.vmSignInTick:
-			w.recheck(ctx, done)
-		}
-	}
-}
-
-// recheck re-reads the row on a goroutine of its own, bounded by vmSignInReadWait, so a read that
-// stalls never keeps the stream recording: one still unanswered at the next recheck holds the
-// recording, as a failed or late one does, until a re-read answers. A stream closing (ctx ended) takes
-// no hold. done, when set, is closed once this recheck's read has answered, or at once when one was
-// still in flight (tests).
-func (w *vmSignInWatch) recheck(ctx context.Context, done chan struct{}) {
-	finish := func() {
-		if done != nil {
-			close(done)
-		}
-	}
-	w.mu.Lock()
-	stalled := w.reading
-	w.reading = true
-	w.mu.Unlock()
-	if stalled {
-		if ctx.Err() == nil {
-			w.holdUnread(true)
-		}
-		finish()
-		return
-	}
-	go func() {
-		defer finish()
-		rctx, cancel := context.WithTimeout(ctx, vmSignInReadWait)
-		defer cancel()
-		if err := w.sync(rctx); err != nil && ctx.Err() == nil {
-			w.holdUnread(true)
-		}
-		w.mu.Lock()
-		w.reading = false
-		w.mu.Unlock()
-	}()
 }
 
 // holdUnread takes or ends the stream's own hold. One taken as the stream closes is ended again, so

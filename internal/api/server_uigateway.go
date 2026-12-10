@@ -53,8 +53,14 @@ type uiGatewayState struct {
 	// uiInboundStreamEvery, when set, replaces inboundResolveTTL/2 as an inbound-token stream's re-admission
 	// interval (watchInboundStream; tests shorten it).
 	uiInboundStreamEvery time.Duration
-	// vmSignInTick, when set, replaces a recorded VM desktop stream's vmSignInRecheck ticker (tests):
-	// each channel sent on it is one recheck of the run's sign-in mark, closed once it is done
-	// (vmSignInWatch.recheck).
+	// vmSignInTick, when set, replaces the vmSignInRecheck ticker of a recorded run's shared re-read
+	// (tests): each channel sent on it is one recheck of the run's sign-in mark, closed once it is done
+	// (vmSignInReader.recheck).
 	vmSignInTick chan chan struct{}
+	// vmSignInWait, when set, replaces vmSignInReadWait as the bound of a shared re-read (tests).
+	vmSignInWait time.Duration
+	// vmSignInReaders is the one shared re-read of each run with a recorded desktop stream open here,
+	// by run id (vmSignInReader); vmSignInMu guards it and every reader in it.
+	vmSignInMu      sync.Mutex
+	vmSignInReaders map[uuid.UUID]*vmSignInReader
 }
