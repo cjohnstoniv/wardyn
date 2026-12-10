@@ -18,7 +18,7 @@
 // the agent on every mutating tool call), which is why some rows here have no
 // scope caret — see decide().
 import * as React from "react";
-import { AlertTriangle, ShieldAlert, Clock, Check, Loader2, X } from "lucide-react";
+import { AlertTriangle } from "lucide-react";
 import { toast } from "../../lib/account-toasts";
 import {
   canDecideApproval,
@@ -40,7 +40,6 @@ import { isPushContentRequest, PushContentCard } from "./push-content-card";
 import { McpCallCard } from "./mcp-call-card";
 import { KubeCallCard } from "./kube-call-card";
 import { KUBE_CALL_CARD } from "./copy/files-review";
-import { clip, isKnownTelemetryHost, rowLabel } from "./live-approvals-labels";
 import { HostCallCard } from "./host-call-card";
 import { ADO } from "../../lib/ado-entra-copy";
 import { APPROVALS } from "../../lib/approvals-copy";
@@ -54,72 +53,24 @@ import { getErrorMessage } from "../../lib/format";
 import { usePoll } from "../../lib/use-poll";
 import { useDeferredBusy } from "../../lib/use-deferred-busy";
 import { WALLS_REFUSAL_LAYER } from "../../lib/hooks/use-refused-approvals";
-import { Button } from "../ui/button";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "../ui/alert-dialog";
-import { Mono } from "./code-block";
+import { SectionLabel } from "./primitives";
+import { useSecurityOperator, usePrincipal } from "./operator-context";
+import { APPROVAL_POLICY, RULES_UNREADABLE } from "./copy/approvals";
+import { DECIDERS_INBOX } from "./copy/deciders-inbox";
+import { CardShell, useStripFocus } from "./live-approvals-focus";
+import { afterScopeRefusal, kubeApproveBlocked, sendBlocked } from "../../lib/rules-unreadable";
+import { isApprovalPolicyChanged, PolicyGate, policyStale } from "./policy-changed-banner";
+import { useAgentName } from "./use-agent-name";
+import { attentionRank } from "./run-state-glyph";
+import { SECURITY_ONLY_REASON, credentialKind } from "./copy";
+import { StripRow, DenyDialog, stripCarries, type DenyTarget } from "./live-approvals-strip-row";
 
 // isHeld now lives in lib/types/approvals.ts (see its doc there for why);
 // re-exported so this module stays the place a reader of the strip looks.
 export { isHeld };
-
-// Whether the strip renders this pending request as a row of its own. The run page's decision bar covers
-// the rest, so the two together account for every pending request.
-export function stripCarries(a: ApprovalRequest): boolean {
-  return (
-    a.kind === "egress_domain" ||
-    a.kind === "tool_call" ||
-    // credential_reauth is raised MID-RUN, about THIS run's own model credential, and the surface the
-    // person is already watching is where the sign-in belongs.
-    a.kind === "credential_reauth" ||
-    // #181 — a held push parks git on the open connection for at most push_rules.hold_seconds (isHeld's own
-    // push_content doc, lib/types/approvals.ts), and the row then stays a decidable passive pending the rest
-    // of the way; a retry of the same push rejoins this same row and re-enters the hold.
-    a.kind === "push_content" ||
-    (a.kind === "credential" && credentialKind(a.requested_scope) === "api_key")
-  );
-}
-import { Chip, SectionLabel } from "./primitives";
-import { useSecurityOperator, usePrincipal } from "./operator-context";
-import { APPROVAL_ASKED, APPROVAL_POLICY, RULES_UNREADABLE } from "./copy/approvals";
-import { DECIDERS_INBOX } from "./copy/deciders-inbox";
-import { CardShell, useStripFocus } from "./live-approvals-focus";
-import { RulesUnreadableNotice } from "./rules-unreadable-notice";
-import { afterScopeRefusal, kubeApproveBlocked, sendBlocked } from "../../lib/rules-unreadable";
-import { isApprovalPolicyChanged, PolicyChangedBanner, PolicyGate, PolicyStampLine, policyStale } from "./policy-changed-banner";
-import { useAgentName } from "./use-agent-name";
-import { attentionRank } from "./run-state-glyph";
-import {
-  SECURITY_ONLY_REASON,
-  TELEMETRY_TAG,
-  credentialKind,
-  denyDialogCopy,
-} from "./copy";
-import { ScopeMenu, ReauthRow } from "./live-approvals-rows";
-import { mcpSandboxOf } from "../../lib/api/run-mcp";
-import { MCP_ROW } from "./copy/run-detail/mcp-servers";
-import { deriveBanner, deriveTitle } from "../screens/approvals";
+export { stripCarries };
 
 const POLL_MS = 2000;
-
-// A pending deny, carrying the scope the caret menu picked (or "run", the
-// bare Deny button's default — today's behavior). Deny always confirms
-// regardless of scope, so picking a scope from the menu
-// opens this same dialog rather than deciding immediately — unlike Approve,
-// where a non-default scope decides on the spot (see decide() below).
-interface DenyTarget {
-  request: ApprovalRequest;
-  scope: ApprovalScope;
-  until?: string;
-}
 
 // The proxy's hold (ResolveWait, internal/egress/proxy/approvals.go) parks a
 // wait_for_review connection for defaultHoldTimeout (30s) and then fails the
@@ -765,162 +716,30 @@ export function LiveApprovals({
             </CardShell>
           );
         }
-        const label = rowLabel(a);
-        const title = deriveTitle(a.kind, a.requested_scope ?? {});
-        const held = isHeld(a);
-        // A row stripCarries does not admit is here only because carryCredentialKinds named its kind.
-        const banner = stripCarries(a) ? null : deriveBanner(a.kind, a.requested_scope ?? {});
-        // Only egress decisions carry a scope (decide rule 4) — see decide().
-        const scoped = a.kind === "egress_domain";
-        const telemetry = scoped && isKnownTelemetryHost(label);
-        // A hold raised by an MCP server's sandbox, not by the agent: it is named, and decided for the run at most.
-        const mcpSandbox = scoped ? mcpSandboxOf(a.requested_scope) : "";
-        if (a.kind === "credential_reauth") {
-          return (
-            <CardShell key={a.id} shellRef={rowRef(a.id)}>
-              <ReauthRow request={a} adminView={adminView} runId={runId} />
-            </CardShell>
-          );
-        }
-        // One state per verb for the bare button and its caret, so a menu never offers what its button refuses.
-        const walled = !!a.walls_block || wallsRefused.has(a.id) || !!wallsHeld?.has(a.id);
-        // A row whose policy changed cannot be decided: the banner says so and both verbs go off.
-        const stale = policyStale(a);
-        const approveOff = !canDecide(a) || stale || walled || busyRows.has(a.id);
-        const denyOff = !canDecide(a) || stale || busyRows.has(a.id);
         return (
-          <div
+          <StripRow
             key={a.id}
-            ref={rowRef(a.id)}
-            tabIndex={-1}
-            className="flex flex-wrap items-center gap-2 outline-none focus-visible:ring-ring focus-visible:ring-[3px]"
-            data-testid="live-approval-row"
-          >
-            {held ? (
-              <Clock className="size-3.5 shrink-0 text-warning" aria-label="request held live" />
-            ) : (
-              <ShieldAlert className="size-3.5 shrink-0 text-warning" />
-            )}
-            {/* #2912: under 640px the title takes its own line, whole, and the verdict controls sit under it at the right. */}
-            <span className="flex min-w-0 flex-1 items-baseline gap-2 max-sm:basis-full">
-              {/* #3030: the Approvals screen's own title (deriveTitle), so a request reads the same on the card and the strip. */}
-              <span className="min-w-0 text-sm text-foreground sm:truncate" title={title}>
-                {clip(title)}
-              </span>
-              {asker(a) && <span className="text-xs text-muted-foreground">{APPROVAL_ASKED.STRIP(agentName(asker(a)!))}</span>}
-              {mcpSandbox && <span className="text-xs text-muted-foreground">{MCP_ROW.source(mcpSandbox)}</span>}
-            </span>
-            <div className="flex items-center gap-2 max-sm:ml-auto">
-            {mcpSandbox && (
-              <Chip tone="neutral" className="h-5 shrink-0 px-1.5">
-                {MCP_ROW.chip(mcpSandbox)}
-              </Chip>
-            )}
-            {telemetry && (
-              <Chip tone="neutral" className="h-5 shrink-0 px-1.5" title={TELEMETRY_TAG.title}>
-                {TELEMETRY_TAG.label}
-              </Chip>
-            )}
-            {held && <span className="text-meta uppercase tracking-wide text-warning">waiting</span>}
-            {/* Split button: the bare click is "This run" (scope's default,
-                unchanged from before this feature existed) — the caret opens
-                the other three. Console page confirm buttons stay named
-                exactly "Approve"/"Deny" for e2e; this caret's own accessible
-                name must never contain "approve" (an unanchored /approve/i
-                query in the suite would then match two buttons). */}
-            {/* F-12: align with server truth (authorizeUserDecision,
-                internal/api/approvals.go) instead of a blanket !operator —
-                canDecideApproval mirrors decide() exactly: a member may
-                decide an egress_domain approval (this strip only ever shows
-                rows on runs the viewer owns — see canDecideApproval's own
-                doc), credential and tool_call stay admin-only regardless. */}
-            <Button
-              size="sm"
-              variant="info"
-              // Squared on the right only when the scope caret is drawn next to it.
-              className={scoped && !walled ? "h-7 rounded-r-none border-r-0" : "h-7"}
-              disabled={approveOff}
-              // A row marked as unreadable promises one request, so it sends Once itself: an unset scope reads as the run if the
-              // rules were read again between this render and the send.
-              onClick={() => decide(a, true, scoped && a.rules_unreadable ? "once" : undefined)}
-            >
-              {busyRows.has(a.id) && decidingSpinner ? (
-                <Loader2 className="size-3.5 animate-spin" />
-              ) : (
-                <Check className="size-3.5" />
-              )}{" "}
-              Approve
-            </Button>
-            {scoped && !walled && (
-              <ScopeMenu
-                verb="approve"
-                hasWorkspace={hasWorkspace}
-                securityOperator={securityOperator}
-                hideAlways={!!mcpSandbox}
-                maxScope={capOf(a)}
-                rulesUnreadable={!!a.rules_unreadable}
-                latestCap={() => latestCap(a.id)}
-                triggerClassName="rounded-l-none"
-                disabled={approveOff}
-                onMenuLost={() => menuLost(a.id)}
-                onPick={(scope, until) => decide(a, true, scope, until)}
-              />
-            )}
-            <Button
-              size="sm"
-              variant="outline"
-              className={scoped ? "h-7 ml-1 rounded-r-none border-r-0" : "h-7 ml-1"}
-              disabled={denyOff}
-              // A row capped below This run is denied for Once: Until would need an expiry the bare button has no picker for.
-              onClick={(e) => {
-                if (!actableNow(a.id, false)) return;
-                denyOpener.current = { id: a.id, el: e.currentTarget };
-                setDenyTarget({ request: a, scope: scoped && aboveCap("run", capOf(a)) ? "once" : "run" });
-              }}
-            >
-              {busyRows.has(a.id) && decidingSpinner ? (
-                <Loader2 className="size-3.5 animate-spin" />
-              ) : (
-                <X className="size-3.5" />
-              )}{" "}
-              Deny
-            </Button>
-            {scoped && (
-              <ScopeMenu
-                verb="deny"
-                hasWorkspace={hasWorkspace}
-                securityOperator={securityOperator}
-                hideAlways={!!mcpSandbox}
-                maxScope={capOf(a)}
-                rulesUnreadable={!!a.rules_unreadable}
-                latestCap={() => latestCap(a.id)}
-                triggerClassName="rounded-l-none"
-                disabled={denyOff}
-                triggerRef={(el) => {
-                  if (el) denyCaretEls.current.set(a.id, el);
-                  else denyCaretEls.current.delete(a.id);
-                }}
-                onMenuLost={() => menuLost(a.id)}
-                onPick={(scope, until) => {
-                  if (!actableNow(a.id, false)) return;
-                  denyOpener.current = { id: a.id, el: denyCaretEls.current.get(a.id) ?? null };
-                  setDenyTarget({ request: a, scope, until });
-                }}
-              />
-            )}
-            </div>
-            <PolicyStampLine item={a} className="basis-full pl-[22px]" />
-            <PolicyChangedBanner item={a} className="basis-full" />
-            {scoped && a.rules_unreadable && (
-              <RulesUnreadableNotice className="basis-full pl-[22px]" note={approveOff ? undefined : RULES_UNREADABLE.DEFAULT_ONCE_NOTE} />
-            )}
-            {banner && (
-              <div className="basis-full pl-[22px]" data-testid={`live-approval-banner-${a.id}`}>
-                <div className="text-meta text-foreground">{banner.what}</div>
-                <div className="text-meta text-muted-foreground">{banner.blast}</div>
-              </div>
-            )}
-          </div>
+            a={a}
+            asker={asker}
+            agentName={agentName}
+            adminView={adminView}
+            runId={runId}
+            wallsRefused={wallsRefused}
+            wallsHeld={wallsHeld}
+            canDecide={canDecide}
+            busyRows={busyRows}
+            decidingSpinner={decidingSpinner}
+            hasWorkspace={hasWorkspace}
+            securityOperator={securityOperator}
+            latestCap={latestCap}
+            menuLost={menuLost}
+            actableNow={actableNow}
+            decide={decide}
+            denyOpener={denyOpener}
+            denyCaretEls={denyCaretEls}
+            setDenyTarget={setDenyTarget}
+            rowRef={rowRef}
+          />
         );
       })}
       {/* The board's own disclosure string, so a strip and a card cannot
@@ -937,63 +756,14 @@ export function LiveApprovals({
           {showAll ? "Show fewer" : `Show all ${ordered.length}`}
         </button>
       )}
-      <AlertDialog open={!!denyTarget} onOpenChange={(o) => !o && setDenyTarget(null)}>
-        <AlertDialogContent
-          onCloseAutoFocus={(e) => {
-            e.preventDefault();
-            denyClosed();
-          }}
-        >
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              Deny <Mono>{denyTarget ? clip(rowLabel(denyTarget.request)) : ""}</Mono>?
-            </AlertDialogTitle>
-            {/* Scope-dependent — replaces a sentence that was
-                false for two of the four scopes: `once` re-raises on the next
-                attempt, and `always` outlives "the session" AND can be undone
-                in the workspace's egress settings, neither of which "no undo
-                and no re-raise" allowed for. */}
-            <AlertDialogDescription>
-              {/* denyDialogCopy is egress-shaped ("blocks this host…") and every
-                  one of its four scopes is false for a tool hold, which has no
-                  host and no scope at all: a deny refuses THIS call, the agent
-                  is told no, and the run carries on. It is equally false for a
-                  credential mint refusal — denying withholds the CREDENTIAL,
-                  not the host; the allowlist (unaffected by this decision)
-                  still governs what the run can reach. Two strings, two uses —
-                  they stay here rather than in copy.ts, same as the tool_call
-                  one below. */}
-              {denyTarget?.request.kind === "tool_call"
-                ? "Denying refuses this tool call. The agent is told no and carries on — its next one asks again."
-                : denyTarget?.request.kind === "credential"
-                  ? "Denying refuses this credential mint — the agent gets no key. The allowlist still governs what the run can reach; this decision doesn't touch it."
-                  : denyDialogCopy(denyTarget?.scope ?? "run", { until: denyTarget?.until })}
-              {denyOff && (
-                <span className="mt-2 block" data-testid="deny-off-note">
-                  {RULES_UNREADABLE.RETRY_ONLY}
-                </span>
-              )}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              // A double-click (or a second
-              // Enter while the first decide() was still in flight) could fire
-              // confirmDeny() twice concurrently, same race the row buttons
-              // already guard against via busyRows.
-              disabled={denyOff || (!!denyTarget && busyRows.has(denyTarget.request.id))}
-              onClick={(e) => {
-                e.preventDefault();
-                void confirmDeny();
-              }}
-              variant="destructive"
-            >
-              <X className="size-3.5" /> Deny
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <DenyDialog
+        denyTarget={denyTarget}
+        setDenyTarget={setDenyTarget}
+        denyClosed={denyClosed}
+        denyOff={denyOff}
+        busyRows={busyRows}
+        confirmDeny={confirmDeny}
+      />
     </div>
   );
 }
