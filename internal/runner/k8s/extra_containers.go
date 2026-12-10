@@ -93,9 +93,11 @@ func agentResources(spec runner.SandboxSpec) (runner.Resources, error) {
 // carveRequest splits a run's explicit request across its agent and extras. explicit is the run's request and
 // limit its limit; limits holds each extra's limit. An extra gets the share of the request its limit has of the
 // run's limit, rounded down and at least 1 (a request of 0 reads as unset), and the agent keeps the rest, at
-// least 1. So the summed requests do not exceed the run's request, and no request exceeds its container's limit.
-// The one exception is a request smaller than the number of containers, where each still needs a 1. With no
-// explicit request (explicit <= 0) every result is 0, and the deployment's ratio decides as it always did.
+// least 1. When those minimums would push the sum above the request, the missing units come off the largest
+// shares, one at a time, never taking a share below 1. So the summed requests do not exceed the run's request,
+// and no request exceeds its container's limit. The one exception is a request smaller than the number of
+// containers, where each still needs a 1. With no explicit request (explicit <= 0) every result is 0, and the
+// deployment's ratio decides as it always did.
 func carveRequest(explicit, limit int64, limits []int64) (agent int64, shares []int64) {
 	shares = make([]int64, len(limits))
 	if explicit <= 0 || limit <= 0 {
@@ -108,6 +110,18 @@ func carveRequest(explicit, limit int64, limits []int64) (agent int64, shares []
 		q, _ := bits.Div64(hi, lo, uint64(limit))        //nolint:gosec // hi < limit as l <= limit, so no overflow
 		shares[i] = max(1, int64(q))                     //nolint:gosec // q <= request
 		rest -= shares[i]
+	}
+	for ; rest < 1; rest++ { // the agent needs at least 1; take it from the largest share
+		largest := -1
+		for i, s := range shares {
+			if s > 1 && (largest < 0 || s > shares[largest]) {
+				largest = i
+			}
+		}
+		if largest < 0 {
+			break // every share is already 1: the request is smaller than the container count
+		}
+		shares[largest]--
 	}
 	return max(1, rest), shares
 }

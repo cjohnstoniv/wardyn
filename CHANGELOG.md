@@ -45,7 +45,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
-- On Kubernetes, a run's explicit CPU or memory request is now shared between the agent and its extra containers the way their limits already were, so their summed requests no longer exceed it. The runner also narrows where a run's pods are placed by an extra container's image architectures, when it is given them, and refuses a run whose images share none, naming the extra.
+- On Kubernetes, a run's explicit CPU or memory request is now shared between the agent and its extra containers the way their limits already were, so their summed requests no longer exceed it.
 - With several replicas, deleting a kept Mac machine or a Mac disk drive through a replica that does not hold the Mac runner's session now reaches the Mac at once, instead of answering that the Mac is offline and waiting for the next minute's sweep. A run that ends on such a replica now has its runner erase the run's resident secrets at once.
 
 ## [0.11.2] — 2026-12-09

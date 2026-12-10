@@ -546,6 +546,8 @@ func TestCarveRequest(t *testing.T) {
 		{"above the limit clamps to it", 5000, 1000, []int64{200, 100}, 700, []int64{200, 100}},
 		{"none explicit leaves the ratio to decide", 0, 1000, []int64{200, 100}, 0, []int64{0, 0}},
 		{"smaller than the containers still asks 1 each", 2, 1000, []int64{200, 100}, 1, []int64{1, 1}},
+		{"a share lifted to 1 comes off the largest", 50, 16000, []int64{15700, 50}, 1, []int64{48, 1}},
+		{"the same in memory units", 128, 65536, []int64{65024, 256}, 1, []int64{126, 1}},
 	} {
 		agent, shares := carveRequest(c.explicit, c.limit, c.limits)
 		if agent != c.agent || !slices.Equal(shares, c.shares) {
@@ -554,6 +556,38 @@ func TestCarveRequest(t *testing.T) {
 	}
 	if agent, shares := carveRequest(math.MaxInt64, math.MaxInt64, []int64{math.MaxInt64 / 2}); agent < 1 || shares[0] < 1 || agent > math.MaxInt64-shares[0] {
 		t.Errorf("a request at MaxInt64 wrapped: agent %d, extra %v", agent, shares)
+	}
+}
+
+// Whatever the limits, the carved requests never sum above the run's request while it can give every container a 1,
+// and no share is below 1 or above its own limit.
+func TestCarveRequest_NeverExceedsTheRequest(t *testing.T) {
+	var walk func(limit, request int64, limits []int64)
+	walk = func(limit, request int64, limits []int64) {
+		if len(limits) > 0 {
+			agent, shares := carveRequest(request, limit, limits)
+			sum := agent
+			for i, sh := range shares {
+				sum += sh
+				if sh < 1 || sh > limits[i] {
+					t.Fatalf("carveRequest(%d, %d, %v): share %d of limit %d out of range", request, limit, limits, sh, limits[i])
+				}
+			}
+			if agent < 1 || (min(request, limit) >= int64(len(limits))+1 && sum > min(request, limit)) {
+				t.Fatalf("carveRequest(%d, %d, %v) = %d, %v: sum %d above the request", request, limit, limits, agent, shares, sum)
+			}
+		}
+		if len(limits) == 3 {
+			return
+		}
+		for l := int64(1); l <= limit; l++ {
+			walk(limit, request, append(limits[:len(limits):len(limits)], l))
+		}
+	}
+	for limit := int64(1); limit <= 14; limit++ {
+		for request := int64(1); request <= limit+2; request++ {
+			walk(limit, request, nil)
+		}
 	}
 }
 
