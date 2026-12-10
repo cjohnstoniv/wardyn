@@ -40,7 +40,7 @@ type userViewRequest struct {
 	// View:"user".
 	UserType string `json:"user_type"`
 	// NoCredential selects the "view as a NEW user (not signed in)" posture —
-	// see membermode_preview.go. Meaningful only with View:"user", and stored
+	// see membermode.go. Meaningful only with View:"user", and stored
 	// as the AND of the two, so there is no body that turns the view off and
 	// leaves the preview on.
 	//
@@ -134,7 +134,7 @@ func (s *Server) handleSetUserView(w http.ResponseWriter, r *http.Request) {
 	}
 	// The posture is granted by the server, never taken from the body. The
 	// no-credential preview only does anything where a model provider is on
-	// (userPreviewApplies, membermode_preview.go); asking for it anywhere else
+	// (userPreviewApplies, membermode.go); asking for it anywhere else
 	// would enter a view whose banner asserts a state the same deployment
 	// immediately contradicts. Elsewhere this silently downgrades to the plain
 	// view — the honest answer, and no new string.
