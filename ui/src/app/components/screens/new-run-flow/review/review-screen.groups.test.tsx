@@ -201,7 +201,7 @@ describe("Review groups", () => {
   it.each([
     ["an ask over the cap is shown held to it", { ends_after_sec: 36_000 }, "2 hours"],
     ["no end shows as No end when the answer allows it", { no_end: true }, ENDS_NONE],
-  ])("Limits summary: %s (DR-0245)", async (_name, ask, text) => {
+  ])("Limits summary: %s", async (_name, ask, text) => {
     const limits = { lifetime_sec: { default: { value: 3600 }, cap: { value: 7200 } }, no_end_allowed: true };
     checks.current = answered({ ...SCENARIO_PREFLIGHT.member, limits } as unknown as PreflightResult);
     open({ ...AGENT, ...ask });

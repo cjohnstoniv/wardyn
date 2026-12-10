@@ -394,7 +394,7 @@ describe("App — a deliberate sign-out (#483)", () => {
 });
 
 // the other tabs of this browser. What they announce is only a prompt to ask /me again.
-describe("App — the other tabs of this browser (DR-0020)", () => {
+describe("App — the other tabs of this browser", () => {
   let seq = 0;
   const fromAnotherTab = async (kind: "changed" | "signed_out") => {
     FakeBroadcastChannel.deliver(AUTH_CHANNEL, { v: 1, tab: "other-tab", seq: ++seq, at: Date.now(), kind });

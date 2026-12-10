@@ -163,7 +163,7 @@ describe("IdentityWidget: Sync rows", () => {
     expect(screen.queryByText("Nothing synced yet.")).not.toBeInTheDocument();
   });
 
-  it("reads the sync rows again while the run is live, for a session that opened and ended between two polls (DR-0167)", async () => {
+  it("reads the sync rows again while the run is live, for a session that opened and ended between two polls", async () => {
     vi.useFakeTimers();
     try {
       healthMock.mockResolvedValue({ status: "ok", ssh: { enabled: true } });

@@ -569,7 +569,7 @@ describe("My runner card: the claim into a pool", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
-  it("a default that fails after the runner joined the pool does not say the runner is not in the pool (DR-0210)", async () => {
+  it("a default that fails after the runner joined the pool does not say the runner is not in the pool", async () => {
     vi.mocked(toast.error).mockClear();
     pools.createMine.mockResolvedValue(POOL("p-new", "Desk"));
     const user = userEvent.setup();
