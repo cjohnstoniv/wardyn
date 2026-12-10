@@ -3,41 +3,18 @@
 
 package api
 
-// The per-person Azure DevOps credential, AUTHORED AT DISPATCH — the
-// control-plane half of the lane resolveADOInjection (injection_ado.go) serves.
-//
-// It is the captured-AWS-SSO lane one file over (runs_dispatch_sso_inject.go)
-// applied to a forge instead of a model provider, and it keeps that lane's
-// discipline exactly: everything security-relevant is decided HERE, because
-// dispatch is the only moment at which the run's credential is still the one
-// the operator's provider row meant. The grant carries an IMMUTABLE snapshot of
-// that moment; drift between the snapshot and the live configuration is a 403
-// refusal at resolve time, never a silent substitution.
-//
-// WHAT THE TOKEN DOES NOT DO. Measured against a real tenant: an Entra access
-// token for Azure DevOps carries every scope the person consented to, whatever
-// subset the request names. So the token bounds NOTHING about this run — the
-// capability check the proxy makes in front of the resource is the enforcing
-// layer, and it is the only one. Two consequences are authored here rather than
-// assumed downstream:
-//
-//   - THE ORGANISATION PIN IS LOAD-BEARING. An Entra access token carries no
-//     organisation claim of any kind; only the request URL says which
-//     organisation is being addressed. The hosts below are therefore authored
-//     from the row's OWN organisation and are exact — never the
-//     `*.visualstudio.com` wildcard adoEgressDomains opens for the pat/ssh
-//     lanes, which would let this credential ride to any organisation in the
-//     tenant the person also belongs to.
-//   - ONE CREDENTIALED DOOR PER PATH: REST goes through the TLS-MITM tunnel,
-//     where the proxy's REST gate classifies every request and pins the
-//     organisation, and git goes through the broker. The proxy's plain forward
-//     lane never runs that gate, so it refuses every request to a host this
-//     grant covers, https:// or not (refuseADOPlain,
-//     internal/egress/proxy/ado_gate.go); require_tls on every rule is the
-//     floor under that refusal. And a run with no per-run certificate
-//     authority is REFUSED rather than downgraded: handleConnect only
-//     intercepts when a CA exists, so authoring these hosts without one would
-//     leave a blind tunnel carrying the sandbox's own headers.
+// The per-person Azure DevOps credential, AUTHORED AT DISPATCH — the control-plane half of the lane resolveADOInjection
+// (injection_ado.go) serves. It is the captured-AWS-SSO lane (runs_dispatch_sso_inject.go) applied to a forge, with the same
+// discipline: everything security-relevant is decided HERE, because dispatch is the only moment the run's credential is still the
+// one the operator's provider row meant. The grant carries an IMMUTABLE snapshot of it; drift from the live configuration is a 403
+// at resolve time, never a silent substitution. The token bounds NOTHING about this run (an Entra token carries every scope the
+// person consented to, whatever the request names), so the proxy's capability check is the only enforcing layer. Authored here:
+//   - THE ORGANISATION PIN IS LOAD-BEARING. The token carries no organisation claim, only the request URL names one, so the hosts
+//     are authored from the row's OWN organisation, exact, never the `*.visualstudio.com` wildcard adoEgressDomains opens for pat/ssh.
+//   - ONE CREDENTIALED DOOR PER PATH: REST through the TLS-MITM tunnel (the REST gate classifies and pins the organisation), git
+//     through the broker. The plain forward lane never runs that gate and refuses every covered host (refuseADOPlain,
+//     internal/egress/proxy/ado_gate.go), with require_tls on every rule beneath it. A run with no per-run CA is REFUSED, not
+//     downgraded: handleConnect intercepts only when a CA exists, so these hosts would be a blind tunnel carrying the sandbox's headers.
 
 import (
 	"context"
@@ -172,19 +149,16 @@ func (a adoEntraRun) snapshot() adoEntraScopeSnapshot {
 	}
 }
 
-// adoStandingBound is who bounds a run's STANDING Azure DevOps capabilities
-// (owner ruling 2026-09-28, "admin-granted profiles"): standing access comes
-// only from what an admin configured.
+// adoStandingBound is who bounds a run's STANDING Azure DevOps capabilities (admin-granted profiles): standing access comes only
+// from what an admin configured.
 //
 //   - An operator's policy list stands, bounded by the row's ceiling alone.
-//   - A member's stands only where it meets the row's default_profile or their
-//     governance ADO list — whatever policy source it came from (inline, a
-//     saved policy assigned or not, a preset), which is why it is applied here
-//     and not at resolve. The rest is not standing: the capability arm refuses
-//     it under always_deny and raises a request under deny_with_review.
+//   - A member's stands only where it meets the row's default_profile or their governance ADO list, whatever policy source it came
+//     from (inline, a saved policy, a preset), which is why it is applied here and not at resolve. The rest is not standing: the
+//     capability arm refuses it under always_deny and raises a request under deny_with_review.
 //
-// The zero value is the member with no governance list, so a lane that never
-// resolved a principal cannot stand anything past the row's default_profile.
+// The zero value is the member with no governance list, so a lane that never resolved a principal cannot stand anything past the
+// row's default_profile.
 type adoStandingBound struct {
 	operator bool
 	// governance is the member's ceiling's azure_devops_capabilities.
@@ -345,37 +319,17 @@ func adoServiceCaller(ctx context.Context) bool {
 	return isServicePrincipal(oidcHumanFromContext(ctx))
 }
 
-// resolveADOEntraLane decides whether THIS run is on the per-person Azure DevOps
-// lane, from the provider rows that admitted its own repositories: the
-// workspace repositories ws and the run's own repository repo (req.Repo at a
-// door, dispatchParams.ADOLaneRepo at dispatch). Never devcontainer_repo, which
-// the server clones and the sandbox never sees. owner is adoLaneOwner's answer.
-//
-// THE ROW THAT ADMITTED IS THE ROW THAT DECIDES — providerFor, the same
-// predicate every other lane gate asks — so a second row on the same host
-// cannot answer for a repository it did not admit.
-//
-// Every arm declines rather than refuses: this runs on EVERY dispatch on every
-// deployment, most of which have no Azure DevOps row at all. A run that
-// resolves to nothing here has no Azure DevOps credential, which is what it had
-// before this lane existed. A decline is reported (the second result) only for
-// a run whose inputs a present azure_devops row admits or claims; a run that
-// names none, legacy open mode and an unclaimed scm_hosts host (a legacy-PAT
-// deployment) report nothing, so a run holding a git_pat or ssh_key grant is
-// never told it has no credential. The one thing it never does is author a
-// credential for a configuration it is not sure about:
-//
-//   - CREDENTIAL SOURCE MUST BE per_user. The stored credential is one person's
-//     captured sign-in, read out of that person's own secret namespace, so
-//     there is no such thing as a shared one.
-//   - TWO ORGANISATIONS IN ONE RUN AUTHOR NOTHING. The organisation pin is the
-//     only thing standing between this credential and every other organisation
-//     in the tenant (an Entra token carries no organisation claim), so a run
-//     spanning two of them would need two pins and gets neither.
-//
-// One resolved repository is enough: another Azure DevOps repository that
-// declines on its own (an SSH address beside an https one) leaves the lane on,
-// with no code.
+// resolveADOEntraLane decides whether THIS run is on the per-person Azure DevOps lane, from the provider rows that admitted its
+// own repositories: the workspace repositories ws and the run's own repository repo (req.Repo at a door, dispatchParams.ADOLaneRepo
+// at dispatch), never devcontainer_repo, which the sandbox never sees. owner is adoLaneOwner's answer. THE ROW THAT ADMITTED IS THE
+// ROW THAT DECIDES (providerFor, as every lane gate asks), so a second row on the same host cannot answer for a repository it did not admit.
+// Every arm declines rather than refuses: this runs on EVERY dispatch, most with no Azure DevOps row. A decline is reported (the second
+// result) only for a run whose inputs a present azure_devops row admits or claims; a run naming none, legacy open mode and an unclaimed
+// scm_hosts host report nothing, so a git_pat or ssh_key run is never told it has no credential. One resolved repository is enough:
+// another that declines on its own leaves the lane on, with no code. It never authors a credential for a configuration it is not sure about:
+//   - CREDENTIAL SOURCE MUST BE per_user: the credential is one person's captured sign-in from their own secret namespace.
+//   - TWO ORGANISATIONS IN ONE RUN AUTHOR NOTHING: the organisation pin is the only thing between this credential and every other
+//     organisation in the tenant, so a run spanning two would need two pins and gets neither.
 func resolveADOEntraLane(sc types.SiteConfig, ws []types.WorkspaceRepo, repo, owner string) (adoEntraRun, adoLaneDecline) {
 	var first adoLaneDecline
 	var out adoEntraRun
@@ -544,22 +498,14 @@ func adoEntraHosts(org string) []string {
 	return hosts
 }
 
-// isADOEntraHost reports whether host is one adoEntraHosts (any org) can
-// return: dev.azure.com, a service subdomain of it (vssps./vsrm./feeds./
-// pkgs./almsearch..., adoEntraServices), or any *.visualstudio.com. Not
-// adoEgressDomains, which answers a narrower question (the two-host egress
-// bundle to open for a git_pat/ssh_key grant) and misses the *.dev.azure.com
-// service subdomains the Entra lane's own credential hold also gates and
-// times out on.
+// isADOEntraHost reports whether host is one adoEntraHosts (any org) can return: dev.azure.com, a service subdomain of it
+// (adoEntraServices), or any *.visualstudio.com. Not adoEgressDomains, which answers a narrower question (the two-host egress
+// bundle for a git_pat/ssh_key grant) and misses the *.dev.azure.com service subdomains the Entra lane's credential hold gates.
 //
-// handlePostDecision uses it to keep an Azure DevOps sign-in hold that ran out
-// off wardyn_credential_reauth_total's timeout outcome. The proxy writes the
-// SAME rule source for that hold (ado_hold.go's adoCredentialRefusalFor), on
-// the Azure DevOps host itself and never with an ApprovalID (decisionLog sets
-// none for this source, on either lane), so the host is the only signal the
-// ingest has to tell the two apart. The metric's HELP promises the AWS SSO
-// re-auth population alone (#971), and the Azure DevOps lane's
-// `requested`/`resolved` raises never call that recorder at all.
+// handlePostDecision uses it to keep an Azure DevOps sign-in hold that ran out off wardyn_credential_reauth_total's timeout outcome.
+// The proxy writes the SAME rule source for that hold (ado_hold.go's adoCredentialRefusalFor), on the Azure DevOps host itself and
+// never with an ApprovalID, so the host is the only signal the ingest has to tell the two apart. The metric's HELP promises the AWS
+// SSO re-auth population alone (#971), and the Azure DevOps lane's `requested`/`resolved` raises never call that recorder.
 func isADOEntraHost(host string) bool {
 	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	return h == "dev.azure.com" || strings.HasSuffix(h, ".dev.azure.com") || strings.HasSuffix(h, ".visualstudio.com")
@@ -602,30 +548,17 @@ type adoEntraLane struct {
 	gate *proxy.ADOGrantConfig
 }
 
-// adoEntraGrade is what the autonomy gate RESOLVED about this run's per-person
-// Azure DevOps lane at CREATE, frozen for dispatch to author from.
+// adoEntraGrade is what the autonomy gate RESOLVED about this run's per-person Azure DevOps lane at CREATE, frozen for dispatch
+// to author from. The gate grades from scmLaneSiteConfig (runs_autonomy.go) and freezes the run's autonomy level; dispatch
+// re-reads (siteConfigForDispatch) and authors from that SECOND read. Without a tie, an admin flipping this row between the two
+// (`shared` to `per_user`, or adding the entra lane) handed a run graded `secrets=none` the person's Entra bearer; the window is the
+// image resolve and devcontainer/BYOI build inside finishCreateRunLaunch, up to thirty minutes.
 //
-// It exists because the two moments read site config twice. The gate grades
-// from scmLaneSiteConfig (runs_autonomy.go) and freezes the run's autonomy
-// level; dispatch re-reads (siteConfigForDispatch) and authors from that
-// SECOND read. With nothing tying them, an admin flipping this row between the
-// two — `shared` to `per_user`, or adding the entra lane — handed a run graded
-// `secrets=none` the person's Entra bearer. That window is not a race to shrug
-// at: it is the image resolve and the devcontainer/BYOI build inside
-// finishCreateRunLaunch, up to thirty minutes.
+// THE RESOLUTION TRAVELS, NOT THE INPUTS: freezing the answer makes repositories, subject and row one value, and any disagreement
+// becomes a refusal rather than a silent substitution (the rule adoEntraScopeSnapshot applies to the credential itself).
 //
-// THE RESOLUTION TRAVELS, NOT THE INPUTS. Freezing the site-config snapshot
-// instead would leave the repositories and the subject re-derived at dispatch
-// and merely PROVEN equal by a test; freezing the answer makes all three one
-// value, and any disagreement becomes a refusal rather than a silent
-// substitution — the rule adoEntraScopeSnapshot already applies to the
-// credential itself, one moment earlier.
-//
-// It rides on dispatchCeiling rather than on dispatchParams, and that is the
-// same decision dispatchCeiling's own doc comment records: an optional field
-// defaulting to "nobody decided" is the defect class that struct exists to
-// close, and ceilingForDispatch is the one translation every dispatch lane
-// already goes through.
+// It rides on dispatchCeiling rather than dispatchParams, as dispatchCeiling's own doc records: an optional field defaulting to
+// "nobody decided" is the defect class that struct exists to close, and ceilingForDispatch is every lane's one translation.
 type adoEntraGrade struct {
 	// graded records that a rubric graded this run, so dispatch is held to the
 	// rest of this value. Set by the two constructors below and by nothing else.
@@ -662,21 +595,16 @@ func adoEntraGradedAs(ado adoEntraRun, on bool) adoEntraGrade {
 	return adoEntraGrade{graded: true, rowID: ado.rowID, org: ado.org, tokenMode: ado.tokenMode}
 }
 
-// adoEntraGradeHolds refuses a dispatch that would author a lane the autonomy
-// gate never graded, or one for a DIFFERENT row or organisation than it graded.
-// Returns true when dispatch may proceed; false once the run is already FAILED.
+// adoEntraGradeHolds refuses a dispatch that would author a lane the autonomy gate never graded, or one for a DIFFERENT row or
+// organisation than it graded. Returns true when dispatch may proceed; false once the run is already FAILED.
 //
-// Only the ESCAPE direction refuses. The mirror case — the gate graded a lane
-// and dispatch now resolves none, because an admin went `per_user` to `shared`
-// — leaves the run capped as if it held the credential while holding nothing,
-// which is stricter than its posture and harms no one. Refusing it would turn a
-// benign admin edit into a failed run, so it declines quietly, exactly as a run
-// that never had a row does.
+// Only the ESCAPE direction refuses. The mirror case (the gate graded a lane and dispatch now resolves none, because an admin went
+// `per_user` to `shared`) leaves the run capped as if it held the credential while holding nothing, which is stricter than its
+// posture and harms no one; refusing would turn a benign admin edit into a failed run, so it declines quietly.
 //
-// The ORGANISATION is checked as well as the row, because it is the pin: an
-// Entra access token carries no organisation claim (this file's header,
-// measured), so the graded envelope named contoso's hosts and a dispatch
-// authoring fabrikam's would credential an organisation the grade never saw.
+// The ORGANISATION is checked as well as the row, because it is the pin: an Entra token carries no organisation claim (this file's
+// header), so a graded envelope naming contoso's hosts and a dispatch authoring fabrikam's would credential an organisation the
+// grade never saw.
 func (s *Server) adoEntraGradeHolds(ctx context.Context, run types.AgentRun, g adoEntraGrade,
 	ado adoEntraRun, on bool,
 ) bool {
@@ -744,25 +672,16 @@ func (s *Server) authorADOEntraLane(ctx context.Context, run types.AgentRun, ado
 	}}, true
 }
 
-// authorADOEntraInjection authors the whole lane for one run.
-//
-// The three refusals in front of it are the ones that must not be degradations:
-//
-//  1. TOKEN MODE. This lane serves `bearer` and `minted_pat`; a run on a row
-//     asking for anything else is refused rather than quietly credentialed
-//     with a presentation the row did not ask for. A `minted_pat` run's first
-//     token is created here (dispatchRunPAT), so a person who has not
-//     connected is refused at launch.
-//  2. CAPABILITIES. A ceiling or profile naming something the catalogue cannot
-//     grant (an unclassified write, a denied area) has no scopes, and an empty
-//     scope set is inside every set — so a caller comparing scopes would read
-//     the fail-closed answer as permission. adoscope.ScopesFor returns an ERROR
-//     for exactly that reason and it is honoured here.
-//  3. CERTIFICATE AUTHORITY. The proxy intercepts a CONNECT only when it holds a
-//     per-run CA. Authoring these hosts without one leaves a blind tunnel: no
-//     interception, no injection, no classifier, no organisation pin — and the
-//     sandbox's own headers reaching Azure DevOps unexamined. A downgrade that
-//     silent is worse than a failed run, so it is a refusal.
+// authorADOEntraInjection authors the whole lane for one run. The three refusals in front of it must not be degradations:
+//  1. TOKEN MODE. This lane serves `bearer` and `minted_pat`; a run on a row asking for anything else is refused rather than
+//     quietly credentialed with a presentation the row did not ask for. A `minted_pat` run's first token is created here
+//     (dispatchRunPAT), so a person who has not connected is refused at launch.
+//  2. CAPABILITIES. A ceiling or profile naming something the catalogue cannot grant (an unclassified write, a denied area) has no
+//     scopes, and an empty scope set is inside every set, so a scope comparison would read the fail-closed answer as permission;
+//     adoscope.ScopesFor returns an ERROR for that reason and it is honoured here.
+//  3. CERTIFICATE AUTHORITY. The proxy intercepts a CONNECT only when it holds a per-run CA; without one these hosts would be a
+//     blind tunnel (no interception, injection, classifier or organisation pin) with the sandbox's own headers reaching Azure DevOps
+//     unexamined. A downgrade that silent is worse than a failed run, so it is a refusal.
 func (s *Server) authorADOEntraInjection(ctx context.Context, run types.AgentRun, ado adoEntraRun,
 	caCertPEM, caKeyPEM string, policy *types.RunPolicySpec, sandboxEnv map[string]string,
 	injections []runner.InjectionGrant,

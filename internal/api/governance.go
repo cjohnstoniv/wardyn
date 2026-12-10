@@ -42,24 +42,15 @@ const maxGovernanceUnitNameLen = 128
 // mountGovernanceRoutes registers the /governance family: the promotion on the SECURITY tier, the
 // rest on the unit-admin tier (below).
 //
-// The parameter is still spelled `operatorOnly` because the six CRUD routes
-// were born there, before oidc.RoleSecurityAdmin existed; routes.go now hands
-// this function the `securityOps` group instead, which is the widening they
-// were registered on the safe tier to wait for. The group a mount function
-// receives is decided at the call site, never by this parameter's name —
-// routes.go says so at the call, and authz_test.go's chi.Walk matrix is what
-// enforces it.
+// The parameter is still spelled `operatorOnly` from before security_admin existed; routes.go passes `securityOps`. The
+// group a mount function receives is decided at the call site, never by this name; authz_test.go's chi.Walk matrix enforces it.
 //
-// The seventh, POST /governance/check, was born on this tier: a READ that
-// answers "which profile would bind these claims" by running the resolver
-// itself, so the console never re-implements the precedence rule to show it.
-//
-// The membership move (PUT) and promotion (POST …/promote) are the policy tree's: they follow the
-// second-human switch as every assignment write does.
+// POST /governance/check is a READ: it runs the resolver itself so the console never re-implements the precedence rule.
+// The membership move (PUT) and promotion (POST …/promote) follow the second-human switch like every assignment write.
 //
 // Unit admins (governance_scope.go): every route a unit admin may use is mounted on the member router
-// behind requireUnitScope instead, and checks its own target's scope first; a security caller passes
-// both untouched. The promotion stays on securityOps, as do the boundary and the restrictions.
+// behind requireUnitScope and checks its own target's scope first; a security caller passes both untouched. The promotion
+// stays on securityOps, as do the boundary and the restrictions.
 func (s *Server) mountGovernanceRoutes(operatorOnly, member chi.Router) {
 	unit := member.With(s.requireUnitScope)
 	unit.Get("/governance", s.handleGetGovernance)
@@ -248,20 +239,15 @@ func unitPeople(units []unitResolution, ms []types.GovernanceMembership) map[uui
 // profile writer answers 400 with when deny_placements lists both placements.
 const governanceRefusedAllPlacements = "deny_placements: a profile can't deny every placement — the people it binds could run nothing"
 
-// governanceLimitsRefusal is the negative-value boundary on GovernanceLimits, or
-// "" when every number is writable. It is the profile's half of
-// validateStorageProviders and borrows that function's sentence
-// (providers400Negative) for the two SIZES, so one deployment refusing the same
-// typo at two doors does not read as two different rules.
+// governanceLimitsRefusal is the negative-value boundary on GovernanceLimits, or "" when every number is writable. It is
+// the profile's half of validateStorageProviders and borrows its sentence (providers400Negative) for the two SIZES, so
+// one deployment refusing the same typo at two doors does not read as two rules.
 //
-// MaxConcurrentRuns takes its own wording because it is a COUNT and not MiB —
-// the one place the shared sentence would be a lie.
+// MaxConcurrentRuns takes its own wording because it is a COUNT and not MiB, where the shared sentence would be a lie.
 //
-// AutonomyRubric gets its own leg, calling AutonomyRubric.Validate rather than
-// a range check: it is nine string fields, not a number, so "negative" has no
-// meaning here — the boundary is "every set field is one of the four defined
-// levels". Validate names which of the nine is bad; this prefixes "limits." so
-// the 400 reads like every other field's.
+// AutonomyRubric gets its own leg through AutonomyRubric.Validate, not a range check: it is nine string fields, so the
+// boundary is "every set field is one of the four defined levels". Validate names which of the nine is bad; this
+// prefixes "limits." so the 400 reads like every other field's.
 func governanceLimitsRefusal(l types.GovernanceLimits) string {
 	if l.MaxConcurrentRuns < 0 {
 		return fmt.Sprintf("limits.max_concurrent_runs: %d is not a count of runs — use 0 for unlimited",
@@ -359,22 +345,15 @@ type governanceCeiling struct {
 	restrictionKnobs map[string]policyref.Provenance
 }
 
-// errGroupsSnapshotStale is the 403-class resolver failure: this caller's group
-// identity cannot be answered (a pre-0.6 cookie's nil snapshot, or one the
-// cookie byte cap truncated), a group-tier assignment exists that might apply
-// to them, and no user-tier row settles the question. Serving them ANY ceiling
-// would be a guess, and the only wrong guess is the widening one.
+// errGroupsSnapshotStale is the 403-class resolver failure: this caller's group identity cannot be answered (a pre-0.6
+// cookie's nil snapshot, or one the cookie byte cap truncated), a group-tier assignment exists that might apply to them,
+// and no user-tier row settles the question. Serving them ANY ceiling would be a guess, and the only wrong guess is the
+// widening one.
 //
-// Its Error() text is the full message, not the bare sentinel, and that is the
-// fix rather than a flourish: governance.go names ONE mapping for a resolver
-// failure (writeCeilingError below) "so a resolver failure cannot answer 403 at
-// one site and 500 at the next for the same cause" — but a site that takes only
-// the STATUS half via ceilingErrorStatus and composes its own body from
-// err.Error() bypassed that rule and shipped a 403 saying nothing but
-// "groups_snapshot_stale". The remedy is one the human can actually perform, and
-// the alternative is a support ticket. Attaching it to the VALUE means every
-// site that prints the error carries the remedy, including sites written later,
-// instead of each one having to remember the rule.
+// Its Error() text is the full message, not the bare sentinel, so the remedy a human can perform travels with the
+// VALUE: writeCeilingError (below) is the one mapping for a resolver failure, and a site that took only the status via
+// ceilingErrorStatus and composed its body from err.Error() once shipped a 403 saying nothing but "groups_snapshot_stale".
+// Attaching the remedy to the value covers every site that prints the error, including later ones.
 var errGroupsSnapshotStale = errors.New(groupsSnapshotStaleMsg)
 
 // groupsSnapshotStaleMsg is what the caller reads. It names the remedy, because
@@ -411,18 +390,12 @@ func writeCeilingError(w http.ResponseWriter, r *http.Request, err error) {
 // writeCeilingErrorPrefixed is writeCeilingError for a seam that has its own
 // error prefix ("list secrets: ", "policy: ", …).
 //
-// The stale arm drops the prefix on purpose. groupsSnapshotStaleMsg exists
-// because the remedy is one the human can actually perform — sign in again, or
-// re-mint the API token — and the alternative is a support ticket. A seam that
-// pastes its prefix onto err.Error() instead publishes the bare
-// `groups_snapshot_stale` sentinel: an internal identifier naming a condition a
-// member has no vocabulary for and no documented way to clear. The status was
-// already shared (ceilingErrorStatus); this shares the SENTENCE, so a refusal
-// cannot name the remedy at one member-reachable seam and withhold it at the
-// next.
+// The stale arm drops the prefix on purpose. groupsSnapshotStaleMsg carries the remedy a human can perform (sign in again,
+// or re-mint the API token); pasting the seam's prefix onto err.Error() would publish the bare `groups_snapshot_stale`
+// sentinel, an internal identifier a member has no vocabulary for. The status was already shared (ceilingErrorStatus);
+// this shares the SENTENCE, so no member-reachable seam names the remedy while another withholds it.
 //
-// Everything else keeps the seam's own prefix over the underlying error, which
-// is the 500 an operator reads, not the member.
+// Everything else keeps the seam's own prefix over the underlying error, which is the 500 an operator reads, not the member.
 func writeCeilingErrorPrefixed(w http.ResponseWriter, r *http.Request, prefix string, err error) {
 	if errors.Is(err, errGroupsSnapshotStale) {
 		writeErrorReason(w, http.StatusForbidden, reasonGroupsSnapshotStale, groupsSnapshotStaleMsg)
@@ -451,71 +424,27 @@ func ceilingErrorStatus(err error) int {
 	return http.StatusInternalServerError
 }
 
-// effectiveCeiling resolves the ceiling that bounds the caller on ctx.
-//
-// This is THE consolidation the campaign exists for: fifteen sites read
-// Config.DefaultPolicy as "the ceiling", six of them meaning "this principal's
-// ceiling", and those six now come through here instead. Resolution order
-// mirrors capAllowed's, and each step is a decision rather than a fallback:
-//
-//  1. Operator ⇒ DefaultPolicy, with NO store read. A super admin IS the
-//     ceiling-setting authority, so there is nothing to bound them by — and the
-//     short-circuit is also what keeps the ~30 nil-store test doubles in this
-//     package alive. DELIBERATELY isOperator and not isSecurityOperator: a
-//     security admin authors profiles and is BOUNDED by their own, which is the
-//     single assumption governance_grantbound.go's monotone-⊆ bound rests on.
-//  2. No store ⇒ DefaultPolicy. A build with no store holds no assignments, so
-//     there is nothing to resolve, and the answer is the one it has always
-//     been. (Distinct
-//     from capAllowed, which errors on a nil store: that resolver is asked
-//     about a deployment that HAS capability state and cannot reach it, while
-//     this arm is a build with none at all — the capSeamAllowed split, same
-//     reasoning.)
-//  3. Store error ⇒ error, and the caller 500s. NEVER fall open to
-//     DefaultPolicy: a database hiccup would silently widen every walled
-//     principal back to the deployment ceiling, with the run proceeding
-//     normally and nothing in the audit saying which ceiling it ran under.
-//  4. Unanswerable group snapshot ⇒ 403, but only in one shape (see below).
-//  5. ErrNotFound ⇒ DefaultPolicy. No assignment matched: absent row, absent
-//     behaviour change, the 0042 doctrine.
-//  6. Always Clone. The resolved spec is handed to callers that append to its
-//     slices (unionAllowedDomains, the workspace/SCM egress unions); a shallow
-//     copy shares the backing array, which is the exact race resolvePolicy's
-//     own Clone comment documents — and here the shared value would be a row
-//     read fresh per request rather than a process global, so the corruption
-//     would be intermittent instead of merely wrong.
-//
+// effectiveCeiling resolves the ceiling that bounds the caller on ctx. Resolution order mirrors capAllowed's:
+// (1) Operator => DefaultPolicy, no store read: a super admin IS the ceiling-setting authority, and the short-circuit keeps
+// the ~30 nil-store test doubles alive. DELIBERATELY isOperator, not isSecurityOperator: a security admin authors profiles
+// and is BOUNDED by their own, which governance_grantbound.go's monotone-⊆ bound rests on. (2) No store => DefaultPolicy;
+// capAllowed errors on a nil store because that resolver is asked about a deployment that HAS capability state.
+// (3) Store error => error, the caller 500s; NEVER fall open to DefaultPolicy, which would silently widen every walled
+// principal. (4) Unanswerable group snapshot => 403 in one shape (see below). (5) ErrNotFound => DefaultPolicy.
+// (6) Always Clone: callers append to the resolved slices and a shallow copy shares the backing array.
 // ponytail: no cache ACROSS REQUESTS, matching capAllowed's own note — a stale
 // ceiling is a security bug, not a slow page. Within ONE request it is memoized
 // (see the memo below), which is a different claim: the request is the unit the
 // answer must be consistent over.
-//
-// The repeated reads this memo replaces defended themselves on latency
-// grounds — "the alternative buys latency at the cost of the one property
-// that matters here, which is that no site can forget to ask." Latency was
-// never the real cost: three independent, untransacted reads per member
-// create (denyUserGovernance, resolveRunPolicy, filterUserGrants) plus
-// dispatch's fourth can return DIFFERENT ANSWERS if a security admin narrows
-// a profile mid-request, and resolveRunPolicy asserts the opposite in words
-// ("a create must never resolve two different ceilings for one request").
-// The property is not lost: every site still asks — the memo just answers.
 func (s *Server) effectiveCeiling(ctx context.Context) (governanceCeiling, error) {
-	// One ceiling per request. The memo is checked first and filled on the way
-	// out, so every site in one request sees the SAME answer. A member create
-	// alone takes THREE independent, uncached, untransacted reads
-	// (denyUserGovernance -> resolveRunPolicy -> filterUserGrants) plus
-	// dispatch a fourth, so without the memo a security admin narrowing a
-	// profile mid-flight — the incident-response
-	// action — could land a run whose egress was clamped under the PRE-narrowing
-	// ceiling while its grants were filtered under the post-narrowing one.
+	// One ceiling per request. The memo is checked first and filled on the way out, so every site in one request sees the
+	// SAME answer. A member create alone takes THREE independent, uncached, untransacted reads (denyUserGovernance ->
+	// resolveRunPolicy -> filterUserGrants) plus dispatch a fourth, so without the memo a security admin narrowing a profile
+	// mid-flight could land a run whose egress was clamped under the PRE-narrowing ceiling while its grants were filtered
+	// under the post-narrowing one. Every site still asks; it just asks the memo first.
 	//
-	// It preserves the property the repeated reads were defended for ("no site
-	// can forget to ask"): every site still asks. It just asks the memo first.
-	//
-	// Not a cache across requests, which is the HA blocker effectiveCeiling's own
-	// note names: the memo lives on the request context, so it dies with the
-	// request and the next one resolves afresh. A background caller (reconcile,
-	// the boot heal) carries no memo and resolves normally.
+	// Not a cache across requests (the HA blocker effectiveCeiling's own note names): the memo lives on the request context
+	// and dies with it. A background caller (reconcile, the boot heal) carries no memo and resolves normally.
 	if memo := ceilingMemoFromContext(ctx); memo != nil {
 		return memo.do(ctx, s.resolveEffectiveCeiling)
 	}
@@ -570,14 +499,10 @@ func (s *Server) ceilingWithUnusableGroups(ctx context.Context, users []string, 
 // a nil profile) is the deployment's, anything else is the profile's, already composed from its
 // chain (governance_compose.go) with its grants re-intersected at every step.
 //
-// Order matters and it is the whole function. The REAL-ERROR check runs FIRST,
-// ahead of the nil-profile one, because a failed resolve also returns a nil
-// profile: checking nil first would turn every store failure into "no
-// assignment matched" and hand the caller the DEPLOYMENT ceiling — the
-// fail-open this file exists to refuse, arriving through the back door of a
-// convenience guard. The nil check that follows is still worth having: it makes
-// a store answering (nil, "", nil) mean the absent-row doctrine rather than a
-// dereference, so no caller has to have checked on its behalf.
+// Order matters and it is the whole function. The REAL-ERROR check runs FIRST, ahead of the nil-profile one, because a
+// failed resolve also returns a nil profile: checking nil first would turn every store failure into "no assignment
+// matched" and hand the caller the DEPLOYMENT ceiling, the fail-open this file exists to refuse. The nil check that
+// follows keeps a store answering (nil, "", nil) on the absent-row doctrine rather than a dereference.
 //
 // A composition nothing satisfies is the explicit deny-all state: it is refused with the authz
 // reason governance_overlay_unsatisfiable and audited here, once per resolve, unless the read only
@@ -674,25 +599,16 @@ func droppedPushRulesWarning(profile, deployment types.RunPolicySpec, profileNam
 	return nil
 }
 
-// reintersectGovernanceGrants re-applies the monotone-⊆ bound at RESOLVE time,
-// dropping any profile grant the deployment ceiling no
-// longer dominates.
+// reintersectGovernanceGrants re-applies the monotone-⊆ bound at RESOLVE time, dropping any profile grant the deployment
+// ceiling no longer dominates.
 //
-// The write-time check is not enough on its own because Config.DefaultPolicy is
-// ENV-BORNE: an operator who removes a pairing from WARDYN_DEFAULT_POLICY and
-// redeploys has revoked that eligibility for everyone — except that the
-// profiles written while it existed are rows, and rows survive redeploys. They
-// would go on serving a pairing the deployment no longer provisions, and the
-// profile-authoring surface would have become a way to pin credential
-// eligibility past the deployer's own revocation.
+// The write-time check is not enough because Config.DefaultPolicy is ENV-BORNE: an operator who removes a pairing from
+// WARDYN_DEFAULT_POLICY and redeploys has revoked that eligibility, but profiles written earlier are rows and survive
+// redeploys, so they would keep serving a pairing the deployment no longer provisions.
 //
-// Drops with a warning, never a 500 or a refusal, and the asymmetry is
-// deliberate: a write is a caller's own act and can be sent back for
-// correction, but a redeploy is somebody ELSE's act arriving between a member's
-// two runs. Failing their run for it would turn one operator's env edit into an
-// outage for every profile that mentioned the pairing, while dropping the grant
-// leaves the run exactly as governed as the operator just asked for and says so
-// in the warning list resolveRunPolicy already surfaces on the 201.
+// Drops with a warning, never a 500 or a refusal: a write is a caller's own act and can be sent back for correction, but
+// a redeploy is somebody ELSE's act arriving between a member's two runs. Dropping leaves the run exactly as governed as
+// the operator asked and says so in the warning list resolveRunPolicy surfaces on the 201.
 func reintersectGovernanceGrants(profile, deployment []types.GrantSpec, profileName string) ([]types.GrantSpec, []string) {
 	if len(profile) == 0 {
 		return profile, nil
