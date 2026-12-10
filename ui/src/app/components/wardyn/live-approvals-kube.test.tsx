@@ -26,12 +26,13 @@ vi.mock("../../lib/api/approvals", () => ({
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() } }));
 
 import { LiveApprovals } from "./live-approvals";
+import { makeApproval } from "../../../test/factories";
 
 const MCP_APPROVE = APPROVAL_MCP_CALL.APPROVE;
 
 const BODY = '{\n  "spec": {\n    "replicas": 3\n  }\n}';
 const kubeRow = (over: Partial<ApprovalRequest> = {}) =>
-  ({
+  makeApproval({
     id: "k1",
     run_id: "r1",
     kind: "tool_call",
@@ -48,7 +49,7 @@ const kubeRow = (over: Partial<ApprovalRequest> = {}) =>
     held: true,
     decidable: true,
     ...over,
-  }) as ApprovalRequest;
+  });
 
 function mount() {
   render(

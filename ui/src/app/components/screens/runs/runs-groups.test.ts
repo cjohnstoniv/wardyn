@@ -6,8 +6,9 @@
 import { describe, it, expect } from "vitest";
 import type { AgentRun } from "../../../lib/types";
 import { groupRunsBy } from "./runs-groups";
+import { makeRun } from "../../../../test/factories";
 
-const run = (over: Partial<AgentRun> = {}): AgentRun => ({
+const run = (over: Partial<AgentRun> = {}): AgentRun => makeRun({
   id: "run-1",
   created_at: new Date().toISOString(),
   updated_at: new Date().toISOString(),

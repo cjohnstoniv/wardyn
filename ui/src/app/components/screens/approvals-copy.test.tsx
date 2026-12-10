@@ -7,7 +7,6 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-import type { ApprovalRequest } from "../../lib/types";
 import { APPROVAL } from "../wardyn/copy";
 
 // MEDIUM fixes pinned here:
@@ -47,29 +46,30 @@ vi.mock("../../lib/api/runs", () => ({
 }));
 
 import { ApprovalsScreen } from "./approvals";
+import { makeApproval } from "../../../test/factories";
 
-const pending: ApprovalRequest = {
+const pending = makeApproval({
   id: "apr_pending",
   run_id: "run_1",
   kind: "credential",
   requested_scope: { host: "api.example.com" },
   state: "PENDING",
   requested_at: new Date().toISOString(),
-};
-const expired: ApprovalRequest = {
+});
+const expired = makeApproval({
   id: "apr_expired",
   run_id: "run_expired_42",
   kind: "credential",
   requested_scope: { host: "expired.example.com" },
   state: "EXPIRED",
   requested_at: new Date(Date.now() - 60_000).toISOString(),
-};
+});
 
 // B4: a run's terminal transition moves its still-PENDING approvals to
 // CANCELLED (approval.CancelForRun), writing decided_by=system and the
 // transition as the reason. The decided tab must fetch and render them — a row
 // that left the pending queue without appearing anywhere else has vanished.
-const cancelled: ApprovalRequest = {
+const cancelled = makeApproval({
   id: "apr_cancelled",
   run_id: "run_cancelled_77",
   kind: "credential",
@@ -78,7 +78,7 @@ const cancelled: ApprovalRequest = {
   requested_at: new Date(Date.now() - 120_000).toISOString(),
   decided_by: "system",
   reason: "run_killed",
-};
+});
 
 describe("ApprovalsScreen — copy + EXPIRED inclusion", () => {
   beforeEach(() => {

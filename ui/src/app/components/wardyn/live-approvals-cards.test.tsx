@@ -27,46 +27,47 @@ vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.f
 
 import { LiveApprovals } from "./live-approvals";
 import { HttpError } from "../../lib/api/core";
+import { makeApproval } from "../../../test/factories";
 
-const base = { run_id: "r1", state: "PENDING", requested_at: new Date().toISOString() };
+const base = { run_id: "r1", state: "PENDING" as const, requested_at: new Date().toISOString() };
 const adoRow = (over: Partial<ApprovalRequest> = {}) =>
-  ({
+  makeApproval({
     ...base,
     id: "ado-1",
     kind: "tool_call",
     grant_id: "grant_1",
     requested_scope: { lane: "azure_devops", provider_id: "row_1", org: "acme", grant_id: "grant_1", capability: "code_write", repo: "api", ref_class: "", tool: "Azure DevOps", cmd: "Push" },
     ...over,
-  }) as ApprovalRequest;
+  });
 const pushRow = (over: Partial<ApprovalRequest> = {}) =>
-  ({
+  makeApproval({
     ...base,
     id: "push-1",
     kind: "push_content",
     requested_scope: { repo: "github.com/acme/widgets", branch: "refs/heads/x", acts_as: "github_token:1", paths: ["a.txt"], paths_total: 1, commits: ["d".repeat(40)], paths_digest: "a".repeat(64), acts_as_kind: "github_app", acts_as_label: "dana@acme.example" },
     ...over,
-  }) as ApprovalRequest;
+  });
 const hostRow = (over: Partial<ApprovalRequest> = {}) =>
-  ({
+  makeApproval({
     ...base,
     id: "host-1",
     kind: "tool_call",
     requested_scope: { host: "api.payments.example.com", method: "POST", path: "/v1/refunds", call_sha256: "7ab4c1e09d3f".padEnd(64, "0"), hold_seconds: 90 },
     held: true,
     ...over,
-  }) as ApprovalRequest;
+  });
 
 const mcpRow = (over: Partial<ApprovalRequest> = {}) =>
-  ({
+  makeApproval({
     ...base,
     id: "mcp-1",
     kind: "tool_call",
     requested_scope: { tool: "mcp__docs__search", mcp_server: "docs", mcp_tool: "search", call_sha256: "9bd2c1e09d3f".padEnd(64, "0"), hold_seconds: 90 },
     call_text: { arguments: "{}" },
     ...over,
-  }) as ApprovalRequest;
+  });
 const egressRow = (over: Partial<ApprovalRequest> = {}) =>
-  ({ ...base, id: "eg-1", kind: "egress_domain", requested_scope: { host: "other.example" }, decidable: false, ...over }) as ApprovalRequest;
+  makeApproval({ ...base, id: "eg-1", kind: "egress_domain", requested_scope: { host: "other.example" }, decidable: false, ...over });
 const notDecider = () => new HttpError(403, "only the run's owner or an admin of this unit decides this", "not_a_decider");
 const CARDS = [
   ["Azure DevOps", "ado-capability-card", adoRow],

@@ -73,6 +73,7 @@ import { baseStatus as sharedBaseStatus } from "../../../lib/test-fixtures";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import type { Workspace } from "../../../lib/types";
 import { aheadByHours } from "../../../lib/test-clock";
+import { makeWorkspace } from "../../../../test/factories";
 
 // This suite's own pin is its `checks` array (gvisor/loopback/kvm/platform_wsl).
 function baseStatus(overrides: Partial<SetupStatus> = {}): SetupStatus {
@@ -94,7 +95,7 @@ function baseStatus(overrides: Partial<SetupStatus> = {}): SetupStatus {
 }
 
 function ws(overrides: Partial<Workspace> = {}): Workspace {
-  return {
+  return makeWorkspace({
     id: "ws-1",
     name: "demo-workspace",
     kind: "local_dir",
@@ -103,7 +104,7 @@ function ws(overrides: Partial<Workspace> = {}): Workspace {
     created_at: aheadByHours(-1),
     updated_at: aheadByHours(-1),
     ...overrides,
-  };
+  });
 }
 
 describe("step-bodies.tsx — smoke", () => {

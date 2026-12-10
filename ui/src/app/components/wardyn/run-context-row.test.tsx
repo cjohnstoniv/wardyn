@@ -20,8 +20,9 @@ vi.mock("../../lib/api/runs", () => ({
 }));
 
 import { RunContextRow } from "./run-context-row";
+import { makeRun } from "../../../test/factories";
 
-const RUN: AgentRun = {
+const RUN = makeRun({
   id: "run-1",
   created_at: new Date().toISOString(),
   updated_at: new Date().toISOString(),
@@ -35,7 +36,7 @@ const RUN: AgentRun = {
   runner_target: "docker",
   placement: "",
   interactive: false,
-};
+});
 
 function renderRow(run: Partial<AgentRun>) {
   getRunMock.mockResolvedValue({ ...RUN, ...run });

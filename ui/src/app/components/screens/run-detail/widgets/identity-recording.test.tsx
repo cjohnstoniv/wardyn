@@ -7,7 +7,6 @@
 // nothing for a recorded run.
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
-import type { AgentRun } from "../../../../lib/types";
 
 const healthMock = vi.fn();
 vi.mock("../../../../lib/api/health", () => ({ health: { health: (...a: unknown[]) => healthMock(...a) } }));
@@ -19,13 +18,14 @@ vi.mock("../../../../lib/api/audit", async (importOriginal) => {
 
 import { IdentityWidget } from "./identity";
 import { RUN_RECORDING } from "../../../wardyn/copy/runners";
+import { makeRun } from "../../../../../test/factories";
 
 beforeEach(() => {
   healthMock.mockReset().mockResolvedValue({ status: "ok" });
   listAuditMock.mockReset().mockResolvedValue([]);
 });
 
-const run: AgentRun = {
+const run = makeRun({
   id: "run-1",
   created_at: new Date().toISOString(),
   updated_at: new Date().toISOString(),
@@ -38,7 +38,7 @@ const run: AgentRun = {
   spiffe_id: "spiffe://x",
   runner_target: "docker",
   placement: "local",
-};
+});
 
 describe("IdentityWidget recording row", () => {
   it.each([

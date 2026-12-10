@@ -34,10 +34,11 @@ vi.mock("../../lib/api/runs", () => ({
 import { ApprovalsScreen } from "./approvals";
 import { OperatorProvider } from "../wardyn/operator-context";
 import { ModelAccessProvider } from "../wardyn/model-access-context";
+import { makeApproval } from "../../../test/factories";
 
-const base = { run_id: "run_1", state: "PENDING", requested_at: new Date().toISOString() };
+const base = { run_id: "run_1", state: "PENDING" as const, requested_at: new Date().toISOString() };
 const adoRow = (over: Partial<ApprovalRequest> = {}) =>
-  ({
+  makeApproval({
     ...base,
     id: "ado-1",
     kind: "tool_call",
@@ -45,18 +46,18 @@ const adoRow = (over: Partial<ApprovalRequest> = {}) =>
     requested_scope: { lane: "azure_devops", provider_id: "row_1", org: "acme", grant_id: "grant_1", capability: "code_write", repo: "api", ref_class: "", tool: "Azure DevOps", cmd: "Push" },
     decidable: true,
     ...over,
-  }) as ApprovalRequest;
+  });
 const pushRow = (over: Partial<ApprovalRequest> = {}) =>
-  ({
+  makeApproval({
     ...base,
     id: "push-1",
     kind: "push_content",
     requested_scope: { repo: "github.com/acme/widgets", branch: "refs/heads/x", acts_as: "github_token:1", paths: ["a.txt"], paths_total: 1, commits: ["d".repeat(40)], paths_digest: "a".repeat(64), acts_as_kind: "github_app", acts_as_label: "dana@acme.example" },
     decidable: true,
     ...over,
-  }) as ApprovalRequest;
+  });
 const kubeRow = (over: Partial<ApprovalRequest> = {}) =>
-  ({
+  makeApproval({
     ...base,
     id: "k1",
     kind: "tool_call",
@@ -65,7 +66,7 @@ const kubeRow = (over: Partial<ApprovalRequest> = {}) =>
     decidable: true,
     call_text: { arguments: "{}" },
     ...over,
-  }) as ApprovalRequest;
+  });
 
 const handlerOf = (el: HTMLElement) => {
   const key = Object.keys(el).find((k) => k.startsWith("__reactProps$"))!;

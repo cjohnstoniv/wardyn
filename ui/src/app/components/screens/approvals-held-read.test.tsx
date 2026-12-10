@@ -54,9 +54,10 @@ vi.mock("../../lib/api/runs", () => ({ runs: { getRun: () => Promise.reject(new 
 import { OperatorProvider } from "../wardyn/operator-context";
 import { ApprovalsScreen } from "./approvals";
 import { READ_HOLD_MS } from "./approvals-read-hold";
+import { makeApproval } from "../../../test/factories";
 
 const NOW = new Date().toISOString();
-const push = (id: string): ApprovalRequest => ({
+const push = (id: string): ApprovalRequest => makeApproval({
   id,
   run_id: "4f2a91c0-1111-2222-3333-444455556666",
   kind: "push_content",
@@ -64,7 +65,7 @@ const push = (id: string): ApprovalRequest => ({
   state: "PENDING",
   requested_at: NOW,
 });
-const egress = (id: string, extra: Partial<ApprovalRequest> = {}): ApprovalRequest => ({
+const egress = (id: string, extra: Partial<ApprovalRequest> = {}): ApprovalRequest => makeApproval({
   id,
   run_id: "4f2a91c0-1111-2222-3333-444455556666",
   kind: "egress_domain",

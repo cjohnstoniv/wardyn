@@ -67,6 +67,7 @@ import { CONNECTIONS } from "../../wardyn/copy/door";
 import { YOUR_ACCOUNT } from "../../wardyn/copy/console-view";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { expandCard, startsWith } from "../../../lib/test-dom";
+import { aheadByHours } from "../../../lib/test-clock";
 
 function renderScreen(operator = false) {
   return render(
@@ -331,7 +332,7 @@ describe("the token cards (#1508)", () => {
 
   it("draws Invitations first and Service identities I sponsor after the SSH keys", async () => {
     answer(
-      [{ id: "i1", target: "me", created_by: "ops@example.com", created_at: "2026-10-12T00:00:00Z", expires_at: "2099-01-01T00:00:00Z", state: "pending" }],
+      [{ id: "i1", target: "me", created_by: "ops@example.com", created_at: "2026-10-12T00:00:00Z", expires_at: aheadByHours(24 * 30), state: "pending" }],
       [{ name: "ci-nightly", sponsor: "me", sponsor_since: "", user_type: "standard", created_by: "a", created_at: "", state: "active" }],
     );
     renderScreen();

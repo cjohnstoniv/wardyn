@@ -9,13 +9,14 @@ import { aheadByHours } from "../../../lib/test-clock";
 import { rowPresentation, isPausedRun, sectionRuns, isTopQuiet, nonAttentionRuns, isLiveRunState } from "./runs-model";
 import { glyphKindFor } from "./row-glyph";
 import { runStateTone } from "../../wardyn/primitives";
+import { makeRun } from "../../../../test/factories";
 
 // Relative to the moment the suite runs, not a literal date (scripts/
 // check-fixture-dates.sh) — every case below offsets from this by a fixed
 // duration, so the absolute value never matters.
 const NOW = Date.now();
 
-const run = (over: Partial<AgentRun> = {}): AgentRun => ({
+const run = (over: Partial<AgentRun> = {}): AgentRun => makeRun({
   id: "run-1",
   created_at: new Date(NOW - 60_000).toISOString(),
   updated_at: new Date(NOW - 60_000).toISOString(),
