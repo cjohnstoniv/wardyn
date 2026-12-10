@@ -13,6 +13,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -190,6 +192,17 @@ func startDNSListener(t *testing.T, now func() time.Time, rec func(egress.DNSQue
 // query REFUSED with no answer and writes its row, and nothing in the process
 // dials a resolver.
 func TestDNSListenerRefusesAndRecords(t *testing.T) {
+	// The check swaps net.DefaultResolver, a process-wide variable that any dial with no Resolver of its own reads.
+	// A goroutine an earlier test left dialing races that write, so the check runs alone in a fresh process of
+	// this test binary.
+	if os.Getenv("WARDYN_DNS_LISTENER_ALONE") != "1" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestDNSListenerRefusesAndRecords$", "-test.count=1", "-test.timeout=60s")
+		cmd.Env = append(os.Environ(), "WARDYN_DNS_LISTENER_ALONE=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("the check in its own process: %v\n%s", err, out)
+		}
+		return
+	}
 	resolverDials := 0
 	var mu sync.Mutex
 	defer func(r *net.Resolver) { net.DefaultResolver = r }(net.DefaultResolver)
