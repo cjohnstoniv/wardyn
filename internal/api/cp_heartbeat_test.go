@@ -252,7 +252,7 @@ func TestRunCPHeartbeat_GenuineOutageStillRecorded(t *testing.T) {
 
 // A store with no outage windows runs no loop.
 func TestRunCPHeartbeat_NoOutageWindowsStore(t *testing.T) {
-	srv := &Server{cfg: Config{Store: struct{ store.Store }{}}}
+	srv := &Server{cfg: Config{Store: unsupportedRunStore{}}}
 	done := make(chan struct{})
 	go func() { srv.runCPHeartbeat(context.Background()); close(done) }()
 	select {

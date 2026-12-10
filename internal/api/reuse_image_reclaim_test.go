@@ -80,7 +80,7 @@ func (s *reuseUseStore) ListWorkspaces(context.Context) ([]types.Workspace, erro
 }
 
 // plainWorkspaceStore has no RunImageUse, so the reclaim has nothing to read the runs with.
-type plainWorkspaceStore struct{ store.Store }
+type plainWorkspaceStore struct{ unsupportedRunStore }
 
 func (plainWorkspaceStore) ListWorkspaces(context.Context) ([]types.Workspace, error) {
 	return nil, nil

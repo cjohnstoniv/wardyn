@@ -15,13 +15,12 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // vetoGrantStore is a minimal store.Store whose CreateGrant always succeeds —
 // enough for planArtifactRedirect's grant-authoring path without a real DB.
-type vetoGrantStore struct{ store.Store }
+type vetoGrantStore struct{ unsupportedRunStore }
 
 func (vetoGrantStore) CreateGrant(_ context.Context, g types.CredentialGrant) (types.CredentialGrant, error) {
 	return g, nil

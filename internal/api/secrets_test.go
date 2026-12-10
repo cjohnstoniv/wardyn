@@ -27,7 +27,6 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -602,7 +601,7 @@ func TestListSecrets_OwnNamespaceReadIsNotAudited(t *testing.T) {
 // (principal, email) pairing api_tokens holds, and workspaces.owned_by, which
 // names a principal with none (review finding F9 wants both exercised).
 type secretOwnerDirectory struct {
-	store.Store
+	unsupportedRunStore
 	toks []types.APIToken
 	wss  []types.Workspace
 }
@@ -756,7 +755,7 @@ func TestPutSecret_RowFailureIsAudited(t *testing.T) {
 func TestPutSecret_GuardedWriteAtCapacityIsARetry(t *testing.T) {
 	sec := &memSecrets{m: map[string][]byte{}}
 	_, srv := secretsRBACServer(t, sec)
-	srv.cfg.Store = &gapCovSharer{Store: newAuthzStore(), refuse: fmt.Errorf("store: guarded write: %w (8 in use)", db.ErrLockNoCapacity)}
+	srv.cfg.Store = &gapCovSharer{unsupportedRunStore: unsupportedRunStore{Store: newAuthzStore()}, refuse: fmt.Errorf("store: guarded write: %w (8 in use)", db.ErrLockNoCapacity)}
 	srv.router = srv.routes()
 	alice := ssoSession(t, "alice", "alice@corp.example", oidc.RoleUser) // a member: the operator namespace has no owner to guard
 	w := doSSO(t, srv, http.MethodPut, "/api/v1/secrets/npm-token", alice, `{"value":"npm-at-capacity-value-000000"}`)

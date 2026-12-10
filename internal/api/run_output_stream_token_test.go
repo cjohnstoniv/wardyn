@@ -92,7 +92,7 @@ func TestStreamReaders_EndWhenTheAdmittingTokenDies(t *testing.T) {
 		})
 	}
 	// A store that cannot re-read a token ends a token's stream; a stream no token admitted asks nothing of it.
-	srv := &Server{cfg: Config{Store: struct{ store.Store }{}, Now: time.Now}}
+	srv := &Server{cfg: Config{Store: unsupportedRunStore{}, Now: time.Now}}
 	if !srv.admittedTokenGone(withAPITokenID(context.Background(), uuid.New())) {
 		t.Fatal("a store without the token read kept a token's stream")
 	}

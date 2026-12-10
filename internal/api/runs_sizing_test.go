@@ -71,7 +71,7 @@ func TestRecordRunSizingWriteFailureIsBestEffort(t *testing.T) {
 	if st.n != 1 {
 		t.Errorf("SetRunSizing calls = %d, want 1", st.n)
 	}
-	s = &Server{cfg: Config{Store: struct{ store.Store }{}}}
+	s = &Server{cfg: Config{Store: unsupportedRunStore{}}}
 	s.recordRunSizing(context.Background(), types.AgentRun{ID: uuid.New()}, runner.Resources{}, false)
 }
 

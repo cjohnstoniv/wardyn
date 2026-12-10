@@ -279,7 +279,7 @@ func TestFirstBrokeredRepo_RunFallback(t *testing.T) {
 // policy the caller cannot see never reaches them.
 func TestGithubRefRulesetRowNeverReachesAUser(t *testing.T) {
 	const repo = "acme/restricted-only"
-	cfg := baseTestConfig(newHarness(t), rulesetPinStore{&capStore{Store: r3IntegStore{}}})
+	cfg := baseTestConfig(newHarness(t), rulesetPinStore{&capStore{unsupportedRunStore: unsupportedRunStore{Store: r3IntegStore{}}}})
 	cfg.OIDC = &oidc.Authenticator{}
 	cfg.MaskRegistry = secretmask.NewRegistry()
 	cfg.Secrets = &memSecrets{m: map[string][]byte{secretGitHubAppID: []byte("1"), secretGitHubAppKey: []byte("k")}}

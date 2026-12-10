@@ -72,7 +72,7 @@ func newServerOwnPATDoor(t *testing.T, address string) *ownPATDoor {
 
 	hs := newHarness(t)
 	secrets := &memSecrets{m: map[string][]byte{}}
-	cfg := baseTestConfig(hs, &capStore{Store: r3IntegStore{}, site: adoSite(adoServerTestRow(address))})
+	cfg := baseTestConfig(hs, &capStore{unsupportedRunStore: unsupportedRunStore{Store: r3IntegStore{}}, site: adoSite(adoServerTestRow(address))})
 	cfg.OIDC = &oidc.Authenticator{}
 	cfg.Secrets = secrets
 	cfg.MaskRegistry = secretmask.NewRegistry()

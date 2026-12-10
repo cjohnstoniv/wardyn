@@ -1231,7 +1231,7 @@ func TestInboundSessionDropsOnRevivedRestrictions(t *testing.T) {
 	}
 }
 
-type restrictionSetStore struct{ store.Store }
+type restrictionSetStore struct{ unsupportedRunStore }
 
 func (*restrictionSetStore) SetRunRestrictionIDs(context.Context, uuid.UUID, []uuid.UUID) error {
 	return nil

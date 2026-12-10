@@ -81,7 +81,7 @@ func TestTreeEffectResolvesBothSidesWithTheInputsHanded(t *testing.T) {
 }
 
 // noRunsStore has no live run, for a treeEffect whose walls changed. Any other call panics (nil store).
-type noRunsStore struct{ store.Store }
+type noRunsStore struct{ unsupportedRunStore }
 
 func (noRunsStore) ListUndispatchedRuns(context.Context) ([]types.AgentRun, error) { return nil, nil }
 

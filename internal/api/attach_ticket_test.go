@@ -118,7 +118,7 @@ func TestAttachTicketStoreError(t *testing.T) {
 	}
 }
 
-type errTicketStore struct{ store.Store }
+type errTicketStore struct{ unsupportedRunStore }
 
 func (errTicketStore) ConsumeAttachTicket(context.Context, string, time.Time) (store.AttachTicket, bool, error) {
 	return store.AttachTicket{}, false, context.DeadlineExceeded

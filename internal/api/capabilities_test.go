@@ -37,7 +37,7 @@ import (
 // panic is a useful signal for a method a test never meant to reach, but every
 // one of these doubles is modelling a 0.6-shaped deployment, and "no assignment
 // ⇒ Config.DefaultPolicy" is exactly what that deployment does.
-type noGovernanceStore struct{ store.Store }
+type noGovernanceStore struct{ unsupportedRunStore }
 
 func (noGovernanceStore) ResolveGovernanceUnit(context.Context, []string, []string, string) (*types.GovernanceUnit, types.CapabilitySubjectType, error) {
 	return nil, "", store.ErrNotFound
@@ -156,7 +156,7 @@ func (noGovernanceStore) ListGroupDenyGrants(context.Context, string) ([]types.C
 // group-tier rows — which is precisely "byte-for-byte 0.6" and is what keeps
 // every pre-existing test in this package meaning what it meant.
 type capStore struct {
-	store.Store
+	unsupportedRunStore
 	grants []types.CapabilityGrant
 	enf    map[string]bool
 	err    error

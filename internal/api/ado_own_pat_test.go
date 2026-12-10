@@ -77,7 +77,7 @@ func newOwnPATDoor(t *testing.T, site types.SiteConfig, grants []types.Capabilit
 
 	h := newHarness(t)
 	secrets := &memSecrets{m: map[string][]byte{}}
-	cfg := baseTestConfig(h, &capStore{Store: r3IntegStore{}, site: site, grants: grants})
+	cfg := baseTestConfig(h, &capStore{unsupportedRunStore: unsupportedRunStore{Store: r3IntegStore{}}, site: site, grants: grants})
 	cfg.OIDC = &oidc.Authenticator{}
 	cfg.Secrets = secrets
 	cfg.MaskRegistry = secretmask.NewRegistry()

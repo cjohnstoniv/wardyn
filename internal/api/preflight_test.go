@@ -139,7 +139,7 @@ func TestPreflight_WorkspaceIDSeeded(t *testing.T) {
 	// it because no ImageBuilder is wired here — so the end-to-end 400 survives
 	// (see the identical restructuring in TestSeedRequestWorkspace/runs_workspace_id_test.go).
 	h.srv.cfg.Store = &workspaceStoreFake{
-		Store: h.srv.cfg.Store,
+		unsupportedRunStore: unsupportedRunStore{Store: h.srv.cfg.Store},
 		ws: types.Workspace{
 			ID:        wsID,
 			Sources:   []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeEphemeral, Target: "/home/agent/work"}},
@@ -160,7 +160,7 @@ func TestPreflight_WorkspaceIDSeeded(t *testing.T) {
 	// the checklist — the seeded mount resolves back through referencedWorkspaces
 	// to a "workspace" setup row.
 	h.srv.cfg.Store = &workspaceStoreFake{
-		Store: h.srv.cfg.Store,
+		unsupportedRunStore: unsupportedRunStore{Store: h.srv.cfg.Store},
 		ws: types.Workspace{
 			ID:      wsID,
 			Sources: []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeLocalDir, Path: "/srv/app"}},
@@ -209,7 +209,7 @@ func TestPreflightAndCreate_ReadTheWorkspaceListOncePerRun(t *testing.T) {
 	h := newHarness(t)
 	wsID := uuid.New()
 	counting := &listCountingStore{workspaceStoreFake: &workspaceStoreFake{
-		Store: h.srv.cfg.Store,
+		unsupportedRunStore: unsupportedRunStore{Store: h.srv.cfg.Store},
 		ws: types.Workspace{
 			ID:      wsID,
 			Sources: []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeLocalDir, Path: "/srv/app"}},
@@ -247,7 +247,7 @@ func TestPreflight_AlreadyReflectsWorkspaceScannedEgress(t *testing.T) {
 		t.Fatalf("marshal profile: %v", err)
 	}
 	h.srv.cfg.Store = &workspaceStoreFake{
-		Store: h.srv.cfg.Store,
+		unsupportedRunStore: unsupportedRunStore{Store: h.srv.cfg.Store},
 		ws: types.Workspace{
 			ID:      wsID,
 			Sources: []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeLocalDir, Path: "/srv/app"}},

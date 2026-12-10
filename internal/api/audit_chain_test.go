@@ -28,7 +28,7 @@ func (s *chainStore) VerifyAuditChain(context.Context) (store.AuditChainStatus, 
 
 // plainStore is a Store that CANNOT verify a chain (no PG behind it) — the
 // optional-interface miss the handler must answer 501 for.
-type plainStore struct{ store.Store }
+type plainStore struct{ unsupportedRunStore }
 
 func chainServer(t *testing.T, st store.Store) *Server {
 	t.Helper()

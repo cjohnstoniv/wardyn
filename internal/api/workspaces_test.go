@@ -248,7 +248,7 @@ func (f *sourceLibraryFake) GetSourcesByIDs(_ context.Context, ids []uuid.UUID) 
 }
 
 type workspaceStoreFake struct {
-	store.Store
+	unsupportedRunStore
 	lib     sourceLibraryFake // named, not embedded: embedding beside the interface makes every shared method ambiguous
 	ws      types.Workspace
 	updated types.Workspace

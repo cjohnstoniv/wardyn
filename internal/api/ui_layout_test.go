@@ -50,7 +50,7 @@ func (s *runLayoutMemStore) PutRunLayout(_ context.Context, principal, preset st
 // deliberately implements neither GetRunLayout nor PutRunLayout — the "a
 // store lacking the capability" case handlers must degrade for, per
 // store.RunLayoutStore's doc.
-type noRunLayoutStore struct{ store.Store }
+type noRunLayoutStore struct{ unsupportedRunStore }
 
 // runLayoutTestServer builds a Server with OIDC configured (so ssoSession/
 // doSSO can mint distinct principals for the cross-principal test) and a

@@ -20,7 +20,7 @@ import (
 
 // treeUnitsStore serves a unit list, for the workspace pins.
 type treeUnitsStore struct {
-	store.Store
+	unsupportedRunStore
 	units []types.GovernanceUnit
 }
 

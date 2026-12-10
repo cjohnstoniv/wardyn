@@ -421,7 +421,7 @@ func TestSetupStatusLocalMCPServers(t *testing.T) {
 			srv := carrierServer(t, localMCPSite("on"), nil, nil)
 			if tc.readErr {
 				h := newHarness(t)
-				cfg := baseTestConfig(h, siteErrCapStore{&capStore{Store: r3IntegStore{}, site: localMCPSite("on")}})
+				cfg := baseTestConfig(h, siteErrCapStore{&capStore{unsupportedRunStore: unsupportedRunStore{Store: r3IntegStore{}}, site: localMCPSite("on")}})
 				cfg.OIDC = &oidc.Authenticator{}
 				cfg.ADOEntra = adoTestEntraSource
 				cfg.Secrets = &memSecrets{m: map[string][]byte{}}

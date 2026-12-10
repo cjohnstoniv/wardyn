@@ -226,7 +226,7 @@ func (s *secAdminRunStore) MintAttachTicket(context.Context, string, store.Attac
 func TestSSHKeyNeverStampsSecurityAdmin(t *testing.T) {
 	h := newHarness(t)
 	// capStore: a security admin's POST asks the `feature` resolver.
-	cfg := baseTestConfig(h, &capStore{Store: &secAdminRunStore{}})
+	cfg := baseTestConfig(h, &capStore{unsupportedRunStore: unsupportedRunStore{Store: &secAdminRunStore{}}})
 	cfg.OIDC = &oidc.Authenticator{}
 	srv := New(cfg)
 

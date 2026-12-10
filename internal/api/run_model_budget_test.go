@@ -293,7 +293,7 @@ func TestReviveSeedKeepsUncountedExhaustion(t *testing.T) {
 func TestModelBudgetReviveSeedReadFails(t *testing.T) {
 	for name, st := range map[string]store.Store{
 		"read fails":    budgetUsageStore{err: fmt.Errorf("down")},
-		"no usage kept": struct{ store.Store }{},
+		"no usage kept": unsupportedRunStore{},
 	} {
 		s, rec := budgetSeedServer(st, false)
 		cfg := &proxy.Config{ModelBudget: &proxy.ModelBudgetConfig{MaxTokens: 10000}}

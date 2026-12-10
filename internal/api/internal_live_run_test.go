@@ -26,7 +26,7 @@ import (
 // embedded rather than copied into each double so "this fake has a live run"
 // reads as one fact in one place, and so a double that wants a DIFFERENT answer
 // overrides GetRun explicitly rather than by omission.
-type anyRunLive struct{ store.Store }
+type anyRunLive struct{ unsupportedRunStore }
 
 // GetSiteConfig answers the zero document (no site config), so a handler that reads it for a side
 // check (countReauthTimeout) does not reach the nil embedded store.
