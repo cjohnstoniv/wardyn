@@ -32,32 +32,17 @@ import (
 const completionWatcherReadRetryDelay = 250 * time.Millisecond
 
 // startCompletionWatcher launches the detached goroutine that blocks until the
-// agent process exits and then propagates its outcome to the run's durable
-// state + audit trail. Invariants it upholds:
-//
-//   - Detached context: it derives its context from s.cfg.BaseCtx (the daemon
-//     rootCtx), NOT the request/dispatch ctx. The request ctx is cancelled the
-//     moment the create-run handler returns, which would otherwise cancel
-//     Runner.Wait and the watcher before the agent ever finishes. BaseCtx lives
-//     for the daemon's lifetime (cancelled on shutdown).
-//   - Killed-race guard: the terminal transition is a conditional store update
-//     from RUNNING only (UpdateRunStateIf). A user may `wardyn run kill` mid-run,
-//     moving the run to KILLED and tearing the sandbox down; the watcher must
-//     NOT clobber that. If the conditional update does not apply (the run is no
-//     longer RUNNING), the watcher does nothing further — in particular it does
-//     NOT tear the sandbox down (kill already did).
-//   - Teardown only on win: StopSandbox is called only when the watcher won the
-//     RUNNING->terminal transition, so resources are freed exactly once and a
-//     run someone else killed is left alone.
-//   - No silent abandonment: this is the run's only watcher, so a Wait error that
-//     is not the daemon shutting down hands off to reconcileWatch rather than
-//     returning — see the Wait-error branch. agentExecID (the id Exec returned,
-//     "" for exec-less substrates) is what reconcileWatch probes for AGENT, not
-//     merely container, liveness. ONE exception: runner.ErrExecNeverStarted is
-//     not a transient probe error but a driver's proof the exec will never
-//     reach a terminal state on its own — handing that off would have
-//     reconcileWatch retry the same dead end forever, so it fails the run
-//     directly instead (exec_started:false in the run.complete event).
+// agent process exits, then propagates its outcome to the run's durable state and
+// audit trail. Invariants:
+//   - Detached context: derives from s.cfg.BaseCtx (daemon lifetime), NOT the
+//     request ctx, which is cancelled when the create-run handler returns and
+//     would cancel Runner.Wait before the agent finishes.
+//   - Killed-race guard: the terminal transition is UpdateRunStateIf from RUNNING
+//     only; if it does not apply (a kill won) do nothing, in particular no teardown.
+//   - Teardown only on win: StopSandbox runs once, only for the winner.
+//   - No silent abandonment: a Wait error that is not shutdown hands off to
+//     reconcileWatch with agentExecID (agent, not just container, liveness), except
+//     runner.ErrExecNeverStarted, which fails the run directly (exec_started:false).
 func (s *Server) startCompletionWatcher(runID uuid.UUID, ref, agentExecID string) {
 	if s.cfg.Runner == nil {
 		return
@@ -464,27 +449,17 @@ func (s *Server) terminalCancelReason(ctx context.Context, runID uuid.UUID) stri
 }
 
 // finalizeRunTail runs the terminal-transition side effects shared by the live
-// completion watcher (startCompletionWatcher) and the boot reconciler
-// (reconcileFinalize), AFTER the caller has won the CAS into terminal state:
+// completion watcher and the boot reconciler (reconcileFinalize), AFTER the caller
+// has won the CAS into terminal state:
+//  1. success audit under `action`/`outcome` with the caller's `data`;
+//  2. the revoke cascade (run token + broker creds) on EVERY terminal transition,
+//     then cancelRunApprovals: a PENDING approval of an ended run cannot function,
+//     so it is CANCELLED rather than left in the queue;
+//  3. best-effort sandbox teardown; a failed StopSandbox is audited under the same
+//     `action` with teardown_error, since no later boot reconciles it;
+//  4. workspace + record-run settlement (idempotent).
 //
-//  1. success audit under `action`/`outcome` with the caller's `data`
-//     (run.complete{exit_code,state} for the watcher, run.reconcile{to,reason}
-//     for the reconciler);
-//  2. the kill-switch revoke cascade (deny the run token + broker creds), so
-//     EVERY terminal transition revokes, per the docs' revoke-on-every-stop,
-//     followed by the approval half of the same cascade (cancelRunApprovals):
-//     a PENDING approval of a run that has ended is a control that cannot
-//     function, so it is moved to CANCELLED rather than left in the queue;
-//  3. best-effort sandbox teardown — a failed StopSandbox is audited under the
-//     same `action` (the caller's `data` plus teardown_error) because the run is
-//     now terminal, so no future boot reconciles the abandoned container;
-//  4. workspace + record-run settlement (both idempotent).
-//
-// Extracting the sequence keeps the two finalize paths from silently diverging:
-// a new terminal concern is added here once instead of hand-copied. The two
-// callers still own their distinct CAS + error handling upstream (the watcher
-// CASes from RUNNING and audits its own uerr; the reconciler reads current state
-// first and slogs) — only the post-CAS tail is shared.
+// The callers keep their own CAS and error handling; only this tail is shared.
 func (s *Server) finalizeRunTail(ctx context.Context, runID uuid.UUID, ref, action, outcome string, data map[string]any) {
 	s.finalizeRunTailOrdered(ctx, runID, ref, action, outcome, data, false, false)
 }
@@ -506,18 +481,13 @@ func (s *Server) finalizeRunTailOrdered(ctx context.Context, runID uuid.UUID, re
 }
 
 // failAndRevoke transitions a run from `from` to FAILED and, if that CAS won, runs
-// the credential revoke cascade — so a run that dies on ANY create/dispatch failure
-// path has its minted identity + broker credentials revoked, not merely its state
-// flipped. Every terminal transition must revoke (the documented cascade-on-every-
-// stop promise); previously only the completion watcher, kill, and reconciler did,
-// leaving the create/dispatch FAILED paths leaking a live run token + broker
-// creds. Revoke runs only when THIS transition won, so a concurrent kill that
-// already moved the run is not double-handled.
-// hint is the operator-facing one-line reason surfaced under the FAILED badge;
-// it is persisted (best-effort, run.FailureHint) only when THIS transition
-// won, so a concurrent kill that legitimately moved the run first is never
-// annotated with a failure reason it did not have. "" leaves the column empty
-// (a clean FAILED-by-nonzero-exit carries its exit code instead).
+// the credential revoke cascade, so a run that dies on ANY create/dispatch failure
+// path has its identity + broker credentials revoked, not merely its state flipped.
+// Revoke runs only when THIS transition won, so a concurrent kill is not double-handled.
+// hint is the operator-facing one-line reason under the FAILED badge; persisted
+// (best-effort, run.FailureHint) only when THIS transition won, so a concurrent kill
+// is never annotated with a failure it did not have. "" leaves it empty (a clean
+// FAILED-by-nonzero-exit carries its exit code instead).
 // It reports whether this transition won.
 func (s *Server) failAndRevoke(ctx context.Context, runID uuid.UUID, from types.RunState, hint string) bool {
 	applied, err := s.casRunStateEnding(ctx, runID, from, types.RunFailed)
@@ -543,33 +513,17 @@ func (s *Server) failAndRevoke(ctx context.Context, runID uuid.UUID, from types.
 // call it only after their own transition won, so a run another writer ended is never handled twice.
 func (s *Server) failedRunEffects(ctx context.Context, runID uuid.UUID, from types.RunState, hint string) {
 	// The cascade is conditional on `from`, and the condition is load-bearing.
-	//
-	// from == RUNNING: CASCADE. This path is NOT only the create side.
-	// runs_dispatch.go fails a run with from=RunRunning three times
-	// AFTER the STARTING->RUNNING CAS — the exec-less BYOI refusal, a failed
-	// `agent-run --selftest` (up to 2 minutes of a vendor image's own
-	// entrypoint), and a failed task Exec — and by then the sandbox and the
-	// proxy sidecar are UP, so an egress_domain approval can already be
-	// PENDING. Skipping the cascade there left the operator's queue holding a
-	// dead question for up to 24h, expiring as "nobody answered" rather than
-	// "the run failed".
-	//
-	// from != RUNNING: EXEMPT, and still pinned by a negative test. Before the
-	// run reaches RUNNING no approval can exist: the broker raises a credential
-	// approval only from a mint the sandbox asks for, and the egress/tool
-	// approvals come from the proxy sidecar and the toolgate, neither of which
-	// is running yet. Cascading there would be one list-all-PENDING read per
-	// failed dispatch that can only ever find nothing.
-	//
-	// The census of transitions that can strand an approval is four:
-	// finalizeRunTail's (the completion watcher, the boot reconciler, the
-	// probe reclaim and the lease's stopKeptRun all route through it),
-	// handleKillRun's, lifecycleStopper.StopRun's RUNNING->STOPPED in
-	// cmd/wardynd (which reaches the cascade through
-	// CancelTerminalRunApprovals below — an idle-stopped run is typically idle
-	// BECAUSE its agent is parked on a wait_for_review hold), and this one on
-	// its RUNNING arm. TestTerminalRunStateWriterCensus (cmd/wardynd) freezes
-	// them so a new writer reds instead of silently stranding.
+	// from == RUNNING: CASCADE. runs_dispatch.go fails a run with from=RunRunning
+	// after the STARTING->RUNNING CAS (exec-less BYOI refusal, failed
+	// `agent-run --selftest`, failed task Exec), when the sandbox and proxy sidecar are
+	// UP and an egress_domain approval can already be PENDING; skipping the cascade
+	// left a dead question in the queue for up to 24h.
+	// from != RUNNING: EXEMPT, pinned by a negative test: before RUNNING no approval
+	// can exist (credential approvals need a sandbox mint, egress/tool approvals the
+	// proxy sidecar and toolgate), so cascading would only read an empty list.
+	// Four transitions can strand an approval: finalizeRunTail's, handleKillRun's,
+	// lifecycleStopper.StopRun's RUNNING->STOPPED (via CancelTerminalRunApprovals
+	// below) and this RUNNING arm; TestTerminalRunStateWriterCensus freezes them.
 	if hint != "" {
 		if herr := s.cfg.Store.SetRunFailureHint(ctx, runID, hint); herr != nil {
 			slog.WarnContext(ctx, "wardynd: could not persist run failure hint",
@@ -600,23 +554,17 @@ func (s *Server) stampNeverStartedHint(ctx context.Context, runID uuid.UUID, wer
 // failure's by this opening: this run's run.complete row is still to come when its hint is already there.
 const execNeverStartedHint = "The agent process never started in the sandbox: "
 
-// handleKillRun is the kill-switch: it cascades in a FIXED order — WIN the KILLED
+// handleKillRun is the kill-switch: it cascades in a FIXED order, WIN the KILLED
 // terminal CAS first, THEN runner teardown, identity revocation, broker credential
-// revocation — then audits run.kill. The order matters: winning the CAS first means
-// a kill that loses it revokes nothing, so it can never strip a still-live run's
-// credentials; once the transition is ours we tear the sandbox down (so it cannot
-// use a credential it holds) and deny any future mints (identity + broker). A CAS
-// lost to a move between live states is re-read and tried again (killLiveRun);
-// only a run that ended under the kill answers 409.
+// revocation, then audits run.kill. A kill that loses the CAS revokes nothing, so it
+// can never strip a still-live run's credentials. A CAS lost to a move between live
+// states is re-read and retried (killLiveRun); only a run that ended under the kill
+// answers 409.
 //
-// Idempotency / terminal guard: a run in a NON-KILLED terminal state
-// (COMPLETED/FAILED/STOPPED/ARCHIVED) is NOT re-killed — blindly writing KILLED
-// would corrupt that recorded outcome — so we 409 without touching state, the
-// runner, or the cascade. An already-KILLED run is the EXCEPTION: its
-// first kill may have failed a teardown/revoke step (the honest fail-loud path
-// marks KILLED but reports the failure and advises a retry), so a re-kill must
-// re-run the idempotent KillSandbox + revoke cascade to actually free the
-// orphaned sandbox/credentials. Re-writing KILLED->KILLED is a value no-op.
+// Terminal guard: a run in a NON-KILLED terminal state (COMPLETED/FAILED/STOPPED/
+// ARCHIVED) is NOT re-killed (that would corrupt its recorded outcome): 409, nothing
+// touched. An already-KILLED run is the EXCEPTION: its first kill may have failed a
+// teardown/revoke step, so a re-kill re-runs the idempotent KillSandbox + revoke.
 func (s *Server) handleKillRun(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id, ok := parseIDParam(w, r, "id", "run")
@@ -717,29 +665,17 @@ func (s *Server) killLiveRun(ctx context.Context, run types.AgentRun, killerType
 var errKillRunStarted = errors.New("run has started")
 
 // killRunCascade is the kill itself, with no HTTP in it: the CAS, the approval
-// cancellation, the runner teardown, both revocations and the run.kill row, in
-// the fixed order handleKillRun's doc comment states. EXTRACTED so the server
-// has a kill it can call on its own behalf — supersedeCallerLoginRuns
-// (harnesscred_supersede.go) ends a person's older sign-in sandbox when they
-// start a new one — rather than a second, drifting copy of a cascade whose
-// ORDER is the security property.
+// cancellation, the runner teardown, both revocations and the run.kill row, in the
+// fixed order handleKillRun's doc comment states. It is extracted so the server can
+// kill on its own behalf (supersedeCallerLoginRuns, harnesscred_supersede.go)
+// without a second copy of a cascade whose ORDER is the security property.
 //
-// It is claimKillTransition then killTeardownTail, called back to back UNDER
-// ONE SHARED context.WithTimeout(context.WithoutCancel(ctx), killCascadeTimeout)
-// — the same single killCascadeTimeout budget the undivided cascade always
-// gave the whole kill, claim and teardown together. Establishing it once here,
-// rather than letting each half detach+bound itself, is deliberate: a caller
-// that reaches both halves through THIS function (handleKillRun) must see the
-// exact same 30s window it always had, not two. Callers that reach the halves
-// SEPARATELY — supersedeOneLoginRun claims synchronously and later runs
-// killTeardownTail on its own detached goroutine — establish their own
-// bound at each call site instead; see their own doc comments.
-//
-// Returns whether the KILLED transition was ours (a lost CAS is `false`, with
-// nothing torn down) and the per-step error map, so the caller decides what a
-// partial cascade means for IT: the handler answers 500 with a run.revoke row,
-// the supersede logs and proceeds — a new sign-in must not be blocked because
-// the old run's revoke failed.
+// It runs claimKillTransition then killTeardownTail under ONE
+// context.WithTimeout(context.WithoutCancel(ctx), killCascadeTimeout), the single
+// budget the whole kill has; callers that reach the halves separately bound each.
+// It returns whether the KILLED transition was ours (a lost CAS tears nothing down)
+// and the per-step error map: the handler answers 500 with a run.revoke row, the
+// supersede logs and proceeds so a new sign-in is not blocked.
 func (s *Server) killRunCascade(ctx context.Context, run types.AgentRun, killerType types.ActorType, killer string, extra map[string]any) (bool, map[string]any, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killCascadeTimeout)
 	defer cancel()
@@ -756,31 +692,18 @@ func (s *Server) killRunCascade(ctx context.Context, run types.AgentRun, killerT
 	return true, killData, nil
 }
 
-// claimKillTransition is the CLAIM half of the kill cascade: it wins the
-// KILLED compare-and-swap and cancels the run's pending approvals — the two
-// steps that free the run's max_concurrent_runs slot and silence a queue a
-// human may be looking at. Nothing here can block on the runner or a
-// credential provider, so it is cheap enough to run SYNCHRONOUSLY on a request
-// path.
+// claimKillTransition is the CLAIM half of the kill cascade: it wins the KILLED
+// compare-and-swap and cancels the run's pending approvals, the two steps that free
+// the max_concurrent_runs slot and silence a queue a human may be looking at. It
+// cannot block on the runner or a credential provider, so it may run on a request path.
 //
-// Split out so supersedeOneLoginRun (harnesscred_supersede.go) can claim the
-// KILLED transition inline — its three-attempt CAS re-read loop needs to see
-// whether THIS attempt landed before deciding whether to retry — while handing
-// the slow half (killTeardownTail: KillSandbox, both revocations, the
-// run.kill row) to a tracked goroutine. Moving the CAS out of this half would
-// re-open the quota race the supersede exists to close: the concurrency slot
-// is not free until this returns applied==true.
-//
-// Takes ctx AS GIVEN — it does not detach or bound it itself. killRunCascade
-// wraps ONE shared context.WithTimeout(context.WithoutCancel(ctx),
-// killCascadeTimeout) around this call and killTeardownTail's together (its
-// own doc comment); supersedeOneLoginRun, which calls this alone, wraps its
-// own per-attempt bound at its call site — the login supersede runs on the
-// launch POST's own context, and a person closing that tab mid-launch must
-// not cancel a CAS that has already started.
-//
-// Returns whether the KILLED transition was ours (a lost CAS is `false`, with
-// nothing else touched).
+// Split out so supersedeOneLoginRun can claim inline (its three-attempt CAS loop
+// must see whether THIS attempt landed) and hand killTeardownTail to a tracked
+// goroutine; moving the CAS out of this half would re-open the quota race, since
+// the slot is not free until this returns applied==true.
+// Takes ctx AS GIVEN, no detach or bound: killRunCascade wraps one timeout around
+// both halves; supersedeOneLoginRun bounds each attempt, so a closed launch tab
+// cannot cancel a CAS already started.
 func (s *Server) claimKillTransition(ctx context.Context, run types.AgentRun) (bool, error) {
 	return s.claimKillTransitionWith(ctx, run, func() (bool, error) { return s.casRunState(ctx, run.ID, run.State, types.RunKilled) })
 }
@@ -818,41 +741,17 @@ func (s *Server) claimKillTransitionWith(ctx context.Context, run types.AgentRun
 }
 
 // killTeardownTail is the TEARDOWN half of the kill cascade, run only after
-// claimKillTransition has already won the KILLED transition: the runner
-// teardown, both revocations, the run.kill audit row, and the
-// workspace/record settlement. `extra` rides the run.kill row's DATA and is
-// deliberately NOT merged into the returned error map: outcome is computed
-// from the errors ALONE, so a supersede's `reason` cannot make a clean kill
-// audit as a failure (and conjure a run.revoke row for a run that was torn
-// down correctly).
-//
-// Takes ctx AS GIVEN — it does not detach or bound it itself; the CALLER
-// does, and has to: once a kill has been claimed this must finish even if the
-// caller's own context dies, or a half-applied kill strands exactly what a
-// kill exists to remove — past the CAS the row reads KILLED while KillSandbox
-// is cancelled, retrying bails on ctx.Done() without revoking the identity,
-// and the run.kill row itself fails to write. Nothing on the ordinary paths
-// revisits that state: the idle reaper lists RUNNING and the next supersede
-// selects non-terminal runs only. What does come back to it is
-// sweepOrphanedSandboxes (reconcile.go), at boot and every undispatchedGrace:
-// it tears down a terminal run's labelled containers, but writes no run.kill
-// row and revokes nothing — refuseTerminalRun (internal_live_run.go) is what
-// shuts every /internal door to the stranded token meanwhile. killRunCascade wraps
-// ONE shared context.WithTimeout(context.WithoutCancel(ctx), killCascadeTimeout)
-// around this call and claimKillTransition's together, so handleKillRun's
-// synchronous cascade keeps the single 30s budget it always had; its
-// post-cascade run.revoke row needs a live context regardless, which the
-// caller's own WithoutCancel already guarantees. supersedeOneLoginRun instead
-// runs this alone, on a goroutine tracked by goBackground (server.go) with its
-// own detach+bound, so the sign-in POST does not wait for it and an orderly
-// shutdown still does.
-// killTeardownTail takes one more choice from its caller: queuedOK
-// says a sandbox kill queued for an offline runner (runner.ErrPendingOnRunner)
-// is a clean teardown, applied when the runner reconnects, rather than a failed
-// step. A person's kill and the lifetime kill record the sandbox stop as queued:
-// a retry would only find the same queued action, the run's identity is revoked
-// here, and the runner's receipt is audited as runner.action.apply (contained) or
-// runner.action.refuse. The login supersede still reads it as a failure.
+// claimKillTransition won the KILLED transition: runner teardown, both revocations,
+// the run.kill audit row, and workspace/record settlement. `extra` rides the
+// run.kill row's DATA and is NOT merged into the returned error map: outcome comes
+// from the errors ALONE, so a supersede's `reason` cannot make a clean kill audit
+// as a failure.
+// Takes ctx AS GIVEN; the CALLER detaches and bounds it (see killRunCascade): past
+// the CAS a cancelled context strands a KILLED row with a live identity and no
+// run.kill row (sweepOrphanedSandboxes in reconcile.go revisits it but revokes
+// nothing). queuedOK: a sandbox kill queued for an offline runner
+// (runner.ErrPendingOnRunner) is a clean teardown, not a failed step; the login
+// supersede still reads it as one.
 func (s *Server) killTeardownTail(ctx context.Context, run types.AgentRun, killerType types.ActorType, killer string, extra map[string]any, queuedOK bool) map[string]any {
 	id := run.ID
 	if run.State == types.RunQueued || killWasQueued(ctx) {

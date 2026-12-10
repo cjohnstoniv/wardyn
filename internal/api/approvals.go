@@ -44,36 +44,16 @@ const maxDecisionUntil = 30 * 24 * time.Hour
 
 // handleListApprovals returns approvals filtered by ?state= (empty = all) and
 // ?run_id= (empty = every run), paginated by ?limit=&offset= (see parseListPage).
-//
-// When the lister also implements the OPTIONAL approvalPageLister (the wardynd
-// adapter does, promoting store.PG's ListApprovalsPage), the un-filtered list
-// applies LIMIT/OFFSET at the DB — the console polls four single-state lists
-// every 10s and decided rows are never deleted, so the unpaged read grew with
-// deployment age. A lister without it (test fakes) keeps servePage's fetch-all
-// fallback.
-//
-// ?run_id= gets its OWN DB-paged reader (store.ApprovalsByRunPager), because
-// the alternative is not "unpaged" but "read the whole table": the fetch-all
-// branch calls Approvals.List, which is ListApprovalsPage with an empty Page,
-// and Page.appendTo emits no LIMIT at all for Limit<=0 — so one run-scoped poll
-// materialised every approval row the deployment ever wrote and discarded all
-// but one run's. Decided rows are never deleted, so that read grew with
-// deployment age.
-//
-// A lister without that capability keeps the fetch-all path, and there it must
-// filter INSIDE the closure, i.e. BEFORE servePage windows the result. That
-// ordering is the whole point: the list is requested_at DESC and capped at
-// maxListLimit, so filtering after the window would drop a run older than the
-// newest 1000 approvals from its own detail page — silently, with a PENDING
-// badge of 0. The DB reader gets the same ordering for free: the WHERE is
-// applied before the LIMIT by construction.
-//
-// Ownership scoping: a member's ?run_id= must name an owned run —
-// checked via the SAME getRunForInspectOrStop gate GET/kill/profile/grants use, so a
-// foreign or unknown run_id answers with the byte-identical 404 (no existence
-// oracle). A member's UNSCOPED list (no run_id) is narrowed to approvals on
-// runs they created (store.ApprovalsByRunCreatorPager) — fail CLOSED, never an
-// unscoped fallback, when the backend does not implement it.
+// Paging is DB-side when the lister implements the OPTIONAL approvalPageLister;
+// decided rows are never deleted, so an unpaged read grows with deployment age.
+// ?run_id= has its OWN reader (store.ApprovalsByRunPager), since the fetch-all path
+// (Approvals.List, empty Page, no LIMIT) would read every row. A lister without
+// these keeps servePage's fetch-all fallback and must filter INSIDE the closure,
+// BEFORE servePage windows it: the list is requested_at DESC capped at maxListLimit,
+// so filtering after would hide a run older than the newest 1000 approvals. A
+// member's ?run_id= must name an owned run (getRunForInspectOrStop; a foreign or
+// unknown id gets the byte-identical 404), and their UNSCOPED list is narrowed to
+// runs they created (store.ApprovalsByRunCreatorPager), failing CLOSED without it.
 func (s *Server) handleListApprovals(w http.ResponseWriter, r *http.Request) {
 	if s.listDecidableByMe(w, r) {
 		return
@@ -186,37 +166,18 @@ func (s *Server) handleDenyApproval(w http.ResponseWriter, r *http.Request) {
 	s.decide(w, r, false)
 }
 
-// decide is the ONE chokepoint both verbs funnel through. The ORDER of the
-// blocks below is the correctness argument, not a style choice:
-//
-//  1. parse the id and decode the body (pure input; depends on no row, so it
-//     can discriminate nothing);
-//  2. the MEMBER GATE, unchanged and unconditional;
-//  3. the scope rules, which read the approval / run / workspace;
-//  4. the optional second-human gate (rule 8, requireSecondHuman);
-//  5. Decide(), then the durable `always` write-back.
-//
-// Step 2 must stay ahead of step 3. Run rule 4 (a scope on a non-egress_domain
-// kind -> 400) before the ownership check and a member can distinguish "a
-// credential approval exists on someone else's run" (400) from "no such
-// approval" (404) — exactly the existence oracle authorizeUserDecision's own
-// comment goes out of its way to close, and that docs/OPERATIONS.md states as
-// policy.
-// Everything the scope rules add is therefore behind a 404 for a caller who has
-// not already proven the approval exists, is egress_domain, and is theirs.
-//
-// Steps 1 and 2 are named helpers below, as are the two halves of step 3 that
-// stand alone (rules 1–3, rules 5–7); decide itself keeps only the ORDER, rule
-// 4 with the scope-gated load it depends on, and step 4, because the order is
-// the part a reviewer has to be able to read without scrolling. Each helper
-// writes its own 4xx and reports false: the reply strings are asserted verbatim
-// by the API tests and belong next to the rule that refuses.
-// The one sentence a decision on an already-ended run
-// gets back, wording borrowed from the console's CANCELLED_BODY
-// (ui/.../copy.ts) and the git helper's cancelled-credential error so the three
-// surfaces say the same thing. It is a 409, not a 404: the approval exists and
-// the caller is allowed to see it; what changed is that the question expired
-// with its run.
+// decide is the ONE chokepoint both verbs funnel through; its ORDER is the
+// correctness argument: (1) parse the id and decode the body, which depends on no
+// row; (2) the MEMBER GATE, unconditional; (3) the scope rules, which read the
+// approval / run / workspace; (4) the optional second-human gate (rule 8,
+// requireSecondHuman); (5) Decide(), then the durable `always` write-back. Step 2
+// must stay ahead of step 3: rule 4 (a scope on a non-egress_domain kind -> 400)
+// before the ownership check would let a member tell a credential approval on
+// someone else's run (400) from no such approval (404), the existence oracle
+// authorizeUserDecision closes and docs/OPERATIONS.md states as policy.
+// The one sentence a decision on an already-ended run gets back, worded like the
+// console's CANCELLED_BODY (ui/.../copy.ts) and the git helper's cancelled-credential
+// error. It is a 409, not a 404: the approval exists and the caller may see it.
 const approvalRunEndedBody = "The run ended before anyone decided this; the approval has been cancelled and nothing was approved or denied"
 
 // approvalRunPastLifetimeBody is the 409 body when the run has reached its lifetime cap: the lease sweep
@@ -383,31 +344,17 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 		return
 	}
 
-	// Loaded at most once each. The member gate needs both for its own checks
-	// and the scope rules reuse whatever it loaded; an OPERATOR's decide read
-	// nothing from the store before this change, and the scope-gated loads
-	// further down keep it that way for the default `run` scope and for every
-	// bodyless caller — the console's busiest action pays no new round trip.
-	//
-	// The gate loads BOTH rows or NEITHER, so its one flag seeds both here; they
-	// diverge below, where rule 4 may load the approval alone and leave the run
-	// unread for `always` to fetch.
-	// Rule 3b, BEFORE the member gate but AFTER ownership. The plan's promise is
-	// 409 on every tier that can SEE the row; behind authorizeUserDecision a
-	// member who owned the run got that gate's flat 404 instead, so the answer
-	// to "why was I refused" depended on who asked about a verb that applies to
-	// nobody.
-	//
-	// Moving the kind test ahead of ownership would make it an
-	// EXISTENCE ORACLE: any authenticated member holding a UUID could learn it
-	// was a credential_reauth approval of somebody's run. This file's own gate
-	// (below), routes.go and approvals_decide_test.go all state the opposite
-	// invariant — a foreign approval 404s — so ownership is resolved FIRST here
-	// too, exactly as every other kind resolves it, and a foreign member falls
-	// through to the same byte-identical 404 it has always had.
-	//
-	// It costs one store read on a path that is about to do a write, and it is
-	// the same read the scope rules below need anyway.
+	// Loaded at most once each: the member gate needs both rows and the scope rules reuse
+	// them; an OPERATOR's decide reads nothing before the scope-gated loads below, so the
+	// default `run` scope and bodyless callers pay no new round trip. The gate loads
+	// BOTH rows or NEITHER, so one flag seeds both; they diverge where rule 4 may load
+	// the approval alone and leave the run for `always` to fetch.
+	// Rule 3b, BEFORE the member gate but AFTER ownership: the contract is 409 on every
+	// tier that can SEE the row, so a member who owned the run must not get the gate's
+	// flat 404. The kind test must not move ahead of ownership: it would be an EXISTENCE
+	// ORACLE (any member with a UUID could learn it was a credential_reauth approval of
+	// somebody's run), so a foreign member still gets the byte-identical 404. It costs
+	// one store read the scope rules need anyway.
 	if s.refuseUndecidableKind(w, r, id) {
 		return
 	}
@@ -428,21 +375,15 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 		return
 	}
 
-	// The store loads, gated on SCOPE. Two conditions, not one: rule 4
-	// needs ap.Kind, and rule 4 can ONLY ever fire on the operator path, since
-	// the member gate above already forced egress_domain or 404. Gate the load
-	// on `always` alone and an operator POSTing {"decision_scope":"once"} at a
-	// CREDENTIAL approval gets a 200 and a persisted scope that means nothing —
-	// precisely what rule 4 exists to refuse. Gate on ANY explicit scope, "run"
-	// included: an explicit {"decision_scope":"run"} at a credential approval
-	// was accepted and persisted before this, contradicting rule 4's own docs
-	// and the CLI's --scope help. Only the truly bodyless/default "" path
-	// skips the load.
-	// Unconditional, and the kind rule below is why: credential_reauth
-	// is not decidable by anyone, so the refusal cannot be gated on the caller
-	// having sent a scope. This costs the operator's bodyless Approve one store
-	// READ — the honest price of a rule that must hold on
-	// every path into Decide(), which is one-way.
+	// The store loads, gated on SCOPE. Rule 4 needs ap.Kind and can ONLY fire on the
+	// operator path (the member gate already forced egress_domain or 404). Gating on
+	// `always` alone would let an operator POSTing {"decision_scope":"once"} at a
+	// CREDENTIAL approval get a 200 and a meaningless persisted scope, so gate on ANY
+	// explicit scope, "run" included; only the bodyless/default "" path skips the load.
+	// Unconditional, because credential_reauth is not decidable by anyone, so the
+	// refusal cannot depend on the caller having sent a scope. It costs the operator's
+	// bodyless Approve one store READ, the price of a rule that must hold on every path
+	// into the one-way Decide().
 	needAP := true
 	if needAP && !haveAP {
 		var err error
@@ -454,23 +395,15 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 		}
 		haveAP = true
 	}
-	// Rule 3b, the BELT to the brace above: the same refusal, after the loads,
-	// for the row this path may have re-read. Kept rather than deleted because
-	// it is the check every reader of this function looks for, and because the
-	// early read above is best-effort (a store blip there must not turn a
-	// not-decidable kind into a decidable one).
-	//
-	// A credential_reauth row is not a decision and is refused to
-	// every tier, security operator included (409, not 403: the request is real
-	// and readable, it is the VERB that does not apply).
-	//
-	// It exists because a Deny here would be worse than useless: the row is
-	// resolved by its owner signing in, findPendingDup matches PENDING only, and
-	// the sidecar's very next resolve would raise a FRESH PENDING row — so the
-	// deny would read as an act of governance while changing nothing except the
-	// trail. The console renders a door for this kind rather than an Approve/Deny
-	// pair, and this is the server-side half of that: the pair cannot be restored
-	// by a hand-rolled POST.
+	// Rule 3b, the BELT to the brace above: the same refusal after the loads, for the
+	// row this path may have re-read. The early read is best-effort (a store blip there
+	// must not turn a not-decidable kind into a decidable one), and readers look here.
+	// A credential_reauth row is not a decision and is refused to every tier, security
+	// operator included (409, not 403: the VERB does not apply). A Deny would change
+	// nothing but the trail: the row resolves when its owner signs in, findPendingDup
+	// matches PENDING only, and the sidecar's next resolve raises a FRESH PENDING row.
+	// The console renders a door for this kind, not Approve/Deny; this is the
+	// server-side half, so a hand-rolled POST cannot restore the pair.
 	if ap.Kind == types.ApprovalCredentialReauth {
 		writeErrorReason(w, http.StatusConflict, reasonCredentialReauthNotDecidable, credentialReauthNotDecidableBody)
 		return
@@ -491,25 +424,17 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 		}
 	}
 
-	// Rule 4 — a scope must MEAN something on the kind it is written to, and the
-	// two kinds differ in what "something" is.
-	//
+	// Rule 4: a scope must MEAN something on the kind it is written to.
 	// tool_call is bounded by the clamp, so no scope changes anything: refused.
-	//
-	// credential is in the same bucket for once/until/always ("a credential
-	// mints exactly once by construction"). `run` is the one
-	// exception, and it is the whole of the per-run credential lease
-	// (docs/adoption/corp-network-onboarding-findings.md): a git_pat installs a
-	// STANDING credential helper git invokes on every operation, so single-use
-	// forced the operator to choose between a click per git op and standing
-	// auto-issue of a real personal credential. A run-scoped decision is the
-	// middle ground — one approval, re-mintable for this run's lifetime — and the
-	// broker reads it RAW (leaseCoversRemint) so no legacy decision becomes one.
-	//
-	// Deliberately NOT narrowed to git_pat here: decide holds no grant, so
-	// checking the kind would cost a load on the approval's grant_id for a rule
-	// the broker already enforces at the only place a lease can be spent. A `run`
-	// scope on another credential kind is recorded and simply leases nothing.
+	// credential is the same for once/until/always ("a credential mints exactly once by
+	// construction"). `run` is the one exception, the whole of the per-run credential
+	// lease (docs/adoption/corp-network-onboarding-findings.md): a git_pat installs a
+	// STANDING credential helper git invokes on every operation, so single-use meant a
+	// click per git op or standing auto-issue. A run-scoped decision is one approval,
+	// re-mintable for this run's lifetime; the broker reads it RAW (leaseCoversRemint)
+	// so no legacy decision becomes one. Deliberately NOT narrowed to git_pat here:
+	// decide holds no grant and the broker enforces it where a lease is spent; a `run`
+	// scope on another credential kind is recorded and leases nothing.
 	if scope, ok = s.decisionScopeForKind(w, r, ap, scope, approve); !ok {
 		return
 	}
@@ -581,21 +506,14 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 		DecidersUnreadable: dv.unreadable,
 	})
 	if err != nil {
-		// The break-glass leaves a row even when the decision fails, because
-		// what the row records is that a four-eyes rule was bypassed — and it
-		// was, at the gate above, before this call. docs/ENV.md promises the
-		// operator that EVERY admin-token bypass writes one; an emit that only
-		// fires on success makes the count of break-glass uses depend on
-		// whether the store happened to answer, so a probing caller who never
-		// completes a decision leaves nothing behind at all.
-		//
-		// The outcome matters: this row must
-		// never claim a decision was made. "failure" plus the error class says
-		// exactly what happened — the gate was passed, the decision was not —
-		// and it is the absence of an approval.decide beside it that a reader
-		// would otherwise have to notice for themselves. The scope checks that
-		// moved ABOVE the break-glass branch still hold, so a failure row can
-		// only ever name an egress_domain approval that exists.
+		// The break-glass leaves a row even when the decision fails: it records that a
+		// four-eyes rule was bypassed, and it was, at the gate above. docs/ENV.md promises
+		// EVERY admin-token bypass writes one; an emit only on success would make the count
+		// depend on whether the store answered.
+		// The outcome must never claim a decision was made: "failure" plus the error class
+		// says the gate was passed and the decision was not. The scope checks moved ABOVE
+		// the break-glass branch still hold, so a failure row can only name an egress_domain
+		// approval that exists.
 		s.recordBypassFailure(r, id, ap, haveAP, bypassSwitch, decideErrorClass(err))
 		writeDecideError(w, r, err)
 		return
@@ -654,35 +572,18 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 	writeJSON(w, http.StatusOK, result)
 }
 
-// decodeDecisionRequest is decide's step 1: the body, and NOTHING that depends
-// on a row. It is its own function because its tolerances are the delicate part
-// — three shipped clients depend on them — and they must not be re-litigated by
-// somebody skimming decide for the authorization order.
-//
-// Decoded BY HAND on purpose — do NOT "unify" this with decodeStrict
-// (helpers.go), even though its own comment calls itself the package's single
-// JSON-body decode primitive. decodeStrict 400s EVERY decode error including
-// io.EOF, and three shipped shell clients POST approve with no body at all and
-// assert 200|202 (two in scripts/test-drive.sh, one in test/e2e/e2e.sh) —
-// all three would break. It also sets DisallowUnknownFields, which would reject
-// an older or newer client sending a field this build does not know.
-//
-// What DID tighten: a malformed or truncated body is a 400 instead of being
-// swallowed. Swallowing was right while the only field was an optional reason;
-// it is wrong now the body carries the decision's blast radius, because a
-// truncated body leaves Scope == "", which Normalize() reads as `run` — a
-// client that meant `once` would get a run-wide grant and a 200.
-// io.ErrUnexpectedEOF still catches the truncation; only the genuinely empty
-// body (io.EOF) stays tolerated. A second value after the first, or a key
-// written twice, is a 400 too: the decode would keep the last, so a body that
-// wrote `once` could be read as a wider scope written after it.
-//
-// The reason is bounded here, before any row is read or written, and refused
-// rather than truncated: it is the audit explanation, and a decided row keeps it
-// forever. The bound is maxGovernanceRejectReasonLen, the rule a governance
-// rejection's reason already follows, so the two human decision reasons read
-// alike; that rule's control-character check is not copied, since nothing here
-// needs it.
+// decodeDecisionRequest is decide's step 1: the body, and NOTHING that depends on a
+// row. Its tolerances are delicate (three shipped clients depend on them).
+// Decoded BY HAND on purpose; do NOT "unify" it with decodeStrict (helpers.go): that
+// 400s EVERY decode error including io.EOF, but three shipped shell clients POST
+// approve with no body and assert 200|202 (scripts/test-drive.sh x2,
+// test/e2e/e2e.sh), and its DisallowUnknownFields would reject a field an older or
+// newer client sends. A malformed or truncated body is a 400, not swallowed:
+// truncation leaves Scope == "", which Normalize() reads as `run`, so a client
+// meaning `once` would get a run-wide grant. io.ErrUnexpectedEOF catches it; only an
+// empty body (io.EOF) is tolerated; a second value or a duplicate key is a 400 too.
+// The reason is bounded here, before any row is read, and refused rather than
+// truncated (a decided row keeps it forever), by maxGovernanceRejectReasonLen.
 func decodeDecisionRequest(w http.ResponseWriter, r *http.Request) (decisionRequest, bool) {
 	var body decisionRequest
 	if r.Body == nil {
