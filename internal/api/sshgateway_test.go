@@ -1998,8 +1998,7 @@ func TestSSHGateway_ClosesAConnectionThatStopsAnswering(t *testing.T) {
 	st, run, principal := sshOwnedRunningRun(t)
 	priv, pub := mustSSHKeypair(t)
 	st.putKey(types.SSHPublicKey{Fingerprint: ssh.FingerprintSHA256(pub), Principal: principal, PublicKey: string(ssh.MarshalAuthorizedKey(pub))})
-	prev := setSSHKeepaliveEvery(100 * time.Millisecond)
-	t.Cleanup(func() { setSSHKeepaliveEvery(prev) })
+	setKeepaliveForTest(t, sshTestKeepalive)
 	h := newSSHTestHarness(t, st, &sshFakeRunner{})
 
 	signer, err := ssh.NewSignerFromKey(priv)
@@ -2039,7 +2038,7 @@ func TestSSHGateway_ClosesAConnectionThatStopsAnswering(t *testing.T) {
 		t.Fatal("the gateway kept a connection whose client never answered its keepalive")
 	}
 
-	time.Sleep(350 * time.Millisecond) // three more intervals
+	time.Sleep(4 * sshTestKeepalive) // past the silent bound: answered keepalives hold it open
 	if _, _, err := live.SendRequest("keepalive@openssh.com", true, nil); err != nil {
 		t.Errorf("the gateway closed a client that answers its probes: %v", err)
 	}
@@ -2219,11 +2218,11 @@ func (c slowReadConn) Read(p []byte) (int, error) {
 // A forward that sends toward a slow client queues the gateway's keepalive behind its data, so the answer lags many
 // intervals. The client's window updates still arrive, so the gateway's channel writes complete and the connection
 // stays. The drain rate is set so the window updates (about every 96 KiB the client reads) come well inside the
-// silent bound while the answer lags by about a second, ten intervals.
+// silent bound while the answer lags by about two seconds, eight ticks.
 func TestSSHGateway_KeepsABusyConnectionWhoseAnswerLags(t *testing.T) {
-	prevEvery := setSSHKeepaliveEvery(100 * time.Millisecond)
+	setKeepaliveForTest(t, sshTestKeepalive)
 	prevN := sshUnansweredNS.Swap(1000)
-	t.Cleanup(func() { setSSHKeepaliveEvery(prevEvery); sshUnansweredNS.Store(prevN) })
+	t.Cleanup(func() { sshUnansweredNS.Store(prevN) })
 
 	// The backend the forward's relay dials writes zeros until its connection closes.
 	backend, err := net.Listen("tcp", "127.0.0.1:0")
@@ -2269,7 +2268,7 @@ func TestSSHGateway_KeepsABusyConnectionWhoseAnswerLags(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer nc.Close()
-	cc, chans, reqs, err := ssh.NewClientConn(slowReadConn{Conn: nc, rate: 2 << 20}, h.addr, &ssh.ClientConfig{User: run.ID.String(),
+	cc, chans, reqs, err := ssh.NewClientConn(slowReadConn{Conn: nc, rate: 1 << 20}, h.addr, &ssh.ClientConfig{User: run.ID.String(),
 		Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyCallback: ssh.FixedHostKey(h.hostPub), Timeout: 3 * time.Second})
 	if err != nil {
 		t.Fatalf("dial: %v", err)
@@ -2285,7 +2284,7 @@ func TestSSHGateway_KeepsABusyConnectionWhoseAnswerLags(t *testing.T) {
 	}
 	defer fwd.Close()
 	buf := make([]byte, 32<<10)
-	for start := time.Now(); time.Since(start) < 2*time.Second; {
+	for start := time.Now(); time.Since(start) < 8*sshTestKeepalive; {
 		if _, err := fwd.Read(buf); err != nil {
 			t.Fatalf("the forward ended while its client was reading: %v", err)
 		}
@@ -2303,8 +2302,7 @@ func TestSSHGateway_KeepsAQuietConnectionThatAnswers(t *testing.T) {
 	st, run, principal := sshOwnedRunningRun(t)
 	priv, pub := mustSSHKeypair(t)
 	st.putKey(types.SSHPublicKey{Fingerprint: ssh.FingerprintSHA256(pub), Principal: principal, PublicKey: string(ssh.MarshalAuthorizedKey(pub))})
-	prev := setSSHKeepaliveEvery(50 * time.Millisecond)
-	t.Cleanup(func() { setSSHKeepaliveEvery(prev) })
+	setKeepaliveForTest(t, sshTestKeepalive)
 	h := newSSHTestHarness(t, st, &sshFakeRunner{})
 
 	client, err := sshDial(t, h, run.ID.String(), priv)
@@ -2312,7 +2310,7 @@ func TestSSHGateway_KeepsAQuietConnectionThatAnswers(t *testing.T) {
 		t.Fatalf("dial: %v", err)
 	}
 	defer client.Close()
-	if closedWithin(client, time.Second) {
+	if closedWithin(client, 4*sshTestKeepalive) { // past the silent bound
 		t.Fatal("the gateway closed a quiet client that answers its keepalives")
 	}
 	if ok, _, err := client.SendRequest("keepalive@openssh.com", true, nil); err != nil || ok {
@@ -2348,8 +2346,7 @@ func TestSSHGateway_ClosesATransportThatNeverCompletesAMessage(t *testing.T) {
 	st, run, principal := sshOwnedRunningRun(t)
 	priv, pub := mustSSHKeypair(t)
 	st.putKey(types.SSHPublicKey{Fingerprint: ssh.FingerprintSHA256(pub), Principal: principal, PublicKey: string(ssh.MarshalAuthorizedKey(pub))})
-	prev := setSSHKeepaliveEvery(100 * time.Millisecond)
-	t.Cleanup(func() { setSSHKeepaliveEvery(prev) })
+	setKeepaliveForTest(t, sshTestKeepalive)
 	h := newSSHTestHarness(t, st, &sshFakeRunner{})
 
 	signer, err := ssh.NewSignerFromKey(priv)
@@ -2401,20 +2398,20 @@ func TestSSHGateway_ClosesATransportThatNeverCompletesAMessage(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the gateway kept a connection whose transport never completed a message")
 	}
-	// Three silent intervals are 300ms from the last mark, which came before start; a byte-counting liveness would
-	// keep it open past 2s.
-	if took := time.Since(start); took < 150*time.Millisecond || took > 2*time.Second {
-		t.Errorf("closed after %v, want between 150ms and 2s", took)
+	// Three silent ticks are 750ms from the last mark, which came before start; a byte-counting liveness would
+	// keep it open past twelve ticks.
+	if took, lo, hi := time.Since(start), sshTestKeepalive, 12*sshTestKeepalive; took < lo || took > hi {
+		t.Errorf("closed after %v, want between %v and %v", took, lo, hi)
 	}
 }
 
 // A client whose traffic keeps flowing but which never answers one keepalive is closed once that keepalive has
 // waited sshUnansweredNS intervals, and no second keepalive goes out while the first is outstanding.
 func TestSSHProbeConnClosesOnTheUnansweredBound(t *testing.T) {
-	// 100ms intervals: the marker would have to stall for the whole 300ms silent bound to turn this into "silent".
-	prevEvery := setSSHKeepaliveEvery(100 * time.Millisecond)
+	// The marker would have to stall for the whole three-tick silent bound (750ms) to turn this into "silent".
+	setKeepaliveForTest(t, sshTestKeepalive)
 	prevN := sshUnansweredNS.Swap(5)
-	t.Cleanup(func() { setSSHKeepaliveEvery(prevEvery); sshUnansweredNS.Store(prevN) })
+	t.Cleanup(func() { sshUnansweredNS.Store(prevN) })
 	c := newStuckPeerConn(t)
 	live := newSSHLiveness()
 	markEvery(t, live, 5*time.Millisecond)
@@ -2428,9 +2425,9 @@ func TestSSHProbeConnClosesOnTheUnansweredBound(t *testing.T) {
 	}
 	took := time.Since(start)
 	r := <-res
-	// The keepalive goes out at 100ms and is unanswered after five intervals more, at 600ms.
-	if took < 400*time.Millisecond || took > 2*time.Second {
-		t.Errorf("closed after %v, want between 400ms and 2s", took)
+	// The keepalive goes out at one tick and is unanswered after five ticks more, at six.
+	if lo, hi := 4*sshTestKeepalive, 12*sshTestKeepalive; took < lo || took > hi {
+		t.Errorf("closed after %v, want between %v and %v", took, lo, hi)
 	}
 	if r.why != "unanswered" {
 		t.Errorf("why = %q, want unanswered", r.why)
@@ -2442,26 +2439,25 @@ func TestSSHProbeConnClosesOnTheUnansweredBound(t *testing.T) {
 
 // A client with no progress at all is closed after three intervals, with one keepalive sent.
 func TestSSHProbeConnClosesAfterThreeQuietIntervals(t *testing.T) {
-	prev := setSSHKeepaliveEvery(100 * time.Millisecond)
-	t.Cleanup(func() { setSSHKeepaliveEvery(prev) })
+	setKeepaliveForTest(t, sshTestKeepalive)
 	c := newStuckPeerConn(t)
 
 	start := time.Now()
 	res := probeAsync(context.Background(), c, nil, nil, newSSHLiveness())
 	select {
 	case <-c.closed:
-		t.Fatalf("closed after %v, before one and a half intervals", time.Since(start))
-	case <-time.After(150 * time.Millisecond):
+		t.Fatalf("closed after %v, before one and a half ticks", time.Since(start))
+	case <-time.After(3 * sshTestKeepalive / 2):
 	}
 	select {
 	case <-c.closed:
-	case <-time.After(time.Until(start.Add(time.Second))):
-		t.Fatal("a silent connection was not closed by 1s")
+	case <-time.After(time.Until(start.Add(10 * sshTestKeepalive))):
+		t.Fatalf("a silent connection was not closed by %v", 10*sshTestKeepalive)
 	}
 	r := <-res
-	// after is the measured quiet time: three intervals or more, where one late answer used to close at two.
-	if r.why != "silent" || r.after < 300*time.Millisecond {
-		t.Errorf("why, after = %q, %v; want silent after at least 300ms", r.why, r.after)
+	// after is the measured quiet time: three ticks or more, where one late answer used to close at two.
+	if r.why != "silent" || r.after < 3*sshTestKeepalive {
+		t.Errorf("why, after = %q, %v; want silent after at least %v", r.why, r.after, 3*sshTestKeepalive)
 	}
 	if n := c.calls.Load(); n != 1 {
 		t.Errorf("keepalive requests = %d, want 1", n)
@@ -2600,9 +2596,9 @@ func TestSSHLiveChannelStderrMarksAndMarksOnlyMoveForward(t *testing.T) {
 // A command that writes only to stderr, toward a slow client, keeps its connection while the keepalive answer waits
 // behind that data: the gateway's stderr writes complete as the client's window updates arrive.
 func TestSSHGateway_KeepsAStderrOnlyCommandWhoseAnswerLags(t *testing.T) {
-	prevEvery := setSSHKeepaliveEvery(100 * time.Millisecond)
+	setKeepaliveForTest(t, sshTestKeepalive)
 	prevN := sshUnansweredNS.Swap(1000)
-	t.Cleanup(func() { setSSHKeepaliveEvery(prevEvery); sshUnansweredNS.Store(prevN) })
+	t.Cleanup(func() { sshUnansweredNS.Store(prevN) })
 
 	fr := &sshFakeRunner{execFn: func(runner.ExecSpec) (*runner.ExecSession, error) {
 		stdoutR, stdoutW := io.Pipe() // stdout stays open and silent
@@ -2632,7 +2628,7 @@ func TestSSHGateway_KeepsAStderrOnlyCommandWhoseAnswerLags(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer nc.Close()
-	cc, chans, reqs, err := ssh.NewClientConn(slowReadConn{Conn: nc, rate: 2 << 20}, h.addr, &ssh.ClientConfig{User: run.ID.String(),
+	cc, chans, reqs, err := ssh.NewClientConn(slowReadConn{Conn: nc, rate: 1 << 20}, h.addr, &ssh.ClientConfig{User: run.ID.String(),
 		Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyCallback: ssh.FixedHostKey(h.hostPub), Timeout: 3 * time.Second})
 	if err != nil {
 		t.Fatalf("dial: %v", err)
@@ -2655,7 +2651,7 @@ func TestSSHGateway_KeepsAStderrOnlyCommandWhoseAnswerLags(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	buf := make([]byte, 32<<10)
-	for start := time.Now(); time.Since(start) < 2*time.Second; {
+	for start := time.Now(); time.Since(start) < 8*sshTestKeepalive; {
 		if _, err := stderr.Read(buf); err != nil {
 			t.Fatalf("stderr ended while its client was reading: %v", err)
 		}
