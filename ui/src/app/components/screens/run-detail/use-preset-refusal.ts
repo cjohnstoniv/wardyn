@@ -4,7 +4,9 @@
  */
 
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { runs } from "../../../lib/api/runs";
+import { queryClient } from "../../../lib/query-client";
 import { PUSH_DENY_ALL_SOURCE } from "../../../lib/wall-preset-words";
 import type { AuditEvent, RunPolicyView } from "../../../lib/types";
 
@@ -17,17 +19,7 @@ export const hasDenyAllRefusal = (events: readonly AuditEvent[]): boolean => eve
  */
 export function usePresetRefusal(runId: string, events: readonly AuditEvent[], hasPreset: boolean): RunPolicyView["wall_preset"] {
   const wanted = hasPreset && hasDenyAllRefusal(events);
-  const [view, setView] = React.useState<RunPolicyView["wall_preset"]>();
-  React.useEffect(() => {
-    if (!wanted) return;
-    let alive = true;
-    runs.getPolicy(runId).then(
-      (v) => alive && setView(v.wall_preset),
-      () => {},
-    );
-    return () => {
-      alive = false;
-    };
-  }, [runId, wanted]);
-  return wanted ? view : undefined;
+  const key = React.useMemo(() => ["run-policy", "preset-refusal", runId], [runId]);
+  const read = useQuery({ queryKey: key, enabled: wanted, queryFn: () => runs.getPolicy(runId).then((v) => v.wall_preset ?? null) }, queryClient);
+  return wanted ? (read.data ?? undefined) : undefined;
 }
