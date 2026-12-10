@@ -36,15 +36,11 @@ var storePingTimeout = 3 * time.Second
 // metrics holds the control plane's scrape counters, served as Prometheus text
 // exposition by GET /metrics (admin-gated — see routes()).
 //
-// Why this exists: the audit fanout (file/syslog/webhook, file on by default in
-// compose) already carries run/approval/deny/mint counts to a SIEM, but nothing
-// exposed them to a scrape target, and sandbox launch latency was measured
-// nowhere at all.
-//
-// Why it is hand-rolled: the Prometheus text exposition format is a dozen
-// Fprintf lines, while prometheus/client_golang would drag protobuf + ~5 more
-// modules through this repo's licenses / SBOM / govulncheck / tidy gates — in a
-// security product — to emit five counters. Same scrape, no supply chain.
+// The audit fanout (file/syslog/webhook) already carries run/approval/deny/mint counts
+// to a SIEM, but nothing exposed them to a scrape target. It is hand-rolled because the
+// text format is a dozen Fprintf lines, while prometheus/client_golang would drag
+// protobuf + ~5 more modules through the licenses / SBOM / govulncheck / tidy gates in
+// a security product to emit five counters.
 //
 // ponytail: ONE mutex for the whole set (a handful of increments per run is not
 // a hot path) and no histogram — launch latency ships as a sum/count average.
@@ -105,45 +101,31 @@ type metrics struct {
 	// log's and the slog line's, both of which this counter points at.
 	driveRefusals map[string]int64
 	// ssoRefreshOutcomes counts each control-plane AWS SSO renewal ATTEMPT
-	// (refreshAWSSSOBlob's CreateToken call), by outcome — the same four the
-	// harness.credential.refresh audit row's own branching already
-	// distinguishes: success is "redeemed at AWS" — the increment
-	// fires the instant CreateToken succeeds, BEFORE the re-Put; a persist
-	// failure afterward is still audited failure/persist_error, but counts
-	// here too, since the run was served from the renewed pair either way.
-	// spent is the refresh token being newly discovered dead — it increments
-	// ONCE per token, at the CreateToken call that first sees invalid_grant et
-	// al.; every LATER dispatch on that same token exits at an earlier,
-	// uncounted short-circuit (the in-memory dead-mark check, before
-	// CreateToken is ever called again), so this series reads "how many
-	// distinct sessions AWS retired," not "how many times someone hit a dead
-	// one." transport_error is a transient failure that still served the run
-	// from a still-valid token; unavailable is a transient failure with
-	// nothing left to serve. BY OUTCOME, CLOSED set (ssoRefreshOutcomeValues):
-	// a graphable "how often does renewal fail, and which way" that the audit
-	// trail alone is not (nobody alerts on a log line they do not know to
-	// grep for).
+	// (refreshAWSSSOBlob's CreateToken call) by outcome, the same four the
+	// harness.credential.refresh audit row distinguishes. success fires the instant
+	// CreateToken succeeds, BEFORE the re-Put; a later persist failure is audited
+	// failure/persist_error but counts here too, since the run was served from the
+	// renewed pair. spent is the refresh token newly discovered dead: it increments ONCE
+	// per token, at the CreateToken call that first sees invalid_grant et al.; later
+	// dispatches on that token exit at the uncounted in-memory dead-mark check, so the
+	// series reads "how many distinct sessions AWS retired". transport_error is a
+	// transient failure that still served the run from a valid token; unavailable is a
+	// transient failure with nothing left to serve. A CLOSED set (ssoRefreshOutcomeValues):
+	// graphable where the audit trail alone is not.
 	ssoRefreshOutcomes map[string]int64
 
-	// credentialReauthOutcomes counts each mid-run credential re-auth WORKFLOW's
-	// outcome: requested when a lapsed credential opens a hold,
-	// resolved when a sign-in answers it, and expired/cancelled when the row was
-	// aged out or ended by a provider write, or the run ended under it. timeout is the one the operator
-	// actually tunes on — it means the sandbox's SDK was told to fail because
-	// nobody signed in inside WARDYN_CREDENTIAL_REAUTH_TIMEOUT, and a series that
-	// is mostly timeouts is a deployment whose people are not seeing the request.
-	//
-	// By outcome, CLOSED set (credentialReauthOutcomeValues) for the reason
-	// driveRefusals gives: a label nobody enumerated is one series per string.
-	//
-	// Every label is counted at its own transition, which is the whole
-	// correction: requested at the raise, resolved at the resolution, expired
-	// where the sweeper ages a row out or a provider write's end moves one, cancelled
-	// where a terminal run cancels one, timeout where the daemon ingests the sidecar's decision row. The
-	// first shape bumped expired/cancelled at a later RESOLVE that happened to
-	// meet a terminal row, which counts retries rather than outcomes (with the
-	// measured ~30 s cadence, dozens per row) and never fired at all once the
-	// sidecar had given up.
+	// credentialReauthOutcomes counts each mid-run credential re-auth WORKFLOW's outcome:
+	// requested when a lapsed credential opens a hold, resolved when a sign-in answers it,
+	// expired/cancelled when the row was aged out or ended by a provider write, or the run
+	// ended under it. timeout is the one the operator actually tunes on: the sandbox's SDK
+	// was told to fail because nobody signed in inside WARDYN_CREDENTIAL_REAUTH_TIMEOUT, and
+	// a series that is mostly timeouts is a deployment whose people are not seeing the request.
+	// A CLOSED set (credentialReauthOutcomeValues), for the reason driveRefusals gives: a
+	// label nobody enumerated is one series per string. Every label is counted at its own
+	// transition: requested at the raise, resolved at the resolution, expired where the
+	// sweeper ages a row out or a provider write's end moves one, cancelled where a terminal
+	// run cancels one, timeout where the daemon ingests the sidecar's decision row. (Counting
+	// expired/cancelled at a later RESOLVE would count retries, not outcomes.)
 	credentialReauthOutcomes map[string]int64
 	// credentialReauthWaitSum / Count are how long a re-auth request stayed
 	// open — raised to resolved. Sum and count, i.e. an average, and no
@@ -352,51 +334,18 @@ func (m *metrics) egressDenied() {
 	m.egressDenies++
 }
 
-// Non-policy DENY rule_sources. An egress.Deny decision log carries one of these
-// when nothing was denied by policy at all. The two network faults
-// (builtin:dial-failed, builtin:tunnel-failed) are classified by
-// egress.IsNetworkFault — the ONE predicate, shared with observed-egress
-// promotion and Record Mode, so a source cannot be excluded from one consumer
-// and counted by another. The rest are named here because this list is
-// exclusive to the SERIES:
-//
-//   - builtin:dial-failed — emitted from exactly three sites in
-//     internal/egress/proxy (handleConnect in proxy.go, failUpstream in
-//     upstream_protocol.go and forwardInspectedLLM in llm_routes.go), all genuine
-//     dial failures on a request policy
-//     ALLOWED, where the network lost it. A guard refusal of the configured
-//     model gateway (errGatewayVet, from vetTrustedHost) is not one of them: it
-//     carries its own rule_source (ruleSourceGatewayVetFailed), because it is a
-//     config problem the operator's own gateway can never satisfy, not a
-//     failure the network caused. That source is DELIBERATELY absent from the
-//     exclusion list below — a guard refusal counts as a denial like any other.
-//   - builtin:tunnel-failed — a connection policy ALLOWED and the proxy opened
-//     that died after it opened (the tunnel broke mid-stream). Like
-//     builtin:dial-failed it is a network fault, not a denial of anything, so it
-//     keeps its egress.deny audit row and does not move the series.
-//     builtin:resolve-failed, a name that did not resolve, is DELIBERATELY absent
-//     from the exclusion list below and counts as a denial like any other.
-//   - builtin:upstream-protocol-mismatch — a round trip that GOT AN ANSWER: an
-//     HTTP/2 frame on a connection that negotiated no ALPN, which the proxy
-//     could not complete over HTTP/2 either (internal/egress/proxy's
-//     roundTripUpstream, which detects such a peer from its first bytes or
-//     from net/http's parse error and resends when it can). Kept separate from
-//     builtin:dial-failed for the same reason as errGatewayVet above, but the
-//     opposite direction: an identical retry does not fix it, so it is
-//     also DELIBERATELY absent from the exclusion list below and counts as a
-//     denial like any other.
-//   - egress:dropped-decisions-<n> — decisions.go's synthetic summary for
-//     decision records the buffer had to drop. An audit-FIDELITY alert about a
-//     wedged control plane, not a denial of anything; the count rides in the
-//     rule_source, hence the prefix match.
-//   - credential:reauth-timeout — the proxy held a sandbox's AWS SSO credential
-//     exchange while its owner was asked to sign in again, and nobody signed in
-//     before the budget ended. Policy allowed that host and allowed that
-//     request; what ran out was a HUMAN's time. Counting it here would page
-//     security for a person who went to lunch, on the one series whose HELP
-//     promises "denial by policy". It keeps its egress.deny audit row and its
-//     own wardyn_credential_reauth_total{outcome="timeout"}, which is the
-//     series an operator actually wants for it.
+// Non-policy DENY rule_sources, where an egress.Deny log says nothing was denied by policy.
+// The network faults (builtin:dial-failed, builtin:tunnel-failed) come from egress.IsNetworkFault,
+// the ONE predicate shared with observed-egress promotion and Record Mode. The rest are named
+// here because this list is exclusive to the SERIES:
+//   - builtin:dial-failed: a dial that failed on a request policy ALLOWED. A guard refusal of the
+//     configured model gateway (errGatewayVet) carries ruleSourceGatewayVetFailed, DELIBERATELY absent
+//     from the exclusion list below: a config problem the gateway can never satisfy counts as a denial.
+//   - builtin:tunnel-failed: an allowed connection that died mid-stream. builtin:resolve-failed and
+//     builtin:upstream-protocol-mismatch (an answer the proxy could not use) are DELIBERATELY absent too.
+//   - egress:dropped-decisions-<n>: an audit-FIDELITY alert, not a denial; the count rides in the rule_source.
+//   - credential:reauth-timeout: policy allowed it and a HUMAN ran out of time signing in; counting it would
+//     page security on a series whose HELP promises "denial by policy". It keeps its egress.deny audit row.
 const (
 	ruleSourceDroppedDecisions = "egress:dropped-decisions-"
 	// Mirrors internal/egress/proxy's ruleSourceCredentialReauthTimeout; the
@@ -514,19 +463,12 @@ func (m *metrics) write(w io.Writer) {
 // the anonymous /healthz, so an open /metrics would contradict that posture. A
 // Prometheus scrape_config authenticates with two lines of `authorization:`.
 //
-// The exposition is composed IN FULL before a single byte reaches the
-// ResponseWriter, and that ordering is the point rather than a style choice.
-// writeHealthGauges below makes live store reads; streaming straight at the
-// ResponseWriter commits 200 plus the whole counter block first, so anything
-// that goes wrong afterwards can no longer change the status. The router's
-// Recoverer then writes a 500 that lands nowhere and the scrape reads back as a
-// HEALTHY 200 whose body simply stops mid-file — which Prometheus ingests as
-// "those series do not exist any more", not as a failed scrape. That is
-// strictly worse than a 5xx, because `up` stays 1 and an alert on an absent
-// series is the only thing left that could notice. writeEbpfGroundtruthCounters
-// already reasons about a malformed label taking the WHOLE scrape with it
-// (healthz.go); a buffer is what makes that all-or-nothing true of a panic too.
-// One small allocation per scrape, on a body of a few KB.
+// The exposition is composed IN FULL before a single byte reaches the ResponseWriter:
+// writeHealthGauges makes live store reads, and streaming at the writer would commit 200 plus
+// the counter block first, so a later failure lands as a HEALTHY 200 whose body stops
+// mid-file, which Prometheus ingests as "those series do not exist any more" rather than a
+// failed scrape (`up` stays 1). A buffer makes all-or-nothing true of a panic too. One small
+// allocation per scrape.
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	body := s.MetricsText(r.Context())
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")

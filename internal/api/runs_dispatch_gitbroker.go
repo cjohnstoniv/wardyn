@@ -63,73 +63,15 @@ func gitBrokerSSHHosts() []string {
 // confineGitBrokerEgress makes the git-broker route the ONLY route to a brokered
 // forge: it strips every gitBrokerManagedHosts entry AND each brokered forge's
 // SSH-over-443 endpoint from the allowlist, denies all of them outright, and
-// returns what it removed (nil = nothing to do).
-//
-// Scope, exactly. Two sets, deliberately separate (see gitBrokerForges above).
-// The SSH deny added is the BARE host, not the ":443" endpoint, so it covers
-// every port — a ":443"-only deny would leave ssh.github.com:22 reachable under
-// allow_all_egress once the subtraction has removed the allowlist entry.
-//
-// Why the SSH lane is now closed. This REVERSES an earlier decision of this same
-// campaign, on the owner's call; do not restore it. The old rule left
-// ssh.github.com:443 allowed on a brokered run holding an ssh_key grant
-// (unionRunEgress adds it at create time), reasoning that an ssh_key is an
-// operator-supplied, operator-bounded credential and that denying its endpoint
-// would break a lane the operator asked for without binding it, since SSH is
-// opaque to the receive-pack branch-namespace parser either way. The result was a
-// brokered run with github.com:443 denied and ssh.github.com:443 ALLOWED — an
-// uninspectable second push route around the one confinement the broker exists to
-// enforce, and the single finding that pinned the security review at a ceiling.
-//
-// What answers the old objection is that the operator is no longer silently
-// deprived of the capability: validatePolicySpec (validateGrantLaneExclusivity,
-// policy.go) REFUSES a policy declaring both a github_token and an ssh_key grant
-// for the same forge, and names the choice — brokered and branch-confined, or
-// operator-supplied and unbound, not both for one forge. This function is the
-// fail-closed half for anything already stored, and it keys on ACTUAL
-// brokered-ness (a non-empty broker map), which policy-write cannot know.
-//
-// git_pat needs no confinement BEYOND the four managed hosts (they already name
-// every GitHub host git dials over HTTPS), but the CREDENTIAL is withheld the same
-// way the ssh_key is — dropBrokeredGrants. This corrects an earlier claim here
-// that a git_pat on a brokered run was "already dead twice over" and needed
-// nothing: the second death it counted was wardyn-git-helper refusing on
-// isGitHubHost, and that only binds a caller that asks git for the credential. An
-// agent that POSTs the mint route directly never meets the helper, and
-// isBrokeredGitGrant (the proxy's mint refusal) matches github_token grant ids
-// only — so the PAT minted. The one real barrier was the name-keyed deny below,
-// which does not bind a raw-IP CONNECT under allow_all_egress (see "what 'only
-// route' means" below). SSH additionally has no credential-helper chokepoint at
-// all — git's seam is HTTP-only — which is why agent-run writes the key file
-// itself; that difference is about where a refusal could sit, not about whether
-// the credential should be resident.
-//
-// Why both. The subtraction keeps the effective allowlist honest — it stops
-// claiming a host the run is not meant to dial. The deny is the load-bearing half:
-// deny beats allow AND beats allow_all_egress (proxy.Policy.evalHost), so an
-// allow-all policy cannot leave the direct route open. Without it the confinement
-// the broker route enforces — the per-repo allowlist and the push
-// branch-namespace pkt-line parser — was reachable only by shipped-policy
-// accident: no git host is ever TLS-MITM'd (LLM + operator artifact hosts only),
-// so a direct github.com:443 CONNECT is an opaque tunnel no parser can read, and
-// wardyn-git-helper prints a live minted token to stdout inside the sandbox with
-// the insteadOf rewrite living in the agent-writable global gitconfig.
-//
-// The broker's own re-origination to github.com is unaffected: handleGitBroker
-// dials through the proxy transport after vetURL (the SSRF/private-IP guard),
-// never through the policy evaluator.
-//
-// What "only route" means, exactly — the same caveat the four HTTPS denies carry
-// in docs/POLICIES.md, and it applies verbatim to the SSH deny: these are
-// NAME-based denies, and a name-based deny does not bind an IP LITERAL. Under
-// allow_all_egress a CONNECT straight to 140.82.114.4:22 is still allowed
-// (measured). So this is the only CONVENIENT route, not the only conceivable
-// one; it is what git itself will use, since the clone/push URL carries a name.
-// Nothing here creates or worsens that — it predates the SSH deny and binds the
-// HTTPS denies identically — but do not restate "the only route" without it.
-//
-// No-op without git grants — a run with no brokered repo has no broker route, so
-// its GitHub egress is the operator's ordinary policy choice.
+// returns what it removed (nil = nothing to do: no brokered repo, no broker route).
+// The SSH deny is the BARE host so it covers every port; a ":443"-only deny would
+// leave ssh.github.com:22 reachable under allow_all_egress. The SSH lane is closed
+// on purpose, do not restore it: an ssh_key run would hold an uninspectable second
+// push route. validateGrantLaneExclusivity (policy.go) refuses new policies with both
+// lanes; this is the fail-closed half for stored ones. git_pat's CREDENTIAL is withheld
+// too (dropBrokeredGrants). The deny is the load-bearing half: deny beats allow AND
+// allow_all_egress. "Only route" is the only CONVENIENT route, not the only conceivable
+// one: NAME-based denies do not bind an IP LITERAL (docs/POLICIES.md); never restate it without that.
 func confineGitBrokerEgress(policy *types.RunPolicySpec, gitGrants map[string]uuid.UUID) []string {
 	if len(gitGrants) == 0 {
 		return nil
@@ -189,22 +131,15 @@ func gitBrokerManaged(entry string) bool {
 }
 
 // egressEntryHost normalizes ONE egress-list entry to its bare host: lowercased,
-// ":port" qualifier and trailing dot stripped.
-//
-// An entry with at most one ":" (a DNS name or an IPv4 address, with or without
-// a ":port", or a "*." wildcard) is cut at that ":". This is NOT
-// domainmatch.Classify, which honours only ports 1..65535: "github.com:0" yields
-// "github.com" here and stays a host that matches nothing there. That entry is
-// rejected at policy write by proxy.ValidDomainEntry, so the two never meet.
-//
-// An entry with more than one ":" is an IPv6 literal, whose colons belong to the
-// address, so it is never cut at one. Brackets around a bare literal are dropped
-// and the rest goes through domainmatch.Classify itself: a "[addr]:port" sheds
-// only a valid port, and the address is keyed on the canonical form the proxy
-// derives ("2001:0DB8::0001" and "[2001:db8::1]:443" are both "2001:db8::1", and
-// "::ffff:1.2.3.4" is "1.2.3.4"). A spelling net.ParseIP cannot read, such as a
-// zone-suffixed "fe80::1%eth0", stays verbatim and equals only itself.
-//
+// ":port" qualifier and trailing dot stripped. An entry with at most one ":" (DNS
+// name, IPv4, "*." wildcard) is cut at that ":". This is NOT domainmatch.Classify,
+// which honours only ports 1..65535: "github.com:0" yields "github.com" here and
+// matches nothing there; proxy.ValidDomainEntry rejects it at policy write.
+// More than one ":" is an IPv6 literal, never cut at a colon. Brackets are dropped
+// and the rest goes through domainmatch.Classify, so "[addr]:port" sheds only a valid
+// port and the address is keyed on the canonical form the proxy derives
+// ("2001:0DB8::0001" and "[2001:db8::1]:443" are both "2001:db8::1"). A spelling
+// net.ParseIP cannot read, such as "fe80::1%eth0", stays verbatim.
 // ui/src/app/lib/capabilities.ts mirrors this rule; the shared CAP_MATCH_CASES
 // table pins both.
 func egressEntryHost(entry string) string {
@@ -241,44 +176,16 @@ func (s *Server) auditBrokeredGrantDrop(ctx context.Context, runID uuid.UUID, ki
 
 // dropBrokeredGrants withholds the {host: grant_id} entries whose host belongs
 // to a BROKERED forge, returning the survivors (never the caller's map, which
-// other phases still read) and the hosts dropped, sorted; nil when there is
-// nothing to drop. brokeredHost is the per-kind same-forge test
-// (brokeredForgeSSHHost for ssh_key, brokeredForgeHost for git_pat).
-//
-// Why the credential and not just the lane. confineGitBrokerEgress closes the
-// NETWORK path; on its own that leaves the KEY (or the PAT). A pre-existing
-// stored policy can still hold both grants — validateGrantLaneExclusivity
-// refuses new WRITES, and resolveRunPolicy deliberately does not re-validate what
-// is already stored — so without this, a brokered run still exported
-// WARDYN_SSH_GRANTS, agent-run's provision_ssh_grants still minted the key and
-// wrote it 0400, and the proxy's mint route still served it (isBrokeredGitGrant
-// matches github_token grant ids only). The result was a GitHub private key
-// resident in the sandbox that cannot reach its forge, stays re-mintable for the
-// whole run (docs/POLICIES.md: "the agent process can re-mint the same private
-// key for itself at any point in the run"), and is exfiltratable through any
-// other egress the run is allowed. A capability that cannot be used is not a
-// capability, it is only a liability.
-//
-// git_pat is the same liability. The old reasoning counted two deaths:
-// wardyn-git-helper refuses on isGitHubHost before the PAT fallback whenever
-// WARDYN_GIT_BROKER_REPOS is set, and github.com is one of
-// confineGitBrokerEgress's denies. The first is not a barrier against the
-// threat this exists for — the helper is a convenience for git, and nothing
-// makes an agent go through it; the mint route takes a POST with a grant id,
-// and isBrokeredGitGrant only matches github_token grant ids, so the PAT
-// minted straight out. That leaves ONE barrier, the name-keyed deny, which
-// this file already documents as not binding a raw-IP CONNECT under
-// allow_all_egress (confineGitBrokerEgress, "what 'only route' means"). And a
-// GitHub git_pat is typically a USER PAT: broader than the repo-scoped
-// installation token it sits beside, and bound by no branch namespace.
-//
-// At dispatch, not create, for the same reason confineGitBrokerEgress is here:
-// "brokered" is a RUN-time fact (augmentGitBrokerGrants seeds the broker map from
-// the run's declared clone set, not just the grant scope), so create cannot know
-// it. The two halves therefore key on the SAME map and cannot disagree.
-//
-// A non-brokered forge's credential (dev.azure.com, gitlab.com) is untouched, and
-// so is EVERY grant on a non-brokered run.
+// other phases still read) and the hosts dropped, sorted; nil when there is nothing
+// to drop. brokeredHost is the per-kind same-forge test (brokeredForgeSSHHost for
+// ssh_key, brokeredForgeHost for git_pat). The credential goes, not just the lane:
+// a stored policy can still hold both grants (validateGrantLaneExclusivity refuses
+// new writes only), so the run would export WARDYN_SSH_GRANTS and the mint route
+// would serve the key (isBrokeredGitGrant matches github_token ids only): a key
+// resident in a sandbox that cannot reach its forge, re-mintable all run (docs/POLICIES.md:
+// "the agent process can re-mint the same private key for itself at any point in the run").
+// git_pat is the same liability, and "brokered" is a RUN-time fact (augmentGitBrokerGrants),
+// so this runs at dispatch; non-brokered forges and non-brokered runs are untouched.
 func dropBrokeredGrants(grants map[string]string, gitGrants map[string]uuid.UUID, brokeredHost func(string) bool) (map[string]string, []string) {
 	if len(grants) == 0 || len(gitGrants) == 0 {
 		return grants, nil

@@ -12,29 +12,16 @@ import (
 
 // csrf.go — the same-origin guard for a COOKIE-authenticated mutating request.
 //
-// Why a cookie needs this and a bearer does not. A session cookie is AMBIENT
-// authority: the browser attaches it to a request any page can cause, so
-// `fetch("https://wardyn.example/api/v1/...", {method:"POST", credentials:
-// "include"})` from evil.example runs as the signed-in human. A bearer token is
-// not ambient — an attacker's page cannot read it or make the browser send it —
-// so the CLI/CI lane is exempt BY CONSTRUCTION here: the guard hangs off the
-// OIDC SESSION branch of humanOrAdminAuth (http.go), which a bearer caller
-// never enters. `SameSite=Lax` on the cookie is a real mitigation and is why
-// this is a hardening rather than an open hole, but it is set by the BROWSER's
-// rules, not ours: it does not cover a top-level form POST on every engine, it
-// is relaxed for the two-minute "Lax+POST" window some browsers still grant a
-// fresh cookie, and a deployment fronting Wardyn on a shared parent domain gets
-// no protection from it against a same-SITE sibling at all. The server must
-// decide this itself.
-//
-// This lives in its own file because internal/api/http.go sits at 959 lines
-// against the 1000-line file-size gate (scripts/check-file-size.sh).
-//
-// Out of scope — the per-run UI-sandbox gateway cookie (`wardyn_ui_sess`,
-// uigateway.go). That is a DIFFERENT credential on a DIFFERENT listener and
-// origin, reached through its own middleware which never calls
-// this guard; widening to it is its own change with its own threat model, and
-// this file deliberately does not pretend to cover it.
+// A session cookie is AMBIENT authority: the browser attaches it to a request any
+// page can cause, so `fetch("https://wardyn.example/api/v1/...", {method:"POST",
+// credentials: "include"})` from evil.example runs as the signed-in human. A bearer
+// token is not ambient, so the CLI/CI lane is exempt BY CONSTRUCTION: the guard hangs
+// off the OIDC SESSION branch of humanOrAdminAuth (http.go), which a bearer caller
+// never enters. SameSite=Lax is set by the BROWSER's rules, not ours (it misses some
+// top-level form POSTs, the "Lax+POST" window, and a same-SITE sibling on a shared
+// parent domain), so the server must decide this itself. Out of scope: the per-run
+// UI-sandbox gateway cookie (`wardyn_ui_sess`, uigateway.go), a different credential
+// on a different listener with its own middleware and threat model.
 
 const (
 	// csrfRefusedBody is the one sentence both guards answer with. The
@@ -62,59 +49,18 @@ const (
 //lint:ignore ST1005 the text is the sentence the refused person reads
 var errCrossOriginRefused = errors.New(csrfRefusedBody)
 
-// sameOriginOrRefuse decides whether a cookie-authenticated request may change
-// state. It returns nil to allow and errCrossOriginRefused to refuse; the
-// caller answers 403 and does not reach the handler.
+// sameOriginOrRefuse decides whether a cookie-authenticated request may change state:
+// nil allows, errCrossOriginRefused refuses (the caller answers 403). In order:
 //
-// The rules, in order:
+//  1. A non-mutating method (GET/HEAD/OPTIONS) is never refused.
+//  2. A PRESENT `Sec-Fetch-Site` other than `same-origin`/`none` refuses, checked FIRST: page
+//     script cannot set it. `same-site` refuses too: SameSite=Lax does not bind a sibling host.
+//  3. No Origin AND no Sec-Fetch-Site allows: a CLI/API client, the only open rule.
+//  4. A PRESENT Origin must name r.Host or the OIDC redirect URL's host; anything else
+//     (malformed, opaque "null", host-less) is REFUSED, failing closed like originIsRequestHost.
 //
-//  1. A non-mutating method is never refused. GET/HEAD/OPTIONS change nothing,
-//     and refusing them would break the console's own reads.
-//  2. A PRESENT `Sec-Fetch-Site` that is neither `same-origin` nor `none`
-//     ⇒ refuse. Fetch Metadata is set by the BROWSER and cannot be written by
-//     page script, so its label is trustworthy evidence about where the request
-//     came from — whatever the Origin header says. Checked FIRST for that
-//     reason. `same-site` refuses too: it is a sibling host on a shared
-//     registrable domain, the exact case SameSite=Lax does not bind, and the
-//     Origin rule below cannot judge it when the browser sent no Origin at all.
-//  3. No Origin AND no Sec-Fetch-Site ⇒ allow. That is a CLI/API client (curl,
-//     the wardyn CLI, a CI job); browsers send one or the other on every
-//     mutating request, so this fallthrough is not reachable from a page. It is
-//     also the only rule here that is deliberately open, and it is open because
-//     a cookie-less client is not the CSRF threat.
-//  4. A PRESENT Origin must name this deployment: either r.Host, or the host of
-//     the configured OIDC redirect URL. Anything else — including an Origin
-//     that is malformed, opaque ("null", what a sandboxed iframe or some
-//     cross-site redirects send), or carries no host at all — is REFUSED. Fail
-//     closed on every unparseable input, exactly like originIsRequestHost (the
-//     LocalMode arm's own comparison, which reads the same parse).
-//
-// Why two accepted hosts. Behind a TLS-terminating ingress the browser's Origin
-// is the public console name while r.Host is whatever the proxy forwards
-// (a service name, an internal FQDN). s.cfg.OIDCRedirectURL is the browser's
-// own view of this deployment — the IdP redirects a real human back to it, so
-// it is operator-configured and attacker-unwritable — which makes it the right
-// second name. It is never empty where it matters: oidc.New REFUSES a Config
-// without a RedirectURL and cmd/wardynd feeds the same flag to both, so a
-// deployment that HAS a session to forge always has this host. When SSO is not
-// configured it is empty and only r.Host is accepted, which is correct: there
-// is no session cookie there at all.
-//
-// Why scheme is not compared. Same reason: that same ingress terminates TLS, so
-// the browser sends `Origin: https://console.example` while wardynd serves
-// plain HTTP behind it. Comparing schemes would refuse every TLS-fronted
-// deployment; the host is what identifies the origin we care about, and an
-// attacker who can serve http:// on our own hostname already owns the origin.
-//
-// Hosts compare case-insensitively and INCLUDE the port — "host:port" is what
-// an origin is — after originHost drops a port that IS the scheme's default.
-// That normalization is not cosmetic: a browser omits :443 from an https
-// Origin, an operator writing WARDYN_OIDC_REDIRECT_URL is free to spell it, and
-// behind an ingress r.Host matches neither, so without it the second accepted
-// name evaporates and every console write 403s on a config that looks correct.
-// r.Host itself is NOT normalized — we cannot know the scheme the browser used
-// to reach the ingress in front of us — so a deployment whose r.Host carries an
-// explicit :443 is matched by the redirect-URL rule rather than the r.Host one.
+// The redirect host is accepted because behind a TLS-terminating ingress Origin is the public name
+// while r.Host is the proxy's; scheme is not compared; hosts compare case-insensitively with the port.
 func (s *Server) sameOriginOrRefuse(r *http.Request) error {
 	if !isMutatingMethod(r.Method) {
 		return nil
@@ -184,40 +130,29 @@ func lowerASCII(c byte) byte {
 	return c
 }
 
-// isForeignSiteFetch reports whether the BROWSER labelled this request as
-// coming from anywhere but this very origin (Fetch Metadata). Page script
-// cannot set Sec-Fetch-Site — it is a forbidden header name — so a present
-// label is trustworthy evidence. An absent header proves nothing (a non-browser
-// client, or an older browser) and is never treated as a pass on its own; the
-// Origin rule still runs.
-//
-// ONLY "same-origin" and "none" (a user-initiated navigation) pass. Refusing
-// "cross-site" alone would leave "same-site" — a sibling host on a
-// shared registrable domain — to the Origin rule, and a browser that omits
-// Origin on a top-level form POST gives that rule nothing to judge: the request
-// would fall through the CLI/API arm and mutate state. An unknown future
-// label refuses for the same reason: this is the fail-closed half of the guard.
+// isForeignSiteFetch reports whether the BROWSER labelled this request as coming from
+// anywhere but this very origin (Fetch Metadata). Page script cannot set Sec-Fetch-Site
+// (a forbidden header name), so a present label is trustworthy; an absent header proves
+// nothing (non-browser client, older browser) and never passes on its own, the Origin
+// rule still runs. ONLY "same-origin" and "none" (a user-initiated navigation) pass:
+// "same-site" would be left to the Origin rule, which has nothing to judge when a
+// browser omits Origin on a top-level form POST, so the request would fall through the
+// CLI/API arm and mutate state. An unknown future label refuses for the same reason.
 func isForeignSiteFetch(r *http.Request) bool {
 	fs := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))
 	return fs != "" && !strings.EqualFold(fs, "same-origin") && !strings.EqualFold(fs, "none")
 }
 
-// originHost returns the comparable host[:port] of a SERIALISED ORIGIN
-// (scheme://host[:port]) — what the Origin header carries, and the shape
-// WARDYN_OIDC_REDIRECT_URL must also have. ok is false for everything else, so
-// every caller FAILS CLOSED on input it could not understand rather than
-// guessing: a parse error, an opaque origin ("null"), a scheme with no
-// authority ("file:///x"), a scheme-relative reference ("//host") and a URL
-// carrying USERINFO ("https://user@host", where the host is not where a reader
-// expects it). The last two are not browser-reachable — the Origin header is
-// always a serialised origin — but this function is now read by
-// attachOriginRefused and by config, and a shape whose host is not obvious to
-// a human reader has no business being silently accepted on a security path.
-//
-// A port equal to the SCHEME'S DEFAULT is dropped (https:443, http:80), so
-// "https://console.example" and "https://console.example:443" compare equal.
-// TrimSuffix, not net.SplitHostPort, because SplitHostPort strips the brackets
-// an IPv6 literal needs to compare against r.Host ("[::1]:8080").
+// originHost returns the comparable host[:port] of a SERIALISED ORIGIN (scheme://host[:port]),
+// what the Origin header carries and the shape WARDYN_OIDC_REDIRECT_URL must also have. ok is
+// false for everything else, so every caller FAILS CLOSED rather than guessing: a parse error,
+// an opaque origin ("null"), a scheme with no authority ("file:///x"), a scheme-relative
+// reference ("//host") and a URL carrying USERINFO ("https://user@host"). The last two are
+// not browser-reachable, but attachOriginRefused and config also read this, and a shape whose
+// host is not obvious has no business being silently accepted on a security path.
+// A port equal to the SCHEME'S DEFAULT is dropped (https:443, http:80), so "https://console.example"
+// and "https://console.example:443" compare equal. TrimSuffix, not net.SplitHostPort, because
+// SplitHostPort strips the brackets an IPv6 literal needs to compare against r.Host ("[::1]:8080").
 func originHost(origin string) (string, bool) {
 	u, err := url.Parse(strings.TrimSpace(origin))
 	if err != nil || u.Host == "" || u.Scheme == "" || u.User != nil {
@@ -242,21 +177,15 @@ func OriginHostReadable(raw string) bool {
 }
 
 // attachOriginRefused decides the PTY-attach WebSocket's ORIGIN, in place of
-// coder/websocket's OriginPatterns.
-//
-// Why not OriginPatterns. They are path.Match GLOBS, not literals
-// (authenticateOrigin: `path.Match(lower(pattern), lower(u.Host))`), so every
-// `*`, `?` and `[` in the configured redirect host is a metacharacter — and an
-// IPv6-literal redirect URL always carries `[…]`. `https://[2001:db8::1]:8443`
-// became the character class `[2001:db8::1]:8443`, which MATCHES the foreign,
-// browser-reachable origin host `0:8443` and does NOT match the ingress host it
-// was configured for: wrong in both directions at once.
-//
-// So the comparison is ours, and it is the same one the console's CSRF guard
-// makes — r.Host or the redirect host, ASCII-folded, no patterns. An ABSENT
-// Origin is allowed, which is the library's own behaviour for a non-browser
-// client (the CLI attaches with a bearer/ticket and no Origin); every other
-// origin, including one originHost cannot read, is refused BEFORE the upgrade.
+// coder/websocket's OriginPatterns, which are path.Match GLOBS, not literals
+// (authenticateOrigin): every `*`, `?` and `[` in the configured redirect host is a
+// metacharacter, and an IPv6-literal redirect URL always carries `[…]`.
+// `https://[2001:db8::1]:8443` became a character class that MATCHES the foreign origin
+// host `0:8443` and does NOT match the ingress host it was configured for.
+// So the comparison is ours, the same one the console's CSRF guard makes: r.Host or the
+// redirect host, ASCII-folded, no patterns. An ABSENT Origin is allowed (the library's own
+// behaviour for a non-browser client: the CLI attaches with a bearer/ticket and no Origin);
+// every other origin, including one originHost cannot read, is refused BEFORE the upgrade.
 func (s *Server) attachOriginRefused(r *http.Request) bool {
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin == "" {
