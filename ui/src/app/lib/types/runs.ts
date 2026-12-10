@@ -455,6 +455,11 @@ export interface AgentRun {
   vm_machine?: VMMachine;
   // AgentRun.GPU (migration 0440): "nvidia" or "render" for a run that was given a GPU. Absent for none.
   gpu?: string;
+  // A child run: the run that started it, the tree's first run, and how many runs are above it (at most 3).
+  // All three are absent for a run no run started. Written once at create.
+  parent_run_id?: string;
+  root_run_id?: string;
+  child_depth?: number;
 }
 
 // internal/types/machine.go's VMMachine.
