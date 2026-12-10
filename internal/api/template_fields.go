@@ -10,23 +10,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
-// The template field registry: every request and policy field a template can
-// meet, either carried (with its refinement part, the
-// section of the Access tab it lives in, and what leaving it out means) or
-// excluded with a reason. A template document
-// is read against it, field by field, so an unclassified field cannot be
-// accepted by accident. TestTemplateFieldRegistryCoversEveryReachableField
-// walks the real types and fails when a field, at any depth, has no entry or
-// an entry has no field, which is how a new request field is forced to choose.
+// The template field registry: every request and policy field a template can meet, either carried (with its
+// refinement part, the section of the Access tab it lives in, and what leaving it out means) or excluded with a
+// reason. A template document is read against it, field by field, so an unclassified field cannot be accepted by
+// accident. TestTemplateFieldRegistryCoversEveryReachableField walks the real types and fails when a field, at any
+// depth, has no entry or an entry has no field, which is how a new request field is forced to choose.
 //
-// Omission is explicit. Leaving a field out of a template never means "off":
-// it means the template does not specify it, and the launch baseline (which
-// the organisation's current defaults can change) or an unset control takes
-// over. A field present with an empty, false or zero value is a choice, and
-// Empty says what that choice means.
+// Omission is explicit. Leaving a field out of a template never means "off": it means the template does not specify
+// it, and the launch baseline (which the organisation's current defaults can change) or an unset control takes over.
+// A field present with an empty, false or zero value is a choice, and Empty says what that choice means.
 //
-// The exported fields are the JSON of ui/src/app/lib/template-fields.golden.json,
-// which the console reads and TestTemplateFieldsGolden pins.
+// The exported fields are the JSON of ui/src/app/lib/template-fields.golden.json, which the console reads and
+// TestTemplateFieldsGolden pins.
 
 // What leaving a field out means, and what a present empty value means.
 const (

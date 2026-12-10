@@ -169,24 +169,18 @@ func decisionDurable(dl egress.DecisionLog) bool {
 	return dl.DNS == nil && (dl.Scan == nil || dl.Scan.Action != "bypass")
 }
 
-// decisionTouch moves the run's idle clock and the pause's presence clock for one decision. Not called for a
-// DNS query: a run that only asks names idles out.
+// decisionTouch moves the run's idle clock and the pause's presence clock for one decision. Not called for a DNS
+// query: a run that only asks names idles out.
 //
-// An egress decision means the agent actually did something, so it resets the
-// idle clock the reaper reads (agent_runs.updated_at) — the seam
-// internal/lifecycle documents. Best-effort like the attach keepalive; a nil
-// Store (test harness) and an unknown run id are both non-events.
+// An egress decision means the agent did something, so it resets the idle clock the reaper reads
+// (agent_runs.updated_at). Best-effort: a nil Store (test harness) and an unknown run id are both non-events.
 // ponytail: only runs that make egress calls stay alive — a pure-local-compute
 // run is still wall-clocked. Runner-reported liveness is the upgrade path.
-// Debounced: a chatty agent can emit many decisions a second, and each touch
-// is an UPDATE on the same agent_runs row; the reaper thresholds are minutes,
-// so one touch per touchDebounce per run loses nothing.
-// An allowed request is activity, a refused one is not (egress.CountsAsActivity): a run that is only
-// being refused idles out. The run's kind comes from the liveness gate's read, for the macOS boot hosts.
-// A run that is over reaches this door only inside its tail grace (terminalGraceRoutes): its last
-// decisions are kept on its trail and, as on the runner spool, are not activity.
-// An MCP proxy's decision moves neither clock (mcpSandboxCaller), and is judged so ahead of shouldTouch, so it
-// never takes the agent's debounce slot.
+// Debounced to one touch per touchDebounce per run (the reaper thresholds are minutes). An allowed request is
+// activity, a refused one is not (egress.CountsAsActivity); the run's kind comes from the liveness gate's read, for
+// the macOS boot hosts. A run that is over reaches this door only inside its tail grace (terminalGraceRoutes): its
+// decisions are kept on its trail but are not activity. An MCP proxy's decision moves neither clock (mcpSandboxCaller)
+// and is judged ahead of shouldTouch, so it never takes the agent's debounce slot.
 func (s *Server) decisionTouch(ctx context.Context, runID uuid.UUID, kind types.MachineKind, isOver func() bool, dl egress.DecisionLog) {
 	if s.cfg.Store != nil && !mcpSandboxCaller(ctx) && s.shouldTouch(runID, kind, dl) && !isOver() {
 		_ = s.cfg.Store.TouchRun(ctx, runID)

@@ -110,21 +110,16 @@ func signinEndClaimLive(endStage string, now time.Time) bool {
 	return err == nil && now.Before(time.Unix(until, 0))
 }
 
-// claimSigninEnd claims si's row for one end, before any of its signals. Ends
-// that no failure has marked (the person's, a begin's rollback, abandon or
-// unstarted close, the sweep's once the window passed) can run at once, and a
-// signal from one whose row another end closed could undo a newer sign-in's
-// stop. While the claim holds, every other such end loses its own and sends
-// nothing; and the store allows one open row per run, so no newer sign-in can
-// begin before the claimer closes the row. It returns ctx bounded by
-// signinEndHold, and release, which ends that bound and clears the claim when
-// the end left the row open and unmarked, so the next end need not wait out
-// the hold. errSigninEndClaimed: another end holds the row, or it closed.
-// errSigninEndUnclaimed: the claim's write failed. That end sends nothing
-// either, since one failed statement does not mean no other end can claim and
-// close the row, and a later claim (the person's next end, or the sweep's)
-// ends the sign-in. Only abandonDesktopSignin then runs unclaimed, where
-// leaving the agent stopped is the worse outcome.
+// claimSigninEnd claims si's row for one end, before any of its signals. Ends that no failure has marked (the
+// person's, a begin's rollback, abandon or unstarted close, the sweep's once the window passed) can run at once, and
+// a signal from one whose row another end closed could undo a newer sign-in's stop. While the claim holds, every
+// other such end loses its own and sends nothing; and the store allows one open row per run, so no newer sign-in can
+// begin before the claimer closes the row. It returns ctx bounded by signinEndHold, and release, which ends that
+// bound and clears the claim when the end left the row open and unmarked, so the next end need not wait out the hold.
+// errSigninEndClaimed: another end holds the row, or it closed. errSigninEndUnclaimed: the claim's write failed. That
+// end sends nothing either, since one failed statement does not mean no other end can claim and close the row, and a
+// later claim (the person's next end, or the sweep's) ends the sign-in. Only abandonDesktopSignin then runs
+// unclaimed, where leaving the agent stopped is the worse outcome.
 func (s *Server) claimSigninEnd(ctx context.Context, st store.DesktopSigninStore, si types.DesktopSignin) (context.Context, func(), error) {
 	now := s.cfg.Now()
 	if signinEndClaimLive(si.EndStage, now) {

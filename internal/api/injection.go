@@ -200,23 +200,18 @@ func (s *Server) handleInternalInjection(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// The run's OWN identity (claims.Sub) resolves it: the run's creator's own
-	// row wins, falling back to the operator's — never another member's, even
-	// one named by hand in this run's inline policy (structural: For(owner)
-	// never resolves a different owner's row). For an operator-created run
-	// claims.Sub is the operator's own identity string (admin-token,
-	// local:<op>, or an admin's OIDC sub) — never "" (the identity minter
-	// refuses an empty subject) — and secretOwnerFromRequest stamps an
-	// operator's writes under "" only, so no row ever exists under those
-	// strings and the lookup falls back to the operator row: today's single
-	// namespace, unchanged, for every pre-0.7 deployment. An owner_only grant
-	// never falls back (secretstore.GrantRead).
+	// The run's OWN identity (claims.Sub) resolves it: the run's creator's own row wins, falling back to the operator's
+	// — never another member's, even one named by hand in this run's inline policy (structural: For(owner) never
+	// resolves a different owner's row). For an operator-created run claims.Sub is the operator's own identity string
+	// (admin-token, local:<op>, or an admin's OIDC sub) — never "" (the identity minter refuses an empty subject) — and
+	// secretOwnerFromRequest stamps an operator's writes under "" only, so no row ever exists under those strings and
+	// the lookup falls back to the operator row: today's single namespace, unchanged, for every pre-0.7 deployment. An
+	// owner_only grant never falls back (secretstore.GrantRead).
 	//
-	// A `shared` grant — the secret an organisation provides for its component
-	// — changes WHERE this one read looks and nothing after it: the operator's
-	// namespace and only it, whatever the run's owner holds under the same
-	// name (injectionGrantRead). The value it finds takes the same format,
-	// mask registration, audit row and expiry as every other stored key.
+	// A `shared` grant — the secret an organisation provides for its component — changes WHERE this one read looks and
+	// nothing after it: the operator's namespace and only it, whatever the run's owner holds under the same name
+	// (injectionGrantRead). The value it finds takes the same format, mask registration, audit row and expiry as every
+	// other stored key.
 	read, err := s.injectionReadFor(r.Context(), claims, grantID, minted)
 	var secret []byte
 	gctx, _ := secretstore.GrantRead(r.Context(), read.ownRowOnly)

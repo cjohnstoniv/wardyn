@@ -3,21 +3,18 @@
 
 package api
 
-// endpoint_oidc.go is a custom_endpoint's own sign-in: each person signs in to the
-// endpoint's authority (a provider row's `oidc` block) instead of pasting a token. It
-// is the Entra capture's machinery (ado_entra_store.go, entra_capture.go) run as one
-// more kind, with a token endpoint, client and identity binding of its own.
+// endpoint_oidc.go is a custom_endpoint's own sign-in: each person signs in to the endpoint's authority (a provider
+// row's `oidc` block) instead of pasting a token. It is the Entra capture's machinery (ado_entra_store.go,
+// entra_capture.go) run as one more kind, with a token endpoint, client and identity binding of its own.
 //
-// WHERE A TOKEN LIVES. The refresh token is sealed in the person's own namespace at
-// wardyn-provider-<uid>-oidc, written only through putOwned (storeEntraBlob), read only
-// by the owner-namespace list-then-get (readEntraBlob), and reserved at every sink
-// (providerSignInSecret), so no grant can name it and nothing hands it to a sandbox. An
-// access token is minted per use and never stored. Neither token, nor the identity token,
-// nor a code or verifier reaches a log line, an audit row, or an error a viewer sees.
+// WHERE A TOKEN LIVES. The refresh token is sealed in the person's own namespace at wardyn-provider-<uid>-oidc,
+// written only through putOwned (storeEntraBlob), read only by the owner-namespace list-then-get (readEntraBlob), and
+// reserved at every sink (providerSignInSecret), so no grant can name it and nothing hands it to a sandbox. An access
+// token is minted per use and never stored. Neither token, nor the identity token, nor a code or verifier reaches a
+// log line, an audit row, or an error a viewer sees.
 //
-// A TOKEN RESPONSE WITH NO `scope` is read as the requested set (RFC 6749 section 5.1),
-// and a refresh sends no `scope`, for this kind only. Every Entra kind keeps refusing a
-// response that names none (entra_capture.go).
+// A TOKEN RESPONSE WITH NO `scope` is read as the requested set (RFC 6749 section 5.1), and a refresh sends no
+// `scope`, for this kind only. Every Entra kind keeps refusing a response that names none (entra_capture.go).
 
 import (
 	"cmp"

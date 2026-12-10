@@ -194,23 +194,18 @@ func (s *Server) authorProviderSubscriptionInjection(ctx context.Context, run ty
 	return injections, mitmHosts, ok
 }
 
-// providerSubscriptionChannelHosts is channels (the azure_foundry lane's
-// entries, never mutated) plus every Claude subscription lane's route-through
-// host, each under the Anthropic request schema: ProxyConfig.LLMChannelHosts.
-// The gateway relays the Messages API the vendor host serves, and the MITM
-// entry authorProviderSubscriptionInjection returns only terminates the host
-// for the credential; without the entry here the proxy reads its bodies as no
-// schema at all and content inspection scans none of them. A lane that dials
-// the vendor host adds nothing, since the proxy knows that host already.
+// providerSubscriptionChannelHosts is channels (the azure_foundry lane's entries, never mutated) plus every Claude
+// subscription lane's route-through host, each under the Anthropic request schema: ProxyConfig.LLMChannelHosts. The
+// gateway relays the Messages API the vendor host serves, and the MITM entry authorProviderSubscriptionInjection
+// returns only terminates the host for the credential; without the entry here the proxy reads its bodies as no schema
+// at all and content inspection scans none of them. A lane that dials the vendor host adds nothing, since the proxy
+// knows that host already. No entry can collide with another lane's: two providers that share a host are refused
+// before anything is authored (laneConflict).
 //
-// No entry can collide with another lane's: two providers that share a host
-// are refused before anything is authored (laneConflict).
-//
-// The key is the base URL's own host as written, brackets off: the text the
-// MITM entry beside it carries (gatewayHostPort) and the text the proxy looks
-// a request's host up by, so an IPv6 literal is keyed by its bare address. A
-// literal with a zone is left out: the proxy refuses that key
-// (validateChannelHosts), and the entry would fail the whole run.
+// The key is the base URL's own host as written, brackets off: the text the MITM entry beside it carries
+// (gatewayHostPort) and the text the proxy looks a request's host up by, so an IPv6 literal is keyed by its bare
+// address. A literal with a zone is left out: the proxy refuses that key (validateChannelHosts), and the entry would
+// fail the whole run.
 func providerSubscriptionChannelHosts(llms []llmTransport, channels map[string]string) map[string]string {
 	for _, l := range llms {
 		if !l.providerSubscription() || l.provider.provider.BaseURL == "" {

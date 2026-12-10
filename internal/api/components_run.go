@@ -121,24 +121,18 @@ type componentRefusal struct {
 	id      *uuid.UUID
 }
 
-// applyRunComponents is the component gate, the one place a run's components
-// become policy. A component enforces nothing itself: the gate bounds each one
-// and then expands it into primitives every later stage already enforces —
-// allowed domains and eligible grants on spec, which it edits in place.
-// A component's image requirement is held to the run's image before anything is expanded (components_image.go).
+// applyRunComponents is the component gate, the one place a run's components become policy. A component enforces
+// nothing itself: the gate bounds each one and then expands it into primitives every later stage already enforces —
+// allowed domains and eligible grants on spec, which it edits in place. A component's image requirement is held to
+// the run's image before anything is expanded (components_image.go).
 //
-// All three run doors call it at the same point: after the workspace and
-// direct-GitHub folds, so a host an admin already credentialed is seen and a
-// component naming it is refused; and before the confinement floor, the
-// model-provider choice and the autonomy grade, which must read the expanded
-// spec. credentials is false on the policy preview alone, which reports a
-// secret that is not stored yet — the caller's own, or one the organisation
-// provides — rather than refusing it.
+// All three run doors call it at the same point: after the workspace and direct-GitHub folds, so a host an admin
+// already credentialed is seen and a component naming it is refused; and before the confinement floor, the
+// model-provider choice and the autonomy grade, which must read the expanded spec. credentials is false on the policy
+// preview alone, which reports a secret that is not stored yet rather than refusing it.
 //
-// It refuses and names the item, where the member's policy pipeline drops: an
-// inline policy is a wish-list, a component is a selection the person can
-// edit. A refused launch is audited (run.component.refuse); a refused dry run
-// is not.
+// It refuses and names the item, where the member's policy pipeline drops: an inline policy is a wish-list, a
+// component is a selection the person can edit. A refused launch is audited (run.component.refuse); a dry run is not.
 func (s *Server) applyRunComponents(r *http.Request, req createRunRequest, spec *types.RunPolicySpec,
 	ceiling governanceCeiling, wsRefs []types.Workspace, credentials bool,
 ) (runComponents, *runRefusal) {

@@ -20,23 +20,18 @@ import (
 // 500 and still records the row instead of crashing.
 var strictRefusals bool
 
-// refuse writes d — the registry's status for d's reason, and d's sentence or
-// the reason's own — and, when the registry audits the reason, its
-// authz.denied row. It returns true so a door can `return s.refuse(...)`.
+// refuse writes d — the registry's status for d's reason, and d's sentence or the reason's own — and, when the
+// registry audits the reason, its authz.denied row. It returns true so a door can `return s.refuse(...)`.
 //
-// The one refusal emitter: a door never writes an authz status and its row
-// separately, so a new gate cannot ship the error without the audit event, and
-// every row carries the same datum (authz.Datum) — including the member-mode
-// marker, which a hand-built map at any one site would silently lose.
+// The one refusal emitter: a door never writes an authz status and its row separately, so a new gate cannot ship the
+// error without the audit event, and every row carries the same datum (authz.Datum), including the member-mode marker
+// a hand-built map at any one site would silently lose.
 //
-// An unregistered reason fails closed: 500, never the 403 the door meant, so
-// the only way to ship a new reason is to register it (and document it, which
-// TestAuthzDeniedReasonsAreDocumented demands).
+// An unregistered reason fails closed: 500, never the 403 the door meant, so the only way to ship a new reason is to
+// register it (and document it, which TestAuthzDeniedReasonsAreDocumented demands).
 //
-// The WIRE reason is d.WireReason when a door set one (AsIf, #656 slice 3),
-// else d.Reason itself — the audit row (recordRefusal, below) always uses
-// d.Reason unchanged either way, so a Hidden-effect door's true cause still
-// reaches the audit trail even while its response lies for privacy.
+// The WIRE reason is d.WireReason when a door set one (AsIf, #656), else d.Reason itself; the audit row
+// (recordRefusal, below) always uses d.Reason, so a Hidden-effect door's true cause still reaches the audit trail.
 func (s *Server) refuse(w http.ResponseWriter, r *http.Request, d authz.Decision) bool {
 	return s.refuseOn(w, r, d, "")
 }

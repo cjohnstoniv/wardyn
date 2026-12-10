@@ -152,21 +152,18 @@ func (s *Server) mcpReviveRecreates(ctx context.Context, run types.AgentRun, row
 	return rebooted || changed || !s.mcpRowLive(ctx, run, row)
 }
 
-// reviveMCPSandboxes is a revive's MCP phase, once the revive has succeeded and recorded it: each
-// server's policy derived again with the live denies unioned in for every mode, "own" included, which only
-// narrows: liveWithholding's and the run's kept policy's, a live edit's among them (mcpPolicyBase.denies), and
-// each row mcpReviveRecreates
-// names killed, reopened to starting only while it is as read at the phase start and the run is live, created
-// and started, and kept starting for the watcher's settle. A false reopen skips that row; a reopen that
-// errors stops the phase; a policy it cannot derive again, a sandbox it cannot prepare, a failed create or
-// start, or a kept write that errors, fails that server alone and kills what ran of it; a
-// false keep ends that row (superseded); a cut on this replica at a generation not older than gen ends every
-// row (lost) and stops the phase, as does the phase's bound or a lost lock. An edit's phase that stops early
-// fails closed (failMCPEditRest), as does any phase under a sealed require. pq is the post-quantum floor the
-// revive sealed: every up row made under less is made again under it, or, when the site cannot be read now, ended
-// or killed and failed. A row whose component is gone from the run's snapshot is ended (superseded), as a
-// restart ends it. The run and the revive's answer are never changed by it. A server the dispatch re-check now
-// refuses is not re-created: an edit that narrowed it ends it, as no wider sandbox may keep running.
+// reviveMCPSandboxes is a revive's MCP phase, once the revive has succeeded and recorded it: each server's policy
+// derived again with the live denies unioned in for every mode, "own" included, which only narrows: liveWithholding's
+// and the run's kept policy's, a live edit's among them (mcpPolicyBase.denies), and each row mcpReviveRecreates names
+// killed, reopened to starting only while it is as read at the phase start and the run is live, created and started,
+// and kept starting for the watcher's settle. A false reopen skips that row; a reopen that errors stops the phase; a
+// policy it cannot derive again, a sandbox it cannot prepare, a failed create or start, or a kept write that errors,
+// fails that server alone and kills what ran of it; a false keep ends that row (superseded); a cut on this replica at
+// a generation not older than gen ends every row (lost) and stops the phase, as does the phase's bound or a lost
+// lock. An edit's phase that stops early fails closed (failMCPEditRest), as does any phase under a sealed require.
+// The post-quantum floor pq is applied below. A row whose component is gone from the run's snapshot is ended
+// (superseded), as a restart ends it. The run and the revive's answer are never changed by it. A server the dispatch
+// re-check now refuses is not re-created: an edit that narrowed it ends it, as no wider sandbox may keep running.
 func (s *Server) reviveMCPSandboxes(mcpCtx context.Context, run types.AgentRun, gen int, rebooted, edit bool, pq string, fence mcpFence) {
 	st, _, ok := s.mcpSandboxSeams()
 	if !ok {
@@ -194,6 +191,8 @@ func (s *Server) reviveMCPSandboxes(mcpCtx context.Context, run types.AgentRun, 
 		}
 		return
 	}
+	// pq is the post-quantum floor the revive sealed: every up row made under less is made again under it, or, when
+	// the site cannot be read now, ended or killed and failed.
 	b.runPQ = cmp.Or(pq, b.runPQ) // a row remade here starts from the floor the revive sealed, never below it
 	site, siteErr := s.cfg.Store.GetSiteConfig(mcpCtx)
 	reason, _ := s.mcpDispatchRefusal(mcpCtx, run, len(rows), rows[0].ServerKey, site, siteErr)

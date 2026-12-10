@@ -190,22 +190,17 @@ func credentialEraseData(rep secretstore.EraseReport) map[string]any {
 	return data
 }
 
-// eraseCredentialsScope deletes every credential in owner's namespace, the
-// credentials scope. The sign-in's row id is read BEFORE anything is erased,
-// because the erase must hold the redemption lock for it: a configuration that
-// cannot be read refuses the scope rather than proceeding without the lock.
+// eraseCredentialsScope deletes every credential in owner's namespace, the credentials scope. The sign-in's row id is
+// read BEFORE anything is erased, because the erase must hold the redemption lock for it: a configuration that cannot
+// be read refuses the scope rather than proceeding without the lock.
 //
-// The person's runs are fenced (FenceSubject) before the cred key goes: their
-// masking values are sealed under it, so a replica that has not opened them
-// could no longer vouch for those runs' masking. It returns how many runs it
-// fenced, and whether Azure DevOps refused for good to revoke a token of theirs
-// still inside its valid_to, now or earlier, which then works until it expires.
-// Their tokens are those recorded under any name they hold credentials under
-// (personNamespaces): a run started under an entra form owns its tokens by it.
-// A revoke that did not finish, or a refused token that cannot be listed,
-// refuses the scope with errADORevokeUnfinished before anything is fenced or
-// erased. Their history and
-// sandboxes are untouched.
+// The person's runs are fenced (FenceSubject) before the cred key goes: their masking values are sealed under it, so
+// a replica that has not opened them could no longer vouch for those runs' masking. It returns how many runs it
+// fenced, and whether Azure DevOps refused for good to revoke a token of theirs still inside its valid_to, now or
+// earlier, which then works until it expires. Their tokens are those recorded under any name they hold credentials
+// under (personNamespaces): a run started under an entra form owns its tokens by it. A revoke that did not finish, or
+// a refused token that cannot be listed, refuses the scope with errADORevokeUnfinished before anything is fenced or
+// erased. Their history and sandboxes are untouched.
 func (s *Server) eraseCredentialsScope(ctx context.Context, owner string, want *erasureNames, rep *secretstore.EraseReport) (int, bool, error) {
 	rowID, cfgErr := s.adoSignInRowID(ctx)
 	if cfgErr != nil {

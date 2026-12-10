@@ -3,24 +3,18 @@
 
 package api
 
-// Each `minted_pat` run's current personal access token. The ado_run_pats row
-// records that a token exists (so it can be revoked after a crash); the value
-// lives in ado_run_pat_state (internal/adorunpat), sealed under the run owner's
-// key, so a resolve served by any replica hands out the token another created,
-// and a restart loses nothing. A server with no such store (a test, a build with
-// no database) keeps it in this process, and a restart loses it: the run's next
-// resolve creates another.
+// Each `minted_pat` run's current personal access token. The ado_run_pats row records that a token exists (so it can
+// be revoked after a crash); the value lives in ado_run_pat_state (internal/adorunpat), sealed under the run owner's
+// key, so a resolve served by any replica hands out the token another created, and a restart loses nothing. A server
+// with no such store keeps it in this process: a restart loses it and the run's next resolve creates another.
 //
-// Every mint and revoke for one run takes the run's token lock (db.ADORunTokenLockClass),
-// a Postgres advisory lock, so a dozen hosts resolving at once, on one replica or
-// several, create one token, and a pause's revoke cannot interleave with a mint.
-// A lock that cannot be taken refuses the work; nothing proceeds unlocked.
+// Every mint and revoke for one run takes the run's token lock (db.ADORunTokenLockClass), a Postgres advisory lock,
+// so hosts resolving at once, on one replica or several, create one token, and a pause's revoke cannot interleave
+// with a mint. A lock that cannot be taken refuses the work; nothing proceeds unlocked.
 //
-// The proxy keeps one header per Azure DevOps host and nothing here can reach
-// it, so a token a host may still hold is never revoked early: renewal and
-// widening put a new token in the cache and leave the old one to its own
-// validTo. The proxy asks again with stale_jti when Azure DevOps refuses the
-// header it holds, and gets the cache's token.
+// The proxy keeps one header per Azure DevOps host and nothing here can reach it, so a token a host may still hold is
+// never revoked early: renewal and widening put a new token in the cache and leave the old one to its own validTo.
+// The proxy asks again with stale_jti when Azure DevOps refuses the header it holds, and gets the cache's token.
 
 import (
 	"context"
