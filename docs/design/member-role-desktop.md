@@ -44,7 +44,7 @@ operator-set root prefix that no member input can widen.
 - **`operatorOnly`** — the chi sub-group in `routes.go:90` carrying the
   `requireOperator` gate. 34 registrations sit on it (the count is pinned in the
   `routes.go:79-83` maintenance note).
-- **Ownership-404** — the pattern `getRunForInspectOrStop` (`helpers.go:213`) /
+- **Ownership-404** — the pattern `getRunAuthorized` (`helpers.go:213`) /
   `ownsRunOrAdmin` (`helpers.go:201`) use: a non-owner non-admin caller gets the
   **byte-identical** 404 a truly-missing row would, never a 403 — no existence oracle.
 
@@ -130,7 +130,7 @@ func (s *Server) ownsWorkspaceOrAdmin(r *http.Request, ws types.Workspace) bool 
 }
 ```
 
-and the `getWorkspaceForWrite` twin of `getRunForInspectOrStop` (`helpers.go:213`): load,
+and the `getWorkspaceAuthorized` twin of `getRunAuthorized` (`helpers.go:213`): load,
 then if `!ownsWorkspaceOrAdmin` return the **byte-identical 404** a missing workspace
 would (`notFoundIf(w, err, "workspace")` shape, already used at `helpers.go:258`) plus an
 `authz.denied` audit with `reason: not_owner`. **No 403 on a foreign owned workspace** —
@@ -168,7 +168,7 @@ The workspace block is `routes.go:225-264`. Classified:
 |---|---|---|---|
 | `POST /workspaces` | `handleCreateWorkspace` | **member-allowed, stamps `owned_by`** | A member creating a workspace is the on-ramp; the created row is owner-stamped. Source is validated as member-safe (section c) — a member `local_dir` must be under a member root. |
 | `GET /workspaces` | `handleListWorkspaces` | **member-scoped list** | Returns the member's own owned workspaces ∪ operator-owned ones they hold a `capWorkspace` grant for. Never another member's owned rows. |
-| `GET /workspaces/{id}` | `handleGetWorkspace` | **owner-or-admin (404)** | `getWorkspaceForWrite`. |
+| `GET /workspaces/{id}` | `handleGetWorkspace` | **owner-or-admin (404)** | `getWorkspaceAuthorized`. |
 | `PUT /workspaces/{id}` | `handleUpdateWorkspace` | **owner-or-admin** | A member edits their own workspace; a foreign one 404s. |
 | `DELETE /workspaces/{id}` | `handleDeleteWorkspace` | **owner-or-admin** | Same. |
 | `POST /workspaces/{id}/scan` | `handleScanWorkspace` | **owner-or-admin** | A member scans their own source. |
@@ -191,7 +191,7 @@ operator of it.
 
 **ponytail:** `owned_by` gates in the handlers, not a second middleware group. The
 `operatorOnly` registration for the demoted routes is *dropped* (they move to the `r`
-group) and the ownership check moves *inside* the handler as `getWorkspaceForWrite` —
+group) and the ownership check moves *inside* the handler as `getWorkspaceAuthorized` —
 exactly how runs already do owner-or-admin inside the handler while sitting on the plain
 `r` group (`routes.go:98-117`). No new route group, no chi.Walk matrix churn beyond the
 reclassification `authz_test.go` already enumerates.
@@ -335,7 +335,7 @@ No member reach, no ownership scoping — these stay on `operatorOnly` exactly a
 | Milestone | Scope | Key files | Test it owes |
 |---|---|---|---|
 | **M1** | Member-mode boot preconditions. `WARDYN_MEMBER_MODE` flag; `cmd/wardynd` refuse-or-warn if `LocalMode` true or OIDC unconfigured; assert admin token not surfaced to session ctx. No new middleware. | `cmd/wardynd`, `internal/api/http.go` (assertions only) | Boot refuses on `MEMBER_MODE && LocalMode`; a member session has `isOperator==false`. |
-| **M2** | `0048_workspace_owned_by.sql`; `types.Workspace.OwnedBy`; store scan/param plumbing; `ownsWorkspaceOrAdmin` + `getWorkspaceForWrite`; reclassify the section-(b) routes; owner-scoped `handleListWorkspaces`; stamp `owned_by` in `handleCreateWorkspace`. | `internal/db/migrations/0048_*`, `internal/store/store_workspaces.go`, `internal/api/{helpers,workspaces,routes}.go` | **The adversarial matrix below.** |
+| **M2** | `0048_workspace_owned_by.sql`; `types.Workspace.OwnedBy`; store scan/param plumbing; `ownsWorkspaceOrAdmin` + `getWorkspaceAuthorized`; reclassify the section-(b) routes; owner-scoped `handleListWorkspaces`; stamp `owned_by` in `handleCreateWorkspace`. | `internal/db/migrations/0048_*`, `internal/store/store_workspaces.go`, `internal/api/{helpers,workspaces,routes}.go` | **The adversarial matrix below.** |
 | **M3** | `WARDYN_MEMBER_WORKSPACE_ROOTS` config; `runner.ValidateMemberMountSource`; dotfile deny-list; `SandboxSpec.MemberMountRoots`; the bind-time check in `driver.agentMounts` (`driver.go:572`); member-safe source validation in `handleCreateWorkspace`. | `internal/runner/mount.go`, `internal/runner/docker/driver.go`, `internal/runner/types` (SandboxSpec), `internal/api/workspaces.go`, `cmd/wardynd` | symlink-escape / `..` / TOCTOU / dotfile-deny unit tests (below). |
 | **M4** | Thread member roots from create-run through dispatch for a member-owned-workspace run; ensure `narrowMemberInlinePolicy` (`inline_policy.go:288`) and `capWorkspace` interplay is right for owned workspaces (ownership short-circuits the seam). | `internal/api/{runs_create,runs_dispatch_mounts,workspace_run}.go` | A member-owned-workspace run binds only within a root; an owned run's mount survives, a foreign one 404s at create. |
 | **M5** | UI: member sees "My workspaces"; onboarding a `local_dir` shows the root constraint; admin Permissions screen unchanged (capability grants already there). Docs: OPERATIONS §Multi-user, THREAT-MODEL member-mount section. | `ui/`, `docs/OPERATIONS.md`, `threatmodel/THREAT-MODEL.md` | e2e: member onboards a dir under a root, launches, cannot reach a foreign workspace. |
@@ -360,8 +360,8 @@ rationale as `capability_grants.subject` carrying no check, `0042:17-23`). The
 | member | `POST /workspaces` (repo, or `local_dir` under a root) | 201, `owned_by`=member | `handleCreateWorkspace` stamps owner; `ValidateMemberMountSource` on `local_dir` |
 | member | `POST /workspaces` `local_dir` **outside** every root | 400 | member-safe source validation |
 | member | `POST /workspaces` `local_dir` = `~/.ssh` (inside a too-wide root) | 400 | dotfile deny-list |
-| member | `GET/PUT/DELETE /workspaces/{id}` — **own** | 200 | `getWorkspaceForWrite` |
-| member | `GET/PUT/DELETE /workspaces/{id}` — **another member's owned** | **404** (byte-identical to missing) | `getWorkspaceForWrite`, no existence oracle |
+| member | `GET/PUT/DELETE /workspaces/{id}` — **own** | 200 | `getWorkspaceAuthorized` |
+| member | `GET/PUT/DELETE /workspaces/{id}` — **another member's owned** | **404** (byte-identical to missing) | `getWorkspaceAuthorized`, no existence oracle |
 | member | `GET /workspaces` | own owned ∪ granted operator-owned | owner-scoped list |
 | member | `PUT .../approved-egress` \| `.../denied-egress` \| `.../llm-cred` \| `.../requirements` \| `.../record` \| `.../env-as-code/write` | **403** | `requireOperator` (unchanged) |
 | member | run against **own** owned workspace | launches, mounts within root | `denyMemberRequest` short-circuited by ownership; bind-time root check |
