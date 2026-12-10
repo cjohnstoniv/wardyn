@@ -33,7 +33,7 @@ import { useGuardedNavClick } from "../../lib/use-unsaved-guard";
 // places — this nav label and the screen's own heading (governance-copy.ts's
 // GOVERNANCE.TITLE and user-types-copy.ts's USER_TYPES.TITLE each read the
 // same constant) — the way every other nav entry already works. There is no
-// second "Governance profiles" label (governance-prompt.md §7.2). Imported
+// second "Governance profiles" label (governance-prompt.md section 7.2). Imported
 // from nav-copy.ts rather than the screen's own copy module so the eager
 // sidebar doesn't drag a whole screen-only canon table into the entry chunk
 // (#498) for one string.
@@ -57,7 +57,7 @@ import { PEOPLE_PAGE } from "../wardyn/copy/people";
 import { NAV as SETTINGS_NAV } from "../../lib/unsaved-copy";
 import { isCustomTrustDomain } from "./app-shell";
 
-// Two nav sets, one per view (admin-member-modes-design.md §3, packet M-A).
+// Two nav sets, one per view (admin-member-modes-design.md section 3, packet M-A).
 // The Admin view links its own /admin/* paths so the active item follows the
 // URL; the User view links the person's own scope. Hiding is COSMETIC ONLY:
 // every route enforces its tier server-side (internal/api/routes.go), and an
@@ -72,7 +72,7 @@ export interface NavItem {
   icon: React.ElementType;
   badge?: "approvals" | "attention";
   // Which admin tier the item belongs to, when only one: a security admin's
-  // nav shows only what that tier can write or read org-wide (§2.1).
+  // nav shows only what that tier can write or read org-wide (section 2.1).
   // Secrets and Recordings are super-only; Getting started and Settings are the super
   // admin's own pages (a security admin has neither).
   tier?: "super" | "security";
@@ -97,7 +97,7 @@ export const ADMIN_NAV: NavItem[] = [
   { to: "/admin/runners", label: RUNNERS_NAV_TITLE, icon: Laptop, group: "setup" },
   // User drives: grants and preview (securityOps server-side), so both admin tiers see it.
   { to: "/admin/drives", label: DRIVES_NAV_TITLE, icon: HardDrive, group: "setup" },
-  // Images: pre-wrapped images are added and checked there (securityOps server-side, design final §3).
+  // Images: pre-wrapped images are added and checked there (securityOps server-side, design final, section 3).
   { to: "/admin/images", label: "Images", icon: Container, group: "setup" },
   // Providers and Components are opened only from Settings' cards and have no entry of their own.
   { to: "/admin/setup", label: "Getting started", icon: Compass, tier: "super", group: "setup" },

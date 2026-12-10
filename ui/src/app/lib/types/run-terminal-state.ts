@@ -3,19 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { AgentRun, RunState } from "./runs";
-
-// Terminal run states: the run has finished and can no longer be killed.
-// Mirrors the backend terminal guard in internal/api/runs.go. COMPLETED is the
-// terminal-success state (agent exited 0) and MUST be included — omitting it
-// left the Kill button enabled on finished runs (the backend then 409s).
-export const TERMINAL_RUN_STATES: readonly RunState[] = [
-  "COMPLETED",
-  "STOPPED",
-  "ARCHIVED",
-  "FAILED",
-  "KILLED",
-];
+import { TERMINAL_RUN_STATES, type AgentRun, type RunState } from "./runs";
 
 export function isTerminalRunState(state: RunState): boolean {
   return (TERMINAL_RUN_STATES as readonly string[]).includes(state as string);

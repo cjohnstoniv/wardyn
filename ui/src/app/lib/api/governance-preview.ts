@@ -13,7 +13,7 @@ import type { GovernanceUnit } from "./governance";
 //
 // The console renders those strings VERBATIM, in response order — they are the
 // server's own prose, more specific than any frozen sentence could be
-// (governance-prompt.md §7.4).
+// (governance-prompt.md section 7.4).
 export interface GovernanceUnitWrite {
   unit: GovernanceUnit;
   warnings: string[];

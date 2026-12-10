@@ -137,7 +137,7 @@ export function RequireSetup({ status }: { status: SetupStatus | null }) {
   // below still enforces itself server-side, and the shell says why the console
   // looks empty.
   //
-  // This <Outlet/> is NOT the hole V1-D3 closed: AppShell renders no route at all
+  // This <Outlet/> is NOT the hole an earlier fix closed: AppShell renders no route at all
   // while the identity is settled-but-unknown, so nothing downstream of here
   // paints. Declining to gate stays right for the reason above — bouncing an
   // unknown human into the ADMIN funnel would be a worse lie than showing them

@@ -27,9 +27,12 @@ import type { ExtraContainer, RunUsage } from "./run-usage";
 
 export type { RunAttention, ReviveResult, RunProxyRelease, AdminProxyWindowResult, AdminRestartResponse } from "./run-admin-results";
 export type { RunFileStat, RunFilesResult, RunResources } from "./run-evidence-reads";
-export { TERMINAL_RUN_STATES, isTerminalRunState, runHeadline } from "./run-terminal-state";
+export { isTerminalRunState, runHeadline } from "./run-terminal-state";
 export type { RunOverridesDiff, PolicyProvenance } from "./run-policy-parts";
 export type { ExtraContainer, RunUsage } from "./run-usage";
+
+// Terminal run states (finished, no longer killable; mirrors internal/api/runs.go). COMPLETED, the exit-0 state, MUST be listed or Kill stays enabled on finished runs.
+export const TERMINAL_RUN_STATES: readonly RunState[] = ["COMPLETED", "STOPPED", "ARCHIVED", "FAILED", "KILLED"];
 
 // The backend emits dotted agent ids like "claude-code" / "codex-cli".
 // Older mock data used "claude_code" / "codex". Keep the union open

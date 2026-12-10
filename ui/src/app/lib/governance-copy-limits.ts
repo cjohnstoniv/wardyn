@@ -13,7 +13,7 @@ export const LIMITS_CHIP = {
   AUTONOMY: (label: string) => `Autonomy: ${label} at the strictest`,
   // #2111/#2506: the limits the list had no chip for, so a profile bounding only
   // one of them no longer reads "None". New wording (the editor shows these four
-  // as mono wire keys); frozen in governance-prompt.md §7.11, awaiting approval.
+  // as mono wire keys); frozen in governance-prompt.md section 7.11, awaiting approval.
   UI_APPS: "Deny UI apps",
   PLACEMENT: (placement: string) => `No ${placement} runs`,
   CPU: "Max CPU (millicores)",
@@ -23,7 +23,7 @@ export const LIMITS_CHIP = {
 } as const;
 
 // RL-14 (0.8, #579) — the profile editor's Run limits section
-// (long-holds-design.md rev 4 §2.2/§6, long-holds-packet.html "Run limits for
+// (long-holds-design.md rev 4 sections 2.2 and 6, long-holds-packet.html "Run limits for
 // a user type"). Transcribed from the mock packet, the same way RUBRIC above
 // is: the packet lives in a scratchpad, not docs/, so these are pinned
 // directly in governance-copy.test.ts rather than parsed out of a doc.

@@ -16,6 +16,7 @@ describe("Governance components render no copy of their own", () => {
   expectNoOwnCopy("src/app/components/screens/governance", [
     "governance-screen.tsx",
     "profile-editor.tsx",
+    "profile-editor-limit-rows.tsx",
     "profile-rubric.tsx",
     "profile-overlay.tsx",
     "assignments.tsx",
