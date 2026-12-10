@@ -20,19 +20,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// Phase b — the captured AWS SSO session, injected proxy-side instead of
-// written into the sandbox.
+// Phase b: the captured AWS SSO session, injected proxy-side instead of written
+// into the sandbox.
 //
 // `portal.sso.<region>` GetRoleCredentials is `authtype:none` (unsigned), so a
 // MITM can set the `x-amz-sso_bearer_token` header without the sandbox ever
-// holding the token — exactly the Bedrock BEARER shape one file over
-// (authorBedrockBearerInjection, runs_dispatch_llm.go), which this is a copy of.
-// bedrockSSOAuth stages an inert placeholder in the sandbox's token cache;
-// this file authors the grant and the MITM entry that make the wire work.
+// holding the token: the Bedrock BEARER shape of authorBedrockBearerInjection
+// (runs_dispatch_llm.go), which this copies. bedrockSSOAuth stages an inert
+// placeholder in the sandbox's token cache; this file authors the grant and the
+// MITM entry that make the wire work.
 //
-// Everything security-relevant about the lane is decided HERE, at dispatch,
-// because dispatch is the only moment at which the run's credential scope is
-// still the one the operator's roster meant. See the snapshot below.
+// Everything security-relevant is decided HERE, at dispatch, the only moment the
+// run's credential scope is still the one the operator's roster meant.
 
 // awsSSOProxyInjectDefaultOn is the DEFAULT of the kill switch
 // WARDYN_AWS_SSO_PROXY_INJECT.
@@ -103,25 +102,17 @@ const awsSSOInjectHeader = "x-amz-sso_bearer_token"
 const awsSSOGrantTTLSeconds = 3600
 
 // awsSSOScopeSnapshot is the IMMUTABLE credential scope this run was dispatched
-// with — invariant I3, and the fix for a real substitution hole.
+// with.
 //
-// A resolve happens MID-RUN, minutes or hours after dispatch, so a scope
-// derived from the live configuration at call time could read a different
-// principal's blob than the one dispatch chose — a credential silently
-// changing principal under a running agent, with every existing guard green,
-// because every existing guard asks about the run and not about the
-// credential's identity.
-//
-// So the grant carries this snapshot, authored here, and resolveAWSSSOInjection
-// re-derives the scope from the live roster and requires EQUALITY on every
-// field. Drift is a 403, fail closed, never a different credential. The general
-// rule it makes concrete: a recovery event may refresh credential MATERIAL; it
-// must never re-authorize the operation against a different principal, source,
-// mechanism, account, role, region or host.
-//
-// It is a SNAPSHOT of facts, not a capability: naming a field here grants
-// nothing, because every field must still equal what the roster says at resolve
-// time and the per_user owner must still equal the run token's own claims.Sub.
+// A resolve happens mid-run, so a scope derived from the live configuration
+// could read a different principal's blob than dispatch chose, with every guard
+// green (they ask about the run, not the credential's identity). So the grant
+// carries this snapshot and resolveAWSSSOInjection re-derives the scope from the live roster and requires
+// EQUALITY on every field: drift is a 403, fail closed, never a different
+// credential. A recovery event may refresh credential MATERIAL; it must never
+// re-authorize against a different principal, source, mechanism, account, role,
+// region or host. Naming a field here grants nothing: each must still equal the
+// roster at resolve time, and the per_user owner the run token's own claims.Sub.
 type awsSSOScopeSnapshot struct {
 	OwnerSubject     string `json:"owner_subject"`
 	CredentialSource string `json:"credential_source"`
@@ -143,20 +134,14 @@ type awsSSOScopeSnapshot struct {
 // ssoPortalMITMEntry is the ONE spelling of a Phase-B TLS-MITM entry, and the
 // only place the upstream SCHEME is decided.
 //
-// Bare "host:port" — today's format, byte-for-byte — for a real portal, which
-// is every deployment that has not set WARDYN_AWS_SSO_ENDPOINT_OVERRIDE. An
-// "http://" prefix only when the operator pointed the override at a PLAIN-HTTP
-// server, which is the SSO fake and already refuses to boot without
-// WARDYN_ALLOW_TEST_ENDPOINTS.
-//
-// The prefix is not cosmetic: the proxy TERMINATES this tunnel because Phase B's
-// sandbox holds a placeholder rather than a credential, so the request has to be
-// visible for the real token to be substituted. Terminating and then dialling
-// the origin in TLS — which is what a hard-coded https did — means every CONNECT
-// to a plain-HTTP portal ends in builtin:dial-failed and a 502, so no role
-// credentials ever reach the sandbox and every model call starves. NOT
-// terminating is not the alternative: a blind tunnel carries the placeholder
-// through untouched, which is Phase B not happening at all.
+// Bare "host:port" for a real portal (no WARDYN_AWS_SSO_ENDPOINT_OVERRIDE). An
+// "http://" prefix only when the override points at a PLAIN-HTTP server (the SSO
+// fake, which already refuses to boot without WARDYN_ALLOW_TEST_ENDPOINTS).
+// The prefix is not cosmetic: the proxy terminates this tunnel so the real token
+// can replace the placeholder. Terminating and then dialling a plain-HTTP origin
+// in TLS ends every CONNECT in builtin:dial-failed (502) and starves every model
+// call; not terminating carries the placeholder through, which is Phase B not
+// happening at all.
 func ssoPortalMITMEntry(ssoRegion, endpointOverride string) string {
 	entry := net.JoinHostPort(ssoPortalHost(ssoRegion, endpointOverride), ssoPortalPort(endpointOverride))
 	if u, err := url.Parse(endpointOverride); err == nil && strings.EqualFold(u.Scheme, "http") {
@@ -170,15 +155,13 @@ func ssoPortalMITMEntry(ssoRegion, endpointOverride string) string {
 // token into that run's own portal.sso host, and marks that host TLS-MITM
 // eligible for THIS run. Returns the updated injections and the MITM host list;
 // ok=false means the grant write failed, the run was marked FAILED (CAS from
-// STARTING), and dispatch must stop — authorBedrockBearerInjection's contract,
-// deliberately identical.
+// STARTING), and dispatch must stop, as authorBedrockBearerInjection.
 //
 // The injection SCOPE's host is BARE (buildInjector keys byHost verbatim); the
-// MITM-eligibility entry is host:PORT (net.JoinHostPort), because a bare MITM
-// entry is ANY-PORT in the proxy and an agent that can reach the portal host at
-// all could otherwise CONNECT to it on a port nobody configured and have that
-// tunnel terminated with the Wardyn leaf and the operator's SSO session injected
-// onto whatever answered there.
+// MITM entry is host:PORT (net.JoinHostPort), because a bare MITM entry is
+// ANY-PORT in the proxy, so an agent reaching the portal host could CONNECT on
+// an unconfigured port and have the tunnel terminated with the Wardyn leaf and
+// the operator's SSO session injected onto whatever answered.
 func (s *Server) authorBedrockSSOInjection(ctx context.Context, run types.AgentRun, t llmTransport,
 	sso awsSSOScope, injections []runner.InjectionGrant,
 ) ([]runner.InjectionGrant, []string, *proxy.AWSSigV4Config, bool) {
@@ -235,34 +218,18 @@ func (s *Server) authorAWSSSOGrant(ctx context.Context, run types.AgentRun, sn a
 		// carrying Wardyn's own sentence instead of a bare AWS 401 the person
 		// cannot act on.
 		"require_tls": s.cfg.AWSSSOEndpointOverride == "",
-		// The path pin. The injected session may ride exactly ONE
-		// request: the GetRoleCredentials for the account and role this run was
-		// dispatched with. Everything else the sandbox sends to the portal host —
-		// `POST /logout`, which AWS documents as invalidating the owner's
-		// server-side sign-in session for every run they have; a
-		// GetRoleCredentials naming some other account or role the session holds;
-		// /assignment/* — is forwarded WITHOUT the header and answered by AWS as
-		// an unauthenticated call. Nothing Wardyn holds is exposed either way.
-		//
-		// A sandbox-resident token cannot do this: its reach would be the
-		// agent's. Proxy-side injection is the first point at which
-		// the admin-asserted pair becomes an ENFORCED one.
-		//
-		// The pin is always on. A blob carrying neither field cannot leave the
-		// rule unpinned: the upload refuses a blob missing either
-		// (awsSSOBlob.missingFields, ssotoken.go — account_id and role_name are
-		// required fields, and a short capture is refused as blob_shape), so a
-		// STORED session always carries the pair and awsSSOPinQuery always
-		// answers one. pin_path is authored unconditionally besides, and
-		// InjectionRule.Pinned() reads PinPath (or PinRoutes) — so the rule is pinned
-		// whatever the query turns out to be. The nil arm in awsSSOPinQuery is a
-		// fail-safe for a shape the upload door does not admit, not a supported
-		// configuration.
-		//
-		// The pair is the SNAPSHOT's, which is the same blob the sandbox's own
-		// ~/.aws/config is generated from (awsSSOConfigFileContents, one call
-		// apart), so it is byte-for-byte what the SDK will ask for — on a roster
-		// row that pins account/role AND on one that does not.
+		// The path pin. The injected session may ride exactly ONE request: the
+		// GetRoleCredentials for the account and role this run was dispatched with.
+		// Everything else the sandbox sends to the portal host (`POST /logout`,
+		// which AWS documents as invalidating the owner's sign-in session for every
+		// run they have; another account or role's GetRoleCredentials;
+		// /assignment/*) goes WITHOUT the header and is answered as unauthenticated.
+		// Only proxy-side injection makes the admin-asserted pair an ENFORCED one.
+		// The pin is always on: the upload refuses a blob missing account_id or
+		// role_name (awsSSOBlob.missingFields, ssotoken.go, blob_shape), so awsSSOPinQuery
+		// always answers a pair, and pin_path is authored unconditionally besides
+		// (InjectionRule.Pinned() reads PinPath). The nil arm there is a fail-safe.
+		// The pair is the SNAPSHOT's, the blob the sandbox's ~/.aws/config comes from.
 		"pin_path":  awsSSORoleCredentialsPath,
 		"pin_query": awsSSOPinQuery(sn.SSOAccountID, sn.SSORoleName),
 	})

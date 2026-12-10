@@ -39,25 +39,16 @@ type permissionsResponse struct {
 	Enforcement map[string]bool `json:"enforcement"`
 }
 
-// grantView is a stored grant plus ONE derived bit: whether its value is a
-// value the resolver can never be asked about, so the Permissions screen stops
-// rendering a rule that protects nothing as if it were active.
+// grantView is a stored grant plus ONE derived bit: whether its value is one the
+// resolver can never be asked about, so the Permissions screen stops rendering a
+// rule that protects nothing as if it were active. A strict SUPERSET of
+// types.CapabilityGrant (`inert` is omitempty), so existing clients are unchanged.
 //
-// A strict SUPERSET of types.CapabilityGrant — every field an existing client
-// decodes is still there and `inert` is omitempty, so the console, pkg/client
-// and the CLI keep working byte for byte and a client that wants the signal
-// reads one more key.
-//
-// Why it exists. capability_grants shipped in v0.6.0 and the per-kind value
-// rule (canonicalGrantValue) is a WRITE-boundary rule, so every non-canonical
-// row written before it — an uppercase workspace uuid, an uppercase secret
-// name, a free-text value where a uuid was meant — survives the upgrade
-// unchanged and keeps rendering as an active DENY that has never once fired.
-// The upgrade cannot safely rewrite them (a normalizing migration would make an
-// inert ALLOW start granting, unreviewed, at boot), and it must not silently
-// drop them either. So it SAYS SO, at the surface where an operator is looking
-// at the row, and re-saving it through POST /permissions/grants canonicalizes
-// it or refuses it by name.
+// canonicalGrantValue is a WRITE-boundary rule, so a non-canonical row from before
+// it survives an upgrade as an active DENY that never fires. The upgrade cannot
+// rewrite them (an inert ALLOW would start granting, unreviewed, at boot) nor
+// silently drop them, so it says so on the row; re-saving through POST
+// /permissions/grants canonicalizes it or refuses it by name.
 type grantView struct {
 	types.CapabilityGrant
 	Inert bool `json:"inert,omitempty"`
@@ -310,65 +301,18 @@ func validateCapabilityGrant(g *types.CapabilityGrant) error {
 	return nil
 }
 
-// canonicalGrantValue is the ONE per-kind rule for a capability grant VALUE: it
-// returns the exact string the resolver will be asked to match, or an error
-// when the given value can never match anything at all.
-//
-// Two callers, which is the point. validateCapabilityGrant applies it at the
-// write boundary, and handleGetPermissions asks it about a STORED row to mark
-// the rows an older Wardyn accepted before this rule existed (grantView.Inert).
-// A row is inert exactly when this function refuses it or would have stored
-// something else — so the marker cannot drift from the rule, and a new kind
-// gets both behaviours from one place.
-//
-// Per kind, and each arm states what the resolver is actually asked about:
-//
-//   - egress_host: the proxy's own entry grammar (proxy.ValidDomainEntry), the
-//     same check every allowed_domains ingest runs, with a ":port" stored as
-//     its host (the resolver ignores the port). Without it "*example.com"
-//     stored fine and then covered "evilexample.com" (entryCoversAny is a bare
-//     suffix test), and a mid-label or URL-shaped value stored as a row that can
-//     never match — a deny that protects nothing.
-//
-//   - workspace and policy: uuid.Parse, stored as .String(). The resolver compares
-//     capValueMatches' `grantValue == want` against uuid.UUID.String(), which is
-//     always canonical lowercase-hyphenated, so all four alternative spellings
-//     uuid.Parse accepts were stored 201-Created, rendered as an active DENY,
-//     and matched nothing. CANONICALIZED rather than refused, because an admin
-//     who pastes a braced id from a tool means the workspace — and folding also
-//     collapses five spellings onto one natural key instead of five rows each
-//     claiming to govern the same workspace. A value uuid.Parse cannot read at
-//     all IS refused: it can never name a workspace.
-//
-//   - secret, integration and workspace_provider: LOWERCASED, then held to the
-//     grammar their own rows are held to (secretNameRE, integrationRefRE — both
-//     lowercase-only; a git provider row's id is validated by integrationRefRE
-//     too, in validateWorkspaceProviders, so the two spellings cannot drift).
-//     secrets.go cannot store an uppercase name at all, so an uppercase
-//     capSecret DENY would be byte-for-byte the same inert row the workspace
-//     arm exists to prevent, and folding can only ever make the grant match
-//     the row the author meant. The ASCII guard runs BEFORE the fold, the
-//     same order types.CanonicalUserSubject and types.CanonicalGroupSubject
-//     use: a non-ASCII value can never name one of these rows, and folding first would
-//     let U+212A land on an ASCII name the author never typed.
-//
-//   - feature: LOWERCASED (ASCII guard first, as above), then held to the
-//     closed featureValues set. The mint doors and componentAttachRefusal ask
-//     about exactly those strings, so any other value is a row that can never
-//     match — a deny that turns nothing off. (validateCapabilityGrant still
-//     stores an ALLOW of a well-formed unknown name: stagedFeatureAllow.)
-//
-//   - agent and image: STORED VERBATIM (an image may also be a registry prefix
-//     ending in "/*", validated by imagePrefixGrant), and that is a decision rather than an
-//     omission. An agent id is not held to a closed catalog at the run boundary
-//     (a BYOA run names its own), and an image ref's tag may legitimately carry
-//     uppercase, so neither vocabulary is provably narrower than what is typed
-//     — folding them would be this function inventing a canonical form the
-//     resolver does not use.
-//
-// The "*" wildcard is this table's own spelling for "every value of this kind"
-// (capValueMatches short-circuits on it), not a value of any kind, so it is
-// exempt everywhere.
+// canonicalGrantValue is the ONE per-kind rule for a capability grant VALUE: the
+// string the resolver is asked to match, or an error when it can never match.
+// validateCapabilityGrant applies it at write and handleGetPermissions asks it of
+// STORED rows (grantView.Inert), so the marker cannot drift from the rule.
+//   - egress_host: proxy.ValidDomainEntry; ":port" is stored as its host.
+//   - workspace, policy: uuid.Parse, stored as .String() (capValueMatches
+//     compares that); unreadable is refused, other spellings are folded.
+//   - secret, integration, workspace_provider: lowercased, then secretNameRE /
+//     integrationRefRE; the ASCII guard runs BEFORE the fold, so U+212A cannot
+//     land on an ASCII name. feature: the same fold, then the closed
+//     featureValues set (an unknown ALLOW is stored: stagedFeatureAllow).
+//   - agent, image: verbatim. "*" means every value (capValueMatches), exempt.
 func canonicalGrantValue(capability, value string) (string, error) {
 	v := strings.TrimSpace(value)
 	if v == "" {
@@ -532,22 +476,18 @@ func (s *Server) handleDeleteCapabilityGrant(w http.ResponseWriter, r *http.Requ
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// handlePutCapabilityEnforcement replaces the WHOLE per-kind switch map — the
-// body is exactly the JSON shape GetCapabilityEnforcement returns, and
-// PutCapabilityEnforcement's own doc explains why omitting a key is a real
-// "turn it off": absent == not enforced everywhere else this state is read.
-// Every key must be one of the four known kinds — validated here rather than
-// left inert, matching the closed-kind write-boundary rule the grant handler
-// above already applies. securityOps (routes.go); its own table, never
-// SiteConfig, so a stale client round-tripping an older document can never
-// silently disable this (see migration 0042's comment).
+// handlePutCapabilityEnforcement replaces the WHOLE per-kind switch map: the body
+// is the JSON GetCapabilityEnforcement returns, and omitting a key really turns
+// it off (absent == not enforced everywhere this state is read; see
+// PutCapabilityEnforcement). Every key must be one of the four known kinds,
+// validated here as the grant handler's closed-kind rule does. securityOps
+// (routes.go); its own table, never SiteConfig, so a stale client round-tripping
+// an older document cannot silently disable it (migration 0042).
 //
-// If-Match (etag.go) is optional optimistic concurrency on top of this
-// whole-map replace: an absent header behaves exactly as before, a present
-// one that no longer matches GET /permissions's current Enforcement ETag is
-// refused with 412 before the write reaches the store. the
-// capability-enforcement lock (locks.go) makes the check-then-write atomic
-// against a second overlapping PUT on any replica.
+// If-Match (etag.go) is optional optimistic concurrency: absent behaves as
+// before, a present one that no longer matches GET /permissions's Enforcement
+// ETag is refused 412 before the store write. The capability-enforcement lock
+// (locks.go) makes check-then-write atomic across replicas.
 func (s *Server) handlePutCapabilityEnforcement(w http.ResponseWriter, r *http.Request) {
 	mode, ok := s.governanceWriteMode(w, r)
 	if !ok {

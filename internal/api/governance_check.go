@@ -29,28 +29,18 @@ import (
 // dozen claims a real token carries.
 const maxGovernancePreviewClaims = 256
 
-// governancePreviewRequest is POST /governance/check's body: the SAME two
-// claim lists ListMembershipsFor itself takes, so this endpoint has
-// nothing to derive and nothing to re-order.
+// governancePreviewRequest is POST /governance/check's body: the same two
+// claim lists ListMembershipsFor takes, so nothing is derived or re-ordered.
 //
-// The ambiguity, and how this endpoint treats it. The console's preview field
-// is one kind-LESS claims box (the People step's own, PREVIEW.FIELD_CLAIMS) —
-// a pasted line may be a sign-in subject, an email, or a group, and the wire
-// cannot tell. So the console sends EVERY typed claim in BOTH lists, and this
-// endpoint offers each to both tiers exactly as given. That is the same shape
-// POST /access/preview already takes ({roles: lines, groups: lines}), and it is
-// honest because the response says which tier matched: matched_tier names the
-// row that won, which is what the console renders ("matched by a group
-// assignment"). An answer that could only have come from a group assignment
-// says so, and one that could only have come from a user assignment says that.
+// The console's preview box is one kind-less claims field, so a pasted line
+// may be a subject, an email or a group and the wire cannot tell. The console
+// sends every typed claim in both lists and this endpoint offers each to both
+// tiers as given; matched_tier says which row won, as POST /access/preview does.
 //
-// What this endpoint deliberately does NOT do is inspect the SHAPE of a claim.
-// There is no "@ makes it an email" rule here, because that would be a second
-// opinion about identity living beside the resolver's. Within the user tier the
-// resolver ranks by array_position — the caller's own ordering IS the
-// precedence — so the console sends user_subjects in the order capabilitySubjects
-// would build them (sign-in subject before email), and the ranking stays the
-// SQL's.
+// The endpoint never inspects a claim's shape (no "@ means email" rule): that
+// would be a second opinion about identity beside the resolver's. Within the
+// user tier the caller's order is the precedence (array_position), so the
+// console sends user_subjects in capabilitySubjects order, subject before email.
 type governancePreviewRequest struct {
 	UserSubjects []string `json:"user_subjects,omitempty"`
 	Groups       []string `json:"groups,omitempty"`
@@ -64,16 +54,13 @@ type governancePreviewRequest struct {
 // governancePreviewResponse names the profile that would bind a principal
 // presenting those claims, and the TIER of the assignment that won.
 //
-// Every field is omitempty, so the answer for "no assignment matched" names
-// no unit (the check adds contexts, dormant and effective to every answer; a
-// person no membership places has the Default unit as their home context).
-// That is the same additive/absent doctrine
-// defaultPolicyResponse.GovernanceUnitName follows: an
-// absent key already decodes as "no profile" in the TS mirror, while "" would
-// be a value the console then has to special-case.
+// Every field is omitempty, so "no assignment matched" names no unit (the
+// check adds contexts, dormant and effective to every answer). That follows
+// defaultPolicyResponse.GovernanceUnitName: an absent key already decodes as
+// "no profile" in the TS mirror, while "" would need special-casing there.
 //
-// ProfileID uses `omitzero`, not `omitempty`: uuid.UUID is an ARRAY type, and
-// omitempty never elides one — the nil uuid would ship as "00000000-…" on
+// ProfileID uses `omitzero`, not `omitempty`: uuid.UUID is an array type that
+// omitempty never elides, so the nil uuid would ship as "00000000-..." on
 // exactly the answer that has no profile.
 type governancePreviewResponse struct {
 	UnitID      uuid.UUID                   `json:"unit_id,omitzero"`
@@ -81,28 +68,18 @@ type governancePreviewResponse struct {
 	MatchedTier types.CapabilitySubjectType `json:"matched_tier,omitempty"`
 }
 
-// handleGovernanceCheck answers "which unit would bind a principal
-// carrying these claims, with no unit asked for" by running THE selection — the identical
-// selectContext call effectiveCeiling makes on the enforcement path (the home context).
-// securityOps (routes.go).
+// handleGovernanceCheck answers "which unit would bind a principal carrying
+// these claims, with no unit asked for" by making the identical selectContext
+// call effectiveCeiling makes on the enforcement path. securityOps (routes.go).
+// That single call is the point: the ranking (tier, sub-over-email, priority
+// DESC, name ASC) must exist once, as the indexed read in
+// internal/store/governance.go, with no ORDER BY in Go or TS. A preview that
+// drifts from enforcement is confidently wrong when an admin judges a ceiling.
 //
-// That single call is the whole point: the ranking order — tier,
-// sub-over-email, priority DESC, name ASC — must not be re-implemented
-// anywhere else. A
-// second implementation of the precedence rule is a second implementation of
-// the answer, and a preview that drifts from enforcement is worse than no
-// preview: it is confidently wrong at the moment an admin is deciding whether a
-// ceiling is right. So there is no ORDER BY in Go here and none in TS; the
-// ranking exists once, as the indexed read in internal/store/governance.go.
-//
-// Not audited, for the reason handleDirectorySearch states about searches: this
-// is typed into, mints nothing and changes nothing, and a row per keystroke
-// would turn the append-only log into a record of every claim an admin tried.
-//
-// ErrNotFound is a RESULT, not a failure — the absent-row doctrine, answered as
-// an answer that names no unit. Only a real store failure is a 500, and it must be: a
-// preview that silently reported "no assignment matches" on a database hiccup
-// would tell an admin their profile does not bind someone it does.
+// Not audited, as handleDirectorySearch: it changes nothing, and a row per
+// keystroke would bury the append-only log. ErrNotFound is a result (no unit
+// named); only a real store failure is a 500, so a hiccup never reads as
+// "no assignment matches".
 func (s *Server) handleGovernanceCheck(w http.ResponseWriter, r *http.Request) {
 	var req governancePreviewRequest
 	if !decodeStrict(w, r, &req) {
@@ -446,23 +423,16 @@ func contextWalls(deployment, base, c governanceCeiling, b types.Boundary, tier 
 }
 
 // normalizeGovernancePreviewClaims lowercases, trims and de-duplicates one
-// claim list, preserving ORDER — which matters, because order is the user
-// tier's tie-break (array_position).
+// claim list, preserving ORDER, which is the user tier's tie-break
+// (array_position).
 //
-// User subjects only. The normalization is not a nicety: assignments are stored
-// lowercased (validateGovernanceMembership) and the enforcement path's user
-// input arrives already folded — capabilitySubjects lowercases the sub and the
-// email. A preview that skipped it would answer "no assignment matches" for a
-// claim typed `Eng` against a row the real run matches, which is the drift this
-// endpoint exists to remove.
-//
-// Neither half is a plain ToLower. It is the whole rule for an ASCII subject only: strings.ToLower is
-// a UNICODE fold, so U+212A becomes ASCII 'k' and U+0130 becomes 'i', and a
-// preview claim typed in either spelling would answer for a DIFFERENT human's
-// row than the run resolves. Both halves therefore ask the match surface's own
-// canonicalizer — users through types.CanonicalUserSubject (the same function
-// capabilitySubjects and the two write boundaries use), groups through
-// normalizeGovernancePreviewGroups below (types.CanonicalGroupSubject).
+// User subjects only. Assignments are stored lowercased
+// (validateGovernanceMembership) and enforcement input arrives already folded
+// (capabilitySubjects), so skipping this would answer "no assignment matches"
+// for a claim typed `Eng` that the real run matches. It is not a plain ToLower: strings.ToLower is a Unicode fold (U+212A becomes
+// 'k', U+0130 becomes 'i') and would answer for a different human's row than the
+// run resolves. Users go through types.CanonicalUserSubject, as capabilitySubjects
+// and the write boundaries do; groups through normalizeGovernancePreviewGroups.
 func normalizeGovernancePreviewClaims(in []string, field string) ([]string, string) {
 	if len(in) > maxGovernancePreviewClaims {
 		return nil, fmt.Sprintf("%s: at most %d claims", field, maxGovernancePreviewClaims)
@@ -476,30 +446,18 @@ func normalizeGovernancePreviewClaims(in []string, field string) ([]string, stri
 	return out, ""
 }
 
-// normalizeGovernancePreviewGroups is the GROUP half, and it calls the snapshot's
-// own normalizer rather than restating it.
+// normalizeGovernancePreviewGroups is the GROUP half; it calls the snapshot's
+// own normalizer (types.CanonicalGroupSubject) rather than restating it.
 //
-// The divergence this closes. The preview answers one question — "which profile
-// would bind a principal presenting this claim" — and there has to be one
-// answer. A plain ToLower with no ASCII guard FOLDS: U+212A KELVIN SIGN becomes
-// ASCII 'k', so a crafted "Kubernetes-admins" normalized onto the real,
-// operator-authored group "kubernetes-admins" and the endpoint reported that the
-// profile BINDS it. The enforcement path refuses the same claim outright
-// (CanonicalGroupSubject ok=false), drops it from the snapshot and stamps the
-// snapshot truncated. Preview said yes; enforcement said no.
+// A plain ToLower folds U+212A KELVIN SIGN to 'k', so "Kubernetes-admins" matched
+// the real group "kubernetes-admins" while enforcement refuses the claim
+// (ok=false) and drops it. It is dropped here too, not a 400, so preview and
+// login agree. The count cap and de-duplication match the user half.
 //
-// Dropped, not refused with a 400, because dropping is exactly what the
-// enforcement path does with the same claim — a preview that 400s where a login
-// silently drops would be a second, different answer rather than the same one.
-// The count cap and the de-duplication stay identical to the user half.
-//
-// Residual, named rather than hidden: enforcement ALSO stamps the snapshot
-// truncated when it drops a group, and a truncated snapshot makes
-// effectiveCeiling answer errGroupsSnapshotStale (403) for that member whenever
-// a group-tier assignment exists. The preview has no field for "and this claim
-// would make your snapshot incomplete", so it reports the dropped claim as
-// simply unmatched. That is strictly closer to enforcement than the fold was,
-// and the gap is filed rather than invented as a new response field here.
+// Residual: enforcement also stamps the snapshot truncated on a drop, so
+// effectiveCeiling answers errGroupsSnapshotStale (403) when a group-tier
+// assignment exists. The preview has no field for that and reports the claim as
+// unmatched, which is closer to enforcement than the fold was.
 func normalizeGovernancePreviewGroups(in []string) ([]string, string) {
 	if len(in) > maxGovernancePreviewClaims {
 		return nil, fmt.Sprintf("groups: at most %d claims", maxGovernancePreviewClaims)

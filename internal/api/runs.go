@@ -74,19 +74,17 @@ func parseConfinementClass(s string) (types.ConfinementClass, bool) {
 }
 
 // warnWorkspaceCollision returns an advisory (never-blocking) warning when
-// another non-terminal run already operates on workspacePath — two independent
-// agents sharing a host directory could interfere — and records a collision
-// audit event. Best-effort: an empty path, a store list error, or no collision
-// yields no warning and the run still launches.
+// another non-terminal run already operates on workspacePath (two agents sharing
+// a host directory could interfere) and records a collision audit event.
+// Best-effort: an empty path, a store list error or no collision yields no
+// warning and the run still launches.
 //
-// The read is the question, not the whole table: the predicate is two
-// columns, and Postgres can answer it with a WHERE (ActiveRunsAtPathReader)
-// rather than a Seq Scan plus a full sort of agent_runs on EVERY run create,
-// over a table nothing prunes and no retention policy bounds, to produce a
-// sentence that is usually not printed. The in-Go fallback below exists for
-// the test doubles that are not PG: the answer is identical either way, which
-// is what makes an unconditional fallback safe here and not on the
-// ownership-scoped list.
+// The read is the question, not the whole table: the predicate is two columns,
+// and Postgres answers it with a WHERE (ActiveRunsAtPathReader) instead of a Seq
+// Scan plus full sort of agent_runs on every run create. The in-Go fallback is
+// for test doubles that are not PG; the answer is identical either way, which is
+// what makes an unconditional fallback safe here and not on the ownership-scoped
+// list.
 func (s *Server) warnWorkspaceCollision(r *http.Request, runID uuid.UUID, workspacePath string) []string {
 	if workspacePath == "" {
 		return nil
@@ -309,20 +307,16 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 
 	// From here on a run row exists, so no early return may simply answer and
 	// walk away: the row is PENDING, the identity minted above is live, and
-	// nothing downstream will notice — finalizeUndispatchedRuns only reaps it
-	// after undispatchedGrace. Every post-CreateRun early return goes
-	// through abort, which is the same compensation launchRecordRun's own
-	// abort() has made (workspace_run_launch.go, pinned by
+	// finalizeUndispatchedRuns only reaps it after undispatchedGrace. Every
+	// post-CreateRun early return goes through abort, the same compensation
+	// launchRecordRun's abort() makes (workspace_run_launch.go, pinned by
 	// TestLaunchRecordRun_CreateGrantFailureFinalizesRun).
 	//
-	// WithoutCancel lives INSIDE the closure, not at the client-disconnect
-	// detach further down: the compensator runs on the REQUEST's context, and a
-	// 500 is very often being answered to a client that has already gone — its
-	// cancelled ctx cannot write the FAILED state the compensator exists to
-	// write, so the run would strand PENDING with un-revoked credentials on
-	// exactly the path this closure exists for. Detaching here and again below
-	// is harmless (WithoutCancel of a detached ctx is a no-op in effect) and
-	// keeps the two concerns independent.
+	// WithoutCancel lives INSIDE the closure, not at the client-disconnect detach
+	// further down: the compensator runs on the REQUEST's context, and a 500 is
+	// often answered to a client that has gone, whose cancelled ctx cannot write
+	// the FAILED state, stranding the run PENDING with un-revoked credentials.
+	// Detaching here and again below is harmless and keeps the concerns apart.
 	abort := s.abortHalfBuiltRun(ctx, runID, f.keep != nil)
 
 	// The kept work folder's drive, counted again at the insert: a race past the
@@ -605,22 +599,14 @@ func newRunRow(ctx context.Context, in runRowInput) types.AgentRun {
 // re-runs every admission check that seeding can invalidate. It writes its own
 // HTTP error and returns ok=false once it has responded.
 //
-// The ORDER is the whole point, and it is why these four live together rather
-// than inline among a dozen unrelated steps. Seeding can set req.Image from a
-// workspace's base_image, so the capability answer and the
-// image/devcontainer XOR must both run AFTER it — an explicit --image was
-// already checked before workspace_id was even resolved, which is exactly the
-// gap a member-owned workspace could otherwise walk through. The onboarding gate runs
-// LAST because it is the single chokepoint on the RESOLVED spec, which is what
-// makes it un-bypassable by a hand-authored stored policy.
-//
-// gate is #386's launch door (review finding F5): LAUNCH (stepSeedWorkspace
-// for foldCreate) passes true, so gitCredentialRefusal runs here TOO — over
-// spec.WorkspaceRepos, the resolved set a workspace_id, a SECOND workspace,
-// a non-first repo, a stored policy or a hand-authored inline policy all
-// fold into, which requestRepoProviderRefusals' two free-text fields alone
-// never see. Review (foldPreflight) passes false: see that gate's own doc
-// comment.
+// The ORDER is the point. Seeding can set req.Image from a workspace's
+// base_image, so the capability answer and the image/devcontainer XOR run AFTER
+// it (an explicit --image was checked before workspace_id was resolved, a gap a
+// member-owned workspace could walk through). The onboarding gate runs LAST: it
+// is the single chokepoint on the RESOLVED spec, so a stored policy cannot
+// bypass it. gate (#386) is true for LAUNCH (stepSeedWorkspace, foldCreate), so
+// gitCredentialRefusal also runs over spec.WorkspaceRepos, which every workspace,
+// repo and stored or inline policy folds into. Review (foldPreflight) passes false.
 func (s *Server) seedAndAdmitWorkspace(ctx context.Context, w http.ResponseWriter, r *http.Request, spec *types.RunPolicySpec, req *createRunRequest, gate bool) (workspaceSeed, bool) {
 	seed, refusal := s.seedAuthorizedWorkspace(ctx, r, spec, req)
 	if refusal.write(s, w, r) {
@@ -636,17 +622,14 @@ func (s *Server) seedAndAdmitWorkspace(ctx context.Context, w http.ResponseWrite
 // state in a refusal, because in both cases it ADMITTED the request.
 //
 // The first: a host the legacy `scm_hosts` list still names and no provider row
-// claims. Said ONCE here — the only run-create response with a warnings channel
-// — over all three free-text inputs rather than at each door, so one host earns
-// one sentence. The AUDIT half is not here: admitRepoSources records it at every
-// one of the ten doors, so the eight with no warnings channel are not silent.
-//
+// claims. Said once here, the only run-create response with a warnings channel,
+// over all three free-text inputs so one host earns one sentence. The AUDIT half
+// is in admitRepoSources at every one of the ten doors, so none is silent.
 // The second: an SSH clone URL carries no path, so a provider row scoped to one
-// org admitted it for the WHOLE host. Wider than the policy reads, and
-// therefore never silent.
+// org admitted it for the WHOLE host: wider than the policy reads, never silent.
 //
-// Extracted from handleCreateRun for the function-size gate; the locator list
-// is built once and read by both (neither retains it).
+// Extracted from handleCreateRun for the function-size gate; the locator list is
+// built once and read by both (neither retains it).
 func (s *Server) repoSourceWarnings(ctx context.Context, runID uuid.UUID, spec types.RunPolicySpec, req createRunRequest) []string {
 	locators := append(repoLocatorsOf(spec.WorkspaceRepos), req.Repo, req.DevcontainerRepo)
 	return append(s.legacyHostAdmissionWarnings(ctx, locators...), s.sshHostLevelWarnings(ctx, runID, locators...)...)
@@ -725,36 +708,17 @@ func (s *Server) runCreateAuditData(ctx context.Context, a runCreateAudit) map[s
 	return createData
 }
 
-// createRunAuditData assembles the run.create event's payload.
-//
-// Extracted from handleCreateRun rather than inlined, and the reason is the
-// same for all four conditional fields below: NONE of them is stored on the run
-// row, so this event is their ONLY provenance record — which makes the payload
-// a contract worth reading in one scope instead of a block interleaved with the
-// dispatch sequence.
-//
-// confinement_source ("requested"/"defaulted", from reqCC, the pre-resolution
-// request value — never re-derive it from enforced, which cannot tell a
-// defaulted class from one the caller happened to name explicitly) is what
-// makes `enforced` legible: an unspecified request's default is
-// live-probed (the strongest class the runner advertises at or above the
-// floor), so the SAME enforced value can mean "the caller asked for this" one
-// day and "this is what today's runner offered" the next if a runtime
-// disappears — the row is the one place that distinction survives.
-//
-// belowFloor (#150): the caller's own answer to whether
-// credentialConfinementAdvisory fired for this run — a stored AWS SSO
-// credential is delivered to the sandbox at DISPATCH, after `enforced` is
-// already resolved, so it is never an eligible grant and never on the run row
-// either; this event is its only provenance record too.
-//
-// mp (#527): the run's own model-provider choice, {id, kind} — the run row
-// freezes the id alone (AgentRun.ModelProviderID), so this event is the only
-// provenance for the KIND at the moment of choice, since a provider's kind
-// can change later (a kind change mints a fresh UID, #521) and the row would
-// then read a kind the id no longer has. Omitted entirely when mp.chosen is
-// false — no provider block, or a block serving no provider for this agent —
-// same as every other conditional field above.
+// createRunAuditData assembles the run.create event's payload. None of the
+// conditional fields below is stored on the run row, so this event is their
+// ONLY provenance record. confinement_source ("requested"/"defaulted", from reqCC, the pre-resolution
+// request; never re-derive it from enforced, which cannot tell a defaulted class
+// from one the caller named) makes `enforced` legible: a default is live-probed,
+// so the same value can mean "asked for" one day and "what the runner offered"
+// the next. belowFloor (#150): whether credentialConfinementAdvisory fired; a
+// stored AWS SSO credential arrives at DISPATCH, after `enforced`, so it is on
+// neither the grants nor the row. mp (#527): the {id, kind} model-provider
+// choice; the row freezes the id alone and a kind change mints a fresh UID (#521),
+// so this is the only record of the kind. Omitted when mp.chosen is false.
 func createRunAuditData(req createRunRequest, policyID *uuid.UUID, enforced types.ConfinementClass, reqCC types.ConfinementClass, jti string,
 	clampWarnings []string, autonomy types.AutonomyResolution, belowFloor bool, mp runProviderChoice,
 ) map[string]any {

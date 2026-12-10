@@ -219,22 +219,17 @@ type awsSSOBlob struct {
 	SourceRunID           string    `json:"source_run_id,omitempty"`
 }
 
-// valid reports whether a captured blob is structurally usable. This replaces
-// the Anthropic prefix guard (there is no fixed AWS token prefix); like that
-// guard it is a SHAPE check, not authentication — real validation happens on
-// first use against portal.sso.
+// valid reports whether a captured blob is structurally usable. It replaces the
+// Anthropic prefix guard (there is no fixed AWS token prefix) and, like it, is a
+// SHAPE check: real validation happens on first use against portal.sso.
 //
-// AccountID/RoleName are required, not merely nice-to-have: bedrockSSOAuth
-// serves this credential to every run on its provider the instant a blob is
-// stored, and awsSSOConfigFileContents
-// bakes account_id/role_name VERBATIM into the generated ~/.aws/config INI. A
-// blob missing either (wardyn-aws-sso's best-effort `aws sso list-accounts` /
-// list-account-roles resolution came up empty — no accounts, a timeout, a
-// malformed response) can never satisfy GetRoleCredentials, so accepting it as
-// "connected" would silently pre-empt a lane that might have actually worked.
-// Rejecting it here (before storage) means the operator sees the upload fail
-// and can re-run the login, rather than a stored-but-useless credential
-// quietly winning every later Bedrock run.
+// AccountID/RoleName are required: bedrockSSOAuth serves this credential to every
+// run on its provider the instant a blob is stored, and awsSSOConfigFileContents
+// bakes both VERBATIM into the generated ~/.aws/config. A blob missing either
+// (wardyn-aws-sso's best-effort account/role listing came up empty) can never
+// satisfy GetRoleCredentials, so accepting it as "connected" would pre-empt a
+// lane that might have worked. Rejecting before storage means the operator sees
+// the upload fail and can re-run the login.
 func (b awsSSOBlob) valid() bool { return len(b.missingFields()) == 0 }
 
 // expired reports whether the SSO access token has lapsed. A blob with a refresh
@@ -248,21 +243,17 @@ func (b awsSSOBlob) expired(now time.Time) bool { return !now.Before(b.ExpiresAt
 // this threshold (a conservative "likely expiring soon; reconnect").
 const harnessTokenAging = 11 * 30 * 24 * time.Hour
 
-// readHarnessBlob loads and parses a provider's reserved harness credential
-// blob under the ONE error discipline both harness lanes need.
+// readHarnessBlob loads and parses a provider's reserved harness credential blob
+// under the ONE error discipline both harness lanes need.
 //
 // Only secretstore.ErrNotFound means "not connected" (found=false, nil). Any
-// other store error is a genuine failure (age-key mismatch after rotation, PG
-// down, …) — it is logged and PROPAGATED so a caller never mistakes a wedged
-// store for "no credential connected" (which would flip setup status to a false
-// "LLM access not configured" for an operator who IS connected). A parse error
-// is likewise a real error.
-//
-// usable is the lane's shape check: a structurally incomplete blob reads as
-// ABSENT, never as an error, so a half-written capture can never be mistaken
-// for a usable credential. label names the credential in the log line and in
-// both error strings. st is always the operator-wide store (harness names are
-// RESERVED — secrets.go — never per-principal), so no caller scopes it by owner.
+// other store error (age-key mismatch after rotation, PG down) is logged and
+// PROPAGATED, so a wedged store never reads as "no credential connected" (a false
+// "LLM access not configured"); a parse error is likewise real. usable is the
+// lane's shape check: an incomplete blob reads as ABSENT, never an error, so a
+// half-written capture is never usable. label names the credential in the log
+// and both error strings. st is always the operator-wide store (harness names
+// are RESERVED, secrets.go), so no caller scopes it by owner.
 func readHarnessBlob[T any](ctx context.Context, st secretstore.Store, name, label string, usable func(T) bool) (T, bool, error) {
 	var zero T
 	if st == nil {
@@ -289,18 +280,16 @@ func readHarnessBlob[T any](ctx context.Context, st secretstore.Store, name, lab
 
 // readAWSSSOBlob loads the captured AWS SSO credential from the namespace scope
 // names; usable = the full shape GetRoleCredentials needs (awsSSOBlob.valid).
+// The ZERO scope is the operator namespace: what a `shared` row (or no roster)
+// resolves to, and the read from before per_user existed.
 //
-// The ZERO scope is the operator namespace — byte-for-byte the read this was
-// before per_user existed, and what a `shared` row (or no roster) resolves to.
-//
-// A PER-USER scope reads that principal's OWN row and never the operator's, and
-// the List-then-Get shape is the whole reason this is not a one-liner:
-// Store.For(owner).Get FALLS BACK to the operator's row by contract
-// (internal/secretstore/pg), so the obvious For(owner).Get would serve the
-// ADMIN'S session to a member who has captured nothing — the exact substitution
-// per_user exists to refuse. For("").List() is never consulted, so the owner's
-// own rows are all this can see. A per-user scope with NO owner — or one read
-// inside the no-credential member preview — is ABSENT (previewHidesOwnCredential).
+// A PER-USER scope reads that principal's OWN row, never the operator's. The
+// List-then-Get shape is the point: Store.For(owner).Get FALLS BACK to the
+// operator's row by contract (internal/secretstore/pg), so a plain
+// For(owner).Get would serve the ADMIN'S session to a member who captured
+// nothing, the substitution per_user exists to refuse. A per-user scope with NO
+// owner, or one read inside the no-credential member preview, is ABSENT
+// (previewHidesOwnCredential).
 func (s *Server) readAWSSSOBlob(ctx context.Context, scope awsSSOScope) (awsSSOBlob, bool, error) {
 	st := s.cfg.Secrets
 	if scope.perUser {
@@ -399,34 +388,15 @@ func (s *Server) deleteSpentAWSSSOBlob(ctx context.Context, scope awsSSOScope, a
 // launchHarnessLoginRun brings up an INTERACTIVE claude-code sandbox scoped to
 // exactly the OAuth hosts the login flow needs, so the operator can run
 // `claude setup-token` in the attach terminal. It mints nothing and mounts no
-// credential — it is a blank, egress-pinned box whose only purpose is to host
-// the interactive OAuth. Modeled on launchRecordRun, minus workspace/claim.
-//
-// It stops at the audit stamp. Everything up to and including CreateRun +
-// harness.login.start is what the CALLER must have before it answers — the
-// run id, and the launch-time scope/pin the capture upload binds to. The rest
-// of the launch (the dispatch ceiling, dispatchRun's blocking CreateSandbox) is
-// finishHarnessLoginLaunch's, on a detached context, in harnesscred_launch.go.
-//
-// Recording gate (harnessLoginTask is never recorded): this run's terminal exists
-// to PRINT a ~1yr credential, and because the run mints nothing its mask snapshot
-// is empty by construction — liveMaskWriter is a pass-through, and any
-// capture-time AddGlobal lands too late for the cast (masking
-// is write-time). So no masking can protect this session. That gap is CLOSED:
-// newSessionRecorder (attach.go) drops the recorder entirely for a run where
-// runIsUnrecordable(run) is true (run.Task == harnessLoginTask), so no replayable
-// asciicast is ever persisted. The gate lives at that single call site so a future
-// second attach path cannot miss it. (harness.login.start and session.attach
-// still record who attached, when, and why — no provenance is lost.)
-// Conservative small defaults for the sign-in sandbox (#1100): it drives only a
-// CLI device-code flow (no workload, no mounts, no injections), so it has no
-// business inheriting runner.EffectiveLimits() (the deployment's default agent-run
-// size, 2 vCPU / 4 GiB unless configured). A namespace LimitRange sized for a small node refuses
-// that default outright, stranding a member's own sign-in. Configurable via
-// Config.HarnessLoginCPUMillis/HarnessLoginMemoryMiB
-// (WARDYN_HARNESS_LOGIN_CPU_MILLIS/WARDYN_HARNESS_LOGIN_MEMORY_MIB); zero (unset)
-// keeps these compiled-in defaults rather than falling through to the agent-run
-// ones the way an unset policy.Resources otherwise would.
+// credential. Modeled on launchRecordRun. It stops at the audit stamp (the run id
+// and launch-time scope/pin the capture binds to); the rest is
+// finishHarnessLoginLaunch's, detached (harnesscred_launch.go).
+// Never recorded: the terminal PRINTS a ~1yr credential and masking is
+// write-time, so newSessionRecorder (attach.go) drops the recorder when
+// runIsUnrecordable(run) (run.Task == harnessLoginTask), the one site a future
+// attach path cannot miss. Small default limits (#1100): a CLI device-code flow
+// must not inherit runner.EffectiveLimits(), which a small node's LimitRange can
+// refuse; Config.HarnessLoginCPUMillis/MemoryMiB override, and zero keeps these.
 const (
 	defaultHarnessLoginCPUMillis = 500 // 0.5 vCPU
 	defaultHarnessLoginMemoryMiB = 512 // 512 MiB
@@ -623,21 +593,16 @@ func (s *Server) launchHarnessLoginRun(ctx context.Context, actor string, hl har
 const maxLoginStartAuditScan = 100
 
 // loginRunStamp is the launch-time state launchHarnessLoginRun wrote onto THIS
-// login run's harness.login.start audit row (ActorSystem/"wardynd" —
-// server-set at launch, never sandbox input): the operator-declared AWS
-// access-portal URL, the credential scope this run may capture under, and the
-// account/role pin. The audit log is the system of record (Invariant 6), and
-// the same read-back-your-own-run's-trail shape already serves execSucceeded.
+// login run's harness.login.start audit row (ActorSystem/"wardynd", server-set,
+// never sandbox input): the operator-declared AWS access-portal URL, the
+// credential scope this run may capture under, and the account/role pin. The
+// audit log is the system of record (Invariant 6), as for execSucceeded.
 //
-// This exists so handleUploadSSOToken can bind WHAT a login sandbox uploads to
-// what the operator asked for at launch, without a new run column or a new
-// trust source. A missing/blank SSOStartURL is NOT an error: the caller
-// compares it to the uploaded value, so "no operator declaration on record"
-// fails the comparison and the upload is refused — fail-closed by construction.
-//
-// A zero CredentialSource means "no stamp on record" — a login run launched
-// before this field existed. The caller decides what that is worth; it is never
-// silently read as `shared`, because `shared` IS the operator namespace.
+// It lets handleUploadSSOToken bind what a login sandbox uploads to what the
+// operator asked for. A blank SSOStartURL is not an error: the caller compares
+// it to the uploaded value, so "no declaration on record" fails and the upload is
+// refused. A zero CredentialSource means "no stamp on record"; it is never read
+// as `shared`, because `shared` IS the operator namespace.
 type loginRunStamp struct {
 	SSOStartURL      string `json:"sso_start_url"`
 	CredentialSource string `json:"credential_source"`

@@ -181,25 +181,15 @@ type attachHolder struct {
 	// evicted flips the instant a take-over removes this holder from the
 	// registry, and it is what actually REVOKES write authority.
 	//
-	// The bug this fixes: the pumps gate writes on the *attachHolder pointer
-	// they captured at attach time. Removing the entry from the registry map
-	// does not touch that pointer, and displace() deliberately closes the
+	// The pumps gate writes on the *attachHolder pointer captured at attach time,
+	// which removing the registry entry does not touch. displace() closes the
 	// socket rather than cancelling the pump context (a cancelled ctx sends no
-	// close frame, so the client would see a bare drop and reconnect into the
-	// fight). But coder/websocket's Close does a full handshake — writeClose
-	// then waitCloseHandshake, each with its own multi-second budget, the
-	// second of which blocks on the read mutex the displaced pump is holding.
-	// So between "take-over returned 200" and "the displaced socket finally
-	// dies" there was a window, bounded only by those timeouts against an
-	// unresponsive peer, in which the OLD client still wrote into the same tmux
-	// session as the new one. Two writers is the exact state this file exists
-	// to end, and the gate was asking the client's socket to cooperate.
-	//
-	// The SSH lane never had the window: its displace() calls cancel() and the
-	// pump returns immediately. That asymmetry was the tell.
-	//
-	// atomic, not mu: the pumps read it on every frame and must never contend
-	// with a resize write.
+	// close frame, so the client would reconnect into the fight), but
+	// coder/websocket's Close does a full handshake with multi-second budgets
+	// against an unresponsive peer, so the OLD client could keep writing into the
+	// same tmux session as the new one. The SSH lane has no such window: its
+	// displace() calls cancel(). atomic, not mu: the pumps read it on every frame
+	// and must not contend with a resize write.
 	evicted atomic.Bool
 	// evictClose is the close the eviction means to send this socket (code and reason), recorded with it and before
 	// evicted reads true, for the pump's backstop (attachEvictionBackstop) to send if the closer has not by then.
@@ -254,16 +244,13 @@ const attachWriteChunk = 4 * 1024
 // writeGated writes p into sess in attachWriteChunk pieces, re-testing write
 // authority before EACH piece, and stops the instant this holder is evicted. It
 // is the ONE client->PTY write path both pumps use (attachPump and
-// sshShellPump), so the two transports sharing this registry cannot drift on the
-// gate the way their resize gates did.
+// sshShellPump), so the two transports cannot drift on the gate as their resize
+// gates did. A nil holder is a read-only observer: nothing is written at all.
 //
-// A nil holder is a read-only observer: nothing is written at all.
-//
-// Ceiling: the chunk already handed to the sandbox cannot be recalled — a
-// take-over landing mid-chunk still delivers that chunk. Bounding the residual
-// to attachWriteChunk is the honest guarantee; making it exactly zero means
-// tearing the runner exec down at eviction (docker's hijacked write aborts on
-// Close), which also kills the displaced client's OUTPUT mid-frame.
+// Ceiling: the chunk already handed to the sandbox cannot be recalled, so a
+// take-over landing mid-chunk still delivers it; the residual is bounded to
+// attachWriteChunk. Exactly zero would mean tearing the runner exec down at
+// eviction, which also kills the displaced client's OUTPUT mid-frame.
 // ponytail: chunk loop, no queue and no writer goroutine — the upgrade path is
 // that exec teardown, if one chunk is ever one too many.
 func (h *attachHolder) writeGated(sess runner.Session, p []byte) error {
@@ -353,25 +340,18 @@ func (h *attachHolder) view() attachHolderView {
 	}
 }
 
-// attachModeMsg is the server->client control frame that carries the mode on the attach
-// WebSocket, sent as a TEXT frame the instant the socket opens — the mirror of
-// the client->server resize frame, using the same split the protocol already
-// has (binary = raw PTY bytes, text = control JSON). The client MUST learn it
-// is read-only from the server; asking the client to refrain from sending is
-// not a control, it is a request to the one component we do not control.
-//
-// The contract the UI implements against:
+// attachModeMsg is the server->client control frame that carries the mode on the
+// attach WebSocket, sent as a TEXT frame the instant the socket opens (binary =
+// raw PTY bytes, text = control JSON). The client MUST learn it is read-only from
+// the server; asking it to refrain is a request to a component we do not control.
 //
 //	{"type":"attach-mode","read_only":true,
 //	 "holder":{"held":true,"principal":"alice@example.com",
 //	           "since":"2026-08-16T12:00:00Z","cols":120,"rows":40,"source":"web"}}
 //
-// It is sent on EVERY connect, read_only=false included (with holder naming the
-// caller itself), so the UI never has to infer its mode from silence. holder is
-// omitted only in the impossible-in-practice case of a holder that vanished
-// between registration and this write. Existing clients are unaffected: the
-// current terminal already ignores non-binary frames (attach-terminal.tsx's
-// onmessage checks `ev.data instanceof ArrayBuffer`).
+// Sent on EVERY connect, read_only=false included (holder names the caller), so
+// the UI never infers its mode from silence. holder is omitted only if it vanished
+// before this write.
 type attachModeMsg struct {
 	Type     string            `json:"type"` // always "attach-mode"
 	ReadOnly bool              `json:"read_only"`
@@ -448,25 +428,16 @@ type runAttach struct {
 func (s *Server) attachRegistry() *attachHolderRegistry { return &s.attachHolders }
 
 // registerAttachHolder claims runID's PTY for h, or queues h behind the client
-// that already holds it.
-//
-// readOnly=true means h is an OBSERVER: it streams output, its input and its
-// resizes are dropped server-side (see attachPump / sshShellPump), and it is
-// now IN LINE for the write slot — h.writable flips on this same object the
-// moment the writer leaves, with no reconnect and no new socket.
-//
-// release MUST be deferred by the caller, not called inline next to its
-// session.detach audit: a panicking pump would otherwise strand a phantom
-// holder that every later attach reads as "held" forever, and only a restart
-// would clear it. release is idempotent and identity-checked — a holder that
-// was already displaced by a take-over (and replaced by a fresh attach) never
-// evicts its successor, and an observer's release only leaves the queue.
-//
-// release RETURNS the promotion it caused, or nil. Run it on your own
-// goroutine (releaseAttach does both in one call): it audits the promotion and
-// writes to the PROMOTED client's socket, and that write can block for the full
-// attachWriteTimeout — under the registry lock it would stall every other
-// attach on the daemon behind one unresponsive peer.
+// that already holds it. readOnly=true means h is an OBSERVER: its input and
+// resizes are dropped server-side (see attachPump / sshShellPump) and it is IN
+// LINE for the write slot: h.writable flips on this same object when the writer
+// leaves, with no reconnect. release MUST be deferred by the caller, not called inline next to its
+// session.detach audit: a panicking pump would strand a phantom holder that
+// every later attach reads as "held" until a restart. It is idempotent and
+// identity-checked (a displaced holder never evicts its successor). It RETURNS
+// the promotion it caused, or nil: run that on your own goroutine (releaseAttach
+// does both), since it audits and writes to the PROMOTED socket for up to
+// attachWriteTimeout, and under the registry lock would stall every attach.
 func (s *Server) registerAttachHolder(runID uuid.UUID, h *attachHolder) (readOnly bool, release func() (announce func())) {
 	s.bindAttachLease(runID, h)
 	reg := s.attachRegistry()
@@ -753,12 +724,10 @@ func (s *Server) recordTakeover(ctx context.Context, runID uuid.UUID, sandboxRef
 //	409 nobody is attached (taking over nothing is a client bug worth surfacing)
 //
 // The owner only (a super admin on a run with no personal owner), unlike the read above.
-//
 // The take-over promotes the caller's OWN read-only socket if it has one (in
-// place, no reconnect — see evictAttachHolderFor), and otherwise frees the slot
-// for the caller to attach into. It never promotes a bystander. Between an
-// unpromoted eviction and the caller's attach the registry reports held:false,
-// which is true: nobody holds it.
+// place, see evictAttachHolderFor), else frees the slot for the caller to attach
+// into; it never promotes a bystander. Between an unpromoted eviction and the
+// caller's attach the registry reports held:false, which is true.
 func (s *Server) handleAttachTakeover(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseIDParam(w, r, "id", "run")
 	if !ok {

@@ -62,20 +62,17 @@ func llmCredBinds(c *types.WorkspaceLLMCred) bool {
 const defaultEphemeralTarget = "/home/agent/work"
 
 // decodeWorkspaceRequest decodes and validates a workspace request body.
-// Unknown JSON fields are rejected (decodeStrictMsg, mirroring
-// decodePolicyRequest's typo-safety) and everything is validated before any
-// store write — workspaces are admin-gated onboarding config, so a bad source
-// must never be persisted (fail closed).
+// Unknown JSON fields are rejected (decodeStrictMsg, as decodePolicyRequest)
+// and everything is validated before any store write, so a bad source is never
+// persisted (fail closed).
 //
-// The legacy scalar shape (kind+source+ref+default_target+writable) is
-// accepted and FOLDED into exactly one Sources entry (legacyWorkspaceSource) —
-// this keeps `wardyn workspace create --kind local_dir --source /x` and old
-// SDK callers working. Setting BOTH sources and any legacy field is a 400
-// (mutually exclusive, so a caller can never have the two silently disagree).
-// A request with NEITHER gets the composition floor: one ephemeral scratch
-// source, never an error (a workspace always has at least one source).
-// Each source is then validated by type (validateWorkspaceSource), and
-// base_image is shape-guarded (validateWorkspaceBaseImage).
+// The legacy scalar shape (kind+source+ref+default_target+writable) is folded
+// into exactly one Sources entry (legacyWorkspaceSource) so `wardyn workspace
+// create --kind local_dir --source /x` and old SDK callers keep working. Setting
+// both sources and any legacy field is a 400; neither gets the composition
+// floor, one ephemeral scratch source, never an error. Each source is then
+// validated by type (validateWorkspaceSource), base_image by shape
+// (validateWorkspaceBaseImage).
 func decodeWorkspaceRequest(w http.ResponseWriter, r *http.Request, ado adoHostsLoader) (workspaceRequest, string) {
 	var req workspaceRequest
 	if msg := decodeStrictMsg(w, r, &req); msg != "" {
@@ -325,21 +322,15 @@ func validateWorkspaceBaseImage(b *types.WorkspaceBaseImage) string {
 // handleListWorkspaces returns onboarded workspaces in reverse creation order,
 // paginated by ?limit=&offset= (see parseListPage).
 //
-// Owner scoping (0048): a MEMBER sees their own owned workspaces plus every
-// operator-owned one (owned_by = ” — every pre-0.6 row and everything an admin
-// creates), never another member's. An admin sees all of them. The narrowing is
-// applied INSIDE the page closure — at the database when the store implements
-// WorkspacesByOwnerPager, otherwise across the full fetch BEFORE servePage
-// windows it — so a member never gets a short page just because a colleague
-// owns the rows that would have filled it.
-//
-// The capWorkspace capability is NOT re-applied to FILTER this list — it
-// governs which workspace a member may LAUNCH a run against
-// (denyUserRequest, runs_create_validate.go), and hiding the row would hide a
-// NAME the launch seam already refuses, for no member benefit. It IS re-read,
-// batched, to STAMP available_to_you (#1267, below) — one shared capBatch for
-// the whole page (withCapBatch), so the advisory bit costs one grants +
-// enforcement + restrictions read total, not one round trip per row.
+// Owner scoping (0048): a MEMBER sees their own workspaces plus every
+// operator-owned one (owned_by = ”: pre-0.6 rows and admin-created ones),
+// never another member's; an admin sees all. The narrowing runs inside the page
+// closure (in the database when the store implements WorkspacesByOwnerPager,
+// else before servePage windows the fetch) so a member never gets a short page.
+// capWorkspace does not FILTER this list: it governs which workspace a member
+// may LAUNCH against (denyUserRequest, runs_create_validate.go), and hiding the
+// row would hide a name launch already refuses. It is re-read, batched through
+// one shared capBatch (withCapBatch), to stamp available_to_you (#1267).
 func (s *Server) handleListWorkspaces(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(withCapBatch(r.Context()))
 	page, ok := parseListPage(w, r, defaultListLimit)
@@ -347,29 +338,17 @@ func (s *Server) handleListWorkspaces(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// isSecurityOperator, not isOperator: a governance profile is authored
-	// AGAINST workspaces and their egress, so a security admin must see the
-	// whole inventory to govern it.
-	//
-	// The egress-decision lane — approved-egress, denied-egress,
-	// record/{task}/promote-egress — is securityOps by design (routes.go), so
-	// the tier reading this inventory can also REWRITE the egress of anything
-	// in it: this tier reads the whole inventory (here), reads any row in it
-	// (getWorkspaceForRead, via ownsWorkspaceOrSecurityAdmin) and writes the
-	// EGRESS DECISION on any row — and nothing else. Every other workspace
-	// write (llm-cred, requirements, reassign, env-as-code/write, record,
-	// update, delete) stays on the super-admin predicate, through
-	// getWorkspaceForWrite and ownsWorkspaceOrAdmin.
-	// Every row this route returns goes through the same per-reader projection
-	// the detail route applies (redactWorkspaceForRead) — the list hands out the
-	// identical document, so redacting only the detail read would have moved the
-	// disclosure one route sideways rather than closing it.
-	// The per-source `admitted` flag rides the SAME projection, one site-config
-	// read for the whole page: the console renders "not an enabled git provider"
-	// from the server's answer rather than re-implementing the match rule (it
-	// mirrors only the host union, and a second spelling of admission is exactly
-	// how a UI comes to claim a repo is fine while every run refuses it). In
-	// legacy open mode the stamp sets clone_target alone, and `admitted` is
-	// absent from every row.
+	// against workspaces and their egress, so a security admin sees the whole
+	// inventory. The egress-decision lane (approved-egress, denied-egress,
+	// record/{task}/promote-egress) is securityOps (routes.go): this tier reads every row (getWorkspaceForRead, ownsWorkspaceOrSecurityAdmin)
+	// and writes the egress decision on any row, nothing else. Every other write
+	// stays on the super-admin predicate (getWorkspaceForWrite,
+	// ownsWorkspaceOrAdmin). Each row gets the detail route's per-reader projection
+	// (redactWorkspaceForRead), or the disclosure would just move one route
+	// sideways. The per-source `admitted` flag rides it too, from one
+	// site-config read per page, so the console shows the server's answer, not a
+	// second spelling of the match rule. In legacy open mode only clone_target is
+	// set and `admitted` is absent from every row.
 	stamp := s.admissionStamper(r.Context())
 	// #1267: one availability stamper for the whole page — the same shared
 	// capBatch every row's call asks through, installed by withCapBatch above.
@@ -694,17 +673,14 @@ func (s *Server) handleCreateWorkspace(w http.ResponseWriter, r *http.Request) {
 const workspaceEditAttempts = 3
 
 // handleUpdateWorkspace replaces a workspace's editable identity fields (name,
-// sources, base_image), round-tripping the fetched row so the scan-owned
-// fields survive (the store UPDATE replaces every column — the old
-// construct-from-scratch call zeroed status, violating its CHECK constraint).
-// When the COMPOSITION (sources) or the BASE IMAGE changes, the scan state
-// (profile/image/status), the requirements contract, and the operator's
-// egress approvals are reset: all were reviewed against the OLD content and
-// must be re-earned. LLMCred is CREATE-ONLY (see workspaceRequest.LLMCred) and
-// is deliberately left untouched here — and since create now REFUSES
-// a member-authored llm_cred outright, the field is operator-settable on exactly
-// one door (create) and operator-changeable on exactly one more (the operatorOnly
-// PUT /workspaces/{id}/llm-cred); this handler's silent ignore is unchanged.
+// sources, base_image), round-tripping the fetched row so the scan-owned fields
+// survive (the store UPDATE replaces every column; zeroing status violates its
+// CHECK constraint). When the composition (sources) or base image changes, the
+// scan state (profile/image/status), the requirements contract and the
+// operator's egress approvals are reset: all were reviewed against the old
+// content. LLMCred is CREATE-ONLY (workspaceRequest.LLMCred) and is left
+// untouched here; create refuses a member-authored llm_cred, so only create
+// and the operatorOnly PUT /workspaces/{id}/llm-cred set it.
 // Returns 404 when unknown, 400 on an invalid body/source.
 func (s *Server) handleUpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseIDParam(w, r, "id", "workspace")
@@ -803,20 +779,17 @@ func (s *Server) handleUpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 			// is a live run whose capture lands in this map, so dropping its entry
 			// loses the recording and strands active_run_id.
 			ws.RecordResults = inFlightRecordResults(ws.RecordResults)
-			// Stamp the clear (0055) — asked for here, written by the database. This
-			// handler is the THIRD durable writer of approved_egress, beside the two
+			// Stamp the clear (0055): asked for here, written by the database. This
+			// handler is the third durable writer of approved_egress, beside the two
 			// scoped setters migration 0055 named. The boot heal
 			// (ReconcileWorkspaceEgressDecisions) re-applies every decided `always`
-			// approval and its ONLY newer-action guard is egress_edited_at — so a
-			// clear that leaves the stamp untouched is re-widened on the next
-			// restart, silently and fail-OPEN, exactly the loss the column exists
-			// to prevent. The operator changing the composition IS the newer action;
-			// record that it happened.
+			// approval and its only newer-action guard is egress_edited_at, so a
+			// clear that leaves the stamp untouched is silently re-widened on the
+			// next restart (fail-open). The composition change is the newer action.
 			//
-			// The stamp was taken from wardynd's clock here and compared against
-			// approvals.decided_at; both are now the database's own now(), because a
-			// guard that is an inequality between two clocks fails open by exactly
-			// the skew. UpdateWorkspace writes it when told to.
+			// Both sides of that comparison are the database's own now() (against
+			// approvals.decided_at); an inequality between two clocks fails open by
+			// exactly the skew. UpdateWorkspace writes it when told to.
 			stampEgressEdit = true
 		}
 		if sourcesChanged || imageChanged {
@@ -956,19 +929,16 @@ func (s *Server) handleDeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// agent_runs.workspace_id carries no foreign key (migration 0009), so
-	// nothing below refuses a delete while a session still holds this workspace
-	// — and deleting mid record-session strands an AllowAllEgress sandbox whose
-	// reconcileRecordRun then 404s before recordmode.Capture ever runs, losing
-	// the recording silently. Refuse with handleDeleteSource's own in-use shape.
+	// agent_runs.workspace_id has no foreign key (migration 0009), so nothing
+	// below refuses a delete while a session holds this workspace. Deleting
+	// mid record-session strands an AllowAllEgress sandbox whose
+	// reconcileRecordRun then 404s before recordmode.Capture runs, losing the
+	// recording silently. Refuse with handleDeleteSource's in-use shape.
 	//
-	// The repair-on-read runs FIRST, exactly as handleGetWorkspace does it: the
-	// common reason a row still points at a run is that the run already
-	// terminated down a path with no reconcile hook, and refusing on a pointer
-	// that is merely stale would make a workspace undeletable until someone
-	// happened to GET it. No ?force= escape: the operator's answer to a
-	// genuinely live session is to stop the run, which is the surface that
-	// already exists.
+	// The repair-on-read runs FIRST, as handleGetWorkspace does it: a row often
+	// points at a run that already terminated with no reconcile hook, and refusing
+	// on that stale pointer would make the workspace undeletable until someone
+	// GETs it. No ?force=: the answer to a live session is to stop the run.
 	s.repairStaleWorkspaceRuns(r.Context(), ws)
 	gone, err := s.cfg.Store.DeleteWorkspace(r.Context(), id, s.workspaceDeleteCheck(r))
 	switch {

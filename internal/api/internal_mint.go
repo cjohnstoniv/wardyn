@@ -61,21 +61,16 @@ func (s *Server) handleInternalMint(w http.ResponseWriter, r *http.Request) {
 
 	// Single-lane, at mint time. A run that also holds a github_token grant may
 	// not mint an ssh_key OR a git_pat for the brokered forge (see
-	// brokeredForgeMintKind). This is the residual-only half of a rule already
-	// enforced three times over — policy-write refuses the pair
-	// (validateGrantLaneExclusivity), dispatch denies the forge in egress and
-	// withholds the grant id from the sandbox env — and it covers exactly one
-	// case: a policy STORED BEFORE that change, whose ssh_key/git_pat grant row
-	// still exists, minted by a caller who somehow learned its id. That caller is
-	// the whole point for git_pat: the proxy's own mint refusal
-	// (isBrokeredGitGrant) matches github_token grant ids only, so this route is
-	// where a direct POST for a brokered forge's PAT was answered with the PAT.
-	// Refusing HERE, before MintForGrant, means no transaction is opened and no
-	// approval-gated grant's single-use minted_jti is consumed.
-	// NOTE: handleInternalInjection (injection.go) also calls MintForGrant and is
-	// deliberately NOT guarded — the sandbox has no network path to it, and
-	// neither an ssh_key nor a git_pat populates Minted.Injection, so it cannot
-	// return either credential.
+	// brokeredForgeMintKind). This is the residual half of a rule already enforced
+	// three times (policy-write refuses the pair, validateGrantLaneExclusivity;
+	// dispatch denies the forge in egress and withholds the grant id from the
+	// sandbox env). It covers a policy STORED BEFORE that change whose grant row
+	// still exists, minted by a caller who learned its id; for git_pat the
+	// proxy's own mint refusal (isBrokeredGitGrant) matches github_token ids only,
+	// so this route is where that PAT was handed out. Refusing HERE, before
+	// MintForGrant, opens no transaction and burns no approval-gated single-use
+	// minted_jti. handleInternalInjection (injection.go) is deliberately NOT
+	// guarded: the sandbox has no network path to it and it never returns either.
 	if kind, host, refuse := s.brokeredForgeMintKind(r.Context(), claims.RunID, body.GrantID); refuse {
 		// kind == "" is the UNVERIFIABLE refusal: the grant list could not be
 		// read, so the check could not run at all. It gets its own audit
@@ -165,35 +160,16 @@ func (s *Server) mintedRule(ctx context.Context, claims *identity.Claims, grantI
 
 // brokeredForgeMintKind reports whether grantID is an ssh_key or git_pat grant
 // for a brokered forge on a run that ALSO holds a github_token grant, returning
-// the grant's kind and host for the refusal message. It is the mint-time sibling of
-// validateGrantLaneExclusivity (policy.go) and carries the SAME ceiling that
-// comment already states: the run's real broker map (GitGrants) is built
-// in-memory on the create path and handed straight to dispatchRun in the same
-// request — it reaches no store and no persisted type — so "brokered" means only
-// "a github_token grant exists on this run". That is strictly broader than
-// dispatch's brokered-ness — it can OVER-refuse (a github_token whose scope.repos
-// and whose run's clone set never touched github.com) and never under-refuse,
-// which is the correct direction for a defence-in-depth check.
-//
-// A nil Store FAILS OPEN on purpose (every newHarness-based test runs without
-// one); a LIST ERROR fails CLOSED, signalled to the caller as refuse=true with an
-// EMPTY kind, which the handler answers 503 rather than the single-lane 403.
-//
-// The broker transaction's own authority checks (ownership, approval,
-// no-widening) do not cover the case this check exists for — a policy
-// STORED BEFORE validateGrantLaneExclusivity, whose ssh_key/git_pat grant row for
-// a brokered forge is still mintable by anyone who learns the grant id (see the
-// handler's own comment above). For exactly that residual, this check IS the only
-// belt: answering it with the raw credential whenever one SELECT fails would make
-// the residual re-openable for the length of a store hiccup.
-//
-// The nil-Store arm stays open because it is not a failure at all — it is the
-// configuration in which there is no grant store to consult, and no persisted
-// pre-exclusivity policy can exist to be exploited.
-//
-// A pre-transaction read is as authoritative as one inside the broker's FOR
-// UPDATE lock: credential_grants is INSERT-ONLY (no UPDATE/DELETE anywhere in the
-// tree, no status column), so the set of a run's grants is fixed at run creation.
+// the kind and host for the refusal. It is the mint-time sibling of
+// validateGrantLaneExclusivity (policy.go) with the SAME ceiling: GitGrants is
+// in-memory on the create path and reaches no store, so "brokered" means only "a
+// github_token grant exists on this run". It can OVER-refuse, never under-refuse.
+// A nil Store FAILS OPEN on purpose (no grant store means no pre-exclusivity
+// policy to exploit; newHarness tests run without one). A LIST ERROR fails
+// CLOSED: refuse=true with an EMPTY kind, answered 503 not the single-lane 403,
+// since for a policy stored before the rule this check is the only belt. A
+// pre-transaction read is as authoritative as one under the broker's FOR UPDATE:
+// credential_grants is INSERT-ONLY, so a run's grants are fixed at creation.
 func (s *Server) brokeredForgeMintKind(ctx context.Context, runID, grantID uuid.UUID) (kind types.GrantKind, host string, refuse bool) {
 	if s.cfg.Store == nil {
 		return "", "", false
@@ -479,45 +455,17 @@ type tokenRenewResponse struct {
 }
 
 // handleInternalTokenRenew issues a FRESH run token to a caller presenting a
-// still-valid one for the same run — the missing producer for the per-run
-// internal-audience token.
-//
-// Why this exists: a run token is minted ONCE at dispatch with a 1h TTL and
-// handed to the per-run proxy sidecar in its config env. A process env is fixed
-// after exec, so with no renew producer EVERY run outliving that TTL began
-// getting 401s on /internal/* — silently losing credential mints, approvals,
-// decision-log posts and subscription re-resolves, with no recovery. (The
-// ground-truth sensor already had a producer — see wardynd's token rotator —
-// but the per-run internal token had no counterpart.)
-//
-// The fix is a renew route, not a longer TTL. The short TTL is the security
-// property, not the bug: it forces a re-authorization checkpoint roughly every
-// half-life, at which revocation and run state are re-checked. Raising it would
-// trade away exactly the invariant the design rests on, so tokenTTL stays put
-// and the token is instead re-issued while authority still holds.
-//
-// No new credential: renewal is authenticated by the CURRENT, still-valid run
-// token, so the caller (the out-of-sandbox proxy, already the token's sole
-// holder) needs no additional long-lived secret. The sandbox never holds a run
-// token at all and gains nothing here: the brokered local routes forward only
-// mint/approvals/recordings, never this route.
-//
-// Fail closed, twice over:
-//  1. internalAuth has already verified signature, expiry, audience AND the
-//     identity revocation list (a RevocationStore error is itself treated as
-//     revoked). Revocation is RUN-scoped: the kill cascade's Identity.RevokeRun
-//     marks the whole run, so every token of that run — including one renewed
-//     after the kill — fails Verify. A revoked run can never reach this handler.
-//  2. Independently, the run's own state is re-read here and a TERMINAL run is
-//     refused. This is NOT redundant with (1): revokeRunCascade is best-effort
-//     (its error is audited, never propagated), so a run that went terminal while
-//     its revocation write failed would still present a verifiable token. This
-//     gate closes that window, which is precisely the one that matters — a run
-//     whose authority ended but whose denial did not land.
-//
-// A renewed token is a NEW jti with a NEW TTL. The presented token is left to
-// expire on its own rather than being revoked, so a request already in flight
-// with it is never broken by a concurrent renew.
+// still-valid one for the same run: the producer for the per-run internal token.
+// A run token is minted ONCE at dispatch with a 1h TTL, in a sidecar env fixed
+// after exec, so without renewal every longer run got 401s on /internal/*. The
+// fix is a renew route, not a longer TTL: the short TTL is the security property
+// (a re-authorization checkpoint each half-life). No new credential: the CURRENT
+// token authenticates it and the sandbox never holds one. Fail closed, twice: (1) internalAuth verified
+// signature, expiry, audience AND the run-scoped revocation list, so a revoked
+// run never gets here. (2) A TERMINAL run is refused, not redundant: the
+// revokeRunCascade write is best-effort, so a run that went terminal with it
+// failed would still present a verifiable token. The renewed token is a NEW jti
+// and TTL; the old one expires on its own so in-flight requests are not broken.
 func (s *Server) handleInternalTokenRenew(w http.ResponseWriter, r *http.Request) {
 	claims, err := claimsFromContext(r)
 	if err != nil {
