@@ -30,7 +30,7 @@ import { IMG } from "../../wardyn/copy/image-request";
 import { changeTargetRef, splitImageRef } from "../elevation/image-ref";
 import { useRequestIdentity, useSecurityOperator } from "../../wardyn/operator-context";
 import { EmptyState, TruncatedNote } from "../../wardyn/states";
-import { useRovingRadio } from "../../wardyn/use-roving-radio";
+import { RadioGroup, RadioGroupItem } from "../../ui/radio-group";
 import { RiskChip, VerdictChip } from "./change-review-sections";
 import { Note } from "./display";
 
@@ -152,34 +152,27 @@ function DeciderFilter({
     { value: "waiting", label: CHANGES.FILTER_WAITING },
     ...(security ? [{ value: "security" as const, label: CHANGE_NOTE.FILTER_SECURITY }] : []),
   ];
-  const group = useRovingRadio(
-    options.length,
-    Math.max(0, options.findIndex((o) => o.value === value)),
-    (i) => onChange(options[i].value),
-  );
   return (
-    <div role="radiogroup" aria-label={CHANGE_NOTE.FILTER_LABEL} className="flex flex-wrap gap-1.5" {...group.containerProps}>
-      {options.map((o, i) => {
-        const { tabIndex, radioRef } = group.itemProps(i);
-        return (
-          <button
-            key={o.value}
-            ref={radioRef}
-            tabIndex={tabIndex}
-            type="button"
-            role="radio"
-            aria-checked={value === o.value}
-            onClick={() => onChange(o.value)}
-            className={cn(
-              "rounded-full border px-2.5 py-0.5 text-xs",
-              value === o.value ? "border-primary text-foreground" : "border-border text-muted-foreground",
-            )}
-          >
-            {o.label}
-          </button>
-        );
-      })}
-    </div>
+    <RadioGroup
+      aria-label={CHANGE_NOTE.FILTER_LABEL}
+      value={value}
+      onValueChange={(v) => onChange(v as typeof value)}
+      className="flex flex-wrap gap-1.5"
+    >
+      {options.map((o) => (
+        <RadioGroupItem
+          key={o.value}
+          variant="plain"
+          value={o.value}
+          className={cn(
+            "rounded-full border px-2.5 py-0.5 text-xs",
+            value === o.value ? "border-primary text-foreground" : "border-border text-muted-foreground",
+          )}
+        >
+          {o.label}
+        </RadioGroupItem>
+      ))}
+    </RadioGroup>
   );
 }
 

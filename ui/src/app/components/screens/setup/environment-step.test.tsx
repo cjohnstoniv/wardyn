@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { SetupStatus } from "../../../lib/types";
 import { EnvironmentStep, recommendedTier } from "./environment-step";
@@ -352,8 +352,10 @@ describe("EnvironmentStep — matrix-as-picker", () => {
   it("(11c) ArrowRight moves selection to the next selectable tier (Fence → Wall)", async () => {
     const { onSelect } = renderStep();
     screen.getByRole("radio", { name: /Fence/ }).focus();
-    await user.keyboard("{ArrowRight}");
-    expect(onSelect).toHaveBeenCalledWith("CC2");
+    // Held, because Radix moves focus on a timer and only checks while the arrow is still down.
+    await user.keyboard("{ArrowRight>}");
+    await waitFor(() => expect(onSelect).toHaveBeenCalledWith("CC2"));
+    await user.keyboard("{/ArrowRight}");
   });
 
   it("(11c-wrap) ArrowRight from Wall wraps past disabled Vault back to Fence", async () => {
@@ -362,8 +364,9 @@ describe("EnvironmentStep — matrix-as-picker", () => {
     // Vault and land on Fence.
     const { onSelect } = renderStep();
     screen.getByRole("radio", { name: /Wall/ }).focus();
-    await user.keyboard("{ArrowRight}");
-    expect(onSelect).toHaveBeenCalledWith("CC1");
+    await user.keyboard("{ArrowRight>}");
+    await waitFor(() => expect(onSelect).toHaveBeenCalledWith("CC1"));
+    await user.keyboard("{/ArrowRight}");
   });
 
   it("radio click fires onSelect exactly once (no th-bubble double-fire)", async () => {

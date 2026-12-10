@@ -11,6 +11,7 @@ import * as React from "react";
 import { policies as policiesApi } from "../../lib/api/policies";
 import type { RunPolicySpec } from "../../lib/types";
 import { cn } from "../ui/utils";
+import { RadioGroup, RadioGroupItem } from "../ui/radio-group";
 import { DATA_OUT as C, type DataOutLevel } from "./copy/data-out";
 import { Chip, SectionLabel } from "./primitives";
 
@@ -67,28 +68,31 @@ export function DataOutSection({
         </SectionLabel>
         {floor && <Chip tone="warning">{C.SET_ABOVE}</Chip>}
       </div>
-      <div role="radiogroup" aria-labelledby="policy-data-out-label" className="flex flex-wrap gap-1">
+      <RadioGroup
+        aria-labelledby="policy-data-out-label"
+        value={spec.data_out ?? ""}
+        onValueChange={(v) => onSpecChange({ ...spec, data_out: v as NonNullable<typeof spec.data_out> })}
+        className="flex flex-wrap gap-1"
+      >
         {C.LEVELS.map((o) => {
           const below = lower.some((l) => l.value === o.value);
           return (
-            <button
+            <RadioGroupItem
               key={o.value}
-              type="button"
-              role="radio"
-              aria-checked={spec.data_out === o.value}
+              variant="plain"
+              value={o.value}
               disabled={below}
               className={cn(
                 "rounded-md border border-border px-3 py-1 text-body",
                 spec.data_out === o.value && "border-primary bg-primary-subtle",
                 below && "line-through opacity-60",
               )}
-              onClick={() => onSpecChange({ ...spec, data_out: o.value })}
             >
               {o.label}
-            </button>
+            </RadioGroupItem>
           );
         })}
-      </div>
+      </RadioGroup>
       <p className="text-meta text-muted-foreground">{description}</p>
       {floor?.unit && (
         <p className="text-meta text-muted-foreground" data-testid="policy-data-out-floor">

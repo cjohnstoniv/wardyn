@@ -8,7 +8,7 @@
 // re-typed here).
 import * as React from "react";
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { GitProvider } from "../../../lib/api/providers";
 import { ADO_ENTRA_EDITOR as E, PROVIDERS } from "../../../lib/workspace-providers-copy";
@@ -334,20 +334,28 @@ describe("GitTab", () => {
       render(<Harness initial={[{ id: "github", kind: "github", base_urls: ["https://github.com/acme"] }]} />);
       const row = screen.getByTestId("provider-row-github");
       const [pat, app, ssh] = within(row).getAllByRole("radio");
+      act(() => pat.focus());
+      // Radix makes the focused radio the one Tab stop.
       expect(pat).toHaveAttribute("tabIndex", "0");
+      expect(pat).toHaveFocus();
       expect(app).toHaveAttribute("tabIndex", "-1");
       expect(ssh).toHaveAttribute("tabIndex", "-1");
 
-      pat.focus();
-      await userEvent.keyboard("{ArrowRight}");
+      // Held, because Radix moves focus on a timer and only checks while the arrow is still down.
+      await userEvent.keyboard("{ArrowRight>}");
+      await waitFor(() => expect(app).toHaveAttribute("aria-checked", "true"));
+      await userEvent.keyboard("{/ArrowRight}");
       expect(app).toHaveFocus();
-      expect(app).toHaveAttribute("aria-checked", "true");
       expect(app).toHaveAttribute("tabIndex", "0");
       expect(pat).toHaveAttribute("tabIndex", "-1");
 
-      await userEvent.keyboard("{ArrowLeft}{ArrowLeft}");
+      await userEvent.keyboard("{ArrowLeft>}");
+      await waitFor(() => expect(pat).toHaveAttribute("aria-checked", "true"));
+      await userEvent.keyboard("{/ArrowLeft}");
+      await userEvent.keyboard("{ArrowLeft>}");
+      await waitFor(() => expect(ssh).toHaveAttribute("aria-checked", "true"));
+      await userEvent.keyboard("{/ArrowLeft}");
       expect(ssh).toHaveFocus(); // wraps
-      expect(ssh).toHaveAttribute("aria-checked", "true");
     });
 
     it("the radiogroup contains ONLY the three radio buttons — no nested form", () => {
@@ -366,8 +374,9 @@ describe("GitTab", () => {
       const row = screen.getByTestId("provider-row-github");
       const [pat] = within(row).getAllByRole("radio");
       pat.focus();
-      await userEvent.keyboard("{ArrowRight}");
-      expect(within(row).getByLabelText("App ID")).toBeInTheDocument();
+      await userEvent.keyboard("{ArrowRight>}");
+      expect(await within(row).findByLabelText("App ID")).toBeInTheDocument();
+      await userEvent.keyboard("{/ArrowRight}");
       expect(within(row).queryByLabelText("Access token")).not.toBeInTheDocument();
     });
   });

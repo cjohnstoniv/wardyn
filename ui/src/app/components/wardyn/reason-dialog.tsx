@@ -23,7 +23,7 @@ import { toDatetimeLocalValue } from "../../lib/datetime-local";
 import { useDeferredBusy } from "../../lib/use-deferred-busy";
 import { useUnsavedGuard } from "../../lib/use-unsaved-guard";
 import { useSecurityOperator } from "./operator-context";
-import { useRovingRadio } from "./use-roving-radio";
+import { RadioGroup, RadioGroupItem } from "../ui/radio-group";
 import {
   ALWAYS_NEEDS_WORKSPACE,
   APPROVAL_SCOPE_HINT,
@@ -149,7 +149,6 @@ export function ReasonDialog({
     setSeenChoosable(choosableKey);
     setScope((cur) => (choosable.includes(cur) ? cur : clampScope(cur, choosable)));
   }
-  const scopeGroup = useRovingRadio(choosable.length, Math.max(0, choosable.indexOf(scope)), (i) => setScope(choosable[i]));
 
   // Always reset busy in finally so a failed approve/deny doesn't leave the
   // button spinning forever — the user can retry or cancel after the toast
@@ -189,11 +188,10 @@ export function ReasonDialog({
         {unreadable && approve && !prompt?.decideOff && <RulesUnreadableNotice className="rounded-lg border border-border bg-muted/40 px-3 py-2" />}
         {showScope && !prompt?.decideOff && (
           <div className="space-y-2 py-1">
-            <div className="space-y-2" role="radiogroup" aria-label="Decision scope" {...scopeGroup.containerProps}>
+            <RadioGroup aria-label="Decision scope" value={scope} onValueChange={(v) => setScope(v as ApprovalScope)} className="block space-y-2">
               {scopes.map((s) => {
                 const capped = overCap(s);
                 const disabled = capped || (s === "always" && alwaysDisabled);
-                const item = disabled ? null : scopeGroup.itemProps(choosable.indexOf(s));
                 const label = approve ? APPROVAL_SCOPE_LABEL[s] : DENY_SCOPE_LABEL[s];
                 const hint = capped
                   ? unreadable
@@ -205,15 +203,11 @@ export function ReasonDialog({
                     ? alwaysReason
                     : approve ? APPROVAL_SCOPE_HINT[s] : DENY_SCOPE_HINT[s];
                 return (
-                  <button
+                  <RadioGroupItem
                     key={s}
-                    type="button"
-                    role="radio"
-                    aria-checked={scope === s}
+                    variant="plain"
+                    value={s}
                     disabled={disabled}
-                    tabIndex={item?.tabIndex}
-                    ref={item?.radioRef}
-                    onClick={() => setScope(s)}
                     className={cn(
                       "flex w-full flex-col items-start gap-0.5 rounded-lg border px-3 py-2 text-left text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50",
                       scope === s ? "border-primary bg-primary/5" : "border-border hover:border-border-strong",
@@ -221,10 +215,10 @@ export function ReasonDialog({
                   >
                     <span className="font-medium text-foreground">{label}</span>
                     <span className="text-meta text-muted-foreground">{hint}</span>
-                  </button>
+                  </RadioGroupItem>
                 );
               })}
-            </div>
+            </RadioGroup>
             {scope === "until" && (
               <div className="flex flex-wrap items-center gap-1.5 pl-1 pt-0.5">
                 {UNTIL_PRESETS.map((p) => (

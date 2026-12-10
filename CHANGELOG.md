@@ -45,6 +45,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
+- Single-choice lists in the console, such as the barrier tier, the decision scope, the runner and change filters, the playback speed and the policy data-out and recording levels, share one radio group. Each is one Tab stop and moves with the arrow keys, and the Walls quality switch and the policy levels now do the same.
 - A workload read now answers `PAUSED` for a workload whose current run is paused, as a run read does, instead of `RUNNING`, and the Workloads page shows it as Paused (#4714).
 - The audit action reference now documents the `secret.read` rows the Azure CLI and kubectl doors write (`source` `cli` and `purpose`).
 - The audit action reference and the threat model no longer say a restored backup keeps an erased credential unreadable. Only a credential row put back into the same database stays unreadable; a full backup taken before the erase also holds the person's key.

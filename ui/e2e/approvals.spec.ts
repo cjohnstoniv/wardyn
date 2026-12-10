@@ -5,7 +5,7 @@
 
 import { END_RUN } from "../src/app/components/wardyn/copy/run-lifetime";
 import { randomUUID } from "node:crypto";
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { test, expect, MEMBER_PRINCIPAL, asRealMember, asRealSecurityAdmin, consoleAPI, gotoConsole, sql } from "./fixtures";
 import { APPROVAL, RUN_COCKPIT, SECURITY_ONLY_REASON, UNTIL_PAST } from "../src/app/components/wardyn/copy";
 import { APPROVALS } from "../src/app/lib/approvals-copy";
@@ -429,18 +429,21 @@ test.describe("Approvals — decision flows (mutating, self-seeded)", () => {
       const run = scopeGroup.getByRole("radio", { name: /^This run\b/ });
       const until = scopeGroup.getByRole("radio", { name: /^Until…/ });
 
-      // Roving tabindex: the checked radio is the only Tab stop; arrows move and check.
+      // Roving tabindex: one Tab stop, the focused radio; arrows move and check. Held until the move lands, because
+      // Radix moves focus on a timer and only checks while the key is still down.
+      const hold = async (key: string, to: Locator) => {
+        await page.keyboard.down(key);
+        await expect(to).toBeFocused();
+        await page.keyboard.up(key);
+      };
+      await run.focus();
       await expect(run).toHaveAttribute("tabindex", "0");
       await expect(scopeGroup.getByRole("radio", { name: /^Once\b/ })).toHaveAttribute("tabindex", "-1");
-      await run.focus();
-      await page.keyboard.press("ArrowRight");
-      await expect(until).toBeFocused();
+      await hold("ArrowRight", until);
       await expect(until).toHaveAttribute("aria-checked", "true");
-      await page.keyboard.press("Home");
-      await expect(scopeGroup.getByRole("radio", { name: /^Once\b/ })).toBeFocused();
-      await page.keyboard.press("ArrowRight");
-      await page.keyboard.press("ArrowRight");
-      await expect(until).toBeFocused();
+      await hold("Home", scopeGroup.getByRole("radio", { name: /^Once\b/ }));
+      await hold("ArrowRight", scopeGroup.getByRole("radio", { name: /^This run\b/ }));
+      await hold("ArrowRight", until);
 
       // A preset reads as chosen and its time shows in the one date field; picking another moves both.
       const field = dialog.getByLabel("Pick a time");

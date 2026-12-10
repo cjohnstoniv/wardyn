@@ -8,7 +8,7 @@ import { Download } from "lucide-react";
 import * as AsciinemaPlayer from "asciinema-player";
 import "asciinema-player/dist/bundle/asciinema-player.css";
 import type { Recording } from "../../lib/types";
-import { useRovingRadio } from "./use-roving-radio";
+import { RadioGroup, RadioGroupItem } from "../ui/radio-group";
 import { TerminalTitleBar } from "./terminal-title-bar";
 
 // TerminalPlayer renders a recorded PTY session through the real asciinema
@@ -26,7 +26,6 @@ const SPEEDS = [1, 2, 4] as const;
 export function TerminalPlayer({ recording }: { recording: Recording }) {
   const ref = React.useRef<HTMLDivElement>(null);
   const [speed, setSpeed] = React.useState<(typeof SPEEDS)[number]>(1);
-  const speedGroup = useRovingRadio(SPEEDS.length, SPEEDS.indexOf(speed), (i) => setSpeed(SPEEDS[i]));
   // Where the last player stood when it was torn down, for the same recording: a speed change rebuilds the player
   // (speed is a creation-time option), and the new one seeks back there and plays on if the old one was playing.
   const place = React.useRef<{ cast: string; at: number; playing: boolean } | null>(null);
@@ -104,17 +103,18 @@ export function TerminalPlayer({ recording }: { recording: Recording }) {
         <span className="ml-auto font-mono text-meta text-white/60">
           {recording.events.length} events
         </span>
-        <div role="radiogroup" aria-label="Playback speed" className="ml-2 flex items-center gap-0.5" {...speedGroup.containerProps}>
-          {SPEEDS.map((x, i) => (
-            <button
+        <RadioGroup
+          aria-label="Playback speed"
+          value={String(speed)}
+          onValueChange={(v) => setSpeed(Number(v) as (typeof SPEEDS)[number])}
+          className="ml-2 flex items-center gap-0.5"
+        >
+          {SPEEDS.map((x) => (
+            <RadioGroupItem
               key={x}
-              type="button"
-              role="radio"
-              aria-checked={speed === x}
-              tabIndex={speedGroup.itemProps(i).tabIndex}
-              ref={speedGroup.itemProps(i).radioRef}
+              variant="plain"
+              value={String(x)}
               aria-label={`${x}x speed`}
-              onClick={() => setSpeed(x)}
               className={
                 speed === x
                   ? "rounded px-1.5 py-0.5 font-mono text-meta bg-white/15 text-white"
@@ -122,9 +122,9 @@ export function TerminalPlayer({ recording }: { recording: Recording }) {
               }
             >
               {x}×
-            </button>
+            </RadioGroupItem>
           ))}
-        </div>
+        </RadioGroup>
         <button
           type="button"
           onClick={download}

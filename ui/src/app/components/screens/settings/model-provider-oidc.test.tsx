@@ -303,14 +303,19 @@ describe("keyboard and form behaviour", () => {
     const { user } = renderEditor(PASTE);
     const paste = choice(O.PASTE);
     paste.focus();
-    await user.keyboard("{ArrowRight}");
-    expect(choice(O.SIGN_IN)).toHaveAttribute("aria-checked", "true");
+    // Held, because Radix moves focus on a timer and only checks while the arrow is still down.
+    await user.keyboard("{ArrowRight>}");
+    await waitFor(() => expect(choice(O.SIGN_IN)).toHaveAttribute("aria-checked", "true"));
+    await user.keyboard("{/ArrowRight}");
     expect(choice(O.SIGN_IN)).toHaveFocus();
     // Only the chosen radio is a tab stop.
     expect(choice(O.PASTE)).toHaveAttribute("tabindex", "-1");
-    await user.keyboard("{ArrowLeft}");
-    expect(choice(O.PASTE)).toHaveAttribute("aria-checked", "true");
-    await user.keyboard("{ArrowRight}");
+    await user.keyboard("{ArrowLeft>}");
+    await waitFor(() => expect(choice(O.PASTE)).toHaveAttribute("aria-checked", "true"));
+    await user.keyboard("{/ArrowLeft}");
+    await user.keyboard("{ArrowRight>}");
+    await waitFor(() => expect(choice(O.SIGN_IN)).toHaveAttribute("aria-checked", "true"));
+    await user.keyboard("{/ArrowRight}");
     const order = [
       screen.getByLabelText(new RegExp(`^${O.ISSUER}`)),
       screen.getByLabelText(new RegExp(`^${O.CLIENT_ID}`)),

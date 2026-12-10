@@ -11,6 +11,7 @@ import { health } from "../../lib/api/health";
 import { useRecordingDisabled } from "../../lib/hooks/use-recording-disabled";
 import type { RecordingLevel, RunPolicySpec, SiteRecording } from "../../lib/types";
 import { cn } from "../ui/utils";
+import { RadioGroup, RadioGroupItem } from "../ui/radio-group";
 import { RECORDING_LEVEL as C } from "./copy/recording-level";
 import { RECORDING_DISABLED_DESC, RECORDING_DISABLED_TITLE } from "./copy/recording-disabled";
 import { Chip, SectionLabel } from "./primitives";
@@ -64,28 +65,31 @@ export function RecordingSection({
           <p className="text-muted-foreground">{RECORDING_DISABLED_DESC}</p>
         </div>
       )}
-      <div role="radiogroup" aria-labelledby="policy-recording-label" className="flex flex-wrap gap-1">
+      <RadioGroup
+        aria-labelledby="policy-recording-label"
+        value={spec.recording ?? ""}
+        onValueChange={(v) => onSpecChange({ ...spec, recording: v as NonNullable<typeof spec.recording> })}
+        className="flex flex-wrap gap-1"
+      >
         {C.LEVELS.map((o) => {
           const below = rank(o.value) < rank(floor);
           return (
-            <button
+            <RadioGroupItem
               key={o.value}
-              type="button"
-              role="radio"
-              aria-checked={spec.recording === o.value}
+              variant="plain"
+              value={o.value}
               disabled={below}
               className={cn(
                 "rounded-md border border-border px-3 py-1 text-body",
                 spec.recording === o.value && "border-primary bg-primary-subtle",
                 below && "line-through opacity-60",
               )}
-              onClick={() => onSpecChange({ ...spec, recording: o.value })}
             >
               {o.label}
-            </button>
+            </RadioGroupItem>
           );
         })}
-      </div>
+      </RadioGroup>
       <p className="text-meta text-muted-foreground">{chosen ? chosen.description : C.UNSET}</p>
       {floor && lower.length > 0 && (
         <p className="text-meta text-muted-foreground" data-testid="policy-recording-floor">

@@ -8,7 +8,7 @@
 // barriers dialog. Mirrors the try-it states of the approved packet
 // (mock-08/tier-picker-1200-packet.html §2/§3).
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { allowedFromFloor, pickerShape, TierPicker, visibleTiers } from "./tier-picker";
 
@@ -104,15 +104,23 @@ describe("TierPicker — a real choice (two or more visible tiers)", () => {
     const onSelect = vi.fn();
     render(<TierPicker tiers={["CC1", "CC2", "CC3"]} selected="CC2" onSelect={onSelect} />);
     const group = screen.getByRole("radiogroup", { name: /barrier tier/i });
-    expect(within(group).getByRole("radio", { name: "Wall" })).toHaveAttribute("tabindex", "0");
-    expect(within(group).getByRole("radio", { name: "Fence" })).toHaveAttribute("tabindex", "-1");
-    expect(within(group).getByRole("radio", { name: "Vault" })).toHaveAttribute("tabindex", "-1");
+    const radio = (name: string) => within(group).getByRole("radio", { name });
+    act(() => radio("Wall").focus());
+    expect(radio("Wall")).toHaveAttribute("tabindex", "0");
+    expect(radio("Fence")).toHaveAttribute("tabindex", "-1");
+    expect(radio("Vault")).toHaveAttribute("tabindex", "-1");
 
-    within(group).getByRole("radio", { name: "Wall" }).focus();
-    await userEvent.keyboard("{ArrowDown}");
-    expect(onSelect).toHaveBeenLastCalledWith("CC3");
-    await userEvent.keyboard("{ArrowUp}");
-    expect(onSelect).toHaveBeenLastCalledWith("CC1");
+    // Held, because Radix moves focus on a timer and only checks while the arrow is still down. The mock never
+    // updates `selected`, so each arrow is relative to the focused row.
+    await userEvent.keyboard("{ArrowDown>}");
+    await waitFor(() => expect(onSelect).toHaveBeenLastCalledWith("CC3"));
+    await userEvent.keyboard("{/ArrowDown}");
+    expect(radio("Vault")).toHaveFocus();
+    await userEvent.keyboard("{ArrowUp>}");
+    // Wall is the checked row, so landing on it announces no change.
+    await waitFor(() => expect(radio("Wall")).toHaveFocus());
+    await userEvent.keyboard("{/ArrowUp}");
+    expect(onSelect).toHaveBeenCalledTimes(1);
   });
 
   it("Enter on a row's About button opens its popover and does not pick the tier", async () => {

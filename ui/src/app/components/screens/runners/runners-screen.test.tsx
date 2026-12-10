@@ -294,11 +294,14 @@ describe("Admin -> Runners list", () => {
     expect(screen.getByRole("radio", { name: "Active" })).toBeChecked();
     expect(screen.queryByRole("button", { name: "old-box" })).toBeNull();
     await user.click(screen.getByRole("radio", { name: "Active" }));
-    await user.keyboard("{ArrowRight}");
-    expect(screen.getByRole("radio", { name: "Revoked" })).toBeChecked();
+    // Held, because Radix moves focus on a timer and only checks while the arrow is still down.
+    await user.keyboard("{ArrowRight>}");
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Revoked" })).toBeChecked());
+    await user.keyboard("{/ArrowRight}");
     expect(rowNames()).toEqual(["old-box"]);
-    await user.keyboard("{ArrowRight}");
-    expect(rowNames()).toHaveLength(4);
+    await user.keyboard("{ArrowRight>}");
+    await waitFor(() => expect(rowNames()).toHaveLength(4));
+    await user.keyboard("{/ArrowRight}");
     setField(screen.getByRole("searchbox", { name: "Search runners" }), "ben@");
     await waitFor(() => expect(rowNames()).toEqual(["mbp-ben"]));
     setField(screen.getByRole("searchbox", { name: "Search runners" }), "alice-mbp");
