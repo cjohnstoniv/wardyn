@@ -17,9 +17,11 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// mdmRenewStore is a store with one running run on one runner and the site config of an mdmEnv.
+// mdmRenewStore is a store with one running run on one runner and the site config of an mdmEnv. The runner has no
+// action pending for the run, so a request relayed through it passes the relay binding.
 type mdmRenewStore struct {
 	anyRunLive
+	store.RunnerStore
 	site      *mdmStore
 	run       types.AgentRun
 	rn        types.Runner
@@ -38,6 +40,10 @@ func (m *mdmRenewStore) GetRun(_ context.Context, id uuid.UUID) (types.AgentRun,
 
 func (m *mdmRenewStore) GetRunner(context.Context, uuid.UUID) (types.Runner, error) {
 	return m.rn, m.runnerErr
+}
+
+func (*mdmRenewStore) RunHasPendingRunnerAction(context.Context, uuid.UUID) (bool, error) {
+	return false, nil
 }
 
 // macRun is a running macOS VM run on rn.
@@ -124,7 +130,14 @@ func TestTokenRenew_RechecksTheMacsDeviceCertificate(t *testing.T) {
 			h := newHarness(t)
 			cfg := baseTestConfig(h, &mdmRenewStore{site: e.store, run: macRun(c.rn), rn: c.rn})
 			cfg.Now = e.clock.now
-			w := do(t, New(cfg), http.MethodPost, "/api/v1/internal/token/renew", h.mintRunToken(t, uuid.New()), "")
+			// A run on a runner asks through its runner's relay; anything else is refused relay_required first.
+			relayed := func(tb testing.TB, next http.Handler) http.Handler {
+				inner := panicFails(tb, next)
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					inner.ServeHTTP(w, r.WithContext(relayConnContext(r.Context(), relayedConn{runner: c.rn.ID})))
+				})
+			}
+			w := doVia(t, relayed, New(cfg), http.MethodPost, "/api/v1/internal/token/renew", h.mintRunToken(t, uuid.New()), "")
 			if w.Code != c.code || (c.reason != "" && errorReason(w) != c.reason) {
 				t.Fatalf("code = %d reason = %q, want %d %q; body=%s", w.Code, errorReason(w), c.code, c.reason, w.Body.String())
 			}
