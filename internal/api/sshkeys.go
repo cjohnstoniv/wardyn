@@ -124,31 +124,17 @@ func (s *Server) handleAddSSHKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The key's role is stamped HERE, from the registering session's own role,
-	// exactly the way handleAttachTicket stamps a ticket at mint time: SSH
-	// carries no session cookie, so the gateway has no live requireOperator to
-	// consult at connect time and this stamp is its ONLY role source at
-	// registration (migration 0043). Ceiling, documented in docs/SSH.md
-	// §Bounds: BOUNDED-STALE, not live — a demotion reaches this key only at
-	// its owner's next OIDC login (oidc.Config.OnLogin re-stamps role AND
-	// role_checked_at for every key the principal owns) or once
-	// role_checked_at exceeds WARDYN_SSH_ROLE_TTL (migration 0046), whichever
-	// comes first — never instantly, and never without one of those two.
-	//
-	// Deliberately isOperator, and a security admin's key stamps member. This
-	// field means exactly "reaches an operator-owned run its holder does not own"
-	// (sshgateway.go's == oidc.RoleAdmin check, and since #1476 only a run with
-	// no personal owner), not the registering session's tier — the asymmetry the three-tier model exists to express
-	// (internal/auth/oidc's RoleSecurityAdmin). A ladder here would put an
-	// interactive shell in every developer's sandbox.
-	//
-	// A key registered in the user view (member mode) is CAPPED (migration
-	// 0070): the mode's clamp already makes isOperator false, and the cap keeps
-	// it that way. OnLogin re-stamps every key from the human's REAL role, so
-	// without the cap this key would come back admin at the next sign-in and
-	// outlive the view that made it. A key registered with a CLI sign-in's access token is capped too: that token
-	// publishes the user role whatever the person's role (apitokens.go), so without the cap the person's next
-	// sign-in would raise the key past the credential that made it.
+	// The key's role is stamped HERE from the registering session's own role, as handleAttachTicket stamps a ticket at mint
+	// time: SSH carries no session cookie, so the gateway has no live requireOperator at connect time and this stamp is its
+	// ONLY role source (migration 0043). Ceiling (docs/SSH.md, Bounds: BOUNDED-STALE, not live): a demotion reaches this
+	// key only at its owner's next OIDC login (oidc.Config.OnLogin re-stamps role AND role_checked_at for every key the
+	// principal owns) or once role_checked_at exceeds WARDYN_SSH_ROLE_TTL (migration 0046), never instantly. Deliberately
+	// isOperator, so a security admin's key stamps member: the field means
+	// "reaches an operator-owned run its holder does not own" (sshgateway.go's == oidc.RoleAdmin check, and since #1476
+	// only a run with no personal owner), not the session's tier. A ladder here would put an interactive shell in every
+	// developer's sandbox. A key registered in the user view (member mode) or with a CLI sign-in's access token is CAPPED
+	// (migration 0070): OnLogin re-stamps keys from the human's REAL role, so without the cap the key would come back admin
+	// at the next sign-in and outlive the view or credential that made it.
 	capped := oidc.MemberModeFromContext(r.Context()) || credentialCapsRole(r.Context())
 	role := oidc.RoleUser
 	if s.isOperator(r.Context()) && !capped {
@@ -223,19 +209,14 @@ func credentialCapsRole(ctx context.Context) bool {
 	return kind == types.APITokenKindCLIAccess
 }
 
-// handleDeleteSSHKey is DELETE /api/v1/me/ssh-keys/{fingerprint}: remove one
-// of the caller's own keys. Store.DeleteSSHKey scopes the DELETE to principal,
-// so a fingerprint registered by someone else 404s exactly like one that
-// never existed — no existence leak across principals.
+// handleDeleteSSHKey is DELETE /api/v1/me/ssh-keys/{fingerprint}: remove one of the caller's own keys.
+// Store.DeleteSSHKey scopes the DELETE to principal, so another principal's fingerprint 404s like one that never
+// existed: no existence leak across principals.
 //
-// The fingerprint is ssh.FingerprintSHA256's raw-base64 form, which routinely
-// contains '/' — a caller MUST percent-encode it as one path segment
-// (encodeURIComponent client-side), and chi correspondingly prefers
-// r.URL.RawPath for route MATCHING (so an encoded '/' is never mistaken for
-// an extra path segment) but returns the URLParam value RAW, still encoded —
-// unescape it here, or a legitimately-encoded fingerprint never matches the
-// stored (decoded) one. PathUnescape, not QueryUnescape: this is a path
-// segment, where a literal '+' must stay '+', never become a space.
+// The fingerprint is ssh.FingerprintSHA256's raw-base64 form, which routinely contains '/': a caller MUST percent-encode
+// it as one path segment (encodeURIComponent). chi MATCHES on r.URL.RawPath but returns the URLParam RAW, still encoded,
+// so unescape it here or an encoded fingerprint never matches the stored one. PathUnescape, not QueryUnescape: in a path
+// segment a literal '+' must stay '+'.
 func (s *Server) handleDeleteSSHKey(w http.ResponseWriter, r *http.Request) {
 	fp, err := url.PathUnescape(chi.URLParam(r, "fingerprint"))
 	if err != nil {

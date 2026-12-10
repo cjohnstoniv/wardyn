@@ -30,21 +30,17 @@ type reasserted struct {
 	added, droppedInjection, droppedLane []string
 }
 
-// reassertProxyCeiling is reassertCeilingDenies over a rendered proxy config:
-// it unions the ceiling's denies into the frozen policy and drops every
-// injection, MCP server, brokered PAT host and MITM host withheld from the run:
-// the ceiling denies it, or a layer the revive's seal read (layers: the Wardyn
-// boundary) denies it or does not allow it (withholding), and every injection
-// the policy leaves unbound (withholdUnboundInjections). It runs after that
-// seal, never re-resolves the policy and never widens it.
+// reassertProxyCeiling is reassertCeilingDenies over a rendered proxy config: it unions the ceiling's denies into the
+// frozen policy and drops every injection, MCP server, brokered PAT host and MITM host withheld from the run: the ceiling
+// denies it, or a layer the revive's seal read (layers: the Wardyn boundary) denies it or does not allow it (withholding),
+// and every injection the policy leaves unbound (withholdUnboundInjections). It runs after that seal, never re-resolves the
+// policy and never widens it.
 //
-// One lane cannot be dropped here. Dispatch withholds the git broker by
-// emptying its grants AND unsetting WARDYN_GITHUB_GRANT_ID in the sandbox, and
-// the proxy refuses the mint route for a brokered grant only while its grant
-// map is non-empty (isBrokeredGitGrant). A running agent's env cannot change,
-// so emptying the map would hand the sandbox a GitHub installation token on
-// request. A revive that withholds a broker-managed host is refused, and so is
-// one that withholds the host of the run's Azure CLI door.
+// One lane cannot be dropped here. Dispatch withholds the git broker by emptying its grants AND unsetting
+// WARDYN_GITHUB_GRANT_ID in the sandbox, and the proxy refuses the mint route for a brokered grant only while its grant map
+// is non-empty (isBrokeredGitGrant). A running agent's env cannot change, so emptying the map would hand the sandbox a
+// GitHub installation token on request. A revive that withholds a broker-managed host is refused, and so is one that
+// withholds the host of the run's Azure CLI door.
 func reassertProxyCeiling(run types.AgentRun, cfg *proxy.Config, c ownerCeiling, layers []sealLayer, edits ...liveEgressEdit) (reasserted, *reviveError) {
 	if cfg.RunID != run.ID {
 		return reasserted{}, reviveRefused(http.StatusConflict, reasonReviveConfigRunMismatch, "the run's proxy config names another run")
@@ -166,21 +162,17 @@ func withholdUnboundInjections(cfg *proxy.Config) (hosts []string) {
 	return hosts
 }
 
-// pruneUnpairedInterception drops every interception entry of a revived
-// config whose host no longer has an injection rule. Dispatch authors an
-// entry only beside the rule it exists for, and the strip and the ceiling
-// re-assertion above can take the rule away: left in place, the entry would
-// have the proxy terminate that host's TLS and set nothing. A vendor's own
-// model host is kept — the proxy decides those by the run's inspection
-// intent, not by this list. So is the gateway entry of a run held to a model
-// list (modelGatewayMITMHosts), which dispatch keeps beside a withheld grant:
-// dropped here, a direct call to the gateway would be refused as an opaque
-// model tunnel instead of checked against the list.
+// pruneUnpairedInterception drops every interception entry of a revived config whose host no longer has an injection rule.
+// Dispatch authors an entry only beside the rule it exists for, and the strip and the ceiling re-assertion above can take
+// the rule away: left in place, the entry would have the proxy terminate that host's TLS and set nothing. A vendor's own
+// model host is kept (the proxy decides those by the run's inspection intent). So is the gateway entry of a run held to a
+// model list (modelGatewayMITMHosts), which dispatch keeps beside a withheld grant: dropped, a direct call to the gateway
+// would be refused as an opaque model tunnel instead of checked against the list.
 //
-// That entry is also put back where the stored config lacks it, as a run dispatched before dispatch kept it
-// is: rebuilt from the run's model list and routes (modelGatewayMITMHosts), and only for a gateway the revived
-// policy still lets a connection reach on the route's port, so a gateway the ceiling or the seal took out stays out. Only the
-// gateway entry comes back, never a withheld grant's alias entry or its credential.
+// That entry is also put back where the stored config lacks it, as for a run dispatched before dispatch kept it: rebuilt
+// from the run's model list and routes, and only for a gateway the revived policy still lets a connection reach on the
+// route's port, so a gateway the ceiling or the seal took out stays out. Only the gateway entry comes back, never a
+// withheld grant's alias entry or its credential.
 func (s *Server) pruneUnpairedInterception(cfg *proxy.Config) {
 	var gateways, gatewayEntries []string
 	if (cfg.AllowedModels != nil && len(*cfg.AllowedModels) > 0) || cfg.ModelBudget != nil {

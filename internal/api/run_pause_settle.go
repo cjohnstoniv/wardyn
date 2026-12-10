@@ -45,33 +45,18 @@ func retrying(ctx context.Context, fn func() error) error {
 	return err
 }
 
-// undoFreeze is pauseRun's compensation: it thaws a freeze no pause marked,
-// and never one a newer pause holds. hold is the context of the run lock the
-// pause took; ctx outlives the pass and carries no lock.
-//
-// Whether the run lock is still this replica's is asked of the database, on
-// the lock's own connection (db.LockHeld), immediately before and after the
-// runtime call. It is never read from hold: once the pass's cancellation has
-// ended hold, its cause stays context.Canceled, and a lock lost after that
-// never shows there. A thaw without the lock can land on a pause another
-// replica froze and marked meanwhile, leaving the run marked paused with its
-// agent running. So a lock found lost before the call, or lost while it was in
-// flight, sends the compensation round again under the lock taken afresh: it
-// re-reads the row and moves the sandbox to it, freezing a run marked paused
-// that this compensation may have thawed and thawing one nobody marked.
-//
-// It fails closed. The pause wrote the settle record before its freeze, or
-// found one held (pauseRun), and due is that record's due_at, so a replica
-// that dies mid-way still leaves the run to the pause sweep (settlePauses).
-// Writing the record again first moves its due past this compensation's own
-// deadline. A write that fails leaves the record as it stood, unless the lock
-// was lost and another holder has deleted the record since. A row it cannot
-// read is never a reason to thaw. A read, a runtime call or a lock it still
-// cannot get after a few tries ends the compensation with the sandbox as it is
-// and the record kept. The record is deleted only by a round that read the row
-// and moved the sandbox to it with its lock held throughout, and only when own
-// says the pause wrote it: a record held before the pause may be an earlier
-// cut call's, whose late look (pauseLateSettleAfter) is the sweep's to finish.
+// undoFreeze is pauseRun's compensation: it thaws a freeze no pause marked, and never one a newer pause holds. hold is the
+// context of the run lock the pause took; ctx outlives the pass and carries no lock. Whether the run lock is still this
+// replica's is asked of the database, on the lock's own connection (db.LockHeld), before and after the runtime call, never
+// read from hold: once the pass's cancellation has ended hold, its cause stays context.Canceled and a later lock loss never
+// shows there. A thaw without the lock can land on a pause another replica froze and marked meanwhile, leaving the run
+// marked paused with its agent running. So a lock lost before the call or in flight sends the compensation round again
+// under the lock taken afresh, which re-reads the row and moves the sandbox to it. It fails closed: the pause wrote the
+// settle record before its freeze, so a replica that dies mid-way leaves the run to the pause sweep (settlePauses); writing
+// it again first moves its due past this compensation's own deadline. A row it cannot read is never a reason to thaw; a
+// read, runtime call or lock still failing after a few tries ends it with the sandbox as it is and the record kept. The
+// record is deleted only by a round that moved the sandbox to the row with its lock held throughout, and only when own says
+// the pause wrote it: an earlier record may be a cut call's, whose late look (pauseLateSettleAfter) is the sweep's.
 func (s *Server) undoFreeze(ctx, hold context.Context, f runner.Freezer, run types.AgentRun, reason types.PauseReason, due time.Time, own bool) {
 	if d, ok := s.notePauseSettle(ctx, run.ID); ok {
 		due = d

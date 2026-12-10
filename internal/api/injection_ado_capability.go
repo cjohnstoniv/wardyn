@@ -3,35 +3,18 @@
 
 package api
 
-// The Azure DevOps CAPABILITY ARM of the injection resolve: what the proxy asks
-// when a request needs access its run was not dispatched with.
-//
-//	GET /internal/injection/{grant}?capability=C&first_use=M[&approval=A]…
-//
-// answers 200 (C is held — the dispatch grant, or approved for this run, or
-// the named `once` approval, which this resolve spends), 403 (C is above the
-// administrator's ceiling, the run's first-use mode is always_deny, a person
-// denied it, or deny_with_review raised a request and refused this attempt) or
-// 423 {state:"capability_pending", approval_id} under wait_for_review, which
-// the proxy holds on.
-//
-// THE REQUEST IS RAISED HERE, never by the sidecar: the row is kind tool_call
-// (migration-free) and carries the grant it belongs to in grant_id, which the
-// sandbox's own approval route can never set. That column — not a key inside
-// the scope — is what makes the row decidable by the run's owner
-// (authorizeUserDecision). kind `credential` is deliberately NOT used:
-// selectGrantApprovalForUpdate adopts the newest credential row for a grant as
-// that grant's own mint approval.
-//
-// THE SCOPE IS CANONICAL. The pending-uniqueness index and findPendingDup hash
-// the whole requested_scope, so it carries identity only — the raw request path
-// rides the audit row, and `cmd` is composed from the identity fields.
-//
-// CONSENT. An approval widens what Wardyn lets through; it cannot widen what the
-// person consented to. If the capability's scopes are outside the person's
-// consent (Entra refuses the whole redemption — AADSTS65001 — or grants less
-// than asked), the answer is a credential_reauth 423 the proxy chains onto, and
-// the person's next sign-in resolves it (reconcileADOReauthOnRead).
+// The Azure DevOps CAPABILITY ARM of the injection resolve: what the proxy asks when a request needs access its run was
+// not dispatched with. GET /internal/injection/{grant}?capability=C&first_use=M[&approval=A]… answers 200 (C is held: the
+// dispatch grant, approved for this run, or the named `once` approval, which this resolve spends), 403 (C is above the
+// administrator's ceiling, the first-use mode is always_deny, a person denied it, or deny_with_review raised a request and
+// refused this attempt) or 423 {state:"capability_pending", approval_id} under wait_for_review, which the proxy holds on.
+// THE REQUEST IS RAISED HERE, never by the sidecar: the row is kind tool_call and carries its grant in grant_id, which the
+// sandbox's own approval route can never set; that column makes the row decidable by the run's owner
+// (authorizeUserDecision). kind `credential` is NOT used: selectGrantApprovalForUpdate adopts the newest credential row
+// for a grant as its own mint approval. THE SCOPE IS CANONICAL: the pending-uniqueness index and findPendingDup hash the
+// whole requested_scope, so it carries identity only (raw path in the audit row). CONSENT: an approval widens what Wardyn
+// lets through, not what the person consented to; scopes outside it (Entra refuses the redemption, AADSTS65001, or grants
+// less) answer a credential_reauth 423, resolved by the next sign-in (reconcileADOReauthOnRead).
 
 import (
 	"context"

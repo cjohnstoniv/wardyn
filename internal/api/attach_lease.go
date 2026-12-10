@@ -3,34 +3,18 @@
 
 package api
 
-// The attach lease (ha-l2.4). A run's terminal is shared, and the registry in attach_holder.go
-// decides in this process who may type into it. With more than one replica that decision has to
-// be shared: the writer slot is a lease row in Postgres (run_attach_leases), and a client that
-// is the writer here is the writer everywhere or not at all.
-//
-// Everything local stays as it was: the queue of observers, in-place promotion, take-over and the
-// stale-writer probe. The lease is layered on the writer slot:
-//
-//   - a client becomes a writer here only once it has taken the lease (acquireAttachLease); a
-//     client that cannot, because another replica's holder has it, is an observer, and the
-//     keeper promotes the oldest one when the lease is released or lapses;
-//   - a promotion, a take-over or a release hands the lease on in the same step
-//     (handoffAttachLease), so there is never a writer here without the lease;
-//   - input and resize are fenced by the lease: canWrite asks the lease (attachLease.live), which
-//     is true only while this holder's id is the row's holder, re-checked against Postgres at
-//     least every attachLeaseFenceEvery. A holder whose lease was taken over, or that cannot reach
-//     the database to prove it still has it, writes nothing;
-//   - the keeper renews the leases this process holds, in one statement per batch, so a replica that dies lets its leases
-//     lapse after attachLeaseTTL. It renews only a lease the holder has taken: a writer still
-//     taking one is not yet the keeper's to renew;
-//   - a renew or fence check that finds the row gone or lapsed is not yet a loss: a database
-//     stall longer than attachLeaseTTL lapses every lease without anyone taking them. The holder
-//     stays fenced while it takes its own lease back (recoverAttachLease) under the same holder
-//     id, which succeeds only if nobody else has it live, a take-over's reservation included.
-//     Only a refusal ends it; a database error is never read as one.
-//
-// A store with no lease table (a test double) keeps every holder's lease nil, and all of this is
-// skipped.
+// The attach lease. A run's terminal is shared, and the registry in attach_holder.go decides in this process who may type
+// into it; with more than one replica that decision is shared: the writer slot is a lease row in Postgres
+// (run_attach_leases), and a client that is the writer here is the writer everywhere or not at all. A client becomes a
+// writer only once it has taken the lease (acquireAttachLease); one that cannot is an observer, and the keeper promotes the
+// oldest when the lease is released or lapses. A promotion, take-over or release hands the lease on in the same step
+// (handoffAttachLease), so there is never a writer here without it. Input and resize are fenced: canWrite asks
+// attachLease.live, true only while this holder's id is the row's holder, re-checked against Postgres at least every
+// attachLeaseFenceEvery, so a holder taken over, or unable to reach the database to prove it, writes nothing. The keeper
+// renews only leases a holder has taken, so a dead replica's leases lapse after attachLeaseTTL. A renew or fence check that
+// finds the row gone or lapsed is not yet a loss (a database stall longer than attachLeaseTTL lapses every lease): the
+// holder stays fenced while it retakes its lease (recoverAttachLease), which succeeds only if nobody else has it live, a
+// take-over's reservation included; only a refusal ends it. A store with no lease table keeps every holder's lease nil.
 
 import (
 	"context"

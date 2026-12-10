@@ -607,24 +607,16 @@ func (s *Server) siteConfigSnapshot(ctx context.Context) (types.SiteConfig, bool
 	return sc, true
 }
 
-// setupRunnerInfo reports the live runner selection for /setup/status, copying
-// handleHealthz's Capabilities pattern: a nil runner (or one whose Capabilities
-// call fails) reads honestly as "none" with no classes rather than claiming
-// isolation this host cannot deliver.
+// setupRunnerInfo reports the live runner selection for /setup/status, copying handleHealthz's Capabilities pattern: a nil
+// runner (or one whose Capabilities call fails) reads honestly as "none" with no classes rather than claiming isolation
+// this host cannot deliver.
 //
-// The second return value is the k8s substrate's boot-time egress-canary
-// verdict ("enforced"/"unenforced"/"") — computed here (it needs the SAME
-// Capabilities() call this function already makes) but deliberately NOT part
-// of the SetupRunner struct: nothing on the wire reads it, only the caller's
-// k8sEgressContainmentCheck (setup_checks.go), fed directly, a local value is
-// enough. "" covers three real cases, not two: a non-k8s driver; a k8s daemon
-// build that predates this computation; AND a genuine k8s driver whose
-// Capabilities() call itself just errored (the `err != nil` return below) —
-// that third case is not hypothetical, it is this very function's own
-// early-return path, which already leaves Driver "k8s" with nothing else
-// filled in. k8sEgressContainmentCheck grades all three Indeterminate/FAIL, never
-// a silent Enforcing; the unreadable case (capsUnreadable) is told apart so its
-// fix points at substrate_health rather than an upgrade.
+// The second return value is the k8s substrate's boot-time egress-canary verdict ("enforced"/"unenforced"/""), computed
+// here from the same Capabilities() call but deliberately NOT part of SetupRunner: nothing on the wire reads it, only
+// k8sEgressContainmentCheck (setup_checks.go). "" covers three cases: a non-k8s driver; a k8s daemon build that predates
+// this computation; and a k8s driver whose Capabilities() call just errored (the early-return path below, which leaves
+// Driver "k8s" with nothing else filled in). k8sEgressContainmentCheck grades all three Indeterminate/FAIL, never a silent
+// Enforcing; the unreadable case (capsUnreadable) is told apart so its fix points at substrate_health, not an upgrade.
 func setupRunnerInfo(ctx context.Context, rn runner.Runner) (SetupRunner, string) {
 	out := SetupRunner{Driver: "none", ConfinementClasses: []string{}}
 	if rn == nil {
@@ -712,25 +704,17 @@ const refRulesetTTL = 5 * time.Minute
 // purpose: this row is advisory, and handleSetupStatus is a page load.
 const refRulesetTimeout = 5 * time.Second
 
-// githubRefRulesetCheck asks GitHub whether the App is actually ref-confined on
-// a granted repo, and caches the answer for refRulesetTTL.
+// githubRefRulesetCheck asks GitHub whether the App is actually ref-confined on a granted repo; cached for refRulesetTTL.
 //
-// This is the ONLY setup check that leaves the machine — every other row is
-// local inspection (secret NAMES, env/file detection, the control plane's own
-// Postgres, a runner capability probe). Three things keep that from being a
-// regression:
+// This is the ONLY setup check that leaves the machine; every other row is local inspection. Three things keep that so:
 //
-//   - It is skipped entirely unless a GitHub App is configured AND a verifier is
-//     wired AND a concrete repo is known — see firstBrokeredRepo for the two
-//     places that can come from. A deployment with neither signal never makes
-//     the call and never sees the row.
-//   - Every failure — timeout, rate limit, 403 on the permission, a repo the
-//     installation cannot see — grades "info"/unknown. A network blip must not
-//     read as a security regression.
+//   - It is skipped entirely unless a GitHub App is configured AND a verifier is wired AND a concrete repo is known (see
+//     firstBrokeredRepo); a deployment with neither signal never makes the call and never sees the row.
+//   - Every failure (timeout, rate limit, 403, a repo the installation cannot see) grades "info"/unknown, so a network
+//     blip never reads as a security regression.
 //   - The result is cached, so the wizard's polling cannot amplify it.
 //
-// It never grades "fail": like scmProviderCheck, it is not a gate. The gate is
-// the opt-in broker.envRequireRefRuleset, and it lives in the mint path.
+// It never grades "fail": like scmProviderCheck it is not a gate. The gate is the opt-in broker.envRequireRefRuleset.
 func (s *Server) githubRefRulesetCheck(ctx context.Context, githubApp bool) (SetupCheck, bool) {
 	if !githubApp || s.cfg.GitHubRulesets == nil {
 		return SetupCheck{}, false

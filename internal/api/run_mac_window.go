@@ -24,20 +24,17 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// An attended window onto a macOS VM run: a keyboard-and-pointer window drawn on the run's own Mac by the
-// run's helper, for the person whose Mac it is. The control plane decides, per open, with a grant for one run,
-// one runner and one person; no token rests on the Mac. The grant is an in-flight call to the run's runner
-// (macWindowSub), and the window lives exactly as long as that call's session: wardynd ends it by closing the
-// session, the runner ends it by ending it, and every end writes one takeover.close row.
+// An attended window onto a macOS VM run: a keyboard-and-pointer window drawn on the run's own Mac by the run's helper, for
+// the person whose Mac it is. The control plane decides per open, with a grant for one run, one runner and one person; no
+// token rests on the Mac. The grant is an in-flight call to the run's runner (macWindowSub), and the window lives exactly as
+// long as that call's session: wardynd ends it by closing the session, the runner by ending it, and every end writes one
+// takeover.close row.
 //
-// macWindowRefusal is the one question every trigger asks (the route, the launch hook and the re-check), in the
-// order below. The order puts what nobody can wait out first, as backgroundWatchRefusal does, and anything that
-// cannot be read refuses. A window is a second exception to the background contract (run_mode_doors.go): a
-// background run's owner may sit at it, as a takeover, and the rows say so (background: true).
-//
-// What is open lives in this replica's registry, one window per run. The same rule holds on the runner's side
-// (types.MacWindowOpenMsg is both ends' sentence), and the runner holds the stream, so a second replica that
-// routes a second grant to it is refused there.
+// macWindowRefusal is the one question every trigger asks (the route, the launch hook and the re-check), in the order below:
+// what nobody can wait out first, as backgroundWatchRefusal does, and anything unreadable refuses. A window is a second
+// exception to the background contract (run_mode_doors.go): a background run's owner may sit at it, as a takeover, and the
+// rows say so (background: true). What is open lives in this replica's registry, one window per run; the same rule holds on
+// the runner's side (types.MacWindowOpenMsg), which holds the stream, so a second replica's second grant is refused there.
 
 // The words of a window's refusals.
 const (
@@ -404,23 +401,16 @@ func (s *Server) macWindowOwnRunner(ctx context.Context, run types.AgentRun, a m
 	return rn, nil
 }
 
-// macWindowRefusal is nil only when a window may open on run for principal right now. The rows, in order:
-//
-//	1  the site switch macos_vm.allow_attended_window is on (absent is off)
-//	2  a macOS VM run, running (or starting: the preparing row names it), not kept
-//	3  the caller's own runner, strictly: local attach's rule plus no delegated token (macWindowOwnRunner)
-//	4  the run's profile allows an interactive desktop (deny_ui_apps, deny_interactive)
-//	5  the run's recording level is not Screen and actions
-//	6  the agent's desktop sign-ins are allowed
-//	7  the runner is connected (to this replica) and can open a window
-//	8  not paused
-//	9  not still being prepared
-//	10 no window already open on this run (this replica's registry)
-//
-// One keyboard at a time is not a row: while a window is open the run's browser desktop is forced view only
+// macWindowRefusal is nil only when a window may open on run for principal right now. Rows, in order: (1) the site switch
+// macos_vm.allow_attended_window is on (absent is off); (2) a macOS VM run, running (or starting: the preparing row names
+// it), not kept; (3) the caller's own runner, strictly: local attach's rule plus no delegated token (macWindowOwnRunner);
+// (4) the run's profile allows an interactive desktop (deny_ui_apps, deny_interactive); (5) its recording level is not
+// Screen and actions; (6) the agent's desktop sign-ins are allowed; (7) the runner is connected (to this replica) and can
+// open a window; (8) not paused; (9) not still being prepared; (10) no window already open on this run (this replica's
+// registry). One keyboard at a time is not a row: while a window is open the run's browser desktop is forced view only
 // (macOSDesktopViewOnly), and the open ends or waits out every browser session that has control first
-// (macWindowYieldControl). The runner's own check, that the person is at the Mac's unlocked screen, comes after,
-// in the open. The rows write nothing, so a read may ask them.
+// (macWindowYieldControl). The runner's own check, that the person is at the Mac's unlocked screen, comes after, in the
+// open. The rows write nothing, so a read may ask them.
 func (s *Server) macWindowRefusal(ctx context.Context, run types.AgentRun, a macWindowAuthority, ask macWindowAsk) *runRefusal {
 	_, rf := s.macWindowCheck(ctx, run, a, ask)
 	return rf

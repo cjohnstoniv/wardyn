@@ -21,40 +21,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// resolveFileSecretGrants resolves this run's file_secret grants
-// store->sandbox at dispatch: each grant's scope names a stored secret and the
-// FILE its value is delivered as, always in runner.ComponentSecretDir — the
-// path is built here from a name fileSecretScopeFields admits only without a
-// separator, never authored, so no grant can address anywhere else. The file
-// rides SandboxSpec.ManagedFiles as AgentOwned: the driver delivers it before
-// the agent's main process runs (what each substrate gives is on
-// runner.ManagedFile.AgentOwned).
-//
-// The read is env_secret's, through the same chokepoints: the run identity's
-// namespace (runIdentitySubject), owner-only with no operator fallback for an
-// owner_only grant (grantReadOwner + secretstore.GrantRead), and every value
-// is on the run's masking manifest (maskDispatchValue) before it is put on the
-// spec — so before the sandbox exists, since the manifest completes before
-// CreateSandbox. Masking is VERBATIM: the value as stored, and the value
-// without its trailing line break (a shell's $(cat file) drops it). A base64,
-// hex, split or otherwise transformed rendering is not masked.
-//
-// One run.file_secret.resolve row per grant, carrying the file, the SECRET
-// NAME and whose row was read — never the value. A grant that cannot be
-// honoured is skipped and the file is ABSENT. A run that carries any
-// file_secret grant on a runner that cannot deliver a managed file at all is
-// failed instead (ok=false), because every grant would silently go missing.
-// A run with no file_secret grant reads nothing and returns (nil, true).
-//
-// resolveFileSecretValues is the same with the run's stored grant rows. A
-// grant whose stored row is runner_resident is read instead from the
-// namespace its origin was proved in (readResidentValue: audited, masked with
-// both renderings, no owner fallback), and its file's Content is the grant's
-// placeholder, which the runner fills from its keystore at create. Its value
-// is returned in resident, for deliverResident and nothing else. by[i] is
-// the grant that delivered files[i], for placeFileSecrets.
-//
-// dispatchRun reaches it through completeMaskManifestWithFileSecrets.
+// resolveFileSecretGrants resolves this run's file_secret grants store->sandbox at dispatch: each grant's scope names a
+// stored secret and the FILE it is delivered as, always in runner.ComponentSecretDir, the path built here from a name
+// fileSecretScopeFields admits only without a separator, never authored, so no grant can address anywhere else. The file
+// rides SandboxSpec.ManagedFiles as AgentOwned (runner.ManagedFile.AgentOwned). The read is env_secret's, through the same
+// chokepoints: the run identity's namespace, owner-only with no operator fallback for an owner_only grant, and every value
+// on the run's masking manifest before it is put on the spec. Masking is VERBATIM: the value as stored and without its
+// trailing line break; a transformed rendering (base64, hex, split) is not masked. One run.file_secret.resolve row per
+// grant: file, SECRET NAME and whose row was read, never the value. A grant that cannot be honoured is skipped and its file
+// ABSENT; a runner that cannot deliver a managed file at all fails the run (ok=false). resolveFileSecretValues is the same
+// over stored grant rows: a runner_resident row is read from the namespace its origin was proved in (readResidentValue:
+// audited, masked with both renderings, no owner fallback), its file's Content is the grant's placeholder, its value
+// returns in resident for deliverResident only, and by[i] is the grant that delivered files[i] (placeFileSecrets).
 func (s *Server) resolveFileSecretGrants(ctx context.Context, run types.AgentRun, policy types.RunPolicySpec) ([]runner.ManagedFile, bool) {
 	files, _, _, ok := s.resolveFileSecretValues(ctx, run, policy, nil)
 	return files, ok

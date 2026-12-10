@@ -7,42 +7,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/setup"
 )
 
-// redactSetupStatusForUser drops the operator/admin-facing DIAGNOSTIC detail
-// a member has no route to act on — the environment/credential checklist rows,
-// resident-CLI login detection, and secret NAMES — the explicit drop list
-// (checks/providers/secret names/runner detail), plus the integration rows' OWN
-// credential refs, egress hosts and operator config, which are secret names by
-// another name and were shipping in the same body — while keeping everything a
-// member's own console needs: Ready/Auth (App.tsx's reachability gate) and
-// HasRuns, plus every field the run-launch UI reads (Bedrock.Ready,
-// Harness*, Integrations, Platform, AgeKey) so a member can still launch runs
-// normally. This only ZEROES fields on an already-computed,
-// already-200 response — it can never itself produce an error state (no
-// non-401 error is possible for a member here, by construction).
-//
-// Runner.ConfinementClasses survives redaction: it is not diagnostic detail,
-// it is the barrier-count signal ui/lib/readiness.ts's deriveReadiness reads
-// verbatim to compute barrierReady, which gates the keyless demos' Start
-// button (demo-screen.tsx) for every role. Dropping it zeroed barrierReady
-// for every member regardless of the real runner state. Only Driver and the
-// per-class ConfinementSubstrates map — genuine diagnostic detail — are
-// dropped. So is EphemeralDiskEnforcement: which word binds a run's disk_mib
-// is an operator's sizing answer, actionable only on the providers/setup
-// surfaces a member has no route to. Kubernetes survives as a bare boolean
-// (#1238) — the anonymous /healthz already names the runner, so it discloses
-// nothing new. The strip is structural
-// (the SetupRunner below is rebuilt from ConfinementClasses and the Kubernetes bit alone, so a field
-// added later is dropped by default rather than by a line somebody remembered
-// to write); TestRedactSetupStatusForMember_DropsHostCredentialPosture pins it.
-// Secrets.Present keeps demoSecretNames' presence bits (#850): those are the
-// console demo catalog's own seed-secret names
-// (demo-catalog-secrets.ts's needsSecret values, e.g. "wardyn-demo-key"),
-// already public in the shipped client bundle — knowing one is stored says
-// nothing about the deployment's real credential posture, unlike a real
-// provider secret name. Without this, walkableDemos/stepOrder
-// (setup/steps.ts) never offer a demo whose secret an admin has in fact
-// stored, because their only signal is this same, otherwise fully redacted,
-// list.
+// redactSetupStatusForUser drops the operator/admin-facing DIAGNOSTIC detail a member has no route to act on: the
+// environment/credential checklist rows, resident-CLI login detection, secret NAMES, and the integration rows' OWN
+// credential refs, egress hosts and operator config (secret names by another name). It keeps what a member's own console
+// needs: Ready/Auth (App.tsx's reachability gate), HasRuns, and every field the run-launch UI reads (Bedrock.Ready,
+// Harness*, Integrations, Platform, AgeKey). It only ZEROES fields of an already-computed 200, so it never produces an error.
+// Runner.ConfinementClasses survives: deriveReadiness (ui/lib/readiness.ts) reads it for barrierReady, which gates the
+// keyless demos' Start button for every role. Driver, ConfinementSubstrates and EphemeralDiskEnforcement are dropped.
+// Kubernetes survives as a bare boolean (#1238): /healthz already names the runner. The strip is structural (SetupRunner is
+// rebuilt from ConfinementClasses and the Kubernetes bit alone, so a later field drops by default);
+// TestRedactSetupStatusForMember_DropsHostCredentialPosture pins it. Secrets.Present keeps demoSecretNames' presence bits
+// (#850): the demo catalog's seed-secret names are already public in the client bundle, and without them walkableDemos
+// (setup/steps.ts) never offers a demo whose secret an admin stored.
 func redactSetupStatusForUser(st SetupStatus) SetupStatus {
 	st.Checks = []SetupCheck{}
 	// Say the strip happened, so a reader never takes [] for "nothing is wired".

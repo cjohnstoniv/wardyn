@@ -16,23 +16,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// capExplainState is one of the five states "What this type gets" renders per
-// row (user-types design §2.6). Each is an ANSWER, not only a label: everyone
-// and this_type are exactly the cells capBatch.decide allows, and the other
-// three exactly the cells it refuses (TestCapExplainAgreesWithResolver). Which
-// of each pair a cell gets is read off the row that decided it:
+// capExplainState is one of the five states "What this type gets" renders per row. Each is an ANSWER, not only a label:
+// everyone and this_type are exactly the cells capBatch.decide allows, the other three exactly the cells it refuses
+// (TestCapExplainAgreesWithResolver). Which of each pair a cell gets is read off the row that decided it:
 //
-//   - blocked: an overlapping deny (decide step 2) — the wall warning. Shown on
-//     an unenforced widening kind too, where step 4 refuses first: the row
-//     still walls the subject the moment the kind is enforced.
+//   - blocked: an overlapping deny (decide step 2), the wall warning; shown on an unenforced widening kind too, where
+//     step 4 refuses first, since the row still walls the subject the moment the kind is enforced.
 //   - this_type: a matching allow (step 5), including one written for `all`.
 //   - everyone: no row decides it and the narrowing kind is unenforced (step 6).
-//   - not_available: refused without a deny because the value is restricted
-//     ("Available to: Only...", step 3) and no allow naming it lists this
-//     subject — on any kind, image included — or because a narrowing kind is
-//     enforced and nothing allows the value (step 7).
-//   - admins_only: a widening kind refused without a deny on an unrestricted
-//     value — its switch is off (step 4) or nothing allows the value (step 7).
+//   - not_available: refused without a deny because the value is restricted ("Available to: Only...", step 3) and no allow
+//     naming it lists this subject (any kind, image included), or a narrowing kind is enforced and nothing allows it (step 7).
+//   - admins_only: a widening kind refused without a deny on an unrestricted value: its switch is off (step 4) or nothing
+//     allows the value (step 7).
 type capExplainState string
 
 const (
@@ -103,20 +98,16 @@ func explainPrincipal(subjectType types.CapabilitySubjectType, raw string) (stri
 	return subject, c, nil
 }
 
-// capExplain is the Explain grid (K4, authz design §4.2) for the synthetic
-// principal subj: a caller who is never the operator exemption and never a
-// stale snapshot, since a named subject's rows are all in hand, and whose rows
-// are the ones ListCapabilityGrantsFor selects for every live caller. Every
-// cell is capBatch.decide's own answer for that principal, so the grid cannot
-// say allowed where the resolver refuses; explainCell only picks which of the
-// five states names the row that decided it.
+// capExplain is the Explain grid for the synthetic principal subj: a caller who is never the operator exemption and
+// never a stale snapshot, since a named subject's rows are all in hand, and whose rows are the ones
+// ListCapabilityGrantsFor selects for every live caller. Every cell is capBatch.decide's own answer for that principal,
+// so the grid cannot say allowed where the resolver refuses; explainCell only picks which of the five states names the
+// row that decided it.
 //
-// Per kind: the default row, then one row per specific value a grant names or
-// a restriction covers, sorted. The default is decided over the kind's "*"
-// rows alone. For an exact kind that is the same as asking about "*"; for an
-// egress host set it is not — "*" as a WANT overlaps every host deny
-// (capValueOverlaps), which is the right answer for a member who types "*"
-// and the wrong one for "any other host".
+// Per kind: the default row, then one row per specific value a grant names or a restriction covers, sorted. The default
+// is decided over the kind's "*" rows alone. For an exact kind that is the same as asking about "*"; for an egress host
+// set it is not: "*" as a WANT overlaps every host deny (capValueOverlaps), right for a member who types "*" and wrong
+// for "any other host".
 func (s *Server) capExplain(ctx context.Context, subj callerSubjects, kinds []string) ([]capExplainRow, error) {
 	grants, err := s.cfg.Store.ListCapabilityGrantsFor(ctx, subj.users, subj.groups, subj.userType)
 	if err != nil {

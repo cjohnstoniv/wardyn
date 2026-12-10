@@ -168,19 +168,15 @@ func (v entryVerdict) unavailable() bool {
 	return v == verdictRevocationUnavailable || v == verdictDelegationUnavailable || v == verdictPortalUnitUnavailable
 }
 
-// redeemTicketFor is the one redemption of an attach ticket, for the terminal
-// WebSocket, the forward door and the UI gateway (#1474, #1475). The ticket is burned first,
-// before any check. It is then refused when it carries no authority time (a row
-// from before the column: a zero time never means exempt), when the person's
-// session was revoked since it was admitted, and when it came through a portal
-// whose grant has ended. A non-nil error is a store failure on the consume
+// redeemTicketFor is the one redemption of an attach ticket, for the terminal WebSocket, the forward door and the UI
+// gateway (#1474, #1475). The ticket is burned first, before any check. It is then refused when it carries no authority
+// time (a row from before the column: a zero time never means exempt), when the person's session was revoked since it was
+// admitted, and when it came through a portal whose grant has ended. A non-nil error is a store failure on the consume
 // itself; a lookup that could not answer is an unavailable verdict.
 //
-// The returned actor is empty for verdictInvalid and names the ticket's
-// principal for every other verdict, so the caller audits who was refused.
-// A ticket minted for a purpose other than door ("" takes only a ticket with
-// none) is refused as invalid after the burn: an SSH ticket opens only
-// GET /runs/{id}/ssh, an attach-forward ticket only the forward door.
+// The returned actor is empty for verdictInvalid and names the ticket's principal for every other verdict, so the caller
+// audits who was refused. A ticket minted for a purpose other than door ("" takes only a ticket with none) is refused as
+// invalid after the burn: an SSH ticket opens only GET /runs/{id}/ssh, an attach-forward ticket only the forward door.
 func (s *Server) redeemTicketFor(ctx context.Context, tok string, runID uuid.UUID, door string) (ticketActor, entryVerdict, error) {
 	start := time.Now()
 	ta, ok, err := consumeAttachTicket(ctx, s.cfg.Store, tok, runID, s.cfg.Now())
@@ -365,24 +361,17 @@ func (s *Server) admitRunEntry(w http.ResponseWriter, r *http.Request, id uuid.U
 	if !ok {
 		return run, false, false
 	}
-	// Interactive entry needs the run's owner (mayEnterRun, run_entry.go), on top
-	// of getRunForInspectOrStop: its ownsRunOrAdmin passes a SECURITY ADMIN on any run,
-	// deliberately, for incident response, and a super admin too. Minting is the
-	// one route under that predicate that is not inspect-or-stop: this ticket
-	// becomes a live interactive PTY or UI session inside the owner's sandbox,
-	// holding the owner's personal connections.
+	// Interactive entry needs the run's owner (mayEnterRun), on top of getRunForInspectOrStop: its ownsRunOrAdmin passes a
+	// SECURITY ADMIN on any run, deliberately, for incident response, and a super admin too. Minting is the one route under
+	// that predicate that is not inspect-or-stop: this ticket becomes a live interactive PTY or UI session inside the owner's
+	// sandbox, holding the owner's personal connections.
 	//
-	// A super admin on a run that is not theirs, and not an operator-owned one,
-	// gets a 403 naming why (#1476): they can already see the run, so there is
-	// no existence to hide. Everyone else keeps the byte-identical 404 the
-	// foreign-member deny writes — no existence oracle, including its wire
-	// reason (AsIf, #656 slice 3) — audited under its OWN reason, so an auditor
-	// can see a security admin refused a foreign PTY without inferring it from
-	// the path. A delegated token is never a super admin here (isOperator is
-	// false under one), so a portal cannot mint for a run its person may not enter.
-	//
-	// The sponsor of a service identity's run enters through the sponsor arm instead (sponsorMayEnter). A
-	// super admin sponsor takes it too, needs the service_attach grant, and gets a member-stamped ticket below.
+	// A super admin on a run that is not theirs, and not an operator-owned one, gets a 403 naming why (#1476): they can already
+	// see the run, so there is no existence to hide. Everyone else keeps the byte-identical 404 the foreign-member deny writes
+	// (no existence oracle, including its wire reason), audited under its OWN reason so an auditor can see a security admin
+	// refused a foreign PTY. A delegated token is never a super admin here (isOperator is false under one), so a portal cannot
+	// mint for a run its person may not enter. The sponsor of a service identity's run enters through the sponsor arm instead
+	// (sponsorMayEnter); a super admin sponsor takes it too, needs the service_attach grant, and gets a member-stamped ticket below.
 	asSponsor := false
 	if !mayEnterRun(run, principalFromRequest(r), s.isOperator(r.Context())) {
 		ok, refused := s.sponsorMayEnter(w, r, run, authorizedAt)

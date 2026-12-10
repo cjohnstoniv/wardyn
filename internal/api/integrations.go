@@ -235,21 +235,16 @@ func (r *integrationRow) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// effectiveIntegrations returns the operator's stored integrations union rows
-// derived from state that already exists, deterministically ordered
-// (category, then id) so the API response and any test are stable. A
-// nil/erroring Store degrades to "no stored rows, no SiteConfig-derived legacy
-// rows" rather than failing — this is a read surface, never a gate.
+// effectiveIntegrations returns the operator's stored integrations union rows derived from state that already exists,
+// deterministically ordered (category, then id) so the API response and any test are stable. A nil/erroring Store degrades
+// to "no stored rows, no SiteConfig-derived legacy rows" rather than failing: this is a read surface, never a gate.
 //
-// A stored AI-kind row (anthropic_api_key, anthropic_subscription, bedrock,
-// openai_api_key) is left out: model access comes from a model provider, and
-// every resolver of an integration reads this set, so such a row can no longer
-// grant anything — a workspace requirement, a redirect token or a run. It stays
-// in site config for the conversion to model providers to read.
+// A stored AI-kind row (anthropic_api_key, anthropic_subscription, bedrock, openai_api_key) is left out: model access comes
+// from a model provider, and every resolver of an integration reads this set, so such a row can no longer grant anything (a
+// workspace requirement, a redirect token or a run). It stays in site config for the conversion to model providers to read.
 //
-// present is legacyIntegrations' live signal, taken as a parameter so a caller
-// resolving several refs in one request (resolveIntegrationRef,
-// launchRecordRun) computes it ONCE instead of paying a secret listing per call.
+// present is legacyIntegrations' live signal, a parameter so a caller resolving several refs in one request
+// (resolveIntegrationRef, launchRecordRun) computes it ONCE instead of paying a secret listing per call.
 func (s *Server) effectiveIntegrations(ctx context.Context, present map[string]bool) []integrationRow {
 	var sc types.SiteConfig
 	if s.cfg.Store != nil {
@@ -285,19 +280,14 @@ func integrationGroup(kind string) int {
 	return 1
 }
 
-// legacyIntegrations derives one row per pre-existing source of truth a
-// pre-Integrations-entity Wardyn already reads at dispatch time, so an
-// operator's existing setup is never invisible on the Integrations surface.
-// stored gates out any id a REAL stored integration already claims (the
-// "stored row wins" rule): an operator who explicitly configures an
-// integration under one of these ids takes over that slot and stops seeing
-// the synthesized duplicate; a stored row under any OTHER id coexists
-// alongside these untouched. present is the ONE present-secret map every
-// other verdict is computed from (secrets.go), taken as a parameter, not
-// recomputed (see effectiveIntegrations' doc).
+// legacyIntegrations derives one row per pre-existing source of truth Wardyn already reads at dispatch time, so an
+// operator's existing setup is never invisible on the Integrations surface. stored gates out any id a REAL stored
+// integration already claims (the "stored row wins" rule): an operator who configures an integration under one of these ids
+// takes over that slot and stops seeing the synthesized duplicate; a stored row under any OTHER id coexists untouched.
+// present is the ONE present-secret map every other verdict is computed from (secrets.go), a parameter, not recomputed (see
+// effectiveIntegrations).
 //
-// Source control only: a model credential is never derived into a row here.
-// It is each person's own, on a model provider.
+// Source control only: a model credential is never derived into a row here. It is each person's own, on a model provider.
 func legacyIntegrations(sc types.SiteConfig, stored map[string]bool, present map[string]bool) []integrationRow {
 	var rows []integrationRow
 	add := func(id string, in types.Integration) {
