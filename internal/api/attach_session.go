@@ -140,6 +140,7 @@ func (s *Server) newSessionRecorder(run types.AgentRun, sessionID string, opts r
 		mw.mu.Lock()
 		mw.flushLocked()
 		had := cast.HadOutput()
+		again := buf.taken // a second finish has nothing left to save; saving would write an empty body over the cast
 		// Take the cast under the lock; the pump may keep writing after we release it, and those writes are dropped.
 		snap := buf.take()
 		truncated := buf.truncated
@@ -147,7 +148,7 @@ func (s *Server) newSessionRecorder(run types.AgentRun, sessionID string, opts r
 
 		// Skip persisting a header-only (no output) cast: an attach that produced
 		// no terminal output is not worth an empty replay artifact.
-		if !had {
+		if !had || again {
 			return
 		}
 

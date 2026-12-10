@@ -585,6 +585,9 @@ func TestRFBRecorderPlaybackIsTheMarshalOfItsFields(t *testing.T) {
 				t.Fatalf("%s: frame %d = %.80q, want %.80q", name, i, pb.Frames[i], want)
 			}
 		}
+		if cap(doc)-len(doc) > 1 { // one buffer sized to fit, not grown by appends
+			t.Fatalf("%s: playback buffer was not sized to fit (%d spare)", name, cap(doc)-len(doc))
+		}
 		if want, _ := json.Marshal(pb); !bytes.Equal(doc, want) {
 			t.Fatalf("%s: playback is not json.Marshal of its fields:\n%.300s\n%.300s", name, doc, want)
 		}
