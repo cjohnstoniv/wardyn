@@ -2400,7 +2400,7 @@ func TestSSHGateway_ClosesATransportThatNeverCompletesAMessage(t *testing.T) {
 	}
 	// Three silent ticks are 750ms from the last mark, which came before start; a byte-counting liveness would
 	// keep it open past twelve ticks.
-	if took, lo, hi := time.Since(start), sshTestKeepalive, 12*sshTestKeepalive; took < lo || took > hi {
+	if took, lo, hi := time.Since(start), 3*sshTestKeepalive/2, 12*sshTestKeepalive; took < lo || took > hi {
 		t.Errorf("closed after %v, want between %v and %v", took, lo, hi)
 	}
 }
