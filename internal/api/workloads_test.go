@@ -65,6 +65,40 @@ func TestWorkloadOutDigest(t *testing.T) {
 	}
 }
 
+// TestWorkloadOutPausedState: the workload read answers the state a run read does for its current run: PAUSED
+// for a RUNNING run whose pause has answered, the stored state for a run that is lost or not paused, with the
+// service health suffix as before.
+func TestWorkloadOutPausedState(t *testing.T) {
+	now := time.Date(2020, 10, 29, 12, 0, 0, 0, time.UTC)
+	pausedAt := now.Add(-time.Minute)
+	runID := uuid.New()
+	view := func(state types.RunState, paused *time.Time, lost types.LostReason) store.WorkloadView {
+		return store.WorkloadView{Workload: store.Workload{Name: "api", Owner: "maya", CurrentRunID: &runID},
+			RunState: state, RunPausedAt: paused, RunLostReason: lost}
+	}
+	for _, tc := range []struct {
+		name string
+		v    store.WorkloadView
+		want string
+	}{
+		{"paused", view(types.RunRunning, &pausedAt, ""), "PAUSED"},
+		{"running", view(types.RunRunning, nil, ""), "RUNNING"},
+		{"paused but lost", view(types.RunRunning, &pausedAt, types.LostEnded), "RUNNING"},
+		{"paused stored state kept", view(types.RunWaiting, &pausedAt, ""), string(types.RunWaiting)},
+		{"no run", view("", nil, ""), ""},
+	} {
+		if got := workloadOut(tc.v, workspaceReadFull, now).State; got != tc.want {
+			t.Errorf("%s: state = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	// A paused run's service health reads unknown, so the suffix follows the same projection a run read applies.
+	v := view(types.RunRunning, &pausedAt, "")
+	v.ServiceHealth, v.ServiceObservedAt = "healthy", &now
+	if got := workloadOut(v, workspaceReadFull, now).State; got != "PAUSED/unknown" {
+		t.Errorf("paused with a health reading: state = %q, want PAUSED/unknown", got)
+	}
+}
+
 // TestWorkloadEventOf: a history row keeps its time, short action, generation and runs, and not the actor or
 // the hashes: a replace names the run that replaced and the one it ended, a delete the run it ended.
 func TestWorkloadEventOf(t *testing.T) {

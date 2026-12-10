@@ -50,6 +50,11 @@ describe("RunStateBadge", () => {
     expect(screen.queryByText("Queued")).toBeNull();
   });
 
+  it("renders PAUSED as Paused, not as the raw value", () => {
+    render(<RunStateBadge state="PAUSED" />);
+    expect(screen.getByText("Paused")).toBeInTheDocument();
+  });
+
   it("renders a known state", () => {
     render(<RunStateBadge state="RUNNING" />);
     expect(screen.getByText("Running")).toBeInTheDocument();

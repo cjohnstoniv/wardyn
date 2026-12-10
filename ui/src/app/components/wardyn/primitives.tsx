@@ -190,6 +190,8 @@ const runStateMeta: Record<
   STARTING: { tone: "info", label: "Starting", pulse: true },
   RUNNING: { tone: "success", label: "Running", pulse: true },
   WAITING_FOR_CONFIRMATION: { tone: "warning", label: "Awaiting confirmation", pulse: true },
+  // The wire word for a RUNNING run whose agent is frozen, so a badge handed it reads as a word, not the raw token.
+  PAUSED: { tone: "neutral", label: "Paused" },
   COMPLETED: { tone: "success", label: "Completed", Icon: Check },
   STOPPED: { tone: "neutral", label: "Stopped", Icon: Square },
   ARCHIVED: { tone: "neutral", label: "Archived", Icon: Archive },
