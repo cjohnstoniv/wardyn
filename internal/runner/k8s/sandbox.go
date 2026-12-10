@@ -144,6 +144,9 @@ func (d *Driver) createPreflight(ctx context.Context, spec runner.SandboxSpec) (
 	if _, err := agentResources(spec); err != nil {
 		return "", "", "", err
 	}
+	if _, err := podArches(spec); err != nil {
+		return "", "", "", err
+	}
 	if n := len(mitmCAPEMEnv) + 1 + len(d.withRunnerTrustedCA(spec.Env)[mitmCAPEMEnv]); n >= maxEnvString {
 		return "", "", "", fmt.Errorf("k8s: %w: %d bytes with the organisation's staged CA and this runner's own bundle; trim one of them", errTrustedCATooBig, n)
 	}
@@ -165,12 +168,16 @@ func (d *Driver) createPreflight(ctx context.Context, spec runner.SandboxSpec) (
 }
 
 // placeAgentPod sets the agent pod's pull secret and its placement: the deployment's, narrowed to the
-// architectures a prewrapped image was checked on (spec.ImageArches).
+// architectures the run's images were checked on (spec.ImageArches and each extra's, podArches).
 func (d *Driver) placeAgentPod(pod *corev1.Pod, spec runner.SandboxSpec) error {
 	if d.cfg.ImagePullSecret != "" {
 		pod.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: d.cfg.ImagePullSecret}}
 	}
-	placement, err := d.placement.withArches(enforceArches(spec))
+	arches, err := podArches(spec)
+	if err != nil {
+		return err
+	}
+	placement, err := d.placement.withArches(arches)
 	if err != nil {
 		return err
 	}

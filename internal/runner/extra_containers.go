@@ -24,6 +24,9 @@ type ExtraContainer struct {
 	CPUMillis int64    `json:"cpu_millis"`
 	MemoryMiB int64    `json:"memory_mib"`
 	Network   string   `json:"network,omitempty"` // "" shares the agent's pod; "proxied" runs in a pod of its own
+	// ImageArches, when set, are the only architectures Image runs on, as SandboxSpec.ImageArches is for the
+	// agent's image. A Kubernetes substrate places the run's pods on a node every checked image runs on.
+	ImageArches []string `json:"image_arches,omitempty"`
 }
 
 // Proxied reports whether the extra runs in a pod of its own, reached only through the run's proxy.
