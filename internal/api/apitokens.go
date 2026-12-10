@@ -1,24 +1,17 @@
 // Copyright 2025 The Wardyn Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Per-user API tokens (migration 0045): the THIRD auth branch of the public
-// API, plus the self-service and admin CRUD around it.
+// Per-user API tokens (migration 0045): the THIRD auth branch of the public API, plus the self-service and admin CRUD
+// around it.
 //
-// The problem it solves: before this, the only non-interactive credential was
-// WARDYN_ADMIN_TOKEN — one shared string, deployment-wide admin, attributable to
-// nobody. Every script and CI job that touched the API shared it, and the audit
-// log recorded "admin-token" for all of them. An api token is the opposite: it
-// belongs to ONE human, carries THEIR role, and is revocable on its own.
+// Before this the only non-interactive credential was WARDYN_ADMIN_TOKEN: one shared, deployment-wide admin string
+// attributable to nobody. An api token belongs to ONE human, carries THEIR role, and is revocable on its own.
 //
-// The load-bearing property is that authenticating with one is indistinguishable
-// downstream from authenticating with that human's SSO session. apiTokenAuth
-// publishes the identity through withHumanIdentity — the same function the
-// session branch calls — so ownership (AgentRun.CreatedBy), the admin gate
-// (isOperator) and capability grants (capabilitySubjects) all bind to the owning
-// human for free, with no per-feature token awareness anywhere. A token is NEVER
-// the admin identity: minting one requires a verified human in the first place
-// (handleCreateAPIToken), so there is no path by which the shared admin token
-// becomes a per-user one.
+// The load-bearing property: authenticating with one is indistinguishable downstream from that human's SSO session.
+// apiTokenAuth publishes the identity through withHumanIdentity, the same function the session branch calls, so ownership
+// (AgentRun.CreatedBy), the admin gate (isOperator) and capability grants (capabilitySubjects) bind to the owning human
+// with no per-feature token awareness. A token is NEVER the admin identity: minting one requires a verified human
+// (handleCreateAPIToken).
 package api
 
 import (
@@ -106,29 +99,17 @@ func cliSessionIDFromContext(ctx context.Context) uuid.UUID {
 	return id
 }
 
-// apiTokenAuth is the third auth branch, mounted by humanOrAdminAuth in front of
-// the admin bearer compare. A bearer carrying apiTokenPrefix is resolved against
-// api_tokens (verifyAPIToken); anything else (and any request with no bearer at
-// all) is handed straight to fallback, which is the pre-existing admin path.
+// apiTokenAuth is the third auth branch, mounted by humanOrAdminAuth in front of the admin bearer compare. A bearer
+// carrying apiTokenPrefix is resolved against api_tokens (verifyAPIToken); anything else goes straight to fallback, the
+// admin path.
 //
-// An UNRESOLVABLE prefixed token also falls through to fallback rather than
-// answering 401 here, and that is deliberate on two counts. It keeps the branch
-// from becoming an existence oracle (the store already collapses unknown,
-// revoked and hash-mismatch into ErrNotFound; falling through collapses the
-// response too — one 401 from one place). And it removes a footgun: an operator
-// whose WARDYN_ADMIN_TOKEN happens to start with `wdn_` still authenticates,
-// because the admin compare still gets to run. An inbound token is unresolvable
-// here by design: it calls a run's inbound ports through the app gateway and is
-// never a credential for this API, whoever holds it.
-//
-// A store FAILURE is not a rejection and must not fall through — falling
-// through would turn a database outage into "your token is invalid", and worse,
-// into an admin-token compare the caller never asked for. It fails closed with a
-// 500 that says the lookup failed, not that the credential did.
-//
-// This branch emits auth.fail for one refusal only, a token whose principal is
-// reserved (isReservedPrincipal): the holder presented a real credential, and
-// falling through would record it as a wrong admin token.
+// An UNRESOLVABLE prefixed token also falls through to fallback rather than answering 401 here: that keeps the branch from
+// becoming an existence oracle (unknown, revoked and hash-mismatch already collapse into ErrNotFound), and an operator
+// whose WARDYN_ADMIN_TOKEN starts with `wdn_` still authenticates. An inbound token is unresolvable here by design: it is
+// never a credential for this API. A store FAILURE must not fall through (an outage would read as "your token is invalid"
+// and reach an admin compare nobody asked for): it fails closed with a 500 that says the lookup failed, not the credential.
+// auth.fail is emitted for one refusal only, a token whose principal is reserved (isReservedPrincipal): falling through
+// would log it as a wrong admin token.
 func (s *Server) apiTokenAuth(next, fallback http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tok, ok := bearerToken(r)
@@ -155,22 +136,15 @@ func (s *Server) apiTokenAuth(next, fallback http.Handler) http.Handler {
 			fallback.ServeHTTP(w, r)
 			return
 		}
-		// The SAME five keys the session branch publishes, through the SAME
-		// function, from the snapshot stamped when this token was minted. This is
-		// what makes ownership, RBAC and capability grants bind to the owning
-		// human with no token-specific code anywhere downstream.
+		// The SAME five keys the session branch publishes, through the SAME function, from the snapshot stamped at mint, so
+		// ownership, RBAC and capability grants bind to the owning human with no token-specific code downstream.
 		//
-		// A NULL groups_truncated — a token minted before 0.7, when nothing
-		// recorded the bit — reads as TRUNCATED. Its snapshot's
-		// completeness is genuinely unknown, and the fail-OPEN reading would let
-		// a legacy token shed a group-assigned governance profile the cookie lane
-		// already refuses to shed. The cost is one re-mint, and only on a
-		// deployment that actually assigns profiles to groups — the resolver's
-		// refusal is itself gated on a group-tier row existing at all.
+		// A NULL groups_truncated (a token minted before 0.7) reads as TRUNCATED: its completeness is unknown, and the fail-OPEN
+		// reading would let a legacy token shed a group-assigned governance profile the cookie lane already refuses to shed. The
+		// cost is one re-mint, and only where profiles are assigned to groups.
 		//
-		// A cli_access token publishes the role user whatever the person's role: the same downward-only
-		// clamp the user view applies (oidc contextWithPrincipal). Admin reach from the CLI is the 1-hour
-		// cli_admin step-up (wardyn login --admin).
+		// A cli_access token publishes the role user whatever the person's role: the same downward-only clamp the user view
+		// applies (oidc contextWithPrincipal). Admin reach from the CLI is the 1-hour cli_admin step-up (wardyn login --admin).
 		role := t.Role
 		if t.Kind == types.APITokenKindCLIAccess {
 			role = oidc.RoleUser
@@ -243,27 +217,17 @@ func (s *Server) apiTokenLifetime(w http.ResponseWriter, requested int64) (life,
 	return life, 0, true
 }
 
-// handleCreateAPIToken is POST /api/v1/me/tokens: mint a token for the caller's
-// OWN identity and return the plaintext exactly once.
+// handleCreateAPIToken is POST /api/v1/me/tokens: mint a token for the caller's OWN identity and return the plaintext
+// exactly once.
 //
-// Two refusals guard the identity invariant, and both are 403 rather than a
-// validation error because both are about WHO is asking, not what they sent:
+// Two refusals guard the identity invariant, both 403 because both are about WHO is asking, not what they sent: (1) no
+// verified human on the context (the admin token, or local mode): there is no identity for a "per-user" token to carry, and
+// minting one would be a second admin-tier credential attributable to nobody; (2) the caller is itself a token: a token
+// minting a successor would make revocation meaningless, since the child outlives the revoked parent.
 //
-//  1. No verified human on the context. That is the admin token, or local mode
-//     — neither is a person, so there is no identity for a "per-user" token to
-//     carry. Minting one anyway would produce a second admin-tier credential
-//     attributable to nobody, which is the exact problem this feature exists to
-//     remove.
-//  2. The caller is itself a token. A token minting a successor token would make
-//     revocation meaningless: pull the leaked credential and its child, minted
-//     minutes after the leak, still works under a different id.
-//
-// apiTokenNoHumanRefusal is the ONE sentence this handler gives a caller with
-// no live signed-in human behind the request — no verified human on the
-// context at all, or a session the revocation lever cut off while the mint was
-// in flight. Shared verbatim so the two arms cannot drift into an oracle that
-// distinguishes "you were never signed in" from "your session was just
-// revoked".
+// apiTokenNoHumanRefusal is the ONE sentence this handler gives a caller with no live signed-in human behind the request
+// (none on the context, or a session the revocation lever cut off mid-mint). Shared verbatim so the two arms cannot become
+// an oracle for "your session was just revoked".
 const apiTokenNoHumanRefusal = "An API token belongs to a signed-in human — sign in to the console and create one from Account, or keep using the admin token directly"
 
 // apiTokenReservedRefusal is the 401 body for a token whose principal is
@@ -276,24 +240,13 @@ const apiTokenReservedRefusal = "This API token can no longer be used — ask yo
 const apiTokenFeatureRefusal = "API tokens aren't available to you. Ask your admin."
 
 func (s *Server) handleCreateAPIToken(w http.ResponseWriter, r *http.Request) {
-	// The credential's authority time, stamped HERE — before a single byte of
-	// the request body is read.
+	// The credential's authority time, stamped HERE, before a byte of the request body is read.
 	//
-	// created_at is not a display field: apiTokenAuth compares it against the
-	// POST /sessions/revoke cutoff, so it means "the moment from which this
-	// credential's authority runs". The authority was established upstream, by
-	// the session gate that admitted this request (oidc.Middleware's
-	// IsSessionRevoked). Stamping the row with s.cfg.Now() at INSERT time
-	// instead put the field minutes or hours after the moment it stands for,
-	// and the API server sets no ReadTimeout by design: a caller who holds the
-	// mint request's body open across the lever got created_at AFTER the
-	// cutoff, escaped the sweep's ListAPITokens snapshot exactly as before, and
-	// passed the read-side check too — a permanent wdn_ credential surviving
-	// the 204 the incident lever answered with.
-	//
-	// The whole client-controlled window lives between request admission and
-	// this handler's store write; taking the timestamp at the top removes it,
-	// because everything an attacker can stretch happens after this line.
+	// created_at is not a display field: apiTokenAuth compares it against the POST /sessions/revoke cutoff, so it is the
+	// moment this credential's authority runs from, which the session gate (oidc.Middleware's IsSessionRevoked) established
+	// upstream. Stamping at INSERT time instead let a caller who held the mint body open across the lever get created_at AFTER
+	// the cutoff and keep a permanent wdn_ credential past the 204. The API server sets no ReadTimeout by design, so
+	// everything an attacker can stretch happens after this line.
 	authorizedAt := s.cfg.Now().UTC()
 	var req createAPITokenRequest
 	if !decodeStrict(w, r, &req) {
@@ -399,25 +352,16 @@ func (s *Server) prepareMint(w http.ResponseWriter, r *http.Request, sub string,
 		return types.APIToken{}, false
 	}
 
-	// The identity SNAPSHOT. Role is the caller's REAL session role, copied
-	// verbatim — NOT a two-valued isOperator re-derivation. This token
-	// replays the human's WHOLE session identity through withHumanIdentity
-	// (see the middleware above), not merely their foreign-run reach, so
-	// collapsing a security_admin session to "member" here would make every
-	// security-governance route unreachable by API or CLI for exactly the
-	// persona whose surfaces ship API-first.
+	// The identity SNAPSHOT. Role is the caller's REAL session role, copied verbatim, NOT a two-valued isOperator
+	// re-derivation: the token replays the human's WHOLE session identity through withHumanIdentity, so collapsing a
+	// security_admin session to "member" would make every security-governance route unreachable by API or CLI for the persona
+	// whose surfaces ship API-first.
 	//
-	// Safe, and not by accident: the three consumers that turn a stamped role
-	// into reach into someone else's run all require == oidc.RoleAdmin
-	// (attach.go's ticket lane, uigateway.go, sshgateway.go), so a
-	// security_admin stamp grants precisely zero run reach. The SSH-key and
-	// attach-ticket stamps keep their never-stamp-anything-but-admin/member
-	// derivation for the mirror-image reason — there, the role field means
-	// foreign-run reach and nothing else.
-	//
-	// Fallback for a caller with no OIDC role on ctx: unreachable here (the
-	// no-verified-human refusal above returned already), but RoleUser is the
-	// fail-closed value if that ever changes.
+	// Safe: the three consumers that turn a stamped role into reach into someone else's run all require == oidc.RoleAdmin
+	// (attach.go's ticket lane, uigateway.go, sshgateway.go), so a security_admin stamp grants zero run reach. The SSH-key and
+	// attach-ticket stamps keep their never-stamp-anything-but-admin/member derivation because there the role field means
+	// foreign-run reach and nothing else. A caller with no OIDC role on ctx is unreachable here; RoleUser is the fail-closed
+	// value.
 	role := oidcRoleFromContext(ctx)
 	if role == "" {
 		role = oidc.RoleUser
@@ -443,26 +387,16 @@ func (s *Server) prepareMint(w http.ResponseWriter, r *http.Request, sub string,
 	// say "known complete" (false) distinctly from a pre-0.7 row's "nobody
 	// recorded it" (NULL). See types.APIToken.GroupsTruncated.
 	groupsTruncated := oidcGroupsTruncatedFromContext(ctx)
-	// The lever may have fired while this request was in flight. The gate that
-	// admitted it ran in oidc.Middleware before the handler was entered, and
-	// everything since — the body read, the quota list — is time an attacker
-	// can stretch. Ask the same question the gate asked, as late as possible
-	// and about the same instant the row will carry: is a session admitted at
-	// authorizedAt now cut off?
+	// The lever may have fired while this request was in flight: the gate that admitted it ran in oidc.Middleware, and
+	// everything since (body read, quota list) is time an attacker can stretch. Ask the question the gate asked, as late as
+	// possible and about the instant the row will carry: is a session admitted at authorizedAt now cut off?
 	//
-	// This does not replace the read-side check in apiTokenAuth above; the two
-	// close different halves. A cutoff committed BEFORE this line refuses the
-	// mint outright, so no dead credential is minted and no success audit row
-	// claims one was. A cutoff committed AFTER it postdates authorizedAt, so
-	// the row is born at-or-before the cutoff and never authenticates.
+	// This does not replace the read-side check in apiTokenAuth; the two close different halves. A cutoff committed BEFORE
+	// this line refuses the mint, so no dead credential is minted and no success audit row claims one. A cutoff committed
+	// AFTER postdates authorizedAt, so the row never authenticates.
 	//
-	// The refusal is BYTE-IDENTICAL to the no-verified-human arm above: a
-	// caller whose session the lever just killed is exactly a caller with no
-	// signed-in human behind them, and answering differently would make this
-	// handler an oracle for "that revoke has landed".
-	//
-	// An unanswerable check fails closed with the same 500 the store errors
-	// below give — never as "not revoked".
+	// The refusal is BYTE-IDENTICAL to the no-verified-human arm above (no oracle for "that revoke has landed"). An
+	// unanswerable check fails closed with the same 500 the store errors below give, never as "not revoked".
 	issue, ok := s.mintSessionLive(w, r, sub, authorizedAt)
 	if !ok {
 		return types.APIToken{}, false
@@ -689,19 +623,14 @@ func (s *Server) handleRevokeAPIToken(w http.ResponseWriter, r *http.Request) {
 	s.revokeAPIToken(w, r, principalFromRequest(r))
 }
 
-// handleAdminRevokeAPIToken is DELETE /api/v1/tokens/{id}: revoke ANYONE's
-// token. securityOps (routes.go) — admin OR security_admin, its twin above.
-// A revocation only ever SUBTRACTS reach, which is why it sits on the security
-// tier rather than the admin one, and it reaches a SUPER admin's tokens too
-// (see handleRevokeSessions for that argument in full). This is the remediation
-// path for the stamp
-// ceiling migration 0045 documents — a demoted admin's outstanding tokens keep
-// the role they were minted under until their owner's next login re-stamps it
-// (store.RefreshAPITokenIdentity, fired from the same OnLogin hook that has
-// refreshed SSH keys) or until they are revoked here. This route is
-// the path that takes effect IMMEDIATELY, and the only one that helps for an
-// owner who never signs in again — and for a token
-// whose owner has left.
+// handleAdminRevokeAPIToken is DELETE /api/v1/tokens/{id}: revoke ANYONE's token. securityOps (routes.go): admin OR
+// security_admin, its twin above. A revocation only ever SUBTRACTS reach, which is why it sits on the security tier rather
+// than the admin one, and it reaches a SUPER admin's tokens too (see handleRevokeSessions for that argument in full).
+//
+// This is the remediation path for the stamp ceiling migration 0045 documents: a demoted admin's tokens keep the role they
+// were minted under until their owner's next login re-stamps it (store.RefreshAPITokenIdentity, fired from the OnLogin hook
+// that also refreshes SSH keys) or they are revoked here. Revoking is the only path that takes effect IMMEDIATELY, and the
+// only one that helps an owner who never signs in again or has left.
 func (s *Server) handleAdminRevokeAPIToken(w http.ResponseWriter, r *http.Request) {
 	s.revokeAPIToken(w, r, "")
 }
@@ -735,47 +664,17 @@ func (s *Server) revokeAPIToken(w http.ResponseWriter, r *http.Request, principa
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// staleRoleSnapshotCount reports how many UNREVOKED wdn_ tokens still carry a
-// role snapshot that a role-mapping edit naming `value` cannot reach.
+// staleRoleSnapshotCount reports how many UNREVOKED wdn_ tokens still carry a role snapshot that a role-mapping edit naming
+// `value` cannot reach.
 //
-// Why this exists. An api_token's role is stamped at mint (handleCreateAPIToken)
-// and read verbatim on every request (apiTokenAuth) — that stamp can
-// be security_admin. The stamp is BOUNDED-STALE, NOT FROZEN, and the ceiling is
-// the owner's own next login: store.RefreshAPITokenIdentity re-stamps role AND
-// the group snapshot together on every unrevoked token that principal holds,
-// fired from the same OnLogin hook that has refreshed SSH keys (the SSH lane's
-// bound is a TTL instead — sshgateway.go's sshRoleFresh against
-// WARDYN_SSH_ROLE_TTL). What the login hook cannot bound at all is a human who
-// is demoted and never signs in again. That is why this count, and the revoke
-// beside it, exist.
-//
-// What it is not: it is not a TTL. It is the INFORMATIONAL half — how many
-// mint-time snapshots name this value at all, elevated or not — and it revokes
-// nothing itself. The acting half is revokeDemotedRoleSnapshots below, which
-// the owner adjudication requires: a demotion must be effective
-// IMMEDIATELY, not merely announced and not deferred to whenever the demoted
-// human happens to sign in next. Counting alone is not the remedy
-// — the login refresh is a real bound, but it
-// is the owner's schedule, not the operator's, and it never arrives for someone
-// who has left.
-//
-// The self-DoS risk is answered by SCOPE, not by inaction: the
-// revoke fires only when the edit actually takes a tier away from the edited
-// value, and then only for snapshots that lose one, so an ordinary member CI
-// credential naming the same group is never touched. See
-// revokeDemotedRoleSnapshots.
-//
-// The match is the snapshot's own vocabulary. api_tokens carries the principal,
-// the email and the login-time GROUP snapshot (migration 0045 + the groups
-// column), and a role-mapping value is a group/App-Role key or — where the org
-// opted in — an email. Both are canonicalized lowercase at their write
-// boundaries (canonicalRoleMapValue, types.CanonicalGroupSubject), so groups
-// compare exactly and the email compares case-insensitively, exactly as
-// IsSessionRevoked's email arm does.
-//
-// Best effort by contract: a store failure returns the error for the caller to
-// log, never to fail the write with — the mapping edit is already durable by the
-// time this runs, and refusing it afterwards would be a lie about what happened.
+// An api_token's role is stamped at mint and read verbatim on every request (apiTokenAuth). The stamp is BOUNDED-STALE, NOT
+// FROZEN: store.RefreshAPITokenIdentity re-stamps role AND the group snapshot together at the owner's next login (the SSH
+// lane's bound is instead a TTL, sshgateway.go's sshRoleFresh against WARDYN_SSH_ROLE_TTL). A human demoted who never signs
+// in again is unbounded; that is why this count and the revoke beside it exist. This is the INFORMATIONAL half: it revokes
+// nothing; revokeDemotedRoleSnapshots below acts, only when the edit takes a tier away from the edited value. The match is
+// the snapshot's own vocabulary (principal, email, login-time GROUP snapshot), canonicalized lowercase at the write
+// boundaries (canonicalRoleMapValue, types.CanonicalGroupSubject). Best effort: a store failure is returned for the caller
+// to log, never to fail the write, which is already durable.
 func (s *Server) staleRoleSnapshotCount(ctx context.Context, value string) (int, error) {
 	if s.cfg.Store == nil || value == "" {
 		return 0, nil
@@ -818,78 +717,34 @@ func roleSnapshotCtx(role string) context.Context {
 	return withOIDCRole(withOIDCHuman(context.Background(), "role-snapshot"), role)
 }
 
-// roleSnapshotDrops reports whether re-deriving a human's role as `derived`
-// takes authority AWAY from a frozen snapshot that says `stamped`.
+// roleSnapshotDrops reports whether re-deriving a human's role as `derived` takes authority AWAY from a frozen snapshot
+// that says `stamped`.
 //
-// The tiers are asked, NEVER RE-DERIVED. This builds the context each predicate
-// reads and calls s.isOperator / s.isSecurityOperator themselves, because
-// http.go states that a predicate there is the tier's ONLY definition and
-// nothing in this package may re-derive one from a role comparison of its own.
+// The tiers are asked, NEVER RE-DERIVED: this builds the context each predicate reads and calls s.isOperator /
+// s.isSecurityOperator, because http.go states that a predicate there is the tier's ONLY definition and nothing in this
+// package may re-derive one from a role comparison of its own.
 //
-// Both are asked because the tiers do not nest — RoleSecurityAdmin is beside
-// RoleAdmin, not below it. security_admin ⇒ admin takes nothing away (a super
-// admin is a security admin too); admin ⇒ security_admin takes away the run
-// reach an admin stamp carries and IS a drop. A ladder would get exactly one of
-// those two backwards.
+// Both are asked because the tiers do not nest: RoleSecurityAdmin is beside RoleAdmin, not below it. security_admin =>
+// admin takes nothing away (a super admin is a security admin too); admin => security_admin takes away the run reach an
+// admin stamp carries and IS a drop. A ladder gets exactly one of the two backwards.
 func (s *Server) roleSnapshotDrops(stamped, derived string) bool {
 	was, now := roleSnapshotCtx(stamped), roleSnapshotCtx(derived)
 	return (s.isOperator(was) && !s.isOperator(now)) ||
 		(s.isSecurityOperator(was) && !s.isSecurityOperator(now))
 }
 
-// revokeDemotedRoleSnapshots makes a role-mapping demotion EFFECTIVE: it
-// revokes the outstanding wdn_ tokens of every principal whose derived role
-// this edit takes a tier away from. Returns how many rows it revoked.
+// revokeDemotedRoleSnapshots makes a role-mapping demotion EFFECTIVE: it revokes the outstanding wdn_ tokens of every
+// principal whose derived role this edit takes a tier away from. A stamped role is read verbatim until the owner's next
+// login, so without this a demotion took effect on THEIR schedule and never for someone who has left.
 //
-// Why it revokes at all (owner adjudication). An api_token's role is
-// stamped at mint and read verbatim on every request until something re-stamps
-// it, and the only thing that does is the owner's own next login
-// (store.RefreshAPITokenIdentity). So removing someone's admin through the People
-// screen took effect on THEIR schedule — and never at all for someone who has
-// left, which is the case a demotion is most often about. "Removing admin
-// removes admin" is the contract; a bound that waits for the demoted human to
-// come back is not it, and neither is a count in an audit row.
-//
-// Two scopes keep the blast radius at the demotion, which is what makes this
-// safe where a blanket sweep would not be:
-//
-//  1. The edit itself must take a tier away. before/after are the real merged
-//     derivations for the edited value (PreviewRoleAgainst over the same
-//     candidate row set the posture-flip guard uses), so a promotion, a
-//     no-op re-save, and a delete of a row the chart still grants revoke
-//     nothing.
-//  2. This edit must be what takes it. Each live token is re-derived from its
-//     OWN login-time claims TWICE — against the pre-edit rows and the post-edit
-//     rows — so a snapshot the edit does not move is left alone even if it is
-//     stale for some other reason. An admin-stamped token naming a different
-//     group is untouched.
-//  3. The stamp must still carry what was lost. A member-stamped CI credential
-//     that names the demoted group keeps working: member ⇒ member drops
-//     nothing, so there is nothing stale to revoke.
-//
-// An unanswerable snapshot fails closed: a token whose group snapshot is nil
-// or PARTIAL cannot be re-derived, so it cannot be shown to have kept its
-// tier. Elevated stamps in that state are revoked; member stamps are not,
-// since there is nothing for them to lose. A bare slices.Contains(t.Groups,
-// value) test would undercount for exactly this reason.
-//
-// A TYPE CHANGE revokes too (user-types design §7, owner decision D8): a token
-// never runs under a type its holder no longer has. When the edit changes the
-// type the value derives, every live token still stamped with the OLD type is
-// revoked if it names the value (principal, email or group) or if its group
-// snapshot is unanswerable — a token that cannot prove it does not derive
-// from the value is treated as if it does. When the old type is standard (the
-// first type assignment to a value), that arm reaches every Standard-user token
-// minted before 0.7 whose holder has not signed in since, whoever holds it. A
-// token carrying any other type is not this edit's business. A type change made in the chart has no
-// before/after edit and reaches a token only at its holder's next sign-in
-// (THREAT-MODEL #38).
-//
-// The mapping edit is already durable when this runs, so a store failure is
-// logged at WARN and returned beside the count actually revoked — never turned
-// into a 500 that would misdescribe what happened, and never reported as a
-// quiet zero (#622): the caller says in the audit row and the response that
-// the change has not reached the outstanding tokens.
+// Three scopes keep the blast radius at the demotion: the edit must take a tier away (PreviewRoleAgainst before/after, so a
+// promotion, a no-op re-save or a delete the chart still grants revokes nothing); this edit must be what takes it (each
+// token is re-derived from its OWN claims against the pre- and post-edit rows); the stamp must still carry what was lost
+// (member => member drops nothing). An unanswerable (nil or PARTIAL) group snapshot fails closed: elevated stamps are
+// revoked, member stamps are not. A TYPE CHANGE revokes too: a token stamped with the OLD type is revoked if it names the
+// value or its snapshot is unanswerable; a chart-made type change has no before/after edit and reaches a token at its
+// holder's next sign-in (THREAT-MODEL #38). A store failure is logged at WARN and returned beside the count, never a quiet
+// zero (#622).
 func (s *Server) revokeDemotedRoleSnapshots(r *http.Request, value string, before, after []oidc.RoleMapping, userTypes []types.UserType) (int, error) {
 	ctx := r.Context()
 	actorCtx := withRequestActor(r)

@@ -27,43 +27,27 @@ import (
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
-// The dispatch-time half of a governance profile: the phase that re-asserts an
-// ASSIGNED ceiling's DENY set over a run dispatch has finished composing.
+// The dispatch-time half of a governance profile: the phase that re-asserts an ASSIGNED ceiling's DENY set over a run
+// dispatch has finished composing.
 //
-// Why this exists, in one sentence: a create-time deny is not sufficient,
-// because dispatch legitimately WIDENS the run after create returned. The
-// artifact-redirect phase substitutes a corporate mirror into the allowlist and
-// authors a token injection for it (runs_dispatch.go, artifact_redirect.go);
-// the LLM transport widens egress for Bedrock; subscription and Bedrock bearer
-// injections are appended after that. So a profile that denied a corporate host
-// at create time gets that host added back — with a credential on it — by a
-// later phase, and the "phases narrow only" contract at the top of dispatchRun
-// is true of the git-broker phase alone.
-//
-// Split out of runs_dispatch.go for the 1000-line file-size gate
-// (scripts/check-file-size.sh), the same way the broker and mount halves were.
+// A create-time deny is not sufficient, because dispatch legitimately WIDENS the run after create returned: the
+// artifact-redirect phase substitutes a corporate mirror into the allowlist and authors a token injection for it
+// (runs_dispatch.go, artifact_redirect.go), the LLM transport widens egress for Bedrock, and subscription and Bedrock
+// bearer injections are appended after that. A profile that denied a corporate host at create time would get it back, with
+// a credential on it, from a later phase: the "phases narrow only" contract at the top of dispatchRun holds for the
+// git-broker phase alone.
 
 // dispatchCeiling is the acting principal's ceiling in the shape dispatch needs
-// it, and it is a required positional argument of dispatchRun/dispatchAndSettle
-// rather than a field on dispatchParams. That is the fix for the defect class,
-// not a style preference.
+// it, and it is a required positional argument of dispatchRun/dispatchAndSettle rather than a field on dispatchParams: a
+// silently-unset optional field is exactly the failure a positional argument forecloses, so a lane can no longer run with
+// no enforcement and no run.ceiling.reassert row to say so.
 //
-// A silently-unset optional field is exactly the failure a positional
-// argument forecloses: dispatchRun cannot compile without a caller deciding
-// what ceiling to pass, so a lane can no longer run with no enforcement and
-// no run.ceiling.reassert row to say so.
-//
-// Two properties make forgetting impossible now:
-//
-//   - COMPILE. The ceiling is an argument, so a new dispatch lane cannot be
-//     written without deciding what to pass.
-//   - RUNTIME. `resolved` is set only by the constructors below, so the zero
-//     value — the thing a hurried caller would reach for to satisfy the compiler
-//     — is REFUSED by dispatchRun and the run fails closed. There is
-//     deliberately no "exempt" constructor: every one of the lanes can resolve a
-//     real ceiling, and for an operator effectiveCeiling short-circuits to
-//     (nil profile, no store read), which is the same provable no-op an
-//     exemption would have been, without a door that can be claimed by mistake.
+// Two properties make forgetting impossible. COMPILE: the ceiling is an argument, so a new dispatch lane cannot be written
+// without deciding what to pass. RUNTIME: `resolved` is set only by the constructors below, so the zero value (what a
+// hurried caller would reach for to satisfy the compiler) is REFUSED by dispatchRun and the run fails closed. There is
+// deliberately no "exempt" constructor: every lane can resolve a real ceiling, and for an operator effectiveCeiling
+// short-circuits to (nil profile, no store read), the same provable no-op an exemption would have been, without a door that
+// can be claimed by mistake.
 type dispatchCeiling struct {
 	localSelfDefinedComponents bool
 	// The ceiling's recording level and output, and whether a ceiling binds the run at all (a member's): applyRunRecording and applyRecordingOutput.
@@ -129,27 +113,18 @@ type dispatchCeiling struct {
 	listRevisions []dispatchListRevision
 }
 
-// ceilingForDispatch is the ONE translation from a resolved ceiling into the
-// dispatch value, so "absent row ⇒ absent behaviour" cannot be re-decided per
-// call site.
+// ceilingForDispatch is the ONE translation from a resolved ceiling into the dispatch value, so "absent row => absent
+// behaviour" cannot be re-decided per call site.
 //
-// It carries denies only for an ASSIGNED profile. That is the whole scoping
-// rule: a member with no assignment resolves to Config.DefaultPolicy, whose
-// denies are ALREADY in their run's policy by every ordinary path — re-asserting
-// them would be a no-op on a good day and a behaviour change on a bad one, on
-// deployments that have never authored a profile. An operator short-circuits
-// earlier still, at effectiveCeiling's step 1. Either way the result is
-// resolved: "this principal has no profile" is an answer, and the zero value is
-// not.
+// It carries denies only for an ASSIGNED profile: a member with no assignment resolves to Config.DefaultPolicy, whose
+// denies are ALREADY in their run's policy by every ordinary path, so re-asserting them would be a behaviour change on
+// deployments that never authored a profile. An operator short-circuits earlier, at effectiveCeiling's step 1. Either way
+// the result is resolved: "this principal has no profile" is an answer, and the zero value is not.
 //
-// ado is the SECOND thing every lane must now decide: what the autonomy gate
-// resolved about the per-person Azure DevOps lane for this run. It is a
-// parameter and not a field for the same reason the ceiling itself is — a lane
-// that could leave it unset would be back to authoring a credential nobody
-// graded — and adoEntraUngraded() is the honest answer for the four lanes that
-// run no gate, not a way of skipping the question. bedrock is the third, for
-// the Bedrock model credential, and bedrockCredUngraded() answers it for the
-// same lanes.
+// ado is the SECOND thing every lane must decide: what the autonomy gate resolved about the per-person Azure DevOps lane
+// for this run. It is a parameter, not a field, for the ceiling's own reason (an unset one would author a credential nobody
+// graded), and adoEntraUngraded() is the honest answer for the four lanes that run no gate, not a way of skipping the
+// question. bedrock is the third, answered by bedrockCredUngraded() for the same lanes.
 func ceilingForDispatch(c governanceCeiling, ado adoEntraGrade, bedrock bedrockCredGrade) dispatchCeiling {
 	standing := adoStandingFor(c)
 	if c.Unit == nil {
@@ -168,20 +143,16 @@ func ceilingForDispatch(c governanceCeiling, ado adoEntraGrade, bedrock bedrockC
 	}
 }
 
-// effectivePolicyDatum is the run.policy.resolve snapshot: the audited policy
-// plus one fact about it that is not a policy field.
+// effectivePolicyDatum is the run.policy.resolve snapshot: the audited policy plus one fact about it that is not a policy
+// field. The spec is EMBEDDED, so the JSON object stays byte-for-byte the policy snapshot every existing reader parses
+// (docs/AUDIT-ACTIONS.md calls it "(full policy snapshot)" and the run-detail Effective-policy widget reads it), plus at
+// most one key.
 //
-// The spec is EMBEDDED, so the JSON object stays byte-for-byte the policy
-// snapshot every existing reader parses, plus at most one key. That matters —
-// docs/AUDIT-ACTIONS.md calls this datum "(full policy snapshot)" and the
-// run-detail Effective-policy widget reads it.
-//
-// disk_mib_filled rather than an enforcement WORD: whether the size is soft is what dispatch
-// actually holds. Whether a cap binds is the host's answer, decided per driver inside
-// applyDiskQuota from `docker info`, and the orchestrator aggregates only the WEAKEST word across
-// substrates — so naming one here would disclose a guess. The bit says what follows from it: no
-// policy wrote this size, so a host that cannot keep it runs UNCAPPED instead of refusing the run.
-// It is still written for readers that predate disk_mib_basis, which says where the size came from.
+// disk_mib_filled rather than an enforcement WORD: whether the size is soft is what dispatch actually holds. Whether a cap
+// binds is the host's answer, decided per driver inside applyDiskQuota from `docker info`, and the orchestrator aggregates
+// only the WEAKEST word across substrates, so naming one here would disclose a guess. The bit says what follows: no policy
+// wrote this size, so a host that cannot keep it runs UNCAPPED instead of refusing the run. It is still written for readers
+// that predate disk_mib_basis, which says where the size came from.
 type effectivePolicyDatum struct {
 	types.RunPolicySpec
 	DiskMiBFilled bool                  `json:"disk_mib_filled,omitempty"`
@@ -200,40 +171,18 @@ type effectivePolicyDatum struct {
 	dispatchListRevisionsField
 }
 
-// applyEphemeralDisk is where the org and profile maximums bind a run's ephemeral scratch size at
-// dispatch, and where the lanes with no fold decision (scans, record, verify, logins, probes) get
-// theirs. A create has already decided its size (mainDriveFor) and dispatch writes that first, so
-// this is then a re-assertion. Returns whether the number it left on the policy was FILLED IN
-// rather than asked for (runner.Resources.DiskMiBSoft — the bit a driver that cannot enforce a
-// cap needs).
+// applyEphemeralDisk is where the org and profile maximums bind a run's ephemeral scratch size at dispatch, and where the
+// lanes with no fold decision (scans, record, verify, logins, probes) get theirs. A create has decided its size
+// (mainDriveFor), so for it this is a re-assertion. Returns whether the number it left was FILLED IN rather than asked for
+// (runner.Resources.DiskMiBSoft). Precedence is ephemeralDiskFor's: the policy's own disk_mib, FILLED from the org default
+// when zero, CLAMPED to min(org max, the profile's MaxEphemeralDiskMiB), zeros meaning "no bound".
 //
-// Precedence, once: the request/policy's own resources.disk_mib → FILLED from the
-// org's storage.ephemeral.default_disk_mib when that is zero → CLAMPED to
-// min(storage.ephemeral.max_disk_mib, the profile's MaxEphemeralDiskMiB), zeros
-// meaning "no bound" on either side.
-//
-// A zero request with no org default stays zero here. A create does differently: its size is a
-// soft request, so mainDriveFor gives a run with a cap and no default that cap, and a host that
-// cannot keep a soft size runs uncapped rather than failing the run closed (see applyDiskQuota).
-// That is why a maximum may now size a run at create; these lanes keep their own rule.
-//
-// WHY HERE and not on the create path: resolvePolicy deliberately does not clamp
-// an admin-authored STORED policy, and resourceLimitsToRunner is a pure mapper
-// with neither the ceiling nor the site config in scope. Dispatch is the one seam
-// holding all three — after every widening phase, before resourceLimitsToRunner
-// and before the run.policy.resolve envelope, which is what discloses the
-// effective number to every caller. A profile's own clamp is additionally
-// disclosed in run.ceiling.reassert below.
-//
-// Scope, which differs per ceiling on purpose: storage.ephemeral.max_disk_mib is
-// the ORG's number and binds EVERY caller, operators and unassigned members
-// included; MaxEphemeralDiskMiB binds assigned members only, because
-// ceilingForDispatch above returns no limits at all for Profile == nil (an
-// operator short-circuits earlier still, at effectiveCeiling's step 1).
-//
-// The dry doors report the number a create's run gets from the fold's mainDriveFor, not from here.
-// TestPreflightAndDispatchAgreeOnEphemeralDisk is the pin; a comment claiming the two "cannot
-// disagree" is not one.
+// A zero request with no org default stays zero here; a create differs (see applyDiskQuota). WHY HERE and not on the create
+// path: resolvePolicy deliberately does not clamp an admin-authored STORED policy, and resourceLimitsToRunner is a pure
+// mapper with neither the ceiling nor the site config in scope; dispatch is the one seam holding all three, after every
+// widening phase and before run.policy.resolve, which discloses the effective number. Scope differs on purpose:
+// storage.ephemeral.max_disk_mib is the ORG's and binds EVERY caller; MaxEphemeralDiskMiB binds assigned members only. The
+// dry doors report mainDriveFor's number, not this one; TestPreflightAndDispatchAgreeOnEphemeralDisk is the pin.
 func applyEphemeralDisk(ctx context.Context, run types.AgentRun, policy *types.RunPolicySpec,
 	siteCfg types.SiteConfig, c dispatchCeiling,
 ) bool {
@@ -306,20 +255,15 @@ func applySandboxSize(ctx context.Context, run types.AgentRun, policy *types.Run
 		slog.Int("member_cap_cpu_millis", c.maxCPUMillis), slog.Int("member_cap_memory_mib", c.maxMemoryMiB))
 }
 
-// ephemeralDiskFor is applyEphemeralDisk's precedence: the policy's disk_mib →
-// FILLED from the org's default_disk_mib when that is zero → CLAMPED to
-// min(the org's max_disk_mib, the profile's MaxEphemeralDiskMiB), zeros meaning
-// "no bound" on either ceiling.
+// ephemeralDiskFor is applyEphemeralDisk's precedence: the policy's disk_mib, FILLED from the org's default_disk_mib when
+// that is zero, CLAMPED to min(the org's max_disk_mib, the profile's MaxEphemeralDiskMiB), zeros meaning "no bound" on
+// either ceiling.
 //
-// SCOPE is the CALLER's to decide and differs per ceiling on purpose: eph is the
-// ORG's block and binds every caller, operators and unassigned members included;
-// profileMaxDiskMiB is passed 0 for anyone the profile does not bind.
-//
-// `filled` is the provenance bit, not a second number: a size the org filled in
-// degrades to uncapped on a host that cannot keep it (runner.Resources.
-// DiskMiBSoft → applyDiskQuota), while a policy-authored one fails the create
-// closed there. Only the ORG DEFAULT is a fill — a maximum bounds a request and
-// never invents one.
+// SCOPE is the CALLER's to decide: eph is the ORG's block and binds every caller, operators and unassigned members
+// included; profileMaxDiskMiB is passed 0 for anyone the profile does not bind. `filled` is the provenance bit, not a
+// second number: a size the org filled in degrades to uncapped on a host that cannot keep it (runner.Resources.DiskMiBSoft,
+// applyDiskQuota), while a policy-authored one fails the create closed there. Only the ORG DEFAULT is a fill: a maximum
+// bounds a request and never invents one.
 func ephemeralDiskFor(requested int, eph types.EphemeralProvider, profileMaxDiskMiB int) (disk int, filled bool) {
 	disk = requested
 	if disk == 0 && eph.DefaultDiskMiB > 0 {
@@ -386,28 +330,18 @@ func (s *Server) resolveDispatchCeiling(ctx context.Context) (dispatchCeiling, g
 	return ceilingForDispatch(c, adoEntraUngraded(), bedrockCredUngraded()), c, nil
 }
 
-// ceilingDenies reports whether the CEILING's deny list covers host — an exact
-// bare host, a "*." wildcard entry, or either carrying a ":port" qualifier.
+// ceilingDenies reports whether the CEILING's deny list covers host: an exact bare host, a "*." wildcard entry, or either
+// carrying a ":port" qualifier.
 //
-// The list is the ceiling's alone, and that is not a detail. A matcher compiled
-// from the run's merged policy.DeniedDomains would be wrong in the most
-// expensive direction: dispatch pollutes that list on purpose —
-// confineGitBrokerEgress appends github.com and the forge's SSH host to EVERY
-// brokered run (runs_dispatch_gitbroker.go), appendNetworkRedirectDenials adds
-// each redirect's From host — so a merged-list predicate would drop every
-// broker lane and every corp-mirror injection on a deployment with no
-// governance profile at all. Same recipe the archived Fleet plan's
-// reconcileFleetInjections converged on, for the same reason.
+// The list is the ceiling's alone, and that is not a detail: dispatch pollutes the run's merged policy.DeniedDomains on
+// purpose (confineGitBrokerEgress appends github.com and the forge's SSH host to EVERY brokered run,
+// appendNetworkRedirectDenials adds each redirect's From host), so a merged-list predicate would drop every broker lane and
+// corp-mirror injection on a deployment with no governance profile at all. Matching reuses entryCoversAny
+// (artifact_redirect.go), so the wildcard rule has ONE definition.
 //
-// Matching reuses entryCoversAny (artifact_redirect.go) so the wildcard rule has
-// ONE definition in this package and cannot drift from the substitution's.
-//
-// A PORT-QUALIFIED ceiling entry ("gitlab.corp.io:443") matches the bare host
-// here, which is deliberately stronger than the proxy's per-request rule: a
-// credential is not port-scoped, so a lane or an injection that presents one to
-// a host the ceiling walls off on ANY port is withheld. The deny UNION keeps the
-// operator's entry verbatim, so what the proxy evaluates per request is
-// unchanged — only the credential decision is the conservative one.
+// A PORT-QUALIFIED ceiling entry ("gitlab.corp.io:443") matches the bare host here, deliberately stronger than the proxy's
+// per-request rule: a credential is not port-scoped, so one presented to a host the ceiling walls off on ANY port is
+// withheld. The deny UNION keeps the entry verbatim, so the proxy's per-request evaluation is unchanged.
 func ceilingDenies(deny []string, host string) bool {
 	h := map[string]bool{egressEntryHost(host): true}
 	for _, d := range deny {
@@ -531,21 +465,16 @@ func (w withholding) layerWithheld(host string) bool {
 // withheldAny is withheld over a set of hosts: a lane whose traffic reaches any withheld host goes.
 func (w withholding) withheldAny(hosts []string) bool { return slices.ContainsFunc(hosts, w.withheld) }
 
-// unionCeilingDenies appends the ceiling's denies the run does not already
-// carry and returns what it added.
+// unionCeilingDenies appends the ceiling's denies the run does not already carry and returns what it added.
 //
-// A meet, not a replace. The run's own denies survive untouched (they are the
-// operator's, or the broker phase's, and both are narrower-is-better), and no
-// ALLOW is re-intersected — an operator-declared workspace widening still works,
-// it simply cannot cross a wall the profile put up. Deny beats allow AND beats
-// allow_all_egress at the proxy (Policy.evalHost), which is what makes the
-// union the load-bearing half rather than cosmetic.
+// A meet, not a replace. The run's own denies survive untouched (the operator's or the broker phase's, both
+// narrower-is-better), and no ALLOW is re-intersected: an operator-declared workspace widening still works, it simply
+// cannot cross a wall the profile put up. Deny beats allow AND allow_all_egress at the proxy (Policy.evalHost), which makes
+// the union the load-bearing half.
 //
-// Keyed on the RAW normalized entry, never egressEntryHost — exactly as
-// confineGitBrokerEgress's own dedupe is, and for the same reason: a run that
-// already denies "corp.example:443" must still get the ceiling's stronger bare
-// "corp.example", which covers every port. Copies before appending so the
-// caller's backing array is never aliased.
+// Keyed on the RAW normalized entry, never egressEntryHost, exactly as confineGitBrokerEgress's dedupe is: a run that
+// already denies "corp.example:443" must still get the ceiling's stronger bare "corp.example", which covers every port.
+// Copies before appending so the caller's backing array is never aliased.
 func unionCeilingDenies(policy *types.RunPolicySpec, deny []string) []string {
 	have := make(map[string]bool, len(policy.DeniedDomains))
 	for _, d := range policy.DeniedDomains {
@@ -566,58 +495,18 @@ func unionCeilingDenies(policy *types.RunPolicySpec, deny []string) []string {
 	return add
 }
 
-// reassertCeilingDenies re-applies the acting principal's governance-profile
-// denies to a fully-composed run. Three effects:
+// reassertCeilingDenies re-applies the acting principal's governance-profile denies to a fully-composed run. Three effects:
+// (1) UNION the ceiling's denies into policy.DeniedDomains. (2) DROP every injection rule whose host the ceiling denies,
+// else the run DIES OPAQUELY (buildInjector rejects the rule, the proxy fails closed); this is a disclosed drop. (3) DROP
+// the brokered credential lanes the ceiling denies: the proxy's /wardyn/gh/ and /wardyn/git/ routes mint proxy-side and
+// re-originate WITHOUT consulting DeniedDomains, so a denied forge would still receive a brokered credential. Withholding
+// is judged against the ceiling's denies and the outer layers the final seal met (#3238).
 //
-//  1. UNION the ceiling's denies into policy.DeniedDomains (unionCeilingDenies).
-//
-//  2. DROP every injection rule whose host the ceiling denies. Without this the
-//     run does not merely keep an unwanted injection, it DIES OPAQUELY:
-//     buildInjector rejects any rule whose host fails AllowedExactHost — which
-//     checks deny FIRST — and the proxy fails closed at startup
-//     (internal/egress/proxy/inject.go, server.go), leaving the run with zero
-//     egress and a sidecar boot error. Five lines convert that into a disclosed
-//     drop.
-//
-//  3. DROP the brokered credential lanes the ceiling denies — the one a
-//     naive implementation misses. The proxy's /wardyn/gh/ and /wardyn/git/
-//     routes mint proxy-side and re-originate WITHOUT consulting DeniedDomains;
-//     confineGitBrokerEgress makes "github.com denied at evalHost while broker
-//     traffic flows" the DESIGNED norm (runs_dispatch_gitbroker.go). So a denied
-//     corporate forge still receives a brokered credential unless the lane
-//     itself is dropped here, and "credential injection to company hosts is
-//     structurally impossible" would be false at exactly the hosts holding the
-//     company's code.
-//
-// What is withheld is decided by withholding: the ceiling's denies, and the
-// outer layers the final seal met (layers, nil in no_limits), so a host the
-// Wardyn boundary denies or does not allow loses its credential too (#3238).
-//
-// Where it runs, and why there. Immediately AFTER the final seal (itself after
-// confineGitBrokerEgress) and before buildRunMounts / the ProxyConfig snapshot,
-// so it judges the sealed policy against the same layers the seal read. Every phase that can WIDEN
-// the run is above it — the artifact substitution and its injections
-// (substituteArtifactEgress / planArtifactRedirect), the LLM transport's Bedrock
-// egress, the subscription and Bedrock-bearer injections, and the artifact
-// injections appended last — so the ceiling is asserted over the FINAL
-// composition rather than a snapshot something later re-widens. Run it any
-// earlier and it re-opens the hole it closes: injections authored after it would
-// never be tested against the ceiling at all (which the ordering test pins).
-//
-// It does not violate confineGitBrokerEgress's "runs LAST" contract, which is
-// about nothing RE-ADDING a broker-managed host to the allowlist: this phase
-// only adds DENIES and only removes credentials. It never touches AllowedDomains
-// and can therefore not un-confine anything.
-//
-// No confinement floor-raise: SandboxSpec.ConfinementClass comes from
-// run.ConfinementClass, fixed at create — raising policy.MinConfinementClass
-// here would be decoration that looks enforced and is not.
-//
-// A provable NO-OP when the principal has no assigned profile, the boundary
-// is in no_limits and the policy binds every injection's host: c.deny is empty for an unassigned member and for an operator
-// (effectiveCeiling's step-1 short-circuit), and layers is nil. It is NOT a no-op merely because a lane forgot to resolve a
-// ceiling — that state is unrepresentable now, since dispatchCeiling is a
-// required argument whose zero value dispatchRun refuses (see dispatchCeiling).
+// It runs AFTER the final seal and before buildRunMounts / the ProxyConfig snapshot, below every phase that can WIDEN the
+// run (TestCeilingReassertion_RunsBelowEveryWideningPhase pins the order). It does not violate confineGitBrokerEgress's
+// "runs LAST" contract: it only adds DENIES and removes credentials, never AllowedDomains. No confinement floor-raise:
+// ConfinementClass is fixed at create, so raising MinConfinementClass here would look enforced and not be. A provable NO-OP
+// for an unassigned member, an operator or a no_limits boundary.
 func (s *Server) reassertCeilingDenies(ctx context.Context, run types.AgentRun,
 	policy *types.RunPolicySpec, injections *[]runner.InjectionGrant, c dispatchCeiling, layers []sealLayer,
 	grantRows []types.CredentialGrant, p *dispatchParams, sandboxEnv map[string]string, llm *llmTransport, mitmHosts, componentMITMHosts *[]string,
@@ -689,20 +578,15 @@ func (s *Server) reassertCeilingDenies(ctx context.Context, run types.AgentRun,
 	if c.profile == "" && !layerActed && len(unbound) == 0 {
 		return grantRows, unbound
 	}
-	// ALWAYS audited when a profile applies, even with nothing to drop: "which
-	// ceiling did this run actually run under" is the question the envelope at
-	// run.policy.resolve cannot answer (it records a policy, not whose walls
-	// they are), and the drops themselves are invisible there — injections and
-	// broker grants ride ProxyConfig, not the spec. A profile with an EMPTY
-	// denied_domains is exactly where that question is hardest to answer any
-	// other way: nothing about the dispatch changes, so this row is the ONLY
-	// evidence of which walls the run stood inside.
+	// ALWAYS audited when a profile applies, even with nothing to drop: "which ceiling did this run actually run under" is the
+	// question the envelope at run.policy.resolve cannot answer (it records a policy, not whose walls they are), and the drops
+	// are invisible there, since injections and broker grants ride ProxyConfig, not the spec. A profile with an EMPTY
+	// denied_domains is where it is hardest to answer any other way: this row is the ONLY evidence of which walls the run
+	// stood inside.
 	//
-	// The note describes what enforcement did, so it is written only when a host
-	// was added to the denies or a credential lane or host was withheld; a row
-	// that did neither carries no note, because one in the indicative reads as a
-	// report of action taken. The lists marshal as [], never null, for readers
-	// that decode them into []string.
+	// The note describes what enforcement did, so it is written only when a host was added to the denies or a credential lane
+	// or host was withheld; a row that did neither carries no note, because one in the indicative reads as a report of action
+	// taken. The lists marshal as [], never null, for readers that decode them into []string.
 	data := map[string]any{
 		"unit":                    c.profile,
 		"denied_added":            nonNilStrings(added),
@@ -802,39 +686,18 @@ func keepGrantHosts(m map[string]string, gone map[uuid.UUID]bool) map[string]str
 	return out
 }
 
-// dropBrokeredLanes withholds the git-broker and PAT-broker grants whose
-// upstream host the ceiling denies, returning what it dropped (sorted).
+// dropBrokeredLanes withholds the git-broker and PAT-broker grants whose upstream host the ceiling denies, returning what
+// it dropped (sorted). Git: the /wardyn/gh/ route re-originates to gitBrokerManagedHosts and consults no deny list, so a
+// ceiling denying ANY of them drops the whole map. The env var goes with it: WARDYN_GITHUB_GRANT_ID is in the sandbox env
+// already and the proxy's mint refusal keys on a NON-EMPTY broker map (isBrokeredGitGrant), so emptying the map alone would
+// hand back the resident-token lane; WARDYN_GIT_BROKER_REPOS STAYS (it makes wardyn-git-helper refuse to mint). PAT:
+// GitPATGrants is keyed by HOST, so it drops per host; WARDYN_GIT_PAT_BROKER_HOSTS carries host names and no grant id, so
+// there is nothing to unset.
 //
-// Git: the /wardyn/gh/ route re-originates to gitBrokerManagedHosts, so a
-// ceiling denying ANY of them walls off the traffic this lane exists to carry
-// and the whole map goes. Deliberately the re-origination set and not just the
-// forge: the route dials all of them on the sandbox's behalf and consults no
-// deny list while doing it, so a partial deny would otherwise be a lane that
-// routes around exactly the host it names.
-//
-// And the env var with it, which is the half that turns a fix into a hole if it
-// is left out. WARDYN_GITHUB_GRANT_ID was written into the sandbox env long
-// before this phase (applyDispatchModeEnv), and the proxy's mint refusal keys on
-// a NON-EMPTY broker map — isBrokeredGitGrant returns false the moment
-// ProxyConfig.GitGrants is empty (internal/egress/proxy/git_broker.go). Emptying
-// the map alone would therefore hand the sandbox back the resident-token lane
-// the broker exists to close: the agent POSTs the mint route with that grant id
-// and gets a real GitHub App installation token in-sandbox. WARDYN_GIT_BROKER_
-// REPOS deliberately STAYS — it is what makes wardyn-git-helper refuse to mint a
-// GitHub credential at all, so leaving it is strictly the more restrictive
-// choice.
-//
-// PAT: GitPATGrants is keyed by HOST, so it drops per host. Nothing to unset in
-// env — when the never-resident lane is on, WARDYN_GIT_PAT_BROKER_HOSTS carries
-// host names and no grant id, so it cannot mint anything.
-//
-// ponytail: the RESIDENT lanes are out of scope here and stay bounded by the
-// name-keyed deny alone — WARDYN_GIT_PAT_GRANTS (PATBroker off) and
-// WARDYN_SSH_GRANTS are marshalled into env at applyDispatchModeEnv, above this
-// phase, and re-deriving them here would duplicate dropBrokeredGrants' own
-// filtering. This phase is about the lanes that BYPASS denied_domains; a
-// resident credential for a denied host still meets that deny on every named
-// dial.
+// ponytail: the RESIDENT lanes are out of scope here and stay bounded by the name-keyed deny alone — WARDYN_GIT_PAT_GRANTS
+// (PATBroker off) and WARDYN_SSH_GRANTS are marshalled into env at applyDispatchModeEnv, above this phase, and re-deriving
+// them here would duplicate dropBrokeredGrants' own filtering. This phase is about the lanes that BYPASS denied_domains; a
+// resident credential for a denied host still meets that deny on every named dial.
 func (s *Server) dropBrokeredLanes(w withholding, p *dispatchParams, sandboxEnv map[string]string) []string {
 	var dropped []string
 	if len(p.GitGrants) > 0 && w.withheldAny(gitBrokerManagedHosts) {
@@ -921,35 +784,17 @@ func withdrawADOLane(w withholding, ado *adoEntraLane, policy *types.RunPolicySp
 // see why.
 const bedrockCeilingLane = "bedrock"
 
-// narrowCeilingBedrockLane withholds the Bedrock credential lane when the
-// acting principal's profile denies a host that lane's traffic goes to, and
-// reports whether it did.
+// narrowCeilingBedrockLane withholds the Bedrock credential lane when the acting principal's profile denies a host that
+// lane's traffic goes to, and reports whether it did. The re-assertion already dropped the Bedrock BEARER injection, but
+// the bearer is the one Bedrock mode that is NEVER RESIDENT. In resident mode the captured session applyBedrockTransport
+// wrote into sandboxEnv stayed, llm.secretEnvKeys still named it so splitSecretEnv moved it onto SandboxSpec.SecretEnv, and
+// the per-run MITM host survived: a run that could not REACH Bedrock held the credential for it anyway.
 //
-// Why this exists alongside dropBrokeredLanes. The re-assertion already
-// dropped the Bedrock BEARER injection, because a bearer token rides an
-// injection rule and injection rules are filtered by host. But the bearer is the
-// one Bedrock mode that is NEVER RESIDENT. The resident mode was untouched: the
-// captured session applyBedrockTransport wrote into sandboxEnv stayed there,
-// llm.secretEnvKeys still named it so splitSecretEnv moved it onto
-// SandboxSpec.SecretEnv, and the per-run MITM host survived. So a profile that
-// walls off Bedrock produced a run that could not REACH Bedrock and held the
-// credential for it anyway — credential RESIDENCY inside a sandbox whose
-// principal is denied the service that credential is for.
-//
-// It narrows the TRANSPORT rather than the spec, because the transport is what
-// every consumer downstream of this phase reads: splitSecretEnv takes
-// llm.secretEnvKeys, and ProxyConfig.MITMHosts takes the plan's bedrock
-// entries. Narrowing here means
-// none of them has to learn about ceilings.
-//
-// Deliberately NOT a refusal: this phase's whole doctrine is that it only adds
-// denies and removes credentials, never fails a run (reassertCeilingDenies' own
-// doc). A run that asked for no model call, or that has another lane, still
-// launches; one that needed Bedrock meets the deny at the proxy with the
-// ordinary refusal, which is the same thing it already did for the bearer mode.
-//
-// A resident captured session is withheld by its grant as well (bedrockAuth.residentGrant): no
-// mint or redeem door sees it after dispatch, so this is the one place eligible grants meet it.
+// It narrows the TRANSPORT rather than the spec, because every consumer downstream reads it (splitSecretEnv takes
+// llm.secretEnvKeys, ProxyConfig.MITMHosts takes the plan's bedrock entries). Deliberately NOT a refusal: this phase only
+// adds denies and removes credentials, never fails a run; a run that needed Bedrock meets the deny at the proxy with the
+// ordinary refusal. A resident captured session is withheld by its grant as well (bedrockAuth.residentGrant): no mint or
+// redeem door sees it after dispatch.
 func narrowCeilingBedrockLane(w withholding, llm *llmTransport, mitmHosts *[]string, injections *[]runner.InjectionGrant, sandboxEnv map[string]string) (lanes, droppedInjection []string) {
 	if llm == nil || !llm.bedrockReady {
 		return nil, nil

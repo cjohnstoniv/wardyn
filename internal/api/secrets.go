@@ -106,39 +106,18 @@ func reservedSecret(name string) bool {
 // constants (a `package main` cannot be imported, so the test cannot live here).
 func ReservedPlatformSecret(name string) bool { return reservedSecret(name) }
 
-// sinkReservedSecret is the reserved-name guard at the credential SINKS — the
-// api_key injection resolver (handleInternalInjection), the git_pat/ssh_key
-// broker mints, and the policy write-time checks that mirror them. It is
-// reservedSecret() PLUS the three RESIDENT AWS SigV4 credential names the
-// retired static-key Bedrock lane read DIRECTLY from the store to sign requests
-// (aws-access-key-id / aws-secret-access-key / aws-session-token). Those never
-// flow through a grant on any legitimate path, so an api_key/git_pat/
-// ssh_key grant naming one is only ever an attempt to exfiltrate the operator's
-// long-lived AWS secret key to an allowlisted host (as a Bearer header or git
-// password) — reject it at every sink. bedrock-api-key is deliberately EXCLUDED:
-// the Bedrock BEARER path authors a host-pinned api_key grant that legitimately
-// resolves it through the injection sink (see runs.go), so reserving it here
-// would break that path.
+// sinkReservedSecret is the reserved-name guard at the credential SINKS: the api_key injection resolver
+// (handleInternalInjection), the git_pat/ssh_key broker mints, and the policy write-time checks that mirror them. It is
+// reservedSecret() PLUS the three RESIDENT AWS SigV4 names the retired static-key Bedrock lane read directly
+// (aws-access-key-id / aws-secret-access-key / aws-session-token). A grant naming one is only an attempt to exfiltrate the
+// operator's AWS key to an allowlisted host: reject it at every sink. bedrock-api-key is deliberately EXCLUDED: the Bedrock
+// BEARER path authors a host-pinned api_key grant that resolves it through the injection sink (runs.go).
 //
-// This is NOT the guard for the broker's git_pat/ssh_key mint paths
-// (mintGitPAT/mintSSHKey). Those return a secret's raw VALUE into the sandbox
-// (unlike api_key, whose value never leaves the broker), so they need a
-// STRICTLY WIDER guard — internal/broker.reservedBrokerSecretNames — that also
-// refuses github-app-key/github-app-id and bedrock-api-key. Those two
-// pairs are operator-PROVIDED credentials the generic secrets API must stay able
-// to Put, which is exactly why they are sealed on the broker side only. The
-// broker cannot import this package, so the two lists are related but
-// deliberately not identical; do not "fix" that by widening sinkReservedSecret
-// itself — the api_key path is fine with the narrower set. What the two sets
-// MUST agree on is the daemon-GENERATED platform keys (cmd/wardynd's
-// loadOrCreateSecret names, wardyn-ssh-host-key among them): nobody authors
-// those, so neither guard has a reason to let one through — see
-// TestPlatformSecretsAreReservedEverywhere (cmd/wardynd).
-//
-// The two sentinels of the retired shared-subscription lanes
-// (types.SubscriptionOAuthSecret / ManagedOAuthSecret) are here too: nothing
-// resolves them any more, so a stored or recorded grant naming one is refused
-// outright rather than falling through to a stored-value read.
+// This is NOT the guard for the broker's git_pat/ssh_key mint paths (mintGitPAT/mintSSHKey): those return a secret's raw
+// VALUE into the sandbox, so they need the STRICTLY WIDER internal/broker.reservedBrokerSecretNames, which also refuses
+// github-app-key/github-app-id and bedrock-api-key. Do not widen sinkReservedSecret to match. Both MUST agree on the
+// daemon-GENERATED platform keys: TestPlatformSecretsAreReservedEverywhere (cmd/wardynd). The retired subscription
+// sentinels (types.SubscriptionOAuthSecret / ManagedOAuthSecret) are here too: nothing resolves them.
 func sinkReservedSecret(name string) bool {
 	return reservedSecret(name) ||
 		name == bedrockAccessKeyIDSecret ||
@@ -161,24 +140,17 @@ func nameSinkReservedSecret(name string) bool {
 	return sinkReservedSecret(name) || strings.HasPrefix(name, providerSecretPrefix)
 }
 
-// secretsAPIReserved is the reserved-name guard for the GENERIC secrets API
-// (Put/Delete/List). It is reservedSecret() PLUS the two Anthropic OAuth
-// injection SENTINELS of the retired shared-subscription lanes
-// (types.SubscriptionOAuthSecret / types.ManagedOAuthSecret). Nothing resolves
-// them any more; a value Put under either would only plant a row a stale
-// policy's grant could read through the generic path.
+// secretsAPIReserved is the reserved-name guard for the GENERIC secrets API (Put/Delete/List). It is reservedSecret() PLUS
+// the two Anthropic OAuth injection SENTINELS of the retired shared-subscription lanes (types.SubscriptionOAuthSecret /
+// types.ManagedOAuthSecret): nothing resolves them, so a value Put under either would only plant a row a stale policy's
+// grant could read through the generic path.
 //
-// types.AWSSSOAccessTokenSecret is the THIRD sentinel and is here for a
-// related reason: resolveAWSSSOInjection resolves it from the captured
-// AWS SSO blob, so a value Put under that name would be silently shadowed. It
-// is likewise NOT in sinkReservedSecret — being resolved at that sink is the
-// whole point.
-//
-// Every per-person model-provider name (providerSecretPrefix) is here too, the
-// -key included: those rows are written only by PUT /model-providers/{id}/credential,
-// into the caller's own namespace, and an operator Put under one would plant a
-// row the strict read never consults while every door reported it stored. Every
-// CLI sign-in name is here through reservedSecret (cliSignInSecret).
+// types.AWSSSOAccessTokenSecret is the THIRD sentinel: resolveAWSSSOInjection resolves it from the captured AWS SSO blob,
+// so a value Put under that name would be silently shadowed. It is NOT in sinkReservedSecret, because being resolved at
+// that sink is the point. Every per-person model-provider name (providerSecretPrefix, the -key included) is here too: those
+// rows are written only by PUT /model-providers/{id}/credential into the caller's own namespace, and an operator Put under
+// one would plant a row the strict read never consults. Every CLI sign-in name is here through reservedSecret
+// (cliSignInSecret).
 func secretsAPIReserved(name string) bool {
 	return reservedSecret(name) || strings.HasPrefix(name, providerSecretPrefix) || name == types.SubscriptionOAuthSecret ||
 		name == types.ManagedOAuthSecret || name == types.AWSSSOAccessTokenSecret ||
@@ -219,19 +191,14 @@ func (s *Server) writableSecretName(w http.ResponseWriter, name, owner string) b
 		writeErrorReason(w, http.StatusForbidden, reasonSecretNameReserved, "secret name is reserved for platform internals")
 		return false
 	}
-	// The three RESIDENT AWS SigV4 names were only ever read from the operator
-	// namespace, and since 0.8 no run reads them at all — a member row under
-	// one of them would be a confusing dead end rather than a working BYOK
-	// path. sinkReservedSecret is exactly that three-name set on
-	// top of the platform keys, so this arm is it.
+	// The three RESIDENT AWS SigV4 names were only ever read from the operator namespace, and since 0.8 no run reads them, so
+	// a member row under one would be a dead end rather than a working BYOK path. sinkReservedSecret is exactly that
+	// three-name set on top of the platform keys, so this arm is it.
 	//
-	// bedrock-api-key is NOT among them, and that is the one widening here: a
-	// member's own row under it is inert since 0.8 (a Bedrock key is the run
-	// owner's own wardyn-provider-<uid>-key) and no sink serves it
-	// (resolveBedrockBearerInjection refuses every grant naming it). Widening
-	// this predicate any further hands a member the three SigV4 names too, which
-	// compiles and passes almost everything — see the per-name tests in
-	// secrets_test.go. Shared by Put and Delete so both paths carry it.
+	// bedrock-api-key is NOT among them, and that is the one widening here: a member's own row under it is inert since 0.8 (a
+	// Bedrock key is the run owner's own wardyn-provider-<uid>-key) and no sink serves it (resolveBedrockBearerInjection
+	// refuses every grant naming it). Widening this predicate further hands a member the three SigV4 names too, which compiles
+	// and passes almost everything; see the per-name tests in secrets_test.go. Shared by Put and Delete.
 	if owner != "" && sinkReservedSecret(name) {
 		writeErrorReason(w, http.StatusForbidden, reasonSecretNameReserved, "secret name is reserved for platform internals")
 		return false
@@ -342,19 +309,14 @@ func (s *Server) auditRowNotWritten(ctx context.Context, err error, actorType ty
 	}
 }
 
-// admitSecretCount is the secretsMaxPerOwner check, sited immediately before
-// the Put so nothing between them can change the count.
+// admitSecretCount is the secretsMaxPerOwner check, sited immediately before the Put so nothing between them can change the
+// count.
 //
-// An overwrite is never refused, and that is the whole reason this is a
-// function rather than a `len(names) >= max` line. `Put` is both "add" and
-// "rotate": an operator sitting exactly at the cap must still be able to
-// replace an expiring key, and a cap that refused that would turn a soft guard
-// into an outage on the one day it matters most. Only a NEW name is capped.
-//
-// A List failure is fail-OPEN (admit): this bounds accidental growth, and
-// refusing every write because the count could not be taken would make a
-// transient store hiccup look like a permission problem. The Put below reports
-// a real store failure on its own.
+// An overwrite is never refused, which is why this is a function rather than a `len(names) >= max` line: `Put` is both
+// "add" and "rotate", and an operator at the cap must still be able to replace an expiring key. Only a NEW name is capped.
+// A List failure is fail-OPEN (admit): the cap bounds accidental growth, and refusing every write because the count could
+// not be taken would make a transient store hiccup look like a permission problem. The Put reports a real store failure on
+// its own.
 func (s *Server) admitSecretCount(w http.ResponseWriter, r *http.Request, owner, name string) bool {
 	names, err := s.cfg.Secrets.For(owner).List(r.Context())
 	if err != nil || len(names) < secretsMaxPerOwner || slices.Contains(names, name) {
@@ -365,20 +327,15 @@ func (s *Server) admitSecretCount(w http.ResponseWriter, r *http.Request, owner,
 	return false
 }
 
-// handleDeleteSecret removes a named secret from the caller's own namespace,
-// or (admin-only) another principal's via ?owner=. Idempotent and scoped:
-// another member's row is structurally unreachable (secretOwnerParam refuses
-// ?owner= for a non-operator, and For(owner) never resolves a different
-// owner's row), so deleting one 204s exactly like deleting a never-set name —
-// no existence oracle. Audited.
+// handleDeleteSecret removes a named secret from the caller's own namespace, or (admin-only) another principal's via
+// ?owner=. Idempotent and scoped: another member's row is structurally unreachable (secretOwnerParam refuses ?owner= for a
+// non-operator, and For(owner) never resolves a different owner's row), so deleting one 204s exactly like deleting a
+// never-set name: no existence oracle. Audited.
 //
-// The explicit ?owner= arm is not idempotent, and the asymmetry is the point.
-// The no-existence-oracle posture above is about MEMBERS: a member must not
-// learn from a status code whether another member holds a name. An admin who
-// has already named the namespace has no such oracle to gain, and the 204 they
-// got for a namespace that never held the row would look identical to a real
-// one — 204 with an outcome=success audit
-// row while the secret stayed live. So this arm reports the miss instead.
+// The explicit ?owner= arm is not idempotent, and the asymmetry is the point. The no-oracle posture is about MEMBERS. An
+// admin who named the namespace has no oracle to gain, and a 204 for a namespace that never held the row would look
+// identical to a real delete, with an outcome=success audit row while the secret stayed live. So this arm reports the miss
+// instead.
 func (s *Server) handleDeleteSecret(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "name")
 	owner, ownerKnown, ok := s.secretOwnerParam(w, r)
@@ -431,22 +388,15 @@ func withSecretOwner(data map[string]any, owner string, known bool) json.RawMess
 	return mustJSON(data)
 }
 
-// secretOwnerParam resolves the secret-store namespace PUT, DELETE and the
-// LIST endpoint read/write: the caller's own (secretOwnerFromRequest) by
-// default, or ?owner=<principal> when the caller is an operator asking about
-// a specific member's rows. A non-operator naming ?owner= at all gets a
-// CONSTANT 403 — refused before any lookup, so it never varies with whether
-// the named principal exists — the same posture handleReassignWorkspace's
-// admin-only gate uses for the analogous workspace-ownership query.
+// secretOwnerParam resolves the secret-store namespace PUT, DELETE and the LIST endpoint read/write: the caller's own
+// (secretOwnerFromRequest) by default, or ?owner=<principal> when the caller is an operator asking about a specific
+// member's rows. A non-operator naming ?owner= at all gets a CONSTANT 403, refused before any lookup so it never varies
+// with whether the named principal exists (the posture handleReassignWorkspace's admin-only gate uses).
 //
-// The value is resolved, not passed through: a plain verbatim key would match
-// exactly ONE identity form, so an admin naming a real
-// member by their email, or by a case-variant of their subject, would get 204 and an
-// outcome=success audit row while the PUT landed in a namespace nobody reads and
-// the DELETE left the live secret in place. ?owner= names a HUMAN; a namespace
-// is keyed by the principal that human's own writes stamp
-// (secretOwnerFromRequest), and resolveSecretOwner is what maps the one onto the
-// other.
+// The value is resolved, not passed through: a verbatim key matches exactly ONE identity form, so an admin naming a member
+// by email, or a case-variant of their subject, would get 204 and an outcome=success audit row while the PUT landed in a
+// namespace nobody reads and the DELETE left the live secret in place. ?owner= names a HUMAN; a namespace is keyed by the
+// principal that human's own writes stamp (secretOwnerFromRequest), and resolveSecretOwner maps the one onto the other.
 func (s *Server) secretOwnerParam(w http.ResponseWriter, r *http.Request) (owner string, known, ok bool) {
 	q := strings.TrimSpace(r.URL.Query().Get("owner"))
 	if q == "" {
@@ -495,22 +445,15 @@ func ownerRefusalReason(refusal string) string {
 	return reasonOwnerUnresolved
 }
 
-// denyMemberOwnerParam answers a non-operator naming ?owner=: a constant 403,
-// audited.
+// denyMemberOwnerParam answers a non-operator naming ?owner=: a constant 403, audited.
 //
-// Audited, because this is a member reaching for ANOTHER human's credential
-// namespace and the row is the only trace it happened. docs/AUDIT-ACTIONS.md's
-// contract is "every member denial that isn't a plain foreign-resource 404",
-// and a middleware-gated admin route already writes exactly this row for the
-// same member — an in-handler gate that stays silent makes the audit trail
-// depend on WHERE the refusal happens to live.
-//
-// SHAPE-IDENTICAL to the middleware's and to getWorkspaceForWrite's
-// in-handler twin: reason from the closed vocabulary, target the path, method
-// in the data — and the member-mode marker, which is why the row comes from
-// refuse (authz.Datum) rather than a hand-rolled map. It names no namespace:
-// the refusal is constant and runs before any lookup, so neither the response
-// nor the row can say whether the principal ?owner= asked about exists.
+// Audited because this is a member reaching for ANOTHER human's credential namespace and the row is the only trace.
+// docs/AUDIT-ACTIONS.md's contract is "every member denial that isn't a plain foreign-resource 404", and a middleware-gated
+// admin route already writes this row for the same member; an in-handler gate that stays silent would make the trail depend
+// on WHERE the refusal lives. SHAPE-IDENTICAL to the middleware's and to getWorkspaceForWrite's twin: reason from the
+// closed vocabulary, target the path, method in the data, and the member-mode marker, which is why the row comes from
+// refuse (authz.Datum) rather than a hand-rolled map. It names no namespace: the refusal runs before any lookup, so neither
+// the response nor the row can say whether the principal ?owner= asked about exists.
 func (s *Server) denyMemberOwnerParam(w http.ResponseWriter, r *http.Request) {
 	s.refuse(w, r, authz.Deny(authz.ReasonAdminSurface, r.URL.Path, "?owner= is admin-only"))
 }
@@ -534,27 +477,18 @@ const secretOwnerAmbiguousMsg = "?owner= matches more than one known principal; 
 // human's own writes stamp it) with the email their IdP sent alongside it.
 type principalIdentity struct{ principal, email string }
 
-// knownPrincipals is the directory a store without PrincipalDirectoryStore
-// resolves a person's name against (store.PG reads the same rows inside
-// PrincipalsNamed, beside the identity directory and the people an admin created).
+// knownPrincipals is the directory a store without PrincipalDirectoryStore resolves a person's name against (store.PG reads
+// the same rows inside PrincipalsNamed, beside the identity directory and the people an admin created).
 //
-// api_tokens pairs a principal with an email, and it is already the directory
-// revokeAPITokensFor matches a named principal through — using the same rows
-// here is what keeps the two admin-facing "name a human" surfaces from
-// disagreeing about who was named.
-// workspaces.owned_by adds the principals an operator has already acted for,
-// subject-form only.
+// api_tokens pairs a principal with an email and is already the directory revokeAPITokensFor matches a named principal
+// through; using the same rows here keeps the two admin-facing "name a human" surfaces from disagreeing about who was
+// named. workspaces.owned_by adds the principals an operator has already acted for, subject-form only. A service identity
+// (service:<name>, #1508) is no person: its tokens and anything it owns never enter the directory.
 //
-// A service identity (service:<name>, #1508) is no person: its tokens and anything it owns never enter
-// the directory, so no name resolves onto one and no email pairs with one.
-//
-// DELIBERATELY NOT capability-grant or governance-assignment subjects: those are
-// matched at read time against a caller's sub AND email (capabilitySubjects), so
-// a `user` row may hold either form with nothing to pair it to — admitting one
-// would let an email become a namespace key again, which is the whole failure.
-// It returns what it could read and the error of a list it could not: the
-// resolver refuses to act on a partial directory, which could make an ambiguous
-// name look unique.
+// DELIBERATELY NOT capability-grant or governance-assignment subjects: those match at read time against a caller's sub AND
+// email (capabilitySubjects), so a `user` row may hold either form with nothing to pair it to, and admitting one would let
+// an email become a namespace key again. It returns what it could read and the error of a list it could not: the resolver
+// refuses to act on a partial directory, which could make an ambiguous name look unique.
 func (s *Server) knownPrincipals(ctx context.Context) ([]principalIdentity, error) {
 	if s.cfg.Store == nil {
 		return nil, nil
@@ -578,44 +512,18 @@ func (s *Server) knownPrincipals(ctx context.Context) ([]principalIdentity, erro
 	return out, nil
 }
 
-// resolveSecretOwner is the one answer to "who is this name" for every route that
-// acts on a person an admin names: ?owner= on the secrets routes, the path of
-// POST /people/{principal}/erasure (every scope), DELETE /people/{principal}/credentials
-// and DELETE /people/{principal}/ssh-keys, and a key domain's user subject. It
-// maps the name onto the principal the person's records are kept under, and
-// returns an empty refusal when it resolved, or the exact sentence to answer 422
-// with. err is a directory that could not be read: nothing acts on a guess.
+// resolveSecretOwner is the one answer to "who is this name" for every route that acts on a person an admin names: ?owner=
+// on the secrets routes, the /people/{principal} erasure, credentials and ssh-keys routes, and a key domain's user subject.
+// It maps the name onto the principal the person's records are kept under and returns an empty refusal when it resolved, or
+// the exact sentence to answer 422 with; err (an unreadable directory) means nothing acts on a guess.
 //
-// The answer is store.PrincipalsNamed's, and its order is the design:
-//
-//  1. An EXACT, case-sensitive principal wins outright: one a sign-in bound, a
-//     person an admin created (not yet signed in included), an API token's, a
-//     workspace owner's. A subject is an opaque IdP string; when the admin typed
-//     one, nothing below can second-guess it, so an email claim that spells a
-//     person's principal never turns the name into the claimant.
-//  2. The entra:<tenant>:<object> form, from the tenant and object ids a sign-in
-//     or an admin recorded, never from claim text.
-//  3. Every DISTINCT principal the value case-folds onto. Exactly one ⇒ that
-//     principal — this is what makes ?owner=Alice reach alice's own namespace
-//     instead of minting a second one beside it. More than one ⇒ REFUSED: two
-//     subjects differing only by case is legal.
-//  4. For a value with an @ only, the emails a sign-in, an API token or a
-//     pre-created person carries, all of them together (the dual-identity rule
-//     capabilitySubjects and revokeAPITokensFor apply). One principal ⇒ that
-//     principal; several ⇒ REFUSED as ambiguous, so a person whose email someone
-//     else also claims is named by subject, never resolved to the claimant. An
-//     email is claim text, so a value with no @ is never matched against one.
-//  5. Still nothing, and it is email-shaped ⇒ REFUSED. An "@" value that pairs to no
-//     principal cannot be a subject this deployment issues, so writing it could
-//     only name a namespace the owner never uses. A bare value is taken
-//     verbatim: a person nobody recorded can still hold a namespace an admin must
-//     be able to remove credentials from.
-//
-// The second return says whether the value RESOLVED or was taken verbatim in
-// case 5. Verbatim is a deliberate affordance, but it is indistinguishable, from
-// the outside, from a typo. So the caller stamps owner_known:false and the log
-// can tell the two apart afterwards. The STATUS is unchanged: refusing here would
-// break the affordance.
+// The answer is store.PrincipalsNamed's, and its order is the design: (1) an EXACT, case-sensitive principal wins outright;
+// (2) the entra:<tenant>:<object> form, from recorded ids, never claim text; (3) every DISTINCT principal the value
+// case-folds onto: one resolves (?owner=Alice reaches alice's namespace, not a second), several are REFUSED; (4) for a
+// value with an @ only, the emails a sign-in, token or pre-created person carries: one resolves, several are REFUSED; (5)
+// email-shaped and still nothing is REFUSED; a bare value is taken verbatim so an admin can still clear a namespace nobody
+// recorded. The second return says whether it RESOLVED or was taken verbatim: indistinguishable from a typo, so the caller
+// stamps owner_known:false.
 func (s *Server) resolveSecretOwner(ctx context.Context, v string) (owner string, known bool, refusal string, err error) {
 	dir, ok := s.cfg.Store.(store.PrincipalDirectoryStore)
 	if !ok {
@@ -708,21 +616,15 @@ func (s *Server) crossOwnerDeleteHitsARow(w http.ResponseWriter, r *http.Request
 	return false
 }
 
-// secretOwnerAuditData is the secret.write/secret.delete audit Data: nil for
-// an operator-namespace write (byte-identical to pre-0050), or
-// {"secret_owner": owner} otherwise — a member's own PUT/DELETE and an
-// admin's ?owner= cross-write alike. Unlike workspace_owner.go's
-// auditWorkspaceDataFor (which stamps only when the actor and the owner
-// differ), this stamps on EVERY non-"" owner: which namespace a secret write
-// landed in is the whole point of the marker, including a member's own
-// ordinary write.
-// owner_known:false is added when an admin's DELETE ?owner= namespace was
-// taken VERBATIM because it matched no principal this deployment knows (a PUT
-// no longer takes ?owner=, so a write never carries it). The delete still
-// answers, but a typo's namespace is byte-identical to a real one nobody has
-// seen yet; the marker is what lets the log tell the two apart afterwards. It
-// is ABSENT (not `true`) for every resolved owner, so an auditor filters on
-// the key.
+// secretOwnerAuditData is the secret.write/secret.delete audit Data: nil for an operator-namespace write (byte-identical to
+// pre-0050), or {"secret_owner": owner} otherwise, a member's own PUT/DELETE and an admin's ?owner= cross-write alike.
+// Unlike workspace_owner.go's auditWorkspaceDataFor (which stamps only when actor and owner differ), this stamps on EVERY
+// non-"" owner: which namespace a secret write landed in is the whole point of the marker.
+//
+// owner_known:false is added when an admin's DELETE ?owner= namespace was taken VERBATIM because it matched no principal
+// this deployment knows (a PUT no longer takes ?owner=). The delete still answers, but a typo's namespace is byte-identical
+// to a real one nobody has seen yet; the marker lets the log tell the two apart. It is ABSENT (not `true`) for every
+// resolved owner, so an auditor filters on the key.
 func secretOwnerAuditData(owner string, known bool) json.RawMessage {
 	if owner == "" {
 		return nil
@@ -734,28 +636,17 @@ func secretOwnerAuditData(owner string, known bool) json.RawMessage {
 	return mustJSON(data)
 }
 
-// handleListSecrets returns {"names": [...], "mine": [...]} — never values.
-// Reserved platform-internal keys (reservedSecretNames: wardyn-signing-key,
-// wardyn-session-key) are EXCLUDED from both: they back identity/session
-// handling and are not user-managed, so surfacing their names is an
-// unnecessary leak (and they are already non-writable/non-deletable via the
-// API).
+// handleListSecrets returns {"names": [...], "mine": [...]}, never values. Reserved platform-internal keys
+// (reservedSecretNames: wardyn-signing-key, wardyn-session-key) are EXCLUDED from both: they are not user-managed, so
+// surfacing their names is an unnecessary leak.
 //
-// `mine` is always the queried namespace's own rows (the caller's, or one
-// member's via admin ?owner=) — operator ⇒ mine == names.
-//
-// `names` keeps its original meaning for an admin (this endpoint's three
-// existing UI callers are unchanged): the operator namespace, or one
-// member's own rows with ?owner=. For a MEMBER it narrows to the
-// operator-owned names an eligible grant in the operator's ceiling actually
-// PAIRS with (userVisibleOperatorSecretNames), closing a name-enumeration
-// gap the flat namespace had — capSeamAllowed(capSecret, n) alone
-// passed everything through whenever that capability was unenforced (the
-// default), so a member could list every operator secret's name regardless
-// of any grant. Narrowed HERE and not in listUserSecretNames, which also
-// feeds the setup checklist and presentSecretNames: those compute whether the
-// DEPLOYMENT is provisioned, and a member's own grants must not make an
-// operator's secret read as missing.
+// `mine` is always the queried namespace's own rows (the caller's, or one member's via admin ?owner=); for an operator mine
+// == names. `names` keeps its meaning for an admin: the operator namespace, or one member's own rows with ?owner=. For a
+// MEMBER it narrows to the operator-owned names an eligible grant in the operator's ceiling actually PAIRS with
+// (userVisibleOperatorSecretNames), closing a name-enumeration gap: capSeamAllowed(capSecret, n) alone passed everything
+// through whenever that capability was unenforced (the default). Narrowed HERE and not in listUserSecretNames, which also
+// feeds the setup checklist and presentSecretNames: those compute whether the DEPLOYMENT is provisioned, and a member's own
+// grants must not make an operator's secret read as missing.
 func (s *Server) handleListSecrets(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	page, ok := parseListPage(w, r, defaultListLimit)
@@ -788,28 +679,15 @@ func (s *Server) handleListSecrets(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// The one unaudited verb on an audited surface. `?owner=` is admin-only
-	// (secretOwnerParam) and every WRITE through it stamps secret_owner —
-	// secret.write and secret.delete both do. The read did not, so an admin
-	// could enumerate another human's secret namespace and leave nothing an
-	// investigator could find afterwards, on the same query parameter whose
-	// writes are attributable. The asymmetry is the finding: not that a read is
-	// unlogged in general, but that this read is the only verb on this surface
-	// that was.
+	// The one unaudited verb on an audited surface. `?owner=` is admin-only (secretOwnerParam) and every WRITE through it
+	// stamps secret_owner; the read did not, so an admin could enumerate another human's secret namespace and leave nothing an
+	// investigator could find, on the same parameter whose writes are attributable.
 	//
-	// Names, not values, and the row says so. reservedFilteredSecretNames
-	// returns store.List — identifiers only; no value is read, decrypted or
-	// returned here (value resolution is secret.read, at injection time, which
-	// is a different action carrying grant_id/jti). So this records an
-	// ENUMERATION of a namespace, which is what an investigator asking "who
-	// looked at Bob's secrets" needs, without overclaiming disclosure.
-	//
-	// Only the EXPLICIT ?owner= surface is audited. A member listing their own
-	// namespace is the ordinary console poll on every page load; auditing that
-	// would bury the cross-user reads this row exists for. Count only, never
-	// the names — a secret name is operator-authored but still an identifier
-	// the trail has no reason to index (the same count/shape-only rule
-	// auditWorkspaceData follows).
+	// Names, not values, and the row says so: reservedFilteredSecretNames returns store.List identifiers only; no value is
+	// read, decrypted or returned (value resolution is secret.read at injection time). So this records an ENUMERATION of a
+	// namespace without overclaiming disclosure. Only the EXPLICIT ?owner= surface is audited: a member listing their own
+	// namespace is the ordinary console poll, and auditing it would bury the cross-user reads this row exists for. Count only,
+	// never the names (the count/shape-only rule auditWorkspaceData follows).
 	if r.URL.Query().Get("owner") != "" {
 		s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
 			"secret.list", owner, "success", mustJSON(map[string]any{
@@ -832,23 +710,15 @@ func (s *Server) handleListSecrets(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"names": namesPage, "mine": minePage})
 }
 
-// userVisibleOperatorSecretNames is handleListSecrets' member-facing
-// `names`: the reserved-filtered OPERATOR secret names an eligible grant in
-// THIS CALLER'S ceiling actually pairs
-// with a host — storedSecretGrantPairing is the same extraction
-// filterUserGrants uses to decide whether a MEMBER's own inline grant is
-// eligible-listed — narrowed further by the existing capSeamAllowed(capSecret,
-// …) gate once an operator enforces it. Ceiling-pairing is unconditional
-// (closes the name-enumeration gap regardless of enforcement); the capability
-// gate on top only ever narrows more.
+// userVisibleOperatorSecretNames is handleListSecrets' member-facing `names`: the reserved-filtered OPERATOR secret names
+// an eligible grant in THIS CALLER'S ceiling actually pairs with a host (storedSecretGrantPairing is the extraction
+// filterUserGrants uses to decide whether a MEMBER's own inline grant is eligible-listed), narrowed further by the
+// capSeamAllowed(capSecret, ...) gate once an operator enforces it. Ceiling-pairing is unconditional; the capability gate
+// only ever narrows more.
 //
-// The caller's ceiling, not Config.DefaultPolicy's (effectiveCeiling): this
-// list is precisely "which operator secrets may I ask for", and a governance
-// profile that narrows a member's eligible grants has to narrow the menu with
-// it — otherwise the console offers names their own run would then drop, which
-// reads as a bug and teaches members to ignore the list. It uses the SAME
-// grant list filterUserGrants enforces, so what is shown and what is
-// accepted cannot drift.
+// The caller's ceiling, not Config.DefaultPolicy's (effectiveCeiling): a governance profile that narrows a member's
+// eligible grants has to narrow the menu with it, or the console offers names their own run would drop. It uses the SAME
+// grant list filterUserGrants enforces, so what is shown and what is accepted cannot drift.
 func (s *Server) userVisibleOperatorSecretNames(ctx context.Context) ([]string, error) {
 	ceiling, cerr := s.effectiveCeiling(ctx)
 	if cerr != nil {
@@ -965,15 +835,12 @@ func (s *Server) presentSecretNamesFor(ctx context.Context, owner string) map[st
 	return present
 }
 
-// ownsSecret reports whether owner holds their OWN secret named name — a
-// names-only For(owner).List (own rows only, never the operator fallback Get
-// would give), so a member's ownership claim is provable, never merely
-// unrefuted. owner == "" (an operator) never "owns" anything by this path —
-// operator material is governed by the ceiling, not ownership.
+// ownsSecret reports whether owner holds their OWN secret named name: a names-only For(owner).List (own rows only, never
+// the operator fallback Get would give), so a member's ownership claim is provable, never merely unrefuted. owner == "" (an
+// operator) never "owns" anything by this path: operator material is governed by the ceiling, not ownership.
 //
-// A store fault answers errSecretStoreUnavailable (the cause is logged), never
-// "not owned": the person holds the secret as far as anyone knows, and the
-// caller refuses with the fixed retryable 503 rather than "unknown secret".
+// A store fault answers errSecretStoreUnavailable (the cause is logged), never "not owned": the person holds the secret as
+// far as anyone knows, and the caller refuses with the fixed retryable 503 rather than "unknown secret".
 //
 // ponytail: one List call per invocation, no per-request cache — a member's
 // inline policy carries a handful of grants at most, so this never runs in a
