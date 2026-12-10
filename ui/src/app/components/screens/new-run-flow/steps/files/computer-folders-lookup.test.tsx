@@ -36,6 +36,20 @@ describe("useComputerFoldersAllowed", () => {
     expect(result.current.failed).toBe(false);
   });
 
+  it("a retry while the first read is still out drops it and sends a fresh one", async () => {
+    let late: (v: unknown) => void = () => undefined;
+    getSetupStatus.mockImplementationOnce(() => new Promise((r) => { late = r; }));
+    const { result } = renderHook(() => useComputerFoldersAllowed());
+    await waitFor(() => expect(getSetupStatus).toHaveBeenCalledTimes(1));
+    getSetupStatus.mockResolvedValueOnce(status(false));
+    act(() => result.current.retry());
+    await waitFor(() => expect(getSetupStatus).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(result.current.allowed).toBe(false));
+    late(status(true));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(result.current.allowed).toBe(false);
+  });
+
   it("a successful read says false or true", async () => {
     getSetupStatus.mockResolvedValue(status(false));
     const { result } = renderHook(() => useComputerFoldersAllowed());

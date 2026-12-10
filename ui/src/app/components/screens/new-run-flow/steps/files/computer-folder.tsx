@@ -10,6 +10,7 @@
 // Wardyn copies the folder in before the agent starts and, Both ways, brings changes back when the run ends.
 
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, Lock, TriangleAlert } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Button } from "../../../../ui/button";
@@ -22,6 +23,7 @@ import { HttpError } from "../../../../../lib/api/core";
 import { runners as runnersApi } from "../../../../../lib/api/runners";
 import { setup as setupApi } from "../../../../../lib/api/setup";
 import { fmtBytes, relativeTime } from "../../../../../lib/format";
+import { queryClient } from "../../../../../lib/query-client";
 import type { RunnerView } from "../../../../../lib/types/runners";
 import type { RunLocalFolderInput } from "../../../../../lib/types/run-create";
 import type { RunIntent } from "../../draft/run-intent";
@@ -53,41 +55,41 @@ export interface ComputerFoldersLookup {
 
 /** WARDYN_COMPUTER_FOLDERS as /setup/status says it. Loading and failed are both "unknown"; only a read that said false is a no. */
 export function useComputerFoldersAllowed(): ComputerFoldersLookup {
-  const [allowed, setAllowed] = React.useState<boolean>();
-  const [failed, setFailed] = React.useState(false);
-  const [attempt, setAttempt] = React.useState(0);
-  React.useEffect(() => {
-    let alive = true;
-    setFailed(false);
-    setupApi.getSetupStatus()
-      .then((s) => {
-        if (!alive) return;
+  const readId = React.useId();
+  const key = React.useMemo(() => ["computer-folders", "allowed", readId], [readId]);
+  const read = useQuery(
+    {
+      queryKey: key,
+      queryFn: async () => {
+        const s = await setupApi.getSetupStatus();
         // The status read's own fallback (unreachable) carries no setting at all: a failed read, never a no.
-        if (s.unreachable) setFailed(true);
-        else setAllowed(s.runner.computer_folders === true);
-      })
-      .catch(() => alive && setFailed(true));
-    return () => {
-      alive = false;
-    };
-  }, [attempt]);
-  const retry = React.useCallback(() => setAttempt((n) => n + 1), []);
-  return { allowed, failed, retry };
+        if (s.unreachable) throw new Error("setup status unreachable");
+        return s.runner.computer_folders === true;
+      },
+    },
+    queryClient,
+  );
+  const { refetch } = read;
+  // Drop a read still out, as the old effect did, or a retry joins it and waits out its timeout.
+  const retry = React.useCallback(
+    () => void queryClient.cancelQueries({ queryKey: key, exact: true }).then(() => refetch()),
+    [key, refetch],
+  );
+  // A failed read keeps the last answer, and a retry under way is not a failure.
+  return { allowed: read.data, failed: read.isError && !read.isFetching, retry };
 }
 
 /** The person's own claimed runners that share folders; null while loading. */
 function useFolderRunners(): { list: RunnerView[] | null; error?: string } {
-  const [state, setState] = React.useState<{ list: RunnerView[] | null; error?: string }>({ list: null });
-  React.useEffect(() => {
-    let alive = true;
-    runnersApi.listMine()
-      .then((all) => alive && setState({ list: all.filter((r) => r.state === "claimed" && r.folders === true) }))
-      .catch((e: unknown) => alive && setState({ list: [], error: e instanceof Error ? e.message : String(e) }));
-    return () => {
-      alive = false;
-    };
-  }, []);
-  return state;
+  const readId = React.useId();
+  const key = React.useMemo(() => ["computer-folders", "runners", readId], [readId]);
+  const read = useQuery(
+    { queryKey: key, queryFn: () => runnersApi.listMine().then((all) => all.filter((r) => r.state === "claimed" && r.folders === true)) },
+    queryClient,
+  );
+  if (read.data) return { list: read.data };
+  if (read.isError) return { list: [], error: read.error instanceof Error ? read.error.message : String(read.error) };
+  return { list: null };
 }
 
 /** Sets the run's computer folder. */
@@ -129,39 +131,37 @@ export function ComputerChoose({ value, onChange, onNotNow }: {
   const [runnerId, setRunnerId] = React.useState<string | null>(value?.runnerId ?? null);
   const runner = online.find((r) => r.id === runnerId) ?? online[0];
   const [dir, setDir] = React.useState("");
-  const [roots, setRoots] = React.useState<string[]>([]);
-  const [listing, setListing] = React.useState<{ dir: string; folders: FolderEntry[] } | null>(null);
-  const [failure, setFailure] = React.useState<{ reason: string; message: string } | null>(null);
-  const [survey, setSurvey] = React.useState<{ path: string; survey?: FolderSurvey; error?: string } | null>(null);
   const runnerKey = runner?.id ?? "";
-
-  React.useEffect(() => {
-    if (!runnerKey) return;
-    let alive = true;
-    setFailure(null);
-    computerFolders.list(runnerKey, dir)
-      .then((l) => {
-        if (!alive) return;
-        setListing({ dir, folders: l.folders });
-        if (!dir) setRoots(l.folders.map((f) => f.path));
-      })
-      .catch((e: unknown) => alive && setFailure({ reason: e instanceof HttpError ? e.reason : "", message: e instanceof Error ? e.message : String(e) }));
-    return () => {
-      alive = false;
-    };
-  }, [runnerKey, dir]);
+  const readId = React.useId();
+  // The runner's top folders are read for as long as a runner is chosen, so a deeper folder still knows where it began;
+  // while the folder shown is the top one the two reads are one.
+  const listKey = (at: string) => ["computer-folders", "list", readId, runnerKey, at];
+  const readList = (at: string) => ({
+    queryKey: listKey(at),
+    queryFn: () => computerFolders.list(runnerKey, at).then((l) => l.folders),
+    enabled: !!runnerKey,
+  });
+  const top = useQuery(readList(""), queryClient);
+  const here = useQuery(readList(dir), queryClient);
+  const roots = React.useMemo(() => (top.data ?? []).map((f) => f.path), [top.data]);
+  // Folders show once their read has settled; a folder read again after a Back shows none until that answers.
+  const folders = here.isFetching ? undefined : here.data;
+  const failure = here.error ? { reason: here.error instanceof HttpError ? here.error.reason : "", message: here.error instanceof Error ? here.error.message : String(here.error) } : null;
 
   const picked = value && value.runnerId === runnerKey ? value.path : "";
-  React.useEffect(() => {
-    if (!runnerKey || !picked) return;
-    let alive = true;
-    computerFolders.list(runnerKey, picked, true)
-      .then((l) => alive && setSurvey({ path: picked, survey: l.survey }))
-      .catch((e: unknown) => alive && setSurvey({ path: picked, error: e instanceof Error ? e.message : String(e) }));
-    return () => {
-      alive = false;
-    };
-  }, [runnerKey, picked]);
+  const surveyRead = useQuery(
+    {
+      queryKey: ["computer-folders", "survey", readId, runnerKey, picked],
+      queryFn: () => computerFolders.list(runnerKey, picked, true).then((l) => l.survey ?? null),
+      enabled: !!runnerKey && !!picked,
+    },
+    queryClient,
+  );
+  const seen = surveyRead.error
+    ? { error: surveyRead.error instanceof Error ? surveyRead.error.message : String(surveyRead.error), survey: undefined }
+    : surveyRead.data
+      ? { survey: surveyRead.data, error: undefined }
+      : null;
 
   if (folderRunners === null) return <p className="text-sm text-muted-foreground" aria-busy="true">…</p>;
   if (folderRunners.length === 0) {
@@ -191,7 +191,6 @@ export function ComputerChoose({ value, onChange, onNotNow }: {
   const root = roots.find((r) => dir === r || dir.startsWith(`${r}/`));
   const crumbs = root ? [root, ...dir.slice(root.length).split("/").filter(Boolean).map((_, i, all) => `${root}/${all.slice(0, i + 1).join("/")}`)] : [];
   const pick = (f: FolderEntry) => onChange({ runnerId: runner.id, runner: runner.name, path: f.path, name: f.name });
-  const seen = survey && survey.path === picked ? survey : null;
 
   return (
     <div className="flex flex-col gap-3">
@@ -235,7 +234,7 @@ export function ComputerChoose({ value, onChange, onNotNow }: {
           <span className="text-right">{NR_FILES.COMPUTER_COL_SIZE}</span>
           <span />
         </div>
-        {(listing?.dir === dir ? listing.folders : []).map((f) => (
+        {(folders ?? []).map((f) => (
           <div key={f.path} className={cn("grid grid-cols-[18px_minmax(0,1fr)_72px_80px_28px] items-center gap-2.5 border-b border-border px-[13px] py-2 text-sm last:border-b-0", picked === f.path && "bg-primary/10")}>
             {/* A shared root is opened, never sent whole: the runner refuses it (folders.go folder). */}
             {roots.includes(f.path) ? <span aria-hidden="true" /> : (
@@ -357,17 +356,17 @@ export function ComputerFolderCard({ folder, onDirection, onChange, onRemove }: 
   const runner = list?.find((r) => r.id === folder.runner_id);
   const name = folder.name || baseName(folder.path ?? "");
   // The survey belongs to the folder it was taken of: Change to another one shows none until that one answers.
-  const [surveyed, setSurveyed] = React.useState<{ runnerId?: string; path?: string; survey?: FolderSurvey }>();
   const { runner_id: runnerId, path } = folder;
-  const survey = surveyed?.runnerId === runnerId && surveyed?.path === path ? surveyed?.survey : undefined;
-  React.useEffect(() => {
-    if (!runnerId || !path || !runner?.online) return;
-    let alive = true;
-    computerFolders.list(runnerId, path, true).then((l) => alive && setSurveyed({ runnerId, path, survey: l.survey })).catch(() => undefined);
-    return () => {
-      alive = false;
-    };
-  }, [runnerId, path, runner?.online]);
+  const readId = React.useId();
+  const surveyRead = useQuery(
+    {
+      queryKey: ["computer-folders", "card-survey", readId, runnerId, path],
+      queryFn: () => computerFolders.list(runnerId ?? "", path ?? "", true).then((l) => l.survey ?? null),
+      enabled: !!runnerId && !!path && !!runner?.online,
+    },
+    queryClient,
+  );
+  const survey = surveyRead.data ?? undefined;
   return (
     <div className="flex flex-col gap-3 border-t border-border px-[15px] py-3.5 first:border-t-0" data-testid="nr-computer-card">
       <div className="flex flex-wrap items-center gap-2.5">
