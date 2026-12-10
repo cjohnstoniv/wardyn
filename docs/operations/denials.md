@@ -5,7 +5,7 @@
 Every `authz.denied` reason, including the ones that answer `404` like a missing resource, one row per reason with the targets it is raised at. This table is the source of record for the `reason` values; the console's field help and the audit-action table both read it. [AUDIT-ACTIONS.md](../AUDIT-ACTIONS.md) is the vocabulary reference for every other audit `action` and points back here for this one.
 
 - Every member denial that isn't a plain foreign-resource 404 is audited under `authz.denied`, whose `reason` field is the whole vocabulary.
-- To find the rows a proxy reported while it had lost contact with the control plane (egress decisions, DNS queries, Git transfers, scan bypasses), list `GET /api/v1/audit?cp_contact=lost` (the rows labelled `cp_contact: lost`).
+- To find the rows a proxy reported while it had lost contact with the control plane (egress decisions, DNS queries, Git transfers, call ends, scan bypasses), list `GET /api/v1/audit?cp_contact=lost` (the rows labelled `cp_contact: lost`).
 - Four of the reasons below are NOT member denials at all.
   - A RUN-TOKEN tier (`run_terminal`, `run_not_found`, `run_kept`) is raised by `internalAuth`'s liveness gate against a sandbox sidecar's own run token rather than against a person.
   - `run_paused` is raised against the same run token, by the `via_org` route's own check; other internal doors still serve a paused run.
