@@ -31,8 +31,8 @@ var ungovernedCallerCensus = map[string]struct {
 	via   string
 }{
 	"apitokens.go:roleSnapshotDrops":                           {4, "authz-only: a token's stamped tier, not a run"},
-	"approvals.go:authorizeUserDecision":                       {1, "A: the member decision gate; the boundary hook runs after it for every decider"},
-	"approvals.go:resolveAlwaysTarget":                         {1, "A: an always-scope approval's target; the boundary hook bounds the host"},
+	"approvals_decision_scope.go:authorizeUserDecision":        {1, "A: the member decision gate; the boundary hook runs after it for every decider"},
+	"approvals_decision_scope.go:resolveAlwaysTarget":          {1, "A: an always-scope approval's target; the boundary hook bounds the host"},
 	"approvals_decidable_by.go:decidableCandidates":            {1, "authz-only: which pending approvals a security admin lists; mayDecide narrows every row"},
 	"approvals_decidable_by.go:decidablePages":                 {1, "authz-only: the paged list's scope; a security admin's query is unscoped, mayDecide narrows every row"},
 	"approvals_decidable_by.go:listDecidableByMe":              {1, "authz-only: an unreadable run fails the list only for a row the caller may see"},
