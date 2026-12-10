@@ -444,7 +444,11 @@ func TestServiceGrant_HeldStatusWriteDelaysNoOtherProvider(t *testing.T) {
 			<-release
 		}
 	}
-	go f.srv.serviceGrantPass(context.Background())
+	passed := make(chan struct{})
+	go func() { f.srv.serviceGrantPass(context.Background()); close(passed) }()
+	// The pass starts its flights on goBackground, so it must return before the fixture's quiesce waits on that
+	// group: a flight started after the wait began races it. Both ways out of this test close release first.
+	t.Cleanup(func() { <-passed })
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		if row, ok := f.st.statusOf(uid2, f.srv.svcGrant.replica()); ok && row.Outcome == "ok" {
