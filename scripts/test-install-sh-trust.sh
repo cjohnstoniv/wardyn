@@ -60,6 +60,10 @@
 #             names the log command, instead of asserting health it never saw (F231)
 #   T25 PASS  an upgrade never writes .env through a leftover 0644 or symlinked
 #             .env.tmp: .env ends 0600 and the link target stays empty
+#   T26 PASS  the closing offer to build the Claude Code image: yes pins only
+#             that entry (.env stays 0600) and restarts the daemon; a failed
+#             build or fetch never fails the install; no terminal skips; an
+#             upgrade keeps a local pin and leaves a foreign one alone
 set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -113,6 +117,10 @@ case "$1" in
       *) exit 0 ;;
     esac ;;
   ps) cat "${state}/ps-names" 2>/dev/null; exit 0 ;;   # no file -> no names -> no "already exists" die
+  build)
+    echo "build $*" >> "${state}/build.log"
+    if [ -f "${state}/build-fails" ]; then echo "docker: build failed" >&2; exit 1; fi
+    exit 0 ;;
   run)
     n=$(( $(cat "${state}/runs" 2>/dev/null || echo 0) + 1 )); echo "$n" > "${state}/runs"
     if [ -f "${state}/fail-second-run" ] && [ "$n" -eq 2 ]; then
@@ -145,10 +153,20 @@ case "${url}" in
     [ -f "${state}/tamper-compose" ] && body='services: {wardynd: {image: "evil/wardynd:latest", ports: ["0.0.0.0:8080:8080"], environment: {WARDYN_LOCAL_MODE: "true"}}}'
     [ -n "${out}" ] && printf '%s\n' "${body}" > "${out}"
     exit 0 ;;
+  *github.com/*/archive/refs/tags/*.tar.gz)
+    # The release's source archive, which the optional image build downloads.
+    [ -f "${state}/no-archive" ] && exit 22
+    [ -n "${out}" ] && cp "${state}/src.tar.gz" "${out}"
+    exit 0 ;;
   *releases/download/*) exit 22 ;;   # CLI + SHA256SUMS: not served -> the script's skip path
   *) exit 22 ;;
 esac
 EOF
+  # The source archive the curl stub serves: one top directory, as GitHub's tag
+  # archives have, holding only the recipe the build looks for.
+  mkdir -p "${bin}/state/srcroot/wardyn-0.6.6/deploy/images/claude-code"
+  echo "FROM scratch" > "${bin}/state/srcroot/wardyn-0.6.6/deploy/images/claude-code/Dockerfile"
+  tar -czf "${bin}/state/src.tar.gz" -C "${bin}/state/srcroot" wardyn-0.6.6
   # chmod: RECORD-ONLY — it deliberately does not exec the real chmod. install.sh
   # must reach 0600 by creating .env under `umask 077`, so with this stub in
   # place any chmod it might make is a no-op and cannot be what T4 observes.
@@ -204,9 +222,11 @@ PATHX=""
 WHOMEX=""
 run_install() {
   local bin="$1" home="$2"; shift 2
-  local -a envx=(PATH="${PATHX:-${bin}:/usr/bin:/bin}" HOME="${home}" WARDYN_VERSION=v0.6.6)
+  local -a envx=(PATH="${PATHX:-${bin}:/usr/bin:/bin}" HOME="${home}" WARDYN_VERSION=v0.6.6 WARDYN_BUILD_CLAUDE_IMAGE=no)
   [ "${WHOMEX}" = none ] || envx+=(WARDYN_HOME="${home}/.wardyn")
-  env -i "${envx[@]}" "$@" sh "${INSTALL}" > "${home}/install.out" 2>&1
+  # NOTTY=1 runs it in a new session, so /dev/tty cannot be opened: the shape of
+  # `curl … | sh` from a script, a container without -t, or CI.
+  ${NOTTY:+setsid -w} env -i "${envx[@]}" "$@" sh "${INSTALL}" > "${home}/install.out" 2>&1
 }
 
 # upgrade_fixture DIR [KEY=VALUE…] — a live 0.6.5-era install at DIR/home/.wardyn:
@@ -434,7 +454,7 @@ recipe="${recipe/curl -fsSL <this-url>/cat ${INSTALL}}"
 if [ -z "${recipe}" ] || [[ "${recipe}" == *"<this-url>"* ]]; then
   fail "${t}" "no runnable recipe in the refusal: $(tr '\n' ' ' <<< "${recipe}")"
 else
-  env -i PATH="${d}/bin:/usr/bin:/bin" HOME="${d}/home" WARDYN_VERSION=v0.6.6 \
+  env -i PATH="${d}/bin:/usr/bin:/bin" HOME="${d}/home" WARDYN_VERSION=v0.6.6 WARDYN_BUILD_CLAUDE_IMAGE=no \
       bash -c "${recipe}" > "${d}/home/recipe.out" 2>&1
   second="${d}/home/.wardyn2/.env"
   if [ ! -f "${second}" ]; then
@@ -887,6 +907,85 @@ t25_case() { # LABEL PLANT(file|symlink)
 }
 t25_case a file
 t25_case b symlink
+
+# ── T26: the closing offer to build the Claude Code image ──────────────────
+# WARDYN_BUILD_CLAUDE_IMAGE answers the question without a terminal. The stubs
+# serve a one-file source archive and record `docker build`; the real tar runs.
+cc_entry() { grep -o '"claude-code":"[^"]*"' "$1" | head -1; }
+
+t="T26a yes: builds from the archive, pins only claude-code, .env stays 0600, daemon is recreated"
+d="${WORK}/t26a"; make_stubs "${d}/bin" default; mkdir -p "${d}/home"
+if ( umask 022; run_install "${d}/bin" "${d}/home" WARDYN_BUILD_CLAUDE_IMAGE=yes ); then
+  w="${d}/home/.wardyn"; st="${d}/bin/state"
+  imgs="$(env_val "${w}/.env" WARDYN_AGENT_IMAGES)"
+  if ! grep -q 'archive/refs/tags/v0.6.6.tar.gz' "${st}/curl.log"; then fail "${t}" "the source archive of the tag was never fetched: $(cat "${st}/curl.log" | tr '\n' ' ')"
+  elif ! grep -qE -- '-f [^ ]*/deploy/images/claude-code/Dockerfile -t wardyn/agent-claude-code:local ' "${st}/build.log" 2>/dev/null; then
+    fail "${t}" "no docker build of the claude-code Dockerfile tagged wardyn/agent-claude-code:local: $(cat "${st}/build.log" 2>&1)"
+  elif [ "$(cc_entry "${w}/.env")" != '"claude-code":"wardyn/agent-claude-code:local"' ]; then fail "${t}" "claude-code is $(cc_entry "${w}/.env")"
+  elif [[ "${imgs}" != *'"codex-cli":"ghcr.io/cjohnstoniv/agent-codex-cli:0.6.6"'* || "${imgs}" != *'"aws-sso":"ghcr.io/cjohnstoniv/agent-aws-sso:0.6.6"'* ]]; then
+    fail "${t}" "another image row changed: ${imgs}"
+  elif [ "$(stat -c '%a' "${w}/.env" 2>/dev/null)" != 600 ]; then fail "${t}" ".env mode is $(stat -c '%a' "${w}/.env")"
+  elif [ "$(grep -c '^compose up' "${st}/compose.log")" -lt 2 ]; then fail "${t}" "the daemon was not recreated after the pin: $(cat "${st}/compose.log" | tr '\n' ' ')"
+  elif [ -n "$(find "${w}" -maxdepth 1 -name '.claude-image-src.*' | head -1)" ]; then fail "${t}" "scratch files left in ${w}"
+  else pass "${t}"; fi
+else fail "${t}" "install.sh exited $? — $(tail -3 "${d}/home/install.out" | tr '\n' ' ')"; fi
+
+t26_nochange() { # LABEL STUBFLAG — a failed build or fetch exits 0 and changes nothing
+  local label="$1" flag="$2" t d w st
+  t="T26${label} yes but ${flag}: the install still succeeds and the pin stays agent-base"
+  d="${WORK}/t26${label}"; make_stubs "${d}/bin" default; mkdir -p "${d}/home"; : > "${d}/bin/state/${flag}"
+  w="${d}/home/.wardyn"; st="${d}/bin/state"
+  if ! run_install "${d}/bin" "${d}/home" WARDYN_BUILD_CLAUDE_IMAGE=yes; then
+    fail "${t}" "install.sh exited $? — $(tail -3 "${d}/home/install.out" | tr '\n' ' ')"; return
+  fi
+  if [ "$(cc_entry "${w}/.env")" != '"claude-code":"ghcr.io/cjohnstoniv/agent-base:0.6.6"' ]; then fail "${t}" "claude-code is $(cc_entry "${w}/.env")"
+  elif [ "$(grep -c '^compose up' "${st}/compose.log")" -ne 1 ]; then fail "${t}" "the daemon was recreated anyway"
+  elif [ -n "$(find "${w}" -maxdepth 1 \( -name '.claude-image-src.*' \) | head -1)" ]; then fail "${t}" "scratch files left in ${w}"
+  elif ! grep -q 'nothing was changed' "${d}/home/install.out"; then fail "${t}" "said nothing about the skipped build: $(tail -4 "${d}/home/install.out" | tr '\n' ' ')"
+  else pass "${t}"; fi
+}
+t26_nochange b build-fails
+t26_nochange c no-archive
+
+t="T26d no terminal and no answer: skipped, said so, nothing changed"
+if ! command -v setsid >/dev/null 2>&1; then skip "${t}" "no setsid on this host"
+else
+  d="${WORK}/t26d"; make_stubs "${d}/bin" default; mkdir -p "${d}/home"
+  if NOTTY=1 run_install "${d}/bin" "${d}/home" WARDYN_BUILD_CLAUDE_IMAGE=ask; then
+    if [ -e "${d}/bin/state/build.log" ]; then fail "${t}" "docker build ran with nobody to ask"
+    elif [ "$(cc_entry "${d}/home/.wardyn/.env")" != '"claude-code":"ghcr.io/cjohnstoniv/agent-base:0.6.6"' ]; then fail "${t}" "the pin changed"
+    elif ! grep -q 'no terminal to ask on' "${d}/home/install.out"; then fail "${t}" "no skip line: $(tail -4 "${d}/home/install.out" | tr '\n' ' ')"
+    else pass "${t}"; fi
+  else fail "${t}" "install.sh exited $? — $(tail -3 "${d}/home/install.out" | tr '\n' ' ')"; fi
+fi
+
+LOCAL_MAP='WARDYN_AGENT_IMAGES={"claude-code":"wardyn/agent-claude-code:local","codex-cli":"ghcr.io/cjohnstoniv/agent-codex-cli:0.6.5"}'
+t="T26e upgrade over a local build keeps the pin, bumps the published rows and builds nothing unasked"
+d="${WORK}/t26e"; upgrade_fixture "${d}" "${LOCAL_MAP}"
+if run_install "${d}/bin" "${d}/home"; then
+  imgs="$(env_val "${d}/home/.wardyn/.env" WARDYN_AGENT_IMAGES)"
+  if [ "$(cc_entry "${d}/home/.wardyn/.env")" != '"claude-code":"wardyn/agent-claude-code:local"' ]; then fail "${t}" "the local pin was overwritten: ${imgs}"
+  elif [[ "${imgs}" != *'"codex-cli":"ghcr.io/cjohnstoniv/agent-codex-cli:0.6.6"'* ]]; then fail "${t}" "the published row was not bumped: ${imgs}"
+  elif [ -e "${d}/bin/state/build.log" ]; then fail "${t}" "docker build ran with the answer no"
+  else pass "${t}"; fi
+else fail "${t}" "install.sh exited $? — $(tail -3 "${d}/home/install.out" | tr '\n' ' ')"; fi
+
+t="T26f upgrade over a local build with yes: rebuilt, still pinned to the local tag"
+d="${WORK}/t26f"; upgrade_fixture "${d}" "${LOCAL_MAP}"
+if run_install "${d}/bin" "${d}/home" WARDYN_BUILD_CLAUDE_IMAGE=yes; then
+  if [ ! -s "${d}/bin/state/build.log" ]; then fail "${t}" "no rebuild"
+  elif [ "$(cc_entry "${d}/home/.wardyn/.env")" != '"claude-code":"wardyn/agent-claude-code:local"' ]; then fail "${t}" "pin is $(cc_entry "${d}/home/.wardyn/.env")"
+  else pass "${t}"; fi
+else fail "${t}" "install.sh exited $? — $(tail -3 "${d}/home/install.out" | tr '\n' ' ')"; fi
+
+t="T26g yes over a pin on someone else's registry: not built, and it says why"
+d="${WORK}/t26g"; upgrade_fixture "${d}" 'WARDYN_AGENT_IMAGES={"claude-code":"registry.example/team/cc:1"}'
+if run_install "${d}/bin" "${d}/home" WARDYN_BUILD_CLAUDE_IMAGE=yes; then
+  if [ -e "${d}/bin/state/build.log" ]; then fail "${t}" "docker build ran over a foreign pin"
+  elif [ "$(cc_entry "${d}/home/.wardyn/.env")" != '"claude-code":"registry.example/team/cc:1"' ]; then fail "${t}" "the foreign pin changed"
+  elif ! grep -q 'was ignored because' "${d}/home/install.out"; then fail "${t}" "the ignored yes was silent: $(tail -4 "${d}/home/install.out" | tr '\n' ' ')"
+  else pass "${t}"; fi
+else fail "${t}" "install.sh exited $? — $(tail -3 "${d}/home/install.out" | tr '\n' ' ')"; fi
 
 echo
 echo "passed=${#PASSED[@]} failed=${#FAILED[@]} skipped=${#SKIPPED[@]}"

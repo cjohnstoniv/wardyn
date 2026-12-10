@@ -32,6 +32,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Child runs: an agent in a run can start a child run through its proxy, and the run's owner through `POST /api/v1/runs/{id}/children`, when the owner's profile sets `limits.allow_child_runs`. The child gets the parent's owner, runner and setup and never more than the parent's current policy, and a tree is at most three runs deep below its first run.
 - A child run's token names its parent runs in nested `act` claims, nearest first, under the run's own, and so does its model-gateway token, with the first run's portal. The embedded identity provider only: under SPIRE the lineage is in the run's record and audit rows.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0704_child_runs` grants `SELECT, INSERT, UPDATE, DELETE` on `run_tree_model_tokens` to every role granted `UPDATE` on `agent_runs`, other than its owner. Without it a run's model usage cannot be stored.
+- The one-line installer offers to build the Claude Code image at the end of the install. Wardyn publishes no such image, so this was a manual step. Say yes and it builds the image locally from the release's recipe (a few minutes, a few GB), points `claude-code` at it and restarts the daemon; the pin survives upgrades, and a re-run offers to rebuild it at the new version. Say no, or run without a terminal, and nothing changes. `WARDYN_BUILD_CLAUDE_IMAGE=yes|no` answers without asking.
 
 ### Changed
 
