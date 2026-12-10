@@ -417,4 +417,45 @@ describe("Your computer (M4)", () => {
     await userEvent.click(within(c).getByRole("button", { name: NR_FILES.REMOVE_NAMED("payments-service") }));
     expect(drawn().local_folder).toBeUndefined();
   });
+
+  it("reads again for a second picked folder and for another runner, and shows none of the first runner's rows meanwhile", async () => {
+    computerFolders = true;
+    const DESK = { ...LAPTOP, id: "rn-desk", name: "desk-1c9" };
+    myRunners = [LAPTOP, DESK];
+    const base = wfetchMock.getMockImplementation()!;
+    let releaseSecond: () => void = () => {};
+    const heldSurvey = new Promise<void>((resolve) => { releaseSecond = resolve; });
+    wfetchMock.mockImplementation(async (path: string) => {
+      const q = new URLSearchParams(path.split("?")[1] ?? "");
+      if (path.startsWith("/me/runners/rn-laptop/folders") && q.get("path") === HOME) {
+        return json({ path: HOME, runner: "laptop-7f2", folders: [...TREE[HOME], ...dir("notes", `${HOME}/notes`, 3, 1024)] });
+      }
+      if (path.startsWith("/me/runners/rn-laptop/folders") && q.get("survey") === "1" && q.get("path") === `${HOME}/notes`) {
+        await heldSurvey;
+      }
+      if (path.startsWith("/me/runners/rn-desk/folders")) return new Promise<Response>(() => {}); // never answers
+      return base(path);
+    });
+    const surveys = () => wfetchMock.mock.calls.map((c) => String(c[0])).filter((p) => p.includes("survey=1"));
+    await toComputer();
+    await userEvent.click(await within(dialog()).findByRole("button", { name: NR_FILES.COMPUTER_OPEN("alice") }));
+    await userEvent.click(await within(dialog()).findByRole("radio", { name: "code" }));
+    const seen = await within(dialog()).findByTestId("nr-computer-will-see");
+    await waitFor(() => expect(seen).toHaveTextContent(NR_FILES.COMPUTER_COUNT("1,284", "46.0 MB")));
+    expect(surveys()).toHaveLength(1);
+
+    // A second folder is its own read: the first one's answer is not shown for it.
+    await userEvent.click(within(dialog()).getByRole("radio", { name: "notes" }));
+    await waitFor(() => expect(surveys()).toHaveLength(2));
+    expect(surveys()[1]).toContain(encodeURIComponent(`${HOME}/notes`));
+    expect(within(dialog()).getByTestId("nr-computer-will-see")).toHaveTextContent("…");
+    expect(within(dialog()).getByTestId("nr-computer-will-see")).not.toHaveTextContent(NR_FILES.COMPUTER_COUNT("1,284", "46.0 MB"));
+    releaseSecond();
+
+    // Another runner is its own read: none of the first runner's folders show while it answers.
+    await userEvent.selectOptions(within(dialog()).getByRole("combobox", { name: NR_FILES.COMPUTER_LABEL }), "rn-desk");
+    await waitFor(() => expect(wfetchMock.mock.calls.some((c) => String(c[0]).startsWith("/me/runners/rn-desk/folders"))).toBe(true));
+    expect(within(dialog()).queryAllByRole("radio", { name: /./ })).toHaveLength(0);
+    expect(within(dialog()).queryByRole("button", { name: NR_FILES.COMPUTER_OPEN("alice") })).toBeNull();
+  });
 });
