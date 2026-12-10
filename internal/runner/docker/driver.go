@@ -267,6 +267,15 @@ type Driver struct {
 	relayMu sync.Mutex
 	relayed map[uuid.UUID]string
 
+	// reviveMu guards reviving: for each run with a revive in progress, a channel closed when it ends (lockRevive).
+	reviveMu sync.Mutex
+	reviving map[uuid.UUID]chan struct{}
+
+	// startedMu guards started: on a runner, the last proxy container created for each run and its producer, so a
+	// stop by name that removed it settles its key (settleRemovedByName).
+	startedMu sync.Mutex
+	started   map[uuid.UUID]startedProxy
+
 	// vmCfg, set by EnableVM (wardyn-runnerd only), turns Linux VM sandboxes on; vms maps a VM's
 	// ref to its *vmRun; notVMs holds the refs found to be containers, until their teardown;
 	// vmDial, a test hook, replaces the unix dial to a VM's sockets.

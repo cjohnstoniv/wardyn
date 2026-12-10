@@ -96,6 +96,20 @@ func (d *Driver) openLocalModels(ctx context.Context, runID uuid.UUID, id string
 	if len(peers) == 0 {
 		return fmt.Errorf("docker: the proxy has no address for the local model relay to admit")
 	}
+	if err := d.admitLocalModels(runID, id, ports, peers); err != nil {
+		return err
+	}
+	// A stop by name may have removed the proxy after the inspect above, and before the admission opened: an
+	// admission for a removed container's addresses, which another container can get, ends here (#4712).
+	if _, err := d.cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{}); isNotFound(err) {
+		d.closeLocalModels(runID, id)
+		return fmt.Errorf("docker: the proxy was removed before the local model relay admitted it")
+	}
+	return nil
+}
+
+// admitLocalModels opens runID's admission at the relay for peers and records id as the proxy it is for.
+func (d *Driver) admitLocalModels(runID uuid.UUID, id string, ports []uint16, peers []netip.Addr) error {
 	d.relayMu.Lock()
 	defer d.relayMu.Unlock()
 	if err := d.cfg.LocalModelRelay.OpenLocalModel(runID, ports, peers); err != nil {
