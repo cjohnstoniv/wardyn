@@ -106,6 +106,46 @@ describe("EnvironmentStep — matrix-as-picker", () => {
     expect(onSelect).toHaveBeenCalledWith("CC2");
   });
 
+  // A click on the radio that is already checked still reports the pick: the setup screen reads an explicit click
+  // as a pin over the resolved default.
+  it("a click on the already-checked radio still calls onSelect, once", async () => {
+    const { onSelect } = renderStep({ selected: "CC2" });
+    await user.click(screen.getByRole("radio", { name: /Wall/ }));
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith("CC2");
+  });
+
+  // The group holds a button that is not a radio (Show setup command, in the Wall column). Tab and Shift+Tab walk
+  // the page in DOM order: the checked radio is the one radio stop, and the button is reached from it and back.
+  it("keeps Tab and Shift+Tab in DOM order around a setup button inside the group", async () => {
+    const status = baseStatus({ runner: { driver: "docker", confinement_classes: ["CC1", "CC3"] } });
+    const onSelect = vi.fn();
+    render(
+      <>
+        <button type="button">before</button>
+        <EnvironmentStep status={status} selected="CC3" onSelect={onSelect} />
+        <button type="button">after</button>
+      </>,
+    );
+    const setup = screen.getByRole("button", { name: BTN.showSetupCommand });
+    const vault = screen.getByRole("radio", { name: /Vault/ });
+    screen.getByRole("button", { name: "before" }).focus();
+    // Forward: the setup button sits before Vault in the DOM, so it comes first; then the checked radio.
+    await user.tab();
+    expect(setup).toHaveFocus();
+    await user.tab();
+    expect(vault).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "after" })).toHaveFocus();
+    // Backward: the same stops in reverse, and the group is left.
+    await user.tab({ shift: true });
+    expect(vault).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(setup).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(screen.getByRole("button", { name: "before" })).toHaveFocus();
+  });
+
   it("(5) Show setup command reveals the command; a re-check then shows still-not-detected", async () => {
     // Only CC2 is needs-setup here (CC3 is incompatible with no KVM), so there is
     // exactly one Show-setup-command button to drive.

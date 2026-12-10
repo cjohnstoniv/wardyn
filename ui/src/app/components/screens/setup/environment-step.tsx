@@ -340,7 +340,6 @@ export function EnvironmentStep({
       <RadioGroup
         aria-label="Barrier tier"
         value={noRunner ? "" : (selected ?? "")}
-        onValueChange={(v) => selectCell(v as ConfinementClass)}
         // `relative` contains the sr-only (absolute) TierIllustration labels, which
         // otherwise widen the page at 390px (#2839). No extra dim for noRunner: the
         // radios are already disabled and the cells carry their own opacity (#2840).
@@ -376,9 +375,14 @@ export function EnvironmentStep({
                       value={cc}
                       disabled={!canSelect}
                       aria-disabled={!canSelect}
-                      // The th's dead-zone handler also selects; stop the bubble so
-                      // a radio click selects exactly once.
-                      onClick={(e) => e.stopPropagation()}
+                      // A click on the radio selects even when it is already checked: the setup screen reads an
+                      // explicit pick as a pin over the resolved default, so the click is the one signal (Radix
+                      // clicks the radio an arrow key lands on). The th's dead-zone handler also selects, so stop
+                      // the bubble: a radio click selects exactly once.
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        selectCell(cc);
+                      }}
                       className={cn(
                         "w-full rounded-lg p-0 text-left",
                         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
