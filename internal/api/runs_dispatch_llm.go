@@ -105,39 +105,33 @@ func (p *dispatchLLMPlan) withdrawSigV4(signed bool, llm llmTransport) {
 	}
 }
 
-// isModelRun reports whether a dispatch actually invokes the model. Two run
-// kinds make NO model call and so must receive NO LLM credential (least
-// privilege): a scan run (execs wardyn-scan — workspaceID/sourceID set,
-// non-interactive), and a task-mode=exec run — the BYOA/CI plain-command lane
-// whose `wardyn run --task-mode exec` contract is literally "no agent, no LLM
-// credentials". Without the exec term, a CI exec job with a connected
-// managed/resident subscription plus any egress (which docs/CI.md itself
-// tells operators to add) silently gets a live Anthropic OAuth token injected
-// proxy-side + api.anthropic.com appended to its allow-list, for a plain
-// shell command that never asked for a model. An INTERACTIVE workspace-linked
-// run (Record Mode) is human-driven, not a scan, so it stays a model run.
-// Mirrors the WARDYN_SCAN_ONLY discriminator. Extracted as its own function
-// (rather than inlined in resolveLLMInjections) so it's independently unit
-// testable — this gate gets it wrong once and every non-model run leaks a
-// live model credential.
+// isModelRun reports whether a dispatch actually invokes the model. Two run kinds
+// make NO model call and so must receive NO LLM credential (least privilege): a
+// scan run (execs wardyn-scan: workspaceID/sourceID set, non-interactive), and a
+// task-mode=exec run, the BYOA/CI plain-command lane whose contract is "no
+// agent, no LLM credentials". Without the exec term a CI exec job with a
+// connected subscription plus any egress would get a live Anthropic OAuth token
+// injected proxy-side for a shell command that never asked for a model. An
+// INTERACTIVE workspace-linked run (Record Mode) is human-driven, so it stays a
+// model run. Mirrors the WARDYN_SCAN_ONLY discriminator. Its own function so it
+// is unit-testable: this gate wrong once leaks a live credential to every
+// non-model run.
 func isModelRun(taskMode string, workspaceID, sourceID *uuid.UUID, interactive bool) bool {
 	return taskMode != "exec" && !((workspaceID != nil || sourceID != nil) && !interactive)
 }
 
 // applyBedrockTransport wires a Bedrock provider's READY posture onto the run:
 // it copies the resolved Bedrock env into the sandbox env, appends the Bedrock
-// egress hosts to the policy allow-list, and computes which of the modes
-// (bearer / sso-inject / sso-inject-proxy) credentials the run, as a
-// bedrockTransportAudit the caller records once dispatch's gates hold (see
-// bedrockTransportAudit's doc comment — recording here, unconditionally, would
-// audit a "success" injection for a run the gates go on to refuse).
+// egress hosts to the policy allow-list, and computes which mode (bearer /
+// sso-inject / sso-inject-proxy) credentials the run, as a bedrockTransportAudit
+// the caller records once dispatch's gates hold (see its doc: recording here
+// would audit a "success" injection for a run the gates then refuse).
 //
 // The returned keys are the sandboxEnv variables holding REAL credential
 // material: only the captured SSO blob with proxy-inject off, whose base64
 // payload IS the access and refresh token. Under proxy-inject the blob is a
-// placeholder ~/.aws (start URL, region, account id, role name), so it stays
-// in plain Env and a person's own runner can take the run; the bearer mode
-// holds a placeholder too.
+// placeholder ~/.aws, so it stays in plain Env and a person's own runner can
+// take the run; the bearer mode holds a placeholder too.
 func (s *Server) applyBedrockTransport(b bedrockAuth, policy *types.RunPolicySpec, sandboxEnv map[string]string) ([]string, bedrockTransportAudit) {
 	for k, v := range b.env {
 		sandboxEnv[k] = v
@@ -243,29 +237,16 @@ func (s *Server) provisionDispatchMITMCA(ctx context.Context, run types.AgentRun
 
 // authorBedrockBearerInjection authors the Bedrock BEARER injection: an api_key
 // grant whose Authorization: Bearer header injects the run owner's own Bedrock
-// API key for the chosen provider into bedrock-runtime, and marks that host
-// TLS-MITM-eligible for THIS run. This is the same operator-configured
-// MITM-host + paired-injection pattern as corp artifact hosts (isCorpMITMHost)
-// — bedrock-runtime is not a wildcard, and the CA key stays in proxy memory.
-// The sandbox holds only the placeholder bearer. Returns the updated injections and
-// the MITM host list; ok=false means the grant write failed, the run was marked
-// FAILED (CAS from STARTING), and dispatch must stop. Extracted verbatim from
-// dispatchRun.
-//
-// The MITM entry is "host:port" (net.JoinHostPort), NOT a bare host, for the
-// same reason planArtifactRedirect authors one (artifact_redirect.go): a bare
-// entry is ANY-PORT in the proxy (parseMITMHostPort returns port 0, and
-// handleConnect's `cport == 0 || cport == port` then matches everything), so
-// an agent that can reach the Bedrock host at all could CONNECT to it on a
-// port nobody configured and have that tunnel TLS-terminated with the Wardyn
-// leaf and the operator's Bearer injected onto whatever answered there.
-// The injection SCOPE below stays a bare host — buildInjector requires that —
-// only the MITM-eligibility set carries the port.
-//
-// The scope's snapshot records WHOSE key it is and for which provider: the
-// sink resolves the key under the provider's UID from exactly that namespace
-// (resolveProviderKeyInjection). Only the provider arm sets injectBedrockBearer,
-// so t.provider is always set here.
+// API key into bedrock-runtime, and marks that host TLS-MITM-eligible for THIS
+// run (the pattern of isCorpMITMHost; the CA key stays in proxy memory and the
+// sandbox holds only a placeholder). Returns the updated injections and MITM
+// host list; ok=false means the grant write failed, the run was marked FAILED
+// (CAS from STARTING), and dispatch must stop.
+// The MITM entry is "host:port" (net.JoinHostPort), as planArtifactRedirect: a
+// bare entry is ANY-PORT (parseMITMHostPort returns port 0), so an agent could
+// CONNECT on an unconfigured port and have the tunnel TLS-terminated and the
+// Bearer injected onto whatever answered. The injection SCOPE stays a bare host
+// (buildInjector) and its snapshot records WHOSE key and which provider.
 func (s *Server) authorBedrockBearerInjection(ctx context.Context, run types.AgentRun, t llmTransport, injections []runner.InjectionGrant) ([]runner.InjectionGrant, []string, bool) {
 	mitmHosts := []string{net.JoinHostPort(t.bedrock.runtimeHost, strconv.Itoa(t.bedrock.runtimePort))}
 	c := t.provider
@@ -321,25 +302,18 @@ func llmInspectMITMEnabled(policy *types.RunPolicySpec) bool {
 const inspectableLLMRefusal = "require_inspectable_llm: the resolved LLM transport is opaque (Bedrock — both " +
 	"SigV4 and bearer, which Wardyn can decrypt but has no extractor for); choose an inspectable model provider"
 
-// enforceInspectableLLM fails CLOSED at schedule time when inspection is
-// REQUIRED but the resolved LLM transport is OPAQUE: BEDROCK, BOTH sub-modes —
-// proxy-injected + MITM'd does NOT make Bedrock inspectable:
-// require_inspectable_llm is a RUNTIME guarantee (policy.go), and MITM only
-// makes a body READABLE — SCANNING it needs an extractor and a prompt-bearing
-// channel, and there is neither for Bedrock. contentscan.Extract handles
-// anthropic.messages / openai.chat / generic / mcp.jsonrpc only, and
-// channelForHost gives a bedrock-runtime host ChannelGeneric, which classifyLLM
-// treats as not prompt-bearing — so a bearer Bedrock run admitted as
-// "inspectable" would get ZERO scan coverage. Both sub-modes therefore fail
-// closed until a Bedrock extractor + channel exist; when they do, re-exempt the
-// bearer arm HERE (one predicate) and say so in THREAT-MODEL 5.1a. Every other
-// provider kind is inspectable: the key and endpoint kinds ride the brokered
-// route, and a Claude subscription is always injected under MITM, on the
-// vendor host or on its route-through host, which dispatch names to the proxy
-// as an Anthropic-schema host (providerSubscriptionChannelHosts). The default
-// (require_inspectable_llm=false) instead degrades visibly rather than
-// failing. Returns false when the run was marked FAILED (CAS from STARTING so
-// a concurrent kill's KILLED is not clobbered) and dispatch must stop.
+// enforceInspectableLLM fails CLOSED at schedule time when inspection is REQUIRED
+// but the resolved LLM transport is OPAQUE: BEDROCK, both sub-modes.
+// require_inspectable_llm is a RUNTIME guarantee (policy.go), and MITM only makes
+// a body READABLE; scanning needs an extractor and a prompt-bearing channel,
+// and Bedrock has neither (contentscan.Extract handles anthropic.messages /
+// openai.chat / generic / mcp.jsonrpc; channelForHost gives bedrock-runtime
+// ChannelGeneric, not prompt-bearing), so an "inspectable" bearer run would get
+// ZERO scan coverage. When an extractor and channel exist, re-exempt the bearer
+// arm HERE and say so in THREAT-MODEL 5.1a. Every other provider kind is
+// inspectable (providerSubscriptionChannelHosts). The default
+// (require_inspectable_llm=false) degrades visibly instead. Returns false when the
+// run was marked FAILED (CAS from STARTING) and dispatch must stop.
 func (s *Server) enforceInspectableLLM(ctx context.Context, run types.AgentRun, policy *types.RunPolicySpec, llm llmTransport) bool {
 	li := policy.LLMInspection
 	if li == nil || !li.RequireInspectableLLM || !llmModeOn(li.Mode) {
@@ -432,23 +406,17 @@ type dispatchLLMPlan struct {
 }
 
 // resolveLLMInjections resolves the LLM transport and authors every proxy-side
-// injection that follows from it, as ONE phase.
-//
-// It is a phase and not a slice taken to satisfy a complexity counter: the
-// chosen model provider's kind is what determines whether this run needs a
-// MITM CA, a subscription sentinel grant, a Bedrock bearer, or none of them —
-// so the authoring steps are consequences of one decision rather than
-// neighbours that happen to be adjacent. The corporate-CA install rides along
-// because its placement is load-bearing: before resolveEnvSecretGrants, so a
-// user env_secret named SSL_CERT_FILE cannot clobber the bundle it stages.
-//
-// Fail closed, and the ok return is the whole contract: each authoring helper
-// has already marked the run FAILED before returning false, so a false here
-// means "stop dispatching, the run is already terminal".
-//
-// policy and sandboxEnv are MUTATED (egress widening for Bedrock, the auth env,
-// the trust store); injections is returned rather than mutated because the
-// strip and the grant authors reslice it.
+// injection that follows from it, as ONE phase: the chosen model provider's kind
+// decides whether this run needs a MITM CA, a subscription sentinel grant, a
+// Bedrock bearer, or none, so the authoring steps are consequences of one
+// decision. The corporate-CA install rides along because its placement is
+// load-bearing: before resolveEnvSecretGrants, so a user env_secret named
+// SSL_CERT_FILE cannot clobber the bundle it stages. Fail closed, and the ok
+// return is the contract: each authoring helper has
+// already marked the run FAILED before returning false, so false means "stop
+// dispatching, the run is terminal". policy and sandboxEnv are MUTATED (egress
+// widening for Bedrock, the auth env, the trust store); injections is returned
+// because the strip and the grant authors reslice it.
 func (s *Server) resolveLLMInjections(ctx context.Context, run types.AgentRun, p dispatchParams,
 	policy *types.RunPolicySpec, sandboxEnv map[string]string, injections []runner.InjectionGrant,
 	proxyURL string, artifactPlan artifactRedirectPlan, artifactInject bool, siteCfg types.SiteConfig, siteCfgOK bool,
