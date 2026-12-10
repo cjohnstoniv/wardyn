@@ -50,6 +50,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
+- The inbound rate limit no longer resets for every caller once it tracks 1024 callers. It now drops only callers whose limit has refilled, so a caller who has used theirs up stays limited.
 - Single-choice lists in the console, such as the barrier tier, the decision scope, the runner and change filters, the playback speed and the policy data-out and recording levels, share one radio group. Each is one Tab stop and moves with the arrow keys, and the Walls quality switch and the policy levels now do the same.
 - A workload read now answers `PAUSED` for a workload whose current run is paused, as a run read does, instead of `RUNNING`, and the Workloads page shows it as Paused (#4714).
 - The audit action reference now documents the `secret.read` rows the Azure CLI and kubectl doors write (`source` `cli` and `purpose`).
