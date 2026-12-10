@@ -10,7 +10,7 @@
 
 import type { MacVMCaps } from "./runner-macvm";
 import type { ConfinementClass } from "./runs";
-import type { MachineKindDenial } from "./site";
+import type { MachineKindDenial, MDMDeviceCertMatch } from "./site";
 
 /** Go: types.RunnerState. */
 export type RunnerState = "unclaimed" | "claimed" | "revoked";
@@ -275,6 +275,10 @@ export interface RunnerSettingsRequest {
   mdm_device_crl_url?: string;
   // The whole list of further CRL URLs, replacing the stored one; [] clears it.
   mdm_device_crl_urls?: readonly string[];
+  // Needs a CA set; turning it on, or clearing the CA while it is on, is refused.
+  mdm_device_cert_required?: boolean;
+  // Replaces the stored narrowing; {} clears it.
+  mdm_device_cert_match?: MDMDeviceCertMatch;
   // The whole denial list, replacing the stored one; [] clears it.
   machine_kind_denials?: readonly MachineKindDenial[];
 }

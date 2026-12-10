@@ -23,10 +23,13 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"golang.org/x/sync/singleflight"
@@ -44,7 +47,9 @@ const (
 	mdmCAPEMMaxBytes = 64 << 10
 	mdmCAMaxCerts    = 16
 	mdmCRLURLMaxLen  = 2048
-	mdmCRLURLsMax    = 7 // further CRL URLs, beside mdm_device_crl_url
+	mdmCRLURLsMax    = 7  // further CRL URLs, beside mdm_device_crl_url
+	mdmMatchNamesMax = 16 // names in each of mdm_device_cert_match's subject lists
+	mdmMatchNameMax  = 64 // bytes in one such name, the X.520 bound on O and OU
 )
 
 // parseMDMBundle reads the configured MDM CA bundle: one to mdmCAMaxCerts CERTIFICATE blocks and nothing
@@ -86,13 +91,11 @@ func parseMDMBundle(bundle string) ([]*x509.Certificate, string) {
 }
 
 // validateMDMDeviceSettings is "" when the MDM device settings in st are usable: all empty, or a bundle of CA
-// certificates, an absolute http(s) CRL URL and at most mdmCRLURLsMax further distinct ones.
+// certificates, an absolute http(s) CRL URL, at most mdmCRLURLsMax further distinct ones and a valid match.
+// The required mode and the match need a CA.
 func validateMDMDeviceSettings(st types.RunnerSettings) string {
 	if st.MDMDeviceCAPEM == "" && st.MDMDeviceCRLURL == "" {
-		if len(st.MDMDeviceCRLURLs) > 0 {
-			return "mdm_device_crl_urls needs mdm_device_ca_pem and mdm_device_crl_url: set them too, or clear it"
-		}
-		return ""
+		return mdmNeedsCARefusal(st)
 	}
 	if st.MDMDeviceCAPEM == "" || st.MDMDeviceCRLURL == "" {
 		return "set mdm_device_ca_pem and mdm_device_crl_url together, or clear both"
@@ -115,6 +118,63 @@ func validateMDMDeviceSettings(st types.RunnerSettings) string {
 			return "mdm_device_crl_urls names a CRL URL twice, or mdm_device_crl_url again"
 		}
 		seen[u] = true
+	}
+	if m := st.MDMDeviceCertMatch; m != nil {
+		if msg := validateMDMMatchNames("mdm_device_cert_match.subject_o", m.SubjectO); msg != "" {
+			return msg
+		}
+		return validateMDMMatchNames("mdm_device_cert_match.subject_ou", m.SubjectOU)
+	}
+	return ""
+}
+
+// mdmNeedsCARefusal is, with no CA and no CRL URL set, the refusal for a setting that needs them; "" when none is set.
+func mdmNeedsCARefusal(st types.RunnerSettings) string {
+	switch {
+	case len(st.MDMDeviceCRLURLs) > 0:
+		return "mdm_device_crl_urls needs mdm_device_ca_pem and mdm_device_crl_url: set them too, or clear it"
+	case st.MDMDeviceCertRequired:
+		return "mdm_device_cert_required needs mdm_device_ca_pem and mdm_device_crl_url: set them first, or turn it off"
+	case !st.MDMDeviceCertMatch.IsZero():
+		return "mdm_device_cert_match needs mdm_device_ca_pem and mdm_device_crl_url: set them too, or clear it with {}"
+	}
+	return ""
+}
+
+// validateMDMMatchNames is "" when names is at most mdmMatchNamesMax distinct names of 1 to mdmMatchNameMax bytes of
+// UTF-8 with no control character; else the refusal, naming field.
+func validateMDMMatchNames(field string, names []string) string {
+	if len(names) > mdmMatchNamesMax {
+		return field + " holds more than 16 names"
+	}
+	seen := map[string]bool{}
+	for _, n := range names {
+		if n == "" || len(n) > mdmMatchNameMax || !utf8.ValidString(n) || strings.ContainsFunc(n, unicode.IsControl) {
+			return field + " may hold only names of 1 to 64 bytes of UTF-8 with no control characters"
+		}
+		if seen[n] {
+			return field + " names one value twice"
+		}
+		seen[n] = true
+	}
+	return ""
+}
+
+// mdmMatchRefusal is "" when leaf meets m (nil meets every leaf); else the rest of the refusal sentence, naming the
+// first field of m it fails. The client-auth usage counts only when the certificate lists it itself.
+func mdmMatchRefusal(leaf *x509.Certificate, m *types.MDMDeviceCertMatch) string {
+	anyIn := func(have, allowed []string) bool {
+		return slices.ContainsFunc(have, func(v string) bool { return slices.Contains(allowed, v) })
+	}
+	switch {
+	case m == nil:
+		return ""
+	case m.ClientAuthRequired && !slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageClientAuth):
+		return "'s MDM device certificate does not list the client-auth extended key usage, which mdm_device_cert_match.client_auth_required requires."
+	case len(m.SubjectO) > 0 && !anyIn(leaf.Subject.Organization, m.SubjectO):
+		return "'s MDM device certificate has no subject organisation (O) that mdm_device_cert_match.subject_o allows."
+	case len(m.SubjectOU) > 0 && !anyIn(leaf.Subject.OrganizationalUnit, m.SubjectOU):
+		return "'s MDM device certificate has no subject organisational unit (OU) that mdm_device_cert_match.subject_ou allows."
 	}
 	return ""
 }
@@ -163,8 +223,12 @@ type mdmDeviceVerdict struct {
 	evidence    string // what the pass rested on, for the explain card
 	refusal     string // the sentence the runner's refusal names, when !ok and !notRequired
 	// unknown marks a refusal that says the check could not be made now (a failed read, a report that is not
-	// current, a CRL not in force or not from the issuer), not that a certificate failed it. It still refuses.
+	// current, a CRL not in force or not from the issuer, a required check with no CA set), not that a certificate
+	// failed it. It still refuses.
 	unknown bool
+	// unmatched marks a refusal whose sentence is a certificate that chains to the CA but fails
+	// mdm_device_cert_match. It is final.
+	unmatched bool
 }
 
 func mdmRefused(sentence string) mdmDeviceVerdict { return mdmDeviceVerdict{refusal: sentence} }
@@ -220,7 +284,9 @@ func mdmPossessionCurrent(reportedAt *time.Time, now time.Time) bool {
 }
 
 // mdmDeviceVerdictFor judges rn's presented chains against the runner settings and the CRL as they are now.
-// With no CA configured it answers notRequired. Any other failure to reach a clear pass refuses.
+// With no CA configured it answers notRequired, unless mdm_device_cert_required is on: then it refuses as a check
+// that cannot be made. Any other failure to reach a clear pass refuses. A chain is judged in order: it verifies to
+// the CA, meets mdm_device_cert_match, then is not revoked.
 func (s *Server) mdmDeviceVerdictFor(ctx context.Context, rn types.Runner) mdmDeviceVerdict {
 	name := macRunnerName(rn)
 	cfg, err := s.cfg.Store.GetSiteConfig(ctx)
@@ -229,6 +295,9 @@ func (s *Server) mdmDeviceVerdictFor(ctx context.Context, rn types.Runner) mdmDe
 	}
 	st := runnerSettingsOf(cfg)
 	if st.MDMDeviceCAPEM == "" {
+		if st.MDMDeviceCertRequired {
+			return mdmUnknown(name + " cannot be checked: an MDM device certificate is required, but no MDM device CA is set.")
+		}
 		return mdmDeviceVerdict{notRequired: true}
 	}
 	roots, msg := parseMDMBundle(st.MDMDeviceCAPEM)
@@ -247,7 +316,7 @@ func (s *Server) mdmDeviceVerdictFor(ctx context.Context, rn types.Runner) mdmDe
 		pool.AddCert(c)
 	}
 	j := &mdmJudge{s: s, ctx: ctx, st: st, roots: roots, name: name, now: now}
-	last := name + " has not presented an MDM device certificate."
+	last, unmatched := name+" has not presented an MDM device certificate.", false
 	for _, chain := range rn.DeviceCert.Chains {
 		leaf, inter, presented := parseMDMChain(chain)
 		if leaf == nil || leaf.IsCA {
@@ -256,7 +325,11 @@ func (s *Server) mdmDeviceVerdictFor(ctx context.Context, rn types.Runner) mdmDe
 		paths, err := leaf.Verify(x509.VerifyOptions{Roots: pool, Intermediates: inter, CurrentTime: j.now,
 			KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
 		if err != nil {
-			last = name + mdmChainRefusal(leaf, presented, roots, j.now)
+			last, unmatched = name+mdmChainRefusal(leaf, presented, roots, j.now), false
+			continue
+		}
+		if why := mdmMatchRefusal(leaf, st.MDMDeviceCertMatch); why != "" {
+			last, unmatched = name+why, true
 			continue
 		}
 		for _, vc := range paths {
@@ -264,18 +337,19 @@ func (s *Server) mdmDeviceVerdictFor(ctx context.Context, rn types.Runner) mdmDe
 			if sentence == "" {
 				return mdmDeviceVerdict{ok: true, evidence: j.evidence(leaf, rn.DeviceCertReportedAt)}
 			}
-			last = sentence
+			last, unmatched = sentence, false
 		}
 	}
-	return mdmDeviceVerdict{refusal: last, unknown: j.unknown}
+	return mdmDeviceVerdict{refusal: last, unknown: j.unknown, unmatched: unmatched}
 }
 
 // mdmRenewalRefusal re-checks a macOS sandbox's Mac when the run's token is renewed or recovered, so a device
 // certificate that stops passing after placement (revoked, expired, replaced) reaches the running sandbox: no new
 // token is given and the run's lease lapses. It is the placement verdict (mdmDeviceVerdictFor) on the runner as
-// stored now. It answers "" to go on: a run that is not a macOS VM, an organisation with no MDM CA, or a pass.
-// Otherwise reasonDeviceCertRefused (final) or reasonDeviceCertUnchecked (retry; the check could not be
-// made now), and the sentence why. Neither gives a token.
+// stored now. It answers "" to go on: a run that is not a macOS VM, an organisation with no MDM CA and the required
+// mode off, or a pass. Otherwise reasonDeviceCertUnchecked (retry; the check could not be made now, including a
+// required check with no CA set), reasonDeviceCertUnmatched (final; mdm_device_cert_match) or reasonDeviceCertRefused
+// (final), and the sentence why. None gives a token.
 func (s *Server) mdmRenewalRefusal(ctx context.Context, run types.AgentRun) (reason, sentence string) {
 	if !run.MachineKind.IsMacOSVM() {
 		return "", ""
@@ -306,6 +380,8 @@ func (s *Server) mdmRenewalRefusal(ctx context.Context, run types.AgentRun) (rea
 		return "", ""
 	case v.unknown:
 		return reasonDeviceCertUnchecked, v.refusal
+	case v.unmatched:
+		return reasonDeviceCertUnmatched, v.refusal
 	}
 	return reasonDeviceCertRefused, v.refusal
 }

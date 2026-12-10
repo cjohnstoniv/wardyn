@@ -233,9 +233,13 @@ describe("source parity — Go DTOs vs their TS mirrors (T-69)", () => {
 
   it("RunnerSettings: default-off admission block mirrors the Go wire shape", () => {
     const goTags = goJSONTags(readFileSync(join(root, "internal/types/site_config.go"), "utf8"), "RunnerSettings");
-    expect(goTags).toEqual(["enabled", "require_managed_device", "mdm_device_ca_pem", "mdm_device_crl_url", "mdm_device_crl_urls", "machine_kind_denials"]);
+    expect(goTags).toEqual(["enabled", "require_managed_device", "mdm_device_ca_pem", "mdm_device_crl_url", "mdm_device_crl_urls",
+      "mdm_device_cert_required", "mdm_device_cert_match", "machine_kind_denials"]);
     const tsKeys = tsInterfaceTopKeys(readFileSync(join(root, "ui/src/app/lib/types/site.ts"), "utf8"), "RunnerSettings");
     expect(new Set(tsKeys)).toEqual(new Set(goTags));
+    const matchGo = goJSONTags(readFileSync(join(root, "internal/types/site_config.go"), "utf8"), "MDMDeviceCertMatch");
+    expect(matchGo).toEqual(["client_auth_required", "subject_o", "subject_ou"]);
+    expect(new Set(tsInterfaceTopKeys(readFileSync(join(root, "ui/src/app/lib/types/site.ts"), "utf8"), "MDMDeviceCertMatch"))).toEqual(new Set(matchGo));
   });
 
   // 0.8.6 fleet-fl4: GET /admin/runs/capacity. The store structs (RunCapacityRunner

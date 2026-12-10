@@ -25,6 +25,7 @@ func runnerSettingsOf(cfg types.SiteConfig) types.RunnerSettings {
 	if cfg.Runners != nil {
 		st.MDMDeviceCAPEM, st.MDMDeviceCRLURL = cfg.Runners.MDMDeviceCAPEM, cfg.Runners.MDMDeviceCRLURL
 		st.MDMDeviceCRLURLs = slices.Clone(cfg.Runners.MDMDeviceCRLURLs)
+		st.MDMDeviceCertRequired, st.MDMDeviceCertMatch = cfg.Runners.MDMDeviceCertRequired, cfg.Runners.MDMDeviceCertMatch.Clone()
 	}
 	return st
 }
@@ -49,6 +50,15 @@ func applyRunnerSettingsRequest(st *types.RunnerSettings, req types.RunnerSettin
 			st.MDMDeviceCRLURLs = slices.Clone(*req.MDMDeviceCRLURLs)
 		}
 	}
+	if req.MDMDeviceCertRequired != nil {
+		st.MDMDeviceCertRequired = *req.MDMDeviceCertRequired
+	}
+	if req.MDMDeviceCertMatch != nil {
+		st.MDMDeviceCertMatch = nil
+		if !req.MDMDeviceCertMatch.IsZero() {
+			st.MDMDeviceCertMatch = req.MDMDeviceCertMatch.Clone()
+		}
+	}
 	if req.MachineKindDenials != nil {
 		st.MachineKindDenials = slices.Clone(*req.MachineKindDenials)
 	}
@@ -59,7 +69,8 @@ func applyRunnerSettingsRequest(st *types.RunnerSettings, req types.RunnerSettin
 const auditRunnersMDMDeviceSet = "runners.mdm_device.set"
 
 // auditMDMDeviceSettings records each MDM field req names. The CA is audited as the sorted SHA-256
-// fingerprints of its certificates, never the PEM; the URL as itself.
+// fingerprints of its certificates, never the PEM; the URL, the required mode and the match as themselves,
+// an unset match as {}.
 func (s *Server) auditMDMDeviceSettings(r *http.Request, req types.RunnerSettingsRequest, before, after types.RunnerSettings) {
 	emit := func(target string, was, now any) {
 		s.recordAudit(r.Context(), s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
@@ -73,6 +84,18 @@ func (s *Server) auditMDMDeviceSettings(r *http.Request, req types.RunnerSetting
 	}
 	if req.MDMDeviceCRLURLs != nil {
 		emit("runners.mdm_device_crl_urls", append([]string{}, before.MDMDeviceCRLURLs...), append([]string{}, after.MDMDeviceCRLURLs...))
+	}
+	if req.MDMDeviceCertRequired != nil {
+		emit("runners.mdm_device_cert_required", before.MDMDeviceCertRequired, after.MDMDeviceCertRequired)
+	}
+	if req.MDMDeviceCertMatch != nil {
+		matchOf := func(m *types.MDMDeviceCertMatch) types.MDMDeviceCertMatch {
+			if m == nil {
+				return types.MDMDeviceCertMatch{}
+			}
+			return *m
+		}
+		emit("runners.mdm_device_cert_match", matchOf(before.MDMDeviceCertMatch), matchOf(after.MDMDeviceCertMatch))
 	}
 }
 

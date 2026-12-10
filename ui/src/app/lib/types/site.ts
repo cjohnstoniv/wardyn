@@ -45,9 +45,24 @@ export interface RunnerSettings {
   // Further CRL URLs, for a bundle with more than one issuing CA (each list is matched to its CA by its
   // signature). At most 7; omitted when none.
   mdm_device_crl_urls?: readonly string[];
+  // A macOS sandbox is refused while no MDM device CA is set, instead of placed with no certificate check.
+  // Needs a CA set; omitted when off.
+  mdm_device_cert_required?: boolean;
+  // Narrows which device certificates from the CA pass; omitted when unset.
+  mdm_device_cert_match?: MDMDeviceCertMatch;
   // Machine kinds a new local run may not take on a runner of a trust class (deny-only; a macOS VM still needs a
   // managed_device runner). Always on the wire, [] when none; set only by PUT /runners/settings.
   machine_kind_denials?: readonly MachineKindDenial[];
+}
+
+/** Go: types.MDMDeviceCertMatch. A part left out checks nothing; names match exactly, case included. */
+export interface MDMDeviceCertMatch {
+  // The certificate must list the client-auth extended key usage itself.
+  client_auth_required?: boolean;
+  // One of its subject O values must be in this list (at most 16 names of 1 to 64 bytes).
+  subject_o?: readonly string[];
+  // One of its subject OU values must be in this list (the same bounds).
+  subject_ou?: readonly string[];
 }
 
 export interface MachineKindDenial {

@@ -9,6 +9,7 @@
 package types
 
 import (
+	"slices"
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/policyref"
@@ -429,10 +430,43 @@ type RunnerSettings struct {
 	// here or in MDMDeviceCRLURL. A list is matched to its CA by its signature, so a URL may also be a second copy
 	// of one CA's CRL. At most 7, each checked like MDMDeviceCRLURL, and only with a CA set. Omitted when none.
 	MDMDeviceCRLURLs []string `json:"mdm_device_crl_urls,omitempty"`
+	// MDMDeviceCertRequired refuses a macOS sandbox, at placement and at each renewal or recovery of its run token,
+	// while no MDM device CA is set, so the device-certificate check is never skipped. Default off. Turning it on, or
+	// clearing the CA while it is on, is refused. Set only by PUT /runners/settings. Omitted when off.
+	MDMDeviceCertRequired bool `json:"mdm_device_cert_required,omitempty"`
+	// MDMDeviceCertMatch narrows which device certificates from the CA pass. Nil: any that chains to it. Set only
+	// by PUT /runners/settings, and only with a CA set. Omitted when unset.
+	MDMDeviceCertMatch *MDMDeviceCertMatch `json:"mdm_device_cert_match,omitempty"`
 	// MachineKindDenials refuses a new local run of a machine kind on runners of a trust class (#2950).
 	// Deny-only, so it only narrows; a macOS VM needs a managed_device runner whatever it says. Set only
 	// by PUT /runners/settings, never PUT /site-config. Always on the wire, [] when none.
 	MachineKindDenials []MachineKindDenial `json:"machine_kind_denials"`
+}
+
+// MDMDeviceCertMatch is RunnerSettings.MDMDeviceCertMatch, checked on a device certificate once its chain to the
+// MDM CA verifies and before its revocation. A part left empty or false checks nothing. Names match exactly, case
+// included.
+type MDMDeviceCertMatch struct {
+	// ClientAuthRequired requires the certificate to list the client-auth extended key usage itself. Without it,
+	// one with no extended key usage also passes.
+	ClientAuthRequired bool `json:"client_auth_required,omitempty"`
+	// SubjectO, when set, requires one of the certificate's subject organisation (O) values to be in it.
+	SubjectO []string `json:"subject_o,omitempty"`
+	// SubjectOU, when set, requires one of its subject organisational unit (OU) values to be in it.
+	SubjectOU []string `json:"subject_ou,omitempty"`
+}
+
+// IsZero is whether m checks nothing.
+func (m *MDMDeviceCertMatch) IsZero() bool {
+	return m == nil || (!m.ClientAuthRequired && len(m.SubjectO) == 0 && len(m.SubjectOU) == 0)
+}
+
+// Clone is a copy of m that shares no list with it; nil for nil.
+func (m *MDMDeviceCertMatch) Clone() *MDMDeviceCertMatch {
+	if m == nil {
+		return nil
+	}
+	return &MDMDeviceCertMatch{ClientAuthRequired: m.ClientAuthRequired, SubjectO: slices.Clone(m.SubjectO), SubjectOU: slices.Clone(m.SubjectOU)}
 }
 
 // SiteSessions is SiteConfig.Sessions.

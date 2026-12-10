@@ -227,8 +227,12 @@ type RunnerSettingsRequest struct {
 	MDMDeviceCAPEM  *string `json:"mdm_device_ca_pem,omitempty"`
 	MDMDeviceCRLURL *string `json:"mdm_device_crl_url,omitempty"`
 	// MDMDeviceCRLURLs is the whole list of further CRL URLs, replacing the stored one; [] clears it.
-	MDMDeviceCRLURLs   *[]string            `json:"mdm_device_crl_urls,omitempty"`
-	MachineKindDenials *[]MachineKindDenial `json:"machine_kind_denials,omitempty"`
+	MDMDeviceCRLURLs *[]string `json:"mdm_device_crl_urls,omitempty"`
+	// MDMDeviceCertRequired turns the required mode on or off; MDMDeviceCertMatch replaces the stored narrowing,
+	// and {} clears it.
+	MDMDeviceCertRequired *bool                `json:"mdm_device_cert_required,omitempty"`
+	MDMDeviceCertMatch    *MDMDeviceCertMatch  `json:"mdm_device_cert_match,omitempty"`
+	MachineKindDenials    *[]MachineKindDenial `json:"machine_kind_denials,omitempty"`
 }
 
 // RunnerUpdateRequest is an owner's change to their own runner (PUT /me/runners/{id}): the whole limit
