@@ -854,7 +854,7 @@ const (
 	reasonRunnerSessionRequired  = "runner_session_required"
 	reasonRunnersOrgURLInvalid   = "runners_org_url_invalid"
 	reasonRunnersEnabledRequired = "runners_enabled_required"
-	reasonRunnerMDMDeviceInvalid = "runner_mdm_device_invalid" // PUT /runners/settings: an MDM CA or CRL URL that is not valid, or only one of the two
+	reasonRunnerMDMDeviceInvalid = "runner_mdm_device_invalid" // PUT /runners/settings: a CA bundle, CRL URL or match name list that is not valid, the CA and first CRL URL not set together, too many or repeated CRL URLs, or a setting that needs a CA with none set
 	reasonRunnerLimitsInvalid    = "runner_limits_invalid"
 	reasonRunnerTrustInvalid     = "runner_trust_invalid"  // PUT /runners/{id}/trust: an unknown class, no reason, an unclaimed runner, or a class its owner kind cannot hold
 	reasonRunnerLabelsInvalid    = "runner_labels_invalid" // PUT /runners/{id}/labels: a key or value outside label syntax, more than 16, or an unclaimed runner
