@@ -60,6 +60,8 @@ export function PortsSection({ labelId, apps, edit, add, remove, optional, inbou
           "aria-describedby": problems[i][f] ? `nr-app-${f}-${i}-error` : undefined,
         });
         const inboundId = `nr-app-inbound-${i}`;
+        // A background run has no browser access, so a port reaches anyone only through the gateway's inbound door.
+        const noBrowser = !!background && !app.inbound;
         return (
           // Rows have no identity of their own; an index key keeps a focused field focused while it is typed in.
           <div key={i} data-app-row={i} role="group" aria-label={who} className="flex flex-col gap-3 rounded-lg border border-border p-3.5">
@@ -96,13 +98,14 @@ export function PortsSection({ labelId, apps, edit, add, remove, optional, inbou
                 id={inboundId}
                 className="mt-0.5"
                 checked={!!app.inbound}
-                aria-describedby={`${inboundId}-help`}
+                aria-describedby={noBrowser ? `${inboundId}-help ${inboundId}-background` : `${inboundId}-help`}
                 // Callers mean something only on an inbound port (the server refuses them otherwise), so they leave with it.
                 onCheckedChange={(on) => edit(i, on === true ? { inbound: true } : { inbound: undefined, callers: undefined })}
               />
               <div className="flex min-w-0 flex-1 flex-col gap-1.5">
                 <Label htmlFor={inboundId}>{NR_RUN.PORT_INBOUND_LABEL}</Label>
                 <p id={`${inboundId}-help`} className="text-xs leading-snug text-muted-foreground">{NR_RUN.PORT_INBOUND_HELP}</p>
+                {noBrowser && <p id={`${inboundId}-background`} className="text-xs leading-snug text-muted-foreground">{NR_RUN.PORT_INBOUND_BACKGROUND}</p>}
                 {app.inbound && inboundRefused && <p role="alert" className="text-sm text-danger">{NR_RUN.PORT_INBOUND_REFUSED}</p>}
                 {app.inbound && <CallersEditor app={app} index={i} who={who} onChange={(callers) => edit(i, { callers: callers.length ? callers : undefined })} />}
               </div>

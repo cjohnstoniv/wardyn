@@ -24,6 +24,9 @@ describe("Ports canon strings", () => {
       "This run works in the background, so its ports don't open from the run page. Make a port callable from outside the run to reach it through Wardyn's gateway.",
     );
     expect(NR_RUN.PORT_INBOUND_LABEL).toBe("Callable from outside the run");
+    expect(NR_RUN.PORT_INBOUND_BACKGROUND).toBe(
+      "A background run has no browser access, so turn on Callable from outside to reach this port.",
+    );
     expect(NR_RUN.PORT_INBOUND_HELP).toBe(
       "People and services you name can reach this port through Wardyn's gateway, even when the run has no terminal. Every call is recorded.",
     );
@@ -54,6 +57,29 @@ describe("PortsSection", () => {
     render(<Harness background first={[{ name: "web", port: 3000, path: "/" }]} />);
     expect(screen.getByText(NR_RUN.PORTS_HELP_BACKGROUND)).toBeInTheDocument();
     expect(screen.queryByText(NR_RUN.PORTS_HELP)).not.toBeInTheDocument();
+  });
+
+  it("a background run's port that is not callable from outside says it has no browser access, beside the checkbox", () => {
+    render(<Harness background first={[{ name: "web", port: 3000, path: "/" }]} />);
+    const card = screen.getByRole("group", { name: "web" });
+    expect(within(card).getByText(NR_RUN.PORT_INBOUND_BACKGROUND)).toBeInTheDocument();
+    expect(within(card).getByRole("checkbox", { name: NR_RUN.PORT_INBOUND_LABEL })).toHaveAccessibleDescription(
+      new RegExp(NR_RUN.PORT_INBOUND_BACKGROUND),
+    );
+  });
+
+  it("turning Callable from outside on removes the background reason; turning it off brings it back", async () => {
+    render(<Harness background first={[{ name: "web", port: 3000, path: "/" }]} />);
+    const box = screen.getByRole("checkbox", { name: NR_RUN.PORT_INBOUND_LABEL });
+    await userEvent.click(box);
+    expect(screen.queryByText(NR_RUN.PORT_INBOUND_BACKGROUND)).toBeNull();
+    await userEvent.click(box);
+    expect(screen.getByText(NR_RUN.PORT_INBOUND_BACKGROUND)).toBeInTheDocument();
+  });
+
+  it("a run that is not a background run never shows the background reason", () => {
+    render(<Harness first={[{ name: "web", port: 3000, path: "/" }]} />);
+    expect(screen.queryByText(NR_RUN.PORT_INBOUND_BACKGROUND)).toBeNull();
   });
 
   it("draws one bordered card per port, each with its own checkbox and help", () => {

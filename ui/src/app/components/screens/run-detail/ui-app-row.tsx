@@ -24,6 +24,9 @@ export interface InboundFacts {
 export const inboundAddress = (template: string, run: string, app: string) =>
   template.split("{run}").join(encodeURIComponent(run)).split("{app}").join(encodeURIComponent(app));
 
+/** A background run has no browser access: only a port callable from outside can be reached, so only it has Open. */
+export const showsOpen = (app: UIApp, background: boolean) => !background || !!app.inbound;
+
 export function UIAppRow({
   runId,
   app,
@@ -32,6 +35,7 @@ export function UIAppRow({
   onOpen,
   facts,
   helper = false,
+  background = false,
   children,
 }: {
   runId: string;
@@ -43,12 +47,15 @@ export function UIAppRow({
   facts: InboundFacts | null;
   /** A support helper's row: Open, the Inbound tag and the callers as facts; Only you and the Copy buttons are the owner's to hand out. */
   helper?: boolean;
+  /** The run is a background run (Keep it running): a port that is not callable from outside has no Open. */
+  background?: boolean;
   /** Under the row: the failure of this app's last Open. */
   children?: React.ReactNode;
 }) {
   const callers = app.callers ?? [];
   const link = `${window.location.origin}${basePath()}/open/${encodeURIComponent(runId)}/${encodeURIComponent(app.name)}`;
   const address = facts?.inbound_url_template ? inboundAddress(facts.inbound_url_template, runId, app.name) : "";
+  const open = showsOpen(app, background);
   const copyButton = "gap-1.5 " + buttonVariants({ variant: "outline", size: "sm" });
   return (
     <div className="mt-3 border-t border-border pt-3 first-of-type:border-t-0 first-of-type:pt-0" data-testid={`ui-app-${app.name}`}>
@@ -60,10 +67,13 @@ export function UIAppRow({
           </p>
           <Mono className="text-meta text-muted-foreground">{UI_APPS_LANE.appSub(app.port, app.path || "/")}</Mono>
         </div>
-        <Button size="sm" variant={primary ? "default" : "outline"} disabled={busy} onClick={onOpen}>
-          {busy ? UI_APPS_LANE.ctaBusy : UI_APPS_LANE.cta(app.name)}
-        </Button>
+        {open && (
+          <Button size="sm" variant={primary ? "default" : "outline"} disabled={busy} onClick={onOpen}>
+            {busy ? UI_APPS_LANE.ctaBusy : UI_APPS_LANE.cta(app.name)}
+          </Button>
+        )}
       </div>
+      {!open && <p className="mt-2 text-meta leading-relaxed text-muted-foreground">{INBOUND_APP.NO_BROWSER}</p>}
       {app.inbound && callers.length > 0 ? (
         <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
           <span>{INBOUND_APP.CALLERS}</span>

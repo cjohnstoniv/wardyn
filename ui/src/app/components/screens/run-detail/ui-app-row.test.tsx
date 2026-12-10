@@ -7,15 +7,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { INBOUND_APP, UI_APPS_LANE } from "../../wardyn/copy/ui-apps";
-import { UIAppRow, type InboundFacts } from "./ui-app-row";
+import { showsOpen, UIAppRow, type InboundFacts } from "./ui-app-row";
 
 afterEach(cleanup);
 
 const RUN = "7c41e0a9-0000-0000-0000-000000000000";
 const HOST: InboundFacts = { host_mode: true, inbound_url_template: "https://{run}.apps.example.com/r/{run}/{app}/" };
 
-function row(app: Parameters<typeof UIAppRow>[0]["app"], facts: InboundFacts | null = HOST, primary = true) {
-  return render(<UIAppRow runId={RUN} app={app} primary={primary} busy={false} onOpen={vi.fn()} facts={facts} />);
+function row(app: Parameters<typeof UIAppRow>[0]["app"], facts: InboundFacts | null = HOST, primary = true, background = false) {
+  return render(<UIAppRow runId={RUN} app={app} primary={primary} busy={false} onOpen={vi.fn()} facts={facts} background={background} />);
 }
 
 describe("UIAppRow", () => {
@@ -69,5 +69,37 @@ describe("UIAppRow", () => {
     unmount();
     row({ name: "api", port: 8080, inbound: true }, HOST);
     expect(screen.queryByText(INBOUND_APP.PATH_MODE_NOTE)).toBeNull();
+  });
+
+  it("on a background run, a port that is not callable from outside has no Open and says why", () => {
+    row({ name: "admin", port: 9090, path: "/admin" }, HOST, false, true);
+    expect(screen.queryByRole("button", { name: UI_APPS_LANE.cta("admin") })).toBeNull();
+    expect(screen.getByText(INBOUND_APP.NO_BROWSER)).toBeInTheDocument();
+  });
+
+  it("on a background run, a port callable from outside keeps its Open and says nothing about browser access", () => {
+    row({ name: "api", port: 8080, path: "/", inbound: true }, HOST, true, true);
+    expect(screen.getByRole("button", { name: UI_APPS_LANE.cta("api") })).toBeEnabled();
+    expect(screen.queryByText(INBOUND_APP.NO_BROWSER)).toBeNull();
+  });
+
+  it("on any other run, Open stays for a port whether or not it is callable from outside", () => {
+    row({ name: "admin", port: 9090, path: "/admin" });
+    expect(screen.getByRole("button", { name: UI_APPS_LANE.cta("admin") })).toBeEnabled();
+    expect(screen.queryByText(INBOUND_APP.NO_BROWSER)).toBeNull();
+  });
+
+  it("shows Open for every background and inbound pairing except a background port that is not inbound", () => {
+    const plain = { name: "a", port: 1 };
+    const inbound = { name: "a", port: 1, inbound: true };
+    expect(
+      [
+        showsOpen(plain, false),
+        showsOpen(inbound, false),
+        showsOpen(plain, true),
+        showsOpen(inbound, true),
+        showsOpen({ ...inbound, inbound: false }, true),
+      ],
+    ).toEqual([true, true, false, true, false]);
   });
 });

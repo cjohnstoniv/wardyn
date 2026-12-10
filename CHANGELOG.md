@@ -151,6 +151,7 @@ From 0.11.1, these outcomes change without any setting. Each names the candidate
 - `wardyn run --dry-run --json` now includes `confinement_boundary`, and the text dry run and `wardyn run get` say when a virtual machine enforces the class.
 - The console's build and test tooling now resolves `dompurify` 3.5.0 (GHSA-hrxw-jjj6-2g2j, GHSA-qm7q-q8h9-jg8q) and `cross-spawn` 7.1.1 (GHSA-w3gc-668g-rf8f), and the `agent-vscode` image replaces code-server's bundled `cross-spawn` with 7.1.1.
 - The release job for the macOS runner package waits up to 75 minutes for Apple's notarization, up from 30.
+- On a background run (Keep it running), New Run now says beside Callable from outside that the run has no browser access, and the run page shows no Open for a port that is not callable from outside (#3788).
 
 ### Documentation
 

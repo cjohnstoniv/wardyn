@@ -448,6 +448,7 @@ export function ConnectSSHCard({ run }: { run: RunDetail }) {
                 onOpen={() => openApp(app)}
                 facts={uiSandbox}
                 helper={asHelper}
+                background={isBackgroundRun(run)}
               >
                 {appError?.app === app.name && (
                   <div className="mt-2 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2.5">
