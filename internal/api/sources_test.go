@@ -24,7 +24,7 @@ import (
 // and delete-in-use is a loud 409 naming the attaching workspaces.
 
 type sourcesEndpointFake struct {
-	store.Store
+	unsupportedRunStore
 	lib      sourceLibraryFake
 	attached []string // WorkspacesAttaching answer
 	// lateAttach attaches after the handler's listing: a forced DeleteSource detaches these too.

@@ -22,7 +22,6 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/adoscope"
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/test/adofake"
 )
@@ -30,7 +29,7 @@ import (
 // adoTestStore is the store double both halves of the lane need: grant writes
 // and reads, the live site config, and the run-state CAS a refusal makes.
 type adoTestStore struct {
-	store.Store
+	unsupportedRunStore
 	mu      sync.Mutex
 	site    types.SiteConfig
 	siteErr error

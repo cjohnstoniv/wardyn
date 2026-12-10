@@ -212,7 +212,7 @@ func TestModelBudgetUsageOffRefused(t *testing.T) {
 
 // budgetUsageStore is a store that keeps a run's model usage summary (store.ModelUsageStore) and fails on demand.
 type budgetUsageStore struct {
-	store.Store
+	unsupportedRunStore
 	sum store.ModelUsageSummary
 	err error
 }

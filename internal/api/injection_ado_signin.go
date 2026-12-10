@@ -256,15 +256,11 @@ func signInScopeFor(ap types.ApprovalRequest, lane string) (adoSignInScopeBody, 
 // one durable line the person reads. projectFailureHint keeps it off any run
 // that does not end FAILED. Best-effort.
 func (s *Server) noteADOBootFailure(ctx context.Context, runID uuid.UUID, hint string) {
-	setter, ok := s.cfg.Store.(runFailureHintSetter)
-	if !ok {
-		return
-	}
 	run, err := s.cfg.Store.GetRun(ctx, runID)
 	if err != nil || (isTerminalRunState(run.State) && !(run.State == types.RunFailed && (run.FailureHint == "" || types.IsDriverExitHint(run.FailureHint)))) {
 		return
 	}
-	if err := setter.SetRunFailureHint(ctx, runID, hint); err != nil {
+	if err := s.cfg.Store.SetRunFailureHint(ctx, runID, hint); err != nil {
 		slog.WarnContext(ctx, "wardynd: could not persist the azure devops sign-in failure hint",
 			slog.String("run_id", runID.String()), slog.Any("err", err))
 	}

@@ -12,14 +12,13 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/runnerspool"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/google/uuid"
 )
 
 // spoolIngestStub answers IngestRunnerDecision with a fixed first-time verdict.
 type spoolIngestStub struct {
-	store.Store
+	unsupportedRunStore
 	first bool
 }
 

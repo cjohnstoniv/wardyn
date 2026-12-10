@@ -116,7 +116,7 @@ func TestInFlightRecordResults(t *testing.T) {
 
 // repairFakeStore backs repairStaleWorkspaceRuns's pointer arm.
 type repairFakeStore struct {
-	store.Store
+	unsupportedRunStore
 	run     types.AgentRun
 	ws      types.Workspace
 	cleared []uuid.UUID

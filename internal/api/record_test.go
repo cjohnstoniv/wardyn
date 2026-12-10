@@ -61,7 +61,7 @@ func samePtrUUID(a, b *uuid.UUID) bool {
 
 // recordStore fakes exactly the store surface the record lane touches.
 type recordStore struct {
-	store.Store
+	unsupportedRunStore
 	importStateFake
 	run           types.AgentRun
 	events        []types.AuditEvent

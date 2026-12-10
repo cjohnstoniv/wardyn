@@ -24,7 +24,7 @@ import (
 // configured", so Config.DefaultPolicy IS the caller's ceiling and the only
 // variable in the test below is the request body.
 type r3PlainStore struct {
-	store.Store
+	unsupportedRunStore
 }
 
 func (r3PlainStore) ResolveGovernanceUnit(context.Context, []string, []string, string) (*types.GovernanceUnit, types.CapabilitySubjectType, error) {

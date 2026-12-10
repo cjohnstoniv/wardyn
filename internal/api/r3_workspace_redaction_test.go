@@ -22,7 +22,7 @@ import (
 // member-forbidden: a local_dir HOST PATH, an internal registry image, a stored
 // secret NAME and an internal egress host.
 type r3TopologyStore struct {
-	store.Store
+	unsupportedRunStore
 	ws types.Workspace
 }
 

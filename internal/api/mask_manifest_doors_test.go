@@ -21,7 +21,6 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/identity"
 	"github.com/cjohnstoniv/wardyn/internal/maskmanifest"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -213,7 +212,7 @@ func TestMaskDispatchValueRegistersBeforeCommittingAndFailsClosed(t *testing.T) 
 // failedRunsStore records the CAS failAndRevoke lands and serves a fixed run
 // list; the CAS reports a concurrent winner so no cascade runs.
 type failedRunsStore struct {
-	store.Store
+	unsupportedRunStore
 	runs []types.AgentRun
 	cas  []types.RunState // from, to of each CAS
 	err  error

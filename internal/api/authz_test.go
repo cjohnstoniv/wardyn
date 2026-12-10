@@ -2479,6 +2479,7 @@ func TestDecide_MemberKindRestriction(t *testing.T) {
 // stub (empty list / ErrNotFound / no-op) — the matrix's job is the
 // authorization boundary, not full functional fidelity per route.
 type authzStore struct {
+	unsupportedRunMethods
 	mu   sync.Mutex
 	runs map[uuid.UUID]types.AgentRun
 	// sponsoredAsked is the WithSponsored the last ListRunsFiltered carried (fakeRunsFilteredStore).

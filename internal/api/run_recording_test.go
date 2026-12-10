@@ -47,7 +47,7 @@ func TestApplyRunRecording_UnknownFactsAreNotADecline(t *testing.T) {
 
 // recordingReadFake answers the two recording-policy reads from fields, so a read can fail.
 type recordingReadFake struct {
-	store.Store
+	unsupportedRunStore
 	store.RunnerPoolStore
 	org     types.RunnerPoolDefaults
 	orgErr  error

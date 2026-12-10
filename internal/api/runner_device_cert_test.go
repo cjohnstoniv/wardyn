@@ -42,7 +42,6 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/federation"
 	"github.com/cjohnstoniv/wardyn/internal/placement"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
@@ -351,7 +350,7 @@ func (c *mdmClock) add(d time.Duration) {
 
 // mdmStore answers the site config a verdict reads.
 type mdmStore struct {
-	store.Store
+	unsupportedRunStore
 	mu  sync.Mutex
 	cfg types.SiteConfig
 	err error
@@ -1123,7 +1122,7 @@ func checkVerdictShapes(t *testing.T, fset *token.FileSet, fn *ast.FuncDecl) (ca
 
 // deviceFake is the store behind a device_cert event: one runner row, and what the event stored.
 type deviceFake struct {
-	store.Store
+	unsupportedRunStore
 	rn types.Runner
 	// noCA is a site with no MDM device CA; siteErr fails the site config read.
 	noCA    bool

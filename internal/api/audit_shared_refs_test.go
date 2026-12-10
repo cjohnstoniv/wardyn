@@ -136,7 +136,7 @@ func (s *sharedAuditStore) ListGrantsByRun(context.Context, uuid.UUID) ([]types.
 // unpagedAuditStore is the same run behind a store with no pager, which the
 // query answers through its fetch-all arm.
 type unpagedAuditStore struct {
-	store.Store
+	unsupportedRunStore
 	run    types.AgentRun
 	rows   []types.AuditEvent
 	grants []types.CredentialGrant

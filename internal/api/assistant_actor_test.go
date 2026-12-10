@@ -26,7 +26,7 @@ import (
 
 // recordingGroupsStore answers the sign-in record the tool context re-reads, and counts reads.
 type recordingGroupsStore struct {
-	store.Store
+	unsupportedRunStore
 	rec   store.PrincipalGroups
 	reads int
 }

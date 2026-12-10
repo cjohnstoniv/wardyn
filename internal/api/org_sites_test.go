@@ -30,7 +30,7 @@ import (
 // that changes nothing keeps the revision. fail[method] makes that write answer the error instead; scErr makes
 // the site config unreadable; an uncatalogued pool is live but outside the caller's catalogue.
 type orgSiteRouteStore struct {
-	store.Store
+	unsupportedRunStore
 	store.RunnerPoolStore
 	store.OrgSiteStore
 	sc     types.SiteConfig

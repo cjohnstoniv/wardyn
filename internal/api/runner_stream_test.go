@@ -26,7 +26,7 @@ import (
 )
 
 type streamRunnerStore struct {
-	store.Store
+	unsupportedRunStore
 	store.RunnerStore
 	row       types.Runner
 	settings  *types.RunnerSettings

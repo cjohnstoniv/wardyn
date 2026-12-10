@@ -4,19 +4,13 @@
 package api
 
 import (
-	"context"
+	"errors"
 	"net/http"
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 )
-
-// runCapacityReader is the OPTIONAL store capability the fleet capacity view needs, kept off
-// store.Store for the reason runStatusDetailSetter states.
-type runCapacityReader interface {
-	RunCapacity(ctx context.Context, o store.RunCapacityOpts) (store.RunCapacity, error)
-}
 
 // capacityBasisConfigured names what every figure in the response is: the reservation recorded
 // at dispatch, not a measurement.
@@ -34,16 +28,15 @@ func capacityBlockerReason(detail string) string {
 // computed on request from one query over the non-terminal rows. It never execs into a sandbox
 // or calls the runner. A failed teardown of a terminal run is not counted (OPERATIONS.md).
 func (s *Server) handleRunCapacity(w http.ResponseWriter, r *http.Request) {
-	reader, ok := s.cfg.Store.(runCapacityReader)
-	if !ok {
-		writeErrorReason(w, http.StatusNotImplemented, reasonRunCapacityStoreUnavailable, "this store cannot report fleet capacity")
-		return
-	}
 	now := time.Now().UTC()
-	c, err := reader.RunCapacity(r.Context(), store.RunCapacityOpts{
+	c, err := s.cfg.Store.RunCapacity(r.Context(), store.RunCapacityOpts{
 		Now: now, CurrentKind: s.cfg.RunnerTarget, UnschedulableReason: capacityBlockerReason,
 		LocalExecutor: s.remoteRunnerConfigured,
 	})
+	if errors.Is(err, errors.ErrUnsupported) {
+		writeErrorReason(w, http.StatusNotImplemented, reasonRunCapacityStoreUnavailable, "this store cannot report fleet capacity")
+		return
+	}
 	if err != nil {
 		writeServerError(w, r, "run capacity", err)
 		return

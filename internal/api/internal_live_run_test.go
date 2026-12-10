@@ -41,7 +41,7 @@ func (anyRunLive) GetRun(_ context.Context, id uuid.UUID) (types.AgentRun, error
 // terminalRunStore serves one run in a terminal state, `age` after its terminal
 // transition.
 type terminalRunStore struct {
-	store.Store
+	unsupportedRunStore
 	runID uuid.UUID
 	state types.RunState
 	age   time.Duration
@@ -191,7 +191,7 @@ func TestInternalAuth_TailUploadsLandInsideTheGrace(t *testing.T) {
 // keptRunStore serves one run kept by its end or a loss, marked `age` ago:
 // RUNNING unless state says otherwise, updated `updatedAge` ago.
 type keptRunStore struct {
-	store.Store
+	unsupportedRunStore
 	runID      uuid.UUID
 	reason     types.LostReason
 	age        time.Duration

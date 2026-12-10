@@ -13,7 +13,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -24,7 +23,7 @@ const driverText = `failed to connect to "host=pg.internal port=5432 user=wardyn
 // grantDownStore fails every grant write with driver text, wins the FAILED
 // CAS, and records the hint failAndRevoke persists.
 type grantDownStore struct {
-	store.Store
+	unsupportedRunStore
 	hints []string
 }
 

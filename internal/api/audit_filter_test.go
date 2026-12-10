@@ -23,7 +23,7 @@ import (
 // request with UNFILTERED events here — silently, which in a governance product
 // is a wrong answer, not a slow one.
 type nonPagerAuditStore struct {
-	store.Store
+	unsupportedRunStore
 	events []types.AuditEvent
 }
 

@@ -43,7 +43,7 @@ func (l *pauseCallLog) snapshot() []string {
 // has reports whether c was called.
 func (l *pauseCallLog) has(c string) bool { return slices.Contains(l.snapshot(), c) }
 
-// stopStore is reviveStore plus store.RunPauser, store.PauseSettler, store.RunStopPauser and runAgentStoppedReader,
+// stopStore is reviveStore plus store.RunPauser, store.PauseSettler, and store.RunStopPauser,
 // with PG's conditions on the one row. owedAt is the row's agent_stopped_at.
 type stopStore struct {
 	*reviveStore
@@ -53,10 +53,9 @@ type stopStore struct {
 }
 
 var (
-	_ store.RunPauser       = (*stopStore)(nil)
-	_ store.PauseSettler    = (*stopStore)(nil)
-	_ store.RunStopPauser   = (*stopStore)(nil)
-	_ runAgentStoppedReader = (*stopStore)(nil)
+	_ store.RunPauser     = (*stopStore)(nil)
+	_ store.PauseSettler  = (*stopStore)(nil)
+	_ store.RunStopPauser = (*stopStore)(nil)
 )
 
 func microNow() time.Time { return time.Now().UTC().Truncate(time.Microsecond) }
@@ -958,10 +957,12 @@ func TestPauseSweep_ClearsStaleResumingStartedAgent(t *testing.T) {
 	}
 }
 
-// startedReaderless is stopStore with no runAgentStoppedReader: settle counts the start as owed.
+// startedReaderless is stopStore whose RunAgentStopped is unsupported: settle counts the start as owed.
 type startedReaderless struct{ *stopStore }
 
-func (startedReaderless) RunAgentStopped() {} // shadows the reader with a method of another shape
+func (startedReaderless) RunAgentStopped(context.Context, uuid.UUID) (bool, error) {
+	return false, errors.ErrUnsupported
+}
 
 // TestPauseSettle_StartedAgentNoRunnerCall: settle on a stopped row whose start already landed makes no runtime call.
 func TestPauseSettle_StartedAgentNoRunnerCall(t *testing.T) {
@@ -984,9 +985,6 @@ func TestPauseSettle_NoStoppedReaderCountsAsOwed(t *testing.T) {
 	f.ss.setRow(&at, types.PauseStopped, false)
 	f.ss.settles[f.run.ID] = time.Now().Add(-time.Hour)
 	st := startedReaderless{f.ss}
-	if _, ok := any(st).(runAgentStoppedReader); ok {
-		t.Fatal("fixture: the store still reads the agent's stop")
-	}
 	f.srv.cfg.Store = st
 	if !f.srv.settlePause(context.Background(), f.sr, f.run.ID) {
 		t.Fatal("settle did not settle")

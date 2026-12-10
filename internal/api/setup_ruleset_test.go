@@ -15,7 +15,6 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -184,7 +183,7 @@ func TestGithubRefRulesetCheck_GatedAndCached(t *testing.T) {
 // the non-Pager fallback path every real deployment (which always uses PG, a
 // Pager) never takes.
 type firstBrokeredRepoStore struct {
-	store.Store
+	unsupportedRunStore
 	runs   []types.AgentRun
 	grants map[uuid.UUID][]types.CredentialGrant
 }

@@ -15,7 +15,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/internal/workspacescan"
 )
@@ -44,7 +43,7 @@ func (l *buildEventLog) events() []string {
 // store method panics (embedded nil interface) except the four the image
 // resolvers touch.
 type buildEventStore struct {
-	store.Store
+	unsupportedRunStore
 	log *buildEventLog
 }
 

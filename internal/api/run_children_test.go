@@ -27,7 +27,7 @@ import (
 
 // childFakeStore answers the optional store interfaces a child run's start reads, each from a field.
 type childFakeStore struct {
-	store.Store
+	unsupportedRunStore
 	intent      json.RawMessage
 	intentErr   error
 	blocked     bool

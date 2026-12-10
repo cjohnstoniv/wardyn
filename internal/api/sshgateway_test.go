@@ -44,7 +44,7 @@ import (
 // other Store method panics via the embedded nil store.Store — the
 // grantsStore/notFoundStore convention (sshkey_test.go, groundtruth_test.go).
 type sshMemStore struct {
-	store.Store
+	unsupportedRunStore
 	mu   sync.Mutex
 	runs map[uuid.UUID]types.AgentRun
 	keys map[string]types.SSHPublicKey // by fingerprint

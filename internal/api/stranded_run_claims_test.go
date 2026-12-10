@@ -20,7 +20,7 @@ import (
 // strandedClaimStore releases one workspace claim and serves the workspace with the stranded run's
 // recording entry beside another run's.
 type strandedClaimStore struct {
-	store.Store
+	unsupportedRunStore
 	ws        types.Workspace
 	run       uuid.UUID
 	writes    map[string]RecordTaskResult

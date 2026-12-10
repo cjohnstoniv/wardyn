@@ -1110,7 +1110,7 @@ func TestReadback_UnhashedSubstrateRefusedUnlessLegacy(t *testing.T) {
 // ---- mode -------------------------------------------------------------------------------------
 
 type versionRunnerStore struct {
-	store.Store
+	unsupportedRunStore
 	version string
 }
 

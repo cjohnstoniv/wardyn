@@ -88,7 +88,7 @@ func TestEligibleTargets_DrainingPassedOver(t *testing.T) {
 
 // drainsFake is a store whose drain read fails.
 type drainsFake struct {
-	store.Store
+	unsupportedRunStore
 	err error
 }
 

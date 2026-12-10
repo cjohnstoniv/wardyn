@@ -81,10 +81,6 @@ func bedrockRefusalHint(fault string) (string, bool) {
 // without that write, or a database clock that cannot be read, leaves the hint
 // unwritten.
 func (s *Server) noteBedrockDataPlaneFault(ctx context.Context, runID uuid.UUID, fault string) {
-	setter, ok := s.cfg.Store.(runFailureHintSetter)
-	if !ok {
-		return
-	}
 	run, err := s.cfg.Store.GetRun(ctx, runID)
 	if err != nil {
 		return
@@ -112,7 +108,7 @@ func (s *Server) noteBedrockDataPlaneFault(ctx context.Context, runID uuid.UUID,
 		// the race with this row's post.
 		return
 	}
-	set := setter.SetRunFailureHint
+	set := s.cfg.Store.SetRunFailureHint
 	over, err := s.runIsOverNow(ctx, run)
 	if err != nil {
 		return // which write leaves the run's tail grace alone cannot be told: the hint waits for the next report
@@ -198,8 +194,7 @@ var terminalEscape = regexp.MustCompile(`(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1
 // noteModelAccessFromRecording writes the hint above for a run that just
 // failed with none. Best-effort, like every other hint write.
 func (s *Server) noteModelAccessFromRecording(ctx context.Context, runID uuid.UUID) {
-	setter, ok := s.cfg.Store.(runFailureHintSetter)
-	if !ok || s.cfg.RecordingStore == nil {
+	if s.cfg.RecordingStore == nil {
 		return
 	}
 	run, err := s.cfg.Store.GetRun(ctx, runID)
@@ -215,7 +210,7 @@ func (s *Server) noteModelAccessFromRecording(ctx context.Context, runID uuid.UU
 		return
 	}
 	hint := fmt.Sprintf(modelAccessHintFormat, strings.ReplaceAll(line, `"`, "'"))
-	if err := setter.SetRunFailureHint(ctx, runID, hint); err != nil {
+	if err := s.cfg.Store.SetRunFailureHint(ctx, runID, hint); err != nil {
 		slog.WarnContext(ctx, "wardynd: could not persist model-access hint",
 			slog.String("run_id", runID.String()), slog.Any("err", err))
 	}

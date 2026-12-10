@@ -23,7 +23,6 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -38,7 +37,7 @@ func localInline(name string) types.ComponentRef {
 
 // mcpSiteStore answers the site config, or fails to.
 type mcpSiteStore struct {
-	store.Store
+	unsupportedRunStore
 	site types.SiteConfig
 	err  error
 }

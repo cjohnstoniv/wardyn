@@ -16,7 +16,7 @@ import (
 // boundaryFlipStore keeps a boundary that turns hard_limits once flipped is set, as a boundary write
 // between two reads would, and counts every boundary and site-config read. Any other call panics.
 type boundaryFlipStore struct {
-	store.Store
+	unsupportedRunStore
 	hard                       types.Boundary
 	flipped                    bool
 	boundaryReads, configReads int

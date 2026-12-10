@@ -81,8 +81,6 @@ func (s *vmSignInTestStore) revive(run *types.AgentRun) {
 	s.putRun(*run)
 }
 
-var _ runAgentStoppedReader = (*vmSignInTestStore)(nil)
-
 func (s *vmSignInTestStore) RunAgentStopped(_ context.Context, id uuid.UUID) (bool, error) {
 	s.vmu.Lock()
 	defer s.vmu.Unlock()

@@ -178,7 +178,7 @@ func TestServicePrewrappedBeforeDeadline(t *testing.T) {
 // lateLiveStore answers the work row's liveness test true, but only after sleeping past delay and ignoring its context,
 // as a client that does not honour cancellation would.
 type lateLiveStore struct {
-	store.Store
+	unsupportedRunStore
 	store.ServicePrewrappedStore
 	delay time.Duration
 }

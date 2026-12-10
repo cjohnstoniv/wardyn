@@ -303,7 +303,7 @@ func TestAPITokenStoreErrorIsCounted(t *testing.T) {
 // apiTokenErrStore fails ONLY the api-token lookup, which is the shape that
 // makes the point: the pool is fine, the ping passes, one query does not.
 type apiTokenErrStore struct {
-	store.Store
+	unsupportedRunStore
 	err error
 }
 

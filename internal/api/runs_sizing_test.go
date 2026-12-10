@@ -16,7 +16,7 @@ import (
 )
 
 type sizingStore struct {
-	store.Store
+	unsupportedRunStore
 	n   int
 	err error
 }

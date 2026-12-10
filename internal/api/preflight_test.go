@@ -15,7 +15,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -339,7 +338,7 @@ func TestPreflight_ConfinementRaiseCause(t *testing.T) {
 // (workspace_run.go) calls it unconditionally whenever a Store is configured
 // at all, which the embedded nil store.Store does not implement.
 type preflightIntegrationStore struct {
-	store.Store
+	unsupportedRunStore
 	cfg types.SiteConfig
 }
 

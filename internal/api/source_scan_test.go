@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/internal/workspacescan"
 )
@@ -79,7 +78,7 @@ func TestSeedSourceRequirements_SuggestedEgressNeverSeeded(t *testing.T) {
 // SetSourceScanResultUnfenced, captured so the test can inspect exactly what
 // was persisted.
 type localDirScanStore struct {
-	store.Store
+	unsupportedRunStore
 	saved  []byte
 	status types.WorkspaceStatus
 }

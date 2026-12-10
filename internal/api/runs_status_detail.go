@@ -14,6 +14,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runnerpool"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -27,15 +28,6 @@ import (
 // a goroutine, which would only move an unbounded pile-up somewhere less
 // visible.
 const statusDetailWriteTimeout = 500 * time.Millisecond
-
-// runStatusDetailSetter is the OPTIONAL store capability the startup-detail
-// writer needs. Kept off the core store.Store interface for the reason
-// runFailureHintSetter states: the test doubles that embed store.Store do not
-// implement it, and a core method would nil-panic in every one of them. The real
-// PG store implements it; a store that does not simply never reports.
-type runStatusDetailSetter interface {
-	SetRunStatusDetail(ctx context.Context, id uuid.UUID, detail string) error
-}
 
 // startWaitReasons is the CLOSED label set of wardyn_run_start_wait_seconds, in
 // exposition order: the reasons waiting resolves, then the six it does not
@@ -84,7 +76,7 @@ func queueToken(detail string) string {
 // write: statusDetailWriteTimeout, and a debug log rather than an error, because
 // a lost status line is a lost sentence on a screen, never a reason to fail a
 // dispatch or a build.
-func persistRunStatusDetail(ctx context.Context, setter runStatusDetailSetter, runID uuid.UUID, detail string) {
+func persistRunStatusDetail(ctx context.Context, setter store.Store, runID uuid.UUID, detail string) {
 	wctx, cancel := context.WithTimeout(ctx, statusDetailWriteTimeout)
 	defer cancel()
 	if err := setter.SetRunStatusDetail(wctx, runID, detail); err != nil {
@@ -103,11 +95,7 @@ func persistRunStatusDetail(ctx context.Context, setter runStatusDetailSetter, r
 // time the substrate was never asked to spend. The line carries no ref: a
 // devcontainer URL is not echoed onto a status line.
 func (s *Server) announceImageBuild(ctx context.Context, runID uuid.UUID) func() {
-	setter, ok := s.cfg.Store.(runStatusDetailSetter)
-	if !ok {
-		return func() {}
-	}
-	return func() { persistRunStatusDetail(ctx, setter, runID, statusDetailBuilding) }
+	return func() { persistRunStatusDetail(ctx, s.cfg.Store, runID, statusDetailBuilding) }
 }
 
 // startWaitReasonLabel folds a raw substrate reason onto that closed set.
@@ -121,9 +109,9 @@ func startWaitReasonLabel(reason string) string {
 }
 
 // runStatusDetailWriter builds this run's runner.SandboxSpec.OnWaiting and the
-// closer that ends the last stretch it timed. OnWaiting is nil when the store
-// cannot record a detail — in which case every driver sees exactly the
-// unmodified spec — but the closer is always safe to call.
+// closer that ends the last stretch it timed. A store that cannot record a
+// detail answers errors.ErrUnsupported to each write, which persistRunStatusDetail
+// drops; the closer is always safe to call.
 //
 // One scoped UPDATE per CHANGE of reason. The driver already dedupes per pod,
 // and this dedupes across the two pods CreateSandbox waits on in turn, so the
@@ -133,10 +121,6 @@ func startWaitReasonLabel(reason string) string {
 // never after CreateSandbox returns — which is also what makes the closer the
 // only place the FINAL reason's duration can be recorded.
 func (s *Server) runStatusDetailWriter(ctx context.Context, runID uuid.UUID) (onWaiting func(string), done func()) {
-	setter, ok := s.cfg.Store.(runStatusDetailSetter)
-	if !ok {
-		return nil, func() {}
-	}
 	var last string
 	var since time.Time
 	// The metric measures how long each reason was the ANSWER, so a stretch is
@@ -153,7 +137,7 @@ func (s *Server) runStatusDetailWriter(ctx context.Context, runID uuid.UUID) (on
 			now := time.Now()
 			closeStretch(now)
 			last, since = detail, now
-			persistRunStatusDetail(ctx, setter, runID, detail)
+			persistRunStatusDetail(ctx, s.cfg.Store, runID, detail)
 		}, func() {
 			closeStretch(time.Now())
 			last = ""

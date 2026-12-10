@@ -23,7 +23,7 @@ import (
 
 // treeStore serves a tree of runs and, like store.PG, lets a kill move a run and clear its sandbox ref.
 type treeStore struct {
-	store.Store
+	unsupportedRunStore
 	mu   sync.Mutex
 	runs map[uuid.UUID]*types.AgentRun
 }

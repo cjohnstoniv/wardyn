@@ -31,7 +31,7 @@ func (s *recordLLMModeStore) ListGrantsByRun(context.Context, uuid.UUID) ([]type
 }
 
 type recordLLMModeStore struct {
-	store.Store
+	unsupportedRunStore
 	mu      sync.Mutex
 	ws      types.Workspace
 	sc      types.SiteConfig // returned by GetSiteConfig; zero value = today's "no site config"

@@ -125,7 +125,7 @@ func (f *revokeOwedFake) markCalls() int {
 
 // owedStore is a store with the mark and nothing else: every other Store call would panic on the nil embed.
 type owedStore struct {
-	store.Store
+	unsupportedRunStore
 	*revokeOwedFake
 }
 
@@ -297,7 +297,7 @@ func TestRevoke_FailureRowOncePerProcess(t *testing.T) {
 // owedPATStore is a store with the mark and one Azure DevOps token it can never close, so a revoke always
 // finds a token revoke pending.
 type owedPATStore struct {
-	store.Store
+	unsupportedRunStore
 	*revokeOwedFake
 }
 

@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -27,7 +26,7 @@ import (
 // raceStore is a minimal race-safe Store: one run, one genuinely atomic
 // compare-and-set state cell.
 type raceStore struct {
-	store.Store
+	unsupportedRunStore
 	mu    sync.Mutex
 	run   types.AgentRun
 	state types.RunState
@@ -235,7 +234,7 @@ func (s *raceDispatchStore) ListGrantsByRun(context.Context, uuid.UUID) ([]types
 }
 
 type raceDispatchStore struct {
-	store.Store
+	unsupportedRunStore
 	mu    sync.Mutex
 	id    uuid.UUID
 	state types.RunState

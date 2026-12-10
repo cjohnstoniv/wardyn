@@ -19,7 +19,6 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -765,7 +764,7 @@ func TestAWSSSORefresh_TransientFailureServesAStillValidToken(t *testing.T) {
 // reads report the persisted mark — a transient error on the first probe after
 // a restart.
 type flakySpentStore struct {
-	store.Store
+	unsupportedRunStore
 	reads int
 }
 
@@ -814,7 +813,7 @@ func TestAWSSSOTokenSpent_AFailedReadIsNotMemoized(t *testing.T) {
 // racingSpentStore reports not-spent for the row it reads, but a concurrent
 // writer marks the token spent while that read is in flight.
 type racingSpentStore struct {
-	store.Store
+	unsupportedRunStore
 	s     *Server
 	reads int
 }

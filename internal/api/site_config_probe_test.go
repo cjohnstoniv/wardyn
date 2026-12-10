@@ -480,7 +480,7 @@ func (s *probeStore) ListGrantsByRun(context.Context, uuid.UUID) ([]types.Creden
 }
 
 type probeStore struct {
-	store.Store
+	unsupportedRunStore
 	mu     sync.Mutex
 	runs   map[uuid.UUID]types.AgentRun
 	events []types.AuditEvent

@@ -186,7 +186,7 @@ func TestSecurityAdminTokenGrantsNoForeignRunReach(t *testing.T) {
 // paths touch: one run, plus the ssh-key write. Every other method panics via
 // the embedded nil store.Store, this package's fake convention.
 type secAdminRunStore struct {
-	store.Store
+	unsupportedRunStore
 	mu   sync.Mutex
 	run  types.AgentRun
 	keys []types.SSHPublicKey
@@ -361,7 +361,7 @@ func TestCapabilityGrantsNeverReachTheAdminTier(t *testing.T) {
 // authorization questions below need: may this tier reach the record route, and
 // may it read the workspace it would be recording.
 type recordTierStore struct {
-	store.Store
+	unsupportedRunStore
 	ws types.Workspace
 }
 

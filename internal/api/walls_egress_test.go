@@ -23,7 +23,7 @@ import (
 // read (each resolve spelling's newest rows, and the current generation's newest rows from generation 2).
 // Methods neither reader calls are the nil embedded ones.
 type wallsEgressStore struct {
-	store.Store
+	unsupportedRunStore
 	store.Pager
 	store.RunPolicyGenerations
 	rows   map[uuid.UUID][]types.AuditEvent // oldest first, as seq orders them

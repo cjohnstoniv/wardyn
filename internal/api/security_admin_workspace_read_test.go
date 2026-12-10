@@ -31,7 +31,7 @@ import (
 )
 
 type wsReadStore struct {
-	store.Store
+	unsupportedRunStore
 	ws types.Workspace
 }
 

@@ -15,7 +15,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -24,7 +23,7 @@ import (
 // test can see exactly which sources scanAttachedSources actually scanned
 // before it stopped.
 type partialScanStore struct {
-	store.Store
+	unsupportedRunStore
 	sources    map[uuid.UUID]types.Source
 	scanned    []uuid.UUID       // ids that reached a successful SetSourceScanResultUnfenced(..., WorkspaceScanned, ...)
 	workspaces []types.Workspace // the ListWorkspaces answer: the workspaces that attach a scanned folder

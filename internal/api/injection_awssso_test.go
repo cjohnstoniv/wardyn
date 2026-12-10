@@ -41,7 +41,7 @@ const (
 // agent, creator and model provider), the provider block, the run's grants (for
 // the snapshot) and the transactional resolve seam.
 type reauthStore struct {
-	store.Store
+	unsupportedRunStore
 	mu        sync.Mutex
 	run       types.AgentRun
 	loginRun  types.AgentRun

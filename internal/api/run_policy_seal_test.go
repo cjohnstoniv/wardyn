@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/policyref"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -103,7 +102,7 @@ func TestSealPolicyAllowAll(t *testing.T) {
 
 // sealBoundaryStore is a store holding only a Wardyn boundary, or failing to read it.
 type sealBoundaryStore struct {
-	store.Store
+	unsupportedRunStore
 	b   types.Boundary
 	err error
 }

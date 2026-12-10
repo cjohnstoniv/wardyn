@@ -19,7 +19,6 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -326,7 +325,7 @@ func randomGrants(rng *rand.Rand, kind string, groups, values []string) []types.
 
 // monotoneStore is a minimal capability store for TestCapabilityResolutionIsMonotone.
 type monotoneStore struct {
-	store.Store
+	unsupportedRunStore
 	grants []types.CapabilityGrant
 	enf    map[string]bool
 }

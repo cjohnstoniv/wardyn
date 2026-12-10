@@ -480,7 +480,7 @@ func TestUserTypeRestrictions_NoEmailAuditAlerts(t *testing.T) {
 // restrictions, and the authenticator's role mappings can fail.
 
 type utFakeStore struct {
-	store.Store
+	unsupportedRunStore
 	named             []string
 	namedErr, listErr error
 	byType            map[string][]types.Restriction

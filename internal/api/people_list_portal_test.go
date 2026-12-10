@@ -20,7 +20,7 @@ import (
 
 // peopleStore serves one fixed directory page and counts the role-mapping reads a list makes.
 type peopleStore struct {
-	store.Store
+	unsupportedRunStore
 	page     store.PeopleDirectoryPage
 	failRead bool
 	reads    atomic.Int32

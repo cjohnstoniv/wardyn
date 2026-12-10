@@ -29,7 +29,7 @@ import (
 // against Postgres in internal/store/store_ephemeral_pg_test.go; this fake keeps
 // the wrapper's rules testable without a DSN.
 type memTicketStore struct {
-	store.Store
+	unsupportedRunStore
 	mu sync.Mutex
 	m  map[string]memTicket
 }

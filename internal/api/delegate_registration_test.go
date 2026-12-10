@@ -108,7 +108,7 @@ func (q regCensusQuerier) QueryRow(_ context.Context, sql string, args ...any) p
 // regStore is the store of a registration test: the portal store of the mem tests, the registry written
 // in memory, and the few reads a registration makes.
 type regStore struct {
-	store.Store
+	unsupportedRunStore
 	*fakeDelegateStore
 	mu        sync.Mutex
 	activated bool // the activation as a read through the pool sees it

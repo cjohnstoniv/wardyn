@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -16,7 +15,7 @@ import (
 // embeds the interface (nil — any other method would panic if called) and
 // overrides ONLY ListWorkspaces, which is all the validator touches.
 type wsRefStore struct {
-	store.Store
+	unsupportedRunStore
 	ws []types.Workspace
 }
 

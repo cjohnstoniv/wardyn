@@ -22,7 +22,7 @@ import (
 // recorded_at, seq, limit), and runs by id. It keeps every query, so a test reads the cursor and floor each beat
 // sent. Methods the streams never call are the nil embedded Store's.
 type wallsLiveStore struct {
-	store.Store
+	unsupportedRunStore
 	mu      sync.Mutex
 	rows    []store.DecisionRow
 	runs    map[uuid.UUID]types.AgentRun

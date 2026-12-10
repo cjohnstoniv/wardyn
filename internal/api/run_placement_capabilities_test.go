@@ -46,7 +46,7 @@ var capsCtx = withOIDCHuman(context.Background(), capsOwner)
 
 // ownedRunners is a store that knows only the runners' rows.
 type ownedRunners struct {
-	store.Store
+	unsupportedRunStore
 	rows map[uuid.UUID]types.Runner
 }
 

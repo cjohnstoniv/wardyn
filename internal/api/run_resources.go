@@ -26,8 +26,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -353,12 +351,6 @@ func dropNegativeReadings(r *runResourcesResponse) {
 	}
 }
 
-// runAgentStoppedReader is the OPTIONAL store capability that reads a kept run's persisted stop
-// (agent_stopped_at), kept off store.Store for the reason runStatusDetailSetter states.
-type runAgentStoppedReader interface {
-	RunAgentStopped(ctx context.Context, id uuid.UUID) (bool, error)
-}
-
 // keptAgentStopped reports whether run is kept with its agent stopped, so an exec into it cannot
 // work: lost to its own end or a reboot, or lost to an outage whose agent was stopped (persisted, so
 // an extension since does not undo it) or whose lease has run out and so requires the stop. An outage
@@ -378,10 +370,8 @@ func (s *Server) keptAgentStopped(ctx context.Context, run types.AgentRun) bool 
 				return true
 			}
 		}
-		if rd, ok := s.cfg.Store.(runAgentStoppedReader); ok {
-			stopped, err := rd.RunAgentStopped(ctx, run.ID)
-			return err == nil && stopped
-		}
+		stopped, err := s.cfg.Store.RunAgentStopped(ctx, run.ID)
+		return err == nil && stopped
 	}
 	return false
 }

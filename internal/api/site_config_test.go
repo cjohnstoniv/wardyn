@@ -13,7 +13,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -280,7 +279,7 @@ func TestValidateSiteConfig_InternalHosts_Accepts(t *testing.T) {
 
 // fakeSiteConfigStore is a minimal store.Store for the site-config handlers.
 type fakeSiteConfigStore struct {
-	store.Store
+	unsupportedRunStore
 	cfg     types.SiteConfig
 	getErr  error
 	putErr  error

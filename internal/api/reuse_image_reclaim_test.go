@@ -62,7 +62,7 @@ func (b *reuseReclaimBuilder) removedRefs() []string {
 
 // reuseUseStore answers the two reads the reclaim makes; every other Store method would panic on the nil embed.
 type reuseUseStore struct {
-	store.Store
+	unsupportedRunStore
 	rows       []store.RunImageUse
 	useErr     error
 	useCalls   int

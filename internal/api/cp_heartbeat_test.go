@@ -132,7 +132,7 @@ func (f *outageWindowsFake) failBeats(err error) {
 
 // outageWindowsStore is a Store whose only working part is its outage windows.
 type outageWindowsStore struct {
-	store.Store
+	unsupportedRunStore
 	*outageWindowsFake
 }
 

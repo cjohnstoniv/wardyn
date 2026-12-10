@@ -35,7 +35,7 @@ var _ store.RunAgentConfigStatusStore = (*agentConfigStatusStore)(nil)
 // longEnded marks a run that ended more than the settle bound ago; markFail and noteFail fail the next marks and
 // notes.
 type agentConfigStatusStore struct {
-	store.Store
+	unsupportedRunStore
 	mu        sync.Mutex
 	runs      map[uuid.UUID]types.AgentRun
 	ended     map[uuid.UUID]bool

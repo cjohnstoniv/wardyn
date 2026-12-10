@@ -19,7 +19,7 @@ import (
 // sshgateway_test.go's sshMemStore shape (embed store.Store for the unused
 // rest of the surface, implement only what this lane's handlers call).
 type runLayoutMemStore struct {
-	store.Store
+	unsupportedRunStore
 	rows map[string]types.RunLayout // key: runLayoutMemKey(principal, preset)
 }
 

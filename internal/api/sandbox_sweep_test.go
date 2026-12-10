@@ -57,7 +57,7 @@ func (r *sweepGoneRunner) StopSandbox(_ context.Context, ref string) error {
 // store.Store methods are nil otherwise, which would panic the moment that
 // path runs.
 type sweepStore struct {
-	store.Store
+	unsupportedRunStore
 	runs       []types.AgentRun
 	auditByRun map[uuid.UUID][]types.AuditEvent // nil is fine: a nil map read returns empty
 	// written, when set, is the recorder the sweep audits into: its rows are

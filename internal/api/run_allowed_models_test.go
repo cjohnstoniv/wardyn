@@ -24,7 +24,6 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -364,7 +363,7 @@ func TestModelGatewayMITMHosts(t *testing.T) {
 
 // allowedModelsStore holds the run record in memory.
 type allowedModelsStore struct {
-	store.Store
+	unsupportedRunStore
 	rec map[uuid.UUID][]byte
 }
 

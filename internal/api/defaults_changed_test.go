@@ -312,7 +312,7 @@ func TestDefaultChanges_ReleaseWindow(t *testing.T) {
 
 // upgradeFake is the store setup status reads for the two upgrade rows.
 type upgradeFake struct {
-	store.Store
+	unsupportedRunStore
 	store.RunnerStore
 	store.RunnerPoolStore
 	runners      []types.Runner

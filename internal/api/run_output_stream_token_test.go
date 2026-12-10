@@ -21,7 +21,7 @@ import (
 // liveTokenStore answers the reads a followed stream's re-check makes: the admitting token's liveness by id, and for
 // a service identity that it is still sponsored (always, here). Nothing else is asked.
 type liveTokenStore struct {
-	store.Store
+	unsupportedRunStore
 	store.ServiceIdentityStore
 	live map[uuid.UUID]bool
 	fail bool

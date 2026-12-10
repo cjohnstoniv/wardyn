@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/internal/workspacescan"
 )
@@ -234,7 +233,7 @@ func TestResolveWorkspaceImage_BaseImageNoBuilderDrops(t *testing.T) {
 // successful build) is the only method it needs — every other method panics
 // if a test here ever starts needing it (embedded interface, nil by default).
 type resolveImageStoreFake struct {
-	store.Store
+	unsupportedRunStore
 	// builtHash records what the WRITER stored in built_profile_hash, so a
 	// test can assert the READER keys on the same expression.
 	builtHash string

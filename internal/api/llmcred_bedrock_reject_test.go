@@ -8,13 +8,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // siteOnlyStore answers the one read denyAlwaysReject makes: the site config.
 type siteOnlyStore struct {
-	store.Store
+	unsupportedRunStore
 	sc types.SiteConfig
 }
 

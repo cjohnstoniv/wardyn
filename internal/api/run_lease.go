@@ -203,15 +203,6 @@ func lifetimeEndDue(run types.AgentRun, now time.Time) (types.RunEndReason, bool
 	return "", false
 }
 
-// runStateDetailUpdater is the OPTIONAL store capability the lifetime kill
-// needs: the KILLED compare-and-set that writes status_detail in the same
-// statement. Kept off store.RunLeaser for the reason runStatusDetailSetter
-// states: the doubles that embed the store interfaces do not implement it. The
-// real PG store does; a store that does not never kills at a lifetime.
-type runStateDetailUpdater interface {
-	KillRunAtLifetimeIf(ctx context.Context, id uuid.UUID, reason types.RunEndReason, detail string, now time.Time) (bool, error)
-}
-
 // lifetimeStatusDetail is the status_detail a run KILLED at its end or its
 // maximum carries; projectStatusDetail reads the reason back out as status_reason.
 func lifetimeStatusDetail(reason types.RunEndReason) string { return "lifetime: " + string(reason) }
@@ -225,15 +216,11 @@ func lifetimeStatusDetail(reason types.RunEndReason) string { return "lifetime: 
 // is a pending kill, applied when the runner reconnects; the run is KILLED at
 // the org at once either way.
 func (s *Server) killRunAtLifetime(ctx context.Context, run types.AgentRun, reason types.RunEndReason, now time.Time) {
-	updater, ok := s.cfg.Store.(runStateDetailUpdater)
-	if !ok {
-		return
-	}
 	// Once claimed, the teardown must finish whatever the sweep's own bound says.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killCascadeTimeout)
 	defer cancel()
 	applied, err := s.fenced(ctx, run.ID, func() (bool, error) {
-		return updater.KillRunAtLifetimeIf(ctx, run.ID, reason, lifetimeStatusDetail(reason), now)
+		return s.cfg.Store.KillRunAtLifetimeIf(ctx, run.ID, reason, lifetimeStatusDetail(reason), now)
 	})
 	if err != nil {
 		slog.WarnContext(ctx, "wardynd: killing a run at its lifetime failed",

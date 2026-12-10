@@ -10,7 +10,6 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/notify"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -34,7 +33,7 @@ import (
 // row — an empty map (every kind fail-open) is the realistic zero-config
 // answer, same as GetSiteConfig/ListRuns returning zero values above.
 type setupCheckIdsStore struct {
-	store.Store
+	unsupportedRunStore
 	sc types.SiteConfig
 }
 

@@ -24,7 +24,7 @@ import (
 // too — the panic that read past the ping was invisible for as long as the
 // scrape streamed a committed 200 (#323).
 type pingStore struct {
-	store.Store
+	unsupportedRunStore
 	err error
 }
 
