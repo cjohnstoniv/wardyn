@@ -3,19 +3,16 @@
 
 package api
 
-// Revoking the `minted_pat` lane's tokens. Every token a run holds is revoked
-// together, and only where the run can no longer use them:
-//
-//   - the end paths: revokeRunCascade (completion, failure, lease loss,
-//     reconcile, the probe reclaim, the sandbox sweeps), the kill
-//     (killTeardownTail), the idle and max-age stops (RevokeStoppedRun) and a
-//     kept run's end (revokeRunBroker);
-//   - pause (pauseRun), drift (resolveADOInjection), and the erase of a
-//     person's credentials (handleErasePersonCredentials);
+// Revoking the `minted_pat` lane's tokens. Every token a run holds is revoked together, and only where the run can no
+// longer use them:
+//   - the end paths: revokeRunCascade (completion, failure, lease loss, reconcile, the probe reclaim, the sandbox
+//     sweeps), the kill (killTeardownTail), the idle and max-age stops (RevokeStoppedRun) and a kept run's end
+//     (revokeRunBroker);
+//   - pause (pauseRun), drift (resolveADOInjection), and the erase of a person's credentials
+//     (handleErasePersonCredentials);
 //   - the sweep below, the backstop for all of them.
 //
-// Renewal and widening revoke nothing: a host may still hold the older token
-// (ado_run_pat_cache.go).
+// Renewal and widening revoke nothing: a host may still hold the older token (ado_run_pat_cache.go).
 
 import (
 	"context"

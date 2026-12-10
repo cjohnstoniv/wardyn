@@ -557,16 +557,13 @@ func (s *Server) childRunParentSide(ctx context.Context, parent types.AgentRun, 
 // current generation a revive or a live egress edit recorded, nil at generation 1; pc is the parent's stored proxy
 // config, the one its proxy runs on. gen is in the proxy's form, which leaves off what the proxy does not enforce, and a
 // generation only narrows the policy it starts from, so:
-//   - from gen: allowed_domains, allow_all_egress, denied_domains, host_rules and desktop (the seal, the ceiling's
-//     re-assertion and an edit narrow these; the proxy's form keeps them);
+//   - from gen: allowed_domains, allow_all_egress, denied_domains, host_rules and desktop (the proxy's form keeps them);
 //   - tool_rules: from gen when it carries them (the run-wide form); else, when pc carries per-harness rules, the
 //     stricter of generation 1's and the loosest of those (childRunHarnessToolRules); else from generation 1;
-//   - push_rules: from gen when it carries them; else, when pc carries per-entry sets and a base, from that base, which
-//     is generation 1's block as a revive's seal narrowed it (sealPerEntryRules), at least as strict as every set;
-//     else from generation 1;
+//   - push_rules: from gen when it carries them; else, when pc carries per-entry sets and a base, from that base
+//     (generation 1's block as the seal narrowed it, sealPerEntryRules; no looser than any set); else generation 1;
 //   - the stricter of the two: recording and data_out;
-//   - from generation 1: every other field, among them recording_output, outage, local_folders, kernel and the grants'
-//     owner_only_refs.
+//   - from generation 1: every other field (recording_output, outage, local_folders, kernel, grants' owner_only_refs).
 func childRunParentPolicy(first types.RunPolicySpec, gen *types.RunPolicySpec, pc childRunParentConfig) types.RunPolicySpec {
 	if gen == nil {
 		return first

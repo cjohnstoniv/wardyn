@@ -46,19 +46,18 @@ func validateDataOut(r types.TransferRule) error {
 // thing. Answering blocked instead would stop an ended run's sandbox and lose its computer folder's changes.
 var errDataOutGenerationUnread = errors.New("the run's current policy generation could not be read")
 
-// runDataOutRule is the run's data_out rule. Its row's rule comes first (agent_runs.data_out, written at
-// dispatch before the run.policy.resolve row and raised by a revive), which audit retention cannot prune. A
-// row with none reads its policy envelope, "" read as allowed: a run from before the column that a previous
-// release dispatched after the upgrade's migration. Such a run whose current policy generation's row cannot be
-// read has no rule to give, and is an error wrapping errDataOutGenerationUnread with the generation; a run
-// with a rule on its row never reads the generation, since a revive raises the row before its generation is
-// current, and the migration (0292) leaves a run whose current generation's row is missing NULL so that it
-// reaches the read below. found is false when neither holds a rule. The rule is then allowed, as for a run
-// never dispatched, only at generation 1: dispatch writes the row before any sandbox exists, so no content was
-// kept in. On a store that keeps the column, a run past generation 1 with no envelope and no rule on its row
-// has lost the rows that said what its revive enforced, and is the same error. A run from before the column
-// that was dispatched but whose policy rows retention had pruned gets its row set to blocked by the migration
-// (0292), so it never reaches this answer.
+// runDataOutRule is the run's data_out rule. Its row's rule comes first (agent_runs.data_out, written at dispatch before
+// the run.policy.resolve row and raised by a revive), which audit retention cannot prune. A row with none reads its
+// policy envelope, "" read as allowed: a run from before the column that a previous release dispatched after the
+// upgrade's migration. Such a run whose current policy generation's row cannot be read has no rule to give, and is an
+// error wrapping errDataOutGenerationUnread with the generation; a run with a rule on its row never reads the generation,
+// since a revive raises the row before its generation is current, and the migration leaves a run whose current
+// generation's row is missing NULL so that it reaches the read below. found is false when neither holds a rule. The rule
+// is then allowed, as for a run never dispatched, only at generation 1: dispatch writes the row before any sandbox
+// exists, so no content was kept in. On a store that keeps the column, a run past generation 1 with no envelope and no
+// rule on its row has lost the rows that said what its revive enforced, and is the same error. A run from before the
+// column that was dispatched but whose policy rows retention had pruned gets its row set to blocked by the migration, so
+// it never reaches this answer.
 func (s *Server) runDataOutRule(ctx context.Context, runID uuid.UUID) (rule types.TransferRule, found bool, err error) {
 	stored, keeps, err := s.storedRunDataOut(ctx, runID)
 	if err != nil {

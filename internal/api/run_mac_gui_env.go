@@ -15,18 +15,16 @@ import (
 	"github.com/google/uuid"
 )
 
-// The window and the run's settings. A macOS VM guest applies the run's non-secret settings to the window's
-// desktop session after Init answers, once the agent account is at the console, and keeps where that
-// stands in a status file (guestagent.SessionEnvStatus). The control plane reads that file over the same
-// guest exec channel the prep uses, and holds the window until the settings are set or failed:
-//
-//   - the at-start window waits, in its own background goroutine, up to macGUIEnvWait; the run's startup
-//     is never held;
-//   - an open asked for by hand while the settings are pending is refused with a sentence, and the same
-//     sentence is the run's window status;
+// The window and the run's settings. A macOS VM guest applies the run's non-secret settings to the window's desktop
+// session after Init answers, once the agent account is at the console, and keeps where that stands in a status file
+// (guestagent.SessionEnvStatus). The control plane reads that file over the same guest exec channel the prep uses, and
+// holds the window until the settings are set or failed:
+//   - the at-start window waits, in its own background goroutine, up to macGUIEnvWait; the run's startup is never held;
+//   - an open asked for by hand while the settings are pending is refused with a sentence, and the same sentence is the
+//     run's window status;
 //   - failed does not hold the window: it opens, and the status says what failed and how to retry;
-//   - an at-start wait that ends with no answer after the guest said pending (the wait ran out, or the status
-//     could not be read again) counts as failed, so the window opens and says the same.
+//   - an at-start wait that ends with no answer after the guest said pending (the wait ran out, or the status could not
+//     be read again) counts as failed, so the window opens and says the same.
 //
 // A guest that never says (an older one, a paused or unreachable VM) holds nothing and adds no sentence.
 var (

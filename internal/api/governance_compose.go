@@ -1,19 +1,17 @@
 // Copyright 2025 The Wardyn Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Composed governance profiles (migration 0125): a profile may name a base (another profile, or the
-// deployment default) and carry an overlay that can only narrow it. This file is the ONLY reader of a
-// profile's authority. A composed row stores no ceiling or limits of its own, so a reader that
-// took the stored row as authority would read it as empty (every limit unset) and fail OPEN;
-// the resolver below composes from the deployment down, and a source guard
-// (governance_compose_census_test.go) fails any other file in this package that calls the store's
-// raw profile reads. types.GovernanceUnit is the stored row and ResolvedUnit is what
-// every reader takes, so a reader left on the row stops compiling.
+// Composed governance profiles: a profile may name a base (another profile, or the deployment default) and carry an
+// overlay that can only narrow it. This file is the ONLY reader of a profile's authority. A composed row stores no
+// ceiling or limits of its own, so a reader that took the stored row as authority would read it as empty (every limit
+// unset) and fail OPEN; the resolver below composes from the deployment down, and a source guard
+// (governance_compose_census_test.go) fails any other file in this package that calls the store's raw profile reads.
+// types.GovernanceUnit is the stored row and ResolvedUnit is what every reader takes, so a reader left on the row stops
+// compiling.
 //
-// A chain that cannot be read or composed returns an error and never a partial chain: every caller
-// takes the branch it already has for a store failure, and a composition the meet cannot satisfy
-// (overlayUnsatisfiableError) is the explicit deny-all state, refused with the authz reason
-// governance_overlay_unsatisfiable.
+// A chain that cannot be read or composed returns an error and never a partial chain: every caller takes the branch it
+// already has for a store failure, and a composition the meet cannot satisfy (overlayUnsatisfiableError) is the explicit
+// deny-all state, refused with the authz reason governance_overlay_unsatisfiable.
 package api
 
 import (

@@ -18,18 +18,16 @@ import (
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
-// Several agents in one background run (#1987, WARDYN_MULTI_AGENT_TASKS, off by default):
-// workload.agent runs workload.task and every other included harness runs its own
-// tools[].task, side by side in one sandbox. The sandbox has one policy, one proxy and
-// one set of mounts, so nothing reaches further than one agent's run would; what can
-// differ per agent is held to the A8 rule, every agent's rules met (strictest wins):
-//
-//   - tool rules: every agent's compiled set is the meet of all of them (meetHarnessSets),
-//     and an agent that cannot enforce the met set is refused (multiAgentToolRulesRefusal);
-//   - the gated lane, and so each agent's inner walls: the run goes on it when any agent
-//     needs it, and every agent with the lane is held there;
-//   - each door a single-agent background run of an agent meets (the governance profile's
-//     codex refusal, autonomy L1, an inherited MCP hold) is met by every agent (taskAgents).
+// Several agents in one background run (#1987, WARDYN_MULTI_AGENT_TASKS, off by default): workload.agent runs
+// workload.task and every other included harness runs its own tools[].task, side by side in one sandbox. The sandbox has
+// one policy, one proxy and one set of mounts, so nothing reaches further than one agent's run would; what can differ per
+// agent is held to the strictest-wins rule, every agent's rules met:
+//   - tool rules: every agent's compiled set is the meet of all of them (meetHarnessSets), and an agent that cannot
+//     enforce the met set is refused (multiAgentToolRulesRefusal);
+//   - the gated lane, and so each agent's inner walls: the run goes on it when any agent needs it, and every agent with
+//     the lane is held there;
+//   - each door a single-agent background run of an agent meets (the governance profile's codex refusal, autonomy L1, an
+//     inherited MCP hold) is met by every agent (taskAgents).
 //
 // The run ends when the last agent exits and fails if any failed (agent-run-set --tasks).
 

@@ -3,20 +3,16 @@
 
 package api
 
-// gh_own_pat_run.go is the run-time half of a person's own GitHub token
-// (gh_own_pat.go). A row's lanes only veto, so the token is used where the
-// run's policy already grants git_pat for github.com: when the row deciding
-// that grant (laneRowsForGrantHost) is an own-token row, the grant reads the
-// run owner's own sealed token, owner_only, instead of the shared secret it
-// names. per_user is "whose credential the lane uses".
+// gh_own_pat_run.go is the run-time half of a person's own GitHub token (gh_own_pat.go). A row's lanes only veto, so the
+// token is used where the run's policy already grants git_pat for github.com: when the row deciding that grant
+// (laneRowsForGrantHost) is an own-token row, the grant reads the run owner's own sealed token, owner_only, instead of
+// the shared secret it names. per_user is "whose credential the lane uses".
 //
-// IT NEVER ENTERS THE SANDBOX. The broker hands the token only to the run's
-// proxy: with the PAT broker on, every git_pat grant id is brokered
-// (brokeredPATGrantIDs) and the proxy refuses a raw mint of one from the
-// sandbox, and git reaches GitHub through the proxy's /wardyn/git/ route. So
-// a launch is refused when the PAT broker is off, or the run is on a person's
-// own runner, whose route that is not; and the mint door refuses the grant
-// while the broker is off (a run revived after the switch).
+// IT NEVER ENTERS THE SANDBOX. The broker hands the token only to the run's proxy: with the PAT broker on, every git_pat
+// grant id is brokered (brokeredPATGrantIDs) and the proxy refuses a raw mint of one from the sandbox, and git reaches
+// GitHub through the proxy's /wardyn/git/ route. So a launch is refused when the PAT broker is off, or the run is on a
+// person's own runner, whose route that is not; and the mint door refuses the grant while the broker is off (a run
+// revived after the switch).
 
 import (
 	"context"

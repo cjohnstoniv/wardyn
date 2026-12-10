@@ -389,20 +389,18 @@ func (s *Server) tailFolderVisitable(ctx context.Context, run types.AgentRun) bo
 	return false
 }
 
-// tailGiveUpAway is the give-up of a run whose runner is not connected here, and only that: with the run and its
-// record read again, the owed pass whose keep ran out, or a stored resume that no pass will run for (tailStepFor), is
-// given up (the statement and its audit row). No runner is
-// called and no tail runs, so the sandbox stays; the record is then final, the sweeps no longer keep the sandbox, and
-// the queued kill or the history tail ends it once the runner is back. A runner that never comes back therefore
-// cannot keep a sandbox for ever.
+// tailGiveUpAway is the give-up of a run whose runner is not connected here, and only that: with the run and its record
+// read again, the owed pass whose keep ran out, or a stored resume that no pass will run for (tailStepFor), is given up
+// (the statement and its audit row). No runner is called and no tail runs, so the sandbox stays; the record is then
+// final, the sweeps no longer keep the sandbox, and the queued kill or the history tail ends it once the runner is back.
+// A runner that never comes back therefore cannot keep a sandbox for ever.
 //
-// A run that is not forced-marked is given up under its lock, so a pass on another server that holds it finishes
-// first. A forced-marked one (marked: its listing row, which also answered that its keep ran out) takes no lock: its
-// forced end went past a holder that did not let go, and one that never does would keep the copy back owed for good.
-// Nothing can be in flight for it: the tail owner starts a pass only on a run that is not marked and is inside its
-// keep, a mark is never set again once it clears and the keep never comes back, so that one reading of both rules out
-// a pass started since the forced end; a pass from before it writes nothing once the give-up moves the record's
-// generation on.
+// A run that is not forced-marked is given up under its lock, so a pass on another server that holds it finishes first. A
+// forced-marked one (marked: its listing row, which also answered that its keep ran out) takes no lock: its forced end
+// went past a holder that did not let go, and one that never does would keep the copy back owed for good. Nothing can be
+// in flight for it: the tail owner starts a pass only on a run that is not marked and is inside its keep, a mark is never
+// set again once it clears and the keep never comes back, so a pass started since the forced end is ruled out; a pass
+// from before it writes nothing once the give-up moves the record's generation on.
 func (s *Server) tailGiveUpAway(ctx context.Context, id uuid.UUID, marked bool) {
 	if marked {
 		s.tailGiveUpOwed(ctx, id)

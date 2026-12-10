@@ -57,20 +57,16 @@ func builtinRefShape(refs []types.ComponentRef, i int) string {
 	return ""
 }
 
-// admitBuiltinComponent takes a built-in Git provider reference through the
-// doors a repository already meets on its way into a run, so a built-in
-// reaches nothing a workspace of the same repositories could not:
-//
-//   - admission, then the caller's workspace_provider capability, over each
-//     repository (repoAdmissionRefusal, workspaceProvidersRefusal);
-//   - the GitHub App lane on the row that admitted it: a built-in GitHub
-//     component is brokered on /wardyn/gh/ and never served by the helper, so a
-//     row that turned the lane off would leave it nothing;
+// admitBuiltinComponent takes a built-in Git provider reference through the doors a repository already meets on its way
+// into a run, so a built-in reaches nothing a workspace of the same repositories could not:
+//   - admission, then the caller's workspace_provider capability, over each repository (repoAdmissionRefusal,
+//     workspaceProvidersRefusal);
+//   - the GitHub App lane on the row that admitted it: a built-in GitHub component is brokered on /wardyn/gh/ and never
+//     served by the helper, so a row that turned the lane off would leave it nothing;
 //   - the deny lists, over the hosts dispatch confines to the broker;
 //   - the caller's ceiling for a github_token grant, which bounds the access.
 //
-// Azure DevOps is refused: dispatch resolves its lane from the run's own
-// repositories, which a built-in does not add.
+// Azure DevOps is refused: dispatch resolves its lane from the run's own repositories, which a built-in does not add.
 func (s *Server) admitBuiltinComponent(r *http.Request, adm *componentAdmission, i int, ref types.ComponentRef,
 ) (attachedComponent, *componentRefusal) {
 	if ref.Builtin != types.ComponentBuiltinGitHub {
