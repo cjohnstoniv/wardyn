@@ -370,6 +370,9 @@ func (s *Server) keptAgentStopped(ctx context.Context, run types.AgentRun) bool 
 				return true
 			}
 		}
+		if s.cfg.Store == nil {
+			return false
+		}
 		stopped, err := s.cfg.Store.RunAgentStopped(ctx, run.ID)
 		return err == nil && stopped
 	}

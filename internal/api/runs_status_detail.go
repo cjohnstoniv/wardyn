@@ -95,6 +95,9 @@ func persistRunStatusDetail(ctx context.Context, setter store.Store, runID uuid.
 // time the substrate was never asked to spend. The line carries no ref: a
 // devcontainer URL is not echoed onto a status line.
 func (s *Server) announceImageBuild(ctx context.Context, runID uuid.UUID) func() {
+	if s.cfg.Store == nil {
+		return func() {}
+	}
 	return func() { persistRunStatusDetail(ctx, s.cfg.Store, runID, statusDetailBuilding) }
 }
 
@@ -109,9 +112,9 @@ func startWaitReasonLabel(reason string) string {
 }
 
 // runStatusDetailWriter builds this run's runner.SandboxSpec.OnWaiting and the
-// closer that ends the last stretch it timed. A store that cannot record a
-// detail answers errStoreUnsupported to each write, which persistRunStatusDetail
-// drops; the closer is always safe to call.
+// closer that ends the last stretch it timed. OnWaiting is nil with no store.
+// A store that cannot record a detail answers errStoreUnsupported to each
+// write, which persistRunStatusDetail drops; the closer is always safe to call.
 //
 // One scoped UPDATE per CHANGE of reason. The driver already dedupes per pod,
 // and this dedupes across the two pods CreateSandbox waits on in turn, so the
@@ -121,6 +124,9 @@ func startWaitReasonLabel(reason string) string {
 // never after CreateSandbox returns — which is also what makes the closer the
 // only place the FINAL reason's duration can be recorded.
 func (s *Server) runStatusDetailWriter(ctx context.Context, runID uuid.UUID) (onWaiting func(string), done func()) {
+	if s.cfg.Store == nil {
+		return nil, func() {}
+	}
 	var last string
 	var since time.Time
 	// The metric measures how long each reason was the ANSWER, so a stretch is

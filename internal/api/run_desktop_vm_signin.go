@@ -817,7 +817,7 @@ func (s *Server) desktopPauseOver(ctx context.Context, run types.AgentRun) bool 
 	if desktopPauseRunOver(run) {
 		return true
 	}
-	if run.LostAt == nil || run.LostReason != types.LostOutage {
+	if run.LostAt == nil || run.LostReason != types.LostOutage || s.cfg.Store == nil {
 		return false
 	}
 	stopped, err := s.cfg.Store.RunAgentStopped(ctx, run.ID)

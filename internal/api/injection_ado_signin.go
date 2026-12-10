@@ -256,6 +256,9 @@ func signInScopeFor(ap types.ApprovalRequest, lane string) (adoSignInScopeBody, 
 // one durable line the person reads. projectFailureHint keeps it off any run
 // that does not end FAILED. Best-effort.
 func (s *Server) noteADOBootFailure(ctx context.Context, runID uuid.UUID, hint string) {
+	if s.cfg.Store == nil {
+		return
+	}
 	run, err := s.cfg.Store.GetRun(ctx, runID)
 	if err != nil || (isTerminalRunState(run.State) && !(run.State == types.RunFailed && (run.FailureHint == "" || types.IsDriverExitHint(run.FailureHint)))) {
 		return

@@ -198,6 +198,9 @@ func revivePausedRefusal() *reviveError {
 // agentStartOwed reports whether run id's agent start is still owed (agent_stopped_at set). A store that cannot say
 // counts as owed.
 func (s *Server) agentStartOwed(ctx context.Context, id uuid.UUID) (bool, error) {
+	if s.cfg.Store == nil {
+		return true, nil
+	}
 	owed, err := heldRead(ctx, func(ctx context.Context) (bool, error) { return s.cfg.Store.RunAgentStopped(ctx, id) })
 	if errors.Is(err, errStoreUnsupported) {
 		return true, nil
