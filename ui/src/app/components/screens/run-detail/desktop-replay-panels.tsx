@@ -6,8 +6,10 @@
 // The desktop replay's right-hand column (M7-Replay): the action log, whose rows jump the playhead,
 // and the tamper-evident log's verdict on the recording's range (GET /runs/{id}/recording-chain).
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { recordings, type AuditChainRange } from "../../../lib/api/recordings";
 import { clockTime, shortTime } from "../../../lib/format";
+import { queryClient } from "../../../lib/query-client";
 import type { AuditEvent } from "../../../lib/types";
 import { jumpTo, type ReplayAction, type ReplayGap } from "../../../lib/desktop-replay-timeline";
 import { Chip } from "../../wardyn/primitives";
@@ -79,18 +81,10 @@ export function ReplayChain({ runId, recKey, from, gaps, audit }: {
   gaps: ReplayGap[];
   audit: AuditEvent[];
 }) {
-  const [chain, setChain] = React.useState<AuditChainRange | "loading" | "error">("loading");
-  React.useEffect(() => {
-    let alive = true;
-    setChain("loading");
-    recordings
-      .verifyChain(runId, recKey, from)
-      .then((c) => alive && setChain(c))
-      .catch(() => alive && setChain("error"));
-    return () => {
-      alive = false;
-    };
-  }, [runId, recKey, from]);
+  // One read per recording and start: a new key starts a new read, and what the last one answers lands in a query nobody reads.
+  const chainKey = React.useMemo(() => ["recording-chain", runId, recKey, from], [runId, recKey, from]);
+  const chainRead = useQuery({ queryKey: chainKey, queryFn: () => recordings.verifyChain(runId, recKey, from) }, queryClient);
+  const chain: AuditChainRange | "loading" | "error" = chainRead.data ?? (chainRead.isError ? "error" : "loading");
   const seqOf = (id?: string) => (typeof chain === "object" ? chain.marks.find((m) => m.id === id)?.seq : undefined);
   const timeOf = (id?: string) => audit.find((e) => e.id === id)?.time;
   const entry = (id: string | undefined, fallback: string) => {

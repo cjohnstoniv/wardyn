@@ -7,7 +7,9 @@
 // level, the organisation's locked minimum (a lower level is struck out, the others stay open), and
 // keystrokes as a fixed line, not a control. It reads and writes the one document the textarea shows.
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { health } from "../../lib/api/health";
+import { queryClient } from "../../lib/query-client";
 import { useRecordingDisabled } from "../../lib/hooks/use-recording-disabled";
 import type { RecordingLevel, RunPolicySpec, SiteRecording } from "../../lib/types";
 import { cn } from "../ui/utils";
@@ -21,18 +23,11 @@ const rank = (l: RecordingLevel | undefined) => (l ? C.LEVELS.findIndex((o) => o
 // The organisation's level, when this person may read it; a member who cannot sees no lock here, and
 // the server still holds their run to it.
 function useOrgRecording(): SiteRecording | undefined {
-  const [org, setOrg] = React.useState<SiteRecording | undefined>();
-  React.useEffect(() => {
-    let alive = true;
-    health
-      .getSiteConfig()
-      .then((sc) => alive && setOrg(sc.recording))
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, []);
-  return org;
+  const readId = React.useId();
+  const key = React.useMemo(() => ["site-config", "recording", readId], [readId]);
+  // A site that sets no recording answers null, since a query holds no undefined.
+  const read = useQuery({ queryKey: key, queryFn: () => health.getSiteConfig().then((sc) => sc.recording ?? null) }, queryClient);
+  return read.data ?? undefined;
 }
 
 export function RecordingSection({

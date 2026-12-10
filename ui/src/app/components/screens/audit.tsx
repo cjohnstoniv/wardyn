@@ -177,16 +177,10 @@ export function AuditScreen() {
   const securityOperator = useSecurityOperator();
   // A unit admin: not a security admin, and `/me` names at least one unit they administer. The units are read
   // here, once, and only as served; operator-context keeps no copy of them.
-  const [unitsAdmin, setUnitsAdmin] = React.useState<{ unit_id: string; unit_name: string }[] | null>(null);
-  React.useEffect(() => {
-    let alive = true;
-    void healthApi.whoami().then((me) => {
-      if (alive) setUnitsAdmin(me?.unit_admin_of ?? []);
-    });
-    return () => {
-      alive = false;
-    };
-  }, []);
+  const unitsReadId = React.useId();
+  const unitsKey = React.useMemo(() => ["whoami", "audit-units", unitsReadId], [unitsReadId]);
+  const unitsRead = useQuery({ queryKey: unitsKey, queryFn: () => healthApi.whoami().then((me) => me?.unit_admin_of ?? []) }, queryClient);
+  const unitsAdmin = unitsRead.data ?? null;
   // null until /me answers (a failed read answers []: the member view). Until then no empty state may speak.
   const unitsKnown = securityOperator || unitsAdmin !== null;
   const unitAdmin = !securityOperator && (unitsAdmin?.length ?? 0) > 0;
