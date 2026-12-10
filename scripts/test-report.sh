@@ -211,7 +211,7 @@ else
     case "$name" in */*) ;; *) echo "$name" >> "$OUT/split-skipped.list" ;; esac
   done
   split_pairs=()
-  for i in $SPLIT_RUN; do split_pairs+=("$OUT/split-$i.list,$OUT/split-$i.json"); done
+  for i in $SPLIT_RUN; do split_pairs+=("$OUT/split-$i.list,$OUT/split-$i.json,$i"); done
   if [ "$SPLIT_PART" = 1 ]; then
     echo ">> $SPLIT_PKG as slices $(echo $SPLIT_RUN) of $SPLIT_N of the binaries in $SPLIT_DIR (the other slices run in another job); every other package: $SPLIT_OTHERS"
   else
@@ -630,15 +630,18 @@ if [ "$DECLARE_FLOOR" = "1" ] && [ -s "$OUT/test-output.json" ]; then
   EXPECTED="$( { source_probes; echo "$MARKED"; } | grep . | sort -u)"
   split_probes_moved=""
   if [ "${SPLIT_PART:-0}" = 1 ]; then
-    # $SPLIT_PKG's marked probes that another part's slices select: that part's floor proves them.
-    split_probes_moved="$(awk -v p="$SPLIT_PKG" 'NR == FNR { mine[$1]; next } $1 == p && !($2 in mine)' \
-      "$OUT/split-all.list" <(echo "$EXPECTED"))"
+    # $SPLIT_PKG's marked probes that another part's slices select: that part's floor proves them. A probe in no
+    # slice's source list stays here, so it fails as "did not run" (split_elsewhere's rule).
+    split_probes_moved="$(awk -v p="$SPLIT_PKG" 'FNR == 1 { f++ } f == 1 { mine[$1]; next } f == 2 { static[$1]; next }
+      $1 == p && ($2 in static) && !($2 in mine)' "$OUT/split-all.list" "$SPLIT_DIR/static.list" <(echo "$EXPECTED"))"
     EXPECTED="$(comm -23 <(echo "$EXPECTED") <(echo "$split_probes_moved" | sort -u) | grep . || true)"
   fi
   PROVEN="$(comm -12 <(outcome pass) <(echo "$MARKED"))"
   MISSING="$(comm -23 <(echo "$EXPECTED") <(echo "$PROVEN"))"
-  if [ -z "$EXPECTED" ] && [ -n "$split_probes_moved" ]; then
-    echo ">> skip floor: no probe marked in this part; its $(wc -l <<<"$split_probes_moved" | tr -d ' ') in $SPLIT_PKG run in another part"
+  if [ -z "$EXPECTED" ] && { [ -n "$split_probes_moved" ] || [ "${SPLIT_OTHERS:-yes}" = no ]; }; then
+    # A part that runs only its slices may hold no probe of this suite (docker and k8s mark none in $SPLIT_PKG); the
+    # part that runs every package keeps the empty-floor check.
+    echo ">> skip floor: no probe marked in this part; $(grep -c . <<<"$split_probes_moved" || true) in $SPLIT_PKG run in another part"
   elif [ -z "$EXPECTED" ]; then
     echo ">> SKIP FLOOR: no package suite '$SUITE' tested calls testfloor.Mark(t, \"$SUITE\")." >&2
     echo ">> Those probes are the falsifiable proof a real invariant holds; a suite with none marked" >&2

@@ -57,6 +57,8 @@ if [ "$mode" = --slices ] && [ "${1:-}" = --part ]; then
   [ "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}" ] && [ "${BASH_REMATCH[2]}" -le "$modearg" ] \
     || { echo "::error::--part $part needs 1 <= I <= P <= $modearg slices" >&2; exit 2; }
 fi
+# --part only right after --slices N: anywhere else it would reach go test as a build flag.
+for a in "$@"; do [ "$a" != --part ] || usage; done
 flags=("$@")
 tmp="${RUNNER_TEMP:-/tmp}"
 out="${WARDYN_TEST_REPORT_SPLIT_BIN:-$tmp/api.test}"
@@ -185,6 +187,8 @@ case "$mode" in
       rm -f "$dir/all.list.unsorted"
       miss="$(LC_ALL=C comm -23 "$dir/all.list" "$tmp/api-slices/got.sorted" | paste -sd' ' -)"
       [ -z "$miss" ] || { echo "::error title=part $part's slice binaries do not list every test its slices select::$miss"; exit 1; }
+      miss="$(LC_ALL=C comm -23 "$tmp/api-slices/got.sorted" "$tmp/api-slices/static.sorted" | paste -sd' ' -)"
+      [ -z "$miss" ] || { echo "::error title=part $part's slice binaries list a test the source lacks::$miss"; exit 1; }
       seq "$first" "$last" > "$dir/slices.run"
       if [ "$pi" = 1 ]; then echo yes > "$dir/others.run"; else echo no > "$dir/others.run"; fi
       echo "part $part: slices $first-$last of $n, $(wc -l < "$dir/all.list") tests selected; every other package runs in part 1/$pp"
