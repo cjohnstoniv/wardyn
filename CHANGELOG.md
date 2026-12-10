@@ -46,6 +46,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Fixed
 
 - A workload read now answers `PAUSED` for a workload whose current run is paused, as a run read does, instead of `RUNNING`, and the Workloads page shows it as Paused (#4714).
+- The audit action reference now documents the `secret.read` rows the Azure CLI and kubectl doors write (`source` `cli` and `purpose`).
+- The audit action reference and the threat model no longer say a restored backup keeps an erased credential unreadable. Only a credential row put back into the same database stays unreadable; a full backup taken before the erase also holds the person's key.
 - With several replicas, deleting a kept Mac machine or a Mac disk drive through a replica that does not hold the Mac runner's session now reaches the Mac at once, instead of answering that the Mac is offline and waiting for the next minute's sweep. A run that ends on such a replica now has its runner erase the run's resident secrets at once.
 
 ## [0.11.2] — 2026-12-09
