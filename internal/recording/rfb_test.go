@@ -555,7 +555,7 @@ func TestRFBRecorderMaskedStreamMatchesUnmasked(t *testing.T) {
 // paused gap and a stop reason JSON escapes, and truncated.
 func TestRFBRecorderPlaybackIsTheMarshalOfItsFields(t *testing.T) {
 	stream := func() *RFBRecorder {
-		c := &clock{t: time.Date(2026, 10, 20, 10, 0, 0, 0, time.UTC)}
+		c := &clock{t: time.Now()}
 		r := NewRFBRecorder(c.now)
 		_, _ = r.Write(serverStream())
 		return r
