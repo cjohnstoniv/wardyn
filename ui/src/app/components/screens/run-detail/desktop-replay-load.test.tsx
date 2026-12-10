@@ -60,4 +60,15 @@ describe("DesktopReplay load", () => {
     expect(await screen.findByTestId("desktop-replay-screen")).toBeInTheDocument();
     expect(getDesktopRecording).toHaveBeenCalledTimes(2);
   });
+
+  it("shows the load under way, not the recording it left, once that one had loaded", async () => {
+    getDesktopRecording.mockResolvedValueOnce(doc);
+    const { rerender } = render(view("rec-a"));
+    expect(await screen.findByTestId("desktop-replay-screen")).toBeInTheDocument();
+    getDesktopRecording.mockImplementationOnce(() => new Promise(() => undefined));
+    rerender(view("rec-b"));
+    await waitFor(() => expect(getDesktopRecording).toHaveBeenCalledTimes(2));
+    expect(screen.getByText(RECORDING_REPLAY.LOADING)).toBeInTheDocument();
+    expect(screen.queryByTestId("desktop-replay-screen")).toBeNull();
+  });
 });

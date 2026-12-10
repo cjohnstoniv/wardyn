@@ -67,4 +67,21 @@ describe("ComputerFolderCard survey", () => {
     expect(screen.getByTestId("nr-computer-card")).toHaveTextContent(NR_FILES.COMPUTER_COUNT("7", "2.0 KB"));
     expect(screen.getByTestId("nr-computer-card")).not.toHaveTextContent(NR_FILES.COMPUTER_COUNT("1,284", "46.0 MB"));
   });
+
+  it("shows none of the old folder's counts while the folder Change picked is still being read", async () => {
+    const counts = NR_FILES.COMPUTER_COUNT("1,284", "46.0 MB");
+    wfetchMock.mockImplementation(async (path: string) => {
+      if (path.startsWith("/me/runners/rn-laptop/folders")) {
+        if (path.includes(encodeURIComponent("/Users/alice/b"))) return new Promise<Response>(() => undefined);
+        return json({ path: "", runner: "laptop-7f2", folders: [], survey: { files: 1284, bytes: 46 * 1024 * 1024, left_out: [], ignored: 0 } });
+      }
+      return json([{ ...RUNNER, online: true }]);
+    });
+    const { rerender } = render(card("/Users/alice/a"));
+    await waitFor(() => expect(screen.getByTestId("nr-computer-card")).toHaveTextContent(counts));
+    rerender(card("/Users/alice/b"));
+    await waitFor(() => expect(wfetchMock.mock.calls.some(([p]) => String(p).includes(encodeURIComponent("/Users/alice/b")))).toBe(true));
+    expect(screen.getByTestId("nr-computer-card")).not.toHaveTextContent(counts);
+    expect(screen.getByText("—")).toBeInTheDocument();
+  });
 });
