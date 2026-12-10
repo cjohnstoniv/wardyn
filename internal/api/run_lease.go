@@ -216,6 +216,9 @@ func lifetimeStatusDetail(reason types.RunEndReason) string { return "lifetime: 
 // is a pending kill, applied when the runner reconnects; the run is KILLED at
 // the org at once either way.
 func (s *Server) killRunAtLifetime(ctx context.Context, run types.AgentRun, reason types.RunEndReason, now time.Time) {
+	if s.cfg.Store == nil {
+		return
+	}
 	// Once claimed, the teardown must finish whatever the sweep's own bound says.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killCascadeTimeout)
 	defer cancel()

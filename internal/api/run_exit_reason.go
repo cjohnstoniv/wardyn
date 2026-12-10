@@ -16,6 +16,9 @@ import (
 // exit code), as its failure hint. The hint is the driver's: a status whose exit code is not the one Wait returned
 // describes some other exit, and a hint the run already has (a model-access line from its recording) is kept.
 func (s *Server) stampAgentExitHint(ctx context.Context, runID uuid.UUID, ref, agentExecID string, exitCode int) {
+	if s.cfg.Store == nil {
+		return
+	}
 	st, err := s.probeAgent(ctx, ref, agentExecID)
 	if err != nil && ctx.Err() == nil {
 		// One probe that failed or timed out leaves the run with no reason for good, so it is asked once more.

@@ -58,7 +58,7 @@ func (s *Server) runOnDeployment(run types.AgentRun) bool {
 // recordRunSizing writes the dispatch-time sizing record of a run on this deployment (runOnDeployment). A failure is logged and leaves the
 // row NULL; it never blocks dispatch.
 func (s *Server) recordRunSizing(ctx context.Context, run types.AgentRun, res runner.Resources, azure bool) {
-	if !s.runOnDeployment(run) {
+	if s.cfg.Store == nil || !s.runOnDeployment(run) {
 		return
 	}
 	if err := s.cfg.Store.SetRunSizing(ctx, run.ID, runSizing(s.cfg.RunnerTarget, res, azure)); err != nil {

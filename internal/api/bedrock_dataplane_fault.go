@@ -81,6 +81,9 @@ func bedrockRefusalHint(fault string) (string, bool) {
 // without that write, or a database clock that cannot be read, leaves the hint
 // unwritten.
 func (s *Server) noteBedrockDataPlaneFault(ctx context.Context, runID uuid.UUID, fault string) {
+	if s.cfg.Store == nil {
+		return
+	}
 	run, err := s.cfg.Store.GetRun(ctx, runID)
 	if err != nil {
 		return
@@ -194,7 +197,7 @@ var terminalEscape = regexp.MustCompile(`(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1
 // noteModelAccessFromRecording writes the hint above for a run that just
 // failed with none. Best-effort, like every other hint write.
 func (s *Server) noteModelAccessFromRecording(ctx context.Context, runID uuid.UUID) {
-	if s.cfg.RecordingStore == nil {
+	if s.cfg.Store == nil || s.cfg.RecordingStore == nil {
 		return
 	}
 	run, err := s.cfg.Store.GetRun(ctx, runID)

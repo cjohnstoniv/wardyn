@@ -313,7 +313,10 @@ func launcherSentence(output string) string {
 // returns the sentence the start fails with when it cannot: a prep that is not on record would keep the window
 // closed for good (done) or leave a restart nothing to find (running).
 func (s *Server) recordMacPrepStage(ctx context.Context, runID uuid.UUID, detail string) string {
-	err := s.cfg.Store.SetRunStatusDetail(ctx, runID, detail)
+	err := errStoreUnsupported
+	if s.cfg.Store != nil {
+		err = s.cfg.Store.SetRunStatusDetail(ctx, runID, detail)
+	}
 	if errors.Is(err, errStoreUnsupported) {
 		return "the machine's preparation can't be recorded in this store, so the run was not started."
 	}

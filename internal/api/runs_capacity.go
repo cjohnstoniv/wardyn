@@ -29,10 +29,14 @@ func capacityBlockerReason(detail string) string {
 // or calls the runner. A failed teardown of a terminal run is not counted (OPERATIONS.md).
 func (s *Server) handleRunCapacity(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
-	c, err := s.cfg.Store.RunCapacity(r.Context(), store.RunCapacityOpts{
-		Now: now, CurrentKind: s.cfg.RunnerTarget, UnschedulableReason: capacityBlockerReason,
-		LocalExecutor: s.remoteRunnerConfigured,
-	})
+	var c store.RunCapacity
+	err := errStoreUnsupported
+	if s.cfg.Store != nil {
+		c, err = s.cfg.Store.RunCapacity(r.Context(), store.RunCapacityOpts{
+			Now: now, CurrentKind: s.cfg.RunnerTarget, UnschedulableReason: capacityBlockerReason,
+			LocalExecutor: s.remoteRunnerConfigured,
+		})
+	}
 	if errors.Is(err, errStoreUnsupported) {
 		writeErrorReason(w, http.StatusNotImplemented, reasonRunCapacityStoreUnavailable, "this store cannot report fleet capacity")
 		return

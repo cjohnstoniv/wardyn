@@ -586,6 +586,9 @@ func (s *Server) failedRunEffects(ctx context.Context, runID uuid.UUID, from typ
 // stampNeverStartedHint keeps the driver's reason (a k8s Waiting reason and message) in the run's own failure
 // hint, as a launch failure's is: the run.complete row says only which step failed.
 func (s *Server) stampNeverStartedHint(ctx context.Context, runID uuid.UUID, werr error) {
+	if s.cfg.Store == nil {
+		return
+	}
 	if herr := s.cfg.Store.SetRunFailureHint(ctx, runID, execNeverStartedHint+werr.Error()); herr != nil {
 		slog.WarnContext(ctx, "wardynd: could not persist the never-started run failure hint",
 			slog.String("run_id", runID.String()), slog.Any("err", herr))

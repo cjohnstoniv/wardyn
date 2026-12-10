@@ -235,6 +235,9 @@ const goneRunFailureHint = "Its runner reported the sandbox gone with no exit co
 // noteGoneRunHint sets goneRunFailureHint on runID once it is FAILED with no hint of its own. Best-effort, like every
 // other hint write: a run the end did not land on, or that ended some other way, is left.
 func (s *Server) noteGoneRunHint(ctx context.Context, runID uuid.UUID) {
+	if s.cfg.Store == nil {
+		return
+	}
 	cur, err := s.cfg.Store.GetRun(ctx, runID)
 	if err != nil || cur.State != types.RunFailed || cur.FailureHint != "" {
 		return
