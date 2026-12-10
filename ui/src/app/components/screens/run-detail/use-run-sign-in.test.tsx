@@ -6,6 +6,7 @@
 import type { ReactNode } from "react";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { notifyManager } from "@tanstack/react-query";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { runSignIn } from "../../../lib/api/run-sign-in";
 import type { RunSignIn } from "../../../lib/types";
@@ -83,8 +84,9 @@ describe("run sign-in reconciliation", () => {
       window.dispatchEvent(new Event("focus"));
     });
     await advance(SIGN_IN_POLL_MS * 3);
-    expect(get).toHaveBeenCalledTimes(2);
+    expect(get).toHaveBeenCalledTimes(3);
     expect(get.mock.calls[1][1]?.aborted).toBe(true);
+    expect(result.current.ended).toBe(true);
     old.resolve({ ...waiting, user_code: "STALE-CODE" });
     await advance();
     expect(get).toHaveBeenCalledTimes(3);
@@ -210,5 +212,33 @@ describe("run sign-in reconciliation", () => {
     await advance(30_000);
     expect(get).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+// The test setup delivers the query library's notifications in a microtask; a browser delivers them through a timer,
+// so an answer can land before React has rendered the read that asked for it. Every answer must still be taken.
+describe("run sign-in polling under the browser's notification timing", () => {
+  afterEach(() => notifyManager.setScheduler((cb) => queueMicrotask(cb)));
+  async function pollFor(seconds: number) {
+    const hook = mount();
+    for (let i = 0; i < seconds * 4; i++) await advance(250);
+    return hook;
+  }
+
+  it("the same waiting answer landing at once keeps the poll going", async () => {
+    notifyManager.setScheduler((cb) => setTimeout(cb, 0));
+    await pollFor(40);
+    expect(get.mock.calls.length).toBeGreaterThanOrEqual(6);
+  });
+
+  it("with timers held to once a second, as in a hidden tab, the poll goes on and sees the sign-in finish", async () => {
+    notifyManager.setScheduler((cb) => setTimeout(cb, 1000));
+    let done = false;
+    get.mockImplementation(() => new Promise((r) => setTimeout(() => r(done ? { state: "not_waiting" } : { ...waiting }), 50)));
+    const hook = await pollFor(40);
+    expect(get.mock.calls.length).toBeGreaterThanOrEqual(6);
+    done = true;
+    for (let i = 0; i < 40; i++) await advance(250);
+    expect(hook.result.current.ended).toBe(true);
   });
 });

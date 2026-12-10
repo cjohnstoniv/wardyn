@@ -300,6 +300,58 @@ describe("RecordingScreen", () => {
     expect(screen.queryByTestId("player")).not.toBeInTheDocument();
   });
 
+  it("a cast that answers after the viewer moved to another run never shows over that run's cast", async () => {
+    let answerFirst!: (v: Recording) => void;
+    listRunsMock.mockResolvedValue(page([recorded("run_1", { task: "ship the fix" }), recorded("run_2", { task: "plug the leak" })]));
+    getRecordingMock.mockReturnValueOnce(new Promise<Recording>((r) => (answerFirst = r)));
+    getRecordingMock.mockResolvedValueOnce(recording("run_2"));
+    renderScreen();
+
+    fireEvent.click(await screen.findByText("ship the fix"));
+    await waitFor(() => expect(getRecordingMock).toHaveBeenCalledWith("run_1"));
+    fireEvent.click(screen.getByRole("button", { name: /close/i }));
+    fireEvent.click(await screen.findByText("plug the leak"));
+    await waitFor(() => expect(screen.getByTestId("player")).toHaveAttribute("data-run", "run_2"));
+
+    await act(async () => answerFirst(recording("run_1")));
+    expect(screen.getByTestId("player")).toHaveAttribute("data-run", "run_2");
+  });
+
+  it("a cast that fails after the viewer moved to another run puts no error over that run's cast", async () => {
+    let failFirst!: (e: Error) => void;
+    listRunsMock.mockResolvedValue(page([recorded("run_1", { task: "ship the fix" }), recorded("run_2", { task: "plug the leak" })]));
+    getRecordingMock.mockReturnValueOnce(new Promise<Recording>((_, rej) => (failFirst = rej)));
+    getRecordingMock.mockResolvedValueOnce(recording("run_2"));
+    renderScreen();
+
+    fireEvent.click(await screen.findByText("ship the fix"));
+    await waitFor(() => expect(getRecordingMock).toHaveBeenCalledWith("run_1"));
+    fireEvent.click(screen.getByRole("button", { name: /close/i }));
+    fireEvent.click(await screen.findByText("plug the leak"));
+    await waitFor(() => expect(screen.getByTestId("player")).toHaveAttribute("data-run", "run_2"));
+
+    await act(async () => failFirst(new Error("HTTP 500")));
+    expect(screen.queryByText(/recording could not be loaded/i)).not.toBeInTheDocument();
+    expect(screen.getByTestId("player")).toHaveAttribute("data-run", "run_2");
+  });
+
+  it("Retry on a failed cast reads it again and shows loading until that read answers", async () => {
+    let answerRetry!: (v: Recording) => void;
+    listRunsMock.mockResolvedValue(page([recorded("run_1", { task: "ship the fix" })]));
+    getRecordingMock.mockRejectedValueOnce(new Error("HTTP 500"));
+    getRecordingMock.mockReturnValueOnce(new Promise<Recording>((r) => (answerRetry = r)));
+    renderScreen();
+
+    fireEvent.click(await screen.findByText("ship the fix"));
+    await screen.findByText(/recording could not be loaded/i);
+    fireEvent.click(screen.getByRole("button", { name: /try again|retry/i }));
+
+    await waitFor(() => expect(screen.queryByText(/recording could not be loaded/i)).not.toBeInTheDocument());
+    expect(getRecordingMock).toHaveBeenCalledTimes(2);
+    await act(async () => answerRetry(recording("run_1")));
+    expect(screen.getByTestId("player")).toHaveAttribute("data-run", "run_1");
+  });
+
   it("gives a KILLED run the same enforcement badge (RunStateBadge) runs.tsx/run-detail.tsx use", async () => {
     listRunsMock.mockResolvedValue(page([recorded("run_1", { task: "escape attempt", state: "KILLED" })]));
     renderScreen();
@@ -651,7 +703,7 @@ describe("RecordingScreen — paging (#159)", () => {
     fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
     await screen.findByText("fix the leak");
     fireEvent.click(more());
-    expect(loading()).toBeDisabled();
+    await waitFor(() => expect(loading()).toBeDisabled());
 
     await act(async () => answerOld(page([recorded("run_3", { task: "third" })], false)));
     expect(loading()).toBeDisabled();
