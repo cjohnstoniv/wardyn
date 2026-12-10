@@ -147,11 +147,15 @@ A run's VM is deleted when the run ends. With `macos_vm.allow_kept_machines` on 
 - The macOS runner presents the device identities your MDM installed in the System keychain while a CA is set: when it connects and every 6 hours. A Mac that connects while no CA is set never reads the keychain. This has not yet been tried on a real Mac.
 - A Mac qualifies while the age of its last accepted report is at least 0 and under 12 hours. It is refused at exactly 12 hours. A report time ahead of the control plane's clock is refused until that clock reaches it.
 - Every placement checks this again. The refusal reads "Wardyn has no current device certificate report for this Mac." The Mac recovers with its next report from the helper, which repeats every 6 hours.
-- Setting a CA where none was set, or clearing it, ends each connected Mac runner's session once, at the next successful recheck (normally within about 5 seconds). The runner reconnects with the new setting, and its running sandboxes keep running; a terminal open to one of them is disconnected.
+- Setting a CA where none was set, or clearing it, ends each connected Mac runner's session once, at the next successful recheck (normally within about 5 seconds). The runner reconnects with the new setting, and its sandboxes keep running for now; a terminal open to one of them is disconnected.
 - Replacing one CA with another ends no session. Each Mac presents again at its next 6-hourly report or reconnect; until then, a Mac whose stored certificate is from the old CA is refused.
+- Setting or replacing a CA ends the token renewals of each running macOS sandbox whose Mac has no current chain from the new CA. That is a Mac with no report yet, a report from the old CA, every proof dropped, or a bundle that cannot be read. The sandbox is contained when its lease lapses.
+- To rotate without that, put both CAs in the bundle until every Mac has presented a chain from the new one.
 - A runner on 0.11.0-rc.2 or 0.11.0-rc.3 reads the keychain whether or not a CA is set. A newer runner presents nothing to an organisation on 0.11.0-rc.3 or earlier.
 - The trust class is still set by a security operator; a valid certificate is a further requirement, never a way to become `managed_device`.
-- Limits: a running sandbox is not stopped when its certificate is later revoked, and the device proves it holds the key when it reports, not at each run.
+- Each renewal of a running macOS sandbox's run token, at most 15 minutes apart, checks the Mac again. A certificate that fails, such as one revoked since, ends the renewals: the token runs out within the hour and the Mac contains the sandbox when its lease lapses.
+- While the check cannot be made, such as when the CRL cannot be read, the renewal is retried and no token is given.
+- Limits: the device proves it holds the key when it reports, not at each run.
 - The proof shows that a runner key was on a Mac holding the MDM identity when it reported. Root on a managed Mac that copies another runner's key there can present for that runner.
 - Rolling back to an earlier release and then writing site config there clears the MDM device CA; set it again after upgrading again.
 

@@ -147,6 +147,8 @@ var recoverRefusals = map[string]recoverRefusal{
 	reasonTokenLineageRetired:   {http.StatusServiceUnavailable, "the presented token is not the run's current token"},
 	reasonOutageWindowPending:   {http.StatusServiceUnavailable, "no recorded outage covers the token's expiry yet; retry"},
 	reasonRecoveryReadFailed:    {http.StatusServiceUnavailable, "a read the recovery needs failed; retry"},
+	reasonDeviceCertRefused:     {http.StatusForbidden, "the Mac's MDM device certificate no longer passes"},
+	reasonDeviceCertUnchecked:   {http.StatusServiceUnavailable, "the Mac's MDM device certificate could not be checked; retry"},
 }
 
 // recoverRunToken is the one function that holds the recovery's checks, its mint, its stamp and its lease. The final
@@ -209,8 +211,8 @@ func (s *Server) recoverRunToken(ctx context.Context, w http.ResponseWriter, r *
 		readFailed("the run's recovery facts", err)
 		return
 	}
-	if check.StrictSpent {
-		refuse(reasonStrictAllowanceSpent)
+	if reason := s.recoverLateRefusal(ctx, run, check.StrictSpent); reason != "" {
+		refuse(reason)
 		return
 	}
 	replay := recoveryReplay(r, claims, lineage, now) // the answer a recovery already gave this proxy, which it lost
@@ -370,6 +372,17 @@ func recoveryReplay(r *http.Request, claims *identity.Claims, lineage store.Toke
 		return nil
 	}
 	return &answer
+}
+
+// recoverLateRefusal is the last of the door's own checks: strict_allowance_spent when strictSpent, else the renew
+// door's device re-check (mdmRenewalRefusal), which comes after the final checks since its refusal may be retryable.
+// "" when neither refuses.
+func (s *Server) recoverLateRefusal(ctx context.Context, run types.AgentRun, strictSpent bool) string {
+	if strictSpent {
+		return reasonStrictAllowanceSpent
+	}
+	reason, _ := s.mdmRenewalRefusal(ctx, run)
+	return reason
 }
 
 // recoverRunStateRefusal is the first of checks 1, 2, 3 and 4 on the run row that fails for run, "" when none does.

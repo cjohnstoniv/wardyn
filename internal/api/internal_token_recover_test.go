@@ -241,6 +241,7 @@ type ruStore struct {
 	runnerErr  error
 	runnersOn  bool
 	siteCfgErr error
+	mdm        *types.RunnerSettings // the runner settings the site config answers when set, an MDM device CA among them
 }
 
 var (
@@ -434,6 +435,10 @@ func (s *ruStore) GetSiteConfig(context.Context) (types.SiteConfig, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.mdm != nil {
+		rs := *s.mdm
+		return types.SiteConfig{Runners: &rs}, s.siteCfgErr
+	}
 	return types.SiteConfig{Runners: &types.RunnerSettings{Enabled: s.runnersOn}}, s.siteCfgErr
 }
 
@@ -704,6 +709,17 @@ func ruOnRunner(run *types.AgentRun, rid uuid.UUID) {
 	run.Placement, run.RunnerID = types.PlacementLocal, &rid
 }
 
+// ruOnMac places run on rid as a macOS VM run, rn (from env) being that runner with its device certificate report,
+// and sets env's MDM device CA and CRL URL.
+func ruOnMac(env *mdmEnv, rn types.Runner) func(*ruStore, *types.AgentRun, uuid.UUID) {
+	return func(st *ruStore, run *types.AgentRun, rid uuid.UUID) {
+		ruOnRunner(run, rid)
+		run.MachineKind = types.MachineMacOSVM
+		rn.ID = rid
+		st.runner, st.mdm = rn, env.store.cfg.Runners
+	}
+}
+
 // ruAfterStamp makes the stamp lose and runs f against the store at that moment, as a change that lands between the
 // door's checks and its stamp does.
 func ruAfterStamp(f func(s *ruStore, id uuid.UUID)) func(*ruStore, *types.AgentRun, uuid.UUID) {
@@ -721,6 +737,9 @@ func ruAfterStamp(f func(s *ruStore, id uuid.UUID)) func(*ruStore, *types.AgentR
 // passing the door answers 200.
 func TestRecover_RefusalClasses(t *testing.T) {
 	past := time.Now().Add(-time.Hour)
+	mac := newMDMEnv(t) // serves a CRL revoking serial 5
+	mac.serveCRL(mac.crl(1, 48*time.Hour, 5))
+	macDown := newMDMEnv(t) // its CRL URL answers 404
 	cases := []ruCase{
 		{name: "every check passes", status: 200, row: "", stamps: 1},
 
@@ -789,6 +808,11 @@ func TestRecover_RefusalClasses(t *testing.T) {
 			mut: func(st *ruStore, _ *types.AgentRun, _ uuid.UUID) { st.checkErr = errRuRead }},
 		{name: "the strict allowance is spent", status: 403, reason: "strict_allowance_spent", final: true, row: "denied:strict_allowance_spent",
 			mut: func(st *ruStore, _ *types.AgentRun, _ uuid.UUID) { st.check.StrictSpent = true }},
+		// After the final checks: the Mac's device certificate (recoverLateRefusal, mdmRenewalRefusal).
+		{name: "the Mac's device certificate is revoked", status: 403, reason: "run_device_cert_refused", final: true, row: "denied:run_device_cert_refused", relayed: true,
+			mut: ruOnMac(mac, mac.runner(mac.leaf(5, -time.Hour, 24*time.Hour)))},
+		{name: "the Mac's CRL cannot be fetched", status: 503, reason: "run_device_cert_unchecked", row: "denied:run_device_cert_unchecked", relayed: true,
+			mut: ruOnMac(macDown, macDown.runner(macDown.leaf(7, -time.Hour, 24*time.Hour)))},
 		{name: "the presented token is not the run's current one", status: 503, reason: "token_lineage_retired", row: "denied:token_lineage_retired",
 			mut: func(st *ruStore, _ *types.AgentRun, _ uuid.UUID) { st.lineage.JTI = "a-newer-token" }},
 		{name: "no window covers the expiry yet", status: 503, reason: "outage_window_pending", row: "denied:outage_window_pending",
@@ -1262,5 +1286,57 @@ func TestRecover_RelayBindingHolds(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// TestRecover_ReplayRechecksTheMacsDeviceCertificate: a macOS run's lost answer is not handed back once its Mac's
+// device certificate is revoked. The first recovery passes the device check and stamps a seal; the retry with the same
+// key meets the check before the replay (recoverLateRefusal), so it answers 403 run_device_cert_refused with no token,
+// no second stamp and no run.token.replay row.
+func TestRecover_ReplayRechecksTheMacsDeviceCertificate(t *testing.T) {
+	mac := newMDMEnv(t)
+	mac.serveCRL(mac.crl(1, 48*time.Hour, 5))
+	runID, jti, rid := uuid.New(), uuid.NewString(), uuid.New()
+	st := ruPassingStore(runID, jti)
+	st.dbNow = time.Now()
+	ruStampLands(st)
+	run := st.runs[runID]
+	ruOnMac(mac, mac.runner(mac.leaf(7, -time.Hour, 24*time.Hour)))(st, &run, rid)
+	st.runs[runID] = run
+	e := newRuEnv(t, st, nil, nil)
+	expired, key := e.expired(runID, jti, 2*time.Hour), identity.NewRecoveryKey()
+	recoverKeyed := func() *httptest.ResponseRecorder { // through rid's relay, as a run on a runner asks
+		r := httptest.NewRequest(http.MethodPost, ruRecoverPath, nil)
+		r.Header.Set("Authorization", "Bearer "+expired)
+		r.Header.Set(identity.RecoveryKeyHeader, key)
+		r.Host, r.RemoteAddr = "127.0.0.1", "127.0.0.1:54321"
+		r = r.WithContext(relayConnContext(r.Context(), relayedConn{runner: rid}))
+		w := httptest.NewRecorder()
+		e.relay.ServeHTTP(deadlineRecorder{w}, r)
+		return w
+	}
+
+	if w := recoverKeyed(); w.Code != http.StatusOK {
+		t.Fatalf("first recover = %d %s, want 200 while the certificate passes", w.Code, w.Body.String())
+	}
+	st.with(func(s *ruStore) {
+		revoked := mac.runner(mac.leaf(5, -time.Hour, 24*time.Hour))
+		revoked.ID = rid
+		s.runner = revoked
+	})
+	w := recoverKeyed()
+	if ans := ruRead(t, w); w.Code != http.StatusForbidden || ans.Reason != reasonDeviceCertRefused || ans.Token != "" {
+		t.Fatalf("retried recover = %d %s, want 403 %s with no token", w.Code, w.Body.String(), reasonDeviceCertRefused)
+	}
+	st.with(func(s *ruStore) {
+		if len(s.stamps) != 1 {
+			t.Errorf("stamp calls = %d, want 1", len(s.stamps))
+		}
+	})
+	if n := len(e.audit.eventsFor(runID, "run.token.replay")); n != 0 {
+		t.Errorf("replay rows = %d, want 0", n)
+	}
+	if got := ruRecoverRows(e.audit, runID); got["denied:run_device_cert_refused"] != 1 {
+		t.Errorf("identity.recover rows = %v, want one denied:run_device_cert_refused", got)
 	}
 }

@@ -131,9 +131,17 @@ type mdmDeviceVerdict struct {
 	ok          bool   // a presented certificate chains to the CA, is current and is not revoked
 	evidence    string // what the pass rested on, for the explain card
 	refusal     string // the sentence the runner's refusal names, when !ok and !notRequired
+	// unknown marks a refusal that says the check could not be made now (a failed read, a report that is not
+	// current, a CRL not in force or not from the issuer), not that a certificate failed it. It still refuses.
+	unknown bool
 }
 
 func mdmRefused(sentence string) mdmDeviceVerdict { return mdmDeviceVerdict{refusal: sentence} }
+
+// mdmUnknown is mdmRefused for a check that could not be made now.
+func mdmUnknown(sentence string) mdmDeviceVerdict {
+	return mdmDeviceVerdict{refusal: sentence, unknown: true}
+}
 
 // gateOutcome is the managed-Mac gate's answer once the trust and posture checks have passed: the evidence
 // the pass rested on, or the refusal. The zero verdict refuses with a fixed sentence.
@@ -186,7 +194,7 @@ func (s *Server) mdmDeviceVerdictFor(ctx context.Context, rn types.Runner) mdmDe
 	name := macRunnerName(rn)
 	cfg, err := s.cfg.Store.GetSiteConfig(ctx)
 	if err != nil {
-		return mdmRefused(name + " could not be checked for an MDM device certificate; try again.")
+		return mdmUnknown(name + " could not be checked for an MDM device certificate; try again.")
 	}
 	st := runnerSettingsOf(cfg)
 	if st.MDMDeviceCAPEM == "" {
@@ -201,7 +209,7 @@ func (s *Server) mdmDeviceVerdictFor(ctx context.Context, rn types.Runner) mdmDe
 	}
 	now := s.mdmNow()
 	if !mdmPossessionCurrent(rn.DeviceCertReportedAt, now) {
-		return mdmRefused("Wardyn has no current device certificate report for this Mac.")
+		return mdmUnknown("Wardyn has no current device certificate report for this Mac.")
 	}
 	pool := x509.NewCertPool()
 	for _, c := range roots {
@@ -228,7 +236,47 @@ func (s *Server) mdmDeviceVerdictFor(ctx context.Context, rn types.Runner) mdmDe
 			last = sentence
 		}
 	}
-	return mdmRefused(last)
+	return mdmDeviceVerdict{refusal: last, unknown: j.unknown}
+}
+
+// mdmRenewalRefusal re-checks a macOS sandbox's Mac when the run's token is renewed or recovered, so a device
+// certificate that stops passing after placement (revoked, expired, replaced) reaches the running sandbox: no new
+// token is given and the run's lease lapses. It is the placement verdict (mdmDeviceVerdictFor) on the runner as
+// stored now. It answers "" to go on: a run that is not a macOS VM, an organisation with no MDM CA, or a pass.
+// Otherwise reasonDeviceCertRefused (final) or reasonDeviceCertUnchecked (retry; the check could not be
+// made now), and the sentence why. Neither gives a token.
+func (s *Server) mdmRenewalRefusal(ctx context.Context, run types.AgentRun) (reason, sentence string) {
+	if !run.MachineKind.IsMacOSVM() {
+		return "", ""
+	}
+	var rn types.Runner
+	readFailed := false
+	if run.RunnerID != nil {
+		if st, ok := s.cfg.Store.(interface {
+			GetRunner(context.Context, uuid.UUID) (types.Runner, error)
+		}); ok {
+			got, err := st.GetRunner(ctx, *run.RunnerID)
+			switch {
+			case err == nil:
+				rn = got
+			case !errors.Is(err, store.ErrNotFound):
+				readFailed = true
+			}
+		}
+		rn.ID = *run.RunnerID
+	}
+	v := s.mdmDeviceVerdictFor(ctx, rn)
+	switch {
+	case v.notRequired:
+		return "", ""
+	case readFailed:
+		return reasonDeviceCertUnchecked, macRunnerName(rn) + " could not be read to check its MDM device certificate; try again."
+	case v.ok:
+		return "", ""
+	case v.unknown:
+		return reasonDeviceCertUnchecked, v.refusal
+	}
+	return reasonDeviceCertRefused, v.refusal
 }
 
 // parseMDMChain parses a presented chain, leaf first. A chain with a certificate that does not parse is
@@ -279,6 +327,7 @@ type mdmJudge struct {
 	crl     *mdmCRL
 	crlErr  error
 	fetched bool
+	unknown bool // a path's revocation could not be checked (revocationRefusal)
 }
 
 func (j *mdmJudge) crlOnce() (*mdmCRL, error) {
@@ -299,9 +348,11 @@ func (j *mdmJudge) revocationRefusal(vc []*x509.Certificate) string {
 		if errors.As(err, &ce) {
 			cause = ce.cause
 		}
+		j.unknown = true
 		return j.name + ": revocation of its MDM device certificate could not be checked: " + cause + "."
 	}
 	if len(vc) < 2 || !crl.signers[sha256.Sum256(vc[1].Raw)] {
+		j.unknown = true
 		return j.name + ": revocation could not be checked for this certificate's issuer."
 	}
 	for _, e := range crl.list.RevokedCertificateEntries {
@@ -715,7 +766,7 @@ var errDeviceCertNoCA = fmt.Errorf("%w: no MDM device CA is set", errRunnerEvent
 // runner.device_cert.record. session is the runner session the event came in on: a superseded session
 // writes nothing. A proof that does not verify is dropped and counted. Nothing here touches trust_class,
 // the posture or any run: whether a chain is trusted, current and unrevoked is judged when a macOS sandbox
-// is placed (mdmDeviceVerdictFor). With no MDM device CA set it stores nothing and refuses the report.
+// is placed and at each renewal or recovery of its run token (mdmDeviceVerdictFor, mdmRenewalRefusal). With no MDM device CA set it stores nothing and refuses the report.
 func (s *Server) DeviceCertFromRunner(ctx context.Context, runnerID uuid.UUID, session string, ev runnerwire.Event) error {
 	st, ok := s.cfg.Store.(runnerDeviceCertStore)
 	if !ok {

@@ -575,15 +575,7 @@ func (s *Server) handleInternalTokenRenew(w http.ResponseWriter, r *http.Request
 	if s.refuseStoppedRenew(w, r, claims, run) {
 		return
 	}
-	// A run its Kubernetes runner holds as containment pending has a relay fence the runner keeps; this
-	// is the second layer behind it, so a read that fails refuses too.
-	if pending, perr := s.runContainmentPending(r.Context(), run); pending || perr != nil {
-		if perr != nil {
-			writeErrorReason(w, http.StatusServiceUnavailable, reasonRunRenewReadFailed, loggedMsg(r.Context(), "read run containment", perr))
-			return
-		}
-		s.auditRenewDenied(r, claims, reasonRunContainmentPending)
-		writeErrorReason(w, http.StatusForbidden, reasonRunContainmentPending, "run is containment pending: its runner deleted it and is waiting for proof that it stopped")
+	if s.refuseRunnerRenew(w, r, claims, run) {
 		return
 	}
 
@@ -685,6 +677,33 @@ func (s *Server) handleInternalTokenRenew(w http.ResponseWriter, r *http.Request
 		Token:     id.Token,
 		ExpiresAt: id.Expiry.UTC().Format(time.RFC3339),
 	})
+}
+
+// refuseRunnerRenew answers a renewal its run's runner standing refuses, and reports whether it did. A run its
+// Kubernetes runner holds as containment pending has a relay fence the runner keeps; this is the second layer
+// behind it, so a read that fails refuses too. A macOS sandbox's Mac passes the MDM device-certificate check
+// again, or no token is given: a refusal is final (403), a check that could not be made now is retried (503).
+func (s *Server) refuseRunnerRenew(w http.ResponseWriter, r *http.Request, claims *identity.Claims, run types.AgentRun) bool {
+	if pending, perr := s.runContainmentPending(r.Context(), run); pending || perr != nil {
+		if perr != nil {
+			writeErrorReason(w, http.StatusServiceUnavailable, reasonRunRenewReadFailed, loggedMsg(r.Context(), "read run containment", perr))
+			return true
+		}
+		s.auditRenewDenied(r, claims, reasonRunContainmentPending)
+		writeErrorReason(w, http.StatusForbidden, reasonRunContainmentPending, "run is containment pending: its runner deleted it and is waiting for proof that it stopped")
+		return true
+	}
+	reason, sentence := s.mdmRenewalRefusal(r.Context(), run)
+	if reason == "" {
+		return false
+	}
+	s.auditRenewDenied(r, claims, reason)
+	status := http.StatusForbidden
+	if reason == reasonDeviceCertUnchecked {
+		status = http.StatusServiceUnavailable
+	}
+	writeErrorReason(w, status, reason, sentence)
+	return true
 }
 
 // auditRenewDenied records a REFUSED renew. A token asking to outlive its run's

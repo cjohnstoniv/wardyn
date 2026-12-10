@@ -192,6 +192,8 @@ const (
 	reasonRunRenewReadFailed                  = "run_renew_read_failed"       // reading the run for the renew gate failed
 	reasonRunRenewStampFailed                 = "run_renew_stamp_failed"      // stamping the run's token-renewed marker failed
 	reasonRunRenewLeaseBusy                   = "run_renew_lease_busy"        // the run's runner lease is being sent by another holder; retry
+	reasonDeviceCertRefused                   = "run_device_cert_refused"     // a macOS sandbox's Mac no longer passes the MDM device-certificate check; final
+	reasonDeviceCertUnchecked                 = "run_device_cert_unchecked"   // the Mac's MDM device certificate could not be checked now; retry
 	// reasonInternalLivenessReadFailed is refuseTerminalRun's own 503
 	// (internal_live_run.go) — the shared /internal/* liveness gate every
 	// sidecar door runs through.
