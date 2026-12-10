@@ -246,6 +246,7 @@ describe("ending", () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
     await act(async () => shown(PREVIEW));
     expect(screen.queryByTestId("composer-preview")).toBeNull();
+    expect(errors).not.toHaveBeenCalled();
     errors.mockRestore();
   });
 
