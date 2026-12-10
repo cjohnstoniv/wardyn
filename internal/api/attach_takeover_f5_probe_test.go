@@ -440,7 +440,7 @@ func TestTakeover_SSHDisplaceBlockedStderrDoesNotStrandEvictedPump(t *testing.T)
 // takeover authorization
 
 // TestTakeover_SecurityAdminCannotEvictForeignHolder: handleAttachTakeover
-// gates on getRunAuthorized -> ownsRunOrAdmin (helpers.go), and a
+// gates on getRunForInspectOrStop -> ownsRunOrAdmin (helpers.go), and a
 // security_admin — who can neither mint an attach ticket for a foreign run
 // (handleAttachTicket in attach_ticket.go) nor SSH into it (handleAddSSHKey in
 // sshkeys.go stamps member) — must not be able to evict its live holder either.

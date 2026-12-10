@@ -211,13 +211,13 @@ const (
 // handleGetRunPolicy serves the policy a run got: the envelope dispatch wrote
 // as run.policy.resolve (exactly what the proxy enforces), where it started
 // from, and why each difference exists. Read gate: owner or admin, foreign runs
-// 404 byte-identically (getRunAuthorized). Not on the delegation list.
+// 404 byte-identically (getRunForInspectOrStop). Not on the delegation list.
 func (s *Server) handleGetRunPolicy(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseIDParam(w, r, "id", "run")
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorized(w, r, id)
+	run, ok := s.getRunForInspectOrStop(w, r, id)
 	if !ok {
 		return
 	}

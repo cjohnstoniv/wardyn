@@ -3399,7 +3399,7 @@ func (a *authzApprovals) ListApprovalsPageByRunCreator(ctx context.Context, crea
 
 // A pane snapshot is a person's last terminal screen, read on the recording's
 // rule: the owner and a super admin get it, and a security_admin, who passes
-// getRunAuthorized through the incident-response widening, gets the answer an
+// getRunForInspectOrStop through the incident-response widening, gets the answer an
 // interactive run with no snapshot gets, with a not_owner refusal audited, so
 // the row's existence is not revealed.
 func TestRunOutput_PaneSnapshotIsReadOnTheRecordingsRule(t *testing.T) {

@@ -69,7 +69,7 @@ const maxDecisionUntil = 30 * 24 * time.Hour
 // applied before the LIMIT by construction.
 //
 // Ownership scoping: a member's ?run_id= must name an owned run —
-// checked via the SAME getRunAuthorized gate GET/kill/profile/grants use, so a
+// checked via the SAME getRunForInspectOrStop gate GET/kill/profile/grants use, so a
 // foreign or unknown run_id answers with the byte-identical 404 (no existence
 // oracle). A member's UNSCOPED list (no run_id) is narrowed to approvals on
 // runs they created (store.ApprovalsByRunCreatorPager) — fail CLOSED, never an
@@ -119,7 +119,7 @@ func (s *Server) handleListApprovals(w http.ResponseWriter, r *http.Request) {
 		// ?run_id= given: prove ownership up front, unless view=user names another person's run. Once proven, the
 		// fetch-all + filter-by-runID path below is exactly as scoped as the admin path — it can only ever surface
 		// THIS one, now-owned run's approvals.
-		run, ok := s.getRunAuthorized(w, r, runID)
+		run, ok := s.getRunForInspectOrStop(w, r, runID)
 		if !ok {
 			return
 		}

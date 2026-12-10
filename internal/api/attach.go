@@ -198,7 +198,7 @@ func (s *Server) handleAttachWS(w http.ResponseWriter, r *http.Request) {
 	//
 	// Decided here, beside the other CALLER gates and above every read of state:
 	// it judges who is asking, not what they asked for, so running it
-	// after getRunOr404 and the ticket re-check spent a store read on a request
+	// after getRunUnchecked and the ticket re-check spent a store read on a request
 	// that was never going to be served — and could answer a cross-origin
 	// upgrade with 404/409, or an authz.denied row, instead of the refusal.
 	if s.attachOriginRefused(r) {
@@ -233,13 +233,13 @@ func (s *Server) handleAttachWS(w http.ResponseWriter, r *http.Request) {
 	if !admit.admitBy.IsZero() {
 		got, gone, ok := s.issuerOpeningRun(actx, w, id, attachUnverifiableMsg)
 		if gone {
-			writeErrorReason(w, http.StatusNotFound, reasonRunNotFound, "run not found") // as getRunOr404 answers
+			writeErrorReason(w, http.StatusNotFound, reasonRunNotFound, "run not found") // as getRunUnchecked answers
 		}
 		if !ok {
 			return
 		}
 		run = got
-	} else if run, ok = s.getRunOr404(w, r, id); !ok {
+	} else if run, ok = s.getRunUnchecked(w, r, id); !ok {
 		return
 	}
 

@@ -51,7 +51,7 @@ func (s *Server) handleAppTicket(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	run, ok := s.getRunOr404(w, r, id)
+	run, ok := s.getRunUnchecked(w, r, id)
 	if !ok {
 		return
 	}

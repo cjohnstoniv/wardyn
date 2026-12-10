@@ -179,7 +179,7 @@ func (s *Server) handleGetLaunchIntent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRun)
+	run, ok := s.getRunForAccess(w, r, id, s.ownsRun)
 	if !ok {
 		return
 	}

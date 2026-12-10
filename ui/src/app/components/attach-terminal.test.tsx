@@ -454,7 +454,7 @@ describe("AttachTerminal — role-aware attach", () => {
   // and passes no createdBy — there is no run object to read one from yet, so
   // `owned` false and `operator` false must not refuse before asking the
   // server. Unknown ownership is not "not yours": the ticket lane
-  // (mintAttachTicket -> getRunAuthorizedBy) is owner-or-admin and is the
+  // (mintAttachTicket -> getRunForAccess) is owner-or-admin and is the
   // enforcement point, so the client asks it instead of inventing a refusal
   // it cannot justify. A foreign run still costs one POST and one
   // authz.denied{reason:"not_owner"} row; the case above is the negative half.
@@ -478,7 +478,7 @@ describe("AttachTerminal — role-aware attach", () => {
   });
 
   // Regression: a member who owns the run must be able to attach — the
-  // server's ticket lane is owner-or-admin (getRunAuthorized), not
+  // server's ticket lane is owner-or-admin (getRunForInspectOrStop), not
   // operator-only, so the UI's gate and connection lane must match it.
   it("member who owns this run: mints a ticket (owner-or-admin lane) and opens the WS", async () => {
     const attachTicket = vi.mocked(runs.attachTicket);

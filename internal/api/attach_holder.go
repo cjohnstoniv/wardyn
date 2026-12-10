@@ -706,7 +706,7 @@ func attachTakeoverReason(principal string) string {
 //	{"held":true,"principal":"alice@example.com","since":"2026-08-16T12:00:00Z",
 //	 "cols":120,"rows":40,"source":"web"}
 //
-// OWNER-OR-ADMIN (getRunAuthorized): a foreign run gets the byte-identical 404 a
+// OWNER-OR-ADMIN (getRunForInspectOrStop): a foreign run gets the byte-identical 404 a
 // missing run would, so this cannot be used as an existence oracle — or, worse,
 // as an "is anyone watching?" oracle over somebody else's run.
 func (s *Server) handleAttachHolder(w http.ResponseWriter, r *http.Request) {
@@ -714,7 +714,7 @@ func (s *Server) handleAttachHolder(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, ok := s.getRunAuthorized(w, r, id); !ok {
+	if _, ok := s.getRunForInspectOrStop(w, r, id); !ok {
 		return
 	}
 	view := s.attachHolderFor(id).view()

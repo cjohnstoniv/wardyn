@@ -7,7 +7,7 @@ departed person: sessions, tokens, keys, runs, credentials, workspaces and drive
 
 **Ownership scoping — real, not just admin-vs-everyone.**
 
-- A member reaches their OWN resources the same way an admin reaches any of them (`ownsRunOrAdmin`/`getRunAuthorized`, [`internal/api/helpers.go`](../../internal/api/helpers.go)):
+- A member reaches their OWN resources the same way an admin reaches any of them (`ownsRunOrAdmin`/`getRunForInspectOrStop`, [`internal/api/helpers.go`](../../internal/api/helpers.go)):
   - `GET`/kill/profile/grants on a run, minting its attach ticket, its recording replay,
   - and `GET /runs`/`GET /approvals` (each scoped to the caller's own `created_by` rows) all answer a foreign resource with the **byte-identical 404** a truly-missing one gets
   - never a 403, so probing another user's run id learns nothing.
@@ -26,7 +26,7 @@ Workspaces and secrets are the second and third owned nouns after runs.
 
 `workspaces.owned_by` / `secrets.owned_by` hold the creating MEMBER's principal; `""` (every older row, and everything an admin writes) means **operator-owned**.
 
-- **Workspace CRUD/scan/build are owner-or-admin, not admin-only** (`getWorkspaceAuthorized`/`getWorkspaceReadable`, [`internal/api/helpers.go`](../../internal/api/helpers.go)).
+- **Workspace CRUD/scan/build are owner-or-admin, not admin-only** (`getWorkspaceForWrite`/`getWorkspaceForRead`, [`internal/api/helpers.go`](../../internal/api/helpers.go)).
   - Another member's owned workspace answers the **byte-identical 404** a missing id does.
   - An OPERATOR-owned workspace answers a member's mutation with a **403** — it is listable and readable by every member, so there is no existence to hide.
   - `GET /workspaces` returns the caller's own rows plus the operator-owned ones, never another member's.

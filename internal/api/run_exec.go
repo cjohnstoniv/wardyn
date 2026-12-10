@@ -93,7 +93,7 @@ func (s *Server) handleRunExec(w http.ResponseWriter, r *http.Request) {
 	var grant store.SupportGrant
 	viaSupport := false
 	if s.supportCaller(r.Context()) {
-		if run, ok = s.getRunAuthorizedBy(w, r, id, s.ownsRunOrAdmin); !ok {
+		if run, ok = s.getRunForAccess(w, r, id, s.ownsRunOrAdmin); !ok {
 			return
 		}
 		if principal := principalFromRequest(r); run.CreatedBy != principal {

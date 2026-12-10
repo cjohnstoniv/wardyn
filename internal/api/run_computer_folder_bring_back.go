@@ -56,7 +56,7 @@ func (s *Server) handleBringComputerFolderBack(w http.ResponseWriter, r *http.Re
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRun)
+	run, ok := s.getRunForAccess(w, r, id, s.ownsRun)
 	if !ok || s.adoptedRunDoorRefusal(r.Context(), run, "computer folder bring-back").write(s, w, r) {
 		return
 	}

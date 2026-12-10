@@ -422,7 +422,7 @@ func (s *recordTierStore) ListGroupDenyGrants(context.Context, string) ([]types.
 //
 // The second assertion is the one that settles it as a mistake rather than a
 // trade-off: the SAME tier is refused a plain GET of that workspace
-// (getWorkspaceReadable → ownsWorkspaceOrAdmin, deliberately isOperator). A
+// (getWorkspaceForRead → ownsWorkspaceOrAdmin, deliberately isOperator). A
 // surface that lets a principal launch a credentialed sandbox over a row they
 // are answered 404 for is not a considered delegation.
 func TestRecordWorkspaceIsSuperAdminOnly(t *testing.T) {

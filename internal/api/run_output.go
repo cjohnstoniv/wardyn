@@ -361,9 +361,9 @@ type runOutputResponse struct {
 // handleRunOutput serves GET /api/v1/runs/{id}/output?tail=N — owner or admin,
 // with GET /runs/{id}'s 404 for anyone else. The one other 404 is
 // run_output_erased, and it cannot leak existence: only a caller who may see
-// the run gets past getRunAuthorized, and the reason tells them what happened.
+// the run gets past getRunForInspectOrStop, and the reason tells them what happened.
 //
-// After getRunAuthorized the answer is, in order: erased (404); output off
+// After getRunForInspectOrStop the answer is, in order: erased (404); output off
 // (409); a final row, served on any replica with no manifest and no lease
 // (200); a live read of an uncovered run (503, ha-l2.0's refusal); a live
 // tail in this process (200); the live chunks another replica wrote (200); a pending row
@@ -381,7 +381,7 @@ func (s *Server) handleRunOutput(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrSponsorOrAdmin)
+	run, ok := s.getRunForAccess(w, r, id, s.ownsRunOrSponsorOrAdmin)
 	if !ok {
 		return
 	}

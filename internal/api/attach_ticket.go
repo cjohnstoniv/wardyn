@@ -173,7 +173,7 @@ func ticketActorFromContext(ctx context.Context) (ticketActor, bool) {
 //
 //	POST /api/v1/runs/{id}/attach/ticket
 //
-// Mounted INSIDE the humanOrAdminAuth group (getRunAuthorized), then narrowed to
+// Mounted INSIDE the humanOrAdminAuth group (getRunForInspectOrStop), then narrowed to
 // the owner (mayEnterRun): a run's OWNER may mint a ticket for their own run; a
 // super admin only for a run with no personal owner, and otherwise gets a 403
 // run_owner_only. A member who did not create this run gets the byte-identical
@@ -206,7 +206,7 @@ func (s *Server) handleAttachTicket(w http.ResponseWriter, r *http.Request) {
 	var grant store.SupportGrant
 	var asSponsor, asSupport bool
 	if s.supportCaller(r.Context()) {
-		if run, ok = s.getRunAuthorizedBy(w, r, id, s.ownsRunOrAdmin); !ok {
+		if run, ok = s.getRunForAccess(w, r, id, s.ownsRunOrAdmin); !ok {
 			return
 		}
 		if principal := principalFromRequest(r); run.CreatedBy != principal {

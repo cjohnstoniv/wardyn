@@ -239,7 +239,7 @@ func TestAttachWS_CrossOriginRefusalIsAudited(t *testing.T) {
 
 // TestAttachWS_CrossOriginIsRefusedBeforeTheStoreRead (V1-r2 lens-S2 S2-10).
 //
-// The origin check sat AFTER getRunOr404, the ticket re-check and the run-state
+// The origin check sat AFTER getRunUnchecked, the ticket re-check and the run-state
 // checks, so a cross-origin upgrade still cost a store read and could emit
 // authz.denied on its way to being refused for a different reason entirely. It
 // is a decision about the CALLER, not about the run: it belongs beside the other

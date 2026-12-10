@@ -77,7 +77,7 @@ func (s *Server) routes() chi.Router {
 			// as before and then refused with 403 for a signed-in member. Every route
 			// not named on one of them stays member-reachable, which is the tier
 			// line: a member may USE the product and reach their OWN runs
-			// (getRunAuthorized), while configuring the deployment and touching
+			// (getRunForInspectOrStop), while configuring the deployment and touching
 			// credential MATERIAL are admin acts.
 			//
 			// Maintenance hazard: With() SNAPSHOTS the group's middleware slice —
@@ -242,7 +242,7 @@ func (s *Server) routes() chi.Router {
 			r.Post("/runs/{id}/profile", s.handleSynthesizeProfile)
 
 			// Live-run evidence reads for the run-detail cockpit. All are OWNER-OR-ADMIN
-			// via getRunAuthorized (a foreign run 404s — no existence oracle), same gate
+			// via getRunForInspectOrStop (a foreign run 404s — no existence oracle), same gate
 			// as GET /runs/{id} above, and READ-ONLY: they mint nothing, open no new
 			// network path (invariant 3), and change no run state.
 			r.Get("/runs/{id}/files", s.handleRunFiles)
@@ -398,8 +398,8 @@ func (s *Server) routes() chi.Router {
 			// CRUD/scan/build routes are OWNER-OR-ADMIN rather than admin-only —
 			// a member creates workspaces they own (create stamps owned_by from
 			// the session) and may edit/delete/scan/build THEIR OWN. The check
-			// lives INSIDE each handler as getWorkspaceAuthorized (mutations) /
-			// getWorkspaceReadable (reads), exactly the way the /runs block does
+			// lives INSIDE each handler as getWorkspaceForWrite (mutations) /
+			// getWorkspaceForRead (reads), exactly the way the /runs block does
 			// owner-or-admin on the plain `r` group — no second middleware group,
 			// no chi.Walk matrix churn beyond the reclassification. An
 			// operator-owned workspace (owned_by='' — what an upgraded deployment's
@@ -417,7 +417,7 @@ func (s *Server) routes() chi.Router {
 			// credential material), requirements, reassign (user administration),
 			// env-as-code/write (writes the host) and RECORD stay operatorOnly.
 			// None of the three SEC routes carries an in-handler tier check —
-			// scopedWorkspaceWrite and getWorkspaceOr404 authorize nothing beyond
+			// scopedWorkspaceWrite and getWorkspaceUnchecked authorize nothing beyond
 			// existence — so for them the router IS the whole gate, and this is
 			// the only place the tier is decided.
 			//
@@ -438,7 +438,7 @@ func (s *Server) routes() chi.Router {
 			// to hold this line: handleAttachTicket's strict re-check refuses a
 			// security admin a PTY in a FOREIGN sandbox, and a run they launched
 			// themselves is not foreign. And the tier could not even READ the
-			// workspace it was recording — getWorkspaceReadable answers a
+			// workspace it was recording — getWorkspaceForRead answers a
 			// security admin 404 for a member-owned row — so the surface let them
 			// launch a credentialed sandbox over something they were refused a
 			// GET on.

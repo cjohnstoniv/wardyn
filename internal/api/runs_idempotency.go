@@ -220,7 +220,7 @@ func (s *Server) replayRunCreate(w http.ResponseWriter, r *http.Request, claim s
 		writeRunCreateKeyInFlight(w)
 		return
 	}
-	run, ok := s.getRunAuthorizedBy(w, r, claim.RunID, s.ownsRunOrAdmin)
+	run, ok := s.getRunForAccess(w, r, claim.RunID, s.ownsRunOrAdmin)
 	if !ok {
 		return
 	}

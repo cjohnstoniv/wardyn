@@ -89,7 +89,7 @@ func (s *Server) handleGetRunContainment(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrSponsorOrAdmin)
+	run, ok := s.getRunForAccess(w, r, id, s.ownsRunOrSponsorOrAdmin)
 	if !ok {
 		return
 	}

@@ -38,7 +38,7 @@ func (s *Server) handleMoveRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrSuperAdmin)
+	run, ok := s.getRunForAccess(w, r, id, s.ownsRunOrSuperAdmin)
 	if !ok || s.adoptedRunDoorRefusal(r.Context(), run, "move").write(s, w, r) {
 		return
 	}
@@ -86,7 +86,7 @@ func (s *Server) handleRunPlacements(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrSuperAdmin); !ok {
+	if _, ok := s.getRunForAccess(w, r, id, s.ownsRunOrSuperAdmin); !ok {
 		return
 	}
 	ms, isMoveStore := s.cfg.Store.(store.RunMoveStore)

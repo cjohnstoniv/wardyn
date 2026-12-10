@@ -299,7 +299,7 @@ func (s *Server) humanOrAdminAuth(next http.Handler) http.Handler {
 // ticket for any run — and refuses a signed-in MEMBER with 403 (see routes in
 // Server.Handler). Read routes are untouched, and so is launching a run: a
 // member uses the product, it just cannot configure it, hold credential
-// material, or reach another user's run (see getRunAuthorized elsewhere in this
+// material, or reach another user's run (see getRunForInspectOrStop elsewhere in this
 // package for the owner-or-admin tier that sits BETWEEN member and admin).
 //
 // The name predates Session.Role and is kept (rather than renamed to

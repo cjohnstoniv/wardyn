@@ -30,7 +30,7 @@ import (
 // recording.Handler (server.go's Mount call): a run's recording is
 // exactly as sensitive as its live PTY attach (it may show whatever the
 // agent's injected credentials left on screen), so it gets the SAME
-// ownership gate as getRunAuthorized — an admin, or the run's own creator,
+// ownership gate as getRunForInspectOrStop — an admin, or the run's own creator,
 // may read it. runIDPrefix is the cast key's run-id portion (Handler has
 // already enforced it equals the outer mount {id} before this ever runs); a
 // prefix that doesn't parse as a run id, or names no real run, is denied

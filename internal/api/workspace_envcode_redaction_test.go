@@ -44,7 +44,7 @@ func newEnvcodeRedirectServer(t *testing.T, ownedBy string) (*Server, string) {
 
 // GET /workspaces/{id}/env-as-code folds the operator's corporate
 // artifact-registry base URLs (site_config.egress_redirects[].to) into the
-// emitted per-ecosystem config, and the route was fed by getWorkspaceReadable —
+// emitted per-ecosystem config, and the route was fed by getWorkspaceForRead —
 // so any authenticated member reading an operator-owned workspace got
 // https://nexus.corp.internal/... back, 200, while GET /site-config answered
 // that same session 403. One disclosure class, two answers.

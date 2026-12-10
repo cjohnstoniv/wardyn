@@ -112,7 +112,7 @@ The amended D11, with the re-rulings on review findings F3, F6 and F7.
 |---|---|---|
 | Read: `GET /runs`, `GET /runs/{id}`, `/events`, `/output` | Always, while the current sponsor | `ownsRunOrSponsorOrAdmin`, on these routes only |
 | Kill: `POST /runs/{id}/kill` | Always, while the current sponsor | `ownsRunOrSponsorOrAdmin` |
-| Decide held egress or Azure DevOps approvals, download sandbox files, read grants, profile, resources, run tokens | Never; admins decide the holds | `ownsRunOrAdmin` and `getRunAuthorized` stay unchanged |
+| Decide held egress or Azure DevOps approvals, download sandbox files, read grants, profile, resources, run tokens | Never; admins decide the holds | `ownsRunOrAdmin` and `getRunForInspectOrStop` stay unchanged |
 | Attach: terminal or UI app | Only with an explicit `service_attach` grant, always through the run's doors | `mayEnterRun` gains a sponsor arm |
 | Attach over SSH | Never in 0.9 | `sshAuth` refuses, reason `run_owner_only` |
 

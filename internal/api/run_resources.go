@@ -213,7 +213,7 @@ func (s *Server) handleRunResources(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorized(w, r, id)
+	run, ok := s.getRunForInspectOrStop(w, r, id)
 	if !ok || windowsVMDoorRefusal(run, "resource usage").write(s, w, r) {
 		return
 	}

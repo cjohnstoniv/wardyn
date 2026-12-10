@@ -31,8 +31,8 @@ func (s *Server) handleListGrants(w http.ResponseWriter, r *http.Request) {
 	}
 	// Confirm the run exists AND is owned (or the caller is an admin) first, so
 	// an unknown OR foreign run behaves like GET /runs/{id} (404) rather than
-	// silently returning an empty array — see getRunAuthorized.
-	if _, ok := s.getRunAuthorized(w, r, id); !ok {
+	// silently returning an empty array — see getRunForInspectOrStop.
+	if _, ok := s.getRunForInspectOrStop(w, r, id); !ok {
 		return
 	}
 	page, ok := parseListPage(w, r, defaultListLimit)

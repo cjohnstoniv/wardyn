@@ -221,10 +221,10 @@ func (s *Server) writeSessionRunnerBoundRefusal(w http.ResponseWriter, r *http.R
 	return false
 }
 
-// sessionWorkspaceOr404 is the workspace a record or verify session runs over: false once it has written
-// getWorkspaceOr404's answer or writeSessionRunnerBoundRefusal's.
-func (s *Server) sessionWorkspaceOr404(w http.ResponseWriter, r *http.Request, id uuid.UUID) (types.Workspace, bool) {
-	ws, ok := s.getWorkspaceOr404(w, r, id)
+// sessionWorkspaceUnchecked is the workspace a record or verify session runs over: false once it has written
+// getWorkspaceUnchecked's answer or writeSessionRunnerBoundRefusal's.
+func (s *Server) sessionWorkspaceUnchecked(w http.ResponseWriter, r *http.Request, id uuid.UUID) (types.Workspace, bool) {
+	ws, ok := s.getWorkspaceUnchecked(w, r, id)
 	return ws, ok && !s.writeSessionRunnerBoundRefusal(w, r, ws)
 }
 

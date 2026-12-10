@@ -510,16 +510,16 @@ func (s *Server) runEventsOpening(r *http.Request) (*http.Request, func(), bool)
 	return r.WithContext(ctx), cancel, true
 }
 
-// runEventsOpeningRun is the read gate (getRunAuthorizedBy) of an event stream's opening. An issuer portal's
+// runEventsOpeningRun is the read gate (getRunForAccess) of an event stream's opening. An issuer portal's
 // stream reads its run itself, under the opening's bound: a run that does not exist is the read gate's own 404,
 // and a read that fails or runs out the retryable 503, never a 500.
 func (s *Server) runEventsOpeningRun(w http.ResponseWriter, r *http.Request, id uuid.UUID, issuer bool) (types.AgentRun, bool) {
 	if !issuer {
-		return s.getRunAuthorizedBy(w, r, id, s.ownsRunOrSponsorOrAdmin)
+		return s.getRunForAccess(w, r, id, s.ownsRunOrSponsorOrAdmin)
 	}
 	run, gone, ok := s.issuerOpeningRun(r.Context(), w, id, runEventsUnverifiableMsg)
 	if gone {
-		writeErrorReason(w, http.StatusNotFound, reasonRunNotFound, "run not found") // as getRunOr404 answers
+		writeErrorReason(w, http.StatusNotFound, reasonRunNotFound, "run not found") // as getRunUnchecked answers
 	}
 	if !ok || !s.authorizeLoadedRun(w, r, run, s.ownsRunOrSponsorOrAdmin) {
 		return types.AgentRun{}, false

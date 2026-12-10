@@ -155,7 +155,7 @@ func (s *Server) desktopSignInsRun(w http.ResponseWriter, r *http.Request, enter
 	if !ok {
 		return r, types.AgentRun{}, nil, none, nil, false
 	}
-	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrAdmin)
+	run, ok := s.getRunForAccess(w, r, id, s.ownsRunOrAdmin)
 	if !ok {
 		return r, run, nil, none, nil, false
 	}

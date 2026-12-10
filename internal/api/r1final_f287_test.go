@@ -12,7 +12,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// redactWorkspaceForRead reached 2 of the 4 routes getWorkspaceReadable
+// redactWorkspaceForRead reached 2 of the 4 routes getWorkspaceForRead
 // feeds. GET /workspaces/{id}/build answered a plain member with
 // {"image":"registry.corp.internal/base:1"} and GET /workspaces/{id}/env-as-code
 // with a Dockerfile whose first line was `FROM registry.corp.internal/base:1` —
@@ -39,7 +39,7 @@ func f287Sessions(t *testing.T) map[string]*http.Cookie {
 }
 
 // TestEveryReadableRouteProjectsTheAuthoredBaseImage is the consumer-set
-// sweep: NO route fed by getWorkspaceReadable may hand a non-full reader the
+// sweep: NO route fed by getWorkspaceForRead may hand a non-full reader the
 // operator's authored base image.
 func TestEveryReadableRouteProjectsTheAuthoredBaseImage(t *testing.T) {
 	// ticket: F287

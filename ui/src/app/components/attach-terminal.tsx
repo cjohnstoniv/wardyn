@@ -162,7 +162,7 @@ export const AttachTerminal = React.forwardRef<AttachTerminalHandle, AttachTermi
 ) {
   // Attach is owner-or-admin, not operator-only: the WS's cookie lane is
   // admin-only (ticketOrHumanAuth's fall-through), but the ticket lane
-  // (mintAttachTicket / getRunAuthorized, see http.go + attach_ticket.go) lets
+  // (mintAttachTicket / getRunForInspectOrStop, see http.go + attach_ticket.go) lets
   // a member hold a ticket for a run THEY created. Gating here, before either
   // lane is ever attempted, is the one chokepoint for every mount site (run
   // detail, the demo screen, …): no failed ticket POST, no WS handshake the

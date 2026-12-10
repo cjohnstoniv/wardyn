@@ -449,7 +449,7 @@ func (s *Server) handleScanWorkspace(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ws, ok := s.getWorkspaceAuthorized(w, r, id)
+	ws, ok := s.getWorkspaceForWrite(w, r, id)
 	if !ok {
 		return
 	}

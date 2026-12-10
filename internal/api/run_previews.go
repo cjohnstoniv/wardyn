@@ -298,7 +298,7 @@ func (s *Server) handleListRunPreviews(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorized(w, r, id)
+	run, ok := s.getRunForInspectOrStop(w, r, id)
 	if !ok {
 		return
 	}
@@ -429,7 +429,7 @@ func (s *Server) handleDeleteRunPreview(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorized(w, r, id)
+	run, ok := s.getRunForInspectOrStop(w, r, id)
 	if !ok {
 		return
 	}
@@ -507,7 +507,7 @@ func (s *Server) handleRunPreviewTicket(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	run, ok := s.getRunOr404(w, r, id)
+	run, ok := s.getRunUnchecked(w, r, id)
 	if !ok {
 		return
 	}

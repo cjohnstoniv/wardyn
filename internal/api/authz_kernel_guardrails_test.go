@@ -36,8 +36,8 @@ import (
 // entityGateFuncs maps each routeEntity to the (*Server) methods that decide
 // ownership for it today (design 4.4 row I11). The set may only grow.
 var entityGateFuncs = map[routeEntity][]string{
-	entityRun:       {"ownsRunOrAdmin", "ownsRunOrSuperAdmin", "getRunAuthorized", "getRunAuthorizedBy", "recordingReader"},
-	entityWorkspace: {"ownsWorkspaceOrAdmin", "ownsWorkspaceOrSecurityAdmin", "getWorkspaceAuthorized", "denyForeignWorkspace"},
+	entityRun:       {"ownsRunOrAdmin", "ownsRunOrSuperAdmin", "getRunForInspectOrStop", "getRunForAccess", "recordingReader"},
+	entityWorkspace: {"ownsWorkspaceOrAdmin", "ownsWorkspaceOrSecurityAdmin", "getWorkspaceForWrite", "denyForeignWorkspace"},
 	entityApproval:  {"authorizeUserDecision", "ownsRunOrAdmin"},
 	entityComponent: {"ownsComponent"},
 }
@@ -96,7 +96,7 @@ func leafHandlers(t *testing.T) map[string]string {
 
 // serverCallSets maps every (*Server) method's name to the names of every
 // OTHER (*Server) method it references — called directly, or passed by value
-// (getRunAuthorizedBy(w, r, id, s.ownsRunOrSuperAdmin) passes one as an
+// (getRunForAccess(w, r, id, s.ownsRunOrSuperAdmin) passes one as an
 // argument) — anywhere in its body. Scoped to receiver "s", the same
 // convention preflight_launch_gate_parity_test.go's serverMethodName already
 // uses: it is what makes the scan collision-free (capBatch's OWN decide/allowed

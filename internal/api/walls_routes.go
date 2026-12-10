@@ -44,7 +44,7 @@ func (s *Server) handleRunWallsStub(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrAdmin); !ok {
+	if _, ok := s.getRunForAccess(w, r, id, s.ownsRunOrAdmin); !ok {
 		return
 	}
 	writeErrorReason(w, http.StatusNotImplemented, reasonWallsViewUnavailable, "this Walls view route is not available on this server yet")
@@ -55,7 +55,7 @@ func (s *Server) handleRunWallsStreamStub(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	if _, ok := s.getRunAuthorizedBy(w, r, id, s.wallsRunReadable); !ok {
+	if _, ok := s.getRunForAccess(w, r, id, s.wallsRunReadable); !ok {
 		return
 	}
 	writeErrorReason(w, http.StatusNotImplemented, reasonWallsViewUnavailable, "this Walls view route is not available on this server yet")

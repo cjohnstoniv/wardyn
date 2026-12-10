@@ -140,7 +140,7 @@ wardyn workspace build <workspace-id> --refresh
 ```
 
 - The API form is `POST /api/v1/workspaces/{id}/build` with `{"refresh": true}`; an empty body or `{}` is the plain build, and any other field is `400` (`readBuildRefresh`).
-- Who: the workspace owner or an admin (`getWorkspaceAuthorized`), with the same provider and credential checks as a plain build. Anyone else gets the answer a plain build gives.
+- Who: the workspace owner or an admin (`getWorkspaceForWrite`), with the same provider and credential checks as a plain build. Anyone else gets the answer a plain build gives.
 - It answers `202` with `building`; read the outcome with `--status` or `GET …/build`. The SDK has `BuildWorkspace` and `GetWorkspaceBuild`.
 
 | Lane | What a refresh does |

@@ -318,7 +318,7 @@ func (s *Server) handleRecordWorkspace(w http.ResponseWriter, r *http.Request) {
 	if !decodeStrict(w, r, &req) {
 		return
 	}
-	ws, ok := s.sessionWorkspaceOr404(w, r, id)
+	ws, ok := s.sessionWorkspaceUnchecked(w, r, id)
 	if !ok {
 		return
 	}
@@ -797,7 +797,7 @@ func (s *Server) handlePromoteRecordEgress(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
-	ws, ok := s.getWorkspaceOr404(w, r, id)
+	ws, ok := s.getWorkspaceUnchecked(w, r, id)
 	if !ok {
 		return
 	}

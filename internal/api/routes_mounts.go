@@ -17,7 +17,7 @@ import (
 func (s *Server) mountRecordingRoutes(r chi.Router) {
 	// Recording replay: GET /api/v1/runs/{id}/recording/{id}. Owner-or-admin:
 	// recordingAuthorizer is the SAME ownership rule
-	// getRunAuthorized enforces, applied INSIDE the handler (the outer {id}
+	// getRunForInspectOrStop enforces, applied INSIDE the handler (the outer {id}
 	// here only selects a chi sub-route, so the authorization decision
 	// belongs to the mounted handler, not this registration).
 	if s.cfg.RecordingStore != nil {

@@ -166,7 +166,7 @@ export interface ApprovalRequest {
 // operator's own ceiling). Both callers (approvals.tsx, run-detail.tsx) already
 // only ever render rows the caller owns (the list itself is server-scoped —
 // see handleListApprovals's creator-pager branch / a run-detail page's
-// getRunAuthorized gate), so ownership is a precondition of the row existing
+// getRunForInspectOrStop gate), so ownership is a precondition of the row existing
 // at all, not something this predicate needs to re-check. It does NOT know the
 // egress_host capability: when an admin withholds that grant the server refuses
 // a member's egress_domain decision with capability_egress_host, and the strip

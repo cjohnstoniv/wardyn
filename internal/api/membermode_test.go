@@ -375,10 +375,10 @@ func TestMemberMode_AuditRowsNameTheAdmin(t *testing.T) {
 		name, method, path string
 	}{
 		// DELETE /workspaces/{id} is classOwner, so it passes the middleware and
-		// the refusal is raised INSIDE the handler by getWorkspaceAuthorized —
+		// the refusal is raised INSIDE the handler by getWorkspaceForWrite —
 		// which is the point. (PUT /requirements would 403 at requireOperator
 		// and prove nothing about the twin.)
-		{"getWorkspaceAuthorized (operator-owned workspace)", http.MethodDelete, "/api/v1/workspaces/" + memberModeOperatorWS},
+		{"getWorkspaceForWrite (operator-owned workspace)", http.MethodDelete, "/api/v1/workspaces/" + memberModeOperatorWS},
 		{"secrets ?owner= gate", http.MethodGet, "/api/v1/secrets?owner=somebody-else"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

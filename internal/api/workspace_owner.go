@@ -26,7 +26,7 @@ import (
 // in here — deliberately, because that refusal is written before any lookup
 // and is therefore a CONSTANT 403 for every id a member can name: existing,
 // foreign, own, or invented. That is strictly blinder than the
-// getWorkspaceAuthorized 404/403 split the owner-or-admin routes use, where
+// getWorkspaceForWrite 404/403 split the owner-or-admin routes use, where
 // the status necessarily varies with what the caller may already see. Owning a
 // workspace does not let a member disown it, so there is no owner tier here at
 // all.
@@ -50,7 +50,7 @@ func (s *Server) handleReassignWorkspace(w http.ResponseWriter, r *http.Request)
 	}
 	// Read first: from_owner is the whole point of the audit row, and the
 	// scoped write below overwrites it.
-	ws, ok := s.getWorkspaceOr404(w, r, id)
+	ws, ok := s.getWorkspaceUnchecked(w, r, id)
 	if !ok {
 		return
 	}

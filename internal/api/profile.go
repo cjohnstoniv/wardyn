@@ -56,9 +56,9 @@ func (s *Server) handleSynthesizeProfile(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	// Owner-or-admin (getRunAuthorized): a member synthesizing a profile from a
+	// Owner-or-admin (getRunForInspectOrStop): a member synthesizing a profile from a
 	// run they did not create gets the same 404 a missing run would.
-	run, ok := s.getRunAuthorized(w, r, id)
+	run, ok := s.getRunForInspectOrStop(w, r, id)
 	if !ok {
 		return
 	}
