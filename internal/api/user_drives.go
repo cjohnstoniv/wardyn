@@ -1,39 +1,18 @@
 // Copyright 2025 The Wardyn Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// User-drive CRUD (migration 0054): the admin-facing surface over
-// user_drives + user_drive_grants — the storage an admin registers and the rows
-// allocating one to a user, a group, or everyone.
-//
-// Modeled on governance.go, deliberately and almost line for line: one read
-// that shows the whole picture, small validated writes, an audit event per
-// write, and the ON DELETE RESTRICT surfaced as a 409. The two tables answer
-// the same shape of question about the same subject vocabulary, so a reader who
-// has understood one has understood this one — and the two cannot drift on the
-// thing that matters, which is what "who" means.
-//
-// Two things are specific to this table, and neither is optional:
-//
-//  1. The env ceiling. A host_path drive's host_root is authored HERE, in the
-//     database, and then bound into OTHER PEOPLE's sandboxes. So the write
-//     boundary composes two checks: types.ValidateUserDrive for the row's shape
-//     and runner.UserDriveHostRootCheck for the deployment's operator/MDM-set
-//     ceiling over it. A deployment that sets no roots can author no host_path
-//     drive at all — an admin cannot widen the ceiling from inside the product.
-//
-//  2. A new grant is enabled. The store writes UserDriveGrant.Enabled verbatim,
-//     so a zero-valued grant is a PAUSED one. `enabled` therefore decodes as a
-//     *bool defaulting true here, at the request boundary, which is the only
-//     place that can tell "the client said false" from "the client said
-//     nothing" — see userDriveGrantRequest.Enabled.
-//
-// Three routes stay super-only: the ones that write a host path (host_root) or
-// a cluster storage class — creating, updating, and removing the drive itself.
-// The other three — granting an allocation, revoking one, and previewing whose
-// drive resolves — moved to securityOps in 0.8 (issue #168): none of the three
-// names a host path. The list is securityOps too (0.10, issue #2827), READ-ONLY,
-// with host_root and storage_class withheld from a security admin. The tier argument for each route is
-// written at the mountUserDriveRoutes call that decides it (routes.go).
+// User-drive CRUD: the admin-facing surface over user_drives + user_drive_grants, the storage an admin registers
+// and the rows allocating one to a user, a group, or everyone. Modeled on governance.go, deliberately and almost line
+// for line (one read for the whole picture, small validated writes, an audit event per write, ON DELETE RESTRICT as a
+// 409), so the two cannot drift on what "who" means.
+// Three routes stay super-only: the ones that write a host path (host_root) or a cluster storage class. Granting,
+// revoking and previewing moved to securityOps (issue #168); the list is securityOps too (issue #2827), READ-ONLY,
+// with host_root and storage_class withheld. The tier argument is written at the mountUserDriveRoutes call (routes.go).
+// Two things are specific to this table:
+//  1. The env ceiling. A host_path drive's host_root is authored HERE and then bound into OTHER PEOPLE's sandboxes, so
+//     the write boundary adds runner.UserDriveHostRootCheck: a deployment that sets no roots can author no host_path drive.
+//  2. A new grant is enabled. The store writes UserDriveGrant.Enabled verbatim, so a zero value is a PAUSED grant;
+//     `enabled` decodes as a *bool defaulting true at the request boundary (userDriveGrantRequest.Enabled).
 package api
 
 import (
@@ -52,26 +31,14 @@ import (
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
-// mountUserDriveRoutes registers the /drives family — SEVEN routes split
-// across two admin tiers. Three write a HOST PATH (host_root) or a cluster
-// storage class and stay on operatorOnly (SUPER): creating, updating, and
-// removing the drive itself. The list is on securityOps, with those two fields
-// withheld from a caller who is not a super admin. The other three — granting an
-// allocation, revoking one, and previewing whose drive resolves — sit on
-// securityOps: a security admin already reaches drives through the
-// DenyUserDrive door on a governance profile, and none of the three names a
-// host path.
-//
-// The parameters are spelled `operatorOnly`/`securityOps` because those are
-// the groups routes.go hands them and the tier each route sits on; which
-// group a route lives in is decided at the call site, never by a parameter's
-// name, and authz_test.go's chi.Walk matrix is what enforces the
-// classification.
-//
-// Registered UNCONDITIONALLY, with no `if s.cfg.Store != nil` arm: a route that
-// appears only on some deployments is a route the authorization matrix has to
-// arrange for, and the every-conditional-route-mounted doctrine exists so it
-// never has to.
+// mountUserDriveRoutes registers the /drives family: SEVEN routes split across two admin tiers. Creating,
+// updating and removing the drive itself write a HOST PATH (host_root) or a cluster storage class and stay on
+// operatorOnly (SUPER). The list is on securityOps with those two fields withheld from a caller who is not a super
+// admin, and granting, revoking and previewing are securityOps too: none names a host path. The parameters are
+// spelled `operatorOnly`/`securityOps` because those are the groups routes.go hands them, but which group a route
+// lives in is decided at the call site, never by a parameter's name; authz_test.go's chi.Walk matrix enforces it.
+// Registered UNCONDITIONALLY, with no `if s.cfg.Store != nil` arm: a conditionally mounted route is one the
+// authorization matrix has to arrange for.
 func (s *Server) mountUserDriveRoutes(operatorOnly, securityOps chi.Router) {
 	securityOps.Get("/drives", s.handleGetUserDrives)
 	operatorOnly.Post("/drives", s.handleCreateUserDrive)
@@ -87,47 +54,18 @@ func (s *Server) mountUserDriveRoutes(operatorOnly, securityOps chi.Router) {
 
 // GET /drives
 
-// userDrivesResponse is GET /drives's body: the whole Drives screen in ONE
-// call, the same "one read shows the picture" shape GET /governance takes.
-//
-// The two lists are separate rather than nested for the reason governance's
-// are: a grant's whole meaning is WHICH drive it points at, and nesting drives
-// under grants would duplicate a drive per allocation while hiding an
-// un-allocated one entirely — which is exactly the state ("allocated to
-// nobody") the admin surface has to be able to show.
-//
-// The two scalars are the DEPLOYMENT facts the console cannot derive and would
-// otherwise guess at:
-//
-//   - HostRootsConfigured says whether a host_path drive can be authored on
-//     this deployment AT ALL, so the backend picker can disable `host_path`
-//     with the reason rather than offering an option whose every save 422s. It
-//     is a BOOLEAN, never the roots themselves: the console needs to know that
-//     a ceiling exists, not where the operator's filesystem is laid out.
-//
-//     It is not len(roots) > 0, and that was the bug it was named after. Three
-//     configured values are DEAD ceilings — "/" (withinAnyRoot matches `real ==
-//     root` or `real` under `root + "/"`, and no cleaned absolute path begins
-//     "//", so a root of "/" matches nothing), a root under a denied bind
-//     prefix (/dev/shm, /var/run/…, a relocated docker data-root), and a root
-//     that does not resolve on this host. ParseUserDriveHostRoots warns about
-//     the first two at boot, and every one of them still counted as
-//     "configured": the console then OFFERED host_path and the save 422'd,
-//     which is the exact outcome this field exists to prevent. Asked instead
-//     through userDriveHostRootsUsableWithin, which is the write boundary's OWN
-//     predicate rather than a second copy of the dead-root rules.
-//
-//   - RunnerTarget is which substrate this deployment dispatches to, so the
-//     picker can offer the two backends that can actually mount here instead of
-//     letting an admin author a k8s drive on a Docker install and learn about it
-//     from a 400.
-//
-//   - Disabled is the ORG SWITCH (storage.user_drive.disabled on the providers
-//     block), so the screen can say "this install offers no drives" ABOVE a
-//     table it still renders: everything here is kept when the switch is off,
-//     and nothing mounts. It is not the per-profile door — that one is a
-//     member's, answered per principal on /me — and it is not derived from the
-//     rows, which is exactly why the console cannot compute it.
+// userDrivesResponse is GET /drives's body: the whole Drives screen in ONE call, as GET /governance does. The two
+// lists are separate rather than nested: a grant's meaning is WHICH drive it points at, and nesting would duplicate
+// a drive per allocation while hiding an un-allocated one. The two scalars are DEPLOYMENT facts the console cannot
+// derive:
+//   - HostRootsConfigured says whether a host_path drive can be authored here AT ALL, so the picker disables
+//     `host_path` with the reason. A BOOLEAN, never the roots. It is not len(roots) > 0: a root of "/", a root
+//     under a denied bind prefix and a root that does not resolve are DEAD ceilings that still counted as
+//     "configured", so the console offered host_path and the save 422'd. It asks userDriveHostRootsUsableWithin,
+//     the write boundary's OWN predicate.
+//   - RunnerTarget is which substrate this deployment dispatches to, so the picker offers only backends that mount here.
+//   - Disabled is the ORG SWITCH (storage.user_drive.disabled), so the screen can say "this install offers no drives"
+//     above a table it still renders. Not the per-profile door, and not derivable from the rows.
 type userDrivesResponse struct {
 	Drives              []types.UserDriveListItem `json:"drives"`
 	Grants              []types.UserDriveGrant    `json:"grants"`
@@ -150,31 +88,15 @@ type userDrivesResponse struct {
 	GrantTotal int `json:"grant_total"`
 }
 
-// handleGetUserDrives returns the whole drives picture: every drive, and a
-// BOUNDED page of the allocations. securityOps (routes.go), with host fields
-// withheld from a caller who is not a super admin.
-//
-// The two reads have different costs and only one needed fixing. ListUserDrives
-// is an index-only scan over user_drive_grants_drive_id_idx and stays whole —
-// there are as many drives as an admin chose to register, and any correct
-// per-drive count has to touch those index entries anyway. The GRANT list is
-// the one that grows with HEADCOUNT: one row per subject, two subjects per
-// person, and an ORDER BY with no index to serve it, so unbounded it sorted
-// every allocation in the deployment on every load of one admin screen —
-// measured at 50,000 allocations as a 5.5 MB on-disk external merge and a ~15 MB
-// body. Bounded, the same query is a top-N heapsort in 301 kB.
-//
-// The default is maxListLimit, NOT defaultListLimit, and the difference is
-// whether this change can take rows away from anyone. A deployment with 1,000
-// allocations or fewer gets a byte-identical answer to the one it got before;
-// past that the page is capped and says so, where the old behaviour shipped
-// 50,000 rows into a table the browser renders unvirtualised. A smaller ?limit
-// is honoured, a larger one clamps — the same rule every other list obeys.
-//
-// GrantTotal is free rather than a second COUNT: every grant's drive_id is an FK
-// to a drive, so the per-drive counts in Drives sum to the number of grants that
-// exist, and X-Wardyn-Truncated is the same header servePage sets, so a client
-// that already understands one paged list understands this one.
+// handleGetUserDrives returns the whole drives picture: every drive, and a BOUNDED page of the allocations.
+// securityOps (routes.go), with host fields withheld from a caller who is not a super admin.
+// ListUserDrives is an index-only scan and stays whole. The GRANT list grows with HEADCOUNT (two subjects per
+// person, no index serving its ORDER BY), so unbounded it sorted every allocation on every load of one admin screen
+// (a 5.5 MB external merge and a ~15 MB body at 50,000 allocations). The default is maxListLimit, NOT
+// defaultListLimit, so a deployment with 1,000 allocations or fewer gets a byte-identical answer; past that the page
+// is capped and says so. A smaller ?limit is honoured, a larger one clamps. GrantTotal is free: every grant's
+// drive_id is an FK, so the per-drive counts sum to the grants that exist; X-Wardyn-Truncated is the header
+// servePage sets.
 func (s *Server) handleGetUserDrives(w http.ResponseWriter, r *http.Request) {
 	page, ok := parseListPage(w, r, maxListLimit)
 	if !ok {
@@ -292,28 +214,16 @@ func (s *Server) userDriveProvider(ctx context.Context) (types.UserDriveProvider
 	return *sc.WorkspaceProviders.Storage.UserDrive, nil
 }
 
-// userDriveWriteRefusal is the ORG SWITCH and then the PROVIDER CEILING, in that
-// order, for an admin write carrying sizeMiB. It returns the status and message
-// the caller answers with, or (0, "") when the write may proceed.
-//
-// The switch is first because the two answer different questions and only one of
-// them is about the number: with drives off there is nothing for a ceiling to
-// bound. The per-profile DenyUserDrive door is not asked here at all — it is a
-// MEMBER's door, keyed on a principal these routes do not have.
-//
-// A zero ceiling is no ceiling, and a zero size is "unset" on both a drive row
-// and a grant override (the fold in newResolvedDrive), so neither can be refused
-// by a comparison.
-//
-// A 422, never a 400: the body is well-formed and it is the deployment that has
-// nowhere to put it — decodeUserDriveRequest's own gate rule. And the CEILING is
-// the PROVIDER's only: a grant naming a group or everyone has no single
-// principal, so the per-principal governance ceiling cannot be resolved here at
-// all (it is clamped at resolve, newResolvedDrive).
-// Three distinct causes (#656 slice 2 review round: they used to share one
-// reason, user_drive_size_refused) — a site-config read failure, the org
-// switch (shares driveRefusalDrivesDisabled with the launch-time door: same
-// cause), and the ceiling itself.
+// userDriveWriteRefusal is the ORG SWITCH and then the PROVIDER CEILING, in that order, for an admin write carrying
+// sizeMiB. It returns the status and message the caller answers with, or (0, "") when the write may proceed.
+// The switch is first because with drives off there is nothing for a ceiling to bound. The per-profile
+// DenyUserDrive door is not asked: it is a MEMBER's door, keyed on a principal these routes do not have. A zero
+// ceiling is no ceiling, and a zero size is "unset" on a drive row and a grant override, so neither can be refused
+// by a comparison. A 422, never a 400: the body is well-formed and the deployment has nowhere to put it. The
+// CEILING is the PROVIDER's only: a grant naming a group or everyone has no single principal, so the
+// per-principal governance ceiling is clamped at resolve (newResolvedDrive). Three distinct causes keep their own
+// reason: a site-config read failure, the org switch (driveRefusalDrivesDisabled, shared with the launch door),
+// and the ceiling itself.
 func (s *Server) userDriveWriteRefusal(ctx context.Context, sizeMiB int) (status int, reason, msg string) {
 	provider, err := s.userDriveProvider(ctx)
 	if err != nil {
@@ -339,28 +249,16 @@ func (s *Server) userDriveWriteRefusal(ctx context.Context, sizeMiB int) (status
 // time); the full field documentation lives there.
 type userDriveRequest = client.DriveRequest
 
-// decodeUserDriveRequest decodes, normalizes and validates a drive write body,
-// returning the HTTP status and message the caller answers with (0, "" on
-// success) and the validated row.
-//
-// Four gates in order, and the order is the argument:
-//
-//  1. Strict decoding (decodeStrictMsg, which is also where the 1 MiB body cap
-//     rides — an unknown field is a typo that must not silently widen
-//     behaviour, the LoadPolicySpec discipline). readCappedBody is deliberately
-//     NOT used: it hands back raw bytes, and unmarshalling those would lose
-//     DisallowUnknownFields, which is the half of the cap that matters here.
-//  2. types.ValidateUserDrive — the row's SHAPE, including the backend-vs-
-//     RunnerTarget match, which is a 400 because it is a statement about the
-//     request that no deployment state can make true.
-//  3. The ENV CEILING over host_root — a 422, because the request is
-//     well-formed and it is the DEPLOYMENT that cannot accept it. The
-//     distinction is the one denyUserRunQuota draws: a 400 says "you wrote
-//     this wrong", a 422 says "there is nothing here to write it into".
-//  4. NESTING against the other stored host_path roots (driveHostRootNesting)
-//     — a 422 for the same reason as 3, and LAST because it is the only gate
-//     that reads the database: a row that is malformed or outside the ceiling
-//     must be refused without a store round-trip.
+// decodeUserDriveRequest decodes, normalizes and validates a drive write body, returning the HTTP status and
+// message the caller answers with (0, "" on success) and the validated row. Four gates in order:
+//  1. Strict decoding (decodeStrictMsg, which also carries the 1 MiB body cap): an unknown field is a typo that must
+//     not silently widen behaviour. readCappedBody is NOT used: raw bytes would lose DisallowUnknownFields.
+//  2. types.ValidateUserDrive, the row's SHAPE including the backend-vs-RunnerTarget match: a 400, because it is a
+//     statement about the request that no deployment state can make true.
+//  3. The ENV CEILING over host_root: a 422, because the request is well-formed and the DEPLOYMENT cannot accept
+//     it (denyUserRunQuota's distinction: a 400 says "you wrote this wrong", a 422 "nothing here to write it into").
+//  4. NESTING against the other stored host_path roots (driveHostRootNesting): a 422 as in 3, and LAST because it
+//     is the only gate that reads the database, so a malformed row is refused without a store round-trip.
 func (s *Server) decodeUserDriveRequest(w http.ResponseWriter, r *http.Request, id uuid.UUID) (d types.UserDrive, code int, reason, msg string) {
 	var req userDriveRequest
 	if msg := decodeStrictMsg(w, r, &req); msg != "" {
@@ -441,24 +339,13 @@ func (s *Server) writeUserDrive(w http.ResponseWriter, r *http.Request, id uuid.
 	if portalDriveEditRefused(w, err) {
 		return
 	}
-	// The three 409s are three because they have three remedies. All
-	// of them wrap store.ErrConflict, so the STATUS is already right and the
-	// SENTENCE is what must differ: collapsing the two arms below into "a user
-	// drive named %q already exists" would be wrong for a name that is free. An
-	// admin told that goes looking for a row that is not there, which is a worse
-	// outcome than a vague refusal: it is a confident wrong direction.
-	//
-	// Order: the two specific arms precede the UNIQUE(name) one because both
-	// WRAP it. They are disjoint, so their order relative to each other does not
-	// matter. store.ErrDriveHomeNamespaceConflict's own doc says it exists so
-	// "the ONE caller that writes the sentence can tell this refusal apart"; this
-	// is that caller.
-	// The race the guard below could not see, refused by the writing statement
-	// under the drive's row lock: the drive looked unallocated when the gate read
-	// it and somebody was allocated it before the write landed. Re-sending is the
-	// whole remedy — the guard then meets the allocation on its own read and says
-	// what re-homing would cost, which is the sentence that was owed in the first
-	// place.
+	// The three 409s are three because they have three remedies. All wrap store.ErrConflict, so the STATUS is
+	// already right and the SENTENCE must differ: "a user drive named %q already exists" for a name that is free
+	// sends an admin looking for a row that is not there. The two specific arms precede the UNIQUE(name) one because
+	// both WRAP it; they are disjoint, so their relative order does not matter.
+	// The race the guard below could not see is refused by the writing statement under the drive's row lock: the drive
+	// looked unallocated when the gate read it and was allocated before the write landed. Re-sending is the whole
+	// remedy, since the guard then meets the allocation on its own read.
 	if errors.Is(err, store.ErrDriveAllocated) {
 		writeErrorReason(w, http.StatusConflict, reasonUserDriveAllocatedConflict, "somebody was allocated this drive while you were editing it, and this change "+
 			"re-homes them: their next run would mount a different object and the one holding their work would be left "+
@@ -518,40 +405,17 @@ func (s *Server) handleUpdateUserDrive(w http.ResponseWriter, r *http.Request) {
 	s.writeUserDrive(w, r, id, http.StatusOK)
 }
 
-// driveIdentityFields lists the identity-affecting differences between a stored
-// drive and the one a PUT would replace it with.
-//
-// The five columns are the ones every allocated person's STORAGE OBJECT is
-// derived from (types.DriveObjectName over the drive and the home its template
-// yields). Changing one does not edit a drive: it points every allocation at a
-// DIFFERENT object, all at once, and leaves the old ones behind with nothing in
-// the product naming them.
-//
-//   - backend — a host_path → docker_volume flip moves everyone off their NAS
-//     home onto a fresh, empty volume.
-//   - home_template — sub → hash re-derives every home; the old objects survive
-//     and are findable only by the wardyn.drive label.
-//   - host_root — the same home names, bound against a different tree, from the
-//     next run onward.
-//   - name — BOTH minted object names carry the drive slug
-//     (`wardyn-drive-<drive-slug>-<home>`), so a rename re-homes a Docker volume
-//     exactly as it re-homes a Kubernetes claim — UNLESS the drive is on
-//     object_scheme "id", where the name plays no part in the minted object at
-//     all and a rename re-homes nobody (driveNameMovesTheObject asks
-//     DriveObjectName, so it already knows this).
-//   - object_scheme — the OTHER half of the same name (types.DriveObjectID
-//     instead of the slug), so a claimed flip is exactly as identity-affecting
-//     as a renamed slug would be. See driveObjectSchemeMoves for why this one
-//     column is compared differently from the other four.
-//
-// The name is compared through the fold, not raw. driveSlug collapses case and
-// punctuation, so "Corp NAS" and "  Corp   NAS! " are one slug and name one
-// object: a raw comparison would refuse a cosmetic edit that re-homes nobody,
-// and an admin refused for a typo fix learns to send ?confirm=rehome by reflex —
-// which is how a confirmation stops meaning anything. The message still prints
-// the names an admin typed, because that is what they need to see.
-//
-// Stable order, so the same edit reads the same way twice.
+// driveIdentityFields lists the identity-affecting differences between a stored drive and the one a PUT would
+// replace it with, in a stable order. The name is compared through the fold, not raw (driveSlug collapses case and
+// punctuation), so a cosmetic edit that re-homes nobody is not refused. The five columns are the ones every allocated
+// person's STORAGE OBJECT is derived from (types.DriveObjectName): changing one points every allocation at a DIFFERENT
+// object at once and leaves the old ones behind with nothing in the product naming them.
+//   - backend: a host_path -> docker_volume flip moves everyone onto a fresh, empty volume.
+//   - home_template: sub -> hash re-derives every home; the old objects are findable only by the wardyn.drive label.
+//   - host_root: the same home names, bound against a different tree.
+//   - name: both minted object names carry the drive slug, so a rename re-homes, UNLESS the drive is on
+//     object_scheme "id" (driveNameMovesTheObject asks DriveObjectName).
+//   - object_scheme: the other half of the name; see driveObjectSchemeMoves for why it is compared differently.
 func driveIdentityFields(before, after types.UserDrive) []string {
 	var out []string
 	for _, f := range []struct {
@@ -584,61 +448,18 @@ func driveIdentityFields(before, after types.UserDrive) []string {
 // for the sake of a flag.
 const driveRehomeConfirm = "rehome"
 
-// driveRehomeGuard refuses an identity-affecting PUT on a drive that already has
-// ALLOCATIONS, unless the request carries ?confirm=rehome. It returns (0, "")
-// when the write may proceed, and rehomed=true when it proceeded BECAUSE the
-// caller confirmed — the one bit `drive.write` needs to tell a cosmetic edit
-// from one that moved somebody's storage.
-//
-// Why a door and not a warning. UpsertUserDrive writes every column in place, so
-// before this gate a PUT changing `home_template` on a drive with forty grants
-// answered 200 and re-homed forty people silently: their next run mounts a
-// different object, the one holding their work is orphaned, and nothing in the
-// product points at it any more. That is the class of act handleDeleteUserDrive
-// already refuses to perform quietly (ON DELETE RESTRICT), and it earns the same
-// status — a 409 is "the state of this resource makes that unsafe", which is
-// exactly the claim.
-//
-// Why a confirmation and not a refusal. Re-homing is sometimes precisely what an
-// admin means — a share re-mounted at a new root, a directory convention that
-// changed — and delete-and-recreate is not open to them while the FK RESTRICTs.
-// So the gate names both halves an admin needs in order to decide: WHAT changes,
-// and HOW MANY allocations it moves.
-//
-// An unallocated drive meets nothing. With no grants nothing is re-homed, which
-// is the state these fields are corrected in most often — a row authored a
-// minute ago.
-//
-// One store read in this gate — not one on the write path. It is ListUserDrives
-// because that read carries the existing row AND its grant count together, where
-// a GetUserDrive plus a grant scan would be two reads for one question; but on a
-// host_path write driveHostRootNesting has already listed, so that path costs
-// two. Kept as two rather than threaded through both gates from writeUserDrive:
-// a gate that takes its rows as an argument fails closed only while every caller
-// remembers to read them, and these two run on different conditions (nesting on
-// host_path alone, this one on every write). The cost is a handful of list reads
-// across a deployment's lifetime, on the query the console already issues on
-// every visit to the screen.
-//
-// A read that FAILS is a 500 and never "no grants": a list that could not answer
-// cannot say a drive is unallocated, and treating it as unallocated is how a
-// gate silently stops biting on exactly the deployment whose database is
-// unhappy — the ordering rule driveHostRootNesting states for the same reason.
-//
-// The read-to-write gap is closed in the store, and the fourth return is how.
-// A read followed by an UNCONDITIONAL UpsertUserDrive would leave a race: a
-// grant created after the list and before the write would be re-homed
-// silently. refuseIfAllocated carries the
-// decision this gate makes on a read into the writing statement, which applies
-// the write only while the drive is still unallocated and otherwise refuses it
-// (store.ErrDriveAllocated) — asserted there under a row lock, because the
-// predicate on its own would only narrow the window, not remove it. The
-// RULE stays here, where the request that asked for it is; only the precondition
-// travels. handleDeleteUserDrive's 409 is still enforced by a constraint rather
-// than by a statement, and that remains the stronger of the two.
-// Two distinct causes (#656 slice 2 review round: they used to share
-// user_drive_rehome_invalid) — a store read failure, and the guard actually
-// refusing an unconfirmed identity-field change on an allocated drive.
+// driveRehomeGuard refuses an identity-affecting PUT on a drive that already has ALLOCATIONS, unless the request
+// carries ?confirm=rehome. It returns (0, "") when the write may proceed, and rehomed=true when it proceeded BECAUSE
+// the caller confirmed: the one bit `drive.write` needs to tell a cosmetic edit from one that moved somebody's storage.
+// A door, not a warning: UpsertUserDrive writes every column in place, so a PUT changing `home_template` on a drive
+// with forty grants used to re-home forty people silently and orphan their work; the 409 matches handleDeleteUserDrive's
+// ON DELETE RESTRICT. A confirmation, not a refusal: delete-and-recreate is closed to an admin while the FK RESTRICTs,
+// so the gate names WHAT changes and HOW MANY allocations it moves. An unallocated drive meets nothing.
+// The read is ListUserDrives (the row AND its grant count at once), kept separate from driveHostRootNesting's: a gate
+// that takes its rows as an argument fails closed only while every caller remembers to read them. A read that FAILS
+// is a 500, never "no grants". The read-to-write gap is closed in the store: refuseIfAllocated carries the decision
+// into the writing statement, which applies the write only while the drive is still unallocated
+// (store.ErrDriveAllocated, under a row lock). The RULE stays here; only the precondition travels.
 func (s *Server) driveRehomeGuard(r *http.Request, d types.UserDrive) (code int, reason, msg string, rehome driveRehome, refuseIfAllocated bool) {
 	drives, err := s.cfg.Store.ListUserDrives(r.Context())
 	if err != nil {
@@ -716,22 +537,13 @@ type driveRehome struct {
 	subjects  int
 }
 
-// handleDeleteUserDrive removes a drive (204), or 409 when it is still
-// ALLOCATED.
-//
-// The 409 is the whole point of the FK's ON DELETE RESTRICT: cascading the
-// grants away would silently un-allocate every person this drive named a
-// directory for, leaving those directories on the share or the volume with
-// nothing in the product pointing at them. Refusing makes the un-allocation a
-// deliberate, separately-audited act (delete the grants first), which is also
-// the offboarding step an operator's runbook wants recorded.
-//
-// The message carries no count, and must not grow one (the mock round's own
-// ruling): the console's DELETE_RESTRICT_BODY is the client-side pre-fill and
-// names the count the list it is looking at already shows. This body is what the
-// RACE path renders — the client believed the count was zero — and a count read
-// here would be a second, later number contradicting the one on screen, from a
-// read the refusal does not need. operatorOnly (routes.go).
+// handleDeleteUserDrive removes a drive (204), or 409 when it is still ALLOCATED. The 409 is the whole point of the
+// FK's ON DELETE RESTRICT: cascading the grants away would silently un-allocate every person this drive named a
+// directory for, leaving those directories with nothing pointing at them. Refusing makes the un-allocation a
+// deliberate, separately-audited act (delete the grants first). The message carries no count and must not grow one:
+// the console's DELETE_RESTRICT_BODY is the client-side pre-fill and names the count the list it is looking at
+// already shows, while this body renders on the RACE path, where a count read here would be a second, later number
+// contradicting the one on screen. operatorOnly (routes.go).
 func (s *Server) handleDeleteUserDrive(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseIDParam(w, r, "id", "user drive")
 	if !ok || s.refuseMemberOwned(w, r, id) {

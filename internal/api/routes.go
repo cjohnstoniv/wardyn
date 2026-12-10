@@ -69,138 +69,28 @@ func (s *Server) routes() chi.Router {
 		// Public admin-gated surface.
 		r.Group(func(r chi.Router) {
 			r.Use(s.humanOrAdminAuth, s.expectedPrincipalGuard, s.auditStrictIntent) // strict audit's intent row, once the caller is known (audit_strict.go)
-			// operatorOnly and securityOps are the two gate values over this one
-			// authenticated group (chi's With is what Group is built from):
-			// operatorOnly is the super-admin role gate (requireOperator, which reads
-			// the session's derived Role), securityOps admits admin OR
-			// security_admin. A route registered on either is authenticated exactly
-			// as before and then refused with 403 for a signed-in member. Every route
-			// not named on one of them stays member-reachable, which is the tier
-			// line: a member may USE the product and reach their OWN runs
-			// (getRunForInspectOrStop), while configuring the deployment and touching
-			// credential MATERIAL are admin acts.
-			//
-			// Maintenance hazard: With() SNAPSHOTS the group's middleware slice —
-			// these two lines must stay immediately after the group's last r.Use, or
-			// a later-added Use applies to r's routes but silently NOT to them.
-			//
-			// Where the gated routes are registered. This is a map, not a census:
-			// which addend a route lives in is the thing no test can tell you, and it
-			// is stable. The counts are not, and they are deliberately absent — a
-			// number restated here is a second account of something authz_test.go's
-			// chi.Walk matrix already asserts, and the two drift silently. A
-			// same-file `grep -c 'operatorOnly\.'` is not the count either: it misses
-			// every addend registered through a differently-named chi.Router
-			// parameter or living in another file. Re-derive by hand, one addend at a
-			// time, and re-derive BOTH columns — a route moved between the two groups
-			// leaves the total unchanged and only the split wrong, which no total can
-			// catch.
-			//
-			//   direct registrations in this body   (both groups)
-			//   mountPermissionRoutes  (this file)  securityOps
-			//   mountAccountRoutes     (routes_mounts.go) securityOps
-			//   adminRoutes            (this file)  one per group, plus
-			//       mountUserTypeRoutes (user_types.go) securityOps, and
-			//       mountKeyDomainRoutes (key_domains.go) securityOps
-			//   mountLibraryRoutes     (sources.go) operatorOnly; /base-images securityOps (POST behind servicePrewrappedDoor),
-			//       prewrapped rows only for a security admin (+ member reads on r)
-			//   mountSetupMutationRoutes            operatorOnly
-			//   mountAccessRoutes      (access.go)  operatorOnly
-			//   mountGovernanceRoutes  (governance.go) — CALLED WITH securityOps
-			//       and r: promotion on securityOps, the rest behind requireUnitScope
-			//   mountUserDriveFamily   (user_drives_reclaim.go) — wraps
-			//       mountUserDriveRoutes (user_drives.go) split: 3 operatorOnly,
-			//       4 securityOps (issue #168, and the list in #2827) + the destroy verb, operatorOnly
-			//   mountWorkspaceProviderRoutes        operatorOnly
-			//       (workspace_providers.go)
-			//   mountAgentProviderRoutes            operatorOnly
-			//       (agent_providers.go)
-			//   mountModelProviderRoutes            split: 2 operatorOnly,
-			//       4 authenticated (model_providers_api.go)
-			//   mountSiteConfigProbeRoutes          securityOps
-			//       (site_config_probe.go)
-			//   mountSecretRoutes (routes.go) split: the /secrets
-			//       self-service routes on r, the credential erase and the
-			//       credential inventory securityOps
+			// operatorOnly and securityOps are two gate values over this one authenticated group (chi's With is what
+			// Group is built from). operatorOnly is the super-admin role gate (requireOperator); securityOps admits admin OR
+			// security_admin. A route on either is authenticated as before, then refused with 403 for a signed-in member.
+			// A route on neither stays member-reachable: a member may USE the product and reach their OWN runs
+			// (getRunForInspectOrStop), while configuring the deployment and touching credential MATERIAL are admin acts.
+			// Maintenance hazard: With() SNAPSHOTS the group's middleware slice, so these two lines must stay immediately
+			// after the group's last r.Use, or a later-added Use applies to r's routes but silently NOT to them.
+			// Which addend registers a route is not listed here and no counts are restated: authz_test.go's chi.Walk matrix
+			// asserts the class of every route, and a number written here would drift from it.
 			operatorOnly := r.With(s.requireOperator)
-			// securityOps is the second admin tier: admin OR security_admin, via
-			// requireSecurityOperator / isSecurityOperator (http.go). What the tier
-			// MEANS — the line every assignment above is measured against — is
-			// authority over the verdict and over the org's ceilings, and never reach
-			// INTO a run, never credential material, never the host: decide/see any
-			// approval, verify the audit chain, hold the org allow/denylist, revoke a
-			// human's session or another human's API token, promote a workspace's
-			// observed egress, author governance profiles.
-			//
-			// "a human's" includes a super admin's, and the revoke route's
-			// {"all":true} arm is deployment-wide — see handleRevokeSessions
-			// (sessions.go) for why that is the tier working rather than a hole,
-			// and TestSecurityAdminRevokesSuperAdmin for the pin. Stated here
-			// because "only ever SUBTRACTS reach" is the justification that put
-			// the route on this group, and a reader is entitled to know it was
-			// measured against a target in the tier ABOVE, not just a member.
-			//
-			// NOT a rung below operatorOnly on a ladder — the two tiers overlap
-			// on this surface and deliberately do not nest. A security admin's
-			// SSH key and attach ticket still stamp `member`, so the tier never
-			// yields a shell in someone else's sandbox; that asymmetry is why
-			// there are two named predicates and not one role comparison. New
-			// routes keep defaulting to operatorOnly, the safe direction:
-			// widening later is the one-line move this group exists for,
-			// narrowing after the fact is a regression nobody notices.
-			//
-			// The invariant that makes /permissions delegable at all: No capability
-			// kind can ever reach the admin tier. capAllowed / capGranted
-			// short-circuit on isOperator ALONE (capabilities.go), so a security
-			// admin is capability-bounded exactly like a member — they may self-grant
-			// through the /permissions routes below, audited, and still reach nothing
-			// the super-admin exemption would have given them. Without that
-			// invariant, handing this tier the grant table would be a self-promotion
-			// primitive; with it, it is just the org allow/denylist. Pinned by
-			// TestCapabilityGrantsNeverReachTheAdminTier (security_admin_test.go) — a
-			// capability kind that ever widens isOperator breaks that test, not this
-			// comment.
-			//
-			// WHY THE OPERATOR-TOPOLOGY READS ARE NOT HERE. GET /site-config,
-			// /sources and /sources/{id} are operatorOnly, not securityOps, and
-			// GET /base-images, which is here so a security admin can register a
-			// prewrapped image, serves that tier the prewrapped rows only. The tier argument for widening them is real — a security
-			// admin holds the org allow/denylist, so scm_hosts is arguably theirs —
-			// but it does not survive what those documents actually carry: an
-			// upstream-proxy PASSWORD ref, a database-password requirement key, and
-			// the /srv NFS path of a local_dir source. That is credential material
-			// and the host, two of the three axes this tier is DEFINED never to
-			// reach. The scm_hosts case is an argument for a SCOPED endpoint
-			// returning that one field, never for handing over a document that also
-			// carries a proxy password — and such an endpoint has no caller today, so
-			// it is not built on spec.
-			//
-			// One rule, and it is not "these routes". The tier does not reach
-			// the host axis — local_dir paths, the operator's registry coordinate,
-			// stored secret NAMES — on ANY route, and there are three ways for a route
-			// to honour that. These three stay narrowed because they serve whole
-			// operator documents nobody projects. GET /base-images serves the tier
-			// only the prewrapped rows, the one kind it registers itself. GET
-			// /workspaces{,/{id},/build,/observed-egress} and /workloads{,/{name}} instead WITHHOLD that
-			// axis per reader (helpers.go's workspaceReadSecurity: paths and base_image.image blanked,
-			// the secret:/write: requirement keys and the scanned profile's host keys dropped; for a
-			// workload, redactWorkloadIntentForRead) while keeping the EGRESS axis, which is the input
-			// to the decision this tier is widened to make.
-			//
-			// Said here because the asymmetry is what a reader notices first: a
-			// security_admin is answered 403 by /sources and 200 by
-			// /workspaces/{id} on what looks like the same datum, and the
-			// tempting resolution — widen these three to match — is the wrong
-			// one. The workspace read is not wider; it is projected. Pinned
-			// field by field by TestSecurityAdminForeignWorkspaceFieldByField
-			// (security_admin_workspace_read_test.go), and this paragraph is
-			// pinned against the code by TestSecurityTierNoteStatesOneRule.
-			//
-			// Stored-policy WRITES (POST/PUT/DELETE /policies) stay on
-			// operatorOnly for the twin reason: a stored run_policy is selectable
-			// CONTENT, so a SEC write path there would let a security admin
-			// author a policy pairing an operator secret with attacker egress and
-			// then simply select it. Profile authoring lives at /governance below.
+			// securityOps is the second admin tier: admin OR security_admin (isSecurityOperator, http.go). It is authority over
+			// the verdict and the org's ceilings (approvals, audit verify, org allow/denylist, session and token revoke, observed-egress
+			// promotion, governance profiles) and never reach INTO a run, credential material or the host. It is not a rung below
+			// operatorOnly: the tiers overlap and do not nest, and a security admin's SSH key and attach ticket still stamp `member`.
+			// New routes default to operatorOnly. No capability kind reaches this tier (capAllowed / capGranted key on isOperator
+			// ALONE, capabilities.go), which is what makes /permissions delegable; revoke's {"all":true} arm may hit a super admin
+			// by design (TestSecurityAdminRevokesSuperAdmin).
+			// WHY THE OPERATOR-TOPOLOGY READS ARE NOT HERE: GET /site-config, /sources and /sources/{id} carry a proxy password ref,
+			// a database-password key and a local_dir /srv path, i.e. credential material and the host; GET /base-images serves this
+			// tier prewrapped rows only. GET /workspaces{,/{id},/build,/observed-egress} and /workloads{,/{name}} WITHHOLD that axis
+			// per reader instead (workspaceReadSecurity, redactWorkloadIntentForRead) and keep the egress axis; widening the
+			// narrowed reads to match is the wrong fix.
 			securityOps := r.With(s.requireSecurityOperator)
 			r.Post("/runs", s.handleCreateRunRoute)
 			// Bytes a run is given by reference (run_inputs.go); not on delegationAllowed, so a portal has no door.
@@ -391,67 +281,18 @@ func (s *Server) routes() chi.Router {
 			s.mountPresetRoutes(r, operatorOnly)
 			s.mountRunScheduleRoutes(r) // repeating schedules, owner-scoped in the handlers (run_schedule_repeat.go)
 
-			// Workspace management (onboarding of local dirs + repos a run may
-			// attach), gated to authenticated humans (SSO session or admin token).
-			//
-			// Ownership tier (0048, docs/design/member-role-desktop.md §b): the
-			// CRUD/scan/build routes are OWNER-OR-ADMIN rather than admin-only —
-			// a member creates workspaces they own (create stamps owned_by from
-			// the session) and may edit/delete/scan/build THEIR OWN. The check
-			// lives INSIDE each handler as getWorkspaceForWrite (mutations) /
-			// getWorkspaceForRead (reads), exactly the way the /runs block does
-			// owner-or-admin on the plain `r` group — no second middleware group,
-			// no chi.Walk matrix churn beyond the reclassification. An
-			// operator-owned workspace (owned_by='' — what an upgraded deployment's
-			// older rows carry) still answers a member's mutation with the same 403
-			// requireOperator wrote.
-			//
-			// A route that widens an egress ceiling, binds credential material, or
-			// writes the host stays gated below; owning a workspace does not make
-			// a member the operator of it. That set is split across the two admin
-			// tiers: the EGRESS-DECISION lane — approved-egress,
-			// denied-egress and record/{task}/promote-egress — is securityOps
-			// (deciding which hosts a workspace's runs may reach is the same
-			// authority as deciding an egress approval, and the promote-egress
-			// writer is literally the bulk form of it), while llm-cred (binds
-			// credential material), requirements, reassign (user administration),
-			// env-as-code/write (writes the host) and RECORD stay operatorOnly.
-			// None of the three SEC routes carries an in-handler tier check —
-			// scopedWorkspaceWrite and getWorkspaceUnchecked authorize nothing beyond
-			// existence — so for them the router IS the whole gate, and this is
-			// the only place the tier is decided.
-			//
-			// Record is not an egress decision, which is why it is not in that
-			// lane. It was grouped there by association with promote-egress, but
-			// the two do categorically different things: promote-egress writes a
-			// list, while record launches an interactive sandbox — open egress by
-			// default (AllowAllEgress = !confined), the workspace's local_dir
-			// bind-mounted (read-WRITE when the owning member ticked Writable),
-			// the repo clone credential minted, the workspace's required secret:/
-			// integration: rows folded into proxy-side injections, and the
-			// operator's LLM credential attached. That is all three things
-			// securityOps is DEFINED never to reach — into a run, credential
-			// material, the host — and the classAdmin criterion authz_test.go
-			// states for llm-cred/requirements ("BIND CREDENTIAL MATERIAL or
-			// WRITE THE HOST") names record too. It also stamped the run
-			// CreatedBy = the CALLER, which is what defeated the guards written
-			// to hold this line: handleAttachTicket's strict re-check refuses a
-			// security admin a PTY in a FOREIGN sandbox, and a run they launched
-			// themselves is not foreign. And the tier could not even READ the
-			// workspace it was recording — getWorkspaceForRead answers a
-			// security admin 404 for a member-owned row — so the surface let them
-			// launch a credentialed sandbox over something they were refused a
-			// GET on.
-			//
-			// Create/update validate the source the
-			// same way policy WorkspaceMounts do (runner.ValidateMount /
-			// ValidateTarget) or the way AgentRun.Repo does (repoFieldSafe +
-			// repoCloneURL); writes are audited. Scan is a separate endpoint
-			// (source_scan.go handleScanWorkspace, beside the fan-out it drives)
-			// that runs the deterministic workspacescan and persists the
-			// profile + status.
-			// Tier-1 source library + tier-2 base-image catalog routes —
-			// mounted from sources.go, same posture as the workspaces block.
+			// Workspace management (onboarding of local dirs + repos a run may attach), for authenticated humans. The
+			// CRUD/scan/build routes are OWNER-OR-ADMIN, not admin-only: a member creates workspaces they own (owned_by is
+			// stamped from the session) and may edit/delete/scan/build THEIR OWN. The check lives INSIDE each handler
+			// (getWorkspaceForWrite / getWorkspaceForRead), as the /runs block does; an operator-owned workspace (owned_by='')
+			// still answers a member's mutation with 403. A route that widens an egress ceiling, binds credential material or
+			// writes the host stays gated, split across both tiers: approved-egress, denied-egress and
+			// record/{task}/promote-egress are securityOps; llm-cred, requirements, reassign, env-as-code/write and RECORD are
+			// operatorOnly. The securityOps three carry no in-handler tier check (scopedWorkspaceWrite and
+			// getWorkspaceUnchecked authorize nothing beyond existence), so the router is the whole gate. RECORD launches an
+			// interactive sandbox (open egress, local_dir bind, clone credential, operator LLM credential) and stamps
+			// CreatedBy = the CALLER, which defeats the foreign-sandbox attach guard; it is not an egress decision.
+			// Source library and base-image catalog routes (sources.go) take the same posture as the workspaces block.
 			s.mountLibraryRoutes(r, operatorOnly, securityOps)
 
 			r.Post("/workspaces", s.handleCreateWorkspace)
@@ -510,51 +351,22 @@ func (s *Server) routes() chi.Router {
 			s.mountSecretRoutes(r, operatorOnly, securityOps)
 			s.mountComponentRoutes(r, operatorOnly, securityOps) // components_routes.go: saved components, the caller's and the organisation's
 
-			// Site config: the operator-wide, admin-authored baseline every run
-			// inherits (upstream proxy secret ref, per-ecosystem artifact-registry
-			// overrides, default SCM hosts). GET/PUT only — there is exactly one
-			// config row; every write is validated (SSRF/injection hardening on
-			// the URL/host fields) and audited (site_config.write).
-			//
-			// RBAC (same as policy/workspace above): humanOrAdminAuth is
-			// AUTHENTICATION only, so the PUT is operator-only — a signed-in
-			// MEMBER can read the config but not rewrite it.
-			// This is where that matters most: the blast radius is corp-wide (the
-			// baseline feeds every run's upstream proxy / artifact mirror / SCM
-			// hosts), higher than a single policy.
-			// GET is operatorOnly for the SAME reason the PUT beside it is, and
-			// that symmetry is the whole point: authz_test.go justifies the PUT
-			// as SUPER because it "replaces the WHOLE site-config document,
-			// integration credential refs included" — and the GET returns that
-			// same whole document, refs included. UpstreamProxySecretRef and
-			// every integrations[].secrets[].secret_name are credential REFS;
-			// UpstreamProxyURL, ScmHosts and EgressRedirects
-			// are the operator's internal topology.
-			//
-			// The console degrades rather than breaks: both callers already
-			// wrap this GET in .catch() and render with a null config
-			// (settings-screen.tsx, setup-screen.tsx). What a member loses is
-			// exactly the leak — the verbatim upstream_proxy_url line and the
-			// scm_hosts-derived rows — on cards whose every control is already
-			// disabled for them. Widening to securityOps later is the one-line
-			// move routes.go's own tier note describes; narrowing after the
-			// fact is the regression nobody notices, so this lands on the safe
-			// side of that rule.
+			// Site config: the operator-wide baseline every run inherits (upstream proxy secret ref, per-ecosystem
+			// artifact-registry overrides, default SCM hosts). GET/PUT only: there is one config row, and every write is
+			// validated and audited (site_config.write). humanOrAdminAuth is AUTHENTICATION only, so the PUT is operatorOnly
+			// (the blast radius is corp-wide). GET is operatorOnly for the SAME reason: it returns the whole document the PUT
+			// replaces, so UpstreamProxySecretRef and every integrations[].secrets[].secret_name are credential REFS, and
+			// UpstreamProxyURL, ScmHosts and EgressRedirects are internal topology. The console degrades rather than breaks:
+			// both callers wrap this GET in .catch() and render with a null config (settings-screen.tsx, setup-screen.tsx).
+			// Widening to securityOps later is a one-line move; narrowing after the fact is the regression nobody notices.
 			operatorOnly.Get("/site-config", s.handleGetSiteConfig)
 			operatorOnly.Put("/site-config", s.handlePutSiteConfig)
-			// Live connectivity probes: launch a throwaway one-shot sandbox and
-			// actually traverse the upstream proxy / egress redirect, rather than
-			// a "we wrote it down" test-connection button (site_config_probe.go).
-			// securityOps, NOT the PUT's tier: these are NON-MUTATING —
-			// they write no config, bind no credential, and answer "does the
-			// baseline this deployment already declares actually work", which is
-			// the evidence half of the security admin's job. The PUT above stays
-			// operatorOnly because it replaces the WHOLE document, integration
-			// credential refs included; a SEC-writable per-field subset is the
-			// top phase-2 item, not something to fake with a second gate here.
-			// Extracted into a mount because routes() sits AT the funlen ratchet
-			// (.golangci.yml, 150 non-comment lines): a new route family here has
-			// to free its line by extracting an existing block first.
+			// Live connectivity probes (site_config_probe.go): launch a throwaway one-shot sandbox and actually traverse the
+			// upstream proxy / egress redirect. securityOps, NOT the PUT's tier: they are NON-MUTATING, writing no config and
+			// binding no credential, and answer "does the baseline this deployment already declares work". The PUT stays
+			// operatorOnly because it replaces the WHOLE document, integration credential refs included.
+			// Extracted into a mount because routes() sits AT the funlen ratchet (.golangci.yml, 150 non-comment lines): a
+			// new route family here has to free its line by extracting an existing block first.
 			s.mountSiteConfigProbeRoutes(securityOps)
 			// Workspace providers, the agent roster and the model providers it
 			// defaults to — see mountProviderRoutes. One MOUNT, attached with no
@@ -562,24 +374,14 @@ func (s *Server) routes() chi.Router {
 			s.mountProviderRoutes(r, operatorOnly)
 			s.mountAssistantRoutes(r)
 
-			// Effective integration set (stored ∪ legacy-derived) with live
-			// capabilities — see internal/api/integrations.go /
-			// setup_integrations.go. Read-only, member-class, and deliberately
-			// NOT the posture of the site-config GET above it: that sibling is
-			// operatorOnly precisely BECAUSE a secret NAME is a credential REF
-			// (see its own tier note), and this route serves the very rows that
-			// document embeds. A payload argument for widening here would be the
-			// sibling's argument for narrowing, read backwards.
-			//
-			// What makes the wider tier honest is the PROJECTION, not a claim
-			// about the payload: a non-operator is answered
-			// userSafeIntegration's view (setup_integrations.go) — identity,
-			// kind, disabled, default_for and the live capability matrix, its
-			// reasons scrubbed of anything withheld — with secrets[], egress[],
-			// config and docs dropped. The tier stays wide because the launch
-			// card picks an integration by identity; the credential refs and
-			// the internal hosts do not cross it. GET /setup/status publishes
-			// the same rows through the same projection.
+			// Effective integration set (stored ∪ legacy-derived) with live capabilities (integrations.go,
+			// setup_integrations.go). Read-only and member-class, deliberately NOT the posture of the site-config GET above:
+			// that sibling is operatorOnly because a secret NAME is a credential REF, and this route serves the very rows
+			// that document embeds. What makes the wider tier honest is the PROJECTION: a non-operator is answered
+			// userSafeIntegration's view (setup_integrations.go) - identity, kind, disabled, default_for and the live
+			// capability matrix, its reasons scrubbed of anything withheld - with secrets[], egress[], config and docs
+			// dropped. The launch card picks an integration by identity; the credential refs and the internal hosts do not
+			// cross it. GET /setup/status publishes the same rows through the same projection.
 			r.Get("/integrations", s.handleListIntegrations)
 			// Integration writes: PUT creates-or-replaces a stored row, DELETE
 			// removes one. operatorOnly — same corp-wide blast radius as
@@ -607,61 +409,32 @@ func (s *Server) routes() chi.Router {
 			// GET leaks the operator-email target list. This is the one admin
 			// surface the tier must not be able to see or touch.
 			s.mountAccessRoutes(operatorOnly)
-			// Directory autocomplete: the read behind every
-			// "who" picker — the governance assignment subject and the
-			// People-step mapping value. securityOps, NOT the operatorOnly the
-			// four /access routes right above sit on, and the split is
-			// deliberate: those WRITE who derives admin, this one only READS
-			// the directory, and the security admin who authors assignments is
-			// exactly the person who needs to look up the group they are
-			// binding. It still discloses org structure (names, emails, group
-			// membership), which is why it is gated at all rather than sitting
-			// on r. Registered UNCONDITIONALLY — an unset connector answers a
-			// distinct 503 rather than vanishing, so the console can tell
-			// "not configured" from "no such route", and TestAuthzMatrix's
-			// every-conditional-route-mounted doctrine has nothing to arrange.
+			// Directory autocomplete: the read behind every "who" picker (the governance assignment subject and the
+			// People-step mapping value). securityOps, NOT the operatorOnly of the /access routes above: those WRITE who
+			// derives admin, this only READS the directory, and the security admin who authors assignments needs to look up
+			// the group they are binding. It still discloses org structure, so it is gated rather than on r. Registered
+			// UNCONDITIONALLY: an unset connector answers a distinct 503, so the console can tell "not configured" from
+			// "no such route", and TestAuthzMatrix's every-conditional-route-mounted doctrine has nothing to arrange.
 			securityOps.Get("/access/directory/search", s.handleDirectorySearch)
 
-			// Governance profiles (migration 0052): named, ASSIGNABLE ceilings
-			// and the rows binding them to a user/group/everyone — what lets one
-			// deployment run two groups under two different policies instead of
-			// the single site-wide DefaultPolicy. governance.go's
-			// mountGovernanceRoutes: profile authoring IS the security-admin
-			// duty, which a unit admin holds for their own units only, so all
-			// but the promotion sit behind requireUnitScope on r. Note
-			// mountGovernanceRoutes still NAMES its first parameter
-			// `operatorOnly`; the group a mount function receives is decided
-			// HERE, never by that parameter's name.
-			//
-			// Authoring a profile is not self-exemption: effectiveCeiling's
-			// short-circuit keys on isOperator, so a security admin's own runs
-			// stay bound by whichever profile (or DefaultPolicy) applies to
-			// them. They author the ceiling; they do not stand outside it.
-			// The seventh is POST /governance/check, the dry run: it takes
-			// claims and answers with the profile THE RESOLVER picks, so the
-			// console never re-implements the precedence rule in order to show
-			// it.
+			// Governance profiles: named, ASSIGNABLE ceilings and the rows binding them to a user/group/everyone, so one
+			// deployment can run two groups under two policies. Profile authoring IS the security-admin duty, which a unit
+			// admin holds for their own units only, so all but the promotion sit behind requireUnitScope on r
+			// (mountGovernanceRoutes, governance.go). The group a mount function receives is decided HERE, never by its
+			// parameter's name: mountGovernanceRoutes still NAMES its first parameter `operatorOnly`. Authoring a profile is
+			// not self-exemption: effectiveCeiling's short-circuit keys on isOperator, so a security admin's own runs stay
+			// bound by whichever profile (or DefaultPolicy) applies to them. POST /governance/check, the dry run, answers
+			// with the profile THE RESOLVER picks, so the console never re-implements the precedence rule.
 			s.mountGovernanceRoutes(securityOps, r)
 
-			// User drives (migration 0054): the storage an admin registers
-			// and allocates, and the per-run flag a member mounts theirs with.
-			// Seven routes SPLIT across both tiers (issue #168, 0.8): the three
-			// that write a HOST PATH (host_root) or a cluster storage class —
-			// creating, updating, and removing the drive itself — stay
-			// operatorOnly, because "never the host" is exactly what separates
-			// the two admin tiers. The other three — granting an allocation,
-			// revoking one, and previewing whose drive resolves — moved to
-			// securityOps: a security admin's authority over drives was already
-			// the DenyUserDrive door in the profile editor (/governance above),
-			// and none of the three names a host path. The list joined them in
-			// 0.10 (issue #2827) so a security admin's Drives page has something
-			// to read; the handler blanks host_root and storage_class for them.
-			//
-			// Registered UNCONDITIONALLY (mountUserDriveRoutes' own doc), so
-			// TestAuthzMatrix's every-conditional-route-mounted doctrine has
-			// nothing to arrange.
-			// …and POST /drives/{id}/reclaim with them: mountUserDriveFamily
-			// (user_drives_reclaim.go) joins the family's two halves.
+			// User drives: the storage an admin registers and allocates, and the per-run flag a member mounts theirs with.
+			// Seven routes SPLIT across both tiers (issue #168, and the list in #2827). Creating, updating and removing the
+			// drive itself write a HOST PATH (host_root) or a cluster storage class and stay operatorOnly, because "never the
+			// host" is what separates the two admin tiers. Granting an allocation, revoking one and previewing whose drive
+			// resolves are securityOps: none of the three names a host path. The list is securityOps too; the handler blanks
+			// host_root and storage_class for a non-super admin. Registered UNCONDITIONALLY (mountUserDriveRoutes' own doc), so
+			// TestAuthzMatrix has nothing to arrange. mountUserDriveFamily (user_drives_reclaim.go) joins the family's two
+			// halves and adds POST /drives/{id}/reclaim.
 			s.mountUserDriveFamily(r, operatorOnly, securityOps)
 			s.mountKeptMachineRoutes(r, operatorOnly) // kept_machines.go: a person's own kept machines; the super admin's list and delete
 			s.mountRecordingRoutes(r)
@@ -737,21 +510,14 @@ func (s *Server) mountRunLeaseRoutes(r chi.Router) {
 	r.Post("/runs/{id}/desktop-signin/end", s.handleEndDesktopSignin)
 }
 
-// mountSecretRoutes mounts secret management: write/delete/list only. Values
-// are NEVER readable through the API (read paths are the broker and the
-// internal injection-resolve endpoint, both audited).
-//
-// WRITE/DELETE are self-service (migration `0050`), not admin-only: any
-// signed-in human manages their OWN row (handlePutSecret/handleDeleteSecret
-// scope by secretOwnerFromRequest) — an operator's own row is the ""
-// namespace, exactly today's behavior. A member can never reach another
-// member's row (Store.For(owner) never resolves it) or the four Bedrock/SigV4
-// names (still operator-only). Admin cross-principal reads/deletes go through
-// ?owner=; a PUT refuses it (K7-A). The LIST stays viewer-readable — names
-// only, never values. Erasing a person's credentials is on the security tier:
-// it only removes reach, and returns no credential material; so is the
-// inventory of who holds one for which model provider, its offboarding
-// companion (design K5-A), which returns metadata only.
+// mountSecretRoutes mounts secret management: write/delete/list only. Values are NEVER readable through the API
+// (read paths are the broker and the internal injection-resolve endpoint, both audited).
+// WRITE/DELETE are self-service, not admin-only: any signed-in human manages their OWN row (handlePutSecret and
+// handleDeleteSecret scope by secretOwnerFromRequest); an operator's own row is the "" namespace. A member can never
+// reach another member's row (Store.For(owner) never resolves it) or the four Bedrock/SigV4 names (still
+// operator-only). Admin cross-principal reads/deletes go through ?owner=; a PUT refuses it. The LIST stays
+// viewer-readable, names only. Erasing a person's credentials, and the inventory of who holds one for which model
+// provider, are on the security tier: one only removes reach, the other returns metadata only.
 func (s *Server) mountSecretRoutes(r, operatorOnly, securityOps chi.Router) {
 	if s.cfg.Secrets == nil {
 		return
@@ -764,23 +530,14 @@ func (s *Server) mountSecretRoutes(r, operatorOnly, securityOps chi.Router) {
 	securityOps.Get("/model-providers/credentials", s.handleCredentialInventory)
 }
 
-// mountPermissionRoutes registers the capability-grant family: which of the
-// powers a MEMBER already has may they actually use. GET returns the whole
-// grant table + enforcement map in one call (the console Permissions screen's
-// entire data need).
-//
-// All four on securityOps: this IS the org allow/denylist primitive — it
-// bounds every member's blast radius rather than a single run's — and it is
-// delegable ONLY because of the no-capability-reaches-admin invariant spelled
-// out on securityOps in routes(). A security admin may write their own grants
-// here; every write is audited, and none of them widens isOperator. The
-// member-safe read of a caller's OWN effective set is GET /me/capabilities,
-// which stays on the plain authenticated group in routes().
-//
-// Split out of routes() for the same reason adminRoutes is: routes() sits at
-// golangci funlen's 150-line cap (ignore-comments, blank lines counted), so an
-// added statement there has to buy its space from somewhere. A route family
-// that already reads as one unit is the honest place to buy it.
+// mountPermissionRoutes registers the capability-grant family: which of the powers a MEMBER already has they may
+// actually use. GET returns the whole grant table + enforcement map in one call.
+// All four are on securityOps: this IS the org allow/denylist primitive, bounding every member's blast radius, and
+// it is delegable ONLY because of the no-capability-reaches-admin invariant stated on securityOps in routes(). A
+// security admin may write their own grants here; every write is audited and none widens isOperator. The
+// member-safe read of a caller's OWN effective set is GET /me/capabilities, on the plain authenticated group.
+// Split out of routes() because routes() sits at golangci funlen's 150-line cap (ignore-comments, blank lines
+// counted), so an added statement there has to buy its space from somewhere.
 func (s *Server) mountPermissionRoutes(securityOps chi.Router) {
 	securityOps.Get("/permissions", s.handleGetPermissions)
 	securityOps.Post("/permissions/grants", s.handleUpsertCapabilityGrant)
@@ -848,29 +605,14 @@ func (s *Server) adminRoutes(operatorOnly chi.Router, securityOps chi.Router) {
 	s.mountKeyDomainRoutes(securityOps)
 	s.mountApprovalNotifyRoutes(securityOps)
 	s.mountPostQuantumRoutes(securityOps) // pq_posture.go: where each link's key exchange stands
-	// Sandbox sweep. SUPER, and the reason matters because an operator deciding
-	// who to trust with RoleSecurityAdmin reads exactly these lines: the sweep
-	// drives the RUNNER — Status then StopSandbox — across every run in the
-	// deployment, plus the credential revoke cascade for each. That is reach at
-	// the HOST over the whole fleet from one call, and the host IS one of the
-	// three axes securityOps is defined never to reach. The per-run kill is
-	// bounded to a run the caller names and audits per run; this is unbounded and
-	// audits one row for the batch.
-	//
-	// Blast radius and host reach are the whole argument. Foreign-run termination
-	// is NOT: the security tier has that axis deliberately (ownsRunOrAdmin is
-	// isSecurityOperator, helpers.go, so POST /runs/{id}/kill admits a security
-	// admin on ANY run — TestSecurityAdminCanStopAForeignRun), and the sweep
-	// never touches a live run in any case. SweepTerminalSandboxes skips every
-	// non-terminal row outright (`if !isTerminalRunState(run.State) ... continue`,
-	// runs_lifecycle.go) and reaps only the sandbox of a run that has ALREADY
-	// ended and whose container outlived it: orphan cleanup, not termination,
-	// pinned by TestSweepTerminalSandboxes_TearsDownOrphanedLiveSandbox, whose
-	// fixture carries a RUNNING run precisely to assert it is left alone.
-	//
-	// Deliberately not wired at boot (sweepOrphanedSandboxes already covers that
-	// case — see reconcile.go) and deliberately not a ticker; see
-	// handleSweepSandboxes for the cost argument.
+	// Sandbox sweep. SUPER, because it drives the RUNNER (Status then StopSandbox) across every run in the deployment,
+	// plus the credential revoke cascade for each: host reach over the whole fleet from one call, and the host is an
+	// axis securityOps never reaches. The per-run kill is bounded to a run the caller names and audits per run; this
+	// audits one row for the batch. Foreign-run termination is NOT the argument: the security tier has that axis
+	// deliberately (ownsRunOrAdmin is isSecurityOperator, helpers.go; TestSecurityAdminCanStopAForeignRun), and the
+	// sweep never touches a live run: SweepTerminalSandboxes skips every non-terminal row and reaps only the sandbox
+	// of a run that has ALREADY ended (TestSweepTerminalSandboxes_TearsDownOrphanedLiveSandbox). Not wired at boot
+	// (sweepOrphanedSandboxes covers that, see reconcile.go) and not a ticker; see handleSweepSandboxes.
 	operatorOnly.Post("/admin/sandboxes/sweep", s.handleSweepSandboxes)
 	s.mountDriveAndRunAdminRoutes(operatorOnly)
 }

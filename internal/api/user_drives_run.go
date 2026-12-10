@@ -1,71 +1,18 @@
 // Copyright 2025 The Wardyn Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// The RUN seam for user drives (migration 0054): turning
-// `drive: {enabled, read_only}` on a create-run request into the mount a runner
-// executes, or into the one refusal that explains why there is none.
-//
-// Its own file, beside runs_create.go rather than inside it, for the reason
-// runs_dispatch_ceiling.go and runs_create_validate.go are their own files: the
-// 1000-line gate, and the fact that a security seam reads better whole than
-// scattered through a handler that is already doing eleven other things.
-//
-// The three refusal shapes, and why they differ.
-//
-// The whole design of this seam is one table, and each row is a decision that
-// could have gone the other way:
-//
-//	the profile's door is shut       403 + authz.denied   refuse
-//	the group snapshot is unreadable 403 groups_snapshot_stale
-//	everything else                  422, NO audit        denyUserRunQuota
-//
-// The 403/422 split is the one denyUserRunQuota already draws and it is about
-// the CALLER, not the severity: a door refusal says "you asked for something
-// you may not have", which is an authorization event a SIEM should see. "No
-// drive is allocated to you" says the caller is perfectly authorized and there
-// is simply nothing to mount — an unmet precondition. Auditing that as
-// authz.denied would fill the denial stream with rows about members who did
-// nothing wrong, which is how a real denial stops standing out.
-//
-// Enabled but unmountable is an error, not a quiet launch.
-//
-// Every arm below REFUSES the run rather than launching it driveless. The
-// alternative reads friendlier and is worse: a member ticks "mount my drive",
-// the run starts, the agent works for an hour and writes its output into a
-// container layer that is deleted at teardown. Asking for storage and silently
-// not getting it is how work is lost, so the request is a REQUIREMENT.
-//
-// Where the resolved mount lives between create and dispatch.
-//
-// On dispatchParams, next to the governance ceiling's own dispatch-time input
-// (the dispatchCeiling argument dispatchRun requires) — NOT on the run row,
-// and there is no migration for it. Three facts decide that, and the third is
-// the one that closes the question:
-//
-//  1. The create-then-dispatch window belongs to ONE launch. handleCreateRun
-//     answers 201 once the run row exists and hands this mount to the detached
-//     finishCreateRunLaunch (runs_create_launch.go), which builds the image and
-//     dispatches; no dispatch is ever repeated (reconcile FAILS in-flight
-//     pre-dispatch runs, it never resumes one). The one later start is a run
-//     promoted from a pool queue: it replays the create fold on its stored
-//     request (run_queue_start.go), which resolves the drive AGAIN at that
-//     start, so a grant revoked while the run waited is gone by then. Either
-//     way the grant that resolved is the grant that launch binds — a
-//     revocation landing during the build does not reach it, as below.
-//  2. Re-resolving at dispatch is IMPOSSIBLE anyway, which is why the ceiling
-//     does not do it either. Resolution keys on capabilitySubjects — the
-//     caller's OIDC sub, email and group snapshot — and the run row carries
-//     only CreatedBy, one principal string. There is no stored identity to
-//     re-resolve FROM at dispatch (the queue start re-resolves earlier, in its
-//     fold, from the authority stored with the queued run).
-//  3. Persisting the request flag on the run row instead would therefore buy
-//     nothing readable: a column whose only consumer would have to re-resolve
-//     from an identity the row does not carry.
-//
-// The consequence is stated rather than hidden: revoking a grant does not reach
-// INTO a run that is already dispatching. It takes effect on the next run,
-// which is the same guarantee reassertCeilingDenies gives for a ceiling, and
-// the same one the run's own persisted policy gives for everything else.
+// The RUN seam for user drives: turning `drive: {enabled, read_only}` on a create-run request into the mount a
+// runner executes, or into the one refusal that explains why there is none. Its own file, beside runs_create.go,
+// for the 1000-line gate and because a security seam reads better whole.
+// Three refusal shapes: the profile's door is shut = 403 + authz.denied; the group snapshot is unreadable = 403
+// groups_snapshot_stale; everything else = 422, NO audit (denyUserRunQuota's split). The split is about the CALLER:
+// a door refusal is an authorization event a SIEM should see, while "no drive is allocated to you" is an unmet
+// precondition that would bury the real denials. Enabled but unmountable is an error, not a quiet launch: a run
+// that silently lacks its storage writes its work into a container layer deleted at teardown, so every arm REFUSES.
+// The resolved mount travels on dispatchParams beside the governance ceiling's dispatch-time input, NOT on the run
+// row (no migration): the create-then-dispatch window belongs to ONE launch, and re-resolving at dispatch is
+// impossible because the row carries only CreatedBy, not the identity resolution keys on. So revoking a grant does
+// not reach INTO a run already dispatching; it takes effect on the next run, as reassertCeilingDenies does.
 package api
 
 import (
@@ -105,32 +52,14 @@ var driveRefusalReasons = []string{
 	driveRefusalReclaiming,
 }
 
-// refuseDrive is the ONE place a run is told it cannot have its drive: it
-// writes the member's frozen sentence, counts the refusal by reason, and logs
-// the operator's half — in that order, and never one without the others.
-//
-// It exists because five of the six arms recorded nothing. A refused drive was
-// a 422 to the member and silence everywhere else: no audit row (the profile
-// DOOR has one, userDriveDoorRefusal's authz.denied, and it is the only arm that
-// did), no log line, no metric, and no request log either — routes.go wires
-// RequestID and Recoverer and no logger. So the failure mode the runbook itself
-// predicts — "Wardyn does not mkdir on a share, a missing home is a 422 at run
-// create" — reached an operator as a support ticket or not at all, and the
-// deployment-wide version of it (the share moved, the roots were narrowed, the
-// runner was re-pointed) looked from the outside exactly like nobody launching
-// runs.
-//
-// The audience split is the same one driveShareIsBindable argues for. The
-// member gets driveRefusal's sentence and nothing else; the operator's
-// diagnosis — the drive, the backend, the path, the roots — goes to slog, where
-// the person who can fix it already looks. So attrs may name the operator's
-// filesystem and the message may not.
-//
-// Not an audit row. An audit row is an authorization event about a principal's
-// attempt, which is what the door's authz.denied is; these are the deployment
-// failing to keep a promise it already made to somebody it already authorized.
-// Recording them as denials would put "bob was denied" in the log for a NAS
-// outage, and an auditor reading it would be reading the wrong story.
+// refuseDrive is the ONE place a run is told it cannot have its drive: it writes the member's frozen sentence,
+// counts the refusal by reason, and logs the operator's half, in that order and never one without the others.
+// Before it, five of the six arms recorded nothing: a refused drive was a 422 to the member and silence
+// everywhere else, so a missing share home reached an operator as a support ticket or not at all.
+// The member gets driveRefusal's sentence and nothing else; the operator's diagnosis (the drive, the backend, the
+// path, the roots) goes to slog, so attrs may name the operator's filesystem and the message may not (the split
+// driveShareIsBindable argues). Not an audit row: an audit row is an authorization event about a principal's
+// attempt, and a NAS outage recorded as "bob was denied" would tell an auditor the wrong story.
 func (s *Server) refuseDrive(w http.ResponseWriter, status int, reason, member string, attrs ...any) {
 	s.metrics.driveRefused(reason)
 	slog.Warn("wardynd: user drive: a run was refused its drive",
@@ -140,22 +69,12 @@ func (s *Server) refuseDrive(w http.ResponseWriter, status int, reason, member s
 	writeErrorReason(w, status, reason, driveRefusal(member))
 }
 
-// driveDoorProfile names the governance profile whose DenyUserDrive DOOR is
-// shut for this caller, or "" when the door is open. ONE predicate, read by
-// the enforcement path (userDriveDoorRefusal's 403) and the display path
-// (userDriveDeniedByUnit, the /me field) alike: this is an authz rule, and
-// two spellings of one authz rule is one place a widening can hide.
-//
-// Keyed on ceiling.Profile != nil, the scoping rule every limit in
-// denyUserGovernance follows: an UNASSIGNED member has no profile, so there
-// is no door, and a deployment that has never authored one is unaffected.
-//
-// And on !isOperator, which is belt to that braces. denyUserRequest already
-// short-circuits an operator before it resolves a ceiling at all, so the zero
-// governanceCeiling an operator carries here has a nil Profile — but the
-// operator exemption is the kind of property that should be readable at the
-// site it applies to rather than inferred from a caller three files away. An
-// operator's drive still RESOLVES; only the door does not apply to them.
+// driveDoorProfile names the governance profile whose DenyUserDrive DOOR is shut for this caller, or "" when the
+// door is open. ONE predicate, read by the enforcement path (userDriveDoorRefusal's 403) and the display path
+// (userDriveDeniedByUnit, the /me field) alike: two spellings of one authz rule is one place a widening can hide.
+// Keyed on ceiling.Profile != nil, the scoping rule every limit in denyUserGovernance follows: an UNASSIGNED
+// member has no profile, so there is no door. And on !isOperator, belt to that braces: the operator exemption
+// should be readable at the site it applies to. An operator's drive still RESOLVES; only the door does not apply.
 func (s *Server) driveDoorProfile(ctx context.Context, ceiling governanceCeiling) (string, bool) {
 	if s.runUngoverned(ctx) {
 		return "", false
@@ -196,47 +115,18 @@ func driveDeniedByUnitMsg(profile string) string {
 	return fmt.Sprintf("mounting a user drive is not allowed by your governance profile %q. Launch without drive.", profile)
 }
 
-// driveIsMountableHere is the pair of refusals that are about the DEPLOYMENT
-// and this allocation, with no run request in them — which is exactly why they
-// live apart from driveMountFor: the admin PREVIEW has to answer them too, and
-// a preview that skipped them told an admin a drive was allocated and working
-// right up until the member ticked the box.
-//
-//  0. The runner cannot bind a drive at all. runner.Capabilities.UserDrives is
-//     the declaration, and it is checked here for the reason
-//     resolveEnforcedConfinement checks ConfinementClasses in the same request:
-//     the control plane must refuse to schedule a run demanding more than the
-//     driver declares. Without it the only substrate question is the
-//     BACKEND-vs-TARGET match below — which a docker_volume drive on a Docker
-//     deployment passes — so a run whose runner cannot bind a drive is
-//     admitted, answered 201, and fails at dispatch. Both substrates declare
-//     true today; the gate is what makes the NEXT one safe, and what
-//     makes a driver that regresses its own mount path fail at the door
-//     instead of at a member's run.
-//
-//     It is checked first because it is the dominant fact: a mis-targeted
-//     backend is a row an admin can re-author, while this one no request can
-//     satisfy on this build, and it stays true after the other is fixed. A
-//     Capabilities error is a 503 and not a 422 — the same split
-//     resolveEnforcedConfinement draws between "cannot" and "cannot tell".
-//
-//     It adds no member string: it reuses REFUSED_BACKEND, whose frozen
-//     sentence is already parameterized on the reason, so the table §7.7
-//     declares COMPLETE stays complete.
-//
-//     Scoped to a wired runner, as that sibling gate is: with no runner there
-//     is no dispatch to disagree with, so there is no promise to break.
-//
-//  1. Backend unavailable here. A drive's backend names exactly one substrate
-//     (types.DriveBackend.RunnerTarget), and the write boundary already refuses
-//     to author a mismatched one — so this arm only fires for a row that was
-//     valid when written and is not now, i.e. a deployment that re-pointed
-//     WARDYN_RUNNER. Re-checked rather than trusted because a stale row must
-//     not become a mount attempt the driver has no code path for.
-//
-//  2. The share is not there (host_path only — see driveShareIsBindable).
-//
-// It writes its own 422 and returns false once it has.
+// driveIsMountableHere is the pair of refusals that are about the DEPLOYMENT and this allocation, with no run
+// request in them, which is why they live apart from driveMountFor: the admin PREVIEW has to answer them too. It writes
+// its own 422 and returns false once it has.
+//  0. The runner cannot bind a drive at all (runner.Capabilities.UserDrives). Checked first because it is the
+//     dominant fact (no request can satisfy it on this build), and for the reason resolveEnforcedConfinement checks
+//     ConfinementClasses: the control plane must refuse to schedule a run demanding more than the driver declares.
+//     A Capabilities error is a 503, not a 422 ("cannot" vs "cannot tell"). It reuses REFUSED_BACKEND, so no member
+//     string is added, and is scoped to a wired runner, as that sibling gate is.
+//  1. Backend unavailable here. A drive's backend names exactly one substrate (types.DriveBackend.RunnerTarget) and
+//     the write boundary refuses a mismatched one, so this fires only for a row valid when written and not now (a
+//     deployment that re-pointed WARDYN_RUNNER). Re-checked rather than trusted.
+//  2. The share is not there (host_path only; see driveShareIsBindable).
 func (s *Server) driveIsMountableHere(ctx context.Context, w http.ResponseWriter, resolved types.ResolvedDrive, at drivePlace) bool {
 	f := s.driveBindFailureHere(ctx, resolved, at)
 	if f == nil {
@@ -246,22 +136,13 @@ func (s *Server) driveIsMountableHere(ctx context.Context, w http.ResponseWriter
 	return false
 }
 
-// driveBindFailure is ONE deployment-side refusal, DECIDED but not yet written:
-// the status, the metric's reason token, the member sentence and the operator's
-// log attributes.
-//
-// It exists because the decision has two audiences and only one of them is a
-// refusal. The launch door and the admin preview WRITE it; /me needs the same
-// answer as a fact — "would this allocation bind here" — and must not write
-// anything, count a refusal, or log one. A /me poll is a display read on a timer,
-// so running it through a throwaway ResponseWriter would inflate
-// wardyn_user_drive_refused_total and fill the log with WARNs for a member who
-// never asked for a run.
-//
-// A reason of "" is the ONE arm that is not a drive refusal at all: the runner
-// could not be asked, which is a 503 about the deployment rather than a 422
-// about this drive, and it carries no metric today. Modelled rather than
-// special-cased at the call sites, so the writer stays one line per audience.
+// driveBindFailure is ONE deployment-side refusal, DECIDED but not yet written: the status, the metric's reason
+// token, the member sentence and the operator's log attributes. The launch door and the admin preview WRITE it;
+// /me needs the same answer as a fact ("would this allocation bind here") and must not write anything, count a
+// refusal or log one: a /me poll is a display read on a timer, so a throwaway ResponseWriter would inflate
+// wardyn_user_drive_refused_total and fill the log with WARNs. A reason of "" is the ONE arm that is not a drive
+// refusal: the runner could not be asked, a 503 about the deployment that carries no metric today. Modelled
+// rather than special-cased at the call sites.
 type driveBindFailure struct {
 	status int
 	reason string
@@ -341,20 +222,15 @@ func (s *Server) driveBindFailureHere(ctx context.Context, resolved types.Resolv
 	return s.driveShareBindFailure(ctx, resolved)
 }
 
-// driveMountFor folds a resolved drive and the run request into the mount, or
-// writes the 422 that says why it cannot.
-//
-// Three refusals, and all are the same class: the caller is authorized, the
-// allocation exists, and this particular RUN cannot have it. The first two are
-// driveIsMountableHere's, shared with the preview; the third is this seam's
+// driveMountFor folds a resolved drive and the run request into the mount, or writes the 422 that says why it
+// cannot. Three refusals, all the same class: the caller is authorized, the allocation exists, and this particular
+// RUN cannot have it. The first two are driveIsMountableHere's, shared with the preview; the third is this seam's
 // alone, because only it holds a request.
 //
-//	Widening. read_only:false against a read-only allocation is refused rather
-//	than ignored, and that is the choice worth naming: silently honouring the
-//	allocation would launch a run the member believes is writable, and they
-//	would find out when their work failed to persist. The narrow direction
-//	(read_only:true on a writable allocation) is always honoured — that is what
-//	NARROW-ONLY means, and it matches WorkspaceSelection.ReadOnly exactly.
+//	Widening. read_only:false against a read-only allocation is refused rather than ignored: honouring the
+//	allocation silently would launch a run the member believes is writable. The narrow direction (read_only:true
+//	on a writable allocation) is always honoured: that is what NARROW-ONLY means, and it matches
+//	WorkspaceSelection.ReadOnly exactly.
 func (s *Server) driveMountFor(ctx context.Context, w http.ResponseWriter, d runDrive, at drivePlace) (*types.DriveMount, bool) {
 	resolved := d.resolved
 	if !s.runDriveMountableHere(ctx, w, d, at) {
@@ -433,84 +309,17 @@ func (s *Server) driveMountFor(ctx context.Context, w http.ResponseWriter, d run
 	}, true
 }
 
-// driveShareBindFailure is driveMountFor's host_path arm (driveBindFailureHere is its only
-// caller): the two facts a share
-// bind depends on that the row cannot carry, re-established at the moment of
-// the mount. It writes its own 422 and returns false once it has.
-//
-// It runs for host_path ONLY. Every other backend is either an object Wardyn
-// creates on first use (docker_volume, k8s_pvc) or a claim the k8s driver reads
-// and refuses by name (k8s_pvc_static — the driver's own bind failure, which is
-// why no console string is frozen for it).
-//
-// (1) The env ceiling, re-checked
-//
-// handleUpsertUserDrive already applied UserDriveHostRootCheck when this row
-// was authored, and that is exactly why it has to run again: the check is over
-// WARDYN_USER_DRIVE_HOST_ROOTS and the host filesystem, and neither is in the
-// row. A restart with the variable unset, an operator narrowing the roots, or
-// the share itself going away all leave a stored drive whose host_root the
-// deployment no longer allows — and this is a path bound into OTHER PEOPLE's
-// sandboxes. Trusting the row would let the last admin who authored one hold
-// the ceiling open across every later boot.
-//
-// The refusal takes the REFUSED_BACKEND shape rather than a new one, and that
-// is the honest reading: from the member's side "the roots moved" and "this
-// deployment dispatches elsewhere" are one fact — this deployment cannot mount
-// their drive.
-//
-// The diagnosis goes to the log, not into the 422. UserDriveHostRootCheck's own
-// error spells the host_root and the whole WARDYN_USER_DRIVE_HOST_ROOTS list,
-// and this body is read by a MEMBER — the same reader the missing-home arm
-// below, applyUserDriveEnv and driveAuditTarget all decline to hand the
-// operator's filesystem layout. So the parenthesised half names the drive and
-// says who can fix it, and the roots reach the operator through slog, where the
-// admin diagnosing a stale row is actually looking.
-//
-// (2) The directory must exist, and be one
-//
-// Wardyn never mkdir's on a share (DESIGN §3): the tree belongs to whoever owns
-// the share, its permissions and quota are theirs, and a control plane that
-// created directories there would be authoring on a filesystem it does not own.
-// So a missing home is a REFUSAL — and it has to be raised here rather than
-// left to the driver, because a bind mount of a non-existent source is one of
-// the few places Docker helpfully creates it: an empty root-owned directory
-// appears on the operator's share, the run launches, and the member's work goes
-// somewhere no admin allocated.
-//
-// A NON-DIRECTORY is the same refusal for the same reason: binding a regular
-// file at the drive target is not a drive, and the sentence a member needs
-// ("that directory is not there") is true of both.
-//
-// (3) And it has to answer, within a bound
-//
-// Both facts above are FILESYSTEM syscalls on a path the operator mounted, and
-// on a share that path is very often an NFS/SMB mount. A blackholed server does
-// not return ENOENT: an uninterruptible stat blocks until the mount's own
-// timeout, which on a hard mount is forever. That thread is a run-create
-// request — on a server that deliberately sets no WriteTimeout, because the
-// attach WebSocket and the fleet SSE stream must not be killed by a whole-
-// request deadline (boot_serve.go) — so the ONLY bound available is one here.
-// It is the same argument, and the same shape, as the broker's
-// refRulesetProbeTimeout for a blackholed api.github.com.
-//
-// The syscall is not cancellable and this does not pretend otherwise: os.Stat
-// and filepath.EvalSymlinks take no context, so the goroutine runs to
-// completion after we have stopped waiting. What the bound buys is that the
-// REQUEST returns, the connection is released, and the member gets a sentence
-// instead of a hang. The stranded goroutine ends when the mount does.
-//
-// A timeout is its own refusal, never folded into "that directory is not
-// there": the two have different remedies (one is an admin creating a
-// directory, the other is an operator's mount) and telling a member the first
-// when the second is true sends them to the wrong person.
-//
-// Two callers, not one: resolveMeUserDrive (user_drives.go) reaches this
-// through driveBindFailureHere as well, so GET /me runs the same DECISION the
-// launch does. A display read on a console timer therefore runs the same
-// uncancellable syscalls, which is why the strand short-circuit in
-// driveShareProbe below is load-bearing rather than an optimisation.
-//
+// driveShareBindFailure is driveMountFor's host_path arm (driveBindFailureHere is its only caller): the facts a share
+// bind depends on that the row cannot carry, re-established at the mount. It writes its own 422 and returns false once
+// it has. host_path ONLY; every other backend is created by Wardyn on first use or refused by the driver.
+// (1) The env ceiling is re-checked: UserDriveHostRootCheck ran when the row was authored, but it is over
+// WARDYN_USER_DRIVE_HOST_ROOTS and the host filesystem, neither in the row, and the path is bound into OTHER PEOPLE's
+// sandboxes. It takes the REFUSED_BACKEND shape; the diagnosis (host_root, the roots) goes to slog, never into the 422.
+// (2) The directory must exist and be one. Wardyn never mkdir's on a share, and a bind of a missing source is where
+// Docker creates an empty root-owned directory on the operator's share.
+// (3) It must answer within a bound: stat on an NFS/SMB mount can block forever inside a run-create request, and the
+// syscall is uncancellable (the goroutine outlives the wait). A timeout is its own refusal, never "that directory is
+// not there". GET /me runs this same decision, so the strand short-circuit in driveShareProbe is load-bearing.
 // ponytail: one os.Stat, on a path already derived, once per share generation.
 
 // driveShareBindFailure is the share half of driveBindFailureHere's DECISION, with no writer — see
@@ -600,19 +409,13 @@ func (s *Server) driveShareBindFailure(ctx context.Context, resolved types.Resol
 // remedy (fix permissions, not "create the directory").
 var errDriveHomeUnreadableByAgent = errors.New("not readable by the agent user")
 
-// driveHomeReadableByAgent asks the wired Runner — if it can answer at all —
-// whether the agent's own uid, not this daemon's root process, can actually
-// read resolved's home directory. See runner.DriveProber for why this is an
-// OPTIONAL capability rather than a Runner-interface widening.
-//
-// A Runner that does not implement it, or whose probe itself could not run
-// (a transient docker/apiserver error), answers exactly what the code
-// answered before this existed: the os.Stat above already proved the
-// directory is there, and that stays the only fact available — fail open,
-// the same posture cachedImageStillPresent takes on an ImageChecker error.
-// DriveProbeUnknown takes the same path for the identical reason: a probe
-// that cannot see the storage must never be read as a refusal any more than
-// as a pass.
+// driveHomeReadableByAgent asks the wired Runner, if it can answer at all, whether the agent's own uid, not this
+// daemon's root process, can read resolved's home directory. See runner.DriveProber for why this is an OPTIONAL
+// capability rather than a Runner-interface widening.
+// A Runner that does not implement it, or whose probe could not run (a transient docker/apiserver error), answers
+// what the code answered before: the os.Stat above already proved the directory is there, so this fails open, as
+// cachedImageStillPresent does on an ImageChecker error. DriveProbeUnknown takes the same path: a probe that
+// cannot see the storage must never be read as a refusal any more than as a pass.
 func (s *Server) driveHomeReadableByAgent(ctx context.Context, resolved types.ResolvedDrive) error {
 	prober, ok := s.cfg.Runner.(runner.DriveProber)
 	if !ok {
@@ -672,33 +475,16 @@ const driveShareProbeTimeout = 5 * time.Second
 // condition it describes and there is no TTL to guess.
 var driveShareProbes sync.Map // string -> time.Time (probe start)
 
-// driveShareProbe runs one uncancellable filesystem check with a deadline,
-// returning its error and whether it ANSWERED at all. ok=false means the probe
-// is still running and we stopped waiting.
-//
-// The buffered channel is load-bearing: the goroutine must be able to finish
-// and exit after the receiver has gone, or a blackholed share would leak a
-// goroutine AND a blocked send per refused run.
-//
-// The caller's ctx is honoured too, so a member who gave up on the request does
-// not hold the connection for the rest of the timeout.
-//
-// It does not start a probe behind one that is already stranded, and
-// that is what makes this bound hold for a caller on a TIMER. The syscall is
-// uncancellable, so every probe we give up on leaves a thread in the kernel
-// until the mount answers; GET /me runs this same DECISION on every console
-// poll for a host_path allocation. Asking again
-// cannot produce a different answer while the first ask is still outstanding —
-// the share is, demonstrably, not answering — so a subject already known to be
-// stranded is refused from memory: no new thread, no wait, and the same
-// "did not answer in time" the launch door would give.
-//
-// Stranded means "overdue", not merely "running": an entry younger than the
-// timeout is a probe a concurrent request legitimately has in flight, and
-// short-circuiting on that would turn ordinary concurrency into a refusal.
-// LoadOrStore keeps the FIRST start time, so a queue of readers against one hung
-// share measures the age of the oldest outstanding syscall rather than resetting
-// the clock on itself.
+// driveShareProbe runs one uncancellable filesystem check with a deadline, returning its error and whether it
+// ANSWERED at all. ok=false means the probe is still running and we stopped waiting.
+// The buffered channel is load-bearing: the goroutine must be able to finish and exit after the receiver has gone,
+// or a blackholed share leaks a goroutine AND a blocked send per refused run. The caller's ctx is honoured too.
+// It does not start a probe behind one that is already stranded, which is what makes the bound hold for a caller
+// on a TIMER (GET /me runs this decision on every console poll): asking again cannot produce a different answer
+// while the first ask is outstanding, so a subject known to be stranded is refused from memory, with the same "did
+// not answer in time". Stranded means "overdue", not merely "running": a probe younger than the timeout is a
+// concurrent request's legitimate one. LoadOrStore keeps the FIRST start time, so the age measured is the oldest
+// outstanding syscall's.
 func (s *Server) driveShareProbe(ctx context.Context, key string, check func() error) (err error, ok bool) {
 	prior, loaded := driveShareProbes.LoadOrStore(key, time.Now())
 	if loaded {
@@ -708,19 +494,11 @@ func (s *Server) driveShareProbe(ctx context.Context, key string, check func() e
 	}
 	done := make(chan error, 1)
 	go func() {
-		// Only the owner clears the mark — the caller whose LoadOrStore actually
-		// stored it. A concurrent reader that found a probe already in flight
-		// and inside its bound runs its own check (concurrency stays allowed)
-		// but must not touch the entry: deleting on its way out would retire the
-		// FIRST probe's mark while that probe is still outstanding, and if that
-		// one then strands, the map has forgotten it and the next reader starts
-		// a syscall behind it — the exact stacking this exists to stop.
-		//
-		// CLEARED BEFORE THE SEND, not after via defer: the send on done is what
-		// wakes the select below, so ordering the delete first makes it
-		// happen-before that wakeup. A caller that receives an ANSWER is then
-		// guaranteed to see the mark already gone — no window where the probe
-		// has answered but the map still calls it outstanding.
+		// Only the owner clears the mark, the caller whose LoadOrStore actually stored it: a concurrent reader inside the
+		// bound runs its own check but must not delete on its way out, or the map forgets the FIRST probe while it is
+		// still outstanding and the next reader stacks a syscall behind it.
+		// CLEARED BEFORE THE SEND, not via defer: the send on done wakes the select below, so deleting first makes it
+		// happen-before that wakeup, and a caller that receives an ANSWER never sees the mark still set.
 		result := check()
 		if !loaded {
 			driveShareProbes.Delete(key)
