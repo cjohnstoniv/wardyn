@@ -9,9 +9,10 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 const verifyChain = vi.fn();
 vi.mock("../../../lib/api/recordings", () => ({ recordings: { verifyChain: (...a: unknown[]) => verifyChain(...a) } }));
 
+import { aheadByHours } from "../../../lib/test-clock";
 import { ReplayChain } from "./desktop-replay-panels";
 
-const FROM = new Date(Date.UTC(2026, 9, 20, 10, 40)).toISOString();
+const FROM = aheadByHours(-48);
 const chain = (first: number, last: number) => ({ ok: true, first_seq: first, last_seq: last, checked: last - first + 1, marks: [] });
 const view = (recKey: string) => <ReplayChain runId="run-1" recKey={recKey} from={FROM} gaps={[]} audit={[]} />;
 const verdict = () => screen.getByTestId("desktop-replay-chain-verdict");
