@@ -29,7 +29,7 @@ import {
 
 type Scope = Record<string, unknown>;
 
-// Blast-radius derivation (D1) — every approval kind gets a two-line
+// Blast-radius derivation — every approval kind gets a two-line
 // banner built from the real requested_scope. The rule is honesty: we only state
 // capabilities the scope actually grants. Where a field is absent we fall back to
 // wording keyed on the kind alone (which we always know) and never invent one.
@@ -80,7 +80,7 @@ export function ttlPhrase(scope: Scope): string {
 // (see copy.ts's H7 comment on the function itself for the ordering rules).
 
 // The optional amber capability chip — shown only when the scope demonstrably
-// grants write (never a reassuring green check, per honesty rule D2).
+// grants write (never a reassuring green check).
 export function capabilityLabel(kind: ApprovalKind, scope: Scope): string | undefined {
   if (kind !== "credential") return undefined;
   const ck = credentialKind(scope);
@@ -177,7 +177,7 @@ export function deriveBanner(kind: ApprovalKind, scope: Scope, reauth?: ReauthAu
       // The hint is AUDIENCE-DEPENDENT and the audience is the viewer, not the
       // scope: the door's own both-branches sentence for the person whose
       // sign-in clears it, and the sentence naming who CAN clear it for
-      // everybody else (W6-U BLOCKER-1/BLOCKER-2). `reauth` is undefined only
+      // everybody else. `reauth` is undefined only
       // for a caller with no viewer in hand, which grades as "not yours".
       return {
         what: (reauth?.oidc ? OIDC_SIGN_IN.APPROVAL_LABEL(reauth.signIn ?? OIDC_SIGN_IN.APPROVAL_UNNAMED) : REAUTH_ROW.label) + ".",

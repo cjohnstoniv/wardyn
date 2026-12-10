@@ -270,7 +270,7 @@ export function AddGrantForm({
         {duplicate && <Chip tone="info">{PERM.DUPLICATE}</Chip>}
         <Button
           // A deny on a user type is a wall no person or group allow lifts —
-          // design §7 asks before writing one.
+          // the console asks before writing one.
           onClick={() => (effect === "deny" && subjectType === "user_type" ? setConfirmWall(true) : submit())}
           disabled={disabled || saving || !ready}
         >
@@ -278,7 +278,7 @@ export function AddGrantForm({
           {PERM.ADD_CTA}
         </Button>
       </div>
-      {/* G-7's "Refused" state (packet §2): the server's own sentence, in the
+      {/* The "Refused" state: the server's own sentence, in the
           form the caller is still looking at. The dialog never closes on it. */}
       {error && (
         <Note tone="red" role="alert">

@@ -19,7 +19,7 @@ import (
 
 // authorizeUserDecision is decide's step 2, the MEMBER GATE — the whole of
 // it, so that "everything after this point has proven ownership" is a single
-// call a reviewer can check rather than a block they must read to the end of.
+// call a reader can check rather than a block they must read to the end of.
 // An OPERATOR passes through having read nothing from the store, which is why
 // the returned rows come with a `loaded` flag instead of being assumed present:
 // it reports whether BOTH ap and run were read (member path) or NEITHER
