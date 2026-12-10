@@ -270,6 +270,27 @@ describe("MemberGettingStarted", () => {
     ).toBeInTheDocument();
   });
 
+  it("a run and key read that answers after the page was left never marks the next visit's steps done", async () => {
+    let lateRuns: (v: unknown) => void = () => {};
+    let lateKeys: (v: unknown) => void = () => {};
+    listRunsMock.mockImplementationOnce(() => new Promise((resolve) => (lateRuns = resolve)));
+    listKeysMock.mockImplementationOnce(() => new Promise((resolve) => (lateKeys = resolve)));
+    const first = renderPage();
+    await waitFor(() => expect(listKeysMock).toHaveBeenCalledTimes(1));
+    first.unmount();
+    lateRuns([run("r1")]);
+    lateKeys([{ fingerprint: "SHA256:abc", principal: "p", name: "k", public_key: "" }]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // The next visit reads its own answers: no runs, no keys.
+    const second = renderPage();
+    await waitFor(() => expect(listKeysMock).toHaveBeenCalledTimes(2));
+    await screen.findByRole("heading", { name: "Your first run" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryAllByText("Done")).toHaveLength(0);
+    second.unmount();
+  });
+
   it("#2513: reads only the caller's own runs, so other people's runs never mark 'Your first run' done", async () => {
     listRunsMock.mockResolvedValue([]);
     renderPage();
@@ -571,6 +592,28 @@ describe("MemberGettingStarted", () => {
       await userEvent.click(await screen.findByRole("button", { name: ADO.CONNECT_ADO }));
       expect(adoConnectMock).toHaveBeenCalledTimes(1);
       await waitFor(() => expect(getSetupStatusMock).toHaveBeenCalledTimes(2));
+    });
+
+    it("a status re-read that answers after a newer one does not put the older answer back", async () => {
+      adoConnectMock.mockResolvedValue(true);
+      getSetupStatusMock.mockResolvedValueOnce(
+        status({ scm_access: { state: "not_configured", cause: "row_is_newer" } }),
+      );
+      renderPage();
+      const connect = await screen.findByRole("button", { name: ADO.CONNECT_ADO });
+      // The first re-read is held; the second answers at once. The held one lands last and is dropped.
+      let held: (v: unknown) => void = () => {};
+      getSetupStatusMock
+        .mockImplementationOnce(() => new Promise((resolve) => (held = resolve)))
+        .mockResolvedValueOnce(status({ scm_access: { state: "live", source: "org" } }));
+      await userEvent.click(connect);
+      await waitFor(() => expect(getSetupStatusMock).toHaveBeenCalledTimes(2));
+      await userEvent.click(connect);
+      expect(await screen.findByText(ADO.ACCESS_LIVE_ORG)).toBeInTheDocument();
+      held(status({ scm_access: { state: "not_configured", cause: "row_is_newer" } }));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(screen.getByText(ADO.ACCESS_LIVE_ORG)).toBeInTheDocument();
+      expect(screen.queryByText(ADO.ACCESS_NOT_CONNECTED)).not.toBeInTheDocument();
     });
 
     // Review follow-ups F9/N1: a blocked popup shows the canon sentence and

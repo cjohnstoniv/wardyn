@@ -542,3 +542,58 @@ describe("ExplainGrid — Add (G-7)", () => {
     expect(toastErrorMock).not.toHaveBeenCalled();
   });
 });
+
+describe("ExplainGrid — answers that land out of order", () => {
+  const wire = (sub: string, rows: ExplainRow[]) => ({ subject_type: "user_type", subject: sub, kinds_version: 3, rows });
+
+  it("an answer for a type the grid has moved off never shows over the one now open", async () => {
+    let lateA: (v: unknown) => void = () => {};
+    explainMock.mockImplementation((_t: string, sub: string) =>
+      sub === "developer"
+        ? new Promise((resolve) => (lateA = resolve))
+        : Promise.resolve(wire(sub, [{ kind: "agent", value: "pm-agent", state: "everyone" }])),
+    );
+    getPermissionsMock.mockResolvedValue({ grants: [], enforcement: {} });
+    const view = (subject: string) => (
+      <OperatorProvider operator securityOperator>
+        <ExplainGrid subject={subject} name={subject} disabled={false} />
+      </OperatorProvider>
+    );
+    const { rerender } = render(view("developer"));
+    await waitFor(() => expect(explainMock).toHaveBeenCalledTimes(1));
+    rerender(view(PM));
+    await row("agent", "pm-agent");
+    lateA(wire("developer", [{ kind: "agent", value: "dev-agent", state: "everyone" }]));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByTestId("explain-row-agent-pm-agent")).toBeInTheDocument();
+    expect(screen.queryByTestId("explain-row-agent-dev-agent")).toBeNull();
+  });
+
+  it("a re-read that answers late does not replace the newer one", async () => {
+    const two: ExplainRow[] = [
+      { kind: "agent", value: "codex", state: "this_type" },
+      { kind: "agent", value: "gemini", state: "this_type" },
+    ];
+    answer(two, [grant({ id: "g-codex", value: "codex" }), grant({ id: "g-gemini", value: "gemini" })]);
+    renderGrid();
+    await row("agent", "codex");
+    // The read after the first remove is held; the one after the second answers at once. The held one lands last.
+    let held: (v: unknown) => void = () => {};
+    explainMock
+      .mockImplementationOnce(() => new Promise((resolve) => (held = resolve)))
+      .mockImplementationOnce(() => Promise.resolve(wire(PM, [{ kind: "agent", value: "newest", state: "everyone" }])));
+    deleteGrantMock.mockResolvedValue(undefined);
+    const remove = async (name: string) => {
+      await userEvent.click(screen.getByRole("button", { name: `${EXPLAIN.REMOVE} ${name}` }));
+      await userEvent.click(screen.getByRole("button", { name: PERM.REMOVE }));
+    };
+    await remove("Codex");
+    await waitFor(() => expect(explainMock).toHaveBeenCalledTimes(2));
+    await remove("gemini");
+    await row("agent", "newest");
+    held(wire(PM, [{ kind: "agent", value: "older", state: "everyone" }]));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByTestId("explain-row-agent-newest")).toBeInTheDocument();
+    expect(screen.queryByTestId("explain-row-agent-older")).toBeNull();
+  });
+});
