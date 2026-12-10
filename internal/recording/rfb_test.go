@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -544,6 +545,51 @@ func TestRFBRecorderMaskedStreamMatchesUnmasked(t *testing.T) {
 	for chunk := 1; chunk <= 13; chunk++ {
 		if got := record(build(masks), chunk); !bytes.Equal(got, want) {
 			t.Fatalf("chunk=%d: masked playback differs from the unmasked one", chunk)
+		}
+	}
+}
+
+// TestRFBRecorderPlaybackIsTheMarshalOfItsFields: the recorder keeps its frames raw and writes their
+// base64 only when the playback is asked for; each frame must be the string it was kept as before, and
+// the document byte for byte what json.Marshal writes for the same fields, with no frames, with a
+// paused gap and a stop reason JSON escapes, and truncated.
+func TestRFBRecorderPlaybackIsTheMarshalOfItsFields(t *testing.T) {
+	stream := func() *RFBRecorder {
+		c := &clock{t: time.Now()}
+		r := NewRFBRecorder(c.now)
+		_, _ = r.Write(serverStream())
+		return r
+	}
+	stopped := pausedRecorder(t)
+	_, _ = stopped.Write(wsFrame(true, 2, bell, nil))
+	stopped.Stop(`Wardyn refused "frames":[<&>]`)
+	truncated := NewRFBRecorder(time.Now)
+	_, _ = truncated.Write([]byte(upgrade))
+	_, _ = truncated.Write(wsFrame(true, 2, rfbHello(), nil))
+	big := fbu(1, rawRect(512, 512, 1))
+	for range MaxRFBBytes/len(big) + 2 {
+		_, _ = truncated.Write(wsFrame(true, 2, big, nil))
+	}
+	for name, r := range map[string]*RFBRecorder{"empty": NewRFBRecorder(time.Now), "stream": stream(),
+		"paused and stopped": stopped, "truncated": truncated} {
+		doc, _ := r.Playback() // asked once: an open gap's end is read from the clock
+		var pb RFBPlayback
+		if err := json.Unmarshal(doc, &pb); err != nil {
+			t.Fatal(err)
+		}
+		if len(pb.Frames) != len(r.frames) {
+			t.Fatalf("%s: %d frames written, %d kept", name, len(pb.Frames), len(r.frames))
+		}
+		for i, f := range r.frames { // the string each frame was kept as before it was kept raw
+			if want := "{" + strconv.FormatInt(f.ms, 10) + "{" + base64.StdEncoding.EncodeToString(f.data); pb.Frames[i] != want {
+				t.Fatalf("%s: frame %d = %.80q, want %.80q", name, i, pb.Frames[i], want)
+			}
+		}
+		if cap(doc)-len(doc) > 1 { // one buffer sized to fit, not grown by appends
+			t.Fatalf("%s: playback buffer was not sized to fit (%d spare)", name, cap(doc)-len(doc))
+		}
+		if want, _ := json.Marshal(pb); !bytes.Equal(doc, want) {
+			t.Fatalf("%s: playback is not json.Marshal of its fields:\n%.300s\n%.300s", name, doc, want)
 		}
 	}
 }
