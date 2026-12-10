@@ -115,85 +115,18 @@ func bypassRunID(ap types.ApprovalRequest, haveAP bool) *uuid.UUID {
 	return &ap.RunID
 }
 
-// requireSecondHuman is decide's rule 8: under the switch that governs the
-// approval's kind (secondHumanGate — envEgressSecondHuman for an egress_domain
-// approval, envCapabilitySecondHuman for an Azure DevOps capability escalation),
-// refuse a decision whose decider IS the run's creator. It returns ok=false
-// having already written its own 4xx/5xx, exactly like the other rule helpers.
-// Everything below says "egress" where it was written for the egress switch;
-// the capability switch follows every one of those rules unchanged.
-//
-// The admin-token principal bypasses it, and that is stated here, in
-// docs/OPERATIONS.md and in the threat model's residual list rather than left
-// for someone to discover. A bare WARDYN_ADMIN_TOKEN caller is attributed
-// system/admin-token (actorFromRequest) precisely because a shared
-// token carries NO per-human identity — there is no second human to compare it
-// against, and X-Wardyn-Principal is ignored off LocalMode specifically so a
-// token bearer cannot forge one. Refusing the token instead would lock an
-// operator out of their own approval queue the moment SSO breaks, which is when
-// they need it most, so the bypass is the deliberate break-glass. It is NOT
-// silent: each one writes approval.second_human.bypass, beside the
-// actor_type=system approval.decide the decision itself emits. A deployment
-// that wants the gate to actually bind must therefore treat the admin token as
-// the break-glass credential it is — SSO configured, token held out of band.
-// This function only REPORTS that bypass (its first return value); decide()
-// writes the row once Decide() has succeeded, for the reason argued at the
-// admin-token branch below.
-//
-// LocalMode refuses the gate outright — 503, not a comparison. The switch is
-// UNENFORCEABLE there, and that is structural rather than a hole to patch:
-// LocalMode is the no-auth bypass (humanOrAdminAuth injects Config.LocalOperator
-// and authenticates nobody), so BOTH operands of "is the decider the creator"
-// are client-supplied. actorFromRequest honors the DEV-ONLY X-Wardyn-Principal
-// header in this mode by design (runs_policy.go), which makes the DECIDER
-// forgeable; and run.CreatedBy comes from that same function at create
-// (runs.go), which makes the CREATOR forgeable too. So comparing the INJECTED
-// operator instead of the header — the obvious narrow fix — closes only the
-// first half: a run created under `X-Wardyn-Principal: local:carol` is then
-// decided by its real author with no header at all, because local:alice !=
-// local:carol. Both arms are pinned in approvals_second_human_test.go.
-//
-// And the mode cannot be made to satisfy the gate honestly, because the only
-// identity in it that is NOT client-supplied is a single deployment-wide
-// constant — every request is the same principal, so a rule demanding a
-// DIFFERENT human can never pass. Enforcing it correctly means refusing every
-// egress decision forever. Refusing with a 503 that NAMES the incompatibility
-// is the same outcome, arrived at honestly and once, instead of an operator
-// discovering an unexplained deadlock or (worse) a gate they believe is binding
-// that one curl defeats.
-//
-// This is NOT the single-dev machine only: Config.LocalTrustForwarder documents
-// LocalMode as the compose/team topology too (server.go), so "nobody would turn
-// it on there" was never a safe assumption.
-//
-// No audit event, matching the fail-closed 503 branch below rather than the
-// bypass above: this refusal is a deployment-configuration answer that every
-// caller gets identically and that the response itself states, not a decision
-// about one principal. (A BOOT-time refusal would tell the operator earlier
-// still; that belongs with cmd/wardynd's other boot-flag validation.)
-//
-// It returns (bypassSwitch, ok). `bypassSwitch` is the NAME of the switch the
-// admin-token break-glass bypassed ("" when none was), and it is REPORTED
-// rather than recorded here: decide() writes the
-// approval.second_human.bypass row on BOTH of Decide()'s arms, so every bypass
-// leaves a row and the row's OUTCOME says whether the decision it was spent on
-// actually happened. Recording it here instead would lose that distinction —
-// which is the whole reason the emit moved down.
-//
-// A run with an EMPTY created_by (system-created follow-on runs) has no human
-// creator to be the same as, so the rule cannot apply and passes. Said out loud
-// because a reader could reasonably expect empty to fail closed; here "closed"
-// would mean refusing every decision on a run nobody authored, which no second
-// human can ever unblock.
-//
-// That `run.CreatedBy == ""` test is REDUNDANT-BUT-DEFENSIVE today, and the note
-// is here so nobody "simplifies" it away: it only changes the answer when the
-// DECIDER's principal is also "", and every shape that yields an empty principal
-// (no identity at all, an OIDC human with an empty sub) resolves to
-// system/admin-token, which the bypass above returns on before reaching this
-// line. So no behavioural test can distinguish it — which is exactly why it is
-// worth keeping, since it is what holds this line correct if an empty principal
-// ever becomes reachable.
+// requireSecondHuman is decide's rule 8: under the switch that governs the approval's kind
+// (secondHumanGate: egress, or an Azure DevOps capability escalation), refuse a decision whose decider IS
+// the run's creator; ok=false means it already wrote its own 4xx/5xx. The admin-token principal bypasses it
+// as break-glass: a bare admin-token caller carries NO per-human identity, and refusing it would lock
+// operators out of their approval queue when SSO breaks. Never silently: decide() writes
+// approval.second_human.bypass on BOTH of Decide()'s arms (this function only REPORTS the bypassed switch's
+// name, or ""). LocalMode refuses with 503, not a comparison: humanOrAdminAuth authenticates nobody, so
+// decider and creator (run.CreatedBy) are both client-supplied and no rule demanding a DIFFERENT human can
+// bind; no audit row, every caller gets the same configuration answer; this covers the compose/team
+// topology too (LocalTrustForwarder). An EMPTY run.CreatedBy passes (no human creator; failing closed would
+// deadlock); that test is redundant-but-defensive, as an empty decider resolves to the admin-token bypass
+// first.
 func (s *Server) requireSecondHuman(w http.ResponseWriter, r *http.Request, id uuid.UUID, ap types.ApprovalRequest, run types.AgentRun, haveAP, haveRun bool) (string, bool) {
 	return s.requireSecondHumanUnder(w, r, id, ap, run, haveAP, haveRun, deciderVerdict{})
 }

@@ -3,41 +3,18 @@
 
 package api
 
-// ado_entra_login.go makes the organisation's own console sign-in the PRIMARY
-// way a person gets Azure DevOps access, and leaves the dedicated sign-in
-// (ado_entra.go) as the fallback it should have been all along.
-//
-// THE REQUIREMENT IT ANSWERS. An admin configures this once for the
-// organisation and it works for everyone; a member may have to allow Wardyn
-// access once, and with tenant-wide administrator consent not even that. Nobody
-// sets up their own Azure DevOps connectivity. The console login is already an
-// authorization-code flow against the organisation's Entra tenant, so the same
-// request carries the Azure DevOps scopes and the same callback keeps the
-// refresh token. A member who signs into Wardyn is connected, with nothing else
-// to do.
-//
-// WHEN THE LOGIN IS WIDENED, AND ONLY THEN. The Azure DevOps row must name the
-// console's OWN sign-in application, in the sign-in tenant. That is the same
-// boundary the dedicated sign-in enforces and it exists for the same reason:
-// one authorization request yields one id_token from one app registration, and
-// binding a credential to a session is only sound when both come from it. A row
-// naming any other tenant or client widens nothing, and the dedicated sign-in
-// refuses it too (400 ado_sign_in_foreign_app, the 0.7.10 boundary in
-// ado_entra.go): that door serves a login that predates the row or a consent
-// since withdrawn, in the same tenant and application only.
-//
-// WITH NO AZURE DEVOPS ROW CONFIGURED, NOTHING HERE DOES ANYTHING. LoginScopes
-// returns nil, the authorization request is not widened, no parameter is
-// overridden, and the callback stores nothing. That is the property
-// TestLoginScopesAreEmptyWithoutAConfiguredRow pins, because "this changes
-// nothing for every existing deployment" is a claim, and a claim needs a test.
-//
-// THE LOGIN IS NEVER AT RISK. Every path here returns without complaint: a
-// tenant that will not issue the Azure DevOps scopes, a person who declines
-// consent, a wedged secret store. The person is signed into the console and
-// simply has no Azure DevOps credential yet, which is a state the rest of the
-// system already describes. Failing a login over a second resource's consent is
-// how an organisation gets locked out of its own console.
+// ado_entra_login.go makes the organisation's own console sign-in the PRIMARY way a person gets Azure
+// DevOps access, with the dedicated sign-in (ado_entra.go) as the fallback: the console login is already
+// an authorization-code flow against the organisation's Entra tenant, so the same request carries the
+// Azure DevOps scopes and the same callback keeps the refresh token. WHEN THE LOGIN IS WIDENED, AND ONLY
+// THEN: the Azure DevOps row must name the console's OWN sign-in application, in the sign-in tenant,
+// since one authorization request yields one id_token from one app registration and binding a credential
+// to a session is only sound when both come from it. A row naming any other tenant or client widens
+// nothing, and the dedicated sign-in refuses it too (400 ado_sign_in_foreign_app). WITH NO ROW
+// CONFIGURED, NOTHING HERE DOES ANYTHING: LoginScopes returns nil, the request is not widened and the
+// callback stores nothing (TestLoginScopesAreEmptyWithoutAConfiguredRow). THE LOGIN IS NEVER AT RISK:
+// every path here returns without complaint (a tenant that will not issue the scopes, declined consent, a
+// wedged secret store).
 
 import (
 	"context"
@@ -65,24 +42,17 @@ const adoEntraSourceLogin = "login"
 // primary path and leaving only the fallback.
 var _ oidc.LoginGrantSink = (*Server)(nil)
 
-// LoginScopes implements the request half of oidc.LoginGrantSink: the extra
-// scopes the console login should ask consent for.
+// LoginScopes implements the request half of oidc.LoginGrantSink: the extra scopes the console login
+// should ask consent for. It returns the row's whole ceiling plus `offline_access`, never a subset:
+// consent is the only narrowing that has any effect on this service (a later token request naming a
+// subset is answered with everything consented), so the ceiling asked for here IS the reach the
+// organisation grants, and asking for less would mean a second consent prompt later. `openid` is
+// already in the login's base scopes. For a minted_pat row the ceiling is exactly adoscope.MintScopes
+// (validate holds it to that): the two token permissions, never a capability, since a run's access
+// lives in the token it creates; a bearer row's ceiling never names one.
 //
-// It returns the row's whole ceiling plus `offline_access`, never a subset.
-// Consent is the only narrowing that has any effect on this service — a later
-// token request naming a subset is answered with everything consented — so the
-// ceiling asked for here IS the reach the organisation is choosing to grant,
-// and asking for less at login would mean a second consent prompt later for
-// anything left out. `openid` is already in the login's base scopes.
-//
-// For a minted_pat row the "ceiling" is exactly adoscope.MintScopes (validate
-// holds it to that, S4): the login asks for the two token permissions and
-// never a capability, since a run's access lives in the token it creates. A
-// bearer row's ceiling never names one (validate again).
-//
-// nil on every doubt: no source wired, no row, an unusable row (S1 included),
-// or a row against another tenant or application. A nil answer leaves the
-// authorization request exactly as it was.
+// nil on every doubt: no source wired, no row, an unusable row, or a row against another tenant or
+// application. A nil answer leaves the authorization request exactly as it was.
 func (s *Server) LoginScopes(ctx context.Context) []string {
 	cfg, ok := s.adoEntraForLogin(ctx, "compose the login request")
 	if !ok {
@@ -97,20 +67,13 @@ func (s *Server) LoginGrantGeneration(ctx context.Context) (int64, error) {
 	return s.cfg.MaskRegistry.GlobalGeneration(ctx)
 }
 
-// CaptureLoginGrant implements the capture half of oidc.LoginGrantSink: it
-// stores the Azure DevOps refresh token the console login just earned.
-//
-// THE IDENTITY BINDING IS SATISFIED BY CONSTRUCTION HERE, not skipped. The
-// dedicated sign-in must prove that the id_token it received belongs to the
-// session that started the flow, because those are two different flows. At
-// login they are ONE flow: subject is the verified id_token's own subject, and
-// it is the principal the session is being issued for. There is no second token
-// to disagree with it, so the guarantee is the same one, reached by a shorter
-// road — and the credential still lands under that subject's own namespace and
-// nowhere else.
-//
-// It reports nothing and refuses nothing. Every early return below is a case
-// where the person is signed in and simply has no Azure DevOps credential yet.
+// CaptureLoginGrant implements the capture half of oidc.LoginGrantSink: it stores the Azure DevOps
+// refresh token the console login just earned. The identity binding is satisfied BY CONSTRUCTION here,
+// not skipped: the dedicated sign-in must prove its id_token belongs to the session that started the
+// flow because those are two flows; at login they are ONE, so subject is the verified id_token's own
+// subject, with no second token to disagree, and the credential lands under that subject's own
+// namespace and nowhere else. It reports nothing and refuses nothing: every early return below is a
+// case where the person is signed in and simply has no Azure DevOps credential yet.
 func (s *Server) CaptureLoginGrant(ctx context.Context, subject string, grant oidc.LoginGrant) {
 	cfg, ok := s.adoEntraForLogin(ctx, "capture the login grant")
 	if !ok || subject == "" || grant.RefreshToken == "" {

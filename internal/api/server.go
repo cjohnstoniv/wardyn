@@ -264,20 +264,16 @@ type Config struct {
 	// PortalRefreshFailures counts failed portal issuer refreshes for /metrics. cmd/wardynd passes its Record
 	// method to PortalIssuersOptions.OnRefreshFailure. nil renders nothing.
 	PortalRefreshFailures *PortalRefreshFailures
-	// Directory, when set, backs GET /access/directory/search — the
-	// console's autocomplete over the identity provider for every "who" field (a
-	// governance assignment's subject, the People-step mapping value), so an
-	// admin picks a DisplayName and Wardyn stores the ClaimValue instead of
-	// hand-typing a group's object GUID.
-	//
-	// nil is the ABSENT MODE, not a broken one, and it is the default: the
-	// handler answers a distinct 503 (directoryUnconfiguredCode) the console
-	// reads as "degrade the combobox to a plain text input". Wired only when
-	// WARDYN_DIRECTORY_PROVIDER is set (cmd/wardynd's resolveDirectoryConfig,
-	// which REFUSES boot rather than handing over a connector that cannot
-	// authenticate). Set, it means this daemon can read the WHOLE directory —
-	// stated plainly in docs/OPERATIONS.md, because it is a real expansion of
-	// the minimal-reach posture rather than a convenience toggle.
+	// Directory, when set, backs GET /access/directory/search — the console's
+	// autocomplete over the identity provider for every "who" field, so an admin
+	// picks a DisplayName and Wardyn stores the ClaimValue instead of a hand-typed
+	// group GUID. nil is the ABSENT MODE, not a broken one, and the default: the
+	// handler answers a distinct 503 (directoryUnconfiguredCode) the console reads
+	// as "degrade the combobox to a plain text input". Wired only when
+	// WARDYN_DIRECTORY_PROVIDER is set (cmd/wardynd's resolveDirectoryConfig, which
+	// REFUSES boot rather than hand over a connector that cannot authenticate). Set,
+	// this daemon can read the WHOLE directory, a real expansion of the
+	// minimal-reach posture (docs/OPERATIONS.md), not a convenience toggle.
 	Directory directory.Directory
 	// SessionRevocations is the write side of the revoke-a-human-now
 	// lever: handleRevokeSessions calls RevokeSub/RevokeAll on it.
@@ -338,17 +334,15 @@ type Config struct {
 	UserMounts runner.UserMountPolicy
 	// UserDriveHostRoots is the operator/MDM-set ceiling over admin-authored
 	// host_path USER DRIVES (WARDYN_USER_DRIVE_HOST_ROOTS, parsed at boot by
-	// runner.ParseUserDriveHostRoots). The ZERO VALUE — the default — means NO
-	// host_path drive may be authored at all, the same fail-closed posture
-	// UserMounts takes above and for the same reason: a drive's host root is
-	// authored in the database and bound into OTHER PEOPLE's sandboxes, so its
-	// ceiling has to live where a console compromise cannot reach it.
-	//
-	// A []string rather than the types.UserDriveHostRootCheck closure because
-	// GET /drives has to report whether a ceiling is CONFIGURED (so the console
-	// can disable the host_path option with the reason rather than offering a
-	// save that 422s), which a func value cannot answer. The closure is built
-	// from it at the write boundary — see Server.userDriveHostRootCheck.
+	// runner.ParseUserDriveHostRoots). The ZERO VALUE means NO host_path drive may
+	// be authored at all, the fail-closed posture UserMounts takes above: a drive's
+	// host root is authored in the database and bound into OTHER PEOPLE's
+	// sandboxes, so its ceiling must live where a console compromise cannot reach
+	// it. A []string rather than the types.UserDriveHostRootCheck closure because
+	// GET /drives must report whether a ceiling is CONFIGURED (so the console can
+	// disable the host_path option rather than offer a save that 422s), which a
+	// func value cannot answer; the closure is built from it at the write boundary
+	// (Server.userDriveHostRootCheck).
 	UserDriveHostRoots []string
 	// ImageBuilder, when set, builds a per-run sandbox image from the
 	// devcontainer_repo in a create-run request. Nil disables devcontainer
@@ -367,21 +361,16 @@ type Config struct {
 	// the ssotoken tests that still set it compile; delete it with those lines.
 	BedrockRegion string
 	// AWSSSOEndpointOverride re-points the two AWS IAM Identity Center services
-	// (sso-oidc and the sso portal) at ONE server of the operator's choosing —
-	// a TEST hatch, and nothing else. It exists so "a member signs in on
-	// Kubernetes and their Bedrock run gets per-user credentials" is provable
-	// without a real AWS tenant, by pointing the login sandbox, the dispatch
-	// egress list and the dispatch-time token renewal at test/awsssofake running
-	// on the cluster. See awssso_endpoint.go for the five derivations it moves
-	// and why it is not the global AWS_ENDPOINT_URL.
-	//
-	// Normalized by ValidateAWSSSOEndpointOverride at boot, which REFUSES a
-	// non-empty value unless WARDYN_ALLOW_TEST_ENDPOINTS=true; wardynd also
-	// WARNs on every boot that carries it. Empty (the default, and every real
-	// deployment) => every SSO derivation is byte-identical to a build that
-	// never had this field. A BOOT flag, never a SiteConfig field: a
-	// runtime-writable spelling would let an admin re-point a credential
-	// exchange with no restart and no boot log.
+	// (sso-oidc and the sso portal) at ONE server of the operator's choosing — a
+	// TEST hatch, and nothing else: it makes per-user Bedrock credentials on
+	// Kubernetes provable without a real AWS tenant, by pointing the login sandbox,
+	// the dispatch egress list and the dispatch-time token renewal at
+	// test/awsssofake (awssso_endpoint.go lists the derivations it moves).
+	// Normalized by ValidateAWSSSOEndpointOverride at boot, which REFUSES a non-empty
+	// value unless WARDYN_ALLOW_TEST_ENDPOINTS=true; wardynd WARNs on every boot that
+	// carries it. Empty (every real deployment) leaves every derivation unchanged. A
+	// BOOT flag, never a SiteConfig field: a runtime-writable spelling would let an
+	// admin re-point a credential exchange with no restart and no boot log.
 	AWSSSOEndpointOverride string
 	// AllowTestEndpoints is WARDYN_ALLOW_TEST_ENDPOINTS: the only thing that lets
 	// a model provider's bedrock.base_url be plain http:// (validateProviderBedrock).
@@ -584,39 +573,26 @@ type Config struct {
 	LocalTrustedPeers []netip.Prefix
 	// TrustedProxies (WARDYN_TRUSTED_PROXIES) are the peers whose X-Forwarded-For names the client (realip.go).
 	TrustedProxies []netip.Prefix
-	// RequireOperatorSetEgress (WARDYN_REQUIRE_OPERATOR_SET_EGRESS, DEFAULT
-	// TRUE) makes applyWorkspaceRequirements apply the same provenance gate
-	// to a scan_seeded EGRESS requirement that the SECRET side has always applied
-	// unconditionally (runs_create.go): only an operator_set requirement is
-	// auto-added at launch, and a scan_seeded one — the workspace scanner reading
-	// UNTRUSTED repo content — is skipped.
-	//
-	// Defaulting it TRUE narrows egress for existing workspaces on upgrade, and
-	// that cost is deliberate: the secret side calls this exact boundary
-	// "security-critical — do not relax", for a reason that applies verbatim to
-	// egress — a hostile or simply never-reviewed repo could widen a run's
-	// allowlist just by naming a host in a committed file, with no operator ever
-	// acting.
-	//
-	// The upgrade cost is real and bounded: a workspace whose egress
-	// requirements are scan_seeded stops having them auto-added, and the run's
-	// warnings say which were skipped. The fix is an operator declaring the host
-	// (making it operator_set), which is the action the gate exists to require.
-	// Set false to auto-add scan_seeded egress requirements again.
+	// RequireOperatorSetEgress (WARDYN_REQUIRE_OPERATOR_SET_EGRESS, DEFAULT TRUE)
+	// makes applyWorkspaceRequirements apply the provenance gate the SECRET side
+	// always applies (runs_create.go) to a scan_seeded EGRESS requirement: only an
+	// operator_set requirement is auto-added at launch; a scan_seeded one — the
+	// scanner reading UNTRUSTED repo content — is skipped, or a hostile or
+	// never-reviewed repo could widen a run's allowlist by naming a host in a
+	// committed file. Defaulting TRUE narrows egress for existing workspaces on
+	// upgrade, deliberately: the run's warnings say which hosts were skipped, and
+	// an operator declaring the host (operator_set) is the action the gate exists
+	// to require. Set false to auto-add scan_seeded egress requirements again.
 	RequireOperatorSetEgress bool
-	// DisableGitPATBroker (WARDYN_GIT_PAT_BROKER=off) is the operator escape
-	// hatch for the never-resident git_pat lane.
-	//
-	// With the broker on (the default), a git_pat for a non-GitHub forge is
-	// minted PROXY-SIDE and injected on the outbound leg, so the PAT never enters
-	// the sandbox — the same posture github_token has always had. Turning it off
-	// restores the in-sandbox lane, where the grant id rides the sandbox env and
-	// the in-sandbox credential helper mints the PAT into the agent's process.
-	//
-	// It exists because the broker changes the git TRANSPORT for those hosts (an
-	// insteadOf rewrite to a plain-HTTP broker path), and a forge that behaves
-	// unexpectedly under that rewrite must not leave a fleet unable to clone.
-	// Reverting is a flag flip and a restart, not a redeploy.
+	// DisableGitPATBroker (WARDYN_GIT_PAT_BROKER=off) is the operator escape hatch
+	// for the never-resident git_pat lane. With the broker on (the default), a
+	// git_pat for a non-GitHub forge is minted PROXY-SIDE and injected on the
+	// outbound leg, so the PAT never enters the sandbox. Off restores the
+	// in-sandbox lane: the grant id rides the sandbox env and the credential helper
+	// mints the PAT into the agent's process. It exists because the broker changes
+	// the git TRANSPORT for those hosts (an insteadOf rewrite to a plain-HTTP
+	// broker path), and a forge that misbehaves under it must not leave a fleet
+	// unable to clone; reverting is a flag flip and a restart.
 	DisableGitPATBroker bool
 	// RefuseGitPATBrokerOff (WARDYN_GIT_PAT_BROKER_OFF_REFUSED) refuses, while
 	// the broker is off, a resident PAT on an operator's run too; a member's

@@ -454,58 +454,18 @@ func (s *Server) sshServerConfig(signer ssh.Signer) *ssh.ServerConfig {
 	return cfg
 }
 
-// sshAuth is the gateway's auth+authz DECISION (ServerConfig's
-// PublicKeyCallback): registered public keys only, OWNER authorization —
-// run.CreatedBy == the key's principal, OR the key's own stored role is
-// oidc.RoleAdmin, it is not capped (migration 0070) AND the run has no personal
-// owner (run.OperatorOwned, #1476). A fresh admin key opens no shell in a
-// person's run.
-// Username = the target run's UUID (conn.User()) — SSH has no cookie, so the
-// run id IS the addressing the client supplies, the same way `ssh host` names
-// a machine.
-//
-// The admin override — now the operator-owned carve-out alone — reads the key's
-// ROLE COLUMN (migration 0043), stamped at
-// REGISTRATION time by handleAddSSHKey and REFRESHED on every OIDC login for
-// that principal's keys (oidc.Config.OnLogin, migration 0046) — deliberately
-// NOT a live role check, because SSH offers no session for requireOperator to
-// read, but BOUNDED-STALE rather than fixed forever: sshRoleFresh below also
-// refuses the override once rec.RoleCheckedAt is older than Config.SSHRoleTTL
-// (WARDYN_SSH_ROLE_TTL). That makes the override strictly weaker than the web
-// terminal's live gate: a DEMOTED admin's already-registered key keeps its
-// override until whichever comes first — their own next login re-stamping
-// role=member, the TTL elapsing on its own, or the key being deleted
-// (DELETE /api/v1/me/ssh-keys/{fingerprint}) or re-registered. The ceiling is
-// stated in docs/SSH.md §Bounds, OPERATIONS.md and THREAT-MODEL.md's SSH
-// gateway residual — it is the documented shape of the feature, not an
-// oversight. An override is recorded as such: the ssh.authenticate success event
-// carries override:true whenever the owner check did not match.
-//
-// Every REJECTION is audited under ssh.authenticate right here — including an
-// unknown key or an unparseable/unknown run id — so a scan against the
-// gateway leaves a trail. Refusals with no attributable actor (unknown key,
-// bad username, unknown run) are rate-bound with auth.fail (burst 5, 1/s), and
-// refusals that name a registered key's principal at a per-key bounded rate
-// (burst 5, 1/s); a drop is counted in wardyn_auth_failed_suppressed_total.
-// SUCCESS is deliberately NOT audited here:
-// golang.org/x/crypto/ssh calls PublicKeyCallback on the UNSIGNED "query"
-// every pubkey auth attempt opens with (RFC 4252 §7), and even for a direct
-// signed attempt this callback still runs BEFORE the signature is verified —
-// so a caller who merely KNOWS a victim's registered public key (never the
-// matching private key) could reach this function, get approved, and —
-// before this fix — walk away with a forged ssh.authenticate success row attributed
-// to that victim, having proven nothing. The *ssh.Permissions returned on
-// approval here are therefore PROVISIONAL; sshVerifiedAuth
-// (VerifiedPublicKeyCallback) records the success audit, and the ssh package
-// guarantees it runs ONLY after a real signature over this exact key verifies.
-//
-// sshAuthTimeout-bounded: this runs INSIDE ssh.NewServerConn's handshake,
-// which has no deadline of its own over callback-internal work — the
-// pre-auth net.Conn deadline (sshHandshakeTimeout, handleSSHConn) only fires
-// on the NEXT socket I/O, so it does nothing while this function is blocked
-// on a store call or an audit write. Without its own bound, a slow/stuck
-// backend call here lets an UNAUTHENTICATED client park a handshake slot
-// (one of Config.SSHMaxHandshakes) indefinitely.
+// sshAuth is the gateway's auth+authz DECISION (PublicKeyCallback): registered public keys only; OWNER
+// authorization — run.CreatedBy == the key's principal, OR the key's stored role is oidc.RoleAdmin, it is
+// not capped (migration 0070) AND the run has no personal owner (run.OperatorOwned, #1476). The admin
+// override reads the key's ROLE COLUMN (stamped at registration, refreshed on every OIDC login), not a live
+// check, but BOUNDED-STALE: sshRoleFresh refuses it once rec.RoleCheckedAt is older than Config.SSHRoleTTL;
+// a demoted admin's key keeps it until their next login, the TTL, or key deletion. An override is recorded
+// (override:true). Every REJECTION is audited under ssh.authenticate; unattributable refusals are
+// rate-bound with auth.fail (burst 5, 1/s), those naming a key's principal per key; drops count in
+// wardyn_auth_failed_suppressed_total. SUCCESS is NOT audited here: this runs on the UNSIGNED "query" and
+// before signature verification, so knowing a public key would forge a success row; sshVerifiedAuth records
+// it. sshAuthTimeout-bounded: a stuck store call would let an UNAUTHENTICATED client park a handshake slot
+// (Config.SSHMaxHandshakes).
 func (s *Server) sshAuth(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 	ctx, cancel := context.WithTimeout(s.cfg.BaseCtx, sshAuthTimeout)
 	defer cancel()
@@ -657,21 +617,13 @@ func (s *Server) sshAuditAuthFailure(ctx context.Context, conn ssh.ConnMetadata,
 	s.recordAudit(ctx, ev)
 }
 
-// sshVerifiedAuth is ServerConfig's VerifiedPublicKeyCallback:
-// golang.org/x/crypto/ssh calls it ONLY after verifying the client's
-// signature over this exact key — i.e. only once the client has actually
-// proven it holds the matching private key, which sshAuth's own invocation
-// (PublicKeyCallback) cannot guarantee (see its doc). perms is the SAME
-// *ssh.Permissions object sshAuth returned for this key, ownership
-// transferred to this callback per the ssh package's contract — principal and
-// run_id are already resolved in its Extensions, so no store lookups are
-// needed here — only the audit write, which belongs here rather than in
-// sshAuth, since sshAuth's own invocation cannot yet guarantee the client
-// holds the matching key.
-//
-// sshAuthTimeout-bounded for the same reason sshAuth is: this also runs
-// inside ssh.NewServerConn's handshake, uninterruptible by the pre-auth
-// net.Conn deadline (sshHandshakeTimeout).
+// sshVerifiedAuth is ServerConfig's VerifiedPublicKeyCallback: x/crypto/ssh calls it ONLY after
+// verifying the client's signature over this exact key, i.e. once the client has proven it
+// holds the private key, which sshAuth's invocation cannot guarantee. perms is the SAME
+// *ssh.Permissions sshAuth returned (ownership transferred); principal and run_id are already
+// in its Extensions, so only the audit write happens here. sshAuthTimeout-bounded for the same
+// reason sshAuth is: it runs inside NewServerConn's handshake, which the pre-auth conn deadline
+// (sshHandshakeTimeout) cannot interrupt.
 func (s *Server) sshVerifiedAuth(conn ssh.ConnMetadata, key ssh.PublicKey, perms *ssh.Permissions, _ string) (*ssh.Permissions, error) {
 	ctx, cancel := context.WithTimeout(s.cfg.BaseCtx, sshAuthTimeout)
 	defer cancel()
@@ -954,20 +906,13 @@ func (s *Server) sshKeyRevocationRefusal(ctx context.Context, key types.SSHPubli
 	return ""
 }
 
-// sshAuditChannelRejected records a per-run channel-cap refusal.
+// sshAuditChannelRejected records a per-run channel-cap refusal. Neither rejection site audited
+// before 0.7: the client saw ResourceShortage and the deployment saw nothing, which matters now
+// that the desktop envelope ships WARDYN_SSH_LISTEN ON. It also makes the cap ASSERTABLE: a
+// test proves the counter is shared across channel TYPES by reading the audit trail.
 //
-// Neither rejection site audited before 0.7: the client saw ResourceShortage
-// and the deployment saw nothing. That was survivable while the gateway was off
-// by default — but the desktop envelope now ships WARDYN_SSH_LISTEN ON, so this
-// runs on every managed laptop, and "the developer's tooling silently stopped
-// opening channels" is exactly the kind of thing an operator needs a row for.
-// It also makes the cap's behaviour ASSERTABLE: a test can prove the counter is
-// shared across channel TYPES by reading the audit trail rather than inferring
-// it from a client-side error string.
-//
-// channelType distinguishes the callers, which is the whole point — a
-// "session" refusal and a "direct-tcpip" refusal drawing on one counter is the
-// property being recorded. max is the cap that refused.
+// channelType distinguishes the callers: a "session" refusal and a "direct-tcpip" refusal
+// drawing on one counter is the property being recorded. max is the cap that refused.
 func (s *Server) sshAuditChannelRejected(ctx context.Context, runID uuid.UUID, principal, channelType, reason string, limit int) {
 	s.recordAudit(ctx, s.auditEvent(&runID, types.ActorHuman, principal, "ssh.channel.reject",
 		runID.String(), "failure", mustJSON(map[string]any{

@@ -181,51 +181,18 @@ func writeRequestFieldRefusal(w http.ResponseWriter, req createRunRequest) bool 
 	return false
 }
 
-// handlePreflightRun is a DRY-RUN of handleCreateRun's resolution + gating: it
-// resolves the run policy through the EXACT same resolveRunPolicy chokepoint (so
-// an XOR violation, an unknown-secret 422, or an invalid inline spec surface as
-// the real launch errors), computes the enforced confinement class the same way
-// runs.go does (requested-vs-floor + blast-radius CC3 raise), and returns the
-// deterministic setup checklist. It mints nothing and dispatches nothing.
-//
-// It does persist one thing. Every gate it
-// reproduces is a real gate, and a gate that REFUSES a member writes its
-// authz.denied audit row — refuse, from inside the shared code path.
-// So a dry run that is refused (task_mode, the drive door, any other profile
-// limit) writes a row per refused door, with run_id NULL because there is no
-// run. A dry run that PASSES writes nothing at all.
-//
-// It stays that way deliberately rather than being suppressed: the row is the
-// record that this principal was refused this capability, which is true whether
-// or not they went on to launch, and the alternative — a gate that audits at
-// one door and not at the identical door one handler over — is the drift the
-// shared path exists to prevent. Every row written under this request carries
-// data.dry_run: true, stamped by audit.DryRunRecorder from the context mark set
-// below, because a NULL run_id does not tell a dry run apart: a launch refused
-// before its run row exists carries one too. Review's re-resolve on every edit
-// would write a row per keystroke for a member editing against a closed door,
-// so audit.DenialCoalescer keeps the first identical refusal in full and
-// appends one preflight.denial.coalesce row counting the repeats of the next
-// ten minutes (per replica; docs/OPERATIONS.md).
-//
-// The runner-capability 422 launch hard-gates on is deliberately NOT duplicated
-// here: deriveSetupItems' backend row reports that honestly instead, so a host
-// that can't yet enforce the class shows a fixable checklist row on Review
-// rather than a fatal error that blanks the panel. Reproduced launch gates:
-// the run-explicit integration_id AI-provider check below, the provider
-// admission + member capability over `repo`/`devcontainer_repo`
-// (requestRepoProviderRefusals), the agent-roster 422 (agentRosterRefusal),
-// resolveRunPolicy's 4xx set, the workspace_id seed's 400/422s (unknown workspace, an
-// image/devcontainer_repo XOR violation surfaced by a workspace's base_image,
-// target collision), the onboarded-workspace gate, the workspace
-// credential-binding fold, the agent-required, reserved-task and
-// interactive-hold 400s, and the confinement floor check below. Not
-// reproduced (unreachable via the wizard body this endpoint serves): the
-// BYOI image/devcontainer 400s and the cloud_sts identity-provider 422 —
-// launch still enforces both.
-// TestPreflightMirrorsLaunchGates now scans THROUGH decodeAndValidateCreateRun
-// rather than excepting the whole wrapper, so this inventory is executable gate
-// by gate instead of wrapper by wrapper.
+// handlePreflightRun is a DRY-RUN of handleCreateRun's resolution + gating: it resolves the run policy
+// through the EXACT same resolveRunPolicy chokepoint, computes the enforced confinement class as runs.go
+// does, and returns the deterministic setup checklist. It mints and dispatches nothing. It does persist
+// one thing: a gate that REFUSES a member writes its authz.denied row (refuse), so a refused dry run
+// writes a row per refused door with run_id NULL; one that PASSES writes nothing. Deliberate: a gate that
+// audits at one door but not the identical door one handler over is the drift the shared path prevents.
+// Each row carries data.dry_run: true (audit.DryRunRecorder), since a NULL run_id also appears for a
+// launch refused before its run row exists. audit.DenialCoalescer keeps the first identical refusal and
+// appends one preflight.denial.coalesce row counting the next ten minutes' repeats (per replica). The
+// runner-capability 422 is NOT duplicated: deriveSetupItems' backend row reports it as a fixable
+// checklist row, not a fatal error that blanks the panel. Not reproduced (unreachable via the wizard
+// body): the BYOI image/devcontainer 400s and the cloud_sts identity-provider 422; launch enforces both.
 func (s *Server) handlePreflightRun(w http.ResponseWriter, r *http.Request) {
 	// Marked before any gate runs, refuseAdminViewLaunch included: every audit row
 	// written under this request carries dry_run (audit.DryRunRecorder).
@@ -287,22 +254,15 @@ func (s *Server) handlePreflightRun(w http.ResponseWriter, r *http.Request) {
 	if denied {
 		return
 	}
-	// Same PROVIDER ADMISSION launch runs over the two FREE-TEXT repository
-	// fields (decodeAndValidateCreateRun -> requestRepoProviderRefusals,
-	// workspace_admission.go). Neither `repo` nor `devcontainer_repo` is a spec
-	// entry, so the resolved-spec gate below never sees them — Review showed a
-	// clean checklist for a repository POST /runs then refused, 422 for an
-	// operator and 403 for a member.
-	//
-	// The SAME function, not a copy, so the two doors cannot answer different
-	// refusals.
-	//
-	// It can write one audit row on the grace lane
-	// (workspace.provider.admit, from admitRepoSources) — the same "a
-	// refused dry run leaves the record of the refusal" rule this handler's doc
-	// comment already states for refuse. In legacy open mode (no
-	// provider rows) it reads the site config and returns having refused,
-	// audited and warned nothing.
+	// Same PROVIDER ADMISSION launch runs over the two FREE-TEXT repository fields
+	// (decodeAndValidateCreateRun -> requestRepoProviderRefusals): neither `repo` nor
+	// `devcontainer_repo` is a spec entry, so the resolved-spec gate below never sees
+	// them, and Review would show a clean checklist for a repository POST /runs then
+	// refuses (422 for an operator, 403 for a member). The SAME function, not a copy,
+	// so the two doors cannot answer different refusals. It can write one audit row
+	// on the grace lane (workspace.provider.admit, from admitRepoSources), the
+	// refused-dry-run record this handler's doc states; in legacy open mode (no
+	// provider rows) it refuses, audits and warns nothing.
 	if s.requestRepoProviderRefusals(w, r, req, false) { // false: Review never gates on git_credential (F2)
 		return
 	}
@@ -367,20 +327,15 @@ func (s *Server) handlePreflightRun(w http.ResponseWriter, r *http.Request) {
 	// run at (post-floor/raise), matching launch.
 	runInput := preflightRunInput(&req, enforced, f.baseline)
 
-	// Deterministic risk grade: the SAME composer.Grade/OverallLevel
-	// call compose.go runs for the AI Run Composer's Review, on the SAME
-	// resolved spec deriveSetupItems sees below — NOT the llmSpec copy just
-	// below (that copy is a droppable clone of EligibleGrants; grading it would
-	// silently diverge from what the checklist below is judging). Computed here, after both folds above, so a
-	// workspace's requirements contract (egress/mounts) is graded exactly like
-	// launch will enforce it — never before, never off a rosier snapshot.
-	//
-	// Graded on a copy whose MinConfinementClass is the ENFORCED class — the
-	// grader reads spec.MinConfinementClass, not RunInput.ConfinementClass, and
-	// compose.go achieves the same by mutating the clamped spec before grading
-	// (its blast-radius raise). Grading the pre-raise floor printed "HIGH:
-	// Fence, the weakest tier" on the same screen whose raise banner says the
-	// run launches at Vault.
+	// Deterministic risk grade: the SAME composer.Grade/OverallLevel call compose.go
+	// runs for the AI Run Composer's Review, on the SAME resolved spec
+	// deriveSetupItems sees below, NOT the llmSpec copy (a droppable clone of
+	// EligibleGrants would diverge from what the checklist judges). Computed after
+	// both folds above so a workspace's requirements contract is graded as launch
+	// will enforce it. Graded on a copy whose MinConfinementClass is the ENFORCED
+	// class: the grader reads spec.MinConfinementClass, not RunInput.ConfinementClass,
+	// and grading the pre-raise floor printed "HIGH: Fence, the weakest tier" on the
+	// screen whose raise banner says the run launches at Vault.
 	gspec := spec
 	gspec.MinConfinementClass = enforced
 	riskItems := composer.Grade(runInput, gspec)
