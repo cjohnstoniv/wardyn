@@ -467,8 +467,9 @@ const auditContactLost = "lost"
 // leaves out the rows whose data names that destination category (egress.DecisionLog.DestCategoryFields): a
 // destination filter, so a task's own refused request to one of those hosts is left out too. All are additive
 // and optional; none set is the zero filter, which changes nothing about the query taken.
-// ?cp_contact=lost keeps only the egress decisions a proxy made while it had lost contact with the control plane
-// (the rows labelled cp_contact "lost" by the decision door), for an audit of an outage.
+// ?cp_contact=lost keeps only the rows a proxy reported while it had lost contact with the control plane (egress
+// decisions, DNS queries, Git transfers, scan bypasses; the rows labelled cp_contact "lost" by the decision door),
+// for an audit of an outage.
 // Timestamps are RFC3339, the same encoding the audit rows are served in.
 func parseAuditFilter(w http.ResponseWriter, r *http.Request) (store.AuditFilter, bool) {
 	q := r.URL.Query()

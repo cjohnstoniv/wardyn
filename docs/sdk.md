@@ -2434,7 +2434,7 @@ Beyond `run_id`, the audit query accepts server-side predicates:
   enrolled laptop forwarded, each carrying a top-level `device_id`, or the
   organisation's own),
 - `exclude_dest_category` (`apple_system_service` only; an opt-in, the default view is unfiltered): leaves out the rows whose data carries that `dest_category`, a macOS VM run's refusals of Apple's background service hosts (`policy:denied`, `policy:default-deny`, or a named vmnet relay drop of class `not-http`, `first-flight-timeout` or `tunnel-limit`; a missing or mismatched SNI and a Host mismatch stay visible). The tag is by destination and refusal class only, even for a name the run's policy covers, so the filter also hides refusals the operator configured: an explicit deny of a listed host the operator also allows, and a default-deny of a listed host on a port its allow does not cover. A task's own refused request to a listed host is left out too,
-- and `cp_contact` (`lost` only; any other value is `400` `audit_invalid_cp_contact`): keeps only the egress decisions a proxy made while it had lost contact with the control plane, the rows labelled `cp_contact: lost`.
+- and `cp_contact` (`lost` only; any other value is `400` `audit_invalid_cp_contact`): keeps only the rows a proxy reported while it had lost contact with the control plane (egress decisions, DNS queries, Git transfers, scan bypasses), the rows labelled `cp_contact: lost`. Pair it with `since` and `until`: the match reads each row's data.
 
 They compose. The CLI mirrors all but `origin`, `action`, `exclude_dest_category` and `cp_contact` on
 `wardyn audit`, whose per-run trail never holds a forwarded row.
