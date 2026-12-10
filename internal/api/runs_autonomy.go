@@ -15,49 +15,17 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// resolveRunAutonomy is THE autonomy gate (0.8 #97): one function, called from
-// both doors — stepAutonomy, right after stepConfinement, for create and
-// preflight alike — so the level Review shows is the level launch enforces,
-// by construction.
-//
-// ONE gate rather than two, because the alternative has a name: if Review can
-// say a run is permitted and launch then refuses it, the rubric is decoration.
-// TestPreflightMirrorsLaunchGates sees this as a launch gate and requires the
-// preflight call; what it cannot see is that both calls fold the SAME inputs,
-// which is why the arithmetic is a pure package function
-// (composer.AutonomyPostureOf / composer.FoldAutonomy) and everything
-// door-specific — the 403s, the derived field, the 201 warnings — is here.
-//
-// It MUTATES req.ToolApprovals, and the launch call site is chosen for it: the
-// write has to land before createRunAuditData reads the request and before the
-// dispatchParams literal is built, or the audit row and the sandbox env would
-// say `auto` while the resolution said `hold`.
-//
-// Returns ok=false once it has written its own 403 (refuse, the
-// existing member-refusal shape carrying `governance_unit`, or
-// `component_autonomy` when the org's cap on runs with a self-defined component
-// alone bound the level), or its own 500 when the site config could not be
-// read. The warnings ride the 201.
-//
-// It also returns the site-config snapshot the SCM-host lane was graded from
-// (scmLaneSiteConfig), and launch hands that same value to unionRunEgress. One
-// read, two consumers: a gate that read site config and a union that read it
-// again could disagree — a dropped connection or an admin's edit between the
-// two would grade a run `sealed` and dispatch it to a forge. Review discards
-// it, as it discards the derived field.
-//
-// modelCred is the door's ONE resolution of the run's model credential
-// (runProviderChoice.modelCredential, off the door's one provider choice); the Bedrock
-// credential it names is graded here and frozen for dispatch (bedrockCredGrade).
-//
-// comps is what the component gate decided about the run's components; the
-// org's autonomy cap reads it (componentAutonomyCap). Its zero value — every
-// run with no self-defined component, and every lane that runs no component
-// gate — caps nothing, so the gate below is what it was without it.
-//
-// baseline is the door's one egress-baseline read, the one the confinement floor
-// was graded on: a second read here could meet an approval landing between the
-// two and grade one run on two sets.
+// resolveRunAutonomy is THE autonomy gate (0.8 #97): one function called from both doors (stepAutonomy, after
+// stepConfinement, for create and preflight), so the level Review shows is the level launch enforces
+// (TestPreflightMirrorsLaunchGates). Both fold the SAME inputs through the pure composer.AutonomyPostureOf /
+// FoldAutonomy; only the door-specific parts (403s, derived field, 201 warnings) live here. It MUTATES
+// req.ToolApprovals before createRunAuditData reads the request and dispatchParams is built, or the audit row
+// and sandbox env would say `auto` while the resolution said `hold`. It returns ok=false once it has written
+// its own 403 (`governance_unit`, or `component_autonomy` when the cap on self-defined components alone bound
+// the level) or its own 500 when site config could not be read. It also returns the site-config snapshot the
+// SCM-host lane was graded from, which launch hands to unionRunEgress: one read, so an edit between two reads
+// cannot grade a run `sealed` and dispatch it to a forge. modelCred, comps (zero value caps nothing) and
+// baseline are the door's ONE resolution each; a second read could disagree.
 func (s *Server) resolveRunAutonomy(w http.ResponseWriter, r *http.Request, req *createRunRequest,
 	spec types.RunPolicySpec, wsRefs []types.Workspace, enforced types.ConfinementClass,
 	ceiling governanceCeiling, modelCred modelCredentialFacts, comps runComponents, baseline composer.Baseline,
@@ -267,19 +235,13 @@ func (s *Server) autonomyDerive(w http.ResponseWriter, r *http.Request, req *cre
 		src.phrase, level, bound)), true
 }
 
-// autonomyBoundList renders the tied causes into the clause every refusal and
-// the derived-hold warning carry: "egress_open", "egress_open and
-// secrets_powerful", "egress_open, secrets_powerful and confinement_cc1".
-//
-// EVERY cause, never the first. A member reads this sentence to learn what to
-// narrow and an admin reads it to learn which rubric row to edit, and with a
-// tie the first cause is not the answer: raise egress_open alone and the level
-// does not move. The order is FoldAutonomy's fixed field order, so the same
-// run reads the same sentence on Review and at launch.
-//
-// The empty case is UNREACHABLE — resolveRunAutonomy returns before the ladder
-// when nothing bound the level — and degrades to a readable phrase rather than
-// to an empty parenthetical.
+// autonomyBoundList renders the tied causes into the clause every refusal and the derived-hold warning
+// carry: "egress_open", "egress_open and secrets_powerful", "egress_open, secrets_powerful and confinement_cc1".
+// EVERY cause, never the first: a member reads this to learn what to narrow and an admin which rubric row to
+// edit, and with a tie raising egress_open alone does not move the level. The order is FoldAutonomy's fixed
+// field order, so Review and launch read the same sentence. The empty case is UNREACHABLE
+// (resolveRunAutonomy returns before the ladder when nothing bound the level) and degrades to a readable
+// phrase.
 func autonomyBoundList(boundBy []string, ado adoEntraGrade, bedrock bedrockCredGrade) string {
 	var list string
 	switch len(boundBy) {
@@ -293,22 +255,14 @@ func autonomyBoundList(boundBy []string, ado adoEntraGrade, bedrock bedrockCredG
 	return list + autonomyPowerfulSecretCause(boundBy, ado) + bedrockPowerfulSecretCause(boundBy, bedrock)
 }
 
-// autonomyPowerfulSecretCause names the per-person Azure DevOps credential when
-// it is why the secrets axis graded POWERFUL, and returns "" otherwise.
-//
-// The member's request declared no secret at all on this lane — the credential
-// is authored at dispatch from a provider row and their own sign-in — so
-// "narrow the run's secrets" named nothing they could act on and nothing an
-// admin could look up. This clause is the missing noun.
-//
-// It rides INSIDE autonomyBoundList's one rendering rather than being appended
-// at each sentence, which is the same frozen-string rule `bound` already
-// follows: four call sites interpolate that value, and a cause spelled at three
-// of them is a cause that drifts at the fourth.
-//
-// "a" cause and not "the" cause: an ssh_key or env_secret grant on the same run
-// also grades powerful, and this sentence must not claim to be exhaustive.
-// `secrets_powerful` is the rubric's own wire name (composer/autonomy.go).
+// autonomyPowerfulSecretCause names the per-person Azure DevOps credential when it is why the secrets axis
+// graded POWERFUL, and returns "" otherwise. The member's request declared no secret on this lane (the
+// credential is authored at dispatch from a provider row and their sign-in), so "narrow the run's secrets"
+// named nothing actionable; this clause is the missing noun.
+// It rides INSIDE autonomyBoundList's one rendering, the frozen-string rule `bound` follows: four call sites
+// interpolate that value, and a cause spelled at three of them drifts at the fourth. It says "a" cause, not
+// "the" cause: an ssh_key or env_secret grant on the same run also grades powerful. `secrets_powerful` is the
+// rubric's own wire name (composer/autonomy.go).
 func autonomyPowerfulSecretCause(boundBy []string, ado adoEntraGrade) string {
 	if ado.org == "" || !slices.Contains(boundBy, "secrets_powerful") {
 		return ""
@@ -317,19 +271,14 @@ func autonomyPowerfulSecretCause(boundBy []string, ado adoEntraGrade) string {
 		"and that credential is graded a powerful secret", ado.org)
 }
 
-// agentHasHoldLane reports whether an agent can actually honour
-// tool_approvals=hold — whether the image's launcher has the agent-side half
-// (agent-run's hold branch runs claude under `--permission-mode manual` with
-// wardyn-toolgate as the permission prompt tool; see applyDispatchModeEnv,
-// runs_dispatch_mounts.go).
-//
-// An ALLOWLIST, not a codex-cli denylist, and the direction is the whole
-// safety of it: a BYOA image or a WARDYN_AGENT_IMAGES-only custom agent has no
-// Wardyn launcher at all, so a denylist would derive a hold into a sandbox
-// that ignores it — the "field accepted and thrown away" failure
-// interactiveToolApprovalsError exists to refuse. The hard-coded 400 in
-// decodeAndValidateCreateRun spells the same fact for the one agent a caller
-// can name explicitly today.
+// agentHasHoldLane reports whether an agent can actually honour tool_approvals=hold, i.e. whether the image's
+// launcher has the agent-side half (agent-run's hold branch runs claude under `--permission-mode manual` with
+// wardyn-toolgate as the permission prompt tool; see applyDispatchModeEnv, runs_dispatch_mounts.go).
+// An ALLOWLIST, not a codex-cli denylist, and the direction is the whole safety: a BYOA image or a
+// WARDYN_AGENT_IMAGES-only custom agent has no Wardyn launcher, so a denylist would derive a hold into a
+// sandbox that ignores it, the "field accepted and thrown away" failure interactiveToolApprovalsError
+// refuses. The hard-coded 400 in decodeAndValidateCreateRun spells the same fact for the one agent a caller
+// can name today.
 func agentHasHoldLane(agent string) bool {
 	return agent == "claude-code"
 }
@@ -343,53 +292,18 @@ func autonomyAgentLabel(agent string) string {
 	return "Agent " + agent
 }
 
-// autonomyPostureSpec returns the spec the posture is graded on: the FOLDED
-// spec widened by every egress lane unionRunEgress adds.
-//
-// The widening is what makes the two doors agree, and it is not optional.
-// Launch's unionRunEgress runs AFTER the create audit row is written, so
-// launch's spec at the gate is pre-union; preflight, which has no run id,
-// unions the workspace lanes before it folds anything. Grading each door's
-// spec as it stands would therefore have an enterprise-forge host read
-// "sealed" at launch and "open" on Review. Unioning here instead is a no-op on
-// preflight's spec for the lanes it already ran and set-identical on launch's,
-// so both doors grade the same envelope whatever order the unions ran in.
-//
-// Every input below is the spec, the workspaces and the one site-config
-// snapshot, so Review and launch compute it identically:
-//
-//   - the workspace registries and clone hosts;
-//   - the site-config SCM hosts, whenever specDeclaresRepo — which counts a
-//     github_token, git_pat or ssh_key grant as declaring a repo, as launch's
-//     declaresRepo does. A read-only github_token alone opens this lane at
-//     launch and grades only `baseline` on the secrets axis, so leaving the
-//     grant-only path out handed a run that reaches an internal forge the
-//     rubric's `sealed` row;
-//   - a git_pat's Azure DevOps bundle and an ssh_key's SSH-over-443 endpoint,
-//     from grantLaneEgress — the helper persistRunGrants itself builds those
-//     lanes with, so the two cannot drift about which hosts they are;
-//   - the PER-PERSON AZURE DEVOPS lane (unionADOEntraLane), which is the one
-//     lane here that carries a CREDENTIAL and not only reach: dispatch writes
-//     its api_key grants, so the secrets axis has to see them at create or the
-//     level is frozen a rung too high;
-//   - the Amazon Bedrock MODEL credential (unionBedrockCredential), for the
-//     same reason: it is handed to the run at dispatch, and it is a credential.
-//
-// Graded BEFORE the launch-side decisions that can drop a lane — the provider
-// row's per-host veto in persistRunGrants and codex-cli's missing SSH lane —
-// because those exist on one door only, and re-deriving them here is how the
-// two doors start disagreeing. So the allowlist graded here is a superset of
-// the one unionRunEgress builds: a run whose unioned envelope is `open` is
-// always graded `open`, and a run whose lane was vetoed may be graded `open`
-// on reach it will not get. Lanes added later still, at dispatch, are not
-// here: the model-provider hosts resolved from global configuration and the
-// artifact-redirect substitution. The per-person Azure DevOps lane is authored
-// at dispatch too and IS here, because it hands the run a credential — see
-// unionADOEntraLane. So is the Bedrock model credential, on the secrets axis
-// only: its hosts stay with the model-provider hosts above.
-//
-// Works on a copy with both domain slices cloned: spec is the one the caller
-// goes on to persist and dispatch, and unionDomains appends in place.
+// autonomyPostureSpec returns the spec the posture is graded on: the FOLDED spec widened by every egress lane
+// unionRunEgress adds. The widening makes the two doors agree: launch's unionRunEgress runs AFTER the create
+// audit row (its spec at the gate is pre-union) while preflight, with no run id, unions the workspace lanes
+// first, so grading each door as it stands would read an enterprise-forge host "sealed" at launch and "open"
+// on Review. Here it is a no-op on preflight's spec and set-identical on launch's.
+// Inputs: workspace registries and clone hosts; site-config SCM hosts whenever specDeclaresRepo (a
+// github_token, git_pat or ssh_key grant counts, as in launch's declaresRepo); a git_pat's Azure DevOps
+// bundle and an ssh_key's SSH-over-443 endpoint via grantLaneEgress, which persistRunGrants shares; and the
+// two CREDENTIAL lanes written at dispatch, PER-PERSON AZURE DEVOPS (unionADOEntraLane) and the Bedrock MODEL
+// credential (unionBedrockCredential), which the secrets axis must see at create or the level freezes a rung
+// too high. Graded BEFORE the launch-only drops (the provider row's per-host veto, codex-cli's missing SSH
+// lane): the graded allowlist is a superset of unionRunEgress's. It works on a copy with both domain slices cloned.
 func autonomyPostureSpec(spec types.RunPolicySpec, wsRefs []types.Workspace, legacyRepo string,
 	scmSite types.SiteConfig, ado adoEntraGrade, bedrock bedrockCredGrade, trusted []string,
 ) types.RunPolicySpec {
@@ -412,49 +326,28 @@ func autonomyPostureSpec(spec types.RunPolicySpec, wsRefs []types.Workspace, leg
 	}
 	unionADOEntraLane(&out, spec, ado)
 	unionBedrockCredential(&out, bedrock)
-	// KNOWN RESIDUAL (#518 item 3): the resident ~/.claude subscription mount
-	// and the Wardyn-managed setup-token lane are NOT folded in here, so a run
-	// that will dispatch on either one grades `secrets=none` on this axis
-	// rather than `secrets=baseline` — unlike every OTHER model credential
-	// above, which is folded the moment it resolves. Left as a documented gap
-	// rather than a third union (a baseline api_key to api.anthropic.com next
-	// to unionBedrockCredential) because both lanes are the OPERATOR's single
-	// shared credential today: the multi-provider design due next makes
-	// credentials per-person, which is the point at which this posture
-	// actually needs to see WHOSE credential a run is getting, not just that
-	// one exists — folding a placeholder grant now would have to be redone
-	// under that shape anyway. autonomyPostureSpec's own doc explains the
-	// pattern this gap should eventually follow.
+	// KNOWN RESIDUAL (#518): the resident ~/.claude subscription mount and the Wardyn-managed setup-token lane
+	// are NOT folded in here, so a run that dispatches on either grades `secrets=none` on this axis rather than
+	// `secrets=baseline`, unlike every OTHER model credential above. Left as a documented gap rather than a third
+	// union (a baseline api_key to api.anthropic.com next to unionBedrockCredential): both lanes are the
+	// OPERATOR's single shared credential today, and per-person credentials are when this posture must see WHOSE
+	// credential a run gets; a placeholder grant now would be redone under that shape. autonomyPostureSpec's own
+	// doc explains the pattern this gap should eventually follow.
 	return out
 }
 
-// unionADOEntraLane folds the per-person Azure DevOps lane into the spec the
-// posture is graded on: the api_key grants dispatch will write for it and the
-// egress they ride on.
-//
-// The lane is AUTHORED at dispatch (authorADOEntraLane, runs_dispatch.go),
-// long after this gate froze the level, so without this fold the secrets axis
-// reads a run that will hold a person's Entra bearer as `none` — and a rubric
-// whose secrets_powerful row is the binding one caps that run at the wrong
-// rung on BOTH doors, which is why the parity test cannot see it. The same
-// escape grantLaneEgress closes for a git_pat's Azure DevOps bundle, one lane
-// over.
-//
-// The lane arrives ALREADY RESOLVED (adoEntraGrade), from resolveADOEntraRun —
-// dispatch's OWN predicate, called rather than restated — on the identical
-// inputs dispatch passes it: the one site-config snapshot, the spec's workspace
-// repositories (repoLocatorsOf, the same field; the legacy free-text repo is
-// deliberately NOT added, because dispatch does not see it and a second
-// organisation in the list makes resolveADOEntraRun decline, which would grade
-// LESS than dispatch authors), and the caller's subject. That same resolved
-// value is what dispatch is then held to, so the grade and the credential
-// cannot be about different rows.
-//
-// Graded whenever the lane RESOLVES, not whenever it is finally authored: the
-// three dispatch-time refusals in front of it (token mode, capabilities, the
-// per-run certificate authority) fail the run closed, so a run this grades and
-// dispatch refuses never reaches an agent — while the reverse would be a run
-// launched above its cap.
+// unionADOEntraLane folds the per-person Azure DevOps lane into the spec the posture is graded on: the
+// api_key grants dispatch will write for it and the egress they ride on.
+// The lane is AUTHORED at dispatch (authorADOEntraLane, runs_dispatch.go), after this gate froze the level,
+// so without this fold the secrets axis reads a run that will hold a person's Entra bearer as `none`, and a
+// rubric whose secrets_powerful row binds caps it at the wrong rung on BOTH doors (the parity test cannot see
+// it). The lane arrives ALREADY RESOLVED (adoEntraGrade) from resolveADOEntraRun, dispatch's OWN predicate, on
+// the identical inputs dispatch passes: the one site-config snapshot, the spec's workspace repositories
+// (repoLocatorsOf; the legacy free-text repo is deliberately NOT added, since dispatch does not see it and a
+// second organisation makes resolveADOEntraRun decline, grading LESS than dispatch authors) and the caller's
+// subject. Dispatch is held to that same value, so grade and credential cannot be about different rows.
+// Graded whenever the lane RESOLVES, not when it is finally authored: the dispatch-time refusals in front of
+// it (token mode, capabilities, per-run CA) fail the run closed, while the reverse would exceed the cap.
 func unionADOEntraLane(out *types.RunPolicySpec, spec types.RunPolicySpec, ado adoEntraGrade) {
 	if ado.org == "" {
 		return

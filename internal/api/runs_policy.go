@@ -108,23 +108,14 @@ func pagedItems[T any](page store.Page, pageFn func(store.Page) ([]T, error), al
 	return items, truncated, nil
 }
 
-// servePage writes one page of a list endpoint. When pageFn is non-nil (the
-// store implements store.Pager — production PG) it fetches page.Limit+1 rows at
-// the DB so truncation is exact and the payload is bounded there; otherwise it
-// falls back to allFn (fetch-all) + in-Go windowing for test doubles and the
-// approvals lister, which is not a store.Pager. X-Wardyn-Truncated is set when a
-// further page exists.
-// r is carried for ONE reason: the 5xx path writes through writeServerError, so
-// the driver text an unreachable store puts in err goes to the log (with the
-// method and path an operator needs) instead of into the body of a read a
-// MEMBER can reach — this one helper is the paged chokepoint for /runs,
-// /approvals, /audit, /policies and /workspaces alike.
-//
-// Which is exactly why the message is the route-NEUTRAL "list" and not
-// "list runs": five different nouns page through here, and telling a member
-// whose workspace list failed that listing RUNS broke is a sentence about a
-// route they did not call. A caller that wants a noun in its 500 owns its own
-// writeServerError at its own site.
+// servePage writes one page of a list endpoint. When pageFn is non-nil (the store implements store.Pager,
+// production PG) it fetches page.Limit+1 rows at the DB so truncation is exact and the payload is bounded
+// there; otherwise it falls back to allFn (fetch-all) + in-Go windowing for test doubles and the approvals
+// lister. X-Wardyn-Truncated is set when a further page exists.
+// r is carried for ONE reason: the 5xx path writes through writeServerError, so the driver text an
+// unreachable store puts in err goes to the log, not into the body of a read a MEMBER can reach. Five routes
+// page through here (/runs, /approvals, /audit, /policies, /workspaces), so the message is the route-NEUTRAL
+// "list"; a caller that wants a noun in its 500 owns its own writeServerError at its own site.
 func servePage[T any](w http.ResponseWriter, r *http.Request, page store.Page, pageFn func(store.Page) ([]T, error), allFn func() ([]T, error)) {
 	items, truncated, err := pagedItems(page, pageFn, allFn)
 	if err != nil {
@@ -480,19 +471,14 @@ func (s *Server) runCreatedViaName(ctx context.Context, run types.AgentRun) stri
 // long-lived run's audit tail out of the query.
 const effectivePolicyAuditScan = 200
 
-// effectiveUIApps returns the ui_apps of the run's EFFECTIVE policy — the
-// authorization envelope dispatch recorded as run.policy.resolve
-// (runs_dispatch.go; canonicalAction also accepts a run dispatched before
-// 0.8, run.policy.effective — audit_legacy.go), which is the ONLY post-hoc
-// source of a run's real spec: agent_runs.policy_id has no spec column,
-// run_policies.spec is overwritten in place, and an inline/default policy has
-// no stored row at all. Resolving through policy_id instead would hand a run
-// created with an INLINE policy the DEFAULT policy's apps — a widening this
-// must never do.
-//
-// A revived run's apps are its current policy generation's (runEffectivePolicy).
-// A run with no such event (never dispatched, or the audit store unavailable)
-// yields no apps, so every caller fails closed on it.
+// effectiveUIApps returns the ui_apps of the run's EFFECTIVE policy, the envelope dispatch recorded as
+// run.policy.resolve (runs_dispatch.go; canonicalAction also accepts the pre-0.8 run.policy.effective,
+// audit_legacy.go). That event is the ONLY post-hoc source of a run's real spec: agent_runs.policy_id has no
+// spec column, run_policies.spec is overwritten in place, and an inline/default policy has no stored row.
+// Resolving through policy_id would hand an INLINE-policy run the DEFAULT policy's apps, a widening this
+// must never do. A revived run's apps are its current policy generation's (runEffectivePolicy). A run with
+// no such event (never dispatched, or the audit store unavailable) yields no apps, so every caller fails
+// closed on it.
 func (s *Server) effectiveUIApps(ctx context.Context, runID uuid.UUID) ([]types.UIApp, error) {
 	envelope, _, _, err := s.runEffectivePolicy(ctx, runID)
 	if err != nil {
@@ -520,23 +506,14 @@ func latestPolicyResolve(events []types.AuditEvent) (envelope effectivePolicyDat
 	return envelope, at, ok
 }
 
-// resolvePolicy returns the spec + policy id to attach. When policyID is nil it
-// returns the caller's own CEILING with a nil id (no stored row is involved).
-//
-// ceiling ARRIVES as a parameter rather than being resolved here, and that is
-// the whole reason it exists: resolving it here would hand back
-// Config.DefaultPolicy unconditionally — the DEPLOYMENT's ceiling, not
-// necessarily this principal's. A member under a governance profile who
-// authors no policy at all has to get THEIR ceiling, and "no policy authored"
-// is the most-travelled create path there is, so leaving it on the site-wide
-// spec would make the feature optional in practice. For an UNASSIGNED
-// principal the ceiling IS DefaultPolicy, so this is byte-for-byte today for
-// them.
-//
-// The stored branch is deliberately untouched here: a stored row is
-// admin-authored content, and bounding it to the caller's ceiling needs the
-// full member pipeline rather than a spec swap — that is resolveRunPolicy's
-// job.
+// resolvePolicy returns the spec + policy id to attach. When policyID is nil it returns the caller's own
+// CEILING with a nil id (no stored row is involved).
+// ceiling ARRIVES as a parameter because resolving it here would hand back Config.DefaultPolicy, the
+// DEPLOYMENT's ceiling, not necessarily this principal's: a member under a governance profile who authors no
+// policy (the most-travelled create path) must get THEIR ceiling. For an UNASSIGNED principal the ceiling IS
+// DefaultPolicy, so nothing changes for them.
+// The stored branch is deliberately untouched: a stored row is admin-authored content, and bounding it to
+// the caller's ceiling needs the full member pipeline, which is resolveRunPolicy's job.
 func (s *Server) resolvePolicy(ctx context.Context, policyID *uuid.UUID, ceiling governanceCeiling) (types.RunPolicySpec, *uuid.UUID, policyOrigin, error) {
 	// Clone before handing the spec out. The ceiling is either cfg.DefaultPolicy
 	// — a process-global shared by every run — or a freshly-read profile row; a
@@ -651,22 +628,15 @@ func agentImage(agent string, images map[string]string) string {
 	return agentImageForKey(agent, key, images)
 }
 
-// agentImageForKey is agentImage with the convention key supplied by the caller
-// instead of read from the catalog. The operator map still wins and is still
-// keyed by agent NAME, so an operator who pins an agent pins it for every
-// caller — only the ghcr FALLBACK differs.
-//
-// It exists for the container-login lane. The `claude-code` catalog row points
-// its ImageKey at `base`, because agent-base is the image actually published
-// (agent-claude-code is not) and because four production
-// callers — source_scan, site_config_probe, workspace_run_image and setup —
-// pass the literal "claude-code" when what they want is simply "the default
-// general-purpose agent image". agent-base is correct for all of them.
-//
-// It is NOT correct for "Log in with Claude": deploy/images/base/Dockerfile:1
-// is "the Wardyn agent image contract, with NO vendor CLI", so resolving that
-// lane to agent-base would launch a box where `claude` is not on PATH and the
-// login could never complete. That lane keeps the vendor-CLI key.
+// agentImageForKey is agentImage with the convention key supplied by the caller instead of read from the
+// catalog. The operator map still wins and is still keyed by agent NAME, so an operator who pins an agent
+// pins it for every caller; only the ghcr FALLBACK differs.
+// It exists for the container-login lane. The `claude-code` catalog row points its ImageKey at `base`
+// (agent-base is the image actually published), and four callers (source_scan, site_config_probe,
+// workspace_run_image, setup) pass "claude-code" meaning the default general-purpose image, for which
+// agent-base is right. It is NOT right for "Log in with Claude": deploy/images/base/Dockerfile:1 is "the
+// Wardyn agent image contract, with NO vendor CLI", so that lane would launch a box where `claude` is not on
+// PATH and the login could never complete. It keeps the vendor-CLI key.
 func agentImageForKey(agent, key string, images map[string]string) string {
 	if ref, ok := images[agent]; ok {
 		return ref
@@ -723,23 +693,15 @@ func principalFromRequest(r *http.Request) string {
 	return name
 }
 
-// secretOwnerFromRequest derives the secret-store namespace (secretstore.
-// Store.For's owner argument) for the caller of an admin-gated action: ""
-// (the operator namespace) for an operator, else their own principal. This is
-// the SAME rule handleCreateWorkspace stamps workspace ownership with
-// (workspaces.go's owner := "" / isOperator branch) — generalized here so
-// every owner-scoped write/resolve in this package uses one call, not a
-// re-hand-rolled copy of the branch. Deliberately NOT bare
-// principalFromRequest, which returns a non-"" name for an operator too
-// (adminTokenPrincipal or a local-mode operator string) — an operator secret
-// must land in the "" namespace regardless of which string identifies that
-// particular operator caller.
-//
-// Deliberately isOperator: this is NAMESPACE ISOLATION, not an admin surface.
-// A security admin owns their own secrets and their own workspaces like any
-// other principal — dropping them into the shared operator namespace would
-// hand them the deployer's credential material, which is precisely the reach
-// the three-tier split withholds (internal/auth/oidc's RoleSecurityAdmin).
+// secretOwnerFromRequest derives the secret-store namespace (secretstore.Store.For's owner argument) for the
+// caller of an admin-gated action: "" (the operator namespace) for an operator, else their own principal.
+// It is the SAME rule handleCreateWorkspace stamps workspace ownership with (workspaces.go's owner := "" /
+// isOperator branch), shared so every owner-scoped write/resolve uses one call. Deliberately NOT bare
+// principalFromRequest, which returns a non-"" name for an operator too (adminTokenPrincipal or a local-mode
+// string); an operator secret must land in the "" namespace. Deliberately isOperator: this is NAMESPACE
+// ISOLATION, not an admin surface. A security admin owns their own secrets and workspaces like any other
+// principal; the shared operator namespace would hand them the deployer's credential material, the reach the
+// three-tier split withholds (internal/auth/oidc's RoleSecurityAdmin).
 func (s *Server) secretOwnerFromRequest(r *http.Request) string {
 	if s.isOperator(r.Context()) {
 		return ""
@@ -747,39 +709,17 @@ func (s *Server) secretOwnerFromRequest(r *http.Request) string {
 	return principalFromRequest(r)
 }
 
-// runIdentitySubject resolves the subject a RUN IDENTITY is minted with — the
-// string that becomes claims.Sub and therefore selects the secret namespace
-// every credential-bearing path resolves against: broker ownerOf(caller) ==
-// caller.Sub (internal/broker/broker_mint_kinds.go, used by mintGitPAT and
-// mintSSHKey), the injection sink's Secrets.For(claims.Sub)
-// (internal/api/injection.go), and pg.Store.Get's
-// `owned_by IN (”, $1) ORDER BY (owned_by = $1) DESC`
-// (internal/secretstore/pg/pg.go) — where the attacker-chosen string IS the
-// selector and the named owner's own row WINS over the operator's.
-//
-// It is deliberately NOT actorFromRequest's name. In LocalMode that name
-// is the DEV-ONLY X-Wardyn-Principal header when one is present, and a header
-// the caller writes must not choose whose stored secrets a run may mint. The
-// header keeps its documented job — ATTRIBUTION: it still names run.CreatedBy,
-// the sponsor claim and every audit actor — but the namespace comes from the
-// principal humanOrAdminAuth INJECTED, which no request header can move.
-//
-// The "trusted single-dev machine" premise the header override rests on
-// (actorFromRequest's case 1) is one this codebase already refuses to rely on
-// elsewhere: approvals_second_human.go's requireSecondHuman answers 503 rather than compare
-// two client-supplied operands precisely because Config.LocalTrustForwarder
-// documents LocalMode as the compose/team topology too. The exposure this
-// closes is a deployment whose secrets table already carries member-owned rows
-// from an SSO-configured era (or a shared database) and is later served in
-// LocalMode.
-//
-// ctx-keyed rather than request-keyed on purpose: it is the ONE chokepoint both
-// mint sites reach — handleCreateRun (runs.go) and newStepRun
-// (workspace_run.go), which is handed the request's context by every
-// server-launched step/probe/login lane. Where the local principal is not on the
-// context it returns actor unchanged, i.e. exactly today's behaviour: SSO and
-// admin-token callers are unaffected, since actorFromRequest never honors the
-// header for them.
+// runIdentitySubject resolves the subject a RUN IDENTITY is minted with: the string that becomes claims.Sub
+// and so selects the secret namespace every credential-bearing path resolves against (broker ownerOf(caller)
+// == caller.Sub in internal/broker/broker_mint_kinds.go; the injection sink's Secrets.For(claims.Sub);
+// pg.Store.Get's `owned_by IN (”, $1) ORDER BY (owned_by = $1) DESC`), where the named owner's own row WINS
+// over the operator's. It is deliberately NOT actorFromRequest's name: in LocalMode that is the DEV-ONLY
+// X-Wardyn-Principal header, and a header the caller writes must not choose whose stored secrets a run may
+// mint. The header keeps ATTRIBUTION (run.CreatedBy, the sponsor claim, audit actors); the namespace comes
+// from the principal humanOrAdminAuth INJECTED. The exposure is a deployment whose secrets table already
+// carries member-owned rows from an SSO era and is later served in LocalMode. ctx-keyed on purpose: it is
+// the ONE chokepoint both mint sites reach (handleCreateRun; newStepRun in workspace_run.go). Where the local
+// principal is not on the context it returns actor unchanged.
 func runIdentitySubject(ctx context.Context, actor string) string {
 	if op := localPrincipalFromContext(ctx); op != "" {
 		return op
@@ -839,28 +779,16 @@ func actorTypeFromRequest(r *http.Request) types.ActorType {
 	return t
 }
 
-// localPrincipalOverride reads the DEV-ONLY X-Wardyn-Principal override and
-// returns it only when it is a value this package would let any other caller
-// put in a row: trimmed, non-empty, at most maxCapabilityGrantFieldLen bytes and
-// control-character-free — the identical pair access.go's canonicalRoleMapValue
-// and apitokens.go's token name already apply. "" means "no usable override".
-//
-// Why a dev-only, local-mode-only header is still validated. Local mode trusts
-// the caller to SAY who they are; that is the whole point of the override. It
-// does not follow that the audit trail has to accept the bytes they say it in.
-// This value becomes the ACTOR of append-only rows, and unbounded it wrote a
-// 4096-byte name into every row a request produced, newlines, NULs and JSON
-// metacharacters included — so the one field a later investigation reads first
-// carried whatever a log reader, a SIEM's line splitter or a terminal makes of
-// those bytes. Every other caller-supplied string that reaches a row in this
-// package is capped and control-char-checked; this was the one that was not.
-//
-// It falls back rather than refusing, unlike its two siblings, because this is
-// an ATTRIBUTION string and not an authorization input: nothing about the
-// request's reach changes with it. A malformed header must not 400 a working
-// local workflow — it must simply not become the actor, leaving the configured
-// local operator, which is the honest answer for a machine that authenticates
-// nobody.
+// localPrincipalOverride reads the DEV-ONLY X-Wardyn-Principal override and returns it only when it is a
+// value this package would let any other caller put in a row: trimmed, non-empty, at most
+// maxCapabilityGrantFieldLen bytes and control-character-free (the pair canonicalRoleMapValue and
+// apitokens.go's token name apply). "" means "no usable override".
+// Even a dev-only header is validated because its value becomes the ACTOR of append-only rows: unbounded it
+// wrote a 4096-byte name with newlines, NULs and JSON metacharacters into the field an investigation reads
+// first.
+// It falls back rather than refusing, unlike its siblings: this is ATTRIBUTION, not an authorization input,
+// so a malformed header must not 400 a working local workflow; it just does not become the actor, leaving
+// the configured local operator.
 func localPrincipalOverride(r *http.Request) string {
 	h := strings.TrimSpace(r.Header.Get("X-Wardyn-Principal"))
 	if h == "" || len(h) > maxCapabilityGrantFieldLen || !controlCharFree(h) {
@@ -869,26 +797,18 @@ func localPrincipalOverride(r *http.Request) string {
 	return h
 }
 
-// actorFromRequest resolves the audit actor (type + name) for an admin-gated
-// public-API action. Resolution order, strongest attribution first (invariant 4):
+// actorFromRequest resolves the audit actor (type + name) for an admin-gated public-API action. Resolution
+// order, strongest attribution first (invariant 4):
+//  1. Local host mode: the operator injected by humanOrAdminAuth on the trusted single-dev machine. Here
+//     (and ONLY here, off SSO) the X-Wardyn-Principal DEV-ONLY override (docs/sdk.md) is honored; otherwise
+//     the configured operator (e.g. "local:alice").
+//  2. A verified OIDC SSO session (the IdP "sub"): a real human already won, so the header is moot.
+//  3. Admin bearer token, NO verified human: a non-human system actor ("admin-token").
 //
-//  1. Local host mode — the operator injected by humanOrAdminAuth on the trusted
-//     single-dev machine. Here (and ONLY here, off SSO) the X-Wardyn-Principal
-//     DEV-ONLY override (docs/sdk.md) is honored, since the machine is trusted;
-//     otherwise the configured operator (e.g. "local:alice") is used.
-//  2. A verified OIDC SSO session (the IdP "sub"), published by humanOrAdminAuth.
-//     A real human already won, so the X-Wardyn-Principal header is moot.
-//  3. Admin bearer token, NO verified human. Attributed to a non-human
-//     system actor ("admin-token").
-//
-// Security (human-attribution forgery): X-Wardyn-Principal is
-// attacker-controllable and is documented as a DEV-ONLY override. It is
-// therefore trusted ONLY in LocalMode (case 1). For a plain admin-token caller
-// (case 3) the header is IGNORED: honoring it would let any WARDYN_ADMIN_TOKEN
-// bearer forge a named human as decided_by / sub / sponsor in the append-only
-// audit — recording that "alice@example.com approved" a credential that was in
-// fact never human-gated (breaks invariant 4 per-run identity and invariant 6
-// non-repudiation). A token action is recorded as system/admin-token, not human.
+// Security: X-Wardyn-Principal is attacker-controllable, so it is trusted ONLY in LocalMode (case 1). For a
+// plain admin-token caller (case 3) it is IGNORED: honoring it would let any WARDYN_ADMIN_TOKEN bearer forge
+// a named human as decided_by / sub / sponsor in the append-only audit, breaking invariant 4 (per-run
+// identity) and invariant 6 (non-repudiation).
 func actorFromRequest(r *http.Request) (types.ActorType, string) {
 	return actorFromContext(r.Context(), localPrincipalOverride(r))
 }
@@ -965,22 +885,14 @@ func mustJSON(v any) json.RawMessage {
 	return b
 }
 
-// withUnpublishedImageWarning appends an explanation when an agent needs a
-// vendor CLI this project does not redistribute, and the operator has not
-// supplied an image that carries one.
-//
-// claude-code's ImageKey points at `base` — agent-base IS published — so the
-// pull succeeds and the sandbox comes up, but `claude` is not on PATH, because
-// deploy/images/base/Dockerfile is "the agent image contract, with NO vendor
-// CLI". Same root cause as an unpublished vendor image (we do not redistribute
-// the CLI), a different thing for the operator to see, so warn about what they
-// will actually hit.
-//
-// The trigger is the catalog's loginImageKey rather than a hardcoded agent name:
-// a row carries one exactly when its harness needs a vendor CLI whose image we
-// cannot publish, so a future row inherits this warning by construction instead
-// of by someone remembering to widen an `if`.
-//
+// withUnpublishedImageWarning appends an explanation when an agent needs a vendor CLI this project does not
+// redistribute, and the operator has not supplied an image that carries one.
+// claude-code's ImageKey points at `base`, which IS published, so the pull succeeds and the sandbox comes
+// up, but `claude` is not on PATH because deploy/images/base/Dockerfile is "the agent image contract, with
+// NO vendor CLI". Same root cause as an unpublished vendor image, so warn about what the operator will
+// actually hit.
+// The trigger is the catalog's loginImageKey, not a hardcoded agent name: a row carries one exactly when its
+// harness needs a vendor CLI whose image we cannot publish, so a future row inherits this by construction.
 // An explicit override means the operator supplied their own image; say nothing.
 func withUnpublishedImageWarning(warnings []string, agent string, images map[string]string) []string {
 	if _, explicit := images[agent]; explicit {

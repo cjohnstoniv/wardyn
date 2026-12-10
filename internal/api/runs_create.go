@@ -30,80 +30,18 @@ import (
 // workspace_run.go), not a composer-specific concern.
 const composerWorkspaceTarget = "/home/agent/work"
 
-// seedRequestWorkspace attaches every workspace the request names
-// (attachedWorkspaceIDs: workspaces[] in order, else workspace_id) to the
-// RESOLVED spec. Without it the only way to launch against an onboarded
-// workspace is to hand-reproduce its exact source string in a policy file — the
-// console hides that by synthesizing an inline policy, the CLI and SDK could not.
-//
-// It walks each workspace's Sources in order, collecting each one's
-// mount/repo entry, then PREPENDS the whole batch onto the resolved spec in
-// ONE shot — so the primary (workspaces[0]) leads wsRefs even
-// when the caller also passed a policy (that first ref is what drives the
-// run's model/harness cred binding and its built image), AND this
-// workspace's own sources keep their relative order ahead of any
-// pre-existing spec entries. Everything downstream (validateWorkspaceSources,
-// primaryWorkspacePath, unionRunEgress, resolveWorkspaceImage) then works
-// unchanged off the spec, which is why this must run BEFORE the onboarding
-// gate rather than beside it.
-//
-//   - repo source    → collected into spec.WorkspaceRepos; the FIRST repo
-//     source also sets req.Repo (run-row label only — the gate + wsRefs read
-//     WorkspaceRepos).
-//   - local_dir source → collected into spec.WorkspaceMounts (read-only
-//     unless the source itself is Writable).
-//   - ephemeral source → NO policy entry (there is no host/repo source for
-//     one) — its target is returned in ephemeralDirs for the caller to surface
-//     as WARDYN_EPHEMERAL_DIRS at dispatch (runs_dispatch.go); the sandbox
-//     mkdirs it.
-//
-// Per workspace, the selection's Repos picks which repo sources clone and at
-// which ref (an unknown repo is 422 workspace_repo_unknown), and its Target
-// replaces the one repository or folder it then attaches. A workspaces[] entry
-// the resolved policy already attaches adds no sources a second time; a target
-// or repos on it is 422, since the policy sets its paths. When the caller named no
-// image, every attached workspace must agree on a base image (422
-// image_conflict; stepWorkspaces holds the policy's to it too, after the
-// authorization gate); "recommended" is no choice.
-//
-// A COMPOSED launch never sets req.WorkspaceID, so this function does not run
-// for one — compose.go's applyWorkspaces seeds the SAME mount/repo entries
-// directly from the proposal's workspace descriptor instead (a different route
-// to the identical spec.WorkspaceMounts/WorkspaceRepos shape). That parallel
-// route is deliberately narrower, not an oversight: it never resolves a stored
-// types.Workspace record, so it cannot mirror this function's base_image ->
-// req.Image step or its ephemeral-target -> WARDYN_EPHEMERAL_DIRS step. Nor can
-// this function simply be re-run afterward to cover the gap (e.g. by deriving a
-// workspace_id for the primary composed selection): it would PREPEND the same
-// sources a second time — harmless for a git repo with no explicit source
-// target (buildRepoRecords dedupes on the shared default clone dest) but a
-// genuine double-clone for one WITH an explicit target, and a hard 422 for a
-// local_dir source (the unique-target invariant re-checked below would then see
-// the identical target twice). A composed run's workspace's base_image and
-// ephemeral source targets are therefore a known, currently-unclosed gap, not
-// something this function covers.
-//
-// base_image REPLACES the old container-kind image resolution: when the
-// workspace carries one (and the caller didn't already set an explicit
-// --image), it sets req.Image — mirroring exactly what a user passing
-// --image <that ref> would have done, so resolveCreateRunImage's ordinary
-// BYOI-wrap path picks it up. "recommended" is not a fixed ref (it just means
-// "no override"), so it never sets req.Image.
-//
-// It deliberately does NOT set run.WorkspaceID: that column is the TRUSTED
-// run→workspace linkage the scan/verify/record uploads authorize on, so a user
-// run must never claim it.
-//
-// seed.imageOwner is the ownership half of seededImageRefusal's fix: the
-// OwnedBy of a member-owned workspace whose base_image just set req.Image, and "" in
-// every other case — including a member-owned workspace that set no image and an
-// operator-owned one that did. The callers' capability re-check keys on exactly
-// that emptiness, so returning the owner unconditionally would turn an
-// ownership-scoped guard into the unconditional variant seededImageRefusal
-// exists to prevent — a catastrophic regression.
-// #656 M1: five distinct causes used to share one reason (reasonWorkspaceSeedFailed);
-// each return below now names its own, since a caller who gets one back cannot
-// otherwise tell "no store" from "no base image" from "conflicts with the policy".
+// seedRequestWorkspace attaches every workspace the request names (attachedWorkspaceIDs: workspaces[] in
+// order, else workspace_id) to the RESOLVED spec, prepending the batch in ONE shot so the primary
+// (workspaces[0]) leads wsRefs even beside a caller policy (it drives the run's cred binding and image).
+// It runs BEFORE the onboarding gate because everything downstream reads the spec. A workspaces[] entry the
+// policy already attaches adds nothing, and a target or repos on it is 422. With no image named, attached
+// workspaces must agree on a base image (422 image_conflict); "recommended" is no choice. It never sets
+// run.WorkspaceID, the TRUSTED linkage uploads authorize on. A COMPOSED launch never gets here
+// (compose.go's applyWorkspaces seeds the same entries), so its base_image and ephemeral targets are a known
+// unclosed gap, and re-running this after would double-clone. seed.imageOwner is the OwnedBy of a
+// member-owned workspace whose base_image just set req.Image, else "": the callers' capability re-check keys
+// on that emptiness, so returning it unconditionally would turn seededImageRefusal's ownership-scoped guard
+// into the unconditional variant it exists to prevent.
 func (s *Server) seedRequestWorkspace(ctx context.Context, spec *types.RunPolicySpec, req *createRunRequest) (seed workspaceSeed, refusal *runRefusal) {
 	// The older refusals keep their "workspace_id: " prefix; the multi-workspace
 	// ones are New Run sentences and go out verbatim.
@@ -380,28 +318,15 @@ func workspaceBaseImage(ws types.Workspace) string {
 	return ""
 }
 
-// authorizeSpecWorkspaceSources is the RESOLVED-SPEC half of the onboarding
-// gate: every onboarded workspace the spec's mount sources and repos resolve to must be one
-// the caller may launch against (mayLaunchWorkspace).
-//
-// The workspace_id door is authorized by workspaceLaunchSelection before any
-// source is folded, but a source can also reach the spec WITHOUT naming an id —
-// a hand-authored inline or stored policy naming the host path directly. That
-// second door landed in the same room: validateWorkspaceSources admits the
-// source because it IS onboarded, and userMountAllowed then re-checks it
-// against the OWNING member's roots, so a per-principal root map constrains the
-// caller not at all. This closes it at the same chokepoint the onboarding gate
-// uses, over the RESOLVED spec, so no authoring surface can route around it.
-//
-// The refusal is BYTE-IDENTICAL to validateWorkspaceSources' not-onboarded
-// refusal, deliberately: a distinct "another member owns this" sentence would be
-// the cross-member existence oracle denyForeignWorkspace exists to close, told
-// about a host path instead of an id. From the caller's side another member's
-// workspace simply is not onboarded.
-//
-// Runs AFTER validateWorkspaceSources (which has already refused every
-// un-onboarded source), so the index lookups below always find the owning
-// workspace.
+// authorizeSpecWorkspaceSources is the RESOLVED-SPEC half of the onboarding gate: every onboarded workspace
+// the spec's mount sources and repos resolve to must be one the caller may launch against
+// (mayLaunchWorkspace). The workspace_id door is authorized by workspaceLaunchSelection before any source is
+// folded, but a hand-authored inline or stored policy can name the host path directly, and
+// userMountAllowed then re-checks it against the OWNING member's roots, so a per-principal root map would
+// constrain the caller not at all. This closes it at the onboarding gate's chokepoint, over the RESOLVED spec.
+// The refusal is BYTE-IDENTICAL to validateWorkspaceSources' not-onboarded refusal, deliberately: a distinct
+// "another member owns this" sentence would be the cross-member existence oracle denyForeignWorkspace closes.
+// Runs AFTER validateWorkspaceSources, so the index lookups always find the owning workspace.
 func (s *Server) authorizeSpecWorkspaceSources(ctx context.Context, r *http.Request, spec types.RunPolicySpec) (int, string, error) {
 	if s.cfg.Store == nil || (len(spec.WorkspaceMounts) == 0 && len(spec.WorkspaceRepos) == 0) {
 		return 0, "", nil
@@ -428,36 +353,18 @@ func (s *Server) authorizeSpecWorkspaceSources(ctx context.Context, r *http.Requ
 	return 0, "", nil
 }
 
-// unionRunEgress widens the RESOLVED spec's egress allowlist from the
-// deterministic, operator-trusted sources (never the LLM), auditing each
-// addition under its own event so provenance stays per-source:
+// unionRunEgress widens the RESOLVED spec's egress allowlist from the deterministic, operator-trusted
+// sources (never the LLM), auditing each addition under its own event so provenance stays per-source:
+//   - Onboarded-workspace profiles: each referenced workspace's detected package registries AND its permanent
+//     DeniedEgress into spec.DeniedDomains (unionWorkspaceEgress), or a `deny · always` would never reach a run.
+//   - Site-config SCM hosts (GHES / ADO Server, unionSiteConfigScmHosts): no built-in egress bundle.
+//   - SSH and ADO SCM lanes: each ssh_key grant's PORT-QUALIFIED (":443") endpoint, matching ONLY :443; a
+//     git_pat grant for an Azure DevOps host needs dev.azure.com + *.visualstudio.com (adoEgressDomains).
+//   - Components: unioned earlier by the component gate (applyRunComponents), audited here as kind `component`.
 //
-//   - Onboarded-workspace profiles: union each referenced workspace's detected
-//     package registries (the operator onboarded + reviewed these workspaces)
-//     AND each workspace's permanent DeniedEgress into spec.DeniedDomains
-//     (Phase 4, unionWorkspaceEgress) — the confinement floor alone is
-//     unaffected now; the deny-list is deliberately not, or a workspace's
-//     `deny · always` decision would never reach a real run.
-//   - Site-config SCM hosts: the operator's declared enterprise SCM hosts
-//     (GHES / ADO Server — see unionSiteConfigScmHosts), which unlike
-//     github.com/dev.azure.com have no built-in egress bundle.
-//   - SSH SCM lane: each ssh_key grant's PORT-QUALIFIED (":443") SSH-over-443
-//     endpoint, reusing the CONNECT-443 lane and matching ONLY :443 — closing
-//     the bare-entry "matches any port" permissiveness for SSH hosts.
-//   - ADO SCM lane: a git_pat grant for an Azure DevOps host needs
-//     dev.azure.com + *.visualstudio.com reachable (see adoEgressDomains) —
-//     nothing else adds these for ADO. Mirrors the SSH lane.
-//   - Components: nothing is unioned here — the component gate did, before
-//     the run was graded (applyRunComponents) — but each one's addition is
-//     audited here with the rest, under kind `component`.
-//
-// wsRefs is the run's referenced onboarded workspaces, resolved by the caller
-// (it also feeds the workspace cred binding + image resolution). legacyRepo is
-// the request's single `repo` field, which deriveRunEgress's repository test
-// needs and grantWiring cannot supply. scmSite is the site-config snapshot the
-// autonomy gate graded the SCM-host lane from (resolveRunAutonomy), so the
-// hosts dispatched here are the hosts that were graded. Extracted verbatim
-// from handleCreateRun.
+// wsRefs is the run's referenced onboarded workspaces, resolved by the caller. legacyRepo is the request's
+// single `repo` field, which deriveRunEgress needs. scmSite is the site-config snapshot the autonomy gate
+// graded the SCM-host lane from (resolveRunAutonomy), so the hosts dispatched are the hosts graded.
 func (s *Server) unionRunEgress(ctx context.Context, runID uuid.UUID, spec *types.RunPolicySpec, gw grantWiring, wsRefs []types.Workspace, legacyRepo string,
 	scmSite types.SiteConfig, directGitHubAdded []string, comps runComponents, trusted []string,
 ) {
@@ -504,36 +411,17 @@ func wiredLaneGrants(grants []types.GrantSpec, gw grantWiring) []types.GrantSpec
 	})
 }
 
-// warnCeilingDeniedWorkspaceEgress names, at CREATE time, every host an operator
-// APPROVED for a referenced workspace that the caller's own governance ceiling
-// denies.
-//
-// Both halves are legitimate and neither yields: unionWorkspaceEgress unions the
-// approval into the run's allowlist because an operator vetted that host for that
-// workspace, and the ceiling's deny beats every allow at the proxy. The run
-// launches and that one host is refused mid-run — which, without this, is a
-// support ticket rather than a sentence on the 201.
-//
-// Warn, never refuse (the same asymmetry the profile CRUD's
-// omission warnings take): the member did not author the workspace, cannot edit
-// the ceiling, and has nothing to correct — refusing would make an admin's two
-// independent decisions into a launch failure the member cannot resolve.
-//
-// Scoped to an ASSIGNED profile: the deployment ceiling's own denies are what
-// unionWorkspaceEgress has always run against, so warning about them would fire
-// on every run of every workspace on upgrade day and say nothing new.
-//
-// The verdict comes from ceilingDenies (runs_dispatch_ceiling.go) — the SAME
-// predicate the dispatch re-assertion decides credential lanes with, so the
-// sentence this warning promises a member and the enforcement they actually get
-// cannot drift apart. A second matcher here (a string compare, or a
-// freshly-compiled proxy policy) would disagree on exactly the entries that
-// matter: a wildcard, or a port qualifier.
-//
-// The ceiling is the one decodeAndValidateCreateRun already resolved for this
-// request, threaded rather than re-read: a warning composed against a DIFFERENT
-// ceiling than the run was gated under would name a profile that is not the one
-// bounding the run.
+// warnCeilingDeniedWorkspaceEgress names, at CREATE time, every host an operator APPROVED for a referenced
+// workspace that the caller's own governance ceiling denies. Both halves are legitimate and neither yields:
+// unionWorkspaceEgress unions the approval because an operator vetted the host, and the ceiling's deny beats
+// every allow at the proxy, so the run launches and that host is refused mid-run; this makes it a sentence on
+// the 201. Warn, never refuse: the member did not author the workspace, cannot edit the ceiling, and has
+// nothing to correct. Scoped to an ASSIGNED profile: the deployment ceiling's own denies are what
+// unionWorkspaceEgress always ran against, so warning on them would fire on every run on upgrade day. The
+// verdict comes from ceilingDenies (runs_dispatch_ceiling.go), the SAME predicate the dispatch re-assertion
+// uses, so promise and enforcement cannot drift (a second matcher would disagree on wildcards and port
+// qualifiers). The ceiling is the one decodeAndValidateCreateRun already resolved, threaded not re-read,
+// so the warning names the profile that actually bounds the run.
 func warnCeilingDeniedWorkspaceEgress(ceiling governanceCeiling, wsRefs []types.Workspace) []string {
 	if len(wsRefs) == 0 || ceiling.Unit == nil || len(ceiling.Spec.DeniedDomains) == 0 {
 		return nil
@@ -558,23 +446,17 @@ func warnCeilingDeniedWorkspaceEgress(ceiling governanceCeiling, wsRefs []types.
 	return warns
 }
 
-// resolveCreateRunImage resolves the sandbox image. Default: the agent
-// convention image. Precedence: a BYOI wrap (top) > a request-level
-// devcontainer build > the onboarded workspace that chose a base image, else
-// the primary's profile. A BYOI or
-// DEVCONTAINER-REPO build failure marks the run FAILED (observable, never a
-// 500) and returns failed=true — the caller (one frame up, off-request-capable)
-// owns refreshing the run and answering the response; a WORKSPACE image build
-// failure is fail-open (keeps the convention image), since onboarding is a
-// convenience, not a gate, except that a failed wrap of the workspace's CHOSEN
-// base image marks the run FAILED like a BYOI build (the workspace_id door's answer). Each build is one a kill of the run stops
-// (trackRunBuild); a run already terminal builds nothing and also returns
-// failed=true, with its state left as it is, and a run that cannot be read
-// builds nothing and is failed. The resolved image is persisted for provenance
-// (best-effort: a failed write must not block dispatch — the audit trail
-// still carries build events). Extracted verbatim from handleCreateRun; ctx is
-// already detached from client cancellation. run is the created run: its bound runner's
-// architecture picks the default image's `@arch` variant (run_image_arch.go).
+// resolveCreateRunImage resolves the sandbox image. Default: the agent convention image. Precedence: a BYOI
+// wrap (top) > a request-level devcontainer build > the onboarded workspace that chose a base image, else
+// the primary's profile. A BYOI or DEVCONTAINER-REPO build failure marks the run FAILED (never a 500) and
+// returns failed=true; the caller (one frame up, off-request-capable) refreshes the run and answers. A
+// WORKSPACE image build failure is fail-open (keeps the convention image), since onboarding is a
+// convenience, not a gate, except that a failed wrap of the workspace's CHOSEN base image marks the run
+// FAILED like a BYOI build. Each build is one a kill of the run stops (trackRunBuild); a run already
+// terminal, or unreadable, builds nothing and returns failed=true. The resolved image is persisted for
+// provenance (best-effort: a failed write must not block dispatch). ctx is already detached from client
+// cancellation. run is the created run: its bound runner's architecture picks the default image's `@arch`
+// variant (run_image_arch.go).
 func (s *Server) resolveCreateRunImage(ctx context.Context, req createRunRequest, run types.AgentRun, wsRefs []types.Workspace) (image string, arches []string, failed bool) {
 	runID := run.ID
 	image = agentImage(req.Agent, s.cfg.AgentImages)
