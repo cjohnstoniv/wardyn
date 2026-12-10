@@ -81,20 +81,17 @@ func workspaceSourceContentEqual(a, b types.WorkspaceSource) bool {
 		(a.RunnerID == nil) == (b.RunnerID == nil) && (a.RunnerID == nil || *a.RunnerID == *b.RunnerID)
 }
 
-// deadApprovedEgressHosts is the set of hosts a direct ApprovedEgress entry can
-// never do anything for: everything the git broker owns (dispatch routes
-// github.com/api.github.com/codeload.github.com/*.githubusercontent.com and
-// every SSH-over-443 forge host through the broker/proxy specially —
-// runs_dispatch_gitbroker.go — never as a plain allowlist host) plus the
-// control plane's own host.
+// deadApprovedEgressHosts is the set of hosts a direct ApprovedEgress entry can never do anything for: everything the git
+// broker owns (dispatch routes github.com/api.github.com/codeload.github.com/*.githubusercontent.com and every
+// SSH-over-443 forge host through the broker/proxy specially, runs_dispatch_gitbroker.go, never as a plain allowlist
+// host) plus the control plane's own host.
 //
-// ONE set, TWO callers: handleSetApprovedEgress 400s the WHOLE list when any
-// entry is in it, and handleObservedEgress PRODUCES the candidates an operator
-// promotes. They must agree, or one dead suggestion breaks the promote for
-// every real host beside it.
+// ONE set, TWO callers: handleSetApprovedEgress 400s the WHOLE list when any entry is in it, and handleObservedEgress
+// PRODUCES the candidates an operator promotes. They must agree, or one dead suggestion breaks the promote for every real
+// host beside it.
 //
-// gitBrokerManagedHosts holds "*." wildcards, so a host is tested with deadApprovedEgressHost, never by
-// map lookup alone: raw.githubusercontent.com is dead although only *.githubusercontent.com is listed.
+// gitBrokerManagedHosts holds "*." wildcards, so a host is tested with deadApprovedEgressHost, never by map lookup alone:
+// raw.githubusercontent.com is dead although only *.githubusercontent.com is listed.
 func (s *Server) deadApprovedEgressHosts() map[string]struct{} {
 	dead := map[string]struct{}{}
 	add := func(hosts []string) {

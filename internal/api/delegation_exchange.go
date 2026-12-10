@@ -19,19 +19,15 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// The RFC 8693 token exchange a registered portal calls (#1142): POST
-// /api/v1/token, authenticated by the portal's own credential (HTTP Basic,
-// client_id = the portal id, client_secret = its wdp_ credential), with the
-// signed-in person's identity-provider token as subject_token. What comes back
-// is an opaque delegated token (wdg_) that acts for that person for
-// delegatedTokenTTL and cannot be refreshed or exchanged again.
+// The RFC 8693 token exchange a registered portal calls (#1142): POST /api/v1/token, authenticated by the portal's own
+// credential (HTTP Basic, client_id = the portal id, client_secret = its wdp_ credential), with the signed-in person's
+// identity-provider token as subject_token. What comes back is an opaque delegated token (wdg_) that acts for that person
+// for delegatedTokenTTL and cannot be refreshed or exchanged again.
 //
-// The portal may name the agent acting for the person with actor_token, a token
-// the identity provider issued to the portal for that agent. It is on by
-// default, with no setting, because it grants nothing: the agent is recorded on
-// the delegated token and in data.via.actor of every row it writes, never
-// authorised, and the person stays the owner at user reach. A request that
-// names an actor was refused before, and one that names none is unchanged.
+// The portal may name the agent acting for the person with actor_token, a token the identity provider issued to the
+// portal for that agent. It is on by default, with no setting, because it grants nothing: the agent is recorded on the
+// delegated token and in data.via.actor of every row it writes, never authorised, and the person stays the owner at user
+// reach. A request that names an actor was refused before, and one that names none is unchanged.
 
 // delegatedTokenTTL is the delegated token's whole life (owner decision Q4:
 // ten minutes, no refresh). A portal that needs longer exchanges the person's

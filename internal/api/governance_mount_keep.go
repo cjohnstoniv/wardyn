@@ -237,19 +237,16 @@ func profilePayloadSetsHostPath(raw json.RawMessage) bool {
 	return false
 }
 
-// changeForRead is a served change with its diff as the reader may see it. At the member tier (a unit
-// admin) the diff carries no belongs_by, the units its proposer was granted that the subject holds
-// another membership below: a reader whose scope covers only the target would learn of a membership
-// under a unit they do not govern. A security admin governs every unit, so reads it. The decision reads
-// the stored diff, not this one (heldBelongsStale). Below the super admin tier every
-// workspace_mounts[].source anywhere in the diff is mountSourceWithheld. A change
-// that sets a host path is already hidden from that tier (canSeeGovernanceChange); this holds whatever the diff
-// was rendered with. At the member tier (a unit admin) every ceiling in it also passes
-// redactSpecForUser and every overlay redactOverlayForUser, the step each read redaction adds there
-// over the security tier the diff was rendered at, so a held change's specs read as GET /governance
-// shows them. Both sides of the diff
-// pass it alike and changed keeps the paths the rendered views differ at, so a redacted field never
-// reads as a change it is not. A diff that does not decode is not served.
+// changeForRead is a served change with its diff as the reader may see it. At the member tier (a unit admin) the diff
+// carries no belongs_by, the units its proposer was granted that the subject holds another membership below: a reader
+// whose scope covers only the target would learn of a membership under a unit they do not govern. A security admin
+// governs every unit, so reads it. The decision reads the stored diff, not this one (heldBelongsStale). Below the super
+// admin tier every workspace_mounts[].source in the diff is mountSourceWithheld: a change that sets a host path is
+// already hidden from that tier (canSeeGovernanceChange), and this holds whatever the diff was rendered with. At the
+// member tier every ceiling in it also passes redactSpecForUser and every overlay redactOverlayForUser, the step each
+// read redaction adds there over the security tier the diff was rendered at, so a held change's specs read as GET
+// /governance shows them. Both sides of the diff pass it alike and changed keeps the paths the rendered views differ at,
+// so a redacted field never reads as a change it is not. A diff that does not decode is not served.
 func (s *Server) changeForRead(r *http.Request, ch types.GovernanceChange) types.GovernanceChange {
 	tier := s.specReadTierFor(r.Context())
 	if tier == specReadFull || len(ch.Diff) == 0 {

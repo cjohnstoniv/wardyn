@@ -99,19 +99,15 @@ func (s *Server) adoPATAccessFor(ctx context.Context, pr perUserADORow, subject 
 // it tried to revoke may still work.
 const adoDisconnectTokensNotRevoked = "Your sign-in is disconnected, but Wardyn could not confirm that every token it created for your runs is revoked. Revoke them in Azure DevOps under Personal access tokens."
 
-// handleADODisconnect is DELETE /scm/azure-devops/connection: the caller
-// disconnects their own Azure DevOps sign-in. It revokes every live run token
-// created in their name, forgets the stored sign-in, audits
-// ado_pat.disconnect and answers 204, also when nothing was stored; 200 with
-// tokens_revocation_failed and a detail when a token it tried to revoke may
-// still work (Azure DevOps refused, or the revoke did not finish). It
-// forgets what they stored under every Azure DevOps row, the usable one and
-// any disabled or withdrawn from them; with no usable row and nothing held, it
-// answers the same 404 as a deployment with no per-user row (D-6).
+// handleADODisconnect is DELETE /scm/azure-devops/connection: the caller disconnects their own Azure DevOps sign-in. It
+// revokes every live run token created in their name, forgets the stored sign-in, audits ado_pat.disconnect and answers
+// 204, also when nothing was stored; 200 with tokens_revocation_failed and a detail when a token it tried to revoke may
+// still work (Azure DevOps refused, or the revoke did not finish). It forgets what they stored under every Azure DevOps
+// row, the usable one and any disabled or withdrawn from them; with no usable row and nothing held, it answers the same
+// 404 as a deployment with no per-user row.
 //
-// A sign-in captured at console login (source "org") is captured again at the
-// person's next login (CaptureLoginGrant, ado_entra_login.go); disconnect
-// does not stop that.
+// A sign-in captured at console login (source "org") is captured again at the person's next login (CaptureLoginGrant,
+// ado_entra_login.go); disconnect does not stop that.
 func (s *Server) handleADODisconnect(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	subject := oidcHumanFromContext(ctx)

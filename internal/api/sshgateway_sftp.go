@@ -272,19 +272,15 @@ func (e *endNoteReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// bridgeOutcome is the audit outcome of a bridge whose process is the gateway's
-// own transport (sftp-server, the forward relay), from the exit
-// sshBridgeExecSession returned: a nonzero exit is a transfer that failed, such
-// as a missing sftp-server a lazy substrate reports only after launch or a
-// relay whose loopback target refused, so it is a failure with the exit in
-// extra's error. A client that closed its channel or its connection before the
-// process ended (most SFTP libraries close where OpenSSH half-closes and waits;
-// an ssh -L ended with a connection still open) left no exit to read: the
-// session is closed under the process and Wait errs, which is the client's end
-// and not a failed transfer, so the row stays a success.
-// A daemon stop that ends the bridge's context under the process is not the client's end: the process it cut
-// left no exit, so the row is a failure that says so (sshClientClosedFirst tells the two apart).
-// ssh.exec keeps its own rule: the command's exit is the person's, recorded as exit on a success.
+// bridgeOutcome is the audit outcome of a bridge whose process is the gateway's own transport (sftp-server, the forward
+// relay), from the exit sshBridgeExecSession returned: a nonzero exit is a transfer that failed, such as a missing
+// sftp-server a lazy substrate reports only after launch or a relay whose loopback target refused, so it is a failure
+// with the exit in extra's error. A client that closed its channel or its connection before the process ended (most SFTP
+// libraries close where OpenSSH half-closes and waits; an ssh -L ended with a connection still open) left no exit to
+// read: the session is closed under the process and Wait errs, which is the client's end and not a failed transfer, so
+// the row stays a success. A daemon stop that ends the bridge's context under the process is not the client's end: the
+// process it cut left no exit, so the row is a failure that says so (sshClientClosedFirst tells the two apart). ssh.exec
+// keeps its own rule: the command's exit is the person's, recorded as exit on a success.
 func bridgeOutcome(exit int, end bridgeEnd, process string, extra map[string]any) string {
 	switch {
 	case end.closed, end.err == nil && exit == 0:

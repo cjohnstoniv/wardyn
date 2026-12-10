@@ -144,18 +144,14 @@ func (wa *webAttach) notify(readOnly bool, h *attachHolder) {
 
 // displace ends this socket with a reason the DISPLACED CLIENT can read.
 //
-// Close, do NOT cancel: c.Read honours pumpCtx by tearing the connection down
-// abruptly, and an abruptly-killed socket delivers no close frame — the
-// displaced UI would see a bare drop and take its bounded-reconnect path,
-// landing straight back on top of the new holder. c.Close writes the 1008 +
-// reason frame FIRST, and that frame is the entire signal the UI distinguishes
-// "taken over" by.
+// Close, do NOT cancel: c.Read honours pumpCtx by tearing the connection down abruptly, and an abruptly-killed socket
+// delivers no close frame, so the displaced UI would see a bare drop and take its bounded-reconnect path, landing
+// straight back on top of the new holder. c.Close writes the 1008 + reason frame FIRST, and that frame is the entire
+// signal the UI distinguishes "taken over" by.
 //
-// On its own goroutine because Close performs the close HANDSHAKE: it waits for
-// the peer's echo (5s cap) and for the pump goroutines to exit (15s cap), and
-// the take-over HTTP request must not block on the displaced client's teardown.
-// Those caps are also the backstop — the socket dies even if the peer never
-// answers.
+// On its own goroutine because Close performs the close HANDSHAKE: it waits for the peer's echo (5s cap) and for the pump
+// goroutines to exit (15s cap), and the take-over HTTP request must not block on the displaced client's teardown. Those
+// caps are also the backstop: the socket dies even if the peer never answers.
 func (wa *webAttach) displace(reason string) {
 	go func() { _ = wa.c.Close(websocket.StatusPolicyViolation, reason) }()
 }

@@ -357,20 +357,17 @@ func (gw *grantWiring) augmentGitBrokerGrants(legacyRepo string, wsRepos []types
 	}
 }
 
-// applySSHLaneWarnings handles the agents/images whose SSH clone lane is absent
-// or unverifiable, mutating gw and returning the warnings to surface:
+// applySSHLaneWarnings handles the agents/images whose SSH clone lane is absent or unverifiable, mutating gw and
+// returning the warnings to surface:
 //
-// codex-cli has no SSH clone lane (no openssh/corkscrew in the image; its
-// agent-run never reads WARDYN_SSH_GRANTS), so an ssh_key grant would sit
-// unconsumed and the clone would fail SILENTLY mid-run. Fail loud at create
-// instead: drop the wiring and tell the operator on the response + audit log.
-// The persisted grant rows stay — they are eligibility records nothing will
-// mint, not issued credentials.
+// codex-cli has no SSH clone lane (no openssh/corkscrew in the image; its agent-run never reads WARDYN_SSH_GRANTS), so an
+// ssh_key grant would sit unconsumed and the clone would fail SILENTLY mid-run. Fail loud at create instead: drop the
+// wiring and tell the operator on the response + audit log. The persisted grant rows stay: they are eligibility records
+// nothing will mint, not issued credentials.
 //
-// BYOI images get claude-code's agent-run, whose SSH lane needs openssh +
-// corkscrew in the BASE image — which Wardyn cannot inspect from the control
-// plane. Advise softly; the runtime guard in agent-run still fails loud
-// in-sandbox if the tools are missing. Extracted verbatim from handleCreateRun.
+// BYOI images get claude-code's agent-run, whose SSH lane needs openssh + corkscrew in the BASE image, which the control
+// plane cannot inspect. Advise softly; the runtime guard in agent-run still fails loud in-sandbox if the tools are
+// missing.
 func (s *Server) applySSHLaneWarnings(ctx context.Context, req createRunRequest, runID uuid.UUID, gw *grantWiring) []string {
 	var warnings []string
 	if !agentHasSSHLane(req.Agent) && len(gw.sshGrants) > 0 {

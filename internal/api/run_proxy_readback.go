@@ -550,19 +550,18 @@ func (s *Server) folderKeepVerdict(ctx context.Context, run types.AgentRun, acti
 	return folderKeepNone, ferr, cutErr
 }
 
-// stopTerminalSandbox stops a terminal run's sandbox through its computer folder's keep decision
-// (folderKeepVerdict); left reports a sandbox left in place. A sandbox kept for its pass back stays when the
-// agent's cut is confirmed, and a stop that failed is action's failure row with teardown_error. A record that
-// cannot be read is logged. Inside the keep the sandbox then stays only once that cut is confirmed, as a failure
-// row with folder_record_error, written once until the record reads again or the sandbox is stopped or gone
-// (folderRecordRowDue), that stays unresolved so a later pass reads it again. Past the keep its copy back
-// is given up, or found to owe nothing (unreadKeepEnded), and the sandbox is stopped as any other, so a record
-// that never reads does not keep it for good; a give-up that does not land, or a record that reads when read
-// again and owes nothing, leaves it kept as inside the keep, for the next pass (one that reads again and is still
-// owed is given up and stopped in the same pass). A runner run whose runner is not connected here
-// is left in place with errRunnerNotHere, nothing stopped, queued or written, until its runner is. It fails
-// closed: any other sandbox is stopped, a hosted one whose proxy stop failed among them (its failure row is the
-// cut's, and a sandbox stop that fails too is the failed-stop retry's).
+// stopTerminalSandbox stops a terminal run's sandbox through its computer folder's keep decision (folderKeepVerdict);
+// left reports a sandbox left in place. A sandbox kept for its pass back stays when the agent's cut is confirmed, and a
+// stop that failed is action's failure row with teardown_error. A record that cannot be read is logged. Inside the keep
+// the sandbox then stays only once that cut is confirmed, as a failure row with folder_record_error, written once until
+// the record reads again or the sandbox is stopped or gone (folderRecordRowDue), that stays unresolved so a later pass
+// reads it again. Past the keep its copy back is given up, or found to owe nothing (unreadKeepEnded), and the sandbox is
+// stopped as any other, so a record that never reads does not keep it for good; a give-up that does not land, or a record
+// that reads when read again and owes nothing, leaves it kept as inside the keep, for the next pass (one that reads again
+// and is still owed is given up and stopped in the same pass). A runner run whose runner is not connected here is left in
+// place with errRunnerNotHere, nothing stopped, queued or written, until its runner is. It fails closed: any other
+// sandbox is stopped, a hosted one whose proxy stop failed among them (its failure row is the cut's, and a sandbox stop
+// that fails too is the failed-stop retry's).
 func (s *Server) stopTerminalSandbox(ctx context.Context, run types.AgentRun, action string) (left bool, err error) {
 	if run.SandboxRef == "" {
 		return false, nil

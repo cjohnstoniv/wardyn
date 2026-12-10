@@ -296,20 +296,15 @@ func workspaceSuggestedEgress(workspaces []types.Workspace) []string {
 	return out
 }
 
-// confinedEgressDomains is the two-phase SETUP allowlist for a confined
-// (non-learning) record replay: deliberately WIDER than a scan's narrow
-// git-only set, so install commands can reach their registries. Base = git
-// hosts (for clone) unioned with the workspace's trusted egress
-// (profile.EgressDomains, filename-keyed marker registries) + operator
-// ApprovedEgress. Content-derived SuggestedEgress is NOT included — a build
-// that needs one surfaces as an observed-egress denial the operator can
-// promote. ALLOW-only by return shape: the one caller (workspace_run.go) reads
-// ws.DeniedEgress directly for the deny side.
-// trusted is the launching principal's ceiling allowlist: a member-owned workspace's private-range
-// clone host is bounded by it (runCloneEgress), on the learning session's allow-all policy too.
-// A method, so it MUST apply the operator_set provenance gate on s.cfg
-// (egressProvenanceAllowed): otherwise a scan_seeded host, derived from
-// UNTRUSTED repo content, would be auto-allowed on every confined replay.
+// confinedEgressDomains is the two-phase SETUP allowlist for a confined (non-learning) record replay: deliberately WIDER
+// than a scan's narrow git-only set, so install commands can reach their registries. Base = git hosts (for clone) unioned
+// with the workspace's trusted egress (profile.EgressDomains, filename-keyed marker registries) + operator
+// ApprovedEgress. Content-derived SuggestedEgress is NOT included; a build that needs one surfaces as an observed-egress
+// denial the operator can promote. ALLOW-only by return shape: the one caller (workspace_run.go) reads ws.DeniedEgress
+// directly for the deny side. trusted is the launching principal's ceiling allowlist: a member-owned workspace's
+// private-range clone host is bounded by it (runCloneEgress), on the learning session's allow-all policy too. A method,
+// so it MUST apply the operator_set provenance gate on s.cfg (egressProvenanceAllowed): otherwise a scan_seeded host,
+// derived from UNTRUSTED repo content, would be auto-allowed on every confined replay.
 func (s *Server) confinedEgressDomains(ws types.Workspace, trusted []string) []string {
 	clone, _ := runCloneEgress(ws, trusted)
 	base := &types.RunPolicySpec{AllowedDomains: clone}

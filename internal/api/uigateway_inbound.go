@@ -1,19 +1,18 @@
 // Copyright 2026 The Wardyn Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Inbound access: an app a run declares `inbound: true` in ui_apps is a service port that the run's owner
-// and the callers it names may call through this gateway, on any run, a background one included. People
-// reach it with the ticket-to-cookie session uigateway.go mints; machines with an inbound token sent as
-// `Authorization: Bearer wdn_…`, the one bearer this listener takes (verifyAPIToken with inbound set, so no
-// API, CLI, admin or portal token ever calls a port). From there both ride one pipeline: the session
-// re-assert, a per-run request bucket, one inbound.allow row per admitted request, then the relay. The
-// token never reaches the sandbox (uiStripInbound drops Authorization); X-Wardyn-Caller names the caller.
-// A WebSocket or other upgrade a token opens is admitted again every half inboundResolveTTL while it lasts
-// (watchInboundStream), so a revoke reaches it as it reaches the token's next request.
+// Inbound access: an app a run declares `inbound: true` in ui_apps is a service port that the run's owner and the callers
+// it names may call through this gateway, on any run, a background one included. People reach it with the
+// ticket-to-cookie session uigateway.go mints; machines with an inbound token sent as `Authorization: Bearer wdn_…`, the
+// one bearer this listener takes (verifyAPIToken with inbound set, so no API, CLI, admin or portal token ever calls a
+// port). Both ride one pipeline: the session re-assert, a per-run request bucket, one inbound.allow row per admitted
+// request, then the relay. The token never reaches the sandbox (uiStripInbound drops Authorization); X-Wardyn-Caller
+// names the caller. A WebSocket or other upgrade a token opens is admitted again every half inboundResolveTTL while it
+// lasts (watchInboundStream), so a revoke reaches it as it reaches the token's next request.
 //
-// The host-mode cross-site check here binds every cookie session, inbound or not: the victim of a foreign
-// app on a sibling run's origin is the caller's own editor session, which a same-site page could otherwise
-// drive (a same-site WebSocket carries its cookie, and CORS does not cover WebSocket).
+// The host-mode cross-site check here binds every cookie session, inbound or not: the victim of a foreign app on a
+// sibling run's origin is the caller's own editor session, which a same-site page could otherwise drive (a same-site
+// WebSocket carries its cookie, and CORS does not cover WebSocket).
 package api
 
 import (

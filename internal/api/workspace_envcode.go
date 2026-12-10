@@ -195,19 +195,15 @@ func denyOpenedRoot(root *os.Root) error {
 	return nil
 }
 
-// writeEnvAsCode writes generated env-as-code files under root, returning the
-// subset of keys it left untouched because they already existed. Paths are
-// the fixed, safe outputs of EmitEnvAsCode.
-// Every write goes through os.Root, which refuses to traverse or land on a
-// symlink escaping root: the sandbox agent (and any imported repo) can write
-// this tree, so `<root>/AGENTS.md -> ~/.bashrc` would otherwise truncate an
-// operator file. The lexical check is only a cheap first gate against `..`.
-// An existing file is left alone and reported (skipped) UNLESS it is byte-identical to
-// what Wardyn would write now: .devcontainer/Dockerfile, AGENTS.md and the artifact
-// config files (.npmrc, NuGet.Config, .cargo/config.toml) are all places an operator keeps
-// hand-written content, and keying on existence alone would permanently block the
-// regenerate path for a file Wardyn wrote itself. A file whose name an existing entry matches apart
-// from letter case is left alone and reported the same way.
+// writeEnvAsCode writes generated env-as-code files under root, returning the subset of keys it left untouched because
+// they already existed. Paths are the fixed, safe outputs of EmitEnvAsCode. Every write goes through os.Root, which
+// refuses to traverse or land on a symlink escaping root: the sandbox agent (and any imported repo) can write this tree,
+// so `<root>/AGENTS.md -> ~/.bashrc` would otherwise truncate an operator file. The lexical check is only a cheap first
+// gate against `..`. An existing file is left alone and reported (skipped) UNLESS it is byte-identical to what Wardyn
+// would write now: .devcontainer/Dockerfile, AGENTS.md and the artifact config files (.npmrc, NuGet.Config,
+// .cargo/config.toml) are places an operator keeps hand-written content, and keying on existence alone would permanently
+// block the regenerate path for a file Wardyn wrote itself. A file whose name an existing entry matches apart from letter
+// case is left alone and reported the same way.
 func writeEnvAsCode(rootPath string, files map[string]string) ([]string, error) {
 	cleanRoot := filepath.Clean(rootPath)
 	if err := runner.ValidateMountSource(cleanRoot); err != nil {
