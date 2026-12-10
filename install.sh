@@ -11,7 +11,8 @@
 # the same URL; RELEASING.md step 1b sweeps the version in both.
 #
 # Pulls the published images BY TAG and starts the containerized control plane.
-# No clone, no build, no toolchain — Docker is the only requirement. Read
+# No clone, no toolchain — Docker is the only requirement (the one build is the
+# optional Claude Code image offered at the very end, which you can decline). Read
 # docs/VERIFY.md §6 before you decide to trust this: those images are
 # cosign-verifiABLE, and this script runs no cosign — piping it to sh is a
 # decision to trust the release origin for one command.
@@ -60,7 +61,7 @@ env_get() {
 # fetch URL [curl args…] — every network read this script makes. curl's default
 # is to wait FOREVER, and a peer that completes the handshake and then answers
 # nothing hangs `curl … | sh` with no output and no exit — indistinguishable
-# from a machine that has stopped. One wrapper keeps the four fetches in step.
+# from a machine that has stopped. One wrapper keeps every fetch in step.
 fetch() { curl -fsSL --connect-timeout 10 --max-time 120 "$@"; }
 
 # The namespace names the containers AND, by default, the install root. A second
@@ -222,8 +223,9 @@ if [ -z "$VERSION" ]; then
 fi
 case "$VERSION" in v*) ;; *) VERSION="v$VERSION" ;; esac
 # A release TAG — never anything that can act as a URL path. VERSION is
-# interpolated into four fetch URLs (the compose file on raw.githubusercontent,
-# the CLI asset and the SHA256SUMS it is checked against on github.com) and into
+# interpolated into its fetch URLs (the compose file on raw.githubusercontent,
+# the CLI asset and the SHA256SUMS it is checked against, and the optional image
+# build's source archive, all on github.com) and into
 # every image ref below. curl resolves `..` segments BEFORE it dials (RFC 3986
 # s5.2.4), so `WARDYN_VERSION=v/../../../attacker/evil/main` walks out of
 # ${REPO} and re-points those downloads at an arbitrary owner — SHA256SUMS
@@ -681,10 +683,24 @@ offer_claude_image() {
   # Only the two pins this installer wrote are offered a build: its own published
   # agent-base row, or an earlier local build to be redone at this version. An
   # image the operator pointed at their own registry is theirs.
+  keep=""
   case "${cur}" in
-    "${CLAUDE_LOCAL_IMAGE}") what="Rebuild the Claude Code image at ${VERSION}" ;;
+    "${CLAUDE_LOCAL_IMAGE}")
+      what="Rebuild the Claude Code image at ${VERSION}"
+      keep=" ${CLAUDE_LOCAL_IMAGE} stays pinned at the version it was built from." ;;
     "ghcr.io/${REPO%/*}/"*) what="Build the Claude Code image" ;;
-    *) return 0 ;;
+    *)
+      # An explicit yes that cannot be honoured says so rather than doing nothing.
+      case "${WARDYN_BUILD_CLAUDE_IMAGE:-}" in
+        yes|y|1)
+          if [ -n "${cur}" ]; then
+            why="claude-code in ${HOME_DIR}/.env is pinned to ${cur}, not an image this installer wrote"
+          else
+            why="claude-code in ${HOME_DIR}/.env could not be read as an image reference"
+          fi
+          echo "  Claude Code image: not built. WARDYN_BUILD_CLAUDE_IMAGE=yes was ignored because ${why}." ;;
+      esac
+      return 0 ;;
   esac
 
   case "${WARDYN_BUILD_CLAUDE_IMAGE:-}" in
@@ -697,12 +713,22 @@ offer_claude_image() {
         echo "  runs need one. It is built here from ${VERSION}'s recipe (a few minutes, a few GB of"
         echo "  disk) and contains Anthropic's Claude Code, which is under Anthropic's terms:"
         echo "  https://github.com/${REPO}/blob/${VERSION}/deploy/images/THIRD-PARTY-TERMS.md"
-        printf '  Build it here now? [y/N] ' >/dev/tty
-        { IFS= read -r ans </dev/tty; } 2>/dev/null || ans=n
+        printf '  Build it here now? No answer in 60 seconds means no. [y/N] ' >/dev/tty
+        # `read -t` is not in every sh (dash has none): probe it, borrow bash for
+        # the one read when it is missing, and wait without a limit only when
+        # neither can time out.
+        rc=0; ( read -t 0 </dev/null ) >/dev/null 2>&1 || rc=$?
+        if [ "${rc}" != 2 ]; then
+          { IFS= read -r -t 60 ans </dev/tty; } 2>/dev/null || ans=n
+        elif command -v bash >/dev/null 2>&1; then
+          ans=$(bash -c 'IFS= read -r -t 60 a </dev/tty; printf %s "$a"' 2>/dev/null) || ans=n
+        else
+          { IFS= read -r ans </dev/tty; } 2>/dev/null || ans=n
+        fi
+        [ -n "${ans}" ] || echo
       else
-        ans=n
         echo
-        echo "  Claude Code image: not built (no terminal to ask on). To build it, re-run with"
+        echo "  Claude Code image: not built (no terminal to ask on).${keep} To build it, re-run with"
         echo "  WARDYN_BUILD_CLAUDE_IMAGE=yes, or follow ${docs}"
         return 0
       fi ;;
@@ -710,7 +736,7 @@ offer_claude_image() {
   case "${ans}" in
     y|Y|yes|YES|Yes) ;;
     *)
-      echo "  Claude Code image: not built. Build it later: ${docs}"
+      echo "  Claude Code image: not built.${keep} Build it later: ${docs}"
       return 0 ;;
   esac
 
@@ -719,6 +745,9 @@ offer_claude_image() {
     echo "  Could not create a temporary directory in ${HOME_DIR}; image not built. By hand: ${docs}"
     return 0
   }
+  # An interrupt during the build removes the scratch files instead of leaving
+  # them in the install directory.
+  trap 'rm -rf "${src}" "${src}.tar.gz"; exit 1' INT TERM HUP
   # The release's own source tag, the same tag the compose file above came from.
   # Downloaded to a file first: POSIX sh has no pipefail, and a failed download
   # piped into tar can read as an empty archive that extracts nothing.
@@ -735,7 +764,8 @@ offer_claude_image() {
     built=0
     echo "  Could not fetch the ${VERSION} source to build from; nothing was changed. By hand: ${docs}"
   fi
-  rm -rf "${src}" "${src}.tar.gz"
+  trap - INT TERM HUP
+  rm -rf "${src}" "${src}.tar.gz" || true
   [ "${built}" = 1 ] || return 0
 
   # Point the daemon at it. The row is rewritten in place, so every other image in
