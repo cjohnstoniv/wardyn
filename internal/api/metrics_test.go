@@ -65,7 +65,8 @@ func TestMetricsAdminGatedAndCounts(t *testing.T) {
 // which, and wardyn_audit_spool_lines says how much audit history is stranded on
 // local disk waiting to drain back — the C1 fallback working, and visible.
 func TestMetricsHealthGaugesSeeAnOutage(t *testing.T) {
-	spool, err := NewAuditSpool(filepath.Join(t.TempDir(), "audit-spool.jsonl"))
+	spoolPath := filepath.Join(t.TempDir(), "audit-spool.jsonl")
+	spool, err := NewAuditSpool(spoolPath)
 	if err != nil {
 		t.Fatalf("NewAuditSpool: %v", err)
 	}
@@ -73,6 +74,10 @@ func TestMetricsHealthGaugesSeeAnOutage(t *testing.T) {
 		if err := spool.Append(types.AuditEvent{ID: uuid.New()}); err != nil {
 			t.Fatalf("Append: %v", err)
 		}
+	}
+	size := spoolFileSize(spoolPath)
+	if size == 0 {
+		t.Fatal("two appended events left an empty spool file")
 	}
 
 	h := newHarness(t)
@@ -90,6 +95,8 @@ func TestMetricsHealthGaugesSeeAnOutage(t *testing.T) {
 		"wardyn_store_up 0",
 		"# TYPE wardyn_audit_spool_lines gauge",
 		"wardyn_audit_spool_lines 2",
+		"# TYPE wardyn_audit_spool_bytes gauge",
+		fmt.Sprintf("wardyn_audit_spool_bytes %d", size),
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("/metrics body missing %q:\n%s", want, body)
