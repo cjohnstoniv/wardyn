@@ -16,14 +16,14 @@
 // write (§O Q3).
 //
 // Every product string comes from the copy modules. This file adds none.
-import { nonNegativeInt } from "../../../lib/format";
+
 import * as React from "react";
 import { setup as setupApi } from "../../../lib/api/setup";
 import { HttpError, PendingChangeError } from "../../../lib/api/core";
-import { governance as api, isGrantBoundError, type AutonomyRubric, type GovernanceEffective, type GovernanceLimits, type GovernanceUnit, type GovernanceUnitInput } from "../../../lib/api/governance";
+import { type AutonomyRubric, governance as api, type GovernanceEffective, type GovernanceLimits, type GovernanceUnit, type GovernanceUnitInput, isGrantBoundError } from "../../../lib/api/governance";
 import { getErrorMessage } from "../../../lib/format";
 import { useUnsavedGuard } from "../../../lib/use-unsaved-guard";
-import { BACKGROUND_WATCH_DOOR, GOVERNANCE as GOV, LIMITS_CHIP, MEMBER_DRIVE_DOOR, RUN_LIMITS as RL, RUN_LIMIT_UNITS, runLimitUnit } from "../../../lib/governance-copy";
+import { BACKGROUND_WATCH_DOOR, GOVERNANCE as GOV, LIMITS_CHIP, MEMBER_DRIVE_DOOR, RUN_LIMITS as RL } from "../../../lib/governance-copy";
 import { KEEP_POLICY } from "../../wardyn/copy/keep-machine";
 import { ScheduledRunsDoorRow } from "./limits-schedule-autonomy";
 import { PEOPLE } from "../../../lib/people-access-copy";
@@ -32,29 +32,16 @@ import type { StorageEnforcement } from "../../../lib/api/drives";
 import { isUncappedEnforcement } from "../drives/display";
 import { PROVIDERS } from "../../../lib/workspace-providers-copy";
 import { FormActions, SectionAnchors } from "../../wardyn/form-actions";
-import { DurationField } from "../../wardyn/duration-field";
 import { Input } from "../../ui/input";
 import { makeMono, Mono } from "../../wardyn/code-block";
 import { safeRequestHref } from "../../wardyn/policy-remedy";
-import { Field, fieldHintId, Switch } from "../../wardyn/form-primitives";
-import { specToSource, type PolicySourceFormat } from "../../wardyn/policy-document/policy-source";
+import { Field, fieldHintId } from "../../wardyn/form-primitives";
+import { type PolicySourceFormat, specToSource } from "../../wardyn/policy-document/policy-source";
 import { minimalSpec, parseSpec } from "../../wardyn/policy-panel";
-import { AllowedModelsRow, ALLOWED_MODELS_KEY } from "./allowed-models";
+import { ALLOWED_MODELS_KEY, AllowedModelsRow } from "./allowed-models";
 import { DenyListRow } from "./deny-list-strip";
 import { Note, withMono } from "./display";
-import {
-  asOverlay,
-  BASE_DEPLOYMENT,
-  BASE_NONE,
-  baseOptions,
-  BasePicker,
-  CEILING_FIELDS,
-  composeRefusalTitle,
-  EffectiveView,
-  LIMIT_FIELDS,
-  OverlayRows,
-  seedOverlayLimits,
-} from "./profile-overlay";
+import { asOverlay, BASE_DEPLOYMENT, BASE_NONE, baseOptions, BasePicker, CEILING_FIELDS, composeRefusalTitle, EffectiveView, LIMIT_FIELDS, OverlayRows, seedOverlayLimits } from "./profile-overlay";
 import { ProfileCeilingPolicy } from "./profile-ceiling-policy";
 import { ProfileRubric } from "./profile-rubric";
 import { UnitDeciders } from "./unit-deciders";
@@ -65,11 +52,7 @@ import { LIST_SOURCE } from "../../wardyn/copy/list-sources";
 import { bindingFor, ListBoundKnob, ListReasons } from "./list-bound-knob";
 import { DECIDERS } from "../../wardyn/copy/deciders";
 import type { GovernanceDeciders } from "../../../lib/api/deciders";
-
-// A number field renders blank at 0/undefined — 0 IS "unlimited" for all three
-// rows below, not a value worth spelling out in the input (storage-tab.tsx's
-// numberField precedent).
-const numberField = (v: number | undefined): number | "" => (v ? v : "");
+import { LimitDurationRow, LimitNumberRow, LimitRow } from "./profile-editor-limit-rows";
 
 // RL-14: the run-limit fields are seconds on the wire (types.RunLimits) but
 // the packet's own examples are whole days/hours/minutes, so LimitDurationRow
@@ -787,132 +770,6 @@ export function ProfileEditor({
         saveLabel={GOV.SAVE}
         cancelLabel={PEOPLE.CANCEL}
       />
-    </div>
-  );
-}
-
-// One limit: the switch, its label, and the sentence saying why a ceiling
-// cannot reach that launch mode.
-//
-// The switch itself lives in wardyn/form-primitives.tsx, shared across
-// screens. This row is still local: it is the LIMITS layout (switch beside a
-// label and a sentence), not a form field, and nothing else renders that shape.
-function LimitRow({
-  label,
-  hint,
-  checked,
-  disabled,
-  onChange,
-}: {
-  label: string;
-  hint?: React.ReactNode;
-  checked: boolean;
-  disabled: boolean;
-  onChange: (next: boolean) => void;
-}) {
-  const hintId = React.useId();
-  return (
-    <div className="mt-3 flex items-start gap-3 border-t border-border pt-3 first-of-type:border-t-0">
-      <Switch checked={checked} onChange={onChange} disabled={disabled} label={label} className="mt-0.5" describedBy={hint ? hintId : undefined} />
-      <div className="min-w-0">
-        <p className="text-body font-medium text-foreground">{label}</p>
-        {hint && <p id={hintId} className="mt-0.5 max-w-[62ch] text-xs text-muted-foreground">{hint}</p>}
-      </div>
-    </div>
-  );
-}
-
-// One integer limit (0 = unlimited): a Switch has no number to carry, so
-// MaxConcurrentRuns/MaxEphemeralDiskMiB/MaxDriveSizeMiB share this row instead
-// of LimitRow's above. `warning` renders only for the ephemeral row, under its
-// own input — the Docker uncapped sentence is PROVIDERS.DOCKER_UNCAPPED_WARN,
-// never retyped here.
-function LimitNumberRow({
-  id,
-  label,
-  hint,
-  value,
-  disabled,
-  onChange,
-  warning,
-}: {
-  id: string;
-  label: string;
-  hint: React.ReactNode;
-  value: number | undefined;
-  disabled: boolean;
-  onChange: (next: number) => void;
-  warning?: React.ReactNode;
-}) {
-  return (
-    <div className="mt-3 border-t border-border pt-3 first-of-type:border-t-0" data-testid={id}>
-      <Field label={label} htmlFor={id} hint={hint} className="max-w-[28rem]">
-        <Input
-          id={id}
-          type="number"
-          min={0}
-          className="max-w-[12rem] font-mono"
-          disabled={disabled}
-          value={numberField(value)}
-          onChange={(e) => onChange(nonNegativeInt(e.target.value))}
-        />
-      </Field>
-      {warning && <p className="mt-1.5 max-w-[62ch] text-meta leading-snug text-warning">{warning}</p>}
-    </div>
-  );
-}
-
-// RL-14: one run-limit duration (0 = unlimited, the same rule LimitNumberRow's
-// three rows follow). The wire is seconds; the input takes a whole number of
-// the unit picked beside it. The picker opens on the row's own unit (the
-// packet's example for that field) unless the stored value is not a whole
-// number of it — then on the largest unit it is (runLimitUnit, the chip's
-// rule), so the input never shows a rounded or blank value for a stored one.
-// Seconds are offered only when a stored value needs them. A hint is optional
-// — two of the seven rows (Default end, Default wait) are paired with a row
-// just above that already explains the pair.
-function LimitDurationRow({
-  id,
-  label,
-  hint,
-  valueSec,
-  unitSec,
-  disabled,
-  onChange,
-}: {
-  id: string;
-  label: string;
-  hint?: React.ReactNode;
-  valueSec: number | undefined;
-  unitSec: number;
-  disabled: boolean;
-  onChange: (nextSec: number) => void;
-}) {
-  const [unit, setUnit] = React.useState(() =>
-    valueSec && valueSec % unitSec !== 0 ? runLimitUnit(valueSec).sec : unitSec,
-  );
-  const [offerSeconds] = React.useState(unit === 1);
-  const count = valueSec ? valueSec / unit : undefined;
-  return (
-    <div className="mt-3 border-t border-border pt-3 first-of-type:border-t-0" data-testid={id}>
-      <Field label={label} htmlFor={id} hint={hint} className="max-w-[28rem]">
-        <DurationField
-          id={id}
-          count={String(numberField(count))}
-          unit={String(unit)}
-          units={RUN_LIMIT_UNITS.filter((u) => u.sec > 1 || offerSeconds).map((u) => ({ value: String(u.sec), label: u.many }))}
-          onCount={(raw) => onChange(nonNegativeInt(raw) * unit)}
-          onUnit={(v) => {
-            setUnit(Number(v));
-            if (count) onChange(count * Number(v));
-          }}
-          unitLabel={RL.UNIT_PICKER_LABEL(label)}
-          disabled={disabled}
-          describedBy={hint ? fieldHintId(id) : undefined}
-          inputClassName="max-w-[8rem] font-mono"
-          selectClassName="w-[8rem]"
-        />
-      </Field>
     </div>
   );
 }

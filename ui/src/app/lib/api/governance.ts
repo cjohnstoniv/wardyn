@@ -12,6 +12,7 @@
 // holding four interfaces nothing else imports is a file to keep in sync for no
 // reader. Move them to lib/types/governance.ts the day a second domain needs
 // them.
+
 import type {
   CapabilitySubjectType,
   ChangeImpact,
@@ -31,8 +32,32 @@ import type { GovernanceEnvelope } from "../types/governance-envelope";
 import type { RestrictionLimits, RestrictionSpec, RestrictionView } from "./restrictions";
 import type { GovernanceDeciders } from "./deciders";
 import type { UnitEgressCandidate } from "./egress-candidate";
-import { USER_TYPE_STANDARD } from "../types/user-types";
-import { asJson, asNoContent, errEnvelope, errText, HttpError, throwIfPending, unwrapList, wfetch } from "./core";
+import {
+  asJson,
+  asNoContent,
+  errEnvelope,
+  errText,
+  HttpError,
+  throwIfPending,
+  unwrapList,
+  wfetch,
+} from "./core";
+import type {
+  AutonomyEgressPosture,
+  AutonomyRubricRowKey,
+  AutonomySecretsPosture,
+} from "./governance-autonomy";
+import type {
+  GovernanceMembershipInput,
+  GovernancePreview,
+  GovernancePreviewInput,
+  GovernanceUnitWrite,
+} from "./governance-preview";
+
+export { AUTONOMY_RUBRIC_ROW_KEYS, AUTONOMY_LEVEL_ORDER } from "./governance-autonomy";
+export type { AutonomyRubricRowKey, AutonomyEgressPosture, AutonomySecretsPosture } from "./governance-autonomy";
+export { previewClaims } from "./governance-preview";
+export type { GovernanceUnitWrite, GovernanceMembershipInput, GovernancePreviewInput, GovernancePreview } from "./governance-preview";
 
 // The pending changes as listChanges returns them: the rows, marked truncated when the server cut the list. A
 // bare array (every existing caller and mock) reads as not cut.
@@ -169,42 +194,6 @@ export interface AutonomyRubric {
   // Selects the locked L2 managed-settings document for an L2 run; caps no level and is not a row.
   agent_guardrail_locks?: boolean;
 }
-
-// One of AutonomyRubric's ten level-capping field names — what internal/composer/
-// autonomy.go's applicableAutonomyCaps names a cap by, and what
-// AutonomyResolution.BoundBy (below) carries. keyof, not a hand-typed union,
-// so the two can never drift apart.
-export type AutonomyRubricRowKey = Exclude<keyof AutonomyRubric, "agent_guardrail_locks">;
-
-// applicableAutonomyCaps' own fixed field order (internal/composer/
-// autonomy.go) — egress, then secrets, then confinement — the order
-// FoldAutonomy lists tied causes in, so a rendered bound_by sentence reads the
-// same on Review and at launch. Also the row order profile-rubric.tsx draws
-// the editor's three groups in.
-export const AUTONOMY_RUBRIC_ROW_KEYS: AutonomyRubricRowKey[] = [
-  "egress_open",
-  "egress_reviewed",
-  "egress_sealed",
-  "secrets_powerful",
-  "secrets_baseline",
-  "secrets_none",
-  "confinement_cc1",
-  "confinement_cc2",
-  "confinement_cc3",
-  "self_defined_component",
-];
-
-// AutonomyLevel's own weakest -> strongest ladder (internal/types/
-// governance.go's AutonomyLevel.Rank()) — mirrors lib/types/runs.ts's
-// CC_ORDER for the same reason: lib/ may not import from components/, so the
-// rank order lives here beside the type it orders, and the display labels
-// (AUTONOMY_META) live in components/wardyn/autonomy-meta.ts instead.
-export const AUTONOMY_LEVEL_ORDER: AutonomyLevel[] = ["L0", "L1", "L2", "L3"];
-
-// types.AutonomyEgressPosture / types.AutonomySecretsPosture — the two graded
-// halves of a run's three-axis posture (internal/composer/autonomy.go).
-export type AutonomyEgressPosture = "open" | "reviewed" | "sealed";
-export type AutonomySecretsPosture = "powerful" | "baseline" | "none";
 
 // types.AutonomyPosture — the three-axis shape #97's resolveRunAutonomy folds
 // against a profile's AutonomyRubric.
@@ -391,85 +380,6 @@ export interface GovernanceUnitInput {
   domain_reasons?: Record<string, string>;
   // A PUT naming the updated_at it read is refused (409 governance_unit_stale) when the unit was saved since; absent, it is not compared.
   expected_updated_at?: string;
-}
-
-// governanceUnitResponse: the saved row plus the OMISSION warnings the
-// server composed. `warnings` is `omitempty` on the wire, so it is coerced to
-// an array here and the screen never guards it.
-//
-// The console renders those strings VERBATIM, in response order — they are the
-// server's own prose, more specific than any frozen sentence could be
-// (governance-prompt.md §7.4).
-export interface GovernanceUnitWrite {
-  unit: GovernanceUnit;
-  warnings: string[];
-}
-
-// The POST /governance/memberships body.
-export interface GovernanceMembershipInput {
-  subject_type: CapabilitySubjectType;
-  subject: string;
-  unit_id: string;
-  priority: number;
-  home?: boolean;
-}
-
-// The POST /governance/check body — the two claim lists
-// ResolveGovernanceUnit itself takes, so the server has nothing to derive.
-//
-// The console's claims field is kind-LESS (one textarea, the People step's own
-// shape), so it sends every typed line in BOTH lists and the server offers each
-// to both tiers. That is exactly what POST /access/preview already receives
-// ({roles: lines, groups: lines}), and it is honest because the ANSWER names
-// the tier that matched.
-export interface GovernancePreviewInput {
-  user_subjects: string[];
-  groups: string[];
-  // The user type id both previews send: the picker's choice, Standard when there is no picker. An empty value means "no type tier" to the
-  // server, which is not what a signed-in person's run is given.
-  user_type: string;
-  // One of the person's units (id or exact name) to answer `effective` for; absent: the home one.
-  run_in?: string;
-}
-
-// One kind-LESS claims textarea onto the two typed wire lists both previews
-// take — the governance one and the user-drive one, which post the identical
-// body and are folded by the identical server-side normalizer.
-//
-// The ONE thing decided here is ORDER, never precedence. The user tier's
-// tie-break is POSITION in user_subjects (the resolver's array_position) and
-// the enforcement path builds it sign-in-subject first, email second
-// (capabilitySubjects) — so an "@" line sorts last and a preview agrees with
-// what actually binds the member. The drive resolver reads the same order
-// positionally to pick which claim an `email_local` home is named from. Array
-// .prototype.sort is stable, so every other line keeps the order it was typed
-// in. The ranking itself stays in SQL.
-export function previewClaims(claims: string, userType: string = USER_TYPE_STANDARD): GovernancePreviewInput {
-  const lines = claims
-    .split("\n")
-    .map((c) => c.trim())
-    .filter(Boolean);
-  return {
-    user_subjects: [...lines].sort((a, b) => Number(a.includes("@")) - Number(b.includes("@"))),
-    groups: lines,
-    user_type: userType || USER_TYPE_STANDARD,
-  };
-}
-
-// governancePreviewResponse: which profile would bind a principal carrying
-// those claims, and the tier of the assignment that won.
-//
-// EVERY field is `omitempty` on the wire, so an empty object is the answer for
-// "no assignment matched" — the deployment ceiling. Same absent-key doctrine as
-// DefaultPolicy's unit_name; the two present fields ship
-// together, so the screen tests `unit_name` and reads the tier beside it.
-export interface GovernancePreview {
-  unit_id?: string;
-  unit_name?: string;
-  matched_tier?: CapabilitySubjectType;
-  // Set (check route only) when a previewed subject is an issuer portal's person: the answer leaves out
-  // the portal's unit pin.
-  portal_pins_not_included?: boolean;
 }
 
 // governanceCheckResponse (internal/api/governance_check.go): the preview's home fields plus every

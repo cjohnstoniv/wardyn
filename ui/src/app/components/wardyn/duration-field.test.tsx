@@ -46,6 +46,7 @@ describe("admin forms use the shared Select", () => {
     "screens/runners/pools/pool-policy.tsx",
     "screens/settings/token-dialog.tsx",
     "screens/governance/profile-editor.tsx",
+    "screens/governance/profile-editor-limit-rows.tsx",
   ];
   it.each(MIGRATED)("%s has no native <select>", (file) => {
     expect(readFileSync(join(__dirname, "..", file), "utf8")).not.toMatch(/<select[\s>]/);

@@ -11,10 +11,9 @@ import type { AutonomyLevel, RunLimits } from "../api/governance";
 import type { PolicyRef } from "../api/health";
 import type { RunPolicyWallPreset } from "./run-policy-wall-preset";
 import type { RunPolicyReadback } from "./policy-readback";
-import type { PolicyContact } from "./site";
 import type { RunAgentConfigLoad } from "./run-agent-config-load";
 import type { RunWallPreset } from "./wall-presets";
-import type { Experience, RunOverrides } from "./new-run-contract";
+import type { Experience } from "./new-run-contract";
 import type { HarnessInnerWalls, RecordingLevel, RunPolicySpec } from "./policy";
 import type { VMKind } from "./machine-kind";
 import type { RunService, RunServiceStatus } from "./run-service";
@@ -22,6 +21,18 @@ import type { LocalFolderWallLayer, RunComputerFolder } from "./runs-folder";
 import type { ImageAdmissionVerdict } from "./image-admission";
 import type { RunnerPoolSelection } from "./runner-pools";
 import type { RunMachine } from "./kept-machine";
+import type { RunAttention } from "./run-admin-results";
+import type { PolicyProvenance, RunOverridesDiff } from "./run-policy-parts";
+import type { ExtraContainer, RunUsage } from "./run-usage";
+
+export type { RunAttention, ReviveResult, RunProxyRelease, AdminProxyWindowResult, AdminRestartResponse } from "./run-admin-results";
+export type { RunFileStat, RunFilesResult, RunResources } from "./run-evidence-reads";
+export { isTerminalRunState, runHeadline } from "./run-terminal-state";
+export type { RunOverridesDiff, PolicyProvenance } from "./run-policy-parts";
+export type { ExtraContainer, RunUsage } from "./run-usage";
+
+// Terminal run states (finished, no longer killable; mirrors internal/api/runs.go). COMPLETED, the exit-0 state, MUST be listed or Kill stays enabled on finished runs.
+export const TERMINAL_RUN_STATES: readonly RunState[] = ["COMPLETED", "STOPPED", "ARCHIVED", "FAILED", "KILLED"];
 
 // The backend emits dotted agent ids like "claude-code" / "codex-cli".
 // Older mock data used "claude_code" / "codex". Keep the union open
@@ -110,31 +121,6 @@ export interface RunQueue {
 }
 
 export type { ImageAdmissionVerdict } from "./image-admission";
-
-/** One extra container a run keeps beside its agent, as create admitted it (Go: types.RunExtraContainer). */
-export interface ExtraContainer {
-  name: string;
-  /** The admitted pin when admission pinned one. */
-  image: string;
-  command?: string[];
-  ports?: number[];
-  cpu_millis: number;
-  memory_mib: number;
-  image_admission?: ImageAdmissionVerdict;
-}
-
-// What a run's sandbox has used, read from outside it (internal/types/run_usage.go).
-export interface RunUsage {
-  /** Absent for a run that ended with no reading at all: only `final` and `memory_unmeasured` are served then. */
-  cpu_seconds?: number;
-  /** Absent when memory_unmeasured: no complete reading had any working set, so there is no peak to show. */
-  peak_memory_bytes?: number;
-  source?: string;
-  sampled_at?: string;
-  final: boolean;
-  partial?: boolean;
-  memory_unmeasured?: boolean;
-}
 
 export interface AgentRun {
   id: string;
@@ -485,12 +471,6 @@ export interface VMMachine {
   inspection_ca_sha256?: string;
 }
 
-export interface RunAttention {
-  kind: "approval" | "reauth" | "ado_consent" | "lost" | "takeover";
-  by: "you" | "owner" | "admin" | "none";
-  pending: number;
-}
-
 // PATCH /runs/{id}'s response (internal/api/run_end_wait.go's
 // runEndWaitResponse, RL-4/RL-15): the run's end and wait AFTER the change,
 // which may differ from what was asked — capped names the field(s) an
@@ -511,41 +491,6 @@ export interface RunEndWaitResult {
   ends_cap_loosened?: boolean;
 }
 
-// POST /runs/{id}/revive's response (internal/api/run_revive.go's
-// reviveResult, RL-10/RL-11): denied_added lists the host/egress denies the
-// owner's CURRENT profile added over the run's frozen policy (empty when
-// nothing new was blocked); agent_started is true only for a reboot/outage
-// revive that also started the agent again (a proxy-only revive of a live
-// run omits it).
-export interface ReviveResult {
-  run_id: string;
-  denied_added: string[];
-  proxy_release: string;
-  agent_started?: boolean;
-}
-
-// GET /admin/runs/proxy-window's one row (internal/store's RunProxyRelease,
-// F2/#580, PR #1317 review) — one live run whose proxy started on a release
-// outside the supported N/N-1 window.
-export interface RunProxyRelease {
-  run_id: string;
-  created_by: string;
-  state: RunState;
-  lost_reason?: "ended" | "reboot" | "outage" | "gone";
-  proxy_release: string;
-}
-
-// GET /admin/runs/proxy-window (internal/api/run_revive.go's
-// handleAdminProxyWindow, RL-10, F2/#580): release is this daemon's own
-// version; window names the supported minors, newest first; outside is every
-// live run outside it — these are the runs "Restart with current limits"
-// bulk-restarts.
-export interface AdminProxyWindowResult {
-  release: string;
-  window: string[];
-  outside: RunProxyRelease[];
-}
-
 // One run's outcome in POST /admin/runs/restart (internal/api/run_revive.go's
 // adminRestartResult). lost_again is true when the restart itself left the
 // run lost again (a 409 the person can act on — reviveEligible's "revive it
@@ -559,10 +504,6 @@ export interface AdminRestartResult {
   reason?: string;
   lost_again?: boolean;
   denied_added?: string[];
-}
-
-export interface AdminRestartResponse {
-  results: AdminRestartResult[];
 }
 
 // sync (GET /runs/{id} only) lists the wardyn-sync sessions open now on the
@@ -729,9 +670,6 @@ export interface RunPolicySource {
   overrides_diff?: RunOverridesDiff;
 }
 
-/** The recorded New Run edits; `clamped` lists, as "field value", the ones the ceiling then dropped. */
-export type RunOverridesDiff = RunOverrides & { clamped?: string[] };
-
 // The closed set of reasons launch changed a policy; an unknown one reads as "launch".
 export type RunPolicyCause =
   | "workspace"
@@ -822,81 +760,6 @@ export interface RunPolicyHostMarks {
   outside: string[];
 }
 
-// internal/policyref.Provenance: the layer that set one value of a run's policy
-// ("deployment", "unit" with the leaf's name, "member" or "operator"), the
-// contact to ask, and locked once a layer forbids lower layers to change it
-// (never set until a boundary or delegation can lock a knob).
-export interface PolicyProvenance {
-  layer: string;
-  name?: string;
-  contact?: PolicyContact;
-  locked?: boolean;
-}
-
-// Live-run evidence reads (the run-detail cockpit's widgets). These mirror
-// internal/api/run_files.go and internal/api/run_resources.go — hand-maintained,
-// with no parity test between the two, so a field renamed on the Go side is a
-// runtime TypeError the console only catches in e2e. Change both together.
-
-// ONE changed path in a run's workspace (GET /runs/{id}/files).
-export interface RunFileStat {
-  path: string;
-  // git's porcelain code, position padding trimmed: "M", "A", "D", "??", "MM"…
-  // Absent when the file was in the diff but not in `git status`.
-  status?: string;
-  // Optional on purpose, and the widget must keep them optional: a count that
-  // was never read — a binary file, an untracked file (numstat never lists
-  // one) — is ABSENT, not 0. Rendering `+0 −0` for a binary asset the agent
-  // just rewrote is a claim that nothing changed, which is false. Never
-  // `?? 0` these at the render site.
-  added?: number;
-  deleted?: number;
-  // git declined to count lines ("-" in numstat).
-  binary?: boolean;
-}
-
-export interface RunFilesResult {
-  // "git" when we read a work tree; "none" when the workspace genuinely isn't
-  // one; "unknown" when git ran and failed for some OTHER reason (most often it
-  // is missing from the sandbox image). The last two are deliberately distinct:
-  // collapsing them made the console blame the workspace for an image problem.
-  vcs: "git" | "none" | "unknown" | (string & {});
-  files: RunFileStat[];
-  /** The in-sandbox directory actually inspected. On vcs:"none" this is what
-   *  separates "no repo here" from "we looked in the wrong place" — the mount
-   *  target is configurable per workspace source. Show it. */
-  path?: string;
-  // We stopped counting. Always present, including when false.
-  truncated: boolean;
-}
-
-// Sandbox resource usage (GET /runs/{id}/resources).
-//
-// EVERY metric is optional, and that is the entire point of this shape. gVisor
-// (the Vault tier) presents a synthetic procfs/sysfs and may withhold the
-// cgroup files, so a metric the sandbox did not report comes back ABSENT. The
-// widget renders RUN_COCKPIT.metricUnavailable for it. A 0 here would tell an
-// operator a governed workload is using no memory — do not default these.
-export interface RunResources {
-  /** 0–100, already divided by core count. */
-  cpu_percent?: number;
-  memory_used_bytes?: number;
-  /** Only present when a real limit was readable — `memory.max: "max"` falls
-   *  back to MemTotal, and stays absent if that was unreadable too. */
-  memory_limit_bytes?: number;
-  disk_written_bytes?: number;
-  /** Space occupied now, not disk_written_bytes' running write total. Beside
-   *  disk_cap_bytes it is the bytes that cap counts; without one, the
-   *  sandbox's root filesystem, image included (run_resources.go diskReading). */
-  disk_used_bytes?: number;
-  /** The run's ephemeral disk cap, present ONLY when a driver enforces it AND
-   *  disk_used_bytes was measured the way that enforcement counts — never a
-   *  denominator for a number about other bytes. Absent means: render
-   *  disk_used_bytes with no bar. */
-  disk_cap_bytes?: number;
-  process_count?: number;
-}
-
 // The ONE server->client control frame on the attach WebSocket, sent as a TEXT
 // frame on connect (binary frames stay raw PTY bytes). The client must LEARN it
 // is read-only from the server — asking a client to refrain from typing is a
@@ -921,34 +784,6 @@ export interface AttachHolder {
   cols?: number;
   rows?: number;
   source?: "web" | "ssh" | (string & {});
-}
-
-// Terminal run states: the run has finished and can no longer be killed.
-// Mirrors the backend terminal guard in internal/api/runs.go. COMPLETED is the
-// terminal-success state (agent exited 0) and MUST be included — omitting it
-// left the Kill button enabled on finished runs (the backend then 409s).
-export const TERMINAL_RUN_STATES: readonly RunState[] = [
-  "COMPLETED",
-  "STOPPED",
-  "ARCHIVED",
-  "FAILED",
-  "KILLED",
-];
-
-export function isTerminalRunState(state: RunState): boolean {
-  return (TERMINAL_RUN_STATES as readonly string[]).includes(state as string);
-}
-
-// The ONE display fallback for "what is this run called?", used everywhere a run
-// is named (the board, the table, the run-detail h1, audit, recording).
-//
-// It has to be shared because NEITHER field is sufficient alone: an interactive
-// run may carry no task at all (an idle run with no boot seed — see
-// CreateRunInput.interactive_start), and every run created before titles
-// existed — plus every system run — carries no title. A site that reads one
-// field directly renders a bare "—" for half the runs on the board.
-export function runHeadline(run: Pick<AgentRun, "title" | "task">): string {
-  return (run.title ?? "").trim() || run.task || "—";
 }
 
 // Whether an `always` egress-approval decision has somewhere on THIS run to persist to — the ONE place that answers
