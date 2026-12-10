@@ -42,12 +42,21 @@ func (s PG) IngestRunnerDecisionUsage(ctx context.Context, runnerID uuid.UUID, r
 	if runnerID == uuid.Nil || prepare == nil || !validRunnerDecision(row) {
 		return false, false, ErrRunnerSpoolRefused
 	}
+	// The replay waits for an append slot before it takes a connection, as InsertAuditEvent does, so runners
+	// replaying at once cannot hold every connection waiting on the chain lock. A busy slot is a transient
+	// error: no receipt moves and the runner replays the record. The slot's wait and the lock's share one bound.
+	release, left, err := takeAuditAppendSlot(ctx, s.Pool, db.AuditChainLockTimeout)
+	if err != nil {
+		return false, false, err
+	}
+	defer release()
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return false, false, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // rollback after a successful commit is harmless
-	if _, err := tx.Exec(ctx, db.AuditChainLockTimeoutSQL()); err != nil {
+	wait, waitArg := db.AuditChainLockWaitSQL(left)
+	if _, err := tx.Exec(ctx, wait, waitArg); err != nil {
 		return false, false, err
 	}
 	run, err := runnerSpoolRun(ctx, tx, runnerID, row.Decision.Request.RunID)
