@@ -512,3 +512,20 @@ func TestNewSessionRecorder_RecordsANotRecordedRun(t *testing.T) {
 		_ = rc.Close()
 	}
 }
+
+// TestCapBuffer_TakeDropsLaterWrites: finish hands the cast buffer to the save without a copy, so a
+// write that lands after it (the pump or a resize still running) must not reach the bytes being saved.
+func TestCapBuffer_TakeDropsLaterWrites(t *testing.T) {
+	var b capBuffer
+	_, _ = b.Write([]byte("line one\n"))
+	got := b.take()
+	if n, err := b.Write([]byte("after\n")); n != len("after\n") || err != nil {
+		t.Fatalf("a write after take = (%d, %v), want it reported accepted", n, err)
+	}
+	if string(got) != "line one\n" {
+		t.Fatalf("taken cast = %q, want %q", got, "line one\n")
+	}
+	if b.buf.Len() != 0 || b.truncated {
+		t.Fatalf("a write after take was kept (len %d, truncated %v)", b.buf.Len(), b.truncated)
+	}
+}

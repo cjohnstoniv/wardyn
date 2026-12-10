@@ -69,14 +69,26 @@ var sessionRecordingSaveWaitNanos = func() *atomic.Int64 {
 type capBuffer struct {
 	buf       bytes.Buffer
 	truncated bool
+	taken     bool // finish took the cast: every later write is dropped
 }
 
 func (b *capBuffer) Write(p []byte) (int, error) {
+	if b.taken {
+		return len(p), nil
+	}
 	if b.truncated || b.buf.Len()+len(p) > maxSessionCastBytes {
 		b.truncated = true
 		return len(p), nil
 	}
 	return b.buf.Write(p)
+}
+
+// take hands the cast to its save without a copy. Later writes are dropped, so the bytes it returns never change.
+func (b *capBuffer) take() []byte {
+	b.taken = true
+	p := b.buf.Bytes()
+	b.buf = bytes.Buffer{}
+	return p
 }
 
 // newSessionRecorder builds the interactive-session recording pipeline and returns (tee, finish). tee is the io.Writer
@@ -128,8 +140,8 @@ func (s *Server) newSessionRecorder(run types.AgentRun, sessionID string, opts r
 		mw.mu.Lock()
 		mw.flushLocked()
 		had := cast.HadOutput()
-		// Copy under the lock; the pump may keep appending after we release it.
-		snap := append([]byte(nil), buf.buf.Bytes()...)
+		// Take the cast under the lock; the pump may keep writing after we release it, and those writes are dropped.
+		snap := buf.take()
 		truncated := buf.truncated
 		mw.mu.Unlock()
 
