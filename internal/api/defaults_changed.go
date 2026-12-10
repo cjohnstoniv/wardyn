@@ -723,7 +723,7 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 		if err != nil {
 			return fail("list policies", err)
 		}
-		units, err := s.cfg.Store.ListGovernanceUnits(ctx)
+		units, err := s.unitRowsForWrite(ctx)
 		if err != nil {
 			return fail("list governance units", err)
 		}

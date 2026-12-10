@@ -170,8 +170,9 @@ func (s *Server) unitOutlines(ctx context.Context) ([]types.GovernanceUnit, erro
 
 // unitRowsForWrite is every stored unit row, for the readers that stand in for a profile write without
 // making it (a held change's review and its impact's stand-in). They hand the rows to the write's own
-// build, whose walls are composed here, and hash what units state for a change's base; no reader takes
-// authority from a row it returns.
+// build, whose walls are composed here, and hash what units state for a change's base. The upgrade
+// notice reads them too, asking only whether any row states a setting; no reader takes authority from
+// a row it returns.
 func (s *Server) unitRowsForWrite(ctx context.Context) ([]types.GovernanceUnit, error) {
 	return s.cfg.Store.ListGovernanceUnits(ctx)
 }
