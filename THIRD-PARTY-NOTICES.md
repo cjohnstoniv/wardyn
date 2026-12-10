@@ -162,7 +162,7 @@ Scope: reachable from `./cmd/...` under the production build tags `docker,k8s`, 
 | `go.opentelemetry.io/proto/otlp` | Apache-2.0 | https://github.com/open-telemetry/opentelemetry-proto-go/blob/otlp/v1.11.1/otlp/LICENSE |
 | `go.yaml.in/yaml/v2` | Apache-2.0 | https://github.com/yaml/go-yaml/blob/v2.4.4/LICENSE |
 | `go.yaml.in/yaml/v3` | MIT | https://github.com/yaml/go-yaml/blob/v3.0.6/LICENSE |
-| `golang.org/x/crypto` | BSD-3-Clause | https://cs.opensource.google/go/x/crypto/+/v0.59.0:LICENSE |
+| `golang.org/x/crypto` | BSD-3-Clause | https://cs.opensource.google/go/x/crypto/+/v0.60.0:LICENSE |
 | `golang.org/x/exp/constraints` | BSD-3-Clause | https://cs.opensource.google/go/x/exp/+/f0251eb4:LICENSE |
 | `golang.org/x/mod` | BSD-3-Clause | https://cs.opensource.google/go/x/mod/+/v0.43.0:LICENSE |
 | `golang.org/x/net` | BSD-3-Clause | https://cs.opensource.google/go/x/net/+/v0.63.0:LICENSE |
@@ -208,45 +208,46 @@ Scope: reachable from `./cmd/...` under the production build tags `docker,k8s`, 
 | `@fontsource/inter` | 5.3.0 | OFL-1.1 |
 | `@fontsource/jetbrains-mono` | 5.3.0 | OFL-1.1 |
 | `@novnc/novnc` | 1.7.0 | MPL-2.0 |
-| `@radix-ui/number` | 1.1.3 | MIT |
-| `@radix-ui/primitive` | 1.2.0 | MIT |
-| `@radix-ui/react-alert-dialog` | 1.2.1 | MIT |
-| `@radix-ui/react-arrow` | 1.1.17 | MIT |
-| `@radix-ui/react-checkbox` | 1.4.1 | MIT |
-| `@radix-ui/react-collection` | 1.2.0 | MIT |
-| `@radix-ui/react-compose-refs` | 1.1.3, 1.1.5 | MIT |
-| `@radix-ui/react-context` | 1.3.0 | MIT |
-| `@radix-ui/react-dialog` | 1.3.1 | MIT |
-| `@radix-ui/react-direction` | 1.2.0 | MIT |
-| `@radix-ui/react-dismissable-layer` | 1.2.1 | MIT |
-| `@radix-ui/react-dropdown-menu` | 2.2.1 | MIT |
-| `@radix-ui/react-focus-guards` | 1.2.0 | MIT |
-| `@radix-ui/react-focus-scope` | 1.3.1 | MIT |
-| `@radix-ui/react-id` | 1.1.2, 1.1.4 | MIT |
-| `@radix-ui/react-label` | 2.1.17 | MIT |
-| `@radix-ui/react-menu` | 2.2.1 | MIT |
-| `@radix-ui/react-popover` | 1.3.1 | MIT |
-| `@radix-ui/react-popper` | 1.4.0 | MIT |
-| `@radix-ui/react-portal` | 1.2.0 | MIT |
-| `@radix-ui/react-presence` | 1.1.11 | MIT |
-| `@radix-ui/react-primitive` | 2.1.6, 2.2.0 | MIT |
-| `@radix-ui/react-radio-group` | 1.5.1 | MIT |
-| `@radix-ui/react-roving-focus` | 1.2.1 | MIT |
-| `@radix-ui/react-select` | 2.4.1 | MIT |
-| `@radix-ui/react-slot` | 1.3.0, 1.5.0 | MIT |
-| `@radix-ui/react-tabs` | 1.2.1 | MIT |
-| `@radix-ui/react-use-callback-ref` | 1.1.5 | MIT |
-| `@radix-ui/react-use-controllable-state` | 1.3.0 | MIT |
-| `@radix-ui/react-use-effect-event` | 0.0.5 | MIT |
-| `@radix-ui/react-use-is-hydrated` | 0.1.3 | MIT |
-| `@radix-ui/react-use-layout-effect` | 1.1.2, 1.1.4 | MIT |
-| `@radix-ui/react-use-rect` | 1.1.4 | MIT |
-| `@radix-ui/react-use-size` | 1.1.5 | MIT |
-| `@radix-ui/react-visually-hidden` | 1.2.13 | MIT |
-| `@radix-ui/rect` | 1.1.3 | MIT |
+| `@radix-ui/env-check` | 0.0.2 | MIT |
+| `@radix-ui/number` | 1.1.4 | MIT |
+| `@radix-ui/primitive` | 1.2.1 | MIT |
+| `@radix-ui/react-alert-dialog` | 1.2.2 | MIT |
+| `@radix-ui/react-arrow` | 1.1.18 | MIT |
+| `@radix-ui/react-checkbox` | 1.4.2 | MIT |
+| `@radix-ui/react-collection` | 1.2.1 | MIT |
+| `@radix-ui/react-compose-refs` | 1.1.3, 1.1.6 | MIT |
+| `@radix-ui/react-context` | 1.3.1 | MIT |
+| `@radix-ui/react-dialog` | 1.3.2 | MIT |
+| `@radix-ui/react-direction` | 1.2.1 | MIT |
+| `@radix-ui/react-dismissable-layer` | 1.2.2 | MIT |
+| `@radix-ui/react-dropdown-menu` | 2.2.2 | MIT |
+| `@radix-ui/react-focus-guards` | 1.2.1 | MIT |
+| `@radix-ui/react-focus-scope` | 1.3.2 | MIT |
+| `@radix-ui/react-id` | 1.1.2, 1.1.5 | MIT |
+| `@radix-ui/react-label` | 2.1.18 | MIT |
+| `@radix-ui/react-menu` | 2.2.2 | MIT |
+| `@radix-ui/react-popover` | 1.3.2 | MIT |
+| `@radix-ui/react-popper` | 1.4.1 | MIT |
+| `@radix-ui/react-portal` | 1.2.1 | MIT |
+| `@radix-ui/react-presence` | 1.1.12 | MIT |
+| `@radix-ui/react-primitive` | 2.1.6, 2.2.1 | MIT |
+| `@radix-ui/react-radio-group` | 1.5.2 | MIT |
+| `@radix-ui/react-roving-focus` | 1.2.2 | MIT |
+| `@radix-ui/react-select` | 2.4.2 | MIT |
+| `@radix-ui/react-slot` | 1.3.0, 1.5.1 | MIT |
+| `@radix-ui/react-tabs` | 1.2.2 | MIT |
+| `@radix-ui/react-use-callback-ref` | 1.1.6 | MIT |
+| `@radix-ui/react-use-controllable-state` | 1.3.1 | MIT |
+| `@radix-ui/react-use-effect-event` | 0.0.6 | MIT |
+| `@radix-ui/react-use-is-hydrated` | 0.1.4 | MIT |
+| `@radix-ui/react-use-layout-effect` | 1.1.2, 1.1.5 | MIT |
+| `@radix-ui/react-use-rect` | 1.1.5 | MIT |
+| `@radix-ui/react-use-size` | 1.1.6 | MIT |
+| `@radix-ui/react-visually-hidden` | 1.2.14 | MIT |
+| `@radix-ui/rect` | 1.1.4 | MIT |
 | `@react-three/fiber` | 9.8.2 | MIT |
-| `@tanstack/query-core` | 5.108.4 | MIT |
-| `@tanstack/react-query` | 5.108.4 | MIT |
+| `@tanstack/query-core` | 5.108.5 | MIT |
+| `@tanstack/react-query` | 5.108.5 | MIT |
 | `@types/react` | 19.3.3 | MIT |
 | `@types/react-dom` | 19.3.0 | MIT |
 | `@types/react-reconciler` | 0.28.9 | MIT |
@@ -257,7 +258,6 @@ Scope: reachable from `./cmd/...` under the production build tags `docker,k8s`, 
 | `@xterm/addon-web-links` | 0.12.0 | MIT |
 | `@xterm/addon-webgl` | 0.19.0 | MIT |
 | `@xterm/xterm` | 6.0.0 | MIT |
-| `aria-hidden` | 1.2.6 | MIT |
 | `asciinema-player` | 3.19.0 | Apache-2.0 |
 | `base64-js` | 1.5.1 | MIT |
 | `buffer` | 6.0.3 | MIT |
@@ -276,7 +276,7 @@ Scope: reachable from `./cmd/...` under the production build tags `docker,k8s`, 
 | `js-base64` | 3.9.4 | BSD-3-Clause |
 | `js-tokens` | 4.0.0 | MIT |
 | `loose-envify` | 1.4.0 | MIT |
-| `lucide-react` | 1.87.0 | ISC |
+| `lucide-react` | 1.88.0 | ISC |
 | `object-assign` | 4.1.1 | MIT |
 | `prop-types` | 15.8.1 | MIT |
 | `react` | 19.3.1 | MIT |
@@ -300,7 +300,7 @@ Scope: reachable from `./cmd/...` under the production build tags `docker,k8s`, 
 | `suspend-react` | 0.1.3 | MIT |
 | `tailwind-merge` | 3.7.3 | MIT |
 | `three` | 0.187.0 | MIT |
-| `tslib` | 2.8.1 | 0BSD |
+| `tslib` | 2.9.1 | 0BSD |
 | `tw-animate-css` | 1.4.0 | MIT |
 | `use-callback-ref` | 1.3.3 | MIT |
 | `use-sidecar` | 1.1.3 | MIT |
