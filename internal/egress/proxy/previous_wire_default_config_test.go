@@ -22,7 +22,7 @@ import (
 // only by the feature that uses it, so the default config carries none of them. The previous wire
 // struct is Config without every top-level key the release's key set lacks.
 func TestDefaultConfigDecodesOnPreviousWire(t *testing.T) {
-	known, err := os.ReadFile(configKeysDir + "v0.10.6.txt")
+	known, err := os.ReadFile(configKeysDir + "v0.11.2.txt")
 	if err != nil {
 		t.Fatal(err)
 	}

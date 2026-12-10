@@ -382,9 +382,17 @@ func mintHarnessCredentials(sets []types.HarnessToolRules, agents []string) (dig
 //   - outage: the proxy reads the run's effective terms from its own outage key.
 //   - local_folders: walls on folders from a person's computer, kept by the doors.
 //   - kernel: in-kernel enforcement, arranged by the control plane on the run's pod.
+//   - owner_only_refs on each eligible grant: read by the broker from the grant row, never by the sidecar. The grants
+//     are copied first, so the caller's slice keeps the refs.
 func stripControlPlanePolicy(policy *types.RunPolicySpec) {
 	policy.Recording, policy.RecordingOutput, policy.DataOut = "", "", ""
 	policy.Outage, policy.LocalFolders, policy.Kernel = nil, nil, nil
+	if slices.ContainsFunc(policy.EligibleGrants, func(g types.GrantSpec) bool { return g.OwnerOnlyRefs != nil }) {
+		policy.EligibleGrants = slices.Clone(policy.EligibleGrants)
+		for i := range policy.EligibleGrants {
+			policy.EligibleGrants[i].OwnerOnlyRefs = nil
+		}
+	}
 }
 
 // sidecarPolicy is the policy the proxy sidecar is given: the per-entry push rule
@@ -396,14 +404,6 @@ func sidecarPolicy(policy types.RunPolicySpec, p dispatchParams) types.RunPolicy
 	}
 	if len(p.HarnessToolRules) > 0 {
 		policy.ToolRules = nil
-	}
-	// owner_only_refs is read by the broker from the grant row, never by the
-	// sidecar; left off its config so a proxy that predates the key loads it.
-	if slices.ContainsFunc(policy.EligibleGrants, func(g types.GrantSpec) bool { return g.OwnerOnlyRefs != nil }) {
-		policy.EligibleGrants = slices.Clone(policy.EligibleGrants)
-		for i := range policy.EligibleGrants {
-			policy.EligibleGrants[i].OwnerOnlyRefs = nil
-		}
 	}
 	stripControlPlanePolicy(&policy)
 	return policy
