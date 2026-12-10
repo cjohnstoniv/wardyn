@@ -32,7 +32,7 @@ import { baseStatus } from "../../lib/test-fixtures";
 import { makeRun } from "../../../test/factories";
 import { queryClient } from "../../lib/query-client";
 
-const run = (id: string, task: string): AgentRun => ({
+const run = (id: string, task: string): AgentRun => makeRun({
   id,
   created_at: new Date().toISOString(),
   updated_at: new Date().toISOString(),

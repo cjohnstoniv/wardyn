@@ -59,8 +59,9 @@ vi.mock("../../lib/api/runs", () => ({
 
 import { ApprovalsScreen } from "./approvals";
 import { OperatorProvider } from "../wardyn/operator-context";
+import { makeApproval } from "../../../test/factories";
 
-const escalationRow: ApprovalRequest = {
+const escalationRow = makeApproval({
   id: "apr_1",
   run_id: "run_1",
   grant_id: "grant_1",
@@ -78,16 +79,16 @@ const escalationRow: ApprovalRequest = {
   },
   state: "PENDING",
   requested_at: new Date().toISOString(),
-};
+});
 
-const ordinaryToolCallRow: ApprovalRequest = {
+const ordinaryToolCallRow = makeApproval({
   id: "apr_3",
   run_id: "run_1",
   kind: "tool_call",
   requested_scope: { tool: "bash", cmd: "rm -rf build/" },
   state: "PENDING",
   requested_at: new Date().toISOString(),
-};
+});
 
 function renderScreen(operator: boolean, securityOperator: boolean, principal: string) {
   return render(

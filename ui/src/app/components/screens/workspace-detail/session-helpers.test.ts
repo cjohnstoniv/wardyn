@@ -25,8 +25,9 @@ import {
 } from "./session-helpers";
 import type { RecordResult, Workspace } from "../../../lib/types";
 import { aheadByHours } from "../../../lib/test-clock";
+import { makeWorkspace } from "../../../../test/factories";
 
-const ws = (over: Partial<Workspace> = {}): Workspace => ({
+const ws = (over: Partial<Workspace> = {}): Workspace => makeWorkspace({
   id: "w",
   name: "n",
   kind: "repo",

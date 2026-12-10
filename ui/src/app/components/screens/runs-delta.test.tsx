@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, useNavigate } from "react-router-dom";
 import type { AgentRun } from "../../lib/types";
+import { makeRun } from "../../../test/factories";
 import type { RunsListFilteredResult } from "../../lib/api/runs";
 
 const listRunsFilteredMock = vi.fn();
@@ -33,7 +34,7 @@ import { baseStatus } from "../../lib/test-fixtures";
 
 const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
 const live = (id: string, title: string): AgentRun =>
-  ({
+  makeRun({
     id,
     title,
     created_at: ago(3600),
@@ -49,7 +50,7 @@ const live = (id: string, title: string): AgentRun =>
     placement: "",
   });
 const ended = (id: string, title: string, secondsAgo: number): AgentRun =>
-  ({ ...live(id, title), state: "COMPLETED", ended_at: ago(secondsAgo) });
+  makeRun({ ...live(id, title), state: "COMPLETED", ended_at: ago(secondsAgo) });
 const answer = (runs: AgentRun[], over: Partial<RunsListFilteredResult> = {}): RunsListFilteredResult => ({
   runs,
   truncated: false,
