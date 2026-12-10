@@ -1466,3 +1466,49 @@ func TestUIGateway_InboundTokenObeysDataOut(t *testing.T) {
 		}
 	})
 }
+
+// TestInboundTake_PastTheCapASpentCallerIsStillLimited: when a bucket map passes maxInboundEntries, the buckets
+// that have refilled go and a caller who has spent theirs keeps an empty one, so the cap never resets a limit.
+func TestInboundTake_PastTheCapASpentCallerIsStillLimited(t *testing.T) {
+	var st uiInboundState
+	start := time.Now()
+	for i := range maxInboundEntries {
+		st.take(uuid.New(), fmt.Sprintf("idle-%d", i), start, "")
+	}
+	now := start.Add(time.Minute)
+	for range int(inboundCallerBurst) {
+		if refused, _ := st.take(uuid.New(), "bob", now, ""); refused != "" {
+			t.Fatalf("bob was refused by %q within his burst", refused)
+		}
+	}
+	// The maps are over the cap now, so the next new keys prune them.
+	if refused, _ := st.take(uuid.New(), "carol", now, ""); refused != "" {
+		t.Fatalf("carol, a new caller, was refused by %q", refused)
+	}
+	if got := len(st.callers); got > 4 {
+		t.Errorf("callers holds %d buckets after the prune, want only the live ones", got)
+	}
+	if refused, _ := st.take(uuid.New(), "bob", now, ""); refused != "caller" {
+		t.Errorf("bob, with his bucket spent, was refused by %q after the cap, want \"caller\"", refused)
+	}
+}
+
+// TestInboundTake_PastTheCapWithEveryBucketSpentDropsOnlyTheOldest: if no bucket has refilled, one pass drops the
+// one idle longest and no other.
+func TestInboundTake_PastTheCapWithEveryBucketSpentDropsOnlyTheOldest(t *testing.T) {
+	now := time.Now()
+	m := map[string]*inboundBucket{}
+	for i := range maxInboundEntries + 1 {
+		m[fmt.Sprintf("p%d", i)] = &inboundBucket{tokens: 0, last: now.Add(-time.Duration(i) * time.Millisecond)}
+	}
+	pruneBuckets(m, now, inboundCallerRatePerSec, inboundCallerBurst)
+	if len(m) != maxInboundEntries {
+		t.Fatalf("map holds %d buckets, want %d", len(m), maxInboundEntries)
+	}
+	if _, ok := m[fmt.Sprintf("p%d", maxInboundEntries)]; ok {
+		t.Error("the bucket idle longest survived")
+	}
+	if _, ok := m["p0"]; !ok {
+		t.Error("the newest bucket was dropped")
+	}
+}
