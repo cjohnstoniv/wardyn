@@ -204,7 +204,7 @@ PATHX=""
 WHOMEX=""
 run_install() {
   local bin="$1" home="$2"; shift 2
-  local -a envx=(PATH="${PATHX:-${bin}:/usr/bin:/bin}" HOME="${home}" WARDYN_VERSION=v0.6.6)
+  local -a envx=(PATH="${PATHX:-${bin}:/usr/bin:/bin}" HOME="${home}" WARDYN_VERSION=v0.6.6 WARDYN_BUILD_CLAUDE_IMAGE=no)
   [ "${WHOMEX}" = none ] || envx+=(WARDYN_HOME="${home}/.wardyn")
   env -i "${envx[@]}" "$@" sh "${INSTALL}" > "${home}/install.out" 2>&1
 }
@@ -434,7 +434,7 @@ recipe="${recipe/curl -fsSL <this-url>/cat ${INSTALL}}"
 if [ -z "${recipe}" ] || [[ "${recipe}" == *"<this-url>"* ]]; then
   fail "${t}" "no runnable recipe in the refusal: $(tr '\n' ' ' <<< "${recipe}")"
 else
-  env -i PATH="${d}/bin:/usr/bin:/bin" HOME="${d}/home" WARDYN_VERSION=v0.6.6 \
+  env -i PATH="${d}/bin:/usr/bin:/bin" HOME="${d}/home" WARDYN_VERSION=v0.6.6 WARDYN_BUILD_CLAUDE_IMAGE=no \
       bash -c "${recipe}" > "${d}/home/recipe.out" 2>&1
   second="${d}/home/.wardyn2/.env"
   if [ ! -f "${second}" ]; then

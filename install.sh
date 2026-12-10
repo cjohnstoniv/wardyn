@@ -26,6 +26,9 @@
 #      WARDYN_PORT (default 8080), WARDYN_NS (default "wardyn" — the container-name
 #      prefix; change it to run a second install alongside the first, and the
 #      install root follows it so that second stack gets its own .env and keys).
+#      WARDYN_BUILD_CLAUDE_IMAGE (yes|no — answers, without asking, the closing
+#      question about building the Claude Code image; unset asks on the terminal
+#      when there is one and otherwise skips it).
 #
 # ponytail: sh, not bash — this is the one script that runs on a machine we know
 # nothing about, before anything of ours is installed.
@@ -241,8 +244,14 @@ IMG="ghcr.io/${REPO%/*}/wardynd:${SEMVER}"
 # whatever map the box already has, row by row.
 # claude-code names agent-base, which ships no coding agent: Wardyn publishes no
 # Claude Code image (deploy/images/THIRD-PARTY-TERMS.md). Setup reports that pin as
-# unable to sign in; docs/operations/build-images.md "Claude sign-in image" builds one.
+# unable to sign in until one is built; offer_claude_image at the end of this script
+# offers to build it here, and docs/operations/build-images.md "Claude sign-in image"
+# is the same build by hand.
 AGENT_IMAGE_ROWS="claude-code:agent-base codex-cli:agent-codex-cli aws-sso:agent-aws-sso"
+# The tag a local build of that image gets, the one `make agent-images-core` uses.
+# A pin on a ref outside ghcr.io/<owner>/ is left alone by the upgrade merge above,
+# so this pin survives every re-run of the installer.
+CLAUDE_LOCAL_IMAGE="wardyn/agent-claude-code:local"
 say "Installing Wardyn ${VERSION} into ${HOME_DIR}"
 
 # Container names are ${WARDYN_NS:-wardyn}-*, so a stack already running from a
@@ -654,3 +663,102 @@ echo "  Verify what you pulled: https://github.com/${REPO}/blob/${VERSION}/docs/
 echo
 echo "  No model access is configured yet — that is a supported end state."
 echo "  Add one in the console under Settings -> Model provider."
+
+# offer_claude_image — the closing question: build the Claude Code image here?
+#
+# Wardyn publishes no such image (the vendor CLI is not redistributable), and the
+# pin written above names agent-base, which has no coding agent in it. Building it
+# is a few minutes and a few GB, so it is asked, never assumed. Saying no — or
+# having no terminal to ask on — leaves the install exactly as it is and points at
+# the by-hand steps in docs/operations/build-images.md.
+#
+# Nothing here can fail the install: it runs after the stack is already healthy
+# and the banner is printed, so every problem is a sentence and a return 0.
+offer_claude_image() {
+  docs="https://github.com/${REPO}/blob/${VERSION}/docs/operations/build-images.md#claude-sign-in-image"
+  cur=$(env_get WARDYN_AGENT_IMAGES \
+        | sed -n 's|.*"claude-code"[[:space:]]*:[[:space:]]*"\([^"]*\)".*|\1|p')
+  # Only the two pins this installer wrote are offered a build: its own published
+  # agent-base row, or an earlier local build to be redone at this version. An
+  # image the operator pointed at their own registry is theirs.
+  case "${cur}" in
+    "${CLAUDE_LOCAL_IMAGE}") what="Rebuild the Claude Code image at ${VERSION}" ;;
+    "ghcr.io/${REPO%/*}/"*) what="Build the Claude Code image" ;;
+    *) return 0 ;;
+  esac
+
+  case "${WARDYN_BUILD_CLAUDE_IMAGE:-}" in
+    yes|y|1) ans=y ;;
+    no|n|0) ans=n ;;
+    *)
+      if ( : </dev/tty ) 2>/dev/null; then
+        echo
+        echo "  ${what}? Wardyn publishes no Claude Code image, and Claude sign-in and Claude Code"
+        echo "  runs need one. It is built here from ${VERSION}'s recipe (a few minutes, a few GB of"
+        echo "  disk) and contains Anthropic's Claude Code, which is under Anthropic's terms:"
+        echo "  https://github.com/${REPO}/blob/${VERSION}/deploy/images/THIRD-PARTY-TERMS.md"
+        printf '  Build it here now? [y/N] ' >/dev/tty
+        { IFS= read -r ans </dev/tty; } 2>/dev/null || ans=n
+      else
+        ans=n
+        echo
+        echo "  Claude Code image: not built (no terminal to ask on). To build it, re-run with"
+        echo "  WARDYN_BUILD_CLAUDE_IMAGE=yes, or follow ${docs}"
+        return 0
+      fi ;;
+  esac
+  case "${ans}" in
+    y|Y|yes|YES|Yes) ;;
+    *)
+      echo "  Claude Code image: not built. Build it later: ${docs}"
+      return 0 ;;
+  esac
+
+  say "Building ${CLAUDE_LOCAL_IMAGE} from the ${VERSION} recipe"
+  src=$(mktemp -d "${HOME_DIR}/.claude-image-src.XXXXXX") || {
+    echo "  Could not create a temporary directory in ${HOME_DIR}; image not built. By hand: ${docs}"
+    return 0
+  }
+  # The release's own source tag, the same tag the compose file above came from.
+  # Downloaded to a file first: POSIX sh has no pipefail, and a failed download
+  # piped into tar can read as an empty archive that extracts nothing.
+  if fetch "https://github.com/${REPO}/archive/refs/tags/${VERSION}.tar.gz" -o "${src}.tar.gz" \
+     && tar -xzf "${src}.tar.gz" -C "${src}" --strip-components=1 \
+     && [ -f "${src}/deploy/images/claude-code/Dockerfile" ]; then
+    if docker build -f "${src}/deploy/images/claude-code/Dockerfile" -t "${CLAUDE_LOCAL_IMAGE}" "${src}"; then
+      built=1
+    else
+      built=0
+      echo "  The image build failed (output above); nothing was changed. By hand: ${docs}"
+    fi
+  else
+    built=0
+    echo "  Could not fetch the ${VERSION} source to build from; nothing was changed. By hand: ${docs}"
+  fi
+  rm -rf "${src}" "${src}.tar.gz"
+  [ "${built}" = 1 ] || return 0
+
+  # Point the daemon at it. The row is rewritten in place, so every other image in
+  # the map, and anything else in .env, stays as it was; mktemp makes the new file
+  # 0600 like the rest of the install's writes to .env.
+  if [ "${cur}" != "${CLAUDE_LOCAL_IMAGE}" ]; then
+    envtmp=$(mktemp .env.XXXXXX) || { echo "  Built, but could not write ${HOME_DIR}/.env. Pin it by hand: ${docs}"; return 0; }
+    if sed "/^WARDYN_AGENT_IMAGES=/s|\"claude-code\"[[:space:]]*:[[:space:]]*\"[^\"]*\"|\"claude-code\":\"${CLAUDE_LOCAL_IMAGE}\"|" .env > "${envtmp}" \
+       && mv "${envtmp}" .env; then
+      :
+    else
+      rm -f "${envtmp}"
+      echo "  Built, but could not rewrite ${HOME_DIR}/.env. Pin it by hand: ${docs}"
+      return 0
+    fi
+  fi
+  # wardynd reads the map at start, so it is recreated to see the new pin.
+  if docker compose up -d --no-build ${COMPOSE_WAIT}; then
+    say "Claude Code image ready: ${CLAUDE_LOCAL_IMAGE} (a re-run of this installer keeps the pin and offers to rebuild it)"
+  else
+    echo "  Built and pinned ${CLAUDE_LOCAL_IMAGE}, but the daemon did not restart cleanly." >&2
+    echo "  Check it: cd ${HOME_DIR} && docker compose logs wardynd" >&2
+  fi
+  return 0
+}
+offer_claude_image
