@@ -16,7 +16,6 @@ import (
 	"log/slog"
 	"maps"
 	"net/netip"
-	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -937,78 +936,6 @@ func pinnedProxyIP(host *container.HostConfig) netip.Addr {
 		}
 	}
 	return netip.Addr{}
-}
-
-// relayHostsEntry names the run's control-plane hostname and the address the runner's relay
-// is reachable at (design 0.9 §4.2): the proxy's hosts map the name there, where the relay
-// listens and forwards the proxy's TLS, unread, to the org. The proxy keeps its URL and CA
-// exactly as dispatched; only the name resolves differently, and only in the proxy, never
-// the agent.
-func (d *Driver) relayHostsEntry(cfgJSON []byte) (name, target string, err error) {
-	var cp struct {
-		ControlPlaneURL string `json:"control_plane_url"`
-	}
-	if err := json.Unmarshal(cfgJSON, &cp); err != nil {
-		return "", "", fmt.Errorf("docker: relay: config: %w", err)
-	}
-	u, err := url.Parse(cp.ControlPlaneURL)
-	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" {
-		return "", "", fmt.Errorf("docker: relay: the control-plane URL %q is not an https URL with a hostname", cp.ControlPlaneURL)
-	}
-	if _, err := netip.ParseAddr(u.Hostname()); err == nil {
-		return "", "", fmt.Errorf("docker: relay: the control-plane URL %q names an IP address, which the runner cannot route to its relay; use a hostname", cp.ControlPlaneURL)
-	}
-	target, err = d.cfg.ControlPlaneRelay(u)
-	if err != nil {
-		return "", "", fmt.Errorf("docker: relay: %w", err)
-	}
-	if err := validRelayTarget(target); err != nil {
-		return "", "", fmt.Errorf("docker: relay: %w", err)
-	}
-	return u.Hostname(), target, nil
-}
-
-// checkRelayOutsideRunSubnet refuses a relay target inside the run's own bridge subnet. Docker may give a
-// per-run network a pool that contains the target (a VM engine's 192.168.5.2 sits in 192.168.0.0/20); the
-// proxy would then route the relay onto its own bridge, where nothing answers, and the run could never
-// reach the organisation. host-gateway names no address, so it cannot overlap.
-func (d *Driver) checkRelayOutsideRunSubnet(ctx context.Context, runID uuid.UUID, target string) error {
-	ip, err := netip.ParseAddr(target)
-	if err != nil {
-		return nil
-	}
-	name := internalNetName(runID)
-	insp, err := d.cli.NetworkInspect(ctx, name, client.NetworkInspectOptions{})
-	if err != nil {
-		return fmt.Errorf("docker: relay: inspect the run's network %s: %w", name, err)
-	}
-	for _, c := range insp.Network.IPAM.Config {
-		if c.Subnet.Contains(ip.Unmap()) {
-			return fmt.Errorf("docker: relay: this run's network %s was given the subnet %s, which contains the relay target %s, so the run's proxy would look for the relay on its own bridge. "+
-				"Move the engine's default-address-pools off %s, or point the runner's relay at an address outside %s (--relay-host-target)", name, c.Subnet, target, c.Subnet, c.Subnet)
-		}
-	}
-	return nil
-}
-
-// validRelayTarget accepts "host-gateway" or a unicast IP literal. Loopback is the
-// container's own, so it can never be the relay.
-func validRelayTarget(t string) error {
-	if t == "host-gateway" {
-		return nil
-	}
-	ip, err := netip.ParseAddr(t)
-	if err != nil {
-		return fmt.Errorf("the relay target %q is neither host-gateway nor an IP address", t)
-	}
-	if ip.Zone() != "" {
-		return fmt.Errorf("the relay target %q is a zoned address, which a hosts entry cannot carry", t)
-	}
-	// Unmap, so ::ffff:127.0.0.1 and ::ffff:0.0.0.0 are judged as the IPv4 they are.
-	if u := ip.Unmap(); u.IsUnspecified() || u.IsMulticast() || u.IsLoopback() {
-		return fmt.Errorf("the relay target %q is not a routable host address (unspecified, multicast or loopback)", t)
-	}
-	return nil
 }
 
 // withoutProxyConfigKey returns the proxy config b without key k, or b itself when it has none.
