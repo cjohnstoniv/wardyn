@@ -91,6 +91,8 @@ func TestMDMDeviceVerdict_RequiredNeverAcceptsAnUnknownRevocation(t *testing.T) 
 	if reason, _ := renewalOf(e, rn); reason != reasonDeviceCertUnchecked {
 		t.Fatalf("renewal with the CRL down: %q, want %q", reason, reasonDeviceCertUnchecked)
 	}
+	// The failed fetch holds its URL in back-off for mdmCRLMinBackoff; past it, the list is fetched again.
+	e.clock.add(mdmCRLMinBackoff)
 	e.serveCRL(e.crl(1, 48*time.Hour))
 	mustPass(t, "CRL up", e.verdict(rn))
 }
