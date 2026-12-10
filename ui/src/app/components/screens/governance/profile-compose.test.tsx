@@ -246,6 +246,7 @@ describe("ProfileEditor — authoring an overlay", { timeout: 20_000 }, () => {
           deny_member_drives: true,
           max_cpu_millis: 2000,
           max_wait_sec: 3600,
+          allow_child_runs: false,
           allow_no_end: false,
           user_changes_limits: false,
           local_self_defined_components: false,
