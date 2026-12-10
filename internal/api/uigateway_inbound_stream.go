@@ -18,27 +18,18 @@ import (
 // The inbound arm's hold on an upgraded stream an inbound token opened: re-admitted every half
 // inboundResolveTTL. Split out of uigateway_inbound.go for scripts/check-file-size.sh.
 
-// watchInboundStream holds an upgraded stream an inbound token opened to the authority that admitted it:
-// every half inboundResolveTTL (a tick; uiInboundStreamEvery in tests) the token is admitted again, uncached,
-// by admitInboundToken, so the token's revoke or expiry, its service identity or sponsor going, its owner
-// losing the run or the app no longer naming its caller all reach the stream as they reach a request, as
-// does the run's profile coming to deny UI apps or interactive sessions (uiInboundUnitDenies). A
-// refusal closes the stream and then writes the inbound.deny row a refused request writes. A lookup or read
-// that cannot be made keeps the stream and asks again next tick, so one store blip between two good checks
-// ends no stream; but a stream whose authority no check has confirmed for inboundResolveTTL since the last
-// one that did, the staleness the design allows, is closed with an inbound.deny row naming what was
-// unavailable (token_lookup_unavailable, or run_unreadable for the run, its policy or its profile): fail
-// closed, never a stream held open on a store that stays down. Each check runs off the watch, on the
-// stream's own context and within inboundReadmitTimeout, so a check that never answers holds nothing up:
-// the tick closes the stream past the bound with the check still in flight (as token_lookup_unavailable,
-// unless an earlier check named what failed). So a stream ends at most inboundResolveTTL plus one tick
-// after its last good check, hung store or not. The first good check is the lookup of the session the
-// stream opened on, a cached session's included (inboundReadmission.checked), and the first re-check is
-// due one tick after it, or at once when the session is older than that. Past that bound the stream also waits
-// out the site's session budget (session_budget.go), counted from the first check that had no answer, and asks
-// again every few seconds meanwhile; a budget of 0 keeps the bound alone. The close comes first; its row is written after it, off the watch and within
-// inboundReadmitTimeout, so an audit write that hangs delays no close. A browser session's stream carries
-// no re-admission and is left as it was (TestUIGateway_EstablishedConnectionOutlivesTheRevoke).
+// watchInboundStream holds an upgraded stream an inbound token opened to the authority that admitted it: every half
+// inboundResolveTTL (a tick; uiInboundStreamEvery in tests) the token is admitted again, uncached, by admitInboundToken, so the
+// token's revoke or expiry, its service identity or sponsor going, its owner losing the run, the app no longer naming its caller,
+// and the run's profile coming to deny UI apps or interactive sessions (uiInboundUnitDenies) all reach the stream as they reach a
+// request. A refusal closes the stream and then writes the inbound.deny row a refused request writes. A lookup or read that
+// cannot be made keeps the stream and asks again next tick, so one store blip ends no stream; but a stream whose authority no
+// check has confirmed for inboundResolveTTL since the last good one is closed with an inbound.deny row naming what was
+// unavailable (token_lookup_unavailable, or run_unreadable for the run, its policy or its profile): fail closed, never held open
+// on a store that stays down. So a stream ends at most inboundResolveTTL plus one tick after its last good check. Past that bound
+// the stream also waits out the site's session budget (session_budget.go), counted from the first check that had no answer; a
+// budget of 0 keeps the bound alone. A browser session's stream carries no re-admission
+// (TestUIGateway_EstablishedConnectionOutlivesTheRevoke).
 func (s *Server) watchInboundStream(resp *http.Response) {
 	a, ok := resp.Request.Context().Value(inboundReadmitCtxKey{}).(inboundReadmission)
 	if !ok {
@@ -61,6 +52,8 @@ func (s *Server) watchInboundStream(resp *http.Response) {
 		b := s.newSessionBudget(ctx, sessionWatchID{Run: a.runID, Actor: actor, Principal: a.principal, Surface: sessionSurfaceInbound})
 		defer b.leave()
 		every := cmp.Or(s.uiInboundStreamEvery, inboundResolveTTL/2)
+		// a.checked is the lookup of the session the stream opened on, a cached session's included; the first re-check is due one tick
+		// after it, or at once when that session is older.
 		tick := time.NewTimer(max(0, every-s.cfg.Now().Sub(a.checked)))
 		defer tick.Stop()
 		type readmitted struct {
@@ -109,6 +102,8 @@ func (s *Server) watchInboundStream(resp *http.Response) {
 				return
 			case <-tick.C:
 				tick.Reset(every)
+				// A check that never answers holds nothing up: the tick closes the stream past the bound with it still in flight, as
+				// token_lookup_unavailable unless an earlier check named what failed.
 				if (checking || failing != "") && stale() && b.observe("readmit", unconfirmed(errors.New(cmp.Or(failing, reasonTokenLookupUnavailable)))) == budgetSpent {
 					b.end()
 					end(unconfirmedRow(cmp.Or(failing, reasonTokenLookupUnavailable)))

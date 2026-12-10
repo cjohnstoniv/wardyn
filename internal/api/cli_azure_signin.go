@@ -3,26 +3,18 @@
 
 package api
 
-// cli_azure_signin.go is the Azure CLI row's sign-in and what the component
-// gate asks of it. GET /components-entra/signin?component=<id> starts the
-// per-person Entra capture for an org row of cli.kind azure the caller may
-// attach, for the one audience an Azure CLI row is captured for (Azure
-// Resource Manager). The capture machinery (identity binding, sealed blob,
-// redemption) is ado_entra*.go's, run under the azure_arm scope policy
-// (entra_capture.go); the refresh token lands sealed in the caller's own
-// namespace under wardyn-cli-<component id>-entra.
+// cli_azure_signin.go is the Azure CLI row's sign-in and what the component gate asks of it. GET
+// /components-entra/signin?component=<id> starts the per-person Entra capture for an org row of cli.kind azure the caller may
+// attach, for the one audience an Azure CLI row is captured for (Azure Resource Manager). The capture machinery (identity
+// binding, sealed blob, redemption) is ado_entra*.go's, under the azure_arm scope policy (entra_capture.go); the refresh token
+// lands sealed in the caller's own namespace under wardyn-cli-<component id>-entra. ONE REDIRECT URI, as for a model provider's
+// Azure sign-in (azure_foundry_entra.go): the callback is the Azure DevOps callback, and tells this flow apart by the state
+// cookie this start leg sets.
 //
-// ONE REDIRECT URI, as for a model provider's Azure sign-in
-// (azure_foundry_entra.go): the callback is the Azure DevOps callback, and it
-// tells this flow apart by the state cookie this start leg sets.
-//
-// THE ROW IS NAMED BY A COOKIE THE BROWSER HOLDS, AND THE COOKIE IS NOT SIGNED.
-// The start leg stamps the row's id and a digest of the subscriptions it pins,
-// and the callback treats both as claims to re-check: nothing is stored unless
-// the row still exists as an Azure CLI row pinning the same subscriptions and
-// the caller may still attach it. The last check runs under the row's lock,
-// which the row's purge also holds, so a sign-in for a row that has since been
-// deleted or re-pinned never lands.
+// THE ROW IS NAMED BY A COOKIE THE BROWSER HOLDS, AND THE COOKIE IS NOT SIGNED. The start leg stamps the row's id and a digest of
+// the subscriptions it pins, and the callback treats both as claims to re-check: nothing is stored unless the row still exists as
+// an Azure CLI row pinning the same subscriptions and the caller may still attach it. The last check runs under the row's lock,
+// which the row's purge also holds, so a sign-in for a row since deleted or re-pinned never lands.
 
 import (
 	"context"

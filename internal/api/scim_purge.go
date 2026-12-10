@@ -21,24 +21,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// A purge is a suspension plus the removal of what a leaver leaves behind. It runs when the identity
-// provider sends DELETE, or when the purge sweeper finds a suspended person past WARDYN_SCIM_PURGE_AFTER:
+// A purge is a suspension plus the removal of what a leaver leaves behind. It runs when the identity provider sends DELETE, or
+// when the purge sweeper finds a suspended person past WARDYN_SCIM_PURGE_AFTER: (1) store.MarkIdentityPurged, one transaction
+// under the identity row FOR UPDATE: the row becomes a permanent tombstone (reactivation and sign-in refused); the sweeper's
+// re-check of "still deactivated and due" is in it, so an earlier reactivation wins and a later one is refused; (2) the
+// suspension, completed if not already; (3) every step below, each idempotent and recorded in deprovision_jobs under kind purge:
+// stored credentials and masking copies erased through erasure.Orchestrate, workspaces handed to the operator, user-subject
+// grants and assignments deleted, runners and their unused registration tokens revoked, the person's invitations deleted and
+// their name cleared from others' invitations and from service identities, then one person.deprovision row. A service identity
+// they still sponsor keeps its step pending, naming it, until handed to another sponsor or retired.
 //
-//  1. store.MarkIdentityPurged, one transaction under the identity row FOR UPDATE: the row becomes a
-//     permanent tombstone (reactivation refused, sign-in refused). The sweeper's re-check of "still
-//     deactivated and due" is in the same transaction, so a reactivation that committed first wins and
-//     one that comes later is refused;
-//  2. the suspension, completed if it is not already (suspendIdentity);
-//  3. every step below, each idempotent and recorded in deprovision_jobs under kind purge: stored
-//     credentials and masking copies erased through erasure.Orchestrate, workspaces handed to the
-//     operator, user-subject grants and assignments deleted, runners and their unused registration
-//     tokens revoked, the person's invitations deleted and their name cleared from others' invitations
-//     and from service identities, then one person.deprovision row. A service identity they still
-//     sponsor keeps its step pending, naming it, until it is handed to another sponsor or retired.
-//
-// The grants and assignments are deleted by a direct store call, not the GOV4 apply path. That is the one
-// ungoverned delete of deny rows, and it is safe because the tombstone's subject can never authenticate
-// again. Drives are listed in the audit row and never reclaimed.
+// The grants and assignments are deleted by a direct store call, not the apply path: the one ungoverned delete of deny rows, safe
+// because the tombstone's subject can never authenticate again. Drives are listed in the audit row, never reclaimed.
 
 const (
 	jobStepErase      = "erase"

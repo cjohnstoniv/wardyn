@@ -15,26 +15,16 @@ import (
 	"github.com/google/uuid"
 )
 
-// The run launch, split at the run row.
+// The run launch, split at the run row. POST /api/v1/runs used to hold the request open through the image build and dispatchRun.
+// imageBuildTimeout is 30 minutes and CreateSandbox blocks as long as the substrate needs, while the console's launch deadline is
+// 5 minutes: a bring-your-own-image launch that took longer was answered with the unreachable-daemon sentence while the run went
+// on without anyone holding its id.
 //
-// POST /api/v1/runs used to hold the request open through the image build and
-// dispatchRun. imageBuildTimeout is 30 minutes and CreateSandbox blocks for as
-// long as the substrate needs, while the console's launch deadline is 5
-// minutes: a bring-your-own-image launch that took longer was answered with
-// the unreachable-daemon sentence while the run went on without anyone
-// holding its id.
-//
-// The split point is the run row. Every refusal — 4xx, 422, and the 500s that
-// the abort compensator covers — is answered by handleCreateRun before it
-// writes the 201, so no refusal can become a failed run. What is left can only
-// build, dispatch, or fail the run itself: finishCreateRunLaunch, on a
-// context.WithoutCancel so the client's own disconnect cannot strand a
-// half-provisioned sandbox. It mirrors the sign-in lane's split
-// (harnesscred_launch.go).
-//
-// Why a kill landing during the build or pull is safe: dispatchRun claims
-// PENDING->STARTING with a CAS (runs_dispatch.go), so a POST /runs/{id}/kill
-// that wins the race makes dispatch ABORT rather than resurrect the run, and a
+// The split point is the run row. Every refusal (4xx, 422, and the 500s the abort compensator covers) is answered by
+// handleCreateRun before it writes the 201, so no refusal can become a failed run. What is left can only build, dispatch, or fail
+// the run itself: finishCreateRunLaunch, on a context.WithoutCancel so the client's disconnect cannot strand a half-provisioned
+// sandbox (as harnesscred_launch.go does). A kill landing during the build or pull is safe: dispatchRun claims PENDING->STARTING
+// with a CAS (runs_dispatch.go), so a winning POST /runs/{id}/kill makes dispatch ABORT rather than resurrect the run, and a
 // failed build CASes from PENDING too, so it cannot clobber a KILLED run.
 
 // createRunLaunch is what handleCreateRun resolved and the detached tail still

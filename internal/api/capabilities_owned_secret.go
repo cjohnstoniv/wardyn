@@ -19,32 +19,18 @@ import (
 // three signatures two other packages already call.
 type ownedSecretMemoKey struct{}
 
-// ownedSecretMemo is one request's answer to "which secrets does this principal
-// own", resolved at most once PER OWNER.
+// ownedSecretMemo is one request's answer to "which secrets does this principal own", resolved at most once PER OWNER. It
+// exists for the same reason capBatch does, on the list capBatch did not cover: spec.eligible_grants has no count cap, and
+// an unmemoized For(owner).List per grant at three sites (filterUserGrants, narrowUserInlinePolicy,
+// validateInlineSecretRefs) made owner-scoped reads 3N+1 with N chosen by the request body, on POST /runs/preflight, which
+// persists nothing. Now one read per owner, flat in N.
 //
-// It exists for the same reason capBatch does, on the list capBatch did not
-// cover. capBatch made the egress loop flat in len(allowed_domains) and
-// maxAllowedDomainsPerSpec capped that list — but the member pipeline's OTHER
-// caller-sized list, spec.eligible_grants, has no count cap at all and bought an
-// unmemoized For(owner).List per grant at THREE sites in one request:
-// filterUserGrants' 6c own-key arm, narrowUserInlinePolicy's ownership
-// exemption (twice per grant, secret_ref and known_hosts_ref) and
-// validateInlineSecretRefs' unknown-name arm. Measured on this tree with a
-// counting store double: 3N+1 owner-scoped reads for N grants, N chosen entirely
-// by the request body under maxJSONBody, on POST /runs/preflight — a route that
-// persists nothing and is repeatable for free. After: one read per owner per
-// request, flat in N.
+// Not a cache, on the same terms capBatch states: it lives for ONE resolution and is discarded with the request, so a
+// secret created or deleted between requests is seen by the next one.
 //
-// Not a cache, on the same terms capBatch states: it lives for ONE resolution
-// and is discarded with the request, so a secret created or deleted between
-// requests is seen by the next one.
-//
-// A store ERROR is memoized as itself, never as an empty set: every later ask
-// for that owner within the request answers the same fault with no second read,
-// and a caller that takes the error (ownsSecretChecked) refuses with the fixed
-// retryable 503 rather than "unknown secret". Re-reading per value on the error
-// path would leave exactly the amplification this closes, on the path a
-// struggling store is least able to absorb.
+// A store ERROR is memoized as itself, never as an empty set: later asks for that owner answer the same fault with no
+// second read, and a caller that takes the error (ownsSecretChecked) refuses with the fixed retryable 503 rather than
+// "unknown secret". Re-reading per value on the error path would restore the amplification.
 type ownedSecretMemo struct {
 	byOwner map[string]ownedSecretAnswer
 }

@@ -3,31 +3,17 @@
 
 package api
 
-// Create's wait for a renewal another flight already has in flight.
+// Create's wait for a renewal another flight already has in flight. Create only tries the credential's lock
+// (tryLockAWSSSOCredential): N launches must not each wait out one stalled renewal, and a blocking wait would hold lock-pool
+// slots. But a create that served the token in hand while another flight was renewing could insert its run row just before
+// that flight ended invalid_grant, and dispatch would then refuse a run that exists. So create watches the STORE, never the
+// lock (each try opens its own pool connection).
 //
-// Create only tries the credential's lock (tryLockAWSSSOCredential): N launches must not each
-// wait out one stalled renewal, and a blocking wait would hold lock-pool slots.
-// But a create that served the token in hand while another flight was renewing
-// could insert its run row just before that flight ended invalid_grant, and
-// dispatch would then refuse a run that already exists. So create watches the
-// STORE, never the lock (every lock try opens its own connection through the
-// small lock pool), for what that flight leaves behind.
-//
-// The wait applies only to a secret store that keeps row revisions
-// (secretstore.Revisioned): the revision is what tells a new pair from the old
-// one without reading it. A store without them has nothing to watch but the pair
-// itself, and every read of it decrypts it and writes a secret.read row, so
-// there create serves the token in hand at once, as it did before this wait.
-//
-// What this closes, stated narrowly: the window where the other flight's token
-// exchange ends inside the budget. It is a best-effort wait chosen for
-// availability. A holder still persisting after the budget (the persist has its
-// own 30 s, awsSSOPersistBudget) can still mark the pair spent after the run
-// exists; that needs a failed persist, so it is rare.
-// A holder that releases its lock without changing the row is invisible to
-// this metadata-only watch; an unchanged row still waits out the budget. The
-// lock is the credential's own (#2137), so a flight renewing another credential
-// of the same person never makes create wait.
+// Only for a secret store that keeps row revisions (secretstore.Revisioned): without them every read decrypts the pair and
+// writes a secret.read row, so create serves the token in hand at once. Best-effort, for availability: it closes only the
+// window where the other flight's exchange ends inside the budget. A holder still persisting after it (awsSSOPersistBudget)
+// can still mark the pair spent after the run exists, and a holder that releases its lock without changing the row is
+// invisible to the watch. The lock is the credential's own (#2137): another credential's renewal never makes create wait.
 
 import (
 	"context"

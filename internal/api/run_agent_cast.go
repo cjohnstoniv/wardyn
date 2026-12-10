@@ -25,25 +25,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// A macOS VM task run's agent output, recorded by the organisation. Its runner keeps no recording of its
-// own, so the agent's output, which the runner already sends into the run's output tail
-// (SandboxSpec.ExecOutput), is masked into a cast that rides on that tail (tailWriter.cast). The cast is
-// saved under <run>~agent when the copy ends, with a session.recording.write row, as a terminal
-// session's is, and masked against the run's registry the same way (liveMaskWriter).
+// A macOS VM task run's agent output, recorded by the organisation. Its runner keeps no recording of its own, so the agent's
+// output, which the runner already sends into the run's output tail, is masked into a cast that rides on that tail. The cast is
+// saved under <run>~agent when the copy ends, with a session.recording.write row, masked against the run's registry
+// (liveMaskWriter).
 //
-// Whether such a run counts as recorded is decided once, at dispatch, from the tail it actually got
-// (recordMacOSAgent): with its cast, and the cast's obligation stored on the run
-// (agent_runs.agent_cast_owed_at), it is recorded; otherwise it is marked runner_declined and follows the
-// organisation's required rule, as any target that cannot record does.
-//
-// The obligation, not the run's output row, is what ends honestly. A stored cast of the run clears it
-// (and any runner_declined mark). Where none can be stored, the run is marked runner_declined with a
-// session.recording.write failure row saying why, then the obligation is cleared (declineAgentOutput); a
-// running run is never stopped for it. A process that finalises or adopts the run re-reads the runner's
-// copy and records that as <run>~agent-recovered, so the two never replace each other; and the output
-// sweeper settles every terminal run still owing a cast (sweepAgentCasts), so a process that dies before
-// its save never leaves a run marked recorded with no cast. A store error leaves the obligation for the
-// next sweep.
+// Whether such a run counts as recorded is decided once, at dispatch, from the tail it actually got: with its cast, and the
+// cast's obligation stored on the run (agent_cast_owed_at), it is recorded; otherwise it is marked runner_declined and follows
+// the organisation's required rule. The obligation, not the run's output row, is what ends honestly: a stored cast clears it;
+// where none can be stored, the run is marked runner_declined with a failure row saying why and the obligation is cleared
+// (declineAgentOutput); a running run is never stopped for it. A process that finalises or adopts the run records the runner's
+// copy as <run>~agent-recovered; sweepAgentCasts settles every terminal run still owing a cast, so a process that dies before its
+// save never leaves a run marked recorded with no cast. A store error leaves the obligation for the next sweep.
 
 const (
 	agentCastSession          = "agent"

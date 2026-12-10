@@ -22,28 +22,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// A revive, and an extension of a run's end, keep a run alive on authority
-// its owner was given at launch. Both re-check that authority as it stands
-// now, as the OWNER (never the caller, for run_revive.go's reason): the
-// captured profile still exists, and the launch doors the run can still be
-// read back for (its agent, its workspaces, its model provider, the stored
-// policy it selected, the git provider rows of its repos) are still open to
-// the owner. A revive also re-checks the model credential its proxy would
-// inject, and rebuilds the deployment-wide parts of the proxy config from the
-// current configuration instead of reusing the rendered copy.
+// A revive, and an extension of a run's end, keep a run alive on authority its owner was given at launch. Both re-check that
+// authority as it stands now, as the OWNER (never the caller, for run_revive.go's reason): the captured profile still exists, and
+// the launch doors the run can still be read back for (agent, workspaces, model provider, selected stored policy, the git
+// provider rows of its repos) are still open to the owner. A revive also re-checks the model credential its proxy would inject,
+// and rebuilds the deployment-wide proxy config from current configuration rather than reusing the rendered copy.
 //
-// A run's components are read back from its run_components rows, which outlive
-// the erasure of everything a person typed into them: each row still says
-// whether its component was the owner's own (the custom_component feature) or
-// an organisation's (that component's grant), so the door is re-checked after
-// the content is gone. No rows at all is a run launched without components.
-//
-// Two doors cannot be read back from the run, and are not re-checked: an
-// explicit integration_id (the run row does not record it) and an explicit
-// image (the row cannot tell a member-named image from the convention image
-// or a workspace's base image, and the image kind WIDENS, so re-checking
-// every image would refuse every member run on a deployment that never
-// enforced it).
+// A run's components are read back from its run_components rows, which outlive the erasure of what a person typed into them: each
+// row still says whether its component was the owner's own (custom_component) or an organisation's (that component's grant), so
+// the door is re-checked after the content is gone. Two doors cannot be read back and are not re-checked: an explicit
+// integration_id (the row does not record it) and an explicit image (the row cannot tell a member-named image from the convention
+// or a workspace's base image, and the image kind WIDENS, so re-checking every image would refuse every member run on a
+// deployment that never enforced it).
 
 // ownerRefusal is a re-check that failed: status is the HTTP answer, reason
 // the audit reason.

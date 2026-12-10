@@ -25,29 +25,17 @@ func patAPIBitbucketOn() bool { return envEnabled(envGitPATAPIBitbucketServer) }
 // errPATAPIBitbucketOff is the write refusal and the dispatch sentence's cause.
 const errPATAPIBitbucketOff = "api: true on forge bitbucket_server needs WARDYN_GIT_PAT_API_BITBUCKET_SERVER, which is off on this deployment"
 
-// validatePATGrantScope is the write-time check of one git_pat grant's scope
-// (validateEligibleGrant's git_pat arm, here because policy.go is the file the
-// size gate watches).
+// validatePATGrantScope is the write-time check of one git_pat grant's scope. host and secret_name are required and a reserved
+// platform-internal secret name is refused, so a policy can never exfiltrate wardyn-signing-key or session-key as a git password.
+// nameSinkReservedSecret, not sinkReservedSecret (#1048): this kind returns the raw value into the sandbox when the broker is
+// off, so it needs the WIDER guard that also refuses a wardyn-provider-*-key name; the broker sink (mintGitPAT) enforces the same
+// invariant in depth.
 //
-// host and secret_name are required and a reserved platform-internal secret
-// name is refused, so a policy can never exfiltrate wardyn-signing-key or
-// session-key as a git password. nameSinkReservedSecret, not
-// sinkReservedSecret (#1048): this kind returns the raw value into the sandbox
-// when the broker is off, so it needs the WIDER guard that also refuses a
-// wardyn-provider-*-key name. The broker sink (mintGitPAT) enforces the same
-// invariant defense in depth.
-//
-// strict decodes the scope for a WRITE: an unknown key, an out-of-enum
-// access/forge, a malformed repos entry and api: true are refused, because a
-// typo such as "repo" would otherwise read as an omission and an omission means
-// unnarrowed. Record-mode synthesis (strict=false) builds a policy from stored
-// grant specs and reads them leniently, as every read does.
-//
-// A narrowed scope on an Azure DevOps host is refused too, naming that host's
-// own lane: its git traffic is served by the Azure DevOps gate, which does not
-// read repos, access or api. Only the hosts Azure DevOps names by address are
-// known here; the dispatch refusal, which reads site config, is authoritative
-// for the rest.
+// strict decodes the scope for a WRITE: an unknown key, an out-of-enum access/forge, a malformed repos entry and api: true are
+// refused, because a typo such as "repo" would otherwise read as an omission, and an omission means unnarrowed. Record-mode
+// synthesis (strict=false) reads stored grant specs leniently. A narrowed scope on an Azure DevOps host is refused too, naming
+// that host's own lane: its git traffic is served by the Azure DevOps gate, which does not read repos, access or api. Only hosts
+// Azure DevOps names by address are known here; the dispatch refusal, which reads site config, is authoritative for the rest.
 func validatePATGrantScope(i int, g types.GrantSpec, strict bool) error {
 	decode := types.DecodeGitPATScope
 	if strict {

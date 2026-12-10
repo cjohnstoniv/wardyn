@@ -18,30 +18,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// Lost runs (long-holds design rev 4, §4 rows 2–3, RL-9). A run outlives its
-// sandbox: instead of failing and tearing down, an interactive run is KEPT,
-// like an ended one (run_lease.go), with its proxy stopped so it has no
-// egress, its approvals cancelled and its broker credentials revoked. Its run
-// identity is kept for a later revive to mint from; nothing holds its token.
+// Lost runs. A run outlives its sandbox: instead of failing and tearing down, an interactive run is KEPT, like an ended one
+// (run_lease.go), with its proxy stopped (no egress), its approvals cancelled and its broker credentials revoked. Its run
+// identity is kept for a later revive to mint from. Two causes: a reboot (the agent container exited but is still there; its
+// writable layer is the kept files) and an outage (the token lapsed because the control plane was unreachable past the proxy's
+// renew window; the proxy would keep forwarding allowlisted egress on a dead identity, audit-dark (egress/proxy/renew.go), so it
+// is removed and the agent keeps running).
 //
-//   - reboot: the watcher saw the agent container exited but still there (a
-//     host reboot, a Docker Desktop restart, a long suspend). The agent stays
-//     stopped and its writable layer is the kept files.
-//   - outage: the run's token lapsed because the control plane was unreachable
-//     past the proxy's renew window. The proxy then gives up renewing but keeps
-//     forwarding allowlisted egress on a dead identity, audit-dark
-//     (egress/proxy/renew.go), so it is removed; the agent keeps running.
-//
-// A lost run is kept while its lease or its ended-run grace is live: until its
-// end plus the grace, or until someone kills it when it has no end. Everything
-// that cannot be kept fails closed and is torn down as before: a headless run
-// (the completion watcher that would finish it skips kept runs; an outage pass
-// keeps one on the server's own Docker, run_lapse_class.go), a run past
-// its end and grace, or a substrate that cannot keep a sandbox (Kubernetes,
-// except a server-cluster run on a namespace whose NetworkPolicy check passed).
-// A proxy stop that fails any other way keeps the run with its containment
-// unresolved (containment_error) for the lease sweep to retry (#1060): a
-// teardown on the same failing daemon would lose the files and contain nothing.
+// Kept while its lease or ended-run grace is live (its end plus the grace, or a kill when it has no end). What cannot be kept
+// fails closed and is torn down: a headless run (an outage pass keeps one on the server's own Docker, run_lapse_class.go), a run
+// past its end and grace, a substrate that cannot keep a sandbox (Kubernetes, except a server-cluster run whose namespace passed
+// its NetworkPolicy check). A proxy stop that fails any other way keeps the run with containment unresolved (containment_error)
+// for the lease sweep to retry (#1060): a teardown on the same failing daemon would lose the files and contain nothing.
 
 // runTokenLapseAfter is how long a RUNNING run may go without a renew before
 // its identity is dead. The proxy renews at least every 15 minutes (10 on a Kubernetes runner) and gives

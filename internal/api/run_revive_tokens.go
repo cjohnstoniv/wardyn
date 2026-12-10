@@ -12,24 +12,16 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/store"
 )
 
-// revokeRetiringToken retires the OLD run token's own jti once its proxy is
-// confirmed gone or replaced (O2, least-privilege credentials, owner law
-// 2026-09-24): a live old token must not go on answering /internal/* calls
-// until its TTL lapses on its own. Best-effort and silent on a miss: an
-// already-expired retiring token fails Verify on expiry before revocation is
-// even reached, so there is nothing to revoke, and a provider without
-// single-jti revocation is not held back.
+// revokeRetiringToken retires the OLD run token's own jti once its proxy is confirmed gone or replaced: a live old token must not
+// go on answering /internal/* calls until its TTL lapses on its own. Best-effort and silent on a miss: an already-expired
+// retiring token fails Verify on expiry before revocation is even reached, and a provider without single-jti revocation is not
+// held back.
 //
-// CALLER MUST wait until ReplaceProxy has returned before calling this:
-// calling it any earlier — before the claim, before
-// EnsureProxyImage, before ReplaceProxy — can revoke a LIVE run's still-
-// serving old proxy's only token when the replace never even starts (a
-// refused claim, an image pull failure). That proxy would then be unable to
-// renew or answer a decision while its allowlisted egress keeps flowing,
-// audit-dark, until the lapsed-token sweep's ~1h05m window loses it. The one
-// call site that leaves an untouched live proxy running (reviveRunProxy's
-// "old proxy was never touched" arm) MUST NOT call this either, for the same
-// reason.
+// CALLER MUST wait until ReplaceProxy has returned: calling it any earlier (before the claim, EnsureProxyImage or ReplaceProxy)
+// can revoke a LIVE run's still-serving old proxy's only token when the replace never starts (a refused claim, an image pull
+// failure), leaving that proxy unable to renew or answer a decision while its allowlisted egress keeps flowing, audit-dark, until
+// the lapsed-token sweep's ~1h05m window loses it. The one call site that leaves an untouched live proxy running
+// (reviveRunProxy's "old proxy was never touched" arm) MUST NOT call this either.
 func (s *Server) revokeRetiringToken(ctx context.Context, retiring string, runID uuid.UUID) {
 	claims, verr := s.cfg.Identity.Verify(ctx, retiring, internalAudience)
 	if verr != nil {

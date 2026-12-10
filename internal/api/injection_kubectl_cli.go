@@ -3,26 +3,17 @@
 
 package api
 
-// The kubectl injection RESOLVE: the control-plane half of the lane
-// authorKubectlCLI authors at dispatch (cli_kubectl.go). Like the other arms,
-// a resolve may refresh credential MATERIAL; it never re-authorizes the run
-// against another row, cluster, account, namespace set or host than the one it
-// was dispatched with.
+// The kubectl injection RESOLVE: the control-plane half of the lane authorKubectlCLI authors at dispatch (cli_kubectl.go). Like
+// the other arms, a resolve may refresh credential MATERIAL; it never re-authorizes the run against another row, cluster,
+// account, namespace set or host than the one it was dispatched with. The checks: (1) the grant's own dispatch-time SNAPSHOT
+// names this row and an owner; (2) that owner is the run token's own subject; (3) the host the grant would inject onto is the
+// row's API server; (4) the switch is still on, the run still carries the row, and the live row still names the snapshot's
+// cluster, CA, account, namespaces and access; (5) read the registered token from the operator namespace (never a person's) and
+// use it only if it was registered for the snapshot's server, CA and account; (6) trade it at the cluster's TokenRequest API for
+// a token of the same account that lives kubectlTokenLifetimeSec, trusting only the row's CA.
 //
-//  1. the grant's own dispatch-time SNAPSHOT must name this row and an owner;
-//  2. the snapshot's owner must be the run token's own subject;
-//  3. the host the grant would inject onto must be the row's API server;
-//  4. the switch must still be on, the run must still carry the row, and the
-//     live row must still name the snapshot's cluster, CA, account, namespaces
-//     and access;
-//  5. read the registered token from the operator namespace (never a person's),
-//     and use it only if it was registered for the snapshot's server, CA and account;
-//  6. trade it at the cluster's TokenRequest API for a token of the same
-//     account that lives kubectlTokenLifetimeSec, trusting only the row's CA.
-//
-// Only the minted token leaves this function, and only to the run's proxy.
-// WHAT IT DOES NOT CLAIM: the minted token carries the account's whole RBAC on
-// the cluster; the proxy's door, with that RBAC, holds a run to its row.
+// Only the minted token leaves this function, and only to the run's proxy. WHAT IT DOES NOT CLAIM: the minted token carries the
+// account's whole RBAC on the cluster; the proxy's door, with that RBAC, holds a run to its row.
 
 import (
 	"bytes"

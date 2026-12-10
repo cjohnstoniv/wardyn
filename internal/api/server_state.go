@@ -220,22 +220,13 @@ type Server struct {
 	pause                pauseClocks // the pause sweep's process-local state (run_pause.go)
 	// activity is the CPU signal's last read, for the idle detection row (run_activity.go).
 	activity activitySignal
-	// ssoRefreshMu guards ssoRefreshSpent, which the control-plane AWS SSO
-	// refresher owns (awssso_refresh.go). The refresh is single-flight per owner
-	// through a cross-replica lock (locks.go) that encloses re-read -> expiry
-	// check -> CreateToken -> Put, so two dispatches of the same principal, on
-	// this or another replica, cannot both redeem one rotating refresh token
-	// (the second re-reads inside the lock and finds it already renewed).
-	// ssoRefreshSpent records the fingerprints of refresh tokens the OIDC
-	// endpoint has already told us are gone, keyed to the TOKEN rather than the
-	// credential, so a later capture is never pre-marked dead. Process-local
-	// like sshSessions and lastTouch above — but, unlike them, a CACHE rather
-	// than the source of truth: it is write-through and read-once-memoized
-	// against store.AWSSSOSpentTokenStore (Postgres), so a restart no longer
-	// re-grades an already-spent credential `live` (#149) — the first read of a
-	// spent fingerprint after a restart costs one best-effort row read, and
-	// every read after that (in THIS process) costs nothing. Only spent marks
-	// are memoized (#2138).
+	// ssoRefreshMu guards ssoRefreshSpent, which the control-plane AWS SSO refresher owns (awssso_refresh.go). The refresh is
+	// single-flight per owner through a cross-replica lock (locks.go) that encloses re-read -> expiry check -> CreateToken ->
+	// Put, so two dispatches of the same principal, on this or another replica, cannot both redeem one rotating refresh token.
+	// ssoRefreshSpent records the fingerprints of refresh tokens the OIDC endpoint has told us are gone, keyed to the TOKEN
+	// rather than the credential, so a later capture is never pre-marked dead. Process-local, but a CACHE, not the source of
+	// truth: write-through and read-once-memoized against store.AWSSSOSpentTokenStore (Postgres), so a restart does not re-grade
+	// an already-spent credential `live` (#149); only spent marks are memoized (#2138).
 	// ponytail: ssoRefreshSpent grows one small entry per spent token per daemon
 	// lifetime — bound it only if that ever stops being negligible.
 	ssoRefreshMu    sync.Mutex

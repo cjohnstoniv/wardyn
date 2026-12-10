@@ -130,26 +130,17 @@ func (s *Server) handleSynthesizeProfile(w http.ResponseWriter, r *http.Request)
 		synth.AllowedDomains = kept
 	}
 
-	// Clamp to the operator ceiling, validate, and deterministically grade so a
-	// recording can never mint a profile beyond operator policy and the grade
-	// is spec-derived.
+	// Clamp to the operator ceiling, validate, and deterministically grade so a recording can never mint a profile beyond
+	// operator policy and the grade is spec-derived. composer.Clamp treats an EMPTY ceiling github_token repo list as deny-all
+	// (the RBAC floor a hand-authored/member inline_policy needs). synth's own github_token grant repos, if any, are already
+	// provably real (recordmode.Synthesize derives them from grants the SOURCE run actually held, clamped once at creation:
+	// synthGitHubRepos), so widen this call's own ceiling copy to that set when the operator's ceiling sets none, or the deny-all
+	// floor would strip access this synthesis already proved legitimate.
 	//
-	// composer.Clamp treats an EMPTY ceiling github_token repo
-	// list as deny-all (the RBAC floor a hand-authored/member inline_policy
-	// needs). synth's own github_token grant repos, if any, are already
-	// provably real (recordmode.Synthesize derives them from grants the
-	// SOURCE run actually held, themselves already clamped once at creation —
-	// see synthGitHubRepos), so widen this call's own ceiling copy to that set
-	// when the operator's ceiling itself sets none, or the new deny-all floor
-	// would strip access this synthesis already proved legitimate.
-	//
-	// The base is the ACTING PRINCIPAL's ceiling (effectiveCeiling), not the
-	// deployment's. A synthesized profile is a PROPOSAL a human promotes into a
-	// stored policy, so grading it against a ceiling wider than the one its
-	// author actually runs under would hand them a green proposal their own
-	// next run then clamps away. The widenCeilingRepoAllowlist wrapper stays
-	// exactly where it was — it is about this synthesis's own already-proven
-	// repos and applies to whichever ceiling sits underneath it.
+	// The base is the ACTING PRINCIPAL's ceiling (effectiveCeiling), not the deployment's: a synthesized profile is a PROPOSAL a
+	// human promotes into a stored policy, so grading it against a ceiling wider than the one its author runs under would hand
+	// them a green proposal their own next run then clamps away. widenCeilingRepoAllowlist applies to whichever ceiling sits
+	// underneath it.
 	base, cerr := s.effectiveCeiling(ctx)
 	if cerr != nil {
 		writeCeilingError(w, r, cerr)

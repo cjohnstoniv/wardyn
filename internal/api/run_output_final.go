@@ -18,25 +18,17 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// The run-output finalisation contract (out-o2). Every path that ends a run
-// goes through it, so a run's captured output is persisted once, masked, after
-// the last bytes arrived, and never silently lost to a crash.
+// The run-output finalisation contract. Every path that ends a run goes through it, so a run's captured output is persisted once,
+// masked, after the last bytes arrived, and never silently lost to a crash. Two halves, both idempotent per run:
+// prepareRunOutput, before teardown (a process that finalises a run it holds no tail for recovers the output from the substrate,
+// when its masking manifest covers the run and the substrate can give it back, and otherwise writes a capture_gap row:
+// run_output_recover.go), and finishRunOutput, once the process has exited or the sandbox is gone (the drain barrier, the
+// holdback flush, the fence and the persist).
 //
-// It has two halves, both idempotent per run:
-//
-//   - prepareRunOutput, before teardown: a process that finalises a run it holds
-//     no tail for recovers the output from the substrate, when its masking
-//     manifest covers the run and the substrate can give it back, and otherwise
-//     writes a capture_gap row (run_output_recover.go).
-//   - finishRunOutput, once the process has exited or the sandbox is gone: the
-//     drain barrier, the holdback flush, the fence and the persist.
-//
-// Entry points (each wired where the run ends): finalizeRunTail (the watcher's
-// win, the boot reconciler, the lease end, the site-config probe reclaim), the
-// watcher's CAS-loss returns, the kill, the idle stop (lifecycleStopper, through
-// FinishRunOutput), and failAndRevoke. A watcher that finds its run kept does
-// NOT finish: a kept run can be revived with its agent started again on the
-// same run id, so the tail stays open until the run is terminal.
+// Entry points (each wired where the run ends): finalizeRunTail (the watcher's win, the boot reconciler, the lease end, the
+// site-config probe reclaim), the watcher's CAS-loss returns, the kill, the idle stop (lifecycleStopper, through
+// FinishRunOutput), and failAndRevoke. A watcher that finds its run kept does NOT finish: a kept run can be revived with its
+// agent started again on the same run id, so the tail stays open until the run is terminal.
 
 const (
 	// runOutputDrainWait bounds how long finishRunOutput waits for the drivers'

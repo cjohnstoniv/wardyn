@@ -3,25 +3,18 @@
 
 package api
 
-// Azure DevOps SERVER on the own-token path. A Server row is lanes ["pat"],
-// credential_source per_user and no entra block (#1429): Server has no Entra
-// sign-in, so each person adds their own token exactly as on a Services
-// own_pat row (ado_own_pat.go), checked, stored and read the same way.
+// Azure DevOps SERVER on the own-token path. A Server row is lanes ["pat"], credential_source per_user and no entra block
+// (#1429): Server has no Entra sign-in, so each person adds their own token exactly as on a Services own_pat row
+// (ado_own_pat.go), checked, stored and read the same way.
 //
-// GIT ONLY. A Server run's token rides one door: the proxy's git broker, which
-// adds it (Basic) on the way out and holds git to the collection pin, the
-// capability check, the run's branch rule and the content rules
-// (serveADOGit). No REST route to the server is opened — no TLS-interception
-// entry, and the proxy refuses a tunnel to a host the grant covers — and the
-// sandbox holds nothing: not the token, and not a grant it could mint one
-// with, whether or not the PAT broker is on.
-//
-// THE COLLECTION IS THE PIN. A Server row's address must name its collection
-// (https://host/Collection, or under a virtual directory
-// https://host/tfs/Collection — one or two segments): the path is the
-// organisation the grant pins git to, and where the identity check asks. A row
-// naming only the host, or a deeper path, is not served — a pin of the whole
-// server would pin nothing, and the proxy's pin holds two segments at most.
+// GIT ONLY. A Server run's token rides one door: the proxy's git broker, which adds it (Basic) on the way out and holds git to
+// the collection pin, the capability check, the run's branch rule and the content rules (serveADOGit). No REST route to the
+// server is opened (no TLS-interception entry; the proxy refuses a tunnel to a host the grant covers), and the sandbox holds
+// nothing: not the token, and not a grant it could mint one with, whether or not the PAT broker is on. THE COLLECTION IS THE PIN.
+// A Server row's address must name its collection (https://host/Collection, or https://host/tfs/Collection under a virtual
+// directory: one or two segments): the path is the organisation the grant pins git to, and where the identity check asks. A row
+// naming only the host, or a deeper path, is not served: a pin of the whole server would pin nothing, and the proxy's pin holds
+// two segments at most.
 
 import (
 	"net/url"
