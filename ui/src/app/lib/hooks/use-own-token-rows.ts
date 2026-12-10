@@ -8,24 +8,36 @@
 // reloads its status after a token is stored or removed shows the new state. A failed read is no rows: the
 // page then shows what /setup/status already told it.
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { scmAccess } from "../api/scm-access";
+import { queryClient } from "../query-client";
 import type { SCMAccessPAT } from "../types/ado-pat";
 
+const NONE: SCMAccessPAT[] = [];
+
 export function useOwnTokenRows(refresh?: unknown): SCMAccessPAT[] {
-  const [rows, setRows] = React.useState<SCMAccessPAT[]>([]);
+  const readId = React.useId();
+  const key = React.useMemo(() => ["scm-access", "own-token-rows", readId], [readId]);
+  const read = useQuery(
+    {
+      queryKey: key,
+      queryFn: () =>
+        scmAccess.getMine().then(
+          (all) => (Array.isArray(all) ? (all as SCMAccessPAT[]) : []).filter((r) => r.token_mode === "own_pat"),
+          () => NONE,
+        ),
+    },
+    queryClient,
+  );
+  const { refetch } = read;
+  // `refresh` counts by identity, not content: a status re-read that says the same again still re-reads the rows. A
+  // re-read drops one still out, as the old effect did, or it joins it and shows its answer instead.
+  const seen = React.useRef(refresh);
   React.useEffect(() => {
-    let alive = true;
-    scmAccess
-      .getMine()
-      .then((all) => {
-        if (alive) setRows((Array.isArray(all) ? (all as SCMAccessPAT[]) : []).filter((r) => r.token_mode === "own_pat"));
-      })
-      .catch(() => {
-        if (alive) setRows([]);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [refresh]);
-  return rows;
+    if (Object.is(seen.current, refresh)) return;
+    seen.current = refresh;
+    void queryClient.cancelQueries({ queryKey: key, exact: true }).then(() => refetch());
+  }, [refresh, key, refetch]);
+  // The last rows stay while a re-read is out; a failed read is none.
+  return read.data ?? NONE;
 }
