@@ -240,8 +240,7 @@ func TestSSHGateway_ConnectionsPerPrincipalBounded(t *testing.T) {
 // slots, in place. The keepalive now re-checks the key: the idle connections close within a
 // keepalive and the person's slots drain, so a new key of theirs is served again.
 func TestSSHGateway_DeletedKeyClosesIdleConnectionsAndFreesSlots(t *testing.T) {
-	prev := setSSHKeepaliveEvery(100 * time.Millisecond)
-	t.Cleanup(func() { setSSHKeepaliveEvery(prev) })
+	setKeepaliveForTest(t, sshTestKeepalive) // the new key's connection must stay healthy on a slow runner
 	st := newSSHMemStore()
 	runID := uuid.New()
 	st.putRun(types.AgentRun{ID: runID, CreatedBy: "alice@example.com", State: types.RunRunning, SandboxRef: "sbx-1"})
