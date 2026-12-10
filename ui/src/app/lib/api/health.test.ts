@@ -337,7 +337,7 @@ describe("health.whoami() — the user-drive pair", () => {
 // outage. /healthz cannot: handleHealthz writes `"status": "ok"` as a literal
 // and never touches the store (internal/api/healthz.go), on purpose — liveness
 // must not restart a pod because Postgres failed over. /readyz is the probe
-// that already Pings it (internal/api/security_headers.go:124-136), and this
+// that already Pings it (handleReadyz in internal/api/security_headers.go), and this
 // reader gives it the same {}-on-no-answer contract health() has, so App.tsx
 // can treat "not ready" and "not live" as one verdict without a catch.
 describe("health.readyz — the store probe /healthz deliberately isn't", () => {
