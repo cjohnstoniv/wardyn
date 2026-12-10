@@ -42,6 +42,15 @@ export function emptyClaim(o: RunOutput): "final" | "live" | null {
   return o.complete ? "final" : "live";
 }
 
+// One answer and the `live` it was read under. A fresh object per answer, kept as is (no structural sharing), so an
+// answer equal to the last still changes the query's data and is taken.
+interface Answer {
+  out: RunOutput;
+  live: boolean;
+}
+// The `live` each failed read was made under.
+const failedUnder = new WeakMap<object, boolean>();
+
 export type Refusal = "off" | "not_kept" | "expired" | "erased" | "interactive" | "not_captured" | "mask" | "data_out" | "error";
 
 const REFUSALS: Record<string, Refusal> = {
@@ -86,7 +95,22 @@ export function useRunOutput(runId: string, live: boolean, state: string, endedA
   // run the screen has left can never land on the one now open. A change that re-asks (the run's live state, its end,
   // a Retry or Refresh) cancels the read in flight and reads again, so an older read never lands after a newer one.
   const key = React.useMemo(() => ["run", runId, "output"], [runId]);
-  const q = useQuery({ queryKey: key, enabled, queryFn: () => runOutput.get(runId) }, queryClient);
+  const q = useQuery(
+    {
+      queryKey: key,
+      enabled,
+      structuralSharing: false,
+      queryFn: (): Promise<Answer> =>
+        runOutput.get(runId).then(
+          (o) => ({ out: o, live }),
+          (e: unknown) => {
+            if (typeof e === "object" && e !== null) failedUnder.set(e, live);
+            throw e;
+          },
+        ),
+    },
+    queryClient,
+  );
   const { refetch } = q;
   const keyStr = key.join("/");
 
@@ -101,7 +125,7 @@ export function useRunOutput(runId: string, live: boolean, state: string, endedA
   );
 
   // Starts a fresh read cycle whenever what it depends on changes. The first run is the mount, which the query
-  // already reads; a change in `enabled` alone is read by the query too.
+  // already reads; a change in `enabled` alone is read by the query too, and so is another run, under its own key.
   const prior = React.useRef({ runId, live, stopped, endedAt, attempt, enabled });
   React.useEffect(() => {
     const p = prior.current;
@@ -111,7 +135,7 @@ export function useRunOutput(runId: string, live: boolean, state: string, endedA
     l.maskTries = 0;
     l.rechecks = manual.current ? MAX_RECHECKS : 0;
     manual.current = false;
-    const asksAgain = p.runId !== runId || p.live !== live || p.stopped !== stopped || p.endedAt !== endedAt || p.attempt !== attempt;
+    const asksAgain = p.runId === runId && (p.live !== live || p.stopped !== stopped || p.endedAt !== endedAt || p.attempt !== attempt);
     if (enabled && asksAgain && p.enabled) void queryClient.cancelQueries({ queryKey: key, exact: true }).then(() => refetch());
     return () => clearTimeout(timer.current);
     // endedAt/live/stopped only steer whether to poll again; a change re-reads once.
@@ -123,18 +147,18 @@ export function useRunOutput(runId: string, live: boolean, state: string, endedA
     const l = loop.current;
     if (l.key !== keyStr) loop.current = { ...l, key: keyStr, data: 0, error: 0 };
     const m = loop.current;
-    const st = queryClient.getQueryState<RunOutput>(key);
+    const st = queryClient.getQueryState<Answer>(key);
     if (!st) return;
     if (st.status === "error" ? st.errorUpdateCount === m.error : st.dataUpdateCount === m.data) return;
     m.data = st.dataUpdateCount;
     m.error = st.errorUpdateCount;
     if (st.status === "success" && st.data) {
-      const o = st.data;
+      const o = st.data.out;
       hadRead.current = true;
       m.failures = 0;
       m.maskTries = 0;
       setOut(o);
-      setReadLive(live);
+      setReadLive(st.data.live);
       setRefusal(null);
       setRefusalText("");
       setSaving(false);
@@ -163,7 +187,7 @@ export function useRunOutput(runId: string, live: boolean, state: string, endedA
         return;
       }
       setOut(null);
-      setReadLive(live);
+      setReadLive((e && failedUnder.get(e)) ?? live);
       setRefusal(r);
       setRefusalText(e instanceof HttpError && e.reason in REFUSALS ? e.message : "");
       setRetrying(false);
@@ -182,7 +206,7 @@ export function useRunOutput(runId: string, live: boolean, state: string, endedA
         readAgainIn(Math.min(POLL_MS * 2 ** m.maskTries, MAX_BACKOFF_MS));
       }
     }
-  }, [enabled, key, keyStr, q.status, q.fetchStatus, q.data, q.error, live, stopped, endedAt, readAgainIn]);
+  }, [enabled, key, keyStr, q.status, q.fetchStatus, q.data, q.error, q.errorUpdateCount, live, stopped, endedAt, readAgainIn]);
 
   /** A press during a read in flight sends nothing. */
   const retry = () => {

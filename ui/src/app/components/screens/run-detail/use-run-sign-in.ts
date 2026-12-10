@@ -62,7 +62,17 @@ export function useRunSignIn(runId: string, enabled: boolean): RunSignInRead {
   const key = React.useMemo(() => ["run", runId, "sign-in", principal, instance], [runId, principal, instance]);
   // The read goes through the shared query layer. A read for a run, person or loop the screen has left is cancelled
   // with its key, so its answer can never take the place of the current one.
-  const q = useQuery({ queryKey: key, enabled: active, queryFn: ({ signal }) => runSignIn.get(runId, signal) }, queryClient);
+  // A fresh object per answer, kept as is (no structural sharing): an answer equal to the last still changes the
+  // query's data, so it is taken and the next read is scheduled.
+  const q = useQuery(
+    {
+      queryKey: key,
+      enabled: active,
+      structuralSharing: false,
+      queryFn: ({ signal }) => runSignIn.get(runId, signal).then((r) => ({ ...r })),
+    },
+    queryClient,
+  );
   const { refetch } = q;
   const cycle = React.useRef<ReadCycle | null>(null);
   const retryRef = React.useRef<(() => void) | null>(null);
@@ -151,7 +161,7 @@ export function useRunSignIn(runId: string, enabled: boolean): RunSignInRead {
       c.stopped = c.seenWaiting || Date.now() - c.readingSince > SIGN_IN_GRACE_MS;
     }
     if (!c.stopped) c.timer = setTimeout(() => void refetch({ cancelRefetch: false }), SIGN_IN_POLL_MS);
-  }, [active, key, scope, q.status, q.fetchStatus, q.data, q.error, refetch]);
+  }, [active, key, scope, q.status, q.fetchStatus, q.data, q.error, q.errorUpdateCount, refetch]);
 
   const retry = React.useCallback(() => retryRef.current?.(), []);
   // An effect reset alone exposes the previous person's code for one render.

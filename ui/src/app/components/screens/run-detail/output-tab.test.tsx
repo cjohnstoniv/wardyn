@@ -7,13 +7,15 @@
 // renders sandbox-controlled bytes as literal text, and stops polling once the
 // capture is complete.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, act, within } from "@testing-library/react";
+import { render, renderHook, screen, act, within } from "@testing-library/react";
+import { notifyManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { HttpError } from "../../../lib/api/core";
 import type { RunOutput } from "../../../lib/types";
 import { aheadByHours } from "../../../lib/test-clock";
 import { RUN_AGENTS, RUN_COCKPIT, RUN_OUTPUT } from "../../wardyn/copy";
 import { OutputTab } from "./output-tab";
+import { useRunOutput } from "./use-run-output";
 import { STATES } from "../../wardyn/states";
 
 const getMock = vi.fn();
@@ -749,5 +751,71 @@ describe("OutputTab — empty states", () => {
     const buttons = within(screen.getByRole("group", { name: RUN_AGENTS.filterLabel })).getAllByRole("button");
     await user.click(buttons[2]);
     expect(screen.getByTestId("run-output-text").textContent).toBe(RUN_OUTPUT.emptyFinal);
+  });
+});
+
+// The test setup delivers the query library's notifications in a microtask; a browser delivers them through a timer,
+// so an answer can land before React has rendered the read that asked for it. Every answer must still be taken.
+describe("OutputTab — polling under the browser's notification timing", () => {
+  const unchanged = () => out({ output: "same bytes", complete: false, captured_at: undefined });
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => notifyManager.setScheduler((cb) => queueMicrotask(cb)));
+  async function pollFor(seconds: number) {
+    render(<OutputTab runId="run-1" live={true} state="RUNNING" onGoRecording={() => {}} />);
+    for (let i = 0; i < seconds * 4; i++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+    }
+    return getMock.mock.calls.length;
+  }
+
+  it("an unchanged answer that lands at once keeps the live poll going", async () => {
+    notifyManager.setScheduler((cb) => setTimeout(cb, 0));
+    getMock.mockImplementation(() => Promise.resolve(unchanged()));
+    expect(await pollFor(30)).toBeGreaterThanOrEqual(6);
+  });
+
+  it("an unchanged answer keeps the live poll going when timers are held to once a second, as in a hidden tab", async () => {
+    notifyManager.setScheduler((cb) => setTimeout(cb, 1000));
+    getMock.mockImplementation(() => new Promise<RunOutput>((r) => setTimeout(() => r(unchanged()), 50)));
+    expect(await pollFor(60)).toBeGreaterThanOrEqual(6);
+  });
+
+  it("the same failure twice in a row is still read again, then shown", async () => {
+    notifyManager.setScheduler((cb) => setTimeout(cb, 0));
+    const blip = new HttpError(502, "bad gateway");
+    getMock.mockResolvedValueOnce(unchanged()).mockImplementation(() => Promise.reject(blip));
+    // One good read, then the four blips it allows and the failure it shows: 4 + 8 + 16 + 30 + 30 s.
+    expect(await pollFor(100)).toBe(6);
+    expect(screen.getByTestId("run-output-refusal")).toBeInTheDocument();
+  });
+});
+
+describe("OutputTab — one read per run", () => {
+  it("moving the tab to another run reads that run once", async () => {
+    getMock.mockImplementation((id: string) => Promise.resolve(out({ output: id + " output" })));
+    const view = await mount();
+    view.rerender(<OutputTab runId="run-2" live={false} state="COMPLETED" onGoRecording={() => {}} />);
+    await act(async () => {});
+    expect(screen.getByTestId("run-output-text").textContent).toBe("run-2 output");
+    expect(getMock.mock.calls.map((c) => c[0])).toEqual(["run-1", "run-2"]);
+  });
+
+  it("an answer is labelled with the live state it was read under, not the one of the render that takes it", async () => {
+    let answerLive!: (v: RunOutput) => void;
+    getMock.mockReturnValueOnce(new Promise<RunOutput>((r) => (answerLive = r)));
+    getMock.mockReturnValueOnce(new Promise<RunOutput>(() => {}));
+    const hook = renderHook(({ live }) => useRunOutput("run-1", live, live ? "RUNNING" : "COMPLETED", undefined), {
+      initialProps: { live: true },
+    });
+    await act(async () => {});
+    await act(async () => {
+      answerLive(out({ complete: false, output: "live output" }));
+      await Promise.resolve();
+      hook.rerender({ live: false });
+    });
+    expect(hook.result.current.out?.output).toBe("live output");
+    expect(hook.result.current.readLive).toBe(true);
   });
 });
