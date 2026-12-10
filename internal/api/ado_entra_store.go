@@ -3,26 +3,18 @@
 
 package api
 
-// ado_entra_store.go owns the STORED half of a per-user Azure DevOps sign-in:
-// the blob, its per-principal namespace discipline, and the control-plane-owned
-// redemption that turns its refresh token into a narrowed access token.
+// ado_entra_store.go owns the STORED half of a per-user Azure DevOps sign-in: the blob, its per-principal namespace discipline, and the
+// control-plane-owned redemption that turns its refresh token into a narrowed access token.
 //
-// WHY THE CONTROL PLANE REDEEMS. Entra ROTATES the refresh token on every
-// redemption: the response carries a new one and the presented one stops
-// working. Anything that redeems and then dies — a sandbox with an ephemeral
-// home directory, a per-request helper — loses the rotated token while the
-// stored one is already spent, which is one heal followed by a permanently dead
-// credential that setup status keeps calling renewable. Wardyn is the only party
-// that can PERSIST the rotation, so Wardyn is the only party that may redeem
-// it: one refresher per credential, single-flight per owner. That is the same
-// single-owner rule the captured AWS SSO lane already states for itself.
+// WHY THE CONTROL PLANE REDEEMS. Entra ROTATES the refresh token on every redemption: the response carries a new one and the presented one
+// stops working. Anything that redeems and then dies (a sandbox with an ephemeral home directory, a per-request helper) loses the rotated
+// token while the stored one is already spent, leaving a permanently dead credential that setup status keeps calling renewable. Wardyn is the
+// only party that can PERSIST the rotation, so it is the only party that may redeem: one refresher per credential, single-flight per owner,
+// the same single-owner rule the captured AWS SSO lane states for itself.
 //
-// WHY THE READ LISTS FIRST. Store.For(owner).Get FALLS BACK to the operator's
-// row by contract, so the obvious For(owner).Get would serve an ADMIN's
-// captured Azure DevOps session to a member who has captured nothing — the
-// exact substitution a per-person credential exists to refuse. Every read here
-// lists the owner's own namespace first and returns absent unless the name is
-// in it, byte-for-byte the discipline the AWS SSO read follows.
+// WHY THE READ LISTS FIRST. Store.For(owner).Get FALLS BACK to the operator's row by contract, so a plain For(owner).Get would serve an
+// ADMIN's captured Azure DevOps session to a member who has captured nothing, the substitution a per-person credential exists to refuse. Every
+// read here lists the owner's own namespace first and returns absent unless the name is in it, as the AWS SSO read does.
 
 import (
 	"bytes"
@@ -431,34 +423,18 @@ func (s *Server) lockADOSignInRedeem(ctx context.Context, owner, rowID string) (
 	return lctx, unlock, nil
 }
 
-// RedeemADOEntraAccess mints an Azure DevOps access token for owner, REQUESTING
-// only the scopes named.
+// RedeemADOEntraAccess mints an Azure DevOps access token for owner, REQUESTING only the scopes named.
 //
-// IT DOES NOT PROMISE A NARROW TOKEN, and no caller may act as though it does.
-// Measured against a real tenant, Entra ignores the requested subset for the
-// Azure DevOps resource: the token comes back carrying every scope the person
-// consented to, whatever was asked for. The subset is still sent because that
-// is what a correct client sends, it costs nothing, and it is what would narrow
-// if this ever changes — but the truth a caller must build on is the returned
-// ADOEntraAccess.Scopes, and the layer that actually bounds a run is Wardyn's
-// own capability check in front of the resource, not the token.
+// IT DOES NOT PROMISE A NARROW TOKEN, and no caller may act as though it does. Measured against a real tenant, Entra ignores the requested
+// subset for the Azure DevOps resource: the token comes back carrying every scope the person consented to. The subset is still sent because
+// that is what a correct client sends and it would narrow if this ever changes, but a caller must build on the returned ADOEntraAccess.Scopes,
+// and the layer that bounds a run is Wardyn's own capability check in front of the resource, not the token. `.default` is refused regardless:
+// it asks for every permission the application holds rather than naming anything.
 //
-// `.default` is refused regardless: it asks for every permission the
-// application holds rather than naming anything, so a request carrying one says
-// nothing about what the caller believed it needed.
-//
-// SINGLE-FLIGHT, and the read happens INSIDE the lock: a second caller that had
-// already read the pre-rotation blob would otherwise redeem the spent token,
-// take an invalid_grant, and classify a perfectly good credential as dead.
-// Re-reading under the lock means the second caller redeems what the first one
-// persisted.
-//
-// A Put that fails AFTER a successful redeem does NOT fail the caller: the
-// rotated token is already live at Entra and the presented one is already
-// spent, so refusing would throw away a credential we hold. The caller is
-// served from memory and the persist failure is logged — the next caller will
-// find the stored token dead and say so honestly, which is strictly better than
-// pretending this one failed.
+// SINGLE-FLIGHT, and the read happens INSIDE the lock: a second caller that had already read the pre-rotation blob would otherwise redeem the
+// spent token, take an invalid_grant, and classify a good credential as dead. A Put that fails AFTER a successful redeem does NOT fail the
+// caller: the rotated token is already live at Entra and the presented one is already spent, so refusing would throw away a credential we
+// hold. The caller is served from memory and the persist failure is logged; the next caller finds the stored token dead and says so honestly.
 func (s *Server) RedeemADOEntraAccess(ctx context.Context, cfg ADOEntraConfig, owner string, scopes []string) (ADOEntraAccess, error) {
 	if err := adoEntraRedeemable(cfg, owner, scopes); err != nil {
 		return ADOEntraAccess{}, err

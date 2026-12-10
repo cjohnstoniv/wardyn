@@ -173,18 +173,13 @@ func ticketActorFromContext(ctx context.Context) (ticketActor, bool) {
 //
 //	POST /api/v1/runs/{id}/attach/ticket
 //
-// Mounted INSIDE the humanOrAdminAuth group (getRunForInspectOrStop), then narrowed to
-// the owner (mayEnterRun): a run's OWNER may mint a ticket for their own run; a
-// super admin only for a run with no personal owner, and otherwise gets a 403
-// run_owner_only. A member who did not create this run gets the byte-identical
-// 404 a missing run would (no existence oracle). The minted ticket carries the minter's OWN
-// role, which is the ONLY authorization signal the WS handler has left to
-// check at consume time, since the ?ticket= lane bypasses humanOrAdminAuth
-// entirely.
+// Mounted INSIDE the humanOrAdminAuth group (getRunForInspectOrStop), then narrowed to the owner (mayEnterRun): a run's OWNER may mint a ticket for their own run;
+// a super admin only for a run with no personal owner, and otherwise gets a 403 run_owner_only. A member who did not create this run gets the byte-identical 404 a
+// missing run would (no existence oracle). The minted ticket carries the minter's OWN role, the ONLY authorization signal the WS handler has left to check at
+// consume time, since the ?ticket= lane bypasses humanOrAdminAuth entirely.
 //
-// A super admin signed in as a person who holds a live support grant on the run, naming the terminal door
-// (purpose "") or a UI door (purpose "ui"), gets a member-stamped ticket that carries the grant instead
-// (supportMayEnter). Any other purpose is refused under a grant. Without a grant, or with the switch off, the
+// A super admin signed in as a person who holds a live support grant on the run, naming the terminal door (purpose "") or a UI door (purpose "ui"), gets a
+// member-stamped ticket that carries the grant instead (supportMayEnter). Any other purpose is refused under a grant. Without a grant, or with the switch off, the
 // owner rule above answers as before.
 func (s *Server) handleAttachTicket(w http.ResponseWriter, r *http.Request) {
 	// The ticket's authority time, taken before any store call so nothing the
@@ -372,29 +367,15 @@ func (s *Server) sponsorMayEnter(w http.ResponseWriter, r *http.Request, run typ
 	return false, true
 }
 
-// ticketOrHumanAuth guards the attach WS route: a valid ?ticket= (single-use,
-// unexpired, bound to this run id) authenticates on its own and stamps the
-// minting principal (AND role) for attribution; anything else falls
-// through to the standard humanOrAdminAuth middleware (OIDC session / admin
-// token / local mode). A PRESENT-but-invalid ticket fails closed with 403
-// rather than falling through — a caller that chose ticket auth gets a crisp
-// answer, never a silent downgrade to cookie auth.
+// ticketOrHumanAuth guards the attach WS route: a valid ?ticket= (single-use, unexpired, bound to this run id) authenticates on its own and stamps the minting principal (AND role) for
+// attribution; anything else falls through to the standard humanOrAdminAuth middleware (OIDC session / admin token / local mode). A PRESENT-but-invalid ticket fails closed with 403 rather than
+// falling through: never a silent downgrade to cookie auth.
 //
-// The two lanes are NOT symmetric, and get there differently.
-// The FALL-THROUGH lane stays admin-only (s.requireOperator): humanOrAdminAuth
-// only AUTHENTICATES, so a member who never minted a ticket must not simply
-// omit ?ticket= and get the same live PTY straight from their session cookie
-// (which browsers attach to a same-origin WebSocket handshake automatically).
-// The TICKET lane is owner-only (a super admin only on a run with no personal
-// owner): minting is itself gated on that rule (POST /runs/{id}/attach/ticket,
-// mayEnterRun), so holding a ticket at all already proves that much — but the
-// handler (handleAttachWS, attach.go) ALSO re-checks the ticket's own stamped
-// role/principal against the run it names, since this lane never runs
-// humanOrAdminAuth/requireOperator at all and the ticket's stamped data is the
-// only signal left to check. Redemption (redeemTicketFor, run_entry.go) also
-// refuses a ticket admitted before a revoke or minted through a portal whose
-// grant has since ended. Each route names its door, so a ticket minted for another
-// door is refused here.
+// The two lanes are NOT symmetric. The FALL-THROUGH lane stays admin-only (s.requireOperator): humanOrAdminAuth only AUTHENTICATES, so a member who never minted a ticket must not omit ?ticket=
+// and get the same live PTY from their session cookie (which browsers attach to a same-origin WebSocket handshake automatically). The TICKET lane is owner-only (a super admin only on a run
+// with no personal owner): minting is gated on that rule (POST /runs/{id}/attach/ticket, mayEnterRun), so holding a ticket already proves that much, but handleAttachWS (attach.go) ALSO
+// re-checks the ticket's own stamped role/principal against the run it names, since this lane never runs humanOrAdminAuth/requireOperator. Redemption (redeemTicketFor, run_entry.go) also
+// refuses a ticket admitted before a revoke or minted through a portal whose grant has since ended. Each route names its door, so a ticket minted for another door is refused here.
 //
 // ticketOrHumanAuthFor is the attach ticket group's auth for one door: a ticket minted for another purpose is
 // refused at redemption, before the handler runs (redeemTicketFor). door "" is the terminal's.

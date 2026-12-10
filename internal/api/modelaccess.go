@@ -22,24 +22,17 @@ import (
 // the provider_access rows (provider_access.go) and the refusals dispatch gives
 // for the same credential cannot disagree.
 
-// awsSSOScope names WHOSE captured AWS SSO credential a lane may read or write:
-// a model provider's (provider, its UID) for one person (owner), always
-// perUser. The zero value is the operator namespace, which no model credential
-// is served from any more; it survives only as the namespace the retired
-// operator-wide sign-in blob lives in until it is deleted.
+// awsSSOScope names WHOSE captured AWS SSO credential a lane may read or write: a model provider's (provider, its UID) for one person
+// (owner), always perUser. The zero value is the operator namespace, which no model credential is served from any more; it survives only
+// as the namespace the retired operator-wide sign-in blob lives in until it is deleted.
 //
-// Under perUser the ONLY admissible credential is owner's OWN row, and
-// Store.For(owner).Get FALLS BACK to the operator's ("", name) row
-// (internal/secretstore/pg), so the naive owner-scoped read would serve the
-// admin's session to a person with no capture of their own. The read here uses
-// For(owner).List() first and only Gets a name that list contains.
+// Under perUser the ONLY admissible credential is owner's OWN row, and Store.For(owner).Get FALLS BACK to the operator's ("", name) row
+// (internal/secretstore/pg), so the naive owner-scoped read would serve the admin's session to a person with no capture of their own. The
+// read here uses For(owner).List() first and only Gets a name that list contains.
 //
-// bearer records which of the two lanes a Bedrock provider's kind names — the
-// person's captured AWS SSO session or their own stored bearer — and a resolve
-// reads only that lane.
-//
-// An EMPTY owner under perUser is a credential nobody owns: it resolves as
-// not-configured, never as the operator's.
+// bearer records which of the two lanes a Bedrock provider's kind names (the person's captured AWS SSO session or their own stored
+// bearer); a resolve reads only that lane. An EMPTY owner under perUser is a credential nobody owns: it resolves as not-configured, never
+// as the operator's.
 type awsSSOScope struct {
 	perUser bool
 	owner   string
@@ -148,28 +141,17 @@ const (
 	modelAccessPinContradictedAction = "Your stored AWS session is for account %s / role %s; this row now allows %s / %s — sign in again."
 )
 
-// awsSSOCredentialState grades one person's captured AWS SSO session into the
-// vocabulary above.
+// awsSSOCredentialState grades one person's captured AWS SSO session into the vocabulary above.
 //
-// A blob with NO refresh token and MORE than a day of access token left reads
-// `live` for the same reason expired_renewable does: there is nothing for the
-// person to do YET. On the one-hour-token estate this design comes from, such a
-// blob reaches `expiring` within the hour on its own.
+// A blob with NO refresh token and MORE than a day of access token left reads `live` for the same reason expired_renewable does: there is nothing for the person to do YET (it
+// reaches `expiring` on its own).
 //
-// spent SKIPS THE renewable ARM ENTIRELY: once AWS has retired the
-// refresh token, whether the client registration ALSO lapsed is moot — no
-// retry redeems it either way — so the only question left is the one dispatch
-// itself asks, needsRefresh: inside the refresh skew a dispatch would already
-// refuse this run, so grading anything but DEAD there would promise a launch
-// the person cannot make; outside it the access token still signs
-// requests, so `expiring` (not `live`) is what tells the person while there is
-// still time to act.
+// spent SKIPS THE renewable ARM ENTIRELY: once AWS has retired the refresh token, whether the client registration ALSO lapsed is moot, since no retry redeems it either way. The
+// only question left is the one dispatch asks, needsRefresh: inside the refresh skew a dispatch would already refuse this run, so grading anything but DEAD there would promise a
+// launch the person cannot make; outside it the access token still signs requests, so `expiring` (not `live`) tells the person while there is time to act.
 //
-// refused (awsSSORefusedFor) mirrors spent even while the session is
-// renewable: AWS refused its last renewal, so an EXPIRED session is dead (dispatch
-// refuses it too, and only a sign-in repairs it), and one that has not expired is
-// `expiring`, inside the refresh skew or not — dispatch serves it until it
-// expires, then refuses it, and nothing renews it before then.
+// refused (awsSSORefusedFor) mirrors spent even while the session is renewable: AWS refused its last renewal, so an EXPIRED session is dead (dispatch refuses it too, and only a
+// sign-in repairs it), and one that has not expired is `expiring`, inside the refresh skew or not: dispatch serves it until it expires, then refuses it.
 func awsSSOCredentialState(blob awsSSOBlob, found, spent, refused bool, now time.Time, skew time.Duration) string {
 	if !found {
 		return modelAccessNotConfigured

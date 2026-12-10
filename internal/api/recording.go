@@ -26,19 +26,14 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// recordingAuthorizer is the owner-or-admin authorization callback wired into
-// recording.Handler (server.go's Mount call): a run's recording is
-// exactly as sensitive as its live PTY attach (it may show whatever the
-// agent's injected credentials left on screen), so it gets the SAME
-// ownership gate as getRunForInspectOrStop — an admin, or the run's own creator,
-// may read it. runIDPrefix is the cast key's run-id portion (Handler has
-// already enforced it equals the outer mount {id} before this ever runs); a
-// prefix that doesn't parse as a run id, or names no real run, is denied
-// (fails closed) rather than erroring — recording.Handler turns a false
-// return that wrote nothing into the SAME 404 "recording not found" a
-// truly-missing cast gets. The one answer written here is the data_out refusal
-// to a reader who passed the ownership gate (403, or 503 for a rule that cannot
-// be read): it names the run's own rule to its own reader, so it leaks nothing.
+// recordingAuthorizer is the owner-or-admin authorization callback wired into recording.Handler (server.go's Mount call): a
+// run's recording is exactly as sensitive as its live PTY attach (it may show whatever the agent's injected credentials left on
+// screen), so it gets the SAME ownership gate as getRunForInspectOrStop: an admin, or the run's own creator, may read it.
+// runIDPrefix is the cast key's run-id portion (Handler has already enforced it equals the outer mount {id}); a prefix that
+// doesn't parse as a run id, or names no real run, is denied (fails closed) rather than erroring: recording.Handler turns a
+// false return that wrote nothing into the SAME 404 "recording not found" a truly-missing cast gets. The one answer written
+// here is the data_out refusal to a reader who passed the ownership gate (403, or 503 for a rule that cannot be read): it names
+// the run's own rule to its own reader, so it leaks nothing.
 // auditRecordingRead is an operator's replay of a recording of a run someone else created, or of a run whose
 // row is gone (run_deleted).
 const auditRecordingRead = "recording.read"
@@ -391,24 +386,18 @@ func buildGuardedMaskingBody(src io.Reader, reg *secretmask.Registry, runID uuid
 	if reg == nil {
 		return src
 	}
-	// Wrapped even with no secret yet: one registered for the run while this upload waits in the store's queue,
-	// or while its body is read, is masked as well (refresh).
-	// The upload body is asciicast JSON: asciinema (which wardyn-rec execs)
-	// json-encodes each terminal-output chunk into an "o" event, so a secret containing any byte
-	// JSON escapes (newline, quote, backslash, control char) never appears
-	// verbatim in the body — and the Masker's exact-byte match would miss it.
-	// Critically that includes a MULTI-LINE SSH private key, which broker.mint()
-	// mask-registers (internal/broker/broker.go) precisely so PTY/asciicast
-	// streams mask it. secretmask.JSONEscapedVariants adds each secret's
-	// JSON-string-escaped rendering so those land masked on this path too (the
-	// same expansion the audit maskingRecorder applies to ev.Data).
-	// Residual (disclosed in THREAT-MODEL.md and secretmask.Mask): a secret SPLIT
-	// across two asciicast events by wardyn-rec's PTY read boundaries is still not
-	// caught — the `"],[t,"o","` event framing breaks the verbatim byte run,
-	// which no per-value match closes.
+	// Wrapped even with no secret yet: one registered for the run while this upload waits in the store's queue, or while its body is read, is
+	// masked as well (refresh).
+	// The upload body is asciicast JSON: asciinema (which wardyn-rec execs) json-encodes each terminal-output chunk into an "o" event, so a
+	// secret containing any byte JSON escapes (newline, quote, backslash, control char) never appears verbatim in the body, and the Masker's
+	// exact-byte match would miss it. That includes a MULTI-LINE SSH private key, which broker.mint() mask-registers precisely so
+	// PTY/asciicast streams mask it. secretmask.JSONEscapedVariants adds each secret's JSON-string-escaped rendering so those land masked on
+	// this path too. Residual (disclosed in THREAT-MODEL.md and secretmask.Mask): a secret SPLIT across two asciicast events by wardyn-rec's
+	// PTY read boundaries is still not caught, since the `"],[t,"o","` event framing breaks the verbatim byte run, which no per-value match
+	// closes.
 	//
-	// The Masker is the registry's JSON-variant one (JSONEscapedVariants of the run's snapshot), and refresh derives
-	// it again, after the bytes it masks arrived, whenever the corpus moved since this one.
+	// The Masker is the registry's JSON-variant one (JSONEscapedVariants of the run's snapshot), and refresh derives it again, after the
+	// bytes it masks arrived, whenever the corpus moved since this one.
 	mask, gen := reg.JSONVariantMaskerGen(runID)
 	r := &recordingMaskReader{src: src, guard: guard, reg: reg, runID: runID, gen: gen, mask: mask, limit: recording.MaxCastBytes}
 	r.masker = secretmask.NewMaskingWriter(&r.output, r.mask)
@@ -530,20 +519,17 @@ func (r *recordingMaskReader) fill() ([]byte, error) {
 // check. Past it the upload fails as a stale corpus does, 503, for the recorder to send again.
 const maskAdoptTries = 8
 
-// refresh makes the masker answer for a corpus read after arrived, by when every byte about to be masked had
-// arrived, and proven covered at the generation it adopts. Its order:
-//
+// refresh makes the masker answer for a corpus read after arrived, by when every byte about to be masked had arrived, and proven covered at
+// the generation it adopts. Its order:
 //  1. Fresh: a value another server committed before arrived is in the registry, and so is any erasure's drop.
 //  2. The Masker and its generation, read together under the registry's lock, so the Masker is that corpus.
-//  3. The guard, after both: its answer is read at or after that generation (Watch reads Covered again once
-//     the generation moved), so a corpus an erasure made smaller is never adopted on an answer from before.
-//  4. The generation again: had it moved, the guard may have loaded values the Masker lacks, or a drop came
-//     after it, so steps 2 to 4 run again.
+//  3. The guard, after both: its answer is read at or after that generation (Watch reads Covered again once the generation moved), so a corpus an erasure made smaller is never adopted on an answer from before.
+//  4. The generation again: had it moved, the guard may have loaded values the Masker lacks, or a drop came after it, so steps 2 to 4 run again.
 //
-// A registration that ended before arrived moved the generation before step 2. The swap keeps the bytes the
-// masker holds as they arrived, and r.held is not masked yet, so both are masked against the adopted corpus. A
-// value registered after arrived is not in any byte already masked: the run is handed a value only after it is
-// registered. It runs before anything of a batch is masked, flushed or handed on, the end of the body included.
+// A registration that ended before arrived moved the generation before step 2. The swap keeps the bytes the masker holds as they arrived, and
+// r.held is not masked yet, so both are masked against the adopted corpus. A value registered after arrived is in no byte already masked: the
+// run is handed a value only after it is registered. It runs before anything of a batch is masked, flushed or handed on, the end of the body
+// included.
 func (r *recordingMaskReader) refresh(arrived time.Time) error {
 	if !r.reg.Fresh(arrived) {
 		return errMaskStale

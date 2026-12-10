@@ -3,34 +3,18 @@
 
 package api
 
-// The control-plane half of a held git push (push_rules.require_review_paths).
-//
-// The proxy sidecar does the holding (internal/egress/proxy/push_hold.go) and
-// raises a push_content approval through handleInternalRequestApproval. What
-// lives here is what the control plane checks before that row exists:
-//
-//   - THE SHAPE. The scope is what the console renders on the push card, so a
-//     row is only written when it is one (types.PushContentScope.Validate).
-//   - WHO IT ACTS AS. The sidecar names the credential (acts_as, a grant
-//     ref); the control plane resolves it against the run's own grants and
-//     stamps acts_as_kind and acts_as_label, the principal the console shows.
-//     A raise that names a grant this run does not hold, or that carries
-//     either stamp itself, is refused.
-//   - THE RUN IS ATTENDED, or its policy holds. An unattended run's sidecar
-//     refuses a review-path push outright rather than raising
-//     (brokered:git:push-held-unattended), unless the run's effective policy
-//     says push_rules.hold_unattended "hold" (#3926). Refusing here too, by
-//     the same effective policy, means a sidecar that did not refuse, for
-//     whatever reason, still leaves no question in front of a human that the
-//     run's policy did not ask for. An effective policy that cannot be read
-//     refuses.
-//
-// Who may DECIDE one is authorizeUserDecision's, unchanged: members are kept
-// to egress_domain (and their own Azure DevOps escalations), so push_content
-// is admin-decidable only. A member approving their own run's workflow-file
-// edit is the exfiltration the rule exists to stop. A decision carries no
-// decision_scope (decide's rule 4 refuses one on this kind): the sidecar
-// treats an approval as covering exactly the commits the scope names.
+// The control-plane half of a held git push (push_rules.require_review_paths). The proxy sidecar does the holding (internal/egress/proxy/push_hold.go) and raises
+// a push_content approval through handleInternalRequestApproval. What lives here is what the control plane checks before that row exists:
+//   - THE SHAPE. The scope is what the console renders on the push card, so a row is only written when it is one (types.PushContentScope.Validate).
+//   - WHO IT ACTS AS. The sidecar names the credential (acts_as, a grant ref); the control plane resolves it against the run's own grants and stamps
+//     acts_as_kind and acts_as_label, the principal the console shows. A raise that names a grant this run does not hold, or that carries either stamp itself,
+//     is refused.
+//   - THE RUN IS ATTENDED, or its policy holds. An unattended run's sidecar refuses a review-path push outright (brokered:git:push-held-unattended) unless the
+//     effective policy says push_rules.hold_unattended "hold" (#3926). Refusing here too, by the same effective policy, means a sidecar that did not refuse
+//     still leaves no question in front of a human that the run's policy did not ask for. An effective policy that cannot be read refuses.
+// Who may DECIDE one is authorizeUserDecision's, unchanged: members are kept to egress_domain (and their own Azure DevOps escalations), so push_content is
+// admin-decidable only: a member approving their own run's workflow-file edit is the exfiltration the rule exists to stop. A decision carries no decision_scope
+// (decide's rule 4 refuses one on this kind): the sidecar treats an approval as covering exactly the commits the scope names.
 
 import (
 	"bytes"
@@ -132,18 +116,11 @@ func (s *Server) unattendedPushHoldAllowed(ctx context.Context, run types.AgentR
 	return err == nil && ok && env.PushRules != nil && env.PushRules.HoldUnattended == types.HoldUnattendedHold
 }
 
-// pushActsAs resolves acts_as ("<grant kind>:<grant id>") against the run's
-// own grants: which lane's credential the push uses, and the principal it
-// belongs to.
-//
-//   - github_token: the GitHub App installation. It belongs to nobody, so the
-//     label is the run's owner, on whose behalf the push is made.
-//   - git_pat: the run owner when the secret it names is in their own
-//     namespace (the one the broker reads first, internal/broker's ownerOf),
-//     otherwise the operator's shared secret, labelled PushActsAsOperator.
-//   - the Azure DevOps Entra lane's api_key grant (the one whose secret is the
-//     types.ADOEntraAccessTokenSecret sentinel): the person's own bearer,
-//     resolved for the run's owner, so the label is the run owner.
+// pushActsAs resolves acts_as ("<grant kind>:<grant id>") against the run's own grants: which lane's credential the push
+// uses, and the principal it belongs to.
+//   - github_token: the GitHub App installation. It belongs to nobody, so the label is the run's owner, on whose behalf the push is made.
+//   - git_pat: the run owner when the secret it names is in their own namespace (the one the broker reads first, internal/broker's ownerOf), otherwise the operator's shared secret, labelled PushActsAsOperator.
+//   - the Azure DevOps Entra lane's api_key grant (the one whose secret is the types.ADOEntraAccessTokenSecret sentinel): the person's own bearer, resolved for the run's owner, so the label is the run owner.
 //
 // ponytail: labels are principals as runs record them (AgentRun.CreatedBy);
 // resolve to a display name when a people directory exists to ask.

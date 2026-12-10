@@ -64,24 +64,15 @@ func decodePolicyRequest(w http.ResponseWriter, r *http.Request, ado adoHostsLoa
 	return req, "", ""
 }
 
-// handleListPolicies returns policies in reverse creation order, paginated by
-// ?limit=&offset= (see parseListPage).
+// handleListPolicies returns policies in reverse creation order, paginated by ?limit=&offset= (see parseListPage).
 //
-// The four policy-READ redaction sites in this file (here x2, handleGetPolicy,
-// handleGetDefaultPolicy) all pass isSecurityOperator rather than isOperator:
-// a security admin authors governance profiles against these ceilings and
-// cannot do it against a redacted copy of them. Policy WRITES stay super-only
-// at the router — a stored policy is selectable CONTENT, and a security admin
-// who could author one could pair any operator secret with egress of their
-// choosing and simply select it.
-//
-// "Available to" (capPolicy): anyone below the security tier gets only the
-// rows the launch door would let them select (capVisible), filtered BEFORE the
-// window so the page and X-Wardyn-Truncated count nothing they cannot see. The
-// security tier sees every row, redacted only of mount host paths, for the same reason: it
-// writes each policy's Available to list and cannot do it against rows it is
-// not shown. Selecting one is still capability-bounded at the door.
-//
+// The four policy-READ redaction sites in this file (here x2, handleGetPolicy, handleGetDefaultPolicy) all pass isSecurityOperator
+// rather than isOperator: a security admin authors governance profiles against these ceilings and cannot do it against a redacted
+// copy. Policy WRITES stay super-only at the router: a stored policy is selectable CONTENT, and a security admin who could author
+// one could pair any operator secret with egress of their choosing and select it. "Available to" (capPolicy): anyone below the
+// security tier gets only the rows the launch door would let them select (capVisible), filtered BEFORE the window so the page and
+// X-Wardyn-Truncated count nothing they cannot see. The security tier sees every row, redacted only of mount host paths, because it
+// writes each policy's Available to list; selecting one is still capability-bounded at the door.
 // ponytail: a filtered reader fetches every row and windows in Go, as
 // GET /integrations does; stored policies are an admin-authored handful.
 func (s *Server) handleListPolicies(w http.ResponseWriter, r *http.Request) {
@@ -134,23 +125,18 @@ func (s *Server) handleGetPolicy(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, redactPolicyForRead(p, s.specReadTierFor(r.Context())))
 }
 
-// defaultPolicyResponse is GET /policies/default's body: the resolved ceiling
-// spec, EMBEDDED so the shape every existing consumer parses is unchanged, plus
-// the name of the governance profile it came from.
+// defaultPolicyResponse is GET /policies/default's body: the resolved ceiling spec, EMBEDDED so the shape every existing
+// consumer parses is unchanged, plus the name of the governance profile it came from.
 //
-// unit_name is ADDITIVE and omitted entirely for an unassigned
-// caller. "" would be a value the console then has to special-case, while an
-// absent key already decodes as "no profile" in the TS mirror. It exists
-// because the spec alone cannot answer the question a member actually has: the
-// New Run ceiling line and the Getting Started governance row both need to name
-// WHICH profile bounds them, and the name is the only handle an admin and a
-// member share.
+// unit_name is ADDITIVE and omitted entirely for an unassigned caller: "" would be a value the console must special-case, while
+// an absent key already decodes as "no profile" in the TS mirror. It exists because the spec alone cannot answer the question a
+// member has: the New Run ceiling line and the Getting Started governance row both need to name WHICH profile bounds them, and
+// the name is the only handle an admin and a member share.
 //
-// contexts and unit_path are the policy tree's: the caller's own units (omitted for a caller no
-// ceiling binds, and for one the Default unit places who holds no live elevation, whose body stays today's) and, for a security admin only,
-// the path of the unit answered, leaf first, names only (absent for the Default unit): a member is
-// told the leaf's name and nothing of the units above it. ?run_in= answers for another of the
-// caller's units, as POST /runs' run_in does.
+// contexts and unit_path are the policy tree's: the caller's own units (omitted for a caller no ceiling binds, and for one the
+// Default unit places who holds no live elevation, whose body stays today's) and, for a security admin only, the path of the
+// unit answered, leaf first, names only (absent for the Default unit): a member is told the leaf's name and nothing of the
+// units above it. ?run_in= answers for another of the caller's units, as POST /runs' run_in does.
 type defaultPolicyResponse struct {
 	types.RunPolicySpec
 	UnitName string                 `json:"unit_name,omitempty"`
@@ -177,20 +163,15 @@ type defaultPolicyContext struct {
 	Home     bool      `json:"home"`
 }
 
-// handleGetDefaultPolicy returns THE CALLER'S ceiling — the spec a run created
-// without a policy_id gets, and (per composer.Clamp / inline_policy.go) the
-// same ceiling their inline policy is clamped against. Previously
-// unexposed by UI, CLI or API — policies.tsx's own comment said so.
-// Member-reachable like the other policy reads (routes.go), since members are
-// the ones actually clamped by it.
+// handleGetDefaultPolicy returns THE CALLER'S ceiling: the spec a run created without a policy_id gets, and (per
+// composer.Clamp / inline_policy.go) the same ceiling their inline policy is clamped against. Member-reachable like the
+// other policy reads (routes.go), since members are the ones clamped by it.
 //
-// ROUTED through effectiveCeiling, and this endpoint is a good part of why the
-// resolver is safe to have at all. Its own documentation defines it as "the
-// ceiling a member is clamped against", so the moment ceilings became
-// per-principal, answering with Config.DefaultPolicy made it a lie for exactly
-// the members under a profile. It is also what makes user-over-group precedence
-// defensible: the REAL ceiling is readable by the person it binds, rather than
-// being an inference only an admin can make.
+// ROUTED through effectiveCeiling, and this endpoint is part of why the resolver is safe to have at all. Its own
+// documentation defines it as "the ceiling a member is clamped against", so once ceilings became per-principal,
+// answering with Config.DefaultPolicy would be a lie for exactly the members under a profile. It is also what makes
+// user-over-group precedence defensible: the REAL ceiling is readable by the person it binds, rather than being an
+// inference only an admin can make.
 func (s *Server) handleGetDefaultPolicy(w http.ResponseWriter, r *http.Request) {
 	runIn, err := s.runInFromRequest(r.Context(), createRunRequest{RunIn: r.URL.Query().Get("run_in")})
 	ctx := withContextChoice(r.Context(), contextChoice{RunIn: runIn})

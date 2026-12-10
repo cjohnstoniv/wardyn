@@ -72,23 +72,16 @@ func (s *Server) handleUpsertUserDriveGrant(w http.ResponseWriter, r *http.Reque
 		writeErrorReason(w, code, reason, msg)
 		return
 	}
-	// The group subject, held to the SAME rule as the other two tables written
-	// against one (validateCapabilityGrant, validateGovernanceMembership). It is
-	// applied HERE rather than inside types.ValidateUserDriveGrant because
-	// internal/types must not import internal/auth/oidc, and a hand-copied
-	// second spelling of the snapshot rule is exactly the drift these three
-	// boundaries keep having.
+	// The group subject, held to the SAME rule as the other two tables written against one (validateCapabilityGrant,
+	// validateGovernanceMembership). It is applied HERE rather than inside types.ValidateUserDriveGrant because internal/types must not
+	// import internal/auth/oidc, and a hand-copied second spelling of the snapshot rule is the drift these boundaries keep having.
 	//
-	// Two failures, and the second is the worse one. A group name the snapshot
-	// can never carry — "équipe-fr", "инженеры" — was stored verbatim and
-	// matched nobody: an allocation an admin can see on the allocations screen
-	// that no member will ever mount. And ValidateUserDriveGrant's plain
-	// strings.ToLower FOLD-ESCALATES: U+212A KELVIN SIGN folds to ASCII 'k' and
-	// U+0130 to ASCII 'i', so "Kubernetes-admins" (crafted K) was stored as
-	// "kubernetes-admins" and "İnfra" as "infra" — binding a drive, with its
-	// size and writability, to a REAL group the operator never named. That is a
-	// widening, not an inert row, and it is why the guard has to precede the
-	// fold rather than follow it (which is what CanonicalGroupSubject does).
+	// Two failures, and the second is the worse. A group name the snapshot can never carry ("équipe-fr", "инженеры") was stored verbatim
+	// and matched nobody: an allocation an admin can see that no member will ever mount. And ValidateUserDriveGrant's plain
+	// strings.ToLower FOLD-ESCALATES: U+212A KELVIN SIGN folds to ASCII 'k' and U+0130 to ASCII 'i', so "Kubernetes-admins" (crafted K)
+	// was stored as "kubernetes-admins" and "İnfra" as "infra", binding a drive, with its size and writability, to a REAL group the
+	// operator never named. That is a widening, not an inert row, which is why the guard has to precede the fold rather than follow it
+	// (as CanonicalGroupSubject does).
 	if g.SubjectType == types.CapabilitySubjectGroup {
 		subject, ok := types.CanonicalGroupSubject(req.Subject)
 		if !ok {
@@ -100,30 +93,16 @@ func (s *Server) handleUpsertUserDriveGrant(w http.ResponseWriter, r *http.Reque
 	if !s.userTypeSubjectExists(w, r, g.SubjectType, g.Subject) || !s.teamDriveGrantAllowed(w, r, g) {
 		return
 	}
-	// The backend-aware home check, run at the moment the admin types it rather
-	// than at every launch afterwards.
+	// The backend-aware home check, run when the admin types the override rather than at every launch afterwards.
 	//
-	// types.ValidateUserDriveGrant holds only the grant ROW, so it cannot see
-	// which substrate the drive it points at lands on, and it applies the DOCKER
-	// segment rule as the looser of the two (its own comment says so). A k8s
-	// backend enforces DNS-1123: no `_`, no trailing `-` or `.`. So
-	// home_override="bob_smith" on a k8s_pvc drive was accepted 201 with a
-	// drive.grant.write audit row, and then EVERY launch by that member resolved
-	// errDriveUnmountable and answered 422 while /me reported
-	// user_drive_unavailable="unmountable" — the admin's only signal was a
-	// member complaining.
-	//
-	// The system already knows the backend here; it just was not asked. Asked
-	// now, through the resolver's OWN predicate (types.DriveHomeName), so the
-	// write boundary and the resolve boundary cannot answer differently — a
-	// second copy of the rule is how they diverged in the first place.
-	//
-	// The subject is irrelevant and passed empty deliberately: DriveHomeName
-	// SHORT-CIRCUITS on a non-empty override, checking it and returning before
-	// any template or subject is read.
-	//
-	// The read also gives the 404 arm below a REASON rather than a dependency on
-	// the FK: an unknown drive_id is now named here.
+	// types.ValidateUserDriveGrant holds only the grant ROW, so it cannot see which substrate the drive lands on, and it applies the
+	// DOCKER segment rule as the looser of the two. A k8s backend enforces DNS-1123: no `_`, no trailing `-` or `.`. So
+	// home_override="bob_smith" on a k8s_pvc drive was accepted 201 with a drive.grant.write audit row, and then EVERY launch by that
+	// member resolved errDriveUnmountable and answered 422 while /me reported user_drive_unavailable="unmountable". The check asks
+	// through the resolver's OWN predicate (types.DriveHomeName), so the write boundary and the resolve boundary cannot answer
+	// differently. The subject is passed empty deliberately: DriveHomeName SHORT-CIRCUITS on a non-empty override, returning before any
+	// template or subject is read. The read also gives the 404 arm below a REASON: an unknown drive_id is named here rather than left to
+	// the FK.
 	if strings.TrimSpace(g.HomeOverride) != "" {
 		d, derr := s.cfg.Store.GetUserDrive(r.Context(), g.DriveID)
 		if notFoundIf(w, derr, "user drive", reasonUserDriveNotFound) {
