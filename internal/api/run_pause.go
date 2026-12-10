@@ -80,8 +80,8 @@ type pauseClocks struct {
 	probes    map[uuid.UUID]*probeState
 	diskRoot  map[uuid.UUID]diskRootSample
 	denied    map[uuid.UUID]time.Time // the pause a refused resume already audited (firstDenial)
-	// When pruneStale last swept presence, activity and diskRoot.
-	presenceSwept, activitySwept, diskRootSwept time.Time
+	// When pruneStale last swept presence, activity, diskRoot and thawRetry.
+	presenceSwept, activitySwept, diskRootSwept, thawRetrySwept time.Time
 }
 
 // thawRetryFloor is the first wait before an input retries a thaw that failed;
@@ -120,9 +120,12 @@ func (c *pauseClocks) thawGate(id uuid.UUID, now time.Time) (pending, hold bool)
 func (c *pauseClocks) thawFailed(id uuid.UUID, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.thawRetry == nil || len(c.thawRetry) >= 4096 {
+	if c.thawRetry == nil {
 		c.thawRetry = map[uuid.UUID]thawBackoff{}
 	}
+	// A backoff due more than presenceStampEvery ago has no input waiting on it, and its run's stamp is due
+	// again too, so dropping it changes no answer but the wait restarting at its floor.
+	pruneStale(c.thawRetry, func(b thawBackoff) time.Time { return b.next }, presenceStampEvery, now, &c.thawRetrySwept)
 	wait := thawRetryFloor
 	if b, ok := c.thawRetry[id]; ok {
 		wait = min(b.wait*2, presenceStampEvery)
