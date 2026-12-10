@@ -719,34 +719,43 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 	e.CustomComponentOpen = !componentDenied && (!enf[capFeature] || componentAllowed)
 	// Only the defaults row asks about policies, units and restrictions, and it shows only with a boot record.
 	if _, versioned := s.cfg.Store.(store.DeploymentVersionStore); versioned {
-		policies, err := s.cfg.Store.ListPolicies(ctx)
-		if err != nil {
-			return fail("list policies", err)
-		}
-		units, err := s.unitRowsForWrite(ctx)
-		if err != nil {
-			return fail("list governance units", err)
-		}
-		var restrictions []types.Restriction
-		if rs, ok := s.cfg.Store.(store.RestrictionStore); ok {
-			if restrictions, err = rs.ListRestrictions(ctx); err != nil {
-				return fail("list restrictions", err)
-			}
-		}
-		e.SecretPatternPolicies = secretPatternsOn(s.cfg.DefaultPolicy.LLMInspection) ||
-			slices.ContainsFunc(policies, func(p types.RunPolicy) bool { return secretPatternsOn(p.Spec.LLMInspection) })
-		for _, u := range units {
-			e.SecretPatternPolicies = e.SecretPatternPolicies || secretPatternsOn(u.Ceiling.LLMInspection) ||
-				(u.Overlay != nil && secretPatternsOn(u.Overlay.LLMInspection))
-		}
-		for _, r := range restrictions {
-			e.UnheldReviewPaths = e.UnheldReviewPaths || overlayUnheldReviewPaths(r.Spec.PushRules)
+		if what, err := s.policyEstate(ctx, &e); err != nil {
+			return fail(what, err)
 		}
 	}
 	if e.BedrockSigV4Lane, e.AWSCLISigV4Lane, err = s.awsSigV4Lanes(ctx, site); err != nil {
 		return fail("list organisation components", err)
 	}
 	return e, true
+}
+
+// policyEstate sets the estate fields that policies, units and restrictions decide. A failed read
+// returns what it was reading and its error.
+func (s *Server) policyEstate(ctx context.Context, e *upgradeEstate) (string, error) {
+	policies, err := s.cfg.Store.ListPolicies(ctx)
+	if err != nil {
+		return "list policies", err
+	}
+	units, err := s.unitRowsForWrite(ctx)
+	if err != nil {
+		return "list governance units", err
+	}
+	var restrictions []types.Restriction
+	if rs, ok := s.cfg.Store.(store.RestrictionStore); ok {
+		if restrictions, err = rs.ListRestrictions(ctx); err != nil {
+			return "list restrictions", err
+		}
+	}
+	e.SecretPatternPolicies = secretPatternsOn(s.cfg.DefaultPolicy.LLMInspection) ||
+		slices.ContainsFunc(policies, func(p types.RunPolicy) bool { return secretPatternsOn(p.Spec.LLMInspection) })
+	for _, u := range units {
+		e.SecretPatternPolicies = e.SecretPatternPolicies || secretPatternsOn(u.Ceiling.LLMInspection) ||
+			(u.Overlay != nil && secretPatternsOn(u.Overlay.LLMInspection))
+	}
+	for _, r := range restrictions {
+		e.UnheldReviewPaths = e.UnheldReviewPaths || overlayUnheldReviewPaths(r.Spec.PushRules)
+	}
+	return "", nil
 }
 
 // awsSigV4Lanes reports whether an enabled bedrock_sso provider, and an organisation AWS CLI row,
