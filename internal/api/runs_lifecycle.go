@@ -749,7 +749,7 @@ func (s *Server) claimKillTransitionWith(ctx context.Context, run types.AgentRun
 // Takes ctx AS GIVEN; the CALLER detaches and bounds it (see killRunCascade): past
 // the CAS a cancelled context strands a KILLED row with a live identity and no
 // run.kill row (sweepOrphanedSandboxes in reconcile.go revisits it but revokes
-// nothing). queuedOK: a sandbox kill queued for an offline runner
+// nothing; refuseTerminalRun shuts every /internal door to that token meanwhile). queuedOK: a sandbox kill queued for an offline runner
 // (runner.ErrPendingOnRunner) is a clean teardown, not a failed step; the login
 // supersede still reads it as one.
 func (s *Server) killTeardownTail(ctx context.Context, run types.AgentRun, killerType types.ActorType, killer string, extra map[string]any, queuedOK bool) map[string]any {
