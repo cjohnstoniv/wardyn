@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -89,6 +90,17 @@ type upgradeEstate struct {
 	// layers alone, and a unit's review paths were already in the run's rules at its first dispatch. Both are read
 	// only where the defaults row can show (a store that keeps a boot record).
 	SecretPatternPolicies, UnheldReviewPaths bool
+	// VMRunners counts claimed runners that report a Linux, Windows or macOS virtual machine offer to this process.
+	// IgnoreVMBoundary: WARDYN_CONFINEMENT_IGNORE_VM_BOUNDARY holds a VM run to its runner's container classes.
+	VMRunners        int
+	IgnoreVMBoundary bool
+	// ToolEnvComponent: an organisation component's plain config sets one of the tool variables dispatch also sets
+	// (toolEnvNames).
+	ToolEnvComponent bool
+	// ServiceTokenWarn: the expiry sweep writes a service token's expiring row (WARDYN_SERVICE_TOKEN_EXPIRY_WARN_DAYS is above 0).
+	ServiceTokenWarn bool
+	// SSHTickets: WARDYN_SSH_TICKETS lets a person reach a run over the SSH gateway with a ticket.
+	SSHTickets bool
 }
 
 // defaultChange is one registry entry.
@@ -452,6 +464,99 @@ var defaultChanges = []defaultChange{
 			return e.UnheldReviewPaths
 		},
 	},
+	{
+		Release: "0.11.2-rc.1", Name: "vm_run_meets_cc3_floor",
+		Changed: "A virtual machine run meets a CC3 confinement floor or request with its own VM boundary: a macOS VM run on a Mac runner is no " +
+			"longer refused for one, and the run is recorded CC3. The runner is still asked to accept it at the strongest class it offers, which " +
+			"routes the run and does not change the VM's isolation.",
+		Old: "Set confinement_floors.ignore_vm_boundary in the governance profile, or WARDYN_CONFINEMENT_IGNORE_VM_BOUNDARY " +
+			"(chart runner.ignoreVMBoundary), to hold a VM run to its runner's container classes as before. A 0.11.1 server ignores " +
+			"ignore_vm_boundary in a stored profile, and saving the profile there drops it: set it again after upgrading back.",
+		Applies: func(e upgradeEstate) bool { return e.VMRunners > 0 && !e.IgnoreVMBoundary },
+		MayApply: func(e upgradeEstate) string {
+			if e.UnreportedRunners > 0 && !e.IgnoreVMBoundary {
+				return vmUnreportedRunnerNote
+			}
+			return ""
+		},
+	},
+	{
+		Release: "0.11.2-rc.1", Name: "run_state_paused",
+		Changed: "A paused run reads state PAUSED on GET /runs/{id} and GET /runs as soon as the pause has answered. The run is still stored " +
+			"as RUNNING, and paused_at and paused_reason still carry the pause.",
+		Old:     "None: read paused_at, or paused_reason, to tell a paused run from a running one, as before.",
+		Applies: func(upgradeEstate) bool { return true },
+	},
+	{
+		Release: "0.11.2-rc.1", Name: "component_tool_env_replaces",
+		Changed: "An organisation component's plain config replaces GOTMPDIR, GOCACHE and GOMODCACHE where dispatch set them, and puts its " +
+			"MAVEN_OPTS and GRADLE_OPTS options before dispatch's, so Wardyn's JVM proxy properties still win a conflict. The full agent image's " +
+			"login profile now keeps a Go cache path already set, so the three paths need the refreshed image; an older image's login shell " +
+			"still resets them.",
+		Old:     "Take the variable out of the component's config to keep dispatch's value.",
+		Applies: func(e upgradeEstate) bool { return e.ToolEnvComponent },
+	},
+	{
+		Release: "0.11.2-rc.1", Name: "ssh_print_proxy_form",
+		Changed: "With SSH tickets on, wardyn run ssh --print and --config show the wardyn run ssh-proxy form the connection itself uses, " +
+			"instead of the key form. --json and --key are unchanged.",
+		Old:     "None: pass --key to print the key form.",
+		Applies: func(e upgradeEstate) bool { return e.SSHTickets },
+	},
+	{
+		Release: "0.11.2-rc.2", Name: "k8s_class_canary_withdraws",
+		Changed: "On Kubernetes, a confinement class the NetworkPolicy canary does not prove is withdrawn: it is no longer offered, and a create of it " +
+			"is refused with the class and the reason, while the other classes keep starting. A create of a class not yet checked waits for its " +
+			"first check. Only the general canary still refuses boot.",
+		Old:     "None: fix what the canary reports for the class (the setup status row names it), and the class is offered again.",
+		Applies: func(e upgradeEstate) bool { return e.K8sExecutor || e.K8sRunners > 0 },
+		MayApply: func(e upgradeEstate) string {
+			if e.UnreportedRunners > 0 {
+				return k8sUnreportedRunnerNote
+			}
+			return ""
+		},
+	},
+	{
+		Release: "0.11.2-rc.2", Name: "service_token_expiring_audit",
+		Changed: "A service identity's API token gets one service_identity.token.expiring audit row 14 days before it expires, written once per " +
+			"token by an hourly sweep on the sweeper leader. No notice is sent unless a channel sets service_token_expiring.",
+		Old:     "Set WARDYN_SERVICE_TOKEN_EXPIRY_WARN_DAYS=0 (flag -service-token-expiry-warn-days) to turn it off.",
+		Applies: func(e upgradeEstate) bool { return e.ServiceTokenWarn },
+	},
+}
+
+// vmUnreportedRunnerNote opens the VM entry when only a runner that has not reported here may offer virtual machines.
+const vmUnreportedRunnerNote = "At least one claimed runner has not reported to this server (it may be offline, or connected to another replica), " +
+	"so whether it offers virtual machines is unknown here; if this runner does, the following applies to its VM runs."
+
+// toolEnvNames are the variables the 0.11.2 change lets an organisation component's plain config set over dispatch's value.
+var toolEnvNames = []string{"GOTMPDIR", "GOCACHE", "GOMODCACHE", "MAVEN_OPTS", "GRADLE_OPTS"}
+
+// serviceTokenWarnOn reports whether WARDYN_SERVICE_TOKEN_EXPIRY_WARN_DAYS leaves the expiry sweep on: unset is the default
+// of 14 days, and boot refuses a value that is not a whole number. The flag form of the setting is not seen here.
+func serviceTokenWarnOn() bool {
+	v := strings.TrimSpace(os.Getenv("WARDYN_SERVICE_TOKEN_EXPIRY_WARN_DAYS"))
+	if v == "" {
+		return true
+	}
+	n, err := strconv.Atoi(v)
+	return err != nil || n > 0
+}
+
+// toolEnvComponent reports whether an organisation component's plain config names a variable of toolEnvNames.
+func (s *Server) toolEnvComponent(ctx context.Context) (bool, error) {
+	cs, ok := s.cfg.Store.(store.ComponentStore)
+	if !ok {
+		return false, nil
+	}
+	rows, err := cs.ListComponents(ctx, "")
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(rows, func(c types.Component) bool {
+		return c.Owner == "" && slices.ContainsFunc(toolEnvNames, func(n string) bool { _, set := c.Definition.Config[n]; return set })
+	}), nil
 }
 
 // secretPatternsOn reports whether li runs the secret-pattern catalog.
@@ -639,11 +744,14 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 		EnvSecretPlaceholders: s.cfg.EnvSecretPlaceholders, FileSecretPlaceholders: s.cfg.FileSecretPlaceholders,
 		RunnerSecretPlaceholders: s.cfg.RunnerSecretPlaceholders,
 		GitPATBrokerOff:          s.cfg.DisableGitPATBroker, RefuseGitPATBrokerOff: s.cfg.RefuseGitPATBrokerOff,
-		UIGatewayOn:  s.uiGatewayEnabled(),
-		ModelUsageOn: !s.cfg.ModelUsageOff,
-		RunUsageOn:   s.usageOn(),
-		OTLPSpans:    s.cfg.TraceSpans,
-		SSHGatewayOn: s.cfg.SSHListenAddr != "" && len(s.cfg.SSHHostKey) > 0,
+		UIGatewayOn:      s.uiGatewayEnabled(),
+		ModelUsageOn:     !s.cfg.ModelUsageOff,
+		RunUsageOn:       s.usageOn(),
+		OTLPSpans:        s.cfg.TraceSpans,
+		SSHGatewayOn:     s.cfg.SSHListenAddr != "" && len(s.cfg.SSHHostKey) > 0,
+		IgnoreVMBoundary: s.cfg.IgnoreVMBoundary,
+		ServiceTokenWarn: serviceTokenWarnOn(),
+		SSHTickets:       s.cfg.SSHTickets,
 	}
 	// The k8s driver reads WARDYN_K8S_RUN_SERVICE when it registers, and boot exits on a value that is
 	// not a boolean; it is read here only where that driver is this server's executor.
@@ -706,6 +814,9 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 	if e.BedrockSigV4Lane, e.AWSCLISigV4Lane, err = s.awsSigV4Lanes(ctx, site); err != nil {
 		return fail("list organisation components", err)
 	}
+	if e.ToolEnvComponent, err = s.toolEnvComponent(ctx); err != nil {
+		return fail("list organisation components", err)
+	}
 	return e, true
 }
 
@@ -728,6 +839,8 @@ func (s *Server) runnerEstate(ctx context.Context, e *upgradeEstate) error {
 			e.UnreportedRunners++
 		} else if caps.EndsUnkept {
 			e.K8sRunners++
+		} else if caps.LinuxVM != nil || caps.WindowsVM != nil || caps.MacOSVM != nil {
+			e.VMRunners++
 		}
 		if runner.ReleaseAtLeast(r.Version, "0.11.0-rc.11") && !runner.ReleaseAtLeast(r.Version, "0.11.0-rc.12") {
 			e.ClaimedRC11Runners++

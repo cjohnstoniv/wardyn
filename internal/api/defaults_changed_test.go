@@ -139,6 +139,14 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 		},
 		"ssh_gateway_no_group14_sha1": {on: upgradeEstate{SSHGatewayOn: true}, off: upgradeEstate{}},
 		"revived_task_unattended":     {on: upgradeEstate{UnheldReviewPaths: true}, off: upgradeEstate{}},
+		"vm_run_meets_cc3_floor": {
+			on:  upgradeEstate{VMRunners: 1},
+			off: upgradeEstate{VMRunners: 1, IgnoreVMBoundary: true},
+		},
+		"component_tool_env_replaces":  {on: upgradeEstate{ToolEnvComponent: true}, off: upgradeEstate{}},
+		"ssh_print_proxy_form":         {on: upgradeEstate{SSHTickets: true}, off: upgradeEstate{}},
+		"k8s_class_canary_withdraws":   {on: upgradeEstate{K8sRunners: 1}, off: upgradeEstate{UnreportedRunners: 1}},
+		"service_token_expiring_audit": {on: upgradeEstate{ServiceTokenWarn: true}, off: upgradeEstate{}},
 		"redirect_url_parts_refused": {
 			on:  upgradeEstate{Site: redirectTo("https://ci@npm.corp/")},
 			off: upgradeEstate{Site: redirectTo("https://npm.corp/")},
@@ -146,7 +154,7 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 	}
 	// Entries whose change reaches every deployment: no configuration keeps the old behaviour.
 	everywhere := map[string]bool{"maven_proxy_settings": true, "prefixed_token_fields": true, "hybrid_key_exchange_links": true,
-		"git_author_from_config": true}
+		"git_author_from_config": true, "run_state_paused": true}
 	for _, d := range defaultChanges {
 		if d.Changed == "" || d.Old == "" || !releaseNewer(d.Release, "0.8.8") {
 			t.Errorf("%s: entry incomplete or before the registry's window: %+v", d.Name, d)
@@ -807,8 +815,8 @@ func TestDefaultsChangedRow_AWSLanesDispatchWouldReSign(t *testing.T) {
 		if got := rowShows(rowDetail(t, c.cfg, c.site), "aws_sigv4_at_proxy"); got != c.want {
 			t.Errorf("%s: aws_sigv4_at_proxy shown = %v, want %v", c.name, got, c.want)
 		}
-		if len(f.owners) != c.reads || slices.ContainsFunc(f.owners, func(o string) bool { return o != "" }) {
-			t.Errorf("%s: component reads for owners %q, want %d of the organisation's", c.name, f.owners, c.reads)
+		if len(f.owners) != c.reads+1 || slices.ContainsFunc(f.owners, func(o string) bool { return o != "" }) {
+			t.Errorf("%s: component reads for owners %q, want %d of the organisation's, and one more for the tool-variable entry", c.name, f.owners, c.reads)
 		}
 	}
 }
@@ -913,6 +921,43 @@ func TestUpgradeEstate_SSHGatewayOn(t *testing.T) {
 	}
 }
 
+// The 0.11.2 entries read their own estate fields: a runner that reports a VM offer, an organisation component's tool variables,
+// the SSH ticket switch and the expiry warning switch.
+func TestUpgradeEstate_ElevenTwoFields(t *testing.T) {
+	mac, linux, plain, silent := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	comp := func(owner string, cfg map[string]string) types.Component {
+		return types.Component{ID: uuid.New(), Owner: owner, Name: "c", Definition: types.ComponentDefinition{Hosts: []string{"a.example"}, Config: cfg}}
+	}
+	for _, c := range []struct {
+		name    string
+		rows    []types.Component
+		env     string
+		wantEnv bool
+		warn    bool
+	}{
+		{"organisation GOCACHE", []types.Component{comp("", map[string]string{"GOCACHE": "/x"})}, "", true, true},
+		{"organisation MAVEN_OPTS", []types.Component{comp("", map[string]string{"MAVEN_OPTS": "-Xmx1g"})}, "0", true, false},
+		{"a person's GOCACHE", []types.Component{comp("alice", map[string]string{"GOCACHE": "/x"})}, "30", false, true},
+		{"an organisation's other variable", []types.Component{comp("", map[string]string{"FOO": "1"})}, "bad", false, true},
+		{"no component", nil, "", false, true},
+	} {
+		t.Setenv("WARDYN_SERVICE_TOKEN_EXPIRY_WARN_DAYS", c.env)
+		f := &upgradeComponentsFake{upgradeFake: &upgradeFake{restricted: map[string]map[string]bool{},
+			runners: []types.Runner{{ID: mac, State: types.RunnerClaimed}, {ID: linux, State: types.RunnerClaimed},
+				{ID: plain, State: types.RunnerClaimed}, {ID: silent, State: types.RunnerClaimed}, {ID: uuid.New(), State: types.RunnerRevoked}}}, rows: c.rows}
+		s := &Server{cfg: Config{Store: f, SSHTickets: true, IgnoreVMBoundary: true}}
+		seedRunnerCaps(t, s, mac, runnerwire.Caps{MacOSVM: &runnerwire.MacVMCaps{}})
+		seedRunnerCaps(t, s, linux, runnerwire.Caps{LinuxVM: &runnerwire.VMCaps{}})
+		seedRunnerCaps(t, s, plain, runnerwire.Caps{})
+		e, ok := s.upgradeEstate(context.Background(), types.SiteConfig{})
+		if !ok || e.ToolEnvComponent != c.wantEnv || e.ServiceTokenWarn != c.warn || e.VMRunners != 2 || e.UnreportedRunners != 1 ||
+			!e.SSHTickets || !e.IgnoreVMBoundary {
+			t.Errorf("%s: ok=%v ToolEnvComponent=%v ServiceTokenWarn=%v VMRunners=%d UnreportedRunners=%d SSHTickets=%v IgnoreVMBoundary=%v",
+				c.name, ok, e.ToolEnvComponent, e.ServiceTokenWarn, e.VMRunners, e.UnreportedRunners, e.SSHTickets, e.IgnoreVMBoundary)
+		}
+	}
+}
+
 // From 0.11.0-rc.13 on, the registry and the CHANGELOG move together: every entry names a release whose section, in
 // CHANGELOG.md or in docs/releases once its minor line moves there, has a "Defaults changed by this upgrade" part, and
 // no release keeps fewer entries than were mapped from that part.
@@ -945,7 +990,7 @@ func TestDefaultChanges_MatchTheChangelog(t *testing.T) {
 			t.Errorf("%s names %s, whose CHANGELOG section is missing (%v) or has no Defaults changed by this upgrade part", d.Name, d.Release, !ok)
 		}
 	}
-	for release, mapped := range map[string]int{"0.11.0-rc.13": 7, "0.11.0-rc.14": 1, "0.11.1": 1} {
+	for release, mapped := range map[string]int{"0.11.0-rc.13": 7, "0.11.0-rc.14": 1, "0.11.1": 1, "0.11.2-rc.1": 4, "0.11.2-rc.2": 2} {
 		if count[release] < mapped {
 			t.Errorf("%s has %d registry entries, want at least the %d mapped from its CHANGELOG section", release, count[release], mapped)
 		}
