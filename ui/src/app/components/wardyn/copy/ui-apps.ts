@@ -43,7 +43,7 @@ export const UI_APPS_LAUNCHER_MISSING_PREFIX = "no UI launcher in this image:";
 export const POLICY_UI_APPS = {
   label: "UI apps",
   none: "None declared",
-  value: (app: string, port: number, path: string) => `${app} → localhost:${port}${path}`,
+  value: (app: string, port: number, path: string, desktop = false) => `${app}${desktop ? " (desktop)" : ""} → localhost:${port}${path}`,
 } as const;
 
 

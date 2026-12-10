@@ -714,3 +714,28 @@ describe("PoliciesScreen: Azure DevOps capability lock follows the person's own 
     expect(screen.getByRole("checkbox", { name: /^Read code/ })).toBeEnabled();
   });
 });
+
+describe("PoliciesScreen — the UI apps row names a desktop app", () => {
+  beforeEach(() => {
+    listPoliciesMock.mockReset();
+    listPoliciesMock.mockResolvedValue([
+      policy({
+        spec: {
+          ...policy().spec,
+          ui_apps: [
+            { name: "desk", port: 6080, kind: "desktop" },
+            { name: "editor", port: 8080 },
+          ],
+        },
+      }),
+    ]);
+  });
+
+  it("marks an app of kind desktop whatever its name, and leaves another app as it was", async () => {
+    render(<PoliciesScreen />);
+    fireEvent.click(await screen.findByText("payments-strict"));
+    const sheet = await screen.findByRole("dialog");
+    const row = within(sheet).getAllByText("UI apps").find((el) => el.className === "label-eyebrow");
+    expect(row?.nextElementSibling).toHaveTextContent("desk (desktop) → localhost:6080/, editor → localhost:8080/");
+  });
+});

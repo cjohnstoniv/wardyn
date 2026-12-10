@@ -9,7 +9,7 @@
 // this only hides buttons from someone who could not use them.
 import * as React from "react";
 import { ChevronDown } from "lucide-react";
-import type { ApprovalRequest, RunDetail } from "../../lib/types";
+import { isDesktopApp, type ApprovalRequest, type RunDetail } from "../../lib/types";
 import { isMacOSVM, isVMKind } from "../../lib/types/machine-kind";
 import { approvals as approvalsApi } from "../../lib/api/approvals";
 import { isAlreadyDecided } from "../../lib/api/core";
@@ -42,7 +42,7 @@ function macDesktopViewOnly(run: RunDetail): boolean {
  * decider): its declared desktop, or a VM run's built-in desktop unless that is view only, else its terminal.
  */
 export function surfaceOf(run: RunDetail): TakeoverSurface {
-  if ((run.ui_apps ?? []).some((a) => a.name === "novnc")) return "desktop";
+  if ((run.ui_apps ?? []).some(isDesktopApp)) return "desktop";
   return isVMKind(run.machine_kind) && !macDesktopViewOnly(run) ? "desktop" : "terminal";
 }
 
@@ -138,8 +138,8 @@ export function NeedsYouBanner({
   const openDesktop = async (tab: Window | null) => {
     try {
       const h = await healthApi.health();
-      const declared = (run.ui_apps ?? []).some((a) => a.name === "novnc");
-      await enterUIApp(run.id, declared ? "novnc" : DESKTOP_APP.name, h.ui_sandbox ?? null, tab ? { tab } : {});
+      const declared = (run.ui_apps ?? []).find(isDesktopApp);
+      await enterUIApp(run.id, declared?.name ?? DESKTOP_APP.name, h.ui_sandbox ?? null, tab ? { tab } : {});
     } catch (err) {
       tab?.close();
       toast.error(NEEDS_YOU.failed.openDesktop, { description: getErrorMessage(err) });
