@@ -47,6 +47,7 @@ type adoGitHarness struct {
 	work   string
 	runID  uuid.UUID
 	proxy  string // the proxy listener's URL, as WARDYN_PROXY_URL
+	srv    *httptest.Server
 	sink   *bytes.Buffer
 	logs   *bytes.Buffer
 }
@@ -125,7 +126,7 @@ func newADOGitHarnessFront(t *testing.T, setup func(p *Proxy, token string), fro
 	srv := httptest.NewServer(p)
 	t.Cleanup(srv.Close)
 
-	h := &adoGitHarness{p: p, fake: fake, bearer: token, bare: bare, home: t.TempDir(), work: t.TempDir(), runID: runID, proxy: srv.URL, sink: sink, logs: logs}
+	h := &adoGitHarness{p: p, fake: fake, bearer: token, bare: bare, home: t.TempDir(), work: t.TempDir(), runID: runID, proxy: srv.URL, srv: srv, sink: sink, logs: logs}
 	// The REAL rewrite: agent-run-lib.sh's configure_git_pat_broker_insteadof,
 	// fed exactly what dispatch writes.
 	_, self, _, _ := runtime.Caller(0)
@@ -202,6 +203,9 @@ func (h *adoGitHarness) runBranch() string { return "wardyn/" + h.runID.String()
 // finish flushes the decision sink and asserts the bearer is in no log line.
 func (h *adoGitHarness) finish(t *testing.T) string {
 	t.Helper()
+	// A handler can still be in its deferred end-of-transfer decision after git has exited (a push that ends
+	// in an error status), so wait for every in-flight request before reading what they wrote.
+	h.srv.Close()
 	_ = h.p.sink.close(context.Background())
 	for name, s := range map[string]string{"decision log": h.sink.String(), "slog": h.logs.String()} {
 		if strings.Contains(s, h.bearer) {
