@@ -103,7 +103,6 @@ describe("PolicySummary — plain names for every key", () => {
     expect(screen.queryByRole("heading", { name: POLICY_DOCUMENT.OTHER_SETTINGS })).toBeNull();
   });
 
-
   it("marks a desktop app declared by kind, and leaves an app of no kind unmarked", () => {
     const apps = [{ name: "desk", port: 6080, path: "/", kind: "desktop" }, { name: "web", port: 3000, path: "/app" }];
     render(<PolicySummary spec={{ ui_apps: apps } as unknown as RunPolicySpec} />);
@@ -111,6 +110,7 @@ describe("PolicySummary — plain names for every key", () => {
     expect(row("Apps", "UI apps")).toHaveTextContent("web → localhost:3000/app");
     expect(row("Apps", "UI apps")).not.toHaveTextContent("web (desktop)");
   });
+
   it("an unknown key shows under its raw name in Other settings, never hidden", () => {
     render(<PolicySummary spec={{ allowed_domains: [], future_knob: { level: 2 } } as unknown as RunPolicySpec} />);
     expect(row(POLICY_DOCUMENT.OTHER_SETTINGS, "future_knob")).toHaveTextContent('{"level":2}');

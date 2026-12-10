@@ -370,5 +370,19 @@ describe("NeedsYouBanner", () => {
       await waitFor(() => expect(enterUIApp).toHaveBeenCalledTimes(1));
       expect(enterUIApp.mock.calls[0][1]).toBe("__desktop");
     });
+
+    it("Take over enters novnc before a desktop app declared under another name, and the first of two declared desktops", async () => {
+      api.takeOver.mockResolvedValue({ ...request({ state: "APPROVED", takeover_holder: "dev-sub" }), surface: "desktop" });
+      mount([request()], { ...run, ui_apps: [{ name: "desk", port: 6080, kind: "desktop" }, { name: "novnc", port: 6081 }] } as unknown as RunDetail);
+      await userEvent.click(screen.getByRole("button", { name: NEEDS_YOU.banner.takeOver }));
+      await waitFor(() => expect(enterUIApp).toHaveBeenCalledTimes(1));
+      expect(enterUIApp.mock.calls[0][1]).toBe("novnc");
+      cleanup();
+      enterUIApp.mockClear();
+      mount([request()], { ...run, ui_apps: [{ name: "first", port: 6080, kind: "desktop" }, { name: "second", port: 6081, kind: "desktop" }] } as unknown as RunDetail);
+      await userEvent.click(screen.getByRole("button", { name: NEEDS_YOU.banner.takeOver }));
+      await waitFor(() => expect(enterUIApp).toHaveBeenCalledTimes(1));
+      expect(enterUIApp.mock.calls[0][1]).toBe("first");
+    });
   });
 });

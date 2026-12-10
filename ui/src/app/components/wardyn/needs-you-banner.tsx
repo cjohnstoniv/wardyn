@@ -138,7 +138,8 @@ export function NeedsYouBanner({
   const openDesktop = async (tab: Window | null) => {
     try {
       const h = await healthApi.health();
-      const declared = (run.ui_apps ?? []).find(isDesktopApp);
+      const apps = run.ui_apps ?? [];
+      const declared = apps.find((a) => a.name === "novnc") ?? apps.find(isDesktopApp);
       await enterUIApp(run.id, declared?.name ?? DESKTOP_APP.name, h.ui_sandbox ?? null, tab ? { tab } : {});
     } catch (err) {
       tab?.close();
