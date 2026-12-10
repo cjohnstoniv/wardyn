@@ -208,13 +208,18 @@ func viewServiceStatus(v store.WorkloadView, now time.Time) *types.RunServiceSta
 	return run[0].ServiceStatus
 }
 
+// viewWireRunState is v's run's state as a run read answers it: PAUSED for a paused run (wireRunState).
+func viewWireRunState(v store.WorkloadView) types.RunState {
+	return wireRunState(types.AgentRun{State: v.RunState, PausedAt: v.RunPausedAt, LostReason: v.RunLostReason})
+}
+
 func workloadTarget(wl store.Workload) string { return wl.Owner + "/" + wl.Name }
 
 // workloadOut is a stored workload as the API reports it at now to a reader of tier (workloadReadTier).
 func workloadOut(v store.WorkloadView, tier workspaceReadTier, now time.Time) client.Workload {
 	out := client.Workload{Name: v.Name, Owner: v.Owner, Source: client.WorkloadSource(v.Source), Namespace: v.SourceNamespace,
 		Description: v.Description, RunIn: v.RunIn, RestartKey: v.RestartKey, Generation: v.Generation,
-		CurrentGeneration: v.CurrentGeneration, RunID: v.CurrentRunID, State: string(v.RunState), CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt}
+		CurrentGeneration: v.CurrentGeneration, RunID: v.CurrentRunID, State: string(viewWireRunState(v)), CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt}
 	if st := viewServiceStatus(v, now); st != nil {
 		out.State += "/" + string(viewServiceHealth(v, st, now)) // the worse of the two readings, as the run list's chip
 	}

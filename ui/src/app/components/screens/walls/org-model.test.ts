@@ -308,6 +308,15 @@ describe("org model", () => {
     expect(u.buildings.flatMap((b) => b.floors.flatMap((x) => x.rooms)).every((r) => r.door === "closed")).toBe(true);
   });
 
+  it("org rule 5: a PAUSED run's room says Paused, as a live room, not the raw wire word", () => {
+    const f = fixture();
+    const paused = run({ state: "PAUSED", runner_pool_id: P_1 });
+    const m = buildOrgModel(f.topo, [...f.items, paused], "security", "machine");
+    const room = m.buildings.flatMap((b) => b.floors.flatMap((x) => x.rooms)).find((r) => r.runId === paused.id)!;
+    expect(room.state).toEqual({ value: "PAUSED", text: "Paused", tone: "muted" });
+    expect(room.live).toBe(true);
+  });
+
   it("org rule 6: ticks come from the base counters, danger and warning for the security tier, muted for a unit admin", () => {
     const f = fixture();
     const m = security(f);

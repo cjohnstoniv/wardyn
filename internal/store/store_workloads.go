@@ -120,7 +120,8 @@ type Workload struct {
 // WorkloadView is a workload with the state of its current run, as the reads report it: RunState is empty
 // while it has no run, and ServiceHealth when the run has no service health yet. RunPausedAt and
 // ServiceObservedAt are the run's paused_at and its service health's observed_at, for the API to project
-// that health as it projects a run's. ServiceProbe is the run's last reading of Wardyn's own check, nil for none;
+// that health as it projects a run's; RunLostReason is the run's lost_reason, empty for a run that is not lost,
+// for the API to answer the run's state as a run read does. ServiceProbe is the run's last reading of Wardyn's own check, nil for none;
 // ServiceProbeOn is whether the run's frozen spec opted in to that check, and RunStartedAt is when the run was
 // admitted (or created, before admission), so a missing reading reads as renewal reads it.
 type WorkloadView struct {
@@ -128,6 +129,7 @@ type WorkloadView struct {
 	RunState          types.RunState
 	ServiceHealth     string
 	RunPausedAt       *time.Time
+	RunLostReason     types.LostReason
 	ServiceObservedAt *time.Time
 	ServiceProbe      *types.RunServiceProbe
 	ServiceProbeOn    bool
@@ -255,7 +257,7 @@ const workloadCols = `w.id, w.owner, w.name, w.source, w.source_pool_id, COALESC
 const (
 	workloadViewCols = workloadCols + `, COALESCE(r.state, ''), COALESCE(to_jsonb(r) -> 'service_status' ->> 'health', ''), r.paused_at,
 		(to_jsonb(r) -> 'service_status' ->> 'observed_at')::timestamptz, to_jsonb(r) -> 'service_status' -> 'probe',
-		COALESCE(to_jsonb(r) -> 'service' -> 'health' ->> 'probe', ''), COALESCE(r.admitted_at, r.created_at)`
+		COALESCE(to_jsonb(r) -> 'service' -> 'health' ->> 'probe', ''), COALESCE(r.admitted_at, r.created_at), COALESCE(r.lost_reason, '')`
 	workloadViewFrom = ` FROM workloads w LEFT JOIN agent_runs r ON r.id = w.current_run_id`
 )
 
@@ -290,7 +292,7 @@ func scanWorkloadView(row pgx.Row) (WorkloadView, error) {
 	var probe []byte
 	var probeSpec string
 	if err := scanWorkloadInto(row, &v.Workload, &v.RunState, &v.ServiceHealth, &v.RunPausedAt, &v.ServiceObservedAt, &probe,
-		&probeSpec, &v.RunStartedAt); err != nil {
+		&probeSpec, &v.RunStartedAt, &v.RunLostReason); err != nil {
 		return v, err
 	}
 	v.ServiceProbeOn = probeSpec == types.ServiceProbeControlPlane
