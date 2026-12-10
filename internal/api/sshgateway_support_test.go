@@ -107,6 +107,11 @@ func (r *sshSupportRig) endGrant() {
 	r.st.fakeSupportGrants.end(0, "revoked", true)
 }
 
+// sshTestKeepalive is the short probe tick these tests set; their sleeps and bounds count in it. The gateway closes
+// a connection that has made no validated progress for sshSilentIntervals (3) ticks, so a tick of 50 ms let a 150 ms
+// -race scheduler stall on a loaded runner close a healthy connection. At 250 ms a stall must last most of a second.
+const sshTestKeepalive = 250 * time.Millisecond
+
 // setKeepaliveForTest shrinks the probe tick for the rig's connections and puts it back.
 func setKeepaliveForTest(t *testing.T, d time.Duration) {
 	t.Helper()
@@ -432,14 +437,14 @@ func TestSSHSupport_RevokeAndExpiryCutTheConnection(t *testing.T) {
 			}
 		})
 		t.Run(tc.name+"/idle connection", func(t *testing.T) {
-			setKeepaliveForTest(t, 50*time.Millisecond)
+			setKeepaliveForTest(t, sshTestKeepalive)
 			r := newSSHSupportRig(t, sshAllSupportDoors)
 			client, err := r.dial(t)
 			if err != nil {
 				t.Fatalf("dial: %v", err)
 			}
 			defer client.Close()
-			time.Sleep(200 * time.Millisecond)
+			time.Sleep(4 * sshTestKeepalive) // past the silent bound: answered keepalives hold it open
 			if closedWithin(client, 10*time.Millisecond) {
 				t.Fatal("the connection closed while its grant was live")
 			}
@@ -460,7 +465,7 @@ func TestSSHSupport_FailedReadRidesTheBudgetForHelperAndOwner(t *testing.T) {
 		closes bool
 	}{{"an hour's budget", time.Hour, false}, {"no budget", 0, true}} {
 		t.Run(tc.name, func(t *testing.T) {
-			setKeepaliveForTest(t, 50*time.Millisecond)
+			setKeepaliveForTest(t, sshTestKeepalive)
 			r := newSSHSupportRig(t, sshAllSupportDoors)
 			r.h.srv.sessionBudgets.test = ptr(tc.budget)
 			client, err := r.dial(t)
@@ -468,9 +473,9 @@ func TestSSHSupport_FailedReadRidesTheBudgetForHelperAndOwner(t *testing.T) {
 				t.Fatalf("dial: %v", err)
 			}
 			defer client.Close()
-			time.Sleep(200 * time.Millisecond)
+			time.Sleep(2 * sshTestKeepalive)
 			r.st.failOn("SupportGrantLive", errors.New("grants unavailable"))
-			if got := closedWithin(client, time.Second); got != tc.closes {
+			if got := closedWithin(client, 8*sshTestKeepalive); got != tc.closes {
 				t.Fatalf("a failed grant read closed the helper's idle connection = %v, want %v", got, tc.closes)
 			}
 
@@ -486,7 +491,7 @@ func TestSSHSupport_FailedReadRidesTheBudgetForHelperAndOwner(t *testing.T) {
 			}
 			defer owner.Close()
 			st.failed.Store(true)
-			if got := closedWithin(owner, time.Second); got != tc.closes {
+			if got := closedWithin(owner, 8*sshTestKeepalive); got != tc.closes {
 				t.Fatalf("a failed key read closed the owner's idle connection = %v, want %v", got, tc.closes)
 			}
 		})
@@ -559,7 +564,7 @@ func TestSSHProbe_OwnerConnectionEndsWhenTheBudgetRunsOut(t *testing.T) {
 
 // A helper's grant read that fails once rides the budget: the connection stays (it closed on the tick before).
 func TestSSHProbe_HelperRidesTheBudget(t *testing.T) {
-	setKeepaliveForTest(t, 50*time.Millisecond)
+	setKeepaliveForTest(t, sshTestKeepalive)
 	r := newSSHSupportRig(t, sshAllSupportDoors)
 	r.h.srv.sessionBudgets.test = ptr(time.Hour)
 	r.h.srv.sessionBudgets.retry = 10 * time.Millisecond
@@ -568,11 +573,11 @@ func TestSSHProbe_HelperRidesTheBudget(t *testing.T) {
 		t.Fatalf("dial: %v", err)
 	}
 	defer client.Close()
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(2 * sshTestKeepalive)
 	r.st.failOn("SupportGrantLive", errors.New("grants unavailable"))
-	time.Sleep(150 * time.Millisecond)
+	time.Sleep(3 * sshTestKeepalive)
 	r.st.failOn("SupportGrantLive", nil)
-	if closedWithin(client, 300*time.Millisecond) {
+	if closedWithin(client, 6*sshTestKeepalive) {
 		t.Fatal("a grant read that failed once closed the helper's connection")
 	}
 	_, data := wantUnconfirmedRows(t, r.h.audit, 1)
@@ -584,7 +589,7 @@ func TestSSHProbe_HelperRidesTheBudget(t *testing.T) {
 // A helper's connection whose run is gone, or whose run_id does not parse, closes on the next tick even under an
 // hour's budget (sshReasonRunGone); a run read that fails some other way still rides.
 func TestSSHProbe_HelperOnADeletedRunClosesAtOnce(t *testing.T) {
-	setKeepaliveForTest(t, 50*time.Millisecond)
+	setKeepaliveForTest(t, sshTestKeepalive)
 	r := newSSHSupportRig(t, sshAllSupportDoors)
 	r.h.srv.sessionBudgets.test = ptr(time.Hour)
 	r.h.srv.sessionBudgets.retry = 10 * time.Millisecond
@@ -594,7 +599,7 @@ func TestSSHProbe_HelperOnADeletedRunClosesAtOnce(t *testing.T) {
 	}
 	defer client.Close()
 	r.st.failRun.Store(true)
-	if closedWithin(client, 300*time.Millisecond) {
+	if closedWithin(client, 6*sshTestKeepalive) {
 		t.Fatal("a run read that failed closed the helper's connection under an hour's budget")
 	}
 	r.st.failRun.Store(false)
@@ -613,7 +618,7 @@ func TestSSHProbe_HelperOnADeletedRunClosesAtOnce(t *testing.T) {
 
 // A failed run read on a helper's idle connection closes it on the tick at a budget of 0, as the grant read does.
 func TestSSHSupport_FailedRunReadClosesAHelper(t *testing.T) {
-	setKeepaliveForTest(t, 50*time.Millisecond)
+	setKeepaliveForTest(t, sshTestKeepalive)
 	r := newSSHSupportRig(t, sshAllSupportDoors)
 	r.h.srv.sessionBudgets.test = ptr(time.Duration(0))
 	client, err := r.dial(t)
@@ -621,7 +626,7 @@ func TestSSHSupport_FailedRunReadClosesAHelper(t *testing.T) {
 		t.Fatalf("dial: %v", err)
 	}
 	defer client.Close()
-	time.Sleep(200 * time.Millisecond)
+	time.Sleep(4 * sshTestKeepalive)
 	if closedWithin(client, 10*time.Millisecond) {
 		t.Fatal("the connection closed before the run read failed")
 	}
