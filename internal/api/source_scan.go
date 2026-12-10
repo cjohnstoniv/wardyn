@@ -38,19 +38,14 @@ const (
 
 // handleScanSource scans one library source.
 //
-//   - local_dir: host-side inline (bounded, read-only workspacescan.Scan),
-//     exactly the old inline path one row over. A folder inside a member
-//     workspace root, or one a member's workspace attaches, is opened as a
-//     member's own scan opens it (openScanSource); one that open refuses (a
-//     link out of the root, a missing folder, a file, a member workspace whose
-//     owner's roots no longer hold it) persists status=error and 422s
-//     workspace_source_mount_not_allowed. A missing/non-dir path outside
-//     every member root persists status=error and 422s with the same
-//     diagnosis the workspace scan gives. Never a false green.
+//   - local_dir: host-side inline (bounded, read-only workspacescan.Scan). A folder inside a member workspace
+//     root, or one a member's workspace attaches, is opened as a member's own scan opens it (openScanSource);
+//     one that open refuses (a link out of the root, a missing folder, a file, a member workspace whose
+//     owner's roots no longer hold it) persists status=error and 422s workspace_source_mount_not_allowed, and
+//     a missing/non-dir path outside every member root does the same. Never a false green.
 //
-//   - repo: a governed clone-and-scan run, fenced on the SOURCE's own
-//     active_run_id. 202 with scan_run_id; the profile lands when the run
-//     uploads its facts (handleUploadScanResult's source lane).
+//   - repo: a governed clone-and-scan run, fenced on the SOURCE's own active_run_id. 202 with scan_run_id; the
+//     profile lands when the run uploads its facts (handleUploadScanResult's source lane).
 //
 //     POST /api/v1/sources/{id}/scan
 func (s *Server) handleScanSource(w http.ResponseWriter, r *http.Request) {
@@ -193,19 +188,14 @@ func (s *Server) writeScanLaunchRefusal(w http.ResponseWriter, r *http.Request, 
 	return s.writeAdmissionLaunchRefusal(w, r, err)
 }
 
-// seedSourceRequirements derives the requirement rows a scan DISCOVERS for
-// the source's OWN contract — the wizard's client-side seeding rules moved to
-// where they belong (the tier that was scanned): a detected secret is
-// required unless the scan itself flagged it optional; an auto-allowed egress
-// host is required (already reachable — the row just states it as contract);
-// a directory's own write path is optional (mounted read-only until a run
-// asks for more). Provenance scan_seeded throughout — the fold's trust
-// boundary makes such rows poison auto-granting, so discovery can never mint
-// a credential. The store REBUILDS the scan_seeded subset of the contract from
-// this seed on every successful scan (a name a rescan no longer finds is
-// dropped, not stuck forever), except that an incomplete scan's seed keeps the
-// earlier scan_seeded rows (types.KeepScanSeeded); operator-edited/non-scan_seeded
-// rows always win regardless; a nil seed (a failed scan) leaves the contract untouched.
+// seedSourceRequirements derives the requirement rows a scan DISCOVERS for the source's OWN contract: a
+// detected secret is required unless the scan flagged it optional; an auto-allowed egress host is required
+// (already reachable; the row states it as contract); a directory's own write path is optional (read-only
+// until a run asks for more). Provenance scan_seeded throughout: the fold's trust boundary makes such rows
+// poison auto-granting, so discovery can never mint a credential. The store REBUILDS the scan_seeded subset
+// from this seed on every successful scan (a name a rescan no longer finds is dropped), except that an
+// incomplete scan's seed keeps the earlier rows (types.KeepScanSeeded); operator-edited rows always win; a
+// nil seed (a failed scan) leaves the contract untouched.
 func seedSourceRequirements(kind types.SourceKind, locator string, p workspacescan.WorkspaceProfile) map[string]types.WorkspaceRequirement {
 	seed := map[string]types.WorkspaceRequirement{}
 	for _, sec := range p.RequiredSecrets {
@@ -237,23 +227,16 @@ func seedSourceRequirements(kind types.SourceKind, locator string, p workspacesc
 	return seed
 }
 
-// scanLocalDirSource runs the bounded host-side scan for one directory source
-// and persists the outcome on the source row. ok=false with a nil fault returns
-// the 422 detail (already persisted as status=error) — the same
-// never-a-false-green rule the workspace scan enforces, with the same
-// sealed-daemon diagnosis. A fault is the write of the scanned profile failing:
-// the row keeps its old status, and the caller answers it as a server fault. A row
-// that is gone is not found for one source, and skipped in a fan-out.
+// scanLocalDirSource runs the bounded host-side scan for one directory source and persists the outcome on
+// the source row. ok=false with a nil fault returns the 422 detail (already persisted as status=error):
+// never a false green, with the same sealed-daemon diagnosis as the workspace scan. A fault is the write of
+// the scanned profile failing: the row keeps its old status and the caller answers a server fault. A row
+// that is gone is not found for one source, skipped in a fan-out.
 //
-// Consults the SAME opt-in ADVISORY AI gap-fill the sandboxed repo-scan upload
-// lane does (applyScanAIAdvisor, scanresult.go) — WARDYN_SCAN_AI_ADVISOR
-// also fires for a local_dir source, since the flag's own help text makes no
-// such distinction between source kinds. aiRan/aiChanged mirror uploadSourceScanResult's own
-// audit discriminator for the caller to record.
-//
-// dir is a source as openScanSource checked and opened it, and the scan reads
-// only through it; nil reads by its path a source that no member root holds
-// under the name memberLocation gives it and no member's workspace attaches.
+// It consults the SAME opt-in ADVISORY AI gap-fill as the repo-scan upload lane (applyScanAIAdvisor;
+// WARDYN_SCAN_AI_ADVISOR), and aiRan/aiChanged mirror uploadSourceScanResult's audit discriminator. dir is
+// a source as openScanSource checked and opened it, and the scan reads only through it; nil reads by path a
+// source no member root holds under the name memberLocation gives it and no member's workspace attaches.
 func (s *Server) scanLocalDirSource(ctx context.Context, src types.Source, dir *os.Root) (profile workspacescan.WorkspaceProfile, aiRan, aiChanged bool, detail string, ok bool, fault error) {
 	var facts workspacescan.ScanFacts
 	if dir != nil {
@@ -386,24 +369,16 @@ func (s *Server) launchSourceScanRun(ctx context.Context, actor string, src type
 	if gerr != nil {
 		return types.AgentRun{}, release(fmt.Errorf("create scan clone grants: %w", gerr))
 	}
-	// Decision: a workspace's DeniedEgress deliberately does NOT reach
-	// this policy, unlike confinedEgressDomains/workspace_run.go. src is a
-	// LIBRARY-tier Source (source_scan.go's package doc), not a Workspace, and
-	// it carries no back-reference to one: a Source is attached to zero, one, or
-	// many workspaces via THEIR Attachments (one-directional), so there is no
-	// single well-defined workspace whose DeniedEgress would even apply here —
-	// unlike a workspace step run, which always has exactly one trusted
-	// run.WorkspaceID. Resolving "the" owning workspace would mean a fresh store
-	// scan per launch (indexWorkspacesBySource) for an ambiguous, possibly
-	// multi-valued answer. And unlike confinedEgressDomains's deliberately WIDE
-	// setup allowlist, AllowedDomains here is already minimal by construction
-	// (scanEgressDomains: just this one repo's own clone host, GitHub excluded
-	// entirely — it routes through the broker) — there is essentially nothing
-	// for a deny to subtract from. If a per-source deny is ever wanted, it
-	// belongs on Source itself (mirroring DeniedEgress), not borrowed from an
-	// attaching workspace.
-	// A library source has no owner and no approved egress, and a member's workspace write can have
-	// pointed it anywhere, so at the library door (ws nil) the ceiling alone is authority.
+	// Decision: a workspace's DeniedEgress deliberately does NOT reach this policy,
+	// unlike confinedEgressDomains/workspace_run.go. src is a LIBRARY-tier Source,
+	// not a Workspace: it is attached to zero, one, or many workspaces via THEIR
+	// Attachments, so no single workspace's DeniedEgress applies, and resolving "the"
+	// owner would cost a store scan per launch for an ambiguous answer. AllowedDomains
+	// is already minimal (scanEgressDomains: this repo's clone host only, GitHub
+	// excluded as it routes through the broker), so a deny has nothing to subtract.
+	// A per-source deny belongs on Source itself. A library source has no owner and no
+	// approved egress, and a member's workspace write can have pointed it anywhere, so
+	// at the library door (ws nil) the ceiling alone is authority.
 	var clone, dropped []string
 	if ws != nil {
 		clone, dropped = boundCloneHosts(scanEgressDomains(url), *ws, ceiling.Spec.AllowedDomains)
@@ -429,21 +404,18 @@ func (s *Server) launchSourceScanRun(ctx context.Context, actor string, src type
 	}), nil
 }
 
-// handleScanWorkspace scans an onboarded workspace — a fan-out over its
-// attached sources, each of which owns its own scan lifecycle (the tier-1
-// retarget that fixed the old 3-branch switch's bug: a repo+dir workspace
-// never scanned its dirs, because the repo branch won on every call):
+// handleScanWorkspace scans an onboarded workspace — a fan-out over its attached sources, each owning its
+// own scan lifecycle (a repo+dir workspace must scan its dirs too, not only the repo):
 //
-//   - every attached local_dir scans HOST-SIDE inline (bounded, read-only
-//     workspacescan.Scan), landing on the SOURCE row immediately;
-//   - every attached repo launches its own governed clone-and-scan run,
-//     fenced on that source's active_run_id (202 with scan_run_ids);
-//   - ephemeral attachments have nothing to scan — an ephemeral-only
-//     composition reads scanned with an empty profile straight from the
-//     hydrate pass.
+//   - every attached local_dir scans HOST-SIDE inline (bounded, read-only workspacescan.Scan), landing on
+//     the SOURCE row immediately;
+//   - every attached repo launches its own governed clone-and-scan run, fenced on that source's
+//     active_run_id (202 with scan_run_ids);
+//   - ephemeral attachments have nothing to scan; an ephemeral-only composition reads scanned with an
+//     empty profile from the hydrate pass.
 //
-// The workspace's profile/status are DERIVED (merge/worst-of its sources) at
-// the store's hydrate pass, so the 200 body is the freshly-merged profile.
+// The workspace's profile/status are DERIVED (merge/worst-of its sources) at the store's hydrate pass, so
+// the 200 body is the freshly-merged profile.
 func (s *Server) handleScanWorkspace(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseIDParam(w, r, "id", "workspace")
 	if !ok {

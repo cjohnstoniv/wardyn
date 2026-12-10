@@ -3,42 +3,18 @@
 
 package api
 
-// ado_entra.go is the per-user Azure DevOps SIGN-IN: the two browser doors that
-// capture one person's Azure DevOps refresh token against the organisation's
-// existing Entra app registration.
-//
-// WHY A SECOND SIGN-IN AT ALL. Wardyn is an authentication client, not an OAuth
-// client: the login session keeps no access or refresh token, so there is
-// nothing to exchange for an Azure DevOps token. Per-user Azure DevOps access
-// needs its own capture, and this is it — authorization code with a code
-// challenge, the row's scope ceiling plus offline access, redirecting to a
-// control-plane callback. The person is already signed in with Entra, so this is
-// usually one consent click.
-//
-// THE BINDING IS THE SUBJECT, AND IT FAILS CLOSED. The captured credential is
-// stored under the caller's own principal, so a capture that bound to the wrong
-// person would hand one human's Azure DevOps reach to another. The id_token's
-// `sub` must equal the session's subject or the capture is refused with that
-// reason. That comparison is only sound while both tokens come from the SAME app
-// registration — `sub` is per-app by construction — which is why 0.7.10 supports
-// only the login app's own client id in the login issuer's tenant and refuses
-// anything else by name. Binding across app registrations would have to compare
-// `preferred_username` or `email`, which Microsoft documents as mutable and
-// unusable for authorization; the stable pair is not carried in the session.
-//
-// DEVICE CODE IS NOT AN OPTION HERE. It cannot be bound to the Wardyn session at
-// all, and it is blocked outright by the Conditional Access baseline a real
-// tenant was measured against.
-//
-// WHAT THIS CAPTURE DOES NOT BUY. The credential it stores is the person's OWN
-// identity carrying everything they consented to — Entra does not narrow an
-// Azure DevOps token to the scopes a request names, so no token minted from it
-// bounds what one run may do. What this lane delivers is PER-PERSON
-// authorization (Azure DevOps evaluates that person's own entitlements, which
-// is the shared-token problem solved) and an auditable record of what each
-// minted token could do. Bounding a single run is the job of Wardyn's own
-// capability check in front of the resource, and it has to be airtight because
-// the token is not a second line of defence.
+// ado_entra.go is the per-user Azure DevOps SIGN-IN: the two browser doors that capture one person's
+// Azure DevOps refresh token against the organisation's existing Entra app registration. Wardyn is an
+// authentication client, not an OAuth client (the login session keeps no refresh token), so per-user
+// access needs its own capture: authorization code with a code challenge, the row's scope ceiling plus
+// offline access, a control-plane callback. THE BINDING IS THE SUBJECT, AND IT FAILS CLOSED: the
+// id_token's `sub` must equal the session's subject or the capture is refused with that reason. That is
+// sound only while both tokens come from the SAME app registration (`sub` is per-app), so only the login
+// app's own client id in the login issuer's tenant is supported and anything else is refused by name;
+// `preferred_username` and `email` are mutable. DEVICE CODE cannot be bound to the Wardyn session. WHAT
+// THIS CAPTURE DOES NOT BUY: the credential is the person's OWN identity (Entra does not narrow a token
+// to the scopes a request names), so no token bounds what one run may do; bounding a run is Wardyn's own
+// capability check.
 
 import (
 	"context"
@@ -444,24 +420,14 @@ func (s *Server) resolveADOEntra(w http.ResponseWriter, r *http.Request) (ADOEnt
 	return cfg, true
 }
 
-// handleADOSignIn starts the capture: it mints the one-time state, nonce and
-// code verifier, sets them as HttpOnly cookies bound to this browser, and
-// redirects to the tenant's authorization endpoint.
-//
-// The optional `capabilities` / `scopes` query narrows what CONSENT is asked
-// for, so a capability gate can request INCREMENTAL consent for one capability
-// instead of the whole ceiling. Anything outside the row's ceiling is refused
-// rather than trimmed: a caller that asked for more than the deployment offers
-// has a bug, and silently granting less would hide it.
-//
-// Consent is the only narrowing on this service that has any effect — a later
-// token request naming a subset is ignored and answered with everything
-// consented — so what is asked for HERE is what decides how much reach the
-// captured credential ever has.
-//
-// The optional `prompt` query (#659 Q2, adoRequestedPrompt) is the
-// identity_binding retry's own account picker: everything else about this
-// door is unchanged by it.
+// handleADOSignIn starts the capture: it mints the one-time state, nonce and code verifier, sets them
+// as HttpOnly cookies bound to this browser, and redirects to the tenant's authorization endpoint. The
+// optional `capabilities` / `scopes` query narrows what CONSENT is asked for, so a capability gate can
+// request INCREMENTAL consent; anything outside the row's ceiling is refused rather than trimmed
+// (silently granting less would hide a caller bug). Consent is the only narrowing on this service that
+// has any effect (a later token request naming a subset is answered with everything consented), so what
+// is asked for HERE decides the captured credential's reach. The optional `prompt` query (#659,
+// adoRequestedPrompt) is the identity_binding retry's own account picker; nothing else changes.
 func (s *Server) handleADOSignIn(w http.ResponseWriter, r *http.Request) {
 	subject := oidcHumanFromContext(r.Context())
 	if subject == "" {
@@ -793,20 +759,14 @@ func adoCaptureErrorCode(err error) string {
 // complete for any reason but consent or interaction.
 const adoCaptureExchangeFailed = "exchange_failed"
 
-// bindADOEntraIdentity verifies the id_token and binds the capture to the
-// caller. ok=false returns the refusal sentence the caller should answer with;
-// it never contains either subject.
+// bindADOEntraIdentity verifies the id_token and binds the capture to the caller. ok=false returns the
+// refusal sentence the caller should answer with; it never contains either subject.
 //
-// THE SUBJECT COMPARISON IS THE SECURITY PROPERTY OF THIS LANE. Everything
-// above it proves the redirect belongs to this browser; only this proves the
-// CREDENTIAL belongs to the person it is about to be stored under. It fails
-// closed: an id_token that cannot be verified, carries the wrong tenant, or
-// carries a subject that is not the session's, stores nothing.
-//
-// `preferred_username` and `email` are deliberately not consulted. Microsoft
-// documents both as mutable and unusable for authorization, and a fallback to
-// either would quietly re-base this binding on a claim an administrator can
-// change.
+// THE SUBJECT COMPARISON IS THE SECURITY PROPERTY OF THIS LANE. Everything above it proves the redirect
+// belongs to this browser; only this proves the CREDENTIAL belongs to the person it is stored under. It
+// fails closed: an id_token that cannot be verified, carries the wrong tenant, or carries a subject
+// that is not the session's, stores nothing. `preferred_username` and `email` are deliberately not
+// consulted: Microsoft documents both as mutable and unusable for authorization.
 func (s *Server) bindADOEntraIdentity(ctx context.Context, cfg ADOEntraConfig, rawIDToken, nonce, subject string) (string, bool) {
 	if rawIDToken == "" {
 		return "the identity provider returned no identity token, so this sign-in could not be bound to your session", false

@@ -4,19 +4,13 @@
 // Per-file diff stat for a run's workspace — the Files-changed widget on the
 // run-detail cockpit.
 //
-// Why not workspacescan: that package is an ONBOARDING scanner (what a repo
-// needs), not a differ, and it reads the host filesystem. This read has to
-// answer "what has the agent changed so far", which is a question about the
-// sandbox's own working tree, mid-run.
-//
-// Why not the host filesystem: run.WorkspacePath is the HOST directory the
-// workspace is bind-mounted from, so reading it from wardynd would work on
-// docker-on-this-host and silently return nothing on k8s (where the mount is a
-// PVC on another node) — the daemon must never assume it shares a filesystem
-// with the sandbox.
-//
-// So: one ExecStream into the sandbox, running git. Substrate-agnostic — it
-// works wherever the SSH gateway's exec channels already work.
+// Not workspacescan: that is an onboarding scanner (what a repo needs) that
+// reads the host filesystem, and this must answer what the agent has changed so
+// far in the sandbox's own working tree. Not the host filesystem either:
+// run.WorkspacePath works on docker-on-this-host but silently returns nothing
+// on k8s (the mount is a PVC on another node), so the daemon never assumes it
+// shares a filesystem with the sandbox. So: one ExecStream into the sandbox,
+// running git — substrate-agnostic, wherever the SSH gateway's exec works.
 package api
 
 import (
@@ -85,55 +79,18 @@ const (
 	runFilesUnsupportedMsg = "Per-file diff stat needs sandbox exec, which this runner does not support"
 )
 
-// runFilesScript is the ONE exec behind this endpoint: the numstat section, a
-// separator line, then the porcelain section, joined on path in Go.
-//
-// Two invocations rather than one because they answer different halves of the
-// question — numstat has the +/− counts but never lists untracked files;
-// porcelain has the status letter (and the untracked files) but no counts.
-//
-// Notes on the flags, none of which are cosmetic:
-//
-//   - safe.directory='*' — the workspace is a bind mount, so its owning uid on
-//     the host frequently is not the sandbox user's. Without this git refuses
-//     the repo outright ("detected dubious ownership") and we would report
-//     vcs=none for a directory that is very much a git work tree. Read-only
-//     commands only; this widens nothing about what the agent may do.
-//   - core.quotepath=false — keeps non-ASCII paths readable instead of
-//     \NNN-escaped. Control characters are still quoted (see runFilesSeparator).
-//   - --no-renames — keeps the numstat path field a PLAIN path. With rename
-//     detection on, git writes `old => new` (and brace-compacted variants)
-//     into the path column, which no honest join-on-path survives. A rename
-//     then shows as its delete+add pair, and porcelain's own `R old -> new`
-//     row still labels the new path.
-//
-// W is the in-sandbox workspace dir, passed via ExecSpec.Env — never
-// interpolated into this string. The `:-` default is not belt-and-braces: a
-// substrate that dropped exec env would otherwise `cd ""`, fail, and report
-// vcs=none for a workspace we never actually looked at.
-//
-// Why it searches rather than trusting one path: /home/agent/work is only the
-// FALLBACK mount target (composerWorkspaceTarget) — a workspace source may set
-// its own Target (workspace_run.go), and the run row does not carry the
-// resolved path, so a hardcoded guess would report vcs=none for a real repo
-// mounted somewhere else. That is the worst failure mode this endpoint has: not
-// an error, but a confident "nothing changed". So it tries W, then the exec's
-// OWN working directory (the image's WORKDIR, i.e. where the agent actually
-// works), and — either way — REPORTS the directory it settled on, so a wrong
-// path shows up in the UI as a named path instead of a silent empty list.
-//
-// A --repo run is the common case this search exists for: agent-run clones it
-// to $W/<repo leaf> (deploy/images/common/agent-run-lib.sh), so W itself is a
-// plain directory and only its CHILD is a work tree — the script therefore tries
-// $W/$R (R = the repo leaf, from run.Repo) first, then W, then the exec's cwd,
-// then every child of W.
-//
-// exit 3 means "there is no git work tree here" — a fact about the workspace,
-// reported as 200 vcs=none. exit 4 means git cannot run at all (missing from
-// the image, a broken executable), checked BEFORE any candidate is tried so a
-// failing rev-parse is never mistaken for "not a repository"; it and every
-// other nonzero exit report vcs=unknown: we did not obtain a diff, and saying
-// so beats inventing one.
+// runFilesScript is the one exec behind this endpoint: the numstat section, a
+// separator line, then the porcelain section, joined on path in Go (numstat has
+// counts but never lists untracked files; porcelain has the status letter but no
+// counts). Flags: safe.directory='*' because the bind mount's owner is often not
+// the sandbox user, and git would refuse a real tree and report vcs=none (read-only
+// commands only); core.quotepath=false for readable paths; --no-renames so the
+// numstat path stays plain. W comes via ExecSpec.Env, never interpolated; the `:-`
+// default covers a substrate that dropped exec env. It searches because the run
+// row does not carry a workspace Target: $W/$R (R = repo leaf, as agent-run clones
+// --repo into a child), W, the exec's cwd, each child of W; it REPORTS the choice.
+// exit 3 = no work tree (200 vcs=none); exit 4 = git cannot run, checked first so
+// it is never "not a repository"; other nonzero exits: vcs=unknown.
 const runFilesScript = `D=""
 W="${W:-/home/agent/work}"
 if ! git --version >/dev/null 2>&1; then printf 'path=%s\n' "$W"; exit 4; fi
@@ -195,25 +152,15 @@ type runFilesResponse struct {
 
 // handleRunFiles serves GET /api/v1/runs/{id}/files — the per-file diff stat of
 // the run's workspace, read from INSIDE the sandbox (see the package comment).
-//
 // Owner-or-admin via getRunForInspectOrStop: a foreign run gets the byte-identical
-// 404 a missing run does (no existence oracle), same gate as GET /runs/{id}.
+// 404 a missing run does (no existence oracle). Responses:
 //
-// Responses:
-//
-//	200 {"vcs":"git","truncated":false,"files":[
-//	      {"path":"internal/api/run_files.go","status":"M","added":120,"deleted":4},
-//	      {"path":"docs/logo.png","status":"A","binary":true},
-//	      {"path":"scratch.txt","status":"??"}]}
+//	200 {"vcs":"git","truncated":false,"files":[{"path":"a.go","status":"M","added":120,"deleted":4}]}
 //	200 {"vcs":"none","files":[],"truncated":false}   — not a git work tree
-//	409  the run never got a sandbox, its sandbox is already gone, or it is kept with its agent stopped (nothing to read)
-//	501  the runner has no ExecStream primitive
-//	500  the exec launched but the read failed
+//	409  no sandbox, sandbox gone, or kept with its agent stopped (nothing to read)
+//	501  the runner has no ExecStream primitive;  500  the exec launched but the read failed
 //
-// Audit: failures only. The console polls this; a row per poll tick would bury
-// the trail this project treats as its system of record. A successful read
-// mints nothing, opens no network path, and changes no run state — there is
-// nothing to non-repudiate.
+// Audit: failures only. The console polls this; a row per tick would bury the trail.
 func (s *Server) handleRunFiles(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseIDParam(w, r, "id", "run")
 	if !ok {

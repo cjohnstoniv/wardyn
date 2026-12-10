@@ -122,19 +122,13 @@ func sshExecStreamErrorMessage(err error) string {
 	return "exec failed: " + err.Error()
 }
 
-// sendChannelError writes msg to the channel's stderr stream and reports a
-// nonzero exit — the "clean channel error" every precondition failure and
-// ExecStream/Attach LAUNCH failure in this file uses (bridgeSSHShell,
-// bridgeSSHExec, bridgeSSHSFTP), so a client sees a message and a failed
-// command, never a silent hang or an abrupt disconnect.
-//
-// CLOSES channel itself: every call site is immediately followed by return
-// with no further channel use, so this is the one place that needs to do it
-// — same deadlock class as sshBridgeExecSession's doc explains (a real
-// client's Session.Wait()/Run() blocks for the channel to CLOSE, not merely
-// for exit-status to arrive, and the OUTER handleSSHSessionChannel's own
-// deferred Close cannot be trusted to run promptly while its request loop is
-// still serving window-change concurrently).
+// sendChannelError writes msg to the channel's stderr stream and reports a nonzero exit — the
+// "clean channel error" every precondition and ExecStream/Attach LAUNCH failure in this file uses,
+// so a client sees a message and a failed command, never a silent hang. It CLOSES channel itself:
+// every call site returns immediately after, and the same deadlock class as sshBridgeExecSession
+// applies (a real client's Session.Wait() blocks for the channel to CLOSE, and the outer
+// handleSSHSessionChannel's deferred Close cannot be trusted to run promptly while its request loop
+// still serves window-change).
 func sendChannelError(channel ssh.Channel, msg string) {
 	_, _ = fmt.Fprintln(channel.Stderr(), msg)
 	sendExitStatus(channel, 1)
@@ -159,21 +153,18 @@ func clampExitCode(code int) int {
 	return code
 }
 
-// sshBridgeExecSession bridges channel<->sess for the lifetime of one
-// ExecStream session: drains stderr first (see drainExecStderr), pumps
-// channel->Stdin and Stdout->channel concurrently, and on Stdout EOF waits for
-// stderr to end too (at most execStderrTailGraceNS), so all of it is on the
-// channel before Wait, the "exit-status" report (when sendExit) and the Close;
-// it does not wait when the copy ended on a channel write error.
+// sshBridgeExecSession bridges channel<->sess for the lifetime of one ExecStream session: drains
+// stderr first (see drainExecStderr), pumps channel->Stdin and Stdout->channel concurrently, and on
+// Stdout EOF waits for stderr to end too (at most execStderrTailGraceNS) so all of it is on the
+// channel before Wait, the "exit-status" report (when sendExit) and the Close; it does not wait
+// when the copy ended on a channel write error.
 //
-// CLOSES channel itself before returning (deferred, so every path takes it):
-// exit-status alone is not enough. A real ssh client's Session.Wait() blocks
-// for the channel to close, and the OUTER handleSSHSessionChannel Close cannot
-// be trusted to run promptly, so neither side would close and the exchange
-// deadlocks (TestSSHGateway_ExecExitCode); direct-tcpip's own Close is a no-op.
-// Also keeps runID's idle clock reset (TouchRun + attachKeepalive), so a long
-// scp, -L tunnel or slow command is not reaped by auto_stop. Returns the exit
-// code (1 when Wait is absent or errors) and the bytes copied each way.
+// CLOSES channel itself before returning (deferred, every path): exit-status alone is not enough. A
+// real ssh client's Session.Wait() blocks for the channel to close, and the OUTER
+// handleSSHSessionChannel Close cannot be trusted to run promptly, so the exchange deadlocks
+// (TestSSHGateway_ExecExitCode); direct-tcpip's own Close is a no-op. Also keeps runID's idle clock
+// reset (TouchRun + attachKeepalive), so a long scp, -L tunnel or slow command is not reaped by
+// auto_stop. Returns the exit code (1 when Wait is absent or errors) and the bytes copied each way.
 func (s *Server) sshBridgeExecSession(ctx context.Context, runID uuid.UUID, principal string, channel ssh.Channel, sess *runner.ExecSession, sendExit bool) (exitCode int, bytesIn, bytesOut int64) {
 	defer channel.Close()
 	stderrDone := drainExecStderr(channel, sess)
@@ -521,19 +512,15 @@ func (s *Server) bridgeSSHShell(ctx context.Context, runID uuid.UUID, principal 
 	}
 
 	// THE SAME holder registry the web terminal uses (attach_holder.go), with
-	// source "ssh". Not optional: a CLI holder over the gateway is attached to
-	// the identical shared tmux session, so leaving it unregistered would have
-	// the browser confidently report "nobody is attached" while somebody is
-	// typing — and would let the run page silently start competing for the PTY,
-	// which is the whole failure this registry exists to end.
-	//
-	// Registration comes BEFORE the exec exists (attach_exec.go), the same order
-	// as the web lane: the role decides the attach options. A writer opens at the
-	// pty-req size; an observer opens with tmux's ignore-size flag at the
-	// writer's size, so it never resizes the writer's window. The old advisory
-	// pre-check ("is someone holding?") raced in the arrive direction — two
-	// clients could both read nil and the loser's exec still clamped the
-	// winner's tmux window.
+	// source "ssh". Not optional: a CLI holder is attached to the identical shared
+	// tmux session, so leaving it unregistered would have the browser report "nobody
+	// is attached" while somebody is typing, and let the run page compete for the
+	// PTY. Registration comes BEFORE the exec exists (attach_exec.go), as in the web
+	// lane, because the role decides the attach options: a writer opens at the
+	// pty-req size; an observer opens with tmux's ignore-size flag at the writer's
+	// size, so it never resizes the writer's window. An advisory pre-check ("is
+	// someone holding?") raced: two clients could both read nil and the loser's exec
+	// still clamped the winner's window.
 	var holder *attachHolder
 	entry, _ := sshSupportOf(ctx) // a helper's shell, so the owner's attach displaces it (support_terminal.go)
 	holder = &attachHolder{
@@ -572,23 +559,16 @@ func (s *Server) bridgeSSHShell(ctx context.Context, runID uuid.UUID, principal 
 			_, _ = fmt.Fprintln(channel.Stderr(), "wardyn: you now hold this terminal")
 		},
 		displace: func(reason string) {
-			// The SSH lane's equivalent of the WebSocket close frame: a line on
-			// the channel's stderr, which ssh(1) prints to the operator's own
-			// terminal, and the pump cancel that ends the session. On a
-			// goroutine so a client that has stopped reading its window cannot
-			// wedge the take-over HTTP request behind a blocked write.
-			//
-			// The cancel is the act; the line is a courtesy, so the cancel is on
-			// a TIMER the write cannot outlive. x/crypto's WriteExtended blocks
-			// on the channel's remote window with no context and no deadline, so
-			// a displaced client that stopped reading (a suspended ssh(1)) used
-			// to park this goroutine forever: cancel never ran, and the evicted
-			// pump kept its exec (a tmux client on the SHARED session), its
-			// TouchRun keepalive (the idle reaper never fires) and one of the
-			// run's channel slots until the TCP connection died. Write
-			// authority was already revoked, so what leaked was the session, not
-			// a second writer — which is exactly why the courtesy may wait a
-			// little and the teardown may not.
+			// The SSH lane's equivalent of the WebSocket close frame: a line on the
+			// channel's stderr, which ssh(1) prints to the operator's terminal, and the
+			// pump cancel that ends the session. On a goroutine so a client that has
+			// stopped reading its window cannot wedge the take-over HTTP request.
+			// The cancel is the act; the line is a courtesy, so the cancel is on a TIMER
+			// the write cannot outlive: x/crypto's WriteExtended blocks on the remote window
+			// with no deadline, and a displaced client that stopped reading (a suspended
+			// ssh(1)) would park this goroutine, leaving the evicted pump's exec, its
+			// TouchRun keepalive and a channel slot held until the TCP connection died. Write
+			// authority was already revoked, so what leaked was the session, not a second writer.
 			go func() {
 				late := time.AfterFunc(sshDisplaceGrace, cancel)
 				_, _ = fmt.Fprintln(channel.Stderr(), "wardyn: "+reason)
@@ -715,21 +695,15 @@ func (s *Server) bridgeSSHExec(ctx context.Context, runID uuid.UUID, principal s
 		return
 	}
 	exit, _, _ := s.sshBridgeExecSession(ctx, runID, principal, channel, sess, true)
-	// Every trailing write in this file that follows
-	// sshBridgeExecSession (here, bridgeSSHSFTP, handleSSHDirectTCPIP) must
-	// run on s.cfg.BaseCtx, never ctx — handleSSHConn's connCtx, cancelled the
-	// INSTANT the whole SSH connection tears down. A client that kills its
-	// session mid-flight races that cancellation against this exact line; on
-	// ctx, losing that race attempts the write on an already-cancelled
-	// context. The primary store
-	// write then fails fast (context.Canceled, no query even sent) and
-	// recordAudit swallows that error — the row surfaces only after the audit
-	// spool's own drain cycle (auditSpoolDrainInterval later — invisible to a
-	// poll right after the kill) if a spool is configured at all, or is
-	// dropped outright if it isn't. Same rule as bridgeSSHShell's
-	// session.detach write above / attach.go's identical seam: use
-	// s.cfg.BaseCtx (daemon-lifetime) for a write that must outlive the
-	// connection it is reporting the end of.
+	// Every trailing write in this file that follows sshBridgeExecSession (here,
+	// bridgeSSHShell, bridgeSSHSFTP, handleSSHDirectTCPIP) must run on
+	// s.cfg.BaseCtx, never ctx: handleSSHConn's connCtx is cancelled the INSTANT the
+	// SSH connection tears down, and a client that kills its session mid-flight
+	// races that cancellation against this line. Losing it fails the primary store
+	// write fast (context.Canceled) and recordAudit swallows that, so the row
+	// surfaces only after the audit spool's next drain, or is dropped if no spool is
+	// configured. Use BaseCtx (daemon-lifetime) for a write that must outlive the
+	// connection it reports the end of, as attach.go's identical seam does.
 	s.recordStreamAudit(s.cfg.BaseCtx, run.SandboxRef, s.auditEvent(&runID, types.ActorHuman, principal, "ssh.exec",
 		runID.String(), "success", mustJSON(map[string]any{"argv": command, "exit": exit})))
 }
