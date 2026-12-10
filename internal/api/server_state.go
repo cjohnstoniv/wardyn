@@ -34,6 +34,8 @@ type Server struct {
 	// viaOrg is the organisation's via_org egress state (via_org_streams.go); fleet is the 15-second capacity snapshot behind the /metrics capacity gauges (metrics_fleet.go).
 	viaOrg viaOrgState
 	fleet  fleetSnapshot
+	// hostProxy is the memo of the host-proxy sweep behind /setup/status (hostproxy_cache.go). Zero value is ready to use.
+	hostProxy hostProxyMemo
 	// runUsage is the run usage metrics' 15-second read of run_usage_aggregates and the usage tick histogram (run_usage_metrics.go).
 	runUsage runUsageState
 	// revokedEndRetry and exitRetry space out the queue and exit sweep retries (runner_revoke.go, runner_exits.go); eventRefusals bounds each runner's workload events on this replica and keeps, until it ends, each refusal window the store reported full, so rate_limited refusals skip the store (runner_event_refuse.go).
