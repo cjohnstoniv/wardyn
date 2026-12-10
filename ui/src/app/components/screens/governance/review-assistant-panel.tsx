@@ -9,10 +9,12 @@
 // page shows. It has no tool of its own to decide, change or draft anything; the chat is plain text.
 import * as React from "react";
 import { Link } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
 import { SendHorizontal, Sparkles } from "lucide-react";
 import { assistant, type AssistantPreview, type AssistantSessionView, type AssistantTarget } from "../../../lib/api/assistant";
 import { HttpError } from "../../../lib/api/core";
 import { getErrorMessage } from "../../../lib/format";
+import { queryClient } from "../../../lib/query-client";
 import type { GovernanceChange } from "../../../lib/types";
 import { Button } from "../../ui/button";
 import { AssistantAvailability, type AvailabilityState } from "../../wardyn/assistant-availability";
@@ -109,10 +111,16 @@ function SentPreview({ preview }: { preview: AssistantPreview }) {
 export function ReviewAssistantPanel({ change }: { change: GovernanceChange }) {
   const securityOperator = useSecurityOperator();
   const target = React.useMemo<AssistantTarget>(() => ({ kind: "change", id: change.id }), [change.id]);
-  const [phase, setPhase] = React.useState<Phase>({ name: "loading" });
+  // Once a session exists the panel shows it, whatever the reads below last said.
+  const [session, setSession] = React.useState<AssistantSessionView | null>(null);
+  // Starting the session was refused with one of the assistant's own unavailable states.
+  const [refused, setRefused] = React.useState<Unavailable | null>(null);
+  // The preview was read again because what is sent changed since it was shown.
+  const [changed, setChanged] = React.useState(false);
   const [fold, setFold] = React.useState<ComposerState>(EMPTY_COMPOSER);
   const [turnEnds, setTurnEnds] = React.useState<readonly TurnEnd[]>([]);
-  const [letters, setLetters] = React.useState<Readonly<Record<string, string>>>({});
+  // The letters a started session answers with; before that the preview's own.
+  const [sessionLetters, setSessionLetters] = React.useState<Readonly<Record<string, string>> | null>(null);
   const [text, setText] = React.useState("");
   const [starting, setStarting] = React.useState(false);
   const [chatError, setChatError] = React.useState<string | null>(null);
@@ -123,8 +131,41 @@ export function ReviewAssistantPanel({ change }: { change: GovernanceChange }) {
   const current = React.useRef<SessionLifecycle<null> | null>(null);
   // The first question, held until the assistant says it is ready for a message.
   const pending = React.useRef<string | null>(null);
-  // Bumped when the change on screen or the panel itself goes: an answer that arrives after that belongs to nobody.
+  // Bumped when the change on screen or the panel itself goes: the session made after that belongs to nobody.
   const gen = React.useRef(0);
+
+  // The two reads before the first question go through the shared query layer, keyed by the change: an answer for a
+  // change the panel has left is never shown, and a restart replaces a read still in flight.
+  const availability = useQuery(
+    { queryKey: ["review-assistant", change.id, "availability"], queryFn: () => assistant.getMyAssistant("review") },
+    queryClient,
+  );
+  const availabilityReady = availability.data?.state === "ready";
+  const previewRead = useQuery(
+    {
+      queryKey: ["review-assistant", change.id, "preview"],
+      enabled: availabilityReady,
+      queryFn: () => assistant.postPreview("review", target),
+    },
+    queryClient,
+  );
+  const previewAnswer = previewRead.data;
+  const phase = ((): Phase => {
+    if (session) return { name: "session", session };
+    if (refused) return { name: "unavailable", why: refused };
+    if (availability.isError) return { name: "failed", message: getErrorMessage(availability.error) };
+    const answer = availability.data;
+    if (!answer) return { name: "loading" };
+    if (answer.state !== "ready") {
+      return { name: "unavailable", why: { state: answer.state, providerId: answer.provider_id, providerName: answer.provider_name } };
+    }
+    if (previewRead.isError) {
+      const why = unavailableFrom(previewRead.error);
+      return why ? { name: "unavailable", why } : { name: "failed", message: getErrorMessage(previewRead.error) };
+    }
+    return previewAnswer ? { name: "ready", preview: previewAnswer, changed } : { name: "loading" };
+  })();
+  const letters = sessionLetters ?? previewAnswer?.letters ?? {};
 
   const letGo = React.useCallback(() => {
     const s = current.current;
@@ -136,57 +177,36 @@ export function ReviewAssistantPanel({ change }: { change: GovernanceChange }) {
     if (owed) void s.end();
   }, []);
 
-  const loadPreview = React.useCallback(
-    async (changed: boolean) => {
-      const mine = gen.current;
-      try {
-        const preview = await assistant.postPreview("review", target);
-        if (gen.current !== mine) return;
-        setLetters(preview.letters ?? {});
-        setPhase({ name: "ready", preview, changed });
-      } catch (e) {
-        if (gen.current !== mine) return;
-        const why = unavailableFrom(e);
-        setPhase(why ? { name: "unavailable", why } : { name: "failed", message: getErrorMessage(e) });
-      }
-    },
-    [target],
-  );
-
-  const begin = React.useCallback(async () => {
-    const mine = gen.current;
-    letGo();
+  // What the person sees of the conversation is reset when the change on screen goes, and by a new start.
+  const resetConversation = React.useCallback(() => {
     setFold(EMPTY_COMPOSER);
     setTurnEnds([]);
     setStreamFailed(null);
     setChatError(null);
     setEndedByPerson(false);
-    setPhase({ name: "loading" });
-    try {
-      const answer = await assistant.getMyAssistant("review");
-      if (gen.current !== mine) return;
-      if (answer.state !== "ready") {
-        setPhase({ name: "unavailable", why: { state: answer.state, providerId: answer.provider_id, providerName: answer.provider_name } });
-        return;
-      }
-    } catch (e) {
-      if (gen.current === mine) setPhase({ name: "failed", message: getErrorMessage(e) });
-      return;
-    }
-    await loadPreview(false);
-  }, [letGo, loadPreview]);
+    setSession(null);
+    setSessionLetters(null);
+    setRefused(null);
+    setChanged(false);
+  }, []);
+
+  const begin = React.useCallback(() => {
+    letGo();
+    resetConversation();
+    void queryClient.resetQueries({ queryKey: ["review-assistant", change.id] });
+  }, [letGo, resetConversation, change.id]);
 
   const supersede = React.useCallback(() => {
     gen.current++;
   }, []);
 
   React.useEffect(() => {
-    void begin();
+    resetConversation();
     return () => {
       supersede();
       letGo();
     };
-  }, [begin, letGo, supersede]);
+  }, [resetConversation, letGo, supersede, change.id]);
 
   const post = React.useCallback(async (s: SessionLifecycle<null>, question: string) => {
     setChatError(null);
@@ -211,13 +231,13 @@ export function ReviewAssistantPanel({ change }: { change: GovernanceChange }) {
     const mine = gen.current;
     setStarting(true);
     try {
-      const session = await assistant.createSession({ purpose: "review", target, preview_digest: preview.digest });
+      const created = await assistant.createSession({ purpose: "review", target, preview_digest: preview.digest });
       let closeReads: () => void = () => undefined;
-      const s = new SessionLifecycle<null>(session.id, {
+      const s = new SessionLifecycle<null>(created.id, {
         retire: () => undefined,
         stopReads: () => closeReads(),
         changed: lifecycleChanged,
-        askEnd: () => assistant.endSession(session.id),
+        askEnd: () => assistant.endSession(created.id),
       });
       if (gen.current !== mine) {
         // The person left while the session was being made: nobody owns it, so it ends.
@@ -228,11 +248,11 @@ export function ReviewAssistantPanel({ change }: { change: GovernanceChange }) {
       current.current = s;
       pending.current = question;
       setText("");
-      setLetters(session.letters ?? preview.letters ?? {});
-      setPhase({ name: "session", session });
+      setSessionLetters(created.letters ?? preview.letters ?? {});
+      setSession(created);
       const read = (after: number) => {
         closeReads = openComposerStream({
-          sessionId: session.id,
+          sessionId: created.id,
           after,
           onEvents: (events) => {
             setFold((f) => foldEvents(f, events));
@@ -241,7 +261,7 @@ export function ReviewAssistantPanel({ change }: { change: GovernanceChange }) {
           },
           onEnding: () => s.signal("ended"),
           onEnded: () => s.signal("drained"),
-          onLetters: (l) => Object.keys(l ?? {}).length > 0 && setLetters(l),
+          onLetters: (l) => Object.keys(l ?? {}).length > 0 && setSessionLetters(l),
           onFailed: (e, at) => {
             if (isTerminalAnswer(e)) {
               s.signal("ended");
@@ -264,11 +284,12 @@ export function ReviewAssistantPanel({ change }: { change: GovernanceChange }) {
       // What is sent changed since the preview: nothing starts until they have read it again and asked again.
       if (e instanceof HttpError && e.reason === "assistant_preview_stale") {
         setText(question);
-        await loadPreview(true);
+        await previewRead.refetch();
+        if (gen.current === mine) setChanged(true);
         return;
       }
       const why = unavailableFrom(e);
-      if (why) setPhase({ name: "unavailable", why });
+      if (why) setRefused(why);
       else setChatError(getErrorMessage(e));
     } finally {
       if (gen.current === mine) setStarting(false);
@@ -291,7 +312,6 @@ export function ReviewAssistantPanel({ change }: { change: GovernanceChange }) {
     }
   };
 
-  const session = phase.name === "session" ? phase.session : null;
   const auditHref = session ? (session.run_id ? `/admin/audit?run_id=${encodeURIComponent(session.run_id)}` : `/admin/audit?q=${encodeURIComponent(session.id)}`) : null;
 
   return (
@@ -322,13 +342,13 @@ export function ReviewAssistantPanel({ change }: { change: GovernanceChange }) {
         )}
       </div>
       <div className="flex min-w-0 flex-col gap-3 p-3.5">
-        {phase.name === "unavailable" && <AssistantAvailability state={phase.why.state} providerId={phase.why.providerId} providerName={phase.why.providerName} kindLabel={kindLabel(change.target_kind)} onRetry={() => void begin()} />}
+        {phase.name === "unavailable" && <AssistantAvailability state={phase.why.state} providerId={phase.why.providerId} providerName={phase.why.providerName} kindLabel={kindLabel(change.target_kind)} onRetry={begin} />}
         {phase.name === "failed" && (
           <div className="flex flex-wrap items-center gap-2">
             <p role="alert" className="text-body text-danger">
               {phase.message}
             </p>
-            <Button type="button" size="sm" variant="outline" onClick={() => void begin()}>
+            <Button type="button" size="sm" variant="outline" onClick={begin}>
               {T.TRY_AGAIN}
             </Button>
           </div>
@@ -391,7 +411,7 @@ export function ReviewAssistantPanel({ change }: { change: GovernanceChange }) {
                 {fold.providerError && session ? T.PROVIDER_ERROR(session.provider) : fold.toolsUnavailable ? T.TOOLS_UNAVAILABLE : T.REVIEW_ENDED}
               </p>
             )}
-            <Button type="button" size="sm" variant="outline" onClick={() => void begin()}>
+            <Button type="button" size="sm" variant="outline" onClick={begin}>
               {T.START_AGAIN}
             </Button>
           </div>

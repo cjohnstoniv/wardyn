@@ -7,7 +7,7 @@
 // purpose on this change, the panel has no control that decides, changes or drafts, the chat is plain text, and each
 // answer carries the stamp of its own session.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { assistant, type AssistantEvent, type AssistantPreview, type AssistantSessionView } from "../../../lib/api/assistant";
@@ -166,6 +166,44 @@ describe("before the first question", () => {
     await screen.findByTestId("review-assistant-preview");
     expect(screen.getByRole("note")).toHaveTextContent(T.REVIEW_NOTE);
     expect(screen.queryAllByRole("button", { name: DECIDING })).toHaveLength(0);
+  });
+});
+
+describe("answers that land out of order", () => {
+  it("a preview read for a change the panel has left never shows over the one now open", async () => {
+    let lateFirst: (v: AssistantPreview) => void = () => undefined;
+    preview.mockReset().mockImplementation((_purpose, target) =>
+      target.id === "c1"
+        ? new Promise<AssistantPreview>((resolve) => (lateFirst = resolve))
+        : Promise.resolve({ ...PREVIEW, sections: [{ label: "This change", text: "second change text", untrusted: true }] }),
+    );
+    const panel = (change: GovernanceChange) => (
+      <MemoryRouter>
+        <OperatorProvider operator={false} securityOperator principal="bo@example.com">
+          <ReviewAssistantPanel change={change} />
+        </OperatorProvider>
+      </MemoryRouter>
+    );
+    const view = render(panel(CHANGE));
+    await waitFor(() => expect(preview).toHaveBeenCalledTimes(1));
+    view.rerender(panel({ ...CHANGE, id: "c2" }));
+    expect(await screen.findByText("second change text")).toBeInTheDocument();
+    lateFirst({ ...PREVIEW, sections: [{ label: "This change", text: "first change text", untrusted: true }] });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByText("second change text")).toBeInTheDocument();
+    expect(screen.queryByText("first change text")).toBeNull();
+  });
+
+  it("a session made after the panel was left is ended, and nothing of it shows", async () => {
+    let lateSession: (v: AssistantSessionView) => void = () => undefined;
+    create.mockReset().mockImplementation(() => new Promise<AssistantSessionView>((resolve) => (lateSession = resolve)));
+    const view = show();
+    await userEvent.click(await screen.findByRole("button", { name: T.REVIEW_EXPLAIN }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    view.unmount();
+    lateSession(SESSION);
+    await waitFor(() => expect(end).toHaveBeenCalledWith(SESSION.id));
+    expect(stream).not.toHaveBeenCalled();
   });
 });
 

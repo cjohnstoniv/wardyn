@@ -9,11 +9,13 @@
 // is already stopped or failed (the same two predicates the server's routes use). A refusal is shown as the server
 // words it. The list is read on the Output read's own cadence, and only while the run lives.
 import * as React from "react";
+import { hashKey, useQuery } from "@tanstack/react-query";
 import { toast } from "../../../lib/account-toasts";
 import { HttpError } from "../../../lib/api/core";
 import { runMcp, type RunMCPServer } from "../../../lib/api/run-mcp";
 import { runs } from "../../../lib/api/runs";
 import { getErrorMessage } from "../../../lib/format";
+import { queryClient } from "../../../lib/query-client";
 import { usePoll } from "../../../lib/use-poll";
 import { Button } from "../../ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../ui/dialog";
@@ -59,20 +61,9 @@ export function McpServersPanel({ runId, live }: { runId: string; live: boolean 
   const operator = useOperator();
   const securityOperator = useSecurityOperator();
   const principal = usePrincipal();
-  const [rows, setRows] = React.useState<RunMCPServer[]>([]);
-  const [owner, setOwner] = React.useState(false);
   const [action, setAction] = React.useState<Action | null>(null);
   const [busy, setBusy] = React.useState(false);
   const alive = React.useRef(true);
-  // Bumped by every confirmed action, every authoritative refusal and every change of who is reading. A read or a
-  // response that began under an older number is obsolete and is dropped, so a poll that saw Ready before a Stop
-  // committed cannot write Ready back over the Stop's own answer.
-  const gen = React.useRef(0);
-  // Whether `owner` was read for the reader now reading. Cleared whenever the reader changes or a refusal clears the panel;
-  // set again only by an ownership response that was still current when it landed.
-  const ownerFresh = React.useRef(false);
-  // The generation an ownership read was last asked for, so a poll that lands while it is in flight does not ask again.
-  const ownerAsked = React.useRef(-1);
   React.useEffect(() => {
     alive.current = true;
     return () => {
@@ -80,61 +71,52 @@ export function McpServersPanel({ runId, live }: { runId: string; live: boolean 
     };
   }, [runId]);
 
-  // A refusal that settles the matter: the reader may not list, or the run is gone. Nothing from before it stays shown.
-  const shutOut = React.useCallback(() => {
-    gen.current += 1;
-    ownerFresh.current = false;
-    setRows([]);
-    setOwner(false);
-    setAction(null);
-  }, []);
-
+  // The list and the ownership read go through the shared query layer. The list is keyed by who is reading, so what was
+  // read for the last reader is never shown to the next and its answer, still in flight, lands in a read nobody shows.
+  const listKey = React.useMemo(() => ["run", runId, "mcp", { operator, securityOperator, principal }], [runId, operator, securityOperator, principal]);
+  const list = useQuery({ queryKey: listKey, queryFn: () => runMcp.list(runId) }, queryClient);
   // Whether this reader started the run: an admin never needs to know, a member's buttons do. The server's own rule is
-  // the same: Restart is the owner's or a super admin's, Stop and the list the owner's or an admin's.
-  const readOwner = React.useCallback(() => {
-    if (operator || !principal || ownerAsked.current === gen.current) return Promise.resolve();
-    const at = gen.current;
-    ownerAsked.current = at;
-    return runs
-      .getRun(runId)
-      .then((run) => {
-        if (!alive.current || at !== gen.current) return;
-        if (!run) return shutOut();
-        setOwner(run.created_by === principal);
-        ownerFresh.current = true;
-      })
-      .catch((err: unknown) => {
-        if (!alive.current || at !== gen.current) return;
-        if (isDenied(err)) shutOut();
-        else ownerAsked.current = -1; // a hiccup: the next list read asks again
-      });
-  }, [runId, operator, principal, shutOut]);
+  // the same: Restart is the owner's or a super admin's, Stop and the list the owner's or an admin's. It is asked once
+  // a list has loaded for the reader.
+  const ownerWanted = !operator && !!principal;
+  const ownerKey = React.useMemo(() => ["run", runId, "mcp-owner", principal], [runId, principal]);
+  const ownerRead = useQuery(
+    {
+      queryKey: ownerKey,
+      enabled: ownerWanted && list.data !== undefined && !isDenied(list.error),
+      queryFn: async () => (await runs.getRun(runId)) ?? null,
+    },
+    queryClient,
+  );
+  // A refusal that settles the matter: the reader may not list, or the run is gone. Nothing from before it stays shown.
+  const shut = isDenied(list.error) || isDenied(ownerRead.error) || ownerRead.data === null;
+  const rows: RunMCPServer[] = shut ? [] : (list.data ?? []);
+  const owner = !shut && ownerRead.data?.created_by === principal;
 
-  const read = React.useCallback(() => {
-    const at = gen.current;
-    return runMcp
-      .list(runId)
-      .then((list) => {
-        if (!alive.current || at !== gen.current) return;
-        setRows(list);
-        // A list that loads for a reader whose ownership is not known yet (a new reader, or one the refusal cleared) asks who started the run.
-        if (!ownerFresh.current) void readOwner();
-      })
-      .catch((err: unknown) => {
-        if (alive.current && at === gen.current && isDenied(err)) shutOut();
-        // Any other failure keeps the last list: the next read answers it.
-      });
-  }, [runId, shutOut, readOwner]);
-
-  // Who is reading changed (or another run is open): what was read for the last reader is not shown to the next, and
-  // a response still in flight for the last reader is dropped. The read below fetches again.
+  const { refetch: refetchList } = list;
+  const { refetch: refetchOwner } = ownerRead;
+  // What an action's answer is compared with when it lands: the reader it was confirmed for, and whether the panel was shut out since.
+  const latest = React.useRef({ listKey, shut, refetchOwner });
   React.useEffect(() => {
-    gen.current += 1;
-    ownerFresh.current = false;
-    setRows([]);
-    setOwner(false);
+    latest.current = { listKey, shut, refetchOwner };
+  });
+
+  const read = React.useCallback(async () => {
+    await refetchList({ cancelRefetch: false });
+    // A hiccup on the ownership read, or a run that was gone, asks again with the next list read.
+    const asked = latest.current;
+    if (!ownerWanted || isDenied(queryClient.getQueryState(asked.listKey)?.error)) return;
+    const own = queryClient.getQueryState(ownerKey);
+    if (own && (own.status === "error" || own.data === null) && !isDenied(own.error)) void asked.refetchOwner({ cancelRefetch: false });
+  }, [refetchList, ownerWanted, ownerKey]);
+
+  // Who is reading changed (or another run is open): an open confirm for the last reader goes with it.
+  React.useEffect(() => {
     setAction(null);
   }, [runId, operator, securityOperator, principal]);
+  React.useEffect(() => {
+    if (shut) setAction(null);
+  }, [shut]);
 
   // One read when the page opens and one when the run ends; a live run is then read on the poll.
   React.useEffect(() => {
@@ -149,16 +131,17 @@ export function McpServersPanel({ runId, live }: { runId: string; live: boolean 
   const confirm = async () => {
     if (!action) return;
     setBusy(true);
-    const at = gen.current;
+    const key = listKey;
+    const current = () => alive.current && !latest.current.shut && hashKey(latest.current.listKey) === hashKey(key);
     try {
-      const list = await (action.kind === "restart" ? runMcp.restart(runId, action.server) : runMcp.stop(runId, action.server));
+      const answer = await (action.kind === "restart" ? runMcp.restart(runId, action.server) : runMcp.stop(runId, action.server));
       // A confirmed action makes every read begun before it obsolete, whichever answer lands last.
-      if (alive.current && at === gen.current) {
-        gen.current += 1;
-        setRows(list);
+      if (current()) {
+        await queryClient.cancelQueries({ queryKey: key, exact: true });
+        if (current()) queryClient.setQueryData(key, answer);
       }
     } catch (err) {
-      if (alive.current && at === gen.current) toast.error(getErrorMessage(err));
+      if (current()) toast.error(getErrorMessage(err));
     } finally {
       setBusy(false);
       setAction(null);
