@@ -4,6 +4,7 @@
  */
 
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Link, useInRouterContext } from "react-router-dom";
 import {
   UserCog,
@@ -83,6 +84,7 @@ import { DeleteConfirmDialog } from "../wardyn/delete-confirm-dialog";
 import { SavedElsewhereBanner } from "../wardyn/saved-elsewhere-banner";
 import { ADOAccessSummary } from "../wardyn/ado-access-summary";
 import { setup as setupApi } from "../../lib/api/setup";
+import { queryClient } from "../../lib/query-client";
 import { scmAccess as scmAccessApi } from "../../lib/api/scm-access";
 import { orgCeilings, unionCeiling, type OrgCeiling } from "../../lib/ado-ceilings";
 
@@ -499,6 +501,9 @@ function DetailField({ label, value }: { label: string; value: React.ReactNode }
 // source of truth for validation — it rejects a bad spec with HTTP 400, which we
 // surface verbatim. We only parse client-side so a broken document never reaches
 // the API; what is saved is the parsed object, so comments are not stored.
+// Counts how many times the editor has been opened, so each opening has its own reads.
+let editorOpenings = 0;
+
 function PolicyEditor({
   editor,
   onClose,
@@ -562,47 +567,36 @@ function PolicyEditor({
 
   // The Azure DevOps row's ceiling, so the editor locks what a run could never
   // be granted. Unknown (no row, unreachable) locks nothing.
-  const [adoCeiling, setAdoCeiling] = React.useState<string[] | undefined>();
+  // Each opening of the editor reads for itself: the key moves with the opening, so a read for an editor the person has
+  // left is dropped with it and never seeds, or locks, the one now open.
+  const opening = React.useMemo(() => (editor ? ++editorOpenings : 0), [editor]);
+  const setupRead = useQuery(
+    { queryKey: ["policy-editor", opening, "setup-status"], enabled: !!editor, queryFn: () => setupApi.getSetupStatus() },
+    queryClient,
+  );
+  // The person's own rows name their ceilings, even with one organisation, so the lock follows their row and not
+  // the first row on the provider (#2146); unreadable, or no row naming one, leaves the first row's.
+  const mineRead = useQuery(
+    { queryKey: ["policy-editor", opening, "scm-access"], enabled: !!editor, queryFn: () => scmAccessApi.getMine() },
+    queryClient,
+  );
+  const setupStatus = setupRead.data;
+  // The Azure DevOps row's ceiling, so the editor locks what a run could never
+  // be granted. Unknown (no row, unreachable) locks nothing.
   // With several organisations (#2146) each carries its own ceiling: a capability locks only when none allows it.
-  const [adoOrgCeilings, setAdoOrgCeilings] = React.useState<OrgCeiling[] | undefined>();
-  const [modelProviders, setModelProviders] = React.useState<SetupModelProvider[] | undefined>();
+  const ownCeilings = React.useMemo(() => (mineRead.data ? orgCeilings(Array.isArray(mineRead.data) ? mineRead.data : []) : []), [mineRead.data]);
+  const adoOrgCeilings: OrgCeiling[] | undefined = ownCeilings.length >= 1 ? ownCeilings : undefined;
+  // The first row's ceiling, unless the person's own rows already answered.
+  const adoCeiling = adoOrgCeilings ? unionCeiling(adoOrgCeilings) : setupStatus?.scm_access?.capability_ceiling;
+  const modelProviders: SetupModelProvider[] | undefined = setupStatus && !setupStatus.unreachable ? setupStatus.model_providers : undefined;
   React.useEffect(() => {
-    if (!editor) return;
-    let alive = true;
-    let ownRows = false;
-    void setupApi
-      .getSetupStatus()
-      .then((st) => {
-        if (!alive) return;
-        // The first row's ceiling, unless the person's own rows (below) already answered.
-        if (!ownRows) setAdoCeiling(st.scm_access?.capability_ceiling);
-        const providers = st.unreachable ? undefined : st.model_providers;
-        setModelProviders(providers);
-        // A new, untouched policy re-opens on the starter that follows the providers.
-        if (editor.mode !== "edit" && !landed.current) {
-          const seeded = specToSource(minimalSpec(providers));
-          const was = initial.current.specText;
-          setSpecText((prev) => (prev === was ? seeded : prev));
-          initial.current = { ...initial.current, specText: seeded };
-        }
-      })
-      .catch(() => {});
-    // The person's own rows name their ceilings, even with one organisation, so the lock follows their row and not
-    // the first row on the provider (#2146); unreadable, or no row naming one, leaves the first row's.
-    void scmAccessApi
-      .getMine()
-      .then((rows) => {
-        const perOrg = orgCeilings(Array.isArray(rows) ? rows : []);
-        if (!alive || perOrg.length < 1) return;
-        ownRows = true;
-        setAdoCeiling(unionCeiling(perOrg));
-        setAdoOrgCeilings(perOrg);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [editor]);
+    // A new, untouched policy re-opens on the starter that follows the providers.
+    if (!setupStatus || !editor || editor.mode === "edit" || landed.current) return;
+    const seeded = specToSource(minimalSpec(setupStatus.unreachable ? undefined : setupStatus.model_providers));
+    const was = initial.current.specText;
+    setSpecText((prev) => (prev === was ? seeded : prev));
+    initial.current = { ...initial.current, specText: seeded };
+  }, [setupStatus, editor]);
 
   const dirty = name !== initial.current.name || specText !== initial.current.specText;
   // What Save would send: the source as it parses NOW, never an earlier valid one.

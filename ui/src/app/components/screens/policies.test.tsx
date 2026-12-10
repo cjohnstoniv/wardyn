@@ -335,6 +335,27 @@ describe("PoliciesScreen: New policy follows the deployment's model providers", 
     expect(spec.value).toContain("deny_with_review");
     expect(spec.value).not.toContain(BEDROCK_HOST);
   });
+
+  it("a slow /setup/status of a New policy that was closed never reseeds the New policy opened after it", async () => {
+    let settleFirst!: (v: unknown) => void;
+    getSetupStatusMock.mockReset();
+    getSetupStatusMock.mockReturnValueOnce(new Promise((r) => (settleFirst = r)));
+    getSetupStatusMock.mockResolvedValueOnce({ model_providers: [] });
+    render(<PoliciesScreen />);
+    await screen.findByText(/no policies yet/i);
+    await userEvent.click(screen.getByRole("button", { name: /new policy/i }));
+    await screen.findByRole("dialog");
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape", code: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    await userEvent.click(screen.getAllByRole("button", { name: /new policy/i })[0]);
+    const spec = (await screen.findByRole("dialog")).querySelector("textarea") as HTMLTextAreaElement;
+    await waitFor(() => expect(getSetupStatusMock).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+
+    await act(async () => settleFirst({ model_providers: [{ id: "p1", kind: "bedrock_sso", host: BEDROCK_HOST, harnesses: ["claude-code"] }] }));
+    expect(spec.value).not.toContain(BEDROCK_HOST);
+  });
 });
 
 // #1921: one read-only policy document, and a source editor that opens in YAML.
