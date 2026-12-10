@@ -655,28 +655,8 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 		slog.WarnContext(ctx, "wardynd: setup status: "+what, slog.Any("err", err))
 		return upgradeEstate{}, false
 	}
-	if rs, ok := s.cfg.Store.(store.RunnerStore); ok {
-		runners, err := rs.ListRunners(ctx)
-		if err != nil {
-			return fail("list runners", err)
-		}
-		for _, r := range runners {
-			if r.State != types.RunnerClaimed {
-				continue
-			}
-			e.ClaimedRunners++
-			if caps, ok := s.runnerLastCaps(r.ID); !ok {
-				e.UnreportedRunners++
-			} else if caps.EndsUnkept {
-				e.K8sRunners++
-			}
-			if runner.ReleaseAtLeast(r.Version, "0.11.0-rc.11") && !runner.ReleaseAtLeast(r.Version, "0.11.0-rc.12") {
-				e.ClaimedRC11Runners++
-			}
-			if r.OwnerKind != types.RunnerOwnerOrg {
-				e.ClaimedPersonal++
-			}
-		}
+	if err := s.runnerEstate(ctx, &e); err != nil {
+		return fail("list runners", err)
 	}
 	// A store that keeps no boot record (store.PG always does; some test doubles do not) can show only
 	// the grant row, which needs a claimed runner: stop before the grant reads.
@@ -727,6 +707,36 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 		return fail("list organisation components", err)
 	}
 	return e, true
+}
+
+// runnerEstate counts the claimed runners the estate fields ask about.
+func (s *Server) runnerEstate(ctx context.Context, e *upgradeEstate) error {
+	rs, ok := s.cfg.Store.(store.RunnerStore)
+	if !ok {
+		return nil
+	}
+	runners, err := rs.ListRunners(ctx)
+	if err != nil {
+		return err
+	}
+	for _, r := range runners {
+		if r.State != types.RunnerClaimed {
+			continue
+		}
+		e.ClaimedRunners++
+		if caps, ok := s.runnerLastCaps(r.ID); !ok {
+			e.UnreportedRunners++
+		} else if caps.EndsUnkept {
+			e.K8sRunners++
+		}
+		if runner.ReleaseAtLeast(r.Version, "0.11.0-rc.11") && !runner.ReleaseAtLeast(r.Version, "0.11.0-rc.12") {
+			e.ClaimedRC11Runners++
+		}
+		if r.OwnerKind != types.RunnerOwnerOrg {
+			e.ClaimedPersonal++
+		}
+	}
+	return nil
 }
 
 // policyEstate sets the estate fields that policies, units and restrictions decide. A failed read
