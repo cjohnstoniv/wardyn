@@ -349,7 +349,8 @@ func (s *Server) mdmDeviceVerdictFor(ctx context.Context, rn types.Runner) mdmDe
 // stored now. It answers "" to go on: a run that is not a macOS VM, an organisation with no MDM CA and the required
 // mode off, or a pass. Otherwise reasonDeviceCertUnchecked (retry; the check could not be made now, including a
 // required check with no CA set), reasonDeviceCertUnmatched (final; mdm_device_cert_match) or reasonDeviceCertRefused
-// (final), and the sentence why. None gives a token.
+// (final), and the sentence why. None gives a token. With several chains presented, a check that could not be made
+// answers unchecked; otherwise the last chain judged names the reason and the sentence.
 func (s *Server) mdmRenewalRefusal(ctx context.Context, run types.AgentRun) (reason, sentence string) {
 	if !run.MachineKind.IsMacOSVM() {
 		return "", ""
