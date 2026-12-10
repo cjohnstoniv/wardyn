@@ -339,6 +339,24 @@ describe("what a read may no longer show or write", () => {
         notifyManager.setScheduler((cb) => queueMicrotask(cb));
       }
     });
+
+    it(`(${timing} timing) shows the panel to a member refused the run who becomes a super admin under the same name`, async () => {
+      if (timing === "timer") notifyManager.setScheduler((cb) => setTimeout(cb, 0));
+      try {
+        listMock.mockResolvedValue(ROWS);
+        getRunMock.mockReset().mockRejectedValue(new HttpError(404, "gone", ""));
+        const { rerender } = render(panel(MEMBER, true));
+        await waitFor(() => expect(getRunMock).toHaveBeenCalledTimes(1));
+        await act(async () => new Promise((r) => setTimeout(r, 20)));
+        expect(screen.queryByTestId("mcp-servers-panel")).toBeNull();
+        rerender(panel({ ...SUPER, principal: "ana" }, true));
+        await act(async () => new Promise((r) => setTimeout(r, 30)));
+        const r = await rowOf("docs-search");
+        expect(within(r).getByRole("button", { name: T.restartLabel("docs-search") })).toBeTruthy();
+      } finally {
+        notifyManager.setScheduler((cb) => queueMicrotask(cb));
+      }
+    });
   }
 });
 

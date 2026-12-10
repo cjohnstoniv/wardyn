@@ -95,7 +95,7 @@ export function McpServersPanel({ runId, live }: { runId: string; live: boolean 
     queryClient,
   );
   // A refusal that settles the matter: the reader may not list, or the run is gone. Nothing from before it stays shown.
-  const shut = list.data === null || ownerRead.data === null;
+  const shut = list.data === null || (ownerWanted && ownerRead.data === null);
   const rows: RunMCPServer[] = shut ? [] : (list.data ?? []);
   const owner = !shut && ownerRead.data?.created_by === principal;
 
