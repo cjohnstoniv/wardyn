@@ -23,10 +23,13 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"golang.org/x/sync/singleflight"
@@ -44,6 +47,9 @@ const (
 	mdmCAPEMMaxBytes = 64 << 10
 	mdmCAMaxCerts    = 16
 	mdmCRLURLMaxLen  = 2048
+	mdmCRLURLsMax    = 7  // further CRL URLs, beside mdm_device_crl_url
+	mdmMatchNamesMax = 16 // names in each of mdm_device_cert_match's subject lists
+	mdmMatchNameMax  = 64 // bytes in one such name, the X.520 bound on O and OU
 )
 
 // parseMDMBundle reads the configured MDM CA bundle: one to mdmCAMaxCerts CERTIFICATE blocks and nothing
@@ -84,11 +90,12 @@ func parseMDMBundle(bundle string) ([]*x509.Certificate, string) {
 	return certs, ""
 }
 
-// validateMDMDeviceSettings is "" when the MDM device CA and CRL URL in st are usable: both empty, or
-// both set to a bundle of CA certificates and an absolute http(s) URL.
+// validateMDMDeviceSettings is "" when the MDM device settings in st are usable: all empty, or a bundle of CA
+// certificates, an absolute http(s) CRL URL, at most mdmCRLURLsMax further distinct ones and a valid match.
+// The required mode and the match need a CA.
 func validateMDMDeviceSettings(st types.RunnerSettings) string {
 	if st.MDMDeviceCAPEM == "" && st.MDMDeviceCRLURL == "" {
-		return ""
+		return mdmNeedsCARefusal(st)
 	}
 	if st.MDMDeviceCAPEM == "" || st.MDMDeviceCRLURL == "" {
 		return "set mdm_device_ca_pem and mdm_device_crl_url together, or clear both"
@@ -96,14 +103,98 @@ func validateMDMDeviceSettings(st types.RunnerSettings) string {
 	if _, msg := parseMDMBundle(st.MDMDeviceCAPEM); msg != "" {
 		return msg
 	}
-	if len(st.MDMDeviceCRLURL) > mdmCRLURLMaxLen {
-		return "mdm_device_crl_url is longer than 2048 bytes"
+	if msg := validateMDMCRLURL("mdm_device_crl_url", st.MDMDeviceCRLURL); msg != "" {
+		return msg
 	}
-	u, err := url.Parse(st.MDMDeviceCRLURL)
-	if err != nil || !u.IsAbs() || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
-		return "mdm_device_crl_url must be an absolute http or https URL with a host and no user info"
+	if len(st.MDMDeviceCRLURLs) > mdmCRLURLsMax {
+		return "mdm_device_crl_urls holds more than 7 URLs"
+	}
+	seen := map[string]bool{st.MDMDeviceCRLURL: true}
+	for _, u := range st.MDMDeviceCRLURLs {
+		if msg := validateMDMCRLURL("each of mdm_device_crl_urls", u); msg != "" {
+			return msg
+		}
+		if seen[u] {
+			return "mdm_device_crl_urls names a CRL URL twice, or mdm_device_crl_url again"
+		}
+		seen[u] = true
+	}
+	if m := st.MDMDeviceCertMatch; m != nil {
+		if msg := validateMDMMatchNames("mdm_device_cert_match.subject_o", m.SubjectO); msg != "" {
+			return msg
+		}
+		return validateMDMMatchNames("mdm_device_cert_match.subject_ou", m.SubjectOU)
 	}
 	return ""
+}
+
+// mdmNeedsCARefusal is, with no CA and no CRL URL set, the refusal for a setting that needs them; "" when none is set.
+func mdmNeedsCARefusal(st types.RunnerSettings) string {
+	switch {
+	case len(st.MDMDeviceCRLURLs) > 0:
+		return "mdm_device_crl_urls needs mdm_device_ca_pem and mdm_device_crl_url: set them too, or clear it"
+	case st.MDMDeviceCertRequired:
+		return "mdm_device_cert_required needs mdm_device_ca_pem and mdm_device_crl_url: set them first, or turn it off"
+	case !st.MDMDeviceCertMatch.IsZero():
+		return "mdm_device_cert_match needs mdm_device_ca_pem and mdm_device_crl_url: set them too, or clear it with {}"
+	}
+	return ""
+}
+
+// validateMDMMatchNames is "" when names is at most mdmMatchNamesMax distinct names of 1 to mdmMatchNameMax bytes of
+// UTF-8 with no control character; else the refusal, naming field.
+func validateMDMMatchNames(field string, names []string) string {
+	if len(names) > mdmMatchNamesMax {
+		return field + " holds more than 16 names"
+	}
+	seen := map[string]bool{}
+	for _, n := range names {
+		if n == "" || len(n) > mdmMatchNameMax || !utf8.ValidString(n) || strings.ContainsFunc(n, unicode.IsControl) {
+			return field + " may hold only names of 1 to 64 bytes of UTF-8 with no control characters"
+		}
+		if seen[n] {
+			return field + " names one value twice"
+		}
+		seen[n] = true
+	}
+	return ""
+}
+
+// mdmMatchRefusal is "" when leaf meets m (nil meets every leaf); else the rest of the refusal sentence, naming the
+// first field of m it fails. The client-auth usage counts only when the certificate lists it itself.
+func mdmMatchRefusal(leaf *x509.Certificate, m *types.MDMDeviceCertMatch) string {
+	anyIn := func(have, allowed []string) bool {
+		return slices.ContainsFunc(have, func(v string) bool { return slices.Contains(allowed, v) })
+	}
+	switch {
+	case m == nil:
+		return ""
+	case m.ClientAuthRequired && !slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageClientAuth):
+		return "'s MDM device certificate does not list the client-auth extended key usage, which mdm_device_cert_match.client_auth_required requires."
+	case len(m.SubjectO) > 0 && !anyIn(leaf.Subject.Organization, m.SubjectO):
+		return "'s MDM device certificate has no subject organisation (O) that mdm_device_cert_match.subject_o allows."
+	case len(m.SubjectOU) > 0 && !anyIn(leaf.Subject.OrganizationalUnit, m.SubjectOU):
+		return "'s MDM device certificate has no subject organisational unit (OU) that mdm_device_cert_match.subject_ou allows."
+	}
+	return ""
+}
+
+// validateMDMCRLURL is "" when raw is an absolute http(s) URL with a host, no user info and at most 2048 bytes;
+// else the refusal, naming field.
+func validateMDMCRLURL(field, raw string) string {
+	if len(raw) > mdmCRLURLMaxLen {
+		return field + " is longer than 2048 bytes"
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !u.IsAbs() || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+		return field + " must be an absolute http or https URL with a host and no user info"
+	}
+	return ""
+}
+
+// mdmCRLURLs is every configured CRL URL: mdm_device_crl_url, then mdm_device_crl_urls.
+func mdmCRLURLs(st types.RunnerSettings) []string {
+	return append([]string{st.MDMDeviceCRLURL}, st.MDMDeviceCRLURLs...)
 }
 
 // mdmBundleFingerprints is the sorted SHA-256 hex of each certificate in a bundle, what the audit row
@@ -132,8 +223,12 @@ type mdmDeviceVerdict struct {
 	evidence    string // what the pass rested on, for the explain card
 	refusal     string // the sentence the runner's refusal names, when !ok and !notRequired
 	// unknown marks a refusal that says the check could not be made now (a failed read, a report that is not
-	// current, a CRL not in force or not from the issuer), not that a certificate failed it. It still refuses.
+	// current, a CRL not in force or not from the issuer, a required check with no CA set), not that a certificate
+	// failed it. It still refuses.
 	unknown bool
+	// unmatched marks a refusal whose sentence is a certificate that chains to the CA but fails
+	// mdm_device_cert_match. It is final.
+	unmatched bool
 }
 
 func mdmRefused(sentence string) mdmDeviceVerdict { return mdmDeviceVerdict{refusal: sentence} }
@@ -189,7 +284,9 @@ func mdmPossessionCurrent(reportedAt *time.Time, now time.Time) bool {
 }
 
 // mdmDeviceVerdictFor judges rn's presented chains against the runner settings and the CRL as they are now.
-// With no CA configured it answers notRequired. Any other failure to reach a clear pass refuses.
+// With no CA configured it answers notRequired, unless mdm_device_cert_required is on: then it refuses as a check
+// that cannot be made. Any other failure to reach a clear pass refuses. A chain is judged in order: it verifies to
+// the CA, meets mdm_device_cert_match, then is not revoked.
 func (s *Server) mdmDeviceVerdictFor(ctx context.Context, rn types.Runner) mdmDeviceVerdict {
 	name := macRunnerName(rn)
 	cfg, err := s.cfg.Store.GetSiteConfig(ctx)
@@ -198,6 +295,9 @@ func (s *Server) mdmDeviceVerdictFor(ctx context.Context, rn types.Runner) mdmDe
 	}
 	st := runnerSettingsOf(cfg)
 	if st.MDMDeviceCAPEM == "" {
+		if st.MDMDeviceCertRequired {
+			return mdmUnknown(name + " cannot be checked: an MDM device certificate is required, but no MDM device CA is set.")
+		}
 		return mdmDeviceVerdict{notRequired: true}
 	}
 	roots, msg := parseMDMBundle(st.MDMDeviceCAPEM)
@@ -216,7 +316,7 @@ func (s *Server) mdmDeviceVerdictFor(ctx context.Context, rn types.Runner) mdmDe
 		pool.AddCert(c)
 	}
 	j := &mdmJudge{s: s, ctx: ctx, st: st, roots: roots, name: name, now: now}
-	last := name + " has not presented an MDM device certificate."
+	last, unmatched := name+" has not presented an MDM device certificate.", false
 	for _, chain := range rn.DeviceCert.Chains {
 		leaf, inter, presented := parseMDMChain(chain)
 		if leaf == nil || leaf.IsCA {
@@ -225,7 +325,11 @@ func (s *Server) mdmDeviceVerdictFor(ctx context.Context, rn types.Runner) mdmDe
 		paths, err := leaf.Verify(x509.VerifyOptions{Roots: pool, Intermediates: inter, CurrentTime: j.now,
 			KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
 		if err != nil {
-			last = name + mdmChainRefusal(leaf, presented, roots, j.now)
+			last, unmatched = name+mdmChainRefusal(leaf, presented, roots, j.now), false
+			continue
+		}
+		if why := mdmMatchRefusal(leaf, st.MDMDeviceCertMatch); why != "" {
+			last, unmatched = name+why, true
 			continue
 		}
 		for _, vc := range paths {
@@ -233,18 +337,19 @@ func (s *Server) mdmDeviceVerdictFor(ctx context.Context, rn types.Runner) mdmDe
 			if sentence == "" {
 				return mdmDeviceVerdict{ok: true, evidence: j.evidence(leaf, rn.DeviceCertReportedAt)}
 			}
-			last = sentence
+			last, unmatched = sentence, false
 		}
 	}
-	return mdmDeviceVerdict{refusal: last, unknown: j.unknown}
+	return mdmDeviceVerdict{refusal: last, unknown: j.unknown, unmatched: unmatched}
 }
 
 // mdmRenewalRefusal re-checks a macOS sandbox's Mac when the run's token is renewed or recovered, so a device
 // certificate that stops passing after placement (revoked, expired, replaced) reaches the running sandbox: no new
 // token is given and the run's lease lapses. It is the placement verdict (mdmDeviceVerdictFor) on the runner as
-// stored now. It answers "" to go on: a run that is not a macOS VM, an organisation with no MDM CA, or a pass.
-// Otherwise reasonDeviceCertRefused (final) or reasonDeviceCertUnchecked (retry; the check could not be
-// made now), and the sentence why. Neither gives a token.
+// stored now. It answers "" to go on: a run that is not a macOS VM, an organisation with no MDM CA and the required
+// mode off, or a pass. Otherwise reasonDeviceCertUnchecked (retry; the check could not be made now, including a
+// required check with no CA set), reasonDeviceCertUnmatched (final; mdm_device_cert_match) or reasonDeviceCertRefused
+// (final), and the sentence why. None gives a token.
 func (s *Server) mdmRenewalRefusal(ctx context.Context, run types.AgentRun) (reason, sentence string) {
 	if !run.MachineKind.IsMacOSVM() {
 		return "", ""
@@ -275,6 +380,8 @@ func (s *Server) mdmRenewalRefusal(ctx context.Context, run types.AgentRun) (rea
 		return "", ""
 	case v.unknown:
 		return reasonDeviceCertUnchecked, v.refusal
+	case v.unmatched:
+		return reasonDeviceCertUnmatched, v.refusal
 	}
 	return reasonDeviceCertRefused, v.refusal
 }
@@ -316,7 +423,7 @@ func mdmChainRefusal(leaf *x509.Certificate, presented, roots []*x509.Certificat
 	return who + " expired on " + bad.NotAfter.UTC().Format("2006-01-02") + "."
 }
 
-// mdmJudge is one verdict's state: the CRL is fetched at most once for it.
+// mdmJudge is one verdict's state: each configured CRL is fetched at most once for it.
 type mdmJudge struct {
 	s       *Server
 	ctx     context.Context
@@ -324,43 +431,84 @@ type mdmJudge struct {
 	roots   []*x509.Certificate
 	name    string
 	now     time.Time
-	crl     *mdmCRL
-	crlErr  error
-	fetched bool
-	unknown bool // a path's revocation could not be checked (revocationRefusal)
+	crls    []mdmCRLResult // one per mdmCRLURLs entry, in that order; nil until crlsOnce
+	used    *mdmCRL        // the CRL the last passing path was checked against, for evidence
+	unknown bool           // a path's revocation could not be checked (revocationRefusal)
 }
 
-func (j *mdmJudge) crlOnce() (*mdmCRL, error) {
-	if !j.fetched {
-		j.crl, j.crlErr = j.s.mdmCRLs().current(j.ctx, j.st, j.roots)
-		j.fetched = true
-	}
-	return j.crl, j.crlErr
+// mdmCRLResult is one configured URL's CRL, or why none can be used.
+type mdmCRLResult struct {
+	crl *mdmCRL
+	err error
 }
 
-// revocationRefusal is "" when the verified path vc (leaf first, then its issuer) is not revoked by a CRL
-// that the leaf's issuer signed, else the refusal sentence.
-func (j *mdmJudge) revocationRefusal(vc []*x509.Certificate) string {
-	crl, err := j.crlOnce()
-	if err != nil {
-		cause := "unavailable"
-		var ce *mdmCRLError
-		if errors.As(err, &ce) {
-			cause = ce.cause
+// crlsOnce fetches every configured CRL at the same time, so a verdict waits no longer than the slowest one.
+func (j *mdmJudge) crlsOnce() []mdmCRLResult {
+	if j.crls == nil {
+		urls := mdmCRLURLs(j.st)
+		out := make([]mdmCRLResult, len(urls))
+		var wg sync.WaitGroup
+		for i, u := range urls {
+			wg.Go(func() {
+				crl, err := j.s.mdmCRLs().current(j.ctx, u, j.st.MDMDeviceCAPEM, j.roots)
+				out[i] = mdmCRLResult{crl: crl, err: err}
+			})
 		}
+		wg.Wait()
+		j.crls = out
+	}
+	return j.crls
+}
+
+// revocationRefusal is "" when the verified path vc (leaf first, then its issuer) is on no usable CRL that the
+// leaf's issuer signed and at least one such CRL is usable; else the refusal sentence. A CRL that lists the leaf
+// refuses even when another copy of the issuer's CRL does not. With no usable CRL from the issuer, the sentence
+// names the first unusable CRL's cause, or the issuer when every CRL was usable.
+func (j *mdmJudge) revocationRefusal(vc []*x509.Certificate) string {
+	var issuer [32]byte
+	if len(vc) >= 2 {
+		issuer = sha256.Sum256(vc[1].Raw)
+	}
+	cause := ""
+	var from *mdmCRL
+	for _, r := range j.crlsOnce() {
+		if r.err != nil {
+			if cause == "" {
+				cause = mdmCRLCause(r.err)
+			}
+			continue
+		}
+		if len(vc) < 2 || !r.crl.signers[issuer] {
+			continue
+		}
+		for _, e := range r.crl.list.RevokedCertificateEntries {
+			if e.SerialNumber != nil && e.SerialNumber.Cmp(vc[0].SerialNumber) == 0 {
+				return j.name + "'s MDM device certificate was revoked on " + e.RevocationTime.UTC().Format("2006-01-02") + "."
+			}
+		}
+		if from == nil {
+			from = r.crl
+		}
+	}
+	switch {
+	case from != nil:
+		j.used = from
+		return ""
+	case cause != "":
 		j.unknown = true
 		return j.name + ": revocation of its MDM device certificate could not be checked: " + cause + "."
 	}
-	if len(vc) < 2 || !crl.signers[sha256.Sum256(vc[1].Raw)] {
-		j.unknown = true
-		return j.name + ": revocation could not be checked for this certificate's issuer."
+	j.unknown = true
+	return j.name + ": revocation could not be checked for this certificate's issuer."
+}
+
+// mdmCRLCause is the cause class of a CRL error, "unavailable" when it carries none.
+func mdmCRLCause(err error) string {
+	var ce *mdmCRLError
+	if errors.As(err, &ce) {
+		return ce.cause
 	}
-	for _, e := range crl.list.RevokedCertificateEntries {
-		if e.SerialNumber != nil && e.SerialNumber.Cmp(vc[0].SerialNumber) == 0 {
-			return j.name + "'s MDM device certificate was revoked on " + e.RevocationTime.UTC().Format("2006-01-02") + "."
-		}
-	}
-	return ""
+	return "unavailable"
 }
 
 // evidence is the sentence the explain card shows for a pass.
@@ -369,7 +517,7 @@ func (j *mdmJudge) evidence(leaf *x509.Certificate, reported *time.Time) string 
 	if reported != nil {
 		out += ", presented " + reported.UTC().Format("2006-01-02 15:04") + " UTC"
 	}
-	return out + "), CRL checked " + j.crl.lastOK.UTC().Format("2006-01-02 15:04") + " UTC"
+	return out + "), CRL checked " + j.used.lastOK.UTC().Format("2006-01-02 15:04") + " UTC"
 }
 
 // The CRL cache's bounds.
@@ -397,7 +545,7 @@ type mdmCRLError struct{ cause string }
 
 func (e *mdmCRLError) Error() string { return "MDM CRL: " + e.cause }
 
-// mdmCRLEntry is the state for one (CRL URL, CA bundle).
+// mdmCRLEntry is the state for one (CRL URL, CA bundle): each configured URL has its own list, back-off and fetch.
 type mdmCRLEntry struct {
 	crl      *mdmCRL
 	failures int
@@ -406,7 +554,7 @@ type mdmCRLEntry struct {
 	lastWarn time.Time
 }
 
-// mdmCRLCache fetches the configured CRL lazily, once per key at a time, and never takes an older CRL
+// mdmCRLCache fetches each configured CRL lazily, once per key at a time, and never takes an older CRL
 // over a newer one. The floor is per process: a restart accepts as its first any CA-signed CRL that has
 // not passed its next-update time.
 type mdmCRLCache struct {
@@ -426,9 +574,9 @@ func (s *Server) mdmCRLs() *mdmCRLCache {
 	return s.mdmCRL.Load()
 }
 
-func mdmCRLKey(st types.RunnerSettings) string {
-	sum := sha256.Sum256([]byte(st.MDMDeviceCAPEM))
-	return st.MDMDeviceCRLURL + "\x00" + hex.EncodeToString(sum[:])
+func mdmCRLKey(crlURL, bundle string) string {
+	sum := sha256.Sum256([]byte(bundle))
+	return crlURL + "\x00" + hex.EncodeToString(sum[:])
 }
 
 // entry returns the key's entry. The caller holds c.mu.
@@ -476,11 +624,11 @@ func (e *mdmCRLEntry) serve(now time.Time) (*mdmCRL, error) {
 	return nil, &mdmCRLError{cause: cause}
 }
 
-// current is the CRL the verdict may rely on for st, fetching it when the cached one is old and the
-// back-off allows. A caller waits for the shared fetch no longer than its own context and the fetch's
-// timeout; failing that, or finding no usable CRL, it gets an error and the gate refuses.
-func (c *mdmCRLCache) current(ctx context.Context, st types.RunnerSettings, roots []*x509.Certificate) (*mdmCRL, error) {
-	key := mdmCRLKey(st)
+// current is the CRL at crlURL the verdict may rely on under bundle, fetching it when the cached one is old and
+// the back-off allows. A caller waits for the shared fetch no longer than its own context and the fetch's
+// timeout; failing that, or finding no usable CRL, it gets an error and the path it was asked for is refused.
+func (c *mdmCRLCache) current(ctx context.Context, crlURL, bundle string, roots []*x509.Certificate) (*mdmCRL, error) {
+	key := mdmCRLKey(crlURL, bundle)
 	c.mu.Lock()
 	e := c.entry(key)
 	now := c.now()
@@ -493,7 +641,7 @@ func (c *mdmCRLCache) current(ctx context.Context, st types.RunnerSettings, root
 	}
 	c.mu.Unlock()
 	done := c.flight.DoChan(key, func() (any, error) {
-		c.fetch(context.WithoutCancel(ctx), key, st, roots)
+		c.fetch(context.WithoutCancel(ctx), key, crlURL, roots)
 		return nil, nil
 	})
 	select {
@@ -508,7 +656,7 @@ func (c *mdmCRLCache) current(ctx context.Context, st types.RunnerSettings, root
 
 // fetch downloads and applies the key's CRL, unless a fetch that finished since the caller looked made
 // it fresh or started a back-off.
-func (c *mdmCRLCache) fetch(ctx context.Context, key string, st types.RunnerSettings, roots []*x509.Certificate) {
+func (c *mdmCRLCache) fetch(ctx context.Context, key, crlURL string, roots []*x509.Certificate) {
 	c.mu.Lock()
 	e := c.entry(key)
 	if now := c.now(); e.fresh(now) || now.Before(e.nextTry) {
@@ -516,7 +664,7 @@ func (c *mdmCRLCache) fetch(ctx context.Context, key string, st types.RunnerSett
 		return
 	}
 	c.mu.Unlock()
-	crl, cause := c.download(ctx, st, roots)
+	crl, cause := c.download(ctx, crlURL, roots)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
@@ -533,7 +681,7 @@ func (c *mdmCRLCache) fetch(ctx context.Context, key string, st types.RunnerSett
 	if now.Sub(e.lastWarn) >= mdmCRLWarnEvery {
 		e.lastWarn = now
 		host := ""
-		if u, err := url.Parse(st.MDMDeviceCRLURL); err == nil {
+		if u, err := url.Parse(crlURL); err == nil {
 			host = u.Host
 		}
 		slog.Warn("api: the MDM CRL could not be used", slog.String("host", host), slog.String("cause", cause))
@@ -598,9 +746,9 @@ func mdmFetchCause(err error) string {
 
 // download fetches and checks the CRL: status 200, at most 8 MiB, parsed, signed by a bundle certificate
 // and complete. The cause is a class only.
-func (c *mdmCRLCache) download(ctx context.Context, st types.RunnerSettings, roots []*x509.Certificate) (*mdmCRL, string) {
+func (c *mdmCRLCache) download(ctx context.Context, crlURL string, roots []*x509.Certificate) (*mdmCRL, string) {
 	client := &http.Client{Timeout: c.timeout, CheckRedirect: mdmCRLRedirect}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, st.MDMDeviceCRLURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, crlURL, nil)
 	if err != nil {
 		return nil, "network"
 	}

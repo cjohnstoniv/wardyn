@@ -149,6 +149,7 @@ var recoverRefusals = map[string]recoverRefusal{
 	reasonRecoveryReadFailed:    {http.StatusServiceUnavailable, "a read the recovery needs failed; retry"},
 	reasonDeviceCertRefused:     {http.StatusForbidden, "the Mac's MDM device certificate no longer passes"},
 	reasonDeviceCertUnchecked:   {http.StatusServiceUnavailable, "the Mac's MDM device certificate could not be checked; retry"},
+	reasonDeviceCertUnmatched:   {http.StatusForbidden, "the Mac's MDM device certificate does not match the organisation's device certificate rules"},
 }
 
 // recoverRunToken is the one function that holds the recovery's checks, its mint, its stamp and its lease. The final
