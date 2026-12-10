@@ -397,3 +397,18 @@ describe("useRunLayout: answers that arrive out of order", () => {
     }
   });
 });
+
+describe("useRunLayout: an answer with no layout list", () => {
+  it("a 200 whose layout is null falls back to the preset default", async () => {
+    getLayout.mockResolvedValue({ preset: "live", layout: null });
+    const hook = renderHook(() => useRunLayout("live"));
+    await waitFor(() => expect(hook.result.current.loaded).toBe(true));
+    expect(hook.result.current.layout.length).toBeGreaterThan(0);
+  });
+  it("a 200 with no layout key falls back to the preset default", async () => {
+    getLayout.mockResolvedValue({ preset: "live" });
+    const hook = renderHook(() => useRunLayout("live"));
+    await waitFor(() => expect(hook.result.current.loaded).toBe(true));
+    expect(hook.result.current.layout.length).toBeGreaterThan(0);
+  });
+});

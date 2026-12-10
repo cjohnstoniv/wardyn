@@ -285,7 +285,7 @@ export function useRunLayout(preset: RunLayoutPreset, service = false, vm = fals
   // Takes the request's one answer, when it settles.
   React.useEffect(() => {
     if (read.status === "pending") return;
-    if (read.status === "error" || !read.data) {
+    if (read.status === "error" || !Array.isArray(read.data?.layout)) {
       if (dirty.current) {
         setLoaded(true);
         return;
