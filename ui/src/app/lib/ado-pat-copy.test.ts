@@ -11,7 +11,6 @@ import { describe, it, expect } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { ADO_PAT, gettingStartedOwnChip } from "./ado-pat-copy";
-import { ADO_CAP_COPY } from "./workspace-providers-copy";
 
 describe("ADO_PAT copy canon", () => {
   it("plain strings, character for character", () => {
@@ -75,7 +74,7 @@ describe("ADO_PAT copy canon", () => {
     expect(ADO_PAT.OWN_CHIP_EXPIRED).toBe("Expired");
     expect(ADO_PAT.OWN_CHIP_REFUSED).toBe("Refused");
     expect(ADO_PAT.OWN_REPLACE).toBe("Replace token");
-    expect(ADO_PAT.OWN_EXPIRED_BODY).toBe(ADO_PAT.OWN_EXPIRED_BODY);
+    expect(ADO_PAT.OWN_EXPIRED_BODY).toBe("Your runs can't reach Azure DevOps until you add a new token.");
     expect(ADO_PAT.OWN_SERVER_TITLE).toBe("Azure DevOps Server");
     expect(ADO_PAT.OWN_SERVER_NOTE).toBe("Git only. Azure DevOps Server has no Entra sign-in.");
     expect(ADO_PAT.CONVERTED_CHECKLIST).toBe("Azure DevOps no longer uses one shared token. Choose how people connect.");
@@ -99,7 +98,7 @@ describe("ADO_PAT copy canon", () => {
     expect(ADO_PAT.RUN_TOKEN_LINE_REVOKED("09:02", "17:02", "09:41", "run ended")).toBe("Azure DevOps token: created 09:02 · expires 17:02 · revoked 09:41 (run ended)");
     expect(ADO_PAT.RUN_RENEWAL_FAILED("17:02")).toBe("Wardyn couldn't renew this run's token, so it stops working at 17:02. Sign in to Azure DevOps again to keep this run going.");
     expect(ADO_PAT.RUN_REVOKE_FAILED("17:02")).toBe("Wardyn could not confirm the revoke of this run's token. It may still work until 17:02; revoke it in Azure DevOps under Personal access tokens.");
-    expect(ADO_PAT.RUN_ACCESS_ADDED("09:20", ADO_CAP_COPY.pr.name)).toBe("Access added 09:20: Contribute to pull requests (new token)");
+    expect(ADO_PAT.RUN_ACCESS_ADDED("09:20", "Contribute to pull requests")).toBe("Access added 09:20: Contribute to pull requests (new token)");
     expect(ADO_PAT.OWN_DIALOG_LEAD("wardyn-live-test", 30)).toBe("In Azure DevOps, create a token for wardyn-live-test only, with these scopes and an expiry within 30 days, then paste it here.");
     expect(ADO_PAT.OWN_TOO_LONG(30)).toBe("This token expires after the 30-day limit your administrator set.");
     expect(ADO_PAT.OWN_CHIP_EXPIRING(3)).toBe("Expires in 3 days");

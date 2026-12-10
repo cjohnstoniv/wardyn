@@ -12,7 +12,7 @@ describe("sentences that name the Runs at once setting", () => {
     expect(LIMITS_DIALOG.CALC(24, 6, 4, 96, 16, 1000, 166)).toContain('Total ÷ "Runs at once":');
     expect(LIMITS_DIALOG.CALC_PENDING).toContain('Total ÷ "Runs at once" is');
     expect(LIMITS_DIALOG.USE_SHARE).toBe('Use total ÷ "Runs at once"');
-    expect(LIMITS_DIALOG.ERR_RUNS).toBe(LIMITS_DIALOG.ERR_RUNS);
+    expect(LIMITS_DIALOG.ERR_RUNS).toBe('"Runs at once" is a whole number, 1 or more.');
   });
   it("quotes it in the suggestion sentence", () => {
     expect(MY_POOLS.SUGGESTED("4 CPUs", 4, "x")).toContain('÷ "Runs at once" (');

@@ -7,7 +7,6 @@ import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { RecordingTab } from "./recording-tab";
-import { RECORDING_REPLAY } from "../../wardyn/copy/recording-level";
 
 vi.mock("../../../lib/api/audit", () => ({ audit: { listAudit: vi.fn().mockResolvedValue([]) } }));
 
@@ -30,7 +29,7 @@ describe("RecordingTab refusals", () => {
     const box = screen.getByTestId("recording-data-out");
     expect(box).toHaveTextContent("This run's recording stays in");
     expect(box).toHaveTextContent(BLOCKED);
-    expect(screen.queryByText(RECORDING_REPLAY.EMPTY_TITLE)).not.toBeInTheDocument();
+    expect(screen.queryByText("No recording available")).not.toBeInTheDocument();
   });
 
   it("an unreadable rule prints the server's sentence and Try again asks again", () => {
@@ -43,7 +42,7 @@ describe("RecordingTab refusals", () => {
 
   it("a missing recording stays No recording available", () => {
     tab({ state: "ready", recording: null });
-    expect(screen.getByText(RECORDING_REPLAY.EMPTY_TITLE)).toBeInTheDocument();
+    expect(screen.getByText("No recording available")).toBeInTheDocument();
     expect(screen.queryByTestId("recording-data-out")).not.toBeInTheDocument();
   });
 

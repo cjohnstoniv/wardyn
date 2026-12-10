@@ -43,7 +43,7 @@ describe("SetupLayout", () => {
     });
 
     it("the button shares the row with the step counter, and the stamp reads beside it", () => {
-      renderLayout({ current: "environment", order: ["environment", "review"], lastCheckedLabel: HOST_CARD.CHECKED_JUST_NOW });
+      renderLayout({ current: "environment", order: ["environment", "review"], lastCheckedLabel: "Checked just now" });
       const row = screen.getByText(/^Step 1 of 2$/).closest(".label-eyebrow")!.parentElement!;
       expect(row).toContainElement(screen.getByRole("button", { name: "Re-check" }));
       expect(row).toHaveTextContent(HOST_CARD.CHECKED_JUST_NOW);

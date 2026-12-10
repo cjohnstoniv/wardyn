@@ -9,7 +9,6 @@ import userEvent from "@testing-library/user-event";
 import { EpisodeRow, StepEpisodes, EpisodeList, catalogSummary } from "./episode-card";
 import { EPISODES, type Episode } from "../../../lib/demo-videos";
 import * as useDemoVideoBaseUrlModule from "../../wardyn/operator-context";
-import { MEMBER_GETTING_STARTED } from "../../wardyn/copy/getting-started";
 import { EPISODES_COPY } from "../../wardyn/copy/episodes";
 
 const shipped: Episode = {
@@ -182,7 +181,7 @@ describe("StepEpisodes", () => {
     const { container } = render(<StepEpisodes stepId="first-run" />);
     // "Watch" also names each row's own button — scope to the eyebrow label.
     expect(container.querySelector(".label-eyebrow")).toHaveTextContent("Watch");
-    expect(screen.getByText(MEMBER_GETTING_STARTED.FIRST_RUN_TITLE)).toBeInTheDocument();
+    expect(screen.getByText("Your first run")).toBeInTheDocument();
   });
 });
 

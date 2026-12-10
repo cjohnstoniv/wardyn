@@ -484,7 +484,7 @@ describe("My pools", () => {
   });
 
   it("says so when the server manages no pools, and offers Retry when the pools can't be read", async () => {
-    pools.list.mockRejectedValue(new HttpError(501, MY_POOLS.UNAVAILABLE, "runner_pools_unavailable"));
+    pools.list.mockRejectedValue(new HttpError(501, "This server does not manage runner pools yet.", "runner_pools_unavailable"));
     const user = userEvent.setup();
     const { unmount } = renderCard();
     await expand(user);
