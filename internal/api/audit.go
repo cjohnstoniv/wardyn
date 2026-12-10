@@ -102,7 +102,7 @@ const (
 //
 // With no run_id it returns the global SIEM-style feed (newest first across all runs) that the Audit view renders; with ?run_id=
 // it returns that run's chronological trail. Either can be narrowed by
-// ?since=&until=&action=&action_prefix=&actor_type=&outcome=&exclude_dest_category= (see parseAuditFilter), the questions more
+// ?since=&until=&action=&action_prefix=&actor_type=&outcome=&exclude_dest_category=&cp_contact= (see parseAuditFilter), the questions more
 // rows never answer ("every secret.write this quarter"): the answer is 40 events inside 200k.
 //
 // Session history is v1 audit-feed-only: a client filters THIS response on `data.session_id`; there is no server-side query param
@@ -455,8 +455,11 @@ func (s *Server) handleVerifyAuditChain(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, st)
 }
 
+// auditContactLost is the one value ?cp_contact= takes, the label the decision door puts on a row made during an outage.
+const auditContactLost = "lost"
+
 // parseAuditFilter reads the optional narrowing predicates off the query string
-// (?since=&until=&action=&action_prefix=&actor=&target=&actor_type=&outcome=&origin=),
+// (?since=&until=&action=&action_prefix=&actor=&target=&actor_type=&outcome=&origin=&cp_contact=),
 // writing a 400 and returning ok=false on a malformed value. ?actor= is the exact
 // principal ("everything developer X did"); ?target= is the exact target column,
 // a person's principal for a person.* row; ?origin= separates the rows enrolled
@@ -464,6 +467,8 @@ func (s *Server) handleVerifyAuditChain(w http.ResponseWriter, r *http.Request) 
 // leaves out the rows whose data names that destination category (egress.DecisionLog.DestCategoryFields): a
 // destination filter, so a task's own refused request to one of those hosts is left out too. All are additive
 // and optional; none set is the zero filter, which changes nothing about the query taken.
+// ?cp_contact=lost keeps only the egress decisions a proxy made while it had lost contact with the control plane
+// (the rows labelled cp_contact "lost" by the decision door), for an audit of an outage.
 // Timestamps are RFC3339, the same encoding the audit rows are served in.
 func parseAuditFilter(w http.ResponseWriter, r *http.Request) (store.AuditFilter, bool) {
 	q := r.URL.Query()
@@ -509,6 +514,14 @@ func parseAuditFilter(w http.ResponseWriter, r *http.Request) (store.AuditFilter
 		f.DataNotContains = string(mustJSON(map[string]string{"dest_category": c}))
 	default:
 		writeErrorReason(w, http.StatusBadRequest, reasonAuditInvalidDestCategory, "invalid exclude_dest_category (want apple_system_service)")
+		return store.AuditFilter{}, false
+	}
+	switch c := q.Get("cp_contact"); c {
+	case "":
+	case auditContactLost:
+		f.DataContains = string(mustJSON(map[string]string{"cp_contact": c}))
+	default:
+		writeErrorReason(w, http.StatusBadRequest, reasonAuditInvalidCPContact, "invalid cp_contact (want lost)")
 		return store.AuditFilter{}, false
 	}
 	return f, true

@@ -258,6 +258,7 @@ var queryParamNotAnID = map[string]string{
 	"outcome":                   "audit filter; narrows an already-scoped feed",
 	"origin":                    "audit filter, enum device|organisation (parseAuditFilter 400s anything else); narrows an already-scoped feed",
 	"exclude_dest_category":     "audit filter, enum apple_system_service (parseAuditFilter 400s anything else); leaves rows out of an already-scoped feed",
+	"cp_contact":                "audit filter, enum lost (parseAuditFilter 400s anything else); keeps only the outage-time decision rows of an already-scoped feed",
 	"partition":                 "GET /audit/export (security tier): the name of one audit partition. Not a principal's entity: a session below the security tier gets the empty export before the value is read, so it names nothing a member can reach",
 	"form":                      "GET /audit/export?partition=: readable|raw projection of that partition (the same security-tier gate)",
 	"force":                     "operator confirmation flag",

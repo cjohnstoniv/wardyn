@@ -13,6 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Added
 
+- `GET /api/v1/audit` and `GET /api/v1/audit/export` take `cp_contact=lost`, which lists only the egress decisions a proxy made while it had lost contact with the control plane. Any other value is `400` `audit_invalid_cp_contact`.
 - A macOS sandbox's MDM device certificate check can be required and narrowed. With `mdm_device_cert_required` on (`PUT /api/v1/runners/settings`), a macOS sandbox is refused at placement and at token renewal while no MDM device CA is set, rather than placed unchecked. `mdm_device_cert_match` passes only certificates that meet every part it sets: client auth listed, and a subject O or OU in its list. Both are off by default.
 - An organisation with more than one MDM CA issuing device certificates lists each CA's CRL: `PUT /api/v1/runners/settings` takes `mdm_device_crl_urls`, up to 7 more CRL URLs beside `mdm_device_crl_url`. Each list is matched to its CA by its signature, and a Mac's certificate is checked against its own issuer's list. Before, only one CRL was read, so a Mac with a certificate from a second CA in the bundle was refused. (#4116)
 - Killing a run kills its child runs, and a child run ends when its parent does.
