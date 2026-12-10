@@ -1,3 +1,8 @@
+/**
+ * Copyright 2025 The Wardyn Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import * as React from "react";
 import { INBOUND_ACCESS, KIND, PERM, type CapabilityKind } from "../../lib/permissions-copy";
 import type { CapabilitySubjectType } from "../../lib/types";

@@ -1,3 +1,8 @@
+/**
+ * Copyright 2025 The Wardyn Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import * as React from "react";
 import { ShieldAlert, Clock, Check, Loader2, X } from "lucide-react";
 import { rowCap, isHeld, type ApprovalRequest, type ApprovalScope } from "../../lib/types";
@@ -25,10 +30,6 @@ import { mcpSandboxOf } from "../../lib/api/run-mcp";
 import { MCP_ROW } from "./copy/run-detail/mcp-servers";
 import { deriveBanner, deriveTitle } from "../screens/approvals";
 import { CardShell } from "./live-approvals-focus";
-/**
- * Copyright 2025 The Wardyn Authors
- * SPDX-License-Identifier: Apache-2.0
- */
 
 // One plain row of the live approvals strip, and the deny confirmation the rows open.
 

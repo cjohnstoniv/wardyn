@@ -1,3 +1,8 @@
+/**
+ * Copyright 2025 The Wardyn Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import * as React from "react";
 import { PROVIDER_EDITOR } from "../../../lib/model-providers-copy";
 import { Input } from "../../ui/input";

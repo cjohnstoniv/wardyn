@@ -1,3 +1,8 @@
+/**
+ * Copyright 2025 The Wardyn Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import * as React from "react";
 import { type ModelProvidersList } from "../../../lib/api/model-providers";
 import { LOCAL_MODEL_EDITOR } from "../../../lib/local-model-copy";

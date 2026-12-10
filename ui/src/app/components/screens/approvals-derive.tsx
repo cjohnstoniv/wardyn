@@ -1,3 +1,8 @@
+/**
+ * Copyright 2025 The Wardyn Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import * as React from "react";
 import { GitBranch, Globe, KeyRound, SquareTerminal } from "lucide-react";
 import { type ApprovalKind } from "../../lib/types";
