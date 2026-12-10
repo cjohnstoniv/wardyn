@@ -354,6 +354,9 @@ func (d *Driver) startProxyWithMAC(ctx context.Context, image string, runID uuid
 		}
 		return "", "", err
 	}
+	if producer != "" {
+		d.noteStarted(runID, resp.ID, producer)
+	}
 	// The rollback has a bound of its own: a revive reaches it under the run's lock (ReplaceProxy), and a remove
 	// that never answers would hold that lock with it.
 	remove := func() {
@@ -740,7 +743,8 @@ func (d *Driver) ReplaceProxyHashed(ctx context.Context, ref string, cfgJSON []b
 // is none: ReplaceProxyHashed. With gen > 0 the replacement proxy is labelled with it, and a proxy, running or not,
 // labelled gen or newer refuses the replace with runner.ErrProxyGenerationNewer, nothing touched. The proxy
 // removed is the container inspected, never one that took the name since. An agent cut off its run network
-// (FenceProxy) is refused with runner.ErrProxyFenced before anything is removed.
+// (FenceProxy) is refused with runner.ErrProxyFenced before anything is removed. A second revive of the run
+// waits for the first to end (lockRevive).
 func (d *Driver) ReplaceProxyHashedAt(ctx context.Context, ref string, cfgJSON []byte, gen int) (string, error) {
 	if v, err := d.vmLookup(ctx, ref); err != nil {
 		return "", err
@@ -751,6 +755,11 @@ func (d *Driver) ReplaceProxyHashedAt(ctx context.Context, ref string, cfgJSON [
 	if err != nil {
 		return "", err
 	}
+	unlock, err := d.lockRevive(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	// A run whose network may have an address on the Docker host (one from before the upgrade) is
 	// refused while its proxy still runs; this error is not ErrProxyReplaceFailed either.
 	if err := d.checkRunNetwork(ctx, internalNetName(id), remedyNewRun); err != nil {
@@ -828,6 +837,36 @@ func (d *Driver) ReplaceProxyHashedAt(ctx context.Context, ref string, cfgJSON [
 		return "", fmt.Errorf("%w: %w", runner.ErrProxyReplaceFailed, err)
 	}
 	return sum, nil
+}
+
+// lockRevive waits for any other revive of runID in this driver to end, then holds the run until unlock is called.
+// Two revives of one run never overlap: neither settles the key the other was handed before its proxy exists, or
+// ends the relay admission it opens (#4712). A context that ends first is the error, with nothing touched.
+func (d *Driver) lockRevive(ctx context.Context, runID uuid.UUID) (unlock func(), err error) {
+	for {
+		d.reviveMu.Lock()
+		held, busy := d.reviving[runID]
+		if !busy {
+			if d.reviving == nil {
+				d.reviving = map[uuid.UUID]chan struct{}{}
+			}
+			done := make(chan struct{})
+			d.reviving[runID] = done
+			d.reviveMu.Unlock()
+			return func() {
+				d.reviveMu.Lock()
+				delete(d.reviving, runID)
+				d.reviveMu.Unlock()
+				close(done)
+			}, nil
+		}
+		d.reviveMu.Unlock()
+		select {
+		case <-held:
+		case <-ctx.Done():
+			return nil, fmt.Errorf("docker: replace proxy: wait for the run's other revive: %w", ctx.Err())
+		}
+	}
 }
 
 // withFirstRenewGate puts the flag last and drops any earlier setting of it, so nothing copied into env

@@ -45,6 +45,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
+- On a Docker runner, two revives of one run's proxy no longer overlap: the second waits for the first, so it cannot write off the decisions of the proxy the first is starting. A proxy stop that removes a proxy a revive started meanwhile now settles that proxy's decisions at once, and no laptop local model stays reachable from its addresses (#4712).
 - With several replicas, deleting a kept Mac machine or a Mac disk drive through a replica that does not hold the Mac runner's session now reaches the Mac at once, instead of answering that the Mac is offline and waiting for the next minute's sweep. A run that ends on such a replica now has its runner erase the run's resident secrets at once.
 
 ## [0.11.2] — 2026-12-09

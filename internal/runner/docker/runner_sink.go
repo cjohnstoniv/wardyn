@@ -153,7 +153,45 @@ func (d *Driver) removeProxy(ctx context.Context, runID uuid.UUID, producer stri
 	if _, err := d.cli.ContainerRemove(ctx, proxyContainerName(runID), client.ContainerRemoveOptions{Force: true}); err != nil && !isNotFound(err) {
 		return fmt.Errorf("docker: remove proxy: %w", err)
 	}
+	// A revive that read its proxy's addresses before the close above may have opened an admission since, for the
+	// container just removed (#4712).
+	d.closeGoneLocalModels(ctx, runID)
+	if producer == "" {
+		d.startedMu.Lock()
+		delete(d.started, runID)
+		d.startedMu.Unlock()
+	}
 	return d.proxyGone(ctx, runID, producer)
+}
+
+// startedProxy is a proxy container the driver created on a runner, and its producer: its labelSinkKey value.
+type startedProxy struct{ cid, producer string }
+
+// noteStarted records cid, created for runID under producer, as the run's last proxy (settleRemovedByName).
+func (d *Driver) noteStarted(runID uuid.UUID, cid, producer string) {
+	d.startedMu.Lock()
+	defer d.startedMu.Unlock()
+	if d.started == nil {
+		d.started = map[uuid.UUID]startedProxy{}
+	}
+	d.started[runID] = startedProxy{cid: cid, producer: producer}
+}
+
+// settleRemovedByName settles, after a stop removed the run's proxy by name, the producer of the last proxy the
+// driver created for the run when that is not read, the producer the stop read before it, and that container is gone:
+// a revive started it after the stop's read, and the remove by name took it. Its key is settled at the removal, not
+// left to the run's next revive or teardown (#4712). A container still there, or one that cannot be read, is left.
+func (d *Driver) settleRemovedByName(ctx context.Context, runID uuid.UUID, read string) error {
+	d.startedMu.Lock()
+	s, ok := d.started[runID]
+	d.startedMu.Unlock()
+	if !ok || s.producer == read {
+		return nil
+	}
+	if _, err := d.cli.ContainerInspect(ctx, s.cid, client.ContainerInspectOptions{}); !isNotFound(err) {
+		return nil
+	}
+	return d.proxyGone(ctx, runID, s.producer)
 }
 
 // namedProducer is the producer of the proxy the run's name holds now (proxyAt), for a stop by name, which drains
