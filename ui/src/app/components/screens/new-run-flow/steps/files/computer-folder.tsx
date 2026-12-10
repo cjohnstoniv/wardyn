@@ -144,8 +144,7 @@ export function ComputerChoose({ value, onChange, onNotNow }: {
   const top = useQuery(readList(""), queryClient);
   const here = useQuery(readList(dir), queryClient);
   const roots = React.useMemo(() => (top.data ?? []).map((f) => f.path), [top.data]);
-  // Folders show once their read has settled; a folder read again after a Back shows none until that answers.
-  const folders = here.isFetching ? undefined : here.data;
+  const folders = here.data;
   const failure = here.error ? { reason: here.error instanceof HttpError ? here.error.reason : "", message: here.error instanceof Error ? here.error.message : String(here.error) } : null;
 
   const picked = value && value.runnerId === runnerKey ? value.path : "";
