@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -931,21 +932,20 @@ func TestUpgradeEstate_ElevenTwoFields(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		rows    []types.Component
-		env     string
+		days    int
 		wantEnv bool
 		warn    bool
 	}{
-		{"organisation GOCACHE", []types.Component{comp("", map[string]string{"GOCACHE": "/x"})}, "", true, true},
-		{"organisation MAVEN_OPTS", []types.Component{comp("", map[string]string{"MAVEN_OPTS": "-Xmx1g"})}, "0", true, false},
-		{"a person's GOCACHE", []types.Component{comp("alice", map[string]string{"GOCACHE": "/x"})}, "30", false, true},
-		{"an organisation's other variable", []types.Component{comp("", map[string]string{"FOO": "1"})}, "bad", false, true},
-		{"no component", nil, "", false, true},
+		{"organisation GOCACHE", []types.Component{comp("", map[string]string{"GOCACHE": "/x"})}, 14, true, true},
+		{"organisation MAVEN_OPTS", []types.Component{comp("", map[string]string{"MAVEN_OPTS": "-Xmx1g"})}, 0, true, false},
+		{"a person's GOCACHE", []types.Component{comp("alice", map[string]string{"GOCACHE": "/x"})}, 30, false, true},
+		{"an organisation's other variable", []types.Component{comp("", map[string]string{"FOO": "1"})}, 1, false, true},
+		{"no component", nil, 14, false, true},
 	} {
-		t.Setenv("WARDYN_SERVICE_TOKEN_EXPIRY_WARN_DAYS", c.env)
 		f := &upgradeComponentsFake{upgradeFake: &upgradeFake{restricted: map[string]map[string]bool{},
 			runners: []types.Runner{{ID: mac, State: types.RunnerClaimed}, {ID: linux, State: types.RunnerClaimed},
 				{ID: plain, State: types.RunnerClaimed}, {ID: silent, State: types.RunnerClaimed}, {ID: uuid.New(), State: types.RunnerRevoked}}}, rows: c.rows}
-		s := &Server{cfg: Config{Store: f, SSHTickets: true, IgnoreVMBoundary: true}}
+		s := &Server{cfg: Config{Store: f, SSHTickets: true, IgnoreVMBoundary: true, ServiceTokenWarnDays: c.days}}
 		seedRunnerCaps(t, s, mac, runnerwire.Caps{MacOSVM: &runnerwire.MacVMCaps{}})
 		seedRunnerCaps(t, s, linux, runnerwire.Caps{LinuxVM: &runnerwire.VMCaps{}})
 		seedRunnerCaps(t, s, plain, runnerwire.Caps{})
@@ -959,7 +959,8 @@ func TestUpgradeEstate_ElevenTwoFields(t *testing.T) {
 }
 
 // From 0.11.0-rc.13 on, the registry and the CHANGELOG move together: every entry names a release whose section, in
-// CHANGELOG.md or in docs/releases once its minor line moves there, has a "Defaults changed by this upgrade" part, and
+// CHANGELOG.md or in docs/releases once its minor line moves there, has a "Defaults changed by this upgrade" part, or whose
+// candidate a later section's part stamps on an item, and
 // no release keeps fewer entries than were mapped from that part.
 func TestDefaultChanges_MatchTheChangelog(t *testing.T) {
 	const from = "0.11.0-rc.13"
@@ -967,7 +968,10 @@ func TestDefaultChanges_MatchTheChangelog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defaultsPart := map[string]bool{} // release -> its section has a non-empty Defaults-changed part
+	// release -> a non-empty Defaults-changed part is its own, or an item of a later section's part is stamped "(<release>)",
+	// as the final release's part stamps the candidates that first shipped each change.
+	defaultsPart := map[string]bool{}
+	stamp := regexp.MustCompile(`\((0\.\d+\.\d+(?:-rc\.\d+)?)\)`)
 	for _, name := range append([]string{filepath.Join("..", "..", "CHANGELOG.md")}, moved...) {
 		raw, err := os.ReadFile(name)
 		if err != nil {
@@ -977,7 +981,13 @@ func TestDefaultChanges_MatchTheChangelog(t *testing.T) {
 			release, body, _ := strings.Cut(section, "]")
 			_, part, found := strings.Cut(body, "\n### Defaults changed by this upgrade\n")
 			part, _, _ = strings.Cut(part, "\n### ")
-			defaultsPart[release] = defaultsPart[release] || (found && strings.TrimSpace(part) != "")
+			if !found || strings.TrimSpace(part) == "" {
+				continue
+			}
+			defaultsPart[release] = true
+			for _, m := range stamp.FindAllStringSubmatch(part, -1) {
+				defaultsPart[m[1]] = true
+			}
 		}
 	}
 	count := map[string]int{}
@@ -987,7 +997,8 @@ func TestDefaultChanges_MatchTheChangelog(t *testing.T) {
 		}
 		count[d.Release]++
 		if has, ok := defaultsPart[d.Release]; !has {
-			t.Errorf("%s names %s, whose CHANGELOG section is missing (%v) or has no Defaults changed by this upgrade part", d.Name, d.Release, !ok)
+			t.Errorf("%s names %s, which has no Defaults changed by this upgrade part of its own (section missing: %v) and no item stamped with it",
+				d.Name, d.Release, !ok)
 		}
 	}
 	for release, mapped := range map[string]int{"0.11.0-rc.13": 7, "0.11.0-rc.14": 1, "0.11.1": 1, "0.11.2-rc.1": 4, "0.11.2-rc.2": 2} {

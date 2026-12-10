@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -97,7 +96,7 @@ type upgradeEstate struct {
 	// ToolEnvComponent: an organisation component's plain config sets one of the tool variables dispatch also sets
 	// (toolEnvNames).
 	ToolEnvComponent bool
-	// ServiceTokenWarn: the expiry sweep writes a service token's expiring row (WARDYN_SERVICE_TOKEN_EXPIRY_WARN_DAYS is above 0).
+	// ServiceTokenWarn: the expiry sweep writes a service token's expiring row (the warn-days setting is above 0).
 	ServiceTokenWarn bool
 	// SSHTickets: WARDYN_SSH_TICKETS lets a person reach a run over the SSH gateway with a ticket.
 	SSHTickets bool
@@ -533,17 +532,6 @@ const vmUnreportedRunnerNote = "At least one claimed runner has not reported to 
 // toolEnvNames are the variables the 0.11.2 change lets an organisation component's plain config set over dispatch's value.
 var toolEnvNames = []string{"GOTMPDIR", "GOCACHE", "GOMODCACHE", "MAVEN_OPTS", "GRADLE_OPTS"}
 
-// serviceTokenWarnOn reports whether WARDYN_SERVICE_TOKEN_EXPIRY_WARN_DAYS leaves the expiry sweep on: unset is the default
-// of 14 days, and boot refuses a value that is not a whole number. The flag form of the setting is not seen here.
-func serviceTokenWarnOn() bool {
-	v := strings.TrimSpace(os.Getenv("WARDYN_SERVICE_TOKEN_EXPIRY_WARN_DAYS"))
-	if v == "" {
-		return true
-	}
-	n, err := strconv.Atoi(v)
-	return err != nil || n > 0
-}
-
 // toolEnvComponent reports whether an organisation component's plain config names a variable of toolEnvNames.
 func (s *Server) toolEnvComponent(ctx context.Context) (bool, error) {
 	cs, ok := s.cfg.Store.(store.ComponentStore)
@@ -750,7 +738,7 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 		OTLPSpans:        s.cfg.TraceSpans,
 		SSHGatewayOn:     s.cfg.SSHListenAddr != "" && len(s.cfg.SSHHostKey) > 0,
 		IgnoreVMBoundary: s.cfg.IgnoreVMBoundary,
-		ServiceTokenWarn: serviceTokenWarnOn(),
+		ServiceTokenWarn: s.cfg.ServiceTokenWarnDays > 0,
 		SSHTickets:       s.cfg.SSHTickets,
 	}
 	// The k8s driver reads WARDYN_K8S_RUN_SERVICE when it registers, and boot exits on a value that is
@@ -814,9 +802,6 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 	if e.BedrockSigV4Lane, e.AWSCLISigV4Lane, err = s.awsSigV4Lanes(ctx, site); err != nil {
 		return fail("list organisation components", err)
 	}
-	if e.ToolEnvComponent, err = s.toolEnvComponent(ctx); err != nil {
-		return fail("list organisation components", err)
-	}
 	return e, true
 }
 
@@ -852,7 +837,7 @@ func (s *Server) runnerEstate(ctx context.Context, e *upgradeEstate) error {
 	return nil
 }
 
-// policyEstate sets the estate fields that policies, units and restrictions decide. A failed read
+// policyEstate sets the estate fields that policies, units, restrictions and organisation components decide. A failed read
 // returns what it was reading and its error.
 func (s *Server) policyEstate(ctx context.Context, e *upgradeEstate) (string, error) {
 	policies, err := s.cfg.Store.ListPolicies(ctx)
@@ -877,6 +862,9 @@ func (s *Server) policyEstate(ctx context.Context, e *upgradeEstate) (string, er
 	}
 	for _, r := range restrictions {
 		e.UnheldReviewPaths = e.UnheldReviewPaths || overlayUnheldReviewPaths(r.Spec.PushRules)
+	}
+	if e.ToolEnvComponent, err = s.toolEnvComponent(ctx); err != nil {
+		return "list organisation components", err
 	}
 	return "", nil
 }

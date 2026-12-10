@@ -757,6 +757,9 @@ type Config struct {
 	// above APITokenMaxTTL and is held to the 90-day maximum (boot refuses more). Zero, the default, leaves
 	// those tokens under APITokenMaxTTL. Exchanged and personal tokens never read it.
 	ServiceTokenMaxTTL time.Duration
+	// ServiceTokenWarnDays is WARDYN_SERVICE_TOKEN_EXPIRY_WARN_DAYS: how many days before a service identity's API token
+	// expires its expiry sweep writes the expiring audit row. Zero is off. Setup status reads it to tell where that applies.
+	ServiceTokenWarnDays int
 	// CLISignIn is CLI sign-in (wardyn login, cli_sign_in.go); the zero value is off.
 	CLISignIn CLISignInConfig
 	// RoleStampTTL is WARDYN_ROLE_STAMP_TTL: the oldest an API token's role and
