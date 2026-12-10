@@ -48,4 +48,14 @@ describe("ReplayChain", () => {
     expect(verdict()).toHaveTextContent("Entries 7 to 9");
     expect(verifyChain).toHaveBeenCalledTimes(2);
   });
+
+  it("shows the check under way for another recording, not the answer for the one it left", async () => {
+    verifyChain.mockResolvedValueOnce(chain(1, 5));
+    const { rerender } = render(view("rec-a"));
+    await waitFor(() => expect(verdict()).toHaveTextContent("Entries 1 to 5"));
+    verifyChain.mockImplementationOnce(() => new Promise(() => undefined));
+    rerender(view("rec-b"));
+    await waitFor(() => expect(verifyChain).toHaveBeenCalledTimes(2));
+    expect(verdict()).toHaveTextContent("Checking the chain");
+  });
 });

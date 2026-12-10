@@ -27,6 +27,10 @@ export function useUIGateway(): { on: boolean | undefined; recheck: () => void }
     queryClient,
   );
   const { refetch } = read;
-  const recheck = React.useCallback(() => void refetch(), [refetch]);
+  // Drop a read still out, as the old effect did, or a recheck joins it and waits out its timeout.
+  const recheck = React.useCallback(
+    () => void queryClient.cancelQueries({ queryKey: key, exact: true }).then(() => refetch()),
+    [key, refetch],
+  );
   return { on: read.data, recheck };
 }

@@ -39,4 +39,19 @@ describe("useUIGateway", () => {
     act(() => result.current.recheck());
     await waitFor(() => expect(result.current.on).toBe(false));
   });
+
+  it("sends a fresh read on a recheck while the first is still out, and drops the first", async () => {
+    healthRead.mockReset();
+    let late: (v: unknown) => void = () => undefined;
+    healthRead.mockImplementationOnce(() => new Promise((r) => { late = r; }));
+    const { result } = renderHook(() => useUIGateway());
+    await waitFor(() => expect(healthRead).toHaveBeenCalledTimes(1));
+    healthRead.mockResolvedValueOnce({ status: "ok", ui_sandbox: { enabled: true } });
+    act(() => result.current.recheck());
+    await waitFor(() => expect(healthRead).toHaveBeenCalledTimes(2), { timeout: 1000 });
+    await waitFor(() => expect(result.current.on).toBe(true));
+    late({ status: "ok" });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(result.current.on).toBe(true);
+  });
 });
