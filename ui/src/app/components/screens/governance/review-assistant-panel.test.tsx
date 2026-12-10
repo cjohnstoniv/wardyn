@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+import { notifyManager } from "@tanstack/react-query";
 import { assistant, type AssistantEvent, type AssistantPreview, type AssistantSessionView } from "../../../lib/api/assistant";
 import { HttpError } from "../../../lib/api/core";
 import { relativeTime } from "../../../lib/format";
@@ -368,4 +369,44 @@ describe("ending", () => {
     expect(await screen.findByText(T.PROVIDER_ERROR("Beta"))).toBeInTheDocument();
     expect(screen.getByRole("button", { name: T.START_AGAIN })).toBeInTheDocument();
   });
+});
+
+describe("Try again reads in order", () => {
+  for (const timing of ["microtask", "timer"] as const) {
+    it(`(${timing} timing) asks for the preview once, and only after the assistant says it is ready`, async () => {
+      if (timing === "timer") notifyManager.setScheduler((cb) => setTimeout(cb, 0));
+      try {
+        preview.mockReset().mockRejectedValueOnce(new Error("preview broke")).mockResolvedValue(PREVIEW);
+        show();
+        expect(await screen.findByRole("alert")).toHaveTextContent("preview broke");
+        let answerAvailability!: (v: unknown) => void;
+        availability.mockReset().mockImplementation(() => new Promise((ok) => (answerAvailability = ok)) as never);
+        await userEvent.click(screen.getByRole("button", { name: T.TRY_AGAIN }));
+        await act(async () => new Promise((r) => setTimeout(r, 20)));
+        const beforeAvailability = preview.mock.calls.length;
+        await act(async () => answerAvailability({ state: "ready", provider_name: "Alpha", model: "model-name" }));
+        expect(await screen.findByTestId("review-assistant-preview")).toBeInTheDocument();
+        await act(async () => new Promise((r) => setTimeout(r, 20)));
+        expect({ beforeAvailability, total: preview.mock.calls.length }).toEqual({ beforeAvailability: 1, total: 2 });
+      } finally {
+        notifyManager.setScheduler((cb) => queueMicrotask(cb));
+      }
+    });
+
+    it(`(${timing} timing) asks for no preview when the assistant was turned off meanwhile`, async () => {
+      if (timing === "timer") notifyManager.setScheduler((cb) => setTimeout(cb, 0));
+      try {
+        preview.mockReset().mockRejectedValueOnce(new Error("preview broke")).mockResolvedValue(PREVIEW);
+        show();
+        expect(await screen.findByRole("alert")).toHaveTextContent("preview broke");
+        availability.mockReset().mockResolvedValue({ state: "off" } as never);
+        await userEvent.click(screen.getByRole("button", { name: T.TRY_AGAIN }));
+        await act(async () => new Promise((r) => setTimeout(r, 30)));
+        expect(screen.queryByTestId("review-assistant-preview")).toBeNull();
+        expect(preview.mock.calls.length).toBe(1);
+      } finally {
+        notifyManager.setScheduler((cb) => queueMicrotask(cb));
+      }
+    });
+  }
 });

@@ -54,6 +54,10 @@ export function shownState(r: RunMCPServer): Shown {
 
 /** 401, 403 and 404 on a read: the reader may not see the list, or the run is not there. Anything else is a hiccup. */
 const isDenied = (err: unknown) => err instanceof HttpError && (err.status === 401 || err.status === 403 || err.status === 404);
+const refusedAsNull = (err: unknown): null => {
+  if (isDenied(err)) return null;
+  throw err;
+};
 
 type Action = { kind: "restart" | "stop"; server: string };
 
@@ -73,8 +77,10 @@ export function McpServersPanel({ runId, live }: { runId: string; live: boolean 
 
   // The list and the ownership read go through the shared query layer. The list is keyed by who is reading, so what was
   // read for the last reader is never shown to the next and its answer, still in flight, lands in a read nobody shows.
+  // A refused read answers null rather than failing, so the refusal replaces what was read before it and a later hiccup
+  // keeps the refusal, not the rows from before it.
   const listKey = React.useMemo(() => ["run", runId, "mcp", { operator, securityOperator, principal }], [runId, operator, securityOperator, principal]);
-  const list = useQuery({ queryKey: listKey, queryFn: () => runMcp.list(runId) }, queryClient);
+  const list = useQuery<RunMCPServer[] | null>({ queryKey: listKey, queryFn: () => runMcp.list(runId).catch(refusedAsNull) }, queryClient);
   // Whether this reader started the run: an admin never needs to know, a member's buttons do. The server's own rule is
   // the same: Restart is the owner's or a super admin's, Stop and the list the owner's or an admin's. It is asked once
   // a list has loaded for the reader.
@@ -83,13 +89,13 @@ export function McpServersPanel({ runId, live }: { runId: string; live: boolean 
   const ownerRead = useQuery(
     {
       queryKey: ownerKey,
-      enabled: ownerWanted && list.data !== undefined && !isDenied(list.error),
-      queryFn: async () => (await runs.getRun(runId)) ?? null,
+      enabled: ownerWanted && !!list.data,
+      queryFn: async () => (await runs.getRun(runId).catch(refusedAsNull)) ?? null,
     },
     queryClient,
   );
   // A refusal that settles the matter: the reader may not list, or the run is gone. Nothing from before it stays shown.
-  const shut = isDenied(list.error) || isDenied(ownerRead.error) || ownerRead.data === null;
+  const shut = list.data === null || ownerRead.data === null;
   const rows: RunMCPServer[] = shut ? [] : (list.data ?? []);
   const owner = !shut && ownerRead.data?.created_by === principal;
 
@@ -103,11 +109,12 @@ export function McpServersPanel({ runId, live }: { runId: string; live: boolean 
 
   const read = React.useCallback(async () => {
     await refetchList({ cancelRefetch: false });
-    // A hiccup on the ownership read, or a run that was gone, asks again with the next list read.
+    // A hiccup on the ownership read, or a refused one, asks again with the next list read. The refusal stays shown
+    // while it is asked, so the rows do not flash back.
     const asked = latest.current;
-    if (!ownerWanted || isDenied(queryClient.getQueryState(asked.listKey)?.error)) return;
+    if (!ownerWanted || queryClient.getQueryData(asked.listKey) === null) return;
     const own = queryClient.getQueryState(ownerKey);
-    if (own && (own.status === "error" || own.data === null) && !isDenied(own.error)) void asked.refetchOwner({ cancelRefetch: false });
+    if (own && (own.status === "error" || own.data === null)) void asked.refetchOwner({ cancelRefetch: false });
   }, [refetchList, ownerWanted, ownerKey]);
 
   // Who is reading changed (or another run is open): an open confirm for the last reader goes with it.

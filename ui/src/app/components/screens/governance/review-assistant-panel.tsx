@@ -135,15 +135,16 @@ export function ReviewAssistantPanel({ change }: { change: GovernanceChange }) {
   const gen = React.useRef(0);
 
   // The two reads before the first question go through the shared query layer, keyed by the change: an answer for a
-  // change the panel has left is never shown, and a restart replaces a read still in flight.
-  const availability = useQuery(
-    { queryKey: ["review-assistant", change.id, "availability"], queryFn: () => assistant.getMyAssistant("review") },
-    queryClient,
-  );
+  // change the panel has left is never shown, and a restart replaces a read still in flight. The preview spends from the
+  // person's message allowance, so a restart reads availability again and gives the preview a new key: it is asked
+  // once, and only after availability answers ready.
+  const [attempt, setAttempt] = React.useState(0);
+  const availabilityKey = React.useMemo(() => ["review-assistant", change.id, "availability"], [change.id]);
+  const availability = useQuery({ queryKey: availabilityKey, queryFn: () => assistant.getMyAssistant("review") }, queryClient);
   const availabilityReady = availability.data?.state === "ready";
   const previewRead = useQuery(
     {
-      queryKey: ["review-assistant", change.id, "preview"],
+      queryKey: ["review-assistant", change.id, "preview", attempt],
       enabled: availabilityReady,
       queryFn: () => assistant.postPreview("review", target),
     },
@@ -193,8 +194,9 @@ export function ReviewAssistantPanel({ change }: { change: GovernanceChange }) {
   const begin = React.useCallback(() => {
     letGo();
     resetConversation();
-    void queryClient.resetQueries({ queryKey: ["review-assistant", change.id] });
-  }, [letGo, resetConversation, change.id]);
+    setAttempt((n) => n + 1);
+    void queryClient.resetQueries({ queryKey: availabilityKey, exact: true });
+  }, [letGo, resetConversation, availabilityKey]);
 
   const supersede = React.useCallback(() => {
     gen.current++;
