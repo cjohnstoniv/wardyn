@@ -16,18 +16,13 @@ import (
 
 // the closed kind set
 //
-// Ten kinds, and this slice is the ONLY place the set is written down —
-// migration 0042 deliberately puts no CHECK on capability_grants.capability, so
-// an eleventh kind is a constant here plus its enforcement call site, with no DDL.
-// A retired kind's stored rows (0.8 retired "integration") are inert: no door
-// asks about the kind any more, and the write boundary refuses new ones.
-// The console's own list (ui/src/app/lib/permissions-copy.ts CAPABILITY_KINDS)
-// mirrors these ids and must not drift.
+// Ten kinds, and this slice is the ONLY place the set is written down: migration 0042 deliberately puts no CHECK on
+// capability_grants.capability, so an eleventh kind is a constant here plus its enforcement call site, with no DDL. A
+// retired kind's stored rows (0.8 retired "integration") are inert: no door asks about it and the write boundary refuses
+// new ones. The console's list (ui/src/app/lib/permissions-copy.ts CAPABILITY_KINDS) mirrors these ids and must not drift.
 //
-// Nine of the ten NARROW what a member may already do; capImage WIDENS (a
-// member cannot name a custom image at all today). Both directions resolve
-// through the one resolver below (capBatch.decide) — the difference is the
-// kind's row in capKinds.
+// Nine of the ten NARROW what a member may already do; capImage WIDENS (a member cannot name a custom image at all today).
+// Both directions resolve through capBatch.decide; the difference is the kind's row in capKinds.
 const (
 	// capEgressHost bounds the egress hosts a member may author on an inline
 	// policy, and the hosts a member may approve an egress request for. Values
@@ -46,48 +41,28 @@ const (
 	// admin-only — it executes attacker-authored build configuration, which is
 	// not a thing to hand out one row at a time.
 	capImage = "image"
-	// capAgent NARROWS: it bounds which agent/harness a member may launch —
-	// req.Agent, the member's own free-text choice, gated at denyUserRequest.
-	// Values are the exact `--agent` string plus `*`.
+	// capAgent NARROWS: it bounds which agent/harness a member may launch (req.Agent, gated at denyUserRequest). Values are
+	// the exact `--agent` string plus `*`.
 	//
-	// DELIBERATELY narrowing rather than widening, and the direction is decided
-	// by capBatch.decide's step 4 below: a WIDENING kind refuses on
-	// !enforced, which would refuse every member run on every deployment that
-	// has not enforced this kind — i.e. all of them on upgrade day. Launching an
-	// agent is something every member could already do, so it stays allowed
-	// until an admin enforces it.
+	// DELIBERATELY narrowing, decided by capBatch.decide's step 4: a WIDENING kind refuses on !enforced, which would refuse
+	// every member run on every deployment that has not enforced this kind, i.e. all of them on upgrade day. Launching an
+	// agent is something every member could already do, so it stays allowed until an admin enforces it.
 	//
-	// DELIBERATELY not constrained to the harness catalog either, here or at the
-	// grant write boundary: harnessByID documents a WARDYN_AGENT_IMAGES-only
-	// custom agent as supported, so a catalog check would make an operator's own
-	// entry unwriteable.
+	// DELIBERATELY not constrained to the harness catalog, here or at the grant write boundary: harnessByID documents a
+	// WARDYN_AGENT_IMAGES-only custom agent as supported, so a catalog check would make an operator's own entry unwriteable.
 	capAgent = "agent"
-	// capWorkspaceProvider NARROWS: it bounds which git provider row a member's
-	// work may come from — the row workspace_providers.go's providerFor resolves
-	// a repository's derived clone URL to. Values are the provider row's own id
-	// (the lowercase-ASCII slug an integration id is written in), plus `*`.
+	// capWorkspaceProvider NARROWS: it bounds which git provider row a member's work may come from (the row
+	// workspace_providers.go's providerFor resolves a repository's derived clone URL to). Values are the provider row's own id
+	// (the lowercase-ASCII slug), plus `*`. Narrowing on capAgent's rule: a member could already launch a run against ANY
+	// onboarded repository, so the unenforced default stays ALLOWED; a DENY row still bites immediately.
 	//
-	// Narrowing, on the same rule capAgent's comment states: a member could
-	// already launch a run against ANY onboarded repository, so the unenforced
-	// default stays ALLOWED and an upgraded 0.7.1 deployment is unchanged. A
-	// DENY row still bites immediately, before anyone enforces the kind — which
-	// is what the other six get too, and is the on-ramp the deny-above-the-
-	// switch precedence exists for.
+	// It gates the member's OWN choice of where work comes from and nothing else: whether a repository is admissible AT ALL
+	// (admitRepoURL's verdict) binds operators too. It names the provider ROW, not the repository (a per-repo capability would
+	// be an ACL this feature does not have).
 	//
-	// It gates the member's OWN choice of where work comes from, and nothing
-	// else. Whether a repository is admissible AT ALL is a separate, admin-level
-	// question (admitRepoURL's verdict, an operator's 422) that binds operators
-	// too; this kind only decides whether THIS member may bring work from a
-	// provider row the deployment carries.
-	//
-	// SIX doors, because a repository reaches a clone by six member-reachable
-	// paths: POST /runs over the resolved spec and over the legacy repo field,
-	// workspace create and edit, and the two server-side clones (scan, build).
-	// A gate on fewer is a gate a member walks around by editing the workspace.
-	//
-	// It names the provider ROW, not the repository: a per-repo capability would
-	// be an ACL this feature does not have (admission is URL-prefix), and the
-	// row is the unit an admin actually writes down.
+	// SIX doors, because a repository reaches a clone by six member-reachable paths: POST /runs over the resolved spec and
+	// over the legacy repo field, workspace create and edit, and the two server-side clones (scan, build). A gate on fewer is
+	// a gate a member walks around by editing the workspace.
 	capWorkspaceProvider = "workspace_provider"
 	// capModelProvider NARROWS: it bounds which model provider a person's run
 	// may use (SiteConfig.ModelProviders, by id, plus `*`) — the one a request
@@ -99,56 +74,35 @@ const (
 	// otherwise get; a pin naming an ungranted provider is refused, never exempt
 	// (enforceRunModelProvider).
 	capModelProvider = "model_provider"
-	// capFeature NARROWS: it bounds whether a person may MINT a personal
-	// credential at all, or define a component of their own, or enter the runs of
-	// a service identity they sponsor. Four values, a closed set
-	// (featureValues), plus `*`: featureSSHKey gates POST
-	// /me/ssh-keys and featureAPIToken gates POST /me/tokens, one check at each
-	// mint door (the token door also keeps member mode's 409; the SSH door
-	// stores a capped key instead, #564); featureCustomComponent is
+	// capFeature NARROWS: it bounds whether a person may MINT a personal credential at all, define a component of their own,
+	// or enter the runs of a service identity they sponsor. Four values, a closed set (featureValues), plus `*`: featureSSHKey
+	// gates POST /me/ssh-keys and featureAPIToken gates POST /me/tokens, one check at each mint door (the token door also
+	// keeps member mode's 409; the SSH door stores a capped key instead, #564); featureCustomComponent is
 	// componentAttachRefusal's; featureServiceAttach is sponsorMayEnter's.
 	//
-	// Narrowing, on capAgent's rule: every signed-in person could already add a
-	// key and mint a token, so the unenforced default stays ALLOWED and an
-	// upgraded deployment is unchanged. A DENY row bites at once, which is how
-	// one user type is turned off ("SSH keys: Blocked" for a Portfolio manager).
-	//
-	// Mint only. A key or token that already exists keeps working until it is
-	// removed or revoked; the kind decides what may be ADDED, never re-checks
-	// what is there.
+	// Narrowing, on capAgent's rule: every signed-in person could already add a key and mint a token, so the unenforced
+	// default stays ALLOWED. A DENY row bites at once, which is how one user type is turned off ("SSH keys: Blocked" for a
+	// Portfolio manager). Mint only: a key or token that already exists keeps working until removed or revoked; the kind
+	// decides what may be ADDED, never re-checks what is there.
 	capFeature = "feature"
-	// capPolicy NARROWS: it bounds which stored policy a person may select for
-	// their own run — req.PolicyID, and nothing else. Values are the policy
-	// row's uuid (canonical string), plus `*`.
+	// capPolicy NARROWS: it bounds which stored policy a person may select for their own run (req.PolicyID, nothing else).
+	// Values are the policy row's uuid (canonical string), plus `*`. Narrowing, on capAgent's rule: any signed-in person could
+	// already select any stored row, so the unenforced default stays ALLOWED. A DENY row bites at once.
 	//
-	// Narrowing, on capAgent's rule: any signed-in person could already select
-	// any stored row, so the unenforced default stays ALLOWED and a deployment
-	// that never writes a policy row is unchanged. A DENY row bites at once.
-	//
-	// It gates the CHOICE, never the content: the selected row is still bounded
-	// by the caller's ceiling in resolveRunPolicy, and a run that names no
-	// policy is not gated at all (its spec is the caller's own ceiling). Checked
-	// before resolvePolicy reads the row, so an ungranted id is refused the same
-	// way whether or not the row exists. Re-checked for the owner at revive and
-	// extension (run_owner_authority.go), so a withdrawn selection also ends the
-	// run's lease.
+	// It gates the CHOICE, never the content: the selected row is still bounded by the caller's ceiling in resolveRunPolicy,
+	// and a run that names no policy is not gated at all. Checked before resolvePolicy reads the row, so an ungranted id is
+	// refused the same way whether or not the row exists. Re-checked for the owner at revive and extension
+	// (run_owner_authority.go), so a withdrawn selection also ends the run's lease.
 	capPolicy = "policy"
-	// capComponent NARROWS: it bounds which ORG component (a components row an
-	// admin wrote, owner '') a person may attach to their own run. Values are
-	// the row's uuid (canonical string), plus `*`. Asked at
-	// componentAttachRefusal; a person-defined component is featureCustomComponent's
-	// question instead, never this kind's.
+	// capComponent NARROWS: it bounds which ORG component (a components row an admin wrote, owner '') a person may attach to
+	// their own run. Values are the row's uuid (canonical string), plus `*`. Asked at componentAttachRefusal; a person-defined
+	// component is featureCustomComponent's question instead.
 	//
-	// Narrowing on capAgent's rule, but the row it names did not exist before
-	// an admin wrote it, so "nobody until granted" is not a default of the
-	// kind: the component's create writes a capability_restrictions row for its
-	// id first, and a restricted value admits only an allow naming it (decide's
-	// steps 3 and 5) — a wildcard allow lists nobody. An id with no restriction
-	// row is allowed while the kind is unenforced, exactly like every other
-	// narrowing kind.
-	//
-	// It gates the CHOICE, never the content: the component's hosts and
-	// secrets are still bounded by the component gate.
+	// Narrowing on capAgent's rule, but the row did not exist before an admin wrote it, so "nobody until granted" is not a
+	// default of the kind: the component's create writes a capability_restrictions row for its id first, and a restricted
+	// value admits only an allow naming it (decide's steps 3 and 5); a wildcard allow lists nobody. An id with no restriction
+	// row is allowed while the kind is unenforced, like every other narrowing kind. It gates the CHOICE, never the content:
+	// the component's hosts and secrets are still bounded by the component gate.
 	capComponent = "component"
 )
 
@@ -205,33 +159,18 @@ const capWildcard = "*"
 
 // resolution
 
-// capabilitySubjects returns the grant subjects that describe the caller on
-// ctx: their user identities and their group snapshot.
+// capabilitySubjects returns the grant subjects that describe the caller on ctx: their user identities and their group
+// snapshot.
 //
-// users carries BOTH the OIDC sub and the email, each through
-// types.CanonicalUserSubject — the same rule every `user`-subject write
-// boundary applies, so what a caller can BE is exactly what an admin can WRITE.
-// Both are offered because an admin writing a grant knows one or the other and
-// should not have to guess which one this IdP made authoritative. Matching
-// either is a deliberate widening of who a `user` row hits — and it is safe in
-// the direction that matters, since a DENY written against either identity also
-// hits.
+// users carries BOTH the OIDC sub and the email, each through types.CanonicalUserSubject, the rule every `user`-subject
+// write boundary applies, so what a caller can BE is what an admin can WRITE. Matching either widens who a `user` row hits,
+// safely: a DENY written against either also hits.
 //
-// groups is nil for a pre-0.6 cookie (the snapshot predates the field) and
-// empty when the IdP sent nothing usable. stale reports that the group half is
-// UNANSWERABLE, which is two shapes and not one: the nil snapshot above, and a
-// snapshot that is present but PARTIAL — sessionGroups dropped entries at the
-// cookie byte cap, or the IdP never sent the claim at all (an Entra groups
-// overage), or the row is a pre-0.7 API token whose completeness was never
-// recorded (Server.apiTokenAuth reads a NULL marker as truncated). Either way
-// the caller's group grants cannot be evaluated in full until they sign in
-// again or re-mint. Callers surface that; they must not silently treat it as
-// "no groups" — that is the reading that lets a group DENY evaporate.
-//
-// The returned groups stay the PARTIAL list rather than being blanked: a row
-// that matches one of them is a real match, and for the deny direction seeing
-// more is strictly safer. It is the rows that are MISSING that stale is for
-// (capScan's unresolvable-deny check).
+// groups is nil for a pre-0.6 cookie and empty when the IdP sent nothing usable. stale says the group half is UNANSWERABLE:
+// the nil snapshot, or a PARTIAL one (sessionGroups dropped entries at the cookie byte cap, an Entra groups overage, or a
+// pre-0.7 API token whose completeness was never recorded: Server.apiTokenAuth reads a NULL marker as truncated). Callers
+// must not treat that as "no groups", the reading that lets a group DENY evaporate. The returned groups stay the PARTIAL
+// list: a row matching one is a real match; stale is for the rows that are MISSING.
 func capabilitySubjects(ctx context.Context) (users, groups []string, stale bool) {
 	if sub := types.CanonicalUserSubject(oidcHumanFromContext(ctx)); sub != "" {
 		users = append(users, sub)
@@ -343,33 +282,18 @@ var capKinds = map[string]capKind{
 // reaches it through capBatchFor, so a resolution that installed withCapBatch
 // shares one snapshot across every question it asks.
 
-// capAllowed answers "may this caller use `kind` at `value`" with the kind's
-// own direction from capKinds, in capBatch.decide's seven-step order.
-//
-// Deny sits ABOVE the enforcement switch on purpose: it makes deny rows the
-// adoption on-ramp. An admin can blacklist one host for one contractor without
-// flipping the whole deployment fail-closed, which is the only way this feature
-// gets used before anyone trusts it. There is no user-over-group precedence,
-// because "Bob's user allow overrode the group deny" is a breach report.
-//
-// Errors are never allowed to read as permission. A store failure returns
-// (false, err) so the caller answers 500 rather than deciding either way; a nil
-// Store (test wiring only — wardynd always wires PG) is that same error here,
-// NOT a silent allow. capSeamAllowed is the door that answers a store-less
-// build instead of erroring.
+// capAllowed answers "may this caller use `kind` at `value`" with the kind's own direction from capKinds, in
+// capBatch.decide's seven-step order. Deny sits ABOVE the enforcement switch on purpose: deny rows are the adoption
+// on-ramp, with no user-over-group precedence. A store failure, or a nil Store, returns (false, err) so the caller answers
+// 500, never a silent allow; capSeamAllowed answers a store-less build.
 //
 // ponytail: no cache across requests. A new grant takes effect on the very next
 // request. A process-local cache is the HA blocker OPERATIONS already names for
 // other state, and a stale permission cache is a security bug rather than a
 // slow page — add one only behind a shared invalidation channel.
 //
-// DELIBERATELY isOperator (capBatch.decide's step 1) — this is the INVARIANT
-// that makes handing /permissions to a security admin safe at all: no
-// capability kind, present or future, can ever widen the admin tier. A security
-// admin is capability-BOUNDED exactly like a member (they may self-grant
-// through /permissions, audited, and still reach nothing this exemption would
-// give them). See the three-tier doctrine on internal/auth/oidc's
-// RoleSecurityAdmin. A pinning test asserts it.
+// DELIBERATELY isOperator (decide's step 1): the INVARIANT that makes /permissions safe to hand a security admin, since no
+// capability kind can widen the admin tier. A pinning test asserts it.
 func (s *Server) capAllowed(ctx context.Context, kind, value string) (bool, error) {
 	if s.cfg.Store == nil && validCapabilityKind(kind) && !s.runUngoverned(ctx) {
 		return false, fmt.Errorf("api: capability %q cannot be resolved: no store configured", kind)
@@ -431,60 +355,33 @@ func (s *Server) capScan(ctx context.Context, kind, value string) (deny, allow b
 	return s.capBatchFor(ctx).scan(ctx, kind, value)
 }
 
-// capUnresolvableGroupDeny reports whether ANY group-subject DENY row of this
-// kind could cover value. It is asked only when capabilitySubjects says the
-// caller's group snapshot is unanswerable, and it is what keeps that refusal
-// SCOPED — the same scoping ceilingWithUnusableGroups gets from
-// HasGroupTierMemberships (governance.go). A blanket refusal on every stale
-// snapshot would deny every pre-0.6 cookie and every pre-0.7 API token on every
-// deployment, including the overwhelming majority that hold no group deny rows
-// at all, and "an upgrade with no configuration changes nothing" is the rule
-// this whole file is built on.
+// capUnresolvableGroupDeny reports whether ANY group-subject DENY row of this kind could cover value. It is asked only when
+// capabilitySubjects says the caller's group snapshot is unanswerable, and it keeps that refusal SCOPED, as
+// ceilingWithUnusableGroups gets from HasGroupTierMemberships (governance.go): a blanket refusal would deny every pre-0.6
+// cookie and pre-0.7 API token on deployments with no group deny rows. ALLOW rows need no equivalent: a group allow the
+// scan cannot see costs the caller access, the fail-CLOSED direction already.
 //
-// ALLOW rows deliberately need no equivalent: a group allow the scan cannot see
-// costs the caller access (a narrowing kind falls through to the enforcement
-// switch, a widening one refuses outright), which is the fail-CLOSED direction
-// already.
-//
-// The rows are selected in SQL, not scanned in Go, and the reason is not
-// tidiness. This runs on the path taken by every caller whose group snapshot is
-// unanswerable — which, by the fail-closed reading of a NULL groups_truncated
-// column, is EVERY API token minted before 0.7, on every request it makes.
-// Asking ListCapabilityGrants (the whole table) there meant the cost of an
-// authorization check scaled with the size of the grant table: measured at
-// 68 ms per call against 20k grants versus 0.35 ms for the indexed sibling.
-// That is an availability surface — a caller holding one pre-0.7 token can
-// force an unbounded read per checked value — and it grows precisely as a
-// deployment adopts the feature.
-//
-// ListGroupDenyGrants applies EXACTLY the predicate the old loop applied
-// (group + deny + this kind) in the query instead, leaving only the
-// value-overlap test in Go, where the one host/wildcard matcher lives.
-// TestCapUnresolvableGroupDenyMatchesFullScan pins the path against a full scan
-// of the old shape over a generated matrix, because a FASTER fail-closed check
-// that stops firing is a breach, not a regression. Within one resolution the
-// read is memoized per kind (capBatch.unresolvableGroupDeny).
+// The rows are selected in SQL, not scanned in Go: this runs on every request of every caller whose snapshot is
+// unanswerable (EVERY pre-0.7 API token), and ListCapabilityGrants (the whole table) made an authorization check scale with
+// the grant table (68 ms per call against 20k grants versus 0.35 ms indexed), an availability surface. ListGroupDenyGrants
+// applies EXACTLY the old predicate in the query, leaving the value-overlap test in Go where the one host/wildcard matcher
+// lives. TestCapUnresolvableGroupDenyMatchesFullScan pins it against a full scan: a FASTER fail-closed check that stops
+// firing is a breach. Memoized per kind per resolution.
 func (s *Server) capUnresolvableGroupDeny(ctx context.Context, kind, value string) (bool, error) {
 	return s.newCapBatch(ctx).unresolvableGroupDeny(ctx, kind, value)
 }
 
 // capValueMatches reports whether a grant written for grantValue covers want.
 //
-// egress_host reuses entryCoversAny (artifact_redirect.go), the SAME matcher
-// the egress substitution drop uses — so "*.pythonhosted.org" and "pypi.org:443"
-// behave here exactly as they do everywhere else egress hosts are compared.
-// Deliberately not a second host matcher: two matchers that disagree is how a
-// deny gets bypassed by a port suffix.
+// egress_host reuses entryCoversAny (artifact_redirect.go), the SAME matcher the egress substitution drop uses, so
+// "*.pythonhosted.org" and "pypi.org:443" behave here as everywhere egress hosts are compared. Not a second host matcher:
+// two that disagree is how a deny gets bypassed by a port suffix. An image grant may also be a registry prefix
+// ("registry.example.com/team/*", imagePrefixGrant): it matches a ref whose repository, as typed, sits under the prefix at
+// a segment boundary; any other "*" in an image value matches nothing.
 //
-// An image grant may also be a registry prefix ("registry.example.com/team/*",
-// imagePrefixGrant): it matches a ref whose repository, as typed, sits under
-// the prefix at a segment boundary. Every other image value is exact, and an
-// image value with any other "*" matches nothing.
-//
-// Every other kind is an exact, case-sensitive compare. A secret name, a
-// workspace uuid, an image ref, an agent id, an integration id and a git
-// provider row id are all identifiers where a near-miss must not match; only
-// egress hosts have a defensible subdomain semantics (capKind.hostSet).
+// Every other kind is an exact, case-sensitive compare: a secret name, workspace uuid, image ref, agent id, integration id
+// and git provider row id are identifiers where a near-miss must not match; only egress hosts have a defensible subdomain
+// semantics (capKind.hostSet).
 func capValueMatches(kind, grantValue, want string) bool {
 	grantValue = strings.TrimSpace(grantValue)
 	if grantValue == capWildcard {
@@ -504,19 +401,15 @@ func capValueMatches(kind, grantValue, want string) bool {
 	return grantValue == strings.TrimSpace(want)
 }
 
-// capValueOverlaps is the DENY question, and it is deliberately not
-// capValueMatches: an allow has to COVER the want, but a deny only has to
-// OVERLAP it. For every exact kind the two are the same question, but an
-// egress host is a SET — "*.example.com" is every host under it — and a want
-// that is itself a wildcard can contain a denied host without being covered by
-// it. Asking only "does the deny cover the want" let a member whose allowlist
-// said "*.example.com" keep an entry that includes the denied
-// "secret.example.com": the deny row protected nothing, which is the one thing
-// this file promises it always does ("deny beats everything").
+// capValueOverlaps is the DENY question, and it is deliberately not capValueMatches: an allow has to COVER the want, but a
+// deny only has to OVERLAP it. For every exact kind the two are the same, but an egress host is a SET ("*.example.com" is
+// every host under it), and a wildcard want can contain a denied host without being covered by it. Asking only "does the
+// deny cover the want" let a member whose allowlist said "*.example.com" keep an entry that includes the denied
+// "secret.example.com": the deny row protected nothing, the one thing this file promises it always does ("deny beats
+// everything").
 //
-// So a deny bites when the sets intersect in EITHER direction — deny covers
-// want, or want covers deny. Both directions go through capValueMatches, so
-// there is still exactly one host matcher.
+// So a deny bites when the sets intersect in EITHER direction (deny covers want, or want covers deny). Both go through
+// capValueMatches, so there is still exactly one host matcher.
 func capValueOverlaps(kind, grantValue, want string) bool {
 	if capValueMatches(kind, grantValue, want) {
 		return true
@@ -531,27 +424,18 @@ func capValueOverlaps(kind, grantValue, want string) bool {
 
 // the one resolver
 
-// capBatch is THE capability-grant resolver. It resolves the caller's grants,
-// the enforcement map and (only when needed) the unresolvable-group-deny rows
-// at most ONCE, then answers every value in process through decide.
+// capBatch is THE capability-grant resolver. It resolves the caller's grants, the enforcement map and (only when needed)
+// the unresolvable-group-deny rows at most ONCE, then answers every value in process through decide.
 //
-// A run's egress allowlist is NOT a handful: it is spec.AllowedDomains, taken
-// verbatim from the request body. Measured, against a real store.PG over
-// loopback with an empty grants table, before the batch existed: ~505µs per
-// entry, linear, so one member request carrying the most entries that fit under
-// maxJSONBody (52,425 x "api.anthropic.com") spent 104,850 sequential round
-// trips and 27.0s resolving — 157,275 and 45.3s when the caller's group
-// snapshot is unanswerable. POST /runs/preflight is on the member router group
-// and persists nothing, so that is repeatable for free. After: 2 round trips
-// (3 stale), flat in N.
+// A run's egress allowlist is NOT a handful: spec.AllowedDomains is taken verbatim from the request body, so the most
+// entries that fit under maxJSONBody (52,425 x "api.anthropic.com") cost 104,850 sequential round trips and 27.0s of
+// per-entry resolution before the batch existed, on POST /runs/preflight, which is on the member router and persists
+// nothing, so it was repeatable for free. Now it is 2 round trips (3 stale), flat in N.
 //
-// Not a cache, deliberately, and that distinction is the whole reason this is
-// safe: a batch lives for ONE resolution (a ctx memo installed by withCapBatch,
-// or a one-shot batch per call without one) and is discarded, so a grant
-// revoked between requests still binds on the next one.
-//
-// Lazy, so a resolution with nothing to check performs no reads at all, and in
-// the order the per-value wrappers always read (decide's step comments).
+// Not a cache, and that is the whole reason this is safe: a batch lives for ONE resolution (a ctx memo installed by
+// withCapBatch, or a one-shot batch per call) and is discarded, so a grant revoked between requests still binds on the
+// next. Lazy, so a resolution with nothing to check performs no reads, in the order the per-value wrappers always read
+// (decide's step comments).
 type capBatch struct {
 	s        *Server
 	operator bool
@@ -636,31 +520,18 @@ func (b *capBatch) allowed(ctx context.Context, kind, value string) (bool, error
 	return b.decide(ctx, kind, k.direction, value)
 }
 
-// decide is the rule order, the ONE place it is written — union of every
-// subject's rows, deny-wins:
+// decide is the rule order, the ONE place it is written: union of every subject's rows, deny-wins. (1) Admin, admin token
+// and local mode are EXEMPT: a capability bounds a member; the admin tier writes the grants. (2) An overlapping DENY =>
+// Deny. (3) A RESTRICTED value ("Available to: Only...") counts as enforced for that value, and only an allow naming it
+// lets a caller in; a wildcard allow lists nobody. (4) Widening && !enforced => Deny. (5) A matching ALLOW => Allow. (6)
+// Narrowing && !enforced => Allow (an absent enforcement row is a freshly-upgraded deployment, which must behave as
+// before). (7) Otherwise => Deny.
 //
-//  1. Admin, admin token and local mode are EXEMPT: a capability bounds a
-//     member; the admin tier is the one writing the grants.
-//  2. An overlapping DENY ⇒ Deny.
-//  3. A RESTRICTED value ("Available to: Only...") makes the kind count as
-//     enforced for that value, and only an allow naming the value itself
-//     lets a caller in — a wildcard allow does not list anyone.
-//  4. Widening && !enforced ⇒ Deny.
-//  5. A matching ALLOW ⇒ Allow.
-//  6. Narrowing && !enforced ⇒ Allow. An absent enforcement row is a
-//     freshly-upgraded deployment, which must behave as it did before.
-//  7. Otherwise ⇒ Deny.
-//
-// A build with no Store holds no rows and no switch: a widening kind is
-// refused and a narrowing kind allowed — the 0.5 answer for each.
-//
-// Reads are lazy and in the order the per-value wrappers always made them: a
-// narrowing kind reads grants (then, on a stale snapshot, the group-deny rows)
-// and the switch only when no row settled it; a widening kind reads its switch
-// FIRST and never reads grants while it is off. Steps 2 and 4 both answer Deny,
-// so reading 4's input first changes which reads happen, never the answer — and
-// it keeps a grants-read failure on an unenforced widening kind a 403, not a
-// 500.
+// A build with no Store holds no rows and no switch: a widening kind is refused and a narrowing kind allowed, the 0.5
+// answer for each. Reads are lazy: a narrowing kind reads grants (then, on a stale snapshot, the group-deny rows) and the
+// switch only when no row settled it; a widening kind reads its switch FIRST and never reads grants while it is off. Steps
+// 2 and 4 both answer Deny, so reading 4's input first changes which reads happen, never the answer, and keeps a
+// grants-read failure on an unenforced widening kind a 403, not a 500.
 func (b *capBatch) decide(ctx context.Context, kind string, dir capDirection, value string) (bool, error) {
 	if b.operator { // 1
 		return true, nil
@@ -812,19 +683,14 @@ func (b *capBatch) namedAllow(ctx context.Context, kind, value string) bool {
 	return false
 }
 
-// scan walks the caller's own grants of one kind and reports whether a DENY
-// overlaps value and/or an ALLOW covers it — the single place a stored row is
-// compared against a request.
+// scan walks the caller's own grants of one kind and reports whether a DENY overlaps value and/or an ALLOW covers it: the
+// single place a stored row is compared against a request.
 //
-// An unanswerable group snapshot is not "no group rows". capabilitySubjects'
-// stale bit says the group list the grants were read for is missing or
-// partial, so a group DENY the caller actually holds may simply not be in them
-// — and every door reads a clean scan as permission. effectiveCeiling
-// (governance.go) already refuses on exactly this input. So when the snapshot
-// is unanswerable and a group deny row COULD cover this value, the scan reports
-// the deny it cannot rule out — UNCONDITIONALLY on allow: gating it on !allow
-// would let a value the caller holds a user-tier allow for slip past a group
-// deny nobody could evaluate.
+// An unanswerable group snapshot is not "no group rows": capabilitySubjects' stale bit says the group list the grants were
+// read for is missing or partial, so a group DENY the caller holds may not be in them, and every door reads a clean scan as
+// permission. effectiveCeiling (governance.go) refuses on exactly this input. So when the snapshot is unanswerable and a
+// group deny row COULD cover this value, the scan reports the deny it cannot rule out, UNCONDITIONALLY on allow: gating it
+// on !allow would let a value the caller holds a user-tier allow for slip past a group deny nobody could evaluate.
 func (b *capBatch) scan(ctx context.Context, kind, value string) (deny, allow bool, err error) {
 	if b.byKind == nil {
 		// An unknown user type fails the read, never resolving it without the
