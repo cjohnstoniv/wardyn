@@ -629,6 +629,7 @@ func run() error {
 		ComputerFolders:      *f.computerFolders,
 		APITokenMaxTTL:       *f.apiTokenMaxTTL,
 		ServiceTokenMaxTTL:   orZero(f.serviceTokenMaxTTL),
+		ServiceTokenWarnDays: orZero(f.serviceTokenWarnDays),
 		CLISignIn:            f.cliSignIn.config(*f.oidcRedirectURL),
 		RoleStampTTL:         *f.roleStampTTL,
 		// The SSH gateway's established-connection ceiling and per-source handshake bound.
