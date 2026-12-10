@@ -1493,22 +1493,25 @@ func TestInboundTake_PastTheCapASpentCallerIsStillLimited(t *testing.T) {
 	}
 }
 
-// TestInboundTake_PastTheCapWithEveryBucketSpentDropsOnlyTheOldest: if no bucket has refilled, one pass drops the
-// one idle longest and no other.
-func TestInboundTake_PastTheCapWithEveryBucketSpentDropsOnlyTheOldest(t *testing.T) {
+// TestInboundTake_PastTheCapWithEveryBucketSpentDropsOnlyTheOneClosestToRefilled: if no bucket has refilled, one
+// pass drops the one with the most tokens once refilled, and no other. Here that is not the one idle longest: A,
+// idle a second, is at 50 of 100; B, idle 100ms from 90, is at 95.
+func TestInboundTake_PastTheCapWithEveryBucketSpentDropsOnlyTheOneClosestToRefilled(t *testing.T) {
 	now := time.Now()
 	m := map[string]*inboundBucket{}
-	for i := range maxInboundEntries + 1 {
-		m[fmt.Sprintf("p%d", i)] = &inboundBucket{tokens: 0, last: now.Add(-time.Duration(i) * time.Millisecond)}
+	for i := range maxInboundEntries {
+		m[fmt.Sprintf("spent-%d", i)] = &inboundBucket{tokens: 0, last: now}
 	}
-	pruneBuckets(m, now, inboundCallerRatePerSec, inboundCallerBurst)
-	if len(m) != maxInboundEntries {
-		t.Fatalf("map holds %d buckets, want %d", len(m), maxInboundEntries)
+	m["A"] = &inboundBucket{tokens: 0, last: now.Add(-time.Second)}
+	m["B"] = &inboundBucket{tokens: 90, last: now.Add(-100 * time.Millisecond)}
+	pruneBuckets(m, now, 50, 100)
+	if len(m) != maxInboundEntries+1 {
+		t.Fatalf("map holds %d buckets, want %d: one dropped", len(m), maxInboundEntries+1)
 	}
-	if _, ok := m[fmt.Sprintf("p%d", maxInboundEntries)]; ok {
-		t.Error("the bucket idle longest survived")
+	if _, ok := m["B"]; ok {
+		t.Error("B, closest to refilled, survived")
 	}
-	if _, ok := m["p0"]; !ok {
-		t.Error("the newest bucket was dropped")
+	if _, ok := m["A"]; !ok {
+		t.Error("A, idle longest but further from refilled, was dropped")
 	}
 }

@@ -123,7 +123,7 @@ func (c *pauseClocks) thawFailed(id uuid.UUID, now time.Time) {
 	if c.thawRetry == nil {
 		c.thawRetry = map[uuid.UUID]thawBackoff{}
 	}
-	// A backoff due more than presenceStampEvery ago has no input waiting on it, and its run's stamp is due
+	// A backoff due at least presenceStampEvery ago has no input waiting on it, and its run's stamp is due
 	// again too, so dropping it changes no answer but the wait restarting at its floor.
 	pruneStale(c.thawRetry, func(b thawBackoff) time.Time { return b.next }, presenceStampEvery, now, &c.thawRetrySwept)
 	wait := thawRetryFloor

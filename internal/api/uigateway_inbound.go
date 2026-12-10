@@ -60,8 +60,8 @@ const (
 	inboundCallerRatePerSec = 50.0
 	inboundCallerBurst      = 100.0
 	// maxInboundEntries bounds each of uiInboundState's two bucket maps; past it a new key first sheds the
-	// buckets that have refilled to full (pruneBuckets), so no live caller gets a fresh bucket. The sessions map
-	// sheds only its expired entries (pruneStale).
+	// buckets that have refilled to full (pruneBuckets); if all of them are spent it drops the one closest to
+	// refilled. The sessions map sheds only its expired entries (pruneStale).
 	maxInboundEntries = 1024
 	// inboundReadmitTimeout bounds one re-admission of an inbound-token stream, and the refusal row its close
 	// writes after (watchInboundStream).
@@ -244,23 +244,25 @@ func (st *uiInboundState) remember(key string, sess uiSession, now time.Time, ge
 }
 
 // pruneBuckets sheds the buckets of m that would be full again at now, which a new bucket equals, so dropping one
-// changes no caller's limit. If every bucket is still spent it drops the one idle longest, the most refilled, and
-// no other. Callers hold the state's lock.
+// changes no caller's limit. If every bucket is still spent and m is still over the cap, it drops the one closest
+// to refilled, and no other: that one caller is handed a fresh bucket, where the others keep theirs. Callers hold
+// the state's lock.
 func pruneBuckets[K comparable](m map[K]*inboundBucket, now time.Time, rate, burst float64) {
-	var oldest K
-	var oldestAt time.Time
+	var fullest K
+	var most float64
 	kept := false
 	for k, b := range m {
-		if b.tokens+now.Sub(b.last).Seconds()*rate >= burst {
+		t := b.tokens + now.Sub(b.last).Seconds()*rate
+		if t >= burst {
 			delete(m, k)
 			continue
 		}
-		if !kept || b.last.Before(oldestAt) {
-			oldest, oldestAt, kept = k, b.last, true
+		if !kept || t > most {
+			fullest, most, kept = k, t, true
 		}
 	}
 	if len(m) > maxInboundEntries {
-		delete(m, oldest)
+		delete(m, fullest)
 	}
 }
 
