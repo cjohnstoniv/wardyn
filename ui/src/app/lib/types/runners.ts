@@ -273,6 +273,8 @@ export interface RunnerSettingsRequest {
   // An empty string clears; set both or clear both.
   mdm_device_ca_pem?: string;
   mdm_device_crl_url?: string;
+  // The whole list of further CRL URLs, replacing the stored one; [] clears it.
+  mdm_device_crl_urls?: readonly string[];
   // The whole denial list, replacing the stored one; [] clears it.
   machine_kind_denials?: readonly MachineKindDenial[];
 }

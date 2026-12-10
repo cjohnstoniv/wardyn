@@ -425,6 +425,10 @@ type RunnerSettings struct {
 	// MDMDeviceCRLURL is where the control plane fetches that CA's full CRL (https recommended; http works,
 	// since the CRL is signature-checked). Required exactly when MDMDeviceCAPEM is set.
 	MDMDeviceCRLURL string `json:"mdm_device_crl_url,omitempty"`
+	// MDMDeviceCRLURLs are further CRL URLs, for a bundle that holds more than one issuing CA: list each CA's CRL
+	// here or in MDMDeviceCRLURL. A list is matched to its CA by its signature, so a URL may also be a second copy
+	// of one CA's CRL. At most 7, each checked like MDMDeviceCRLURL, and only with a CA set. Omitted when none.
+	MDMDeviceCRLURLs []string `json:"mdm_device_crl_urls,omitempty"`
 	// MachineKindDenials refuses a new local run of a machine kind on runners of a trust class (#2950).
 	// Deny-only, so it only narrows; a macOS VM needs a managed_device runner whatever it says. Set only
 	// by PUT /runners/settings, never PUT /site-config. Always on the wire, [] when none.

@@ -24,6 +24,7 @@ func runnerSettingsOf(cfg types.SiteConfig) types.RunnerSettings {
 	st := types.RunnerSettings{Enabled: runnersEnabled(cfg), RequireManagedDevice: requiresManagedDevice(cfg), MachineKindDenials: machineKindDenialsOf(cfg)}
 	if cfg.Runners != nil {
 		st.MDMDeviceCAPEM, st.MDMDeviceCRLURL = cfg.Runners.MDMDeviceCAPEM, cfg.Runners.MDMDeviceCRLURL
+		st.MDMDeviceCRLURLs = slices.Clone(cfg.Runners.MDMDeviceCRLURLs)
 	}
 	return st
 }
@@ -41,6 +42,12 @@ func applyRunnerSettingsRequest(st *types.RunnerSettings, req types.RunnerSettin
 	}
 	if req.MDMDeviceCRLURL != nil {
 		st.MDMDeviceCRLURL = *req.MDMDeviceCRLURL
+	}
+	if req.MDMDeviceCRLURLs != nil {
+		st.MDMDeviceCRLURLs = nil
+		if len(*req.MDMDeviceCRLURLs) > 0 {
+			st.MDMDeviceCRLURLs = slices.Clone(*req.MDMDeviceCRLURLs)
+		}
 	}
 	if req.MachineKindDenials != nil {
 		st.MachineKindDenials = slices.Clone(*req.MachineKindDenials)
@@ -63,6 +70,9 @@ func (s *Server) auditMDMDeviceSettings(r *http.Request, req types.RunnerSetting
 	}
 	if req.MDMDeviceCRLURL != nil {
 		emit("runners.mdm_device_crl_url", before.MDMDeviceCRLURL, after.MDMDeviceCRLURL)
+	}
+	if req.MDMDeviceCRLURLs != nil {
+		emit("runners.mdm_device_crl_urls", append([]string{}, before.MDMDeviceCRLURLs...), append([]string{}, after.MDMDeviceCRLURLs...))
 	}
 }
 

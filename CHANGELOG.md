@@ -13,6 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Added
 
+- An organisation with more than one MDM CA issuing device certificates lists each CA's CRL: `PUT /api/v1/runners/settings` takes `mdm_device_crl_urls`, up to 7 more CRL URLs beside `mdm_device_crl_url`. Each list is matched to its CA by its signature, and a Mac's certificate is checked against its own issuer's list. Before, only one CRL was read, so a Mac with a certificate from a second CA in the bundle was refused. (#4116)
 - Killing a run kills its child runs, and a child run ends when its parent does.
 - `network: "proxied"` on a run's extra container runs it in a pod of its own, reached only through the run's proxy over HTTP, so it is allowed where recording is required (Kubernetes server deployments whose runs namespace proves NetworkPolicy enforced).
 - MCP tools are pinned. A run records each tool's description the first time it lists it; a tool whose description or schema later changes is left out of the tool list and its calls are refused. Admins can pin tools on an MCP server's component with `mcp.tool_pins`, and `wardyn mcp pin` computes the pins. A registered runner from an earlier release is refused a run whose servers carry pins. Every answer from a brokered MCP server is now read: a JSON answer over 10 MiB is refused; use an event stream for larger results.

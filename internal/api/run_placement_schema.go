@@ -99,10 +99,10 @@ var localDispatchFields = map[reflect.Type][]string{
 	reflect.TypeFor[types.ProviderDeployment]():      strings.Fields("ID Model"),         // a deployment id and the listed model it serves, no credential
 	reflect.TypeFor[types.ProviderDeploymentRoute](): strings.Fields("Path Shape"),       // a route template and the usage dialect its answers are in, no credential
 	reflect.TypeFor[types.RunHarness]():              strings.Fields("Harness ModelProviderID Starts Task"),
-	// RunnerSettings: RequireManagedDevice is a bool refusing personal-trust runners. MDMDevice* are a public CA bundle and a CRL URL:
+	// RunnerSettings: RequireManagedDevice is a bool refusing personal-trust runners. MDMDevice* are a public CA bundle and CRL URLs:
 	// no credential, and not sent to runners. MachineKindDenials are trust class and kind pairs: no credential, judged by the server
 	// and not sent to runners either.
-	reflect.TypeFor[types.RunnerSettings]():    strings.Fields("Enabled RequireManagedDevice MDMDeviceCAPEM MDMDeviceCRLURL MachineKindDenials"),
+	reflect.TypeFor[types.RunnerSettings]():    strings.Fields("Enabled RequireManagedDevice MDMDeviceCAPEM MDMDeviceCRLURL MDMDeviceCRLURLs MachineKindDenials"),
 	reflect.TypeFor[types.MachineKindDenial](): strings.Fields("Trust MachineKind SiteID"), // a trust class, a machine kind and a site id; no credential
 	reflect.TypeFor[types.SiteBranding]():      strings.Fields("LogoPath"),
 	reflect.TypeFor[types.SiteConfig](): strings.Fields("Runners Assistant UpstreamProxySecretRef UpstreamProxyURL UpstreamProxyNoProxy EgressRedirects ScmHosts Integrations InternalHosts Egress " +

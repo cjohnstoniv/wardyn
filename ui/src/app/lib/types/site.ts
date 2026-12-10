@@ -42,6 +42,9 @@ export interface RunnerSettings {
   // certificate that chains to it. Both or neither; set only by PUT /runners/settings. Omitted when unset.
   mdm_device_ca_pem?: string;
   mdm_device_crl_url?: string;
+  // Further CRL URLs, for a bundle with more than one issuing CA (each list is matched to its CA by its
+  // signature). At most 7; omitted when none.
+  mdm_device_crl_urls?: readonly string[];
   // Machine kinds a new local run may not take on a runner of a trust class (deny-only; a macOS VM still needs a
   // managed_device runner). Always on the wire, [] when none; set only by PUT /runners/settings.
   machine_kind_denials?: readonly MachineKindDenial[];
