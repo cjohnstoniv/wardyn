@@ -15,7 +15,7 @@ import (
 
 // runnerPodSpec applies runner mode to a pod before its create: the runner-id label, the stop-proof
 // finalizer (set in the create request, so it needs no extra verb), and for the proxy
-// RestartPolicy Never (a proxy exit is terminal, §6.2) and a hostAlias mapping the control plane's
+// RestartPolicy Never (a proxy exit is terminal) and a hostAlias mapping the control plane's
 // internal hostname to the relay Service. Server mode is untouched.
 func (d *Driver) runnerPodSpec(pod *corev1.Pod, component, controlPlaneURL string) error {
 	if !d.runnerMode() {

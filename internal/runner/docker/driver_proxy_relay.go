@@ -18,7 +18,7 @@ import (
 )
 
 // relayHostsEntry names the run's control-plane hostname and the address the runner's relay
-// is reachable at (design 0.9 §4.2): the proxy's hosts map the name there, where the relay
+// is reachable at: the proxy's hosts map the name there, where the relay
 // listens and forwards the proxy's TLS, unread, to the org. The proxy keeps its URL and CA
 // exactly as dispatched; only the name resolves differently, and only in the proxy, never
 // the agent.
