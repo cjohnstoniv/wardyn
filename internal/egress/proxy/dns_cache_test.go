@@ -69,6 +69,77 @@ func TestCachedResolver_StartsEmptyPastTheBound(t *testing.T) {
 	}
 }
 
+// An answer is reused for dnsCacheTTL on an injected clock and no longer: the lookup is repeated at the cap, not
+// before it.
+func TestCachedResolver_AnAnswerIsKeptForTheCapOnly(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	next := &dnsCountingResolver{}
+	c := newCachedResolver(next, func() time.Time { return now })
+	lookup := func() {
+		t.Helper()
+		if _, err := c.LookupIP("ttl.example.com"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lookup()
+	now = now.Add(dnsCacheTTL - time.Nanosecond)
+	lookup()
+	if n := next.calls.Load(); n != 1 {
+		t.Fatalf("%d lookups just inside the cap, want 1", n)
+	}
+	now = now.Add(time.Nanosecond)
+	lookup()
+	if n := next.calls.Load(); n != 2 {
+		t.Errorf("%d lookups at the cap, want 2", n)
+	}
+	if dnsCacheTTL != 30*time.Second {
+		t.Errorf("dnsCacheTTL = %v, want 30s", dnsCacheTTL)
+	}
+}
+
+// An empty answer is not kept, like an error.
+func TestCachedResolver_AnEmptyAnswerIsNotKept(t *testing.T) {
+	calls := 0
+	c := newCachedResolver(lookupFunc(func(string) ([]net.IP, error) { calls++; return nil, nil }), time.Now)
+	for i := 0; i < 2; i++ {
+		if _, err := c.LookupIP("empty.example.com"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 2 || len(c.answers) != 0 {
+		t.Errorf("%d lookups and %d answers held for two empty answers, want 2 and 0", calls, len(c.answers))
+	}
+}
+
+// Forgetting a dialed answer drops that host's entry only, and only while it is still the answer that was dialed.
+func TestCachedResolver_ForgetDialedDropsOnlyThatHost(t *testing.T) {
+	next := &dnsCountingResolver{}
+	c := newCachedResolver(next, time.Now)
+	for _, h := range []string{"dead.example.com", "live.example.com"} {
+		if _, err := c.LookupIP(h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dialed := []net.IP{net.ParseIP("93.184.216.34")}
+	c.forgetDialed("Dead.Example.com.", []net.IP{net.ParseIP("203.0.113.9")}) // a refreshed, different answer
+	if len(c.answers) != 2 {
+		t.Fatalf("%d answers held after forgetting addresses that were not cached, want 2", len(c.answers))
+	}
+	c.forgetDialed("Dead.Example.com.", dialed)
+	if _, ok := c.answers["dead.example.com"]; ok || len(c.answers) != 1 {
+		t.Fatalf("answers = %v, want only live.example.com", c.answers)
+	}
+	if _, err := c.LookupIP("live.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.LookupIP("dead.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if n := next.calls.Load(); n != 3 {
+		t.Errorf("%d lookups, want 3 (the dropped host is looked up again, the other is not)", n)
+	}
+}
+
 func TestNetResolver_ALookupIsBounded(t *testing.T) {
 	if dnsLookupTimeout != 10*time.Second {
 		t.Fatalf("dnsLookupTimeout = %v, want 10s", dnsLookupTimeout)
