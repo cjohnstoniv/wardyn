@@ -4,7 +4,7 @@
  */
 
 import * as React from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, isInaccessible, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -82,6 +82,11 @@ const poolSelect = async () => {
   return select;
 };
 const barrierRadio = (barrier: string) => screen.getAllByRole("radio", { name: barrier }).find((r) => !isInaccessible(r)) as HTMLInputElement;
+
+afterEach(() => {
+  cleanup();
+  sheet.remove();
+});
 
 describe("Run step: machine kind (M5-Revised)", () => {
   it("starts on Container, with the barriers, and writes nothing until the person picks", async () => {
