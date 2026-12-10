@@ -239,12 +239,14 @@ func (r *RFBRecorder) readFrames(p []byte) []byte {
 		p = p[k:]
 		r.left -= k
 		if !r.ctl && !r.truncated {
-			for _, b := range chunk {
-				if r.masked {
-					b ^= r.mask[r.maskAt%4]
-					r.maskAt++
+			at := len(r.msg)
+			r.msg = append(r.msg, chunk...)
+			if r.masked {
+				region := r.msg[at:]
+				for i := range region {
+					region[i] ^= r.mask[(r.maskAt+i)%4]
 				}
-				r.msg = append(r.msg, b)
+				r.maskAt += len(region)
 			}
 			r.tainted = r.tainted || r.paused
 			if r.size+len(r.pending)+len(r.msg) > MaxRFBBytes {

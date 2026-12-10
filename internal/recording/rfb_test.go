@@ -435,3 +435,115 @@ func TestRFBRecorderResumedMidMessageDecodesEndToEnd(t *testing.T) {
 		t.Errorf("an update wholly outside the pause was not kept: %q", k)
 	}
 }
+
+// maskedRef is a per-byte model of how a masked frame's payload is unmasked and kept: one byte at a
+// time with a running mask count, dropping the message once it passes the size limit.
+type maskedRef struct {
+	mask      [4]byte
+	msg       []byte
+	maskAt    int
+	truncated bool
+}
+
+func (m *maskedRef) write(chunk []byte) {
+	if m.truncated {
+		return
+	}
+	for _, b := range chunk {
+		m.msg = append(m.msg, b^m.mask[m.maskAt%4])
+		m.maskAt++
+	}
+	if len(m.msg) > MaxRFBBytes {
+		m.truncated, m.msg = true, nil
+	}
+}
+
+// TestRFBRecorderMaskedFrameSplitsMatchPerByte feeds one unfinished masked frame, so its bytes stay
+// in the recorder's message, split at every mask offset and several chunk sizes, and checks the
+// message, the mask count and the truncation against the per-byte model after each write. The
+// largest frame crosses the size limit.
+func TestRFBRecorderMaskedFrameSplitsMatchPerByte(t *testing.T) {
+	mask := []byte{0x11, 0xa5, 0x3c, 0xe7}
+	cases := []struct {
+		name    string
+		size    int
+		chunks  []int
+		compare int // compare the whole message every n writes (the last write always)
+	}{
+		{"small", 1000, []int{1, 2, 3, 4, 5, 7, 64, 999}, 1},
+		{"mid", 70000, []int{3, 4099, 65536}, 1},
+		{"truncating", MaxRFBBytes + 1000, []int{4099, 1<<20 + 3}, 1 << 20},
+	}
+	for _, c := range cases {
+		payload := make([]byte, c.size)
+		for i := range payload {
+			payload[i] = byte(i*31 + i>>8 + 7)
+		}
+		wire := wsFrame(false, 2, payload, mask)
+		hdr := len(wire) - c.size
+		for _, chunk := range c.chunks {
+			for off := range 4 {
+				r := NewRFBFrameRecorder(time.Now)
+				ref := &maskedRef{}
+				copy(ref.mask[:], mask)
+				// The first write is the header plus off payload bytes, so the mask count starts at off
+				// for every later chunk.
+				_, _ = r.Write(wire[:hdr+off])
+				ref.write(wire[hdr : hdr+off])
+				rest, writes := wire[hdr+off:], 0
+				for len(rest) > 0 {
+					n := min(chunk, len(rest))
+					_, _ = r.Write(rest[:n])
+					ref.write(rest[:n])
+					rest = rest[n:]
+					writes++
+					if r.maskAt != ref.maskAt || r.truncated != ref.truncated {
+						t.Fatalf("%s chunk=%d off=%d write=%d: maskAt=%d truncated=%v, want %d %v", c.name, chunk, off, writes, r.maskAt, r.truncated, ref.maskAt, ref.truncated)
+					}
+					if (writes%c.compare == 0 || len(rest) == 0) && !bytes.Equal(r.msg, ref.msg) {
+						t.Fatalf("%s chunk=%d off=%d write=%d: kept message differs from the per-byte model", c.name, chunk, off, writes)
+					}
+				}
+				if c.size > MaxRFBBytes && !r.truncated {
+					t.Fatalf("%s chunk=%d off=%d: a frame past the limit was not truncated", c.name, chunk, off)
+				}
+				if c.size <= MaxRFBBytes && !bytes.Equal(r.msg, payload) {
+					t.Fatalf("%s chunk=%d off=%d: kept message is not the unmasked payload", c.name, chunk, off)
+				}
+			}
+		}
+	}
+}
+
+// TestRFBRecorderMaskedStreamMatchesUnmasked: a stream whose frames each carry their own mask, cut
+// into chunks at every size from 1 to 13 bytes, records the same playback as the unmasked stream.
+func TestRFBRecorderMaskedStreamMatchesUnmasked(t *testing.T) {
+	update := fbu(1, rawRect(75, 3, 5))
+	build := func(masks [][]byte) []byte {
+		var b bytes.Buffer
+		b.WriteString(upgrade)
+		b.Write(wsFrame(true, 2, rfbHello(), masks[0]))
+		b.Write(wsFrame(false, 2, update[:9], masks[1]))
+		b.Write(wsFrame(true, 0, update[9:], masks[2]))
+		b.Write(wsFrame(true, 2, fbu(1, rawRect(5, 5, 2)), masks[3]))
+		return b.Bytes()
+	}
+	record := func(stream []byte, chunk int) []byte {
+		c := &clock{t: time.Unix(0, 0)}
+		r := NewRFBRecorder(c.now)
+		for len(stream) > 0 {
+			n := min(chunk, len(stream))
+			_, _ = r.Write(stream[:n])
+			stream = stream[n:]
+		}
+		doc, _ := r.Playback()
+		return doc
+	}
+	want := record(build([][]byte{nil, nil, nil, nil}), 1<<20)
+	masks := [][]byte{{1, 2, 3, 4}, {0xff, 0x80, 0x01, 0x7f}, {9, 8, 7, 6}, {0xde, 0xad, 0xbe, 0xef}}
+	for chunk := 1; chunk <= 13; chunk++ {
+		if got := record(build(masks), chunk); !bytes.Equal(got, want) {
+			t.Fatalf("chunk=%d: masked playback differs from the unmasked one", chunk)
+		}
+	}
+}
