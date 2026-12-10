@@ -18,7 +18,6 @@ import { EffectivePolicyCard } from "./effective-policy-card";
 import { AccessGroup } from "./groups/access-group";
 import { WhereGroup } from "./groups/where-group";
 import type { ReviewPreflight } from "./review-seams";
-import { CC_META } from "../../../wardyn/cc-meta";
 
 afterEach(cleanup);
 
@@ -83,7 +82,7 @@ describe("Review: a virtual machine's barrier (A3.2)", () => {
     where({ shape: "agent_task", machine_kind: kind });
     expect(screen.getByTestId("where-vm-barrier")).toHaveTextContent("Barrier · The virtual machine");
     expect(document.querySelector("[data-barrier-chip], [data-testid=barrier-chip]")).toBeNull();
-    expect(screen.queryByText(CC_META.CC2.short)).toBeNull();
+    expect(screen.queryByText("Stronger")).toBeNull();
   });
 
   it.each(["macos_vm", "linux_vm"] as const)("%s: the card's Barrier row is The virtual machine and the pool, with no chip and no Default", (kind) => {

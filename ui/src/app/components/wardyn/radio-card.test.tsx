@@ -19,7 +19,7 @@ function Group({ layout = "card", onValueChange = () => {} }: { layout?: "card" 
       <h2 id="g">Barrier</h2>
       <RadioCardGroup value="fence" onValueChange={onValueChange} name="barrier" aria-labelledby="g" layout={layout}>
         <RadioCard value="fence" title="Fence" description="Weakest" meta="Fastest" />
-        <RadioCard value="wall" title="Wall" description={CC_META.CC2.short} badge={<span>Default</span>} />
+        <RadioCard value="wall" title="Wall" description="Stronger" badge={<span>Default</span>} />
         <RadioCard value="vault" title="Vault" description="Strongest" unavailable={{ reason: REASON }} />
       </RadioCardGroup>
     </>

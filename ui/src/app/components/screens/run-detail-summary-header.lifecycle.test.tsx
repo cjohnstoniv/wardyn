@@ -32,7 +32,6 @@ import { END_RUN } from "../wardyn/copy/run-lifetime";
 import { shortTime } from "../../lib/format";
 import { ADO } from "../../lib/ado-entra-copy";
 import { RUNS_ROW_WORD } from "../wardyn/copy/runs-landing";
-import { RUN_MODE } from "../wardyn/copy";
 import { SERVICE_HEALTH } from "../wardyn/copy/run-service";
 
 // SummaryHeader now renders a "Runs" breadcrumb <Link> (react-router-dom),
@@ -619,7 +618,7 @@ describe("SummaryHeader — a live service's badge", () => {
     show(svc());
     expect(screen.getByText("Unhealthy · 3 restarts").closest("span[class*='rounded']")?.className).toMatch(/warning/);
     expect(screen.queryByText("Running")).toBeNull();
-    expect(screen.queryByText(RUN_MODE.interactive.label)).toBeNull();
+    expect(screen.queryByText("Interactive")).toBeNull();
   });
 
   it("with Wardyn's check opted in, a missing check reading reads Starting inside the grace and Health unknown after it", () => {

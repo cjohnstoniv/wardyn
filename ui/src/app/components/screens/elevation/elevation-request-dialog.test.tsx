@@ -21,7 +21,6 @@ import { absoluteTime } from "../../../lib/format";
 import { aheadByHours } from "../../../lib/test-clock";
 import { ELEV } from "../../wardyn/copy/elevation";
 import { ElevationRequestDialog } from "./elevation-request-dialog";
-import { DECIDERS_INBOX } from "../../wardyn/copy/deciders-inbox";
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
@@ -423,7 +422,7 @@ describe("ElevationRequestDialog: closing", () => {
 describe("ELEV copy", () => {
   it("holds the approved list strings, with the card's new name", () => {
     expect(ELEV.LIST_TITLE).toBe("Your requests");
-    expect(ELEV.LIST_LEAD).toBe(ELEV.LIST_LEAD);
+    expect(ELEV.LIST_LEAD).toBe("Time-limited access to a profile. A profile is a governance unit.");
     expect(ELEV.LIST_EMPTY).toBe("You have no requests.");
     expect([ELEV.STATE_WAITING, ELEV.STATE_APPROVED, ELEV.STATE_DENIED, ELEV.STATE_EXPIRED, ELEV.STATE_ENDED]).toEqual([
       "Waiting for approval",
@@ -436,7 +435,7 @@ describe("ELEV copy", () => {
 
   it("builds the list lines", () => {
     expect(ELEV.LINE_WAITING("3m ago", "admins of Payments or a security admin")).toBe("Requested 3m ago. Admins of Payments or a security admin decide it.");
-    expect(ELEV.LINE_WAITING("3m ago", DECIDERS_INBOX.SECURITY)).toBe("Requested 3m ago. A security admin decides it.");
+    expect(ELEV.LINE_WAITING("3m ago", "a security admin")).toBe("Requested 3m ago. A security admin decides it.");
     expect(ELEV.LINE_WAITING("3m ago", "the support-leads group")).toBe("Requested 3m ago. The support-leads group decides it.");
     expect(ELEV.LINE_WAITING("3m ago", "admins of Payments")).toBe("Requested 3m ago. Admins of Payments decide it.");
     expect(ELEV.LINE_APPROVED("Mon 14:20", "3 h", "Payments")).toBe("Ends Mon 14:20 (in 3 h). Pick Payments when you start a run.");

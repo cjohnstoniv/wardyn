@@ -11,7 +11,6 @@ import { MemoryRouter } from "react-router-dom";
 import { MobileNav } from "./app-shell";
 import { type Role } from "../wardyn/operator-context";
 import { UnsavedGuardProvider } from "../../lib/use-unsaved-guard";
-import { MEMBER_GETTING_STARTED } from "../wardyn/copy/getting-started";
 
 // below md the desktop aside is hidden, so this Sheet-based hamburger is
 // the ONLY navigation. These pins fail if the drawer stops opening, drops nav
@@ -348,7 +347,7 @@ describe("SidebarNav (member role)", () => {
 
 // two nav sets, the security-admin filter, the eyebrow and
 // the lower slot, and the switch at the top of the sheet.
-const USER_LABELS = ["Runs", "Workloads", "Approvals", "Workspaces", "Templates", MEMBER_GETTING_STARTED.TITLE, "Settings"];
+const USER_LABELS = ["Runs", "Workloads", "Approvals", "Workspaces", "Templates", "Getting started", "Settings"];
 
 describe("SidebarNav — per view (M-2)", () => {
   async function open(role: Role, memberMode = false) {
@@ -366,7 +365,7 @@ describe("SidebarNav — per view (M-2)", () => {
     expect(within(sheet).getByText("Admin view", { selector: ".label-eyebrow" })).toBeInTheDocument();
     expect(labels).toEqual([
       "Runs", "Workloads", "Approvals", "Audit", "Recordings",
-      "Workspaces", "Templates", "Runners", "User drives", "Images", MEMBER_GETTING_STARTED.TITLE, "Settings",
+      "Workspaces", "Templates", "Runners", "User drives", "Images", "Getting started", "Settings",
       "People", "User types", "Permissions", "Policies", "Governance", "Credentials", "Secrets",
     ]);
     // The top group has no heading; each later heading sits right before its group's first item.

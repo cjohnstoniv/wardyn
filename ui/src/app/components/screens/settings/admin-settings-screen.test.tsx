@@ -704,8 +704,8 @@ describe("AdminSettingsScreen — an unreachable daemon is an error, not host fa
     getSetupStatusMock.mockResolvedValue(baseStatus({ unreachable: true, runner: { driver: "none", confinement_classes: [] } }));
     renderScreen();
     expect(await screen.findByText(HOST_CARD.UNREACHABLE_TITLE)).toBeInTheDocument();
-    expect(HOST_CARD.UNREACHABLE_TITLE).toBe(HOST_CARD.UNREACHABLE_TITLE);
-    expect(screen.getByText(HOST_CARD.UNREACHABLE_BODY)).toBeInTheDocument();
+    expect(HOST_CARD.UNREACHABLE_TITLE).toBe("Couldn't load setup status");
+    expect(screen.getByText("Wardyn's setup status couldn't be read, so nothing here would be accurate. Try again in a moment.")).toBeInTheDocument();
     expect(screen.queryByText(/couldn.t reach/i)).toBeNull();
     expect(screen.queryByText(HOST_CARD.CANT_LAUNCH)).toBeNull();
     expect(screen.queryByText(/No barrier installed/)).toBeNull();

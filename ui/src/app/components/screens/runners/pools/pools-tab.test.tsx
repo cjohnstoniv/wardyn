@@ -32,7 +32,7 @@ import { HttpError } from "../../../../lib/api/core";
 import { OperatorProvider } from "../../../wardyn/operator-context";
 import { entry, pool, remoteRunner, selfRunner } from "./pool-test-fixtures";
 import { PoolsTab } from "./pools-tab";
-import { POOLS, MY_POOLS, POOL_DRAWER } from "../../../wardyn/copy/runner-pools";
+import { POOLS, POOL_DRAWER } from "../../../wardyn/copy/runner-pools";
 
 const GENERAL = pool({ id: "p-gen", name: "General", limits: { barriers: ["CC1", "CC2", "CC3"], max_concurrent_runs: 10 } });
 const CI = pool();
@@ -160,7 +160,7 @@ describe("Pools tab", () => {
   });
 
   it("shows the server's own sentence when pools are unavailable (501)", async () => {
-    listMock.mockRejectedValue(new HttpError(501, MY_POOLS.UNAVAILABLE, "runner_pools_unavailable"));
+    listMock.mockRejectedValue(new HttpError(501, "This server does not manage runner pools yet.", "runner_pools_unavailable"));
     renderTab();
     expect(await screen.findByText("Runner pools are unavailable")).toBeInTheDocument();
     expect(screen.getByText(/This server does not manage runner pools yet\./)).toBeInTheDocument();

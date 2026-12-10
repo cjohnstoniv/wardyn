@@ -21,10 +21,9 @@ vi.mock("../../wardyn/model-access-context", () => ({
 
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { PolicyTab } from "./policy-tab";
-import { WHY_CARD } from "../../../lib/why-card-copy";
 import { POLICY_TAB } from "./policy-tab-copy";
 
-const OLD_CHIP = WHY_CARD.RUNNER_WALLS;
+const OLD_CHIP = "This runner's walls";
 const CAPTION = (label: string) => `${label}: changed by this runner's walls.`;
 const RUN = {
   id: "run-1",

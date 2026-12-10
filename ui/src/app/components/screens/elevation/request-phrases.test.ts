@@ -5,7 +5,6 @@
 
 import { describe, it, expect } from "vitest";
 import { decidersPhrase, joinOr, lengthWords } from "./request-phrases";
-import { DECIDERS_INBOX } from "../../wardyn/copy/deciders-inbox";
 
 describe("joinOr", () => {
   it("joins with or, and a comma before the last only past two", () => {
@@ -18,9 +17,9 @@ describe("joinOr", () => {
 
 describe("decidersPhrase", () => {
   it("names each kind of decider", () => {
-    expect(decidersPhrase([{ kind: "security" }])).toBe(DECIDERS_INBOX.SECURITY);
+    expect(decidersPhrase([{ kind: "security" }])).toBe("a security admin");
     expect(decidersPhrase([{ kind: "unit_admin", unit_name: "Payments" }])).toBe("admins of Payments");
-    expect(decidersPhrase([{ kind: "unit_admin" }])).toBe(DECIDERS_INBOX.UNIT_ADMINS);
+    expect(decidersPhrase([{ kind: "unit_admin" }])).toBe("admins of this unit");
     expect(decidersPhrase([{ kind: "group", name: "support-leads" }])).toBe("the support-leads group");
   });
 
