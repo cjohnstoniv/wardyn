@@ -1,50 +1,18 @@
 // Copyright 2025 The Wardyn Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// The UI-sandbox gateway (pillar 4): a governed, ticket-gated HTTP relay from
-// an operator's browser to ONE declared loopback port inside a run's sandbox
-// (a code editor, a dev server), riding the SAME exec lane the SSH gateway's
-// `-L` forward already uses — `socat - TCP:127.0.0.1:<port>` over
-// Runner.ExecStream, wrapped as a net.Conn by execConn. There is no pod-IP or
-// container-IP dial, no NetworkPolicy delta and no new network path out of the
-// sandbox (invariant 3): the sandbox's own network is unchanged, and the bytes
-// travel control-plane → substrate exec → container, exactly like an attach.
-//
-// It lives on a SECOND LISTENER (WARDYN_UI_SANDBOX_LISTEN, empty = off = no
-// listener, mirroring the SSH gateway), and that is a security control, not a
-// deployment convenience: relayed content is SANDBOX-AUTHORED JavaScript. On
-// the console origin it could read the console's own storage (threat model
-// "Console auth token storage") and drive every admin action the operator can.
-// A second origin is what keeps it out. Boot REFUSES a UI listen address equal
-// to the console's (cmd/wardynd, validateUISandboxConfig).
-//
-// The listener authenticates a person ONE way, below, and never falls through
-// to the console's session cookie or admin bearer (a machine calling an inbound
-// app holds an inbound token instead, uigateway_inbound.go):
-//
-//	POST /runs/{id}/attach/ticket  (existing, run owner, single-use, 30s)
-//	  → POST <ui-origin>/__wardyn/bind (console fetch; binds the ticket to
-//	    this browser, uigateway_bind.go)
-//	  → POST <ui-origin>/__wardyn/enter (form: run, app, ticket; or the GET form)
-//	  → cookie wardyn_ui_sess (HttpOnly, SameSite=Lax, Path=/r/<run-id>/<app>/)
-//	  → 302 /r/<run-id>/<app>/<app path>  … every later request rides the cookie
-//
-// The APP is in the path, and the cookie is scoped to it, because a run may
-// declare up to 8 ui_apps: see uigateway_session.go, which owns the cookie.
-//
-// Cookies are not port-scoped, so a shared hostname would let sandbox content
-// see console cookies and vice versa: every forwarded request has ALL wardyn_*
-// cookies plus Authorization and ?ticket stripped (and any other cookie the
-// operator's UICookiePolicy strips), and every response has Set-Cookie:
-// wardyn_* dropped (cookie tossing), along with any Set-Cookie carrying a
-// Domain attribute or no name (uiSetCookieAllowed, uigateway_cookies.go). Both
-// directions are pinned by tests in uigateway_test.go and
-// uigateway_cookies_test.go.
-//
-// No content is recorded. ui.authorize/ui.start/ui.open/ui.close say that a human
-// opened and closed an app; there is no keystroke, screen or page capture on
-// this path, and these actions are deliberately distinct from session.attach so
-// a relay session can never appear in the recording picker as if it were one.
+// The UI-sandbox gateway (pillar 4): a governed, ticket-gated HTTP relay from an operator's browser to ONE declared loopback port
+// inside a run's sandbox, over the same exec lane as the SSH gateway's `-L` forward (`socat - TCP:127.0.0.1:<port>` via
+// Runner.ExecStream): no pod-IP dial, no NetworkPolicy delta, no new network path out of the sandbox (invariant 3).
+// It lives on a SECOND LISTENER (WARDYN_UI_SANDBOX_LISTEN, empty = off) because relayed content is SANDBOX-AUTHORED JavaScript
+// that, on the console origin, could read the console's storage and drive every admin action; boot REFUSES an address equal to
+// the console's (validateUISandboxConfig).
+// A person authenticates ONE way (attach ticket, bind, enter, cookie wardyn_ui_sess scoped to /r/<run-id>/<app>/) and never falls
+// through to the console session cookie or admin bearer; a machine holds an inbound token (uigateway_inbound.go).
+// Cookies are not port-scoped, so forwarded requests have ALL wardyn_* cookies plus Authorization and ?ticket stripped (and any
+// in the operator's UICookiePolicy) and responses drop Set-Cookie wardyn_*, any with a Domain attribute or no name
+// (uiSetCookieAllowed); pinned by uigateway_test.go and uigateway_cookies_test.go. No content is recorded:
+// ui.authorize/start/open/close stay distinct from session.attach.
 package api
 
 import (
@@ -223,36 +191,18 @@ func (s *Server) UIGatewayHandler() http.Handler {
 
 // enter: redeem the ticket, re-check, set the cookie
 
-// handleUIEnter is the ticket handoff, in two forms that share one path:
-//
-//	GET  /__wardyn/enter?run=<uuid>&app=<name>&ticket=<token>   (compatibility)
-//	POST /__wardyn/enter   body: run=<uuid>&app=<name>&ticket=<token>
-//	     (application/x-www-form-urlencoded)
-//
-// Both consume the single-use attach ticket (the SAME one the web terminal
-// uses — no second ticket type), then RE-CHECK everything the ticket cannot
-// prove on its own against freshly-loaded state: the owner of THIS run, or a
-// super admin on one with no personal owner (the ticket's stamped
-// role/principal, as handleAttachWS does), the run still
-// RUNNING with a sandbox, and the app actually declared in the run's EFFECTIVE
-// policy. Only then does a cookie exist. uiEnterCommon holds that one path;
-// this function only extracts the three fields from the right place and picks
-// the redirect status (302 for GET, 303 for POST — a POST must not be
-// silently retried as a GET against the relay path).
-//
-// CSRF, in two halves. The ticket stops a page that does not hold a
-// freshly-minted, still-valid ticket for THIS run from forging a session for
-// someone ELSE's run — it is single-use, ~30s-TTL, bound to one run and one
-// principal, and mintable only by an already-authenticated run-owner call
-// to POST /runs/{id}/attach/ticket (behind the console's own CSRF guard).
-// csrf.go (this package) says explicitly that its same-origin guard does not,
-// and is not meant to, cover this listener.
-//
-// The ticket alone does NOT stop login CSRF: a user minting a ticket for their
-// OWN run and driving a victim's browser through this hand-off, by a link or
-// an auto-submitted form, onto a session for the attacker's app. The browser
-// binding does (uigateway_bind.go): both forms refuse a ticket this browser
-// did not bind from the console first, before the ticket is spent.
+// handleUIEnter is the ticket handoff, in two forms on one path: GET /__wardyn/enter?run=&app=&ticket= (compatibility) and POST
+// /__wardyn/enter with the same fields form-encoded. Both consume the single-use attach ticket (the SAME one the web terminal
+// uses) and then RE-CHECK what the ticket cannot prove against fresh state: the owner of THIS run, or a super admin on one with
+// no personal owner (the ticket's stamped role/principal, as handleAttachWS does), the run still RUNNING with a sandbox, and the
+// app declared in the run's EFFECTIVE policy. Only then does a cookie exist. uiEnterCommon holds that path; this function
+// extracts the fields and picks the redirect (302 for GET, 303 for POST, so a POST is not silently retried as a GET against the
+// relay path).
+// CSRF, in two halves. The ticket (single-use, ~30s, bound to one run and principal, mintable only by an authenticated run-owner
+// call behind the console's own CSRF guard) stops a page forging a session for someone ELSE's run; csrf.go's same-origin guard
+// does not cover this listener. The ticket alone does NOT stop login CSRF: a user minting a ticket for their OWN run and driving
+// a victim's browser through this hand-off onto the attacker's app. The browser binding does (uigateway_bind.go): both forms
+// refuse a ticket this browser did not bind from the console first, before the ticket is spent.
 func (s *Server) handleUIEnter(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -687,24 +637,14 @@ func (s *Server) uiDial(ctx context.Context, _, addr string) (net.Conn, error) {
 
 // on-demand launcher
 
-// uiEnsureApp makes sure the declared port is actually listening inside the
-// sandbox, starting the app if it is not. ONE exec does the whole cycle —
-// probe, launch, poll — because every extra round trip here is a full exec
-// into the sandbox; its exit code is the answer:
-//
-//	0   already listening — nothing was started
-//	5   the launcher ran and the port came up (this is what ui.start records)
-//	3   the image has no launcher at the convention path (the BYOI case)
-//	4   the launcher ran but nothing opened the port in time
-//
-// A successful probe is cached briefly (uiReadyTTL), and a connection that
-// finds no cached answer while another connection is probing the same app waits
-// for that probe instead of running its own (uiProbeTurn): a browser opening
-// many connections at once, cold or past the cache, runs one probe. Each waits
-// under its own uiEnsureTimeout, and a connection that becomes the prober gets a
-// fresh one for its probe; its caller's bound (an issuer portal's dispatch time,
-// uiEnsureAppBy) covers both. A probe that failed caches nothing, so the
-// next waiter probes again and gets its own answer.
+// uiEnsureApp makes sure the declared port is listening inside the sandbox, starting the app if not. ONE exec does the whole
+// probe, launch, poll cycle because every extra round trip is a full exec into the sandbox; its exit code is the answer: 0
+// already listening (nothing started), 5 the launcher ran and the port came up (what ui.start records), 3 the image has no
+// launcher at the convention path (the BYOI case), 4 the launcher ran but nothing opened the port in time. A successful probe is
+// cached briefly (uiReadyTTL), and a connection that finds no cached answer while another is probing the same app waits for that
+// probe (uiProbeTurn), so a browser opening many connections runs one probe. Each waits under its own uiEnsureTimeout and the
+// prober gets a fresh one; its caller's bound (uiEnsureAppBy) covers both. A failed probe caches nothing, so the next waiter
+// probes again.
 func (s *Server) uiEnsureApp(ctx context.Context, run types.AgentRun, sess uiSession) error {
 	if uiPreviewSession(sess) { // a port the run already serves: probed, never launched
 		return s.uiPreviewProbe(ctx, run, sess)
@@ -799,25 +739,14 @@ func (s *Server) uiEnsureApp(ctx context.Context, run types.AgentRun, sess uiSes
 	}
 }
 
-// uiLauncherScriptFor is the in-sandbox probe-launch-poll cycle. Both
-// interpolations are policy-validated (a lower-case slug and an integer port,
-// validateUIApps), so neither can carry a shell metacharacter; they are quoted
-// anyway.
-//
-// ponytail: no setsid/nohup. The exec has no TTY, so there is no SIGHUP to
-// survive; the launched process is reparented to the sandbox's PID 1 and dies
-// with the sandbox — which is exactly the lifetime a relayed app should have.
-//
-// seedPolls is how many half-second polls a missing launcher waits for the
-// port before exit 3: 0 answers at once; a seeded run's startup command may
-// still be opening it, and if it does the answer is exit 0, nothing started.
-// Only a shell startup command is waited for: a harness prompt seed (the
-// sandbox's WARDYN_INTERACTIVE_START is agent, set from the run's interactive_start,
-// which the run row does not keep) starts no server, so it answers at once.
-// After the wait an application run (its env says so) answers 6, not 3.
-//
-// The listening check is the machine kind's: socat in a container, the guest agent's forward -probe
-// in a VM, which has no socat.
+// uiLauncherScriptFor is the in-sandbox probe-launch-poll cycle. Both interpolations are policy-validated (a lower-case slug and
+// an integer port, validateUIApps), so neither can carry a shell metacharacter; they are quoted anyway.
+// ponytail: no setsid/nohup. The exec has no TTY, so there is no SIGHUP to survive; the launched process is reparented to the
+// sandbox's PID 1 and dies with the sandbox — which is exactly the lifetime a relayed app should have.
+// seedPolls is how many half-second polls a missing launcher waits for the port before exit 3: 0 answers at once; a seeded run's
+// startup command may still be opening it, and then the answer is exit 0. Only a shell startup command is waited for: a harness
+// prompt seed (WARDYN_INTERACTIVE_START is agent) starts no server. After the wait an application run answers 6, not 3. The
+// listening check is the machine kind's: socat in a container, the guest agent's forward -probe in a VM, which has no socat.
 func uiLauncherScriptFor(kind types.MachineKind, launcher string, port, seedPolls int) string {
 	probe := `socat -u /dev/null "TCP:127.0.0.1:$p"`
 	switch kind {

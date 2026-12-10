@@ -27,31 +27,18 @@ import (
 // reads in bounded slices so a quarter of history is never buffered whole.
 const auditExportPageSize = 1000
 
-// auditScope resolves the run scope BOTH audit reads share and applies the
-// member gate identically to each. It returns (scope, ok): ok==false means the
-// response is already decided and the handler must simply return — either
-// auditScope wrote the 400 for a malformed run_id, or the caller's own
-// writeEmpty ran for the member collapse. scope is nil for the global feed and
-// &runID for one run's trail. unit is non-nil for a unit admin served through
-// their subtrees (unitAuditScopeFor): with a nil scope it is their units' feed,
-// never the global one, and with &runID that run's trail in the unit view.
-//
-// The ORDER here is load-bearing and is the one both handlers spelled: the
-// run_id is parsed BEFORE the role is consulted, so a malformed run_id is a 400
-// regardless of who asks (an input-shape error, never an authz one).
-//
-// Members are then scoped to ?run_id= of a run THEY created. No
-// run_id, a well-formed but unowned run_id, and an unknown run_id ALL collapse
-// to the SAME empty success — /audit is a collection endpoint, so the
-// no-existence-oracle property here is an empty 200, never the 404 the
-// single-resource /runs/{id} routes use. writeEmpty is what "empty" looks like
-// in each caller's media type (a JSON [] for the query, a zero-line NDJSON body
-// for the export) and is the ONLY thing the two gates ever differed on.
-//
-// isSecurityOperator, not isOperator: reading the org-wide audit log (and
-// verifying its hash chain) is the security admin's job description — a tier
-// that governs approvals and permissions without being able to read what
-// happened is not a security tier at all.
+// auditScope resolves the run scope BOTH audit reads share and applies the member gate identically to each. It returns (scope,
+// ok): ok==false means the response is already decided and the handler must return (auditScope wrote the 400 for a malformed
+// run_id, or the caller's writeEmpty ran for the member collapse). scope is nil for the global feed and &runID for one run's
+// trail. unit is non-nil for a unit admin served through their subtrees (unitAuditScopeFor): with a nil scope it is their units'
+// feed, never the global one.
+// The ORDER is load-bearing: run_id is parsed BEFORE the role is consulted, so a malformed run_id is a 400 regardless of who asks
+// (an input-shape error, never an authz one). Members are then scoped to ?run_id= of a run THEY created: no run_id, an unowned
+// run_id and an unknown run_id ALL collapse to the SAME empty success, because /audit is a collection endpoint and the
+// no-existence-oracle property is an empty 200, never the 404 of the single-resource /runs/{id} routes. writeEmpty is what
+// "empty" looks like in each caller's media type (JSON [] for the query, a zero-line NDJSON body for the export).
+// isSecurityOperator, not isOperator: reading the org-wide audit log and verifying its hash chain is the security admin's job; a
+// tier that governs approvals without reading what happened is not a security tier.
 func (s *Server) auditScope(w http.ResponseWriter, r *http.Request, writeEmpty func()) (*uuid.UUID, *unitAuditScope, bool) {
 	raw := r.URL.Query().Get("run_id")
 	var runID uuid.UUID
@@ -109,27 +96,18 @@ const (
 	auditGlobalDefaultLimit = 500
 )
 
-// handleQueryAudit returns audit events. The route is AUTHENTICATED (it sits
-// inside the humanOrAdminAuth group) and ROW-SCOPED: auditScope narrows a
-// member to their own runs, so member-reachable here means "reachable by a
-// member", not "readable by anyone". The WRITE side is free forever — no
-// audit emit is gated or sampled.
+// handleQueryAudit returns audit events. The route is AUTHENTICATED (it sits inside the humanOrAdminAuth group) and ROW-SCOPED:
+// auditScope narrows a member to their own runs, so member-reachable here means "reachable by a member", not "readable by
+// anyone". The WRITE side is free forever — no audit emit is gated or sampled.
 //
-// With no run_id it returns the global
-// SIEM-style feed (newest first across all runs) that the Audit view renders;
-// with ?run_id= it returns that run's chronological trail. Either can be
-// narrowed by ?since=&until=&action=&action_prefix=&actor_type=&outcome=&exclude_dest_category=
-// (see parseAuditFilter) — the corp-operator questions ("what happened between
-// 14:00 and 16:00", "every secret.write this quarter", "every failure") that
-// more rows never answer, because the answer is 40 events inside 200k.
+// With no run_id it returns the global SIEM-style feed (newest first across all runs) that the Audit view renders; with ?run_id=
+// it returns that run's chronological trail. Either can be narrowed by
+// ?since=&until=&action=&action_prefix=&actor_type=&outcome=&exclude_dest_category= (see parseAuditFilter), the questions more
+// rows never answer ("every secret.write this quarter"): the answer is 40 events inside 200k.
 //
-// Session history is v1 audit-feed-only — a client filters THIS response on
-// `data.session_id` itself; there is no server-side query param for it. (The
-// `data.compose_session_id` half went with the AI Run Composer.) If that
-// ever gets
-// slow, the upgrade path is a store method (e.g. QueryAuditEventsBySession)
-// backed by a `(data->>'session_id')` expression index, not a new table — the
-// session id already lives in Data (JSONB), no migration to add the column.
+// Session history is v1 audit-feed-only: a client filters THIS response on `data.session_id`; there is no server-side query param
+// for it. If that gets slow, the upgrade path is a store method (e.g. QueryAuditEventsBySession) backed by a
+// `(data->>'session_id')` expression index, not a new table: the session id already lives in Data (JSONB).
 func (s *Server) handleQueryAudit(w http.ResponseWriter, r *http.Request) {
 	pager, _ := s.cfg.Store.(store.Pager)
 	filter, ok := s.parseAuditFilterFor(w, r)
@@ -285,36 +263,18 @@ func servedPage(served func([]types.AuditEvent, error) ([]types.AuditEvent, erro
 	return func(p store.Page) ([]types.AuditEvent, error) { return served(pageFn(p)) }
 }
 
-// handleExportAudit streams the audit feed as newline-delimited JSON (one event
-// per line, application/x-ndjson), applying the SAME filters (parseAuditFilter,
-// incl. ?actor=) and member scoping as handleQueryAudit but with NO offset cap:
-// it pages the store until exhausted, so a per-principal evidence pull —
-// "everything alice@corp did in Q3", the vendor/compliance question — is ONE
-// request no matter how many events it spans. handleQueryAudit
-// stays the capped, paginated, UI-facing read; this is the bulk export beside it.
-// It is also where a held push's complete path list joins its
-// approval.push_paths.record row (withPushPaths): the chained row carries only
-// the list's digest.
-//
-// A member is scoped exactly as in handleQueryAudit: only ?run_id= of a run they
-// created, and an unowned/absent run_id yields an empty (200, zero-line) export —
-// the same no-existence-oracle collapse a collection endpoint uses. A unit admin
-// gets that same empty export for every request that is not their own run: they read
-// the unit view on GET /audit and have no export of the runs they govern.
-//
-// Requires a Pager backend (store.PG is one); a non-Pager store (test fakes with
-// no pager) gets 501 rather than a silently-capped read.
-//
-// An export that cannot be finished never looks finished. A read failure before
-// the first byte is a 503 (reasonAuditExportReadFailed, a JSON body with a fixed
-// message, never the store's error text). After a byte is written the 200 is
-// committed, so the failure aborts the response (http.ErrAbortHandler): the
-// client's body read fails and cannot reach a clean end of stream. chi's
-// Recoverer re-panics that value, so net/http cuts the connection without a
-// trailing chunk. The same holds for a held push's path list that cannot be
-// read, for an event that cannot be encoded and for a retention drop that
-// commits while the export runs (store.AuditRetentionMarker). A buffering reverse proxy in
-// front can hide the abort (docs/OPERATIONS.md).
+// handleExportAudit streams the audit feed as newline-delimited JSON (application/x-ndjson), applying the SAME filters
+// (parseAuditFilter, incl. ?actor=) and member scoping as handleQueryAudit but with NO offset cap: it pages the store until
+// exhausted, so a per-principal evidence pull is ONE request however many events it spans. It is also where a held push's
+// complete path list joins its approval.push_paths.record row (withPushPaths): the chained row carries only the digest.
+// A member is scoped exactly as in handleQueryAudit (only ?run_id= of a run they created; an unowned or absent run_id is an empty
+// 200, zero-line export). A unit admin gets that empty export for every request that is not their own run (they read the unit
+// view on GET /audit). Requires a Pager backend (store.PG is one); a non-Pager store gets 501 rather than a silently-capped read.
+// An export that cannot be finished never looks finished. A read failure before the first byte is a 503
+// (reasonAuditExportReadFailed, never the store's error text). After a byte is written the 200 is committed, so the failure
+// aborts the response (http.ErrAbortHandler: net/http cuts the connection with no trailing chunk): an unreadable push path list,
+// an unencodable event, a retention drop mid-export (store.AuditRetentionMarker). A buffering reverse proxy can hide the abort
+// (docs/OPERATIONS.md).
 func (s *Server) handleExportAudit(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Has("partition") {
 		s.exportAuditPartition(w, r)
@@ -441,45 +401,31 @@ func (s *Server) failAuditExport(w http.ResponseWriter, r *http.Request, what st
 	panic(http.ErrAbortHandler)
 }
 
-// handleVerifyAuditChain runs the audit hash-chain sweep (migration 0047) and
-// reports what it found. Registered on routes.go's securityOps group, i.e.
-// admin OR security_admin — the tamper-evidence verdict over the audit chain is
-// the evidence the security tier's whole job rests on.
+// handleVerifyAuditChain runs the audit hash-chain sweep (migration 0047) and reports what it found. Registered on routes.go's
+// securityOps group, i.e. admin OR security_admin — the tamper-evidence verdict over the audit chain is the evidence the security
+// tier's whole job rests on.
 //
-// It is gated at all because a member reading it would learn the deployment's
-// total audit volume across every other user's runs — the same disclosure that
-// keeps the scrape surface gated.
+// It is gated at all because a member reading it would learn the deployment's total audit volume across every other user's runs —
+// the same disclosure that keeps the scrape surface gated.
 //
-// This is the ONLY surface that verifies the chain, and it is deliberately
-// PULL-based. wardynd does NOT verify at boot: the sweep re-hashes every chained
-// row, so it costs O(whole audit log) on a check whose answer is "fine" on every
-// start that is not an incident. An operator — or a cron hitting this route with
-// the admin bearer — chooses when to pay it.
-//
-// A BROKEN chain answers 200 with ok=false, not 5xx: the sweep SUCCEEDED, it
-// just found something. 5xx is reserved for "the sweep could not run", so an
-// alert on ok=false never fires on a store hiccup and a store hiccup is never
-// mistaken for tampering.
+// This is the ONLY surface that verifies the chain, and it is deliberately PULL-based: wardynd does NOT verify at boot, because
+// the sweep re-hashes every chained row (O(whole audit log)) for an answer that is "fine" on every start that is not an incident.
+// An operator, or a cron with the admin bearer, chooses when to pay it. A BROKEN chain answers 200 with ok=false, not 5xx: the
+// sweep SUCCEEDED and found something. 5xx means "the sweep could not run", so an alert on ok=false never fires on a store hiccup
+// and a hiccup is never mistaken for tampering.
 func (s *Server) handleVerifyAuditChain(w http.ResponseWriter, r *http.Request) {
 	v, ok := s.cfg.Store.(store.AuditChainVerifier)
 	if !ok {
 		writeErrorReason(w, http.StatusNotImplemented, reasonAuditChainVerifyStoreUnavailable, "audit chain verification requires the Postgres store backend")
 		return
 	}
-	// One sweep at a time. The sweep re-hashes every row of a table that can
-	// never be pruned, so N concurrent GETs are N full passes, each pinning a
-	// pool connection for the duration — and a cron or a retrying client stacks
-	// them without anyone deciding to. Refusing the second is better than
-	// serving it slowly: the answer it would return is the answer the in-flight
-	// sweep is already computing, and 429 tells a retrying client exactly what
-	// to do. Deliberately NOT a deadline as well: this is the endpoint an
-	// operator reaches for during a suspected tamper incident, and a fixed
-	// timeout would put a ceiling on how large a log can be verified AT ALL,
-	// which is the one thing it must not do. The paged sweep checks the request
-	// context between pages instead, so a client that goes away stops the work —
-	// which the single materializing statement it replaced could not.
-	// The lock is taken last in db.LockOrder and only ever tried: a sweep never
-	// waits for another, on this replica or any other.
+	// One sweep at a time. The sweep re-hashes every row of a table that can never be pruned, so N concurrent GETs are N full
+	// passes, each pinning a pool connection, and a cron or retrying client stacks them unprompted. Refusing the second beats
+	// serving it slowly: it would return the answer the in-flight sweep is already computing, and 429 tells a retrying client
+	// what to do. Deliberately NOT a deadline as well: this is the endpoint reached during a suspected tamper incident, and a
+	// fixed timeout would cap how large a log can be verified AT ALL. The paged sweep checks the request context between pages
+	// instead, so a client that goes away stops the work.
+	// The lock is taken last in db.LockOrder and only ever tried: a sweep never waits for another, on this replica or any other.
 	sweepCtx, unlockSweep, got, lerr := s.locker().TryLock(r.Context(), db.NewLockKey(db.AuditSweepLockClass))
 	if lerr != nil {
 		writeLockRefused(w, r, lerr)
