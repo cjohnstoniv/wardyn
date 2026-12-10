@@ -11,7 +11,7 @@ vi.mock("../../../lib/api/recordings", () => ({ recordings: { verifyChain: (...a
 
 import { ReplayChain } from "./desktop-replay-panels";
 
-const FROM = "2026-10-20T10:40:00Z";
+const FROM = new Date(Date.UTC(2026, 9, 20, 10, 40)).toISOString();
 const chain = (first: number, last: number) => ({ ok: true, first_seq: first, last_seq: last, checked: last - first + 1, marks: [] });
 const view = (recKey: string) => <ReplayChain runId="run-1" recKey={recKey} from={FROM} gaps={[]} audit={[]} />;
 const verdict = () => screen.getByTestId("desktop-replay-chain-verdict");
