@@ -135,7 +135,7 @@ func (s *Server) loadTakeover(w http.ResponseWriter, r *http.Request) (types.App
 // takeoverResponse is a take over / hand back answer: the row, and where the person drives.
 type takeoverResponse struct {
 	types.ApprovalRequest
-	// Surface is "desktop" when the run declares a novnc UI app or is a VM run whose built-in desktop the
+	// Surface is "desktop" when the run declares a desktop UI app (types.UIApp.IsDesktop) or is a VM run whose built-in desktop the
 	// browser can drive (the UI gateway on), else "terminal".
 	Surface string `json:"surface"`
 }
@@ -156,7 +156,7 @@ func (s *Server) takeoverSurface(ctx context.Context, run types.AgentRun) string
 	}
 	if apps, err := s.effectiveUIApps(ctx, run.ID); err == nil {
 		for _, app := range apps {
-			if app.Name == "novnc" {
+			if app.IsDesktop() {
 				return "desktop"
 			}
 		}

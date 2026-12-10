@@ -313,6 +313,14 @@ func TestTakeover_SurfaceForAVMRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	desk, err := json.Marshal(effectivePolicyDatum{RunPolicySpec: types.RunPolicySpec{UIApps: []types.UIApp{{Name: "desk", Port: 6080, Kind: types.UIAppKindDesktop}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := json.Marshal(effectivePolicyDatum{RunPolicySpec: types.RunPolicySpec{UIApps: []types.UIApp{{Name: "desk", Port: 6080}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name    string
 		kind    types.MachineKind
@@ -334,6 +342,14 @@ func TestTakeover_SurfaceForAVMRun(t *testing.T) {
 		{"declared novnc app, gateway off", types.MachineLinuxVM, false, func(t *testing.T, f takeoverFixture, run *types.AgentRun) {
 			f.srv.cfg.Store = &takeoverUnitStore{authzStore: f.srv.cfg.Store.(*authzStore),
 				events: []types.AuditEvent{{Action: "run.policy.resolve", Data: novnc}}}
+		}, "terminal"},
+		{"declared desktop app under another name, no vm", "", true, func(t *testing.T, f takeoverFixture, run *types.AgentRun) {
+			f.srv.cfg.Store = &takeoverUnitStore{authzStore: f.srv.cfg.Store.(*authzStore),
+				events: []types.AuditEvent{{Action: "run.policy.resolve", Data: desk}}}
+		}, "desktop"},
+		{"declared app of no kind under another name, no vm", "", true, func(t *testing.T, f takeoverFixture, run *types.AgentRun) {
+			f.srv.cfg.Store = &takeoverUnitStore{authzStore: f.srv.cfg.Store.(*authzStore),
+				events: []types.AuditEvent{{Action: "run.policy.resolve", Data: plain}}}
 		}, "terminal"},
 		{"macos vm, runner caps say control", types.MachineMacOSVM, true, func(t *testing.T, f takeoverFixture, run *types.AgentRun) {
 			data, err := json.Marshal(runnerwire.Caps{MacOSVM: &runnerwire.MacVMCaps{Desktop: runnerwire.MacVMDesktopControl}})
