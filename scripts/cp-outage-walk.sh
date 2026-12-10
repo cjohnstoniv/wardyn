@@ -57,6 +57,8 @@ cd "${ROOT}" || exit 1
 source "${ROOT}/scripts/lib/common.sh"
 # shellcheck source=scripts/lib/walk-api.sh
 source "${ROOT}/scripts/lib/walk-api.sh"
+# shellcheck source=scripts/lib/runner-limits.sh
+source "${ROOT}/scripts/lib/runner-limits.sh"
 
 LEG="${1:-}"
 case "${LEG}" in kind | compose | weekly) ;; *) die "usage: $0 kind|compose|weekly" ;; esac
@@ -440,6 +442,12 @@ compose_setup() {
     allowed_methods:[], min_confinement_class:"CC1", auto_stop_after_sec:0}' >"${TMP}/policy.json"
   org_up candidate "${CAND_WARDYND}" "${CAND_PROXY}"
   wait_healthy "${ADMIN_URL}" 30 2 || die "wardynd does not answer on its loopback port ${ADMIN_URL}"
+  # The server's Docker runner takes no run until it has limits (scripts/lib/runner-limits.sh), and wardynd in a
+  # container cannot measure its disk; this walk declares its own, sized for its few server runs.
+  # shellcheck disable=SC2317 # called by wardyn_ensure_runner_limits
+  wardyn() { WARDYN_URL="${ADMIN_URL}" WARDYN_TOKEN="${ADMIN_TOKEN}" "${TMP}/wardyn" "$@"; }
+  WARDYN_SETUP_RUNNER_LIMITS="${WARDYN_SETUP_RUNNER_LIMITS:---max-runs 4 --total-cpu 8 --total-memory 16 --total-disk 80 --per-run-cpu 2 --per-run-memory 4 --per-run-disk 20}" \
+    wardyn_ensure_runner_limits </dev/null || die "could not give the server's runner its limits"
   STATE="${TMP}/state"
   register outage "${TMP}/wardyn-runnerd" "${TMP}/wardyn" "${STATE}"
   serve "${TMP}/wardyn-runnerd" "${STATE}" first || die "the runner never came online"

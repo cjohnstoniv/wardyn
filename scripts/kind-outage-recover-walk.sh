@@ -10,9 +10,11 @@
 #      reuses it and never created or deleted here. The quickstart runs no runner agent, so these are the server's
 #      own Kubernetes runs, whose proxies take the plain gate (open from the start, paused at the allowance). Run A
 #      has the default outage terms, run B a policy `outage: {allowance_minutes: 30, strict: true}`. Postgres is
-#      scaled to 0 for KIND_OUTAGE_MIN minutes. At minute 35 A's allowed host answers and B's does not; at minute
-#      65 A's proxy answers 503 with the paused body. Within 120 s of Postgres coming back, A's host answers again
-#      and A has a run.token.recover audit row, and B is FAILED with the strict reason.
+#      frozen for KIND_OUTAGE_MIN minutes: every postgres process is stopped (SIGSTOP, then SIGCONT) from the kind
+#      node, as scripts/cp-outage-walk.sh kind freezes it. The quickstart's Postgres has no volume, so scaling it to
+#      0 would come back to an empty database, with no runs to recover. At minute 35 A's allowed host answers and
+#      B's does not; at minute 65 A's proxy answers 503 with the paused body. Within 120 s of Postgres coming back,
+#      A's host answers again and A has a run.token.recover audit row, and B is FAILED with the strict reason.
 #   B. The runner-link cut, runner-mode, on a throwaway kind cluster of its own: a unique name, deleted by a trap
 #      on every exit, stood up as scripts/k6-kind-conformance.sh does it (scripts/lib/kind-org.sh: an organisation
 #      over TLS, a runner agent registered with an org token and claimed by its fingerprint). The runner reaches the
@@ -23,8 +25,8 @@
 #      within 120 s of the forwarder coming back C's host answers again, with a run.token.recover row whose
 #      window_kind is runner_link.
 #
-# Exits 77 unless WARDYN_TEST_K8S=1, and refuses (exit 2) unless WARDYN_ACK_SHARED_QUICKSTART=1: leg A scales the
-# shared quickstart's Postgres to 0 and puts it back, on every exit path. Leg B never touches the quickstart cluster
+# Exits 77 unless WARDYN_TEST_K8S=1, and refuses (exit 2) unless WARDYN_ACK_SHARED_QUICKSTART=1: leg A freezes the
+# shared quickstart's Postgres and thaws it, on every exit path. Leg B never touches the quickstart cluster
 # or a compose stack: `kind get clusters` is read before and after it, and the wardyn-runnerd and wardyn-proxy :local
 # tags its image builds overwrite are put back. Before creating its cluster it waits up to 30 minutes for 12 GB of
 # available memory, then fails.
@@ -46,7 +48,7 @@ source "${ROOT}/scripts/lib/walk-api.sh"
 
 [[ "${WARDYN_TEST_K8S:-}" == "1" ]] || skip_lane "kind-outage-recover-walk: set WARDYN_TEST_K8S=1 to run it (skipping)."
 if [[ "${WARDYN_ACK_SHARED_QUICKSTART:-}" != "1" ]]; then
-  echo "kind-outage-recover-walk: set WARDYN_ACK_SHARED_QUICKSTART=1 to confirm the wardyn-quickstart cluster may be mutated (its Postgres is scaled to 0 for over an hour); refusing." >&2
+  echo "kind-outage-recover-walk: set WARDYN_ACK_SHARED_QUICKSTART=1 to confirm the wardyn-quickstart cluster may be mutated (its Postgres is frozen for over an hour); refusing." >&2
   exit 2
 fi
 OUTAGE_MIN="${KIND_OUTAGE_MIN:-70}"
@@ -76,6 +78,15 @@ TMPDIR="$(mktemp -d /tmp/wardyn-kind-outage-walk.XXXXXX)"
 qk() { KUBECONFIG="${QS_KUBECONFIG}" kubectl --context "${QS_CONTEXT}" "$@"; }
 qs_api() { walk_api "${QS_BASE}" "${QS_TOKEN}" "${TMPDIR}/qs.json" 20 "$@"; }
 qs_psql() { qk -n wardyn exec deployment/postgres -- psql -U wardyn -d wardyn -tAc "$1" 2>&1; }
+QS_NODE="${WARDYN_QUICKSTART_CLUSTER:-wardyn-quickstart}-control-plane"
+# qs_pg_signal STOP|CONT: every postgres process on the quickstart's kind node (-x: the exact process name). The node
+# sees them in an ancestor PID namespace; inside the container the postmaster is PID 1 and ignores SIGSTOP.
+qs_pg_signal() { docker exec "${QS_NODE}" pkill "-$1" -x postgres; }
+# qs_pg_probe: a fresh connection to Postgres from inside its pod, given 5 s. rc 0 = connected, 124 = timed out.
+qs_pg_probe() {
+  timeout 5 env KUBECONFIG="${QS_KUBECONFIG}" kubectl --context "${QS_CONTEXT}" -n wardyn exec deployment/postgres -- \
+    psql -U wardyn -d wardyn -h 127.0.0.1 -tAc 'select 1' >/dev/null 2>&1
+}
 # qs_https RUN: the agent's HTTPS request to HOST through its proxy, as "<status> <CONNECT status>" (000 when none).
 qs_https() {
   qk -n wardyn-runs exec "wardyn-agent-$1" -c agent -- curl -sS -o /dev/null -w '%{http_code} %{http_connect}' \
@@ -108,10 +119,7 @@ restore_local_tags() {
 cleanup() {
   local rc=$? id
   set +e
-  if ((QS_PG_DOWN)); then
-    qk -n wardyn scale deployment/postgres --replicas=1 >/dev/null 2>&1
-    qk -n wardyn rollout status deployment/postgres --timeout=180s >/dev/null 2>&1
-  fi
+  ((QS_PG_DOWN)) && qs_pg_signal CONT >/dev/null 2>&1
   for id in "${RUN_A}" "${RUN_B}"; do
     [[ -n "${id}" ]] && qs_api POST "/api/v1/runs/${id}/kill" >/dev/null 2>&1
   done
@@ -174,10 +182,17 @@ leg_a() {
   done
   pass "both agents reach ${HOST} before the outage"
 
-  step "A: Postgres scaled to 0 for ${OUTAGE_MIN} minutes"
+  step "A: Postgres frozen for ${OUTAGE_MIN} minutes"
+  qs_pg_probe || die "the freeze check cannot reach Postgres before the freeze (rc=$?)"
   QS_PG_DOWN=1
-  qk -n wardyn scale deployment/postgres --replicas=0 >/dev/null || die "scaling Postgres to 0 failed"
+  qs_pg_signal STOP || die "could not freeze Postgres on ${QS_NODE} (no postgres process, or no pkill there)"
   t0=${SECONDS}
+  qs_pg_probe
+  case "$?" in
+    124) pass "Postgres frozen: a fresh connection did not complete within 5 s" ;;
+    0) die "the Postgres freeze did not take effect" ;;
+    *) die "the freeze check was inconclusive" ;;
+  esac
   wait_minute 35 "${t0}"
   out="$(qs_https "${RUN_A}")"
   [[ "${out}" == 2* || "${out}" == 3* ]] && pass "minute 35: run A's ${HOST} answers (${out})" || fail "minute 35: run A's ${HOST} should answer inside its allowance, got '${out}'"
@@ -194,8 +209,7 @@ leg_a() {
   wait_minute "${OUTAGE_MIN}" "${t0}"
 
   step "A: Postgres back; run A recovers within 120 s and run B is ended"
-  qk -n wardyn scale deployment/postgres --replicas=1 >/dev/null || die "scaling Postgres back failed"
-  qk -n wardyn rollout status deployment/postgres --timeout=180s >/dev/null || die "Postgres did not come back"
+  qs_pg_signal CONT || die "could not thaw Postgres on ${QS_NODE}"
   QS_PG_DOWN=0
   t1=${SECONDS}
   ok=""
