@@ -22,7 +22,6 @@ THRESHOLD=1000
 # path -> frozen cap (lines at 2026-07-16 + headroom). Shrinking is always fine.
 declare -A ALLOWLIST=(
   ["./internal/api/workspace_run.go"]=1180 # 1092 at freeze
-  ["./internal/api/setup.go"]=1120         # 1028 at freeze
   # The build-plumbing shell was unpoliced until 2026-07-29 and the three biggest
   # files are already near THRESHOLD. Their caps are frozen BELOW it so they stop
   # growing without forcing a refactor now; every other scripts/*.sh is gated at
