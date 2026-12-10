@@ -42,56 +42,17 @@ func runSecretRefsRefusal(prefix string, code int, err error) *runRefusal {
 	return runError(code, reasonInlinePolicyInvalid, prefix+err.Error())
 }
 
-// validateInlineSecretRefs fails a policy spec closed when any of its api_key
-// OR git_pat eligible grants names a secret that does not actually exist, is a
-// reserved platform-internal key, or when no secret store is configured at all.
-// Despite the name (kept for the inline call site it was written for — the
-// stored/default branch now also calls it, same check either way) it takes
-// a plain types.RunPolicySpec, not anything inline-specific.
-// Names come from Secrets.List; create/preflight also grade the ADO own-token
-// credential, while policy preview deliberately defers that readiness. The
-// returned status code is 422 (Unprocessable Entity) for every failure so the
-// create call fails closed: an inline policy whose grant references a
-// missing/forbidden secret would otherwise brick the run (a proxy-injection
-// api_key at startup, or a git_pat clone at task time).
-//
-// Other grant kinds are skipped here — the structural validity of a grant scope
-// is the job of validatePolicySpec / the broker; this check is solely about
-// secret existence.
-// filterUserGrants drops a MEMBER's inline stored-secret grant (api_key /
-// git_pat / ssh_key) whose {host, secret} pairing the operator did not
-// eligible-list. composer.Clamp bounds egress, confinement, TTL and grant
-// KINDS, but the SCOPE of a non-github grant — which stored credential is
-// injected on which host — is member-authored and left unclamped; without this
-// a member could pair ANY non-reserved stored secret with ANY allowlisted host
-// (a secret-exfil primitive, amplified by scan-seeded egress). DROPPED, not
-// rejected: a run's legitimate model-access grant is re-added admin-side at
-// launch (handleCreateRun) AFTER this returns — the run's model provider, or
-// applyWorkspaceRequirements folding a workspace requirement's secret — so a
-// member's own copy of one is redundant, and dropping an unmatched grant
-// removes a genuine exfil pairing while the real grant still arrives. (A member
-// run whose model access relies on a raw operator secret with NO integration
-// and NO workspace requirement gets no grant re-added — fail-closed, no exfil;
-// operators provision member model access via an integration.) Rejecting
-// instead would 403 the composer's own model-access grant under a wildcard
-// api_key ceiling, and an integration key's name is not the provider convention
-// so it cannot be exempt-matched at this layer anyway. Called for MEMBERS only —
-// an operator is the ceiling authority and stays unclamped. A sentinel LLM
-// api_key grant is kept: it references no operator stored secret and
-// validateInlineSecretRefs host-pins it to the provider. An UNDECODABLE scope —
-// or, since the pairing switch closed, an UNKNOWN KIND — is a malformed request
-// → error (fail closed), never a silent drop. env_secret is admin-only and is
-// dropped for a member regardless of the ceiling; see the block below.
-//
-// The eligible-grant list it compares against is the CALLER's ceiling
-// (effectiveCeiling), not Config.DefaultPolicy: a governance profile narrows
-// which credential pairings its members may reuse, and reading the deployment
-// list here would have left that narrowing unenforced at the one seam where a
-// pairing actually becomes an injected credential. Resolved INSIDE rather than
-// threaded in from resolveRunPolicy — ponytail: it buys a signature no caller,
-// present or future, can pass the wrong ceiling to. effectiveCeiling memoizes
-// per request (governance.go), so asking here is free AND cannot disagree with
-// the caller's own clamp.
+// filterUserGrants drops a MEMBER's inline stored-secret grant (api_key / git_pat / ssh_key) whose {host, secret} pairing the
+// operator did not eligible-list. composer.Clamp bounds egress, confinement, TTL and grant KINDS but not the SCOPE of a non-github
+// grant, so without this a member could pair ANY non-reserved stored secret with ANY allowlisted host (a secret-exfil primitive).
+// DROPPED, not rejected: the run's real model-access grant is re-added admin-side at launch (handleCreateRun) AFTER this returns, and
+// rejecting would 403 the composer's own grant under a wildcard api_key ceiling. A raw operator secret with no integration or
+// workspace requirement gets no grant re-added: fail-closed, no exfil. Members only; an operator stays unclamped. A sentinel LLM
+// api_key grant is kept (validateInlineSecretRefs host-pins it). An UNDECODABLE scope or UNKNOWN KIND is an error (fail closed), never
+// a silent drop; env_secret is admin-only and dropped for a member regardless of the ceiling. The eligible list is the CALLER's ceiling
+// (effectiveCeiling), not Config.DefaultPolicy, so a governance profile's narrowing is enforced where a pairing becomes an injected
+// credential. Resolved INSIDE rather than threaded in from resolveRunPolicy — ponytail: it buys a signature no caller, present or
+// future, can pass the wrong ceiling to. effectiveCeiling memoizes per request, so asking here cannot disagree with the caller's clamp.
 func (s *Server) filterUserGrants(ctx context.Context, owner string, allowedDomains []string, grants []types.GrantSpec) (kept []types.GrantSpec, warns []string, code int, err error) {
 	resolved, cerr := s.effectiveCeiling(ctx)
 	if cerr != nil {
@@ -122,20 +83,12 @@ func (s *Server) filterUserGrants(ctx context.Context, owner string, allowedDoma
 			continue
 		}
 		if g.Kind == types.GrantAPIKey {
-			// 6c own-key arm: a member's OWN api_key secret, paired with a
-			// model-provider host (isModelProviderHost — the gateway counts
-			// too) that the run's own already-clamped egress allows, is
-			// admitted with NO operator eligible-grant pairing at all — this
-			// is what lets a member's own model key be used with no hand-
-			// authored inline grant naming an operator secret. host must be
-			// an EXACT allowedDomains entry (the load-bearing half — Clamp
-			// has already intersected egress to the ceiling; the suffix
-			// match alone would admit evilanthropic.com), and ownership is
-			// proved by a names-only For(owner).List, never a value read.
-			// Admitted on ownership alone, the grant reads that row alone
-			// (owner_only): a row deleted after launch must not fall back to
-			// an operator secret of the same name the operator never paired.
-			// A store fault is the fixed retryable 503, never a dropped grant.
+			// Own-key arm: a member's OWN api_key secret, paired with a model-provider host (isModelProviderHost; the gateway counts too)
+			// that the run's own already-clamped egress allows, is admitted with NO operator eligible-grant pairing. host must be an EXACT
+			// allowedDomains entry (the load-bearing half: Clamp already intersected egress to the ceiling, and the suffix match alone would admit
+			// evilanthropic.com); ownership is proved by a names-only For(owner).List, never a value read. Admitted on ownership alone, the
+			// grant reads that row alone (owner_only): a row deleted after launch must not fall back to an operator secret of the same name the
+			// operator never paired. A store fault is the fixed retryable 503, never a dropped grant.
 			if s.isModelProviderHost(host) && domainAllowedExact(allowedDomains, host) {
 				own, oerr := s.ownsSecretChecked(ctx, owner, secretRef)
 				if oerr != nil {
@@ -173,20 +126,12 @@ func (s *Server) filterUserGrants(ctx context.Context, owner string, allowedDoma
 	return kept, warns, 0, nil
 }
 
-// storedSecretGrantPairing returns the (host, secretRef, knownHostsRef) a
-// stored-secret grant pairs and whether the kind is one enforceMemberGrantScope
-// covers. knownHostsRef is populated only for ssh_key (empty — and compared as
-// such — for every other kind; see storedSecretPairingInCeiling). An undecodable
-// scope returns covered=true WITH the error (fail closed — an unreadable
-// stored-secret grant is rejected, never skipped).
-//
-// The switch is CLOSED — every types.GrantKind is named, and the default arm
-// REFUSES rather than falling through: a grant kind added to types.GrantKind
-// and wired to a stored secret — env_secret is exactly that — must be named
-// here before it can be member-authorable and clamped/checked against
-// capSecret. The kind set is small and closed; a compiler-visible list plus a
-// refusing default makes forgetting fail shut instead of open.
-// (TestStoredSecretGrantPairing_UnknownKindIsRefused is the regression.)
+// storedSecretGrantPairing returns the (host, secretRef, knownHostsRef) a stored-secret grant pairs and whether the kind is one
+// enforceMemberGrantScope covers. knownHostsRef is populated only for ssh_key (empty, and compared as such, for every other kind).
+// An undecodable scope returns covered=true WITH the error: fail closed, never skipped.
+// The switch is CLOSED: every types.GrantKind is named and the default arm REFUSES, so a kind added to types.GrantKind and wired to a
+// stored secret (env_secret is exactly that) must be named here before it can be member-authorable and clamped against capSecret;
+// forgetting fails shut instead of open (TestStoredSecretGrantPairing_UnknownKindIsRefused).
 func storedSecretGrantPairing(g types.GrantSpec) (host, secretRef, knownHostsRef string, covered bool, err error) {
 	switch g.Kind {
 	case types.GrantAPIKey:
@@ -223,42 +168,17 @@ func storedSecretGrantPairing(g types.GrantSpec) (host, secretRef, knownHostsRef
 	}
 }
 
-// storedSecretPairingInCeiling reports whether some operator eligible-grant of
-// the same kind pairs the SAME host with the SAME secret (host case-insensitive)
-// AND, for ssh_key, the SAME known_hosts_secret_ref (empty included), AND, for
-// api_key, the SAME header and format (header case-insensitive, both defaulted
-// the way injectionRuleFromScope defaults them) — an exact-pairing match, so a
-// member may only reuse a pairing the operator explicitly listed, never invent
-// one.
-//
-// header/format joined the match too: without them a member grant that kept
-// the operator's blessed (host, secret) pairing but moved the secret under an
-// arbitrary header matched the ceiling and was kept, and the proxy writes that
-// header verbatim onto the forwarded request while relaying the upstream
-// response to the sandbox verbatim — so an upstream that echoes the offending
-// header hands the operator's key back to the sandbox.
-//
-// known_hosts_secret_ref is part of this match: without it, a member could
-// pair an operator-approved (host, key_secret_ref) pairing with ANY
-// known_hosts_secret_ref of their own choosing — including one naming a stored
-// secret with no relation to SSH host keys — and mintSSHKey (broker.go) would
-// return that secret's raw value as Minted.KnownHosts, an rbac-bypass escaping
-// this gate entirely. Requiring an exact match (including the common
-// empty==empty case, where the operator named no known_hosts_secret_ref at all)
-// closes that: a member can only obtain known_hosts material the operator's OWN
-// ceiling grant already named for that exact pairing.
-//
-// An operator ceiling grant with a wildcard (empty/undecodable) scope carries no
-// pairing and matches nothing here, so it authorizes the kind for the
-// composer's own (sentinel, host-pinned) grants without empowering a member to
-// pick the secret and host.
-//
-// FORWARDS to composer.PairingInCeiling, which is THE comparator: two
-// implementations of one rule drift; one implementation with two callers
-// cannot. The pairing DECODE here (storedSecretGrantPairing) stays, because
-// it answers a different question: whether a grant is well-formed enough to
-// DELIVER, which fails a malformed scope closed rather than merely declining
-// to match it.
+// storedSecretPairingInCeiling reports whether some operator eligible-grant of the same kind pairs the SAME host with the SAME secret
+// (host case-insensitive) AND, for ssh_key, the SAME known_hosts_secret_ref (empty included), AND, for api_key, the SAME header and
+// format (header case-insensitive, both defaulted as injectionRuleFromScope defaults them): an exact-pairing match, so a member may
+// only reuse a pairing the operator listed, never invent one. Header/format are part of the match because the proxy writes the header
+// verbatim onto the forwarded request and relays the upstream response verbatim, so a moved header on an echoing upstream hands the
+// operator's key back to the sandbox. known_hosts_secret_ref is part of it because mintSSHKey (broker.go) returns that secret's raw
+// value as Minted.KnownHosts: any other name would be an rbac-bypass. An operator ceiling grant with a wildcard (empty/undecodable)
+// scope carries no pairing and matches nothing, so it authorizes the kind for the composer's own (sentinel, host-pinned) grants only.
+// FORWARDS to composer.PairingInCeiling, THE comparator: two implementations of one rule drift. The pairing DECODE here
+// (storedSecretGrantPairing) stays because it answers a different question, whether a grant is well-formed enough to DELIVER, and
+// fails a malformed scope closed rather than merely declining to match.
 func storedSecretPairingInCeiling(g types.GrantSpec, ceiling []types.GrantSpec) bool {
 	return composer.PairingInCeiling(g, ceiling)
 }
@@ -356,7 +276,9 @@ func (s *Server) secretRefsOf(spec types.RunPolicySpec) ([]neededSecret, error) 
 // run: owner is the caller's secret namespace (secretOwnerFromRequest) and
 // subject the run identity's (runIdentitySubject), the namespace an owner_only
 // grant is read from at mint. With no reference there is nothing to check and
-// no secret store is required.
+// no secret store is required. Every failure is a 422 so create fails closed:
+// a missing or reserved secret would otherwise brick the run. Create and
+// preflight also grade the ADO own-token credential; policy preview defers it.
 func (s *Server) validateInlineSecretRefs(ctx context.Context, owner, subject string, spec types.RunPolicySpec) (int, error) {
 	return s.validateRunSecretRefs(ctx, owner, subject, spec, true)
 }

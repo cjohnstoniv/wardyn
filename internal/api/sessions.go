@@ -30,86 +30,17 @@ type revokeSessionsRequest struct {
 	SessionsOnly bool   `json:"sessions_only"`
 }
 
-// handleRevokeSessions is the admin surface for "revoke a human now" — the
-// OIDC session cookie is stateless (see internal/auth/oidc's package doc), so
-// there is no session row to delete; instead this stamps a CUTOFF
-// (Config.SessionRevocations) that oidc.Authenticator.Middleware checks on
-// every authenticated request, so a still-unexpired session for the target
-// stops working on its VERY NEXT request rather than lingering until its own
-// Expiry (up to the OIDC-configured token lifetime) — the same behavior a
-// logout, an IdP role demotion, or an IdP account disablement could not
-// otherwise force before this existed.
-//
-// It also deletes the target's registered SSH keys and revokes every
-// unrevoked per-user API token the target holds: a
-// wdn_ bearer authenticates AS that human (apiTokenAuth). Both credential
-// lanes also check the cutoff, so a registration that races the sweep cannot
-// leave usable access behind.
-//
-// "sub" names either identity — the OIDC sub or the email — and both halves
-// below honour that: the cutoff is matched against both by IsSessionRevoked,
-// and the token sweep falls back to api_tokens.email. It is the rule every
-// other user-addressing surface already follows (a subject_type=user capability
-// grant matches the sub OR the email, precisely so an admin need not guess
-// which the IdP made authoritative). Keyed on sub alone, this silently fails on
-// any IdP where the two differ — Entra, whose sub is an opaque per-app
-// identifier, is the deployment shape the SSO work targets — reporting success
-// while the compromised human's console session and every wdn_ token stay live.
-//
-// What CANNOT be answered here is "did that name anybody" — sessions are
-// stateless signed cookies with no row to count, so a target that matches
-// nobody is indistinguishable from one whose sessions have all expired. The
-// audit row carries tokens_revoked and ssh_keys_deleted for the countable
-// credentials; unresolved or ambiguous SSH principal lookups fail rather than
-// pretending to have removed that access. A zero
-// there against a human you believe holds tokens is the signal that the
-// identifier was wrong.
-//
-// Mounted only when OIDC + SessionRevocations are both wired (see routes.go)
-// — with no OIDC session mechanism there is nothing to revoke.
-//
-// No target-role guard, deliberately — and this is the SECURITY_ADMIN tier
-// (securityOps, routes.go), so a security admin may cut a SUPER ADMIN's
-// sessions and tokens, and the All arm below cuts every principal's. Asked
-// directly: should a security admin be refused a target in the tier above?
-// No, and the reasons are structural rather than a judgement call:
-//
-//   - Revocation only SUBTRACTS. It hands the caller nothing — no session, no
-//     token, no reach — which is the exact property that put this route on
-//     securityOps at all. A guard here would protect no capability; it would
-//     only decide who may perform an audited subtraction.
-//   - Incident response IS this tier's job. RevokeAll's own doc calls it "the
-//     incident-response 'log everyone out' lever", and a lever that exempts the
-//     most privileged accounts is not one — a compromised super-admin session
-//     is precisely the case you buy it for.
-//   - The tiers deliberately do not nest (routes.go's securityOps rationale).
-//     "security_admin may not act on admin" would be a ladder assertion, and
-//     the ladder is the shape this design refuses; the asymmetry it DOES keep
-//     is the one that matters — a security admin's SSH key and attach ticket
-//     still stamp member, so this tier never yields a shell in a foreign
-//     sandbox.
-//   - It is not a lockout, so it cannot be used to hold the deployment. The
-//     cutoff is a TIMESTAMP (oidc.SessionRevocations.IsSessionRevoked), so the
-//     target signs in again and their new session's issued-at clears it; and
-//     adminAuth (http.go) never consults revocations, so the admin bearer
-//     break-glass survives even the All arm. A rogue security admin cannot
-//     revoke their way to an un-revertible position.
-//
-// What a guard here WOULD have cost is the case it exists for: a super admin
-// whose session is the compromised one, at 3am, with the security admin the
-// only person on call.
-//
-// API tokens and SSH keys are the reason the All arm is an incident
-// lever rather than a routine one: unlike sessions they do not self-heal, and
-// every automation credential must be re-minted and SSH key re-registered.
-// A sub request may set "sessions_only": a session-only cut
-// (oidc.CutSessions), for the routine "sign this person out" that must not cost
-// them their automation credentials. Browser sessions end; API tokens and SSH
-// keys keep authenticating, because their owner check (epoch -1) does not read
-// the cut. The audit row is the same, with both counts 0.
-//
-// Pinned by TestSecurityAdminRevokesSuperAdmin; stated for operators in
-// docs/OPERATIONS.md's security-admin section.
+// handleRevokeSessions is the admin surface for "revoke a human now". The OIDC session cookie is stateless, so this stamps a
+// CUTOFF (Config.SessionRevocations) that oidc.Authenticator.Middleware checks on every request: a live session stops on its VERY
+// NEXT request. It also deletes the target's SSH keys and revokes every unrevoked per-user API token; both lanes check the
+// cutoff, so a racing registration leaves no usable access.
+// "sub" names the OIDC sub OR the email and both halves honour that: keyed on sub alone this silently fails on an IdP (Entra)
+// where the two differ. A zero tokens_revoked against a human believed to hold tokens means the identifier was wrong.
+// No target-role guard, deliberately: a security admin may cut a SUPER ADMIN's sessions and tokens, and All cuts every
+// principal's. Revocation only SUBTRACTS; tiers do not nest (a security admin's SSH key and attach ticket still stamp member); it
+// is no lockout: the cutoff is a TIMESTAMP so the target signs in again, and adminAuth (http.go) never consults revocations, so
+// the admin bearer break-glass survives even All. Pinned by TestSecurityAdminRevokesSuperAdmin.
+// "sessions_only" (oidc.CutSessions) ends browser sessions only; tokens and SSH keys do not self-heal.
 func (s *Server) handleRevokeSessions(w http.ResponseWriter, r *http.Request) {
 	var body revokeSessionsRequest
 	if !decodeStrict(w, r, &body) {
@@ -337,38 +268,17 @@ func (s *Server) revokeCredentials(ctx context.Context, principal string, resolv
 	return res, errors.Join(tokenErr, keyErr)
 }
 
-// revokeAPITokensFor revokes every unrevoked API token owned by principal, or
-// by everyone when principal is "" (the revoke-all arm). Returns how many it
-// revoked. ponytail: one list + a loop over the existing admin-scoped
-// RevokeAPIToken rather than a new bulk store method — a principal holds a
-// handful of tokens, never thousands.
-//
-// principal is whichever identity the caller named, and api_tokens carries
-// BOTH (principal = the IdP sub, email = the address that minted it, migration
-// 0045), so an email-form target has to be matched on the email column or the
-// sweep silently finds nothing.
-//
-// One unconditional union, not a fallback: the email arm must run regardless of
-// whether the principal lookup found anything, or a human whose tokens straddle
-// both principal forms — one row minted under the email form, one under the
-// IdP's opaque sub, the ordinary Entra shape — would have the other form's rows
-// silently left live while the response and audit row both read success. The
-// session cutoff has always matched sub OR email (IsSessionRevoked); this is the
-// token half agreeing with it.
-//
-// ListAPITokensByPrincipal is UNFILTERED (handleCreateAPIToken's own
-// `t.RevokedAt == nil` loop is the proof), so a target with nothing but revoked
-// rows would otherwise suppress the email arm too.
-//
-// Cost: one indexed read (store.APITokensByIdentityLister) covers both forms, so a group
-// removal's per-member sweep no longer reads the whole table; a store without it scans.
-//
-// The sweep is not the only closure. A token may carry an expiry, but most carry none, and
-// apiTokenAuth now compares each row's created_at against the SAME cutoff this
-// handler stamps, so a mint whose INSERT commits after this snapshot is taken —
-// unreachable by this sweep forever, since nothing ever re-listed — stops
-// authenticating anyway. The sweep is what makes GET /api/v1/tokens SHOW the
-// row revoked; the read-side check is what makes the lever true.
+// revokeAPITokensFor revokes every unrevoked API token owned by principal, or by everyone when principal is "" (the revoke-all
+// arm), and returns how many. ponytail: one list + a loop over the existing admin-scoped RevokeAPIToken rather than a new bulk
+// store method — a principal holds a handful of tokens, never thousands.
+// principal is whichever identity the caller named and api_tokens carries BOTH (principal = the IdP sub, email = the address that
+// minted it), so an email-form target must be matched on the email column. One unconditional union, not a fallback: a human whose
+// tokens straddle both forms (the ordinary Entra shape) would otherwise have one form's rows left live while the response and
+// audit row read success, and ListAPITokensByPrincipal is UNFILTERED, so a target with only revoked rows would suppress the email
+// arm too. One indexed read (store.APITokensByIdentityLister) covers both forms; a store without it scans.
+// The sweep is not the only closure: apiTokenAuth compares each row's created_at against the SAME cutoff this handler stamps, so
+// a mint whose INSERT commits after the snapshot, unreachable by the sweep, stops authenticating anyway. The sweep makes GET
+// /api/v1/tokens SHOW the row revoked; the read-side check makes the lever true.
 func (s *Server) revokeAPITokensFor(ctx context.Context, principal string) (int, error) {
 	return s.revokeAPITokensMatching(ctx, principal, nil)
 }

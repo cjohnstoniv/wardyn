@@ -129,34 +129,18 @@ const (
 	maxApprovalRaiseBody     = maxSidecarBody + 6*types.PushPathListMaxBytes + 3*types.PushPathListMaxPaths
 )
 
-// handleGroundtruthEvents ingests a batch of eBPF/Tetragon kernel events from
-// the host-scoped sensor and persists each as an append-only audit event — the
-// SECOND audit stream. Because it routes through s.recordAudit, every event
-// lands in Postgres AND fans to every configured SIEM sink with ZERO new fanout
-// code, keyed on run_id and discriminated by the kernel.* action prefix +
-// data.stream="ebpf".
-//
-// Security model (deliberate deviation, commented):
-//   - Unlike handlePostDecision, the run_id is taken from the BODY, not from
-//     token claims. This is the one intentional deviation from the
-//     token-derived pattern: the sensor is HOST-scoped, not per-run, so it has
-//     no single run identity to bind. Each kernel event names its own run (or
-//     NULL for unmapped/heartbeat events). RESIDUAL: a compromised host sensor
-//     could therefore MIS-ATTRIBUTE an event to the wrong run. This is mitigated
-//     by (a) FORCING actor_type=system + actor="wardyn-tetragon-ingest" on every
-//     event server-side (the sensor can never impersonate a human or an agent
-//     run), (b) the audit-write-only token scope (aud=wardyn-groundtruth cannot
-//     mint or approve), and (c) validating any non-NULL run_id against
-//     agent_runs: a run_id naming no real run (stale/orphaned after a DB
-//     reset/re-point or a run-row purge, or a forged id) is DOWNGRADED to
-//     unmapped — run_id cleared, data.correlation="unmapped",
-//     data.reason="run_id_not_found" — rather than rejected, so one bad
-//     correlation costs only that event's attribution, never the rest of the
-//     batch (see handleGroundtruthEvents below). The residual is published,
-//     not hidden.
-//   - Every event's action MUST carry the "kernel." prefix; anything else is
-//     rejected (the sensor cannot forge an egress./credential./identity. event).
-//   - run_id NULL is allowed (unmapped events + heartbeat + blind events).
+// handleGroundtruthEvents ingests a batch of eBPF/Tetragon kernel events from the host-scoped sensor and persists each as an
+// append-only audit event, the SECOND audit stream. It routes through s.recordAudit, so every event lands in Postgres AND fans to
+// every SIEM sink, keyed on run_id and discriminated by the kernel.* action prefix + data.stream="ebpf".
+// Security model (deliberate deviation): unlike handlePostDecision, run_id is taken from the BODY, not from token claims, because
+// the sensor is HOST-scoped and has no single run identity to bind; each event names its own run (or NULL for
+// unmapped/heartbeat/blind events). RESIDUAL, published not hidden: a compromised host sensor could MIS-ATTRIBUTE an event to the
+// wrong run. Mitigated by (a) FORCING actor_type=system + actor="wardyn-tetragon-ingest" on every event, so the sensor never
+// impersonates a human or an agent run, (b) the audit-write-only token scope (aud=wardyn-groundtruth cannot mint or approve), and
+// (c) validating any non-NULL run_id against agent_runs: a run_id naming no real run is DOWNGRADED to unmapped (run_id cleared,
+// data.correlation="unmapped", data.reason="run_id_not_found") rather than rejected, so one bad correlation costs only that
+// event's attribution. Every action MUST carry the "kernel." prefix; anything else is rejected, so the sensor cannot forge an
+// egress./credential./identity. event.
 func (s *Server) handleGroundtruthEvents(w http.ResponseWriter, r *http.Request) {
 	// arrived is when the batch reached this server. An exec's raw arguments
 	// in it are split only against a corpus read after this moment.
@@ -238,22 +222,13 @@ func (s *Server) handleGroundtruthEvents(w http.ResponseWriter, r *http.Request)
 		if reduceGvisorRow(ev) { // a gVisor stream's rows: operator-level, no sender text
 			continue
 		}
-		// Validate a non-NULL run_id against agent_runs. NULL is allowed for
-		// unmapped events, the sensor heartbeat, and blind events. A run_id
-		// that names no real run (stale/orphaned after a DB reset/re-point or
-		// a run-row purge, or a forged id) is DOWNGRADED to unmapped rather
-		// than rejecting the whole batch: this stream's own rule is that
-		// blindness must stay visible, never that a good event gets dropped
-		// behind someone else's bad one. One stale correlation now costs only
-		// that event's attribution instead of every co-batched event (and any
-		// heartbeat) behind it. Only a genuine store failure stays a hard
-		// error (fail closed).
-		//
-		// maskRun is the run whose secrets the event is masked with: the run it
-		// names, once that run is found, even when the event then loses it, so
-		// a late event's secrets stay hidden on its unmapped row. An event
-		// naming no run masks with the process-wide values only, as any
-		// run-less row does; an unknown id never reaches the registry.
+		// Validate a non-NULL run_id against agent_runs (NULL is allowed for unmapped events, the sensor heartbeat and blind
+		// events). A run_id naming no real run (stale after a DB reset or run-row purge, or forged) is DOWNGRADED to unmapped
+		// rather than rejecting the batch: this stream's rule is that blindness stays visible, not that a good event is dropped
+		// behind someone else's bad one. Only a genuine store failure stays a hard error (fail closed).
+		// maskRun is the run whose secrets the event is masked with: the run it names, once found, even when the event then loses
+		// it, so a late event's secrets stay hidden on its unmapped row. An event naming no run masks with the process-wide
+		// values only; an unknown id never reaches the registry.
 		maskRun := uuid.Nil
 		if ev.RunID != nil {
 			run, err := s.cfg.Store.GetRun(r.Context(), *ev.RunID)
@@ -353,25 +328,14 @@ func groundtruthEventPod(data json.RawMessage) string {
 	return d.Pod
 }
 
-// groundtruthPodRefusal is why a Kubernetes kernel event must lose its run,
-// or "" when it keeps it:
-//
-//	namespace_not_runs — the pod is not in a namespace the run's cluster
-//	                     places runs in, so it is not a run's pod whatever
-//	                     its name says (see groundtruthRunNamespaces);
-//	run_ended          — the run's pod has been gone for more than
-//	                     groundtruthLateEvents on the database's clock,
-//	                     which stamps those times, so a pod re-created under
-//	                     the same name after teardown cannot write into it.
-//	                     Gone from the terminal transition (EndedAt, which
-//	                     later writes to the run do not move; UpdatedAt only
-//	                     on a row without it), or from when its lease ended
-//	                     (LostAt with LostReason ended): such a run stays
-//	                     RUNNING until the ended-run grace, without a pod.
-//
-// ownNamespaces is the control plane's own runs namespace, used for a run on
-// the in-process driver. An error is the database's clock not answering: the
-// caller refuses the batch, as it does a run it cannot read.
+// groundtruthPodRefusal is why a Kubernetes kernel event must lose its run, or "" when it keeps it: namespace_not_runs (the pod
+// is not in a namespace the run's cluster places runs in, so it is not a run's pod whatever its name says;
+// groundtruthRunNamespaces) or run_ended (the run's pod has been gone for more than groundtruthLateEvents on the database's
+// clock, which stamps those times, so a pod re-created under the same name after teardown cannot write into it). Gone is the
+// terminal transition (EndedAt, which later writes do not move; UpdatedAt only on a row without it) or the end of its lease
+// (LostAt with LostReason ended): such a run stays RUNNING until the ended-run grace, without a pod.
+// ownNamespaces is the control plane's own runs namespace, used for a run on the in-process driver. An error is the database's
+// clock not answering: the caller refuses the batch, as it does a run it cannot read.
 func (s *Server) groundtruthPodRefusal(ctx context.Context, run types.AgentRun, pod string, ownNamespaces []string) (string, error) {
 	ns, _, ok := strings.Cut(pod, "/")
 	if namespaces, known := s.groundtruthRunNamespaces(run, ownNamespaces); known && (!ok || ns == "" || !slices.Contains(namespaces, ns)) {
@@ -528,36 +492,22 @@ func (s *Server) recordGroundtruthAudit(ctx context.Context, ev types.AuditEvent
 	return s.cfg.Audit.Record(ctx, ev)
 }
 
-// maxApprovalsPerRun caps how many approvals ONE run may ever raise, in any
-// state. The sandbox chooses the hosts and tools it asks about, so the row count
-// a single run can create was bounded by nothing at all: the dedup guard
-// collapses repeats of the SAME scope, and a thousand DIFFERENT unknown hosts is
-// a thousand rows plus a thousand queue entries in front of a human. 4096 is
-// deliberately far above any legitimate run (the `always_deny` and
-// already-approved paths raise nothing, and a real run asks about a handful of
-// hosts) and low enough to bound one run's share of the approvals table.
-//
-// Past it the raise answers 429 and writes NO audit action of its own: the
-// refusal is a rate bound, not a security event — the 4096 rows it already
-// raised are the trail, and inventing an action here would mean a run that
-// hits the cap floods the audit log with the refusal instead, which is the same
-// mistake one wave over. An MCP server's holds are not counted here; each server
-// has its own cap (maxMCPHoldsPerServer).
+// maxApprovalsPerRun caps how many approvals ONE run may ever raise, in any state. The sandbox chooses the hosts and tools it
+// asks about, so nothing bounded the rows a run could create: the dedup guard collapses repeats of the SAME scope, and a thousand
+// DIFFERENT unknown hosts is a thousand rows plus queue entries in front of a human. 4096 is far above any legitimate run (the
+// `always_deny` and already-approved paths raise nothing) and low enough to bound one run's share of the table.
+// Past it the raise answers 429 and writes NO audit action of its own: the refusal is a rate bound, not a security event, the
+// 4096 rows it already raised are the trail, and a refusal action would let a run at the cap flood the audit log instead. An MCP
+// server's holds are not counted here; each server has its own cap (maxMCPHoldsPerServer).
 const maxApprovalsPerRun = 4096
 
-// internalApprovalRequest is the proxy's POST /internal/approvals body.
-//
-// RequestedScope is stored VERBATIM and is what the approver is shown, so its
-// shape is a contract with the console rather than an internal detail — see
-// docs/AUDIT-ACTIONS.md and the per-kind scopes in internal/egress/proxy
-// (egressScope) and the toolgate. For an `egress_domain` scope specifically:
-// the host it carries is a BARE host and the decision it records is
-// HOST-WIDE, reaching every port of that host for
-// whatever span its decision_scope names. The sidecar guarantees the bare host
-// (approvalHostKey, which is also what it keys its own approval cache on), and
-// hostrules.ValidApprovedHost refuses a port by construction on the durable
-// always-write. Port scoping is a planned change that moves all three of those
-// at once; it is deliberately NOT a field added here alone.
+// internalApprovalRequest is the proxy's POST /internal/approvals body. RequestedScope is stored VERBATIM and is what the
+// approver is shown, so its shape is a contract with the console (docs/AUDIT-ACTIONS.md; the per-kind scopes in
+// internal/egress/proxy egressScope and the toolgate). For an `egress_domain` scope the host is a BARE host and the decision is
+// HOST-WIDE, reaching every port of that host for whatever span its decision_scope names. The sidecar guarantees the bare host
+// (approvalHostKey, also its own approval-cache key), and hostrules.ValidApprovedHost refuses a port by construction on the
+// durable always-write. Port scoping is a planned change that moves all three at once; it is deliberately NOT a field added here
+// alone.
 type internalApprovalRequest struct {
 	Kind           types.ApprovalKind `json:"kind"`
 	RequestedScope json.RawMessage    `json:"requested_scope"`
@@ -913,22 +863,14 @@ func sandboxApprovalView(ap types.ApprovalRequest) sandboxApproval {
 		PolicyClosed: ap.Kind == types.ApprovalCredential && ap.State == types.ApprovalCancelled && ap.DecidedBy == "system" && ap.Reason == "policy_changed"}
 }
 
-// handleInternalExpireApproval lets wardyn-toolgate close its OWN tool_call
-// approval the moment it gives up waiting for one (its -deadline reached, or
-// its poll loop otherwise exhausted), instead of leaving the row PENDING for
-// the periodic sweep (approval-expiry-after/-interval) to catch up to — up to
-// one sweep interval later. In that window an operator could still approve a
-// call the gate has already answered deny for (#811).
-//
-// Scoped exactly like handleInternalGetApproval (own run only, 404 on any
-// mismatch so existence is never confirmed for another run's row) plus one
-// more restriction: only a tool_call approval the SANDBOX raised
-// (handleBrokerCreateApproval) may be expired here — a grant_id marks a row
-// the control plane raised (an Azure DevOps escalation, adoEscalationScope),
-// which is the operator's to decide, not the sandbox's to withdraw. The
-// transition itself is idempotent — an approval a human or the sweep already
-// decided is left untouched — and the answer is the row's FINAL state, so a
-// gate whose expire lost the race to an approval honours that approval.
+// handleInternalExpireApproval lets wardyn-toolgate close its OWN tool_call approval the moment it gives up waiting (its
+// -deadline reached, or its poll loop exhausted), instead of leaving the row PENDING until the periodic sweep
+// (approval-expiry-after/-interval): in that window an operator could still approve a call the gate has already answered deny for
+// (#811). Scoped exactly like handleInternalGetApproval (own run only, 404 on any mismatch so existence is never confirmed for
+// another run's row) plus one more restriction: only a tool_call approval the SANDBOX raised (handleBrokerCreateApproval) may be
+// expired here; a grant_id marks a control-plane row (an Azure DevOps escalation, adoEscalationScope), the operator's to decide,
+// not the sandbox's to withdraw. The transition is idempotent (an approval a human or the sweep already decided is untouched) and
+// the answer is the row's FINAL state, so a gate whose expire lost the race honours that approval.
 func (s *Server) handleInternalExpireApproval(w http.ResponseWriter, r *http.Request) {
 	claims, err := claimsFromContext(r)
 	if err != nil {

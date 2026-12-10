@@ -22,32 +22,18 @@ import (
 // below is the one exception to "pure": it needs the store to confirm a run was
 // actually brokered, not just guess from a Repo string.
 
-// SetupCheck is one environment/readiness row. Status is ok|warn|fail|info;
-// "info" is a permanent, non-fixable condition (e.g. no /dev/kvm on macOS) that
-// must render as informational, not as a clearable warning. Platform lets the UI
-// show environment-appropriate copy (linux|darwin|windows|wsl|any).
-//
-// Blocking decides ONE thing: whether the console must not open on
-// this install at all — setupGateActive (the console's setup gate) redirects
-// every route into the funnel while any row carries it, until onboarding
-// completes. It is set on exactly three arms: runnerCheck's fail (no runner configured, so
-// no run can happen; a configured runner whose Capabilities() errored is a
-// substrate fault and never blocks), confinementFloorCheck's warn (a floor the runner cannot
-// meet refuses every run before it launches), and ssoRBACCheck's warn (OIDC
-// with no role mapping makes every signed-in human an admin, and the funnel's
-// People step is where that is fixed).
-//
-// It is NOT "this needs fixing" — nearly every warn/fail row does — and NOT a
-// severity ranking. Two families must never carry it. Rows graded through the
-// CALLER's own credential rather than the install: llmProviderCheck's per_user
-// and provider arms, bedrockProviderCheck's per_user arm, providerAccessCheck and
-// awsSSOCredentialRow (the caller's own AWS SSO session). Confiscating the console
-// over a fact about one person is exactly what this flag exists to prevent. And advisory
-// install rows, whose grade belongs on every surface that renders them but
-// whose fix is nobody's emergency: the SCM safest-path ladder, an ephemeral age
-// key, TLS cookie posture, an acknowledged egress canary. (harnessCredential-
-// Check is install-wide, not per-person — its managed-subscription arm reads an
-// unscoped blob — and is advisory for the second reason, not the first.)
+// SetupCheck is one environment/readiness row. Status is ok|warn|fail|info; "info" is a permanent, non-fixable condition (e.g. no
+// /dev/kvm on macOS) that renders as informational, not as a clearable warning. Platform (linux|darwin|windows|wsl|any) selects
+// the UI's environment copy.
+// Blocking decides ONE thing: whether the console must not open on this install at all. setupGateActive redirects every route
+// into the funnel while any row carries it. It is set on exactly three arms (TestSetupCheckBlocking): runnerCheck's fail (no
+// runner configured; a runner whose Capabilities() errored is a substrate fault and never blocks), confinementFloorCheck's warn
+// (a floor the runner cannot meet refuses every run), and ssoRBACCheck's warn (OIDC with no role mapping makes every human an
+// admin).
+// It is NOT "this needs fixing" or a severity ranking. Never carried by: rows graded through the CALLER's own credential rather
+// than the install (llmProviderCheck's per_user and provider arms, bedrockProviderCheck's per_user arm, providerAccessCheck,
+// awsSSOCredentialRow), since confiscating the console over a fact about one person is what this flag prevents; and advisory
+// install rows (the SCM safest-path ladder, an ephemeral age key, TLS cookie posture, an acknowledged egress canary).
 type SetupCheck struct {
 	ID       string `json:"id"`
 	Label    string `json:"label"`
@@ -211,36 +197,18 @@ func formatStartDeadline(seconds int) string {
 	return fmt.Sprintf("%ds", seconds)
 }
 
-// k8sEgressContainmentCheck grades the k8s substrate's boot-time NetworkPolicy
-// canary verdict (netpolProven, computed in setupRunnerInfo from
-// ClassSupport.NetworkPolicy — a local value, not a wire field: nothing else
-// reads it). Absent entirely on a non-k8s driver: docker proves L0
-// (structural — no default route) and has no analogous row; only a
-// Kubernetes deployment's egress claim rests on a packet filter that needs
-// live proof.
-//
-// Graded FAIL, not warn, when unproven: this is the harder security claim
-// (substrate.go's package doc: "never render a green containment row the
-// canary didn't prove"), so an un-proven k8s deployment fails the setup
-// checklist's "ready to launch" verdict even though CC1 sandboxes still
-// create fine (runnerCheck's own separate, milder grade covers that).
-//
-// netpolProven is "enforced" | "unenforced" | "acknowledged" | "". A LIVE
-// wardynd can only ever report one of the first three — a genuinely
-// indeterminate canary (no override, no ack) refuses to boot entirely
-// (internal/runner/k8s's newWithClient). "" covers three real cases, not
-// two: a non-k8s driver; a k8s daemon build that predates this computation;
-// AND a genuine k8s driver whose Capabilities() call itself just errored
-// (setupRunnerInfo's own early-return path, which already leaves Driver
-// "k8s" with nothing else resolved). All three grade FAIL here: an honest
-// "can't confirm", never a silent Enforcing. The last (capsUnreadable) points at
-// substrate_health, since no upgrade changes a runner that did not answer.
-//
-// "refused" and "not_proven" are a later re-check of the canary that stopped
-// proving enforcement: FAIL, and never the "unenforced" row's claim that the
-// operator set the override. checkedAt is the check that produced the verdict;
-// a substrate that reports none (it predates the re-check) keeps the boot-time
-// rows.
+// k8sEgressContainmentCheck grades the k8s substrate's boot-time NetworkPolicy canary verdict (netpolProven, from
+// setupRunnerInfo; a local value, not a wire field). Absent on a non-k8s driver (docker proves L0 structurally, no default
+// route): only a Kubernetes egress claim rests on a packet filter that needs live proof.
+// Graded FAIL, not warn, when unproven: the harder security claim (substrate.go: never render a green containment row the canary
+// didn't prove), though sandboxes still create.
+// netpolProven is "enforced" | "unenforced" | "acknowledged" | "". A LIVE wardynd reports only the first three (an indeterminate
+// canary refuses to boot: internal/runner/k8s's newWithClient). "" covers three cases: a non-k8s driver, a daemon build that
+// predates this computation, and a k8s driver whose Capabilities() call errored (setupRunnerInfo's early return). All three grade
+// FAIL here, an honest "can't confirm", never a silent Enforcing; the last (capsUnreadable) points at substrate_health, since no
+// upgrade changes a runner that did not answer. "refused" and "not_proven" are a later re-check that stopped proving enforcement:
+// FAIL, and never the "unenforced" row's claim that the operator set the override. A substrate reporting no checkedAt keeps the
+// boot-time rows (TestK8sEgressContainmentCheck_ReCheckedRows).
 func k8sEgressContainmentCheck(driver, netpolProven string, capsUnreadable bool, checkedAt time.Time) (SetupCheck, bool) {
 	if driver != "k8s" {
 		return SetupCheck{}, false
@@ -380,23 +348,16 @@ func llmProviderCheck(access []SetupProviderAccess) SetupCheck {
 	}
 }
 
-// ageKeyCheck warns when the secret store's age key is EPHEMERAL: a fresh
-// identity is minted at every boot with none configured, so what is stored now
-// is lost at the next restart, and that boot refuses to start over the rows it
-// cannot decrypt (convertSecretStore). No earlier ephemeral key's rows can be
-// present while this row shows, since that same refusal kept them from booting;
-// the refusal is where the operator learns those are unrecoverable (#755).
-//
-// The Fix must never offer `helm: env.WARDYN_AGE_KEY` as the cluster
-// answer: it renders the secret store's MASTER key as a plaintext literal in
-// the Deployment object — readable by anything with `get deploy`, and captured
-// in every `helm get manifest`. The chart has two Secret-backed doors
-// (secrets.ageKeyFromSecret over the postgres.dsn.secretRef Secret's `age-key`
-// entry, or secrets.ageKeySecretRef.name for a separate one) and refuses a
-// render naming more than one, so the advice names them as an either/or in the
-// chart's own order. The host answer (-age-key, or the env var on a bare binary
-// with no Deployment to leak into) stays: it is what compose and install.sh
-// already write.
+// ageKeyCheck warns when the secret store's age key is EPHEMERAL: a fresh identity is minted at every boot with none configured,
+// so what is stored now is lost at the next restart, and that boot refuses to start over the rows it cannot decrypt
+// (convertSecretStore). No earlier ephemeral key's rows can be present while this row shows (that refusal kept them from
+// booting); the refusal is where the operator learns those are unrecoverable (#755).
+// The Fix must never offer `helm: env.WARDYN_AGE_KEY` as the cluster answer: it renders the secret store's MASTER key as a
+// plaintext literal in the Deployment object, readable by anything with `get deploy` and captured in every `helm get manifest`.
+// The chart has two Secret-backed doors (secrets.ageKeyFromSecret over the postgres.dsn.secretRef Secret's `age-key` entry, or
+// secrets.ageKeySecretRef.name) and refuses a render naming more than one, so the advice names them as an either/or in the
+// chart's order. The host answer (-age-key, or the env var on a bare binary with no Deployment to leak into) stays
+// (TestAgeKeyCheckFixSteersToASecretBackedKey).
 func ageKeyCheck(durable bool) SetupCheck {
 	if durable {
 		return SetupCheck{
@@ -517,19 +478,13 @@ func credentialStorageMode(external, keyService string) string {
 // but every credentialed path through it (the upstream proxy, a redirect's
 // token) is dead until the named secret is set.
 func siteConfigCheck(sc types.SiteConfig, present map[string]bool) SetupCheck {
-	// effectiveScmHosts, not ScmHosts: "is anything configured at all" has to
-	// answer yes for an install whose git hosts come from provider rows, and no
-	// for one whose only legacy entry is a host a disabled row has claimed
-	// (workspace_providers.go).
-	//
-	// InternalHosts and UpstreamProxyNoProxy must be checked here too: a
-	// document declaring ONLY InternalHosts (the one override that LIFTS the
-	// proxy's private/reserved-IP SSRF guard, loud-warned at write time by
-	// logWarnInternalHostsDeclared) would otherwise read as "No operator-wide
-	// site config yet".
-	// WorkspaceProviders is included too: an operator who explicitly configured
-	// (even all-disabled) git provider rows has touched this surface, whatever
-	// effectiveScmHosts currently derives from that state.
+	// effectiveScmHosts, not ScmHosts: "is anything configured at all" must answer yes for an install whose git hosts come from
+	// provider rows, and no for one whose only legacy entry is a host a disabled row has claimed (workspace_providers.go).
+	// InternalHosts and UpstreamProxyNoProxy must be checked too: a document declaring ONLY InternalHosts (the one override that
+	// LIFTS the proxy's private/reserved-IP SSRF guard, loud-warned at write time by logWarnInternalHostsDeclared) would
+	// otherwise read as "No operator-wide site config yet" (TestSiteConfigCheck_InternalHostsOnlyIsNotUnconfigured).
+	// WorkspaceProviders is included too: an operator who configured even all-disabled git provider rows has touched this
+	// surface, whatever effectiveScmHosts derives from that state.
 	if sc.UpstreamProxySecretRef == "" && sc.UpstreamProxyURL == "" && len(sc.EgressRedirects) == 0 &&
 		len(effectiveScmHosts(sc)) == 0 && len(sc.InternalHosts) == 0 && len(sc.UpstreamProxyNoProxy) == 0 &&
 		sc.WorkspaceProviders == nil {
@@ -556,20 +511,13 @@ func siteConfigCheck(sc types.SiteConfig, present map[string]bool) SetupCheck {
 	}
 }
 
-// internalHostsCheck is the dedicated row for an InternalHosts declaration —
-// the ONE operator override that LIFTS the proxy's private/
-// reserved-IP SSRF guard, and until now visible only as a boot-time log line
-// (logWarnInternalHostsDeclared, site_config.go) plus a bare count folded
-// into siteConfigCheck's generic sentence. Reuses that same sentence
-// (internalHostsDeclaredSentence) so an operator reads the identical claim on
-// the console that they'd read in the deployment log.
-//
-// Always "info", never "warn"/"fail": this states a fact about the
-// declaration an operator wrote down on purpose (Liftable-validated at
-// write time), not a problem — and setupGateActive only ever fires on
-// warn/fail, so an install with nothing else configured stays gate-inactive
-// with only this row present. (ok, bool) mirrors ssoRBACCheck/
-// tlsCookiePostureCheck's own "absent when not applicable" shape.
+// internalHostsCheck is the dedicated row for an InternalHosts declaration, the ONE operator override that LIFTS the proxy's
+// private/reserved-IP SSRF guard. It reuses the sentence (internalHostsDeclaredSentence) the boot-time log carries
+// (logWarnInternalHostsDeclared, site_config.go), so the console and the deployment log make the identical claim.
+// Always "info", never "warn"/"fail": this states a fact about a declaration an operator wrote down on purpose
+// (Liftable-validated at write time), not a problem, and setupGateActive only fires on warn/fail, so an install with nothing else
+// configured stays gate-inactive with only this row present (TestInternalHostsCheck). (ok, bool) mirrors
+// ssoRBACCheck/tlsCookiePostureCheck's "absent when not applicable" shape.
 func internalHostsCheck(sc types.SiteConfig) (SetupCheck, bool) {
 	if len(sc.InternalHosts) == 0 {
 		return SetupCheck{}, false
