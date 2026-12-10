@@ -145,7 +145,8 @@ type takeoverResponse struct {
 // A run whose desktop is view only in the browser (desktopViewOnly: a macOS VM the Mac keeps view only, or a run
 // while a window onto it is open on the person's own computer) keeps the terminal, as does one whose agent
 // allows no desktop sign-ins (the door the desktop would open is refused), as does a run whose governance
-// profile denies UI apps.
+// profile denies UI apps, as does a desktop app declared under a name other than novnc while the run's data_out
+// rule is not allowed (or cannot be read).
 func (s *Server) takeoverSurface(ctx context.Context, run types.AgentRun) string {
 	if !s.uiGatewayEnabled() {
 		return "terminal"
@@ -155,8 +156,12 @@ func (s *Server) takeoverSurface(ctx context.Context, run types.AgentRun) string
 		return "terminal"
 	}
 	if apps, err := s.effectiveUIApps(ctx, run.ID); err == nil {
+		// The gateway refuses a desktop app declared under another name when the run's data_out rule is not allowed
+		// (refuseAppDataOut exempts only the name novnc), so an unreadable or stricter rule keeps the terminal for it.
+		rule, _, rerr := s.runDataOutRule(ctx, run.ID)
+		open := rerr == nil && rule == types.TransferAllowed
 		for _, app := range apps {
-			if app.IsDesktop() {
+			if app.IsDesktop() && (app.Name == types.UIAppDesktopName || open) {
 				return "desktop"
 			}
 		}

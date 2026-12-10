@@ -317,6 +317,14 @@ func TestTakeover_SurfaceForAVMRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	deskReview, err := json.Marshal(effectivePolicyDatum{RunPolicySpec: types.RunPolicySpec{DataOut: types.TransferReview, UIApps: []types.UIApp{{Name: "desk", Port: 6080, Kind: types.UIAppKindDesktop}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	novncReview, err := json.Marshal(effectivePolicyDatum{RunPolicySpec: types.RunPolicySpec{DataOut: types.TransferReview, UIApps: []types.UIApp{{Name: "novnc", Port: 6080}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	plain, err := json.Marshal(effectivePolicyDatum{RunPolicySpec: types.RunPolicySpec{UIApps: []types.UIApp{{Name: "desk", Port: 6080}}}})
 	if err != nil {
 		t.Fatal(err)
@@ -346,6 +354,22 @@ func TestTakeover_SurfaceForAVMRun(t *testing.T) {
 		{"declared desktop app under another name, no vm", "", true, func(t *testing.T, f takeoverFixture, run *types.AgentRun) {
 			f.srv.cfg.Store = &takeoverUnitStore{authzStore: f.srv.cfg.Store.(*authzStore),
 				events: []types.AuditEvent{{Action: "run.policy.resolve", Data: desk}}}
+		}, "desktop"},
+		{"declared desktop app under another name, data_out allowed, no vm", "", true, func(t *testing.T, f takeoverFixture, run *types.AgentRun) {
+			allowed, err := json.Marshal(effectivePolicyDatum{RunPolicySpec: types.RunPolicySpec{DataOut: types.TransferAllowed, UIApps: []types.UIApp{{Name: "desk", Port: 6080, Kind: types.UIAppKindDesktop}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.srv.cfg.Store = &takeoverUnitStore{authzStore: f.srv.cfg.Store.(*authzStore),
+				events: []types.AuditEvent{{Action: "run.policy.resolve", Data: allowed}}}
+		}, "desktop"},
+		{"declared desktop app under another name, data_out review, no vm", "", true, func(t *testing.T, f takeoverFixture, run *types.AgentRun) {
+			f.srv.cfg.Store = &takeoverUnitStore{authzStore: f.srv.cfg.Store.(*authzStore),
+				events: []types.AuditEvent{{Action: "run.policy.resolve", Data: deskReview}}}
+		}, "terminal"},
+		{"declared novnc app, data_out review, no vm", "", true, func(t *testing.T, f takeoverFixture, run *types.AgentRun) {
+			f.srv.cfg.Store = &takeoverUnitStore{authzStore: f.srv.cfg.Store.(*authzStore),
+				events: []types.AuditEvent{{Action: "run.policy.resolve", Data: novncReview}}}
 		}, "desktop"},
 		{"declared app of no kind under another name, no vm", "", true, func(t *testing.T, f takeoverFixture, run *types.AgentRun) {
 			f.srv.cfg.Store = &takeoverUnitStore{authzStore: f.srv.cfg.Store.(*authzStore),
