@@ -3375,7 +3375,8 @@ jobs:
       matrix:
         name: [agent-base, agent-codex-cli, agent-aws-sso, agent-vscode, agent-novnc]
         # line: the Nth newest minor line with a published release, so each line still patched is scanned.
-        line: [1, 2]
+        # 0.10 is end-of-life, so only the newest line (0.11) is scanned; add 2 back while an older line still gets patches.
+        line: [1]
     steps:
       - name: Pull Docker Hub images through mirror.gcr.io (Docker Hub 429s)
         run: |

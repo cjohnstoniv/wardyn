@@ -4383,6 +4383,8 @@ Moved, with the sections that followed it here, to [secrets-and-keys.md](operati
 
 The steps a single release needs are in [CHANGELOG.md](../CHANGELOG.md), under that release's "Before you upgrade".
 
+The 0.10 line is end-of-life and gets no further fixes, security fixes included. Upgrade a 0.10 install to 0.11.2 or later.
+
 > [!IMPORTANT]
 > **Upgrading to 0.9 removes three compatibility behaviours.**
 
