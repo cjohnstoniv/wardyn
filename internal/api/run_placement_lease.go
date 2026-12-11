@@ -162,6 +162,14 @@ func (s *Server) leaseRunnerExecution(ctx context.Context, run types.AgentRun, p
 			return runnerExecution{}, store.ErrRunnerExecutionRefused // the run left this runner while the start waited
 		}
 		run = fresh
+	} else {
+		// The caller's copy may be older than a cancel, and a move's names the destination runner, which the row
+		// does not yet: only the state is read again under the lock, so a run that ended since is never leased.
+		cur, err := heldRead(ctx, func(ctx context.Context) (types.AgentRun, error) { return st.GetRun(ctx, run.ID) })
+		if err != nil {
+			return runnerExecution{}, err
+		}
+		run.State = cur.State
 	}
 	renewed, err := heldRead(ctx, func(ctx context.Context) (time.Time, error) { return s.leaseSendable(ctx, st, run) })
 	if err != nil {
