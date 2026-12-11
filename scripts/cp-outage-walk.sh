@@ -449,7 +449,11 @@ compose_setup() {
   WARDYN_SETUP_RUNNER_LIMITS="${WARDYN_SETUP_RUNNER_LIMITS:---max-runs 4 --total-cpu 8 --total-memory 16 --total-disk 80 --per-run-cpu 2 --per-run-memory 4 --per-run-disk 20}" \
     wardyn_ensure_runner_limits </dev/null || die "could not give the server's runner its limits"
   STATE="${TMP}/state"
-  register outage "${TMP}/wardyn-runnerd" "${TMP}/wardyn" "${STATE}"
+  # The member's runner holds three runs at once in the compose leg. A computer of 4 CPUs proposes Runs at once 2,
+  # and the third run is then refused ("No runner offers the barrier or size") instead of placed, so the runner is
+  # given room for four, 1 CPU, 3 GB and 10 GB each (within what the computer reports).
+  REGISTER_LIMITS="${WARDYN_WALK_RUNNER_LIMITS:---max-runs 4 --total-cpu 4 --total-memory 12 --total-disk 40 --per-run-cpu 1 --per-run-memory 3 --per-run-disk 10}" \
+    register outage "${TMP}/wardyn-runnerd" "${TMP}/wardyn" "${STATE}"
   serve "${TMP}/wardyn-runnerd" "${STATE}" first || die "the runner never came online"
   STATE_FILE="$(find "${STATE}" -maxdepth 2 -name state.json -print -quit)"
   [[ -n "${STATE_FILE}" ]] || die "no state.json under ${STATE}"
