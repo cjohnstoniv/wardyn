@@ -47,6 +47,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - With `WARDYN_K8S_READONLY_ROOT` on, runs on this release's agent images (agent-base, agent-codex-cli and agent-aws-sso), pinned by digest in any registry, get a read-only root filesystem. Their home is copied from the image at pod start, and `/tmp` and `/var/tmp` stay writable.
 - agent-full now keeps cargo's registry and installed binaries under `/home/agent/.cargo`.
 - Extra containers that share the agent's sandbox are now also refused where the run's governance profile, the owner's walls, the run's own policy or the organisation's chosen default set a recording level above off. Set an extra's `network` to `proxied` to run it in its own pod behind the run's proxy, where its HTTP requests are in the run's egress audit.
+- New Run now says beside Callable from outside the run that a background run (Keep it running) has no browser access, so the switch must be on to reach that port (#3788).
 
 ### Fixed
 
@@ -151,7 +152,6 @@ From 0.11.1, these outcomes change without any setting. Each names the candidate
 - `wardyn run --dry-run --json` now includes `confinement_boundary`, and the text dry run and `wardyn run get` say when a virtual machine enforces the class.
 - The console's build and test tooling now resolves `dompurify` 3.5.0 (GHSA-hrxw-jjj6-2g2j, GHSA-qm7q-q8h9-jg8q) and `cross-spawn` 7.1.1 (GHSA-w3gc-668g-rf8f), and the `agent-vscode` image replaces code-server's bundled `cross-spawn` with 7.1.1.
 - The release job for the macOS runner package waits up to 75 minutes for Apple's notarization, up from 30.
-- On a background run (Keep it running), New Run now says beside Callable from outside that the run has no browser access, and the run page shows no Open for a port that is not callable from outside (#3788).
 
 ### Documentation
 

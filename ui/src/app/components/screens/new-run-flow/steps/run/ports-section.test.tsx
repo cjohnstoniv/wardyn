@@ -25,7 +25,7 @@ describe("Ports canon strings", () => {
     );
     expect(NR_RUN.PORT_INBOUND_LABEL).toBe("Callable from outside the run");
     expect(NR_RUN.PORT_INBOUND_BACKGROUND).toBe(
-      "A background run has no browser access, so turn on Callable from outside to reach this port.",
+      "A background run has no browser access, so turn on Callable from outside the run to reach this port.",
     );
     expect(NR_RUN.PORT_INBOUND_HELP).toBe(
       "People and services you name can reach this port through Wardyn's gateway, even when the run has no terminal. Every call is recorded.",
@@ -73,6 +73,7 @@ describe("PortsSection", () => {
     const box = screen.getByRole("checkbox", { name: NR_RUN.PORT_INBOUND_LABEL });
     await userEvent.click(box);
     expect(screen.queryByText(NR_RUN.PORT_INBOUND_BACKGROUND)).toBeNull();
+    expect(box).toHaveAttribute("aria-describedby", "nr-app-inbound-0-help"); // no reference to the removed reason
     await userEvent.click(box);
     expect(screen.getByText(NR_RUN.PORT_INBOUND_BACKGROUND)).toBeInTheDocument();
   });

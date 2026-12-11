@@ -55,9 +55,6 @@ export const INBOUND_APP = {
   ONLY_YOU: "Only you",
   COPY_LINK: "Copy link for people",
   COPY_ADDRESS: "Copy address for API clients",
-  /** A background run's port that is not callable from outside: the run page has no Open for it. */
-  NO_BROWSER:
-    "A background run has no browser access, so this port has no Open. Start the run with it callable from outside to reach it.",
   PATH_MODE_NOTE:
     "This deployment serves apps from one shared host, so people other than you can't open this in a browser. API clients can still call it.",
 } as const;
