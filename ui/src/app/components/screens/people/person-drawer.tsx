@@ -30,6 +30,7 @@ import {
   AlertDialogTitle,
 } from "../../ui/alert-dialog";
 import { EraseDataDialog } from "../erase-data-dialog";
+import { SignOutDialog } from "./sign-out-dialog";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "../../ui/sheet";
 
 type Action = "sign_out" | "ssh";
@@ -132,29 +133,23 @@ export function PersonDrawer({
   // A purge leaves deactivated_at, so only the portals read, which carries the server's state, can say purged.
   const shown: PersonState = thisPortalRead && !thisPortalRead.failed && thisPortalRead.state === "purged" ? "purged" : personState(person);
   const label = person.email || person.principal;
-  const message: Record<Action, { title: string; confirm: string; run: () => Promise<unknown>; button: string; done: (result: unknown) => string }> = {
-    sign_out: {
-      title: P.SIGN_OUT_TITLE,
-      confirm: P.SIGN_OUT_CONFIRM(label),
-      run: () => peopleApi.signOutEverywhere(person.principal),
-      button: P.SIGN_OUT,
-      done: () => P.SIGN_OUT_DONE(label),
-    },
+  // The sign-out confirm is its own dialog (sign-out-dialog.tsx); this one confirms the SSH key removal.
+  const message: { ssh: { title: string; confirm: string; run: () => Promise<number>; button: string; done: (n: number) => string } } = {
     ssh: {
       title: P.SSH_REMOVE_TITLE,
       confirm: P.SSH_REMOVE_CONFIRM(label),
       run: () => peopleApi.removeSSHKeys(person.principal),
       button: P.SSH_REMOVE,
-      done: (n) => P.SSH_REMOVE_DONE(Number(n), label),
+      done: (n) => P.SSH_REMOVE_DONE(n, label),
     },
   };
 
-  const run = async (action: Action) => {
+  const run = async () => {
     setBusy(true);
     const startedUnder = signInGeneration();
     try {
-      const result = await message[action].run();
-      accountToast("success", message[action].done(result), startedUnder);
+      const result = await message.ssh.run();
+      accountToast("success", message.ssh.done(result), startedUnder);
       setConfirm(null);
       onChanged();
     } catch (e) {
@@ -299,19 +294,21 @@ export function PersonDrawer({
         onErased={onChanged}
       />
 
-      <AlertDialog open={confirm !== null} onOpenChange={(o) => !o && !busy && setConfirm(null)}>
+      <SignOutDialog open={confirm === "sign_out"} principal={person.principal} label={label} onClose={() => setConfirm(null)} onChanged={onChanged} />
+
+      <AlertDialog open={confirm === "ssh"} onOpenChange={(o) => !o && !busy && setConfirm(null)}>
         <AlertDialogContent>
-          {confirm && (
+          {confirm === "ssh" && (
             <>
               <AlertDialogHeader>
-                <AlertDialogTitle>{message[confirm].title}</AlertDialogTitle>
-                <AlertDialogDescription>{message[confirm].confirm}</AlertDialogDescription>
+                <AlertDialogTitle>{message.ssh.title}</AlertDialogTitle>
+                <AlertDialogDescription>{message.ssh.confirm}</AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
                 <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
-                <Button variant="destructive" disabled={busy} onClick={() => run(confirm)}>
+                <Button variant="destructive" disabled={busy} onClick={() => run()}>
                   {busy && <Loader2 className="size-3.5 animate-spin" />}
-                  {message[confirm].button}
+                  {message.ssh.button}
                 </Button>
               </AlertDialogFooter>
             </>

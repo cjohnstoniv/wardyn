@@ -35,11 +35,12 @@ it honest, tokens for a person who never signs in, and the portals that act for 
   - The `all` arm applies all three actions deployment-wide, including the calling admin's own credentials.
   - Plan to re-mint tokens and re-register SSH keys after a global revoke.
 - To end only a person's sign-ins, send `"sessions_only": true` with `sub`: a session-only cut ends their browser and CLI sign-ins, and nothing else changes.
-  - Their browser sessions end on every instance, and each CLI sign-in ends at once with the tokens it holds. Their personal API tokens, SSH keys, portal-delegated tokens and sponsored services keep working; a personal API token can still approve a governance change.
+  - Their browser sessions end on every instance, and each CLI sign-in ends at once with the tokens it holds. Their personal API tokens, SSH keys, portal-delegated tokens and sponsored services keep working; a personal API token can still approve a governance change. To stop the services they sponsor as well, suspend each one: an admin suspend ends the service's runs, waiting ones included, and refuses its tokens, namespace bindings and workload launches until it is resumed.
   - No personal API token is refused by the cut; an event stream one opened before the cut closes at its next keepalive and reconnects.
   - It is refused (`sessions_revoke_param_invalid`) with `all`.
   - The audit row is the usual `session.revoke`, with `sessions_only` set, `tokens_revoked` and `ssh_keys_deleted` both `0`, and `cli_sessions_ended` counting the CLI sign-ins it ended.
-  - The People drawer's "Sign out everywhere" sends it.
+  - The People drawer's "Sign out everywhere" sends it, and `wardyn session revoke --sub <person> --sessions-only` does the same from the CLI.
+  - The drawer lists the service identities the person sponsors (`GET /service-identities?sponsor=<person>`) with an unticked box, "Also suspend these services". Ticked, it signs the person out first, then sends one `PATCH /service-identities/{name}` with `{"suspended":true}` per service that is not suspended yet. Nothing is suspended when the sign-out fails, a failed suspend leaves the sign-out done and can be retried, and a service whose sponsor changed after the dialog opened is still suspended by name. Resume one with `wardyn service-identity update <name> --resume`. The audit rows are the existing ones (`session.revoke`, a `service_identity.update` per service and a `run.kill` per run ended), tied together by actor and time only.
 - **No `role` parameter on `POST /me/tokens`.**
   - A token always mints at the caller's own current role; there is no deliberately-downgraded mint.
 - **Deleting one API token leaves its registered SSH keys in place.**
@@ -382,7 +383,7 @@ A service identity is automation that runs under its own name. It is not a perso
 | Verb | Who | What |
 |---|---|---|
 | `wardyn service-identity create --name N --sponsor P [--user-type T] [--description D]` | security tier | create it; `--user-type` is an existing user type, default `standard`. It has no token yet. |
-| `wardyn service-identity list`, `get <name>` | security tier | the identity with its state: `active`, `suspended`, `retired` or `sponsor_inactive`. |
+| `wardyn service-identity list [--sponsor P]`, `get <name>` | security tier | the identity with its state: `active`, `suspended`, `retired` or `sponsor_inactive`. `--sponsor` lists only the identities that person sponsors. |
 | `wardyn service-identity update <name> [--description D] [--sponsor P] [--prewrapped-prefix 'H/P/*'] [--suspend] [--resume]` | security tier | change it. A new sponsor revokes every token of the identity. |
 | `wardyn service-identity retire <name>` | security tier | end it for good. |
 | `wardyn service-identity token list <name>`, `token revoke <name> <token-id>` | the sponsor | read and revoke its tokens, never their values. |
@@ -461,7 +462,7 @@ A service identity is automation that runs under its own name. It is not a perso
 | The sponsor's sessions are revoked in full | Their sponsored tokens are marked revoked and stop at once, except that an inbound token still calls a UI-sandbox port for up to 30 seconds. Exchanges under the identity's [trusts](inbound-federation.md) stop too, as they do after a revoke of everyone's sessions, until the sponsor confirms each trust again. |
 | The sponsor is suspended through SCIM | State `sponsor_inactive`; tokens refused; its live runs end with the sponsor's. |
 | The sponsor's sign-in identity is unbound | Refused `409` `identity_principal_in_use` while they sponsor an identity or hold a pending invitation. |
-| An admin suspends it | Tokens refused; its live runs end. |
+| An admin suspends it | Tokens refused; its live and waiting runs end. |
 | An admin retires it | Tokens revoked, its live runs ended and its stored credentials erased (`credential.erase`); the name stays taken. |
 | An admin retires it (inbound federation) | Its trusts are deleted with the tokens exchanged under them. |
 | The sponsor's access narrows (cap on) | The service is narrowed from its next request: launch, preview, queued start. A revive meets the sponsor's current denied hosts, placements, components and model providers, allowed macOS bases and required image signers. A running run keeps its policy. |

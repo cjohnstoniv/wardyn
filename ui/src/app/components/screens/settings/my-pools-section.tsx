@@ -129,9 +129,9 @@ export function RunnerPoolsSection({ runner, pools }: { runner: RunnerView; pool
                   </Button>
                 )}
                 {refused?.pool === p.pool.id && (
-                  <p role="alert" className="col-span-2 rounded-lg border border-danger bg-danger-subtle p-2.5 text-body text-foreground">
+                  <Notice tone="danger" compact role="alert" className="col-span-2">
                     {refused.text}
-                  </p>
+                  </Notice>
                 )}
               </li>
             );

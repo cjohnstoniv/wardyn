@@ -29,6 +29,10 @@ vi.mock("../../../lib/api/people", () => ({
     removeSSHKeys: (...a: unknown[]) => removeKeysMock(...a),
   },
 }));
+// The sign-out confirm reads the service identities the person sponsors; these tests sponsor none.
+vi.mock("../../../lib/api/service-identities", () => ({
+  serviceIdentities: { listSponsoredBy: () => Promise.resolve([]) },
+}));
 vi.mock("../../../lib/api/credentials", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../lib/api/credentials")>()),
   credentials: { erase: (...a: unknown[]) => eraseMock(...a) },

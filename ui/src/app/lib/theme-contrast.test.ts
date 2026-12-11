@@ -219,6 +219,13 @@ describe("light-theme WCAG AA contrast", () => {
   // measured false for danger (4.10:1 on the bg, 3.59:1 on subtle-over-card).
   // Text sits on --background and on -subtle composited over --card; fills
   // (--danger + --danger-foreground) invert to dark text like dark --primary.
+  // Notice (full and compact) keeps every line, secondary ones included, in --foreground on its tone fill.
+  for (const t of ["info", "success", "warning", "danger"]) {
+    it(`--foreground text is >= 4.5:1 on the Notice fill --${t}-subtle`, () => {
+      expect(ratio(token("foreground"), subtleBg(t))).toBeGreaterThanOrEqual(4.5);
+    });
+  }
+
   describe("dark-theme WCAG AA contrast", () => {
     const darkStart = css.indexOf(".dark {");
     const dark = css.slice(darkStart, css.indexOf("\n}", darkStart));
@@ -258,6 +265,11 @@ describe("light-theme WCAG AA contrast", () => {
       it(`dark --${t} text is >= 4.5:1 on --background and on -subtle over --card`, () => {
         expect(ratio(dtoken(t), dtoken("background"))).toBeGreaterThanOrEqual(4.5);
         expect(ratio(dtoken(t), dsubtleOverCard(t))).toBeGreaterThanOrEqual(4.5);
+      });
+    }
+    for (const t of ["info", "success", "warning", "danger"]) {
+      it(`dark --foreground text is >= 4.5:1 on the Notice fill --${t}-subtle over --card`, () => {
+        expect(ratio(dtoken("foreground"), dsubtleOverCard(t))).toBeGreaterThanOrEqual(4.5);
       });
     }
     it("dark --violet text is >= 4.5:1 on --background and on --violet-subtle", () => {

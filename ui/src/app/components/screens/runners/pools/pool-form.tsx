@@ -24,6 +24,7 @@ import { PageHeader } from "../../../wardyn/page-header";
 import { Button } from "../../../ui/button";
 import { Checkbox } from "../../../ui/checkbox";
 import { Input } from "../../../ui/input";
+import { Notice } from "../../../wardyn/notice";
 import { Label } from "../../../ui/label";
 import {
   BARRIER_FIELDS,
@@ -171,15 +172,19 @@ export function PoolFormScreen({ scope }: { scope: "admin" | "mine" }) {
       <PoolPage mine={mine}>
         {loadFailed ? (
           <div className="space-y-3">
-            <div role="alert" className="rounded-lg border border-danger bg-danger-subtle p-3 text-body">
+            <Notice
+              tone="danger"
+              compact
+              role="alert"
+              actions={
+                <Button variant="outline" size="sm" type="button" className="h-7" onClick={() => void load()}>
+                  {POOL_FORM.RELOAD}
+                </Button>
+              }
+            >
               {POOLS.ERROR_BODY}
-            </div>
-            <div className="flex gap-2">
-              <Button variant="outline" size="sm" type="button" onClick={() => void load()}>
-                {POOL_FORM.RELOAD}
-              </Button>
-              {backButton}
-            </div>
+            </Notice>
+            <div className="flex gap-2">{backButton}</div>
           </div>
         ) : (
           <div role="status" aria-label={POOLS.LOADING}>
@@ -198,18 +203,28 @@ export function PoolFormScreen({ scope }: { scope: "admin" | "mine" }) {
       <div className="mb-3">{backButton}</div>
       <PageHeader title={title} description={<span className="block max-w-[68ch]">{POOL_FORM.LEDE}</span>} />
       {topError && (
-        <div role="alert" id="f-top" className="mb-3 rounded-lg border border-danger bg-danger-subtle p-3 text-body">
+        <Notice
+          tone="danger"
+          compact
+          role="alert"
+          id="f-top"
+          className="mb-3"
+          actions={
+            stale && (
+              <Button variant="outline" size="sm" type="button" className="h-7" onClick={() => void load()}>
+                {POOL_FORM.RELOAD}
+              </Button>
+            )
+          }
+        >
           {topError}
           {stale && (
             <>
               {" "}
-              <span className="text-muted-foreground">{POOL_FORM.STALE_HINT}</span>{" "}
-              <Button variant="outline" size="sm" type="button" onClick={() => void load()}>
-                {POOL_FORM.RELOAD}
-              </Button>
+              <span>{POOL_FORM.STALE_HINT}</span>
             </>
           )}
-        </div>
+        </Notice>
       )}
       <form noValidate onSubmit={(e) => void submit(e)} className="max-w-[760px] space-y-4">
         <Field label={POOL_FORM.NAME} htmlFor="f-name" required hint={mine ? POOL_FORM.NAME_HINT_MINE : POOL_FORM.NAME_HINT_ORG}>

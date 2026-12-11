@@ -77,6 +77,14 @@ func TestInvitationAndServiceIdentityMethods_RequestShape(t *testing.T) {
 				}
 				return err
 			}, "GET", "/api/v1/service-identities", "offset=2", ""},
+		{"ListServiceIdentitiesSponsoredBy", 200, `[{"name":"ci-nightly","state":"active"}]`,
+			func(c *client.Client) error {
+				got, _, err := c.ListServiceIdentitiesSponsoredBy(context.Background(), "dana@corp.example", client.ListOpts{Limit: 5})
+				if err == nil && (len(got) != 1 || got[0].Name != "ci-nightly") {
+					t.Errorf("ListServiceIdentitiesSponsoredBy = %+v", got)
+				}
+				return err
+			}, "GET", "/api/v1/service-identities", "sponsor=dana%40corp.example&limit=5", ""},
 		{"GetServiceIdentity", 200, `{"name":"ci nightly"}`,
 			func(c *client.Client) error {
 				_, err := c.GetServiceIdentity(context.Background(), "ci nightly")

@@ -50,6 +50,10 @@ func TestNewSpellingsAreReachable_InvitationsAndServiceIdentities(t *testing.T) 
 			"PATCH", "/api/v1/service-identities/ci-nightly", "", `{"sponsor_cap":false}`, "ci-nightly", ""},
 		{"list", []string{"service-identity", "list"}, 200, []types.ServiceIdentity{si},
 			"GET", "/api/v1/service-identities", "", "", "ci-nightly", ""},
+		{"list sponsor", []string{"service-identity", "list", "--sponsor", "alice@corp.example"}, 200, []types.ServiceIdentity{si},
+			"GET", "/api/v1/service-identities", "sponsor=alice%40corp.example", "", "ci-nightly", ""},
+		{"session revoke sessions-only", []string{"session", "revoke", "--sessions-only", "--sub", "alice"}, 204, nil,
+			"POST", "/api/v1/sessions/revoke", "", `{"sub":"alice","sessions_only":true}`, "alice", ""},
 		{"get", []string{"service-identity", "get", "ci-nightly"}, 200, si,
 			"GET", "/api/v1/service-identities/ci-nightly", "", "", "alice", ""},
 		{"update suspend", []string{"service-identity", "update", "ci-nightly", "--suspend"}, 200, si,
@@ -112,6 +116,8 @@ func TestNewSpellingsAreReachable_InvitationsAndServiceIdentitiesRefuseBeforeSen
 		{[]string{"service-identity", "token", "revoke", "ci", "not-a-uuid"}, "invalid token id"},
 		{[]string{"service-identity", "update", "ci"}, "name what to change"},
 		{[]string{"service-identity", "update", "ci", "--suspend", "--resume"}, "not both"},
+		{[]string{"session", "revoke", "--sessions-only", "--all"}, "--sessions-only goes with --sub"},
+		{[]string{"session", "revoke", "--sessions-only"}, "--sessions-only goes with --sub"},
 	} {
 		if err := execCmd(t, tc.args...); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("wardyn %s = %v, want an error containing %q", strings.Join(tc.args, " "), err, tc.want)

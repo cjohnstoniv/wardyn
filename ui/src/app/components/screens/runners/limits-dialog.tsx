@@ -16,6 +16,7 @@ import { getErrorMessage } from "../../../lib/format";
 import type { RunnerAmounts, RunnerLimits } from "../../../lib/types/runners";
 import { LIMITS_DIALOG, POOL_FORM, RES, RUNNER_V6 } from "../../wardyn/copy/runner-pools";
 import { RUNNER } from "../../wardyn/copy/runners";
+import { Notice } from "../../wardyn/notice";
 import { Button } from "../../ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../ui/dialog";
 import { Input } from "../../ui/input";
@@ -270,17 +271,21 @@ export function LimitsDialog({
             </p>
           )}
           {top && (
-            <p role="alert" className="rounded-lg border border-danger bg-danger-subtle p-2.5 text-body text-foreground">
-              {top}
-              {stale && onReload && (
-                <>
-                  {" "}
-                  <Button variant="outline" size="sm" type="button" disabled={busy} onClick={() => void reload()}>
+            <Notice
+              tone="danger"
+              compact
+              role="alert"
+              actions={
+                stale &&
+                onReload && (
+                  <Button variant="outline" size="sm" type="button" className="h-7" disabled={busy} onClick={() => void reload()}>
                     {POOL_FORM.RELOAD}
                   </Button>
-                </>
-              )}
-            </p>
+                )
+              }
+            >
+              {top}
+            </Notice>
           )}
           <div className="space-y-1.5">
             <div className="flex items-center gap-1 text-sm font-medium">

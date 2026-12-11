@@ -263,3 +263,14 @@ func drivePlacedLegacyMsg(name string) string {
 func drivePlacedOffMsg(name string) string {
 	return fmt.Sprintf("drive: %q is kept on an organisation runner, and drives kept on organisation runners are off — an admin turns them on again (features.org_runner_drives), or removes the drive's place", name)
 }
+
+// targetsOn is the targets that are runner, none when runner is nil.
+func targetsOn(targets []poolTarget, runner *uuid.UUID) []poolTarget {
+	var out []poolTarget
+	for _, t := range targets {
+		if runner != nil && t.runnerID != nil && *t.runnerID == *runner {
+			out = append(out, t)
+		}
+	}
+	return out
+}

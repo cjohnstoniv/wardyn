@@ -97,6 +97,15 @@ func (c *Client) ListServiceIdentitiesPage(ctx context.Context, opts ...ListOpts
 	return identities, hdr.Get("X-Wardyn-Truncated") == "true", err
 }
 
+// ListServiceIdentitiesSponsoredBy is ListServiceIdentitiesPage narrowed to the identities sponsor sponsors
+// (security tier). GET /api/v1/service-identities?sponsor=.
+func (c *Client) ListServiceIdentitiesSponsoredBy(ctx context.Context, sponsor string, opts ...ListOpts) (identities []ServiceIdentity, truncated bool, err error) {
+	var hdr http.Header
+	path := appendListOpts("/api/v1/service-identities?"+url.Values{"sponsor": {sponsor}}.Encode(), opts)
+	err = c.do(ctx, http.MethodGet, path, nil, &identities, &hdr)
+	return identities, hdr.Get("X-Wardyn-Truncated") == "true", err
+}
+
 // GetServiceIdentity reads one service identity (security tier). GET /api/v1/service-identities/{name}.
 func (c *Client) GetServiceIdentity(ctx context.Context, name string) (ServiceIdentity, error) {
 	var out ServiceIdentity

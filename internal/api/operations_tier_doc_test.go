@@ -111,6 +111,7 @@ var docTierRows = []struct{ route, token string }{
 	// them. Now that it has, they move here keyed on the row's own token.
 	{"GET /api/v1/site-config", "the operator-topology READS"},
 	{"GET /api/v1/sources", "the operator-topology READS"},
+	{"GET /api/v1/site-config/local-mcp-usage", "`GET /site-config/local-mcp-usage`"},
 	{"GET /api/v1/sources/{id}", "the operator-topology READS"},
 	{"GET /metrics", "`GET /metrics`"},
 	{"GET /api/v1/components", "the organisation's components"},

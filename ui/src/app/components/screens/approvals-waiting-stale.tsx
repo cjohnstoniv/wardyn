@@ -5,6 +5,7 @@
 
 import * as React from "react";
 import { DECIDERS_INBOX } from "../wardyn/copy/deciders-inbox";
+import { Notice } from "../wardyn/notice";
 
 // useWaitingReads is the state of the Waiting on you reads: their numbering, whether the server cut the list, and
 // whether the list on screen is stale, meaning a read failed and no read issued after it has landed since, so the
@@ -37,8 +38,8 @@ export function useWaitingReads() {
 // Over the Waiting cards while the list is stale.
 export function WaitingStaleNote() {
   return (
-    <div role="status" className="mb-4 flex items-center gap-2 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2 text-xs text-warning">
+    <Notice tone="warning" compact live className="mb-4">
       {DECIDERS_INBOX.UNAVAILABLE}
-    </div>
+    </Notice>
   );
 }

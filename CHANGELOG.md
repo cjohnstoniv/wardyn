@@ -13,6 +13,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Added
 
+- Saving the Local MCP servers setting as Off asks first. It says how many templates and components hold an MCP server that starts from a command and will be refused, from the new admin-only `GET /api/v1/site-config/local-mcp-usage`.
+- **Sign out everywhere** in the People drawer lists the service identities the person sponsors, with an unticked box, "Also suspend these services". Ticked, it signs the person out and then suspends each service with the existing suspend: its tokens are refused, its runs end, waiting ones included, and an admin resumes it later with `wardyn service-identity update <name> --resume`. Left unticked, the sign-out is what it was. `GET /api/v1/service-identities` takes `?sponsor=`, `wardyn service-identity list` takes `--sponsor`, and `wardyn session revoke` takes `--sessions-only` for the sign-out that leaves the person's API tokens and SSH keys.
 - `GET /api/v1/audit` and `GET /api/v1/audit/export` take `cp_contact=lost`, which lists only the rows a proxy reported while it had lost contact with the control plane (egress decisions, DNS queries, Git transfers, call ends, scan bypasses). Any other value is `400` `audit_invalid_cp_contact`.
 - A macOS sandbox's MDM device certificate check can be required and narrowed. With `mdm_device_cert_required` on (`PUT /api/v1/runners/settings`), a macOS sandbox is refused at placement and at token renewal while no MDM device CA is set, rather than placed unchecked. `mdm_device_cert_match` passes only certificates that meet every part it sets: client auth listed, and a subject O or OU in its list. Both are off by default.
 - An organisation with more than one MDM CA issuing device certificates lists each CA's CRL: `PUT /api/v1/runners/settings` takes `mdm_device_crl_urls`, up to 7 more CRL URLs beside `mdm_device_crl_url`. Each list is matched to its CA by its signature, and a Mac's certificate is checked against its own issuer's list. Before, only one CRL was read, so a Mac with a certificate from a second CA in the bundle was refused. (#4116)
@@ -40,6 +42,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Changed
 
+- The console labels the default Local MCP servers choice "Enforced (default)" instead of "On (default)". The stored value is still `on`.
+- The refusal a workload launch meets when its namespace binding no longer carries authority now says that, when the service identity is suspended, an admin can resume it and the binding works again.
 - The 0.10 line is end-of-life: it gets no further fixes, security fixes included, and the nightly scan of published images no longer covers it. Upgrade to 0.11.2 or later.
 - `wardynd -gen-age-key`, `wardynd -rotate-age-key` and a local-mode boot without `WARDYN_AGE_KEY` now mint a hybrid post-quantum age key (`AGE-SECRET-KEY-PQ-1…`, ML-KEM-768 with X25519). An X25519 key (`AGE-SECRET-KEY-1…`) is still read, so nothing changes for a deployment that keeps one; rotate it with `wardynd -rotate-age-key` to move to a hybrid key. A release before 0.12 cannot read a hybrid key, so rolling back after the rotation needs the dump and `.bak` key file from before it ([The secret store's age key](docs/POST-QUANTUM.md#the-secret-stores-age-key)). Any key minted on 0.12 is hybrid, on a new install or for a new `WARDYN_PLATFORM_KEY_FILE`. No earlier release starts on one, `WARDYN_ALLOW_UNKNOWN_MIGRATIONS` or not.
 - Dependency updates: `filippo.io/age` 1.4.0.
@@ -53,6 +57,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - agent-full now keeps cargo's registry and installed binaries under `/home/agent/.cargo`.
 - Extra containers that share the agent's sandbox are now also refused where the run's governance profile, the owner's walls, the run's own policy or the organisation's chosen default set a recording level above off. Set an extra's `network` to `proxied` to run it in its own pod behind the run's proxy, where its HTTP requests are in the run's egress audit.
 - New Run now says beside Callable from outside the run that a background run (Keep it running) has no browser access, so the switch must be on to reach that port (#3788).
+- The console's notices come in a compact size for a sentence or two inside a dialog, form, list row or pane, with a tone glyph, a border of one strength for every tone and the words in the foreground colour. The Record pane's session notices, the token claim warning, the pool and limits load errors, the stale Waiting note, the providers save notices and the support-ended strip now use it (#3071).
 
 ### Fixed
 
