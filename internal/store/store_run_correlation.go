@@ -26,3 +26,17 @@ func RunCorrelationID(ctx context.Context, pool *pgxpool.Pool, runID uuid.UUID) 
 	}
 	return id, true, nil
 }
+
+// RunAuditRefs reads what the audit sinks stamp from a run's row: its correlation_id and the client and environment
+// its launcher declared. found is false for a run the table does not hold; a value is "" when the run has none.
+func RunAuditRefs(ctx context.Context, pool *pgxpool.Pool, runID uuid.UUID) (correlationID, client, environment string, found bool, err error) {
+	err = pool.QueryRow(ctx, `SELECT correlation_id, client, environment FROM agent_runs WHERE id = $1`, runID).
+		Scan(&correlationID, &client, &environment)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return "", "", "", false, nil
+	case err != nil:
+		return "", "", "", false, fmt.Errorf("store: read run audit refs: %w", err)
+	}
+	return correlationID, client, environment, true, nil
+}

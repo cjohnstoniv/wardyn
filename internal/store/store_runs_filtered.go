@@ -48,6 +48,9 @@ type RunFilter struct {
 	ServiceOnly bool
 	// Workspace exact-matches COALESCE(NULLIF(repo,''), workspace_path).
 	Workspace string
+	// Client and Environment exact-match what the run's launcher declared; empty = no filter.
+	Client      string
+	Environment string
 	// Query ILIKE-searches title/task/repo/created_by. Raw — the store
 	// escapes '%', '_' and '\' itself.
 	Query string
@@ -180,6 +183,12 @@ func baseWhere(f RunFilter, nonTerminal string, args *[]any) string {
 	}
 	if f.Workspace != "" {
 		clauses = append(clauses, "COALESCE(NULLIF(repo,''), workspace_path) = "+bindArg(args, f.Workspace))
+	}
+	if f.Client != "" {
+		clauses = append(clauses, "client = "+bindArg(args, f.Client))
+	}
+	if f.Environment != "" {
+		clauses = append(clauses, "environment = "+bindArg(args, f.Environment))
 	}
 	if f.Query != "" {
 		p := bindArg(args, escapeLikePattern(f.Query))
