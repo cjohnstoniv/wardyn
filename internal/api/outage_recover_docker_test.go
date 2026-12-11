@@ -428,7 +428,9 @@ func ordSleepUntil(at time.Time) { time.Sleep(time.Until(at)) }
 // GET over the agent's busybox nc so the status line and the body both come back, and returns the status (0 when
 // nothing answered) and the body. It ends with parent.
 func ordFetch(parent context.Context, agent, port string) (int, string) {
-	script := fmt.Sprintf(`printf 'GET http://%[1]s:%[2]s/ HTTP/1.1\r\nHost: %[1]s:%[2]s\r\nConnection: close\r\n\r\n' | nc -w 10 wardyn-proxy %[3]d`,
+	// stdin is held open past the answer: nc half-closes its write side at stdin's end, and a Go server cancels a
+	// request whose client half-closed, so a bare printf made the proxy answer 502 "context canceled".
+	script := fmt.Sprintf(`{ printf 'GET http://%[1]s:%[2]s/ HTTP/1.1\r\nHost: %[1]s:%[2]s\r\nConnection: close\r\n\r\n'; sleep 12; } | nc -w 10 wardyn-proxy %[3]d`,
 		ordAllowedHost, port, runner.ProxyListenPort)
 	// The 40 s per-try bound is derived from the caller's context, so a walk's deadline cuts the probe short.
 	ctx, cancel := context.WithTimeout(parent, 40*time.Second)
