@@ -1186,6 +1186,27 @@ commands are the ones in "Back them up" and "Restore them", and in
 - A server older than 0.11.2 answers `400` to `stage` or `client_secret_valid_until` and does not know the promote and discard routes. Retry once every server is upgraded.
 - An older server's plain write leaves the replaced secret's dates and staged listing behind. Write the secret again from an upgraded server.
 
+### Authenticating a service grant with a key (private_key_jwt)
+
+A service grant can prove its identity to the identity provider with a signed client assertion instead of a client secret. Wardyn makes an RSA key for each grant and never shows the private half.
+
+1. Set `client_auth` to `private_key_jwt` and `client_assertion_audience` on the grant.
+2. Send `POST /api/v1/model-providers/{id}/service-grant/key` with `alg` (`PS256` for Microsoft Entra ID, whose documentation asks for it; `RS256` where the authority supports only that) and the destination fields.
+3. Register the answer's `certificate_pem` with the authority (Entra ID: Certificates & secrets > Upload certificate), or its `jwks`.
+4. Retire the old client secret.
+
+- **The audience** is the authority's issuer identifier (RFC 10070). Microsoft Entra ID's documentation uses the token endpoint URL.
+- **`client_assertion_typ`**: leave it unset to send `typ: JWT`. Set `client-authentication+jwt` where the authority wants RFC 10070's explicit type.
+- **The assertion**: `iss` and `sub` are the client id. It lives 120 seconds, and its `jti` is new on every request. Keep wardynd's clock in sync.
+- Register a grant's certificate with one authority only.
+- **Rotation**: stage a key (`POST .../service-grant/key` with `"stage": true`), register its certificate, promote it with `POST .../service-grant/secret/promote`, then remove the old certificate at the authority. `DELETE .../service-grant/secret/staged` discards a staged key.
+- The certificate's end date drives `expiry` and the setup warning. Wardyn keeps signing after it, and the authority may refuse.
+- **Switching from a secret**: token requests fail until the key is generated and registered, and running runs on the provider are refused their next token, as with any grant change. For no gap, add a second provider with the key grant and move agents to it.
+- **Upgrade and rollback**:
+  - While an older server is connected, the `private_key_jwt` method and the key route answer `503`.
+  - Before running an older server, switch every key grant back to a client secret, or remove it.
+  - An older server sends nothing for a key grant, and drops `client_assertion_audience` and `client_assertion_typ` when it saves settings.
+
 ### A service grant's token request: timing, recording and limits
 
 A model provider's service grant asks its identity provider for a token. These are the bounds an operator can rely on, and what each one leaves out. The bounds come from the design and the code; they are not measured times.

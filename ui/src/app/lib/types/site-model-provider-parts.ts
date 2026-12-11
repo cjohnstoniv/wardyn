@@ -52,8 +52,12 @@ export interface ProviderServiceGrant {
   client_id: string;
   scope?: string;
   audience?: string;
-  // client_secret_basic (also absent) or client_secret_post.
-  client_auth?: "client_secret_basic" | "client_secret_post" | (string & {});
+  // client_secret_basic (also absent), client_secret_post, or private_key_jwt (a signed client assertion; its key comes from the key route).
+  client_auth?: "client_secret_basic" | "client_secret_post" | "private_key_jwt" | (string & {});
+  // private_key_jwt only: the assertion's aud, normally the authority's issuer identifier.
+  client_assertion_audience?: string;
+  // private_key_jwt only: the assertion's typ header; absent sends JWT.
+  client_assertion_typ?: "JWT" | "client-authentication+jwt" | (string & {});
   // The service principals (service:<name>) that may use the grant.
   service_identities: string[];
 }
