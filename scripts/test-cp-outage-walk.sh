@@ -64,4 +64,24 @@ if until_true 1 slow >/dev/null; then fail "until_true 1 slow: a probe that ende
 got="$(until_true 3 true)"
 case "$got" in 0 | 1) ;; *) fail "until_true 3 true: want 0 or 1, got '$got'" ;; esac
 
+# t_recovered: an unattended server run that rode the outage out unmarked passes; one kept as lost fails on its missing
+# run.token.recover row, its lost_reason and its run.lost row. BACK is 148 s ago, so a missing row is judged in 2 s.
+eval "$(sed -n '/^recover_row() {/p; /^t_recovered() {/,/^}/p' "$ROOT/scripts/cp-outage-walk.sh")"
+declare -F t_recovered >/dev/null || fail "scripts/cp-outage-walk.sh has no t_recovered"
+audit_n() { case "$1" in *run.token.recover*) echo "$RECOVER_N" ;; *run.lost*) echo "$LOST_N" ;; *) echo 0 ;; esac; }
+run_field() { case "$2" in .state) echo RUNNING ;; .lost_reason) echo "$LOST_REASON" ;; esac; }
+running() { true; }
+psql1() { echo run.lost; }
+verdicts() { (pass() { echo pass; }; fail() { echo FAIL; }; t_recovered T r 1000 "$(($(date +%s) - 148))") | sort | uniq -c | tr -s ' ' | tr '\n' ';'; }
+got="$(RECOVER_N=1 LOST_N=0 LOST_REASON='' verdicts)"
+[ "$got" = " 4 pass;" ] || fail "t_recovered on a run that recovered unmarked: want 4 passes, got '$got'"
+got="$(RECOVER_N=0 LOST_N=1 LOST_REASON=outage verdicts)"
+[ "$got" = " 3 FAIL; 1 pass;" ] || fail "t_recovered on a run kept as lost: want 3 fails and 1 pass, got '$got'"
+
+# compose_setup exports a persistent WARDYN_AGE_KEY before it brings the organisation up: under compose's ephemeral
+# default, wardynd refuses to start again once it holds secrets, and T6 and T4 restart it.
+awk '/^compose_setup\(\) \{/ { f = 1 } f && /^  export WARDYN_AGE_KEY$/ { k = NR } f && /^  org_up / { u = NR }
+  f && /^}/ { exit } END { exit !(k && u && k < u) }' "$ROOT/scripts/cp-outage-walk.sh" \
+  || fail "compose_setup does not export WARDYN_AGE_KEY before org_up"
+
 echo "PASS: scripts/test-cp-outage-walk.sh"
