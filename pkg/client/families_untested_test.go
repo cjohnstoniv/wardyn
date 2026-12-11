@@ -151,6 +151,28 @@ func TestUntestedClientMethods_Table(t *testing.T) {
 			},
 		},
 		{
+			name: "RevokeSessionsOnly",
+			handle: func(t *testing.T) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != http.MethodPost || r.URL.Path != "/api/v1/sessions/revoke" {
+						t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+					}
+					checkAuth(t, r)
+					var body map[string]any
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					if body["sub"] != "user@example.com" || body["sessions_only"] != true || len(body) != 2 {
+						t.Errorf("unexpected body: %v", body)
+					}
+					w.WriteHeader(http.StatusNoContent)
+				}
+			},
+			call: func(t *testing.T, c *client.Client) {
+				if err := c.RevokeSessionsOnly(context.Background(), "user@example.com"); err != nil {
+					t.Fatalf("RevokeSessionsOnly: %v", err)
+				}
+			},
+		},
+		{
 			name: "ScanWorkspace",
 			handle: func(t *testing.T) http.HandlerFunc {
 				return func(w http.ResponseWriter, r *http.Request) {

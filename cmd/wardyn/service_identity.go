@@ -75,11 +75,19 @@ func serviceIdentityCreateCmd(client clientFn) *cobra.Command {
 
 func serviceIdentityListCmd(client clientFn) *cobra.Command {
 	var limit, offset int
+	var sponsor string
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use: "list", Short: "List service identities with their state", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			rows, truncated, err := client().ListServiceIdentitiesPage(cmd.Context(), listPageOptsAt(limit, offset)...)
+			var rows []sdk.ServiceIdentity
+			var truncated bool
+			var err error
+			if sponsor != "" {
+				rows, truncated, err = client().ListServiceIdentitiesSponsoredBy(cmd.Context(), sponsor, listPageOptsAt(limit, offset)...)
+			} else {
+				rows, truncated, err = client().ListServiceIdentitiesPage(cmd.Context(), listPageOptsAt(limit, offset)...)
+			}
 			if err != nil {
 				return err
 			}
@@ -93,6 +101,7 @@ func serviceIdentityListCmd(client clientFn) *cobra.Command {
 			return printServiceIdentities(cmd.OutOrStdout(), rows)
 		},
 	}
+	cmd.Flags().StringVar(&sponsor, "sponsor", "", "only the identities this person sponsors (their principal, as `wardyn session revoke --sub` takes it)")
 	cmd.Flags().IntVar(&limit, "limit", 0, "max rows (0 = server default page)")
 	cmd.Flags().IntVar(&offset, "offset", 0, "skip this many rows")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit raw JSON")

@@ -49,7 +49,8 @@ const (
 )
 
 const workloadBindingInactiveMsg = "The namespace binding no longer carries authority: its service identity is suspended or retired, " +
-	"its sponsor changed since the binding was made, or the sponsor's access was revoked. Bind the namespace again."
+	"its sponsor changed since the binding was made, or the sponsor's access was revoked. " +
+	"If the identity is suspended, an admin can resume it and the binding works again; otherwise, bind the namespace again."
 
 const workloadBindingGoneMsg = "No namespace binding binds this workload's namespace, on its pool, to its service identity any more. " +
 	"Bind the namespace again."
