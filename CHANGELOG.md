@@ -40,6 +40,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Changed
 
+- The 0.10 line is end-of-life: it gets no further fixes, security fixes included, and the nightly scan of published images no longer covers it. Upgrade to 0.11.2 or later.
 - A security admin's read of `GET /drives` now carries `placement_eligible`, `alt_runner_id` and `home_runner_id` on each drive. `alt_backend`, `alt_host_root` and `mounts_from` stay a super admin's, like `host_root`.
 - When the organisation sets an MDM device CA, a running macOS sandbox's Mac is checked again at each renewal of the run's token. A certificate revoked or expired since the sandbox started stops its token renewals, so it ends when its lease lapses; while the check cannot be made, the renewal is retried and no token is given. Before, a later revocation did not reach a running sandbox. (#4116)
 - `docs/operations/workloads.md` no longer says Wardyn never takes over a pod it did not create; see the governed-namespace exception ([Adopted pods](docs/operations/kubernetes-adopted-pods.md)).

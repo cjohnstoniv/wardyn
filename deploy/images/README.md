@@ -364,6 +364,7 @@ You do not have to satisfy the full contract by hand. Two paths exist:
   - Pass a `image` on `POST /api/v1/runs` (the New Run wizard's *Custom sandbox image (advanced)* field) — any OCI base.
   - Wardyn WRAPS it with the trusted finalize stage (`FROM <your image>` + `COPY` the runner tools onto PATH + `ENTRYPOINT []`), so the recorder, git-brokering, verify, and the no-ENTRYPOINT rule are satisfied for you.
   - A per-run `agent-run --selftest` runs before the task and fails the run closed if the image can't meet the contract, so a broken image surfaces honestly instead of hanging.
+  - A warn-only interactive run with no task on a person's own runner does not run the selftest, so a broken image gives no warning there. Its `run.selftest` audit row says so: `ran` is `false` and `detail` is `not run: interactive`.
   - Requires wardynd built with `-tags docker` and `WARDYN_ENVBUILD_TOOLS_DIR` set (the `-envbuild` path).
 
 What the wrap does NOT add — your base must still provide:

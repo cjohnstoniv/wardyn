@@ -3375,7 +3375,8 @@ jobs:
       matrix:
         name: [agent-base, agent-codex-cli, agent-aws-sso, agent-vscode, agent-novnc]
         # line: the Nth newest minor line with a published release, so each line still patched is scanned.
-        line: [1, 2]
+        # 0.10 is end-of-life, so only the newest line (0.11) is scanned; add 2 back while an older line still gets patches.
+        line: [1]
     steps:
       - name: Pull Docker Hub images through mirror.gcr.io (Docker Hub 429s)
         run: |
@@ -3895,13 +3896,11 @@ jobs:
   # Postgres is frozen for 70 minutes under two interactive runs. One recovers its token; the other, whose proxy pod is
   # deleted at minute 40, is kept with no network and then revived.
   #
-  # NEVER RUN BEFORE on a hosted runner: NOTIFY_EXEMPT (scripts/test-repo-guards.sh), kept out of
-  # notify-new-lanes' needs and release.yml's watched= until two scheduled runs in a row are green.
-  # `if: inputs.scope != 'candidate'` keeps train-gate's candidate dispatch from running it.
+  # WATCHED: in notify-new-lanes' needs and release.yml's watched=, and run under scope=candidate (guard 18). Promoted
+  # after four green hosted runs of about 112 to 117 minutes each (47671935003, 48141903250, 48418031602, 48676933584).
   # timeout-minutes: set from the walk's estimated 110 minutes plus the builds and the cluster until it is measured,
   # then tightened to twice the measured maximum.
   kind-server-outage-walk:
-    if: inputs.scope != 'candidate'
     runs-on: ubuntu-26.04
     timeout-minutes: 180
     env:
@@ -4305,7 +4304,7 @@ jobs:
           if-no-files-found: error
 
   notify-new-lanes:
-    needs: [task-e2e-live, ssh-e2e-live, test-drive, ci-mode-dogfood, docker-tagged-live, byoi-e2e-live, ui-sandbox-e2e-live, proxy-image, agent-images, agent-ro-digests, readonly-conformance, buildx-smoke, agent-claude-code-native, buildx-smoke-ui-sandbox, buildx-smoke-ui-sandbox-signin, kind-sso-walk, kek-conformance, fuzz, gvisor-cc2-live, kind-sso-ado-walk, compose-sso-roles, daemon-proxy-secret-kind, provider-subscription-docker-pg, managed-settings-drift, runner-compat-walk, kind-survival-walk, k6-kind-conformance, k6-workload-e2e, kind-acceptance-walks, hybrid-walk, kind-upgrade-walk, ssh-editors-live, ai-gateway-kind, kind-node-restart, kind-agent-sandbox-keep-walk, released-agent-base-run, cp-outage-kind, kind-tetragon-enforce-qual]
+    needs: [task-e2e-live, ssh-e2e-live, test-drive, ci-mode-dogfood, docker-tagged-live, byoi-e2e-live, ui-sandbox-e2e-live, proxy-image, agent-images, agent-ro-digests, readonly-conformance, buildx-smoke, agent-claude-code-native, buildx-smoke-ui-sandbox, buildx-smoke-ui-sandbox-signin, kind-sso-walk, kek-conformance, fuzz, gvisor-cc2-live, kind-sso-ado-walk, compose-sso-roles, daemon-proxy-secret-kind, provider-subscription-docker-pg, managed-settings-drift, runner-compat-walk, kind-survival-walk, k6-kind-conformance, k6-workload-e2e, kind-acceptance-walks, hybrid-walk, kind-upgrade-walk, ssh-editors-live, ai-gateway-kind, kind-node-restart, kind-agent-sandbox-keep-walk, released-agent-base-run, cp-outage-kind, kind-tetragon-enforce-qual, kind-server-outage-walk]
     # main only: a workflow_dispatch on any other branch must not post to the main-health issue.
     if: failure() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04

@@ -3334,6 +3334,15 @@ The residuals an operator should plan for:
   - So `deny_paths: ["Makefile"]` on a GitLab PAT refuses every push to a repo that has a Makefile.
   - See "What the rules see, and what they do not" in [docs/POLICIES.md](POLICIES.md#push_rules--pushrulesspec).
 
+### How the proxy caches DNS answers
+
+- The run's proxy keeps each host's answer from its last successful lookup for a flat 30 seconds, whatever the record's TTL. The resolver the proxy uses does not report record TTLs, so a record that changes sooner is not seen until the 30 seconds end.
+- Every use of an answer, cached or fresh, goes through the same [IP guard](../threatmodel/THREAT-MODEL.md#42-the-unconditional-ip-guard-and-its-two-admin-authored-exceptions), so the cache saves the lookup and never admits an address the guard refuses.
+- A failed or empty lookup is never kept.
+- When a dial tries every address of a host and none opens, the proxy drops that host's answer and the next request looks it up again. It keeps the answer when the sandbox cancelled or disconnected or its own deadline ran out, and when an earlier address failed but a later one opened. A dead address can then be tried again for up to 30 seconds.
+- The cache holds at most 4096 hosts. Past that it is emptied and starts again.
+- One lookup is bounded at 10 seconds. The proxy's start-up lookup of the control-plane host has the same bound and is not cached; if it fails or times out, the proxy starts without that exclusion and refuses the internal-host lift and the redirect trust for an exact literal IP for every address (see Internal hosts, below).
+
 ### Internal hosts
 
 - The proxy's unconditional private/loopback/link-local/metadata/CGNAT/NAT64 [IP guard](../threatmodel/THREAT-MODEL.md#42-the-unconditional-ip-guard-and-its-two-admin-authored-exceptions) (`isBlockedIP`/`VetHost`, [`internal/egress/proxy/policy.go`](../internal/egress/proxy/policy.go)) denies a literal or resolved private-range address *regardless of policy* — the SSRF/ DNS-rebinding defense L2 exists for.
@@ -4382,6 +4391,8 @@ Moved, with the sections that followed it here, to [secrets-and-keys.md](operati
 ## Upgrades
 
 The steps a single release needs are in [CHANGELOG.md](../CHANGELOG.md), under that release's "Before you upgrade".
+
+The 0.10 line is end-of-life and gets no further fixes, security fixes included. Upgrade a 0.10 install to 0.11.2 or later.
 
 > [!IMPORTANT]
 > **Upgrading to 0.9 removes three compatibility behaviours.**
