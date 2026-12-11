@@ -267,6 +267,8 @@ docker exec -i wardyn-postgres psql -U wardyn -d wardyn \
 
 Save the block below to a file and run it with `sh`, so your interactive shell does not change any of its characters.
 
+`age-keygen` 1.3 or later reads a hybrid key; an older one prints `could not check`. The refusal's own error also prints the fingerprint.
+
 ```sh
 staged=~/.wardyn/age.key.new   # the path the refusal names
 if pub=$(age-keygen -y "$staged") && [ -n "$pub" ] &&

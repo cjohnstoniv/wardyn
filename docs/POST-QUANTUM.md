@@ -32,6 +32,7 @@ Defaults shown: a standard build that can sign ML-DSA, `egress.tls.post_quantum:
 - **Earlier checkpoints.** A checkpoint written before hybrid signing, or by a FIPS replica, carries an Ed25519 signature only.
 - **Backups.** A database backup taken before the Azure move stays RSA-wrapped.
 - **An older age key.** A deployment that keeps the X25519 age key an earlier release minted keeps a classical key until it rotates (see [The secret store's age key](#the-secret-stores-age-key)).
+- **Backups and keys carried across a rotation.** A backup taken under an X25519 age key stays wrapped under that key. Rotation rewraps each data key and per-person key and does not replace them, or the boot keys, so what such a backup holds, those keys included, is only as strong as that X25519 key.
 
 ## The secret store's age key
 
@@ -39,9 +40,10 @@ Defaults shown: a standard build that can sign ML-DSA, `egress.tls.post_quantum:
 - An X25519 key (`AGE-SECRET-KEY-1…`), the only kind releases before 0.12 minted, is still read. Every row sealed under it opens as before.
 - The age key encrypts no value. Each row's data key is wrapped with AES-256-GCM under a key derived from the age key's secret text with HKDF-SHA256. The row names that key by a hash of the public form.
 - The recovery manifest records the full public form (`age_recipient`): a classical X25519 public key for an older key, an ML-KEM-768 and X25519 public key for a hybrid one.
-- To move to a hybrid key, rotate on this release: `wardynd -rotate-age-key <key-file>` ([Rotating the age key](operations/secrets-and-keys.md#rotating-the-age-key)). It mints a hybrid key and rewraps every row in one transaction.
+- To move to a hybrid key, rotate on this release: `wardynd -rotate-age-key <key-file>` ([Rotating the age key](operations/secrets-and-keys.md#rotating-the-age-key)). It mints a hybrid key and rewraps every row in one transaction. It does not change `WARDYN_PLATFORM_KEY_FILE`'s key: the boot keys stay under it, and this release has no rotation for that key, so an X25519 platform key stays classical.
+- Any key minted on 0.12 is hybrid, on a new install or for a new `WARDYN_PLATFORM_KEY_FILE`. No earlier release starts on one, `WARDYN_ALLOW_UNKNOWN_MIGRATIONS` or not.
 - Rolling back: a release before 0.12 cannot parse a hybrid key, so it refuses to start and reads nothing. Going back means the Postgres dump and the `.bak` key file from before the rotation, as for any rotation.
-- Several replicas read the one key their Secret holds. No serving replica mints a key, so they never disagree on it.
+- Several replicas read the one key their Secret holds. No replica given a key mints one. A replica started with no `WARDYN_AGE_KEY` mints a throwaway key of its own, which the chart refuses on a persistent database.
 - Under `GODEBUG=fips140=on`, the `-fips` image's default, a hybrid key works. Under `fips140=only` neither kind can be used, since both contain X25519: use a key service.
 
 ## Not visible to Wardyn
