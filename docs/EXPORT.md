@@ -40,7 +40,7 @@
 
 | use | component |
 |---|---|
-| Secret store key | `filippo.io/age` with `filippo.io/hpke`: generates and parses the key (ML-KEM-768 with X25519, or X25519 from earlier releases); it encrypts no value and feeds the HKDF below; age decryption (X25519, ChaCha20-Poly1305) only for rows written by 0.7.x or earlier |
+| Secret store key | `filippo.io/age` with `filippo.io/hpke`: generates and parses the key (ML-KEM-768 with X25519, or X25519 from earlier releases). It encrypts no value and feeds the HKDF below. Age decryption (X25519, ChaCha20-Poly1305) only for rows written by 0.7.x or earlier |
 | Transport security | Go standard library `crypto/tls` (TLS 1.2/1.3), including its hybrid key exchanges (ML-KEM with X25519 or an ECDH curve) |
 | Egress-proxy TLS interception | `crypto/x509` — the proxy mints a local CA and leaf certificates for hosts it is configured to inspect |
 | SSH gateway | `golang.org/x/crypto/ssh` |
