@@ -13,14 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
-- On Kubernetes, the NetworkPolicy canary of a confinement class pinned to a RuntimeClass (CC2, CC3) now runs at
-  250m CPU and 256 MiB, requests equal to limits, instead of the general canary's 50m and 32 MiB. A runtime that
-  sizes its VM from the pod's limits, such as AKS Pod Sandboxing's `kata-vm-isolation`, could not create a sandbox
-  that small. So from 0.11.2 the canary never started there and withdrew CC3 at every check, and with it every run
-  whose CC2 floor only CC3 met. When a canary pod does not start in time, the reason now quotes the cluster's
-  `FailedCreatePodSandBox` message for it, and a class canary pod whose sandbox the cluster keeps failing to create
-  for a minute ends its check then, as "could not tell", instead of waiting out the 5 minutes. A class is still
-  offered only once its canary proves NetworkPolicy enforced on its own nodes. The general canary is unchanged.
+- **On Kubernetes, the NetworkPolicy canary of a confinement class pinned to a RuntimeClass (CC2, CC3) now runs at 250m CPU and 256 MiB, requests equal to limits, instead of the general canary's 50m and 32 MiB.** A runtime that sizes its VM from the pod's limits, such as AKS Pod Sandboxing's `kata-vm-isolation`, could not create a sandbox that small, so from 0.11.2 the canary never started there and withdrew CC3 at every check, and with it every run whose CC2 floor only CC3 met. When a canary pod does not start, the reason now quotes the cluster's `FailedCreatePodSandBox` message for it, and a class canary pod whose sandbox the cluster keeps failing to create for a minute ends its check then instead of waiting out the 5 minutes. A class is still offered only once its canary proves NetworkPolicy enforced on its own nodes. The general canary is unchanged.
 
 ## [0.11.2] — 2026-12-09
 

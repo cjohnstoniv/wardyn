@@ -179,8 +179,8 @@ A managed, multi-tenant cluster may apply an ambient default-deny as its baselin
 - The canary also runs for each class pinned to a RuntimeClass (CC2, CC3), under that RuntimeClass and its scheduling, so on the class's own nodes.
 - It starts right after boot, then re-runs every 10 minutes; each phase waits up to 5 minutes. A create of a class not yet checked waits for it.
 - A class not proven is withdrawn: it is not offered, and its creates are refused with the reason. The other classes keep starting.
-- A class's canary pod runs at 250m CPU and 256 MiB, requests equal to limits (the general canary: 50m and 32 MiB). A VM runtime that sizes its guest from the pod's limits, such as AKS's `kata-vm-isolation`, can then boot it. The cluster adds the RuntimeClass's overhead.
-- A class canary pod that never starts gets its `FailedCreatePodSandBox` message quoted in the refusal. If the cluster reports that failure for a minute with the pod still not running, the check ends then. It proves nothing, and the class stays withdrawn.
+- A class's canary pod runs at 250m CPU and 256 MiB, requests equal to limits (the general canary: 50m and 32 MiB). A VM runtime that sizes its guest from the pod's limits, such as AKS's `kata-vm-isolation`, then has room to boot it. The cluster adds the RuntimeClass's overhead, and the class's nodes need that much room at each check.
+- A class canary pod that never starts has the cluster's `FailedCreatePodSandBox` message quoted in the refusal when the cluster reported one. If that failure keeps recurring for a minute with the pod still not running, the check ends. It proves nothing: a first check leaves the class withdrawn; a re-check of a proven class costs one strike of three.
 - The setup checklist shows one `k8s_class_egress_containment:<class>` row per class.
 
 ### Re-checks after boot

@@ -20,7 +20,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 
@@ -529,71 +528,145 @@ func TestClassCanary_TimeoutNamesTheSandboxFailure(t *testing.T) {
 	}
 }
 
-// sandboxFailureScript scripts a class canary pod that never gets a sandbox: it stays in ContainerCreating, and the
-// cluster reports FailedCreatePodSandBox for it on every read of its events until clearAfter reads have been made
-// (0: never). The driver's clock steps 10s on each call, so the test's minutes pass in polls.
-type sandboxFailureScript struct {
-	lists    atomic.Int64
-	cleared  atomic.Bool
-	clock    atomic.Int64
-	uid      string
-	clearAft int64
+// sandboxScenario scripts a canary pod the cluster reports a sandbox failure for. The driver's clock is a fake that
+// moves step at each read of the pod, so the minutes pass in polls; at is how far it has moved from the test's start.
+type sandboxScenario struct {
+	step time.Duration
+	// event is the failure event's count and last time (an offset from the start) at at; fail makes the events read
+	// fail; none leaves the pod with no event.
+	event func(at time.Duration) (count int32, last time.Duration, fail, none bool)
+	// status is the pod's status at at; handled false leaves the pod to the class's script, which runs it to its end.
+	status func(at time.Duration) (st corev1.PodStatus, handled bool)
 }
 
-func installSandboxFailure(d *Driver, cs *fake.Clientset, clearAfter int64) *sandboxFailureScript {
-	f := &sandboxFailureScript{uid: "canary-uid-1", clearAft: clearAfter}
-	base := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
-	d.now = func() time.Time { return base.Add(time.Duration(f.clock.Add(10)) * time.Second) }
+type sandboxRun struct {
+	clock atomic.Int64 // ns since the start
+	lists atomic.Int64 // reads of the pod's events
+}
+
+const sandboxTestUID = "canary-uid-1"
+
+// pendingPod is a pod still in ContainerCreating, with ip as its pod IP ("" for none).
+func pendingPod(ip string) corev1.PodStatus {
+	return corev1.PodStatus{Phase: corev1.PodPending, PodIP: ip, ContainerStatuses: []corev1.ContainerStatus{{Name: canaryContainerName,
+		State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ContainerCreating"}}}}}
+}
+
+func runningPod() corev1.PodStatus {
+	return corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{Name: canaryContainerName,
+		State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}}
+}
+
+// installSandboxScenario puts sc on d and cs: the clock, the canary pods' UID and status, and the events. Install it
+// after installClassCanaryScript, which it falls through to.
+func installSandboxScenario(d *Driver, cs *fake.Clientset, sc sandboxScenario) *sandboxRun {
+	r := &sandboxRun{}
+	base := time.Now()
+	d.now = func() time.Time { return base.Add(time.Duration(r.clock.Load())) }
 	cs.PrependReactor("create", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
 		if p, ok := a.(clienttesting.CreateAction).GetObject().(*corev1.Pod); ok && strings.HasPrefix(p.Name, "wardyn-egress-canary-") {
-			p.UID = k8stypes.UID(f.uid) // the API server assigns one; the fake does not
+			p.UID = sandboxTestUID // the API server assigns one; the fake does not
 		}
 		return false, nil, nil
 	})
 	cs.PrependReactor("get", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
 		ga, ok := a.(clienttesting.GetAction)
-		if !ok || !strings.HasPrefix(ga.GetName(), "wardyn-egress-canary-") || f.cleared.Load() {
-			return false, nil, nil // once the failure clears, the class script runs the pod
+		if !ok || !strings.HasPrefix(ga.GetName(), "wardyn-egress-canary-") {
+			return false, nil, nil
 		}
-		return true, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: ga.GetName(), Namespace: a.GetNamespace()},
-			Status: corev1.PodStatus{Phase: corev1.PodPending, ContainerStatuses: []corev1.ContainerStatus{{Name: canaryContainerName,
-				State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ContainerCreating"}}}}}}, nil
+		st, handled := sc.status(time.Duration(r.clock.Add(int64(sc.step))))
+		if !handled {
+			return false, nil, nil
+		}
+		return true, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: ga.GetName(), Namespace: a.GetNamespace(), UID: sandboxTestUID}, Status: st}, nil
 	})
 	cs.PrependReactor("list", "events", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		r.lists.Add(1)
 		name, _ := a.(clienttesting.ListAction).GetListRestrictions().Fields.RequiresExactMatch("involvedObject.name")
-		if f.clearAft > 0 && f.lists.Add(1) > f.clearAft {
-			f.cleared.Store(true)
+		count, last, fail, none := sc.event(time.Duration(r.clock.Load()))
+		if fail {
+			return true, nil, errors.New("test: events unavailable")
+		}
+		if none {
 			return true, &corev1.EventList{}, nil
 		}
-		return true, &corev1.EventList{Items: []corev1.Event{sandboxEvent(name, f.uid, "failed to create shim task: create container timeout", metav1.Now())}}, nil
+		e := sandboxEvent(name, sandboxTestUID, "failed to create shim task: create container timeout", metav1.NewTime(base.Add(last)))
+		e.Count = count
+		return true, &corev1.EventList{Items: []corev1.Event{e}}, nil
 	})
-	return f
+	return r
 }
 
-// TestClassCanary_SandboxFailureThatPersistsEndsTheWaitEarly: while a class canary pod waits to start, a
-// FailedCreatePodSandBox the cluster keeps reporting for a minute with the pod still not running ends the phase at
-// once, indeterminate, quoting the message, instead of running out the five minutes. The class is withdrawn as for
-// any check that proved nothing.
-func TestClassCanary_SandboxFailureThatPersistsEndsTheWaitEarly(t *testing.T) {
-	old := classCanaryWaitTimeout
-	classCanaryWaitTimeout = 20 * time.Second // a failure to end early shows as the timeout, in seconds
-	defer func() { classCanaryWaitTimeout = old }()
-	ctx := context.Background()
+// advancing is an event whose count rises with the clock, every 10 seconds, until stopAt (0: never).
+func advancing(stopAt time.Duration) func(time.Duration) (int32, time.Duration, bool, bool) {
+	return func(at time.Duration) (int32, time.Duration, bool, bool) {
+		if stopAt > 0 && at > stopAt {
+			at = stopAt
+		}
+		return int32(at/(10*time.Second)) + 1, at, false, false
+	}
+}
+
+// endsAt is a status that holds the pod in ContainerCreating (with ip) until at, then leaves it to the class's script.
+func endsAt(end time.Duration, ip string) func(time.Duration) (corev1.PodStatus, bool) {
+	return func(at time.Duration) (corev1.PodStatus, bool) {
+		if at >= end {
+			return corev1.PodStatus{}, false
+		}
+		return pendingPod(ip), true
+	}
+}
+
+// checkSandboxScenario runs one class check of CC3 under sc and returns the driver; the class script runs the pod once sc leaves it.
+func checkSandboxScenario(t *testing.T, sc sandboxScenario) (*Driver, *sandboxRun) {
+	t.Helper()
 	d, cs := newTestDriver(t, Config{ConfinementRuntimes: map[types.ConfinementClass]string{types.CC3: "kata-vm-isolation"}})
 	mustCreateRuntimeClass(t, cs, "kata-vm-isolation", "kata")
 	d.classNetPol.Store(nil)
-	installSandboxFailure(d, cs, 0)
+	installClassCanaryScript(cs)
+	r := installSandboxScenario(d, cs, sc)
+	d.recheckClasses(context.Background(), true)
+	return d, r
+}
+
+// wantCC3Proven fails unless the check ended with CC3's canary proving enforcement: nothing ended its wait early.
+func wantCC3Proven(t *testing.T, d *Driver) {
+	t.Helper()
+	cls, err := d.Classes(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsClass(cls.Classes, types.CC3) {
+		t.Errorf("Classes = %v, want CC3 offered: its wait must not have ended early", cls.Classes)
+	}
+	if got := classCheckOf(t, cls.ClassNetworkPolicyChecks, types.CC3); got.Verdict != runner.NetPolEnforced {
+		t.Errorf("CC3 check = %+v, want enforced", got)
+	}
+}
+
+// TestClassCanary_SandboxFailureThatRecursEndsTheWaitEarly: while a class canary pod waits to start, a
+// FailedCreatePodSandBox the cluster keeps reporting (its count rising at each read) for a minute with the pod still
+// not running ends the phase at once, indeterminate, quoting the message, not after the five minutes. The class is
+// withdrawn as for any check that proved nothing.
+func TestClassCanary_SandboxFailureThatRecursEndsTheWaitEarly(t *testing.T) {
+	old := classCanaryWaitTimeout
+	classCanaryWaitTimeout = 20 * time.Second // a failure to end early shows as the timeout, in seconds
+	defer func() { classCanaryWaitTimeout = old }()
+	d, cs := newTestDriver(t, Config{ConfinementRuntimes: map[types.ConfinementClass]string{types.CC3: "kata-vm-isolation"}})
+	mustCreateRuntimeClass(t, cs, "kata-vm-isolation", "kata")
+	d.classNetPol.Store(nil)
+	installSandboxScenario(d, cs, sandboxScenario{step: 10 * time.Second, event: advancing(0), status: endsAt(time.Hour, "")})
 
 	start := time.Now()
-	d.recheckClasses(ctx, true)
+	d.recheckClasses(context.Background(), true)
 	if took := time.Since(start); took > 10*time.Second {
 		t.Errorf("the check took %s: the wait ran on to its timeout instead of ending early", took)
 	}
-	err := d.classNetPolRefusal(ctx, testNamespace, types.CC3)
+	err := d.classNetPolRefusal(context.Background(), testNamespace, types.CC3)
 	if !errors.Is(err, errNetPolNotProven) {
 		t.Fatalf("classNetPolRefusal(CC3) = %v, want errNetPolNotProven", err)
 	}
-	for _, want := range []string{`FailedCreatePodSandBox for it for 1m0s`, `"failed to create shim task: create container timeout"`, "phase A"} {
+	for _, want := range []string{"keeps reporting FailedCreatePodSandBox", `"failed to create shim task: create container timeout"`, "phase A"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("CC3 refusal %q does not contain %q", err, want)
 		}
@@ -601,7 +674,7 @@ func TestClassCanary_SandboxFailureThatPersistsEndsTheWaitEarly(t *testing.T) {
 	if strings.Contains(err.Error(), "timed out") {
 		t.Errorf("CC3 refusal %q ended by the timeout, not early", err)
 	}
-	cls, err := d.Classes(ctx)
+	cls, err := d.Classes(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -610,28 +683,71 @@ func TestClassCanary_SandboxFailureThatPersistsEndsTheWaitEarly(t *testing.T) {
 	}
 }
 
-// TestClassCanary_SandboxFailureThatClearsDoesNotEndTheWait: the same failure reported for 40 seconds and then gone
-// (the kubelet's retry made the sandbox) ends nothing: the pod goes on to run and the class is proven.
-func TestClassCanary_SandboxFailureThatClearsDoesNotEndTheWait(t *testing.T) {
-	ctx := context.Background()
-	d, cs := newTestDriver(t, Config{ConfinementRuntimes: map[types.ConfinementClass]string{types.CC3: "kata-vm-isolation"}})
-	mustCreateRuntimeClass(t, cs, "kata-vm-isolation", "kata")
-	d.classNetPol.Store(nil)
-	installClassCanaryScript(cs)
-	f := installSandboxFailure(d, cs, 5)
+// TestClassCanary_SandboxFailureThatDoesNotRecurDoesNotEndTheWait: each reset of the early end leaves the wait to run
+// on to the pod's start. Without the reset the wait would end at about 70 seconds, before the pod starts, so the
+// class is proven only if nothing ended the wait.
+func TestClassCanary_SandboxFailureThatDoesNotRecurDoesNotEndTheWait(t *testing.T) {
+	sec := func(n int) time.Duration { return time.Duration(n) * time.Second }
+	for _, tc := range []struct {
+		name string
+		sc   sandboxScenario
+	}{
+		{"a static event, the pod Running after 90 seconds", sandboxScenario{step: sec(10),
+			event: func(time.Duration) (int32, time.Duration, bool, bool) { return 3, 0, false, false },
+			status: func(at time.Duration) (corev1.PodStatus, bool) {
+				switch {
+				case at < sec(90):
+					return pendingPod(""), true
+				case at < sec(100):
+					return runningPod(), true
+				}
+				return corev1.PodStatus{}, false
+			}}},
+		{"an event that advances and then stops for more than 30 seconds", sandboxScenario{step: sec(10), event: advancing(sec(30)), status: endsAt(sec(150), "")}},
+		{"a pod IP appearing", sandboxScenario{step: sec(10), event: advancing(0), status: func(at time.Duration) (corev1.PodStatus, bool) {
+			ip := ""
+			if at >= sec(40) {
+				ip = "10.0.0.7"
+			}
+			return endsAt(sec(150), ip)(at)
+		}}},
+		{"one failed read of the events", sandboxScenario{step: sec(10), status: endsAt(sec(100), ""),
+			event: func(at time.Duration) (int32, time.Duration, bool, bool) {
+				count, last, _, _ := advancing(0)(at)
+				return count, last, at == sec(40), false
+			}}},
+		{"an event that is gone for one read", sandboxScenario{step: sec(10), status: endsAt(sec(100), ""),
+			event: func(at time.Duration) (int32, time.Duration, bool, bool) {
+				count, last, _, _ := advancing(0)(at)
+				return count, last, false, at == sec(40)
+			}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, _ := checkSandboxScenario(t, tc.sc)
+			wantCC3Proven(t, d)
+		})
+	}
+}
 
-	d.recheckClasses(ctx, true)
-	if !f.cleared.Load() {
-		t.Fatal("the failure never cleared: the pod was not held until then")
+// TestClassCanary_SandboxFailureDoesNotEndTheGeneralCanary: the general canary has no class to withdraw and never
+// reads the pod's events, whatever they say.
+func TestClassCanary_SandboxFailureDoesNotEndTheGeneralCanary(t *testing.T) {
+	d, cs := newTestDriver(t, Config{})
+	r := installSandboxScenario(d, cs, sandboxScenario{step: 10 * time.Second, event: advancing(0), status: endsAt(150*time.Second, "")})
+	verdict, err := d.runEgressCanary(context.Background(), testNamespace)
+	if err != nil || verdict != canaryEnforced {
+		t.Fatalf("runEgressCanary = %v, %v; want enforced: a stuck general canary is left to its own timeout", verdict, err)
 	}
-	cls, err := d.Classes(ctx)
-	if err != nil {
-		t.Fatal(err)
+	if n := r.lists.Load(); n != 0 {
+		t.Errorf("%d reads of the pod's events, want 0", n)
 	}
-	if !containsClass(cls.Classes, types.CC3) {
-		t.Errorf("Classes = %v, want CC3 offered: a failure that cleared before a minute must not end the wait", cls.Classes)
-	}
-	if got := classCheckOf(t, cls.ClassNetworkPolicyChecks, types.CC3); got.Verdict != runner.NetPolEnforced {
-		t.Errorf("CC3 check = %+v, want enforced", got)
+}
+
+// TestClassCanary_SandboxFailureEventsAreReadAtMostEveryFiveSeconds: with the clock moving a second at each poll, a
+// pod held for 20 seconds has its events read at seconds 1, 6, 11 and 16, not at each poll.
+func TestClassCanary_SandboxFailureEventsAreReadAtMostEveryFiveSeconds(t *testing.T) {
+	_, r := checkSandboxScenario(t, sandboxScenario{step: time.Second, event: advancing(0), status: endsAt(20*time.Second, "")})
+	if n := r.lists.Load(); n != 4 {
+		t.Errorf("%d reads of the pod's events in 20 seconds of polls at one-second steps, want 4", n)
 	}
 }
