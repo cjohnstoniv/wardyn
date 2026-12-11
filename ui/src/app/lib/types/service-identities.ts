@@ -34,6 +34,12 @@ export interface Invitation {
 /** Where a service identity stands. `sponsor_inactive` is derived from the sponsor's session at read. */
 export type ServiceIdentityState = "active" | "suspended" | "retired" | "sponsor_inactive";
 
+/** internal/types ServiceSponsorship: a co-sponsor of a service identity and when they became one. */
+export interface ServiceSponsorship {
+  sponsor: string;
+  since: string;
+}
+
 /** internal/types ServiceIdentity: GET /me/service-identities lists the ones the caller sponsors. */
 export interface ServiceIdentity {
   name: string;
@@ -45,6 +51,10 @@ export interface ServiceIdentity {
   /** An identity controller: its tokens only suspend, resume and retire other service identities. */
   controller?: boolean;
   prewrapped_prefix?: string;
+  /** When the sponsor became the sponsor, when that is later than `sponsor_since`: a co-sponsor who took over. */
+  primary_since?: string;
+  /** The people who sponsor the identity beside `sponsor`, longest-standing first. */
+  co_sponsors?: ServiceSponsorship[];
   created_by: string;
   created_at: string;
   suspended_at?: string;
@@ -83,6 +93,9 @@ export interface ApiToken {
   expires_at?: string;
   /** The admin who minted it for its owner; absent when the owner minted it. */
   minted_by?: string;
+  /** The sponsor a service identity's token was made under; absent on any other token and on one an earlier release made. */
+  sponsor?: string;
+  sponsor_since?: string;
   disposition?: TokenDisposition;
   /** The service identity an admin linked this token to; set with `disposition` on a token that was moved. */
   service_identity?: string;

@@ -1529,6 +1529,7 @@ These are emitted by background sweepers, not request handlers — `ActorType` i
 
 - The service name is not personal data, so a service row's `actor` stays `service:<name>`.
 - `full` also stores `data.sponsor` as `subject:<uuid>`, by the same rule as the actor: on every row that carries it, and as `sponsor`, `sponsor_from` and `sponsor_to` on `service_identity.*` rows.
+- It stores `data.sponsor_blocking`, the sponsor whose sponsor cap refused a capped service's request, as `subject:<uuid>`, by the same rule as the `sponsor`, on every row that carries it.
 - It stores `data.target` of `invitation.*` rows the same way.
 - It stores `data.sub_unverified` of `session.revoke.hold` rows the same way.
 - A sponsor always has an identity row, so it always seals. An invitation target with no identity row keeps their name.
