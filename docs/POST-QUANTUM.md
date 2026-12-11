@@ -31,6 +31,18 @@ Defaults shown: a standard build that can sign ML-DSA, `egress.tls.post_quantum:
 - **The SSH host key.** It is `ssh-ed25519`. Only the key exchange is hybrid.
 - **Earlier checkpoints.** A checkpoint written before hybrid signing, or by a FIPS replica, carries an Ed25519 signature only.
 - **Backups.** A database backup taken before the Azure move stays RSA-wrapped.
+- **An older age key.** A deployment that keeps the X25519 age key an earlier release minted keeps a classical key until it rotates (see [The secret store's age key](#the-secret-stores-age-key)).
+
+## The secret store's age key
+
+- `WARDYN_AGE_KEY` and `WARDYN_PLATFORM_KEY_FILE` each hold an age key. `wardynd -gen-age-key`, `wardynd -rotate-age-key` and a local-mode boot with no key mint a hybrid key: ML-KEM-768 with X25519, written `AGE-SECRET-KEY-PQ-1…`, its public form `age1pq1…`.
+- An X25519 key (`AGE-SECRET-KEY-1…`), the only kind releases before 0.12 minted, is still read. Every row sealed under it opens as before.
+- The age key encrypts no value. Each row's data key is wrapped with AES-256-GCM under a key derived from the age key's secret text with HKDF-SHA256. The row names that key by a hash of the public form.
+- The recovery manifest records the full public form (`age_recipient`): a classical X25519 public key for an older key, an ML-KEM-768 and X25519 public key for a hybrid one.
+- To move to a hybrid key, rotate on this release: `wardynd -rotate-age-key <key-file>` ([Rotating the age key](operations/secrets-and-keys.md#rotating-the-age-key)). It mints a hybrid key and rewraps every row in one transaction.
+- Rolling back: a release before 0.12 cannot parse a hybrid key, so it refuses to start and reads nothing. Going back means the Postgres dump and the `.bak` key file from before the rotation, as for any rotation.
+- Several replicas read the one key their Secret holds. No serving replica mints a key, so they never disagree on it.
+- Under `GODEBUG=fips140=on`, the `-fips` image's default, a hybrid key works. Under `fips140=only` neither kind can be used, since both contain X25519: use a key service.
 
 ## Not visible to Wardyn
 
