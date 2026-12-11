@@ -330,10 +330,10 @@ func (w *sandboxWatch) observe(at time.Time, f sandboxFailure, ok bool, readErr 
 //
 // With sandboxGrace > 0 it also ends early, as an error, when the cluster keeps reporting FailedCreatePodSandBox for
 // the pod (uid): first reported at least sandboxGrace ago by d.now, advanced at least twice since, and advanced last
-// within sandboxFailureFresh, with the pod still not Running and holding no pod IP (sandboxWatch). A runtime that
-// keeps failing to create the sandbox does not start the pod later. The pod Running, a pod IP, a read error, or a
-// report that stops advancing starts the count again, and events the kubelet stops updating leave the timeout to
-// end the wait. The wait only ends sooner: like the timeout it decides no verdict, since an event is no evidence.
+// within sandboxFailureFresh, with the pod still not Running and holding no pod IP (sandboxWatch). The check is then
+// reported indeterminate, and the next check retries. The pod Running, a pod IP, a read error, or a report that stops
+// advancing starts the count again, and events the kubelet stops updating leave the timeout to end the wait. The wait
+// only ends sooner: like the timeout it decides no verdict, since an event is no evidence.
 func (d *Driver) waitCanaryTerminal(ctx context.Context, ns, podName string, uid k8stypes.UID, timeout, sandboxGrace time.Duration) (reachedRunning bool, exitCode int32, err error) {
 	b := d.podBell(ns, podName)
 	defer b.stop()
@@ -383,7 +383,7 @@ func (d *Driver) waitCanaryTerminal(ctx context.Context, ns, podName string, uid
 			return false, nil
 		}
 		return false, fmt.Errorf("the canary pod could not start; the cluster keeps reporting FailedCreatePodSandBox for it (first seen %s ago, last %s ago) and the pod is not running, "+
-			"so the wait ended early: %s — the runtime would not create its sandbox: check the RuntimeClass's handler and overhead and its nodes' capacity",
+			"so the wait ended early: %s — the pod's sandbox was not created: check the RuntimeClass's handler and overhead and its nodes' capacity, or the pod network (CNI) setup on them",
 			at.Sub(watch.first).Round(time.Second), at.Sub(watch.lastAdvance).Round(time.Second), reason)
 	})
 	if pollErr != nil {

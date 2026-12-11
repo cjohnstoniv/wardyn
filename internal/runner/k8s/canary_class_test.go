@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 
@@ -729,10 +730,11 @@ func TestClassCanary_SandboxFailureThatDoesNotRecurDoesNotEndTheWait(t *testing.
 	}
 }
 
-// TestClassCanary_SandboxFailureDoesNotEndTheGeneralCanary: the general canary has no class to withdraw and never
-// reads the pod's events, whatever they say.
+// TestClassCanary_SandboxFailureDoesNotEndTheGeneralCanary: the general canary never ends its wait early, whatever
+// the events say, and does not read them while it waits (it reads them once after a timeout, which this wait is not).
 func TestClassCanary_SandboxFailureDoesNotEndTheGeneralCanary(t *testing.T) {
 	d, cs := newTestDriver(t, Config{})
+	installClassCanaryScript(cs)
 	r := installSandboxScenario(d, cs, sandboxScenario{step: 10 * time.Second, event: advancing(0), status: endsAt(150*time.Second, "")})
 	verdict, err := d.runEgressCanary(context.Background(), testNamespace)
 	if err != nil || verdict != canaryEnforced {
@@ -749,5 +751,98 @@ func TestClassCanary_SandboxFailureEventsAreReadAtMostEveryFiveSeconds(t *testin
 	_, r := checkSandboxScenario(t, sandboxScenario{step: time.Second, event: advancing(0), status: endsAt(20*time.Second, "")})
 	if n := r.lists.Load(); n != 4 {
 		t.Errorf("%d reads of the pod's events in 20 seconds of polls at one-second steps, want 4", n)
+	}
+}
+
+// TestClassCanary_SandboxFailureThatIsGoneAtTheLastReadDoesNotEndTheWait: the wait reads the events once more for the
+// message to quote. If that read finds none (the event was deleted in between), nothing ends and the count restarts.
+func TestClassCanary_SandboxFailureThatIsGoneAtTheLastReadDoesNotEndTheWait(t *testing.T) {
+	var reads atomic.Int64
+	// Reads 1-7 (10 s apart) end the wait at the seventh; the eighth is the read for the quote.
+	event := func(at time.Duration) (int32, time.Duration, bool, bool) {
+		count, last, _, _ := advancing(0)(at)
+		return count, last, false, reads.Add(1) == 8
+	}
+	d, _ := checkSandboxScenario(t, sandboxScenario{step: 10 * time.Second, event: event, status: endsAt(100*time.Second, "")})
+	if n := reads.Load(); n < 8 {
+		t.Fatalf("%d reads of the events, want at least 8: the wait never reached the read for the quote", n)
+	}
+	wantCC3Proven(t, d)
+}
+
+// TestSandboxWatch_Observe pins sandboxWatch's rule read by read: an advance is a later last time even at the same
+// count, and a failure that goes quiet for more than 30 seconds and then resumes counts from a new first sighting.
+func TestSandboxWatch_Observe(t *testing.T) {
+	base := time.Now()
+	sec := func(n int) time.Time { return base.Add(time.Duration(n) * time.Second) }
+	type read struct {
+		at    int
+		count int32
+		last  int // seconds after base
+		want  bool
+	}
+	for _, tc := range []struct {
+		name  string
+		reads []read
+	}{
+		{"the last time moves at a constant count", []read{
+			{0, 1, 0, false}, {20, 1, 20, false}, {40, 1, 40, false}, {50, 1, 40, false}, {60, 1, 60, true}}},
+		{"a failure that went quiet and resumed restarts from a new first sighting", []read{
+			{0, 1, 0, false}, {10, 2, 10, false}, {20, 3, 20, false},
+			{60, 3, 20, false}, // quiet for 40 s: starts over here
+			{70, 4, 70, false}, // without the restart: first seen 70 s ago, advanced three times, last 0 s ago
+			{80, 5, 80, false}, {90, 6, 90, false}, {100, 7, 100, false}, {110, 8, 110, false},
+			{120, 9, 120, true}}},
+		{"two advances are needed", []read{
+			{0, 1, 0, false}, {30, 2, 30, false}, {60, 2, 30, false}, {70, 2, 30, false}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var w sandboxWatch
+			for _, r := range tc.reads {
+				got := w.observe(sec(r.at), sandboxFailure{count: r.count, last: sec(r.last)}, true, nil, time.Minute)
+				if got != r.want {
+					t.Fatalf("read at %ds (count %d, last %ds) = %v, want %v", r.at, r.count, r.last, got, r.want)
+				}
+			}
+		})
+	}
+	t.Run("no event or a read error starts over", func(t *testing.T) {
+		var w sandboxWatch
+		w.observe(sec(0), sandboxFailure{count: 1, last: sec(0)}, true, nil, time.Minute)
+		w.observe(sec(10), sandboxFailure{count: 2, last: sec(10)}, true, nil, time.Minute)
+		if w.observe(sec(20), sandboxFailure{}, false, errors.New("test"), time.Minute); !w.first.IsZero() {
+			t.Errorf("a read error left %+v", w)
+		}
+	})
+}
+
+// TestNewestSandboxFailure: the newest event of the pod's UID wins; a series' count and last observation stand in for
+// the event's own; another pod's or UID's events and other reasons are not read.
+func TestNewestSandboxFailure(t *testing.T) {
+	d, cs := newTestDriver(t, Config{})
+	base := time.Now()
+	ev := func(name string, uid k8stypes.UID, reason string, count int32, at time.Time) *corev1.Event {
+		return &corev1.Event{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
+			InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: "p", UID: uid}, Reason: reason, Count: count, LastTimestamp: metav1.NewTime(at)}
+	}
+	older := ev("older", "u1", "FailedCreatePodSandBox", 9, base.Add(-time.Minute))
+	series := ev("series", "u1", "FailedCreatePodSandBox", 1, base.Add(-time.Hour)) // its own fields are older
+	series.Series = &corev1.EventSeries{Count: 5, LastObservedTime: metav1.NewMicroTime(base)}
+	for _, e := range []*corev1.Event{older, series,
+		ev("otheruid", "u2", "FailedCreatePodSandBox", 99, base.Add(time.Hour)),
+		ev("otherreason", "u1", "Pulling", 99, base.Add(time.Hour))} {
+		if _, err := cs.CoreV1().Events(testNamespace).Create(context.Background(), e, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, ok, err := d.newestSandboxFailure(context.Background(), testNamespace, "p", "u1")
+	if err != nil || !ok {
+		t.Fatalf("newestSandboxFailure = %+v, %v, %v; want an event", f, ok, err)
+	}
+	if f.count != 5 || !f.last.Equal(base) {
+		t.Errorf("newestSandboxFailure = %+v, want the series' count 5 and its last observation", f)
+	}
+	if _, ok, _ := d.newestSandboxFailure(context.Background(), testNamespace, "p", "u3"); ok {
+		t.Error("an event of another UID was read")
 	}
 }
