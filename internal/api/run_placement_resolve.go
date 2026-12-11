@@ -472,7 +472,12 @@ func (s *Server) offerKind(ctx context.Context, f placementInput, pool types.Run
 		requestDisk = f.req.Resources.DiskMiB
 	}
 	ask := types.RunnerAmounts{CPUMillis: int64(f.ask.CPUMillis), MemoryMiB: int64(f.ask.MemoryMiB), DiskMiB: int64(cmp.Or(requestDisk, f.policyDiskMiB))}
-	fit, _ := eligibleTargets(targets, demand)
+	// A full runner sizes the run too: the run waits for it at the size it takes there, so a run that would
+	// fit once a slot frees is never sized past every candidate's per-run limit and refused for that.
+	// runnerSource still prefers a runner with room.
+	sizing := demand
+	sizing.holdRunnerCapacity = false
+	fit, _ := eligibleTargets(targets, sizing)
 	// A promoted run's start is sized by the runner its promotion found room on, the size the promotion
 	// admitted it at, so the start and the promotion agree.
 	source := f.req.RunnerID

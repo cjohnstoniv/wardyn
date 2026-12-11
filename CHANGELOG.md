@@ -69,6 +69,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A revive of a macOS VM run is now refused by the control plane with `409` `revive_unsupported` (it was `502` `revive_substrate_unreadable`); an egress edit of such a run that falls back to a revive answers `409` `egress_edit_unsupported`.
 - A runner lease is no longer sent for a run that has already ended, whether on its first lease, a token renewal or from the replica holding the runner's session.
 - A unit admin's audit feed now refuses the `origin` and `exclude_dest_category` filters with `400` `audit_unit_data_filter`, since both read row data the unit view does not serve.
+- A run now waits for a full runner whose per-run limit is below the run's size, such as the 2-CPU default on a runner registered with the proposed 1 CPU per run, instead of being refused with `placement_capability` (#4743). It is cut to that runner's per-run limit, as it is when the runner has room.
 
 ## [0.11.2] — 2026-12-09
 
