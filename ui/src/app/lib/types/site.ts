@@ -250,8 +250,8 @@ export interface ComponentSettings {
 }
 
 // types.LocalMCPUsage — GET /site-config/local-mcp-usage: what turning Local MCP
-// servers off would refuse. Names are the first three organisation templates,
-// alphabetical; people's components are only counted.
+// servers off would refuse. templates.count is every scope; names are the first
+// three organisation templates, alphabetical. People's components are only counted.
 export interface LocalMcpUsage {
   templates: { count: number; names: string[] };
   org_components: number;

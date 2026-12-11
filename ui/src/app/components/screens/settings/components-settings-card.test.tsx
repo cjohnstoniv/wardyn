@@ -189,7 +189,7 @@ describe("Turn-off confirm", () => {
     await waitFor(() => expect(putSiteConfigMock).toHaveBeenCalledTimes(1));
   });
 
-  it("leaves the list out when nothing is affected, keeping the first and last sentences", async () => {
+  it("leaves the list out when nothing is affected, keeping the body and only the remote-servers sentence", async () => {
     const { save } = await clickSaveOff();
     await save(/^Off/);
     const dialog = await screen.findByRole("alertdialog");
@@ -197,7 +197,24 @@ describe("Turn-off confirm", () => {
     await waitFor(() => expect(within(dialog).queryByText("Counting what this affects…")).not.toBeInTheDocument());
     expect(within(dialog).queryByRole("list")).not.toBeInTheDocument();
     expect(within(dialog).getByText(C.LOCAL_MCP_OFF_BODY)).toBeInTheDocument();
+    expect(within(dialog).getByText(C.LOCAL_MCP_OFF_REMOTE_NOTE)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/is refused at launch/)).not.toBeInTheDocument();
+  });
+
+  it("keeps the each-is-refused sentence while counting and after a failed count", async () => {
+    usageMock.mockReturnValue(new Promise(() => undefined));
+    const { save } = await clickSaveOff();
+    await save(/^Off/);
+    const dialog = await screen.findByRole("alertdialog");
     expect(within(dialog).getByText(C.LOCAL_MCP_OFF_REFUSED_EACH)).toBeInTheDocument();
+  });
+
+  it("counts templates nobody may name as more", async () => {
+    usageMock.mockResolvedValue(usage(["Docs refresh"], 3, 0, 0));
+    const { save } = await clickSaveOff();
+    await save(/^Off/);
+    const dialog = await screen.findByRole("alertdialog");
+    expect(await within(dialog).findByText("3 templates: Docs refresh, and 2 more")).toBeInTheDocument();
   });
 
   it("shows a line only when its count is above 0, and the singular forms for one of each", async () => {
@@ -226,6 +243,7 @@ describe("Turn-off confirm", () => {
     expect(C.LOCAL_MCP_OFF_TEMPLATES(2, [long, "b"])).toBe(`2 templates: ${"A".repeat(40)}…, b`);
     expect(C.LOCAL_MCP_OFF_TEMPLATES(4, ["a", "b", "c", "d"])).toBe("4 templates: a, b, c, and 1 more");
     expect(C.LOCAL_MCP_OFF_TEMPLATES(1, ["A".repeat(40)])).toBe(`1 template: ${"A".repeat(40)}`);
+    expect(C.LOCAL_MCP_OFF_TEMPLATES(2, [])).toBe("2 templates");
   });
 });
 

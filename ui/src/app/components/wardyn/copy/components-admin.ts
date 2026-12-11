@@ -125,12 +125,13 @@ export const COMPONENTS_ADMIN = {
     "MCP servers that start from a command will be refused for new runs. Runs still waiting to start fail when they start. Runs already going keep their servers until they end; a revive of one is refused.",
   LOCAL_MCP_OFF_COUNTING: "Counting what this affects…",
   LOCAL_MCP_OFF_COUNT_FAILED: "Couldn't count what this affects.",
-  // "5 templates: A, B, C, and 2 more": at most three names, each cut at 40 characters.
+  // "5 templates: A, B, C, and 2 more": at most three names, each cut at 40 characters. The count covers every
+  // scope, so with fewer names than templates the rest are "more" (a person's or a group's is never named).
   LOCAL_MCP_OFF_TEMPLATES: (count: number, names: string[]): string => {
     const cut = (n: string) => (Array.from(n).length > 40 ? `${Array.from(n).slice(0, 40).join("")}…` : n);
     const shown = names.slice(0, 3).map(cut);
     const more = count - shown.length;
-    const list = more > 0 ? `${shown.join(", ")}, and ${more} more` : shown.join(", ");
+    const list = shown.length === 0 ? "" : more > 0 ? `${shown.join(", ")}, and ${more} more` : shown.join(", ");
     return `${count} ${count === 1 ? "template" : "templates"}${list ? `: ${list}` : ""}`;
   },
   LOCAL_MCP_OFF_ORG_COMPONENTS: (count: number): string => `${count} organisation ${count === 1 ? "component" : "components"}`,
@@ -138,6 +139,7 @@ export const COMPONENTS_ADMIN = {
     count === 1 ? "1 component a person defined themselves" : `${count} components people defined themselves`,
   LOCAL_MCP_OFF_REFUSED_EACH: "Each is refused at launch until its local MCP server is removed. Remote (HTTPS) servers are not affected.",
   LOCAL_MCP_OFF_REFUSED_ONE: "It is refused at launch until its local MCP server is removed. Remote (HTTPS) servers are not affected.",
+  LOCAL_MCP_OFF_REMOTE_NOTE: "Remote (HTTPS) servers are not affected.",
   LOCAL_MCP_OFF_CANCEL: "Cancel",
   LOCAL_MCP_OFF_CONFIRM: "Turn off",
   RESIDENT_LABEL: "Allow environment and file delivery",

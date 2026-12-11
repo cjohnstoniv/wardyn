@@ -49,6 +49,9 @@ export function LocalMcpOffConfirm({ open, onCancel, onConfirm }: { open: boolea
 
   const lines = count.state === "ready" ? linesOf(count.usage) : [];
   const items = count.state === "ready" ? count.usage.templates.count + count.usage.org_components + count.usage.personal_components : 0;
+  // Nothing counted: no "each is refused", only that remote servers are not affected.
+  const closing =
+    count.state === "ready" && items === 0 ? T.LOCAL_MCP_OFF_REMOTE_NOTE : items === 1 ? T.LOCAL_MCP_OFF_REFUSED_ONE : T.LOCAL_MCP_OFF_REFUSED_EACH;
   return (
     <AlertDialog open={open} onOpenChange={(o) => !o && onCancel()}>
       <AlertDialogContent className="sm:max-w-md">
@@ -66,7 +69,7 @@ export function LocalMcpOffConfirm({ open, onCancel, onConfirm }: { open: boolea
                   ))}
                 </ul>
               )}
-              <p>{items === 1 ? T.LOCAL_MCP_OFF_REFUSED_ONE : T.LOCAL_MCP_OFF_REFUSED_EACH}</p>
+              <p>{closing}</p>
             </div>
           </AlertDialogDescription>
         </AlertDialogHeader>

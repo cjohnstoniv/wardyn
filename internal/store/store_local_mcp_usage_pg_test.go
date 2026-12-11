@@ -17,9 +17,10 @@ import (
 )
 
 // TestPG_LocalMCPUsage: only a server that starts from a command counts, whether a
-// template holds it inline or through a saved component; only the organisation's
-// templates count, at their current revision, named alphabetically and at most
-// three; the organisation's and people's components are counted apart.
+// template holds it inline or through a saved component; templates of every scope
+// count, at their current revision, but only the organisation's are named,
+// alphabetically and at most three; the organisation's and people's components
+// are counted apart.
 func TestPG_LocalMCPUsage(t *testing.T) {
 	st, _ := templatesPG(t)
 	ctx := context.Background()
@@ -64,7 +65,9 @@ func TestPG_LocalMCPUsage(t *testing.T) {
 	template(org, "remote only", doc(types.ComponentRef{ID: &orgRemote.ID}, types.ComponentRef{Inline: &remote}))
 	template(org, "no components", map[string]any{"intent": map[string]any{"name": "x"}})
 	template(org, "odd shape", map[string]any{"intent": map[string]any{"components": "none"}})
-	template(types.TemplateOwner{Scope: types.TemplateScopePerson, Person: "alice"}, "alice's own", doc(inlineLocal))
+	// A person's template is counted and never named.
+	template(types.TemplateOwner{Scope: types.TemplateScopePerson, Person: "alice"}, "AAA alice's own", doc(inlineLocal))
+	template(types.TemplateOwner{Scope: types.TemplateScopePerson, Person: "alice"}, "alice's remote", doc(types.ComponentRef{Inline: &remote}))
 	// A template whose current revision dropped the server no longer counts.
 	dropped := template(org, "Dropped", doc(inlineLocal))
 	dropped.Document, dropped.UpdatedBy = json.RawMessage(`{"intent":{"components":[]}}`), "admin"
@@ -77,7 +80,7 @@ func TestPG_LocalMCPUsage(t *testing.T) {
 		t.Fatalf("LocalMCPUsage: %v", err)
 	}
 	want := types.LocalMCPUsage{
-		Templates:          types.LocalMCPUsageTemplates{Count: 4, Names: []string{"Alpha", "docs refresh", "Nightly triage"}},
+		Templates:          types.LocalMCPUsageTemplates{Count: 5, Names: []string{"Alpha", "docs refresh", "Nightly triage"}},
 		OrgComponents:      1,
 		PersonalComponents: 2,
 	}
