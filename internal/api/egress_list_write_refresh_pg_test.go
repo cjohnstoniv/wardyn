@@ -153,7 +153,7 @@ func (e *lsEnv) failNextPlan() {
 			e.t.Errorf("refresh = %v", err)
 		}
 	}
-	e.onNextFetch(func() { e.srv.cfg.Store = lsDryHookStore{PG: e.served, hook: &fail} })
+	e.onNextFetch(func() { e.srv.cfg.Store = overPG(lsDryHookStore{PG: e.served, hook: &fail}) })
 }
 
 // The same race, judged under the commit's lock: a refresh that fails lands after the write's or the approval's plan
@@ -223,7 +223,7 @@ func TestListSourceStampsTheFetchTime(t *testing.T) {
 			later := func() { clock = fetched.Add(time.Minute) }
 			e.onNextFetch(func() {
 				clock = fetched
-				e.srv.cfg.Store = lsDryHookStore{PG: e.served, hook: &later} // the next read is the plan's
+				e.srv.cfg.Store = overPG(lsDryHookStore{PG: e.served, hook: &later}) // the next read is the plan's
 			})
 			switch path {
 			case "write":

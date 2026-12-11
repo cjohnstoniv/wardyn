@@ -210,7 +210,7 @@ func slotsOfPool(t *testing.T, listBody []byte, poolID string) json.RawMessage {
 }
 
 // failingSlotCounts is a store whose slot count fails.
-type failingSlotCounts struct{ store.PG }
+type failingSlotCounts struct{ PG store.PG }
 
 func (failingSlotCounts) RunnerPoolSlotCounts(context.Context, []uuid.UUID) (map[uuid.UUID]store.PoolCounts, error) {
 	return nil, errors.New("slot count unavailable")
@@ -221,7 +221,7 @@ func (failingSlotCounts) RunnerPoolSlotCounts(context.Context, []uuid.UUID) (map
 func TestSlotCountFailureNeverRefusesTheAnswer(t *testing.T) {
 	e := newQueueEnv(t)
 	pool := e.bothTypesPool("Capped", 1)
-	e.srv.cfg.Store = failingSlotCounts{e.pg}
+	e.srv.cfg.Store = overPG(failingSlotCounts{e.pg})
 	pin := `"runner_pool_id":"` + pool.ID.String() + `"`
 
 	list, raw := e.list(nil, "")

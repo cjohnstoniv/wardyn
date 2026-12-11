@@ -19,7 +19,7 @@ import (
 // afterIdentityRead runs hook once, with the identity row the first read of id returned, before the caller
 // acts on it.
 type afterIdentityRead struct {
-	store.PG
+	PG   store.PG
 	mu   sync.Mutex
 	id   uuid.UUID
 	hook func(store.PrincipalIdentity)
@@ -43,7 +43,7 @@ func (s *afterIdentityRead) GetIdentity(ctx context.Context, id uuid.UUID) (stor
 // and kill, afterRunProbe right after a suspension tail's run probe (RunsInsertedAfter) answers, and
 // beforeAuditFinish right before the tail closes its scim.user.deactivate step.
 type pausedSuspension struct {
-	store.PG
+	PG                                           store.PG
 	mu                                           sync.Mutex
 	afterStep1, afterRunProbe, beforeAuditFinish func()
 }
@@ -182,7 +182,7 @@ func TestSCIMResumeLeavesWhatTheReactivatedPersonMade(t *testing.T) {
 			t.Error(err)
 		}
 	}}
-	n := e.node(purge, func(c *Config) { c.Store = reads })
+	n := e.node(purge, func(c *Config) { c.Store = overPG(reads) })
 	if err := n.srv.SweepSCIMPurge(ctx); err != nil {
 		t.Errorf("sweep = %v", err)
 	}
@@ -246,7 +246,7 @@ func TestSCIMFirstSuspensionLeavesWhatAReactivatedPersonMade(t *testing.T) {
 		afterTok, afterRaw = e.seedToken(purgeSub, purgeEmail)
 		afterKey = e.seedKey(purgeSub)
 	}}
-	n := e.node(func(c *Config) { c.Store = paused })
+	n := e.node(func(c *Config) { c.Store = overPG(paused) })
 	if w := e.patch(n, f.id, patchOf("false")); w.Code != http.StatusOK {
 		t.Fatalf("suspend = %d %s", w.Code, w.Body.String())
 	}
@@ -349,7 +349,7 @@ func TestSCIMEarlierSuspensionClosesNoStepOfALaterOne(t *testing.T) {
 			t.Errorf("the later suspension with a failing runner = %d %s, want 5xx", w.Code, w.Body.String())
 		}
 	}
-	n := e.node(func(c *Config) { c.Store = paused })
+	n := e.node(func(c *Config) { c.Store = overPG(paused) })
 	if w := e.patch(n, f.id, patchOf("false")); w.Code != http.StatusOK {
 		t.Fatalf("suspend = %d %s", w.Code, w.Body.String())
 	}
@@ -389,7 +389,7 @@ func TestSCIMEarlierSuspensionLeavesALaterOnesFailedKillAfterAnotherReactivation
 			t.Errorf("reactivate again = %d %s", w.Code, w.Body.String())
 		}
 	}
-	n := e.node(func(c *Config) { c.Store = paused })
+	n := e.node(func(c *Config) { c.Store = overPG(paused) })
 	if w := e.patch(n, f.id, patchOf("false")); w.Code != http.StatusOK {
 		t.Fatalf("suspend = %d %s", w.Code, w.Body.String())
 	}
@@ -447,7 +447,7 @@ func TestSCIMEarlierSuspensionLeavesAFailedKillAfterAnotherIdentitysSuspension(t
 			t.Errorf("reactivate again = %d %s", w.Code, w.Body.String())
 		}
 	}
-	n := e.node(func(c *Config) { c.Store = paused })
+	n := e.node(func(c *Config) { c.Store = overPG(paused) })
 	if w := e.patch(n, id, patchOf("false")); w.Code != http.StatusOK {
 		t.Fatalf("suspend = %d %s", w.Code, w.Body.String())
 	}
@@ -475,7 +475,7 @@ func TestSCIMEarlierSuspensionLeavesALaterOnesSweepAndKillStepsPending(t *testin
 	run := e.seedRun(purgeSub, types.RunRunning)
 	paused := &pausedSuspension{PG: e.st}
 	paused.afterStep1 = func() { e.suspendAgainStepOneOnly(f.id) }
-	n := e.node(func(c *Config) { c.Store = paused })
+	n := e.node(func(c *Config) { c.Store = overPG(paused) })
 	if w := e.patch(n, f.id, patchOf("false")); w.Code != http.StatusOK {
 		t.Fatalf("suspend = %d %s", w.Code, w.Body.String())
 	}
@@ -510,7 +510,7 @@ func TestSCIMEarlierSuspensionClosesNoAuditStepOfALaterOne(t *testing.T) {
 	f := e.seedPurgeSubject(purgeSub, purgeEmail, purgeOID)
 	paused := &pausedSuspension{PG: e.st}
 	paused.beforeAuditFinish = func() { e.suspendAgainStepOneOnly(f.id) }
-	n := e.node(func(c *Config) { c.Store = paused })
+	n := e.node(func(c *Config) { c.Store = overPG(paused) })
 	if w := e.patch(n, f.id, patchOf("false")); w.Code != http.StatusOK {
 		t.Fatalf("suspend = %d %s", w.Code, w.Body.String())
 	}
@@ -585,7 +585,7 @@ func TestSCIMResumeCutsAReactivatedPersonsFormCutJustBeforeTheDeactivation(t *te
 		}
 		mark, reacted = e.cutMark(purgeSub, purgeEmail), true
 	}}
-	n := e.node(func(c *Config) { c.Store = reads })
+	n := e.node(func(c *Config) { c.Store = overPG(reads) })
 	if err := n.srv.SweepSCIMPurge(ctx); err != nil {
 		t.Errorf("sweep = %v", err)
 	}

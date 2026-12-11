@@ -229,7 +229,7 @@ func TestPortalIssuersActivate_ReadsRollingSampleWithoutBlocking_PG(t *testing.T
 
 // flakySampleStore is the store whose session read fails while fail is set, as a database that cannot be asked.
 type flakySampleStore struct {
-	store.PG
+	PG   store.PG
 	fail *bool
 }
 
@@ -242,7 +242,7 @@ func (f flakySampleStore) UntaggedClientSessions(ctx context.Context) ([]types.C
 
 func (e *activateEnv) failReads() *bool {
 	failing := new(bool)
-	e.srv.cfg.Store = flakySampleStore{PG: e.st, fail: failing}
+	e.srv.cfg.Store = overPG(flakySampleStore{PG: e.st, fail: failing})
 	return failing
 }
 
