@@ -74,3 +74,6 @@ reason service_sponsor_cap_conflict
 reason assistant_scope
 reason service_image_prefix
 reason service_image_checks_busy
+reason identity_control_field
+reason identity_control_target
+reason identity_control_resume

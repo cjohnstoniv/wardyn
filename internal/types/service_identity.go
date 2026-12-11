@@ -28,6 +28,9 @@ type ServiceIdentity struct {
 	SponsorSince time.Time `json:"sponsor_since"`
 	UserType     string    `json:"user_type"`
 	SponsorCap   bool      `json:"sponsor_cap"`
+	// Controller marks an identity controller: its tokens may only suspend, resume and retire other service
+	// identities. It is set at create and never changes.
+	Controller bool `json:"controller,omitempty"`
 	// PrewrappedPrefix is the one registry prefix ("<host>/<path>/*") under which the identity may register a
 	// prewrapped image (POST /base-images), "" for none. Only the security tier sets it, and it reads as "" once the
 	// identity's sponsor changes after it was set (the store's read rule), whichever server made the change.

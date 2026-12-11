@@ -21,10 +21,12 @@ var (
 	ErrInboundFederationOff         = errors.New("store: inbound federation is off")
 	ErrInboundTrustExists           = errors.New("store: an inbound trust with that name, or with that issuer, audience and subject, exists")
 	ErrInboundTrustAudienceReserved = errors.New("store: the audience is a live portal's client id or audience")
-	ErrInboundTrustCap              = errors.New("store: the inbound trust holds the most live exchanged tokens")
-	ErrInboundTrustInvalid          = errors.New("store: an inbound trust field is out of its bounds")
-	ErrInboundTokenReplayed         = errors.New("store: the provider token was already exchanged")
-	ErrInboundTokenTooLong          = errors.New("store: an api_runs token lives no longer than fifteen minutes")
+	// ErrInboundTrustControllerIdentity is the refusal of a trust on an identity controller, which holds no inbound credential.
+	ErrInboundTrustControllerIdentity = errors.New("store: an identity controller holds no inbound trust")
+	ErrInboundTrustCap                = errors.New("store: the inbound trust holds the most live exchanged tokens")
+	ErrInboundTrustInvalid            = errors.New("store: an inbound trust field is out of its bounds")
+	ErrInboundTokenReplayed           = errors.New("store: the provider token was already exchanged")
+	ErrInboundTokenTooLong            = errors.New("store: an api_runs token lives no longer than fifteen minutes")
 )
 
 // InboundTrustStore holds inbound federation: the switch, the trusts, and the tokens exchanged under them.
@@ -210,6 +212,9 @@ func CreateInboundTrustQ(ctx context.Context, q Querier, t types.InboundTrust) (
 	}
 	if !si.Usable() {
 		return types.InboundTrust{}, "", ErrServiceIdentityInactive
+	}
+	if si.Controller {
+		return types.InboundTrust{}, "", ErrInboundTrustControllerIdentity
 	}
 	var reserved bool
 	if err = q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM delegates WHERE revoked_at IS NULL AND (idp_client_id = $1 OR audience = $1))`,
