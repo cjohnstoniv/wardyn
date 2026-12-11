@@ -77,3 +77,28 @@ func TestGitleaksAgeHybridKeyNearMisses(t *testing.T) {
 		}
 	}
 }
+
+// A rule belongs in wardynGitleaksTOML only while the vendored release lacks it: a gitleaks
+// upgrade that adds the same id would compile two rules under one id.
+func TestGitleaksWardynRulesAreNotInTheVendoredFile(t *testing.T) {
+	vendored, err := parseGitleaksTOML(gitleaksTOML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ours, err := parseGitleaksTOML(wardynGitleaksTOML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]bool{}
+	for _, r := range vendored.rules {
+		ids[r.id] = true
+	}
+	if len(ours.rules) == 0 {
+		t.Fatal("wardynGitleaksTOML parsed to no rules")
+	}
+	for _, r := range ours.rules {
+		if ids[r.id] {
+			t.Errorf("rule %q is now in the vendored gitleaks file; drop it from wardynGitleaksTOML", r.id)
+		}
+	}
+}

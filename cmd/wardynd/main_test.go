@@ -305,8 +305,10 @@ func TestDevScriptsMintAgeKeyInsteadOfCommittingOne(t *testing.T) {
 			t.Fatalf("read %s: %v", script, err)
 		}
 		body := string(b)
-		if i := strings.Index(body, "AGE-SECRET-KEY-1"); i >= 0 {
-			t.Errorf("%s hard-codes an age secret key at offset %d; mint one with `wardynd -gen-age-key` instead", script, i)
+		for _, prefix := range []string{"AGE-SECRET-KEY-1", "AGE-SECRET-KEY-PQ-1"} {
+			if i := strings.Index(body, prefix); i >= 0 {
+				t.Errorf("%s hard-codes an age secret key at offset %d; mint one with `wardynd -gen-age-key` instead", script, i)
+			}
 		}
 		if !strings.Contains(body, "-gen-age-key") {
 			t.Errorf("%s does not mint an age key via `wardynd -gen-age-key`", script)
