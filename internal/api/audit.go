@@ -115,7 +115,7 @@ func (s *Server) handleQueryAudit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	scope, unit, ok := s.auditScope(w, r, func() { writeJSON(w, http.StatusOK, []types.AuditEvent{}) })
-	if !ok || (unit != nil && !unitTargetFilterOK(w, filter)) {
+	if !ok || (unit != nil && (!unitTargetFilterOK(w, filter) || !unitDataFilterOK(w, filter))) {
 		return
 	}
 	if unit != nil && scope == nil {
