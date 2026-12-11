@@ -271,7 +271,7 @@ func TestRunEventsIssuerPortal_BlockedWriterCutWithin20s_PG(t *testing.T) {
 // flakyEventsStore is the env's Postgres store with the failures a test switches on: the person's identity that
 // cannot be read, and the run that is gone, cannot be read, or whose read hangs until ctx ends.
 type flakyEventsStore struct {
-	store.PG
+	PG                                                     store.PG
 	identityFails, runGone, runFails, runStall, grantFails *atomic.Bool
 }
 
@@ -331,7 +331,7 @@ func TestRunEventsIssuerPortal_PinChangeDuringDelayedSetupReleasesNoBacklog_PG(t
 		t.Run(tc.name, func(t *testing.T) {
 			e := newIssuerEventsEnv(t)
 			f := newFlakyEventsStore(e.st)
-			e.h.srv.cfg.Store = f
+			e.h.srv.cfg.Store = overPG(f)
 			e.h.srv.runEvents.emit(e.run.ID, client.RunEvent{Type: client.RunEventPulling, At: time.Now()}) // the backlog
 			e.h.srv.runEvents.onSetup = func() {
 				tc.during(e, f, t)
@@ -385,7 +385,7 @@ func TestRunEventsIssuerPortal_FirstRunLookupAnswers_PG(t *testing.T) {
 			setIssuerAdmit(t, bound)
 			f := newFlakyEventsStore(e.st)
 			tc.set(f)
-			e.h.srv.cfg.Store = f
+			e.h.srv.cfg.Store = overPG(f)
 			ts := httptest.NewServer(panicFails(t, e.h.srv.Handler()))
 			t.Cleanup(ts.Close)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -426,7 +426,7 @@ func TestRunEventsIssuerPortal_BlockedLookupStillEnds_PG(t *testing.T) {
 func TestRunEventsIssuerPortal_OpeningGrantReadOutage_PG(t *testing.T) {
 	e := newIssuerEventsEnv(t)
 	f := newFlakyEventsStore(e.st)
-	e.h.srv.cfg.Store = f
+	e.h.srv.cfg.Store = overPG(f)
 	e.h.srv.runEvents.emit(e.run.ID, client.RunEvent{Type: client.RunEventPulling, At: time.Now()}) // the backlog
 	e.h.srv.runEvents.onSetup = func() { f.grantFails.Store(true) }                                 // after the read gate
 	ts := httptest.NewServer(panicFails(t, e.h.srv.Handler()))

@@ -73,7 +73,7 @@ func kdKindsOf(targets ...poolTarget) map[types.Placement][]poolTarget {
 
 // kdRunnerStore answers GetRunner alone: any other read reaches PG's empty pool, so a test that makes one fails loudly.
 type kdRunnerStore struct {
-	store.PG
+	PG    store.PG
 	owner types.RunnerOwnerKind
 	err   error
 }
@@ -84,7 +84,7 @@ func (s kdRunnerStore) GetRunner(_ context.Context, id uuid.UUID) (types.Runner,
 
 // kdMembersStore answers a pool's members alone.
 type kdMembersStore struct {
-	store.PG
+	PG      store.PG
 	members []types.RunnerPoolMember
 	err     error
 }
@@ -214,11 +214,11 @@ func TestKeptDrive_PlacedDriveKindsValues(t *testing.T) {
 		{name: "the organisation's runner was filtered out", s: &Server{}, in: placementInput{drives: true, driveRunner: &rk},
 			targets: []poolTarget{org, alpha}, kinds: []poolTarget{alpha}, placed: true, msg: drivePlacedKindMsg("Cluster")},
 		{name: "a person's runner was filtered out", s: &Server{}, in: placementInput{drives: true, driveRunner: &rk}, targets: []poolTarget{person, alpha}, kinds: []poolTarget{alpha}},
-		{name: "the runner is not in the pool and an organisation's", s: &Server{cfg: Config{Store: kdRunnerStore{owner: types.RunnerOwnerOrg}}}, in: placementInput{drives: true, driveRunner: &rk},
+		{name: "the runner is not in the pool and an organisation's", s: &Server{cfg: Config{Store: overPG(kdRunnerStore{owner: types.RunnerOwnerOrg})}}, in: placementInput{drives: true, driveRunner: &rk},
 			targets: []poolTarget{alpha}, kinds: []poolTarget{alpha}, placed: true, msg: drivePlacedNotInPoolMsg("Cluster")},
-		{name: "the runner is not in the pool and a person's", s: &Server{cfg: Config{Store: kdRunnerStore{owner: types.RunnerOwnerPerson}}}, in: placementInput{drives: true, driveRunner: &rk},
+		{name: "the runner is not in the pool and a person's", s: &Server{cfg: Config{Store: overPG(kdRunnerStore{owner: types.RunnerOwnerPerson})}}, in: placementInput{drives: true, driveRunner: &rk},
 			targets: []poolTarget{alpha}, kinds: []poolTarget{alpha}},
-		{name: "the runner cannot be read", s: &Server{cfg: Config{Store: kdRunnerStore{err: boom}}}, in: placementInput{drives: true, driveRunner: &rk},
+		{name: "the runner cannot be read", s: &Server{cfg: Config{Store: overPG(kdRunnerStore{err: boom})}}, in: placementInput{drives: true, driveRunner: &rk},
 			targets: []poolTarget{alpha}, kinds: []poolTarget{alpha}, placed: true, srvErr: true},
 		{name: "no runner store", s: &Server{}, in: placementInput{drives: true, driveRunner: &rk}, targets: []poolTarget{alpha}, kinds: []poolTarget{alpha}},
 	} {
@@ -324,7 +324,7 @@ func TestKeptDrive_RemotePlacementRefused(t *testing.T) {
 	rk := uuid.New()
 	org, alpha := kdCluster(rk, kdNS), poolTarget{id: "alpha", executor: "alpha"}
 	pool := types.RunnerPool{Name: "Cluster"}
-	s := &Server{cfg: Config{Store: kdRunnerStore{owner: types.RunnerOwnerOrg}}}
+	s := &Server{cfg: Config{Store: overPG(kdRunnerStore{owner: types.RunnerOwnerOrg})}}
 	in := func(asked types.Placement) placementInput {
 		return placementInput{req: &createRunRequest{Placement: asked}, drives: true, driveRunner: &rk}
 	}
@@ -422,7 +422,7 @@ func TestKeptDrive_LegacyFlagRefused(t *testing.T) {
 func TestKeptDrive_PinElsewhereRefused(t *testing.T) {
 	rk, laptop := uuid.New(), uuid.New()
 	own := poolTarget{id: laptop.String(), runnerID: &laptop, ownerKind: types.RunnerOwnerPerson}
-	s := &Server{cfg: Config{Store: kdRunnerStore{owner: types.RunnerOwnerOrg}}}
+	s := &Server{cfg: Config{Store: overPG(kdRunnerStore{owner: types.RunnerOwnerOrg})}}
 	in := placementInput{req: &createRunRequest{RunnerID: laptop.String()}, drives: true, driveRunner: &rk}
 	kinds, refusal := s.kindTargets(context.Background(), in, types.RunnerPool{Name: "Mine", Scope: types.RunnerPoolUser}, []poolTarget{own})
 	kdRefusalOf(t, "a pin on the person's own runner", refusal, drivePlacedNotInPoolMsg("Mine"))
@@ -673,7 +673,7 @@ func TestKeptDrive_CatalogueAvailability(t *testing.T) {
 			{"an executor", kept, true, kdMembersStore{members: member(nil, "")}, client.MeDriveUnavailableNotInPool},
 			{"the members cannot be read", kept, true, kdMembersStore{err: errors.New("down")}, ""},
 		} {
-			s := &Server{cfg: Config{Store: tc.st}}
+			s := &Server{cfg: Config{Store: overPG(tc.st)}}
 			if got := s.placedDriveAvailability(context.Background(), tc.d, pool, tc.checked); got != tc.want {
 				t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 			}

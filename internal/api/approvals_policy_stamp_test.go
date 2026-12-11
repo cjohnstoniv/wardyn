@@ -237,7 +237,7 @@ type policyStampPollRow struct {
 // policyStampSandboxStore is a store whose answers are the run's MCP sandbox rows, a live run and a token lineage no
 // stopped pause cut: the /internal liveness gate reads the run, and the epoch gate the lineage, before any door.
 type policyStampSandboxStore struct {
-	store.PG
+	PG   store.PG
 	rows []store.RunMCPSandbox
 }
 
@@ -307,7 +307,7 @@ func TestPolicyStampPoll(t *testing.T) {
 				if tc.heldBy != "" {
 					held = append(held, store.RunMCPSandbox{RunID: runID, ServerKey: tc.heldBy, GrantIDs: []uuid.UUID{grantID}})
 				}
-				h.srv.cfg.Store = policyStampSandboxStore{rows: held}
+				h.srv.cfg.Store = overPG(policyStampSandboxStore{rows: held})
 			}
 			h.approvals.byID[id] = row
 			svc.stamp = func(context.Context, uuid.UUID, types.ApprovalKind) (types.ApprovalPolicyStamp, error) {

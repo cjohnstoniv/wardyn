@@ -90,7 +90,7 @@ func TestSCIMGroupRemovalRefusesAnInvitationClaimInFlight(t *testing.T) {
 
 // holdTokenFinish runs hook once, before the first group-removal token step it is asked to complete.
 type holdTokenFinish struct {
-	store.PG
+	PG   store.PG
 	mu   sync.Mutex
 	hook func()
 }
@@ -110,7 +110,7 @@ func (s *holdTokenFinish) FinishDeprovisionJob(ctx context.Context, id uuid.UUID
 
 // pauseJobRead holds the first group-removal ledger read after its removal opened, until release is closed.
 type pauseJobRead struct {
-	store.PG
+	PG      store.PG
 	mu      sync.Mutex
 	started bool
 	reached chan struct{}
@@ -146,7 +146,7 @@ func TestSCIMGroupRemovalOlderCompletionLeavesTheNewerRemoval(t *testing.T) {
 	e := w.e
 	patch := groupRemovePatch(t, "entra-doc-patch-group-remove-members-value-array.json", w.moverID)
 	second := &pauseJobRead{PG: e.st, reached: make(chan struct{}), release: make(chan struct{})}
-	newer := e.node(func(c *Config) { c.Store = second })
+	newer := e.node(func(c *Config) { c.Store = overPG(second) })
 	done := make(chan *httptest.ResponseRecorder, 1)
 	var between groupToken
 	first := &holdTokenFinish{PG: e.st, hook: func() {
@@ -169,7 +169,7 @@ func TestSCIMGroupRemovalOlderCompletionLeavesTheNewerRemoval(t *testing.T) {
 			t.Error("the newer removal never reached its ledger read")
 		}
 	}}
-	older := e.node(func(c *Config) { c.Store = first })
+	older := e.node(func(c *Config) { c.Store = overPG(first) })
 
 	if r := e.patchGroup(older, w.group.ID, patch); r.Code != http.StatusOK {
 		t.Errorf("the older removal = %d %s", r.Code, r.Body.String())

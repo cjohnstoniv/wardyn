@@ -223,21 +223,21 @@ const (
 )
 
 // imgDecidersDown is a store whose deciders read fails.
-type imgDecidersDown struct{ store.PG }
+type imgDecidersDown struct{ PG store.PG }
 
 func (imgDecidersDown) ListUnitDeciders(context.Context) ([]types.UnitDeciders, error) {
 	return nil, errors.New("deciders unreadable")
 }
 
 // imgMembershipsDown is a store whose membership read fails.
-type imgMembershipsDown struct{ store.PG }
+type imgMembershipsDown struct{ PG store.PG }
 
 func (imgMembershipsDown) ListMembershipsFor(context.Context, []string, []string, string) ([]store.MembershipMatch, error) {
 	return nil, errors.New("memberships unreadable")
 }
 
 // imgAdmitSite is a store whose site config turns image admission on.
-type imgAdmitSite struct{ store.PG }
+type imgAdmitSite struct{ PG store.PG }
 
 func (imgAdmitSite) GetSiteConfig(context.Context) (types.SiteConfig, error) {
 	return admissionSite(types.ImageAdmissionEnforce), nil
@@ -419,7 +419,7 @@ func TestImageRequestRestrictionStillRefusesAtLaunch(t *testing.T) {
 func TestImageRequestAdmissionStillApplies(t *testing.T) {
 	e := newImgEnv(t)
 	e.approved(imgRef)
-	e.srv.cfg.Store = imgAdmitSite{e.pg}
+	e.srv.cfg.Store = overPG(imgAdmitSite{e.pg})
 	e.srv.cfg.ImageAdmissionConfig.ImageAdmitter = &fakeAdmitter{admit: func(imageadmit.Requirements) (imageadmit.Verdict, error) {
 		return imageadmit.Verdict{Reason: imageadmit.SignatureMissing, Digest: "sha256:" + imgHex, Signers: []string{admitSigner}}, nil
 	}}
@@ -536,7 +536,7 @@ func TestImageRequestNotOfferedWhileKindOff(t *testing.T) {
 
 func TestImageRefusalTextOnOfferReadErrorIsUnchanged(t *testing.T) {
 	e := newImgEnv(t)
-	e.srv.cfg.Store = imgDecidersDown{e.pg}
+	e.srv.cfg.Store = overPG(imgDecidersDown{e.pg})
 	ref := e.imgRunRefusal(imgPersonCtx(imgReqSub), imgRef)
 	if ref == nil || ref.decision == nil || ref.decision.Sentence != imgNotGrantedText {
 		t.Errorf("refusal with the deciders unreadable = %+v, want the unchanged %q", ref, imgNotGrantedText)
@@ -558,7 +558,7 @@ func TestGovernanceRequestsImageOffered(t *testing.T) {
 	if l := e.listAs(elevPersonCtx("sub-img-stale", []string{"img-team"}, true)); l.ImageOffered {
 		t.Error("image_offered on a truncated group snapshot")
 	}
-	e.srv.cfg.Store = imgMembershipsDown{e.pg}
+	e.srv.cfg.Store = overPG(imgMembershipsDown{e.pg})
 	if l := e.listAs(imgPersonCtx(imgReqSub)); l.ImageOffered {
 		t.Error("image_offered when the offer could not be read")
 	}
@@ -599,7 +599,7 @@ func TestImageRequestStaleGroupsNotOffered(t *testing.T) {
 
 func TestImageRequestOfferedReadErrorIs503(t *testing.T) {
 	e := newImgEnv(t)
-	e.srv.cfg.Store = imgDecidersDown{e.pg}
+	e.srv.cfg.Store = overPG(imgDecidersDown{e.pg})
 	e.wantReason("deciders unreadable", e.call(e.req, http.MethodPost, requestsPath, imgBody(imgRef, "need it", "")), http.StatusServiceUnavailable, reasonDecidersUnreadable)
 }
 

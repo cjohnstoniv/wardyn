@@ -31,7 +31,7 @@ func (r *unroutedKillRunner) KillSandbox(_ context.Context, ref string) error {
 }
 
 // runnerReadFails is the Postgres store whose runner read fails.
-type runnerReadFails struct{ store.PG }
+type runnerReadFails struct{ PG store.PG }
 
 func (runnerReadFails) GetRunner(context.Context, uuid.UUID) (types.Runner, error) {
 	return types.Runner{}, errors.New("store: get runner: connection reset")
@@ -80,7 +80,7 @@ func TestPG_KillTailRecovery_OnARunner(t *testing.T) {
 				}
 			}
 			if tc.unreadable {
-				f.srv.cfg.Store = runnerReadFails{f.st}
+				f.srv.cfg.Store = overPG(runnerReadFails{f.st})
 			}
 			// KILLED, with no run.kill row, longer ago than a live tail could still be running.
 			if _, err := f.pool.Exec(f.ctx, `UPDATE agent_runs SET state = 'KILLED', ended_at = now(),

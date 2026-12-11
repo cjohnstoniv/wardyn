@@ -498,7 +498,7 @@ func TestKeptDrive_WithdrawnRunnerStillWaitsForTheHost(t *testing.T) {
 // keWithdrawStore answers the runner and pool member reads keptRunnerWithdrawn makes, and fails every read of the
 // runner switch.
 type keWithdrawStore struct {
-	store.PG
+	PG         store.PG
 	runner     types.Runner
 	runnerErr  error
 	members    []types.RunnerPoolMember
@@ -547,7 +547,7 @@ func TestKeptDrive_WithdrawnOnlyByTheMemberRows(t *testing.T) {
 		{name: "a launch with no drive", st: keWithdrawStore{runner: org}, launch: queuedLaunch{DriveRunner: &kept}},
 		{name: "a launch whose folders are bound to a runner", st: keWithdrawStore{runner: org}, launch: queuedLaunch{Drives: true, DriveRunner: &kept, MountRunner: &other}},
 	} {
-		s := &Server{cfg: Config{Store: tc.st}}
+		s := &Server{cfg: Config{Store: overPG(tc.st)}}
 		gone, err := s.keptRunnerWithdrawn(context.Background(), uuid.New(), tc.launch)
 		if gone != tc.gone || (err != nil) != tc.wantErr {
 			t.Errorf("%s: withdrawn = %v, %v; want %v, error %v", tc.name, gone, err, tc.gone, tc.wantErr)
@@ -577,7 +577,7 @@ func TestKeptDrive_WithdrawnReadsOncePerJudging(t *testing.T) {
 	kept, second := uuid.New(), uuid.New()
 	st := keCountedReads{keWithdrawStore: keWithdrawStore{runner: types.Runner{ID: kept, OwnerKind: types.RunnerOwnerOrg}},
 		runnerReads: &atomic.Int64{}, memberReads: &atomic.Int64{}}
-	s := &Server{cfg: Config{Store: st}}
+	s := &Server{cfg: Config{Store: overPG(st)}}
 	poolA, poolB := uuid.New(), uuid.New()
 	check := func(ctx context.Context, pool, rid uuid.UUID) {
 		t.Helper()
