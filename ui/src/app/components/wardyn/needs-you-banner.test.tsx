@@ -371,6 +371,21 @@ describe("NeedsYouBanner", () => {
       expect(enterUIApp.mock.calls[0][1]).toBe("__desktop");
     });
 
+    it("Take over enters the app the server names, the built-in desktop over a declared one the gateway refuses, and falls back without one", async () => {
+      api.takeOver.mockResolvedValue({ ...request({ state: "APPROVED", takeover_holder: "dev-sub" }), surface: "desktop", app: "__desktop" });
+      mount([request()], { ...run, ui_apps: [{ name: "desk", port: 6080, kind: "desktop" }] } as unknown as RunDetail);
+      await userEvent.click(screen.getByRole("button", { name: NEEDS_YOU.banner.takeOver }));
+      await waitFor(() => expect(enterUIApp).toHaveBeenCalledTimes(1));
+      expect(enterUIApp.mock.calls[0][1]).toBe("__desktop");
+      cleanup();
+      enterUIApp.mockClear();
+      api.takeOver.mockResolvedValue({ ...request({ state: "APPROVED", takeover_holder: "dev-sub" }), surface: "desktop" });
+      mount([request()], { ...run, ui_apps: [{ name: "desk", port: 6080, kind: "desktop" }] } as unknown as RunDetail);
+      await userEvent.click(screen.getByRole("button", { name: NEEDS_YOU.banner.takeOver }));
+      await waitFor(() => expect(enterUIApp).toHaveBeenCalledTimes(1));
+      expect(enterUIApp.mock.calls[0][1]).toBe("desk");
+    });
+
     it("Take over enters novnc before a desktop app declared under another name, and the first of two declared desktops", async () => {
       api.takeOver.mockResolvedValue({ ...request({ state: "APPROVED", takeover_holder: "dev-sub" }), surface: "desktop" });
       mount([request()], { ...run, ui_apps: [{ name: "desk", port: 6080, kind: "desktop" }, { name: "novnc", port: 6081 }] } as unknown as RunDetail);

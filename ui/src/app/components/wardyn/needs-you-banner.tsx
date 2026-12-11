@@ -92,8 +92,9 @@ export function NeedsYouBanner({
     if (apId && doneId && apId !== doneId) setDoneId(null);
   }, [apId, doneId]);
   // The surface the server answered for this approval's takeover, once it has: it knows the gateway, the macOS sign-ins and an
-  // attended Mac window, which surfaceOf cannot see.
-  const [served, setServed] = React.useState<{ id: string; surface: TakeoverSurface } | null>(null);
+  // attended Mac window, which surfaceOf cannot see. app is the UI app it named for a desktop, which the run's declared apps
+  // alone do not settle (a declared desktop app the gateway refuses leaves the VM's built-in desktop).
+  const [served, setServed] = React.useState<{ id: string; surface: TakeoverSurface; app?: string } | null>(null);
   const [now, setNow] = React.useState(() => Date.now());
   const [snoozedUntil, setSnoozedUntil] = React.useState(0);
   React.useEffect(() => setSnoozedUntil(apId ? readSnooze(apId) : 0), [apId]);
@@ -135,12 +136,13 @@ export function NeedsYouBanner({
 
   // Sends the takeover's desktop into tab, the one the click opened. Control is already held here, so a failure
   // says the desktop did not open, and the strip keeps Open the desktop and Hand back.
-  const openDesktop = async (tab: Window | null) => {
+  const openDesktop = async (tab: Window | null, appName?: string) => {
     try {
       const h = await healthApi.health();
       const apps = run.ui_apps ?? [];
       const declared = apps.find((a) => a.name === "novnc") ?? apps.find(isDesktopApp);
-      await enterUIApp(run.id, declared?.name ?? DESKTOP_APP.name, h.ui_sandbox ?? null, tab ? { tab } : {});
+      const app = appName ?? (served?.id === ap.id ? served.app : undefined) ?? declared?.name ?? DESKTOP_APP.name;
+      await enterUIApp(run.id, app, h.ui_sandbox ?? null, tab ? { tab } : {});
     } catch (err) {
       tab?.close();
       toast.error(NEEDS_YOU.failed.openDesktop, { description: getErrorMessage(err) });
@@ -178,10 +180,10 @@ export function NeedsYouBanner({
       return;
     }
     // The takeover is held: the page reads it again before the desktop opens.
-    setServed({ id: ap.id, surface: got.surface });
+    setServed({ id: ap.id, surface: got.surface, app: got.app });
     onChanged();
     if (got.surface === "desktop") {
-      await openDesktop(tab);
+      await openDesktop(tab, got.app);
     } else {
       tab?.close();
       onOpenTerminal();
