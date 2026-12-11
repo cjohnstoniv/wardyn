@@ -41,7 +41,7 @@ func TestBootKeyCreate_TwoConcurrentBootsEndOnOneKey(t *testing.T) {
 	defer poolB.Close()
 
 	// One age identity for both replicas, as a real deployment shares WARDYN_AGE_KEY.
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatalf("age identity: %v", err)
 	}
@@ -124,7 +124,7 @@ func TestLoadHopTLS_TwoConcurrentFirstBootsEndOnOneCA(t *testing.T) {
 	}
 	defer poolB.Close()
 
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatalf("age identity: %v", err)
 	}

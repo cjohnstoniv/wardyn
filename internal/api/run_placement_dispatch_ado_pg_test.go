@@ -34,7 +34,7 @@ import (
 func adoLocalEnv(t *testing.T, row types.GitProvider) (*placementEnv, *secretspg.Store) {
 	t.Helper()
 	e := newPlacementEnv(t)
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

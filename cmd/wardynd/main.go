@@ -23,7 +23,6 @@ import (
 	"syscall"
 	"time"
 
-	"filippo.io/age"
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/adorunpat"
@@ -39,6 +38,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
+	"github.com/cjohnstoniv/wardyn/internal/secretstore/kek"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore/keydomain"
 	secretstorepg "github.com/cjohnstoniv/wardyn/internal/secretstore/pg" // also registers the "pg" secret store
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -863,13 +863,13 @@ func parseConfinementMap(s string) (map[types.ConfinementClass]string, error) {
 	return out, nil
 }
 
-// genAndPrintAgeKey writes a freshly-generated age X25519 identity
-// (AGE-SECRET-KEY-...) to w. It is the body of the -gen-age-key early-exit flag,
+// genAndPrintAgeKey writes a freshly-generated hybrid post-quantum age key
+// (AGE-SECRET-KEY-PQ-1...) to w. It is the body of the -gen-age-key early-exit flag,
 // extracted so it is unit-testable without standing up the daemon. The printed
 // key is what an operator sets as WARDYN_AGE_KEY to make the secret store durable
-// (buildSecretStore parses it via age.ParseX25519Identity).
+// (buildSecretStore parses it via kek.ParseAgeKey).
 func genAndPrintAgeKey(w io.Writer) error {
-	id, err := age.GenerateX25519Identity()
+	id, err := kek.GenerateAgeKey()
 	if err != nil {
 		return fmt.Errorf("generate age identity: %w", err)
 	}

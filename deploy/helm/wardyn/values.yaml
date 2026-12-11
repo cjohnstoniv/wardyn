@@ -223,7 +223,9 @@ scim:
   leaverWorkspaces: reassign
 
 secrets:
-  # age X25519 identity (AGE-SECRET-KEY-...) for the secret store. Empty =>
+  # age identity for the secret store: a hybrid post-quantum key
+  # (AGE-SECRET-KEY-PQ-1..., what `wardynd -gen-age-key` mints) or an older
+  # X25519 one (AGE-SECRET-KEY-1...). Empty =>
   # wardynd generates an ephemeral key at boot (secrets do not persist a restart).
   # INLINE MODE ONLY: it both fills the chart-created Secret and is what injects
   # WARDYN_AGE_KEY, so with an external postgres.dsn.secretRef the chart fails

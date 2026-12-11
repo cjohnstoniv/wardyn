@@ -51,7 +51,7 @@ func newPGStore(t *testing.T) (*Store, *pgxpool.Pool, age.Identity) {
 	}
 	t.Cleanup(pool.Close)
 
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatalf("generate age identity: %v", err)
 	}
@@ -183,7 +183,7 @@ func TestPGDecryptFailureDistinctFromNotFound(t *testing.T) {
 
 	// store B uses a DIFFERENT identity over the SAME pool: the row exists, but
 	// B cannot decrypt it.
-	idB, err := age.GenerateX25519Identity()
+	idB, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatalf("generate key B: %v", err)
 	}

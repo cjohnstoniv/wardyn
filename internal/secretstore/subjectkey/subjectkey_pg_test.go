@@ -20,7 +20,7 @@ import (
 
 func TestSubjectKeys_LocalContract(t *testing.T) {
 	pool := subjectkeytest.ThrowawayDB(t)
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestPrincipalKeysTableConstraints(t *testing.T) {
 // generation gets a fresh one.
 func TestSubjectKeyHandles(t *testing.T) {
 	pool := subjectkeytest.ThrowawayDB(t)
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestSubjectKeyHandles(t *testing.T) {
 // write queued before the erasure that its subject is gone, and the next key is generation 2.
 func TestDestroyWithNoKeyLeavesATombstone(t *testing.T) {
 	pool := subjectkeytest.ThrowawayDB(t)
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

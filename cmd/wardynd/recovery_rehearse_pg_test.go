@@ -51,7 +51,7 @@ type rehearseRig struct {
 func newRehearseRig(t *testing.T) *rehearseRig {
 	t.Helper()
 	ctx := context.Background()
-	rg := &rehearseRig{t: t, id: mustAgeIdentity(t), sinkPath: filepath.Join(t.TempDir(), "sink.jsonl")}
+	rg := &rehearseRig{t: t, id: newX25519Identity(t), sinkPath: filepath.Join(t.TempDir(), "sink.jsonl")}
 	live, target := migratedDatabase(t), migratedDatabase(t)
 	rg.liveRole, rg.liveDSN = roleDSN(t, live, canaryLivePW)
 	rg.targetRole, rg.targetDSN = roleDSN(t, target, canaryTargetPW)

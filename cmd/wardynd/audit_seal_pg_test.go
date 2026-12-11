@@ -72,7 +72,7 @@ func newSealRig(t *testing.T) *sealRig { return newSealRigMode(t, audit.SealFiel
 func newSealRigMode(t *testing.T, mode audit.SealMode) *sealRig {
 	t.Helper()
 	pool := subjectkeytest.ThrowawayDB(t)
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

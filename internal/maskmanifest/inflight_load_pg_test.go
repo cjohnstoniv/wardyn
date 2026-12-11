@@ -56,7 +56,7 @@ func TestPG_ALoadInFlightWhenTheCorpusIsDroppedCannotVouchForItAgain(t *testing.
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			migrated := subjectkeytest.ThrowawayDB(t)
-			id, err := age.GenerateX25519Identity()
+			id, err := age.GenerateHybridIdentity()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -136,7 +136,7 @@ func TestPG_ALoadVoidedByAForgetTakesBackWhatItRegistered(t *testing.T) {
 		t.Run(stage, func(t *testing.T) {
 			ctx := t.Context()
 			migrated := subjectkeytest.ThrowawayDB(t)
-			id, err := age.GenerateX25519Identity()
+			id, err := age.GenerateHybridIdentity()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -201,7 +201,7 @@ func TestPG_ALoadDuringARemovalCannotVouchForTheRun(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			migrated := subjectkeytest.ThrowawayDB(t)
-			id, err := age.GenerateX25519Identity()
+			id, err := age.GenerateHybridIdentity()
 			if err != nil {
 				t.Fatal(err)
 			}

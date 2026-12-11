@@ -183,7 +183,7 @@ func TestStoreMode_PointerWithNoStoreConfiguredRefusesByName(t *testing.T) {
 	if err := s.Put(t.Context(), "k", []byte("v")); err != nil {
 		t.Fatal(err)
 	}
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	local, err := secretstore.New("pg", secretstore.Deps{Pool: pool, AgeIdentity: id})
 	if err != nil {
 		t.Fatal(err)
@@ -399,7 +399,7 @@ func TestMigrate_BothWaysLeavesNothingBehind(t *testing.T) {
 	pool := throwawayDB(t)
 	f := newFakeVault(t)
 	ext := newFakeStore(t, f)
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	ctx := t.Context()
 	local, err := secretstore.New("pg", secretstore.Deps{Pool: pool, AgeIdentity: id, External: ext})
 	if err != nil {
@@ -466,7 +466,7 @@ func TestMigrate_RefusesToOverwriteAValueAlreadyAtTheTarget(t *testing.T) {
 	pool := throwawayDB(t)
 	f := newFakeVault(t)
 	ext := newFakeStore(t, f)
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	ctx := t.Context()
 	local, _ := secretstore.New("pg", secretstore.Deps{Pool: pool, AgeIdentity: id, External: ext})
 	if err := local.Put(ctx, "k", []byte("local")); err != nil {
@@ -491,7 +491,7 @@ func TestMigrate_AbortsOnAMountVaultDoesNotServe(t *testing.T) {
 	pool := throwawayDB(t)
 	f := newFakeVault(t)
 	ext := newFakeStore(t, f)
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	ctx := t.Context()
 	local, _ := secretstore.New("pg", secretstore.Deps{Pool: pool, AgeIdentity: id, External: ext})
 	if err := local.Put(ctx, "wardyn-signing-key", []byte("pem")); err != nil {
@@ -589,7 +589,7 @@ func TestRekey_LeavesPointerRowsAlone(t *testing.T) {
 	pool := throwawayDB(t)
 	ext := newFakeStore(t, newFakeVault(t))
 	ctx := t.Context()
-	oldID, _ := age.GenerateX25519Identity()
+	oldID, _ := age.GenerateHybridIdentity()
 	local, _ := secretstore.New("pg", secretstore.Deps{Pool: pool, AgeIdentity: oldID, External: ext})
 	if err := local.Put(ctx, "local-row", []byte("l")); err != nil {
 		t.Fatal(err)
@@ -597,7 +597,7 @@ func TestRekey_LeavesPointerRowsAlone(t *testing.T) {
 	if err := storeMode(t, pool, ext, nil).Put(ctx, "pointer-row", []byte("p")); err != nil {
 		t.Fatal(err)
 	}
-	newID, _ := age.GenerateX25519Identity()
+	newID, _ := age.GenerateHybridIdentity()
 	if n, err := secretstorepg.Rekey(ctx, pool, oldID, newID, nil); err != nil || n != 1 {
 		t.Fatalf("Rekey = (%d, %v), want 1 local row rewrapped", n, err)
 	}
@@ -856,7 +856,7 @@ func TestMigrate_ToLocalNeverLosesAResavedCredential(t *testing.T) {
 	f := newFakeVault(t)
 	barrier := &holdBeforeDelete{External: newFakeStore(t, f), reached: make(chan struct{}), resume: make(chan struct{})}
 	t.Cleanup(barrier.release)
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	st := storeMode(t, pool, barrier, id)
 	view := st.For("alice")
 	if err := view.Put(ctx, "review-key", []byte("v1")); err != nil {
@@ -912,7 +912,7 @@ func TestMigrate_ToLocalLeavesAnOrphanNamedWhenTheOldCopyCannotBeRemoved(t *test
 	ctx := t.Context()
 	pool := throwawayDB(t)
 	ext := newFakeStore(t, newFakeVault(t))
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	st := storeMode(t, pool, failDelete{ext}, id)
 	view := st.For("alice")
 	if err := view.Put(ctx, "review-key", []byte("v1")); err != nil {
@@ -944,7 +944,7 @@ func TestMigrate_ToLocalNeverRefusesAReadInFlight(t *testing.T) {
 	pool := throwawayDB(t)
 	barrier := &deleteBarrier{External: newFakeStore(t, newFakeVault(t)), deleted: make(chan struct{}), resume: make(chan struct{})}
 	t.Cleanup(barrier.release)
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	st := storeMode(t, pool, barrier, id)
 	view := st.For("alice")
 	if err := view.Put(ctx, "review-key", []byte("v1")); err != nil {
@@ -993,7 +993,7 @@ func TestMigrate_ToLocalSkipsARemovalTheRowWasRepointedAt(t *testing.T) {
 	cnt := &countDelete{External: newFakeStore(t, f)}
 	b := &putBarrier{External: cnt, entered: make(chan struct{}), resume: make(chan struct{})}
 	t.Cleanup(b.release)
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	st := storeMode(t, pool, b, id)
 	view := st.For("alice")
 	if err := view.Put(ctx, "k", []byte("first")); err != nil {

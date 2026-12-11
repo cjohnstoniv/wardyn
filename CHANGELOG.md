@@ -41,6 +41,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Changed
 
 - The 0.10 line is end-of-life: it gets no further fixes, security fixes included, and the nightly scan of published images no longer covers it. Upgrade to 0.11.2 or later.
+- `wardynd -gen-age-key`, `wardynd -rotate-age-key` and a local-mode boot without `WARDYN_AGE_KEY` now mint a hybrid post-quantum age key (`AGE-SECRET-KEY-PQ-1…`, ML-KEM-768 with X25519). An X25519 key (`AGE-SECRET-KEY-1…`) is still read, so nothing changes for a deployment that keeps one; rotate it with `wardynd -rotate-age-key` to move to a hybrid key. A release before 0.12 cannot read a hybrid key, so rolling back after the rotation needs the dump and `.bak` key file from before it ([The secret store's age key](docs/POST-QUANTUM.md#the-secret-stores-age-key)). Any key minted on 0.12 is hybrid, on a new install or for a new `WARDYN_PLATFORM_KEY_FILE`. No earlier release starts on one, `WARDYN_ALLOW_UNKNOWN_MIGRATIONS` or not.
+- Dependency updates: `filippo.io/age` 1.4.0.
 - A security admin's read of `GET /drives` now carries `placement_eligible`, `alt_runner_id` and `home_runner_id` on each drive. `alt_backend`, `alt_host_root` and `mounts_from` stay a super admin's, like `host_root`.
 - When the organisation sets an MDM device CA, a running macOS sandbox's Mac is checked again at each renewal of the run's token. A certificate revoked or expired since the sandbox started stops its token renewals, so it ends when its lease lapses; while the check cannot be made, the renewal is retried and no token is given. Before, a later revocation did not reach a running sandbox. (#4116)
 - `docs/operations/workloads.md` no longer says Wardyn never takes over a pod it did not create; see the governed-namespace exception ([Adopted pods](docs/operations/kubernetes-adopted-pods.md)).
@@ -56,6 +58,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 - The inbound rate limit no longer resets for every run and caller once it tracks more than 1024 of either. Past that it drops only those whose limit has refilled, so one that has used its limit up stays limited. If more than 1024 are spent at once, it drops the one closest to refilled.
 - A desktop app declared under another name (`kind: desktop`) now gets the take-over and the needs-you desktop entry when the run's data-out rule allows it (the app named `novnc` always does), and the Policies screen marks it as a desktop (#3397).
+- The content scanner now recognises hybrid post-quantum age secret keys (`AGE-SECRET-KEY-PQ-1...`) as it does X25519 ones: the finding is critical and the value is masked.
 - Single-choice lists in the console, such as the barrier tier, the decision scope, the runner and change filters, the playback speed and the policy data-out and recording levels, share one radio group. Each is one Tab stop and moves with the arrow keys, and the Walls quality switch and the policy levels now do the same.
 - A workload read now answers `PAUSED` for a workload whose current run is paused, as a run read does, instead of `RUNNING`, and the Workloads page shows it as Paused (#4714).
 - The audit action reference now documents the `secret.read` rows the Azure CLI and kubectl doors write (`source` `cli` and `purpose`).

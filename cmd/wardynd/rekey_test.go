@@ -45,11 +45,29 @@ func rekeyFlags(dsn, storeSel, ageKey string) *bootFlags {
 	}
 }
 
-func newIdentity(t *testing.T) *age.X25519Identity {
+func newIdentity(t *testing.T) *age.HybridIdentity {
 	t.Helper()
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatalf("generate age identity: %v", err)
+	}
+	return id
+}
+
+// genX25519 mints an X25519 age key: the only kind releases before hybrid keys
+// minted, and the kind every pre-envelope (v0) row was sealed to. Tests of that
+// read path, and of an older wardynd reading a key, still need one.
+func genX25519() (*age.X25519Identity, error) {
+	//lint:ignore SA1019 v0 rows and keys from earlier releases are X25519; their read path is under test
+	return age.GenerateX25519Identity()
+}
+
+// newX25519Identity is newIdentity for an X25519 key (genX25519).
+func newX25519Identity(t *testing.T) *age.X25519Identity {
+	t.Helper()
+	id, err := genX25519()
+	if err != nil {
+		t.Fatalf("generate X25519 identity: %v", err)
 	}
 	return id
 }

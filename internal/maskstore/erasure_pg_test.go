@@ -70,7 +70,7 @@ func erasurePG(t *testing.T) (*pgxpool.Pool, Keys) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

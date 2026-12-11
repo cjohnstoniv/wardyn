@@ -251,7 +251,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_AUDIT_SEAL` | string | `off` | `off`, `fields` or `full` (flag `-audit-seal`). With `fields`, personal fields reach every audit sink only as ciphertext; with `full`, a person in `actor` or `target` is a subject, shown while their key exists and `[erased]` after. [Details](#wardyn_audit_seal) |
 | `WARDYN_AUDIT_STRICT` | bool | `false` | strict audit (flag `-audit-strict`): a covered policy, governance, approval or grant change is refused `503 audit_unavailable` if its audit intent row cannot be written first. The handler's own detailed row can still spool. [Details](OPERATIONS.md#the-audit-log-cant-quietly-rot) |
 | `WARDYN_AUDIT_SOURCE` | string | (unset) | optional static string stamped as an extra top-level `"source"` field on every event a configured sink serializes, never written to Postgres (flag `-audit-source`). [Details](#wardyn_audit_source) |
-| `WARDYN_AGE_KEY` 🔒 | string | (unset) | age X25519 identity (flag `-age-key`). **Unset is not a safe default** (store mode is the exception): it mints a throwaway identity each boot, so boot 2 cannot decrypt what the first boot encrypted and fails closed (`loadOrCreateSecret`, [`cmd/wardynd/boot_keys.go`](../cmd/wardynd/boot_keys.go)). [Details](#wardyn_age_key) |
+| `WARDYN_AGE_KEY` 🔒 | string | (unset) | age identity (flag `-age-key`). **Unset is not a safe default** (store mode is the exception): it mints a throwaway identity each boot, so boot 2 cannot decrypt what the first boot encrypted and fails closed (`loadOrCreateSecret`, [`cmd/wardynd/boot_keys.go`](../cmd/wardynd/boot_keys.go)). [Details](#wardyn_age_key) |
 | `WARDYN_PLATFORM_KEY_FILE` 🔒 | path | (unset) | local mode only (flag `-platform-key-file`): a file holding a SECOND age identity from which alone wardynd derives the key that wraps its own signing, session, UI-session and SSH host keys. Refused without `WARDYN_AGE_KEY`. [Details](#wardyn_platform_key_file) |
 | `WARDYN_PG_DSN_FILE` | string (path) | (unset) | file holding `WARDYN_PG_DSN`'s value, read once at boot, for a Vault Agent / Secrets Store CSI / Secret-volume file instead of an env var. Setting it together with `WARDYN_PG_DSN` refuses boot (`resolveSecretFiles`, [`cmd/wardynd/secret_file.go`](../cmd/wardynd/secret_file.go)). [Details](#wardyn_pg_dsn_file) |
 | `WARDYN_PG_MIGRATE_DSN_FILE` | string (path) | (unset) | file holding `WARDYN_PG_MIGRATE_DSN`'s value, read once at boot, for a Vault Agent / Secrets Store CSI / Secret-volume file instead of an env var. Setting it together with `WARDYN_PG_MIGRATE_DSN` refuses boot (`resolveSecretFiles`, [`cmd/wardynd/secret_file.go`](../cmd/wardynd/secret_file.go)). [Details](#wardyn_pg_migrate_dsn_file) |
@@ -1123,7 +1123,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 ### `WARDYN_AGE_KEY`
 
-- Age X25519 identity (flag `-age-key`).
+- Age identity (flag `-age-key`): a hybrid post-quantum key (`AGE-SECRET-KEY-PQ-1…`), which `wardynd -gen-age-key` mints, or an older X25519 key (`AGE-SECRET-KEY-1…`), still read.
 - **Unset is not a safe default**.
 - Wardynd then mints a throwaway identity on every boot.
 - So boot 1 encrypts its own signing key into a persistent Postgres under identity A and boot 2 cannot decrypt it and fails closed (`loadOrCreateSecret`, [`cmd/wardynd/boot_keys.go`](../cmd/wardynd/boot_keys.go)).

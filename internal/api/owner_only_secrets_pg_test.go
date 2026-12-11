@@ -39,7 +39,7 @@ type ownerOnlyPG struct {
 func newOwnerOnlyPG(t *testing.T) ownerOnlyPG {
 	t.Helper()
 	pool := throwawayPGPool(t)
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

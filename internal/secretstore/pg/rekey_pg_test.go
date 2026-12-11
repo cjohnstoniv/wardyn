@@ -78,9 +78,9 @@ func rekeyDatabase(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-func mustIdentity(t *testing.T) *age.X25519Identity {
+func mustIdentity(t *testing.T) *age.HybridIdentity {
 	t.Helper()
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatalf("generate age identity: %v", err)
 	}
@@ -220,7 +220,7 @@ func TestRekeyAbortsWholeTransactionOnUndecryptableRow(t *testing.T) {
 func TestRekeyAbortsOnAV0Row(t *testing.T) {
 	pool := rekeyDatabase(t)
 	ctx := context.Background()
-	oldID, newID := mustIdentity(t), mustIdentity(t)
+	oldID, newID := mustX25519(t), mustIdentity(t)
 	seedV0(t, pool, oldID, "", "legacy", "v0-value")
 	n, err := Rekey(ctx, pool, oldID, newID, nil)
 	if err == nil || n != 0 {
