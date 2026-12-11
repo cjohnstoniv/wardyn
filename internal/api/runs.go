@@ -558,6 +558,8 @@ func newRunRow(ctx context.Context, in runRowInput) types.AgentRun {
 		PodAdoption:      f.adopted,
 		Shape:            storedRunShape(req),
 		CorrelationID:    correlationID(req.CorrelationID),
+		Client:           runContextValue(req.Client),
+		Environment:      runContextValue(req.Environment),
 		TraceID:          in.traceID,
 		Service:          service,
 		LocalFolder:      req.LocalFolder,

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The opt-in GET /runs query surface beyond ?limit=&offset= (#1197 L1a):
-// view/owner/status/ended_within/ended_after/include_killed/workspace/q. Split out of
+// view/owner/status/ended_within/ended_after/include_killed/workspace/client/environment/q. Split out of
 // runs_policy.go so handleListRuns's own branch (any of these present -> the
 // filtered path; none present -> byte-identical pre-#1197 behaviour) stays a
 // short read.
@@ -28,7 +28,7 @@ import (
 // name statically and cannot see one read through a loop variable.
 func hasRunsListFilterParams(q url.Values) bool {
 	return q.Has("view") || q.Has("owner") || q.Has("status") ||
-		q.Has("ended_within") || q.Has("include_killed") || q.Has("no_end") || q.Has("service") || q.Has("workspace") || q.Has("q") || q.Has("sponsored") ||
+		q.Has("ended_within") || q.Has("include_killed") || q.Has("no_end") || q.Has("service") || q.Has("workspace") || q.Has("client") || q.Has("environment") || q.Has("q") || q.Has("sponsored") ||
 		q.Has("ended_after")
 }
 
@@ -236,6 +236,8 @@ func (s *Server) parseRunsListParams(w http.ResponseWriter, r *http.Request, pri
 			NoEnd:         noEnd,
 			ServiceOnly:   serviceOnly,
 			Workspace:     q.Get("workspace"),
+			Client:        q.Get("client"),
+			Environment:   q.Get("environment"),
 			Query:         searchQuery,
 		},
 	}, true

@@ -129,7 +129,7 @@ func printRunNotes(w io.Writer, run sdk.CreateRunResult) {
 // `wardyn runs list` keeps working.
 func runCmd(client clientFn) *cobra.Command {
 	var repo, agent, task, policyID, confinement, policyFile, image, taskMode, workspaceID string
-	var title, description, file, correlationID, idempotencyKey string
+	var title, description, file, correlationID, idempotencyKey, runClient, runEnvironment string
 	var devcontainerRepo, devcontainerRef, modelProvider, localFolder, localFolderRemote, runIn string
 	var interactive, wait, createJSON, dryRun bool
 	var timeout, maxWait time.Duration
@@ -200,7 +200,8 @@ func runCmd(client clientFn) *cobra.Command {
 				}
 			}
 			machine.apply(&body)
-			body.CorrelationID = correlationID // after the document: it cannot carry one, as with the machine flags
+			body.CorrelationID = correlationID                        // after the document: it cannot carry one, as with the machine flags
+			body.Client, body.Environment = runClient, runEnvironment // after the document, as correlation_id
 			body.WallPreset = wallPreset.id
 			if err := setLocalFolder(&body, localFolder, localFolderRemote, createJSON); err != nil {
 				return err
@@ -261,7 +262,7 @@ func runCmd(client clientFn) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&file, "file", "", "launch a kind: Run document (JSON or YAML, or '-' for stdin) instead of the flags below; "+
-		"only --title, --description, --wall-preset, --wait, --timeout, --max-wait, --start-at, --time-zone, --machine-kind, --macos-base, --correlation-id, --idempotency-key, --json and --dry-run go with it. "+
+		"only --title, --description, --wall-preset, --wait, --timeout, --max-wait, --start-at, --time-zone, --machine-kind, --macos-base, --correlation-id, --client, --environment, --idempotency-key, --json and --dry-run go with it. "+
 		"A document's inline_policy is sent as an overlay on your default policy, not as a replacement")
 	cmd.Flags().StringVar(&repo, "repo", "", "repository (org/name; optional — omit for an ephemeral scratch run)")
 	cmd.Flags().StringVar(&agent, "agent", "", "agent name (e.g. claude-code)")
@@ -269,6 +270,8 @@ func runCmd(client clientFn) *cobra.Command {
 	cmd.Flags().StringVar(&title, "title", "", "short name for this run; runs sharing a title are grouped in the console (optional here, required in the console)")
 	cmd.Flags().StringVar(&description, "description", "", "optional free-text note: why this run exists")
 	cmd.Flags().StringVar(&correlationID, "correlation-id", "", "your own reference for this run, up to 128 characters of letters, digits and . _ : / - (optional; carried on the run's audit rows sent to audit sinks); keep it when you retry the same work: within it each approved MCP call is sent at most once per occurrence in 24 hours")
+	cmd.Flags().StringVar(&runClient, "client", "", "the client this run is launched for, as you name it: 1 to 63 letters, digits, - _ or . (optional; kept on the run, carried on its audit rows sent to audit sinks and in its model-gateway tokens; a child run keeps its parent's)")
+	cmd.Flags().StringVar(&runEnvironment, "environment", "", "the environment this run is launched for, such as prod: 1 to 63 letters, digits, - _ or . (optional; kept and carried as --client is)")
 	cmd.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "make a re-run of this command safe: with the same key, a second launch gets the first run back instead of starting another "+
 		"(1 to 255 visible ASCII characters, kept 24 hours; default a fresh value per call, which protects nothing across processes). "+
 		"In CI use a value stable across a job re-run, such as the build id and job name")

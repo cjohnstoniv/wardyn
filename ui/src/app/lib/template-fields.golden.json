@@ -734,6 +734,16 @@
       "why": "A correlation ID names one launch to the caller's other systems, so it is given at each launch and a template carries none."
     },
     {
+      "name": "client",
+      "excluded": "launch",
+      "why": "The client a run is launched for is named at each launch, so a template carries none."
+    },
+    {
+      "name": "environment",
+      "excluded": "launch",
+      "why": "The environment a run is launched for is named at each launch, so a template carries none."
+    },
+    {
       "name": "policy_id",
       "part": "policy_ref",
       "omitted": "baseline",
