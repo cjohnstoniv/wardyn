@@ -565,6 +565,7 @@ Suspend to refusal, for a `PATCH` with `suspended: true` that answered `200`, ma
 - A 0.11.2 binary will not start on a database a later 0.11 release migrated, unless `WARDYN_ALLOW_UNKNOWN_MIGRATIONS=true` is set.
 - During a rolling upgrade, a replica without identity controllers answers `401` to every `wdk_` token, and its re-suspend does not take a suspension over.
 - A sponsor who mints a controller's token through such a replica gets an ordinary `wdn_` token. It works only there, with the ordinary service reach, and the other replicas refuse it. Mint controller tokens only after every replica runs the new release.
+- During a rolling upgrade, an older replica treats a controller as an ordinary identity, so a workload binding or an inbound trust could be created on it there. Create controllers only after every replica runs 0.11.3.
 - Before a break-glass rollback, retire or suspend every identity controller.
 
 ## Delegated run management (portals)
