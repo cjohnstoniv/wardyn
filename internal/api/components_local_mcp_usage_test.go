@@ -12,8 +12,17 @@ import (
 	"testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
+
+// localMCPUsageServer is a server over st that reads SSO session cookies.
+func localMCPUsageServer(t *testing.T, st store.Store) *Server {
+	t.Helper()
+	cfg := baseTestConfig(newHarness(t), st)
+	cfg.OIDC = &oidc.Authenticator{}
+	return New(cfg)
+}
 
 // localMCPUsageStore answers the count GET /site-config/local-mcp-usage reads.
 type localMCPUsageStore struct {
@@ -35,7 +44,7 @@ func TestLocalMCPUsage_AdminOnly(t *testing.T) {
 		OrgComponents:      5,
 		PersonalComponents: 4,
 	}
-	srv := New(baseTestConfig(newHarness(t), localMCPUsageStore{authzStore: newAuthzStore(), usage: usage}))
+	srv := localMCPUsageServer(t, localMCPUsageStore{authzStore: newAuthzStore(), usage: usage})
 	const path = "/api/v1/site-config/local-mcp-usage"
 
 	for name, role := range map[string]string{"member": oidc.RoleUser, "security admin": oidc.RoleSecurityAdmin} {
@@ -62,11 +71,11 @@ func TestLocalMCPUsage_StoreFailureIsA500(t *testing.T) {
 	admin := ssoSession(t, "sub-admin", "admin@corp.example", oidc.RoleAdmin)
 	const path = "/api/v1/site-config/local-mcp-usage"
 
-	failing := New(baseTestConfig(newHarness(t), localMCPUsageStore{authzStore: newAuthzStore(), err: errors.New("boom")}))
+	failing := localMCPUsageServer(t, localMCPUsageStore{authzStore: newAuthzStore(), err: errors.New("boom")})
 	if w := doSSO(t, failing, http.MethodGet, path, admin, ""); w.Code != http.StatusInternalServerError {
 		t.Errorf("failing store GET %s = %d, want 500: %s", path, w.Code, w.Body.String())
 	}
-	plain := New(baseTestConfig(newHarness(t), newAuthzStore()))
+	plain := localMCPUsageServer(t, newAuthzStore())
 	if w := doSSO(t, plain, http.MethodGet, path, admin, ""); w.Code != http.StatusNotImplemented {
 		t.Errorf("store without a reader GET %s = %d, want 501: %s", path, w.Code, w.Body.String())
 	}
