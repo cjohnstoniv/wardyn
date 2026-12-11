@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+## [0.11.3] — 2026-12-11
+
+The 0.11.x patch release on 0.11.2, with no release candidate before it. It adds identity controllers, service identities that can only suspend, resume and retire other service identities, with the additive migration `0600`. It fixes the Kubernetes NetworkPolicy canary of a confinement class pinned to a RuntimeClass, which a VM-backed runtime could not start, so CC3 was withdrawn at every check, and a service identity's workload launch that could outlive the identity's suspension. It also documents the supported agent-sandbox controller release.
+
 ### Added
 
 - **Identity controllers.** A security operator can create a service identity with `controller: true`, and its sponsor, also a security operator, mints it a `wdk_` token. The token can suspend, resume and retire other service identities, through `GET /me` and the `PATCH` and `DELETE` of `/service-identities/{name}`, and reaches nothing else. A `PATCH` may carry `suspended` only, an identity controller is never a target, a resume lifts only a suspension the same controller made, and a person who suspends the identity again takes the suspension over. The answer is a receipt, and each row carries `data.scope` `identity_control`. The flag is set at create and never changes, and it adds the additive migration `0600_service_identity_controller`. A replica older than this release refuses every `wdk_` token: mint a controller's token only once every replica is upgraded, and retire or suspend every controller before a rollback. See [identity controllers](docs/operations/api-tokens.md#identity-controllers).
