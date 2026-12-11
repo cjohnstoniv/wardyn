@@ -468,7 +468,7 @@ func TestSCIMGroupDeleteAndRemoveAllMoveEveryone(t *testing.T) {
 		race := &revokeRaceStore{}
 		w := newMoverWorld(t, func(c *Config) {
 			race.PG = c.Store.(store.PG)
-			c.Store = race
+			c.Store = overPG(race)
 		})
 		e := w.e
 		race.arm(w.withGroup.id)
@@ -717,7 +717,7 @@ func TestSCIMGroupsRoutes(t *testing.T) {
 // revokeRaceStore revokes an armed token first, as the owner's own DELETE would between the sweep's listing and
 // its revoke, so the sweep's revoke finds nothing live and answers store.ErrNotFound.
 type revokeRaceStore struct {
-	store.PG
+	PG    store.PG
 	mu    sync.Mutex
 	armed map[uuid.UUID]bool
 }
@@ -915,11 +915,11 @@ func TestSCIMGroupRemovalWritesAnOwedRefusalRowAfterTheReasonChanges(t *testing.
 	if r := e.patchGroup(e.a, g.ID, patch); r.Code != http.StatusInternalServerError {
 		t.Fatalf("the removal = %d %s, want 5xx while the owner is ambiguous", r.Code, r.Body.String())
 	}
-	unreadable := e.node(func(c *Config) { c.Store = &failDirectoryOnce{PG: e.st, fail: "IdentityAliasValues"} })
+	unreadable := e.node(func(c *Config) { c.Store = overPG(&failDirectoryOnce{PG: e.st, fail: "IdentityAliasValues"}) })
 	unreadable.audit.fail("person.deprovision", true)
 	e.sweepAs(unreadable, id)
 	e.a.audit.fail("person.deprovision", false)
-	recovered := e.node(func(c *Config) { c.Store = &failDirectoryOnce{PG: e.st, fail: "IdentityAliasValues"} })
+	recovered := e.node(func(c *Config) { c.Store = overPG(&failDirectoryOnce{PG: e.st, fail: "IdentityAliasValues"}) })
 	e.sweepAs(recovered, id)
 	want := map[string]int{reasonOwnerAmbiguous: 1, reasonIdentityDirectoryUnreadable: 1}
 	if got := refusalReasons(t, e, e.a, e.b, unreadable, recovered); !maps.Equal(got, want) {

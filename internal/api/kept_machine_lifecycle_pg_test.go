@@ -442,7 +442,7 @@ func (k *keptFixture) requireNoResume(t *testing.T, m types.KeptMachine) {
 // keptFaultStore is the PG store whose kept-machine writes after a kill's claim fail: the tombstone, and
 // the old separate intent write.
 type keptFaultStore struct {
-	store.PG
+	PG store.PG
 }
 
 var errKeptFault = errors.New("injected: the kept machine write failed")
@@ -465,7 +465,7 @@ func (keptFaultStore) GetKeptMachineByRun(context.Context, uuid.UUID) (types.Kep
 func TestKillWithFailedKeptMachineWritesStillDeletes(t *testing.T) {
 	k := newKeptFixture(t)
 	m := k.machine(t, k.owner, k.rn.ID, k.run.ID, "dev", types.KeptMachineInUse)
-	k.srv.cfg.Store = keptFaultStore{PG: k.st}
+	k.srv.cfg.Store = overPG(keptFaultStore{PG: k.st})
 	k.kill(t, k.run, types.ActorHuman, "sub-admin")
 	if run, err := k.st.GetRun(k.ctx, k.run.ID); err != nil || run.State != types.RunKilled {
 		t.Fatalf("run %s, %v; want KILLED", run.State, err)

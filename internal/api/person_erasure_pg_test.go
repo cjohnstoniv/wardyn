@@ -48,7 +48,7 @@ func (k sealKeysOf) Key(ctx context.Context, purpose string, handle uuid.UUID) (
 
 // failBlankStore is the PG store whose task blanking can be made to fail.
 type failBlankStore struct {
-	store.PG
+	PG   store.PG
 	fail *bool
 }
 
@@ -68,7 +68,7 @@ func erasureReplica(l *maskLab, fail *bool) replica {
 	rp.srv.cfg.SubjectKeys = keys
 	rp.srv.cfg.AuditUnsealer = &audit.Sealer{Keys: sealKeysOf{keys}}
 	rp.srv.cfg.RecordingStore = recording.NewPGStore(l.pool)
-	rp.srv.cfg.Store = failBlankStore{PG: store.NewPG(l.pool), fail: fail}
+	rp.srv.cfg.Store = overPG(failBlankStore{PG: store.NewPG(l.pool), fail: fail})
 	rp.srv.router = rp.srv.routes()
 	return rp
 }

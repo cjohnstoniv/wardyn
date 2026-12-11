@@ -26,7 +26,7 @@ import (
 // slow store the lock can be held across: up to supersedeCASAttempts ×
 // killCascadeTimeout (90s) against a db.LoginSupersedeLockWait of 5s.
 type slowSupersedeStore struct {
-	store.PG
+	PG      store.PG
 	site    types.SiteConfig
 	kills   atomic.Int32
 	parked  chan struct{} // closed when the supersede's CAS has parked
@@ -72,7 +72,7 @@ func TestPG_LoginSupersedeSlowStoreRefusesTheNextSignIn(t *testing.T) {
 	t.Cleanup(letGo)
 
 	h := newHarness(t)
-	cfg := baseTestConfig(h, st)
+	cfg := baseTestConfig(h, overPG(st))
 	cfg.Audit = &memAudit{}
 	cfg.Approvals = h.approvals
 	cfg.Broker = h.broker
@@ -90,7 +90,7 @@ func TestPG_LoginSupersedeSlowStoreRefusesTheNextSignIn(t *testing.T) {
 	first := uuid.MustParse(launchLoginRun(t, srv, sess))
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		run, err := st.GetRun(ctx, first)
+		run, err := st.PG.GetRun(ctx, first)
 		if err == nil && run.State == types.RunRunning {
 			break
 		}
@@ -110,7 +110,7 @@ func TestPG_LoginSupersedeSlowStoreRefusesTheNextSignIn(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("the second sign-in never reached its supersede pass")
 	}
-	before, err := st.ListRuns(ctx)
+	before, err := st.PG.ListRuns(ctx)
 	if err != nil {
 		t.Fatalf("list runs: %v", err)
 	}
@@ -125,7 +125,7 @@ func TestPG_LoginSupersedeSlowStoreRefusesTheNextSignIn(t *testing.T) {
 	if took < db.LoginSupersedeLockWait/2 || took > 3*db.LoginSupersedeLockWait {
 		t.Errorf("third sign-in answered after %s, want about the %s lock wait", took, db.LoginSupersedeLockWait)
 	}
-	after, err := st.ListRuns(ctx)
+	after, err := st.PG.ListRuns(ctx)
 	if err != nil {
 		t.Fatalf("list runs: %v", err)
 	}

@@ -27,7 +27,7 @@ const extrasRunBody = `{"agent":"claude-code","repo":"acme/widgets","task":"t","
 	`"resources":{"cpu_millis":100,"memory_mib":128}}]}`
 
 // containersReadFails is the Postgres store with a run_containers read that fails.
-type containersReadFails struct{ store.PG }
+type containersReadFails struct{ PG store.PG }
 
 func (containersReadFails) RunContainers(context.Context, uuid.UUID) ([]types.RunExtraContainer, error) {
 	return nil, errors.New("db down")
@@ -72,7 +72,7 @@ func TestDispatchCarriesContainers(t *testing.T) {
 	t.Run("a read that fails", func(t *testing.T) {
 		fr := &fakeRunner{}
 		srv, pool := pgHarnessWithRunner(t, extrasRunner{fr})
-		srv.cfg.Store = containersReadFails{store.NewPG(pool)}
+		srv.cfg.Store = overPG(containersReadFails{store.NewPG(pool)})
 		created := createExtrasRun(t, srv)
 		const hint = "the run's extra containers could not be read"
 		waitFor(t, "the run failed with its hint", func() bool {

@@ -289,7 +289,7 @@ func TestRunUsage_OldMacRunnerNoReading(t *testing.T) {
 
 // A usage store that cannot be read leaves the four aggregate families out of the scrape, never zero, and the
 // in-process tick histogram stays.
-type brokenUsageStore struct{ store.PG }
+type brokenUsageStore struct{ PG store.PG }
 
 func (brokenUsageStore) RunUsageAggregates(context.Context) ([]types.RunUsageAggregate, error) {
 	return nil, errors.New("store down")
@@ -344,7 +344,7 @@ func TestRunUsageAggregates_Exposition(t *testing.T) {
 	if n := strings.Count(body, "wardyn_run_cpu_usage_seconds_count{"); n != 16 {
 		t.Errorf("%d cpu label sets, want 4 classes x 4 sources", n)
 	}
-	broken := New(Config{Store: brokenUsageStore{st}})
+	broken := New(Config{Store: overPG(brokenUsageStore{st})})
 	down := string(broken.MetricsText(ctx))
 	if strings.Contains(down, "wardyn_run_cpu_usage_seconds") || strings.Contains(down, "wardyn_run_usage_unmeasured_total") {
 		t.Error("usage families were written while the aggregate table could not be read")

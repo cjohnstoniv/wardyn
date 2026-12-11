@@ -483,7 +483,7 @@ func TestPG_Workload_BindingLaunchMatchesTokenLaunch(t *testing.T) {
 // recorded first, recording nothing), cancel is called before the run is read. With failReads set, every
 // run read fails from then on.
 type cutShort struct {
-	store.PG
+	PG        store.PG
 	cancel    context.CancelFunc
 	lose      bool
 	failReads *atomic.Bool
@@ -549,7 +549,7 @@ func TestPG_Workload_DeleteEndsTheRunWhenTheCallerGoesAway(t *testing.T) {
 	runID := launchedRun(t, decodeApply(t, doSSO(t, e.h.srv, http.MethodPut, "/api/v1/workloads/web", e.mem, workloadBody(pol, "t", "")), http.StatusCreated))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	e.h.srv.cfg.Store = cutShort{PG: e.st, cancel: cancel}
+	e.h.srv.cfg.Store = overPG(cutShort{PG: e.st, cancel: cancel})
 	if w := doSSOCtx(t, e.h.srv, ctx, http.MethodDelete, "/api/v1/workloads/web", e.mem, ""); w.Code != http.StatusNoContent {
 		t.Fatalf("delete: %d %s, want 204", w.Code, w.Body.String())
 	}
@@ -564,7 +564,7 @@ func TestPG_Workload_LostRecordEndsTheRunWhenTheCallerGoesAway(t *testing.T) {
 	oldRun := launchedRun(t, decodeApply(t, doSSO(t, e.h.srv, http.MethodPut, "/api/v1/workloads/web", e.mem, workloadBody(pol, "t", "")), http.StatusCreated))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	e.h.srv.cfg.Store = cutShort{PG: e.st, cancel: cancel, lose: true}
+	e.h.srv.cfg.Store = overPG(cutShort{PG: e.st, cancel: cancel, lose: true})
 	res := decodeApply(t, doSSOCtx(t, e.h.srv, ctx, http.MethodPut, "/api/v1/workloads/web", e.mem, workloadBody(pol, "t2", "")), http.StatusOK)
 	if res.Launch.State != client.WorkloadNoLaunch {
 		t.Fatalf("launch = %+v, want none: the record was lost", res.Launch)
@@ -591,7 +591,7 @@ func TestPG_Workload_UnreadableRunStaysOwedUntilTheSweepEndsIt(t *testing.T) {
 	e := newSvcEnv(t)
 	pol := e.plainPolicy(t, "wl-pol")
 	runID := launchedRun(t, decodeApply(t, doSSO(t, e.h.srv, http.MethodPut, "/api/v1/workloads/web", e.mem, workloadBody(pol, "t", "")), http.StatusCreated))
-	e.h.srv.cfg.Store = cutShort{PG: e.st, cancel: func() {}, failReads: new(atomic.Bool)}
+	e.h.srv.cfg.Store = overPG(cutShort{PG: e.st, cancel: func() {}, failReads: new(atomic.Bool)})
 	if w := doSSO(t, e.h.srv, http.MethodDelete, "/api/v1/workloads/web", e.mem, ""); w.Code != http.StatusNoContent {
 		t.Fatalf("delete: %d %s, want 204", w.Code, w.Body.String())
 	}

@@ -23,7 +23,7 @@ import (
 // apiRunsPeers is the PG store with a fixed list of database sessions, or a read error: the rig's own pool holds
 // other connections of the server's login with no release label, which the peer guard rightly reads as too old.
 type apiRunsPeers struct {
-	store.PG
+	PG       store.PG
 	sessions []store.DBClientSession
 	err      error
 }
@@ -46,7 +46,7 @@ func newAPIRunsEnv(t *testing.T) *apiRunsEnv {
 	e.identity(t, svcName)
 	e.pol = e.plainPolicy(t, "api-runs-pol")
 	e.switchOn(t)
-	e.h.srv.cfg.Store = apiRunsPeers{PG: e.st, sessions: []store.DBClientSession{peerSession("wardynd/0.12.0-rc.1/wardyn-0-aaaa1111")}}
+	e.h.srv.cfg.Store = overPG(apiRunsPeers{PG: e.st, sessions: []store.DBClientSession{peerSession("wardynd/0.12.0-rc.1/wardyn-0-aaaa1111")}})
 	e.h.srv.cfg.Audit = pgTeeRecorder{rec: e.h.audit, pg: store.Recorder{Pool: e.pool}}
 	return e
 }
@@ -423,7 +423,7 @@ func TestPG_APIRunsPeerGuard(t *testing.T) {
 		{"a stale peer", apiRunsPeers{PG: e.st, sessions: stale}, reasonInboundAPIRunsPeerTooOld, "60"},
 		{"unreadable sessions", apiRunsPeers{PG: e.st, err: fmt.Errorf("no access")}, reasonInboundAPIRunsPeersUnreadable, ""},
 	} {
-		e.h.srv.cfg.Store = c.peers
+		e.h.srv.cfg.Store = overPG(c.peers)
 		w := e.exchangeToken(t, e.providerToken(t, "repo:org/ci"), "")
 		if w.Code != http.StatusServiceUnavailable || respReason(w) != c.reason || w.Header().Get("Retry-After") != c.retryHdr {
 			t.Errorf("%s at the exchange: %d %s Retry-After %q, want 503 %s %q", c.name, w.Code, w.Body.String(), w.Header().Get("Retry-After"), c.reason, c.retryHdr)
@@ -452,7 +452,7 @@ func TestPG_APIRunsApprovalRefusedByStalePeer(t *testing.T) {
 	t.Setenv(envGovernanceSecondHuman, "true")
 	ch := inboundHeldChange(t, e.createTrust(t, e.sec, trustBody("ci-runs", svcName, "repo:org/ci", `,"scope":"api_runs"`)))
 	current := e.h.srv.cfg.Store
-	e.h.srv.cfg.Store = apiRunsPeers{PG: e.st, sessions: []store.DBClientSession{peerSession("wardynd/0.11.2/wardyn-1-bbbb2222")}}
+	e.h.srv.cfg.Store = overPG(apiRunsPeers{PG: e.st, sessions: []store.DBClientSession{peerSession("wardynd/0.11.2/wardyn-1-bbbb2222")}})
 	if w := e.decide(t, e.sec2, ch.ID); w.Code != http.StatusServiceUnavailable || respReason(w) != reasonInboundAPIRunsPeerTooOld {
 		t.Errorf("approve with a stale peer: %d %s, want 503 %s", w.Code, w.Body.String(), reasonInboundAPIRunsPeerTooOld)
 	}

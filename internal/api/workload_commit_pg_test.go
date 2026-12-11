@@ -20,7 +20,7 @@ import (
 
 // ambiguousRecord is the store whose record of a workload's new run commits and then answers an error, as a
 // commit whose answer was lost does: the record's transaction returns its commit's own error.
-type ambiguousRecord struct{ store.PG }
+type ambiguousRecord struct{ PG store.PG }
 
 func (s ambiguousRecord) SetWorkloadRun(ctx context.Context, id, claim uuid.UUID, generation int64, runID uuid.UUID) (*uuid.UUID, error) {
 	if _, err := s.PG.SetWorkloadRun(ctx, id, claim, generation, runID); err != nil {
@@ -42,7 +42,7 @@ func (unreadableRecord) DropWorkloadRunEndIfHeld(context.Context, string, string
 
 // lostRecord is the store whose record of a workload's new run writes nothing and answers an error, as a
 // commit that never reached the database does.
-type lostRecord struct{ store.PG }
+type lostRecord struct{ PG store.PG }
 
 func (lostRecord) SetWorkloadRun(context.Context, uuid.UUID, uuid.UUID, int64, uuid.UUID) (*uuid.UUID, error) {
 	return nil, errors.New("unexpected EOF")
@@ -52,7 +52,7 @@ func (lostRecord) SetWorkloadRun(context.Context, uuid.UUID, uuid.UUID, int64, u
 // later launch's record that defers the new run's end to after, a queued run: the interleaving a read-back
 // can meet while it waits.
 type replacedDuringReadBack struct {
-	store.PG
+	PG    store.PG
 	after uuid.UUID
 }
 
@@ -130,7 +130,7 @@ func TestPG_Workload_ARecordThatLandedKeepsItsRunThoughItAnsweredAnError(t *test
 	ctx := context.Background()
 	pol := e.plainPolicy(t, "wl-pol")
 	oldRun := launchedRun(t, decodeApply(t, doSSO(t, e.h.srv, http.MethodPut, "/api/v1/workloads/web", e.mem, workloadBody(pol, "t", "")), http.StatusCreated))
-	e.h.srv.cfg.Store = ambiguousRecord{PG: e.st}
+	e.h.srv.cfg.Store = overPG(ambiguousRecord{PG: e.st})
 	newRun := launchedRun(t, decodeApply(t, doSSO(t, e.h.srv, http.MethodPut, "/api/v1/workloads/web", e.mem, workloadBody(pol, "t2", "")), http.StatusOK))
 	e.h.srv.cfg.Store = e.st
 	if v, err := e.st.GetWorkload(ctx, "mem", "web"); err != nil || v.CurrentRunID == nil || *v.CurrentRunID != newRun {
@@ -158,7 +158,7 @@ func TestPG_Workload_ARecordThatCannotBeReadBackOwesItsRunAndTheSweepKeepsIt(t *
 	ctx := context.Background()
 	pol := e.plainPolicy(t, "wl-pol")
 	oldRun := launchedRun(t, decodeApply(t, doSSO(t, e.h.srv, http.MethodPut, "/api/v1/workloads/web", e.mem, workloadBody(pol, "t", "")), http.StatusCreated))
-	e.h.srv.cfg.Store = unreadableRecord{ambiguousRecord{PG: e.st}}
+	e.h.srv.cfg.Store = overPG(unreadableRecord{ambiguousRecord{PG: e.st}})
 	if w := doSSO(t, e.h.srv, http.MethodPut, "/api/v1/workloads/web", e.mem, workloadBody(pol, "t2", "")); w.Code != http.StatusInternalServerError {
 		t.Fatalf("apply: %d %s, want 500: the record's outcome is unknown", w.Code, w.Body.String())
 	}
@@ -173,7 +173,7 @@ func TestPG_Workload_ARecordThatCannotBeReadBackOwesItsRunAndTheSweepKeepsIt(t *
 		t.Fatalf("owed ends of the new run = %d, want 1: whether the workload took it was not known", n)
 	}
 	ageOwedEnds(t, e)
-	e.h.srv.cfg.Store = unreadableRecord{ambiguousRecord{PG: e.st}}
+	e.h.srv.cfg.Store = overPG(unreadableRecord{ambiguousRecord{PG: e.st}})
 	if err := e.h.srv.sweepWorkloadRunEnds(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestPG_Workload_ARecordReplacedBeforeItsReadBackLeavesItsEndToTheQueuedRun(
 	pol := e.plainPolicy(t, "wl-pol")
 	launchedRun(t, decodeApply(t, doSSO(t, e.h.srv, http.MethodPut, "/api/v1/workloads/web", e.mem, workloadBody(pol, "t", "")), http.StatusCreated))
 	other := launchedRun(t, decodeApply(t, doSSO(t, e.h.srv, http.MethodPut, "/api/v1/workloads/other", e.mem, workloadBody(pol, "t", "")), http.StatusCreated))
-	e.h.srv.cfg.Store = replacedDuringReadBack{PG: e.st, after: other}
+	e.h.srv.cfg.Store = overPG(replacedDuringReadBack{PG: e.st, after: other})
 	newRun := launchedRun(t, decodeApply(t, doSSO(t, e.h.srv, http.MethodPut, "/api/v1/workloads/web", e.mem, workloadBody(pol, "t2", "")), http.StatusOK))
 	e.h.srv.cfg.Store = e.st
 	wantRunLive(t, e, newRun, "the replaced run whose replacement has not started")
@@ -219,7 +219,7 @@ func TestPG_Workload_ARecordThatDidNotLandEndsItsRun(t *testing.T) {
 	pol := e.plainPolicy(t, "wl-pol")
 	oldRun := launchedRun(t, decodeApply(t, doSSO(t, e.h.srv, http.MethodPut, "/api/v1/workloads/web", e.mem, workloadBody(pol, "t", "")), http.StatusCreated))
 	before := agentRunIDs(t, e)
-	e.h.srv.cfg.Store = lostRecord{PG: e.st}
+	e.h.srv.cfg.Store = overPG(lostRecord{PG: e.st})
 	if w := doSSO(t, e.h.srv, http.MethodPut, "/api/v1/workloads/web", e.mem, workloadBody(pol, "t2", "")); w.Code != http.StatusInternalServerError {
 		t.Fatalf("apply: %d %s, want 500", w.Code, w.Body.String())
 	}
@@ -283,7 +283,7 @@ func TestPG_WorkloadFromRunner_ALaunchThatWaitedPastItsBindingsDeleteStartsNoRun
 // bindingGoneAtCreate is the store that deletes the namespace binding binding just after a launch's run is
 // created: a delete that lands after the launch read its binding and before the launch's record.
 type bindingGoneAtCreate struct {
-	store.PG
+	PG      store.PG
 	binding uuid.UUID
 }
 
@@ -308,8 +308,8 @@ func TestPG_WorkloadFromRunner_ABindingDeletedWhileItsRunStartsRecordsNoRun(t *t
 	b, si, sr := e.boundLaunch(t)
 	before := agentRunIDs(t, e.svcEnv)
 	gone := bindingGoneAtCreate{PG: e.st, binding: b.ID}
-	e.h.srv.cfg.Store = gone
-	launch, err := e.h.srv.launchUnderBinding(sr, gone, b, true, si, wl)
+	e.h.srv.cfg.Store = overPG(gone)
+	launch, err := e.h.srv.launchUnderBinding(sr, overPG(gone), b, true, si, wl)
 	e.h.srv.cfg.Store = e.st
 	if left, err := e.st.ListWorkloadBindings(ctx, store.Page{}); err != nil || len(left) != 0 {
 		t.Fatalf("bindings = %+v (%v), want none: the run was not created through CreateRun, so the binding was not deleted", left, err)
