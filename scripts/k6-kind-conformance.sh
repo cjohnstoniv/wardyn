@@ -431,6 +431,12 @@ gk_stage_old_first() {
     GK_OLD_ERR="the kind node could not pull $img anonymously"
     return 1
   fi
+  # The older release reads only X25519 age keys and this tree mints a hybrid one, so the org's shared key is
+  # re-minted by the older image; the org's wardynd reads either kind.
+  AGE_KEY="$(docker run --rm "$img" -gen-age-key 2>/dev/null)"
+  [[ "$AGE_KEY" == AGE-SECRET-KEY-* ]] || { GK_OLD_ERR="the older wardynd image $img printed no age key"; return 1; }
+  kubectl -n "$ORG_NS" patch secret wardyn-postgres-dsn --type merge -p "{\"stringData\":{\"age-key\":\"$AGE_KEY\"}}" >/dev/null \
+    || { GK_OLD_ERR="replacing the org's age key with the older release's failed"; return 1; }
   GK_OLD_STAGED=1
   kubectl -n "$ORG_NS" create secret generic "$GK_OLD_AUTH" --from-literal=admin-token="$ADMIN_TOKEN" >/dev/null \
     || { GK_OLD_ERR="creating the older wardynd's Secret failed"; return 1; }
