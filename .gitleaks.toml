@@ -13,6 +13,16 @@
 [extend]
 useDefault = true
 
+# The default rules match only the X25519 age secret key (AGE-SECRET-KEY-1...);
+# this adds the hybrid post-quantum one, whose uppercase bech32 form is
+# AGE-SECRET-KEY-PQ-1 plus 58 characters of the bech32 alphabet. The same rule
+# is compiled into internal/contentscan (gitleaks_wardyn_rules.go).
+[[rules]]
+id = "age-secret-key-pq"
+description = "Discovered a potential Age encryption tool hybrid post-quantum secret key, risking data decryption and unauthorized access to sensitive information."
+regex = '''AGE-SECRET-KEY-PQ-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}'''
+keywords = ["age-secret-key-pq-1"]
+
 [[allowlists]]
 description = "Deliberate fake fixtures and prose false positives"
 regexTarget = "match"

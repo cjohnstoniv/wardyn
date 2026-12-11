@@ -13,8 +13,9 @@ package contentscan
 // whose rule is gone, so a gitleaks upgrade cannot add a rule that nobody has weighed.
 var ruleSeverity = map[string]Severity{
 	// critical
-	"age-secret-key": SevCritical,
-	"private-key":    SevCritical,
+	"age-secret-key":    SevCritical,
+	"age-secret-key-pq": SevCritical,
+	"private-key":       SevCritical,
 	// high
 	"1password-service-account-token":             SevHigh,
 	"adobe-client-secret":                         SevHigh,
