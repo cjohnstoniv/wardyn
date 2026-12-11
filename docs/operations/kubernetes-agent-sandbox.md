@@ -72,9 +72,9 @@ kubectl get crd sandboxes.agents.x-k8s.io -o jsonpath='{.spec.versions[*].name} 
 | The cluster runs | What Wardyn does | What to do |
 | --- | --- | --- |
 | `v0.4.x` or earlier (`v1alpha1` only) | Boot refuses and names the versions served. | Follow upstream's path: `v0.5.2` or later, the v0.5 storage migration, then `v1.0.9`. |
-| `v0.5.x` (`v1beta1` and the deprecated `v1alpha1`) | Boot warns. Every run is refused at create: the Sandbox create names `spec.failedPodPolicy`. Nothing starts. | Finish the v0.5 storage migration, check that every agent-sandbox CRD lists only `v1beta1` in `status.storedVersions`, then upgrade to `v1.0.9`. |
-| `v1.0.0` to `v1.0.7` | Boot passes. Every run is refused at create, as above. | Upgrade to `v1.0.9`. Within `v1.0.x` there is no API migration. |
-| `v1.0.8`, or `v1.0.10` and later | Not tested. `v1.0.14` adds a pod label the start check does not allow, so every run refuses at start. | Run `v1.0.9`. |
+| `v0.5.x` (`v1beta1` and the deprecated `v1alpha1`) | Boot warns. Runs are expected to fail at create: Wardyn sets `spec.failedPodPolicy`, which these releases' Sandbox schema does not have, and it creates with strict field validation. Nothing starts. | Finish the v0.5 storage migration, check that every agent-sandbox CRD lists only `v1beta1` in `status.storedVersions`, then upgrade to `v1.0.9`. |
+| `v1.0.0` to `v1.0.7` | Boot passes. Runs are expected to fail at create, as above. | Upgrade to `v1.0.9`. Within `v1.0.x` there is no API migration. |
+| `v1.0.8`, or `v1.0.10` and later | Not tested. `v1.0.14` adds a pod label, `agents.x-k8s.io/sandbox-uid`, that the start check does not allow, so runs are expected to be refused at start. | Run `v1.0.9`. |
 
 - Upstream's upgrade procedure, including the storage migration and the webhook cleanup after `v1.0.0`: [API migration guide](https://github.com/kubernetes-sigs/agent-sandbox/blob/main/docs/api-migration-guide.md) and the [v1.0.0 release notes](https://github.com/kubernetes-sigs/agent-sandbox/releases/tag/v1.0.0). Wardyn has not run this upgrade itself.
 - The upgrade changes the controller for every tenant of the cluster. Upgrade it first, check it, and only then turn the backend on.
