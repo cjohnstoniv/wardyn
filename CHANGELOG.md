@@ -13,6 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Added
 
+- Saving the Local MCP servers setting as Off asks first. It says how many templates and components hold an MCP server that starts from a command and will be refused, from the new admin-only `GET /api/v1/site-config/local-mcp-usage`.
 - `GET /api/v1/audit` and `GET /api/v1/audit/export` take `cp_contact=lost`, which lists only the rows a proxy reported while it had lost contact with the control plane (egress decisions, DNS queries, Git transfers, call ends, scan bypasses). Any other value is `400` `audit_invalid_cp_contact`.
 - A macOS sandbox's MDM device certificate check can be required and narrowed. With `mdm_device_cert_required` on (`PUT /api/v1/runners/settings`), a macOS sandbox is refused at placement and at token renewal while no MDM device CA is set, rather than placed unchecked. `mdm_device_cert_match` passes only certificates that meet every part it sets: client auth listed, and a subject O or OU in its list. Both are off by default.
 - An organisation with more than one MDM CA issuing device certificates lists each CA's CRL: `PUT /api/v1/runners/settings` takes `mdm_device_crl_urls`, up to 7 more CRL URLs beside `mdm_device_crl_url`. Each list is matched to its CA by its signature, and a Mac's certificate is checked against its own issuer's list. Before, only one CRL was read, so a Mac with a certificate from a second CA in the bundle was refused. (#4116)
@@ -40,6 +41,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Changed
 
+- The console labels the default Local MCP servers choice "Enforced (default)" instead of "On (default)". The stored value is still `on`.
 - The 0.10 line is end-of-life: it gets no further fixes, security fixes included, and the nightly scan of published images no longer covers it. Upgrade to 0.11.2 or later.
 - `wardynd -gen-age-key`, `wardynd -rotate-age-key` and a local-mode boot without `WARDYN_AGE_KEY` now mint a hybrid post-quantum age key (`AGE-SECRET-KEY-PQ-1…`, ML-KEM-768 with X25519). An X25519 key (`AGE-SECRET-KEY-1…`) is still read, so nothing changes for a deployment that keeps one; rotate it with `wardynd -rotate-age-key` to move to a hybrid key. A release before 0.12 cannot read a hybrid key, so rolling back after the rotation needs the dump and `.bak` key file from before it ([The secret store's age key](docs/POST-QUANTUM.md#the-secret-stores-age-key)). Any key minted on 0.12 is hybrid, on a new install or for a new `WARDYN_PLATFORM_KEY_FILE`. No earlier release starts on one, `WARDYN_ALLOW_UNKNOWN_MIGRATIONS` or not.
 - Dependency updates: `filippo.io/age` 1.4.0.

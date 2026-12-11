@@ -1825,6 +1825,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Turns on MCP servers that start from a command: a component's `mcp` block with `transport: stdio` and a `launch` command (`command` and `args`, no shell) instead of a `url`.
 - Each such server runs in a sandbox of its own, never inside the agent's sandbox.
 - The organisation's Local MCP servers setting (`components.local_mcp_servers` in site config, `off` or `on`) must be on too. Unset reads on.
+- The console shows `on` as Enforced (default). Saving Off from Enforced asks first, and says how many templates and components hold such a server.
 - `command` is `npx` or the absolute path of a program in the image. A package `npx` fetches names one exact version, such as `@example/mcp-server@1.4.2`; a range, a tag or no version is refused.
 - Off (the default), or the setting off: saving such a component is refused with `component_definition_invalid`, and a run that attaches one with `mcp_own_sandbox_off`. A site config that cannot be read counts as off.
 - A run is refused with `mcp_own_sandbox_unsupported` on a macOS VM, on a Linux VM, on a person's own runner, or on a runner that cannot start such a sandbox.

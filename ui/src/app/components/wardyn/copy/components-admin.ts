@@ -117,8 +117,31 @@ export const COMPONENTS_ADMIN = {
   LOCAL_MCP_HINT: "Applies to MCP servers that start from a command. Remote (HTTPS) servers are not affected.",
   LOCAL_MCP_OFF: "Off",
   LOCAL_MCP_OFF_HINT: "People can't add an MCP server that starts from a command.",
-  LOCAL_MCP_ON: "On (default)",
+  LOCAL_MCP_ON: "Enforced (default)",
   LOCAL_MCP_ON_HINT: "Each one runs in a sandbox of its own, apart from the agent.",
+  // The confirm that opens when Save would turn the setting from Enforced to Off.
+  LOCAL_MCP_OFF_TITLE: "Turn off local MCP servers?",
+  LOCAL_MCP_OFF_BODY:
+    "MCP servers that start from a command will be refused for new runs. Runs still waiting to start fail when they start. Runs already going keep their servers until they end; a revive of one is refused.",
+  LOCAL_MCP_OFF_COUNTING: "Counting what this affects…",
+  LOCAL_MCP_OFF_COUNT_FAILED: "Couldn't count what this affects.",
+  // "5 templates: A, B, C, and 2 more": at most three names, each cut at 40 characters. The count covers every
+  // scope, so with fewer names than templates the rest are "more" (a person's or a group's is never named).
+  LOCAL_MCP_OFF_TEMPLATES: (count: number, names: string[]): string => {
+    const cut = (n: string) => (Array.from(n).length > 40 ? `${Array.from(n).slice(0, 40).join("")}…` : n);
+    const shown = names.slice(0, 3).map(cut);
+    const more = count - shown.length;
+    const list = shown.length === 0 ? "" : more > 0 ? `${shown.join(", ")}, and ${more} more` : shown.join(", ");
+    return `${count} ${count === 1 ? "template" : "templates"}${list ? `: ${list}` : ""}`;
+  },
+  LOCAL_MCP_OFF_ORG_COMPONENTS: (count: number): string => `${count} organisation ${count === 1 ? "component" : "components"}`,
+  LOCAL_MCP_OFF_PERSONAL_COMPONENTS: (count: number): string =>
+    count === 1 ? "1 component a person defined themselves" : `${count} components people defined themselves`,
+  LOCAL_MCP_OFF_REFUSED_EACH: "Each is refused at launch until its local MCP server is removed. Remote (HTTPS) servers are not affected.",
+  LOCAL_MCP_OFF_REFUSED_ONE: "It is refused at launch until its local MCP server is removed. Remote (HTTPS) servers are not affected.",
+  LOCAL_MCP_OFF_REMOTE_NOTE: "Remote (HTTPS) servers are not affected.",
+  LOCAL_MCP_OFF_CANCEL: "Cancel",
+  LOCAL_MCP_OFF_CONFIRM: "Turn off",
   RESIDENT_LABEL: "Allow environment and file delivery",
   RESIDENT_HINT:
     "Lets a component put a secret inside the sandbox as an environment variable or a file, for the whole run, with no way to revoke it. When off, components can only add a secret as a request header, and a run that uses one with a variable or file is refused.",

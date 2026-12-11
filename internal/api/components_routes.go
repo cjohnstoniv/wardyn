@@ -54,6 +54,9 @@ func (s *Server) mountComponentRoutes(r, operatorOnly, securityOps chi.Router) {
 	operatorOnly.Delete("/components/{id}", s.handleDeleteComponent)
 	operatorOnly.Put("/components/{id}/kubectl-token", s.handlePutKubectlToken)
 	securityOps.Put("/components/{id}/owning-unit", s.handleSetComponentOwningUnit)
+	// The count the console shows before Local MCP servers is saved as Off. Beside GET /site-config's tier, not in
+	// routes(), which is at its funlen ratchet.
+	operatorOnly.Get("/site-config/local-mcp-usage", s.handleLocalMCPUsage)
 }
 
 func (s *Server) componentStoreOr501(w http.ResponseWriter) (store.ComponentStore, bool) {

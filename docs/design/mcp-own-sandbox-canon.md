@@ -10,7 +10,7 @@ Every new or changed string of the console surfaces for an MCP server that start
 | `COMPONENTS_ADMIN.LOCAL_MCP_HINT` | Applies to MCP servers that start from a command. Remote (HTTPS) servers are not affected. |
 | `COMPONENTS_ADMIN.LOCAL_MCP_OFF` | Off |
 | `COMPONENTS_ADMIN.LOCAL_MCP_OFF_HINT` | People can't add an MCP server that starts from a command. |
-| `COMPONENTS_ADMIN.LOCAL_MCP_ON` | On (default) |
+| `COMPONENTS_ADMIN.LOCAL_MCP_ON` | Enforced (default) |
 | `COMPONENTS_ADMIN.LOCAL_MCP_ON_HINT` | Each one runs in a sandbox of its own, apart from the agent. |
 | `NR_TOOLS.MCP_LOCAL_SOON` | Servers that start from a command are Coming soon. |
 | `NR_TOOLS.MCP_LOCAL_OFF` | Your organisation has turned off MCP servers that start from a command. |
