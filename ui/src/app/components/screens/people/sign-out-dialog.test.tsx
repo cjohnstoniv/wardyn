@@ -47,7 +47,7 @@ function open() {
   const onClose = vi.fn();
   const onChanged = vi.fn();
   const user = userEvent.setup();
-  render(<SignOutDialog principal="sub-dana" label="dana@corp.example" onClose={onClose} onChanged={onChanged} />);
+  render(<SignOutDialog open principal="sub-dana" label="dana@corp.example" onClose={onClose} onChanged={onChanged} />);
   return { user, onClose, onChanged };
 }
 
@@ -110,6 +110,21 @@ describe("the sponsored services in the sign-out confirm", () => {
     );
     expect(tick).toHaveAccessibleDescription(hint.textContent ?? "");
     expect(within(d).getByRole("button", { name: "Sign out and suspend 2" })).toBeInTheDocument();
+  });
+
+  it("opens unticked every time, whatever the last open left", async () => {
+    listMock.mockResolvedValue([si("nightly-build")]);
+    const user = userEvent.setup();
+    const props = { principal: "sub-dana", label: "dana@corp.example", onClose: vi.fn(), onChanged: vi.fn() };
+    const { rerender } = render(<SignOutDialog open {...props} />);
+    await within(await dialog()).findByText("nightly-build");
+    await user.click(box()!);
+    expect(box()).toBeChecked();
+    rerender(<SignOutDialog open={false} {...props} />);
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    rerender(<SignOutDialog open {...props} />);
+    await within(await dialog()).findByText("nightly-build");
+    expect(box()).not.toBeChecked();
   });
 
   it("scrolls a long list inside the box and keeps the counts outside it", async () => {

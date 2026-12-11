@@ -294,9 +294,7 @@ export function PersonDrawer({
         onErased={onChanged}
       />
 
-      {confirm === "sign_out" && (
-        <SignOutDialog key={person.principal} principal={person.principal} label={label} onClose={() => setConfirm(null)} onChanged={onChanged} />
-      )}
+      <SignOutDialog open={confirm === "sign_out"} principal={person.principal} label={label} onClose={() => setConfirm(null)} onChanged={onChanged} />
 
       <AlertDialog open={confirm === "ssh"} onOpenChange={(o) => !o && !busy && setConfirm(null)}>
         <AlertDialogContent>

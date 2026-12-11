@@ -55,11 +55,13 @@ async function failureOf(name: string, e: unknown): Promise<Failure> {
 }
 
 export function SignOutDialog({
+  open,
   principal,
   label,
   onClose,
   onChanged,
 }: {
+  open: boolean;
   principal: string;
   label: string;
   onClose: () => void;
@@ -85,7 +87,19 @@ export function SignOutDialog({
     };
   }, []);
 
+  // Each open is a fresh choice: the box is unticked and nothing of an earlier open is shown.
   React.useEffect(() => {
+    if (!open) return;
+    setTicked(false);
+    setPhase("confirm");
+    setFailures([]);
+    setDone([]);
+    setPlanned([]);
+    setProgress({ i: 0, n: 0 });
+  }, [open]);
+
+  React.useEffect(() => {
+    if (!open) return;
     let live = true;
     setSponsored({ state: "loading" });
     serviceIdentities
@@ -100,7 +114,7 @@ export function SignOutDialog({
     return () => {
       live = false;
     };
-  }, [principal, attempt]);
+  }, [open, principal, attempt]);
 
   const listed = sponsored.state === "ready" ? sponsored.rows : [];
   // An already-suspended identity is listed and never sent again: a repeat suspend would write another audit row for no change.
@@ -162,7 +176,7 @@ export function SignOutDialog({
   const buttonLabel = phase === "suspending" ? P.SIGN_OUT_SUSPENDING(progress.i, progress.n) : suspending ? P.SIGN_OUT_AND_SUSPEND(targets.length) : P.SIGN_OUT;
 
   return (
-    <AlertDialog open onOpenChange={(o) => !o && !busy && onClose()}>
+    <AlertDialog open={open} onOpenChange={(o) => !o && !busy && onClose()}>
       <AlertDialogContent>
         {phase === "partial" ? (
           <>
