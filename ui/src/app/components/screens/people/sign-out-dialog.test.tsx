@@ -26,6 +26,7 @@ vi.mock("sonner", () => ({ toast: { success: vi.fn(() => "toast-ok"), error: vi.
 
 import { toast } from "sonner";
 import { HttpError } from "../../../lib/api/core";
+import { aheadByHours } from "../../../lib/test-clock";
 import { PEOPLE_PAGE as P } from "../../wardyn/copy/people";
 import { SignOutDialog } from "./sign-out-dialog";
 
@@ -33,11 +34,11 @@ const si = (name: string, state: ServiceIdentity["state"] = "active", descriptio
   name,
   description,
   sponsor: "sub-dana",
-  sponsor_since: "2026-01-01T00:00:00Z",
+  sponsor_since: aheadByHours(-48),
   user_type: "standard",
   sponsor_cap: false,
   created_by: "root",
-  created_at: "2026-01-01T00:00:00Z",
+  created_at: aheadByHours(-48),
   state,
 });
 
