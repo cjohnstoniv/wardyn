@@ -379,6 +379,8 @@ func TestHasRunsListFilterParams(t *testing.T) {
 		{"include_killed=1", true},
 		{"no_end=1", true},
 		{"workspace=org/repo", true},
+		{"client=acme", true},
+		{"environment=prod", true},
 		{"q=refund", true},
 		{"sponsored=exclude", true},
 	}

@@ -336,7 +336,7 @@ type CreateRunRequest struct {
 	// Preset launches the named launch preset (see Preset): the server
 	// expands it into the equivalent explicit request and runs the unchanged
 	// create path under the caller's own ceiling. Alongside it only Title, CorrelationID,
-	// Task, PresetVersion and WallPreset may be set; any other field is refused.
+	// Client, Environment, Task, PresetVersion and WallPreset may be set; any other field is refused.
 	Preset string `json:"preset,omitempty"`
 	// PresetVersion, with Preset, pins the version the caller expects: a
 	// preset changed since is refused (409) rather than launched. 0 launches
