@@ -640,6 +640,30 @@ func TestPG_RunnerLease_NeverLeasesAContainedRun(t *testing.T) {
 	}
 }
 
+// A run already in a terminal state is never leased again: the renewal and the holder's answer to a peer's lease
+// both re-read the run and refuse it before any send, and the runner stays connected.
+func TestPG_RunnerLease_NeverLeasesATerminalRun(t *testing.T) {
+	f := newRunnerLeaseFixture(t)
+	run := f.localRun(t, 0)
+	f.placed(t, &run)
+	if _, err := f.st.Pool.Exec(f.ctx, `UPDATE agent_runs SET state = 'KILLED', ended_at = now() WHERE id = $1`, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.srv.renewRunnerLease(f.ctx, run, 0); !errors.Is(err, errRunnerLeaseTerminal) {
+		t.Fatalf("renewal of a terminal run = %v, want errRunnerLeaseTerminal", err)
+	}
+	raw, err := json.Marshal(peerLeaseArgs{RunID: run.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.srv.peerHolderAnswer(f.rn.ID, remote.PeerMethodLease)(f.ctx, raw); !errors.Is(err, errRunnerLeaseTerminal) {
+		t.Fatalf("the holder's lease of a terminal run = %v, want errRunnerLeaseTerminal", err)
+	}
+	if !f.srv.runnerEndpoint(f.rn.ID).link.Online() {
+		t.Fatal("the runner's session ended")
+	}
+}
+
 // running makes the run RUNNING with the given end, as dispatch and a set end leave it.
 func (f *runnerLeaseFixture) running(t *testing.T, run *types.AgentRun, end *time.Time) {
 	t.Helper()
