@@ -251,15 +251,17 @@ func (s *Server) signGatewayToken(ctx context.Context, claims *identity.Claims, 
 		return "", gatewayidentity.Claims{}, errors.New("the run token names no run of its own")
 	}
 	c := gatewayidentity.Claims{
-		Issuer:   id.TrustDomain().IDString(),
-		Audience: dest.audience,
-		Subject:  claims.Sub,
-		Run:      claims.RunID.String(),
-		Runner:   cmp.Or(run.RunnerPoolExecutor, run.RunnerTarget),
-		Provider: dest.provider,
-		MCP:      dest.mcp,
-		Sponsor:  sponsor,
-		Workload: wl.String(),
+		Issuer:      id.TrustDomain().IDString(),
+		Audience:    dest.audience,
+		Subject:     claims.Sub,
+		Run:         claims.RunID.String(),
+		Runner:      cmp.Or(run.RunnerPoolExecutor, run.RunnerTarget),
+		Provider:    dest.provider,
+		MCP:         dest.mcp,
+		Sponsor:     sponsor,
+		Workload:    wl.String(),
+		Client:      run.Client,
+		Environment: run.Environment,
 	}
 	// The portal and the agent it named come from the stored run, never the request, so a revived or
 	// restarted run keeps them. On by default: it grants no reach, the agent is provenance only.

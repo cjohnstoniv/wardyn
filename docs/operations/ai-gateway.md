@@ -149,7 +149,8 @@ The gateway image is the operator's own choice to trust. This setup uses `agentg
   - A format 2 is announced a minor release ahead.
   - Wardyn signs the token and never checks `wardyn_format` itself: a gateway should refuse a token whose `wardyn_format` it does not know.
 - With a provider's run identity on, `wardyn-proxy` sends a signed token in the `X-Wardyn-Identity` header on that provider's gateway route only. It does the same on an organisation MCP server's address when the component sets `mcp.gateway_audience`. It never uses `Authorization`, which carries a person's own credential.
-- The token is ES256 with the key's `kid` in its header (format 1 keeps both), and lives 10 minutes unless the provider sets a shorter life (see "How long a token lives"). An MCP server's token always lives 10 minutes. No claim comes from the request or the sandbox. Every claim is in the table.
+- The token is ES256 with the key's `kid` in its header (format 1 keeps both), and lives 10 minutes unless the provider sets a shorter life (see "How long a token lives"). An MCP server's token always lives 10 minutes. No claim comes from a model request or the sandbox. Every claim is in the table.
+- `wardyn_client` and `wardyn_environment` are what the run's launcher declared when it created the run.
 
 | Claim | Value | Notes |
 |---|---|---|
@@ -167,6 +168,8 @@ The gateway image is the operator's own choice to trust. This setup uses `agentg
 | `wardyn_format` | `1` | |
 | `wardyn_delegate` | The portal's id | Present only on a run a portal launched for the person; see [api-tokens.md](api-tokens.md) |
 | `wardyn_workload` | The workload that launched the run, as `<owner>/<name>`. The owner is whoever applied it (a person, `service:<name>` or `admin-token`) and may hold `/`; a name never does, so the last `/` splits them. Compare the claim whole | Present only on a run a workload launched, through the API, the CLI or a `WardynWorkload` resource. Fixed for the run's life, as `act.sub` is |
+| `wardyn_client` | The client the run's launcher declared (`client` on `POST /runs`) | Present only when declared, and not verified: Wardyn checks its form alone (1 to 63 letters, digits, `-`, `_` or `.`). Fixed for the run's life; a child run has its parent's. Read a missing claim as not declared |
+| `wardyn_environment` | The environment the run's launcher declared (`environment` on `POST /runs`) | As `wardyn_client` |
 | `act` | `{"sub": "<the run's SPIFFE ID>"}` | The agent run acting for `sub`, in the run token's shape. On a portal run whose portal named the acting agent it nests that agent: `{"sub": "<the run's SPIFFE ID>", "act": {"sub": "<agent>", "iss": "<issuer>"}}` |
 
 - The run's SPIFFE ID is `spiffe://<trust domain>/workload/<owner>/<name>/run/<run id>` for a run a workload launched, and `spiffe://<trust domain>/agent-run/<run id>` for any other. A run keeps its ID for its life, through renewals and a revive.

@@ -67,6 +67,11 @@ type Claims struct {
 	// on any other run. A flat claim, so a gateway rule needs no SPIFFE parsing. Sign also names the run
 	// under it in act.sub, the run token's own SPIFFE ID.
 	Workload string `json:"wardyn_workload,omitempty"`
+	// Client and Environment are what the run's launcher declared at create (POST /runs client and environment), kept
+	// on the run and fixed for its life; a child run has its parent's. Declared, not verified: Wardyn checks only their
+	// form. Empty, and absent from the token, when none was declared.
+	Client      string `json:"wardyn_client,omitempty"`
+	Environment string `json:"wardyn_environment,omitempty"`
 
 	ID        string   `json:"jti"`
 	IssuedAt  int64    `json:"iat"`

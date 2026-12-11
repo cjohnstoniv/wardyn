@@ -93,6 +93,28 @@ func correlationID(data json.RawMessage) string {
 	return d.CorrelationID
 }
 
+// runContext returns data.run_client and data.run_environment when the fan-out stamped them; a value that is not a
+// label value (types.ValidRunnerLabelValue) is left out.
+func runContext(data json.RawMessage) (client, environment string) {
+	if !bytes.Contains(data, []byte(`"run_`)) {
+		return "", ""
+	}
+	var d struct {
+		Client      string `json:"run_client"`
+		Environment string `json:"run_environment"`
+	}
+	if json.Unmarshal(data, &d) != nil {
+		return "", ""
+	}
+	if !types.ValidRunnerLabelValue(d.Client) {
+		d.Client = ""
+	}
+	if !types.ValidRunnerLabelValue(d.Environment) {
+		d.Environment = ""
+	}
+	return d.Client, d.Environment
+}
+
 // runnerLabelAttrs are data.runner_labels as wardyn.runner_label.<key> attributes, sorted by key: the
 // operator labels of the run's runner, which run.create and run.queue.start record. A row without them, or
 // one past types.MaxRunnerLabels or outside label syntax, adds none.
@@ -131,6 +153,14 @@ func logRecord(ev types.AuditEvent, withTraceIDs bool) otlpLogRecord {
 	attrs = append(attrs, otlpAttr{"wardyn.outcome", otlpValue{ev.Outcome}})
 	if id := correlationID(ev.Data); id != "" {
 		attrs = append(attrs, otlpAttr{"wardyn.correlation_id", otlpValue{id}})
+	}
+	if cl, env := runContext(ev.Data); cl != "" || env != "" {
+		if cl != "" {
+			attrs = append(attrs, otlpAttr{"wardyn.client", otlpValue{cl}})
+		}
+		if env != "" {
+			attrs = append(attrs, otlpAttr{"wardyn.environment", otlpValue{env}})
+		}
 	}
 	attrs = append(attrs, runnerLabelAttrs(ev.Data)...)
 	rec := otlpLogRecord{
