@@ -25,6 +25,8 @@ func TestOTLPRunContextAttrs(t *testing.T) {
 		{"client only", `{"run_client":"acme"}`, "acme", ""},
 		{"not a label value", `{"run_client":"<secret-hidden>","run_environment":"prod"}`, "", "prod"},
 		{"none", `{"k":1}`, "", ""},
+		{"case variants the fan-out does not strip", `{"run_Client":"forged","RUN_ENVIRONMENT":"forged"}`, "", ""},
+		{"exact key beside a case variant", `{"run_Client":"forged","run_client":"acme"}`, "acme", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -46,5 +48,17 @@ func TestOTLPRunContextAttrs(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A row with no run id is never stripped by the fan-out, so neither key on it reaches a log record.
+func TestOTLPRunContextAttrs_NoRunID(t *testing.T) {
+	t.Parallel()
+	ev := types.AuditEvent{Action: "gateway.deny", Outcome: "denied", Time: time.Unix(1, 0),
+		Data: json.RawMessage(`{"run_client":"forged","run_environment":"forged"}`)}
+	for _, a := range logRecord(ev, false).Attributes {
+		if a.Key == "wardyn.client" || a.Key == "wardyn.environment" {
+			t.Errorf("a row with no run id exported %s = %q", a.Key, a.Value.StringValue)
+		}
 	}
 }

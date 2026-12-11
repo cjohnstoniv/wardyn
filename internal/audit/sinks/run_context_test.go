@@ -100,9 +100,10 @@ func TestEnrichRunRefs_RemovesForgedKeys(t *testing.T) {
 	f.EnrichRunRefs(refLookup(map[uuid.UUID]sinks.RunRef{id: {}}), nil, nil)
 
 	for name, data := range map[string]string{
-		"plain":       `{"run_client":"evil","run_environment":"evil","k":1}`,
-		"escaped":     `{"run_client":"evil","k":1}`,
-		"escaped env": `{"run_environnment":"evil","k":1}`,
+		"plain":        `{"run_client":"evil","run_environment":"evil","k":1}`,
+		"escaped":      `{"run_client":"evil","k":1}`,
+		"escaped env":  `{"run_environnment":"evil","k":1}`,
+		"case variant": `{"run_Client":"forged","RUN_ENVIRONMENT":"forged","k":1}`,
 	} {
 		got := emitData(t, f, sink, runEvent(&id, data))
 		if _, has := got[sinks.RunClientKey]; has {
@@ -114,6 +115,11 @@ func TestEnrichRunRefs_RemovesForgedKeys(t *testing.T) {
 		if got["k"] != float64(1) {
 			t.Errorf("%s: the row's other keys changed: %v", name, got)
 		}
+	}
+	// A row with no run id is never stamped or stripped, so a sink reads no run context from it.
+	got := emitData(t, f, sink, runEvent(nil, `{"run_client":"forged","k":1}`))
+	if got[sinks.RunClientKey] != "forged" {
+		t.Errorf("a row with no run id: data = %v; want it left as written", got)
 	}
 }
 

@@ -94,25 +94,26 @@ func correlationID(data json.RawMessage) string {
 }
 
 // runContext returns data.run_client and data.run_environment when the fan-out stamped them; a value that is not a
-// label value (types.ValidRunnerLabelValue) is left out.
-func runContext(data json.RawMessage) (client, environment string) {
-	if !bytes.Contains(data, []byte(`"run_`)) {
+// label value (types.ValidRunnerLabelValue) is left out. It reads the exact keys, as the fan-out strips them, and only
+// on a run-scoped row: the fan-out stamps and strips no other, so a key there is the row's own.
+func runContext(ev types.AuditEvent) (client, environment string) {
+	if ev.RunID == nil || !bytes.Contains(ev.Data, []byte(`"run_`)) {
 		return "", ""
 	}
-	var d struct {
-		Client      string `json:"run_client"`
-		Environment string `json:"run_environment"`
-	}
-	if json.Unmarshal(data, &d) != nil {
+	var d map[string]json.RawMessage
+	if json.Unmarshal(ev.Data, &d) != nil {
 		return "", ""
 	}
-	if !types.ValidRunnerLabelValue(d.Client) {
-		d.Client = ""
+	return labelValueOf(d[RunClientKey]), labelValueOf(d[RunEnvironmentKey])
+}
+
+// labelValueOf is the JSON string v when it is a label value, else "".
+func labelValueOf(v json.RawMessage) string {
+	var s string
+	if json.Unmarshal(v, &s) != nil || !types.ValidRunnerLabelValue(s) {
+		return ""
 	}
-	if !types.ValidRunnerLabelValue(d.Environment) {
-		d.Environment = ""
-	}
-	return d.Client, d.Environment
+	return s
 }
 
 // runnerLabelAttrs are data.runner_labels as wardyn.runner_label.<key> attributes, sorted by key: the
@@ -154,7 +155,7 @@ func logRecord(ev types.AuditEvent, withTraceIDs bool) otlpLogRecord {
 	if id := correlationID(ev.Data); id != "" {
 		attrs = append(attrs, otlpAttr{"wardyn.correlation_id", otlpValue{id}})
 	}
-	if cl, env := runContext(ev.Data); cl != "" || env != "" {
+	if cl, env := runContext(ev); cl != "" || env != "" {
 		if cl != "" {
 			attrs = append(attrs, otlpAttr{"wardyn.client", otlpValue{cl}})
 		}
