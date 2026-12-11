@@ -80,6 +80,42 @@ func checkActingController(ctx context.Context, q Querier, name string, since ti
 	return nil
 }
 
+// checkActingControllerOf is checkActingController for the identity controller ctx carries, and nil when it carries none.
+func checkActingControllerOf(ctx context.Context, q Querier) error {
+	c, ok := actingControllerFrom(ctx)
+	if !ok {
+		return nil
+	}
+	return checkActingController(ctx, q, c.name, c.since)
+}
+
+// lockServiceIdentityForChange locks name for ch. The acting identity controller is read first, so a suspension of
+// the controller either waits for this write or refuses it, and the controller refusals come before any write.
+func lockServiceIdentityForChange(ctx context.Context, tx Querier, name string, ch ServiceIdentityChange) (types.ServiceIdentity, error) {
+	if err := checkActingControllerOf(ctx, tx); err != nil {
+		return types.ServiceIdentity{}, err
+	}
+	before, err := lockServiceIdentity(ctx, tx, name)
+	if err != nil {
+		return types.ServiceIdentity{}, err
+	}
+	switch {
+	case ch.TargetNotController && before.Controller:
+		return types.ServiceIdentity{}, ErrServiceIdentityControlTarget
+	case ch.Suspended != nil && !*ch.Suspended && before.SuspendedAt != nil &&
+		ch.ResumeOnlyIfSuspendedBy != "" && before.SuspendedBy != ch.ResumeOnlyIfSuspendedBy:
+		return types.ServiceIdentity{}, ErrServiceSuspensionNotOwn
+	}
+	return before, nil
+}
+
+// takesOverSuspension reports whether ch suspends an identity again that an identity controller suspended, by a caller
+// that is not a service: the suspension then becomes the caller's.
+func takesOverSuspension(before types.ServiceIdentity, ch ServiceIdentityChange) bool {
+	return ch.Suspended != nil && *ch.Suspended && before.SuspendedAt != nil &&
+		strings.HasPrefix(before.SuspendedBy, types.ServicePrincipalPrefix) && !strings.HasPrefix(ch.By, types.ServicePrincipalPrefix)
+}
+
 // ServiceIdentityStore holds service identities (migration 0157, #1508). Optional, like PersonStore: the
 // API answers 501 on a store without it.
 type ServiceIdentityStore interface {
@@ -354,6 +390,25 @@ func updateServicePrewrappedPrefix(ctx context.Context, tx Querier, name string,
 	return 0, nil
 }
 
+// writeSuspension applies the suspend, resume or take-over ch asks of the identity before, in tx.
+func writeSuspension(ctx context.Context, tx Querier, name string, before types.ServiceIdentity, ch ServiceIdentityChange) error {
+	var err error
+	switch {
+	case ch.Suspended != nil && *ch.Suspended && before.SuspendedAt == nil:
+		_, err = tx.Exec(ctx, `UPDATE service_identities SET suspended_at = clock_timestamp(), suspended_by = $2 WHERE name = $1`, name, ch.By)
+	case ch.Suspended != nil && !*ch.Suspended && before.SuspendedAt != nil:
+		_, err = tx.Exec(ctx, `UPDATE service_identities SET suspended_at = NULL, suspended_by = NULL WHERE name = $1`, name)
+	case takesOverSuspension(before, ch):
+		// A person's suspension of an identity an identity controller suspended takes the suspension over, so the
+		// controller cannot resume it. The suspension time is kept.
+		_, err = tx.Exec(ctx, `UPDATE service_identities SET suspended_by = $2 WHERE name = $1`, name, ch.By)
+	}
+	if err != nil {
+		return fmt.Errorf("store: update service identity: %w", err)
+	}
+	return nil
+}
+
 // UpdateServiceIdentityQ is UpdateServiceIdentity's statements on tx (a pgx.Tx), which a held governance
 // change applies inside the decision transaction. A sponsor change also deletes the previous sponsor's outstanding
 // attach tickets on the identity's runs.
@@ -363,23 +418,9 @@ func UpdateServiceIdentityQ(ctx context.Context, tx Querier, name string, ch Ser
 			return ServiceIdentityChanged{}, err
 		}
 	}
-	// The acting identity controller is locked before the target, so a suspension of the controller either waits for
-	// this write or refuses it.
-	if c, ok := actingControllerFrom(ctx); ok {
-		if err := checkActingController(ctx, tx, c.name, c.since); err != nil {
-			return ServiceIdentityChanged{}, err
-		}
-	}
-	before, err := lockServiceIdentity(ctx, tx, name)
+	before, err := lockServiceIdentityForChange(ctx, tx, name, ch)
 	if err != nil {
 		return ServiceIdentityChanged{}, err
-	}
-	if ch.TargetNotController && before.Controller {
-		return ServiceIdentityChanged{}, ErrServiceIdentityControlTarget
-	}
-	if ch.Suspended != nil && !*ch.Suspended && before.SuspendedAt != nil &&
-		ch.ResumeOnlyIfSuspendedBy != "" && before.SuspendedBy != ch.ResumeOnlyIfSuspendedBy {
-		return ServiceIdentityChanged{}, ErrServiceSuspensionNotOwn
 	}
 	out := ServiceIdentityChanged{Before: before}
 	// Every refusal comes before the first write, so a refused change has written nothing in tx.
@@ -427,19 +468,8 @@ func UpdateServiceIdentityQ(ctx context.Context, tx Querier, name string, ch Ser
 			return ServiceIdentityChanged{}, fmt.Errorf("store: update service identity: %w", err)
 		}
 	}
-	switch {
-	case ch.Suspended != nil && *ch.Suspended && before.SuspendedAt == nil:
-		_, err = tx.Exec(ctx, `UPDATE service_identities SET suspended_at = clock_timestamp(), suspended_by = $2 WHERE name = $1`, name, ch.By)
-	case ch.Suspended != nil && !*ch.Suspended && before.SuspendedAt != nil:
-		_, err = tx.Exec(ctx, `UPDATE service_identities SET suspended_at = NULL, suspended_by = NULL WHERE name = $1`, name)
-	case ch.Suspended != nil && *ch.Suspended && before.SuspendedAt != nil &&
-		strings.HasPrefix(before.SuspendedBy, types.ServicePrincipalPrefix) && !strings.HasPrefix(ch.By, types.ServicePrincipalPrefix):
-		// A person's suspension of an identity an identity controller suspended takes the suspension over, so the
-		// controller cannot resume it. The suspension time is kept.
-		_, err = tx.Exec(ctx, `UPDATE service_identities SET suspended_by = $2 WHERE name = $1`, name, ch.By)
-	}
-	if err != nil {
-		return ServiceIdentityChanged{}, fmt.Errorf("store: update service identity: %w", err)
+	if err = writeSuspension(ctx, tx, name, before, ch); err != nil {
+		return ServiceIdentityChanged{}, err
 	}
 	if out.After, err = scanServiceIdentity(tx.QueryRow(ctx, `SELECT `+serviceIdentityCols+` FROM service_identities WHERE name = $1`, name)); err != nil {
 		return ServiceIdentityChanged{}, err
@@ -453,10 +483,8 @@ func (s PG) RetireServiceIdentity(ctx context.Context, name, by string) (Service
 		return ServiceIdentityChanged{}, fmt.Errorf("store: retire service identity: %w", err)
 	}
 	defer db.Rollback(ctx, tx)
-	if c, ok := actingControllerFrom(ctx); ok {
-		if err := checkActingController(ctx, tx, c.name, c.since); err != nil {
-			return ServiceIdentityChanged{}, err
-		}
+	if err := checkActingControllerOf(ctx, tx); err != nil {
+		return ServiceIdentityChanged{}, err
 	}
 	before, err := lockServiceIdentity(ctx, tx, name)
 	if err != nil {
