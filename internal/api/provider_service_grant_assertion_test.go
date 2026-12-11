@@ -167,7 +167,6 @@ func TestServiceGrant_MintSendsNothingWhenKindAndMethodDisagree(t *testing.T) {
 		"a key grant with a secret record":      {jwt, serviceGrantRecord{V: 1, ClientSecret: svcClientSecret}},
 		"a secret grant with a key record":      {"", keyRecord},
 		"a post grant with a key record":        {types.ServiceGrantClientAuthPost, keyRecord},
-		"a key grant with a key record":         {jwt, keyRecord},
 		"a stored client_secret_jwt":            {"client_secret_jwt", serviceGrantRecord{V: 1, ClientSecret: svcClientSecret}},
 		"a stored client_secret_jwt with a key": {"client_secret_jwt", keyRecord},
 	} {

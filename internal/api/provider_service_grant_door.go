@@ -85,6 +85,11 @@ func (s *Server) planServiceGrantWrite(ctx context.Context, existing, block *typ
 		if refusal := carryServiceGrants(existing, block, removed); refusal != nil {
 			return plan, refusal, nil
 		}
+		if addsServiceGrantKeyMethod(existing, block) {
+			if f := s.serviceGrantKeyPeerRefusal(ctx); f != nil {
+				return plan, f, nil
+			}
+		}
 	}
 	doc, err := gs.ServiceGrantDoc(ctx)
 	if err != nil {

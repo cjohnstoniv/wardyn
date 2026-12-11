@@ -31,6 +31,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cjohnstoniv/wardyn/internal/clientassertion"
 	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -673,6 +674,9 @@ type tokenAuthority struct {
 	// basicAuth sends the client's credentials as an HTTP Basic header
 	// (RFC 6749 section 2.3.1) instead of in the form.
 	basicAuth bool
+	// clientAssertion is a signed client assertion (private_key_jwt) sent in the form in place of a secret; only a
+	// service grant's key mint sets it, with basicAuth false and no clientSecret.
+	clientAssertion string
 }
 
 // tokenAuthority is this application's token endpoint and client: the form
@@ -741,6 +745,10 @@ func doTokenRequest(ctx context.Context, rt http.RoundTripper, ta tokenAuthority
 		form.Set("client_id", ta.clientID)
 		if ta.clientSecret != "" {
 			form.Set("client_secret", ta.clientSecret)
+		}
+		if ta.clientAssertion != "" {
+			form.Set("client_assertion_type", clientassertion.Type)
+			form.Set("client_assertion", ta.clientAssertion)
 		}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ta.tokenURL, bytes.NewReader([]byte(form.Encode())))
