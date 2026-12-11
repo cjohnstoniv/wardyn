@@ -42,7 +42,7 @@ func newReplica(t *testing.T, pool *pgxpool.Pool, k kek.KEK) replica {
 
 func localKEK(t *testing.T) kek.KEK {
 	t.Helper()
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

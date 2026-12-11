@@ -95,6 +95,8 @@ func newSvcPGWith(t *testing.T, activated bool, clock *svcClock, sealed bool) *s
 	t.Cleanup(obs.Close)
 	f.sec.m[oidcSecretRef] = []byte(oidcClientSecret)
 	if sealed {
+		// X25519, not hybrid: a released wardynd given this key must parse it.
+		//lint:ignore SA1019 a released wardynd before hybrid keys reads only X25519 keys
 		id, err := age.GenerateX25519Identity()
 		if err != nil {
 			t.Fatal(err)

@@ -166,7 +166,10 @@ jobs:
           docker save --platform linux/amd64 postgres:16 \
             | docker exec -i wardyn-mixed-control-plane ctr --namespace=k8s.io images import --digests - >/dev/null
           kubectl create namespace "$NS"
-          age_key=$(docker run --rm wardyn/wardynd:kind-test -gen-age-key)
+          # The old image mints the shared key: this tree mints a hybrid post-quantum key, which the old
+          # replica, reading only X25519 keys, would refuse. An upgraded deployment keeps its old key too.
+          if [ -n "$OLD_DIGEST" ]; then old_ref="${OLD_IMAGE}@${OLD_DIGEST}"; else old_ref="${OLD_IMAGE}:${OLD_TAG}"; fi
+          age_key=$(docker run --rm "$old_ref" -gen-age-key)
           kubectl -n "$NS" create secret generic wardyn-postgres-dsn \
             --from-literal=dsn="postgres://wardyn:wardyn@postgres:5432/wardyn?sslmode=disable" \
             --from-literal=age-key="$age_key"

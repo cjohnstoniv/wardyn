@@ -40,7 +40,7 @@ func putUnder(t *testing.T, pool *pgxpool.Pool, k kek.KEK, owner, name, value st
 	}
 }
 
-func splitStore(t *testing.T, pool *pgxpool.Pool, id, platform *age.X25519Identity) *Store {
+func splitStore(t *testing.T, pool *pgxpool.Pool, id age.Identity, platform *age.HybridIdentity) *Store {
 	t.Helper()
 	s := &Store{pool: pool}
 	var p age.Identity
@@ -70,7 +70,7 @@ func TestPlatformSplit_EachPurposeWritesUnderItsOwnKEK(t *testing.T) {
 	pool := rekeyDatabase(t)
 	ctx := context.Background()
 	id, platform := mustIdentity(t), mustIdentity(t)
-	for _, p := range []*age.X25519Identity{nil, platform} {
+	for _, p := range []*age.HybridIdentity{nil, platform} {
 		s := splitStore(t, pool, id, p)
 		for _, w := range []struct{ owner, name, want string }{
 			{"", signingKey, s.platform.ID()},
@@ -143,7 +143,7 @@ func TestPlatformSplit_StolenCredentialKeyForgesNoBootKey(t *testing.T) {
 func TestPG_ConvertV0_RefusesAForgedBootKeyBesideAPlatformKey(t *testing.T) {
 	pool := rekeyDatabase(t)
 	ctx := context.Background()
-	id, platform := mustIdentity(t), mustIdentity(t)
+	id, platform := mustX25519(t), mustIdentity(t)
 	s := splitStore(t, pool, id, platform)
 	if err := s.Put(ctx, signingKey, []byte("real")); err != nil {
 		t.Fatal(err)
@@ -275,7 +275,7 @@ func TestRekey_LeavesTheSeparatePlatformKeyAlone(t *testing.T) {
 func TestPG_ConvertV0_RefusalNamesTheUpgradePath(t *testing.T) {
 	pool := rekeyDatabase(t)
 	ctx := context.Background()
-	id, platform := mustIdentity(t), mustIdentity(t)
+	id, platform := mustX25519(t), mustIdentity(t)
 	seedV0(t, pool, id, "", signingKey, "sign")
 	seedV0(t, pool, id, "", "github-app-key", "cred")
 

@@ -191,7 +191,7 @@ func requireDockerAndPGSecrets(t *testing.T) *pgsecrets.Store {
 		t.Fatalf("migrate: %v", err)
 	}
 	t.Cleanup(pool.Close)
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatalf("generate age identity: %v", err)
 	}

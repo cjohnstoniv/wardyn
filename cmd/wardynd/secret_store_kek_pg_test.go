@@ -89,7 +89,7 @@ func TestBuildSecretStore_KeyServiceNeedsNoAgeKey(t *testing.T) {
 // boot.
 func TestBuildSecretStore_TransitRefusesAnIdleAgeKey(t *testing.T) {
 	const want = "refusing to start: every write is wrapped by Vault Transit at test and no stored secret is sealed under WARDYN_AGE_KEY — unset it; while it is set, whoever holds it and the database can forge Wardyn's boot keys"
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	k := newMemKEK()
 	transit := storeClients{kek: k, kekWrites: true}
 
@@ -119,7 +119,7 @@ func TestBuildSecretStore_TransitRefusesAnIdleAgeKey(t *testing.T) {
 
 func TestBuildSecretStore_KeyServiceRefusesWhileLocalRowsRemain(t *testing.T) {
 	pool := envelopeDB(t)
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	local, err := buildSecretStore(t.Context(), pool, id.String(), nil, "", storeClients{}, &capturingRecorder{})
 	if err != nil {
 		t.Fatal(err)

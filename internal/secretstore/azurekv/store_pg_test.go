@@ -469,7 +469,7 @@ func TestMigrate_BothWaysLeavesNothingBehind(t *testing.T) {
 	pool := throwawayDB(t)
 	f := newFakeKV(t)
 	ext := newFakeStore(t, f)
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	ctx := t.Context()
 	local, err := secretstore.New("pg", secretstore.Deps{Pool: pool, AgeIdentity: id, External: ext})
 	if err != nil {
@@ -522,7 +522,7 @@ func TestMigrate_AnUnconfirmedWriteLeavesTheLocalRowAlone(t *testing.T) {
 	pool := throwawayDB(t)
 	f := newFakeKV(t)
 	ext := newFakeStore(t, f)
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	ctx := t.Context()
 	local, err := secretstore.New("pg", secretstore.Deps{Pool: pool, AgeIdentity: id, External: ext})
 	if err != nil {
@@ -563,7 +563,7 @@ func TestMigrate_ToLocalWithPurgeWithheldReportsWhatItLeft(t *testing.T) {
 	f := newFakeKV(t)
 	f.purgeForbidden = true
 	ext := newFakeStore(t, f)
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	ctx := t.Context()
 	local, err := secretstore.New("pg", secretstore.Deps{Pool: pool, AgeIdentity: id, External: ext})
 	if err != nil {
@@ -836,7 +836,7 @@ func TestMigrate_ToLocalNeverLosesAResavedCredential(t *testing.T) {
 	f := newFakeKV(t)
 	barrier := &holdBeforeDelete{External: newFakeStore(t, f), reached: make(chan struct{}), resume: make(chan struct{})}
 	t.Cleanup(barrier.release)
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	st := storeMode(t, pool, barrier, id)
 	view := st.For("alice")
 	if err := view.Put(ctx, "review-key", []byte("v1")); err != nil {
@@ -895,7 +895,7 @@ func TestMigrate_ToLocalLeavesAnOrphanNamedWhenTheOldCopyCannotBeRemoved(t *test
 	ctx := t.Context()
 	pool := throwawayDB(t)
 	ext := newFakeStore(t, newFakeKV(t))
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	st := storeMode(t, pool, failDelete{ext}, id)
 	view := st.For("alice")
 	if err := view.Put(ctx, "review-key", []byte("v1")); err != nil {
@@ -927,7 +927,7 @@ func TestMigrate_ToLocalNeverRefusesAReadInFlight(t *testing.T) {
 	pool := throwawayDB(t)
 	barrier := &deleteBarrier{External: newFakeStore(t, newFakeKV(t)), deleted: make(chan struct{}), resume: make(chan struct{})}
 	t.Cleanup(barrier.release)
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	st := storeMode(t, pool, barrier, id)
 	view := st.For("alice")
 	if err := view.Put(ctx, "review-key", []byte("v1")); err != nil {

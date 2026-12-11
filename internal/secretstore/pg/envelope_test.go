@@ -38,8 +38,8 @@ func TestSecretAAD_GoldenVector(t *testing.T) {
 // refusal names the row, never carries the value, and is never a not-found.
 func TestOpen_RefusesEveryMismatch(t *testing.T) {
 	ctx := context.Background()
-	id, _ := age.GenerateX25519Identity()
-	other, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
+	other, _ := age.GenerateHybridIdentity()
 	s, _ := New(nil, id)
 	foreign, _ := New(nil, other)
 	const value = "sk-value-that-must-not-leak"
@@ -106,7 +106,7 @@ func TestEnvelope_RoundTripUnderFIPSOnly(t *testing.T) {
 	ctx := context.Background()
 	var s *Store
 	fips140.WithoutEnforcement(func() {
-		id, err := age.GenerateX25519Identity()
+		id, err := age.GenerateHybridIdentity()
 		if err != nil {
 			t.Fatal(err)
 		}

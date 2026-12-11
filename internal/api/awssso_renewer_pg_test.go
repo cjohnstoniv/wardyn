@@ -100,7 +100,7 @@ func slowRenewOIDC(t *testing.T) *atomic.Int32 {
 
 func TestPG_AWSSSORenewer_ConcurrentReplicasRenewOnce(t *testing.T) {
 	pool := throwawayPGPool(t)
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestPG_AWSSSORenewer_ConcurrentReplicasRenewOnce(t *testing.T) {
 // RUNNING: the broker would refuse its mint, so the proxy can never serve it.
 func TestPG_AWSSSORenewer_RevokedRunIsNotRenewed(t *testing.T) {
 	pool := throwawayPGPool(t)
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

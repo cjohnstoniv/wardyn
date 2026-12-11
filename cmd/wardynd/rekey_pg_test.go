@@ -193,7 +193,7 @@ func rekeyAuditRows(t *testing.T, pool *pgxpool.Pool) []struct{ actorType, actor
 // recipient and no secret name.
 func TestRotateAgeKeyMode_EndToEnd(t *testing.T) {
 	dsn, pool := rotateDatabase(t)
-	oldID := newIdentity(t)
+	oldID := newX25519Identity(t)
 	seedRotateStore(t, pool, oldID)
 	before := readEveryRow(t, pool, oldID)
 	if len(before) != len(rotateSeed)+2 {
@@ -216,7 +216,7 @@ func TestRotateAgeKeyMode_EndToEnd(t *testing.T) {
 	if newKey == "" || newKey == oldID.String() {
 		t.Fatalf("key file still holds the old identity (or none) after the rotation")
 	}
-	newID, err := age.ParseX25519Identity(newKey)
+	newID, err := age.ParseHybridIdentity(newKey)
 	if err != nil {
 		t.Fatalf("parse the rotated key: %v", err)
 	}
@@ -272,7 +272,7 @@ func TestRotateAgeKeyMode_EndToEnd(t *testing.T) {
 // file is unchanged, nothing is staged and no audit row is written.
 func TestRotateAgeKeyMode_RefusesWhileTheRekeyLockIsHeld(t *testing.T) {
 	dsn, pool := rotateDatabase(t)
-	oldID := newIdentity(t)
+	oldID := newX25519Identity(t)
 	seedRotateStore(t, pool, oldID)
 	before := readEveryRow(t, pool, oldID)
 
@@ -316,7 +316,7 @@ func TestRotateAgeKeyMode_RefusesWhileTheRekeyLockIsHeld(t *testing.T) {
 // the store is touched.
 func TestRotateAgeKeyMode_RefusesAStagedKeyLeftAfterTheFirstCheck(t *testing.T) {
 	dsn, pool := rotateDatabase(t)
-	oldID := newIdentity(t)
+	oldID := newX25519Identity(t)
 	seedRotateStore(t, pool, oldID)
 	before := readEveryRow(t, pool, oldID)
 
@@ -373,7 +373,7 @@ func ageKeyFromFile(t *testing.T, f *bootFlags) {
 // reads the signing key it had before.
 func TestRotateAgeKeyMode_FromAMountedKeyFile(t *testing.T) {
 	dsn, pool := rotateDatabase(t)
-	oldID := newIdentity(t)
+	oldID := newX25519Identity(t)
 	seedRotateStore(t, pool, oldID)
 	before := readEveryRow(t, pool, oldID)
 
@@ -394,7 +394,7 @@ func TestRotateAgeKeyMode_FromAMountedKeyFile(t *testing.T) {
 
 	next := rekeyFlags(dsn, "pg", "")
 	ageKeyFromFile(t, next)
-	newID, err := age.ParseX25519Identity(*next.ageKey)
+	newID, err := age.ParseHybridIdentity(*next.ageKey)
 	if err != nil {
 		t.Fatalf("the rotated key file does not resolve to an age identity through WARDYN_AGE_KEY_FILE: %v", err)
 	}
@@ -420,7 +420,7 @@ func TestRotateAgeKeyMode_FromAMountedKeyFile(t *testing.T) {
 // and the kek_id ending whose rows prove the rotation landed.
 func TestRotateAgeKeyMode_KeepsTheStagedKeyWhenTheCommitReplyIsLost(t *testing.T) {
 	dsn, pool := rotateDatabase(t)
-	oldID := newIdentity(t)
+	oldID := newX25519Identity(t)
 	seedRotateStore(t, pool, oldID)
 	before := readEveryRow(t, pool, oldID)
 
@@ -447,7 +447,7 @@ func TestRotateAgeKeyMode_KeepsTheStagedKeyWhenTheCommitReplyIsLost(t *testing.T
 	if rerr != nil || stagedKey == "" {
 		t.Fatalf("the staged key did not survive the commit error (%q, %v); it is the only key that reads the store", stagedKey, rerr)
 	}
-	newID, perr := age.ParseX25519Identity(stagedKey)
+	newID, perr := age.ParseHybridIdentity(stagedKey)
 	if perr != nil {
 		t.Fatalf("parse the staged key: %v", perr)
 	}
@@ -487,7 +487,7 @@ func rowsUnderKeySuffix(t *testing.T, pool *pgxpool.Pool, suffix string) int {
 // key that opens the store.
 func TestRotateAgeKeyMode_KeepsTheStagedKeyWhenTheCommitLandsAfterTheError(t *testing.T) {
 	dsn, pool := rotateDatabase(t)
-	oldID := newIdentity(t)
+	oldID := newX25519Identity(t)
 	seedRotateStore(t, pool, oldID)
 	before := readEveryRow(t, pool, oldID)
 
@@ -513,7 +513,7 @@ func TestRotateAgeKeyMode_KeepsTheStagedKeyWhenTheCommitLandsAfterTheError(t *te
 	if rerr != nil || stagedKey == "" {
 		t.Fatalf("the staged key did not survive the commit error (%q, %v)", stagedKey, rerr)
 	}
-	newID, perr := age.ParseX25519Identity(stagedKey)
+	newID, perr := age.ParseHybridIdentity(stagedKey)
 	if perr != nil {
 		t.Fatalf("parse the staged key: %v", perr)
 	}
@@ -552,7 +552,7 @@ func TestRotateAgeKeyMode_KeepsTheStagedKeyWhenTheCommitLandsAfterTheError(t *te
 func TestRotateAgeKeyMode_FindsALandedRotationThroughPrincipalKeysAlone(t *testing.T) {
 	dsn, pool := rotateDatabase(t)
 	ctx := context.Background()
-	oldID := newIdentity(t)
+	oldID := newX25519Identity(t)
 	oldStore, err := secretstorepg.New(pool, oldID)
 	if err != nil {
 		t.Fatalf("secretstorepg.New: %v", err)
@@ -594,7 +594,7 @@ func TestRotateAgeKeyMode_FindsALandedRotationThroughPrincipalKeysAlone(t *testi
 	if rerr != nil || stagedKey == "" {
 		t.Fatalf("the staged key did not survive the commit error (%q, %v); it is the only key that opens the principal key", stagedKey, rerr)
 	}
-	newID, perr := age.ParseX25519Identity(stagedKey)
+	newID, perr := age.ParseHybridIdentity(stagedKey)
 	if perr != nil {
 		t.Fatalf("parse the staged key: %v", perr)
 	}

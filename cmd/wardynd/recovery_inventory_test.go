@@ -390,8 +390,8 @@ func TestRehearsalReport_ScrubsFreeTextNotTheVerdict(t *testing.T) {
 // The manifest names the platform key's recipient and every key-service mount and key name that is set,
 // never a secret: a set taken under a second key, or under Transit, says which keys a restore needs.
 func TestRecoveryManifest_KeysNameThePlatformRecipientAndKeyNames(t *testing.T) {
-	ageID, _ := age.GenerateX25519Identity()
-	platform, _ := age.GenerateX25519Identity()
+	ageID, _ := age.GenerateHybridIdentity()
+	platform, _ := age.GenerateHybridIdentity()
 	path := filepath.Join(t.TempDir(), "platform.key")
 	if err := os.WriteFile(path, []byte(platform.String()+"\n"), 0o600); err != nil {
 		t.Fatal(err)

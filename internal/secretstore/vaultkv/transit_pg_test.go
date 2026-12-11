@@ -102,7 +102,7 @@ func TestTransitKEK_OnlineMigrationBothWays(t *testing.T) {
 	pool := throwawayDB(t)
 	f := newFakeVault(t)
 	tr := newFakeTransit(t, f)
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	ctx := t.Context()
 
 	local := pgStore(t, pool, id, nil, false)
@@ -229,8 +229,8 @@ func TestTransitKEK_OutageIsTransient(t *testing.T) {
 func TestTransitKEK_RotateAgeKeyLeavesTransitRows(t *testing.T) {
 	pool := throwawayDB(t)
 	tr := newFakeTransit(t, newFakeVault(t))
-	oldID, _ := age.GenerateX25519Identity()
-	newID, _ := age.GenerateX25519Identity()
+	oldID, _ := age.GenerateHybridIdentity()
+	newID, _ := age.GenerateHybridIdentity()
 	ctx := t.Context()
 	if err := pgStore(t, pool, oldID, nil, false).Put(ctx, "local-row", []byte("l")); err != nil {
 		t.Fatal(err)

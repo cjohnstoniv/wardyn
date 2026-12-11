@@ -30,7 +30,7 @@ import (
 // and the injection sink — reads absent and never serves either row.
 func TestPG_ModelCredNeverFromOperatorNamespace(t *testing.T) {
 	pool := throwawayPGPool(t)
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -606,7 +606,7 @@ func parseBootFlags() *bootFlags {
 		cliArtifactBase:        flagEnv("cli-artifact-base", "WARDYN_CLI_ARTIFACT_BASE", "", "internal mirror (https://) of the release assets, published on the anonymous /healthz as cli_artifact_base so the console's install line and 'wardyn runner setup' fetch from it: <base>/v<version>/<asset>. Empty (default) publishes none"),
 		orgCAFingerprints:      flagEnv("org-ca-fingerprints", "WARDYN_ORG_CA_FINGERPRINTS", "", "comma-separated sha256:<hex> fingerprints of the organisation's CA certificates, published on the anonymous /healthz as org_ca_fingerprints for people to compare with what 'wardyn ca add' prints. Empty (default) publishes none"),
 		demoVideoBaseURL:       flagEnv("demo-video-base-url", "WARDYN_DEMO_VIDEO_BASE_URL", "", "mirror base URL (https://) re-pointing the Getting Started demo episodes for an air-gapped deployment where github.com is unreachable. Empty (default) uses the two GitHub hosts"),
-		ageKey:                 flagEnv("age-key", "WARDYN_AGE_KEY", "", "age X25519 identity (AGE-SECRET-KEY-...) for the secret store; generated and logged if empty"),
+		ageKey:                 flagEnv("age-key", "WARDYN_AGE_KEY", "", "age identity for the secret store: a hybrid post-quantum key (AGE-SECRET-KEY-PQ-1...) or an older X25519 one (AGE-SECRET-KEY-1...); generated and logged if empty"),
 		platformKeyFile:        flagEnv("platform-key-file", "WARDYN_PLATFORM_KEY_FILE", "", "path to a second age identity that alone protects wardynd's signing, session and SSH host keys, and the key that seals every run's stored proxy config, when secrets are sealed locally. Empty (default): WARDYN_AGE_KEY protects both. Set on an existing install, run wardynd -rewrap -rewrap-adopt-boot-keys once; see docs/operations/secrets-and-keys.md"),
 		proxyImage:             flagEnv("proxy-image", "WARDYN_PROXY_IMAGE", "", "OCI image for the wardyn-proxy sidecar (docker runner)"),
 		proxyImageAMD64:        flagEnv("proxy-image-amd64", "WARDYN_PROXY_IMAGE_AMD64", "", "OCI image for the wardyn-proxy sidecar handed to a self-hosted runner that reports amd64 when it registers; empty gives it -proxy-image"),
@@ -736,11 +736,11 @@ func parseBootFlags() *bootFlags {
 		// 1h TTL (operators re-mint on rotation).
 		printGroundtruthToken: flagBool("print-groundtruth-token", "WARDYN_PRINT_GROUNDTRUTH_TOKEN", false, "mint and print a host-sensor token for wardyn-tetragon-ingest, then exit (default false)"),
 
-		// genAgeKey, when set, prints a freshly-generated age X25519 identity
-		// (AGE-SECRET-KEY-...) to stdout and exits — BEFORE any DSN/DB work — so
+		// genAgeKey, when set, prints a freshly-generated hybrid post-quantum age
+		// identity (AGE-SECRET-KEY-PQ-1...) to stdout and exits — BEFORE any DSN/DB work — so
 		// `docker run --rm wardyn/wardynd:local -gen-age-key` can mint a durable
 		// WARDYN_AGE_KEY with no Postgres.
-		genAgeKey: flagBool("gen-age-key", "WARDYN_GEN_AGE_KEY", false, "generate a fresh age X25519 identity (AGE-SECRET-KEY-...) to stdout for WARDYN_AGE_KEY, then exit; no Postgres required (default false)"),
+		genAgeKey: flagBool("gen-age-key", "WARDYN_GEN_AGE_KEY", false, "generate a fresh hybrid post-quantum age identity (AGE-SECRET-KEY-PQ-1...) to stdout for WARDYN_AGE_KEY, then exit; no Postgres required (default false)"),
 
 		ha: flagBool("ha", "WARDYN_HA", false, "multi-replica mode: skip the single-instance lock so several wardynd replicas can serve one database. Refused unless the runner is Kubernetes and the recording store is pg or off; the Helm chart sets it with ha.enabled (default false)"),
 

@@ -63,7 +63,7 @@ func TestPG_ConcurrentStoredMintSingleConnection(t *testing.T) {
 	pool := singleMintPool(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestPG_ConcurrentStoredMintSingleConnection(t *testing.T) {
 
 func TestPG_MintStoredSecretsSingleConnection(t *testing.T) {
 	pool := singleMintPool(t)
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestPG_MintRevalidatesAfterStoredPreparation(t *testing.T) {
 			runID := uuid.New()
 			seedRun(ctx, t, pool, runID)
 			ctx = approvaltest.RaiseCtx(ctx, t, pool, runID)
-			id, err := age.GenerateX25519Identity()
+			id, err := age.GenerateHybridIdentity()
 			if err != nil {
 				t.Fatal(err)
 			}

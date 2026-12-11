@@ -147,7 +147,7 @@ func TestLocalPurposeKEK_GoldenVectors(t *testing.T) {
 // never unwrap (or forge) a platform row.
 func TestLocalPurposeKEK_OneIdentityTwoUnrelatedKeys(t *testing.T) {
 	ctx := context.Background()
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,27 +178,40 @@ func TestLocalPurposeKEK_OneIdentityTwoUnrelatedKeys(t *testing.T) {
 // TestNewLocal_DerivesFromTheCanonicalIdentityString pins the one step the
 // golden vectors leave to code: the IKM is identity.String() and the id is
 // taken over identity.Recipient().String(), and both are stable for the same
-// key across a restart (a fresh parse).
+// key across a restart (a fresh parse), for either kind of age key.
 func TestNewLocal_DerivesFromTheCanonicalIdentityString(t *testing.T) {
-	id, err := age.GenerateX25519Identity()
+	//lint:ignore SA1019 a key minted before hybrid keys is X25519 and must still derive the same KEK
+	x, err := age.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := NewLocal(id)
+	h, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, _ := newLocal(id.String(), id.Recipient().String(), "local:", localInfo)
-	reparsed, err := age.ParseX25519Identity(id.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	again, _ := NewLocal(reparsed)
-	if !bytes.Equal(got.key, want.key) || got.id != want.id || !bytes.Equal(again.key, got.key) || again.id != got.id {
-		t.Fatal("NewLocal does not derive from the canonical identity string, or is not stable across a re-parse")
-	}
-	if !strings.HasPrefix(got.ID(), "local:") || len(got.ID()) != len("local:")+16 {
-		t.Errorf("kek_id %q is not local:<16 hex>", got.ID())
+	for _, c := range []struct {
+		name, secret, recipient string
+		id                      age.Identity
+	}{
+		{"x25519", x.String(), x.Recipient().String(), x},
+		{"hybrid", h.String(), h.Recipient().String(), h},
+	} {
+		got, err := NewLocal(c.id)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		want, _ := newLocal(c.secret, c.recipient, "local:", localInfo)
+		reparsed, err := ParseAgeKey(c.secret)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		again, _ := NewLocal(reparsed)
+		if !bytes.Equal(got.key, want.key) || got.id != want.id || !bytes.Equal(again.key, got.key) || again.id != got.id {
+			t.Fatalf("%s: NewLocal does not derive from the canonical identity string, or is not stable across a re-parse", c.name)
+		}
+		if !strings.HasPrefix(got.ID(), "local:") || len(got.ID()) != len("local:")+16 {
+			t.Errorf("%s: kek_id %q is not local:<16 hex>", c.name, got.ID())
+		}
 	}
 }
 

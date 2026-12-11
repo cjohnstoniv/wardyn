@@ -54,11 +54,11 @@ func rewrapMode(f *bootFlags) error {
 		return fmt.Errorf("refusing to rewrap: -rewrap needs the secret store's database; set WARDYN_PG_DSN")
 	}
 	ageKey := strings.TrimSpace(*f.ageKey)
-	var id *age.X25519Identity
+	var id age.Identity
 	switch {
 	case ageKey != "":
 		var err error
-		if id, err = age.ParseX25519Identity(ageKey); err != nil {
+		if id, err = kek.ParseAgeKey(ageKey); err != nil {
 			return fmt.Errorf("parse the age identity (WARDYN_AGE_KEY): %w", err)
 		}
 	case !slices.Contains([]string{kekTransit, kekAzure, kekAWS}, strings.TrimSpace(*f.vault.kek)):
@@ -123,7 +123,7 @@ func rewrapMode(f *bootFlags) error {
 	}
 
 	d := secretstore.Deps{
-		Pool: pool, AgeIdentity: optionalIdentity(id), PlatformIdentity: optionalIdentity(platform), KEK: svc, KEKWrites: writes, KeyDomains: domains, PreviousKEKs: previous,
+		Pool: pool, AgeIdentity: id, PlatformIdentity: platform, KEK: svc, KEKWrites: writes, KeyDomains: domains, PreviousKEKs: previous,
 	}
 	d = withPlatformKEK(d, platformSvc, retire)
 	d.AdoptBootKeys = *f.rewrapAdoptBootKeys
@@ -204,15 +204,6 @@ func failureReason(err error) string {
 		return "unknown"
 	}
 	return "aborted"
-}
-
-// optionalIdentity is the platform identity as the interface the store takes:
-// nil stays an untyped nil, never a typed nil that reads as "a key is set".
-func optionalIdentity(id *age.X25519Identity) age.Identity {
-	if id == nil {
-		return nil
-	}
-	return id
 }
 
 // rewrapAbortAuditTimeout bounds the aborted run's audit write, which no

@@ -97,8 +97,10 @@ log "  this checkout ships $want_count migration(s) $old_ref lacks, newest $want
 
 # A stable age key and admin token across every boot in this drill, so the
 # restore is refused (or not) for the reason this drill tests, never for an
-# unrelated key mismatch against secrets sealed by an earlier boot.
-age_key="$("$work/wardynd-new" -gen-age-key | grep -E '^AGE-SECRET-KEY-' | head -1)"
+# unrelated key mismatch against secrets sealed by an earlier boot. The OLD
+# release mints it: this checkout mints a hybrid post-quantum key, which a
+# release that reads only X25519 keys refuses to parse.
+age_key="$("$work/wardynd-old" -gen-age-key | grep -E '^AGE-SECRET-KEY-' | head -1)"
 [ -n "$age_key" ] || fail "wardynd -gen-age-key produced no key"
 admin_token="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
 

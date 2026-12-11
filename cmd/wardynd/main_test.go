@@ -263,8 +263,9 @@ func TestGenAndPrintAgeKey_ParseableNotPublic(t *testing.T) {
 	if isKnownPublicAgeKey(out) {
 		t.Fatal("generated a publicly-known age key")
 	}
-	if _, err := age.ParseX25519Identity(out); err != nil {
-		t.Fatalf("generated key is not parseable: %v", err)
+	// A hybrid post-quantum key, the kind every new key is.
+	if _, err := age.ParseHybridIdentity(out); err != nil {
+		t.Fatalf("generated key is not a parseable hybrid key: %v", err)
 	}
 }
 

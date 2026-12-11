@@ -125,7 +125,7 @@ func envelopeColumns(t *testing.T, pool *pgxpool.Pool, name string) (version int
 func TestPG_BootConvertsV0BeforeBootKeysAreRead(t *testing.T) {
 	pool := envelopeDB(t)
 	ctx := t.Context()
-	id, _ := age.GenerateX25519Identity()
+	id, _ := genX25519()
 	orig, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	pemBytes, err := marshalECPrivateKeyPEM(orig)
 	if err != nil {
@@ -208,7 +208,7 @@ func secretAuditRows(t *testing.T, pool *pgxpool.Pool) []types.AuditEvent {
 func TestPG_BootConversionRecordsABootReadPerRow(t *testing.T) {
 	pool := envelopeDB(t)
 	ctx := t.Context()
-	id, _ := age.GenerateX25519Identity()
+	id, _ := genX25519()
 	seeded := []struct{ owner, name, value string }{
 		{"", "anthropic-api-key", "sk-ant-not-a-real-key-111111111111"},
 		{"alice@corp.example", "github-pat", "ghp_not_a_real_token_1111111111"},
@@ -292,8 +292,8 @@ func TestOperationsDoc_CarriesTheEphemeralKeyRecovery(t *testing.T) {
 // boot, naming the row.
 func TestPG_BootAbortsOnAnUndecryptableV0Row(t *testing.T) {
 	pool := envelopeDB(t)
-	id, _ := age.GenerateX25519Identity()
-	stray, _ := age.GenerateX25519Identity()
+	id, _ := genX25519()
+	stray, _ := genX25519()
 	seedV0Row(t, pool, stray, "github-app-key", []byte("under-another-key"))
 
 	_, err := buildSecretStore(t.Context(), pool, id.String(), nil, "", storeClients{}, &capturingRecorder{})
@@ -323,7 +323,7 @@ func TestPG_BootRefusesAnEphemeralKeyOverAgeSealedRows(t *testing.T) {
 
 	for label, seed := range map[string]func(*testing.T, *pgxpool.Pool){
 		"v1 local rows": func(t *testing.T, pool *pgxpool.Pool) {
-			id, _ := age.GenerateX25519Identity()
+			id, _ := genX25519()
 			s, err := buildSecretStore(t.Context(), pool, id.String(), nil, "", storeClients{}, &capturingRecorder{})
 			if err != nil {
 				t.Fatal(err)
@@ -333,7 +333,7 @@ func TestPG_BootRefusesAnEphemeralKeyOverAgeSealedRows(t *testing.T) {
 			}
 		},
 		"v0 rows": func(t *testing.T, pool *pgxpool.Pool) {
-			id, _ := age.GenerateX25519Identity()
+			id, _ := genX25519()
 			seedV0Row(t, pool, id, "anthropic-api-key", []byte("v"))
 		},
 	} {
@@ -359,7 +359,7 @@ func TestPG_BootRefusesAnEphemeralKeyOverAgeSealedRows(t *testing.T) {
 func TestPG_TamperedBootKeyFailsClosed(t *testing.T) {
 	pool := envelopeDB(t)
 	ctx := t.Context()
-	id, _ := age.GenerateX25519Identity()
+	id, _ := genX25519()
 	secrets, err := buildSecretStore(ctx, pool, id.String(), nil, "", storeClients{}, &capturingRecorder{})
 	if err != nil {
 		t.Fatal(err)
@@ -394,7 +394,7 @@ func TestPG_TamperedBootKeyFailsClosed(t *testing.T) {
 func TestPG_ServedStoreSweepsExpiredCredentials(t *testing.T) {
 	pool := envelopeDB(t)
 	ctx := t.Context()
-	id, _ := age.GenerateX25519Identity()
+	id, _ := genX25519()
 	secrets, err := buildSecretStore(ctx, pool, id.String(), nil, "", storeClients{}, &capturingRecorder{})
 	if err != nil {
 		t.Fatalf("buildSecretStore: %v", err)
@@ -423,8 +423,8 @@ func TestPG_ServedStoreSweepsExpiredCredentials(t *testing.T) {
 func TestPG_AbortedBootConversionRecordsTheRowsItOpenedAsFailures(t *testing.T) {
 	pool := envelopeDB(t)
 	ctx := t.Context()
-	id, _ := age.GenerateX25519Identity()
-	stray, _ := age.GenerateX25519Identity()
+	id, _ := genX25519()
+	stray, _ := genX25519()
 	seedOwnedV0Row(t, pool, id, "", "a-first", []byte("value-of-the-first-row"))
 	seedOwnedV0Row(t, pool, stray, "", "b-second", []byte("under-another-key"))
 	rec, _, _, _, err := buildAuditChain(ctx, "", "", "", pool, secretmask.NewRegistry(), nil)

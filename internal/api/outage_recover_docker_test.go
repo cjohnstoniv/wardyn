@@ -147,7 +147,7 @@ func TestOutageRecover_ServerDocker_Docker(t *testing.T) {
 
 	baseCtx, cancelBase := context.WithCancel(ctx)
 	h := newHarness(t)
-	ageID, err := age.GenerateX25519Identity()
+	ageID, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

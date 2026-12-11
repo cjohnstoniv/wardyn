@@ -33,7 +33,7 @@ func TestMove_DestinationPolicyFreshMintsOnly_PG(t *testing.T) {
 	pool := throwawayPGPool(t)
 	st := store.NewPG(pool)
 	ctx := t.Context()
-	ageID, err := age.GenerateX25519Identity()
+	ageID, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

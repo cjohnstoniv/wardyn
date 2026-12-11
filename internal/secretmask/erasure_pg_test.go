@@ -30,7 +30,7 @@ func (b *delayedGlobalReturn) PutGlobal(gen int64, owner, name string, values []
 
 func TestPG_MaskErasureConcurrentBackendReturnCannotRestoreCache(t *testing.T) {
 	pool := subjectkeytest.ThrowawayDB(t)
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

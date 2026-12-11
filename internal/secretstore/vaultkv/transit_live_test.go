@@ -131,7 +131,7 @@ path "%[1]s/decrypt/rsa" { capabilities = ["update"] }
 			t.Skip("WARDYN_TEST_PG not set")
 		}
 		pool := throwawayDB(t)
-		id, _ := age.GenerateX25519Identity()
+		id, _ := age.GenerateHybridIdentity()
 		for _, n := range []string{"a", "b"} {
 			if err := pgStore(t, pool, id, nil, false).Put(ctx, n, []byte("v-"+n)); err != nil {
 				t.Fatal(err)

@@ -57,7 +57,7 @@ func TestPG_BootWithAPlatformKeyNeedsRewrapOnce(t *testing.T) {
 func TestPG_BootRefusesAForgedV0BootKeyBesideAPlatformKey(t *testing.T) {
 	pool := envelopeDB(t)
 	ctx := t.Context()
-	id, platform := mustAgeIdentity(t), mustAgeIdentity(t)
+	id, platform := newX25519Identity(t), mustAgeIdentity(t)
 	split, err := buildSecretStore(ctx, pool, id.String(), platform, "", storeClients{}, &capturingRecorder{})
 	if err != nil {
 		t.Fatal(err)

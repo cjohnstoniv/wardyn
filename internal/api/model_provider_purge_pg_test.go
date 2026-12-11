@@ -121,7 +121,7 @@ func TestPG_ProviderPurgeTriggers(t *testing.T) {
 func newProviderPurgePGHarness(t *testing.T) (*Server, *recRecorder, *pgxpool.Pool, *secretspg.Store) {
 	t.Helper()
 	pool := throwawayPGPool(t)
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

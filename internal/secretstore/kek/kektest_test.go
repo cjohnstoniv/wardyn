@@ -13,7 +13,7 @@ import (
 )
 
 func TestLocalKEK_Conformance(t *testing.T) {
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

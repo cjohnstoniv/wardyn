@@ -206,7 +206,7 @@ type storeClients struct {
 // WARDYN_AGE_KEY (store mode keeps the boot keys in the organisation's store;
 // an ephemeral age key would strand the rows beside them), when it is the age
 // key itself, or when it is a published one.
-func readPlatformKey(path, ageKey string) (*age.X25519Identity, error) {
+func readPlatformKey(path, ageKey string) (age.Identity, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return nil, nil
@@ -230,20 +230,37 @@ func readPlatformKey(path, ageKey string) (*age.X25519Identity, error) {
 	if isKnownPublicAgeKey(key) {
 		return nil, fmt.Errorf("refusing to start: WARDYN_PLATFORM_KEY_FILE holds a publicly-known key (published in this repo's git history); mint your own with `wardynd -gen-age-key`")
 	}
-	id, err := age.ParseX25519Identity(key)
+	id, err := kek.ParseAgeKey(key)
 	if err != nil {
 		return nil, fmt.Errorf("refusing to start: WARDYN_PLATFORM_KEY_FILE: %w", err)
 	}
-	if ageID, err := age.ParseX25519Identity(strings.TrimSpace(ageKey)); err == nil && ageID.String() == id.String() {
+	if ageID, err := kek.ParseAgeKey(strings.TrimSpace(ageKey)); err == nil && sameAgeKey(ageID, id) {
 		return nil, fmt.Errorf("refusing to start: WARDYN_PLATFORM_KEY_FILE holds the same key as WARDYN_AGE_KEY, which separates nothing; mint a second one with `wardynd -gen-age-key`")
 	}
 	return id, nil
 }
 
+// sameAgeKey reports whether a and b are the same age key, compared by their
+// canonical secret encodings.
+func sameAgeKey(a, b age.Identity) bool {
+	as, _, aerr := kek.AgeKeyStrings(a)
+	bs, _, berr := kek.AgeKeyStrings(b)
+	return aerr == nil && berr == nil && as == bs
+}
+
+// ageRecipient is id's public recipient, "" with no key.
+func ageRecipient(id age.Identity) string {
+	_, recipient, err := kek.AgeKeyStrings(id)
+	if err != nil {
+		return ""
+	}
+	return recipient
+}
+
 // buildSecretStore is newSecretStore wrapped in secretstore.Audited, in every
 // store mode, so every read through it is recorded once on rec, whatever the
 // backend holding the value.
-func buildSecretStore(ctx context.Context, pool *pgxpool.Pool, ageKey string, platform *age.X25519Identity, storeName string, c storeClients, rec audit.Recorder) (secretstore.Store, error) {
+func buildSecretStore(ctx context.Context, pool *pgxpool.Pool, ageKey string, platform age.Identity, storeName string, c storeClients, rec audit.Recorder) (secretstore.Store, error) {
 	s, err := newSecretStore(ctx, pool, ageKey, platform, storeName, c, rec)
 	if err != nil {
 		return nil, err
@@ -263,7 +280,7 @@ func buildSecretStore(ctx context.Context, pool *pgxpool.Pool, ageKey string, pl
 // reads through buildSecretStore, and only the maintenance modes use it bare,
 // for the pg store's Migrate and Reconcile, which never Get
 // (secretStoreMaintenance).
-func newSecretStore(ctx context.Context, pool *pgxpool.Pool, ageKey string, platform *age.X25519Identity, storeName string, c storeClients, rec audit.Recorder) (secretstore.Store, error) {
+func newSecretStore(ctx context.Context, pool *pgxpool.Pool, ageKey string, platform age.Identity, storeName string, c storeClients, rec audit.Recorder) (secretstore.Store, error) {
 	s, id, err := unconvertedSecretStore(pool, ageKey, platform, storeName, c)
 	if err != nil {
 		return nil, err
@@ -279,33 +296,34 @@ func newSecretStore(ctx context.Context, pool *pgxpool.Pool, ageKey string, plat
 // unconvertedSecretStore builds the store from the key configuration without touching a row: no conversion,
 // no write. It returns the age identity it parsed (nil with none). A nil pool is allowed for a caller
 // that reads through a connection of its own (secretstorepg.Store.CheckRows).
-func unconvertedSecretStore(pool *pgxpool.Pool, ageKey string, platform *age.X25519Identity, storeName string, c storeClients) (secretstore.Store, *age.X25519Identity, error) {
+func unconvertedSecretStore(pool *pgxpool.Pool, ageKey string, platform age.Identity, storeName string, c storeClients) (secretstore.Store, age.Identity, error) {
 	storeMode := storeName != "" && storeName != "pg"
 	keyService := c.kek != nil && c.kekWrites
-	var id *age.X25519Identity
+	var id age.Identity
 	var err error
 	switch {
 	case ageKey == "" && (storeMode || keyService):
 		// No local key at all: nothing to generate, nothing to warn about.
 		// Every write goes to the store or is wrapped by the key service.
 	case ageKey == "":
-		id, err = age.GenerateX25519Identity()
-		if err != nil {
+		var key *age.HybridIdentity
+		if key, err = kek.GenerateAgeKey(); err != nil {
 			return nil, nil, fmt.Errorf("generate age identity: %w", err)
 		}
+		id = key
 		// F10: log the PUBLIC recipient as a fingerprint, never the secret identity.
 		// The old message printed the full AGE-SECRET-KEY- to a log file created at
 		// the default umask (~/.wardyn/host-wardynd.log), leaking the secret-store
 		// master key. To persist, mint one with `wardynd -gen-age-key` (prints to
 		// stdout by design) and set WARDYN_AGE_KEY — do not copy it out of this log.
 		slog.Warn("wardynd: generated ephemeral age identity; secrets are LOST on restart. Persist one with `wardynd -gen-age-key` + set WARDYN_AGE_KEY",
-			slog.String("public_recipient", id.Recipient().String()),
+			slog.String("public_recipient", key.Recipient().String()),
 		)
 	default:
 		if isKnownPublicAgeKey(ageKey) {
 			return nil, nil, fmt.Errorf("refusing to start: WARDYN_AGE_KEY is a publicly-known key (published in this repo's git history) — secrets encrypted under it are not protected; unset WARDYN_AGE_KEY to generate an ephemeral key, or mint your own with `wardynd -gen-age-key`")
 		}
-		id, err = age.ParseX25519Identity(ageKey)
+		id, err = kek.ParseAgeKey(ageKey)
 		if err != nil {
 			return nil, nil, fmt.Errorf("parse age identity: %w", err)
 		}
@@ -365,7 +383,7 @@ const ephemeralKeyRecoverySQL = "BEGIN; " +
 // opened was a read of its value, recorded as a secret.read with purpose boot
 // (outcome failure for every row an aborted conversion opened, including the
 // failing row when it decrypted before its seal or update failed).
-func convertSecretStore(ctx context.Context, s secretstore.Store, id *age.X25519Identity, ephemeral bool, rec audit.Recorder) error {
+func convertSecretStore(ctx context.Context, s secretstore.Store, id age.Identity, ephemeral bool, rec audit.Recorder) error {
 	ps, ok := s.(*secretstorepg.Store)
 	if !ok {
 		return nil

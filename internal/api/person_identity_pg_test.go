@@ -37,7 +37,7 @@ const (
 func identityRig(t *testing.T) (*harness, *Server, store.PG, secretstore.Store) {
 	t.Helper()
 	pool := throwawayPGPool(t)
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

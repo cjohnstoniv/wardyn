@@ -83,7 +83,7 @@ func rotateAgeKeyMode(f *bootFlags, keyPath string) error {
 	// applied to oldKey. Rotating OFF a published key is the single most
 	// valuable use of this mode; refusing it would leave the one operator who
 	// most needs the rotation unable to run it.
-	oldID, err := age.ParseX25519Identity(oldKey)
+	oldID, err := kek.ParseAgeKey(oldKey)
 	if err != nil {
 		return fmt.Errorf("parse the current age identity (WARDYN_AGE_KEY): %w", err)
 	}
@@ -102,7 +102,7 @@ func rotateAgeKeyMode(f *bootFlags, keyPath string) error {
 	// (deploy/compose/.env) or at some other deployment's key. The file this
 	// replaces must already hold exactly the identity we are rotating FROM,
 	// because after the rename it is the only copy of the new one.
-	if prev != "" && prev != oldID.String() {
+	if prev != "" && !sameAgeKeyString(prev, oldID) {
 		return fmt.Errorf("refusing to rotate: %s exists but does not hold the identity WARDYN_AGE_KEY names — this mode REPLACES that file with the new key, so it must be the current key file (a bare AGE-SECRET-KEY-… line, `#` comments allowed), not an env file or another deployment's key", keyPath)
 	}
 	staged := keyPath + ".new"
@@ -151,7 +151,7 @@ func rotateAgeKeyMode(f *bootFlags, keyPath string) error {
 		return fmt.Errorf("refusing to rotate: %w", err)
 	}
 
-	newID, err := age.GenerateX25519Identity()
+	newID, err := kek.GenerateAgeKey()
 	if err != nil {
 		return fmt.Errorf("generate the new age identity: %w", err)
 	}
@@ -168,7 +168,7 @@ func rotateAgeKeyMode(f *bootFlags, keyPath string) error {
 		return fmt.Errorf("stage the new key file: %w", err)
 	}
 
-	n, err := rekeyStore(ctx, pool, oldID, newID, optionalIdentity(platform))
+	n, err := rekeyStore(ctx, pool, oldID, newID, platform)
 	if err != nil {
 		// The staged key is kept on every error, never removed: a COMMIT whose
 		// reply was lost fails after the store moved to newID, and then this file
@@ -266,13 +266,21 @@ func parseAgeKeyFileContent(path string, b []byte) (string, error) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		id, perr := age.ParseX25519Identity(line)
+		id, perr := kek.ParseAgeKey(line)
 		if perr != nil {
 			return "", fmt.Errorf("%s is not an age key file: its first content line does not parse as an AGE-SECRET-KEY-… identity (%w)", path, perr)
 		}
-		return id.String(), nil
+		secret, _, perr := kek.AgeKeyStrings(id)
+		return secret, perr
 	}
 	return "", nil // present but empty — treat like a missing file
+}
+
+// sameAgeKeyString reports whether the canonical key string s (as
+// parseAgeKeyFileContent returns it) is id's.
+func sameAgeKeyString(s string, id age.Identity) bool {
+	secret, _, err := kek.AgeKeyStrings(id)
+	return err == nil && secret == s
 }
 
 // refuseStagedKey refuses a rotation while an earlier one's staged key, or its
@@ -294,7 +302,7 @@ func refuseStagedKey(staged, keyPath string) error {
 
 // kekFingerprint is what every local kek_id under id ends in after its ":"
 // (kek.NewLocalPurpose): the part of a row that names the age key wrapping it.
-func kekFingerprint(id *age.X25519Identity) string {
+func kekFingerprint(id age.Identity) string {
 	k, err := kek.NewLocalPurpose(id, kek.PurposeCred)
 	if err != nil {
 		return "(unavailable: " + err.Error() + ")"

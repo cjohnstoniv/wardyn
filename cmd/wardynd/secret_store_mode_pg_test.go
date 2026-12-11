@@ -106,7 +106,7 @@ func TestBuildSecretStore_StoreModeBootsWithNoAgeKey(t *testing.T) {
 
 func TestBuildSecretStore_StoreModeRefusesWhileLocalRowsRemain(t *testing.T) {
 	pool := envelopeDB(t)
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	local, err := buildSecretStore(t.Context(), pool, id.String(), nil, "", storeClients{}, &capturingRecorder{})
 	if err != nil {
 		t.Fatal(err)
@@ -138,7 +138,7 @@ func TestBuildMaskManifests_RefusesExternalStoreWithoutWrappingRoot(t *testing.T
 		t.Fatalf("external store with no wrapping key = %v; want a boot refusal naming WARDYN_AGE_KEY and WARDYN_KEK", err)
 	}
 
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	keyed, err := buildSecretStore(ctx, pool, id.String(), nil, vaultkv.Name, storeClients{ext: ext}, &capturingRecorder{})
 	if err != nil {
 		t.Fatal(err)
@@ -309,7 +309,7 @@ func (*failingExternal) Put(context.Context, string, string, string, []byte, boo
 // with outcome failure and the rows committed before the abort.
 func TestMigrateMode_AuditsAnAbort(t *testing.T) {
 	pool := envelopeDB(t)
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	ext := &failingExternal{memExternal{vals: map[string][]byte{}}}
 	s, err := newSecretStore(t.Context(), pool, id.String(), nil, "", storeClients{ext: ext}, &capturingRecorder{})
 	if err != nil {
@@ -331,7 +331,7 @@ func TestMigrateMode_AuditsAnAbort(t *testing.T) {
 // purpose migrate and never the value, then one secret.migrate with the count.
 func TestMigrateMode_AuditsEveryReadThenTheMove(t *testing.T) {
 	pool := envelopeDB(t)
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	ext := &memExternal{vals: map[string][]byte{}}
 	s, err := newSecretStore(t.Context(), pool, id.String(), nil, "", storeClients{ext: ext}, &capturingRecorder{})
 	if err != nil {

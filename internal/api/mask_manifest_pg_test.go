@@ -41,14 +41,14 @@ const maskOwner = "alice@example.com"
 type maskLab struct {
 	t    *testing.T
 	pool *pgxpool.Pool
-	id   *age.X25519Identity
+	id   *age.HybridIdentity
 	h    *harness
 	rec  *sshTestRecorder
 }
 
 func newMaskLab(t *testing.T) *maskLab {
 	t.Helper()
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

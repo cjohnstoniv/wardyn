@@ -96,8 +96,7 @@ func TestPG_SwappedRowIsRefused(t *testing.T) {
 func TestPG_ForgedRowIsRefused(t *testing.T) {
 	s, pool, id := newPGStore(t)
 	ctx := context.Background()
-	x := id.(*age.X25519Identity)
-	recipient := x.Recipient()
+	recipient := id.(*age.HybridIdentity).Recipient()
 
 	// 1. The pre-envelope forgery: an age payload to the public recipient,
 	//    inserted the way an older wardynd writes (enc_version defaults to 0).
@@ -118,7 +117,7 @@ func TestPG_ForgedRowIsRefused(t *testing.T) {
 
 	// 2. A v1 row carrying the deployment's (public) kek_id but wrapped under a
 	//    KEK the forger holds, and 3. one whose wrapped_dek is a bare DEK.
-	forgerID, err := age.GenerateX25519Identity()
+	forgerID, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

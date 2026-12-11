@@ -302,7 +302,7 @@ func (h *heldClaimAudit) Record(ctx context.Context, ev types.AuditEvent) error 
 // withSubjectKeys gives the server a real audit-key service, as a full-sealing deployment has.
 func withSubjectKeys(t *testing.T, l *portalLife) *subjectkey.Manager {
 	t.Helper()
-	ident, err := age.GenerateX25519Identity()
+	ident, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

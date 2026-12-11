@@ -106,7 +106,7 @@ func TestPG_QueuedRunIsAbortedWhenItsHarnessesCannotBeRecorded(t *testing.T) {
 func (e *queueEnv) twoProviderLanes(owner string) (a, b types.ModelProvider) {
 	e.t.Helper()
 	ctx := context.Background()
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		e.t.Fatal(err)
 	}
