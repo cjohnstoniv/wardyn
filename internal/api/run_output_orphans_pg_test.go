@@ -24,7 +24,7 @@ import (
 // pending-row insert fails, as a dispatch-time insert does in a database blip, and every final write
 // and claim refresh fails, so its retries reach nothing.
 type faultyOutputPG struct {
-	store.PG
+	PG            store.PG
 	pendingFailed atomic.Bool
 }
 
@@ -47,13 +47,13 @@ func (f *faultyOutputPG) RefreshRunOutputClaim(context.Context, uuid.UUID) error
 // row from the chunks: just before the gap write's transaction, a replica that took the run over makes its first
 // recovered append, which replaces the chunks the finaliser meant to save.
 type adoptsBeforeChunkSave struct {
-	store.PG
+	PG     store.PG
 	landed atomic.Bool
 }
 
 func (a *adoptsBeforeChunkSave) SaveGapRunOutput(ctx context.Context, runID uuid.UUID, source, mine, scope string, limit int) (store.GapRow, error) {
 	if a.landed.CompareAndSwap(false, true) {
-		if _, err := a.AppendRecoveredRunOutputChunk(ctx, runID, "adopting-replica", []byte("unsealed recovery bytes\n"), 0, 0, 1<<20, true); err != nil {
+		if _, err := a.PG.AppendRecoveredRunOutputChunk(ctx, runID, "adopting-replica", []byte("unsealed recovery bytes\n"), 0, 0, 1<<20, true); err != nil {
 			return store.GapRowNone, err
 		}
 	}
@@ -64,18 +64,18 @@ func (a *adoptsBeforeChunkSave) SaveGapRunOutput(ctx context.Context, runID uuid
 // decided on a gap row, just before the gap write's transaction: where a separate read of the chunks would have
 // found none.
 type appendsBeforeGap struct {
-	store.PG
+	PG     store.PG
 	landed atomic.Bool
 }
 
 func (a *appendsBeforeGap) SaveGapRunOutput(ctx context.Context, runID uuid.UUID, source, mine, scope string, limit int) (store.GapRow, error) {
 	if a.landed.CompareAndSwap(false, true) {
 		// The launcher's chunk is a write of the run's current capture (none here: a writer of no generation).
-		gen, err := a.RunOutputCaptureGen(ctx, runID)
+		gen, err := a.PG.RunOutputCaptureGen(ctx, runID)
 		if err != nil {
 			return store.GapRowNone, err
 		}
-		if _, err := a.AppendRunOutputChunk(ctx, runID, "launching-replica", []byte("launcher bytes\n"), gen, 0, 1<<20); err != nil {
+		if _, err := a.PG.AppendRunOutputChunk(ctx, runID, "launching-replica", []byte("launcher bytes\n"), gen, 0, 1<<20); err != nil {
 			return store.GapRowNone, err
 		}
 	}
@@ -101,16 +101,16 @@ func TestRunOutputPG_ChunkAppendedBeforeTheGapIsKept(t *testing.T) {
 	a := l.replica()
 	run := l.run()
 	st := &appendsBeforeGap{PG: store.NewPG(l.pool)}
-	if err := st.InsertPendingRunOutput(ctx, run.ID); err != nil {
+	if err := st.PG.InsertPendingRunOutput(ctx, run.ID); err != nil {
 		t.Fatal(err)
 	}
-	a.srv.cfg.Store = st
+	a.srv.cfg.Store = overPG(st)
 
-	a.srv.writeGapRow(ctx, st, run.ID, "replica_gone")
+	a.srv.writeGapRow(ctx, overPG(st), run.ID, "replica_gone")
 	if !st.landed.Load() {
 		t.Fatal("setup: the finaliser never reached the gap write")
 	}
-	row, found, err := st.GetRunOutput(ctx, run.ID)
+	row, found, err := st.PG.GetRunOutput(ctx, run.ID)
 	if err != nil || !found || row.CapturedAt == nil || string(row.Output) != "launcher bytes\n" || row.Source != "stdout" || !row.CaptureGap || !row.Incomplete {
 		t.Fatalf("row = %+v found=%v err=%v, want the launcher's bytes as an incomplete stdout capture gap", row, found, err)
 	}
@@ -131,12 +131,12 @@ func TestRunOutputPG_AdoptionDuringTheChunkSaveIsNeverTheRow(t *testing.T) {
 	a := l.replica()
 	run := l.run()
 	st := &adoptsBeforeChunkSave{PG: store.NewPG(l.pool)}
-	if _, err := st.AppendRunOutputChunk(ctx, run.ID, "launching-replica", []byte("launcher bytes\n"), 0, 0, 1<<20); err != nil {
+	if _, err := st.PG.AppendRunOutputChunk(ctx, run.ID, "launching-replica", []byte("launcher bytes\n"), 0, 0, 1<<20); err != nil {
 		t.Fatal(err)
 	}
-	a.srv.cfg.Store = st
+	a.srv.cfg.Store = overPG(st)
 
-	a.srv.writeGapRow(ctx, st, run.ID, "replica_gone")
+	a.srv.writeGapRow(ctx, overPG(st), run.ID, "replica_gone")
 	if !st.landed.Load() {
 		t.Fatal("setup: the finaliser never reached the chunk save")
 	}
@@ -191,7 +191,7 @@ func TestRunOutputPG_ChunksOweTheirRowThroughEveryFault(t *testing.T) {
 	run := l.run()
 	a.dispatch(t, run, "pg-secret-value-123")
 	faulty := &faultyOutputPG{PG: store.NewPG(l.pool)}
-	a.srv.cfg.Store = faulty
+	a.srv.cfg.Store = overPG(faulty)
 	a.srv.runOutputRetryBaseOverride = time.Millisecond
 
 	w := a.srv.openExecOutput(run, false)

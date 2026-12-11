@@ -362,7 +362,7 @@ func TestLegacyMacDrives_EvidenceClearsThatRunnersDisksOnly_PG(t *testing.T) {
 // failingMacRelease is a store whose marker write fails the first n times, and notes whether the drive was still
 // held when it did.
 type failingMacRelease struct {
-	store.PG
+	PG          store.PG
 	fail        int
 	calls       int
 	heldAtFail  []bool
@@ -374,7 +374,7 @@ func (f *failingMacRelease) ReleaseLegacyMacDrives(ctx context.Context, runnerID
 	if f.fail > 0 {
 		f.fail--
 		var held bool
-		if err := f.Pool.QueryRow(ctx, `SELECT legacy_unsettled FROM user_drives WHERE id = $1`, f.driveToRead).Scan(&held); err != nil {
+		if err := f.PG.Pool.QueryRow(ctx, `SELECT legacy_unsettled FROM user_drives WHERE id = $1`, f.driveToRead).Scan(&held); err != nil {
 			return 0, err
 		}
 		f.heldAtFail = append(f.heldAtFail, held)
@@ -402,7 +402,7 @@ func TestLegacyMacDrives_FailedWriteAndOldWriterStayHeld_PG(t *testing.T) {
 		d := e.legacyDrive(e.personP, "Disk", types.DriveBackendMacDisk, &mac, true)
 		fs := &failingMacRelease{PG: e.pg, fail: 2, driveToRead: d.ID}
 		cfg := e.cfg
-		cfg.Store = fs
+		cfg.Store = overPG(fs)
 		srv := New(cfg)
 		srv.releaseLegacyMacDrives(ctx, mac, freshMac(intp(0)), sameSessionAlways)
 		if fs.calls != 3 || len(fs.heldAtFail) != 2 || !fs.heldAtFail[0] || !fs.heldAtFail[1] {
@@ -419,7 +419,7 @@ func TestLegacyMacDrives_FailedWriteAndOldWriterStayHeld_PG(t *testing.T) {
 		d := e.legacyDrive(e.personP, "Disk", types.DriveBackendMacDisk, &mac, true)
 		fs := &failingMacRelease{PG: e.pg, fail: 5, driveToRead: d.ID}
 		cfg := e.cfg
-		cfg.Store = fs
+		cfg.Store = overPG(fs)
 		srv := New(cfg)
 		srv.releaseLegacyMacDrives(ctx, mac, freshMac(intp(0)), func() bool { return false })
 		if fs.calls != 1 || !e.held(d) {
