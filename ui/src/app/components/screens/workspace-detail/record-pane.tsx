@@ -368,20 +368,21 @@ function OpenEgressBanner({ tier }: { tier: string }) {
   const weakest = tier === "CC1";
   const cc1 = CC_META.CC1;
   return (
-    <Notice tone={weakest ? "danger" : "warning"} compact data-testid="record-open-egress-banner">
-      <div className="space-y-1">
-        <p className="font-medium">
-          {weakest
-            ? `Open recording on ${cc1.label} — the weakest barrier, with egress unrestricted.`
-            : "Open recording — egress unrestricted while it learns."}
-        </p>
-        <p className="leading-snug">
-          To learn what a task really uses, this sandbox allows ALL egress — a task that misbehaves
-          could send anything it can read out during the recording window.
-          {weakest ? ` And on this host it runs under ${cc1.label}: ${cc1.metaphor}` : ""} Only record
-          tasks you trust — replaying confined afterward re-runs them at least privilege.
-        </p>
-      </div>
+    <Notice
+      tone={weakest ? "danger" : "warning"}
+      data-testid="record-open-egress-banner"
+      title={
+        weakest
+          ? `Open recording on ${cc1.label} — the weakest barrier, with egress unrestricted.`
+          : "Open recording — egress unrestricted while it learns."
+      }
+    >
+      <p className="leading-snug">
+        To learn what a task really uses, this sandbox allows ALL egress — a task that misbehaves
+        could send anything it can read out during the recording window.
+        {weakest ? ` And on this host it runs under ${cc1.label}: ${cc1.metaphor}` : ""} Only record
+        tasks you trust — replaying confined afterward re-runs them at least privilege.
+      </p>
     </Notice>
   );
 }
