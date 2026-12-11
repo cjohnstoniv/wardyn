@@ -366,7 +366,7 @@ func TestQueuedStart_AClockReadFailureRequeuesWithoutAKick(t *testing.T) {
 
 // requeueFailsPG is the Postgres store whose requeue write fails, as it does when the database that could not
 // answer the clock read cannot take the write either.
-type requeueFailsPG struct{ store.PG }
+type requeueFailsPG struct{ PG store.PG }
 
 func (requeueFailsPG) RequeuePromotedRun(context.Context, store.RunQueueEntry, string) (bool, error) {
 	return false, errors.New("store: requeue promoted run: connection reset")
@@ -385,7 +385,7 @@ func TestPG_QueuedStart_AClockAndRequeueFaultFailsTheRunNamingTheClock(t *testin
 	run := e.run(waiting.ID)
 	pg := e.pg
 	pg.DBNow = func() (time.Time, error) { return time.Time{}, errClockRead }
-	e.srv.cfg.Store = requeueFailsPG{PG: pg}
+	e.srv.cfg.Store = overPG(requeueFailsPG{PG: pg})
 	end := e.srv.queuedLifetimeEnd(context.Background(), run)
 	if end == nil || end.wait == "" || !end.quiet {
 		t.Fatalf("end = %+v, want a quiet requeue", end)

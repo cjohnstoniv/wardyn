@@ -109,7 +109,7 @@ func TestRunnerHubWiringPG_PresenceAuditOrder(t *testing.T) {
 // failEveryFourthGetRunner fails the fourth runner read of each session: Serve's two Lookup reads and the
 // admission re-read in Hub.start come first, so the fourth is the one the production Connected callback makes.
 type failEveryFourthGetRunner struct {
-	store.PG
+	PG    store.PG
 	calls atomic.Int32
 }
 
@@ -125,7 +125,7 @@ func (s *failEveryFourthGetRunner) GetRunner(ctx context.Context, id uuid.UUID) 
 func TestRunnerHubWiringPG_ConnectedReadFailureRefusesTheSession(t *testing.T) {
 	f := newAdmissionFixture(t)
 	failing := &failEveryFourthGetRunner{PG: f.st}
-	f.srv.runnerHub(failing) // the hub is built once, from this store
+	f.srv.runnerHub(overPG(failing)) // the hub is built once, from this store
 	s := f.connect(t, nil, f.liveRow())
 	deadline := time.Now().Add(10 * time.Second)
 	for failing.calls.Load() < 4 && time.Now().Before(deadline) {

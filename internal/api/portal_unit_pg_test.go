@@ -208,7 +208,7 @@ func TestPortalPinnedUnitDeletedRefuses(t *testing.T) {
 	}
 }
 
-type unreadablePortalStore struct{ store.PG }
+type unreadablePortalStore struct{ PG store.PG }
 
 func (unreadablePortalStore) GetDelegateByID(context.Context, uuid.UUID) (types.Delegate, error) {
 	return types.Delegate{}, errors.New("portal row unreadable")
@@ -220,7 +220,7 @@ func TestPortalPinUnreadable503(t *testing.T) {
 	e := newPortalPinEnv(t)
 	pinned, pcred := e.pinnedPortal(t, e.plat.Name)
 	tok := e.token(t, pinned, pcred, delegPerson, pinTeamGroup)
-	e.h.srv.cfg.Store = unreadablePortalStore{e.st}
+	e.h.srv.cfg.Store = overPG(unreadablePortalStore{e.st})
 	w := e.post(t, "/api/v1/runs", tok, pinRun(e.team.Name))
 	if w.Code != http.StatusServiceUnavailable || errorReason(w) != "portal_unit_unavailable" {
 		t.Errorf("unreadable portal: %d %s, want 503 portal_unit_unavailable", w.Code, w.Body.String())

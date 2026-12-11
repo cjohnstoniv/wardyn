@@ -285,7 +285,7 @@ func TestPG_ServiceIdentitySponsorCapRefusesAContextTheSponsorLacks(t *testing.T
 }
 
 // failingGroups is a store whose sign-in record read fails.
-type failingGroups struct{ store.PG }
+type failingGroups struct{ PG store.PG }
 
 func (failingGroups) GetSignInRecord(context.Context, string) (store.SignInRecord, error) {
 	return store.SignInRecord{}, errors.New("boom")
@@ -308,7 +308,7 @@ func TestPG_ServiceIdentitySponsorCapMapsEveryResolveError(t *testing.T) {
 			seedRestriction(e.t, e.govEnv, "cap-group-deny", types.RestrictionSpec{DeniedDomains: strs(capHost)}, types.RestrictionLimits{},
 				types.RestrictionMember{SubjectType: types.CapabilitySubjectGroup, Subject: "eng"})
 		}, nil},
-		{"unreadable", sponsorCauseUnreadable, nil, func(c *Config) { c.Store = failingGroups{PG: c.Store.(store.PG)} }},
+		{"unreadable", sponsorCauseUnreadable, nil, func(c *Config) { c.Store = overPG(failingGroups{PG: c.Store.(store.PG)}) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mut []func(*Config) // a case with no config change passes none: newGovEnvOn calls each one it is given

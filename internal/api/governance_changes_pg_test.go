@@ -716,7 +716,7 @@ func TestPG_GovernanceChanges_ConcurrentApprovalsApplyOnce(t *testing.T) {
 // failAfterApplyStore runs the real decision transaction but fails it after the target's apply has
 // run inside it, the way a crash or a failed state move would.
 type failAfterApplyStore struct {
-	store.PG
+	PG   store.PG
 	fail *bool
 }
 
@@ -738,7 +738,7 @@ func (s failAfterApplyStore) DecideGovernanceChange(ctx context.Context, id uuid
 func TestPG_GovernanceChanges_RollbackAfterApplyLeavesTargetAndChangeUntouched(t *testing.T) {
 	fail := true
 	e := newGovEnv(t, func(c *Config) {
-		c.Store = failAfterApplyStore{PG: store.NewPG(c.Store.(store.PG).Pool), fail: &fail}
+		c.Store = overPG(failAfterApplyStore{PG: store.NewPG(c.Store.(store.PG).Pool), fail: &fail})
 	})
 	p := e.seedProfile("p", "pypi.org")
 	subj := e.seedProfile("for-subject", "pypi.org")
@@ -777,7 +777,7 @@ func TestPG_GovernanceChanges_RollbackAfterApplyLeavesTargetAndChangeUntouched(t
 // beforeDecideStore runs a hook between the approver's authentication and the decision transaction,
 // the window a token can be revoked in.
 type beforeDecideStore struct {
-	store.PG
+	PG   store.PG
 	hook func(ctx context.Context)
 }
 
@@ -808,7 +808,7 @@ func TestPG_GovernanceChanges_ApproverRevokedInsideTheTransactionIsRefused(t *te
 	var hook func(ctx context.Context)
 	e := newGovEnv(t, func(c *Config) {
 		c.SessionRevocations = revocations
-		c.Store = beforeDecideStore{PG: store.NewPG(c.Store.(store.PG).Pool), hook: func(ctx context.Context) { hook(ctx) }}
+		c.Store = overPG(beforeDecideStore{PG: store.NewPG(c.Store.(store.PG).Pool), hook: func(ctx context.Context) { hook(ctx) }})
 	})
 	p := e.seedProfile("p", "pypi.org")
 	propose := func(domains ...string) types.GovernanceChange {
@@ -876,7 +876,7 @@ func TestPG_GovernanceChanges_SessionCutInsideTheTransactionIsRefused(t *testing
 		pool := c.Store.(store.PG).Pool
 		rev = &pgTestRevocations{pool: pool, st: store.NewPG(pool)}
 		c.SessionRevocations = rev
-		c.Store = beforeDecideStore{PG: store.NewPG(pool), hook: func(ctx context.Context) { hook(ctx) }}
+		c.Store = overPG(beforeDecideStore{PG: store.NewPG(pool), hook: func(ctx context.Context) { hook(ctx) }})
 	})
 	p := e.seedProfile("p", "pypi.org")
 	ch := e.pending(e.call(e.alice, http.MethodPut, "/api/v1/governance/units/"+p.ID.String(), profileBody("p", "pypi.org", "github.com")))
