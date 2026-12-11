@@ -429,17 +429,6 @@ func keepGPUExecutors(f placementInput, kinds map[types.Placement][]poolTarget) 
 	}
 }
 
-// targetsOn is the targets that are runner, none when runner is nil.
-func targetsOn(targets []poolTarget, runner *uuid.UUID) []poolTarget {
-	var out []poolTarget
-	for _, t := range targets {
-		if runner != nil && t.runnerID != nil && *t.runnerID == *runner {
-			out = append(out, t)
-		}
-	}
-	return out
-}
-
 // kindOrder is the order the pool offers its kinds in: the person's own runners first, which spend no
 // shared capacity, then the remote-hosted ones.
 var kindOrder = []types.Placement{types.PlacementLocal, types.PlacementRemote}
