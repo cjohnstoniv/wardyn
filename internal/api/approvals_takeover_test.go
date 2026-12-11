@@ -329,32 +329,42 @@ func TestTakeover_SurfaceForAVMRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	deskAllowed, err := json.Marshal(effectivePolicyDatum{RunPolicySpec: types.RunPolicySpec{DataOut: types.TransferAllowed, UIApps: []types.UIApp{{Name: "desk", Port: 6080, Kind: types.UIAppKindDesktop}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	both, err := json.Marshal(effectivePolicyDatum{RunPolicySpec: types.RunPolicySpec{DataOut: types.TransferReview, UIApps: []types.UIApp{
+		{Name: "desk", Port: 6080, Kind: types.UIAppKindDesktop}, {Name: "novnc", Port: 6081}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name    string
 		kind    types.MachineKind
 		gateway bool
 		prep    func(t *testing.T, f takeoverFixture, run *types.AgentRun)
 		want    string
+		wantApp string
 	}{
-		{"linux vm, gateway on", types.MachineLinuxVM, true, nil, "desktop"},
-		{"linux vm, gateway off", types.MachineLinuxVM, false, nil, "terminal"},
-		{"macos vm, view only", types.MachineMacOSVM, true, nil, "terminal"},
-		{"no vm", "", true, nil, "terminal"},
+		{"linux vm, gateway on", types.MachineLinuxVM, true, nil, "desktop", uiDesktopAppName},
+		{"linux vm, gateway off", types.MachineLinuxVM, false, nil, "terminal", ""},
+		{"macos vm, view only", types.MachineMacOSVM, true, nil, "terminal", ""},
+		{"no vm", "", true, nil, "terminal", ""},
 		{"linux vm, profile denies ui apps", types.MachineLinuxVM, true, func(t *testing.T, f takeoverFixture, run *types.AgentRun) {
 			f.srv.cfg.Store = &takeoverUnitStore{authzStore: f.srv.cfg.Store.(*authzStore), profiles: []types.GovernanceUnit{denyUI}}
 			run.UnitID = &denyUI.ID
-		}, "terminal"},
+		}, "terminal", ""},
 		{"linux vm, background run", types.MachineLinuxVM, true, func(t *testing.T, f takeoverFixture, run *types.AgentRun) {
 			run.Experience = types.ExperienceBackground
-		}, "terminal"},
+		}, "terminal", ""},
 		{"declared novnc app, gateway off", types.MachineLinuxVM, false, func(t *testing.T, f takeoverFixture, run *types.AgentRun) {
 			f.srv.cfg.Store = &takeoverUnitStore{authzStore: f.srv.cfg.Store.(*authzStore),
 				events: []types.AuditEvent{{Action: "run.policy.resolve", Data: novnc}}}
-		}, "terminal"},
+		}, "terminal", ""},
 		{"declared desktop app under another name, no vm", "", true, func(t *testing.T, f takeoverFixture, run *types.AgentRun) {
 			f.srv.cfg.Store = &takeoverUnitStore{authzStore: f.srv.cfg.Store.(*authzStore),
 				events: []types.AuditEvent{{Action: "run.policy.resolve", Data: desk}}}
-		}, "desktop"},
+		}, "desktop", "desk"},
 		{"declared desktop app under another name, data_out allowed, no vm", "", true, func(t *testing.T, f takeoverFixture, run *types.AgentRun) {
 			allowed, err := json.Marshal(effectivePolicyDatum{RunPolicySpec: types.RunPolicySpec{DataOut: types.TransferAllowed, UIApps: []types.UIApp{{Name: "desk", Port: 6080, Kind: types.UIAppKindDesktop}}}})
 			if err != nil {
@@ -362,19 +372,31 @@ func TestTakeover_SurfaceForAVMRun(t *testing.T) {
 			}
 			f.srv.cfg.Store = &takeoverUnitStore{authzStore: f.srv.cfg.Store.(*authzStore),
 				events: []types.AuditEvent{{Action: "run.policy.resolve", Data: allowed}}}
-		}, "desktop"},
+		}, "desktop", "desk"},
 		{"declared desktop app under another name, data_out review, no vm", "", true, func(t *testing.T, f takeoverFixture, run *types.AgentRun) {
 			f.srv.cfg.Store = &takeoverUnitStore{authzStore: f.srv.cfg.Store.(*authzStore),
 				events: []types.AuditEvent{{Action: "run.policy.resolve", Data: deskReview}}}
-		}, "terminal"},
+		}, "terminal", ""},
 		{"declared novnc app, data_out review, no vm", "", true, func(t *testing.T, f takeoverFixture, run *types.AgentRun) {
 			f.srv.cfg.Store = &takeoverUnitStore{authzStore: f.srv.cfg.Store.(*authzStore),
 				events: []types.AuditEvent{{Action: "run.policy.resolve", Data: novncReview}}}
-		}, "desktop"},
+		}, "desktop", "novnc"},
 		{"declared app of no kind under another name, no vm", "", true, func(t *testing.T, f takeoverFixture, run *types.AgentRun) {
 			f.srv.cfg.Store = &takeoverUnitStore{authzStore: f.srv.cfg.Store.(*authzStore),
 				events: []types.AuditEvent{{Action: "run.policy.resolve", Data: plain}}}
-		}, "terminal"},
+		}, "terminal", ""},
+		{"linux vm, declared desktop app under another name, data_out review", types.MachineLinuxVM, true, func(t *testing.T, f takeoverFixture, run *types.AgentRun) {
+			f.srv.cfg.Store = &takeoverUnitStore{authzStore: f.srv.cfg.Store.(*authzStore),
+				events: []types.AuditEvent{{Action: "run.policy.resolve", Data: deskReview}}}
+		}, "desktop", uiDesktopAppName},
+		{"linux vm, declared desktop app under another name, data_out allowed", types.MachineLinuxVM, true, func(t *testing.T, f takeoverFixture, run *types.AgentRun) {
+			f.srv.cfg.Store = &takeoverUnitStore{authzStore: f.srv.cfg.Store.(*authzStore),
+				events: []types.AuditEvent{{Action: "run.policy.resolve", Data: deskAllowed}}}
+		}, "desktop", "desk"},
+		{"linux vm, novnc and another desktop app declared", types.MachineLinuxVM, true, func(t *testing.T, f takeoverFixture, run *types.AgentRun) {
+			f.srv.cfg.Store = &takeoverUnitStore{authzStore: f.srv.cfg.Store.(*authzStore),
+				events: []types.AuditEvent{{Action: "run.policy.resolve", Data: both}}}
+		}, "desktop", "novnc"},
 		{"macos vm, runner caps say control", types.MachineMacOSVM, true, func(t *testing.T, f takeoverFixture, run *types.AgentRun) {
 			data, err := json.Marshal(runnerwire.Caps{MacOSVM: &runnerwire.MacVMCaps{Desktop: runnerwire.MacVMDesktopControl}})
 			if err != nil {
@@ -385,7 +407,7 @@ func TestTakeover_SurfaceForAVMRun(t *testing.T) {
 			sub.HandleEvent(runnerwire.Event{Kind: runnerwire.EventCaps, Data: data})
 			f.srv.runnerStreams.subs = map[uuid.UUID]runnerEndpoint{id: {sub: sub, link: &remote.Link{}}}
 			run.RunnerID = &id
-		}, "desktop"},
+		}, "desktop", uiDesktopAppName},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newTakeoverFixture(t, false)
@@ -396,8 +418,8 @@ func TestTakeover_SurfaceForAVMRun(t *testing.T) {
 			if tc.prep != nil {
 				tc.prep(t, f, &run)
 			}
-			if got := f.srv.takeoverSurface(context.Background(), run); got != tc.want {
-				t.Fatalf("takeoverSurface = %q, want %q", got, tc.want)
+			if got, app := f.srv.takeoverSurface(context.Background(), run); got != tc.want || app != tc.wantApp {
+				t.Fatalf("takeoverSurface = %q, %q, want %q, %q", got, app, tc.want, tc.wantApp)
 			}
 		})
 	}

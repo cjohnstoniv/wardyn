@@ -135,9 +135,13 @@ func (s *Server) loadTakeover(w http.ResponseWriter, r *http.Request) (types.App
 // takeoverResponse is a take over / hand back answer: the row, and where the person drives.
 type takeoverResponse struct {
 	types.ApprovalRequest
-	// Surface is "desktop" when the run declares a desktop UI app (types.UIApp.IsDesktop) or is a VM run whose built-in desktop the
+	// Surface is "desktop" when the run declares a desktop UI app (types.UIApp.IsDesktop) the gateway lets the person in to (the
+	// app named novnc always, any other only while the run's data_out rule is allowed), or is a VM run whose built-in desktop the
 	// browser can drive (the UI gateway on), else "terminal".
 	Surface string `json:"surface"`
+	// App is the UI app the desktop surface means: the declared desktop app, or the gateway's built-in desktop on a VM run.
+	// Empty for the terminal.
+	App string `json:"app,omitempty"`
 }
 
 // takeoverSurface is where a takeover of run puts the person: its declared desktop, or a desktop VM
@@ -146,30 +150,42 @@ type takeoverResponse struct {
 // while a window onto it is open on the person's own computer) keeps the terminal, as does one whose agent
 // allows no desktop sign-ins (the door the desktop would open is refused), as does a run whose governance
 // profile denies UI apps, as does a desktop app declared under a name other than novnc while the run's data_out
-// rule is not allowed (or cannot be read).
-func (s *Server) takeoverSurface(ctx context.Context, run types.AgentRun) string {
+// rule is not allowed (or cannot be read). The second value names the UI app a desktop surface enters (the app named
+// novnc before any other declared desktop, else the built-in desktop of a VM run), and is empty for the terminal.
+func (s *Server) takeoverSurface(ctx context.Context, run types.AgentRun) (surface, app string) {
 	if !s.uiGatewayEnabled() {
-		return "terminal"
+		return "terminal", ""
 	}
 	// The desktop door refuses a run under deny_ui_apps; an unreadable profile gets the terminal, which that limit does not refuse.
 	if p, err := s.runUnit(ctx, run); err != nil || (p != nil && p.Limits.DenyUIApps) {
-		return "terminal"
+		return "terminal", ""
 	}
 	if apps, err := s.effectiveUIApps(ctx, run.ID); err == nil {
 		// The gateway refuses a desktop app declared under another name when the run's data_out rule is not allowed
 		// (refuseAppDataOut exempts only the name novnc), so an unreadable or stricter rule keeps the terminal for it.
 		rule, _, rerr := s.runDataOutRule(ctx, run.ID)
 		open := rerr == nil && rule == types.TransferAllowed
-		for _, app := range apps {
-			if app.IsDesktop() && (app.Name == types.UIAppDesktopName || open) {
-				return "desktop"
+		var declared string
+		for _, a := range apps {
+			if !a.IsDesktop() || (a.Name != types.UIAppDesktopName && !open) {
+				continue
 			}
+			if a.Name == types.UIAppDesktopName {
+				declared = a.Name
+				break
+			}
+			if declared == "" {
+				declared = a.Name
+			}
+		}
+		if declared != "" {
+			return "desktop", declared
 		}
 	}
 	if run.MachineKind.IsVM() && !run.BackgroundOnly() && !s.desktopViewOnly(ctx, run) && !s.macOSDesktopSignInsOff(ctx, run) {
-		return "desktop"
+		return "desktop", uiDesktopAppName
 	}
-	return "terminal"
+	return "terminal", ""
 }
 
 // takeoverRecorded reports whether run is being recorded, so a takeover's gap is marked.
@@ -254,7 +270,7 @@ func (s *Server) handleTakeOverApproval(w http.ResponseWriter, r *http.Request) 
 		writeTakeoverError(w, r, err)
 		return
 	}
-	surface := s.takeoverSurface(r.Context(), run)
+	surface, app := s.takeoverSurface(r.Context(), run)
 	data := map[string]any{"approval_id": got.ID, "surface": surface}
 	if prev != "" {
 		data["from"] = prev
@@ -270,7 +286,7 @@ func (s *Server) handleTakeOverApproval(w http.ResponseWriter, r *http.Request) 
 	if prev == "" && s.desktopRecorded(run) {
 		s.PauseDesktopRecording(r.Context(), run, desktopPauseTakeover, takeoverHold(got.ID))
 	}
-	writeJSON(w, http.StatusOK, takeoverResponse{ApprovalRequest: got, Surface: surface})
+	writeJSON(w, http.StatusOK, takeoverResponse{ApprovalRequest: got, Surface: surface, App: app})
 }
 
 // handleHandBackApproval is POST /approvals/{id}/hand-back: the person holding control gives it back
@@ -312,7 +328,8 @@ func (s *Server) handleHandBackApproval(w http.ResponseWriter, r *http.Request) 
 		mustJSON(map[string]any{"approval_id": got.ID, "held_ms": held})))
 	_ = s.markPresent(r.Context(), got.RunID, actorType, principal, "presence")
 	s.approvalClosed(r.Context(), got.RunID)
-	writeJSON(w, http.StatusOK, takeoverResponse{ApprovalRequest: got, Surface: s.takeoverSurface(r.Context(), run)})
+	surface, app := s.takeoverSurface(r.Context(), run)
+	writeJSON(w, http.StatusOK, takeoverResponse{ApprovalRequest: got, Surface: surface, App: app})
 }
 
 // handleDeclineTakeover is POST /approvals/{id}/decline: the person says no and the agent carries
