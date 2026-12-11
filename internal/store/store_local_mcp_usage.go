@@ -24,10 +24,10 @@ type LocalMCPUsageReader interface {
 var _ LocalMCPUsageReader = PG{}
 
 // localMCPUsageSQL reads the stdio transport as $1 (types.ComponentMCPTransportStdio,
-// the value ComponentDefinition.LocalMCP tests) and the name limit as $2. A
-// Every scope is counted, so the count does not understate what Off refuses; only
-// the organisation's templates are named. A template carries its components under intent.components: an inline definition,
-// or the id of a saved one. The array is read through a CASE so a document
+// the value ComponentDefinition.LocalMCP tests) and the name limit as $2. Every
+// scope is counted, so the count does not understate what Off refuses; only the
+// organisation's templates are named. A template carries its components under
+// intent.components: an inline definition, or the id of a saved one. The array is read through a CASE so a document
 // without one, or with another shape, reads as no components rather than erroring.
 const localMCPUsageSQL = `
 WITH hit AS (
