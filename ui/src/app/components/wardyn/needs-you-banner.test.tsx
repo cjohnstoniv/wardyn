@@ -19,6 +19,12 @@ const toastError = vi.hoisted(() => vi.fn());
 vi.mock("sonner", () => ({ toast: { error: toastError, success: vi.fn() } }));
 vi.mock("../../lib/api/approvals", () => ({ approvals: api }));
 vi.mock("../../lib/api/health", () => ({ health: { health: vi.fn().mockResolvedValue({}) } }));
+// The desktop is entered through the run page's helper; only the name it is asked for matters here.
+const enterUIApp = vi.hoisted(() => vi.fn());
+vi.mock("../screens/run-detail-ssh", async (orig) => ({
+  ...(await orig<typeof import("../screens/run-detail-ssh")>()),
+  enterUIApp,
+}));
 vi.mock("./operator-context", () => ({
   usePrincipal: () => "dev-sub",
   useOperator: () => false,
@@ -265,6 +271,14 @@ describe("NeedsYouBanner", () => {
     expect(within(screen.getByTestId("needs-you-banner")).getByText(NEEDS_YOU.banner.asked("2 min ago", "desktop"))).toBeInTheDocument();
   });
 
+  it("a run with a desktop app declared under another name (kind desktop) guesses desktop, and a plain app does not", () => {
+    mount([request()], { ...run, ui_apps: [{ name: "desk", port: 6080, kind: "desktop" }] } as unknown as RunDetail);
+    expect(within(screen.getByTestId("needs-you-banner")).getByText(NEEDS_YOU.banner.asked("2 min ago", "desktop"))).toBeInTheDocument();
+    cleanup();
+    mount([request()], { ...run, ui_apps: [{ name: "desk", port: 6080 }] } as unknown as RunDetail);
+    expect(within(screen.getByTestId("needs-you-banner")).getByText(NEEDS_YOU.banner.asked("2 min ago", "terminal"))).toBeInTheDocument();
+  });
+
   it("after a takeover the server answered terminal for, the strip says terminal though the run page guessed desktop", async () => {
     api.takeOver.mockResolvedValue({ ...request({ state: "APPROVED" }), surface: "terminal" });
     const cb = { onChanged: vi.fn(), onOpenTerminal: vi.fn(), onGoAudit: vi.fn() };
@@ -341,6 +355,49 @@ describe("NeedsYouBanner", () => {
       mount([request()]);
       await userEvent.click(screen.getByRole("button", { name: NEEDS_YOU.banner.takeOver }));
       expect(openSpy).not.toHaveBeenCalled();
+    });
+
+    it("Take over enters the declared desktop app under its own name, and the built-in desktop when none is declared", async () => {
+      api.takeOver.mockResolvedValue({ ...request({ state: "APPROVED", takeover_holder: "dev-sub" }), surface: "desktop" });
+      mount([request()], { ...run, ui_apps: [{ name: "desk", port: 6080, kind: "desktop" }] } as unknown as RunDetail);
+      await userEvent.click(screen.getByRole("button", { name: NEEDS_YOU.banner.takeOver }));
+      await waitFor(() => expect(enterUIApp).toHaveBeenCalledTimes(1));
+      expect(enterUIApp.mock.calls[0][1]).toBe("desk");
+      cleanup();
+      enterUIApp.mockClear();
+      mount([request()], vmRun);
+      await userEvent.click(screen.getByRole("button", { name: NEEDS_YOU.banner.takeOver }));
+      await waitFor(() => expect(enterUIApp).toHaveBeenCalledTimes(1));
+      expect(enterUIApp.mock.calls[0][1]).toBe("__desktop");
+    });
+
+    it("Take over enters the app the server names, the built-in desktop over a declared one the gateway refuses, and falls back without one", async () => {
+      api.takeOver.mockResolvedValue({ ...request({ state: "APPROVED", takeover_holder: "dev-sub" }), surface: "desktop", app: "__desktop" });
+      mount([request()], { ...run, ui_apps: [{ name: "desk", port: 6080, kind: "desktop" }] } as unknown as RunDetail);
+      await userEvent.click(screen.getByRole("button", { name: NEEDS_YOU.banner.takeOver }));
+      await waitFor(() => expect(enterUIApp).toHaveBeenCalledTimes(1));
+      expect(enterUIApp.mock.calls[0][1]).toBe("__desktop");
+      cleanup();
+      enterUIApp.mockClear();
+      api.takeOver.mockResolvedValue({ ...request({ state: "APPROVED", takeover_holder: "dev-sub" }), surface: "desktop" });
+      mount([request()], { ...run, ui_apps: [{ name: "desk", port: 6080, kind: "desktop" }] } as unknown as RunDetail);
+      await userEvent.click(screen.getByRole("button", { name: NEEDS_YOU.banner.takeOver }));
+      await waitFor(() => expect(enterUIApp).toHaveBeenCalledTimes(1));
+      expect(enterUIApp.mock.calls[0][1]).toBe("desk");
+    });
+
+    it("Take over enters novnc before a desktop app declared under another name, and the first of two declared desktops", async () => {
+      api.takeOver.mockResolvedValue({ ...request({ state: "APPROVED", takeover_holder: "dev-sub" }), surface: "desktop" });
+      mount([request()], { ...run, ui_apps: [{ name: "desk", port: 6080, kind: "desktop" }, { name: "novnc", port: 6081 }] } as unknown as RunDetail);
+      await userEvent.click(screen.getByRole("button", { name: NEEDS_YOU.banner.takeOver }));
+      await waitFor(() => expect(enterUIApp).toHaveBeenCalledTimes(1));
+      expect(enterUIApp.mock.calls[0][1]).toBe("novnc");
+      cleanup();
+      enterUIApp.mockClear();
+      mount([request()], { ...run, ui_apps: [{ name: "first", port: 6080, kind: "desktop" }, { name: "second", port: 6081, kind: "desktop" }] } as unknown as RunDetail);
+      await userEvent.click(screen.getByRole("button", { name: NEEDS_YOU.banner.takeOver }));
+      await waitFor(() => expect(enterUIApp).toHaveBeenCalledTimes(1));
+      expect(enterUIApp.mock.calls[0][1]).toBe("first");
     });
   });
 });

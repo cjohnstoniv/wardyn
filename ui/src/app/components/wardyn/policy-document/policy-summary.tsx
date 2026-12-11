@@ -523,7 +523,7 @@ function summarize(
         POLICY_UI_APPS.label,
         apps.map((a) => {
           const name = String(a.name ?? "");
-          return mono(POLICY_UI_APPS.value(name, Number(a.port), asString(a.path) ?? "/"), { mark: marks?.of("ui_apps", name) });
+          return mono(POLICY_UI_APPS.value(name, Number(a.port), asString(a.path) ?? "/", a.kind === "desktop"), { mark: marks?.of("ui_apps", name) });
         }),
         "ui_apps",
       ),

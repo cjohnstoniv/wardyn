@@ -31,6 +31,7 @@ import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { BookOpen, ChevronDown, KeyRound } from "lucide-react";
 import type { RunDetail, SSHPublicKey, UIApp } from "../../lib/types";
+import { isDesktopApp } from "../../lib/types";
 import { health as healthApi } from "../../lib/api/health";
 import { runs as runsApi } from "../../lib/api/runs";
 import { sshKeys as sshKeysApi } from "../../lib/api/ssh-keys";
@@ -79,7 +80,7 @@ export function ConnectSSHCard({ run }: { run: RunDetail }) {
   const webAppsDoor = !asHelper || helperDoors.includes("web_apps");
   // The server puts a desktop app (the novnc app, or one of kind desktop) behind the desktop door, not web_apps (uiSupportDoor).
   const desktopDoor = !asHelper || helperDoors.includes("desktop");
-  const appBehindClosedDoor = (a: UIApp) => !desktopDoor && (a.name === "novnc" || a.kind === "desktop");
+  const appBehindClosedDoor = (a: UIApp) => !desktopDoor && isDesktopApp(a);
   const running = run.state === "RUNNING";
   // A service identity's sponsor opens the terminal and apps, never SSH (the server answers it run_owner_only).
   const sponsorOnly = resolved && !asHelper && sponsorOnlyEntry(run, principal, operator);

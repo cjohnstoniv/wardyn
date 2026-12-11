@@ -59,6 +59,9 @@ export interface UIApp {
   kind?: "desktop";
 }
 
+/** Whether a serves a desktop: declared kind "desktop", or the noVNC image's app (Go's UIApp.IsDesktop). */
+export const isDesktopApp = (a: Pick<UIApp, "name" | "kind">): boolean => a.kind === "desktop" || a.name === "novnc";
+
 // Canonical weakest -> strongest ladder — the single place the Fence < Wall <
 // Vault order is spelled out. It lives beside the type it enumerates because both
 // layers need it: the barrier UI (cc-meta.ts's picker, matrix, and default-

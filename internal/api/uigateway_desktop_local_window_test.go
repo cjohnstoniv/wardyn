@@ -149,7 +149,7 @@ func TestTakeoverSurfaceWhileLocalWindow(t *testing.T) {
 			t.Cleanup(func() { f.srv.localWindows.release(w) })
 			want = "terminal"
 		}
-		if got := f.srv.takeoverSurface(context.Background(), run); got != want {
+		if got, _ := f.srv.takeoverSurface(context.Background(), run); got != want {
 			t.Fatalf("window open %v: takeoverSurface = %q, want %q", open, got, want)
 		}
 	}

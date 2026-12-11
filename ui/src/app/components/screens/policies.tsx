@@ -447,7 +447,7 @@ function PolicyDetail({
                 (policy.spec.ui_apps?.length ?? 0) > 0 ? (
                   <Mono>
                     {policy
-                      .spec.ui_apps!.map((a) => POLICY_UI_APPS.value(a.name, a.port, a.path || "/"))
+                      .spec.ui_apps!.map((a) => POLICY_UI_APPS.value(a.name, a.port, a.path || "/", a.kind === "desktop"))
                       .join(", ")}
                   </Mono>
                 ) : (
