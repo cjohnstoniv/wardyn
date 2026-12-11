@@ -331,9 +331,10 @@ func TestIdentityController_Retire(t *testing.T) {
 	if row := e.lastRow(t, "service_identity.retire", ctlPrin); row["scope"] != identityControlScope || row["sponsor"] != ctlSponsor {
 		t.Errorf("retire row data = %v, want scope %s and sponsor %s", row, identityControlScope, ctlSponsor)
 	}
-	if e.h.srv.cfg.Secrets != nil {
-		e.lastRow(t, "credential.erase", ctlPrin)
+	if e.h.srv.cfg.Secrets == nil {
+		t.Fatal("the test deployment has no secret store, so credential.erase could not be asserted")
 	}
+	e.lastRow(t, "credential.erase", ctlPrin)
 	if w := e.del(t, ctlTarget); w.Code != http.StatusOK {
 		t.Errorf("second DELETE: %d %s, want 200", w.Code, w.Body.String())
 	}
@@ -419,6 +420,20 @@ func TestIdentityController_PrefixMatchesOwner(t *testing.T) {
 	}
 	if _, verdict := e.verify(e.tok, true); verdict != tokenRefused {
 		t.Errorf("a wdk_ token on the inbound surface: verdict %v, want tokenRefused", verdict)
+	}
+	// The app gateway's own prefix gate takes wdn_ bearers only: a wdk_ bearer is not answered early, whichever
+	// way verifyAPIToken would judge it, while a wdn_ bearer is (here a 401, as the token is unknown).
+	relay := func(raw string) (answered bool, code int) {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("Authorization", "Bearer "+raw)
+		rec := httptest.NewRecorder()
+		return e.h.srv.uiRelayAnsweredEarly(rec, req, uuid.New(), "app"), rec.Code
+	}
+	if answered, code := relay(e.tok); answered {
+		t.Errorf("the app gateway answered a wdk_ bearer early with %d, want it left to the cookie path", code)
+	}
+	if answered, _ := relay(apiTokenPrefix + strings.Repeat("c", 64)); !answered {
+		t.Error("the app gateway did not answer an unknown wdn_ bearer: the prefix gate this test relies on has moved")
 	}
 }
 

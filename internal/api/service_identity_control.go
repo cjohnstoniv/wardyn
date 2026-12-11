@@ -62,6 +62,22 @@ func (s *Server) refuseControlTarget(w http.ResponseWriter, r *http.Request, tar
 		"An identity controller cannot suspend, resume or retire an identity controller").With("target", target))
 }
 
+// controlTargetRefused reads the target name and answers, reporting true, when it is missing (404), unreadable (500) or an
+// identity controller (403 identity_control_target). The flag never changes, so the answer cannot go stale.
+func (s *Server) controlTargetRefused(w http.ResponseWriter, r *http.Request, ss store.ServiceIdentityStore, name string) bool {
+	si, err := ss.GetServiceIdentity(r.Context(), name)
+	switch {
+	case notFoundIf(w, err, "service identity", reasonServiceIdentityNotFound):
+	case err != nil:
+		writeServerError(w, r, "read service identity", err)
+	case si.Controller:
+		s.refuseControlTarget(w, r, name)
+	default:
+		return false
+	}
+	return true
+}
+
 // writeControlError answers an identity controller's store refusal and reports whether it wrote one: an identity
 // controller as the target, a suspension the caller did not make, and a caller that is itself no longer usable, which
 // is the unknown-token answer.
@@ -101,16 +117,7 @@ func (s *Server) handleControlServiceIdentity(w http.ResponseWriter, r *http.Req
 	// The controller's own row is read FOR SHARE by the store write, before the target's row is locked.
 	r = r.WithContext(store.WithActingController(r.Context(), self, since))
 	if r.Method == http.MethodDelete {
-		si, err := ss.GetServiceIdentity(r.Context(), name)
-		if notFoundIf(w, err, "service identity", reasonServiceIdentityNotFound) {
-			return
-		}
-		if err != nil {
-			writeServerError(w, r, "read service identity", err)
-			return
-		}
-		if si.Controller {
-			s.refuseControlTarget(w, r, name)
+		if s.controlTargetRefused(w, r, ss, name) {
 			return
 		}
 		s.retireServiceIdentity(w, r, ss, name, true)
@@ -138,6 +145,10 @@ func (s *Server) handleControlServiceIdentity(w http.ResponseWriter, r *http.Req
 	}
 	if req.Suspended == nil {
 		writeErrorReason(w, http.StatusBadRequest, reasonServiceIdentityPatchEmpty, "name suspended: an identity controller may change nothing else")
+		return
+	}
+	// The target is read and a controller refused here, before the store's own check, which stays as the backstop.
+	if s.controlTargetRefused(w, r, ss, name) {
 		return
 	}
 	// A fresh request, so no field the door did not name reaches the core.
