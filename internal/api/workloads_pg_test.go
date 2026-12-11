@@ -433,8 +433,12 @@ func TestPG_WorkloadBinding_RefusesAnInactiveSponsor(t *testing.T) {
 // run.create row a launch with the service's token writes, apart from `via` (which neither carries here).
 func TestPG_Workload_BindingLaunchMatchesTokenLaunch(t *testing.T) {
 	e := newSvcEnv(t)
-	si := e.mustCreate(t, svcName, svcSponsor)
+	e.mustCreate(t, svcName, svcSponsor)
 	tok := e.mustMint(t, e.sponsor, svcName)
+	si, err := e.h.srv.serviceRecord(context.Background(), svcName) // after the mint, which ages sponsor_since
+	if err != nil {
+		t.Fatal(err)
+	}
 	pol := e.plainPolicy(t, "wl-pol")
 	tokenRun := launchedRun(t, decodeApply(t, e.as(t, tok.Token, http.MethodPut, "/api/v1/workloads/web-a", workloadBody(pol, "t", "")), http.StatusCreated))
 
