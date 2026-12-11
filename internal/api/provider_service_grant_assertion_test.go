@@ -97,6 +97,15 @@ func TestServiceGrant_ParseRecordByKind(t *testing.T) {
 	v3 := key
 	v3.V = 3
 	v1Key := serviceGrantRecord{V: 1, ClientSecret: svcClientSecret, PrivateKey: svcFakePrivateKey}
+	v1Staged := serviceGrantRecord{V: 1, ClientSecret: svcClientSecret, StagedPrivateKey: svcFakePrivateKey}
+	stagedSecret := key
+	stagedSecret.StagedClientSecret = svcSecretTwo
+	noKeyID := key
+	noKeyID.KeyID = ""
+	noX5T := key
+	noX5T.X5TS256 = ""
+	noPrivateKey := key
+	noPrivateKey.PrivateKey = ""
 	for name, tc := range map[string]struct {
 		rec serviceGrantRecord
 		ok  bool
@@ -105,6 +114,11 @@ func TestServiceGrant_ParseRecordByKind(t *testing.T) {
 		"v1 staged secret":         {serviceGrantRecord{V: 1, ClientSecret: svcClientSecret, StagedClientSecret: svcSecretTwo}, true},
 		"v1 with a private key":    {v1Key, false},
 		"v1 without a secret":      {serviceGrantRecord{V: 1}, false},
+		"v1 with a staged key":     {v1Staged, false},
+		"v2 with a staged secret":  {stagedSecret, false},
+		"v2 without a key id":      {noKeyID, false},
+		"v2 without an x5t":        {noX5T, false},
+		"v2 without a private key": {noPrivateKey, false},
 		"v2 key":                   {key, true},
 		"v2 key with a staged key": {staged, true},
 		"v2 with a client secret":  {withSecret, false},
@@ -125,6 +139,30 @@ func TestServiceGrant_ParseRecordByKind(t *testing.T) {
 	rec, _ := parseServiceGrantRecord(svcRecordJSON(key))
 	if rec.credential() != svcFakePrivateKey {
 		t.Errorf("a key record's credential = %q, want its private key", rec.credential())
+	}
+}
+
+func TestServiceGrant_MaskValuesByKind(t *testing.T) {
+	const stagedPEM = "-----BEGIN PRIVATE KEY-----\nsvc-staged-key-body-0002-abcdefghi\n-----END PRIVATE KEY-----\n"
+	v2 := serviceGrantRecord{V: 2, PrivateKey: svcFakePrivateKey, StagedPrivateKey: stagedPEM}
+	v1 := serviceGrantRecord{V: 1, ClientSecret: svcClientSecret, StagedClientSecret: svcSecretTwo}
+	for name, tc := range map[string]struct {
+		rec  serviceGrantRecord
+		want []string
+	}{
+		"v2 key with a staged key": {v2, []string{svcFakePrivateKey, stagedPEM}},
+		"v1 secret and staged":     {v1, []string{svcClientSecret, svcSecretTwo}},
+	} {
+		got := tc.rec.maskValues()
+		if len(got) != len(tc.want) {
+			t.Errorf("%s: %d mask values, want %d", name, len(got), len(tc.want))
+			continue
+		}
+		for i, w := range tc.want {
+			if string(got[i]) != w {
+				t.Errorf("%s: mask value %d = %q, want %q", name, i, got[i], w)
+			}
+		}
 	}
 }
 
