@@ -162,6 +162,7 @@ var unruledWrites = map[string]string{
 	"EraseRunSetupsOf":                  "erases a person's rows; removal is never ruled",
 	"EraseServiceIdentityAttributionOf": "erases a person's name from rows; removal is never ruled",
 	"RetireServiceIdentity":             "retires the identity; the sponsor is unchanged",
+	"writeSuspension":                   "writes the identity's suspension and who made it; the sponsor is unchanged, and UpdateServiceIdentityQ rules a new one before it gets here",
 	"updateServicePrewrappedPrefix":     "writes the identity's prewrapped prefix and the sponsorship it is bound to (sponsor_since); the sponsor is unchanged, and UpdateServiceIdentityQ rules a new one before it gets here",
 	"RenameGovernanceUnitQ":             "writes the unit's name only",
 	"SetListStampQ":                     "writes the unit's list_stamps only: a list source's id, name and revision, never a subject",
