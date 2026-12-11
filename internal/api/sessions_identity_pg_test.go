@@ -17,7 +17,7 @@ import (
 )
 
 // countingTokenStore counts the whole-table token reads on top of the real store. It keeps the indexed
-// per-identity read, which the embedded PG promotes.
+// per-identity read, which overPG passes through to PG.
 type countingTokenStore struct {
 	PG   store.PG
 	full atomic.Int32

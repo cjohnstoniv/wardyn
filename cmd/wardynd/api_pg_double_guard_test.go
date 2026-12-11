@@ -34,8 +34,9 @@ var pgDoublesAllowed = map[string]bool{
 }
 
 // maxPGDoubles is the number of types outside the allowlist that embed the store, directly or through another such
-// type, where this guard was added. It only goes down: converting a double lowers the count and a new double fails.
-const maxPGDoubles = 132
+// type, or are defined over such a type. It only goes down: each conversion lowers it to the measured count, so a
+// new double fails.
+const maxPGDoubles = 97
 
 // storePG is how embedName spells the store's PG, whatever the store import is named.
 const storePG = "store.PG"
@@ -44,6 +45,7 @@ type typeDecl struct {
 	name, at string
 	embeds   []string // embedded field types of a struct, or the type an alias or defined type is over
 	isStruct bool
+	defined  bool // a defined type over another named type (not an alias): it keeps that type's fields, so their promoted methods
 }
 
 // embedName reduces a type expression to a name: "store.PG" for the store package's PG under any import name,
@@ -125,6 +127,7 @@ func scanAPIPGEmbeds(t *testing.T, root string) (doubles, anonymous []string) {
 				}
 			} else {
 				d.embeds = []string{embedName(ts.Type, storeNames)}
+				d.defined = ts.Assign == token.NoPos
 			}
 			decls = append(decls, d)
 			return true
@@ -158,7 +161,10 @@ func scanAPIPGEmbeds(t *testing.T, root string) (doubles, anonymous []string) {
 		}
 	}
 	for _, d := range decls {
-		if d.isStruct && !pgDoublesAllowed[d.name] && slices.ContainsFunc(d.embeds, func(e string) bool { return stands[e] }) {
+		// A defined type over a double keeps the double's embedded store and so its promoted methods; one over
+		// store.PG itself does not, since a defined type has none of its underlying type's methods.
+		carries := func(e string) bool { return stands[e] && (d.isStruct || e != storePG) }
+		if (d.isStruct || d.defined) && !pgDoublesAllowed[d.name] && slices.ContainsFunc(d.embeds, carries) {
 			doubles = append(doubles, d.at+" "+d.name)
 		}
 	}
