@@ -45,7 +45,7 @@ var serviceNameRE = regexp.MustCompile(`^[a-z][a-z0-9-]{2,62}$`)
 const serviceNotFoundMsg = "Service identity not found"
 
 // mountServiceIdentityRoutes registers the service identity family: create, suspend and retire on the
-// security tier (D17), and the sponsor's own half beside /me/tokens. PATCH and DELETE of an identity sit on r behind
+// security tier, and the sponsor's own half beside /me/tokens. PATCH and DELETE of an identity sit on r behind
 // identityControlDoor and then the security tier's own gate: an identity controller's call is answered by the door,
 // before that gate, and everyone else's reaches it unchanged.
 func (s *Server) mountServiceIdentityRoutes(r chi.Router, securityOps chi.Router) {
