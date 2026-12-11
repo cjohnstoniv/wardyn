@@ -112,7 +112,7 @@ func TestListSourceStaleFailureAfterARecoveryIsDropped(t *testing.T) {
 		}
 		recovered, _ = e.source()
 	}
-	e.srv.cfg.Store = lsDryHookStore{PG: e.served, hook: &hook} // after the failure's plan read, before its commit
+	e.srv.cfg.Store = overPG(lsDryHookStore{PG: e.served, hook: &hook}) // after the failure's plan read, before its commit
 	if err := e.srv.refreshListSource(ctx, failing); err != nil {
 		t.Fatal(err)
 	}

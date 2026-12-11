@@ -761,7 +761,7 @@ func TestProxyLoaded_NoRecoveryVerifierWritesFalse_PG(t *testing.T) {
 
 // rdPausesFailOnce is a store whose first SetRunProxyPauses fails.
 type rdPausesFailOnce struct {
-	store.PG
+	PG     store.PG
 	failed atomic.Bool
 }
 
@@ -779,7 +779,7 @@ func TestProxyLoaded_PausesWriteFailureAnswers503_PG(t *testing.T) {
 	run := f.newRun(t, rdRunOpts{})
 	id := run.run.ID
 	f.begin(t, run, 1, "J1")
-	f.srv.cfg.Store = &rdPausesFailOnce{PG: f.st}
+	f.srv.cfg.Store = overPG(&rdPausesFailOnce{PG: f.st})
 
 	code, body := f.postLoaded(t, id, "J1", rdPauseOn)
 	if code != http.StatusServiceUnavailable || !strings.Contains(body, reasonProxyReportUnrecorded) {

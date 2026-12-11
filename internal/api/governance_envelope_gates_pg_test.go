@@ -573,7 +573,7 @@ func TestEnvelopeUserSubjectStillHeld(t *testing.T) {
 
 // beforeWriteGovernanceStore runs *hook once, before the next governance write transaction begins.
 type beforeWriteGovernanceStore struct {
-	store.PG
+	PG   store.PG
 	hook *func()
 }
 
@@ -591,7 +591,7 @@ func (s beforeWriteGovernanceStore) WriteGovernance(ctx context.Context, fn func
 func TestEnvelopeGroupRemovedFromListRaceRefused(t *testing.T) {
 	var hook func()
 	e := newUnitAdminEnv(t, false, func(c *Config) {
-		c.Store = beforeWriteGovernanceStore{PG: store.NewPG(c.Store.(store.PG).Pool), hook: &hook}
+		c.Store = overPG(beforeWriteGovernanceStore{PG: store.NewPG(c.Store.(store.PG).Pool), hook: &hook})
 	})
 	e.seedEnvelope(e.a1, envGroup)
 	hook = func() { e.seedEnvelope(e.a1) }

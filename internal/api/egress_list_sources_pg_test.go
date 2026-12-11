@@ -248,7 +248,7 @@ func TestListSourceDeleteUnbinds(t *testing.T) {
 // lsMoveStore moves the governance state before each write or decision transaction while moves is above zero: the
 // commit then finds the state changed since its plan.
 type lsMoveStore struct {
-	store.PG
+	PG    store.PG
 	moves *int
 	ran   *int
 	move  func()
@@ -274,7 +274,7 @@ func (s lsMoveStore) DecideGovernanceChange(ctx context.Context, id uuid.UUID, d
 
 func (e *lsEnv) moving(moves int) *int {
 	ran, n := 0, moves
-	e.srv.cfg.Store = lsMoveStore{PG: e.served, moves: &n, ran: &ran, move: func() { e.seedProfile("ls-move-" + uuid.NewString()[:8]) }}
+	e.srv.cfg.Store = overPG(lsMoveStore{PG: e.served, moves: &n, ran: &ran, move: func() { e.seedProfile("ls-move-" + uuid.NewString()[:8]) }})
 	return &ran
 }
 

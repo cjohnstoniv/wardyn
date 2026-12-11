@@ -17,7 +17,7 @@ import (
 
 // bindBeforeSuspend runs hook once, after the suspension read the identity and before it takes the lock.
 type bindBeforeSuspend struct {
-	store.PG
+	PG   store.PG
 	hook func()
 }
 
@@ -44,7 +44,7 @@ func TestSCIMSuspendCatchesAFirstBindingDuringTheSuspension(t *testing.T) {
 		run = e.seedRun(sub, types.RunRunning)
 		_, raw = e.seedToken(sub, email)
 	}}
-	n := e.node(func(c *Config) { c.Store = wrapped })
+	n := e.node(func(c *Config) { c.Store = overPG(wrapped) })
 
 	if w := e.patch(n, id, patchOf(`false`)); w.Code != http.StatusOK {
 		t.Fatalf("suspend = %d %s", w.Code, w.Body.String())

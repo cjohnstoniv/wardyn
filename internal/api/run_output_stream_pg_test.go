@@ -339,7 +339,7 @@ func TestRunOutputStream_TakeoverLowerClock_pg(t *testing.T) {
 }
 
 // rowReadFails is the Postgres store whose read of the run's final row fails, as in a database blip.
-type rowReadFails struct{ store.PG }
+type rowReadFails struct{ PG store.PG }
 
 func (rowReadFails) GetRunOutput(context.Context, uuid.UUID) (store.RunOutput, bool, error) {
 	return store.RunOutput{}, false, errors.New("the final row could not be read")
@@ -360,7 +360,7 @@ func TestRunOutputStream_RecordingReadKeepsTheGeneration_pg(t *testing.T) {
 		Incomplete: true, MaskScope: maskScopeRun, CaptureGen: &gen, TotalBytes: &total}); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.b.srv.finalizeRecordingOutput(t.Context(), rowReadFails{pg}, p.run); err != nil {
+	if err := p.b.srv.finalizeRecordingOutput(t.Context(), overPG(rowReadFails{pg}), p.run); err != nil {
 		t.Fatal(err)
 	}
 	at := strconv.FormatInt(gen, 10) + ":5"
@@ -503,7 +503,7 @@ func TestRunOutputStream_OldNewWriterMix_pg(t *testing.T) {
 }
 
 // failingCaptures is the Postgres store whose capture allocation fails.
-type failingCaptures struct{ store.PG }
+type failingCaptures struct{ PG store.PG }
 
 func (failingCaptures) NextRunOutputCapture(context.Context, uuid.UUID) (int64, error) {
 	return 0, errors.New("the capture generation could not be allocated")
@@ -513,7 +513,7 @@ func (failingCaptures) NextRunOutputCapture(context.Context, uuid.UUID) (int64, 
 // over them ends incomplete.
 func TestRunOutputCaptures_AllocationFailureFailsSoft(t *testing.T) {
 	p := newStreamPG(t)
-	p.a.srv.cfg.Store = failingCaptures{store.NewPG(p.l.pool)}
+	p.a.srv.cfg.Store = overPG(failingCaptures{store.NewPG(p.l.pool)})
 	w := p.a.srv.openExecOutput(p.run, false)
 	if w == nil {
 		t.Fatal("a failed allocation stopped the run's output")

@@ -227,7 +227,7 @@ func TestPG_QueueOwnerRefusalDoesNotStallThePool(t *testing.T) {
 
 // queueFaultStore is the PG store with faults a race or a busy store would cause.
 type queueFaultStore struct {
-	store.PG
+	PG            store.PG
 	identityFails atomic.Int32
 	stale         []types.AgentRun
 }
@@ -251,7 +251,7 @@ func TestPG_QueueOwnerCheckRetriesABusyStore(t *testing.T) {
 	e := newQueueEnv(t)
 	fs := &queueFaultStore{PG: e.pg}
 	fs.identityFails.Store(1)
-	e.srv.cfg.Store = fs
+	e.srv.cfg.Store = overPG(fs)
 	st := e.startOf(queueAuthority{Sub: e.personP, Role: oidc.RoleUser, UserType: types.UserTypeStandard, Groups: []string{}}, types.AgentRun{ID: uuid.New()})
 	if end := e.srv.queueOwnerStanding(st); end != nil {
 		t.Errorf("one busy answer ended the start: %+v", end)
@@ -283,7 +283,7 @@ func TestPG_QueueEndsAuditOnlyWhatTheyEnded(t *testing.T) {
 	run := e.run(waiting.ID)
 	e.srv.endPromoted(e.startOf(queueAuthority{Sub: e.personP}, run), &queueEnd{token: string(types.RunEndQueuePolicyChanged)})
 	fs := &queueFaultStore{PG: e.pg, stale: []types.AgentRun{run}}
-	e.srv.cfg.Store = fs
+	e.srv.cfg.Store = overPG(fs)
 	_ = e.srv.failStalePromoted(ctx)
 	if rows := e.audits(run.ID, "run.queue.start"); len(rows) != 0 {
 		t.Errorf("run.queue.start rows for a run already ended = %d, want 0", len(rows))
@@ -314,7 +314,7 @@ func TestPG_QueueStaleLeaseSparesAStartWhoseHeartbeatRecovered(t *testing.T) {
 	}
 	// ...and the start's heartbeat lands before the pass's transition.
 	e.exec(`UPDATE agent_runs SET watcher_heartbeat = now() WHERE id = $1`, waiting.ID)
-	e.srv.cfg.Store = &queueFaultStore{PG: e.pg, stale: listed}
+	e.srv.cfg.Store = overPG(&queueFaultStore{PG: e.pg, stale: listed})
 	if err := e.srv.failStalePromoted(ctx); err != nil {
 		t.Fatalf("failStalePromoted = %v; a start that recovered is no failure", err)
 	}

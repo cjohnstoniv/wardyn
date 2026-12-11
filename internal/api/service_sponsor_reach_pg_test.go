@@ -580,7 +580,7 @@ func TestServiceIdentity_SponsorRoundTripEndsTheTicketWhateverTheClock(t *testin
 // mintSeenStore records the ticket a mint asked for and, when it names a sponsored service, answers that the
 // sponsorship ended between the entry check and the insert.
 type mintSeenStore struct {
-	store.PG
+	PG  store.PG
 	got *store.AttachTicket
 }
 
@@ -600,7 +600,7 @@ func TestServiceIdentity_SponsorMintThatLosesTheSponsorshipIsRefusedAsForeign(t 
 	e.grant(t, "user", svcSponsor, "allow", featureServiceAttach)
 	run := e.seedRun(t, svcPrin, nil)
 	var got store.AttachTicket
-	e.h.srv.cfg.Store = mintSeenStore{PG: e.st, got: &got}
+	e.h.srv.cfg.Store = overPG(mintSeenStore{PG: e.st, got: &got})
 
 	w := e.mintTicket(t, e.sponsor, run)
 	if !refusedAsForeign(w) {

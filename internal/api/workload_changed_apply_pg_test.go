@@ -19,7 +19,7 @@ import (
 // apply of the same workload, has answered: a launch of the older spec still starting when the newer one is
 // applied.
 type changedDuringRecord struct {
-	store.PG
+	PG    store.PG
 	fired *atomic.Bool
 	apply func()
 }
@@ -39,9 +39,9 @@ func TestPG_Workload_AChangedApplyDuringALaunchLaunchesTheNewerSpec(t *testing.T
 	pol := e.plainPolicy(t, "wl-pol")
 	before := agentRunIDs(t, e)
 	var newer client.WorkloadApplyResult
-	e.h.srv.cfg.Store = changedDuringRecord{PG: e.st, fired: new(atomic.Bool), apply: func() {
+	e.h.srv.cfg.Store = overPG(changedDuringRecord{PG: e.st, fired: new(atomic.Bool), apply: func() {
 		newer = decodeApply(t, doSSO(t, e.h.srv, http.MethodPut, "/api/v1/workloads/web", e.mem, workloadBody(pol, "t2", "")), http.StatusOK)
-	}}
+	}})
 	older := decodeApply(t, doSSO(t, e.h.srv, http.MethodPut, "/api/v1/workloads/web", e.mem, workloadBody(pol, "t", "")), http.StatusCreated)
 	e.h.srv.cfg.Store = e.st
 	newRun := launchedRun(t, newer)

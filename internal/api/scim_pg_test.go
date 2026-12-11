@@ -827,7 +827,7 @@ func TestSCIMSuspendOfAnUnresolvedOwnerCutsOnlyTheProvenForms(t *testing.T) {
 			}
 			run = e.seedRun(sub, types.RunRunning)
 		}}
-		n := e.node(func(c *Config) { c.Store = wrapped })
+		n := e.node(func(c *Config) { c.Store = overPG(wrapped) })
 		if w := e.patch(n, id, patchOf("false")); w.Code != http.StatusOK {
 			t.Fatalf("suspend = %d %s", w.Code, w.Body.String())
 		}
@@ -982,7 +982,7 @@ func TestSCIMPurgedIdentityCannotBeReactivated(t *testing.T) {
 }
 
 type flipStore struct {
-	store.PG
+	PG   store.PG
 	once sync.Once
 	flip func()
 }
@@ -1090,7 +1090,7 @@ func TestSCIMSuspendIsDurable(t *testing.T) {
 				t.Errorf("transition: %v %v", ok, err)
 			}
 		}}
-		n := e.node(func(c *Config) { c.Store = fs })
+		n := e.node(func(c *Config) { c.Store = overPG(fs) })
 		id := e.postUserID(n, oidPat, email, email)
 		if w := e.patch(n, id, patchOf("false")); w.Code != http.StatusOK {
 			t.Fatalf("suspend = %d %s", w.Code, w.Body.String())

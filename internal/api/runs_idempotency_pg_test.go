@@ -280,7 +280,7 @@ func TestCreateRunKeyRefusalReleases(t *testing.T) {
 }
 
 // failHarnessStore refuses the run's harness record, which create writes after the insert.
-type failHarnessStore struct{ store.PG }
+type failHarnessStore struct{ PG store.PG }
 
 func (failHarnessStore) PutRunHarnesses(context.Context, uuid.UUID, []types.RunHarness) error {
 	return errors.New("harness record refused")
@@ -290,7 +290,7 @@ func (failHarnessStore) PutRunHarnesses(context.Context, uuid.UUID, []types.RunH
 // answer; a retry gets that answer back, never a 201 rebuilt from the run.
 func TestCreateRunKeyPostInsertRefusalReplaysSameStatus(t *testing.T) {
 	srv, pool := pgHarness(t)
-	srv.cfg.Store = failHarnessStore{store.NewPG(pool)}
+	srv.cfg.Store = overPG(failHarnessStore{store.NewPG(pool)})
 	srv.cfg.AgentImages = composeAgentImages
 	// A request that names its harness, so create records the harness set after the insert.
 	task := "idem-" + uuid.NewString()

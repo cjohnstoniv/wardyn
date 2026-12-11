@@ -546,7 +546,7 @@ func TestPG_InboundExchange_VerifierMissingFailsClosed(t *testing.T) {
 
 // inboundStoreFaults is the PG store with a failing match or mint.
 type inboundStoreFaults struct {
-	store.PG
+	PG                  store.PG
 	failMatch, failMint bool
 }
 
@@ -570,7 +570,7 @@ func TestPG_InboundExchange_StoreDownFailsClosed(t *testing.T) {
 	e.identity(t, svcName)
 	e.switchOn(t)
 	e.mustTrust(t, "gh-deploy", svcName, "repo:org/app", "")
-	e.h.srv.cfg.Store = inboundStoreFaults{PG: e.st, failMatch: true}
+	e.h.srv.cfg.Store = overPG(inboundStoreFaults{PG: e.st, failMatch: true})
 	w := e.exchange(t, inboundTestOrigin, "repo:org/app", "")
 	if w.Code != http.StatusServiceUnavailable || respReason(w) != reasonTokenLookupUnavailable {
 		t.Fatalf("match down: %d %s, want 503 %s", w.Code, w.Body.String(), reasonTokenLookupUnavailable)
@@ -1033,7 +1033,7 @@ func TestPG_InboundExchange_PostVerifyRefusalsAudited(t *testing.T) {
 	}{
 		{"repo:org/paused", "identity_inactive", &paused, http.StatusConflict, func() {}},
 		{"repo:org/capped", "trust_cap", &capped, http.StatusUnprocessableEntity, func() {}},
-		{"repo:org/mint", "store_unavailable", &mint, http.StatusServiceUnavailable, func() { e.h.srv.cfg.Store = faults }},
+		{"repo:org/mint", "store_unavailable", &mint, http.StatusServiceUnavailable, func() { e.h.srv.cfg.Store = overPG(faults) }},
 	}
 	for _, c := range cases {
 		c.setup()

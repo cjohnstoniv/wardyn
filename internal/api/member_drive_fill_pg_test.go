@@ -611,7 +611,7 @@ func TestDriveSeed_PostCreateCheckEndsRun_PG(t *testing.T) {
 // (effectiveCeiling's memo), so the read-back is where the drop is made. The create's own reads carry the fill's
 // launch mark and see every grant; the read-back puts the store back, so the kill after it reads the store itself.
 type readBackDropsGit struct {
-	store.PG
+	PG  store.PG
 	srv *Server
 }
 
@@ -626,5 +626,5 @@ func (s readBackDropsGit) ListGrantsByRun(ctx context.Context, runID uuid.UUID) 
 
 // dropGitOnReadBack is the seam that puts readBackDropsGit under the fill's create.
 func (f *fillPG) dropGitOnReadBack() func() {
-	return func() { f.h.srv.cfg.Store = readBackDropsGit{PG: f.h.srv.cfg.Store.(store.PG), srv: f.h.srv} }
+	return func() { f.h.srv.cfg.Store = overPG(readBackDropsGit{PG: f.h.srv.cfg.Store.(store.PG), srv: f.h.srv}) }
 }
