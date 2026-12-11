@@ -73,9 +73,12 @@ func TestPG_RunnerAtItsMaxRunsWaits(t *testing.T) {
 // A full runner whose per-run limit is below the deployment's default run size still sizes the next run:
 // that run waits for it, as it would for a runner whose per-run limit holds the default, and is never
 // refused placement_capability for a size no runner would cut it to. wardyn-runnerd register proposes
-// 1 CPU per run, below the 2-CPU default.
+// 1 CPU per run, below the 2-CPU default. An explicit ask past the per-run limit waits too, as it is cut
+// on a runner with room (an over-ask is reduced, never refused), and each starts at the runner's per-run
+// limit once its runs end.
 func TestPG_FullRunnerBelowTheDefaultSizeWaits(t *testing.T) {
-	e := newPlacementEnv(t)
+	e := newQueueEnv(t)
+	ctx := context.Background()
 	laptops := e.createPool("Laptops", types.RunnerPoolUser)
 	small := e.laptop(e.personP, 4000, 8192, types.CC1, types.CC2)
 	e.addToPool(e.person, laptops.ID, small)
@@ -85,22 +88,67 @@ func TestPG_FullRunnerBelowTheDefaultSizeWaits(t *testing.T) {
 	if w := e.call(e.person, http.MethodPut, "/api/v1/me/runners/"+small.String(), roomyLimitsBody(2)); w.Code != http.StatusOK {
 		t.Fatalf("owner limits = %d %s", w.Code, w.Body)
 	}
-	for i := range 2 {
-		if run := e.localCreate(runBody("")); run.RunnerID == nil || *run.RunnerID != small {
-			t.Fatalf("run %d bound to %v, want %s", i, run.RunnerID, small)
-		}
-	}
+	laptops = e.reread(laptops)
+	occupyRunner(e, laptops, small)
+	occupyRunner(e, laptops, small)
 
-	if w := e.call(e.person, http.MethodPost, "/api/v1/runs/preflight", runBody("")); w.Code != http.StatusOK ||
+	inPool := `"runner_pool_id":"` + laptops.ID.String() + `"`
+	if w := e.call(e.person, http.MethodPost, "/api/v1/runs/preflight", endBody("background", inPool)); w.Code != http.StatusOK ||
 		!strings.Contains(w.Body.String(), `"verdict":"waits"`) {
 		t.Fatalf("preflight on a full runner below the default size = %d %s, want 200 and a wait", w.Code, w.Body)
 	}
-	w := e.call(e.person, http.MethodPost, "/api/v1/runs", runBody(""))
-	if w.Code != http.StatusCreated || decodeJSON[types.AgentRun](t, w).State != types.RunQueued {
-		t.Fatalf("launch on a full runner below the default size = %d %s, want 201 QUEUED, never placement_capability", w.Code, w.Body)
+	var queued []uuid.UUID
+	for _, tc := range []struct{ name, body string }{
+		{"a run of the default size", endBody("background", inPool)},
+		{"an explicit ask past the per-run limit", endBody("background", inPool+`,"resources":{"cpu_millis":2000,"memory_mib":4096}`)},
+	} {
+		w := e.call(e.person, http.MethodPost, "/api/v1/runs", tc.body)
+		if strings.Contains(w.Body.String(), string(placement.ReasonPlacementCapability)) {
+			t.Fatalf("%s on a full runner answered %d %s, never placement_capability", tc.name, w.Code, w.Body)
+		}
+		run := decodeJSON[types.AgentRun](t, w)
+		if w.Code != http.StatusCreated || run.State != types.RunQueued {
+			t.Fatalf("%s on a full runner = %d %s, want 201 QUEUED", tc.name, w.Code, w.Body)
+		}
+		queued = append(queued, run.ID)
 	}
-	if strings.Contains(w.Body.String(), string(placement.ReasonPlacementCapability)) {
-		t.Fatalf("a waiting launch answered %s", w.Body)
+
+	rows, err := e.pool.Query(ctx, `SELECT id FROM agent_runs WHERE runner_id = $1 AND state = $2`, small, string(types.RunRunning))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var occupants []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		occupants = append(occupants, id)
+	}
+	rows.Close()
+	if len(occupants) != 2 {
+		t.Fatalf("occupants on the runner = %v, want 2", occupants)
+	}
+	for _, id := range occupants {
+		e.free(types.AgentRun{ID: id})
+	}
+	e.sweep()
+	for _, id := range queued {
+		var got types.AgentRun
+		e.eventually("the run to leave the queue", func() bool {
+			got = e.run(id)
+			return got.State == types.RunRunning || got.State == types.RunFailed || got.State == types.RunCompleted
+		})
+		if got.State == types.RunFailed {
+			t.Fatalf("run %s did not start: %s %s", id, got.StatusDetail, got.FailureHint)
+		}
+		var cpu, mem int64
+		if err := e.pool.QueryRow(ctx, `SELECT reserved_cpu_millis, reserved_memory_mib FROM agent_runs WHERE id = $1`, id).Scan(&cpu, &mem); err != nil {
+			t.Fatal(err)
+		}
+		if got.RunnerID == nil || *got.RunnerID != small || cpu != 1000 || mem != 1024 {
+			t.Fatalf("run %s started on %v reserving %d m / %d MiB, want %s at its per-run 1000 m / 1024 MiB", id, got.RunnerID, cpu, mem, small)
+		}
 	}
 }
 
