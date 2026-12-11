@@ -36,7 +36,8 @@
 #   of reconnect.
 # T3 and T12, Postgres stopped 70 minutes with an unattended task on the server's Docker: its agent running, a file it
 #   wrote before the stop unchanged, and the run not marked lost, its proxy recovering its token within 150 s of
-#   Postgres answering, as in T4; then revived, the task finishes and its run.complete row says COMPLETED.
+#   Postgres answering, as in T4; then revived: its live proxy is replaced by a new running container, the task
+#   finishes and its run.complete row says COMPLETED.
 #
 # Both Postgres faults on kind freeze every postgres process (SIGSTOP, then SIGCONT) from the kind node, which sees
 # them in an ancestor PID namespace: inside the container the postmaster is PID 1 and ignores SIGSTOP from its own
@@ -309,6 +310,11 @@ STATE="" STATE_FILE="" CUT=""
 # aapi TOKEN METHOD PATH [BODY]: a call to wardynd through its loopback port, which a runner cut leaves alone.
 aapi() { walk_api "${ADMIN_URL}" "$1" "${TMP}/resp.json" 15 "${@:2}"; }
 running() { [[ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" == true ]]; }
+# proxy_id RUN: the container id of RUN's proxy while it runs; nothing otherwise.
+proxy_id() { docker inspect -f '{{if .State.Running}}{{.Id}}{{end}}' "wardyn-proxy-$1" 2>/dev/null; }
+# proxy_replaced RUN OLD_ID: RUN's proxy runs as a container other than OLD_ID (a revive removes and recreates it).
+proxy_replaced() { local id; id="$(proxy_id "$1")"; [[ -n "${id}" && "${id}" != "$2" ]]; }
+proxy_logs() { docker logs "wardyn-proxy-$1" 2>&1; }
 gone() { ! docker inspect "$1" >/dev/null 2>&1; }
 run_field() { aapi "${ADMIN_TOKEN}" GET "/api/v1/runs/$1" >/dev/null; jq -r "$2 // empty" "${TMP}/resp.json"; }
 audit_n() { psql1 "SELECT count(*) FROM audit_events WHERE $1"; }
@@ -563,13 +569,17 @@ t4() {
 # a run.token.recover row since SINCE, and it is RUNNING with no lost_reason, no run.lost row and its agent running.
 recover_row() { [[ "$(audit_n "run_id = '$1' AND action = 'run.token.recover' AND time >= to_timestamp($2)")" =~ ^[1-9] ]]; }
 t_recovered() {
-  local what="$1" rid="$2" since="$3" back="$4" t0 took lost rows
+  local what="$1" rid="$2" since="$3" back="$4" t0 took lost rows asks
   t0="$(date +%s)"
   if took="$(until_true $((back + 150 - t0)) recover_row "${rid}" "${since}")"; then
     pass "${what}: run ${rid}'s proxy recovered its token $((t0 - back + took)) s after the organisation answered again"
   else
-    rows="$(psql1 "SELECT string_agg(action, ' ' ORDER BY time) FROM audit_events WHERE run_id = '${rid}' AND time >= to_timestamp(${since})")"
-    fail "${what}: run ${rid} has no run.token.recover row 150 s after the organisation answered again (its rows since the outage began: ${rows})"
+    # A refused ask is one identity.recover row per reason, not per ask (auditRecoverDenied); the proxy logs the
+    # first ask of each recovery and each recovery, not every ask.
+    rows="$(psql1 "SELECT string_agg(action || COALESCE(':' || (data->>'reason'), ''), ' ' ORDER BY time) FROM audit_events
+      WHERE run_id = '${rid}' AND time >= to_timestamp(${since})")"
+    asks="$(proxy_logs "${rid}" | grep -c 'asking to recover it' || true)"
+    fail "${what}: run ${rid} has no run.token.recover row 150 s after the organisation answered again (refusals and other rows since the outage began: ${rows:-none}; its proxy began asking to recover ${asks} time(s))"
   fi
   [[ "$(run_field "${rid}" .state)" == RUNNING && -z "$(run_field "${rid}" .lost_reason)" ]] \
     && pass "${what}: unattended server run ${rid} RUNNING and not marked lost" \
@@ -667,7 +677,7 @@ compose_leg() {
 # ── weekly leg: T3 with T12, T4 (70 min), T5 (70 min) ───────────────────────────────────────────────────────
 weekly_leg() {
   compose_setup
-  local run_u run_w run_r run_r2 ends sum_before sum_after t_from code took
+  local run_u run_w run_r run_r2 ends sum_before sum_after t_from code took old_proxy
   # The unattended task: write a file, then wait for the walk's go file, then finish.
   local task='head -c 64 /dev/urandom | od -An -tx1 >/tmp/cp-outage-pre; while [ ! -e /tmp/cp-outage-go ]; do sleep 5; done; echo cp-outage-done'
 
@@ -688,10 +698,14 @@ weekly_leg() {
   sum_after="$(docker exec "wardyn-agent-${run_u}" sha256sum /tmp/cp-outage-pre | cut -d' ' -f1)"
   [[ "${sum_after}" == "${sum_before}" ]] && pass "T3: the file written before the stop is unchanged" \
     || fail "T3: the file written before the stop changed or is gone (${sum_before} then '${sum_after}')"
+  # The run was never lost, so this is a live revive: it must replace the running proxy, not just find one.
+  old_proxy="$(proxy_id "${run_u}")"
+  [[ -n "${old_proxy}" ]] || fail "T12: run ${run_u} has no running proxy before its revive"
   code="$(aapi "${ADMIN_TOKEN}" POST "/api/v1/runs/${run_u}/revive" '{}')"
   [[ "${code}" == 200 ]] || fail "T12: revive answered ${code}: $(cat "${TMP}/resp.json")"
-  took="$(until_true 120 running "wardyn-proxy-${run_u}")" && pass "T12: run ${run_u} revived, a new proxy up in ${took} s" \
-    || fail "T12: run ${run_u} has no running proxy 120 s after its revive"
+  took="$(until_true 120 proxy_replaced "${run_u}" "${old_proxy}")" \
+    && pass "T12: run ${run_u} revived, its proxy replaced by a new running container in ${took} s" \
+    || fail "T12: run ${run_u}'s proxy is not a new running container 120 s after its revive (was ${old_proxy:0:12})"
   docker exec "wardyn-agent-${run_u}" touch /tmp/cp-outage-go || fail "T12: could not signal run ${run_u}'s task"
   for _ in $(seq 1 24); do
     [[ "$(run_field "${run_u}" .state)" == COMPLETED ]] && break

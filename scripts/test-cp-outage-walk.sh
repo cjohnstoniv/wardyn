@@ -66,17 +66,32 @@ case "$got" in 0 | 1) ;; *) fail "until_true 3 true: want 0 or 1, got '$got'" ;;
 
 # t_recovered: an unattended server run that rode the outage out unmarked passes; one kept as lost fails on its missing
 # run.token.recover row, its lost_reason and its run.lost row. BACK is 148 s ago, so a missing row is judged in 2 s.
-eval "$(sed -n '/^recover_row() {/p; /^t_recovered() {/,/^}/p' "$ROOT/scripts/cp-outage-walk.sh")"
+eval "$(sed -n '/^recover_row() {/p; /^t_recovered() {/,/^}/p; /^proxy_replaced() {/p' "$ROOT/scripts/cp-outage-walk.sh")"
 declare -F t_recovered >/dev/null || fail "scripts/cp-outage-walk.sh has no t_recovered"
+declare -F proxy_replaced >/dev/null || fail "scripts/cp-outage-walk.sh has no proxy_replaced"
+docker() { echo "docker called: $*" >&2; return 1; } # every docker read below is stubbed; none may reach the engine
 audit_n() { case "$1" in *run.token.recover*) echo "$RECOVER_N" ;; *run.lost*) echo "$LOST_N" ;; *) echo 0 ;; esac; }
 run_field() { case "$2" in .state) echo RUNNING ;; .lost_reason) echo "$LOST_REASON" ;; esac; }
 running() { true; }
-psql1() { echo run.lost; }
+psql1() { echo identity.recover:outage_window_pending run.lost:outage; }
+proxy_logs() { printf '%s\n' 'x asking to recover it' 'y' 'z asking to recover it'; }
 verdicts() { (pass() { echo pass; }; fail() { echo FAIL; }; t_recovered T r 1000 "$(($(date +%s) - 148))") | sort | uniq -c | tr -s ' ' | tr '\n' ';'; }
 got="$(RECOVER_N=1 LOST_N=0 LOST_REASON='' verdicts)"
 [ "$got" = " 4 pass;" ] || fail "t_recovered on a run that recovered unmarked: want 4 passes, got '$got'"
 got="$(RECOVER_N=0 LOST_N=1 LOST_REASON=outage verdicts)"
 [ "$got" = " 3 FAIL; 1 pass;" ] || fail "t_recovered on a run kept as lost: want 3 fails and 1 pass, got '$got'"
+# Its miss names the refusals and how often the proxy began asking to recover.
+got="$( (pass() { :; }; fail() { echo "$*"; }; RECOVER_N=0 LOST_N=0 LOST_REASON='' t_recovered T r 1000 "$(($(date +%s) - 148))") )"
+case "$got" in *"identity.recover:outage_window_pending"*"began asking to recover 2 time(s)"*) ;;
+  *) fail "t_recovered's miss: want the refusal reasons and the ask count, got '$got'" ;; esac
+
+# proxy_replaced: T12's live revive passes only when a different proxy container runs after it.
+proxy_id() { echo "$NEW_ID"; }
+NEW_ID=b proxy_replaced r a || fail "proxy_replaced: a new running proxy container did not count as replaced"
+! NEW_ID=a proxy_replaced r a || fail "proxy_replaced: the same proxy container counted as replaced"
+! NEW_ID='' proxy_replaced r a || fail "proxy_replaced: no running proxy counted as replaced"
+grep -q 'until_true 120 proxy_replaced "${run_u}" "${old_proxy}"' "$ROOT/scripts/cp-outage-walk.sh" \
+  || fail "T12 does not wait for its revive to replace the proxy it captured before the revive"
 
 # compose_setup exports a persistent WARDYN_AGE_KEY before it brings the organisation up: under compose's ephemeral
 # default, wardynd refuses to start again once it holds secrets, and T6 and T4 restart it.
