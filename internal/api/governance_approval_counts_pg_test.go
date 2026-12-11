@@ -97,7 +97,7 @@ func TestPG_ApprovalCounts_UnsetMinimumOnAFreshDeployment(t *testing.T) {
 // countsReadCounter counts what one GET reads: the sign-in records, the unit-admin grants, and the unit scopes
 // read on the store (scopes) and on the read's own transaction (txScopes).
 type countsReadCounter struct {
-	store.PG
+	PG                                store.PG
 	records, grants, scopes, txScopes *atomic.Int64
 }
 
@@ -140,7 +140,7 @@ func newCounter() countsReadCounter {
 // the sign-in records once and the unit-admin grants once.
 func TestPG_ApprovalCounts_OneGETReadsRecordsAndGrantsOnce(t *testing.T) {
 	c := newCounter()
-	e := newApEnv(t, 2, func(cfg *Config) { c.PG = cfg.Store.(store.PG); cfg.Store = c })
+	e := newApEnv(t, 2, func(cfg *Config) { c.PG = cfg.Store.(store.PG); cfg.Store = overPG(c) })
 	e.seedPeople()
 	c.records.Store(0)
 	c.grants.Store(0)
@@ -160,7 +160,7 @@ func TestPG_ApprovalCounts_OneGETReadsRecordsAndGrantsOnce(t *testing.T) {
 // the default.
 func counterEnv(t *testing.T) (*apEnv, *govEnv, countsReadCounter, types.GovernanceUnit) {
 	c := newCounter()
-	g := newGovEnv(t, minApprovals(2), func(cfg *Config) { c.PG = cfg.Store.(store.PG); cfg.Store = c })
+	g := newGovEnv(t, minApprovals(2), func(cfg *Config) { c.PG = cfg.Store.(store.PG); cfg.Store = overPG(c) })
 	e := &apEnv{&unitAdminEnv{govEnv: g}}
 	for value, role := range map[string]string{apGroupUsers: oidc.RoleUser, apGroupSec: oidc.RoleSecurityAdmin, apGroupRoot: oidc.RoleAdmin} {
 		if _, err := g.pg.UpsertRoleMapping(context.Background(), types.RoleMapping{Value: value, Role: role, CreatedBy: "seed"}); err != nil {

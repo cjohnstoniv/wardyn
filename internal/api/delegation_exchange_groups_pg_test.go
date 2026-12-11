@@ -16,7 +16,7 @@ import (
 )
 
 // groupsWriteFails is the Postgres store with a record of people's last sign-ins that cannot be written.
-type groupsWriteFails struct{ store.PG }
+type groupsWriteFails struct{ PG store.PG }
 
 func (groupsWriteFails) PutPrincipalGroups(context.Context, string, string, string, []string, bool, time.Time) error {
 	return errors.New("db down")
@@ -104,7 +104,7 @@ func TestDelegation_ARefusedExchangeNarrowsThePortalsRecord(t *testing.T) {
 func TestDelegation_ExchangeRefusedWhenTheRecordFails(t *testing.T) {
 	e := newDelegationPG(t)
 	id, cred := e.registerPortal(t, delegGroup)
-	e.h.srv.cfg.Store = groupsWriteFails{PG: e.st}
+	e.h.srv.cfg.Store = overPG(groupsWriteFails{PG: e.st})
 	w := e.exchange(t, id, cred, e.subjectToken(t, delegPerson, delegPersonEmail, []string{delegGroup}, nil))
 	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "temporarily_unavailable") {
 		t.Fatalf("exchange = %d %s, want 503 temporarily_unavailable", w.Code, w.Body)
@@ -115,7 +115,7 @@ func TestDelegation_ExchangeRefusedWhenTheRecordFails(t *testing.T) {
 }
 
 // narrowFails is the Postgres store whose record of people's last exchanges cannot be narrowed.
-type narrowFails struct{ store.PG }
+type narrowFails struct{ PG store.PG }
 
 func (narrowFails) NarrowPrincipalGroups(context.Context, string, string, []string, bool, time.Time) error {
 	return errors.New("db down")
@@ -128,7 +128,7 @@ func TestDelegation_ARefusedExchangeWhoseNarrowFailsIsUnavailable(t *testing.T) 
 	e := newDelegationPG(t)
 	id, cred := e.registerPortal(t, delegGroup)
 	e.delegate(t, id, cred, delegPerson, delegPersonEmail, delegGroup)
-	e.h.srv.cfg.Store = narrowFails{PG: e.st}
+	e.h.srv.cfg.Store = overPG(narrowFails{PG: e.st})
 	w := e.exchange(t, id, cred, e.subjectToken(t, delegPerson, delegPersonEmail, []string{"ops"}, nil))
 	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "temporarily_unavailable") {
 		t.Fatalf("exchange = %d %s, want 503 temporarily_unavailable", w.Code, w.Body)

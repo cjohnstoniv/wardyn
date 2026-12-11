@@ -80,7 +80,7 @@ func (r t2Reclaims) ReclaimDrive(ctx context.Context, m types.DriveMount) (runne
 // t2AfterEnd lands hook right after EndUnstartedRun committed: the instant between a run's FAILED write and
 // whatever its caller does next (the revoke cascade, the cleanup).
 type t2AfterEnd struct {
-	store.PG
+	PG   store.PG
 	hook func()
 }
 
@@ -115,10 +115,10 @@ func TestPG_UnstartedEnd_PendingAbortClaimsTheKeptDriveItself(t *testing.T) {
 		e.srv.cfg.Runner = t2Reclaims{keepPoolRunner: &keepPoolRunner{e.runner}, n: &calls}
 		run := e.pendingKeepRun(pool)
 		var late *httpAnswer
-		e.srv.cfg.Store = &t2AfterEnd{PG: e.pg, hook: func() {
+		e.srv.cfg.Store = overPG(&t2AfterEnd{PG: e.pg, hook: func() {
 			w := e.askForKeptDrive(pool, run)
 			late = &httpAnswer{w.Code, w.Body.String()}
-		}}
+		}})
 		e.srv.abortHalfBuiltRun(context.Background(), run.ID, true)("test: the create failed")
 		if got := e.run(run.ID); got.State != types.RunFailed {
 			t.Fatalf("run is %s, want FAILED by the abort", got.State)

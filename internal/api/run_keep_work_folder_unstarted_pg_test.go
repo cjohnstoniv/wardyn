@@ -429,7 +429,7 @@ func TestPG_KeptDriveOwnersFailedDeleteIsNotTakenOverByTheDelayedCleanup(t *test
 // raceOnDriveRead lands the queue exit of a kept run right after the drive read admission makes, which is the
 // instant a read of the drive and a read of its source run, made apart, would straddle.
 type raceOnDriveRead struct {
-	store.PG
+	PG    store.PG
 	after func()
 }
 
@@ -460,7 +460,7 @@ func TestPG_KeptDriveAdmissionSpanningItsRunsExit(t *testing.T) {
 	ctx := context.Background()
 	run := e.run(e.queuedLaunch(e.person, e.reread(pool), `,"keep_work_folder":true`).ID)
 	race := &raceOnDriveRead{PG: e.pg}
-	e.srv.cfg.Store = race
+	e.srv.cfg.Store = overPG(race)
 	race.after = func() {
 		if ended, err := e.pg.ExitQueuedRun(ctx, run.ID, types.RunFailed, "queue: runner_pool_removed", "pool removed"); err != nil || !ended {
 			t.Errorf("ExitQueuedRun = %v %v, want the run ended", ended, err)

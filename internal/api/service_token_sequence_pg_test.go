@@ -240,7 +240,7 @@ func TestPG_RevokeBySponsorEmailThatOwnsKeysRevokesTheServiceTokens(t *testing.T
 // revokeBeforeServiceInsert holds a service-token insert until revoke has run to completion: the mint has
 // passed its late re-check of the sponsor and not yet inserted the token.
 type revokeBeforeServiceInsert struct {
-	store.PG
+	PG     store.PG
 	revoke func()
 }
 
@@ -261,10 +261,10 @@ func TestPG_RevokeBySponsorEmailThatOwnsKeysEndsATokenMintedAcrossIt(t *testing.
 		t.Fatal(err)
 	}
 	var rw *httptest.ResponseRecorder
-	e.srv.cfg.Store = revokeBeforeServiceInsert{PG: e.pg, revoke: func() {
+	e.srv.cfg.Store = overPG(revokeBeforeServiceInsert{PG: e.pg, revoke: func() {
 		rw = httptest.NewRecorder()
 		e.srv.handleRevokeSessions(rw, httptest.NewRequest(http.MethodPost, "/api/v1/sessions/revoke", strings.NewReader(`{"sub":"`+email+`"}`)))
-	}}
+	}})
 	w := e.mintServiceToken(cookie, si)
 	e.srv.cfg.Store = e.pg
 	if rw == nil || rw.Code/100 != 2 {

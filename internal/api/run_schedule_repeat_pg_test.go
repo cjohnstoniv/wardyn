@@ -163,7 +163,7 @@ func (e *schedEnv) wantPaused(id uuid.UUID, reason string) store.RunSchedule {
 
 // scheduleQueueCapture records the authority of every queue row the create writes.
 type scheduleQueueCapture struct {
-	store.PG
+	PG        store.PG
 	authority []json.RawMessage
 }
 
@@ -174,7 +174,7 @@ func (c *scheduleQueueCapture) CreateQueuedRun(ctx context.Context, r types.Agen
 
 func (e *schedEnv) captureQueue() *scheduleQueueCapture {
 	c := &scheduleQueueCapture{PG: e.pg}
-	e.srv.cfg.Store = c
+	e.srv.cfg.Store = overPG(c)
 	return c
 }
 
@@ -793,7 +793,7 @@ func TestRunSchedule_ErasureDuringTickLeavesNoRun_PG(t *testing.T) {
 
 // flakyEraseStore fails the next erasure mark reads, blanks and answer clears it is asked for, then does them.
 type flakyEraseStore struct {
-	store.PG
+	PG                                store.PG
 	readFails, blankFails, clearFails int
 }
 
@@ -853,7 +853,7 @@ func TestRunSchedule_ErasedBookingSurvivesAFailedStep_PG(t *testing.T) {
 			if tc.blankFails {
 				st.blankFails = 1
 			}
-			sw := e.srv.newScheduleSweep(st)
+			sw := e.srv.newScheduleSweep(overPG(st))
 			var cancels int
 			if tc.cancel {
 				sw.cancel = func(context.Context, uuid.UUID, string) (bool, error) {
@@ -965,7 +965,7 @@ var (
 
 // bookingCopies is the Postgres store whose queued inserts carry secretContainers and secretIntent, as a booking
 // whose request names extras and whose create keeps its Run again document does.
-type bookingCopies struct{ store.PG }
+type bookingCopies struct{ PG store.PG }
 
 func (b *bookingCopies) CreateQueuedRun(ctx context.Context, r types.AgentRun, en store.RunQueueEntry, maxPerOwner int) (types.AgentRun, error) {
 	r.Containers, r.LaunchIntent = secretContainers, secretIntent
@@ -988,7 +988,7 @@ func TestRunSchedule_ErasedBookingKeepsNoCommandOrLaunchDocument_PG(t *testing.T
 		Task: "secret task", Containers: secretContainers, LaunchIntent: secretIntent}); err != nil {
 		t.Fatal(err)
 	}
-	e.srv.cfg.Store = &bookingCopies{PG: e.pg}
+	e.srv.cfg.Store = overPG(&bookingCopies{PG: e.pg})
 	eraseRunTasks := e.srv.alsoEraseLaunchIntents(e.srv.eraseRunTasks)
 	erased := false
 	e.srv.queueRace = func(point string) {
@@ -1073,7 +1073,7 @@ func TestRunSchedule_OwedErasureSettlesWhateverHappens_PG(t *testing.T) {
 		v := e.createAs(e.person, "")
 		erased := e.eraseInBooking(t)
 		e.dueIn(v.ID, time.Minute)
-		sw := e.srv.newScheduleSweep(&flakyEraseStore{PG: e.pg, readFails: 1, blankFails: 1})
+		sw := e.srv.newScheduleSweep(overPG(&flakyEraseStore{PG: e.pg, readFails: 1, blankFails: 1}))
 		cancels := 0
 		sw.cancel = func(ctx context.Context, id uuid.UUID, reason string) (bool, error) {
 			cancels++
@@ -1097,7 +1097,7 @@ func TestRunSchedule_OwedErasureSettlesWhateverHappens_PG(t *testing.T) {
 		v := e.createAs(e.person, "")
 		erased := e.eraseInBooking(t)
 		e.dueIn(v.ID, time.Minute)
-		if err := e.srv.newScheduleSweep(&flakyEraseStore{PG: e.pg, blankFails: 1, clearFails: 1}).run(ctx); err == nil {
+		if err := e.srv.newScheduleSweep(overPG(&flakyEraseStore{PG: e.pg, blankFails: 1, clearFails: 1})).run(ctx); err == nil {
 			t.Fatal("a tick with a failed blank and clear answered clean")
 		}
 		runs := e.bookedRuns()

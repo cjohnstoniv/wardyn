@@ -544,12 +544,12 @@ const (
 // liveFaultStore is the store with a liveness test that can fail or hang. In pass mode it calls the store and, after
 // each call that returns without error, sends the time it completed. A failing store also refuses a release.
 type liveFaultStore struct {
-	store.PG
+	PG   store.PG
 	mode atomic.Int32
 	done chan time.Time
 }
 
-var _ store.ServicePrewrappedStore = (*liveFaultStore)(nil)
+var _ store.ServicePrewrappedStore = overPG(&liveFaultStore{})
 
 func (s *liveFaultStore) ServiceImageCheckLive(ctx context.Context, c store.ServiceImageCheck, startBy time.Duration) (bool, error) {
 	switch s.mode.Load() {
@@ -683,7 +683,7 @@ func newCWEnv(t *testing.T, tm cwTimes) *cwEnv {
 	e.fr = &faultRevocations{pgTestRevocations: e.rev}
 	e.srv.cfg.Runner = e.rn
 	e.srv.cfg.RunnerAuditPrepare = cwPrepare
-	e.srv.cfg.Store = e.fs
+	e.srv.cfg.Store = overPG(e.fs)
 	e.srv.cfg.SessionRevocations = e.fr
 	e.srv.router = e.srv.routes()
 
