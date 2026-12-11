@@ -632,8 +632,10 @@ func (s *Server) serviceGrantMint(ctx, tctx context.Context, p types.ModelProvid
 	if g.Audience != "" {
 		form.Set("audience", g.Audience)
 	}
-	ta := tokenAuthority{tokenURL: rec.TokenURL, clientID: rec.ClientID, clientSecret: rec.ClientSecret,
-		basicAuth: g.ClientAuth != types.ServiceGrantClientAuthPost}
+	ta, ok := serviceGrantAuthority(rec, g)
+	if !ok {
+		return serviceGrantMinted{}, svcFail(svcReasonUnbound, true) // the record's kind and client_auth disagree: nothing is sent
+	}
 	rt := s.serviceGrantTransport()
 	if tctx.Err() != nil {
 		// The record read returned after the try ended, as a wedged secret.read does: send nothing.

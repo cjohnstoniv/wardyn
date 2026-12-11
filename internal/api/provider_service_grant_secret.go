@@ -84,7 +84,7 @@ func (s *Server) readServiceGrantRecord(ctx context.Context, name string) (servi
 	if !ok {
 		return serviceGrantRecord{}, svcFail(svcReasonUnbound, true)
 	}
-	if !maskableServiceSecret(rec.ClientSecret) {
+	if !maskableServiceSecret(rec.credential()) {
 		return serviceGrantRecord{}, svcFail(svcReasonSecretUnmaskable, true)
 	}
 	if err := s.applyServiceGrantSecretMask(gen, name, rec); err != nil {
@@ -172,7 +172,7 @@ func (s *Server) applyLiveServiceGrantRecord(ctx context.Context, st secretstore
 	case errors.Is(err, secretstore.ErrNotFound):
 		s.evictServiceGrantSecretMask(name)
 	case err == nil:
-		if rec, ok := parseServiceGrantRecord(raw); ok && maskableServiceSecret(rec.ClientSecret) {
+		if rec, ok := parseServiceGrantRecord(raw); ok && maskableServiceSecret(rec.credential()) {
 			_ = s.applyServiceGrantSecretMask(gen, name, rec)
 		}
 	}

@@ -70,11 +70,22 @@ type ServiceGrantCleanup struct {
 
 // ServiceGrantSecretMeta is what Wardyn keeps beside a grant's secret record, never inside it: the operator's
 // advisory end date for the current client secret, and when a second secret was staged with its own end date.
-// The dates are advisory: nothing refuses a token over them. The zero value is "nothing kept".
+// For a private_key_jwt grant the dates carry the certificate's end date, and Key and StagedKey copy the key
+// record's public half. The dates are advisory: nothing refuses a token over them. The zero value is "nothing kept".
 type ServiceGrantSecretMeta struct {
-	ValidUntil       *time.Time `json:"client_secret_valid_until,omitempty"`
-	StagedAt         *time.Time `json:"staged_at,omitempty"`
-	StagedValidUntil *time.Time `json:"staged_valid_until,omitempty"`
+	ValidUntil       *time.Time           `json:"client_secret_valid_until,omitempty"`
+	StagedAt         *time.Time           `json:"staged_at,omitempty"`
+	StagedValidUntil *time.Time           `json:"staged_valid_until,omitempty"`
+	Key              *ServiceGrantKeyMeta `json:"key,omitempty"`
+	StagedKey        *ServiceGrantKeyMeta `json:"staged_key,omitempty"`
+}
+
+// ServiceGrantKeyMeta is a copy of the key record's public half, so a status read never reads the private key.
+type ServiceGrantKeyMeta struct {
+	KeyID          string `json:"key_id"`
+	Alg            string `json:"alg"`
+	X5TS256        string `json:"x5t_s256"`
+	CertificatePEM string `json:"certificate_pem"`
 }
 
 // ServiceGrantChange is what a provider write adds to the stored grant keys: the uids whose grant is dropped,

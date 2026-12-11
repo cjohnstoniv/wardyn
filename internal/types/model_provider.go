@@ -4,6 +4,7 @@
 package types
 
 import (
+	"encoding/json"
 	"errors"
 	"maps"
 	"net/url"
@@ -259,17 +260,24 @@ type ProviderServiceGrant struct {
 	// Scope is the space-separated scope list sent as one form value; Audience is sent only when set.
 	Scope    string `json:"scope,omitempty"`
 	Audience string `json:"audience,omitempty"`
-	// ClientAuth is client_secret_basic (also "") or client_secret_post.
+	// ClientAuth is client_secret_basic (also ""), client_secret_post or private_key_jwt.
 	ClientAuth string `json:"client_auth,omitempty"`
+	// ClientAssertionAudience is the aud of each signed client assertion, required with private_key_jwt and absent
+	// otherwise: the authority's issuer identifier, or its token URL where the authority asks for that.
+	ClientAssertionAudience string `json:"client_assertion_audience,omitempty"`
+	// ClientAssertionTyp is the assertion's typ header with private_key_jwt: "" (sends JWT), JWT, or
+	// client-authentication+jwt for an authority that wants the explicit type. Absent with any other method.
+	ClientAssertionTyp string `json:"client_assertion_typ,omitempty"`
 	// ServiceIdentities are the service principals (service:<name>) that may use the grant.
 	ServiceIdentities []string `json:"service_identities"`
 }
 
-// The two client authentication methods of a ProviderServiceGrant.
+// The three client authentication methods of a ProviderServiceGrant.
 const (
-	ServiceGrantClientAuthBasic = "client_secret_basic"
-	ServiceGrantClientAuthPost  = "client_secret_post"
-	ServiceGrantTypeClientCreds = "client_credentials"
+	ServiceGrantClientAuthBasic         = "client_secret_basic"
+	ServiceGrantClientAuthPost          = "client_secret_post"
+	ServiceGrantClientAuthPrivateKeyJWT = "private_key_jwt"
+	ServiceGrantTypeClientCreds         = "client_credentials"
 )
 
 // ServiceGrantStatus is one provider's service grant as GET /model-providers shows it: the client, the
@@ -287,6 +295,23 @@ type ServiceGrantStatus struct {
 	ClientSecretExpiry     string     `json:"client_secret_expiry,omitempty"`
 	// Staged is the second secret written ahead of a rotation, when one is stored. Nil when there is none.
 	Staged *ServiceGrantStagedSecret `json:"staged,omitempty"`
+	// Key and StagedKey are the grant's signing key and the one staged ahead of a rotation, for a private_key_jwt
+	// grant. Nil when there is none.
+	Key       *ServiceGrantKey `json:"key,omitempty"`
+	StagedKey *ServiceGrantKey `json:"staged_key,omitempty"`
+}
+
+// ServiceGrantKey is a grant's signing key as GET /model-providers shows it: the public half only, never the
+// private key. JWKS is the key as a JSON Web Key Set, for an authority that registers keys that way.
+type ServiceGrantKey struct {
+	KeyID          string          `json:"key_id"`
+	Alg            string          `json:"alg"`
+	X5TS256        string          `json:"x5t_s256"`
+	CertificatePEM string          `json:"certificate_pem"`
+	JWKS           json.RawMessage `json:"jwks"`
+	NotBefore      time.Time       `json:"not_before"`
+	NotAfter       time.Time       `json:"not_after"`
+	Expiry         string          `json:"expiry,omitempty"`
 }
 
 // ServiceGrantStagedSecret is a staged client secret as GET /model-providers shows it: when it was staged, and
