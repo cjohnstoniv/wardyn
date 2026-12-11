@@ -345,7 +345,7 @@ WALK_LOG="${WARDYN_HYBRID_WALK_LOG:-${ROOT}/test/reports/e2e/hybrid-walk.log}"
 scan_evidence_for_secrets() {
   local targets=("${EVIDENCE_DIR}") hits="" found rc f
   [[ -f "${WALK_LOG}" ]] && targets+=("${WALK_LOG}")
-  found="$(grep -rlaE 'wde_|wdd_|wdn_|wdg_|wdp_|AGE-SECRET-KEY-' "${targets[@]}" 2>/dev/null)"; rc=$?
+  found="$(grep -rlaE 'wde_|wdd_|wdn_|wdk_|wdg_|wdp_|AGE-SECRET-KEY-' "${targets[@]}" 2>/dev/null)"; rc=$?
   if [[ ${rc} -gt 1 ]]; then
     echo "hybrid-walk: FAILED — the evidence scan could not read every uploaded file (grep exit ${rc})" >&2
     return 1
