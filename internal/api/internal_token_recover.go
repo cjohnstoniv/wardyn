@@ -236,10 +236,10 @@ func (s *Server) recoverRunToken(ctx context.Context, w http.ResponseWriter, r *
 	sponsor := claims.Sponsor
 	if isServicePrincipal(claims.Sub) {
 		var serr error
-		sponsor, serr = s.runSponsor(ctx, claims.Sub)
-		if errors.Is(serr, errServiceRetired) {
-			s.auditRecoverDenied(r, claims, "service_identity_retired")
-			writeErrorReason(w, http.StatusForbidden, reasonServiceIdentityInactive, "the service identity that started this run is retired")
+		sponsor, serr = s.liveRunSponsor(ctx, run)
+		if audit, msg, refused := serviceRunRefusal(serr); refused {
+			s.auditRecoverDenied(r, claims, audit)
+			writeErrorReason(w, http.StatusForbidden, reasonServiceIdentityInactive, msg)
 			return
 		}
 		if serr != nil {

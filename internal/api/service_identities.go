@@ -360,7 +360,7 @@ func (s *Server) handleUpdateServiceIdentity(w http.ResponseWriter, r *http.Requ
 }
 
 // applyServiceIdentityUpdate commits req to the identity named in the path, writes the service_identity.update row,
-// ends its runs when it is suspended and answers. control is an identity controller's call (handleControlServiceIdentity):
+// ends its runs when it is suspended or moved to a new sponsor and answers. control is an identity controller's call (handleControlServiceIdentity):
 // it refuses an identity controller as the target and a resume of a suspension the caller did not make, marks the row
 // with scope identity_control, and answers the receipt instead of the record.
 func (s *Server) applyServiceIdentityUpdate(w http.ResponseWriter, r *http.Request, ss store.ServiceIdentityStore, req updateServiceIdentityRequest, mode govWriteMode, control bool) {
@@ -395,8 +395,10 @@ func (s *Server) applyServiceIdentityUpdate(w http.ResponseWriter, r *http.Reque
 	if mode == govBypass {
 		s.recordGovernanceBypass(r, govKindServiceIdentity, changed.After.Principal(), "success", nil)
 	}
-	// A suspended identity's live runs end now; a PATCH that suspends it again ends any a failure left.
-	if req.Suspended != nil && *req.Suspended {
+	// A suspended identity's live runs end now; a PATCH that suspends it again ends any a failure left. A
+	// hand-over to a new sponsor ends them the same way: no run started under the outgoing sponsor goes on
+	// under the incoming one.
+	if serviceRunsEnd(req, changed) {
 		if _, err := s.endServiceRuns(r, changed.After.Principal(), killReasonServiceSuspended); err != nil {
 			writeServerError(w, r, "end the service identity's runs", err)
 			return
@@ -407,6 +409,12 @@ func (s *Server) applyServiceIdentityUpdate(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeServiceIdentityAnswer(w, changed.After, control)
+}
+
+// serviceRunsEnd is whether a committed update ends the identity's live runs: it suspends the identity, or it
+// moved the sponsor (a PATCH that names the current sponsor moves nothing).
+func serviceRunsEnd(req updateServiceIdentityRequest, changed store.ServiceIdentityChanged) bool {
+	return (req.Suspended != nil && *req.Suspended) || changed.After.Sponsor != changed.Before.Sponsor
 }
 
 // serviceUpdateAuditData is service_identity.update's data without the state: the tokens revoked, and
@@ -550,11 +558,11 @@ func (s *Server) endServiceRuns(r *http.Request, principal, reason string) (left
 	return left, errors.Join(errs...)
 }
 
-// serviceRunsNotEnded is an approval's detail when the suspension it applied could not end every live run.
-const serviceRunsNotEnded = "The suspension is applied, but Wardyn could not end every live run of the service identity. " +
+// serviceRunsNotEnded is an approval's detail when the suspension or hand-over it applied could not end every live run.
+const serviceRunsNotEnded = "The change is applied, but Wardyn could not end every live run of the service identity. " +
 	"End them with PATCH /service-identities/{name} and suspended true."
 
-// approvedSuspendRunsData ends the live runs of a service identity whose suspension an approval applied
+// approvedSuspendRunsData ends the live runs of a service identity whose suspension or hand-over an approval applied
 // (change). The approval has committed, so a failure cannot refuse it: the data, added to the approval's
 // service_identity.update row, says runs_end_failed and names the runs still live (none when they could
 // not be read), and the approval's answer says so. A PATCH with suspended true, or a DELETE, ends them.

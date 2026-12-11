@@ -201,6 +201,10 @@ func (s *ruServiceStore) GetServiceIdentity(context.Context, string) (types.Serv
 	return s.svc, s.svcErr
 }
 
+func (s *ruServiceStore) ServiceStillSponsored(context.Context, string, string, time.Time) (bool, error) {
+	return true, nil
+}
+
 func (s *ruServiceStore) setService(f func(*ruServiceStore)) {
 	s.svcMu.Lock()
 	defer s.svcMu.Unlock()

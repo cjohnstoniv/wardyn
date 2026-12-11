@@ -531,10 +531,10 @@ func (s *Server) handleInternalTokenRenew(w http.ResponseWriter, r *http.Request
 	sponsor := claims.Sponsor
 	if isServicePrincipal(claims.Sub) {
 		var serr error
-		sponsor, serr = s.runSponsor(r.Context(), claims.Sub)
-		if errors.Is(serr, errServiceRetired) {
-			s.auditRenewDenied(r, claims, "service_identity_retired")
-			writeErrorReason(w, http.StatusForbidden, reasonServiceIdentityInactive, "the service identity that started this run is retired")
+		sponsor, serr = s.liveRunSponsor(r.Context(), run)
+		if audit, msg, refused := serviceRunRefusal(serr); refused {
+			s.auditRenewDenied(r, claims, audit)
+			writeErrorReason(w, http.StatusForbidden, reasonServiceIdentityInactive, msg)
 			return
 		}
 		if serr != nil {
