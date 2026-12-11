@@ -175,6 +175,12 @@ func TestParseCertificate(t *testing.T) {
 	if _, err := ParseCertificate(k.CertificatePEM + k.CertificatePEM); err == nil {
 		t.Fatal("ParseCertificate accepted two blocks")
 	}
+	if _, err := ParseCertificate(k.CertificatePEM + "trailing text"); err == nil {
+		t.Fatal("ParseCertificate accepted text after the block")
+	}
+	if _, err := ParseCertificate(k.CertificatePEM + "\n \n"); err != nil {
+		t.Fatalf("ParseCertificate refused trailing whitespace: %v", err)
+	}
 	if _, err := ParseCertificate("not pem"); err == nil {
 		t.Fatal("ParseCertificate accepted non-PEM text")
 	}
@@ -221,12 +227,18 @@ func TestJTIIsFreshPerSign(t *testing.T) {
 
 func TestSignRefusesBadAlgAndKeys(t *testing.T) {
 	k := fixtureKey(t, AlgRS256)
-	for _, alg := range []string{"none", "HS256", "ES256", ""} {
+	for _, alg := range []string{"none", "HS256", "ES256", "RS384", "RS512", "PS384", "PS512", "EdDSA", ""} {
 		if ValidAlg(alg) {
 			t.Fatalf("ValidAlg(%q) is true", alg)
 		}
 		if _, err := Sign(k.PrivatePEM, alg, TypJWT, k.KeyID, k.X5TS256, testClientID, testAudience, fixtureNow); err == nil {
 			t.Fatalf("Sign accepted alg %q", alg)
+		}
+		if _, err := Generate(alg, "x", fixtureNow, fixtureNow.Add(48*time.Hour)); err == nil {
+			t.Fatalf("Generate accepted alg %q", alg)
+		}
+		if _, err := PublicJWKS(k.CertificatePEM, k.KeyID, alg); err == nil {
+			t.Fatalf("PublicJWKS accepted alg %q", alg)
 		}
 	}
 	ec, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

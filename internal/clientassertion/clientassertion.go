@@ -7,6 +7,7 @@
 package clientassertion
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -85,8 +86,8 @@ func ParseCertificate(certificatePEM string) (*x509.Certificate, error) {
 	if block == nil || block.Type != "CERTIFICATE" {
 		return nil, errors.New("clientassertion: not a PEM certificate")
 	}
-	if extra, _ := pem.Decode(rest); extra != nil {
-		return nil, errors.New("clientassertion: more than one PEM block")
+	if len(bytes.TrimSpace(rest)) != 0 {
+		return nil, errors.New("clientassertion: text after the PEM block")
 	}
 	cert, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
