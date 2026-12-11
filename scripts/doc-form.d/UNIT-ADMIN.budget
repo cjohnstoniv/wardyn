@@ -22,4 +22,4 @@
 # docs/operations/unit-admins.md 1421 adds 16 over 1405, measured: the root row says what applies directly and what only security decides.
 # docs/operations/unit-admins.md=1432 share=35 # 1432 measured (+11: the take-back route row)
 # docs/operations/unit-admins.md=1451 share=35 # 1451 measured: the candidate egress allowlist (dry run), +19
-docs/operations/unit-admins.md=1499 share=35 # 1499 measured (+2: the outage contact keys a unit admin sees); earlier: 1497 measured: the written reason for broad allowlist entries
+docs/operations/unit-admins.md=1518 share=35 # 1518 measured at the 0.12 join (+19: the unit view refuses the origin and exclude_dest_category filters); earlier: 1499 measured (+2: the outage contact keys a unit admin sees); earlier: 1497 measured: the written reason for broad allowlist entries
