@@ -987,10 +987,11 @@ func serviceAuthority(si types.ServiceIdentity, sponsor string) queueAuthority {
 
 // serviceLaunchRequest is the request a launch acting as si under sponsor is made on: si's authority bound
 // (bindAuthority) on a fresh context that carries nothing of whoever asked, so the create path resolves the
-// ceiling, the capability rows and the pool for the service alone. cancel releases it.
+// ceiling, the capability rows and the pool for the service alone. The context also carries si's sponsor_since as admitted (withServiceAdmitted), so the run insert locks si's row FOR SHARE and a suspension that lands after the launch's liveness check either ends the run or refuses it. cancel releases it.
 func serviceLaunchRequest(si types.ServiceIdentity, sponsor string) (*http.Request, context.CancelFunc, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), queueStartPrepTimeout)
-	r, err := http.NewRequestWithContext(bindAuthority(ctx, serviceAuthority(si, sponsor), contextChoice{}), http.MethodPost, "/api/v1/runs", http.NoBody)
+	ctx = withServiceAdmitted(bindAuthority(ctx, serviceAuthority(si, sponsor), contextChoice{}), types.ServiceIdentity{Name: si.Name, Sponsor: sponsor, SponsorSince: si.SponsorSince})
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/runs", http.NoBody)
 	if err != nil {
 		cancel()
 		return nil, nil, err
