@@ -153,16 +153,16 @@ ok()  { echo "ok: $*"; }
 NIGHTLY=.github/workflows/nightly.yml
 # Promoted after scheduled greens, now in notify-new-lanes.needs and watched= (guard 13) and run under scope=candidate:
 # ai-gateway-kind (#3862, 45036863985); kind-tetragon-enforce-qual, kind-node-restart, kind-agent-sandbox-keep-walk,
-# released-agent-base-run, cp-outage-kind (47671935003). kind-server-outage-walk is green too but its ~112-minute walk
-# would double a candidate nightly, so it stays exempt and off scope=candidate until that cost is decided; date below.
+# released-agent-base-run, cp-outage-kind (47671935003), kind-server-outage-walk (its ~112-minute walk is green on four hosted
+# runs and fits train-suites' 180-minute wait).
 # outage-recover-docker-weekly: the 70-minute docker outage walk, on Sundays and dispatches like cp-outage-weekly; same promotion rule, date below.
 # kind-readonly-root-operator-images: builds agent-claude-code and agent-full from the release recipe and runs them read-only on kind; new, never run on a hosted runner, so same promotion rule, date below.
-NOTIFY_EXEMPT="e2e-live notify-new-lanes migration-merge-check test-e2e-concurrent ci-mode-dogfood-model-fake published-image-scan notify-published-image-scan k6-rerun-rate kind-server-outage-walk cp-outage-compose cp-outage-weekly kind-outage-recover-walk outage-recover-docker-weekly kind-readonly-root-operator-images"
+NOTIFY_EXEMPT="e2e-live notify-new-lanes migration-merge-check test-e2e-concurrent ci-mode-dogfood-model-fake published-image-scan notify-published-image-scan k6-rerun-rate cp-outage-compose cp-outage-weekly kind-outage-recover-walk outage-recover-docker-weekly kind-readonly-root-operator-images"
 # A job waiting on the promotion rule above carries a date here, job=YYYY-MM-DD, at most 14 days out
 # (the e2e quarantine's rule, #3219). Past it this guard fails until the job joins notify-new-lanes.needs
 # and release.yml's watched= (green-by-tree.sh matches a matrix job's "name (leg)" rows, #3439), or the
 # date is renewed in a reviewed change. Empty while no job is waiting.
-NOTIFY_EXEMPT_UNTIL="kind-server-outage-walk=2026-12-20 cp-outage-compose=2026-12-20 cp-outage-weekly=2026-12-20 kind-outage-recover-walk=2026-12-20 outage-recover-docker-weekly=2026-12-20 kind-readonly-root-operator-images=2026-12-20"
+NOTIFY_EXEMPT_UNTIL="cp-outage-compose=2026-12-25 cp-outage-weekly=2026-12-20 kind-outage-recover-walk=2026-12-25 outage-recover-docker-weekly=2026-12-20 kind-readonly-root-operator-images=2026-12-20"
 # notify_exempt_until_problems "<job=date ...>" "<exempt jobs>" <today>: one line per bad entry.
 notify_exempt_until_problems() {
     local pair job until max
