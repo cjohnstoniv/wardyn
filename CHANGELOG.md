@@ -55,6 +55,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - agent-full now keeps cargo's registry and installed binaries under `/home/agent/.cargo`.
 - Extra containers that share the agent's sandbox are now also refused where the run's governance profile, the owner's walls, the run's own policy or the organisation's chosen default set a recording level above off. Set an extra's `network` to `proxied` to run it in its own pod behind the run's proxy, where its HTTP requests are in the run's egress audit.
 - New Run now says beside Callable from outside the run that a background run (Keep it running) has no browser access, so the switch must be on to reach that port (#3788).
+- The console's notices come in a compact size for a sentence or two inside a dialog, form, list row or pane, with a tone glyph, a border of one strength for every tone and the words in the foreground colour. The Record pane's session notices, the token claim warning, the pool and limits load errors, the stale Waiting note, the providers save notices and the support-ended strip now use it (#3071).
 
 ### Fixed
 

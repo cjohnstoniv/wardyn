@@ -25,6 +25,7 @@ import { HttpError } from "../../../lib/api/core";
 import type { ApiToken } from "../../../lib/types/service-identities";
 import { useCopyToClipboard } from "../../../lib/use-copy-to-clipboard";
 import { Field, fieldHintId } from "../../wardyn/form-primitives";
+import { Notice } from "../../wardyn/notice";
 import { answeredSentence, STATES } from "../../wardyn/states";
 import { dayOf, inWords, lifetimeWords, ROLE_WORDS, TOKEN_DIALOG as T } from "../../wardyn/copy/service-tokens";
 
@@ -266,10 +267,10 @@ export function TokenDialog(props: TokenDialogProps) {
               <DialogDescription>{isClaim ? T.CLAIM_LEDE : own ? T.OWN_MINT_LEDE : T.MINT_LEDE(service)}</DialogDescription>
             </DialogHeader>
             {!refusal?.final && isClaim && replaces && (
-              <p className="rounded-md border border-warning/25 bg-warning-subtle px-3 py-2 text-sm text-foreground">
+              <Notice tone="warning" compact>
                 {T.CLAIM_WARNING_LEAD} <span className="font-mono text-xs">{replaces}</span>
                 {T.CLAIM_WARNING_TAIL}
-              </p>
+              </Notice>
             )}
             {!isClaim && (
               <fieldset className="grid gap-2 rounded-md border border-border px-3 py-2.5" disabled={phase === "busy" || refusal?.final}>
