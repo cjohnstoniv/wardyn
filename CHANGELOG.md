@@ -11,6 +11,12 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Documentation
+
+- Kubernetes agent-sandbox: the operator page now says how to read which controller release a cluster runs,
+  what Wardyn does on each older or newer release, and upstream's upgrade path to `v1.0.9`, the minimum and only
+  supported release.
+
 ## [0.11.2] — 2026-12-09
 
 The 0.11.x patch release, after three release candidates. It ships 0.11.2-rc.3's code with the dependency updates under Changed. `v0.11.2-rc.2` was tagged but not published: Apple's notarization of the macOS runner package outlasted the release job. rc.3 carries every change of rc.2, and its release job waits up to 75 minutes for the notarization.
