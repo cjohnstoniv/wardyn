@@ -5,7 +5,7 @@
 
 // Health/liveness, session (logout/whoami), and the operator-wide site config.
 // The small "server & session" surface the shell always needs.
-import { SERVER_OWNED_SITE_CONFIG_KEYS, type SiteConfig } from "../types";
+import { SERVER_OWNED_SITE_CONFIG_KEYS, type LocalMcpUsage, type SiteConfig } from "../types";
 import type { DriveBackend, StorageEnforcement } from "./drives";
 import { LAUNCH_DEADLINE_MS, WFETCH_TIMEOUT_MS, asJson, getToken, wfetch } from "./core";
 import { appURL } from "../base-path";
@@ -264,6 +264,12 @@ export const health = {
     const res = await wfetch("/site-config", { method: "GET" });
     if (res.status === 404) return {};
     return asJson<SiteConfig>(res);
+  },
+
+  // GET /api/v1/site-config/local-mcp-usage — admin only. What turning Local MCP
+  // servers off would refuse, for the confirm that Save opens first.
+  async getLocalMcpUsage(): Promise<LocalMcpUsage> {
+    return asJson<LocalMcpUsage>(await wfetch("/site-config/local-mcp-usage", { method: "GET" }));
   },
 
   // The same read plus its ETag, for an editor that sends it back as If-Match

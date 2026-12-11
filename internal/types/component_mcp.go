@@ -264,3 +264,27 @@ func mcpSandboxNoHold(field string, sets []HostRuleSet) error {
 	}
 	return nil
 }
+
+// LocalMCPUsage counts what an organisation that turns Local MCP servers off
+// would refuse from now on: the templates and components that hold an MCP
+// server that starts from a command (ComponentDefinition.LocalMCP).
+type LocalMCPUsage struct {
+	// Templates are the organisation's own templates. A person's or a group's
+	// template is not the administrator's to read, so it is not counted.
+	Templates LocalMCPUsageTemplates `json:"templates"`
+	// OrgComponents are the organisation's components.
+	OrgComponents int `json:"org_components"`
+	// PersonalComponents are the components people defined themselves: counted,
+	// never named.
+	PersonalComponents int `json:"personal_components"`
+}
+
+// LocalMCPUsageTemplates is how many organisation templates hold such a server,
+// and the first few by name (at most LocalMCPUsageNames, alphabetical).
+type LocalMCPUsageTemplates struct {
+	Count int      `json:"count"`
+	Names []string `json:"names"`
+}
+
+// LocalMCPUsageNames is the most template names LocalMCPUsage carries.
+const LocalMCPUsageNames = 3

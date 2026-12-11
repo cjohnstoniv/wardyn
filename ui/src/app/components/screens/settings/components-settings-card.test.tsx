@@ -24,10 +24,12 @@ vi.mock("../../wardyn/model-access-context", () => ({
 
 const snapshotMock = vi.fn();
 const putSiteConfigMock = vi.fn();
+const usageMock = vi.fn();
 vi.mock("../../../lib/api/health", () => ({
   health: {
     getSiteConfigSnapshot: () => snapshotMock(),
     putSiteConfig: (...a: unknown[]) => putSiteConfigMock(...a),
+    getLocalMcpUsage: () => usageMock(),
   },
 }));
 
@@ -61,6 +63,7 @@ beforeEach(() => {
   ownSandbox = false;
   toastSuccess.mockClear();
   toastError.mockClear();
+  usageMock.mockReset().mockResolvedValue({ templates: { count: 0, names: [] }, org_components: 0, personal_components: 0 });
   snapshotMock.mockReset().mockResolvedValue({ siteConfig: { upstream_proxy_url: "http://p" }, etag: '"v1"' });
   putSiteConfigMock.mockReset().mockImplementation((cfg: { components?: object }) =>
     Promise.resolve({ siteConfig: cfg, etag: '"v2"', danglingSecretRefs: [], onboardingCompletedAtIgnored: false, appliesFrom: "", sourcesNoLongerAdmitted: null }),
@@ -89,14 +92,140 @@ describe("Local MCP servers setting", () => {
     expect(within(card).queryByText(C.LOCAL_MCP_LABEL)).not.toBeInTheDocument();
   });
 
-  it("reads unset as On, and saves Off", async () => {
+  it("reads unset as Enforced, and saves Off once the confirm is accepted", async () => {
     ownSandbox = true;
     const card = await open();
-    expect(within(card).getByRole("radio", { name: /^On \(default\)/ })).toBeChecked();
+    expect(within(card).getByRole("radio", { name: /^Enforced \(default\)/ })).toBeChecked();
     await userEvent.click(within(card).getByRole("radio", { name: /^Off/ }));
     await userEvent.click(within(card).getByRole("button", { name: "Save component settings" }));
+    expect(putSiteConfigMock).not.toHaveBeenCalled();
+    await userEvent.click(await screen.findByRole("button", { name: "Turn off" }));
     await waitFor(() => expect(putSiteConfigMock).toHaveBeenCalled());
     expect(putSiteConfigMock.mock.calls[0][0].components).toEqual({ local_mcp_servers: "off" });
+  });
+});
+
+describe("Turn-off confirm", () => {
+  const usage = (templates: string[], count: number, org: number, personal: number) => ({
+    templates: { count, names: templates },
+    org_components: org,
+    personal_components: personal,
+  });
+
+  async function clickSaveOff(stored: "on" | "off" | undefined = undefined) {
+    ownSandbox = true;
+    if (stored) snapshotMock.mockResolvedValue({ siteConfig: { components: { local_mcp_servers: stored } }, etag: '"v1"' });
+    const card = await open();
+    return {
+      card,
+      save: async (choice: RegExp) => {
+        await userEvent.click(within(card).getByRole("radio", { name: choice }));
+        await userEvent.click(within(card).getByRole("button", { name: "Save component settings" }));
+      },
+    };
+  }
+
+  it("opens on Enforced to Off with the many-items copy, and Turn off saves", async () => {
+    usageMock.mockResolvedValue(usage(["Docs refresh", "Nightly triage", "Weekly notes"], 5, 5, 4));
+    const { save } = await clickSaveOff();
+    await save(/^Off/);
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText(C.LOCAL_MCP_OFF_TITLE)).toBeInTheDocument();
+    expect(within(dialog).getByText(C.LOCAL_MCP_OFF_BODY)).toBeInTheDocument();
+    expect(await within(dialog).findByText("5 templates: Docs refresh, Nightly triage, Weekly notes, and 2 more")).toBeInTheDocument();
+    expect(within(dialog).getByText("5 organisation components")).toBeInTheDocument();
+    expect(within(dialog).getByText("4 components people defined themselves")).toBeInTheDocument();
+    expect(within(dialog).getByText(C.LOCAL_MCP_OFF_REFUSED_EACH)).toBeInTheDocument();
+    expect(putSiteConfigMock).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Turn off" }));
+    await waitFor(() => expect(putSiteConfigMock).toHaveBeenCalledTimes(1));
+    expect(putSiteConfigMock.mock.calls[0][0].components).toEqual({ local_mcp_servers: "off" });
+  });
+
+  it("Cancel sends nothing and leaves the choice as it was", async () => {
+    const { card, save } = await clickSaveOff();
+    await save(/^Off/);
+    const dialog = await screen.findByRole("alertdialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(putSiteConfigMock).not.toHaveBeenCalled();
+    expect(within(card).getByRole("radio", { name: /^Off/ })).toBeChecked();
+  });
+
+  it("does not open for Off to Enforced, or for a save that leaves the setting alone", async () => {
+    const { card, save } = await clickSaveOff("off");
+    await save(/^Enforced/);
+    await waitFor(() => expect(putSiteConfigMock).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(usageMock).not.toHaveBeenCalled();
+    // Another setting changed while Local MCP servers stays Off.
+    await userEvent.click(within(card).getByRole("radio", { name: /^Off/ }));
+    await userEvent.click(within(card).getByRole("button", { name: "Save component settings" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Turn off" }));
+    await waitFor(() => expect(putSiteConfigMock).toHaveBeenCalledTimes(2));
+    putSiteConfigMock.mockClear();
+    await userEvent.click(within(card).getByRole("switch", { name: "Allow environment and file delivery" }));
+    await userEvent.click(within(card).getByRole("button", { name: "Save component settings" }));
+    await waitFor(() => expect(putSiteConfigMock).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
+  it("says it is counting while the read is pending, with Turn off enabled", async () => {
+    usageMock.mockReturnValue(new Promise(() => undefined));
+    const { save } = await clickSaveOff();
+    await save(/^Off/);
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText("Counting what this affects…")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Turn off" })).toBeEnabled();
+  });
+
+  it("says it could not count when the read fails, with Turn off still saving", async () => {
+    usageMock.mockRejectedValue(new Error("boom"));
+    const { save } = await clickSaveOff();
+    await save(/^Off/);
+    const dialog = await screen.findByRole("alertdialog");
+    expect(await within(dialog).findByText("Couldn't count what this affects.")).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Turn off" }));
+    await waitFor(() => expect(putSiteConfigMock).toHaveBeenCalledTimes(1));
+  });
+
+  it("leaves the list out when nothing is affected, keeping the first and last sentences", async () => {
+    const { save } = await clickSaveOff();
+    await save(/^Off/);
+    const dialog = await screen.findByRole("alertdialog");
+    await waitFor(() => expect(usageMock).toHaveBeenCalled());
+    await waitFor(() => expect(within(dialog).queryByText("Counting what this affects…")).not.toBeInTheDocument());
+    expect(within(dialog).queryByRole("list")).not.toBeInTheDocument();
+    expect(within(dialog).getByText(C.LOCAL_MCP_OFF_BODY)).toBeInTheDocument();
+    expect(within(dialog).getByText(C.LOCAL_MCP_OFF_REFUSED_EACH)).toBeInTheDocument();
+  });
+
+  it("shows a line only when its count is above 0, and the singular forms for one of each", async () => {
+    usageMock.mockResolvedValue(usage(["Weekly notes"], 1, 0, 1));
+    const { save } = await clickSaveOff();
+    await save(/^Off/);
+    const dialog = await screen.findByRole("alertdialog");
+    expect(await within(dialog).findByText("1 template: Weekly notes")).toBeInTheDocument();
+    expect(within(dialog).getByText("1 component a person defined themselves")).toBeInTheDocument();
+    expect(within(dialog).queryByText(/organisation component/)).not.toBeInTheDocument();
+    // Two items, so the plural closing sentence.
+    expect(within(dialog).getByText(C.LOCAL_MCP_OFF_REFUSED_EACH)).toBeInTheDocument();
+  });
+
+  it("closes on the one-item sentence when the whole count is one", async () => {
+    usageMock.mockResolvedValue(usage([], 0, 1, 0));
+    const { save } = await clickSaveOff();
+    await save(/^Off/);
+    const dialog = await screen.findByRole("alertdialog");
+    expect(await within(dialog).findByText("1 organisation component")).toBeInTheDocument();
+    expect(within(dialog).getByText(C.LOCAL_MCP_OFF_REFUSED_ONE)).toBeInTheDocument();
+  });
+
+  it("cuts a long template name at 40 characters and names at most three", () => {
+    const long = "A".repeat(45);
+    expect(C.LOCAL_MCP_OFF_TEMPLATES(2, [long, "b"])).toBe(`2 templates: ${"A".repeat(40)}…, b`);
+    expect(C.LOCAL_MCP_OFF_TEMPLATES(4, ["a", "b", "c", "d"])).toBe("4 templates: a, b, c, and 1 more");
+    expect(C.LOCAL_MCP_OFF_TEMPLATES(1, ["A".repeat(40)])).toBe(`1 template: ${"A".repeat(40)}`);
   });
 });
 

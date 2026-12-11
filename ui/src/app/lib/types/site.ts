@@ -249,6 +249,15 @@ export interface ComponentSettings {
   local_mcp_servers?: "off" | "on";
 }
 
+// types.LocalMCPUsage — GET /site-config/local-mcp-usage: what turning Local MCP
+// servers off would refuse. Names are the first three organisation templates,
+// alphabetical; people's components are only counted.
+export interface LocalMcpUsage {
+  templates: { count: number; names: string[] };
+  org_components: number;
+  personal_components: number;
+}
+
 // policyref.Contact — who owns a policy and how a person it refuses asks for a
 // change. Mirrors the Go json tags; every field is optional.
 export interface PolicyContact {

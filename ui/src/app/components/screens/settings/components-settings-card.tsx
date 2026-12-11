@@ -31,6 +31,7 @@ import { Switch } from "../../wardyn/form-primitives";
 import { ErrorState, failureSentence } from "../../wardyn/states";
 import { useUnsavedGuard } from "../../../lib/use-unsaved-guard";
 import { useShellSetupStatus } from "../../wardyn/model-access-context";
+import { LocalMcpOffConfirm } from "./local-mcp-off-confirm";
 
 type Cap = NonNullable<ComponentSettings["autonomy_cap"]>;
 
@@ -95,6 +96,7 @@ export function ComponentsSettingsCard() {
   const [refused, setRefused] = React.useState<string | null>(null);
   const [savedElsewhere, setSavedElsewhere] = React.useState(false);
   const [staleKept, setStaleKept] = React.useState(false);
+  const [confirmOff, setConfirmOff] = React.useState(false);
 
   // The 412 path reloads too: the three settings are one block. It resolves to the settings just read, or null if the read failed.
   const load = React.useCallback((): Promise<ReturnType<typeof draftOf> | null> => {
@@ -122,6 +124,9 @@ export function ComponentsSettingsCard() {
   const dirty = draft.cap !== saved.cap || draft.residentAllowed !== saved.residentAllowed || draft.vault !== saved.vault || draft.localMcp !== saved.localMcp;
   // Leaving with an edit that was not saved asks first, like Branding.
   useUnsavedGuard("components-settings-card", dirty, () => summaryOf(draft));
+
+  // Off refuses what is already saved, so Save says what first. Off to Enforced refuses nothing.
+  const goingOff = saved.localMcp === "on" && draft.localMcp === "off";
 
   const save = async () => {
     if (!base) return;
@@ -245,11 +250,20 @@ export function ComponentsSettingsCard() {
             </p>
           )}
           <div className={`${INLINE_ACTIONS} py-3`}>
-            <Button onClick={() => void save()} disabled={saving || !dirty}>
+            <Button onClick={() => (goingOff ? setConfirmOff(true) : void save())} disabled={saving || !dirty}>
               {saving ? <Loader2 className="size-4 animate-spin" /> : null}
               {T.SETTINGS_SAVE}
             </Button>
           </div>
+
+          <LocalMcpOffConfirm
+            open={confirmOff}
+            onCancel={() => setConfirmOff(false)}
+            onConfirm={() => {
+              setConfirmOff(false);
+              void save();
+            }}
+          />
 
           <Row label={T.WHO_LABEL} hint={T.WHO_BODY}>
             <Button variant="outline" size="sm" onClick={() => navigate("/admin/permissions")}>

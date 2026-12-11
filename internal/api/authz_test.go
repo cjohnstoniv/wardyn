@@ -424,6 +424,9 @@ var routeMatrix = map[string]classifiedRoute{
 	"GET /api/v1/sources":      {class: classAdmin},
 	"GET /api/v1/sources/{id}": {class: classAdmin},
 	"GET /api/v1/base-images":  {class: classSecurity}, // prewrapped rows only for the security tier (final §3)
+	// The count the console shows before Local MCP servers is saved as Off. It names organisation templates, so it
+	// is GET /site-config's tier.
+	"GET /api/v1/site-config/local-mcp-usage": {class: classAdmin},
 	// RECORD, by that same criterion. It reads like an egress-decision sibling
 	// (it is how the hosts promote-egress promotes get observed) and was
 	// classified with them, but it LAUNCHES an interactive sandbox rather than
