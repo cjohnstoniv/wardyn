@@ -1054,6 +1054,8 @@ A service grant's client secret has its own admin routes and status fields:
 | `DELETE /model-providers/{id}/service-grant/secret/staged` | Drops the staged secret. |
 | `service_grants[id].client_secret_expiry` | `expiring` within 14 days of the end date, `expired` once it has passed. |
 | `service_grants[id].staged` | A staged secret's `staged_at` and `client_secret_valid_until`. Token requests never use it before promotion. |
+| `POST /model-providers/{id}/service-grant/key` | Generates a signing key for a grant whose `client_auth` is `private_key_jwt`, with a self-signed certificate. Body: the destination fields, `alg` (`RS256` or `PS256`), optional `valid_until` (default one year, between one day and three years) and `stage`. Answers `201` with the key's public half. With `"stage": true` it is staged beside the current key, which stays in use until promotion. |
+| `service_grants[id].key`, `.staged_key` | A key grant's current and staged key: `key_id`, `alg`, `x5t_s256`, `certificate_pem`, `jwks`, `not_before`, `not_after` and `expiry`. Never the private key. Promote and discard use the secret routes above. |
 
 ## Service identities and sign-out
 
@@ -2075,8 +2077,10 @@ run's model access through a grant) answers with its own reasons:
 | `service_grant_cleanup_revision_changed` | (409): the secret record was written outside Wardyn after the removal, so it needs reconciling. |
 | `service_grant_cleanup_unsupported` | (409): the secret store keeps no revision, so nothing is deleted. |
 | `service_grant_secret_changed` | (409): the secret record changed while its delete ran, so it is kept. |
-| `service_grant_secret_missing` | A staged secret write (409): no current secret is stored for the provider's token URL, client id and gateway address. |
-| `service_grant_nothing_staged` | A promotion or a discard (409): no staged secret is stored. |
+| `service_grant_secret_missing` | A staged secret or key write (409): no current secret or key is stored for the provider's token URL, client id and gateway address. |
+| `service_grant_nothing_staged` | A promotion or a discard (409): no staged secret or key is stored. |
+| `service_grant_client_auth_mismatch` | The service grant secret and key routes (409): the route's credential is not the one the grant's `client_auth` names: a client secret for `client_secret_basic` or `client_secret_post`, a key for `private_key_jwt`. |
+| `service_grant_key_invalid` | `POST /model-providers/{id}/service-grant/key` (400): `alg` is not `RS256` or `PS256`, or `valid_until` is not between one day and three years ahead. |
 
 A portal with its own identity issuer is refused at registration (`POST /admin/delegates`), at activation and
 retirement (`/admin/portal-issuers`), and at an admission change (`PUT /admin/delegates/{id}/admission`) with these

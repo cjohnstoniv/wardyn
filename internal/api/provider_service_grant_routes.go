@@ -24,6 +24,7 @@ import (
 // mountServiceGrantRoutes registers the service grant's routes on the operator-only group, beside the provider routes.
 func (s *Server) mountServiceGrantRoutes(operatorOnly chi.Router) {
 	operatorOnly.Put("/model-providers/{id}/service-grant/secret", s.handlePutServiceGrantSecret)
+	operatorOnly.Post("/model-providers/{id}/service-grant/key", s.handlePostServiceGrantKey)
 	operatorOnly.Delete("/model-providers/{id}/service-grant/secret", s.handleDeleteServiceGrantSecret)
 	operatorOnly.Post("/model-providers/{id}/service-grant/secret/promote", s.handlePromoteServiceGrantSecret)
 	operatorOnly.Delete("/model-providers/{id}/service-grant/secret/staged", s.handleDiscardServiceGrantSecret)
@@ -129,6 +130,9 @@ func (s *Server) handlePutServiceGrantSecret(w http.ResponseWriter, r *http.Requ
 	case pending:
 		writeErrorReason(w, http.StatusConflict, reasonServiceGrantCleanupPending, serviceGrantCleanupPendingMsg(p.ID))
 		return
+	case g.ClientAuth == types.ServiceGrantClientAuthPrivateKeyJWT:
+		writeErrorReason(w, http.StatusConflict, reasonServiceGrantClientAuthMismatch, mpServiceGrantWantsKey)
+		return
 	case !maskableServiceSecret(body.Value):
 		writeErrorReason(w, http.StatusBadRequest, reasonSecretValueTooShort,
 			"secret too short: must be at least 8 bytes, not counting a trailing line break, to be masked and scanned")
@@ -146,17 +150,23 @@ func (s *Server) handlePutServiceGrantSecret(w http.ResponseWriter, r *http.Requ
 	s.dropServiceGrantCache(p.UID)
 	// The record is written whole, so a staged secret it held is gone, and so are the replaced value's dates.
 	s.finishServiceGrantSecretWrite(w, r, p, store.ServiceGrantSecretMeta{ValidUntil: utcTimePtr(body.ClientSecretValidUntil)},
-		op, body.ClientSecretValidUntil, doc.SecretMeta[p.UID].StagedAt != nil)
+		op, body.ClientSecretValidUntil, doc.SecretMeta[p.UID].StagedAt != nil, nil, nil)
 }
 
 // finishServiceGrantSecretWrite is the end of a route that changed the record: it stores the dates, then audits the
 // change as op, with the end date the request gave (validUntil, or nil) and whether the write dropped a staged
 // secret. The record is already changed, so the success row is written whether or not the dates landed; a dates
 // failure marks the row "dates":"failed" and still answers 500. The row never carries a value.
+//
+// more is merged into the row's data (a key operation's fields). created, when set, is the key that was made: the
+// answer is 201 with it, and 204 otherwise.
 func (s *Server) finishServiceGrantSecretWrite(w http.ResponseWriter, r *http.Request, p types.ModelProvider, meta store.ServiceGrantSecretMeta,
-	op string, validUntil *time.Time, stagedDropped bool) {
+	op string, validUntil *time.Time, stagedDropped bool, more map[string]any, created *types.ServiceGrantKey) {
 	datesErr := s.putServiceGrantSecretMeta(r.Context(), p.UID, meta)
 	extra := map[string]any{"operation": op}
+	for k, v := range more {
+		extra[k] = v
+	}
 	if validUntil != nil {
 		extra["client_secret_valid_until"] = validUntil.UTC().Format(time.RFC3339)
 	}
@@ -171,6 +181,10 @@ func (s *Server) finishServiceGrantSecretWrite(w http.ResponseWriter, r *http.Re
 		writeServerError(w, r, "record the service grant secret's dates", datesErr)
 		return
 	}
+	if created != nil {
+		writeJSON(w, http.StatusCreated, created)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -179,7 +193,7 @@ func (s *Server) finishServiceGrantSecretWrite(w http.ResponseWriter, r *http.Re
 func (s *Server) stageServiceGrantSecret(w http.ResponseWriter, r *http.Request, p types.ModelProvider, meta store.ServiceGrantSecretMeta, body putServiceGrantSecretRequest) {
 	ctx := r.Context()
 	err := s.editServiceGrantRecord(ctx, serviceGrantSecretName(p.UID), func(rec serviceGrantRecord) (serviceGrantRecord, error) {
-		if !rec.destinationMatches(p) {
+		if rec.isKey() || !rec.destinationMatches(p) {
 			return rec, errServiceGrantNoRecord
 		}
 		rec.StagedClientSecret = body.Value
@@ -195,7 +209,7 @@ func (s *Server) stageServiceGrantSecret(w http.ResponseWriter, r *http.Request,
 	}
 	now := s.cfg.Now().UTC()
 	meta.StagedAt, meta.StagedValidUntil = &now, utcTimePtr(body.ClientSecretValidUntil)
-	s.finishServiceGrantSecretWrite(w, r, p, meta, serviceGrantSecretOpStage, body.ClientSecretValidUntil, false)
+	s.finishServiceGrantSecretWrite(w, r, p, meta, serviceGrantSecretOpStage, body.ClientSecretValidUntil, false, nil, nil)
 }
 
 // handlePromoteServiceGrantSecret makes the staged secret the current one and drops the old current one. The
@@ -228,7 +242,7 @@ func (s *Server) settleStagedServiceGrantSecret(w http.ResponseWriter, r *http.R
 	ctx := r.Context()
 	meta := doc.SecretMeta[p.UID]
 	promote := op == serviceGrantSecretOpPromote
-	next := store.ServiceGrantSecretMeta{ValidUntil: meta.ValidUntil}
+	next := store.ServiceGrantSecretMeta{ValidUntil: meta.ValidUntil, Key: meta.Key}
 	// A promotion moves the staged end date over only while the staged dates are still kept: when an earlier
 	// promotion moved them and then failed to write the record, a retry must not overwrite them.
 	if promote && meta.StagedAt != nil {
@@ -237,40 +251,56 @@ func (s *Server) settleStagedServiceGrantSecret(w http.ResponseWriter, r *http.R
 	// A promotion writes the dates before the record, inside the record's edit, so a retry after a failed record
 	// write finds them already moved. If the record write then fails nothing is restored: the answer is 500, the
 	// failure row says the dates moved, and the staged secret stays staged for the retry.
+	//
+	// A key record's dates and public half are rebuilt from the record itself, so a meta lost earlier is restored.
+	// keyID is the key that was promoted, or discarded; it is empty for a client secret.
 	var datesErr error
 	datesMoved := false
+	keyID := ""
 	err := s.editServiceGrantRecord(ctx, serviceGrantSecretName(p.UID), func(rec serviceGrantRecord) (serviceGrantRecord, error) {
-		if rec.StagedClientSecret == "" {
+		if rec.stagedCredential() == "" {
 			return rec, errServiceGrantNothingStaged
+		}
+		if rec.isKey() {
+			var err error
+			if keyID, err = settledServiceGrantKeyMeta(rec, promote, &next); err != nil {
+				return rec, err
+			}
 		}
 		if promote {
 			if datesErr = s.putServiceGrantSecretMeta(ctx, p.UID, next); datesErr != nil {
 				return rec, datesErr
 			}
 			datesMoved = true
-			rec.ClientSecret = rec.StagedClientSecret
+			if rec.isKey() {
+				rec.PrivateKey, rec.CertificatePEM, rec.KeyID, rec.Alg, rec.X5TS256 =
+					rec.StagedPrivateKey, rec.StagedCertificatePEM, rec.StagedKeyID, rec.StagedAlg, rec.StagedX5TS256
+			} else {
+				rec.ClientSecret = rec.StagedClientSecret
+			}
 		}
 		rec.StagedClientSecret = ""
+		rec.StagedPrivateKey, rec.StagedCertificatePEM, rec.StagedKeyID, rec.StagedAlg, rec.StagedX5TS256 = "", "", "", "", ""
 		return rec, nil
 	})
 	switch {
 	case errors.Is(err, errServiceGrantNothingStaged) || errors.Is(err, errServiceGrantNoRecord):
 		if meta.StagedAt != nil || meta.StagedValidUntil != nil {
 			// The dates outlived their staged secret (a record written whole by an older server drops it).
-			_ = s.putServiceGrantSecretMeta(ctx, p.UID, store.ServiceGrantSecretMeta{ValidUntil: meta.ValidUntil})
+			_ = s.putServiceGrantSecretMeta(ctx, p.UID, store.ServiceGrantSecretMeta{ValidUntil: meta.ValidUntil, Key: meta.Key})
 		}
 		writeErrorReason(w, http.StatusConflict, reasonServiceGrantNothingStaged, mpServiceGrantNothingStaged)
 		return
 	case datesErr != nil:
 		// Neither the dates nor the record changed.
 		s.auditServiceGrantSecret(ctx, r, "model_provider.service_grant.secret_write", p, "failure",
-			map[string]any{"operation": op, "dates": "failed"})
+			withServiceGrantFields(map[string]any{"operation": op, "dates": "failed"}, serviceGrantKeyAudit(keyID)))
 		writeServerError(w, r, "record the service grant secret's dates", datesErr)
 		return
 	case err != nil:
 		if datesMoved {
 			s.auditServiceGrantSecret(ctx, r, "model_provider.service_grant.secret_write", p, "failure",
-				map[string]any{"operation": op, "dates": "moved"})
+				withServiceGrantFields(map[string]any{"operation": op, "dates": "moved"}, serviceGrantKeyAudit(keyID)))
 		}
 		writeServerError(w, r, op+" the staged service grant secret", err)
 		return
@@ -278,11 +308,12 @@ func (s *Server) settleStagedServiceGrantSecret(w http.ResponseWriter, r *http.R
 	if promote {
 		s.dropServiceGrantCache(p.UID)
 		// The dates were written before the record, so only the audit row is left.
-		s.auditServiceGrantSecret(ctx, r, "model_provider.service_grant.secret_write", p, "success", map[string]any{"operation": op})
+		s.auditServiceGrantSecret(ctx, r, "model_provider.service_grant.secret_write", p, "success",
+			withServiceGrantFields(map[string]any{"operation": op}, serviceGrantKeyAudit(keyID)))
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	s.finishServiceGrantSecretWrite(w, r, p, next, op, nil, false)
+	s.finishServiceGrantSecretWrite(w, r, p, next, op, nil, false, serviceGrantKeyAudit(keyID), nil)
 }
 
 // putServiceGrantSecretMeta replaces the dates kept beside uid's record; a store without grants keeps none.
