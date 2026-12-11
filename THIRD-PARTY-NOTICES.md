@@ -12,7 +12,7 @@ Scope: reachable from `./cmd/...` under the production build tags `docker,k8s`, 
 
 | module | licence | source |
 |---|---|---|
-| `filippo.io/age` | BSD-3-Clause | https://github.com/FiloSottile/age/blob/v1.3.2/LICENSE |
+| `filippo.io/age` | BSD-3-Clause | https://github.com/FiloSottile/age/blob/v1.4.0/LICENSE |
 | `filippo.io/edwards25519` | BSD-3-Clause | https://github.com/FiloSottile/edwards25519/blob/v1.2.0/LICENSE |
 | `filippo.io/hpke` | BSD-3-Clause | https://github.com/FiloSottile/hpke/blob/v0.4.0/LICENSE |
 | `github.com/Code-Hex/go-infinity-channel` | MIT | https://github.com/Code-Hex/go-infinity-channel/blob/v1.0.0/LICENSE |
