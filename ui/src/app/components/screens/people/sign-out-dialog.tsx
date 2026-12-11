@@ -20,6 +20,7 @@ import type { ServiceIdentity, ServiceIdentityState } from "../../../lib/types/s
 import { PEOPLE_PAGE as P } from "../../wardyn/copy/people";
 import { SERVICES } from "../../wardyn/copy/service-tokens";
 import { Notice } from "../../wardyn/notice";
+import { usePrincipal } from "../../wardyn/operator-context";
 import { Chip } from "../../wardyn/primitives";
 import { STATES } from "../../wardyn/states";
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "../../ui/alert-dialog";
@@ -76,6 +77,12 @@ export function SignOutDialog({
   // Every service this click set out to suspend, in list order, and the ones that are suspended with their runs ended.
   const [planned, setPlanned] = React.useState<string[]>([]);
   const [done, setDone] = React.useState<string[]>([]);
+  // A Retry has been pressed: the result stays in view while it runs, rather than falling back to the confirm.
+  const [retried, setRetried] = React.useState(false);
+  // What each attempt learned about an identity's state, shown over the row read when the dialog opened.
+  const [fresh, setFresh] = React.useState<Record<string, ServiceIdentityState>>({});
+  // Signing yourself out ends the sign-in the suspends are made under, so no suspend after it would be accepted.
+  const self = usePrincipal() === principal;
   const mounted = React.useRef(true);
   const hintId = React.useId();
   const listId = React.useId();
@@ -94,6 +101,8 @@ export function SignOutDialog({
     setPhase("confirm");
     setFailures([]);
     setDone([]);
+    setRetried(false);
+    setFresh({});
     setPlanned([]);
     setProgress({ i: 0, n: 0 });
   }, [open]);
@@ -119,12 +128,13 @@ export function SignOutDialog({
   const listed = sponsored.state === "ready" ? sponsored.rows : [];
   // An already-suspended identity is listed and never sent again: a repeat suspend would write another audit row for no change.
   const targets = listed.filter((r) => r.state !== "suspended");
-  const suspending = ticked && targets.length > 0;
+  const suspending = ticked && !self && targets.length > 0;
   const busy = phase === "signing_out" || phase === "suspending";
 
   // order is every service the click set out to suspend, so the names of a retried click stay in list order.
   const suspendEach = async (names: string[], already: string[], order: string[], startedUnder: number) => {
     const set = <T,>(f: (v: T) => void, v: T) => mounted.current && f(v);
+    const markSuspended = (name: string) => mounted.current && setFresh((cur) => ({ ...cur, [name]: "suspended" }));
     set(setPhase, "suspending");
     const ended = [...already];
     const failed: Failure[] = [];
@@ -133,8 +143,11 @@ export function SignOutDialog({
       try {
         await serviceIdentities.suspend(name);
         ended.push(name);
+        markSuspended(name);
       } catch (e) {
-        failed.push(await failureOf(name, e));
+        const f = await failureOf(name, e);
+        failed.push(f);
+        if (f.kind === "runs_left") markSuspended(name);
       }
     }
     ended.sort((a, b) => order.indexOf(a) - order.indexOf(b));
@@ -170,7 +183,10 @@ export function SignOutDialog({
     await suspendEach(plan, [], plan, startedUnder);
   };
 
-  const retry = () => suspendEach(failures.map((f) => f.name), done, planned, signInGeneration());
+  const retry = () => {
+    setRetried(true);
+    return suspendEach(failures.map((f) => f.name), done, planned, signInGeneration());
+  };
 
   const suspendedCount = done.length + failures.filter((f) => f.kind === "runs_left").length;
   const buttonLabel = phase === "suspending" ? P.SIGN_OUT_SUSPENDING(progress.i, progress.n) : suspending ? P.SIGN_OUT_AND_SUSPEND(targets.length) : P.SIGN_OUT;
@@ -178,7 +194,7 @@ export function SignOutDialog({
   return (
     <AlertDialog open={open} onOpenChange={(o) => !o && !busy && onClose()}>
       <AlertDialogContent>
-        {phase === "partial" ? (
+        {phase === "partial" || (phase === "suspending" && retried) ? (
           <>
             <AlertDialogHeader>
               <AlertDialogTitle>{P.SIGN_OUT_SUSPEND_PARTIAL(failures.length)}</AlertDialogTitle>
@@ -197,9 +213,10 @@ export function SignOutDialog({
               ))}
             </ul>
             <AlertDialogFooter>
-              <AlertDialogCancel>Close</AlertDialogCancel>
-              <Button variant="destructive" onClick={() => void retry()}>
-                {P.SIGN_OUT_SUSPEND_RETRY(failures.length)}
+              <AlertDialogCancel disabled={busy}>Close</AlertDialogCancel>
+              <Button variant="destructive" disabled={busy} onClick={() => void retry()}>
+                {busy && <Loader2 className="size-3.5 animate-spin" />}
+                {busy ? P.SIGN_OUT_SUSPENDING(progress.i, progress.n) : P.SIGN_OUT_SUSPEND_RETRY(failures.length)}
               </Button>
             </AlertDialogFooter>
           </>
@@ -235,19 +252,23 @@ export function SignOutDialog({
                 </div>
                 {/* The count above and the button's stay outside the scroll. Six and a half rows show, so a half-cut row says there is more; the list takes focus so the keyboard can scroll it. */}
                 <ul className="scroll-thin max-h-[214px] divide-y divide-border overflow-y-auto border-y border-border" tabIndex={0} aria-labelledby={listId}>
-                  {listed.map((r) => (
-                    <li key={r.name} className="flex items-center justify-between gap-3 py-2">
-                      <div className="min-w-0 text-body">
-                        <span className="font-mono text-foreground">{r.name}</span>{" "}
-                        <span className="text-muted-foreground">{r.state === "suspended" ? P.SIGN_OUT_ALREADY_SUSPENDED : r.description}</span>
-                      </div>
-                      <Chip tone={CHIP[r.state].tone} dot>
-                        {CHIP[r.state].label}
-                      </Chip>
-                    </li>
-                  ))}
+                  {listed.map((row) => {
+                    const r = { ...row, state: fresh[row.name] ?? row.state };
+                    return (
+                      <li key={r.name} className="flex items-center justify-between gap-3 py-2">
+                        <div className="min-w-0 text-body">
+                          <span className="font-mono text-foreground">{r.name}</span>{" "}
+                          <span className="text-muted-foreground">{row.state === "suspended" ? P.SIGN_OUT_ALREADY_SUSPENDED : r.description}</span>
+                        </div>
+                        <Chip tone={CHIP[r.state].tone} dot>
+                          {CHIP[r.state].label}
+                        </Chip>
+                      </li>
+                    );
+                  })}
                 </ul>
-                {targets.length > 0 && (
+                {targets.length > 0 && self && <p className="text-meta text-muted-foreground">{P.SIGN_OUT_SELF}</p>}
+                {targets.length > 0 && !self && (
                   <>
                     <div className="flex items-center gap-2">
                       <Checkbox

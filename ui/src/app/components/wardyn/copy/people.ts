@@ -88,6 +88,8 @@ export const PEOPLE_PAGE = {
   SIGN_OUT_SPONSORED: (p: string, n: number) => `Service identities ${p} sponsors (${n})`,
   SIGN_OUT_SPONSORED_KEEP: "On its own, signing out does not stop them: their tokens, namespace bindings and workload launches keep working.",
   SIGN_OUT_SUSPEND: "Also suspend these services",
+  // The admin opened the sign-out of their own person: their sign-in ends first, so no suspend after it would be accepted.
+  SIGN_OUT_SELF: "This is your own account. Signing out ends your sign-in, so these services can't be suspended from here; suspend them first.",
   SIGN_OUT_SUSPEND_HINT:
     "Each will be suspended: its tokens are refused, its runs end, running or waiting, and its namespace bindings and workload launches start nothing. An admin can resume it later; runs that ended stay ended.",
   SIGN_OUT_AND_SUSPEND: (n: number) => `Sign out and suspend ${n}`,

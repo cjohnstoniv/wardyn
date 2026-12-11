@@ -6,6 +6,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -114,5 +115,41 @@ func TestPG_QueuedRunTheSuspendMissedIsRefusedUntilResumed(t *testing.T) {
 	set(false)
 	if !live() {
 		t.Error("a queued run's start after the identity is resumed is refused, want live")
+	}
+}
+
+// GET /service-identities?sponsor= lists only the identities that person sponsors: it is what the sign-out dialog
+// reads. Without it, or with it empty, every identity is listed.
+func TestPG_ListServiceIdentitiesNarrowsBySponsor(t *testing.T) {
+	e := newSvcEnv(t)
+	e.mustCreate(t, "bot-a1", svcSponsor)
+	e.mustCreate(t, "bot-a2", svcSponsor)
+	e.mustCreate(t, "bot-b1", svcSponsor2)
+	list := func(query string) []string {
+		t.Helper()
+		w := doSSO(t, e.h.srv, http.MethodGet, "/api/v1/service-identities"+query, e.sec, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET /service-identities%s = %d %s, want 200", query, w.Code, w.Body.String())
+		}
+		var out []types.ServiceIdentity
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		names := make([]string, 0, len(out))
+		for _, si := range out {
+			names = append(names, si.Name)
+		}
+		return names
+	}
+	for query, want := range map[string][]string{
+		"?sponsor=" + svcSponsor:  {"bot-a1", "bot-a2"},
+		"?sponsor=" + svcSponsor2: {"bot-b1"},
+		"?sponsor=nobody":         {},
+		"":                        {"bot-a1", "bot-a2", "bot-b1"},
+		"?sponsor=":               {"bot-a1", "bot-a2", "bot-b1"},
+	} {
+		if got := list(query); !slices.Equal(got, want) {
+			t.Errorf("GET /service-identities%s = %v, want %v", query, got, want)
+		}
 	}
 }

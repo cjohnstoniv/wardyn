@@ -28,6 +28,7 @@ import { toast } from "sonner";
 import { HttpError } from "../../../lib/api/core";
 import { aheadByHours } from "../../../lib/test-clock";
 import { PEOPLE_PAGE as P } from "../../wardyn/copy/people";
+import { OperatorProvider } from "../../wardyn/operator-context";
 import { SignOutDialog } from "./sign-out-dialog";
 
 const si = (name: string, state: ServiceIdentity["state"] = "active", description = `${name} job`): ServiceIdentity => ({
@@ -310,6 +311,97 @@ describe("when a suspend fails", () => {
     await user.click(within(d).getByRole("button", { name: "Sign out and suspend 1" }));
     await user.click(await within(d).findByRole("button", { name: "Close" }));
     expect(onClose).toHaveBeenCalled();
+  });
+});
+
+describe("a retry", () => {
+  it("stays on the result with a busy button, then shows the result again", async () => {
+    listMock.mockResolvedValue([si("backup"), si("ci-runner-c")]);
+    suspendMock.mockRejectedValue(noWords());
+    getMock.mockImplementation((name: string) => Promise.resolve(si(name, "active")));
+    const { user, onClose } = open();
+    const d = await dialog();
+    await within(d).findByText("backup");
+    await user.click(box()!);
+    await user.click(within(d).getByRole("button", { name: "Sign out and suspend 2" }));
+    await within(d).findByRole("heading", { name: "Signed out, 2 services need another try" });
+
+    const release: Array<(ok: boolean) => void> = [];
+    suspendMock.mockReset();
+    suspendMock.mockImplementation(
+      (name: string) => new Promise((resolve, reject) => release.push((ok) => (ok ? resolve(si(name, "suspended")) : reject(noWords())))),
+    );
+    await user.click(within(d).getByRole("button", { name: "Retry (2)" }));
+    const busyButton = await within(d).findByRole("button", { name: "Suspending 1 of 2…" });
+    expect(busyButton).toBeDisabled();
+    expect(within(d).getByRole("button", { name: "Close" })).toBeDisabled();
+    // Still the result, not the confirm: no box, no Sign out button.
+    expect(within(d).getByRole("heading", { name: "Signed out, 2 services need another try" })).toBeInTheDocument();
+    expect(box()).toBeNull();
+    expect(within(d).queryByRole("button", { name: /^Sign out/ })).toBeNull();
+    await user.keyboard("{Escape}");
+    expect(onClose).not.toHaveBeenCalled();
+
+    release[0](true);
+    await within(d).findByRole("button", { name: "Suspending 2 of 2…" });
+    release[1](false);
+    expect(await within(d).findByRole("heading", { name: "Signed out, 1 service needs another try" })).toBeInTheDocument();
+    expect(within(d).getByText("Signed out of every browser and CLI session. 1 of 2 suspended.")).toBeInTheDocument();
+    expect(within(d).getByRole("button", { name: "Retry (1)" })).toBeEnabled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("shows each row's new state as the suspends answer, and keeps its own description", async () => {
+    const release: Array<() => void> = [];
+    suspendMock.mockImplementation((name: string) => new Promise((resolve) => release.push(() => resolve(si(name, "suspended")))));
+    listMock.mockResolvedValue([si("nightly-build", "active", "Builds main"), si("release-bot", "active", "Tags releases")]);
+    const { user } = open();
+    const d = await dialog();
+    await within(d).findByText("nightly-build");
+    await user.click(box()!);
+    await user.click(within(d).getByRole("button", { name: "Sign out and suspend 2" }));
+    await within(d).findByRole("button", { name: "Suspending 1 of 2…" });
+    release[0]();
+    await within(d).findByRole("button", { name: "Suspending 2 of 2…" });
+    const first = within(d).getByText("nightly-build").closest("li")!;
+    const second = within(d).getByText("release-bot").closest("li")!;
+    expect(within(first).getByText("Suspended")).toBeInTheDocument();
+    expect(within(first).getByText("Builds main")).toBeInTheDocument();
+    expect(within(second).getByText("Active")).toBeInTheDocument();
+    release[1]();
+  });
+});
+
+describe("signing out your own person", () => {
+  it("offers no box, says why, and signs out without suspending", async () => {
+    listMock.mockResolvedValue([si("nightly-build")]);
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <OperatorProvider operator principal="sub-dana">
+        <SignOutDialog open principal="sub-dana" label="dana@corp.example" onClose={onClose} onChanged={vi.fn()} />
+      </OperatorProvider>,
+    );
+    const d = await dialog();
+    await within(d).findByText("nightly-build");
+    expect(box()).toBeNull();
+    expect(
+      within(d).getByText("This is your own account. Signing out ends your sign-in, so these services can't be suspended from here; suspend them first."),
+    ).toBeInTheDocument();
+    await user.click(within(d).getByRole("button", { name: "Sign out everywhere" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(suspendMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps the box for another person", async () => {
+    listMock.mockResolvedValue([si("nightly-build")]);
+    render(
+      <OperatorProvider operator principal="admin@corp.example">
+        <SignOutDialog open principal="sub-dana" label="dana@corp.example" onClose={vi.fn()} onChanged={vi.fn()} />
+      </OperatorProvider>,
+    );
+    await within(await dialog()).findByText("nightly-build");
+    expect(box()).toBeInTheDocument();
   });
 });
 
