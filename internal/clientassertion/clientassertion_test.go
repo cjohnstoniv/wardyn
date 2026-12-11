@@ -33,7 +33,7 @@ const (
 var (
 	fixtureMu   sync.Mutex
 	fixtureKeys = map[string]Key{}
-	fixtureNow  = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	fixtureNow  = time.Now().UTC().Truncate(time.Second)
 )
 
 // fixtureKey generates one key per alg for the whole test run, since RSA-3072 generation is slow.
