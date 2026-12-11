@@ -129,6 +129,7 @@ var kindTestCensus = map[string]censusSite{
 	"api/run_recording.go:applyRunRecording":                              {1, kindNonMac, "a Windows run's recording level is off, so the runner records nothing"},
 	"api/run_recording.go:refuseDeclinedUpload":                           {1, kindNonMac, "a Windows run's level is off, so an upload is refused as for any unrecorded run"},
 	"api/run_resources.go:handleRunResources":                             {1, kindUnreachable, "resource usage is refused before any exec"},
+	"api/run_revive.go:reviveSourceConfig":                                {1, kindNonMac, "only a macOS VM is refused here before the token mint; a Windows run goes on to its runner's CanReplaceProxy answer, as before"},
 	"api/run_revive_image.go:reviveContainersAdmission":                   {1, kindUnreachable, "reviveFromRequest, reviveRunProxy's one caller, refuses a Windows VM run first"},
 	"api/run_revive_image.go:reviveImageAdmission":                        {1, kindUnreachable, "reviveFromRequest, reviveRunProxy's one caller, refuses a Windows VM run first"},
 	"api/run_secret_facts.go:recordDispatchSecretFacts":                   {1, kindNonMac, "not linux_vm: no row is written, so a Windows run can never be snapshotted"},
@@ -351,7 +352,7 @@ func TestMachineKindTestCensus(t *testing.T) {
 		sel, ok := n.(*ast.SelectorExpr)
 		return ok && (sel.Sel.Name == "MachineLinuxVM" || sel.Sel.Name == "MachineMacOSVM")
 	})
-	censusCompare(t, "kind test", got, kindTestCensus, 110)
+	censusCompare(t, "kind test", got, kindTestCensus, 111)
 }
 
 // Every Docker driver VM lookup is classified for the Windows VM's vmRun.
