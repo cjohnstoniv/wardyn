@@ -66,7 +66,7 @@
 //     ListSSHKeysPage/AddSSHKey/DeleteSSHKey (/api/v1/me/ssh-keys). The rest of
 //     /api/v1/me is NOT wrapped: see below.
 //   - health (/healthz):                 Healthz
-//   - sessions (/api/v1/sessions):       RevokeSessions
+//   - sessions (/api/v1/sessions):       RevokeSessions, RevokeSessionsOnly
 //   - runners (/api/v1/runners, /api/v1/me/runners): MintRunnerToken, RegisterRunner, ClaimRunner,
 //     ListRunners, ListRunnersPage, GetRunner, ListMyRunners, ListMyRunnersPage, GetMyRunner, SetMyRunnerLimits, ListRunnerTokens,
 //     ListRunnerTokensPage, RevokeMyRunner, RevokeRunnerToken, GetRunnerSettings, SetRunnersEnabled, MintOrgRunnerToken,
@@ -84,7 +84,7 @@
 //   - invitations (/api/v1/invitations, /api/v1/people/{principal}/invitations, /api/v1/me/invitations): CreateInvitation, ListInvitations,
 //     ListPersonInvitations, ListPersonInvitationsPage, ListMyInvitations, RevokeInvitation, ClaimInvitation (a signed-in session only)
 //   - service identities (/api/v1/service-identities, /api/v1/me/service-identities): CreateServiceIdentity, ListServiceIdentities,
-//     ListServiceIdentitiesPage, GetServiceIdentity, UpdateServiceIdentity, RetireServiceIdentity, ListMyServiceIdentities, and the
+//     ListServiceIdentitiesPage, ListServiceIdentitiesSponsoredBy, GetServiceIdentity, UpdateServiceIdentity, RetireServiceIdentity, ListMyServiceIdentities, and the
 //     sponsor's token routes MintServiceToken (a signed-in session only), ListServiceTokens, ListServiceTokensPage, RevokeServiceToken;
 //     with MoveToken (POST /api/v1/tokens/{id}/move), and the caller's own tokens CreateAPIToken (a signed-in session only) and
 //     RevokeAPIToken (/api/v1/me/tokens)

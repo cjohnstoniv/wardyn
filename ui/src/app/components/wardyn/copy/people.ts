@@ -84,6 +84,32 @@ export const PEOPLE_PAGE = {
   SIGN_OUT_DONE: (p: string) => `Signed ${p} out of every browser and CLI session.`,
   SIGN_OUT_CONFIRM: (p: string) =>
     `Sign ${p} out of every browser and CLI session? Their personal API tokens and SSH keys keep working; revoke those from Tokens or Remove all. They can sign in again unless their access is removed.`,
+  // The service identities the person sponsors, offered beside the sign-out with an unticked box (#3790).
+  SIGN_OUT_SPONSORED: (p: string, n: number) => `Service identities ${p} sponsors (${n})`,
+  SIGN_OUT_SPONSORED_KEEP: "On its own, signing out does not stop them: their tokens, namespace bindings and workload launches keep working.",
+  SIGN_OUT_SUSPEND: "Also suspend these services",
+  SIGN_OUT_SUSPEND_HINT:
+    "Each will be suspended: its tokens are refused, its runs end, running or waiting, and its namespace bindings and workload launches start nothing. An admin can resume it later; runs that ended stay ended.",
+  SIGN_OUT_AND_SUSPEND: (n: number) => `Sign out and suspend ${n}`,
+  SIGN_OUT_SUSPENDING: (i: number, n: number) => `Suspending ${i} of ${n}…`,
+  SIGN_OUT_ALREADY_SUSPENDED: "Already suspended; left as it is",
+  SIGN_OUT_SPONSORED_LOADING: "Loading the service identities this person sponsors…",
+  SIGN_OUT_NONE_SPONSORED: (p: string) => `${p} sponsors no service identities.`,
+  SIGN_OUT_SPONSORED_LOAD_FAILED:
+    "Wardyn couldn't load the service identities this person sponsors, so none can be suspended from here. Signing out still works.",
+  // A toast takes plain text: at most three names, then "and n more".
+  SIGN_OUT_SUSPENDED_DONE: (p: string, n: number, names: readonly string[]) =>
+    `Signed ${p} out of every browser and CLI session and suspended ${n} service ${n === 1 ? "identity" : "identities"}: ` +
+    `${names.length > 3 ? `${names.slice(0, 3).join(", ")} and ${names.length - 3} more` : names.join(", ")}. ` +
+    "Resume one with wardyn service-identity update <name> --resume.",
+  // The mock's pattern is "{n} service{s} need another try"; one service reads "1 service needs another try".
+  SIGN_OUT_SUSPEND_PARTIAL: (n: number) => `Signed out, ${n} ${n === 1 ? "service needs" : "services need"} another try`,
+  SIGN_OUT_SUSPEND_SUMMARY: (k: number, n: number) => `Signed out of every browser and CLI session. ${k} of ${n} suspended.`,
+  SIGN_OUT_SUSPEND_RUNS_LEFT: "Suspended, but Wardyn couldn't end all of its runs. Retry ends the rest.",
+  SIGN_OUT_SUSPEND_NOT_DONE: "Wardyn couldn't suspend it. Try again.",
+  SIGN_OUT_SUSPEND_RETRY: (n: number) => `Retry (${n})`,
+  SIGN_OUT_SUSPEND_RUNS_LEFT_LABEL: "Suspended, runs left",
+  SIGN_OUT_SUSPEND_NOT_DONE_LABEL: "Not suspended",
   TOKENS: "API tokens",
   TOKENS_LOAD_FAILED: "Wardyn couldn't load this person's tokens.",
   SSH: "SSH keys",

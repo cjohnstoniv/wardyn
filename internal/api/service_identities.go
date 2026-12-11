@@ -196,8 +196,10 @@ func serviceDescriptionOK(w http.ResponseWriter, d string) bool {
 	return true
 }
 
+// handleListServiceIdentities lists every identity; ?sponsor=<principal> narrows the list to the ones that person
+// sponsors, which is how the console's sign-out dialog finds the services to offer to suspend.
 func (s *Server) handleListServiceIdentities(w http.ResponseWriter, r *http.Request) {
-	s.listServiceIdentities(w, r, "")
+	s.listServiceIdentities(w, r, r.URL.Query().Get("sponsor"))
 }
 
 func (s *Server) handleListMyServiceIdentities(w http.ResponseWriter, r *http.Request) {

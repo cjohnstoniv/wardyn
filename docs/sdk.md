@@ -1054,6 +1054,13 @@ A service grant's client secret has its own admin routes and status fields:
 | `service_grants[id].client_secret_expiry` | `expiring` within 14 days of the end date, `expired` once it has passed. |
 | `service_grants[id].staged` | A staged secret's `staged_at` and `client_secret_valid_until`. Token requests never use it before promotion. |
 
+## Service identities and sign-out
+
+| Method | Route | Who |
+|---|---|---|
+| `ListServiceIdentitiesSponsoredBy` | `GET /api/v1/service-identities?sponsor=<principal>` | admin or `security_admin`: only the identities that person sponsors, retired ones included, paged like `ListServiceIdentitiesPage`; without `sponsor` the route lists every identity |
+| `RevokeSessionsOnly` | `POST /api/v1/sessions/revoke` with `{"sub", "sessions_only": true}` | admin or `security_admin`: ends the person's browser and CLI sign-ins and nothing else, so the services they sponsor keep working until each is suspended with `UpdateServiceIdentity` |
+
 ## A service token's own expiry
 
 `Client.Me` (`GET /api/v1/me`) returns raw JSON. For a service identity's token it carries a `service` block, and that

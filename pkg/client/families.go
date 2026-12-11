@@ -466,6 +466,14 @@ func (c *Client) RevokeSessions(ctx context.Context, sub string, all bool) error
 		map[string]any{"sub": sub, "all": all}, nil)
 }
 
+// RevokeSessionsOnly is RevokeSessions for one principal with only the session cut: their browser and CLI
+// sign-ins end, and their personal API tokens and SSH keys keep working. POST /api/v1/sessions/revoke with
+// sessions_only.
+func (c *Client) RevokeSessionsOnly(ctx context.Context, sub string) error {
+	return c.do(ctx, http.MethodPost, "/api/v1/sessions/revoke",
+		map[string]any{"sub": sub, "sessions_only": true}, nil)
+}
+
 // DeviceEnrolmentTokenRequest is the POST /api/v1/admin/devices/enrolment-tokens
 // body. internal/api aliases it (mintEnrolmentTokenRequest), so the strict
 // server decode and this struct are one type.
