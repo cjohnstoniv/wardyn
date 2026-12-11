@@ -22,6 +22,7 @@ import { Textarea } from "../ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../ui/dialog";
 import { useOperator, usePrincipal, useSecurityOperator } from "../wardyn/operator-context";
 import { useShellSetupStatus } from "../wardyn/model-access-context";
+import { Notice } from "../wardyn/notice";
 import {
   SUPPORT_BANNER,
   SUPPORT_CONSENT,
@@ -249,23 +250,31 @@ export function RunSupportStrip({ run, sup }: { run: RunDetail; sup: RunSupport 
     const line = supportEndLine(ended, viewer);
     if (line) {
       body = (
-        <div className={BANNER} role="status" data-testid="support-ended">
-          <p className="min-w-0 flex-1 text-sm text-info">{line}</p>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              try {
-                window.localStorage.setItem(closedKey(ended.grant), "1");
-              } catch {
-                /* kept for this view only */
-              }
-              setClosed(ended.grant);
-            }}
-          >
-            {SUPPORT_BANNER.CLOSE}
-          </Button>
-        </div>
+        <Notice
+          tone="info"
+          compact
+          live
+          data-testid="support-ended"
+          actions={
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7"
+              onClick={() => {
+                try {
+                  window.localStorage.setItem(closedKey(ended.grant), "1");
+                } catch {
+                  /* kept for this view only */
+                }
+                setClosed(ended.grant);
+              }}
+            >
+              {SUPPORT_BANNER.CLOSE}
+            </Button>
+          }
+        >
+          {line}
+        </Notice>
       );
     }
   }

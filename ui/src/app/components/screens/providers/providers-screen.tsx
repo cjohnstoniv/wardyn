@@ -43,6 +43,7 @@ import { AGENTS, PROVIDERS, PROVIDERS_EXTRA } from "../../../lib/workspace-provi
 import { ACCESS_STATE } from "../../../lib/people-access-copy";
 import { IMAGES } from "../../../lib/availability-copy";
 import { Button } from "../../ui/button";
+import { Notice } from "../../wardyn/notice";
 import { PageHeader } from "../../wardyn/page-header";
 import { PageContainer } from "../../wardyn/page-container";
 import { Chip, OperatorOnlyHint } from "../../wardyn/primitives";
@@ -316,15 +317,14 @@ export function ProvidersScreen() {
               never last-writer-wins from this banner. */}
           {savedElsewhere && <SavedElsewhereBanner documentText={JSON.stringify(draft, null, 2)} onDiscard={discard} />}
           {narrowed !== null && (
-            <div className="rounded-lg border border-warning/30 bg-warning-subtle p-3 text-body text-warning">
+            <Notice tone="warning" live>
               {PROVIDERS.SAVED_NARROWED(narrowed)}
-            </div>
+            </Notice>
           )}
           {saveError && (
-            <div className="rounded-lg border border-danger/30 bg-danger-subtle p-3 text-body text-danger">
-              <b className="font-semibold">{PROVIDERS.SAVE_REFUSED_TITLE}</b>
-              <p className="mt-0.5">{saveError}</p>
-            </div>
+            <Notice tone="danger" role="alert" title={PROVIDERS.SAVE_REFUSED_TITLE}>
+              {saveError}
+            </Notice>
           )}
 
           <div {...pageTabPanelProps("providers", tab)}>
