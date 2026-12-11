@@ -4195,7 +4195,7 @@ jobs:
   outage-recover-docker-weekly:
     if: inputs.scope != 'candidate'
     runs-on: ubuntu-26.04
-    # Not yet measured: 130m go timeout plus about 25m api -tags docker compile, image builds, swap and disk.
+    # Not yet measured: 130m go timeout plus the prebuild's own 30m limit, image builds and swap.
     timeout-minutes: 180
     env:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -4245,10 +4245,32 @@ jobs:
       - name: Build conformance agent image (busybox, wardyn-rec and an idle agent-run, the runs' agent)
         if: steps.day.outputs.run == '1'
         run: make build-conformance-agent-image
+      # The whole-package -tags docker compile reached 15.3-15.7 GB here (scripts/ci-api-prebuild.sh): on 2026-12-11
+      # (nightly run 48693211781, two attempts) the runner received a shutdown signal about 16 minutes into the walk step
+      # while it was still compiling, with no test output; disk was not short (105 GB free after the image step). This is
+      # the pattern of the other docker-tagged jobs: one worker, GOMAXPROCS 2, GOMEMLIMIT 8GiB, no DWARF, and only the
+      # one test's overlay (about 0.48 of the test lines, so 9-10 GB; expected from the line counts, not yet measured).
+      # The walk step below finds the compile in the build cache. The report file is made here so a prebuild that fails
+      # or times out still leaves its vmstat and compile output for the upload step.
+      - name: Prebuild internal/api's docker-tagged walk test with one worker
+        if: steps.day.outputs.run == '1'
+        timeout-minutes: 30
+        env:
+          GOMAXPROCS: "2"
+          GOMEMLIMIT: "8GiB"
+          GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p test/reports/e2e
+          scripts/ci-api-prebuild.sh 1 --run '^TestOutageRecover_ServerDocker_Docker$' -tags docker 2>&1 | tee test/reports/e2e/outage-recover-docker-prebuild.log
       - name: Docker outage-recovery walk (70-minute outage, two runs)
         if: steps.day.outputs.run == '1'
         env:
           WARDYN_TEST_DOCKER: "1"
+          GOMEMLIMIT: "8GiB"
+          # The same GOFLAGS as the prebuild above, and its overlay, so this step reuses its internal/api build.
+          GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w -overlay=${{ runner.temp }}/api-overlay/overlay.json"
         shell: bash
         run: |
           set +e
@@ -4277,7 +4299,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: outage-recover-docker-results
-          path: test/reports/e2e/outage-recover-docker.log
+          path: |
+            test/reports/e2e/outage-recover-docker.log
+            test/reports/e2e/outage-recover-docker-prebuild.log
           if-no-files-found: error
 
   notify-new-lanes:
