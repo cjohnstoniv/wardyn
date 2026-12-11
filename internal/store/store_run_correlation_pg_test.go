@@ -297,3 +297,37 @@ func TestPG_EraseBlanksClientEnvironment(t *testing.T) {
 		t.Errorf("the other run of the same owner reads %q/%q, want acme/prod unchanged", c, e)
 	}
 }
+
+// A run marked as owing its erasure that carries only a client is still listed, and drops out once
+// its client and environment are blanked.
+func TestPG_RunOwingOnlyItsClientIsErased(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	st := store.NewPG(pool)
+	ctx := context.Background()
+	id := erasureRun(t, st, "alice", "")
+	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET client = 'acme', tasks_erased_at = now() WHERE id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	owing := func() bool {
+		t.Helper()
+		list, err := st.RunsOwingErasure(ctx, time.Time{}, uuid.Nil, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range list {
+			if o.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	if !owing() {
+		t.Fatal("a marked run carrying only a client is not listed as owing erasure")
+	}
+	if err := st.BlankRunTaskByID(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if owing() {
+		t.Error("the run is still listed after its client was blanked")
+	}
+}
