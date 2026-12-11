@@ -27,14 +27,16 @@
 #   run.lapse_sweep.hold row is written in the whole leg.
 # T4, wardynd stopped 10 (compose) or 70 (weekly) minutes: no runner or server sandbox is deleted, the runner is
 #   online within 60 s of wardynd answering, server and runner fetches carry on (10 min: no failed server fetch, no
-#   gap over 7 s on the runner), and after 70 minutes the server's unattended run is held: kept with lost_reason
-#   outage, its agent running, and a run.lapse_sweep.hold row written.
+#   gap over 7 s on the runner), and after 70 minutes the server's unattended run rides it out unmarked (#4082): its
+#   proxy pauses at the run's outage allowance and recovers its token (a run.token.recover row) within 150 s of wardynd
+#   answering, and the run stays RUNNING with no lost_reason, no run.lost row and its agent running.
 # T5, the runner's link to the organisation cut 10 or 70 minutes: no runner sandbox is deleted; a run killed during
 #   the 10-minute cut has its sandbox gone within 60 s of reconnect; after 70 minutes, a run whose lease lapsed during
 #   the cut gets no proxy and no successful fetch back in the 120 s after reconnect; the runner is online within 60 s
 #   of reconnect.
-# T3 and T12, Postgres stopped 70 minutes with an unattended task on the server's Docker: its sandbox kept, its agent
-#   running, a file it wrote before the stop unchanged, a run.lapse_sweep.hold row written; then revived, the task
+# T3 and T12, Postgres stopped 70 minutes with an unattended task on the server's Docker: its agent running, a file it
+#   wrote before the stop unchanged, and the run not marked lost, its proxy recovering its token within 150 s of
+#   Postgres answering, as in T4; then revived: its live proxy is replaced by a new running container, the task
 #   finishes and its run.complete row says COMPLETED.
 #
 # Both Postgres faults on kind freeze every postgres process (SIGSTOP, then SIGCONT) from the kind node, which sees
@@ -308,6 +310,11 @@ STATE="" STATE_FILE="" CUT=""
 # aapi TOKEN METHOD PATH [BODY]: a call to wardynd through its loopback port, which a runner cut leaves alone.
 aapi() { walk_api "${ADMIN_URL}" "$1" "${TMP}/resp.json" 15 "${@:2}"; }
 running() { [[ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" == true ]]; }
+# proxy_id RUN: the container id of RUN's proxy while it runs; nothing otherwise.
+proxy_id() { docker inspect -f '{{if .State.Running}}{{.Id}}{{end}}' "wardyn-proxy-$1" 2>/dev/null; }
+# proxy_replaced RUN OLD_ID: RUN's proxy runs as a container other than OLD_ID (a revive removes and recreates it).
+proxy_replaced() { local id; id="$(proxy_id "$1")"; [[ -n "${id}" && "${id}" != "$2" ]]; }
+proxy_logs() { docker logs "wardyn-proxy-$1" 2>&1; }
 gone() { ! docker inspect "$1" >/dev/null 2>&1; }
 run_field() { aapi "${ADMIN_TOKEN}" GET "/api/v1/runs/$1" >/dev/null; jq -r "$2 // empty" "${TMP}/resp.json"; }
 audit_n() { psql1 "SELECT count(*) FROM audit_events WHERE $1"; }
@@ -437,6 +444,12 @@ compose_setup() {
   CGO_ENABLED=0 go build -tags docker -o "${TMP}/wardyn-runnerd" ./cmd/wardyn-runnerd || die "go build wardyn-runnerd failed"
   docker build -q -f deploy/compose/Dockerfile.wardynd -t "${CAND_WARDYND}" . >"${EVIDENCE_DIR}/build-wardynd.log" 2>&1 || die "wardynd image build failed"
   docker build -q -f deploy/compose/Dockerfile.proxy -t "${CAND_PROXY}" . >"${EVIDENCE_DIR}/build-proxy.log" 2>&1 || die "proxy image build failed"
+  # A persistent age key for every compose call. Under compose's ephemeral default, wardynd stores its boot keys
+  # sealed under the first boot's key and refuses every later start ("WARDYN_AGE_KEY is unset, but N stored secrets
+  # are sealed under an age key"), so T6 and T4, which stop and start wardynd, would never get it back.
+  WARDYN_AGE_KEY="$(docker run --rm "${CAND_WARDYND}" -gen-age-key 2>"${EVIDENCE_DIR}/gen-age-key.log")"
+  [[ "${WARDYN_AGE_KEY}" == AGE-SECRET-KEY-* ]] || die "wardynd -gen-age-key printed no key (${EVIDENCE_DIR}/gen-age-key.log)"
+  export WARDYN_AGE_KEY
   org_tls
   jq -n --arg h "${ALLOWED_HOST}" '{allowed_domains:[$h], denied_domains:[], first_use_approval:"always_deny",
     allowed_methods:[], min_confinement_class:"CC1", auto_stop_after_sec:0}' >"${TMP}/policy.json"
@@ -523,7 +536,7 @@ t6() {
 }
 
 # t4 MINUTES RUNNER_RUN SERVER_RUN [SERVER_HELD]: every wardynd replica stopped for MINUTES. With SERVER_HELD (an
-# unattended server run, 70 minutes), it must come back held.
+# unattended server run, 70 minutes), its proxy must recover its token with the run never marked lost (t_recovered).
 t4() {
   local mins="$1" rrun="$2" srun="$3" held="${4:-}" t_from t_back took n f gap
   step "T4: wardynd stopped ${mins} minutes"
@@ -548,26 +561,36 @@ t4() {
     done
   fi
   if [[ -n "${held}" ]]; then
-    t_held "T4 (70 min)" "${held}" "${t_from}"
+    t_recovered "T4 (70 min)" "${held}" "${t_from}" "${t_back}"
     running "wardyn-agent-${rrun}" && pass "T4 (70 min): runner run ${rrun}'s sandbox kept" \
       || fail "T4 (70 min): runner run ${rrun}'s agent container is gone or stopped"
   fi
 }
 
-# t_held WHAT RUN SINCE: within 5 minutes, RUN (an unattended server run) is kept with lost_reason outage and its
-# agent running, and a run.lapse_sweep.hold row has been written since SINCE.
-t_held() {
-  local what="$1" rid="$2" since="$3" holds
-  for _ in $(seq 1 60); do
-    [[ "$(run_field "${rid}" .lost_reason)" == outage ]] && break
-    sleep 5
-  done
-  [[ "$(run_field "${rid}" .lost_reason)" == outage && "$(run_field "${rid}" .state)" == RUNNING ]] \
-    && pass "${what}: unattended server run ${rid} kept (RUNNING, lost_reason outage)" \
-    || fail "${what}: unattended server run ${rid} is $(run_field "${rid}" .state) with lost_reason '$(run_field "${rid}" .lost_reason)', want RUNNING and outage"
+# t_recovered WHAT RUN SINCE BACK: RUN, an unattended server run on the default outage terms, is held unmarked for its
+# proxy to recover (#4082, internal/api/run_outage_hold.go), not kept as lost: within 150 s of BACK, when the
+# organisation answered again (its network comes back within about two and a half minutes, docs/POLICIES.md), it has
+# a run.token.recover row since SINCE, and it is RUNNING with no lost_reason, no run.lost row and its agent running.
+recover_row() { [[ "$(audit_n "run_id = '$1' AND action = 'run.token.recover' AND time >= to_timestamp($2)")" =~ ^[1-9] ]]; }
+t_recovered() {
+  local what="$1" rid="$2" since="$3" back="$4" t0 took lost rows asks
+  t0="$(date +%s)"
+  if took="$(until_true $((back + 150 - t0)) recover_row "${rid}" "${since}")"; then
+    pass "${what}: run ${rid}'s proxy recovered its token $((t0 - back + took)) s after the organisation answered again"
+  else
+    # A refused ask is one identity.recover row per reason, not per ask (auditRecoverDenied); the proxy logs the
+    # first ask of each recovery and each recovery, not every ask.
+    rows="$(psql1 "SELECT string_agg(action || COALESCE(':' || (data->>'reason'), ''), ' ' ORDER BY time) FROM audit_events
+      WHERE run_id = '${rid}' AND time >= to_timestamp(${since})")"
+    asks="$(proxy_logs "${rid}" | grep -c 'asking to recover it' || true)"
+    fail "${what}: run ${rid} has no run.token.recover row 150 s after the organisation answered again (refusals and other rows since the outage began: ${rows:-none}; its proxy began asking to recover ${asks} time(s))"
+  fi
+  [[ "$(run_field "${rid}" .state)" == RUNNING && -z "$(run_field "${rid}" .lost_reason)" ]] \
+    && pass "${what}: unattended server run ${rid} RUNNING and not marked lost" \
+    || fail "${what}: unattended server run ${rid} is $(run_field "${rid}" .state) with lost_reason '$(run_field "${rid}" .lost_reason)', want RUNNING and none"
+  lost="$(audit_n "run_id = '${rid}' AND action = 'run.lost' AND time >= to_timestamp(${since})")"
+  [[ "${lost}" == 0 ]] && pass "${what}: no run.lost row" || fail "${what}: ${lost} run.lost row(s) for run ${rid} since the outage began, want 0"
   running "wardyn-agent-${rid}" && pass "${what}: its agent container is running" || fail "${what}: its agent container is gone or stopped"
-  holds="$(audit_n "action = 'run.lapse_sweep.hold' AND time >= to_timestamp(${since}) AND (data->>'held')::int >= 1")"
-  [[ "${holds}" =~ ^[1-9] ]] && pass "${what}: ${holds} run.lapse_sweep.hold row(s)" || fail "${what}: no run.lapse_sweep.hold row since the outage began"
 }
 
 # t5 MINUTES RUN [KILL_RUN]: the runner's link cut for MINUTES. KILL_RUN (10 minutes) is killed during the cut. After
@@ -658,7 +681,7 @@ compose_leg() {
 # ── weekly leg: T3 with T12, T4 (70 min), T5 (70 min) ───────────────────────────────────────────────────────
 weekly_leg() {
   compose_setup
-  local run_u run_w run_r run_r2 ends sum_before sum_after t_from code took
+  local run_u run_w run_r run_r2 ends sum_before sum_after t_from code took old_proxy
   # The unattended task: write a file, then wait for the walk's go file, then finish.
   local task='head -c 64 /dev/urandom | od -An -tx1 >/tmp/cp-outage-pre; while [ ! -e /tmp/cp-outage-go ]; do sleep 5; done; echo cp-outage-done'
 
@@ -675,14 +698,18 @@ weekly_leg() {
   wait_out 4200 "T3" "${run_u}"
   compose start postgres >/dev/null 2>&1 || die "could not start Postgres"
   wait_healthy "${ADMIN_URL}" 90 2 || die "wardynd did not answer after Postgres came back"
-  t_held "T3" "${run_u}" "${t_from}"
+  t_recovered "T3" "${run_u}" "${t_from}" "$(date +%s)"
   sum_after="$(docker exec "wardyn-agent-${run_u}" sha256sum /tmp/cp-outage-pre | cut -d' ' -f1)"
   [[ "${sum_after}" == "${sum_before}" ]] && pass "T3: the file written before the stop is unchanged" \
     || fail "T3: the file written before the stop changed or is gone (${sum_before} then '${sum_after}')"
+  # The run was never lost, so this is a live revive: it must replace the running proxy, not just find one.
+  old_proxy="$(proxy_id "${run_u}")"
+  [[ -n "${old_proxy}" ]] || fail "T12: run ${run_u} has no running proxy before its revive"
   code="$(aapi "${ADMIN_TOKEN}" POST "/api/v1/runs/${run_u}/revive" '{}')"
   [[ "${code}" == 200 ]] || fail "T12: revive answered ${code}: $(cat "${TMP}/resp.json")"
-  took="$(until_true 120 running "wardyn-proxy-${run_u}")" && pass "T12: run ${run_u} revived, a new proxy up in ${took} s" \
-    || fail "T12: run ${run_u} has no running proxy 120 s after its revive"
+  took="$(until_true 120 proxy_replaced "${run_u}" "${old_proxy}")" \
+    && pass "T12: run ${run_u} revived, its proxy replaced by a new running container in ${took} s" \
+    || fail "T12: run ${run_u}'s proxy is not a new running container 120 s after its revive (was ${old_proxy:0:12})"
   docker exec "wardyn-agent-${run_u}" touch /tmp/cp-outage-go || fail "T12: could not signal run ${run_u}'s task"
   for _ in $(seq 1 24); do
     [[ "$(run_field "${run_u}" .state)" == COMPLETED ]] && break

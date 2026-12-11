@@ -92,7 +92,10 @@ No container holds the proxy's rendered configuration at rest: its per-run TLS-M
 
 ## After a control-plane outage
 
-When the database or the server is unreachable, a run's proxy cannot renew its token, and the lapse sweep marks the run lost (`run.lost`, reason `outage`).
+When the database or the server is unreachable, a run's proxy cannot renew its token. Its network pauses at the run's outage allowance, or stops under strict terms ([outage terms](../POLICIES.md#outage--outagecontrols)).
+
+- Once Wardyn is back, the proxy recovers its token by itself (`run.token.recover`) and the run goes on, never marked lost. Until it does, the lapse sweep leaves the run unmarked, by default for up to 25 minutes after the outage ends.
+- A run whose proxy does not recover is marked lost when its token lapses (`run.lost`, reason `outage`). The rest of this section is about those runs.
 
 | Where the run runs | After an outage |
 | --- | --- |
