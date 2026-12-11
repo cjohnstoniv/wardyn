@@ -83,8 +83,8 @@ func (c *canReplaceCounting) CanReplaceProxy(ctx context.Context, ref string) er
 }
 
 // TestReviveRun_MacOSVMRefusedBeforeMint: a macOS VM run's revive is refused by the control plane itself, on the
-// single-run revive and in the bulk restart alike, with the answer the runner's refusal gives (502
-// revive_substrate_unreadable), even when the runner would answer that it can replace the proxy. No token is
+// single-run revive and in the bulk restart alike, as a substrate that cannot replace a proxy (409
+// revive_unsupported), even when the runner would answer that it can replace the proxy. No token is
 // minted, the runner is not asked, nothing is replaced and the live run is not marked lost.
 func TestReviveRun_MacOSVMRefusedBeforeMint(t *testing.T) {
 	f := newReviveFixture(t)
@@ -99,8 +99,8 @@ func TestReviveRun_MacOSVMRefusedBeforeMint(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if w.Code != http.StatusBadGateway || body.Reason != "revive_substrate_unreadable" {
-		t.Errorf("revive: %d %+v; want 502 revive_substrate_unreadable", w.Code, body)
+	if w.Code != http.StatusConflict || body.Reason != "revive_unsupported" || body.Error != runner.ErrReviveUnsupported.Error() {
+		t.Errorf("revive: %d %+v; want 409 revive_unsupported with runner.ErrReviveUnsupported's text", w.Code, body)
 	}
 
 	w = do(t, f.srv, http.MethodPost, "/api/v1/admin/runs/restart", adminToken, `{"run_ids":["`+f.run.ID.String()+`"]}`)
@@ -113,8 +113,8 @@ func TestReviveRun_MacOSVMRefusedBeforeMint(t *testing.T) {
 	if w.Code != http.StatusOK || len(out.Results) != 1 {
 		t.Fatalf("restart: %d %s; want 200 with one result", w.Code, w.Body.String())
 	}
-	if r := out.Results[0]; r.OK || r.LostAgain || r.Reason != "revive_substrate_unreadable" {
-		t.Errorf("restart result %+v; want refused with revive_substrate_unreadable and not lost again", r)
+	if r := out.Results[0]; r.OK || r.LostAgain || r.Reason != "revive_unsupported" || r.Error != runner.ErrReviveUnsupported.Error() {
+		t.Errorf("restart result %+v; want refused with revive_unsupported and not lost again", r)
 	}
 
 	if ids.mints != 0 || rr.asks != 0 || len(f.rr.replaced) != 0 {

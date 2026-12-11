@@ -237,7 +237,7 @@ func TestReviveImageAdmission_NothingToCheck(t *testing.T) {
 		{"enforce, macOS VM", types.ImageAdmissionEnforce, func(r *types.AgentRun) {
 			r.MachineKind = types.MachineMacOSVM
 			r.ImageAdmission = &types.ImageAdmissionVerdict{Mode: types.ImageAdmissionEnforce, Verdict: types.ImageAdmissionNotApplicable}
-		}, http.StatusBadGateway},
+		}, http.StatusConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := &fakeAdmitter{}
@@ -474,7 +474,7 @@ func TestReviveImageAdmission_ScopeAllConventionImage(t *testing.T) {
 			tc.edit(f)
 			want := http.StatusOK
 			if f.st.run.MachineKind == types.MachineMacOSVM {
-				want = http.StatusBadGateway
+				want = http.StatusConflict
 			}
 			if code, body := f.reviveAs(t, true); code != want {
 				t.Fatalf("revive = %d %s, want %d", code, body, want)
