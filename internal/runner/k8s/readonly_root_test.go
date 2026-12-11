@@ -247,8 +247,14 @@ func TestReadOnlyRootSeedsHomeFromTheImage(t *testing.T) {
 	if seed.Image != main.Image || seed.Image != readOnlyDigestImage {
 		t.Errorf("seed image = %q, main image = %q, want both %q", seed.Image, main.Image, readOnlyDigestImage)
 	}
-	if want := []string{"/bin/sh", "-c", "cp -a --no-preserve=ownership /home/agent/. /wardyn-seed/"}; !slices.Equal(seed.Command, want) {
+	if want := []string{"/bin/sh", "-c", "find /home/agent -mindepth 1 -maxdepth 1 -exec cp -a --no-preserve=ownership -t /wardyn-seed {} +"}; !slices.Equal(seed.Command, want) {
 		t.Errorf("seed command = %q, want %q", seed.Command, want)
+	}
+	if strings.Contains(seed.Command[2], "/home/agent/.") {
+		t.Errorf("seed command %q copies onto the volume's own root, which the agent's uid does not own", seed.Command[2])
+	}
+	if seed.TerminationMessagePolicy != corev1.TerminationMessageFallbackToLogsOnError {
+		t.Errorf("seed termination message policy = %q, want its stderr kept as the message", seed.TerminationMessagePolicy)
 	}
 	sc := seed.SecurityContext
 	if sc == nil || sc.ReadOnlyRootFilesystem == nil || !*sc.ReadOnlyRootFilesystem {

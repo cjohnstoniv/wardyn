@@ -177,16 +177,20 @@ func (d *Driver) applyReadOnlyRoot(pod *corev1.Pod, image string) {
 
 // homeSeedContainer copies seed's content out of main's image into the volume main mounts there. It runs read-only
 // like main, with main's resources, and mounts nothing but that volume, so the image's own files are all it reads.
+// It copies each top-level entry of seed, never "seed/." onto the volume: that form also sets the mode and times of the
+// volume's own root, which belongs to root, not to the agent's uid, so cp refuses it and the container exits 1. A
+// refusal is kept as the container's termination message.
 func homeSeedContainer(main *corev1.Container, seed, volume string) corev1.Container {
 	return corev1.Container{
 		Name:      homeSeedName,
 		Image:     main.Image,
-		Command:   []string{"/bin/sh", "-c", "cp -a --no-preserve=ownership " + seed + "/. " + homeSeedDir + "/"},
+		Command:   []string{"/bin/sh", "-c", "find " + seed + " -mindepth 1 -maxdepth 1 -exec cp -a --no-preserve=ownership -t " + homeSeedDir + " {} +"},
 		Resources: *main.Resources.DeepCopy(),
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: volume, MountPath: homeSeedDir},
 		},
-		SecurityContext: main.SecurityContext.DeepCopy(),
+		SecurityContext:          main.SecurityContext.DeepCopy(),
+		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 	}
 }
 
