@@ -25,7 +25,7 @@ import (
 type PersonErasureStore interface {
 	// RunIDsCreatedBy lists every run created_by createdBy.
 	RunIDsCreatedBy(ctx context.Context, createdBy string) ([]uuid.UUID, error)
-	// BlankRunTasks empties the task text, title, description and correlation id of every run
+	// BlankRunTasks empties the task text, title, description, correlation id, client and environment of every run
 	// created_by createdBy, overwrites the scope, operation key and call hash of those runs' MCP call
 	// send records, and returns how many runs it changed. It never touches updated_at: the idle reaper
 	// reads it.
