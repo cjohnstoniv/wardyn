@@ -70,6 +70,40 @@ func TestPG_RunnerAtItsMaxRunsWaits(t *testing.T) {
 	}
 }
 
+// A full runner whose per-run limit is below the deployment's default run size still sizes the next run:
+// that run waits for it, as it would for a runner whose per-run limit holds the default, and is never
+// refused placement_capability for a size no runner would cut it to. wardyn-runnerd register proposes
+// 1 CPU per run, below the 2-CPU default.
+func TestPG_FullRunnerBelowTheDefaultSizeWaits(t *testing.T) {
+	e := newPlacementEnv(t)
+	laptops := e.createPool("Laptops", types.RunnerPoolUser)
+	small := e.laptop(e.personP, 4000, 8192, types.CC1, types.CC2)
+	e.addToPool(e.person, laptops.ID, small)
+	e.stream(small, types.CC1, types.CC2)
+	e.personDefaults(e.person, fmt.Sprintf(`{"pool_id":%q}`, laptops.ID))
+	// 1 CPU and 1 GiB per run, two runs at once.
+	if w := e.call(e.person, http.MethodPut, "/api/v1/me/runners/"+small.String(), roomyLimitsBody(2)); w.Code != http.StatusOK {
+		t.Fatalf("owner limits = %d %s", w.Code, w.Body)
+	}
+	for i := range 2 {
+		if run := e.localCreate(runBody("")); run.RunnerID == nil || *run.RunnerID != small {
+			t.Fatalf("run %d bound to %v, want %s", i, run.RunnerID, small)
+		}
+	}
+
+	if w := e.call(e.person, http.MethodPost, "/api/v1/runs/preflight", runBody("")); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), `"verdict":"waits"`) {
+		t.Fatalf("preflight on a full runner below the default size = %d %s, want 200 and a wait", w.Code, w.Body)
+	}
+	w := e.call(e.person, http.MethodPost, "/api/v1/runs", runBody(""))
+	if w.Code != http.StatusCreated || decodeJSON[types.AgentRun](t, w).State != types.RunQueued {
+		t.Fatalf("launch on a full runner below the default size = %d %s, want 201 QUEUED, never placement_capability", w.Code, w.Body)
+	}
+	if strings.Contains(w.Body.String(), string(placement.ReasonPlacementCapability)) {
+		t.Fatalf("a waiting launch answered %s", w.Body)
+	}
+}
+
 // cappedLaptops is a capped self-hosted pool of the person's with two online runners a and b, each
 // allowed maxRuns at once, set as their default.
 func cappedLaptops(e *queueEnv, maxRuns int) (types.RunnerPool, uuid.UUID, uuid.UUID) {

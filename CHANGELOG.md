@@ -62,6 +62,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - On a Docker runner, two revives of one run's proxy no longer overlap: the second waits for the first, so it cannot write off the decisions of the proxy the first is starting. A proxy stop that removes a proxy a revive started meanwhile now settles that proxy's decisions at once, and no laptop local model stays reachable from its addresses (#4712).
 - On Kubernetes, a run's explicit CPU or memory request is now shared between the agent and its extra containers the way their limits already were, so their summed requests no longer exceed it.
 - With several replicas, deleting a kept Mac machine or a Mac disk drive through a replica that does not hold the Mac runner's session now reaches the Mac at once, instead of answering that the Mac is offline and waiting for the next minute's sweep. A run that ends on such a replica now has its runner erase the run's resident secrets at once.
+- A run now waits for a full runner whose per-run limit is below the run's size, such as the 2-CPU default on a runner registered with the proposed 1 CPU per run, instead of being refused with `placement_capability` (#4743). It is cut to that runner's per-run limit, as it is when the runner has room.
 
 ## [0.11.2] — 2026-12-09
 
