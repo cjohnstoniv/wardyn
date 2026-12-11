@@ -33,11 +33,6 @@ var pgDoublesAllowed = map[string]bool{
 	"policyStampPGService": true,
 }
 
-// maxPGDoubles is the number of types outside the allowlist that embed the store, directly or through another such
-// type, or are defined over such a type. It only goes down: each conversion lowers it to the measured count, so a
-// new double fails.
-const maxPGDoubles = 97
-
 // storePG is how embedName spells the store's PG, whatever the store import is named.
 const storePG = "store.PG"
 
@@ -191,8 +186,9 @@ func TestAPITestDoublesDoNotEmbedStorePG(t *testing.T) {
 	if len(anonymous) > 0 {
 		t.Errorf("anonymous struct shapes embed store.PG or a type that does; %s:\n  %s", fix, strings.Join(anonymous, "\n  "))
 	}
-	if len(doubles) > maxPGDoubles {
-		t.Errorf("%d types embed store.PG outside the allowlist, over the ceiling of %d; %s:\n  %s", len(doubles), maxPGDoubles, fix, strings.Join(doubles, "\n  "))
+	// No type outside the allowlist embeds the store, directly or through another such type, or is defined over one.
+	if len(doubles) > 0 {
+		t.Errorf("%d types embed store.PG outside the allowlist; %s:\n  %s", len(doubles), fix, strings.Join(doubles, "\n  "))
 	}
 }
 
