@@ -285,9 +285,9 @@ func (s PG) BlankRunTasks(ctx context.Context, createdBy string) (int, error) {
 			UPDATE mcp_call_sends m SET operation_scope = 'erased:' || gen_random_uuid()::text, operation_key = '', call_sha256 = ''
 			FROM agent_runs r WHERE r.id = m.run_id AND r.created_by = $1
 		)
-		UPDATE agent_runs SET task = '', title = '', description = '', correlation_id = '',
+		UPDATE agent_runs SET task = '', title = '', description = '', correlation_id = '', client = '', environment = '',
 			tasks_erased_at = CASE WHEN state = ANY($2) THEN COALESCE(tasks_erased_at, now()) ELSE tasks_erased_at END
-		WHERE created_by = $1 AND (task <> '' OR title <> '' OR description <> '' OR correlation_id <> '')`, createdBy, waiting)
+		WHERE created_by = $1 AND (task <> '' OR title <> '' OR description <> '' OR correlation_id <> '' OR client <> '' OR environment <> '')`, createdBy, waiting)
 	if err != nil {
 		return 0, fmt.Errorf("store: blank a person's run tasks: %w", err)
 	}
@@ -334,14 +334,14 @@ func (s PG) BlankRunTasks(ctx context.Context, createdBy string) (int, error) {
 	return n, nil
 }
 
-// BlankRunTaskByID is BlankRunTasks' run blank for one run alone: the task text, title, description and
-// correlation id of that run, marked erased while it waits so a promoted start cannot put the text back, then
+// BlankRunTaskByID is BlankRunTasks' run blank for one run alone: the task text, title, description,
+// correlation id, client and environment of that run, marked erased while it waits so a promoted start cannot put the text back, then
 // its agents' own tasks, its extra containers' commands, and its launch intent (the Run again document, which
 // the run_tasks step's launch intent erase deletes). A repeating schedule's booking that lands after its schedule
 // was deleted, by the owner or by an erasure, is blanked with it; no other run is touched.
 func (s PG) BlankRunTaskByID(ctx context.Context, runID uuid.UUID) error {
 	waiting := []string{string(types.RunQueued), string(types.RunPending)}
-	if _, err := s.Pool.Exec(ctx, `UPDATE agent_runs SET task = '', title = '', description = '', correlation_id = '',
+	if _, err := s.Pool.Exec(ctx, `UPDATE agent_runs SET task = '', title = '', description = '', correlation_id = '', client = '', environment = '',
 			tasks_erased_at = CASE WHEN state = ANY($2) THEN COALESCE(tasks_erased_at, now()) ELSE tasks_erased_at END
 		WHERE id = $1`, runID, waiting); err != nil {
 		return fmt.Errorf("store: blank a run's task: %w", err)
@@ -401,7 +401,7 @@ type RunOwingErasure struct {
 func (s PG) RunsOwingErasure(ctx context.Context, afterAt time.Time, afterID uuid.UUID, limit int) ([]RunOwingErasure, error) {
 	return collect(ctx, s.Pool, "list", "runs owing their erasure",
 		`SELECT r.id, r.tasks_erased_at FROM agent_runs r WHERE r.tasks_erased_at IS NOT NULL AND (r.tasks_erased_at, r.id) > ($2, $3) AND (
-			r.state = $1 OR r.task <> '' OR r.title <> '' OR r.description <> '' OR r.correlation_id <> ''
+			r.state = $1 OR r.task <> '' OR r.title <> '' OR r.description <> '' OR r.correlation_id <> '' OR r.client <> '' OR r.environment <> ''
 			OR EXISTS (SELECT 1 FROM run_harnesses h WHERE h.run_id = r.id AND h.task <> '')
 			OR EXISTS (SELECT 1 FROM run_containers c WHERE c.run_id = r.id AND `+runContainerHasCommand+`)
 			OR EXISTS (SELECT 1 FROM run_launch_intents li WHERE li.run_id = r.id)

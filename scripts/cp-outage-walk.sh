@@ -506,8 +506,10 @@ t6() {
   compose stop wardynd >/dev/null 2>&1 || die "could not stop wardynd"
   for _ in $(seq 1 15); do sleep 1; done
   stop_serve
+  # runnerd refuses a state file that is not mode 0600, so the rewrite keeps that mode.
   jq --arg id "${run_c}" --arg t "$(date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%SZ)" '.runs[$id].lapse_by = $t' \
-    "${STATE_FILE}" >"${STATE_FILE}.walk" && mv "${STATE_FILE}.walk" "${STATE_FILE}" || die "could not age run ${run_c}'s lapse time"
+    "${STATE_FILE}" >"${STATE_FILE}.walk" && chmod 600 "${STATE_FILE}.walk" && mv "${STATE_FILE}.walk" "${STATE_FILE}" \
+    || die "could not age run ${run_c}'s lapse time"
   "${TMP}/wardyn-runnerd" serve --org "${ORG_URL}" --state-dir "${STATE}" --proxy-image "${ORG_PROXY}" \
     --internal-network "${RUNNER_NET}" >"${EVIDENCE_DIR}/serve-restart.log" 2>&1 &
   SERVE_PID=$!

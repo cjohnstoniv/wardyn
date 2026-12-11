@@ -1,8 +1,9 @@
 // Copyright 2026 The Wardyn Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Postgres-backed tests for agent_runs.correlation_id (migration 0254): the caller's reference for a
-// run. Guarded by WARDYN_TEST_PG; skipped cleanly when unset.
+// Postgres-backed tests for agent_runs.correlation_id (migration 0254), the caller's reference for a
+// run, and agent_runs.client and environment (migration 0705), the pair its launcher declared. Guarded by
+// WARDYN_TEST_PG; skipped cleanly when unset.
 package store_test
 
 import (
@@ -174,5 +175,125 @@ func TestPG_PersonErasure_ClearsOnlyThatPersonsCorrelationIDs(t *testing.T) {
 	}
 	if n, err := st.BlankRunTasks(ctx, "alice"); err != nil || n != 0 {
 		t.Errorf("a second BlankRunTasks = %d, %v, want nothing to change", n, err)
+	}
+}
+
+// TestPG_RunAuditRefs: the client and environment a run is created with read back through GetRun and RunAuditRefs;
+// a run with none reads "" and is found; an unknown run is not found.
+func TestPG_RunAuditRefs(t *testing.T) {
+	pool := runsPGPool(t)
+	ctx := context.Background()
+	pg := store.NewPG(pool)
+
+	declared := newRun(types.RunRunning)
+	declared.CorrelationID = "build-7"
+	declared.Client = "acme"
+	declared.Environment = "prod"
+	created := persistRun(t, ctx, pool, declared)
+	got, err := pg.GetRun(ctx, declared.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.Client != "acme" || created.Environment != "prod" || got.Client != "acme" || got.Environment != "prod" {
+		t.Errorf("create read back %q/%q and get read back %q/%q, want acme/prod", created.Client, created.Environment, got.Client, got.Environment)
+	}
+	corr, client, env, found, err := store.RunAuditRefs(ctx, pool, declared.ID)
+	if err != nil || !found || corr != "build-7" || client != "acme" || env != "prod" {
+		t.Errorf("RunAuditRefs = %q, %q, %q, %v, %v; want build-7, acme, prod, found", corr, client, env, found, err)
+	}
+
+	bare := newRun(types.RunRunning)
+	persistRun(t, ctx, pool, bare)
+	corr, client, env, found, err = store.RunAuditRefs(ctx, pool, bare.ID)
+	if err != nil || !found || corr != "" || client != "" || env != "" {
+		t.Errorf("RunAuditRefs for a run with none = %q, %q, %q, %v, %v; want empty values, found", corr, client, env, found, err)
+	}
+
+	if _, _, _, found, err := store.RunAuditRefs(ctx, pool, uuid.New()); err != nil || found {
+		t.Errorf("an absent run: found %v, err %v; want found false", found, err)
+	}
+}
+
+// TestPG_RunsFilteredByClientEnvironment: Client and Environment exact-match the declared pair, alone or together,
+// in the listing and in CountHiddenRuns.
+func TestPG_RunsFilteredByClientEnvironment(t *testing.T) {
+	pool := runsPGPool(t)
+	ctx := context.Background()
+	pg := store.NewPG(pool)
+	owner := "run-context-" + uuid.NewString()
+
+	for _, pair := range [][2]string{{"acme", "prod"}, {"acme", "dev"}, {"", ""}} {
+		r := newFilterRun(owner, types.RunKilled)
+		r.Client, r.Environment = pair[0], pair[1]
+		created := persistRun(t, ctx, pool, r)
+		stampEnded(t, ctx, pool, created.ID, types.RunKilled, timePtr(time.Now().UTC().Add(-25*time.Hour)), nil, "")
+	}
+	for _, tc := range []struct {
+		name         string
+		client, env  string
+		wantListed   int
+		wantKilledHi int
+	}{
+		{"no filter", "", "", 3, 3},
+		{"client", "acme", "", 2, 2},
+		{"client and environment", "acme", "prod", 1, 1},
+		{"environment alone", "", "dev", 1, 1},
+		{"a client no run declared", "other", "", 0, 0},
+	} {
+		f := store.RunFilter{Owner: owner, IncludeKilled: true, Client: tc.client, Environment: tc.env}
+		got, err := pg.ListRunsFiltered(ctx, f, store.Page{})
+		if err != nil || len(got) != tc.wantListed {
+			t.Errorf("%s: ListRunsFiltered = %d rows, %v; want %d", tc.name, len(got), err, tc.wantListed)
+		}
+		f.IncludeKilled = false
+		_, killedHidden, err := pg.CountHiddenRuns(ctx, f)
+		if err != nil || killedHidden != tc.wantKilledHi {
+			t.Errorf("%s: CountHiddenRuns killed = %d, %v; want %d", tc.name, killedHidden, err, tc.wantKilledHi)
+		}
+	}
+}
+
+// TestPG_EraseBlanksClientEnvironment: a person's erasure blanks the client and environment of that person's runs
+// and leaves another person's alone; BlankRunTaskByID blanks one run's.
+func TestPG_EraseBlanksClientEnvironment(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	st := store.NewPG(pool)
+	ctx := context.Background()
+	alice := erasureRun(t, st, "alice", "")
+	bob := erasureRun(t, st, "bob", "")
+	one := erasureRun(t, st, "carol", "")
+	other := erasureRun(t, st, "carol", "")
+	for _, id := range []uuid.UUID{alice, bob, one, other} {
+		if _, err := pool.Exec(ctx, `UPDATE agent_runs SET client = 'acme', environment = 'prod' WHERE id = $1`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(id uuid.UUID) (client, env string) {
+		t.Helper()
+		got, err := st.GetRun(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Client, got.Environment
+	}
+
+	if n, err := st.BlankRunTasks(ctx, "alice"); err != nil || n != 1 {
+		t.Fatalf("BlankRunTasks = %d, %v; want her one run, counted for its client and environment alone", n, err)
+	}
+	if c, e := read(alice); c != "" || e != "" {
+		t.Errorf("alice's run reads %q/%q after her erasure, want empty", c, e)
+	}
+	if c, e := read(bob); c != "acme" || e != "prod" {
+		t.Errorf("bob's run reads %q/%q, want acme/prod unchanged", c, e)
+	}
+
+	if err := st.BlankRunTaskByID(ctx, one); err != nil {
+		t.Fatal(err)
+	}
+	if c, e := read(one); c != "" || e != "" {
+		t.Errorf("the blanked run reads %q/%q, want empty", c, e)
+	}
+	if c, e := read(other); c != "acme" || e != "prod" {
+		t.Errorf("the other run of the same owner reads %q/%q, want acme/prod unchanged", c, e)
 	}
 }
