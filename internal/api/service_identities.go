@@ -45,13 +45,15 @@ var serviceNameRE = regexp.MustCompile(`^[a-z][a-z0-9-]{2,62}$`)
 const serviceNotFoundMsg = "Service identity not found"
 
 // mountServiceIdentityRoutes registers the service identity family: create, suspend and retire on the
-// security tier (D17), and the sponsor's own half beside /me/tokens.
+// security tier (D17), and the sponsor's own half beside /me/tokens. PATCH and DELETE of an identity sit on r behind
+// identityControlDoor and then the security tier's own gate: an identity controller's call is answered by the door,
+// before that gate, and everyone else's reaches it unchanged.
 func (s *Server) mountServiceIdentityRoutes(r chi.Router, securityOps chi.Router) {
 	securityOps.Post("/service-identities", s.handleCreateServiceIdentity)
 	securityOps.Get("/service-identities", s.handleListServiceIdentities)
 	securityOps.Get("/service-identities/{name}", s.handleGetServiceIdentity)
-	securityOps.Patch("/service-identities/{name}", s.handleUpdateServiceIdentity)
-	securityOps.Delete("/service-identities/{name}", s.handleRetireServiceIdentity)
+	r.With(s.identityControlDoor, s.requireSecurityOperator).Patch("/service-identities/{name}", s.handleUpdateServiceIdentity)
+	r.With(s.identityControlDoor, s.requireSecurityOperator).Delete("/service-identities/{name}", s.handleRetireServiceIdentity)
 	r.Get("/me/service-identities", s.handleListMyServiceIdentities)
 	r.Post("/me/service-identities/{name}/tokens", s.handleMintServiceToken)
 	r.Get("/me/service-identities/{name}/tokens", s.handleListServiceTokens)
@@ -345,12 +347,30 @@ func (s *Server) handleUpdateServiceIdentity(w http.ResponseWriter, r *http.Requ
 	if req.SponsorCap != nil && *req.SponsorCap && !s.sponsorCapNeedsSSO(w) {
 		return
 	}
-	ctx, name := r.Context(), chi.URLParam(r, "name")
-	req, mode, done := s.serviceUpdateGate(w, r, ss, name, req)
+	req, mode, done := s.serviceUpdateGate(w, r, ss, chi.URLParam(r, "name"), req)
 	if done {
 		return
 	}
-	changed, err := ss.UpdateServiceIdentity(ctx, name, serviceIdentityChangeOf(req, principalFromRequest(r)))
+	s.applyServiceIdentityUpdate(w, r, ss, req, mode, false)
+}
+
+// applyServiceIdentityUpdate commits req to the identity named in the path, writes the service_identity.update row,
+// ends its runs when it is suspended and answers. control is an identity controller's call (handleControlServiceIdentity):
+// it refuses an identity controller as the target and a resume of a suspension the caller did not make, marks the row
+// with scope identity_control, and answers the receipt instead of the record.
+func (s *Server) applyServiceIdentityUpdate(w http.ResponseWriter, r *http.Request, ss store.ServiceIdentityStore, req updateServiceIdentityRequest, mode govWriteMode, control bool) {
+	ctx, name := r.Context(), chi.URLParam(r, "name")
+	ch := serviceIdentityChangeOf(req, principalFromRequest(r))
+	if control {
+		ch.TargetNotController = true
+		if req.Suspended != nil && !*req.Suspended {
+			ch.ResumeOnlyIfSuspendedBy = principalFromRequest(r)
+		}
+	}
+	changed, err := ss.UpdateServiceIdentity(ctx, name, ch)
+	if control && s.writeControlError(w, r, name, err) {
+		return
+	}
 	if writeServiceUpdateError(w, r, err) {
 		return
 	}
@@ -362,6 +382,9 @@ func (s *Server) handleUpdateServiceIdentity(w http.ResponseWriter, r *http.Requ
 	}
 	data := serviceUpdateAuditData(changed)
 	data["state"] = changed.After.State
+	if control {
+		data["scope"] = identityControlScope
+	}
 	s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
 		"service_identity.update", changed.After.Principal(), "success", mustJSON(data)))
 	if mode == govBypass {
@@ -378,7 +401,7 @@ func (s *Server) handleUpdateServiceIdentity(w http.ResponseWriter, r *http.Requ
 		writeServerError(w, r, "read the sponsor's session", stateErr)
 		return
 	}
-	writeJSON(w, http.StatusOK, changed.After)
+	writeServiceIdentityAnswer(w, changed.After, control)
 }
 
 // serviceUpdateAuditData is service_identity.update's data without the state: the tokens revoked, and
@@ -423,10 +446,18 @@ func (s *Server) handleRetireServiceIdentity(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
-	ctx, name := r.Context(), chi.URLParam(r, "name")
+	s.retireServiceIdentity(w, r, ss, chi.URLParam(r, "name"), false)
+}
+
+// retireServiceIdentity retires name and ends everything it held, then answers. control is an identity controller's
+// call (handleControlServiceIdentity): the row carries scope identity_control and the answer is the receipt.
+func (s *Server) retireServiceIdentity(w http.ResponseWriter, r *http.Request, ss store.ServiceIdentityStore, name string, control bool) {
+	ctx := r.Context()
 	retired, err := ss.RetireServiceIdentity(ctx, name, principalFromRequest(r))
 	actorType, actor := actorTypeFromRequest(r), principalFromRequest(r)
 	switch {
+	case control && s.writeControlError(w, r, name, err):
+		return
 	case notFoundIf(w, err, "service identity", reasonServiceIdentityNotFound):
 		return
 	case errors.Is(err, store.ErrServiceIdentityInactive):
@@ -441,9 +472,12 @@ func (s *Server) handleRetireServiceIdentity(w http.ResponseWriter, r *http.Requ
 		writeServerError(w, r, "retire service identity", err)
 		return
 	default:
-		s.recordAudit(ctx, s.auditEvent(nil, actorType, actor, "service_identity.retire", retired.After.Principal(), "success",
-			mustJSON(map[string]any{"tokens_revoked": retired.TokensRevoked, "trusts_removed": retired.TrustsRemoved,
-				"checks_ended": retired.ChecksEnded})))
+		data := map[string]any{"tokens_revoked": retired.TokensRevoked, "trusts_removed": retired.TrustsRemoved,
+			"checks_ended": retired.ChecksEnded}
+		if control {
+			data["scope"] = identityControlScope
+		}
+		s.recordAudit(ctx, s.auditEvent(nil, actorType, actor, "service_identity.retire", retired.After.Principal(), "success", mustJSON(data)))
 	}
 	// So do its runs waiting in a pool's queue: a retired identity's run never starts.
 	if _, err := s.cancelQueuedRunsOf(ctx, retired.After.Principal(), queueCancelServiceRetired); err != nil {
@@ -477,7 +511,7 @@ func (s *Server) handleRetireServiceIdentity(w http.ResponseWriter, r *http.Requ
 		writeServerError(w, r, "read the sponsor's session", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, retired.After)
+	writeServiceIdentityAnswer(w, retired.After, control)
 }
 
 // The run.kill reasons of a service identity's runs ended by its suspension and by its sponsor's (a SCIM
