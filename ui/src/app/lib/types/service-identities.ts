@@ -42,6 +42,8 @@ export interface ServiceIdentity {
   sponsor_since: string;
   user_type: string;
   sponsor_cap: boolean;
+  /** An identity controller: its tokens only suspend, resume and retire other service identities. */
+  controller?: boolean;
   prewrapped_prefix?: string;
   created_by: string;
   created_at: string;

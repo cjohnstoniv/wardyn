@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -33,6 +34,87 @@ var ErrServiceTokenCap = errors.New("store: the service identity holds the maxim
 // ErrServiceIdentityInactive is the refusal of a write to a service identity that is retired, or, for a
 // token mint, suspended or sponsored by someone else than the minter.
 var ErrServiceIdentityInactive = errors.New("store: the service identity is not active")
+
+// ErrServiceIdentityControlTarget is the refusal of a change an identity controller makes to an identity controller.
+var ErrServiceIdentityControlTarget = errors.New("store: an identity controller cannot be the target of an identity control change")
+
+// ErrServiceSuspensionNotOwn is the refusal of a resume, by an identity controller, of a suspension someone else made.
+var ErrServiceSuspensionNotOwn = errors.New("store: the suspension was not made by this identity controller")
+
+type actingControllerKey struct{}
+
+type actingController struct {
+	name  string
+	since time.Time
+}
+
+// WithActingController marks ctx as the request of the identity controller name, admitted while its sponsor_since
+// was since. UpdateServiceIdentityQ and RetireServiceIdentity then read that controller's row FOR SHARE, before the
+// target's row is locked, and refuse with ErrIdentityDeactivated once the controller is suspended, retired, no longer
+// a controller or re-sponsored. A suspension of the controller takes its row FOR UPDATE, so the write either commits
+// before it or is refused.
+func WithActingController(ctx context.Context, name string, since time.Time) context.Context {
+	return context.WithValue(ctx, actingControllerKey{}, actingController{name: name, since: since})
+}
+
+func actingControllerFrom(ctx context.Context) (actingController, bool) {
+	c, ok := ctx.Value(actingControllerKey{}).(actingController)
+	return c, ok && c.name != ""
+}
+
+// checkActingController locks the identity controller name FOR SHARE in q's transaction and refuses with
+// ErrIdentityDeactivated unless it is usable, a controller and still on the sponsorship it was admitted under.
+func checkActingController(ctx context.Context, q Querier, name string, since time.Time) error {
+	var usable bool
+	var sponsorSince time.Time
+	err := q.QueryRow(ctx, `SELECT suspended_at IS NULL AND retired_at IS NULL AND controller, sponsor_since
+		FROM service_identities WHERE name = $1 FOR SHARE`, name).Scan(&usable, &sponsorSince)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return ErrIdentityDeactivated
+	case err != nil:
+		return fmt.Errorf("store: check identity controller: %w", err)
+	case !usable || !sponsorSince.Equal(since):
+		return ErrIdentityDeactivated
+	}
+	return nil
+}
+
+// checkActingControllerOf is checkActingController for the identity controller ctx carries, and nil when it carries none.
+func checkActingControllerOf(ctx context.Context, q Querier) error {
+	c, ok := actingControllerFrom(ctx)
+	if !ok {
+		return nil
+	}
+	return checkActingController(ctx, q, c.name, c.since)
+}
+
+// lockServiceIdentityForChange locks name for ch. The acting identity controller is read first, so a suspension of
+// the controller either waits for this write or refuses it, and the controller refusals come before any write.
+func lockServiceIdentityForChange(ctx context.Context, tx Querier, name string, ch ServiceIdentityChange) (types.ServiceIdentity, error) {
+	if err := checkActingControllerOf(ctx, tx); err != nil {
+		return types.ServiceIdentity{}, err
+	}
+	before, err := lockServiceIdentity(ctx, tx, name)
+	if err != nil {
+		return types.ServiceIdentity{}, err
+	}
+	switch {
+	case ch.TargetNotController && before.Controller:
+		return types.ServiceIdentity{}, ErrServiceIdentityControlTarget
+	case ch.Suspended != nil && !*ch.Suspended && before.SuspendedAt != nil &&
+		ch.ResumeOnlyIfSuspendedBy != "" && before.SuspendedBy != ch.ResumeOnlyIfSuspendedBy:
+		return types.ServiceIdentity{}, ErrServiceSuspensionNotOwn
+	}
+	return before, nil
+}
+
+// takesOverSuspension reports whether ch suspends an identity again that an identity controller suspended, by a caller
+// that is not a service: the suspension then becomes the caller's.
+func takesOverSuspension(before types.ServiceIdentity, ch ServiceIdentityChange) bool {
+	return ch.Suspended != nil && *ch.Suspended && before.SuspendedAt != nil &&
+		strings.HasPrefix(before.SuspendedBy, types.ServicePrincipalPrefix) && !strings.HasPrefix(ch.By, types.ServicePrincipalPrefix)
+}
 
 // ServiceIdentityStore holds service identities (migration 0157, #1508). Optional, like PersonStore: the
 // API answers 501 on a store without it.
@@ -71,6 +153,12 @@ type ServiceIdentityChange struct {
 	// PrewrappedPrefix sets (or, "", removes) the prefix the identity may register prewrapped images under.
 	PrewrappedPrefix *string
 	By               string
+	// TargetNotController refuses the change with ErrServiceIdentityControlTarget when the identity is an identity
+	// controller.
+	TargetNotController bool
+	// ResumeOnlyIfSuspendedBy, when set, refuses a resume of an identity whose suspension was made by anyone
+	// else, with ErrServiceSuspensionNotOwn. A resume of an identity that is not suspended is not refused.
+	ResumeOnlyIfSuspendedBy string
 }
 
 // ServiceIdentityChanged is what a committed change did.
@@ -87,12 +175,12 @@ type ServiceIdentityChanged struct {
 // was granted under the current sponsor_since: a sponsor change by any writer, an older server's included, ends it.
 const serviceIdentityCols = `name, description, sponsor, sponsor_since, user_type, sponsor_cap, created_by, created_at,
 	suspended_at, COALESCE(suspended_by, ''), retired_at, COALESCE(retired_by, ''),
-	CASE WHEN prewrapped_prefix_since = sponsor_since THEN prewrapped_prefix ELSE '' END`
+	CASE WHEN prewrapped_prefix_since = sponsor_since THEN prewrapped_prefix ELSE '' END, controller`
 
 func scanServiceIdentity(row pgx.Row) (types.ServiceIdentity, error) {
 	var si types.ServiceIdentity
 	err := row.Scan(&si.Name, &si.Description, &si.Sponsor, &si.SponsorSince, &si.UserType, &si.SponsorCap, &si.CreatedBy, &si.CreatedAt,
-		&si.SuspendedAt, &si.SuspendedBy, &si.RetiredAt, &si.RetiredBy, &si.PrewrappedPrefix)
+		&si.SuspendedAt, &si.SuspendedBy, &si.RetiredAt, &si.RetiredBy, &si.PrewrappedPrefix, &si.Controller)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return types.ServiceIdentity{}, ErrNotFound
 	}
@@ -194,9 +282,9 @@ func CreateServiceIdentityQ(ctx context.Context, tx Querier, si types.ServiceIde
 		return types.ServiceIdentity{}, ErrServiceUserTypeUnknown
 	}
 	out, err := scanServiceIdentity(tx.QueryRow(ctx, `
-		INSERT INTO service_identities (name, description, sponsor, sponsor_since, user_type, created_by, created_at, sponsor_cap)
-		SELECT $1, $2, $3, c.at, $4, $5, c.at, $6 FROM (SELECT clock_timestamp() AS at) c RETURNING `+serviceIdentityCols,
-		si.Name, si.Description, si.Sponsor, si.UserType, si.CreatedBy, si.SponsorCap))
+		INSERT INTO service_identities (name, description, sponsor, sponsor_since, user_type, created_by, created_at, sponsor_cap, controller)
+		SELECT $1, $2, $3, c.at, $4, $5, c.at, $6, $7 FROM (SELECT clock_timestamp() AS at) c RETURNING `+serviceIdentityCols,
+		si.Name, si.Description, si.Sponsor, si.UserType, si.CreatedBy, si.SponsorCap, si.Controller))
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 		return types.ServiceIdentity{}, ErrServiceNameTaken
@@ -302,6 +390,25 @@ func updateServicePrewrappedPrefix(ctx context.Context, tx Querier, name string,
 	return 0, nil
 }
 
+// writeSuspension applies the suspend, resume or take-over ch asks of the identity before, in tx.
+func writeSuspension(ctx context.Context, tx Querier, name string, before types.ServiceIdentity, ch ServiceIdentityChange) error {
+	var err error
+	switch {
+	case ch.Suspended != nil && *ch.Suspended && before.SuspendedAt == nil:
+		_, err = tx.Exec(ctx, `UPDATE service_identities SET suspended_at = clock_timestamp(), suspended_by = $2 WHERE name = $1`, name, ch.By)
+	case ch.Suspended != nil && !*ch.Suspended && before.SuspendedAt != nil:
+		_, err = tx.Exec(ctx, `UPDATE service_identities SET suspended_at = NULL, suspended_by = NULL WHERE name = $1`, name)
+	case takesOverSuspension(before, ch):
+		// A person's suspension of an identity an identity controller suspended takes the suspension over, so the
+		// controller cannot resume it. The suspension time is kept.
+		_, err = tx.Exec(ctx, `UPDATE service_identities SET suspended_by = $2 WHERE name = $1`, name, ch.By)
+	}
+	if err != nil {
+		return fmt.Errorf("store: update service identity: %w", err)
+	}
+	return nil
+}
+
 // UpdateServiceIdentityQ is UpdateServiceIdentity's statements on tx (a pgx.Tx), which a held governance
 // change applies inside the decision transaction. A sponsor change also deletes the previous sponsor's outstanding
 // attach tickets on the identity's runs.
@@ -311,7 +418,7 @@ func UpdateServiceIdentityQ(ctx context.Context, tx Querier, name string, ch Ser
 			return ServiceIdentityChanged{}, err
 		}
 	}
-	before, err := lockServiceIdentity(ctx, tx, name)
+	before, err := lockServiceIdentityForChange(ctx, tx, name, ch)
 	if err != nil {
 		return ServiceIdentityChanged{}, err
 	}
@@ -361,14 +468,8 @@ func UpdateServiceIdentityQ(ctx context.Context, tx Querier, name string, ch Ser
 			return ServiceIdentityChanged{}, fmt.Errorf("store: update service identity: %w", err)
 		}
 	}
-	switch {
-	case ch.Suspended != nil && *ch.Suspended && before.SuspendedAt == nil:
-		_, err = tx.Exec(ctx, `UPDATE service_identities SET suspended_at = clock_timestamp(), suspended_by = $2 WHERE name = $1`, name, ch.By)
-	case ch.Suspended != nil && !*ch.Suspended && before.SuspendedAt != nil:
-		_, err = tx.Exec(ctx, `UPDATE service_identities SET suspended_at = NULL, suspended_by = NULL WHERE name = $1`, name)
-	}
-	if err != nil {
-		return ServiceIdentityChanged{}, fmt.Errorf("store: update service identity: %w", err)
+	if err = writeSuspension(ctx, tx, name, before, ch); err != nil {
+		return ServiceIdentityChanged{}, err
 	}
 	if out.After, err = scanServiceIdentity(tx.QueryRow(ctx, `SELECT `+serviceIdentityCols+` FROM service_identities WHERE name = $1`, name)); err != nil {
 		return ServiceIdentityChanged{}, err
@@ -382,6 +483,9 @@ func (s PG) RetireServiceIdentity(ctx context.Context, name, by string) (Service
 		return ServiceIdentityChanged{}, fmt.Errorf("store: retire service identity: %w", err)
 	}
 	defer db.Rollback(ctx, tx)
+	if err := checkActingControllerOf(ctx, tx); err != nil {
+		return ServiceIdentityChanged{}, err
+	}
 	before, err := lockServiceIdentity(ctx, tx, name)
 	if err != nil {
 		return ServiceIdentityChanged{}, err

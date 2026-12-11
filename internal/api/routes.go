@@ -98,7 +98,7 @@ func (s *Server) routes() chi.Router {
 			//
 			//   direct registrations in this body   (both groups)
 			//   mountPermissionRoutes  (this file)  securityOps
-			//   mountAccountRoutes     (routes_mounts.go) securityOps
+			//   mountAccountRoutes     (routes_mounts.go) securityOps (service identity PATCH and DELETE behind identityControlDoor)
 			//   adminRoutes            (this file)  one per group, plus
 			//       mountUserTypeRoutes (user_types.go) securityOps, and
 			//       mountKeyDomainRoutes (key_domains.go) securityOps

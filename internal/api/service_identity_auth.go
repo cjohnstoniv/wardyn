@@ -39,6 +39,8 @@ type serviceIdentityCtx struct {
 	// since is the sponsor_since of the row the request's token was admitted against. It is zero on a
 	// context rebuilt for a queued launch, whose start checks the identity itself (queueOwnerLive).
 	since time.Time
+	// controller is set when the request's token was admitted for an identity controller (withServiceAdmitted).
+	controller bool
 }
 
 // withServiceIdentity marks ctx as a request made by service identity name, sponsored by sponsor. The
@@ -51,7 +53,7 @@ func withServiceIdentity(ctx context.Context, name, sponsor string) context.Cont
 // identity's live row. It also keeps si's sponsor_since, which the request's own writes are held to
 // (ownerGuard), so one that reaches the store after a suspension, retirement or sponsor change is refused.
 func withServiceAdmitted(ctx context.Context, si types.ServiceIdentity) context.Context {
-	ctx = context.WithValue(ctx, serviceIdentityCtxKey{}, serviceIdentityCtx{name: si.Name, sponsor: si.Sponsor, since: si.SponsorSince})
+	ctx = context.WithValue(ctx, serviceIdentityCtxKey{}, serviceIdentityCtx{name: si.Name, sponsor: si.Sponsor, since: si.SponsorSince, controller: si.Controller})
 	return audit.WithSponsor(ctx, si.Sponsor)
 }
 
@@ -60,6 +62,12 @@ func withServiceAdmitted(ctx context.Context, si types.ServiceIdentity) context.
 func serviceAdmittedFromContext(ctx context.Context) (name string, since time.Time, ok bool) {
 	v, ok := ctx.Value(serviceIdentityCtxKey{}).(serviceIdentityCtx)
 	return v.name, v.since, ok && !v.since.IsZero()
+}
+
+// serviceControllerFromContext reports whether ctx's request was admitted for an identity controller.
+func serviceControllerFromContext(ctx context.Context) bool {
+	v, ok := ctx.Value(serviceIdentityCtxKey{}).(serviceIdentityCtx)
+	return ok && v.controller
 }
 
 // serviceIdentityFromContext reports the service identity ctx's request was made by, when it was.
@@ -118,6 +126,15 @@ var serviceAllowed = map[string]bool{
 	// service's call to handleServiceRegisterPrewrapped ahead of the security tier's gate, so handleCreateBaseImage
 	// never serves one. GET /base-images, "Check again" and delete stay off.
 	"POST /api/v1/base-images": true,
+}
+
+// controllerAllowed is the whole of what an identity controller's token may reach: its own reach, and the
+// suspend, resume and retire of a service identity (identityControlDoor serves the last two). Anything else,
+// including any route added later, answers 403 service_scope.
+var controllerAllowed = map[string]bool{
+	"GET /api/v1/me": true,
+	"PATCH /api/v1/service-identities/{name}":  true,
+	"DELETE /api/v1/service-identities/{name}": true,
 }
 
 // serviceScopeRefusal is the 403 body a service identity's token gets on any other route.
@@ -179,7 +196,11 @@ func (s *Server) serviceTokenAuth(w http.ResponseWriter, r *http.Request, t type
 	// this request opens is ordered against the sponsor's cuts by that sequence and not by two clocks.
 	ctx := oidc.WithRevocationSeq(withHumanIdentity(r.Context(), t.Principal, "", oidc.RoleUser, si.UserType, []string{}, false), t.Principal, t.RevSeq)
 	r = r.WithContext(withServiceTokenExpiry(withAPITokenID(withServiceAdmitted(ctx, si), t.ID), t.ExpiresAt))
-	if rctx := chi.RouteContext(r.Context()); rctx == nil || !serviceAllowed[r.Method+" "+rctx.RoutePattern()] {
+	allowed := serviceAllowed
+	if si.Controller {
+		allowed = controllerAllowed
+	}
+	if rctx := chi.RouteContext(r.Context()); rctx == nil || !allowed[r.Method+" "+rctx.RoutePattern()] {
 		d := authz.Deny(authz.ReasonServiceScope, r.URL.Path, serviceScopeRefusal)
 		writeErrorReason(w, d.Status, string(d.Reason), d.Sentence)
 		s.recordRefusal(r.Context(), r, d)

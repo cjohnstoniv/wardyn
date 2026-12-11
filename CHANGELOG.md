@@ -11,15 +11,19 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- **Identity controllers.** A security operator can create a service identity with `controller: true`, and its sponsor, also a security operator, mints it a `wdk_` token. The token can suspend, resume and retire other service identities, through `GET /me` and the `PATCH` and `DELETE` of `/service-identities/{name}`, and reaches nothing else. A `PATCH` may carry `suspended` only, an identity controller is never a target, a resume lifts only a suspension the same controller made, and a person who suspends the identity again takes the suspension over. The answer is a receipt, and each row carries `data.scope` `identity_control`. The flag is set at create and never changes, and it adds the additive migration `0600_service_identity_controller`. A replica older than this release refuses every `wdk_` token: mint a controller's token only once every replica is upgraded, and retire or suspend every controller before a rollback. See [identity controllers](docs/operations/api-tokens.md#identity-controllers).
+
+### Fixed
+
+- A service identity's workload launch that raced the identity's suspension could start a run the suspension did not end; the run is now refused at insert, or ended by the suspension.
+
 ### Documentation
 
 - Kubernetes agent-sandbox: the operator page now says how to read which controller release a cluster runs,
   what Wardyn does on each older or newer release, and upstream's upgrade path to `v1.0.9`, the minimum and only
   supported release.
-
-### Fixed
-
-- A service identity's workload launch that raced the identity's suspension could start a run the suspension did not end; the run is now refused at insert, or ended by the suspension.
 
 ## [0.11.2] — 2026-12-09
 

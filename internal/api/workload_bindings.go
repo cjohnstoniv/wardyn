@@ -91,6 +91,9 @@ func (s *Server) handleCreateWorkloadBinding(w http.ResponseWriter, r *http.Requ
 	case !si.Usable():
 		writeErrorReason(w, http.StatusConflict, reasonServiceIdentityInactive, "The service identity is suspended or retired.")
 		return
+	case si.Controller:
+		writeErrorReason(w, http.StatusUnprocessableEntity, reasonWorkloadBindingInvalid, "An identity controller cannot be a workload's identity.")
+		return
 	}
 	// A sponsor who is not live now would leave the binding inactive from its first report, so it is refused
 	// here, as a token mint for that identity is.
