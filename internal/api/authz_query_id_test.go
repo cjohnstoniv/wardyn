@@ -213,6 +213,7 @@ var queryIDMatrix = map[string]queryIDRoute{
 // non-id stays a non-id wherever it is read. An id-shaped name read by a new
 // function is NOT covered here — it needs its own queryIDMatrix row.
 var queryParamNotAnID = map[string]string{
+	"sponsor":                   "GET /service-identities: narrows the list to the identities one principal sponsors; the route is security-operator tier, which already lists every identity unfiltered, and /me/service-identities ignores it, so it selects nothing the caller could not read already (TestPG_ListServiceIdentitiesNarrowsBySponsor)",
 	"port":                      "GET /runs/{id}/attach/forward: a port number from 1 to 65535 on the path run's own sandbox loopback, already authorised by the ticket and the entry rule; it names no entity",
 	"check":                     "GET /runs/{id}/attach/forward: 1 asks for every check and a 204 without opening anything; it names no entity",
 	"limit":                     "page window (parseListPage)",
