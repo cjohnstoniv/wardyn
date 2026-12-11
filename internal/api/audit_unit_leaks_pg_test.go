@@ -113,3 +113,24 @@ func TestAuditUnitTargetFilterIsNoOracle(t *testing.T) {
 		}
 	}
 }
+
+// ?origin= and ?exclude_dest_category= narrow on row data the unit view does not serve, so a unit admin is refused
+// them, on the feed and on a run's trail; the security tier is served as before.
+func TestAuditUnitDataFilterRefused(t *testing.T) {
+	e := newUnitAuditEnv(t)
+	for _, base := range []string{"?", "?run_id=" + e.runA.String() + "&"} {
+		for _, filter := range []string{"origin=device", "origin=organisation", "exclude_dest_category=apple_system_service"} {
+			w := e.call(e.adminA, http.MethodGet, "/api/v1/audit"+base+filter, "")
+			var body errorBody
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode %s%s: %v (body=%s)", base, filter, err, w.Body.String())
+			}
+			if w.Code != http.StatusBadRequest || body.Reason != "audit_unit_data_filter" {
+				t.Errorf("adminA %s%s = %d %+v, want 400 audit_unit_data_filter", base, filter, w.Code, body)
+			}
+			if w := e.call(e.alice, http.MethodGet, "/api/v1/audit"+base+filter, ""); w.Code != http.StatusOK {
+				t.Errorf("the security tier's %s%s = %d %s, want 200", base, filter, w.Code, w.Body.String())
+			}
+		}
+	}
+}

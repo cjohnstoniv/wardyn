@@ -383,7 +383,7 @@ Stage 1 writes these when it prepares a base. Every tools update writes them aga
 - A refusal of a host on either list on a macOS VM run carries `dest_category: apple_system_service` in its audit row's data. Its `rule_source` is `policy:denied`, `policy:default-deny`, or a vmnet drop naming the host other than a missing or mismatched SNI or a Host mismatch (`vmnet:not-http`, `vmnet:first-flight-timeout`, `vmnet:tunnel-limit`).
 - Rows for other hosts, vmnet drops naming only an address, a missing or mismatched SNI, and a Host mismatch carry no tag.
 - The tag is by destination and refusal class only, even for a name the run's policy covers. It names the destination, never who asked. A task's own refused request to a listed host carries the same tag.
-- To hide those rows, add `?exclude_dest_category=apple_system_service` to `GET /api/v1/audit` or `GET /api/v1/audit/export`. Without it, every row is served.
+- To hide those rows, add `?exclude_dest_category=apple_system_service` to `GET /api/v1/audit` or `GET /api/v1/audit/export`. Without it, every row is served. A unit admin's unit view refuses it with `400` `audit_unit_data_filter`; see [unit admins](unit-admins.md).
 - The filter also hides refusals you configured yourself: an explicit deny of a listed host you also allow, and a default-deny of a listed host on a port your allow does not cover.
 - A run that allows all egress is left as it is.
 - To reach one of these hosts, allow it: an exact name or a wildcard in the run's policy. That host is then handled as any allowed host.

@@ -223,26 +223,28 @@ func TestReviveImageAdmission_GovernAdminRuns(t *testing.T) {
 }
 
 // TestReviveImageAdmission_NothingToCheck: with admission off (and no profile signer), for the convention image,
-// and for a macOS VM run (which never runs the member image), a revive asks nothing and marks nothing.
+// and for a macOS VM run (which never runs the member image, and whose revive is refused), a revive asks nothing
+// and marks nothing.
 func TestReviveImageAdmission_NothingToCheck(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		mode string
 		edit func(*types.AgentRun)
+		want int
 	}{
-		{"off, unpinned", types.ImageAdmissionOff, func(*types.AgentRun) {}},
-		{"enforce, convention image", types.ImageAdmissionEnforce, func(r *types.AgentRun) { conv := ""; r.ImageInput = &conv }},
+		{"off, unpinned", types.ImageAdmissionOff, func(*types.AgentRun) {}, http.StatusOK},
+		{"enforce, convention image", types.ImageAdmissionEnforce, func(r *types.AgentRun) { conv := ""; r.ImageInput = &conv }, http.StatusOK},
 		{"enforce, macOS VM", types.ImageAdmissionEnforce, func(r *types.AgentRun) {
 			r.MachineKind = types.MachineMacOSVM
 			r.ImageAdmission = &types.ImageAdmissionVerdict{Mode: types.ImageAdmissionEnforce, Verdict: types.ImageAdmissionNotApplicable}
-		}},
+		}, http.StatusConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := &fakeAdmitter{}
 			f := reviveAdmissionFixture(t, tc.mode, nil, a)
 			tc.edit(&f.st.run)
-			if code, body := f.reviveAs(t, true); code != http.StatusOK {
-				t.Fatalf("revive = %d %s, want 200", code, body)
+			if code, body := f.reviveAs(t, true); code != tc.want {
+				t.Fatalf("revive = %d %s, want %d", code, body, tc.want)
 			}
 			if r, n := a.calls(); r != 0 || n != 0 || reviveMark(t, f) {
 				t.Errorf("asked %d Require / %d Admit, marked %v; want nothing", r, n, reviveMark(t, f))
@@ -464,14 +466,18 @@ func TestReviveImageAdmission_ScopeAllConventionImage(t *testing.T) {
 			f.rs.profiles[0].Limits.RequiredImageSigners = []string{admitSigner}
 		}},
 		{"audit, scope all: a revive refuses nothing", func(f *reviveFixture) { f.st.site.Images.Admission.Mode = types.ImageAdmissionAudit }},
-		{"macOS VM", func(f *reviveFixture) { f.st.run.MachineKind = types.MachineMacOSVM }},
+		{"macOS VM: the revive is refused", func(f *reviveFixture) { f.st.run.MachineKind = types.MachineMacOSVM }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := &fakeAdmitter{}
 			f := scopeAllConventionFixture(t, nil, a)
 			tc.edit(f)
-			if code, body := f.reviveAs(t, true); code != http.StatusOK {
-				t.Fatalf("revive = %d %s, want 200", code, body)
+			want := http.StatusOK
+			if f.st.run.MachineKind == types.MachineMacOSVM {
+				want = http.StatusConflict
+			}
+			if code, body := f.reviveAs(t, true); code != want {
+				t.Fatalf("revive = %d %s, want %d", code, body, want)
 			}
 			if r, n := a.calls(); r != 0 || n != 0 {
 				t.Errorf("asked %d Require / %d Admit, want none", r, n)

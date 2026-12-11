@@ -74,6 +74,8 @@ var (
 	errRunnerLeaseLapsed = errors.New("the run's token lapsed before its lease reached its runner")
 	errRunnerLeaseEnded  = errors.New("the run's end passed before its lease reached its runner")
 	errRunnerNotReady    = errors.New("the run's runner is not connected")
+	// errRunnerLeaseTerminal: the run is already in a terminal state, so no lease is sent for it.
+	errRunnerLeaseTerminal = errors.New("the run has ended, so its lease is not sent")
 	// errRunnerLeaseBusy: the run's lock, or its owner's one LEASE-send slot, is held by a sender of a
 	// lease of its own. A renewal answers 503 only when it meets the owner's slot before anything is
 	// minted, and the run's proxy retries it a minute later (renewRetry), well inside the 65 minutes the
@@ -160,6 +162,14 @@ func (s *Server) leaseRunnerExecution(ctx context.Context, run types.AgentRun, p
 			return runnerExecution{}, store.ErrRunnerExecutionRefused // the run left this runner while the start waited
 		}
 		run = fresh
+	} else {
+		// The caller's copy may be older than a cancel, and a move's names the destination runner, which the row
+		// does not yet: only the state is read again under the lock, so a run that ended since is never leased.
+		cur, err := heldRead(ctx, func(ctx context.Context) (types.AgentRun, error) { return st.GetRun(ctx, run.ID) })
+		if err != nil {
+			return runnerExecution{}, err
+		}
+		run.State = cur.State
 	}
 	renewed, err := heldRead(ctx, func(ctx context.Context) (time.Time, error) { return s.leaseSendable(ctx, st, run) })
 	if err != nil {
@@ -180,7 +190,7 @@ func (s *Server) leaseRunnerExecution(ctx context.Context, run types.AgentRun, p
 // leaseSendable is the run's token stamp when the runner would accept its lease now, else why not. The
 // runner ends its whole session on a LEASE it refuses, dropping every other run on it, so the organisation
 // never sends one: not for a run the runner holds contained, nor one whose token stamp or end is past, nor
-// to a session that is not READY.
+// to a session that is not READY. A run already in a terminal state is never leased at all.
 //
 // The stamp and the end are judged on this server's clock, not the database's, though the database stamps
 // both: the runner counts them from the time this server sent in the session's hello
@@ -189,6 +199,9 @@ func (s *Server) leaseRunnerExecution(ctx context.Context, run types.AgentRun, p
 // holds judges neither: its clock may differ from the holder's by more than leaseSkew, so it checks only the
 // stored state here and the holder judges the stamp and the end on its own clock (peerHolderAnswer).
 func (s *Server) leaseSendable(ctx context.Context, st store.PG, run types.AgentRun) (time.Time, error) {
+	if run.State.IsTerminal() {
+		return time.Time{}, errRunnerLeaseTerminal
+	}
 	switch held, err := st.RunHeldContainedOnRunner(ctx, run.ID); {
 	case err != nil:
 		return time.Time{}, err
@@ -264,7 +277,7 @@ func holderLeaseErr(err error) error {
 	if !errors.As(err, &we) {
 		return err
 	}
-	for _, sentinel := range []error{errRunnerContained, errRunnerLeaseLapsed, errRunnerLeaseEnded, errRunnerNotReady} {
+	for _, sentinel := range []error{errRunnerContained, errRunnerLeaseLapsed, errRunnerLeaseEnded, errRunnerNotReady, errRunnerLeaseTerminal} {
 		if we.Message == sentinel.Error() {
 			return sentinel
 		}

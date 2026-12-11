@@ -376,6 +376,7 @@ const (
 	reasonAuditInvalidDestCategory         = "audit_invalid_dest_category"
 	reasonAuditInvalidCPContact            = "audit_invalid_cp_contact"
 	reasonAuditUnitTargetFilter            = "audit_unit_target_filter"
+	reasonAuditUnitDataFilter              = "audit_unit_data_filter"
 	reasonAuditInvalidExportForm           = "audit_invalid_export_form"
 	reasonAuditPartitionNotFound           = "audit_partition_not_found"
 	reasonAuditPartitionOpen               = "audit_partition_open"

@@ -524,6 +524,11 @@ func (s *Server) reviveRecoverContainment(ctx context.Context, run types.AgentRu
 func (s *Server) reviveSourceConfig(ctx context.Context, rv runner.ProxyReviver, run types.AgentRun, actorType types.ActorType, actor string,
 	keepScrub bool,
 ) (*proxy.Config, []byte, *reviveError) {
+	// A macOS VM's proxy is never replaced. The control plane refuses it itself, before the token mint, as a
+	// substrate that cannot replace a proxy, rather than trusting the runner to still recognise the VM.
+	if run.MachineKind.IsMacOSVM() {
+		return nil, nil, reviveUnsupported()
+	}
 	if err := rv.CanReplaceProxy(ctx, run.SandboxRef); err != nil {
 		if errors.Is(err, runner.ErrReviveUnsupported) {
 			return nil, nil, reviveUnsupported()

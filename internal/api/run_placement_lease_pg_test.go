@@ -640,6 +640,43 @@ func TestPG_RunnerLease_NeverLeasesAContainedRun(t *testing.T) {
 	}
 }
 
+// A run already in a terminal state is never leased again: the renewal and the holder's answer to a peer's lease
+// both re-read the run and refuse it before any send, as does dispatch's first lease on a copy read before the
+// run ended, and the runner stays connected.
+func TestPG_RunnerLease_NeverLeasesATerminalRun(t *testing.T) {
+	f := newRunnerLeaseFixture(t)
+	run := f.localRun(t, 0)
+	f.placed(t, &run)
+	if _, err := f.st.Pool.Exec(f.ctx, `UPDATE agent_runs SET state = 'KILLED', ended_at = now() WHERE id = $1`, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.srv.renewRunnerLease(f.ctx, run, 0); !errors.Is(err, errRunnerLeaseTerminal) {
+		t.Fatalf("renewal of a terminal run = %v, want errRunnerLeaseTerminal", err)
+	}
+	raw, err := json.Marshal(peerLeaseArgs{RunID: run.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.srv.peerHolderAnswer(f.rn.ID, remote.PeerMethodLease)(f.ctx, raw); !errors.Is(err, errRunnerLeaseTerminal) {
+		t.Fatalf("the holder's lease of a terminal run = %v, want errRunnerLeaseTerminal", err)
+	}
+	// Dispatch's first lease is handed the caller's copy, read before a cancel: the state is read again under
+	// the lock, so the lease is refused and no generation is issued.
+	stale := f.localRun(t, 0)
+	if _, err := f.st.Pool.Exec(f.ctx, `UPDATE agent_runs SET state = 'KILLED', ended_at = now() WHERE id = $1`, stale.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.srv.leaseRunOnRunner(f.ctx, stale); !errors.Is(err, errRunnerLeaseTerminal) {
+		t.Fatalf("dispatch's lease of a run cancelled after its read = %v, want errRunnerLeaseTerminal", err)
+	}
+	if _, err := f.st.RunnerExecutionOf(f.ctx, stale.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a refused lease persisted a generation: %v", err)
+	}
+	if !f.srv.runnerEndpoint(f.rn.ID).link.Online() {
+		t.Fatal("the runner's session ended")
+	}
+}
+
 // running makes the run RUNNING with the given end, as dispatch and a set end leave it.
 func (f *runnerLeaseFixture) running(t *testing.T, run *types.AgentRun, end *time.Time) {
 	t.Helper()
