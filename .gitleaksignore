@@ -209,3 +209,5 @@ c86c6dae8b57c872507e83345e9202f3b55eb026:internal/assistant/testdata/buildfiles/
 # Recovery rehearsal and migration tests: the migration file names 0065/0069_secret_envelope_v1.sql, not keys.
 ff1b8bb72f477ffbff37ba91f7e6d3fc18e87cf9:cmd/wardynd/recovery_target_pg_test.go:generic-api-key:284
 ff1b8bb72f477ffbff37ba91f7e6d3fc18e87cf9:internal/db/missing_migrations_test.go:generic-api-key:21
+# Age key parser tests: malformed placeholders (AGE-SECRET-KEY-PQ-1NOTAKEYATALL) the parser must refuse, not keys.
+e904f2315698f8e4893c9ec685b96e476afa7317:internal/secretstore/kek/agekey_test.go:generic-api-key:48
