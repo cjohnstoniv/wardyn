@@ -124,6 +124,9 @@ func applyInboundTrustCreate(s *Server, r *http.Request, q store.Querier, ch typ
 		errors.Is(err, store.ErrInboundTrustExists) || errors.Is(err, store.ErrInboundTrustAudienceReserved) {
 		return govApplied{}, store.ErrGovernanceChangeStale
 	}
+	if errors.Is(err, store.ErrInboundTrustControllerIdentity) {
+		return govApplied{}, writeRefusal(http.StatusUnprocessableEntity, reasonInboundTrustControllerIdentity, "%s", inboundTrustControllerMsg)
+	}
 	if err != nil {
 		return govApplied{}, err
 	}

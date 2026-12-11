@@ -132,7 +132,7 @@ func (s *Server) handleCreateServiceIdentity(w http.ResponseWriter, r *http.Requ
 	}
 	si := types.ServiceIdentity{
 		Name: req.Name, Description: req.Description, Sponsor: req.Sponsor, UserType: userType,
-		CreatedBy: principalFromRequest(r), SponsorCap: req.SponsorCap,
+		CreatedBy: principalFromRequest(r), SponsorCap: req.SponsorCap, Controller: req.Controller,
 	}
 	if req.SponsorCap && !s.sponsorCapNeedsSSO(w) {
 		return
@@ -151,9 +151,12 @@ func (s *Server) handleCreateServiceIdentity(w http.ResponseWriter, r *http.Requ
 	}
 	// The identity is committed: its row is written even when the sponsor's session cannot be read.
 	stateErr := s.withServiceState(r, &created)
+	data := map[string]any{"sponsor": created.Sponsor, "user_type": created.UserType, "sponsor_cap": created.SponsorCap}
+	if created.Controller {
+		data["controller"] = true
+	}
 	s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
-		"service_identity.create", created.Principal(), "success",
-		mustJSON(map[string]any{"sponsor": created.Sponsor, "user_type": created.UserType, "sponsor_cap": created.SponsorCap})))
+		"service_identity.create", created.Principal(), "success", mustJSON(data)))
 	if mode == govBypass {
 		s.recordGovernanceBypass(r, govKindServiceIdentity, created.Principal(), "success", nil)
 	}
@@ -607,6 +610,10 @@ func (s *Server) handleMintServiceToken(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	if si.Controller && !s.isSecurityOperator(r.Context()) {
+		writeErrorReason(w, http.StatusForbidden, reasonIdentityControlMintTier, "only a security operator can mint the token of an identity controller")
+		return
+	}
 	if !si.Usable() {
 		writeErrorReason(w, http.StatusConflict, reasonServiceIdentityInactive, "this service identity is "+string(si.BaseState())+"; its tokens cannot be minted")
 		return
@@ -617,6 +624,10 @@ func (s *Server) handleMintServiceToken(w http.ResponseWriter, r *http.Request) 
 	}
 	kind, ok := apiTokenMintKind(w, req.Kind)
 	if !ok {
+		return
+	}
+	if si.Controller && kind == types.APITokenKindInbound {
+		writeErrorReason(w, http.StatusUnprocessableEntity, reasonIdentityControlInbound, "an identity controller holds no inbound token")
 		return
 	}
 	lifetime, clampedFrom, ok := s.serviceTokenLifetime(w, req.TTLSeconds)
@@ -660,7 +671,11 @@ func (s *Server) handleMintServiceToken(w http.ResponseWriter, r *http.Request) 
 		ID: uuid.New(), Principal: si.Principal(), Role: oidc.RoleUser, UserType: si.UserType, Groups: []string{},
 		GroupsTruncated: new(bool), Name: name, CreatedAt: authorizedAt, ExpiresAt: &expires, RevSeq: issue.Seq, Kind: kind,
 	}
-	plaintext := newBearer(apiTokenPrefix)
+	prefix := apiTokenPrefix
+	if si.Controller {
+		prefix = controllerTokenPrefix
+	}
+	plaintext := newBearer(prefix)
 	created, err := ss.CreateServiceToken(guardOwner(r.Context(), sub), si.Name, sub, apiTokenMaxPerPrincipal, row, plaintext)
 	switch {
 	case errors.Is(err, store.ErrServiceTokenCap):
@@ -680,6 +695,9 @@ func (s *Server) handleMintServiceToken(w http.ResponseWriter, r *http.Request) 
 	created.Token = plaintext
 	detail := mintAuditDetail(created, clampedFrom, nil)
 	detail["service_identity"] = si.Name
+	if si.Controller {
+		detail["controller"] = true
+	}
 	s.recordAudit(r.Context(), s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
 		"service_identity.token.create", created.ID.String(), "success", mustJSON(detail)))
 	writeJSON(w, http.StatusCreated, created)
