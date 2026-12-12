@@ -434,6 +434,121 @@ func TestTakeover_SurfaceForAVMRun(t *testing.T) {
 	}
 }
 
+// vmDesktopFixture is a takeover fixture whose run is a Linux VM with the UI gateway on, and whose recorded policy
+// declares a desktop app named desk under data_out rule (empty for none declared).
+func vmDesktopFixture(t *testing.T, kind types.MachineKind, declare bool, rule types.TransferRule) takeoverFixture {
+	t.Helper()
+	f := newTakeoverFixture(t, false)
+	f.srv.cfg.UIListenAddr, f.srv.cfg.UISessionKey = ":8081", make([]byte, 32)
+	ast := f.srv.cfg.Store.(*authzStore)
+	ast.mu.Lock()
+	run := ast.runs[f.run]
+	run.MachineKind = kind
+	ast.runs[f.run] = run
+	ast.mu.Unlock()
+	if declare {
+		data, err := json.Marshal(effectivePolicyDatum{RunPolicySpec: types.RunPolicySpec{DataOut: rule,
+			UIApps: []types.UIApp{{Name: "desk", Port: 6080, Kind: types.UIAppKindDesktop}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.srv.cfg.Store = &takeoverUnitStore{authzStore: ast, events: []types.AuditEvent{{Action: "run.policy.resolve", Data: data}}}
+	}
+	return f
+}
+
+// TestTakeover_ResponseCarriesTheApp: the take over answer names the UI app the desktop surface enters, on the wire,
+// not only through takeoverSurface.
+func TestTakeover_ResponseCarriesTheApp(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		kind         types.MachineKind
+		declare      bool
+		rule         types.TransferRule
+		surface, app string
+	}{
+		{"declared desktop app, data_out allowed", "", true, types.TransferAllowed, "desktop", "desk"},
+		{"declared desktop app, data_out review, no vm", "", true, types.TransferReview, "terminal", ""},
+		{"declared desktop app, data_out review, vm", types.MachineLinuxVM, true, types.TransferReview, "desktop", uiDesktopAppName},
+		{"vm with nothing declared", types.MachineLinuxVM, false, "", "desktop", uiDesktopAppName},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := vmDesktopFixture(t, tc.kind, tc.declare, tc.rule)
+			id := f.seed(types.ApprovalHumanTakeover, types.ApprovalPending, "")
+			w := doSSO(t, f.srv, http.MethodPost, "/api/v1/approvals/"+id.String()+"/take-over", f.owner, "")
+			if w.Code != http.StatusOK {
+				t.Fatalf("take over: %d %s", w.Code, w.Body.String())
+			}
+			var got map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			app, _ := got["app"].(string)
+			if got["surface"] != tc.surface || app != tc.app {
+				t.Fatalf("take over answer surface=%v app=%q, want %q %q", got["surface"], app, tc.surface, tc.app)
+			}
+		})
+	}
+}
+
+// TestTakeover_ListRowCarriesTheServedSurface: while a person holds control the approvals list gives the held row the
+// surface and app the take over answered with, so a reload does not fall back to a guess; other rows carry none.
+func TestTakeover_ListRowCarriesTheServedSurface(t *testing.T) {
+	list := func(t *testing.T, f takeoverFixture) map[string]map[string]any {
+		t.Helper()
+		w := doSSO(t, f.srv, http.MethodGet, "/api/v1/approvals?run_id="+f.run.String(), f.owner, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("list: %d %s", w.Code, w.Body.String())
+		}
+		var rows []map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]map[string]any{}
+		for _, row := range rows {
+			out[row["id"].(string)] = row
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name         string
+		kind         types.MachineKind
+		declare      bool
+		rule         types.TransferRule
+		surface, app string
+	}{
+		{"declared desktop app, data_out review, vm: the built-in desktop", types.MachineLinuxVM, true, types.TransferReview, "desktop", uiDesktopAppName},
+		{"declared desktop app, data_out review, no vm: the terminal", "", true, types.TransferReview, "terminal", ""},
+		{"declared desktop app, data_out allowed: the declared app", "", true, types.TransferAllowed, "desktop", "desk"},
+		{"vm with nothing declared: the built-in desktop", types.MachineLinuxVM, false, "", "desktop", uiDesktopAppName},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := vmDesktopFixture(t, tc.kind, tc.declare, tc.rule)
+			held := f.seed(types.ApprovalHumanTakeover, types.ApprovalApproved, takeoverOwnerSub)
+			pending := f.seed(types.ApprovalHumanTakeover, types.ApprovalPending, "")
+			back := f.seed(types.ApprovalHumanTakeover, types.ApprovalApproved, takeoverOwnerSub)
+			f.aap.mu.Lock()
+			at := time.Now().UTC()
+			ap := f.aap.byID[back]
+			ap.HandedBackAt = &at
+			f.aap.byID[back] = ap
+			f.aap.mu.Unlock()
+			rows := list(t, f)
+			if got, _ := rows[held.String()]["app"].(string); rows[held.String()]["surface"] != tc.surface || got != tc.app {
+				t.Fatalf("held row = %v, want surface %q app %q", rows[held.String()], tc.surface, tc.app)
+			}
+			for name, id := range map[string]uuid.UUID{"pending": pending, "handed back": back} {
+				if _, ok := rows[id.String()]["surface"]; ok {
+					t.Fatalf("%s row carries a surface: %v", name, rows[id.String()])
+				}
+				if _, ok := rows[id.String()]["app"]; ok {
+					t.Fatalf("%s row carries an app: %v", name, rows[id.String()])
+				}
+			}
+		})
+	}
+}
+
 // TestTakeover_Refusals: a takeover request is never approved or denied (every tier), the verbs
 // refuse another kind and a stranger, only the holder hands back, and decline is a recorded DENIED.
 func TestTakeover_Refusals(t *testing.T) {

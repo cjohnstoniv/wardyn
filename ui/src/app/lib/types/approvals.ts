@@ -95,6 +95,10 @@ export interface ApprovalRequest {
   // human_takeover only: who has control (the latest to take over) and when they handed back.
   takeover_holder?: string;
   handed_back_at?: string;
+  // human_takeover only, while someone holds control: where they drive and the UI app a desktop means, the server's
+  // own answer as the take over gave it. Absent on every other row, and when the server could not read the run.
+  surface?: "desktop" | "terminal";
+  app?: string;
   // When a PENDING request stops waiting and the sweep moves it to EXPIRED:
   // min(requested_at + the run's wait, the run's end), computed server-side
   // from the run row (#567). Absent for a run created before run limits; the

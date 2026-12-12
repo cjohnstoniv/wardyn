@@ -188,6 +188,23 @@ func (s *Server) takeoverSurface(ctx context.Context, run types.AgentRun) (surfa
 	return "terminal", ""
 }
 
+// projectTakeoverSurface sets Surface and App on every take over row someone still holds (APPROVED, not handed
+// back), from the same takeoverSurface the take over answered with, so a page that reloads while the person holds
+// control enters what the server chose and not a guess. The run is read once per run id; a run that cannot be read
+// leaves the row's two fields empty, and the console then falls back to its own reading of the run.
+func (s *Server) projectTakeoverSurface(ctx context.Context, rows []types.ApprovalRequest) {
+	runs := map[uuid.UUID]*types.AgentRun{}
+	for i := range rows {
+		ap := rows[i]
+		if ap.Kind != types.ApprovalHumanTakeover || ap.State != types.ApprovalApproved || ap.HandedBackAt != nil {
+			continue
+		}
+		if run := s.projectedRun(ctx, runs, ap.RunID); run != nil {
+			rows[i].Surface, rows[i].App = s.takeoverSurface(ctx, *run)
+		}
+	}
+}
+
 // takeoverRecorded reports whether run is being recorded, so a takeover's gap is marked.
 func (s *Server) takeoverRecorded(run types.AgentRun) bool {
 	return s.cfg.RecordingStore != nil && !runIsUnrecordable(run)

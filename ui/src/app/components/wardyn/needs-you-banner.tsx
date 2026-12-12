@@ -46,9 +46,6 @@ export function surfaceOf(run: RunDetail): TakeoverSurface {
   return isVMKind(run.machine_kind) && !macDesktopViewOnly(run) ? "desktop" : "terminal";
 }
 
-/** The takeover answers (take over, hand back) carry the server's surface; the approval list does not. */
-type ApprovalWithSurface = ApprovalRequest & { surface?: TakeoverSurface };
-
 const snoozeKey = (id: string) => `wardyn.needs-you.snooze.${id}`;
 
 function readSnooze(id: string): number {
@@ -131,8 +128,8 @@ export function NeedsYouBanner({
   // A background run has no console to enter: the server refuses its attach ticket, so no Take over is offered.
   const mayTake = mayEnter && !isBackgroundRun(run);
   const reason = String(ap.requested_scope.reason ?? "");
-  // The server's answer wins; the run page's guess stands only until there is one.
-  const surface = (ap as ApprovalWithSurface).surface ?? (served?.id === ap.id ? served.surface : undefined) ?? surfaceOf(run);
+  // The server's answer wins, from the take over or from the row the list gives while control is held; the run page's guess stands only until there is one.
+  const surface = ap.surface ?? (served?.id === ap.id ? served.surface : undefined) ?? surfaceOf(run);
 
   // Sends the takeover's desktop into tab, the one the click opened. Control is already held here, so a failure
   // says the desktop did not open, and the strip keeps Open the desktop and Hand back.
@@ -141,7 +138,7 @@ export function NeedsYouBanner({
       const h = await healthApi.health();
       const apps = run.ui_apps ?? [];
       const declared = apps.find((a) => a.name === "novnc") ?? apps.find(isDesktopApp);
-      const app = appName ?? (served?.id === ap.id ? served.app : undefined) ?? declared?.name ?? DESKTOP_APP.name;
+      const app = appName ?? ap.app ?? (served?.id === ap.id ? served.app : undefined) ?? declared?.name ?? DESKTOP_APP.name;
       await enterUIApp(run.id, app, h.ui_sandbox ?? null, tab ? { tab } : {});
     } catch (err) {
       tab?.close();
