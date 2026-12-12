@@ -432,9 +432,9 @@ func TestAuditDecisionReportsRunsNotEnded(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/governance/changes/"+out.ID.String()+"/approve", nil)
 	r = r.WithContext(withOIDCHuman(r.Context(), "sub-approver"))
 
-	tokens, runs, _ := e.srv.auditDecision(r, out, applied, true, false, types.ActorHuman, "sub-approver", "", "")
-	if tokens || !runs {
-		t.Errorf("auditDecision = tokens %v, runs %v; want runs not ended only", tokens, runs)
+	tokens, runs, named := e.srv.auditDecision(r, out, applied, true, false, types.ActorHuman, "sub-approver", "", "")
+	if tokens || !runs || !named {
+		t.Errorf("auditDecision = tokens %v, runs %v, named %v; want runs not ended and named only", tokens, runs, named)
 	}
 	rows := e.auditRows("service_identity.update")
 	if len(rows) != 1 {
@@ -443,6 +443,23 @@ func TestAuditDecisionReportsRunsNotEnded(t *testing.T) {
 	d := e.auditData(rows[0])
 	if d["runs_end_failed"] != true || d["change_id"] != out.ID.String() || !slices.Equal(anyStrings(d["runs_left"]), []string{left}) {
 		t.Errorf("row data = %v, want runs_end_failed, the change id and the run left", d)
+	}
+}
+
+// With the run list unreadable no run is left to name: runs_end_failed is set and the third return is false.
+func TestAuditDecisionDoesNotNameRunsWhenTheListIsUnreadable(t *testing.T) {
+	e := svcEndEnv(t, newSvcEndStore(svcEndOpsBot()))
+	out := types.GovernanceChange{ID: uuid.New(), TargetKind: govKindServiceIdentity, TargetKey: "ops-bot", ProposedBy: "sub-proposer"}
+	applied := govApplied{action: "service_identity.update", target: "service:ops-bot", data: map[string]any{"tokens_revoked": 0},
+		afterCommit: func() map[string]any {
+			return map[string]any{"state": "suspended", "runs_end_failed": true, "runs_left": []string{}}
+		}}
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/governance/changes/"+out.ID.String()+"/approve", nil)
+	r = r.WithContext(withOIDCHuman(r.Context(), "sub-approver"))
+
+	tokens, runs, named := e.srv.auditDecision(r, out, applied, true, false, types.ActorHuman, "sub-approver", "", "")
+	if tokens || !runs || named {
+		t.Errorf("auditDecision = tokens %v, runs %v, named %v; want runs not ended, none named", tokens, runs, named)
 	}
 }
 

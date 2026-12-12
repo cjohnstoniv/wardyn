@@ -423,6 +423,74 @@ func TestDirectSponsorRemovalNamesTheRemedyWhenItsRunsWereNotEnded(t *testing.T)
 	}
 }
 
+// sponsorRunKillFails is the co-sponsor rig's store whose read of a run fails, so a removal's sweep lists the
+// removed person's live run but cannot end it.
+type sponsorRunKillFails struct{ apiRunsPeers }
+
+func (sponsorRunKillFails) GetRun(context.Context, uuid.UUID) (types.AgentRun, error) {
+	return types.AgentRun{}, errors.New("the run cannot be read")
+}
+
+// runKillFails makes the rig's kill of any run fail from here on, the run list still reading.
+func (e heldSponsorEnv) runKillFails() {
+	e.h.srv.cfg.Store = overPG(sponsorRunKillFails{apiRunsPeers{PG: e.st, sessions: []store.DBClientSession{peerSession(peerCurrent)}}})
+}
+
+// signedOutRun is a live run of the co-sponsor, who has since signed out, so a removal's sweep is to end it.
+func (e heldSponsorEnv) signedOutRun(t *testing.T) types.AgentRun {
+	t.Helper()
+	run := e.coSponsorRun(t, e.sponsor2, svcSponsor2)
+	if err := e.rev.RevokeSub(t.Context(), svcSponsor2); err != nil {
+		t.Fatal(err)
+	}
+	return run
+}
+
+// A direct removal whose sweep knows the run it could not end answers 500 with the sentence that points at the
+// audit row's runs_left, and that row names the run.
+func TestDirectSponsorRemovalNamesTheRunsItCouldNotEnd(t *testing.T) {
+	e := newHeldSponsorEnv(t)
+	e.mustAdd(t, svcName, svcSponsor2)
+	run := e.signedOutRun(t)
+	e.runKillFails()
+	w := e.remove(t, svcName, svcSponsor2)
+	var body struct {
+		Error         string `json:"error"`
+		RunsEndFailed bool   `json:"runs_end_failed"`
+	}
+	if w.Code != http.StatusInternalServerError || json.Unmarshal(w.Body.Bytes(), &body) != nil || body.Error != serviceSponsorRemovalRunsNotEnded || !body.RunsEndFailed {
+		t.Fatalf("remove with a run left = %d %s, want 500 %q with runs_end_failed", w.Code, w.Body.String(), serviceSponsorRemovalRunsNotEnded)
+	}
+	data := e.lastData(t, "service_identity.sponsor.remove", "success")
+	if data["runs_end_failed"] != true || !slices.Equal(anyStrings(data["runs_left"]), []string{run.ID.String()}) {
+		t.Errorf("sponsor.remove row data %v, want runs_end_failed and runs_left [%s]", data, run.ID)
+	}
+}
+
+// An approved removal whose sweep knows the run it could not end answers with the sentence that points at the audit
+// row's runs_left, not the one for an unreadable run list.
+func TestApprovedSponsorRemovalNamesTheRunsItCouldNotEnd(t *testing.T) {
+	e := newHeldSponsorEnv(t)
+	e.mustAdd(t, svcName, svcSponsor2)
+	run := e.signedOutRun(t)
+	e.capOn(t)
+	e.on(t)
+	ch := e.held(t, e.remove(t, svcName, svcSponsor2))
+	e.runKillFails()
+	w := e.approve(t, e.sec2, ch.ID)
+	var body struct {
+		RunsEndFailed bool   `json:"runs_end_failed"`
+		Detail        string `json:"detail"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &body) != nil || !body.RunsEndFailed || body.Detail != serviceSponsorRemovalRunsNotEnded {
+		t.Fatalf("approve with a run left = %d %s, want 200 with runs_end_failed and %q", w.Code, w.Body.String(), serviceSponsorRemovalRunsNotEnded)
+	}
+	data := e.lastData(t, "service_identity.sponsor.remove", "success")
+	if !slices.Equal(anyStrings(data["runs_left"]), []string{run.ID.String()}) {
+		t.Errorf("sponsor.remove row runs_left %v, want [%s]", data["runs_left"], run.ID)
+	}
+}
+
 // capOnAfterFirstRead is the co-sponsor rig's store whose first read of an identity is followed by turnOn, as a
 // PATCH turning the sponsor cap on that commits between a removal's choice of a direct write and its lock.
 type capOnAfterFirstRead struct {
