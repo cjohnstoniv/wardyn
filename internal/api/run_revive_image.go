@@ -170,22 +170,7 @@ func (s *Server) reviveImageAdmission(ctx context.Context, run types.AgentRun, p
 	if mode != types.ImageAdmissionEnforce && len(profile) == 0 {
 		return nil, nil
 	}
-	ref, pin := run.Image, imagePin(run)
-	switch {
-	case convention && origin == types.ImageOriginConvention && convRef != "":
-		ref = convRef
-	case convention, run.ImageInput == nil:
-		pin = "" // nothing admitted was recorded for the image this sandbox runs
-	default:
-		ref = *run.ImageInput
-		if origin != "" || convRef != "" {
-			pin = "" // a launch's record for an image the member did not name: never a pin of the member's
-		}
-	}
-	shown := reviveSavedImage
-	if convention && origin == types.ImageOriginConvention && convRef != "" {
-		shown = ref
-	}
+	ref, pin, shown := reviveImageSubject(run, convention, origin, convRef)
 	if pin == "" {
 		return nil, s.reviveImageAdmissionDenied(ctx, run, actorType, actor, shown, "",
 			reasonReviveImageNotAdmitted, fmt.Sprintf(reviveImageNotAdmittedMsg, shown))
@@ -199,6 +184,28 @@ func (s *Server) reviveImageAdmission(ctx context.Context, run types.AgentRun, p
 	}
 	_, digest, _ := strings.Cut(pin, "@")
 	return nil, s.reviveImageAdmissionDenied(ctx, run, actorType, actor, shown, digest, refusal.body.Reason, refusal.body.Error)
+}
+
+// reviveImageSubject picks the image the revive check is of: ref is what coverage is asked about, pin the digest
+// the create admitted for it (empty when nothing admitted was recorded for this image), shown the text a refusal names.
+func reviveImageSubject(run types.AgentRun, convention bool, origin, convRef string) (ref, pin, shown string) {
+	ref, pin = run.Image, imagePin(run)
+	switch {
+	case convention && origin == types.ImageOriginConvention && convRef != "":
+		ref = convRef
+	case convention, run.ImageInput == nil:
+		pin = "" // nothing admitted was recorded for the image this sandbox runs
+	default:
+		ref = *run.ImageInput
+		if origin != "" || convRef != "" {
+			pin = "" // a launch's record for an image the member did not name: never a pin of the member's
+		}
+	}
+	shown = reviveSavedImage
+	if convention && origin == types.ImageOriginConvention && convRef != "" {
+		shown = ref
+	}
+	return ref, pin, shown
 }
 
 // reviveImageAdmissionDenied writes the run.revive denied row for an image admission refusal, with the reason
