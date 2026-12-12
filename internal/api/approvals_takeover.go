@@ -194,14 +194,24 @@ func (s *Server) takeoverSurface(ctx context.Context, run types.AgentRun) (surfa
 // leaves the row's two fields empty, and the console then falls back to its own reading of the run.
 func (s *Server) projectTakeoverSurface(ctx context.Context, rows []types.ApprovalRequest) {
 	runs := map[uuid.UUID]*types.AgentRun{}
+	type served struct{ surface, app string }
+	answers := map[uuid.UUID]served{}
 	for i := range rows {
 		ap := rows[i]
 		if ap.Kind != types.ApprovalHumanTakeover || ap.State != types.ApprovalApproved || ap.HandedBackAt != nil {
 			continue
 		}
-		if run := s.projectedRun(ctx, runs, ap.RunID); run != nil {
-			rows[i].Surface, rows[i].App = s.takeoverSurface(ctx, *run)
+		// An ended run's take-over stays approved with no hand-back; there is nothing left to enter.
+		run := s.projectedRun(ctx, runs, ap.RunID)
+		if run == nil || run.State.IsTerminal() {
+			continue
 		}
+		a, ok := answers[ap.RunID]
+		if !ok {
+			a.surface, a.app = s.takeoverSurface(ctx, *run)
+			answers[ap.RunID] = a
+		}
+		rows[i].Surface, rows[i].App = a.surface, a.app
 	}
 }
 
