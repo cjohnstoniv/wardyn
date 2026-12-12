@@ -407,7 +407,13 @@ func (s *Server) serviceEgressHostAllowed(ctx context.Context, run types.AgentRu
 	if err != nil || !allowed || !si.SponsorCap {
 		return allowed, err
 	}
-	return s.sponsorEgressHostAllowed(ctx, si.Sponsor, run, host)
+	for _, p := range si.Sponsors() {
+		ok, err := s.sponsorEgressHostAllowed(ctx, p, run, host)
+		if err != nil || !ok {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // matchApprovalRule evaluates rule against an approval and its run and freezes what matched. AND across fields, OR
