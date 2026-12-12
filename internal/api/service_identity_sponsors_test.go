@@ -160,19 +160,22 @@ func TestStateActiveWhileAnySponsorLive(t *testing.T) {
 	if got := state(); got != types.ServiceIdentityActive {
 		t.Fatalf("state with both sponsors signed in = %q, want active", got)
 	}
-	if err := e.rev.RevokeSub(t.Context(), svcSponsor); err != nil {
-		t.Fatal(err)
+	// A cut before now does not revoke a session issued at now, so the sponsors are taken away by deactivation, one
+	// at a time.
+	deactivate := func(who string) {
+		t.Helper()
+		if _, err := e.pool.Exec(t.Context(), `UPDATE principal_identities SET deactivated_at = now() WHERE principal = $1`, who); err != nil {
+			t.Fatal(err)
+		}
 	}
+	deactivate(svcSponsor)
 	if got := state(); got != types.ServiceIdentityActive {
-		t.Errorf("state with the sponsor cut and the co-sponsor live = %q, want active", got)
+		t.Errorf("state with the sponsor deactivated and the co-sponsor live = %q, want active", got)
 	}
 	if w := e.mintReq(t, e.sponsor2, svcName, `{"name":"ci","ttl_seconds":3600}`); w.Code != http.StatusCreated {
 		t.Errorf("the live co-sponsor's mint: %d %s, want 201", w.Code, w.Body.String())
 	}
-	// A cut before now does not revoke a session issued at now, so the last step deactivates both people instead.
-	if _, err := e.pool.Exec(t.Context(), `UPDATE principal_identities SET deactivated_at = now() WHERE principal = ANY($1)`, []string{svcSponsor, svcSponsor2}); err != nil {
-		t.Fatal(err)
-	}
+	deactivate(svcSponsor2)
 	if got := state(); got != types.ServiceIdentitySponsorInactive {
 		t.Errorf("state with every sponsor cut = %q, want %q", got, types.ServiceIdentitySponsorInactive)
 	}

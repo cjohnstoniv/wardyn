@@ -619,7 +619,7 @@ const serviceRunsNotEnded = "The change is applied, but Wardyn could not end eve
 // serviceSponsorRemovalRunsNotEnded is an approved co-sponsor removal's detail when it could not end every run of the
 // removed person that it was to end. Suspending the identity would end every run of it, so the remedy is the runs.
 const serviceSponsorRemovalRunsNotEnded = "The removal is applied, but Wardyn could not end every run of the removed person that it was to end; " +
-	"runs_left names them. Stop each with POST /runs/{id}/kill."
+	"the service_identity.sponsor.remove audit row's runs_left names them. Stop each with POST /runs/{id}/kill."
 
 // approvedSuspendRunsData ends the live runs of a service identity whose suspension or hand-over an approval applied
 // (change), each run.kill row naming reason (serviceRunsEndReason). The approval has committed, so a failure
