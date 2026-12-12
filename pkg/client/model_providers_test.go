@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
@@ -65,10 +66,13 @@ func TestModelProvidersRead_HasNoSecretBearingField(t *testing.T) {
 			// identity token lives (seconds); token_url is an endpoint sign-in's IdP token address;
 			// client_secret_ref names the operator secret that holds a sign-in client's secret, never its value; and
 			// require_id_token is a boolean: whether a sign-in needs an identity token; client_secret_valid_until is the
-			// end date given with a service grant's secret and client_secret_expiry the word expiring or expired for it.
+			// end date given with a service grant's secret and client_secret_expiry the word expiring or expired for it;
+			// a types.ServiceGrantKey (key, staged_key) is a private_key_jwt grant's signing key as the public half only
+			// (certificate, thumbprint, JWKS, dates), and its key_id is that public key's id.
 			// GET /model-providers is admin-only; if it is ever opened beyond admins, this allowance goes back for review.
 			if name == "token_lifetime_seconds" || name == "token_url" || name == "client_secret_ref" || name == "require_id_token" ||
-				name == "client_secret_valid_until" || name == "client_secret_expiry" {
+				name == "client_secret_valid_until" || name == "client_secret_expiry" ||
+				f.Type == reflect.TypeFor[*types.ServiceGrantKey]() || ty == reflect.TypeFor[types.ServiceGrantKey]() && name == "key_id" {
 				walk(path+"."+f.Name, f.Type, seen)
 				continue
 			}
