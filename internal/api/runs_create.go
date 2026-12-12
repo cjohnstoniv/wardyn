@@ -491,15 +491,7 @@ func (s *Server) resolveCreateRunImage(ctx context.Context, req createRunRequest
 		defer cancel()
 		// Surface the build failure under the FAILED badge. A caller whose row's "error" names the step
 		// passes cause, what the member reads beside the badge; else the row's own error is.
-		hint := "the run's sandbox image could not be built"
-		e, _ := auditData["error"].(string)
-		if len(cause) > 0 {
-			e = cause[0]
-		}
-		if e != "" {
-			hint += ": " + e
-		}
-		s.failAndRevoke(ctx, runID, types.RunPending, hint)
+		s.failAndRevoke(ctx, runID, types.RunPending, buildFailureHint(auditData, cause))
 		s.recordAudit(ctx, s.auditEvent(&runID, types.ActorSystem, "wardynd", "run.build",
 			runID.String(), "failure", mustJSON(auditData)))
 	}
@@ -641,6 +633,29 @@ func (s *Server) resolveCreateRunImage(ctx context.Context, req createRunRequest
 		return "", nil, true
 	}
 
+	if !s.persistRunImage(ctx, runID, image, arches, buildFailed) {
+		return "", nil, true
+	}
+	return image, arches, false
+}
+
+// buildFailureHint is the hint under the FAILED badge for a failed image build: the fixed sentence and the cause
+// (cause[0] when the caller gave one, else the row's own "error").
+func buildFailureHint(auditData map[string]any, cause []string) string {
+	hint := "the run's sandbox image could not be built"
+	e, _ := auditData["error"].(string)
+	if len(cause) > 0 {
+		e = cause[0]
+	}
+	if e != "" {
+		hint += ": " + e
+	}
+	return hint
+}
+
+// persistRunImage records the resolved image and its architectures on the run. It is false when the run was failed
+// (through buildFailed) because the architectures could not be recorded.
+func (s *Server) persistRunImage(ctx context.Context, runID uuid.UUID, image string, arches []string, buildFailed func(map[string]any, ...string)) bool {
 	// Persist the resolved image for provenance (best-effort: a failed write
 	// must not block dispatch — the audit trail still carries build events).
 	if err := s.cfg.Store.SetRunImage(ctx, runID, image); err != nil {
@@ -652,10 +667,10 @@ func (s *Server) resolveCreateRunImage(ctx context.Context, req createRunRequest
 	if arches != nil {
 		if err := s.cfg.Store.SetRunImageArches(ctx, runID, arches); err != nil {
 			buildFailed(map[string]any{"base_image": image, "error": auditStep(ctx, auditStepPrewrapArches, err, slog.String("run_id", runID.String()))}, auditStepPrewrapArches)
-			return "", nil, true
+			return false
 		}
 	}
-	return image, arches, false
+	return true
 }
 
 // chosenBaseImageNeedsWrap is true when a workspace's base image is an explicit choice that only an image builder
