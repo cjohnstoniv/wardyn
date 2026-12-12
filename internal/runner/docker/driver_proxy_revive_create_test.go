@@ -10,6 +10,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -116,5 +117,28 @@ func TestRemoveOwnUnstartedProxy_LeavesAnotherAttemptsProxy(t *testing.T) {
 	defer f.mu.Unlock()
 	if c.removed {
 		t.Fatalf("a proxy another attempt made was removed (agent %s)", sb.Ref)
+	}
+}
+
+// A proxy this attempt made that started and then exited is kept for its logs: only one that never started is removed.
+func TestRemoveOwnUnstartedProxy_KeepsAStartedProxyOfItsOwn(t *testing.T) {
+	f := newFakeDocker()
+	f.images["busybox:latest"] = true
+	d := newTestDriver(f)
+	if _, err := d.CreateSandbox(context.Background(), testSpec()); err != nil {
+		t.Fatalf("CreateSandbox: %v", err)
+	}
+	f.mu.Lock()
+	c := f.containers[proxyContainerName(testSpec().RunID)]
+	c.cfg.Labels[labelProxyAttempt] = "mine"
+	c.state = &container.State{Status: "exited", ExitCode: 1}
+	f.mu.Unlock()
+	if err := d.removeOwnUnstartedProxy(testSpec().RunID, "mine"); err != nil {
+		t.Fatalf("removeOwnUnstartedProxy = %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if c.removed {
+		t.Fatal("a proxy of this attempt that started and exited was removed; want it kept for its logs")
 	}
 }
