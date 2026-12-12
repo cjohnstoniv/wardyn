@@ -124,6 +124,19 @@ func printRunNotes(w io.Writer, run sdk.CreateRunResult) {
 	}
 }
 
+// printCreatedRun is a created run's human-readable answer. The image is resolved after the 201 (the build runs
+// server-side), so it is read back later with `wardyn run get`, never printed here.
+func printCreatedRun(cmd *cobra.Command, c *sdk.Client, run sdk.AgentRun, body sdk.CreateRunRequest, interactive bool, wallPreset *runWallPreset) {
+	fmt.Fprintf(cmd.OutOrStdout(), "created run %s (state %s, confinement %s)\n", run.ID, run.State, run.ConfinementClass)
+	printMachineCreatedLine(cmd, c, body.Machine)
+	fmt.Fprintf(cmd.OutOrStdout(), "  spiffe id: %s\n", run.SPIFFEID)
+	fmt.Fprintln(cmd.OutOrStdout(), endLine(run))
+	wallPreset.printLine(cmd.Context(), c, cmd.OutOrStdout(), run.ID)
+	if interactive || body.Experience == sdk.ExperienceInteractive {
+		fmt.Fprintln(cmd.OutOrStdout(), interactiveLine(body.Startup, run.ID.String()))
+	}
+}
+
 // runCmd is the single "run" noun: a bare invocation creates a run, and the
 // subcommands inspect, stop and export runs. "runs" stays as an alias so
 // `wardyn runs list` keeps working.
@@ -246,16 +259,7 @@ func runCmd(client clientFn) *cobra.Command {
 					return err
 				}
 			} else {
-				fmt.Fprintf(cmd.OutOrStdout(), "created run %s (state %s, confinement %s)\n", run.ID, run.State, run.ConfinementClass)
-				printMachineCreatedLine(cmd, client(), body.Machine)
-				fmt.Fprintf(cmd.OutOrStdout(), "  spiffe id: %s\n", run.SPIFFEID)
-				fmt.Fprintln(cmd.OutOrStdout(), endLine(run.AgentRun))
-				wallPreset.printLine(cmd.Context(), client(), cmd.OutOrStdout(), run.ID)
-				// The image is resolved after the 201 (the build runs server-side),
-				// so it is read back later with `wardyn run get`, never printed here.
-				if interactive || body.Experience == sdk.ExperienceInteractive {
-					fmt.Fprintln(cmd.OutOrStdout(), interactiveLine(body.Startup, run.ID.String()))
-				}
+				printCreatedRun(cmd, client(), run.AgentRun, body, interactive, &wallPreset)
 			}
 			printRunNotes(cmd.ErrOrStderr(), run)
 			return seedThenWait(cmd, client(), run.ID, localFolder, localFolderRemote, wait, timeout)
