@@ -62,8 +62,14 @@ pc='select(.kind == "PriorityClass")'
 [[ "$(y "$pc | .value" "$TMP/one.out")" == "-10" ]] || die "one pool: the PriorityClass value is not -10"
 [[ "$(y "$pc | .preemptionPolicy" "$TMP/one.out")" == "Never" ]] || die "one pool: the PriorityClass preemptionPolicy is not Never"
 [[ "$(y "$pc | .globalDefault" "$TMP/one.out")" == "false" ]] || die "one pool: the PriorityClass is a global default"
-[[ "$(y "$pc | .metadata.name" "$TMP/one.out")" == "r-wardyn-warm-placeholder" ]] || die "one pool: the PriorityClass has the wrong default name"
-[[ "$(envval WARDYN_K8S_WARM_PRIORITY_CLASS "$TMP/one.out")" == "r-wardyn-warm-placeholder" ]] || die "one pool: the env does not name the rendered PriorityClass"
+[[ "$(y "$pc | .metadata.name" "$TMP/one.out")" == "default-r-wardyn-warm-placeholder" ]] || die "one pool: the PriorityClass has the wrong default name"
+[[ "$(envval WARDYN_K8S_WARM_PRIORITY_CLASS "$TMP/one.out")" == "default-r-wardyn-warm-placeholder" ]] || die "one pool: the env does not name the rendered PriorityClass"
+# A PriorityClass is cluster-scoped: two releases of one name in two namespaces must not share its name.
+render -f "$ALLON" --set-json "k8s.warmPools=$POOLS" -n team-a >"$TMP/ns-a.out"
+render -f "$ALLON" --set-json "k8s.warmPools=$POOLS" -n team-b >"$TMP/ns-b.out"
+[[ "$(y "$pc | .metadata.name" "$TMP/ns-a.out")" == "team-a-r-wardyn-warm-placeholder" ]] || die "one pool: the PriorityClass does not carry the namespace"
+[[ "$(y "$pc | .metadata.name" "$TMP/ns-b.out")" != "$(y "$pc | .metadata.name" "$TMP/ns-a.out")" ]] || die "one pool: two namespaces render the same PriorityClass name"
+[[ "$(envval WARDYN_K8S_WARM_PRIORITY_CLASS "$TMP/ns-b.out")" == "team-b-r-wardyn-warm-placeholder" ]] || die "one pool: the env does not name the namespaced PriorityClass"
 [[ "$(grep -c '^kind: PriorityClass' "$TMP/one.out")" == 1 ]] || die "one pool: not exactly one PriorityClass"
 ok "one pool: env round-trips; PriorityClass value -10, preemptionPolicy Never, named in the env"
 

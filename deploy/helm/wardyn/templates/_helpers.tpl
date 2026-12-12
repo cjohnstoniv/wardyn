@@ -354,3 +354,23 @@ the pod.
 {{- if contains "$(" $v }}{{ $v = "<valueFrom>" }}{{ end -}}
 {{- if or (eq $v "on") (eq $v "<valueFrom>") }}true{{ end -}}
 {{- end -}}
+
+{{/*
+Name of a CLUSTER-SCOPED object (ValidatingAdmissionPolicy, its binding, PriorityClass): "<namespace>-<fullname>-<suffix>".
+Call it as: include "wardyn.clusterName" (dict "ctx" . "suffix" "sandbox-pod-gate"). A cluster-scoped object has one global
+name, and wardyn.fullname is built from the release name alone, so two releases of the same name in two namespaces would
+render the same name (rbac.yaml's runtimeclasses ClusterRole carries the namespace for the same reason). Names are held to
+63 characters: when "<namespace>-<fullname>-<suffix>" is longer, the "<namespace>-<fullname>" part is cut and an 8-character
+hash of the whole of it is added before the suffix, so two long names that differ only past the cut still differ. The
+suffix is always kept whole (scripts and CI select the objects by it).
+*/}}
+{{- define "wardyn.clusterName" -}}
+{{- $base := printf "%s-%s" .ctx.Release.Namespace (include "wardyn.fullname" .ctx) -}}
+{{- $full := printf "%s-%s" $base .suffix -}}
+{{- if le (len $full) 63 -}}
+{{- $full -}}
+{{- else -}}
+{{- $room := int (sub 53 (len .suffix)) -}}
+{{- printf "%s-%s-%s" ($base | trunc $room | trimSuffix "-") ($base | sha256sum | trunc 8) .suffix -}}
+{{- end -}}
+{{- end -}}

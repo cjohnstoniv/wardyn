@@ -1,12 +1,13 @@
 {{- /*
 The name of the PriorityClass the warm pool placeholders use: k8s.warmPoolPriorityClass.name when set, else
-"<fullname>-warm-placeholder". deployment.yaml renders it into WARDYN_K8S_WARM_PRIORITY_CLASS.
+"<namespace>-<fullname>-warm-placeholder" (wardyn.clusterName: a PriorityClass is cluster-scoped, so two releases of one name in two
+namespaces must not render the same one). deployment.yaml renders it into WARDYN_K8S_WARM_PRIORITY_CLASS.
 */ -}}
 {{- define "wardyn.warmPriorityClassName" -}}
 {{- if (.Values.k8s.warmPoolPriorityClass | default dict).name -}}
 {{- .Values.k8s.warmPoolPriorityClass.name -}}
 {{- else -}}
-{{- printf "%s-warm-placeholder" (include "wardyn.fullname" .) -}}
+{{- include "wardyn.clusterName" (dict "ctx" . "suffix" "warm-placeholder") -}}
 {{- end -}}
 {{- end -}}
 {{- if and .Values.k8s.warmPools (not .Values.k8s.enabled) -}}

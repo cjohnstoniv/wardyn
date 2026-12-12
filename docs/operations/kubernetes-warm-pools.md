@@ -16,7 +16,7 @@
 | `k8s.warmPools[].cpu` and `.memory` | the same JSON | The agent's room each placeholder holds. A run fits when its requests are at or below these. |
 | `k8s.warmPools[].size` | the same JSON | Placeholders to keep: 0 to 20, at most 50 across all pools. |
 | `k8s.warmPoolPriorityClass.create` | none | `true` by default: the chart renders a PriorityClass of value -10 that never preempts. |
-| `k8s.warmPoolPriorityClass.name` | `WARDYN_K8S_WARM_PRIORITY_CLASS` | Defaults to `<fullname>-warm-placeholder`. With `create=false`, name a class you made. |
+| `k8s.warmPoolPriorityClass.name` | `WARDYN_K8S_WARM_PRIORITY_CLASS` | Defaults to `<namespace>-<fullname>-warm-placeholder`. With `create=false`, name a class you made. |
 
 - Boot refuses a malformed value, an unpinned `CC2` or `CC3` class, and any pool under `wardyn-runnerd`.
 

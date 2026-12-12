@@ -7,7 +7,8 @@ policies hold its writes and deletes to what a run needs: a ClusterIP Service na
 no external IPs, and EndpointSlices labelled for such a Service, before and after an update. An MCP server's Services
 take the same name prefix (internal/runner/k8s/mcp_sandbox_objects.go). Like the pod policies, they select on the
 authenticated requester. One policy per kind, so each expression is type-checked against the one kind it reads.
-The names say "keep" because keep introduced them; scripts and CI select them by those names. A platform team that
+The names are "<namespace>-<fullname>-keep-service" and "-keep-endpoints" (wardyn.clusterName: these are cluster-scoped), and say "keep" because
+keep introduced them; scripts and CI select them by those suffixes. A platform team that
 takes them over (k8s.admissionPolicies.create=false) on an existing release applies its own under other names first:
 Helm deletes these names when it stops rendering them.
 */ -}}
@@ -19,7 +20,7 @@ Helm deletes these names when it stops rendering them.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: {{ include "wardyn.fullname" . }}-keep-service
+  name: {{ include "wardyn.clusterName" (dict "ctx" . "suffix" "keep-service") }}
   labels:
     {{- include "wardyn.labels" . | nindent 4 }}
 spec:
@@ -40,7 +41,7 @@ spec:
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: {{ include "wardyn.fullname" . }}-keep-endpoints
+  name: {{ include "wardyn.clusterName" (dict "ctx" . "suffix" "keep-endpoints") }}
   labels:
     {{- include "wardyn.labels" . | nindent 4 }}
 spec:
@@ -61,11 +62,11 @@ spec:
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: {{ include "wardyn.fullname" . }}-keep-service
+  name: {{ include "wardyn.clusterName" (dict "ctx" . "suffix" "keep-service") }}
   labels:
     {{- include "wardyn.labels" . | nindent 4 }}
 spec:
-  policyName: {{ include "wardyn.fullname" . }}-keep-service
+  policyName: {{ include "wardyn.clusterName" (dict "ctx" . "suffix" "keep-service") }}
   validationActions: ["Deny"]
   matchResources:
     namespaceSelector:
@@ -75,11 +76,11 @@ spec:
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: {{ include "wardyn.fullname" . }}-keep-endpoints
+  name: {{ include "wardyn.clusterName" (dict "ctx" . "suffix" "keep-endpoints") }}
   labels:
     {{- include "wardyn.labels" . | nindent 4 }}
 spec:
-  policyName: {{ include "wardyn.fullname" . }}-keep-endpoints
+  policyName: {{ include "wardyn.clusterName" (dict "ctx" . "suffix" "keep-endpoints") }}
   validationActions: ["Deny"]
   matchResources:
     namespaceSelector:

@@ -166,19 +166,19 @@ diff "$TMP/on-whole.out" "$TMP/keep-less.out" >"$TMP/keep-diff" || { cat "$TMP/k
 ok "keep: off (absent, false, null) renders the same bytes; on adds only WARDYN_K8S_AGENT_SANDBOX_KEEP"
 
 # Keep's two admission policies render with k8s.enabled: one per kind, each selected on wardynd's identity, Deny on the runs namespace.
-[[ "$(y 'select(.kind == "ValidatingAdmissionPolicy" and (.metadata.name | test("keep-"))) | .metadata.name' "$TMP/key-absent.out" | sort | tr '\n' ' ')" == "r-wardyn-keep-endpoints r-wardyn-keep-service " ]] \
-  || die "keep: not exactly the policies r-wardyn-keep-service and r-wardyn-keep-endpoints"
-[[ "$(y 'select(.kind == "ValidatingAdmissionPolicyBinding" and (.metadata.name | test("keep-"))) | .metadata.name' "$TMP/key-absent.out" | sort | tr '\n' ' ')" == "r-wardyn-keep-endpoints r-wardyn-keep-service " ]] \
-  || die "keep: not exactly the bindings r-wardyn-keep-service and r-wardyn-keep-endpoints"
+[[ "$(y 'select(.kind == "ValidatingAdmissionPolicy" and (.metadata.name | test("keep-"))) | .metadata.name' "$TMP/key-absent.out" | sort | tr '\n' ' ')" == "default-r-wardyn-keep-endpoints default-r-wardyn-keep-service " ]] \
+  || die "keep: not exactly the policies default-r-wardyn-keep-service and default-r-wardyn-keep-endpoints"
+[[ "$(y 'select(.kind == "ValidatingAdmissionPolicyBinding" and (.metadata.name | test("keep-"))) | .metadata.name' "$TMP/key-absent.out" | sort | tr '\n' ' ')" == "default-r-wardyn-keep-endpoints default-r-wardyn-keep-service " ]] \
+  || die "keep: not exactly the bindings default-r-wardyn-keep-service and default-r-wardyn-keep-endpoints"
 for n in keep-service keep-endpoints; do
-  [[ "$(y "select(.kind == \"ValidatingAdmissionPolicy\" and .metadata.name == \"r-wardyn-$n\") | .spec.matchConditions[0].expression" "$TMP/key-absent.out")" == "request.userInfo.username == 'system:serviceaccount:default:wardyn-byo'" ]] \
+  [[ "$(y "select(.kind == \"ValidatingAdmissionPolicy\" and .metadata.name == \"default-r-wardyn-$n\") | .spec.matchConditions[0].expression" "$TMP/key-absent.out")" == "request.userInfo.username == 'system:serviceaccount:default:wardyn-byo'" ]] \
     || die "keep: the $n match condition is not wardynd's authenticated identity"
-  [[ "$(y "select(.kind == \"ValidatingAdmissionPolicyBinding\" and .metadata.name == \"r-wardyn-$n\") | .spec.policyName + \" \" + (.spec.validationActions | join(\",\"))" "$TMP/key-absent.out")" == "r-wardyn-$n Deny" ]] \
+  [[ "$(y "select(.kind == \"ValidatingAdmissionPolicyBinding\" and .metadata.name == \"default-r-wardyn-$n\") | .spec.policyName + \" \" + (.spec.validationActions | join(\",\"))" "$TMP/key-absent.out")" == "default-r-wardyn-$n Deny" ]] \
     || die "keep: the $n binding is not Deny for its policy"
 done
-[[ "$(y 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "r-wardyn-keep-service") | .spec.matchConstraints.resourceRules[] | .resources | join(",")' "$TMP/key-absent.out")" == "services" ]] \
+[[ "$(y 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "default-r-wardyn-keep-service") | .spec.matchConstraints.resourceRules[] | .resources | join(",")' "$TMP/key-absent.out")" == "services" ]] \
   || die "keep: the keep-service policy does not match services only"
-[[ "$(y 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "r-wardyn-keep-endpoints") | .spec.matchConstraints.resourceRules[] | .resources | join(",")' "$TMP/key-absent.out")" == "endpointslices" ]] \
+[[ "$(y 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "default-r-wardyn-keep-endpoints") | .spec.matchConstraints.resourceRules[] | .resources | join(",")' "$TMP/key-absent.out")" == "endpointslices" ]] \
   || die "keep: the keep-endpoints policy does not match endpointslices only"
 # The whole-document compare above leaves these four documents out, so each is read field by field here: its
 # apiVersion, the number of keys at each level, and every value but the common labels.
@@ -193,8 +193,8 @@ for n in keep-service keep-endpoints; do
       expr="(request.operation == 'CREATE' || (has(oldObject.metadata.labels) && 'kubernetes.io/service-name' in oldObject.metadata.labels && oldObject.metadata.labels['kubernetes.io/service-name'].startsWith('wardyn-proxy-svc-'))) && (request.operation == 'DELETE' || (has(object.metadata.labels) && 'kubernetes.io/service-name' in object.metadata.labels && object.metadata.labels['kubernetes.io/service-name'].startsWith('wardyn-proxy-svc-')))"
       msg="wardynd may write or delete EndpointSlices only for a run's own Service" ;;
   esac
-  kp="select(.kind == \"ValidatingAdmissionPolicy\" and .metadata.name == \"r-wardyn-$n\")"
-  kb="select(.kind == \"ValidatingAdmissionPolicyBinding\" and .metadata.name == \"r-wardyn-$n\")"
+  kp="select(.kind == \"ValidatingAdmissionPolicy\" and .metadata.name == \"default-r-wardyn-$n\")"
+  kb="select(.kind == \"ValidatingAdmissionPolicyBinding\" and .metadata.name == \"default-r-wardyn-$n\")"
   [[ "$(y "$kp | [.apiVersion, (. | length), (.metadata | length), .spec.failurePolicy, (.spec | length), (.spec.matchConstraints | length), (.spec.matchConstraints.resourceRules | length), (.spec.matchConditions | length), (.spec.matchConditions[0] | length), .spec.matchConditions[0].name, (.spec.validations | length), (.spec.validations[0] | length)] | join(\",\")" "$TMP/key-absent.out")" == "admissionregistration.k8s.io/v1,4,2,Fail,4,1,1,1,2,requested-by-wardynd,1,2" ]] \
     || die "keep: the $n policy is not v1, fail-closed, with exactly one resource rule, one match condition and one validation"
   [[ "$(y -o=json -I=0 "$kp | .spec.matchConstraints.resourceRules[0]" "$TMP/key-absent.out")" == "$rule" ]] \
@@ -203,7 +203,7 @@ for n in keep-service keep-endpoints; do
   [[ "$(y "$kp | .spec.validations[0].message" "$TMP/key-absent.out")" == "$msg" ]] || die "keep: the $n validation message changed"
   [[ "$(y "$kb | [.apiVersion, (. | length), (.metadata | length)] | join(\",\")" "$TMP/key-absent.out")" == "admissionregistration.k8s.io/v1,4,2" ]] \
     || die "keep: the $n binding is not v1 with only a name and labels"
-  [[ "$(y -o=json -I=0 "$kb | .spec" "$TMP/key-absent.out")" == "{\"policyName\":\"r-wardyn-$n\",\"validationActions\":[\"Deny\"],\"matchResources\":{\"namespaceSelector\":{\"matchLabels\":{\"kubernetes.io/metadata.name\":\"wardyn-runs\"}}}}" ]] \
+  [[ "$(y -o=json -I=0 "$kb | .spec" "$TMP/key-absent.out")" == "{\"policyName\":\"default-r-wardyn-$n\",\"validationActions\":[\"Deny\"],\"matchResources\":{\"namespaceSelector\":{\"matchLabels\":{\"kubernetes.io/metadata.name\":\"wardyn-runs\"}}}}" ]] \
     || die "keep: the $n binding is not exactly Deny for its policy on the runs namespace"
 done
 keepdocs='select((.kind == "ValidatingAdmissionPolicy" or .kind == "ValidatingAdmissionPolicyBinding") and (.metadata.name | test("-keep-(service|endpoints)$")))'
@@ -218,7 +218,7 @@ ok "keep: two policies and two bindings, one kind each, on wardynd's identity, b
 # The render-time refusal: the keep policies need Kubernetes 1.30 (a k8s-off render is never refused).
 refused "k8s on for Kubernetes 1.29" "needs Kubernetes 1.30 or later" -f "$ALLON" --kube-version 1.29.0
 render -f "$ALLON" --kube-version 1.30.0 >"$TMP/k130.out" || die "k8s on for Kubernetes 1.30: refused, want a render"
-[[ "$(y 'select(.kind == "ValidatingAdmissionPolicy" and (.metadata.name | test("-keep-(service|endpoints)$"))) | .metadata.name' "$TMP/k130.out" | sort | tr '\n' ' ')" == "r-wardyn-keep-endpoints r-wardyn-keep-service " ]] \
+[[ "$(y 'select(.kind == "ValidatingAdmissionPolicy" and (.metadata.name | test("-keep-(service|endpoints)$"))) | .metadata.name' "$TMP/k130.out" | sort | tr '\n' ' ')" == "default-r-wardyn-keep-endpoints default-r-wardyn-keep-service " ]] \
   || die "k8s on for Kubernetes 1.30: not both keep policies"
 render "${BASAL[@]}" --kube-version 1.29.0 >/dev/null || die "k8s off for Kubernetes 1.29: refused, want a render"
 ok "k8s on: refused below Kubernetes 1.30, renders both policies at 1.30; k8s off renders at 1.29"
@@ -236,9 +236,9 @@ ok "on: the diff to off only adds lines (apart from the pods verb list)"
 #   denied:   controller identity, gate kept, spec.nodeName set
 #   denied:   controller identity, owner kept, gate removed
 #   not selected: any other identity (wardynd's proxy and canary pods, kubectl), whatever the pod holds
-[[ "$(y 'select(.kind == "ValidatingAdmissionPolicy" and (.metadata.name | test("-keep-(service|endpoints)$") | not)) | .metadata.name' "$TMP/on.out" | sort | tr '\n' ' ')" == "r-wardyn-sandbox-pod-gate r-wardyn-sandbox-pod-ungate " ]] \
-  || die "on: no ValidatingAdmissionPolicy r-wardyn-sandbox-pod-gate"
-vap='select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "r-wardyn-sandbox-pod-gate")'
+[[ "$(y 'select(.kind == "ValidatingAdmissionPolicy" and (.metadata.name | test("-keep-(service|endpoints)$") | not)) | .metadata.name' "$TMP/on.out" | sort | tr '\n' ' ')" == "default-r-wardyn-sandbox-pod-gate default-r-wardyn-sandbox-pod-ungate " ]] \
+  || die "on: no ValidatingAdmissionPolicy default-r-wardyn-sandbox-pod-gate"
+vap='select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "default-r-wardyn-sandbox-pod-gate")'
 [[ "$(y "$vap | .spec.failurePolicy" "$TMP/on.out")" == "Fail" ]] || die "on: the policy does not fail closed"
 [[ "$(y "$vap | .spec.matchConstraints.resourceRules[0] | [.apiGroups[0], .apiVersions[0], .operations[0], .resources[0]] | join(\",\")" "$TMP/on.out")" == ",v1,CREATE,pods" ]] \
   || die "on: the policy does not match pod CREATE only"
@@ -256,8 +256,8 @@ conds="$(y "$vap | .spec.matchConditions[].expression" "$TMP/on.out")"
   || die "on: validation 1 is not the Sandbox owner reference"
 [[ "$(y "$vap | .spec.validations[2].expression" "$TMP/on.out")" == "!has(object.spec.nodeName) || object.spec.nodeName == ''" ]] \
   || die "on: validation 2 is not an empty nodeName"
-bind='select(.kind == "ValidatingAdmissionPolicyBinding" and .spec.policyName == "r-wardyn-sandbox-pod-gate")'
-[[ "$(y "$bind | .spec.policyName + \" \" + .spec.validationActions[0] + \" \" + .spec.matchResources.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]" "$TMP/on.out")" == "r-wardyn-sandbox-pod-gate Deny wardyn-runs" ]] \
+bind='select(.kind == "ValidatingAdmissionPolicyBinding" and .spec.policyName == "default-r-wardyn-sandbox-pod-gate")'
+[[ "$(y "$bind | .spec.policyName + \" \" + .spec.validationActions[0] + \" \" + .spec.matchResources.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]" "$TMP/on.out")" == "default-r-wardyn-sandbox-pod-gate Deny wardyn-runs" ]] \
   || die "on: the binding is not Deny on the runs namespace for the policy"
 ok "on: policy selects on the controller identity alone; gate, Sandbox owner and empty nodeName are validations; Deny, runs namespace"
 
@@ -271,7 +271,7 @@ ok "on: policy selects on the controller identity alone; gate, Sandbox owner and
 #   denied:   any other identity (the controller's included) removes the gate
 #   denied:   the gate removed from a pod with no Sandbox owner
 #   not selected: an UPDATE of a pod whose stored object holds no wardyn.dev/verify gate
-un='select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "r-wardyn-sandbox-pod-ungate")'
+un='select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "default-r-wardyn-sandbox-pod-ungate")'
 [[ "$(y "$un | .spec.failurePolicy" "$TMP/on.out")" == "Fail" ]] || die "on: the ungate policy does not fail closed"
 [[ "$(y "$un | .spec.matchConstraints.resourceRules[0] | [.operations[0], .resources[0], (.operations | length), (.resources | length)] | join(\",\")" "$TMP/on.out")" == "UPDATE,pods,1,1" ]] \
   || die "on: the ungate policy does not match pod UPDATE (main resource) only"
@@ -297,7 +297,7 @@ for tok in 'oldObject.metadata.labels == object.metadata.labels' 'oldObject.meta
   [[ "$unchanged" == *"$tok"* ]] || die "on: variables.unchanged does not compare: $tok"
 done
 [[ "$(y "$un | .spec.variables | length" "$TMP/on.out")" == 2 ]] || die "on: the ungate policy has other variables than gateHeld and unchanged"
-[[ "$(y 'select(.kind == "ValidatingAdmissionPolicyBinding" and .spec.policyName == "r-wardyn-sandbox-pod-ungate") | .spec.validationActions[0] + " " + .spec.matchResources.namespaceSelector.matchLabels["kubernetes.io/metadata.name"]' "$TMP/on.out")" == "Deny wardyn-runs" ]] \
+[[ "$(y 'select(.kind == "ValidatingAdmissionPolicyBinding" and .spec.policyName == "default-r-wardyn-sandbox-pod-ungate") | .spec.validationActions[0] + " " + .spec.matchResources.namespaceSelector.matchLabels["kubernetes.io/metadata.name"]' "$TMP/on.out")" == "Deny wardyn-runs" ]] \
   || die "on: the ungate binding is not Deny on the runs namespace"
 [[ "$(grep -c '^kind: ValidatingAdmissionPolic' "$TMP/on.out")" == 8 ]] || die "on: not exactly the backend's two policies and two bindings plus keep's"
 ok "on: ungate policy selects on the stored gate; only wardynd removes it; labels, annotations, owners, images, tolerations, nodeSelector, affinity, deadline, node, ephemeral containers unchanged"
@@ -349,6 +349,24 @@ render -f "$ALLON" --set k8s.agentSandbox.enabled=true --set k8s.runsNamespace= 
   || die "on: with no runsNamespace the binding is not the release namespace"
 ok "on: no runsNamespace binds the release namespace"
 
+# Every policy and binding is cluster-scoped, so two releases of one name in two namespaces must render disjoint names, and a
+# long namespace or release must still render names of at most 63 characters that end in the same suffix and differ per release.
+clnames() { y 'select(.kind == "ValidatingAdmissionPolicy" or .kind == "ValidatingAdmissionPolicyBinding") | .metadata.name' "$1" | sort -u; }
+render -f "$ALLON" --set k8s.agentSandbox.enabled=true -n team-a >"$TMP/ns-a.out"
+render -f "$ALLON" --set k8s.agentSandbox.enabled=true -n team-b >"$TMP/ns-b.out"
+[[ "$(clnames "$TMP/ns-a.out" | wc -l)" == 4 ]] || die "cluster names: team-a does not render the four names (a binding is named for its policy)"
+[[ -z "$(comm -12 <(clnames "$TMP/ns-a.out") <(clnames "$TMP/ns-b.out"))" ]] || die "cluster names: two namespaces render a policy or binding name in common"
+clnames "$TMP/ns-a.out" | grep -qx 'team-a-r-wardyn-sandbox-pod-gate' || die "cluster names: not <namespace>-<fullname>-<suffix>"
+LONGNS=a-very-long-namespace-name-for-a-team-that-keeps-going
+render -f "$ALLON" --set k8s.agentSandbox.enabled=true -n "$LONGNS" >"$TMP/ns-long.out"
+helm template r-with-a-second-fairly-long-name "$CHART" -f "$ALLON" --set k8s.agentSandbox.enabled=true -n "$LONGNS" >"$TMP/ns-long2.out"
+[[ -z "$(clnames "$TMP/ns-long.out" | awk 'length($0) > 63')" ]] || die "cluster names: a name is over 63 characters"
+[[ -z "$(comm -12 <(clnames "$TMP/ns-long.out") <(clnames "$TMP/ns-long2.out"))" ]] || die "cluster names: two long releases render a name in common"
+for n in sandbox-pod-gate sandbox-pod-ungate keep-service keep-endpoints; do
+  [[ "$(clnames "$TMP/ns-long.out" | grep -c -- "-$n$")" == 1 ]] || die "cluster names: a long name lost its -$n suffix"
+done
+ok "cluster-scoped names: disjoint across namespaces, at most 63 characters and still suffixed when long"
+
 # Refusals, each by its message.
 refused "on without k8s.enabled" "k8s.agentSandbox.enabled needs k8s.enabled=true" "${BASAL[@]}" --set k8s.agentSandbox.enabled=true
 refused "on with k8s.allowUnenforcedNetPol" "refused with the NetworkPolicy override" -f "$ALLON" --set k8s.agentSandbox.enabled=true --set k8s.allowUnenforcedNetPol=true
@@ -371,7 +389,7 @@ ok "helm lint with the backend on"
 # The run Service switch (k8s.runService.enabled) and who owns its policies (k8s.admissionPolicies.create, which
 # follows k8s.rbac.create unless set).
 keepvaps() { y 'select((.kind == "ValidatingAdmissionPolicy" or .kind == "ValidatingAdmissionPolicyBinding") and (.metadata.name | test("-keep-(service|endpoints)$"))) | .kind + " " + .metadata.name' "$1" | sort | tr '\n' ' '; }
-bothvaps="ValidatingAdmissionPolicy r-wardyn-keep-endpoints ValidatingAdmissionPolicy r-wardyn-keep-service ValidatingAdmissionPolicyBinding r-wardyn-keep-endpoints ValidatingAdmissionPolicyBinding r-wardyn-keep-service "
+bothvaps="ValidatingAdmissionPolicy default-r-wardyn-keep-endpoints ValidatingAdmissionPolicy default-r-wardyn-keep-service ValidatingAdmissionPolicyBinding default-r-wardyn-keep-endpoints ValidatingAdmissionPolicyBinding default-r-wardyn-keep-service "
 svcrulecount() { y "$k8srole | [.rules[] | select((.resources | any_c(. == \"services\" or . == \"endpointslices\")))] | length" "$1" | grep -vx 0 || true; }
 runsvcenv() { y 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "WARDYN_K8S_RUN_SERVICE") | .value' "$1"; }
 [[ "$(keepvaps "$TMP/key-absent.out")" == "$bothvaps" ]] || die "defaults: not both run Service policies and both bindings"
