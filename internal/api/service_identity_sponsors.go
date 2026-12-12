@@ -210,8 +210,14 @@ func (s *Server) handleRemoveServiceSponsor(w http.ResponseWriter, r *http.Reque
 	if mode == govBypass {
 		s.recordGovernanceBypass(r, govKindServiceIdentity, after.Principal(), "success", nil)
 	}
+	// The removal is committed and a repeat of it answers not found, so the 500 names the remedy an approval's
+	// answer does (serviceSponsorRemovalRunsNotEnded) and says runs_end_failed. It is written here, whatever class
+	// the wrapped error is, so the sentence naming the remedy is not lost.
 	if runsErr != nil {
-		writeServerError(w, r, "end the removed sponsor's runs", runsErr)
+		writeJSON(w, http.StatusInternalServerError, struct {
+			errorBody
+			RunsEndFailed bool `json:"runs_end_failed"`
+		}{errorBody{Error: loggedMsg(r.Context(), serviceSponsorRemovalRunsNotEnded, runsErr), Reason: reasonInternalError}, true})
 		return
 	}
 	if stateErr != nil {

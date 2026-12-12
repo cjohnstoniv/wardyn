@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -356,5 +357,67 @@ func TestHeldRemoveStaleWhenPromotionChanged(t *testing.T) {
 	}
 	if rows := e.auditRows("service_identity.sponsor.remove"); len(rows) != 0 {
 		t.Errorf("%d sponsor.remove rows after a stale decision, want none", len(rows))
+	}
+}
+
+// sponsorRunsUnreadable is the co-sponsor rig's store whose read of a service's live runs fails, so a removal's run
+// sweep cannot run after the removal has committed.
+type sponsorRunsUnreadable struct{ apiRunsPeers }
+
+func (sponsorRunsUnreadable) ListNonTerminalRunsBy(context.Context, string) ([]types.AgentRun, error) {
+	return nil, errors.New("the runs cannot be read")
+}
+
+// runsUnreadable makes the rig's run reads fail from here on.
+func (e heldSponsorEnv) runsUnreadable() {
+	e.h.srv.cfg.Store = overPG(sponsorRunsUnreadable{apiRunsPeers{PG: e.st, sessions: []store.DBClientSession{peerSession(peerCurrent)}}})
+}
+
+// An approved removal whose run sweep fails is applied all the same: the approval's 200 says runs_end_failed with the
+// removal's remedy, and the sponsor.remove row says so too.
+func TestApprovedSponsorRemovalSaysWhenItsRunsWereNotEnded(t *testing.T) {
+	e := newHeldSponsorEnv(t)
+	e.mustAdd(t, svcName, svcSponsor2)
+	e.capOn(t)
+	e.on(t)
+	ch := e.held(t, e.remove(t, svcName, svcSponsor2))
+	e.runsUnreadable()
+	w := e.approve(t, e.sec2, ch.ID)
+	var body struct {
+		RunsEndFailed bool   `json:"runs_end_failed"`
+		Detail        string `json:"detail"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &body) != nil || !body.RunsEndFailed || body.Detail != serviceSponsorRemovalRunsNotEnded {
+		t.Fatalf("approve with the run sweep failing = %d %s, want 200 with runs_end_failed and %q", w.Code, w.Body.String(), serviceSponsorRemovalRunsNotEnded)
+	}
+	if got := coSponsorNames(e.stored(t, svcName)); len(got) != 0 {
+		t.Errorf("co-sponsors after the approval = %v, want none", got)
+	}
+	if data := e.lastData(t, "service_identity.sponsor.remove", "success"); data["runs_end_failed"] != true || data["runs_left"] == nil {
+		t.Errorf("sponsor.remove row data %v, want runs_end_failed and runs_left", data)
+	}
+}
+
+// A direct removal whose run sweep fails has committed, and a repeat answers not-found, so its 500 names the
+// removal's remedy and says runs_end_failed, and the sponsor.remove row says so too.
+func TestDirectSponsorRemovalNamesTheRemedyWhenItsRunsWereNotEnded(t *testing.T) {
+	e := newHeldSponsorEnv(t)
+	e.mustAdd(t, svcName, svcSponsor2)
+	e.runsUnreadable()
+	w := e.remove(t, svcName, svcSponsor2)
+	var body struct {
+		Error         string `json:"error"`
+		Reason        string `json:"reason"`
+		RunsEndFailed bool   `json:"runs_end_failed"`
+	}
+	if w.Code != http.StatusInternalServerError || json.Unmarshal(w.Body.Bytes(), &body) != nil || body.Error != serviceSponsorRemovalRunsNotEnded ||
+		body.Reason != reasonInternalError || !body.RunsEndFailed {
+		t.Fatalf("remove with the run sweep failing = %d %s, want 500 %s %q with runs_end_failed", w.Code, w.Body.String(), reasonInternalError, serviceSponsorRemovalRunsNotEnded)
+	}
+	if got := coSponsorNames(e.stored(t, svcName)); len(got) != 0 {
+		t.Errorf("co-sponsors after the removal = %v, want none", got)
+	}
+	if data := e.lastData(t, "service_identity.sponsor.remove", "success"); data["runs_end_failed"] != true || data["runs_left"] == nil {
+		t.Errorf("sponsor.remove row data %v, want runs_end_failed and runs_left", data)
 	}
 }
