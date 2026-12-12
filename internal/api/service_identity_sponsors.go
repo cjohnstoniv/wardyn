@@ -128,10 +128,11 @@ func (s *Server) capAdmitsNewSponsor(w http.ResponseWriter, r *http.Request, ss 
 }
 
 // capTurnOnAdmitsCoSponsors is the check of a PATCH that turns sponsor_cap on: every co-sponsor's access must be
-// readable, since the cap makes it bound every request. It does nothing when the cap is already on, and
+// readable, since the cap makes it bound every request. It does nothing when the cap is already on, or when the
+// same PATCH hands the identity to another sponsor (handTo), which ends every co-sponsor in the same write, and
 // reports false after answering. It names no one in the answer, and the denied service_identity.update row names
 // the first co-sponsor whose access could not be read. The primary sponsor is not read here, as before.
-func (s *Server) capTurnOnAdmitsCoSponsors(w http.ResponseWriter, r *http.Request, ss store.ServiceIdentityStore, name string) bool {
+func (s *Server) capTurnOnAdmitsCoSponsors(w http.ResponseWriter, r *http.Request, ss store.ServiceIdentityStore, name string, handTo *string) bool {
 	ctx := r.Context()
 	cur, err := ss.GetServiceIdentity(ctx, name)
 	switch {
@@ -140,7 +141,7 @@ func (s *Server) capTurnOnAdmitsCoSponsors(w http.ResponseWriter, r *http.Reques
 	case err != nil:
 		writeServerError(w, r, "read service identity", err)
 		return false
-	case cur.SponsorCap || cur.RetiredAt != nil:
+	case cur.SponsorCap || cur.RetiredAt != nil, handTo != nil && *handTo != cur.Sponsor:
 		return true
 	}
 	for _, c := range cur.CoSponsors {
@@ -186,11 +187,18 @@ func (s *Server) handleRemoveServiceSponsor(w http.ResponseWriter, r *http.Reque
 		s.holdServiceSponsorRemove(w, r, name, person)
 		return
 	}
-	var removal store.ServiceSponsorRemoval
-	err := s.writeGovernance(ctx, func(q store.Querier) (err error) {
-		removal, err = store.RemoveServiceIdentitySponsorQ(ctx, q, name, person, "")
-		return err
-	})
+	removal, err := s.removeServiceSponsorNow(ctx, name, person, mode)
+	if errors.Is(err, errHoldForApproval) {
+		// The cap was turned on after the mode was chosen: choose again, as for a capped identity.
+		if mode, ok = s.governanceWriteMode(w, r); !ok {
+			return
+		}
+		if mode == govQueue {
+			s.holdServiceSponsorRemove(w, r, name, person)
+			return
+		}
+		removal, err = s.removeServiceSponsorNow(ctx, name, person, mode)
+	}
 	if writeServiceSponsorError(w, r, err) {
 		return
 	}
@@ -210,8 +218,14 @@ func (s *Server) handleRemoveServiceSponsor(w http.ResponseWriter, r *http.Reque
 	if mode == govBypass {
 		s.recordGovernanceBypass(r, govKindServiceIdentity, after.Principal(), "success", nil)
 	}
+	// The removal is committed and a repeat of it answers not found, so the 500 names the remedy an approval's
+	// answer does (serviceSponsorRemovalRunsNotEnded) and says runs_end_failed. It is written here, whatever class
+	// the wrapped error is, so the sentence naming the remedy is not lost.
 	if runsErr != nil {
-		writeServerError(w, r, "end the removed sponsor's runs", runsErr)
+		writeJSON(w, http.StatusInternalServerError, struct {
+			errorBody
+			RunsEndFailed bool `json:"runs_end_failed"`
+		}{errorBody{Error: loggedMsg(r.Context(), serviceSponsorRemovalRunsNotEnded, runsErr), Reason: reasonInternalError}, true})
 		return
 	}
 	if stateErr != nil {
@@ -219,6 +233,23 @@ func (s *Server) handleRemoveServiceSponsor(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, http.StatusOK, after)
+}
+
+// removeServiceSponsorNow removes person from the identity name in one governance transaction. The mode was chosen
+// from a read made without the identity's lock, so a direct write (govDirect) that finds the sponsor cap on in the
+// locked row, with WARDYN_GOVERNANCE_SECOND_HUMAN on, rolls back with errHoldForApproval: that removal is held.
+func (s *Server) removeServiceSponsorNow(ctx context.Context, name, person string, mode govWriteMode) (store.ServiceSponsorRemoval, error) {
+	var removal store.ServiceSponsorRemoval
+	err := s.writeGovernance(ctx, func(q store.Querier) (err error) {
+		if removal, err = store.RemoveServiceIdentitySponsorQ(ctx, q, name, person, ""); err != nil {
+			return err
+		}
+		if mode == govDirect && removal.Before.SponsorCap && envEnabled(envGovernanceSecondHuman) {
+			return errHoldForApproval
+		}
+		return nil
+	})
+	return removal, err
 }
 
 // serviceSponsorRemoveData is the service_identity.sponsor.remove row's data without the runs the removal ended.

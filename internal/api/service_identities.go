@@ -371,7 +371,7 @@ func (s *Server) handleUpdateServiceIdentity(w http.ResponseWriter, r *http.Requ
 	if req.SponsorCap != nil && *req.SponsorCap && !s.sponsorCapNeedsSSO(w) {
 		return
 	}
-	if req.SponsorCap != nil && *req.SponsorCap && !s.capTurnOnAdmitsCoSponsors(w, r, ss, chi.URLParam(r, "name")) {
+	if req.SponsorCap != nil && *req.SponsorCap && !s.capTurnOnAdmitsCoSponsors(w, r, ss, chi.URLParam(r, "name"), req.Sponsor) {
 		return
 	}
 	req, mode, done := s.serviceUpdateGate(w, r, ss, chi.URLParam(r, "name"), req)
@@ -616,8 +616,9 @@ func (s *Server) endServiceRunsWhere(r *http.Request, principal, reason string, 
 const serviceRunsNotEnded = "The change is applied, but Wardyn could not end every live run of the service identity. " +
 	"End them with PATCH /service-identities/{name} and suspended true."
 
-// serviceSponsorRemovalRunsNotEnded is an approved co-sponsor removal's detail when it could not end every run of the
-// removed person that it was to end. Suspending the identity would end every run of it, so the remedy is the runs.
+// serviceSponsorRemovalRunsNotEnded is an approved co-sponsor removal's detail, and the direct removal's 500, when it
+// could not end every run of the removed person that it was to end. Suspending the identity would end every run of
+// it, so the remedy is the runs.
 const serviceSponsorRemovalRunsNotEnded = "The removal is applied, but Wardyn could not end every run of the removed person that it was to end; " +
 	"the service_identity.sponsor.remove audit row's runs_left names them. Stop each with POST /runs/{id}/kill."
 

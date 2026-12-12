@@ -434,6 +434,24 @@ func TestPG_ServiceSponsorStandingModes(t *testing.T) {
 	if got, err := f.st.ServiceStillSponsored(f.ctx, f.svc, p[0], asOf); err != nil || got {
 		t.Errorf("ServiceStillSponsored for a co-sponsor since after asOf = %v, %v, want false (anchored)", got, err)
 	}
+	// Removing the sponsor promotes the co-sponsor, whose primary_since is after asOf: a run from before the
+	// promotion keeps its standing in identity mode, an anchored check refuses it, and the removed sponsor has none.
+	if out, err := f.remove(f.svc, f.a, ""); err != nil || out.Promoted != p[0] {
+		t.Fatalf("remove the sponsor = %+v, %v, want %s promoted", out, err, p[0])
+	}
+	for _, c := range []struct {
+		name           string
+		who            string
+		anchored, want bool
+	}{
+		{"the promoted sponsor, identity", p[0], false, true},
+		{"the promoted sponsor, anchored", p[0], true, false},
+		{"the removed sponsor, identity", f.a, false, false},
+	} {
+		if got, err := f.st.ServiceSponsorStanding(f.ctx, f.svc, c.who, asOf, c.anchored); err != nil || got != c.want {
+			t.Errorf("after the promotion, %s = %v, %v, want %v", c.name, got, err, c.want)
+		}
+	}
 	yes := true
 	if _, err := f.st.UpdateServiceIdentity(f.ctx, f.svc, store.ServiceIdentityChange{Suspended: &yes, By: "admin"}); err != nil {
 		t.Fatal(err)

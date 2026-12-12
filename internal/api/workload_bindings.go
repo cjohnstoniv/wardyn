@@ -95,13 +95,15 @@ func (s *Server) handleCreateWorkloadBinding(w http.ResponseWriter, r *http.Requ
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonWorkloadBindingInvalid, "An identity controller cannot be a workload's identity.")
 		return
 	}
-	// A sponsor who is not live now would leave the binding inactive from its first report, so it is refused
-	// here, as a token mint for that identity is.
-	if err := s.withServiceState(r, &si); err != nil {
+	// The binding records the identity's sponsor and launches as them, so a sponsor who is not live now would leave
+	// it inactive from its first report, whatever a co-sponsor's session: it is refused here, as a token mint for
+	// that identity is. A sponsor who is live makes the identity's state active too.
+	live, err := s.sponsorSessionLive(ctx, si.Sponsor)
+	if err != nil {
 		writeServerError(w, r, "read the sponsor's session", err)
 		return
 	}
-	if si.State == types.ServiceIdentitySponsorInactive {
+	if !live {
 		writeErrorReason(w, http.StatusConflict, reasonServiceIdentityInactive, "The service identity's sponsor is not active, so the binding could never launch.")
 		return
 	}
