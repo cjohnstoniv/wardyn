@@ -647,8 +647,8 @@ func (s *Server) canRestartWorkload(r *http.Request, owner string) bool {
 	return s.mayReachWorkloadsOf(r, owner, true)
 }
 
-// sponsorsWorkloadOwner reports whether the caller of r is the current sponsor of the service identity
-// owner names. A service and a portal's delegated token never are, as for a run (sponsorsRun).
+// sponsorsWorkloadOwner reports whether the caller of r is a current sponsor (the sponsor or a co-sponsor) of the
+// service identity owner names. A service and a portal's delegated token never are, as for a run (sponsorsRun).
 func (s *Server) sponsorsWorkloadOwner(r *http.Request, owner string) bool {
 	name, ok := strings.CutPrefix(owner, types.ServicePrincipalPrefix)
 	caller := principalFromRequest(r)
@@ -656,7 +656,8 @@ func (s *Server) sponsorsWorkloadOwner(r *http.Request, owner string) bool {
 		return false
 	}
 	si, err := s.serviceRecord(r.Context(), name)
-	return err == nil && si.Sponsor == caller
+	_, sponsors := si.SponsorshipOf(caller)
+	return err == nil && sponsors
 }
 
 // workloadFor reads the workload a {name} route names, for the owner workloadOwnerOf resolves (launches as
@@ -887,7 +888,11 @@ func (s *Server) restartLaunch(r *http.Request, ws store.WorkloadStore, wl store
 	case err != nil:
 		return client.WorkloadLaunch{}, err
 	}
+	// The launch speaks for the sponsor of a service token's request, else for si's sponsor.
 	sponsor := si.Sponsor
+	if tokenName, tokenSponsor, ok := serviceIdentityFromContext(ctx); ok && tokenName == si.Name {
+		sponsor = tokenSponsor
+	}
 	var b store.WorkloadBinding
 	var found bool
 	if k8s {
@@ -911,9 +916,10 @@ func (s *Server) restartLaunch(r *http.Request, ws store.WorkloadStore, wl store
 		return s.launchUnderBinding(sr, ws, b, found, si, wl)
 	}
 	// The service's standing as of the spec's last write, the authority that recorded it, as a binding's
-	// launch is judged as of the binding's making: usable, the same sponsor since, and the sponsor's
-	// access not revoked since (a sign-out that keeps tokens does not count).
-	if live, err := s.queueOwnerLive(sr.Context(), serviceAuthority(si, si.Sponsor), wl.UpdatedAt); err != nil || !live {
+	// launch is judged as of the binding's making: usable, not re-sponsored since, the sponsor still a sponsor, and
+	// the sponsor's access not revoked since (a sign-out that keeps tokens does not count). The sponsor is the
+	// launch's own, falling back to si's sponsor when they were removed (serviceLaunchRequest).
+	if live, err := s.queueOwnerLive(sr.Context(), serviceAuthority(si, serviceRunSponsor(si, sponsor)), wl.UpdatedAt); err != nil || !live {
 		return inactive, err
 	}
 	return s.launchWorkload(sr, ws, wl)
@@ -929,10 +935,11 @@ func workloadActorOf(r *http.Request) (types.ActorType, string) {
 }
 
 // serviceAuthority is the authority a launch acting as service identity si under sponsor binds: the
-// identity a token of si carries (serviceTokenAuth), at member reach with no groups and si's user type.
+// identity a token of si carries (serviceTokenAuth), at member reach with no groups and si's user type. It is
+// the identity's own authority, not one token's, so its standing is judged in identity mode (queueOwnerLive).
 func serviceAuthority(si types.ServiceIdentity, sponsor string) queueAuthority {
 	return queueAuthority{Sub: types.ServicePrincipalPrefix + si.Name, Role: oidc.RoleUser, UserType: si.UserType, Groups: []string{},
-		Service: si.Name, Sponsor: sponsor}
+		Service: si.Name, Sponsor: sponsor, identityMode: true}
 }
 
 // serviceLaunchRequest is the request a launch acting as si under sponsor is made on: si's authority bound

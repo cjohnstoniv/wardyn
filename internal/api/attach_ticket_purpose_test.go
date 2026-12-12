@@ -56,6 +56,10 @@ func (s purposeSponsorStore) ServiceStillSponsored(_ context.Context, _, sponsor
 	return sponsor == s.sponsor, nil
 }
 
+func (s purposeSponsorStore) ServiceSponsorStanding(ctx context.Context, name, sponsor string, asOf time.Time, _ bool) (bool, error) {
+	return s.ServiceStillSponsored(ctx, name, sponsor, asOf)
+}
+
 func newPurposeRig(t *testing.T, cs *capStore, configure func(*Config)) *purposeRig {
 	t.Helper()
 	if cs == nil {

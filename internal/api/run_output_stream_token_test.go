@@ -41,6 +41,10 @@ func (s *liveTokenStore) ServiceStillSponsored(context.Context, string, string, 
 	return true, nil
 }
 
+func (s *liveTokenStore) ServiceSponsorStanding(context.Context, string, string, time.Time, bool) (bool, error) {
+	return true, nil
+}
+
 // A stream an API token admitted ends at its next re-check once that token can no longer authenticate (revoked,
 // expired, or its CLI session ended all read as not live) or the store cannot say, for a person's token and a
 // service identity's alike, while the principal's revocation cut, the sponsorship and the run all still hold. The

@@ -615,6 +615,10 @@ func (s *sponsorLookupStore) ServiceStillSponsored(ctx context.Context, name, sp
 	return s.sponsorUIStore.ServiceStillSponsored(ctx, name, sponsor, openedAt)
 }
 
+func (s *sponsorLookupStore) ServiceSponsorStanding(ctx context.Context, name, sponsor string, asOf time.Time, _ bool) (bool, error) {
+	return s.ServiceStillSponsored(ctx, name, sponsor, asOf)
+}
+
 // TestAttachAuthority_SponsorTerminalEndsWithTheSponsorship: a terminal a sponsor opened on a service
 // identity's run is checked against the sponsorship as the handshake did, from the ticket's own authority
 // time. A sponsorship that ended (replaced, suspended or retired) and one that began again after the ticket

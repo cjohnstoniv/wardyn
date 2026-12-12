@@ -341,6 +341,11 @@ func (s *serviceIdentityLeaseStore) ServiceStillSponsored(_ context.Context, nam
 	return s.svc.Usable() && s.svc.Sponsor == sponsor, nil
 }
 
+// ServiceSponsorStanding answers the same in identity mode.
+func (s *serviceIdentityLeaseStore) ServiceSponsorStanding(ctx context.Context, name, sponsor string, asOf time.Time, _ bool) (bool, error) {
+	return s.ServiceStillSponsored(ctx, name, sponsor, asOf)
+}
+
 // A service whose identity is retired or suspended is not renewed, and one denied row says why: its
 // tokens are gone or refused, so a renewal would keep a run alive nobody can act for. An active identity renews.
 func TestRunLease_AServiceWithoutALiveIdentityIsNotRenewed(t *testing.T) {
@@ -389,6 +394,10 @@ type sponsorLeaseStore struct {
 
 func (s *sponsorLeaseStore) ServiceStillSponsored(context.Context, string, string, time.Time) (bool, error) {
 	return s.sponsored, nil
+}
+
+func (s *sponsorLeaseStore) ServiceSponsorStanding(ctx context.Context, name, sponsor string, asOf time.Time, _ bool) (bool, error) {
+	return s.ServiceStillSponsored(ctx, name, sponsor, asOf)
 }
 
 // A healthy service with a 60-minute unit and 45 minutes left is inside the warning window before its
