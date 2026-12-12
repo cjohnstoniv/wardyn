@@ -111,9 +111,10 @@ type RunsByCreatorOrSponsorPager interface {
 var _ RunsByCreatorOrSponsorPager = PG{}
 
 // sponsoredServicePrincipalsSQL is the subquery of the service principals sponsor sponsors, retired
-// identities included: their runs are still the sponsor's to read and stop. sponsor is a bound placeholder.
+// identities included: their runs are still the sponsor's to read and stop. A co-sponsor is a sponsor here. sponsor is
+// a bound placeholder.
 func sponsoredServicePrincipalsSQL(sponsor string) string {
-	return "(SELECT '" + types.ServicePrincipalPrefix + "' || name FROM service_identities WHERE sponsor = " + sponsor + ")"
+	return "(SELECT '" + types.ServicePrincipalPrefix + "' || si.name FROM service_identities si WHERE (si.sponsor = " + sponsor + " OR " + db.ServiceCoSponsorSQL(sponsor) + "))"
 }
 
 // runsByCreatorOrSponsorQuery is ListRunsPageByCreatorOrSponsor's SQL. Two created_by arms, each ordered and

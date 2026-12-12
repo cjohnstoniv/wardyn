@@ -35,7 +35,7 @@ t.kind = 'api' AND t.revoked_at IS NULL AND t.expiry_warned_at IS NULL
 
 // expiringServiceTokensSQL lists the warnable service identity tokens, soonest expiry first.
 const expiringServiceTokensSQL = `
-SELECT t.id, si.name, si.sponsor, t.expires_at
+SELECT t.id, si.name, ` + db.TokenSponsorSQL + `, t.expires_at
   FROM api_tokens t
   JOIN service_identities si ON t.principal = $1 || si.name
  WHERE ` + warnableServiceTokenSQL + `
