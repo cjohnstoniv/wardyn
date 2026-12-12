@@ -104,3 +104,19 @@ func TestExecutorFactsCarryTheProbeError(t *testing.T) {
 		t.Errorf("an executor this deployment does not run: facts %+v ok %v", f, ok)
 	}
 }
+
+// An executor's freeze fact is its verified map only when its substrate can freeze (runner.Freezer); a substrate that
+// cannot reports none, whatever it claims.
+func TestExecutorFactsFreezeNeedsAFreezer(t *testing.T) {
+	verified := map[types.ConfinementClass]bool{types.CC1: true}
+	freezer := &freezingSubstrate{fakeSubstrate: &fakeSubstrate{name: "docker", classes: []types.ConfinementClass{types.CC1}, freeze: verified}}
+	plain := &fakeSubstrate{name: "k8s", classes: []types.ConfinementClass{types.CC1}, freeze: verified}
+	o := New(freezer, plain)
+	ctx := context.Background()
+	if f, ok := o.ExecutorFacts(ctx, "docker"); !ok || !f.Freeze[types.CC1] || len(f.Freeze) != 1 {
+		t.Errorf("a Freezer's facts = %+v %v, want its verified map", f.Freeze, ok)
+	}
+	if f, ok := o.ExecutorFacts(ctx, "k8s"); !ok || f.Freeze != nil {
+		t.Errorf("a non-Freezer's facts = %+v %v, want no freeze", f.Freeze, ok)
+	}
+}

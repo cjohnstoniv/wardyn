@@ -664,7 +664,7 @@ func (s *Server) sweepRunPauses(ctx context.Context) error {
 	)
 	freezable := func(run types.AgentRun) bool {
 		if freeze, remote := s.targetFreeze(ctx, run); remote {
-			return freeze[s.runLaunchClass(ctx, run)]
+			return freeze[run.ConfinementClass]
 		}
 		if freeze == nil && capsErr == nil {
 			var caps runner.Capabilities
@@ -673,7 +673,7 @@ func (s *Server) sweepRunPauses(ctx context.Context) error {
 		}
 		// Fail closed: no capability read, or a class absent from the map, is
 		// a class nobody verified a freeze on.
-		return capsErr == nil && freeze[s.runLaunchClass(ctx, run)]
+		return capsErr == nil && freeze[run.ConfinementClass]
 	}
 	for _, c := range cands {
 		run := c.Run

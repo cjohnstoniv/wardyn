@@ -129,23 +129,23 @@ func (s *Server) pausePerson(ctx context.Context, run types.AgentRun, actorType 
 	return s.pauseStop(ctx, run, actorType, principal, string(types.PauseManual))
 }
 
-// runFreezable is the pause's check for run: the freeze of the target the run is on, verified for the class it launched
-// at (a VM recorded CC3 by its own boundary launches at its target's class). A capability read that fails is not freezable.
+// runFreezable is the pause's check for run: the freeze of the target the run is on, verified for the class it is
+// recorded at. A capability read that fails is not freezable.
 func (s *Server) runFreezable(ctx context.Context, run types.AgentRun) bool {
 	if _, ok := s.cfg.Runner.(runner.Freezer); !ok {
 		return false
 	}
 	if freeze, remote := s.targetFreeze(ctx, run); remote {
-		return freeze[s.runLaunchClass(ctx, run)]
+		return freeze[run.ConfinementClass]
 	}
 	caps, err := s.cfg.Runner.Capabilities(ctx)
-	return err == nil && caps.Freeze[s.runLaunchClass(ctx, run)]
+	return err == nil && caps.Freeze[run.ConfinementClass]
 }
 
 // targetFreeze is the freeze map of the target run's row names when that is not the deployment's own runtime: a
 // registered runner's or a pool's executor's. The deployment's map is another target's, so a run placed elsewhere never
-// reads it (a registered runner's substrate cannot freeze: its facts carry none, and nothing is frozen there). local
-// says the row names neither and the deployment's map is the one to read.
+// reads it (a registered runner's substrate cannot freeze: its facts carry none, and nothing is frozen there). remote
+// is false when the row names neither, and the deployment's own map is the one to read.
 func (s *Server) targetFreeze(ctx context.Context, run types.AgentRun) (freeze map[types.ConfinementClass]bool, remote bool) {
 	switch {
 	case run.RunnerID != nil:
