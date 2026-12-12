@@ -531,7 +531,7 @@ rules:
     verbs: ["get"]
   - apiGroups: ["admissionregistration.k8s.io"]
     resources: ["validatingadmissionpolicies", "validatingadmissionpolicybindings"]
-    resourceNames: [{{ range $i, $s := list "adoption-pod-create" "adoption-pod-ungate" "adoption-pod-released" "adoption-netpol" }}{{ if $i }}, {{ end }}{{ printf "%s-%s" (include "wardyn.fullname" $) $s | quote }}{{ end }}]
+    resourceNames: [{{ range $i, $s := list "adoption-pod-create" "adoption-pod-ungate" "adoption-pod-released" "adoption-netpol" }}{{ if $i }}, {{ end }}{{ printf "%s-%s" (include "wardyn.adoptionPolicyPrefix" $) $s | quote }}{{ end }}]
     verbs: ["get"]
 {{- end }}
 ---

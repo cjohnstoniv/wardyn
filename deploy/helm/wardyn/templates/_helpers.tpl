@@ -374,3 +374,20 @@ suffix is always kept whole (scripts and CI select the objects by it).
 {{- printf "%s-%s-%s" ($base | trunc $room | trimSuffix "-") ($base | sha256sum | trunc 8) .suffix -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+Prefix of the four adoption admission policies and bindings: "<namespace>-<fullname>", so that "<prefix>-adoption-<name>" is
+cluster-unique (see wardyn.clusterName). wardynd builds those names as WARDYN_K8S_ADOPTION_POLICY_PREFIX + "-adoption-pod-create"
+and so on (internal/runner/k8s/adoption.go), so every name must be the same prefix plus its suffix: a prefix too long for the
+longest suffix ("-adoption-pod-released") to stay within 63 characters is cut to 32 and gets an 8-character hash of the whole
+before the suffix. deployment.yaml renders this value into the env, and rbac.yaml's resourceNames and pod-adoption-policy.yaml
+use it.
+*/}}
+{{- define "wardyn.adoptionPolicyPrefix" -}}
+{{- $base := printf "%s-%s" .Release.Namespace (include "wardyn.fullname" .) -}}
+{{- if le (len $base) 41 -}}
+{{- $base -}}
+{{- else -}}
+{{- printf "%s-%s" ($base | trunc 32 | trimSuffix "-") ($base | sha256sum | trunc 8) -}}
+{{- end -}}
+{{- end -}}

@@ -38,7 +38,7 @@ are gone, so it must be dedicated to governed pods. A cluster administrator can 
 reads them back every 30 seconds and takes the namespace out of service when they are missing.
 
 failurePolicy Fail, so an unavailable policy engine refuses the request too. ValidatingAdmissionPolicy is GA in
-Kubernetes 1.30. The names carry the release fullname because the objects are cluster-scoped. The first message of
+Kubernetes 1.30. The names are "<namespace>-<fullname>-adoption-..." (wardyn.adoptionPolicyPrefix) because the objects are cluster-scoped. The first message of
 -adoption-pod-create is also a constant in internal/runner/k8s/adoption.go (msgAdoptionCreateRefused); keep the two
 byte for byte.
 */ -}}
@@ -70,7 +70,7 @@ byte for byte.
 {{- fail "wardyn: k8s.adoption.namespaces needs Kubernetes 1.30 or later serving admissionregistration.k8s.io/v1: the chart renders four admission policies that hold every pod and NetworkPolicy change in a governed namespace to what Wardyn checked. Upgrade the cluster first. An offline render (helm template) passes --kube-version and --api-versions admissionregistration.k8s.io/v1." }}
 {{- end }}
 {{- $wardynUser := printf "system:serviceaccount:%s:%s" .Release.Namespace (include "wardyn.serviceAccountName" .) -}}
-{{- $full := include "wardyn.fullname" . }}
+{{- $full := include "wardyn.adoptionPolicyPrefix" . }}
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
