@@ -19,10 +19,15 @@ The 0.11.x patch release on 0.11.2, with no release candidate before it. It adds
 
 - **Identity controllers.** A security operator can create a service identity with `controller: true`, and its sponsor, also a security operator, mints it a `wdk_` token. The token can suspend, resume and retire other service identities, through `GET /me` and the `PATCH` and `DELETE` of `/service-identities/{name}`, and reaches nothing else. A `PATCH` may carry `suspended` only, an identity controller is never a target, a resume lifts only a suspension the same controller made, and a person who suspends the identity again takes the suspension over. The answer is a receipt, and each row carries `data.scope` `identity_control`. The flag is set at create and never changes, and it adds the additive migration `0600_service_identity_controller`. A replica older than this release refuses every `wdk_` token: mint a controller's token only once every replica is upgraded, and retire or suspend every controller before a rollback. See [identity controllers](docs/operations/api-tokens.md#identity-controllers).
 
+### Security
+
+- Wardyn's binaries, in its downloads and its container images, now build with Go 1.27.5 and `golang.org/x/net` v0.64.0, which carry the fix for the HTTP/2 advisory GO-2026-7052. Go 1.27.4 and `x/net` v0.63.0 are affected.
+
 ### Fixed
 
 - **On Kubernetes, the NetworkPolicy canary of a confinement class pinned to a RuntimeClass (CC2, CC3) now runs at 250m CPU and 256 MiB, requests equal to limits, instead of the general canary's 50m and 32 MiB.** A runtime that sizes its VM from the pod's limits, such as AKS Pod Sandboxing's `kata-vm-isolation`, could not create a sandbox that small, so from 0.11.2 the canary never started there and withdrew CC3 at every check, and with it every run whose CC2 floor only CC3 met. When a canary pod does not start, the reason now quotes the cluster's `FailedCreatePodSandBox` message for it, and a class canary pod whose sandbox the cluster keeps failing to create for a minute ends its check then instead of waiting out the 5 minutes. A class is still offered only once its canary proves NetworkPolicy enforced on its own nodes. The general canary keeps its size and its wait.
 - **A service identity's workload launch can no longer outlive the identity's suspension.** A launch that raced the suspension could start a run the suspension did not end; the run is now refused at insert, or ended by the suspension.
+- **Teams notifications: a token answer whose body ended after the caller's deadline is now a retryable timeout, not a malformed answer.**
 
 ### Documentation
 
