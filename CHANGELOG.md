@@ -44,6 +44,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - `wardyn_audit_spool_bytes` reports the size in bytes of the audit fallback spool file beside `wardyn_audit_spool_lines`.
 - **Identity controllers.** A security operator can create a service identity with `controller: true`, and its sponsor, also a security operator, mints it a `wdk_` token. The token can suspend, resume and retire other service identities, through `GET /me` and the `PATCH` and `DELETE` of `/service-identities/{name}`, and reaches nothing else. A `PATCH` may carry `suspended` only, an identity controller is never a target, a resume lifts only a suspension the same controller made, and a person who suspends the identity again takes the suspension over. The answer is a receipt, and each row carries `data.scope` `identity_control`. The flag is set at create and never changes, and it adds the additive migration `0600_service_identity_controller`. A replica older than this release refuses every `wdk_` token: mint a controller's token only once every replica is upgraded, and retire or suspend every controller before a rollback. See [identity controllers](docs/operations/api-tokens.md#identity-controllers).
 
+### Security
+
+- Wardyn's binaries, in its downloads and its container images, now build with Go 1.27.5 and `golang.org/x/net` v0.64.0, which carry the fix for the HTTP/2 advisory GO-2026-7052. Go 1.27.4 and `x/net` v0.63.0 are affected.
+
 ### Changed
 
 - The console labels the default Local MCP servers choice "Enforced (default)" instead of "On (default)". The stored value is still `on`.
@@ -65,6 +69,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
+- **Teams notifications: a token answer whose body ended after the caller's deadline is now a retryable timeout, not a malformed answer.**
 - **Handing a service identity to a new sponsor now ends its running runs, as a suspend does.** Before, a run started under the old sponsor kept getting gateway and identity tokens under the new one. A run that started before the hand-over is also refused those tokens, and so is any run of a suspended service identity.
 - The inbound rate limit no longer resets for every run and caller once it tracks more than 1024 of either. Past that it drops only those whose limit has refilled, so one that has used its limit up stays limited. If more than 1024 are spent at once, it drops the one closest to refilled.
 - A desktop app declared under another name (`kind: desktop`) now gets the take-over and the needs-you desktop entry when the run's data-out rule allows it (the app named `novnc` always does), and the Policies screen marks it as a desktop (#3397).
