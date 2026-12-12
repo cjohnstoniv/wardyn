@@ -6,6 +6,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 
@@ -49,6 +50,10 @@ type TargetFacts struct {
 	ExecLessClasses []types.ConfinementClass
 	// ExecOutputUncaptured: the target cannot capture an exec's output (Capabilities.ExecOutputUncaptured).
 	ExecOutputUncaptured bool
+	// Freeze is, per class, whether this server can freeze a run on the target: the verified freeze of an executor of
+	// this deployment whose substrate is a runner.Freezer. Nil for a registered runner, whose substrate never is one
+	// (the server answers runner.ErrFreezeUnsupported whatever the runner's own docker could do).
+	Freeze map[types.ConfinementClass]bool
 	// GPU is, per class, the GPU kinds the target hands a run (substrate.ClassSupport.GPU of one executor of this
 	// deployment); nil for a registered runner, which advertises none.
 	GPU map[types.ConfinementClass][]types.GPUKind
@@ -109,4 +114,13 @@ func ExecLessOf(resolved map[types.ConfinementClass]string) []types.ConfinementC
 	}
 	slices.Sort(out)
 	return out
+}
+
+// FreezeOf is the freeze map a target advertises: class's verified freeze when its substrate can freeze at all
+// (runner.Freezer), else none.
+func FreezeOf(substrate any, verified map[types.ConfinementClass]bool) map[types.ConfinementClass]bool {
+	if _, ok := substrate.(Freezer); !ok {
+		return nil
+	}
+	return maps.Clone(verified)
 }

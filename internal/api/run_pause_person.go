@@ -117,7 +117,7 @@ func (s *Server) pausePerson(ctx context.Context, run types.AgentRun, actorType 
 	case run.PausedReason.Kind() == types.PauseStop:
 		return pauseReceipt{}, pauseRefused(http.StatusConflict, reasonRunPauseAlreadyStopped, "The run is already paused with its agent stopped.")
 	}
-	if !stop && (run.PausedAt != nil || s.classFreezable(ctx, run.ConfinementClass)) {
+	if !stop && (run.PausedAt != nil || s.runFreezable(ctx, run)) {
 		rec, err := s.pauseFreeze(ctx, sp, run, actorType, principal)
 		if !errors.Is(err, runner.ErrFreezeUnsupported) {
 			return rec, err
@@ -129,14 +129,33 @@ func (s *Server) pausePerson(ctx context.Context, run types.AgentRun, actorType 
 	return s.pauseStop(ctx, run, actorType, principal, string(types.PauseManual))
 }
 
-// classFreezable is the sweep's check: the runner verified a freeze of class (Capabilities.Freeze). A capability read
-// that fails is not freezable.
-func (s *Server) classFreezable(ctx context.Context, class types.ConfinementClass) bool {
+// runFreezable is the pause's check for run: the freeze of the target the run is on, verified for the class it is
+// recorded at. A capability read that fails is not freezable.
+func (s *Server) runFreezable(ctx context.Context, run types.AgentRun) bool {
 	if _, ok := s.cfg.Runner.(runner.Freezer); !ok {
 		return false
 	}
+	if freeze, remote := s.targetFreeze(ctx, run); remote {
+		return freeze[run.ConfinementClass]
+	}
 	caps, err := s.cfg.Runner.Capabilities(ctx)
-	return err == nil && caps.Freeze[class]
+	return err == nil && caps.Freeze[run.ConfinementClass]
+}
+
+// targetFreeze is the freeze map of the target run's row names when that is not the deployment's own runtime: a
+// registered runner's or a pool's executor's. The deployment's map is another target's, so a run placed elsewhere never
+// reads it (a registered runner's substrate cannot freeze: its facts carry none, and nothing is frozen there). remote
+// is false when the row names neither, and the deployment's own map is the one to read.
+func (s *Server) targetFreeze(ctx context.Context, run types.AgentRun) (freeze map[types.ConfinementClass]bool, remote bool) {
+	switch {
+	case run.RunnerID != nil:
+		facts, _ := s.runnerFacts(*run.RunnerID)
+		return facts.Freeze, true
+	case run.RunnerPoolExecutor != "":
+		facts, _ := s.executorFacts(ctx, run.RunnerPoolExecutor)
+		return facts.Freeze, true
+	}
+	return nil, false
 }
 
 // pauseFreeze is a person's freeze of run: a run the sweep already froze is converted to the person's pause with no

@@ -377,7 +377,7 @@ func (s *Server) executorFacts(ctx context.Context, executor string) (runner.Tar
 		return runner.TargetFacts{ProbeErr: err}, false
 	}
 	_, keeps := s.cfg.Runner.(runner.SandboxEnder)
-	return runner.TargetFacts{Classes: caps.ConfinementClasses, EphemeralDiskEnforcement: caps.EphemeralDiskEnforcement,
+	return runner.TargetFacts{Classes: caps.ConfinementClasses, EphemeralDiskEnforcement: caps.EphemeralDiskEnforcement, Freeze: runner.FreezeOf(s.cfg.Runner, caps.Freeze),
 		KeepsEnded: keeps, UserDrives: caps.UserDrives, Records: caps.SessionRecording, ExecOutputUncaptured: caps.ExecOutputUncaptured,
 		RecordingOnly: caps.SessionRecording && caps.RecordingOnly, StagesInputs: runner.SubstrateStagesInputs(executor),
 		ExecLessClasses: runner.ExecLessOf(caps.Resolved)}, true
