@@ -1616,6 +1616,28 @@ func TestProbeFailureDetail_WaitsForALateRunCompleteEvent(t *testing.T) {
 	}
 }
 
+// TestProbeFailureDetail_LaunchFailureRowKeepsTheLaunchReason: a launch failure now also writes a run.complete row
+// that says exec_started:false and carries no reason (failedRunEffects). It is not the run.complete that decides the
+// verdict: the first failed launch event, worded with the run's hint, still names the cause.
+func TestProbeFailureDetail_LaunchFailureRowKeepsTheLaunchReason(t *testing.T) {
+	runID := uuid.New()
+	ps := newProbeStore(types.SiteConfig{})
+	ps.events = []types.AuditEvent{
+		{RunID: &runID, Action: "run.create", Outcome: "failure", Data: mustJSON(map[string]any{"error": "docker: pull: not found"})},
+		{RunID: &runID, Action: "run.complete", Outcome: "failure", Data: mustJSON(map[string]any{"exec_started": false, "state": "FAILED"})},
+	}
+	ps.runs[runID] = types.AgentRun{ID: runID, State: types.RunFailed, FailureHint: "the sandbox could not be created: docker: pull: not found"}
+	srv := New(baseTestConfig(newHarness(t), ps))
+
+	res := srv.probeFailureDetail(context.Background(), runID, 0)
+	if !res.neverRan {
+		t.Fatal("neverRan = false, want true: the run failed at launch")
+	}
+	if want := "run.create: the sandbox could not be created: docker: pull: not found"; res.incompleteReason != want {
+		t.Errorf("incompleteReason = %q, want %q (the launch event with the run's hint, not the bare run.complete row)", res.incompleteReason, want)
+	}
+}
+
 // TestProbeFailureDetail_DoesNotWaitOnALaunchFailure: a run whose row
 // carries a FailureHint died at launch and will never get a run.complete --
 // no re-read delay.

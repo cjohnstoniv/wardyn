@@ -38,7 +38,7 @@ func (s *Server) byoiExecLessRefused(ctx context.Context, run types.AgentRun, re
 				"would consume the sandbox's only process, guaranteeing the task exec that follows it fails",
 		})))
 	s.stopSandboxOrAudit(ctx, run.ID, ref, "run.selftest")
-	s.failAndRevoke(ctx, run.ID, types.RunRunning,
+	s.failAndRevokeNeverStarted(ctx, run.ID, types.RunRunning,
 		"BYOI images are not supported on this exec-less (krun) runtime")
 	return true
 }

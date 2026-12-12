@@ -167,8 +167,9 @@ var reasonBudget = 5 * time.Second
 // or has no exit of its own, ends it at once, and an absent row or an unreadable trail is read again every poll until
 // the window ends. The run itself is read again with each poll, because the server commits FAILED before it stamps the
 // hint, and a late exit_code or hint ends the wait as soon as it is seen; a hint on the snapshot given in ends it before
-// any such read. That includes a create or dispatch failure,
-// which writes no row: nothing on the run proves its agent never started, so it waits the window and then exits 1. The
+// any such read. A create or dispatch failure of a current server writes the row that says exec_started:false, which
+// ends the wait at once; one an older server wrote has no row, and nothing on the run proves its agent never started, so
+// it waits the window and then exits 1. The
 // one other end is a run whose own hint says the agent started and its tracking was lost (trackingLostHint): the server
 // stopped it with no watcher, so no row will come. A read the window cut short says what the last completed read said.
 // No server version decides this: a run ended by an older writer has no exit_code whatever the responding server is.

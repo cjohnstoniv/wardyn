@@ -105,7 +105,7 @@ func (s *Server) failRunInputStage(ctx context.Context, run types.AgentRun, ref 
 	}
 	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.input.stage", run.ID.String(), "failure", mustJSON(data)))
 	s.stopSandboxOrAudit(ctx, run.ID, ref, "run.input.stage")
-	s.failAndRevoke(ctx, run.ID, from, sentence)
+	s.failAndRevokeNeverStarted(ctx, run.ID, from, sentence)
 	return false
 }
 

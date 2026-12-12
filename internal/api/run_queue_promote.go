@@ -510,7 +510,7 @@ func (s *Server) failStaleStart(ctx context.Context, qs queueStore, runID uuid.U
 	}
 	s.runStateMoved(runID, types.RunPending, types.RunFailed, applied)
 	if applied {
-		s.failedRunEffects(ctx, runID, types.RunPending, queueStartLostHint)
+		s.failedRunEffects(ctx, runID, types.RunPending, queueStartLostHint, true)
 	}
 	return applied, nil
 }

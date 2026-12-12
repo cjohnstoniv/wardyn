@@ -15,7 +15,7 @@ import (
 )
 
 // probeRunHints reads a probe run's failure hint, split by whose it is. A launch failure's hint (hint) is
-// the reason of the first failed launch event and means no run.complete is coming. A never-started agent exec's
+// the reason of the first failed launch event and means no run.complete with a reason is coming. A never-started agent exec's
 // (execNeverStartedHint) is the reason of the run.complete row that is still coming or already there, so the
 // settle loop must not skip its wait for that row.
 func (s *Server) probeRunHints(ctx context.Context, runID uuid.UUID) (hint, startHint string) {

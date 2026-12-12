@@ -68,7 +68,7 @@ func (s *Server) releaseHeldSeed(ctx context.Context, run types.AgentRun, ref st
 	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.exec",
 		run.ID.String(), "failure", mustJSON(fields)))
 	s.stopSandboxOrAudit(ctx, run.ID, ref, "run.exec")
-	s.failAndRevoke(ctx, run.ID, types.RunRunning, hint)
+	s.failAndRevokeNeverStarted(ctx, run.ID, types.RunRunning, hint)
 	return false
 }
 
