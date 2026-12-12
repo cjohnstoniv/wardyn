@@ -54,7 +54,7 @@ const (
 	adGate       = "wardyn.dev/adopt"
 	adTicketKey  = "wardyn.dev/run-ticket"
 	adHoldGate   = "conformance.wardyn.dev/hold" // a second gate, so a pod stays unscheduled after the adoption gate is gone
-	adPrefix     = "wardyn"                      // the chart's fullname for release "wardyn", which ci.yml renders the policies with
+	adPrefix     = "wardyn-wardyn"               // the chart's <namespace>-<fullname> for release "wardyn" in namespace "wardyn", which ci.yml renders the policies with
 	adPSSLabel   = "pod-security.kubernetes.io/enforce"
 	adAllowed    = "allowed.example"
 	adDenied     = "denied.example"

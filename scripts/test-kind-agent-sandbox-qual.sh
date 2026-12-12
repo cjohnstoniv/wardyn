@@ -623,7 +623,7 @@ passed y "a failed build's tag is not removed; the two built tags are"
 
 # (z) the chart renders two policies, not four: FAIL naming the missing ones
 run_case z "vap-two"
-want_rc 1 "(z)"; result_has 'ValidatingAdmissionPolicy row named <release>-keep-service' "(z)"
+want_rc 1 "(z)"; result_has 'ValidatingAdmissionPolicy row named <namespace>-<fullname>-keep-service' "(z)"
 passed z "two of the four policies created: FAIL naming the missing policy"
 
 # (aa) the chart render happens before anything is made, so a refused render costs nothing
@@ -692,7 +692,7 @@ bundle_formats() { # <bundle> <sha> <tree>
   done
   for want in sandbox-pod-gate sandbox-pod-ungate keep-service keep-endpoints; do
     awk -F'\t' -v p="${want}" '$1 == "ValidatingAdmissionPolicy" && ($3 == p || (length($3) > length(p) && substr($3, length($3) - length(p)) == "-" p)) { f = 1 } END { exit !f }' <<<"${rows}" \
-      || m "created.tsv has no ValidatingAdmissionPolicy row named <release>-${want}"
+      || m "created.tsv has no ValidatingAdmissionPolicy row named <namespace>-<fullname>-${want}"
   done
   f="${b}/versions"
   got="$(awk 'NR == 1 { print $2 }' "${f}/kind-version.txt" 2>/dev/null)"; [[ -n "${got}" ]] || m "versions/kind-version.txt has no kind version"

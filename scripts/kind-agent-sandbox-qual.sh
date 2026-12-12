@@ -963,10 +963,10 @@ done
 for want in "RuntimeClass.*wardyn-qual-gvisor" "RuntimeClass.*wardyn-qual-kata" "Namespace.*${NS}"; do
   grep -qE "${want}" "${BUNDLE}/created.tsv" || add_fail "created.tsv has no row for ${want}"
 done
-# The chart's two policy templates render four policies, named <helm fullname>-<suffix>; each must be a created row.
+# The chart's two policy templates render four policies, named <namespace>-<fullname>-<suffix>; each must be a created row.
 for pol in sandbox-pod-gate sandbox-pod-ungate keep-service keep-endpoints; do
   awk -F'\t' -v p="${pol}" '$1 == "ValidatingAdmissionPolicy" && length($3) > length(p) && substr($3, length($3) - length(p)) == "-" p { f = 1 } END { exit !f }' "${BUNDLE}/created.tsv" \
-    || add_fail "created.tsv has no ValidatingAdmissionPolicy row named <release>-${pol}"
+    || add_fail "created.tsv has no ValidatingAdmissionPolicy row named <namespace>-<fullname>-${pol}"
 done
 # The head must be the one step 4 saw (the evidence is for this commit).
 if [[ "$(git rev-parse HEAD)" != "${SHA}" || "$(git rev-parse 'HEAD^{tree}')" != "${TREE}" || -n "$(git status --porcelain)" ]]; then

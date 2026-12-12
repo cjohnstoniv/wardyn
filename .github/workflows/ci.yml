@@ -1963,7 +1963,7 @@ jobs:
             --show-only templates/pod-adoption-policy.yaml > "$RUNNER_TEMP/agent-sandbox-policy.yaml"
           grep -F "system:serviceaccount:wardyn:wardynd" "$RUNNER_TEMP/agent-sandbox-policy.yaml"
           # The four adopted-pod policies and their bindings, bound to the governed test namespace.
-          [ "$(grep -c '^  name: wardyn-adoption-' "$RUNNER_TEMP/agent-sandbox-policy.yaml")" = 8 ]
+          [ "$(grep -c '^  name: wardyn-wardyn-adoption-' "$RUNNER_TEMP/agent-sandbox-policy.yaml")" = 8 ]
           grep -F "wardyn-governed-test" "$RUNNER_TEMP/agent-sandbox-policy.yaml"
           grep -F "system:serviceaccount:agent-sandbox-system:agent-sandbox-controller" "$RUNNER_TEMP/agent-sandbox-policy.yaml"
           kubectl apply -f "$RUNNER_TEMP/agent-sandbox-policy.yaml"
