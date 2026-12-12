@@ -130,6 +130,7 @@ func (s *Server) putServiceGrantRecordLocked(ctx context.Context, st secretstore
 var (
 	errServiceGrantNoRecord      = errors.New("no usable service grant secret record")
 	errServiceGrantNothingStaged = errors.New("no staged service grant secret")
+	errServiceGrantAuthMismatch  = errors.New("the stored service grant key is not the credential the grant's client_auth names")
 )
 
 // editServiceGrantRecord reads the record, applies edit and stores the result whole, all under the name's lock,

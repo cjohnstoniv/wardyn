@@ -10,10 +10,14 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
+	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/clientassertion"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -334,6 +338,9 @@ func TestServiceGrantKeyRoute_AnOlderPeerRefusesTheWrite(t *testing.T) {
 	if w.Code != http.StatusServiceUnavailable || svcBody(t, w)["reason"] != reasonServiceGrantKeyPeerTooOld {
 		t.Fatalf("POST key = %d %s, want 503 %s", w.Code, w.Body.String(), reasonServiceGrantKeyPeerTooOld)
 	}
+	if got := w.Header().Get("Retry-After"); got != "60" {
+		t.Errorf("Retry-After = %q, want 60", got)
+	}
 	if f.sec.has(f.secretName()) {
 		t.Error("a refused key write wrote a record")
 	}
@@ -366,5 +373,76 @@ func TestServiceGrantKeyRoute_DeleteAndRemovalDropAKeyRecord(t *testing.T) {
 	g.mustServe(http.MethodDelete, "/model-providers/"+g.provider().ID+"/service-grant", nil, http.StatusNoContent)
 	if g.sec.has(g.secretName()) {
 		t.Error("the key record survived the grant's removal")
+	}
+}
+
+// The 201 answer is the key's public half: no private key in the body, for a current or a staged key.
+func TestServiceGrantKeyRoute_AnswerHoldsNoPrivateKey(t *testing.T) {
+	f := svcKeyRouteFix(t)
+	for _, stage := range []bool{false, true} {
+		w := f.serve(http.MethodPost, f.keyPath(), f.keyBody(clientassertion.AlgRS256, stage, nil))
+		if w.Code != http.StatusCreated {
+			t.Fatalf("POST key (stage %v) = %d %s, want 201", stage, w.Code, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), "PRIVATE KEY") {
+			t.Errorf("the 201 answer (stage %v) carries the private key", stage)
+		}
+	}
+}
+
+// Only a super admin reaches the key route: a member and a security admin are refused before the handler, and the
+// same request from an admin is served.
+func TestServiceGrantKeyRoute_OperatorOnly(t *testing.T) {
+	f := svcKeyRouteFix(t)
+	r := chi.NewRouter()
+	f.srv.mountServiceGrantRoutes(r.With(f.srv.requireOperator))
+	post := func(role string) int {
+		b, _ := json.Marshal(f.keyBody(clientassertion.AlgRS256, false, nil))
+		req := httptest.NewRequest(http.MethodPost, f.keyPath(), strings.NewReader(string(b)))
+		req = req.WithContext(withHumanIdentity(req.Context(), "sub-"+role, role+"@corp.example", role, types.UserTypeStandard, nil, false))
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w.Code
+	}
+	for _, role := range []string{oidc.RoleUser, oidc.RoleSecurityAdmin} {
+		if code := post(role); code != http.StatusForbidden {
+			t.Errorf("POST key as %s = %d, want 403", role, code)
+		}
+	}
+	if f.sec.has(f.secretName()) {
+		t.Fatal("a refused caller stored a key")
+	}
+	if code := post(oidc.RoleAdmin); code != http.StatusCreated {
+		t.Errorf("POST key as an admin = %d, want 201", code)
+	}
+}
+
+// Once the grant no longer authenticates with a key, promoting or discarding a staged key is refused and leaves the
+// record as it was; with private_key_jwt back, the same call goes through.
+func TestServiceGrantKeyRoute_SettleRefusedAfterClientAuthChanged(t *testing.T) {
+	setAuth := func(f *svcFix, auth string) {
+		f.setRow(func(p *types.ModelProvider) {
+			g := *p.OIDC.ServiceGrant
+			g.ClientAuth = auth
+			o := *p.OIDC
+			o.ServiceGrant = &g
+			p.OIDC = &o
+		})
+	}
+	for _, c := range []struct{ name, method, path string }{{"promote", http.MethodPost, "/promote"}, {"discard", http.MethodDelete, "/staged"}} {
+		f := svcKeyRouteFix(t)
+		f.postKey(clientassertion.AlgRS256, false, nil)
+		second := f.postKey(clientassertion.AlgRS256, true, nil)
+		before, _ := f.storedRecord()
+		setAuth(f, types.ServiceGrantClientAuthBasic)
+		w := f.serve(c.method, f.secretPath()+c.path, nil)
+		if w.Code != http.StatusConflict || svcBody(t, w)["reason"] != reasonServiceGrantClientAuthMismatch {
+			t.Fatalf("%s with client_secret_basic = %d %s, want 409 %s", c.name, w.Code, w.Body.String(), reasonServiceGrantClientAuthMismatch)
+		}
+		if after, _ := f.storedRecord(); after != before || after.StagedKeyID != second.KeyID {
+			t.Errorf("%s: the refused call changed the record: %+v", c.name, after)
+		}
+		setAuth(f, types.ServiceGrantClientAuthPrivateKeyJWT)
+		f.mustServe(c.method, f.secretPath()+c.path, nil, http.StatusNoContent)
 	}
 }
