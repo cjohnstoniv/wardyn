@@ -418,22 +418,9 @@ func (s PG) CreateExchangedToken(ctx context.Context, trust types.InboundTrust, 
 	if !si.Usable() {
 		return types.APIToken{}, ErrServiceIdentityInactive
 	}
-	// The token is made under the sponsorship the row names, the trust's authority. A row that names none stands for
-	// the identity's sponsor. That sponsorship is read again, after the lock and as its own statement, so a removal
-	// that committed while this exchange waited refuses it.
-	sponsor, sponsorSince := t.Sponsor, time.Time{}
-	if sponsor == "" {
-		sponsor = si.Sponsor
-		sponsorSince, _ = si.SponsorshipOf(si.Sponsor)
-	} else if t.SponsorSince != nil {
-		sponsorSince = *t.SponsorSince
-	}
-	held, err := holdsServiceSponsorshipQ(ctx, tx, trust.ServiceIdentity, sponsor, sponsorSince)
+	sponsor, sponsorSince, err := exchangeSponsorship(ctx, tx, si, t)
 	if err != nil {
 		return types.APIToken{}, err
-	}
-	if !held {
-		return types.APIToken{}, ErrServiceIdentityInactive
 	}
 	t.Sponsor, t.SponsorSince = sponsor, &sponsorSince
 	// No row: the trust was deleted, or its identity's sponsor changed, since the API matched it.
@@ -474,19 +461,8 @@ func (s PG) CreateExchangedToken(ctx context.Context, trust types.InboundTrust, 
 		return types.APIToken{}, fmt.Errorf("store: prune exchanged tokens: %w", err)
 	}
 	if replay != nil {
-		// The API accepts a provider token on its own clock with no leeway, so a row expired an hour ago can never
-		// match a token it would still accept. Pruned by the database's clock, 100 at a time, skipping rows another
-		// exchange's prune holds so concurrent exchanges never wait on each other.
-		if _, err = tx.Exec(ctx, `DELETE FROM inbound_exchange_replays WHERE subject_sha256 IN (SELECT subject_sha256 FROM inbound_exchange_replays WHERE expires_at < now() - interval '1 hour' ORDER BY expires_at LIMIT 100 FOR UPDATE SKIP LOCKED)`); err != nil {
-			return types.APIToken{}, fmt.Errorf("store: prune exchange replays: %w", err)
-		}
-		tag, rerr := tx.Exec(ctx, `INSERT INTO inbound_exchange_replays (subject_sha256, expires_at) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-			replay.SubjectSHA256, replay.ExpiresAt)
-		if rerr != nil {
-			return types.APIToken{}, fmt.Errorf("store: record exchange replay: %w", rerr)
-		}
-		if tag.RowsAffected() == 0 {
-			return types.APIToken{}, ErrInboundTokenReplayed
+		if err = recordExchangeReplay(ctx, tx, *replay); err != nil {
+			return types.APIToken{}, err
 		}
 	}
 	// The API never puts WithAdmissionCap on this context, so insertAPIToken's own cap check does nothing here.
@@ -506,6 +482,46 @@ func (s PG) CreateExchangedToken(ctx context.Context, trust types.InboundTrust, 
 		return types.APIToken{}, fmt.Errorf("store: commit exchanged token: %w", err)
 	}
 	return out, nil
+}
+
+// exchangeSponsorship is the sponsorship an exchanged token is made under: the one the row names, the trust's
+// authority, and a row that names none stands for the identity's sponsor. It is read again, after the identity's
+// lock and as its own statement, so a removal that committed while the exchange waited refuses it.
+func exchangeSponsorship(ctx context.Context, tx Querier, si types.ServiceIdentity, t types.APIToken) (string, time.Time, error) {
+	sponsor, since := t.Sponsor, time.Time{}
+	if sponsor == "" {
+		sponsor = si.Sponsor
+		since, _ = si.SponsorshipOf(si.Sponsor)
+	} else if t.SponsorSince != nil {
+		since = *t.SponsorSince
+	}
+	held, err := holdsServiceSponsorshipQ(ctx, tx, si.Name, sponsor, since)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if !held {
+		return "", time.Time{}, ErrServiceIdentityInactive
+	}
+	return sponsor, since, nil
+}
+
+// recordExchangeReplay stores an api_runs exchange's provider token single-use record, ErrInboundTokenReplayed when
+// it is already there. The API accepts a provider token on its own clock with no leeway, so a row expired an hour ago
+// can never match a token it would still accept. Pruned by the database's clock, 100 at a time, skipping rows another
+// exchange's prune holds so concurrent exchanges never wait on each other.
+func recordExchangeReplay(ctx context.Context, tx Querier, replay ExchangeReplay) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM inbound_exchange_replays WHERE subject_sha256 IN (SELECT subject_sha256 FROM inbound_exchange_replays WHERE expires_at < now() - interval '1 hour' ORDER BY expires_at LIMIT 100 FOR UPDATE SKIP LOCKED)`); err != nil {
+		return fmt.Errorf("store: prune exchange replays: %w", err)
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO inbound_exchange_replays (subject_sha256, expires_at) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+		replay.SubjectSHA256, replay.ExpiresAt)
+	if err != nil {
+		return fmt.Errorf("store: record exchange replay: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrInboundTokenReplayed
+	}
+	return nil
 }
 
 // ExchangedTokenTrust is the trust an exchanged token was minted under, or ErrNotFound when the token has no link
