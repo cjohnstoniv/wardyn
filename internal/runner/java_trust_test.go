@@ -224,6 +224,7 @@ env | grep -E '^(JAVA_TOOL_OPTIONS|JDK_JAVA_OPTIONS|_JAVA_OPTIONS|CLASSPATH)=' >
 case " $* " in *" ${FAKE_HANG:-none} "*) FAKE_HANG=1;; esac
 if [ "${FAKE_HANG:-}" = 1 ]; then echo $$ > "$FAKE_LOG.pid"; exec sleep 100000; fi
 if [ -n "${FAKE_HOLD_ONCE:-}" ] && [ ! -e "$FAKE_LOG.held" ]; then : > "$FAKE_LOG.held"; sleep "$FAKE_HOLD_ONCE"; fi
+if [ -n "${FAKE_HOLD_UNTIL:-}" ] && [ ! -e "$FAKE_LOG.held" ]; then : > "$FAKE_LOG.held"; n=0; while [ ! -e "$FAKE_HOLD_UNTIL" ] && [ "$n" -lt 600 ]; do sleep 0.05; n=$((n+1)); done; fi
 ks=""; prev=""
 for a in "$@"; do if [ "$prev" = -keystore ]; then ks="$a"; fi; prev="$a"; done
 case " $* " in
@@ -899,14 +900,45 @@ func TestInstallMitmCA_OnlyIdleBuilds(t *testing.T) {
 		}
 	})
 	t.Run("two-idle-entrypoints", func(t *testing.T) {
+		// The owner's first keytool call is held until the test releases it, so the other builder has to reach its owner
+		// check while the owner is mid-build; each builder drops a marker as install_mitm_ca returns. No sleep decides
+		// the outcome, so a slow runner cannot change what is asserted.
 		h := newHarness(t)
-		h.env["FAKE_HOLD_ONCE"] = "1"
-		a, b := h.startLibBuilder(), h.startLibBuilder()
-		_, _ = a, b
-		if !h.waitState("ok run1.c ", 10*time.Second) {
+		release := filepath.Join(h.root, "release")
+		h.env["FAKE_HOLD_UNTIL"] = release
+		for _, name := range []string{"a.done", "b.done"} {
+			cmd := exec.Command("bash", "-c", h.libScript(true, ": > "+filepath.Join(h.root, name)+"\nsleep 30\n"))
+			cmd.Env = h.libEnv()
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); _ = cmd.Wait() })
+		}
+		done := func() int {
+			n := 0
+			for _, name := range []string{"a.done", "b.done"} {
+				if exists(filepath.Join(h.root, name)) {
+					n++
+				}
+			}
+			return n
+		}
+		waitFor := func(what string, ok func() bool) {
+			t.Helper()
+			for end := time.Now().Add(30 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatalf("timed out waiting for %s: state %q, done markers %d, keytool log %q", what, h.state(), done(), h.ktLog())
+				}
+			}
+		}
+		waitFor("the owner to hold its first keytool call", func() bool { return exists(h.log + ".held") })
+		waitFor("the other builder to pass its owner check", func() bool { return done() >= 1 })
+		write(t, release, "", 0o644)
+		waitFor("both builders to return", func() bool { return done() == 2 })
+		if !h.waitState("ok run1.c ", 30*time.Second) {
 			t.Fatalf("state %q", h.state())
 		}
-		time.Sleep(300 * time.Millisecond)
 		if n := len(strings.Split(strings.TrimSpace(h.ktLog()), "\n")); n != 3 {
 			t.Errorf("keytool called %d times, want one owner's three calls: %s", n, h.ktLog())
 		}
