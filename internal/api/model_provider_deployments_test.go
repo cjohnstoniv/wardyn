@@ -289,6 +289,50 @@ func TestDispatch_DeploymentsOnOneGatewayHost(t *testing.T) {
 	}
 }
 
+// No two providers of one run reach the proxy's maps under one origin: laneConflict compares the bare host, so a
+// second provider is refused whatever its port or scheme, with its own model list or not. One provider on two harnesses
+// shares one origin and one set of data.
+func TestProviderModelKeyOneOriginOneProvider(t *testing.T) {
+	endpoint := func(id, base string, models ...string) types.ModelProvider {
+		p := types.ModelProvider{ID: id, UID: "uid-" + id, Name: id, Kind: types.ModelProviderCustomEndpoint, BaseURL: base,
+			Harnesses: []types.ProviderHarness{{Harness: "claude-code", Path: "/anthropic"}, {Harness: "codex-cli", Path: "/openai"}}}
+		for _, m := range models {
+			p.Models = append(p.Models, types.ProviderModel{ID: m})
+		}
+		return p
+	}
+	lanesOf := func(t *testing.T, a, b types.ModelProvider) ([]types.RunHarness, []providerLane) {
+		pairs := []types.RunHarness{{Harness: "claude-code", ModelProviderID: a.ID}, {Harness: "codex-cli", ModelProviderID: b.ID}}
+		lanes := make([]providerLane, len(pairs))
+		for i, p := range []types.ModelProvider{a, b} {
+			k, ok := providerKeyLaneFor(p, pairs[i].Harness)
+			if !ok {
+				t.Fatalf("no key lane for %s on %s", p.ID, pairs[i].Harness)
+			}
+			lanes[i].chosen, lanes[i].key = &chosenProvider{provider: p}, k
+		}
+		return pairs, lanes
+	}
+	first := endpoint("gw-a", "https://gw.corp.example", "big-1")
+	for _, base := range []string{"https://gw.corp.example", "https://gw.corp.example:8443", "http://gw.corp.example", "https://GW.corp.example/other"} {
+		t.Run(base, func(t *testing.T) {
+			pairs, lanes := lanesOf(t, first, endpoint("gw-b", base, "small-1"))
+			if j, host := laneConflict(pairs, lanes); j != 1 || host != "gw.corp.example" {
+				t.Errorf("laneConflict = (%d, %q), want the second provider refused on gw.corp.example", j, host)
+			}
+		})
+	}
+	t.Run("one provider on two harnesses", func(t *testing.T) {
+		pairs, lanes := lanesOf(t, first, first) // the same provider on both harnesses
+		if j, _ := laneConflict(pairs, lanes); j != 0 {
+			t.Errorf("laneConflict refused one provider on two harnesses at lane %d", j)
+		}
+		if a, b := providerModelKey(lanes[0].key), providerModelKey(lanes[1].key); a != b || a != "https://gw.corp.example:443" {
+			t.Errorf("keys = %q, %q, want one shared origin", a, b)
+		}
+	})
+}
+
 // A revive and a restart build the run's new proxy from its stored config, and the map, routes and names come back.
 func TestDeploymentsSurviveTheStoredConfig(t *testing.T) {
 	const addr = "https://gw.corp.example:443"
