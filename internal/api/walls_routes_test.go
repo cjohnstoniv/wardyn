@@ -225,7 +225,7 @@ func (s wallsRoutesServiceStore) GetAPITokenByRaw(_ context.Context, raw string)
 }
 
 func (s wallsRoutesServiceStore) GetServiceIdentity(context.Context, string) (types.ServiceIdentity, error) {
-	return types.ServiceIdentity{Name: wallsRoutesServiceName, Sponsor: "sub-walls-sponsor"}, nil
+	return types.ServiceIdentity{Name: wallsRoutesServiceName, Sponsor: "sub-walls-sponsor", SponsorSince: time.Now().Add(-time.Hour)}, nil
 }
 
 // wallsRoutesServiceServer is a matrix server whose store holds wallsRoutesServiceName and a token of it, which it
