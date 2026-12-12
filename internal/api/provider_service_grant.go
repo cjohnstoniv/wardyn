@@ -107,6 +107,7 @@ type serviceGrantError struct {
 	oauthError string
 	httpStatus int
 	egress     string
+	keyID      string // the signing key of a key grant's request
 	// final marks a withdrawal observed with authority (the secret gone, or its predecessor retiring): no
 	// later read may weaken it, so settlement carries it through unchanged.
 	final     bool
@@ -134,6 +135,7 @@ type serviceGrantMinted struct {
 	expiresAt time.Time
 	scope     string
 	egress    string // proxy or direct: how the request that got it was sent
+	keyID     string // the signing key of a key grant's request
 }
 
 type serviceGrantCached struct {
@@ -632,8 +634,10 @@ func (s *Server) serviceGrantMint(ctx, tctx context.Context, p types.ModelProvid
 	if g.Audience != "" {
 		form.Set("audience", g.Audience)
 	}
-	ta := tokenAuthority{tokenURL: rec.TokenURL, clientID: rec.ClientID, clientSecret: rec.ClientSecret,
-		basicAuth: g.ClientAuth != types.ServiceGrantClientAuthPost}
+	ta, ok := serviceGrantAuthority(rec, g)
+	if !ok {
+		return serviceGrantMinted{}, svcFail(svcReasonUnbound, true) // the record's kind and client_auth disagree: nothing is sent
+	}
 	rt := s.serviceGrantTransport()
 	if tctx.Err() != nil {
 		// The record read returned after the try ended, as a wedged secret.read does: send nothing.
@@ -649,18 +653,21 @@ func (s *Server) serviceGrantMint(ctx, tctx context.Context, p types.ModelProvid
 			release() // no row took the permit over: a path that records nothing, or a panic
 		}
 	}()
+	if serr := s.signServiceGrantRequest(&ta, rec, g, p.UID); serr != nil {
+		return serviceGrantMinted{}, serr // the deferred release frees the permit
+	}
 	sent := s.cfg.Now()
 	egress := serviceGrantEgress(rt, ta.tokenURL)
 	status, out, derr := doTokenRequest(tctx, rt, ta, form)
 	tok, ferr := checkServiceTokenAnswer(projectServiceTokenAnswer(status, out, derr))
 	if ferr == nil {
-		tok.expiresAt, tok.egress = sent.Add(time.Duration(out.ExpiresIn)*time.Second), egress
+		tok.expiresAt, tok.egress, tok.keyID = sent.Add(time.Duration(out.ExpiresIn)*time.Second), egress, rec.KeyID
 		if merr := s.cfg.MaskRegistry.MergeGlobalUntil(gen, "", name+"#token", tok.expiresAt, []byte(tok.token)); merr != nil {
 			ferr = &serviceGrantError{reason: svcReasonUnavailable, sent: true, httpStatus: status}
 		}
 	}
 	if ferr != nil {
-		ferr.egress = egress
+		ferr.egress, ferr.keyID = egress, rec.KeyID
 		id := uuid.New()
 		if s.svcGrant.rowID != nil {
 			s.svcGrant.rowID(id)

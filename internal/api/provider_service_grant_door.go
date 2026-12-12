@@ -38,6 +38,9 @@ func (f *serviceGrantRefusal) write(w http.ResponseWriter) bool {
 	if f == nil {
 		return false
 	}
+	if f.reason == reasonServiceGrantKeyPeerTooOld {
+		w.Header().Set("Retry-After", "60") // the upgrade finishes on its own, as with inbound_api_runs_peer_too_old
+	}
 	writeErrorReason(w, f.status, f.reason, f.msg)
 	return true
 }
@@ -84,6 +87,11 @@ func (s *Server) planServiceGrantWrite(ctx context.Context, existing, block *typ
 	if block != nil {
 		if refusal := carryServiceGrants(existing, block, removed); refusal != nil {
 			return plan, refusal, nil
+		}
+		if addsServiceGrantKeyMethod(existing, block) {
+			if f := s.serviceGrantKeyPeerRefusal(ctx); f != nil {
+				return plan, f, nil
+			}
 		}
 	}
 	doc, err := gs.ServiceGrantDoc(ctx)
