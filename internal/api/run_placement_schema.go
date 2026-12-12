@@ -63,7 +63,7 @@ var localDispatchFields = map[reflect.Type][]string{
 	reflect.TypeFor[toolchainNeeds]():             strings.Fields("goTools jvmTools"),
 	reflect.TypeFor[userMountPosture]():           strings.Fields("Roots Sources Writable Bound"),
 	reflect.TypeFor[policyref.Contact]():          strings.Fields("Owner Email RequestURL RequestText"),
-	reflect.TypeFor[policyref.Provenance]():       strings.Fields("Layer Name Contact Locked"),
+	reflect.TypeFor[policyref.Provenance]():       strings.Fields("Layer Name Contact Locked RestrictionID"), // RestrictionID: a restriction's id, beside its name; no credential
 	reflect.TypeFor[types.ADOEntraConfig]():       strings.Fields("TenantID ClientID CapabilityCeiling DefaultProfile TokenMode PATMaxHours PATMaxDays RESTAPI RunnerResident RunnerResidentSandbox RunnerViaOrg"),
 	reflect.TypeFor[types.AgentProvider]():        strings.Fields("ID Disabled DefaultProvider DesktopSignInsOff"),
 	reflect.TypeFor[types.AgentProviders]():       strings.Fields("Agents"),

@@ -235,8 +235,8 @@ func (k knobProvenance) withLockerContacts(chain []unitLink, boundary *policyref
 // withContacts is k with each ceiling record's contact filled from ref, the
 // run's policy now (runPolicyRef): the leaf profile's contact for a profile
 // record of the same name, the site's policy_help for a deployment record, a restriction's own for
-// a restriction record (by name). The
-// map is copied; a record ref does not name keeps no contact.
+// a restriction record (by the id the record stores: a record from before ids has none, so no contact, and the id
+// is not served). The map is copied; a record ref does not name keeps no contact.
 func (k knobProvenance) withContacts(ref *policyref.Ref, help *policyref.Contact, restrictions map[string]*policyref.Contact) knobProvenance {
 	if k == nil {
 		return nil
@@ -265,10 +265,11 @@ func (k knobProvenance) withContacts(ref *policyref.Ref, help *policyref.Contact
 		case rec.Layer == policyref.LayerDeployment:
 			rec.Contact = site
 		case rec.Layer == policyref.LayerRestriction:
-			rec.Contact = restrictions[rec.Name]
+			rec.Contact = restrictions[rec.RestrictionID]
 		default:
 			rec.Contact = nil
 		}
+		rec.RestrictionID = ""
 		out[name] = rec
 	}
 	return out

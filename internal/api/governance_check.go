@@ -405,6 +405,7 @@ func contextWalls(deployment, base, c governanceCeiling, b types.Boundary, tier 
 		path = maps.Clone(base.Unit.PathProvenance)
 	}
 	for name, by := range c.restrictionKnobs {
+		by.RestrictionID = "" // the id is stored with a run's record to find its contact, never served
 		prov[name] = by
 		path[name] = by
 	}

@@ -41,7 +41,7 @@ func (s *Server) restrictionStore() (store.RestrictionStore, bool) {
 
 // restrictionProvenance is the record of a value a restriction decided.
 func restrictionProvenance(r types.Restriction) policyref.Provenance {
-	return policyref.Provenance{Layer: policyref.LayerRestriction, Name: r.Name}
+	return policyref.Provenance{Layer: policyref.LayerRestriction, Name: r.Name, RestrictionID: r.ID.String()}
 }
 
 // restrictionsFor is every restriction covering q, in name order. When q's group half cannot be
@@ -140,7 +140,8 @@ func (c governanceCeiling) restrictionRunStep(knobs knobProvenance) {
 	}
 }
 
-// restrictionContacts is the contact of each restriction by name, for the provenance read.
+// restrictionContacts is the contact of each restriction by id (the string form a provenance record stores), for the
+// provenance read. A name is not looked up: a restriction can be renamed, and a name reused.
 func (s *Server) restrictionContacts(ctx context.Context, ids []uuid.UUID) map[string]*policyref.Contact {
 	rs, ok := s.restrictionStore()
 	if !ok || len(ids) == 0 {
@@ -154,7 +155,7 @@ func (s *Server) restrictionContacts(ctx context.Context, ids []uuid.UUID) map[s
 	out := make(map[string]*policyref.Contact, len(list))
 	for _, r := range list {
 		if r.Contact != nil && !r.Contact.IsZero() {
-			out[r.Name] = r.Contact
+			out[r.ID.String()] = r.Contact
 		}
 	}
 	return out
