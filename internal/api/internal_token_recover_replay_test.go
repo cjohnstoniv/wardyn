@@ -270,6 +270,10 @@ func TestRecover_ServiceReplayReadsStandingFirst(t *testing.T) {
 			base := ruPassingStore(runID, jti)
 			base.dbNow = time.Now()
 			ruStampLands(base)
+			// The run is the service's: its standing is read from the run's creator.
+			run := base.runs[runID]
+			run.CreatedBy = svcSub
+			base.runs[runID] = run
 			st := &ruServiceStore{ruStore: base, svc: types.ServiceIdentity{Name: "nightly-bot", Sponsor: ruSub}}
 			e := newRuEnv(t, st, nil, nil)
 			expired, key := ruTokenAs(t, e.key, runID, jti, svcSub, ruSub, -2*time.Hour), identity.NewRecoveryKey()
