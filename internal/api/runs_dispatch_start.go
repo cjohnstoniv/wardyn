@@ -94,7 +94,7 @@ func (s *Server) startAgentsOrIdle(ctx context.Context, run types.AgentRun, harn
 					// The runner refused the selftest itself: its sentence says what to do (upgrade it), not the image.
 					hint = "the BYOI selftest could not run: " + refusal
 				}
-				s.failAndRevoke(ctx, run.ID, types.RunRunning, hint)
+				s.failAndRevokeNeverStarted(ctx, run.ID, types.RunRunning, hint)
 				return
 			}
 		}
@@ -112,6 +112,9 @@ func (s *Server) startAgentsOrIdle(ctx context.Context, run types.AgentRun, harn
 			s.stopSandboxOrAudit(ctx, run.ID, ref, "run.exec")
 			// Conditional: a concurrent kill may have moved RUNNING->KILLED; don't
 			// clobber it with FAILED.
+			// No never-started row: a failed Exec is not proof. A remote call that timed out or lost its link, a
+			// Kubernetes ephemeral-container update that timed out, and a Docker attach that failed after the exec
+			// was created can all follow an agent that started.
 			s.failAndRevoke(ctx, run.ID, types.RunRunning, "the agent process could not be started in the sandbox: "+xerr.Error())
 			return
 		}
@@ -230,7 +233,7 @@ func (s *Server) prepareMacOSInteractive(ctx context.Context, run types.AgentRun
 			run.ID.String(), "failure", mustJSON(map[string]any{
 				"argv": macPrepareArgv, "error": sentence, "exit_code": exit, "reason": "interactive_prepare"})))
 		s.stopSandboxOrAudit(ctx, run.ID, ref, "run.exec")
-		s.failAndRevoke(ctx, run.ID, types.RunRunning, sentence)
+		s.failAndRevokeNeverStarted(ctx, run.ID, types.RunRunning, sentence)
 		s.macWindowForgetPending(ctx, run) // a window asked for at start is asked only after a prep that succeeded
 		return false
 	}

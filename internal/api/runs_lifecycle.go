@@ -489,7 +489,23 @@ func (s *Server) finalizeRunTailOrdered(ctx context.Context, runID uuid.UUID, re
 // is never annotated with a failure it did not have. "" leaves it empty (a clean
 // FAILED-by-nonzero-exit carries its exit code instead).
 // It reports whether this transition won.
+//
+// A run failed from before RUNNING never had its agent started (dispatch moves STARTING to RUNNING before it
+// execs the agent), so the win also writes the run.complete row that says exec_started:false. A run failed from
+// RUNNING gets that row only from failAndRevokeNeverStarted: the agent may have started (its exec id could not be
+// kept, a pod's start could not be tracked), and a row that says otherwise would be false.
 func (s *Server) failAndRevoke(ctx context.Context, runID uuid.UUID, from types.RunState, hint string) bool {
+	return s.failRun(ctx, runID, from, hint, from != types.RunRunning)
+}
+
+// failAndRevokeNeverStarted is failAndRevoke for a run failed from RUNNING at a step that comes before the agent's
+// exec is called (a refused image, a failed selftest or input stage, a held start; not a failed exec call, which can follow a started agent): its
+// callers know the agent never started, so the win writes the exec_started:false row.
+func (s *Server) failAndRevokeNeverStarted(ctx context.Context, runID uuid.UUID, from types.RunState, hint string) bool {
+	return s.failRun(ctx, runID, from, hint, true)
+}
+
+func (s *Server) failRun(ctx context.Context, runID uuid.UUID, from types.RunState, hint string, neverStarted bool) bool {
 	applied, err := s.casRunStateEnding(ctx, runID, from, types.RunFailed)
 	if err != nil {
 		// "The compensator itself failed" is categorically different from
@@ -503,7 +519,7 @@ func (s *Server) failAndRevoke(ctx context.Context, runID uuid.UUID, from types.
 		return false
 	}
 	if applied {
-		s.failedRunEffects(ctx, runID, from, hint)
+		s.failedRunEffects(ctx, runID, from, hint, neverStarted)
 	}
 	return applied
 }
@@ -511,7 +527,9 @@ func (s *Server) failAndRevoke(ctx context.Context, runID uuid.UUID, from types.
 // failedRunEffects is what a won transition to FAILED owes, in order: the hint, the revoke cascade, the
 // run's approvals when it had reached RUNNING, and its output. failAndRevoke and the queue's failStaleStart
 // call it only after their own transition won, so a run another writer ended is never handled twice.
-func (s *Server) failedRunEffects(ctx context.Context, runID uuid.UUID, from types.RunState, hint string) {
+// neverStarted is the caller's proof that the agent was never started: the run.complete row that says so is
+// written right after the hint, which a reader of that row finds already stamped.
+func (s *Server) failedRunEffects(ctx context.Context, runID uuid.UUID, from types.RunState, hint string, neverStarted bool) {
 	// The cascade is conditional on `from`, and the condition is load-bearing.
 	// from == RUNNING: CASCADE. runs_dispatch.go fails a run with from=RunRunning
 	// after the STARTING->RUNNING CAS (exec-less BYOI refusal, failed
@@ -529,6 +547,10 @@ func (s *Server) failedRunEffects(ctx context.Context, runID uuid.UUID, from typ
 			slog.WarnContext(ctx, "wardynd: could not persist run failure hint",
 				slog.String("run_id", runID.String()), slog.Any("err", herr))
 		}
+	}
+	if neverStarted {
+		s.recordAudit(ctx, s.auditEvent(&runID, types.ActorSystem, "wardynd", "run.complete",
+			runID.String(), "failure", mustJSON(map[string]any{"exec_started": false, "state": types.RunFailed})))
 	}
 	s.revokeRunCascade(ctx, runID)
 	if from == types.RunRunning {

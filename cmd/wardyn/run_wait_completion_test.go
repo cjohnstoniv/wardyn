@@ -299,6 +299,7 @@ func TestRunCmd_WaitClassifiesTheCompletionEvidence(t *testing.T) {
 		atOnce   bool   // ends at the first read, however long the window
 	}{
 		{"the agent never started", completionRow(`{"exec_started":false,"error":"the exec never started"}`), 1, "the agent never started", true},
+		{"a launch failure's own row", completionRow(`{"exec_started":false,"state":"FAILED"}`), 1, "the agent never started", true},
 		{"a row with no exit", completionRow(`{"state":"FAILED"}`), 1, "no agent exit code recorded;", true},
 		{"a driver's negative stand-in", completionRow(`{"exit_code":-1,"state":"FAILED"}`), 1, "no agent exit code recorded;", true},
 		{"a lost kernel policy", completionRow(`{"exit_code":99,"state":"FAILED","reason":"kernel_enforce_lost"}`), 1, "no agent exit code recorded;", true},
@@ -378,9 +379,9 @@ func TestRunCmd_WaitReadsTheRunsOwnExitCode(t *testing.T) {
 	}
 }
 
-// A create or dispatch failure writes no run.complete row and nothing on the run proves its agent never started, so it
-// waits the bounded window whatever its record shows, then exits 1 naming the missing row; it never says the agent never
-// started. A legacy-shaped run, with an empty exec id and a real exit that lands later, reports that code.
+// A create or dispatch failure from a server that predates the exec_started:false row writes no run.complete row and
+// nothing on the run proves its agent never started, so it waits the bounded window whatever its record shows, then
+// exits 1 naming the missing row; it never says the agent never started. A legacy-shaped run, with an empty exec id and a real exit that lands later, reports that code.
 func TestRunCmd_WaitDoesNotJudgeTheAgentFromTheRunRecord(t *testing.T) {
 	setWaitPollInterval(t, time.Millisecond)
 	completionWait = 300 * time.Millisecond

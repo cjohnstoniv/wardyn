@@ -327,7 +327,7 @@ func (s *Server) probeFailureDetail(ctx context.Context, runID uuid.UUID, elapse
 	// finalizeRunTail after it (runs_lifecycle.go), so a poll that just saw
 	// the terminal state can read a trail with no run.complete AND no failure
 	// event yet. Re-read briefly before concluding anything -- unless the run
-	// row says it died at launch (a launch failure never gets a run.complete).
+	// row says it died at launch (a launch failure's run.complete row, written with the hint, says no more than the hint).
 	// A launch failure is recognised by the ROW, not the trail: failAndRevoke
 	// stamps FailureHint on every create/dispatch failure, whereas a trail can
 	// carry NON-fatal failure events (a proxy resolve, a lost sandbox ref)
@@ -389,9 +389,16 @@ func (s *Server) probeFailureDetail(ctx context.Context, runID uuid.UUID, elapse
 			// though the event's own action is run.complete.
 			var es struct {
 				ExecStarted *bool `json:"exec_started"`
+				Error       any   `json:"error"`
 			}
 			_ = json.Unmarshal(ev.Data, &es)
 			res.neverRan = es.ExecStarted != nil && !*es.ExecStarted
+			if res.neverRan && es.Error == nil {
+				// A launch failure writes this row too (failedRunEffects), with no reason of its own: it adds
+				// nothing to the launch events read here, which still name the cause as they did before it.
+				res.neverRan = false
+				continue
+			}
 			if res.neverRan {
 				res.incompleteReason = probeFailureReason(ev, startHint)
 			} else {
