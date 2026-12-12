@@ -186,11 +186,18 @@ func (s *Server) handleRemoveServiceSponsor(w http.ResponseWriter, r *http.Reque
 		s.holdServiceSponsorRemove(w, r, name, person)
 		return
 	}
-	var removal store.ServiceSponsorRemoval
-	err := s.writeGovernance(ctx, func(q store.Querier) (err error) {
-		removal, err = store.RemoveServiceIdentitySponsorQ(ctx, q, name, person, "")
-		return err
-	})
+	removal, err := s.removeServiceSponsorNow(ctx, name, person, mode)
+	if errors.Is(err, errHoldForApproval) {
+		// The cap was turned on after the mode was chosen: choose again, as for a capped identity.
+		if mode, ok = s.governanceWriteMode(w, r); !ok {
+			return
+		}
+		if mode == govQueue {
+			s.holdServiceSponsorRemove(w, r, name, person)
+			return
+		}
+		removal, err = s.removeServiceSponsorNow(ctx, name, person, mode)
+	}
 	if writeServiceSponsorError(w, r, err) {
 		return
 	}
@@ -225,6 +232,23 @@ func (s *Server) handleRemoveServiceSponsor(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, http.StatusOK, after)
+}
+
+// removeServiceSponsorNow removes person from the identity name in one governance transaction. The mode was chosen
+// from a read made without the identity's lock, so a direct write (govDirect) that finds the sponsor cap on in the
+// locked row, with WARDYN_GOVERNANCE_SECOND_HUMAN on, rolls back with errHoldForApproval: that removal is held.
+func (s *Server) removeServiceSponsorNow(ctx context.Context, name, person string, mode govWriteMode) (store.ServiceSponsorRemoval, error) {
+	var removal store.ServiceSponsorRemoval
+	err := s.writeGovernance(ctx, func(q store.Querier) (err error) {
+		if removal, err = store.RemoveServiceIdentitySponsorQ(ctx, q, name, person, ""); err != nil {
+			return err
+		}
+		if mode == govDirect && removal.Before.SponsorCap && envEnabled(envGovernanceSecondHuman) {
+			return errHoldForApproval
+		}
+		return nil
+	})
+	return removal, err
 }
 
 // serviceSponsorRemoveData is the service_identity.sponsor.remove row's data without the runs the removal ended.

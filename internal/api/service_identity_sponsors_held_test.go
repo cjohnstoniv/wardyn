@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -419,5 +420,37 @@ func TestDirectSponsorRemovalNamesTheRemedyWhenItsRunsWereNotEnded(t *testing.T)
 	}
 	if data := e.lastData(t, "service_identity.sponsor.remove", "success"); data["runs_end_failed"] != true || data["runs_left"] == nil {
 		t.Errorf("sponsor.remove row data %v, want runs_end_failed and runs_left", data)
+	}
+}
+
+// capOnAfterFirstRead is the co-sponsor rig's store whose first read of an identity is followed by turnOn, as a
+// PATCH turning the sponsor cap on that commits between a removal's choice of a direct write and its lock.
+type capOnAfterFirstRead struct {
+	apiRunsPeers
+	once   sync.Once
+	turnOn func()
+}
+
+func (c *capOnAfterFirstRead) GetServiceIdentity(ctx context.Context, name string) (types.ServiceIdentity, error) {
+	si, err := c.PG.GetServiceIdentity(ctx, name)
+	c.once.Do(c.turnOn)
+	return si, err
+}
+
+// A removal that chose a direct write from an identity without the cap, and finds the cap on under the identity's
+// lock, rolls back and is held as the capped removal it now is.
+func TestSponsorRemovalHeldWhenTheCapTurnsOnBeforeTheLock(t *testing.T) {
+	e := newHeldSponsorEnv(t)
+	e.mustAdd(t, svcName, svcSponsor2)
+	e.on(t)
+	e.h.srv.cfg.Store = overPG(&capOnAfterFirstRead{apiRunsPeers: apiRunsPeers{PG: e.st, sessions: []store.DBClientSession{peerSession(peerCurrent)}},
+		turnOn: func() { e.capOn(t) }})
+	ch := e.held(t, e.remove(t, svcName, svcSponsor2))
+	payloadIs(t, ch, `{"remove_sponsor":"`+svcSponsor2+`"}`)
+	if got := coSponsorNames(e.stored(t, svcName)); len(got) != 1 || got[0] != svcSponsor2 {
+		t.Errorf("co-sponsors while the removal is held = %v, want %s", got, svcSponsor2)
+	}
+	if rows := e.auditRows("service_identity.sponsor.remove"); len(rows) != 0 {
+		t.Errorf("%d sponsor.remove rows for a held removal, want none", len(rows))
 	}
 }
