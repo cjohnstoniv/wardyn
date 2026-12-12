@@ -350,6 +350,25 @@ describe("NeedsYouBanner", () => {
       expect(toastError).toHaveBeenCalledWith(NEEDS_YOU.failed.openDesktop, { description: "health down" });
     });
 
+    it("reopening from the strip after a reload enters the app the held row carries, not the declared desktop app", async () => {
+      const declared = { ...vmRun, ui_apps: [{ name: "desk", port: 6080, kind: "desktop" }] } as unknown as RunDetail;
+      const held = (over: Partial<ApprovalRequest>) =>
+        request({ state: "APPROVED", decided_at: new Date().toISOString(), takeover_holder: "dev-sub", ...over });
+      // A fresh mount has no page state of its own: only the row says what the take over answered.
+      mount([held({ surface: "desktop", app: "__desktop" })], declared);
+      await userEvent.click(within(screen.getByTestId("needs-you-control")).getByRole("button", { name: NEEDS_YOU.strip.openDesktop }));
+      await waitFor(() => expect(enterUIApp).toHaveBeenCalledTimes(1));
+      expect(enterUIApp.mock.calls[0][1]).toBe("__desktop");
+      expect(api.takeOver).not.toHaveBeenCalled();
+      cleanup();
+      enterUIApp.mockClear();
+      // A row with no answer (the server could not read the run) falls back to the declared app as before.
+      mount([held({})], declared);
+      await userEvent.click(within(screen.getByTestId("needs-you-control")).getByRole("button", { name: NEEDS_YOU.strip.openDesktop }));
+      await waitFor(() => expect(enterUIApp).toHaveBeenCalledTimes(1));
+      expect(enterUIApp.mock.calls[0][1]).toBe("desk");
+    });
+
     it("opens no tab for a run whose takeover is the terminal", async () => {
       api.takeOver.mockResolvedValue({ ...request({ state: "APPROVED" }), surface: "terminal" });
       mount([request()]);

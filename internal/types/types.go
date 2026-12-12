@@ -722,6 +722,11 @@ type ApprovalRequest struct {
 	// to take over), and HandedBackAt is when they handed control back. Empty/nil on every other kind.
 	TakeoverHolder string     `json:"takeover_holder,omitempty"`
 	HandedBackAt   *time.Time `json:"handed_back_at,omitempty"`
+	// Surface and App are where the person who holds an APPROVED human_takeover row drives ("desktop" or
+	// "terminal") and the UI app a desktop means, the server's own answer as the take over gave it, projected on
+	// the list read and never stored. Empty on every other row, and when the run cannot be read.
+	Surface string `json:"surface,omitempty"`
+	App     string `json:"app,omitempty"`
 }
 
 // The layers ApprovalRequest.WallsBlockLayer names, each with the reason an approve it blocks answers.
