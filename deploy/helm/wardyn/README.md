@@ -502,15 +502,11 @@ helm install wardyn oci://ghcr.io/cjohnstoniv/charts/wardyn --version "$WARDYN_V
   - Without that prefix, `helm install wardyn -n team-a` and `helm install wardyn -n team-b` would both want the same global name,
     - and uninstalling either would take the other's RuntimeClass read permission with it (every CC2/CC3 run in the survivor then fails on a 403 nothing explains).
   - Upgrading a release installed before 0.7 renames both objects in place, which Helm handles as an ordinary create-then-prune.
-  - The admission policies and bindings (`sandbox-pod-gate`, `sandbox-pod-ungate`, `keep-service`, `keep-endpoints`) and the warm-pool PriorityClass are cluster-scoped too, and carry the namespace the same way: `<namespace>-<fullname>-<suffix>`, so `helm install wardyn -n team-a` renders `team-a-wardyn-sandbox-pod-gate`.
-    - A name that would pass 63 characters is cut and gets an 8-character hash of the namespace and release before the suffix; the suffix is always kept whole.
-    - A PriorityClass named in `k8s.warmPoolPriorityClass.name` keeps that exact name, and with `create=false` the chart renders none. With `k8s.admissionPolicies.create=false` it renders none of the four, and the platform team's own names stay theirs.
-
-> [!IMPORTANT]
-> **Upgrade note: the cluster-scoped policy and PriorityClass names changed.**
-> An upgrade from a chart that named them `<fullname>-<suffix>` renames them to `<namespace>-<fullname>-<suffix>`. Helm creates the new policies and bindings and prunes the old ones in the same revision, so the old pair enforces until the new pair exists. Nothing for you to do, but look at two things.
-> - A script or alert that selects a policy by its full name needs the new name; selecting by the suffix, or by the label `app.kubernetes.io/part-of=wardyn`, still works.
-> - The warm-pool PriorityClass is renamed too. Placeholder pods already running keep the priority they were admitted with, and still name the old class until wardynd replaces them. Until the Deployment has rolled, a placeholder the old wardynd creates under the old name is refused once Helm has pruned that class.
+  - The four admission policies and bindings (`sandbox-pod-gate`, `-ungate`, `keep-service`, `-keep-endpoints`) and the warm-pool PriorityClass are cluster-scoped too, so they are named `<namespace>-<fullname>-<suffix>`, for example `team-a-wardyn-sandbox-pod-gate`.
+    - Past 63 characters the name is cut and an 8-character hash of the namespace and release goes before the suffix.
+    - A name you set in `k8s.warmPoolPriorityClass.name` is kept as written.
+  - **Upgrade note.** Helm creates the new names and prunes the old in one revision, so the old policies enforce until the new ones exist. A script that selects a policy by its full name needs the new one; the label `app.kubernetes.io/part-of=wardyn` still selects them.
+  - Placeholder pods already running keep the old class name and their priority until wardynd replaces them. Until the Deployment has rolled, the old wardynd's placeholder creates are refused once Helm has pruned the old class.
 
 ### SPIRE identity (`spire.enabled`)
 

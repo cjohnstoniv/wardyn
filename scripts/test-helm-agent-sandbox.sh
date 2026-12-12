@@ -356,7 +356,7 @@ render -f "$ALLON" --set k8s.agentSandbox.enabled=true -n team-a >"$TMP/ns-a.out
 render -f "$ALLON" --set k8s.agentSandbox.enabled=true -n team-b >"$TMP/ns-b.out"
 [[ "$(clnames "$TMP/ns-a.out" | wc -l)" == 4 ]] || die "cluster names: team-a does not render the four names (a binding is named for its policy)"
 [[ -z "$(comm -12 <(clnames "$TMP/ns-a.out") <(clnames "$TMP/ns-b.out"))" ]] || die "cluster names: two namespaces render a policy or binding name in common"
-clnames "$TMP/ns-a.out" | grep -qx 'team-a-r-wardyn-sandbox-pod-gate' || die "cluster names: not <namespace>-<fullname>-<suffix>"
+[[ "$(clnames "$TMP/ns-a.out" | grep -cx 'team-a-r-wardyn-sandbox-pod-gate')" == 1 ]] || die "cluster names: not <namespace>-<fullname>-<suffix>"
 LONGNS=a-very-long-namespace-name-for-a-team-that-keeps-going
 render -f "$ALLON" --set k8s.agentSandbox.enabled=true -n "$LONGNS" >"$TMP/ns-long.out"
 helm template r-with-a-second-fairly-long-name "$CHART" -f "$ALLON" --set k8s.agentSandbox.enabled=true -n "$LONGNS" >"$TMP/ns-long2.out"
