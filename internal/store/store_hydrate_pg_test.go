@@ -394,7 +394,7 @@ func promoteFixture(t *testing.T, s store.PG, runID uuid.UUID, status string, ke
 	t.Helper()
 	ctx := context.Background()
 	ws, err := s.CreateWorkspace(ctx, types.Workspace{
-		ID: uuid.New(), Name: "p", Status: types.WorkspacePendingScan,
+		ID: uuid.New(), Name: "promote-" + uuid.NewString(), Status: types.WorkspacePendingScan,
 		Sources:   []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeEphemeral}},
 		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
 	})
