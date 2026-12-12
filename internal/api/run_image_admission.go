@@ -188,17 +188,24 @@ func (s *Server) checkImage(ctx context.Context, adm *types.SiteImageAdmission, 
 // checkImageAt is checkImage with coverage asked about ref and the registry about at, a pin of ref: a revive
 // re-checks the digest its create admitted, never the tag.
 func (s *Server) checkImageAt(ctx context.Context, adm *types.SiteImageAdmission, ref, at string, site bool, profile []string) (imageadmit.Verdict, *runRefusal) {
+	return s.checkImageShown(ctx, adm, ref, ref, at, site, profile)
+}
+
+// checkImageShown is checkImageAt with shown, not ref, in the refusal's sentences: a revive of a run whose image a
+// workspace may have saved names it by what it is (reviveSavedImage), since the member is not served the reference.
+// The log keeps ref.
+func (s *Server) checkImageShown(ctx context.Context, adm *types.SiteImageAdmission, ref, shown, at string, site bool, profile []string) (imageadmit.Verdict, *runRefusal) {
 	a := s.cfg.ImageAdmitter
 	if a == nil {
-		return imageadmit.Verdict{}, runError(http.StatusServiceUnavailable, reasonImageAdmissionUnavailable, fmt.Sprintf(imageAdmitterMissingMsg, ref))
+		return imageadmit.Verdict{}, runError(http.StatusServiceUnavailable, reasonImageAdmissionUnavailable, fmt.Sprintf(imageAdmitterMissingMsg, shown))
 	}
 	req, v, err := a.Require(adm, ref, site, profile)
 	switch {
 	case err != nil:
 		slog.ErrorContext(ctx, "api: image admission settings could not be compiled", slog.String("image", ref), slog.Any("err", err))
-		return imageadmit.Verdict{}, runError(http.StatusServiceUnavailable, reasonImageAdmissionUnavailable, fmt.Sprintf(imagePolicyUnusableMsg, ref))
+		return imageadmit.Verdict{}, runError(http.StatusServiceUnavailable, reasonImageAdmissionUnavailable, fmt.Sprintf(imagePolicyUnusableMsg, shown))
 	case v != nil:
-		return *v, imageAdmissionRefusal(ref, *v)
+		return *v, imageAdmissionRefusal(shown, *v)
 	}
 	req.Ref = at
 	got, err := a.Admit(ctx, req)
@@ -206,7 +213,7 @@ func (s *Server) checkImageAt(ctx context.Context, adm *types.SiteImageAdmission
 		slog.WarnContext(ctx, "api: image admission check could not be made", slog.String("image", ref), slog.String("cause", imageadmit.LogCause(err)), slog.String("registry", imageadmit.LogRegistry(err)), slog.String("detail", imageadmit.LogDetail(err)))
 		got.Reason = imageadmit.AdmissionUnavailable
 	}
-	return got, imageAdmissionRefusal(ref, got)
+	return got, imageAdmissionRefusal(shown, got)
 }
 
 func admittedImage(mode string, v imageadmit.Verdict) *types.ImageAdmissionVerdict {

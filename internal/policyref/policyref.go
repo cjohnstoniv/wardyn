@@ -132,6 +132,10 @@ type Provenance struct {
 	Name    string   `json:"name,omitempty"`
 	Contact *Contact `json:"contact,omitempty"`
 	Locked  bool     `json:"locked,omitempty"`
+	// RestrictionID is the id of the restriction a restriction record names, stored with its Name so a later read
+	// finds that restriction's contact by id, not by a name that may since have been changed or reused. It is
+	// stored with a run's policy record and not served: the policy view and the audit reads below the security tier drop it, and a record from before it has none.
+	RestrictionID string `json:"restriction_id,omitempty"`
 }
 
 // Layered is a copy of ref stamped with the layer kind its source names
