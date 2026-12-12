@@ -52,12 +52,35 @@ func reviveMark(t *testing.T, f *reviveFixture) bool {
 	return false
 }
 
+// wantReviveRefusalWithholds: the stored input cannot tell a member's named ref from a workspace's saved one, so the
+// refusal body and the denied run.revive row never carry it, only what reviveSavedImage says.
+func wantReviveRefusalWithholds(t *testing.T, f *reviveFixture, body string) {
+	t.Helper()
+	if strings.Contains(body, admitTagRef) {
+		t.Errorf("revive refusal %s names the run's stored reference %s", body, admitTagRef)
+	}
+	denied := 0
+	for _, ev := range f.audit.eventsFor(f.run.ID, "run.revive") {
+		if ev.Outcome != "denied" {
+			continue
+		}
+		denied++
+		if got := leaseAuditData(t, ev)["image"]; got != nil && got != reviveSavedImage {
+			t.Errorf("denied run.revive image = %v, want %q, not the stored reference", got, reviveSavedImage)
+		}
+	}
+	if denied == 0 {
+		t.Error("no denied run.revive row")
+	}
+}
+
 func wantReviveNotAdmitted(t *testing.T, f *reviveFixture, a *fakeAdmitter, code int, body string) {
 	t.Helper()
-	if code != http.StatusForbidden || !strings.Contains(body, reviveNotAdmitted) || !strings.Contains(body, admitTagRef) ||
+	if code != http.StatusForbidden || !strings.Contains(body, reviveNotAdmitted) || !strings.Contains(body, "Image "+reviveSavedImage+" has no digest") ||
 		!strings.Contains(body, "Start a new run to use an allowed image") {
-		t.Fatalf("revive = %d %s; want 403 %s naming the image, with the revive sentence", code, body, reviveNotAdmitted)
+		t.Fatalf("revive = %d %s; want 403 %s naming the saved image, with the revive sentence", code, body, reviveNotAdmitted)
 	}
+	wantReviveRefusalWithholds(t, f, body)
 	if r, n := a.calls(); r != 0 || n != 0 {
 		t.Errorf("admitter asked %d Require / %d Admit; a run with no recorded digest must not be checked by its tag", r, n)
 	}
@@ -162,6 +185,7 @@ func TestReviveImageAdmission_RemovedSignerRefuses(t *testing.T) {
 			if code != http.StatusForbidden || !strings.Contains(body, tc.reason) || !strings.Contains(body, "Start a new run to use an allowed image") {
 				t.Fatalf("revive = %d %s; want 403 %s with the revive sentence", code, body, tc.reason)
 			}
+			wantReviveRefusalWithholds(t, f, body)
 			f.assertReviveRefused(t, tc.reason)
 		})
 	}

@@ -480,8 +480,9 @@ func (s *hintPinStore) SetRunFailureHint(_ context.Context, _ uuid.UUID, hint st
 }
 
 // TestCreateRun_UnwrappableBaseImageHintCarriesTheBuilderError: a workspace's chosen base image that would not wrap
-// fails the run with the fixed sentence and the builder's own answer in its failure hint, what the run page and the
-// CLI show as the cause, and the server log keeps the error (serverErrorDriverTextAllowlist allows this one site).
+// fails the run with the fixed sentence and a cause that names the saved image, not its reference, in its failure
+// hint, what the run page and the CLI show, and the server log keeps the builder's error (serverErrorDriverTextAllowlist
+// allows this one site).
 func TestCreateRun_UnwrappableBaseImageHintCarriesTheBuilderError(t *testing.T) {
 	logs := captureSlog(t)
 	srv, st, _, run := pinFixture(t, nil)
@@ -498,7 +499,9 @@ func TestCreateRun_UnwrappableBaseImageHintCarriesTheBuilderError(t *testing.T) 
 	hs.wsMu.Lock()
 	hint := hs.hint
 	hs.wsMu.Unlock()
-	if want := "the run's sandbox image could not be built: pull access denied for ghcr.io/acme/base"; hint != want {
+	// The workspace's saved reference is not served to the member who launched it, so the hint names the saved image
+	// and the builder's text (which names the reference) stays in the log.
+	if want := "the run's sandbox image could not be built: " + errSavedImageWontWrap.Error(); hint != want || strings.Contains(hint, "ghcr.io/acme/base") {
 		t.Errorf("failure hint = %q, want %q", hint, want)
 	}
 	if !strings.Contains(logs.String(), "pull access denied for ghcr.io/acme/base") {

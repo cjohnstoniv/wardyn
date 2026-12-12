@@ -222,6 +222,10 @@ func (s *Server) resolveWorkspaceImage(ctx context.Context, runID uuid.UUID, pri
 	return res.Image, res.OK
 }
 
+// errSavedImageWontWrap is a failed launch's cause when the builder would not wrap a workspace's saved base image: the
+// builder's own text names the reference, which stays in the log.
+var errSavedImageWontWrap = errors.New("the workspace's saved base image would not wrap; the builder's answer is in the server log")
+
 // imageResolveOpts are what the workspace Build door asks of resolveWorkspaceImageWith beyond a
 // run launch's resolve.
 type imageResolveOpts struct {
@@ -237,6 +241,10 @@ type imageResolveOpts struct {
 	// Pinned is the ref image admission pinned the run's member image to (imagePin): a chosen base image is
 	// run as it, or wrapped FROM it, and a stored wrap serves the run only when built FROM its digest.
 	Pinned string
+	// WithholdBase says the run's member is not served the workspace's saved base image reference (an operator-owned
+	// workspace's), so the run.build rows and the returned refusal name the saved image, not the reference. The cause
+	// stays in the server log.
+	WithholdBase bool
 }
 
 // observedRef is the ref the swap compares against: what the requester saw (a refresh) or
@@ -278,6 +286,9 @@ func (s *Server) prewrappedWorkspaceImage(ctx context.Context, ref string) image
 		// The store's text stays in the log: BaseErr reaches the member's failure hint.
 		slog.ErrorContext(ctx, "wardynd: a workspace's prewrapped base image could not be read", slog.String("ref", ref), slog.Any("err", refusal.err))
 		return imageResolveResult{BaseErr: errors.New("the prewrapped base image could not be read")}
+	case refusal != nil && refusal.body.Reason == reasonPrewrappedImageNotRegistered:
+		// Not the refusal's own sentence: it names the reference, which the member who launched the workspace is not served.
+		return imageResolveResult{BaseErr: errors.New(prewrappedNotReadyMsg(workspaceSavedImage))}
 	case refusal != nil:
 		return imageResolveResult{BaseErr: errors.New(refusal.body.Error)}
 	case pw == nil:
@@ -324,6 +335,11 @@ func (s *Server) resolveWorkspaceImageWith(ctx context.Context, runID uuid.UUID,
 		return res
 	}
 	if b := primary.BaseImage; b != nil && b.Kind != "recommended" && strings.TrimSpace(b.Image) != "" {
+		// What a failed launch's run.build rows name as the base: the reference, or the saved image when the member is not served it.
+		shownBase := b.Image
+		if opts.WithholdBase {
+			shownBase = workspaceSavedImage
+		}
 		if s.cfg.ImageBuilder == nil {
 			// The workspace_id door hard-400s a base_image with no builder
 			// wired (imageBuildRefusal, run after the seed); the UI door has
@@ -334,7 +350,7 @@ func (s *Server) resolveWorkspaceImageWith(ctx context.Context, runID uuid.UUID,
 			// 0.10.x switches this to a skipped outcome. fail_closed:false keeps it from reading
 			// as why a run failed (audit.ts FAILED cause).
 			buildAudit("failure", map[string]any{
-				"source": "base_image:" + b.Kind, "base": b.Image, "skipped": true, "fail_closed": false,
+				"source": "base_image:" + b.Kind, "base": shownBase, "skipped": true, "fail_closed": false,
 				"reason": "no image builder wired; base image dropped for the convention image",
 			})
 			return fail
@@ -368,6 +384,12 @@ func (s *Server) resolveWorkspaceImageWith(ctx context.Context, runID uuid.UUID,
 		announce()
 		built, berr := s.cfg.ImageBuilder.FinalizeBase(ctx, cmp.Or(opts.Pinned, b.Image), outTag, logSink, opts.Refresh)
 		if berr != nil {
+			if opts.WithholdBase {
+				// The builder's text names the reference: the log keeps it, the row and the hint do not.
+				buildAudit("failure", map[string]any{"source": "base_image:" + b.Kind, "base": shownBase,
+					"error": auditStep(ctx, auditStepBuildRunImage, berr, slog.String("run_id", runID.String()))})
+				return imageResolveResult{BaseErr: errSavedImageWontWrap}
+			}
 			buildAudit("failure", map[string]any{"source": "base_image:" + b.Kind, "base": b.Image, "error": berr.Error()})
 			return imageResolveResult{BaseErr: berr}
 		}

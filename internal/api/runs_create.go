@@ -318,6 +318,13 @@ func workspaceBaseImage(ws types.Workspace) string {
 	return ""
 }
 
+// savedImageNamed says image is the base image one of wsRefs saved: the run's image came from a workspace, whose
+// reference a member who may launch it is not served. A reference the member named that is the same string reads as
+// saved too, which hides only what they typed. The run does not record which door chose its image.
+func savedImageNamed(wsRefs []types.Workspace, image string) bool {
+	return image != "" && slices.ContainsFunc(wsRefs, func(ws types.Workspace) bool { return workspaceBaseImage(ws) == image })
+}
+
 // authorizeSpecWorkspaceSources is the RESOLVED-SPEC half of the onboarding gate: every onboarded workspace
 // the spec's mount sources and repos resolve to must be one the caller may launch against
 // (mayLaunchWorkspace). The workspace_id door is authorized by workspaceLaunchSelection before any source is
@@ -512,9 +519,19 @@ func (s *Server) resolveCreateRunImage(ctx context.Context, req createRunRequest
 		return buildCtx, end, live
 	}
 
+	// A saved reference is named in no failure row or hint: shown is what they say instead (the log keeps the cause).
+	saved := savedImageNamed(wsRefs, req.Image)
+	shown := req.Image
+	if saved {
+		shown = workspaceSavedImage
+	}
 	pw, refusal := s.prewrappedRunImage(ctx, req.Image)
 	if refusal != nil {
-		buildFailed(map[string]any{"base_image": req.Image, "error": refusal.body.Error})
+		msg := refusal.body.Error
+		if saved && refusal.body.Reason == reasonPrewrappedImageNotRegistered {
+			msg = prewrappedNotReadyMsg(workspaceSavedImage)
+		}
+		buildFailed(map[string]any{"base_image": shown, "error": msg})
 		return "", nil, true
 	}
 	switch {
@@ -525,21 +542,25 @@ func (s *Server) resolveCreateRunImage(ctx context.Context, req createRunRequest
 	case req.Image != "" && s.cfg.ImageBuilder == nil:
 		// Validation let this through as a ready prewrapped image, and its row is gone since: with no
 		// builder nothing else may run it.
-		buildFailed(map[string]any{"base_image": req.Image, "error": errPrewrappedNotRegistered.Error()}, errPrewrappedNotRegistered.Error())
+		buildFailed(map[string]any{"base_image": shown, "error": errPrewrappedNotRegistered.Error()}, errPrewrappedNotRegistered.Error())
 		return "", nil, true
 	case req.Image != "": // validated up front: not XOR'd
 		// The wardyn-byoi/ output tag is also the discriminator dispatch keys the
 		// runtime selftest preflight off (a wrapped arbitrary image may still lack a
 		// shell or the harness binary). A reused wrap keeps the prefix.
 		outTag := "wardyn-byoi/" + runID.String() + ":latest"
-		buildCtx, endBuild, ok := startBuild(map[string]any{"byoi_base": req.Image})
+		buildCtx, endBuild, ok := startBuild(map[string]any{"byoi_base": shown})
 		if !ok {
 			return "", nil, true
 		}
 		built, reused, berr := s.wrapRunImage(ctx, buildCtx, run, cmp.Or(imagePin(run), req.Image), outTag)
 		endBuild()
 		if berr != nil {
-			buildFailed(map[string]any{"byoi_base": req.Image, "error": auditStep(ctx, auditStepBuildRunImage, berr, slog.String("run_id", runID.String()))}, berr.Error())
+			cause := berr.Error()
+			if saved {
+				cause = errSavedImageWontWrap.Error()
+			}
+			buildFailed(map[string]any{"byoi_base": shown, "error": auditStep(ctx, auditStepBuildRunImage, berr, slog.String("run_id", runID.String()))}, cause)
 			return "", nil, true
 		}
 		image, origin = built.Ref, imageOriginMember
@@ -583,7 +604,7 @@ func (s *Server) resolveCreateRunImage(ctx context.Context, req createRunRequest
 		// lives here, on the create door, not in it.
 		if b := imageWS.BaseImage; chosenBaseImageNeedsWrap(b) && s.cfg.ImageBuilder == nil {
 			buildFailed(map[string]any{
-				"base_image": b.Image,
+				"base_image": workspaceSavedImage,
 				"error": "no image builder is wired, so the workspace's chosen base image cannot be wrapped with the " +
 					"agent runtime; refusing to silently substitute the convention image (wire an image builder or drop the base image)",
 			})
@@ -593,7 +614,7 @@ func (s *Server) resolveCreateRunImage(ctx context.Context, req createRunRequest
 		if !ok {
 			return "", nil, true
 		}
-		res := s.resolveWorkspaceImageWith(buildCtx, runID, imageWS, nil, s.announceImageBuild(ctx, runID), imageResolveOpts{Pinned: imagePin(run)})
+		res := s.resolveWorkspaceImageWith(buildCtx, runID, imageWS, nil, s.announceImageBuild(ctx, runID), imageResolveOpts{Pinned: imagePin(run), WithholdBase: true})
 		endBuild()
 		if res.OK {
 			image, arches, origin = res.Image, res.ImageArches, imageOriginMember

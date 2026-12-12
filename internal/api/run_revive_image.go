@@ -14,11 +14,17 @@ import (
 )
 
 // reviveImageNotAdmittedMsg refuses a revive while the image is held when the run has no digest admission
-// pinned at its start. It says only what is true of every such run. %s is the image: the member's as named,
-// the convention image as configured, else the image the run recorded.
+// pinned at its start. It says only what is true of every such run. %s is the image: the convention image as configured,
+// else reviveSavedImage, since the member is not served a workspace's saved reference.
 const reviveImageNotAdmittedMsg = "Image %s has no digest that image admission checked and pinned when this run " +
 	"started (admission was off, in audit mode, or did not check this image), so it cannot be re-checked under the " +
 	"policy as it is now"
+
+// reviveSavedImage names the run's image in a revive's image admission refusal and its run.revive row, after "Image":
+// the run's stored input cannot tell a ref the member named from a workspace's saved one, which a member is not
+// served, so the reference is never printed (as imageDigestReviveSubject does for the digest rule). The convention
+// image the site configured is named as it is.
+const reviveSavedImage = "saved with this run"
 
 // reviveImageRefusals is a revive's image decisions in order, the digest rule, image admission of the run's image,
 // then of each extra container's, and the marks the run.revive row carries for an owner they exempt.
@@ -176,11 +182,15 @@ func (s *Server) reviveImageAdmission(ctx context.Context, run types.AgentRun, p
 			pin = "" // a launch's record for an image the member did not name: never a pin of the member's
 		}
 	}
-	if pin == "" {
-		return nil, s.reviveImageAdmissionDenied(ctx, run, actorType, actor, ref, "",
-			reasonReviveImageNotAdmitted, fmt.Sprintf(reviveImageNotAdmittedMsg, ref))
+	shown := reviveSavedImage
+	if convention && origin == types.ImageOriginConvention && convRef != "" {
+		shown = ref
 	}
-	_, refusal := s.checkImageAt(ctx, adm, ref, pin, mode == types.ImageAdmissionEnforce, profile)
+	if pin == "" {
+		return nil, s.reviveImageAdmissionDenied(ctx, run, actorType, actor, shown, "",
+			reasonReviveImageNotAdmitted, fmt.Sprintf(reviveImageNotAdmittedMsg, shown))
+	}
+	_, refusal := s.checkImageShown(ctx, adm, ref, shown, pin, mode == types.ImageAdmissionEnforce, profile)
 	switch {
 	case refusal == nil:
 		return nil, nil
@@ -188,7 +198,7 @@ func (s *Server) reviveImageAdmission(ctx context.Context, run types.AgentRun, p
 		return nil, reviveRefused(refusal.status, refusal.body.Reason, refusal.body.Error)
 	}
 	_, digest, _ := strings.Cut(pin, "@")
-	return nil, s.reviveImageAdmissionDenied(ctx, run, actorType, actor, ref, digest, refusal.body.Reason, refusal.body.Error)
+	return nil, s.reviveImageAdmissionDenied(ctx, run, actorType, actor, shown, digest, refusal.body.Reason, refusal.body.Error)
 }
 
 // reviveImageAdmissionDenied writes the run.revive denied row for an image admission refusal, with the reason
