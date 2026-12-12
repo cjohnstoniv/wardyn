@@ -296,7 +296,7 @@ rules:
   # WARDYN_MCP_OWN_SANDBOX in env or extraEnv), each such server and its proxy get one, whatever the run Service
   # setting (internal/runner/k8s/mcp_sandbox_objects.go). Exactly runAddressAccess
   # (internal/runner/k8s/agentsandbox_keep.go; R-02c). No list or watch; no other discovery resource. The
-  # <fullname>-keep-service and -keep-endpoints admission policies hold what wardynd writes or deletes to its own
+  # <namespace>-<fullname>-keep-service and -keep-endpoints admission policies hold what wardynd writes or deletes to its own
   # ClusterIP Services and their EndpointSlices; with k8s.admissionPolicies.create=false, the platform team's equivalents
   # under their own names must hold them instead. Only when either case is on (wardyn.serviceWrites).
   - apiGroups: [""]
@@ -531,7 +531,7 @@ rules:
     verbs: ["get"]
   - apiGroups: ["admissionregistration.k8s.io"]
     resources: ["validatingadmissionpolicies", "validatingadmissionpolicybindings"]
-    resourceNames: [{{ range $i, $s := list "adoption-pod-create" "adoption-pod-ungate" "adoption-pod-released" "adoption-netpol" }}{{ if $i }}, {{ end }}{{ printf "%s-%s" (include "wardyn.fullname" $) $s | quote }}{{ end }}]
+    resourceNames: [{{ range $i, $s := list "adoption-pod-create" "adoption-pod-ungate" "adoption-pod-released" "adoption-netpol" }}{{ if $i }}, {{ end }}{{ printf "%s-%s" (include "wardyn.adoptionPolicyPrefix" $) $s | quote }}{{ end }}]
     verbs: ["get"]
 {{- end }}
 ---

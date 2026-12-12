@@ -1280,7 +1280,7 @@ $ is the root here too.
             - name: WARDYN_K8S_ADOPTION_NAMESPACES
               value: {{ join "," . | quote }}
             - name: WARDYN_K8S_ADOPTION_POLICY_PREFIX
-              value: {{ include "wardyn.fullname" $ | quote }}
+              value: {{ include "wardyn.adoptionPolicyPrefix" $ | quote }}
             {{- end }}
             {{- with .Values.k8s.warmPools }}
             - name: WARDYN_K8S_WARM_POOLS

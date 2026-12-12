@@ -713,8 +713,8 @@ k8s:
   # true or false stops the render.
   mcpOwnSandbox:
     enabled: false
-  # The two cluster-scoped ValidatingAdmissionPolicies and their bindings (<fullname>-keep-service and
-  # <fullname>-keep-endpoints) that hold wardynd's Service and EndpointSlice writes and deletes to a run's own
+  # The two cluster-scoped ValidatingAdmissionPolicies and their bindings (<namespace>-<fullname>-keep-service and
+  # <namespace>-<fullname>-keep-endpoints) that hold wardynd's Service and EndpointSlice writes and deletes to a run's own
   # Service and to MCP servers' Services. They render only with runService.enabled or MCP own-sandbox on
   # (mcpOwnSandbox.enabled, or a WARDYN_MCP_OWN_SANDBOX env or extraEnv entry). create
   # unset, the default, follows k8s.rbac.create; set false where a platform team applies equivalent policies itself,
@@ -867,7 +867,7 @@ k8s:
   warmPoolPriorityClass:
     # Render a PriorityClass (value -10, preemptionPolicy Never) so placeholders never delay or evict a run.
     create: true
-    # Defaults to "<fullname>-warm-placeholder". Set create=false and a name to use an existing class.
+    # Defaults to "<namespace>-<fullname>-warm-placeholder". Set create=false and a name to use an existing class.
     name: ""
   # Confinement-Class -> RuntimeClass NAME pins (WARDYN_CONFINEMENT_MAP's k8s
   # form, e.g. CC2=gvisor;CC3=kata-qemu; the chart README has a Kata example). A k8s RuntimeClass object name

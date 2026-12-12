@@ -34,7 +34,7 @@ are right (the controller's, and wardynd's ServiceAccount). Neither is a proof a
 subject to admission, such as a compromised API server.
 
 failurePolicy Fail, so an unavailable policy engine refuses the create too. ValidatingAdmissionPolicy is GA
-in Kubernetes 1.30. The names carry the release fullname because both objects are cluster-scoped. The
+in Kubernetes 1.30. The names are "<namespace>-<fullname>-sandbox-pod-gate" and "-ungate" (wardyn.clusterName) because the policies and bindings are cluster-scoped. The
 controller retries a refused create, so a denied pod shows as repeated SandboxPodCreateFailed events.
 */ -}}
 {{- if and .Values.k8s.enabled (.Values.k8s.agentSandbox | default dict).enabled }}
@@ -55,7 +55,7 @@ controller retries a refused create, so a denied pod shows as repeated SandboxPo
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: {{ include "wardyn.fullname" . }}-sandbox-pod-gate
+  name: {{ include "wardyn.clusterName" (dict "ctx" . "suffix" "sandbox-pod-gate") }}
   labels:
     {{- include "wardyn.labels" . | nindent 4 }}
 spec:
@@ -80,7 +80,7 @@ spec:
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: {{ include "wardyn.fullname" . }}-sandbox-pod-ungate
+  name: {{ include "wardyn.clusterName" (dict "ctx" . "suffix" "sandbox-pod-ungate") }}
   labels:
     {{- include "wardyn.labels" . | nindent 4 }}
 spec:
@@ -121,11 +121,11 @@ spec:
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: {{ include "wardyn.fullname" . }}-sandbox-pod-ungate
+  name: {{ include "wardyn.clusterName" (dict "ctx" . "suffix" "sandbox-pod-ungate") }}
   labels:
     {{- include "wardyn.labels" . | nindent 4 }}
 spec:
-  policyName: {{ include "wardyn.fullname" . }}-sandbox-pod-ungate
+  policyName: {{ include "wardyn.clusterName" (dict "ctx" . "suffix" "sandbox-pod-ungate") }}
   validationActions: ["Deny"]
   matchResources:
     namespaceSelector:
@@ -135,11 +135,11 @@ spec:
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: {{ include "wardyn.fullname" . }}-sandbox-pod-gate
+  name: {{ include "wardyn.clusterName" (dict "ctx" . "suffix" "sandbox-pod-gate") }}
   labels:
     {{- include "wardyn.labels" . | nindent 4 }}
 spec:
-  policyName: {{ include "wardyn.fullname" . }}-sandbox-pod-gate
+  policyName: {{ include "wardyn.clusterName" (dict "ctx" . "suffix" "sandbox-pod-gate") }}
   validationActions: ["Deny"]
   matchResources:
     namespaceSelector:
