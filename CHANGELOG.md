@@ -65,6 +65,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
+- **Handing a service identity to a new sponsor now ends its running runs, as a suspend does.** Before, a run started under the old sponsor kept getting gateway and identity tokens under the new one. A run that started before the hand-over is also refused those tokens, and so is any run of a suspended service identity.
 - The inbound rate limit no longer resets for every run and caller once it tracks more than 1024 of either. Past that it drops only those whose limit has refilled, so one that has used its limit up stays limited. If more than 1024 are spent at once, it drops the one closest to refilled.
 - A desktop app declared under another name (`kind: desktop`) now gets the take-over and the needs-you desktop entry when the run's data-out rule allows it (the app named `novnc` always does), and the Policies screen marks it as a desktop (#3397).
 - The content scanner now recognises hybrid post-quantum age secret keys (`AGE-SECRET-KEY-PQ-1...`) as it does X25519 ones: the finding is critical and the value is masked.

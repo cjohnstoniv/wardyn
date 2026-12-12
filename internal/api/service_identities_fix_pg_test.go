@@ -159,15 +159,16 @@ func (e svcEnv) serviceRunRunning(t *testing.T, tok types.APIToken) (types.Agent
 }
 
 // TestServiceIdentity_RenewAndReviveFollowTheIdentity: a renewed or revived service run carries the CURRENT
-// sponsor, read from the identity's row, and once the identity is retired the run is ended, so it stops
-// renewing and cannot be revived.
+// sponsor, read from the identity's row, for a run started under it; a sponsor change ends the runs of the one
+// before (service_handover_ends_runs_pg_test.go), and once the identity is retired the run is ended, so it
+// stops renewing and cannot be revived.
 func TestServiceIdentity_RenewAndReviveFollowTheIdentity(t *testing.T) {
 	e := newSvcEnv(t)
 	e.mustCreate(t, svcName, svcSponsor)
-	run, runToken := e.serviceRunRunning(t, e.mustMint(t, e.sponsor, svcName))
 	if w := doSSO(t, e.h.srv, http.MethodPatch, "/api/v1/service-identities/"+svcName, e.sec, `{"sponsor":"`+svcSponsor2+`"}`); w.Code != http.StatusOK {
 		t.Fatalf("sponsor change: %d", w.Code)
 	}
+	run, runToken := e.serviceRunRunning(t, e.mustMint(t, e.sponsor2, svcName))
 	renew := func() *httptest.ResponseRecorder {
 		return do(t, e.h.srv, http.MethodPost, "/api/v1/internal/token/renew", runToken, "")
 	}

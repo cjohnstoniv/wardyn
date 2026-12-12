@@ -490,9 +490,7 @@ func TestServiceIdentity_SponsorEntryEndsWithSponsorship(t *testing.T) {
 	// admitted under, so the redemption is refused. The authority time is the ticket's.
 	roundTrip := ticketOf(t, e.mintTicket(t, e.sponsor, run))
 	for _, to := range []string{svcSponsor2, svcSponsor} {
-		if w := doSSO(t, e.h.srv, http.MethodPatch, "/api/v1/service-identities/"+svcName, e.sec, `{"sponsor":"`+to+`"}`); w.Code != http.StatusOK {
-			t.Fatalf("sponsor change to %s: %d %s", to, w.Code, w.Body.String())
-		}
+		e.patchSponsor(t, to)
 	}
 	if got := attach(roundTrip); got != http.StatusForbidden {
 		t.Errorf("a ticket redeemed after A to B to A: %d, want 403", got)
@@ -504,9 +502,7 @@ func TestServiceIdentity_SponsorEntryEndsWithSponsorship(t *testing.T) {
 
 	// Sponsor change.
 	changed := ticketOf(t, e.mintTicket(t, e.sponsor, run))
-	if w := doSSO(t, e.h.srv, http.MethodPatch, "/api/v1/service-identities/"+svcName, e.sec, `{"sponsor":"`+svcSponsor2+`"}`); w.Code != http.StatusOK {
-		t.Fatalf("sponsor change: %d %s", w.Code, w.Body.String())
-	}
+	e.patchSponsor(t, svcSponsor2)
 	if got := attach(changed); got != http.StatusForbidden {
 		t.Errorf("a ticket redeemed after the sponsor changed: %d, want 403", got)
 	}
@@ -533,11 +529,13 @@ func TestServiceIdentity_SponsorEntryEndsWithSponsorship(t *testing.T) {
 	}
 }
 
-// patchSponsor moves the service identity to sponsor and fails the test unless the change answers 200.
+// patchSponsor moves the service identity to sponsor through the store, which ends none of its runs: the tests
+// that use it redeem tickets for a run that must stay live across the move. The PATCH's own end of the runs
+// is service_handover_ends_runs_pg_test.go's.
 func (e sponsorEnv) patchSponsor(t *testing.T, to string) {
 	t.Helper()
-	if w := doSSO(t, e.h.srv, http.MethodPatch, "/api/v1/service-identities/"+svcName, e.sec, `{"sponsor":"`+to+`"}`); w.Code != http.StatusOK {
-		t.Fatalf("sponsor change to %s: %d %s", to, w.Code, w.Body.String())
+	if _, err := e.st.UpdateServiceIdentity(context.Background(), svcName, store.ServiceIdentityChange{Sponsor: &to, By: "sub-secadmin"}); err != nil {
+		t.Fatalf("sponsor change to %s: %v", to, err)
 	}
 }
 

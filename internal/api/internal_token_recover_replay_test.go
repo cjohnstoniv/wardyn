@@ -193,12 +193,20 @@ type ruServiceStore struct {
 	svcMu  sync.Mutex
 	svc    types.ServiceIdentity
 	svcErr error
+	// handedOver, when set, is a sponsor change since the run started: ServiceStillSponsored answers false.
+	handedOver bool
 }
 
 func (s *ruServiceStore) GetServiceIdentity(context.Context, string) (types.ServiceIdentity, error) {
 	s.svcMu.Lock()
 	defer s.svcMu.Unlock()
 	return s.svc, s.svcErr
+}
+
+func (s *ruServiceStore) ServiceStillSponsored(context.Context, string, string, time.Time) (bool, error) {
+	s.svcMu.Lock()
+	defer s.svcMu.Unlock()
+	return !s.handedOver, nil
 }
 
 func (s *ruServiceStore) setService(f func(*ruServiceStore)) {
@@ -228,9 +236,11 @@ func ruTokenAs(t *testing.T, key *ecdsa.PrivateKey, runID uuid.UUID, jti, sub, s
 }
 
 // TestRecover_ServiceReplayReadsStandingFirst: a service run's lost answer is handed back only while the service is
-// not retired, its row can be read, and its sponsor is still the one the sealed token carries. A retired service is
-// refused 403 service_identity_inactive, a failed read is retryable, and a sponsor transfer refuses the old token
-// token_lineage_retired; none of them writes a replay row or stamps again.
+// neither retired nor suspended, its row can be read, it has had no new sponsor since the run started, and its
+// sponsor is still the one the sealed token carries. A retired or suspended service, or a hand-over since the run
+// started (suspended too), is refused 403 service_identity_inactive, a failed read is retryable, and a sponsor that
+// differs from the sealed token's refuses the old token token_lineage_retired; none of them writes a replay row or
+// stamps again.
 func TestRecover_ServiceReplayReadsStandingFirst(t *testing.T) {
 	const svcSub = types.ServicePrincipalPrefix + "nightly-bot"
 	cases := []struct {
@@ -242,6 +252,14 @@ func TestRecover_ServiceReplayReadsStandingFirst(t *testing.T) {
 		{name: "unchanged", status: http.StatusOK},
 		{name: "retired", change: func(s *ruServiceStore) { now := time.Now(); s.svc.RetiredAt = &now },
 			status: http.StatusForbidden, reason: reasonServiceIdentityInactive},
+		{name: "suspended", change: func(s *ruServiceStore) { now := time.Now(); s.svc.SuspendedAt = &now },
+			status: http.StatusForbidden, reason: reasonServiceIdentityInactive},
+		{name: "handed over", change: func(s *ruServiceStore) { s.svc.Sponsor, s.handedOver = "bob@example.com", true },
+			status: http.StatusForbidden, reason: reasonServiceIdentityInactive},
+		{name: "suspended and handed over", change: func(s *ruServiceStore) {
+			now := time.Now()
+			s.svc.Sponsor, s.svc.SuspendedAt, s.handedOver = "bob@example.com", &now, true
+		}, status: http.StatusForbidden, reason: reasonServiceIdentityInactive},
 		{name: "sponsor transferred", change: func(s *ruServiceStore) { s.svc.Sponsor = "bob@example.com" },
 			status: http.StatusServiceUnavailable, reason: reasonTokenLineageRetired},
 		{name: "lookup failed", change: func(s *ruServiceStore) { s.svcErr = errRuRead }, status: http.StatusInternalServerError},

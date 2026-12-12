@@ -64,6 +64,8 @@ type gatewayStore struct {
 	blkErr  error
 	service types.ServiceIdentity
 	svcErr  error
+	// handedOver is a service identity whose sponsor changed since the run started (ServiceStillSponsored).
+	handedOver bool
 	// blockedWho, when set, is the one principal IdentityBlocked answers blocked for.
 	blockedWho string
 
@@ -130,6 +132,12 @@ func (s *gatewayStore) GetServiceIdentity(context.Context, string) (types.Servic
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.service, s.svcErr
+}
+
+func (s *gatewayStore) ServiceStillSponsored(context.Context, string, string, time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.handedOver, nil
 }
 
 func (s *gatewayStore) PutRunProxyConfig(_ context.Context, id uuid.UUID, sealed []byte) error {
@@ -417,12 +425,14 @@ func TestGatewayMintServiceRun(t *testing.T) {
 		service types.ServiceIdentity
 		err     error
 		blocked bool
+		handed  bool
 		code    int
 		reason  string
 	}{
 		{name: "live", service: types.ServiceIdentity{Name: "ci-bot", Sponsor: "sponsor@example.com"}, code: http.StatusOK},
 		{name: "retired", service: types.ServiceIdentity{Name: "ci-bot", RetiredAt: &retired}, code: http.StatusForbidden, reason: reasonServiceIdentityInactive},
 		{name: "suspended", service: types.ServiceIdentity{Name: "ci-bot", SuspendedAt: &retired}, code: http.StatusForbidden, reason: reasonServiceIdentityInactive},
+		{name: "sponsor changed since the run started", service: types.ServiceIdentity{Name: "ci-bot", Sponsor: "sponsor@example.com"}, handed: true, code: http.StatusForbidden, reason: reasonServiceIdentityInactive},
 		{name: "gone", err: store.ErrNotFound, code: http.StatusForbidden, reason: reasonServiceIdentityInactive},
 		{name: "unreadable", err: errors.New("db down"), code: http.StatusServiceUnavailable, reason: reasonGatewayIdentityUnavailable},
 		{name: "sponsor suspended", service: types.ServiceIdentity{Name: "ci-bot", Sponsor: "sponsor@example.com"}, blocked: true, code: http.StatusForbidden, reason: reasonIdentityDeactivated},
@@ -430,7 +440,9 @@ func TestGatewayMintServiceRun(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newGatewayFixture(t)
 			f.token = mintRunTokenAs(t, f.h, f.run.ID, types.ServicePrincipalPrefix+"ci-bot")
-			f.st.set(func(s *gatewayStore) { s.service, s.svcErr, s.blocked = tc.service, tc.err, tc.blocked })
+			f.st.set(func(s *gatewayStore) {
+				s.service, s.svcErr, s.blocked, s.handedOver = tc.service, tc.err, tc.blocked, tc.handed
+			})
 			w := f.mint(t)
 			if w.Code != tc.code {
 				t.Fatalf("mint = %d %s", w.Code, w.Body)

@@ -943,11 +943,12 @@ func (s *Server) handleAdminProxyWindow(w http.ResponseWriter, r *http.Request) 
 }
 
 // reviveMintIdentity mints the revived run's new identity. A service run's sponsor is read from the identity's
-// row, so a sponsor change reaches the new token.
+// row; a run of a retired or suspended identity, or one that started under an earlier sponsor, is refused
+// (liveRunSponsor).
 func (s *Server) reviveMintIdentity(ctx context.Context, run types.AgentRun) (identity.RunIdentity, *reviveError) {
-	sponsor, err := s.runSponsor(ctx, run.CreatedBy)
-	if errors.Is(err, errServiceRetired) {
-		return identity.RunIdentity{}, reviveRefused(http.StatusConflict, reasonServiceIdentityInactive, "the service identity that started this run is retired")
+	sponsor, err := s.liveRunSponsor(ctx, run)
+	if _, msg, refused := serviceRunRefusal(err); refused {
+		return identity.RunIdentity{}, reviveRefused(http.StatusConflict, reasonServiceIdentityInactive, msg)
 	}
 	if err != nil {
 		return identity.RunIdentity{}, reviveRefused(http.StatusInternalServerError, reasonReviveMintIdentityFailed, loggedMsg(ctx, "read run sponsor", err))

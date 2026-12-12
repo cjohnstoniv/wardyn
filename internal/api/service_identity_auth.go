@@ -255,25 +255,73 @@ func requestSponsor(ctx context.Context, creator string) string {
 	return creator
 }
 
-// errServiceRetired is runSponsor's refusal for a run of a retired service identity: it stops renewing and
+// errServiceRetired is liveRunSponsor's refusal for a run of a retired service identity: it stops renewing and
 // cannot be revived, as the identity's tokens and credentials are gone.
 var errServiceRetired = errors.New("the service identity is retired")
 
-// runSponsor is the sponsor a re-minted run identity for creator carries, read from the service identity's
-// row so a sponsor change reaches it; creator itself for a person. A retired service has none: errServiceRetired.
-func (s *Server) runSponsor(ctx context.Context, creator string) (string, error) {
-	name, isService := strings.CutPrefix(creator, types.ServicePrincipalPrefix)
+// errServiceSuspended is liveRunSponsor's refusal for a run of a suspended service identity. A suspend ends the
+// identity's runs; this holds a mint that lands before the kill does, or after a kill that failed.
+var errServiceSuspended = errors.New("the service identity is suspended")
+
+// errServiceHandedOver is liveRunSponsor's refusal for a run that started before its service identity's current
+// sponsor took over: the run belongs to the outgoing sponsorship and mints nothing under the incoming one.
+var errServiceHandedOver = errors.New("the service identity has a new sponsor since the run started")
+
+// liveRunSponsor is the sponsor a re-minted identity of run carries, read from its service identity's row; the
+// creator itself for a person. It refuses a service run whose identity is retired (errServiceRetired) or suspended
+// (errServiceSuspended), as the gateway identity mint does (gatewayMintPerson), and one created before the
+// identity's current sponsor_since (errServiceHandedOver), the test a lease renewal and a resume make
+// (ServiceStillSponsored). A suspend or a hand-over ends the identity's runs; this holds a mint that lands before
+// the kill does, so no run started before a hand-over gets a token under the new sponsor, suspended or not.
+func (s *Server) liveRunSponsor(ctx context.Context, run types.AgentRun) (string, error) {
+	name, isService := strings.CutPrefix(run.CreatedBy, types.ServicePrincipalPrefix)
 	if !isService {
-		return creator, nil
+		return run.CreatedBy, nil
 	}
 	si, err := s.serviceRecord(ctx, name)
-	if err != nil {
+	switch {
+	case err != nil:
 		return "", err
-	}
-	if si.RetiredAt != nil {
+	case si.RetiredAt != nil:
 		return "", errServiceRetired
+	case si.SuspendedAt != nil:
+		return "", errServiceSuspended
+	}
+	if still, err := s.runStillSponsored(ctx, si, run); err != nil {
+		return "", err
+	} else if !still {
+		return "", errServiceHandedOver
 	}
 	return si.Sponsor, nil
+}
+
+// runStillSponsored is whether the service identity si still has the sponsorship run was created under: its
+// sponsor has not changed since (ServiceStillSponsored). An identity that is gone is not. si came from
+// serviceRecord, so the store is a ServiceIdentityStore.
+func (s *Server) runStillSponsored(ctx context.Context, si types.ServiceIdentity, run types.AgentRun) (bool, error) {
+	ss, ok := s.cfg.Store.(store.ServiceIdentityStore)
+	if !ok {
+		return false, errors.New("service identities require the Postgres store backend")
+	}
+	still, err := ss.ServiceStillSponsored(ctx, si.Name, si.Sponsor, run.CreatedAt)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	return still, err
+}
+
+// serviceRunRefusal is the refusal's audit reason and message for a liveRunSponsor error that refuses the mint
+// (a retired or suspended identity, or a hand-over since the run started); refused is false for any other error.
+func serviceRunRefusal(err error) (audit, msg string, refused bool) {
+	switch {
+	case errors.Is(err, errServiceRetired):
+		return "service_identity_retired", "the service identity that started this run is retired", true
+	case errors.Is(err, errServiceSuspended):
+		return "service_identity_suspended", "the service identity that started this run is suspended", true
+	case errors.Is(err, errServiceHandedOver):
+		return "service_sponsor_changed", "the service identity that started this run has a new sponsor", true
+	}
+	return "", "", false
 }
 
 func (s *Server) serviceRecord(ctx context.Context, name string) (types.ServiceIdentity, error) {

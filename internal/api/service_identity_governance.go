@@ -175,9 +175,10 @@ func applyServiceIdentityChange(s *Server, r *http.Request, q store.Querier, ch 
 				after.State = after.BaseState()
 			}
 			data := map[string]any{"state": after.State}
-			// A suspend held with the sponsor change ends the identity's live runs once it applies.
-			if req.Suspended != nil && *req.Suspended {
-				maps.Copy(data, s.approvedSuspendRunsData(r, after.Principal(), ch.ID))
+			// A suspend held with the sponsor change, and the sponsor change itself, end the identity's live runs
+			// once it applies.
+			if reason, ends := serviceRunsEndReason(req, changed); ends {
+				maps.Copy(data, s.approvedSuspendRunsData(r, after.Principal(), ch.ID, reason))
 			}
 			return data
 		}}, nil

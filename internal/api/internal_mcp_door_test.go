@@ -263,3 +263,58 @@ func TestMCPProxyConfigCarriesRunPeerID(t *testing.T) {
 
 // mcpTestRelaySHA is a relay token digest of the form the proxy accepts.
 const mcpTestRelaySHA = "1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988"
+
+// mcpServiceStore is the MCP fixture's store with its run started by the service identity svc: the identity's row,
+// and still, whether it has had no new sponsor since the run started (ServiceStillSponsored).
+type mcpServiceStore struct {
+	mcpRunStateStore
+	store.ServiceIdentityStore // nil: only GetServiceIdentity and ServiceStillSponsored are answered
+	svc                        types.ServiceIdentity
+	still                      bool
+}
+
+func (s mcpServiceStore) GetServiceIdentity(context.Context, string) (types.ServiceIdentity, error) {
+	return s.svc, nil
+}
+
+func (s mcpServiceStore) ServiceStillSponsored(context.Context, string, string, time.Time) (bool, error) {
+	return s.still, nil
+}
+
+// TestMCPRenewRefusesAHandedOverServiceRun: an MCP server's token renewal for a service identity's run is refused
+// 403 service_identity_inactive once the identity has had a new sponsor since the run started, suspended or not, or
+// is suspended; the same run renews while its sponsorship holds.
+func TestMCPRenewRefusesAHandedOverServiceRun(t *testing.T) {
+	at := time.Now().UTC()
+	for _, c := range []struct {
+		name             string
+		suspended, still bool
+		code             int
+	}{
+		{"sponsorship holds", false, true, http.StatusOK},
+		{"handed over", false, false, http.StatusForbidden},
+		{"suspended", true, true, http.StatusForbidden},
+		{"suspended and handed over", true, false, http.StatusForbidden},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			svc := types.ServiceIdentity{Name: "ci-bot", Sponsor: "bob@example.com"}
+			if c.suspended {
+				svc.SuspendedAt = &at
+			}
+			f := newMCPAuthFixtureWith(t, func(cfg *Config, f *mcpAuthFixture) {
+				run := types.AgentRun{State: types.RunRunning, UpdatedAt: at, CreatedAt: at.Add(-time.Hour), CreatedBy: svc.Principal()}
+				cfg.Store = mcpServiceStore{mcpRunStateStore: mcpRunStateStore{mcpAuthStore: cfg.Store.(mcpAuthStore), run: run}, svc: svc, still: c.still}
+				id, err := f.h.idp.MintRunIdentity(context.Background(), f.runID, svc.Principal(), svc.Sponsor, mcpSandboxAudience, false)
+				if err != nil {
+					t.Fatalf("mint the service run's MCP token: %v", err)
+				}
+				f.rows.set(func(r *store.RunMCPSandbox) { r.CPTokenJTI = id.JTI })
+				f.tok = id.Token
+			})
+			w := do(t, f.srv, http.MethodPost, "/api/v1/internal/token/renew", f.tok, "")
+			if w.Code != c.code || (c.code == http.StatusForbidden && reasonOf(t, w) != reasonServiceIdentityInactive) {
+				t.Errorf("MCP token renewal = %d %s, want %d (403 %s when refused)", w.Code, w.Body.String(), c.code, reasonServiceIdentityInactive)
+			}
+		})
+	}
+}

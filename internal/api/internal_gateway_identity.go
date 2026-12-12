@@ -64,6 +64,7 @@ const (
 	gatewayKeyUnavailableMsg = "The signing key is unavailable, so this wasn't saved."
 	gatewayNotKeptMsg        = "This install keeps no run proxy configs, so a run's gateway route can't be checked and this wasn't saved."
 	gatewayServiceMsg        = "The service identity that started this run is retired or suspended"
+	gatewayHandedOverMsg     = "The service identity that started this run has a new sponsor"
 )
 
 // gatewayIdentityState is one replica's memory of gateway identity: whether any
@@ -445,6 +446,14 @@ func (s *Server) gatewayMintPerson(ctx context.Context, claims *identity.Claims,
 			return "", gatewayUnavailable()
 		case !si.Usable():
 			return "", &ownerRefusal{status: http.StatusForbidden, reason: reasonServiceIdentityInactive, msg: gatewayServiceMsg}
+		}
+		// A run created before the current sponsor took over mints nothing under it (a hand-over ends the run).
+		switch still, err := s.runStillSponsored(ctx, si, run); {
+		case err != nil:
+			slog.ErrorContext(ctx, "gateway identity: read the service identity's sponsorship", slog.Any("err", err))
+			return "", gatewayUnavailable()
+		case !still:
+			return "", &ownerRefusal{status: http.StatusForbidden, reason: reasonServiceIdentityInactive, msg: gatewayHandedOverMsg}
 		}
 		sponsor = si.Sponsor
 	}
