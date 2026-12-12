@@ -19,7 +19,7 @@ var childRunIntentFields = []string{"agent", "repo", "workspace_id", "workspaces
 
 // childRunRowFields are copied from the parent's run row, never chosen.
 var childRunRowFields = []string{"confinement_class", "machine_kind", "gpu", "macos_base", "windows_image",
-	"placement", "runner_id", "runner_pool_id", "run_in"}
+	"placement", "runner_id", "runner_pool_id", "run_in", "client", "environment"}
 
 // childRunRefusedFields are refused when a child run's request sets them, and never copied.
 var childRunRefusedFields = []string{"interactive", "desktop_window", "policy_id", "inline_policy", "drive", "drives",
@@ -70,6 +70,7 @@ func childRunRequest(body client.CreateRunRequest, intent client.CreateRunReques
 	if parent.UnitID != nil {
 		req.RunIn = parent.UnitID.String()
 	}
+	req.Client, req.Environment = parent.Client, parent.Environment
 	req.Title = body.Title
 	req.Description = body.Description
 	req.CorrelationID = body.CorrelationID

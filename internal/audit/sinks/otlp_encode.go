@@ -93,6 +93,29 @@ func correlationID(data json.RawMessage) string {
 	return d.CorrelationID
 }
 
+// runContext returns data.run_client and data.run_environment when the fan-out stamped them; a value that is not a
+// label value (types.ValidRunnerLabelValue) is left out. It reads the exact keys, as the fan-out strips them, and only
+// on a run-scoped row: the fan-out stamps and strips no other, so a key there is the row's own.
+func runContext(ev types.AuditEvent) (client, environment string) {
+	if ev.RunID == nil || !bytes.Contains(ev.Data, []byte(`"run_`)) {
+		return "", ""
+	}
+	var d map[string]json.RawMessage
+	if json.Unmarshal(ev.Data, &d) != nil {
+		return "", ""
+	}
+	return labelValueOf(d[RunClientKey]), labelValueOf(d[RunEnvironmentKey])
+}
+
+// labelValueOf is the JSON string v when it is a label value, else "".
+func labelValueOf(v json.RawMessage) string {
+	var s string
+	if json.Unmarshal(v, &s) != nil || !types.ValidRunnerLabelValue(s) {
+		return ""
+	}
+	return s
+}
+
 // runnerLabelAttrs are data.runner_labels as wardyn.runner_label.<key> attributes, sorted by key: the
 // operator labels of the run's runner, which run.create and run.queue.start record. A row without them, or
 // one past types.MaxRunnerLabels or outside label syntax, adds none.
@@ -131,6 +154,14 @@ func logRecord(ev types.AuditEvent, withTraceIDs bool) otlpLogRecord {
 	attrs = append(attrs, otlpAttr{"wardyn.outcome", otlpValue{ev.Outcome}})
 	if id := correlationID(ev.Data); id != "" {
 		attrs = append(attrs, otlpAttr{"wardyn.correlation_id", otlpValue{id}})
+	}
+	if cl, env := runContext(ev); cl != "" || env != "" {
+		if cl != "" {
+			attrs = append(attrs, otlpAttr{"wardyn.client", otlpValue{cl}})
+		}
+		if env != "" {
+			attrs = append(attrs, otlpAttr{"wardyn.environment", otlpValue{env}})
+		}
 	}
 	attrs = append(attrs, runnerLabelAttrs(ev.Data)...)
 	rec := otlpLogRecord{

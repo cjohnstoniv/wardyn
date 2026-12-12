@@ -40,7 +40,7 @@ func (s PG) Ping(ctx context.Context) error {
 // runReservedCols and runInsertOnlyCols column, in order (TestCreateRunBindsEveryInsertColumn).
 var createRunSQL = `
 		INSERT INTO agent_runs (` + runInsertCols + `, ` + runReservedCols + `, ` + runInsertOnlyCols + `)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,` + runnerPoolFence + `,$44,$45,$46,$47,$48,$49,$50,$51,$52,$53,$54,$55,$56,$57,$58,$59,$60,$61,$62,$63,$64,$65,$66,$67,$68,$69,$70,$71,$72,$73)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,` + runnerPoolFence + `,$44,$45,$46,$47,$48,$49,$50,$51,$52,$53,$54,$55,$56,$57,$58,$59,$60,$61,$62,$63,$64,$65,$66,$67,$68,$69,$70,$71,$72,$73,$74,$75)
 		RETURNING ` + runCols
 
 // createPortalRunSQL is createRunSQL for a run that mounts a portal's drive (types.AgentRun.PortalDrives): the
@@ -335,7 +335,7 @@ func (s PG) createRunArgs(r types.AgentRun) ([]any, error) {
 		string(r.Placement), r.PlacementFilled, r.RunnerID, string(r.EvidenceSource), string(r.Experience),
 		r.LifetimeCapAt, string(r.LifetimeCapSource), r.RunnerPoolID, r.RunnerPoolRevision, string(r.RunnerPoolSelection), r.RunnerPoolExecutor, r.HumanAuthor, walls,
 		string(r.MachineKind.Normalize()), r.BreakGlass, restrictionIDsParam(r.RestrictionIDs), serviceJSON, string(r.Shape), r.ImageInput, r.CorrelationID, viaActor, r.SiteID, string(r.GPU), r.Model, r.TraceID, r.CreatedViaTrust,
-		r.ParentRunID, r.RootRunID, r.ChildDepth,
+		r.ParentRunID, r.RootRunID, r.ChildDepth, r.Client, r.Environment,
 		r.Reserved.CPUMillis, r.Reserved.MemoryMiB, r.Reserved.DiskMiB,
 		localFolder, vmMachine, wallPreset, imageAdmission, r.PortalDrives, r.LaunchGoverned,
 	}, nil
@@ -545,7 +545,7 @@ func (s PG) TouchRun(ctx context.Context, id uuid.UUID) error {
 const runInsertCols = `id, created_at, updated_at, created_by, agent, repo, task, policy_id, confinement_class, state, spiffe_id, runner_target, sandbox_ref, interactive, workspace_path, workspace_id, source_id, image, auto_stop_after_sec, agent_exec_id, title, description, workspace_ids, autonomy_level, ` +
 	`ends_at, wait_budget_sec, run_limits, unit_id, model_provider_id, user_type, preset, preset_version, operator_owned, created_via, disk_mib, placement, placement_filled, runner_id, ` +
 	`evidence_source, experience, lifetime_cap_at, lifetime_cap_source, runner_pool_id, runner_pool_revision, runner_pool_selection, ` +
-	`runner_pool_executor, human_author, inner_walls, machine_kind, break_glass, restriction_ids, service, shape, image_input, correlation_id, created_via_actor, site_id, gpu, model, trace_id, created_via_trust, parent_run_id, root_run_id, child_depth`
+	`runner_pool_executor, human_author, inner_walls, machine_kind, break_glass, restriction_ids, service, shape, image_input, correlation_id, created_via_actor, site_id, gpu, model, trace_id, created_via_trust, parent_run_id, root_run_id, child_depth, client, environment`
 
 // runReservedCols are what a run holds on its runner (0174, types.AgentRun.Reserved): written at
 // insert and summed by runnerUsageSQL, never read back into a run.
@@ -584,7 +584,7 @@ func scanRun(row pgx.Row) (types.AgentRun, error) {
 		&r.Preset, &r.PresetVersion, &r.OperatorOwned, &r.CreatedVia, &r.DiskMiB,
 		&placement, &r.PlacementFilled, &r.RunnerID, &evidenceSource, &experience, &r.LifetimeCapAt, &capSource,
 		&r.RunnerPoolID, &r.RunnerPoolRevision, &poolSelection, &r.RunnerPoolExecutor, &r.HumanAuthor, &wallsRaw, &machineKind, &r.BreakGlass, &r.RestrictionIDs, &serviceRaw, &shape, &r.ImageInput, &r.CorrelationID, &viaActorRaw, &r.SiteID, &gpu, &r.Model, &r.TraceID, &r.CreatedViaTrust,
-		&r.ParentRunID, &r.RootRunID, &r.ChildDepth,
+		&r.ParentRunID, &r.RootRunID, &r.ChildDepth, &r.Client, &r.Environment,
 		&r.FailureHint, &r.StatusDetail, &r.LostAt, &lostReason, &containmentErr, &r.ContainmentErrorAt, &r.EndedAt,
 		&r.PausedAt, &pausedReason, &r.ActiveAt, &r.EndTightenedAt, &r.AdmittedAt, &notRecorded, &vmMachineRaw, &recordingLevel, &r.ImageArches, &serviceStatusRaw,
 		&wallPresetRaw, &r.PolicyDigest, &imageAdmissionRaw, &r.ProxyAddr, &dataOut, &r.PortalDrives, &r.LaunchGoverned,

@@ -621,7 +621,7 @@ the same test checks every row of those tables.
 | mask_copies | The scopes are `mask_copies` (the masking manifests of their runs, after their live attaches and relays are fenced) |
 | run_outputs | `run_outputs` (their stored run output, 404 afterwards) |
 | recordings | `recordings` (their session recordings and a durable per-run write fence; opt-in: nothing deletes one unless asked) |
-| run_tasks | `run_tasks` (the task text, title, description and correlation ID of the runs the person created, the correlation ID, operation key and call hash of their MCP call send records, the answers kept for their `POST /runs` idempotency keys, each key still naming its run, and their runs' extra container commands) |
+| run_tasks | `run_tasks` (the task text, title, description, correlation ID, client and environment of the runs the person created, the correlation ID, operation key and call hash of their MCP call send records, the answers kept for their `POST /runs` idempotency keys, each key still naming its run, and their runs' extra container commands) |
 | components | `components` (the components the person saved, and the content of each run's snapshot of one they defined; the snapshot row stays, content-free) |
 | run_setups | `run_setups` (the person's own run templates and their revisions, their own wall presets, their group template-manager grants, and their name as the author of shared templates, revisions, wall presets, grants and launch presets) |
 | runner_pools | `runner_pools` (the person's own Self-Hosted runner pools and their name on them) |

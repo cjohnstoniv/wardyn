@@ -133,6 +133,14 @@ func baseAttrs(ev types.AuditEvent) []otlpSpanAttr {
 	if id := correlationID(ev.Data); id != "" {
 		attrs = append(attrs, strAttr("wardyn.correlation_id", id))
 	}
+	if cl, env := runContext(ev); cl != "" || env != "" {
+		if cl != "" {
+			attrs = append(attrs, strAttr("wardyn.client", cl))
+		}
+		if env != "" {
+			attrs = append(attrs, strAttr("wardyn.environment", env))
+		}
+	}
 	return attrs
 }
 

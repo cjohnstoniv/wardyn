@@ -29,7 +29,7 @@ import (
 // fixture (authz_test.go) can drive the new filtered branch. Owner is the only
 // predicate exercised here (ownership scoping is what this file's tests are
 // about); the SQL-level
-// predicates (status/ended_within/include_killed/workspace/q/ordering) are
+// predicates (status/ended_within/include_killed/workspace/client/environment/q/ordering) are
 // pinned against real Postgres in store_runs_filtered_pg_test.go, which is
 // where they actually run.
 func (s *authzStore) ListRunsFiltered(_ context.Context, f store.RunFilter, p store.Page) ([]types.AgentRun, error) {
@@ -38,6 +38,9 @@ func (s *authzStore) ListRunsFiltered(_ context.Context, f store.RunFilter, p st
 	out := []types.AgentRun{}
 	for _, r := range s.runs {
 		if f.Owner != "" && r.CreatedBy != f.Owner {
+			continue
+		}
+		if (f.Client != "" && r.Client != f.Client) || (f.Environment != "" && r.Environment != f.Environment) {
 			continue
 		}
 		out = append(out, r)
@@ -376,6 +379,8 @@ func TestHasRunsListFilterParams(t *testing.T) {
 		{"include_killed=1", true},
 		{"no_end=1", true},
 		{"workspace=org/repo", true},
+		{"client=acme", true},
+		{"environment=prod", true},
 		{"q=refund", true},
 		{"sponsored=exclude", true},
 	}
@@ -386,6 +391,66 @@ func TestHasRunsListFilterParams(t *testing.T) {
 		}
 		if got := hasRunsListFilterParams(q); got != c.want {
 			t.Errorf("hasRunsListFilterParams(%q) = %v, want %v", c.query, got, c.want)
+		}
+	}
+}
+
+// TestHandleListRuns_ClientEnvironmentFilter: ?client= and ?environment= take the filtered branch and narrow a
+// member's own list to the runs that declared exactly those values; they never bring in a foreign run.
+func TestHandleListRuns_ClientEnvironmentFilter(t *testing.T) {
+	srv, ast, _, _ := newAuthzMatrixServer(t)
+	const sub = "sub-ctx-member"
+	seed := func(createdBy, client, environment string) uuid.UUID {
+		id := uuid.New()
+		ast.mu.Lock()
+		ast.runs[id] = types.AgentRun{ID: id, CreatedBy: createdBy, State: types.RunRunning, Agent: "claude-code", Client: client, Environment: environment}
+		ast.mu.Unlock()
+		return id
+	}
+	acmeProd := seed(sub, "acme", "prod")
+	acmeDev := seed(sub, "acme", "dev")
+	otherProd := seed(sub, "other", "prod")
+	foreign := seed("someone-else", "acme", "prod")
+	t.Cleanup(func() {
+		ast.mu.Lock()
+		defer ast.mu.Unlock()
+		for _, id := range []uuid.UUID{acmeProd, acmeDev, otherProd, foreign} {
+			delete(ast.runs, id)
+		}
+	})
+	c := ssoSession(t, sub, "ctx-member@corp.example", oidc.RoleUser)
+	list := func(query string) map[uuid.UUID]bool {
+		t.Helper()
+		w := doSSO(t, srv, http.MethodGet, "/api/v1/runs"+query, c, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET /runs%s = %d, want 200; body=%s", query, w.Code, w.Body.String())
+		}
+		ids := map[uuid.UUID]bool{}
+		for _, r := range getRunsJSON(t, w) {
+			ids[r.ID] = true
+		}
+		return ids
+	}
+	for _, tc := range []struct {
+		query string
+		want  []uuid.UUID
+	}{
+		{"?client=acme", []uuid.UUID{acmeProd, acmeDev}},
+		{"?environment=prod", []uuid.UUID{acmeProd, otherProd}},
+		{"?client=acme&environment=prod", []uuid.UUID{acmeProd}},
+		{"?client=nobody", nil},
+	} {
+		got := list(tc.query)
+		if len(got) != len(tc.want) {
+			t.Errorf("%s = %d row(s), want %d", tc.query, len(got), len(tc.want))
+		}
+		for _, id := range tc.want {
+			if !got[id] {
+				t.Errorf("%s: run %s missing", tc.query, id)
+			}
+		}
+		if got[foreign] {
+			t.Errorf("%s: a foreign run leaked", tc.query)
 		}
 	}
 }

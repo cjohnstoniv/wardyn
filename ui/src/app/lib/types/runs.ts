@@ -215,6 +215,8 @@ export interface AgentRun {
   // The run's current proxy start, as its policy readback stands (Go: types.AgentRun.PolicyReadback); on the single-run read only. Never a hash.
   policy_readback?: RunPolicyReadback;
   correlation_id?: string; // The caller's own reference for the run, given at create (Go: types.AgentRun.CorrelationID); absent when none was.
+  client?: string; // The client the run's launcher declared at create (Go: types.AgentRun.Client); absent when none was.
+  environment?: string; // The environment the run's launcher declared at create (Go: types.AgentRun.Environment); absent when none was.
   // The host working-directory the run's workspace is bind-mounted from. Surfaced
   // on the runs board so a workspace-directory collision is visible at a glance.
   workspace_path?: string;

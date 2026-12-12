@@ -818,6 +818,11 @@ const (
 	reasonCorrelationIDInvalid = "correlation_id_invalid" // correlation_id is over 128 characters or holds anything but ASCII letters, digits and . _ : / -
 )
 
+// POST /runs client and environment (run_context.go).
+const (
+	reasonRunContextInvalid = "run_context_invalid" // client or environment is not 1 to 63 letters, digits, '-', '_' or '.', starting and ending with a letter or digit
+)
+
 // GET /runs/{id}/resources and GET /runs/{id}/files (run_resources.go,
 // run_files.go): the two widgets read the identical run-state facts, so they
 // share a reason per cause rather than each inventing its own synonym.

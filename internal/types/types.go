@@ -279,6 +279,12 @@ type AgentRun struct {
 	// CorrelationID is the caller's own reference for the run (POST /runs correlation_id), stored once at create. It rides in the
 	// data of the run's audit rows as they reach the audit sinks, never in the stored row, and is never a metric label.
 	CorrelationID string `json:"correlation_id,omitempty"`
+	// Client and Environment are what the run's launcher declared at create (POST /runs client and environment), stored
+	// once and fixed for the run's life; a child run has its parent's. Each is "" or a Kubernetes label value (1 to 63
+	// letters, digits, '-', '_' or '.', starting and ending with a letter or digit). Declared, not verified. The audit
+	// sinks stamp them on the run's rows as data.run_client and data.run_environment, and its gateway tokens carry them.
+	Client      string `json:"client,omitempty"`
+	Environment string `json:"environment,omitempty"`
 	// PolicyDigest is the SHA-256 of the run's current effective policy (RunPolicySpec.Digest), written at dispatch, just before
 	// the run.policy.resolve row that records that policy, and moved by each revive to the policy its run.policy.generation row
 	// records. The run's later audit rows carry their own policy's digest as data.policy_digest. Empty for a run not yet

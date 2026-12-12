@@ -110,10 +110,12 @@
 - The `otlp` audit sink sends each audit row to an OpenTelemetry collector as an OTLP/HTTP JSON log record; setup and the record shape are in [ENV.md](../ENV.md#opentelemetry-logs-otlp).
 - It is best-effort logs, not lossless: a full queue or a batch that fails every retry is dropped and shows in `wardyn_audit_sink_drops_total{sink="otlp"}`. The drop says nothing about the database copy; the spool gauges do.
 - A 2xx reply that reports rejected records in `partialSuccess` adds that count to the same counter; the accepted records are not resent and the collector's message is not logged.
-- Spans are opt-in. With `"traces": true` on the sink, each run-scoped audit row also goes to `<endpoint>/v1/traces` as one zero-length span named for its action, with `wardyn.run_id`, `wardyn.correlation_id` and `wardyn.outcome`. The row's log record then carries the same `traceId` and `spanId`. A traced run's spans are zero-length, except its call spans (see [Call spans](#call-spans)).
+- Spans are opt-in. With `"traces": true` on the sink, each run-scoped audit row also goes to `<endpoint>/v1/traces` as one zero-length span named for its action, with `wardyn.run_id`, `wardyn.correlation_id`, `wardyn.outcome`, plus `wardyn.client` and `wardyn.environment` when declared. The row's log record then carries the same `traceId` and `spanId`. A traced run's spans are zero-length, except its call spans (see [Call spans](#call-spans)).
   - A correlation id that is a valid W3C `traceparent` puts the span in the caller's trace, under the caller's span. Valid means `00-<32 hex>-<16 hex>-<2 hex>`, lowercase, with a trace id and parent id that are not all zeros.
   - Any other correlation id gives a trace id derived from it. A run with none uses its run id. A row with no run has no span.
   - Spans use the logs' batching, retries and drop counter, counted per span. A row's ids are fixed by the row, so a retry sends the same ones.
+- Every run-scoped row an audit sink receives carries the run's declared client and environment as `data.run_client` and `data.run_environment`, while the exporting replica holds the run's complete masking. A value that holds a registered secret is left off. Wardyn owns both keys: a row's own key of either name is removed. The stored trail does not carry them.
+- The rows written before the masking is complete (`run.create`, `run.ceiling.reassert`, `run.upstream_proxy.resolve`) carry the client and environment unmasked, so never put a secret in either.
 - With a Collector in front of the `otlp` sink, redact there with the `redaction` processor and leave the sink's `redact` unset. With no Collector in front, use the sink's `redact` block.
 
 ```yaml
