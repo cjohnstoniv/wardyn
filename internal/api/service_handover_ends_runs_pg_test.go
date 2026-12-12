@@ -187,3 +187,30 @@ func TestPG_MintsRefuseASuspendedHandedOverIdentitysRun(t *testing.T) {
 		t.Errorf("revive: %+v, want 409 %s", rerr, reasonServiceIdentityInactive)
 	}
 }
+
+// Removing the sponsor promotes a co-sponsor without moving sponsor_since, so a run started before the promotion is
+// not handed over: it renews, and the gateway mint and liveRunSponsor carry the promoted sponsor.
+func TestPG_MintsKeepARunStartedBeforeAPromotion(t *testing.T) {
+	e := newSvcEnv(t)
+	e.mustCreate(t, svcName, svcSponsor)
+	run, runToken := e.serviceRunRunning(t, e.mustMint(t, e.sponsor, svcName))
+	if w := doSSO(t, e.h.srv, http.MethodPost, "/api/v1/service-identities/"+svcName+"/sponsors", e.sec, `{"sponsor":"`+svcSponsor2+`"}`); w.Code != http.StatusCreated {
+		t.Fatalf("add the co-sponsor = %d %s, want 201", w.Code, w.Body.String())
+	}
+	if w := doSSO(t, e.h.srv, http.MethodDelete, "/api/v1/service-identities/"+svcName+"/sponsors/"+svcSponsor, e.sec, ""); w.Code != http.StatusOK {
+		t.Fatalf("remove the sponsor = %d %s, want 200", w.Code, w.Body.String())
+	}
+	if got := e.runState(t, run.ID); got != types.RunRunning {
+		t.Fatalf("the run after the promotion = %s, want RUNNING", got)
+	}
+	claims := &identity.Claims{Sub: svcPrin, RunID: run.ID}
+	if sponsor, ref := e.h.srv.gatewayMintPerson(context.Background(), claims, run); ref != nil || sponsor != svcSponsor2 {
+		t.Errorf("gateway mint after the promotion = %q, %+v, want %s and no refusal", sponsor, ref, svcSponsor2)
+	}
+	if got := do(t, e.h.srv, http.MethodPost, "/api/v1/internal/token/renew", runToken, "").Code; got != http.StatusOK {
+		t.Errorf("renew after the promotion = %d, want 200", got)
+	}
+	if sponsor, err := e.h.srv.liveRunSponsor(context.Background(), run); err != nil || sponsor != svcSponsor2 {
+		t.Errorf("liveRunSponsor after the promotion = %q, %v, want %s", sponsor, err, svcSponsor2)
+	}
+}
