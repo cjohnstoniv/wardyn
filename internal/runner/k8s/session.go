@@ -25,6 +25,7 @@ import (
 	k8sexec "k8s.io/client-go/util/exec"
 	"k8s.io/streaming/pkg/httpstream"
 
+	"github.com/cjohnstoniv/wardyn/internal/cliutil"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 )
 
@@ -280,20 +281,18 @@ func envWrapScript(env []string, argv []string) string {
 		b.WriteByte(' ')
 		if i := strings.IndexByte(kv, '='); i >= 0 {
 			b.WriteString(kv[:i+1])
-			b.WriteString(shQuote(kv[i+1:]))
+			b.WriteString(cliutil.ShellQuote(kv[i+1:]))
 		} else {
-			b.WriteString(shQuote(kv)) // malformed (no '='): pass through quoted, harmless
+			b.WriteString(cliutil.ShellQuote(kv)) // malformed (no '='): pass through quoted, harmless
 		}
 	}
 	b.WriteString("; exec")
 	for _, a := range argv {
 		b.WriteByte(' ')
-		b.WriteString(shQuote(a))
+		b.WriteString(cliutil.ShellQuote(a))
 	}
 	return b.String()
 }
-
-func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // newExecutor builds the exec-subresource request and wraps it in a
 // websocket-primary/SPDY-fallback Executor, the same recipe kubectl exec

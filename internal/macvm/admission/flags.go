@@ -10,9 +10,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/cjohnstoniv/wardyn/internal/cliutil"
 )
 
 // BSD file flags (chflags(2)), as darwin's st_flags carries them. Elsewhere statFlags reads none.
@@ -46,18 +47,15 @@ func (s *setup) clearUserImmutable(dir *os.File, n string) error {
 	f := s.c.flagsOf(st)
 	switch {
 	case f&flagSystemImmutable != 0:
-		return fmt.Errorf("admission: %s carries the system immutable flag (schg), which setup does not clear; clear it as root with: chflags noschg %s, then reinstall the Wardyn runner package", path, shellQuote(path))
+		return fmt.Errorf("admission: %s carries the system immutable flag (schg), which setup does not clear; clear it as root with: chflags noschg %s, then reinstall the Wardyn runner package", path, cliutil.ShellQuote(path))
 	case f&flagUserImmutable == 0:
 		return errNotUserImmutable
 	case st.Nlink != 1:
-		return fmt.Errorf("admission: %s carries the user immutable flag (uchg) and has another name, so setup does not clear it. Check whose file it is (ls -lOi %s); if it is a stray link, clear it as root with: chflags nouchg %s, then reinstall the Wardyn runner package", path, shellQuote(path), shellQuote(path))
+		return fmt.Errorf("admission: %s carries the user immutable flag (uchg) and has another name, so setup does not clear it. Check whose file it is (ls -lOi %s); if it is a stray link, clear it as root with: chflags nouchg %s, then reinstall the Wardyn runner package", path, cliutil.ShellQuote(path), cliutil.ShellQuote(path))
 	}
 	if err := s.c.fchflags(fd, f&^flagUserImmutable); err != nil {
-		return fmt.Errorf("admission: clearing the user immutable flag (uchg) on %s failed (%v); clear it as root with: chflags nouchg %s, then reinstall the Wardyn runner package", path, err, shellQuote(path))
+		return fmt.Errorf("admission: clearing the user immutable flag (uchg) on %s failed (%v); clear it as root with: chflags nouchg %s, then reinstall the Wardyn runner package", path, err, cliutil.ShellQuote(path))
 	}
 	s.c.Logf("%s carried the user immutable flag (uchg); setup cleared it", path)
 	return nil
 }
-
-// shellQuote quotes s as one POSIX shell word.
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

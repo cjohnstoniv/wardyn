@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/tools/remotecommand"
 
+	"github.com/cjohnstoniv/wardyn/internal/cliutil"
 	"github.com/cjohnstoniv/wardyn/internal/hoptls"
 	"github.com/cjohnstoniv/wardyn/internal/movepack"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -352,8 +353,8 @@ func moveKindControlPlane(ctx context.Context, t *testing.T, k *keepDriver, imag
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := "export HOPFAKE_CERT_PEM=" + shQuote(string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]}))) +
-		"\nexport HOPFAKE_KEY_PEM=" + shQuote(string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}))) + "\n"
+	env := "export HOPFAKE_CERT_PEM=" + cliutil.ShellQuote(string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]}))) +
+		"\nexport HOPFAKE_KEY_PEM=" + cliutil.ShellQuote(string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}))) + "\n"
 	var files bytes.Buffer
 	tw := tar.NewWriter(&files)
 	for _, f := range []struct {

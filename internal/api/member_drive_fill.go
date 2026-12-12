@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/authz"
+	"github.com/cjohnstoniv/wardyn/internal/cliutil"
 	"github.com/cjohnstoniv/wardyn/internal/composer"
 	"github.com/cjohnstoniv/wardyn/internal/lifecycle"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -510,9 +511,6 @@ func driveFillNoCapacity(place runPlacement, name string) *runRefusal {
 	return runError(http.StatusConflict, reasonDriveSeedNoCapacity, driveFillRunnersBusyMsg(name))
 }
 
-// shellQuote single-quotes s for a POSIX shell.
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
-
 // driveFillTask is the exec run's script: copy the clone into the drive's target, or its sub-folder into, and
 // refuse a destination that already holds files, cannot be read, or sits behind a link. Exit codes: 2 no clone,
 // 3 not empty, 4 not the drive's mount, 5 another fill running, 6 destination unreadable, 7 a link on the path.
@@ -528,10 +526,10 @@ func driveFillScript(src, target, into, mounts string) string {
 	}
 	return strings.Join([]string{
 		"set -eu",
-		"src=" + shellQuote(src),
-		"target=" + shellQuote(target),
-		"dest=" + shellQuote(dest),
-		"mounts=" + shellQuote(mounts),
+		"src=" + cliutil.ShellQuote(src),
+		"target=" + cliutil.ShellQuote(target),
+		"dest=" + cliutil.ShellQuote(dest),
+		"mounts=" + cliutil.ShellQuote(mounts),
 		`[ -d "$src/.git" ] || { echo "wardyn: the repository was not cloned; see the clone line above" >&2; exit 2; }`,
 		`awk -v t="$target" '$2 == t { f = 1 } END { exit !f }' "$mounts" || { echo "wardyn: $target is not the drive's mount; nothing was copied" >&2; exit 4; }`,
 		// A link anywhere from the target down to the destination would let find list one folder while cp writes into another.
