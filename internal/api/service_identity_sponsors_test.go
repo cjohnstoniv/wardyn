@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -30,6 +31,8 @@ func newCoSponsorEnv(t *testing.T) coSponsorEnv {
 	e := coSponsorEnv{svcEnv: newSvcEnv(t)}
 	e.mustCreate(t, svcName, svcSponsor)
 	ageSponsorships(t, e.pool)
+	// The rig's own pool holds sessions with no release label, which the co-sponsor peer guard reads as too old.
+	e.h.srv.cfg.Store = apiRunsPeers{PG: e.st, sessions: []store.DBClientSession{peerSession("wardynd/0.12.0-rc.1/wardyn-0-aaaa1111")}}
 	return e
 }
 

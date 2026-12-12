@@ -654,6 +654,10 @@ func (s *Server) handleMintServiceToken(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	// A co-sponsor's token is judged by the sponsor's session on an older replica, so it is not minted while one is connected.
+	if sub != si.Sponsor && s.refuseServiceSponsorsPeers(w, r) {
+		return
+	}
 	if si.Controller && !s.isSecurityOperator(r.Context()) {
 		writeErrorReason(w, http.StatusForbidden, reasonIdentityControlMintTier, "only a security operator can mint the token of an identity controller")
 		return

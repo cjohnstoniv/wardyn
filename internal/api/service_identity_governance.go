@@ -6,10 +6,14 @@
 // included, and apply only when a distinct human on the security tier approves them, against the state
 // the proposal saw. A description or suspend PATCH, unsuspend and retire apply directly.
 // A PATCH that sets or changes the prewrapped image prefix is held the same way; removing it on its own applies directly.
+// Adding a co-sponsor is held too, and so is removing one from an identity with a sponsor cap, as op put with
+// a payload an older server refuses.
 package api
 
 import (
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"maps"
 	"net/http"
 	"time"
@@ -33,11 +37,18 @@ type serviceIdentityDiffView struct {
 	// Controller shows a held create of an identity controller. It is on this view only, never on serviceIdentityBase,
 	// so the base hash of every identity stays what it was.
 	Controller bool `json:"controller,omitempty"`
+	// CoSponsors are the identity's current co-sponsors, so a held add or removal shows who joins or leaves. Like
+	// Controller it is on this view only, never on serviceIdentityBase.
+	CoSponsors []string `json:"co_sponsors,omitempty"`
 }
 
 func serviceIdentityViewOf(si types.ServiceIdentity) *serviceIdentityDiffView {
-	return &serviceIdentityDiffView{Name: si.Name, Description: si.Description, Sponsor: si.Sponsor,
+	v := &serviceIdentityDiffView{Name: si.Name, Description: si.Description, Sponsor: si.Sponsor,
 		UserType: si.UserType, Suspended: si.SuspendedAt != nil, SponsorCap: si.SponsorCap, PrewrappedPrefix: si.PrewrappedPrefix, Controller: si.Controller}
+	for _, c := range si.CoSponsors {
+		v.CoSponsors = append(v.CoSponsors, c.Sponsor)
+	}
+	return v
 }
 
 // serviceIdentityBase is the state a held sponsor change is reviewed against: the identity's creation
@@ -118,7 +129,8 @@ func serviceIdentityChangeOf(req updateServiceIdentityRequest, by string) store.
 		SponsorCap: req.SponsorCap, PrewrappedPrefix: req.PrewrappedPrefix, By: by}
 }
 
-// applyServiceIdentityChange applies a held create, sponsor change or cap-off inside the decision transaction.
+// applyServiceIdentityChange applies a held create, sponsor change, cap-off, co-sponsor add or co-sponsor removal inside
+// the decision transaction.
 // A create applies only while the name is free, the sponsor bound and active and the type defined; a
 // sponsor change only while the identity is the one reviewed: not retired, not recreated, its sponsor,
 // suspension and description unchanged. Anything else is store.ErrGovernanceChangeStale.
@@ -135,7 +147,10 @@ func applyServiceIdentityChange(s *Server, r *http.Request, q store.Querier, ch 
 		}
 		return err
 	}
-	if ch.Op == "create" {
+	switch ch.Op {
+	case "put":
+		return applyServiceSponsorChange(s, r, q, ch)
+	case "create":
 		var req serviceIdentityRequest
 		if err := decodeHeldPayload(ch.Payload, &req); err != nil {
 			return govApplied{}, writeRefusal(http.StatusBadRequest, reasonInvalidRequestBody, "invalid service identity: %v", err)
@@ -178,6 +193,148 @@ func applyServiceIdentityChange(s *Server, r *http.Request, q store.Querier, ch 
 			// A suspend held with the sponsor change ends the identity's live runs once it applies.
 			if req.Suspended != nil && *req.Suspended {
 				maps.Copy(data, s.approvedSuspendRunsData(r, after.Principal(), ch.ID))
+			}
+			return data
+		}}, nil
+}
+
+// serviceSponsorChange is the payload of a held co-sponsor write, op put: exactly one field is set. An older server
+// decodes a put as a PATCH, and its strict decoder refuses both names, so the apply fails closed there. The payload
+// must never be {"sponsor": ...}: an older server would take that as a hand-over.
+type serviceSponsorChange struct {
+	AddSponsor    string `json:"add_sponsor,omitempty"`
+	RemoveSponsor string `json:"remove_sponsor,omitempty"`
+}
+
+// holdServiceSponsorAdd stores a co-sponsor add as a pending change. A dry run of the store write first shows it
+// would apply, so a person already sponsoring or not bound is the direct write's own refusal and is never held.
+func (s *Server) holdServiceSponsorAdd(w http.ResponseWriter, r *http.Request, name, person string) {
+	var changed store.ServiceIdentityChanged
+	err := s.readGovernanceState(r, func(q store.Querier) (err error) {
+		changed, err = store.AddServiceIdentitySponsorQ(r.Context(), q, name, person)
+		return err
+	})
+	if writeServiceSponsorError(w, r, err) {
+		return
+	}
+	s.proposeServiceSponsorChange(w, r, name, serviceSponsorChange{AddSponsor: person}, changed)
+}
+
+// holdServiceSponsorRemove is holdServiceSponsorAdd for a removal. Its after names the sponsor the identity is left
+// with, which the apply passes back to the store as the sponsor the approver saw.
+func (s *Server) holdServiceSponsorRemove(w http.ResponseWriter, r *http.Request, name, person string) {
+	var removal store.ServiceSponsorRemoval
+	err := s.readGovernanceState(r, func(q store.Querier) (err error) {
+		removal, err = store.RemoveServiceIdentitySponsorQ(r.Context(), q, name, person, "")
+		return err
+	})
+	if writeServiceSponsorError(w, r, err) {
+		return
+	}
+	s.proposeServiceSponsorChange(w, r, name, serviceSponsorChange{RemoveSponsor: person}, removal.ServiceIdentityChanged)
+}
+
+func (s *Server) proposeServiceSponsorChange(w http.ResponseWriter, r *http.Request, name string, payload serviceSponsorChange, changed store.ServiceIdentityChanged) {
+	before, after := serviceIdentityViewOf(changed.Before), serviceIdentityViewOf(changed.After)
+	s.proposeGovernanceChange(w, r, govProposal{
+		kind: govKindServiceIdentity, op: "put", key: name, payload: payload,
+		before: before, after: after, changed: changedPaths(before, after), baseState: serviceIdentityBaseOf(changed.Before),
+	})
+}
+
+// staleServiceSponsorWrite maps the refusals of a co-sponsor add or removal at an approval to a stale decision: the
+// identity, or the people on it, are no longer what the proposal saw. Any other error is returned as it is.
+func staleServiceSponsorWrite(err error) error {
+	for _, stale := range []error{store.ErrServiceSponsorExists, store.ErrServiceSponsorLimit, store.ErrServiceSponsorNotFound,
+		store.ErrServiceSponsorLast, store.ErrServiceSponsorPromotionChanged, store.ErrServiceSponsorInvalid,
+		store.ErrDelegatePersonNotAllowed, store.ErrServiceIdentityInactive, store.ErrNotFound} {
+		if errors.Is(err, stale) {
+			return store.ErrGovernanceChangeStale
+		}
+	}
+	return err
+}
+
+// reviewedSponsorOf is the sponsor a held removal's approver saw the identity left with: after.sponsor of its diff.
+func reviewedSponsorOf(diff json.RawMessage) (string, bool) {
+	var body governanceDiffBody
+	if json.Unmarshal(diff, &body) != nil || len(body.After) == 0 {
+		return "", false
+	}
+	var after serviceIdentityDiffView
+	if json.Unmarshal(body.After, &after) != nil || after.Sponsor == "" {
+		return "", false
+	}
+	return after.Sponsor, true
+}
+
+// applyServiceSponsorChange applies a held co-sponsor add or removal in the decision transaction, the identity's
+// lock held. It applies only while the identity is the one reviewed (its base hash), and a removal only while it
+// leaves the sponsor the approver saw. Every refusal comes before the store's first write.
+func applyServiceSponsorChange(s *Server, r *http.Request, q store.Querier, ch types.GovernanceChange) (govApplied, error) {
+	ctx := r.Context()
+	var req serviceSponsorChange
+	if err := decodeHeldPayload(ch.Payload, &req); err != nil {
+		return govApplied{}, writeRefusal(http.StatusBadRequest, reasonInvalidRequestBody, "invalid service identity sponsor change: %v", err)
+	}
+	if (req.AddSponsor == "") == (req.RemoveSponsor == "") {
+		return govApplied{}, writeRefusal(http.StatusBadRequest, reasonInvalidRequestBody, "invalid service identity sponsor change: name exactly one of add_sponsor and remove_sponsor")
+	}
+	cur, err := store.GetServiceIdentityForUpdateQ(ctx, q, ch.TargetKey)
+	if err != nil {
+		return govApplied{}, staleServiceSponsorWrite(err)
+	}
+	if computeETag(serviceIdentityBaseOf(cur)) != ch.BaseHash {
+		return govApplied{}, store.ErrGovernanceChangeStale
+	}
+	if req.RemoveSponsor != "" {
+		return s.applyServiceSponsorRemove(r, q, ch, req.RemoveSponsor)
+	}
+	// An older replica may have connected since the proposal, and the person's access may have gone unreadable.
+	if write, refused := s.serviceSponsorsPeerRefusal(r); refused {
+		return govApplied{}, &govRefusal{why: "an older server is connected", write: func(w http.ResponseWriter, _ *http.Request) { write(w) }}
+	}
+	if cur.SponsorCap {
+		var unresolved *errServiceSponsorUnresolved
+		switch err := s.sponsorCapAdmits(ctx, req.AddSponsor); {
+		case err == nil:
+		case errors.As(err, &unresolved):
+			return govApplied{}, &govRefusal{why: "the new sponsor's access cannot be read", write: func(w http.ResponseWriter, r *http.Request) {
+				s.recordCapDenied(r, "service_identity.sponsor.add", cur.Principal(), unresolved)
+				writeJSON(w, http.StatusUnprocessableEntity, errorBody{Error: serviceSponsorCapAddMsg,
+					Reason: reasonServiceIdentitySponsorCapUnresolved, Detail: unresolved.cause})
+			}}
+		default:
+			return govApplied{}, err
+		}
+	}
+	changed, err := store.AddServiceIdentitySponsorQ(ctx, q, ch.TargetKey, req.AddSponsor)
+	if err != nil {
+		return govApplied{}, staleServiceSponsorWrite(err)
+	}
+	return govApplied{action: "service_identity.sponsor.add", target: changed.After.Principal(),
+		data: map[string]any{"sponsor": req.AddSponsor, "co_sponsors": len(changed.After.CoSponsors)}}, nil
+}
+
+// applyServiceSponsorRemove is applyServiceSponsorChange's removal. The approver's after names the sponsor the
+// identity is left with, and the store refuses the removal when it would now leave another.
+func (s *Server) applyServiceSponsorRemove(r *http.Request, q store.Querier, ch types.GovernanceChange, person string) (govApplied, error) {
+	reviewed, ok := reviewedSponsorOf(ch.Diff)
+	if !ok {
+		return govApplied{}, store.ErrGovernanceChangeStale
+	}
+	removal, err := store.RemoveServiceIdentitySponsorQ(r.Context(), q, ch.TargetKey, person, reviewed)
+	if err != nil {
+		return govApplied{}, staleServiceSponsorWrite(err)
+	}
+	return govApplied{action: "service_identity.sponsor.remove", target: removal.After.Principal(), data: serviceSponsorRemoveData(person, removal),
+		afterCommit: func() map[string]any {
+			ended, left, err := s.endRunsOfRemovedSponsor(r, removal.After, person)
+			data := map[string]any{"runs_ended": ended}
+			if err != nil {
+				slog.WarnContext(r.Context(), "api: an approved co-sponsor removal left runs live; they end at their next standing check",
+					slog.String("service", removal.After.Principal()), slog.String("change_id", ch.ID.String()), slog.Any("err", err))
+				data["runs_end_failed"], data["runs_left"] = true, uuidStrings(left)
 			}
 			return data
 		}}, nil

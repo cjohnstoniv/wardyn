@@ -58,7 +58,15 @@ func (s *Server) handleAddServiceSponsor(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	ctx, name := r.Context(), chi.URLParam(r, "name")
-	if !s.capAdmitsNewSponsor(w, r, ss, name, req.Sponsor) {
+	if s.refuseServiceSponsorsPeers(w, r) || !s.capAdmitsNewSponsor(w, r, ss, name, req.Sponsor) {
+		return
+	}
+	mode, ok := s.governanceWriteMode(w, r)
+	if !ok {
+		return
+	}
+	if mode == govQueue {
+		s.holdServiceSponsorAdd(w, r, name, req.Sponsor)
 		return
 	}
 	var changed store.ServiceIdentityChanged
@@ -76,6 +84,9 @@ func (s *Server) handleAddServiceSponsor(w http.ResponseWriter, r *http.Request)
 	}
 	s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r), "service_identity.sponsor.add",
 		after.Principal(), "success", mustJSON(map[string]any{"sponsor": req.Sponsor, "co_sponsors": len(after.CoSponsors)})))
+	if mode == govBypass {
+		s.recordGovernanceBypass(r, govKindServiceIdentity, after.Principal(), "success", nil)
+	}
 	if stateErr != nil {
 		writeServerError(w, r, "read the sponsor's session", stateErr)
 		return
@@ -162,10 +173,19 @@ func (s *Server) recordCapDenied(r *http.Request, action, target string, unresol
 // tickets on the identity's runs. Their runs are ended too, when they have signed out or been deactivated: a removal
 // must not undo a sign-out. Their other runs carry on under the identity's sponsor.
 func (s *Server) handleRemoveServiceSponsor(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.serviceStoreOr409(w); !ok {
+	ss, ok := s.serviceStoreOr409(w)
+	if !ok {
 		return
 	}
 	ctx, name, person := r.Context(), chi.URLParam(r, "name"), principalParam(r)
+	mode, ok := s.serviceSponsorRemoveMode(w, r, ss, name)
+	if !ok {
+		return
+	}
+	if mode == govQueue {
+		s.holdServiceSponsorRemove(w, r, name, person)
+		return
+	}
 	var removal store.ServiceSponsorRemoval
 	err := s.writeGovernance(ctx, func(q store.Querier) (err error) {
 		removal, err = store.RemoveServiceIdentitySponsorQ(ctx, q, name, person, "")
@@ -180,16 +200,16 @@ func (s *Server) handleRemoveServiceSponsor(w http.ResponseWriter, r *http.Reque
 	if stateErr != nil {
 		after.State = after.BaseState()
 	}
-	data := map[string]any{"sponsor": person, "tokens_revoked": removal.TokensRevoked, "trusts_removed": removal.TrustsRemoved,
-		"tickets_ended": removal.TicketsEnded, "runs_ended": ended}
-	if removal.Promoted != "" {
-		data["sponsor_to"] = removal.Promoted
-	}
+	data := serviceSponsorRemoveData(person, removal)
+	data["runs_ended"] = ended
 	if runsErr != nil {
 		data["runs_end_failed"], data["runs_left"] = true, uuidStrings(left)
 	}
 	s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r), "service_identity.sponsor.remove",
 		after.Principal(), "success", mustJSON(data)))
+	if mode == govBypass {
+		s.recordGovernanceBypass(r, govKindServiceIdentity, after.Principal(), "success", nil)
+	}
 	if runsErr != nil {
 		writeServerError(w, r, "end the removed sponsor's runs", runsErr)
 		return
@@ -199,6 +219,34 @@ func (s *Server) handleRemoveServiceSponsor(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, http.StatusOK, after)
+}
+
+// serviceSponsorRemoveData is the service_identity.sponsor.remove row's data without the runs the removal ended.
+func serviceSponsorRemoveData(person string, removal store.ServiceSponsorRemoval) map[string]any {
+	data := map[string]any{"sponsor": person, "tokens_revoked": removal.TokensRevoked, "trusts_removed": removal.TrustsRemoved,
+		"tickets_ended": removal.TicketsEnded}
+	if removal.Promoted != "" {
+		data["sponsor_to"] = removal.Promoted
+	}
+	return data
+}
+
+// serviceSponsorRemoveMode is how a removal is carried out. Removing a co-sponsor from an identity without a sponsor
+// cap only narrows the set, so it is direct; with the cap it can widen what the identity may do, so with
+// WARDYN_GOVERNANCE_SECOND_HUMAN on it is held (the admin token writes it directly and the write is recorded). It
+// reports false after answering.
+func (s *Server) serviceSponsorRemoveMode(w http.ResponseWriter, r *http.Request, ss store.ServiceIdentityStore, name string) (govWriteMode, bool) {
+	if !envEnabled(envGovernanceSecondHuman) {
+		return govDirect, true
+	}
+	cur, err := ss.GetServiceIdentity(r.Context(), name)
+	if writeServiceSponsorError(w, r, err) {
+		return govDirect, false
+	}
+	if !cur.SponsorCap {
+		return govDirect, true
+	}
+	return s.governanceWriteMode(w, r)
 }
 
 func uuidStrings(ids []uuid.UUID) []string {
