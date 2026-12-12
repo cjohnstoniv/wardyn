@@ -429,6 +429,34 @@ func TestPG_WorkloadBinding_RefusesAnInactiveSponsor(t *testing.T) {
 	}
 }
 
+// TestPG_WorkloadBinding_RefusesAnInactiveSponsorWhileACoSponsorIsLive: the binding launches as the identity's
+// sponsor, so it is refused 409 when the sponsor is deactivated, though a live co-sponsor keeps the identity active.
+func TestPG_WorkloadBinding_RefusesAnInactiveSponsorWhileACoSponsorIsLive(t *testing.T) {
+	e := newCoSponsorEnv(t)
+	e.mustAdd(t, svcName, svcSponsor2)
+	ctx := context.Background()
+	org, err := e.st.CreateRunnerPool(ctx, types.RunnerPool{ID: uuid.New(), Name: "Platform", Scope: types.RunnerPoolOrganization}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A cut before now does not revoke a session issued at now, so the sponsor is taken away by deactivation.
+	if _, err := e.pool.Exec(ctx, `UPDATE principal_identities SET deactivated_at = now() WHERE principal = $1`, svcSponsor); err != nil {
+		t.Fatal(err)
+	}
+	var si types.ServiceIdentity
+	if w := doSSO(t, e.h.srv, http.MethodGet, coSponsorPath+svcName, e.sec, ""); w.Code != http.StatusOK ||
+		json.Unmarshal(w.Body.Bytes(), &si) != nil || si.State != types.ServiceIdentityActive {
+		t.Fatalf("the identity with its co-sponsor live: %d %s, want 200 and state active", w.Code, w.Body.String())
+	}
+	w := doSSO(t, e.h.srv, http.MethodPost, "/api/v1/workload-bindings", e.sec, `{"pool":"`+org.Name+`","namespace":"apps","service":"`+svcName+`"}`)
+	if w.Code != http.StatusConflict || respReason(w) != reasonServiceIdentityInactive {
+		t.Fatalf("bind with the sponsor cut and a co-sponsor live: %d %s, want 409 %s", w.Code, w.Body.String(), reasonServiceIdentityInactive)
+	}
+	if left, err := e.st.ListWorkloadBindings(ctx, store.Page{}); err != nil || len(left) != 0 {
+		t.Fatalf("bindings after the refusal = %+v (%v), want none", left, err)
+	}
+}
+
 // TestPG_Workload_BindingLaunchMatchesTokenLaunch: a launch under the service's bound authority writes the
 // run.create row a launch with the service's token writes, apart from `via` (which neither carries here).
 func TestPG_Workload_BindingLaunchMatchesTokenLaunch(t *testing.T) {
