@@ -69,7 +69,7 @@ var terminalWriterCensus = map[string]string{
 	// claim must not read "exempt: fails a run that never reached RUNNING" —
 	// that is false at three call sites, and would let a PENDING approval sit in
 	// the queue for 24h and expire as "nobody answered".
-	"failAndRevoke": "failedRunEffects calls cancelRunApprovals when from==RunRunning; exempt below it",
+	"failRun": "failedRunEffects calls cancelRunApprovals when from==RunRunning; exempt below it (failAndRevoke and failAndRevokeNeverStarted call it)",
 	// The queue's stale-lease pass (run_queue_promote.go): FailStalePromotedRun moves a promoted run from
 	// PENDING to FAILED in SQL, only while its start's lease is still stale, then failedRunEffects with
 	// from=RunPending. Below RUNNING no approval can exist, so it cancels none, as failAndRevoke below it.
