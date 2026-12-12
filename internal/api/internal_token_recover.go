@@ -236,7 +236,7 @@ func (s *Server) recoverRunToken(ctx context.Context, w http.ResponseWriter, r *
 	sponsor := claims.Sponsor
 	if isServicePrincipal(claims.Sub) {
 		var serr error
-		sponsor, serr = s.runSponsor(ctx, claims.Sub)
+		sponsor, serr = s.runSponsor(ctx, claims.Sub, run.HumanAuthor)
 		if errors.Is(serr, errServiceRetired) {
 			s.auditRecoverDenied(r, claims, "service_identity_retired")
 			writeErrorReason(w, http.StatusForbidden, reasonServiceIdentityInactive, "the service identity that started this run is retired")

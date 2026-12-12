@@ -527,11 +527,12 @@ func (s *Server) handleInternalTokenRenew(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// A service run renews under its identity's current sponsor, not the one its first token named.
+	// A service run renews under its author while they still sponsor the identity, else its current sponsor, not
+	// the one its first token named.
 	sponsor := claims.Sponsor
 	if isServicePrincipal(claims.Sub) {
 		var serr error
-		sponsor, serr = s.runSponsor(r.Context(), claims.Sub)
+		sponsor, serr = s.runSponsor(r.Context(), claims.Sub, run.HumanAuthor)
 		if errors.Is(serr, errServiceRetired) {
 			s.auditRenewDenied(r, claims, "service_identity_retired")
 			writeErrorReason(w, http.StatusForbidden, reasonServiceIdentityInactive, "the service identity that started this run is retired")

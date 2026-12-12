@@ -295,7 +295,7 @@ func (s *Server) handleInternalMCPTokenRenew(w http.ResponseWriter, r *http.Requ
 	sponsor := claims.Sponsor
 	if isServicePrincipal(claims.Sub) {
 		var serr error
-		if sponsor, serr = s.runSponsor(r.Context(), claims.Sub); errors.Is(serr, errServiceRetired) {
+		if sponsor, serr = s.runSponsor(r.Context(), claims.Sub, run.HumanAuthor); errors.Is(serr, errServiceRetired) {
 			s.auditRenewDenied(r, claims, "service_identity_retired")
 			writeErrorReason(w, http.StatusForbidden, reasonServiceIdentityInactive, "the service identity that started this run is retired")
 			return

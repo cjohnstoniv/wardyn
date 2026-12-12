@@ -431,7 +431,8 @@ func (s *Server) gatewayMintAdmit(ctx context.Context, claims *identity.Claims, 
 // principal. CheckSession reads the cutoff a suspension writes for a principal no
 // row binds, a person known only by an email, with epoch -1, so a routine
 // sign-out's session cut does not count. A service run asks both of its sponsor
-// too. A store that cannot answer fails closed.
+// too: the person who authored it while they still sponsor the identity, else its
+// sponsor. A store that cannot answer fails closed.
 func (s *Server) gatewayMintPerson(ctx context.Context, claims *identity.Claims, run types.AgentRun) (sponsor string, _ *ownerRefusal) {
 	if isServicePrincipal(claims.Sub) {
 		si, err := s.serviceRecord(ctx, strings.TrimPrefix(claims.Sub, types.ServicePrincipalPrefix))
@@ -444,7 +445,7 @@ func (s *Server) gatewayMintPerson(ctx context.Context, claims *identity.Claims,
 		case !si.Usable():
 			return "", &ownerRefusal{status: http.StatusForbidden, reason: reasonServiceIdentityInactive, msg: gatewayServiceMsg}
 		}
-		sponsor = si.Sponsor
+		sponsor = serviceRunSponsor(si, run.HumanAuthor)
 	}
 	ib, ok := s.cfg.Store.(identityBlocker)
 	if !ok {

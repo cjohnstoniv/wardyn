@@ -57,7 +57,8 @@ func TestStreamReaders_EndWhenTheAdmittingTokenDies(t *testing.T) {
 			return withAPITokenID(withHumanIdentity(ctx, person, "member@corp.example", oidc.RoleUser, "", nil, false), id)
 		}, person},
 		{"service token", func(ctx context.Context, id uuid.UUID) context.Context {
-			ctx = withServiceAdmitted(ctx, types.ServiceIdentity{Name: service, Sponsor: "sub-sponsor"})
+			si := types.ServiceIdentity{Name: service, Sponsor: "sub-sponsor"}
+			ctx = withServiceAdmitted(ctx, si, si.Sponsor, si.SponsorSince)
 			return withAPITokenID(ctx, id)
 		}, types.ServicePrincipalPrefix + service},
 	} {

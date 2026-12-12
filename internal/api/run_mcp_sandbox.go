@@ -573,7 +573,7 @@ func mcpRelayToken() (token, digest string) {
 
 // mintMCPSandboxToken is a fresh MCP-audience token of run, under its SPIFFE ID, for one sandbox's proxy.
 func (s *Server) mintMCPSandboxToken(ctx context.Context, run types.AgentRun) (identity.RunIdentity, error) {
-	sponsor, err := s.runSponsor(ctx, run.CreatedBy)
+	sponsor, err := s.runSponsor(ctx, run.CreatedBy, run.HumanAuthor)
 	if err != nil {
 		return identity.RunIdentity{}, err
 	}

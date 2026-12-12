@@ -611,8 +611,9 @@ func (s *Server) inboundSessionFor(ctx context.Context, runID uuid.UUID, app str
 	if caller == "" && v.Principal != run.CreatedBy {
 		sess.Service = sponsoredService(run)
 	}
+	// The sponsor the service's token was made under, as its API requests speak for (serviceTokenAuth).
 	if v.service != nil {
-		sess.sponsor = v.service.Sponsor
+		sess.sponsor, _ = v.service.TokenSponsorship(v.APIToken)
 	}
 	return sess, "", ""
 }

@@ -457,7 +457,8 @@ func TestIdentityController_Me(t *testing.T) {
 	// A store that cannot be read at all still answers: the block reads nothing.
 	srv := &Server{cfg: Config{Store: store.Store(nil)}}
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
-	req = req.WithContext(withServiceAdmitted(req.Context(), types.ServiceIdentity{Name: ctlName, Sponsor: ctlSponsor, SponsorSince: time.Now(), Controller: true}))
+	ctlRow := types.ServiceIdentity{Name: ctlName, Sponsor: ctlSponsor, SponsorSince: time.Now(), Controller: true}
+	req = req.WithContext(withServiceAdmitted(req.Context(), ctlRow, ctlRow.Sponsor, ctlRow.SponsorSince))
 	if reach, err := srv.meServiceReach(req); err != nil || !slices.Equal(reach.Routes, want) {
 		t.Errorf("meServiceReach with no store = %+v, %v, want the three routes", reach, err)
 	}
@@ -531,7 +532,7 @@ func TestIdentityController_ActingRowIsReadAtTheWrite(t *testing.T) {
 		t.Fatalf("suspend the controller: %d %s", w.Code, w.Body.String())
 	}
 	ctx := withHumanIdentity(context.Background(), ctlPrin, "", oidc.RoleUser, ctl.UserType, []string{}, false)
-	ctx = withServiceAdmitted(ctx, ctl)
+	ctx = withServiceAdmitted(ctx, ctl, ctl.Sponsor, ctl.SponsorSince)
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("name", ctlTarget)
 	ctx = context.WithValue(ctx, chi.RouteCtxKey, rctx)

@@ -95,10 +95,14 @@ func (s *Server) handleInboundExchange(w http.ResponseWriter, r *http.Request) {
 	}
 	life, clampedFrom := s.inboundExchangeLifetime(trust, req.TTLSeconds, subj.Expiry, now)
 	expires := now.Add(life)
+	// The token is made under the trust's authority: the sponsor who confirmed it while they still sponsor the
+	// identity, else its sponsor. The store checks that sponsorship again under its lock.
+	authority := si.TrustSponsor(trust.ConfirmedBy)
+	authoritySince, _ := si.SponsorshipOf(authority)
 	row := types.APIToken{
 		ID: uuid.New(), Principal: si.Principal(), Role: oidc.RoleUser, UserType: si.UserType, Groups: []string{},
 		GroupsTruncated: new(bool), Name: "exchange:" + trust.Name, CreatedAt: now, ExpiresAt: &expires,
-		RevSeq: issue.Seq, Kind: kind,
+		RevSeq: issue.Seq, Kind: kind, Sponsor: authority, SponsorSince: &authoritySince,
 	}
 	plaintext := newBearer(apiTokenPrefix)
 	// No admission cap on this context: the store caps an exchange per trust.
@@ -109,7 +113,7 @@ func (s *Server) handleInboundExchange(w http.ResponseWriter, r *http.Request) {
 	}
 	s.inboundExchangeLimiter.refund(peer, now)
 	data := map[string]any{"trust": trust.ID.String(), "trust_name": trust.Name, "issuer": trust.Issuer,
-		"subject": trust.Subject, "service_identity": si.Name, "sponsor": si.Sponsor, "scope": trust.Scope, "expires_at": created.ExpiresAt}
+		"subject": trust.Subject, "service_identity": si.Name, "sponsor": authority, "scope": trust.Scope, "expires_at": created.ExpiresAt}
 	if clampedFrom > 0 {
 		data["ttl_clamped_from_seconds"] = clampedFrom
 	}
@@ -282,7 +286,7 @@ func (s *Server) portalHoldsAudience(ctx context.Context, aud string) (bool, err
 }
 
 // inboundExchangeLateChecks reads the trust's identity and the issue the token records, then checks the identity
-// is active and the sponsor has not been revoked since the trust was last confirmed. The issue is read first, as
+// is active and the trust's authority (TrustSponsor) has not been revoked since the trust was last confirmed. The issue is read first, as
 // mintSessionLive does: a revoke of the sponsor that commits before it is seen here, and one after it draws a
 // greater sequence than the token records, so the token is refused at its first use.
 func (s *Server) inboundExchangeLateChecks(w http.ResponseWriter, r *http.Request, trust *types.InboundTrust, now time.Time) (types.ServiceIdentity, oidc.Issue, bool) {
@@ -299,7 +303,8 @@ func (s *Server) inboundExchangeLateChecks(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		return unavailable(nil)
 	}
-	sponsor := map[string]any{"sponsor": si.Sponsor}
+	authority := si.TrustSponsor(trust.ConfirmedBy)
+	sponsor := map[string]any{"sponsor": authority}
 	if s.cfg.SessionRevocations == nil {
 		writeErrorReason(w, http.StatusConflict, reasonServiceIdentityInactive, "this deployment cannot check the sponsor's session, so an exchanged token would never authenticate")
 		s.inboundExchangeRefused(r, trust, "identity_inactive", sponsor)
@@ -319,7 +324,7 @@ func (s *Server) inboundExchangeLateChecks(w http.ResponseWriter, r *http.Reques
 		return types.ServiceIdentity{}, oidc.Issue{}, false
 	}
 	// Epoch -1 leaves a sign-out out, as for the sponsor's own tokens.
-	status, err := oidc.CheckSession(r.Context(), s.cfg.SessionRevocations, si.Sponsor, "",
+	status, err := oidc.CheckSession(r.Context(), s.cfg.SessionRevocations, authority, "",
 		oidc.Issue{At: trust.ConfirmedAt, Seq: trust.ConfirmedSeq}, -1)
 	if err != nil {
 		return unavailable(sponsor)
@@ -363,7 +368,7 @@ func (s *Server) inboundExchangeLifetime(trust types.InboundTrust, requested int
 
 // inboundExchangeStoreRefusal answers the store's refusal of the mint.
 func (s *Server) inboundExchangeStoreRefusal(w http.ResponseWriter, r *http.Request, trust *types.InboundTrust, si types.ServiceIdentity, err error) {
-	sponsor := map[string]any{"sponsor": si.Sponsor}
+	sponsor := map[string]any{"sponsor": si.TrustSponsor(trust.ConfirmedBy)}
 	switch {
 	case errors.Is(err, store.ErrInboundFederationOff):
 		writeErrorReason(w, http.StatusNotFound, reasonInboundFederationOff, inboundFederationOffMsg)
