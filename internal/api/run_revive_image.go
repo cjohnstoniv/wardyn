@@ -23,8 +23,8 @@ const reviveImageNotAdmittedMsg = "Image %s has no digest that image admission c
 // reviveSavedImage names the run's image in a revive's image admission refusal and its run.revive row, after "Image":
 // the run's stored input cannot tell a ref the member named from a workspace's saved one, which a member is not
 // served, so the reference is never printed (as imageDigestReviveSubject does for the digest rule). The convention
-// image the site configured is named as it is.
-const reviveSavedImage = "saved with this run"
+// image the site configured is named as it is. A var, not a const: it is a phrase that follows "Image", not a sentence.
+var reviveSavedImage = "saved with this run"
 
 // reviveImageRefusals is a revive's image decisions in order, the digest rule, image admission of the run's image,
 // then of each extra container's, and the marks the run.revive row carries for an owner they exempt.
