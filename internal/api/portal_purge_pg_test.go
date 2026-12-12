@@ -184,7 +184,7 @@ func TestPortalPurge_ReactivatedAfterSelectionNotPurged_PG(t *testing.T) {
 
 // markHook is the store whose purge mark runs before first, once per call, then asks the real store.
 type markHook struct {
-	store.PG
+	PG     store.PG
 	calls  int
 	before func()
 	// result, when set, is what the mark answers instead of asking the store.
@@ -239,7 +239,7 @@ func TestPortalPurgeRoute_RefusedAfterConcurrentReactivate_PG(t *testing.T) {
 		}
 	}}
 	orig := l.h.srv.cfg.Store
-	l.h.srv.cfg.Store = hook
+	l.h.srv.cfg.Store = overPG(hook)
 	w := l.post(t, l.admin, principal, "purge", "")
 	l.h.srv.cfg.Store = orig
 	if hook.calls != 1 {
@@ -270,7 +270,7 @@ func TestPortalPurgeRoute_OwnershipLostLateIsRefused_PG(t *testing.T) {
 	id := l.ident(t, principal).ID
 	hook := &markHook{PG: l.st, result: store.ErrNotPortalPerson}
 	orig := l.h.srv.cfg.Store
-	l.h.srv.cfg.Store = hook
+	l.h.srv.cfg.Store = overPG(hook)
 	w := l.post(t, l.admin, principal, "purge", "")
 	l.h.srv.cfg.Store = orig
 	if hook.calls != 1 {

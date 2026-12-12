@@ -21,7 +21,7 @@ import (
 // lostClaimStore answers every claim as having lost its race: beforeLose runs first (a revoke that wins), and each
 // read of an invitation after the first fails when failReads is set.
 type lostClaimStore struct {
-	store.PG
+	PG         store.PG
 	beforeLose func(id uuid.UUID)
 	failReads  bool
 	reads      atomic.Int32
@@ -63,7 +63,7 @@ func TestInvitation_LostClaimWithAnUnreadStateNamesNoState(t *testing.T) {
 					t.Errorf("revoke: %v", err)
 				}
 			}
-			e.h.srv.cfg.Store = ls
+			e.h.srv.cfg.Store = overPG(ls)
 			t.Cleanup(func() { e.h.srv.cfg.Store = store.NewPG(e.pool) })
 			before := len(e.auditRows("invitation.claim"))
 

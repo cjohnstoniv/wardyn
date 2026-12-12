@@ -140,7 +140,7 @@ func TestListSourceRefreshTargetRefused(t *testing.T) {
 	lock()
 	e.files.bodies[lsURL] = "a.example\nc.example\n"
 	writes := 0
-	e.srv.cfg.Store = lsCountStore{PG: e.served, n: &writes}
+	e.srv.cfg.Store = overPG(lsCountStore{PG: e.served, n: &writes})
 	if err := e.srv.refreshListSource(context.Background(), src); err != nil {
 		t.Fatalf("refresh = %v, want the failure recorded", err)
 	}
@@ -235,7 +235,7 @@ func TestListSourceDeleteAndRecreateIsFenced(t *testing.T) {
 	e.files.bodies[lsURL] = "a.example\nb.example\n"
 	ch := e.pending(e.call(e.alice, http.MethodPut, lsPath, lsBody("allowed_domains", lsUnit(e.unit.ID), lsUnit(e.seedProfile("ls-two", "pypi.org").ID))))
 	hook := func() { recreate() }
-	e.srv.cfg.Store = lsDryHookStore{PG: e.served, hook: &hook}
+	e.srv.cfg.Store = overPG(lsDryHookStore{PG: e.served, hook: &hook})
 	lsWantReason(t, "approval across a re-create", e.call(e.bob, http.MethodPost, "/api/v1/governance/changes/"+ch.ID.String()+"/approve", ""),
 		http.StatusConflict, reasonListSourceFetchFailed)
 	if got, _ := e.pg.GetGovernanceChange(context.Background(), ch.ID); got.State != types.GovernanceChangePending {
@@ -258,7 +258,7 @@ func TestListSourceHeldApprovalNeverFetched(t *testing.T) {
 			t.Fatalf("delete = %d %s", w.Code, w.Body)
 		}
 	}
-	e.srv.cfg.Store = lsDryHookStore{PG: e.served, hook: &hook}
+	e.srv.cfg.Store = overPG(lsDryHookStore{PG: e.served, hook: &hook})
 	lsWantReason(t, "never fetched", e.call(e.bob, http.MethodPost, "/api/v1/governance/changes/"+ch.ID.String()+"/approve", ""),
 		http.StatusConflict, reasonListSourceFetchFailed)
 	if e.files.calls != calls {
@@ -276,8 +276,8 @@ func TestListSourceHeldApprovalNeverFetched(t *testing.T) {
 // precheck's read, so the hook lands between what the approval fetched against and what it plans on.
 // lsCountStore counts the governance write transactions begun.
 type lsCountStore struct {
-	store.PG
-	n *int
+	PG store.PG
+	n  *int
 }
 
 func (s lsCountStore) WriteGovernance(ctx context.Context, fn func(store.Querier) error) error {
@@ -286,7 +286,7 @@ func (s lsCountStore) WriteGovernance(ctx context.Context, fn func(store.Querier
 }
 
 type lsDryHookStore struct {
-	store.PG
+	PG   store.PG
 	hook *func()
 }
 
@@ -447,7 +447,7 @@ func TestListSourceBoundaryPutAgainstARefresh(t *testing.T) {
 	}
 	revision := 1
 	var hook func()
-	e.srv.cfg.Store = beforeWriteGovernanceStore{PG: e.served, hook: &hook}
+	e.srv.cfg.Store = overPG(beforeWriteGovernanceStore{PG: e.served, hook: &hook})
 	refresh := func() {
 		revision++
 		e.files.bodies["https://lists.example.com/deny.txt"] = strings.Repeat("r", revision) + ".example\n"

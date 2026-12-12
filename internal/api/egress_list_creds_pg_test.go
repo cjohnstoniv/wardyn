@@ -375,7 +375,7 @@ func TestListSourceCredSweepStoreErrorsNotLogged(t *testing.T) {
 }
 
 // lsNoPendingPG answers that no change is pending, as the sweep's read does when a change is proposed after it.
-type lsNoPendingPG struct{ store.PG }
+type lsNoPendingPG struct{ PG store.PG }
 
 func (p lsNoPendingPG) ListGovernanceChanges(ctx context.Context, state string) ([]types.GovernanceChange, error) {
 	if state == types.GovernanceChangePending {
@@ -404,7 +404,7 @@ func TestListSourceCredSweepRetireRechecksPendingChanges(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	blind := e.otherServer(func(c *Config) { c.Store = lsNoPendingPG{e.pg} })
+	blind := e.otherServer(func(c *Config) { c.Store = overPG(lsNoPendingPG{e.pg}) })
 	if err := blind.reconcileListSourceCredentials(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -799,7 +799,7 @@ func TestListSourceCredMaskReadTargetIsAuditText(t *testing.T) {
 // every governance write while it is set, so a test can put a stage between a pass's snapshot and its read, or a
 // pass between a stage's note and its commit.
 type lsPassOrderPG struct {
-	store.PG
+	PG                     store.PG
 	afterRead, beforeWrite *func()
 }
 
@@ -826,7 +826,7 @@ func TestListSourceCredStagedDuringAPassKeepsItsMask(t *testing.T) {
 	ctx := context.Background()
 	var staged uuid.UUID
 	afterRead, beforeWrite := func() { staged = e.stage(e.alice, lsTokenA) }, (func())(nil)
-	e.srv.cfg.Store = lsPassOrderPG{PG: e.served, afterRead: &afterRead, beforeWrite: &beforeWrite}
+	e.srv.cfg.Store = overPG(lsPassOrderPG{PG: e.served, afterRead: &afterRead, beforeWrite: &beforeWrite})
 	if err := e.srv.MaskListSourceCredentials(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -852,7 +852,7 @@ func TestListSourceCredPassDuringAStageKeepsItsMask(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	e.srv.cfg.Store = lsPassOrderPG{PG: e.served, afterRead: &afterRead, beforeWrite: &beforeWrite}
+	e.srv.cfg.Store = overPG(lsPassOrderPG{PG: e.served, afterRead: &afterRead, beforeWrite: &beforeWrite})
 	id := e.stage(e.alice, lsTokenA)
 	beforeWrite = nil
 	if passes == 0 {

@@ -140,7 +140,7 @@ func TestPG_RunAttachedWorkspacesHeldToTheGrant(t *testing.T) {
 
 // capRestrictionsUnreadable fails the one capability read the workspace check
 // makes on an unenforced kind.
-type capRestrictionsUnreadable struct{ store.PG }
+type capRestrictionsUnreadable struct{ PG store.PG }
 
 func (capRestrictionsUnreadable) ListCapabilityRestrictions(context.Context) (map[string]map[string]bool, error) {
 	return nil, errors.New("restrictions unreadable")
@@ -152,7 +152,7 @@ func (capRestrictionsUnreadable) ListCapabilityRestrictions(context.Context) (ma
 func TestPG_RunAttachedWorkspaceCapabilityReadFailure(t *testing.T) {
 	f := newPresetFixture(t)
 	_, b := attachCapWorkspaces(t, f.pg)
-	f.srv.cfg.Store = capRestrictionsUnreadable{f.pg}
+	f.srv.cfg.Store = overPG(capRestrictionsUnreadable{f.pg})
 	alias := doSSO(t, f.srv, http.MethodPost, "/api/v1/runs", f.member, `{"agent":"claude-code","task":"t","workspace_id":"`+b.String()+`"}`)
 	attached := doSSO(t, f.srv, http.MethodPost, "/api/v1/runs", f.member, attachCapBody(nil, b))
 	if alias.Code != http.StatusInternalServerError || attached.Code != alias.Code || attached.Body.String() != alias.Body.String() {

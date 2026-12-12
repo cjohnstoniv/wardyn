@@ -194,7 +194,7 @@ func TestRunInputs_CascadeOnRunDelete_pg(t *testing.T) {
 
 // flakyCount is a store whose input count fails on the calls named, and counts how often it is asked.
 type flakyCount struct {
-	store.PG
+	PG                  store.PG
 	failFrom, failUntil int // 1-based call numbers; every call in [failFrom, failUntil] errors
 	calls               *int
 }
@@ -214,7 +214,7 @@ func TestRunInputs_UnreadableCountRefusesBeforeClaim(t *testing.T) {
 	run := e.seeded("tester", types.RunPending, "x")
 	run.InputCount = 0
 	n := 0
-	srv := e.otherServer(func(c *Config) { c.Store = flakyCount{PG: e.pg, failFrom: 1, failUntil: 1, calls: &n} })
+	srv := e.otherServer(func(c *Config) { c.Store = overPG(flakyCount{PG: e.pg, failFrom: 1, failUntil: 1, calls: &n}) })
 	if srv.runInputsPlaceable(context.Background(), &run) {
 		t.Fatal("a run whose count could not be read was placed")
 	}
@@ -234,7 +234,7 @@ func TestRunInputs_CountReadOnceThenCarried(t *testing.T) {
 	run := e.seeded("tester", types.RunPending, "x")
 	run.InputCount = 0
 	n := 0
-	srv := e.otherServer(func(c *Config) { c.Store = flakyCount{PG: e.pg, failFrom: 2, failUntil: 100, calls: &n} })
+	srv := e.otherServer(func(c *Config) { c.Store = overPG(flakyCount{PG: e.pg, failFrom: 2, failUntil: 100, calls: &n}) })
 	if !srv.runInputsPlaceable(context.Background(), &run) || run.InputCount != 1 {
 		t.Fatalf("placeable with count %d, want true and 1", run.InputCount)
 	}

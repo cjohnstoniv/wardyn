@@ -18,7 +18,7 @@ import (
 )
 
 // membersUnreadable is the store with a pool's members unreadable.
-type membersUnreadable struct{ store.PG }
+type membersUnreadable struct{ PG store.PG }
 
 func (membersUnreadable) ListRunnerPoolMembers(context.Context, uuid.UUID) ([]types.RunnerPoolMember, error) {
 	return nil, errors.New("members unreadable")
@@ -29,7 +29,7 @@ func (membersUnreadable) ListRunnerPoolMembers(context.Context, uuid.UUID) ([]ty
 func TestPG_QueueRunnerFree_AFailedRunnerReadIsAnErrorNotAWait(t *testing.T) {
 	e := newQueueEnv(t)
 	pool := e.cappedPool("Busy", 1)
-	e.srv.cfg.Store = membersUnreadable{e.pg}
+	e.srv.cfg.Store = overPG(membersUnreadable{e.pg})
 	room, err := e.srv.queueRunnerFree(withOIDCHuman(context.Background(), e.personP), pool, queuedLaunch{Request: []byte(runBody(""))})
 	if err == nil || room.wait != "" {
 		t.Fatalf("queueRunnerFree with the pool's runners unreadable = %+v, %v; want an error and no wait", room, err)
@@ -37,7 +37,7 @@ func TestPG_QueueRunnerFree_AFailedRunnerReadIsAnErrorNotAWait(t *testing.T) {
 }
 
 // judgingCutShort promotes as the store does, then reports the judging cut short.
-type judgingCutShort struct{ store.PG }
+type judgingCutShort struct{ PG store.PG }
 
 func (s judgingCutShort) PromoteRunQueue(ctx context.Context, pass store.PromotePass, admit store.QueueAdmit) ([]store.PromotedRun, []store.QueueHeld, error) {
 	promoted, held, err := s.PG.PromoteRunQueue(ctx, pass, admit)
@@ -49,7 +49,7 @@ func TestPG_PromoteQueue_APartlyJudgedPassStartsWhatItPromoted(t *testing.T) {
 	e := newQueueEnv(t)
 	pool := e.cappedPool("Busy", 1)
 	waiting, occupant := e.waitingPerson(pool, "")
-	e.srv.cfg.Store = judgingCutShort{e.pg}
+	e.srv.cfg.Store = overPG(judgingCutShort{e.pg})
 	e.free(occupant)
 	if err := e.srv.promoteQueue(context.Background(), pool.ID, 10*time.Second); err == nil {
 		t.Error("a pass whose judging was cut short returned no error; the sweep would report itself healthy")

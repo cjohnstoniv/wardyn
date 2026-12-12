@@ -22,7 +22,7 @@ import (
 // deleteAfterReadStore runs one write right after the handler's first read of the workspace: another request's
 // change committing between the handler's read and its delete, made deterministic (the racingStore shape).
 type deleteAfterReadStore struct {
-	store.PG
+	PG        store.PG
 	once      sync.Once
 	afterRead func()
 }
@@ -91,7 +91,7 @@ func TestPG_WorkspaceDelete_RefusesAChangeBetweenReadAndDelete(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			rs := &deleteAfterReadStore{PG: pg}
 			h := newHarness(t)
-			h.srv.cfg.Store = rs
+			h.srv.cfg.Store = overPG(rs)
 			h.srv.cfg.OIDC = &oidc.Authenticator{}
 			h.srv.router = h.srv.routes()
 

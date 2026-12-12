@@ -28,7 +28,7 @@ import (
 // would pass with no lock at all. Each audience check reads the list before any audience lock, so both
 // saves' first reads arrive whatever order they run in.
 type strictListBarrier struct {
-	store.PG
+	PG     store.PG
 	t      *testing.T
 	mu     sync.Mutex
 	calls  int
@@ -75,7 +75,7 @@ func newAudienceRacePG(t *testing.T) (componentsPG, *strictListBarrier) {
 	}
 	e.h.srv.cfg.RunConfigKey = make([]byte, kek.DEKSize)
 	b := &strictListBarrier{PG: e.st, t: t, second: make(chan struct{})}
-	e.h.srv.cfg.Store = b
+	e.h.srv.cfg.Store = overPG(b)
 	return e, b
 }
 

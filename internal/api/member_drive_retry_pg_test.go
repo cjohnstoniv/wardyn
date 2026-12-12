@@ -91,7 +91,7 @@ func (e *queueEnv) retryCatalogue() client.MeDriveCatalogue {
 
 // takeoverRecorder counts the takeovers the store refused.
 type takeoverRecorder struct {
-	store.PG
+	PG       store.PG
 	mu       sync.Mutex
 	notFound int
 }
@@ -113,7 +113,7 @@ func TestPG_HeldDriveRetry_TwoSweepersOneCall(t *testing.T) {
 	ctx := context.Background()
 	rc := &retryReclaimer{keepPoolRunner: &keepPoolRunner{e.runner}}
 	ra, rb := &takeoverRecorder{PG: e.pg}, &takeoverRecorder{PG: e.pg}
-	a, b := e.retryReplica(ra, rc, true), e.retryReplica(rb, rc, true)
+	a, b := e.retryReplica(overPG(ra), rc, true), e.retryReplica(overPG(rb), rc, true)
 	owner := types.CanonicalUserSubject(e.personP)
 	id := e.retryHeld(owner, "Held", types.DriveBackendDockerVolume, "6 minutes", 1)
 
@@ -244,7 +244,7 @@ func TestPG_HeldDriveRetry_FinishedRowLeavesCount(t *testing.T) {
 }
 
 // startingOwner is a store whose owner always has a run starting, so a delete is refused before any issue.
-type startingOwner struct{ store.PG }
+type startingOwner struct{ PG store.PG }
 
 func (startingOwner) MemberDriveOwnerStarting(context.Context, string, time.Duration) (bool, error) {
 	return true, nil
@@ -263,7 +263,7 @@ func TestPG_HeldDriveRetry_RefusedBeforeAnyIssueOnlyRestampsTheMark(t *testing.T
 	e.exec(`UPDATE agent_runs SET ended_at = $2 WHERE id = $1`, run.ID, at)
 	e.exec(`UPDATE user_drives SET delete_started_at = $2 WHERE id = $1`, drive, at)
 
-	if err := e.retryReplica(startingOwner{e.pg}, rc, true).sweepHeldMemberDriveDeletes(ctx); err != nil {
+	if err := e.retryReplica(overPG(startingOwner{e.pg}), rc, true).sweepHeldMemberDriveDeletes(ctx); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 	var restamped bool

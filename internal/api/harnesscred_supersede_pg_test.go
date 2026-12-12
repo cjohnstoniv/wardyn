@@ -52,7 +52,7 @@ const loginRaceWindow = 300 * time.Millisecond
 // later-inserted sibling supersede it. A stall of this shape is not exotic: a
 // second replica with a skewed clock, a GC pause, or a slow round trip does it.
 type loginRaceStore struct {
-	store.PG
+	PG      store.PG
 	creates atomic.Int32
 	entered chan struct{} // closed when the FIRST CreateRun has parked
 	proceed chan struct{} // closed by the test to let it insert
@@ -80,12 +80,12 @@ func TestPG_LoginSupersedeSerializesConcurrentSignIns(t *testing.T) {
 	}
 	// The seam is what serializes the launches; without it this test would
 	// silently measure the unlocked tree and pass for the wrong reason.
-	if _, ok := any(st).(store.LoginLocker); !ok {
+	if _, ok := any(overPG(st)).(store.LoginLocker); !ok {
 		t.Fatal("the pg-backed store under test does not implement store.LoginLocker — nothing is serialized")
 	}
 
 	h := newHarness(t)
-	cfg := baseTestConfig(h, st)
+	cfg := baseTestConfig(h, overPG(st))
 	// memAudit, not the harness's own recorder: two launches audit CONCURRENTLY
 	// here, and recRecorder appends without a mutex.
 	cfg.Audit = &memAudit{}
@@ -136,7 +136,7 @@ func TestPG_LoginSupersedeSerializesConcurrentSignIns(t *testing.T) {
 		}
 	}
 
-	live, err := st.ActiveRunsByCreator(context.Background(), actor, harnessLoginTask, awsSSOAgent)
+	live, err := st.PG.ActiveRunsByCreator(context.Background(), actor, harnessLoginTask, awsSSOAgent)
 	if err != nil {
 		t.Fatalf("read this person's live sign-in sandboxes: %v", err)
 	}

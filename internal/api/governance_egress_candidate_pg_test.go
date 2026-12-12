@@ -208,7 +208,7 @@ func TestEgressCandidateReparentUnderLockRefused(t *testing.T) {
 		t.Run(method, func(t *testing.T) {
 			var hook func()
 			e, _ := egcEnv(t, egcIdentityPrepare, func(c *Config) {
-				c.Store = beforeWriteGovernanceStore{PG: c.Store.(store.PG), hook: &hook}
+				c.Store = overPG(beforeWriteGovernanceStore{PG: c.Store.(store.PG), hook: &hook})
 			})
 			moved := e.child(e.a)
 			if w := e.call(e.alice, http.MethodPut, egcPath(moved), egcBody("keep.example")); w.Code != http.StatusOK {
@@ -331,7 +331,7 @@ func TestEgressCandidateSealedOnOneConnection(t *testing.T) {
 
 // failAfterFnStore runs the real write, then fails before the transaction commits, once.
 type failAfterFnStore struct {
-	store.PG
+	PG   store.PG
 	fail *bool
 }
 
@@ -358,7 +358,7 @@ type movingState struct {
 // movingStore changes the unit's stored candidate before the real write, as a second writer would between the
 // route's read and its locks.
 type movingStore struct {
-	store.PG
+	PG store.PG
 	st *movingState
 }
 
@@ -372,7 +372,7 @@ func (s movingStore) WriteGovernance(ctx context.Context, fn func(store.Querier)
 			return err
 		}
 		s.st.last = egress.ListRevision(list)
-		if _, err := s.Pool.Exec(ctx, `
+		if _, err := s.PG.Pool.Exec(ctx, `
 			INSERT INTO governance_unit_egress_candidates (unit_id, allowed_domains, revision, set_by) VALUES ($1, $2, $3, 'other')
 			ON CONFLICT (unit_id) DO UPDATE SET allowed_domains = EXCLUDED.allowed_domains, revision = EXCLUDED.revision,
 				set_by = EXCLUDED.set_by`, s.st.unit, json.RawMessage(raw), s.st.last); err != nil {
@@ -388,7 +388,7 @@ func (s movingStore) WriteGovernance(ctx context.Context, fn func(store.Querier)
 func TestEgressCandidateMovedBeforeTheLock(t *testing.T) {
 	st := &movingState{}
 	e, sink := egcEnv(t, egcIdentityPrepare, func(c *Config) {
-		c.Store = movingStore{PG: c.Store.(store.PG), st: st}
+		c.Store = overPG(movingStore{PG: c.Store.(store.PG), st: st})
 	})
 	st.unit = e.a1.ID
 	for _, method := range []string{http.MethodPut, http.MethodDelete} {
@@ -439,7 +439,7 @@ func TestEgressCandidateMovedBeforeTheLock(t *testing.T) {
 func TestEgressCandidateInterruptedWrites(t *testing.T) {
 	var fail bool
 	e, sink := egcEnv(t, egcIdentityPrepare, func(c *Config) {
-		c.Store = failAfterFnStore{PG: c.Store.(store.PG), fail: &fail}
+		c.Store = overPG(failAfterFnStore{PG: c.Store.(store.PG), fail: &fail})
 	})
 	// Failure before commit: no list, no row, nothing sent; the retry writes both once.
 	fail = true

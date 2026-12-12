@@ -49,7 +49,7 @@ func deletedWorkloadRun(t *testing.T, e svcEnv) uuid.UUID {
 	t.Helper()
 	pol := e.plainPolicy(t, "wl-pol")
 	run := launchedRun(t, decodeApply(t, doSSO(t, e.h.srv, http.MethodPut, "/api/v1/workloads/web", e.mem, workloadBody(pol, "t", "")), http.StatusCreated))
-	e.h.srv.cfg.Store = cutShort{PG: e.st, cancel: func() {}, failReads: new(atomic.Bool)}
+	e.h.srv.cfg.Store = overPG(cutShort{PG: e.st, cancel: func() {}, failReads: new(atomic.Bool)})
 	if w := doSSO(t, e.h.srv, http.MethodDelete, "/api/v1/workloads/web", e.mem, ""); w.Code != http.StatusNoContent {
 		t.Fatalf("delete: %d %s, want 204", w.Code, w.Body.String())
 	}
@@ -97,7 +97,7 @@ func TestPG_Workload_ADueOwedEndBehindAFullBatchOfWaitingOnesIsEnded(t *testing.
 // holdsUnreadable is the store whose read of whether a workload holds a run fails for the runs in fail, so
 // the sweep's end of each of them fails on every pass.
 type holdsUnreadable struct {
-	store.PG
+	PG   store.PG
 	fail map[uuid.UUID]bool
 }
 
@@ -119,7 +119,7 @@ func TestPG_Workload_OwedEndsThatKeepFailingDoNotHoldBackTheNext(t *testing.T) {
 		id := seedOwedEnd(t, e, nil)
 		failing, fail[id] = append(failing, id), true
 	}
-	e.h.srv.cfg.Store = holdsUnreadable{PG: e.st, fail: fail}
+	e.h.srv.cfg.Store = overPG(holdsUnreadable{PG: e.st, fail: fail})
 	for range 2 {
 		if err := e.h.srv.sweepWorkloadRunEnds(context.Background()); err != nil {
 			t.Fatal(err)

@@ -29,7 +29,7 @@ import (
 
 // renewPGStore is the Postgres store with the fixture provider's site config,
 // so a test need not write the provider roster.
-type renewPGStore struct{ store.PG }
+type renewPGStore struct{ PG store.PG }
 
 func (renewPGStore) GetSiteConfig(context.Context) (types.SiteConfig, error) {
 	return reauthProviderSite(reauthProvider()), nil
@@ -45,7 +45,7 @@ func renewPGReplica(t *testing.T, pool *pgxpool.Pool, id age.Identity) (*Server,
 	}
 	audit := &memAudit{}
 	s := &Server{cfg: Config{
-		Store: renewPGStore{store.NewPG(pool)}, Secrets: sec, MaskRegistry: secretmask.NewRegistry(),
+		Store: overPG(renewPGStore{store.NewPG(pool)}), Secrets: sec, MaskRegistry: secretmask.NewRegistry(),
 		Now: time.Now, Audit: audit,
 	}}
 	s.locks.override = db.NewPGLocker(pool, 4)

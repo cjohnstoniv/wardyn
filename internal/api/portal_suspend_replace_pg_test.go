@@ -22,7 +22,7 @@ import (
 
 // listHook is the store whose read of a person's live runs runs after, once, before it answers what it read.
 type listHook struct {
-	store.PG
+	PG    store.PG
 	once  sync.Once
 	after func()
 }
@@ -35,7 +35,7 @@ func (h *listHook) ListNonTerminalRunsBy(ctx context.Context, by string) ([]type
 
 // pinHook is the store whose audit-event pin runs before, once, before it pins.
 type pinHook struct {
-	store.PG
+	PG     store.PG
 	once   sync.Once
 	before func()
 }
@@ -87,7 +87,7 @@ func TestPortalSuspend_ReplacementBetweenReadAndReopenIsLeftAlone_PG(t *testing.
 		}
 	}}
 	o := portalOrigin(types.ActorSystem, portalLifecycleActor)
-	err := l.h.srv.killStep(withPortalSuspensionBound(ctx, id, first), o, st, id, []string{principal})
+	err := l.h.srv.killStep(withPortalSuspensionBound(ctx, id, first), o, overPG(st), id, []string{principal})
 	if hits != 1 {
 		t.Fatalf("the replacement ran %d times, want 1", hits)
 	}
@@ -164,7 +164,7 @@ func TestPortalSuspend_ReplacementBetweenSnapshotAndPinWritesNothing_PG(t *testi
 		}
 	}}
 	// A sweep worker audits the first suspension from the ledger it read before the replacement.
-	err = l.h.srv.auditSuspension(withActor(ctx, sweep.actorType, sweep.actor), sweep, st, id, portalSlot(sweep), nil)
+	err = l.h.srv.auditSuspension(withActor(ctx, sweep.actorType, sweep.actor), sweep, overPG(st), id, portalSlot(sweep), nil)
 	if hits != 1 {
 		t.Fatalf("the replacement ran %d times, want 1", hits)
 	}

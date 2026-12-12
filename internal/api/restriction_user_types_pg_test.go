@@ -274,7 +274,7 @@ func TestUserTypeRestrictions_OwnerReviveEnforced(t *testing.T) {
 // utFlakyStore is the store whose user-type read fails from its failFrom-th call on: a revive reads the
 // owner's subjects once for the captured restrictions and once more for the derivation.
 type utFlakyStore struct {
-	store.PG
+	PG       store.PG
 	calls    atomic.Int32
 	failFrom int32
 }
@@ -367,7 +367,7 @@ func TestUserTypeRestrictions_OwnerReviveUnusableSnapshot(t *testing.T) {
 		e, _ := newUTEnv(t, identityNarrowingEnforce, false)
 		addR(e)
 		flaky := &utFlakyStore{PG: e.pg, failFrom: 2}
-		srv := e.otherServer(func(c *Config) { c.Store = flaky })
+		srv := e.otherServer(func(c *Config) { c.Store = overPG(flaky) })
 		list, err := srv.reviveIdentityRestrictions(utPersonCtx(), utRevivedOwnerRun())
 		if err == nil {
 			t.Fatalf("owner revive: %v, want the read failure returned", list)

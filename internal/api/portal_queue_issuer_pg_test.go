@@ -21,7 +21,7 @@ import (
 // roleSpyStore counts the console role-mapping reads a start makes. It wraps the concrete store, so every
 // optional interface the queue and the portal readers assert on is still there.
 type roleSpyStore struct {
-	store.PG
+	PG        store.PG
 	roleReads atomic.Int64
 }
 
@@ -96,7 +96,7 @@ func TestPG_QueuePortalIssuerLaunch_NoConsoleRoleRead(t *testing.T) {
 	occupant := e.occupy(pool)
 	run := e.issuerQueued(t, pool, f)
 	spy := &roleSpyStore{PG: e.pg}
-	e.srv.cfg.Store = spy
+	e.srv.cfg.Store = overPG(spy)
 	e.free(occupant)
 	started := e.waitStarted(run.ID)
 	if n := spy.roleReads.Load(); n != 0 {

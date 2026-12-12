@@ -27,7 +27,7 @@ import (
 
 // claimHook is the store whose run-kill claim runs before, once, before it claims.
 type claimHook struct {
-	store.PG
+	PG     store.PG
 	once   sync.Once
 	before func()
 }
@@ -71,7 +71,7 @@ func TestPortalSuspend_ReplacementBetweenCheckAndTransitionKillsNothing_PG(t *te
 					t.Errorf("second step one: %v", err)
 				}
 			}}
-			err = l.h.srv.killStep(withPortalSuspensionBound(fctx, id, *ident.DeactivatedAt), first, st, id, forms.targets)
+			err = l.h.srv.killStep(withPortalSuspensionBound(fctx, id, *ident.DeactivatedAt), first, overPG(st), id, forms.targets)
 			if hits != 1 {
 				t.Fatalf("the replacement ran %d times, want 1", hits)
 			}

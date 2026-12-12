@@ -58,7 +58,7 @@ func (s lsHoldSecrets) Put(ctx context.Context, name string, v []byte) error {
 
 // lsFailWriteStore fails the next governance write transaction once fail is set.
 type lsFailWriteStore struct {
-	store.PG
+	PG   store.PG
 	fail *atomic.Bool
 }
 
@@ -259,7 +259,7 @@ func TestListSourceADOActivationTransactionFails(t *testing.T) {
 	src := e.putSource(a, lsUnit(e.unit.ID))
 	b := e.stage(e.alice, lsTokenB)
 	var fail atomic.Bool
-	e.srv.cfg.Store = lsFailWriteStore{PG: e.served, fail: &fail}
+	e.srv.cfg.Store = overPG(lsFailWriteStore{PG: e.served, fail: &fail})
 	e.ado.files["/allow.txt"] = "c.example\n"
 	e.ado.hook(func() {
 		e.ado.hook(nil)
@@ -508,7 +508,7 @@ func TestListSourceADONoHangAcrossTheDoor(t *testing.T) {
 					}
 				}
 			}
-			e.srv.cfg.Store = beforeWriteGovernanceStore{PG: e.served, hook: &hook}
+			e.srv.cfg.Store = overPG(beforeWriteGovernanceStore{PG: e.served, hook: &hook})
 			if w := e.call(e.alice, http.MethodPut, "/api/v1/governance/units/"+other.ID.String(), profileBody("ls-other", "q.example")); w.Code != http.StatusOK {
 				t.Fatalf("unit PUT = %d %s", w.Code, w.Body)
 			}

@@ -163,7 +163,7 @@ func TestRelay_EndToEndOverLoopback(t *testing.T) {
 // a via_org request's own grant check makes (viaOrgGrants, viaOrgGrant's read, which a run's via_org state holds).
 // While fail is set a run read answers an error.
 type getRunCounter struct {
-	store.PG
+	PG           store.PG
 	n            atomic.Int32
 	grants       atomic.Int32
 	viaOrgGrants atomic.Int32
@@ -200,7 +200,7 @@ func newBindingFixture(t *testing.T) *bindingFixture {
 	t.Helper()
 	f := newAdmissionFixture(t)
 	b := &bindingFixture{admissionFixture: f, runs: &getRunCounter{PG: f.st}}
-	cfg := baseTestConfig(newHarness(t), b.runs)
+	cfg := baseTestConfig(newHarness(t), overPG(b.runs))
 	cfg.Audit = &syncAudit{}
 	cfg.Secrets = getErrStore{getErr: secretstore.ErrNotFound}
 	cfg.Broker = &fakeBroker{}

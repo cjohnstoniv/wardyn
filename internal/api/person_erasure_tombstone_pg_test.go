@@ -91,7 +91,7 @@ func TestPersonErasureReachesADeletedRunsRecordingPG(t *testing.T) {
 // midPassRetentionStore is PG whose person run list is followed at once by afterList, as a retention sweep that
 // commits during the erasure pass would follow it.
 type midPassRetentionStore struct {
-	store.PG
+	PG        store.PG
 	afterList func()
 }
 
@@ -134,7 +134,7 @@ func TestPersonErasureBlanksARunTombstonedMidPassPG(t *testing.T) {
 			t.Fatalf("DeleteExpiredRuns during the pass = %d, %v; want 1", n, err)
 		}
 	}
-	srv := New(Config{Store: midPassRetentionStore{PG: pg, afterList: sweep}, RecordingStore: fs})
+	srv := New(Config{Store: overPG(midPassRetentionStore{PG: pg, afterList: sweep}), RecordingStore: fs})
 	detail, err := srv.eraseRecordingsOf(ctx, person)
 	if err != nil {
 		t.Fatalf("eraseRecordingsOf: %v", err)
