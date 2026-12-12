@@ -56,6 +56,7 @@ literal_dates() {
 }
 
 declare -A ALLOWLIST=(
+  ["internal/api/service_identity_sponsors_held_test.go"]=3 # golden only: a fixed instant and its JSON in the base-hash pin, never compared to the clock
   ["internal/api/runner_inventory_peer_test.go"]=1 # injected clock only: srv.cfg.Now answers this instant and the check times are set from it, never compared to the wall clock
   ["ui/src/app/components/screens/run-detail/policy-tab.runner-walls.test.tsx"]=2 # passthrough only: the run row's created_at and updated_at, never compared to the clock
   ["ui/src/app/components/screens/walls/scrub.test.tsx"]=1 # label only: a beat's t keys its column and shows as the paused time (scrub.tsx), never compared to the clock
