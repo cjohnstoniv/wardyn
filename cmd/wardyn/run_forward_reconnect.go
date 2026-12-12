@@ -82,7 +82,7 @@ func forwardReadyOpts(goos, exe string, foreground bool) (opts []string, ok bool
 	if goos == "windows" || exe == "" || strings.ContainsAny(exe, `'"\`) || strings.IndexFunc(exe, unicode.IsControl) >= 0 {
 		return nil, false
 	}
-	line := strings.ReplaceAll(shellQuote(exe)+" run forward-ready", "%", "%%")
+	line := strings.ReplaceAll(cliutil.ShellQuote(exe)+" run forward-ready", "%", "%%")
 	opts = slices.Clip(forwardSupervised)
 	if foreground {
 		opts = append(opts, forwardForeground...)

@@ -10,24 +10,6 @@ import (
 	"testing"
 )
 
-// TestShQuote covers the POSIX single-quote escaping recipe directly: wrap
-// in single quotes, and an embedded single quote is closed, backslash-quote,
-// reopened.
-func TestShQuote(t *testing.T) {
-	cases := []struct{ in, want string }{
-		{"simple", "'simple'"},
-		{"it's", `'it'\''s'`},
-		{"has spaces", "'has spaces'"},
-		{"", "''"},
-		{"a'b'c", `'a'\''b'\''c'`},
-	}
-	for _, tc := range cases {
-		if got := shQuote(tc.in); got != tc.want {
-			t.Errorf("shQuote(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-}
-
 // TestEnvWrapScript is M5's table test: embedded single-quote, spaces, and
 // an entry with no '=' (a malformed KEY=VALUE pair, passed through quoted
 // rather than dropped or panicking).

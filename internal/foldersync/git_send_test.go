@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cjohnstoniv/wardyn/internal/cliutil"
 )
 
 // gitRig is a laptop repository with one commit on feature/x, its bundle, and
@@ -49,7 +51,7 @@ func newGitRigHash(t *testing.T, sha256 bool) *gitRig {
 	}
 	g := &gitRig{t: t, sha256: sha256, git: real, bin: t.TempDir(), lap: t.TempDir(), bundle: filepath.Join(t.TempDir(), "laptop.bundle")}
 	wrapper := "#!/bin/sh\ns=$1; [ \"$1 ${2:-}\" = 'symbolic-ref -q' ] && s=read-HEAD\n[ \"$1 ${4:-}\" = 'rev-parse refs/heads/feature/x' ] && s=read-branch\n[ \"$s\" = \"${FAIL_GIT:-}\" ] && { echo \"git $1 failed\" >&2; exit 1; }\n" +
-		"[ \"$s\" = \"${HOOK_GIT:-}\" ] && [ ! -e \"$HOOK_SH.ran\" ] && { : >\"$HOOK_SH.ran\"; HOOK_GIT= sh \"$HOOK_SH\"; }\n" + shellQuote(real) +
+		"[ \"$s\" = \"${HOOK_GIT:-}\" ] && [ ! -e \"$HOOK_SH.ran\" ] && { : >\"$HOOK_SH.ran\"; HOOK_GIT= sh \"$HOOK_SH\"; }\n" + cliutil.ShellQuote(real) +
 		" \"$@\"; rc=$?\n[ \"$s\" = \"${CUT_GIT:-}\" ] && kill -9 $PPID\nexit $rc\n"
 	g.write(g.bin, "git", wrapper)
 	if err := os.Chmod(filepath.Join(g.bin, "git"), 0o755); err != nil {
@@ -309,7 +311,7 @@ func (g *gitRig) oldGitPath() string { return g.oldGitPathKnowing(false) }
 // oldGitPathKnowing is oldGitPath; with showFormat its rev-parse answers --show-object-format as a newer git
 // does, so only init's refusal tells that it cannot make a SHA-256 repository.
 func (g *gitRig) oldGitPathKnowing(showFormat bool) string {
-	old, gitBin := g.t.TempDir(), shellQuote(filepath.Join(g.bin, "git"))
+	old, gitBin := g.t.TempDir(), cliutil.ShellQuote(filepath.Join(g.bin, "git"))
 	echo := "[ \"$1 ${2:-}\" = 'rev-parse --show-object-format' ] && [ -e .git/HEAD ] && { echo --show-object-format; exit 0; }\n"
 	if showFormat {
 		echo = ""
@@ -552,7 +554,7 @@ func TestSendGitScript_ASendThatLosesARaceMovesNothingBack(t *testing.T) {
 			g.write(dir, "two.go", "package main\n")
 			hooks := t.TempDir()
 			g.write(hooks, "other.sh", sendGitScript(dir, g.bundle, "feature/x", false))
-			g.write(hooks, "hook.sh", "cp "+shellQuote(newer)+" "+shellQuote(g.bundle)+" && sh "+shellQuote(filepath.Join(hooks, "other.sh"))+" >"+shellQuote(filepath.Join(hooks, "out"))+" 2>&1\n")
+			g.write(hooks, "hook.sh", "cp "+cliutil.ShellQuote(newer)+" "+cliutil.ShellQuote(g.bundle)+" && sh "+cliutil.ShellQuote(filepath.Join(hooks, "other.sh"))+" >"+cliutil.ShellQuote(filepath.Join(hooks, "out"))+" 2>&1\n")
 			out, errs, rc := g.send(dir, "HOOK_GIT="+c.at, "HOOK_SH="+filepath.Join(hooks, "hook.sh"))
 			other, _ := os.ReadFile(filepath.Join(hooks, "out"))
 			if strings.TrimSpace(string(other)) != "fresh" {
@@ -592,7 +594,7 @@ func TestSendGitScript_ABranchMovedWithNoIndexKeepsTheMarker(t *testing.T) {
 	g.write(dir, "two.go", "package main\n")
 	lock := filepath.Join(dir, ".git", "index.lock")
 	g.write(hooks, "other.sh", sendGitScript(dir, older, "feature/x", false))
-	g.write(hooks, "hook.sh", "sh "+shellQuote(filepath.Join(hooks, "other.sh"))+" >/dev/null 2>&1 && : >"+shellQuote(lock)+"\n")
+	g.write(hooks, "hook.sh", "sh "+cliutil.ShellQuote(filepath.Join(hooks, "other.sh"))+" >/dev/null 2>&1 && : >"+cliutil.ShellQuote(lock)+"\n")
 	out, errs, rc := g.send(dir, "HOOK_GIT=symbolic-ref", "HOOK_SH="+filepath.Join(hooks, "hook.sh"))
 	if rc == 0 || out != "" || !strings.Contains(errs, gitUnfinished) {
 		t.Fatalf("a send whose index step failed: out %q rc %d stderr %q; want a failed send saying %q", out, rc, errs, gitUnfinished)
@@ -639,7 +641,7 @@ func TestSendGitScript_ACommitMadeDuringTheIndexStepIsKept(t *testing.T) {
 	g.write(dir, "agent.txt", "work\n")
 	hooks := filepath.Join(dir, ".git", "hooks")
 	g.write(hooks, "post-index-change", "#!/bin/sh\n[ -e .git/hooked ] && exit 0\n: >.git/hooked\n"+
-		shellQuote(g.git)+" add agent.txt && "+shellQuote(g.git)+" commit -q -m 'sandbox work'\n")
+		cliutil.ShellQuote(g.git)+" add agent.txt && "+cliutil.ShellQuote(g.git)+" commit -q -m 'sandbox work'\n")
 	if err := os.Chmod(filepath.Join(hooks, "post-index-change"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -665,7 +667,7 @@ func TestSendGitScript_ACommitMadeAsHEADMovesKeepsHEAD(t *testing.T) {
 	g.cut(dir, "fetch")
 	g.write(dir, "agent.txt", "work\n")
 	hook := filepath.Join(t.TempDir(), "commit.sh")
-	g.write(filepath.Dir(hook), "commit.sh", shellQuote(g.git)+" add agent.txt && "+shellQuote(g.git)+" commit -q -m 'sandbox work'\n")
+	g.write(filepath.Dir(hook), "commit.sh", cliutil.ShellQuote(g.git)+" add agent.txt && "+cliutil.ShellQuote(g.git)+" commit -q -m 'sandbox work'\n")
 	out, errs, rc := g.send(dir, "HOOK_GIT=symbolic-ref", "HOOK_SH="+hook)
 	made := g.run(dir, "log", "--all", "-1", "--format=%H", "--grep=sandbox work")
 	if rc == 0 || out != "" || !strings.Contains(errs, gitUnfinished) || made == "" || g.run(dir, "rev-parse", "HEAD") != made {
@@ -759,7 +761,7 @@ func TestSendGitScript_ABranchANewerSendMovedIsNotTheSandboxsWork(t *testing.T) 
 			g.sent, _ = os.ReadFile(g.bundle)
 			g.write(dir, "two.go", "package main\n")
 			g.write(hooks, "newer.sh", sendGitScript(dir, g.bundle, "feature/x", false))
-			g.write(hooks, "hook.sh", "CUT_GIT=update-ref sh "+shellQuote(filepath.Join(hooks, "newer.sh"))+" >/dev/null 2>&1 || :\n")
+			g.write(hooks, "hook.sh", "CUT_GIT=update-ref sh "+cliutil.ShellQuote(filepath.Join(hooks, "newer.sh"))+" >/dev/null 2>&1 || :\n")
 			out, errs, rc := g.sh(sendGitScript(dir, older, "feature/x", false), "HOOK_GIT=read-branch", "HOOK_SH="+filepath.Join(hooks, "hook.sh"))
 			if rc == 0 || out != "" || !strings.Contains(errs, gitUnfinished) || !exists(filepath.Join(dir, sendGitIncomplete)) {
 				t.Fatalf("the older send: out %q rc %d stderr %q, marker %v; want a failed send saying %q and the marker kept", out, rc, errs, exists(filepath.Join(dir, sendGitIncomplete)), gitUnfinished)
@@ -791,7 +793,7 @@ func TestSendGitScript_AHEADMovedBetweenTheReadsIsNotWritten(t *testing.T) {
 	made := g.run(dir, "rev-parse", "HEAD")
 	g.run(dir, "checkout", "-q", "-b", "work", "HEAD~1")
 	hook := filepath.Join(t.TempDir(), "switch.sh")
-	g.write(filepath.Dir(hook), "switch.sh", shellQuote(g.git)+" checkout -q -b other\n")
+	g.write(filepath.Dir(hook), "switch.sh", cliutil.ShellQuote(g.git)+" checkout -q -b other\n")
 	for _, last := range []bool{false, true} {
 		out, errs, _ := g.send(dir, "HOOK_GIT=read-branch", "HOOK_SH="+hook)
 		if h, b := g.run(dir, "symbolic-ref", "HEAD"), g.run(dir, "rev-parse", "refs/heads/feature/x"); (last != (out == "existing")) || h != "refs/heads/other" || b != made {
@@ -813,7 +815,7 @@ func TestSendGitScript_ADetachedHEADIsKept(t *testing.T) {
 	g.run(dir, "checkout", "-q", "--detach")
 	g.write(dir, "agent.txt", "work\n")
 	hook := filepath.Join(t.TempDir(), "commit.sh")
-	g.write(filepath.Dir(hook), "commit.sh", shellQuote(g.git)+" add agent.txt && "+shellQuote(g.git)+" commit -q -m 'sandbox work'\n")
+	g.write(filepath.Dir(hook), "commit.sh", cliutil.ShellQuote(g.git)+" add agent.txt && "+cliutil.ShellQuote(g.git)+" commit -q -m 'sandbox work'\n")
 	out, errs, rc := g.send(dir, "HOOK_GIT=merge-base", "HOOK_SH="+hook)
 	if rc != 0 || out != "existing" {
 		t.Fatalf("send: out %q rc %d stderr %q; want existing", out, rc, errs)
@@ -845,7 +847,7 @@ func TestSendGitScript_HEADPutBackByAnotherSendStays(t *testing.T) {
 			g.cut(dir, "fetch")
 			def := g.run(dir, "symbolic-ref", "HEAD")
 			x := t.TempDir()
-			f := func(n string) string { return shellQuote(filepath.Join(x, n)) }
+			f := func(n string) string { return cliutil.ShellQuote(filepath.Join(x, n)) }
 			g.write(x, "this.bundle", string(g.sent))
 			g.write(x, "this.sh", sendGitScript(dir, filepath.Join(x, "this.bundle"), "feature/x", false))
 			g.write(x, "this-hook.sh", ": >"+f("paused")+"\ni=0; while [ ! -e "+f("other.done")+" ] && [ $i -lt 1000 ]; do sleep 0.01; i=$((i+1)); done\n")
@@ -890,8 +892,8 @@ func TestSendGitScript_ACommitOnAHEADDetachedAsTheSendMovesItIsOnlyInTheReflog(t
 	g.cut(dir, "fetch")
 	g.write(dir, "agent.txt", "work\n")
 	hook := filepath.Join(t.TempDir(), "detach.sh")
-	g.write(filepath.Dir(hook), "detach.sh", shellQuote(g.git)+" update-ref --no-deref HEAD "+g.head+" && "+
-		shellQuote(g.git)+" add agent.txt && "+shellQuote(g.git)+" commit -q -m 'sandbox work'\n")
+	g.write(filepath.Dir(hook), "detach.sh", cliutil.ShellQuote(g.git)+" update-ref --no-deref HEAD "+g.head+" && "+
+		cliutil.ShellQuote(g.git)+" add agent.txt && "+cliutil.ShellQuote(g.git)+" commit -q -m 'sandbox work'\n")
 	out, errs, rc := g.send(dir, "HOOK_GIT=symbolic-ref", "HOOK_SH="+hook)
 	if rc != 0 || out != "fresh" {
 		t.Fatalf("send: out %q rc %d stderr %q; want fresh", out, rc, errs)
@@ -1073,11 +1075,11 @@ func (g *gitRig) moveBranchAround(step string, after bool, script string) {
 	g.t.Helper()
 	hook := filepath.Join(g.t.TempDir(), "move.sh")
 	g.write(filepath.Dir(hook), "move.sh", script)
-	order := `sh "$MOVE_SH"; ` + shellQuote(g.git) + ` "$@"; rc=$?`
+	order := `sh "$MOVE_SH"; ` + cliutil.ShellQuote(g.git) + ` "$@"; rc=$?`
 	if after {
-		order = shellQuote(g.git) + ` "$@"; rc=$?; sh "$MOVE_SH"`
+		order = cliutil.ShellQuote(g.git) + ` "$@"; rc=$?; sh "$MOVE_SH"`
 	}
-	g.write(g.bin, "git", "#!/bin/sh\ncase \" $* \" in *\" "+step+" \"*) "+order+"; exit $rc;; esac\nexec "+shellQuote(g.git)+" \"$@\"\n")
+	g.write(g.bin, "git", "#!/bin/sh\ncase \" $* \" in *\" "+step+" \"*) "+order+"; exit $rc;; esac\nexec "+cliutil.ShellQuote(g.git)+" \"$@\"\n")
 	if err := os.Chmod(filepath.Join(g.bin, "git"), 0o755); err != nil {
 		g.t.Fatal(err)
 	}
@@ -1086,7 +1088,7 @@ func (g *gitRig) moveBranchAround(step string, after bool, script string) {
 }
 
 func (g *gitRig) commitFileScript(name string) string {
-	return "cd " + shellQuote(g.lap) + " && echo synthetic > " + name + " && " + shellQuote(g.git) + " add " + name + " && " + shellQuote(g.git) + " commit -q -m late\n"
+	return "cd " + cliutil.ShellQuote(g.lap) + " && echo synthetic > " + name + " && " + cliutil.ShellQuote(g.git) + " add " + name + " && " + cliutil.ShellQuote(g.git) + " commit -q -m late\n"
 }
 
 // The commit --git sends is the one it checked. A commit landing on the branch after the head was read and

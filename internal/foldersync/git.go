@@ -153,8 +153,6 @@ func sandboxGit(c *ssh.Client, script string) (string, error) {
 	return strings.TrimSpace(out.String()), nil
 }
 
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
-
 func syncGitBundlePath(runID, side string) string {
 	return path.Join(syncGitDir, runID+"-"+side+".bundle")
 }
@@ -479,14 +477,14 @@ const (
 // GIT_DIR keeps git from walking up into a parent repository when .git is
 // not one.
 func sendGitScript(dir, bundle, branch string, sha256 bool) string {
-	b, m := shellQuote(bundle), shellQuote(sendGitIncomplete)
+	b, m := cliutil.ShellQuote(bundle), cliutil.ShellQuote(sendGitIncomplete)
 	hash, mk, probe := "sha1", "GIT_DEFAULT_HASH=sha1 git init -q --template=", ""
 	if sha256 {
 		// The sandbox's repository holds the bundle's own hash, as checkBundleAllowed's scanner does.
 		hash = "sha256"
 		// A git older than 2.29 answers --object-format with rc 129 and its whole usage: the send says the git is
 		// too old instead. Any other failure shows git's own words.
-		said := "if [ \"$r\" = 129 ]; then echo " + shellQuote(gitTooOld) + " >&2; exit 1; fi; [ -z \"$e\" ] || printf '%s\\n' \"$e\" >&2; "
+		said := "if [ \"$r\" = 129 ]; then echo " + cliutil.ShellQuote(gitTooOld) + " >&2; exit 1; fi; [ -z \"$e\" ] || printf '%s\\n' \"$e\" >&2; "
 		// Whether this git can make a SHA-256 repository at all is tried first, in a directory of its own that is
 		// removed after, so a git too old for one says so before anything in the synced directory is read or made.
 		probe = "d=$(mktemp -d); r=0; e=$(GIT_DIR=\"$d\" git init -q --bare --object-format=sha256 2>&1) || r=$?; rm -rf \"$d\"; " +
@@ -501,11 +499,11 @@ func sendGitScript(dir, bundle, branch string, sha256 bool) string {
 		"; it is left as it is: to start the sandbox copy again, remove .git in the synced directory in the sandbox (the commits made there go with it)\" >&2; exit 1; }; }"
 	init := "{ if " + read + "; then " + refuse + "; else " + mk + "; fi; }"
 	check := "if " + read + "; then " + refuse + "; fi; "
-	ref, laptop := shellQuote("refs/heads/"+branch), shellQuote("refs/remotes/laptop/"+branch)
-	return "set -eu; " + probe + "cd " + shellQuote(dir) + "; GIT_DIR=.git; export GIT_DIR; " +
+	ref, laptop := cliutil.ShellQuote("refs/heads/"+branch), cliutil.ShellQuote("refs/remotes/laptop/"+branch)
+	return "set -eu; " + probe + "cd " + cliutil.ShellQuote(dir) + "; GIT_DIR=.git; export GIT_DIR; " +
 		"idx() { c=$(git rev-parse -q --verify HEAD) && git reset -q \"$c\" -- . && " +
 		"{ [ \"$(git rev-parse -q --verify HEAD)\" = \"$c\" ] || { [ \"${1:-0}\" -lt 2 ] && idx $((${1:-0}+1)); }; }; }; " +
-		"if [ -L .git ] && [ ! -e .git ]; then echo " + shellQuote(gitDanglingLink) + " >&2; exit 1; fi; " +
+		"if [ -L .git ] && [ ! -e .git ]; then echo " + cliutil.ShellQuote(gitDanglingLink) + " >&2; exit 1; fi; " +
 		"mkdir .git 2>/dev/null || :; " +
 		"if [ ! -L .git ] && { [ -d " + m + " ] || { [ -z \"$(ls -A .git 2>/dev/null)\" ] && mkdir " + m + " 2>/dev/null; } || [ -d " + m + " ]; }; then " +
 		"if " + init + " && t=$(git bundle list-heads " + b + " " + ref + ") && t=${t%% *} && " +
@@ -519,8 +517,8 @@ func sendGitScript(dir, bundle, branch string, sha256 bool) string {
 		"{ [ -z \"$o\" ] || git merge-base --is-ancestor \"$o\" \"$t\"; } && git update-ref " + ref + " \"$t\" \"$o\" && " +
 		"{ [ \"$o\" = \"$t\" ] || mkdir " + m + " 2>/dev/null || :; } && idx && [ \"$(git symbolic-ref -q HEAD)\" = " + ref + " ] && out=fresh; fi && " +
 		"{ rmdir " + m + " 2>/dev/null || [ ! -d " + m + " ]; }; then echo \"$out\"; " +
-		"else echo " + shellQuote(gitUnfinished) + " >&2; exit 1; fi; " +
-		"else " + check + "git fetch -q --no-tags " + b + " " + shellQuote("+refs/heads/"+branch+":refs/remotes/laptop/"+branch) + "; echo existing; fi; rm -f " + b
+		"else echo " + cliutil.ShellQuote(gitUnfinished) + " >&2; exit 1; fi; " +
+		"else " + check + "git fetch -q --no-tags " + b + " " + cliutil.ShellQuote("+refs/heads/"+branch+":refs/remotes/laptop/"+branch) + "; echo existing; fi; rm -f " + b
 }
 
 // pullGitScript is the sandbox side of PullCommits: it bundles the commits on
@@ -528,13 +526,13 @@ func sendGitScript(dir, bundle, branch string, sha256 bool) string {
 // repository. One a send has not finished is pulled from once its HEAD has a
 // commit; until then there is nothing to bring back, and it says so.
 func pullGitScript(dir, base, bundle string) string {
-	return "set -eu; cd " + shellQuote(dir) + "; GIT_DIR=.git; export GIT_DIR; " +
-		"if [ -L .git ] && [ ! -e .git ]; then echo " + shellQuote(gitDanglingLink) + " >&2; exit 3; fi; " +
+	return "set -eu; cd " + cliutil.ShellQuote(dir) + "; GIT_DIR=.git; export GIT_DIR; " +
+		"if [ -L .git ] && [ ! -e .git ]; then echo " + cliutil.ShellQuote(gitDanglingLink) + " >&2; exit 3; fi; " +
 		"[ -n \"$(ls -A .git 2>/dev/null)\" ] || { echo 'no git repository in the synced directory; send one with --git' >&2; exit 3; }; " +
-		"if [ ! -L .git ] && [ -d " + shellQuote(sendGitIncomplete) + " ] && ! git rev-parse -q --verify 'HEAD^{commit}' >/dev/null; then echo " + shellQuote(gitPullNothing) + " >&2; exit 3; fi; " +
+		"if [ ! -L .git ] && [ -d " + cliutil.ShellQuote(sendGitIncomplete) + " ] && ! git rev-parse -q --verify 'HEAD^{commit}' >/dev/null; then echo " + cliutil.ShellQuote(gitPullNothing) + " >&2; exit 3; fi; " +
 		"range=HEAD; if [ -n '" + base + "' ] && git cat-file -e '" + base + "^{commit}' 2>/dev/null; then range='HEAD ^" + base + "'; fi; " +
 		"n=$(git rev-list --count $range); if [ \"$n\" = 0 ]; then echo 0; exit 0; fi; " +
-		"mkdir -p " + shellQuote(path.Dir(bundle)) + "; git bundle create -q " + shellQuote(bundle) + " $range; echo \"$n\""
+		"mkdir -p " + cliutil.ShellQuote(path.Dir(bundle)) + "; git bundle create -q " + cliutil.ShellQuote(bundle) + " $range; echo \"$n\""
 }
 
 // pullCommits brings the sandbox's commits past what --git last sent back as a
