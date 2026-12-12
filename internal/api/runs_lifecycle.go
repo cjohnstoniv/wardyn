@@ -499,7 +499,7 @@ func (s *Server) failAndRevoke(ctx context.Context, runID uuid.UUID, from types.
 }
 
 // failAndRevokeNeverStarted is failAndRevoke for a run failed from RUNNING at a step that comes before the agent's
-// exec is called (a refused image, a failed selftest or input stage, a failed exec call, a held start): its
+// exec is called (a refused image, a failed selftest or input stage, a held start; not a failed exec call, which can follow a started agent): its
 // callers know the agent never started, so the win writes the exec_started:false row.
 func (s *Server) failAndRevokeNeverStarted(ctx context.Context, runID uuid.UUID, from types.RunState, hint string) bool {
 	return s.failRun(ctx, runID, from, hint, true)

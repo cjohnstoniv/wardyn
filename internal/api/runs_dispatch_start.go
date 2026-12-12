@@ -103,7 +103,6 @@ func (s *Server) startAgentsOrIdle(ctx context.Context, run types.AgentRun, harn
 		}
 		argv := agentTaskArgv(run, harnesses)
 		execID, xerr := s.cfg.Runner.Exec(recordingOnlyCall(execution.bind(ctx), run), ref, argv)
-		execFailed := xerr != nil // a failed bind below is not this: the exec call returned, so the agent started
 		if xerr == nil {
 			xerr = s.bindRunnerExecution(ctx, execution, execID)
 		}
@@ -113,12 +112,10 @@ func (s *Server) startAgentsOrIdle(ctx context.Context, run types.AgentRun, harn
 			s.stopSandboxOrAudit(ctx, run.ID, ref, "run.exec")
 			// Conditional: a concurrent kill may have moved RUNNING->KILLED; don't
 			// clobber it with FAILED.
-			startFailed := "the agent process could not be started in the sandbox: " + xerr.Error()
-			if execFailed {
-				s.failAndRevokeNeverStarted(ctx, run.ID, types.RunRunning, startFailed)
-			} else {
-				s.failAndRevoke(ctx, run.ID, types.RunRunning, startFailed)
-			}
+			// No never-started row: a failed Exec is not proof. A remote call that timed out or lost its link, a
+			// Kubernetes ephemeral-container update that timed out, and a Docker attach that failed after the exec
+			// was created can all follow an agent that started.
+			s.failAndRevoke(ctx, run.ID, types.RunRunning, "the agent process could not be started in the sandbox: "+xerr.Error())
 			return
 		}
 		if onAgentStarted != nil {

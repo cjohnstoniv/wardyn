@@ -27,6 +27,7 @@ func TestFailRun_NeverStartedEvidence(t *testing.T) {
 		{"failed from STARTING", types.RunStarting, types.RunStarting, failAndRevokeOf, types.RunFailed, true},
 		{"failed from PENDING", types.RunPending, types.RunPending, failAndRevokeOf, types.RunFailed, true},
 		{"failed from RUNNING, the agent may have started", types.RunRunning, types.RunRunning, failAndRevokeOf, types.RunFailed, false},
+		{"failed from RUNNING after a failed Exec call", types.RunRunning, types.RunRunning, failAndRevokeOf, types.RunFailed, false},
 		{"failed from RUNNING before the agent's exec", types.RunRunning, types.RunRunning, failAndRevokeNeverStartedOf, types.RunFailed, true},
 		{"a kill won first", types.RunKilled, types.RunStarting, failAndRevokeOf, types.RunKilled, false},
 	} {
@@ -64,6 +65,36 @@ func TestFailRun_NeverStartedEvidence(t *testing.T) {
 				t.Errorf("row data = %s (%v), want exec_started:false, state FAILED", rows[0].Data, err)
 			}
 		})
+	}
+}
+
+// A failed Exec call is not proof the agent never started (a timeout or a lost link can follow a started exec), so
+// startAgentsOrIdle's Exec-error arm calls plain failAndRevoke; from RUNNING that writes no row. A step before the
+// exec, here the input stage, goes through failAndRevokeNeverStarted end to end and does.
+func TestFailRunInputStage_WritesTheNeverStartedRow(t *testing.T) {
+	h := newHarness(t)
+	runID := uuid.New()
+	run := types.AgentRun{ID: runID, CreatedBy: "t@example.com", SandboxRef: "sbx-1"}
+	st := &dispatchTestStore{run: run, state: types.RunRunning}
+	audit := &syncAudit{}
+	cfg := baseTestConfig(h, st)
+	cfg.Approvals = newFakeApprovals()
+	cfg.Audit = audit
+	cfg.Broker = h.broker
+	srv := New(cfg)
+
+	if srv.failRunInputStage(context.Background(), run, "sbx-1", types.RunRunning, "count", -1, "", "the run's inputs could not be read") {
+		t.Fatal("failRunInputStage = true, want false")
+	}
+	rows := audit.eventsFor(runID, "run.complete")
+	if len(rows) != 1 || rows[0].Outcome != "failure" || st.State() != types.RunFailed {
+		t.Fatalf("state %s, run.complete rows %+v; want FAILED and one failure row", st.State(), rows)
+	}
+	var d struct {
+		ExecStarted *bool `json:"exec_started"`
+	}
+	if err := json.Unmarshal(rows[0].Data, &d); err != nil || d.ExecStarted == nil || *d.ExecStarted {
+		t.Errorf("row data = %s (%v), want exec_started:false", rows[0].Data, err)
 	}
 }
 

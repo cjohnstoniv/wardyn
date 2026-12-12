@@ -871,6 +871,11 @@ func TestGatedRelease_P12ReleaseCountsOnlyConfirmedAndFenced(t *testing.T) {
 			if n := len(g.tr.all("cas:FAILED")); n != 1 {
 				t.Errorf("FAILED writes = %d, want 1 after a won first write", n)
 			}
+			// The pod's containers start at the release (an adopted pod's are the platform's own): the row that says
+			// the agent never started is written only where the runner confirmed no release applied.
+			if row := findAudit(g.d.audit.snapshot(), g.d.run.ID, "run.complete", "failure"); (row != nil) != (c.gate == "not_released") {
+				t.Errorf("gate %s: run.complete row written %t, want %t", c.gate, row != nil, c.gate == "not_released")
+			}
 		})
 	}
 }

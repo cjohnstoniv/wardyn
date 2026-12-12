@@ -184,15 +184,18 @@ func (s *Server) failGatedRelease(ctx, lctx context.Context, unlock func(), lost
 		cause = errGateFenceLost
 	}
 	hint, reason := createFailureHint(run, cause)
+	// A release's containers start at the gate (an adopted pod's are the platform's own), so the run.complete row that
+	// says the agent never started is written only where the runner confirmed no release applied.
+	neverStarted := gate == "not_released"
 	var won bool
 	if lctx.Err() == nil && !lost {
 		fctx, cancel := context.WithTimeout(lctx, keepRebootedRunTimeout)
-		won = s.failAndRevoke(fctx, run.ID, types.RunStarting, hint)
+		won = s.failRun(fctx, run.ID, types.RunStarting, hint, neverStarted)
 		cancel()
 		unlock()
 	} else {
 		unlock() // a lost or ended hold still holds its connection until it is released
-		won = s.failAndRevoke(ctx, run.ID, types.RunStarting, hint)
+		won = s.failRun(ctx, run.ID, types.RunStarting, hint, neverStarted)
 	}
 	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create", run.ID.String(), "failure",
 		mustJSON(map[string]any{"sandbox_ref": sb.Ref, "error": auditStep(ctx, step, cause, slog.String("run_id", run.ID.String())), "reason": reason, "gate": gate})))
@@ -200,7 +203,7 @@ func (s *Server) failGatedRelease(ctx, lctx context.Context, unlock func(), lost
 	s.stopSandboxOrAudit(ctx, run.ID, sb.Ref, "run.create")
 	if !won {
 		// Lost or a store error; a CAS from STARTING again: a run another writer ended loses again, with no effects.
-		s.failAndRevoke(ctx, run.ID, types.RunStarting, hint)
+		s.failRun(ctx, run.ID, types.RunStarting, hint, neverStarted)
 	}
 	return false
 }
