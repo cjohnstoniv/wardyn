@@ -413,7 +413,8 @@ func (s PG) DryRunGovernance(ctx context.Context, fn func(q Querier) error) erro
 // decider typed, and the reason a proposer typed into a runner trust change's payload) of every change
 // whose recorded principal is one of principals or whose recorded email is one of emails (case
 // folded), and returns how many change rows it touched. It also deletes their approval rows (the same
-// match), on every change. A principal is
+// match), on every change, and clears their principal from the created_by and updated_by of every egress
+// list source (not counted in the return). A principal is
 // never matched against the email column: that column holds the claim the proposer signed in with,
 // which can spell another person's principal. A pending change whose proposer is erased leaves
 // pending in the same statement (to expired), so a change with no recorded proposer can never be
@@ -448,8 +449,16 @@ func (s PG) EraseGovernanceChangePersonalFields(ctx context.Context, principals,
 		touched = int(tag.RowsAffected())
 		// An erased person's approval rows go on every change, pending or decided: blanking one would leave an
 		// empty approver, which reads as the admin token. A decided change keeps its history in its audit rows.
-		_, err = q.Exec(ctx, `DELETE FROM governance_change_approvals WHERE approver = ANY($1) OR lower(approver_email) = ANY($2)`,
-			principals, lowerAll(emails))
+		if _, err = q.Exec(ctx, `DELETE FROM governance_change_approvals WHERE approver = ANY($1) OR lower(approver_email) = ANY($2)`,
+			principals, lowerAll(emails)); err != nil {
+			return err
+		}
+		// An egress list source names who created and last changed it by principal only, so only a principal
+		// matches. Its generation, revision and content stay: the list is the unit's policy, not the person's.
+		_, err = q.Exec(ctx, `UPDATE egress_list_sources
+			SET created_by = CASE WHEN created_by = ANY($1) THEN '' ELSE created_by END,
+			    updated_by = CASE WHEN updated_by = ANY($1) THEN '' ELSE updated_by END
+			WHERE created_by = ANY($1) OR updated_by = ANY($1)`, principals)
 		return err
 	})
 	if err != nil {

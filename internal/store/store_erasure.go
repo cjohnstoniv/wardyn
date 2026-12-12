@@ -50,7 +50,8 @@ type PersonErasureStore interface {
 	// every governance change whose recorded principal is one of principals or whose recorded email is
 	// one of emails (case-folded), and moves a pending change whose proposer is one of them to expired.
 	// A principal is never matched against the email column, where an email claim can spell it. It
-	// returns the rows it touched.
+	// also clears the principals from the created_by and updated_by of every egress list source. It
+	// returns the change rows it touched.
 	EraseGovernanceChangePersonalFields(ctx context.Context, principals, emails []string) (int, error)
 	// SubjectKeyDestroyedSince reports whether any generation of owner's key
 	// for purpose has a destroyed_at after since.
