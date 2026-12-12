@@ -6,8 +6,10 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -230,6 +232,46 @@ func TestCapTurnOnRefusedWhileCoSponsorUnresolvable(t *testing.T) {
 	e.mustCreate(t, "alone-bot", svcSponsor)
 	if w := doSSO(t, e.h.srv, http.MethodPatch, coSponsorPath+"alone-bot", e.sec, `{"sponsor_cap":true}`); w.Code != http.StatusOK {
 		t.Errorf("turn the cap on with no co-sponsor: %d %s, want 200 as before", w.Code, w.Body.String())
+	}
+}
+
+// A PATCH that turns the cap on and hands the identity to another sponsor does not read the co-sponsors, since the
+// hand-over ends them; one that names the current sponsor hands nothing over and still reads them.
+func TestCapTurnOnWithAHandOverSkipsTheCoSponsors(t *testing.T) {
+	e := newCoSponsorEnv(t)
+	e.mustAdd(t, svcName, svcSponsor2)
+	if w := doSSO(t, e.h.srv, http.MethodPatch, coSponsorPath+svcName, e.sec, `{"sponsor":"`+svcSponsor+`","sponsor_cap":true}`); w.Code != http.StatusUnprocessableEntity ||
+		respReason(w) != reasonServiceIdentitySponsorCapUnresolved {
+		t.Fatalf("turn the cap on naming the current sponsor: %d %s, want 422 %s", w.Code, w.Body.String(), reasonServiceIdentitySponsorCapUnresolved)
+	}
+	w := doSSO(t, e.h.srv, http.MethodPatch, coSponsorPath+svcName, e.sec, `{"sponsor":"`+svcSponsor2+`","sponsor_cap":true}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("turn the cap on with a hand-over: %d %s, want 200", w.Code, w.Body.String())
+	}
+	got := e.stored(t, svcName)
+	if !got.SponsorCap || got.Sponsor != svcSponsor2 || len(got.CoSponsors) != 0 {
+		t.Errorf("after the PATCH: cap %v, sponsor %q, co-sponsors %v, want the cap on, %s and none", got.SponsorCap, got.Sponsor, coSponsorNames(got), svcSponsor2)
+	}
+	if rows := e.auditRows("service_identity.update"); len(rows) == 0 || rows[len(rows)-1].Outcome != "success" {
+		t.Errorf("service_identity.update rows %+v, want the last one a success", rows)
+	}
+}
+
+// Adding a co-sponsor to an identity that already has the most is refused, and adds no one.
+func TestAddSponsorPastTheLimitRefused(t *testing.T) {
+	e := newCoSponsorEnv(t)
+	for i := range types.MaxServiceCoSponsors {
+		person := fmt.Sprintf("limit-sub-%d", i)
+		e.bind(t, person, "https://idp.example", "", "")
+		e.mustAdd(t, svcName, person)
+	}
+	e.bind(t, "limit-sub-over", "https://idp.example", "", "")
+	w := e.add(t, svcName, "limit-sub-over")
+	if w.Code != http.StatusUnprocessableEntity || respReason(w) != reasonServiceIdentitySponsorLimit {
+		t.Fatalf("add past the limit: %d %s, want 422 %s", w.Code, w.Body.String(), reasonServiceIdentitySponsorLimit)
+	}
+	if got := coSponsorNames(e.stored(t, svcName)); len(got) != types.MaxServiceCoSponsors || slices.Contains(got, "limit-sub-over") {
+		t.Errorf("co-sponsors after the refusal = %v, want the %d added before it", got, types.MaxServiceCoSponsors)
 	}
 }
 

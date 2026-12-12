@@ -371,7 +371,7 @@ func (s *Server) handleUpdateServiceIdentity(w http.ResponseWriter, r *http.Requ
 	if req.SponsorCap != nil && *req.SponsorCap && !s.sponsorCapNeedsSSO(w) {
 		return
 	}
-	if req.SponsorCap != nil && *req.SponsorCap && !s.capTurnOnAdmitsCoSponsors(w, r, ss, chi.URLParam(r, "name")) {
+	if req.SponsorCap != nil && *req.SponsorCap && !s.capTurnOnAdmitsCoSponsors(w, r, ss, chi.URLParam(r, "name"), req.Sponsor) {
 		return
 	}
 	req, mode, done := s.serviceUpdateGate(w, r, ss, chi.URLParam(r, "name"), req)

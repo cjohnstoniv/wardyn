@@ -49,6 +49,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Co-sponsors need every server on this release. While a server of an earlier release is connected to the database, adding a co-sponsor, a co-sponsor's token mint and a co-sponsor's trust confirmation are refused with 503 `service_identity_sponsors_peer_too_old`. Before rolling back to an earlier release, remove every co-sponsor: an earlier release judges a co-sponsor's token by the sponsor's session alone, and caps the identity by the sponsor alone.
 - A direct co-sponsor removal that could not end every run it was to end is still applied, and its `500` now says `runs_end_failed` and names the remedy, as an approved removal's answer does: stop each run the `service_identity.sponsor.remove` audit row's `runs_left` names.
 - Creating a workload binding is refused `409` `service_identity_inactive` while the identity's sponsor's access is revoked, for example when they are deactivated, even if a co-sponsor's is not: the binding launches as the sponsor, so it could never launch.
+- A `PATCH` that turns `sponsor_cap` on and hands the identity to another sponsor is no longer refused for a co-sponsor whose access cannot be read: the hand-over ends every co-sponsor.
 
 ### Security
 

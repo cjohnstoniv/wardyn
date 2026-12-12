@@ -128,10 +128,11 @@ func (s *Server) capAdmitsNewSponsor(w http.ResponseWriter, r *http.Request, ss 
 }
 
 // capTurnOnAdmitsCoSponsors is the check of a PATCH that turns sponsor_cap on: every co-sponsor's access must be
-// readable, since the cap makes it bound every request. It does nothing when the cap is already on, and
+// readable, since the cap makes it bound every request. It does nothing when the cap is already on, or when the
+// same PATCH hands the identity to another sponsor (handTo), which ends every co-sponsor in the same write, and
 // reports false after answering. It names no one in the answer, and the denied service_identity.update row names
 // the first co-sponsor whose access could not be read. The primary sponsor is not read here, as before.
-func (s *Server) capTurnOnAdmitsCoSponsors(w http.ResponseWriter, r *http.Request, ss store.ServiceIdentityStore, name string) bool {
+func (s *Server) capTurnOnAdmitsCoSponsors(w http.ResponseWriter, r *http.Request, ss store.ServiceIdentityStore, name string, handTo *string) bool {
 	ctx := r.Context()
 	cur, err := ss.GetServiceIdentity(ctx, name)
 	switch {
@@ -140,7 +141,7 @@ func (s *Server) capTurnOnAdmitsCoSponsors(w http.ResponseWriter, r *http.Reques
 	case err != nil:
 		writeServerError(w, r, "read service identity", err)
 		return false
-	case cur.SponsorCap || cur.RetiredAt != nil:
+	case cur.SponsorCap || cur.RetiredAt != nil, handTo != nil && *handTo != cur.Sponsor:
 		return true
 	}
 	for _, c := range cur.CoSponsors {
