@@ -334,6 +334,42 @@ func TestPG_EraseRefusedWhileCoSponsoring(t *testing.T) {
 	if exists, revoked := f.tokenRow(t, tok.ID); !exists || revoked {
 		t.Errorf("the co-sponsor's token exists %v revoked %v after the refused erase, want it kept live", exists, revoked)
 	}
+	var sponsor string
+	if err := f.pool.QueryRow(f.ctx, `SELECT sponsor FROM api_tokens WHERE id = $1`, tok.ID).Scan(&sponsor); err != nil || sponsor != p[0] {
+		t.Errorf("the co-sponsor's token names %q (%v) after the refused erase, want %q", sponsor, err, p[0])
+	}
+}
+
+// A refused erasure leaves a trust the co-sponsor confirmed naming them, so it never falls back to the sponsor's
+// authority, and removing the co-sponsor afterwards still deletes it.
+func TestPG_EraseRefusedKeepsCoSponsorTrust(t *testing.T) {
+	f := newSponsorFix(t)
+	p := f.people(t, 1)
+	f.mustAdd(t, f.svc, p[0])
+	tr := f.trust(t, "erase-kept", f.svc, func(in *types.InboundTrust) { in.CreatedBy, in.ConfirmedBy = "admin", f.a })
+	if _, err := f.st.ConfirmInboundTrust(f.ctx, store.InboundTrustConfirm{ID: tr.ID, Service: f.svc, Sponsor: p[0], At: time.Now(), Seq: f.seq(t)}); err != nil {
+		t.Fatal(err)
+	}
+	f.deactivate(t, p[0])
+	_, sponsored, err := f.st.EraseServiceIdentityAttributionOf(f.ctx, p[0])
+	if err != nil || !sameNames(sponsored, []string{f.svc}) {
+		t.Fatalf("erase = %v, %v, want %s still sponsored", sponsored, err, f.svc)
+	}
+	got, err := f.st.GetInboundTrust(f.ctx, tr.ID)
+	if err != nil || got.ConfirmedBy != p[0] {
+		t.Fatalf("trust after the refused erase = %+v, %v, want it still confirmed by %s", got, err, p[0])
+	}
+	if who := f.get(t, f.svc).TrustSponsor(got.ConfirmedBy); who != p[0] {
+		t.Errorf("the trust speaks for %q after the refused erase, want the co-sponsor %q, never the sponsor", who, p[0])
+	}
+	out, err := f.remove(f.svc, p[0], "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.wantTrustGone(t, tr.ID)
+	if out.TrustsRemoved != 1 {
+		t.Errorf("the removal removed %d trusts, want 1", out.TrustsRemoved)
+	}
 }
 
 func TestPG_UpdateAndRetireCarryCoSponsors(t *testing.T) {

@@ -12,7 +12,7 @@ func ServiceSponsorshipSQL(p, s string) string {
 }
 
 // ServiceCoSponsorSQL is true when person p is a co-sponsor of si's current sponsorship (alias si), whenever they
-// became one. Every unlocked reader that asks "does p sponsor si" writes (si.sponsor = p OR ServiceCoSponsorSQL(p)).
+// became one. Every unlocked reader that asks "does p sponsor si" writes (si.sponsor = p OR this fragment for p).
 func ServiceCoSponsorSQL(p string) string {
 	return `EXISTS (SELECT 1 FROM service_identity_sponsors cs WHERE cs.service_name = si.name AND cs.sponsor = ` + p + `
 	          AND cs.granted_under = si.sponsor_since)`

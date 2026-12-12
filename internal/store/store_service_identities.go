@@ -640,12 +640,14 @@ func (s PG) ServiceSponsorStanding(ctx context.Context, name, sponsor string, as
 }
 
 // EraseServiceIdentityAttributionOf clears person as the creator, suspender and retirer of every service
-// identity, as the linker of every token move, and as the person who set inbound federation, added a trust or last
-// confirmed one, and returns how many service identity rows that changed
+// identity, as the linker of every token move, and as the person who set inbound federation or added a trust, and
+// returns how many service identity rows that changed
 // and, by name, the identities that are not retired and that person still sponsors or co-sponsors. A sponsor is never
 // cleared: tokens and runs are checked against it, so such an identity is handed to another sponsor, has the person
-// removed or is retired first. A retired identity keeps its last sponsor. The tokens made under the person's
-// sponsorship are revoked and lose their sponsor, and the person's co-sponsor rows that no longer count are deleted.
+// removed or is retired first. A retired identity keeps its last sponsor. The person's co-sponsor rows that no longer
+// count are deleted. On every other identity (one the person no longer sponsors, or a retired one) a trust they last
+// confirmed no longer names them, and the tokens made under their sponsorship are revoked and lose their sponsor. An
+// identity they still sponsor keeps both: its trusts speak for whoever confirmed them, and a removal finds them by it.
 func (s PG) EraseServiceIdentityAttributionOf(ctx context.Context, person string) (cleared int, sponsored []string, err error) {
 	if person == "" {
 		return 0, nil, errors.New("store: erase service identity attribution: a person is required")
@@ -674,24 +676,9 @@ func (s PG) EraseServiceIdentityAttributionOf(ctx context.Context, person string
 		if _, err := q.Exec(ctx, `SELECT id FROM inbound_trusts WHERE created_by = $1 OR confirmed_by = $1 ORDER BY id FOR UPDATE`, person); err != nil {
 			return err
 		}
-		if _, err := q.Exec(ctx, `UPDATE inbound_trusts
-			SET created_by = CASE WHEN created_by = $1 THEN '' ELSE created_by END,
-			    confirmed_by = CASE WHEN confirmed_by = $1 THEN '' ELSE confirmed_by END
-			WHERE created_by = $1 OR confirmed_by = $1`, person); err != nil {
-			return err
-		}
-		// A co-sponsor row naming the person that no longer counts (an earlier sponsorship's, or a retired identity's)
-		// goes; a current one is refused below, like the sponsor's own.
-		if _, err := q.Exec(ctx, `DELETE FROM service_identity_sponsors cs USING service_identities si
-			WHERE cs.service_name = si.name AND cs.sponsor = $1 AND (cs.granted_under <> si.sponsor_since OR si.retired_at IS NOT NULL)`, person); err != nil {
-			return err
-		}
-		// A token the person's sponsorship minted no longer names them. It is revoked in the same statement, so the
-		// cleared row never reads as a legacy token, which is the sponsor's.
-		if _, err := q.Exec(ctx, `UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, clock_timestamp()), sponsor = '', sponsor_since = NULL
-			WHERE sponsor = $1`, person); err != nil {
-			return err
-		}
+		// The identities the person still sponsors, read after the trust locks as a separate statement. Nothing below
+		// changes a trust's confirmer or a token's sponsor on one of them: who confirmed a trust is the authority it
+		// speaks for, and a removal finds the person's trusts and tokens by those names.
 		sponsored, err = collect(ctx, q, "list", "sponsored service identities",
 			`SELECT si.name FROM service_identities si WHERE (si.sponsor = $1 OR `+db.ServiceCoSponsorSQL("$1")+`) AND si.retired_at IS NULL ORDER BY si.name`, []any{person},
 			func(row pgx.Row) (string, error) {
@@ -699,6 +686,31 @@ func (s PG) EraseServiceIdentityAttributionOf(ctx context.Context, person string
 				err := row.Scan(&name)
 				return name, err
 			})
+		if err != nil {
+			return err
+		}
+		// Both lists are non-nil, so an empty one binds as an empty array, never as NULL (which would match nothing).
+		keepNames := append([]string{}, sponsored...)
+		keepPrincipals := make([]string, len(sponsored))
+		for i, name := range sponsored {
+			keepPrincipals[i] = types.ServicePrincipalPrefix + name
+		}
+		if _, err := q.Exec(ctx, `UPDATE inbound_trusts
+			SET created_by = CASE WHEN created_by = $1 THEN '' ELSE created_by END,
+			    confirmed_by = CASE WHEN confirmed_by = $1 AND service_name <> ALL($2) THEN '' ELSE confirmed_by END
+			WHERE created_by = $1 OR (confirmed_by = $1 AND service_name <> ALL($2))`, person, keepNames); err != nil {
+			return err
+		}
+		// A co-sponsor row naming the person that no longer counts (an earlier sponsorship's, or a retired identity's)
+		// goes; a current one stays, and its identity is in the list returned, like the sponsor's own.
+		if _, err := q.Exec(ctx, `DELETE FROM service_identity_sponsors cs USING service_identities si
+			WHERE cs.service_name = si.name AND cs.sponsor = $1 AND (cs.granted_under <> si.sponsor_since OR si.retired_at IS NOT NULL)`, person); err != nil {
+			return err
+		}
+		// A token the person's sponsorship minted, on an identity they no longer sponsor, no longer names them. It is
+		// revoked in the same statement, so the cleared row never reads as a legacy token, which is the sponsor's.
+		_, err = q.Exec(ctx, `UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, clock_timestamp()), sponsor = '', sponsor_since = NULL
+			WHERE sponsor = $1 AND principal <> ALL($2)`, person, keepPrincipals)
 		return err
 	})
 	if err != nil {

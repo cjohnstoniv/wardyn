@@ -440,11 +440,13 @@ func TestPG_OlderHandOverEndsCoSponsors(t *testing.T) {
 func TestPG_ServiceTokenAcceptedMatchesGoRule(t *testing.T) {
 	f := newSponsorFix(t)
 	p := f.people(t, 2)
-	f.mustAdd(t, f.svc, p...)
+	// The legacy token is made before the co-sponsors join, so a promotion cuts it by primary_since alone (its
+	// revoked_at is not part of either rule).
 	legacy := f.mint(t, f.svc, f.a)
 	if _, err := f.pool.Exec(f.ctx, `UPDATE api_tokens SET sponsor = '', sponsor_since = NULL WHERE id = $1`, legacy.ID); err != nil {
 		t.Fatal(err)
 	}
+	f.mustAdd(t, f.svc, p...)
 	f.mint(t, f.svc, f.a)
 	f.mint(t, f.svc, p[0])
 	f.mint(t, f.svc, p[1])
