@@ -137,9 +137,16 @@ func (s *Server) handlePostServiceGrantKey(w http.ResponseWriter, r *http.Reques
 		// The record is written whole, so a staged key or secret it held is gone, and so are the replaced dates.
 		stagedDropped = doc.SecretMeta[p.UID].StagedAt != nil
 	}
-	more := serviceGrantKeyAudit(key.KeyID)
-	more["alg"], more["x5t_s256"], more["key_not_after"] = key.Alg, key.X5TS256, keyNotAfter.Format(time.RFC3339)
+	more := serviceGrantKeyWriteAudit(key.KeyID, key.Alg, key.X5TS256, keyNotAfter)
 	s.finishServiceGrantSecretWrite(w, r, p, meta, op, nil, stagedDropped, more, serviceGrantKeyView(&public, s.cfg.Now().UTC()))
+}
+
+// serviceGrantKeyWriteAudit is the fields the key route adds to its secret_write row: serviceGrantKeyAudit's, and the
+// new key's algorithm, certificate thumbprint and end date. keyID is never empty here: the route generated the key.
+func serviceGrantKeyWriteAudit(keyID, alg, x5tS256 string, notAfter time.Time) map[string]any {
+	more := serviceGrantKeyAudit(keyID)
+	more["alg"], more["x5t_s256"], more["key_not_after"] = alg, x5tS256, notAfter.Format(time.RFC3339)
+	return more
 }
 
 // serviceGrantCredentialKey is the secret_write row's credential value for a key operation. A row with no credential

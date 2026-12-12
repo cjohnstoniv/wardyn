@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -226,6 +227,15 @@ func TestAuditHostViewsMatchTheirEmits(t *testing.T) {
 		if !ok {
 			t.Errorf("auditHostViews names %q, which no emit in %v records", action, auditEmitFiles)
 			continue
+		}
+		// The key route's secret_write fields come from a builder the source reader does not follow, so they are
+		// read from a real call.
+		if action == "model_provider.service_grant.secret_write" {
+			for k := range serviceGrantKeyWriteAudit("k", "ES256", "x", time.Time{}) {
+				if !slices.Contains(keys, k) {
+					keys = append(keys, k)
+				}
+			}
 		}
 		doc := auditDocTopFields(rows[action])
 		slices.Sort(keys)

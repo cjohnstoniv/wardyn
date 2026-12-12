@@ -82,8 +82,8 @@ var localDispatchFields = map[reflect.Type][]string{
 	reflect.TypeFor[types.MemberDrivePolicy]():    strings.Fields("Enabled KeepMainDrive MaxPerPerson SizeMiB StorageClass TeamDrives"),
 	// ModelProvider: AliasHosts are more host names of base_url's own gateway, no credential.
 	reflect.TypeFor[types.ModelProvider]():           strings.Fields("ID UID Name Kind Disabled BaseURL Auth Bedrock Azure Local GatewayIdentity AllowPersonCredentialOnLaptopRunners Harnesses OIDC ExtraHeaders Models PathPrefixes AliasHosts InferencePaths Deployments DeploymentRoutes"),
-	reflect.TypeFor[types.ProviderOIDC]():            strings.Fields("Issuer AuthorizeURL TokenURL ClientID ClientSecretRef Scopes IdentityBinding RequireIDToken ServiceGrant"), // ClientSecretRef names an operator secret, never its value
-	reflect.TypeFor[types.ProviderServiceGrant]():    strings.Fields("GrantType TokenURL ClientID Scope Audience ClientAuth ServiceIdentities"),                                  // the client secret is never part of it
+	reflect.TypeFor[types.ProviderOIDC]():            strings.Fields("Issuer AuthorizeURL TokenURL ClientID ClientSecretRef Scopes IdentityBinding RequireIDToken ServiceGrant"),           // ClientSecretRef names an operator secret, never its value
+	reflect.TypeFor[types.ProviderServiceGrant]():    strings.Fields("GrantType TokenURL ClientID Scope Audience ClientAuth ClientAssertionAudience ClientAssertionTyp ServiceIdentities"), // the client secret and the signing key are never part of it
 	reflect.TypeFor[types.SiteImages]():              strings.Fields("RequireDigest Admission"),
 	reflect.TypeFor[types.SiteImageAdmission]():      strings.Fields("Mode Scope TrustedRoots Signers"),
 	reflect.TypeFor[types.ImageTrustedRoot]():        strings.Fields("Name Path"),
