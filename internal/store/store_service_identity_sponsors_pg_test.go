@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -505,10 +506,16 @@ func TestPG_ServiceTokenAcceptedMatchesGoRule(t *testing.T) {
 }
 
 // holdLock starts a transaction that holds name's row FOR UPDATE, as a removal does, and returns it with a function
-// that waits until a statement matching like queues behind it.
+// that waits until a statement matching like queues behind it. The hold is on a pool of its own: the test goes on
+// using f.pool while the hold is open (WARDYN_TEST_POOL_GUARD).
 func (f *sponsorFix) holdLock(t *testing.T, name string) (pgx.Tx, func(like string)) {
 	t.Helper()
-	tx, err := f.pool.Begin(f.ctx)
+	holdPool, err := pgxpool.New(f.ctx, f.pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(holdPool.Close)
+	tx, err := holdPool.Begin(f.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
