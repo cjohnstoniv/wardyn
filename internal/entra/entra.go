@@ -151,6 +151,9 @@ func do(hc *http.Client, req *http.Request) (string, time.Duration, error) {
 	}
 	defer resp.Body.Close()
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1)) // one byte over the cap shows an oversize answer
+	if readErr == nil {
+		readErr = req.Context().Err() // a body that ended after the caller gave up is not an answer
+	}
 	var r struct {
 		AccessToken string          `json:"access_token"`
 		ExpiresIn   json.RawMessage `json:"expires_in"`
