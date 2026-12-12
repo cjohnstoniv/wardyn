@@ -388,8 +388,8 @@ func TestApprovedSponsorRemovalSaysWhenItsRunsWereNotEnded(t *testing.T) {
 		RunsEndFailed bool   `json:"runs_end_failed"`
 		Detail        string `json:"detail"`
 	}
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &body) != nil || !body.RunsEndFailed || body.Detail != serviceSponsorRemovalRunsNotEnded {
-		t.Fatalf("approve with the run sweep failing = %d %s, want 200 with runs_end_failed and %q", w.Code, w.Body.String(), serviceSponsorRemovalRunsNotEnded)
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &body) != nil || !body.RunsEndFailed || body.Detail != serviceSponsorRemovalRunsUnread {
+		t.Fatalf("approve with the run sweep failing = %d %s, want 200 with runs_end_failed and %q", w.Code, w.Body.String(), serviceSponsorRemovalRunsUnread)
 	}
 	if got := coSponsorNames(e.stored(t, svcName)); len(got) != 0 {
 		t.Errorf("co-sponsors after the approval = %v, want none", got)
@@ -411,9 +411,9 @@ func TestDirectSponsorRemovalNamesTheRemedyWhenItsRunsWereNotEnded(t *testing.T)
 		Reason        string `json:"reason"`
 		RunsEndFailed bool   `json:"runs_end_failed"`
 	}
-	if w.Code != http.StatusInternalServerError || json.Unmarshal(w.Body.Bytes(), &body) != nil || body.Error != serviceSponsorRemovalRunsNotEnded ||
+	if w.Code != http.StatusInternalServerError || json.Unmarshal(w.Body.Bytes(), &body) != nil || body.Error != serviceSponsorRemovalRunsUnread ||
 		body.Reason != reasonInternalError || !body.RunsEndFailed {
-		t.Fatalf("remove with the run sweep failing = %d %s, want 500 %s %q with runs_end_failed", w.Code, w.Body.String(), reasonInternalError, serviceSponsorRemovalRunsNotEnded)
+		t.Fatalf("remove with the run sweep failing = %d %s, want 500 %s %q with runs_end_failed", w.Code, w.Body.String(), reasonInternalError, serviceSponsorRemovalRunsUnread)
 	}
 	if got := coSponsorNames(e.stored(t, svcName)); len(got) != 0 {
 		t.Errorf("co-sponsors after the removal = %v, want none", got)
@@ -452,5 +452,31 @@ func TestSponsorRemovalHeldWhenTheCapTurnsOnBeforeTheLock(t *testing.T) {
 	}
 	if rows := e.auditRows("service_identity.sponsor.remove"); len(rows) != 0 {
 		t.Errorf("%d sponsor.remove rows for a held removal, want none", len(rows))
+	}
+}
+
+// The admin token's removal that chose a direct write from an identity without the cap, and finds the cap on under the
+// identity's lock, rolls back and retries as the break-glass write it is: the removal is written with its own audit row
+// and the bypass row, and no approval is created.
+func TestAdminTokenSponsorRemovalWrittenWhenTheCapTurnsOnBeforeTheLock(t *testing.T) {
+	e := newHeldSponsorEnv(t)
+	e.mustAdd(t, svcName, svcSponsor2)
+	e.on(t)
+	e.h.srv.cfg.Store = overPG(&capOnAfterFirstRead{apiRunsPeers: apiRunsPeers{PG: e.st, sessions: []store.DBClientSession{peerSession(peerCurrent)}},
+		turnOn: func() { e.capOn(t) }})
+	if w := do(t, e.h.srv, http.MethodDelete, coSponsorPath+svcName+"/sponsors/"+svcSponsor2, adminToken, ""); w.Code != http.StatusOK {
+		t.Fatalf("admin-token removal: %d %s, want 200", w.Code, w.Body.String())
+	}
+	if got := coSponsorNames(e.stored(t, svcName)); len(got) != 0 {
+		t.Errorf("co-sponsors after the removal = %v, want none", got)
+	}
+	if rows := e.auditRows("service_identity.sponsor.remove"); len(rows) != 1 || rows[0].Outcome != "success" || ctlData(t, rows[0])["sponsor"] != svcSponsor2 {
+		t.Errorf("sponsor.remove rows %+v, want one success naming %s", rows, svcSponsor2)
+	}
+	if rows := e.auditRows("governance.change.bypass"); len(rows) != 1 {
+		t.Errorf("governance.change.bypass rows: %d, want 1", len(rows))
+	}
+	if rows := e.auditRows("governance.change.propose"); len(rows) != 0 {
+		t.Errorf("%d proposals for an admin-token removal, want none", len(rows))
 	}
 }

@@ -462,13 +462,14 @@ func (s *Server) decideGovernanceChange(w http.ResponseWriter, r *http.Request, 
 		s.answerFailedDecision(w, r, head, approve, bypass, actorType, principal, err)
 		return
 	}
-	tokensNotRevoked, runsNotEnded := s.auditDecision(r, out, applied, approve, bypass, actorType, principal, email, reason)
-	s.answerDecided(w, r, out, applied.action, tokensNotRevoked, runsNotEnded)
+	tokensNotRevoked, runsNotEnded, runsNamed := s.auditDecision(r, out, applied, approve, bypass, actorType, principal, email, reason)
+	s.answerDecided(w, r, out, applied.action, tokensNotRevoked, runsNotEnded, runsNamed)
 }
 
 // answerDecided is a decided change's 200. An approved role-mapping change whose revocation failed says so, as the
-// direct write does; so does an approved service identity suspension that could not end every live run.
-func (s *Server) answerDecided(w http.ResponseWriter, r *http.Request, out types.GovernanceChange, action string, tokensNotRevoked, runsNotEnded bool) {
+// direct write does; so does an approved service identity suspension that could not end every live run. runsNamed is
+// whether the target's row names the runs left (runs_left), which a removal's answer points to.
+func (s *Server) answerDecided(w http.ResponseWriter, r *http.Request, out types.GovernanceChange, action string, tokensNotRevoked, runsNotEnded, runsNamed bool) {
 	if !tokensNotRevoked && !runsNotEnded {
 		writeJSON(w, http.StatusOK, s.changeForRead(r, out))
 		return
@@ -478,6 +479,9 @@ func (s *Server) answerDecided(w http.ResponseWriter, r *http.Request, out types
 		detail = serviceRunsNotEnded
 		if action == "service_identity.sponsor.remove" {
 			detail = serviceSponsorRemovalRunsNotEnded
+			if !runsNamed {
+				detail = serviceSponsorRemovalRunsUnread
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, struct {
@@ -531,9 +535,10 @@ func (s *Server) decideInTx(ctx context.Context, r *http.Request, kind govKind, 
 // one); a reject writes governance.change.reject, marked withdrawn when the proposer made it, and a
 // request kind's own reject row after it. It reports whether the applied change's after-commit work
 // failed to revoke the tokens it demoted (a role mapping's tokens_revocation_failed), and whether it failed to
-// end a suspended service identity's live runs (runs_end_failed).
+// end a suspended service identity's live runs (runs_end_failed), and whether the row names the runs left
+// (runs_left).
 func (s *Server) auditDecision(r *http.Request, out types.GovernanceChange, applied govApplied, approve, bypass bool,
-	actorType types.ActorType, principal, email, reason string) (tokensNotRevoked, runsNotEnded bool) {
+	actorType types.ActorType, principal, email, reason string) (tokensNotRevoked, runsNotEnded, runsNamed bool) {
 	ctx := r.Context()
 	data := map[string]any{"target_kind": out.TargetKind, "target_key": out.TargetKey, "proposed_by": out.ProposedBy}
 	if approve {
@@ -558,6 +563,8 @@ func (s *Server) auditDecision(r *http.Request, out types.GovernanceChange, appl
 		}
 		tokensNotRevoked = tdata["tokens_revocation_failed"] == true
 		runsNotEnded = tdata["runs_end_failed"] == true
+		runsLeft, _ := tdata["runs_left"].([]string)
+		runsNamed = len(runsLeft) > 0
 		s.recordAudit(ctx, s.auditEvent(nil, actorType, principal, applied.action, applied.target, "success", mustJSON(tdata)))
 		s.recordAudit(ctx, s.auditEvent(nil, actorType, principal, "governance.change.approve", out.ID.String(), "success", mustJSON(data)))
 		if bypass {
@@ -576,7 +583,7 @@ func (s *Server) auditDecision(r *http.Request, out types.GovernanceChange, appl
 			s.recordAudit(ctx, s.auditEvent(nil, actorType, principal, kind.rejectAction, out.ID.String(), "success", mustJSON(s.requestRejectData(ctx, out, withdrawn))))
 		}
 	}
-	return tokensNotRevoked, runsNotEnded
+	return tokensNotRevoked, runsNotEnded, runsNamed
 }
 
 // answerFailedDecision writes the response for a decision that did not commit as asked, and the audit

@@ -617,10 +617,15 @@ const serviceRunsNotEnded = "The change is applied, but Wardyn could not end eve
 	"End them with PATCH /service-identities/{name} and suspended true."
 
 // serviceSponsorRemovalRunsNotEnded is an approved co-sponsor removal's detail, and the direct removal's 500, when it
-// could not end every run of the removed person that it was to end. Suspending the identity would end every run of
-// it, so the remedy is the runs.
+// could not end every run of the removed person that it was to end and knows which. Suspending the identity would end
+// every run of it, so the remedy is the runs.
 const serviceSponsorRemovalRunsNotEnded = "The removal is applied, but Wardyn could not end every run of the removed person that it was to end; " +
 	"the service_identity.sponsor.remove audit row's runs_left names them. Stop each with POST /runs/{id}/kill."
+
+// serviceSponsorRemovalRunsUnread is serviceSponsorRemovalRunsNotEnded's answer when the identity's run list itself
+// could not be read, so no run is named.
+const serviceSponsorRemovalRunsUnread = "The removal is applied, but Wardyn could not read which runs of the removed person it was to end. " +
+	"List the identity's runs with GET /api/v1/runs and stop each with POST /runs/{id}/kill."
 
 // approvedSuspendRunsData ends the live runs of a service identity whose suspension or hand-over an approval applied
 // (change), each run.kill row naming reason (serviceRunsEndReason). The approval has committed, so a failure

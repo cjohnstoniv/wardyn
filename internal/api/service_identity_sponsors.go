@@ -222,10 +222,14 @@ func (s *Server) handleRemoveServiceSponsor(w http.ResponseWriter, r *http.Reque
 	// answer does (serviceSponsorRemovalRunsNotEnded) and says runs_end_failed. It is written here, whatever class
 	// the wrapped error is, so the sentence naming the remedy is not lost.
 	if runsErr != nil {
+		msg := serviceSponsorRemovalRunsNotEnded
+		if len(left) == 0 {
+			msg = serviceSponsorRemovalRunsUnread
+		}
 		writeJSON(w, http.StatusInternalServerError, struct {
 			errorBody
 			RunsEndFailed bool `json:"runs_end_failed"`
-		}{errorBody{Error: loggedMsg(r.Context(), serviceSponsorRemovalRunsNotEnded, runsErr), Reason: reasonInternalError}, true})
+		}{errorBody{Error: loggedMsg(r.Context(), msg, runsErr), Reason: reasonInternalError}, true})
 		return
 	}
 	if stateErr != nil {

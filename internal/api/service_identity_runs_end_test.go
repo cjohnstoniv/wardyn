@@ -432,7 +432,7 @@ func TestAuditDecisionReportsRunsNotEnded(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/governance/changes/"+out.ID.String()+"/approve", nil)
 	r = r.WithContext(withOIDCHuman(r.Context(), "sub-approver"))
 
-	tokens, runs := e.srv.auditDecision(r, out, applied, true, false, types.ActorHuman, "sub-approver", "", "")
+	tokens, runs, _ := e.srv.auditDecision(r, out, applied, true, false, types.ActorHuman, "sub-approver", "", "")
 	if tokens || !runs {
 		t.Errorf("auditDecision = tokens %v, runs %v; want runs not ended only", tokens, runs)
 	}
