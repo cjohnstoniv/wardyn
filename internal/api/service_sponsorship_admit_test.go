@@ -281,6 +281,70 @@ func TestLiveRunSponsorFallsBackWhenAuthorRemoved(t *testing.T) {
 	}
 }
 
+// sponsorRaceStore commits a change to the identity right after its first read, as a co-sponsor removal, a
+// promotion, a hand-over or a retire that lands between a mint's read of the identity and its standing check.
+type sponsorRaceStore struct {
+	*sponsorAdmitStore
+	commit func(*types.ServiceIdentity)
+}
+
+func (s *sponsorRaceStore) GetServiceIdentity(ctx context.Context, name string) (types.ServiceIdentity, error) {
+	si, err := s.sponsorAdmitStore.GetServiceIdentity(ctx, name)
+	if s.commit != nil {
+		s.commit(&s.si)
+		s.commit = nil
+	}
+	return si, err
+}
+
+// A mint whose read of the identity is overtaken by a co-sponsor removal or a promotion carries on under the
+// sponsor the identity names after it, the one its standing was confirmed for; a hand-over or a retire that
+// lands in the same gap still refuses, with its own refusal.
+func TestLiveRunSponsorRereadsAfterASponsorChange(t *testing.T) {
+	sponsorSince, coSince := admitTimes()
+	h := newHarness(t)
+	st := &sponsorRaceStore{sponsorAdmitStore: &sponsorAdmitStore{authzStore: newAuthzStore()}}
+	cfg := baseTestConfig(h, st)
+	cfg.SessionRevocations = sponsorAdmitRevocations{}
+	srv := New(cfg)
+	ctx := context.Background()
+	creator := types.ServicePrincipalPrefix + admitService
+	now := time.Now().UTC()
+	cases := []struct {
+		name    string
+		author  string
+		commit  func(*types.ServiceIdentity)
+		want    string
+		wantErr error
+	}{
+		{"co-sponsor removed", admitCoSponsor, func(si *types.ServiceIdentity) { si.CoSponsors = nil }, admitSponsor, nil},
+		{"sponsor removed, co-sponsor promoted", admitOutsider, func(si *types.ServiceIdentity) {
+			si.Sponsor, si.PrimarySince, si.CoSponsors = admitCoSponsor, &coSince, nil
+		}, admitCoSponsor, nil},
+		{"handed over", admitCoSponsor, func(si *types.ServiceIdentity) {
+			si.Sponsor, si.SponsorSince, si.CoSponsors = admitOutsider, now.Add(time.Minute), nil
+		}, "", errServiceHandedOver},
+		{"retired", admitCoSponsor, func(si *types.ServiceIdentity) {
+			retired := now
+			si.CoSponsors, si.RetiredAt = nil, &retired
+		}, "", errServiceRetired},
+	}
+	for _, c := range cases {
+		st.si, st.commit = admitIdentity(sponsorSince, coSince), c.commit
+		run := types.AgentRun{ID: uuid.New(), CreatedBy: creator, HumanAuthor: c.author, CreatedAt: now}
+		got, err := srv.liveRunSponsor(ctx, run)
+		if c.wantErr != nil {
+			if !errors.Is(err, c.wantErr) {
+				t.Errorf("%s: liveRunSponsor = %q, %v, want %v", c.name, got, err, c.wantErr)
+			}
+			continue
+		}
+		if err != nil || got != c.want {
+			t.Errorf("%s: liveRunSponsor = %q, %v, want %q", c.name, got, err, c.want)
+		}
+	}
+}
+
 // For the second-human rule every current sponsor of a service run's identity is its author, as is the run's
 // recorded human author; a removed co-sponsor is not, unless they authored it.
 func TestRunAuthoredByCountsEveryCoSponsor(t *testing.T) {

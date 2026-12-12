@@ -293,12 +293,18 @@ var errServiceHandedOver = errors.New("the service identity has a new sponsor si
 // identity's current sponsor_since (errServiceHandedOver), the test a lease renewal and a resume make
 // (runStillSponsored). A suspend or a hand-over ends the identity's runs; this holds a mint that lands before
 // the kill does, so no run started before a hand-over gets a token under the new sponsor, suspended or not.
+// The sponsor it returns is the one the last standing read confirmed, and the refusal is judged on the identity
+// that read came from.
 func (s *Server) liveRunSponsor(ctx context.Context, run types.AgentRun) (string, error) {
 	name, isService := strings.CutPrefix(run.CreatedBy, types.ServicePrincipalPrefix)
 	if !isService {
 		return run.CreatedBy, nil
 	}
 	si, err := s.serviceRecord(ctx, name)
+	sponsor, still := "", false
+	if err == nil && si.Usable() {
+		si, sponsor, still, err = s.runStillSponsored(ctx, si, run)
+	}
 	switch {
 	case err != nil:
 		return "", err
@@ -306,13 +312,10 @@ func (s *Server) liveRunSponsor(ctx context.Context, run types.AgentRun) (string
 		return "", errServiceRetired
 	case si.SuspendedAt != nil:
 		return "", errServiceSuspended
-	}
-	if still, err := s.runStillSponsored(ctx, si, run); err != nil {
-		return "", err
-	} else if !still {
+	case !still:
 		return "", errServiceHandedOver
 	}
-	return serviceRunSponsor(si, run.HumanAuthor), nil
+	return sponsor, nil
 }
 
 // serviceRunSponsor is the sponsor a run of si authored by author speaks for: author while they hold a current
@@ -327,17 +330,31 @@ func serviceRunSponsor(si types.ServiceIdentity, author string) string {
 // runStillSponsored is whether the service identity si still has the sponsorship run was created under: it was
 // not handed over since and the run's sponsor (serviceRunSponsor) still sponsors it, whenever they became one
 // (ServiceSponsorStanding, identity mode), so promoting a co-sponsor ends no run. An identity that is gone is not.
-// si came from serviceRecord, so the store is a ServiceIdentityStore.
-func (s *Server) runStillSponsored(ctx context.Context, si types.ServiceIdentity, run types.AgentRun) (bool, error) {
+// The standing check reads the identity again, so a co-sponsor removal or a promotion that commits after si was
+// read can move the run to another sponsor in between: on a "no", it reads the identity once more and asks again
+// for the sponsor that read names. It returns the identity as last read and the sponsor the last standing check
+// confirmed. si came from serviceRecord, so the store is a ServiceIdentityStore.
+func (s *Server) runStillSponsored(ctx context.Context, si types.ServiceIdentity, run types.AgentRun) (types.ServiceIdentity, string, bool, error) {
 	ss, ok := s.cfg.Store.(store.ServiceIdentityStore)
 	if !ok {
-		return false, errors.New("service identities require the Postgres store backend")
+		return si, "", false, errors.New("service identities require the Postgres store backend")
 	}
-	still, err := ss.ServiceSponsorStanding(ctx, si.Name, serviceRunSponsor(si, run.HumanAuthor), run.CreatedAt, false)
+	sponsor := serviceRunSponsor(si, run.HumanAuthor)
+	still, err := ss.ServiceSponsorStanding(ctx, si.Name, sponsor, run.CreatedAt, false)
+	if err == nil && !still {
+		var again types.ServiceIdentity
+		if again, err = ss.GetServiceIdentity(ctx, si.Name); err == nil {
+			si, sponsor = again, serviceRunSponsor(again, run.HumanAuthor)
+			still, err = ss.ServiceSponsorStanding(ctx, si.Name, sponsor, run.CreatedAt, false)
+		}
+	}
 	if errors.Is(err, store.ErrNotFound) {
-		return false, nil
+		return si, "", false, nil
 	}
-	return still, err
+	if err != nil || !still {
+		return si, "", false, err
+	}
+	return si, sponsor, true, nil
 }
 
 // serviceRunRefusal is the refusal's audit reason and message for a liveRunSponsor error that refuses the mint

@@ -449,14 +449,18 @@ func (s *Server) gatewayMintPerson(ctx context.Context, claims *identity.Claims,
 			return "", &ownerRefusal{status: http.StatusForbidden, reason: reasonServiceIdentityInactive, msg: gatewayServiceMsg}
 		}
 		// A run created before the current sponsor took over mints nothing under it (a hand-over ends the run).
-		switch still, err := s.runStillSponsored(ctx, si, run); {
+		// The sponsor is the one the standing check confirmed, which may be read again after a co-sponsor change.
+		si, confirmed, still, err := s.runStillSponsored(ctx, si, run)
+		switch {
 		case err != nil:
 			slog.ErrorContext(ctx, "gateway identity: read the service identity's sponsorship", slog.Any("err", err))
 			return "", gatewayUnavailable()
+		case !si.Usable():
+			return "", &ownerRefusal{status: http.StatusForbidden, reason: reasonServiceIdentityInactive, msg: gatewayServiceMsg}
 		case !still:
 			return "", &ownerRefusal{status: http.StatusForbidden, reason: reasonServiceIdentityInactive, msg: gatewayHandedOverMsg}
 		}
-		sponsor = serviceRunSponsor(si, run.HumanAuthor)
+		sponsor = confirmed
 	}
 	ib, ok := s.cfg.Store.(identityBlocker)
 	if !ok {
