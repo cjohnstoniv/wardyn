@@ -384,7 +384,7 @@ A service identity is automation that runs under its own name. It is not a perso
   - `wardyn service-identity sponsor remove <name> <principal>`, or `DELETE /service-identities/{name}/sponsors/{principal}`, ends the tokens that person minted and the inbound trusts they last confirmed.
     - Their runs carry on under the identity's sponsor, unless the removed person has signed out everywhere since the run began. If they are signed out or deactivated at the removal, it ends their runs instead.
     - Removing the sponsor makes the longest-standing co-sponsor whose account is still active the sponsor. It is refused (`409` `service_identity_sponsor_last`) when there is none.
-    - Changing the sponsor with `PATCH` still revokes every token, and now also ends every co-sponsor.
+    - Changing the sponsor with `PATCH` still revokes every token, ends the identity's running runs, and now also ends every co-sponsor.
   - A co-sponsor needs every server on this release. While a server of an earlier release is connected to the database, adding a co-sponsor, a co-sponsor's token mint and a co-sponsor's trust confirmation are refused `503` `service_identity_sponsors_peer_too_old`. Before rolling back to an earlier release, remove every co-sponsor: an earlier release judges a co-sponsor's token by the sponsor's session alone, and caps the identity by the sponsor alone.
 - **Local mode** has no person to sponsor one: the service-identity routes answer `409` `needs_sso`, except the sponsor's token mint, which answers `403` `api_token_no_human`.
 

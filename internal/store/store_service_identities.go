@@ -672,7 +672,7 @@ func (s PG) EraseServiceIdentityAttributionOf(ctx context.Context, person string
 			return err
 		}
 		// A trust names who added it and who last confirmed it. Its rows are locked in id order first, as every
-		// trust writer takes them; neither column confers anything.
+		// trust writer takes them. created_by confers nothing; confirmed_by is the authority the trust exchanges for.
 		if _, err := q.Exec(ctx, `SELECT id FROM inbound_trusts WHERE created_by = $1 OR confirmed_by = $1 ORDER BY id FOR UPDATE`, person); err != nil {
 			return err
 		}

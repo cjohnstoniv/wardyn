@@ -463,12 +463,12 @@ func (s *Server) decideGovernanceChange(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	tokensNotRevoked, runsNotEnded := s.auditDecision(r, out, applied, approve, bypass, actorType, principal, email, reason)
-	s.answerDecided(w, r, out, tokensNotRevoked, runsNotEnded)
+	s.answerDecided(w, r, out, applied.action, tokensNotRevoked, runsNotEnded)
 }
 
 // answerDecided is a decided change's 200. An approved role-mapping change whose revocation failed says so, as the
 // direct write does; so does an approved service identity suspension that could not end every live run.
-func (s *Server) answerDecided(w http.ResponseWriter, r *http.Request, out types.GovernanceChange, tokensNotRevoked, runsNotEnded bool) {
+func (s *Server) answerDecided(w http.ResponseWriter, r *http.Request, out types.GovernanceChange, action string, tokensNotRevoked, runsNotEnded bool) {
 	if !tokensNotRevoked && !runsNotEnded {
 		writeJSON(w, http.StatusOK, s.changeForRead(r, out))
 		return
@@ -476,6 +476,9 @@ func (s *Server) answerDecided(w http.ResponseWriter, r *http.Request, out types
 	detail := roleTokensNotReached
 	if runsNotEnded {
 		detail = serviceRunsNotEnded
+		if action == "service_identity.sponsor.remove" {
+			detail = serviceSponsorRemovalRunsNotEnded
+		}
 	}
 	writeJSON(w, http.StatusOK, struct {
 		types.GovernanceChange

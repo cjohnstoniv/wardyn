@@ -169,7 +169,8 @@ func TestStateActiveWhileAnySponsorLive(t *testing.T) {
 	if w := e.mintReq(t, e.sponsor2, svcName, `{"name":"ci","ttl_seconds":3600}`); w.Code != http.StatusCreated {
 		t.Errorf("the live co-sponsor's mint: %d %s, want 201", w.Code, w.Body.String())
 	}
-	if err := e.rev.RevokeSub(t.Context(), svcSponsor2); err != nil {
+	// A cut before now does not revoke a session issued at now, so the last step deactivates both people instead.
+	if _, err := e.pool.Exec(t.Context(), `UPDATE principal_identities SET deactivated_at = now() WHERE principal = ANY($1)`, []string{svcSponsor, svcSponsor2}); err != nil {
 		t.Fatal(err)
 	}
 	if got := state(); got != types.ServiceIdentitySponsorInactive {
@@ -181,6 +182,8 @@ func TestStateActiveWhileAnySponsorLive(t *testing.T) {
 // row names them.
 func TestAddRefusedWhenCapUnresolvable(t *testing.T) {
 	e := newSvcEnv(t)
+	// The rig's own pool holds sessions with no release label, which the co-sponsor peer guard reads as too old.
+	e.h.srv.cfg.Store = overPG(apiRunsPeers{PG: e.st, sessions: []store.DBClientSession{peerSession("wardynd/0.12.0-rc.1/wardyn-0-aaaa1111")}})
 	w := doSSO(t, e.h.srv, http.MethodPost, "/api/v1/service-identities", e.sec, `{"name":"`+svcName+`","sponsor":"`+svcSponsor+`","sponsor_cap":true}`)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("create a capped identity: %d %s", w.Code, w.Body.String())
@@ -201,7 +204,7 @@ func TestAddRefusedWhenCapUnresolvable(t *testing.T) {
 	}
 }
 
-// N7: a PATCH turning the cap on is refused while a co-sponsor's access cannot be read, the answer names no one and
+// A PATCH turning the cap on is refused while a co-sponsor's access cannot be read, the answer names no one and
 // the denied row names the co-sponsor; an identity with no co-sponsor turns it on as before.
 func TestCapTurnOnRefusedWhileCoSponsorUnresolvable(t *testing.T) {
 	e := newCoSponsorEnv(t)
@@ -308,7 +311,7 @@ func (e coSponsorEnv) runState(t *testing.T, run types.AgentRun) types.RunState 
 	return got.State
 }
 
-// M4: a co-sponsor who has signed out loses their runs at the removal, with a run.kill row of the sponsor-inactive
+// A co-sponsor who has signed out loses their runs at the removal, with a run.kill row of the sponsor-inactive
 // reason, and the sponsor's own run carries on.
 func TestRemoveEndsRunsOfSignedOutSponsor(t *testing.T) {
 	e := newCoSponsorEnv(t)
@@ -339,7 +342,7 @@ func TestRemoveEndsRunsOfSignedOutSponsor(t *testing.T) {
 	}
 }
 
-// D29: a co-sponsor whose session is live loses only their tokens; their runs carry on under the sponsor.
+// A co-sponsor whose session is live loses only their tokens; their runs carry on under the sponsor.
 func TestRemoveKeepsRunsOfLiveSponsor(t *testing.T) {
 	e := newCoSponsorEnv(t)
 	e.mustAdd(t, svcName, svcSponsor2)
@@ -359,7 +362,7 @@ func TestRemoveKeepsRunsOfLiveSponsor(t *testing.T) {
 	}
 }
 
-// M6: the PATCH and retire answers carry the co-sponsors, and a hand-over, which ends them, carries none.
+// The PATCH and retire answers carry the co-sponsors, and a hand-over, which ends them, carries none.
 func TestPatchAnswerCarriesCoSponsors(t *testing.T) {
 	e := newCoSponsorEnv(t)
 	e.mustAdd(t, svcName, svcSponsor2)

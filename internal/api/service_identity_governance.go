@@ -333,7 +333,7 @@ func (s *Server) applyServiceSponsorRemove(r *http.Request, q store.Querier, ch 
 			ended, left, err := s.endRunsOfRemovedSponsor(r, removal.After, person)
 			data := map[string]any{"runs_ended": ended}
 			if err != nil {
-				slog.WarnContext(r.Context(), "api: an approved co-sponsor removal left runs live; they end at their next standing check",
+				slog.WarnContext(r.Context(), "api: an approved co-sponsor removal left runs live; they fall back to the identity's sponsor, who judges them from here",
 					slog.String("service", removal.After.Principal()), slog.String("change_id", ch.ID.String()), slog.Any("err", err))
 				data["runs_end_failed"], data["runs_left"] = true, uuidStrings(left)
 			}

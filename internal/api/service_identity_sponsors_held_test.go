@@ -56,7 +56,7 @@ func (e heldSponsorEnv) peers(labels ...string) {
 	e.h.srv.cfg.Store = overPG(apiRunsPeers{PG: e.st, sessions: sessions})
 }
 
-// capOn turns the sponsor cap on in the row, which the PATCH route would only do with single sign-on configured.
+// capOn turns the sponsor cap on in the row; the PATCH route would refuse it, since the co-sponsor's access cannot be read here.
 func (e heldSponsorEnv) capOn(t *testing.T) {
 	t.Helper()
 	if _, err := e.pool.Exec(context.Background(), `UPDATE service_identities SET sponsor_cap = true WHERE name = $1`, svcName); err != nil {
