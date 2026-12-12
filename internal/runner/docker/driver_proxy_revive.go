@@ -816,23 +816,39 @@ func (d *Driver) ReplaceProxyHashedAt(ctx context.Context, ref string, cfgJSON [
 	// A replacement serves only after a token renewal under its own token has landed, so a proxy
 	// started late by a superseded revive never serves. A create does not set it.
 	env = withFirstRenewGate(env)
-	proxyLabels := agentLabels
+	// The attempt's own mark: a create that errors may still have made the container, and the old proxy is already
+	// gone, so that leftover is this attempt's to remove and no other proxy's (removeOwnUnstartedProxy).
+	attempt := uuid.NewString()
+	proxyLabels := maps.Clone(agentLabels)
+	if proxyLabels == nil {
+		proxyLabels = map[string]string{}
+	}
+	proxyLabels[labelProxyAttempt] = attempt
 	if gen > 0 {
-		proxyLabels = maps.Clone(agentLabels)
-		if proxyLabels == nil {
-			proxyLabels = map[string]string{}
-		}
 		proxyLabels[labelProxyGeneration] = strconv.Itoa(gen)
 	}
-	_, sum, err := d.startProxy(ctx, id, d.labels(id, componentProxy, proxyLabels), env, prep, ip)
-	if isNameConflict(err) {
+	start := func() (string, error) {
+		_, sum, err := d.startProxy(ctx, id, d.labels(id, componentProxy, proxyLabels), env, prep, ip)
+		if err != nil {
+			if rerr := d.removeOwnUnstartedProxy(id, attempt); rerr != nil {
+				return "", fmt.Errorf("%w: %w; %w", runner.ErrProxyReplaceFailed, err, rerr)
+			}
+		}
+		return sum, err
+	}
+	sum, err := start()
+	if isNameConflict(err) && !errors.Is(err, runner.ErrProxyReplaceFailed) {
 		// A proxy took the name between the inspect and the create: look again, once, and apply the same rule.
+		// An unstarted proxy this attempt made is already removed above, so it is not the one that took it.
 		if rerr := d.removeProxyForReplace(ctx, id, gen); rerr != nil {
 			return "", rerr
 		}
-		_, sum, err = d.startProxy(ctx, id, d.labels(id, componentProxy, proxyLabels), env, prep, ip)
+		sum, err = start()
 	}
 	if err != nil {
+		if errors.Is(err, runner.ErrProxyReplaceFailed) {
+			return "", err
+		}
 		return "", fmt.Errorf("%w: %w", runner.ErrProxyReplaceFailed, err)
 	}
 	return sum, nil

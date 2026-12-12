@@ -77,6 +77,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
+- A Docker proxy revive whose container create errors after the engine made the container no longer reports the old proxy as kept. The old proxy is already removed, so the revive fails as having no proxy serving, and the unstarted container it made is removed so a retry at the same generation can start the proxy (#4657).
 - **Teams notifications: a token answer whose body ended after the caller's deadline is now a retryable timeout, not a malformed answer.**
 - **Handing a service identity to a new sponsor now ends its running runs, as a suspend does.** Before, a run started under the old sponsor kept getting gateway and identity tokens under the new one. A run that started before the hand-over is also refused those tokens, and so is any run of a suspended service identity.
 - The inbound rate limit no longer resets for every run and caller once it tracks more than 1024 of either. Past that it drops only those whose limit has refilled, so one that has used its limit up stays limited. If more than 1024 are spent at once, it drops the one closest to refilled.
