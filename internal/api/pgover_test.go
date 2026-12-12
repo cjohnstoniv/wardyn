@@ -44,6 +44,7 @@ var pgOverDispatched = map[string]bool{
 	"CreateExchangedToken":          true,
 	"CreateQueuedRun":               true,
 	"CreateRun":                     true,
+	"CreateRunUnderCap":             true,
 	"CreateServiceToken":            true,
 	"DBClientSessions":              true,
 	"DecideGovernanceChange":        true,

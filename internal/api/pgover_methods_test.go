@@ -134,6 +134,15 @@ func (p pgOver) CreateRun(ctx context.Context, r types.AgentRun) (types.AgentRun
 	return p.PG.CreateRun(ctx, r)
 }
 
+func (p pgOver) CreateRunUnderCap(ctx context.Context, r types.AgentRun, limit int) (types.AgentRun, error) {
+	if o, ok := p.o.(interface {
+		CreateRunUnderCap(context.Context, types.AgentRun, int) (types.AgentRun, error)
+	}); ok {
+		return o.CreateRunUnderCap(ctx, r, limit)
+	}
+	return p.PG.CreateRunUnderCap(ctx, r, limit)
+}
+
 func (p pgOver) CreateServiceToken(ctx context.Context, name string, sponsor string, maxLive int, t types.APIToken, raw string) (types.APIToken, error) {
 	if o, ok := p.o.(interface {
 		CreateServiceToken(context.Context, string, string, int, types.APIToken, string) (types.APIToken, error)

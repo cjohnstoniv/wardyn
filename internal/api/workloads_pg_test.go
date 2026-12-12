@@ -936,7 +936,7 @@ func TestPG_Workload_AdminRestartChecksTheSponsorSinceTheSpec(t *testing.T) {
 // suspendBeforeInsert runs hook once, just before a run row is inserted: the moment after a launch's
 // liveness check has passed and before the insert's transaction begins.
 type suspendBeforeInsert struct {
-	store.PG
+	PG   store.PG
 	hook func()
 	done *atomic.Bool
 }
@@ -977,11 +977,11 @@ func TestPG_Workload_LaunchRacingASuspendInsertsNoRun(t *testing.T) {
 	if n := runs(); n != 1 {
 		t.Fatalf("runs of %s after the apply = %d, want 1", svcPrin, n)
 	}
-	e.h.srv.cfg.Store = suspendBeforeInsert{PG: e.st, done: new(atomic.Bool), hook: func() {
+	e.h.srv.cfg.Store = overPG(suspendBeforeInsert{PG: e.st, done: new(atomic.Bool), hook: func() {
 		if w := doSSO(t, e.h.srv, http.MethodPatch, "/api/v1/service-identities/"+svcName, e.sec, `{"suspended":true}`); w.Code != http.StatusOK {
 			t.Errorf("suspend: %d %s, want 200", w.Code, w.Body.String())
 		}
-	}}
+	}})
 	res := decodeApply(t, doSSO(t, e.h.srv, http.MethodPost, "/api/v1/workloads/web/restart?owner="+svcPrin, e.super, ""), http.StatusOK)
 	if res.Launch.State == client.WorkloadLaunched {
 		t.Fatalf("a launch whose insert met the suspension = %+v, want it refused", res.Launch)
