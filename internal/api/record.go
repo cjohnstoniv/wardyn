@@ -502,7 +502,7 @@ func (s *Server) handleRecordWorkspace(w http.ResponseWriter, r *http.Request) {
 
 // handlePromoteRecordEgress (POST /workspaces/{id}/record/{task}/promote-egress) merges one task's OBSERVED-ALLOWED hosts into
 // the workspace's operator-owned REQUIREMENTS overlay as egress:<host> · required · operator_set rows
-// (MergeWorkspaceRequirements; the legacy ApprovedEgress lane is READ-ONLY from here). Only hosts with at least one egress.allow
+// (one guarded PromoteWorkspaceEgress write that also sets the promotion marker; the legacy ApprovedEgress lane is READ-ONLY from here). Only hosts with at least one egress.allow
 // decision are promoted (recordmode.Synthesize's rule): a host only denied or pending would widen past what even the open run was
 // permitted. Additive, idempotent, never auto-applied: this endpoint IS the operator's click. Optional {"hosts": [...]} narrows
 // to a SUBSET; every requested host must be promotable or the request is rejected outright.
