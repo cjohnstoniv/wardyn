@@ -489,7 +489,11 @@ func (o *Orchestrator) ExecutorFacts(ctx context.Context, executor string) (runn
 		return runner.TargetFacts{ProbeErr: err}, false
 	}
 	_, keeps := sub.(runner.SandboxEnder)
-	return runner.TargetFacts{Classes: slices.Clone(cs.Classes), EphemeralDiskEnforcement: cs.EphemeralDiskEnforcement,
+	var freeze map[types.ConfinementClass]bool
+	if _, ok := sub.(runner.Freezer); ok {
+		freeze = maps.Clone(cs.Freeze)
+	}
+	return runner.TargetFacts{Classes: slices.Clone(cs.Classes), EphemeralDiskEnforcement: cs.EphemeralDiskEnforcement, Freeze: freeze,
 		KeepsEnded: keeps, UserDrives: cs.UserDrives, Records: cs.SessionRecording, RecordingOnly: cs.SessionRecording && cs.RecordingOnly, ExecOutputUncaptured: cs.ExecOutputUncaptured, GPU: maps.Clone(cs.GPU), StagesInputs: runner.SubstrateStagesInputs(sub.Name()), ExecLessClasses: runner.ExecLessOf(cs.Resolved)}, true
 }
 

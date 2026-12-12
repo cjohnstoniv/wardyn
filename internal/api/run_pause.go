@@ -662,7 +662,10 @@ func (s *Server) sweepRunPauses(ctx context.Context) error {
 		capsErr error
 		signins map[uuid.UUID]bool
 	)
-	freezable := func(class types.ConfinementClass) bool {
+	freezable := func(run types.AgentRun) bool {
+		if freeze, remote := s.targetFreeze(ctx, run); remote {
+			return freeze[s.runLaunchClass(ctx, run)]
+		}
 		if freeze == nil && capsErr == nil {
 			var caps runner.Capabilities
 			caps, capsErr = s.cfg.Runner.Capabilities(ctx)
@@ -670,7 +673,7 @@ func (s *Server) sweepRunPauses(ctx context.Context) error {
 		}
 		// Fail closed: no capability read, or a class absent from the map, is
 		// a class nobody verified a freeze on.
-		return capsErr == nil && freeze[class]
+		return capsErr == nil && freeze[s.runLaunchClass(ctx, run)]
 	}
 	for _, c := range cands {
 		run := c.Run
@@ -700,11 +703,11 @@ func (s *Server) sweepRunPauses(ctx context.Context) error {
 		}
 		quiet := now.Sub(activeSince(run))
 		switch {
-		case c.WaitingRequest && quiet >= pauseWaitingAfter && freezable(run.ConfinementClass):
+		case c.WaitingRequest && quiet >= pauseWaitingAfter && freezable(run):
 			s.pauseRun(ctx, pauser, run, types.PauseWaiting, quiet)
 		case !c.OpenRequest && run.RunLimits.PauseIdleAfterSec > 0 &&
 			quiet >= max(time.Duration(run.RunLimits.PauseIdleAfterSec)*time.Second, pauseDelayFloor) &&
-			freezable(run.ConfinementClass):
+			freezable(run):
 			idle = append(idle, run)
 		}
 	}
