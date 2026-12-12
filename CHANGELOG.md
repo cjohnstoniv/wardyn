@@ -39,6 +39,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0704_child_runs` grants `SELECT, INSERT, UPDATE, DELETE` on `run_tree_model_tokens` to every role granted `UPDATE` on `agent_runs`, other than its owner. Without it a run's model usage cannot be stored.
 - The one-line installer offers to build the Claude Code image at the end of the install. Wardyn publishes no such image, so this was a manual step. Say yes and it builds the image locally from the release's recipe (a few minutes, a few GB), points `claude-code` at it and restarts the daemon; the pin survives upgrades, and a re-run offers to rebuild it at the new version. Say no, or run without a terminal, and nothing changes. `WARDYN_BUILD_CLAUDE_IMAGE=yes|no` answers without asking.
 - `wardyn_audit_spool_bytes` reports the size in bytes of the audit fallback spool file beside `wardyn_audit_spool_lines`.
+- **Identity controllers.** A security operator can create a service identity with `controller: true`, and its sponsor, also a security operator, mints it a `wdk_` token. The token can suspend, resume and retire other service identities, through `GET /me` and the `PATCH` and `DELETE` of `/service-identities/{name}`, and reaches nothing else. A `PATCH` may carry `suspended` only, an identity controller is never a target, a resume lifts only a suspension the same controller made, and a person who suspends the identity again takes the suspension over. The answer is a receipt, and each row carries `data.scope` `identity_control`. The flag is set at create and never changes, and it adds the additive migration `0600_service_identity_controller`. A replica older than this release refuses every `wdk_` token: mint a controller's token only once every replica is upgraded, and retire or suspend every controller before a rollback. See [identity controllers](docs/operations/api-tokens.md#identity-controllers).
 
 ### Changed
 
@@ -75,6 +76,12 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A runner lease is no longer sent for a run that has already ended, whether on its first lease, a token renewal or from the replica holding the runner's session.
 - A unit admin's audit feed now refuses the `origin` and `exclude_dest_category` filters with `400` `audit_unit_data_filter`, since both read row data the unit view does not serve.
 - A run now waits for a full runner whose per-run limit is below the run's size, such as the 2-CPU default on a runner registered with the proposed 1 CPU per run, instead of being refused with `placement_capability` (#4743). It is cut to that runner's per-run limit, as it is when the runner has room.
+- **On Kubernetes, the NetworkPolicy canary of a confinement class pinned to a RuntimeClass (CC2, CC3) now runs at 250m CPU and 256 MiB, requests equal to limits, instead of the general canary's 50m and 32 MiB.** A runtime that sizes its VM from the pod's limits, such as AKS Pod Sandboxing's `kata-vm-isolation`, could not create a sandbox that small, so from 0.11.2 the canary never started there and withdrew CC3 at every check, and with it every run whose CC2 floor only CC3 met. When a canary pod does not start, the reason now quotes the cluster's `FailedCreatePodSandBox` message for it, and a class canary pod whose sandbox the cluster keeps failing to create for a minute ends its check then instead of waiting out the 5 minutes. A class is still offered only once its canary proves NetworkPolicy enforced on its own nodes. The general canary keeps its size and its wait.
+- **A service identity's workload launch can no longer outlive the identity's suspension.** A launch that raced the suspension could start a run the suspension did not end; the run is now refused at insert, or ended by the suspension.
+
+### Documentation
+
+- **The Kubernetes agent-sandbox page names the supported controller release.** It says how to read which release a cluster runs, what Wardyn does on each older or newer release, and upstream's upgrade path to `v1.0.9`, the minimum and only supported release.
 
 ## [0.11.2] — 2026-12-09
 

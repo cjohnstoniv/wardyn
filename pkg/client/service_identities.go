@@ -24,6 +24,9 @@ type CreateServiceIdentityRequest struct {
 	// SponsorCap, when true, caps each of the identity's requests by what the same request would give its
 	// sponsor. It needs single sign-on, and is off when omitted.
 	SponsorCap bool `json:"sponsor_cap,omitempty"`
+	// Controller, when true, makes an identity controller: its tokens may only suspend, resume and retire other
+	// service identities. It is set only here, by the security tier, and never changes.
+	Controller bool `json:"controller,omitempty"`
 }
 
 // UpdateServiceIdentityRequest is the PATCH /api/v1/service-identities/{name} body: the fields present

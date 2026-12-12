@@ -40,6 +40,11 @@ import (
 // trip for every admin-token request.
 const apiTokenPrefix = "wdn_"
 
+// controllerTokenPrefix marks the bearer of an identity controller (a service identity created with controller:
+// true). Only the mint picks it. verifyAPIToken refuses a token whose prefix does not match whether its owner is a
+// controller, and a replica older than the prefix refuses it before any lookup.
+const controllerTokenPrefix = "wdk_"
+
 // apiTokenMaxPerPrincipal bounds how many LIVE tokens one human may hold — the
 // same generous cap sshMaxKeysPerPrincipal applies to registered keys, against
 // an accidental (or scripted) unbounded mint loop. Revoking one frees a slot.

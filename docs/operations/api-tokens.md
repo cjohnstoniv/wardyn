@@ -407,6 +407,8 @@ A service identity is automation that runs under its own name. It is not a perso
 | The sponsor without the `api_token` feature | `403` `capability_feature` |
 | The sponsor in member mode | `409` `api_token_member_mode_mint` |
 | The sponsor, with `20` live tokens on the identity | `422` `api_token_cap_reached` |
+| A sponsor below the security tier, for an identity controller | `403` `identity_control_mint_tier` |
+| The sponsor, `kind: inbound`, for an identity controller | `422` `identity_control_inbound` |
 
 - **A service token** is an ordinary `wdn_` token with principal `service:<name>`, role `user` and no email or groups.
   - The sponsor can also mint it as an [inbound token](#inbound-tokens), which a `service:<name>` caller entry of an inbound app names.
@@ -515,6 +517,59 @@ A service identity is automation that runs under its own name. It is not a perso
 - `GET /me` shows the prefix as `prewrapped_prefix` in the `service` block.
   - Each registration that creates a row writes its `base_image.write` row in the same transaction, with `prefix`, `token_id` and `attempt`.
   - If that row cannot be prepared, the answer is `503` `audit_unavailable` and nothing is registered.
+
+#### Identity controllers
+
+- An identity controller is a service identity created with `controller: true`. Its token can suspend, resume and retire other service identities, and reaches nothing else.
+- A security operator creates it. The flag is set at create and never changes: a `PATCH` that names it answers `400`. With `WARDYN_GOVERNANCE_SECOND_HUMAN` on, a held create shows `controller` in its diff.
+- Only a sponsor on the security tier can mint its token, as an ordinary `api` token with the prefix `wdk_`. An inbound token is refused.
+- A token whose prefix does not match its owner (`wdk_` on an ordinary identity, `wdn_` on a controller) is refused with the `401` of an unknown token, on every route and on the inbound gateway.
+- A controller holds no inbound trust (`422` `inbound_trust_controller_identity`) and is never a workload binding's identity (`422` `workload_binding_invalid`).
+
+| Route | What a controller may do |
+|---|---|
+| `GET /api/v1/me` | Read its own `service` block: the three routes, empty `presets` and `workspaces`, no prefix. |
+| `PATCH /api/v1/service-identities/{name}` | Send `{"suspended": true}` or `{"suspended": false}`, and nothing else. |
+| `DELETE /api/v1/service-identities/{name}` | Retire the identity. |
+| Any other route | `403` `service_scope`. |
+
+| A controller's call | Answer |
+|---|---|
+| A `PATCH` naming `sponsor`, `sponsor_cap`, `prewrapped_prefix` or `description` (checked in that order), alone or beside `suspended` | `403` `identity_control_field`, with `data.field` |
+| A `PATCH` with no `suspended` | `400` `service_identity_patch_empty` |
+| A `PATCH` or `DELETE` of an identity controller, its own identity included | `403` `identity_control_target`, with `data.target` |
+| A resume of a suspension someone else made: a person, an approval or another controller | `403` `identity_control_resume`, with `data.target` |
+| A resume of an identity that is not suspended | `200`, nothing changes |
+| A call when the controller is itself suspended, retired or has a new sponsor | `401`, the answer for an unknown token |
+
+- **Take-over.** When a person suspends again an identity that a controller suspended, the suspension becomes theirs and keeps its time. The controller can no longer resume it.
+- **The answer** to a suspend, resume or retire is a receipt: `name`, `state`, `suspended_at` and `retired_at`, never the full record.
+- **Audit.** The rows are the usual `service_identity.update` and `service_identity.retire`, with actor `service:<controller>`, `data.sponsor` the controller's sponsor and `data.scope` `identity_control`, plus the `run.kill` and `credential.erase` rows they produce. A refusal is an `authz.denied` row.
+- **What ends its tokens at once.** Revoking its sponsor's sessions, moving its sponsor, or suspending the controller.
+- **Reach.** A controller's token can retire every service identity that is not a controller. A retire cannot be undone and erases the identity's stored credentials.
+- **The sponsor's role.** Losing the security tier later does not cut a token already minted. Its expiry bounds it.
+
+Suspend to refusal, for a `PATCH` with `suspended: true` that answered `200`, made by a security admin or a controller:
+
+| What | When it is refused or ends |
+|---|---|
+| Its API tokens, on any replica | The first request after the `PATCH` commits gets the unknown-token `401`. The identity is read on every request. |
+| A request already past authentication | Its guarded write is refused if it reaches the store after the commit: run create, queued run create, credential writes and prewrapped image registration. |
+| Its live runs | Ended before the `200`, one `run.kill` each. A failure answers `500`, and the same `PATCH` again ends the rest. |
+| Its queued runs | Refused at start. A suspend does not cancel them. A retire does. |
+| A workload or bound-namespace launch racing the suspend | Refused when its run is inserted, or ended by the `PATCH`. Before 0.11.3 such a run could survive the `200`. |
+| Its open event streams | End at the next keepalive, within 15 seconds. |
+| Its inbound tokens on another run's inbound app | A new request may reuse a cached session for up to 30 seconds on each replica. An established inbound stream closes at most 30 seconds plus one check after its last good check. A service suspend drops neither. |
+
+- No metric measures a service suspend. For the API path, the bound is the `PATCH`'s own response.
+
+**Mixed versions and rollback.**
+
+- A 0.11.2 binary will not start on a database a later 0.11 release migrated, unless `WARDYN_ALLOW_UNKNOWN_MIGRATIONS=true` is set.
+- During a rolling upgrade, a replica without identity controllers answers `401` to every `wdk_` token, and its re-suspend does not take a suspension over.
+- A sponsor who mints a controller's token through such a replica gets an ordinary `wdn_` token. It works only there, with the ordinary service reach, and the other replicas refuse it. Mint controller tokens only after every replica runs the new release.
+- During a rolling upgrade, an older replica treats a controller as an ordinary identity, so a workload binding or an inbound trust could be created on it there. Create controllers only after every replica runs 0.11.3.
+- Before a break-glass rollback, retire or suspend every identity controller.
 
 ## Delegated run management (portals)
 
