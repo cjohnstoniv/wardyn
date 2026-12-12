@@ -389,11 +389,13 @@ func scopeAllConventionFixture(t *testing.T, verdict *types.ImageAdmissionVerdic
 	return f
 }
 
-func wantConventionNotAdmitted(t *testing.T, f *reviveFixture, a *fakeAdmitter, code int, body string) {
+// shown is how the refusal names the image: convRef when the launch recorded the convention image it ran, else
+// reviveSavedImage (a run with no recorded origin cannot say its stored reference is the site's own).
+func wantConventionNotAdmitted(t *testing.T, f *reviveFixture, a *fakeAdmitter, code int, body, shown string) {
 	t.Helper()
-	if code != http.StatusForbidden || !strings.Contains(body, reviveNotAdmitted) || !strings.Contains(body, convRef) ||
+	if code != http.StatusForbidden || !strings.Contains(body, reviveNotAdmitted) || !strings.Contains(body, "Image "+shown+" has no digest") ||
 		!strings.Contains(body, "Start a new run to use an allowed image") {
-		t.Fatalf("revive = %d %s; want 403 %s naming the convention image, with the revive sentence", code, body, reviveNotAdmitted)
+		t.Fatalf("revive = %d %s; want 403 %s naming %q, with the revive sentence", code, body, reviveNotAdmitted, shown)
 	}
 	if r, n := a.calls(); r != 0 || n != 0 {
 		t.Errorf("admitter asked %d Require / %d Admit; an unrecorded convention image must not be checked by its tag", r, n)
@@ -445,7 +447,11 @@ func TestReviveImageAdmission_ScopeAllConventionImage(t *testing.T) {
 			a := &fakeAdmitter{}
 			f := scopeAllConventionFixture(t, tc.verdict(t), a)
 			code, body := f.reviveAs(t, true)
-			wantConventionNotAdmitted(t, f, a, code, body)
+			shown := convRef
+			if tc.verdict(t) == nil {
+				shown = reviveSavedImage
+			}
+			wantConventionNotAdmitted(t, f, a, code, body, shown)
 		})
 	}
 	t.Run("admin bulk restart takes the same path", func(t *testing.T) {

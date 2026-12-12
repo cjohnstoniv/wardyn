@@ -137,8 +137,9 @@ func TestImageOriginReviveKeepsTheMemberImage(t *testing.T) {
 		t.Run("scope "+scope, func(t *testing.T) {
 			f, a := originReviveFixture(t, stamped, scope)
 			code, body := f.reviveAs(t, true)
-			if code != http.StatusForbidden || !strings.Contains(body, reviveNotAdmitted) || !strings.Contains(body, originRef) {
-				t.Fatalf("revive = %d %s; want 403 %s naming the image", code, body, reviveNotAdmitted)
+			if code != http.StatusForbidden || !strings.Contains(body, reviveNotAdmitted) ||
+				!strings.Contains(body, "Image "+reviveSavedImage+" has no digest") || strings.Contains(body, originRef) {
+				t.Fatalf("revive = %d %s; want 403 %s naming the saved image, never the stored reference", code, body, reviveNotAdmitted)
 			}
 			if r, n := a.calls(); r != 0 || n != 0 {
 				t.Errorf("admitter asked %d Require / %d Admit, want none", r, n)

@@ -206,10 +206,11 @@ func TestReviveImageAdmission_BuiltImageOrigin(t *testing.T) {
 		f := scopeAllConventionFixture(t, nil, a)
 		f.st.run.Image = builtRef
 		code, body := f.reviveAs(t, true)
-		if code != http.StatusForbidden || !strings.Contains(body, reviveNotAdmitted) || !strings.Contains(body, builtRef) ||
+		if code != http.StatusForbidden || !strings.Contains(body, reviveNotAdmitted) || strings.Contains(body, builtRef) ||
+			!strings.Contains(body, "Image "+reviveSavedImage+" has no digest that image admission checked and pinned when this run started") ||
 			!strings.Contains(body, "has no digest that image admission checked and pinned when this run started") ||
 			!strings.Contains(body, "admission was off, in audit mode, or did not check this image") {
-			t.Fatalf("revive = %d %s; want 403 %s naming %s, with the sentence that holds for any unpinned run", code, body, reviveNotAdmitted, builtRef)
+			t.Fatalf("revive = %d %s; want 403 %s naming the saved image, never %s, with the sentence that holds for any unpinned run", code, body, reviveNotAdmitted, builtRef)
 		}
 		if strings.Contains(body, "before images.admission enforced it") {
 			t.Errorf("revive sentence %s claims the run started before admission was enforced", body)
@@ -272,7 +273,7 @@ func TestReviveImageAdmission_StepRunOrigin(t *testing.T) {
 		a := &fakeAdmitter{}
 		f := scopeAllConventionFixture(t, nil, a)
 		code, body := f.reviveAs(t, true)
-		wantConventionNotAdmitted(t, f, a, code, body)
+		wantConventionNotAdmitted(t, f, a, code, body, reviveSavedImage)
 	})
 	t.Run("a member's image with origin wardyn keeps the member's checks", func(t *testing.T) {
 		a := &fakeAdmitter{}
