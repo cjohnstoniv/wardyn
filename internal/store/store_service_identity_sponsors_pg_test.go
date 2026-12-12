@@ -342,7 +342,7 @@ func TestPG_ServiceSponsorRemoveRefusesChangedPromotion(t *testing.T) {
 	p := f.people(t, 2)
 	f.mustAdd(t, f.svc, p...)
 	own := f.mint(t, f.svc, f.a)
-	// The dry run a reviewer sees: it promotes p[0], and rolls back.
+	// The dry run an approver sees: it promotes p[0], and rolls back.
 	errDry := errors.New("dry run")
 	var dry store.ServiceSponsorRemoval
 	err := f.tx(func(q store.Querier) (err error) {

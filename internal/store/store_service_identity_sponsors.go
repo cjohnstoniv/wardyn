@@ -30,7 +30,7 @@ var ErrServiceSponsorNotFound = errors.New("store: that person does not sponsor 
 var ErrServiceSponsorLast = errors.New("store: no co-sponsor can take over as the sponsor")
 
 // ErrServiceSponsorPromotionChanged is the refusal of a removal that would now leave a different sponsor than the one
-// a reviewer was shown.
+// an approver was shown.
 var ErrServiceSponsorPromotionChanged = errors.New("store: the sponsor the removal would leave has changed")
 
 // The co-sponsors of the identity aliased si, longest-standing first, as a JSON array: those of its current
@@ -180,7 +180,7 @@ type ServiceSponsorRemoval struct {
 // sponsor_since, so everyone else's sponsorship survives. The removal revokes the tokens the removed person's
 // sponsorship minted (and, on a promotion, every token an earlier release minted), deletes the trusts they last
 // confirmed (on a promotion, every trust no remaining sponsor confirmed) and ends their attach tickets.
-// reviewedSponsor is empty for a direct write and a dry run; a held apply passes the sponsor the reviewer saw the
+// reviewedSponsor is empty for a direct write and a dry run; a held apply passes the sponsor the approver saw the
 // identity left with, and a different one is ErrServiceSponsorPromotionChanged. Every refusal comes before the
 // first write (see AddServiceIdentitySponsorQ).
 func RemoveServiceIdentitySponsorQ(ctx context.Context, q Querier, name, sponsor, reviewedSponsor string) (ServiceSponsorRemoval, error) {
