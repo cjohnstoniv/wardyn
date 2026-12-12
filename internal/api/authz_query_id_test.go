@@ -213,7 +213,7 @@ var queryIDMatrix = map[string]queryIDRoute{
 // non-id stays a non-id wherever it is read. An id-shaped name read by a new
 // function is NOT covered here — it needs its own queryIDMatrix row.
 var queryParamNotAnID = map[string]string{
-	"sponsor":                   "GET /service-identities: narrows the list to the identities one principal sponsors; the route is security-operator tier, which already lists every identity unfiltered, and /me/service-identities ignores it, so it selects nothing the caller could not read already (TestPG_ListServiceIdentitiesNarrowsBySponsor)",
+	"sponsor":                   "GET /service-identities: narrows the list to the identities one principal currently sponsors, as the sponsor or a co-sponsor; the route is security-operator tier, which already lists every identity unfiltered, and /me/service-identities ignores it, so it selects nothing the caller could not read already (TestPG_ListServiceIdentitiesNarrowsBySponsor)",
 	"port":                      "GET /runs/{id}/attach/forward: a port number from 1 to 65535 on the path run's own sandbox loopback, already authorised by the ticket and the entry rule; it names no entity",
 	"check":                     "GET /runs/{id}/attach/forward: 1 asks for every check and a 204 without opening anything; it names no entity",
 	"limit":                     "page window (parseListPage)",
@@ -231,7 +231,7 @@ var queryParamNotAnID = map[string]string{
 	"org":                       "DELETE /me/scm/azure-devops/token: the address of Azure DevOps rows on which the caller's own token is removed (adoOwnPATRowFor, and every row on that address for DELETE); it removes the caller's own token only",
 	"organisation":              "the Azure DevOps organisation an admin-only org check runs against; it must be one the row itself serves (rowServesOrganisation)",
 	"offset":                    "page window (parseListPage)",
-	"sponsored":                 "GET /runs: a run-list switch (\"\" or exclude) that only turns off the addition of the caller's sponsored service identities' runs to their own list; it never widens a scoped listing and names no entity",
+	"sponsored":                 "GET /runs: a run-list switch (\"\" or exclude) that only turns off the addition of the runs of the service identities the caller currently sponsors, as the sponsor or a co-sponsor, to their own list; it never widens a scoped listing and names no entity",
 	"survey":                    "GET /me/runners/{id}/folders: 1 asks the caller's own runner to count what a run would get from the folder; it names no entity",
 	"issuer":                    "GET /people/portal-person (security tier): the exact issuer of a bound issuer portal, a deployment record and not a principal's entity; a session below the security tier is refused before it is read, and the person it narrows to is the ?person_id row's",
 	"cursor":                    "GET /people (security tier): the opaque last-principal marker of the previous page of a listing that tier already reads whole; it picks where the page starts and widens nothing. GET /run-schedules?order=id: the id of the last schedule of the previous page, of the caller's own list or the operator's admin view; it picks where the page starts and widens nothing (a schedule not the caller's own is never in the list)",

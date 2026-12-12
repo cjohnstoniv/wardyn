@@ -55,6 +55,10 @@ func TestPortalSubjectRuling_EveryWriterRules_PG(t *testing.T) {
 			_, err := store.UpdateServiceIdentityQ(ctx, pool, "svc-"+uuid.NewString(), store.ServiceIdentityChange{Sponsor: &s, By: "admin@example.com"})
 			return err
 		},
+		"AddServiceIdentitySponsorQ": func(s string) error {
+			_, err := store.AddServiceIdentitySponsorQ(ctx, pool, "svc-"+uuid.NewString(), s)
+			return err
+		},
 		"keydomain.Service.Set": func(s string) error {
 			_, err := keys.Set(ctx, keydomain.Assignment{SubjectType: string(user), Subject: s, Domain: keydomain.Default, SetBy: "admin@example.com"})
 			return err

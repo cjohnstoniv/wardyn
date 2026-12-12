@@ -70,8 +70,8 @@ func withSponsorEntry(run types.AgentRun, data map[string]any) map[string]any {
 	return data
 }
 
-// sponsorStillEntitled is the structural part of the sponsor arm of entry: principal is still the current
-// sponsor of the service identity that created run, the identity is active, and it has not been
+// sponsorStillEntitled is the structural part of the sponsor arm of entry: principal is still a current
+// sponsor (or co-sponsor) of the service identity that created run, the identity is active, and it has not been
 // re-sponsored since `since` (the ticket's or the session's authority time). Asked at ticket mint, ticket
 // redemption and every UI re-check. The grant half (service_attach) is asked at the mint only: a withdrawn
 // grant refuses the next ticket and ends nothing already open. A lookup that cannot answer is an error.

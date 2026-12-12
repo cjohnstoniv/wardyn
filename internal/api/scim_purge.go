@@ -350,7 +350,7 @@ func eraseLeaverSponsorships(ctx context.Context, st store.Store, principals []s
 		sponsored = append(sponsored, names...)
 	}
 	if len(sponsored) > 0 {
-		return nil, fmt.Errorf("%w; hand each to another sponsor (PATCH /service-identities/{name}) or retire it (DELETE): %s",
+		return nil, fmt.Errorf("%w; hand each to another sponsor (PATCH /service-identities/{name}), remove the person as a sponsor (DELETE /service-identities/{name}/sponsors/{principal}) or retire it (DELETE): %s",
 			errStillSponsoring, strings.Join(sponsored, ", "))
 	}
 	return detail, nil

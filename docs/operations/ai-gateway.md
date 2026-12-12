@@ -161,7 +161,7 @@ The gateway image is the operator's own choice to trust. This setup uses `agentg
 | `wardyn_runner` | The runner's id, else the runner target | An operator-chosen slug, possibly a hostname, or `docker` |
 | `wardyn_provider` | The model provider's id | Absent on an MCP server's token |
 | `wardyn_mcp` | The MCP server's key, the `<server>` of `mcp__<server>__<tool>` | Present on an MCP server's token alone |
-| `sponsor` | The accountable person of a service identity | Present only on a service run |
+| `sponsor` | The accountable person of a service identity: the sponsor or co-sponsor who started the run, or the identity's sponsor once that person is removed | Present only on a service run |
 | `jti` | A fresh UUID per token | |
 | `iat` | When the token was issued | Unix seconds |
 | `exp` | `iat` plus the provider's token lifetime, 10 minutes unless set | A gateway cannot learn that a run was killed, so a killed run's token is spendable until `exp` |
@@ -210,6 +210,8 @@ The gateway image is the operator's own choice to trust. This setup uses `agentg
 | Service identity suspended or retired | ends: `403` `service_identity_inactive` |
 | Sponsor suspended or fully revoked | ends: `403` `identity_deactivated` |
 | Sponsor handover | ends: the identity's running runs are ended, as a suspend ends them |
+| Co-sponsor who started the run removed | continues; new tokens name the identity's sponsor |
+| Co-sponsor who started the run signed out everywhere or deactivated | ends: the run is ended with the tokens they minted; removing them first does not undo that |
 | Provider or MCP server changed or turned off | ends: `403` `gateway_identity_changed` |
 | A component the run carries withdrawn from its owner, deleted, or pinned to a unit the run is not in | ends for its MCP servers: `403` `capability_component`, `component_gone` or `component_unit_pinned`; the sandbox reads `403` `gateway_component_cut`; the model provider's continues |
 | Portal revoked | continues, as before |

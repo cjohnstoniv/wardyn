@@ -18,8 +18,8 @@ import (
 
 // killStep is step 3. Every non-terminal run a target owns joins the ledger as pending, and so does
 // any run the ledger counted done that is live again; then every pending run, including one already
-// KILLED whose teardown failed, is torn down. The runs of every service identity a target sponsors join
-// too: the identity goes sponsor_inactive with the person, and its runs end with theirs. A failed read of
+// KILLED whose teardown failed, is torn down. The runs of every service identity a target sponsors or co-sponsors
+// join too, when the run speaks for the target (serviceRunSponsor): the other sponsors' runs stay. A failed read of
 // those identities, or of one identity's runs, never holds back the person's own runs: they are killed, and
 // the step fails, so the ledger's audit rows stay pending and the retry reads the identities again.
 func (s *Server) killStep(ctx context.Context, o leaverOrigin, st scimStore, id uuid.UUID, targets []string) error {
@@ -60,7 +60,7 @@ func (s *Server) joinKillRuns(ctx context.Context, o leaverOrigin, st scimStore,
 	if err != nil {
 		return nil, nil, err
 	}
-	services, servicesErr := s.sponsoredServicePrincipals(ctx, targets)
+	services, servicesErr := s.sponsoredServices(ctx, targets)
 	add, servicesErr, err := collectKillKeys(ctx, o, st, id, jobs, targets, services, servicesErr)
 	if err != nil {
 		return nil, nil, err
@@ -80,9 +80,15 @@ func (s *Server) joinKillRuns(ctx context.Context, o leaverOrigin, st scimStore,
 
 // collectKillKeys reads the non-terminal runs of every target, then of every sponsored service identity, reopens
 // the finished rows of runs that are live again and returns the keys of the runs the ledger does not hold yet.
-// servicesErr comes back with the read failures of the service identities' runs joined onto it.
-func collectKillKeys(ctx context.Context, o leaverOrigin, st scimStore, id uuid.UUID, jobs []store.DeprovisionJob, targets, services []string, servicesErr error) (add []store.JobKey, joined, err error) {
-	for i, t := range append(slices.Clip(targets), services...) {
+// Of a service identity's runs only those whose sponsor is a target join: a run of another sponsor of the same
+// identity is not the leaver's. servicesErr comes back with the read failures of the service identities' runs
+// joined onto it.
+func collectKillKeys(ctx context.Context, o leaverOrigin, st scimStore, id uuid.UUID, jobs []store.DeprovisionJob, targets []string, services []types.ServiceIdentity, servicesErr error) (add []store.JobKey, joined, err error) {
+	creators := slices.Clip(targets)
+	for _, si := range services {
+		creators = append(creators, si.Principal())
+	}
+	for i, t := range creators {
 		runs, err := st.ListNonTerminalRunsBy(ctx, t)
 		if err != nil && i >= len(targets) {
 			// Nor does a sponsored identity whose runs cannot be read: the rest are killed, and the step fails.
@@ -93,6 +99,9 @@ func collectKillKeys(ctx context.Context, o leaverOrigin, st scimStore, id uuid.
 			return nil, servicesErr, err
 		}
 		for _, run := range runs {
+			if i >= len(targets) && !slices.Contains(targets, serviceRunSponsor(services[i-len(targets)], run.HumanAuthor)) {
+				continue
+			}
 			key, isNew, err := reopenKillRow(ctx, o, st, id, jobs, run.ID)
 			if err != nil {
 				return nil, servicesErr, err

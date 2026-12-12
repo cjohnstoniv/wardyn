@@ -394,8 +394,8 @@ func (s *Server) ownsRunOrAdmin(r *http.Request, run types.AgentRun) bool {
 	return s.isSecurityOperator(r.Context()) || run.CreatedBy == principalFromRequest(r)
 }
 
-// sponsorsRun reports whether the caller of r is the CURRENT sponsor of the service identity that created
-// run, whatever that identity's state: a sponsor keeps sight of, and the stop on, a suspended or retired
+// sponsorsRun reports whether the caller of r is a CURRENT sponsor (the sponsor or a co-sponsor) of the service
+// identity that created run, whatever that identity's state: a sponsor keeps sight of, and the stop on, a suspended or retired
 // service's live runs. A store that cannot answer is no. A portal's delegated token never is: it acts for
 // the person but gets no sponsor reach, as portals are refused at the service token mint.
 func (s *Server) sponsorsRun(r *http.Request, run types.AgentRun) bool {
@@ -408,7 +408,8 @@ func (s *Server) sponsorsRun(r *http.Request, run types.AgentRun) bool {
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		slog.ErrorContext(r.Context(), "wardynd: service identity lookup failed; the sponsor arm refuses", "run_id", run.ID, "err", err)
 	}
-	return err == nil && si.Sponsor == principal
+	_, sponsors := si.SponsorshipOf(principal)
+	return err == nil && sponsors
 }
 
 // delegatedRequest reports whether ctx carries a portal's delegated token.

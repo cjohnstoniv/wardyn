@@ -68,6 +68,7 @@ var pgOverDispatched = map[string]bool{
 	"GetRunner":                     true,
 	"GetRunnerPool":                 true,
 	"GetRunnerPoolOrgDefaults":      true,
+	"GetServiceIdentity":            true,
 	"GetSignInRecord":               true,
 	"GetSiteConfig":                 true,
 	"GetUserType":                   true,

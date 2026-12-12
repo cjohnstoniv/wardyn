@@ -1,0 +1,310 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// The co-sponsor routes of a service identity: a security operator adds a person beside its sponsor, or removes
+// one. Any current sponsor, signed in, lists, mints and revokes the identity's tokens (sponsoredIdentity); a
+// removal revokes only the tokens that person minted, and ends the runs of a person who has signed out.
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/audit"
+	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
+	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/types"
+	"github.com/cjohnstoniv/wardyn/pkg/client"
+)
+
+const (
+	serviceSponsorExistsMsg  = "That person already sponsors this service identity"
+	serviceSponsorMissingMsg = "That person does not sponsor this service identity"
+	serviceSponsorLastMsg    = "No co-sponsor is bound and active to take over as the sponsor: hand the identity to another person with PATCH /service-identities/{name}, or retire it"
+	// serviceSponsorCapAddMsg answers an add the sponsor cap refuses; the body's detail carries the cause.
+	serviceSponsorCapAddMsg = "This service identity has a sponsor cap, so every sponsor's access must be readable, and that person's access could not be read"
+	// serviceSponsorCapTurnOnMsg answers a PATCH turning sponsor_cap on while a co-sponsor's access cannot be read. It
+	// names no one: the audit row does.
+	serviceSponsorCapTurnOnMsg = "sponsor_cap cannot be turned on while a co-sponsor's access cannot be read; the audit row names them"
+)
+
+// serviceSponsorLimitMsg answers an add to an identity that has the most co-sponsors.
+var serviceSponsorLimitMsg = fmt.Sprintf("A service identity has at most %d co-sponsors", types.MaxServiceCoSponsors)
+
+// serviceSponsorRequest is POST /service-identities/{name}/sponsors's body, the person to add. It IS the SDK's body
+// (dto_alias_test.go pins it).
+type serviceSponsorRequest = client.AddServiceIdentitySponsorRequest
+
+// handleAddServiceSponsor is POST /api/v1/service-identities/{name}/sponsors: the person becomes a co-sponsor, who
+// may mint and revoke the identity's tokens and keeps it usable while signed in. On an identity with sponsor_cap the
+// person's own access must be readable, as it bounds every request the identity makes from now on.
+func (s *Server) handleAddServiceSponsor(w http.ResponseWriter, r *http.Request) {
+	ss, ok := s.serviceStoreOr409(w)
+	if !ok {
+		return
+	}
+	var req serviceSponsorRequest
+	if !decodeStrict(w, r, &req) {
+		return
+	}
+	if !s.serviceSponsorShape(req.Sponsor) {
+		writeErrorReason(w, http.StatusUnprocessableEntity, reasonServiceIdentitySponsorInvalid, serviceSponsorMsg)
+		return
+	}
+	ctx, name := r.Context(), chi.URLParam(r, "name")
+	if s.refuseServiceSponsorsPeers(w, r) || !s.capAdmitsNewSponsor(w, r, ss, name, req.Sponsor) {
+		return
+	}
+	mode, ok := s.governanceWriteMode(w, r)
+	if !ok {
+		return
+	}
+	if mode == govQueue {
+		s.holdServiceSponsorAdd(w, r, name, req.Sponsor)
+		return
+	}
+	var changed store.ServiceIdentityChanged
+	err := s.writeGovernance(ctx, func(q store.Querier) (err error) {
+		changed, err = store.AddServiceIdentitySponsorQ(ctx, q, name, req.Sponsor)
+		return err
+	})
+	if writeServiceSponsorError(w, r, err) {
+		return
+	}
+	after := changed.After
+	stateErr := s.withServiceState(r, &after)
+	if stateErr != nil {
+		after.State = after.BaseState()
+	}
+	s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r), "service_identity.sponsor.add",
+		after.Principal(), "success", mustJSON(map[string]any{"sponsor": req.Sponsor, "co_sponsors": len(after.CoSponsors)})))
+	if mode == govBypass {
+		s.recordGovernanceBypass(r, govKindServiceIdentity, after.Principal(), "success", nil)
+	}
+	if stateErr != nil {
+		writeServerError(w, r, "read the sponsor's session", stateErr)
+		return
+	}
+	writeJSON(w, http.StatusCreated, after)
+}
+
+// capAdmitsNewSponsor reads the identity and, when it has sponsor_cap, asks sponsorCapAdmits of person. It reports
+// false after answering: the identity is missing, the cap needs sign-in, person's access cannot be read (422, and a
+// denied row naming them), or the read failed. A retired identity is left to the store's own refusal.
+func (s *Server) capAdmitsNewSponsor(w http.ResponseWriter, r *http.Request, ss store.ServiceIdentityStore, name, person string) bool {
+	ctx := r.Context()
+	cur, err := ss.GetServiceIdentity(ctx, name)
+	if notFoundIf(w, err, "service identity", reasonServiceIdentityNotFound) {
+		return false
+	}
+	if err != nil {
+		writeServerError(w, r, "read service identity", err)
+		return false
+	}
+	if !cur.SponsorCap || cur.RetiredAt != nil {
+		return true
+	}
+	if !s.sponsorCapNeedsSSO(w) {
+		return false
+	}
+	var unresolved *errServiceSponsorUnresolved
+	switch err := s.sponsorCapAdmits(ctx, person); {
+	case err == nil:
+		return true
+	case errors.As(err, &unresolved):
+		s.recordCapDenied(r, "service_identity.sponsor.add", cur.Principal(), unresolved)
+		writeJSON(w, http.StatusUnprocessableEntity, errorBody{Error: serviceSponsorCapAddMsg,
+			Reason: reasonServiceIdentitySponsorCapUnresolved, Detail: unresolved.cause})
+	default:
+		writeServerError(w, r, "read the new sponsor's access", err)
+	}
+	return false
+}
+
+// capTurnOnAdmitsCoSponsors is the check of a PATCH that turns sponsor_cap on: every co-sponsor's access must be
+// readable, since the cap makes it bound every request. It does nothing when the cap is already on, and
+// reports false after answering. It names no one in the answer, and the denied service_identity.update row names
+// the first co-sponsor whose access could not be read. The primary sponsor is not read here, as before.
+func (s *Server) capTurnOnAdmitsCoSponsors(w http.ResponseWriter, r *http.Request, ss store.ServiceIdentityStore, name string) bool {
+	ctx := r.Context()
+	cur, err := ss.GetServiceIdentity(ctx, name)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return true // the store's own refusal answers the PATCH
+	case err != nil:
+		writeServerError(w, r, "read service identity", err)
+		return false
+	case cur.SponsorCap || cur.RetiredAt != nil:
+		return true
+	}
+	for _, c := range cur.CoSponsors {
+		err := s.sponsorCapAdmits(ctx, c.Sponsor)
+		var unresolved *errServiceSponsorUnresolved
+		switch {
+		case err == nil:
+			continue
+		case errors.As(err, &unresolved):
+			s.recordCapDenied(r, "service_identity.update", cur.Principal(), unresolved)
+			writeErrorReason(w, http.StatusUnprocessableEntity, reasonServiceIdentitySponsorCapUnresolved, serviceSponsorCapTurnOnMsg)
+		default:
+			writeServerError(w, r, "read a co-sponsor's access", err)
+		}
+		return false
+	}
+	return true
+}
+
+// recordCapDenied writes the denied row of a refusal for a sponsor whose access cannot be read, naming them.
+func (s *Server) recordCapDenied(r *http.Request, action, target string, unresolved *errServiceSponsorUnresolved) {
+	s.recordAudit(r.Context(), s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r), action, target, "denied",
+		mustJSON(map[string]any{"reason": reasonServiceIdentitySponsorCapUnresolved, "cause": unresolved.cause,
+			audit.SponsorBlockingKey: unresolved.sponsor})))
+}
+
+// handleRemoveServiceSponsor is DELETE /api/v1/service-identities/{name}/sponsors/{principal}: the person stops
+// sponsoring the identity. Removing the sponsor promotes the longest-standing co-sponsor who is bound and active.
+// The tokens the person minted are revoked, and so are the inbound trusts they last confirmed and their attach
+// tickets on the identity's runs. Their runs are ended too, when they have signed out or been deactivated: a removal
+// must not undo a sign-out. Their other runs carry on under the identity's sponsor.
+func (s *Server) handleRemoveServiceSponsor(w http.ResponseWriter, r *http.Request) {
+	ss, ok := s.serviceStoreOr409(w)
+	if !ok {
+		return
+	}
+	ctx, name, person := r.Context(), chi.URLParam(r, "name"), principalParam(r)
+	mode, ok := s.serviceSponsorRemoveMode(w, r, ss, name)
+	if !ok {
+		return
+	}
+	if mode == govQueue {
+		s.holdServiceSponsorRemove(w, r, name, person)
+		return
+	}
+	var removal store.ServiceSponsorRemoval
+	err := s.writeGovernance(ctx, func(q store.Querier) (err error) {
+		removal, err = store.RemoveServiceIdentitySponsorQ(ctx, q, name, person, "")
+		return err
+	})
+	if writeServiceSponsorError(w, r, err) {
+		return
+	}
+	after := removal.After
+	ended, left, runsErr := s.endRunsOfRemovedSponsor(r, after, person)
+	stateErr := s.withServiceState(r, &after)
+	if stateErr != nil {
+		after.State = after.BaseState()
+	}
+	data := serviceSponsorRemoveData(person, removal)
+	data["runs_ended"] = ended
+	if runsErr != nil {
+		data["runs_end_failed"], data["runs_left"] = true, uuidStrings(left)
+	}
+	s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r), "service_identity.sponsor.remove",
+		after.Principal(), "success", mustJSON(data)))
+	if mode == govBypass {
+		s.recordGovernanceBypass(r, govKindServiceIdentity, after.Principal(), "success", nil)
+	}
+	if runsErr != nil {
+		writeServerError(w, r, "end the removed sponsor's runs", runsErr)
+		return
+	}
+	if stateErr != nil {
+		writeServerError(w, r, "read the sponsor's session", stateErr)
+		return
+	}
+	writeJSON(w, http.StatusOK, after)
+}
+
+// serviceSponsorRemoveData is the service_identity.sponsor.remove row's data without the runs the removal ended.
+func serviceSponsorRemoveData(person string, removal store.ServiceSponsorRemoval) map[string]any {
+	data := map[string]any{"sponsor": person, "tokens_revoked": removal.TokensRevoked, "trusts_removed": removal.TrustsRemoved,
+		"tickets_ended": removal.TicketsEnded}
+	if removal.Promoted != "" {
+		data["sponsor_to"] = removal.Promoted
+	}
+	return data
+}
+
+// serviceSponsorRemoveMode is how a removal is carried out. Removing a co-sponsor from an identity without a sponsor
+// cap only narrows the set, so it is direct; with the cap it can widen what the identity may do, so with
+// WARDYN_GOVERNANCE_SECOND_HUMAN on it is held (the admin token writes it directly and the write is recorded). It
+// reports false after answering.
+func (s *Server) serviceSponsorRemoveMode(w http.ResponseWriter, r *http.Request, ss store.ServiceIdentityStore, name string) (govWriteMode, bool) {
+	if !envEnabled(envGovernanceSecondHuman) {
+		return govDirect, true
+	}
+	cur, err := ss.GetServiceIdentity(r.Context(), name)
+	if writeServiceSponsorError(w, r, err) {
+		return govDirect, false
+	}
+	if !cur.SponsorCap {
+		return govDirect, true
+	}
+	return s.governanceWriteMode(w, r)
+}
+
+func uuidStrings(ids []uuid.UUID) []string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, id.String())
+	}
+	return out
+}
+
+// writeServiceSponsorError answers an add or remove error and reports whether it wrote one.
+func writeServiceSponsorError(w http.ResponseWriter, r *http.Request, err error) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, store.ErrServiceSponsorExists):
+		writeErrorReason(w, http.StatusConflict, reasonServiceIdentitySponsorExists, serviceSponsorExistsMsg)
+	case errors.Is(err, store.ErrServiceSponsorLimit):
+		writeErrorReason(w, http.StatusUnprocessableEntity, reasonServiceIdentitySponsorLimit, serviceSponsorLimitMsg)
+	case errors.Is(err, store.ErrServiceSponsorNotFound):
+		writeErrorReason(w, http.StatusNotFound, reasonServiceIdentitySponsorNotFound, serviceSponsorMissingMsg)
+	case errors.Is(err, store.ErrServiceSponsorLast):
+		writeErrorReason(w, http.StatusConflict, reasonServiceIdentitySponsorLast, serviceSponsorLastMsg)
+	case errors.Is(err, store.ErrServiceSponsorInvalid), errors.Is(err, store.ErrDelegatePersonNotAllowed):
+		writeErrorReason(w, http.StatusUnprocessableEntity, reasonServiceIdentitySponsorInvalid, serviceSponsorMsg)
+	case errors.Is(err, store.ErrNotFound):
+		writeErrorReason(w, http.StatusNotFound, reasonServiceIdentityNotFound, serviceNotFoundMsg)
+	case errors.Is(err, store.ErrServiceIdentityInactive):
+		writeErrorReason(w, http.StatusConflict, reasonServiceIdentityInactive, "the service identity is retired")
+	default:
+		writeServerError(w, r, "change the service identity's sponsors", err)
+	}
+	return true
+}
+
+// endRunsOfRemovedSponsor ends, after a removal has committed, the non-terminal runs of si that x authored when x
+// can no longer stand behind them: x is deactivated or purged, or x's session was cut since the run began
+// (CheckSession at the run's creation, identity mode). Every other run of x's carries on under the identity's
+// sponsor, which judges it from its start. It returns how many it ended, and the runs whose kill failed. A crash
+// between the commit and this sweep leaves those runs running.
+func (s *Server) endRunsOfRemovedSponsor(r *http.Request, si types.ServiceIdentity, x string) (ended int, left []uuid.UUID, err error) {
+	return s.endServiceRunsWhere(r, si.Principal(), killReasonServiceSponsorInactive, func(ctx context.Context, run types.AgentRun) (bool, error) {
+		if run.HumanAuthor != x {
+			return false, nil
+		}
+		return s.sponsorGoneAt(ctx, x, run.CreatedAt)
+	})
+}
+
+// sponsorGoneAt reports whether person is deactivated or purged, or has no live session as of at.
+func (s *Server) sponsorGoneAt(ctx context.Context, person string, at time.Time) (bool, error) {
+	live, err := s.resumeNotBlocked(ctx, person)
+	if err != nil || !live {
+		return !live && err == nil, err
+	}
+	if s.cfg.SessionRevocations == nil {
+		return true, nil
+	}
+	status, err := oidc.CheckSession(ctx, s.cfg.SessionRevocations, person, "", oidc.Issue{At: at}, -1)
+	return err == nil && status != oidc.SessionLive, err
+}

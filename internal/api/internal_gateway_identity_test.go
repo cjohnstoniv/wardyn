@@ -140,6 +140,10 @@ func (s *gatewayStore) ServiceStillSponsored(context.Context, string, string, ti
 	return !s.handedOver, nil
 }
 
+func (s *gatewayStore) ServiceSponsorStanding(ctx context.Context, name, sponsor string, asOf time.Time, _ bool) (bool, error) {
+	return s.ServiceStillSponsored(ctx, name, sponsor, asOf)
+}
+
 func (s *gatewayStore) PutRunProxyConfig(_ context.Context, id uuid.UUID, sealed []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

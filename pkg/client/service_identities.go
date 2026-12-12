@@ -41,6 +41,12 @@ type UpdateServiceIdentityRequest struct {
 	PrewrappedPrefix *string `json:"prewrapped_prefix,omitempty"`
 }
 
+// AddServiceIdentitySponsorRequest is the POST /api/v1/service-identities/{name}/sponsors body: the person to add
+// as a co-sponsor.
+type AddServiceIdentitySponsorRequest struct {
+	Sponsor string `json:"sponsor"`
+}
+
 // MintServiceTokenRequest is the POST /api/v1/me/service-identities/{name}/tokens body. internal/api
 // aliases it (serviceTokenRequest).
 type MintServiceTokenRequest struct {
@@ -129,6 +135,25 @@ func (c *Client) UpdateServiceIdentity(ctx context.Context, name string, req Upd
 func (c *Client) RetireServiceIdentity(ctx context.Context, name string) (ServiceIdentity, error) {
 	var out ServiceIdentity
 	err := c.do(ctx, http.MethodDelete, serviceIdentityPath(name), nil, &out)
+	return out, err
+}
+
+// AddServiceIdentitySponsor adds sponsor as a co-sponsor of the identity (security tier): up to ten people besides
+// its sponsor, any of whom can mint and revoke its tokens. With the second-human governance rule on, the add is held
+// and the call returns a PendingApprovalError. POST /api/v1/service-identities/{name}/sponsors.
+func (c *Client) AddServiceIdentitySponsor(ctx context.Context, name, sponsor string) (ServiceIdentity, error) {
+	var out ServiceIdentity
+	err := c.do(ctx, http.MethodPost, serviceIdentityPath(name)+"/sponsors", AddServiceIdentitySponsorRequest{Sponsor: sponsor}, &out)
+	return out, err
+}
+
+// RemoveServiceIdentitySponsor removes principal as a sponsor of the identity (security tier), ending the tokens
+// they minted. Removing the sponsor makes the longest-standing eligible co-sponsor the sponsor. With the second-human
+// governance rule on, a removal from an identity with sponsor_cap is held and the call returns a
+// PendingApprovalError. DELETE /api/v1/service-identities/{name}/sponsors/{principal}.
+func (c *Client) RemoveServiceIdentitySponsor(ctx context.Context, name, principal string) (ServiceIdentity, error) {
+	var out ServiceIdentity
+	err := c.do(ctx, http.MethodDelete, serviceIdentityPath(name)+"/sponsors/"+url.PathEscape(principal), nil, &out)
 	return out, err
 }
 

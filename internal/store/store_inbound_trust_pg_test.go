@@ -476,8 +476,8 @@ func TestPG_EraseAttributionClearsInboundPeople(t *testing.T) {
 	}
 	a, _ := f.st.GetInboundTrust(f.ctx, trA.ID)
 	b, _ := f.st.GetInboundTrust(f.ctx, trB.ID)
-	if a.CreatedBy != "" || a.ConfirmedBy != "" || b.ConfirmedBy != "" || b.CreatedBy != "other" {
-		t.Fatalf("after the erasure A = %q/%q, B = %q/%q; want A empty, B confirmed by no one and created by other",
+	if a.CreatedBy != "" || a.ConfirmedBy != "" || b.ConfirmedBy != p || b.CreatedBy != "other" {
+		t.Fatalf("after the erasure A = %q/%q, B = %q/%q; want A empty, B still confirmed by p, the sponsor it keeps, and created by other",
 			a.CreatedBy, a.ConfirmedBy, b.CreatedBy, b.ConfirmedBy)
 	}
 	f.mustExchange(t, a)

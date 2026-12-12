@@ -75,6 +75,11 @@ type queueAuthority struct {
 	// PolicyPin is the workload's policy pin the launch carried (policyPinOf): the start holds the replayed
 	// fold to it, as the create was held.
 	PolicyPin string `json:"policy_pin,omitempty"`
+	// identityMode asks queueOwnerLive to judge a service identity's own authority (a run, a binding, a
+	// workload) rather than one token's: Sponsor counts while they are a current sponsor, whenever they became
+	// one. serviceAuthority sets it. It is never stored, so an authority read back from a queue row, or
+	// captured from a request, is judged as one token's (anchored).
+	identityMode bool
 }
 
 // queuePortalGrantPrefix marks the grant of an issuer-portal launch in the stored authority: the field holds
@@ -198,9 +203,10 @@ type identityBlocker interface {
 // row was written, which is the issue time of the authority it holds: their identity is not deactivated
 // or past the epoch the launch carried, no session revocation since cuts them off (oidc.CheckSession,
 // the check every stored credential makes against its issue: by the revocation sequence the launching
-// credential recorded, else by queuedAt), and a service identity is not retired,
-// still has the sponsor it launched under, and that sponsor's session is live. The admin token and local
-// mode have no one to revoke.
+// credential recorded, else by queuedAt), and a service identity is not retired, was not re-sponsored
+// since, and the sponsor it launched under is a sponsor of it and has a live session. A launch captured from a
+// token also needs that sponsor to have held the sponsorship since queuedAt; the identity's own authority
+// (identityMode) needs only that they are a sponsor now. The admin token and local mode have no one to revoke.
 func (s *Server) queueOwnerLive(ctx context.Context, a queueAuthority, queuedAt time.Time) (bool, error) {
 	if a.Sub == "" {
 		return true, nil
@@ -226,7 +232,7 @@ func (s *Server) queueOwnerLive(ctx context.Context, a queueAuthority, queuedAt 
 	if !ok || s.cfg.SessionRevocations == nil {
 		return false, nil // no store to ask about the identity or its sponsor: fail closed, as its tokens do
 	}
-	switch still, err := ss.ServiceStillSponsored(ctx, a.Service, a.Sponsor, queuedAt); {
+	switch still, err := ss.ServiceSponsorStanding(ctx, a.Service, a.Sponsor, queuedAt, !a.identityMode); {
 	case errors.Is(err, store.ErrNotFound):
 		return false, nil
 	case err != nil || !still:

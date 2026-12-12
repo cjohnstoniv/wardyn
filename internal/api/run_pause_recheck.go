@@ -163,8 +163,9 @@ func (s *Server) resumeOwnerLive(ctx context.Context, run types.AgentRun) (bool,
 }
 
 // resumeServiceLive is serviceRunLive's identity and sponsor reads without its session checks: the
-// service identity is neither suspended nor retired, is still sponsored by the person who sponsored it
-// when the run started (ServiceStillSponsored), and neither it nor that sponsor is blocked.
+// service identity is neither suspended nor retired, was not re-sponsored since the run started, its run's
+// sponsor (serviceRunSponsor) is still a sponsor of it (ServiceSponsorStanding, identity mode), and neither
+// it nor that sponsor is blocked.
 func (s *Server) resumeServiceLive(ctx context.Context, run types.AgentRun, name string) (bool, error) {
 	si, err := s.serviceRecord(ctx, name)
 	switch {
@@ -174,7 +175,8 @@ func (s *Server) resumeServiceLive(ctx context.Context, run types.AgentRun, name
 		return false, err
 	}
 	// serviceRecord answered, so the store is a ServiceIdentityStore.
-	switch still, err := s.cfg.Store.(store.ServiceIdentityStore).ServiceStillSponsored(ctx, si.Name, si.Sponsor, run.CreatedAt); {
+	sponsor := serviceRunSponsor(si, run.HumanAuthor)
+	switch still, err := s.cfg.Store.(store.ServiceIdentityStore).ServiceSponsorStanding(ctx, si.Name, sponsor, run.CreatedAt, false); {
 	case errors.Is(err, store.ErrNotFound):
 		return false, nil
 	case err != nil || !still:
@@ -183,7 +185,7 @@ func (s *Server) resumeServiceLive(ctx context.Context, run types.AgentRun, name
 	if live, err := s.resumeNotBlocked(ctx, run.CreatedBy); err != nil || !live {
 		return false, err
 	}
-	return s.resumeNotBlocked(ctx, si.Sponsor)
+	return s.resumeNotBlocked(ctx, sponsor)
 }
 
 // resumeNotBlocked reports whether principal's identity is neither deactivated nor suspended.

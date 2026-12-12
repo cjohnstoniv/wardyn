@@ -44,14 +44,16 @@ var serviceNameRE = regexp.MustCompile(`^[a-z][a-z0-9-]{2,62}$`)
 // serviceNotFoundMsg is the one body a missing name and another person's identity answer with.
 const serviceNotFoundMsg = "Service identity not found"
 
-// mountServiceIdentityRoutes registers the service identity family: create, suspend and retire on the
-// security tier, and the sponsor's own half beside /me/tokens. PATCH and DELETE of an identity sit on r behind
-// identityControlDoor and then the security tier's own gate: an identity controller's call is answered by the door,
-// before that gate, and everyone else's reaches it unchanged.
+// mountServiceIdentityRoutes registers the service identity family: create, suspend, retire and the co-sponsor
+// routes on the security tier, and the sponsor's own half beside /me/tokens. PATCH and DELETE of an identity sit
+// on r behind identityControlDoor and then the security tier's own gate: an identity controller's call is answered
+// by the door, before that gate, and everyone else's reaches it unchanged.
 func (s *Server) mountServiceIdentityRoutes(r chi.Router, securityOps chi.Router) {
 	securityOps.Post("/service-identities", s.handleCreateServiceIdentity)
 	securityOps.Get("/service-identities", s.handleListServiceIdentities)
 	securityOps.Get("/service-identities/{name}", s.handleGetServiceIdentity)
+	securityOps.Post("/service-identities/{name}/sponsors", s.handleAddServiceSponsor)
+	securityOps.Delete("/service-identities/{name}/sponsors/{principal}", s.handleRemoveServiceSponsor)
 	r.With(s.identityControlDoor, s.requireSecurityOperator).Patch("/service-identities/{name}", s.handleUpdateServiceIdentity)
 	r.With(s.identityControlDoor, s.requireSecurityOperator).Delete("/service-identities/{name}", s.handleRetireServiceIdentity)
 	r.Get("/me/service-identities", s.handleListMyServiceIdentities)
@@ -74,27 +76,44 @@ func (s *Server) serviceStoreOr409(w http.ResponseWriter) (store.ServiceIdentity
 	return ss, ok
 }
 
-// withServiceState sets each identity's derived state: active becomes sponsor_inactive when the sponsor's
-// session is not live (deactivated by SCIM, or their credentials cut off), the state CheckSession names.
+// withServiceState sets each identity's derived state: active becomes sponsor_inactive when no sponsor's session
+// is live (deactivated by SCIM, or their credentials cut off), the state CheckSession names. One live sponsor, the
+// sponsor or a co-sponsor, keeps the identity active.
 func (s *Server) withServiceState(r *http.Request, sis ...*types.ServiceIdentity) error {
 	for _, si := range sis {
 		si.State = si.BaseState()
 		if si.State != types.ServiceIdentityActive {
 			continue
 		}
-		if s.cfg.SessionRevocations == nil {
-			si.State = types.ServiceIdentitySponsorInactive
-			continue
-		}
-		status, err := oidc.CheckSession(r.Context(), s.cfg.SessionRevocations, si.Sponsor, "", oidc.Issue{At: s.cfg.Now()}, -1)
+		live, err := s.anySponsorLive(r.Context(), *si)
 		if err != nil {
 			return err
 		}
-		if status != oidc.SessionLive {
+		if !live {
 			si.State = types.ServiceIdentitySponsorInactive
 		}
 	}
 	return nil
+}
+
+// anySponsorLive reports whether the session of any of si's current sponsors is live, asked of each in turn until
+// one is. Without a revocation store no session can be checked, so none is live.
+func (s *Server) anySponsorLive(ctx context.Context, si types.ServiceIdentity) (bool, error) {
+	for _, p := range si.Sponsors() {
+		if live, err := s.sponsorSessionLive(ctx, p); err != nil || live {
+			return live, err
+		}
+	}
+	return false, nil
+}
+
+// sponsorSessionLive reports whether person's session is live now. Without a revocation store none is.
+func (s *Server) sponsorSessionLive(ctx context.Context, person string) (bool, error) {
+	if s.cfg.SessionRevocations == nil {
+		return false, nil
+	}
+	status, err := oidc.CheckSession(ctx, s.cfg.SessionRevocations, person, "", oidc.Issue{At: s.cfg.Now()}, -1)
+	return status == oidc.SessionLive, err
 }
 
 // serviceIdentityRequest IS the SDK's body (dto_alias_test.go pins it).
@@ -352,6 +371,9 @@ func (s *Server) handleUpdateServiceIdentity(w http.ResponseWriter, r *http.Requ
 	if req.SponsorCap != nil && *req.SponsorCap && !s.sponsorCapNeedsSSO(w) {
 		return
 	}
+	if req.SponsorCap != nil && *req.SponsorCap && !s.capTurnOnAdmitsCoSponsors(w, r, ss, chi.URLParam(r, "name")) {
+		return
+	}
 	req, mode, done := s.serviceUpdateGate(w, r, ss, chi.URLParam(r, "name"), req)
 	if done {
 		return
@@ -551,23 +573,42 @@ const (
 // reason. It runs detached from the request, so a caller who goes away does not leave half the runs. Every
 // run is tried; left is the runs whose kill failed, and the error joins the failures.
 func (s *Server) endServiceRuns(r *http.Request, principal, reason string) (left []uuid.UUID, err error) {
+	_, left, err = s.endServiceRunsWhere(r, principal, reason, nil)
+	return left, err
+}
+
+// endServiceRunsWhere is endServiceRuns for the runs pick keeps (every run when it is nil). A run pick cannot judge
+// is left, as one whose kill failed is. ended counts the runs killed.
+func (s *Server) endServiceRunsWhere(r *http.Request, principal, reason string, pick func(context.Context, types.AgentRun) (bool, error)) (ended int, left []uuid.UUID, err error) {
 	ls, ok := s.cfg.Store.(store.LeaverStore)
 	if !ok {
-		return nil, nil
+		return 0, nil, nil
 	}
 	ctx := context.WithoutCancel(r.Context())
 	runs, err := ls.ListNonTerminalRunsBy(ctx, principal)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	killerType, killer := actorTypeFromRequest(r), principalFromRequest(r)
 	var errs []error
 	for _, run := range runs {
+		if pick != nil {
+			keep, perr := pick(ctx, run)
+			if perr != nil {
+				left, errs = append(left, run.ID), append(errs, perr)
+				continue
+			}
+			if !keep {
+				continue
+			}
+		}
 		if kerr := s.teardownRunAs(ctx, run.ID, killerType, killer, func(types.AgentRun) string { return reason }); kerr != nil {
 			left, errs = append(left, run.ID), append(errs, kerr)
+			continue
 		}
+		ended++
 	}
-	return left, errors.Join(errs...)
+	return ended, left, errors.Join(errs...)
 }
 
 // serviceRunsNotEnded is an approval's detail, and the direct PATCH's 500, when the suspension or hand-over it
@@ -598,15 +639,16 @@ func (s *Server) approvedSuspendRunsData(r *http.Request, principal string, chan
 	return map[string]any{"runs_end_failed": true, "runs_left": ids}
 }
 
-// sponsoredIdentity is the sponsor-only read behind the token routes: the caller's own identity, or false
-// after the 403 (no signed-in human), or the 404 every non-sponsor gets, byte for byte the missing name's.
+// sponsoredIdentity is the sponsor-only read behind the token routes: an identity the caller sponsors now, as its
+// sponsor or a co-sponsor, or false after the 403 (no signed-in human), or the 404 every non-sponsor gets, byte for
+// byte the missing name's.
 func (s *Server) sponsoredIdentity(w http.ResponseWriter, r *http.Request, sub string) (store.ServiceIdentityStore, types.ServiceIdentity, bool) {
 	ss, ok := s.serviceStoreOr409(w)
 	if !ok {
 		return nil, types.ServiceIdentity{}, false
 	}
 	si, err := ss.GetServiceIdentity(r.Context(), chi.URLParam(r, "name"))
-	if errors.Is(err, store.ErrNotFound) || (err == nil && si.Sponsor != sub) {
+	if _, sponsors := si.SponsorshipOf(sub); errors.Is(err, store.ErrNotFound) || (err == nil && !sponsors) {
 		writeErrorReason(w, http.StatusNotFound, reasonServiceIdentityNotFound, serviceNotFoundMsg)
 		return nil, si, false
 	}
@@ -636,6 +678,10 @@ func (s *Server) handleMintServiceToken(w http.ResponseWriter, r *http.Request) 
 	}
 	ss, si, ok := s.sponsoredIdentity(w, r, sub)
 	if !ok {
+		return
+	}
+	// A co-sponsor's token is judged by the sponsor's session on an older replica, so it is not minted while one is connected.
+	if sub != si.Sponsor && s.refuseServiceSponsorsPeers(w, r) {
 		return
 	}
 	if si.Controller && !s.isSecurityOperator(r.Context()) {
@@ -668,13 +714,15 @@ func (s *Server) handleMintServiceToken(w http.ResponseWriter, r *http.Request) 
 		writeErrorReason(w, http.StatusConflict, reasonServiceIdentityInactive, "this deployment cannot check the sponsor's session, so a service token would never authenticate")
 		return
 	}
-	// An active record whose sponsor session is not live is sponsor_inactive: its tokens would be refused
-	// at once, so the mint is refused the way a suspended or retired identity's is.
-	if err := s.withServiceState(r, &si); err != nil {
+	// A token is judged by its own sponsor's session, the caller's, so a caller whose session is not live is
+	// refused the way a suspended or retired identity's mint is: the token would be refused at once. Another
+	// sponsor's live session does not stand in for it.
+	live, err := s.sponsorSessionLive(r.Context(), sub)
+	if err != nil {
 		writeServerError(w, r, "read the sponsor's session", err)
 		return
 	}
-	if si.State == types.ServiceIdentitySponsorInactive {
+	if !live {
 		writeErrorReason(w, http.StatusConflict, reasonServiceIdentityInactive, "this service identity's sponsor is not active; its tokens cannot be minted")
 		return
 	}

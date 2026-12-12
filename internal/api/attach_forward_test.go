@@ -654,6 +654,10 @@ func (s sponsoringStore) ServiceStillSponsored(_ context.Context, _, sponsor str
 	return sponsor == s.sponsor, nil
 }
 
+func (s sponsoringStore) ServiceSponsorStanding(ctx context.Context, name, sponsor string, asOf time.Time, _ bool) (bool, error) {
+	return s.ServiceStillSponsored(ctx, name, sponsor, asOf)
+}
+
 func TestAttachForward_ServiceIdentityRunRefused(t *testing.T) {
 	fr := newForwardRig(t, true, nil)
 	fr.srv.cfg.Store = sponsoringStore{forwardStore: fr.st, sponsor: forwardOwner}

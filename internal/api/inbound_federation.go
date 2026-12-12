@@ -733,6 +733,10 @@ func (s *Server) handleConfirmInboundTrust(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
+	// An older replica does not know a co-sponsor, so a co-sponsor confirms no trust while one is connected.
+	if sub != si.Sponsor && s.refuseServiceSponsorsPeers(w, r) {
+		return
+	}
 	id, ok := parseIDParam(w, r, "id", "inbound trust")
 	if !ok {
 		return

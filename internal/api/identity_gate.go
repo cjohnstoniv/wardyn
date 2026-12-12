@@ -127,7 +127,8 @@ func (g storeIdentityGate) Bound(ctx context.Context, ref oidc.IdentityRef) (str
 // when the request is the owner's own, or is the sign-in being issued for them (no session yet, the
 // epoch from oidc.WithAuthorityEpoch): an admin writing for someone else carries an epoch that says
 // nothing about them. A service identity's request writing for itself is held to the identity's row as
-// its token was admitted against it (store.IdentityGuard.ServiceSince).
+// its token was admitted against it (store.IdentityGuard.ServiceSince), and to the sponsorship of the person it
+// speaks for (ServiceSponsor).
 func ownerGuard(ctx context.Context, owner string) store.IdentityGuard {
 	g := store.IdentityGuard{Principal: owner, Epoch: -1}
 	if e, ok := oidc.AuthorityEpochFromContext(ctx); ok {
@@ -137,6 +138,9 @@ func ownerGuard(ctx context.Context, owner string) store.IdentityGuard {
 	}
 	if name, since, ok := serviceAdmittedFromContext(ctx); ok && owner == types.ServicePrincipalPrefix+name {
 		g.ServiceSince = since
+		if sponsor, sponsorSince, ok := serviceSponsorshipFromContext(ctx); ok {
+			g.ServiceSponsor, g.ServiceSponsorSince = sponsor, sponsorSince
+		}
 	}
 	return g
 }

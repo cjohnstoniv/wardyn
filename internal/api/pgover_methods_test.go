@@ -350,6 +350,15 @@ func (p pgOver) GetRunnerPoolOrgDefaults(ctx context.Context) (types.RunnerPoolD
 	return p.PG.GetRunnerPoolOrgDefaults(ctx)
 }
 
+func (p pgOver) GetServiceIdentity(ctx context.Context, name string) (types.ServiceIdentity, error) {
+	if o, ok := p.o.(interface {
+		GetServiceIdentity(context.Context, string) (types.ServiceIdentity, error)
+	}); ok {
+		return o.GetServiceIdentity(ctx, name)
+	}
+	return p.PG.GetServiceIdentity(ctx, name)
+}
+
 func (p pgOver) GetSignInRecord(ctx context.Context, principal string) (store.SignInRecord, error) {
 	if o, ok := p.o.(interface {
 		GetSignInRecord(context.Context, string) (store.SignInRecord, error)

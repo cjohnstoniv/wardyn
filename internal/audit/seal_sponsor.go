@@ -22,11 +22,14 @@ import (
 // waits under the pending key, as an actor does, when the subject cannot be had. A session.revoke.hold row's
 // sub_unverified, the sub a held logout token claimed before the provider could be asked, is stored the same way.
 
+// SponsorBlockingKey is the data key of the sponsor whose sponsor cap refused a capped service's request.
+const SponsorBlockingKey = "sponsor_blocking"
+
 // sponsorFieldNames are the data fields of ev that can hold a person who is neither its actor nor its
 // target column. "sponsor" is checked on every row because the recorder chain stamps it on all of a
 // service request's rows, whichever writer made them.
 func sponsorFieldNames(ev types.AuditEvent) []string {
-	names := []string{"sponsor", RunOwnerKey}
+	names := []string{"sponsor", RunOwnerKey, SponsorBlockingKey}
 	if strings.HasPrefix(ev.Action, "service_identity.") {
 		names = append(names, "sponsor_from", "sponsor_to")
 	}

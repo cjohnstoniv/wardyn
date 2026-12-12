@@ -380,6 +380,8 @@ var docTierRows = []struct{ route, token string }{
 	{"GET /api/v1/service-identities/{name}", "`DELETE /service-identities/{name}`"},
 	{"PATCH /api/v1/service-identities/{name}", "`DELETE /service-identities/{name}`"},
 	{"DELETE /api/v1/service-identities/{name}", "`DELETE /service-identities/{name}`"},
+	{"POST /api/v1/service-identities/{name}/sponsors", "`POST /service-identities/{name}/sponsors`"},
+	{"DELETE /api/v1/service-identities/{name}/sponsors/{principal}", "`DELETE /service-identities/{name}/sponsors/{principal}`"},
 	{"GET /api/v1/inbound-federation", "`PUT /inbound-federation`"},
 	{"PUT /api/v1/inbound-federation", "`PUT /inbound-federation`"},
 	{"POST /api/v1/inbound-trusts", "`POST /inbound-trusts`"},

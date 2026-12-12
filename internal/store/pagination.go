@@ -111,9 +111,12 @@ type RunsByCreatorOrSponsorPager interface {
 var _ RunsByCreatorOrSponsorPager = PG{}
 
 // sponsoredServicePrincipalsSQL is the subquery of the service principals sponsor sponsors, retired
-// identities included: their runs are still the sponsor's to read and stop. sponsor is a bound placeholder.
+// identities included: their runs are still the sponsor's to read and stop. A co-sponsor is a sponsor here. sponsor is
+// a bound placeholder. The two kinds of sponsor are a UNION, not an OR: with the OR the planner hashed the co-sponsor
+// test as a subplan, could no longer count the identities, and walked agent_runs by date instead of by creator.
 func sponsoredServicePrincipalsSQL(sponsor string) string {
-	return "(SELECT '" + types.ServicePrincipalPrefix + "' || name FROM service_identities WHERE sponsor = " + sponsor + ")"
+	name := "SELECT '" + types.ServicePrincipalPrefix + "' || si.name FROM service_identities si WHERE "
+	return "(" + name + "si.sponsor = " + sponsor + " UNION " + name + db.ServiceCoSponsorSQL(sponsor) + ")"
 }
 
 // runsByCreatorOrSponsorQuery is ListRunsPageByCreatorOrSponsor's SQL. Two created_by arms, each ordered and

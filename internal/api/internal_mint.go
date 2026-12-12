@@ -527,7 +527,8 @@ func (s *Server) handleInternalTokenRenew(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// A service run renews under its identity's current sponsor, not the one its first token named.
+	// A service run renews under its author while they still sponsor the identity, else its current sponsor, not
+	// the one its first token named.
 	sponsor := claims.Sponsor
 	if isServicePrincipal(claims.Sub) {
 		var serr error

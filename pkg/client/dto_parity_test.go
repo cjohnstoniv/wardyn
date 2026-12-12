@@ -75,6 +75,7 @@ func TestRequestDTOs_ZeroValueOmitOptionals(t *testing.T) {
 		{"ClaimInvitationRequest", client.ClaimInvitationRequest{}, []string{"name"}},
 		{"CreateServiceIdentityRequest", client.CreateServiceIdentityRequest{}, []string{"description", "name", "sponsor", "user_type"}},
 		{"UpdateServiceIdentityRequest", client.UpdateServiceIdentityRequest{}, []string{}},
+		{"AddServiceIdentitySponsorRequest", client.AddServiceIdentitySponsorRequest{}, []string{"sponsor"}},
 		{"MintServiceTokenRequest", client.MintServiceTokenRequest{}, []string{"name"}},
 		{"MoveTokenRequest", client.MoveTokenRequest{}, []string{"service_identity"}},
 	} {

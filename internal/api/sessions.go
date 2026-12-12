@@ -218,10 +218,12 @@ func (s *Server) revokePersonCredentialsBy(ctx context.Context, principal string
 	return res, errors.Join(err, serr, qerr)
 }
 
-// revokeSponsoredTokens revokes every live token of each non-retired service identity principal sponsors
-// (#1508). Those tokens already stop at authentication once the session cutoff is stamped, because a service
-// token is honoured only while its sponsor's session is live; the sweep makes GET /tokens show them revoked.
-// A retired identity's tokens were revoked with it.
+// revokeSponsoredTokens revokes the live tokens principal made under their sponsorship of each non-retired service
+// identity they sponsor or co-sponsor (#1508): the tokens whose own sponsor (TokenSponsorship) is principal, so one
+// sponsor's sign-out leaves the other sponsors' tokens alone. For a sole sponsor that is every token. Those tokens
+// already stop at authentication once the session cutoff is stamped, because a service token is honoured only
+// while its sponsor's session is live; the sweep makes GET /tokens show them revoked. A retired identity's tokens
+// were revoked with it.
 func (s *Server) revokeSponsoredTokens(ctx context.Context, principal string) (int, error) {
 	ss, ok := s.cfg.Store.(store.ServiceIdentityStore)
 	if !ok {
@@ -237,7 +239,10 @@ func (s *Server) revokeSponsoredTokens(ctx context.Context, principal string) (i
 		if si.RetiredAt != nil {
 			continue
 		}
-		revoked, err := s.revokeAPITokensFor(ctx, si.Principal())
+		revoked, err := s.revokeAPITokensMatching(ctx, si.Principal(), func(t types.APIToken) bool {
+			sponsor, _ := si.TokenSponsorship(t)
+			return sponsor == principal
+		})
 		n += revoked
 		errs = append(errs, err)
 	}

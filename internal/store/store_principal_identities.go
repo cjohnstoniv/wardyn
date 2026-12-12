@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -232,7 +233,7 @@ func (s PG) UnbindIdentity(ctx context.Context, id uuid.UUID, principal string) 
 			(SELECT count(*) FROM api_tokens WHERE principal = $1 AND `+apiTokenLive+`),
 			(SELECT count(*) FROM ssh_public_keys WHERE principal = $1),
 			(SELECT count(*) FROM agent_runs WHERE created_by = $1 AND state = ANY($2)),
-			(SELECT count(*) FROM service_identities WHERE sponsor = $1 AND retired_at IS NULL),
+			(SELECT count(*) FROM service_identities si WHERE (si.sponsor = $1 OR `+db.ServiceCoSponsorSQL("$1")+`) AND si.retired_at IS NULL),
 			(SELECT count(*) FROM person_invitations WHERE target = $1 AND claimed_at IS NULL AND revoked_at IS NULL AND expires_at > now()),
 			(SELECT count(*) FROM runners WHERE owner = $1 AND owner_kind = 'person' AND state = 'claimed'),
 			(SELECT count(*) FROM runner_registration_tokens WHERE owner = $1 AND owner_kind = 'person' AND consumed_at IS NULL AND expires_at > now()),

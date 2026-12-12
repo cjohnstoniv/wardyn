@@ -859,6 +859,10 @@ type APIToken struct {
 	RevokedAt       *time.Time `json:"revoked_at,omitempty"`
 	ExpiresAt       *time.Time `json:"expires_at,omitempty"` // nil = never expires; an expired token authenticates nothing
 	MintedBy        string     `json:"minted_by,omitempty"`  // admin who minted this for its owner; empty when the owner minted it
+	// Sponsor and SponsorSince are the sponsorship a service identity's token was made under; empty on every other
+	// token and on one an earlier release made, which stands for the identity's sponsor.
+	Sponsor      string     `json:"sponsor,omitempty"`
+	SponsorSince *time.Time `json:"sponsor_since,omitempty"`
 	// Disposition is where an admin-minted token stands, derived at read (#1508); empty on any other token.
 	Disposition TokenDisposition `json:"disposition,omitempty"`
 	// ServiceIdentity names the service identity an admin linked this token to, set with Disposition on

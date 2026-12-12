@@ -116,6 +116,9 @@ func (s *Server) handleControlServiceIdentity(w http.ResponseWriter, r *http.Req
 	}
 	// The controller's own row is read FOR SHARE by the store write, before the target's row is locked.
 	r = r.WithContext(store.WithActingController(r.Context(), self, since))
+	if sponsor, sponsorSince, ok := serviceSponsorshipFromContext(r.Context()); ok {
+		r = r.WithContext(store.WithActingControllerSponsorship(r.Context(), sponsor, sponsorSince))
+	}
 	if r.Method == http.MethodDelete {
 		if s.controlTargetRefused(w, r, ss, name) {
 			return

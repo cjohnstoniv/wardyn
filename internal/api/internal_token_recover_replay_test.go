@@ -209,6 +209,10 @@ func (s *ruServiceStore) ServiceStillSponsored(context.Context, string, string, 
 	return !s.handedOver, nil
 }
 
+func (s *ruServiceStore) ServiceSponsorStanding(ctx context.Context, name, sponsor string, asOf time.Time, _ bool) (bool, error) {
+	return s.ServiceStillSponsored(ctx, name, sponsor, asOf)
+}
+
 func (s *ruServiceStore) setService(f func(*ruServiceStore)) {
 	s.svcMu.Lock()
 	defer s.svcMu.Unlock()

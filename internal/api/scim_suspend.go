@@ -692,14 +692,14 @@ func (s *Server) sweepTarget(ctx context.Context, target string, forms leaverFor
 	return res, errors.Join(tokenErr, keyErr)
 }
 
-// sponsoredServicePrincipals is the principal of every non-retired service identity one of sponsors
-// sponsors. A store without service identities has none.
-func (s *Server) sponsoredServicePrincipals(ctx context.Context, sponsors []string) ([]string, error) {
+// sponsoredServices is every non-retired service identity one of sponsors sponsors or co-sponsors. A store without
+// service identities has none.
+func (s *Server) sponsoredServices(ctx context.Context, sponsors []string) ([]types.ServiceIdentity, error) {
 	ss, ok := s.cfg.Store.(store.ServiceIdentityStore)
 	if !ok {
 		return nil, nil
 	}
-	var out []string
+	var out []types.ServiceIdentity
 	for _, sponsor := range sponsors {
 		if sponsor == "" { // an empty sponsor would list every identity
 			continue
@@ -709,8 +709,8 @@ func (s *Server) sponsoredServicePrincipals(ctx context.Context, sponsors []stri
 			return nil, err
 		}
 		for _, si := range sis {
-			if si.RetiredAt == nil && !slices.Contains(out, si.Principal()) {
-				out = append(out, si.Principal())
+			if si.RetiredAt == nil && !slices.ContainsFunc(out, func(o types.ServiceIdentity) bool { return o.Name == si.Name }) {
+				out = append(out, si)
 			}
 		}
 	}

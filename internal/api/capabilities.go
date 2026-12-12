@@ -465,13 +465,14 @@ type capBatch struct {
 	// resolution can ask about more than one (egress_host, then secret).
 	groupDeny map[string][]types.CapabilityGrant
 
-	// sponsorRead is whether the first decide has read the identity's service row. sponsorID is the sponsor of
-	// a capped service, as values (nil when the request is not a capped service's); sponsorErr is why they
-	// could not be read; sponsor is the batch their access answers from (service_sponsor_cap.go).
+	// sponsorRead is whether the first decide has read the identity's service row. sponsorIDs are the current
+	// sponsors of a capped service, as values, its sponsor first (none when the request is not a capped
+	// service's); sponsorErr is why the first that failed could not be read; sponsors are the batches their
+	// access answers from, one per sponsor in the same order (service_sponsor_cap.go).
 	sponsorRead bool
-	sponsorID   *sponsorIdentity
+	sponsorIDs  []sponsorIdentity
 	sponsorErr  error
-	sponsor     *capBatch
+	sponsors    []*capBatch
 }
 
 // newCapBatch snapshots the store-free inputs decide needs before it ever

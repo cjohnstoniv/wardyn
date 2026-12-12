@@ -281,6 +281,10 @@ func (s mcpServiceStore) ServiceStillSponsored(context.Context, string, string, 
 	return s.still, nil
 }
 
+func (s mcpServiceStore) ServiceSponsorStanding(ctx context.Context, name, sponsor string, asOf time.Time, _ bool) (bool, error) {
+	return s.ServiceStillSponsored(ctx, name, sponsor, asOf)
+}
+
 // TestMCPRenewRefusesAHandedOverServiceRun: an MCP server's token renewal for a service identity's run is refused
 // 403 service_identity_inactive once the identity has had a new sponsor since the run started, suspended or not, or
 // is suspended; the same run renews while its sponsorship holds.

@@ -336,9 +336,10 @@ func (s *Server) syncWorkloadReport(ctx context.Context, ws store.WorkloadStore,
 }
 
 // bindingLive reports whether b still carries authority for the identity si: the rules that end its tokens
-// (queueOwnerLive), as of the binding's making.
+// (queueOwnerLive), as of the binding's making, asked in identity mode of the sponsor it was made under while they
+// still sponsor si, else of si's sponsor (serviceRunSponsor, as serviceLaunchRequest falls back).
 func (s *Server) bindingLive(ctx context.Context, b store.WorkloadBinding, si types.ServiceIdentity) (bool, error) {
-	return s.queueOwnerLive(ctx, serviceAuthority(si, b.Sponsor), b.CreatedAt)
+	return s.queueOwnerLive(ctx, serviceAuthority(si, serviceRunSponsor(si, b.Sponsor)), b.CreatedAt)
 }
 
 // skipDeleteOfInactiveBinding logs a delete a binding without authority did not make (err is the standing

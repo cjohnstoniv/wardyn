@@ -49,8 +49,8 @@ func TestPortalSubjectRuling_EveryStoreWriteRules(t *testing.T) {
 	const bound = "aaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const unbound = "bbbbbbbbbbbbbbbbbbbbbbbbbb"
 	ctx := context.Background()
-	if len(delegatePersonRulings) != 10 {
-		t.Fatalf("%d lists ruled, want the 10 the design names", len(delegatePersonRulings))
+	if len(delegatePersonRulings) != 11 {
+		t.Fatalf("%d lists ruled, want the 11 the design names", len(delegatePersonRulings))
 	}
 	for column, kind := range delegatePersonRulings {
 		q := &bindingRow{bound: map[string]bool{bound: true}}
@@ -98,6 +98,7 @@ var ruleCalls = map[string]bool{"ruleDelegatePersonSubject": true, "ruleUIAppCal
 // lives outside this package and refuses a portal person by its prefix alone.
 var ruledTables = []string{
 	"governance_unit_admins", "template_group_admins", "role_mappings", "remote_runners", "service_identities",
+	"service_identity_sponsors",
 	"capability_grants", "governance_memberships", "governance_restriction_members", "user_drive_grants",
 	"runner_pool_use_policies", "run_policies", "governance_units", "launch_presets", "run_template_revisions",
 	"key_domain_assignments",

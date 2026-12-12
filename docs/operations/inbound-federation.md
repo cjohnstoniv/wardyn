@@ -125,6 +125,7 @@ WARDYN_TOKEN=$TOKEN wardyn run --wait --task "..."
 - `DELETE /api/v1/me/service-identities/{name}/inbound-trusts/{id}` removes one and revokes its tokens.
 - `POST /api/v1/me/service-identities/{name}/inbound-trusts/{id}/confirm`, from your signed-in console session, confirms a trust again.
 - A revoke of all your sessions, or of everyone's, stops every trust of the identities you sponsor until you confirm each one. Signing out does not.
+- On an identity with co-sponsors, any sponsor can list, delete and confirm its trusts. Removing a co-sponsor deletes the trusts they last confirmed.
 - Anyone but the sponsor gets the `404` of a missing identity.
 - The audit row of each trust create, and of each exchange, names the sponsor.
 

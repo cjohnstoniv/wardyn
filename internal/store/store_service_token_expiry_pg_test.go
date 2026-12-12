@@ -182,6 +182,10 @@ func TestPG_WarnExpiringServiceTokens_EnqueuesTheNotice(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE service_identities SET sponsor_since = now() - interval '60 days' WHERE name = 'notice-bot'`); err != nil {
 		t.Fatal(err)
 	}
+	// The token was minted under the sponsorship it names: it moves with it.
+	if _, err := pool.Exec(ctx, `UPDATE api_tokens SET sponsor_since = (SELECT sponsor_since FROM service_identities WHERE name = 'notice-bot') WHERE principal = 'service:notice-bot'`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := pool.Exec(ctx, `UPDATE api_tokens SET created_at = now() - interval '30 days' WHERE id = $1`, tok.ID); err != nil {
 		t.Fatal(err)
 	}
