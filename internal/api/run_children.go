@@ -741,6 +741,10 @@ func (s *Server) childRunTreeBudget(ctx context.Context, rt store.RunTrees, c *c
 	if st, reason, msg := s.probeTreeHolds(ctx, root, c.parent); st != 0 {
 		return runError(st, reason, msg)
 	}
+	// The first run's config is dropped when it ends: its budget is kept on the ledger for the tree's hold (holdTree).
+	if err := rt.SetRunTreeRootMax(ctx, root.ID, rootMax); err != nil {
+		return childRunUnreadable("the tree's token budget", err)
+	}
 	rem := int(min(rootMax-tokens, int64(math.MaxInt)))
 	c.ceiling.Limits.MaxRunModelTokens = tighterPositive(c.ceiling.Limits.MaxRunModelTokens, rem)
 	return nil

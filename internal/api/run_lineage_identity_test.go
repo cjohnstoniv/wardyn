@@ -47,6 +47,8 @@ func (*lineageStore) OrphanChildRuns(context.Context, int) ([]types.AgentRun, er
 func (*lineageStore) RunTreeLedger(context.Context, uuid.UUID) (int64, bool, error) {
 	return 0, false, nil
 }
+func (*lineageStore) SetRunTreeRootMax(context.Context, uuid.UUID, int64) error { return nil }
+func (*lineageStore) RunTreeRootMax(context.Context, uuid.UUID) (int64, error)  { return 0, nil }
 
 // actSubs is the sub of each act claim in token, outermost first, read without verifying it.
 func actSubs(t *testing.T, token string) []string {
@@ -219,3 +221,5 @@ func (*gatewayLineageStore) OrphanChildRuns(context.Context, int) ([]types.Agent
 func (*gatewayLineageStore) RunTreeLedger(context.Context, uuid.UUID) (int64, bool, error) {
 	return 0, false, nil
 }
+func (*gatewayLineageStore) SetRunTreeRootMax(context.Context, uuid.UUID, int64) error { return nil }
+func (*gatewayLineageStore) RunTreeRootMax(context.Context, uuid.UUID) (int64, error)  { return 0, nil }

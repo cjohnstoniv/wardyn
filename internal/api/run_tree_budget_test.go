@@ -201,15 +201,25 @@ func TestChildRunUnderRootBudgetGetsRemainder(t *testing.T) {
 			t.Errorf("%s: the dispatch's proxy config budget = %+v, want max_tokens %d", name, got, tc.want)
 		}
 	}
+	// The first run's budget is kept for the tree's hold, and not for a child that was refused.
+	if fake.keptRootMax != 1000 {
+		t.Errorf("the budget kept on the ledger = %d, want 1000", fake.keptRootMax)
+	}
+	fake.keptRootMax = 0
 	// A proxy that does not take a hold refuses the child, and leaves the ceiling as it was.
 	s.cfg.Runner = &holdRunner{fakeRunner: &fakeRunner{}, answer: func(string, *runner.ProxyNarrowing) (runner.ProxyNarrowState, error) {
 		return runner.ProxyNarrowState{}, nil
 	}}
 	cc := &childRunCreate{parent: parent}
 	wantChildRefusal(t, "no holds", s.childRunTreeBudget(context.Background(), fake, cc, pc), http.StatusConflict, reasonChildRunBudgetUnsupported)
-	if cc.ceiling.Limits.MaxRunModelTokens != 0 {
-		t.Errorf("a refused child's ceiling = %d, want it untouched", cc.ceiling.Limits.MaxRunModelTokens)
+	if cc.ceiling.Limits.MaxRunModelTokens != 0 || fake.keptRootMax != 0 {
+		t.Errorf("a refused child's ceiling = %d, kept budget = %d, want both untouched", cc.ceiling.Limits.MaxRunModelTokens, fake.keptRootMax)
 	}
+	// A budget that cannot be kept refuses the child: its hold would be lost when the first run ends.
+	s.cfg.Runner = &holdRunner{fakeRunner: &fakeRunner{}, answer: echoHold}
+	fake.rootMaxErr = errors.New("down")
+	wantChildRefusal(t, "a budget that cannot be kept", s.childRunTreeBudget(context.Background(), fake, &childRunCreate{parent: parent}, pc),
+		http.StatusServiceUnavailable, reasonChildRunParentUnreadable)
 }
 
 // treeHoldRig is a tree of runs on a real Postgres under a first run with a token budget.
@@ -525,6 +535,96 @@ func TestHoldTreeCountsTheFirstRunsOwnUsage(t *testing.T) {
 	}
 	r.srv.holdTree(context.Background(), child.ID)
 	r.wantHeld(t, "a ledger behind the first run's own usage", child, r.root)
+}
+
+// endFirstRun ends the rig's first run and drops its proxy config, as its end does.
+func (r *treeHoldRig) endFirstRun(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	if ok, err := r.pg.UpdateRunStateIf(ctx, r.root.ID, types.RunRunning, types.RunCompleted); err != nil || !ok {
+		t.Fatalf("end the first run: %v %v", ok, err)
+	}
+	if err := r.srv.dropRunProxyConfig(ctx, r.root.ID); err != nil {
+		t.Fatalf("drop the first run's proxy config: %v", err)
+	}
+}
+
+// A tree whose first run has ended still holds its live children once the tree's tokens are used: the budget kept on
+// the ledger stands in for the dropped config. The ended first run is not pushed to, and a child whose proxy does not
+// confirm is killed, as under a live first run.
+func TestHoldTreeHoldsChildrenOfAnEndedFirstRun(t *testing.T) {
+	r := newTreeHoldRig(t, 1000)
+	ctx := context.Background()
+	a, b := r.run(t, &r.root, true), r.run(t, &r.root, true)
+	if err := r.pg.SetRunTreeRootMax(ctx, r.root.ID, 1000); err != nil {
+		t.Fatal(err)
+	}
+	r.endFirstRun(t)
+	if _, err := r.srv.loadRunProxyConfig(ctx, r.root.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the ended first run's config read = %v, want ErrNotFound", err)
+	}
+	// Below the budget nothing is pushed.
+	r.spend(t, a, 999)
+	r.srv.holdTree(ctx, a.ID)
+	if len(r.rn.pushed) != 0 {
+		t.Fatalf("pushes below the budget = %v, want none", r.rn.pushed)
+	}
+	r.spend(t, a, 1)
+	r.srv.holdTree(ctx, a.ID)
+	r.wantHeld(t, "an ended first run's children", a, b)
+	if n := r.pushes(r.root.SandboxRef); n != 0 {
+		t.Errorf("the ended first run was pushed %d times, want none", n)
+	}
+
+	// A child whose proxy does not confirm is killed.
+	r = newTreeHoldRig(t, 1000)
+	silent, held := r.run(t, &r.root, true), r.run(t, &r.root, true)
+	if err := r.pg.SetRunTreeRootMax(ctx, r.root.ID, 1000); err != nil {
+		t.Fatal(err)
+	}
+	r.endFirstRun(t)
+	r.rn.answer = func(ref string, n *runner.ProxyNarrowing) (runner.ProxyNarrowState, error) {
+		if ref == silent.SandboxRef {
+			return runner.ProxyNarrowState{Holds: true}, nil
+		}
+		return echoHold(ref, n)
+	}
+	r.spend(t, held, 1000)
+	r.srv.holdTree(ctx, held.ID)
+	r.wantKilledUnconfirmed(t, "a child of an ended first run with no echo", silent)
+	r.wantHeld(t, "a child of an ended first run that echoes", held)
+}
+
+// An ended first run whose tree kept no budget (no row, or a row from usage alone) holds nothing, and a budget kept
+// by an earlier child is replaced by the first run's current one.
+func TestHoldTreeKeepsNoBudgetForAnEndedFirstRunWithNone(t *testing.T) {
+	r := newTreeHoldRig(t, 1000)
+	ctx := context.Background()
+	child := r.run(t, &r.root, true)
+	r.spend(t, child, 5000)
+	r.endFirstRun(t)
+	r.srv.holdTree(ctx, child.ID)
+	if got := r.state(t, child.ID); got != types.RunRunning || len(r.rn.pushed) != 0 {
+		t.Errorf("a tree with no kept budget: child %s, pushes %v; want RUNNING and none", got, r.rn.pushed)
+	}
+	if n, err := r.pg.RunTreeRootMax(ctx, r.root.ID); err != nil || n != 0 {
+		t.Errorf("the budget read from a row made by usage = %d, %v; want 0", n, err)
+	}
+	if err := r.pg.SetRunTreeRootMax(ctx, r.root.ID, 700); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.pg.SetRunTreeRootMax(ctx, r.root.ID, 900); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := r.pg.RunTreeRootMax(ctx, r.root.ID); err != nil || n != 900 {
+		t.Errorf("the budget kept twice = %d, %v; want the later, 900", n, err)
+	}
+	if tokens, _, err := r.pg.RunTreeLedger(ctx, r.root.ID); err != nil || tokens != 5000 {
+		t.Errorf("the ledger after keeping the budget = %d, %v; want its 5000 tokens left", tokens, err)
+	}
+	if err := r.pg.SetRunTreeRootMax(ctx, r.root.ID, 0); err == nil {
+		t.Error("keeping a budget of 0 was accepted")
+	}
 }
 
 // A runner that cannot narrow a proxy kills the run for that, and not for having no sandbox.

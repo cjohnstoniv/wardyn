@@ -174,6 +174,8 @@ func (s *childHandlerStore) OrphanChildRuns(context.Context, int) ([]types.Agent
 func (s *childHandlerStore) RunTreeLedger(context.Context, uuid.UUID) (int64, bool, error) {
 	return 0, false, nil
 }
+func (s *childHandlerStore) SetRunTreeRootMax(context.Context, uuid.UUID, int64) error { return nil }
+func (s *childHandlerStore) RunTreeRootMax(context.Context, uuid.UUID) (int64, error)  { return 0, nil }
 
 func (s *childHandlerStore) ListLaunchIntents(context.Context, string, int) ([]store.LaunchIntentRecord, error) {
 	return nil, nil

@@ -108,6 +108,8 @@ func (s *treeStore) OrphanChildRuns(_ context.Context, limit int) ([]types.Agent
 func (s *treeStore) RunTreeLedger(context.Context, uuid.UUID) (int64, bool, error) {
 	return 0, false, nil
 }
+func (s *treeStore) SetRunTreeRootMax(context.Context, uuid.UUID, int64) error { return nil }
+func (s *treeStore) RunTreeRootMax(context.Context, uuid.UUID) (int64, error)  { return 0, nil }
 
 var _ store.RunTrees = (*treeStore)(nil)
 
