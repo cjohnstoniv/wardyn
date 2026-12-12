@@ -397,10 +397,11 @@ func (s *Server) applyServiceIdentityUpdate(w http.ResponseWriter, r *http.Reque
 	}
 	// A suspended identity's live runs end now; a PATCH that suspends it again ends any a failure left. A
 	// hand-over to a new sponsor ends them the same way: no run started under the outgoing sponsor goes on
-	// under the incoming one.
-	if serviceRunsEnd(req, changed) {
-		if _, err := s.endServiceRuns(r, changed.After.Principal(), killReasonServiceSuspended); err != nil {
-			writeServerError(w, r, "end the service identity's runs", err)
+	// under the incoming one. The change is committed, and the same hand-over again moves nothing and ends
+	// nothing, so the 500 names the remedy an approval's does (serviceRunsNotEnded).
+	if reason, ends := serviceRunsEndReason(req, changed); ends {
+		if _, err := s.endServiceRuns(r, changed.After.Principal(), reason); err != nil {
+			writeServerError(w, r, serviceRunsNotEnded, err)
 			return
 		}
 	}
@@ -411,10 +412,17 @@ func (s *Server) applyServiceIdentityUpdate(w http.ResponseWriter, r *http.Reque
 	writeServiceIdentityAnswer(w, changed.After, control)
 }
 
-// serviceRunsEnd is whether a committed update ends the identity's live runs: it suspends the identity, or it
-// moved the sponsor (a PATCH that names the current sponsor moves nothing).
-func serviceRunsEnd(req updateServiceIdentityRequest, changed store.ServiceIdentityChanged) bool {
-	return (req.Suspended != nil && *req.Suspended) || changed.After.Sponsor != changed.Before.Sponsor
+// serviceRunsEndReason is the run.kill reason a committed update ends the identity's live runs with, and whether
+// it ends them: a suspend ends them as service_identity_suspended, also when it moves the sponsor too, and a move
+// of the sponsor alone as service_sponsor_changed. A PATCH that names the current sponsor moves nothing.
+func serviceRunsEndReason(req updateServiceIdentityRequest, changed store.ServiceIdentityChanged) (string, bool) {
+	switch {
+	case req.Suspended != nil && *req.Suspended:
+		return killReasonServiceSuspended, true
+	case changed.After.Sponsor != changed.Before.Sponsor:
+		return killReasonServiceSponsorChanged, true
+	}
+	return "", false
 }
 
 // serviceUpdateAuditData is service_identity.update's data without the state: the tokens revoked, and
@@ -527,10 +535,12 @@ func (s *Server) retireServiceIdentity(w http.ResponseWriter, r *http.Request, s
 	writeServiceIdentityAnswer(w, retired.After, control)
 }
 
-// The run.kill reasons of a service identity's runs ended by its suspension and by its sponsor's (a SCIM
+// The run.kill reasons of a service identity's runs ended by its suspension, by a hand-over to a new sponsor
+// (the reason a renewal of such a run is denied with, serviceRunRefusal) and by its sponsor's suspension (a SCIM
 // suspension). A retire's is queueCancelServiceRetired, the reason its waiting runs are cancelled with.
 const (
 	killReasonServiceSuspended       = "service_identity_suspended"
+	killReasonServiceSponsorChanged  = "service_sponsor_changed"
 	killReasonServiceSponsorInactive = "service_sponsor_inactive"
 )
 
@@ -558,20 +568,26 @@ func (s *Server) endServiceRuns(r *http.Request, principal, reason string) (left
 	return left, errors.Join(errs...)
 }
 
-// serviceRunsNotEnded is an approval's detail when the suspension or hand-over it applied could not end every live run.
+// serviceRunsNotEnded is an approval's detail, and the direct PATCH's 500, when the suspension or hand-over it
+// applied could not end every live run. A repeat of a hand-over moves nothing, so the remedy is a suspend.
 const serviceRunsNotEnded = "The change is applied, but Wardyn could not end every live run of the service identity. " +
 	"End them with PATCH /service-identities/{name} and suspended true."
 
 // approvedSuspendRunsData ends the live runs of a service identity whose suspension or hand-over an approval applied
-// (change). The approval has committed, so a failure cannot refuse it: the data, added to the approval's
-// service_identity.update row, says runs_end_failed and names the runs still live (none when they could
-// not be read), and the approval's answer says so. A PATCH with suspended true, or a DELETE, ends them.
-func (s *Server) approvedSuspendRunsData(r *http.Request, principal string, change uuid.UUID) map[string]any {
-	left, err := s.endServiceRuns(r, principal, killReasonServiceSuspended)
+// (change), each run.kill row naming reason (serviceRunsEndReason). The approval has committed, so a failure
+// cannot refuse it: the data, added to the approval's service_identity.update row, says runs_end_failed and names
+// the runs still live (none when they could not be read), and the approval's answer says so. A PATCH with
+// suspended true, or a DELETE, ends them.
+func (s *Server) approvedSuspendRunsData(r *http.Request, principal string, change uuid.UUID, reason string) map[string]any {
+	left, err := s.endServiceRuns(r, principal, reason)
 	if err == nil {
 		return nil
 	}
-	slog.WarnContext(r.Context(), "api: an approved suspension left service identity runs live; PATCH suspended true again to end them",
+	what := "an approved suspension"
+	if reason == killReasonServiceSponsorChanged {
+		what = "an approved sponsor hand-over"
+	}
+	slog.WarnContext(r.Context(), "api: "+what+" left service identity runs live; PATCH suspended true to end them",
 		slog.String("service", principal), slog.String("change_id", change.String()), slog.Any("err", err))
 	ids := make([]string, 0, len(left))
 	for _, id := range left {

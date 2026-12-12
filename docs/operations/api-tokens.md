@@ -460,12 +460,12 @@ A service identity is automation that runs under its own name. It is not a perso
 | Event | Effect |
 |---|---|
 | The sponsor changes | Every live token of the identity is revoked in the same transaction. |
-| The sponsor changes (runs) | Its live runs end, as after a suspend. A run that started under the old sponsor gets no new gateway or run identity token. |
+| The sponsor changes (runs) | Its live runs end, as after a suspend (`run.kill` reason `service_sponsor_changed`). A run started under the old sponsor gets no new gateway or run identity token, suspended or not. If a run cannot be ended, the `PATCH` answers `500` and keeps the change; repeating it ends nothing, so end them with `suspended` true. |
 | The sponsor changes (inbound federation) | Its [trusts](inbound-federation.md) are deleted with the tokens exchanged under them. |
 | The sponsor's sessions are revoked in full | Their sponsored tokens are marked revoked and stop at once, except that an inbound token still calls a UI-sandbox port for up to 30 seconds. Exchanges under the identity's [trusts](inbound-federation.md) stop too, as they do after a revoke of everyone's sessions, until the sponsor confirms each trust again. |
 | The sponsor is suspended through SCIM | State `sponsor_inactive`; tokens refused; its live runs end with the sponsor's. |
 | The sponsor's sign-in identity is unbound | Refused `409` `identity_principal_in_use` while they sponsor an identity or hold a pending invitation. |
-| An admin suspends it | Tokens refused; its live and waiting runs end. |
+| An admin suspends it | Tokens refused; its live and waiting runs end, and a run whose kill failed gets no new gateway or run identity token. |
 | An admin retires it | Tokens revoked, its live runs ended and its stored credentials erased (`credential.erase`); the name stays taken. |
 | An admin retires it (inbound federation) | Its trusts are deleted with the tokens exchanged under them. |
 | The sponsor's access narrows (cap on) | The service is narrowed from its next request: launch, preview, queued start. A revive meets the sponsor's current denied hosts, placements, components and model providers, allowed macOS bases and required image signers. A running run keeps its policy. |

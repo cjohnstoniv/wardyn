@@ -943,7 +943,8 @@ func (s *Server) handleAdminProxyWindow(w http.ResponseWriter, r *http.Request) 
 }
 
 // reviveMintIdentity mints the revived run's new identity. A service run's sponsor is read from the identity's
-// row; a run that started under an earlier sponsor is refused (liveRunSponsor).
+// row; a run of a retired or suspended identity, or one that started under an earlier sponsor, is refused
+// (liveRunSponsor).
 func (s *Server) reviveMintIdentity(ctx context.Context, run types.AgentRun) (identity.RunIdentity, *reviveError) {
 	sponsor, err := s.liveRunSponsor(ctx, run)
 	if _, msg, refused := serviceRunRefusal(err); refused {
