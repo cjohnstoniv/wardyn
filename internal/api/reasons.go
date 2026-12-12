@@ -533,6 +533,9 @@ const (
 	reasonServiceIdentityUserTypeUnknown         = "service_identity_user_type_unknown"         // the user type does not exist on this deployment
 	reasonServiceIdentityPatchEmpty              = "service_identity_patch_empty"               // PATCH named none of description, sponsor or suspended
 	reasonServiceIdentityPrewrappedPrefixInvalid = "service_identity_prewrapped_prefix_invalid" // the PATCH's prewrapped_prefix is not a namespace prefix grant
+	reasonIdentityControlMintTier                = "identity_control_mint_tier"                 // 403: only a security operator sponsoring an identity controller may mint its token
+	reasonIdentityControlInbound                 = "identity_control_inbound"                   // 422: an identity controller holds no inbound token
+	reasonInboundTrustControllerIdentity         = "inbound_trust_controller_identity"          // 422: an identity controller holds no inbound trust
 	reasonNeedsSSO                               = "needs_sso"                                  // service identities need SSO: local mode has no sponsor to bind
 
 	// /api/v1/access (role-mapping admin).

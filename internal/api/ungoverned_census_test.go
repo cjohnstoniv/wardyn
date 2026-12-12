@@ -167,6 +167,7 @@ var ungovernedCallerCensus = map[string]struct {
 	"run_image_pin.go:conventionImageAdmission":                {1, "authz-only: the convention image check under scope all skips an operator, as create does, and admits no run policy"},
 	"run_revive_image.go:reviveImageAdmission":                 {1, "V: image admission re-asked at revive by the owner's authority; the boundary floor check runs at revive"},
 	"run_revive_image.go:reviveContainersAdmission":            {1, "V: each extra container's image admission re-asked at revive by the owner's authority, as reviveImageAdmission; the boundary floor check runs at revive"},
+	"service_identities.go:handleMintServiceToken":             {1, "authz-only: whether the sponsor may mint an identity controller's token"},
 	"setup.go:handleSetupStatus":                               {3, "authz-only: setup rows"},
 	"setup_checks_kek.go:kekLocalRows":                         {1, "authz-only: setup rows"},
 	"setup_checks_kek.go:kekWrapQuantum":                       {1, "authz-only: setup rows"},

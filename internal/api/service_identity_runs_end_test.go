@@ -448,11 +448,11 @@ func (q *svcEndTx) QueryRow(context.Context, string, ...any) pgx.Row { return sv
 
 type svcEndRow struct{ si types.ServiceIdentity }
 
-// Scan fills the thirteen columns scanServiceIdentity reads, in its order.
+// Scan fills the fourteen columns scanServiceIdentity reads, in its order.
 func (r svcEndRow) Scan(dest ...any) error {
 	si := r.si
 	vals := []any{si.Name, si.Description, si.Sponsor, si.SponsorSince, si.UserType, si.SponsorCap, si.CreatedBy, si.CreatedAt,
-		si.SuspendedAt, si.SuspendedBy, si.RetiredAt, si.RetiredBy, si.PrewrappedPrefix}
+		si.SuspendedAt, si.SuspendedBy, si.RetiredAt, si.RetiredBy, si.PrewrappedPrefix, si.Controller}
 	if len(dest) != len(vals) {
 		return errSCIMCovBoom
 	}

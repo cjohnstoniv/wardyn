@@ -47,9 +47,11 @@ type verifiedAPIToken struct {
 //
 // inbound names the surface. The API passes false and refuses an inbound token before any other check, so
 // one can never act on a console route; the app gateway passes true and takes nothing else, so no API, CLI,
-// admin or portal credential ever calls a port. A bearer without apiTokenPrefix is refused on both.
+// admin or portal credential ever calls a port. A bearer with neither apiTokenPrefix nor controllerTokenPrefix is
+// refused on both, and so is one whose prefix disagrees with its owner: controllerTokenPrefix belongs to an identity
+// controller's tokens alone, and an identity controller holds no other.
 func (s *Server) verifyAPIToken(w http.ResponseWriter, r *http.Request, raw string, inbound bool) (verifiedAPIToken, *http.Request, tokenVerdict) {
-	if !strings.HasPrefix(raw, apiTokenPrefix) || s.cfg.Store == nil {
+	if !(strings.HasPrefix(raw, apiTokenPrefix) || strings.HasPrefix(raw, controllerTokenPrefix)) || s.cfg.Store == nil {
 		return verifiedAPIToken{}, r, tokenRefused
 	}
 	t, err := s.cfg.Store.GetAPITokenByRaw(r.Context(), raw)
@@ -121,6 +123,11 @@ func (s *Server) verifyAPIToken(w http.ResponseWriter, r *http.Request, raw stri
 			s.answerStaleRoleStamp(w, r, t)
 			return verifiedAPIToken{}, r, tokenAnswered
 		}
+	}
+	// A token's prefix says whether its owner is an identity controller, and a mismatch either way is an unknown token:
+	// an older replica never serves a controller's wdk_ token, and a newer one never serves a controller's wdn_ one.
+	if strings.HasPrefix(raw, controllerTokenPrefix) != (v.service != nil && v.service.Controller) {
+		return verifiedAPIToken{}, r, tokenRefused
 	}
 	// Best effort by contract (see Store.TouchAPIToken): a failed touch must
 	// never fail an otherwise-valid request. "Last used" is an operator

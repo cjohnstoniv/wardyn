@@ -433,8 +433,12 @@ func TestPG_WorkloadBinding_RefusesAnInactiveSponsor(t *testing.T) {
 // run.create row a launch with the service's token writes, apart from `via` (which neither carries here).
 func TestPG_Workload_BindingLaunchMatchesTokenLaunch(t *testing.T) {
 	e := newSvcEnv(t)
-	si := e.mustCreate(t, svcName, svcSponsor)
+	e.mustCreate(t, svcName, svcSponsor)
 	tok := e.mustMint(t, e.sponsor, svcName)
+	si, err := e.h.srv.serviceRecord(context.Background(), svcName) // after the mint, which ages sponsor_since
+	if err != nil {
+		t.Fatal(err)
+	}
 	pol := e.plainPolicy(t, "wl-pol")
 	tokenRun := launchedRun(t, decodeApply(t, e.as(t, tok.Token, http.MethodPut, "/api/v1/workloads/web-a", workloadBody(pol, "t", "")), http.StatusCreated))
 
@@ -926,6 +930,64 @@ func TestPG_Workload_AdminRestartChecksTheSponsorSinceTheSpec(t *testing.T) {
 	res := decodeApply(t, doSSO(t, e.h.srv, http.MethodPost, path, e.super, ""), http.StatusOK)
 	if res.Launch.State != client.WorkloadRefused || res.Launch.Reason != reasonServiceIdentityInactive {
 		t.Fatalf("restart after the sponsor's access was revoked = %+v, want refused %s", res.Launch, reasonServiceIdentityInactive)
+	}
+}
+
+// suspendBeforeInsert runs hook once, just before a run row is inserted: the moment after a launch's
+// liveness check has passed and before the insert's transaction begins.
+type suspendBeforeInsert struct {
+	store.PG
+	hook func()
+	done *atomic.Bool
+}
+
+func (s suspendBeforeInsert) fire() {
+	if s.done.CompareAndSwap(false, true) {
+		s.hook()
+	}
+}
+
+func (s suspendBeforeInsert) CreateRun(ctx context.Context, r types.AgentRun) (types.AgentRun, error) {
+	s.fire()
+	return s.PG.CreateRun(ctx, r)
+}
+
+func (s suspendBeforeInsert) CreateRunUnderCap(ctx context.Context, r types.AgentRun, limit int) (types.AgentRun, error) {
+	s.fire()
+	return s.PG.CreateRunUnderCap(ctx, r, limit)
+}
+
+// TestPG_Workload_LaunchRacingASuspendInsertsNoRun: a restart that launches as a service identity, whose
+// liveness check passed before a security admin suspended the identity, has its run insert refused, so the
+// suspension leaves no run it did not end. The suspension lands between the check and the insert.
+func TestPG_Workload_LaunchRacingASuspendInsertsNoRun(t *testing.T) {
+	e := newSvcEnv(t)
+	e.mustCreate(t, svcName, svcSponsor)
+	tok := e.mustMint(t, e.sponsor, svcName)
+	pol := e.plainPolicy(t, "wl-pol")
+	launchedRun(t, decodeApply(t, e.as(t, tok.Token, http.MethodPut, "/api/v1/workloads/web", workloadBody(pol, "t", "")), http.StatusCreated))
+	runs := func() int {
+		t.Helper()
+		var n int
+		if err := e.pool.QueryRow(context.Background(), `SELECT count(*) FROM agent_runs WHERE created_by = $1`, svcPrin).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := runs(); n != 1 {
+		t.Fatalf("runs of %s after the apply = %d, want 1", svcPrin, n)
+	}
+	e.h.srv.cfg.Store = suspendBeforeInsert{PG: e.st, done: new(atomic.Bool), hook: func() {
+		if w := doSSO(t, e.h.srv, http.MethodPatch, "/api/v1/service-identities/"+svcName, e.sec, `{"suspended":true}`); w.Code != http.StatusOK {
+			t.Errorf("suspend: %d %s, want 200", w.Code, w.Body.String())
+		}
+	}}
+	res := decodeApply(t, doSSO(t, e.h.srv, http.MethodPost, "/api/v1/workloads/web/restart?owner="+svcPrin, e.super, ""), http.StatusOK)
+	if res.Launch.State == client.WorkloadLaunched {
+		t.Fatalf("a launch whose insert met the suspension = %+v, want it refused", res.Launch)
+	}
+	if n := runs(); n != 1 {
+		t.Fatalf("runs of %s after the raced launch = %d, want 1 (the insert refused)", svcPrin, n)
 	}
 }
 

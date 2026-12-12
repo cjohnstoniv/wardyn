@@ -498,6 +498,9 @@ func (s *Server) confirmNewTrust(r *http.Request, q store.Querier, t *types.Inbo
 	return nil
 }
 
+// inboundTrustControllerMsg is the 422 sentence for a trust on an identity controller.
+const inboundTrustControllerMsg = "An identity controller holds no inbound trust"
+
 // writeInboundTrustCreateError answers a store create's refusal, shared by the direct create and the hold's dry
 // run, and reports whether it wrote one.
 func writeInboundTrustCreateError(w http.ResponseWriter, r *http.Request, err error) bool {
@@ -512,6 +515,8 @@ func writeInboundTrustCreateError(w http.ResponseWriter, r *http.Request, err er
 		writeErrorReason(w, http.StatusConflict, reasonInboundTrustExists, "a trust with that name, or with that issuer, audience and subject, exists")
 	case errors.Is(err, store.ErrInboundTrustAudienceReserved):
 		writeErrorReason(w, http.StatusBadRequest, reasonInboundTrustReserved, "audience: a live portal's client id or audience")
+	case errors.Is(err, store.ErrInboundTrustControllerIdentity):
+		writeErrorReason(w, http.StatusUnprocessableEntity, reasonInboundTrustControllerIdentity, inboundTrustControllerMsg)
 	default:
 		writeServerError(w, r, "create inbound trust", err)
 	}

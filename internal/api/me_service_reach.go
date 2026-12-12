@@ -44,6 +44,11 @@ func (s *Server) meServiceReach(r *http.Request) (meServiceReach, error) {
 	name, sponsor, _ := serviceIdentityFromContext(r.Context())
 	reach := meServiceReach{Name: name, Sponsor: sponsor, TokenExpiresAt: serviceTokenExpiryFromContext(r.Context()),
 		Routes: slices.Sorted(maps.Keys(serviceAllowed)), Presets: []meReachPreset{}, Workspaces: []meReachWorkspace{}}
+	// An identity controller reaches three routes and launches nothing, so it reads no identity, preset or workspace.
+	if serviceControllerFromContext(r.Context()) {
+		reach.Routes = slices.Sorted(maps.Keys(controllerAllowed))
+		return reach, nil
+	}
 	if ss, ok := s.cfg.Store.(store.ServiceIdentityStore); ok {
 		si, err := ss.GetServiceIdentity(r.Context(), name)
 		if err != nil {

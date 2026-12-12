@@ -30,11 +30,14 @@ type serviceIdentityDiffView struct {
 	SponsorCap  bool   `json:"sponsor_cap"`
 	// PrewrappedPrefix is the bound value: "" once the sponsor has changed since it was set.
 	PrewrappedPrefix string `json:"prewrapped_prefix,omitempty"`
+	// Controller shows a held create of an identity controller. It is on this view only, never on serviceIdentityBase,
+	// so the base hash of every identity stays what it was.
+	Controller bool `json:"controller,omitempty"`
 }
 
 func serviceIdentityViewOf(si types.ServiceIdentity) *serviceIdentityDiffView {
 	return &serviceIdentityDiffView{Name: si.Name, Description: si.Description, Sponsor: si.Sponsor,
-		UserType: si.UserType, Suspended: si.SuspendedAt != nil, SponsorCap: si.SponsorCap, PrewrappedPrefix: si.PrewrappedPrefix}
+		UserType: si.UserType, Suspended: si.SuspendedAt != nil, SponsorCap: si.SponsorCap, PrewrappedPrefix: si.PrewrappedPrefix, Controller: si.Controller}
 }
 
 // serviceIdentityBase is the state a held sponsor change is reviewed against: the identity's creation
@@ -86,7 +89,7 @@ func (s *Server) holdServiceIdentityCreate(w http.ResponseWriter, r *http.Reques
 	after := serviceIdentityViewOf(si)
 	s.proposeGovernanceChange(w, r, govProposal{
 		kind: govKindServiceIdentity, op: "create", key: si.Name,
-		payload: serviceIdentityRequest{Name: si.Name, Description: si.Description, Sponsor: si.Sponsor, UserType: si.UserType, SponsorCap: si.SponsorCap},
+		payload: serviceIdentityRequest{Name: si.Name, Description: si.Description, Sponsor: si.Sponsor, UserType: si.UserType, SponsorCap: si.SponsorCap, Controller: si.Controller},
 		after:   after, changed: changedPaths(nil, after), baseState: serviceIdentityAbsent{Name: si.Name, Absent: true},
 	})
 }
@@ -138,12 +141,15 @@ func applyServiceIdentityChange(s *Server, r *http.Request, q store.Querier, ch 
 			return govApplied{}, writeRefusal(http.StatusBadRequest, reasonInvalidRequestBody, "invalid service identity: %v", err)
 		}
 		created, err := store.CreateServiceIdentityQ(ctx, q, types.ServiceIdentity{Name: req.Name, Description: req.Description,
-			Sponsor: req.Sponsor, UserType: req.UserType, SponsorCap: req.SponsorCap, CreatedBy: ch.ProposedBy})
+			Sponsor: req.Sponsor, UserType: req.UserType, SponsorCap: req.SponsorCap, Controller: req.Controller, CreatedBy: ch.ProposedBy})
 		if err != nil {
 			return govApplied{}, stale(err)
 		}
-		return govApplied{action: "service_identity.create", target: created.Principal(),
-			data: map[string]any{"sponsor": created.Sponsor, "user_type": created.UserType, "sponsor_cap": created.SponsorCap}}, nil
+		data := map[string]any{"sponsor": created.Sponsor, "user_type": created.UserType, "sponsor_cap": created.SponsorCap}
+		if created.Controller {
+			data["controller"] = true
+		}
+		return govApplied{action: "service_identity.create", target: created.Principal(), data: data}, nil
 	}
 	var req updateServiceIdentityRequest
 	if err := decodeHeldPayload(ch.Payload, &req); err != nil {
