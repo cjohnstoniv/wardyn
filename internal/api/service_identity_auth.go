@@ -290,8 +290,7 @@ var errServiceHandedOver = errors.New("the service identity has a new sponsor si
 // run's author while they still sponsor the identity, else its sponsor (serviceRunSponsor); the creator itself for
 // a person. It refuses a service run whose identity is retired (errServiceRetired) or suspended
 // (errServiceSuspended), as the gateway identity mint does (gatewayMintPerson), and one created before the
-// identity's current sponsor_since (errServiceHandedOver), the test a lease renewal and a resume make
-// (runStillSponsored). A suspend or a hand-over ends the identity's runs; this holds a mint that lands before
+// identity's current sponsor_since (errServiceHandedOver), the test a resume makes too (runStillSponsored). A suspend or a hand-over ends the identity's runs; this holds a mint that lands before
 // the kill does, so no run started before a hand-over gets a token under the new sponsor, suspended or not.
 // The sponsor it returns is the one the last standing read confirmed, and the refusal is judged on the identity
 // that read came from.

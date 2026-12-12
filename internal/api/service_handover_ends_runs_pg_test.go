@@ -194,6 +194,8 @@ func TestPG_MintsKeepARunStartedBeforeAPromotion(t *testing.T) {
 	e := newSvcEnv(t)
 	e.mustCreate(t, svcName, svcSponsor)
 	run, runToken := e.serviceRunRunning(t, e.mustMint(t, e.sponsor, svcName))
+	// The rig's own pool holds sessions with no release label, which the co-sponsor peer guard reads as too old.
+	e.h.srv.cfg.Store = overPG(apiRunsPeers{PG: e.st, sessions: []store.DBClientSession{peerSession("wardynd/0.12.0-rc.1/wardyn-0-aaaa1111")}})
 	if w := doSSO(t, e.h.srv, http.MethodPost, "/api/v1/service-identities/"+svcName+"/sponsors", e.sec, `{"sponsor":"`+svcSponsor2+`"}`); w.Code != http.StatusCreated {
 		t.Fatalf("add the co-sponsor = %d %s, want 201", w.Code, w.Body.String())
 	}
