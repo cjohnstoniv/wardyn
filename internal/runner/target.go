@@ -6,6 +6,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 
@@ -113,4 +114,13 @@ func ExecLessOf(resolved map[types.ConfinementClass]string) []types.ConfinementC
 	}
 	slices.Sort(out)
 	return out
+}
+
+// FreezeOf is the freeze map a target advertises: class's verified freeze when its substrate can freeze at all
+// (runner.Freezer), else none.
+func FreezeOf(substrate any, verified map[types.ConfinementClass]bool) map[types.ConfinementClass]bool {
+	if _, ok := substrate.(Freezer); !ok {
+		return nil
+	}
+	return maps.Clone(verified)
 }
