@@ -77,6 +77,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
+- **Two promotions of one recorded run racing near the requirements cap no longer clear the promoted marker.** The host merge and the marker now land in one guarded update, so a request that loses the race to the cap changes nothing instead of restoring the marker it had read as unset (#4646).
 - **Teams notifications: a token answer whose body ended after the caller's deadline is now a retryable timeout, not a malformed answer.**
 - **Handing a service identity to a new sponsor now ends its running runs, as a suspend does.** Before, a run started under the old sponsor kept getting gateway and identity tokens under the new one. A run that started before the hand-over is also refused those tokens, and so is any run of a suspended service identity.
 - The inbound rate limit no longer resets for every run and caller once it tracks more than 1024 of either. Past that it drops only those whose limit has refilled, so one that has used its limit up stays limited. If more than 1024 are spent at once, it drops the one closest to refilled.

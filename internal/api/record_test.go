@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -143,6 +144,44 @@ func (s *recordStore) MergeWorkspaceRequirements(_ context.Context, _ uuid.UUID,
 		s.ws.Requirements[k] = v
 	}
 	return s.ws, nil
+}
+
+// PromoteWorkspaceEgress mirrors the store's one guarded statement (store.RecordPromoter): the requirements merge
+// and the entry's egress_promoted marker land together, only while the entry is still `recorded` for runID and the
+// merge stays within the 256-key cap. A miss changes nothing.
+func (s *recordStore) PromoteWorkspaceEgress(_ context.Context, _ uuid.UUID, task string, runID uuid.UUID, add map[string]types.WorkspaceRequirement) (types.Workspace, bool, error) {
+	cur := s.saved
+	if cur == nil {
+		cur = s.ws.RecordResults
+	}
+	m := map[string]RecordTaskResult{}
+	_ = json.Unmarshal(cur, &m)
+	entry, ok := m[task]
+	if !ok || entry.Status != recordStatusRecorded || entry.RunID != runID {
+		ws := s.ws
+		ws.RecordResults = cur
+		return ws, false, nil
+	}
+	if s.mergeErr != nil {
+		return types.Workspace{}, false, s.mergeErr
+	}
+	reqs := map[string]types.WorkspaceRequirement{}
+	for k, v := range s.ws.Requirements {
+		reqs[k] = v
+	}
+	for k, v := range add {
+		reqs[k] = v
+	}
+	if len(reqs) > 256 {
+		return types.Workspace{}, false, store.ErrConflict
+	}
+	s.ws.Requirements = reqs
+	entry.EgressPromoted = true
+	m[task] = entry
+	s.saved = mustJSON(m)
+	ws := s.ws
+	ws.RecordResults = s.saved
+	return ws, true, nil
 }
 
 // SetWorkspaceRequirements mirrors the real handler's FULL-REPLACEMENT PUT
@@ -790,8 +829,50 @@ func TestPromoteRecordEgress_MergeFailureDoesNotLeaveMarkerSet(t *testing.T) {
 	if len(fake.ws.Requirements) != 0 {
 		t.Errorf("requirements = %v, want untouched — the merge never applied", fake.ws.Requirements)
 	}
-	if res := fake.savedResult(t, "build"); res.EgressPromoted {
+	cur, _ := fake.GetWorkspace(context.Background(), wsID)
+	if res := recordResultsMap(cur)["build"]; res.EgressPromoted {
 		t.Error("egress_promoted marker must NOT be left set when the widening it claims never landed")
+	}
+}
+
+// TestPromoteRecordEgress_LosingPromotionKeepsWinnersMarker is the interleaving of two promotions from one
+// recording near the requirements cap: both read the row while the marker is still false, the first lands its
+// host (taking the last free slot), the second hits the cap. The loser must answer 422 and leave the marker the
+// winner set, not restore the false it read.
+func TestPromoteRecordEgress_LosingPromotionKeepsWinnersMarker(t *testing.T) {
+	runID, wsID := uuid.New(), uuid.New()
+	obs := recordmode.Observations{Domains: []recordmode.DomainObservation{
+		{Host: "a.example.com", AllowCount: 1},
+		{Host: "b.example.com", AllowCount: 1},
+	}}
+	filler := map[string]types.WorkspaceRequirement{}
+	for i := 0; i < 255; i++ {
+		filler["egress:filler-"+strconv.Itoa(i)+".example.org"] = types.WorkspaceRequirement{Level: "required", Provenance: "operator_set"}
+	}
+	row := types.Workspace{
+		ID:           wsID,
+		Sources:      []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeLocalDir, Path: "/w", Target: "/home/agent/work"}},
+		Status:       types.WorkspaceScanned,
+		Requirements: filler,
+		RecordResults: mustJSON(map[string]RecordTaskResult{
+			"build": {RunID: runID, Mode: "auto", Status: recordStatusRecorded, Observations: &obs},
+		})}
+	fake := &recordStore{importStateFake: importStateFake{ws: row}}
+	// Every request reads the same pre-promotion row, as two requests in flight together do.
+	srv := newTestSrv(t, &staleReadStore{recordStore: fake, staleWS: row})
+	url := "/api/v1/workspaces/" + wsID.String() + "/record/build/promote-egress"
+
+	if w := do(t, srv, http.MethodPost, url, adminToken, `{"hosts":["a.example.com"]}`); w.Code != http.StatusOK {
+		t.Fatalf("winner: code = %d, want 200; body=%s", w.Code, w.Body.String())
+	}
+	if w := do(t, srv, http.MethodPost, url, adminToken, `{"hosts":["b.example.com"]}`); w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("loser: code = %d, want 422 at the cap; body=%s", w.Code, w.Body.String())
+	}
+	if !fake.savedResult(t, "build").EgressPromoted {
+		t.Error("the losing promotion cleared the winner's egress_promoted marker")
+	}
+	if _, ok := fake.ws.Requirements["egress:a.example.com"]; !ok || len(fake.ws.Requirements) != 256 {
+		t.Errorf("requirements = %d keys (a.example.com present: %v), want the winner's host and nothing else added", len(fake.ws.Requirements), ok)
 	}
 }
 

@@ -811,47 +811,71 @@ func (s *Server) handlePromoteRecordEgress(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// The record-entry CAS runs FIRST; only once it succeeds is the requirements widening below applied
-	// (MergeWorkspaceRequirements, not the ApprovedEgress lane). A CAS miss (the recording changed concurrently) must leave
-	// egress untouched, not widen-then-409. Guarded on `recorded`: if a re-record superseded this capture between the operator's
-	// read and the click, the marker and response must not resurrect the stale entry.
-	// OR'd with the PRIOR value, not overwritten: a click whose wantHosts are all already in `existing` (everything deduped,
-	// promoted empty) must not un-set a genuine earlier promotion. EgressPromoted means "this session HAS ever promoted something
-	// real", not "this click did".
-	priorPromoted := res.EgressPromoted
-	res.EgressPromoted = priorPromoted || len(promoted) > 0
-	updated, applied, perr := s.putRecordResult(r.Context(), id, taskKey, res, recordStatusRecorded, res.RunID)
-	if perr != nil {
-		writeServerError(w, r, "persist promotion marker", perr)
-		return
-	}
-	if !applied {
-		writeErrorReason(w, http.StatusConflict, reasonRecordPromoteConflict, "recording changed concurrently (re-record in progress?) — reload and retry")
-		return
-	}
-
-	if len(promoted) > 0 {
-		wsAfter, serr := s.cfg.Store.MergeWorkspaceRequirements(r.Context(), id, add)
-		if serr != nil {
-			// The CAS above already committed EgressPromoted=true,
-			// but the widening it claims did NOT land — compensate by writing
-			// the marker back to its pre-click value (best-effort; the CAS
-			// gate against a concurrent re-record already happened above, so
-			// this second write only ever restores what was already there).
-			res.EgressPromoted = priorPromoted
-			if _, _, cerr := s.putRecordResult(r.Context(), id, taskKey, res, recordStatusRecorded, res.RunID); cerr != nil {
-				slog.ErrorContext(r.Context(), "wardynd: promote-egress marker left set after a failed requirements merge",
-					slog.String("workspace_id", id.String()), slog.Any("err", cerr))
-			}
-			if errors.Is(serr, store.ErrConflict) {
-				writeErrorReason(w, http.StatusUnprocessableEntity, reasonRecordPromoteCapReached, "promotion would exceed the requirements cap (max 256) — prune the contract first")
-				return
-			}
-			writeServerError(w, r, "merge requirements", serr)
+	var updated types.Workspace
+	if atomic, ok := s.cfg.Store.(store.RecordPromoter); ok && len(promoted) > 0 {
+		// One guarded statement writes the requirements AND the marker, so a losing request changes nothing and can
+		// never clear a marker the winner set (the two-write path below restores the stale false it read).
+		wsAfter, applied, perr := atomic.PromoteWorkspaceEgress(r.Context(), id, taskKey, res.RunID, add)
+		if errors.Is(perr, store.ErrConflict) {
+			writeErrorReason(w, http.StatusUnprocessableEntity, reasonRecordPromoteCapReached, "promotion would exceed the requirements cap (max 256) — prune the contract first")
 			return
 		}
-		updated.Requirements = wsAfter.Requirements
-		updated.EffectiveRequirements = wsAfter.EffectiveRequirements
+		if perr != nil {
+			writeServerError(w, r, "promote egress", perr)
+			return
+		}
+		if !applied {
+			writeErrorReason(w, http.StatusConflict, reasonRecordPromoteConflict, "recording changed concurrently (re-record in progress?) — reload and retry")
+			return
+		}
+		updated = wsAfter
+	} else {
+		// The record-entry CAS runs FIRST; only once it succeeds is the requirements widening below applied
+		// (MergeWorkspaceRequirements, not the ApprovedEgress lane). A CAS miss (the recording changed concurrently) must leave
+		// egress untouched, not widen-then-409. Guarded on `recorded`: if a re-record superseded this capture between the operator's
+		// read and the click, the marker and response must not resurrect the stale entry.
+		// OR'd with the PRIOR value, not overwritten: a click whose wantHosts are all already in `existing` (everything deduped,
+		// promoted empty) must not un-set a genuine earlier promotion. EgressPromoted means "this session HAS ever promoted something
+		// real", not "this click did".
+		priorPromoted := res.EgressPromoted
+		res.EgressPromoted = priorPromoted || len(promoted) > 0
+		var applied bool
+		var perr error
+		updated, applied, perr = s.putRecordResult(r.Context(), id, taskKey, res, recordStatusRecorded, res.RunID)
+		if perr != nil {
+			writeServerError(w, r, "persist promotion marker", perr)
+			return
+		}
+		if !applied {
+			writeErrorReason(w, http.StatusConflict, reasonRecordPromoteConflict, "recording changed concurrently (re-record in progress?) — reload and retry")
+			return
+		}
+
+		if len(promoted) > 0 {
+			wsAfter, serr := s.cfg.Store.MergeWorkspaceRequirements(r.Context(), id, add)
+			if serr != nil {
+				// The CAS above already committed EgressPromoted=true,
+				// but the widening it claims did NOT land — compensate by writing
+				// the marker back to its pre-click value (best-effort; the CAS
+				// gate against a concurrent re-record already happened above, so
+				// this second write only ever restores what was already there).
+				res.EgressPromoted = priorPromoted
+				if _, _, cerr := s.putRecordResult(r.Context(), id, taskKey, res, recordStatusRecorded, res.RunID); cerr != nil {
+					slog.ErrorContext(r.Context(), "wardynd: promote-egress marker left set after a failed requirements merge",
+						slog.String("workspace_id", id.String()), slog.Any("err", cerr))
+				}
+				if errors.Is(serr, store.ErrConflict) {
+					writeErrorReason(w, http.StatusUnprocessableEntity, reasonRecordPromoteCapReached, "promotion would exceed the requirements cap (max 256) — prune the contract first")
+					return
+				}
+				writeServerError(w, r, "merge requirements", serr)
+				return
+			}
+			updated.Requirements = wsAfter.Requirements
+			updated.EffectiveRequirements = wsAfter.EffectiveRequirements
+		}
+	}
+	if len(promoted) > 0 {
 		auditData := map[string]any{"domains": promoted, "source": "record:" + taskKey}
 		if len(skipped) > 0 {
 			auditData["skipped"] = skipped

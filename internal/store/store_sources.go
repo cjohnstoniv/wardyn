@@ -634,6 +634,60 @@ func (s PG) MergeWorkspaceRequirements(ctx context.Context, id uuid.UUID, add ma
 	return s.hydrated(ctx, ws)
 }
 
+// RecordPromoter lands a recorded run's promoted egress hosts and the run's EgressPromoted marker in ONE
+// guarded statement, so two promotions racing from the same recording never leave the marker out of step with the
+// requirements that landed. A capability interface for the reason Pager gives.
+type RecordPromoter interface {
+	// PromoteWorkspaceEgress merges add into the requirements overlay (the cap MergeWorkspaceRequirements enforces)
+	// and sets egress_promoted on the task's entry, only while that entry is still `recorded` for runID. It returns
+	// applied=false (no error) when the entry changed, and ErrConflict when the merge would pass the cap.
+	PromoteWorkspaceEgress(ctx context.Context, id uuid.UUID, taskKey string, runID uuid.UUID, add map[string]types.WorkspaceRequirement) (types.Workspace, bool, error)
+}
+
+var _ RecordPromoter = PG{}
+
+// PromoteWorkspaceEgress is RecordPromoter.PromoteWorkspaceEgress. The marker is set in place (jsonb_set), never
+// rewritten from a copy read earlier, so the statement is the only writer a losing request has and it writes nothing.
+func (s PG) PromoteWorkspaceEgress(ctx context.Context, id uuid.UUID, taskKey string, runID uuid.UUID, add map[string]types.WorkspaceRequirement) (types.Workspace, bool, error) {
+	patch, err := json.Marshal(add)
+	if err != nil {
+		return types.Workspace{}, false, fmt.Errorf("store: marshal requirements patch: %w", err)
+	}
+	const guard = `record_results -> ($2::text) ->> 'status' = 'recorded' AND record_results -> ($2::text) ->> 'run_id' = $3::text`
+	ws, err := scanWorkspace(s.Pool.QueryRow(ctx, `
+		UPDATE workspaces
+		SET requirements = COALESCE(requirements, '{}'::jsonb) || $4::jsonb,
+			record_results = jsonb_set(record_results, ARRAY[$2::text, 'egress_promoted'], 'true'::jsonb),
+			updated_at = now()
+		WHERE id = $1 AND `+guard+`
+		  AND (SELECT count(*) FROM jsonb_object_keys(COALESCE(requirements, '{}'::jsonb) || $4::jsonb)) <= 256
+		RETURNING `+wsReadCols, id, taskKey, runID.String(), patch))
+	if errors.Is(err, ErrNotFound) {
+		// A miss is the entry having changed, the cap, or no such workspace: the guard alone tells the first from the cap.
+		var held bool
+		if perr := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM workspaces WHERE id = $1 AND `+guard+`)`,
+			id, taskKey, runID.String()).Scan(&held); perr != nil {
+			return types.Workspace{}, false, fmt.Errorf("store: probe promoted record entry: %w", perr)
+		}
+		if held {
+			return types.Workspace{}, false, ErrConflict
+		}
+		ws, gerr := s.GetWorkspace(ctx, id)
+		if gerr != nil {
+			return types.Workspace{}, false, gerr
+		}
+		return ws, false, nil
+	}
+	if err != nil {
+		return types.Workspace{}, false, err
+	}
+	ws, err = s.hydrated(ctx, ws)
+	if err != nil {
+		return types.Workspace{}, false, err
+	}
+	return ws, true, nil
+}
+
 // missReadErr is the error for a guarded write that matched no row, given the error of the read that
 // follows it: no error means the row exists, so the guard refused it (held); a missing row is
 // ErrNotFound; any other read failure is returned as itself, so a transient fault is not reported as a
