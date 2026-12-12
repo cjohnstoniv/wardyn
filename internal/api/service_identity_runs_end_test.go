@@ -400,6 +400,23 @@ func TestApprovedSuspendRunsDataNamesTheRunsLeft(t *testing.T) {
 	if data := e.srv.approvedSuspendRunsData(req(), "service:ops-bot", change, killReasonServiceSuspended); data["runs_end_failed"] != true || len(data["runs_left"].([]string)) != 0 {
 		t.Errorf("data with the run list failing = %v, want runs_end_failed and no run named", data)
 	}
+
+	// A hand-over's failed kill takes the same held path, and its log line says hand-over, not suspension.
+	handoverStore := newSvcEndStore(svcEndOpsBot())
+	handoverLive, _, _ := svcEndRuns(handoverStore)
+	he := svcEndEnv(t, handoverStore)
+	handoverStore.scimCovStore.mu.Lock()
+	handoverStore.casLost = 10
+	handoverStore.scimCovStore.mu.Unlock()
+	logs := captureSlog(t)
+	data = he.srv.approvedSuspendRunsData(req(), "service:ops-bot", change, killReasonServiceSponsorChanged)
+	if data["runs_end_failed"] != true || !slices.Equal(data["runs_left"].([]string), []string{handoverLive.String()}) {
+		t.Errorf("hand-over data = %v, want runs_end_failed and the live run", data)
+	}
+	const handoverLog = "api: an approved sponsor hand-over left service identity runs live; PATCH suspended true to end them"
+	if got := logs.String(); !strings.Contains(got, handoverLog) || strings.Contains(got, "an approved suspension") {
+		t.Errorf("log = %q, want the %q line and no suspension line", got, handoverLog)
+	}
 }
 
 // auditDecision reports an applied change's runs_end_failed, and the target's row carries it beside the change id.

@@ -60,6 +60,7 @@ const (
 	mpServiceGrantDestination       = "The provider's token URL, client id or gateway address is not the one this secret was written for; check them and write the secret again"
 	mpServiceGrantSecretMissing     = "This provider has no client secret stored for its present token URL, client id and gateway address, so there is nothing to stage beside; write the secret without stage first"
 	mpServiceGrantNothingStaged     = "This provider's service grant has no staged secret; stage one first"
+	mpServiceGrantStagedKeyKept     = "This provider's service grant authenticates with a client secret, so its staged key cannot be promoted or discarded; set client_auth to private_key_jwt on the provider first, or write or delete the client secret, which also clears the staged key"
 )
 
 // serviceGrantRouteRow reads the live row for a route that holds the document lock: 404 for no such provider,
@@ -295,7 +296,7 @@ func (s *Server) settleStagedServiceGrantSecret(w http.ResponseWriter, r *http.R
 		writeErrorReason(w, http.StatusConflict, reasonServiceGrantNothingStaged, mpServiceGrantNothingStaged)
 		return
 	case errors.Is(err, errServiceGrantAuthMismatch):
-		writeErrorReason(w, http.StatusConflict, reasonServiceGrantClientAuthMismatch, mpServiceGrantWantsSecret)
+		writeErrorReason(w, http.StatusConflict, reasonServiceGrantClientAuthMismatch, mpServiceGrantStagedKeyKept)
 		return
 	case datesErr != nil:
 		// Neither the dates nor the record changed.

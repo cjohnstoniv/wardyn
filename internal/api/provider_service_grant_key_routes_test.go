@@ -391,29 +391,38 @@ func TestServiceGrantKeyRoute_AnswerHoldsNoPrivateKey(t *testing.T) {
 }
 
 // Only a super admin reaches the key route: a member and a security admin are refused before the handler, and the
-// same request from an admin is served.
+// same request from an admin is served. The route is checked on the group mountServiceGrantRoutes is handed and on
+// the production mount (mountModelProviderRoutes), so moving the mount off the operator-only group fails here.
 func TestServiceGrantKeyRoute_OperatorOnly(t *testing.T) {
-	f := svcKeyRouteFix(t)
-	r := chi.NewRouter()
-	f.srv.mountServiceGrantRoutes(r.With(f.srv.requireOperator))
-	post := func(role string) int {
-		b, _ := json.Marshal(f.keyBody(clientassertion.AlgRS256, false, nil))
-		req := httptest.NewRequest(http.MethodPost, f.keyPath(), strings.NewReader(string(b)))
-		req = req.WithContext(withHumanIdentity(req.Context(), "sub-"+role, role+"@corp.example", role, types.UserTypeStandard, nil, false))
-		w := httptest.NewRecorder()
-		r.ServeHTTP(w, req)
-		return w.Code
+	mounts := map[string]func(s *Server, open, operatorOnly chi.Router){
+		"service grant routes":  func(s *Server, _, operatorOnly chi.Router) { s.mountServiceGrantRoutes(operatorOnly) },
+		"model provider routes": func(s *Server, open, operatorOnly chi.Router) { s.mountModelProviderRoutes(open, operatorOnly) },
 	}
-	for _, role := range []string{oidc.RoleUser, oidc.RoleSecurityAdmin} {
-		if code := post(role); code != http.StatusForbidden {
-			t.Errorf("POST key as %s = %d, want 403", role, code)
-		}
-	}
-	if f.sec.has(f.secretName()) {
-		t.Fatal("a refused caller stored a key")
-	}
-	if code := post(oidc.RoleAdmin); code != http.StatusCreated {
-		t.Errorf("POST key as an admin = %d, want 201", code)
+	for name, mount := range mounts {
+		t.Run(name, func(t *testing.T) {
+			f := svcKeyRouteFix(t)
+			r := chi.NewRouter()
+			mount(f.srv, r, r.With(f.srv.requireOperator))
+			post := func(role string) int {
+				b, _ := json.Marshal(f.keyBody(clientassertion.AlgRS256, false, nil))
+				req := httptest.NewRequest(http.MethodPost, f.keyPath(), strings.NewReader(string(b)))
+				req = req.WithContext(withHumanIdentity(req.Context(), "sub-"+role, role+"@corp.example", role, types.UserTypeStandard, nil, false))
+				w := httptest.NewRecorder()
+				r.ServeHTTP(w, req)
+				return w.Code
+			}
+			for _, role := range []string{oidc.RoleUser, oidc.RoleSecurityAdmin} {
+				if code := post(role); code != http.StatusForbidden {
+					t.Errorf("POST key as %s = %d, want 403", role, code)
+				}
+			}
+			if f.sec.has(f.secretName()) {
+				t.Fatal("a refused caller stored a key")
+			}
+			if code := post(oidc.RoleAdmin); code != http.StatusCreated {
+				t.Errorf("POST key as an admin = %d, want 201", code)
+			}
+		})
 	}
 }
 
@@ -440,7 +449,7 @@ func TestServiceGrantKeyRoute_SettleRefusedAfterClientAuthChanged(t *testing.T) 
 			t.Fatalf("%s with client_secret_basic = %d %s, want 409 %s", c.name, w.Code, w.Body.String(), reasonServiceGrantClientAuthMismatch)
 		}
 		if after, _ := f.storedRecord(); after != before || after.StagedKeyID != second.KeyID {
-			t.Errorf("%s: the refused call changed the record: %+v", c.name, after)
+			t.Errorf("%s: the refused call changed the record (differs from before: %v): staged key id %q, want %q", c.name, after != before, after.StagedKeyID, second.KeyID)
 		}
 		setAuth(f, types.ServiceGrantClientAuthPrivateKeyJWT)
 		f.mustServe(c.method, f.secretPath()+c.path, nil, http.StatusNoContent)

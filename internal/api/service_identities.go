@@ -398,10 +398,12 @@ func (s *Server) applyServiceIdentityUpdate(w http.ResponseWriter, r *http.Reque
 	// A suspended identity's live runs end now; a PATCH that suspends it again ends any a failure left. A
 	// hand-over to a new sponsor ends them the same way: no run started under the outgoing sponsor goes on
 	// under the incoming one. The change is committed, and the same hand-over again moves nothing and ends
-	// nothing, so the 500 names the remedy an approval's does (serviceRunsNotEnded).
+	// nothing, so the 500 names the remedy an approval's does (serviceRunsNotEnded). The answer is written
+	// here, whatever class the wrapped error is: writeServerError would answer a refused lock 503 or a cap
+	// error 422, and the sentence naming the remedy would be lost.
 	if reason, ends := serviceRunsEndReason(req, changed); ends {
 		if _, err := s.endServiceRuns(r, changed.After.Principal(), reason); err != nil {
-			writeServerError(w, r, serviceRunsNotEnded, err)
+			writeErrorReason(w, http.StatusInternalServerError, reasonInternalError, loggedMsg(r.Context(), serviceRunsNotEnded, err))
 			return
 		}
 	}
