@@ -257,13 +257,17 @@ func (s *recordStore) SetWorkspaceApprovedEgress(_ context.Context, _ uuid.UUID,
 
 func (s *recordStore) savedResult(t *testing.T, task string) RecordTaskResult {
 	t.Helper()
+	cur := s.saved
+	if cur == nil {
+		cur = s.ws.RecordResults // nothing was written (a click that promoted nothing)
+	}
 	m := map[string]RecordTaskResult{}
-	if err := json.Unmarshal(s.saved, &m); err != nil {
-		t.Fatalf("unmarshal saved record_results: %v (blob=%s)", err, s.saved)
+	if err := json.Unmarshal(cur, &m); err != nil {
+		t.Fatalf("unmarshal saved record_results: %v (blob=%s)", err, cur)
 	}
 	res, ok := m[task]
 	if !ok {
-		t.Fatalf("task %q not in saved record_results %s", task, s.saved)
+		t.Fatalf("task %q not in saved record_results %s", task, cur)
 	}
 	return res
 }
@@ -800,11 +804,8 @@ func TestPromoteRecordEgress_MergeRules(t *testing.T) {
 	}
 }
 
-// TestPromoteRecordEgress_MergeFailureDoesNotLeaveMarkerSet: the
-// EgressPromoted marker CAS commits before MergeWorkspaceRequirements, so a
-// store error from the merge (a concurrent-cap race, or any other failure)
-// could leave the record claiming a widening that never landed. The handler
-// must return the merge error to the caller (never a 200) and leave the
+// TestPromoteRecordEgress_MergeFailureDoesNotLeaveMarkerSet: a store error from
+// the promotion write must return to the caller (never a 200) and leave the
 // persisted marker at its pre-click value, so a retry does not skip
 // re-attempting the merge on the mistaken belief it already happened.
 func TestPromoteRecordEgress_MergeFailureDoesNotLeaveMarkerSet(t *testing.T) {
@@ -888,6 +889,39 @@ type staleReadStore struct {
 
 func (s *staleReadStore) GetWorkspace(context.Context, uuid.UUID) (types.Workspace, error) {
 	return s.staleWS, nil
+}
+
+// TestPromoteRecordEgress_NoOpClickKeepsConcurrentMarker: a click with nothing new to promote read the row while the
+// marker was still false; a real promotion then set it. The no-op click must not write the entry back from its
+// earlier read, which would clear the marker.
+func TestPromoteRecordEgress_NoOpClickKeepsConcurrentMarker(t *testing.T) {
+	runID, wsID := uuid.New(), uuid.New()
+	obs := recordmode.Observations{Domains: []recordmode.DomainObservation{
+		{Host: "already.example.com", AllowCount: 1},
+		{Host: "b.example.com", AllowCount: 1},
+	}}
+	row := types.Workspace{
+		ID:             wsID,
+		Sources:        []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeLocalDir, Path: "/w", Target: "/home/agent/work"}},
+		Status:         types.WorkspaceScanned,
+		ApprovedEgress: []string{"already.example.com"},
+		RecordResults: mustJSON(map[string]RecordTaskResult{
+			"build": {RunID: runID, Mode: "auto", Status: recordStatusRecorded, Observations: &obs},
+		})}
+	fake := &recordStore{importStateFake: importStateFake{ws: row}}
+	// Both clicks read the same pre-promotion row, as two requests in flight together do.
+	srv := newTestSrv(t, &staleReadStore{recordStore: fake, staleWS: row})
+	url := "/api/v1/workspaces/" + wsID.String() + "/record/build/promote-egress"
+
+	if w := do(t, srv, http.MethodPost, url, adminToken, `{"hosts":["b.example.com"]}`); w.Code != http.StatusOK {
+		t.Fatalf("real promotion: code = %d, want 200; body=%s", w.Code, w.Body.String())
+	}
+	if w := do(t, srv, http.MethodPost, url, adminToken, `{"hosts":["already.example.com"]}`); w.Code != http.StatusOK {
+		t.Fatalf("no-op click: code = %d, want 200; body=%s", w.Code, w.Body.String())
+	}
+	if !fake.savedResult(t, "build").EgressPromoted {
+		t.Error("the no-op click cleared the marker the real promotion set")
+	}
 }
 
 func TestPromoteRecordEgress_GuardMissConflicts(t *testing.T) {
